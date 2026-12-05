@@ -1,15 +1,13 @@
 # Statements
 
-Examples run on master `98a4ed71b`, 2026-10-11.
-
 A statement runs for its effect. This chapter covers program structure, bindings and their
 scope, `if`, the three loops, labels and `break`, `match`, `return`, and declarations inside
 a body. The VALUE of an `if`, a `match`, a loop or a labelled block is in
-[expressions.md](expressions.md) §E13. Assignment is in §E7 there.
+[expressions.md](expressions.md) [§E13](expressions.md#e13). Assignment is in [§E7](expressions.md#e7) there.
 
-## S1. Programs
+## <a id="s1"></a>S1. Programs
 
-**S1.1** A source file is a sequence of declarations and statements. The top-level
+<a id="s1-1"></a>**S1.1** A source file is a sequence of declarations and statements. The top-level
 statements run in order when the program starts. A function declared at the top level is
 visible in the whole file, above its declaration as well as below.
 
@@ -20,14 +18,15 @@ print("end")
 // prints 7, end
 ```
 
-**S1.2** Statements are separated by a newline or a `;`. Any expression may stand as a
+<a id="s1-2"></a>**S1.2** Statements are separated by a newline or a `;`. Any expression may stand as a
 statement, and its value is discarded.
 
 ```vl
-const a = 1; const b = 2; print(a + b)   // prints 3
+const a = 1 // prints 3
+const b = 2; print(a + b)
 ```
 
-**S1.3** `return` is valid only inside a function. At the top level, directly or inside a
+<a id="s1-3"></a>**S1.3** `return` is valid only inside a function. At the top level, directly or inside a
 top-level `if`, loop or `match`, it is refused. `exit(code)` from `std:process` ends the
 program.
 
@@ -36,19 +35,19 @@ const n = 3
 if n > 0 { return }   // refused: `return` is only valid inside a function
 ```
 
-> Ruling: owner 2026-09-23, DECISIONS.md §"A `return` outside any function is refused"
+> Ruling: owner 2026-09-23, [DECISIONS.md §"A `return` outside any function is refused"](../../DECISIONS.md#a-return-outside-any-function-is-refused-owner-ruling-2026-09-23--d2262-plumb-pl-028)
 > (D2262).
 
-## S2. Bindings
+## <a id="s2"></a>S2. Bindings
 
-**S2.1** `const` binds a name once. `let` binds a name that may be assigned again. Assigning
+<a id="s2-1"></a>**S2.1** `const` binds a name once. `let` binds a name that may be assigned again. Assigning
 to a `const` is refused. A `const` fixes the binding, not the value: a field or element of
 the value it holds can still be written.
 
 ```vl
 const p = { x: 1 }
 p.x = 5
-print(p.x)   // prints 5
+print(p.x) // prints 5
 ```
 
 ```vl
@@ -63,19 +62,29 @@ function f(n: i32): i32 {
   n = n * 2
   return n
 }
-print(f(4))   // prints 8
+print(f(4)) // prints 8
 ```
 
-**S2.2** A binding's type is its annotation when it has one, and otherwise its initialiser's
-type. A binding with neither is refused.
+<a id="s2-2"></a>**S2.2** A binding's type is its annotation when it has one, and otherwise its initialiser's
+type. A `const` with neither is refused; a `let` with neither is typed by its assignments
+(**[planned]**, [S2.3](#s2-3)).
 
 ```vl
-let x
-x = 3   // refused: 'x' needs a type annotation or initializer
+const x   // refused: 'x' needs a type annotation or initializer
 ```
 
-**S2.3** A `let` with an annotation may omit its initialiser. It must then be assigned on
+<a id="s2-3"></a>**S2.3** A `let` with an annotation may omit its initialiser. It must then be assigned on
 every path before it is read.
+
+**[planned]** So may a `let` with no annotation. Its type comes from its assignments by the rule a
+reassignment follows ([S2.4](#s2-4)): a literal adapts, widening as a literal-born `let` does
+([types.md §T2.5](types.md#t2-5)); a typed value pins the type; and `null` joins in. A literal
+integer and a literal float, two typed values of different types (an `i32` then an `i64`), or `i32`
+and `string`, are refused. It is nullable only when `null` is assigned: a `let` is never implicitly
+`null`. A closure that captures it before it is definitely assigned is refused, since the closure
+would read it before its type is known; an annotated `let` keeps today's rule. It exists so that a
+value chosen by branches needs no annotation written ahead of it. The door is one-way: reversing it
+would refuse the example below.
 
 ```vl
 function f(c: boolean): i32 {
@@ -83,7 +92,7 @@ function f(c: boolean): i32 {
   if c { x = 1 } else { x = 2 }
   return x
 }
-print(f(true))   // prints 1
+print(f(true)) // prints 1
 ```
 
 ```vl
@@ -94,31 +103,54 @@ function f(c: boolean): i32 {
 }
 ```
 
+```vl
+// diverges: D18524
+function g(c: boolean): i32 {
+  let x
+  if c { x = 1 } else { x = 2 }
+  return x
+}
+print(g(true)) // prints 1
+```
+
+> Ruling: owner 2026-12-05 (a), [DECISIONS.md §"An unannotated `let` with no initialiser is typed
+> by definite assignment"](../../DECISIONS.md#an-unannotated-let-with-no-initialiser-is-typed-by-definite-assignment-owner-ruling-2026-12-05--s23-a-d18524) ("We can def. just do a for now"); it builds on A-definite-assign
+> ([DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics)). Coordinator 2026-12-05, same section: the
+> assignments follow the reassignment rule.
+
+> Status: an unannotated `let` with no initialiser is refused today, "'x' needs a type
+> annotation or initializer" (D18524).
+
 > Status: at the top level, `let x: i32` with no initialiser passes `vl check` and is then
 > refused at build, "module global has no initializer" (D2020). A `let` of a record type
 > with no initialiser, inside an `if` arm whose value initialises an unannotated top-level
 > binding, passes `vl check` and is refused at build (D3224).
 
-**S2.4** An unannotated binding initialised by a numeric literal takes its type from how it
+<a id="s2-4"></a>**S2.4** An unannotated binding initialised by a numeric literal takes its type from how it
 is used. Each read of such a `const` is typed as the literal would be in its place
-(types.md §T2.4). Such a `let` takes the type of what it is delivered to and what is stored
-into it (types.md §T2.5).
+([types.md §T2.4](types.md#t2-4)). Such a `let` takes the type of what it is delivered to and what is stored
+into it, within the kind its literal is spelled in ([types.md §T2.5](types.md#t2-5)).
 
 ```vl
 const N = 7
 const f: f64 = N
-print(f / 2.0)   // prints 3.5
+print(f / 2.0) // prints 3.5
 ```
 
 ```vl
 let x = 0
-x = 2.5   // refused: cannot assign f64 to i32 — `x` on line 1 has no annotation, so its literal defaulted to `i32`
+// diverges: D18493
+x = 2.5   // refused: `x` is an integer (from `0`); write `let x = 0.0` to make it a float
 ```
 
-> Ruling: owner 2026-09-29 (B′ for `let`, C for `const`, "for now"), DECISIONS.md §"A
-> literal binding takes its type from its uses" (D3246).
+> Status: the compiler joins the store into the binding, so `let x = 0; x = 2.5` prints `2.5`
+> (D18493).
 
-**S2.5** A `let` initialised with a generic function, or with a lambda whose parameters
+> Ruling: owner 2026-12-05 (a binding keeps its kind, refining B′), owner 2026-09-29 (B′ for
+> `let`, C for `const`, "at least for now"), [DECISIONS.md §"A
+> literal binding takes its type from its uses"](../../DECISIONS.md#a-literal-binding-takes-its-type-from-its-uses-owner-rulings-b-then-b--c-for-now-2026-09-29-a-binding-keeps-its-kind-owner-ruling-2026-12-05--d3246-plumb-pl-054pl-056) (D3246).
+
+<a id="s2-5"></a>**S2.5** A `let` initialised with a generic function, or with a lambda whose parameters
 are unannotated, keeps that generic type. Another generic function of the same shape may be
 assigned to it. A concrete function is refused, with a fix that annotates the binding.
 
@@ -136,9 +168,9 @@ k = cI32   // refused: cannot assign (i32) => void to `k`: it keeps the generic 
 > Status: a `let` initialised with one generic function and assigned another passes
 > `vl check` and traps when called, "indirect call type mismatch" (D3961).
 
-## S3. Scope
+## <a id="s3"></a>S3. Scope
 
-**S3.1** A block `{ … }` opens a scope. A binding is visible from its declaration to the end
+<a id="s3-1"></a>**S3.1** A block `{ … }` opens a scope. A binding is visible from its declaration to the end
 of the block that holds it. A read above the declaration is refused.
 
 ```vl
@@ -147,26 +179,32 @@ const k: i32 = 4
 ```
 
 A `const` initialised by a bare literal is the exception: every read of it is the literal
-(S2.4), so it may be read above its declaration.
+([S2.4](#s2-4)), so it may be read above its declaration.
 
 ```vl
-print(k)   // prints 4
+print(k) // prints 4
 const k = 4
 ```
 
-**S3.2** A function may read a top-level binding declared below it. If the function is
+<a id="s3-2"></a>**S3.2** A function may read a top-level binding declared below it. If the function is
 called before that binding's initialiser has run, the read traps and names the binding.
 
 ```vl
 function f(): i32 { return k + 1 }
-print(f())   // traps: `k` read before its initializer ran (line 3), via f
+print(f()) // traps: `k` read before its initializer ran (line 3), via f
 const k = [1, 2].length
 ```
 
 > Ruling: owner 2026-09-26, inventory D2652: reading a module global before its initialiser
-> ran is a run-time error.
+> ran is a run-time error. The same ruling, [DECISIONS.md §"Initialization order: a read before
+> the initializer is an error, and the goal is a compile error"](../../DECISIONS.md#initialization-order-a-read-before-the-initializer-is-an-error-and-the-goal-is-a-compile-error-owner-ruling-2026-09-26), makes a compile error the goal.
 
-**S3.3** Two bindings of one name in one scope are refused. A binding in an inner block or
+> Status: **[planned]** the trap is today's behaviour, not the end state. A read that is not
+> statically guaranteed to follow its initialiser becomes a check error once definite assignment
+> is carried through calls over resolved callees (`docs/internals/init-order-design-2026-11.md`;
+> ROADMAP.md, "Next" item 3).
+
+<a id="s3-3"></a>**S3.3** Two bindings of one name in one scope are refused. A binding in an inner block or
 an inner function may reuse an outer name, and hides the outer binding until its block ends.
 The parameters of a function and the bindings directly in its body are one scope.
 
@@ -174,9 +212,9 @@ The parameters of a function and the bindings directly in its body are one scope
 const x = 1
 if true {
   const x = "s"
-  print(x)   // prints s
+  print(x) // prints s
 }
-print(x)     // prints 1
+print(x) // prints 1
 ```
 
 ```vl
@@ -198,15 +236,17 @@ function outer(f: i32): i32 {
 
 > Ruling: owner 2026-10-10, inventory D3945.
 
-**S3.4** A block standing as a statement runs its body once, in a new scope. An empty block
+<a id="s3-4"></a>**S3.4** A block standing as a statement runs its body once, in a new scope. An empty block
 `{}` as a statement is refused, since it does nothing. Where a value is expected, `{}` is
 an empty block, and the empty record is written `({})`.
 
 ```vl
 function f() {
-  { print(1) }
+  {
+    print(1)
+  }
 }
-f()   // prints 1
+f() // prints 1
 ```
 
 ```vl
@@ -216,69 +256,84 @@ function f() {
 }
 ```
 
-> Ruling: owner 2026-09-23, DECISIONS.md §"`{}` completes an all-nullable record; a `{}`
-> statement is an empty block and refused" (D2223).
+> Ruling: owner 2026-09-23, [DECISIONS.md §"`{}` completes an all-nullable record; a `{}`
+> statement is an empty block and refused"](../../DECISIONS.md#-completes-an-all-nullable-record-a--statement-is-an-empty-block-and-refused-owner-2026-09-23) (D2223).
 
-**S3.5** Where a body, branch or arm may hold a block or an object literal, braces whose
-first token is a name followed by `:` or `,` hold an object. A lone `{ name }` is a block
-whose value is `name`.
+<a id="s3-5"></a>**S3.5** Where a body, branch or arm may hold a block or an object literal, braces whose
+first token is a name followed by `:` or `,` hold an object. In an `if` or `match` arm, a lone
+`{ name }` is a block whose value is `name`; after a lambda's `=>` it is an object
+([expressions.md §E13.1](expressions.md#e13-1)).
 
-> Ruling: DECISIONS.md §"`{ name, … }` is an object too; only a lone `{ name }` is a block"
+> Ruling: [DECISIONS.md §"`{ name, … }` is an object too; only a lone `{ name }` is a block"](../../DECISIONS.md#-name---is-an-object-too-only-a-lone--name--is-a-block-2026-10-02--d3475)
 > (D3475); owner 2026-09-30, §"A label is `@name`, and `{ name: … }` is always an object"
-> (D3374).
+> (D3374); owner 2026-11-15, [DECISIONS.md §"The hybrid return rule's details"](../../DECISIONS.md#the-hybrid-return-rules-details-2026-11-15--return-rule-a1-a2-a3) (A1, which makes a
+> lone `{ name }` after a lambda's `=>` an object).
 
-## S4. `if`
+## <a id="s4"></a>S4. `if`
 
-**S4.1** `if c { … }` runs its block when `c` is true. `c` must be a `boolean`; there is no
+<a id="s4-1"></a>**S4.1** `if c { … }` runs its block when `c` is true. `c` must be a `boolean`; there is no
 truthiness. Braces are required around every body. `else { … }` and `else if` follow the
 closing brace, on the same line or the next.
 
 ```vl
 const n = 2
-if n == 1 { print("a") } else if n == 2 { print("b") } else { print("c") }   // prints b
+if n == 1 {
+  print("a") // prints b
+} else if n == 2 {
+  print("b")
+} else {
+  print("c")
+}
 ```
 
 ```vl
-if 1 { print(1) }   // refused: if-condition must be boolean, got i32
+if 1 { print(1) }   // refused: if-condition: expected boolean, got 1
 ```
 
 ```vl
 if false { print(1) } else print(2)   // refused: an `else` body requires braces: `else { … }`
 ```
 
-> Ruling: owner 2026-09-01, DECISIONS.md §"`else` takes a block or an `if` — the brace is
-> required".
+> Ruling: owner 2026-09-01, [DECISIONS.md §"`else` takes a block or an `if` — the brace is
+> required"](../../DECISIONS.md#else-takes-a-block-or-an-if--the-brace-is-required-owner-2026-09-01).
 
-## S5. Loops
+## <a id="s5"></a>S5. Loops
 
-**S5.1** `while c { … }` runs its block while `c` is true. `c` must be a `boolean`. There
+<a id="s5-1"></a>**S5.1** `while c { … }` runs its block while `c` is true. `c` must be a `boolean`. There
 is no `do … while`.
 
 ```vl
 let n = 0
 while n < 3 { n += 1 }
-print(n)   // prints 3
+print(n) // prints 3
 ```
 
-**S5.2** `for i in a to b { … }` counts `i` from `a` to `b` inclusive. `a until b` stops
+<a id="s5-2"></a>**S5.2** `for i in a to b { … }` counts `i` from `a` to `b` inclusive. `a until b` stops
 before `b`. `step s` sets the increment, which may be negative. The bounds and the step
 are `i32`, and each is evaluated once, before the first iteration.
 
 ```vl
-for i in 0 until 3 { print(i) }          // prints 0, 1, 2
-for i in 0 to 6 step 2 { print(i) }      // prints 0, 2, 4, 6
-for i in 3 to 0 step -1 { print(i) }     // prints 3, 2, 1, 0
+for i in 0 until 3 {
+  print(i) // prints 0, 1, 2
+}
+for i in 0 to 6 step 2 {
+  print(i) // prints 0, 2, 4, 6
+}
+for i in 3 to 0 step -1 {
+  print(i) // prints 3, 2, 1, 0
+}
 ```
 
 ```vl
 const n: i64 = 3
-for i in 0 to n { print(i) }   // refused: for-range bounds must be i32, got i32 and i64
+for i in 0 to n { print(i) }   // refused: for-range end: expected i32, got i64
 ```
 
-**S5.3** A range whose bounds and step are all constants, and whose direction contradicts
-its step, is refused, and so is a constant step of 0. `a to a` runs once. `a until a`
-runs zero times and is not refused. A range computed at run time that cannot run runs zero
-times.
+<a id="s5-3"></a>**S5.3** A range whose bounds and step are all constants, and whose direction contradicts
+its step, is refused, and so is a constant step of 0. Nothing else about a range's emptiness is refused:
+`a to a` runs once, and an empty constant range such as `a until a` runs zero times. A range
+computed at run time that cannot run runs zero times. Accepting an empty constant range is
+one-way: refusing it later would break the `2 until 2` example below.
 
 ```vl
 for i in 3 to 0 { print(i) }   // refused: this range never runs: `3 to 0` counts up (step 1) from a start above its end
@@ -287,16 +342,19 @@ for i in 3 to 0 { print(i) }   // refused: this range never runs: `3 to 0` count
 ```vl
 const xs = [1]
 for i in 3 until xs.length { print(i) }
-print("done")   // prints done
+print("done") // prints done
 ```
 
-> Ruling: DECISIONS.md §"A CONSTANT range that cannot run is refused; a computed one still
-> runs zero times" (D1588, 2026-09-04).
+> Ruling: [DECISIONS.md §"A CONSTANT range that cannot run is refused; a computed one still
+> runs zero times"](../../DECISIONS.md#a-constant-range-that-cannot-run-is-refused-a-computed-one-still-runs-zero-times-d1588-2026-09-04) (D1588, 2026-09-04);
+> coordinator 2026-12-05 ([DECISIONS.md §"OPEN-QUESTIONS batch 2: four spec questions"](../../DECISIONS.md#open-questions-batch-2-four-spec-questions-coordinator-rulings-2026-12-05), Q9 (b)), `a until a` is accepted.
 
-Open question (Q9): should a constant `a until a`, which never runs, be refused like
-`3 to 0`?
+```vl
+for i in 2 until 2 { print(i) }
+print("done") // prints done
+```
 
-**S5.4** A range's variable is a fresh binding for each iteration. The body may assign it,
+<a id="s5-4"></a>**S5.4** A range's variable is a fresh binding for each iteration. The body may assign it,
 and the next iteration steps from the assigned value.
 
 ```vl
@@ -307,12 +365,14 @@ for i in 0 to 5 {
 // prints 0, 3
 ```
 
-**S5.5** `for x in xs { … }` runs its block once per element of the list `xs`, in order.
+<a id="s5-5"></a>**S5.5** `for x in xs { … }` runs its block once per element of the list `xs`, in order.
 `for x, i in xs` also binds the element's index. `xs` is evaluated once. The length is
 read at every step, so an element pushed during the walk is visited.
 
 ```vl
-for x, i in [10, 20] { print(x + i) }   // prints 10, 21
+for x, i in [10, 20] {
+  print(x + i) // prints 10, 21
+}
 ```
 
 The element variable may be assigned. The assignment does not write the list.
@@ -336,7 +396,7 @@ for x in xs {
 // prints 1, 2, 9
 ```
 
-**S5.6** `for k in m` walks a map's keys in insertion order, and `for k, v in m` its keys and
+<a id="s5-6"></a>**S5.6** `for k in m` walks a map's keys in insertion order, and `for k, v in m` its keys and
 values. `for v in s` walks a `Set` in insertion order. A walk whose body deletes from or
 inserts into the collection it walks behaves like a JavaScript `Map` walk: an entry deleted
 before the walk reaches it is skipped, and an entry inserted during the walk is visited.
@@ -346,34 +406,49 @@ const m = Map<string, i32>()
 m.set("a", 1)
 m.set("b", 2)
 for k in m { m.delete(k) }
-print(m.length)   // prints 0
+print(m.length) // prints 0
 ```
 
-> Ruling: owner 2026-09-24 (a), DECISIONS.md §"Deleting from a map while walking it is
-> defined, and behaves like JS `Map`" (D2315).
+> Ruling: owner 2026-09-24 (a), [DECISIONS.md §"Deleting from a map while walking it is
+> defined, and behaves like JS `Map`"](../../DECISIONS.md#deleting-from-a-map-while-walking-it-is-defined-and-behaves-like-js-map-owner-ruling-2026-09-24--d2315) (D2315).
 
-**S5.7** `for c in s` over a `string` walks its code points, each an `i32`.
+<a id="s5-7"></a>**S5.7** `for c in s` over a `string` walks its code points, each an `i32`. `s.codePoints()`
+is the same walk kept as a list.
 
 ```vl
-for c in "ab" { print(c) }   // prints 97, 98
+for c in "ab" {
+  print(c) // prints 97, 98
+}
 ```
 
-**S5.8** A loop variable, and a binding declared in a loop body, is a new binding in each
+```vl
+import { codePoints } from "std:str"
+
+for c in "ab".codePoints() {
+  print(c) // prints 97, 98
+}
+```
+
+> Ruling: the strings design (`docs/guide/strings-design.md`, "Code points: by iteration,
+> explicitly"; owner 2026-10-04 on `s.codePoints()`), reaffirmed by the owner 2026-12-05, [DECISIONS.md §"`for c in s` over a string
+> stays"](../../DECISIONS.md#for-c-in-s-over-a-string-stays-owner-ruling-2026-12-05--s57) ("K, let's keep the functionality").
+
+<a id="s5-8"></a>**S5.8** A loop variable, and a binding declared in a loop body, is a new binding in each
 iteration. A closure created in one iteration keeps that iteration's value.
 
 ```vl
 const fs: (() => i32)[] = []
 for i in 0 to 2 { fs.push(() => i) }
-print(fs[0]())   // prints 0
-print(fs[2]())   // prints 2
+print(fs[0]()) // prints 0
+print(fs[2]()) // prints 2
 ```
 
-> Ruling: owner 2026-09-24 (a), DECISIONS.md §"Closures capture variables by reference"
+> Ruling: owner 2026-09-24 (a), [DECISIONS.md §"Closures capture variables by reference"](../../DECISIONS.md#closures-capture-variables-by-reference-owner-ruling-2026-09-24--d2339)
 > (D2339).
 
-## S6. Labels, `break` and `continue`
+## <a id="s6"></a>S6. Labels, `break` and `continue`
 
-**S6.1** `break` leaves the innermost loop. `continue` starts its next iteration. Either is
+<a id="s6-1"></a>**S6.1** `break` leaves the innermost loop. `continue` starts its next iteration. Either is
 refused outside a loop of the same function; a `break` in a lambda does not reach a loop
 around the lambda.
 
@@ -392,7 +467,7 @@ while i < 6 {
 function f() { break }   // refused: `break` is not inside a loop or labelled block of this function
 ```
 
-**S6.2** A label `@name` stands before a `while`, a `for` or a `{` on the same line. The
+<a id="s6-2"></a>**S6.2** A label `@name` stands before a `while`, a `for` or a `{` on the same line. The
 jump names it with the same token: `break @name`, `continue @name`. A label names only a
 loop or block that the jump is written inside.
 
@@ -407,7 +482,7 @@ loop or block that the jump is written inside.
 // prints 0, 10
 ```
 
-**S6.3** `@B { … }` is a labelled block. It runs once, and `break @B` leaves it early.
+<a id="s6-3"></a>**S6.3** `@B { … }` is a labelled block. It runs once, and `break @B` leaves it early.
 `continue @B` is refused. A bare `break` or `continue` whose way to its loop crosses a
 labelled block is refused: inside a block, a jump names the frame it leaves.
 
@@ -433,21 +508,24 @@ for i in 0 to 3 {
 The spellings before the 2026-09-30 ruling, `B: { … }`, `L: while`, `break :B` and
 `continue :L`, are refused with the spelling that replaces them.
 
-> Ruling: owner 2026-09-29, DECISIONS.md §"Labels are marked at the exit, and any loop
-> carries a value"; owner 2026-09-30, §"A label is `@name`, and `{ name: … }` is always an
+> Ruling: owner 2026-09-29, [DECISIONS.md §"Labels are marked at the exit, and any loop
+> carries a value"](../../DECISIONS.md#labels-are-marked-at-the-exit-and-any-loop-carries-a-value-owner-ruling-2026-09-29--plumb-pl-073); owner 2026-09-30, §"A label is `@name`, and `{ name: … }` is always an
 > object" (D3374).
 
-**S6.4** `break v` leaves a loop with the value `v`, and the loop is then an expression.
-The type is the join of its `break` values. A `while` or `for` that can end without a
-`break v` adds `null`. `while true`, with the literal `true`, cannot end that way and does
-not add `null`. A `break` whose value is `void` is refused.
+<a id="s6-4"></a>**S6.4** `break v` leaves a loop with the value `v`, and the loop is then an
+expression. The type is the join of its `break` values. A `while` or `for` that can end without a
+`break v` adds `null`. `while true`, with the literal `true`, cannot end that way and does not add
+`null`. A `break` whose value is `void` is refused. `break @L v` leaves the loop labelled `@L` with
+`v`; the labelled loop's type joins every `break` value that targets it. A labelled block takes
+`break @B v` the same way ([expressions.md §E13.4](expressions.md#e13-4)). A loop's value comes only
+from `break`.
 
 ```vl
 const xs = [3, 12, 40]
 const found = for x in xs {
   if x > 10 { break x }
 }
-print(found)   // prints 12
+print(found) // prints 12
 ```
 
 ```vl
@@ -456,23 +534,37 @@ const v: i32 = while true {
   i += 1
   if i == 4 { break i * 2 }
 }
-print(v)   // prints 8
+print(v) // prints 8
 ```
 
 ```vl
 let i = 0
-const v: i32 = while i < 9 {   // refused: cannot assign i32 | null to 'v' of type i32
+const v: i32 = while i < 9 {   // refused: `v`: expected i32, got i32 | null
   i += 1
   if i == 4 { break i }
 }
 ```
 
+```vl
+const xs = [1, 5, 9]
+const v = @L for x in xs {
+  for y in xs {
+    if x * y == 45 { break @L x }
+  }
+}
+print(v) // prints 5
+```
+
+> Ruling: owner 2026-09-29, [DECISIONS.md §"Labels are marked at the exit, and any loop carries a
+> value"](../../DECISIONS.md#labels-are-marked-at-the-exit-and-any-loop-carries-a-value-owner-ruling-2026-09-29--plumb-pl-073); coordinator 2026-12-05, [DECISIONS.md §"A labelled block keeps its tail value; a loop
+> stays break-only"](../../DECISIONS.md#a-labelled-block-keeps-its-tail-value-a-loop-stays-break-only-coordinator-ruling-2026-12-05) (the owner: "Up to you; decide based off first principles").
+
 > Status: a non-null record value of a loop or block passed straight to an unannotated
 > parameter at module scope is refused at build (D3224).
 
-## S7. `match`
+## <a id="s7"></a>S7. `match`
 
-**S7.1** `match s { p => e, … }` runs the first arm whose pattern matches `s`. There is no
+<a id="s7-1"></a>**S7.1** `match s { p => e, … }` runs the first arm whose pattern matches `s`. There is no
 fallthrough. Arms are separated by a comma or a newline. An arm's body is an expression or
 a block. `s` is evaluated once.
 
@@ -480,49 +572,62 @@ a block. `s` is evaluated once.
 let n = 0
 function next(): i32 { n += 1; return n }
 match next() {
-  1 => print("one"),
-  _ => print("other"),
+  1 => print("one")
+  _ => print("other")
 }
-print(n)   // prints one, 1
+print(n) // prints one, 1
 ```
 
-**S7.2** The scrutinee is a union, an integer or a string. A `boolean` or float scrutinee
-is refused. Over an integer or a string the patterns are literals of its type, compared by
+<a id="s7-2"></a>**S7.2** The scrutinee is a union, an integer, a string or a `boolean` ([types.md §T3.2](types.md#t3-2)). A
+float scrutinee is refused. Over an integer or a string the patterns are literals of its type, compared by
 value (a string byte for byte), and a `_` arm is required: the set of values is open. A
 literal named twice is an error.
 
 ```vl
 function f(s: string): i32 {
   return match s {
-    "a" => 1,
-    "b" | "c" => 2,
-    _ => 0,
+    "a" => 1
+    "b" | "c" => 2
+    _ => 0
   }
 }
-print(f("c"))   // prints 2
+print(f("c")) // prints 2
 ```
 
 ```vl
 function f(x: f64): i32 {
-  return match x {   // refused: match scrutinee must be a union, an integer or a string, got f64
+  return match x {   // refused: match scrutinee: expected a union, an integer or a string, got f64
     1.5 => 1,
     _ => 2,
   }
 }
 ```
 
-**S7.3** Over a literal union the patterns are its literals. `p | q` matches either. A
+> Status: a `boolean` scrutinee is refused; `true` and `false` are not patterns today (D18502).
+
+```vl
+// diverges: D18502
+function f(b: boolean): i32 {
+  return match b {
+    true => 1,
+    false => 0,
+  }
+}
+print(f(true))   // prints 1
+```
+
+<a id="s7-3"></a>**S7.3** Over a literal union the patterns are its literals. `p | q` matches either. A
 `match` over a closed set must cover every member, or have a `_` arm.
 
 ```vl
 type K = "a" | "b" | "c"
 function f(k: K): i32 {
   return match k {
-    "a" => 1,
-    "b" | "c" => 2,
+    "a" => 1
+    "b" | "c" => 2
   }
 }
-print(f("c"))   // prints 2
+print(f("c")) // prints 2
 ```
 
 ```vl
@@ -535,7 +640,7 @@ function f(k: K): i32 {
 }
 ```
 
-**S7.4** Over a union of types the patterns are type names, and `null` for a nullable
+<a id="s7-4"></a>**S7.4** Over a union of types the patterns are type names, and `null` for a nullable
 scrutinee. In an arm, the scrutinee is narrowed to the arm's type. `T{a, b: c}` reads
 fields into arm-local constants: `a` binds field `a`, and `c` binds field `b`.
 
@@ -545,37 +650,37 @@ type Quit = { kind: "q" }
 type Cmd = Move | Quit
 function f(c: Cmd): i32 {
   return match c {
-    Move{x, y: b} => x + b,
-    Quit => 0,
+    Move{x, y: b} => x + b
+    Quit => 0
   }
 }
-print(f({ kind: "m", x: 2, y: 5 }))   // prints 7
+print(f({ kind: "m", x: 2, y: 5 })) // prints 7
 ```
 
 ```vl
 function f(x: i32 | null): i32 {
   return match x {
-    null => 0,
-    i32 => x + 1,
+    null => 0
+    i32 => x + 1
   }
 }
-print(f(4))   // prints 5
+print(f(4)) // prints 5
 ```
 
-**S7.5** Over an `i32` or `i64` scrutinee the patterns are integer literals of its type,
+<a id="s7-5"></a>**S7.5** Over an `i32` or `i64` scrutinee the patterns are integer literals of its type,
 negative ones included, and the `_` arm is required. `0x10` and `16` are the same pattern.
 
 ```vl
 function f(n: i32): string {
   return match n {
-    0x10 => "sixteen",
-    1 | 2 => "small",
-    -1 => "neg",
-    _ => "other",
+    0x10 => "sixteen"
+    1 | 2 => "small"
+    -1 => "neg"
+    _ => "other"
   }
 }
-print(f(16))   // prints sixteen
-print(f(-1))   // prints neg
+print(f(16)) // prints sixteen
+print(f(-1)) // prints neg
 ```
 
 ```vl
@@ -586,9 +691,9 @@ function f(n: i32): i32 {
 }
 ```
 
-> Ruling: DECISIONS.md §"`match` over an integer scrutinee" (D1572, 2026-09-03).
+> Ruling: [DECISIONS.md §"`match` over an integer scrutinee"](../../DECISIONS.md#match-over-an-integer-scrutinee-2026-09-03--d1572-built) (D1572, 2026-09-03).
 
-**S7.6** A `const` whose initialiser is a literal is a pattern, and matches its value. Any
+<a id="s7-6"></a>**S7.6** A `const` whose initialiser is a literal is a pattern, and matches its value. Any
 other bare name that is not a type is refused.
 
 ```vl
@@ -596,12 +701,12 @@ const MAGIC = 7
 const ROOT = 9
 function f(n: i32): string {
   return match n {
-    MAGIC => "magic",
-    ROOT => "root",
-    _ => "?",
+    MAGIC => "magic"
+    ROOT => "root"
+    _ => "?"
   }
 }
-print(f(9))   // prints root
+print(f(9)) // prints root
 ```
 
 ```vl
@@ -613,36 +718,66 @@ function f(n: i32): string {
 }
 ```
 
-> Ruling: owner 2026-09-29 (A), DECISIONS.md §"A `const` with a literal value is a `match`
-> arm" (D3271).
+> Ruling: owner 2026-09-29 (A), [DECISIONS.md §"A `const` with a literal value is a `match`
+> arm"](../../DECISIONS.md#a-const-with-a-literal-value-is-a-match-arm-owner-ruling-a-2026-09-29--plumb-pl-062-d3271) (D3271).
 
-**S7.7** An arm that an earlier arm already covers is refused, and so is an arm after `_`.
-A `_` after arms that already cover every member is allowed.
+<a id="s7-7"></a>**S7.7** An arm that earlier arms already cover (a type arm by its type, a literal arm by its value,
+so `0x10` after `16`) warns, and so does an
+arm after `_`, and so does a `_` after arms that already cover every member: each is dead code,
+not a program the design forbids. The last of these matters most: such a `_` would silently
+absorb a member added to the type later, which the exhaustiveness check would otherwise report.
+Accepting a dead arm is one-way: refusing it later would break a program such as the first
+example below.
 
 ```vl
 function f(n: i32): i32 {
   return match n {
-    16 => 1,
-    0x10 => 2,   // refused: redundant match arm: `0x10` is already covered
-    _ => 3,
+    16 => 1
+    0x10 => 2 // warns: redundant match arm: `0x10` is already covered
+    _ => 3
   }
 }
+print(f(16)) // prints 1
 ```
 
 ```vl
 function f(n: i32): i32 {
   return match n {
-    _ => 0,
-    1 => 1,   // refused: unreachable match arm — the `_` wildcard must be the last arm
+    _ => 0
+    // diverges: D18491
+    1 => 1 // warns: redundant match arm
   }
 }
+print(f(1)) // prints 0
 ```
 
-## S8. `return` and `never`
+```vl
+type D = "a" | "b"
+function f(d: D): i32 {
+  return match d {
+    "a" => 1
+    "b" => 2
+    // diverges: D18509
+    _ => 3 // warns: unreachable
+  }
+}
+print(f("a")) // prints 1
+```
 
-**S8.1** `return e` leaves the function with `e`, and a bare `return` leaves a function that
+> Status: an arm after `_` is refused, "unreachable match arm — the `_` wildcard must be the last
+> arm" (D18491); a `_` after full coverage is silent (D18509).
+
+> Ruling: owner 2026-11-12 for a redundant arm, [DECISIONS.md §"A call that may reassign a
+> narrowed binding ends the narrowing"](../../DECISIONS.md#a-call-that-may-reassign-a-narrowed-binding-ends-the-narrowing-owner-ruling-2026-09-25--d2390), "An impossible test is an error only by its declared
+> types"; coordinator 2026-12-04 for an arm after `_`, and 2026-12-05 for a `_` after full
+> coverage, [DECISIONS.md §"An arm after `_` in a `match` warns, as a redundant arm does"](../../DECISIONS.md#an-arm-after-_-in-a-match-warns-as-a-redundant-arm-does-2026-12-04-coordinator-ruling).
+
+## <a id="s8"></a>S8. `return` and `never`
+
+<a id="s8-1"></a>**S8.1** `return e` leaves the function with `e`, and a bare `return` leaves a function that
 returns nothing. A function with a declared non-`void` return type must return a value on
-every path; the last expression of its body is its value.
+every path, unless its return type admits `null`, where falling off the end returns `null`.
+A block body returns a value only through `return` ([expressions.md §E13.1](expressions.md#e13-1)).
 
 ```vl
 function f(c: boolean): i32 {
@@ -661,14 +796,19 @@ function f(): i32 {
   return 1
   print("never")
 }
-print(f())   // prints 1
+print(f()) // prints 1
 ```
 
-**S8.2** A call to `__trap__()`, or to a function whose result is `never` (a declaration, an
+<a id="s8-2"></a>**S8.2** A call to `__trap__()`, or to a function whose result is `never` (a declaration, an
 `extern function` or a function-typed value), ends its path, and so does a `while true` that no
 `break` leaves. Code after it is unreachable, and a path that ends in it needs no `return`.
-`never` is legal only as a result (T1.5), and a `never` function must end every path in such
+`never` is legal only as a result ([T1.5](types.md#t1-5)), and a `never` function must end every path in such
 a call or loop.
+
+**[planned]** A program stops on a bug through a std function, `panic(msg: string): never` (proposed
+for `std:process`). `__trap__` stays the primitive in `vl:intrinsics`, which any module may import
+until std offers trap or panic, raw memory and call-site operations. The examples here move to it
+when it lands.
 
 ```vl
 function fail(msg: string): never { __trap__(msg) }
@@ -676,21 +816,28 @@ function g(x: i32 | null): i32 {
   if x == null { fail("no") }
   return x
 }
-print(g(3))   // prints 3
+print(g(3)) // prints 3
 ```
 
 ```vl
 function fail(): never { print("x") }   // refused: `fail` is declared `never` but can return
 ```
 
-> Ruling: owner 2026-09-22, DECISIONS.md §"A call that never returns ends a path, through a
-> `never` type — and only a declared one" (D1972).
+> Ruling: owner 2026-09-22, [DECISIONS.md §"A call that never returns ends a path, through a
+> `never` type — and only a declared one"](../../DECISIONS.md#a-call-that-never-returns-ends-a-path-through-a-never-type--and-only-a-declared-one-owner-2026-09-22--d1972-plumb-pl-007-follow-up) (D1972).
+> The std `panic`: coordinator 2026-12-05 (D18528); its name and module are open to the std review.
 
-## S9. Declarations in a body
+> Status: std has no `panic` yet (D18528); `import { panic } from "std:process"` is refused.
 
-**S9.1** A `function` declared in a block is visible from its declaration to the end of the
-block. It may read the bindings around it and may call itself. It may not be called above
-its declaration, so two local functions cannot call each other.
+## <a id="s9"></a>S9. Declarations in a body
+
+<a id="s9-1"></a>**S9.1** A `function` declared in a block is visible throughout that block, as a top-level
+function is throughout its module: it may be called above its declaration, and two local
+functions may call each other. It may read the bindings around it and may call itself. A call
+that reads a captured binding before that binding's initializer ran is a runtime error naming
+the binding; refusing it at check time is planned (ROADMAP, "Initialization order"). A call
+from outside the block does not see the function. Visibility above the declaration is one-way:
+narrowing it later would break a program such as the second example below.
 
 ```vl
 function outer(n: i32): i32 {
@@ -698,20 +845,40 @@ function outer(n: i32): i32 {
   function add(k: i32): i32 { return base + k }
   return add(n)
 }
-print(outer(5))   // prints 15
+print(outer(5)) // prints 15
 ```
 
 ```vl
 function outer(): i32 {
-  const r = g()   // refused: undeclared identifier 'g'
+  const r = g()
   function g(): i32 { return 1 }
   return r
 }
+print(outer()) // prints 1
 ```
 
-> Ruling: owner 2026-10-04 (A), inventory D3608.
+```vl
+function outer(): i32 {
+  const r = g()
+  let x = 5
+  function g(): i32 { return x }
+  return r
+}
+print(outer()) // traps: `x` read before its initializer ran (line 3), via g
+```
 
-**S9.2** A `type` declared in a block is scoped to that block and hides an outer type of
+```vl
+function outer(c: boolean): i32 {
+  if c { function g(): i32 { return 1 } }
+  return g()   // refused: undeclared identifier 'g'
+}
+```
+
+> Ruling: owner 2026-12-01 (B), superseding the owner's (A) of 2026-10-04, [DECISIONS.md §"A
+> function declared in a block is visible throughout that block"](../../DECISIONS.md#a-function-declared-in-a-block-is-visible-throughout-that-block-as-a-top-level-function-is-throughout-its-module-owner-ruling-b-2026-12-01--d18164-d3608) (D18164, D3608). The read
+> before the initializer: owner 2026-09-26, D2652.
+
+<a id="s9-2"></a>**S9.2** A `type` declared in a block is scoped to that block and hides an outer type of
 the same name. A local record type leaves the function as its shape. A local nominal type
 (`new`) cannot be a function's inferred return type.
 
@@ -722,8 +889,8 @@ function f(): string {
   const p: P = { s: "in" }
   return p.s
 }
-print(f())   // prints in
+print(f()) // prints in
 ```
 
-> Ruling: owner 2026-09-02, DECISIONS.md §"A `type` declared in a function body is legal and
-> lexically scoped" (D1045).
+> Ruling: owner 2026-09-02, [DECISIONS.md §"A `type` declared in a function body is legal and
+> lexically scoped"](../../DECISIONS.md#a-type-declared-in-a-function-body-is-legal-and-lexically-scoped-may-name-the-enclosing-functions-type-parameters-and-is-refused-loudly-until-built-owner-2026-09-02) (D1045).

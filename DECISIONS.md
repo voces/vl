@@ -8,6 +8,10 @@ section. Roadmap items reference these by their tag (e.g. A15, B14).
 
 _(Consolidated from ROADMAP.md, 2026-06-05.)_
 
+**Owner direction, standing (2026-12-05):** "Generally we can bias towards the non-trap door
+decisions easiest." The coordinator's reading: when options are close, prefer the decision that
+is cheapest to reverse later.
+
 ## Types & semantics
 
 - **A HEX OR BINARY LITERAL IS A BIT PATTERN OF ITS DESTINATION'S WIDTH; A DECIMAL LITERAL IS
@@ -821,7 +825,9 @@ _(Consolidated from ROADMAP.md, 2026-06-05.)_
   own terms: a retired narrowing means the place reads at its declared type from there on.
 
 - **An INDEX place is deliberately not narrowable, and the retirement machinery is written
-  against that** (2026-08-28, silent-class-inventory-2 D11/D341). Making `xs[0] != null` narrow
+  against that** (2026-08-28, silent-class-inventory-2 D11/D341). **Partly superseded
+  2026-12-05 for computed indexes** by the owner's (a) (spec N1.1, D18526): the narrowing is
+  planned, landing only with all three retirement arms. Making `xs[0] != null` narrow
   `xs[0]` takes four checker rungs and buys 72 of 184 cells. It is REFUSED because the rest of
   the system states the invariant it breaks: `writeRetiresNarrowing`'s header reads "An
   unkeyable target (`xs[i] = …`) names no place and retires nothing — and no narrowing can key
@@ -890,9 +896,12 @@ _(Consolidated from ROADMAP.md, 2026-06-05.)_
   property was EMERGENT — it fell out of matching each queried field by name — rather than
   stated, which is why the sort is now deliberate and commented as the rule it enforces.
   **The exception is FLAT types, where field order IS the byte layout**, so a permuted twin
-  is a different layout and must not dedup. *(Open: confirm "flat" means the buffer/view
-  family, and pin a fixture proving a flat type does not dedup with a field-permuted twin —
-  nothing enforces the exception today.)*
+  is a different layout and must not dedup. A coordinator reading of 2026-12-05 (that the
+  exception held only for the layout, so twins were one type) is **withdrawn** the same day: it
+  gave one type two layouts, and a generic `T.x` through a join of twins read the first arm's
+  offset for both (D18510: it prints 0 for a `Q`). Coordinator ruling, 2026-12-05: a flat type is
+  identified by its declaration, so neither a twin nor a plain record is delivered to it, and an
+  alias of it carries its layout constants. Spec: types.md T4.8.
 
 - **A declared alias and its inline spelling are the SAME TYPE; the DIAGNOSTIC shows the
   LOCAL spelling** (owner ruling 2026-08-19). `type A = {v: i32}` and a bare `{v: i32}`
@@ -956,7 +965,9 @@ _(Consolidated from ROADMAP.md, 2026-06-05.)_
   special-cased, all three in the `Map` header: a struct key holding a NaN is inserted
   and never found (IEEE — Go's behaviour; JS `Map` and Java special-case it, VL keeps
   one relation); the hash folds `-0.0` into `0.0` so `0.0 == -0.0` finds its entry; a
-  key mutated after insertion is lost (Java's rule). **`IdentityMap<K, V>` /
+  key mutated after insertion is lost (Java's rule). **The NaN clause and its Go-camp parenthetical are superseded**: a float key compares by
+  SameValueZero (2026-12-02 ruling below, #11302), and the key relation is compositional for
+  every composite key (coordinator, 2026-12-05; the owner may overrule). **`IdentityMap<K, V>` /
   `IdentitySet<K>` are the identity-keyed containers** — separate concrete types with
   `Map`/`Set`'s whole surface, `K` = anything `===` accepts. `{[K]: V}` names the
   concrete map, not a capability (Q1, 2026-09-25, reversing C2), so a signature that
@@ -985,6 +996,9 @@ _(Consolidated from ROADMAP.md, 2026-06-05.)_
   exists to forbid. Escape hatches stay one token (`16777217.0`, or `as f32`), so
   the gate removes silence, not reach. Chosen over C/Rust's uniform
   context-typing, which loses the digit without a word. (webcraft P2)
+  **Reconfirmed by the owner 2026-12-05**, for an adopted float literal too (`[0.1, x]` with
+  `x: f32`): "we should hold the intention regardless; no one wants to type the actual nearest to
+  0.1 f32 literal". Spec: types.md T2.2.
 - **`let x = null` is a nullable hole, not the `null` type.** `null` is
   hole-bearing like `[]` (it inhabits every `T | null`), so its `T` is inferred
   from later usage and the initializer contributes the `| null`: `let x = null;
@@ -1839,7 +1853,9 @@ it worked.
   (`boolean|null`) builds its `null` from the i32 sentinel, not `ref.null`. (B6,
   §VL.6)
 - **Single-instruction numeric operations are compiler intrinsics, spelled as
-  bare free functions, and shadowable.** A std function needs a body; these have
+  bare free functions, and shadowable.** (Partly superseded 2026-12-05, coordinator: §"The
+  intrinsic surface" moves these names to `std:math` and the floor to `vl:intrinsics`.)
+  A std function needs a body; these have
   only an opcode, so `std/` cannot hold them. Bare over dunder because the rule
   the builtin surface actually follows is *raw-floor machinery is dunder, safe
   total functions are bare* (`print`/`fromCodePoint` vs
@@ -4102,8 +4118,9 @@ one is built there ("Record covariance: only a fresh value widens", below).
   non-silent answer to an unfollowable handle (a function-typed parameter, a consumer the index
   does not model) is the refusal. That is the price, and it is the D1686/D1687 shape: the list
   twin was settled by a `readonly T[]` spelling, and the owner has since ruled the record one —
-  `{ readonly x }` bounds plus inferred read-only parameters (D-Q4 (c)). Filed as D2101, which
-  that build closes. The unfollowable handles are now function values held outside a parameter
+  `{ readonly x }` bounds plus inferred read-only parameters (D-Q4 (c)). Filed as D2101. Under
+  F5 a function value held outside a parameter is a position that cannot be specialised, so
+  that build leaves D2101's witness refused, with a message naming that contract. The unfollowable handles are now function values held outside a parameter
   (a list element, a record field) and chains past a depth limit of about a thousand calls.
 * **Where it meets the container rule** ("No implicit container widening", above). A delivered
   list or map whose ELEMENT changes storage (`i32[]` into `f64[]`, a literal union into
@@ -6695,6 +6712,12 @@ which reads one past the last index — and suggests `until`. It fires only on a
 bound: `to xs.length - 1` (the hand correction) and any `until` range are left alone.
 
 ## `match` over an integer scrutinee (2026-09-03) — D1572, BUILT
+
+**Superseded in part.** Duplicate arms warn (owner ruling 2026-11-12, `dead-test`); an arm after
+`_` warns and never runs (coordinator 2026-12-04), and a `_` after arms that cover every member of
+a union warns as unreachable (coordinator 2026-12-05), both in §"An arm after `_` in a `match`
+warns, as a redundant arm does". The reorder concern below is the lowering's to honour, not a
+reason to refuse.
 
 **A `match` whose scrutinee is `i32` or `i64` dispatches on integer LITERALS, and its `_` arm
 is MANDATORY.** Asked for by the language's first external consumer as VL-020: its decoders
@@ -9347,6 +9370,17 @@ shared id space, deletes 2,000 behind, 32 lookups per insert, `-O`): with a reco
 (11.3–13.7 against 13.4–19.2), because `(i32 | null)[]` boxes every element; the tier-1 niche
 above is what would close that.
 
+**Owner amendment (2026-12-05): `std:idtable` is retired.** The owner: "idtable seems too
+particular to me to be in std when it doesn't really offer anything new". The clause "the dense
+int-keyed table is a named, consumer-chosen type" is withdrawn. The dense table is now a recipe
+on the cost page, a `(V | null)[]` written as user code.
+
+**Consequence for tier 3 (coordinator, 2026-12-05).** A dense mode inside `{[i32]: V}` no
+longer needs `IdTable` to exist. It still needs the `vl run --stats` observable and a trigger
+named in `docs/guide/costs.md`, and every other tier-3 condition still holds. The alternative
+reading, that the condition can no longer be met, was not taken: the recipe offers the same
+representation as user code.
+
 ## A tree of integer literals takes a 64-bit destination's width, and a literal shift count must be below the operand's (2026-09-26) — D2709, D2710
 
 **The rule.** A bare literal already takes its destination's type: `const x: i64 = 5` stores 5
@@ -9635,12 +9669,21 @@ desugared test is the hand-written `scrut == MAGIC` and types, narrows and emits
 the constant's literal is kept beside the node, and `switchLitPair` reads it, so a dense set of
 constant arms is one `br_table` exactly as its literal spelling is.
 
-## A literal binding takes its type from its uses (owner rulings (B), then B′ + C "for now", 2026-09-29) — D3246, plumb PL-054/PL-056
+## A literal binding takes its type from its uses (owner rulings (B), then B′ + C "for now", 2026-09-29; a binding keeps its kind, owner ruling 2026-12-05) — D3246, plumb PL-054/PL-056
 
-**Provisional.** The owner ruled (B) — a literal binding takes the join of its uses — and then,
-after review showed operands re-typing values in ways nobody expected (`i * 0.5` beside an index
-refused, `b / 3` turning into float division), refined it to **B′ for `let` and C for `const`,
-"at least for now"**. Both are below; the grid and the review generator grade exactly these.
+The owner ruled (B) — a literal binding takes the join of its uses — and then, after review
+showed operands re-typing values in ways nobody expected (`i * 0.5` beside an index refused,
+`b / 3` turning into float division), refined it to **B′ for `let` and C for `const`, "at least for now"**. Both are
+below; the grid and the review generator grade exactly these.
+
+**A binding keeps its kind** (owner ruling, 2026-12-05, refining B′; no longer provisional for
+`let`; the owner's words: "I'm fine with what you suggested for the let n = 1; n = 2.5"). A
+numeric literal's KIND (integer or float) comes from its spelling; its WIDTH (`i32`/`i64`,
+`f32`/`f64`) comes from its uses. A binding never changes kind after its declaration: `let n =
+1; n = 2.5` is refused ("`n` is an integer (from `1`); write `let n = 1.0` to make it a float").
+A store may still widen within the kind (`i32` → `i64`; `f32` → `f64`, D16490). Unchanged: mixed
+integer and float operands meet at the float type only when that is lossless (spec E2.2), so
+`2.5 / 2` is 1.25, and integer by integer truncates (E2.3). The compiler change is ISSUES-9's.
 
 **`let` (B′).** An un-annotated `let` initialised by a bare numeric literal — possibly negated or
 parenthesised — is re-typed only by:
@@ -9671,21 +9714,24 @@ Rules:
 * **Operands never choose.** `s < n64`, `b + mk()` or `take64(b + 1)` give `b` no type; a read
   inside an expression is an operand of it. It still vetoes a type that would make that
   expression wider than where it goes: `take64(b); xs[b - 6]` keeps `b` an `i32`.
-* **Within kind, except a float store.** An integer literal becomes only a wider integer (`i32`
+* **Within kind.** An integer literal becomes only a wider integer (`i32`
   → `i64`), a float one only `f32`/`f64`. A destination of the other kind widens at that use as
   it always did, and the binding keeps its type — `takeF64(b); print(b / 3)` stays integer
   division. Such a destination still vetoes a choice the binding could not widen from:
   `take64(b); takeF64(b)` keeps `i32`.
-* **A float stored into an integer literal `let` joins it** (owner ruling, 2026-11-15, reversing
-  the clause above for stores: ruling 4.3's one join rule applied to a literal `let`'s stores). A
-  store of a typed float that holds the literal exactly makes the binding that float — `let t =
-  0; t = t + 1.5` is `f64`, `t = f` with `f: f32` is `f32`. A float literal stored, whole or
-  beside the binding (`t = t - 0.1`), adopts a typed float stored there and makes it `f64` only
-  where none is (`t = f; t = t - 0.1` is `f32`, D16490). A float that does not hold the literal
-  exactly keeps the refusal (`let t = 16777217; t
-  = f`). In an un-annotated generic, a store of the parameter's hole (`t = t + xs[i]`, `for x in
-  xs { t = t + x }`) types the binding as that hole, so each call's pin decides: `sum([1, 2])` is
-  `i32`, `sum([1.5, 2.5])` is `f64` (D16293). Integer-only stores keep the integer widening.
+* **A float stored into an integer literal `let` is refused** (owner ruling 2026-12-05, above;
+  it supersedes the owner's ruling of 2026-11-15 that such a store joined the binding to the
+  float). Within the float kind, a store still joins: a float literal stored, whole or beside the
+  binding (`t = t - 0.1`), adopts a typed float stored there and makes it `f64` only where none
+  is (`t = f; t = t - 0.1` is `f32`, D16490). In an un-annotated generic, a store of the
+  parameter's hole (`t = t + xs[i]`) types the binding as that hole, so each call's pin decides
+  its WIDTH within its kind (D16293). A pin of the other kind is refused at that call: the
+  owner's 2026-12-05 words are general ("Kind comes from spelling, width from uses. A binding
+  never changes kind"), and they are applied to generic pins by the coordinator, 2026-12-05,
+  superseding D16293 for the cross-kind case; the owner may overrule: `sum([1.5, 2.5])` over an accumulator spelled `0` is refused with the same
+  hint (write `0.0`, or annotate). An exception would make a binding's kind depend on its caller,
+  which is what "a binding never changes kind" removes; one rule everywhere beats a rule and a
+  carve-out. Integer-only stores keep the integer widening.
 * **Vetoes keep the default.** A float-literal operand (rules out `i64`), a bitwise operand (an
   integer) and `==` with an integer literal (rules out `f32`) choose nothing; when the chosen type
   would break one, the binding keeps its literal's own type rather than being refused.
@@ -9809,6 +9855,9 @@ tree read stays an editor reference.
 * A float constant at an integer destination — a binding, argument, return, field or list
   element — is that integer when it is a whole number (`2.5 * 4` is `10` at `i64`); otherwise it
   is refused as any float there is.
+  **Superseded 2026-12-05** (coordinator, applying the owner's 2026-12-05 ruling that a binding
+  keeps its kind; OPEN-QUESTIONS Q7 (b), below): a float constant never reaches an integer
+  destination implicitly, whole or not (D18499).
 * An integer constant at `f32` or `f64` is taken as an integer literal is: when that float holds
   it exactly, and refused otherwise (D1890's rule; a VL integer literal does not round).
 * **A float constant folds in IEEE-754 (owner, 2026-11-15, lane O's spec question 9; this
@@ -9818,7 +9867,8 @@ tree read stays an editor reference.
   0.30000000000000004, `1.5 % 0.1` is 0.09999999999999992, `(1.5 % 0.1) / (2.5 % 0.1)` is
   1.0000000000000007, and `1.0 + 1.0/9007199254740992.0` is `1.0`. A float zero keeps its sign
   (`0.0 * -1.0` is `-0`). The integer part of a mixed tree still folds exactly, and a float
-  result at an integer destination is still refused unless it is whole. A tree initialising a
+  result at an integer destination is still refused unless it is whole (superseded 2026-12-05:
+  a float result never reaches an integer destination implicitly; OPEN-QUESTIONS batch 1, Q7). A tree initialising a
   binding annotated `f32` folds in `f32` arithmetic; at any other `f32` use the fold sees no use
   type, so the double result rounds once more to `f32` (D16414, open).
 * **Precision.** Integers are exact to 512 bits, past which the expression is a check error
@@ -10647,7 +10697,7 @@ from U2: `i32 ↔ u32` has no lossless edge.
 Questions U5–U14 of the design doc are not yet ruled. Nothing here is built.
 
 
-## A positional argument lands at its written index (Q8, committee on owner delegation, 2026-10-11)
+## A positional argument lands at its written index (Q8, coordinator ruling, 2026-10-11)
 
 **The rule.** A positional argument may follow named ones only when every named argument
 before it sits in its own parameter position. Naming a parameter that a positional argument
@@ -10676,6 +10726,10 @@ The committee voted 2–1 for this option, amended from the open question's (b)
 (`docs/spec/OPEN-QUESTIONS.md` Q8). The checker does not enforce it yet (D4061).
 
 ## `is` tests whether the value fits the type (owner ruling (A), 2026-10-10) — D3885
+
+> **Amended by Q2(a) (owner ruling, 2026-12-05).** A record value with every field of the tested
+> record and more fits it; the declared-type clause (D4058) and the contained-arm hint are
+> superseded as the entry "Record `is` holds by width" states.
 
 **The rule.** `v is B` asks whether the value `v` holds fits `B` structurally, not which type
 `v` was declared at or built as. With `A = { x: i32 }` and `B = { x: 1 | 2 }`, a value
@@ -10854,6 +10908,10 @@ spelling for passing an import on, `export { x } from "m"`, and the refusal name
 The questions and options are `docs/internals/modules-design.md` §2.1.1.
 
 ## No prelude: every library name is imported (owner ruling O7, 2026-10-07)
+
+**Partly superseded 2026-12-05 (owner):** a method call on a list or a string finds its std
+home module's exports with no import (§"A list's and a string's methods come from their std home
+module"). A free call still needs the import, and this section stands for it.
 
 **The rule.** No default prelude and no configurable one. Every library name, `std:str`'s
 and `std:array`'s included, is imported explicitly. The ambient names a module sees with
@@ -12368,7 +12426,9 @@ a warning for a discarded pure tail, and whether callbacks get an exception.
   `return`. A call at the tail is never warned.
 - **A3.** No callback exception: a lambda's block body returns a value only through `return`.
   Where the expected function type wants a value, the valueless block is a type error at the tail,
-  with the same `--fix`.
+  with the same `--fix`. (Note, spec review 2026-12-05, not the owner's words: this departs from
+  Kotlin, whose lambdas return their last expression; Kotlin's split above holds for its
+  functions.)
 
 ## A radix literal is a bit pattern in an integer context and its value in a float context (2026-11-15) — spec 4.1, 4.2, D16390
 
@@ -12455,6 +12515,11 @@ that no argument binds. For `const k: (x: f64) => f64 = sel(gid)`, with `sel<A>(
 `1.5`. D9073's annotated-destination face is to be re-graded under this rule.
 
 ## A literal `let` joins to a float store (2026-11-15) — D16293 (a), 4.3 at stores
+
+**Superseded** by the owner's ruling of 2026-12-05 ("A literal binding takes its type from its
+uses", "A binding keeps its kind"): a float store into an integer literal `let` is refused. The
+generic cross-kind case below (`sum([1.5, 2.5])`) is refused too, by the coordinator's extension
+of that ruling (2026-12-05), which the owner may overrule. Kept for its history.
 
 **Ruled by the owner 2026-11-15: option (a).** Spec 4.3's adoption rule applies to stores as it
 does to joins. A `let` initialised by an integer literal and stored a float takes the float type:
@@ -13901,6 +13966,10 @@ default (D18003). Ruled by the coordinator on lane COV-CALL's finding.
 
 ## A record that fits no arm of its union exactly takes the arm it was delivered at (coordinator ruling, 2026-11-29) — D17977
 
+> **Amended by Q2(a) (owner ruling, 2026-12-05).** The arm choice stands, but `is` is no longer
+> true for the chosen arm alone, and outside a union it is no longer exact fit: it holds of every
+> arm assignable to the tested record (entry "Record `is` holds by width").
+
 `is` and `match` over a record value of a union U assign it one arm, in three tiers. An arm that
 fits the value exactly wins, as before: the owner's D3885 ruling ("`is` tests whether the value
 fits the type") stands, and so do D3235 and D17440. Otherwise the value takes the arm its static
@@ -14106,7 +14175,7 @@ extending the reserving arm, a third arm), the box stays refused with a sentence
 dispatch per arm read) would change the rep of every reader of the arm, for the same result. A
 phantom field in the reserving arm's VL field list would put a field no program wrote in front of
 every field iterator (about 330 references). The id's template already centralises what a slot
-past the id means. The corpus has one lifted conflict set (`scripts/arm-set-census.ts` over
+past the id means. The corpus has one lifted conflict set (`scripts/arm-set-census.ts` (removed in #11801) over
 tests/cases, the distilled cells and named: 1 lifted of 23 conflict-set shapes), so the cost, one
 reserved slot per object of the reserving arm, falls in that one program.
 
@@ -14619,7 +14688,7 @@ Conditions:
    fnrep-design §2.7 R2a arm whose hold count is already 0, in §2.7 order. Then R2b, R2c, R2d,
    then R3, then R4. R3 waits until no class it decides is held (after R2d); fnrep-design §4 is
    corrected to say so.
-3. `$VL_TEST_FNREP_FAULT=6` (the off switch) and `scripts/fnrep-flip-check.sh` stay until R3: while
+3. `$VL_TEST_FNREP_FAULT=6` (the off switch; `$VL_TEST_FAULT=fnrep=6` since V1a) and `scripts/fnrep-flip-check.sh` stay until R3: while
    R2b–R2d delete arms, the on/off A/B is the bisect tool. The R3 PR deletes them.
 4. The 19 late tag rows the re-type marks (`fnTagMarkSwap`, a decision the override makes late by
    design) join the price. They are counted only by the `fnrep` re-type ratchet (baseline 19, may
@@ -14793,6 +14862,12 @@ right) rep pair. A child pair calls its own `$eq`, so a recursive record termina
 
 ## A union is equatable when every member is; maps compare as key sets (owner rulings, 2026-12-04) — ISSUES-8
 
+The owner's words: "For maps I agree. == does not care about field order. === is for the literal
+same object in memory." and "Yes on unions of records." So `==` compares by value and ignores a
+map's insertion order (a map is a set of key-value pairs), and `===` is reference identity. This
+replaces the earlier position that a map has no defined value equality. The compiler still
+refuses `==` on maps (D18495). Spec: expressions.md E3.1.
+
 `isEquatable`'s union arm changes from "only a literal union's one cell" to "equatable when every
 member is", so a union of records compares. The equality generator compares two union values tag
 first (different tags are unequal), then recurses on the matching arm pair; a union against a
@@ -14809,3 +14884,574 @@ concrete value is a tag test, then the payload.
   size check, then a lookup per key, recursing on the value pair); otherwise they wait.
 
 **Ruled by** the owner (2026-12-04), both rulings, relayed by the coordinator.
+
+## An arm after `_` in a `match` warns, as a redundant arm does (2026-12-04, coordinator ruling)
+
+It reverses two clauses of §"`match` over an integer scrutinee" (D1572): duplicate arms and an arm
+after `_` were check errors there.
+
+A redundant arm, one an earlier arm already covers (`16` then `0x10`), is a `dead-test` warning by
+the owner's ruling of 2026-11-12 ("An impossible test is an error only by its declared types",
+under "A call that may reassign a narrowed binding ends the narrowing"). An arm after `_` is the
+same case, and is reported the same way ("redundant match arm: … is already covered, so this arm
+never runs"), and the program builds. Refusing it would be a refusal with no contract behind it:
+the program is legal and means exactly what it says. docs/spec/statements.md S7.7 states it; an
+arm after `_` is still refused today (D18491).
+
+**A `_` after arms that cover every member is unreachable and warns** (coordinator ruling,
+2026-12-05). It would silently absorb a member added to the type later, defeating the
+exhaustiveness check that would otherwise report the new member, as Rust's `unreachable_patterns`
+does for an arm after a catch-all. Today it is silent (D18509).
+
+## Operator admission: the ten spec cells (coordinator rulings, 2026-12-05)
+
+From ISSUES-9's op-admission design (`supports(ty, op)`), where the spec was silent or
+contradicted itself:
+
+1. A literal type, and a literal union of one base, admits exactly its base's operators, and
+   the result has the base type (types.md T3.7), except `==`/`!=` against a literal the type
+   cannot hold, which the owner's D2198 refuses ("A `const` literal is never compared with a
+   literal it cannot equal").
+2. Every numeric primitive renders in an interpolation hole, `f32` included (lexical.md L7.3a).
+3. Ordering is defined on two numbers, or two strings, literal strings and unions included
+   (expressions.md E3.3). Over a numeric union it dispatches per member pair, per the owner's
+   2026-09-30 ruling ("Runtime numbers of different types join as a union, and operators dispatch
+   per member"), and so does `==`; a pair that cannot meet refuses the operator. The first version
+   of this item refused `i64 | f64` outright, which contradicted that ruling; the coordinator
+   withdrew it (2026-12-05).
+4. `T | null` is a key when `T` is a key type (types.md T7.3). A float key (`f32` or `f64`)
+   compares by SameValueZero (2026-12-02, #11302, extended to `f32`), and a composite key compares
+   component by component by the key relation, so a record holding NaN is found: key equality is
+   compositional, one relation for every key type.
+5. Maps follow the owner's 2026-12-04 ruling above.
+6. A string's `.length`, `s[i]`, `slice`, `bytes()` and `cpLen()` (a built-in method) are stated
+   in the spec (types.md T1.7).
+7. `==` on functions is the owner's rule (2026-09-01, extended 2026-11-14 to every position,
+   D15975), not a ruling here; the spec states it (types.md T8.4).
+8. A set has no index; `==` on sets is order-insensitive, by the same reasoning as the owner's
+   map ruling; a set is a key when its element type is (types.md T7.2, T7.3).
+9. Every operator on `T | null` is refused until narrowed, except `==`, `!=`, `===`, `!==`,
+   `??`, `?.`, `is` and a cast (types.md T5.1).
+10. `boolean` and record keys are allowed; `u8` is not a key, being storage-only (types.md
+    T7.3, T1.3).
+
+## A float renders as the shortest decimal that reads back at its own width (coordinator ruling, 2026-12-05)
+
+A float renders, in an interpolation hole or through `print`, as the shortest decimal that reads
+back as the same value at its own width, so `0.1 as f32` prints `0.1`, not its `f64` widening
+`0.10000000149011612`. Prompted by the owner's `print(0.1 as f32)`. The compiler renders an `f32`
+at `f64` width today (D18496); the change is ISSUES-9's. Spec: lexical.md L7.3b.
+
+## OPEN-QUESTIONS batch 1: five spec questions (coordinator rulings, 2026-12-05)
+
+The spec's open questions (`docs/spec/OPEN-QUESTIONS.md`) Q7, Q13, Q15, Q14 and Q5, each ruled on
+the options and witnesses there. The owner may overrule any of them.
+
+* **Q7 (b): a float-spelled literal never reaches an integer type implicitly.** This applies the
+  owner's 2026-12-05 ruling that a literal's kind comes from its spelling and a binding never
+  changes kind. `const a: i32 = 1e3`, `const c = 1e3; const b: i32 = c`, `1e3 * 1` at `i32` and
+  `2.5 * 4` at `i64` are all refused; write the integer, or convert with `as`. One rule, with no
+  exception that depends on the value. It supersedes the whole-number clause of "Exact constant
+  arithmetic" (above). Today the `const` and arithmetic spellings are accepted (D18499). Spec:
+  types.md T2.4.
+* **Q13 (a): a literal-zero integer divisor is an error**, whatever the dividend, as `step 0` is.
+  The division never yields a value, and today whether `x / 0` is legal depends on whether `x` is
+  constant. Today a non-constant dividend only warns (D18501). Spec: diagnostics.md D6.4.
+* **Q15 (c): one name per operation, same-name re-exports kept.** `std:fmt`'s `padLeft`, a second
+  name for `std:str`'s `padStart`, is retired with a refusal naming `padStart` (std has no
+  deprecation, so the compiler names the replacement); `std:fmt`'s re-exports of `split`, `join`
+  and `repeat` stay, since they add no second name. The change goes through the std-api-reviewer
+  agent. Spec: std.md STD3.2.
+* **Q14: (b) for `std:test`'s `vlt*`, (c) for `std:seed`'s `stdSmoke`.** The runner protocol stays
+  importable but is outside std's contract, so it may change without the replacement refusal;
+  `stdSmoke` has no user and is retired (the owner then retired all of `std:seed`, #11927). A third
+  visibility level for one consumer is not added.
+  Spec: std.md STD3.4.
+* **Q5 (b), as the design: boolean and negated integer literal types.** `true`, `false` and a
+  negated integer literal are types, and `match` takes `true` and `false` as patterns, exhaustive
+  over `boolean`. Why: `{ ok: true, … } | { ok: false, … }` is the common shape of a result record
+  and needs a boolean literal discriminant, and a negative literal is already one constant
+  everywhere else. Not built: both are parse errors today (D18502), and the work is queued behind
+  the generalisation work, per the owner's direction against additional features. Spec: types.md
+  T3.2.
+
+## OPEN-QUESTIONS batch 2: four spec questions (coordinator rulings, 2026-12-05)
+
+**Q12 superseded 2026-12-05 by the owner's (b)** (§"An import cycle is allowed when no top-level
+code reads across it").
+
+The spec's open questions Q12, Q9, Q6 and Q1, ruled on the options and witnesses in
+`docs/spec/OPEN-QUESTIONS.md`. The owner may overrule any of them.
+
+* **Q12 (a): every import cycle is refused, for now.** Option (b), a cycle allowed when no
+  module's top-level code in it reads a binding imported across the cycle, with its modules run
+  in the order the entry's imports first reach them, is the rule to adopt when a consumer asks;
+  adopting it changes no program that compiles. Why: refusing is the two-way door, no consumer
+  has asked for a cycle, and the workaround is one module. Spec: modules.md M6.2.
+* **Q9 (b): a constant `a until a` is accepted** and runs zero times. Only a contradicted
+  direction (D1588) or a zero step is refused: D1588 refuses a confidently wrong order and names
+  the fix, and an empty range has neither. Spec: statements.md S5.3.
+* **Q6 (a): `=>` is one token**, so `= >` is refused as `= =` is. Every other multi-character
+  operator is one token. Today the space is accepted (D18503). Spec: lexical.md L9.1.
+* **Q1 (a): line comments only.** `/*` is refused with "VL has no block comments; start each line
+  with `//`"; today's "expected an expression but found SLASH" is the defect (D18504). Why: one
+  comment form keeps `vl fmt`, `///` doc comments and the comment lints simple, and every line
+  tokenises out of context, as Zig chose. Spec:
+  lexical.md L2.2.
+
+## Read-only record fields; `readonly R` is sugar for every field (owner ruling and coordinator rulings, 2026-12-05) — D2101
+
+**The owner's ruling (2026-12-05):** "readonly on the record would be sugar for applying to every
+field", with per-field `readonly`, e.g. `{readonly foo: i32 | string}` accepting an existing
+`{foo: string}`.
+
+**The coordinator's rulings completing it (2026-12-05; the owner may overrule):**
+
+1. The primitive is per-field `readonly`: `{ readonly foo: T }`. A read-only field is set at
+   construction and never written through that type. It is a view, not a freeze: other types
+   holding the same value may still write it.
+2. `readonly R` is sugar for `R` with every field read-only (the owner's ruling). It is shallow:
+   `R`'s own fields, not a nested record's.
+3. One rule for every container: `readonly` marks a container's own slots. For a record that is
+   its fields; for a list its elements and shape (today's `readonly T[]`); for a map its entries
+   and for a set its members, as design.
+4. Variance: `{ foo: S }` passes where `{ readonly foo: T }` is expected when an `S` converts to a
+   `T`, never the reverse. An existing record is not delivered to a writable field that stores
+   differently (D2996, "Record covariance: only a fresh value widens"); within one storage,
+   D2060's reads-only rule applies.
+5. It gives D2060's reads-only rule a spelling: the promise lives in the type, so a later write in
+   a body is refused at that write. D2060's rule stays. A9 stays open for what remains: read-only
+   parameters inferred from a body's writes (D-Q4 (c)), with no spelling.
+6. Once built, the permitted deliveries, the shallowness and "not a freeze" are one-way: a deep
+   or freezing read-only would be a new spelling, not a change to this one. It extends "Variance
+   and exactness: inferred, with no annotation surface in v1", as `readonly T[]` did for lists.
+
+It builds on the owner's F5 ruling (2026-09-22, `docs/internals/property-access-design.md`,
+review D-Q4 (c)): `{ readonly x: T }` is a bound satisfied by fields and getters, specialised per
+type with no adaptors, and a position that is not specialised is refused. That specialisation,
+not a run-time view, is the mechanism; "view" here means only "not a freeze".
+
+**Status.** Lists only today. Fields, the record sugar, maps and sets are not built, and not
+scheduled. The owner (2026-12-05): "the readonly is just spec work; we don't need to implement it
+anytime soon (until someone asks, basically; or if we run out of things to do)". When built, they
+wait on the representation, since a read across different storage must not copy (D2162). D2101
+records the work, with the parse errors, and is in no lane's queue. Spec: types.md T4.9.
+
+## A list's and a string's methods come from their std home module (owner rulings, 2026-12-05)
+
+**Ruled by the owner 2026-12-05.** Recorded by DOCS-1 from the coordinator's relay.
+- **Home modules: yes.** A method call `x.f()` on a built-in type finds the exports of that
+  type's std home module with no import: `T[]` and `readonly T[]` go to `std:array`, and `string`
+  to `std:str`. The caller's names in scope win, and a free call `f(x)` still needs the import.
+  This supersedes A′ (2026-10-03, "built-in methods are storage operations only") and O7
+  (2026-10-07, "stay explicit") for method calls only.
+- **Elevation.** A type's methods are everything its home module exports, re-exports included,
+  whose `self` parameter accepts the receiver. A home module may define a method directly (a
+  one-line wrapper over an intrinsic, say) or re-export one, and need not be a barrel file. The
+  owner's words: "A, which is B + pulling re-exports? I'm not saying all of them should be barrel
+  files; some of these std methods will just be single line drops to intrinsics".
+- **Numbers and booleans.** Numbers have no home module yet; a later `std:math` redesign may add
+  one. Booleans have none.
+
+It extends type-bound UFCS (§"UFCS is never implicit", partly superseded 2026-09-07), which
+searches a named type's declaring module, to the built-in types, which have no declaring module.
+Not built yet: spec expressions.md E11.4 carries it as planned.
+
+**A name in scope whose `self` is declared with a first-parameter class disjoint from the
+receiver's (O1's classes) does not stop the search (coordinator ruling, 2026-12-05; the owner may
+overrule).** An un-annotated or generic `self` keeps the call, as under D1984. (The class
+wording, in place of "cannot accept", is spec review's: an acceptance test is the one D1984
+rejected.) It builds on the owner's D1984 (2026-09-22) and O1
+(2026-10-07) and on the home-module ruling above; the coordinator ruled the extension. A scope
+name whose `self` accepts the receiver always wins, as D1984 requires, so nothing that applies is
+silently bypassed. A scope name whose `self` is declared with a class disjoint from the receiver's
+is not a candidate, so stepping past it hijacks nothing. This is O1, same-name functions with
+disjoint first parameters
+told apart at `x.f(…)`, applied across the boundary between scope and home module. D1984's
+newtype clause is unchanged. The example is the collision O7's memo named:
+`import { lastIndexOf } from "std:str"`, then `xs.lastIndexOf(1)` on an `i32[]`, reaches
+`std:array`'s `lastIndexOf`; today it is refused with "no method 'lastIndexOf' for i32[] — the
+free function `lastIndexOf` takes `self: string`".
+
+## `is A` holds of a record with more fields than `A` (owner ruling, 2026-12-05) — OPEN-QUESTIONS Q2 (a), D18523
+
+**Ruled by the owner 2026-12-05: (a), width fits**, after both arguments (OPEN-QUESTIONS Q2).
+- `x is A` holds of any record value assignable to `A`, extra fields included. This is the
+  reading D3885 left open ("`is` tests whether the value fits the type, not the declaration it was
+  built from"), extended to width.
+- Narrowing removes every arm assignable to `A`. After `if v is A { … } else { … }` over `A | B`,
+  where `B` is `A` with more fields, the else branch has neither arm.
+- An arm made unreachable by an earlier, wider test draws the owner's `dead-test` warning
+  (2026-11-12, §"AN IMPOSSIBLE TEST IS AN ERROR ONLY BY ITS DECLARED TYPES": a test impossible
+  only by flow), so a program tests the specific type first. `contained-arm-is-test` keeps its
+  meaning, a test of a type contained in another arm (coordinator, 2026-12-05: one code, one
+  meaning). (The coordinator first ruled a new hint code; spec review found `dead-test` already
+  covers the case at warning severity, and an owner ruling outranks a new code.)
+
+Why (the recommendation the owner took): every value that enters `A | B` then answers at least
+one test, so the fall-through is sound. Under (b), exact field sets, a `C = { x, z }` delivered to
+`A` fits no arm and the fall-through reads a field the value lacks.
+
+Not built: today `is` answers by the arm a value entered at (D18523).
+
+## The intrinsic surface (coordinator rulings, 2026-12-05; one owner direction)
+
+**Ruled by the coordinator 2026-12-05**, not the owner, except where marked. The reasoning is the
+majorities of a five-panelist debate the coordinator ran, and two premises of the entry
+"Single-instruction numeric operations are compiler intrinsics, spelled as bare free functions,
+and shadowable" (§"Memory, runtime & object model") that do not bind this plan. "A std function
+needs a body": once the intrinsics live in a module, std re-exports or forwards to them (today an
+`export { sqrt }` with no `from` is refused). "VL has no overload resolution": still true for a
+plain call, since O1 chooses between same-named functions only at `x.f(…)`, but a re-export keeps
+the intrinsic's own width rule (a forwarding function keeps it through an open parameter), so
+none is needed. (The premises' wording was corrected in spec
+review, 2026-12-05.)
+
+1. **`print` stays ambient for now**, as the bootstrap output. **Owner direction (2026-12-05),
+   with no target date:** "print I eventually want to kill TBH, once we have an io std or something." It
+   is retired once a std io module exists.
+2. **The 24 plain numeric and bit names** (`abs` … `copysign`, `clz` … `geU`, and `f32bits`,
+   `f32fromBits`, `f64bits`, `f64fromBits`) leave the ambient set when the `std:math` home-module
+   redesign lands. Until then they stay ambient.
+3. **The compiler floor moves to a reserved module `vl:intrinsics`.** Its names keep the `__x__`
+   spelling. Any module may import it for now, with no stability promise; it becomes std-only once
+   std offers trap or panic, raw memory and call-site operations. `__callsite__` stays ambient, as
+   a language form. Declaring any `__x__` name stays refused. **What `__x__` means (coordinator
+   ruling, 2026-12-05):** compiler-provided, not expressible in VL; it does not mean private.
+   Stability comes from location: the one ambient `__x__`, `__callsite__`, is a specified, stable
+   language feature, and an `__x__` imported from `vl:intrinsics` is unstable plumbing.
+   `__callsite__` keeps its name: the dunder marks position-dependent magic, like C's `__FILE__`
+   and Swift's `#file`.
+   **One intrinsics module, one spelling (coordinator ruling, 2026-12-05):** every intrinsic lives
+   in `vl:intrinsics` under its `__x__` name, the numeric ones that are plain-named today
+   included; there is no second, plain-named intrinsics module. `std:math` gives the plain name
+   by a renaming re-export if the language has one when the move lands, and otherwise by a
+   one-line forwarding function, which `-O` inlines. (Spec review note: VL has a renaming
+   re-export today, `export { inc as plus } from "./a"`, modules.md M4.) Why: two homes for one floor double
+   the surface the std-only restriction later has to close.
+4. **`Map` and `Set` stay ambient**, as type constructors. **`fromCodePoint` and
+   `fromCodePoints` move to `std:str`.**
+
+None is built; spec modules.md M5.3 carries each as planned. A compiler lane follows the
+home-module build.
+
+## An unannotated `let` with no initialiser is typed by definite assignment (owner ruling, 2026-12-05) — S2.3 (a), D18524
+
+**Ruled by the owner 2026-12-05: (a).** The owner's words: "We can def. just do a for now". It
+builds on A-definite-assign (§"Types & semantics": an uninitialised `let x` is non-null and
+definite-assignment-checked). Its assignments follow the reassignment rule (S2.4, the
+complete-type pin), so the only joins are widening within a numeric kind and `null`.
+- An unannotated `let x` with no initialiser is allowed.
+- Reading `x` before every path has assigned it is a compile error.
+- `x`'s type is the join of its assignments.
+- **The reassignment rule (coordinator rulings, 2026-12-05).** The assignments follow exactly
+  today's reassignment rule (S2.4, the complete-type pin): a literal adapts, widening within its
+  numeric kind as a literal-born `let` does (T2.5); a typed value pins the type, so two typed values
+  of different types are refused (an `i32` then an `i64`, as `let x = a; x = b` is today); `null`
+  joins in, per A-infer-null (`let x; if c { x = null } else { x = 1 }` is `i32 | null`). An integer
+  and a float, or `i32` and `string`, are refused; a record follows the same rule. Why: one rule for
+  a binding's type wherever its first value comes from, and the reversible choice, since a
+  cross-kind union can be admitted later. The owner's (a) settled definite assignment against implicit
+  `null`; the cross-kind detail is the coordinator's.
+- There is no implicit nullable: `null` is written, `let x = null` or `let x: T | null`.
+- A closure that captures `x` before `x` is definitely assigned is refused: the closure would read
+  `x` before its type, the join of its assignments, is known. (An annotated `let x: T` keeps
+  today's rule: the capture checks, and a read through it before assignment traps.)
+
+Not built (D18524); it builds after the hole-inference generalisation.
+
+## `for c in s` over a string stays (owner ruling, 2026-12-05) — S5.7
+
+**Ruled by the owner 2026-12-05**, reaffirming the strings design (`for cp in s` is the canonical
+loop, `docs/guide/strings-design.md`; the owner ruled `s.codePoints()` the same walk on
+2026-10-04): "K, let's keep the functionality". Refusing the
+loop was considered the same day (D18525, withdrawn) and dropped: Go has the same split (`range`
+yields code points, `s[i]` a byte), removing the loop breaks existing programs, std included, and
+a future character type can fix the bare-`i32` element without touching the loop.
+
+## A labelled block keeps its tail value; a loop stays break-only (coordinator ruling, 2026-12-05)
+
+**Ruled by the coordinator 2026-12-05.** The owner asked whether labelled blocks should lose
+their implicit tail value, then said "Up to you; decide based off first principles".
+- A labelled block's value is its last expression or a `break @B v` (spec expressions.md E13.4).
+- A loop's value comes only from `break` (spec statements.md S6.4); finishing normally gives `null`.
+
+Why, from the 2026-11-14 return rule's own principle (§"A function's block body returns a value
+only through `return`"): a tail value is implicit only where the position states the intent. A
+labelled block in value position (`const v = @B { … }`) runs exactly once, like an `if` arm, so
+its tail is the intended value; in statement position its tail is discarded, as in any void
+context, so an accidental tail cannot silently change an inferred function result. A loop body
+runs zero or more times and has no single tail. Keeping the labelled block's tail is the status
+quo, so no program changes. This is Rust's camp (labelled blocks carry their tail; loops other
+than `loop` yield only through `break`), and Zig's labelled blocks yield only through `break`.
+
+## An import cycle is allowed when no top-level code reads across it (owner ruling, 2026-12-05) — OPEN-QUESTIONS Q12 (b), D18542
+
+**Ruled by the owner 2026-12-05: (b).** Asked "Why don't we support proper cyclic imports … maybe
+to a limited extent?", and offered (a) refuse every cycle, (b) limited cycles and (c) full cycles
+with initialisation-order analysis, the owner answered: "On your question, I agree with b." It
+replaces the coordinator's (a) of the same day (§"OPEN-QUESTIONS batch 2: four spec questions").
+- Every module in a cycle may declare functions and types that refer to each other freely.
+- No top-level statement or initialiser of a cycle member may refer to a binding of another member
+  of the same cycle, directly or through a function call: one conservative static check on the
+  module graph. A violation is refused at the reference, naming the cycle.
+- Run order is M6.1's deterministic import order, a module reached again while it is still
+  running not being run again; with no read across the cycle at initialisation, only output order
+  is observable.
+- Camp: between Go (every import cycle is illegal) and JavaScript (any cycle, with run-time errors
+  on a read too early).
+
+**What "reads across" means (coordinator, 2026-12-05, clarifying the owner's (b)).** The check is
+the within-module init-order check (§"Initialization order: a read before the initializer is an
+error, and the goal is a compile error"; `docs/internals/init-order-design-2026-11.md`) with its
+transitive read set spanning the cycle's modules, not a separate mechanism. A within-module read
+traps today and becomes a check error when that check lands; cycles wait on the same check, and
+afterwards a read across a cycle is refused exactly as a within-module read is.
+- "Functions and types may reference each other freely" means declarations: `function` and type
+  declarations. A value binding is not one.
+- "Reads across" is transitive through calls: top-level code in a member may not reach a value
+  binding of another member, directly or through any function it calls.
+- Naming a declared function without calling it is allowed.
+- A call whose callee cannot be resolved statically (an indirect call) is refused: the
+  conservative choice, easy to loosen later.
+- **A `const` bound to a bare lambda literal gets a declaration's timing (owner ruling,
+  2026-12-05, (a): "I guess a").** Naming or calling it across the cycle is treated as for a
+  `function` declaration, and what its body reads is still checked transitively. A `const`
+  bound to a bare literal is read as the literal (spec S3.1) and crosses the cycle freely. Any
+  other initialiser stays a value binding.
+
+Sound by construction, and it can widen to (c) later without breaking a program. Not built
+(D18542); low priority, behind the IR plan.
+
+## Migration notes are removed at v1 (owner ruling, 2026-12-05)
+
+**Ruled by the owner 2026-12-05**, prompted by the refusal "undeclared identifier 'toString' —
+`toString` is not a builtin any more": "We should plan to wipe these warnings when we hit v1 (then
+we can accrue them again)".
+- A migration note is the tail of a diagnostic that names a removed or renamed spelling ("is not
+  a builtin any more", "was renamed to", "is no longer a label"). It is transitional.
+- Every migration note is deleted at v1. Notes added after v1 accrue afresh until the next major
+  version.
+- **Coordinator addition (2026-12-05):** every migration note carries one uniform marker, so the v1
+  sweep is a single grep; lane DUP-1 marks the code sites.
+- The spec quotes a refusal without its migration note, since the spec states the stable message
+  (spec diagnostics.md, preamble).
+
+## Function place classes are a check-time fact with one producer (`place-sig`) — FNREP-9
+
+The functions a call through a held value may run are decided once, at check, by one class
+analysis over the module's moves (`setOf`). Call-result typing, write effects and the sharing
+check's freshness question all read it; storage stays FNREP's emit-time decision.
+
+- Why at check: a call's result type is part of the program's static meaning. A type deferred to
+  emit would let the check accept a consumer it has not typed, which is clause 1 by construction.
+  A "maybe" type taken from every function whose type fits is sound but non-local: an unrelated
+  declaration could change a call's type elsewhere.
+- One producer: the existing per-binding target walks (`callFnValueDecls`), the type-carried set
+  (`elabFnSetOf`) and `fnTagDecide`'s set half become readers of `setOf` and are deleted in its
+  reader switch. A type-fitting set used beside `setOf` for effects would have been a second
+  producer: an architecture review of the proposal found that, and the first draft was amended.
+- Places are per instance (per call signature for a hole or generic parameter), never per
+  template, so one generic's callers do not join their members.
+- Module boundary: sets are module-local. An exported or imported place is seeded with its
+  declared type's fitting set, or is opaque where an import can supply a member, so a module's
+  check depends only on its source and its imports' interfaces and the cache keys do not change.
+- The union-find is one module shared with FNREP's emit walk and the list-element fact.
+
+**Ruled by** the coordinator (2026-12-04, amended 2026-12-05 on the architecture review). The
+owner may overrule.
+
+## The IR inliner's statement budget is 16 — PERF-4
+
+The general inline rule (`compiler/ir_inline.vl`, #11835) copies a same-module callee whose body
+holds at most `INL_BUDGET = 16` statements.
+
+- Why a budget, not a size model: the copy is lowered by the same exhaustive lowering as the
+  callee, so its cost is its statement count; binaryen's own inliner still runs under `-O`.
+- Why 16: it takes the small kernels the pass was written for (spectralnorm −8.5% guest fuel, two
+  view kernels −74% and −35%) at +0.57% self-compile fuel and +0.12% seed, measured under #11835's
+  admission. After the narrowing to `irRecvRow` rows, spectralnorm's fuel and self-compile fuel
+  are unchanged; the view kernels were not re-measured. A larger budget buys bigger copies the
+  measured kernels did not need, at more compile cost.
+- A field read is copied only where the callee's own lowering reads it at a row (`irRecvRow`), so
+  the copy and the callee read the same row from one producer (architecture review of #11835).
+
+**Chosen by** the PERF-4 lane on measurement; **ruled by** the coordinator (2026-12-05, the
+follow-up to #11835's architecture review). The owner may overrule.
+
+## An empty list has no type in a union with more than one list member (coordinator ruled, 2026-12-04) — ISSUES-7
+
+`vl check` refuses an empty list delivered into a union with more than one list member:
+`const v: i32[] | string[] = []`, and the same `[]` at a return, an argument, an assignment, a
+push, a map store, a record field, a list element, a nested list, or an `if` whose arms are all
+empty. The refusal names the union and asks for a binding annotated with the member.
+
+- Why: the literal names no member, and before this the checker and the oracle both built it as
+  the union's first list member. Unions are sets, so declaration order must not change a
+  program's behaviour.
+- What stays accepted: a union with one list member (`i32[] | string`); a join whose other arm
+  fixes the element (`if c { [] } else { [""] }`); an annotated binding delivered later.
+- Where: the pick is `constrainEmptyD`'s list-into-union arm. It reports each such union to
+  `constrainEmptyExpr`, which refuses at the delivery's node, so every delivery position is
+  covered by one check rather than one per spelling.
+- Not covered: an empty map or set in a union with more than one map or set member, which still
+  takes the first. It is the same question, and is left to a ruling of its own.
+
+**Ruled by** the coordinator (2026-12-04). The owner may overrule.
+
+## Every type mismatch is one sentence from one renderer (coordinator ruled, 2026-12-05) — DIAG-1
+
+A value refused where a type is wanted is said, at every position, as
+`<pos>: expected <WANT>[ (<members>)], got <ACT>[ — <difference or remedy>]`, with a closing
+`note: <Name> is defined at <file>:<line>:<col>` line when WANT has a declared name. One renderer
+(`compiler/check_mismatch.vl`) builds it; a site names its position and never the sentence.
+
+- ACT is the narrowest the source says: the literal as written (`"e"`, `2.5`, `["n", "q"]`), else
+  the type. WANT keeps the author's declared name; a declared union shows its members beside the
+  name while they are short (8 members, one line).
+- A long type gets its one deepest first difference instead of a dump (a missing field, the field
+  or element that does not fit, a literal that is no member, with the closest member only at a
+  real near miss), and at most one more remedy that applies. Never a chain of every note.
+- The LSP carries the same text, plus the note's location as related information: the message has
+  to stand alone, since a reader, human or LLM, cannot hover.
+- Why one form: "expected X, got Y" is the shape both readers already parse, the expansion sits
+  beside the name it expands, and one renderer gives every position the same quality by
+  construction. Pin churn was not a reason either way.
+- Out of scope: arity, and equality (ISSUES-8).
+
+**Ruled by** the coordinator (2026-12-05), prompted by the owner's question about
+`go("e")` against `type Dir = "n" | "s"`. The owner may overrule.
+
+## Record `is` holds by width (owner ruling Q2(a), 2026-12-05) — ISSUES-7, `is-width`
+
+`x is A` holds of any record value assignable to `A`, width included, and narrowing by `is A`
+removes every arm assignable to `A`. Over a union this is one set, the arms assignable to `A`;
+an arm whose fields only meet `A`'s literal sets is in it by a field test. `is`, `as`, narrowing,
+`match` coverage and the contained-arm hint read that set against the stored arm, which the
+delivered-at arm choice still decides (proposal: `docs/architecture/proposals/is-width.md`).
+
+- Why: a value's type is structural, so the test asks whether the value fits, and a wider record
+  fits a narrower one wherever it can be delivered there. Exact-field `is` made a value assignable
+  to `A` fail `is A`.
+- Downward tests: on a lone record operand of static type `A`, `is B` for a wider `B` is statically
+  never. `is` reads the stored arm's static type, never the heap row, so a template and each of its
+  instances answer alike, although a record stored at `A` may be a wider record's reference as a
+  prefix subtype. Over a union it reads the stored arm's membership in `B`'s set.
+
+**Ruled by** the owner (Q2(a), 2026-12-05), relayed by the coordinator. The downward-test choice
+was approved by the coordinator (2026-12-05) on ISSUES-7's design. The owner may overrule.
+
+## A union box's retag is decided by the delivery's two types, not by its rep (coordinator ruled, 2026-12-05) — UNION lane 6, U6c
+
+**The rule.** When a union value is delivered into another union type, the retag it owes is
+`unionRetagOf(source type, destination type)` in `compiler/ir_union.vl`. That covers:
+- each scalar member the destination holds only widened or narrowed;
+- each map member it holds only as another map;
+- each record arm it holds only under the rule's wider arm.
+
+The IR applies that one answer wherever it delivers. It replaces the checker's per-node retag rows
+(`recordWidenRetag`, `recordMapRetag`, applied by the `mapRetag` coercion) and the box plan's
+`retag`, `wideRetag`, `numRebox` and `narrowBox` arms.
+
+**Why types, not reps.** One box rep serves every union: `string | i32` and `string | i64` share it.
+So the IR's conversion step sees source rep equal to destination rep at exactly the deliveries
+that owe a retag, and a rep-keyed injection cannot decide it. Measured on master `2662876316`:
+- **Hook coverage.** The per-node rows fired at 60 nodes, 15 of which never reach the box plan.
+- **Box-plan rule.** At 28 of the 45 nodes that do reach it, the box plan's type rule
+  (`boxRetagArmsOfTys`) missed the retag the rows made: 18 map members and 10 literal-union members.
+
+Two owners with partial coverage each left a gap the other filled. One function of the type pair
+has no gap to fill.
+
+**Not taken.** Carrying member types in the box rep would make the retag rep-keyed. It is larger and
+crosses the rep work of another lane.
+
+**Order.** A report-only shadow first: it compares `unionRetagOf` with today's emitted pairs at every
+union delivery. The switch PR then applies the type-pair retag and deletes the per-node rows' coercion,
+the four box-plan arms and `deliveryRetagHas` with its readers.
+
+## The typed generator exercises inference by erasing annotations, class by class (`gen-erase`) — ORACLE-1
+
+The typed generator (`scripts/oracle/gen_typed.ts`) writes each program at the types it intends and
+then erases annotations by place class, each class legal only where the checker's inference yields
+the intended type (`docs/architecture/gen-erase.md`).
+
+- Why: most open function-storage and template-versus-instance witnesses are typed only by
+  inference over later uses, which a typed-first generator never writes. Erasure keeps the
+  generator's own type as the oracle's intent while handing the place to the checker.
+- A class's check-refusal share is reported per class in the PR that builds it, not gated. A
+  refusal of an erased spelling the design permits is a checker-inference find, filed or attached:
+  gating it would hide exactly the clause-2 finds the class exists to produce.
+- A class whose erasure the design refuses (an annotation the language requires) is kept as a
+  one-cell refusal probe that must stay refused, so the refusal itself stays tested.
+- Each class draws from its own RNG stream, apart from the structure stream, so the pinned set stays
+  stable and a baseline change reads as one class's effect. A first draft shared one erasure stream
+  across classes; the architecture review found that a new class would move an earlier class's
+  decisions, and the streams were split.
+- A `vl check` dump of a place's inferred type, to grade intended against inferred type directly,
+  is future work.
+
+**Ruled by** the coordinator (2026-12-05, approving the proposal and answering its open
+questions; the per-class streams on the architecture review). The owner may overrule.
+
+## An unwritten element contributes nothing to a join that types a list
+
+`xs[0] = (if c { ys[0] } else { x })`, where `ys` is a list nothing has written, types `xs` exactly as
+`xs[0] = x` does: the unwritten element puts no constraint on the join, so the join is `x`'s type.
+
+- Why: the two programs differ only by an arm that contributes nothing, and the neighbouring
+  spelling `xs[0] = x` already types `xs`; reading the join as leaving `xs` unwritten would make a
+  dead arm change the program's `is` answers. Found as gt_s70306_1724, where the oracle disagreed
+  with the compiler; the oracle now takes the join's remaining arm (`interp.ts:textPins`), and the
+  cell is pinned in `distilled/named/` (`oracle-join-write`).
+
+**Ruled by** the coordinator (2026-12-05). The owner may overrule.
+
+## `skFloorReads` kept over a lowering floor rule (coordinator ruled, 2026-12-05) — STACK
+
+An after-effects value's effects are written above a floor of their own, so stackify spills each
+staged value an effect reads through its written-at-use temps (`skFloorReads`). It does not lower
+the floor to let the effect read that value where it waits on the stack.
+
+- Why: an effect is sometimes a frame. An inlined call opens its body before it reads its staged
+  argument, so the lowered floor still faults there
+  (`tests/cases/eval-order/after-effects-inlined-call-effects-read-staged.vl`).
+- A floor rule would need to know whether the effect opens a frame first: a second copy of the
+  inliner's shape, which is worse than the listed gap.
+- The architecture reviewer proposed the floor rule as the smaller change. It was reasoned, not
+  run; built, it fails clause 1 on the reviewer's own neighbour.
+- `skFloorReads` is a listed gap on `docs/architecture/proposals/stackify.md`, deleted by strict
+  ANF, where each effect is its own `let`.
+
+**Ruled by** the coordinator (2026-12-05), on STACK's evidence from #11839. The owner may overrule.
+
+## The stackify marks: four marks, a no-local input, and take-order over constants only (coordinator ruled, 2026-12-04 and 2026-12-05) — STACK
+
+The lowering reads one producer's marks (`compiler/ir_stackify.vl:stackifyMarks`) for where each
+temp and valued out waits: at its use, staged on the stack, written at its `let` into a local, or
+staged and then set into a local (a spill). The non-obvious choices:
+
+- **A spill mark beside a local mark.** A value staged below a statement and then read out of
+  stack order cannot be written at its `let`, because the temps pending before it are written
+  later. It is written where it stages and set into a local there. Two marks would force every
+  such value back to its `let` and reorder the operands before it.
+- **The lowering's no-local cases are the producer's input.** The producer never marks a local
+  the lowering would refuse: a temp a legacy tail re-reads or a `return` writes as a tail call is
+  never written at its `let`, and a temp with no valtype (a closure call's head, a typed `null`, a
+  raw heap) holds none at all. Before this the lowering flipped the producer's mark after the
+  fact, which made it a second decider; an architecture review found that, and the mismatch
+  check that remains is an internal-compiler-error invariant, not a reconciliation. The input is
+  computed lazily: the producer runs once with none, and again only for a variable it marked
+  local that the lowering bars. The bars are a function of the function alone, so this equals
+  computing them up front, without asking every variable's valtype in every function.
+- **Take-order covers constant leading operands only.** A value staged for an operand written
+  after its reader's constant operand takes a local. Counting variable reads too moved values off
+  the stack in programs that ran, because a variable receiver is read where its plan wants it,
+  not where it sits in the operand list. The rule stays narrow until strict ANF makes every
+  operand a `let`.
+- **Retry only inside an equality write.** Any other stack-order miss is a compiler fault. The
+  equality writers keep a retry backstop until equality is one IR op.
+
+**Ruled by** the coordinator (the retry scope and four marks 2026-12-04; the no-local input and the
+gaps on `docs/architecture/proposals/stackify.md`, on the architecture review, 2026-12-05). The
+owner may overrule.

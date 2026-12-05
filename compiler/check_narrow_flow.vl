@@ -1,3 +1,4 @@
+import { explainMismatch, mismatchErrAt } from "./check_mismatch"
 import {
   deadElseVac,
   narPinOpensOf,
@@ -109,6 +110,7 @@ import {
   spreadArgOf,
   stmtAlwaysExits,
   tailValueLeaves,
+  unwrapParen,
 } from "./ast"
 import {
   recPartFitArm,
@@ -355,7 +357,6 @@ import {
   asgLitRhsTy,
   asgTestedPlace,
   cmpLitTyOf,
-  condUnderParens,
   litCmpPlace,
   litCmpTy,
   loopWritePeekTy,
@@ -676,7 +677,6 @@ import {
   crCalleeUnresolved,
   declWriteShapes,
   fnBoundNames,
-  peelParenIx,
   placeRootOf,
   wePartTextOf,
   weTargetShape,
@@ -1119,7 +1119,7 @@ export function objFieldHolesToI32() {
         if fi is FieldInit {
           const v = fi.fiValue
           // A call holding its list result open is written as the `[]` it holds (D18232).
-          const held = v >= 0 && i32ListHas(rtpOpenCallIx, peelParenIx(v))
+          const held = v >= 0 && i32ListHas(rtpOpenCallIx, unwrapParen(v))
           const vt = if v >= 0 && (nodeAt(v) is ArrayLit || held) { nodeTyIxOf(v) } else { -1 }
           if unresolvedHole(vt) { arrDefPinHoleElem(vt) }
           else if v >= 0 { ifNullListFieldPin(v) }
@@ -1741,14 +1741,17 @@ export function judgeNullHoleDeliveries() {
     const t = tyAt(ty)
     if t is TyNullable {
       if t.nInner >= 0 && !assignable(ty, nhDelivDsts[i]) {
-        tErr(
-          "cannot assign "
-            + tyToStr(ty)
-            + " to "
-            + tyToStr(nhDelivDsts[i])
-            + ": this `let` starts as `null`, and a later write makes its type "
-            + tyToStr(ty),
+        mismatchErrAt(
+          explainMismatch(
+            "",
+            -1,
+            ty,
+            nhDelivDsts[i],
+            "this `let` starts as `null`, and a later write makes its type "
+              + tyToStr(ty),
+          ),
           nhDelivAts[i],
+          nhDelivDsts[i],
         )
       }
     }
@@ -1773,12 +1776,10 @@ export function judgeHoleLinks() {
       && !assignable(holeLinkSrcTop[i], holeLinkDstTop[i])
     ) {
       said.push(at)
-      tErr(
-        "cannot assign "
-          + tyToStr(holeLinkSrcTop[i])
-          + " to "
-          + tyToStr(holeLinkDstTop[i]),
+      mismatchErrAt(
+        explainMismatch("", -1, holeLinkSrcTop[i], holeLinkDstTop[i], ""),
         at,
+        holeLinkDstTop[i],
       )
     }
     i = i + 1
@@ -2922,7 +2923,7 @@ function narClobPathWrite(
 // The place of the receiver the index place `ix` subscripts, when one has been made, else
 // PLACE_NONE: a receiver no narrowing is under has no place.
 function indexRootPlaceOf(ix: i32): i32 {
-  const n = nodeAt(peelParenIx(ix))
+  const n = nodeAt(unwrapParen(ix))
   if n is Index { return placeAt(n.idxArr) }
   return PLACE_NONE
 }
@@ -3572,7 +3573,7 @@ export function narConvListDelivery(srcExpr: i32, srcTy: i32, dstTy: i32): i32 {
     return 0
   }
   if !(tyAt(srcTy) is TyArray) { return 0 }
-  const ix = peelParenIx(srcExpr)
+  const ix = unwrapParen(srcExpr)
   if ix < 0 || ix >= P.nodes.length || !(nodeAt(ix) is Ident) { return 0 }
   const ns = slotVisibleOf(identDeclOf(ix))
   if ns < 0 { return 0 }
@@ -3613,7 +3614,7 @@ export function narHoleListDeliveryNote(
   if inferQuiet || elabCapLive() || fn < 0 || srcExpr < 0 || dstTy < 0 {
     return 0
   }
-  const ix = peelParenIx(srcExpr)
+  const ix = unwrapParen(srcExpr)
   if ix < 0 || ix >= P.nodes.length { return 0 }
   const leaves: i32[] = []
   tailValueLeaves(ix, leaves)
@@ -3671,7 +3672,7 @@ export function narListDeliveryErr(
   dstTy: i32,
 ): boolean {
   if srcExpr < 0 || dstTy < 0 { return false }
-  const ix = peelParenIx(srcExpr)
+  const ix = unwrapParen(srcExpr)
   if ix < 0 || ix >= P.nodes.length { return false }
   // An `if` or `match` delivers each arm's value.
   const leaves: i32[] = []
@@ -3792,7 +3793,7 @@ function narListWholeDecl(ix: i32): i32 {
 // is not handed on as `K[]`"); as an arm or a literal's member it is refused instead.
 export function narListUntypedDelivery(srcExpr: i32): i32 {
   if !narListEveryLive() { return -1 }
-  const ix = peelParenIx(srcExpr)
+  const ix = unwrapParen(srcExpr)
   if ix < 0 || ix >= P.nodes.length { return -1 }
   const decl = narListWholeDecl(ix)
   if decl >= 0 {
@@ -3832,10 +3833,10 @@ function narListMemberErrs(ix: i32) {
   if n is ObjLit {
     for f in n.objFields {
       const fn = nodeAt(f)
-      if fn is FieldInit { narListHandOnErrs(peelParenIx(fn.fiValue), false) }
+      if fn is FieldInit { narListHandOnErrs(unwrapParen(fn.fiValue), false) }
     }
   } else if n is ArrayLit {
-    for e in n.arrElems { narListHandOnErrs(peelParenIx(e), false) }
+    for e in n.arrElems { narListHandOnErrs(unwrapParen(e), false) }
   }
   return 0
 }
@@ -3948,7 +3949,7 @@ function narFieldFactContractErr(
 // The declared type of the name read at `ix` while a narrowing to a record fits it by its fields'
 // current values, or -1. An un-annotated binding copying it takes this type, not the narrowed one.
 export function narRecFitDeclTy(ix: i32): i32 {
-  const p = peelParenIx(ix)
+  const p = unwrapParen(ix)
   if p < 0 || p >= P.nodes.length { return -1 }
   const n = nodeAt(p)
   if !(n is Ident) { return -1 }
@@ -4328,7 +4329,7 @@ function crCallbackKeeps(fnIx: i32, p: i32, key: string): boolean {
     let at = -1
     let i = 0
     while i < args.length {
-      if peelParenIx(args[i]) == fnIx { at = i }
+      if unwrapParen(args[i]) == fnIx { at = i }
       i = i + 1
     }
     if at < 0 || !crParamOnlyCalled(d, at) { return false }
@@ -4591,7 +4592,7 @@ function crFirstElemWritingCall(ix: i32, p: i32): i32 {
   if n is Call && n.callFn >= 0 {
     const cf = nodeAt(n.callFn)
     if cf is Member {
-      const ro = nodeAt(peelParenIx(cf.memObj))
+      const ro = nodeAt(unwrapParen(cf.memObj))
       if ro is Ident {
         own = (cf.memProp == "push"
           && key == ro.identName + LIST_EVERY_STEP
@@ -4769,7 +4770,7 @@ function loopWriteMayReach(tgt: i32, val: i32, p: i32, pre: i32): boolean {
   const steps = keySteps(key)
   if steps.length == 0 { return false }
   const last = steps[steps.length - 1]
-  const t = nodeAt(peelParenIx(tgt))
+  const t = nodeAt(unwrapParen(tgt))
   let same = false
   if t is Member { same = last == "." + t.memProp }
   if t is Index {
@@ -4779,7 +4780,7 @@ function loopWriteMayReach(tgt: i32, val: i32, p: i32, pre: i32): boolean {
     }
     // A store through a list narrowed by name is checked against its narrowed element.
     if last == LIST_EVERY_STEP && steps.length == 1 {
-      const ra = nodeAt(peelParenIx(t.idxArr))
+      const ra = nodeAt(unwrapParen(t.idxArr))
       if ra is Ident {
         if ra.identName == placeRootOf(key) && elemKeyStoresChecked(p) {
           return false
@@ -4846,7 +4847,7 @@ function crLeavingWriteIn(ix: i32, s: i32, inner: boolean): i32 {
       if (
         vt < 0
         && isNullTy(pre)
-        && !(nodeAt(peelParenIx(n.binRight)) is NullLit)
+        && !(nodeAt(unwrapParen(n.binRight)) is NullLit)
       ) {
         return ix
       }
@@ -5130,7 +5131,7 @@ export function letWriteTargetTy(ix: i32, name: string, ty: i32): i32 {
 
 // The storage of the read `op` of a `let` a write narrowed (no guard over it), else -1.
 export function letWriteNarrowedStore(op: i32): i32 {
-  const ox = peelParenIx(op)
+  const ox = unwrapParen(op)
   if ox < 0 { return -1 }
   const on = nodeAt(ox)
   if !(on is Ident) { return -1 }
@@ -5147,7 +5148,7 @@ export function isOperandAtStorage(op: i32) {
   if inferQuiet { return 0 }
   const st = letWriteNarrowedStore(op)
   if st < 0 { return 0 }
-  const ox = peelParenIx(op)
+  const ox = unwrapParen(op)
   nodeTySet(ox, st)
   narrowedFromTySet(ox, st, st)
   return 0
@@ -5156,7 +5157,7 @@ export function isOperandAtStorage(op: i32) {
 // The declared type of the tested operand `op` where a narrowing gave its read another type: the
 // storage its read is narrowed from, or a name's storage; -1 where its read is the declared type.
 export function operandDeclaredTy(op: i32): i32 {
-  const ox = peelParenIx(op)
+  const ox = unwrapParen(op)
   if ox < 0 { return -1 }
   const cur = nodeTyIxOf(ox)
   let st = narrowedFromTyOf(ox)
@@ -5170,7 +5171,7 @@ export function operandDeclaredTy(op: i32): i32 {
 // L2 S4-1), else -1: an unwritten list is empty forever, so its narrowed read is a fresh empty list
 // of the narrowed type (D17972). Asked after the program's end settled the rows.
 export function unwrittenListReadRow(ix: i32): i32 {
-  const ox = peelParenIx(ix)
+  const ox = unwrapParen(ix)
   if ox < 0 { return -1 }
   const cur = nodeTyIxOf(ox)
   // The storage the read is narrowed from: `operandDeclaredTy`'s, or a field read's declared field.
@@ -5210,7 +5211,7 @@ export function tyMembersMeet(st: i32, chk: i32): boolean {
 // storage, as the test is lowered (`isOperandAtStorage`), else `placeCurTy`.
 function isTestCurTy(ix: i32, places: i32[], tys: i32[]): i32 {
   const cur = placeCurTy(ix, places, tys)
-  const ox = peelParenIx(ix)
+  const ox = unwrapParen(ix)
   if ox < 0 || i32ListHas(places, placeAt(ox)) { return cur }
   const on = nodeAt(ox)
   if !(on is Ident) { return cur }
@@ -6364,7 +6365,7 @@ function markChainLastArmProven(ifIx: i32, members: i32[], testedTys: i32[]) {
   if residue == 0 { return 0 }
   const ln = nodeAt(last)
   if ln is IfStmt {
-    const cix = condUnderParens(ln.ifCond)
+    const cix = unwrapParen(ln.ifCond)
     if cix < 0 { return 0 }
     const cnd = nodeAt(cix)
     // Only an `is` test is elided: the proof is about member coverage, and a literal `==`
@@ -6396,7 +6397,7 @@ export function ifChainExhausts(ifIx: i32) {
       // Classify this arm's condition. Only a single `<ident> is T` (not null)
       // contributes to coverage; anything else makes the chain non-coverable.
       // A parenthesized arm (`else if (p is B)`) classifies like the bare one.
-      const condIx = condUnderParens(node.ifCond)
+      const condIx = unwrapParen(node.ifCond)
       if condIx < 0 { return false }
       const cond = nodeAt(condIx)
       if cond is IsExpr {

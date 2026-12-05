@@ -1,0 +1,377 @@
+// Where a diagnostic says it is: `vl check --concise` prints `path: <severity> [line:col]`
+// (1-based) for lex, parse, type, lint and emit diagnostics; `vl run`, `vl build` and
+// `vl check` label a module graph's diagnostic with the module that owns it; and one
+// diagnostic reaches the same column through `--concise`, `--json` and `vl run`.
+
+import { includes } from "std:array"
+import { IoError, ensureDir } from "std:fs"
+import { fail, it } from "std:test"
+import {
+  indexOfFrom,
+  isAsciiDigit,
+  join,
+  lastIndexOf,
+  split,
+  startsWith,
+  trim,
+} from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, scratchDir, vlIn, writeIn } from "./support/harness"
+
+type Run = { code: i32, err: string, out: string }
+
+// `vl <args> --compiler <seed>` from `dir`.
+function vlRun(dir: string, args: string[]): Run {
+  const a: string[] = []
+  for x in args { a.push(x) }
+  a.push("--compiler")
+  a.push(env("VL_COMPILER_WASM"))
+  const r = vlIn(dir, a)
+  return {
+    code: r.code,
+    err: decodeUtf8Lossy(r.stderr),
+    out: decodeUtf8Lossy(r.stdout),
+  }
+}
+
+// `src` written to `case.vl` in a fresh scratch dir, which is returned.
+function caseDir(name: string, src: string): string {
+  const d = scratchDir(name)
+  writeIn(d, "case.vl", src)
+  return d
+}
+
+// `vl check --concise` of `src` must refuse, name `stage`, and print `case.vl<want>`.
+function positioned(name: string, src: string, stage: string, want: string) {
+  const r = vlRun(caseDir(name, src), ["check", "case.vl", "--concise"])
+  if r.code == 0 {
+    fail("expected a rejection, vl check exited 0 for:\n" + src)
+  }
+  if !r.err.includes(stage + " error") {
+    fail("expected \"" + stage + " error\" in stderr, got:\n" + r.err)
+  }
+  if !r.err.includes("case.vl" + want) {
+    fail("expected stderr to contain \"case.vl" + want + "\", got:\n" + r.err)
+  }
+}
+
+it(
+  "diag-position: a type error carries line:col of the offending token",
+  () => {
+    positioned(
+      "dp-type",
+      "let x: i32 = 1\nlet y: string = x\n",
+      "type",
+      ": error [2:17] `y`: expected string, got i32",
+    )
+  },
+)
+
+it(
+  "diag-position: a parse error carries line:col of the unexpected token",
+  () => {
+    positioned(
+      "dp-parse",
+      "let x: i32 = 1\nlet = 5\n",
+      "parse",
+      ": error [2:5] expected an identifier but found `=`",
+    )
+  },
+)
+
+it(
+  "diag-position: a lex diagnostic carries the literal's opening quote",
+  () => {
+    positioned("dp-lex", "let c = 'ab'\n", "parse", ": error [1:9] ")
+  },
+)
+
+it("diag-position: a refused `void` parameter pins the parameter token", () => {
+  const r = vlRun(
+    caseDir("dp-void", "function f(n: void) { return 0 }\nprint(1)\n"),
+    ["check", "case.vl", "--concise"],
+  )
+  if r.code == 0 { fail("expected a rejection, vl check exited 0") }
+  if !r.err.includes("case.vl: error [1:12] a parameter cannot be `void`") {
+    fail(
+      "want case.vl: error [1:12] a parameter cannot be `void`, got:\n" + r.err,
+    )
+  }
+})
+
+it(
+  "diag-position: unused-function anchors at the declaration's name token",
+  () => {
+    const r = vlRun(
+      caseDir(
+        "dp-dead",
+        "function dead(n: i32) {\n  print(n)\n}\nprint(1)\n",
+      ),
+      ["check", "case.vl", "--concise"],
+    )
+    if r.code != 0 {
+      fail("expected exit 0 (warning only), got \{r.code}:\n" + r.err)
+    }
+    if !r.err.includes("case.vl: warning [1:10] Unused function `dead`") {
+      fail(
+        "want case.vl: warning [1:10] Unused function `dead`, got:\n" + r.err,
+      )
+    }
+  },
+)
+
+it(
+  "diag-position: an unanchored emit refusal anchors at the failing function's name",
+  () => {
+    const d = caseDir(
+      "dp-emit-fn",
+      "function __vl_test_emit_refusal_decl__() {}\n// the test hook, refused at emit\nconst z = 9\nfunction useIt(n: i32) {\n  print(n + z)\n  __vl_test_emit_refusal_decl__()\n}\nuseIt(1)\n",
+    )
+    const r = vlRun(
+      d,
+      ["build", "case.vl", "-o", d + "/out.wasm", "--test-emit-refusal"],
+    )
+    if r.code == 0 { fail("expected an emit-stage rejection, got exit 0") }
+    if !r.err.includes("emit error") {
+      fail("expected \"emit error\", got:\n" + r.err)
+    }
+    if !r.err.includes("case.vl:4:10:") {
+      fail("want case.vl:4:10:, got:\n" + r.err)
+    }
+  },
+)
+
+it(
+  "diag-position: a top-level emit refusal anchors at the read, not at the last function",
+  () => {
+    const d = caseDir(
+      "dp-emit-top",
+      "function __vl_test_emit_refusal__() {}\nfunction take<B>(b: B): B {\n  return b\n}\nfunction pad(x: i32) {\n  return x + 1\n}\nprint(pad(1))\nconst one = 1\nprint(take(one))\n__vl_test_emit_refusal__()\n",
+    )
+    const r = vlRun(d, ["check", "--codegen", "--test-emit-refusal", "case.vl"])
+    const out = r.out + r.err
+    if r.code == 0 || !out.includes("test-only refusal") {
+      fail(
+        "`--test-emit-refusal` no longer refuses the hook call (exit \{r.code}):\n"
+          + out,
+      )
+    }
+    let blk = ""
+    let inErr = false
+    for l in split(out, "\n") {
+      if startsWith(l, "[") { inErr = startsWith(l, "[ERROR]") }
+      if inErr { blk = blk + l + "\n" }
+    }
+    if !blk.includes("at case.vl:11:26") {
+      fail("want the [ERROR] block at case.vl:11:26, got:\n" + out)
+    }
+  },
+)
+
+// The `file:line` of every `file:line:col: ` line (`vl run`, `vl build`), or of every
+// `file: error [line:col] ` line (`vl check --concise`; warnings are not comparable).
+function locs(err: string, concise: boolean): string[] {
+  const got: string[] = []
+  for raw in split(err, "\n") {
+    const l = trim(raw)
+    if concise {
+      const k = indexOfFrom(l, ": error [", 0)
+      if k > 0 {
+        const rest = l.slice(k + 9, l.length)
+        const c = indexOfFrom(rest, ":", 0)
+        if c > 0 { got.push(l.slice(0, k) + ":" + rest.slice(0, c)) }
+      }
+    } else {
+      const k = indexOfFrom(l, ": ", 0)
+      if k > 0 {
+        const p = split(l.slice(0, k), ":")
+        if p.length >= 3 && isNum(p[p.length - 1]) && isNum(p[p.length - 2]) {
+          got.push(p.slice(0, p.length - 2).join(":") + ":" + p[p.length - 2])
+        }
+      }
+    }
+  }
+  return got
+}
+
+function isNum(s: string): boolean {
+  if s.length == 0 { return false }
+  for c in s {
+    if !isAsciiDigit(c) { return false }
+  }
+  return true
+}
+
+// `got` holds exactly the members of `want`, in any order.
+function sameLocs(chan: string, got: string[], want: string[]) {
+  let ok = got.length == want.length
+  for w in want {
+    if !got.includes(w) { ok = false }
+  }
+  if !ok {
+    fail(chan + ": want " + join(want, " ") + ", got " + join(got, " "))
+  }
+}
+
+// `vl run`, `vl build` and `vl check --concise` of `<dir>/entry.vl` name exactly the files and
+// lines `want` (paths relative to the dir); `vl check` is the oracle for the other two.
+function owners(name: string, files: string[][], want: string[]) {
+  const d = scratchDir(name)
+  for f in files {
+    const slash = lastIndexOf(f[0], "/")
+    if slash > 0 && ensureDir(d + "/" + f[0].slice(0, slash)) is IoError {
+      fail("could not make the directory of " + f[0])
+    }
+    writeIn(d, f[0], f[1])
+  }
+  const entry = d + "/entry.vl"
+  const exp: string[] = []
+  for w in want { exp.push(d + "/" + w) }
+  sameLocs("vl run", locs(vlRun(d, ["run", entry]).err, false), exp)
+  sameLocs(
+    "vl build",
+    locs(vlRun(d, ["build", entry, "-o", d + "/out.wasm"]).err, false),
+    exp,
+  )
+  sameLocs(
+    "vl check (the oracle)",
+    locs(vlRun(d, ["check", entry, "--concise"]).err, true),
+    exp,
+  )
+}
+
+const BAD_DEP = "export function bad(): i32 {\n  const s: string = 42\n  return 1\n}\n"
+const USES_BAD = "import { bad } from \"./dep\"\nprint(bad())\n"
+
+it(
+  "diag-owner: a type error in a dependency is labelled with the dependency's path",
+  () => {
+    owners(
+      "do-type",
+      [["entry.vl", USES_BAD], ["dep.vl", BAD_DEP]],
+      ["dep.vl:2"],
+    )
+  },
+)
+
+it(
+  "diag-owner: a parse error in a dependency is labelled with the dependency's path",
+  () => {
+    owners(
+      "do-parse",
+      [
+        ["entry.vl", USES_BAD],
+        ["dep.vl", "export function bad(): i32 {\n  const s: = 42\n  return 1\n}\n"],
+      ],
+      ["dep.vl:2"],
+    )
+  },
+)
+
+it("diag-owner: a transitive dependency's error names that file", () => {
+  owners(
+    "do-deep",
+    [
+      ["entry.vl", "import { a } from \"./mid\"\nprint(a())\n"],
+      [
+        "mid.vl",
+        "import { deep } from \"./deep\"\nexport function a(): i32 { return deep() }\n",
+      ],
+      [
+        "deep.vl",
+        "export function deep(): i32 {\n  const s: string = 42\n  return 1\n}\n",
+      ],
+    ],
+    ["deep.vl:2"],
+  )
+})
+
+it("diag-owner: two errors in two files are labelled per diagnostic", () => {
+  owners(
+    "do-two",
+    [
+      [
+        "entry.vl",
+        "import { bad } from \"./dep\"\nconst t: string = 7\nprint(bad())\n",
+      ],
+      ["dep.vl", BAD_DEP],
+    ],
+    ["dep.vl:2", "entry.vl:2"],
+  )
+})
+
+it("diag-owner: a subdirectory dependency keeps its `sub/dep.vl` key", () => {
+  owners(
+    "do-sub",
+    [
+      ["entry.vl", "import { bad } from \"./sub/dep\"\nprint(bad())\n"],
+      ["sub/dep.vl", BAD_DEP],
+    ],
+    ["sub/dep.vl:2"],
+  )
+})
+
+it(
+  "diag-owner: control: an error in the entry of a multi-module program",
+  () => {
+    owners(
+      "do-entry",
+      [
+        [
+          "entry.vl",
+          "import { ok } from \"./dep\"\nconst s: string = 42\nprint(ok())\n",
+        ],
+        ["dep.vl", "export function ok(): i32 { return 1 }\n"],
+      ],
+      ["entry.vl:2"],
+    )
+  },
+)
+
+it(
+  "diag-position: one diagnostic reaches column 16 through --concise, --json and run",
+  () => {
+    const d = caseDir("dp-col", "const x: i32 = \"s\"\nprint(x)\n")
+    const concise = vlRun(d, ["check", "case.vl", "--concise"]).err
+    if !concise.includes(": error [1:16]") {
+      fail("concise: want [1:16], got:\n" + concise)
+    }
+    const json = vlRun(d, ["check", "case.vl", "--json"]).out
+    if !json.includes("\"line\":1,\"col\":16") {
+      fail("json: want line 1 col 16, got:\n" + json)
+    }
+    const ran = vlRun(d, ["run", "case.vl"]).err
+    if !ran.includes("case.vl:1:16: ") {
+      fail("run: want case.vl:1:16, got:\n" + ran)
+    }
+  },
+)
+
+// A list of a function set copied into a readonly list of a closed function type is rewritten
+// to `src.map(...)`; a refused delivery points at `zs`, not at the rewrite.
+const FN_SET_LIST = "function id<T>(x: T): T { return x }\nfunction dbl<T>(x: T): T { return x + x }\nlet f = id\nif \"a\".length > 0 { f = dbl }\nprint(f(\"s\"))\nprint(f(1))\nconst zs = [f]\n"
+
+it(
+  "diag-position: a refused fn-set list copy points at the user's source",
+  () => {
+    positioned(
+      "dp-fnset-refused",
+      FN_SET_LIST
+        + "const ys: readonly ((x: i32) => string)[] = zs\nprint(ys.length)\n",
+      "type",
+      ": error [8:45] `ys`: expected readonly ((i32) => string)[], got ((T) => T)[]",
+    )
+  },
+)
+
+it(
+  "diag-position: a mutable list sharing a fn-set list points at the user's source",
+  () => {
+    positioned(
+      "dp-fnset-shared",
+      FN_SET_LIST + "const ys: ((x: i32) => i32)[] = zs\nprint(ys[0](41))\n",
+      "type",
+      ": error [8:33] ((T) => T)[] is not ((i32) => i32)[]",
+    )
+  },
+)

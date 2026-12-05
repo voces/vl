@@ -33,13 +33,51 @@ every push, and a push after READY reruns Sweep on its own.
 - **IR PRs** need the IR reviewer's OK on the head being merged. A non-mechanical change after
   that OK needs a re-OK.
 - **Docs- or scripts-only PRs** merge on green CI; the queue does not gate them.
-- **A PR that touches no compiler source** lands on a green head without another master cycle
-  when master has moved only by PRs that touch none of its files and GitHub reports it mergeable;
-  master's own CI proves the merged tree. Compiler source here is `compiler/`, `std/`,
-  `scripts/vl-host/` and the gate scripts. A PR touching any of them re-merges master whenever it
-  has moved (coordinator ruled 2026-11-30, after a scripts-and-docs PR went green four times
-  behind a moving master).
+- **A READY PR lands on its green head** while GitHub reports it mergeable, whatever it touches
+  and however far master has moved; it is re-merged with master only when GitHub reports a
+  conflict (`mergeable_state` dirty). See "Re-merges and the revert discipline" below.
 - Everything else merges on a passing queue gate (below).
+
+## Re-merges and the revert discipline
+
+Coordinator ruling, 2026-12-05, on PERF-6's measurement of 24 hours of CI (2026-12-04T00:45Z to
+12-05T00:42Z): re-proving catch-up merges cost about 4,750 runner job-minutes a day, 22% of all
+runner time, under a 20-job concurrency cap that was saturated (in-progress jobs p50 19, p90 20).
+Of 104 catch-up merges, 87 brought compiler, std or host changes from master, so CI's `inherit`
+verdict could not skip them. It replaces the 2026-11-30 rule that a PR touching compiler source
+re-merges master whenever it has moved.
+
+- **No catch-up re-merge.** A READY PR is re-merged with master only when GitHub reports a
+  conflict (`mergeable_state` dirty). Master having moved is not a reason. A lane does not re-merge
+  or re-push to freshen a branch.
+- **Master's push CI checks the merged tree, but not every merge.** GitHub keeps one pending run
+  per concurrency group, so a merge that lands while a master run waits replaces it. Under a
+  saturated queue most merges get no run of their own: a red names the span of squashes since the
+  last green run, and `ci-bisect` cuts that span to one squash. The hourly master-gates schedule is
+  the backstop (coordinator ruling, 2026-12-05, on PERF-6's measurement: about one master merge
+  in ten got a CI run on 2026-12-05 between 01:30Z and 03:30Z).
+- **`master-fast` proves each master push quickly** (`.github/workflows/master-fast.yml`):
+  - What it runs: ci.yml with `fast`, meaning the seed, the `ci` job, and the cheap `checks`
+    rows (tests/vl, tests/vl-scripts, architecture ratchets, no-python, self-lint and fmt).
+  - What it posts: a `master-fast` commit status on the commit it tested.
+  - Concurrency: one group that never cancels. A running proof always finishes and only the
+    newest pending one waits, so a red covers the 1 to 3 squashes since the last green.
+  - Bisect: dispatch `master-fast.yml` with `sha` on each commit of the range, then revert the
+    one squash it names.
+  - Revisit: if ranges routinely pass 3, per-commit runs come back.
+  - Trains do not change it. Coordinator ruled, 2026-12-05: every master red that day (fmt
+    drift twice, repo-meta, tests/vl-scripts) was in these rows, and none was in the heavy
+    suites. A per-commit group was declined because about 130 extra runs a day would queue with
+    the PR runs.
+- **Revert, never fix forward.** When master's push CI reds, the coordinator reverts the squash
+  `ci-bisect` names at once, as a revert PR merged on CI. The lane re-lands with the fix.
+- **Measured for 24 hours after the ruling:** master reds per day and time to green, before and
+  after. Past two reds a day, batching (step 2) is designed.
+- **The whole capability matrix and the registration census grade after merge** (coordinator
+  ruling, 2026-12-05). Before merge, a PR's sweep grades the rotating eighth, the templates the PR
+  touches and those `matrix-areas.txt` maps its change to; `matrix-full` is applied only when a
+  lane's READY asks for it with a reason. Master-gates grades all eight shards and the census
+  hourly, under the revert rule above (`scripts/sweep.md`, "Matrix selection").
 
 ## The steps
 
@@ -459,15 +497,19 @@ The coordinator ruled the driver on 2026-11-29, after a hand resolution doubled 
   `scripts/oracle/cases-known/<family>.txt` per family, so two lanes filing different keys never
   conflict. A branch that still adds to `known.txt` or `cases-known.txt` gets a modify/delete
   conflict: take master's deletion and put its lines in the row's or family's file.
-- **A baseline a tool writes whole is resolved by regenerating it, never by hand-merging it.**
-  `scripts/phase-state-baseline.txt` is one: after the merge, run
-  `vl run scripts/phase-state-census.vl -- --write-baseline` on the merged tree. The coordinator
-  ruled both on 2026-11-30.
+- **A baseline a tool writes whole is resolved by regenerating it, never by hand-merging it.** The
+  coordinator ruled both on 2026-11-30. The phase-state census no longer has one: it is graded
+  against the measured base with the architecture ratchets (below).
 
 ## Architecture ratchets
 
-`vl run scripts/arch-ratchets.vl -- --check` (the gate's `arch ratchets` row) holds counts that
-may only fall against `scripts/arch-ratchets-baseline.txt`. Beside the review's five retirement
+`scripts/arch-ratchets-check.sh` (the gate's `arch ratchets` row, and CI's `checks` job) holds
+counts that may only fall against the same counts measured at the change's base: HEAD's counters
+over the merge-base's tree (a master push: its own first parent, so a rise two merged PRs make
+together reds the commit that made it; a stacked PR: the merge-base with its base branch, so the
+parent's rises and entries stay the parent's, coordinator ruling 2026-12-05 after #11870 and #11862). There is no committed baseline (coordinator ruling,
+2026-12-05: the conflict source was one shared committed line every compiler PR rewrote, and
+measuring the base removes it by construction). Beside the review's five retirement
 counts, it makes the soundness review's freeze mechanical (coordinator ruled, 2026-11-30, after
 #11077 raised the late tag rows 289 to 299 and added about 215 lines to the frozen files):
 
@@ -479,17 +521,19 @@ counts, it makes the soundness review's freeze mechanical (coordinator ruled, 20
   `nodeTyIx*`, coordinator ruling 2026-12-03; its reads funnel through `arrowTyAt` in
   `compiler/arrow_sites.vl`, so INST's one reader replaces a single call.
 
-**A PR may raise one only when its body names the clause-1 row it closes**, and it writes the
-baseline (`-- --write-baseline`) in the same PR. A fall is written by the PR that earns it.
+**A PR may raise one only when its body names the clause-1 row it closes**, and its own
+`scripts/ratchet-ledger.d/<branch>.txt` entry names the row and the exact rise. A fall needs
+nothing.
 
 **Compiler code lines** (coordinator ruled, 2026-12-04): the same run counts the non-blank,
 non-`//` lines of `compiler/*.vl`, in total and for `check_fn_tag.vl`, `emit_elab.vl`,
 `emit_mono.vl`, `check_calls.vl`, `check_operators.vl`, `wasmEmit.vl`, `ir_build.vl` and
-`ir_lower.vl`. A rise lands only with `--write-baseline` and a new last line in
-`scripts/compiler-lines-ledger.txt` naming the total, the PR, the plan step
-(`soundness-architecture-review-2026-11-30.md` §5.1), the lines added and deleted, and what it
-retires; `--check` refuses a baseline whose total that last line does not name. A fall passes,
-and the PR that earns it rewrites the baseline with a ledger line of its own.
+`ir_lower.vl`. A rise lands only with an entry the PR adds in `scripts/ratchet-ledger.d/<branch>.txt`
+(`compiler-lines<TAB>+delta<TAB>plan step<TAB>+A/-D<TAB>what it retires`, the plan step from
+`soundness-architecture-review-2026-11-30.md` §5.1); one such entry covers the per-file rows, and an
+entry whose row did not rise reds. The orchestrator folds merged entries into
+`scripts/compiler-lines-ledger.txt` (`scripts/ratchet-ledger-fold.sh`), so no lane appends to a
+shared file.
 
 **`legacy-emit-lines` may only fall, with no ledger** (coordinator ruled, 2026-12-04): the code
 lines of `wasmEmit.vl` and every `emit_*.vl` but the ones the IR path owns (the `emit_plan_*`
@@ -497,9 +541,16 @@ layer both emitters read, `emit_inst_key.vl`, `emit_dts.vl`, and `emit_rep.vl`, 
 reader, moved by a coordinator ruling on 2026-12-04 as a reclassification, not a deletion). New
 semantics belong in `ir_*.vl`. `ir-build-legacy-imports` counts only names from `wasmEmit.vl` and
 the legacy `emit_*.vl`, so an import from an `IR_OWNED` file is not a legacy import.
-`--write-baseline` never writes a rise of this row. Both sets are explicit lists in the script
+An entry for this row is refused. Both sets are explicit lists in the script
 (`LEGACY_EMIT`, `IR_OWNED`): a `compiler/emit_*.vl` in neither fails the run until it is
 classified, and moving a file between them needs a coordinator ruling named in the PR body.
+
+**Phase state** (L5): the same run reads `scripts/phase-state-census.vl -- --tsv` at the base and
+the head: `phase-hidden`, `phase-cross` and `phase-surface` in total and per module
+(`phase-<metric>:<file>`, a module the base lacks read as 0). A rise lands with an entry naming the
+total (which covers its modules) or, when a module rose and the total did not, the module's row; the
+entry's mechanism column is the rise's mechanism. This replaced `scripts/phase-state-baseline.txt`
+(coordinator ruling, 2026-12-05, the same reasoning).
 
 ## Fuel drift
 
@@ -524,6 +575,16 @@ accepted with its reason or sent back to its lane to cut. The line names that at
 current reference is the 103.94G line (#9283), a coordinator ruling at +3.18% on the 100.73G
 reference (#9194). A ledger line names the owner only for a ruling the owner made. Existing ledger
 lines are not edited.
+
+**Each master commit's fuel is recorded after merge** (coordinator ruling, 2026-12-05, after the
+drift between #11583 and #11786 was found partly unsplittable): `master-fast`'s `fuel-record` job
+(`scripts/fuel-record.sh`) measures the commit's self-compile at its plain fixpoint and posts commit
+status `self-compile-fuel` with the reading and its delta on the nearest recorded first-parent
+ancestor, plus a run-summary line. A coalesced range that rose past 0.3% is bisected, each midpoint
+measured and posted, so a merge race or a pull request whose ci-cost had no base master can no
+longer hide a share. It never reds: the per-PR tier above stays the only grade, and the statuses
+are what a refresh's attribution reads first (`scripts/fuel-series.sh <from> [to]` prints them as
+ledger rows).
 
 ## Coordinator PRs and goals
 

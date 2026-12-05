@@ -1,0 +1,84 @@
+# Strict ANF and one stackify pass (`stackify`)
+
+[Architecture](../README.md) › [Proposals](README.md) › `stackify`
+
+**Status:** partial
+
+**Invariant.** Evaluation order is the order of `let`s in a block; lowering reads a stack-carried
+mark on a `let` and proves no order of its own.
+
+Today the lowering reads the marks for every temp and valued out, and proves order only at the
+gaps listed below; the builder does not yet emit strict ANF.
+
+## Prevents by construction
+
+Operands evaluated in a different order from the source, or a lowering that cannot place a value.
+
+## Interface
+
+- **Producer:** `compiler/ir_stackify.vl:stackifyMarks`, once per lowering of a function. It gives
+  each temp and each valued statement's out one mark: written at its one use; staged on the stack
+  below the statement that opens before its use; written at its `let` into a local; or staged and
+  then set into a local (a spill). It also gives, per staging node, the values that node leaves
+  beneath itself.
+- **Producer inputs:** the nodes an equality write could not read in order (`forced`), and, per
+  variable, which locals the lowering cannot give (`noLocal`, from
+  `compiler/ir_lower.vl:lwMarksOf`): a temp a legacy tail re-reads or a `return` writes as a tail
+  call is never written at its `let`, and `compiler/ir_lower.vl:tempLocalVeto` holds none at all.
+  No mark asks for a local the lowering would refuse.
+- **Rules the producer applies:** a node that consumes the pending run reads every value in it,
+  or the one it does not read takes a local (`compiler/ir_stackify.vl:skConsume`, a body's end
+  included); a value staged for an operand written after its reader's constant operand takes a
+  local (`compiler/ir_stackify.vl:skTakeOrder`).
+- **Reader:** `compiler/ir_lower.vl`. It stages the per-node roots (`compiler/ir_lower.vl:stageLeadOf`),
+  writes a local-marked temp at its `let`, and spills a spill-marked one where it stages. A
+  mismatch between its pending run and the marks is an internal compiler error, not a refusal.
+- **Builder:** emits only variable and immediate operands; a valued `if` (a boxed `??` is one) is
+  always the right-hand side of its own `let`.
+
+## How it would be built
+
+Strict ANF in the builder completes it: once every operand is a variable or an immediate, the write order of each reader is the order of its `let`s, the
+per-construct staging in the builder (`compiler/ir_build.vl:irBStageLeads`,
+`compiler/ir_build.vl:ifBelowLead`, `compiler/ir.vl:PStaged`) and lowering's reordering
+(`compiler/ir_lower.vl:takeThenSpill`) are deleted, and `compiler/ir_verify.vl:irVerify` gains the
+operand and mark rules in place of `compiler/ir_verify.vl:stagePairsWhy`. Extra locals are a fuel
+and seed-size cost, never a capability.
+
+## Status and gaps
+
+Each gap is a second producer of a reader's operand write order, or a check the lowering still
+makes, and names the step that deletes it.
+
+- **Equality writes retry.** `compiler/ir_lower.vl:structEq` and
+  `compiler/ir_lower_ref.vl:lowerListEq` write their operands in an order the marks do not model;
+  a miss there lowers the function again with the node forced (`compiler/ir_lower.vl:irLRetry`).
+  Deleted when equality is one IR op whose operands are a call's arguments.
+- **Legacy tails re-read temps.** A legacy writer that re-derives a temp from its definition
+  keeps it at its use on the next try (`compiler/ir_lower.vl:tempsRetry`). Deleted when those tails
+  are IR-owned.
+- **A list push reads its value first.** `compiler/ir_stackify.vl:skPushReads` restates that a
+  push may read its value before its receiver. Deleted when a push reads its receiver first, which
+  is source order.
+- **The constant-leading-operand rule.** `compiler/ir_stackify.vl:skTakeOrder` models only
+  constant leading operands, because a variable receiver is read where its plan wants it. Deleted
+  by strict ANF.
+- **An after-effects value's effects sit above their own floor.** `compiler/ir_stackify.vl:skFloorReads`
+  restates that `compiler/ir_lower.vl:rhs` writes each effect of an `RAfterEffects` above a fresh
+  floor, so a value staged below one that the effect reads takes a local. A floor rule in the
+  lowering is no substitute: it would need frame knowledge of the effect, since an inlined call
+  opens its body before it reads its argument. Deleted by strict ANF, where each effect is its own
+  `let`.
+- **The helper `br_if` shape.** `compiler/ir_stackify.vl:skNode` copies the lowering's
+  `if c { br L }` peephole for helper bodies. Deleted by strict ANF.
+- **Helpers and constant expressions hold no temp locals.** `compiler/ir_lower.vl:markLocal`
+  ignores a local mark while a runtime helper is lowered or a constant expression is emitted,
+  instead of passing that to the producer as an input. Deleted when `compiler/ir_lower.vl:lwMarksOf`
+  passes it as `noLocal`.
+- **Builder staging.** The builder still stages leads per construct (`compiler/ir_build.vl:irBStageLeads`,
+  `compiler/ir_build.vl:ifBelowLead`). Deleted by strict ANF.
+
+## Open questions
+
+- Whether a value used once inside a nested block (an `if` arm) may be stack-carried across the
+  block boundary, or the pass stays within one block. Today each body is its own run.

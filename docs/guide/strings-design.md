@@ -126,7 +126,7 @@ always-false in Go. In VL it is a **compile error**, using literal-preserving
 inference (A5c). This is the one place VL beats the camp it is joining.
 (§Char-literal trap)
 
-**Scanning → re-slicing, not a cursor type.** `s = s.slice(1)` *is* the cursor,
+**Scanning → re-slicing, not a cursor type.** `s = s.slice(1, s.length)` *is* the cursor,
 spelled with a concept the language already has. No `String.Index`, no iterator
 object. Bit-syntax pattern matching is filed as the more ambitious direction.
 (§Scanning)
@@ -363,7 +363,7 @@ arrays and copies 1 MB. With views it allocates 10k small structs and copies **z
 bytes**. This is Go's `{ptr, len}` and Rust's fat pointer, and it is a large part of
 why both are fast at text.
 
-It is also **what makes §Scanning work**: if `slice` is O(1), then `s = s.slice(1)` is
+It is also **what makes §Scanning work**: if `slice` is O(1), then `s = s.slice(1, s.length)` is
 a cursor, and VL needs no cursor *type*.
 
 **The retention hazard — real, and given an escape.** A 3-byte view keeps its whole
@@ -534,12 +534,12 @@ string" *is* the cursor.
 
 ```
 while s.length > 0 {
-  if s[0] == ' ' { s = s.slice(1); continue }
+  if s[0] == ' ' { s = s.slice(1, s.length); continue }
   …
 }
 ```
 
-`s[0]` is the current byte; `s.slice(1)` is the remainder; `s.startsWith("…")` is
+`s[0]` is the current byte; `s.slice(1, s.length)` is the remainder (`slice` takes both bounds); `s.startsWith("…")` is
 lookahead; saving `s` into a local is a backtrack point. No new concept — this is how
 most Rust and Go parsers are written, and it composes with everything else on the
 type.
@@ -712,7 +712,7 @@ recorded here so it is a stated consequence rather than a discovered one.
 > is `backing[i]`, full stop. A string VIEW whose `start` is non-zero — which is what
 > every `slice` produces, i.e. the whole point of §Header — therefore has *no* `u8[]`
 > spelling. An aliasing `bytes()` would be correct on `s` and silently wrong on
-> `s.slice(1)`, returning the parent's leading bytes. Giving `u8[]` a slice header of its
+> `s.slice(1, s.length)`, returning the parent's leading bytes. Giving `u8[]` a slice header of its
 > own is the same migration this document just described, performed again on a second
 > type, with its own gates.
 >

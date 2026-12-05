@@ -211,6 +211,36 @@ testOpt("an -O hit is byte-identical to its cold build", async () => {
   }
 });
 
+test("TRACE=log appends each line to <cache>/compile/trace.log, and stats counts them", async () => {
+  // The trial week's counts (DECISIONS.md): a log that outlives the session's commands, read by
+  // scripts/compile-cache-stats.sh. Nothing reaches stderr, so no command's output changes.
+  const { tmp, p } = await setup();
+  try {
+    const env = { VL_COMPILE_CACHE_TRACE: "log" };
+    const a = await vl(BUILD, p, env);
+    const b = await vl(BUILD, p, env);
+    expect([a.code, a.trace, b.code, b.trace], [0, [], 0, []], "no stderr trace under =log");
+    const log = (await Deno.readTextFile(`${tmp}/cache/compile/trace.log`)).trim().split("\n");
+    if (!log.every((l) => /^[0-9]+ /.test(l))) {
+      throw new Error(`each line starts with its unix second\n  got ${JSON.stringify(log)}`);
+    }
+    const events = log.map((l) => l.replace(/^[0-9]+ /, "")).filter((l) => !l.startsWith(ARGS));
+    expect(events, ["miss", "stored", "hit"], "the logged compile events");
+    const { stdout } = await new Deno.Command("bash", {
+      args: [`${ROOT}/scripts/compile-cache-stats.sh`, `${tmp}/cache/compile/trace.log`],
+      stdout: "piped",
+    }).output();
+    const lines = new TextDecoder().decode(stdout).split("\n").map((l) => l.trim());
+    for (const want of ["compile hit 1", "compile miss 1", "compile stored 1"]) {
+      if (!lines.includes(want)) {
+        throw new Error(`stats must print ${JSON.stringify(want)}\n  got ${JSON.stringify(lines)}`);
+      }
+    }
+  } finally {
+    await Deno.remove(tmp, { recursive: true });
+  }
+});
+
 test("vl test: each pooled file hits on an unchanged rerun, with the same report", async () => {
   const { tmp, p } = await setup();
   try {
@@ -1483,10 +1513,10 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
   setOneShot: "input",
   setTestEmitRefusal: "input",
   setTestClaimRefusal: "input",
-  setTestFnrepFault: "input",
   // `$VL_TEST_COMPILER_TRAP` is keyed like every other `VL_*` variable (`keyed_env`), and a
   // trapped compile stores nothing; the planted-trap control below pins both.
   setTestCompilerTrap: "input",
+  testFaultByte: "input",
   srcInLoad: "input",
   srcInReset: "input",
   srcFunctionNameOut: "uncached",

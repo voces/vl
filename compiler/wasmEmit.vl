@@ -6,6 +6,7 @@ import {
   mapShapeRow,
   mapShapeSetToMap,
 } from "./map_shapes"
+import { mapShapeAt, mapShapeOfMapAt } from "./emit_plan_map"
 import {
   asGradualScalar,
   irOnceRefSlotAt,
@@ -36,7 +37,7 @@ import {
   sharedFieldArmTag,
 } from "./emit_obj_lit_fits"
 import { armFieldElemTyIx, armFieldStoreTy, sFieldStoreTy } from "./emit_state"
-import { exprPackedRow } from "./emit_classify"
+import { exprPackedRow, exprStrOperand } from "./emit_classify"
 import { unRowOfTyKey } from "./emit_union_tykey"
 import { unionArmRowOfTy } from "./emit_local_slots"
 import { unionTyOfRecv } from "./emit_obj_lit_fits"
@@ -71,7 +72,7 @@ import {
   nodeTyRecord,
   tyCarrySrcNote,
 } from "./check_node_tys"
-import { keyHasPrefix, parenPeelIx } from "./check_places"
+import { keyHasPrefix } from "./check_places"
 import {
   elabCallHandMemberAt,
   elabCallKeepsRecordAt,
@@ -1597,7 +1598,6 @@ import {
   AtomEqArm,
   AtomEqPlan,
   HoleBox,
-  HoleBoxArm,
   IsArm,
   LIST_ARM_NONNULL,
   LIST_ARM_NULLS,
@@ -7774,7 +7774,7 @@ export function emitNicheReadTail(exprIx: i32, ak: i32, fnIx: i32) {
     fbRefNull(cloStructIdx)
   } else if ak == NICHE_NUL_MAP {
     // A map's niche is its nullable struct, the one the read's consumer is typed against.
-    const mt = mapTypeIdxOf(mapShapeOfExpr(exprIx, fnIx))
+    const mt = mapTypeIdxOf(mapShapeOfMapAt(exprIx, fnIx))
     fbIfRefNul(mt, true)
     fbRefNull(mt)
     fbElse()
@@ -7858,7 +7858,7 @@ function emitPlaceNarrowContainerUnbox(exprIx: i32, fnIx: i32): i32 {
     // `mapShapeOfExpr` answers the mono sentinel -1 for an atom-valued map exactly as the
     // name resolver does, and `mapTypeIdxOf(-1)` is the shared `$mStructIdx` — so the miss
     // and the hit agree here for the same reason they do in `emitMapUnionUnboxRead`.
-    fbRefCast(mapTypeIdxOf(mapShapeOfExpr(exprIx, fnIx)))
+    fbRefCast(mapTypeIdxOf(mapShapeOfMapAt(exprIx, fnIx)))
     return 1
   }
   return 0
@@ -8004,7 +8004,7 @@ function listFitWrapPossible(wrap: i32): boolean {
 export function mapUnionUnboxTail(exprIx: i32, fnIx: i32) {
   boxPayload(BOX_ARM_ANY) // 0xfb 0x02 <box ht> field 1: value (anyref)
   // The arm's map-value slot, the one `mapShapeOfExpr` types this read's consumer against.
-  fbRefCast(mapTypeIdxOf(mapShapeOfExpr(exprIx, fnIx))) // the payload IS the map struct ref
+  fbRefCast(mapTypeIdxOf(mapShapeOfMapAt(exprIx, fnIx))) // the payload IS the map struct ref
   return 0
 }
 
@@ -8106,7 +8106,7 @@ function cloArmBoxHead(unionTy: i32, exprIx: i32, fnIx: i32): i32 {
 // where the arm names none. The shape is member type `memTy`'s where a plan names one (else -1, the
 // node's). The value and the `struct.new` follow (`emitHoleBox`'s `map`).
 function mapArmBoxHead(unionTy: i32, memTy: i32, exprIx: i32, fnIx: i32): i32 {
-  const sh = if memTy >= 0 { mapShapeOfTyPeeled(memTy) } else { mapShapeOfExpr(exprIx, fnIx) }
+  const sh = if memTy >= 0 { mapShapeOfTyPeeled(memTy) } else { mapShapeAt(exprIx, fnIx) }
   const tag = mapBoxTagOf(sh, unionTy, exprIx, fnIx)
   if tag < 0 { return -1 }
   return fbI32Const(tag)
@@ -8267,14 +8267,6 @@ export function boxOperandIsNulNone(exprIx: i32, fnIx: i32): boolean {
   return exprIsNulNone(exprIx, fnIx) || asgYieldsNullLit(unwrapParen(exprIx))
 }
 
-// The payload of a null-tagged box holding a `null`-typed value: the value itself when
-// evaluating it can have effects (a call), and a fresh `ref.null none` otherwise. The slot is
-// unread under the null tag, so its only job is to be an `anyref` — which is why an ident read
-// must not route through the seed table (D1576), a `boolean | null` seed putting an i32 there.
-export function emitNulNoneBoxPayload(_exprIx: i32, _fnIx: i32) {
-  return emitFail("i8 stub emitNulNoneBoxPayload")
-}
-
 // The `a ?? b` node at `exprIx`, parentheses peeled, or null for any other node or a `??=`.
 export function plainCoalesceAt(exprIx: i32): BinExpr | null {
   const n = nodeAt(unwrapParen(exprIx))
@@ -8295,15 +8287,6 @@ export function nulNoneWritesNothing(exprIx: i32): boolean {
 // The box value `exprIx` takes into the union the checker records it delivered into, or -1.
 export function holeBoxTyAt(exprIx: i32, fnIx: i32): i32 {
   return boxRecordUnionTyOf(boxRecordTyAt(exprIx, fnIx))
-}
-
-// Whether arm `a`'s head (`holeBoxHead`) is a tag written ahead of a value that follows it, so a
-// value built before the box sits above that tag. `null` and `lit` write no value after theirs.
-export function holeBoxLeads(a: HoleBoxArm): boolean {
-  return match a {
-    "atom" | "atomAsStr" | "atomList" | "rec" | "obj" | "recCopy" | "narrowBox" | "refList" | "armLit" | "map" | "nulMap" | "clo" => true
-    "null" | "lit" | "pass" | "memberBox" | "atomStr" | "nulNiche" | "nulBool" | "mapScalar" | "mapBox" | "retag" | "wideRetag" | "numRebox" | "ladder" => false
-  }
 }
 
 // A box site's arm: a variant index, or one of these for a payload that is no union record arm.
@@ -8336,7 +8319,7 @@ export function boxPlanSelf(p: HoleBox, exprIx: i32, fnIx: i32): boolean {
       const si = boxPayloadRowOf(exprIx, fnIx)
       si >= 0 && si < sHeapIdx.length && armSelfAtHeap(p.hbKind, sHeapIdx[si])
     }
-    "null" | "pass" | "memberBox" | "atom" | "atomList" | "lit" | "atomStr" | "atomAsStr" | "nulNiche" | "nulBool" | "numRebox" | "narrowBox" | "refList" | "armLit" | "mapScalar" | "mapBox" | "map" | "nulMap" | "clo" | "retag" | "wideRetag" | "ladder" => false
+    "null" | "pass" | "memberBox" | "atom" | "atomList" | "lit" | "atomStr" | "atomAsStr" | "nulNiche" | "nulBool" | "numRebox" | "narrowBox" | "refList" | "armLit" | "mapScalar" | "mapBox" | "map" | "nulMap" | "clo" | "retag" | "wideRetag" | "recRep" | "ladder" => false
   }
 }
 
@@ -8478,9 +8461,7 @@ export function holeBoxHead(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
     "rec" | "obj" | "recCopy" | "narrowBox" => boxHead(p.hbKind, boxPlanSelf(p, exprIx, fnIx))
     "refList" | "armLit" => fbI32Const(p.hbKind)
     "map" => mapArmBoxHead(p.hbKind, p.hbSrc, exprIx, fnIx)
-    "nulMap" => nulMapArmBoxHead(
-      mapBoxTagOf(mapShapeOfExpr(exprIx, fnIx), p.hbKind, exprIx, fnIx),
-    )
+    "nulMap" => nulMapArmBoxHead(mapBoxTagOf(mapShapeAt(exprIx, fnIx), p.hbKind, exprIx, fnIx))
     "clo" => cloArmBoxHead(p.hbKind, exprIx, fnIx)
     "lit" => {
       fbI32Const(scalarTagOfKind(p.hbKind))
@@ -8490,7 +8471,7 @@ export function holeBoxHead(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
     "nulNiche" => if nulNicheBoxSlot() < 0 { -1 } else { 0 }
     "nulBool" => if nulBoolBoxSlot() < 0 { -1 } else { 0 }
     "pass" | "memberBox" | "atomStr" | "mapScalar" | "mapBox" | "retag" | "wideRetag" | "numRebox" => 0
-    "ladder" => emitFail("emitProgram: a box plan with no arm was written")
+    "ladder" | "recRep" => emitFail("emitProgram: a box plan with no arm was written")
   }
 }
 
@@ -8511,7 +8492,7 @@ export function holeBoxTail(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
     "retag" => boxRetagTail(p.hbKind, exprIx, fnIx)
     "mapBox" | "wideRetag" => mapBoxTail(p.hbKind, exprIx, fnIx)
     "nulMap" => nulMapArmBoxTail()
-    "pass" | "memberBox" | "mapScalar" | "numRebox" | "ladder" => 0
+    "pass" | "memberBox" | "mapScalar" | "numRebox" | "ladder" | "recRep" => 0
   }
 }
 
@@ -8549,7 +8530,7 @@ function unionBoxArgGoMapRead(exprIx: i32, fnIx: i32): boolean {
   if boxOperandIsNulNone(exprIx, fnIx) { return false }
   const rd = nodeAt(unwrapParen(exprIx))
   if !(rd is Index) || !exprMap(rd.idxArr, fnIx) { return false }
-  const sh = mapShapeOfExpr(rd.idxArr, fnIx)
+  const sh = mapShapeAt(rd.idxArr, fnIx)
   return sh >= 0 && sh < mvValRep.length && mvValKindAt(sh) == "union"
 }
 
@@ -8753,14 +8734,6 @@ export function startInitArmOf(gst: i32, gck: VKind): StartInitArm {
     return "atom"
   }
   return "plain"
-}
-
-// Coerce the expression at `exprIx` to the concrete variant `vi`'s rep `(ref $variantHeap(vi))`.
-// The collapse boundary, where a callback typed as one variant meets a mix of reps: an object
-// literal builds the bare variant, a narrowed union value unboxes, an already-bare variant
-// passes through, a value-`if` join recurses. The variant analogue of `emitUnionCoerce`.
-export function emitVariantCoerce(_vi: i32, _exprIx: i32, _fnIx: i32) {
-  return emitFail("i8 stub emitVariantCoerce")
 }
 
 // ── union `==` and `!=` ─────────────────────────────────────────────────────
@@ -11717,7 +11690,7 @@ export function arrLitIsForIter(arrIx: i32): boolean {
 // the map struct. The i64-keyed rep has the same five (`mapI64KeyLocal`). `cmKeyKind` picks.
 
 // The current op's map struct heap type / vals wrapper / vals backing.
-function cmMapTy() { return mapTypeIdxOf(cmSlot) }
+export function cmMapTy() { return mapTypeIdxOf(cmSlot) }
 function cmValsWrap() { return mvValsWrapOf(cmSlot) }
 function cmValsBack() { return mvValsBackOf(cmSlot) }
 
@@ -11844,7 +11817,7 @@ function emitMapWalkClone() {
 }
 
 // `local.get` / `local.set` of the current op's mapRef.
-function pushMapRef() {
+export function pushMapRef() {
   fbLocalGet(cmMapRefLocal()) // 0x20 local.get
   return 0
 }
@@ -12045,7 +12018,7 @@ function mapNewCallAt(ix: i32): boolean {
 // -1/-4/-6 the mono map by key, an mv slot >= 0 that value type's map struct, -3 none.
 export function mapNewShapeOf(exprIx: i32, fnIx: i32): i32 {
   const mt = litRepTyAt(exprIx, fnIx)
-  const slot = if mt >= 0 { mapCtorShapeOf(exprIx, mt) } else { mapShapeOfExpr(exprIx, fnIx) }
+  const slot = if mt >= 0 { mapCtorShapeOf(exprIx, mt) } else { mapShapeAt(exprIx, fnIx) }
   return mapShapeSetToMap(slot)
 }
 
@@ -12712,14 +12685,6 @@ export function mapGetMissOf(recvIx: i32, fnIx: i32): i32 {
   return 0
 }
 
-// Lower a bare map GET `m[k]` of a union-valued map (mv kind 2) onto `body`: the hit arm
-// loads the stored `(ref $uBoxIdx)` box, the miss arm synthesizes the null-tagged box
-// (`nullBoxTag()`, matching `emitUnionCoerce`'s `NullLit` arm) and recovers it non-null.
-// Exported for `emitStartFnCode`'s identical module-scope miss arm.
-export function emitMapGetUnionBox(_recvIx: i32, _keyIx: i32, _fnIx: i32) {
-  return emitFail("i8 stub emitMapGetUnionBox")
-}
-
 // After a union-valued map's probe: the stored box on a hit, the null-tagged box on a miss, read
 // back non-null from the mv slot's stash.
 export function mapGetUnionBoxTail() {
@@ -13079,7 +13044,7 @@ export function mapListStep(q: MapListFrame, step: i32) {
 // Whether map receiver `recvIx` is a Set, whose `.values()` are its elements, its keys: for both
 // key reps, which is why the Set sentinel is a pair.
 export function mapValuesAreKeys(recvIx: i32, fnIx: i32): boolean {
-  return mapShapeIsSet(mapShapeOfExpr(recvIx, fnIx))
+  return mapShapeIsSet(mapShapeAt(recvIx, fnIx))
 }
 
 // `emitMapValues`'s frame for map receiver `recvIx`, no Set: the vals list. A mono map's frame is its
@@ -16135,7 +16100,7 @@ export function idxArmOf(nd: Index, fnIx: i32): IdxArm {
   if exprNulStrArray(nd.idxArr, fnIx) { return "nulstr" }
   if exprStringArray(nd.idxArr, fnIx) { return "str" }
   if scalarListElemKind(nd.idxArr, fnIx) != null { return "scalar" }
-  if exprString(nd.idxArr, fnIx) { return "string" }
+  if exprStrOperand(nd.idxArr, fnIx) { return "string" }
   return "none"
 }
 
@@ -16511,14 +16476,17 @@ function pushStrScrElem(n: i32, t: i32) {
 export function strCatPartsOf(binIx: i32, fnIx: i32): i32[] {
   const parts: i32[] = []
   strCatParts(binIx, fnIx, parts)
+  // A chain of `""` alone is its last one.
+  const e = nodeAt(binIx)
+  if parts.length == 0 && e is BinExpr { parts.push(e.binRight) }
   return parts
 }
 
-// Joins the `n` string parts on the stack: two through the shared `__str_concat__` helper, more
-// with one sized copy (`emitStrCatN`).
+// Joins the `n` string parts on the stack: one is the value, two go through the shared
+// `__str_concat__` helper, more through one sized copy (`emitStrCatN`).
 export function strCatTail(n: i32) {
   if n > 2 { return emitStrCatN(n) }
-  fbCall(helpStrConcatFn())
+  if n == 2 { fbCall(helpStrConcatFn()) }
   return 0
 }
 
@@ -16529,17 +16497,18 @@ export function strCatTail(n: i32) {
 function strCatParts(binIx: i32, fnIx: i32, parts: i32[]) {
   const e = nodeAt(binIx)
   if e is BinExpr {
-    if exprIsStrConcat(e.binLeft, fnIx) {
-      strCatParts(e.binLeft, fnIx, parts)
-    } else {
-      parts.push(e.binLeft)
-    }
-    if exprIsStrConcat(e.binRight, fnIx) {
-      strCatParts(e.binRight, fnIx, parts)
-    } else {
-      parts.push(e.binRight)
-    }
+    strCatSide(e.binLeft, fnIx, parts)
+    strCatSide(e.binRight, fnIx, parts)
   }
+  return 0
+}
+
+// One side of a chain: its own parts, or itself unless it is `""`, concatenation's identity, so
+// a template's leading empty text leaves an accumulator the chain's first part.
+function strCatSide(ix: i32, fnIx: i32, parts: i32[]) {
+  if exprIsStrConcat(ix, fnIx) { return strCatParts(ix, fnIx, parts) }
+  const n = nodeAt(ix)
+  if !(n is StrLit && n.strText == "\"\"") { parts.push(ix) }
   return 0
 }
 
@@ -16547,7 +16516,7 @@ function strCatParts(binIx: i32, fnIx: i32, parts: i32[]) {
 // (`liBack` code 18) and cached for the rest of the function. One pool serves every
 // nesting depth: `emitStrCatN` evaluates every part onto the stack before writing a
 // single slot, so a nested chain has finished with the pool before the outer chain touches it.
-function strCatSlot(i: i32) {
+export function strCatSlot(i: i32) {
   while strCatSlotIx.length <= i {
     liKinds.push("list")
     liSlots.push(0)
@@ -17350,7 +17319,7 @@ function saAccGlobalIdx(k: i32) {
 // Read the accumulator. A function local by slot; otherwise the module binding through
 // `emitUserGlobalGet`, the storage-class chokepoint, which is also what makes a future
 // promotion of this cell follow without a second decision here.
-function saAccGet(slot: i32, gIx: i32) {
+export function saAccGet(slot: i32, gIx: i32) {
   if slot >= 0 {
     fbLocalGet(slot)
     return 0
@@ -17359,7 +17328,7 @@ function saAccGet(slot: i32, gIx: i32) {
 }
 
 // The write half of the pair above.
-function saAccSet(slot: i32, gIx: i32) {
+export function saAccSet(slot: i32, gIx: i32) {
   if slot >= 0 {
     fbLocalSet(slot)
     return 0
@@ -17388,106 +17357,24 @@ function strAccAppendOk(binIx: i32, fnIx: i32) {
   return false
 }
 
-// After the appended parts (every chain part but the first) are on the stack: accumulator
-// append `binIx` grows the target's buffer if they do not fit, copies them and stores it.
-export function strAccAppendTail(binIx: i32, fnIx: i32) {
+// The function local an accumulator append `binIx` writes, by slot, else -1.
+export function strAccSlotOf(binIx: i32, fnIx: i32): i32 {
+  const t = strAccIdentOf(binIx)
+  return if t >= 0 { localIndexOf(fnIx, t) } else { -1 }
+}
+
+// The `globalStmts` position of the module cell accumulator-append `binIx` writes, else -1.
+export function strAccGlobalOf(binIx: i32): i32 {
+  const t = strAccIdentOf(binIx)
+  return if t >= 0 { saAccGlobalIdx(hoistDeclKey(identDeclOf(t))) } else { -1 }
+}
+
+// The identifier an accumulator append assigns, else -1.
+function strAccIdentOf(binIx: i32): i32 {
   const a = nodeAt(binIx)
-  if a is BinExpr {
-    const tIx = unwrapParen(a.binLeft)
-    if tIx >= 0 && nodeAt(tIx) is Ident {
-      const slot = localIndexOf(fnIx, tIx)
-      const gIx = saAccGlobalIdx(hoistDeclKey(identDeclOf(tIx)))
-      const parts: i32[] = []
-      strCatParts(a.binRight, fnIx, parts)
-      const n = parts.length
-      let j = n - 1
-      while j >= 1 {
-        fbLocalSet(strCatSlot(j - 1))
-        j = j - 1
-      }
-      fbLocalGet(strCatSlot(0))
-      fbStrLen()
-      let k = 2
-      while k < n {
-        fbLocalGet(strCatSlot(k - 1))
-        fbStrLen()
-        fbI32Bin(106) // i32.add
-        k = k + 1
-      }
-      fbLocalSet(strScr() + 3) // I0 = the added length
-      saAccGet(slot, gIx)
-      fbStrLen()
-      fbLocalSet(strScr() + 4) // I1 = the current length
-      saAccGet(slot, gIx)
-      fbStrStart()
-      fbLocalSet(strScr() + 6) // I3 = the current start
-      saAccGet(slot, gIx)
-      fbStrBack()
-      fbLocalSet(strScr() + 2) // OUT = the current backing
-      fbLocalGet(strScr() + 6)
-      fbLocalGet(strScr() + 4)
-      fbI32Bin(106)
-      fbLocalGet(strScr() + 3)
-      fbI32Bin(106)
-      fbLocalGet(strScr() + 2)
-      fbArrayLen()
-      fbI32Bin(74)             // i32.gt_s — start + len + added past the backing?
-      fbIf(64)                 // void
-      fbLocalGet(strScr() + 2)
-      fbLocalSet(strScr() + 7) // ABK = the old buffer
-      fbLocalGet(strScr() + 4)
-      fbLocalGet(strScr() + 3)
-      fbI32Bin(106)
-      fbI32Const(1)
-      fbI32Bin(116)            // i32.shl — capacity DOUBLING is what makes the loop linear
-      fbI32Const(16)
-      fbI32Bin(106)
-      fbArrayNewDefault(sBackTy())
-      fbLocalSet(strScr() + 2)
-      fbLocalGet(strScr() + 2)
-      fbI32Const(0)
-      fbLocalGet(strScr() + 7)
-      fbLocalGet(strScr() + 6)
-      fbLocalGet(strScr() + 4)
-      fbArrayCopy(sBackTy(), sBackTy())
-      fbI32Const(0)
-      fbLocalSet(strScr() + 6) // the fresh buffer starts at 0
-      fbEnd()
-      fbLocalGet(strScr() + 6)
-      fbLocalGet(strScr() + 4)
-      fbI32Bin(106)
-      fbLocalSet(strScr() + 5) // I2 = the running destination offset
-      let m = 1
-      while m < n {
-        fbLocalGet(strScr() + 2)
-        fbLocalGet(strScr() + 5)
-        fbLocalGet(strCatSlot(m - 1))
-        fbStrBack()
-        fbLocalGet(strCatSlot(m - 1))
-        fbStrStart()
-        fbLocalGet(strCatSlot(m - 1))
-        fbStrLen()
-        fbArrayCopy(sBackTy(), sBackTy())
-        if m + 1 < n {
-          fbLocalGet(strScr() + 5)
-          fbLocalGet(strCatSlot(m - 1))
-          fbStrLen()
-          fbI32Bin(106)
-          fbLocalSet(strScr() + 5)
-        }
-        m = m + 1
-      }
-      fbLocalGet(strScr() + 2)
-      fbLocalGet(strScr() + 6)
-      fbLocalGet(strScr() + 4)
-      fbLocalGet(strScr() + 3)
-      fbI32Bin(106)
-      fbStrNew()
-      saAccSet(slot, gIx)
-      return 0
-    }
-  }
-  return emitFail("emitProgram: expected a string accumulator append")
+  if !(a is BinExpr) { return -1 }
+  const t = unwrapParen(a.binLeft)
+  return if t >= 0 && nodeAt(t) is Ident { t } else { -1 }
 }
 
 // The quoted-literal operand string `==`/`!=` at `binIx` compares in place, or -1. Equality is
@@ -21089,10 +20976,6 @@ function placePrePathWhy(ix: i32, fnIx: i32): string {
   return ""
 }
 
-export function emitExpr(_exprIx: i32, _fnIx: i32) {
-  return emitFail("i8 stub emitExpr")
-}
-
 // The result blocktype of a ref join's `if`, after its opcode: `(ref null $ht)` when the join
 // can yield `null`, else `(ref $ht)`.
 export function fbRefIfOpenType(kind: VKind, slot: i32, nul: boolean) {
@@ -21333,11 +21216,6 @@ export function numWidenTail(src: i32, dst: i32, exprIx: i32, fnIx: i32): i32 {
     return 0
   }
   return emitNumOpOf(src, dst)
-}
-
-// Builds `ix` at number kind `dst` (3 i64, 4 f64, 5 f32) by its plan (`widenPlanOf`).
-export function emitWidened(_ix: i32, _dst: i32, _fnIx: i32): i32 {
-  return emitFail("i8 stub emitWidened")
 }
 
 // The literal `ix` written at number kind `dst` (3 i64, 4 f64, 5 f32).
@@ -21745,7 +21623,7 @@ function nulNicheHeapOf(obj: i32, payload: i32, fnIx: i32): i32 {
   }
   if exprNulClosure(obj, fnIx) { return cloStructIdx }
   if exprNullableMap(obj, fnIx) {
-    let ms = mapShapeOfExpr(obj, fnIx)
+    let ms = mapShapeAt(obj, fnIx)
     if ms == -3 { ms = mapShapeOfTyPeeled(nodeTyAt(obj, fnIx)) }
     if ms != -3 { return mapTypeIdxOf(ms) }
   }
@@ -22564,15 +22442,19 @@ export function asCastArmOf(exprIx: i32, fnIx: i32): AsCastArm {
   const obj = e.asObj
   if e.asTy == "i64" && zextLoadOf(exprIx, fnIx) >= 0 { return "zextLoad" }
   if e.asTy == "v128" && !exprUnion(obj, fnIx) { return "v128" }
-  if e.asMode == "wrap" { return "wrap" }
+  if e.asMode == "wrap" && !nodeIsNumUnion(obj, fnIx) { return "wrap" }
   // A cast this instance's operand can never hit misses, as the instance's re-check found.
   if asInstMisses(asCastRoot(exprIx), elabKeyAt(fnIx)) { return "instMiss" }
   if asExprLitAtomCast(exprIx, fnIx) { return "litAtom" }
   if asExprNumLitScalarCast(exprIx, fnIx) { return "numLitScalar" }
-  // A numeric union converts at whichever member it holds when no member's conversion fails.
+  // A numeric union converts at whichever member it holds when no member's conversion fails, as
+  // a wrap always does at the integer members the checker admits.
   if numUnionMinted && nodeIsNumUnion(obj, fnIx) {
     const nuTo = njKindOfTy(nodeTyIxOf(exprIx))
-    if nuTo >= 0 && njAsConverts(njMembersOf(obj, fnIx), nuTo) {
+    if (
+      nuTo >= 0
+      && (e.asMode == "wrap" || njAsConverts(njMembersOf(obj, fnIx), nuTo))
+    ) {
       return "numUnion"
     }
   }
@@ -24023,12 +23905,12 @@ function emitTagSetAt(ix: i32, fnIx: i32): i32 {
 // Whether the callee `f` reads a parameter whose recorded type in this function is tagged set
 // `s`, or an element chain off one whose list holds `s`, so its value is a member's id.
 function emitTagParamHolds(f: i32, s: i32): boolean {
-  let r = parenPeelIx(f)
+  let r = unwrapParen(f)
   let chain = false
   let hops = 0
   while r >= 0 && hops < 16 {
     const n = nodeAt(r)
-    if n is Index { r = parenPeelIx(n.idxArr) } else { hops = 16 }
+    if n is Index { r = unwrapParen(n.idxArr) } else { hops = 16 }
     if hops < 16 {
       chain = true
       hops = hops + 1
@@ -24168,7 +24050,7 @@ export function tplStrHoleOf(c: Call, fnIx: i32) {
   if c.callArgs.length != 1 { return -1 }
   const h = c.callArgs[0]
   if !nodeIsTplHole(h) { return -1 }
-  if exprString(h, fnIx) || exprIsLitAtom(h, fnIx) { return h }
+  if exprStrOperand(h, fnIx) { return h }
   return -1
 }
 
@@ -31744,14 +31626,6 @@ function emitPrintStrFromScratch() {
   return 0
 }
 
-// Widen a literal-union atom (an i32 id) to a string value — a `select` tower mapping each
-// member's id to its string constant, membership checker-guaranteed so the last member is
-// the unconditional default. The id evaluates once into str-op scratch slot 0, re-read per
-// member. The string-subtype analogue of the numeric i32→f64 widening.
-export function emitAtomToStr(_atomIx: i32, _fnIx: i32) {
-  return emitFail("i8 stub emitAtomToStr")
-}
-
 // How `atomIx` decodes to a string: the members and whether `-1` is `null`; `apWhy` "" where the
 // checker's record serves (the table decodes it, seated), else the floor that keeps the site's
 // own members (`apSite`, `apSiteNul`). `held` is whether the conversion is already being written.
@@ -32168,7 +32042,7 @@ export function fnValueArmOf(fe: i32, exprIx: i32, stubRhs: i32): FnValueArm {
 // The null (`NULL_OWN_*`) the destination of `null`-typed read `exprIx` holds where its rep's kind,
 // or its struct row, is not the read's storage's, else -1: the storage read is that null.
 export function nullReadDstOwnOf(exprIx: i32, fnIx: i32): i32 {
-  const at = parenPeelIx(exprIx)
+  const at = unwrapParen(exprIx)
   let dst = ctxTyAt(at, fnIx)
   // A respelled read (a shared cell's `c[0]`) takes the destination of the name it respells.
   if dst < 0 { dst = ctxTyAt(nodeSrcOf(at), fnIx) }
@@ -32762,7 +32636,7 @@ function njSlot(code: i32, kind: ListKind, key: i32): i32 {
 }
 
 // Converts the numeric value on the stack from kind `from` to kind `to`: the exact widenings a
-// pair performs and the conversions an infallible `as` names.
+// pair or a box read performs, the conversions an infallible `as` names, and `as%`'s wrap.
 function njConvert(from: i32, to: i32) {
   if from == to { return 0 }
   if to == 4 {
@@ -32776,6 +32650,7 @@ function njConvert(from: i32, to: i32) {
     if from == 4 { return fbF32DemoteF64() }
   }
   if to == 3 && from == 0 { return fbI64ExtendI32S() }
+  if to == 0 && from == 3 { return fbI32WrapI64() }
   return emitFail(
     "emitProgram: a numeric union member has no conversion to this type",
   )
@@ -34497,18 +34372,10 @@ export function optBoxLeafRead(p: OptBoxLeafPlan): i32 {
   if p.obBox == "" {
     boxPayloadAs(p.obFvb) // field 1: the payload anyref
     fbStructGet(p.obFvb, 0)
-    emitScalarWiden(p.obFk, p.obBk)
+    njConvert(p.obFk, p.obBk)
   }
   fbEnd()
   return 0
-}
-
-// The widening `scalarKindWidens` admits, applied to the scalar on the stack.
-function emitScalarWiden(from: i32, to: i32) {
-  if from == to { return 0 }
-  if to == 3 { return fbI64ExtendI32S() }
-  if from == 5 { return fbF64PromoteF32() }
-  return fbF64ConvertI32S()
 }
 
 // After a union-field `??`'s receiver: a box narrowed to one arm (`cast` its heap) unwrapped to
@@ -34873,7 +34740,7 @@ function coalElemOpen(
   fbLocalGet(slot)
   boxPayloadAs(vb) // field 1: the payload anyref
   fbStructGet(vb, 0)
-  emitScalarWiden(ak, k)
+  njConvert(ak, k)
   fbElse()
   return 0
 }

@@ -1559,6 +1559,90 @@ const ilGlobSrc: {[string]: string} = Map()
 const ilGlobMaps: {[string]: {[string]: i32}} = Map()
 const ilGlobFns: {[string]: {[string]: i32}} = Map()
 
+// Fills module `to`'s map-global and top-level-function sets, from the per-source cache when
+// its source is unchanged.
+function ilScanMod(
+  to: i32,
+  globals: {[string]: i32}[],
+  fns: {[string]: i32}[],
+  scanned: boolean[],
+) {
+  if scanned[to] { return 0 }
+  const key = modKeys[to]
+  const keptMaps = ilGlobMaps[key]
+  const keptFns = ilGlobFns[key]
+  if (
+    keptMaps != null
+    && keptFns != null
+    && (ilGlobSrc[key] ?? "") == modSrcs[to]
+  ) {
+    globals[to] = keptMaps
+    fns[to] = keptFns
+  } else {
+    globals[to] = lintMapGlobalsOf(modSrcs[to])
+    fns[to] = lintFnGlobalsOf(modSrcs[to])
+    ilGlobSrc[key] = modSrcs[to]
+    ilGlobMaps[key] = globals[to]
+    ilGlobFns[key] = fns[to]
+  }
+  scanned[to] = true
+  return 0
+}
+
+// The import entry that records re-export `j`, or -1.
+function ilReExpImport(j: i32): i32 {
+  for m, k in impMod {
+    if (
+      m == reExpMod[j]
+      && k < impLocal.length
+      && j < reExpLocal.length
+      && impLocal[k] == reExpLocal[j]
+      && k < impName.length
+      && k < impKey.length
+    ) {
+      return k
+    }
+  }
+  return -1
+}
+
+// Adds to a re-exporting module's function set each public name of an `export { a as b } from`
+// whose source binds a top-level function, through chains. A grown set is a copy: the cached
+// one is a function of its own source, and this answer reads the target's too.
+function ilReExportFns(
+  globals: {[string]: i32}[],
+  fns: {[string]: i32}[],
+  scanned: boolean[],
+) {
+  let grew = true
+  while grew {
+    grew = false
+    for r, j in reExpMod {
+      const k = ilReExpImport(j)
+      const to = if k >= 0 { modKeyIx[impKey[k]] ?? -1 } else { -1 }
+      if (
+        to >= 0
+        && to < fns.length
+        && r >= 0
+        && r < fns.length
+        && j < reExpPublic.length
+      ) {
+        ilScanMod(to, globals, fns, scanned)
+        ilScanMod(r, globals, fns, scanned)
+        const pub = reExpPublic[j]
+        if (fns[to][impName[k]] ?? 0) == 1 && (fns[r][pub] ?? 0) != 1 {
+          const own: {[string]: i32} = Map()
+          for nm, v in fns[r] { own[nm] = v }
+          own[pub] = 1
+          fns[r] = own
+          grew = true
+        }
+      }
+    }
+  }
+  return 0
+}
+
 function importedNamesBuild(only: i32): i32 {
   ilMaps = []
   ilFns = []
@@ -1582,6 +1666,7 @@ function importedNamesBuild(only: i32): i32 {
     ilFns.push(Map())
     m = m + 1
   }
+  ilReExportFns(globals, fns, scanned)
   let k = 0
   while (
     k < impMod.length
@@ -1599,26 +1684,7 @@ function importedNamesBuild(only: i32): i32 {
       && to >= 0
       && to < globals.length
     ) {
-      if !scanned[to] {
-        const key = modKeys[to]
-        const keptMaps = ilGlobMaps[key]
-        const keptFns = ilGlobFns[key]
-        if (
-          keptMaps != null
-          && keptFns != null
-          && (ilGlobSrc[key] ?? "") == modSrcs[to]
-        ) {
-          globals[to] = keptMaps
-          fns[to] = keptFns
-        } else {
-          globals[to] = lintMapGlobalsOf(modSrcs[to])
-          fns[to] = lintFnGlobalsOf(modSrcs[to])
-          ilGlobSrc[key] = modSrcs[to]
-          ilGlobMaps[key] = globals[to]
-          ilGlobFns[key] = fns[to]
-        }
-        scanned[to] = true
-      }
+      ilScanMod(to, globals, fns, scanned)
       if (globals[to][impName[k]] ?? 0) == 1 { ilMaps[from][impLocal[k]] = 1 }
       if (fns[to][impName[k]] ?? 0) == 1 { ilFns[from][impLocal[k]] = 1 }
     }
@@ -2988,7 +3054,7 @@ function vcDiags(): string {
   let j = 0
   while j < T.diags.length {
     const d2 = T.diags[j]
-    out = out + demangleMsg(d2.tmsg) + "\n"
+    out = out + demangleMsg(d2.tmsg + diagNoteLine(d2.tdata)) + "\n"
     j = j + 1
   }
   if emitErr.length > 0 { out = out + demangleMsg(emitErr) + "\n" }
@@ -3019,6 +3085,33 @@ function vcDiagMemoReset(): i32 {
 export function diagLen(): i32 { return vcDiagsMemo().length }
 export function diagAt(i: i32): i32 { return vcDiagsMemo()[i] }
 
+// The closing note line payload `data` renders after its message (its `note` field, in the
+// encoding `diagDataField` documents), or ""; rendered last, after every appended sentence.
+function diagNoteLine(data: string): string {
+  let i = 0
+  let key = ""
+  while i < data.length {
+    let c = i
+    let len = 0
+    while c < data.length && data[c] != ':' {
+      len = len * 10 + (data[c] - '0')
+      c = c + 1
+    }
+    const start = c + 1
+    const end = start + len
+    if c >= data.length || end > data.length { return "" }
+    const field = data.slice(start, end)
+    if key == "" {
+      key = field
+    } else {
+      if key == "note" { return "\n  note: " + field }
+      key = ""
+    }
+    i = end + 1
+  }
+  return ""
+}
+
 // ── structured per-diagnostic exports (positions) ─────────────────────────────
 // Parallel to `diagLen`/`diagAt`, which stay byte-compatible for corpus `@error`
 // substring matches. The host reads `diagCount()` diagnostics, each with a
@@ -3027,7 +3120,9 @@ export function vcDiagMsg(i: i32): string {
   // Demangle the module-merge `$mN` rename artifact so the user sees SOURCE names.
   if i < P.diags.length { return demangleMsg(P.diags[i].msg) }
   const j = i - P.diags.length
-  if j < T.diags.length { return demangleMsg(T.diags[j].tmsg) }
+  if j < T.diags.length {
+    return demangleMsg(T.diags[j].tmsg + diagNoteLine(T.diags[j].tdata))
+  }
   return demangleMsg(emitErr)
 }
 export function diagCount(): i32 {

@@ -1,0 +1,37 @@
+# Proposals
+
+[Architecture](../README.md) › Proposals
+
+A proposal is the spec of a mechanism that is not built yet. It follows the level-1 page template
+with status `planned`, saying what it would replace in "How it would be built", and an
+"Open questions" section (the rulings it needs).
+
+## Index
+
+| id | the one fact |
+|---|---|
+| [`stackify`](stackify.md) | evaluation order is the order of `let`s; lowering reads a stack-carried mark |
+| [`built-ty`](built-ty.md) | a delivery converts between the built type's rep and the place type's rep |
+| [`eq-plan`](eq-plan.md) | `==` is decided by one memoized plan the checker and the emitter both read |
+| [`list-elem-fact`](list-elem-fact.md) | each list-allocation class is "none yet" or the join of its writes |
+| [`op-admission`](op-admission.md) | an operation is admitted by one structural relation over the type |
+| [`place-sig`](place-sig.md) | each class of function-holding places, per instance, has one member set decided at check |
+| [`views`](views.md) | a value stored at one row and read at another goes through a view, never a copy |
+| [`place-solve`](place-solve.md) | every un-annotated place is solved from all its writes before any reader |
+| [`reach-writes`](reach-writes.md) | a read of a re-pointed binding sees only the writes that reach it |
+| [`value-join`](value-join.md) | one covariant join for `??`, `if` and `match`; one rule for a literal against a union |
+| [`is-width`](is-width.md) | record `is` holds of every arm assignable to the pattern, one set every reader asks |
+
+## Lifecycle
+
+- **On acceptance** a proposal becomes a level-1 page (`docs/architecture/<id>/README.md` or
+  `docs/architecture/<id>.md`) and gains a row in the architecture README; its file here is
+  removed in the same change. Its status then moves to `partial` or `built` as the code lands.
+- **On rejection** the proposal is deleted, and the reason is recorded in `DECISIONS.md` with who
+  ruled.
+
+## Convention
+
+An inventory row whose defect no mechanism owns proposes one here: the row names the missing
+fact, and the proposal states it as an invariant with its producers, readers and what it
+replaces. Bugs point at mechanisms; a proposal never lists bugs.

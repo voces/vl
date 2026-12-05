@@ -1,0 +1,53 @@
+# Sweep trains, in SHADOW (scripts/sweep.md "Trains"; coordinator ruling 2026-12-05, S3(b)).
+# scripts/sweep-train-run.sh settles each train whose Sweep finished, then forms the next one from
+# the READY pull requests: up to 6, one train in flight, on master's head. It posts the
+# `sweep-train (shadow)` commit status on each member's head. Nothing requires that status: the
+# PR's own Sweep still decides, and a day of both is compared before trains replace it (S3(c)).
+#
+# The shadow forms at most one train every two hours (GAP_MIN) to bound its cost. It settles and
+# forms when a train's Sweep completes and when master-fast completes (about three times an
+# hour), because GitHub delays or drops the cron under load: it fired no run in the 2 h 20 min
+# after this workflow landed. Any other completion skips at the job `if:` and takes no runner.
+name: Sweep train
+
+on:
+  schedule:
+    - cron: "4,19,34,49 * * * *"
+  workflow_run:
+    workflows: [Sweep, Master fast]
+    types: [completed]
+  workflow_dispatch:
+
+# contents: push and delete vl-train/* branches; actions: dispatch sweep.yml and read its runs;
+# statuses: post `sweep-train (shadow)`.
+permissions:
+  contents: write
+  actions: write
+  statuses: write
+  pull-requests: read
+
+# One driver at a time; a later wake waits rather than racing the one settling.
+concurrency:
+  group: sweep-train
+  cancel-in-progress: false
+
+jobs:
+  train:
+    if: github.event_name != 'workflow_run' || startsWith(github.event.workflow_run.display_title, 'Sweep train vl-train/') || github.event.workflow_run.name == 'Master fast'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: master
+          fetch-depth: 0
+
+      - name: Settle finished trains, then form the next
+        run: bash scripts/sweep-train-run.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          CONTEXT: sweep-train (shadow)
+          GAP_MIN: "120"
+          CAP: "6"
