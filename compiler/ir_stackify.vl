@@ -9,6 +9,7 @@
 import {
   IrFn,
   OImm,
+  OStr,
   OVar,
   Opnd,
   RListPush,
@@ -313,32 +314,54 @@ function skNode(w: SkWalk, st: SkStack, id: i32, pending: i32[], armOut: i32) {
     SEffect => {
       const r = n.efRhs
       skPushReads(w, r, pending)
+      skTakeOrder(w, irRhsOpnds(r))
       const cs: Opnd[] = if r is RTagStash { [r.tgsV] } else if r is RStashSet { [r.ssV] } else if r is RUnionStage { [r.usV] } else { [] }
       skStore(w, id, cs, pending)
     }
     SAssign => {
+      skTakeOrder(w, [n.asSrc])
       const cs: Opnd[] = if armOut >= 0 && n.asDst == armOut { [] } else { [n.asSrc] }
       skStore(w, id, cs, pending)
     }
-    SGlobalSet => skStore(w, id, [n.gsSrc], pending)
-    SSetField => skStore(w, id, [n.sfV, n.sfSrc], pending)
-    SListSet => skStore(w, id, [n.lsV, n.lsIx, n.lsSrc], pending)
+    SGlobalSet => {
+      skTakeOrder(w, [n.gsSrc])
+      skStore(w, id, [n.gsSrc], pending)
+    }
+    SSetField => {
+      skTakeOrder(w, [n.sfV, n.sfSrc])
+      skStore(w, id, [n.sfV, n.sfSrc], pending)
+    }
+    SListSet => {
+      skTakeOrder(w, [n.lsV, n.lsIx, n.lsSrc])
+      skStore(w, id, [n.lsV, n.lsIx, n.lsSrc], pending)
+    }
     SSwitch => {
       skClear(pending)
       skBodies(w, st, id, n.swOut)
     }
     // A bounds check writes nothing; the values pending before it wait for the next node.
     SBoundsCheck => {}
-    SArmWrite |
-      SBlock |
-      SBr |
-      SCellSet |
-      SDrop |
-      SForIn |
-      SLoop |
-      SRawOp |
-      SReturn |
-      STrap => {
+    SBr => {
+      skTakeOrder(w, [n.brVal])
+      skClear(pending)
+    }
+    SCellSet => {
+      skTakeOrder(w, [n.csCell, n.csSrc])
+      skClear(pending)
+    }
+    SDrop => {
+      skTakeOrder(w, [n.dpV])
+      skClear(pending)
+    }
+    SRawOp => {
+      skTakeOrder(w, n.srArgs)
+      skClear(pending)
+    }
+    SReturn => {
+      skTakeOrder(w, [n.rtV])
+      skClear(pending)
+    }
+    SArmWrite | SBlock | SForIn | SLoop | STrap => {
       skClear(pending)
       skBodies(w, st, id, -1)
     }
@@ -357,6 +380,38 @@ function skPushReads(w: SkWalk, r: Rhs, pending: i32[]) {
   for p in pending {
     if above && !w.kwHas[p] { skLocal(w, p) }
     if p == rv.ov { above = true }
+  }
+  return 0
+}
+
+// A reader writes its leading constant operands (an immediate, a string) before
+// the operands after them; a value staged for one of those later operands would sit below the
+// leaves, so it waits in a local instead (a staged temp spills, an out takes a local).
+function skTakeOrder(w: SkWalk, ops: Opnd[]) {
+  let leaf = false
+  for o in ops {
+    if leaf { skSpillIn(w, o) }
+    if skLeaf(o) { leaf = true }
+  }
+  return 0
+}
+
+// Whether operand `o` is a constant leaf, written where the reader reads it: a variable's read
+// may be taken from its local elsewhere (a held receiver), so it is none.
+function skLeaf(o: Opnd): boolean { return o is OImm || o is OStr }
+
+// Moves to a local each value left on the stack that operand `o` reads, through the temps it
+// writes at their use.
+function skSpillIn(w: SkWalk, o: Opnd) {
+  if !(o is OVar) || o.ov < 0 || o.ov >= w.kwMark.length { return 0 }
+  const m = w.kwMark[o.ov]
+  if m == STK_STACK {
+    w.kwMark[o.ov] = if w.kwHas[o.ov] { STK_SPILL } else { STK_LOCAL }
+    w.kwMoved = true
+    return 0
+  }
+  if m == STK_AT_USE && w.kwHas[o.ov] && !w.kwStaged.has(o.ov) {
+    for x in irRhsOpnds(w.kwDefs[o.ov]) { skSpillIn(w, x) }
   }
   return 0
 }
