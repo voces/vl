@@ -8,10 +8,11 @@
 row or declares it on its supertype chain, or the box keeps `S`'s own tag and is read at that arm
 by width.
 
-**Spec:** [T3.4](../../spec/types.md#t3-4) (`is` tests whether the value fits, field by field),
-[T4.6](../../spec/types.md#t4-6) (width subtyping keeps the record, no copy, and a slot given two
-layouts holds both) and [N2.2](../../spec/narrowing.md#n2-2) (narrowing by `is`). Together they
-decide every cell below, the incomparable arms included: `R` fits both `P1` and `P2`.
+**Spec:** decided by the **[planned]** width rules of [T3.4](../../spec/types.md#t3-4) and
+[N2.2](../../spec/narrowing.md#n2-2) (a record with more fields fits a narrower pattern) and
+[T4.6](../../spec/types.md#t4-6)'s two-layout slot; no new rule. `R` fits both `P1` and `P2`.
+Moving those rules to built is the spec change [`is-width`](is-width.md) owes, with its spec
+review.
 
 ## Prevents by construction
 
