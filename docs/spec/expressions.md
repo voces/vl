@@ -791,7 +791,8 @@ print(v) // prints 1
 
 > Ruling: owner 2026-09-29 and 2026-09-30, [DECISIONS.md §"Labels are marked at the exit,
 > and any loop carries a value"](../../DECISIONS.md#labels-are-marked-at-the-exit-and-any-loop-carries-a-value-owner-ruling-2026-09-29--plumb-pl-073) and §"A label is `@name`, and `{ name: … }` is always an
-> object" (D3374).
+> object" (D3374); coordinator 2026-12-05, [DECISIONS.md §"A labelled block keeps its tail value; a
+> loop stays break-only"](../../DECISIONS.md#a-labelled-block-keeps-its-tail-value-a-loop-stays-break-only-coordinator-ruling-2026-12-05) (the owner: "Up to you; decide based off first principles").
 
 ## <a id="e14"></a>E14. Function expressions
 

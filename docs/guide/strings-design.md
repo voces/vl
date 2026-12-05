@@ -430,6 +430,9 @@ the element is**, not whether you can index.
 
 ### Code points: by iteration, explicitly — DECIDED
 
+> Partly superseded 2026-12-05 (coordinator ruling, spec statements.md S5.7, D18525): `for c in s`
+> over a string is to be refused, and code points come from `s.codePoints()`.
+
 ```
 for cp in s        { … }   ;; forward,  O(1)/step, O(n) total   — works today
 for cp in s.backwards() { … }  ;; reverse, O(1)/step, O(n) total

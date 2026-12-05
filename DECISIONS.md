@@ -1413,7 +1413,9 @@ it worked.
 - **A `string` is UTF-8 BYTES behind a slice header, and the surface is
   BYTE-INDEXED.** `s[i]` is a byte (0–255, O(1)), `.length` is the byte count
   (O(1)), `slice(a, b)` takes byte offsets and returns an O(1) view; code points
-  come from `for cp in s` (a UTF-8 decode with a variable stride), `s.cpAt(i)`
+  come from `for cp in s` (a UTF-8 decode with a variable stride; partly superseded
+  2026-12-05, coordinator, S5.7: `for c in s` is refused, and code points come from
+  `s.codePoints()`), `s.cpAt(i)`
   (O(1), at a BYTE offset) and `s.cpLen()` (O(n), named so the cost is visible).
   `s.bytes()` is the storage as a `u8[]`, `s.isCharBoundary(i)` an O(1) bit test.
   This puts VL in the Go/Rust camp and was taken on measurement, not taste: a
@@ -15109,10 +15111,17 @@ home-module build.
 builds on A-definite-assign (§"Types & semantics": an uninitialised `let x` is non-null and
 definite-assignment-checked) and departs from A-infer-null's pin for this one form: an
 initialised `let` keeps its initialiser's type and a later store may not widen it, while a `let`
-with neither annotation nor initialiser takes the join of all its assignments.
+with neither annotation nor initialiser takes the join of all its assignments within one kind.
 - An unannotated `let x` with no initialiser is allowed.
 - Reading `x` before every path has assigned it is a compile error.
 - `x`'s type is the join of its assignments.
+- **Within one kind (coordinator ruling, 2026-12-05).** Every assignment must fit one kind, as a
+  reassignment must (S2.4, the complete-type pin); `null` joins in, per A-infer-null, so
+  `let x; if c { x = null } else { x = 1 }` is `i32 | null`. Two assignments of different kinds
+  (`i32` and `f64`, `i32` and `string`) are refused, as `let x = 0; x = 2.5` is. Why: one rule for
+  a binding's type wherever its first value comes from, and the reversible choice, since a
+  cross-kind union can be admitted later. The owner's (a) settled definite assignment against
+  implicit `null`; the cross-kind detail is the coordinator's.
 - There is no implicit nullable: `null` is written, `let x = null` or `let x: T | null`.
 - A closure that captures `x` before `x` is definitely assigned is refused: the closure would read
   `x` before its type, the join of its assignments, is known. (An annotated `let x: T` keeps
@@ -15125,6 +15134,14 @@ Not built (D18524); it builds after the hole-inference generalisation.
 **Ruled by the coordinator 2026-12-05: (b).** The owner, asked, replied "Up to you". `for c in s`
 over a `string` is refused, with a message naming `s.codePoints()` and `s.bytes()`.
 
+It reverses a decided design: §"Memory, runtime & object model" ("code points come from `for cp
+in s`", now marked partly superseded) and `docs/guide/strings-design.md` §"Code points: by
+iteration, explicitly — DECIDED" ("`for cp in s` is the canonical loop"). The owner's 2026-10-04
+ruling there defines `s.codePoints()` as "what `for cp in s` visits"; it is re-anchored to the
+string's code points in order, which is the same sequence. This is Rust's choice (`.chars()` or
+`.bytes()`), against Go's code points, Swift's graphemes and JS's code points. The change refuses
+programs that run today, in user code as well as in the tree.
+
 Why:
 - The loop picks an encoding silently: bytes, code units, code points or graphemes.
 - It disagrees with `s[i]`, which reads a byte, so on any non-ASCII string the two walk different
@@ -15136,6 +15153,20 @@ Why:
 
 Not built (D18525), low priority and parked behind the IR plan. The row lists the build
 preconditions: `for c in s.codePoints()` allocates no list, `s.bytes()` exists in `std:str`
-(reviewed by the `std-api-reviewer`), and every `for c in <string>` site in std, the compiler and
+(it is built in today, T1.7), and every `for c in <string>` site in std, the compiler and
 scripts is migrated in the PR that adds the refusal.
+
+## A labelled block keeps its tail value; a loop stays break-only (coordinator ruling, 2026-12-05)
+
+**Ruled by the coordinator 2026-12-05.** The owner asked whether labelled blocks should lose
+their implicit tail value, then said "Up to you; decide based off first principles".
+- A labelled block's value is its last expression or a `break @B v` (spec expressions.md E13.4).
+- A loop's value comes only from `break` (spec statements.md S6.4); finishing normally gives `null`.
+
+Why, from the 2026-11-14 return rule's own principle (§"A function's block body returns a value
+only through `return`"): a tail value is implicit only where the position states the intent. A
+labelled block in value position (`const v = @B { … }`) runs exactly once, like an `if` arm, so
+its tail is the intended value; in statement position its tail is discarded, as in any void
+context, so an accidental tail cannot silently change an inferred function result. A loop body
+runs zero or more times and has no single tail.
 

@@ -76,14 +76,13 @@ const x   // refused: 'x' needs a type annotation or initializer
 <a id="s2-3"></a>**S2.3** A `let` with an annotation may omit its initialiser. It must then be assigned on
 every path before it is read.
 
-**[planned]** So may a `let` with no annotation. Its type is the join of all its assignments,
-unlike an initialised `let`, which a later store may not widen ([S2.4](#s2-4)). It is nullable
-only when `null` is assigned: a `let` is never implicitly `null`. A closure that captures it
-before it is definitely assigned is refused, since the closure would read it before its type is
-known; an annotated `let` keeps today's rule. It exists so that a value chosen by branches needs
-no annotation written ahead of it. The door is one-way: reversing it would refuse the example
-below. Whether a join across numeric kinds (`x = 0`, then `x = 2.5`) is refused, as [S2.4](#s2-4)'s store
-is, is not ruled.
+**[planned]** So may a `let` with no annotation. Its type is the join of its assignments within one
+kind, with `null` joining in: two assignments of different kinds are refused, as a reassignment
+across kinds is ([S2.4](#s2-4)). It is nullable only when `null` is assigned: a `let` is never
+implicitly `null`. A closure that captures it before it is definitely assigned is refused, since the
+closure would read it before its type is known; an annotated `let` keeps today's rule. It exists so
+that a value chosen by branches needs no annotation written ahead of it. The door is one-way:
+reversing it would refuse the example below.
 
 ```vl
 function f(c: boolean): i32 {
@@ -113,8 +112,9 @@ print(g(true)) // prints 1
 ```
 
 > Ruling: owner 2026-12-05 (a), [DECISIONS.md §"An unannotated `let` with no initialiser is typed
-> by definite assignment"](../../DECISIONS.md#an-unannotated-let-with-no-initialiser-is-typed-by-definite-assignment-owner-ruling-2026-12-05--s23-a-d18524) ("We can def. just do a for now"); it builds on A-definite-assign and
-> departs from A-infer-null's pin for this form ([DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics)).
+> by definite assignment"](../../DECISIONS.md#an-unannotated-let-with-no-initialiser-is-typed-by-definite-assignment-owner-ruling-2026-12-05--s23-a-d18524) ("We can def. just do a for now"); it builds on A-definite-assign
+> ([DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics)). Coordinator 2026-12-05, same section: the join
+> stays within one kind.
 
 > Status: an unannotated `let` with no initialiser is refused today, "'x' needs a type
 > annotation or initializer" (D18524).
@@ -415,8 +415,17 @@ for c in "ab" { // refused: a string has no single element encoding
 }
 ```
 
+```vl
+import { codePoints } from "std:str"
+
+for c in "ab".codePoints() {
+  print(c) // prints 97, 98
+}
+```
+
 > Ruling: coordinator 2026-12-05, (b), [DECISIONS.md §"`for c in s` over a string is refused"](../../DECISIONS.md#for-c-in-s-over-a-string-is-refused-coordinator-ruling-2026-12-05--s57-b-d18525);
-> the owner, asked, answered "Up to you".
+> the owner, asked, answered "Up to you". It partly supersedes [DECISIONS.md §"Memory, runtime &
+> object model"](../../DECISIONS.md#memory-runtime--object-model) (code points from `for cp in s`) and the strings design's canonical loop.
 
 > Status: not built (D18525). Today `for c in s` walks code points, each an `i32`: `for c in "ab"`
 > prints `97` then `98`.
@@ -500,10 +509,13 @@ The spellings before the 2026-09-30 ruling, `B: { … }`, `L: while`, `break :B`
 > carries a value"](../../DECISIONS.md#labels-are-marked-at-the-exit-and-any-loop-carries-a-value-owner-ruling-2026-09-29--plumb-pl-073); owner 2026-09-30, §"A label is `@name`, and `{ name: … }` is always an
 > object" (D3374).
 
-<a id="s6-4"></a>**S6.4** `break v` leaves a loop with the value `v`, and the loop is then an expression.
-The type is the join of its `break` values. A `while` or `for` that can end without a
-`break v` adds `null`. `while true`, with the literal `true`, cannot end that way and does
-not add `null`. A `break` whose value is `void` is refused.
+<a id="s6-4"></a>**S6.4** `break v` leaves a loop with the value `v`, and the loop is then an
+expression. The type is the join of its `break` values. A `while` or `for` that can end without a
+`break v` adds `null`. `while true`, with the literal `true`, cannot end that way and does not add
+`null`. A `break` whose value is `void` is refused. `break @L v` leaves the loop labelled `@L` with
+`v`; the labelled loop's type joins every `break` value that targets it. A labelled block takes
+`break @B v` the same way ([expressions.md §E13.4](expressions.md#e13-4)). A loop's value comes only
+from `break`.
 
 ```vl
 const xs = [3, 12, 40]
@@ -529,6 +541,20 @@ const v: i32 = while i < 9 {   // refused: cannot assign i32 | null to 'v' of ty
   if i == 4 { break i }
 }
 ```
+
+```vl
+const xs = [1, 5, 9]
+const v = @L for x in xs {
+  for y in xs {
+    if x * y == 45 { break @L x }
+  }
+}
+print(v) // prints 5
+```
+
+> Ruling: owner 2026-09-29, [DECISIONS.md §"Labels are marked at the exit, and any loop carries a
+> value"](../../DECISIONS.md#labels-are-marked-at-the-exit-and-any-loop-carries-a-value-owner-ruling-2026-09-29--plumb-pl-073); coordinator 2026-12-05, [DECISIONS.md §"A labelled block keeps its tail value; a loop
+> stays break-only"](../../DECISIONS.md#a-labelled-block-keeps-its-tail-value-a-loop-stays-break-only-coordinator-ruling-2026-12-05) (the owner: "Up to you; decide based off first principles").
 
 > Status: a non-null record value of a loop or block passed straight to an unannotated
 > parameter at module scope is refused at build (D3224).
