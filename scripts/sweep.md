@@ -142,8 +142,8 @@ same program different bytes on every run.
   on. The base is the merge-base with the PR's base branch.
 * **By hand:** `gh workflow run sweep.yml -f base_ref=master -f head_ref=<branch or sha>`.
 
-The workflow builds each side's fixpoint seed, reusing ci.yml's caches. It records 8 shards per
-side on 16 runners, merges and diffs them, and writes the diff to the job summary. A base
+The workflow builds each side's fixpoint seed, reusing ci.yml's caches. It records 2 shards per
+side on 4 runners, merges and diffs them, and writes the diff to the job summary. A base
 recording is kept for 7 days as artifact `sweep-base-<key>`; a later run whose key matches (same
 base commit, head population, head-built sweep tool and workflow file, listed in the `base-cache`
 job) restores it and records only the head side; `diff` reads it unchanged. Artifact
@@ -166,7 +166,7 @@ case, compiled right after each of three predecessors on one instance (two that 
 of its type and field names, one seeded random), must match its compile on a fresh instance in rc,
 every diagnostic and module bytes. The LSP, the playground and the case suite reuse one instance,
 so a checker global no per-compile reset reaches is a defect there ([D18108](../docs/internals/inventory/D18108.md)).
-The gate runs every 40th case (`tests/node/shared_instance_diff.ts`).
+The gate runs every 80th case (`tests/node/shared_instance_diff.ts`).
 
 A `row-fit-controls` job runs `scripts/row-fit-controls.sh` on the head: three throwaway compilers,
 each patched so one of the IR lowering's `row invalid` relations sees a row one heap type off, must
@@ -207,3 +207,20 @@ compiler's recording of `cases` and `distilled` against the head's own. Any beha
 a decision that depends on which of two unrelated keys was walked first
 ([drain-order-design.md](../docs/internals/drain-order-design.md)). The known movers are rows D17946
 and D17948.
+
+### Trains
+
+Being built in steps (coordinator ruling, 2026-12-05, S3). The aim is to run Sweep once per train
+of READY pull requests instead of once per PR. `scripts/sweep-train.sh` is the decider, tested by
+`tests/vl-scripts/sweep_train.test.vl`. Nothing calls it yet.
+
+* **Admission.** A train takes up to 6 open PRs carrying `sweep`, in PR-number order. Each must
+  have its own CI green on its head and reach the Sweep (`ci-needs.sh sweep`). A PR that reaches
+  nothing passes at once. Only one train is in flight at a time. A solo PR rides alone, in its
+  turn: one that edits the Sweep, or one an interaction red re-queued.
+* **Result.** A green train proves every member at its head. A red train of one fails that PR. A
+  red train of more is split into halves, each run on the same base. A red whole whose halves both
+  pass is an interaction: every member fails and re-queues alone.
+* **Base drift is a chosen price.** A train proves against its base B. Members may land after
+  master has moved past B through other merges. Master's push CI and the hourly master-gates are
+  the backstop, under the revert discipline (`docs/internals/merge-queue.md`).

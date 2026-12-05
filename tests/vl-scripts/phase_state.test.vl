@@ -1,9 +1,8 @@
-// The phase-state ratchet, validated against a control it must fire on.
-// `scripts/phase-state-census.vl -- --check` is silent on a healthy tree, and a silent detector
-// proves nothing about itself. This builds a two-module miniature under `--root`: a checker module
-// whose function consumes a global its caller in an emit module sets, and asserts the census names
-// it under all three metrics, an empty baseline reds on each, a written baseline passes, and a
-// second hidden global reds it again; a type-arena accessor is not checker surface.
+// The phase-state census, validated against a control it must fire on (a silent detector proves
+// nothing about itself). This builds a two-module miniature under `--root`: a checker module whose
+// function consumes a global its caller in an emit module sets, and asserts the census names it
+// under all three metrics in `--list` and `--tsv`, and a second hidden global raises the reading;
+// a type-arena accessor is not checker surface. Grading against the base is arch_ratchets.test.vl's.
 
 import { fail, it } from "std:test"
 import { IoError, ensureDir } from "std:fs"
@@ -60,67 +59,56 @@ function want(cond: boolean, what: string, got: string) {
   if !cond { fail("want " + what + ", got:\n" + got) }
 }
 
-it(
-  "phase-state ratchet: fires on a hidden argument, passes on its baseline",
-  () => {
-    const dir = scratchDir("phase-state")
-    layout(dir)
-    writeIn(dir, "compiler/check_seat.vl", CHECKER)
-    writeIn(dir, "compiler/emit_user.vl", EMITTER)
+it("phase-state census: names a hidden argument in --list and --tsv", () => {
+  const dir = scratchDir("phase-state")
+  layout(dir)
+  writeIn(dir, "compiler/check_seat.vl", CHECKER)
+  writeIn(dir, "compiler/emit_user.vl", EMITTER)
 
-    const list = census(["--root", dir, "--list"])
-    want(list.code == 0, "--list to exit 0", list.out)
-    want(
-      list.out.includes(
-        "hidden\tcheck_seat.vl:1\tseat\tconsumed in take check_seat.vl:4",
-      ),
-      "the consumed global named with its consuming function",
-      list.out,
-    )
-    want(
-      list.out.includes("cross\tcheck_seat.vl:1\tseat\tw[check,emit]"),
-      "the global written by two phases counted as cross-phase",
-      list.out,
-    )
-    want(
-      list.out.includes("surface 2 imports of 2 distinct checker symbols"),
-      "the emit module's two checker imports",
-      list.out,
-    )
+  const list = census(["--root", dir, "--list"])
+  want(list.code == 0, "--list to exit 0", list.out)
+  want(
+    list.out.includes(
+      "hidden\tcheck_seat.vl:1\tseat\tconsumed in take check_seat.vl:4",
+    ),
+    "the consumed global named with its consuming function",
+    list.out,
+  )
+  want(
+    list.out.includes("cross\tcheck_seat.vl:1\tseat\tw[check,emit]"),
+    "the global written by two phases counted as cross-phase",
+    list.out,
+  )
+  want(
+    list.out.includes("surface 2 imports of 2 distinct checker symbols"),
+    "the emit module's two checker imports",
+    list.out,
+  )
 
-    // An empty baseline reds every metric the control moves.
-    writeIn(dir, "scripts/phase-state-baseline.txt", "# empty\n")
-    const red = census(["--root", dir, "--check"])
-    want(red.code == 1, "--check against an empty baseline to exit 1", red.out)
-    for row in [
-      "hidden rose in compiler/check_seat.vl: 0 -> 1",
-      "cross rose in compiler/check_seat.vl: 0 -> 1",
-      "surface rose in compiler/emit_user.vl: 0 -> 2",
-    ] {
-      want(red.out.includes(row), "\"" + row + "\"", red.out)
-    }
+  // `--tsv` gives each metric's total and per-module rows, which the ratchet grades against the
+  // change's base (scripts/arch-ratchets-check.sh) ...
+  const tsv = census(["--root", dir, "--tsv"])
+  want(tsv.code == 0, "--tsv to exit 0", tsv.out)
+  for row in [
+    "phase-hidden\t1\t",
+    "phase-hidden:check_seat.vl\t1\t",
+    "phase-cross:check_seat.vl\t1\t",
+    "phase-surface:emit_user.vl\t2\t",
+  ] {
+    want(tsv.out.includes(row), "\"" + row + "\"", tsv.out)
+  }
 
-    // The written baseline passes ...
-    const wrote = census(["--root", dir, "--write-baseline"])
-    want(wrote.code == 0, "--write-baseline to exit 0", wrote.out)
-    const ok = census(["--root", dir, "--check"])
-    want(
-      ok.code == 0 && ok.out.includes("phase-state-census: ok"),
-      "--check ok",
-      ok.out,
-    )
-
-    // ... and a scoped global added to another module reds it again.
-    writeIn(dir, "compiler/emit_walk.vl", SCOPED)
-    const again = census(["--root", dir, "--check"])
-    want(
-      again.code == 1
-        && again.out.includes("hidden rose in compiler/emit_walk.vl: 0 -> 1"),
-      "a new scoped global to red --check",
-      again.out,
-    )
-  },
-)
+  // ... and a scoped global added to another module moves the total and adds that module's row.
+  writeIn(dir, "compiler/emit_walk.vl", SCOPED)
+  const again = census(["--root", dir, "--tsv"])
+  want(
+    again.code == 0
+      && again.out.includes("phase-hidden\t2\t")
+      && again.out.includes("phase-hidden:emit_walk.vl\t1\t"),
+    "a new scoped global to raise phase-hidden",
+    again.out,
+  )
+})
 
 // The type-arena accessors are the session's interner, not checker facts: an import of one is
 // counted as `arena`, not `surface`, and a listed accessor the module does not export stops the

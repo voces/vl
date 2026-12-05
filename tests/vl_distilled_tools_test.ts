@@ -86,6 +86,22 @@ const BASELINE = [
   `{"cell": "fx_wrong", "class": "runs but wrong value", "msg": "want '1' got '1\\\\n2'"}`,
 ].join("\n") + "\n";
 
+// The cells whose class is clause-1: regress.vl refuses to record them and reds a baseline that does.
+const CLAUSE1 = ["a000004", "a000005", "a000006", "a000007", "fx_wrong"];
+// The baseline without them, which the diff runs read.
+const CLEAN = BASELINE.split("\n").filter((l) =>
+  !CLAUSE1.some((c) => l.startsWith(`{"cell": "${c}"`))
+).join("\n");
+const CLAUSE1_LIST = "      a000004 (runs but wrong value)\n" +
+  "      a000005 (trap_loads)\n" +
+  "      a000006 (check-clean invalid wasm)\n" +
+  "      a000007 (compiler trap)\n" +
+  "      fx_wrong (runs but wrong value)\n";
+const clause1 = (what: string) =>
+  `distilled: CLAUSE-1 ${what} — 5 cell(s) record a wrong value, a trap or an invalid module; fix each cell's defect or remove the cell:\n` +
+  CLAUSE1_LIST;
+const REFUSED = clause1("OUTCOME, baseline not written");
+
 const SUMMARY =
   "distilled corpus: 7 representatives standing for 1325 census cells, plus 3 curated cells from named regression sets\n";
 // The batch run's eight check-clean cells; the stub traces a hit for the two marked `cached`.
@@ -124,8 +140,7 @@ const NO_CELL = INCOMPLETE +
   "    fix: vl run scripts/silent-sweep/distilled/index.vl -- --prune, or restore the missing `.vl`.\n";
 
 // A manifest expectation with no cell: the grader would grade a program that does not exist.
-const NO_CELL_EXPECT =
-  "  1 expectation(s) with NO cell: fx_new\n" +
+const NO_CELL_EXPECT = "  1 expectation(s) with NO cell: fx_new\n" +
   "    fix: delete the `<cell>.out` or the `expect` entry, or restore the missing `.vl`.\n";
 
 const want = (label: string, got: Out, code: number, out: string) => {
@@ -155,7 +170,9 @@ const checkout = async (dir: string) => {
     `${ROOT}/${CENSUS}/gradecensus.vl`,
     `${dir}/${CENSUS}/gradecensus.vl`,
   );
-  for (const f of ["common.vl", "corpus.vl", "census-grade.vl", "holdouts.vl"]) {
+  for (
+    const f of ["common.vl", "corpus.vl", "census-grade.vl", "holdouts.vl"]
+  ) {
     await Deno.copyFile(`${ROOT}/scripts/lib/${f}`, `${dir}/scripts/lib/${f}`);
   }
   await Deno.symlink(STD, `${dir}/std`);
@@ -165,7 +182,7 @@ const checkout = async (dir: string) => {
 
 // The grading fixture: both corpus halves, their index rows and the stub `vl`. A tool's
 // own build and its grading worker go to the real binary.
-const gradingFixture = async (dir: string) => {
+const gradingFixture = async (dir: string, omit: string[] = []) => {
   await checkout(dir);
   await Deno.writeTextFile(
     `${dir}/stubvl`,
@@ -180,13 +197,16 @@ const gradingFixture = async (dir: string) => {
   ) => {
     const expect: Record<string, string> = {};
     for (const [c, [src, want]] of Object.entries(cells)) {
+      if (omit.includes(c)) continue;
       await Deno.writeTextFile(
         `${dir}/${D}/${name}/${c}.vl`,
         src.split("\n").map((l) => `//! ${l}`).join("\n") + "\n",
       );
       expect[c] = want;
       // A curated cell carries its expectation beside it; a generated directory, a manifest.
-      if (name === "named") await Deno.writeTextFile(`${dir}/${D}/${name}/${c}.out`, want + "\n");
+      if (name === "named") {
+        await Deno.writeTextFile(`${dir}/${D}/${name}/${c}.out`, want + "\n");
+      }
     }
     if (name !== "named") {
       await Deno.writeTextFile(
@@ -199,8 +219,9 @@ const gradingFixture = async (dir: string) => {
   await part("named", NAMED);
   const rows = Object.keys(CELLS).map((c, i) =>
     `{"cell": "${c}", "block": "A", "represents": ${REPRESENTS[i]}}`
-  );
+  ).filter((_, i) => !omit.includes(Object.keys(CELLS)[i]));
   for (const c of Object.keys(NAMED)) {
+    if (omit.includes(c)) continue;
     rows.push(`{"cell": "${c}", "block": "fx-set", "represents": 1}`);
   }
   await Deno.writeTextFile(
@@ -245,9 +266,10 @@ Deno.test({
     const seed = COMPILER;
     try {
       await gradingFixture(dir);
-      const wrote = `distilled: wrote baseline for 10 cells from ${seed}\n`;
+      // The fixture holds a cell of every class, so --write-baseline refuses its clause-1 ones
+      // and writes nothing: the refusal's own control. The grade itself still reaches --json.
       want(
-        "--write-baseline",
+        "--write-baseline refuses a clause-1 outcome",
         await regress([
           seed,
           "--write-baseline",
@@ -256,10 +278,14 @@ Deno.test({
           "--json",
           `${dir}/g.json`,
         ]),
-        0,
-        wrote,
+        1,
+        REFUSED,
       );
-      await sameFile("--write-baseline", `${dir}/b.jsonl`, BASELINE);
+      await sameFile(
+        "--write-baseline refuses a clause-1 outcome",
+        `${dir}/b.jsonl`,
+        "<absent>",
+      );
       const graded = JSON.parse(await Deno.readTextFile(`${dir}/g.json`));
       for (const l of BASELINE.trim().split("\n")) {
         const r = JSON.parse(l);
@@ -293,7 +319,15 @@ Deno.test({
       );
       await sameFile("gradecensus.vl", `${dir}/gc.json`, cellsHalf);
 
+      // A committed baseline that records a clause-1 class reds before anything is graded.
       await Deno.writeTextFile(`${dir}/${D}/baseline.jsonl`, BASELINE);
+      want(
+        "a clause-1 baseline",
+        await regress([seed]),
+        1,
+        clause1(`BASELINE (${D}/baseline.jsonl)`),
+      );
+      await Deno.writeTextFile(`${dir}/${D}/baseline.jsonl`, CLEAN);
       want(
         "a clean diff",
         await regress([seed]),
@@ -322,9 +356,9 @@ Deno.test({
           "distilled: no runs lost ✅\n",
       );
 
-      const red = BASELINE
+      const red = (CLEAN +
+        `\n{"cell": "a000005", "class": "loud emit reject", "msg": ""}`)
         .replace(/("a000002", "class": )"loud check reject"/, '$1"runs"')
-        .replace(/("a000005", "class": )"trap_loads"/, '$1"loud emit reject"')
         .replace(
           /("fx_reject", "class": "loud check reject", "msg": ")/,
           "$1was ",
@@ -343,7 +377,7 @@ Deno.test({
         RED,
       );
       // A moved cell that was not `runs` is no regression, and still a stale baseline.
-      const stale = BASELINE.replace(
+      const stale = CLEAN.replace(
         /("fx_reject", "class": "loud check reject", "msg": ")/,
         "$1was ",
       );
@@ -403,23 +437,15 @@ Deno.test({
           "--baseline",
           `${dir}/b2.jsonl`,
         ]),
-        0,
-        "distilled: index — wrote 1 curated row(s) at block fx-set\n" +
-          `distilled: wrote baseline for 11 cells from ${seed}\n`,
+        1,
+        "distilled: index — wrote 1 curated row(s) at block fx-set\n" + REFUSED,
       );
       const withNew = rows.replace(
         `{"cell": "fx_reject"`,
         `{"cell": "fx_new", "block": "fx-set", "represents": 1}\n{"cell": "fx_reject"`,
       );
       await sameFile("--write-baseline --set", index, withNew);
-      await sameFile(
-        "--write-baseline --set",
-        `${dir}/b2.jsonl`,
-        BASELINE.replace(
-          `{"cell": "fx_reject"`,
-          `{"cell": "fx_new", "class": "runs", "msg": ""}\n{"cell": "fx_reject"`,
-        ),
-      );
+      await sameFile("--write-baseline --set", `${dir}/b2.jsonl`, "<absent>");
       await Deno.remove(`${dir}/${D}/named/fx_new.vl`);
       want(
         "an orphan row whose expectation outlived its cell",
@@ -437,10 +463,36 @@ Deno.test({
           "--baseline",
           `${dir}/b3.jsonl`,
         ]),
-        0,
-        "distilled: index — pruned 1 row(s) whose cell is gone\n" + wrote,
+        1,
+        "distilled: index — pruned 1 row(s) whose cell is gone\n" + REFUSED,
       );
       await sameFile("--write-baseline prunes an orphan", index, rows);
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
+});
+
+Deno.test({
+  name: "regress.vl writes the baseline of a corpus with no clause-1 cell",
+  ignore: !ENABLED,
+  fn: async () => {
+    const dir = await Deno.makeTempDir({ prefix: "vl_distilled_clean_" });
+    try {
+      await gradingFixture(dir, CLAUSE1);
+      const seed = COMPILER;
+      want(
+        "--write-baseline",
+        await runner(dir)(`${D}/regress.vl`, [
+          seed,
+          "--write-baseline",
+          "--baseline",
+          `${dir}/b.jsonl`,
+        ]),
+        0,
+        `distilled: wrote baseline for 5 cells from ${seed}\n`,
+      );
+      await sameFile("--write-baseline", `${dir}/b.jsonl`, CLEAN);
     } finally {
       await Deno.remove(dir, { recursive: true });
     }
@@ -631,7 +683,12 @@ Deno.test({
       );
       want(
         "--allow-fewer",
-        await redistil(["--snapshots", `${census}/g1/a.json`, "--allow-fewer", "--dry-run"]),
+        await redistil([
+          "--snapshots",
+          `${census}/g1/a.json`,
+          "--allow-fewer",
+          "--dry-run",
+        ]),
         0,
         fewer + "--dry-run: nothing written\n",
       );

@@ -23,13 +23,17 @@ one exists, and is marked where the compiler has not caught up.
 
 Open questions the sources do not settle are collected in [OPEN-QUESTIONS.md](OPEN-QUESTIONS.md).
 
+A change to a rule here is reviewed against the languages in
+[REFERENCE-LANGUAGES.md](REFERENCE-LANGUAGES.md) by the `spec-reviewer` agent
+(`.claude/agents/spec-reviewer.md`).
+
 ## Conventions
 
 **Normative words.** *Must*, *is*, and *is refused* state the rule. A program that breaks a
 rule is refused by `vl check` with an error, unless the rule says it traps at run time.
 
-**Examples.** Every example in these chapters was run on the compiler of the date in its
-chapter's header. `// prints` gives the program's whole output. `// refused:` quotes the
+**Examples.** Every example in these chapters runs against the current compiler in CI
+(`tests/node/spec_examples.ts`). `// prints` gives the program's whole output. `// refused:` quotes the
 start of the check error.
 
 ```vl

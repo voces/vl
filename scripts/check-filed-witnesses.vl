@@ -53,10 +53,8 @@ import {
   splitLines,
   stripWs,
   univNl,
-  wsLen,
 } from "./lib/common"
 import {
-  IdKey,
   OUTCOMES_SORTED,
   Row,
   contains,
@@ -69,7 +67,6 @@ import {
   parseRows,
   resolve,
   rstripByte,
-  sortKeys,
   splitFiles,
 } from "./lib/inventory"
 import { numField, strField } from "./lib/corpus"
@@ -79,8 +76,8 @@ import {
   ROW_MARK,
   decodeRecords,
   encodeRecords,
-  fnvFeed,
 } from "./lib/witness-cache"
+import { fnvFeed, recordedIdentity, sourceIdentity } from "./lib/seed-identity"
 
 const VL = "./scripts/vl-host/target/release/vl"
 const COMPILER = "build/vl-compiler.wasm"
@@ -182,21 +179,36 @@ function wasKilled(p: Proc): boolean {
   return p.code == 124 || p.code == 137 || p.code == 143 || p.code < 0
 }
 
+// The marker `runAll` writes in the directory of a row whose status files `does not terminate`.
+const HANG_MARK = "hang-bound"
+// The seconds a hang row's channel gets, once: a stop is then its outcome, not the box's.
+let hangSecs = "10"
+// Whether the row `classify` is grading carries `HANG_MARK`; set only around that call.
+let hangBound = false
+
 function vlOnce(args: string[]): Proc {
-  const full = [timeoutSecs(), VL]
+  const full = [if hangBound { hangSecs } else { timeoutSecs() }, VL]
   for a in args { full.push(a) }
   return spawn("timeout", full)
 }
 
-// One `vl` subcommand on a witness, bounded per `timeoutSecs`, retried once if killed.
+// One `vl` subcommand on a witness, bounded per `timeoutSecs`, retried once if killed; a hang
+// row's is bounded by `hangSecs` and not retried.
 function vl(args: string[]): Proc {
   const p = vlOnce(args)
-  if wasKilled(p) { return vlOnce(args) }
+  if wasKilled(p) && !hangBound { return vlOnce(args) }
   return p
 }
 
-// The outcome for a channel killed on both tries; `grade` reports the row as not graded.
+// The outcome for a stopped channel: a hang row's filed outcome, else not graded.
 function timedOut(channel: string): Ran {
+  if hangBound {
+    return {
+      outcome: "no_termination",
+      detail: "`vl \{channel}` did not return within \{hangSecs} s",
+      stdout: "",
+    }
+  }
   return {
     outcome: "timed_out",
     detail: "`vl \{channel}` was stopped after \{timeoutSecs()} s twice: load, or a slow compile; re-run the row alone",
@@ -590,6 +602,7 @@ function gradeChunk(dirs: string[]) {
     if (
       staged[k].alone != ""
       && !exists(dirs[k] + "/" + HINT_ALONE)
+      && !exists(dirs[k] + "/" + HANG_MARK)
       && !contains(staged[k].alone, TEST_REFUSAL_HOOK)
       && buildFlagsOf(dirs[k]).length == 0
     ) {
@@ -666,6 +679,7 @@ function gradeChunk(dirs: string[]) {
     // flags (`buildFlagsOf`), is graded by `classify` alone.
     if (
       exists(dirs[k] + "/" + HINT_ALONE)
+      || exists(dirs[k] + "/" + HANG_MARK)
       || staged[k].before.length > 0
       || usesRefusalHook(dirs[k])
       || buildFlagsOf(dirs[k]).length > 0
@@ -684,7 +698,9 @@ function gradeChunk(dirs: string[]) {
     } else if clean[entries[k]] ?? false {
       writeRan(dirs[k], classifyRun(dirs[k], entries[k]))
     } else {
+      hangBound = exists(dirs[k] + "/" + HANG_MARK)
       writeRan(dirs[k], classify(dirs[k]))
+      hangBound = false
     }
     k = k + 1
   }
@@ -728,6 +744,14 @@ function stageAll(root: string, srcs: string[], at0: i32[]): string[] {
   return dirs
 }
 
+// Whether the row staged in `d` is known to be slow: graded alone by its hint, bounded as a hang
+// row, or an expanded `@@repeat`.
+function slowRow(d: string): boolean {
+  return exists(d + "/" + HINT_ALONE)
+    || exists(d + "/" + HANG_MARK)
+    || contains(readText(d + "/repro"), "@@repeat(")
+}
+
 // Grade every staged directory in chunks, `jobs` chunks at a time. Serial grading runs one
 // chunk in this process; parallel grading builds this file once and lets `xargs -P` fan the
 // chunk lists out one per worker.
@@ -740,24 +764,14 @@ function gradeAll(root: string, dirs: string[], jobs: i32) {
   if size > CHUNK { size = CHUNK }
   // Rows go to chunks round-robin: rows filed together cost alike (the `@@repeat` witnesses
   // sit side by side), and a run of slow ones in one chunk was the whole row's tail.
-  // The rows known to be slow (graded alone by their hint, or an expanded `@@repeat`) are dealt
-  // first, so they land in the first chunks `xargs` starts rather than in the last.
+  // The rows known to be slow (`slowRow`) are dealt first, so they land in the first chunks
+  // `xargs` starts rather than in the last.
   const order: string[] = []
   for d in dirs {
-    if (
-      exists(d + "/" + HINT_ALONE)
-      || contains(readText(d + "/repro"), "@@repeat(")
-    ) {
-      order.push(d)
-    }
+    if slowRow(d) { order.push(d) }
   }
   for d in dirs {
-    if (
-      !(exists(d + "/" + HINT_ALONE)
-        || contains(readText(d + "/repro"), "@@repeat("))
-    ) {
-      order.push(d)
-    }
+    if !slowRow(d) { order.push(d) }
   }
   const count = (order.length + size - 1) / size
   const parts: string[][] = []
@@ -907,10 +921,11 @@ function lastSlash(s: string): i32 {
   return i
 }
 
-// `r`, graded in row directory `d`, as a record whose texts name `d` only through `ROW_MARK`,
-// or null when it cannot be: a timed-out run, or a text that names `d`'s run some other way.
+// `r`, graded in row directory `d`, as a record whose texts name `d` only through `ROW_MARK`, or
+// null when it cannot be: a timed-out run, a hang (a wall-clock reading), or a text that names
+// `d`'s run some other way.
 function toCached(r: Ran, d: string): Cached | null {
-  if r.outcome == "timed_out" { return null }
+  if r.outcome == "timed_out" || r.outcome == "no_termination" { return null }
   if contains(r.detail, ROW_MARK) || contains(r.stdout, ROW_MARK) {
     return null
   }
@@ -941,10 +956,16 @@ function fromCached(c: Cached, d: string): Ran | null {
   }
 }
 
-// Stage, grade and read back every source in `srcs`, in order. With `useCache`, a witness the
-// cache answers under this run's key is not run, and a witness last graded other than `runs`
-// skips the run batch.
-function runAll(srcs: string[], jobs: i32, useCache: boolean): Ran[] {
+// Stage, grade and read back every source in `srcs`, in order; `bounded[k]` marks a source whose
+// row files `does not terminate`, graded under `hangSecs`. With `useCache`, a witness the cache
+// answers under this run's key is not run, and a witness last graded other than `runs` skips
+// the run batch.
+function runAll(
+  srcs: string[],
+  bounded: boolean[],
+  jobs: i32,
+  useCache: boolean,
+): Ran[] {
   const out: Ran[] = []
   if srcs.length == 0 { return out }
   const root = makeTempDir()
@@ -983,6 +1004,7 @@ function runAll(srcs: string[], jobs: i32, useCache: boolean): Ran[] {
   let i = 0
   while i < miss.length {
     if hints.has(srcs[miss[i]]) { writeText(dirs[i] + "/" + HINT_ALONE, "") }
+    if bounded[miss[i]] { writeText(dirs[i] + "/" + HANG_MARK, "") }
     i = i + 1
   }
   if dirs.length > 0 { gradeAll(root, dirs, jobs) }
@@ -1137,59 +1159,11 @@ function grade(
 
 // ── seed provenance, as `scripts/seed-provenance.vl` computes it ──────────────────
 
-// FNV-1a over every `compiler/*.vl` in sorted name order, and how many there were.
-type Identity = { hash: string, files: i32 }
-
-function sourceIdentity(): Identity {
-  const listed = listDir("compiler")
-  if listed is IoError {
-    die("check-filed-witnesses: cannot list compiler/ (" + listed.msg + ")", 1)
-    return { hash: "", files: 0 }
-  }
-  const keys: IdKey[] = []
-  for n in listed {
-    if endsWith(n, ".vl") { keys.push({ pre: n, num: 0, rest: "", path: n }) }
-  }
-  const names: string[] = []
-  for k in sortKeys(keys) { names.push(k.path) }
-  const zero: u8[] = [0]
-  let h: i64 = -3750763034362895579
-  for n in names {
-    const src = readFile("compiler/" + n)
-    if src is IoError {
-      die("check-filed-witnesses: cannot read compiler/\{n} (\{src.msg})", 1)
-      return { hash: "", files: 0 }
-    }
-    h = fnvFeed(h, n.bytes())
-    h = fnvFeed(h, zero)
-    h = fnvFeed(h, toString(src.length).bytes())
-    h = fnvFeed(h, zero)
-    h = fnvFeed(h, src)
-    h = fnvFeed(h, zero)
-  }
-  return { hash: encodeHexI64(h), files: names.length }
-}
-
-// The identity `refresh-compiler.sh` recorded beside the seed, or "" when there is none.
-function recordedIdentity(): string {
-  const t = readTextFile(SIDECAR)
-  if t is IoError { return "" }
-  for raw in splitLines(univNl(t)) {
-    const line = stripWs(raw)
-    if line != "" && !startsWith(line, "#") {
-      let e = 0
-      while e < line.length && wsLen(line, e) == 0 { e = e + 1 }
-      return line.slice(0, e)
-    }
-  }
-  return ""
-}
-
 // Print the seed's provenance and answer an exit code, or 0 to carry on.
 function provenance(moved: i32): i32 {
   const what = "check-filed-witnesses"
-  const have = sourceIdentity()
-  const want = recordedIdentity()
+  const have = sourceIdentity(".", "check-filed-witnesses")
+  const want = recordedIdentity(SIDECAR)
   const n = toString(have.files)
   if want == "" {
     print(
@@ -1324,12 +1298,16 @@ function mainReport(
   }
   if shardK != 1 { unparsed.clear() }
   const srcs: string[] = []
+  const bounded: boolean[] = []
   let k = 0
   while k < rows.length {
-    if declared[k] != "" { srcs.push(rows[k].repro) }
+    if declared[k] != "" {
+      srcs.push(rows[k].repro)
+      bounded.push(declared[k] == "no_termination")
+    }
     k = k + 1
   }
-  const ran = runAll(srcs, jobsFromEnv(), true)
+  const ran = runAll(srcs, bounded, jobsFromEnv(), true)
   const results: Graded[] = []
   const ungradable: Graded[] = []
   let wantChecked = 0
@@ -1494,7 +1472,7 @@ function mainReport(
     }
     if stopped {
       print(
-        "      a row stopped by `timeout` or a signal measured the box, not the row: it is graded nothing, never a filed outcome. Re-run it on a quiet box, or raise $WITNESS_TIMEOUT.",
+        "      a row stopped by `timeout` or a signal measured the box, not the row: it is graded nothing, never a filed outcome. Re-run it on a quiet box, or raise $WITNESS_TIMEOUT. A witness that never returns is filed `does not terminate`, which bounds it at 10 s.",
       )
     }
   }
@@ -1536,7 +1514,7 @@ function selfTest(): i32 {
   )
   const wants = [
     "runs", "check_reject", "trap_loads", "runs", "runs", "witness_unparsed",
-    "host_lacks_extern",
+    "host_lacks_extern", "no_termination", "runs",
   ]
   const srcs = [
     "print(6 * 7)\n", "const x: i32 = \"nope\"\nprint(x)\n",
@@ -1545,7 +1523,12 @@ function selfTest(): i32 {
     "const xs: i32[] = [1]\nconst s = \"@@repeat(40, \"ab\")@@\"\nprint(xs[s.length - 80])\n",
     "The classifier answers only for the distinct-backing kinds, and the caller's\nbinding stays non-null: strictly worse than the refusal it replaced.\n",
     "extern function exit(code: i32): never\nprint(1)\n",
+    "let i = 0\nwhile i >= 0 { i = i % 7 }\nprint(i)\n",
+    "print(6 * 7)\n// filed as a hang\n",
   ]
+  // The last two are filed `does not terminate`: a loop that never ends grades as filed, and a
+  // program that ends is unaffected by the bound. Two seconds is ample for either.
+  hangSecs = "2"
   // Want specimens: declared outcome, repro, Want block ("-" for none), predicted grade.
   const wd = [
     "runs", "runs", "runs", "silent_wrong_value", "silent_wrong_value",
@@ -1577,7 +1560,13 @@ function selfTest(): i32 {
     }
     if !seen { all.push(s) }
   }
-  const ran = runAll(all, 1, false)
+  const bounded: boolean[] = []
+  for _ in all {
+    bounded.push(
+      bounded.length >= srcs.length - 2 && bounded.length < srcs.length,
+    )
+  }
+  const ran = runAll(all, bounded, 1, false)
   let bad = 0
   let k = 0
   while k < wants.length {

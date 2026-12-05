@@ -1,0 +1,39 @@
+# One built type, one conversion relation (`built-ty`)
+
+[Architecture](../README.md) › [Proposals](README.md) › `built-ty`
+
+**Status:** planned
+
+**Invariant.** Every delivery's conversion is `irConvert(repOf(builtTy(src)), repOf(placeTy(dst)))`,
+a function of two types.
+
+## Prevents by construction
+
+Two writers disagreeing on the type a value was built at, so a delivery converts from the wrong rep.
+
+## Interface
+
+- **Producer:** the check's delivery relation, at each adoption site
+  (`compiler/check_rec_fresh.vl:bindDestAnnots`): a fresh binding is built at the one destination
+  type its uses name, written as the node's type, not a stamp beside it.
+- **Comparison operands:** `==` and `!=` are a symmetric delivery position; a fresh-literal operand
+  adopts the other operand's type, so both reach the compare at one rep.
+- **Readers:** the rep producer (`compiler/emit_rep.vl:repOfTy`), every IR delivery through
+  `compiler/ir_build.vl:irConvert`, and the verifier's move rule. The rep half is
+  [`rep`](../rep/README.md).
+
+## How it would be built
+
+A value's built type (the type a value-producing node is built at, which the delivery relation adopts) is a fact distinct from the node's checked type until instances are keyed by the adopted type.
+It is built once INST keys instances by the adopted type. It deletes
+`compiler/check_core_state.vl:nodeRepTyIxOf` and the rep-stamp family,
+`compiler/ir_build.vl:rowlessRecordRep` with the noted-row and storage-row pair, and
+`compiler/check_fit_rules.vl:recordRepTyAdopt`'s side table. The verifier then checks every IR move
+against the destination row's layout (today `compiler/ir_verify.vl:varRowsWhy` checks one join and
+one copy); a disagreement is an internal error at the building function.
+
+## Open questions
+
+- Whether instances are keyed by the adopted type before this lands, or this lands first and the
+  instance key follows.
+- Whether a comparison between two fresh literals adopts a fixed default or refuses.

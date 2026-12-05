@@ -63,7 +63,9 @@ jobs:
   # A run for this PR on another head, or any run once the label comes off, is cancelled: the
   # concurrency group cannot reach a `labeled` run, which has a group of its own.
   supersede:
-    if: github.event_name == 'pull_request'
+    # Only a pull request that has, or just lost, the `sweep` label can have sweeps to cancel; any
+    # other event would take a runner to cancel nothing.
+    if: github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'sweep') || (github.event.action == 'unlabeled' && github.event.label.name == 'sweep'))
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
@@ -105,6 +107,7 @@ jobs:
       base: ${{ steps.refs.outputs.base }}
       head: ${{ steps.refs.outputs.head }}
       go: ${{ steps.dup.outputs.go }}
+      needed: ${{ steps.needs.outputs.needed }}
       mode: ${{ steps.refs.outputs.mode }}
       sides: ${{ steps.refs.outputs.sides }}
       shards: ${{ steps.matrix.outputs.shards }}
@@ -177,6 +180,21 @@ jobs:
           LABEL: ${{ github.event.label.name }}
           HEAD: ${{ steps.refs.outputs.head }}
 
+      # Whether the pull request reaches anything the sweep reads (scripts/ci-needs.sh sweep, a
+      # NEEDED list that fails closed): when it does not, the sweep's jobs skip and sweep-gate passes.
+      - name: Does this change reach the sweep
+        id: needs
+        run: |
+          if [ "$MODE" != pr ]; then echo "needed=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          changed=$(git diff --no-renames --name-only "$BASE" "$HEAD" || true)
+          needed=$(printf '%s' "$changed" | bash scripts/ci-needs.sh sweep)
+          echo "sweep: needed=$needed"
+          echo "needed=$needed" >> "$GITHUB_OUTPUT"
+        env:
+          MODE: ${{ steps.refs.outputs.mode }}
+          BASE: ${{ steps.refs.outputs.base }}
+          HEAD: ${{ steps.refs.outputs.head }}
+
       # The matrix (scripts/matrix-select.sh, scripts/sweep.md "Matrix selection"): every shard
       # nightly, on a dispatch, under the `matrix-full` label, or when a PR changes the grader; on
       # any other PR one rotating eighth (by UTC day) plus the templates the PR touches and those
@@ -196,7 +214,7 @@ jobs:
   # so a commit CI already built restores both and proves out in one self-compile.
   seed:
     needs: plan
-    if: needs.plan.outputs.go == 'true'
+    if: needs.plan.outputs.go == 'true' && needs.plan.outputs.needed != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -340,7 +358,7 @@ jobs:
             echo "format sweep-base-v1"
             echo "base $BASE"
             echo "runner $RUNNER_OS $VL_ISA $(rustc -V | tr ' ' '_')"
-            echo "shards 8"
+            echo "shards 2"
             echo "workflow $(sha256sum .github/workflows/sweep.yml | cut -c1-64)"
             echo "tool-wasm $(sha256sum "$tool" | cut -c1-64)"
             echo "tool-src $TOOL_SRC"
@@ -400,7 +418,7 @@ jobs:
       fail-fast: false
       matrix:
         side: ${{ fromJSON(needs.base-cache.outputs.sides) }}
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2]
     steps:
       - name: Seed cache location
         run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
@@ -421,13 +439,13 @@ jobs:
           cp sides/head/vl-compiler.wasm build/
           mkdir -p -m 700 "$VL_SEED_CACHE_DIR" && cp sides/*/seed-*.cwasm "$VL_SEED_CACHE_DIR"/ 2>/dev/null || true
 
-      - name: Record shard ${{ matrix.shard }}/8 of ${{ matrix.side }}
+      - name: Record shard ${{ matrix.shard }}/2 of ${{ matrix.side }}
         run: |
           nproc
           s=sides/${{ matrix.side }}
           time scripts/vl-host/target/release/vl run scripts/sweep.vl -- record \
             --compiler "$s/vl-compiler.wasm" --std "$s/std" --vl "$s/vl" \
-            --shard ${{ matrix.shard }}/8 --out rec-${{ matrix.side }}-${{ matrix.shard }}.jsonl
+            --shard ${{ matrix.shard }}/2 --out rec-${{ matrix.side }}-${{ matrix.shard }}.jsonl
         env:
           JOBS: "4"
 
@@ -776,7 +794,7 @@ jobs:
   # template counts sum to the head's template count.
   matrix-gate:
     needs: [plan, matrix]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.go == 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.go == 'true' && needs.plan.outputs.needed != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -1031,7 +1049,8 @@ jobs:
   # head's verdict.
   sweep-gate:
     needs: [plan, diff, census, shared-instance, staging-matrix, fnrep-shadow, tooling-suites, matrix-gate, row-fit-controls]
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.plan.outputs.go != 'false' }}
+    # Unlabeled, there is nothing to wait for, and the job would take a runner to say so.
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.plan.outputs.go != 'false' && contains(github.event.pull_request.labels.*.name, 'sweep') }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -1041,10 +1060,15 @@ jobs:
             echo "sweep-gate: no \`sweep\` label on PR #$PR, nothing to wait for"
             exit 0
           fi
+          if [ "$NEEDED" = false ]; then
+            echo "sweep-gate: PR #$PR changes nothing the sweep reads (scripts/ci-needs.sh sweep), so it grades nothing"
+            exit 0
+          fi
           echo "sweep-gate: \`sweep\` label on PR #$PR, diff $DIFF, census $CENSUS, shared-instance $SHARED, staging-matrix $STAGING, fnrep-shadow $FNREP, tooling-suites $TOOLSUITES, matrix $MATRIX, row-fit controls $ROWFIT"
           [ "$DIFF" = success ] && [ "$CENSUS" = success ] && [ "$SHARED" = success ] && [ "$STAGING" = success ] && [ "$FNREP" = success ] && [ "$TOOLSUITES" = success ] && [ "$MATRIX" = success ] && [ "$ROWFIT" = success ]
         env:
           LABELED: ${{ contains(github.event.pull_request.labels.*.name, 'sweep') }}
+          NEEDED: ${{ needs.plan.outputs.needed }}
           DIFF: ${{ needs.diff.result }}
           CENSUS: ${{ needs.census.result }}
           SHARED: ${{ needs.shared-instance.result }}

@@ -89,6 +89,10 @@ const tyDefHome = new WeakMap<TyDef, Env>();
 // The record type each record value was last delivered at: the static type a union it reaches
 // next was handed it at (coordinator ruling, DECISIONS.md, D17977).
 const deliveredAt = new WeakMap<object, string>();
+// The union binding a record last entered, carried with the value: a function that hands it back
+// unannotated leaves its static type unknown, yet it holds the arm it took there.
+const unionAtOf = new WeakMap<object, { arm: string | undefined; ty: Ty; env: Env }>();
+
 // Whether an `is` subject's static type has an integer arm, by subject node (D3689).
 const intArmOf = new WeakMap<object, boolean>();
 // Whether an operand node's static type is a two-width integer literal set (D3512).
@@ -211,7 +215,9 @@ export class KV { k: Val; v: Val; constructor(k: Val, v: Val) { this.k = k; this
 // A container write in the program text: `recv.push(x)`, `recv.add(x)`, `recv.set(k, x)` or
 // `recv[k] = x`, whose receiver is a name the scanned body binds or sees. Each operand is a
 // literal (`args`) or an unshadowed name (`names`), else null in both. `at` is the write's node.
-type TextWrite = { recv: string; op: "push" | "add" | "set" | "index"; args: (Expr | null)[]; names: (string | null)[]; line: number; at: Expr };
+// `self[i]`: operand `i` is the variable of an enclosing `for` over the receiver itself, an element of
+// the list written back into it (D18446; unfiled: D18446, ISSUES-7 files its row).
+type TextWrite = { recv: string; op: "push" | "add" | "set" | "index"; args: (Expr | null)[]; names: (string | null)[]; self: boolean[]; line: number; at: Expr };
 const textWrites = new WeakMap<Stmt[], TextWrite[]>();
 // The write nodes whose receiver an enclosing `if recv is T` of the same function body narrows: a
 // write at `T` (D16047), which a scan of a body enclosing that `if` marks.
@@ -227,6 +233,8 @@ function writesIn(body: Stmt[]): TextWrite[] {
   const declsOf = (b: Stmt[]) => b.flatMap((x) => x.k === "let" ? [x.name] : x.k === "fn" ? [x.fn.name] : []);
   // The names an enclosing `if name is T` narrows here; a function body starts with none.
   let nw = new Set<string>();
+  // Each enclosing `for v in name` loop's variable, mapped to the name it walks.
+  let loopOf = new Map<string, string>();
   const scope = (b: Stmt[], sh: Set<string>, extra: string[]) => stmts(b, new Set([...sh, ...extra, ...declsOf(b)]));
   const fnBody = (f: FnDecl, sh: Set<string>) => {
     const ps = f.params.map((x) => x.name);
@@ -240,8 +248,9 @@ function writesIn(body: Stmt[]): TextWrite[] {
     if (recv.k !== "id" || sh.has(recv.name)) return;
     const args = xs.map((x) => isNumLit(x) || x.k === "str" || x.k === "bool" ? x : null);
     const names = xs.map((x) => x.k === "id" && !sh.has(x.name) ? x.name : null);
+    const self = xs.map((x) => x.k === "id" && loopOf.get(x.name) === recv.name);
     if (nw.has(recv.name)) narrowedWrites.add(at);
-    out.push({ recv: recv.name, op, args, names, line, at });
+    out.push({ recv: recv.name, op, args, names, self, line, at });
   };
   function stmts(b: Stmt[], sh: Set<string>) {
     for (const x of b) {
@@ -251,7 +260,14 @@ function writesIn(body: Stmt[]): TextWrite[] {
         case "expr": expr(x.e, sh); break;
         case "return": if (x.e) expr(x.e, sh); break;
         case "while": expr(x.c, sh); scope(x.body, sh, []); break;
-        case "forIn": expr(x.e, sh); scope(x.body, sh, x.v2 ? [x.v, x.v2] : [x.v]); break;
+        case "forIn": {
+          expr(x.e, sh);
+          const outer = loopOf;
+          if (x.e.k === "id" && !x.v2) loopOf = new Map([...loopOf, [x.v, x.e.name]]);
+          scope(x.body, sh, x.v2 ? [x.v, x.v2] : [x.v]);
+          loopOf = outer;
+          break;
+        }
         case "forRange":
           expr(x.a, sh); expr(x.b, sh); if (x.step) expr(x.step, sh);
           scope(x.body, sh, [x.v]);
@@ -1107,7 +1123,10 @@ export class Interp {
         const vals = w.args.map((a, i): Val | undefined => {
           if (a) { try { return this.eval(a, env, null); } catch { return undefined; } }
           const n = w.names[i];
-          return n ? env.lookup(n)?.v : undefined;
+          const v = n ? env.lookup(n)?.v : undefined;
+          // An element of the list written back into it, by a loop the run never entered: the list
+          // is written, at the read-only default element (D18446; D17968's ruling).
+          return v === undefined && w.self[i] ? 0 : v;
         });
         if (vals.some((v) => v === undefined || v === VOID)) continue;
         const last = vals[vals.length - 1] as Val;
@@ -1593,7 +1612,11 @@ export class Interp {
     if (!(v instanceof Rec) || this.resolve(t, env).k !== "rec") return false;
     const stv = st ?? this.staticTy(opnd, env);
     const u = stv ? this.resolve(stv, env) : null;
-    if (!u || u.k !== "union" || mentionsParam(u, env)) return false;
+    if (!u || u.k !== "union" || mentionsParam(u, env)) {
+      // No union in view (a hole function handed it back): the arm the value took in its union.
+      const held = stv ? undefined : this.heldArm(v);
+      return held !== undefined && held === this.canonTy(t, env);
+    }
     const arms = this.unionArms(u, env);
     if (arms.some((a) => this.isTest(v, a, env, true))) return false;
     const w = this.fallbackArm(v, arms, env, opnd);
@@ -1610,6 +1633,28 @@ export class Interp {
     const own = at === undefined ? undefined : arms.find((a) => this.canonTy(a, env) === at);
     if (own) return own;
     return arms.find((a) => this.resolve(a, env).k === "rec" && !this.nominalTy(a, env) && this.isTest(v, a, env, false)) ?? null;
+  }
+
+  // Records on a record entering a binding typed `ty` that union and the arm it takes there (`arm`),
+  // for `heldArm` to read once its static type is lost. Returns `arm`.
+  noteArm(v: Val, arm: string | undefined, ty: Ty | null, env: Env): string | undefined {
+    if (v instanceof Rec && ty && !mentionsParam(ty, env)) {
+      try { if (this.resolve(ty, env).k === "union") unionAtOf.set(v, { arm, ty, env }); } catch { /* none */ }
+    }
+    return arm;
+  }
+
+  // The arm a record took in the union binding it last entered: its noted arm, else the arm `is`
+  // gives it there (an exact fit, then the first width-conforming record arm). Undefined if none.
+  heldArm(v: Rec): string | undefined {
+    const at = unionAtOf.get(v);
+    if (!at) return undefined;
+    if (at.arm !== undefined) return at.arm;
+    try {
+      const arms = this.unionArms(this.resolve(at.ty, at.env), at.env);
+      const x = arms.find((a) => this.isTest(v, a, at.env, true)) ?? this.fallbackArm(v, arms, at.env, null);
+      return x ? this.canonTy(x, at.env) : undefined;
+    } catch { return undefined; }
   }
 
   // Whether `t` names a type declared `new`.
@@ -2201,7 +2246,7 @@ export class Interp {
         if (Array.isArray(v) && s.e && s.e.k === "list" && undoneAdoptions.has(`${s.line}:${s.name}`)) for (const x of v) if (x instanceof Rec) held.add(x);
         if (Array.isArray(v)) boundList.add(v);
         const unset = !s.e && s.kind === "let";
-        env.vars.set(s.name, { v, ty: s.ty, mut: s.kind === "let", tree, init: s.ty || !s.e ? undefined : s.e, unset, modUnset: unset && this.depth === 0, arm: this.entryArm(v, s.e, env, s.ty, env) });
+        env.vars.set(s.name, { v, ty: s.ty, mut: s.kind === "let", tree, init: s.ty || !s.e ? undefined : s.e, unset, modUnset: unset && this.depth === 0, arm: this.noteArm(v, this.entryArm(v, s.e, env, s.ty, env), s.ty, env) });
         return;
       }
       case "fn": env.pendingFns.delete(s.fn.name); return;
@@ -2609,7 +2654,7 @@ export class Interp {
             neverNull = !!rt && rt.k === "name" && NUMERIC.has(rt.name);
           } catch { neverNull = false; }
         }
-        env.vars.set(p.name, { v, ty: p.ty, mut: true, arm: callerEnv ? this.entryArm(v, argSrc, callerEnv, p.ty, env) : undefined, neverNull });
+        env.vars.set(p.name, { v, ty: p.ty, mut: true, arm: callerEnv ? this.noteArm(v, this.entryArm(v, argSrc, callerEnv, p.ty, env), p.ty, env) : undefined, neverNull });
         argSrc = null;
       }
       if (pi < pos.length) throw new TypeFault(`too many arguments to ${d.name}`);
@@ -2955,12 +3000,34 @@ export class Interp {
         }
         if (placed) activePlaces++;
         let v: Val;
-        try { v = taken ? this.blockValue(taken, armEnv, this.radixArmCtx(tk, ok, env, exp)) : null; } finally { if (armEnv.places.size) activePlaces -= 1; }
+        const armCtx = this.radixArmCtx(tk, ok, env, exp);
+        try { v = taken ? this.blockValue(taken, armEnv, armCtx) : null; } finally { if (armEnv.places.size) activePlaces -= 1; }
+        // An empty list arm the other arm's list typed is built at that type, as an annotation
+        // builds it: it is not an unwritten list (coordinator ruling 2026-12-04).
+        if (armCtx !== exp && armCtx && Array.isArray(v) && v.length === 0 && tk?.k === "expr" && tk.e.k === "list") {
+          try { const r = this.resolve(armCtx, env); if (r.k === "list") builtAt.set(v, { t: r, env }); } catch { /* unwritten */ }
+        }
         // D2666: a join of two map types whose key or value reps differ is their union, so the
         // value is tagged with the arm it came from and `is` answers by that arm.
         if (v instanceof VMap && !exp && tk?.k === "expr" && ok?.k === "expr") {
           const a = this.mapArmTy(tk.e, env), b = this.mapArmTy(ok.e, env);
           if (a && b && this.mapRepsDiffer(a, b, env)) { const c = this.canonTy(a, env), w = this.mapHandle(v, c, c); mapArm.set(w, c); v = w; }
+        }
+        // A join of a hole function with a function whose parameters are stated is typed by them, and
+        // an empty literal handed through the join takes that type (coordinator ruling 2026-12-04:
+        // an empty literal takes its destination's type).
+        if (v instanceof Fn && ok?.k === "expr" && v.decl.params.some((p) => !p.ty && !p.rest)) {
+          let other: (Ty | null)[] | null = null;
+          if (ok.e.k === "lambda") other = ok.e.fn.params.map((p) => p.ty ?? null);
+          else {
+            try { const t = this.staticTy(ok.e, env); if (t && t.k === "fn" && !mentionsParam(t, env)) other = t.params; } catch { other = null; }
+          }
+          if (other && other.every((t) => t !== null)) {
+            const params = v.decl.params.map((p, i) => !p.ty && !p.rest && i < other!.length ? { ...p, ty: other![i]! } : p);
+            const w = new Fn({ ...v.decl, params }, v.env);
+            fnOrigin.set(w, fnOrigin.get(v) ?? v);
+            v = w;
+          }
         }
         return this.litJoin(v, tk, ok, env, exp);
       }
@@ -3417,7 +3484,7 @@ export class Interp {
       this.store(target, v, env);
       if (e.target.k === "id") {
         const b = env.lookup(e.target.name);
-        if (b) b.arm = this.entryArm(v, e.e, env, b.ty, env);
+        if (b) b.arm = this.noteArm(v, this.entryArm(v, e.e, env, b.ty, env), b.ty, env);
       }
       return v;
     } else {
@@ -4274,7 +4341,31 @@ export class Interp {
   // 4.3: a join decides a radix tree's context before its destination does, so a tree that is not
   // constant, beside a typed integer arm, runs at that arm's width (a constant one is re-run in
   // `litJoin`). Otherwise the arm takes the join's own context `exp`.
+  // A non-empty list literal's type when every element names one: string, boolean and integer or
+  // float literals, or bindings `staticTy` types. Null otherwise.
+  listLitTy(e: Extract<Expr, { k: "list" }>, env: Env): Ty | null {
+    const el = (x: Expr): Ty | null => {
+      if (x.k === "str") return { k: "name", name: "string", args: [] };
+      if (x.k === "bool") return { k: "name", name: "boolean", args: [] };
+      if (x.k === "int") return { k: "name", name: "i32", args: [] };
+      if (x.k === "float") return { k: "name", name: "f64", args: [] };
+      return x.k === "spread" ? null : this.staticTy(x, env);
+    };
+    const ts = e.items.map(el);
+    if (!ts.length || ts.some((t) => t === null)) return null;
+    const first = ts[0]!;
+    return ts.every((t) => showTy(t!) === showTy(first)) ? { k: "list", el: first } : null;
+  }
   radixArmCtx(tk: Stmt | null, ok: Stmt | null, env: Env, exp: Ty | null): Ty | null {
+    // An empty list arm takes the join's type, which the other arm's list fixes (coordinator ruling
+    // 2026-12-04: an empty literal takes its destination's type, and its destination is the join).
+    if (tk && tk.k === "expr" && tk.e.k === "list" && tk.e.items.length === 0 && ok && ok.k === "expr") {
+      try {
+        const t = ok.e.k === "list" ? this.listLitTy(ok.e, env) : this.staticTy(ok.e, env);
+        const r = t && !mentionsParam(t, env) ? this.resolve(t, env) : null;
+        if (r && r.k === "list") return t;
+      } catch { /* the context it had */ }
+    }
     if (!tk || tk.k !== "expr" || isConstTree(tk.e) || !radixShaped(tk.e)) return exp;
     const k = ok && ok.k === "expr" ? this.staticKind(ok.e, env) : null;
     return k === "i32" || k === "i64" ? { k: "name", name: k, args: [] } : exp;

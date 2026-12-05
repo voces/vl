@@ -68,11 +68,8 @@ const CI_RUNS: Record<string, string[]> = {
   "late demands": [
     'vl run scripts/late-demands.vl --compiler build/vl-compiler.wasm -- --check --seed "$(scripts/fixpoint-seed.sh)"',
   ],
-  "phase state": [
-    "vl run scripts/phase-state-census.vl --compiler build/vl-compiler.wasm -- --check",
-  ],
   "arch ratchets": [
-    "vl run scripts/arch-ratchets.vl --compiler build/vl-compiler.wasm -- --check",
+    "scripts/arch-ratchets-check.sh --compiler build/vl-compiler.wasm",
   ],
   "no-python": ["vl run scripts/no-python.vl"],
   "kind-ladder sets": [
@@ -121,15 +118,11 @@ const CI_RUNS: Record<string, string[]> = {
   "conflict markers": [],
   "corpus oracle": ["- name: Corpus oracle on the wasm compiler"],
   "rep-fuzz": ["run: bash scripts/rep-fuzz-check.sh"],
-  "fnval generator": ["run: bash scripts/oracle/fnval-check.sh --gate"],
   "oracle adoptions": [
     "run: node scripts/oracle/oracle.ts cases --check-adoptions",
   ],
-  "inst generator": [
-    "run: bash scripts/oracle/fnval-check.sh --gen inst --gate",
-  ],
   "typed generator": [
-    "run: bash scripts/oracle/fnval-check.sh --gen typed --gate",
+    "run: bash scripts/oracle/typed-check.sh --gate",
   ],
   "ir debt": [
     "vl run scripts/ir-debt.vl --compiler build/vl-compiler.wasm -- --check",
