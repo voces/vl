@@ -17,9 +17,9 @@ keeps a tag no arm of the destination reads, or is cast to a heap it is not.
 
 - **Producer of the deliveries:** one bank of union deliveries, each a (node, checked source
   type, declared destination type) row recorded by the checker for the template and for every
-  instance, in the shape of `compiler/emit_arm_set.vl:elabBoxDeliveriesInto`. A bare record boxed
+  instance, in the shape of `compiler/emit_elab.vl:elabBoxDeliveriesInto`. A bare record boxed
   into a union is a row whose source is the record. The bank is filled before any row is minted.
-- **Producer of the layout:** `compiler/emit_arm_lead.vl:armLeadBuild`, from the bank alone: each
+- **Producer of the layout:** `compiler/emit_arm_set.vl:armLeadBuild`, from the bank alone: each
   record arm of each source, at the arm the destination's rule assigns it
   (`compiler/check_union_arm.vl:recArmOf`). A shape's lead is the widest of its arms whose fields
   include every other arm's fields with equal storage, a function of the arm set, not of the
