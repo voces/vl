@@ -491,13 +491,11 @@ import {
   tyIsLitUnion,
   tyIsParamHole,
   tyKeyOf,
-  tyKeyOpen,
   tyMayHoldFn,
   tyMentionsErr,
   tyMentionsTyVarNamed,
   tyToStructStr,
   tyValOf,
-  tyValOpen,
 } from "./check_types"
 import {
   bodyRebuiltFrom,
@@ -3110,13 +3108,6 @@ export function elabDeclPinnedByCall(d: i32): boolean {
   return fn is FuncDecl && (fn.fnTyParams.length > 0 || elabDeclHasHoleParam(d))
 }
 
-// The type maker `d`'s wide twin at closed result `ret` binds its parameter `i` at, the pin the
-// call that banked the twin handed it; -1 for no twin, or two at `ret`.
-export function elabMakerTwinParamTy(d: i32, ret: i32, i: i32): i32 {
-  const k = elabMakerTwinKey(elabSrcDecl(d), ret)
-  return if k >= 0 { elabKeyParamTy(k, i) } else { -1 }
-}
-
 // The wide twin of instance `k` the elaboration built returning `w`, or -1.
 export function elabWideTwinOf(k: i32, w: i32): i32 {
   if k < 0 || w < 0 || w >= T.tys.length { return -1 }
@@ -3231,80 +3222,13 @@ function elabCallKeyedSrc(call: i32): i32 {
   return if c >= 0 { c } else { call }
 }
 
-// The instance call `call` reaches from the one other instance of frame `from`'s declaration
-// that keys it, where that instance binds a generic function value `from` binds an instance of,
-// and the answer binds no type variable: the call instances the same thing in both. -1 for none.
-function elabCallInstUnderScheme(call: i32, from: i32): i32 {
-  if from < 0 || from >= ekDecl.length { return -1 }
-  const ks = elabCallKeys[call] ?? []
-  let k = -1
-  let n = 0
-  let j = 0
-  while j + 1 < ks.length {
-    const f = ks[j]
-    if (
-      f >= 0
-      && f < ekDecl.length
-      && f != from
-      && ekDecl[f] == ekDecl[from]
-      && ekParent[f] == ekParent[from]
-      && elabBindsSchemeOf(from, f)
-    ) {
-      k = ks[j + 1]
-      n = n + 1
-    }
-    j = j + 2
-  }
-  return if n != 1 || k < 0 || k >= ekDecl.length || elabBindsTyVar(k) { -1 } else { k }
-}
-
-// Whether instance `k` binds some name to a type holding a type variable.
-function elabBindsTyVar(k: i32): boolean {
-  for t in ekTys[k] {
-    if t >= 0 && tyHasTyVar(t) { return true }
-  }
-  return false
-}
-
-// Whether instance `a` binds the names `b` does, each to the same type or, where `b`'s is a
-// generic function type, to a function type of its arity with no type variable.
-function elabBindsSchemeOf(a: i32, b: i32): boolean {
-  const an = ekNames[a]
-  const bn = ekNames[b]
-  if (
-    an.length != bn.length
-    || ekTys[a].length != an.length
-    || ekTys[b].length != bn.length
-  ) {
-    return false
-  }
-  let q = 0
-  let inst = false
-  while q < an.length {
-    const ta = ekTys[a][q]
-    const tb = ekTys[b][q]
-    if an[q] != bn[q] || ta < 0 || tb < 0 { return false }
-    if !tySameSealed(ta, tb) {
-      const fa = tyAt(ta)
-      const fb = tyAt(tb)
-      if !(fa is TyFunc) || !(fb is TyFunc) { return false }
-      if fa.fnParamTypes.length != fb.fnParamTypes.length { return false }
-      if !tyHasTyVar(tb) || tyHasTyVar(ta) { return false }
-      inst = true
-    }
-    q = q + 1
-  }
-  return inst
-}
-
 // The instance call `call` reaches from frame `fnIx` (an emitted function's declaration, -1 at the
 // root): -1 for the root's own typing, -2 where the frame or the call has no key.
 export function elabSpecBaseOf(call: i32, fnIx: i32, decl: i32): i32 {
   const from = if fnIx >= 0 { elabKeyAt(fnIx) } else { -1 }
   if from < -1 { return -2 }
   const src = elabCallKeyedSrc(call)
-  let k = elabCallInstFrom(src, from)
-  if k < 0 { k = elabCallInstUnderScheme(src, from) }
+  const k = elabCallInstFrom(src, from)
   if k >= 0 { return if ekDecl[k] == elabSrcDecl(decl) { k } else { -2 } }
   return if elabBindsNothing(elabSrcDecl(decl)) { -1 } else { -2 }
 }
@@ -13486,7 +13410,6 @@ export function elabRun() {
   elabHoleDeclKeys = Map()
   elabValueInstKeys = Map()
   elabValueInstVia = Map()
-  elabHoleMapMemo = Map()
   elabHoleContMemo = Map()
   elabKeyCalls = Map()
   elabRepRowCalls = Map()
@@ -16707,34 +16630,6 @@ function elabArgResultAt(a: i32, pf: TyFunc, names: string[], tys: i32[]): i32 {
   return widenLitTy(out)
 }
 
-// The closed map an open map whose key or value nothing types is built at: a hole key as `string`,
-// a hole value as `i32`, the other side kept (D1887). -1 for a set, a closed map, a map whose
-// typed side still names a type variable, and every other type.
-export function elabHoleMapClosed(t: i32): i32 {
-  if t < 0 || t >= T.tys.length { return -1 }
-  const m = tyAt(t)
-  if !(m is TyMap) || m.mSet == 1 { return -1 }
-  const kh = tyKeyOpen(m)
-    || (tyAt(tyKeyOf(m)) is TyVar && tyHasInferHole(tyKeyOf(m)))
-  const vh = tyValOpen(m)
-    || (tyAt(tyValOf(m)) is TyVar && tyHasInferHole(tyValOf(m)))
-  if !kh && !vh { return -1 }
-  if (!kh && tyHasTyVar(tyKeyOf(m))) || (!vh && tyHasTyVar(tyValOf(m))) {
-    return -1
-  }
-  const k = if kh { TY_STR } else { tyKeyOf(m) }
-  const v = if vh { TY_I32 } else { tyValOf(m) }
-  const key = i32ToStr(k) + ":" + i32ToStr(v)
-  const have = elabHoleMapMemo[key] ?? -1
-  if have >= 0 { return have }
-  const c = mkMapTy(k, v, 0)
-  elabHoleMapMemo[key] = c
-  return c
-}
-
-// `elabHoleMapClosed`'s maps since the last `elabRun`, by key and value.
-let elabHoleMapMemo: {[string]: i32} = Map()
-
 // `i32`, or `i32[]` where `list`, when `t` is a bare type variable or inference hole: the type an
 // `i32` or `i32`-list field code stores at a row minted there (D16720); -1 for any other type.
 export function elabTyVarAtI32(t: i32, list: boolean): i32 {
@@ -17085,19 +16980,13 @@ function elabEnclosingKeys(d: i32): i32[] {
 function elabHeldAtArgsOr(ds: i32[], pts: i32[]): i32 {
   let r = -1
   for d in ds {
-    if !elabTopFn(d) && elabHeldDemands(d) { return -1 }
+    if !elabTopFn(d) { return -1 }
     const dr = elabHeldOwnResult(d, pts)
     if dr < 0 { return -1 }
     if r >= 0 && !tySameSealed(r, dr) { return -2 }
     r = dr
   }
   return if r < 0 { -1 } else { mkFuncTy(pts, r) }
-}
-
-// Whether answering for member `d` demands an instance of it: it is instanced per call.
-function elabHeldDemands(d: i32): boolean {
-  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-  return !(dn is FuncDecl) || elabFnInstanced(dn)
 }
 
 // The result member `d` gives at parameter types `pts`: a function instanced per call answers from
@@ -17163,8 +17052,8 @@ function elabModuleLam(d0: i32): boolean {
 }
 
 // Type `t` a list, record or map holds, the values `vals` stored at it, with each open function
-// leaf at the signature `elabHeldFnTy` gives the functions its set and those values name, and
-// each open map at `elabHoleMapClosed`, through lists, records and maps (D15294). `t` where
+// leaf at the signature `elabHeldFnTy` gives the functions its set and those values name,
+// through lists, records and maps (D15294). `t` where
 // nothing is open; -1 where a leaf cannot close or a stored value is not followed.
 function elabHeldClosedTy(t: i32, vals: i32[]): i32 {
   const none: string[] = []
@@ -17279,14 +17168,8 @@ function elabHeldClosedGo(
       return mkObjTy(names, tys)
     }
     TyMap => {
-      // A fresh `Map()` here holds what the writes into this slot of the holder store (D16201).
-      if vals.length > 0 && holder >= 0 && elabAllFreshMaps(vals) {
-        return elabFreshMapSlotTy(o, seen, holder, path, k)
-      }
       // A binding stored here is built at its own type, which a reader settles before asking.
       if vals.length > 0 { return -1 }
-      const hm = elabHoleMapClosed(t)
-      if hm >= 0 { return hm }
       const noVals: i32[] = []
       const v = elabHeldClosedTyAt(
         tyValOf(o),
@@ -17304,62 +17187,6 @@ function elabHeldClosedGo(
       return -1
     }
   }
-}
-
-// Whether every value of `vals` is a fresh `Map()` call with no arguments.
-function elabAllFreshMaps(vals: i32[]): boolean {
-  for v in vals {
-    const x = parenPeelIx(v)
-    if x < 0 || x >= P.nodes.length { return false }
-    const c = nodeAt(x)
-    if !(c is Call) || c.callArgs.length != 0 || c.callFn < 0 { return false }
-    const f = parenPeelIx(c.callFn)
-    if f < 0 || f >= P.nodes.length { return false }
-    const fn = nodeAt(f)
-    if !(fn is Ident) || fn.identName != "Map" || identDeclOf(f) >= 0 {
-      return false
-    }
-  }
-  return true
-}
-
-// The closed type of map `o` a fresh `Map()` at slot `path` of `holder` takes from the values the
-// holder's writes store there; -1 where none is written, a write is not followed, or one does not
-// close.
-function elabFreshMapSlotTy(
-  o: TyMap,
-  seen: i32[],
-  holder: i32,
-  path: string[],
-  k: i32,
-): i32 {
-  const cp: string[] = []
-  for st in path {
-    if st == "e" || st == "v" {
-      cp.push("[]")
-    } else if st.length > 2 && st.slice(0, 2) == "f." {
-      cp.push(st.slice(2, st.length))
-    } else {
-      return -1
-    }
-  }
-  cp.push("[]")
-  const mv: i32[] = []
-  const ats: i32[] = []
-  if cwSlotWrittenValues(holder, cp, mv, ats) < 0 || mv.length == 0 {
-    return -1
-  }
-  const v = elabHeldClosedTyAt(
-    tyValOf(o),
-    mv,
-    seen,
-    holder,
-    elabPathPlus(path, "v"),
-    k,
-  )
-  if v < 0 || tyHasTyVar(v) { return -1 }
-  const kt = if tyHasInferHole(tyKeyOf(o)) { TY_STR } else { tyKeyOf(o) }
-  return if tyHasTyVar(kt) { -1 } else { mkMapTy(kt, v, o.mSet) }
 }
 
 // Adds the functions stored value `x` holds to `ds`: a declaration, or one a name reads; any other
@@ -20358,9 +20185,7 @@ export function elabNodeTy(ix: i32, k: i32): i32 {
   }
   const sub = elabSubstClosed(raw, k)
   if sub >= 0 { return sub }
-  const held = elabHolderSlotTy(ix, raw, k)
-  if held >= 0 || k >= 0 { return held }
-  return elabSlotReadTy(ix, raw)
+  return elabHolderSlotTy(ix, raw, k)
 }
 
 // A `let` binding whose function leaves stay open, or an un-narrowed read of one: its closed slot
@@ -20381,37 +20206,6 @@ function elabHolderSlotTy(ix: i32, raw: i32, k: i32): i32 {
   const t = if own >= 0 { own } else { elabSlotTys[elabSlotKey(b, -1)] ?? -1 }
   if t < 0 || t >= T.tys.length || !elabTyClosed(t) { return -1 }
   return t
-}
-
-// A program-level read of a holder's slot whose checked type `raw` stays open: the holder's
-// closed slot fact, under the read's own nullable when the read can miss; -1 otherwise.
-function elabSlotReadTy(ix: i32, raw: i32): i32 {
-  if raw < 0 || raw >= T.tys.length || ix < 0 || ix >= P.nodes.length {
-    return -1
-  }
-  const x = parenPeelIx(ix)
-  if x < 0 || x >= P.nodes.length || nodeAt(x) is Ident { return -1 }
-  const path: string[] = []
-  const h = slotOfRead(x, path)
-  if h < 0 || path.length == 0 { return -1 }
-  const st = elabSlotTyAt(h, path, -1)
-  if st < 0 || st >= T.tys.length || !elabTyClosed(st) { return -1 }
-  const ro = tyAt(raw)
-  if ro is TyNullable {
-    return if elabSameCtor(ro.nInner, st) { mkNullableTy(st) } else { -1 }
-  }
-  return if elabSameCtor(raw, st) { st } else { -1 }
-}
-
-// Whether types `a` and `b` have the same outermost constructor.
-function elabSameCtor(a: i32, b: i32): boolean {
-  if a < 0 || b < 0 || a >= T.tys.length || b >= T.tys.length { return false }
-  const x = tyAt(a)
-  const y = tyAt(b)
-  return (x is TyArray && y is TyArray)
-    || (x is TyFunc && y is TyFunc)
-    || (x is TyMap && y is TyMap)
-    || (x is TyObj && y is TyObj)
 }
 
 // Type `t` under instance `k`'s binding, or -1 where that does not close.
@@ -27179,21 +26973,6 @@ function elabHoleFnUncalled(t: i32): i32 {
 // Whether a value of type `opTy` carries a function set of two or more members.
 export function elabFnSetIsSet(opTy: i32): boolean {
   return opTy >= 0 && elabFnSetOf(opTy).length >= 2
-}
-
-// An `is` test against `t` over a value of type `opTy` carrying a function set of two or more:
-// 1 when every member passes, 0 when none does, -1 when they differ, a member has no answer, or
-// `opTy` carries no such set.
-export function elabFnSetIsOf(opTy: i32, t: i32): i32 {
-  const ms = if opTy >= 0 { elabFnSetOf(opTy) } else { [] }
-  if ms.length < 2 { return -1 }
-  let n1 = 0
-  let n0 = 0
-  for a in fnSetIsAnswers(ms, t) {
-    if a == 1 { n1 = n1 + 1 }
-    if a == 0 { n0 = n0 + 1 }
-  }
-  return if n1 == ms.length { 1 } else if n0 == ms.length { 0 } else { -1 }
 }
 
 // The members of the tagged set `opTy` carries that pass an `is` test against `t`, where some do
