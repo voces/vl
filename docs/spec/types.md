@@ -283,7 +283,7 @@ print(g(n))   // prints 0.5
 
 ```vl
 let n = 1
-n = 2.5   // refused: cannot assign f64 to i32 — `n` is an integer (from `1`); write `let n = 1.0` to make it a float
+n = 2.5   // refused: `n`: expected i32, got 2.5 — … — `n` is an integer (from `1`); write `let n = 1.0` to make it a float
 ```
 
 In a generic body too, a call's pin may widen such a binding within its kind but not change it.

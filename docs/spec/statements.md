@@ -110,7 +110,7 @@ print(f / 2.0)   // prints 3.5
 
 ```vl
 let x = 0
-x = 2.5   // refused: cannot assign f64 to i32 — `x` is an integer (from `0`); write `let x = 0.0` to make it a float
+x = 2.5   // refused: `x`: expected i32, got 2.5 — … — `x` is an integer (from `0`); write `let x = 0.0` to make it a float
 ```
 
 > Ruling: owner 2026-12-05 (a binding keeps its kind, refining B′), owner 2026-09-29 (B′ for
