@@ -45,6 +45,7 @@ const TABLE: Record<string, string> = {
   repNodeOfTy: "a type's rep tree node",
   repNodeAt: "a rep's tree node",
   nodeIsBoxShaped: "whether a rep's tree node is the union box",
+  holeBoxLeads: "whether a box plan arm's head is a tag written ahead of its value",
   repTyOf: "a rep's type",
   vtKindOfParam: "the kind a function's declared parameter is held at, the call relation's comparand",
   paramStructIdxOf: "the row a function's declared parameter is held at, the call relation's comparand",

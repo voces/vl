@@ -1,8 +1,15 @@
 // The statements: `let`, `if` with its narrowing head, `while`, `for` over a range or a
 // collection, `return` and a block.
 
-import { emptyPinUseNote } from "./check_empty_pin"
 import { bindDestAnnots, bindSlotStored } from "./check_rec_fresh"
+import {
+  KIND_ITERABLE,
+  explainKind,
+  explainMismatch,
+  explainStore,
+  mismatchData,
+  posReturn,
+} from "./check_mismatch"
 import { recCovArgOf, recInferRetPend } from "./check_rec_rows"
 import { checkTailArmsAgainst, nestedFnHoist } from "./check_fn_decl"
 import { noteOpenUnionRows, noteVacArms } from "./check_hole_links"
@@ -133,7 +140,7 @@ import {
   markFnLitBinding,
   markObjLitBinding,
 } from "./check_bind_rows"
-import { strLitRecvTy } from "./check_builtin_methods"
+import { strLitRecvAt } from "./check_builtin_methods"
 import { coalPinTy, hdMint, mkDerivedHole } from "./check_coal"
 import { mkTyVarOwned, unannotParamTy } from "./check_subst"
 import {
@@ -257,15 +264,7 @@ import {
   luRef,
   monoRecheckDepth,
 } from "./check_list_union"
-import {
-  boolForNumberNote,
-  charLitForStringNote,
-  letAssignMsg,
-  litMemberNote,
-  retLossyNote,
-  storageListNote,
-  ubNoteEscape,
-} from "./check_mismatch_notes"
+import { ubNoteEscape } from "./check_mismatch_notes"
 import { neEnter, neKeys, neLeave } from "./check_narrow_ends"
 import {
   applyNarrows,
@@ -327,7 +326,6 @@ import {
 } from "./check_node_rules"
 import { nhHoistedOf, noteNullHole } from "./check_null_holes"
 import {
-  cexWideConstNote,
   lbiDeferRedundant,
   lbiHoleFields,
   lbiHoleKinds,
@@ -355,7 +353,6 @@ import {
   luElemTy,
   mintedAnnTy,
   nameToTyAt,
-  recFieldDiffNote,
   substTyDeep,
   tErr,
   tErrWant,
@@ -411,12 +408,14 @@ import {
   TyPrim,
   TyUnion,
   TyVar,
+  admits,
   mkArrayTy,
   mkFuncTy,
   mkMapTy,
   mkNullableTy,
   mkObjTy,
   objFieldType,
+  supports,
   tyAt,
   tyElemOf,
   tyElemOpen,
@@ -454,7 +453,6 @@ import { recMapCtorCall } from "./check_record_origins"
 import {
   isNeverTy,
   isNullTy,
-  isStringTy,
   isVoidTy,
   primNameOf,
   tyHasTyVar,
@@ -871,13 +869,12 @@ function letDeclGradeAnnotated(n: LetDecl, ix: i32, annot: i32, initTy: i32) {
   const fits = neverAnnot || assignableExpr(n.letInit, initTy, annot)
   recAdPinInit = savedPin
   if !fits {
-    // Three sentences, one home: `letAssignMsg` picks between the object-literal-into-a-map,
-    // lossy-numeric and opaque forms; the pin calls the same function on the substituted pair.
+    // The pin re-asks the substituted pair in the same words (`explainStore`).
     tErrWant(
-      letAssignMsg(n.letInit, initTy, annot, n.letName, n.letType)
-        + recFieldDiffNote(initTy, annot),
+      explainStore(n.letName, "", n.letType, n.letInit, initTy, annot),
       n.letInit,
       annot,
+      mismatchData(annot),
     )
   } else if !neverAnnot {
     // The check above is vacuous whenever a side is a hole — record the pair for the pin to
@@ -1629,7 +1626,7 @@ function ifCheckCondNarrows(
 ) {
   const condTy = checkNodeHook(n.ifCond)
   if !assignable(condTy, TY_BOOL) {
-    const icMsg = "if-condition must be boolean, got " + tyToStr(condTy)
+    const icMsg = explainMismatch("if-condition", n.ifCond, condTy, TY_BOOL, "")
     if isVoidTy(condTy) {
       voidValueErr(icMsg, n.ifCond, n.ifCond)
     } else {
@@ -2063,7 +2060,13 @@ export function checkWhileStmtNode(n: WhileStmt, ix: i32) {
   pushReBarrier(crLoopRdSlots.length)
   const wc = checkNodeHook(n.whileCond)
   if !assignable(wc, TY_BOOL) {
-    const wcMsg = "while-condition must be boolean, got " + tyToStr(wc)
+    const wcMsg = explainMismatch(
+      "while-condition",
+      n.whileCond,
+      wc,
+      TY_BOOL,
+      "",
+    )
     if isVoidTy(wc) {
       voidValueErr(wcMsg, n.whileCond, n.whileCond)
     } else {
@@ -2134,11 +2137,15 @@ export function checkForRangeNode(n: ForRange, ix: i32) {
         ix,
       )
     } else {
+      const badFrom = !assignable(frFrom, TY_I32)
       tErr(
-        "for-range bounds must be i32, got "
-          + tyToStr(frFrom)
-          + " and "
-          + tyToStr(frTo),
+        explainMismatch(
+          if badFrom { "for-range start" } else { "for-range end" },
+          if badFrom { n.frFrom } else { n.frTo },
+          if badFrom { frFrom } else { frTo },
+          TY_I32,
+          "",
+        ),
         ix,
       )
     }
@@ -2157,7 +2164,10 @@ export function checkForRangeNode(n: ForRange, ix: i32) {
           ix,
         )
       } else {
-        tErr("for-range step must be i32, got " + tyToStr(frStep), ix)
+        tErr(
+          explainMismatch("for-range step", n.frStep, frStep, TY_I32, ""),
+          ix,
+        )
       }
     }
   }
@@ -2321,7 +2331,7 @@ function mapPinFromTypedReads(bound: i32, ix: i32) {
 export function checkForInNode(n: ForIn, ix: i32) {
   crLoopPreRetire(ix)
   let iterTy = checkNodeHook(n.fiIter)
-  if iterTy >= 0 { iterTy = strLitRecvTy(iterTy) }
+  if iterTy >= 0 { iterTy = strLitRecvAt(n.fiIter, iterTy) }
   // A storage alias is walked at its storage, as its element reads are (D17816).
   const fai = parenPeelIx(n.fiIter)
   const fas = if fai >= 0 && nodeAt(fai) is Ident { recCovArgOf(identDeclOf(fai)) } else { -1 }
@@ -2429,7 +2439,7 @@ export function checkForInNode(n: ForIn, ix: i32) {
       elemTy = if elemTy < 0 { e1 } else { joinTys(elemTy, e1) }
       elem2Ty = if elem2Ty < 0 { e2 } else { joinTys(elem2Ty, e2) }
     }
-  } else if it is TyArray || it is TyMap || isStringTy(iterTy) || it is TyErr {
+  } else if admits(iterTy, "iter") {
     // Iterable (or already reported): `forInBindTy` has typed both bindings.
   } else if it is TyObj {
     // A struct is a NOMINAL record whose fields have different types, so a loop variable over
@@ -2441,11 +2451,13 @@ export function checkForInNode(n: ForIn, ix: i32) {
         + "` has nothing to iterate — use a map (`{[string]: i32}`) for keyed iteration, or read the fields by name",
       n.fiIter,
     )
-  } else {
+  } else if supports(iterTy, "iter") {
     tErr(
-      "for-in expects an array, a map or a string, got " + tyToStr(iterTy),
+      "not yet lowered: walking the mixed union " + tyToStr(iterTy),
       n.fiIter,
     )
+  } else {
+    tErr(explainKind("for-in", n.fiIter, iterTy, KIND_ITERABLE, ""), n.fiIter)
   }
   // See ForRange: a `for` body re-executes with nothing to re-establish a narrowing.
   pushReBarrier(crLoopRdSlots.length)
@@ -2649,20 +2661,10 @@ export function checkRetStmtNode(n: RetStmt, ix: i32) {
   } else if !fits {
     ubNoteEscape(n.retArg, want)
     tErrWant(
-      "return type mismatch: expected "
-        + tyToStr(want)
-        + ", got "
-        + tyToStr(got)
-        + retLossyNoteAt(n.retArg, got, want)
-        + bareRetVoidNote(want)
-        + charLitForStringNote(n.retArg, want)
-        + boolForNumberNote(got, want)
-        + storageListNote(n.retArg, got, want)
-        + litMemberNote(n.retArg, want, 8)
-        + recFieldDiffNote(got, want)
-        + emptyPinUseNote(n.retArg, want),
+      explainMismatch(posReturn(), n.retArg, got, want, bareRetVoidNote(want)),
       n.retArg,
       want,
+      mismatchData(want),
     )
   } else if want >= 0 {
     // The check above is vacuous whenever a side is a hole — record the pair for the pin to
@@ -3140,13 +3142,6 @@ function letFnListTy(t: i32): boolean {
   if !(a is TyArray) || tyElemOpen(a) { return false }
   const e = tyElemOf(a)
   return e >= 0 && e < T.tys.length && tyAt(e) is TyFunc
-}
-
-// The lossy-number note on a returned value, unless an overflowing constant is the cause: its
-// own note (`cexWideConstNote`, added by `tErrWant`) names the fix there.
-function retLossyNoteAt(retArg: i32, got: i32, want: i32): string {
-  if want == TY_I32 && cexWideConstNote(retArg) != "" { return "" }
-  return retLossyNote(retArg, got, want)
 }
 
 // Whether condition `c` is an `is` test of a name the compiler minted: its arms are a rewrite's,

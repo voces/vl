@@ -2,6 +2,13 @@
 // parameters, its body and its return.
 
 import { recInferRetPend } from "./check_rec_rows"
+import {
+  explainMismatch,
+  mismatchData,
+  mismatchErrAt,
+  posDefault,
+  posReturn,
+} from "./check_mismatch"
 import { isBlockBody, stmtStartTok } from "./block_body"
 import { CODE_MISSING_RETURN } from "./check_messages"
 import { parenPeelIx } from "./check_places"
@@ -44,6 +51,7 @@ import {
   annTsOf,
   arenaSetNode,
   blockTailIsDead,
+  fnDeclIsOpen,
   fnTpBoundOf,
   i32ToStr,
   isTailBlockIf,
@@ -209,11 +217,6 @@ import {
   spineAtSet,
   tyIsCallerLoc,
 } from "./check_leaf_steps"
-import {
-  boolForNumberNote,
-  litMemberNote,
-  storageListNote,
-} from "./check_mismatch_notes"
 import { declTyOf, narFnEpoch } from "./check_nar_store"
 import {
   crCaptureWiden,
@@ -335,7 +338,6 @@ import {
   tyToStr,
 } from "./check_types"
 import { blockHasBareReturn, fnResultUnconsumed } from "./check_unconsumed"
-import { numUnionLossNote } from "./check_union_mint"
 import { wsBodyErr } from "./check_width"
 import { fnDeclIx } from "./check_write_scan"
 import { bindLateDeclOf } from "./bind"
@@ -566,14 +568,10 @@ function checkParamDefaults(n: FuncDecl, params: i32[], paramTys: i32[]) {
           const dt = checkNodeHook(dIx)
           // Delivered like an argument, so a literal takes the parameter's type (`x: f32 = 0.1`).
           if pt >= 0 && !assignableExpr(dIx, dt, pt) {
-            tErr(
-              "parameter `"
-                + p.parName
-                + "` default: expected "
-                + tyToStr(pt)
-                + ", got "
-                + tyToStr(dt),
+            mismatchErrAt(
+              explainMismatch(posDefault(p.parName), dIx, dt, pt, ""),
               dIx,
+              pt,
             )
           }
         }
@@ -599,16 +597,10 @@ export function checkTailArmsAgainst(ix: i32, ret: i32) {
       if !isStmtNode(lf) && !stmtAlwaysExits(lf) {
         if !assignableExpr(lf, lt, ret) {
           tErrWant(
-            "expected "
-              + tyToStr(ret)
-              + ", got "
-              + tyToStr(lt)
-              + boolForNumberNote(lt, ret)
-              + numUnionLossNote(lt, ret)
-              + storageListNote(lf, lt, ret)
-              + litMemberNote(lf, ret, 8),
+            explainMismatch(posReturn(), lf, lt, ret, ""),
             lf,
             ret,
+            mismatchData(ret),
           )
         } else {
           noteRetCstr(coalPinTy(lf, lt), ret, lf)
@@ -1250,7 +1242,7 @@ function fnDeclEnterBodyFrame(
   if n.fnName != "" {
     curFnEscNameSet(n.fnName, fnIx)
     curFnOwnerSet(fnOwnerKey(n.fnName, fnIx))
-    pgrNoteBody(curFnOwner, fnDeclIsGeneric(n))
+    pgrNoteBody(curFnOwner, fnDeclIsOpen(n))
   }
   fnDeclParentPut(fnIx, curFnDeclIx)
   curFnDeclIx = fnIx
@@ -1671,16 +1663,10 @@ function fnTailGradeAgainstRet(tail: i32, stTy: i32, ret: i32) {
     if !isVoidTy(ret) && ret != TY_NEVER {
       if !assignableExpr(tail, stTy, ret) {
         tErrWant(
-          "expected "
-            + tyToStr(ret)
-            + ", got "
-            + tyToStr(stTy)
-            + boolForNumberNote(stTy, ret)
-            + numUnionLossNote(stTy, ret)
-            + storageListNote(tail, stTy, ret)
-            + litMemberNote(tail, ret, 8),
+          explainMismatch(posReturn(), tail, stTy, ret, ""),
           tail,
           ret,
+          mismatchData(ret),
         )
       } else {
         // The check above is vacuous whenever a side is a hole, exactly as the explicit
@@ -2039,16 +2025,6 @@ function fnDeclRegisterGuard(n: FuncDecl, params: i32[]) {
       }
     }
   }
-}
-
-// Whether declaration `n` is generic: a `<T>` list, or a parameter written with no type.
-function fnDeclIsGeneric(n: FuncDecl): boolean {
-  if n.fnTyParams.length > 0 { return true }
-  for p in n.fnParams {
-    const pn = nodeAt(p)
-    if pn is Param && pn.parType < 0 { return true }
-  }
-  return false
 }
 
 // ── a lambda's return taken from its context (D3087, D16310) ──────────────────────────────────

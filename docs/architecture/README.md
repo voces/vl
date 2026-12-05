@@ -108,7 +108,7 @@ path that still decides part of the fact), **planned** (a proposal).
 | [`stackify`](proposals/stackify.md) | evaluation order is the order of `let`s; lowering proves no order | planned |
 | [`eq-plan`](proposals/eq-plan.md) | `==` is decided by one plan per type that checker and emitter both read | planned |
 | [`list-elem-fact`](proposals/list-elem-fact.md) | every class of list allocations is "none yet" or the join of its writes, decided once | planned |
-| [`op-admission`](proposals/op-admission.md) | an operation is admitted by one structural relation over a type's shape | planned |
+| [`op-admission`](proposals/op-admission.md) | an operation is admitted by one structural relation over a type's shape | partial |
 | [`place-sig`](proposals/place-sig.md) | each class of function-holding places, per instance, has one member set decided at check | partial |
 | [`views`](proposals/views.md) | a value stored at one row and read at another goes through a view, never a copy | planned |
 | [`place-solve`](proposals/place-solve.md) | every un-annotated place's type is solved from all its writes before any reader | planned |

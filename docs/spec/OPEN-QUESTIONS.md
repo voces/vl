@@ -13,7 +13,7 @@ line.
 The order puts first a question whose ruling an open inventory row is waiting on, since
 the row cannot be closed correctly until then. Next come questions where two rulings, or a
 ruling and the compiler, disagree today. Then come std names, which are close to permanent
-once programs use them (std.md §STD2.3), so they are cheapest to settle now. New surface
+once programs use them ([std.md §STD2.3](std.md#std2-3)), so they are cheapest to settle now. New surface
 comes after that, and lexical spelling last. A **blocked row** is an open inventory row
 whose fix takes a different shape under different options.
 
@@ -47,9 +47,9 @@ catching up.
 [Q11](#q11-declaring-a-name-an-ambient-name-has) were ruled on 2026-10-12 as (c), (a) and
 (b). D4059 is built; D4056 and D4066 await the build.
 
-## Q1. Block comments
+## <a id="q1"></a>Q1. Block comments
 
-Raised by lexical.md §L2.2.
+Raised by [lexical.md §L2.2](lexical.md#l2-2).
 
 **Today.** `/* … */` is not a comment. The lexer reads `/` and `*` as operators, and the
 parser refuses the line with a message that does not mention comments:
@@ -87,13 +87,13 @@ print(1)   // prints 1
 lint comment rules simple, and agents rarely need an inline comment. The defect today is
 the message, not the missing feature.
 
-## Q2. Does `is A` hold of a record with more fields than `A`?
+## <a id="q2"></a>Q2. Does `is A` hold of a record with more fields than `A`?
 
-Raised by types.md §T3.4.
+Raised by [types.md §T3.4](types.md#t3-4).
 
 **Today.** `is` answers by the arm at which the value enters the union, and a value enters at
 its own record type. A record delivered to a narrower record binding keeps its own type
-(types.md §T4.6, D4054), so the binding's annotation does not decide the arm:
+([types.md §T4.6](types.md#t4-6), D4054), so the binding's annotation does not decide the arm:
 
 ```vl
 type A = { x: i32 }
@@ -144,9 +144,9 @@ that enters `A | B` answers at least one test, so the fall-through is sound. A u
 and `{ x, y }` is told apart by testing `is B` first. (b) leaves `a2` with no arm. The earlier
 recommendation of (b) rested on "(b) is today's behaviour", which `a2` shows is not so.
 
-## Q3. A list literal of bare `null`
+## <a id="q3"></a>Q3. A list literal of bare `null`
 
-Raised by types.md §T6.1. Already filed as D1832. Its options and recommendation are in
+Raised by [types.md §T6.1](types.md#t6-1). Already filed as D1832. Its options and recommendation are in
 `docs/internals/open-rulings.md` §D1832, and are not repeated here.
 
 **Today.** `vl check` accepts the program and the build fails:
@@ -156,9 +156,9 @@ const e = [null]
 print(e.length)   // passes vl check; the build fails: bare null needs a struct-typed context
 ```
 
-## Q4. Two record arms with the same field names and no literal field to tell them apart
+## <a id="q4"></a>Q4. Two record arms with the same field names and no literal field to tell them apart
 
-Raised by types.md §T3.4 and `docs/guide/unions.md`.
+Raised by [types.md §T3.4](types.md#t3-4) and `docs/guide/unions.md`.
 
 **Resolved 2026-10-12: (c), owner ruling.** Record arms that share a field name form a legal
 union. `u is A` answers whether the value structurally fits `A`, field by field. In the
@@ -226,9 +226,9 @@ moves the refusal to the line that needs the discriminant. (c) contradicts D3870
 fields that share a representation, so it could only be given for some field types. (a) keeps
 a refusal of a type that can be used without the test.
 
-## Q5. Boolean and negative integer literal types
+## <a id="q5"></a>Q5. Boolean and negative integer literal types
 
-Raised by types.md §T3.2.
+Raised by [types.md §T3.2](types.md#t3-2).
 
 **Today.** `true` and `false` are not types, and `match` does not take them as patterns. A
 negative integer literal type is a parse error.
@@ -256,12 +256,12 @@ type Sign = -1 | 0 | 1
 
 **Recommendation: (b).** `{ ok: true, … } | { ok: false, … }` is the common shape for a
 result record, and it needs a boolean literal field as its discriminant. A negative literal
-is already one constant everywhere else (types.md §T2.1), so a type that cannot spell it is
+is already one constant everywhere else ([types.md §T2.1](types.md#t2-1)), so a type that cannot spell it is
 an odd gap.
 
-## Q6. The arrow `=>` as one token
+## <a id="q6"></a>Q6. The arrow `=>` as one token
 
-Raised by lexical.md §L9.1.
+Raised by [lexical.md §L9.1](lexical.md#l9-1).
 
 **Today.** `=>` is lexed as `=` then `>`, so a space between them is accepted in a lambda,
 a function type and a `match` arm:
@@ -282,15 +282,15 @@ const f = (x: i32): i32 = > x + 1   // would be refused: expected an expression 
 **Recommendation: (a).** Every other multi-character operator is one token. A second
 spelling helps no author, and `vl fmt` would have to normalise it.
 
-## Q7. A whole-number float literal at an integer type
+## <a id="q7"></a>Q7. A whole-number float literal at an integer type
 
-Raised by types.md §T2.4.
+Raised by [types.md §T2.4](types.md#t2-4).
 
 **Today.** The same literal is refused when written in place and accepted when it is read
 through a `const` or computed in a constant expression:
 
 ```vl
-const a: i32 = 1e3       // refused: f64 doesn't fit in i32 — the conversion is lossy
+const a: i32 = 1e3       // refused: `a`: expected i32, got 1e3 — the conversion is lossy
 const c = 1e3
 const b: i32 = c         // runs: b is 1000
 const d: i32 = 1e3 * 1   // runs: d is 1000
@@ -315,7 +315,7 @@ reverses part of ruling A.
 
 ```vl
 const c = 1e3
-const b: i32 = c   // would be refused: f64 doesn't fit in i32
+const b: i32 = c   // would be refused: `b`: expected i32, got f64
 ```
 
 **(c) Keep today's split.**
@@ -324,9 +324,9 @@ const b: i32 = c   // would be refused: f64 doesn't fit in i32
 as written. A literal such as `1e6` is a natural way to write a large whole count, and the
 exactness rule still refuses every literal that has a fraction.
 
-## Q8. A positional argument after a named one
+## <a id="q8"></a>Q8. A positional argument after a named one
 
-Raised by expressions.md §E11.2.
+Raised by [expressions.md §E11.2](expressions.md#e11-2).
 
 **Resolved 2026-10-11: (b), amended** — a committee on the owner's delegation, 2–1. A
 positional argument may follow named ones only when every named argument before it sits in
@@ -334,7 +334,7 @@ its own parameter position (Kotlin 1.4). Naming a parameter that a positional ar
 already filled is refused ("given twice"). The method-call receiver counts as position 0.
 A positional argument always lands at its written index. (a) was not chosen because it would
 break 11 diderven calls (`src/craft/recipes.vl`) whose in-position labels (b) also checks.
-DECISIONS.md §"A positional argument lands at its written index"; the checker lags (D4061).
+[DECISIONS.md §"A positional argument lands at its written index"](../../DECISIONS.md#a-positional-argument-lands-at-its-written-index-q8-committee-on-owner-delegation-2026-10-11); the checker lags (D4061).
 The text below is the question as it was put.
 
 **Today.** Named arguments bind first. Positional arguments then fill the parameters that
@@ -378,9 +378,9 @@ print(box(h: 3, 2))   // would be refused: `h` is not in position 1
 refuses nothing a program needs, since every call it refuses has an order that it accepts.
 
 
-## Q9. A constant `a until a`
+## <a id="q9"></a>Q9. A constant `a until a`
 
-Raised by statements.md §S5.3.
+Raised by [statements.md §S5.3](statements.md#s5-3).
 
 **Today.** A constant range whose direction contradicts its step is refused (D1588), and
 `a to a` runs once. `a until a` runs zero times, and nothing reports it: its bounds do not
@@ -410,9 +410,9 @@ order to suggest, and no fix the message could name. In real code its bounds are
 both literals, and when they are computed it already runs zero times silently by design.
 
 
-## Q10. Does `x == L` narrow a literal union?
+## <a id="q10"></a>Q10. Does `x == L` narrow a literal union?
 
-Raised by narrowing.md §N2.3.
+Raised by [narrowing.md §N2.3](narrowing.md#n2-3).
 
 **Resolved 2026-10-12: (a), owner ruling.** `x == L` narrows a literal union exactly as
 `x is L` does: in the then-branch, the else-branch, after an exiting guard, and with `!=`
@@ -420,8 +420,8 @@ reversed. Built (D4059).
 
 **Before the build.** `x is L` narrowed a literal union in both branches. `x == L` narrowed neither,
 although a compare of a record's literal field, `c.kind == "m"`, narrows the record
-(narrowing.md §N2.4). The guide says `x == L` narrows; no ruling says so. The only ruling
-that touches it, DECISIONS.md §"A subsumed literal arm COLLAPSES", reads `x is L` as
+([narrowing.md §N2.4](narrowing.md#n2-4)). The guide says `x == L` narrows; no ruling says so. The only ruling
+that touches it, [DECISIONS.md §"A subsumed literal arm COLLAPSES"](../../DECISIONS.md#a-subsumed-literal-arm-collapses-string--err-is-string-through-aliases-and-through-a-unions-arms-x-is-literal-is-a-value-test-everywhere-owner-2026-09-02), reads `x is L` as
 `x == L` with narrowing (D4059).
 
 ```vl
@@ -458,8 +458,8 @@ function f(k: K): string {
 
 **Recommendation: (a).** A literal-field compare already narrows the record it belongs to,
 so (b) makes `c.kind == "m"` narrow and `k == "m"` not. The 2026-09-02 ruling already
-treats a literal `is` as the compare. The flow-narrowing ruling (DECISIONS.md §"Flow
-narrowing: per-path facts meet at joins") lists a null test, an `is` test and a
+treats a literal `is` as the compare. The flow-narrowing ruling ([DECISIONS.md §"Flow
+narrowing: per-path facts meet at joins"](../../DECISIONS.md#flow-narrowing-per-path-facts-meet-at-joins-owner-ruling-2026-09-29--plumb-pl-064-d3285)) lists a null test, an `is` test and a
 discriminant compare among the tests that start each branch; a compare with a literal
 would join that list.
 
@@ -476,15 +476,15 @@ function f(k: K): string {
 ```
 
 
-## Q11. Declaring a name an ambient name has
+## <a id="q11"></a>Q11. Declaring a name an ambient name has
 
-Raised by modules.md §M5.3.
+Raised by [modules.md §M5.3](modules.md#m5-3).
 
 **Resolved 2026-10-12: (b), owner ruling.** A declaration named like an ambient name shadows
 it in its scope, for both the call and its type. Compiler intrinsics (`__name__`) stay
 refused. Built by D4066.
 
-**Today.** The ambient names (modules.md §M5.3) are the eleven built-in type names, five
+**Today.** The ambient names ([modules.md §M5.3](modules.md#m5-3)) are the eleven built-in type names, five
 functions (`print`, `fromCodePoint`, `fromCodePoints`, `Map`, `Set`), twenty float and
 integer intrinsics (`abs`, `sqrt`, `clz`, `divU`, …) and the `__name__` compiler
 intrinsics. They fare differently when a program declares one:
@@ -518,7 +518,7 @@ function print(x: i32): i32 { return x }   // would be refused: `print` is an am
 ```
 
 **(b) A declaration shadows the ambient name** in its scope, for the call and its type
-alike, as a declaration shadows any outer binding (modules.md §M5.2).
+alike, as a declaration shadows any outer binding ([modules.md §M5.2](modules.md#m5-2)).
 
 ```vl
 function print(x: i32): i32 { return x + 100 }
@@ -534,9 +534,9 @@ It is also what the float and integer intrinsics already do, so (b) makes the fi
 functions agree with them. The compiler intrinsics stay refused under either option: a
 call to one lowers to inline instructions and never reaches a declaration.
 
-## Q12. Import cycles
+## <a id="q12"></a>Q12. Import cycles
 
-Raised by modules.md §M6.2.
+Raised by [modules.md §M6.2](modules.md#m6-2).
 
 **Today.** Every import cycle is refused, including one between modules that declare only
 functions or only types:
@@ -554,7 +554,7 @@ print(isEven(10))
 `docs/internals/modules-design.md` §2.3 proposed allowing cycles of types and functions
 and refusing only cycles of value initialisation, and §5 lists cross-module
 initialisation order as an open sub-question that the owner has not reviewed. Without
-cycles the order is fixed by modules.md §M6.1. With them, it needs a rule.
+cycles the order is fixed by [modules.md §M6.1](modules.md#m6-1). With them, it needs a rule.
 
 **(a) Keep refusing every cycle.** Mutually recursive functions or types go in one
 module.
@@ -585,11 +585,11 @@ export const M = A + 1
 **Recommendation: (a) for now.** It is the two-way door: (b) can be added later without
 changing the meaning of any program that compiles. No consumer has asked for a cycle, and
 the workaround, one module, costs a file split rather than a feature. If one does, (b) is
-the rule to adopt, and its order rule is the one M6.1 already follows.
+the rule to adopt, and its order rule is the one [M6.1](modules.md#m6-1) already follows.
 
-## Q13. A literal-zero integer divisor
+## <a id="q13"></a>Q13. A literal-zero integer divisor
 
-Raised by diagnostics.md §D6.4.
+Raised by [diagnostics.md §D6.4](diagnostics.md#d6-4).
 
 **Today.** When both operands are constant, `10 / 0` is an error (`division by zero in a
 constant expression`), and the `divide-by-zero` warning is reported beside it. When the dividend is not constant, `a / 0` and `a % 0` get the
@@ -620,12 +620,12 @@ function f(a: i32): i32 { return a / 0 }   // warns, builds, traps if called
 **Recommendation: (a).** The expression can never produce a value, so no correct program
 contains it, and the checker already refuses the same division when the dividend happens
 to be constant: today whether `x / 0` is legal depends on `x`, not on the division. A
-program that wants to stop has `__trap__` and a `never` function (statements.md §S8.2).
+program that wants to stop has `__trap__` and a `never` function ([statements.md §S8.2](statements.md#s8-2)).
 (a) refuses programs that compile today, but only ones that would trap if the line ran.
 
-## Q14. Exports that their own module disowns
+## <a id="q14"></a>Q14. Exports that their own module disowns
 
-Raised by std.md §STD3.
+Raised by [std.md](std.md) [§STD3](std.md#std3).
 
 **Closed in part (owner, 2026-12-05): the `stdSmoke` half.** `std:seed` and its `stdSmoke`
 are retired. The owner: "std:seed seems useless now?". The `vlt*` half stays open.
@@ -633,7 +633,7 @@ are retired. The owner: "std:seed seems useless now?". The `vlt*` half stays ope
 **Today.** One std module exports names whose header says they are not for users.
 `std:test`'s header says "The `vlt*` exports at the bottom are the runner's protocol, not
 part of the authoring surface"; `vl test` calls them. They import and run from user code
-like any export, and modules.md §M1.2 gives no visibility between exported and private.
+like any export, and [modules.md §M1.2](modules.md#m1-2) gives no visibility between exported and private.
 
 ```vl
 import { vltCount } from "std:test"
@@ -641,7 +641,7 @@ print(vltCount())   // prints 0
 ```
 
 **(a) Promised surface.** Every std export is std surface, whatever its header says. The
-`vlt*` names stay, and change only as STD2.3 allows any std name to change.
+`vlt*` names stay, and change only as [STD2.3](std.md#std2-3) allows any std name to change.
 
 ```vl
 import { vltCount } from "std:test"
@@ -665,16 +665,16 @@ import { vltCount } from "std:test"   // would be refused: not exported
 
 **Recommendation: (b).** (b) states what the header already says and changes no program. A
 visibility level for the runner protocol would be a language feature for one consumer,
-against M1.2's decided two-level rule; (b) avoids it.
+against [M1.2](modules.md#m1-2)'s decided two-level rule; (b) avoids it.
 
-## Q15. Two spellings of one std operation
+## <a id="q15"></a>Q15. Two spellings of one std operation
 
-Raised by std.md §STD3.
+Raised by [std.md](std.md) [§STD3](std.md#std3).
 
 **Today.** `std:fmt` exports `padLeft`, whose comment calls it "This module's older
 spelling of `std:str`'s `padStart`" and says "New code should reach for `padStart`".
 `std:fmt` also re-exports `join`, `repeat` and `split` from `std:str`; these are the same
-functions (std.md §STD3.2). Both spellings run.
+functions ([std.md §STD3.2](std.md#std3-2)). Both spellings run.
 
 ```vl
 import { padLeft } from "std:fmt"
@@ -683,7 +683,7 @@ print(padLeft("7", 3, "0"))    // prints 007
 print("7".padStart(3, "0"))    // prints 007
 ```
 
-**(a) Keep both, permanently.** Each spelling is std surface (std.md §STD2.3), and the
+**(a) Keep both, permanently.** Each spelling is std surface ([std.md §STD2.3](std.md#std2-3)), and the
 comments say which one to prefer.
 
 ```vl

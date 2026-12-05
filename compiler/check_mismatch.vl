@@ -1,0 +1,901 @@
+// Type-mismatch sentences: one renderer for every position a value meets a typed slot, so each
+// position says it the same way. Shape: `<pos>: expected <WANT>[ (<members>)], got <ACT>`, then
+// at most two of the one deepest difference and the hints that apply, each after ` — `. ACT is
+// the source's own literal when it is one; WANT keeps its declared name, and a raise carries
+// where that name is declared (`mismatchData`), which `tErrPush` renders as a closing note line.
+// Sites pick a position (`posArg`, `posBinding`, …) and never build the sentence.
+import {
+  ArrayLit,
+  Block,
+  BoolLit,
+  CharLit,
+  FieldInit,
+  FuncDecl,
+  IfStmt,
+  NullLit,
+  NumLit,
+  ObjLit,
+  P,
+  StrLit,
+  Unary,
+  annTsWrittenOf,
+  declNameTokOf,
+  i32ToStr,
+  nodeAt,
+  tsFnParamNames,
+} from "./ast"
+import { cTypeDeclIx } from "./check_decl_scan"
+import { lambdaBodyTail } from "./check_expected"
+import { nodeTyIxOf } from "./check_node_tys"
+import { fnLitRetMismatchSite } from "./check_fn_lit_sites"
+import { emptyPinUseNote } from "./check_empty_pin"
+import { numLexIsFloat } from "./emit_bignum"
+import {
+  boolForNumberNoteAt,
+  charLitForStringNote,
+  fracForIntParamNote,
+  lossyAsNote,
+  retWidenedLitNote,
+  storageListNote,
+  ubNoteEscape,
+  ubNoteUse,
+  unboundDefaultNote,
+} from "./check_mismatch_notes"
+import { intLitMisfitAtFloat } from "./check_num_lits"
+import { cexWideConstNote } from "./check_num_lit_state"
+import { diagDataField } from "./check_overload"
+import {
+  BM_ADDKEY,
+  BM_BOUNDMUST,
+  BM_BOUNDS0,
+  BM_BOUNDS1,
+  BM_BYTEOFF,
+  BM_IDXPHRASE,
+  BM_INDEXMUST,
+  BM_KEYMUST,
+  BM_PUSH,
+  BM_SETKEY,
+  BM_SETVAL,
+} from "./check_messages"
+import { parenPeelIx, placeKeyOf } from "./check_places"
+import {
+  assignable,
+  tErrCodedData,
+  tErrWant,
+  voidValueErr,
+} from "./check_relate_core"
+import { demangleName, tyEditDist } from "./check_suggest"
+import {
+  T,
+  TY_BOOL,
+  TY_F64,
+  TY_I32,
+  TY_NEVER,
+  TY_NULL,
+  TY_STR,
+  TyArray,
+  TyFunc,
+  TyLit,
+  TyMap,
+  TyNullable,
+  TyObj,
+  TyUnion,
+  canonIntLexeme,
+  nomNameOfTy,
+  objFieldIndexOf,
+  primNameStr,
+  structNameOfTy,
+  tyAt,
+  tyElemOf,
+  tyToStr,
+  unionAliasDeclNameOfTy,
+} from "./check_types"
+import { numUnionLossNote, tyIsNumUnion } from "./check_union_mint"
+import { i32ListHas } from "./listutil"
+import { srcmapModOfTok, srcmapPathOf } from "./srcmap"
+import { isNumeric, isVoidTy, primNameOf, tyAdmitsNull } from "./tyquery"
+
+const LEAD = " — "
+// A declared union is spelled out beside its name only while the spelling stays this short.
+const EXPAND_MAX_MEMBERS = 8
+const EXPAND_MAX_CHARS = 60
+
+// ── positions ────────────────────────────────────────────────────────────────
+
+// The `n`th (1-based) argument of a call.
+export function posArg(n: i32): string { return "argument " + i32ToStr(n) }
+
+// A declared binding, parameter or field named `name`.
+export function posBinding(name: string): string {
+  return "`" + demangleName(name) + "`"
+}
+
+// The value of a `return`, or a function body's tail.
+export function posReturn(): string { return "return" }
+
+// Parameter `name`'s default value.
+export function posDefault(name: string): string {
+  return "parameter `" + demangleName(name) + "` default"
+}
+
+// The place written by assignment target `lhsIx` (`p.y`, `xs[0]`); "assignment" when the place
+// has no stable spelling.
+export function posPlace(lhsIx: i32): string {
+  if lhsIx < 0 || lhsIx >= P.nodes.length { return "assignment" }
+  const k = placeKeyOf(lhsIx)
+  if k == "" { return "assignment" }
+  return "`" + demangleName(k) + "`"
+}
+
+// The `side` (`left`, `right`, or "" for a unary one) operand of operator `op`.
+export function posOperand(op: string, side: string): string {
+  if side == "" { return "operator '" + op + "' operand" }
+  return "operator '" + op + "' " + side + " operand"
+}
+
+// The categories a position can take in place of one type, each one phrase: a number, an
+// integer, a list, an iterable (`for-in`), a receiver an i32 or a key indexes, a function, and
+// the containers a body's operations ask of an un-annotated parameter, and a match scrutinee.
+export const KIND_NUMBER = 0
+export const KIND_INTEGER = 1
+export const KIND_LIST = 2
+export const KIND_ITERABLE = 3
+export const KIND_INDEXABLE = 4
+export const KIND_KEYED = 5
+export const KIND_FUNCTION = 6
+export const KIND_MAP = 7
+export const KIND_SET = 8
+export const KIND_MAP_OR_SET = 9
+export const KIND_CONTAINER = 10
+export const KIND_MATCHABLE = 11
+
+// The phrase category `kind` (a `KIND_*`) reads as, for a sentence that names a category.
+export function kindPhrase(kind: i32): string {
+  if kind == KIND_NUMBER { return "a number" }
+  if kind == KIND_INTEGER { return "an integer" }
+  if kind == KIND_LIST { return "a list" }
+  if kind == KIND_ITERABLE { return "a list, a map or a string" }
+  if kind == KIND_INDEXABLE { return "a list, a string or an i32-keyed map" }
+  if kind == KIND_KEYED { return "a list, a string or a map" }
+  if kind == KIND_FUNCTION { return "a function" }
+  if kind == KIND_MAP { return "a map" }
+  if kind == KIND_SET { return "a set" }
+  if kind == KIND_MAP_OR_SET { return "a map or a set" }
+  if kind == KIND_CONTAINER { return "a container" }
+  if kind == KIND_MATCHABLE { return "a union, an integer or a string" }
+  return unknownKind()
+}
+
+// An unknown kind is a caller bug: the enumeration above is closed.
+function unknownKind(): string { return __trap__() }
+
+// ── the renderer ─────────────────────────────────────────────────────────────
+
+// The sentence for source `srcIx` (-1 when none), typed `got`, refused where `want` is wanted
+// at position `pos`. `hint` is a position's own remedy, tried before the shared ones.
+export function explainMismatch(
+  pos: string,
+  srcIx: i32,
+  got: i32,
+  want: i32,
+  hint: string,
+): string {
+  return mismatchText(pos, "", -1, srcIx, got, want, hint)
+}
+
+// The sentence for source `srcIx` typed `got` where position `pos` takes category `kind` (a
+// `KIND_*`) rather than one type; the same shape, with no difference to walk. `hint` is the
+// position's own remedy, tried before the category's.
+export function explainKind(
+  pos: string,
+  srcIx: i32,
+  got: i32,
+  kind: i32,
+  hint: string,
+): string {
+  let s = mismatchHead(pos, kindPhrase(kind), "", srcIx, got)
+  const parts: string[] = []
+  partPush(parts, hint)
+  if kind == KIND_NUMBER || kind == KIND_INTEGER {
+    partPush(parts, boolForNumberNoteAt(srcIx, got, TY_I32))
+  }
+  for p in parts { s = s + LEAD + p }
+  return s
+}
+
+// `explainMismatch` for argument `argN` of a call whose parameter is named `pName` ("" when the
+// callee has none), so a whole-number parameter's note can name it.
+export function explainArgMismatch(
+  argN: i32,
+  pName: string,
+  srcIx: i32,
+  got: i32,
+  want: i32,
+  hint: string,
+): string {
+  return mismatchText(posArg(argN), pName, -1, srcIx, got, want, hint)
+}
+
+// `explainMismatch` for a value stored into binding `name` ("" for a place with no name, then
+// `pos` is used) whose annotation is `annIx` (-1 for none); records the unbound-default uses.
+export function explainStore(
+  name: string,
+  pos: string,
+  annIx: i32,
+  srcIx: i32,
+  got: i32,
+  want: i32,
+  hint: string = "",
+): string {
+  ubNoteUse(got, fnFirstParamTy(want), srcIx, srcIx)
+  ubNoteEscape(srcIx, want)
+  const p = if name != "" { posBinding(name) } else { pos }
+  return mismatchText(p, "", annIx, srcIx, got, want, hint)
+}
+
+function mismatchText(
+  pos: string,
+  pName: string,
+  annIx: i32,
+  srcIx: i32,
+  got: i32,
+  want: i32,
+  hint: string,
+): string {
+  const wantText = annotTyStr(want, annIx)
+  const members = expansionOf(want, wantText)
+  const head = mismatchHead(pos, wantText, members, srcIx, got)
+  const parts: string[] = []
+  const diff = mismatchDiff(srcIx, got, want, "", members != "", [])
+  if diff != "" { parts.push(diff) }
+  partPush(parts, hint)
+  partPush(parts, intLitMisfitAtFloat(srcIx, want))
+  partPush(parts, objLitIntoMapHint(srcIx, want))
+  partPush(parts, storageListNote(srcIx, got, want))
+  partPush(parts, charLitForStringNote(srcIx, want))
+  partPush(parts, boolForNumberNoteAt(srcIx, got, want))
+  partPush(parts, fracForIntParamNote(got, want, pName))
+  partPush(parts, numericLossHint(srcIx, got, want))
+  partPush(parts, emptyPinUseNote(srcIx, want))
+  partPush(parts, retWidenedLitNote(srcIx, got, want))
+  partPush(parts, unboundDefaultNote(got, fnFirstParamTy(want)))
+  let s = head
+  for p in parts { s = s + LEAD + p }
+  return s
+}
+
+// `<pos>: expected <wantText>[ (<members>)], got <ACT>`, the head every mismatch sentence shares.
+function mismatchHead(
+  pos: string,
+  wantText: string,
+  members: string,
+  srcIx: i32,
+  got: i32,
+): string {
+  let head = "expected " + wantText
+  if members != "" { head = head + " (" + members + ")" }
+  head = head + ", got " + actText(srcIx, got)
+  if pos != "" { head = pos + ": " + head }
+  return head
+}
+
+// Appends note `n` to `parts`, its leading ` — ` or enclosing ` (…)` dropped, while fewer than
+// two parts are held: a message carries one difference and at most one more remedy.
+function partPush(parts: string[], n: string) {
+  if n == "" || parts.length >= 2 { return 0 }
+  let s = n
+  if s.length >= LEAD.length && s.slice(0, LEAD.length) == LEAD {
+    s = s.slice(LEAD.length, s.length)
+  } else if s.length >= 3 && s.slice(0, 2) == " (" && s[s.length - 1] == ')' {
+    s = s.slice(2, s.length - 1)
+  }
+  for p in parts {
+    if p == s { return 0 }
+  }
+  parts.push(s)
+  return 0
+}
+
+// The lossy-number remedy for a number delivered to a narrower number; a literal that misfits
+// has its own sentence (`intLitMisfitAtFloat`).
+function numericLossHint(srcIx: i32, got: i32, want: i32): string {
+  if !isNumeric(want) { return "" }
+  // A brand is no narrower than its base: it is refused by name, and converted into by `as`.
+  const brand = nomNameOfTy(want)
+  if brand != "" {
+    if nomNameOfTy(got) != "" || !isNumeric(got) { return "" }
+    return "`"
+      + brand
+      + "` is a newtype; convert into it with `x as "
+      + brand
+      + "`"
+  }
+  if nomNameOfTy(got) != "" { return "" }
+  const u = numUnionLossNote(got, want)
+  if u != "" { return u }
+  if !isNumeric(got) && !tyIsNumUnion(got) { return "" }
+  if intLitMisfitAtFloat(srcIx, want) != "" { return "" }
+  // An overflowing constant's own note (`cexWideConstNote`, added by `tErrWant`) names the fix.
+  if want == TY_I32 && cexWideConstNote(srcIx) != "" { return "" }
+  return lossyAsNote(got, want)
+}
+
+// An object literal delivered to a map type: the category error, not the width.
+function objLitIntoMapHint(srcIx: i32, want: i32): string {
+  if srcIx < 0 || want < 0 { return "" }
+  if !(tyAt(want) is TyMap) || !(nodeAt(parenPeelIx(srcIx)) is ObjLit) {
+    return ""
+  }
+  return "an object literal isn't a map value; construct a map with `Map()` (or a set with "
+    + "`Set()`), e.g. `let m: {[string]: i32} = Map()`"
+}
+
+// `tyToStr(want)`, except that a function type whose annotation `annIx` named its parameters
+// shows those names: the author's spelling in a sentence, never in a type's identity.
+function annotTyStr(want: i32, annIx: i32) {
+  const t = tyAt(want)
+  if !(t is TyFunc) || annIx < 0 { return tyToStr(want) }
+  const n = t.fnParamTypes.length
+  const names = tsFnParamNames(annTsWrittenOf(annIx), n, 0)
+  if names.length == 0 { return tyToStr(want) }
+  let s = "("
+  let i = 0
+  while i < n {
+    if i > 0 { s = s + ", " }
+    s = s + names[i] + ": " + tyToStr(t.fnParamTypes[i])
+    i = i + 1
+  }
+  return s + ") => " + tyToStr(t.fnRet)
+}
+
+// The first parameter type of function type `t`, or -1.
+function fnFirstParamTy(t: i32): i32 {
+  if t < 0 || t >= T.tys.length { return -1 }
+  const f = tyAt(t)
+  if f is TyFunc {
+    if f.fnParamTypes.length > 0 { return f.fnParamTypes[0] }
+  }
+  return -1
+}
+
+// The members of union `want` when its rendering `shown` is a name rather than the members
+// themselves and they are short enough to read beside it; "" otherwise.
+function expansionOf(want: i32, shown: string): string {
+  if want < 0 || want >= T.tys.length { return "" }
+  const w = tyAt(want)
+  if !(w is TyUnion) || shown.indexOf("|") >= 0 { return "" }
+  if w.uMembers.length > EXPAND_MAX_MEMBERS { return "" }
+  let s = ""
+  for m in w.uMembers {
+    if s != "" { s = s + " | " }
+    s = s + tyToStr(m)
+  }
+  if s == shown || s.length > EXPAND_MAX_CHARS { return "" }
+  return s
+}
+
+// The value as written when `srcIx` is a literal, else the type `got`.
+function actText(srcIx: i32, got: i32): string {
+  const l = litText(srcIx)
+  if l != "" { return l }
+  return tyToStr(got)
+}
+
+// The source spelling of literal `ix` — a string, number, char, boolean, negated number, or a
+// short list of those — while it fits on one short line; "" for any other node.
+function litText(ix: i32): string {
+  const t = litSpellOf(ix).text
+  if t.length > EXPAND_MAX_CHARS || t.indexOf("\n") >= 0 { return "" }
+  return t
+}
+
+// A literal's spelling as written and the type of its kind (-1 for a list).
+type LitSpell = { text: string, ty: i32 }
+
+function litSpellOf(ix: i32): LitSpell {
+  const x = parenPeelIx(ix)
+  const none: LitSpell = { text: "", ty: -1 }
+  if x < 0 || x >= P.nodes.length { return none }
+  const n = nodeAt(x)
+  if n is StrLit { return { text: n.strText, ty: TY_STR } }
+  if n is NumLit { return { text: n.numText, ty: numLitKindTy(n.numText) } }
+  if n is CharLit { return { text: n.charText, ty: TY_I32 } }
+  if n is BoolLit {
+    return { text: if n.boolVal == 1 { "true" } else { "false" }, ty: TY_BOOL }
+  }
+  if n is NullLit { return { text: "null", ty: TY_NULL } }
+  if n is Unary && n.unOp == "-" {
+    const a = nodeAt(parenPeelIx(n.unArg))
+    if a is NumLit {
+      return { text: "-" + a.numText, ty: numLitKindTy(a.numText) }
+    }
+    return none
+  }
+  return { text: litListText(x), ty: -1 }
+}
+
+// The type a number literal spelled `lex` has before any destination adapts it.
+function numLitKindTy(lex: string): i32 {
+  return if numLexIsFloat(lex) { TY_F64 } else { TY_I32 }
+}
+
+// The spelling of list literal `x` when every element is a literal (`litText`) and the whole
+// stays short; "" for any other node, which no literal spelling names.
+function litListText(x: i32): string {
+  const n = nodeAt(x)
+  if !(n is ArrayLit) { return "" }
+  let s = "["
+  let i = 0
+  while i < n.arrElems.length {
+    const e = litText(n.arrElems[i])
+    if e == "" { return "" }
+    if i > 0 { s = s + ", " }
+    s = s + e
+    if s.length > EXPAND_MAX_CHARS { return "" }
+    i = i + 1
+  }
+  return s + "]"
+}
+
+// ── the difference ───────────────────────────────────────────────────────────
+
+// The one deepest first difference between source `srcIx` typed `got` and `want`: a literal that
+// is no member, a missing field, or the innermost element or field that does not fit, named by
+// its path. "" when no part differs on its own, or at the top when the expansion already shows
+// the members. `onPath` holds the records being descended, so a cycle stops.
+function mismatchDiff(
+  srcIx: i32,
+  got: i32,
+  want: i32,
+  path: string,
+  expanded: boolean,
+  onPath: i32[],
+): string {
+  if want < 0 || want >= T.tys.length { return "" }
+  let wIx = want
+  let w = tyAt(want)
+  if w is TyNullable {
+    wIx = w.nInner
+    if wIx < 0 { return "" }
+    w = tyAt(wIx)
+  }
+  const x = parenPeelIx(srcIx)
+  const n = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
+  // A literal's parts are judged at their own types, never at the container's join.
+  if n is ArrayLit && w is TyArray {
+    let i = 0
+    while i < n.arrElems.length {
+      const e = n.arrElems[i]
+      const r = mismatchDiff(
+        e,
+        nodeTyIxOf(e),
+        tyElemOf(w),
+        path + "[" + i32ToStr(i) + "]",
+        false,
+        onPath,
+      )
+      if r != "" { return r }
+      i = i + 1
+    }
+    return ""
+  }
+  if n is ObjLit && w is TyObj {
+    const given: string[] = []
+    for f in n.objFields {
+      const fn = nodeAt(f)
+      if fn is FieldInit {
+        given.push(fn.fiName)
+        const k = objFieldIndexOf(w, fn.fiName)
+        if k >= 0 && k < w.objFieldTypes.length {
+          const r = mismatchDiff(
+            fn.fiValue,
+            nodeTyIxOf(fn.fiValue),
+            w.objFieldTypes[k],
+            pathField(path, fn.fiName),
+            false,
+            onPath,
+          )
+          if r != "" { return r }
+        }
+      }
+    }
+    return missingFields(w, given, path)
+  }
+  // A tail `if` delivers each arm's value, so the first arm that differs is named; the head
+  // shows no arm's literal.
+  if n is IfStmt {
+    const r = mismatchDiff(
+      lambdaBodyTail(n.ifThen),
+      -1,
+      want,
+      path,
+      false,
+      onPath,
+    )
+    if r != "" || n.ifElse < 0 { return r }
+    const e = if nodeAt(n.ifElse) is Block { lambdaBodyTail(n.ifElse) } else { n.ifElse }
+    return mismatchDiff(e, -1, want, path, false, onPath)
+  }
+  if litText(x) != "" {
+    const lit = litMissText(x, wIx, expanded)
+    if lit != "" { return pathLead(path) + lit }
+    // Otherwise the literal is a member, or differs by its kind alone: that is named below the
+    // top, where the head does not already say it.
+    if path == "" || isLitSet(wIx) || litFitsKind(x, wIx) { return "" }
+    return pathLead(path) + "expected " + tyToStr(want) + ", got " + litText(x)
+  }
+  if got < 0 || got >= T.tys.length { return "" }
+  const g = tyAt(got)
+  if g is TyObj && w is TyObj && !i32ListHas(onPath, wIx) {
+    const names: string[] = []
+    for nm in g.objFieldNames { names.push(nm) }
+    const miss = missingFields(w, names, path)
+    if miss != "" { return miss }
+    let i = 0
+    while i < w.objFieldNames.length && i < w.objFieldTypes.length {
+      const gi = objFieldIndexOf(g, w.objFieldNames[i])
+      if gi >= 0 && gi < g.objFieldTypes.length {
+        const gt = g.objFieldTypes[gi]
+        const wt = w.objFieldTypes[i]
+        if !assignable(gt, wt) {
+          onPath.push(wIx)
+          const sub = mismatchDiff(
+            -1,
+            gt,
+            wt,
+            pathField(path, w.objFieldNames[i]),
+            false,
+            onPath,
+          )
+          onPath.pop()
+          if sub != "" { return sub }
+        }
+      }
+      i = i + 1
+    }
+    return ""
+  }
+  // A list's elements are descended only when they are records: a scalar element's difference
+  // is the head's own, said again.
+  if g is TyArray && w is TyArray && path == "" {
+    const ge = tyElemOf(g)
+    const we = tyElemOf(w)
+    if (
+      ge >= 0
+      && we >= 0
+      && tyAt(ge) is TyObj
+      && tyAt(we) is TyObj
+      && !assignable(ge, we)
+    ) {
+      return mismatchDiff(-1, ge, we, "[_]", false, onPath)
+    }
+    return ""
+  }
+  if path == "" || assignable(got, want) { return "" }
+  return pathLead(path)
+    + "expected "
+    + tyToStr(want)
+    + ", got "
+    + actText(x, got)
+}
+
+// `path` extended by field `name`.
+function pathField(path: string, name: string): string {
+  if path == "" { return name }
+  return path + "." + name
+}
+
+// How a difference at `path` is introduced: "at `[1]`: " for an element, "field `p.x`: " for a
+// field, nothing at the top.
+function pathLead(path: string): string {
+  if path == "" { return "" }
+  if path[0] == '[' { return "at `" + path + "`: " }
+  return "field `" + path + "`: "
+}
+
+// "missing field `y`", after the path's lead, for the fields of record `w` absent from `have`
+// whose type does not admit null; "" when none is.
+function missingFields(w: TyObj, have: string[], path: string): string {
+  const miss: string[] = []
+  let i = 0
+  while i < w.objFieldNames.length && i < w.objFieldTypes.length {
+    const nm = w.objFieldNames[i]
+    let found = false
+    for h in have {
+      if h == nm { found = true }
+    }
+    if !found && !tyAdmitsNull(w.objFieldTypes[i]) { miss.push("`" + nm + "`") }
+    i = i + 1
+  }
+  if miss.length == 0 { return "" }
+  const what = if miss.length == 1 { "missing field " } else { "missing fields " }
+  return pathLead(path) + what + andList(miss)
+}
+
+// `a`, `a and b`, `a, b and c`.
+function andList(xs: string[]): string {
+  let out = ""
+  let i = 0
+  while i < xs.length {
+    if i > 0 { out = out + (if i == xs.length - 1 { " and " } else { ", " }) }
+    out = out + xs[i]
+    i = i + 1
+  }
+  return out
+}
+
+// Whether literal node `x` is of a kind type `w` takes: an
+// integer literal takes any numeric width and a float one either float width; a brand takes its
+// base's literals. Membership in a literal set is `litMissText`'s.
+function litFitsKind(x: i32, w: i32): boolean {
+  const t = litSpellOf(x).ty
+  if t < 0 || w < 0 || nomNameOfTy(w) != "" { return true }
+  if isNumeric(t) && isNumeric(w) {
+    if t == TY_F64 {
+      const wp = primNameStr(primNameOf(w))
+      return wp == "f32" || wp == "f64"
+    }
+    return true
+  }
+  return assignable(t, w)
+}
+
+// Whether `w` is a union whose members are all literals (and `null`).
+function isLitSet(w: i32): boolean {
+  if w < 0 || w >= T.tys.length { return false }
+  const u = tyAt(w)
+  if !(u is TyUnion) { return false }
+  for m in u.uMembers {
+    if !(tyAt(m) is TyLit) && m != TY_NULL { return false }
+  }
+  return true
+}
+
+// Why literal node `x` is no member of literal union `w`: `"q" is not one of "n" | "s"`, the
+// count and the closest member when the set is long, or the float-against-integers kind
+// mismatch. "" when `x` is no literal, `w` no literal set, or `x` a member. `expanded`: the head
+// already lists the members, so a short miss adds nothing.
+function litMissText(x: i32, w: i32, expanded: boolean): string {
+  if x < 0 || x >= P.nodes.length || w < 0 { return "" }
+  const wt = tyAt(w)
+  if !(wt is TyUnion) { return "" }
+  const n = nodeAt(x)
+  let kind = ""
+  let text = ""
+  let shown = ""
+  let isFloat = false
+  if n is StrLit {
+    kind = "str"
+    shown = n.strText
+    if shown.length >= 2 { text = shown.slice(1, shown.length - 1) }
+  } else if n is NumLit {
+    kind = "int"
+    shown = n.numText
+    text = canonIntLexeme(n.numText)
+    isFloat = numLexIsFloat(n.numText)
+  } else if n is Unary && n.unOp == "-" {
+    // A negated literal is never a member: a literal union spells no negative member.
+    const a = nodeAt(parenPeelIx(n.unArg))
+    if !(a is NumLit) { return "" }
+    kind = "int"
+    shown = "-" + a.numText
+    text = shown
+    isFloat = numLexIsFloat(a.numText)
+  } else {
+    return ""
+  }
+  let members = ""
+  let listed = 0
+  let lits = 0
+  let intLits = 0
+  let closest = ""
+  let closestD = 3
+  for m in wt.uMembers {
+    const mt = tyAt(m)
+    if mt is TyLit {
+      if !isFloat && mt.litKind == kind && mt.litText == text { return "" }
+      if mt.litKind == "int" { intLits = intLits + 1 }
+      lits = lits + 1
+      const ms = if mt.litKind == "str" { "\"" + mt.litText + "\"" } else { mt.litText }
+      if listed < EXPAND_MAX_MEMBERS {
+        if members != "" { members = members + " | " }
+        members = members + ms
+        listed = listed + 1
+      }
+      if kind == "str" && mt.litKind == "str" {
+        const d = tyEditDist(text, mt.litText)
+        if d < closestD && nearMiss(d, text, mt.litText) {
+          closestD = d
+          closest = ms
+        }
+      }
+    } else if m != TY_NULL {
+      return ""
+    }
+  }
+  if lits == 0 { return "" }
+  // A float literal against integer members is a kind mismatch, whatever its value.
+  if isFloat && intLits > 0 {
+    return shown + " is an `f64` literal, and the members are integers"
+  }
+  let s = ""
+  if lits > listed {
+    s = shown + " is not one of " + i32ToStr(lits) + " members"
+  } else if expanded {
+    s = ""
+  } else {
+    s = shown + " is not one of " + members
+  }
+  if closest != "" {
+    if s == "" { return "closest: " + closest }
+    s = s + "; closest: " + closest
+  }
+  return s
+}
+
+// Whether edit distance `d` between `a` and `b` is a near miss rather than a different word:
+// at most two edits, and fewer than half the longer spelling.
+function nearMiss(d: i32, a: string, b: string): boolean {
+  const n = if a.length > b.length { a.length } else { b.length }
+  return d <= 2 && 2 * d < n
+}
+
+// ── raising ──────────────────────────────────────────────────────────────────
+
+// The data a mismatch's raise carries: where the declared type `want` names is defined, which
+// `tErrPush` renders as the message's closing note line and the LSP as related information.
+// "" when `want` (under a `| null` or a list) names no declaration.
+export function mismatchData(want: i32): string {
+  const nm = declaredNameOf(want)
+  if nm == "" { return "" }
+  const d = cTypeDeclIx[nm] ?? -1
+  if d < 0 { return "" }
+  const tk = declNameTokOf(d)
+  if tk < 0 || tk >= P.toks.length { return "" }
+  const path = srcmapPathOf(srcmapModOfTok(tk))
+  const line = i32ToStr(P.toks[tk].line)
+  const col = i32ToStr(P.toks[tk].col + 1)
+  let at = "line " + line + ", column " + col
+  if path != "" { at = path + ":" + line + ":" + col }
+  return diagDataField("note", demangleName(nm) + " is defined at " + at)
+    + diagDataField("defPath", path)
+    + diagDataField("defLine", line)
+    + diagDataField("defCol", col)
+}
+
+// The declared name `ty` renders as — a newtype, a declared struct or a union alias — looking
+// through `| null` and list elements; "" for a structural or primitive type.
+function declaredNameOf(ty: i32): string {
+  let t = ty
+  const seen: i32[] = []
+  while t >= 0 && t < T.tys.length && !i32ListHas(seen, t) {
+    seen.push(t)
+    const nw = nomNameOfTy(t)
+    if nw != "" { return nw }
+    const sn = structNameOfTy(t)
+    if sn != "" { return sn }
+    const un = unionAliasDeclNameOfTy(t)
+    if un != "" { return un }
+    const a = tyAt(t)
+    if a is TyNullable { t = a.nInner }
+    else if a is TyArray { t = tyElemOf(a) }
+    else { return "" }
+  }
+  return ""
+}
+
+// The sentence a builtin member's argument refusal takes, at the position its form names
+// (`get key`, `slice start`, `push`), for source `srcIx` typed `got` against `want`; the arm
+// and its pin (`bmRule`) share this one call, and raise it with `want`'s payload.
+export function explainMemberArg(
+  form: i32,
+  label: string,
+  srcIx: i32,
+  got: i32,
+  want: i32,
+): string {
+  return explainMismatch(
+    label + memberArgPart(form),
+    srcIx,
+    got,
+    want,
+    neverElemNote(want),
+  )
+}
+
+// Raises `explainMemberArg`'s sentence at node `at`, carrying where `want`'s name is defined.
+export function memberArgErr(
+  form: i32,
+  label: string,
+  srcIx: i32,
+  got: i32,
+  want: i32,
+  at: i32,
+) {
+  return mismatchErrAt(
+    explainMemberArg(form, label, srcIx, got, want),
+    at,
+    want,
+  )
+}
+
+// The part of a builtin member's call form `form` names after the member: "" for the value
+// stored into the receiver, else the argument's role.
+function memberArgPart(form: i32): string {
+  if (
+    form == BM_PUSH
+    || form == BM_SETVAL
+    || form == BM_SETKEY
+    || form == BM_ADDKEY
+  ) {
+    return ""
+  }
+  if form == BM_KEYMUST { return " key" }
+  if form == BM_INDEXMUST || form == BM_IDXPHRASE { return " index" }
+  if form == BM_BOUNDMUST { return " bound" }
+  if form == BM_BYTEOFF { return " byte offset" }
+  if form == BM_BOUNDS0 { return " start" }
+  if form == BM_BOUNDS1 { return " end" }
+  return " argument"
+}
+
+// The note a store into a `never` element takes: a call that binds no type to its parameter
+// builds such a list, which can hold no value.
+function neverElemNote(want: i32): string {
+  if want != TY_NEVER { return "" }
+  return "this list's element type is `never`, so it holds no value; annotate the call or the"
+    + " binding that built it"
+}
+
+// Raises mismatch sentence `msg` at node `at`, carrying where `want`'s declared name is defined.
+export function mismatchErrAt(msg: string, at: i32, want: i32) {
+  return tErrCodedData(msg, at, "", mismatchData(want))
+}
+
+// Raises the mismatch of argument `argN` (parameter `pName`) whose source `argIx` is typed
+// `got` against `want`. The anchor is the argument, not the call; a function literal anchors at
+// its first value-bearing return when only its return type offends, a `void` value takes the
+// missing-`return` note.
+export function argMismatchErr(
+  argN: i32,
+  want: i32,
+  got: i32,
+  argIx: i32,
+  pName: string = "",
+  hint: string = "",
+) {
+  const msg = explainArgMismatch(argN, pName, argIx, got, want, hint)
+  return mismatchRaise(msg, argIx, got, want)
+}
+
+// Raises argument `argN`'s mismatch (source `srcIx` typed `got` against `want`) at node `at`,
+// carrying `want`'s payload; `argMismatchErr` anchors at the argument instead.
+export function argMismatchErrAt(
+  argN: i32,
+  srcIx: i32,
+  got: i32,
+  want: i32,
+  at: i32,
+) {
+  return mismatchErrAt(
+    explainArgMismatch(argN, "", srcIx, got, want, ""),
+    at,
+    want,
+  )
+}
+
+// Raises mismatch sentence `msg` for source `srcIx` typed `got` against `want`, at `srcIx`,
+// carrying `mismatchData(want)`; the anchor policy is `argMismatchErr`'s.
+export function mismatchRaise(msg: string, srcIx: i32, got: i32, want: i32) {
+  const data = mismatchData(want)
+  if srcIx >= 0 && srcIx < P.nodes.length {
+    const n = nodeAt(srcIx)
+    if n is FuncDecl {
+      const site = fnLitRetMismatchSite(n, want, got)
+      if site >= 0 { return tErrCodedData(msg, site, "", data) }
+      return tErrCodedData(msg, srcIx, "", data)
+    }
+  }
+  if isVoidTy(got) { return voidValueErr(msg, srcIx, srcIx) }
+  return tErrWant(msg, srcIx, want, data)
+}
