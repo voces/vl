@@ -575,7 +575,8 @@ print(isEven(10))
 The rule to adopt when a consumer asks is [OPEN-QUESTIONS.md §Q12](OPEN-QUESTIONS.md#q12) (b): a cycle is allowed
 when no module's top-level code in it reads a binding imported across the cycle, and its
 modules run in the order the entry's imports first reach them. Adopting it changes no program
-that compiles today.
+that compiles today. A question to the owner on such limited cycles (functions and types only,
+no top-level read across the cycle) is pending.
 
 ## <a id="m7"></a>M7. Inference across modules
 

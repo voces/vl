@@ -547,7 +547,7 @@ call to one lowers to inline instructions and never reaches a declaration.
 
 Raised by [modules.md §M6.2](modules.md#m6-2).
 
-**Resolved 2026-12-05: (a), coordinator ruling.** Every import cycle is refused for now; (b) is recorded as the rule to adopt when a consumer asks, and adopting it changes no compiling program ([modules.md M6.2](modules.md#m6-2)).
+**Resolved 2026-12-05: (a), coordinator ruling.** Every import cycle is refused for now; (b) is recorded as the rule to adopt when a consumer asks, and adopting it changes no compiling program ([modules.md M6.2](modules.md#m6-2)). A question to the owner on limited cycles (functions and types only, no top-level read across the cycle) is pending.
 
 **Today.** Every import cycle is refused, including one between modules that declare only
 functions or only types:
