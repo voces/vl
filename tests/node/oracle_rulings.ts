@@ -48,3 +48,18 @@ test("oracle: an empty list arm of a join takes the other arm's list type", () =
     'if v is i32[] { print("i32s") } else { print("strs") }',
   ].join("\n"), ["strs"]);
 });
+
+// The same ruling through a nullable function binding: `F | null` has one function arm, so the hole
+// function's parameter is that arm's `i32[]` and the empty literal handed through it is one.
+test("oracle: an empty literal handed through a nullable function binding takes its parameter type", () => {
+  want("nullable", [
+    "function g(x) {",
+    '  if x is string[] { print("strs") } else { print("other") }',
+    "}",
+    "function run() {",
+    "  const f: ((p: i32[]) => void) | null = g",
+    "  if f != null { f([]) }",
+    "}",
+    "run()",
+  ].join("\n"), ["other"]);
+});

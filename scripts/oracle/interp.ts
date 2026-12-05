@@ -1867,6 +1867,13 @@ export class Interp {
         if (at.length === 1) return this.convert(v, at[0], env, depth + 1);
       }
     }
+    // With one function arm (a `F | null`) there is nothing to decide: the unwritten parameters
+    // take that arm's types, so an empty literal handed through it takes them too.
+    if (r.k === "union" && v instanceof Fn && v.decl.params.some((p) => !p.ty) && !mentionsParam(r, env)) {
+      let arms: Ty[] = [];
+      try { arms = this.unionArms(r, env).filter((a) => a.k === "fn"); } catch { /* none */ }
+      if (arms.length === 1) return this.convert(v, arms[0], env, depth + 1);
+    }
     if (r.k === "union" && v instanceof Fn && v.decl.params.some((p) => !p.ty)) return v;
     if (r.k === "union" && v instanceof Fn && !mentionsParam(r, env)) {
       let arms: Ty[] = [];
