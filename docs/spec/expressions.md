@@ -586,6 +586,23 @@ print(xs.length)   // prints 1
 print(p.show(g())) // prints 13
 ```
 
+> Status: a list push whose argument holds a `.pop` reads its receiver after the argument, so an
+> argument that writes the receiver's variable or field changes the list it pushes to (D18560).
+
+```vl
+let xs: i32[] = [1]
+const old = xs
+let ys: i32[] = [4, 5]
+function h(n: i32): i32 {
+  xs = [7]
+  return n
+}
+xs.push(h(ys.pop() ?? 0))
+print(old.length) // prints 2
+print(xs.length)  // prints 1
+// diverges: D18560
+```
+
 > Ruling: [DECISIONS.md §"Evaluation order is SOURCE order, for every expression list in
 > the language"](../../DECISIONS.md#evaluation-order-is-source-order-for-every-expression-list-in-the-language-2026-09-03--d1510-built) (2026-09-03, D1510).
 > The receiver as the first operand: coordinator ruling, 2026-12-05 (STACK, step S2c of the

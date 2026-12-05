@@ -18,5 +18,5 @@ it was read.
 
 **The door is one-way:** reading the receiver after its arguments would change what `xs.push(f())`
 acts on when `f` writes `xs`. A list push's late-receiver plan (`pushLateRhs`) still reads it
-after the value where the argument holds a `.pop`; the stackify page's push exception
+after the value where the argument holds a `.pop` (D18560); the stackify page's push exception
 (`skPushReads`) is deleted when that plan follows this order.
