@@ -49,10 +49,14 @@ cause, field order is.
 
 The build, one step each:
 
-1. **One delivery bank.** The checker records every union delivery as above, per instance.
-   `armLeadBuild` and `unionRetagged` both read it, and the deliveries `armDeliveriesInto`
-   enumerates today become its bare-record rows. The retag's deliveries and the lead's deliveries
-   are then one bank.
+1. **One delivery bank.** The checker's box-destination stamps (`ctxTyStamp` and `recordBoxTy`,
+   read through `holeBoxTyAt`) already record each node's union destination, per instance. They
+   are stale where the IR is not: at a generic call's argument the stamp holds the template's
+   open type (`R | T`), and at a folded `??` the pre-fold source (`U`). The per-instance
+   destination the IR delivers at is the right one. So the bank is filled from the IR's own
+   deliveries, the type pairs `unionRetagged` decides, recorded per instance before layout, and
+   `armLeadBuild` reads that, not the stamps. The retag's deliveries and the lead's are then one
+   bank.
 2. **An order-free variant key.** `compiler/emit_variant_sig.vl:variantSig` builds the signature
    from the row's field order today, and `variantTagKey`, `assignTags`, `buildVariantTwins`'
    literal fold and `variantFieldLayoutEq` read it. It becomes the sorted field names and their
