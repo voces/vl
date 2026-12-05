@@ -119,7 +119,6 @@ vl_run_cache_test.ts 1.6
 vl_std_args_test.ts 1.6
 vl_regress_seed_arg_test.ts 1.5
 vl_std_fs_into_test.ts 1.5
-selfhost_native_diag_pos_test.ts 1.4
 vl_print_color_test.ts 1.3
 vl_import_memory_test.ts 1.2
 vl_seed_size_test.ts 1.2
