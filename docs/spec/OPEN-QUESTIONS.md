@@ -20,21 +20,15 @@ whose fix takes a different shape under different options.
 | # | question | recommendation | blocked rows |
 | --- | --- | --- | --- |
 | 1 | [Q2](#q2-does-is-a-hold-of-a-record-with-more-fields-than-a) Does `is A` hold of a record with more fields than `A`? | (a) width fits, so every value entering the union answers a test | none |
-| 2 | [Q7](#q7-a-whole-number-float-literal-at-an-integer-type) A whole-number float literal at an integer type | (a) accept it everywhere, so rulings A and C both hold | none |
-| 3 | [Q13](#q13-a-literal-zero-integer-divisor) A literal-zero integer divisor | (a) an error | none |
-| 4 | [Q15](#q15-two-spellings-of-one-std-operation) Two spellings of one std operation | (c) keep same-name re-exports, retire `padLeft` with a targeted refusal | none |
-| 5 | [Q14](#q14-exports-that-their-own-module-disowns) Exports that their own module disowns | (b) exported but not promised; retire `stdSmoke` | none |
-| 6 | [Q5](#q5-boolean-and-negative-integer-literal-types) Boolean and negative integer literal types | (b) both | none |
-| 7 | [Q12](#q12-import-cycles) Import cycles | (a) keep refusing every cycle, for now | none |
-| 8 | [Q9](#q9-a-constant-a-until-a) A constant `a until a` | (b) keep accepting it | none |
-| 9 | [Q6](#q6-the-arrow--as-one-token) The arrow `=>` as one token | (a) one token | none |
-| 10 | [Q1](#q1-block-comments) Block comments | (a) line comments only, with a dedicated refusal | none |
+| 2 | [Q12](#q12-import-cycles) Import cycles | (a) keep refusing every cycle, for now | none |
+| 3 | [Q9](#q9-a-constant-a-until-a) A constant `a until a` | (b) keep accepting it | none |
+| 4 | [Q6](#q6-the-arrow--as-one-token) The arrow `=>` as one token | (a) one token | none |
+| 5 | [Q1](#q1-block-comments) Block comments | (a) line comments only, with a dedicated refusal | none |
 
 Why this order:
 - Q2: today `is` answers by the arm a value enters at, so a record that fits no arm exactly
   can reach a branch narrowed to the wrong type under (b). Ruling it closes the reading D3885
   left open.
-- Q7 and Q13 are cases where the checker answers one program two ways.
 
 **Resolved.** [Q8](#q8-a-positional-argument-after-a-named-one), a positional argument after
 a named one, was ruled on 2026-10-11 as (b), amended (Kotlin 1.4); D4061 is closed.
@@ -47,6 +41,11 @@ a named one, was ruled on 2026-10-11 as (b), amended (Kotlin 1.4); D4061 is clos
 [Q3](#q3-a-list-literal-of-bare-null), a list literal of bare `null`, was ruled on
 2026-10-12 as (a), by the owner (open-rulings.md §D1832): a list of only `null` with no
 destination that names its element type is refused. D1832 is closed.
+
+[Q7](#q7-a-whole-number-float-literal-at-an-integer-type), [Q13](#q13-a-literal-zero-integer-divisor),
+[Q15](#q15-two-spellings-of-one-std-operation), [Q14](#q14-exports-that-their-own-module-disowns) and
+[Q5](#q5-boolean-and-negative-integer-literal-types) were ruled by the coordinator on 2026-12-05;
+each section names the option and the rule it became.
 
 ## <a id="q1"></a>Q1. Block comments
 
@@ -230,6 +229,8 @@ a refusal of a type that can be used without the test.
 
 Raised by [types.md §T3.2](types.md#t3-2).
 
+**Resolved 2026-12-05: (b), as the design, coordinator ruling.** Boolean and negated integer literal types, with `match` exhaustive over `boolean`; not yet built ([types.md T3.2](types.md#t3-2), D18502).
+
 **Today.** `true` and `false` are not types, and `match` does not take them as patterns. A
 negative integer literal type is a parse error.
 
@@ -285,6 +286,8 @@ spelling helps no author, and `vl fmt` would have to normalise it.
 ## <a id="q7"></a>Q7. A whole-number float literal at an integer type
 
 Raised by [types.md §T2.4](types.md#t2-4).
+
+**Resolved 2026-12-05: (b), coordinator ruling.** A float-spelled literal never reaches an integer type implicitly, applying the owner's 2026-12-05 ruling that a binding keeps its kind; it supersedes ruling A's whole-number float at an integer type ([types.md T2.4](types.md#t2-4), D18499).
 
 **Today.** The same literal is refused when written in place and accepted when it is read
 through a `const` or computed in a constant expression:
@@ -591,6 +594,8 @@ the rule to adopt, and its order rule is the one [M6.1](modules.md#m6-1) already
 
 Raised by [diagnostics.md §D6.4](diagnostics.md#d6-4).
 
+**Resolved 2026-12-05: (a), coordinator ruling.** A literal-zero integer divisor is an error everywhere, as `step 0` is ([diagnostics.md D6.4](diagnostics.md#d6-4), D18501).
+
 **Today.** When both operands are constant, `10 / 0` is an error (`division by zero in a
 constant expression`), and the `divide-by-zero` warning is reported beside it. When the dividend is not constant, `a / 0` and `a % 0` get the
 `divide-by-zero` warning, the program builds, and it traps when the division runs. ROADMAP
@@ -626,6 +631,8 @@ program that wants to stop has `__trap__` and a `never` function ([statements.md
 ## <a id="q14"></a>Q14. Exports that their own module disowns
 
 Raised by [std.md](std.md) [§STD3](std.md#std3).
+
+**Resolved 2026-12-05: (b) for `vlt*`, (c) for `stdSmoke`, coordinator ruling.** The runner protocol is exported but outside the contract; `stdSmoke` is retired ([std.md STD3.4](std.md#std3-4)).
 
 **Today.** Two std modules export names whose header says they are not for users.
 `std:test`'s header says "The `vlt*` exports at the bottom are the runner's protocol, not
@@ -670,6 +677,8 @@ feature for one consumer, against [M1.2](modules.md#m1-2)'s decided two-level ru
 ## <a id="q15"></a>Q15. Two spellings of one std operation
 
 Raised by [std.md](std.md) [§STD3](std.md#std3).
+
+**Resolved 2026-12-05: (c), coordinator ruling.** Same-name re-exports stay; `padLeft` is retired with a refusal naming `padStart` ([std.md STD3.2](std.md#std3-2)).
 
 **Today.** `std:fmt` exports `padLeft`, whose comment calls it "This module's older
 spelling of `std:str`'s `padStart`" and says "New code should reach for `padStart`".

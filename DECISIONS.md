@@ -9823,6 +9823,9 @@ tree read stays an editor reference.
 * A float constant at an integer destination — a binding, argument, return, field or list
   element — is that integer when it is a whole number (`2.5 * 4` is `10` at `i64`); otherwise it
   is refused as any float there is.
+  **Superseded 2026-12-05** (coordinator, applying the owner's 2026-12-05 ruling that a binding
+  keeps its kind; OPEN-QUESTIONS Q7 (b), below): a float constant never reaches an integer
+  destination implicitly, whole or not (D18499).
 * An integer constant at `f32` or `f64` is taken as an integer literal is: when that float holds
   it exactly, and refused otherwise (D1890's rule; a VL integer literal does not round).
 * **A float constant folds in IEEE-754 (owner, 2026-11-15, lane O's spec question 9; this
@@ -14878,3 +14881,32 @@ back as the same value at its own width, so `0.1 as f32` prints `0.1`, not its `
 `0.10000000149011612`. Prompted by the owner's `print(0.1 as f32)`. The compiler renders an `f32`
 at `f64` width today (D18496); the change is ISSUES-9's. Spec: lexical.md L7.3b.
 
+## OPEN-QUESTIONS batch 1: five spec questions (coordinator rulings, 2026-12-05)
+
+The spec's open questions (`docs/spec/OPEN-QUESTIONS.md`) Q7, Q13, Q15, Q14 and Q5, each ruled on
+the options and witnesses there. The owner may overrule any of them.
+
+* **Q7 (b): a float-spelled literal never reaches an integer type implicitly.** This applies the
+  owner's 2026-12-05 ruling that a literal's kind comes from its spelling and a binding never
+  changes kind. `const a: i32 = 1e3`, `const c = 1e3; const b: i32 = c`, `1e3 * 1` at `i32` and
+  `2.5 * 4` at `i64` are all refused; write the integer, or convert with `as`. One rule, with no
+  exception that depends on the value. It supersedes the whole-number clause of "Exact constant
+  arithmetic" (above). Today the `const` and arithmetic spellings are accepted (D18499). Spec:
+  types.md T2.4.
+* **Q13 (a): a literal-zero integer divisor is an error**, whatever the dividend, as `step 0` is.
+  The division never yields a value, and today whether `x / 0` is legal depends on whether `x` is
+  constant. Today a non-constant dividend only warns (D18501). Spec: diagnostics.md D6.4.
+* **Q15 (c): one name per operation, same-name re-exports kept.** `std:fmt`'s `padLeft`, a second
+  name for `std:str`'s `padStart`, is retired with a refusal naming `padStart` (std has no
+  deprecation, so the compiler names the replacement); `std:fmt`'s re-exports of `split`, `join`
+  and `repeat` stay, since they add no second name. The change goes through the std-api-reviewer
+  agent. Spec: std.md STD3.2.
+* **Q14: (b) for `std:test`'s `vlt*`, (c) for `std:seed`'s `stdSmoke`.** The runner protocol stays
+  importable but is outside std's contract, so it may change without the replacement refusal;
+  `stdSmoke` has no user and is retired. A third visibility level for one consumer is not added.
+  Spec: std.md STD3.4.
+* **Q5 (b), as the design: boolean and negated integer literal types.** `true`, `false` and a
+  negated integer literal are types, and `match` takes `true` and `false` as patterns, exhaustive
+  over `boolean`. Not built: both are parse errors today (D18502), and the work is queued behind
+  the generalisation work, per the owner's direction against additional features. Spec: types.md
+  T3.2.

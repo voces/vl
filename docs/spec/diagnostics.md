@@ -262,12 +262,18 @@ print(1.0 / 0.0)   // prints Infinity
 
 > Ruling: owner 2026-11-15 (lane O's spec question 9): the float zero-divisor warning.
 
-<a id="d6-4"></a>**D6.4** An integer `/` or `%` whose divisor is the literal `0` and whose dividend is not
-constant is a warning (`divide-by-zero`), and traps when it runs ([D6.1](#d6-1)). When both
-operands are constant it is an error ([D2.3](#d2-3)), and the same warning is reported beside it.
+<a id="d6-4"></a>**D6.4** An integer `/` or `%` whose divisor is the literal `0` is an error, whatever the
+dividend, as `step 0` is. A float divisor of `0.0` is not.
 
-> Open question (Q13): whether a literal-zero integer divisor is an error, as ROADMAP B17
-> planned, or stays a warning.
+> Status: with a non-constant dividend it is a warning (`divide-by-zero`), and the program traps
+> when the division runs ([D6.1](#d6-1)); only a constant dividend is an error ([D2.3](#d2-3)) (D18501).
+
+```vl
+// diverges: D18501
+function f(a: i32): i32 { return a / 0 }   // refused: division by zero
+```
+
+> Ruling: coordinator 2026-12-05 (OPEN-QUESTIONS Q13 (a)).
 
 ## <a id="d7"></a>D7. Suppression
 

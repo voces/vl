@@ -205,14 +205,29 @@ const k: i32 = 3000000000   // refused: constant 3000000000 overflows i32 — wr
 <a id="t2-4"></a>**T2.4** An unannotated `const` whose initialiser is a literal, or arithmetic over
 literals and such `const`s, is an exact constant with no single type. Every read of it is
 that value written in place, and takes the type its context asks for, or otherwise the
-default of [T2.1](#t2-1) or [T2.2](#t2-2). A use whose type cannot hold the exact value is refused. A float
-constant at an integer type is accepted when it is a whole number. The operators that
-build a constant are in [expressions.md](expressions.md) [§E9](expressions.md#e9).
+default of [T2.1](#t2-1) or [T2.2](#t2-2). A use whose type cannot hold the exact value is refused. A constant
+keeps the kind of its spelling: one spelled as a float, or built by arithmetic with one, never
+reaches an integer type implicitly, even when its value is whole. Write the integer, or convert
+with `as`. The operators that build a constant are in [expressions.md](expressions.md) [§E9](expressions.md#e9).
 
 ```vl
-const c = 1e3
-const k: i32 = c
+const n = 1000
+const k: i32 = n
 print(k)   // prints 1000
+```
+
+> Status: a whole-number float constant read through a `const`, or built by arithmetic, is
+> accepted at an integer type (D18499). `const k: i32 = 1e3` written in place is refused.
+
+```vl
+// diverges: D18499
+const c = 1e3
+const k: i32 = c   // refused: `c` is a float
+```
+
+```vl
+// diverges: D18499
+const d: i32 = 1e3 * 1   // refused: f64
 ```
 
 ```vl
@@ -221,12 +236,9 @@ const k: i32 = c   // refused: constant 2.5 is not a whole number, so i32 cannot
 ```
 
 > Ruling: owner 2026-09-29 (C), [DECISIONS.md §"A literal binding takes its type from its
-> uses"](../../DECISIONS.md#a-literal-binding-takes-its-type-from-its-uses-owner-rulings-b-then-b--c-2026-09-29-a-binding-keeps-its-kind-owner-ruling-2026-12-05--d3246-plumb-pl-054pl-056) (D3246); owner 2026-09-30 (A), §"Exact constant arithmetic".
-
-> Open question (Q7): the float literal written in place is refused where the `const`
-> holding it is accepted. `const k: i32 = 1e3` is refused with "f64 doesn't fit in i32",
-> and `f(1e3)` with `f(x: i32)` with "argument 1: expected i32, got f64", while
-> `const k: i32 = 1e3 * 1` runs.
+> uses"](../../DECISIONS.md#a-literal-binding-takes-its-type-from-its-uses-owner-rulings-b-then-b--c-2026-09-29-a-binding-keeps-its-kind-owner-ruling-2026-12-05--d3246-plumb-pl-054pl-056) (D3246); owner 2026-09-30 (A), §"Exact constant arithmetic";
+> coordinator 2026-12-05 (OPEN-QUESTIONS Q7 (b)), applying the owner's 2026-12-05 ruling that a
+> binding keeps its kind, which supersedes ruling A's whole-number float at an integer type.
 
 <a id="t2-5"></a>**T2.5** A `let` bound to a literal takes the type of its deliveries and stores: a typed
 parameter, binding, field, element or return it is passed to, and every `x = e` or
@@ -303,8 +315,8 @@ print(y is i32)   // prints true
 > Ruling: owner 2026-09-06, open-rulings.md §D1712 (a union is a set); owner 2026-09-02,
 > [DECISIONS.md §"A subsumed literal arm COLLAPSES"](../../DECISIONS.md#a-subsumed-literal-arm-collapses-string--err-is-string-through-aliases-and-through-a-unions-arms-x-is-literal-is-a-value-test-everywhere-owner-2026-09-02).
 
-<a id="t3-2"></a>**T3.2** A string or non-negative integer literal is also a type whose one value is that
-literal. A union of literal types is VL's enumeration. There is no separate `enum`.
+<a id="t3-2"></a>**T3.2** A string literal, an integer literal (a negated one included), `true` and `false`
+are also types, each with the one value it spells. A union of literal types is VL's enumeration. There is no separate `enum`.
 
 ```vl
 type Dir = "n" | "s"
@@ -320,19 +332,24 @@ go("e")   // refused: argument 1: expected Dir, got string
 
 > Ruling: [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "Literal unions are the enum idiom".
 
-Today `true` and `false` are not types, and a negative integer literal type is a parse
-error. `match` does not take a boolean literal as a pattern.
+A `true`/`false` field discriminates a union of records, and `match` takes `true` and `false` as
+patterns, exhaustive over `boolean`.
+
+> Status: not built. `true`, `false` and a negated integer literal are parse errors as types
+> (D18502), queued behind the generalisation work.
 
 ```vl
-type T = true   // refused: expected an identifier but found `true`
+// diverges: D18502
+type Sign = -1 | 0 | 1
+type Ok = { ok: true, v: i32 }
+type Err = { ok: false, e: string }
+function f(r: Ok | Err): i32 { return if r.ok { r.v } else { -1 } }
+const s: Sign = -1
+print(s)                       // prints -1
+print(f({ ok: true, v: 3 }))   // prints 3
 ```
 
-```vl
-type T = -1 | 1   // refused: expected an identifier but found `-`
-```
-
-> Open question (Q5): should `true` and `false` be literal types, and should a negative
-> integer literal be one?
+> Ruling: coordinator 2026-12-05 (OPEN-QUESTIONS Q5 (b)), as the design.
 
 <a id="t3-3"></a>**T3.3** A float literal is not a type. An integer literal type does not admit a float.
 
@@ -759,7 +776,7 @@ const xs = []
 print(xs.length)   // prints 0
 ```
 
-> Ruling: [[[[[[[DECISIONS.md §"A collection whose element nothing writes fits every `is T[]`"](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)
+> Ruling: [[[[[[[[[DECISIONS.md §"A collection whose element nothing writes fits every `is T[]`"](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)
 > (D16047) and §"An empty list nothing writes answers `is` by an open mark" (coordinator,
 > 2026-12-04, D18397).
 
@@ -823,8 +840,8 @@ print(m["z"] ?? -1)   // prints -1
 for k, v in m { print(k + "=" + "\{v}") }   // prints a=1, then b=2
 ```
 
-> Ruling: owner 2026-09-25 (Q1), [[[[[[[DECISIONS.md §"`{[K]: V}` and `T[]` are concrete types;
-> `Set<T>` is a distinct type"](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25); owner 2026-09-24, [DECISIONS.md §"Deleting from a map while
+> Ruling: owner 2026-09-25 (Q1), [[[[[[[[[DECISIONS.md §"`{[K]: V}` and `T[]` are concrete types;
+> `Set<T>` is a distinct type"](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25); owner 2026-09-24, [DECISIONS.md §"Deleting from a map while
 > walking it is defined, and behaves like JS `Map`"](../../DECISIONS.md#deleting-from-a-map-while-walking-it-is-defined-and-behaves-like-js-map-owner-ruling-2026-09-24--d2315).
 
 <a id="t7-2"></a>**T7.2** `Set<T>` is a distinct type with `add`, `has` and `delete`. It is not a map to

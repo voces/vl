@@ -188,13 +188,13 @@ import { split } from "std:fmt"
 print(split("a b", " ").length)   // prints 2
 ```
 
-> Open question (Q14): whether the `std:test` exports its header calls "the runner's
-> protocol, not part of the authoring surface" (`vlt*`) and `std:seed`'s `stdSmoke`, which
-> its header says "can be retired", are promised std surface.
+A second name for one operation is not kept: `std:fmt`'s `padLeft`, the older spelling of
+`std:str`'s `padStart`, is retired, and an import of it is refused with a message naming
+`padStart` ([STD2.3](#std2-3)). A same-name re-export stays.
 
-> Open question (Q15): whether std keeps two spellings of one operation: `std:fmt`'s
-> `padLeft` beside `std:str`'s `padStart`, and `std:fmt`'s re-exports of `split`, `join`
-> and `repeat` from `std:str`.
+> Status: not yet retired; `padLeft` still imports and runs.
+
+> Ruling: coordinator 2026-12-05 (OPEN-QUESTIONS Q15 (c)).
 
 <a id="std3-3"></a>**STD3.3** A byte buffer (`std:buffer`'s `Buf`) is a run of bytes of a fixed length that a
 program reads and writes by byte offset, as integers and floats of stated widths. The host may
@@ -202,3 +202,11 @@ read and write the same bytes. A buffer holds bytes, not values: what a range of
 the program, which may describe it with a flat record ([types.md §T4.8](types.md#t4-8)).
 
 > Source: the `std:buffer` module header.
+
+<a id="std3-4"></a>**STD3.4** `std:test`'s `vlt*` exports are the `vl test` runner's protocol. A program may
+import them, but they are outside std's contract: they may change or go without the refusal
+[STD2.3](#std2-3) promises. `std:seed`'s `stdSmoke` is retired.
+
+> Status: `stdSmoke` is not yet retired, and still imports and runs.
+
+> Ruling: coordinator 2026-12-05 (OPEN-QUESTIONS Q14: (b) for `vlt*`, (c) for `stdSmoke`).
