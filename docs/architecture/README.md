@@ -114,6 +114,7 @@ path that still decides part of the fact), **planned** (a proposal).
 | [`views`](proposals/views.md) | a value stored at one row and read at another goes through a view, never a copy | planned |
 | [`place-solve`](proposals/place-solve.md) | every un-annotated place's type is solved from all its writes before any reader | planned |
 | [`reach-writes`](proposals/reach-writes.md) | a read of a re-pointed binding sees only the writes that reach it | planned |
+| [`narrow`](proposals/narrow.md) | every read of a place reads the one narrowing fact a test or a write produced; coverage reads it too | planned |
 | [`value-join`](proposals/value-join.md) | one join for every joining construct; one contextual rule for a literal against a union | planned |
 
 ## 6. Bootstrap and the seed
