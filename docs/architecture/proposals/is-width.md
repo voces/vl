@@ -45,13 +45,17 @@ true and the hint says so. Where only some are, it names the arms the test admit
 **A downward test** (static record `A`, tested against a wider `B`) is statically never on a lone
 record operand. A value stored at `A` holds only `A`'s fields, and values carry no tag
 (DECISIONS.md, "`is` tests whether the value fits the type"), so nothing at run time can be a `B`.
-Over a union it is the set, `B`'s assignable arms, read from the stored arm. A run-time structural test (`ref.test` against `B`'s struct) is not used: VL's
-record layout does not make a wider record a subtype of a narrower one's heap type, and a tag
-membership test costs one comparison per arm in the set.
+Over a union it is the set, `B`'s assignable arms, read from the stored arm. A run-time structural
+test (`ref.test` against `B`'s struct) is not used: VL's record layout does not make a wider record
+a subtype of a narrower one's heap type, and a tag membership test costs one comparison per arm in
+the set.
+
+**Spec rules it changes:** T3.4 (`is` on records; its open question on wider records is answered),
+N2.2 (narrowing by a record pattern), S7.4 (a type pattern narrows to every arm in its set) and S7.7
+(a wider arm after a pattern that covers it is a covered arm and warns). The change that builds it
+takes the spec review with those rules edited in place.
 
 ## Open questions
 
-- Whether a pattern `A` in a `match` that also lists a wider arm `B` after it is an unreachable-arm
-  error or a hint, once `A` covers `B`.
-- How a join that is transparent to delivery interacts with tier 2, where the join's static type
-  names no arm of the union.
+- How a join that is transparent to delivery interacts with the delivered-at arm choice, where
+  the join's static type names no arm of the union.
