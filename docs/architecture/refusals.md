@@ -33,11 +33,6 @@ re-listing its cases, so the refused set is by construction the set dispatch pas
 is chosen by what the predicate reads: a rule about the token stream, such as an operator's arity,
 lives in the parser; one that needs a resolved type lives in the checker.
 
-A reject derived from a dispatch decision calls the predicate that makes the decision rather than
-re-listing its cases, so the refused set is by construction the set dispatch passes over. The phase
-is chosen by what the predicate reads: a rule about the token stream, such as an operator's arity,
-lives in the parser; one that needs a resolved type lives in the checker.
-
 **What a refusal says.** Its wording describes the rule a program broke, not the code path that
 fired. A refusal is graded by whether a neighbouring spelling runs and whether its sentence names a
 contract (what the program promised) or a mechanism (what the compiler could not do). A refusal
