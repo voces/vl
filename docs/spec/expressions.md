@@ -350,9 +350,6 @@ print(j)   // prints 1
 print(++i) // prints 3
 ```
 
-> Status: postfix `++` and `--` work only on a plain name. On a field or an element
-> (`c.n++`, `xs[0]++`) they are a parse error, while the prefix forms run (D4055).
-
 ## <a id="e8"></a>E8. Casts
 
 <a id="e8-1"></a>**E8.1** `x as T` converts a number to another numeric type. A cast to a float type rounds
@@ -594,9 +591,6 @@ print(box(w: 3, 2))    // prints 32
 
 > Ruling: Q8, coordinator ruling, 2026-10-11, [DECISIONS.md §"A positional
 > argument lands at its written index"](../../DECISIONS.md#a-positional-argument-lands-at-its-written-index-q8-coordinator-ruling-2026-10-11).
-
-> Status: `box(h: 3, 2)` and `box(3, w: 2)` pass `vl check` and print 23, binding the
-> positional argument to a later parameter (D4061).
 
 <a id="e11-3"></a>**E11.3** A default value is a literal, a module-level `const`, or `__callsite__`. Its names
 resolve where the function is declared, and it is evaluated at each call.
@@ -855,11 +849,6 @@ const ys = ["a"]
 const c = [...xs, ...ys]
 print(c[1]) // prints a
 ```
-
-> Status: where the join is a union that a spread's elements must be converted into, some
-> element types are refused at build after `vl check` accepts the program: a `u8[]` spread
-> beside an `i32` (D2965), an `f64[]` spread beside a `string` (D2969), and a spread beside
-> `null` in a generic (D2970).
 
 <a id="e15-3"></a>**E15.3** `...` spreads only a list. A string is refused. In a call, a spread fills only a
 rest parameter ([types.md §T8.2](types.md#t8-2)). `push` takes any number of arguments, so `xs.push(...ys)`

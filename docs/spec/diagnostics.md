@@ -37,9 +37,6 @@ print(b)             // prints 8
 a hint's advice, by hand or with `vl check --fix`, leaves a program that builds and prints
 the same output.
 
-> Status: one hint breaks this. Removing a `: null` annotation that the redundant-type
-> hint calls redundant turns a program that fails to build into one that runs (D4067).
-
 ## <a id="d2"></a>D2. Errors
 
 <a id="d2-1"></a>**D2.1** A program is refused when it breaks a rule of the other chapters. The refusal is
@@ -78,8 +75,7 @@ rule of the language: either the program is legal and must build, or it is illeg
 > of its own, for example §"Array covariance over ALIASING lists".
 
 > Status: the compiler has known build-time refusals of check-clean programs, each filed
-> as an inventory row. One found writing this chapter is D4067. `vl check --codegen` also
-> runs the build and reports these.
+> as an inventory row. `vl check --codegen` also runs the build and reports these.
 
 ## <a id="d3"></a>D3. Findings
 
