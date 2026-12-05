@@ -9691,7 +9691,12 @@ Rules:
   binding (`t = t - 0.1`), adopts a typed float stored there and makes it `f64` only where none
   is (`t = f; t = t - 0.1` is `f32`, D16490). In an un-annotated generic, a store of the
   parameter's hole (`t = t + xs[i]`) types the binding as that hole, so each call's pin decides
-  (D16293). Integer-only stores keep the integer widening.
+  its WIDTH within its kind (D16293). A pin of the other kind is refused at that call
+  (coordinator ruling, 2026-12-05, applying the owner's ruling above, superseding D16293 for the
+  cross-kind case): `sum([1.5, 2.5])` over an accumulator spelled `0` is refused with the same
+  hint (write `0.0`, or annotate). An exception would make a binding's kind depend on its caller,
+  which is what "a binding never changes kind" removes; one rule everywhere beats a rule and a
+  carve-out. Integer-only stores keep the integer widening.
 * **Vetoes keep the default.** A float-literal operand (rules out `i64`), a bitwise operand (an
   integer) and `==` with an integer literal (rules out `f32`) choose nothing; when the chosen type
   would break one, the binding keeps its literal's own type rather than being refused.

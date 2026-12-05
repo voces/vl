@@ -231,8 +231,22 @@ let n = 1
 n = 2.5   // refused: `n` is an integer (from `1`); write `let n = 1.0` to make it a float
 ```
 
+In a generic body too, a call's pin may widen such a binding within its kind but not change it.
+
+```vl
+function sum(xs) {
+  let t = 0
+  for x in xs { t = t + x }
+  return t
+}
+print(sum([1, 2]))   // prints 3
+// diverges: D18493
+print(sum([1.5, 2.5]))   // refused: `t` is an integer (from `0`); write `let t = 0.0` to make it a float
+```
+
 > Ruling: owner 2026-12-05, refining B′: a binding keeps its kind (DECISIONS.md §"A literal
-> binding takes its type from its uses", "A binding keeps its kind"). Owner 2026-09-29 (B′ +
+> binding takes its type from its uses", "A binding keeps its kind"); in a generic body,
+> coordinator 2026-12-05 (D16293's cross-kind case). Owner 2026-09-29 (B′ +
 > C), same section as T2.4. The owner had called the 2026-09-29 ruling
 > provisional ("for now"); the 2026-12-05 ruling settles it for `let`.
 
