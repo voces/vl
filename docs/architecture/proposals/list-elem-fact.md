@@ -5,8 +5,10 @@
 **Status:** planned. Today two producers answer whether an empty literal is still open: the join
 and solo rows (`compiler/check_open_join.vl:openJoinTagNode`) and the statement-return walk
 (`compiler/check_operators.vl:listTestReturnOpen` with `compiler/wasmEmit.vl:listLitIsOpen`), which
-answers a literal a function returns from a statement. The rows cannot answer that literal because
-the return's replay joins pin the joined member before the rows settle. Both producers are deleted
+marks every empty literal it can follow to reads only, in a program with a test left to the open
+mark, and so also answers the lone literals the solo rows answer; the two agree and are combined.
+It answers the literal a function returns from a statement, which the rows cannot: the return's
+replay joins pin the joined member before the rows settle. Both producers are deleted
 by step 2 below, the emit-side fact. Known gaps: the rows' write test asks a binding rather than each
 value it held, and reads a binary operand or a callee's narrowing at the joined element.
 
@@ -40,9 +42,10 @@ The flow half lands first: step 1, the members and the decision in `ir_fnrep.vl`
 readers, the emit-side fact.
 Until every reader is built, the walk runs for a program only where the check typed an `is` test of
 a list type (`compiler/symbols.vl:listIsTestSeen`); that gate goes when the walk is gated on the
-readers themselves. "None
-yet" as a real type (INST's empty-list element) is the type half and lands later. It deletes
-`compiler/wasmEmit.vl:listLitIsFixed`, `compiler/wasmEmit.vl:listLitIsOpen`,
+readers themselves. "None yet" as a real type (INST's empty-list element) is the type half and
+lands later.
+
+Step 2 deletes `compiler/wasmEmit.vl:listLitIsFixed`, `compiler/wasmEmit.vl:listLitIsOpen`,
 `compiler/check_open_join.vl:openJoinTagNode`, `compiler/check_operators.vl:listTestReturnOpen`,
 `compiler/wasmEmit.vl:neverOpenPlanOf`, `compiler/wasmEmit.vl:emitListOpenTest`,
 `compiler/ir.vl:LE_FIT_OPEN`, `compiler/symbols.vl:listIsOpenOnly`,

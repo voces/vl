@@ -12223,8 +12223,12 @@ its member's representation (the sibling's), and it is fixed at the sibling's ty
 an unwritten literal answer `is` by its sibling's element (D18437 to D18441). The union join
 `open[] | K[]` was measured and not taken: 25 hand programs that run became type errors on `.push`,
 indexing and delivery. Dropping the pin outright lost writes through a reassigned alias and broke the
-literal's representation (n7, D18433). The join row lives only in the checker
-(`compiler/check_open_join.vl`); emit sees `K[]` and the open mark.
+literal's representation (n7, D18433). The join row is the checker's
+(`compiler/check_open_join.vl`); emit reads its open tag through `openJoinTagNode`. The literal's
+static element is solved to `K` when the row is minted, so every later reader, a function's result
+type included, types it at `K`; only the open tag waits for the write test, and the literal stays
+open to a pin until then. Solving it at the settle instead left a result type built before the
+settle holding the unsolved element, which emit could not lower (D18549's neighbour, gt_s3_0079).
 
 **Unknown pins** (coordinator, 2026-12-04). Sometimes the write test cannot model a consumer of the
 joined value: a callee value, an annotated holder, a spread, an operand (D18444). Then the literal
