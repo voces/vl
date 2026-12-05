@@ -1,11 +1,11 @@
 // The architecture ratchets graded against a measured base, each rule validated against a control
 // it must fire on (a ratchet silent on a healthy tree proves nothing about itself).
 // `scripts/arch-ratchets.vl -- --compare` grades two readings with the change's own ledger
-// entries: a fall passes with nothing written, a rise reds unless an entry names it exactly, one
-// `compiler-lines` entry covers the per-file rows, `legacy-emit-lines` takes no entry, and an entry
-// whose row did not rise reds. `scripts/arch-ratchets-check.sh` picks the entries a change adds
-// over its base (on a master push, its first parent, so a rise two merges make together reds), and
-// its cleanup removes only the directory it made.
+// entries: a fall passes with nothing written, a rise reds unless an entry names it exactly, an
+// entry for a total covers its `<total>:<file>` rows, `legacy-emit-lines` takes no entry, and an
+// entry whose row did not rise reds. `scripts/arch-ratchets-check.sh` picks the entries a change adds
+// over its base (on a master push, its first parent, so a rise two merges make together reds; on a
+// stacked PR, its parent branch), and its cleanup removes only the directory it made.
 
 import { fail, it } from "std:test"
 import { IoError, ensureDir } from "std:fs"
@@ -138,6 +138,50 @@ it("arch ratchets: one compiler-lines entry covers the per-file rows", () => {
   want(r.code == 0, "exit 0", r.out)
 })
 
+// A per-file row the base lacks is a new file, read as 0; a total entry covers it. A file that rose
+// while its total did not takes an entry naming the file row itself.
+it(
+  "arch ratchets: per-file rows: a new file, and a rise its total does not show",
+  () => {
+    const dir = scratchDir("arch-ratchets-perfile")
+    const base = "phase-hidden\t5\th\nphase-hidden:a.vl\t3\th\nphase-hidden:b.vl\t2\th\n"
+    const grown = "phase-hidden\t6\th\nphase-hidden:a.vl\t3\th\nphase-hidden:b.vl\t2\th\nphase-hidden:c.vl\t1\th\n"
+    const none = compare(dir, base, grown, [])
+    want(none.code == 1, "a new file's count to red with no entry", none.out)
+    want(
+      !none.out.includes("NO BASE READING"),
+      "the new file read as 0, not unread",
+      none.out,
+    )
+    const named = compare(
+      dir,
+      base,
+      grown,
+      ["phase-hidden\t+1\tL5\t+8/-0\ta scoped walk depth\n"],
+    )
+    want(named.code == 0, "the total entry to cover the new file", named.out)
+    const shuffled = "phase-hidden\t5\th\nphase-hidden:a.vl\t4\th\nphase-hidden:b.vl\t1\th\n"
+    const stale = compare(
+      dir,
+      base,
+      shuffled,
+      ["phase-hidden\t+1\tL5\t+1/-1\tmoved\n"],
+    )
+    want(
+      stale.code == 1,
+      "a total entry to be stale when the total did not rise",
+      stale.out,
+    )
+    const file = compare(
+      dir,
+      base,
+      shuffled,
+      ["phase-hidden:a.vl\t+1\tL5\t+1/-1\tmoved from b.vl\n"],
+    )
+    want(file.code == 0, "an entry naming the file row to pass", file.out)
+  },
+)
+
 it("arch ratchets: legacy-emit-lines takes no entry", () => {
   const dir = scratchDir("arch-ratchets-legacy")
   const r = compare(
@@ -211,6 +255,84 @@ it(
     )
   },
 )
+
+function headOf(dir: string): string {
+  return trim(git(dir, ["rev-parse", "HEAD"]).out)
+}
+
+// A stacked PR (child on parent) is graded against its parent branch: the parent's entries and
+// rises are the parent's. Witnesses: #11870 on #11845 (the pair falls, so the parent's entry read
+// stale) and #11862 on #11855 on #11821 (two entries for one row). The base tree has no build/, so
+// the compiler is resolved to an absolute path against this checkout.
+it("arch ratchets: a stacked PR is graded against its base branch", () => {
+  const dir = scratchDir("arch-ratchets-stack")
+  if ensureDir(dir + "/scripts/ratchet-ledger.d") is IoError {
+    fail("could not make the ledger dir")
+  }
+  git(dir, ["init", "-q"])
+  writeIn(dir, "scripts/ratchet-ledger.d/README.md", "entries\n")
+  git(dir, ["add", "-A"])
+  git(dir, ["commit", "-qm", "master"])
+  git(dir, ["update-ref", "refs/remotes/origin/master", headOf(dir)])
+  writeIn(
+    dir,
+    "scripts/ratchet-ledger.d/parent.txt",
+    "compiler-lines\t+76\tU6a\t+80/-4\tparent\n",
+  )
+  git(dir, ["add", "-A"])
+  git(dir, ["commit", "-qm", "parent"])
+  const parent = headOf(dir)
+  git(dir, ["update-ref", "refs/remotes/origin/u6a", parent])
+  writeIn(
+    dir,
+    "scripts/ratchet-ledger.d/child.txt",
+    "twin-aliases\t+2\tU6b\t+2/-0\tchild\n",
+  )
+  git(dir, ["add", "-A"])
+  git(dir, ["commit", "-qm", "child"])
+  const sh = root() + "/scripts/arch-ratchets-check.sh"
+
+  const stacked = run(
+    dir,
+    [
+      "env",
+      "-u",
+      "VL_COMPILER_WASM",
+      "RATCHET_BASE_REF=u6a",
+      sh,
+      "--resolve",
+    ],
+  )
+  want(stacked.code == 0, "--resolve to exit 0", stacked.out)
+  want(
+    stacked.out.includes("base " + parent + "\n"),
+    "the parent branch as the base",
+    stacked.out,
+  )
+  want(
+    stacked.out.includes("compiler " + dir + "/build/vl-compiler.wasm"),
+    "the default compiler made absolute against the checkout",
+    stacked.out,
+  )
+  const own = run(dir, [sh, "--entries", parent])
+  want(
+    trim(own.out) == "scripts/ratchet-ledger.d/child.txt",
+    "only the child's entry",
+    own.out,
+  )
+
+  const flat = run(dir, [sh, "--resolve", "--compiler", "seeds/s.wasm"])
+  want(
+    !flat.out.includes("base " + parent),
+    "master, not the parent, by default",
+    flat.out,
+  )
+  want(
+    flat.out.includes("compiler " + dir + "/seeds/s.wasm"),
+    "a relative --compiler made absolute",
+    flat.out,
+  )
+})
 
 it(
   "arch ratchets: the cleanup removes only a vl-ratchet mktemp directory",
