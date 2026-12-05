@@ -24,12 +24,16 @@ Operands evaluated in a different order from the source, or a lowering that cann
 - **Producer inputs:** the nodes an equality write could not read in order (`forced`), and, per
   variable, which locals the lowering cannot give (`noLocal`, from
   `compiler/ir_lower.vl:lwMarksOf`): a temp a legacy tail re-reads or a `return` writes as a tail
-  call is never written at its `let`, and `compiler/ir_lower.vl:tempLocalVeto` holds none at all.
+  call is never written at its `let`; `compiler/ir_lower.vl:tempLocalVeto` holds none at all, nor
+  does a temp of a runtime helper `compiler/ir_lower.vl:irLowerHelper` lowers or of a constant
+  expression.
   No mark asks for a local the lowering would refuse.
 - **Rules the producer applies:** a node that consumes the pending run reads every value in it,
   or the one it does not read takes a local (`compiler/ir_stackify.vl:skConsume`, a body's end
-  included); a value staged for an operand written after its reader's constant operand takes a
-  local (`compiler/ir_stackify.vl:skTakeOrder`).
+  included); a reader takes the values staged for it in their stack order, so one it takes after
+  a constant or a local's read, or below one it took already, takes a local
+  (`compiler/ir_stackify.vl:skTakeOrder`). It walks a reader's operands in the order the lowering
+  writes them (`compiler/ir.vl:irRhsOpnds`, a record literal's by `compiler/ir.vl:irRecWriteOrder`).
 - **Reader:** `compiler/ir_lower.vl`. It stages the per-node roots (`compiler/ir_lower.vl:stageLeadOf`),
   writes a local-marked temp at its `let`, and spills a spill-marked one where it stages. A
   mismatch between its pending run and the marks is an internal compiler error, not a refusal.
@@ -60,9 +64,9 @@ makes, and names the step that deletes it.
 - **A list push reads its value first.** `compiler/ir_stackify.vl:skPushReads` restates that a
   push may read its value before its receiver. Deleted when a push reads its receiver first, which
   is source order.
-- **The constant-leading-operand rule.** `compiler/ir_stackify.vl:skTakeOrder` models only
-  constant leading operands, because a variable receiver is read where its plan wants it. Deleted
-  by strict ANF.
+- **The take-order rule.** `compiler/ir_stackify.vl:skTakeOrder` counts constants and local
+  reads as writes above the stack, but not a variable's read, because a variable receiver is read
+  where its plan wants it, nor an at-use temp's own result. Deleted by strict ANF.
 - **An after-effects value's effects sit above their own floor.** `compiler/ir_stackify.vl:skFloorReads`
   restates that `compiler/ir_lower.vl:rhs` writes each effect of an `RAfterEffects` above a fresh
   floor, so a value staged below one that the effect reads takes a local. A floor rule in the
@@ -71,10 +75,6 @@ makes, and names the step that deletes it.
   `let`.
 - **The helper `br_if` shape.** `compiler/ir_stackify.vl:skNode` copies the lowering's
   `if c { br L }` peephole for helper bodies. Deleted by strict ANF.
-- **Helpers and constant expressions hold no temp locals.** `compiler/ir_lower.vl:markLocal`
-  ignores a local mark while a runtime helper is lowered or a constant expression is emitted,
-  instead of passing that to the producer as an input. Deleted when `compiler/ir_lower.vl:lwMarksOf`
-  passes it as `noLocal`.
 - **Builder staging.** The builder still stages leads per construct (`compiler/ir_build.vl:irBStageLeads`,
   `compiler/ir_build.vl:ifBelowLead`). Deleted by strict ANF.
 

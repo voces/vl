@@ -610,7 +610,10 @@ export const SHAPE_TABLE: Array<{ bench: string; axis: string; O: ShapePins; O3:
     // both rungs: allocs 17 -> 18 and 16 -> 17, bytes 2428 -> 2569 and 2262 -> 2394.
     O: { bytes: 2569, fns: 6, allocs: 18, indirect: 0, refEq: 1 },
     // At `-O3` the copy's dead arms take their boxes with them: allocs 20 -> 16, 2292 -> 2262.
-    O3: { bytes: 2394, fns: 6, allocs: 17, indirect: 0, refEq: 1 },
+    // 2026-12-05, `-O3` flexible inline size 40 (DECISIONS.md): one helper is inlined into its
+    // two callers, so fns 6 -> 5 and its two allocation SITES are copied, allocs 17 -> 19. The
+    // dynamic allocations are unchanged (1,200,096 objects, 20,044,004 bytes) and fuel falls 0.41%.
+    O3: { bytes: 2394, fns: 5, allocs: 19, indirect: 0, refEq: 1 },
   },
   // MAP PROBE WITHOUT THE STRING COST. i32 keys, so this isolates the bucket walk and the
   // `?? -1` sentinel path from hashing and content compare — the two rows differ by exactly

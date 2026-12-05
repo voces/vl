@@ -1150,7 +1150,7 @@ const CASES: Case[] = [
     why: "interface",
     badWhy: "ambient",
     at: "std:fmt",
-    from: "export function toString(self: i32 | i64 | boolean | f64)",
+    from: "export function toString(self: i32 | i64 | boolean | f64 | f32)",
     to: "export function toString(self: boolean)",
     extra: { "std:fmt": FMT },
     uses: 'const tm = 3\nprint("m\\{tm}")\n',

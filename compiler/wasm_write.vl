@@ -6,9 +6,12 @@
 import {
   WasmCursor,
   wcByte,
+  wcConstExpr,
   wcFail,
+  wcLimits,
   wcNew,
   wcPreamble,
+  wcSkip,
   wcU32,
 } from "./wasm_read"
 import { copyBytes, putUleb } from "./wasm_names"
@@ -36,9 +39,38 @@ export type WasmBody = {
   to: i32,
 }
 
+// An import: its module and field names as `b[modAt, modEnd)` and `b[fieldAt, fieldEnd)`, its
+// kind (0 function, 1 table, 2 memory, 3 global, 4 tag), the type index of a function or tag,
+// and the value type `b[valAt, valEnd)` and mutability of a table or global (-1 spans otherwise).
+export type WasmImport = {
+  modAt: i32,
+  modEnd: i32,
+  fieldAt: i32,
+  fieldEnd: i32,
+  kind: i32,
+  idx: i32,
+  valAt: i32,
+  valEnd: i32,
+  mutable: boolean,
+}
+
+// An export: its name `b[nameAt, nameEnd)`, kind (0 to 4, as an import's) and index.
+export type WasmExport = { nameAt: i32, nameEnd: i32, kind: i32, idx: i32 }
+
+// A defined global: its value type `b[valAt, valEnd)`, mutability, and initializer
+// `b[initAt, initEnd)` through its `end`.
+export type WasmGlobal = {
+  valAt: i32,
+  valEnd: i32,
+  mutable: boolean,
+  initAt: i32,
+  initEnd: i32,
+}
+
 // A decoded module. Sections are in input order, each `b[secStart, secEnd)` with its id and
 // size; the type section is `groupSize` rec groups over `types` (an implicit group holds one
-// type), the function section `funcTypes`. `ok` is false when any of it does not decode.
+// type), the function section `funcTypes`; imports, exports, defined globals and defined tags'
+// type indices are decoded as records. `ok` is false when any of it does not decode.
 export type WasmModule = {
   ok: boolean,
   b: u8[],
@@ -50,6 +82,10 @@ export type WasmModule = {
   types: WasmSubType[],
   funcTypes: i32[],
   bodies: WasmBody[],
+  imports: WasmImport[],
+  exports: WasmExport[],
+  globals: WasmGlobal[],
+  tags: i32[],
 }
 
 // A written module, and per body the offset in `bytes` where its code (`src[from]`) starts.
@@ -70,6 +106,10 @@ export function wmRead(b: u8[]): WasmModule {
     types: [],
     funcTypes: [],
     bodies: [],
+    imports: [],
+    exports: [],
+    globals: [],
+    tags: [],
   }
   const c = wcNew(b, 0, b.length)
   wcPreamble(c)
@@ -81,9 +121,20 @@ export function wmRead(b: u8[]): WasmModule {
     const end = c.pos + size
     const s = wcNew(b, c.pos, end)
     if id == 1 { readTypes(m, s) }
+    if id == 2 { readImports(m, s) }
     if id == 3 { readFuncs(m, s) }
+    if id == 6 { readGlobals(m, s) }
+    if id == 7 { readExports(m, s) }
     if id == 10 { readCode(m, s) }
-    if s.failed || (id == 1 || id == 3 || id == 10) && s.pos != end { return m }
+    if id == 13 { readTags(m, s) }
+    const decoded = id == 1
+      || id == 2
+      || id == 3
+      || id == 6
+      || id == 7
+      || id == 10
+      || id == 13
+    if s.failed || decoded && s.pos != end { return m }
     m.secId.push(id)
     m.secStart.push(start)
     m.secEnd.push(end)
@@ -246,6 +297,100 @@ function readFuncs(m: WasmModule, c: WasmCursor) {
   let i = 0
   while i < n && !c.failed {
     m.funcTypes.push(wcU32(c))
+    i = i + 1
+  }
+}
+
+// A name's bytes: skips its length and bytes, returning where they start.
+function readNameAt(c: WasmCursor): i32 {
+  const len = wcU32(c)
+  const at = c.pos
+  wcSkip(c, len)
+  return at
+}
+
+function readImports(m: WasmModule, c: WasmCursor) {
+  const n = wcU32(c)
+  let i = 0
+  while i < n && !c.failed {
+    const modAt = readNameAt(c)
+    const modEnd = c.pos
+    const fieldAt = readNameAt(c)
+    const im: WasmImport = {
+      modAt: modAt,
+      modEnd: modEnd,
+      fieldAt: fieldAt,
+      fieldEnd: c.pos,
+      kind: wcByte(c),
+      idx: -1,
+      valAt: -1,
+      valEnd: -1,
+      mutable: false,
+    }
+    if im.kind == 0 {
+      im.idx = wcU32(c)
+    } else if im.kind == 1 || im.kind == 3 {
+      im.valAt = c.pos
+      readVal(c)
+      im.valEnd = c.pos
+      if im.kind == 1 { wcLimits(c) } else { im.mutable = wcByte(c) == 1 }
+    } else if im.kind == 2 {
+      wcLimits(c)
+    } else if im.kind == 4 {
+      wcByte(c)
+      im.idx = wcU32(c)
+    } else {
+      wcFail(c)
+    }
+    m.imports.push(im)
+    i = i + 1
+  }
+}
+
+function readGlobals(m: WasmModule, c: WasmCursor) {
+  const n = wcU32(c)
+  const funcs: i32[] = []
+  let i = 0
+  while i < n && !c.failed {
+    const valAt = c.pos
+    readVal(c)
+    const g: WasmGlobal = {
+      valAt: valAt,
+      valEnd: c.pos,
+      mutable: wcByte(c) == 1,
+      initAt: c.pos,
+      initEnd: -1,
+    }
+    wcConstExpr(c, funcs)
+    g.initEnd = c.pos
+    m.globals.push(g)
+    i = i + 1
+  }
+}
+
+function readExports(m: WasmModule, c: WasmCursor) {
+  const n = wcU32(c)
+  let i = 0
+  while i < n && !c.failed {
+    const nameAt = readNameAt(c)
+    const e: WasmExport = {
+      nameAt: nameAt,
+      nameEnd: c.pos,
+      kind: wcByte(c),
+      idx: wcU32(c),
+    }
+    if e.kind > 4 { wcFail(c) }
+    m.exports.push(e)
+    i = i + 1
+  }
+}
+
+function readTags(m: WasmModule, c: WasmCursor) {
+  const n = wcU32(c)
+  let i = 0
+  while i < n && !c.failed {
+    wcByte(c)
+    m.tags.push(wcU32(c))
     i = i + 1
   }
 }

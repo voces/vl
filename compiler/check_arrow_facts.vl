@@ -20,6 +20,7 @@ import {
   Paren,
   RetStmt,
   TypeRef,
+  fnDeclIsNamedPlainAt,
   fnNameIsLambda,
   i32ToStr,
   nodeAt,
@@ -65,7 +66,11 @@ import {
 } from "./check_types"
 import { crSpans } from "./check_capture_loss"
 import { parenPeelIx } from "./check_places"
-import { cwIxParent, cwLetWrittenInClosure } from "./check_write_scan"
+import {
+  cwEnclosingFnOf,
+  cwIxParent,
+  cwLetWrittenInClosure,
+} from "./check_write_scan"
 import {
   setMemberRetAt,
   setMemberRetsQuiet,
@@ -83,7 +88,7 @@ import {
 import { nodeTyIxOf } from "./check_node_tys"
 import { identFnDeclOf } from "./check_scopes"
 import { isNeverTy, tyHasTyVar } from "./tyquery"
-import { identDeclOf, nodeSrcOf } from "./symbols"
+import { idCanon, identDeclOf } from "./symbols"
 import { i32ListEq, i32ListHas, i32ListIndexOf, strListHas } from "./listutil"
 
 let afCall: i32[] = []
@@ -131,20 +136,20 @@ export function arrowFactsBuild(): i32 {
   let r = 0
   while r < arrowCount() {
     // An eta adapter's own call through the set is the delivery it replaces, not a call.
-    if arrowRowStray(r) || fnTagEtaInterior(arrowSrcOf(arrowOuterOf(r))) {
+    if arrowRowStray(r) || fnTagEtaInterior(idCanon(arrowOuterOf(r))) {
       r = r + 1
       continue
     }
     const sets = arrowSetsOf(r)
-    const hole = arrowSrcOf(arrowHoleOf(r))
+    const hole = idCanon(arrowHoleOf(r))
     arrowSeenNote(hole)
     // An instance is keyed by the set only in a named, non-generic body, and only a named member
     // has an instance of its own per argument types.
     const closed = arrowArgsClosed(arrowArgsOf(r))
-      && arrowPerSetBody(arrowEnclosingFn(hole))
+      && fnDeclIsNamedPlainAt(cwEnclosingFnOf(hole))
     for st in sets {
       arrowTakesNote(hole, arrowFromOf(r), st)
-      const rowKey = i32ToStr(arrowSrcOf(arrowOuterOf(r))) + "|" + i32ToStr(st)
+      const rowKey = i32ToStr(idCanon(arrowOuterOf(r))) + "|" + i32ToStr(st)
       // A lambda member's fact stands only where its body types at the row's arguments.
       const named = arrowNamedMembers(st)
       let rs: i32[] = []
@@ -311,13 +316,13 @@ export function arrowFactRsOf(f: i32): i32[] {
 
 // The declared function whose body makes fact `f`'s call, or -1.
 export function arrowFactFnOf(f: i32): i32 {
-  return arrowEnclosingFn(arrowFactCallOf(f))
+  return cwEnclosingFnOf(arrowFactCallOf(f))
 }
 
 // The fact for call `c` through set `s`, or -1 when none stands.
 export function arrowFactAt(c: i32, s: i32): i32 {
   if i32ListHas(afSplit, s) { return -1 }
-  return afSlot[i32ToStr(arrowSrcOf(c)) + "|" + i32ToStr(s)] ?? -1
+  return afSlot[i32ToStr(idCanon(c)) + "|" + i32ToStr(s)] ?? -1
 }
 
 // Whether some call through parameter `i` of `decl`, or through a parameter it is handed on to,
@@ -410,25 +415,6 @@ export function arrowSetsOf(r: i32): i32[] {
   const hn = if h >= 0 && h < P.nodes.length { nodeAt(h) } else { null }
   if !(hn is Call) { return [] }
   return arrowParamSets(parenPeelIx(hn.callFn))
-}
-
-// The source node a copied node `x` comes from; `x` itself when it is a source node.
-export function arrowSrcOf(x: i32): i32 {
-  let y = x
-  let n = 0
-  while n < 64 {
-    const s = nodeSrcOf(y)
-    if s < 0 || s == y { return y }
-    y = s
-    n = n + 1
-  }
-  return y
-}
-
-// Whether declared function `fd` is named and has no type parameters.
-function arrowPerSetBody(fd: i32): boolean {
-  const f = if fd >= 0 && fd < P.nodes.length { nodeAt(fd) } else { null }
-  return f is FuncDecl && f.fnName != "" && f.fnTyParams.length == 0
 }
 
 // Whether every member of set `s` is a named function.
@@ -672,7 +658,7 @@ function arrowRowFactsAt(
           // An empty list literal's element is bound by the member's instance, not its own type.
           const rs = if !arrowArgsClosed(args) || emptyLit { [] } else if named { arrowRsAt(st, args) } else { arrowLamRsAt(st, args) }
           if rs.length > 0 {
-            fc.push(arrowSrcOf(c))
+            fc.push(idCanon(c))
             frs.push(rs)
             fargs.push(args)
           } else {
@@ -692,7 +678,7 @@ function arrowRowFactsAt(
           arrowFactNote(fc[k], st, frs[k], fargs[k])
           k = k + 1
         }
-        covered[i32ToStr(arrowSrcOf(cx)) + "|" + i32ToStr(st)] = true
+        covered[i32ToStr(idCanon(cx)) + "|" + i32ToStr(st)] = true
       } else if !i32ListHas(rowOpen, st) {
         rowOpen.push(st)
       }
@@ -720,7 +706,7 @@ function arrowBodyCalls(
       if n is Call {
         const b = arrowParamDeclOf(arrowPathRoot(n.callFn))
         if b >= 0 && i32ListHas(f.fnParams, b) {
-          if arrowEnclosingFn(x) == d {
+          if cwEnclosingFnOf(x) == d {
             const cs = callsOf[b] ?? []
             cs.push(x)
             callsOf[b] = cs
@@ -1056,7 +1042,7 @@ function arrowSeedCallsNote(
   let i = 0
   while i < calls.length {
     fnTagCallNote(calls[i], st, "", false, rsOf[i])
-    arrowFactNote(arrowSrcOf(calls[i]), st, rsOf[i], argsOf[i])
+    arrowFactNote(idCanon(calls[i]), st, rsOf[i], argsOf[i])
     i = i + 1
   }
   return true
@@ -1232,7 +1218,7 @@ function arrowMemberBinding(
 // member's body holds: such a call's solve validates every body's deferred rows, not its callee's
 // alone. A lambda's hole call stands, since a lambda written into the set later is not a member yet.
 function arrowRowStray(r: i32): boolean {
-  const o = arrowSrcOf(arrowOuterOf(r))
+  const o = idCanon(arrowOuterOf(r))
   const on = if o >= 0 && o < P.nodes.length { nodeAt(o) } else { null }
   if !(on is Call) { return false }
   const cf = parenPeelIx(on.callFn)
@@ -1244,8 +1230,8 @@ function arrowRowStray(r: i32): boolean {
   }
   const s = fnTagSetOfTy(nodeTyIxOf(cf))
   if s < 0 { return false }
-  const hole = arrowSrcOf(arrowHoleOf(r))
-  const hf = arrowEnclosingFn(hole)
+  const hole = idCanon(arrowHoleOf(r))
+  const hf = cwEnclosingFnOf(hole)
   const hn = if hf >= 0 { nodeAt(hf) } else { null }
   if !(hn is FuncDecl) || hn.fnName == "" || fnNameIsLambda(hn.fnName) {
     return false
@@ -1254,14 +1240,4 @@ function arrowRowStray(r: i32): boolean {
     if crSpans(m, hole) { return false }
   }
   return true
-}
-
-// The declared function whose body holds node `x`, or -1.
-function arrowEnclosingFn(x: i32): i32 {
-  let p = if x >= 0 && x < cwIxParent.length { cwIxParent[x] } else { -1 }
-  while p >= 0 && p < P.nodes.length {
-    if nodeAt(p) is FuncDecl { return p }
-    p = if p < cwIxParent.length { cwIxParent[p] } else { -1 }
-  }
-  return -1
 }

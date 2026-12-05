@@ -444,10 +444,6 @@ import {
 } from "./check_ret_names"
 import {
   containerWidenReadonlyServes,
-  mapRetagFromTy,
-  mapRetagNote,
-  mapRetagNoteNone,
-  mapRetagToTy,
   recordListWidenRetag,
   unionElemMemberWidens,
 } from "./check_retag_rows"
@@ -464,7 +460,6 @@ import {
   noteNestView,
   noteScalarView,
   noteWidthView,
-  recordWidenRetagTails,
   scalarViewPairs,
   scalarViewRoots,
 } from "./check_side_rows"
@@ -584,7 +579,6 @@ import {
   objFieldType,
   structNameOfTy,
   tyAllMaps,
-  tyAmong,
   tyArrayElemIx,
   tyAt,
   tyBearsNull,
@@ -599,7 +593,6 @@ import {
   tyHasHole,
   tyHasInferHole,
   tyHasLitMemberText,
-  tyHasMapMember,
   tyHoldsObjDeep,
   tyIsHole,
   tyIsLitUnion,
@@ -704,7 +697,6 @@ import {
   tyIsListTy,
   tyLitSetMemberLexes,
   tysHaveTyVarIn,
-  unionLeavesInto,
 } from "./tyquery"
 
 // The type a container infers its element from for the read `ix` typed `ty`: a read narrowed to
@@ -10229,7 +10221,6 @@ export function recordMapUnbox(
 ) {
   if srcExpr < 0 || srcTy < 0 || dstIn < 0 || depth <= 0 { return 0 }
   if srcTy >= T.tys.length || dstIn >= T.tys.length { return 0 }
-  recordWidenRetagTails(srcExpr, dstIn)
   if tyWideUnionMinted { recordListWidenRetag(srcExpr, srcTy, dstIn) }
   const dstTy = nonNullTy(dstIn)
   if dstTy < 0 || dstTy >= T.tys.length { return 0 }
@@ -10260,72 +10251,11 @@ export function recordMapUnbox(
       mapDeliveryRecordedSet(true)
       return 0
     }
-    TyUnion => {
-      return recordMapRetagTails(srcExpr, dstTy, depth)
-    }
     // No other destination holds a map a union of maps can be delivered as.
-    TyPrim | TyErr | TyFunc | TyVar | TyLit | TyNeg | TyNullable => {
+    TyUnion | TyPrim | TyErr | TyFunc | TyVar | TyLit | TyNeg | TyNullable => {
       return 0
     }
   }
-}
-
-// `recordMapRetag` at each value a delivery into the union `dstTy` hands over: every tail of a
-// value `if`, `match` or block, and the left operand of a `??`, each at its own type.
-export function recordMapRetagTails(srcExpr: i32, dstTy: i32, depth: i32) {
-  if !tyHasMapMember(dstTy) { return 0 }
-  const leaves = valueTailLeaves(srcExpr)
-  let i = 0
-  while i < leaves.length {
-    const lf = leaves[i]
-    const n = nodeAt(lf)
-    if n is BinExpr && n.binOp == "??" && depth > 0 {
-      recordMapRetagTails(n.binLeft, dstTy, depth - 1)
-      recordMapRetagTails(n.binRight, dstTy, depth - 1)
-    } else {
-      recordMapRetag(lf, nodeTyIxOf(lf), dstTy)
-    }
-    i = i + 1
-  }
-  return 0
-}
-
-// Records, for a union `srcTy` delivered into the union `dstTy`, each map member the
-// destination lacks beside the destination member it is assignable to: a box built under the
-// source member must carry that member's tag in the destination (`mapRetagRowsOf`).
-function recordMapRetag(srcExpr: i32, srcTy: i32, dstTy: i32) {
-  if srcExpr < 0 || srcTy < 0 || srcTy >= T.tys.length { return 0 }
-  // A box is a union of two or more non-null members, `| null` or not; one member is a niche.
-  const sm: i32[] = []
-  unionLeavesInto(srcTy, sm, 8)
-  if sm.length < 2 { return 0 }
-  const dm: i32[] = []
-  unionLeavesInto(dstTy, dm, 8)
-  const start = mapRetagFromTy.length
-  let i = 0
-  while i < sm.length {
-    const a = sm[i]
-    if tyAt(a) is TyMap && !tyAmong(a, dm) {
-      let j = 0
-      let found = false
-      while j < dm.length && !found {
-        if tyAt(dm[j]) is TyMap && assignable(a, dm[j]) {
-          mapRetagFromTy.push(a)
-          mapRetagToTy.push(dm[j])
-          found = true
-        }
-        j = j + 1
-      }
-    }
-    i = i + 1
-  }
-  if mapRetagFromTy.length > start {
-    mapDeliveryRecordedSet(true)
-    mapRetagNote(srcExpr, start, mapRetagFromTy.length - start)
-  } else {
-    mapRetagNoteNone(srcExpr)
-  }
-  return 0
 }
 
 // `recordMapUnbox` over each element of a list literal `srcExpr` delivered as `elemTy[]`.
@@ -11488,6 +11418,24 @@ export function stampNullUnitCell(src: i32, dst: i32): boolean {
   return true
 }
 
+// The one list member of union `u` that a value of list type `vt` with a settled element fits,
+// or -1 when `vt` is no such list or no member, or more than one, fits it.
+function valueListArmOf(vt: i32, u: i32): i32 {
+  if vt < 0 || vt >= T.tys.length { return -1 }
+  const v = tyAt(vt)
+  if !(v is TyArray) || tyElemOpen(v) { return -1 }
+  const ms: i32[] = []
+  flattenVariantsInto(u, ms)
+  let arm = -1
+  for m in ms {
+    if m >= 0 && m < T.tys.length && tyAt(m) is TyArray && assignable(vt, m) {
+      if arm >= 0 { return -1 }
+      arm = m
+    }
+  }
+  return arm
+}
+
 // Stamps `dstTy` onto literal `srcExpr` and, at any depth, its fields and elements, in the
 // `nodeRepTyIx` sidecar or an elaboration's own; nullable wrappers are peeled. A quiet probe and a
 // pin's re-check stamp nothing: their types do not stand, and a pin's literal is a generic body's
@@ -11599,9 +11547,13 @@ export function recordRepTyAdopt(srcExpr: i32, dstTy: i32) {
         numLitAdoptDeep(srcExpr, dtix)
         return 0
       }
+      // At a union the whole value is built as the one list arm its join fits, so an arm the
+      // join has not yet settled is built there too, not at the union's first list member.
+      const va = if d is TyUnion { valueListArmOf(nodeTyIxOf(srcExpr), dtix) } else { -1 }
+      const at = if va >= 0 { va } else { dtix }
       let any = 0
       for l in valueTailLeaves(srcExpr) {
-        if l != srcExpr { any = any | recordRepTyAdopt(l, dtix) }
+        if l != srcExpr { any = any | recordRepTyAdopt(l, at) }
       }
       if any != 0 && d is TyObj { repStamp(srcExpr, dtix) }
       return any

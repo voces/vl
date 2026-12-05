@@ -7,7 +7,8 @@ needs nothing. A row that **rose** fails unless a file this change adds here nam
 
     scripts/ratchet-ledger.d/<branch>.txt
 
-one line per risen row, tab-separated:
+one line per risen row, tab-separated. `scripts/fnrep-holds-check.sh` grades the FNREP holds the
+same way, as rows `fnrep-holds:<reason>`; each check reads only its own rows' lines.
 
     row<TAB>+delta<TAB>plan step<TAB>+added/-deleted<TAB>mechanism (what it retires)
 

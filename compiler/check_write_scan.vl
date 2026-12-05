@@ -1160,7 +1160,7 @@ export function cwPeelValue(ix: i32): i32 {
 }
 
 // The right side of the plain assignment at `p`, or -1 for any other node.
-function cwAsgRight(p: i32): i32 {
+export function cwAsgRight(p: i32): i32 {
   if p < 0 || p >= P.nodes.length { return -1 }
   const n = nodeAt(p)
   if n is BinExpr {
@@ -1250,6 +1250,32 @@ export function collMethodKind(p: string): i32 {
     return CM_READS
   }
   return CM_OTHER
+}
+
+// Whether binding `d` is an annotated `let` or parameter, which fixes a value bound to it at its
+// annotation, as a store into an annotated holder does.
+export function cwDeclAnnotated(d: i32): boolean {
+  if d < 0 || d >= P.nodes.length { return false }
+  const n = nodeAt(d)
+  return match n {
+    LetDecl => n.letType >= 0
+    Param => n.parType >= 0
+    // no other node binds a value under an annotation
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Member | OptMember | Index | Paren | ErrExpr | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => false
+  }
+}
+
+// What place `up` does to the object it is made of: 1 when a mutating method or a store through an
+// index writes it, 0 when another member or index reads it, 2 for a node that takes no object.
+export function cwRecvUse(up: i32): i32 {
+  const un = nodeAt(up)
+  return match un {
+    Member => if cwMutatesList(un.memProp) { 1 } else { 0 }
+    Index => if cwIxCovers(up) && cwIxUpKind[up] == CW_UP_ASG_LHS { 1 } else { 0 }
+    OptMember => if cwMutatesList(un.omProp) { 1 } else { 0 }
+    // no other kind takes an object
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => 2
+  }
 }
 
 // The `FuncDecl` the name read at `ix` resolves to, parens peeled, or -1 where it resolves to
@@ -3716,6 +3742,8 @@ function cwUseAccounted(u: i32, retOk: i32[]): boolean {
   // A comparison reads its operands and yields a boolean, so no handle leaves it —
   // `m[k] != null` before the narrowed read is the shape that needs saying so.
   if k == CW_UP_CMP { return true }
+  // So does an `is` test, which narrows the same binding in place.
+  if k == CW_UP_IS { return true }
   if k == CW_UP_OBJ { return true }
   // `for e in b` binds each ELEMENT, so the loop takes no handle on the list itself — the
   // same reason an index read is claimed, one syntax over.
