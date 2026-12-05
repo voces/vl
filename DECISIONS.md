@@ -15254,28 +15254,13 @@ check's freshness question all read it; storage stays FNREP's emit-time decision
   producer: an architecture review of the proposal found that, and the first draft was amended.
 - Places are per instance (per call signature for a hole or generic parameter), never per
   template, so one generic's callers do not join their members.
-- Module boundary: sets are module-local. Checking runs over the merged program, so the walker
-  cuts every move between two modules. An imported or exported binding, an exported function's
-  parameter, and
-  what an imported function is handed and returns are opaque, and an imported function's body is
-  not walked. A module's sets then depend only on its source and its imports' interfaces, and the
-  cache keys do not change.
-- Instance identity is the callee with the closed key the instance-key shadow gives its call
-  (`ikCallKey`), the notion INST uses; an instance the check leaves open is not guessed, and what
-  it is handed or returns is opaque.
-- A value no move gives a place is opaque, never empty, so a move the walker misses costs precision
-  and never correctness. A method call's callee is the checker's (the banked member-call rung,
-  else its member order on the receiver), never a second rule by name. A built-in moves values by
-  its declared signature (`builtinSigOf`): an argument whose parameter is the element joins the
-  elements, a result that is the element or a list of it reads them, and a `map` or `filter`
-  callback takes one element. Any other argument or result, up to `| null`, is opaque, as is a built-in
-  with no stated signature; a bare one handed nothing returns a fresh value. A spread delivers its argument's
-  elements, at every position.
+- Module boundary: sets are module-local. An exported or imported place is seeded with its
+  declared type's fitting set, or is opaque where an import can supply a member, so a module's
+  check depends only on its source and its imports' interfaces and the cache keys do not change.
 - The union-find is one module shared with FNREP's emit walk and the list-element fact.
 
-**Ruled by** the coordinator (2026-12-04, amended 2026-12-05 on the architecture review; the
-module cut and instance identity ruled 2026-12-05 on FNREP-9's walker plan). The owner may
-overrule.
+**Ruled by** the coordinator (2026-12-04, amended 2026-12-05 on the architecture review). The
+owner may overrule.
 
 ## The IR inliner's statement budget is 16 — PERF-4
 
