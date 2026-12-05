@@ -37,9 +37,13 @@ loads them (coordinator process ruling, 2026-12-04):
   merge-of-arms PRs, docs or scripts. A PER-ROW verdict does not block: it needs the coordinator's
   ruling, with the reviewer's "smallest change" quoted. Why: soundness by construction; the check
   costs an agent run, not CI time, and scoping it to additions keeps deletions fast.
-* **New rows name their mechanism; a row with none proposes one in `docs/architecture/proposals/`.**
-  The spec is [`docs/architecture/`](docs/architecture/README.md), one page per mechanism
-  (coordinator ruling, 2026-12-04).
+* **A bug, and a new row, is traced down the cascade before it is fixed** (owner's process).
+  (1) **Spec**: the `docs/spec/` rule that fixes the right behaviour; if none speaks to it, the
+  PR adds one (spec-reviewer applies). (2) **Architecture**: the mechanism whose invariant it
+  breaks (`docs/architecture/README.md` §1): the code broke the page, or the page has a hole and
+  is widened to cover the class in the same PR or a proposal first. The fix follows the page; the
+  PR body says `Spec:` and `Architecture:`. A bug found outside your lane goes to the coordinator
+  with (1) and (2) answered.
 
 ## Rulings — nothing waits on the owner
 
