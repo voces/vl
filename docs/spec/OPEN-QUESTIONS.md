@@ -19,33 +19,34 @@ whose fix takes a different shape under different options.
 
 | # | question | recommendation | blocked rows |
 | --- | --- | --- | --- |
-| 1 | [Q3](#q3-a-list-literal-of-bare-null) A list literal of bare `null` | in `docs/internals/open-rulings.md` §D1832 | D1832 |
-| 2 | [Q2](#q2-does-is-a-hold-of-a-record-with-more-fields-than-a) Does `is A` hold of a record with more fields than `A`? | (a) width fits, so every value entering the union answers a test | none |
-| 3 | [Q7](#q7-a-whole-number-float-literal-at-an-integer-type) A whole-number float literal at an integer type | (a) accept it everywhere, so rulings A and C both hold | none |
-| 4 | [Q13](#q13-a-literal-zero-integer-divisor) A literal-zero integer divisor | (a) an error | none |
-| 5 | [Q15](#q15-two-spellings-of-one-std-operation) Two spellings of one std operation | (c) keep same-name re-exports, retire `padLeft` with a targeted refusal | none |
-| 6 | [Q14](#q14-exports-that-their-own-module-disowns) Exports that their own module disowns | (b) exported but not promised; retire `stdSmoke` | none |
-| 7 | [Q5](#q5-boolean-and-negative-integer-literal-types) Boolean and negative integer literal types | (b) both | none |
-| 8 | [Q12](#q12-import-cycles) Import cycles | (a) keep refusing every cycle, for now | none |
-| 9 | [Q9](#q9-a-constant-a-until-a) A constant `a until a` | (b) keep accepting it | none |
-| 10 | [Q6](#q6-the-arrow--as-one-token) The arrow `=>` as one token | (a) one token | none |
-| 11 | [Q1](#q1-block-comments) Block comments | (a) line comments only, with a dedicated refusal | none |
+| 1 | [Q2](#q2-does-is-a-hold-of-a-record-with-more-fields-than-a) Does `is A` hold of a record with more fields than `A`? | (a) width fits, so every value entering the union answers a test | none |
+| 2 | [Q7](#q7-a-whole-number-float-literal-at-an-integer-type) A whole-number float literal at an integer type | (a) accept it everywhere, so rulings A and C both hold | none |
+| 3 | [Q13](#q13-a-literal-zero-integer-divisor) A literal-zero integer divisor | (a) an error | none |
+| 4 | [Q15](#q15-two-spellings-of-one-std-operation) Two spellings of one std operation | (c) keep same-name re-exports, retire `padLeft` with a targeted refusal | none |
+| 5 | [Q14](#q14-exports-that-their-own-module-disowns) Exports that their own module disowns | (b) exported but not promised; retire `stdSmoke` | none |
+| 6 | [Q5](#q5-boolean-and-negative-integer-literal-types) Boolean and negative integer literal types | (b) both | none |
+| 7 | [Q12](#q12-import-cycles) Import cycles | (a) keep refusing every cycle, for now | none |
+| 8 | [Q9](#q9-a-constant-a-until-a) A constant `a until a` | (b) keep accepting it | none |
+| 9 | [Q6](#q6-the-arrow--as-one-token) The arrow `=>` as one token | (a) one token | none |
+| 10 | [Q1](#q1-block-comments) Block comments | (a) line comments only, with a dedicated refusal | none |
 
 Why this order:
-- Q3's row is already in open-rulings.md with its options.
 - Q2: today `is` answers by the arm a value enters at, so a record that fits no arm exactly
   can reach a branch narrowed to the wrong type under (b). Ruling it closes the reading D3885
   left open.
 - Q7 and Q13 are cases where the checker answers one program two ways.
 
 **Resolved.** [Q8](#q8-a-positional-argument-after-a-named-one), a positional argument after
-a named one, was ruled on 2026-10-11 as (b), amended (Kotlin 1.4). D4061 tracks the checker
-catching up.
+a named one, was ruled on 2026-10-11 as (b), amended (Kotlin 1.4); D4061 is closed.
 
 [Q4](#q4-two-record-arms-with-the-same-field-names-and-no-literal-field-to-tell-them-apart),
 [Q10](#q10-does-x--l-narrow-a-literal-union) and
 [Q11](#q11-declaring-a-name-an-ambient-name-has) were ruled on 2026-10-12 as (c), (a) and
-(b). D4059 is built; D4056 and D4066 await the build.
+(b). D4059, D4056 and D4066 are closed.
+
+[Q3](#q3-a-list-literal-of-bare-null), a list literal of bare `null`, was ruled on
+2026-10-12 as (a), by the owner (open-rulings.md §D1832): a list of only `null` with no
+destination that names its element type is refused. D1832 is closed.
 
 ## <a id="q1"></a>Q1. Block comments
 
@@ -146,14 +147,13 @@ recommendation of (b) rested on "(b) is today's behaviour", which `a2` shows is 
 
 ## <a id="q3"></a>Q3. A list literal of bare `null`
 
-Raised by [types.md §T6.1](types.md#t6-1). Already filed as D1832. Its options and recommendation are in
-`docs/internals/open-rulings.md` §D1832, and are not repeated here.
+Raised by [types.md §T6.1](types.md#t6-1).
 
-**Today.** `vl check` accepts the program and the build fails:
+**Resolved 2026-10-12: (a), owner ruling** (`docs/internals/open-rulings.md` §D1832). A list
+of only `null` that no destination gives an element type is refused:
 
 ```vl
-const e = [null]
-print(e.length)   // passes vl check; the build fails: bare null needs a struct-typed context
+const e = [null]   // refused: a list of only `null` has no element type; annotate it
 ```
 
 ## <a id="q4"></a>Q4. Two record arms with the same field names and no literal field to tell them apart
