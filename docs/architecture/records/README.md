@@ -21,7 +21,7 @@ asks for a copy.
    storage codes, never by a spelling: an inline-spelled record and its structurally equal
    declared twin share a row, and a record whose function field holds a tagged set is a second
    row of its type. Two separately declared records of one layout keep their own rows, linked as
-   layout twins that share one heap type. Two records of one layout are the same type, so a value of
+   layout twins that share one heap type. Two records of one structural type are one type, a brand aside, so a value of
    one is accepted wherever the other is expected, and they share one heap type or that delivery
    would be invalid wasm; a heap type's name is a WasmGC need, not semantics. A tagged function
    field keys a row by the `i32` id it is stored as, never by the function set it holds, so records
@@ -37,9 +37,7 @@ asks for a copy.
    declared record it is narrower than and stores alike, decided by one checker query
    (`recNarrowRecordOf`), not by emitter field-name scans that agreed only by coincidence. A numeric
    widening or a nullable field changes what a read computes, so such a literal keeps its own row. A
-   declaration elsewhere can move a literal off that record, which is action at a distance; if it
-   bites, the alternative is that the literal keeps its own row and converts where it meets the
-   union.
+   declaration elsewhere can move a literal off that record, which is action at a distance.
 4. **Width as a prefix subtype.** `buildStructSupers` declares, for every row, the longest
    proper-prefix row in the module as its WasmGC supertype, so a record whose fields begin with
    another's (same names, same storage, same order) is a valid value of the narrower heap

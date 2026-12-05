@@ -20,10 +20,10 @@ and read everywhere a value is built, moved or declared.
    The tree is rebuilt per epoch, and a node id is never kept across a rebuild.
 2. **The key is the type.** A post-monomorphization arena index already names the instance's
    types, so the rep's key is the type alone. A name or a node reaches a rep only by first
-   resolving to its type (`repAt` in `ir_rep.vl`, through the instance reader). An instance keeps `T
-   | null` at `T = never` as written, so the shared classifiers name `never | null` the `null` unit
-   and read a `null[]` element as its sentinel; substituting the instance type to `null` instead
-   would reopen guarded reads that rely on the written form.
+   resolving to its type (`repAt` in `ir_rep.vl`, through the instance reader). `never | null`
+   folds to `null` where it is built (`mkJoinNullableTy`), since a second spelling of the null unit
+   would make every reader of `null` answer twice; an instance's guarded read through a
+   `never`-bound parameter is a dead arm, narrowed to `never`.
 3. **The IR holds rep ids.** Each IR variable's rep is decided at its definition and never
    changes; a change of rep is an explicit `RCoerce` into a new variable. Function-value storage
    is decided by its own mechanism ([fnrep](../fnrep/README.md)) and enters here as the slot's rep.

@@ -18,7 +18,7 @@ indices can hold structurally equal types (`mkUnionTy` and the other constructor
 So in the checker, "are these one type" is a function, and the caller picks the equality notion
 whose line is its question (`tySame`, `tyEq` and their variants, tabled in
 `docs/ARCHITECTURE.md` §3.3). An arena index is never compared for structural identity. Literal
-types are the one kind the arena interns: `mkLitTy` keys them on kind, text and widening, because
+types are the one kind the arena interns by key (primitives are pinned at init): `mkLitTy` keys them on kind, text and widening, because
 widening decides what a literal may become, so a key that drops it merges two types that behave
 differently, and two equality relations that disagree about one pair would be a second producer of
 "same type".

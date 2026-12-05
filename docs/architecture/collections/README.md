@@ -54,7 +54,7 @@ map-only rule beside a list rule would be two producers of one fact.
    index does. An integer key is hashed with an integer mix, not formatted as a string (formatting
    is the cost an integer-keyed table exists to avoid) and not by identity (keys that share their
    high bytes, such as fourCCs, would cluster an open-addressing table). An `i64` key is placed
-   through a 32-bit tag, the high half of the key times the 64-bit Fibonacci constant: every key bit
+   through a 32-bit tag, the high 32 bits of the key times the 64-bit Fibonacci constant: every key bit
    reaches the tag, and a 32-bit tag lets the `i32` map's pair index, resize and compaction serve
    the `i64` map unchanged. Tags can collide, so the probe still confirms against the stored key.
    Iteration follows insertion order for every key kind because replay depends on it, so no scheme
