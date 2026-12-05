@@ -56,8 +56,12 @@ The rung an `is`, a boxing site or a narrowed read takes is a function of the un
    `string | i64` are the same rep and a conversion keyed on reps sees nothing to do. The retag a
    box owes at another union type is `unionRetagOf(source type, destination type)`, as tag pairs:
    each scalar member the destination holds only widened or narrowed (a literal member counted as
-   its base), each map member it holds only as another map, and each record arm it holds only
-   under the rule's wider arm.
+   its base), each map member it holds only as another map stored as it, and each record arm it
+   holds only under the rule's wider arm. The IR builder decides it once per value
+   (`unionRetagged`), wherever the value is first converted or delivered at a closed union type:
+   the source is the delivered node's checked type, the destination the delivery's declared type,
+   and a type with a hole or type variable decides nothing. The retag is an `RBoxRetag` node,
+   lowered by `boxRetagPairs`.
 
 ## Interface
 
@@ -69,8 +73,9 @@ The rung an `is`, a boxing site or a narrowed read takes is a function of the un
 - **Readers** (consume it): `compiler/emit_rep.vl:boxTagOfTy` (the tag a value boxes under),
   `compiler/wasmEmit.vl:armSelfBoxed` (whether an arm is its own box),
   `compiler/ir.vl:RTest` (the IR's tag compare).
-- **Retag producer** (target): `compiler/ir_union.vl:unionRetagOf`, the retag a box owes between
-  two union types; read today only by the retag shadow, which compares it with the legacy owners.
+- **Retag producer**: `compiler/ir_union.vl:unionRetagOf`, the retag a box owes between two union
+  types. Reader: `compiler/ir_build.vl:unionRetagged`, which builds `compiler/ir.vl:RBoxRetag`;
+  writer: `compiler/wasmEmit.vl:boxRetagPairs`, shared with a `readonly` list's element retag.
 
 ## Entry points
 
@@ -108,12 +113,17 @@ the rep, and several conversions between disciplines are missing.
 - Legacy: plan ladders choose the `is` rung, the boxing arm and the narrowed read per node, asked by
   the IR builder and the legacy writers (`compiler/emit_plan_union.vl:isArmOf`,
   `compiler/emit_plan_union.vl:holeBoxPlanOf`); removed by the unboxing design's U5–U9.
-- Legacy: a union box's retag at a delivery into another union type is split between the
-  checker's per-node retag rows (`compiler/check_retag_rows.vl:deliveryRetagHas`, applied by the
-  `mapRetag` coercion) and the box plan's retag arms (`compiler/emit_plan_union.vl:holeBoxPlanOf`);
-  the U6c switch removes both in favour of `compiler/ir_union.vl:unionRetagOf`.
 - Legacy: the union registry mints a row beside a name key, so the type key is not the only
   identity; removed by the registry-by-type step that deletes the name-keyed readers.
+- Legacy: a list of union boxes delivered as a `readonly` list takes its element retag from the
+  checker's rows (`compiler/check_retag_rows.vl:recordListWidenRetag`), and a record field read at
+  a narrowed union rebuilds its box by its own type pair (`compiler/wasmEmit.vl:structUnionBoxTail`);
+  removed by routing both through `unionRetagOf`.
+- The closure-argument delivery's destination is the parameter rep's own type
+  (`compiler/ir_build.vl:directCallAt`'s closure path, `repTyOf`), not the parameter's declared
+  type; removed when the call key's parameter type is read there.
+- A record arm whose row does not extend the destination's ruled arm writes no retag pair, so the
+  box keeps a tag the destination does not read (proposal [`arm-lead`](../proposals/arm-lead.md)).
 - Arms whose value sets overlap need a payload membership test, which each rung must carry for
   itself.
 - Distinct arm types that resolve to one heap type collide inside one box.

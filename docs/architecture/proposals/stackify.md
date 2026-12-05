@@ -55,7 +55,7 @@ Each gap is a second producer of a reader's operand write order, or a check the 
 makes, and names the step that deletes it.
 
 - **Equality writes retry.** `compiler/ir_lower.vl:structEq` and
-  `compiler/ir_lower_ref.vl:lowerListEq` write their operands in an order the marks do not model;
+  `compiler/ir_lower_ref.vl:lowerValEq` write their operands in an order the marks do not model;
   a miss there lowers the function again with the node forced (`compiler/ir_lower.vl:irLRetry`).
   Deleted when equality is one IR op whose operands are a call's arguments.
 - **Legacy tails re-read temps.** A legacy writer that re-derives a temp from its definition

@@ -1,5 +1,4 @@
-// Delivery retag rows: a list of union boxes widened into a `readonly` list, and the map
-// and widening rows the emitter's per-expression hook reads.
+// Delivery retag rows: a list of union boxes widened into a `readonly` list.
 // Does not import the checker.
 import {
   containerElemClassDiffers,
@@ -16,20 +15,11 @@ import {
 import { T, TyArray, tyAt, tyElemOf, tyWideUnionMinted } from "./check_types"
 import { i32ListHas } from "./listutil"
 
-// Per node, the retag rows of a union delivered into a union lacking one of its map members
-// (`recordMapRetag`): the first row and the count, over the two parallel type columns.
-export let mapRetagAt: {[i32]: i32} = Map()
-export let mapRetagN: {[i32]: i32} = Map()
-export let mapRetagFromTy: i32[] = []
-export let mapRetagToTy: i32[] = []
-// Per node, the rows of a union box delivered into a union that lacks one of its scalar members
-// but holds one it widens to (`recordWidenRetag`): the first row and the count, as above.
-export let widenRetagAt: {[i32]: i32} = Map()
-export let widenRetagN: {[i32]: i32} = Map()
+// The widening rows of a list of union boxes delivered as a `readonly` list
+// (`recordListWidenRetag`): two parallel type columns.
 export let widenRetagFromTy: i32[] = []
 export let widenRetagToTy: i32[] = []
-// Per node, the same rows for each element of a list of such boxes delivered as a `readonly`
-// list (`recordListWidenRetag`), over the two columns above.
+// Per node, the first of its rows over the two columns above and their count.
 export let listRetagAt: {[i32]: i32} = Map()
 export let listRetagN: {[i32]: i32} = Map()
 // Deliveries whose widened union boxes sit in lists nested in the list: no node row, since the
@@ -53,7 +43,7 @@ export function containerWidenReadonlyServes(src: i32, dst: i32): boolean {
 }
 
 // A list of union boxes delivered as a `readonly` list whose element holds one of their scalar
-// members only widened is copied, each box rebuilt as `recordWidenRetag` rebuilds one (D2999).
+// members only widened is copied, each box rebuilt under its widened member (D2999).
 export function recordListWidenRetag(srcExpr: i32, srcTy: i32, dstTy: i32) {
   if srcExpr < 0 || srcTy < 0 || dstTy < 0 { return 0 }
   if srcTy >= T.tys.length || dstTy >= T.tys.length { return 0 }
@@ -144,161 +134,14 @@ export function unionElemMemberWidens(se: i32, de: i32): boolean {
   return from.length > 0
 }
 
-// Whether `recordMapRetag` or `recordWidenRetag` recorded a row at `ix`: one gate for the
-// emitter's per-expression hook.
-export function deliveryRetagHas(ix: i32): boolean {
-  if mapRetagFromTy.length == 0 && widenRetagFromTy.length == 0 { return false }
-  return mapRetagAt.has(ix) || widenRetagAt.has(ix)
-}
-
-// Moves node `from`'s retag rows onto `to`, a node a rewrite delivers in its place; `to` keeps
-// rows of its own (D3531).
-export function deliveryRetagMove(from: i32, to: i32) {
-  if to < 0 || from == to || deliveryRetagHas(to) { return 0 }
-  const ws = widenRetagAt.get(from) ?? -1
-  if ws >= 0 {
-    widenRetagAt.set(to, ws)
-    widenRetagN.set(to, widenRetagN.get(from) ?? 0)
-  }
-  const ms = mapRetagAt.get(from) ?? -1
-  if ms >= 0 {
-    mapRetagAt.set(to, ms)
-    mapRetagN.set(to, mapRetagN.get(from) ?? 0)
-  }
-  const wk = widenRetagByKey[from] ?? []
-  if wk.length > 0 { widenRetagByKey[to] = wk }
-  const mk = mapRetagByKey[from] ?? []
-  if mk.length > 0 { mapRetagByKey[to] = mk }
-  return 0
-}
-
 // Whether a widening retag row rebuilds a box under the primitive `name`, whose value box the
 // module must then carry even where no declared union names it (a pin can mint the member).
 export function widenRetagToHas(name: string): boolean {
   return primAmong(name, widenRetagToTy) >= 0
 }
 
-// The widening rows `recordWidenRetag` recorded at `ix`, pushed onto `from` and `to`.
-export function widenRetagRowsOf(ix: i32, from: i32[], to: i32[]) {
-  const st = widenRetagAt.get(ix) ?? -1
-  if st < 0 { return 0 }
-  return widenRetagRowsFrom(st, widenRetagN.get(ix) ?? 0, from, to)
-}
-
-// The retag rows `recordMapRetag` recorded at `ix`, pushed onto `from` and `to`.
-export function mapRetagRowsOf(ix: i32, from: i32[], to: i32[]) {
-  const st = mapRetagAt.get(ix) ?? -1
-  if st < 0 { return 0 }
-  const n = mapRetagN.get(ix) ?? 0
-  let i = st
-  while i < st + n && i < mapRetagFromTy.length {
-    from.push(mapRetagFromTy[i])
-    to.push(mapRetagToTy[i])
-    i = i + 1
-  }
-  return 0
-}
-
-// The instance whose re-check is live, -1 outside one; the elaboration installs it.
-export let retagKeyFn: () => i32 = retagKeyNone
-function retagKeyNone(): i32 { return -1 }
-
-// Per node, each instance's own widen and map rows: key, first row, count, key, ... A node
-// delivered at two instances holds one row range for each (D18185).
-let widenRetagByKey: {[i32]: i32[]} = Map()
-let mapRetagByKey: {[i32]: i32[]} = Map()
-
-// Records rows `st` to `st + n` as node `ix`'s widen rows, and as the live instance's.
-export function widenRetagNote(ix: i32, st: i32, n: i32) {
-  widenRetagAt.set(ix, st)
-  widenRetagN.set(ix, n)
-  return retagBankNote(widenRetagByKey, ix, st, n)
-}
-
-// Records rows `st` to `st + n` as node `ix`'s map rows, and as the live instance's.
-export function mapRetagNote(ix: i32, st: i32, n: i32) {
-  mapRetagAt.set(ix, st)
-  mapRetagN.set(ix, n)
-  return retagBankNote(mapRetagByKey, ix, st, n)
-}
-
-function retagBankNote(bank: {[i32]: i32[]}, ix: i32, st: i32, n: i32) {
-  const k = retagKeyFn()
-  if k < 0 { return 0 }
-  const rs = bank[ix] ?? []
-  let i = 0
-  while i + 2 < rs.length {
-    if rs[i] == k {
-      // An empty range never replaces the rows another leaf of the same delivery recorded.
-      if n > 0 || rs[i + 2] == 0 {
-        rs[i + 1] = st
-        rs[i + 2] = n
-      }
-      return 0
-    }
-    i = i + 3
-  }
-  rs.push(k)
-  rs.push(st)
-  rs.push(n)
-  bank[ix] = rs
-  return 0
-}
-
-// The first row and count instance `k` recorded at node `ix` in `bank`, as `[st, n]`, or [].
-function retagBankAt(bank: {[i32]: i32[]}, ix: i32, k: i32): i32[] {
-  const rs = bank[ix] ?? []
-  let i = 0
-  while i + 2 < rs.length {
-    if rs[i] == k { return [rs[i + 1], rs[i + 2]] }
-    i = i + 3
-  }
-  return []
-}
-
-// Notes that the live instance's re-check delivered node `ix` and recorded no widen rows there.
-export function widenRetagNoteNone(ix: i32) {
-  return retagBankNote(widenRetagByKey, ix, widenRetagFromTy.length, 0)
-}
-
-// Notes that the live instance's re-check delivered node `ix` and recorded no map rows there.
-export function mapRetagNoteNone(ix: i32) {
-  return retagBankNote(mapRetagByKey, ix, mapRetagFromTy.length, 0)
-}
-
-// `widenRetagRowsOf` at instance `k`: that instance's own rows, -1 for an instance whose
-// re-check never delivered node `ix` though the node holds rows; the node's own at no instance.
-export function widenRetagRowsAt(ix: i32, k: i32, from: i32[], to: i32[]): i32 {
-  if k < 0 { return widenRetagRowsOf(ix, from, to) }
-  const r = retagBankAt(widenRetagByKey, ix, k)
-  if r.length == 2 { return widenRetagRowsFrom(r[0], r[1], from, to) }
-  return if widenRetagAt.has(ix) { -1 } else { 0 }
-}
-
-// `mapRetagRowsOf` at instance `k`, as `widenRetagRowsAt`.
-export function mapRetagRowsAt(ix: i32, k: i32, from: i32[], to: i32[]): i32 {
-  if k < 0 { return mapRetagRowsOf(ix, from, to) }
-  const r = retagBankAt(mapRetagByKey, ix, k)
-  if r.length != 2 { return if mapRetagAt.has(ix) { -1 } else { 0 } }
-  let i = r[0]
-  while i < r[0] + r[1] && i < mapRetagFromTy.length {
-    from.push(mapRetagFromTy[i])
-    to.push(mapRetagToTy[i])
-    i = i + 1
-  }
-  return 0
-}
-
 // Clears this module's tables (called from `initChecker`).
 export function retagRowsReset() {
-  widenRetagByKey = Map()
-  mapRetagByKey = Map()
-  mapRetagAt = Map()
-  mapRetagN = Map()
-  mapRetagFromTy = []
-  mapRetagToTy = []
-  widenRetagAt = Map()
-  widenRetagN = Map()
   widenRetagFromTy = []
   widenRetagToTy = []
   listRetagAt = Map()

@@ -121,11 +121,6 @@ print(g(true)) // prints 1
 > Status: an unannotated `let` with no initialiser is refused today, "'x' needs a type
 > annotation or initializer" (D18524).
 
-> Status: at the top level, `let x: i32` with no initialiser passes `vl check` and is then
-> refused at build, "module global has no initializer" (D2020). A `let` of a record type
-> with no initialiser, inside an `if` arm whose value initialises an unannotated top-level
-> binding, passes `vl check` and is refused at build (D3224).
-
 <a id="s2-4"></a>**S2.4** An unannotated binding initialised by a numeric literal takes its type from how it
 is used. Each read of such a `const` is typed as the literal would be in its place
 ([types.md §T2.4](types.md#t2-4)). Such a `let` takes the type of what it is delivered to and what is stored
@@ -164,9 +159,6 @@ k = cI32   // refused: cannot assign (i32) => void to `k`: it keeps the generic 
 ```
 
 > Ruling: owner 2026-10-10 (C, "what TypeScript does"), inventory D3960.
-
-> Status: a `let` initialised with one generic function and assigned another passes
-> `vl check` and traps when called, "indirect call type mismatch" (D3961).
 
 ## <a id="s3"></a>S3. Scope
 
@@ -558,9 +550,6 @@ print(v) // prints 5
 > Ruling: owner 2026-09-29, [DECISIONS.md §"Labels are marked at the exit, and any loop carries a
 > value"](../../DECISIONS.md#labels-are-marked-at-the-exit-and-any-loop-carries-a-value-owner-ruling-2026-09-29--plumb-pl-073); coordinator 2026-12-05, [DECISIONS.md §"A labelled block keeps its tail value; a loop
 > stays break-only"](../../DECISIONS.md#a-labelled-block-keeps-its-tail-value-a-loop-stays-break-only-coordinator-ruling-2026-12-05) (the owner: "Up to you; decide based off first principles").
-
-> Status: a non-null record value of a loop or block passed straight to an unannotated
-> parameter at module scope is refused at build (D3224).
 
 ## <a id="s7"></a>S7. `match`
 

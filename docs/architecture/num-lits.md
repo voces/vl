@@ -32,7 +32,7 @@ at the width it is read at.
 
 **3. Admission at the destination.** `cexDeliver` asks whether the destination type holds the
 constant exactly: an integer that does not fit, or a float constant at an integer, is refused
-naming the value; a whole float constant delivered to an integer becomes that integer. For
+naming the value, whole or not, since a constant keeps the kind of its spelling. For
 `f32`, a decimal-point literal is typed `f32` from birth and rounded once at 24 bits; an integer
 literal is admitted only when `f32` holds it exactly (`isF32AdoptingLitExpr`,
 `intLexemeIsExactF32`), so `16777217` is refused rather than silently changed. A float tree
@@ -85,14 +85,20 @@ A constant whose printed value depends on the order the compiler folded, rounded
 
 ## Status and gaps
 
-Partial: literals and literal-spelled trees meet the invariant; two paths still round a tree at
-the wrong width.
+Partial: literals written in place meet the invariant; two paths still round a tree at the wrong
+width, and a whole float constant reached through a `const` name or arithmetic still converts
+implicitly to an integer.
 
 - A named constant's tree is folded as a double and rounded again at `f32`: the `f32`
   re-evaluation covers literal-spelled trees only, not a tree reached through a `const` name.
 - A radix tree's width is fixed when a generic template is checked rather than per instance, so
   an instance at another width reads the template's bit pattern (where `num-lits` meets
   [`inst`](inst/README.md)).
+- A float-spelled constant read through a `const` name, or built by arithmetic, is admitted at a
+  bare `i32` or `i64` destination (not a union holding one) when its value is whole; a float
+  literal written in place is refused there. The whole-float branch of
+  `compiler/check_fit_rules.vl:cexDeliver` converts it; deleting that branch, so it refuses as the
+  non-whole case does, closes the gap.
 - The record- and list-copy fit rule (`compiler/check_fit_rules.vl:recNumWidens`) keeps its own
   widening edge list instead of reading `numWidensName`, so the lattice has two producers.
 

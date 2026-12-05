@@ -91,11 +91,6 @@ print(f(a)) // prints B
 > Ruling: owner 2026-10-10 (A), [DECISIONS.md §"`is` tests whether the value fits the type"](../../DECISIONS.md#is-tests-whether-the-value-fits-the-type-owner-ruling-a-2026-10-10--d3885)
 > (D3885).
 
-> Status: when `x`'s declared type is a single record type `A`, or `A | null`, and `T` is
-> a record type contained in `A`, `x is T` is `true` whatever the value, and the then-branch
-> reads `x.x` at `1 | 2` while it holds `7` (D4058). When `T` contains `x`'s declared
-> type, so that the test always holds, it is refused as one that "can never match" (D4062).
-
 <a id="n2-3"></a>**N2.3** `x is L`, for a literal or a union of literals `L`, narrows a literal union the same
 way. A compare `x == L` against one literal narrows exactly as `x is L` does, and `x != L` as
 its negation.

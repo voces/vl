@@ -69,7 +69,7 @@ file; the lexer/parser are the grammar.
   import — all drive the seed for checking). Keep those leaves **side-effect-free** with **no `Deno`/`process`
   globals**. The shipping CLI is the native Rust host (`scripts/vl-host`); language/semantics changes
   land once, in the `.vl` source.
-- **WasmGC** is the allocation model. See `DECISIONS.md`.
+- **WasmGC** is the allocation model.
 
 ## Adding a test
 
@@ -87,8 +87,7 @@ raw `__store_*__`/`__log__` API is reserved for tests that exercise the memory b
 
 - **`ROADMAP.md`** — the forward plan: what's next, dependencies, what's REMAINING per item.
 - **`docs/spec/`**, **`docs/architecture/`** — what the language means and which mechanism owns it.
-- **`DECISIONS.md`** (new entries in `decisions.d/`) — the durable *why* behind non-obvious choices (no-`this`/`self`, null-only `?.`,
-  structural `==`, WasmGC, emit-direct self-hosting, …).
+- A rule's *why* sits with the rule: under its `Ruling:` line in the spec, or in its architecture page.
 - **`docs/guide/unions.md`**, **`docs/guide/narrowing.md`** — mental models for the two subtle subsystems.
 
 ## Conventions
