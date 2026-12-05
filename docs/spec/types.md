@@ -1745,6 +1745,8 @@ print(twice(p)) // prints P
 
 > Why: A parameter forced to one concrete type would refuse callers the body serves; its
 > requirements are exactly what a call must meet.
+> Unlike Rust and TypeScript, which check a body against its declared bounds, the requirements
+> are inferred from the body, as Zig's `anytype` is.
 
 <a id="t9-8"></a>**T9.8** A generic function that calls itself at a type built from its own type parameter,
 and a generic alias that names itself at a larger argument, are refused.
