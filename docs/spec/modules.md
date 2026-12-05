@@ -518,9 +518,6 @@ print(i32) // prints 3
 > Status: only top-level `type` declarations are screened: a `type f64 = …` inside a function
 > body is accepted and shadows the primitive there (D18609).
 
-> Ruling: owner 2026-10-12 (Q11 (b)), [DECISIONS.md §"A declaration shadows an ambient name
-> of the same name"](../../DECISIONS.md#a-declaration-shadows-an-ambient-name-of-the-same-name-q11-b-owner-ruling-2026-10-12--d4066).
-
 > Status: `type i8 = …`, `type u16 = …` and `type i16 = …` are accepted today (D18513).
 
 <a id="m5-4"></a>**M5.4** A method call `x.f(…)` reaches a function `f` that is in scope, or, when `x`'s type is a

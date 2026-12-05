@@ -5,8 +5,8 @@ covers it, or two sources disagree. Each question names the chapter rule that ra
 gives what the compiler does today, and lists options with a code sample apiece. It ends
 with a recommendation. The spec states only today's behaviour until the question is ruled.
 The coordinator rules (CLAUDE.md §Rulings); the owner may overrule. Once a question is ruled, the
-chapter's `Open question:` line becomes a `Ruling:` line naming who ruled, and the question's
-section here is deleted. This file holds only open questions, and the owner notes below.
+chapter's `Open question:` line becomes the rule, with a `Why:` line where its reason is not
+evident (the PR body records who ruled), and the question's section here is deleted. This file holds only open questions, and the owner notes below.
 An owner note that is not put for a ruling may also be recorded here, under Notes, with no
 options or recommendation.
 
@@ -57,8 +57,8 @@ parameter list, so a call's arguments can be stored and applied later; compare T
 
 **Reasons already on record.** "Another reason" points at earlier ones:
 - Several results from one call. The owner's ruling of 2026-09-29 (B) answered it with a record
-  and left the cost to the compiler: [DECISIONS.md §"`-O` inlines a small record's producer"](../../DECISIONS.md#-o-inlines-a-small-records-producer-2026-09-29--plumb-pl-057058-owner-ruling-b)
-  and [DECISIONS.md §"`-O` returns a small record's fields as multi-value"](../../DECISIONS.md#-o-returns-a-small-records-fields-as-multi-value-2026-10-04--sunpa-owner-ruling-b-d3625).
+  and left the cost to the compiler, which at `-O` inlines a small record's producer and
+  returns its fields as multi-value.
 - A spread into a fixed-arity call. It is refused because "VL has no tuple type, so a list's
   length is never known at the call" (`docs/guide/collections-design.md`, "A spread only ever
   fills a rest parameter"). The owner's note is the same gap seen from the other side.
