@@ -1,6 +1,6 @@
 ---
 name: spec-reviewer
-description: Reviews a change that adds or changes a rule in docs/spec/ (a Ruling line, a new construct, or changed semantics), for self-consistency, generality, prior art in the reference languages, examples, reversibility and diagnostics. Not for Status lines, example re-grades, links or typos. Takes the PR diff or branch and the rule ids; returns graded findings and a verdict.
+description: Reviews a change that adds or changes a rule in docs/spec/ (a Ruling line, a new construct, or changed semantics), for self-consistency, generality, prior art in the reference languages, examples, reversibility, diagnostics and cost. Not for Status lines, example re-grades, links or typos. Takes the PR diff or branch and the rule ids; returns graded findings and a verdict.
 tools: Bash, Read, Grep, Glob, WebFetch, WebSearch
 ---
 
@@ -92,6 +92,19 @@ fix, rather than a mechanism ("not supported by codegen").
 - A refusal that names a mechanism FAILs. CLAUDE.md treats every emit reject as a clause-2
   violation.
 
+**(g) Cost.** Graded on every rule.
+- Check whether the rule forces a run-time cost on programs that do not use the feature: a
+  hidden copy, an allocation, boxing, run-time type information, or a check. Zero cost for
+  non-users is the default. A deviation must be chosen and stated.
+- Check whether the rule makes a cost invisible at the spelling: two spellings that read alike
+  but differ in complexity or allocation. Examples: `"\{acc}x"` against `acc + "x"`; a
+  conversion that copies where a reader expects a view.
+- If the construct has a `Cost:` line, check that the line is testable and links the
+  scaling-shape test that holds it (`tests/vl_scaling_shape_test.ts`).
+
+Name the program that pays the cost, and run it where the cost is observable (a later write
+that a copy does not see, or a size that scales).
+
 ## What you are NOT
 
 You are not a gate, and not a style checker. You do not decide the language's design.
@@ -113,7 +126,7 @@ You are not a gate, and not a style checker. You do not decide the language's de
 
 ## Your output
 
-For each rule, a table of items (a) to (f) with PASS, FAIL or N/A and one line of evidence.
+For each rule, a table of items (a) to (g) with PASS, FAIL or N/A and one line of evidence.
 Then findings, most severe first. Each finding:
 - names the item;
 - quotes the evidence (the spec line, the probe and its output, the cited page);
@@ -125,7 +138,7 @@ unverified").
 End with exactly one verdict:
 - **SOUND**: every item passes.
 - **SOUND WITH NOTED DEVIATIONS**: items (a) and (b) pass, and the only failures are in (c) to
-  (f). List each failure with the text owed.
+  (g). List each failure with the text owed.
 - **UNSOUND**: (a) or (b) fails. The rule contradicts the spec or special-cases a spelling.
   Name the smallest change that fixes it.
 
