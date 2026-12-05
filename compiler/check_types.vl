@@ -3510,19 +3510,45 @@ export function tyIsFuncArena(tyIx: i32): boolean {
   return t is TyFunc
 }
 
-// A type whose indexing is the language's own, not a user operator's: arrays, maps, strings,
-// an un-pinned inference hole, and the error type — the swallow that reaches the built-in
-// arms exactly as with no operator declared. A newtype over one of these is deliberately
-// included, since a brand renames a type without re-opening a primitive's syntax.
-export function tyBuiltinIndexable(ty: i32) {
+// The operations `admits` answers so far; the rest join as their sites move onto it
+// (docs/architecture/proposals/op-admission.md).
+export type SOp = "index" | "iter"
+
+// Whether `ty` admits `op` by its shape: an array, a map or a string; a literal at its base's
+// operations (T3.7); a union where every member does; a hole and the error type always, the hole
+// asked again at its pin. A newtype over one of these is included: a brand renames a type.
+export function supports(ty: i32, op: SOp): boolean {
   if ty < 0 { return true }
   const t = tyAt(ty)
   return match t {
     TyArray | TyMap | TyVar | TyErr => true
     TyPrim => t.primName == "string"
-    // A user operator may index these.
-    TyFunc | TyObj | TyUnion | TyNullable | TyNeg | TyLit => false
+    TyLit => supports(litBaseTy(t), op)
+    TyUnion => supportsEvery(t.uMembers, op)
+    TyFunc | TyObj | TyNullable | TyNeg => false
   }
+}
+
+// Whether every one of `ms`, at least one, supports `op`.
+function supportsEvery(ms: i32[], op: SOp): boolean {
+  if ms.length == 0 { return false }
+  for m in ms {
+    if !supports(m, op) { return false }
+  }
+  return true
+}
+
+// Whether `op` over `ty`, when supported, has a lowering. A union lowers where its members meet
+// at one base (a literal union); per-arm dispatch over any other union is not built yet.
+function lowered(ty: i32, op: SOp): boolean {
+  if ty < 0 || !(tyAt(ty) is TyUnion) { return true }
+  return tyIsLitUnion(ty) && supports(TY_STR, op)
+}
+
+// The language's own answer for `op` over `ty`, which every admission site asks: a user operator
+// may take a type this refuses.
+export function admits(ty: i32, op: SOp): boolean {
+  return supports(ty, op) && lowered(ty, op)
 }
 
 // Whether `ty` denotes an object — the one left-operand shape `checkBinary`'s operator
