@@ -1,4 +1,4 @@
-// The spec is executed against the real compiler. Every ```vl example in docs/spec/*.md
+// The spec is executed against the real compiler. Every ```vl (or ```vl layout) example in docs/spec/*.md
 // (OPEN-QUESTIONS.md aside: its examples are questions, not rules) that says what it does is
 // run through the native `vl`:
 //
@@ -39,6 +39,7 @@ type Example = {
   warns: string[];
   traps: boolean;
   diverges: boolean;
+  layout: boolean;
 };
 
 function examples(): Example[] {
@@ -46,8 +47,9 @@ function examples(): Example[] {
   const out: Example[] = [];
   for (const f of readdirSync(dir).filter((n) => n.endsWith(".md") && n !== "OPEN-QUESTIONS.md").sort()) {
     const text = readFileSync(join(dir, f), "utf8");
-    for (const m of text.matchAll(/```vl\n([\s\S]*?)```/g)) {
-      const src = m[1];
+    for (const m of text.matchAll(/```vl( layout)?\n([\s\S]*?)```/g)) {
+      const src = m[2];
+      const layout = m[1] !== undefined;
       const line = text.slice(0, m.index).split("\n").length + 1;
       const prints: string[] = [];
       const refused: string[] = [];
@@ -77,7 +79,7 @@ function examples(): Example[] {
       } else {
         files.push([`${f.slice(0, -3)}_${line}.vl`, src]);
       }
-      out.push({ where: `${f}:${line}`, files, prints, refused, warns, traps, diverges });
+      out.push({ where: `${f}:${line}`, files, prints, refused, warns, traps, diverges, layout });
     }
   }
   return out;
@@ -206,10 +208,12 @@ test("spec: every path a Cost line names exists", () => {
 
 // Every runnable single-file example is in `vl fmt`'s canonical form (coordinator ruling,
 // 2026-12-05). Refused examples are exempt, and so is a diverging example `vl fmt` cannot parse yet.
+// So is a ```vl layout example, whose line breaks, spacing or comments are what it shows; its
+// `// prints` claims still run above.
 test("spec: every runnable example is fmt-stable", { skip: SKIP }, () => {
   const tmp = mkdtempSync(join(tmpdir(), "vl-spec-fmt-"));
   try {
-    const exs = examples().filter((ex) => ex.files.length === 1 && ex.refused.length === 0);
+    const exs = examples().filter((ex) => ex.files.length === 1 && ex.refused.length === 0 && !ex.layout);
     const names: string[] = [];
     exs.forEach((ex, i) => {
       const name = join(tmp, `f${i}.vl`);

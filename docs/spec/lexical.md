@@ -17,12 +17,10 @@ const café = 1   // refused: Unexpected character 'é'
 <a id="l2-1"></a>**L2.1** `//` starts a comment that runs to the end of the line. `///` starts a doc comment,
 which attaches to the declaration that follows it (`docs/guide/doc-comments.md`).
 
-```vl
+```vl layout
 /// adds one
-function inc(x: i32): i32 {
-  return x + 1 // trailing comment
-}
-print(inc(1)) // prints 2
+function inc(x: i32): i32 { return x + 1 }   // trailing comment
+print(inc(1))                         // prints 2
 ```
 
 <a id="l2-2"></a>**L2.2** There are no block comments: VL has one comment form. `/*` is refused, with a message
@@ -80,19 +78,20 @@ print(r.readonly) // prints 3
 
 <a id="l4-1"></a>**L4.1** A statement ends at a newline or at `;`. The two are equivalent.
 
-```vl
-let a = 1 // prints 3
-let b = 2; print(a + b)
+```vl layout
+let a = 1; let b = 2; print(a + b)   // prints 3
 ```
 
 <a id="l4-2"></a>**L4.2** A newline does not end an expression when the next line begins with a token that
 cannot begin an expression: a binary operator other than `-`, `.`, or `?.`. The line
 continues the previous expression.
 
-```vl
-const a = 1 + 2
-const s = "abc".length
-print(a + s) // prints 6
+```vl layout
+const a = 1
+  + 2
+const s = "abc"
+  .length
+print(a + s)   // prints 6
 ```
 
 > Ruling: owner 2026-09-02, [DECISIONS.md §"A leading `.` on a new line continues the chain"](../../DECISIONS.md#a-leading--on-a-new-line-continues-the-chain-owner-2026-09-02);
@@ -102,12 +101,13 @@ print(a + s) // prints 6
 <a id="l4-3"></a>**L4.3** A line beginning with `-` continues the previous expression only when whitespace
 follows the `-`. A `-` touching its operand starts a new statement.
 
-```vl
+```vl layout
 function f(): i32 {
-  const a = 10 - 2 // binary: a is 8
-  return -a        // a new statement
+  const a = 10
+    - 2          // binary: a is 8
+  return -a             // a new statement, the block's value
 }
-print(f()) // prints -8
+print(f())       // prints -8
 ```
 
 > Ruling: owner 2026-10-05 (sunpa SP-040), [DECISIONS.md §"A line-leading `-` continues only
