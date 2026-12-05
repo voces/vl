@@ -67,7 +67,9 @@ function classOf(verdict: string, msg: string): string {
   if (verdict === "REFUSED-FILED") return "REJECT";
   if (/^wasm trap:|error while executing/.test(msg)) return "TRAP";
   if (/failed to compile|failed to validate|invalid module/.test(msg)) return "INVALID-WASM";
-  if (/^emitProgram:|^emit error/.test(msg)) return "REJECT";
+  // The IR verifier's refusal (`internal compiler error: … breaks verifier rule`) is loud, as an emit
+  // refusal is; a module that is built and then fails is INVALID-WASM above.
+  if (/^emitProgram:|^emit error|^internal compiler error/.test(msg)) return "REJECT";
   return "TRAP";
 }
 

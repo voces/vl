@@ -156,7 +156,13 @@ export function renderProgram(top: Blk): string {
 // ---- scopes ---------------------------------------------------------------------------------
 
 interface Var { name: string; ty: Ty; mut: boolean }
-interface TopFn { name: string; vars: string[]; ps: Ty[]; r: Ty; hole: boolean }
+// `pushy`: the function grows a list its caller handed it, itself or through a callee, so it is
+// never called where a loop or a closure could be walking that list.
+// `num`: a hole function whose one type variable stands for i32, f64 or string, the types `+`
+// takes; it has no declared spelling.
+interface TopFn { name: string; vars: string[]; ps: Ty[]; r: Ty; hole: boolean; pushy: boolean; num?: boolean }
+const NUM: Ty[] = [I32, F64, STR];
+const numOk = (f: TopFn, s: Map<string, Ty>) => !f.num || f.vars.every((v) => !s.has(v) || NUM.some((n) => tyEq(n, s.get(v)!)));
 interface Scope {
   vars: Var[];
   fns: TopFn[];
@@ -171,6 +177,10 @@ interface Scope {
   inLambda: boolean;
   // The lists this frame made itself; only they may grow, so no callee grows a list its caller walks.
   owned: Set<string>;
+  // The parameters of the top-level function being written, and whether it has grown one.
+  fnCtx: { params: Set<string>; pushy: boolean } | null;
+  // Type variables `+` applies to (a numeric hole function's body).
+  numVars?: Set<string>;
 }
 const child = (s: Scope, over: Partial<Scope> = {}): Scope => ({ ...s, vars: [...s.vars], ...over });
 
@@ -226,9 +236,14 @@ export class Gen {
   // A function-holding type, the generator's aim.
   fnTy(sc: Scope, d: number): Ty {
     // Often an instance of a declared generic's signature, so the generic can be the value held.
+    // Or a closed function's own signature, so a binding can be re-pointed between named functions.
     const gs = sc.fns.filter((x) => x.vars.length);
-    const f: Ty = gs.length && this.r.chance(0.4)
-      ? (() => { const g = this.r.pick(gs); return subst({ k: "fn", ps: g.ps, r: g.r }, new Map(g.vars.map((v) => [v, this.ty({ ...sc, tvars: [] }, 1)]))); })()
+    const cs = sc.fns.filter((x) => !x.vars.length);
+    const roll = this.r.next();
+    const f: Ty = gs.length && roll < 0.35
+      ? (() => { const g = this.r.pick(gs); return subst({ k: "fn", ps: g.ps, r: g.r }, new Map(g.vars.map((v) => [v, this.inst(g, sc)]))); })()
+      : cs.length && roll < 0.6
+      ? (() => { const c = this.r.pick(cs); return { k: "fn", ps: c.ps, r: c.r } as Ty; })()
       : { k: "fn", ps: [this.ty(sc, 0)], r: this.ty(sc, d > 1 ? 1 : 0) };
     switch (this.r.int(6)) {
       case 0: return { k: "list", e: f };
@@ -337,7 +352,9 @@ export class Gen {
         }
         return ex(t, ["(", this.expr(sc, I32, fuel - 1, false), this.r.pick([" > ", " == "]), this.expr(sc, I32, fuel - 1, false), ")"], lf);
       }
-      case "var": throw new NoGen();
+      case "var":
+        if (!sc.numVars?.has(t.n)) throw new NoGen();
+        return ex(t, ["(", this.expr(sc, t, fuel - 1, false), " + ", this.expr(sc, t, fuel - 1, false), ")"], lf);
       case "union": {
         if (!expect) throw new NoGen();
         this.tag("deliver:union");
@@ -394,13 +411,13 @@ export class Gen {
   path(sc: Scope, t: Ty, fuel: number): Ex {
     type P = { parts: Node[]; ty: Ty; pure: boolean; steps: string[]; mut: boolean; hole?: boolean };
     let frontier: P[] = sc.vars.map((v) => ({ parts: [v.name], ty: v.ty, pure: true, steps: [], mut: v.mut }));
-    for (const f of sc.fns) if (f.vars.length === 0) frontier.push({ parts: [f.name], ty: { k: "fn", ps: f.ps, r: f.r }, pure: true, steps: ["named"], mut: false, hole: f.hole });
+    for (const f of this.callable(sc)) if (f.vars.length === 0) frontier.push({ parts: [f.name], ty: { k: "fn", ps: f.ps, r: f.r }, pure: true, steps: ["named"], mut: false, hole: f.hole });
     const hits: P[] = frontier.filter((p) => tyEq(p.ty, t) && p.parts.length === 1 && !p.steps.length);
     // A generic function named as a value, instanced at the slot's function type.
     if (t.k === "fn" && !hasVar(t)) {
       for (const f of sc.fns.filter((x) => x.vars.length)) {
         const s = new Map<string, Ty>();
-        if (unify({ k: "fn", ps: f.ps, r: f.r }, t, new Set(f.vars), s) && f.vars.every((v) => s.has(v))) {
+        if (unify({ k: "fn", ps: f.ps, r: f.r }, t, new Set(f.vars), s) && f.vars.every((v) => s.has(v)) && numOk(f, s)) {
           hits.push({ parts: [f.name], ty: t, pure: true, steps: [f.hole ? "hole-generic-value" : "generic-value"], mut: false });
         }
       }
@@ -448,17 +465,31 @@ export class Gen {
       return [...core, ...rest];
     };
     for (const s of pick.steps) this.tag(`delivery:${s}`);
+    const head = pick.parts[0];
+    if (typeof head === "string" && sc.fnCtx && sc.fns.some((f) => f.pushy && f.name === head)) sc.fnCtx.pushy = true;
     return ex(t, build(pick), lf);
+  }
+
+  // A type to instance `f`'s variable at.
+  inst(f: TopFn, sc: Scope): Ty {
+    return f.num ? this.r.pick(NUM) : this.ty({ ...sc, tvars: [] }, 1);
+  }
+
+  // The top-level functions callable here: a pushy one only outside loops and closures, and a call
+  // of one makes the function being written pushy too.
+  callable(sc: Scope): TopFn[] {
+    return sc.fns.filter((f) => !f.pushy || (!sc.inLoop && !sc.inLambda));
   }
 
   // A call of a top-level function whose result unifies with `t`; a generic one is instanced there.
   call(sc: Scope, t: Ty, fuel: number): Ex {
-    const cands = sc.fns.filter((f) => unify(f.r, t, new Set(f.vars), new Map()));
+    const cands = this.callable(sc).filter((f) => { const m = new Map<string, Ty>(); return unify(f.r, t, new Set(f.vars), m) && numOk(f, m); });
     if (!cands.length) throw new NoGen();
     const f = this.r.pick(cands);
+    if (f.pushy && sc.fnCtx) sc.fnCtx.pushy = true;
     const s = new Map<string, Ty>();
     unify(f.r, t, new Set(f.vars), s);
-    for (const v of f.vars) if (!s.has(v)) s.set(v, this.ty(sc, 1));
+    for (const v of f.vars) if (!s.has(v)) s.set(v, f.num ? this.inst(f, sc) : this.ty(sc, 1));
     const args: Node[] = [];
     f.ps.forEach((p, i) => {
       const pt = subst(p, s);
@@ -565,10 +596,12 @@ export class Gen {
       return [st(`${v.name} = `, this.expr(sc, v.ty, fuel, true))];
     }
     if (roll === 4) {
-      const ls = pl.filter((p) => p.ty.k === "list" && !sc.inLoop && !sc.inLambda && sc.owned.has(p.root));
+      // A list this frame made, or one its caller handed it (the caller's view of a handed holder).
+      const ls = pl.filter((p) => p.ty.k === "list" && !sc.inLoop && !sc.inLambda && (sc.owned.has(p.root) || (sc.fnCtx?.params.has(p.root) ?? false)));
       if (!ls.length) return this.decl(sc, fuel);
       const p = this.r.pick(ls);
       this.tag(hasFn(p.ty) ? "write:push-fn" : "write:push");
+      if (!sc.owned.has(p.root) && sc.fnCtx) { sc.fnCtx.pushy = true; this.tag("write:push-handed"); }
       return [st(`${p.x}.push(`, this.expr(sc, (p.ty as { e: Ty }).e, fuel, true), ")")];
     }
     if (roll === 5) {
@@ -650,15 +683,39 @@ export class Gen {
     }
     if (vars.length > 1 && !ps.some((p) => JSON.stringify(p).includes('"B"'))) ps.push({ k: "var", n: "B" });
     const pn = ps.map((p) => { const n = this.fresh("x"); inner.vars.push({ name: n, ty: p, mut: false }); return n; });
+    inner.fnCtx = { params: new Set(pn), pushy: false };
     const r: Ty = this.r.pick<Ty>([A, { k: "list", e: A }, { k: "rec", name: null, fs: [["a", A], ["b", I32]] }, { k: "opt", t: A }, ps[ps.length - 1]]);
     const body = this.block(inner, this.r.int(3), 2);
     body.stmts.push(ret(this.expr(inner, r, 2, false)));
     const hole = this.r.chance(0.5);
-    sc.fns.push({ name, vars, ps, r, hole });
+    sc.fns.push({ name, vars, ps, r, hole, pushy: inner.fnCtx!.pushy });
     this.tag(hole ? "fn:hole" : "fn:generic");
     const declared: Node[] = [`function ${name}<${vars.join(", ")}>(${pn.map((n, i) => `${n}: ${tyStr(ps[i])}`).join(", ")}): ${tyStr(r)} `, body];
     const holed: Node[] = [`function ${name}(${pn.join(", ")}) `, body];
     return { kind: "s", parts: declared, alt: holed, useAlt: hole, tag: "generic" };
+  }
+
+  // A numeric hole function (`function h(x) { return x + x }`): one variable, used with `+`, called at
+  // i32, f64 or string, and as a value at each; the shape a hole function at two signatures takes.
+  numeric(sc: Scope): St {
+    const name = this.fresh("h");
+    const N: Ty = { k: "var", n: "N" };
+    const inner: Scope = child(sc, { tvars: ["N"], frame: "fn", owned: new Set(), numVars: new Set(["N"]) });
+    const ps: Ty[] = this.r.chance(0.6) ? [N] : [N, N];
+    const pn = ps.map((p) => { const n = this.fresh("x"); inner.vars.push({ name: n, ty: p, mut: false }); return n; });
+    inner.fnCtx = { params: new Set(pn), pushy: false };
+    const body: Blk = { kind: "b", stmts: [] };
+    if (this.r.chance(0.4)) {
+      const t = this.fresh("t");
+      body.stmts.push(st(`const ${t} = `, this.expr(inner, N, 2, false)));
+      inner.vars.push({ name: t, ty: N, mut: false });
+    }
+    // The result always applies `+`, so the body is legal only at the types `+` takes.
+    body.stmts.push(ret(this.intro(inner, N, 2, false)));
+    sc.fns.push({ name, vars: ["N"], ps, r: N, hole: true, pushy: false, num: true });
+    this.tag("fn:hole-numeric");
+    const holed: Node[] = [`function ${name}(${pn.join(", ")}) `, body];
+    return { kind: "s", parts: holed, tag: "numeric" };
   }
 
   // A concrete function, annotated or (hole) with its annotations erased.
@@ -667,11 +724,12 @@ export class Gen {
     const inner: Scope = child(sc, { frame: "fn", owned: new Set() });
     const ps: Ty[] = Array.from({ length: 1 + this.r.int(2) }, () => (this.r.chance(0.5) ? this.fnTy(sc, 1) : this.ty(sc, 1)));
     const pn = ps.map((p) => { const n = this.fresh("x"); inner.vars.push({ name: n, ty: p, mut: false }); return n; });
+    inner.fnCtx = { params: new Set(pn), pushy: false };
     const r: Ty = this.r.chance(0.5) ? this.fnTy(sc, 1) : this.ty(sc, 1);
     const body = this.block(inner, this.r.int(3), 2);
     body.stmts.push(ret(this.expr(inner, r, 2, false)));
     const hole = this.r.chance(0.4);
-    sc.fns.push({ name, vars: [], ps, r, hole });
+    sc.fns.push({ name, vars: [], ps, r, hole, pushy: inner.fnCtx!.pushy });
     if (hasFn(r)) this.tag("holder:ret");
     if (ps.some(hasFn)) this.tag("holder:param");
     this.tag(hole ? "fn:hole-closed" : "fn:closed");
@@ -681,21 +739,22 @@ export class Gen {
   }
 
   program(): Blk {
-    const sc: Scope = { vars: [], fns: [], tvars: [], inLoop: false, frame: "top", inLambda: false, owned: new Set() };
+    const sc: Scope = { vars: [], fns: [], tvars: [], inLoop: false, frame: "top", inLambda: false, owned: new Set(), fnCtx: null };
     const fns: St[] = [];
     const nf = 1 + this.r.int(3);
     for (let i = 0; i < nf; i++) {
-      try { fns.push(this.r.chance(0.6) ? this.generic(sc) : this.closed(sc)); } catch (e) {
+      const k = this.r.next();
+      try { fns.push(k < 0.25 ? this.numeric(sc) : k < 0.65 ? this.generic(sc) : this.closed(sc)); } catch (e) {
         if (!(e instanceof NoGen)) throw e;
       }
     }
     const frame = this.r.pick(["top", "fn", "fn"]);
-    const main: Scope = child(sc, { frame: frame === "top" ? "top" : "fn", owned: new Set() });
+    const main: Scope = child(sc, { frame: frame === "top" ? "top" : "fn", owned: new Set(), fnCtx: null });
     const body = this.block(main, 3 + this.r.int(4), 3);
     // Every generic is instanced at least twice, at two types where it can be.
     for (const f of sc.fns.filter((x) => x.vars.length)) {
       for (let i = 0; i < 2; i++) {
-        const t = subst(f.r, new Map(f.vars.map((v) => [v, this.ty(main, 1)])));
+        const t = subst(f.r, new Map(f.vars.map((v) => [v, f.num ? this.inst(f, main) : this.ty(main, 1)])));
         const name = this.fresh("v");
         try { body.stmts.push(st(`const ${name} = `, this.call({ ...main, fns: [f] }, t, 2))); } catch (e) {
           if (!(e instanceof NoGen)) throw e;
