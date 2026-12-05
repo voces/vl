@@ -53,16 +53,27 @@ import {
   ufcsModOfNode,
 } from "./ast"
 import { instVecCalleeAt, instVecCount, instVecIxAt } from "./check_bind_rows"
-import {
-  builtinMethodOn,
-  callDeclFnIx,
-  callFnValueDecls,
-  recvTyOf,
-} from "./check_callee"
+import { builtinMethodOn, callDeclFnIx, callFnValueDecls } from "./check_callee"
 import { crRows } from "./check_capture_rows"
 import { ikCallKey, ikGeneric } from "./check_inst_keys"
 import { CW_FR_MOD, cwBuildFrames, cwFrameOf } from "./check_write_scan"
 import { identDeclOf, memberDeclOf, methodFnOfDecl } from "./symbols"
+import {
+  T,
+  TyArray,
+  TyErr,
+  TyFunc,
+  TyLit,
+  TyMap,
+  TyNeg,
+  TyNullable,
+  TyObj,
+  TyPrim,
+  TyUnion,
+  TyVar,
+  tyAt,
+} from "./check_types"
+import { nodeTyIxOf } from "./check_node_tys"
 import {
   PlaceClasses,
   PlaceMembers,
@@ -89,12 +100,15 @@ const PS_VAL = 3
 // open, whose parameters are opaque.
 const PS_INST_PLAIN = 0
 const PS_INST_OPEN = 1
+// A method call whose callee the binder did not record and the walk will not guess.
+const PS_CALLEE_UNKNOWN = -3
 
 let PS: PlaceClasses = pcNew()
 let psScratch: i32[] = []
 // Members (kind `fn`, -1 for an opaque supplier) are frozen by class only once every move is joined.
 let PM: PlaceMembers = pmNew()
 let psOpaque: i32[] = []
+let psOpaqueWhy: string[] = []
 // Each argument handed to a call through a value, beside the callee's place: an opaque callee may
 // write anything into it.
 let psArgCallee: i32[] = []
@@ -104,6 +118,9 @@ let psLoopLabel: string[] = []
 let psLoopPlace: i32[] = []
 // Functions some call or value names; an empty set inside any other is dead code, not a miss.
 let psReached: {[i32]: boolean} = Map()
+// Method names some call the walk cannot name used; such a method's parameters are opaque.
+let psUnknownNames: {[string]: boolean} = Map()
+let psUnknownRows: string[] = []
 let psInstIx: {[string]: i32} = Map()
 let psInstCount = 2
 let psWalked: {[string]: boolean} = Map()
@@ -159,8 +176,14 @@ function psKidOf(p: i32, k: string): i32 {
   return q
 }
 
-function psOpaqueAt(p: i32) {
-  if p >= 0 { psOpaque.push(p) }
+// Marks `p` opaque for reason `why`: `boundary` (the module cut), `open-instance` and
+// `open-member` (an instance the check left open), or a spelling the walker reads no move for
+// (`builtin-bare`, `builtin-result`, `value-call-empty`, `callee-not-fn`).
+function psOpaqueAt(p: i32, why: string) {
+  if p >= 0 {
+    psOpaque.push(p)
+    psOpaqueWhy.push(why)
+  }
   return 0
 }
 
@@ -201,10 +224,10 @@ function psMember(p: i32, m: i32, mi: i32) {
     // A member whose instance or body is not walked: what it is handed and returns is opaque.
     let k = 0
     while k < f.fnParams.length {
-      psOpaqueAt(psKidOf(p, "a" + i32ToStr(k)))
+      psOpaqueAt(psKidOf(p, "a" + i32ToStr(k)), "open-member")
       k = k + 1
     }
-    psOpaqueAt(psKidOf(p, "r"))
+    psOpaqueAt(psKidOf(p, "r"), "open-member")
     return 0
   }
   let i = 0
@@ -229,7 +252,8 @@ function psWalkFn(d: i32, inst: i32) {
   if !(f is FuncDecl) { return 0 }
   for pp in f.fnParams {
     const bp = psPlace(PS_BIND, pp, inst)
-    if inst == PS_INST_OPEN || declExported(d) { psOpaqueAt(bp) }
+    if declExported(d) { psOpaqueAt(bp, "boundary") }
+    else if inst == PS_INST_OPEN { psOpaqueAt(bp, "open-instance") }
     const pn = nodeAt(pp)
     if pn is Param && pn.parDefault >= 0 {
       psJoin(bp, psVal(pn.parDefault, inst, d))
@@ -292,7 +316,7 @@ function psStmt(s: i32, inst: i32, cur: i32): i32 {
     const bp = psPlace(PS_BIND, s, psDeclInst(s, inst))
     if n.letInit >= 0 { psJoin(bp, psVal(n.letInit, inst, cur)) }
     // An importer may write an exported binding or its slots.
-    if declExported(s) { psOpaqueAt(bp) }
+    if declExported(s) { psOpaqueAt(bp, "boundary") }
     return -1
   }
   if n is RetStmt {
@@ -485,7 +509,7 @@ function psIdent(e: i32, inst: i32): i32 {
     return p
   }
   const p = psPlace(PS_BIND, d, psDeclInst(d, inst))
-  if ufcsModOfNode(d) != ufcsModOfNode(e) { psOpaqueAt(p) }
+  if ufcsModOfNode(d) != ufcsModOfNode(e) { psOpaqueAt(p, "boundary") }
   return p
 }
 
@@ -511,11 +535,14 @@ const PS_SLOT_READS: string[] = [
 function psCallee(e: i32, cn: Call): i32 {
   const cf = if cn.callFn >= 0 { nodeAt(cn.callFn) } else { null }
   if cf is OptMember {
-    // `x?.m(a)` names the callee `x.m(a)` does.
-    if builtinMethodOn(recvTyOf(cf.omObj), cf.omProp) { return -2 }
+    // `x?.m(a)`: a built-in of the receiver's type, a field of its record (a call through that
+    // value), the method the binder recorded, or a method the walk cannot name (`PS_CALLEE_UNKNOWN`).
+    const rt = nodeTyIxOf(cf.omObj)
+    if builtinMethodOn(rt, cf.omProp) { return -2 }
+    if psHasField(rt, cf.omProp) { return -1 }
     const md = memberDeclOf(cn.callFn)
     if md >= 0 && methodFnOfDecl(md) == md { return md }
-    return psMethodNamed(cf.omProp)
+    return PS_CALLEE_UNKNOWN
   }
   if !(cf is Ident) { return callDeclFnIx(cn, e) }
   const d = identDeclOf(cn.callFn)
@@ -523,18 +550,28 @@ function psCallee(e: i32, cn: Call): i32 {
   return if nodeAt(d) is FuncDecl { d } else { -1 }
 }
 
-// The top-level method (first parameter `self`) named `name` in the checked program, or -1.
-function psMethodNamed(name: string): i32 {
-  const root = crRows.progRoot
-  const rn = if root >= 0 && root < P.nodes.length { nodeAt(root) } else { null }
-  if !(rn is Program) { return -1 }
-  for st in rn.progStmts {
-    const sn = nodeAt(st)
-    if sn is FuncDecl && sn.fnName == name && methodFnOfDecl(st) == st {
-      return st
+// Whether type `t` holds a record with a field named `name`: the record itself, or a member of a
+// nullable or a union; no other kind has fields.
+function psHasField(t: i32, name: string): boolean {
+  if t < 0 || t >= T.tys.length { return false }
+  const ty = tyAt(t)
+  match ty {
+    TyObj => {
+      return (ty.objFieldIx[name] ?? -1) >= 0
+    }
+    TyNullable => {
+      return psHasField(ty.nInner, name)
+    }
+    TyUnion => {
+      for m in ty.uMembers {
+        if psHasField(m, name) { return true }
+      }
+      return false
+    }
+    TyPrim | TyErr | TyFunc | TyArray | TyMap | TyVar | TyLit | TyNeg => {
+      return false
     }
   }
-  return -1
 }
 
 // The receiver of a method call spelled `x.m(a)` or `x?.m(a)`, or -1 for any other callee.
@@ -577,6 +614,7 @@ function psCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
     return psDirectCall(e, cn, d, inst, cur)
   }
   if d == -2 { return psBuiltinCall(e, cn, inst, cur) }
+  if d == PS_CALLEE_UNKNOWN { return psUnknownCall(e, cn, inst, cur) }
   // A call through a value: the arguments move to the class's argument slots.
   const p = psVal(cn.callFn, inst, cur)
   let i = 0
@@ -596,38 +634,55 @@ function psCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
   return psKidOf(p, "r")
 }
 
+// A method call the walk cannot name: any top-level method of that name may run, so each one's
+// parameters are opaque (marked when its body is walked), and so are this call's arguments and
+// result.
+function psUnknownCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
+  psUnknownNames[psRecvProp(cn.callFn)] = true
+  psUnknownRows.push(
+    "method-unresolved "
+      + psRecvProp(cn.callFn)
+      + " recv-ty="
+      + i32ToStr(nodeTyIxOf(psRecv(cn.callFn))),
+  )
+  psOpaqueAt(psVal(psRecv(cn.callFn), inst, cur), "method-unresolved")
+  for a in cn.callArgs { psOpaqueAt(psVal(a, inst, cur), "method-unresolved") }
+  return psOpaqueVal(e, inst, "method-unresolved")
+}
+
 // A fresh place for value `e` that an unknown supplier fills: a move into it is never dropped.
-function psOpaqueVal(e: i32, inst: i32): i32 {
+function psOpaqueVal(e: i32, inst: i32, why: string): i32 {
   const p = psPlace(PS_VAL, e, inst)
-  psOpaqueAt(p)
+  psOpaqueAt(p, why)
   return p
 }
 
-// A call of declaration `d`: each argument moves to its parameter in the instance the call takes,
-// a spread's elements to every parameter from its position. A callee in another module, or an
-// open instance, is not walked: what it is handed and what it returns are opaque.
+// A call of declaration `d`: each argument moves to its parameter in the instance the call takes
+// (a rest argument arrives packed as one list). A callee in another module, or an open instance,
+// is not walked: what it is handed and what it returns are opaque.
 function psDirectCall(e: i32, cn: Call, d: i32, inst: i32, cur: i32): i32 {
   const f = nodeAt(d)
   psDirect = psDirect + 1
   const cut = ufcsModOfNode(d) != ufcsModOfNode(e)
   const ci = if cut { PS_INST_OPEN } else { psCalleeInst(e, d) }
   if ci == PS_INST_OPEN && !cut { psOpenCalls = psOpenCalls + 1 }
+  const cutWhy = if cut { "boundary" } else { "open-instance" }
   const args: i32[] = []
   if psRecv(cn.callFn) >= 0 { args.push(psRecv(cn.callFn)) }
   for a in cn.callArgs { args.push(a) }
-  if !(f is FuncDecl) { return psOpaqueVal(e, inst) }
+  if !(f is FuncDecl) { return psOpaqueVal(e, inst, "callee-not-fn") }
   let i = 0
   while i < args.length {
     const v = psVal(args[i], inst, cur)
     if ci == PS_INST_OPEN {
-      psOpaqueAt(v)
+      psOpaqueAt(v, cutWhy)
     } else if i < f.fnParams.length {
       psJoin(psPlace(PS_BIND, f.fnParams[i], ci), v)
     }
     i = i + 1
   }
   psReached[d] = true
-  if ci == PS_INST_OPEN { return psOpaqueVal(e, inst) }
+  if ci == PS_INST_OPEN { return psOpaqueVal(e, inst, cutWhy) }
   psEnqueue(d, ci)
   return psPlace(PS_RES, d, ci)
 }
@@ -642,8 +697,8 @@ function psBuiltinCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
   if psRecv(cn.callFn) < 0 {
     // A bare built-in may call or keep what it is handed; one handed nothing (`Map()`) returns
     // no function of this program.
-    for v in vs { psOpaqueAt(v) }
-    return if vs.length == 0 { psPlace(PS_VAL, e, inst) } else { psOpaqueVal(e, inst) }
+    for v in vs { psOpaqueAt(v, "builtin-bare") }
+    return if vs.length == 0 { psPlace(PS_VAL, e, inst) } else { psOpaqueVal(e, inst, "builtin-bare") }
   }
   const rv = psVal(psRecv(cn.callFn), inst, cur)
   const el = psKidOf(rv, "[]")
@@ -655,11 +710,11 @@ function psBuiltinCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
   }
   if psHas(PS_SLOT_WRITES, psRecvProp(cn.callFn)) {
     if vs.length > 0 { psJoin(el, vs[vs.length - 1]) }
-    return psOpaqueVal(e, inst)
+    return psOpaqueVal(e, inst, "builtin-result")
   }
   if psHas(PS_SLOT_READS, psRecvProp(cn.callFn)) { return el }
   for v in vs { psJoin(el, v) }
-  return psOpaqueVal(e, inst)
+  return psOpaqueVal(e, inst, "builtin-result")
 }
 
 function psHas(xs: string[], s: string): boolean {
@@ -674,11 +729,14 @@ function psBuild() {
   PS = pcNew()
   PM = pmNew()
   psOpaque = []
+  psOpaqueWhy = []
   psArgCallee = []
   psArgPlace = []
   psLoopLabel = []
   psLoopPlace = []
   psReached = Map()
+  psUnknownNames = Map()
+  psUnknownRows = []
   psInstIx = Map()
   psInstCount = 2
   psWalked = Map()
@@ -719,11 +777,26 @@ function psBuild() {
     psWalkFn(psWorkFn[w], psWorkInst[w])
     w = w + 1
   }
+  // A method some unnamed call may run takes anything as its parameters.
+  let u = 0
+  while u < psWorkFn.length {
+    const uf = nodeAt(psWorkFn[u])
+    if (
+      uf is FuncDecl
+      && (psUnknownNames[uf.fnName] ?? false)
+      && methodFnOfDecl(psWorkFn[u]) == psWorkFn[u]
+    ) {
+      for pp in uf.fnParams {
+        psOpaqueAt(psPlace(PS_BIND, pp, psWorkInst[u]), "method-unresolved")
+      }
+    }
+    u = u + 1
+  }
   // A call through a value whose class holds no function returns an opaque value, never an empty one.
   freeze(PM, PS)
   for cp in psCallPlace {
     if cp >= 0 && members(PM, pcFind(PS, cp), "fn").length == 0 {
-      psOpaqueAt(psKidOf(cp, "r"))
+      psOpaqueAt(psKidOf(cp, "r"), "value-call-empty")
     }
   }
   for rt in psOpaqueRoots() { memberAdd(PM, rt, "fn", -1) }
@@ -854,6 +927,60 @@ function psCalleeText(e: i32): string {
   }
 }
 
+const PS_SPELLING: string[] = [
+  "builtin-bare", "builtin-result", "value-call-empty", "callee-not-fn",
+]
+
+// Per class root, the reasons it is opaque: its own places' reasons, then whatever reaches it as
+// a slot of an opaque class or an argument handed to one, closed to a fixpoint.
+function psWhyByRoot(): {[i32]: string[]} {
+  const out: {[i32]: string[]} = Map()
+  const work: i32[] = []
+  let i = 0
+  while i < psOpaque.length {
+    const r = pcFind(PS, psOpaque[i])
+    if psWhyAdd(out, r, [psOpaqueWhy[i]]) { work.push(r) }
+    i = i + 1
+  }
+  let changed = true
+  while changed {
+    while work.length > 0 {
+      const r = work.pop()
+      const ws = out[r] ?? []
+      for _k, q in pcKids(PS, r) {
+        const rq = pcFind(PS, q)
+        if psWhyAdd(out, rq, ws) { work.push(rq) }
+      }
+    }
+    changed = false
+    let a = 0
+    while a < psArgCallee.length {
+      const rc = pcFind(PS, psArgCallee[a])
+      const ra = pcFind(PS, psArgPlace[a])
+      if psWhyAdd(out, ra, out[rc] ?? []) {
+        work.push(ra)
+        changed = true
+      }
+      a = a + 1
+    }
+  }
+  return out
+}
+
+// Adds reasons `ws` to root `r`'s; true when one of them is new.
+function psWhyAdd(out: {[i32]: string[]}, r: i32, ws: string[]): boolean {
+  const have = out[r] ?? []
+  let grew = false
+  for w in ws {
+    if !psHas(have, w) {
+      have.push(w)
+      grew = true
+    }
+  }
+  out[r] = have
+  return grew
+}
+
 // Whether frame `fr` is a named function no call or value names, nor any importer.
 function psUncalled(fr: i32): boolean {
   const f = if fr >= 0 && fr < P.nodes.length { nodeAt(fr) } else { null }
@@ -933,6 +1060,9 @@ function placeSigBuild(): i32 {
   let missing = 0
   let skipped = 0
   const unions = psUnions()
+  const whys = psWhyByRoot()
+  let bySpelling = 0
+  const whyCount: {[string]: i32} = Map()
   const detail: string[] = []
   let i = 0
   while i < psCallIx.length {
@@ -944,6 +1074,16 @@ function placeSigBuild(): i32 {
     } else if cn is Call {
       const today = psSorted(callFnValueDecls(cn))
       const mine = setOf(psCallPlace[i])
+      if psHasI(mine, -1) {
+        // An opaque class, by the reasons its own places carry (`propagated` when none do).
+        const ws = whys[pcFind(PS, psCallPlace[i])] ?? ["propagated"]
+        let spelled = false
+        for w in ws {
+          whyCount[w] = (whyCount[w] ?? 0) + 1
+          if psHas(PS_SPELLING, w) { spelled = true }
+        }
+        if spelled { bySpelling = bySpelling + 1 }
+      }
       const tOpen = today.length == 0
       const mOpen = psHasI(mine, -1)
       let kind = ""
@@ -1034,6 +1174,8 @@ function placeSigBuild(): i32 {
       + i32ToStr(empty)
       + " empty-uncalled="
       + i32ToStr(uncalled)
+      + " opaque-by-spelling="
+      + i32ToStr(bySpelling)
       + " open-instance-calls="
       + i32ToStr(psOpenCalls)
       + " instances="
@@ -1045,7 +1187,13 @@ function placeSigBuild(): i32 {
       + " walks="
       + i32ToStr(psWalks),
   )
+  let why = "opaque-why"
+  for w in psSortedStrs(whyCount.keys()) {
+    why = why + " " + w + "=" + i32ToStr(whyCount[w] ?? 0)
+  }
+  psRows.push(why)
   for d in psSortedStrs(detail) { psRows.push(d) }
+  for d in psSortedStrs(psUnknownRows) { psRows.push(d) }
   return psRows.length
 }
 

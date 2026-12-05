@@ -31,13 +31,17 @@ another.
   imported or exported binding, an exported function's parameter, and what an imported function is
   handed and returns are opaque (its body is not walked), and so is what an opaque class holds or an
   open instance is handed or returns. A value no move gives a place is opaque, never empty. A
-  method call reads its receiver the same way through `.` and `?.`. A spread delivers its
+  method call reads its receiver the same way through `.` and `?.`; a `?.` callee is a built-in,
+  a field of the receiver's record, or the method the binder recorded, and any other is not
+  guessed: every method of that name takes opaque parameters. A spread delivers its
   argument's elements; a rest argument reaches the walk packed as a list literal. No reader falls back to a type-fitting set.
 - **Audit:** `$VL_PLACE_SIG=1` prints `setOf` against today's per-binding sets at every call
   through a value, beside a control that walks every function at one instance. The control
   separates an instance split from a missed move only where today's answer is known. A move both
   walks miss shows as an empty set (counted apart, and apart again inside an uncalled function), or,
-  where its class has another member and today's answer is open, not at all.
+  where its class has another member and today's answer is open, not at all; and a call the callee
+  producer reads as a direct call is not audited. Each opaque call is counted by the reason its
+  class is opaque, and a reason that is a spelling the walk reads no move for is counted apart.
 - **Readers:** call-result typing (the join of each member's result at the call's argument types),
   the slot, set, choice and `let` judges, write effects (`compiler/check_write_effects.vl:fnWriteEffects`),
   and the sharing check's freshness question, all through `setOf`.
@@ -47,8 +51,18 @@ another.
 ## How it would be built
 
 1. Built: the check walker, its member tables, `setOf`, the boundary cut and the order control.
-   Left for step 2: a callback handed to a built-in other than a named slot read or write joins
-   the receiver's elements, which widens their class with members of another type.
+   Left for step 2, each costing precision only (the audit counts them as opaque by spelling, and
+   step 2 explains each before a reader switches):
+   - a callback handed to a built-in other than a named slot read or write joins the receiver's
+     elements, which widens their class with members of another type;
+   - the result of a built-in other than a named slot read (`builtin-result`), and what a bare
+     built-in is handed or returns (`builtin-bare`), are opaque;
+   - a call through a value whose class holds no function returns an opaque value
+     (`value-call-empty`);
+   - a `?.` method call the binder did not record, on a receiver whose type is not a record, is
+     not guessed: every method of that name takes opaque parameters (`method-unresolved`).
+   The walker takes a `.` call's callee from the callee producer, so it inherits that producer's
+   name fallback, which can answer a field call with a same-named method of another type.
 2. Switch the readers. This deletes the co-producers and the arms that replace a set:
    - the co-producers `compiler/check_callee.vl:callFnValueDecls` and its target walks, the set
      half of `compiler/check_fn_tag.vl:fnTagDecide`, and `compiler/check_elab_cap.vl:elabFnSetOf`
