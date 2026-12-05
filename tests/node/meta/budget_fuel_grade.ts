@@ -251,7 +251,7 @@ async function checkout(): Promise<string> {
   const dir = await mkdtempSync(join(tmpdir(), "fuel_base_"));
   await mkdirSync(`${dir}/scripts`);
   await mkdirSync(`${dir}/compiler`);
-  for (const f of ["self-compile-time.sh", "self-compile-gc.sh"]) {
+  for (const f of ["self-compile-time.sh", "self-compile-gc.sh", "ci-merge-base.sh"]) {
     await copyFileSync(`${ROOT}scripts/${f}`, `${dir}/scripts/${f}`);
   }
   await writeFileSync(`${dir}/deno.json`, "{}\n");

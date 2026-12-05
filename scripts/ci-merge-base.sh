@@ -8,6 +8,7 @@
 # In a shallow checkout it first fetches master and deepens HEAD's own history, narrowly: a bare
 # `git fetch --deepen` fetches every branch (83 s against 2.5 s, #11851). Locally a stale
 # origin/master is still a valid base, only an older one: `git fetch origin master` first for today's.
+# Kind: ci
 set -uo pipefail
 if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
   git fetch --no-tags --depth=100 origin master:refs/remotes/origin/master >/dev/null 2>&1 || true

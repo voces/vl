@@ -314,9 +314,9 @@ run "phase state"              "$VL" run scripts/phase-state-census.vl --compile
 # or its local does not hold, fails; `row fit` rows (D18077) may only fall against
 # scripts/row-fit-baseline.txt. The sweep runs it over the census population (`--all`).
 run "row fit"                  env VL="$VL" scripts/row-fit-check.sh --compiler "$SEED"
-# The architecture RATCHETS (review P2): five counts of code the lanes retire, against
-# scripts/arch-ratchets-baseline.txt; any count that rises fails. `$VL_BIN` is the host it spawns.
-run "arch ratchets"            env VL_BIN="$VL" "$VL" run scripts/arch-ratchets.vl --compiler "$SEED" -- --check
+# The architecture RATCHETS (review P2): counts of code the lanes retire, against the same counts
+# at the merge-base; a rise fails unless this change's scripts/ratchet-ledger.d/ entry names it.
+run "arch ratchets"            env VL_BIN="$VL" scripts/arch-ratchets-check.sh --compiler "$SEED"
 # No Python anywhere in the tree: a tracked .py file or a python invocation in a script fails.
 run "no-python"                "$VL" run scripts/no-python.vl
 # No `emitter state` row: lane L7's invariant (`emitter-state-audit.vl --check`, 0 never-cleared)
