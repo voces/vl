@@ -2,7 +2,13 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `list-elem-fact`
 
-**Status:** planned
+**Status:** planned. Today two producers answer whether an empty literal is still open: the join
+and solo rows (`compiler/check_open_join.vl:openJoinTagNode`) and the statement-return walk
+(`compiler/check_operators.vl:listTestReturnOpen` with `compiler/wasmEmit.vl:listLitIsOpen`), which
+answers a literal a function returns from a statement. The rows cannot answer that literal because
+the return's replay joins pin the joined member before the rows settle. Both producers are deleted
+by step 2 below, the emit-side fact. Known gaps: the rows' write test asks a binding rather than each
+value it held, and reads a binary operand or a callee's narrowing at the joined element.
 
 **Invariant.** Every class of list allocations joined by moves has one element fact, "none yet"
 or the join of its writes, decided once at emit over whole-program IR by FNREP's class analysis.
@@ -30,12 +36,14 @@ Two readers of one list disagreeing on whether it has been written.
 
 ## How it would be built
 
-The flow half lands first: the members and the decision in `ir_fnrep.vl`, then its readers.
+The flow half lands first: step 1, the members and the decision in `ir_fnrep.vl`; step 2, its
+readers, the emit-side fact.
 Until every reader is built, the walk runs for a program only where the check typed an `is` test of
 a list type (`compiler/symbols.vl:listIsTestSeen`); that gate goes when the walk is gated on the
 readers themselves. "None
 yet" as a real type (INST's empty-list element) is the type half and lands later. It deletes
-`compiler/wasmEmit.vl:listLitIsFixed`, `compiler/check_open_join.vl:openJoinTagNode`,
+`compiler/wasmEmit.vl:listLitIsFixed`, `compiler/wasmEmit.vl:listLitIsOpen`,
+`compiler/check_open_join.vl:openJoinTagNode`, `compiler/check_operators.vl:listTestReturnOpen`,
 `compiler/wasmEmit.vl:neverOpenPlanOf`, `compiler/wasmEmit.vl:emitListOpenTest`,
 `compiler/ir.vl:LE_FIT_OPEN`, `compiler/symbols.vl:listIsOpenOnly`,
 `compiler/check_open_join.vl:openSoloNote` (the join and solo rows), the per-instance list `is` settle
