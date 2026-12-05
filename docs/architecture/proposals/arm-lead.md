@@ -50,13 +50,12 @@ cause, field order is.
 The build, one step each:
 
 1. **One delivery bank.** The checker's box-destination stamps (`ctxTyStamp` and `recordBoxTy`,
-   read through `holeBoxTyAt`) already record each node's union destination, per instance. They
-   are stale where the IR is not: at a generic call's argument the stamp holds the template's
-   open type (`R | T`), and at a folded `??` the pre-fold source (`U`). The per-instance
-   destination the IR delivers at is the right one. So the bank is filled from the IR's own
-   deliveries, the type pairs `unionRetagged` decides, recorded per instance before layout, and
-   `armLeadBuild` reads that, not the stamps. The retag's deliveries and the lead's are then one
-   bank.
+   read through `holeBoxTyAt`) record each node's union destination, per instance, before any row
+   is minted, and `armLeadBuild` reads them, a union source expanded into its record arms. The
+   IR's retag is decided later, after layout, so it cannot be the bank. Where a stamp is stale (a
+   generic call's argument holds the template's open type, a folded `??` the pre-fold source), a
+   lead can be missing. The IR's retag then finds no supertype chain, and step 5 refuses it,
+   loudly. `irVerify` asserts that every record retag pair exists or was refused.
 2. **An order-free variant key.** `compiler/emit_variant_sig.vl:variantSig` builds the signature
    from the row's field order today, and `variantTagKey`, `assignTags`, `buildVariantTwins`'
    literal fold and `variantFieldLayoutEq` read it. It becomes the sorted field names and their
@@ -67,7 +66,17 @@ The build, one step each:
 3. **An arm may lead.** The variant-row sites that lay out by name today (`emit_collect.vl`'s
    arm rows) lay out by `rowFieldOrder`, so a shape that is itself an arm leads with its widest
    arm like any other shape. `buildStructSupers` already declares arm rows as supertypes
-   (`armSuperOf`).
+   (`armSuperOf`). The variant table is laid out in that same order, so a variant's table index
+   stays its heap field index: the one mapping from variant index to row field index is the
+   identity, and no positional reader changes. The readers that compare two layouts keep working:
+   - a struct row against a variant matches fields by name (`structIdxMatchesVariantIdx`,
+     `structIdxConvertsToVariantIdx`), so field order does not enter;
+   - two variants compared positionally (`variantFieldLayoutEq`, `variantRowsTagEqual`) are
+     twins, which share one lead by step 2's twin rule, so their orders agree.
+
+   A permutation function that every reader routes through was not taken. About fifteen
+   `struct.get` sites and twenty per-field accessors read a variant field by its table index,
+   and each would become a call through it.
 4. **No widest arm: own tag, read by width.** A shape whose arms no single row extends (`P1 = {k}`
    and `P2 = {j}` both taking `R = {j, k}`) keeps its own tag in the destination box. A box read at
    record arm `A` then accepts every module tag whose variant is assignable to `A`: the width set
