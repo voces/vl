@@ -21,6 +21,16 @@ loads them (coordinator process ruling, 2026-12-04):
 * before instrumenting the compiler, writing an emit probe, or reading wasm:
   [`docs/internals/rules-debugging.md`](docs/internals/rules-debugging.md).
 
+## Direction
+
+* (coordinator ruling, 2026-12-04, from the owner's stated goals) The goals are soundness by
+  construction, a performant compiler and generated code, quality inference, and high velocity.
+  (1) **Families, not rows**: a compiler PR names the family it makes correct by construction and
+  the one mechanism; rows are acceptance sets; a single-row fix only for clause 1 with no step in
+  reach, and that PR files the family. (2) **Generalise first**: no per-spelling arms, no parallel
+  rewrite of a pass. (3) **Lines are a signal, not a gate**: report +A/-D and what is superseded.
+  (4) **Perf is a goal**, general and measured. (5) **Velocity**: no new gate.
+
 ## Rulings — nothing waits on the owner
 
 * **The coordinator rules** on every process and design question: gates, baselines, open
@@ -94,7 +104,8 @@ Why: [evidence](docs/internals/working-rules-evidence.md#disk).
 * What earns a place in the gate: `docs/internals/testing-strategy.md` — a check stays while it
   catches a breakage nothing else catches (kill matrix, `scripts/kill-matrix/`); a redundant one is
   deleted with its intent folded into a survivor.
-* **Byte identity is not a gate** (coordinator ruling, 2026-11-26); behaviour is, through each
+* **Byte identity is not a gate** (coordinator ruling, 2026-11-25; DECISIONS.md, "Byte identity with
+  legacy stops being a gate"); behaviour is, through each
   program's pinned output (the corpus oracle, the distilled corpus, the filed witnesses, the
   probes) and ready-check's sweep. A case that prints carries `@run`: `@log` alone is unread.
 * **`scripts/gate.sh` runs the whole ladder and is the thing to run.** The full gate refuses inside
@@ -113,13 +124,17 @@ The parts:
    suites are `node --test` files under `tests/node/` (gate.sh's `node tests` row).
 3. `scripts/self-compile-pair.sh` (the fixpoint) and `scripts/lint-self.sh`, plus **`deno lint`** whenever a `.ts`
    file changes (`lint-self.sh` does not cover it; watch `no-import-prefix` and
-   `no-unversioned-import`). **No test under `tests/` imports an assertion library**; failures
+   `no-unversioned-import`), and `deno check compiler/*.ts` when a `compiler/*.ts` leaf changes
+   (CI's `ci` job runs it; `gate.sh` does not). **No test under `tests/` imports an assertion library**; failures
    `throw new Error` with want/got.
 4. `scripts/rep-fuzz-check.sh` — **mandatory** for anything touching the rep layer or the interner.
 5. **`scripts/silent-sweep/distilled/regress.vl`**: `cells/` (derived, one per behavioural class)
    plus `named/` (curated cells a regression named). It exits non-zero when a `runs` cell stops
    running, when a floor-set cell goes silent, and under `--verify-fresh` (gate.sh passes it on
    master) when any cell moves; other movements are printed and read.
+6. `scripts/mono-tyaram-grid.sh` for monomorphizer changes. Not a gate row: its cells are
+   `regress.vl`'s `mono-tyaram` floor set, and the script is the on-demand and sabotage
+   instrument for the class (its header).
 
 * The census, the corpus files and named sets: [`rules-census.md`](docs/internals/rules-census.md).
   The seed-size, generated-code, self-compile fuel, architecture and late-demand ratchets:
