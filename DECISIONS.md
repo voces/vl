@@ -14809,3 +14809,27 @@ concrete value is a tag test, then the payload.
   size check, then a lookup per key, recursing on the value pair); otherwise they wait.
 
 **Ruled by** the owner (2026-12-04), both rulings, relayed by the coordinator.
+
+## Function place classes are a check-time fact with one producer (`place-sig`) — FNREP-9
+
+The functions a call through a held value may run are decided once, at check, by one class
+analysis over the module's moves (`setOf`). Call-result typing, write effects and the sharing
+check's freshness question all read it; storage stays FNREP's emit-time decision.
+
+- Why at check: a call's result type is part of the program's static meaning. A type deferred to
+  emit would let the check accept a consumer it has not typed, which is clause 1 by construction.
+  A "maybe" type taken from every function whose type fits is sound but non-local: an unrelated
+  declaration could change a call's type elsewhere.
+- One producer: the existing per-binding target walks (`callFnValueDecls`), the type-carried set
+  (`elabFnSetOf`) and `fnTagDecide`'s set half become readers of `setOf` and are deleted in its
+  reader switch. A type-fitting set used beside `setOf` for effects would have been a second
+  producer: an architecture review of the proposal found that, and the first draft was amended.
+- Places are per instance (per call signature for a hole or generic parameter), never per
+  template, so one generic's callers do not join their members.
+- Module boundary: sets are module-local. An exported or imported place is seeded with its
+  declared type's fitting set, or is opaque where an import can supply a member, so a module's
+  check depends only on its source and its imports' interfaces and the cache keys do not change.
+- The union-find is one module shared with FNREP's emit walk and the list-element fact.
+
+**Ruled by** the coordinator (2026-12-04, amended 2026-12-05 on the architecture review). The
+owner may overrule.
