@@ -280,6 +280,21 @@ map literal and set-body port out of `wasmEmit.vl` is worth doing as legacy reti
 perf. The self-compile's allocation count is not where its wall goes; the lane's next ranking is by
 fuel, over the self-compile and user code together.
 
+**Record-list flattening for every build: parked too (coordinator, 2026-12-04).** The proposal was to
+move `-O`'s list flattening (inline-records-design.md §7) into the IR for plain builds. Measured first,
+with flattening isolated by `VL_OPT_NO_FLAT=1` (program fuel, `vl run`, three wall runs each):
+
+| bench | plain fuel | `-O` no-flat fuel | `-O` flat fuel | flat vs no-flat | wall no-flat / flat (s) |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `arrays/struct-aos` | 12.55G | 12.04G | 17.07G | +42% | 1.24 1.25 1.23 / 1.30 1.80 1.81 |
+| `collections/struct-array-scan` | 6.14G | 6.08G | 9.31G | +53% | 0.52 0.67 0.72 / 0.82 0.79 0.62 |
+| `collections/live-set-churn` | 3.08G | 2.18G | 2.78G | +28% | 0.20 0.21 0.24 / 0.17 0.18 0.18 |
+
+Soundness was never the obstacle: §1's type-level rule (never written, no `===`, a leaf, no boundary)
+makes a copy indistinguishable from a share. Cost is: flattening trades three bounds-checked reads and
+an index select per element for locality, and wins only on a pointer chase over a large live set.
+Moving it into every build would spread a measured regression; `-O`'s own case is D18494.
+
 ## 7. Dead-function elimination's cost (#11214), measured and not landed
 
 #11214 cost **+0.806G** of self-compile L2 fuel (+0.69%). It was measured from named seeds built from #11214 and its parent by one compiler, each compiling the same tree. The self-compile output shrinks by only **464 bytes**. The whole rise is `dfeLiveSlots`:

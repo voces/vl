@@ -30,6 +30,15 @@ loads them (coordinator process ruling, 2026-12-04):
   reach, and that PR files the family. (2) **Generalise first**: no per-spelling arms, no parallel
   rewrite of a pass. (3) **Lines are a signal, not a gate**: report +A/-D and what is superseded.
   (4) **Perf is a goal**, general and measured. (5) **Velocity**: no new gate.
+* **`architecture-reviewer` is required** (coordinator ruling, 2026-12-05) on every new or changed
+  page under `docs/architecture/proposals/`, and on every compiler PR that ADDS a producer, a
+  mechanism or an arm; quote its verdict in the PR body. Not required for deletion-only or
+  merge-of-arms PRs, docs or scripts. A PER-ROW verdict does not block: it needs the coordinator's
+  ruling, with the reviewer's "smallest change" quoted. Why: soundness by construction; the check
+  costs an agent run, not CI time, and scoping it to additions keeps deletions fast.
+* **New rows name their mechanism; a row with none proposes one in `docs/architecture/proposals/`.**
+  The spec is [`docs/architecture/`](docs/architecture/README.md), one page per mechanism
+  (coordinator ruling, 2026-12-04).
 
 ## Rulings — nothing waits on the owner
 
@@ -58,6 +67,18 @@ loads them (coordinator process ruling, 2026-12-04):
 
 Why: [evidence](docs/internals/working-rules-evidence.md#std-review).
 
+## Spec rules get a second pass — required (coordinator ruling, 2026-12-05)
+
+* **A PR that adds or changes a spec rule** (a `Ruling:` line, a new construct, or changed
+  semantics in `docs/spec/`) **MUST be reviewed by the `spec-reviewer` agent**, and its verdict is
+  quoted in the PR body. Not required for Status lines, example re-grades, links or typos. Rubric
+  and procedure: `.claude/agents/spec-reviewer.md`; languages: `docs/spec/REFERENCE-LANGUAGES.md`.
+* **UNSOUND blocks.** SOUND WITH NOTED DEVIATIONS passes when the PR lists the deviations.
+* Item (a)'s search for earlier rulings on the same construct, and its check that each `Ruling:`
+  line credits who ruled, are mandatory steps.
+* Why (coordinator's reasoning): on calibration it found real errors in three rule sets already
+  written, including uncited owner rulings, misattributed rulings and cross-chapter contradictions.
+
 ## Function-storage arms are frozen (coordinator ruling, 2026-11-30; plan #11060)
 
 * **No new holder-position, delivery-position or per-reader fallback arm** in `check_fn_tag.vl`,
@@ -83,6 +104,10 @@ Why: [evidence](docs/internals/working-rules-evidence.md#std-review).
   says the resolution was mechanical. The reviewer
   reruns only a reading it disputes and otherwise takes the lane's and the queue's. The queue proves
   the merged tree with the full gate. A non-mechanical change after a review OK needs a re-OK.
+* **No catch-up re-merge.** A READY PR re-merges master only when GitHub reports a conflict;
+  master moving is no reason to re-merge or re-push. Master's push CI and `ci-bisect` check the
+  merged tree, and a squash that reds master is reverted at once (coordinator ruling, 2026-12-05:
+  catch-up re-proofs were 22% of CI, about 4,750 job-minutes a day; `merge-queue.md`).
 
 Why: [evidence](docs/internals/working-rules-evidence.md#agent-concurrency).
 
@@ -130,8 +155,9 @@ The parts:
 4. `scripts/rep-fuzz-check.sh` — **mandatory** for anything touching the rep layer or the interner.
 5. **`scripts/silent-sweep/distilled/regress.vl`**: `cells/` (derived, one per behavioural class)
    plus `named/` (curated cells a regression named). It exits non-zero when a `runs` cell stops
-   running, when a floor-set cell goes silent, and under `--verify-fresh` (gate.sh passes it on
-   master) when any cell moves; other movements are printed and read.
+   running, when a floor-set cell goes silent, when the baseline records a clause-1 outcome, and
+   under `--verify-fresh` (gate.sh passes it on master) when any cell moves; other movements are
+   printed and read.
 6. `scripts/mono-tyaram-grid.sh` for monomorphizer changes. Not a gate row: its cells are
    `regress.vl`'s `mono-tyaram` floor set, and the script is the on-demand and sabotage
    instrument for the class (its header).
@@ -139,6 +165,11 @@ The parts:
 * The census, the corpus files and named sets: [`rules-census.md`](docs/internals/rules-census.md).
   The seed-size, generated-code, self-compile fuel, architecture and late-demand ratchets:
   [`rules-ratchets.md`](docs/internals/rules-ratchets.md).
+* **The architecture ratchets measure the change's base** (`scripts/arch-ratchets-check.sh`, base
+  `git merge-base HEAD origin/master`; `git fetch origin master` first locally). There is no committed
+  baseline to write: a rise is named, with its exact delta, in an entry the PR adds under
+  `scripts/ratchet-ledger.d/`. The conflict source was a shared committed line, and measuring the base
+  removes it by construction (coordinator ruling, 2026-12-05).
 
 Why: [evidence](docs/internals/working-rules-evidence.md#gates).
 
@@ -156,7 +187,8 @@ Why: [evidence](docs/internals/working-rules-evidence.md#gates).
   and `--sites` the headline; when they disagree the probe is right, and `--sites` reaching zero is
   not clause 2 being met.** Grade a capability change on the probe runner AND `--sites`. Add a probe
   when you find a gap; each ZERO row in `--sites` needs a hand-written probe.
-* The corpus holds no emit reject and no clause-1 cell, so `regress.vl` only reports losses; open
+* The corpus holds no clause-1 cell (regress.vl refuses one in its baseline); its loud emit-reject
+  cells each name an open row. `regress.vl` reports losses; open
   work is `scripts/inventory/ls.vl -- --status open` and the capability probes. A lane briefed off a
   corpus family count re-runs `regress.vl` first. A rising `runs` is not the whole answer.
 * **Read a gate by its exit code or its summary line, never by `tail -1`** (`lint-self.sh` passes

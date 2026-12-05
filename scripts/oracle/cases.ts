@@ -147,9 +147,9 @@ export function loadFnTys(): Map<string, Map<string, string>> {
 
 // The adoption and function-type rows the compiler reports over the @run cases that can read them,
 // as each file's lines: a multi-file case's under the module file each row names.
-function compilerFacts(): { adoptions: string[]; fnTys: string[] } {
+function compilerFacts(): { adoptions: string[]; fnTys: string[]; rows: CaseRow[] } {
   // The cases whose run looks a function's type up, and only those keys, are what fntys.txt holds.
-  caseVerdicts();
+  const rows = caseVerdicts();
   const paths = [...walk(ROOT)].filter(({ path, multi }) => {
     const src = readFileSync(path, "utf8");
     if (multi) { const d = parseDirectives(src); return d.mode === "run" && !d.skip; }
@@ -161,13 +161,20 @@ function compilerFacts(): { adoptions: string[]; fnTys: string[] } {
   }).map(({ path }) => path);
   const out = mkdtempSync(join(tmpdir(), "oracle-adopt-"));
   try {
-    const r = spawnSync("scripts/vl-host/target/release/vl", ["run", "--compiler", "build/vl-compiler.wasm", "--batch", "--key-by-path", "--case-timeout", "30", "--out-dir", out, ...paths], {
+    // One batch per slice of the cases, $VL_JOBS (default 4) at once: a single batch compiled them
+    // one after another, about two thirds of this check's wall. Rows carry their case path and the
+    // results are sorted below, so the slices' order does not reach the files.
+    const jobs = Math.max(1, Math.min(Number(process.env.VL_JOBS) || 4, paths.length));
+    const per = Math.ceil(paths.length / jobs);
+    for (let i = 0; i < jobs; i++) writeFileSync(join(out, `list${i}`), paths.slice(i * per, (i + 1) * per).join("\0"));
+    const batch = `scripts/vl-host/target/release/vl run --compiler build/vl-compiler.wasm --batch --key-by-path --case-timeout 30 --out-dir "$1/out$i"`;
+    const r = spawnSync("sh", ["-c", `for i in $(seq 0 $(($2 - 1))); do xargs -0 ${batch} < "$1/list$i" > "$1/log$i" 2>&1 & done; wait`, "fanout", out, String(jobs)], {
       env: { ...process.env, VL_CHECK_COST: "1", VL_STD: process.cwd() + "/std" },
       encoding: "utf8",
-      maxBuffer: 1 << 30,
     });
     if (r.error) throw r.error;
-    const text = r.stdout + r.stderr;
+    let text = "";
+    for (let i = 0; i < jobs; i++) text += readFileSync(join(out, `log${i}`), "utf8");
     const lines: string[] = [], tys: string[] = [];
     // A row from an imported module names its file (`@lib.vl`); a multi-file case files it under
     // that sibling, and its names lose the merge's module suffix (`f$m123`, `"[]"@T$m123`). A row
@@ -192,7 +199,7 @@ function compilerFacts(): { adoptions: string[]; fnTys: string[] } {
       if (!askedFnTys.get(f)?.has(k)) continue;
       tys.push(`${f}\t${m[3]}\t${m[4]}\t${n}\t${m[6].trim()}`);
     }
-    return { adoptions: [...new Set(lines)].sort(), fnTys: [...new Set(tys)].sort() };
+    return { adoptions: [...new Set(lines)].sort(), fnTys: [...new Set(tys)].sort(), rows };
   } finally {
     rmSync(out, { recursive: true, force: true });
   }
@@ -254,6 +261,12 @@ export function cases(args: string[]): number {
       console.log(`oracle cases: ${file} ${stale.length ? "is stale; run --write-adoptions" : "matches the compiler"} (${want.length} line(s))`);
       if (stale.length) red = 1;
     }
+    // The same walk graded the cases' pins: a divergence cases-known/ does not file, or a filed
+    // one that no longer diverges, fails here too (it was tests/node/oracle_cases.ts's own pass).
+    const bad = checkCases(facts.rows, loadKnown());
+    for (const b of bad) console.log(b);
+    console.log(`oracle cases: ${facts.rows.length} @run cases graded; ${bad.length} pin problem(s)`);
+    if (bad.length) red = 1;
     return red;
   }
   const t0 = Date.now();
