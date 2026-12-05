@@ -2,25 +2,16 @@
 // and the checker symbols other phases import (L5, refactor-notes/2026-11-14-phase-products-design.md).
 // Kind: ratchet
 //
-//     vl run scripts/phase-state-census.vl [-- --check | --write-baseline | --list] [--root DIR]
+//     vl run scripts/phase-state-census.vl [-- --tsv | --list] [--root DIR]
 //
-// Per compiler module it counts three things. `hidden`: the module's `let`s some function saves
-// (`const L = G`) and then writes, so that the global carries an argument or a dynamic scope.
-// `cross`: the module's state written in one phase and read in another, or written by two phases.
-// `surface`: for a non-checker module, the checker symbols it imports, less the type-arena accessors
-// (`TY_ARENA_API`), which print as `arena`. `--check` exits 1 when any count is above
-// `scripts/phase-state-baseline.txt`, or a module it does not list has one; a count that fell
-// prints and passes. `--write-baseline` records the current counts.
-// A rise is named in its PR with its mechanism. A wrapper whose only purpose is to keep a checker
-// import off a module's `surface` is not allowed: reuse an export that already answers the
-// question, or import directly and name the rise (coordinator ruling, 2026-11-30).
-// Phases are assigned by file name (`phaseOf`). Run it from the checkout root.
-
-import { IoError, writeTextFile } from "std:fs"
+// Per compiler module it counts `hidden` (the module's `let`s some function saves, `const L = G`,
+// then writes), `cross` (state written in one phase and read in another, or by two) and `surface`
+// (for a non-checker module, the checker symbols it imports, less the `TY_ARENA_API` accessors,
+// which print as `arena`). `--tsv` prints `phase-<metric>` totals and `phase-<metric>:<file>` rows,
+// which scripts/arch-ratchets-check.sh grades against the change's base. A wrapper that only keeps a
+// checker import off `surface` is not allowed (coordinator ruling, 2026-11-30). Run from the root.
 import { programArgs } from "std:args"
 import { Utf8Error } from "std:utf8"
-import { exit } from "std:process"
-import { parseI32 } from "std:fmt"
 import { join, split, startsWith, trim } from "std:str"
 import { sort } from "std:array"
 import { die } from "./lib/common"
@@ -35,7 +26,6 @@ import {
 } from "./lib/ladder-walk"
 
 const TOOL = "phase-state-census"
-const BASELINE = "scripts/phase-state-baseline.txt"
 const METRICS = ["hidden", "cross", "surface"]
 
 // The type arena's structural accessors: a child, its openness or its pin, read by type id. They
@@ -665,29 +655,27 @@ function totalOf(m: {[string]: i32}): i32 {
   return t
 }
 
-function baselineText(c: Counts): string {
-  const out: string[] = [
-    "# phase-state counts per module: vl run scripts/phase-state-census.vl -- --write-baseline",
-  ]
+// What a metric's `--tsv` rows count.
+function whatOf(k: string): string {
+  if k == "hidden" {
+    return "globals a function saves and writes (hidden arguments)"
+  }
+  if k == "cross" { return "state written in one phase and read in another" }
+  return "checker symbols a non-checker module imports"
+}
+
+// The `--tsv` rows: each metric's total, then its per-module counts, modules sorted.
+function tsvRows(c: Counts): string[] {
+  const out: string[] = []
   for k in METRICS {
     const m = c.by[k] ?? Map()
+    const what = whatOf(k)
+    out.push("phase-\{k}\t\{totalOf(m)}\t\{what}")
     const files: string[] = []
     for f in m.keys() { files.push(f) }
     sort(files, strLess)
-    for f in files { out.push("\{k}\t\{m[f] ?? 0}\t\{f}") }
-  }
-  return join(out, "\n") + "\n"
-}
-
-function readBaseline(path: string): {[string]: i32} {
-  const out: {[string]: i32} = Map()
-  for l in split(readOrDie(TOOL, path), "\n") {
-    if l != "" && l[0] != '#' {
-      const p = split(l, "\t")
-      if p.length == 3 {
-        const n = parseI32(p[1])
-        out[p[0] + "\t" + p[2]] = if n is i32 { n } else { 0 }
-      }
+    for f in files {
+      out.push("phase-\{k}:\{f}\t\{m[f] ?? 0}\t\{what} in compiler/\{f}")
     }
   }
   return out
@@ -707,7 +695,7 @@ function main() {
     if a == "--root" && i + 1 < args.length {
       root = args[i + 1]
       i = i + 1
-    } else if a == "--check" || a == "--write-baseline" || a == "--list" {
+    } else if a == "--tsv" || a == "--list" {
       mode = a
     } else {
       die("\{TOOL}: unknown argument \{a}", 2)
@@ -715,7 +703,10 @@ function main() {
     i = i + 1
   }
   const c = census(root)
-  const path = "\{root}/\{BASELINE}"
+  if mode == "--tsv" {
+    for l in tsvRows(c) { print(l) }
+    return
+  }
   print("hidden \{totalOf(c.by["hidden"] ?? Map())} globals")
   print("cross \{totalOf(c.by["cross"] ?? Map())} tables")
   print(
@@ -723,42 +714,7 @@ function main() {
   )
   if mode == "--list" {
     for l in c.list { print(l) }
-    return
   }
-  if mode == "--write-baseline" {
-    const w = writeTextFile(path, baselineText(c))
-    if w is IoError { die("\{TOOL}: cannot write \{path} (\{w.msg})", 2) }
-    print("\{TOOL}: wrote \{path}")
-    return
-  }
-  if mode != "--check" { return }
-  const base = readBaseline(path)
-  let rose = 0
-  for k in METRICS {
-    const m = c.by[k] ?? Map()
-    for f in m.keys() {
-      const now = m[f] ?? 0
-      const was = base[k + "\t" + f] ?? 0
-      if now > was {
-        print(
-          "\{TOOL}: \{k} rose in compiler/\{f}: \{was} -> \{now} (vl run scripts/phase-state-census.vl -- --list names each)",
-        )
-        rose = rose + 1
-      }
-    }
-  }
-  for key in base.keys() {
-    const p = split(key, "\t")
-    const now = (c.by[p[0]] ?? Map())[p[1]] ?? 0
-    const was = base[key] ?? 0
-    if now < was {
-      print(
-        "\{TOOL}: \{p[0]} fell in compiler/\{p[1]}: \{was} -> \{now}; run --write-baseline in this PR",
-      )
-    }
-  }
-  if rose > 0 { exit(1) }
-  print("\{TOOL}: ok")
 }
 
 main()
