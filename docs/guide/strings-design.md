@@ -1,6 +1,6 @@
 # VL strings design — UTF-8 storage, a byte-indexed core, and code points by iteration
 
-> **Stale in part (2026-12-01).** "Context: what VL has today" still describes `array i32` storage, the B7b passage calls string accumulation unshipped (the loop builder, D6, shipped it), and `s.backwards()` exists in `std:str` as a reversed string. Measured exposure costs: `docs/internals/perf-review-2026-12.md` §1.
+> **Current state.** Strings are UTF-8, string accumulation is the loop builder (D6), and `s.backwards()` is in `std:str` as a reversed string; where "Context: what VL has today" and the B7b passage say otherwise, this note wins. Measured exposure costs: `docs/internals/perf-review-2026-12.md` §1.
 
 > Status: **SHIPPED.** Stage 2a (a heap type of its own), Stage 2b (the slice header and
 > O(1) views), **Stage 2c (UTF-8 storage and the byte-indexed surface)** and **Step 3 (the

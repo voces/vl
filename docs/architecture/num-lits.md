@@ -42,7 +42,9 @@ naming the value, whole or not; only a cast crosses kinds. For
 literal is admitted only when `f32` holds it exactly (`isF32AdoptingLitExpr`,
 `intLexemeIsExactF32`), so `16777217` is refused rather than silently changed. A float tree
 whose destination is `f32` is re-evaluated in `f32` arithmetic where it stands, not folded as a
-double and rounded again.
+double and rounded again. A literal is built at the width the checker gives the position that
+consumes it (a numeric-union member, a `const` reference's delivered type), not at one node type per
+literal; an emitter caller that computed the width itself would be a second producer of that fact.
 
 **Implicit conversion.** Between non-literal values, `numWidensName` is the lattice: the three
 lossless edges plus identity. Mixed arithmetic widens the narrower operand to the wider

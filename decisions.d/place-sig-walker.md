@@ -8,8 +8,11 @@
   imported function's body is not walked. A module's sets then depend only on its source and its
   imports' interfaces, and the cache keys do not change.
 - Instance identity is the callee with the closed key the instance-key shadow gives its call
-  (`ikCallKey`), the notion INST uses; an instance the check leaves open is not guessed, and what
-  it is handed or returns is opaque.
+  (`ikKeyIn`), the notion INST uses. A call relative to its enclosing declaration is keyed inside
+  the instance walking that declaration, with that instance's binding, as the shadow composes it;
+  a nested declaration's instance is also per instance of its enclosing frame, so a capture reads
+  the binding of the frame that declares it. An instance the check leaves open is not guessed, and
+  what it is handed or returns is opaque.
 - A value no move gives a place is opaque, never empty, so a move the walker misses costs precision
   and never correctness.
 - A method call's callee is the checker's (the banked member-call rung, else its member order on

@@ -45,16 +45,17 @@ print(-(m as i64)) // prints 2147483648
 
 In the first line `-m` is negated at `i32` and wraps, and then it is widened.
 
-> Ruling: owner 2026-10-04 (A), [DECISIONS.md §"Prefix operators bind tighter than `as`"](../../DECISIONS.md#prefix-operators-bind-tighter-than-as-owner-ruling-a-2026-10-04--d3629)
-> (D3629).
+> Why: Binding the prefix operator first lets the cast see the value the source spells: `-1 as u8`
+> is the constant -1, which no byte holds, and `-2147483648 as i32` is `i32`'s minimum. It is Rust's
+> order, the reading a Rust or C programmer expects.
 
 <a id="e1-4"></a>**E1.4** A type test `x is T` takes a whole cast chain on its left. A prefix `!` applies to
 the whole test: `!x is T` is `!(x is T)`, and `x as T is U` is `(x as T) is U`.
 
-```vl
-function f(x: i32 | string): boolean { return !(x is i32) }
-print(f(1))   // prints false
-print(f("a")) // prints true
+```vl layout
+function f(x: i32 | string): boolean { return !x is i32 }
+print(f(1))     // prints false
+print(f("a"))   // prints true
 ```
 
 <a id="e1-5"></a>**E1.5** Assignment binds loosest of all and is right-associative (E7).
@@ -98,8 +99,9 @@ function div(a: i32, b: i32): i32 { return a / b }
 print(div(-7, 2)) // prints -3
 ```
 
-> Ruling: owner 2026-09-07, [DECISIONS.md §"Integer overflow wraps by default; `MIN / -1`
-> still traps"](../../DECISIONS.md#integer-overflow-wraps-by-default-min---1-still-traps-owner-2026-09-07).
+> Why: Wrapping is what the Wasm add, subtract and multiply instructions do, and it is the
+> systems-language convention. Division has no wrapping form, and `MIN / -1` is the one quotient
+> that does not fit back in its width, so it traps as a zero divisor does.
 
 <a id="e2-4"></a>**E2.4** Float arithmetic is IEEE 754. A float division by zero gives an infinity or NaN.
 
@@ -118,7 +120,10 @@ print(7 % -2)     // prints 1
 print(-7.5 % 2.0) // prints -1.5
 ```
 
-> Ruling: owner 2026-09-04, [DECISIONS.md §"`%` over floats is the truncated remainder"](../../DECISIONS.md#-over-floats-is-the-truncated-remainder-rust--javascript--c-fmod-owner-2026-09-04).
+> Why: Integer `/` truncates toward zero, and a truncated `%` keeps `a == b * (a / b) + a % b` true
+> for a negative dividend, which a floored `%` would break. The floored result is recoverable as
+> `((a % b) + b) % b`, while the truncated one has no such rewrite, so truncation is the primitive,
+> as in Rust, JavaScript and C's `fmod`.
 
 <a id="e2-6"></a>**E2.6** `+` also joins two strings, and joins two lists of the same type into a new list.
 Neither operand is changed. `+` between a string and a number is refused. String
@@ -180,8 +185,9 @@ print(a == b)   // refused: cannot compare i64 with f64
 
 Comparing maps and sets regardless of order fixes a meaning: it is one-way.
 
-> Ruling: owner 2026-12-04, [DECISIONS.md §"A union is equatable when every member is; maps compare
-> as key sets"](../../DECISIONS.md#a-union-is-equatable-when-every-member-is-maps-compare-as-key-sets-owner-rulings-2026-12-04--issues-8). Sets: coordinator 2026-12-05, the same reasoning.
+> Why: `==` compares by value, and a map is a set of key-value pairs and a set a set of members, so
+> insertion order does not matter. Wrapping a number in a union never changes whether or how it
+> compares: only a pair that meets without loss compares, by value at the wider type.
 
 > Status: `==` on two maps or two sets is refused today (D18495); for a set the message calls it
 > a map.
@@ -237,13 +243,19 @@ function f(c: boolean): i64 | f64 {
 print(f(true) < f(false))   // refused: operator '<' over i64 | f64 and i64 | f64 mixes the members i64 and f64
 ```
 
-> Ruling: owner 2026-09-30, [DECISIONS.md §"Runtime numbers of different types join as a union,
-> and operators dispatch per member"](../../DECISIONS.md#runtime-numbers-of-different-types-join-as-a-union-and-operators-dispatch-per-member-owner-ruling-2026-09-30--d3345-d3363-d3449-d3450); coordinator 2026-12-05 (string and literal-union ordering).
+> Why: Two runtime numbers of different types join as their union rather than widening, so the value
+> keeps the one fact an annotation would have kept: which type it is. An operator over the union
+> computes at each member's own type, so `i64 | f64` stays exact, and a pair the scalar rule refuses
+> refuses the whole operator.
 
 <a id="e3-4"></a>**E3.4** `===` and `!==` compare reference identity (one `ref.eq`). They take a record, a list, a
 map, a function value, or a nullable of one; on a scalar or a `string` they are a check error
-pointing at `==` (DECISIONS.md, "Referential identity is `===`/`!==`"). `==` on two function
+pointing at `==`. `==` on two function
 values is refused, pointing at `===` ([types.md §T8.4](types.md#t8-4)).
+
+> Why: Identity is its own operator so `==` can stay value equality. A `string` has no identity a
+> program can rely on, because sharing literals and concatenation results is the compiler's choice,
+> so `===` on it is refused and points at `==`.
 
 ## <a id="e4"></a>E4. Logical operators
 
@@ -254,6 +266,9 @@ condition must be a `boolean`.
 const n = 1
 if n { print(1) }   // refused: if-condition: expected boolean, got 1
 ```
+
+> Why: Logical operators are symbols, and `!` is the one negation token for values, types and type
+> tests, so there is no `not` keyword.
 
 <a id="e4-2"></a>**E4.2** `&&` and `||` evaluate their right operand only when the left one does not decide
 the result.
@@ -308,8 +323,9 @@ const x: i32 = 1
 print(x << 32)   // refused: shift count 32 is out of range for an i32 operand (0 to 31)
 ```
 
-> Ruling: [DECISIONS.md §"A tree of integer literals takes a 64-bit destination's width, and
-> a literal shift count must be below the operand's"](../../DECISIONS.md#a-tree-of-integer-literals-takes-a-64-bit-destinations-width-and-a-literal-shift-count-must-be-below-the-operands-2026-09-26--d2709-d2710) (D2709, D2710).
+> Why: Wasm takes a shift count modulo the operand's width, so a constant count at or above it would
+> silently mean a different shift; Rust and Go refuse it too. The check runs after a literal tree
+> has taken its destination's width, so `const a: i64 = 1 << 40` is accepted.
 
 ## <a id="e7"></a>E7. Assignment
 
@@ -324,8 +340,8 @@ print(a) // prints 5
 print(b) // prints 5
 ```
 
-> Ruling: [DECISIONS.md §"Assignment is an expression yielding its right-hand side"](../../DECISIONS.md#assignment-is-an-expression-yielding-its-right-hand-side)
-> (2026-06).
+> Why: Assignment yields its value so a loop can assign and test in one condition, as in `while (line = next()) != ""`.
+> The C mistake `if (x = 5)` is mostly prevented because a condition must be a `boolean`.
 
 <a id="e7-2"></a>**E7.2** Every arithmetic, bitwise and shift operator has a compound form: `+= -= *= /= %=`,
 `&= |= ^=`, `<<= >>= >>>=`. `x op= e` means `x = x op (e)`, with the same operand rules.
@@ -401,9 +417,11 @@ print(trunc(2.7) as! i32)  // prints 2
 print(floor(-2.5) as! i32) // prints -3
 ```
 
-> Ruling: owner 2026-09-02, [DECISIONS.md §"Numeric `as` to an INTEGER target is
-> exact-or-fail under the trio; a float target rounds"](../../DECISIONS.md#numeric-as-to-an-integer-target-is-exact-or-fail-under-the-trio-a-float-target-rounds-nothing-ships-in-std-owner-2026-09-02); owner 2026-09-07, §"Float→int
-> out-of-range casts keep the trio".
+> Why: A truncating default loses the value silently, so an inexact integer cast fails like any
+> other cast, and a deliberate loss is spelled where it happens with `trunc`, `floor`, `ceil` or
+> `nearest`. A float target rounds because rounding to the nearest float is the conversion itself.
+> Saturation gets no suffix of its own: each suffix spells a failure mode, and clamping is a policy
+> that ordinary code expresses.
 
 <a id="e8-3"></a>**E8.3** `x as u8` is the same cast with the range 0 to 255. Its result is an `i32` in that
 range ([types.md §T1.3](types.md#t1-3)).
@@ -414,8 +432,9 @@ print(v as? u8)   // prints null
 print(200 as! u8) // prints 200
 ```
 
-> Ruling: owner 2026-09-04, [DECISIONS.md §"`x as u8` is the i64 → i32 narrowing with a
-> byte-sized domain"](../../DECISIONS.md#x-as-u8-is-the-i64--i32-narrowing-with-a-byte-sized-domain-owner-2026-09-04).
+> Why: An author writing `as u8` is asking for the range check that a store into a `u8` does not
+> make. Low-byte truncation is already spelled by the store itself, by `& 0xff` and by `as%`, so a
+> truncating `as` would add nothing.
 
 <a id="e8-4"></a>**E8.4** `x as% T` converts between integer widths by keeping the target's low bits. It
 cannot fail. It exists for bit-level code, such as hashing or packing a format, where the low
@@ -432,7 +451,9 @@ const f: f64 = 1.5
 print(f as% i32)   // refused: `as%` wraps between integer widths, and f64 is a float
 ```
 
-> Ruling: owner 2026-09-04, [DECISIONS.md §"`as%` is the wrap cast"](../../DECISIONS.md#as-is-the-wrap-cast-the-fourth-member-of-the-as-family-owner-2026-09-04).
+> Why: The wrap is a cast suffix rather than an intrinsic because it takes a target type, and the
+> `as` family already spells a cast's failure mode in its suffix; a wrap has none. A literal operand
+> folds to a constant, since a bit pattern is used as a mask, a seed or a polynomial.
 
 <a id="e8-5"></a>**E8.5** A `boolean` converts to a number only through `as`: `true` is 1 and `false` is 0.
 This cannot fail. A number does not convert to a `boolean`, so write the comparison you
@@ -444,8 +465,9 @@ print(b as i32)     // prints 1
 print(false as f64) // prints 0
 ```
 
-> Ruling: owner 2026-09-29 (C), [DECISIONS.md §"A `boolean` is never a number; `as` converts
-> it"](../../DECISIONS.md#a-boolean-is-never-a-number-as-converts-it-owner-ruling-c-2026-09-29--d3218) (D3218).
+> Why: A `boolean` that silently becomes a count is the confusion a type exists to catch, so the
+> crossing is written as a cast. The reverse has no cast because which numbers are `true` has more
+> than one answer (`!= 0`, `== 1`), so the comparison is written out.
 
 <a id="e8-6"></a>**E8.6** A cast whose operand is a union selects a member, with the same three suffixes.
 `u as? i32` is the `i32` member, or `null` when the value is not an `i32`. A cast over a
@@ -496,10 +518,9 @@ function g(a: i32): i32 {
 }
 ```
 
-> Ruling: owner 2026-07-26, `docs/error-handling-design.md` §"The `as` trio" (errors as values;
-> Zig's `try`, generalised); owner 2026-09-02, [DECISIONS.md §"Numeric `as` to an INTEGER target is exact-or-fail
-> under the trio; a float target rounds; nothing ships in std"](../../DECISIONS.md#numeric-as-to-an-integer-target-is-exact-or-fail-under-the-trio-a-float-target-rounds-nothing-ships-in-std-owner-2026-09-02) ("the same place a union `as`
-> puts its remainder").
+> Why: Errors are values: a result `T | E` unwraps to its `T` and hands an `E` to the caller, as
+> Zig's `try` does, with no separate exception mechanism. A numeric miss propagates `null` from the
+> same place, so one spelling covers both.
 
 <a id="e8-7"></a>**E8.7** `as` takes a number, a `boolean` ([E8.5](#e8-5)), a union ([E8.6](#e8-6)) or a type parameter
 ([E8.2](#e8-2)); any other operand is refused.
@@ -539,9 +560,10 @@ Infinity or NaN.
 A radix literal (`0x…`, `0b…`, `0o…`) is a bit pattern at its use's width under every
 operator ([types.md §T2.3](types.md#t2-3)).
 
-> Ruling: owner 2026-09-30 (A), [DECISIONS.md §"Exact constant arithmetic"](../../DECISIONS.md#exact-constant-arithmetic-owner-ruling-a-2026-09-30--d2712-d2724-d2725-d3053-d3054); owner 2026-11-15
-> (lane O's spec question 9): float constants fold in IEEE, which reverses that ruling's
-> float half.
+> Why: A read of a literal `const` is the literal written there, so a tree of literals folds the
+> same whether written in place or held by a `const`. Integer constants are exact, like Go's untyped
+> constants, so a value its use cannot hold is refused instead of silently wrapping. Float constants
+> fold in IEEE at their use type, so turning a constant into a variable never changes a result.
 
 A `const` with no annotation is a constant, so each read computes at its own use type; an
 annotated `const` is one value of its annotation.
@@ -560,8 +582,11 @@ print(t("x") + t("y") * t("w") + r.a)
 // prints z, a, x, y, w, 3 (one per line)
 ```
 
-> Ruling: [DECISIONS.md §"Evaluation order is SOURCE order, for every expression list in
-> the language"](../../DECISIONS.md#evaluation-order-is-source-order-for-every-expression-list-in-the-language-2026-09-03--d1510-built) (2026-09-03, D1510).
+> Why: Order is guaranteed rather than unspecified, as in JavaScript, Python, Rust, Go and Swift, so
+> `{ a: c.readU8(), b: c.readU8() }` reads as written. It is stated for every expression list,
+> because any lowering that sorts or fuses operands could break it; such a lowering evaluates into
+> scratch locals first. A trap is not an effect here, since an order for trap messages would force
+> every literal through scratch locals.
 
 <a id="e10-2"></a>**E10.2** A trap is not an observable effect for this rule. When two operands without side
 effects can both trap, either one may be the one that traps.
@@ -589,8 +614,10 @@ print(box(3, h: 2))    // prints 32
 print(box(w: 3, 2))    // prints 32
 ```
 
-> Ruling: Q8, coordinator ruling, 2026-10-11, [DECISIONS.md §"A positional
-> argument lands at its written index"](../../DECISIONS.md#a-positional-argument-lands-at-its-written-index-q8-coordinator-ruling-2026-10-11).
+> Why: A positional argument always lands at its written index, so it never silently moves to a
+> later parameter. Python's rule (positional arguments first) is not taken: a label on an argument
+> already in its own position documents it, and this rule, Kotlin's, keeps such calls and checks the
+> label.
 
 <a id="e11-3"></a>**E11.3** A default value is a literal, a module-level `const`, or `__callsite__`. Its names
 resolve where the function is declared, and it is evaluated at each call.
@@ -609,7 +636,11 @@ function j(a: string, b: string = a): string { return a + b }   // refused: a de
 print(j("x"))
 ```
 
-> Ruling: owner 2026-09-01, [DECISIONS.md §"Default arguments v1"](../../DECISIONS.md#default-arguments-v1-the-expression-is-the-declarations-the-evaluation-position-is-the-calls-owner-2026-09-01).
+> Why: Names resolve at the declaration so a library's default means the library's binding, not
+> whatever the caller happens to name. It is evaluated at the call so `__callsite__` can be the
+> call's position. Only literals, module-level `const`s and `__callsite__` are admitted because they
+> read the same at every call; anything else would have to be evaluated inside the callee, which
+> would then need to know which arguments were omitted.
 
 <a id="e11-4"></a>**E11.4** `x.f(a)` calls a function `f` whose first parameter is named `self`, with `x` as
 that argument. `f` is looked up in this order:
@@ -650,14 +681,11 @@ const xs = [1, 2, 3]
 print(xs.includes(2)) // prints true
 ```
 
-> Ruling: owner 2026-09-02, [DECISIONS.md §"UFCS is never implicit"](../../DECISIONS.md#ufcs-is-never-implicit-the-compiler-resolves-xf-only-against-names-in-scope-the-lsp-surfaces-the-import-owner-2026-09-02); partly superseded
-> 2026-09-07 by type-bound UFCS (same section); refined 2026-09-22 (D1984). Owner
-> 2026-10-07 (O1): functions of one name may coexist when their first parameters are disjoint,
-> and are told apart only at `x.f(…)`. Owner 2026-12-05, [DECISIONS.md §"A list's and a string's
-> methods come from their std home module"](../../DECISIONS.md#a-lists-and-a-strings-methods-come-from-their-std-home-module-owner-rulings-2026-12-05) (step 3; supersedes A′ of 2026-10-03, "built-in
-> methods are storage operations only", for method calls); coordinator 2026-12-05, same
-> section (a name in scope whose `self` is declared with a first-parameter class disjoint from
-> `x`'s does not stop the search).
+> Why: There is no `this`: a method is a function whose first parameter is `self`, so `x.f(a)` is
+> `f(x, a)`. A method name comes only from scope or from a home module, so there is one place to
+> look and a function from an unrelated module never becomes callable unseen. A name in scope whose
+> `self` class is disjoint from the receiver's is not a candidate, so stepping past it hijacks
+> nothing.
 
 > Status: step 3 is not built (D18522). `xs.includes(2)` with no import is refused today
 > ("'includes' is not imported"); a list's and a string's std methods need their import until it
@@ -679,8 +707,11 @@ const c = 0x123456 as! Color
 print(c.r) // prints 18
 ```
 
-> Ruling: owner 2026-09-22, [DECISIONS.md §"Getters: declared, nominal-only, read-only, with
-> a checked body"](../../DECISIONS.md#getters-declared-nominal-only-read-only-with-a-checked-body-owner-2026-09-22--built).
+> Why: A getter is a declaration found through its receiver's type, never by name, so an import
+> cannot bring one in and a local cannot shadow it. It never joins a structural type, because a
+> record type is a layout, a write permission and a narrowing place, and a getter is none of them.
+> Its body is checked to be loop-free, allocation-free and effect-free so a read stays as cheap as a
+> field read.
 
 ## <a id="e12"></a>E12. Indexing
 
@@ -693,6 +724,9 @@ m["a"] = 1
 print(m["a"] ?? 0) // prints 1
 print(m["b"] ?? 0) // prints 0
 ```
+
+> Why: An index out of range is a bug, so it traps; a map lookup can miss in a correct program, so
+> its absence is the value `null`.
 
 ## <a id="e13"></a>E13. Blocks, `if` and `match` as values
 
@@ -737,13 +771,6 @@ function g(): i32 {
 }
 ```
 
-> Ruling: owner 2026-11-14, [DECISIONS.md §"A function's block body returns a value only through
-> `return`"](../../DECISIONS.md#a-functions-block-body-returns-a-value-only-through-return-2026-11-14--return-rule); owner 2026-11-15, [DECISIONS.md §"The hybrid return rule's details"](../../DECISIONS.md#the-hybrid-return-rules-details-2026-11-15--return-rule-a1-a2-a3) (A1 braces, A2 the
-> discarded tail, A3 no callback exception).
-
-> Source: observed behaviour for an unannotated function's `T | null`; the 2026-11-14 ruling
-> speaks of a declared type.
-
 <a id="e13-2"></a>**E13.2** `if c { a } else { b }` is an expression. When the arms have different types, its
 type is their join. An `if` without `else`, used as a value, has type `T | null`, where `T` is
 its arm's type.
@@ -754,8 +781,10 @@ print(f(true))  // prints hi
 print(f(false)) // prints null
 ```
 
-> Ruling: owner 2026-09-02, [DECISIONS.md §"An else-less `if` used as a VALUE is `T | null`
-> in every position"](../../DECISIONS.md#an-else-less-if-used-as-a-value-is-t--null-in-every-position-owner-2026-09-02--d1086-built) (D1086).
+> Why: An `if` with no `else` is `null` when its condition fails, so used as a value it is `T | null`
+> wherever the value is consumed, including as the tail of an outer `if` or `match` arm. Requiring
+> an `else`, as Kotlin does, would refuse a useful spelling; in statement position the `if` is
+> `void`.
 
 <a id="e13-3"></a>**E13.3** `match` is an expression. Its arms and exhaustiveness are in
 [statements.md](statements.md).
@@ -783,10 +812,9 @@ const v = @B {
 print(v) // prints 1
 ```
 
-> Ruling: owner 2026-09-29 and 2026-09-30, [DECISIONS.md §"Labels are marked at the exit,
-> and any loop carries a value"](../../DECISIONS.md#labels-are-marked-at-the-exit-and-any-loop-carries-a-value-owner-ruling-2026-09-29--plumb-pl-073) and §"A label is `@name`, and `{ name: … }` is always an
-> object" (D3374); coordinator 2026-12-05, [DECISIONS.md §"A labelled block keeps its tail value; a
-> loop stays break-only"](../../DECISIONS.md#a-labelled-block-keeps-its-tail-value-a-loop-stays-break-only-coordinator-ruling-2026-12-05) (the owner: "Up to you; decide based off first principles").
+> Why: A label is the one token `@name` at its declaration and at every jump, so `{ name: … }` is
+> always an object. A labelled block in value position runs once, like an `if` arm, so its tail is
+> its value, while a loop body runs zero or more times and has no single tail.
 
 ## <a id="e14"></a>E14. Function expressions
 
@@ -810,8 +838,6 @@ const g = (x) => x + "!"
 print(g(1)) // refused: argument 1: operator '+' is not defined for i32 and string
 ```
 
-> Ruling: owner 2026-09-03, [DECISIONS.md §"An unbounded `<T>` is an ENTIRELY OPEN HOLE"](../../DECISIONS.md#an-unbounded-t-is-an-entirely-open-hole-and-its-refusal-is-the-holes-sentence-owner-2026-09-03--d1431-built).
-
 <a id="e14-2"></a>**E14.2** A closure captures the variables it names by reference. It sees later writes,
 and its own writes are seen outside it. A `let` declared inside a loop body is a new
 variable on each iteration.
@@ -823,8 +849,10 @@ k = 5
 print(g()) // prints 5
 ```
 
-> Ruling: owner 2026-09-24 (a), [DECISIONS.md §"Closures capture variables by reference"](../../DECISIONS.md#closures-capture-variables-by-reference-owner-ruling-2026-09-24--d2339)
-> (D2339).
+> Why: Capture by reference is what JavaScript, Swift, Kotlin, C#, Go and Python do, and it is the
+> only rule under which a closure's view of a variable does not depend on unrelated code, such as
+> whether some other closure writes it. A binding nothing reassigns after capture is copied, which
+> no program can tell apart, so only real sharing costs a cell.
 
 ## <a id="e15"></a>E15. List spread
 
@@ -865,8 +893,8 @@ function f(a: i32, b: i32): i32 { return a + b }
 print(f(...[1, 2]))   // refused: `...` unpacks a list into a rest parameter, and `f` has none
 ```
 
-> Ruling: owner 2026-09-06 (A), ROADMAP.md §"Variadics, then spread";
-> `docs/guide/collections-design.md` §"Spread and rest parameters".
+> Why: VL has no tuple type, so a list's length is never known at a call and nothing could check a
+> spread against fixed parameters; a rest parameter takes any number of elements.
 
 ## <a id="e16"></a>E16. What is not an operator
 
@@ -877,8 +905,9 @@ const xs = [1, 2]
 print(1 in xs)   // refused: `in` is not an operator in VL outside a `for` loop's head
 ```
 
-> Ruling: owner 2026-09-25 (Q10), [DECISIONS.md §"`in` is a for-loop keyword, not an
-> operator"](../../DECISIONS.md#in-is-a-for-loop-keyword-not-an-operator-owner-ruling-q10-2026-09-25).
+> Why: `has` already answers membership for a map and a set, and on a list `in` would have to pick
+> between a value and an index reading. Refusing it with the right method named keeps the keyword
+> free if a working `in` is ever wanted.
 
 <a id="e16-2"></a>**E16.2** There is no conditional operator `c ? a : b`. Write `if c { a } else { b }`.
 
@@ -889,9 +918,9 @@ an expression.
 const await = 1   // refused: `await` is a keyword and can't name a constant — rename it
 ```
 
-> Ruling: owner 2026-08-22, ROADMAP.md B12 and `docs/internals/concurrency-design.md`:
-> `async`/`await` is not VL's concurrency model. `await` stays reserved and `async` stays an
-> ordinary identifier.
+> Why: VL's concurrency suspends through the host's stack switching, so a function has no async
+> colour and no call needs a marker. `await` stays reserved so a program written with it out of
+> habit is refused instead of read as a name.
 
 > Status: `await f()` is refused as a plain parse error, "expected an expression but found
 > AWAIT", which does not say that `await` is reserved.

@@ -46,6 +46,13 @@ never has slack.
 All three keep the copying lowering's evaluation order, so printed output does not depend on
 which one fired. Only the allocation differs.
 
+Fusion stays inline rather than calling a fixed-arity helper: the call costs up to about 10% at the
+small arities most chains have, and the helper family adds bytes to every string-using module. Ropes
+are not used because they would change the string representation for every program to fix a pattern
+static analysis can see. The accumulator appends into the binding's own backing rather than a
+separate builder, so no materialisation is needed at loop exits, `break` or `return`; a site-cache
+miss allocates exact-fit because slack on a miss is retained memory, not garbage.
+
 ## Interface
 
 - **Producers** (write the fact): `compiler/emit_state.vl:sTy` and `compiler/emit_state.vl:sBackTy`
