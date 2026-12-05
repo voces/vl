@@ -3,6 +3,7 @@
 # once into a cache; exit 1 when it cannot (offline, an unpinned platform, a checksum or version
 # mismatch). scripts/vl-test.sh falls back to it when `$VL_WASM_TOOLS` is unset and no
 # `wasm-tools` is on PATH; CI installs the same release with its cached steps.
+# Kind: ci
 #
 #   scripts/fetch-wasm-tools.sh          # the binary, fetched if needed
 #   VL_WASM_TOOLS_CACHE=<dir>            # where versions are kept (default ~/.cache/vl)

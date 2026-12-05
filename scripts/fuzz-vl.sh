@@ -4,6 +4,7 @@
 # them all through ONE `vl run --batch` process (the compiler module loads once, each case still gets
 # a fresh isolated store), and asserts the output matches the case's own `// @log` directive. NO Deno —
 # the native host compiles + runs; the generator + the oracle (the buried literal) are pure VL.
+# Kind: fuzzer
 #
 # USAGE: scripts/fuzz-vl.sh [--seed N] [--count M] [--depth D] [--keep DIR] [--baseline FILE]
 #                           [--shapes-out FILE] [--quiet] [--values]

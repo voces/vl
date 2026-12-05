@@ -21,6 +21,16 @@ loads them (coordinator process ruling, 2026-12-04):
 * before instrumenting the compiler, writing an emit probe, or reading wasm:
   [`docs/internals/rules-debugging.md`](docs/internals/rules-debugging.md).
 
+## Direction
+
+* (coordinator ruling, 2026-12-04, from the owner's stated goals) The goals are soundness by
+  construction, a performant compiler and generated code, quality inference, and high velocity.
+  (1) **Families, not rows**: a compiler PR names the family it makes correct by construction and
+  the one mechanism; rows are acceptance sets; a single-row fix only for clause 1 with no step in
+  reach, and that PR files the family. (2) **Generalise first**: no per-spelling arms, no parallel
+  rewrite of a pass. (3) **Lines are a signal, not a gate**: report +A/-D and what is superseded.
+  (4) **Perf is a goal**, general and measured. (5) **Velocity**: no new gate.
+
 ## Rulings — nothing waits on the owner
 
 * **The coordinator rules** on every process and design question: gates, baselines, open

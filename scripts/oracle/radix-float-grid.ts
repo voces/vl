@@ -1,6 +1,7 @@
 // The acceptance grid for spec T2.3's float-context rule (owner ruling 4.1, revised): a radix
 // literal in a float context is the value its digits spell, rounded to the float. One program per
 // literal × position; a `.want` beside each holds the oracle's answer under the rule.
+// Kind: oracle
 //
 //   node scripts/oracle/radix-float-grid.ts <out-dir>
 //   vl run --batch --out-dir <outs> <out-dir>/*.vl && node scripts/oracle/oracle.ts diff <out-dir> <outs>

@@ -168,7 +168,12 @@ every diagnostic and module bytes. The LSP, the playground and the case suite re
 so a checker global no per-compile reset reaches is a defect there ([D18108](../docs/internals/inventory/D18108.md)).
 The gate runs every 40th case (`tests/node/shared_instance_diff.ts`).
 
-`sweep-gate` requires all three.
+A `row-fit-controls` job runs `scripts/row-fit-controls.sh` on the head: three throwaway compilers,
+each patched so one of the IR lowering's `row invalid` relations sees a row one heap type off, must
+each print that relation's row on their witness, and the witness must still run. A silent control
+means the gate's `row fit` row checks nothing. About 300 CPU-s, so it runs here, not in the gate.
+
+`sweep-gate` requires all of these, and the other jobs it lists.
 
 ### Matrix selection
 

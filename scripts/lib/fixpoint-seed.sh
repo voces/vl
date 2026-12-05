@@ -1,5 +1,6 @@
 # The plain fixpoint of a working seed, for every tool that measures the seed's own bytes, size or
 # fuel (sourced: `. scripts/lib/fixpoint-seed.sh; FIX=$(fixpoint_seed build/vl-compiler.wasm)`).
+# Kind: lib
 #
 # `refresh-compiler.sh --optimized` leaves the working seed as the published form (binaryen `-O`,
 # no inlining) and the plain fixpoint beside it, with a marker `<working>.optimized` holding the
