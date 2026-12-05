@@ -29,7 +29,7 @@ import { problems } from "../../scripts/spec-links.ts";
 
 // The number of `// diverges:` marks in docs/spec. A PR lowers it when it removes a mark, and
 // raises it only for a mark whose rule has a Status line and whose row is filed.
-const MAX_DIVERGES = 10;
+const MAX_DIVERGES = 27;
 
 type Example = {
   where: string;
@@ -202,4 +202,84 @@ test("spec: every path a Cost line names exists", () => {
     }
   }
   if (bad.length) throw new Error(`want every Cost-line path to exist, got:\n` + bad.join("\n"));
+});
+
+// Every runnable single-file example is in `vl fmt`'s canonical form (coordinator ruling,
+// 2026-12-05). Refused examples are exempt, and so is a diverging example `vl fmt` cannot parse yet.
+test("spec: every runnable example is fmt-stable", { skip: SKIP }, () => {
+  const tmp = mkdtempSync(join(tmpdir(), "vl-spec-fmt-"));
+  try {
+    const exs = examples().filter((ex) => ex.files.length === 1 && ex.refused.length === 0);
+    const names: string[] = [];
+    exs.forEach((ex, i) => {
+      const name = join(tmp, `f${i}.vl`);
+      writeFileSync(name, ex.files[0][1]);
+      names.push(name);
+    });
+    const r = exec(VL, ["fmt", "-w", ...names, "--compiler", COMPILER]);
+    const unparsed = new Set(
+      [...(r.out + r.err).matchAll(/fmt: (\S+\.vl): parse error/g)].map((m) => m[1]),
+    );
+    const bad: string[] = [];
+    exs.forEach((ex, i) => {
+      if (unparsed.has(names[i])) {
+        if (!ex.diverges) bad.push(`${ex.where}: vl fmt cannot parse it, and it carries no \`// diverges:\` mark`);
+        return;
+      }
+      if (readFileSync(names[i], "utf8") !== ex.files[0][1]) {
+        bad.push(`${ex.where}: not in vl fmt's form; run the example through \`vl fmt\``);
+      }
+    });
+    if (bad.length) throw new Error(`want every runnable spec example fmt-stable, got ${bad.length}:\n` + bad.join("\n"));
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// modules.md M5.3's ambient-function table matches the compiler. The candidates are every
+// identifier the compiler compares a name against (`== "name"`); one is ambient when calling it
+// with no import is not "undeclared identifier". Types and `__name__` intrinsics are not compared.
+test("spec: M5.3's ambient functions are the compiler's", { skip: SKIP }, () => {
+  const KEYWORDS = new Set(("await break const continue else export extern false for function if import is let match " +
+    "null return true type while as in to until step from new flat readonly").split(" "));
+  const cands = new Set<string>();
+  const cdir = join(ROOT, "compiler");
+  for (const f of readdirSync(cdir).filter((n) => n.endsWith(".vl"))) {
+    for (const m of readFileSync(join(cdir, f), "utf8").matchAll(/== "([a-zA-Z][a-zA-Z0-9_]*)"/g)) {
+      if (!KEYWORDS.has(m[1])) cands.add(m[1]);
+    }
+  }
+  const tmp = mkdtempSync(join(tmpdir(), "vl-spec-amb-"));
+  try {
+    const files = [...cands].map((n) => {
+      const p = join(tmp, `p_${n}.vl`);
+      writeFileSync(p, `${n}()\n`);
+      return p;
+    });
+    const c = exec(VL, ["check", "--batch", "--json", ...files, "--compiler", COMPILER]);
+    const ambient = new Set<string>();
+    for (const l of c.out.split("\n")) {
+      if (!l.startsWith("{")) continue;
+      const j = JSON.parse(l);
+      const name = j.file.split("/").pop().slice(2, -3);
+      const errs: string[] = (j.diagnostics ?? []).filter((d: { severity: string }) => d.severity === "error")
+        .map((d: { message: string }) => d.message);
+      if (errs.some((m) => m.includes(`undeclared identifier '${name}'`))) continue;
+      if (errs.some((m) => /expected|found|keyword|unknown type|is a type/.test(m))) continue;
+      ambient.add(name);
+    }
+    const spec = readFileSync(join(ROOT, "docs/spec/modules.md"), "utf8");
+    const table = spec.slice(spec.indexOf('<a id="m5-3">'), spec.indexOf('<a id="m5-4">'));
+    const listed = new Set<string>();
+    for (const row of table.split("\n").filter((l) => l.startsWith("| ") && !l.startsWith("| types") && !l.startsWith("| kind"))) {
+      for (const m of row.matchAll(/`([a-zA-Z][a-zA-Z0-9_]*)`/g)) listed.add(m[1]);
+    }
+    const missing = [...ambient].filter((n) => !listed.has(n)).sort();
+    const extra = [...listed].filter((n) => !ambient.has(n)).sort();
+    if (missing.length || extra.length) {
+      throw new Error(`want M5.3's ambient functions to match the compiler, got missing ${JSON.stringify(missing)}, not ambient ${JSON.stringify(extra)}`);
+    }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });

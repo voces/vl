@@ -1,8 +1,13 @@
 import { heldListRetTy, rtpHeldUfcsNote, rtpHoldOpen } from "./check_rtp_hold"
 import {
+  KIND_FUNCTION,
+  KIND_LIST,
   argMismatchErr,
+  explainKind,
   explainMemberArg,
+  explainMismatch,
   explainStore,
+  memberArgErr,
   mismatchData,
   mismatchErrAt,
 } from "./check_mismatch"
@@ -107,7 +112,7 @@ import {
   BK_MAP,
   builtinArityFits,
   listBuiltResultTy,
-  strLitRecvTy,
+  strLitMethodRecvAt,
 } from "./check_builtin_methods"
 import {
   ovCbElemSetAt,
@@ -156,7 +161,6 @@ import {
   wsCandidateAt,
 } from "./check_demands"
 import {
-  bmArgMsg,
   boundMemberUnknownMsg,
   noteUfcsMiss,
   spreadNoRestMsg,
@@ -337,7 +341,7 @@ import {
 } from "./tyquery"
 
 // The one gate every builtin argument arm asks. True when the position is accepted or
-// deferred; false when it is a reject the arm reports with `bmArgMsg`. Deferring returns
+// deferred; false when it is a reject the arm reports with `explainMemberArg`. Deferring returns
 // true since a body that already reported its own mismatch has a loud diagnostic, and a
 // second one at every call site would repeat it in vaguer words.
 function bmArgOk(
@@ -515,10 +519,7 @@ function ufcsCheckRecvSeam(
     )
     wsSuppress = false
     if !recvOk {
-      tErr(
-        "receiver: expected " + tyToStr(selfTy) + ", got " + tyToStr(recvTy),
-        recvX,
-      )
+      mismatchErrAt(explainMismatch("receiver", recvX, recvTy, selfTy, ""), recvX, selfTy)
     }
   }
 }
@@ -542,7 +543,7 @@ function ufcsRecvDemandErr(
   ) {
     bad = true
   }
-  if bad { tErr("receiver: expected an array, got " + tyToStr(recvTy), recvX) }
+  if bad { tErr(explainKind("receiver", recvX, recvTy, KIND_LIST, ""), recvX) }
   return bad
 }
 
@@ -1037,7 +1038,7 @@ export function checkMemberCallNode(
   // callee against the value its guard admits, not against the `| null` the guard strips.
   let recvTy = recvPre
   if recvPre < 0 { recvTy = checkNodeHook(recvIx) }
-  if recvTy >= 0 { recvTy = strLitRecvTy(recvTy) }
+  if recvTy >= 0 { recvTy = strLitMethodRecvAt(recvIx, recvTy, prop) }
   // A gradual union's built-in method is its concrete member's; the pin re-asks the whole union.
   if recvTy >= 0 && recvTy < T.tys.length && tyAt(recvTy) is TyUnion {
     const gv = tpGradualView(recvTy)
@@ -1244,18 +1245,11 @@ function checkListPushArgs(
         if spd != unwrapParen(spd) { nodeTySetGrow(spd, lt) }
       } else if set >= 0 && pushSpreadLitElems(spd, ix, recvTy, rt) {
         // Each element of a spread list literal is delivered as a pushed value (D15285).
-      } else if set >= 0 && pushSpreadFreshList(spd, ix, recvTy, rt) {
+      } else if set >= 0 && pushSpreadFreshList(spd, ix, rt) {
         // A spread binding of a fresh list is delivered whole as the list (D15287).
       } else if set >= 0 {
         if !bmArgOk(BM_PUSH, "push", set, tyElemOf(rt), recvTy, spd) {
-          const pm = explainMemberArg(
-            BM_PUSH,
-            "push",
-            spd,
-            set,
-            tyElemOf(rt),
-            recvTy,
-          )
+          const pm = explainMemberArg(BM_PUSH, "push", spd, set, tyElemOf(rt))
           if (
             !emptyPinListRefuse(
               pm,
@@ -1347,7 +1341,6 @@ function checkListPushArgs(
             margs[mi],
             pat,
             tyElemOf(rt),
-            recvTy,
           )
           if (
             !emptyPinListRefuse(
@@ -1392,14 +1385,7 @@ function pushSpreadLitElems(
     cnhFill(tyElemOf(rt), nullReadHoleTy(el, pat))
     constrainEmptyExpr(el, pat, tyElemOf(rt))
     if !bmArgOk(BM_PUSH, "push", pat, tyElemOf(rt), recvTy, el) {
-      const pm = explainMemberArg(
-        BM_PUSH,
-        "push",
-        el,
-        pat,
-        tyElemOf(rt),
-        recvTy,
-      )
+      const pm = explainMemberArg(BM_PUSH, "push", el, pat, tyElemOf(rt))
       if !emptyPinListRefuse(pm, ix, rt, pat, -1, mismatchData(tyElemOf(rt))) {
         mismatchErrAt(pm, ix, tyElemOf(rt))
       }
@@ -1411,12 +1397,7 @@ function pushSpreadLitElems(
 // Delivers the spread binding `spd` of a fresh list literal whole, as a list of `rt`'s element,
 // so it adopts there as at an annotated binding; false, delivering nothing, where `spd` holds
 // no fresh list or the element may hold a function (D15067 adapts those).
-function pushSpreadFreshList(
-  spd: i32,
-  ix: i32,
-  recvTy: i32,
-  rt: TyArray,
-): boolean {
+function pushSpreadFreshList(spd: i32, ix: i32, rt: TyArray): boolean {
   const x = unwrapParen(spd)
   if x < 0 || x >= P.nodes.length || !(nodeAt(x) is Ident) { return false }
   if tyMayHoldFn(tyElemOf(rt)) { return false }
@@ -1433,14 +1414,7 @@ function pushSpreadFreshList(
   const lt = mkArrayTy(tyElemOf(rt))
   if !assignableExpr(x, nodeTyIxOf(x), lt) {
     mismatchErrAt(
-      explainMemberArg(
-        BM_PUSH,
-        "push",
-        -1,
-        spreadElemTy(spd),
-        tyElemOf(rt),
-        recvTy,
-      ),
+      explainMemberArg(BM_PUSH, "push", -1, spreadElemTy(spd), tyElemOf(rt)),
       ix,
       tyElemOf(rt),
     )
@@ -1570,11 +1544,7 @@ function memberCallMapFilterTy(
         const want = mkFuncTy([el], cbRet)
         if elabTyClosed(want) && !assignableExpr(cargs[0], cbTy, want) {
           tErr(
-            prop
-              + " callback: expected "
-              + tyToStr(want)
-              + ", got "
-              + tyToStr(cbTy),
+            explainMismatch(prop + " callback", cargs[0], cbTy, want, ""),
             ix,
           )
         }
@@ -1599,11 +1569,7 @@ function memberCallMapFilterTy(
       ) {
         // The callback is delivered at the element's signature, as an argument is.
         tErr(
-          prop
-            + " callback: parameter expects "
-            + tyToStr(cbParams[0])
-            + ", got "
-            + tyToStr(el),
+          explainMismatch(prop + " callback parameter", -1, el, cbParams[0], ""),
           ix,
         )
       }
@@ -1611,7 +1577,10 @@ function memberCallMapFilterTy(
       if prop == "filter" {
         // A predicate still being inferred is judged at the call's re-check, not here.
         if cbRet != RET_PENDING && !assignable(cbRet, TY_BOOL) {
-          tErr("filter predicate must yield boolean, got " + tyToStr(cbRet), ix)
+          tErr(
+            explainMismatch("filter predicate result", -1, cbRet, TY_BOOL, ""),
+            ix,
+          )
         }
         return listBuiltResultTy(recvTy, tyElemOf(rt), rt.aRead)
       }
@@ -1626,7 +1595,7 @@ function memberCallMapFilterTy(
       return mkArrayTy(mapCoalLitElem(cargs[0], cbRet))
     }
   }
-  tErr(prop + " expects a function, got " + tyToStr(cbTy), ix)
+  tErr(explainKind(prop + " callback", cargs[0], cbTy, KIND_FUNCTION, ""), ix)
   return TY_ERR
 }
 
@@ -1691,7 +1660,7 @@ function memberCallArrayTy(
     } else {
       const gat = checkNodeHook(margs[0])
       if !bmArgOk(BM_INDEXMUST, "get", gat, TY_I32, -1, margs[0]) {
-        tErr(bmArgMsg(BM_INDEXMUST, "get", gat, TY_I32, -1), ix)
+        memberArgErr(BM_INDEXMUST, "get", margs[0], gat, TY_I32, ix)
       }
     }
     return mkNullableTy(arrElemValueTy(tyElemOf(rt)))
@@ -1712,7 +1681,7 @@ function memberCallArrayTy(
       while si < margs.length {
         const sat = checkNodeHook(margs[si])
         if !bmArgOk(BM_BOUNDMUST, "slice", sat, TY_I32, -1, margs[si]) {
-          tErr(bmArgMsg(BM_BOUNDMUST, "slice", sat, TY_I32, -1), ix)
+          memberArgErr(BM_BOUNDMUST, "slice", margs[si], sat, TY_I32, ix)
         }
         si = si + 1
       }
@@ -1793,7 +1762,6 @@ function memberCallMapTy(
           margs2[0],
           k0,
           tyKeyOf(rt),
-          -1,
         )
         if (
           !emptyPinMapRefuse(
@@ -1857,7 +1825,6 @@ function memberCallMapTy(
             margs2[1],
             v0,
             tyValOf(rt),
-            -1,
           )
           if (
             !emptyPinMapRefuse(
@@ -1894,7 +1861,7 @@ function memberCallMapTy(
         checkInferredMapKey(widenLitTy(k1), rt.mSet, ix)
       }
       if !bmArgOk(BM_KEYMUST, "get", k1, tyKeyOf(rt), -1, margs2[0]) {
-        tErr(bmArgMsg(BM_KEYMUST, "get", k1, tyKeyOf(rt), -1), ix)
+        memberArgErr(BM_KEYMUST, "get", margs2[0], k1, tyKeyOf(rt), ix)
       }
     }
     return mkNullableTy(tyValOf(rt))
@@ -1933,7 +1900,6 @@ function memberCallMapTy(
           margs2[0],
           ka,
           tyKeyOf(rt),
-          -1,
         )
         if (
           !emptyPinMapRefuse(
@@ -1963,7 +1929,7 @@ function memberCallMapTy(
         checkInferredMapKey(widenLitTy(k2), rt.mSet, ix)
       }
       if !bmArgOk(BM_KEYMUST, mp, k2, tyKeyOf(rt), -1, margs2[0]) {
-        tErr(bmArgMsg(BM_KEYMUST, mp, k2, tyKeyOf(rt), -1), ix)
+        memberArgErr(BM_KEYMUST, mp, margs2[0], k2, tyKeyOf(rt), ix)
       }
     }
     return TY_BOOL
@@ -2014,12 +1980,15 @@ function memberCallStringTy(n: Call, ix: i32, prop: string, recvTy: i32): i32 {
     } else {
       const s0 = checkNodeHook(sargs[0])
       const s1 = checkNodeHook(sargs[1])
-      // Two constraints, one sentence: each bound defers on its own (either can be the
-      // hole), but the message names both types, so each form carries the other bound as its `ctx` and renders the identical sentence whichever side failed.
+      // Each bound defers on its own (either can be the hole); the sentence names the one that
+      // failed.
       const sb0 = bmArgOk(BM_BOUNDS0, "slice", s0, TY_I32, s1, sargs[0])
       const sb1 = bmArgOk(BM_BOUNDS1, "slice", s1, TY_I32, s0, sargs[1])
-      if !sb0 { tErr(bmArgMsg(BM_BOUNDS0, "slice", s0, TY_I32, s1), ix) }
-      else if !sb1 { tErr(bmArgMsg(BM_BOUNDS1, "slice", s1, TY_I32, s0), ix) }
+      if !sb0 {
+        memberArgErr(BM_BOUNDS0, "slice", sargs[0], s0, TY_I32, ix)
+      } else if !sb1 {
+        memberArgErr(BM_BOUNDS1, "slice", sargs[1], s1, TY_I32, ix)
+      }
     }
     return TY_STR
   }
@@ -2029,7 +1998,7 @@ function memberCallStringTy(n: Call, ix: i32, prop: string, recvTy: i32): i32 {
     } else {
       const a0 = checkNodeHook(sargs[0])
       if !bmArgOk(BM_EXPECTSA, "indexOf", a0, TY_STR, -1, sargs[0]) {
-        tErr(bmArgMsg(BM_EXPECTSA, "indexOf", a0, TY_STR, -1), ix)
+        memberArgErr(BM_EXPECTSA, "indexOf", sargs[0], a0, TY_STR, ix)
       }
     }
     return TY_I32
@@ -2040,7 +2009,7 @@ function memberCallStringTy(n: Call, ix: i32, prop: string, recvTy: i32): i32 {
     } else {
       const a0 = checkNodeHook(sargs[0])
       if !bmArgOk(BM_EXPECTSA, "includes", a0, TY_STR, -1, sargs[0]) {
-        tErr(bmArgMsg(BM_EXPECTSA, "includes", a0, TY_STR, -1), ix)
+        memberArgErr(BM_EXPECTSA, "includes", sargs[0], a0, TY_STR, ix)
       }
     }
     return TY_BOOL
@@ -2051,7 +2020,7 @@ function memberCallStringTy(n: Call, ix: i32, prop: string, recvTy: i32): i32 {
     } else {
       const a0 = checkNodeHook(sargs[0])
       if !bmArgOk(BM_IDXPHRASE, "charCodeAt", a0, TY_I32, -1, sargs[0]) {
-        tErr(bmArgMsg(BM_IDXPHRASE, "charCodeAt", a0, TY_I32, -1), ix)
+        memberArgErr(BM_IDXPHRASE, "charCodeAt", sargs[0], a0, TY_I32, ix)
       }
     }
     return TY_I32
@@ -2065,7 +2034,7 @@ function memberCallStringTy(n: Call, ix: i32, prop: string, recvTy: i32): i32 {
     } else {
       const a0 = checkNodeHook(sargs[0])
       if !bmArgOk(BM_BYTEOFF, "cpAt", a0, TY_I32, -1, sargs[0]) {
-        tErr(bmArgMsg(BM_BYTEOFF, "cpAt", a0, TY_I32, -1), ix)
+        memberArgErr(BM_BYTEOFF, "cpAt", sargs[0], a0, TY_I32, ix)
       }
     }
     return TY_I32
@@ -2091,7 +2060,7 @@ function memberCallStringTy(n: Call, ix: i32, prop: string, recvTy: i32): i32 {
     } else {
       const a0 = checkNodeHook(sargs[0])
       if (!bmArgOk(BM_BYTEOFF, "isCharBoundary", a0, TY_I32, -1, sargs[0])) {
-        tErr(bmArgMsg(BM_BYTEOFF, "isCharBoundary", a0, TY_I32, -1), ix)
+        memberArgErr(BM_BYTEOFF, "isCharBoundary", sargs[0], a0, TY_I32, ix)
       }
     }
     return TY_BOOL

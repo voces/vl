@@ -2,34 +2,75 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `op-admission`
 
-**Status:** planned
+**Status:** partial
 
-**Invariant.** An operation is admitted by `supports(ty, op)`, one structural relation over a type's
-shape and stored form; over a union it holds iff it holds on every member's base type.
+**Invariant.** Every admission site asks `admits(ty, op)`, which is `supports(ty, op)` — one
+structural relation over a type's shape, holding over a union iff it holds on every member's
+base — and `lowered(ty, op)`; no site or emitter reader keeps its own kind table or literal arm.
 
 ## Prevents by construction
 
 One admission site accepting a shape another refuses, or a union refused that every member supports.
+A check-clean program the emitter cannot lower: where a shape is supported but not lowered, the
+refusal names a capability gap ("not yet lowered: …"), never a rule.
+
+## Rulings
+
+The operator cells follow types.md T3.7 (a literal at its base), lexical.md L7.3a (every numeric
+primitive renders), expressions.md E3.3 (ordering) and types.md T5.1, T7.2, T7.3; their rationale
+is DECISIONS.md, "Operator admission: the ten spec cells". Equality stays with
+[`eq-plan`](eq-plan.md).
 
 ## Interface
 
-- **Producer:** the relation, memoized per (type, operation), with a reason when undefined. A
-  literal member's base is its primitive; any hashable `K` keys a collection; a nullable field
-  widening is a delivery ([`built-ty`](built-ty.md)); union equality is [`eq-plan`](eq-plan.md).
-- **Readers:** every checker admission site (binary operators, member access, indexing, `for`,
-  interpolation, `as`), each rendering the relation's reason with no per-kind table of its own;
-  `compiler/check_ty_relate.vl:eqRefusals` among them.
+- **Producer:** `compiler/check_types.vl` — `supports(ty, op)`, the structural relation, an
+  exhaustive match over the type's kind; `lowered(ty, op)`, the one table of what is built (a union
+  lowers only where its members meet at one base); `admits(ty, op)`, their conjunction. `SOp` lists
+  the operations answered so far. `litUnionBaseTy(ty)` is the one encoding of a literal at its
+  base, which `supports`, `lowered` and the receiver funnel all read.
+- **The literal-receiver funnel** (T3.7 at a receiver): `strLitRecvTy` maps a literal or a literal
+  union to `string` for member, index and walk; `strLitRecvAt` (`compiler/check_builtin_methods.vl`)
+  also stamps the read so the emitter decodes the atom there; `strLitMethodRecvAt` does so for a
+  built-in method only, a `self`-function taking the literal itself.
+- **The emitter's receiver read type:** `compiler/emit_ty_canon.vl:readContainerTyAt`, for the walk,
+  which maps a literal or a literal union to its base through `litUnionBaseTy`; index, built-in
+  method, order and template operands ask `compiler/emit_classify.vl:exprStrOperand`, a string or a
+  literal union's atom. The IR builds such a receiver at its string through
+  `compiler/ir_build.vl:strPartAt`.
+- **Readers so far:** the index arm and its pin floor (`indexFloorMsg`), the index operators'
+  dispatch (`opIdxDeadRecv` and the three operator sites), and the `for` arm, both bindings.
 
-## How it would be built
+## How it is built, and what is left
 
-Its first case is the string-literal-union rule; the equatability gate
-(`compiler/check_ty_relate.vl:isEquatable`) and the union member-access check consume it. It deletes
-`compiler/check_ty_relate.vl:isEquatable`'s per-kind cases,
-`compiler/check_ty_rep.vl:mapKeyTySupported`'s key gate, the list-only and map-only member arms,
-`compiler/check_relate_core.vl:tplUnionRendersTy`'s walk and the `as%` scalar path, and the index
-and `for` arms' own softening of a union receiver.
+| operation | admission | rule | status |
+| --- | --- | --- | --- |
+| `x[i]` | `admits(x, "index")` | array, map, string; literal at its base; union if every member | built |
+| `for e in x`, `for i, e in x` | `admits(x, "iter")` | the same | built |
+| `.length`, string methods | the receiver funnel | a literal union is its string | built |
+| render | `tplUnionRendersTy` | every member renders | left: a mixed union's render is per-arm dispatch, [`union-arms`](../union-arms/README.md) |
+| `as%` | per member | every integer member wraps | built; joins `admits` with its next consumer |
+| order | E3.3 | per member pair | left, with its consumer |
+| `==` | `isEquatable` | eq-plan | left, with [`eq-plan`](eq-plan.md) |
+| key | `mapKeyTySupported` | T7.3 | left, with the maps owner |
+
+`lowered` is false for a mixed union (`string | i32[]`): per-arm dispatch
+([`union-arms`](../union-arms/README.md)) flips its cells as it lowers each operation, and each cell
+has a capability probe (`scripts/capability-probes/index-over-mixed-union-of-string-and-list.vl`,
+`for-in-over-mixed-union-of-string-and-list.vl`). Acceptance: the string-literal-union matrix
+(`scripts/capability-probes/matrix/strlit-union-ops.matrix.vl`); the rows filed under
+`Mechanism: op-admission` close as their operations move onto `admits`, the mixed-union ones once
+`lowered` flips; a nullable field widening is a delivery rule, not an operation.
+
+## Status and gaps
+
+Partial. Co-producers the mechanism has not yet absorbed, each with the step that removes it:
+
+- Member reads over a union keep their own per-member arm (`checkMemberUnionTy`, "not on every
+  member"): removed when member access joins `SOp`.
+- `exprStrOperand` and the other `exprIsLitAtom` callers outside `strPartAt` decide the atom's
+  read from its rep: removed as each moves onto `readContainerTyAt`.
+- Render, order, equality and key admission have their own predicates: removed as each joins `SOp`.
 
 ## Open questions
 
-- Which built-in methods count as defined on a literal member's base type.
-- Whether "hashable" is a structural property of the type or a ruled list of kinds.
+- Whether "hashable" is a structural property of the type or a ruled list of kinds (T7.3 lists kinds).
