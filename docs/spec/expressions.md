@@ -361,7 +361,8 @@ succeeds only when the value is a whole number in the target's range. A cast to 
 integer type cannot fail.
 
 <a id="e8-2"></a>**E8.2** The suffix chooses what a failed cast does: `as!` where a failure is a bug, `as?`
-where the caller tests the result, and a bare `as` to hand the failure to the caller.
+where the code at the cast tests the result, and a bare `as` to hand the failure to the enclosing
+function's caller.
 
 | spelling | type | on failure |
 | --- | --- | --- |

@@ -510,8 +510,8 @@ print(b.x)   // prints 1
 ```
 
 > Ruling: owner 2026-10-08 (C), D3870; [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "Structural
-> identity ignores FIELD ORDER — except for flat types", whose exception is the layout, not the
-> type: a flat type's offsets follow its field order ([T4.8](#t4-8)).
+> identity ignores FIELD ORDER — except for flat types" (owner 2026-08-19), read by the
+> coordinator 2026-12-05 as an exception for a flat type's layout, not its type ([T4.8](#t4-8)).
 
 <a id="t4-2"></a>**T4.2** A record is a shared reference. Binding or passing it does not copy it, and a
 write through one name is seen through every other.
@@ -673,7 +673,7 @@ print(loadI32(rows, 56))   // prints 7
 ```
 
 A field is `i32`, `i64`, `f32`, `f64`, a storage width (`u8`, `i8`, `u16`, `i16`, [T1.3](#t1-3)), a
-newtype over one of those, or another flat type. A `boolean`, a reference, a type parameter and a
+newtype over `i32`, `i64`, `f32` or `f64`, or another flat type. A `boolean`, a reference, a type parameter and a
 field named `size` are refused. A flat type may be declared wherever a `type` may.
 
 ```vl

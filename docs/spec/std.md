@@ -199,6 +199,17 @@ print(split("a b", " ").length)   // prints 2
 <a id="std3-3"></a>**STD3.3** A byte buffer (`std:buffer`'s `Buf`) is a run of bytes of a fixed length that a
 program reads and writes by byte offset, as integers and floats of stated widths. The host may
 read and write the same bytes. A buffer holds bytes, not values: what a range of it means is up to
-the program, which may describe it with a flat record ([types.md §T4.8](types.md#t4-8)).
+the program, which may describe it with a flat record ([types.md §T4.8](types.md#t4-8)). The offset
+accessors (`loadI32`, `storeI32` and the rest) do not check the offset: a read past the end reads
+whatever bytes are there. The views, `window`, `storeBytes` and `loadBytes` check the range and
+trap. `bufferRelease(mark)` invalidates every buffer made after `mark`.
+
+```vl
+import { Buffer, storeI32, loadI32 } from "std:buffer"
+const b = Buffer(8)
+storeI32(b, 4, 42)
+print(loadI32(b, 4))   // prints 42
+print(b.length)        // prints 8
+```
 
 > Source: the `std:buffer` module header.
