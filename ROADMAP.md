@@ -27,6 +27,8 @@ that owns each one. The detail lives in that doc, and each fact has one home.
 - **Defects:** one row each in [`docs/internals/inventory/`](docs/internals/inventory/) and
   [`inventory-2/`](docs/internals/inventory-2/). The queue is
   `vl run scripts/inventory/ls.vl -- --status open`.
+- **The architecture:** [`docs/architecture/`](docs/architecture/README.md), one spec page per
+  mechanism; owners and next steps are under "Mechanisms: owners and next steps" below.
 - **The refactor's order and status:**
   - the target and its migration order are in
     [`architecture-target-2026-10.md`](docs/internals/architecture-target-2026-10.md) §3;
@@ -78,6 +80,38 @@ unmeasured.
 | — L2 inferred interfaces | in progress. S0–S4 landed (`fnTagRedecide` is FNREP R3's); S5 (the `hole*` judges), S7 and the `inferQuiet` → `quietDepth` swap left; 34 of the 35 acceptance rows closed ([l2 design §8.1](docs/internals/l2-inferred-interfaces-design.md)). Items 14 and 24 and type interning wait on it | CENSUS |
 | — union unboxing with hidden variant id | in progress: steps 1–3, U1–U4 and UNION (2) landed; U5–U9 next ([union-unboxing-design-2026-11.md](docs/internals/union-unboxing-design-2026-11.md)) | UNION (lane 6) |
 | 18–21, 23, 25 | noted, not scheduled | — |
+
+## Mechanisms: owners and next steps
+
+The mechanisms are specified in [`docs/architecture/`](docs/architecture/README.md). This table
+owns who builds each one and what comes next; the spec pages carry no owners or order. An open
+row names its mechanism on its `Mechanism:` line, and `vl run scripts/inventory/ls.vl -- --status
+open --by-mechanism` counts them. The acceptance set of a mechanism is its open rows
+(`ls.vl -- --status open --mechanism <id>`), plus the rows listed here for the planned ones.
+Owners and parkings are a coordinator ruling (2026-12-04).
+
+| mechanism | owner | next step |
+|---|---|---|
+| `fnrep` | FNREP-9 | R1 shadow classes, then R2 (lowering reads one class rep), R3 (delete the late decision) |
+| `inst` | INST-7 | I1 one reader `tyAt`, I2 declared generics by substitution, I3 hole functions |
+| `hole-infer` | CENSUS (L2) | S5 judge families; a hole carries a type index (TyHole) |
+| `union-arms` | UNION-1 | U5–U9 of the unboxing design |
+| `rep`, `ir-verify` | VERIFY-1 | B1b: one `repValtype` over an exhaustive `RepNode` match; the verifier checks every move |
+| `built-ty` | VERIFY-1 | B1a, parked behind INST (instances keyed by the adopted type); comparison operands join the delivery relation |
+| `ir-closed` | DENO-7 (the TOTAL lane) | the TOTAL ratchets: refusal templates, legacy names `ir_build.vl` imports |
+| `stackify` | STACK-1 | K1 strict ANF behind a flag, K2 the stackify pass |
+| `oracle` | ORACLE-1 | the function-value and instance generator in a gate |
+| `list-elem-fact` | ISSUES-7, with FNREP-9 | built as the second client of FNREP's class analysis. Acceptance: D18040, D18396, D18423, D18425, D18428, D18434, D18437, D18438, D18439, D18441, D18447, D18451, D18452 |
+| `op-admission` | ISSUES-9 | the string-literal-union Rule A is its first row; ISSUES-8's `isEquatable` and UNION-1's U7b consume it. Acceptance: D18054, D18147, D18179, D18214, D18483, D18484, D18486, D18487 |
+| `eq-plan` | ISSUES-8 | the equality plan as ruled (DECISIONS, "Equality is one IR op lowered by recursion on the operands' reps"). Acceptance: D18436, D18461, D18480, D18481, D18482 |
+| `views` | UNION-1, after U7 | Acceptance: D12454, D16331, D16706, D16786, D17003, D17004, D18103, D18106 |
+| `place-sig` | ruling pending a design note from FNREP-9 (check-time `placeSig` against emit-only FNREP) | Acceptance: D2101, D3470, D5018, D15197, D16095, D16453, D16836, D16860, D18300, D18328, D18353 |
+| `place-solve` | parked on L2 | Acceptance: D4150, D16650, D18167, D18477 |
+| `reach-writes` | parked against L2 | may merge with `effects` once it has a design. Acceptance: D16096, D16180, D16552 |
+| `value-join` | parked against L2 | Acceptance: D17032, D17912 |
+| `num-lits` | parked against INST I3 for the instance face | the named-constant tree gap. Acceptance: D18473 |
+| `effects` | parked against FNREP R2 (place classes with `ir_effect`) | write-reachability for narrowed deliveries. Acceptance: D14827 |
+| `refusals`, `records`, `collections`, `strings`, `std-resolve`, `ty-canon` | the issues lanes, by row | no planned step; their open rows are fixed at the mechanism |
 
 ## Parked: ruled low priority, or built on ask
 

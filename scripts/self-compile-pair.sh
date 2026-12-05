@@ -2,6 +2,7 @@
 # ONE self-compile pair carries three gate verdicts: the native fixpoint, the L2 fuel and
 # heap tripwire, and the survey's share rows. Each grader is the script it always was, read
 # through `--pair <dir>` instead of building its own compiles.
+# Kind: harness
 #
 #   names  = vl build compiler/entry.vl --names --compiler $SEED
 #   stage4 = vl build compiler/entry.vl --compiler names    (VL_FUEL=1 VL_GC_STATS=1 VL_PROFILE_GUEST, fuel-weighted)

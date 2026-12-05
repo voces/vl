@@ -42,7 +42,9 @@ type Out = { code: number; out: string };
 
 const ind = (lines: string[]) => lines.map((l) => `    ${l}`).join("\n");
 const row = (n: string, title: string, block: string[] | null) =>
-  `### row ${n}${title}\n\n${block === null ? "Prose only.\n" : `Measure:\n\n${ind(block)}\n`}\n`;
+  `### row ${n}${title}\n\n${
+    block === null ? "Prose only.\n" : `Measure:\n\n${ind(block)}\n`
+  }\n`;
 const sh = (cmd: string, filed: string, tol: string, extra: string[] = []) => [
   "kind: shell",
   `cmd: ${cmd}`,
@@ -71,9 +73,9 @@ ${row("1", " — holds", sh("echo 42", "42", "0"))}${
   )
 }${row("8", " — at-least fell", sh("echo 1", "7", "0", ["dir: at-least"]))}${
   row("9", " — a bad dir", sh("echo 1", "7", "0", ["dir: sideways"]))
-}${row("10", " — no block", null)}${row("11", " — a bogus kind", ["kind: guess", "filed: 1"])}${
-  row("12", " — none without why", ["kind: none"])
-}${
+}${row("10", " — no block", null)}${
+  row("11", " — a bogus kind", ["kind: guess", "filed: 1"])
+}${row("12", " — none without why", ["kind: none"])}${
   row("13", " — none with a long ünïcode why", [
     "kind: none",
     "why: the figure is a readability claim — not a number, and this sentence runs on past the cut",
@@ -107,9 +109,11 @@ ${row("1", " — holds", sh("echo 42", "42", "0"))}${
   )
 }${row("22", " — a minus and a fraction", sh("echo -3.25", "-3.25", "0"))}${
   row("23", " — zero", sh("echo 0", "0", "0"))
-}${row("24", " — exponent spelled out", sh("echo 12345.678", "12345.678", "0"))}${
-  row("25", " — tiny", sh("echo 0.00001234", "0.00001234", "0"))
-}${row("26", " — rounds up a digit", sh("echo 9.9996", "9.9996", "0"))}${
+}${
+  row("24", " — exponent spelled out", sh("echo 12345.678", "12345.678", "0"))
+}${row("25", " — tiny", sh("echo 0.00001234", "0.00001234", "0"))}${
+  row("26", " — rounds up a digit", sh("echo 9.9996", "9.9996", "0"))
+}${
   row("27", " — rounds into the exponent", sh("echo 99999.5", "99999.5", "0"))
 }${row("28", " — four digits", sh("echo 999.95", "999.95", "0"))}${
   row("29", " — big moved", sh("echo 1234568", "1234567", "0"))
@@ -267,7 +271,8 @@ Deno.test({
         "--",
         ...argv,
       ]);
-    const untemp = (s: string) => s.replace(/\S*\/(profile\.json|survey\.md)/g, "<T>/$1");
+    const untemp = (s: string) =>
+      s.replace(/\S*\/(profile\.json|survey\.md)/g, "<T>/$1");
     const pinned = async (label: string, argv: string[], want?: number) => {
       const v = await port(argv);
       v.out = untemp(v.out);
@@ -297,7 +302,12 @@ Deno.test({
       await Deno.mkdir(`${dir}/compiler`);
       await Deno.mkdir(`${dir}/build`);
       for (
-        const f of ["survey-regrade.vl", "seed-provenance.vl", "lib/common.vl"]
+        const f of [
+          "survey-regrade.vl",
+          "seed-provenance.vl",
+          "lib/common.vl",
+          "lib/seed-identity.vl",
+        ]
       ) {
         await Deno.copyFile(`${ROOT}/scripts/${f}`, `${dir}/scripts/${f}`);
       }
@@ -328,8 +338,9 @@ Deno.test({
         "--seed",
         "build/id.wasm",
       ]);
-      const hash = (await Deno.readTextFile(`${dir}/build/id.wasm.src`).catch(() => ""))
-        .split("\n")[0].trim();
+      const hash =
+        (await Deno.readTextFile(`${dir}/build/id.wasm.src`).catch(() => ""))
+          .split("\n")[0].trim();
       if (!/^[0-9a-f]{16}$/.test(hash)) {
         throw new Error(`no source identity: ${rec.out}`);
       }
@@ -404,11 +415,23 @@ Deno.test({
         "second.md",
       ], 0);
       // A moved row with nothing else wrong: exit 0, and 1 only under `--strict`.
-      await Deno.writeTextFile(`${dir}/moved.md`, row("1", " — moved", sh("echo 6", "5", "0")));
-      for (const [argv, want] of [[["moved.md"], 0], [["--strict", "moved.md"], 1]] as const) {
+      await Deno.writeTextFile(
+        `${dir}/moved.md`,
+        row("1", " — moved", sh("echo 6", "5", "0")),
+      );
+      for (
+        const [argv, want] of [[["moved.md"], 0], [
+          ["--strict", "moved.md"],
+          1,
+        ]] as const
+      ) {
         const v = await port([...argv]);
         if (v.code !== want || !v.out.includes("stale-")) {
-          throw new Error(`${argv.join(" ")}: want exit ${want} and a moved row, got ${v.code}:\n${v.out}`);
+          throw new Error(
+            `${
+              argv.join(" ")
+            }: want exit ${want} and a moved row, got ${v.code}:\n${v.out}`,
+          );
         }
       }
       await pinned("the profile argument is missing", [

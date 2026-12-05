@@ -2,6 +2,7 @@
 // binds a type parameter no argument binds) and D16293 (a) (an integer literal `let` stored a
 // float takes the float, spec 4.3 at stores). Each case states what the ruling makes it print, or
 // `refused` for a check refusal; the oracle gives every one (tests/node/oracle_smoke.ts).
+// Kind: oracle
 //
 //   node scripts/oracle/ruling-grid.ts write <dir>
 //   vl run --batch --out-dir <outs> <dir>/*.vl && node scripts/oracle/ruling-grid.ts check <dir> <outs>
