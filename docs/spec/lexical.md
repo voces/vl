@@ -61,13 +61,19 @@ identifiers elsewhere:
 | `from` | an `import` or re-export |
 | `new` | after `=` in a `type` declaration |
 | `flat` | before `type` |
-| `readonly` | before a list type |
+| `readonly` | before a list type, or before a field name in a record type ([types.md §T4.9](types.md#t4-9)) |
 
 ```vl
 let as = 6
 let to = 2
 let in = 3
 print(as + to + in)   // prints 11
+```
+
+```vl
+type R = { readonly: i32 }
+const r: R = { readonly: 3 }
+print(r.readonly)   // prints 3
 ```
 
 ## 4. Statement separation

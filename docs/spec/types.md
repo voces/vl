@@ -708,11 +708,11 @@ print(Q.x)   // prints 4
 > except for flat types" (owner 2026-08-19), read by the coordinator 2026-12-05 as an
 > exception for the layout, not for type identity.
 
-<a id="t4-9"></a>**T4.9** A record field may be marked read-only: `{ readonly foo: T }`. A read-only field is set when
-the record is built and never written through that type. It is a view, not a freeze: another
-type that holds the same record may still write the field. It exists so a function can accept
-records whose fields store differently, as [T4.5](#t4-5) refuses for a writable field, and promise
-not to write them.
+<a id="t4-9"></a>**T4.9** A record field may be marked read-only: `{ readonly foo: T }`. A read-only field is never
+written through that type. It is not a freeze: another type that holds the same record may still
+write the field. As a bound, `{ readonly foo: T }` is satisfied by a field `foo` or by a getter
+`foo`. It exists so a function can accept records whose fields store differently, as [T4.5](#t4-5)
+refuses for a writable field, and promise not to write them.
 
 `readonly R` is `R` with every field marked read-only. It is shallow: it covers `R`'s own fields,
 not the fields of a record inside `R`. One rule covers every container: `readonly` marks the
@@ -721,14 +721,18 @@ map's entries and a set's members.
 
 A record whose field `foo` holds an `S` may be delivered where `{ readonly foo: T }` is expected
 when an `S` converts to a `T`, and never the reverse. A writable field stays invariant ([T4.5](#t4-5)).
-The promise is in the type, so a write through a read-only field is refused at the write; this
-carries [T4.5](#t4-5)'s same-storage reads-only tier in the type.
+A read across different storage is specialised per type: no adaptor and no run-time view is
+built, and a position that cannot be specialised (a mixed list, a function-typed parameter, a
+record field) is refused. A write through a read-only field is refused at the write. This gives
+[T4.5](#t4-5)'s same-storage reads-only tier a spelling; that rule stays.
+
+Cost: each read is specialised to the delivered type, with no per-read dispatch and no copy.
 
 > Status: not scheduled: built when a consumer asks (owner, 2026-12-05). Lists only today; a
-> read-only field and `readonly R` are parse errors (D18505).
+> read-only field and `readonly R` are parse errors (D2101).
 
 ```vl
-// diverges: D18505
+// diverges: D2101
 type R = { readonly foo: i32 | string }
 type S = { foo: string }
 function show(r: R) { print(r.foo) }
@@ -737,15 +741,17 @@ show(s)   // prints ok
 ```
 
 ```vl
-// diverges: D18505
+// diverges: D2101
 type R = { readonly foo: i32 }
 function f(r: R) { r.foo = 2 }   // refused: `foo` is read-only
 ```
 
-> Ruling: owner 2026-12-05 ("readonly on the record would be sugar for applying to every
+> Ruling: owner 2026-09-22, `docs/internals/property-access-design.md` F5 (review D-Q4 (c)):
+> `{ readonly x: T }` as a bound, satisfied by fields and getters, specialised per type with no
+> adaptors; owner 2026-12-05 ("readonly on the record would be sugar for applying to every
 > field"); coordinator 2026-12-05 (the per-field primitive, shallowness, one rule for every
-> container, the variance, and the reads-only rule as an annotation);
-> [DECISIONS.md §"Read-only record fields"](../../DECISIONS.md#read-only-record-fields-readonly-r-is-sugar-for-every-field-owner-ruling-and-coordinator-rulings-2026-12-05--d18505).
+> container, the variance);
+> [DECISIONS.md §"Read-only record fields"](../../DECISIONS.md#read-only-record-fields-readonly-r-is-sugar-for-every-field-owner-ruling-and-coordinator-rulings-2026-12-05--d2101).
 
 ## <a id="t5"></a>T5. Nullability
 
@@ -849,7 +855,8 @@ function f(xs: readonly i32[]) { return xs.push(1) }   // refused: `.push()` wri
 
 `readonly` marks the one list it stands before (for records, see [T4.9](#t4-9)), and is shallow: the lists inside it are not
 read-only. `readonly T[][]` is a read-only list of mutable lists, and `(readonly T[])[]` is a
-mutable list of read-only lists. `readonly` describes a list only, so `(readonly T)[]` is refused.
+mutable list of read-only lists. `readonly` on a type with no slots (a primitive, a function) is
+refused; on a record it marks the fields ([T4.9](#t4-9)).
 
 ```vl
 const xs: readonly i32[][] = [[1]]

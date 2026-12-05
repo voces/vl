@@ -14929,7 +14929,7 @@ The spec's open questions Q12, Q9, Q6 and Q1, ruled on the options and witnesses
   with `//`"; today's "expected an expression but found SLASH" is the defect (D18504). Spec:
   lexical.md L2.2.
 
-## Read-only record fields; `readonly R` is sugar for every field (owner ruling and coordinator rulings, 2026-12-05) — D18505
+## Read-only record fields; `readonly R` is sugar for every field (owner ruling and coordinator rulings, 2026-12-05) — D2101
 
 **The owner's ruling (2026-12-05):** "readonly on the record would be sugar for applying to every
 field", with per-field `readonly`, e.g. `{readonly foo: i32 | string}` accepting an existing
@@ -14948,12 +14948,17 @@ field", with per-field `readonly`, e.g. `{readonly foo: i32 | string}` accepting
 4. Variance: `{ foo: S }` passes where `{ readonly foo: T }` is expected when an `S` converts to a
    `T`, never the reverse. A mutable field stays invariant, and D2996 ("Record covariance: only a
    fresh value widens") stands for it.
-5. It subsumes D2060's reads-only rule as an annotation: the promise lives in the type, so a later
-   write in a body is refused at that write.
+5. It gives D2060's reads-only rule a spelling: the promise lives in the type, so a later write in
+   a body is refused at that write. D2060's rule stays, and A9 stays open.
+
+It builds on the owner's F5 ruling (2026-09-22, `docs/internals/property-access-design.md`,
+review D-Q4 (c)): `{ readonly x: T }` is a bound satisfied by fields and getters, specialised per
+type with no adaptors, and a position that is not specialised is refused. That specialisation,
+not a run-time view, is the mechanism; "view" here means only "not a freeze".
 
 **Status.** Lists only today. Fields, the record sugar, maps and sets are not built, and not
 scheduled. The owner (2026-12-05): "the readonly is just spec work; we don't need to implement it
 anytime soon (until someone asks, basically; or if we run out of things to do)". When built, they
-wait on the representation, since a read across different storage must not copy (D2162). D18505
-records the parse errors and is in no lane's queue. Spec: types.md T4.9.
+wait on the representation, since a read across different storage must not copy (D2162). D2101
+records the work, with the parse errors, and is in no lane's queue. Spec: types.md T4.9.
 
