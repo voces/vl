@@ -483,13 +483,25 @@ const bad = twoDigits(52, 120)
 if bad is ParseError { print(bad.msg) }   // prints not a digit
 ```
 
+```vl
+type ParseError = { msg: string }
+function digit(c: i32): i32 | ParseError {
+  if c >= 48 && c <= 57 { return c - 48 }
+  return { msg: "not a digit" }
+}
+function g(a: i32): i32 {
+  const x = digit(a) as i32   // refused: `as i32` propagates ParseError, which the enclosing function cannot return
+  return x
+}
+```
+
 > Ruling: owner 2026-07-26, `docs/error-handling-design.md` §"The `as` trio" (errors as values;
 > Zig's `try`, generalised); owner 2026-09-02, [DECISIONS.md §"Numeric `as` to an INTEGER target is exact-or-fail
 > under the trio; a float target rounds; nothing ships in std"](../../DECISIONS.md#numeric-as-to-an-integer-target-is-exact-or-fail-under-the-trio-a-float-target-rounds-nothing-ships-in-std-owner-2026-09-02) ("the same place a union `as`
 > puts its remainder").
 
-<a id="e8-7"></a>**E8.7** Outside a union ([E8.6](#e8-6)), `as` converts numbers only: a non-union operand that is not a
-number is refused.
+<a id="e8-7"></a>**E8.7** `as` takes a number, a `boolean` ([E8.5](#e8-5)), a union ([E8.6](#e8-6)) or a type parameter
+([E8.2](#e8-2)); any other operand is refused.
 
 ```vl
 const s = "3"
