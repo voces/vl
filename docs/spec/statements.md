@@ -413,6 +413,23 @@ for k in m { m.delete(k) }
 print(m.length) // prints 0
 ```
 
+`m.keys()` and `m.values()` return a new list of the map's keys or values at the call. A walk
+over one is a list walk ([S5.5](#s5-5)) and does not see a later insert into the map; to see
+inserts, walk the map itself.
+
+```vl
+const m = Map<string, i32>()
+m.set("a", 1)
+for k in m.keys() {
+  m.set("b", 2)
+  print(k) // prints a
+}
+print(m.length) // prints 2
+```
+
+> Why: a returned list is a list, so one rule covers every spelling: `for k in m.keys()` and
+> `const ks = m.keys(); for k in ks` walk the same thing.
+
 > Ruling: owner 2026-09-24 (a), [DECISIONS.md §"Deleting from a map while walking it is
 > defined, and behaves like JS `Map`"](../../DECISIONS.md#deleting-from-a-map-while-walking-it-is-defined-and-behaves-like-js-map-owner-ruling-2026-09-24--d2315) (D2315).
 
