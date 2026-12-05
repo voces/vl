@@ -34,6 +34,16 @@ function f(xs: (i32 | null)[], i: i32): i32 {
 }
 ```
 
+**[planned]** A computed index narrows too, as part of the IR narrowing work: when the index is a
+literal, a `const`, or a `let` not reassigned between the test and the read. The narrowing ends at
+any write to the container at any index, at a rebinding of the container, and at a call that may
+write it; `m[k]` on a map follows the same rule.
+
+> Ruling: owner 2026-12-05, (a), answering "[N1.1](#n1-1): do we have plans to support computed indexes
+> (as much as feasible)?".
+
+> Status: not built (D18526); the refused example above is today's behaviour.
+
 <a id="n1-2"></a>**N1.2** A narrowing changes the type a place READS at. It never changes what the place
 accepts: a write is checked against the declared type ([N4.1](#n4-1)).
 

@@ -138,6 +138,9 @@ Owners and parkings are a coordinator ruling (2026-12-04).
   narrowing ends at any write the checker cannot rule out, including writes through aliases and
   callees it cannot see into. Tracking indirect writes precisely (alias and effect summaries) keeps
   more narrowings alive. DECISIONS.md §"`is K[]` tests a list's contents".
+- **Narrowing at a computed index** (owner ruling 2026-12-05, (a)). `if xs[i] != null` narrows
+  `xs[i]` when `i` is not reassigned before the read; it lands only with all three retirement arms
+  and an emitter channel. Parked against the `effects` step (FNREP R2). D18526; spec N1.1.
 - **Handing a narrowed list on when it cannot escape** (owner ruling 2026-11-19). A list
   narrowed by `is K[]` is not delivered as `K[]`. A purity or escape analysis could allow the
   delivery where the receiver provably neither keeps nor writes it. DECISIONS.md §"A narrowed list
