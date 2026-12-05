@@ -615,10 +615,10 @@ Cost: one instance of a function per concrete record type delivered to its recor
 
 > Status: only option A is built: a slot given records of two layouts is refused with "an
 > existing record keeps its own record layout where it is delivered (no copy is made), and `j` is
-> given records of two layouts" (D18507).
+> given records of two layouts" (D18544).
 
 ```vl
-// diverges: D18507
+// diverges: D18544
 type K = { b: i32 }
 type W = { a: i32, b: i32 }
 const w: W = { a: 1, b: 2 }
@@ -686,7 +686,7 @@ function len(s: string | null): i32 { return s.length }   // refused: member acc
 ```
 
 > Status: the refusal names neither `null` nor the fix (narrow with `!= null`, or use `?.` or
-> `??`) (D18508).
+> `??`) (D18545).
 
 **T5.2** `a?.f` is `null` when `a` is `null` and `a.f` otherwise. `a ?? b` is `a` when `a`
 is not `null` and `b` otherwise. `?.` guards `null` only, not other union members.
