@@ -26,11 +26,8 @@ supplies it.
   introduction of that type or an elimination path from any value in scope whose type contains
   it, so function values and generic instances reach every holder and delivery position by
   recursion, not by a hand-written list. Cell `k` of seed `S` is deterministic.
-- `gen_fnval.ts` and `gen_inst.ts` cover function-holding places and generic instances delivered
-  into unions as axis tuples, pairwise.
 - `gen.ts` covers arithmetic, mixed widths, casts, constant folding and evaluation order;
-  `gen_data.ts` records, lists, maps, closures, loops and strings; `gen_hof.ts` higher-order and
-  hole-typed code.
+  `gen_data.ts` records, lists, maps, closures, loops and strings.
 - `scripts/fuzzgen.vl` is the rep-composition fuzzer: it buries a literal payload in a randomly
   nested rep and reads it back, so its oracle is the payload text itself.
 
@@ -58,16 +55,17 @@ filed wrong value stays visible without hiding a new one. A failing typed cell i
 - `scripts/oracle/gen_typed.ts:generate`: the type-directed program of one (seed, cell).
 - `scripts/oracle/oracle.ts:interpret`: runs a program in the reference interpreter.
 - `scripts/oracle/oracle.ts:judge`: one verdict from the oracle's outcome and the compiled run.
-- `scripts/oracle/fnval-check.sh`: the generator gate over typed, function-value and instance sets.
+- `scripts/oracle/typed-check.sh`: the typed generator's gate over its pinned set.
+- `scripts/oracle/minimise_typed.ts`: reduces a failing cell, ablates it, and gates the nightly by family.
 - `scripts/rep-fuzz-check.sh`: the rep-composition gate over pinned seeds.
 - `scripts/oracle/gen.ts`: the arithmetic and width generator.
 - `scripts/oracle/fuzz.sh`: generate, compile, interpret and report for any generator.
 
 ## How it is checked
 
-- `scripts/gate.sh` runs `fnval-check.sh --gate` for each of the typed, function-value and
-  instance generators, `rep-fuzz-check.sh`, and `oracle.ts cases --check-adoptions`, which
-  checks the two checker-sourced facts against the compiler. `rep-fuzz-check.sh` refuses any
+- `scripts/gate.sh` runs `typed-check.sh --gate` (the typed generator), `rep-fuzz-check.sh`, and
+  `oracle.ts cases --check-adoptions`, which checks the two checker-sourced facts against the
+  compiler. `rep-fuzz-check.sh` refuses any
   baseline line that is not a refusal before it runs.
 - `.github/workflows/fuzz-nightly.yml` runs `scripts/fuzz-sweep.sh` on fresh seeds over every
   leg, the arithmetic and data generators included, and fails on an unsound finding no open row

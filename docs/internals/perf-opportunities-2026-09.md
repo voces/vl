@@ -85,7 +85,7 @@ has. That is item #2.
 
 ### A4 · The corpus oracle: 6 s of compiler inside a 21 s file, single-threaded
 
-`oracle-abi-probe.ts` — one process, the seed instantiated once, every cost centre timed
+`oracle-abi-probe.ts` (removed in #11801; in git history) — one process, the seed instantiated once, every cost centre timed
 over all 2,786 single-file cases. Load 67–96.
 
 | centre | ms | % | note |
@@ -147,7 +147,7 @@ JIT** — 24 workers each paying the ~10 s above. On a 4-core runner that is 4 w
 
 ### A6 · The seed's size is not a Deno cost
 
-`seed-sections.sh`: 1,826,627 bytes — code 85.4%, **global 12.1%**, type 1.8%, function
+`seed-sections.sh` (removed in #11801; in git history): 1,826,627 bytes — code 85.4%, **global 12.1%**, type 1.8%, function
 0.5%, export 0.2%; 4,564 functions; no name section (correct). The 221 KB global section is
 **3,434 `struct.new` globals**, the interned string-literal pool, 64 bytes each.
 `host-load-costs.sh`: in Deno, `new WebAssembly.Module(seed)` is **4 ms** and `Instance`
@@ -757,7 +757,7 @@ checked-form cache keyed on unchanged source.
 
 ### C2a · Where a keystroke goes — the MERGED check, not the per-module half
 
-Two instruments. `scripts/perf/lsp-keystroke.ts` drives the driver exports the way
+Two instruments. `scripts/perf/lsp-keystroke.ts` (removed in #11801; in git history) drives the driver exports the way
 `prepare` + `ensurePrepared` do and times the halves the host can see;
 `scripts/perf/guest-profile.sh` with `scripts/perf/profile-phases.vl` splits the guest half
 by PIPELINE STAGE rather than by function. Read the second-edit row — the first pays for a
@@ -912,7 +912,7 @@ pass over the same instance) and the unused-export hints' `moduleSurface` (which
 module table); each discards a checked graph, so whatever the check left was gone before the
 hover asked. `server.ts` runs the check LAST.
 
-`scripts/perf/lsp-keystroke.ts`'s PAIR section times both orders. Both arms in one process,
+`scripts/perf/lsp-keystroke.ts` (removed in #11801)'s PAIR section times both orders. Both arms in one process,
 rounds interleaved, medians of 5 at load 96 → 68:
 
 | case | before | after | speedup | checks |
@@ -942,7 +942,7 @@ globals. So over the text already staged it keeps the check, and the inlay reque
 is free. The DIFFERENT-source arm still drops the staging, because the instance then holds a
 program the memo does not describe.
 
-`scripts/perf/lsp-keystroke.ts`'s BURST section, both arms in one process, rounds interleaved,
+`scripts/perf/lsp-keystroke.ts` (removed in #11801)'s BURST section, both arms in one process, rounds interleaved,
 medians of 3 at load 17 → 13 and again at load 10:
 
 | case | before | after | speedup | burst checks |
