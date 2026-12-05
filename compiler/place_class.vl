@@ -1,0 +1,143 @@
+// One union-find of places for the analyses that join values along moves (FNREP's storage walk;
+// the check-time and list-element facts of docs/architecture/proposals/place-sig.md). A place
+// is interned by an i64 key. A class may own container slots, merged when classes merge
+// (Steensgaard's heap), and a cell's pointee. The state is a value, so two analyses' instances
+// coexist; a merge reports each slot or pointee pair it joined, for the caller's own edges.
+
+export type PlaceClasses = {
+  pcParent: i32[],
+  pcSize: i32[],
+  pcPtee: i32[],
+  // By class root, its container slots by name (`e`, `m`, `f:<name>`, ...).
+  pcKids: {[i32]: {[string]: i32}},
+  pcKey: {[i64]: i32},
+}
+
+// The two kinds of pair `pcJoin` reports: two slots of one name, two cells' pointees.
+export const PC_KID = 0
+export const PC_PTEE = 1
+
+// An empty set of classes.
+export function pcNew(): PlaceClasses {
+  return { pcParent: [], pcSize: [], pcPtee: [], pcKids: Map(), pcKey: Map() }
+}
+
+// A new place in a class of its own.
+export function pcNewPlace(pc: PlaceClasses): i32 {
+  const p = pc.pcParent.length
+  pc.pcParent.push(p)
+  pc.pcSize.push(1)
+  pc.pcPtee.push(-1)
+  return p
+}
+
+// The place interned for `key`, or -1 when none is.
+export function pcKeyed(pc: PlaceClasses, key: i64): i32 { return pc.pcKey[key] ?? -1 }
+
+// Interns place `p` for `key`.
+export function pcKeySet(pc: PlaceClasses, key: i64, p: i32) {
+  pc.pcKey[key] = p
+  return 0
+}
+
+// The number of places made.
+export function pcCount(pc: PlaceClasses): i32 { return pc.pcParent.length }
+
+// The root of place `p`'s class, halving the path on the way.
+export function pcFind(pc: PlaceClasses, p: i32): i32 {
+  let x = p
+  while pc.pcParent[x] != x {
+    pc.pcParent[x] = pc.pcParent[pc.pcParent[x]]
+    x = pc.pcParent[x]
+  }
+  return x
+}
+
+// Merges the classes of `a` and `b`, the smaller under the larger, then their slots of one name
+// and their pointees. Each pair merged on the way is pushed onto `merged` in merge order as a
+// triple: `PC_KID` or `PC_PTEE`, then the two places.
+export function pcJoin(pc: PlaceClasses, a: i32, b: i32, merged: i32[]) {
+  // Pairs still to merge, in order: a merge of two pointed classes queues their pointees.
+  const ws: i32[] = [a, b]
+  let i = 0
+  while i + 1 < ws.length {
+    const ra = pcFind(pc, ws[i])
+    const rb = pcFind(pc, ws[i + 1])
+    i = i + 2
+    if (
+      ra == rb
+      || ra < 0
+      || rb < 0
+      || ra >= pc.pcSize.length
+      || rb >= pc.pcSize.length
+    ) {
+      continue
+    }
+    const big = if pc.pcSize[ra] < pc.pcSize[rb] { rb } else { ra }
+    const small = if big == ra { rb } else { ra }
+    pc.pcParent[small] = big
+    pc.pcSize[big] = pc.pcSize[big] + pc.pcSize[small]
+    const kb = pc.pcKids[big] ?? Map()
+    for kk, q in pc.pcKids[small] ?? Map() {
+      const qb = kb[kk] ?? -1
+      if qb < 0 {
+        kb[kk] = q
+      } else {
+        merged.push(PC_KID)
+        merged.push(qb)
+        merged.push(q)
+        ws.push(qb)
+        ws.push(q)
+      }
+    }
+    pc.pcKids[big] = kb
+    const pb = pc.pcPtee[big]
+    const ps = pc.pcPtee[small]
+    if pb < 0 {
+      pc.pcPtee[big] = ps
+    } else if ps >= 0 {
+      merged.push(PC_PTEE)
+      merged.push(pb)
+      merged.push(ps)
+      ws.push(pb)
+      ws.push(ps)
+    }
+  }
+  return 0
+}
+
+// The pointee place of root `r`'s cell, or -1 when it has none.
+export function pcPtee(pc: PlaceClasses, r: i32): i32 {
+  return if r >= 0 && r < pc.pcPtee.length { pc.pcPtee[r] } else { -1 }
+}
+
+// Makes `q` the pointee of root `r`'s cell.
+export function pcPteeSet(pc: PlaceClasses, r: i32, q: i32) {
+  if r >= 0 && r < pc.pcPtee.length { pc.pcPtee[r] = q }
+  return 0
+}
+
+// Slot `k` of root `r`'s class, or -1 when it has none.
+export function pcKid(pc: PlaceClasses, r: i32, k: string): i32 {
+  return (pc.pcKids[r] ?? Map())[k] ?? -1
+}
+
+// Makes `q` slot `k` of root `r`'s class.
+export function pcKidSet(pc: PlaceClasses, r: i32, k: string, q: i32) {
+  const ks = pc.pcKids[r] ?? Map()
+  ks[k] = q
+  pc.pcKids[r] = ks
+  return 0
+}
+
+// Root `r`'s slots by name ({} for none).
+export function pcKids(pc: PlaceClasses, r: i32): {[string]: i32} {
+  return pc.pcKids[r] ?? Map()
+}
+
+// Every root that owns slots.
+export function pcKidRoots(pc: PlaceClasses): i32[] {
+  const out: i32[] = []
+  for r in pc.pcKids.keys() { out.push(r) }
+  return out
+}
