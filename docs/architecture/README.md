@@ -98,7 +98,7 @@ line says how much.
 | [`fnrep`](fnrep/README.md) | every class of function-holding places joined by moves has exactly one representation | partial |
 | [`union-arms`](union-arms/README.md) | a union value's layout is a pure function of its type, and `is` reads its tag | partial |
 | [`rep`](rep/README.md) | a value's wasm type is a function of its rep alone, over an exhaustive match | partial |
-| [`records`](records/README.md) | a record's layout is its name-sorted row; a wider record stands in by prefix subtype or a reader specialised to its row; a delivery never copies | built |
+| [`records`](records/README.md) | a record's layout is its name-sorted row; a wider record stands in by prefix subtype or a reader specialised to its row; a delivery never makes an observable copy | partial |
 | [`collections`](collections/README.md) | lists are a header over a typed backing; maps are insertion-ordered per key kind with JS-Map walks | partial |
 | [`strings`](strings.md) | a string is an immutable UTF-8 slice view; building a string is a lowering, never a spelling | built |
 | [`num-lits`](num-lits.md) | a numeric literal or constant tree is evaluated exactly and rounded once, at its use's width | partial |

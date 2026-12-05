@@ -2,7 +2,7 @@
 
 [Architecture](../README.md) › `records`
 
-**Status:** built
+**Status:** partial
 
 **Invariant.** A record's layout is the field row `rowFieldOrder` decides, its lead arm's fields
 first and then by name; a wider record stands where a narrower one is expected only as a WasmGC
@@ -101,12 +101,13 @@ A write through one name of a record that another name for the same record does 
 
 ## Status and gaps
 
-Built: every record has one row, width is a prefix subtype or a per-row specialisation, and no
-delivery copies a record another name can reach. The known holes are refusals of programs the design permits, not breaks of the
+Partial: every record has one row, width is a prefix subtype or a per-row specialisation, and no
+delivery copies a record another name can reach, but two producers decide a fresh copy. The known holes are refusals of programs the design permits, not breaks of the
 invariant.
 
 - Legacy: two producers decide a fresh copy, `recSitesLandAt` at check and `ftValueConvertKind`
-  read by `recFreshConvert` at IR build; removed when one check-time freshness fact feeds both.
+  read by `recFreshConvert` at IR build; removed by the built-type step of TOTAL, where one
+  check-time freshness fact feeds both.
 - A storage that would hold records of two layouts (a slot fed two shapes, a join, a map value, a
   capture) is refused until a view rep exists.
 - A wider record in a list element or map value position is not lifted into a union arm.
