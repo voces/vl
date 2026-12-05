@@ -14948,3 +14948,16 @@ the intended type (`docs/architecture/gen-erase.md`).
 
 **Ruled by** the coordinator (2026-12-05, approving the proposal and answering its open
 questions; the per-class streams on the architecture review). The owner may overrule.
+
+## An unwritten element contributes nothing to a join that types a list
+
+`xs[0] = (if c { ys[0] } else { x })`, where `ys` is a list nothing has written, types `xs` exactly as
+`xs[0] = x` does: the unwritten element puts no constraint on the join, so the join is `x`'s type.
+
+- Why: the two programs differ only by an arm that contributes nothing, and the neighbouring
+  spelling `xs[0] = x` already types `xs`; reading the join as leaving `xs` unwritten would make a
+  dead arm change the program's `is` answers. Found as gt_s70306_1724, where the oracle disagreed
+  with the compiler; the oracle now takes the join's remaining arm (`interp.ts:textPins`), and the
+  cell is pinned in `distilled/named/` (`oracle-join-write`).
+
+**Ruled by** the coordinator (2026-12-05). The owner may overrule.
