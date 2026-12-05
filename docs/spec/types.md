@@ -92,10 +92,6 @@ const v = f()   // refused: cannot bind the void result of 'v'
 
 > Ruling: [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "`void` is a real type in the lattice".
 
-> Status: `vl check` refuses a `void` field but accepts `void[]`, `Map<K, void>` and
-> `void | T` written in an annotation. The first two then fail at build time, and the
-> union is refused only when it is read (D4052; the inferred face, D1993, is refused at the binding).
-
 <a id="t1-5"></a>**T1.5** `never` has no values. It may be written only as a result: a function's or an
 `extern function`'s declared return type, or the result of a function type
 (`(string) => never`). A `never` function must end every path in another never-returning call,
@@ -422,14 +418,6 @@ print(f("ab")) // prints 2
 
 > Ruling: owner 2026-10-12 (Q4 (c)), [DECISIONS.md §"Record arms that share a field name form
 > a legal union"](../../DECISIONS.md#record-arms-that-share-a-field-name-form-a-legal-union-q4-c-owner-ruling-2026-10-12--d4056). `u is A` tests whether the value fits `A`, field by field.
-
-> Status: built (D4056). Open gaps, each refused loudly: a true `is` over overlapping arms
-> (`{ v: i32 | string } | { v: string }`) does not narrow `x` (D4262); arms whose shared field
-> is a `Set` in one and a map in the other (D4263); a field that is a box with a member only some
-> of whose values fit (D4265); and a nested-record field only some of whose values fit
-> (D4267). One gap is not loud: a read of a field that every arm stores as a nullable integer
-> (`{ v: i32 | null } | { v: 1 | null }`) builds an invalid module (D4268). Which arm an inline
-> literal fitting several arms builds is an open question (D4056).
 
 **[planned]** `x is A` holds of any record value assignable to `A`, extra fields included. Narrowing
 removes every arm assignable to `A`, so a union of `{ x }` and `{ x, y }` is told apart by testing
