@@ -6,7 +6,7 @@ This page maps every normative rule of the language spec (`docs/spec/`, each rul
 mechanism that implements it. It answers two questions: which rules no mechanism owns, and which
 mechanism each such rule belongs to. Look a rule up under [Rules](#rules), a mechanism under
 [By mechanism](#by-mechanism); a change that moves a rule edits both. A change's spec rules
-and mechanisms can be read off the rows it touches. `tests/node/meta/spec_coverage.ts` fails when a spec rule has
+and mechanisms can be read off the rows it touches. `tests/vl-scripts/spec_coverage.test.vl` fails when a spec rule has
 no row here, when a row names a rule that no longer exists, or when a row's mechanism and status
 disagree with the mechanism table, or when the two lookups disagree.
 
