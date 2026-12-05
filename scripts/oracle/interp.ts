@@ -2458,7 +2458,7 @@ export class Interp {
           if (x.k === "expr" && x.e.k === "if") return walk(x.e.t) && (!x.e.f || walk(x.e.f));
           return true;
         });
-        if (!walk(d.body) || !rs.length || !rs.every(isConstTree)) return null;
+        if (!walk(d.body) || !rs.length || !rs.every((r) => isConstTree(r))) return null;
         const ks = new Set(rs.map((x) => { try { const v = this.eval(x, env, null); return v instanceof Lit ? numKind(litDefault(v)) : null; } catch { return null; } }));
         if (ks.has(null)) return null;
         if (ks.size === 1) return [...ks][0];
