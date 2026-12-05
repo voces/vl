@@ -1,7 +1,5 @@
 # The standard library
 
-Examples run on master `98a4ed71b`, 2026-10-11.
-
 This chapter says what std is, how a program reaches it, and what kind of promise it makes.
 It does not restate std's API. Each module's own source is the contract for that module
 ([STD2.1](#std2-1)), and the table in STD3 is only an index of what each module exports.

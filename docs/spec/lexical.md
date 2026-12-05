@@ -1,7 +1,5 @@
 # Lexical structure
 
-Examples run on master `1df3c8f91`, 2026-10-11.
-
 ## 1. Source text
 
 <a id="l1-1"></a>**L1.1** A source file is UTF-8 text. CRLF and a lone CR each count as one line break.
@@ -196,6 +194,8 @@ type P = { x: i32 }
 function toString(self: P): string { return "P" }
 const p: P = { x: 1 }
 print("p=\{p}")   // prints p=P
+const x: f32 = 2.5
+print("x=\{x}")   // prints x=2.5
 ```
 
 > Ruling: coordinator 2026-12-05, every numeric primitive renders in a hole, `f32` included.
@@ -204,7 +204,8 @@ print("p=\{p}")   // prints p=P
 > the type's home renderer"](../../DECISIONS.md#an-interpolation-hole-over-a-user-type-calls-the-types-home-renderer-coordinator-ruled-2026-12-03).
 
 <a id="l7-3b"></a>**L7.3b** A float renders, in a hole or through `print`, as the shortest decimal that reads back
-as the same value at its own width: an `f32` at `f32`, an `f64` at `f64`.
+as the same value at its own width: an `f32` at `f32`, an `f64` at `f64`. Rendered text is
+observable output, so this rule is one-way.
 
 ```vl
 // diverges: D18496

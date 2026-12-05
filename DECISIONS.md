@@ -954,7 +954,9 @@ _(Consolidated from ROADMAP.md, 2026-06-05.)_
   field kind `==` accepts keys — `f64`, lists, nested structs included; the key hash and
   `==` share ONE lowering (D1017 is why). Consequences recorded rather than
   special-cased, all three in the `Map` header: a struct key holding a NaN is inserted
-  and never found (IEEE — Go's behaviour; JS `Map` and Java special-case it, VL keeps
+  and never found (superseded: a key compares by SameValueZero at an `f64` leaf, by the
+  2026-12-02 ruling below, and field by field in a record, the coordinator's reading of
+  2026-12-05, which the owner may overrule) (IEEE — Go's behaviour; JS `Map` and Java special-case it, VL keeps
   one relation); the hash folds `-0.0` into `0.0` so `0.0 == -0.0` finds its entry; a
   key mutated after insertion is lost (Java's rule). **`IdentityMap<K, V>` /
   `IdentitySet<K>` are the identity-keyed containers** — separate concrete types with
@@ -985,6 +987,9 @@ _(Consolidated from ROADMAP.md, 2026-06-05.)_
   exists to forbid. Escape hatches stay one token (`16777217.0`, or `as f32`), so
   the gate removes silence, not reach. Chosen over C/Rust's uniform
   context-typing, which loses the digit without a word. (webcraft P2)
+  **Reconfirmed by the owner 2026-12-05**, for an adopted float literal too (`[0.1, x]` with
+  `x: f32`): "we should hold the intention regardless; no one wants to type the actual nearest to
+  0.1 f32 literal". Spec: types.md T2.2.
 - **`let x = null` is a nullable hole, not the `null` type.** `null` is
   hole-bearing like `[]` (it inhabits every `T | null`), so its `T` is inferred
   from later usage and the initializer contributes the `| null`: `let x = null;
@@ -9635,11 +9640,11 @@ desugared test is the hand-written `scrut == MAGIC` and types, narrows and emits
 the constant's literal is kept beside the node, and `switchLitPair` reads it, so a dense set of
 constant arms is one `br_table` exactly as its literal spelling is.
 
-## A literal binding takes its type from its uses (owner rulings (B), then B′ + C, 2026-09-29; a binding keeps its kind, owner ruling 2026-12-05) — D3246, plumb PL-054/PL-056
+## A literal binding takes its type from its uses (owner rulings (B), then B′ + C "for now", 2026-09-29; a binding keeps its kind, owner ruling 2026-12-05) — D3246, plumb PL-054/PL-056
 
 The owner ruled (B) — a literal binding takes the join of its uses — and then, after review
 showed operands re-typing values in ways nobody expected (`i * 0.5` beside an index refused,
-`b / 3` turning into float division), refined it to **B′ for `let` and C for `const`**. Both are
+`b / 3` turning into float division), refined it to **B′ for `let` and C for `const`, "at least for now"**. Both are
 below; the grid and the review generator grade exactly these.
 
 **A binding keeps its kind** (owner ruling, 2026-12-05, refining B′; no longer provisional for
@@ -9691,9 +9696,10 @@ Rules:
   binding (`t = t - 0.1`), adopts a typed float stored there and makes it `f64` only where none
   is (`t = f; t = t - 0.1` is `f32`, D16490). In an un-annotated generic, a store of the
   parameter's hole (`t = t + xs[i]`) types the binding as that hole, so each call's pin decides
-  its WIDTH within its kind (D16293). A pin of the other kind is refused at that call
-  (coordinator ruling, 2026-12-05, applying the owner's ruling above, superseding D16293 for the
-  cross-kind case): `sum([1.5, 2.5])` over an accumulator spelled `0` is refused with the same
+  its WIDTH within its kind (D16293). A pin of the other kind is refused at that call: the
+  owner's 2026-12-05 words are general ("Kind comes from spelling, width from uses. A binding
+  never changes kind"), and they are applied to generic pins by the coordinator, 2026-12-05,
+  superseding D16293 for the cross-kind case; the owner may overrule: `sum([1.5, 2.5])` over an accumulator spelled `0` is refused with the same
   hint (write `0.0`, or annotate). An exception would make a binding's kind depend on its caller,
   which is what "a binding never changes kind" removes; one rule everywhere beats a rule and a
   carve-out. Integer-only stores keep the integer widening.
@@ -12467,6 +12473,11 @@ that no argument binds. For `const k: (x: f64) => f64 = sel(gid)`, with `sel<A>(
 
 ## A literal `let` joins to a float store (2026-11-15) — D16293 (a), 4.3 at stores
 
+**Superseded** by the owner's ruling of 2026-12-05 ("A literal binding takes its type from its
+uses", "A binding keeps its kind"): a float store into an integer literal `let` is refused. The
+generic cross-kind case below (`sum([1.5, 2.5])`) is refused too, by the coordinator's extension
+of that ruling (2026-12-05), which the owner may overrule. Kept for its history.
+
 **Ruled by the owner 2026-11-15: option (a).** Spec 4.3's adoption rule applies to stores as it
 does to joins. A `let` initialised by an integer literal and stored a float takes the float type:
 `let t = 0` followed by `t = t + xs[i]` with `xs: f64[]` makes `t` an `f64`, and the generic `sum`
@@ -14804,6 +14815,12 @@ right) rep pair. A child pair calls its own `$eq`, so a recursive record termina
 
 ## A union is equatable when every member is; maps compare as key sets (owner rulings, 2026-12-04) — ISSUES-8
 
+The owner's words: "For maps I agree. == does not care about field order. === is for the literal
+same object in memory." and "Yes on unions of records." So `==` compares by value and ignores a
+map's insertion order (a map is a set of key-value pairs), and `===` is reference identity. This
+replaces the earlier position that a map has no defined value equality. The compiler still
+refuses `==` on maps (D18495). Spec: expressions.md E3.1.
+
 `isEquatable`'s union arm changes from "only a literal union's one cell" to "equatable when every
 member is", so a union of records compares. The equality generator compares two union values tag
 first (different tags are unequal), then recurses on the matching arm pair; a union against a
@@ -14821,22 +14838,20 @@ concrete value is a tag test, then the payload.
 
 **Ruled by** the owner (2026-12-04), both rulings, relayed by the coordinator.
 
-## A redundant or unreachable `match` arm warns; it is dead code, not a forbidden program (2026-12-04, coordinator ruling)
+## An arm after `_` in a `match` warns, as a redundant arm does (2026-12-04, coordinator ruling)
 
-An arm that an earlier arm already covers, compared by value (`16` then `0x10`), and an arm
-after `_` are reported as warnings ("redundant match arm: … is already covered, so this arm
-never runs"), and the program builds. Refusing either would be a refusal with no contract behind
-it: the program is legal and means exactly what it says, its dead arm never running, and the two
-cases must not disagree. docs/spec/statements.md S7.7 states it; an arm after `_` is still
-refused today (D18491).
+A redundant arm, one an earlier arm already covers (`16` then `0x10`), is a `dead-test` warning by
+the owner's ruling of 2026-11-12 ("An impossible test is an error only by its declared types",
+under "A call that may reassign a narrowed binding ends the narrowing"). An arm after `_` is the
+same case, and is reported the same way ("redundant match arm: … is already covered, so this arm
+never runs"), and the program builds. Refusing it would be a refusal with no contract behind it:
+the program is legal and means exactly what it says. docs/spec/statements.md S7.7 states it; an
+arm after `_` is still refused today (D18491).
 
-## `==` is structural and ignores a map's insertion order; `===` is identity (owner ruling, 2026-12-04)
-
-The owner's words: "For maps I agree. == does not care about field order. === is for the literal
-same object in memory." and "Yes on unions of records." So `==` compares by value and ignores a
-map's insertion order (a map is a set of key-value pairs), `===` is reference identity, and `==`
-is defined on unions of records. This replaces the earlier position that a map has no defined
-value equality. The compiler still refuses `==` on maps (D18495). Spec: expressions.md E3.1.
+**A `_` after arms that cover every member is unreachable and warns** (coordinator ruling,
+2026-12-05). It would silently absorb a member added to the type later, defeating the
+exhaustiveness check that would otherwise report the new member; Rust's `unreachable_patterns`
+warns the same way. Today it is silent (D18509).
 
 ## Operator admission: the ten spec cells (coordinator rulings, 2026-12-05)
 
@@ -14854,7 +14869,10 @@ contradicted itself:
    per member"), and so does `==`; a pair that cannot meet refuses the operator. The first version
    of this item refused `i64 | f64` outright, which contradicted that ruling; the coordinator
    withdrew it (2026-12-05).
-4. `T | null` is a key when `T` is a key type (types.md T7.3).
+4. `T | null` is a key when `T` is a key type (types.md T7.3). A record key compares field by
+   field by the key relation, so its `f64` fields compare by SameValueZero (2026-12-02, #11302)
+   and a record holding NaN is found: key equality is compositional, one relation for every key
+   type.
 5. Maps follow the owner's 2026-12-04 ruling above.
 6. A string's `.length`, `s[i]`, `slice`, `bytes()` and `cpLen()` (a built-in method) are stated
    in the spec (types.md T1.7).
@@ -14863,17 +14881,9 @@ contradicted itself:
 8. A set has no index; `==` on sets is order-insensitive, by the same reasoning as the owner's
    map ruling; a set is a key when its element type is (types.md T7.2, T7.3).
 9. Every operator on `T | null` is refused until narrowed, except `==`, `!=`, `===`, `!==`,
-   `??`, `?.` and `is` (types.md T5.1).
+   `??`, `?.`, `is` and a cast (types.md T5.1).
 10. `boolean` and record keys are allowed; `u8` is not a key, being storage-only (types.md
     T7.3, T1.3).
-
-## A float literal that adopts `f32` rounds once to the nearest `f32` (owner, 2026-12-05)
-
-A float literal adopted at `f32` (`[0.1, x]` with `x: f32`) keeps the intent of the literal, in
-the owner's words: "we should hold the intention regardless; no one wants to type the actual
-nearest to 0.1 f32 literal". It rounds once to the nearest `f32` to the literal's decimal value;
-rounding through `f64` first can differ in rare double-rounding cases. Whether the compiler rounds
-once is ISSUES-9's to check. Spec: types.md T2.5.
 
 ## A float renders as the shortest decimal that reads back at its own width (coordinator ruling, 2026-12-05)
 
