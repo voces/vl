@@ -60,7 +60,7 @@ const select = (
       env: {
         MATRIX_DAY: "337",
         MATRIX_FULL: full ? "1" : "0",
-        MATRIX_RETRY: retry,
+        ...(retry === "" ? {} : { MATRIX_RETRY: retry }),
       },
     });
     if (!r.success) {

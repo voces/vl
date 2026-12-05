@@ -21,7 +21,7 @@ if [ "$mode" != pr ] || [ "${MATRIX_FULL:-0}" = 1 ] \
   exit 0
 fi
 day=${MATRIX_DAY:-$(date -u +%j)}
-shards=$(printf '%s\n' "$(( (10#$day % 8) + 1 ))" ${MATRIX_RETRY//,/ } | grep -xE '[1-8]' | sort -nu | paste -sd, -)
+shards=$(printf '%s\n' "$(( (10#$day % 8) + 1 ))" ${MATRIX_RETRY:+${MATRIX_RETRY//,/ }} | grep -xE '[1-8]' | sort -nu | paste -sd, -)
 echo "shards=[$shards]"
 stems=$(git diff --name-only "$base" "$head" -- scripts/capability-probes/matrix scripts/capability-probes/matrix-holdouts \
   | sed -nE 's#^scripts/capability-probes/matrix/([^/]+)\.matrix\.vl$#\1#p; s#^scripts/capability-probes/matrix-holdouts/([^/]+)/.*#\1#p')
