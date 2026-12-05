@@ -1,6 +1,7 @@
 # Sourced, not run: the collector every SELF-COMPILE runs under (`vl build compiler/entry.vl`).
 # refresh-compiler.sh, native-fixpoint.sh, self-compile-time.sh and survey-profile.sh source
 # it, so the four cannot drift apart; refresh-compiler.sh's sanity run warms its sidecar.
+# Kind: seed
 #
 # Copying from a 2 GiB first heap. Null never frees, so its peak is every byte the compiler
 # allocates, and the self-compile had grown to 85% of the 4 GiB heap; copying caps the LIVE
