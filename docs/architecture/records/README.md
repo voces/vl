@@ -58,7 +58,10 @@ emission.
 - **Readers** (consume it): `compiler/emit_atom_kinds.vl:structIndexOfTy` (a type's row),
   `compiler/emit_shape_intern.vl:recordHeapOfTy` and `compiler/emit_shape_intern.vl:recordHeapSubOf`
   (heap and subtyping), `compiler/ir.vl:RMakeRec` (construction),
-  `compiler/check_ty_relate.vl:fieldStorageEq` (the checker's storage question).
+  `compiler/check_ty_relate.vl:fieldStorageEq` (the checker's storage question),
+  `compiler/check_emit_queries.vl:nominalRootDeclAt` (the declared record a shape names; it walks
+  `compiler/check_nj_join.vl:rootTypeDeclAts`, the root type declarations indexed per statement
+  list and arena epoch).
 
 ## Entry points
 
