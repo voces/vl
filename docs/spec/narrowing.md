@@ -48,8 +48,8 @@ write it; `m[k]` on a map follows the same rule.
 <a id="n1-2"></a>**N1.2** A narrowing changes the type a place READS at. It never changes what the place
 accepts: a write is checked against the declared type ([N4.1](#n4-1)).
 
-A record, list or map narrowed by `is` (or tested by `as?`) to a type its declared type
-stores wider is read at the narrowed type, and is never delivered as it: not bound, passed,
+A record, list or map narrowed by `is` to a type narrower than its declared type, whether or
+not the two store alike ([types.md §T4.5](types.md#t4-5)), is read at the narrowed type, and is never delivered as it: not bound, passed,
 pushed, assigned, returned, or placed in a literal at the narrowed type. The refusal names a
 copy, which is delivered instead. An un-annotated binding of the narrowed place takes the
 declared type.
@@ -130,11 +130,12 @@ print(f(a)) // prints B
 
 Over a list, `xs is K[]` is true when every element fits `K`, at every nesting depth, whatever
 list type stores the elements; an empty list fits every list type. Over a map typed
-`{[K]: V1}`, `m is {[K]: V2}` with `V2` narrower than `V1` is true when every value is a `V2`;
-an empty map passes. Over a union of map types, `is` tests which member the value was
-delivered as. Where the test holds, elements and values read at the narrowed type until a write
-that may change the container: a direct write, or a call that may write it ([N5.1](#n5-1)). A
-key read still answers `V2 | null`.
+`{[K]: V1}`, `m is {[K]: V2}` with `V2` narrower than `V1` is true when every value is a `V2`,
+whatever map type stores the values, a union of map types included; an empty map passes. Where
+the test holds, elements and values read at the narrowed type until a write that may store a
+value outside it: a write through the place or any alias of it, or a call that may write it
+([N5.1](#n5-1)). A write of a value that fits keeps the narrowing. A key read still answers
+`V2 | null`. The door is one-way: reversing it would change what `q is K[]` prints below.
 
 ```vl
 type K = 0 | 1
@@ -164,7 +165,7 @@ type K = 1 | 2
 function f(xs: i32[]): i32 {
   if xs is K[] {
     xs.push(5)
-    const j: K = xs[0]   // refused: 'xs' is no longer narrowed to K[]: the call to 'push' on line 4 may reassign it
+    const j: K = xs[0]   // refused: `j`: expected K (1 | 2), got i32 — 'xs' is no longer narrowed to K[]
     return j
   }
   return 0
@@ -177,6 +178,27 @@ answer it.
 > Why: A list or map fits a type when its contents do, as a record fits when its fields do. How
 > a list is stored never decides the answer. The narrowing ends at the first write that might add
 > a non-`K`, and where the checker cannot tell whether a write reaches the container it ends too.
+
+> Status: over a union of map types, `is` reads the member the value was delivered as, so a value
+> that fits the narrower member answers `false` (D18613). `m is {[K]: V2}` where `V2` stores like
+> `V1` (`{[string]: K}` over `{[string]: i32}`) is refused, "`is` cannot tell … yet: they share
+> one representation" (D18614).
+
+```vl
+const w: {[string]: string | null} = Map()
+w["a"] = "x"
+const u: {[string]: string} | {[string]: string | null} = w
+print(u is {[string]: string}) // prints true
+// diverges: D18613
+```
+
+```vl
+type K = 1 | 2
+const w: {[string]: i32} = Map()
+w["a"] = 1
+print(w is {[string]: K}) // prints true
+// diverges: D18614
+```
 
 <a id="n2-3"></a>**N2.3** `x is L`, for a literal or a union of literals `L`, narrows a literal union the same
 way. A compare `x == L` against one literal narrows exactly as `x is L` does, and `x != L` as
