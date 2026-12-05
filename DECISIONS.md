@@ -14944,3 +14944,31 @@ empty. The refusal names the union and asks for a binding annotated with the mem
   takes the first. It is the same question, and is left to a ruling of its own.
 
 **Ruled by** the coordinator (2026-12-04). The owner may overrule.
+
+## The stackify marks: four marks, a no-local input, and take-order over constants only (coordinator ruled, 2026-12-04 and 2026-12-05) — STACK
+
+The lowering reads one producer's marks (`compiler/ir_stackify.vl:stackifyMarks`) for where each
+temp and valued out waits: at its use, staged on the stack, written at its `let` into a local, or
+staged and then set into a local (a spill). The non-obvious choices:
+
+- **A spill mark beside a local mark.** A value staged below a statement and then read out of
+  stack order cannot be written at its `let`, because the temps pending before it are written
+  later. It is written where it stages and set into a local there. Two marks would force every
+  such value back to its `let` and reorder the operands before it.
+- **The lowering's no-local cases are the producer's input.** The producer never marks a local
+  the lowering would refuse: a temp a legacy tail re-reads or a `return` writes as a tail call is
+  never written at its `let`, and a temp with no valtype (a closure call's head, a typed `null`, a
+  raw heap) holds none at all. Before this the lowering flipped the producer's mark after the
+  fact, which made it a second decider; an architecture review found that, and the mismatch
+  check that remains is an internal-compiler-error invariant, not a reconciliation.
+- **Take-order covers constant leading operands only.** A value staged for an operand written
+  after its reader's constant operand takes a local. Counting variable reads too moved values off
+  the stack in programs that ran, because a variable receiver is read where its plan wants it,
+  not where it sits in the operand list. The rule stays narrow until strict ANF makes every
+  operand a `let`.
+- **Retry only inside an equality write.** Any other stack-order miss is a compiler fault. The
+  equality writers keep a retry backstop until equality is one IR op.
+
+**Ruled by** the coordinator (the retry scope and four marks 2026-12-04; the no-local input and the
+gaps on `docs/architecture/proposals/stackify.md`, on the architecture review, 2026-12-05). The
+owner may overrule.

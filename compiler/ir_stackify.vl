@@ -64,8 +64,13 @@ const SK_NONE: i32[] = []
 const SK_NO_OPS: Opnd[] = []
 
 // The marks of `f`. `forced` names nodes whose pending values its lowering found it could not
-// read in order (an equality write's, `irLRetry`): each takes a local.
-export function stackifyMarks(f: IrFn, forced: {[i32]: boolean}): StackMarks {
+// read in order (an equality write's, `irLRetry`): each takes a local. `noLocal` says, by
+// variable, which locals the lowering cannot give (`SK_NO_LET`, `SK_NO_LOCAL`): no mark asks for one.
+export function stackifyMarks(
+  f: IrFn,
+  forced: {[i32]: boolean},
+  noLocal: i32[],
+): StackMarks {
   const marks: i32[] = []
   const ops: Opnd[][] = []
   const has: boolean[] = []
@@ -110,6 +115,7 @@ export function stackifyMarks(f: IrFn, forced: {[i32]: boolean}): StackMarks {
       kwOps: ops,
       kwHas: has,
       kwForced: forced,
+      kwNoLocal: noLocal,
       kwRoots: out.skRoots,
       kwStaged: staged,
       kwSeen: seen,
@@ -133,6 +139,7 @@ type SkWalk = {
   kwOps: Opnd[][],
   kwHas: boolean[],
   kwForced: {[i32]: boolean},
+  kwNoLocal: i32[],
   kwRoots: {[i32]: i32[]},
   kwStaged: boolean[],
   kwSeen: i32[],
@@ -141,9 +148,28 @@ type SkWalk = {
   kwMoved: boolean,
 }
 
+// A value the lowering writes at its use or where it stages, never at its `let` (a temp a legacy
+// tail re-reads, a call a `return` writes in its tail form); and one it holds in no local at all.
+export const SK_NO_LET = 1
+export const SK_NO_LOCAL = 2
+
+// How far `v` is barred from a local (`kwNoLocal`): 0, `SK_NO_LET` or `SK_NO_LOCAL`.
+function skBar(w: SkWalk, v: i32): i32 {
+  return if v < w.kwNoLocal.length { w.kwNoLocal[v] } else { 0 }
+}
+
+// Moves value `v`, left on the stack, into a local where it is staged (a temp spills, an out
+// takes a local), unless it can hold none.
+function skSpill(w: SkWalk, v: i32) {
+  if v < 0 || v >= w.kwMark.length || skBar(w, v) >= SK_NO_LOCAL { return 0 }
+  w.kwMark[v] = if w.kwHas[v] { STK_SPILL } else { STK_LOCAL }
+  w.kwMoved = true
+  return 0
+}
+
 // Marks `v` local where it would wait elsewhere.
 function skLocal(w: SkWalk, v: i32) {
-  if v < 0 || v >= w.kwMark.length { return 0 }
+  if v < 0 || v >= w.kwMark.length || skBar(w, v) >= SK_NO_LET { return 0 }
   const m = w.kwMark[v]
   if m == STK_AT_USE || m == STK_STACK {
     w.kwMark[v] = STK_LOCAL
@@ -257,12 +283,8 @@ function skNode(w: SkWalk, st: SkStack, id: i32, pending: i32[], armOut: i32) {
   // (staged temps, valued statements' outs) in their locals.
   if w.kwForced.has(id) {
     for p in pending {
-      if !w.kwHas[p] {
-        skLocal(w, p)
-      } else if w.kwMark[p] == STK_STACK {
-        w.kwMark[p] = STK_SPILL
-        w.kwMoved = true
-      }
+      if !w.kwHas[p] { skLocal(w, p) }
+      else if w.kwMark[p] == STK_STACK { skSpill(w, p) }
     }
   }
 
@@ -449,8 +471,7 @@ function skSpillIn(w: SkWalk, o: Opnd) {
   if !(o is OVar) || o.ov < 0 || o.ov >= w.kwMark.length { return 0 }
   const m = w.kwMark[o.ov]
   if m == STK_STACK {
-    w.kwMark[o.ov] = if w.kwHas[o.ov] { STK_SPILL } else { STK_LOCAL }
-    w.kwMoved = true
+    skSpill(w, o.ov)
     return 0
   }
   if m == STK_AT_USE && w.kwHas[o.ov] && !w.kwStaged[o.ov] {
@@ -502,12 +523,8 @@ function skConsume(w: SkWalk, ops: Opnd[], pending: i32[]) {
 function skAway(w: SkWalk, p: i32) {
   if p < 0 || p >= w.kwMark.length { return 0 }
   const m = w.kwMark[p]
-  if m == STK_AT_USE {
-    skLocal(w, p)
-  } else if m == STK_STACK {
-    w.kwMark[p] = if w.kwHas[p] { STK_SPILL } else { STK_LOCAL }
-    w.kwMoved = true
-  }
+  if m == STK_AT_USE { skLocal(w, p) }
+  else if m == STK_STACK { skSpill(w, p) }
   return 0
 }
 

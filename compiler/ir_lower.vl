@@ -13,7 +13,13 @@ import { mapShapeOfTyPeeled } from "./emit_union_atoms"
 // shape it cannot lower is a named miss, never a guess. It writes through the plain byte writers
 // into its own buffer and leaves the emitter's state as found.
 import { irEffectPure, irRhsEffect } from "./ir_effect"
-import { STK_AT_USE, STK_LOCAL, STK_SPILL, stackifyMarks } from "./ir_stackify"
+import {
+  SK_NO_LET,
+  SK_NO_LOCAL,
+  STK_LOCAL,
+  STK_SPILL,
+  stackifyMarks,
+} from "./ir_stackify"
 import { fnEnvIdxOf, readNarrowedBoxToNull } from "./emit_capture_frames"
 import { heapFits, recIsVariant, valtypeHeapIdx } from "./ir_verify"
 import { rlSlotOfTyOrTwin } from "./emit_shape_rows"
@@ -1877,11 +1883,9 @@ let lwTempGlobalNn: i32[] = []
 
 // A plain global's read is at its cell's valtype, nullable, which its temp's rep need not name;
 // empty for any other temp.
-function tempGlobalValtype(v: i32): u8[] {
+function tempGlobalValtype(v: i32, r: Rhs): u8[] {
   const out: u8[] = []
-  if !isTemp(v) || v >= lwTempRhs.length { return out }
-  const r = lwTempRhs[v]
-  if !(r is RGlobalGet) { return out }
+  if !isTemp(v) || !(r is RGlobalGet) { return out }
   const g = r.ggSym
   if (
     !globalMinted(g)
@@ -1907,17 +1911,22 @@ function tempGlobalValtype(v: i32): u8[] {
 // Whether temp `v` takes no local (`tempSlotFor`), asked before its
 // writer runs.
 function tempNoLocal(v: i32): boolean {
-  if !markLocal(v) { return true }
+  return !markLocal(v) || tempLocalVeto(v, tempRhs(v))
+}
+
+// Whether variable `v`, defined by `r` when a temp, can hold no local whatever its mark: the
+// stackify marks take this as an input (`lwReset`), so no mark asks for one.
+function tempLocalVeto(v: i32, r: Rhs): boolean {
   if v < 0 || v >= lw.irVars.length { return true }
   // A closure call's head leaves its env on the stack for its `RCallRef`, no value of its own.
-  if isTemp(v) && tempRhs(v) is RCallRefHead { return true }
+  if isTemp(v) && r is RCallRefHead { return true }
   // A typed `null` fits every reader's reference, which a local at the rep's heap would not.
-  if isTemp(v) && tempIsNull(tempRhs(v)) { return true }
+  if isTemp(v) && tempIsNull(r) { return true }
   // A raw heap reference is held at its own heap whatever its type's rep names.
   if tempNulOf(v) == 6 && !(repNodeAt(lw.irVars[v].vRep) is RRaw) {
     return true
   }
-  return tempRepValtype(v).length == 0
+  return tempRepValtypeOf(v, r).length == 0
 }
 
 // The local temp `v` would take, else -1.
@@ -1936,9 +1945,12 @@ function tempSlotFor(v: i32): i32 {
 }
 
 // The valtype temp `v`'s local takes by its rep (a plain global's read by its cell's), else empty.
-function tempRepValtype(v: i32): u8[] {
+function tempRepValtype(v: i32): u8[] { return tempRepValtypeOf(v, tempRhs(v)) }
+
+// `tempRepValtype` for `v` defined by `r`.
+function tempRepValtypeOf(v: i32, r: Rhs): u8[] {
   if v < 0 || v >= lw.irVars.length { return [] }
-  const gv = tempGlobalValtype(v)
+  const gv = tempGlobalValtype(v, r)
   if gv.length > 0 { return gv }
   // An atom rep typed at a lone string literal (a field's atom read) holds the atom's `i32`, not
   // the string its type's rep names.
@@ -8970,19 +8982,6 @@ function lowerBody(f: IrFn, ctx: GlobalCtx) {
 // Starts lowering `f`, its globals accessed in `ctx`, onto `buf`.
 function lwReset(f: IrFn, ctx: GlobalCtx, buf: u8[]) {
   lw = f
-  const marks = stackifyMarks(f, lwForced)
-  lwMarks = marks.skMark
-  lwRoots = marks.skRoots
-
-  // A call a `return` writes in its tail form stays at its use, never in a local.
-  if i32ListHas(lwMarks, STK_LOCAL) {
-    keepTailCallTemps(f)
-    let v = 0
-    while v < lwMarks.length {
-      if lwMarks[v] == STK_LOCAL && tempKept(v) { lwMarks[v] = STK_AT_USE }
-      v = v + 1
-    }
-  }
   lwGlobalCtx = ctx
   lwMiss = ""
   lwBuildDst = []
@@ -9044,6 +9043,47 @@ function lwReset(f: IrFn, ctx: GlobalCtx, buf: u8[]) {
   lwSinkFired = 0
   lwPushed = []
   lwPushing = false
+  lwMarksOf(f)
+  return 0
+}
+
+// The stackify marks of `f` (`lwMarks`, `lwRoots`). Where the lowering cannot give a local (a
+// temp a legacy tail re-reads or a `return` writes as a tail call is never written at its `let`;
+// `tempLocalVeto` holds none at all), that is the producer's input, so no mark asks for one.
+function lwMarksOf(f: IrFn) {
+  const bar: i32[] = []
+  let marks = stackifyMarks(f, lwForced, bar)
+  let defs: {[i32]: Rhs} = Map()
+  let asked = false
+  let again = true
+  while again {
+    again = false
+    let v = 0
+    while v < marks.skMark.length {
+      const m = marks.skMark[v]
+      const was = if v < bar.length { bar[v] } else { 0 }
+      if (m == STK_LOCAL || m == STK_SPILL) && was < SK_NO_LOCAL {
+        if !asked {
+          keepTailCallTemps(f)
+          defs = letRhsOf(f)
+          asked = true
+        }
+        const none: Rhs = { ggSym: -1, ggNonNull: false, ggNn: -1 }
+        const r = defs[v] ?? none
+        const atLet = m == STK_LOCAL && defs.has(v)
+        const now = if tempLocalVeto(v, r) { SK_NO_LOCAL } else if atLet && tempKept(v) { SK_NO_LET } else { 0 }
+        if now > was {
+          while bar.length <= v { bar.push(0) }
+          bar[v] = now
+          again = true
+        }
+      }
+      v = v + 1
+    }
+    if again { marks = stackifyMarks(f, lwForced, bar) }
+  }
+  lwMarks = marks.skMark
+  lwRoots = marks.skRoots
   return 0
 }
 
