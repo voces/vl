@@ -2,7 +2,7 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `place-sig`
 
-**Status:** planned
+**Status:** partial: the producer is built and armed only by the audit; no reader is switched
 
 **Invariant.** Every class of function-holding places, a place being per instance (per call
 signature for a hole or generic parameter, never per template), has one member set, `setOf`,
@@ -20,13 +20,18 @@ another.
   state is a value (`PlaceClasses`), so the check and emit instances coexist. Its union-find is
   `pcNewPlace`, `pcKeyed`/`pcKeySet` (key interning), `compiler/place_class.vl:pcJoin` (which reports
   each slot and pointee pair it merges, for the caller's edges) and `pcFind`; each analysis keeps its
-  own key tags. Member tables (`memberAdd`, `freeze`, `members(root, kind)`, `membersByKind(kind)`)
-  arrive with the check walker.
-- **Producer:** the only one. A check walker over the module adds bindings, parameters, results
-  and holder paths as places; initialiser, assignment, argument, return, field, element, map value
-  and capture as moves; declarations and lambdas as members. A boundary place (exported or
-  imported) is seeded with its declared type's fitting set, or is opaque where an import can
-  supply a member. No reader falls back to the fitting set.
+  own key tags. Its member tables (`PlaceMembers`: `memberAdd`, `freeze`, `members(root, kind)`,
+  `membersByKind(kind)`) group members by class only once every join is made.
+- **Producer:** the only one, `compiler/check_place_sig.vl:placeSigAfterCheck`, the check's last
+  step. A walker over the checked program adds bindings, parameters, results and holder paths as
+  places; initialiser, assignment, argument, return, field, element, map value and capture as
+  moves; declarations and lambdas as members. A place's instance is the key
+  `compiler/check_inst_keys.vl:ikCallKey` closes its call to. A move between modules is cut: an
+  imported binding and an exported function's parameter are opaque, and so is what an opaque class
+  holds or an open instance is handed. No reader falls back to a type-fitting set.
+- **Audit:** `$VL_PLACE_SIG=1` prints `setOf` against today's per-binding sets at every call
+  through a value, beside a control that walks every function at one instance, where a member
+  `setOf` lacks is a missed move.
 - **Readers:** call-result typing (the join of each member's result at the call's argument types),
   the slot, set, choice and `let` judges, write effects (`compiler/check_write_effects.vl:fnWriteEffects`),
   and the sharing check's freshness question, all through `setOf`.
@@ -35,7 +40,7 @@ another.
 
 ## How it would be built
 
-1. Add the check walker, its member tables, `setOf`, the boundary seeding and the order control.
+1. Built: the check walker, its member tables, `setOf`, the boundary cut and the order control.
 2. Switch the readers. This deletes the co-producers and the arms that replace a set:
    - the co-producers `compiler/check_callee.vl:callFnValueDecls` and its target walks, the set
      half of `compiler/check_fn_tag.vl:fnTagDecide`, and `compiler/check_elab_cap.vl:elabFnSetOf`

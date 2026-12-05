@@ -60,6 +60,10 @@ import { CW_FR_MOD, cwBuildFrames, cwFrameOf } from "./check_write_scan"
 import { identDeclOf } from "./symbols"
 import {
   PlaceClasses,
+  PlaceMembers,
+  freeze,
+  memberAdd,
+  members,
   pcFind,
   pcJoin,
   pcKeySet,
@@ -69,6 +73,7 @@ import {
   pcKids,
   pcNew,
   pcNewPlace,
+  pmNew,
 } from "./place_class"
 
 // Place key tags: a binding, a function instance's result, an expression's value.
@@ -82,10 +87,8 @@ const PS_INST_OPEN = 1
 
 let PS: PlaceClasses = pcNew()
 let psScratch: i32[] = []
-// Members and opaque marks are recorded per place and grouped by class only when frozen, so the
-// result does not depend on the order of joins.
-let psMemPlace: i32[] = []
-let psMemDecl: i32[] = []
+// Members (kind `fn`, -1 for an opaque supplier) are frozen by class only once every move is joined.
+let PM: PlaceMembers = pmNew()
 let psOpaque: i32[] = []
 // Each argument handed to a call through a value, beside the callee's place: an opaque callee may
 // write anything into it.
@@ -108,7 +111,6 @@ let psOpenCalls = 0
 let psDirect = 0
 let psBuiltin = 0
 let psWalks = 0
-let psSetOf: {[i32]: i32[]} = Map()
 let psRows: string[] = []
 let psArmed = false
 // The control: every function walked once, at one instance, so a member `setOf` lacks there is a
@@ -182,8 +184,7 @@ function psDeclInst(decl: i32, inst: i32): i32 {
 // Member `m` (a function declaration or lambda, walked in instance `mi`) joins class `p`: its
 // parameters become the class's argument slots and its result the result slot.
 function psMember(p: i32, m: i32, mi: i32) {
-  psMemPlace.push(p)
-  psMemDecl.push(m)
+  memberAdd(PM, p, "fn", m)
   const f = nodeAt(m)
   if !(f is FuncDecl) || mi == PS_INST_OPEN { return 0 }
   let i = 0
@@ -497,8 +498,7 @@ function psHas(xs: string[], s: string): boolean {
 // Builds the classes over every program root, then freezes each class's member set.
 function psBuild() {
   PS = pcNew()
-  psMemPlace = []
-  psMemDecl = []
+  PM = pmNew()
   psOpaque = []
   psArgCallee = []
   psArgPlace = []
@@ -542,22 +542,11 @@ function psBuild() {
     psWalkFn(psWorkFn[w], psWorkInst[w])
     w = w + 1
   }
-  psSetOf = Map()
-  let m = 0
-  while m < psMemPlace.length {
-    const rt = pcFind(PS, psMemPlace[m])
-    const ms = psSetOf[rt] ?? []
-    if !psHasI(ms, psMemDecl[m]) { ms.push(psMemDecl[m]) }
-    psSetOf[rt] = ms
-    m = m + 1
-  }
-  for rt in psOpaqueRoots() {
-    const ms = psSetOf[rt] ?? []
-    if !psHasI(ms, -1) { ms.push(-1) }
-    psSetOf[rt] = ms
-  }
+  for rt in psOpaqueRoots() { memberAdd(PM, rt, "fn", -1) }
+  freeze(PM, PS)
   return 0
 }
+
 
 // The roots of every opaque class: an opaque place's, each slot of an opaque class (what it holds
 // is unknown too), and each argument handed to an opaque callee, closed to a fixpoint.
@@ -601,7 +590,7 @@ function psHasI(xs: i32[], v: i32): boolean {
 // add a member.
 export function setOf(p: i32): i32[] {
   if p < 0 { return [-1] }
-  return psSorted(psSetOf[pcFind(PS, p)] ?? [])
+  return psSorted(members(PM, pcFind(PS, p), "fn"))
 }
 
 function psSorted(xs: i32[]): i32[] {
