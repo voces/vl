@@ -137,8 +137,8 @@ a byte offset. A `Buf` can also go straight to `writeFile`.
 ```vl
 import { Buf, Buffer, storeBytes } from "std:buffer"
 
+const verts: u8[] = [1, 2, 3, 4]
 let out = Buffer(16)
-// `verts` is the `u8[]` built above.
 export function build(): i32 {
   out = Buffer(verts.length)
   storeBytes(out, 0, verts)

@@ -123,6 +123,15 @@ for `n` parties, in a `Buf` of two words (pinned with four workers by
 `tests/fixtures/shared-bands/barrier.vl`):
 
 ```vl
+import { Buf } from "std:buffer"
+import {
+  atomicAddI32,
+  atomicLoadI32,
+  atomicNotify,
+  atomicStoreI32,
+  atomicWaitI32,
+} from "std:atomic"
+
 // Word 0 counts arrivals this round, word 4 is the round number.
 function barrier(b: Buf, n: i32) {
   const round = b.atomicLoadI32(4)
