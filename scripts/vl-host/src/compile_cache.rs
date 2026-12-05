@@ -124,10 +124,38 @@ fn env_on(k: &str) -> bool {
 }
 
 /// `VL_COMPILE_CACHE_TRACE=1`: one stderr line per lookup — `hit`, `miss`, `stored`,
-/// `verified` or `off (<why>)`.
+/// `verified` or `off (<why>)`. `=log` appends each line after its Unix second to
+/// `<cache dir>/compile/trace.log` instead, so a session's counts outlive its commands
+/// (scripts/compile-cache-stats.sh); the log stops growing at `TRACE_LOG_CAP` bytes.
 pub fn trace(what: &str) {
-    if env_on("VL_COMPILE_CACHE_TRACE") {
-        eprintln!("vl: compile cache {what}");
+    match std::env::var_os("VL_COMPILE_CACHE_TRACE") {
+        Some(v) if v == "log" => trace_log(what),
+        _ if env_on("VL_COMPILE_CACHE_TRACE") => eprintln!("vl: compile cache {what}"),
+        _ => {}
+    }
+}
+
+const TRACE_LOG_CAP: u64 = 16 << 20;
+
+/// One `<unix seconds> <line>` append; a failure loses the line, never the command.
+fn trace_log(what: &str) {
+    use std::io::Write;
+    let Some(root) = user_cache_root() else {
+        return;
+    };
+    let dir = root.join("compile");
+    if private_cache_dir(&root).is_err() || private_cache_dir(&dir).is_err() {
+        return;
+    }
+    let path = dir.join("trace.log");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() >= TRACE_LOG_CAP) {
+        return;
+    }
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = f.write_all(format!("{secs} {what}\n").as_bytes());
     }
 }
 
@@ -517,6 +545,7 @@ pub fn serve<T>(
                 bytes.len(),
                 fresh.map_or_else(|| "no storable result".to_string(), |f| format!("{} bytes", f.len())),
             );
+            action.trace(&format!("MISMATCH result {}", hex(&rkey)));
             std::process::exit(EXIT_CACHE_MISMATCH);
         }
         action.trace("verified");
