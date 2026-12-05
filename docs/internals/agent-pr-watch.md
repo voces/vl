@@ -55,3 +55,5 @@ Fetch with `gh pr view N --json comments,reviews` + `gh api repos/$REPO/pulls/N/
 
 `origin` is SSH (`git@github.com:voces/vl.git`), which fails in the sandbox. Push
 over HTTPS: `gh auth setup-git && git push https://github.com/voces/vl.git <branch>`.
+
+This page does not cover Sweep trains; see `scripts/sweep.md`.
