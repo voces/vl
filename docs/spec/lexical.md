@@ -1,7 +1,5 @@
 # Lexical structure
 
-Examples run on master `1df3c8f91`, 2026-10-11.
-
 ## 1. Source text
 
 **L1.1** A source file is UTF-8 text. CRLF and a lone CR each count as one line break.

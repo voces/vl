@@ -47,3 +47,18 @@ test("oracle: an empty list arm of a join takes the other arm's list type", () =
     'if v is i32[] { print("i32s") } else { print("strs") }',
   ].join("\n"), ["strs"]);
 });
+
+// D17977's arm order holds for a record a union holds through a function that hands it back
+// unannotated: a `C` in `P | W` takes `P` (first width-conforming arm) on both sides of the call.
+test("oracle: a record keeps its union arm through an unannotated function", () => {
+  want("arm", [
+    "type P = { a: i32 }",
+    "type W = { a: i32, b: string }",
+    "type C = { a: i32, b: string, c: i32 }",
+    "function id(x) { return x }",
+    'const c: C = { a: 7, b: "", c: 100 }',
+    "const u: P | W = c",
+    "const v = id(u)",
+    'if v is P { print("P") } else if v is W { print("W") } else { print("none") }',
+  ].join("\n"), ["P"]);
+});
