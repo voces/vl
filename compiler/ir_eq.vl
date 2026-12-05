@@ -17,6 +17,7 @@ import {
   RpPrim,
   repNodeAt,
   repNodeOfTy,
+  repNodeOfNullUnit,
   repOfTy,
   repTyOf,
 } from "./emit_rep"
@@ -202,4 +203,91 @@ export function eqRepOfStorage(kind: i32, slot: i32): i32 {
   const r = repNodeOfTy(mkArrayTy(el))
   if eqRepList(r) != r || !eqRepClaimed(r, r) { return -1 }
   return if eqRepWrapIdx(r) == catWrapIdxOf(kind, slot) { r } else { -1 }
+}
+
+// How a union compare operand of rep `r` holds its value: 0 a plain number, boolean or string,
+// 1 a box (a tag and a payload, a `T | null` box included), 2 a string whose null is the null
+// reference, 3 a boolean whose null is 2; -1 for a rep no union compare reads.
+export function eqUnionSide(r: i32): i32 {
+  const n = repNodeAt(r)
+  if n == null { return -1 }
+  return match n {
+    RPrim => if eqArmKind(r) >= 0 && n.rpK != "null" { 0 } else { -1 }
+    RBox => 1
+    RNullable => if n.rnDisc == 4 { 1 } else if n.rnDisc == 1 && eqRepIsStr(n.rnInner) { 2 } else if n.rnDisc == 2 { 3 } else { -1 }
+    RAtom | RList | RMap | RClosure | RRecord | RUnsup | RNoValue | RRaw => -1
+  }
+}
+
+// The member reps a union compare operand of rep `r` may hold, `null` included, in member order.
+export function eqUnionArms(r: i32): i32[] {
+  const n = repNodeAt(r)
+  if n is RBox { return n.rbArms }
+  if n is RNullable {
+    const inner = repNodeAt(n.rnInner)
+    const out: i32[] = if inner is RBox { inner.rbArms.slice(0) } else { [n.rnInner] }
+    out.push(repNodeOfNullUnit())
+    return out
+  }
+  return [r]
+}
+
+// The atom kind of member rep `a` (0 i32, 1 boolean, 2 string, 3 i64, 4 f64, 5 f32, 6 null), or
+// -1 for a member a union compare does not read yet.
+export function eqArmKind(a: i32): i32 {
+  const n = repNodeAt(a)
+  if !(n is RPrim) { return -1 }
+  return match n.rpK {
+    "i32" => 0
+    "bool" => 1
+    "str" => 2
+    "i64" => 3
+    "f64" => 4
+    "f32" => 5
+    "null" => 6
+    "u8" | "v128" => -1
+  }
+}
+
+// Whether members of atom kinds `a` and `b` can hold equal values ([E2.2]): two numbers that meet
+// at the wider kind, or two of one kind.
+export function eqArmsMeet(a: i32, b: i32): boolean {
+  if eqArmIsNum(a) && eqArmIsNum(b) { return eqWideKind(a, b) >= 0 }
+  return a == b
+}
+
+function eqArmIsNum(k: i32): boolean { return k == 0 || k == 3 || k == 4 || k == 5 }
+
+// Whether `==` on reps `a` and `b`, one of them a union, lowers through `$eq` member pair by member
+// pair ([E3.1]): each member is a number, boolean, string or `null`, a box's members carry
+// distinct kinds, and two numbers that cannot meet at a lossless kind are not compared here.
+export function eqRepUnionClaimed(a: i32, b: i32): boolean {
+  const sa = eqUnionSide(a)
+  const sb = eqUnionSide(b)
+  if sa < 0 || sb < 0 || sa == 0 && sb == 0 { return false }
+  const xa = eqUnionArms(a)
+  const xb = eqUnionArms(b)
+  if !eqArmsDistinct(xa) || !eqArmsDistinct(xb) { return false }
+  for x in xa {
+    for y in xb {
+      const kx = eqArmKind(x)
+      const ky = eqArmKind(y)
+      if eqArmIsNum(kx) && eqArmIsNum(ky) && eqWideKind(kx, ky) < 0 { return false }
+    }
+  }
+  return true
+}
+
+// Whether members `xs` are each read by a union compare and carry distinct kinds.
+function eqArmsDistinct(xs: i32[]): boolean {
+  const seen: i32[] = []
+  for x in xs {
+    const k = eqArmKind(x)
+    if k < 0 { return false }
+    for s in seen {
+      if s == k { return false }
+    }
+    seen.push(k)
+  }
+  return true
 }

@@ -17,7 +17,8 @@ import {
   irVarNew,
   sIf,
 } from "./ir"
-import { irLowerHelper } from "./ir_lower"
+import { irLowerHelper, valtypeOf } from "./ir_lower"
+import { unionArmOf } from "./ir_union"
 import { irVerify } from "./ir_verify"
 import { irNoteVerifyFacts } from "./ir_verify_facts"
 import {
@@ -25,11 +26,18 @@ import {
   emitFail,
   mapTypeIdxOf,
   wFuncTypeTag,
+  wU8,
   wULEB,
   wValI32,
   wValRef,
 } from "./emit_bytes"
-import { repNodeOfTy, repRawOf } from "./emit_rep"
+import {
+  RRaw,
+  repNodeAt,
+  repNodeOfTy,
+  repRawOf,
+  vbHeapIdxOfKind,
+} from "./emit_rep"
 import {
   TY_BOOL,
   TY_F32,
@@ -46,7 +54,12 @@ import {
   eqRepList,
   eqRepNumKind,
   eqRepSlot,
+  eqRepUnionClaimed,
+  eqArmKind,
+  eqArmsMeet,
   eqRepWrapIdx,
+  eqUnionArms,
+  eqUnionSide,
   eqWideKind,
   gEqRepL,
   gEqRepR,
@@ -78,6 +91,8 @@ import {
   mkListTy,
   sBackTy,
   sTy,
+  uBoxIdx,
+  uBoxPIdx,
 } from "./emit_state"
 
 let hf: IrFn = irFnNew(-1, "")
@@ -1961,22 +1976,43 @@ function unreachableHelper(out: u8[], name: string): i32 {
   return finish(name, out)
 }
 
-// `$eq`'s functype for rep pair row `row`: each list as `(ref null $wrapper)` at its own storage,
-// and an i32 0/1 result.
+// `$eq`'s functype for rep pair row `row`: each operand at its parameter rep (`eqParamRep`), and
+// an i32 0/1 result.
 export function irEqRepFuncType(row: i32) {
   wFuncTypeTag()
   wULEB(2)
-  wValRef(eqRepWrapIdx(eqRepList(gEqRepL[row])), true)
-  wValRef(eqRepWrapIdx(eqRepList(gEqRepR[row])), true)
+  wParamValtype(eqParamRep(gEqRepL[row]))
+  wParamValtype(eqParamRep(gEqRepR[row]))
   wULEB(1)
   wValI32()
   return 0
+}
+
+function wParamValtype(r: i32) {
+  const n = repNodeAt(r)
+  if n is RRaw { return wValRef(n.rwHeap, n.rwNull) }
+  return wU8(valtypeOf(r))
+}
+
+// The rep `$eq` takes operand rep `r` at: a list as `(ref null $wrapper)` at its own storage, a
+// box as `(ref null $uBox)`, a string as a nullable string reference, a boolean as its i32, else
+// its scalar.
+function eqParamRep(r: i32): i32 {
+  if eqRepList(r) >= 0 { return arr(eqRepWrapIdx(eqRepList(r)), true) }
+  const s = eqUnionSide(r)
+  if s == 1 { return arr(uBoxIdx, true) }
+  if s == 2 || s == 0 && eqRepIsStr(r) { return arr(sTy(), true) }
+  if s == 3 || s == 0 && eqArmKind(r) == 1 { return I32() }
+  return r
 }
 
 // `$eq` for rep pair row `row` (`helpEqRepFn`): 1 when list `a` holds the elements list `b` holds.
 // The same ref (or both null) is equal and one null is not; then the lengths, then each element
 // pair (`eqRepElemSame`).
 export function irEqRepFnCode(out: u8[], row: i32): i32 {
+  if eqRepUnionClaimed(gEqRepL[row], gEqRepR[row]) {
+    return eqUnionFnCode(out, gEqRepL[row], gEqRepR[row])
+  }
   const la = eqRepList(gEqRepL[row])
   const lb = eqRepList(gEqRepR[row])
   if !eqRepClaimed(la, lb) {
@@ -2014,6 +2050,105 @@ export function irEqRepFnCode(out: u8[], row: i32): i32 {
 }
 
 function isNull(x: Opnd): Opnd { return raw(BOOL(), "ref.is_null", -1, [x], 0) }
+
+// `$eq` over reps `l` and `r`, one a union ([E3.1]): 1 when some member pair that meets holds the
+// two values and they are equal at the pair's wider kind. Each side's member is read once, by its
+// tag, its null reference or its boolean's 2; the pair's payloads only inside that pair's arm.
+function eqUnionFnCode(out: u8[], l: i32, r: i32): i32 {
+  begin(I32())
+  const a = param(eqParamRep(l))
+  const b = param(eqParamRep(r))
+  const sa = eqUnionSide(l)
+  const sb = eqUnionSide(r)
+  const none: OVar = { ov: -1 }
+  const ta = if sa == 1 { local(I32(), 2) } else { none }
+  const tb = if sb == 1 { local(I32(), if sa == 1 { 3 } else { 2 }) } else { none }
+  const o = local(I32(), -1)
+  open()
+  if sa == 1 { set(ta, field(a, uBoxIdx, 0, I32())) }
+  if sb == 1 { set(tb, field(b, uBoxIdx, 0, I32())) }
+  for x in eqUnionArms(l) {
+    for y in eqUnionArms(r) {
+      const kx = eqArmKind(x)
+      const ky = eqArmKind(y)
+      if eqArmsMeet(kx, ky) {
+        const c = eqArmBoth(eqArmHolds(sa, a, ta, l, x), eqArmHolds(sb, b, tb, r, y))
+        if kx == 6 {
+          yieldIf(c, 0, i32(1))
+        } else {
+          open()
+          const w = eqArmWide(kx, ky)
+          const va = eqArmPayload(sa, a, kx, w)
+          const vb = eqArmPayload(sb, b, ky, w)
+          yieldIf(eqArmSame(va, vb, kx), 0, i32(1))
+          when(c, close())
+        }
+      }
+    }
+  }
+  set(o, i32(0))
+  put({ bkLabel: 0, bkBody: close(), bkOut: o.ov })
+  ret(o)
+  return finish("$eq", out)
+}
+
+// Whether side `s` (`eqUnionSide`) of rep `r`, value `v` with tag `t`, holds member `x`; null for
+// a plain side, which holds its one member.
+function eqArmHolds(s: i32, v: Opnd, t: OVar, r: i32, x: i32): Opnd | null {
+  const k = eqArmKind(x)
+  if s == 1 {
+    const arm = unionArmOf(r, x, -1)
+    return if arm == null { i32(0) } else { test("eq", t, i32(arm.uaTag)) }
+  }
+  if s == 2 { return if k == 6 { isNull(v) } else { eqz(isNull(v)) } }
+  if s == 3 { return test(if k == 6 { "eq" } else { "ne" }, v, i32(2)) }
+  return null
+}
+
+function eqArmBoth(a: Opnd | null, b: Opnd | null): Opnd {
+  if a == null { return b ?? i32(1) }
+  if b == null { return a }
+  return op(BOOL(), "and", a, b)
+}
+
+// The payload of member kind `k` held by side `s`'s value `v`, a number widened to kind `w`: a
+// box's, cast to its value box or string, a string niche's reference, else the value itself.
+function eqArmPayload(s: i32, v: Opnd, k: i32, w: i32): Opnd {
+  if s == 1 {
+    const p = field(
+      raw(arr(uBoxPIdx, false), "ref.cast", uBoxPIdx, [v], 0),
+      uBoxPIdx,
+      1,
+      arr(-18, true),
+    )
+    if k == 2 { return raw(str(), "ref.cast", sTy(), [p], 0) }
+    const vb = vbHeapIdxOfKind(k)
+    const nk = eqArmNum(k)
+    const x = field(raw(arr(vb, false), "ref.cast", vb, [p], 0), vb, 0, numRep(nk))
+    return widenTo(x, nk, w)
+  }
+  if s == 2 || s == 0 && k == 2 {
+    return raw(str(), "ref.as_non_null", -1, [v], 0)
+  }
+  return if k == 2 { v } else { widenTo(v, eqArmNum(k), w) }
+}
+
+// The number kind member kind `k` is read at: a boolean as its i32.
+function eqArmNum(k: i32): i32 { return if k == 1 { 0 } else { k } }
+
+// The kind two meeting member kinds compare at; a string pair's is the string kind.
+function eqArmWide(ka: i32, kb: i32): i32 {
+  return if ka == 2 { 2 } else { eqWideKind(eqArmNum(ka), eqArmNum(kb)) }
+}
+
+// Whether payloads `va` and `vb` of the meeting member kind `k`'s pair, read at one kind, are
+// equal: two strings by `__str_eq__`, else as numbers.
+function eqArmSame(va: Opnd, vb: Opnd, k: i32): Opnd {
+  if k == 2 {
+    return test("ne", raw(I32(), "call", -1, [va, vb], helpStrEqFn()), i32(0))
+  }
+  return test("eq", va, vb)
+}
 
 // The scalar rep of number kind `k` (0 i32, 3 i64, 4 f64, 5 f32).
 function numRep(k: i32): i32 {
