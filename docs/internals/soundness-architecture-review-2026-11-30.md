@@ -1,3 +1,5 @@
+> Superseded by [`docs/architecture/`](../architecture/README.md) (2026-12-04); kept as history.
+
 # VL soundness architecture review, 2026-11-30
 
 Read and measured at master `9ccbda8f3`. It answers the coordinator's brief of 2026-11-30: which

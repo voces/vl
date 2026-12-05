@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # The seed lineage: one line per published seed, kept on the `seed-lineage` branch, never master.
+# Kind: seed
 #
 #   scripts/seed-lineage.sh --link <parent.wasm> <fixpoint.wasm>
 #   scripts/seed-lineage.sh --append <file> <published.wasm> <fixpoint.wasm> <parent.wasm> <commit> [--break <why>]

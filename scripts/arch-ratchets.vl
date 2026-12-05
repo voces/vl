@@ -1,18 +1,18 @@
 // The architecture ratchets: counts of code the review's lanes retire or have frozen (P1's
 // arms, I1a's type producers, the late tag rows), each allowed only to fall
 // (soundness-architecture-review-2026-11-30.md §5.0; merge-queue.md, "Architecture ratchets").
+// Kind: ratchet
 //
-//     vl run scripts/arch-ratchets.vl [-- --check | --write-baseline]
+//     vl run scripts/arch-ratchets.vl [-- --tsv | --compare <base.tsv> <head.tsv> [<entry>...]]
 //
-// `--check` exits 1 when any count is above `scripts/arch-ratchets-baseline.txt`; a count that
-// fell prints and passes, and the PR that earned it runs `--write-baseline`. With no flag it
-// prints the counts. Run from the checkout root: paths resolve against the working directory.
-// The refusal-template count runs `scripts/emit-refusal-sites.vl` through `$VL_BIN`, else the
-// checkout's host. The `compiler-lines` rows may rise only with a line in
-// `scripts/compiler-lines-ledger.txt`, whose last line must name the baseline's total;
-// `legacy-emit-lines` may only fall, with no ledger (new semantics belong in `ir_*.vl`).
+// No flag or `--tsv` prints `name<TAB>count<TAB>what` for the tree under the working directory.
+// `--compare` grades two such readings (scripts/arch-ratchets-check.sh takes them at the change's
+// base and at its head): a fall or an equal count passes; a rise fails unless one of the
+// `scripts/ratchet-ledger.d/` entries names that row and the rise exactly (one `compiler-lines`
+// entry covers the per-file rows); an entry whose row did not rise so fails. `legacy-emit-lines`
+// accepts no entry. The template count runs `scripts/emit-refusal-sites.vl` through `$VL_BIN`.
 
-import { IoError, listDir, readTextFile, writeTextFile } from "std:fs"
+import { IoError, listDir, readTextFile } from "std:fs"
 import { programArgs } from "std:args"
 import { getEnv } from "std:env"
 import { exit, runProgram } from "std:process"
@@ -23,10 +23,9 @@ import { findFrom } from "./lib/common"
 import { sortStrings } from "./lib/corpus"
 import { concat, includes } from "std:array"
 
-const BASELINE = "scripts/arch-ratchets-baseline.txt"
-const LEDGER = "scripts/compiler-lines-ledger.txt"
 const LINES = "compiler-lines"
-const USAGE = "usage: vl run scripts/arch-ratchets.vl [-- --check | --write-baseline]"
+const LEGACY = "legacy-emit-lines"
+const USAGE = "usage: vl run scripts/arch-ratchets.vl [-- --tsv | --compare <base.tsv> <head.tsv> [<entry>...]]"
 
 // The prefixes of the operand-staging helpers lane 5 (STACK) deletes.
 const STAGING = ["irBStage", "ifBelowLead", "takeThenSpill"]
@@ -230,17 +229,6 @@ function lineCounts(): Count[] {
     )
   }
   return out
-}
-
-// The total the ledger's last line names (its first column), or -1 with no line.
-function ledgerTotal(): i32 {
-  let last = -1
-  for ln in split(readText(LEDGER), "\n") {
-    if ln == "" || startsWith(ln, "#") { continue }
-    const v = parseI32(split(ln, "\t")[0])
-    if v is i32 { last = v } else { fail("\{LEDGER}: bad total in `\{ln}`") }
-  }
-  return last
 }
 
 // Functions declared in `text` (a line starting `function ` or `export function `) whose name
@@ -469,99 +457,143 @@ function frozenCounts(): Count[] {
   return out
 }
 
-// The baseline's `name<TAB>count` rows; a `#` line is a comment.
-function baseline(): {[string]: i32} {
-  const out: {[string]: i32} = Map()
-  for ln in split(readText(BASELINE), "\n") {
+// The `name<TAB>count[<TAB>what]` rows of a reading; a `#` line is a comment.
+function rowsOf(path: string): Count[] {
+  const out: Count[] = []
+  for ln in split(readText(path), "\n") {
     if ln == "" || startsWith(ln, "#") { continue }
     const parts = split(ln, "\t")
-    if parts.length != 2 { fail("\{BASELINE}: bad row `\{ln}`") }
+    if parts.length < 2 { fail("\{path}: bad row `\{ln}`") }
     const v = parseI32(parts[1])
     if v is i32 {
-      out[parts[0]] = v
+      out.push(
+        {
+          name: parts[0],
+          n: v,
+          what: if parts.length > 2 { parts[2] } else { "" },
+        },
+      )
     } else {
-      fail("\{BASELINE}: bad count in `\{ln}`")
+      fail("\{path}: bad count in `\{ln}`")
     }
   }
   return out
 }
 
-function main(args: string[]): i32 {
-  const mode = if args.length > 0 { args[0] } else { "" }
-  if (
-    args.length > 1
-    || !(mode == "" || mode == "--check" || mode == "--write-baseline")
-  ) {
-    print(USAGE)
-    return 2
-  }
-  const cs = counts()
-  if mode == "--write-baseline" {
-    let text = "# architecture ratchets, may only fall: vl run scripts/arch-ratchets.vl -- --write-baseline\n"
-    const old = baseline()
-    for c in cs {
-      let n = c.n
-      // The legacy emitter has no escape: a rise is never written, so --check stays red.
-      const was = old[c.name] ?? -1
-      if c.name == "legacy-emit-lines" && was >= 0 && n > was {
-        print(
-          "arch-ratchets: legacy-emit-lines rose \{toString(was)} -> \{toString(n)}; it may only fall, so the baseline keeps \{toString(was)}",
-        )
-        n = was
-      }
-      text = text + c.name + "\t" + toString(n) + "\n"
-    }
-    const e = writeTextFile(BASELINE, text)
-    if e != null { return fail("cannot write \{BASELINE}") }
-    print("arch-ratchets: wrote \{BASELINE}")
-    for c in cs {
-      if c.name == LINES && c.n != ledgerTotal() {
-        print(
-          "arch-ratchets: now add the last line of \{LEDGER}: \{toString(c.n)}<TAB>#<PR><TAB><plan step><TAB>+<added>/-<deleted><TAB><what it retires>",
+// One ledger entry: `row<TAB>+delta<TAB>plan step<TAB>+A/-D<TAB>mechanism`, from `file`.
+type Entry = { row: string, delta: i32, file: string }
+
+function entriesOf(paths: string[]): Entry[] {
+  const out: Entry[] = []
+  for p in paths {
+    for ln in split(readText(p), "\n") {
+      if trim(ln) == "" || startsWith(ln, "#") { continue }
+      const parts = split(ln, "\t")
+      const dt = if parts.length >= 5 { trim(parts[1]) } else { "" }
+      const d = parseI32(
+        if startsWith(dt, "+") { dt.slice(1, dt.length) } else { dt },
+      )
+      if d is i32 && d > 0 && parts[4] != "" {
+        out.push({ row: parts[0], delta: d, file: p })
+      } else {
+        fail(
+          "\{p}: an entry is `row<TAB>+delta<TAB>plan step<TAB>+A/-D<TAB>mechanism`, got `\{ln}`",
         )
       }
     }
-    return 0
   }
-  let base: {[string]: i32} = Map()
-  if mode == "--check" { base = baseline() }
-  let rose = 0
-  for c in cs {
+  return out
+}
+
+// The entry for `row`, or -1.
+function entryFor(es: Entry[], row: string): i32 {
+  let k = 0
+  while k < es.length {
+    if es[k].row == row { return k }
+    k = k + 1
+  }
+  return -1
+}
+
+// Grades the head reading against the base one with the change's own entries; the exit code.
+function compare(
+  basePath: string,
+  headPath: string,
+  entryPaths: string[],
+): i32 {
+  const base: {[string]: i32} = Map()
+  for b in rowsOf(basePath) { base[b.name] = b.n }
+  const es = entriesOf(entryPaths)
+  const used: boolean[] = []
+  for _e in es { used.push(false) }
+  let red = 0
+  for c in rowsOf(headPath) {
+    const b = base[c.name] ?? -1
     let note = ""
-    if mode == "--check" {
-      const b = base[c.name] ?? -1
-      if b < 0 {
-        note = "  ROSE: no baseline row"
-        rose = rose + 1
-      } else if c.n > b {
-        note = "  ROSE from \{toString(b)}"
-        if startsWith(c.name, LINES) {
-          note = note + ": accept with --write-baseline and a line in \{LEDGER}"
-        }
-        rose = rose + 1
-      } else if c.n < b {
-        note = "  fell from \{toString(b)}; run --write-baseline"
+    if b < 0 {
+      note = "  NO BASE READING"
+      red = red + 1
+    } else if c.n > b {
+      const d = c.n - b
+      const key = if startsWith(c.name, LINES + ":") { LINES } else { c.name }
+      const k = entryFor(es, key)
+      if c.name == LEGACY {
+        note = "  ROSE from \{toString(b)}: may only fall; no entry is accepted"
+        red = red + 1
+      } else if k < 0 {
+        note = "  ROSE from \{toString(b)}: name it in scripts/ratchet-ledger.d/<branch>.txt"
+        red = red + 1
+      } else if key != c.name {
+        note = "  rose from \{toString(b)} (\{es[k].file})"
+      } else if es[k].delta != d {
+        note = "  ROSE +\{toString(d)} from \{toString(b)}, but \{es[k].file} names +\{toString(es[k].delta)}"
+        used[k] = true
+        red = red + 1
+      } else {
+        note = "  rose from \{toString(b)}, named in \{es[k].file}"
+        used[k] = true
       }
+    } else if c.n < b {
+      note = "  fell from \{toString(b)}"
     }
     print("\{c.name}\t\{toString(c.n)}\t\{c.what}\{note}")
   }
-  if mode == "--check" {
-    const named = ledgerTotal()
-    const b = base[LINES] ?? -1
-    if b != named {
+  let k = 0
+  while k < es.length {
+    if !used[k] {
       print(
-        "arch-ratchets: \{BASELINE} holds \{LINES} \{toString(b)}, but the last line of \{LEDGER} names \{toString(named)}: a baseline rewrite carries one ledger line (total, PR, plan step, lines added and deleted, what it retires)",
+        "arch-ratchets: \{es[k].file} names \{es[k].row} +\{toString(es[k].delta)}, but it did not rise by that",
       )
-      rose = rose + 1
+      red = red + 1
     }
+    k = k + 1
   }
-  if rose > 0 {
+  if red > 0 {
     print(
-      "arch-ratchets: \{toString(rose)} count(s) rose; each may only fall (review P2)",
+      "arch-ratchets: \{toString(red)} row(s) red; each may only fall, or rise named (review P2)",
     )
     return 1
   }
-  if mode == "--check" { print("arch-ratchets ok") }
+  print("arch-ratchets ok")
+  return 0
+}
+
+function main(args: string[]): i32 {
+  const mode = if args.length > 0 { args[0] } else { "" }
+  if mode == "--compare" && args.length >= 3 {
+    const es: string[] = []
+    let k = 3
+    while k < args.length {
+      es.push(args[k])
+      k = k + 1
+    }
+    return compare(args[1], args[2], es)
+  }
+  if args.length > 1 || !(mode == "" || mode == "--tsv") {
+    print(USAGE)
+    return 2
+  }
+  for c in counts() { print("\{c.name}\t\{toString(c.n)}\t\{c.what}") }
   return 0
 }
 

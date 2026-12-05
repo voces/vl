@@ -168,7 +168,12 @@ every diagnostic and module bytes. The LSP, the playground and the case suite re
 so a checker global no per-compile reset reaches is a defect there ([D18108](../docs/internals/inventory/D18108.md)).
 The gate runs every 40th case (`tests/node/shared_instance_diff.ts`).
 
-`sweep-gate` requires all three.
+A `row-fit-controls` job runs `scripts/row-fit-controls.sh` on the head: three throwaway compilers,
+each patched so one of the IR lowering's `row invalid` relations sees a row one heap type off, must
+each print that relation's row on their witness, and the witness must still run. A silent control
+means the gate's `row fit` row checks nothing. About 300 CPU-s, so it runs here, not in the gate.
+
+`sweep-gate` requires all of these, and the other jobs it lists.
 
 ### Matrix selection
 
@@ -202,3 +207,20 @@ compiler's recording of `cases` and `distilled` against the head's own. Any beha
 a decision that depends on which of two unrelated keys was walked first
 ([drain-order-design.md](../docs/internals/drain-order-design.md)). The known movers are rows D17946
 and D17948.
+
+### Trains
+
+Being built in steps (coordinator ruling, 2026-12-05, S3). The aim is to run Sweep once per train
+of READY pull requests instead of once per PR. `scripts/sweep-train.sh` is the decider, tested by
+`tests/vl-scripts/sweep_train.test.vl`. Nothing calls it yet.
+
+* **Admission.** A train takes up to 6 open PRs carrying `sweep`, in PR-number order. Each must
+  have its own CI green on its head and reach the Sweep (`ci-needs.sh sweep`). A PR that reaches
+  nothing passes at once. Only one train is in flight at a time. A solo PR rides alone, in its
+  turn: one that edits the Sweep, or one an interaction red re-queued.
+* **Result.** A green train proves every member at its head. A red train of one fails that PR. A
+  red train of more is split into halves, each run on the same base. A red whole whose halves both
+  pass is an interaction: every member fails and re-queues alone.
+* **Base drift is a chosen price.** A train proves against its base B. Members may land after
+  master has moved past B through other merges. Master's push CI and the hourly master-gates are
+  the backstop, under the revert discipline (`docs/internals/merge-queue.md`).

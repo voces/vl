@@ -1,0 +1,17 @@
+# Ratchet ledger entries, one file per change
+
+`scripts/arch-ratchets-check.sh` grades every architecture ratchet against the same count at the
+change's base (its merge-base with master; a master push, its first parent). A row that **fell**
+needs nothing. A row that **rose** fails unless a file this change adds here names it:
+
+    scripts/ratchet-ledger.d/<branch>.txt
+
+one line per risen row, tab-separated:
+
+    row<TAB>+delta<TAB>plan step<TAB>+added/-deleted<TAB>mechanism (what it retires)
+
+`+delta` is the exact rise against the base. One `compiler-lines` entry covers the per-file
+`compiler-lines:*` rows. `legacy-emit-lines` accepts no entry: it may only fall. An entry whose
+row did not rise by its delta fails too. Each file is the change's own, so two changes never edit
+one line (coordinator ruling, 2026-12-05). The orchestrator folds merged entries into
+`scripts/compiler-lines-ledger.txt` with `scripts/ratchet-ledger-fold.sh`; a lane never folds.
