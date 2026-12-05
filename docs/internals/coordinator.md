@@ -80,7 +80,8 @@ A lane asks; the coordinator answers in one message and records the answer where
 a language ruling as a `Ruling:` line with its reason, a mechanism ruling in its architecture page,
 a process ruling in the doc that holds the rule. Each says who ruled. A rule a lane needs again belongs in that doc, not
 in a reply. A new process rule lands with the script or test that enforces it; otherwise it is an
-observation in `working-rules-evidence.md`.
+observation in `working-rules-evidence.md`. When options are close, the ruling prefers the one
+cheapest to reverse later (owner).
 
 ## Keeping the prime docs evergreen
 

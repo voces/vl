@@ -15,6 +15,8 @@ absence. Disassembly is one of the four instruments a fix is graded on; do not s
 **Never trust a probe until a control you KNOW should trigger it does.** `emitFail` records and keeps
 emitting, so its control must be a program that already fails. `tErr` is the checker's channel and
 never surfaces during emit; a byte marker measures the writer's current buffer, not reachability.
+A compiler probe reports through `tErr` or `emitFail`, never `print`: the seed has no print imports,
+so a print-based probe build fails to load and reads as an arm never reached.
 Why: [evidence](working-rules-evidence.md#emitfail-probe).
 
 ## AN INSTRUMENTED COMPILER POISONS THE SEED, and it looks exactly like a real regression

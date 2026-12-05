@@ -14,7 +14,9 @@ each rule is in [`working-rules-evidence.md`](working-rules-evidence.md), under 
   `scripts/lib/corpus.vl`, never a whole-file JSON parse. Add no field nothing reads.
 * **Refuse a candidate on `runs → not-runs`, not on `loud → silent`.** Veto on: a `runs` cell lost,
   a new compiler trap, or a corpus module that stops building. Loud→silent is measured, named and
-  recorded as a price.
+  recorded as a price. A lost `runs` cell may be accepted only when all four hold, argued in the
+  row: it ran by coincidence of representation rather than by rule, the loss is a loud positioned
+  diagnostic, the lost cells are named in `named/`, and what would buy them back is identified.
 * **When a grid or a refused candidate names a set, the set goes in `named/`** (not a collapse, not
   the whole grid): commit the coordinate JSON under `scripts/silent-sweep/census/`, materialise with
   `census/mkset.vl`, add the cells to `distilled/named/`.

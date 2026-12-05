@@ -23,10 +23,18 @@ downstream.
   "the compiler cannot yet lower …"; a broken verifier rule is an internal error at the unit
   ([`ir-verify`](ir-verify.md)). The driver returns 3 (`compiler/driver.vl:compileSrc`).
 
+A reject derived from a dispatch decision calls the predicate that makes the decision rather than
+re-listing its cases, so the refused set is by construction the set dispatch passes over. The phase
+is chosen by what the predicate reads: a rule about the token stream, such as an operator's arity,
+lives in the parser; one that needs a resolved type lives in the checker.
+
 **What a refusal says.** Its wording describes the rule a program broke, not the code path that
 fired. A refusal is graded by whether a neighbouring spelling runs and whether its sentence names a
 contract (what the program promised) or a mechanism (what the compiler could not do). A refusal
-that names a mechanism after a clean check is a capability gap whatever its wording.
+that names a mechanism after a clean check is a capability gap whatever its wording. A bound's
+refusal names the parameter and the body site that demanded it, as `line:col` in the text, because
+the site is what a reader needs to act on, and text keeps every consumer working until a structured
+related location exists.
 
 **The emitter does not halt.** `compiler/emit_bytes.vl:emitFail` records the first failure,
 resets the current output buffer and returns `-1`; emission continues. So every reader of a table
@@ -37,6 +45,12 @@ that compiles.
 **Errors do not cascade.** A failed judgement types its node as the error type (`TyErr`),
 assignable to and from anything, so the check continues without reporting the same failure at
 every consumer. The error type carries its origin, so a diagnosed error is never reported again.
+After a wrong-argument-count error the call is typed by the callee's declared return, not the error
+type, so an independent error in what reads the result still reports; the error type would absorb
+it. Instance elaboration runs only after a clean check: an instance is elaborated from a well-typed
+template, and over an ill-typed program it would report cascades with no cause of their own. A
+program with both kinds of error is refused in two rounds, template errors first, and is never
+accepted.
 
 **A type mismatch is one sentence.** Every type-mismatch diagnostic at a value position
 (argument, binding, store, return or tail, parameter default, push/set/add, condition, range
@@ -49,10 +63,15 @@ an integer, a list, an iterable, a function, a container, a match scrutinee) use
 sentence with the category as WANT, through `compiler/check_mismatch.vl:explainKind`, whose
 categories are the closed `KIND_*` enumeration. The note naming where a declared WANT is defined rides the
 diagnostic's payload and is rendered last, when the message is read (`compiler/driver.vl:vcDiagMsg`),
-so every sentence a later step appends precedes it.
+so every sentence a later step appends precedes it. One shape, `expected X, got Y`, is what human
+and LLM readers already parse, and one renderer gives every position the same quality by
+construction. The message must stand alone, since a reader cannot hover.
 
 **Speculative checks.** A quiet probe's diagnostics are rolled back with its other tables, so a
-refusal is raised only by the check that keeps its result.
+refusal is raised only by the check that keeps its result. The checker is one pass, so a value `if`
+typed over a module `let x = null` hole cannot be re-asked after consumers read its join; at the
+later top-level fill the join is re-derived, kept when it still fits, and otherwise refused naming
+the contract (annotate the binding).
 
 ## Interface
 

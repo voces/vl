@@ -17,8 +17,10 @@ refusal names a capability gap ("not yet lowered: …"), never a rule.
 ## Rulings
 
 The operator cells follow types.md T3.7 (a literal at its base), lexical.md L7.3a (every numeric
-primitive renders), expressions.md E3.3 (ordering) and types.md T5.1, T7.2, T7.3; their rationale
-is DECISIONS.md, "Operator admission: the ten spec cells". Equality stays with
+primitive renders), expressions.md E3.3 (ordering) and types.md T5.1, T7.2, T7.3. Each cell
+follows an existing rule rather than a new one: a literal type has its base's operators, ordering
+and `==` over a numeric union dispatch per member pair, and key equality is one compositional
+relation, so a record holding NaN is found. Equality stays with
 [`eq-plan`](eq-plan.md).
 
 ## Interface

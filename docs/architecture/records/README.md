@@ -21,18 +21,31 @@ asks for a copy.
    storage codes, never by a spelling: an inline-spelled record and its structurally equal
    declared twin share a row, and a record whose function field holds a tagged set is a second
    row of its type. Two separately declared records of one layout keep their own rows, linked as
-   layout twins that share one heap type.
+   layout twins that share one heap type. Two records of one layout are the same type, so a value of
+   one is accepted wherever the other is expected, and they share one heap type or that delivery
+   would be invalid wasm; a heap type's name is a WasmGC need, not semantics. A tagged function
+   field keys a row by the `i32` id it is stored as, never by the function set it holds, so records
+   that differ only in their set groups are one row and one wasm type. Otherwise one instance
+   serving two set members would build a value at one twin and return or receive it at the other, an
+   invalid module; so nothing reads a function set off a row.
 2. **Field order.** `rowFieldOrder` lays fields out by name. A row whose type leads with a union
    arm puts that arm's fields first, in the arm's order, and the rest by name after them, so the
    arm is a prefix of the row.
 3. **Lookup by type.** `structIndexOfTy` finds a type's row and `recordHeapOfTy` its heap, with a
    `new` brand erased to its base. A union arm is a reference to its record's row, not a second
-   layout ([union-arms](../union-arms/README.md)).
+   layout ([union-arms](../union-arms/README.md)). An unadopted record literal is stored at the one
+   declared record it is narrower than and stores alike, decided by one checker query
+   (`recNarrowRecordOf`), not by emitter field-name scans that agreed only by coincidence. A numeric
+   widening or a nullable field changes what a read computes, so such a literal keeps its own row. A
+   declaration elsewhere can move a literal off that record, which is action at a distance; if it
+   bites, the alternative is that the literal keeps its own row and converts where it meets the
+   union.
 4. **Width as a prefix subtype.** `buildStructSupers` declares, for every row, the longest
    proper-prefix row in the module as its WasmGC supertype, so a record whose fields begin with
    another's (same names, same storage, same order) is a valid value of the narrower heap
    (`recordHeapSubOf`). A union arm takes a wider record the same way: the same reference, cast
-   by the arm's tag.
+   by the arm's tag. A struct type nothing subtypes is emitted `sub final`, because a cast or test
+   against a non-final type cannot be one exact type-id compare.
 5. **Width by specialisation.** Where the extra fields do not sort last, no prefix exists. A
    record-typed parameter is checked as a row variable bounded by its declared record and
    instantiated per concrete row, and a declared binding or return fed only that record takes the
