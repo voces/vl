@@ -99,6 +99,11 @@ let psArgPlace: i32[] = []
 let psSpreadCallee: i32[] = []
 let psSpreadAt: i32[] = []
 let psSpreadVal: i32[] = []
+// The loops and labelled blocks being walked, innermost last: label and value place.
+let psLoopLabel: string[] = []
+let psLoopPlace: i32[] = []
+// Functions some call or value names; an empty set inside any other is dead code, not a miss.
+let psReached: {[i32]: boolean} = Map()
 let psInstIx: {[string]: i32} = Map()
 let psInstCount = 2
 let psWalked: {[string]: boolean} = Map()
@@ -241,13 +246,42 @@ function psStmts(b: i32, inst: i32, cur: i32): i32 {
   const n = nodeAt(b)
   if !(n is Block) { return psVal(b, inst, cur) }
   let tail = -1
+  let prev = -1
   let i = 0
   while i < n.blkStmts.length {
+    const st = nodeAt(n.blkStmts[i])
+    // A `break` with a value delivers the statement just before it to the loop it leaves.
+    if st is BreakStmt && st.brkHasVal == 1 {
+      psJoin(psLoopTarget(st.brkLabel), prev)
+    }
     const v = psStmt(n.blkStmts[i], inst, cur)
+    prev = v
     tail = if i == n.blkStmts.length - 1 { v } else { -1 }
     i = i + 1
   }
   return tail
+}
+
+// The value place of the innermost loop or labelled block a `break` to `label` leaves, or -1.
+function psLoopTarget(label: string): i32 {
+  let i = psLoopLabel.length - 1
+  while i >= 0 {
+    if label == "" || psLoopLabel[i] == label { return psLoopPlace[i] }
+    i = i - 1
+  }
+  return -1
+}
+
+// A `while` or labelled block: its value is its tail and every `break` value that leaves it.
+function psLoop(e: i32, n: WhileStmt, inst: i32, cur: i32): i32 {
+  const p = psPlace(PS_VAL, e, inst)
+  psVal(n.whileCond, inst, cur)
+  psLoopLabel.push(n.whileLabel)
+  psLoopPlace.push(p)
+  psJoin(p, psStmts(n.whileBody, inst, cur))
+  psLoopLabel.pop()
+  psLoopPlace.pop()
+  return p
 }
 
 // Walks one statement; returns its value's place when it is an expression, else -1.
@@ -268,8 +302,7 @@ function psStmt(s: i32, inst: i32, cur: i32): i32 {
     return -1
   }
   if n is WhileStmt {
-    psVal(n.whileCond, inst, cur)
-    psStmts(n.whileBody, inst, cur)
+    psLoop(s, n, inst, cur)
     return -1
   }
   if n is ForRange {
@@ -371,7 +404,10 @@ function psVal(e: i32, inst: i32, cur: i32): i32 {
       return psKidOf(psVal(n.spdArg, inst, cur), "[]")
     }
     // Statements walk as statements; they have no value.
-    LetDecl | RetStmt | WhileStmt | ForRange | ForIn => {
+    WhileStmt => {
+      return psLoop(e, n, inst, cur)
+    }
+    LetDecl | RetStmt | ForRange | ForIn => {
       return psStmt(e, inst, cur)
     }
     // Leaves and declarations move no function value.
@@ -432,6 +468,7 @@ function psIdent(e: i32, inst: i32): i32 {
   if dn is FuncDecl {
     // A function of another module is a known member whose body this module does not walk.
     const p = psPlace(PS_VAL, e, inst)
+    psReached[d] = true
     const cut = ufcsModOfNode(d) != ufcsModOfNode(e)
     const mi = if cut { PS_INST_OPEN } else { psValueInst(d) }
     psMember(p, d, mi)
@@ -546,6 +583,7 @@ function psDirectCall(
     }
     i = i + 1
   }
+  psReached[d] = true
   if ci == PS_INST_OPEN { return psOpaqueVal(e, inst) }
   psEnqueue(d, ci)
   return psPlace(PS_RES, d, ci)
@@ -604,6 +642,9 @@ function psBuild() {
   psSpreadCallee = []
   psSpreadAt = []
   psSpreadVal = []
+  psLoopLabel = []
+  psLoopPlace = []
+  psReached = Map()
   psInstIx = Map()
   psInstCount = 2
   psWalked = Map()
@@ -802,6 +843,15 @@ function psCalleeText(e: i32): string {
   }
 }
 
+// Whether frame `fr` is a named function no call or value names, nor any importer.
+function psUncalled(fr: i32): boolean {
+  const f = if fr >= 0 && fr < P.nodes.length { nodeAt(fr) } else { null }
+  if !(f is FuncDecl) || fnNameIsLambda(f.fnName) || declExported(fr) {
+    return false
+  }
+  return !(psReached[fr] ?? false)
+}
+
 // Per call, the union of `setOf` over every instance that walked it.
 function psUnions(): {[i32]: i32[]} {
   const out: {[i32]: i32[]} = Map()
@@ -868,6 +918,7 @@ function placeSigBuild(): i32 {
   let differ = 0
   let keyed = 0
   let empty = 0
+  let uncalled = 0
   let missing = 0
   let skipped = 0
   const unions = psUnions()
@@ -885,7 +936,10 @@ function placeSigBuild(): i32 {
       const tOpen = today.length == 0
       const mOpen = psHasI(mine, -1)
       let kind = ""
-      if mine.length == 0 {
+      const fr0 = if e < cwFrameOf.length { cwFrameOf[e] } else { CW_FR_MOD }
+      if mine.length == 0 && psUncalled(fr0) {
+        uncalled = uncalled + 1
+      } else if mine.length == 0 {
         // No member and no opaque supplier reached the class: a move the walk gave no place.
         empty = empty + 1
         kind = "setof-empty"
