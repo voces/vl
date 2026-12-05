@@ -45,7 +45,7 @@ print(x) // prints 17
 one to three sentences, why this rule and not another. It names no person, date or record; git
 history and the PR that set the rule carry who decided it (`git log -S` on the rule).
 
-> Why: a `boolean` that is silently a number makes `flag + 1` and `count == true` legal, and both are mistakes.
+> Why: A `boolean` that is silently a number makes `flag + 1` and `count == true` legal, and both are mistakes.
 
 **Status.** A rule the compiler does not yet follow carries a `Status:` line. It says what
 happens today and cites the open inventory row or `ROADMAP.md` item. A std name a ruling retires

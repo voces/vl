@@ -117,7 +117,7 @@ function g(c: boolean): i32 {
 print(g(true)) // prints 1
 ```
 
-> Why: the assignments type the binding by the rule that types a reassignment, so one rule covers a
+> Why: The assignments type the binding by the rule that types a reassignment, so one rule covers a
 > binding wherever its first value comes from. Refusing a join across kinds is the reversible
 > choice: a cross-kind union can be admitted later without breaking a program.
 
@@ -144,7 +144,7 @@ x = 2.5   // refused: `x` is an integer (from `0`); write `let x = 0.0` to make 
 > Status: the compiler joins the store into the binding, so `let x = 0; x = 2.5` prints `2.5`
 > (D18493).
 
-> Why: typing a literal binding from its uses lets `const N = 7` serve as an `f64` or an `i64`
+> Why: Typing a literal binding from its uses lets `const N = 7` serve as an `f64` or an `i64`
 > without an annotation. Only the width follows the uses and the kind follows the spelling, because
 > letting operands re-type a value would turn `b / 3` into float division and refuse `i * 0.5`
 > beside an index.
@@ -162,7 +162,7 @@ k("s")
 k = cI32   // refused: cannot assign (i32) => void to `k`: it keeps the generic type of its initializer
 ```
 
-> Why: a type parameter accepts any argument, so a concrete function stored in a generic binding
+> Why: A type parameter accepts any argument, so a concrete function stored in a generic binding
 > would then be called at types it cannot take. Keeping the generic type, as TypeScript does,
 > refuses the mistake at the write, and the fix is an annotation.
 
@@ -228,7 +228,7 @@ function outer(f: i32): i32 {
 }
 ```
 
-> Why: a name has one binding per scope, so reading a name never needs overload resolution, and a
+> Why: A name has one binding per scope, so reading a name never needs overload resolution, and a
 > parameter and a function declared directly in the body bind into that one scope. An inner block or
 > function opens a new scope, so it may hide an outer name.
 
@@ -252,7 +252,7 @@ function f() {
 }
 ```
 
-> Why: an empty block as a statement does nothing at all, so writing one is a mistake, most often an
+> Why: An empty block as a statement does nothing at all, so writing one is a mistake, most often an
 > empty record meant as a value. Braces in statement position open a block, so the empty record is
 > spelled `({})` to say which one is meant.
 
@@ -261,7 +261,7 @@ first token is a name followed by `:` or `,` hold an object. In an `if` or `matc
 `{ name }` is a block whose value is `name`; after a lambda's `=>` it is an object
 ([expressions.md §E13.1](expressions.md#e13-1)).
 
-> Why: no statement is followed by a comma, so braces opening with `name,` can only be an object,
+> Why: No statement is followed by a comma, so braces opening with `name,` can only be an object,
 > and reading them so changes no program's meaning. A lone `{ name }` in an `if` or `match` arm is a
 > legal block that reads naturally as one, so it stays a block; after a lambda's `=>` a block
 > returns a value only through `return`, so there it is read as the object it was meant to be.
@@ -291,7 +291,7 @@ if 1 { print(1) }   // refused: if-condition: expected boolean, got 1
 if false { print(1) } else print(2)   // refused: an `else` body requires braces: `else { … }`
 ```
 
-> Why: braces are the one body spelling, so the rule a reader learns from `if c print(1)` being
+> Why: Braces are the one body spelling, so the rule a reader learns from `if c print(1)` being
 > refused also holds for the `else` on the next line, and no branch keyword doubles as an
 > identifier. A chain is `else` followed by another `if`, as in C, Rust and JavaScript; a fused
 > `elseif` keyword would be a second spelling of the same tree.
@@ -412,7 +412,7 @@ for k in m { m.delete(k) }
 print(m.length) // prints 0
 ```
 
-> Why: mutating a map during its own walk is common, and JavaScript `Map` already defines the answer
+> Why: Mutating a map during its own walk is common, and JavaScript `Map` already defines the answer
 > users expect: every live entry is visited once, a deleted one is skipped, an inserted one is
 > visited. Left undefined, a delete could compact entries under the walk's cursor and skip live
 > keys.
@@ -434,7 +434,7 @@ for c in "ab".codePoints() {
 }
 ```
 
-> Why: go makes the same split: `range` yields code points and `s[i]` a byte. Removing the loop
+> Why: Go makes the same split: `range` yields code points and `s[i]` a byte. Removing the loop
 > would break existing programs, std included, and a future character type can replace the bare
 > `i32` element without touching the loop.
 
@@ -448,7 +448,7 @@ print(fs[0]()) // prints 0
 print(fs[2]()) // prints 2
 ```
 
-> Why: closures capture variables by reference, as in JavaScript, Swift and Go, so one loop variable
+> Why: Closures capture variables by reference, as in JavaScript, Swift and Go, so one loop variable
 > shared by every iteration would leave every closure seeing its last value. A fresh binding per
 > iteration, as JavaScript's `let` in a `for` gives, keeps each closure's own value.
 
@@ -514,7 +514,7 @@ for i in 0 to 3 {
 The spellings before the 2026-09-30 ruling, `B: { … }`, `L: while`, `break :B` and
 `continue :L`, are refused with the spelling that replaces them.
 
-> Why: a label and a value share the operand slot after `break`, so the label carries its own mark
+> Why: A label and a value share the operand slot after `break`, so the label carries its own mark
 > and `break v` stays the short form. A bare jump never targets a block, as Rust's E0695 also
 > refuses, so a block cannot silently capture a `break` meant for the loop around it.
 
@@ -561,7 +561,7 @@ const v = @L for x in xs {
 print(v) // prints 5
 ```
 
-> Why: a `while` or `for` whose condition fails has produced no value, and `null` is VL's absence,
+> Why: A `while` or `for` whose condition fails has produced no value, and `null` is VL's absence,
 > as for an else-less `if` used as a value. `while true` cannot run out, so adding `null` would
 > force an unwrap that never fires on every search loop; the test is the literal `true`, not flow
 > analysis. A loop body runs zero or more times and has no single tail, so its value comes only from
@@ -696,7 +696,7 @@ function f(n: i32): i32 {
 }
 ```
 
-> Why: an integer type has too many values to list, so the `_` arm is the whole of exhaustiveness
+> Why: An integer type has too many values to list, so the `_` arm is the whole of exhaustiveness
 > for an integer `match`; without it, the scrutinee kind most likely to grow a case could fall
 > through. Float scrutinees are not admitted, because dispatching on float equality is a trap.
 
@@ -725,7 +725,7 @@ function f(n: i32): string {
 }
 ```
 
-> Why: vL has no binding patterns, so a bare name in a pattern has no meaning other than a type or a
+> Why: VL has no binding patterns, so a bare name in a pattern has no meaning other than a type or a
 > constant. Refusing any other name closes Rust's hazard where renaming a constant silently turns
 > its arm into a catch-all binding.
 
@@ -826,7 +826,7 @@ print(g(3)) // prints 3
 function fail(): never { print("x") }   // refused: `fail` is declared `never` but can return
 ```
 
-> Why: only a declared `never` ends a path. Inferring it would change the type of an existing
+> Why: Only a declared `never` ends a path. Inferring it would change the type of an existing
 > function whose body happens to trap, and an exported function's return type is API surface;
 > TypeScript draws the same line for function declarations.
 
@@ -877,7 +877,7 @@ function outer(c: boolean): i32 {
 }
 ```
 
-> Why: a nested function is a declaration, as a top-level one is, so it is in scope throughout its
+> Why: A nested function is a declaration, as a top-level one is, so it is in scope throughout its
 > block and two local functions may call each other as top-level ones can.
 
 <a id="s9-2"></a>**S9.2** A `type` declared in a block is scoped to that block and hides an outer type of
@@ -894,7 +894,7 @@ function f(): string {
 print(f()) // prints in
 ```
 
-> Why: a named function is already legal in a body, and a declaration legal there for functions but
+> Why: A named function is already legal in a body, and a declaration legal there for functions but
 > not for types is a rule nobody would choose. A local record type leaves as its shape because the
 > shape is the type; a nominal type's identity is its name, and a caller cannot name a type declared
 > inside the function, so it cannot be an inferred return.

@@ -35,7 +35,7 @@ saying to start each line with `//`.
 /* block */   // refused: VL has no block comments; start each line with `//`
 ```
 
-> Why: one comment form keeps `vl fmt`, `///` doc comments and the comment lints simple, and every
+> Why: One comment form keeps `vl fmt`, `///` doc comments and the comment lints simple, and every
 > line tokenises out of context, as in Zig.
 
 ## 3. Identifiers and keywords
@@ -96,7 +96,7 @@ const s = "abc".length
 print(a + s) // prints 6
 ```
 
-> Why: the continuing tokens are exactly those that can never begin an expression, so every line
+> Why: The continuing tokens are exactly those that can never begin an expression, so every line
 > they join was a parse error before and no program changes meaning, while a long chain or condition
 > can break across lines. `!`, `(`, `[`, `{`, an identifier and a literal can each begin a
 > statement, so a line starting with one does not continue.
@@ -112,7 +112,7 @@ function f(): i32 {
 print(f()) // prints -8
 ```
 
-> Why: a `-x` line is a legal statement, and a block's last statement is its value, so continuing on
+> Why: A `-x` line is a legal statement, and a block's last statement is its value, so continuing on
 > every leading `-` would silently turn `f()` then `-x` into a subtraction. Spacing tells the two
 > apart: nobody writes a negation as `- x`, and nobody writes a broken subtraction as `-x`, and
 > Swift and Scala 3 decide the same way.
@@ -120,7 +120,7 @@ print(f()) // prints -8
 <a id="l4-4"></a>**L4.4** Inside an open `(`, `[` or object-literal `{`, a newline before a binary operator
 is whitespace.
 
-> Why: inside an open bracket no statement can end and a newline never separates elements, so
+> Why: Inside an open bracket no statement can end and a newline never separates elements, so
 > reading a newline before a binary operator as whitespace reinterprets no legal program. A `{ }`
 > block inside the bracket holds statements again, so the rule stops there.
 
@@ -178,7 +178,7 @@ const t = "joined \
 print(t) // prints joined here
 ```
 
-> Why: the line-continuation rule is Rust's: a long literal can be laid out with the code that holds
+> Why: The line-continuation rule is Rust's: a long literal can be laid out with the code that holds
 > it without the layout becoming part of the string.
 
 <a id="l7-2"></a>**L7.2** The escapes are `\n \t \r \\ \" \' \0 \b \f \v`, `\xHH`, `\uHHHH` and `\u{H…}`
@@ -197,7 +197,7 @@ print("a\{x}b")        // prints a3b
 print("${x} costs $5") // prints ${x} costs $5
 ```
 
-> Why: the hole trigger lives in the escape namespace, as Swift's does: `\{` is otherwise an invalid
+> Why: The hole trigger lives in the escape namespace, as Swift's does: `\{` is otherwise an invalid
 > escape, so holes change the meaning of no other string, and `{` and `$` stay ordinary characters
 > that no JSON or format literal has to escape.
 
@@ -217,7 +217,7 @@ const x: f32 = 2.5
 print("x=\{x}") // prints x=2.5
 ```
 
-> Why: a literal's meaning must not depend on the file's imports, so a hole is not resolved like a
+> Why: A literal's meaning must not depend on the file's imports, so a hole is not resolved like a
 > call: a primitive renders through `std:fmt`, and a user type through the renderer in its declaring
 > module, which is unique program-wide. A `toString(self: T)` elsewhere serves that file's method
 > calls, never a hole, so an import or a local function cannot change a message.
@@ -230,13 +230,13 @@ observable output, so this rule is one-way.
 print(0.1 as f32) // prints 0.1
 ```
 
-> Why: rendering an `f32` at `f64` width would print `0.10000000149011612` for a value written
+> Why: Rendering an `f32` at `f64` width would print `0.10000000149011612` for a value written
 > `0.1`. The shortest decimal that reads back at the value's own width is the text the author wrote,
 > and it still round-trips.
 
 <a id="l7-4"></a>**L7.4** A backtick is not a string delimiter and is refused.
 
-> Why: a backtick literal added nothing but a literal newline, which `"…"` holds, so VL has one
+> Why: A backtick literal added nothing but a literal newline, which `"…"` holds, so VL has one
 > string form and one string grammar.
 
 ## 8. Labels
@@ -253,7 +253,7 @@ let n = 0
 print(n) // prints 3
 ```
 
-> Why: with `name:` as a label, `{ a: { b } }` needs a rule to tell a label from an object field,
+> Why: With `name:` as a label, `{ a: { b } }` needs a rule to tell a label from an object field,
 > and every such rule misreads some program. `@` is otherwise unused (`'` is VL's character quote),
 > so a label is lexically distinct and `{ name: … }` is always an object literal.
 
@@ -278,7 +278,7 @@ with a space between is refused, as `= =` is.
 const f = (x: i32): i32 = > x + 1   // refused: expected an expression but found `>`
 ```
 
-> Why: every other multi-character operator is one token, so `=>` is one too, and a space inside it
+> Why: Every other multi-character operator is one token, so `=>` is one too, and a space inside it
 > is refused as it is inside `==`.
 
 <a id="l9-2"></a>**L9.2** `===` and `!==` are reference identity ([expressions.md §E3.4](expressions.md#e3-4)).
