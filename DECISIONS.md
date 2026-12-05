@@ -14928,3 +14928,30 @@ The spec's open questions Q12, Q9, Q6 and Q1, ruled on the options and witnesses
 * **Q1 (a): line comments only.** `/*` is refused with "VL has no block comments; start each line
   with `//`"; today's "expected an expression but found SLASH" is the defect (D18504). Spec:
   lexical.md L2.2.
+
+## Read-only record fields; `readonly R` is sugar for every field (owner ruling and coordinator rulings, 2026-12-05) — D18505
+
+**The owner's ruling (2026-12-05):** "readonly on the record would be sugar for applying to every
+field", with per-field `readonly`, e.g. `{readonly foo: i32 | string}` accepting an existing
+`{foo: string}`.
+
+**The coordinator's rulings completing it (2026-12-05; the owner may overrule):**
+
+1. The primitive is per-field `readonly`: `{ readonly foo: T }`. A read-only field is set at
+   construction and never written through that type. It is a view, not a freeze: other types
+   holding the same value may still write it.
+2. `readonly R` is sugar for `R` with every field read-only (the owner's ruling). It is shallow:
+   `R`'s own fields, not a nested record's.
+3. One rule for every container: `readonly` marks a container's own slots. For a record that is
+   its fields; for a list its elements and shape (today's `readonly T[]`); for a map its entries
+   and for a set its members, as design.
+4. Variance: `{ foo: S }` passes where `{ readonly foo: T }` is expected when an `S` converts to a
+   `T`, never the reverse. A mutable field stays invariant, and D2996 ("Record covariance: only a
+   fresh value widens") stands for it.
+5. It subsumes D2060's reads-only rule as an annotation: the promise lives in the type, so a later
+   write in a body is refused at that write.
+
+**Status.** Lists only today. Fields, the record sugar, maps and sets are not built; they wait on
+the representation, since a read across different storage must not copy (D2162). D18505 tracks
+the parse errors. Spec: types.md T4.9.
+

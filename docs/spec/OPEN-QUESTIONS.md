@@ -120,7 +120,8 @@ not the declaration it was built from. Its witness is a contained literal domain
 (`{x: i32}` against `{x: 1 | 2}`). It does not say whether a value with extra fields fits
 a record type with fewer.
 
-**(a) Width fits.** Any value with `A`'s fields is an `A`, matching assignability. Both
+**(a) Width fits.** Any value with `A`'s fields is an `A`, matching assignability, which
+will include read-only fields ([types.md §T4.9](types.md#t4-9)). Both
 calls print `1`, and the `B` arm is reachable only when it is tested first. The
 contained-arm hint (`contained-arm-is-test`) would fire on `is A` here.
 
