@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # The one command a lane runs on the head it will send READY for (docs/internals/lane-brief.md).
+# Kind: ci
 #
 #     scripts/ready-check.sh [--sweep <path>...]
 #

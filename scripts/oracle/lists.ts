@@ -1,6 +1,7 @@
 // The oracle's filed lists. Each is a directory of `*.txt` files, one per row or family, so two
 // changes filing different rows never edit one file; a list is the union of its files' lines.
 // `README.md` beside them documents the list and is not read.
+// Kind: lib
 
 import { readFileSync, readdirSync } from "node:fs";
 export const KNOWN_DIR = new URL("./known/", import.meta.url);

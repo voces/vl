@@ -1,6 +1,7 @@
 // The shared-instance differential over the corpus (tests/node/support/sharedInstanceDiff.ts): every
 // import-free single-file case, each after its colliding predecessors and one random one, against
 // its own fresh-instance compile. Exit 1 on any disagreement, naming the pair.
+// Kind: harness
 //
 //   deno run -A scripts/shared-instance-diff.ts [--compiler <seed>] [--every N] [--k K] [--seed S]
 //

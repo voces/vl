@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Record what a seed was built FROM, or fail LOUD.
+# Kind: seed
 #
 #   scripts/record-seed-provenance.sh <seed>
 #
