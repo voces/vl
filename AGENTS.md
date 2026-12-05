@@ -4,12 +4,24 @@ VL / Vital is a scripting-feel language with types **hidden by aggressive infere
 fully type-safe, compiling to **WebAssembly (WasmGC)**. This file is the fast-start for an agent
 working in this repo.
 
+## How work happens
+
+- **Spec, then architecture, then code.** The language is defined by [`docs/spec/`](docs/spec/);
+  each compiler mechanism by a page in [`docs/architecture/`](docs/architecture/README.md). A bug
+  fix or feature first finds (or adds) the spec rule, then the mechanism page it falls under
+  (widening the page to cover the class), then changes code to match. Details: `CLAUDE.md`,
+  "Direction".
+- **One coordinator, many lanes.** A coordinator session starts lane sessions, rules on questions
+  and merges ([`docs/internals/coordinator.md`](docs/internals/coordinator.md)); a lane follows
+  [`docs/internals/lane-brief.md`](docs/internals/lane-brief.md).
+- **All code that can be VL is VL**; TypeScript only where VL cannot run (`CLAUDE.md`).
+
 ## Pipeline & layout
 
 `source → compiler/lexer.vl → compiler/parser.vl (hand-written AST, compiler/ast.vl) → the
 checker (check_*.vl, typecheck.vl) and the elaboration → the emitter's pass table (emit_*.vl) → the
 IR, built, passed, verified and lowered per function (ir_*.vl) → wasm`. The map with contracts is
-[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+[`docs/architecture/`](docs/architecture/README.md).
 The self-hosted compiler (`compiler/*.vl`) is itself compiled to a wasm *seed*
 (`build/vl-compiler.wasm`); a thin native Rust host (`scripts/vl-host`, over wasmtime) embeds that
 seed and drives it through a source-in/bytes-out ABI (`compiler/driver.vl`, re-exported under bare
@@ -74,7 +86,8 @@ raw `__store_*__`/`__log__` API is reserved for tests that exercise the memory b
 ## Where things live (read these first)
 
 - **`ROADMAP.md`** — the forward plan: what's next, dependencies, what's REMAINING per item.
-- **`DECISIONS.md`** — the durable *why* behind non-obvious choices (no-`this`/`self`, null-only `?.`,
+- **`docs/spec/`**, **`docs/architecture/`** — what the language means and which mechanism owns it.
+- **`DECISIONS.md`** (new entries in `decisions.d/`) — the durable *why* behind non-obvious choices (no-`this`/`self`, null-only `?.`,
   structural `==`, WasmGC, emit-direct self-hosting, …).
 - **`docs/guide/unions.md`**, **`docs/guide/narrowing.md`** — mental models for the two subtle subsystems.
 

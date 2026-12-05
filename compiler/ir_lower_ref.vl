@@ -10,9 +10,11 @@ import {
   fbArrayCopy,
   fbArrayLen,
   fbArrayNewDefault,
+  fbCall,
   fbEnd,
   fbI32Bin,
   fbI32Const,
+  fbI32Eqz,
   fbIf,
   fbLocalGet,
   fbLocalSet,
@@ -47,7 +49,6 @@ import {
   RCoerce,
   RListCat,
   RListClear,
-  RListEq,
   RListGet,
   RListLen,
   RListPop,
@@ -57,11 +58,14 @@ import {
   RListStage,
   RMapFilter,
   RStrOp,
+  RValEq,
   Rhs,
   SBoundsCheck,
   SListSet,
+  irOpndRep,
   repPrim,
 } from "./ir"
+import { eqRepClaimed, eqRepList, helpEqRepFn } from "./ir_eq"
 import {
   LoopOpened,
   irGetIdxBegin,
@@ -248,7 +252,7 @@ function refReadWhy(nd: Index, fnIx: i32): string {
 function lowerList(r: Rhs, dst: i32): i32 {
   if r is RListLen { return lowerLen(r) }
   if r is RStrOp { return lowerStr(r) }
-  if r is RListEq { return lowerListEq(r) }
+  if r is RValEq { return lowerValEq(r) }
   if r is RListCat { return lowerListCat(r) }
   if r is RCoerce {
     irLOpnd(r.cvV)
@@ -591,27 +595,35 @@ function lowerListSlice(r: RListSlice): i32 {
   return arrSliceTail(p)
 }
 
-// `RListEq`, inside an equality write's extent: the one reader whose stack-order miss retries
+// `RValEq`, inside an equality write's extent: the one reader whose stack-order miss retries
 // (`irLRetry`).
-function lowerListEq(r: RListEq): i32 {
+function lowerValEq(r: RValEq): i32 {
   irLEqEnter()
-  const got = lowerListEqWrite(r)
+  const got = lowerValEqWrite(r)
   irLEqLeave()
   return got
 }
 
-// `RListEq`: each list and its own recovery, then legacy's list compare.
-function lowerListEqWrite(r: RListEq): i32 {
-  const e = nodeAt(r.qeAt)
+// `RValEq`: each operand and its own recovery, then the `$eq` of the operands' rep pair, or
+// legacy's list compare for a pair no `$eq` claims.
+function lowerValEqWrite(r: RValEq): i32 {
+  const e = nodeAt(r.veAt)
   if !(e is BinExpr) { return irLMiss("list compare node") }
   const fnIx = irLFn().irAt
-  irLOpnd(r.qeL)
-  listEqOperandTail(e.binLeft, r.qeAt, fnIx)
-  irLOpnd(r.qeR)
-  listEqOperandTail(e.binRight, r.qeAt, fnIx)
+  irLOpnd(r.veL)
+  listEqOperandTail(e.binLeft, r.veAt, fnIx)
+  irLOpnd(r.veR)
+  listEqOperandTail(e.binRight, r.veAt, fnIx)
+  const la = eqRepList(irOpndRep(irLFn(), r.veL))
+  const lb = eqRepList(irOpndRep(irLFn(), r.veR))
+  if eqRepClaimed(la, lb) {
+    fbCall(helpEqRepFn(la, lb))
+    if e.binOp == "!=" { fbI32Eqz() }
+    return 0
+  }
   // Two lists stored apart compare by value across their storages (`listEqXTail`).
-  if eqRouteOf(e, r.qeAt, fnIx) == "xrep" { return listEqXTail(e, fnIx) }
-  return listEqTail(e, r.qeAt, fnIx)
+  if eqRouteOf(e, r.veAt, fnIx) == "xrep" { return listEqXTail(e, fnIx) }
+  return listEqTail(e, r.veAt, fnIx)
 }
 
 // The list argument node of `fromCodePoints` call `e`, or -1.

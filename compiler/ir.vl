@@ -4,7 +4,7 @@
 // `emit_rep.vl` tree node (`repNodeOfTy`), valid only within the rebuild epoch that produced it,
 // and a type a checker arena index. Conversions arrive as one coercion node with `coercionAt`
 // (step I3).
-import { i32ListHas } from "./listutil"
+import { i32ListHas, i32PairsHas } from "./listutil"
 import { RefJoin } from "./emit_plan_if_join"
 import {
   recordHeapOfTy,
@@ -461,9 +461,10 @@ export type RUnionVariantEq = {
   uvSwap: boolean,
   uvAt: i32,
 }
-// The `==` (or `!=`) of two lists at compare node `qeAt`, written by legacy's list compare
-// (`listEqTail`) after each operand's own recovery (`listEqOperandTail`).
-export type RListEq = { qeL: Opnd, qeR: Opnd, qeAt: i32 }
+// The `==` (or `!=`) of two values at compare node `veAt`, lowered by recursion on the two
+// operands' reps through one `$eq` per rep pair (`helpEqRepFn`), or by legacy's list compare
+// (`listEqTail`) for a pair no `$eq` claims (`eqRepClaimed`).
+export type RValEq = { veL: Opnd, veR: Opnd, veAt: i32 }
 // A function-value `==`/`!=` at node `cqAt` on legacy's `closure` route over closures `cqL` and
 // `cqR`: identity, written by `closureEqTail`.
 export type RClosureEq = { cqL: Opnd, cqR: Opnd, cqAt: i32 }
@@ -580,6 +581,9 @@ export type RNumUnionBin = { nbArgs: Opnd[], nbAt: i32 }
 // Numeric union box `nuV` of node `nuAt` converted to number kind `nuTo` at the member it holds,
 // as legacy's `emitNumUnionConvert` writes it (`widenPlanOf`'s `convert`).
 export type RNumUnionConvert = { nuV: Opnd, nuTo: i32, nuAt: i32 }
+// Union box `brV` retagged at another union type: a box tagged `brFrom[i]` is rebuilt under
+// `brTo[i]`, a scalar payload converted between the two members (`unionRetagOf`).
+export type RBoxRetag = { brV: Opnd, brFrom: i32[], brTo: i32[] }
 // A `null`-typed value of node `nnAt` boxed under the null tag, as legacy's box ladder's first
 // rung writes it (`emitNulNoneBoxPayload`): with `nnPay`, call `nnV` is the payload, else the
 // bottom ref is.
@@ -803,6 +807,7 @@ export type Rhs = RAfterEffects
   | RAtomic
   | RBoxField
   | RBoxNarrow
+  | RBoxRetag
   | RBundlePick
   | RCall
   | RCallHost
@@ -838,7 +843,6 @@ export type Rhs = RAfterEffects
   | RListCopy
   | RListEmpty
   | RListEmptyArms
-  | RListEq
   | RListFitIs
   | RListFresh
   | RListGet
@@ -917,6 +921,7 @@ export type Rhs = RAfterEffects
   | RUnionStage
   | RUnionStagedEq
   | RUnionVariantEq
+  | RValEq
   | RVariantChain
   | RVariantDiscrim
 
@@ -1276,6 +1281,8 @@ export type IrFn = {
   irCallsLeaf: boolean,
   // The node-keyed side tables once `irCompact` packed them (`pkPack`); null before.
   irPacked: IrPacked | null,
+  // The temps an `RBoxRetag` defines, each already at its delivery's union (`irBoxRetagNote`).
+  irBoxRetagged: {[i32]: boolean},
 }
 
 // The rep operand `o` of `f` holds; -1 for a variable `f` does not have.
@@ -1555,6 +1562,7 @@ export function irCompact(f: IrFn) {
   f.irSpanFirst = []
   f.irGlobalAt = noI32
   f.irCloFieldRetag = noBool
+  f.irBoxRetagged = noBool
   f.irGlobalStoreTy = noI32
   f.irFactTy = noI32
   f.irFactInt = noI32
@@ -1631,6 +1639,7 @@ export function irFnNew(at: i32, name: string): IrFn {
     irVarRow: Map(),
     irRowRep: Map(),
     irCloFieldRetag: Map(),
+    irBoxRetagged: Map(),
     irPushRecv: Map(),
     irGlobalStoreTy: Map(),
     irFactTy: Map(),
@@ -1775,6 +1784,17 @@ export function irCloFieldRetagAt(f: IrFn, id: i32): boolean {
 // Notes retag node `id` as a closure stored at a plainly written record field.
 export function irCloFieldRetagNote(f: IrFn, id: i32) {
   f.irCloFieldRetag[id] = true
+  return 0
+}
+
+// Whether variable `v` of `f` is the temp of an `RBoxRetag`, so no delivery retags it again.
+export function irBoxRetaggedAt(f: IrFn, v: i32): boolean {
+  return f.irBoxRetagged[v] ?? false
+}
+
+// Notes variable `v` of `f` as the temp of an `RBoxRetag`.
+export function irBoxRetagNote(f: IrFn, v: i32) {
+  f.irBoxRetagged[v] = true
   return 0
 }
 
@@ -1953,6 +1973,7 @@ export function irNodeEndsPath(n: IrNode): boolean {
       RAtomic |
       RBoxField |
       RBoxNarrow |
+      RBoxRetag |
       RBundlePick |
       RCast |
       RCellGet |
@@ -1983,7 +2004,6 @@ export function irNodeEndsPath(n: IrNode): boolean {
       RListCopy |
       RListEmpty |
       RListEmptyArms |
-      RListEq |
       RListFitIs |
       RListFresh |
       RListGet |
@@ -2062,6 +2082,7 @@ export function irNodeEndsPath(n: IrNode): boolean {
       RUnionStage |
       RUnionStagedEq |
       RUnionVariantEq |
+      RValEq |
       RVariantChain |
       RVariantDiscrim => false
   }
@@ -2375,6 +2396,7 @@ export function irRhsOpnds(r: Rhs): Opnd[] {
     RNumIntr => r.nxArgs
     RNumUnionBin => r.nbArgs
     RNumUnionConvert => [r.nuV]
+    RBoxRetag => [r.brV]
     RNulNoneBox => if r.nnPay { [r.nnV] } else { [] }
     RSimd => r.sdArgs
     RCoalStr => [r.czL, r.czD]
@@ -2418,7 +2440,7 @@ export function irRhsOpnds(r: Rhs): Opnd[] {
     RUnionStage => [r.usV]
     RUnionStagedEq => []
     RUnionNumCrossEq => [r.ncBox, r.ncOther]
-    RListEq => [r.qeL, r.qeR]
+    RValEq => [r.veL, r.veR]
     RClosureEq => [r.cqL, r.cqR]
     RIdentityEq => [r.ieL, r.ieR]
     RListCat => [r.ljL, r.ljR]
@@ -3031,23 +3053,13 @@ export function recSubAdmit(
   const d = repNodeAt(dst)
   if (!(a is RRecord) || !(d is RRecord) || src == dst) { return false }
   if !recordHeapSubOf(repTyOf(src), srcRow, repTyOf(dst)) { return false }
-  if !recSubNoted(subs, src, dst) {
+  if !i32PairsHas(subs, src, dst) {
     subs.push(src)
     subs.push(dst)
   }
   recHeapsNote(hs, src)
   recHeapsNote(hs, dst)
   return recSubRetag(src, dst, hs, subs)
-}
-
-// Whether `subs` holds the pair `src`, `dst`.
-function recSubNoted(subs: i32[], src: i32, dst: i32): boolean {
-  let i = 0
-  while i + 1 < subs.length {
-    if subs[i] == src && subs[i + 1] == dst { return true }
-    i = i + 2
-  }
-  return false
 }
 
 // Whether record rep `dst` is a declared supertype of record rep `src` the builder
@@ -3061,7 +3073,7 @@ export function recSubRetag(
   const a = repNodeAt(src)
   const d = repNodeAt(dst)
   if (!(a is RRecord) || !(d is RRecord) || src == dst) { return false }
-  return recSubNoted(subs, src, dst) && recPrefixLowersAlike(src, dst, hs)
+  return i32PairsHas(subs, src, dst) && recPrefixLowersAlike(src, dst, hs)
 }
 
 // Whether nullable record rep `src` stands at nullable record rep `dst` as it is: both a `ref null`

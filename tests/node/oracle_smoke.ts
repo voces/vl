@@ -91,11 +91,11 @@ test("oracle: pinned regressions", () => {
     ["print(1.5 % 0.1)", "0.09999999999999992"],
     ["print((1.5 % 0.1) / (2.5 % 0.1))", "1.0000000000000007"],
     // T2.3 (ruling 4.1, revised): a radix literal in a float context is its digits' value, rounded
-    ["print(0xFFFFFFFF as f32)", "4294967296"],
-    ["print(0x80000000 as f32)", "2147483648"],
+    ["print(0xFFFFFFFF as f32)", "4294967300"],
+    ["print(0x80000000 as f32)", "2147483600"],
     ["print(0xFFFFFFFF as f64)", "4294967295"],
     ["print(0xFFFFFFFFFFFFFFFF as f64)", "18446744073709552000"],
-    ["print(0x1_0000_0001 as f32)", "4294967296"],
+    ["print(0x1_0000_0001 as f32)", "4294967300"],
     ["print(1.5 + 0xFFFFFFFF)", "4294967296.5"],
     ["print(0xFFFFFFFF)", "-1"], // an integer context keeps the pattern
     // D3053 ruling (A): `as% i64` reads a radix literal, and a negation chain over one, at its value
@@ -123,7 +123,7 @@ test("oracle: pinned regressions", () => {
     // D3043: a radix tree holding a decimal outside i32 is i64 beside an i32 arm
     ["function f(p: i32): i64 { return if p == 0 { p - 9 } else { 0xFFFFFFFF - 9223372036854775807 } }\nprint(f(3))", "-9223372032559808512"],
     // 4.3: a float join beside an `f32` argument of `min` adopts f32
-    ["function g(p: f32): f32 { return p }\nlet c: f64 = 1e-7\nconst m: f32 = min(g(2.5), 0.1 % (if 0.0 < c { 3.0 } else { 0.5 }))\nprint(m)", "0.10000000149011612"],
+    ["function g(p: f32): f32 { return p }\nlet c: f64 = 1e-7\nconst m: f32 = min(g(2.5), 0.1 % (if 0.0 < c { 3.0 } else { 0.5 }))\nprint(m)", "0.1"],
     // a shift's count never types its left operand; a constant count of 32 to 63 widens it (Q8)
     ["const c: i32 = 40\nconst v: i64 = 1 << c\nprint(v)", "1099511627776"],
     ["const c: i32 = 3\nconst v: i64 = (0xFFFFFFFF << 31) << c\nprint(v)", "-17179869184"],
@@ -147,7 +147,7 @@ test("oracle: pinned regressions", () => {
     ["const a: i32 = 1\nprint(a - (0x1FFFFFFFF & 0xF))", "-14"],
     // a store delivers to the element type a declared container was built at
     ["const m: {[string]: i64} = Map()\nm[\"a\"] = 0xFFFFFFFF\nprint(m[\"a\"] ?? 0)", "4294967295"],
-    ["const m: {[string]: f32} = Map()\nm[\"a\"] = 0.1\nprint(m[\"a\"] ?? 0)", "0.10000000149011612"],
+    ["const m: {[string]: f32} = Map()\nm[\"a\"] = 0.1\nprint(m[\"a\"] ?? 0)", "0.1"],
     // Q8: a constant count of 32 to 63 makes a constant left i64, `~` and joins included
     ["print((~9) >>> 34)", "1073741823"],
     ["let c = true\nprint((if c { 0xFFFFFFFF } else { 0xFFFFFFFF }) >>> 57)", "0"],
@@ -168,9 +168,9 @@ test("oracle: pinned regressions", () => {
     ["let v2: i32 = 46341\nlet v3: i64 = (if (v2 == v2) { (0xFFFFFFFF << 26) } else { v2 })\nprint(v3)", "-67108864"],
     // Q9: a float constant beside an f32 folds at f32, in a comparison and as a join's arm
     ["const f: f32 = 0.1\nprint((16777217.0 - 1.5) < max(f, 16777217.0))", "true"],
-    ["const a: f32 = 1.0\nlet c = true\nprint(a / (if c { (0.1 * 0.1) } else { 0.5 }))", "99.99999237060547"],
+    ["const a: f32 = 1.0\nlet c = true\nprint(a / (if c { (0.1 * 0.1) } else { 0.5 }))", "99.99999"],
     // 4.1 / D1890: `as f32` rounds an integer constant once
-    ["print(9000000003 as f32)", "9000000512"],
+    ["print(9000000003 as f32)", "9000001000"],
     // E8.3: a constant cast to `u8` is checked against 0..255; a radix one at its 32-bit pattern
     ["let v = 300\nprint(v as? u8)", "null"],
     ["let c = true\nc = !c\nprint((if c { 1 } else { 0x1FF }) as? u8)", "null"], // a join is no constant

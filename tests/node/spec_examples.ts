@@ -29,7 +29,7 @@ import { problems } from "../../scripts/spec-links.ts";
 
 // The number of `// diverges:` marks in docs/spec. A PR lowers it when it removes a mark, and
 // raises it only for a mark whose rule has a Status line and whose row is filed.
-const MAX_DIVERGES = 33;
+const MAX_DIVERGES = 31;
 
 type Example = {
   where: string;

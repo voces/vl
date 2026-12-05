@@ -37,9 +37,19 @@ loads them (coordinator process ruling, 2026-12-04):
   merge-of-arms PRs, docs or scripts. A PER-ROW verdict does not block: it needs the coordinator's
   ruling, with the reviewer's "smallest change" quoted. Why: soundness by construction; the check
   costs an agent run, not CI time, and scoping it to additions keeps deletions fast.
-* **New rows name their mechanism; a row with none proposes one in `docs/architecture/proposals/`.**
-  The spec is [`docs/architecture/`](docs/architecture/README.md), one page per mechanism
-  (coordinator ruling, 2026-12-04).
+* **Every behaviour change goes spec, then architecture, then code** (owner's process): a bug fix,
+  a new row, a feature, a construct, a std export. (1) **Spec**: the `docs/spec/` rule that says
+  what the behaviour is; if none does, the change adds it first (spec-reviewer applies). (2)
+  **Architecture**: the mechanism that owns it (`docs/architecture/README.md` §1). For a bug, the
+  code broke the page's invariant, or the page has a hole. For a feature, the page gains the case.
+  Either way the page is widened to cover the class, in the same PR or a proposal first. (3)
+  **Code** follows the page. The PR body says `Spec:` and `Architecture:`. A bug or feature
+  request found outside your lane goes to the coordinator with (1) and (2) answered.
+
+* **All code that can be VL is VL** (owner). A new script, test, harness or tool is a `.vl` file;
+  TypeScript or another language only where VL cannot run (the wasm host glue: `scripts/vl-host`,
+  the LSP and playground hosts and their `.ts` leaves) or for the independent oracle, and the PR
+  says which. Porting an existing `.ts` to VL is always in scope.
 
 ## Rulings — nothing waits on the owner
 
@@ -90,25 +100,23 @@ Why: [evidence](docs/internals/working-rules-evidence.md#std-review).
 * Why (coordinator's reasoning): each arm is code FNREP and INST delete, and about half of them
   have filed a row of their own.
 
-## Agent concurrency — no fixed cap; refill on measured load, memory and token spend
+## Lanes — cloud sessions run by one coordinator
 
-* No fixed number of concurrent worktree agents. At each agent completion, start another lane while
-  the 5-minute load is under **0.75 × `nproc`**, more than **15 GiB** is available, and there is
-  independent work touching no running lane's files. Stop refilling above load **`nproc`** or under
-  **10 GiB** available (`earlyoom` SIGTERMs at 10%).
-* Builds stay at `JOBS=6` / `DENO_JOBS=4`; the full census runs alone. Start agents **one at a
-  time**, re-reading the load first.
-* CPU is the binding resource. A builder does not re-run proof the merge queue re-proves on the
-  merged tree: the full identity diff, the three-run L2 fuel comparison, the whole `vl_*` shard.
+* One coordinator session starts lane sessions, rules, and merges; its procedure is
+  [`docs/internals/coordinator.md`](docs/internals/coordinator.md). A lane follows
+  [`docs/internals/lane-brief.md`](docs/internals/lane-brief.md) and never merges.
+* Lanes run as many as there is independent work touching no other lane's files. In a shared
+  checkout, builds stay at `JOBS=6` / `DENO_JOBS=4` and the full census runs alone.
+* CPU is the binding resource. A lane does not re-run proof CI re-proves on the merged tree: the
+  full identity diff, the three-run L2 fuel comparison, the whole `vl_*` shard.
 * **Each proof runs once.** The lane proves its change once, before its first READY. After merging
   master with a mechanical resolution (lists, imports) it runs only `scripts/gate.sh --fast`, and
   says the resolution was mechanical. The reviewer
-  reruns only a reading it disputes and otherwise takes the lane's and the queue's. The queue proves
+  reruns only a reading it disputes and otherwise takes the lane's and CI's. CI proves
   the merged tree with the full gate. A non-mechanical change after a review OK needs a re-OK.
 * **No catch-up re-merge.** A READY PR re-merges master only when GitHub reports a conflict;
   master moving is no reason to re-merge or re-push. Master's push CI and `ci-bisect` check the
-  merged tree, and a squash that reds master is reverted at once (coordinator ruling, 2026-12-05:
-  catch-up re-proofs were 22% of CI, about 4,750 job-minutes a day; `merge-queue.md`).
+  merged tree, and a squash that reds master is reverted at once.
 
 Why: [evidence](docs/internals/working-rules-evidence.md#agent-concurrency).
 
@@ -135,11 +143,11 @@ Why: [evidence](docs/internals/working-rules-evidence.md#disk).
   program's pinned output (the corpus oracle, the distilled corpus, the filed witnesses, the
   probes) and ready-check's sweep. A case that prints carries `@run`: `@log` alone is unread.
 * **`scripts/gate.sh` runs the whole ladder and is the thing to run.** The full gate refuses inside
-  `.claude/worktrees/` (override `GATE_IN_WORKTREE=1`) because the merge queue gates every PR;
+  `.claude/worktrees/` (override `GATE_IN_WORKTREE=1`) because CI gates every PR;
   `--fast` runs anywhere. Fan-out caps: `GATE_MAX_PAR`, `GATE_MEM_BUDGET_MB`; WALL >> CPU in its
-  table means starved. Budget in CPU, not wall: about **1,100 CPU-s** on the 4-core queue box;
+  table means starved. Budget in CPU, not wall: about **1,100 CPU-s** on a 4-core runner;
   a row whose CPU rises sharply needs rethinking.
-* The merge queue's procedure (READY, batching, vetoes, folds): `docs/internals/merge-queue.md`.
+* READY and landing: `docs/internals/lane-brief.md`; merging: `docs/internals/coordinator.md`.
 * The proof sweep is `scripts/sweep.vl`; CI runs it on the `sweep` label (`scripts/sweep.md`).
 
 The parts:
