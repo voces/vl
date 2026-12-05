@@ -557,26 +557,50 @@ print("main")
 // prints a runs, main
 ```
 
-<a id="m6-2"></a>**M6.2** The imports may not form a cycle, whatever the modules in the cycle declare. The
-error is reported at the import that closes the cycle.
+<a id="m6-2"></a>**M6.2** **[planned]** An import cycle is allowed when no top-level code in it reads across
+it. Every module in the cycle may declare functions and types that refer to each other freely. No
+top-level statement or initialiser of a member may refer to a binding of another member of the
+same cycle, directly or through a function call; such a reference is refused, naming the cycle.
+The modules run in [M6.1](#m6-1)'s import order, and since nothing at the top level reads across the
+cycle, only the order of their output can be observed. Widening the rule later to full
+initialisation-order analysis breaks nothing.
 
 ```vl
 // file: a.vl
-import { isOdd } from "./main"   // refused: Import cycle detected
-export function isEven(n: i32): boolean { if n == 0 { true } else { isOdd(n - 1) } }
+import { isOdd } from "./main"
+
+export function isEven(n: i32): boolean {
+  return if n == 0 { true } else { isOdd(n - 1) }
+}
 // file: main.vl
+// diverges: D18542
 import { isEven } from "./a"
-export function isOdd(n: i32): boolean { if n == 0 { false } else { isEven(n - 1) } }
-print(isEven(10))
+
+export function isOdd(n: i32): boolean {
+  return if n == 0 { false } else { isEven(n - 1) }
+}
+print(isEven(10)) // prints true
 ```
 
-> Ruling: coordinator 2026-12-05 ([DECISIONS.md §"OPEN-QUESTIONS batch 2: four spec questions"](../../DECISIONS.md#open-questions-batch-2-four-spec-questions-coordinator-rulings-2026-12-05), Q12 (a)): every cycle is refused, for now.
+```vl
+// file: a.vl
+import { isOdd } from "./main"
 
-The rule to adopt when a consumer asks is [OPEN-QUESTIONS.md §Q12](OPEN-QUESTIONS.md#q12) (b): a cycle is allowed
-when no module's top-level code in it reads a binding imported across the cycle, and its
-modules run in the order the entry's imports first reach them. Adopting it changes no program
-that compiles today. A question to the owner on such limited cycles (functions and types only,
-no top-level read across the cycle) is pending.
+export const k = isOdd(1) // refused: a top-level initializer reads `isOdd` across an import cycle
+// file: main.vl
+// diverges: D18542
+import { k } from "./a"
+
+export function isOdd(n: i32): boolean { return n % 2 == 1 }
+print(k)
+```
+
+> Ruling: owner 2026-12-05, OPEN-QUESTIONS Q12 (b), [DECISIONS.md §"An import cycle is allowed
+> when no top-level code reads across it"](../../DECISIONS.md#an-import-cycle-is-allowed-when-no-top-level-code-reads-across-it-owner-ruling-2026-12-05--open-questions-q12-b-d18542) ("On your question, I agree with b."). It replaces the
+> coordinator's (a) of the same day.
+
+> Status: every import cycle is refused today, "Import cycle detected", at the import that closes
+> the cycle (D18542).
 
 ## <a id="m7"></a>M7. Inference across modules
 

@@ -14955,6 +14955,9 @@ the options and witnesses there. The owner may overrule any of them.
 
 ## OPEN-QUESTIONS batch 2: four spec questions (coordinator rulings, 2026-12-05)
 
+**Q12 superseded 2026-12-05 by the owner's (b)** (§"An import cycle is allowed when no top-level
+code reads across it").
+
 The spec's open questions Q12, Q9, Q6 and Q1, ruled on the options and witnesses in
 `docs/spec/OPEN-QUESTIONS.md`. The owner may overrule any of them.
 
@@ -15159,4 +15162,20 @@ context, so an accidental tail cannot silently change an inferred function resul
 runs zero or more times and has no single tail. Keeping the labelled block's tail is the status
 quo, so no program changes. This is Rust's camp (labelled blocks carry their tail; loops other
 than `loop` yield only through `break`), and Zig's labelled blocks yield only through `break`.
+
+## An import cycle is allowed when no top-level code reads across it (owner ruling, 2026-12-05) — OPEN-QUESTIONS Q12 (b), D18542
+
+**Ruled by the owner 2026-12-05: (b).** Asked "Why don't we support proper cyclic imports … maybe
+to a limited extent?", and offered (a) refuse every cycle, (b) limited cycles and (c) full cycles
+with initialisation-order analysis, the owner answered: "On your question, I agree with b." It
+replaces the coordinator's (a) of the same day (§"OPEN-QUESTIONS batch 2: four spec questions").
+- Every module in a cycle may declare functions and types that refer to each other freely.
+- No top-level statement or initialiser of a cycle member may refer to a binding of another member
+  of the same cycle, directly or through a function call: one conservative static check on the
+  module graph. A violation is refused at the reference, naming the cycle.
+- Run order is M6.1's deterministic import order; with no read across the cycle at
+  initialisation, only output order is observable.
+
+Sound by construction, and it can widen to (c) later without breaking a program. Not built
+(D18542); low priority, behind the IR plan.
 
