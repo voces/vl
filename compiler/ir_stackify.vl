@@ -14,7 +14,6 @@ import {
   Opnd,
   RAfterEffects,
   RListPush,
-  RMakeRec,
   RRawOp,
   RStashSet,
   RTagStash,
@@ -84,7 +83,7 @@ export function stackifyMarks(
   let anyTemp = false
   for n in f.irNodes {
     if n is SLet && n.lDst >= 0 && n.lDst < ops.length {
-      ops[n.lDst] = skWrites(n.lRhs)
+      ops[n.lDst] = irRhsOpnds(n.lRhs)
       has[n.lDst] = true
       anyTemp = true
     }
@@ -365,7 +364,7 @@ function skNode(w: SkWalk, st: SkStack, id: i32, pending: i32[], armOut: i32) {
       const r = n.efRhs
       skPushReads(w, r, pending)
       skFloorReads(w, r)
-      const reads = skWrites(r)
+      const reads = irRhsOpnds(r)
       skTakeOrder(w, reads, pending)
       const cs: Opnd[] = if r is RTagStash { [r.tgsV] } else if r is RStashSet { [r.ssV] } else if r is RUnionStage { [r.usV] } else { SK_NO_OPS }
       skStore(w, id, cs, reads, pending)
@@ -471,9 +470,10 @@ function skFloorReads(w: SkWalk, r: Rhs) {
   return 0
 }
 
-// A reader takes the values staged for it bottom first, before it writes anything else: one it
-// takes after a constant leaf (an immediate, a string) or a value read from a local, or below one
-// it took already, waits in a local instead (a staged temp spills, an out takes a local).
+// A reader takes the values staged for it bottom first: one it takes after a constant leaf (an
+// immediate, a string) or a value read from a local, or below one it took already, waits in a
+// local instead (a staged temp spills, an out takes a local). A variable's read and an at-use
+// temp's own result are not counted as writes above the stack.
 function skTakeOrder(w: SkWalk, ops: Opnd[], pending: i32[]) {
   const t: SkTake = { tkAbove: false, tkAt: -1 }
   for o in ops { skTakeIn(w, o, pending, t) }
@@ -507,18 +507,6 @@ function skTakeIn(w: SkWalk, o: Opnd, pending: i32[], t: SkTake) {
     for x in w.kwOps[o.ov] { skTakeIn(w, x, pending, t) }
   }
   return 0
-}
-
-// The operands `r` reads, in the order its lowering writes them: a record literal's fields in its
-// layout's order, or, under the order stash, in source order.
-function skWrites(r: Rhs): Opnd[] {
-  if !(r is RMakeRec) || r.mrSet { return irRhsOpnds(r) }
-  const order = if r.mrSrc.length > 0 { r.mrSrc } else { r.mrLayout }
-  const out: Opnd[] = []
-  for k in order {
-    if k >= 0 && k < r.mrFields.length { out.push(r.mrFields[k]) }
-  }
-  return if out.length == r.mrFields.length { out } else { irRhsOpnds(r) }
 }
 
 // Whether operand `o` is a constant leaf, written where the reader reads it: a variable's read
