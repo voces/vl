@@ -30,7 +30,7 @@ const log = (m: string) => logs.push(m);
 const noSiblings = () => undefined;
 
 const BRACES = "an `if` body requires braces: `if cond { … }`";
-const TYPE_ERR = "cannot assign string to 'n' of type i32";
+const TYPE_ERR = "`n`: expected i32, got \"hi\"";
 
 // Mid-edit: the `if` body's braces are not typed yet, and there is a real type
 // error further down the file.

@@ -9358,6 +9358,17 @@ shared id space, deletes 2,000 behind, 32 lookups per insert, `-O`): with a reco
 (11.3–13.7 against 13.4–19.2), because `(i32 | null)[]` boxes every element; the tier-1 niche
 above is what would close that.
 
+**Owner amendment (2026-12-05): `std:idtable` is retired.** The owner: "idtable seems too
+particular to me to be in std when it doesn't really offer anything new". The clause "the dense
+int-keyed table is a named, consumer-chosen type" is withdrawn. The dense table is now a recipe
+on the cost page, a `(V | null)[]` written as user code.
+
+**Consequence for tier 3 (coordinator, 2026-12-05).** A dense mode inside `{[i32]: V}` no
+longer needs `IdTable` to exist. It still needs the `vl run --stats` observable and a trigger
+named in `docs/guide/costs.md`, and every other tier-3 condition still holds. The alternative
+reading, that the condition can no longer be met, was not taken: the recipe offers the same
+representation as user code.
+
 ## A tree of integer literals takes a 64-bit destination's width, and a literal shift count must be below the operand's (2026-09-26) — D2709, D2710
 
 **The rule.** A bare literal already takes its destination's type: `const x: i64 = 5` stores 5
@@ -14944,6 +14955,29 @@ empty. The refusal names the union and asks for a binding annotated with the mem
   takes the first. It is the same question, and is left to a ruling of its own.
 
 **Ruled by** the coordinator (2026-12-04). The owner may overrule.
+
+## Every type mismatch is one sentence from one renderer (coordinator ruled, 2026-12-05) — DIAG-1
+
+A value refused where a type is wanted is said, at every position, as
+`<pos>: expected <WANT>[ (<members>)], got <ACT>[ — <difference or remedy>]`, with a closing
+`note: <Name> is defined at <file>:<line>:<col>` line when WANT has a declared name. One renderer
+(`compiler/check_mismatch.vl`) builds it; a site names its position and never the sentence.
+
+- ACT is the narrowest the source says: the literal as written (`"e"`, `2.5`, `["n", "q"]`), else
+  the type. WANT keeps the author's declared name; a declared union shows its members beside the
+  name while they are short (8 members, one line).
+- A long type gets its one deepest first difference instead of a dump (a missing field, the field
+  or element that does not fit, a literal that is no member, with the closest member only at a
+  real near miss), and at most one more remedy that applies. Never a chain of every note.
+- The LSP carries the same text, plus the note's location as related information: the message has
+  to stand alone, since a reader, human or LLM, cannot hover.
+- Why one form: "expected X, got Y" is the shape both readers already parse, the expansion sits
+  beside the name it expands, and one renderer gives every position the same quality by
+  construction. Pin churn was not a reason either way.
+- Out of scope: arity, and equality (ISSUES-8).
+
+**Ruled by** the coordinator (2026-12-05), prompted by the owner's question about
+`go("e")` against `type Dir = "n" | "s"`. The owner may overrule.
 
 ## The stackify marks: four marks, a no-local input, and take-order over constants only (coordinator ruled, 2026-12-04 and 2026-12-05) — STACK
 
