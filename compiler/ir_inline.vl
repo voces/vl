@@ -24,6 +24,7 @@ import {
   RNumCast,
   RNumWiden,
   RPrimOp,
+  RToBox,
   Rhs,
   SArmSite,
   SArmWrite,
@@ -65,7 +66,8 @@ import {
   irVarRowNote,
   repPrim,
 } from "./ir"
-import { Call, Member, nodeAt, ufcsModOfNode } from "./ast"
+import { Call, FuncDecl, Member, nodeAt, ufcsModOfNode } from "./ast"
+import { inlineShapeOk } from "./inline_shape"
 import { emitFail } from "./emit_bytes"
 import { RClosure, repNodeAt } from "./emit_rep"
 import { IrDu, irDuOf, irDuParent, irDuUses } from "./ir_defuse"
@@ -508,7 +510,7 @@ function inlineAt(f: IrFn, bd: IlBody, i: i32): boolean {
     return false
   }
   if c.caArgs.length != g.irParams.length { return false }
-  if !memLowFoldFits(0) && !oneModule(f.irNodeAt[callId], c.caCallee) {
+  if !memLowFoldFits(0) && !copyReaches(f.irNodeAt[callId], c.caCallee, g) {
     return false
   }
   const root = ilRoot[c.caCallee] ?? -1
@@ -626,6 +628,35 @@ function copyEnd(f: IrFn, callId: i32, cp: IlCopy, callee: i32): boolean {
   f.irNodeTy[callId] = g.irNodeTy[endDef]
   f.irNodeRep[callId] = g.irNodeRep[endDef]
   return true
+}
+
+// Whether callee `g`, at `fnStmts` slot `callee`, may be copied at call node `callAt`: in the call's
+// own module, or across modules when its body and the body of every function copied into it are
+// ones their module's interface hash covers (`inlineShapeOk`), so an edit to any re-keys the caller.
+function copyReaches(callAt: i32, callee: i32, g: IrFn): boolean {
+  if oneModule(callAt, callee) { return true }
+  // A generic's instance has no source module of its own and is not copied across modules.
+  if callee < 0 || callee >= fnStmts.length || ufcsModOfNode(fnStmts[callee]) < 0 {
+    return false
+  }
+  if !shapeAt(g.irAt) { return false }
+  for at in g.irInlStmt.values() {
+    if !shapeAt(at) { return false }
+  }
+  for at in g.irInlTemp.values() {
+    if !shapeAt(at) { return false }
+  }
+  for at in g.irInlEff.values() {
+    if !shapeAt(at) { return false }
+  }
+  return true
+}
+
+// Whether function `at` (its declaration's node) has a body `inlineShapeOk` admits.
+function shapeAt(at: i32): boolean {
+  if at < 0 { return false }
+  const d = nodeAt(at)
+  return d is FuncDecl && d.fnTyParams.length == 0 && inlineShapeOk(d)
 }
 
 // Whether call node `callAt` and the function at `fnStmts` slot `callee` belong to one module. A
@@ -1031,16 +1062,18 @@ function genIfCost(f: IrFn, n: SIf): i32 {
 }
 
 // Whether the general rule copies right side `r` of `f`, a list of admitted kinds: the leaf's, a
-// copy, a global's read, a list element read (it traps out of bounds, so the in-order copy keeps
-// it after its guard and never drops it), and a field read the callee's lowering reads at a row
-// (`irRecvRow`). A read built at its storage is copied only off a global (`genGlobalRooted`). A
-// read off the frame or a shared template stays a call, as does a call (`irSigOf`).
+// copy, a global's read, a union box (its plan and type are the callee's node's), a list element
+// read (it traps out of bounds, so the in-order copy keeps it after its guard and never drops it),
+// and a field read the callee's lowering reads at a row
+// (`irRecvRow`); a read off a global (`genGlobalRooted`) at its own node, stored or not. A read
+// off the frame or a shared template stays a call, as does a call (`irSigOf`).
 function genRhsOk(f: IrFn, r: Rhs): boolean {
-  if r is RGlobalGet { return true }
+  if r is RGlobalGet || r is RToBox { return true }
   if r is RListGet { return !r.lgStored || genGlobalRooted(f, r.lgV) }
   if r is RGetField {
-    if r.gfStored && !r.gfShared { return genGlobalRooted(f, r.gfV) }
-    if r.gfShared || r.gfStored { return false }
+    if r.gfShared { return false }
+    if genGlobalRooted(f, r.gfV) { return true }
+    if r.gfStored { return false }
     const v = r.gfV
     const m = nodeAt(r.gfAt)
     if !(v is OVar) || !(m is Member) { return false }
@@ -1078,8 +1111,8 @@ function genGlobalsNote(f: IrFn, g: IrFn) {
   return 0
 }
 
-// Whether `o` holds a global's value or a stored field read off one: a read built at its storage
-// off such a receiver lowers from its own node under the callee's index, the same in any caller.
+// Whether `o` holds a global's value or a field read off one: a read off such a receiver lowers
+// from its own node under the callee's index, the same in any caller.
 function genGlobalRooted(f: IrFn, o: Opnd): boolean {
   if !(o is OVar) || o.ov < 0 { return false }
   const d = leafDef(f, o.ov)
@@ -1088,7 +1121,7 @@ function genGlobalRooted(f: IrFn, o: Opnd): boolean {
   if !(n is SLet) { return false }
   const r = n.lRhs
   if r is RGlobalGet { return true }
-  if r is RGetField { return r.gfStored && !r.gfShared && genGlobalRooted(f, r.gfV) }
+  if r is RGetField { return !r.gfShared && genGlobalRooted(f, r.gfV) }
   return false
 }
 
@@ -1111,7 +1144,7 @@ function genAt(f: IrFn, bd: IlBody, i: i32): boolean {
     return false
   }
   if c.caArgs.length != g.irParams.length { return false }
-  if !oneModule(callSiteAt(f, callId), c.caCallee) { return false }
+  if !copyReaches(callSiteAt(f, callId), c.caCallee, g) { return false }
   const gb = g.irBody
   const endId = gb[gb.length - 1]
   const gEnd = g.irNodes[endId]
@@ -1304,7 +1337,8 @@ function genFieldsOk(
       if !genFieldsOk(f, g, n.siElse, args, pidx, spill) { return false }
     }
     const r = stmtRhs(n)
-    if r is RGetField {
+    // A read off a global lowers at its own node, whatever the caller passed (`genGlobalRooted`).
+    if r is RGetField && !genGlobalRooted(g, r.gfV) {
       const m = nodeAt(r.gfAt)
       const v = r.gfV
       if !(m is Member) || !(v is OVar) || v.ov < 0 { return false }
@@ -1537,6 +1571,16 @@ function genRhs(cp: GenCopy, r: Rhs): Rhs {
     return cv
   }
   if r is RGlobalGet { return r }
+  if r is RToBox {
+    const bx: Rhs = {
+      bxV: genOpnd(cp, r.bxV),
+      bxAt: r.bxAt,
+      bxTy: r.bxTy,
+      bxFree: r.bxFree,
+      bxPlan: r.bxPlan,
+    }
+    return bx
+  }
   if r is RListGet {
     const lg: Rhs = {
       lgV: genOpnd(cp, r.lgV),
