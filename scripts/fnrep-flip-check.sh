@@ -10,6 +10,7 @@
 # the row must be closed, the program `@run`, and its override-on output its `@log` lines; a line
 # that fails one of these, or whose program no longer differs, reds. Allowed diffs are printed.
 # The list grows by one line per such fix and goes with legacy at FNREP R2.
+# Kind: harness
 #
 #   scripts/fnrep-flip-check.sh [seed]    # default build/vl-compiler.wasm; JOBS (default 4),
 #                                         # FNREP_CASES (default tests/cases)

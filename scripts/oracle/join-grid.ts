@@ -1,6 +1,7 @@
 // The acceptance grid for spec T3.6's literal-adoption rule (owner ruling 4.3): one program per
 // literal × typed member × join form, each printing the literal arm's runtime type. A `.want`
 // file beside each program holds the type the rule gives; the oracle agrees with every one.
+// Kind: oracle
 //
 //   node scripts/oracle/join-grid.ts <out-dir>
 //   vl run --batch --out-dir <outs> <out-dir>/*.vl && node scripts/oracle/oracle.ts diff <out-dir> <outs>

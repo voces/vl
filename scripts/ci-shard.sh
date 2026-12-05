@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # The test shards of ci.yml's two matrix jobs.
+# Kind: ci
 #
 #   scripts/ci-shard.sh <set> <k> <n>     the files shard k (1-based) of n of <set> runs
 #   scripts/ci-shard.sh --check <set> <n> exit 1 unless the n shards partition <set>

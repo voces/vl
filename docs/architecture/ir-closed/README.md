@@ -1,0 +1,103 @@
+# The closed IR and its exhaustive lowering (`ir-closed`)
+
+[Architecture](../README.md) › `ir-closed`
+
+**Status:** partial
+
+**Invariant.** The IR builder reads only types (through the instance reader) and registry rows,
+never a legacy rep classifier, and lowering is an exhaustive match over op × rep kind with no
+catch-all arm.
+
+## How it works
+
+The IR is the compiler's one mid-level language between the checked program and wasm bytes. It is
+structured (the wasm control shapes: block, loop, if, branch, switch, return), typed and in ANF:
+every operand is a variable, evaluated once. It is not SSA; a mutable local stays mutable and is
+assigned. Coercions, casts, box and unbox, closure construction, bounds checks and temporaries are
+nodes of their own. Every variable and every node carries a rep id from the closed `RepNode` set
+([`rep`](../rep/README.md)); a change of rep is an explicit coercion into a new variable.
+
+**Inputs.** The builder runs after the arena is final (every instance decided, every registry row
+reserved). Per unit (a function, an instance, the start body, a thunk, an equality helper, a
+constant cell, a runtime helper) it reads:
+- each node's type at the unit's instance, through `compiler/ir_rep.vl:repAt` and the instance
+  reader it routes to ([`inst`](../inst/README.md));
+- the rows the checker and elaboration recorded (struct rows, function-storage rows, coercion
+  records), never an AST-keyed classifier of the legacy emitter.
+
+**Pipeline.** `compiler/emit_sections.vl:buildCodePayload` drives every unit through the same
+order:
+1. **Build** (`compiler/emit_sections.vl:prebuildFns` → `compiler/ir_build.vl:irPrebuildFn`):
+   the checked AST of one unit becomes an `IrFn`. Partial unrolling is decided here
+   (`compiler/ir_unroll.vl:irUnrollFact`). A construct the builder has no case for is a named
+   miss for that unit (`compiler/ir_build.vl:irBMiss`); legacy lowering never takes it over.
+2. **Optimise**, IR to IR, in a fixed order: inlining of small leaf callees
+   (`compiler/ir_inline.vl:irInlineCalls`), address folding into memory offsets
+   (`compiler/ir_inline.vl:irMemFoldAdds`), scalar replacement of local records
+   (`compiler/ir_rec_sroa.vl:irRecSroa`), dead-code elimination (`compiler/ir_dce.vl:irDce`) and
+   bounds-check elimination (`compiler/ir_bce.vl:irBce`). The deletable and movable classes
+   come from the per-op effect class ([`effects`](../effects.md)).
+3. **Verify** the unit ([`ir-verify`](../ir-verify.md)); a broken rule is the unit's internal error.
+4. **Decide function storage** over every kept unit ([`fnrep`](../fnrep/README.md)) and rebuild
+   the units it re-types.
+5. **Lower** at the unit's claim (`compiler/ir_lower.vl:irLowerClaim`): a match over the
+   statement and right-hand-side kinds writes one wasm code entry. A unit the IR did not claim is
+   refused for the whole compile; nothing else lowers it.
+
+**Exhaustiveness.** The lowering dispatches on the op with a `match` that names every variant
+(`kind-ladder-incomplete` refuses a `_` arm or an unnamed fall-through), so a new op breaks the
+self-compile at every dispatch rather than falling through. Per-rep work inside an arm is a match
+over the rep kind in the same form, so a new rep breaks the self-compile the same way.
+
+## Interface
+
+- **Producers** (write the IR): `compiler/ir_build.vl:irPrebuildFn` builds and passes a unit;
+  `compiler/ir.vl:irNodeNew` and `compiler/ir.vl:irVarNew` append nodes and variables with their
+  reps; the passes above rewrite a unit in place.
+- **Readers** (consume it): `compiler/ir_lower.vl:irLowerClaim` writes the code entry; the
+  verifier; whole-program analyses over the kept units (call graph, def-use, function storage).
+
+## Entry points
+
+- `compiler/ir.vl:IrFn`: one unit's IR: variables with reps, nodes, recorded facts.
+- `compiler/ir.vl:Rhs`: the closed set of value-producing ops.
+- `compiler/ir_rep.vl:repAt`: the builder's one question about a node's rep, by type.
+- `compiler/ir_build.vl:irPrebuildFn`: build, pass and verify one function.
+- `compiler/ir_build.vl:irBMiss`: the builder's named miss for a unit.
+- `compiler/ir_lower.vl:irLowerClaim`: lower a kept unit to its code entry.
+- `compiler/ir_lower.vl:rhs`: the op dispatch, a `match` over `Rhs` with no `_` arm.
+
+## How it is checked
+
+- The form: `kind-ladder-incomplete` and `kind-ladder-split` in `compiler/lint.vl`, ratcheted by
+  `scripts/ladder-budget-baseline.json` and pinned by `tests/vl_kind_ladder_test.ts`.
+- The closure, as ratchets that may only fall (`scripts/arch-ratchets.vl`, gate row "arch
+  ratchets"): the names `ir_build.vl` imports from the legacy emitter, the distinct IR decline
+  templates, and the operand-staging helper references.
+
+## Prevents by construction
+
+A combination of op and rep that nobody enumerated compiling silently to the answer of a
+different case, or surfacing as a capability refusal after `vl check` accepted the program.
+
+## Status and gaps
+
+Partial: every unit goes through the IR, but the builder is not yet a closed language and the
+lowering is exhaustive over ops only.
+- Legacy: the builder imports rep classifiers and planners from `wasmEmit.vl` and `emit_*.vl`;
+  removed by the TOTAL ratchets.
+- Legacy: per-rep cases in the lowering are `is` tests and calls into legacy writers (work list
+  derived in `docs/internals/ir-legacy-tails.md`); removed by the TOTAL ratchets.
+- Both the builder and the lowering keep a decline channel (`compiler/ir_lower.vl:irLMiss`), so an
+  unhandled combination is a refusal rather than an unrepresentable state.
+- Many ops carry an AST index the lowering re-reads instead of operands alone.
+- The IR is not strict ANF: some operands stay on the wasm stack and each construct proves its
+  own order (the planned [`stackify`](../proposals/stackify.md)).
+
+## Detail
+
+Planned level-2 topics (pages arrive when the matching docs/internals pages move here):
+- ir-language: from `docs/internals/ir-design-2026-11.md`
+- lowering: from `docs/internals/ir-design-2026-11.md` and `docs/internals/codegen-architecture.md`
+- optimisation-passes: from `docs/internals/ir-design-2026-11.md`
+- legacy-tails: from `docs/internals/ir-legacy-tails.md` and `docs/internals/ir-i8-cutover-2026-11.md`

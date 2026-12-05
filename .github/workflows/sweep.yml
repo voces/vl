@@ -63,7 +63,9 @@ jobs:
   # A run for this PR on another head, or any run once the label comes off, is cancelled: the
   # concurrency group cannot reach a `labeled` run, which has a group of its own.
   supersede:
-    if: github.event_name == 'pull_request'
+    # Only a pull request that has, or just lost, the `sweep` label can have sweeps to cancel; any
+    # other event would take a runner to cancel nothing.
+    if: github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'sweep') || (github.event.action == 'unlabeled' && github.event.label.name == 'sweep'))
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
@@ -105,6 +107,7 @@ jobs:
       base: ${{ steps.refs.outputs.base }}
       head: ${{ steps.refs.outputs.head }}
       go: ${{ steps.dup.outputs.go }}
+      needed: ${{ steps.needs.outputs.needed }}
       mode: ${{ steps.refs.outputs.mode }}
       sides: ${{ steps.refs.outputs.sides }}
       shards: ${{ steps.matrix.outputs.shards }}
@@ -177,6 +180,21 @@ jobs:
           LABEL: ${{ github.event.label.name }}
           HEAD: ${{ steps.refs.outputs.head }}
 
+      # Whether the pull request reaches anything the sweep reads (scripts/ci-needs.sh sweep, a
+      # NEEDED list that fails closed): when it does not, the sweep's jobs skip and sweep-gate passes.
+      - name: Does this change reach the sweep
+        id: needs
+        run: |
+          if [ "$MODE" != pr ]; then echo "needed=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          changed=$(git diff --no-renames --name-only "$BASE" "$HEAD" || true)
+          needed=$(printf '%s' "$changed" | bash scripts/ci-needs.sh sweep)
+          echo "sweep: needed=$needed"
+          echo "needed=$needed" >> "$GITHUB_OUTPUT"
+        env:
+          MODE: ${{ steps.refs.outputs.mode }}
+          BASE: ${{ steps.refs.outputs.base }}
+          HEAD: ${{ steps.refs.outputs.head }}
+
       # The matrix (scripts/matrix-select.sh, scripts/sweep.md "Matrix selection"): every shard
       # nightly, on a dispatch, under the `matrix-full` label, or when a PR changes the grader; on
       # any other PR one rotating eighth (by UTC day) plus the templates the PR touches and those
@@ -196,7 +214,7 @@ jobs:
   # so a commit CI already built restores both and proves out in one self-compile.
   seed:
     needs: plan
-    if: needs.plan.outputs.go == 'true'
+    if: needs.plan.outputs.go == 'true' && needs.plan.outputs.needed != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -776,7 +794,7 @@ jobs:
   # template counts sum to the head's template count.
   matrix-gate:
     needs: [plan, matrix]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.go == 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.go == 'true' && needs.plan.outputs.needed != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -992,14 +1010,47 @@ jobs:
           done
           exit "$rc"
 
+  # The row-fit controls (scripts/row-fit-controls.sh): each patches a throwaway compiler so one of
+  # the IR lowering's `row invalid` relations sees a row one heap type off, and requires that
+  # relation's row on its witness. A control that stays silent means `row fit` (gate.sh) checks
+  # nothing. Three compiler builds, about 300 CPU-s, so here rather than in the gate (coordinator
+  # ruling, 2026-12-04): on every labelled PR and nightly.
+  row-fit-controls:
+    needs: [plan, seed]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.plan.outputs.head }}
+
+      - uses: actions/download-artifact@v5
+        with:
+          name: sweep-side-head
+
+      - name: Row-fit controls
+        run: |
+          mkdir -p sides/head scripts/vl-host/target/release build
+          tar -I zstd -xf side.tar.zst -C sides/head --strip-components=1
+          cp sides/head/vl scripts/vl-host/target/release/vl
+          cp sides/head/vl-compiler.wasm build/
+          set +e
+          VL_STD="$PWD/std" bash scripts/row-fit-controls.sh build/vl-compiler.wasm > rowfit.txt 2>&1
+          rc=$?
+          set -e
+          cat rowfit.txt
+          { echo "## Row-fit controls (exit $rc)"; echo; echo '```'; grep '^control ' rowfit.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
   # The required status. A pull_request run's checks attach to the PR head SHA. A failed or
   # timed-out job reds it; a cancelled run (superseded by a newer one) leaves it cancelled, which
   # blocks a merge as a failure does, until the newer run's gate reports.
   # A `labeled` run on a head another run already sweeps reports no gate: that run's gate is the
   # head's verdict.
   sweep-gate:
-    needs: [plan, diff, census, shared-instance, staging-matrix, fnrep-shadow, tooling-suites, matrix-gate]
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.plan.outputs.go != 'false' }}
+    needs: [plan, diff, census, shared-instance, staging-matrix, fnrep-shadow, tooling-suites, matrix-gate, row-fit-controls]
+    # Unlabeled, there is nothing to wait for, and the job would take a runner to say so.
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.plan.outputs.go != 'false' && contains(github.event.pull_request.labels.*.name, 'sweep') }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -1009,10 +1060,15 @@ jobs:
             echo "sweep-gate: no \`sweep\` label on PR #$PR, nothing to wait for"
             exit 0
           fi
-          echo "sweep-gate: \`sweep\` label on PR #$PR, diff $DIFF, census $CENSUS, shared-instance $SHARED, staging-matrix $STAGING, fnrep-shadow $FNREP, tooling-suites $TOOLSUITES, matrix $MATRIX"
-          [ "$DIFF" = success ] && [ "$CENSUS" = success ] && [ "$SHARED" = success ] && [ "$STAGING" = success ] && [ "$FNREP" = success ] && [ "$TOOLSUITES" = success ] && [ "$MATRIX" = success ]
+          if [ "$NEEDED" = false ]; then
+            echo "sweep-gate: PR #$PR changes nothing the sweep reads (scripts/ci-needs.sh sweep), so it grades nothing"
+            exit 0
+          fi
+          echo "sweep-gate: \`sweep\` label on PR #$PR, diff $DIFF, census $CENSUS, shared-instance $SHARED, staging-matrix $STAGING, fnrep-shadow $FNREP, tooling-suites $TOOLSUITES, matrix $MATRIX, row-fit controls $ROWFIT"
+          [ "$DIFF" = success ] && [ "$CENSUS" = success ] && [ "$SHARED" = success ] && [ "$STAGING" = success ] && [ "$FNREP" = success ] && [ "$TOOLSUITES" = success ] && [ "$MATRIX" = success ] && [ "$ROWFIT" = success ]
         env:
           LABELED: ${{ contains(github.event.pull_request.labels.*.name, 'sweep') }}
+          NEEDED: ${{ needs.plan.outputs.needed }}
           DIFF: ${{ needs.diff.result }}
           CENSUS: ${{ needs.census.result }}
           SHARED: ${{ needs.shared-instance.result }}
@@ -1020,4 +1076,5 @@ jobs:
           FNREP: ${{ needs.fnrep-shadow.result }}
           TOOLSUITES: ${{ needs.tooling-suites.result }}
           MATRIX: ${{ needs.matrix-gate.result }}
+          ROWFIT: ${{ needs.row-fit-controls.result }}
           PR: ${{ github.event.pull_request.number }}

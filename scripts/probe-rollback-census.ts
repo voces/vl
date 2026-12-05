@@ -2,6 +2,7 @@
 // the given roots on the wasm seed, with the checker's rollback assertion armed
 // (`probeRollbackArm`), and prints which probe leaves which table behind: per row, how many
 // probe runs moved it, in how many programs, and one program that shows it.
+// Kind: census
 //
 //   deno run -A scripts/probe-rollback-census.ts [--seed S] [--shard k/n] [--json] ROOT...
 //   deno run -A scripts/probe-rollback-census.ts --fingerprint [--seed S] [--shard k/n] ROOT...

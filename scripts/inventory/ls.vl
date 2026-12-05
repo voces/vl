@@ -1,7 +1,9 @@
 // List the filed inventory rows (id, declared outcome, title) in id order, reading the
 // status vocabulary `scripts/check-filed-witnesses.vl` grades against.
+// Kind: report
 //
-//     vl run scripts/inventory/ls.vl -- [<doc-or-dir>...] [--status S] [--family F] [--tail N]
+//     vl run scripts/inventory/ls.vl -- [<doc-or-dir>...] [--status S] [--family F] [--mechanism M] [--tail N]
+//     vl run scripts/inventory/ls.vl -- --status open --by-mechanism
 //     vl run scripts/inventory/ls.vl -- --next
 //     vl run scripts/inventory/ls.vl -- --reserve D<lo>-D<hi> <holder> [<note>]
 //     vl run scripts/inventory/ls.vl -- --release D<lo>-D<hi>
@@ -61,7 +63,7 @@ import {
 
 const TARGETS = ["docs/internals/inventory", "docs/internals/inventory-2"]
 const RESERVED_DIR = "docs/internals/inventory/reserved"
-const USAGE = "usage: vl run scripts/inventory/ls.vl -- [<doc-or-dir>...] [--status S] [--family F] [--tail N]\n       vl run scripts/inventory/ls.vl -- --next\n       vl run scripts/inventory/ls.vl -- --reserve D<lo>-D<hi> <holder> [<note>]\n       vl run scripts/inventory/ls.vl -- --release D<lo>-D<hi>\n`--status` takes open, closed, silent, loud, or any canonical outcome by name.\n`--family` takes a family a row's `Family:` line names, or `none`."
+const USAGE = "usage: vl run scripts/inventory/ls.vl -- [<doc-or-dir>...] [--status S] [--family F] [--mechanism M] [--by-mechanism] [--tail N]\n       vl run scripts/inventory/ls.vl -- --next\n       vl run scripts/inventory/ls.vl -- --reserve D<lo>-D<hi> <holder> [<note>]\n       vl run scripts/inventory/ls.vl -- --release D<lo>-D<hi>\n`--status` takes open, closed, silent, loud, or any canonical outcome by name.\n`--family` takes a family a row's `Family:` line names, or `none`.\n`--mechanism` takes a mechanism id a row's `Mechanism:` line names (docs/architecture/), or `none`, `n/a`, or `-` for rows with no line.\n`--by-mechanism` prints, instead of the rows, how many picked rows name each mechanism."
 
 // The mechanism families a row's `Family:` line may name (soundness-architecture-review-2026-11-30.md
 // §1.2); `tests/vl_inventory_rows_test.ts` reads this list.
@@ -73,6 +75,7 @@ type Listed = {
   outcome: string,
   settled: boolean,
   family: string,
+  mechanism: string,
   title: string,
   key: IdKey,
 }
@@ -196,6 +199,19 @@ function rowFamily(body: string[]): string {
   return ""
 }
 
+// The mechanism a row's `Mechanism: <id> (gap: …)` line names (docs/architecture/README.md §7):
+// its first word, so `none →` gives "none" and `n/a (tooling)` gives "n/a"; "-" when it has none.
+function rowMechanism(body: string[]): string {
+  for ln in body {
+    if startsWith(ln, "Mechanism: ") {
+      const rest = trimStart(ln.slice(11, ln.length))
+      const sp = findFrom(rest, " ", 0)
+      return if sp < 0 { rest } else { rest.slice(0, sp) }
+    }
+  }
+  return "-"
+}
+
 // Every row of `doc`: a row runs from its heading to the next row or `#`/`##` heading.
 function rowsOfDoc(doc: string, out: Listed[]) {
   const lines = split(readText(doc), "\n")
@@ -222,6 +238,7 @@ function rowsOfDoc(doc: string, out: Listed[]) {
         outcome: rowOutcome(status),
         settled: rowSettled(status),
         family: rowFamily(lines.slice(i, j)),
+        mechanism: rowMechanism(lines.slice(i, j)),
         title: m.title,
         key: key,
       },
@@ -769,9 +786,50 @@ function nextId(rows: Listed[]): i32 {
   return 0
 }
 
+// How many of `picked` name each mechanism, most first; ties in first-seen order.
+function printByMechanism(
+  picked: Listed[],
+  total: i32,
+  want: string,
+  targets: string[],
+): i32 {
+  const names: string[] = []
+  const counts: i32[] = []
+  for r in picked {
+    let k = 0
+    while k < names.length && names[k] != r.mechanism { k = k + 1 }
+    if k == names.length {
+      names.push(r.mechanism)
+      counts.push(1)
+    } else {
+      counts[k] = counts[k] + 1
+    }
+  }
+  const done: boolean[] = []
+  for _ in names { done.push(false) }
+  let printed = 0
+  while printed < names.length {
+    let best = -1
+    let k = 0
+    while k < names.length {
+      if !done[k] && (best < 0 || counts[k] > counts[best]) { best = k }
+      k = k + 1
+    }
+    done[best] = true
+    print(padTo(toString(counts[best]), 5) + " " + names[best])
+    printed = printed + 1
+  }
+  let sum = "\n\{toString(picked.length)} of \{toString(total)} rows"
+  if want != "" { sum = sum + " · --status " + want }
+  print(sum + " · by mechanism · " + join(targets, ", "))
+  return 0
+}
+
 function main(args: string[]): i32 {
   let want = ""
   let fam = ""
+  let mech = ""
+  let byMech = false
   let tail = 0
   let nxt = false
   const targets: string[] = []
@@ -785,6 +843,20 @@ function main(args: string[]): i32 {
       }
       fam = args[i + 1]
       i = i + 2
+      continue
+    }
+    if a == "--mechanism" {
+      if i + 1 >= args.length {
+        print(USAGE)
+        return 2
+      }
+      mech = args[i + 1]
+      i = i + 2
+      continue
+    }
+    if a == "--by-mechanism" {
+      byMech = true
+      i = i + 1
       continue
     }
     if a == "--status" || a == "--tail" {
@@ -838,7 +910,8 @@ function main(args: string[]): i32 {
   for r in rows {
     const famOk = fam == ""
       || r.family == (if fam == "none" { "" } else { fam })
-    if famOk && (want == "" || wanted(want, r.outcome, r.settled)) {
+    const mechOk = mech == "" || r.mechanism == mech
+    if famOk && mechOk && (want == "" || wanted(want, r.outcome, r.settled)) {
       picked.push(r)
     }
   }
@@ -849,6 +922,7 @@ function main(args: string[]): i32 {
     if from > picked.length { from = picked.length }
     picked = picked.slice(from, picked.length)
   }
+  if byMech { return printByMechanism(picked, rows.length, want, targets) }
   let w = 3
   for r in picked {
     if r.id.cpLen() > w { w = r.id.cpLen() }
@@ -859,6 +933,7 @@ function main(args: string[]): i32 {
   let sum = "\n\{toString(picked.length)} of \{toString(rows.length)} rows"
   if want != "" { sum = sum + " · --status " + want }
   if fam != "" { sum = sum + " · --family " + fam }
+  if mech != "" { sum = sum + " · --mechanism " + mech }
   print(sum + " · " + join(targets, ", "))
   return 0
 }

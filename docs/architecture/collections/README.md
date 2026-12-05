@@ -1,0 +1,114 @@
+# Collection layout (`collections`)
+
+[Architecture](../README.md) › `collections`
+
+**Status:** partial
+
+**Invariant.** A list is a header (backing, len, cap) over a backing array typed by its element
+rep; a map or set is one struct per key kind, insertion-ordered; a walk over a map has JS `Map`
+semantics under any mutation.
+
+## How it works
+
+The layout of a collection is decided from its checked type when its heap types are minted, and
+one runtime helper per operation and shape (`ir_helper.vl`) is the only code that touches its
+internals. A collection value is a reference to its header, so every alias sees every write and
+every growth.
+
+**Lists.**
+
+1. A list is a struct `{backing, len, cap}`. The backing is a mutable array whose element type is
+   the element's rep: `i32` (also `boolean` and literal-union atoms), a packed `i8` for `u8[]`,
+   `i64`, `f32`, `f64`, `v128`, a string reference, or a nullable reference to the element's heap.
+   A nullable scalar element is a union box.
+2. Scalar and string lists have one fixed wrapper each (`lTy` and its siblings in
+   `emit_state.vl`). A list of references takes a ref-list slot keyed by its element type
+   (`rlSlotOfTyOrTwin`); slots whose element heaps share a layout share one backing and wrapper
+   pair.
+3. A `push` at capacity calls the row's grow helper (`irListGrowFnCode`), which replaces the
+   backing behind the same header with a larger one and copies the live prefix.
+4. A walk re-reads the length each step, so a write in the body is seen. Every element access is
+   bounds-checked (verifier rule 8) unless a pass proves it in range.
+5. An empty literal that nothing ever writes is marked open by a negative capacity
+   (`LIST_OPEN_CAP`, decided by `listLitIsOpen`), so a later `is K[]` can still accept it.
+
+**Maps and sets.**
+
+1. The key type picks the struct (`mapKeyKindOfTy`): string, `i32`, `i64` or `f64` keys each have
+   their own map struct (`mapTy`, `mapI32Ty`, `mapI64Ty`, `mapF64Ty`), with one value row per
+   value storage. A set is the map layout with its values never written.
+2. A map holds its keys and values as parallel lists in insertion order, plus a hash index: a
+   string-keyed map probes an entry-number index over cached hashes, an `i32`-keyed map probes
+   `(key, entry)` pairs. Iteration walks the entry lists, so order is insertion order whatever the
+   index does.
+3. **The delete family is whole-program.** `mapDeleteNote` records each `.delete(...)` call by its
+   property name, and `mapDeleteMerge` sets `gMapDeletes` when any module has one. Only then do
+   maps carry a `live` array, a per-entry sequence and a next-sequence counter, compact on insert
+   (`irMapCompactFnCode`), and skip dead entries during a walk. A program with no `.delete` call
+   gets maps with none of this.
+4. **Walk semantics.** A map walk keeps a cursor into the entry lists and re-reads the count each
+   step, so an entry inserted in the body is visited. With the delete family on, the walk skips a
+   dead entry and saves the current entry's sequence; after the body,
+   if a compaction moved the entry, `__map_resync__` (`irMapResyncFnCode`) moves the cursor to just
+   before the first entry with a later sequence, where JS `Map` iteration goes next.
+5. A `keys()` or `values()` head walks its own copy. A held map read at another value slot walks
+   a clone of its entry arrays, which nothing compacts, so it needs no resync.
+
+## Interface
+
+- **Producers** (write the fact): `compiler/check_ty_rep.vl:mapKeyKindOfTy` (the key kind),
+  `compiler/emit_state.vl:mapTy` and siblings (the map structs), `compiler/emit_state.vl:lTy` (a
+  scalar list wrapper), `compiler/emit_shape_rows.vl:rlSlotOfTyOrTwin` (a ref-list slot),
+  `compiler/emit_state.vl:mapDeleteMerge` (the delete family switch).
+- **Readers** (consume it): the runtime helpers in `compiler/ir_helper.vl`
+  (`compiler/ir_helper.vl:irMapGetFnCode`, `compiler/ir_helper.vl:irMapCompactFnCode`,
+  `compiler/ir_helper.vl:irMapResyncFnCode`, `compiler/ir_helper.vl:irListGrowFnCode`), and the
+  IR lowering of the map walk.
+
+## Entry points
+
+- `compiler/check_ty_rep.vl:mapKeyKindOfTy`: the key kind that picks a map's struct and probe.
+- `compiler/emit_state.vl:mapTy`: the string-keyed map struct, minted after the types it names.
+- `compiler/emit_shape_rows.vl:rlSlotOfTyOrTwin`: the ref-list slot of an element type.
+- `compiler/ir_helper.vl:irListGrowFnCode`: the grow helper a full `push` calls.
+- `compiler/emit_state.vl:mapDeleteMerge`: switches the delete family on for the whole program.
+- `compiler/ir_helper.vl:irMapCompactFnCode`: insert-time compaction of dead entries.
+- `compiler/ir_helper.vl:irMapResyncFnCode`: the cursor resync after a compaction.
+
+## How it is checked
+
+- Pinned programs compared against a reference walk:
+  `tests/cases/maps/forin-walk-mutation-against-reference.vl`,
+  `tests/cases/maps/i64-keyed-walk-mutation-against-reference.vl`,
+  `tests/cases/maps/forin-walk-resync-past-an-old-entry.vl`,
+  `tests/cases/maps/iteration-order.vl`, and the rest of `tests/cases/maps/`, `tests/cases/sets/`
+  and `tests/cases/lists/`.
+- `compiler/ir_verify.vl:irVerify`: rep agreement on every element read and write, and a bounds
+  check before every element access (`compiler/ir_verify_bounds.vl`).
+- `scripts/rep-fuzz-check.sh` (a gate row): rep-composition fuzz over list and map shapes.
+- Not checked mechanically yet: that every cursor-invalidating operation switches the resync on.
+
+## Prevents by construction
+
+Two names for one list or map seeing different contents, and a map walk visiting entries in an
+order other than insertion order.
+
+## Status and gaps
+
+Partial: the layouts hold for every collection, but the walk's resync is switched on by one
+operation's name, so its JS `Map` semantics have a known hole.
+
+- The map-walk resync machinery is switched on by `.delete` call sites only, so another
+  cursor-invalidating operation (such as `.clear()`) in a program with no `.delete` call has no
+  resync and the walk skips entries inserted after it.
+- Whether a list allocation is ever written is approximated per site (the open mark and its
+  read and escape whitelists), not decided once over the program's list flows.
+- Legacy: the map walk's skip and resync are written by legacy writers the IR lowering calls
+  (`compiler/wasmEmit.vl:emitForInTombstoneSkip`, `compiler/wasmEmit.vl:emitForInMapResync`);
+  removed by the TOTAL ratchets.
+
+## Detail
+
+Planned level-2 topics (pages arrive when the matching docs/internals pages move here):
+- lists: from `docs/internals/collections-representation-design.md`, `docs/internals/fixed-arrays-design.md` and `docs/internals/bulk-copy-design.md`
+- maps-and-sets: from `docs/internals/collections-representation-design.md` and `docs/internals/a15-2-struct-keys-design.md`
