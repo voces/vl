@@ -1,5 +1,5 @@
-// `-O`/`-O3` RETURN A SMALL RECORD AS MULTI-VALUE WHERE THE CALLER ONLY READS IT (D3625; the
-// owner's ruling (B), DECISIONS.md "`-O` returns a small record's fields as multi-value").
+// `-O`/`-O3` RETURN A SMALL RECORD AS MULTI-VALUE WHERE THE CALLER ONLY READS IT (D3625;
+// `docs/internals/optimizer-in-vl.md`).
 //
 // The multi-value step (`compiler/opt_multivalue.vl`) gives a producer a twin returning its record's fields, and a
 // call site whose result does not escape calls the twin. Pinned here, per fixture and rung:

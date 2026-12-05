@@ -55,7 +55,7 @@ print(bs[0] + 1) // prints 256
 ```
 
 ```vl
-let b: u8 = 1   // refused: `u8` is a storage type, not a value type
+let b: u8 = 1 // refused: `u8` is a storage type, not a value type
 ```
 
 ```vl
@@ -93,8 +93,8 @@ call(() => print(5)) // prints 5
 ```
 
 ```vl
-function f() { }
-const v = f()   // refused: cannot bind the void result of 'v'
+function f() {}
+const v = f() // refused: cannot bind the void result of 'v'
 ```
 
 > Why: `void` is a unit type rather than a missing type, so a type parameter can be `void` and
@@ -115,7 +115,7 @@ print(f(true)) // prints 1
 ```
 
 ```vl
-function f(x: never) { }   // refused: `never` has no values, so it is legal only as a function's declared return type
+function f(x: never) {} // refused: `never` has no values, so it is legal only as a function's declared return type
 ```
 
 > Why: `never` is written only as a declared result and never inferred, so a function's return
@@ -146,7 +146,7 @@ print((b as i32) + 1) // prints 2
 
 ```vl
 const b = true
-print(b + 1)   // refused: operator '+' is not defined for boolean and i32
+print(b + 1) // refused: operator '+' is not defined for boolean and i32
 ```
 
 > Why: A boolean that silently becomes a count is the confusion a type exists to catch, so no
@@ -169,7 +169,7 @@ print(s.cpLen())     // prints 5
 
 ```vl
 let s = "abc"
-s[0] = 65   // refused: index assignment on a string: strings are immutable
+s[0] = 65 // refused: index assignment on a string: strings are immutable
 ```
 
 ```vl
@@ -195,7 +195,7 @@ print(big) // prints 3000000000
 ```
 
 ```vl
-print(9223372036854775808)   // refused: integer literal … overflows i64
+print(9223372036854775808) // refused: integer literal … overflows i64
 ```
 
 > Why: An unannotated literal has its base type, not its literal type, so a literal type comes
@@ -211,7 +211,7 @@ print(x) // prints 0.1
 ```
 
 ```vl
-const x: f32 = 16777217   // refused: `x`: expected f32, got 16777217 — constant 16777217 is not exact at f32 — write it as a float literal to round it
+const x: f32 = 16777217 // refused: `x`: expected f32, got 16777217 — constant 16777217 is not exact at f32 — write it as a float literal to round it
 ```
 
 A float literal at `f32`, written or adopted (`[0.1, x]` with `x: f32`), rounds once to the
@@ -247,11 +247,11 @@ print(y)                 // prints 2147483647
 ```
 
 ```vl
-const b: f32 = 0xFFFFFFFF   // refused: constant 4294967295 is not exact at f32
+const b: f32 = 0xFFFFFFFF // refused: constant 4294967295 is not exact at f32
 ```
 
 ```vl
-const k: i32 = 3000000000   // refused: constant 3000000000 overflows i32 — write 0xb2d05e00 for its bit pattern
+const k: i32 = 3000000000 // refused: constant 3000000000 overflows i32 — write 0xb2d05e00 for its bit pattern
 ```
 
 > Why: A radix literal is where a programmer writes bits, so it is read as a pattern at its
@@ -283,18 +283,18 @@ print(k) // prints 1000
 ```vl
 // diverges: D18499
 const c = 1e3
-const k: i32 = c   // refused: `c` is a float
+const k: i32 = c // refused: `c` is a float
 ```
 
 ```vl
 // diverges: D18499
-const d: i32 = 1e3 * 1   // refused: f64
+const d: i32 = 1e3 * 1 // refused: f64
 ```
 
 ```vl
 // diverges: D18499
 const c = 2.5
-const k: i32 = c   // refused: `c` is a float
+const k: i32 = c // refused: `c` is a float
 ```
 
 > Why: A constant is its literal written in place at every read, so it takes whatever type the use
@@ -317,7 +317,7 @@ print(g(n)) // prints 0.5
 ```vl
 let n = 1
 // diverges: D18493
-n = 2.5   // refused: `n` is an integer (from `1`); write `let n = 1.0` to make it a float
+n = 2.5 // refused: `n` is an integer (from `1`); write `let n = 1.0` to make it a float
 ```
 
 In a generic body too, a call's pin may widen such a binding within its kind but not change it.
@@ -328,9 +328,9 @@ function sum(xs) {
   for x in xs { t = t + x }
   return t
 }
-print(sum([1, 2]))   // prints 3
+print(sum([1, 2])) // prints 3
 // diverges: D18493
-print(sum([1.5, 2.5]))   // refused: `t` is an integer (from `0`); write `let t = 0.0`, or declare `sum<T>(xs: T[])` and write `let t: T = 0` to follow the element type
+print(sum([1.5, 2.5])) // refused: `t` is an integer (from `0`); write `let t = 0.0`, or declare `sum<T>(xs: T[])` and write `let t: T = 0` to follow the element type
 ```
 
 > Status: the compiler joins a float store into the binding: `let n = 1; n = 2.5` prints `2.5`,
@@ -358,7 +358,7 @@ print(e) // prints 1.5
 
 ```vl
 const a: i64 = 5
-const b: f64 = a   // refused: `b`: expected f64, got i64 — the conversion is lossy
+const b: f64 = a // refused: `b`: expected f64, got i64 — the conversion is lossy
 ```
 
 ## <a id="t3"></a>T3. Unions and literal types
@@ -418,8 +418,8 @@ print(go("s")) // prints 2
 
 ```vl
 type Dir = "n" | "s"
-function go(d: Dir) { }
-go("e")   // refused: argument 1: expected Dir ("n" | "s"), got "e"
+function go(d: Dir) {}
+go("e") // refused: argument 1: expected Dir ("n" | "s"), got "e"
 ```
 
 A `true`/`false` field discriminates a union of records, as a literal field does
@@ -447,7 +447,7 @@ print(f({ ok: true, v: 3 }))   // prints 3
 <a id="t3-3"></a>**T3.3** A float literal is not a type. An integer literal type does not admit a float.
 
 ```vl
-type X = 1.5   // refused: a float literal cannot be a type
+type X = 1.5 // refused: a float literal cannot be a type
 ```
 
 > Why: A literal type is a set whose membership is decided by equality, and float equality is not
@@ -535,7 +535,7 @@ print(s) // prints 1
 ```
 
 ```vl
-type N = !string   // refused: `!string` is a NEGATION, which says what a value is not
+type N = !string // refused: `!string` is a NEGATION, which says what a value is not
 ```
 
 > Why: VL negates with one token everywhere: values (`!b`), types (`!A`) and type tests
@@ -588,7 +588,7 @@ print(f(false, 1, 2.5)) // prints 3.5
 ```vl
 function f(c: boolean, a: i64, b: f64): f64 {
   const v = if c { a } else { b }
-  return v   // refused: return: expected f64, got i64 | f64 — a member does not convert to f64 exactly; write `x as f64`
+  return v // refused: return: expected f64, got i64 | f64 — a member does not convert to f64 exactly; write `x as f64`
 }
 ```
 
@@ -616,7 +616,7 @@ print(n * 3)   // prints 6
 ```vl
 type K = "a" | "b"
 const k: K = "a"
-print(k == "z")   // refused: cannot compare K with "z" — not a member of the union
+print(k == "z") // refused: cannot compare K with "z" — not a member of the union
 ```
 
 > Why: A literal type's values are known, so a compare against a literal it cannot hold has a
@@ -702,11 +702,11 @@ print(o.a == null) // prints true
 
 ```vl
 type O = { a: i32, b: string | null }
-const o: O = {}   // refused: `{}` leaves out `a`, a required field of O
+const o: O = {} // refused: `{}` leaves out `a`, a required field of O
 ```
 
 ```vl
-const o = { a: 1, a: 2 }   // refused: key `a` is given twice in this object literal
+const o = { a: 1, a: 2 } // refused: key `a` is given twice in this object literal
 ```
 
 > Why: `{}` is the limit case of the omission rule: refusing it would single out the one literal
@@ -731,7 +731,7 @@ print(w.x) // prints 0.5
 type N = { x: i32 }
 type W = { x: f64 }
 const n: N = { x: 1 }
-const w: W = n   // refused: N is not W: they store field `x` differently (`i32` into `f64`), and a record is shared, not copied, so only a fresh record widens
+const w: W = n // refused: N is not W: they store field `x` differently (`i32` into `f64`), and a record is shared, not copied, so only a fresh record widens
 ```
 
 Where the two records store every field alike (a literal type into its base, a list into its
@@ -752,7 +752,7 @@ type L = { k: 1 | 2 }
 type B = { k: i32 }
 function bump(b: B) { b.k = 7 }
 const l: L = { k: 2 }
-bump(l)   // refused: a L cannot be delivered as B here: the assignment on line 3 writes a widened field
+bump(l) // refused: a L cannot be delivered as B here: the assignment on line 3 writes a widened field
 ```
 
 A read-only field ([T4.9](#t4-9)) states this promise in the type. The tier permits, so it is one-way:
@@ -771,7 +771,7 @@ reversing it would break every shared same-storage delivery, such as `show(l)` a
 type B = { x: i32, y: i32 }
 type W = { x: f64 }
 const b: B = { x: 1, y: 2 }
-const w: W = b   // refused: B is not W
+const w: W = b // refused: B is not W
 ```
 
 > Why: Copying the record at the delivery would silently change aliasing, so only a record nothing
@@ -874,7 +874,7 @@ newtype over `i32`, `i64`, `f32` or `f64`, or another flat type. A `boolean`, a 
 field named `size` are refused. A flat type may be declared wherever a `type` may.
 
 ```vl
-flat type B = { ok: boolean }   // refused: field 'ok' cannot be in a `flat` type: `boolean` has no declared byte width
+flat type B = { ok: boolean } // refused: field 'ok' cannot be in a `flat` type: `boolean` has no declared byte width
 ```
 
 A flat type is its own type, identified by its declaration, so a value's layout is always the one
@@ -901,7 +901,7 @@ print(P.y)      // prints 4
 flat type P = { x: i32, y: i32 }
 flat type Q = { y: i32, x: i32 }
 const q: Q = { y: 1, x: 2 }
-const p: P = q   // refused: Q is not P
+const p: P = q // refused: Q is not P
 ```
 
 ```vl
@@ -977,8 +977,12 @@ function g(r: { readonly foo: i32 }) { const w: W = r }   // refused: a read-onl
 ```vl
 // diverges: D2101
 const q = { x: 1 }
-const ks = [(p: { x: i32 | string }) => { if p.x is i32 { print(p.x) } }]
-ks[0](q)   // refused: a function value held in a list cannot be specialised for a record stored differently
+const ks = [
+  (p: { x: i32 | string }) => {
+    if p.x is i32 { print(p.x) }
+  },
+]
+ks[0](q) // refused: a function value held in a list cannot be specialised for a record stored differently
 print(q.x + 1)
 ```
 
@@ -1008,7 +1012,7 @@ print(f({ x: 3 })) // prints 3
 ```
 
 ```vl
-function len(s: string | null): i32 { return s.length }   // refused: member access '.length' on non-object string | null
+function len(s: string | null): i32 { return s.length } // refused: member access '.length' on non-object string | null
 ```
 
 > Status: the refusal names neither `null` nor the fix (narrow with `!= null`, or use `?.` or
@@ -1025,7 +1029,7 @@ print(n(null)) // prints none
 
 ```vl
 type P = { name: string }
-function n(p: P | i32): string { return p?.name ?? "none" }   // refused: member access '?.name' on non-object P | i32
+function n(p: P | i32): string { return p?.name ?? "none" } // refused: member access '?.name' on non-object P | i32
 ```
 
 > Why: A `null` from `?.` always means the receiver was `null`, never that it was another union
@@ -1059,7 +1063,7 @@ print(x ?? 0) // prints 3
 
 ```vl
 let x: i32
-print(x)   // refused: `x` is used before it is assigned
+print(x) // refused: `x` is used before it is assigned
 ```
 
 > Why: `null` alone leaves the binding's other type open, so later writes choose it and
@@ -1089,7 +1093,7 @@ print(xs.length) // prints 0
 ```vl
 const xs = []
 xs.push(1)
-xs.push("a")   // refused: push: expected i32, got "a"; the list's element type was inferred as i32 from its first use
+xs.push("a") // refused: push: expected i32, got "a"; the list's element type was inferred as i32 from its first use
 ```
 
 > Why: No storage type is guessed for an empty container, so nothing later contradicts a guess:
@@ -1150,11 +1154,11 @@ print(sum(ns)) // prints 3
 
 ```vl
 const ns: i32[] = [1, 2]
-const fs: f64[] = ns   // refused: … a container never widens implicitly, and only a readonly list is covariant
+const fs: f64[] = ns // refused: … a container never widens implicitly, and only a readonly list is covariant
 ```
 
 ```vl
-function f(xs: readonly i32[]) { return xs.push(1) }   // refused: `.push()` writes the list, and readonly i32[] is a read-only view
+function f(xs: readonly i32[]) { return xs.push(1) } // refused: `.push()` writes the list, and readonly i32[] is a read-only view
 ```
 
 `readonly` marks the one list it stands before (for records, see [T4.9](#t4-9)), and is shallow: the lists inside it are not
@@ -1170,7 +1174,7 @@ print(xs[0].length) // prints 2
 
 ```vl
 const xs: readonly i32[][] = [[1]]
-xs.push([2])   // refused: `.push()` writes the list, and readonly i32[][] is a read-only view
+xs.push([2]) // refused: `.push()` writes the list, and readonly i32[][] is a read-only view
 ```
 
 ```vl
@@ -1181,7 +1185,7 @@ print(xs.length) // prints 2
 
 ```vl
 const xs: (readonly i32[])[] = [[1]]
-xs[0].push(2)   // refused: `.push()` writes the list, and readonly i32[] is a read-only view
+xs[0].push(2) // refused: `.push()` writes the list, and readonly i32[] is a read-only view
 ```
 
 ```vl
@@ -1211,7 +1215,7 @@ type Animal = { a: string }
 type Cat = { a: string, z: i32 }
 const cats: Cat[] = [{ a: "c", z: 9 }]
 const animals: Animal[] = cats
-animals.push({ a: "dog" })   // refused: an existing list keeps its elements' own record layout where it is delivered (no copy is made)
+animals.push({ a: "dog" }) // refused: an existing list keeps its elements' own record layout where it is delivered (no copy is made)
 ```
 
 A list binding that holds only literals, which nothing else holds, is fresh, as a fresh record
@@ -1292,7 +1296,7 @@ print(s.has(1)) // prints true
 
 ```vl
 const s = Set<i32>()
-print(s[0])   // refused: a Set has no index — test membership with `.has(x)`
+print(s[0]) // refused: a Set has no index — test membership with `.has(x)`
 ```
 
 <a id="t7-3"></a>**T7.3** A map key or set element may be any type `==` accepts: a primitive other than `u8` (a
@@ -1319,7 +1323,7 @@ print(s.length) // prints 1
 ```
 
 ```vl
-const m = Map<u8, i32>()   // refused: `u8` is a storage type, not a value type
+const m = Map<u8, i32>() // refused: `u8` is a storage type, not a value type
 ```
 
 > Status: `string`, `i32`, `i64` and `f64` keys are built. Any other key type is refused with
@@ -1364,7 +1368,7 @@ print(twice((k: i32) => k + 1, 1)) // prints 3
 
 ```vl
 const f = (n: i32) => n
-f(n: 2)   // refused: named arguments work only on declared functions, not on a function value
+f(n: 2) // refused: named arguments work only on declared functions, not on a function value
 ```
 
 > Why: Names as part of a function type's identity would put a name on every lambda and inferred
@@ -1447,7 +1451,7 @@ record field, a list element or a map's value. The message points at `===`. `u =
 ```vl
 const f = (x: i32): i32 => x + 1
 const g = (x: i32): i32 => x + 2
-print(f == g)   // refused: `==` compares values, and a function has none
+print(f == g) // refused: `==` compares values, and a function has none
 ```
 
 ```vl
@@ -1455,7 +1459,7 @@ const f = (x: i32): i32 => x + 1
 const g = (x: i32): i32 => x + 2
 const xs = [f]
 const ys = [g]
-print(xs == ys)   // refused: `==` compares values, and a list of functions has none
+print(xs == ys) // refused: `==` compares values, and a list of functions has none
 ```
 
 ```vl
@@ -1483,8 +1487,11 @@ print(id<f64>(3)) // prints 3
 ```
 
 ```vl
-function f<T>(x: T | null): i32 { if x == null { return 0 } return x + 1 }
-print(f("s"))   // refused: operator '+' is not defined for string and i32 (the body of `f`, used at 1:68)
+function f<T>(x: T | null): i32 {
+  if x == null { return 0 }
+  return x + 1
+}
+print(f("s")) // refused: operator '+' is not defined for string and i32 (the body of `f`, used at 3:10)
 ```
 
 > Why: An explicit `<T>` with no bound is an open hole, exactly as an unannotated parameter is, so
@@ -1501,7 +1508,7 @@ print(get({ n: 4, m: 1 })) // prints 4
 
 ```vl
 function sum<T: { n: i32 }>(xs: T[]): i32 { return xs.length }
-print(sum([1, 2]))   // refused: i32 does not satisfy `{n:i32}`: no field `n: i32`
+print(sum([1, 2])) // refused: i32 does not satisfy `{n:i32}`: no field `n: i32`
 ```
 
 > Why: A bound member is satisfied exactly when the matching field read checks on that type, so
@@ -1551,7 +1558,7 @@ generic function of a compatible type may be stored in it. A concrete function m
 ```vl
 function id<T>(x: T): T { return x }
 let g = id
-g = (x: i32) => x + 1   // refused: cannot assign (i32) => i32 to `g`: it keeps the generic type of its initializer
+g = (x: i32) => x + 1 // refused: cannot assign (i32) => i32 to `g`: it keeps the generic type of its initializer
 ```
 
 > Why: A concrete function written into a binding that holds a generic one would let later calls
@@ -1616,7 +1623,7 @@ print("built")        // prints built
 
 ```vl
 function tag(a) { return a + "!" }
-print(tag(1))   // refused: operator '+' is not defined for i32 and string
+print(tag(1)) // refused: operator '+' is not defined for i32 and string
 ```
 
 > Why: An unannotated parameter and an unbounded `<T>` are one hole, so deleting `<T>` never
@@ -1863,7 +1870,7 @@ type Meters = new f64
 type Feet = new f64
 const m: Meters = 1.0
 const f: Feet = 2.0
-print(m + f)   // refused: operator '+' mixes Meters and Feet
+print(m + f) // refused: operator '+' mixes Meters and Feet
 ```
 
 > Why: A nominal type is a check-time brand with no run-time trace: it shares its base's
