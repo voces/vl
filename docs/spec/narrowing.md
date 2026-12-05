@@ -48,6 +48,44 @@ write it; `m[k]` on a map follows the same rule.
 <a id="n1-2"></a>**N1.2** A narrowing changes the type a place READS at. It never changes what the place
 accepts: a write is checked against the declared type ([N4.1](#n4-1)).
 
+A record, list or map narrowed by `is` to a type narrower than its declared type, whether or
+not the two store alike ([types.md §T4.5](types.md#t4-5)), is read at the narrowed type, and is never delivered as it: not bound, passed,
+pushed, assigned, returned, or placed in a literal at the narrowed type. The refusal names a
+copy, which is delivered instead. An un-annotated binding of the narrowed place takes the
+declared type.
+
+```vl
+type A = { x: i32 }
+type B = { x: 1 | 2 }
+const keep: B[] = []
+function stash(a: A) {
+  if a is B { keep.push({ x: a.x }) }
+}
+stash({ x: 2 })
+stash({ x: 7 })
+print(keep.length) // prints 1
+```
+
+```vl
+type A = { x: i32 }
+type B = { x: 1 | 2 }
+const keep: B[] = []
+function stash(a: A) { if a is B { keep.push(a) } }   // refused: 'a' is narrowed by `is` only for reading its fields; it is still declared A and a later write may widen it, so it cannot be delivered as B
+```
+
+```vl
+type K = 1 | 2
+function f(xs: i32[]): K[] {
+  if xs is K[] { return xs }   // refused: 'xs' is narrowed by `is` only for reading its elements
+  return []
+}
+```
+
+> Why: A record, list or map is shared, not copied. The narrowing is a fact about its contents
+> now, and a holder of the declared type may write a value the narrowed type does not allow after
+> the narrowed scope ends, so a delivered narrowed value could later hold that value. A correct
+> program with no such write is refused too, and spells the copy.
+
 ## <a id="n2"></a>N2. Tests that narrow
 
 <a id="n2-1"></a>**N2.1** `x != null` narrows `x` to its type without `null` where the test holds, and to
@@ -89,6 +127,62 @@ print(f(a)) // prints B
 
 > Why: VL's records are structural, with same-shape records one type, so an `is` that answered by
 > declared type would need a hidden tag on every record and would contradict that.
+
+Over a list, `xs is K[]` is true when every element fits `K`, at every nesting depth, whatever
+list type stores the elements; an empty list fits every list type. Over a map typed
+`{[K]: V1}`, `m is {[K]: V2}` with `V2` narrower than `V1` is true when every value is a `V2`,
+whatever map type stores the values, a union of map types included; an empty map passes. Where
+the test holds, elements and values read at the narrowed type until a write that may store a
+value outside it: a write through the place or any alias of it, or a call that may write it
+([N5.1](#n5-1)). A write of a value that fits keeps the narrowing. A key read still answers
+`V2 | null`. The door is one-way: reversing it would change what `q is K[]` prints below.
+
+```vl
+type K = 0 | 1
+const b: i32[] = [5, 6]
+const c: i32[] = [0, 1]
+const e: i32[] = []
+print(b is K[]) // prints false
+print(c is K[]) // prints true
+print(e is K[]) // prints true
+```
+
+```vl
+type K = 1 | 2
+const a: u8[] = [1, 2]
+const q: u8[] | K[] = a
+print(q is K[]) // prints true
+```
+
+```vl
+const w: {[string]: string | null} = Map()
+w["a"] = "x"
+print(w is {[string]: string}) // prints true
+```
+
+```vl
+type K = 1 | 2
+function f(xs: i32[]): i32 {
+  if xs is K[] {
+    xs.push(5)
+    const j: K = xs[0]   // refused: `j`: expected K (1 | 2), got i32 — 'xs' is no longer narrowed to K[]
+    return j
+  }
+  return 0
+}
+```
+
+The test costs a loop over the elements or values, paid only where the static types cannot
+answer it.
+
+> Why: A list or map fits a type when its contents do, as a record fits when its fields do. How
+> a list is stored never decides the answer. The narrowing ends at the first write that might add
+> a non-`K`, and where the checker cannot tell whether a write reaches the container it ends too.
+
+> Status: over a union of map types, `is` reads the member the value was delivered as, so a value
+> that fits the narrower member answers `false` (D18613). `m is {[K]: V2}` where `V2` stores like
+> `V1` (`{[string]: K}` over `{[string]: i32}`) is refused, "`is` cannot tell … yet: they share
+> one representation" (D18614).
 
 <a id="n2-3"></a>**N2.3** `x is L`, for a literal or a union of literals `L`, narrows a literal union the same
 way. A compare `x == L` against one literal narrows exactly as `x is L` does, and `x != L` as

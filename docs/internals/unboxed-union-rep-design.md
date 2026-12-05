@@ -293,7 +293,7 @@ because a scalar arm's payload is a `$vbI32`/`$vbI64`/`$vbF32`/`$vbF64` heap obj
 The canonical loop is `tests/fixtures/opt-melt/union-box-payload-read.vl`, transcribed
 instruction-for-instruction from `vl build --wat` with one change: the loop bound is a
 parameter of an exported `i32 -> i32` function so the same module can be benchmarked. The
-module boundary stays scalar, so `--closed-world` remains sound (DECISIONS H6 /
+module boundary stays scalar, so `--closed-world` remains sound ([spec M2.5](../spec/modules.md#m2-5) /
 `opt-profile-design.md` §4). Every module also keeps a `(start)` that prints `tick(100)`,
 which is the oracle: **all 16 print 350**, at every rung, under wasmtime.
 

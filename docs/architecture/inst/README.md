@@ -15,7 +15,9 @@ define an instance.
 
 - **The key.** The binding the checker solved at the call: a vector of `TyId`s, one per type
   parameter, in canonical order. Two calls with one solved vector share one instance; nothing but
-  the types enters the key.
+  the types enters the key. A template holding a per-instance pick keys instances by its pins'
+  checker types, because two same-shape records from different modules can carry different
+  type-bound members.
 - **The node types.** The template is checked once. Every node's type at an instance is its
   template type under the key's substitution. Nothing re-checks the body per instance, so a reader
   that asks the template and a reader that asks an instance cannot disagree, and narrowing in an
@@ -71,7 +73,11 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
 - Legacy: which instance a column read answers depends on a frame its caller set in global state
   (`compiler/check_node_tys.vl:nodeTyInstEnter`); removed by INST I1.
 - The instance key carries storage and delivered-rep entries beside the solved types, so storage
-  can split or merge instances.
+  can split or merge instances. A union-member copy is keyed by a `$rep.<i>` entry at its member
+  (`compiler/emit_elab.vl:elabStorageEntries`, from `compiler/check_union_inst.vl:unionInstNote`'s
+  per-argument note); its re-check decides tests of that parameter as it does a type variable's.
+- Legacy: `compiler/check_union_inst.vl:unionPinReadTy` types the reads of a union-member copy
+  that has no key (one under a keyless walk); removed when those walks are keyed.
 - An unwritten empty list has no "none yet" element type, so a key cannot tell a defaulted type
   parameter from one bound by such a list, and `is K[]` on it is decided per instance.
 - The invariant (instance type equals substituted template type) is not checked mechanically; the

@@ -9,11 +9,11 @@
 ## A. The cost this closes, measured
 
 VL's whole method/operator-call surface is UFCS: `o.f(a)` is sugar for a free function
-`f(o, a)` whose first parameter is named `self` (`DECISIONS.md` B14). There is no `impl`
+`f(o, a)` whose first parameter is named `self` (B14, [spec E11.4](../spec/expressions.md#e11-4)). There is no `impl`
 block, no trait, no namespace attached to a type — a type's "methods" are just every
 `self`-function anywhere in the program graph that accepts it, and **resolving one requires
 the function's own name to be imported**, exactly like any other free function
-(`DECISIONS.md` "UFCS is never implicit", owner ruling 2026-09-02).
+([spec E11.4](../spec/expressions.md#e11-4), owner ruling 2026-09-02).
 
 That rule is fine when a type has one or two methods. It gets expensive in direct proportion
 to a type's surface, and two cases in flight make the proportion large:
@@ -32,7 +32,7 @@ to a type's surface, and two cases in flight make the proportion large:
   near-permanent, individually-imported liability.
 
 **This is not a new question — it was asked and declined on ergonomics grounds alone.**
-`DECISIONS.md`'s 2026-09-02 ruling records: *"The compiler does NOT look into the module that
+The 2026-09-02 ruling records: *"The compiler does NOT look into the module that
 defines the receiver's type for an exported `f(self: T, …)` — a type-directed fallback was
 proposed and declined as 'potentially buggy; for now we don't need it'."* The declared
 mitigation was tooling (LSP completion + a quick-fix, D1230/D1570, both built). SIMD's shape
@@ -194,7 +194,7 @@ way `tyToStrGo` already recovers `N` for a diagnostic: `nomNameOfTy(ix)` for a `
 newtype, else `structNameOfTy(ix)` / `genAppNameOfTy(ix)` / `unionAliasDeclNameOfTy(ix)` for a
 declared-but-structural type (`Buf`'s case), each already a lookup against the specific arena
 index, never a shape comparison (§B6). "Nominal" in the task's sense is therefore this design's
-"carries a declared name" — broader than `DECISIONS.md`'s stricter internal usage where
+"carries a declared name" — broader than the rulings' stricter internal usage where
 *nominal* means specifically newtype-branded (`nomNameOfTy`'s own doc comment: "the brand
 arena index carries... an ordinary structural type" is its complement). This doc uses **named**
 for the general case and **branded**/**newtype** for the strict one, to keep the two apart.
@@ -302,7 +302,7 @@ code on that call, because it only executes when the first lookup's result is "n
 call whose meaning could change is a call whose meaning **does not exist today** (the program
 does not compile). So the rule can only ever take a `check reject` to a `resolves`; it has no
 path to take a `resolves` to a *different* `resolves`. This is the same shape as
-`DECISIONS.md`'s repeated "refuse on `runs → not-runs`, not on adding capability" principle
+the rulings' repeated "refuse on `runs → not-runs`, not on adding capability" principle
 applied one level up, at resolution rather than execution.
 
 **What this implies for the one edge case worth naming: two *different* modules both
@@ -333,7 +333,7 @@ is not expressible under today's operator model at all**, independent of imports
 the method-resolution half of this design (§C-F) does not unblock it — `opSelfFnTy`'s
 declaration-time collision (`redeclared +`) fires before dispatch is ever reached.
 
-**The change:** extend `DECISIONS.md` B14's already-carved exception — "index operators are
+**The change:** extend B14's already-carved exception — "index operators are
 FREE functions dispatched by receiver type, and are the one place ad-hoc overloading is
 allowed" — from `"[]"`/`"[]="` to operators generally, gated by exactly this design's orphan
 rule rather than B14's "no name to overload" argument (which was specific to brackets naming

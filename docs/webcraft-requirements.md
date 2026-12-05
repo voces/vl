@@ -27,7 +27,7 @@ module; `$VL_GC` host knob (server side).
 
 ## P0 — gates the M7 port starting (the Buffer tier, spec'd)  ✅ COMPLETE
 
-vl's roadmap already plans a scoped `Buffer` linear-memory tier (DECISIONS
+vl's roadmap already plans a scoped `Buffer` linear-memory tier ([`docs/architecture/README.md`](architecture/README.md),
 "one deliberate escape hatch"; ROADMAP B-mem). This section is the concrete
 requirements list from webcraft's side — what "done" needs to mean.
 
@@ -714,8 +714,8 @@ stack[i].tt          // i32.load at offset + i*16 + 8
 >    tick.
 > 4. **`--closed-world` is sound here, and that is now measured** — `buffer-design.md`
 >    §O had it open. All **1,338 corpus `@run` cases** produce identical stdout and
->    identical exit status through the shipped profile. The invariant is DECISIONS
->    H6: no GC type reaches an import or export. A host-visible string/struct ABI
+>    identical exit status through the shipped profile. The invariant is [spec
+>    M2.5](spec/modules.md#m2-5): no GC type reaches an import or export. A host-visible string/struct ABI
 >    would require re-auditing this flag, and that sweep is the instrument.
 >
 > **One cost note, because it is why `-O` survives.** On a 1.1 MB module the
@@ -1278,7 +1278,7 @@ and needs nothing from vl beyond scalar exports.
   > 164 vs 166 bytes, the two extra bytes being the max and the shared flag; same allocation
   > count, same `memory.grow`, an empty diff once that one line is excluded. That is the
   > expected result for the right reason: `--closed-world` is a WasmGC TYPE-refinement
-  > assumption, linear memory is not a GC type, and the invariant it rests on (DECISIONS H6 —
+  > assumption, linear memory is not a GC type, and the invariant it rests on ([spec M2.5](spec/modules.md#m2-5) —
   > no GC type reaches an import or export) is untouched by sharing the memory. Your question
   > was the right one to ask, and the answer is no.
   >
@@ -1300,7 +1300,7 @@ and needs nothing from vl beyond scalar exports.
   >
   > **BUILT 2026-09-24: `vl build --shared-memory=<pages>`** (flag 0x03, the declared max,
   > imported or defined), and the host now instantiates it; the detach claim below is measured
-  > (`tests/vl_shared_memory_test.ts`). DECISIONS.md, "A shared memory is a build flag".
+  > (`tests/vl_shared_memory_test.ts`). [`cli-design.md`](internals/cli-design.md#build-flags-todays-host-surface).
   >
   > **4. The `vl` host refuses a shared memory today**, and it is worth knowing it is not free:
   > `shared memory support is disabled for this engine -- see Config::shared_memory`. One

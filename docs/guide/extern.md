@@ -174,8 +174,8 @@ An `export let` in a
 module you import rather than build stays an ordinary VL export, and one of any other type (a
 string, a list, a struct) is not published to the host at all.
 
-The design and its rationale: `docs/internals/extern-design.md`, and `DECISIONS.md` §"Globals
-cross the wasm boundary".
+The design and its rationale: `docs/internals/extern-design.md` (§3 for globals crossing the
+wasm boundary).
 
 ## Exported records and `--stable-layout`
 

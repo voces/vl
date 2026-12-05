@@ -1099,6 +1099,9 @@ xs.push("a")   // refused: push: expected i32, got "a"; the list's element type 
 > `[null]` with no destination that names its element type is a check error: "a list of only
 > `null` has no element type; annotate it" (D1832).
 
+> Status: an unwritten empty list passed to a generic `K[] | null` parameter passes `vl check` and
+> is refused at build, since its instance has no element type to key on (D18604).
+
 A read of an element nothing has written puts no constraint on a join that types a list:
 `xs[0] = if c { ys[0] } else { x }`, with `ys` an unwritten list, types `xs` as `xs[0] = x` does.
 

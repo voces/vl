@@ -63,6 +63,8 @@ happens today.
 **Open questions.** Where the sources are silent or disagree, the chapter writes
 `Open question:` and states what the compiler does today. The question is collected in
 [OPEN-QUESTIONS.md](OPEN-QUESTIONS.md) with options and a recommendation. The spec does not answer it.
+Once ruled, the question's section is deleted there, and the chapter's `Ruling:` line records
+the ruling.
 
 **Purpose.** A construct whose reason to exist is not evident from its meaning gets one sentence
 saying what it is for ("It exists for …"). The sentence is one line of intent, never a design

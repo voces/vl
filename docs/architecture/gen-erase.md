@@ -55,7 +55,8 @@ Each class lands as one PR, which states:
 - the reach report before and after on 8,000 fresh-seed cells;
 - the strict reach: new hits minimised, a hit counting only while the reduced witness needs the erasure;
 - the class's check-refusal share, reported and not gated; a refusal of an erased spelling the design
-  permits is a checker-inference find, filed or attached.
+  permits is a checker-inference find, filed or attached. The share is not gated because gating it
+  would hide exactly the clause-2 finds the class exists to produce.
 
 The pinned set's stability is checked by regenerating the 600 pinned cells before and after: every
 cell that differs carries an erasure tag.

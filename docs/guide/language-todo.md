@@ -44,8 +44,8 @@ Could be a problem if a is typed as `{foo: {}}
     cell; one that is never reassigned after the capture is copied into the
     closure, which nobody can tell apart. A `let` declared in a loop body and a
     loop variable are a fresh binding per iteration, like JS `let` and
-    `for … of`. The rule and its edge cases: DECISIONS.md, "Closures capture
-    variables by reference".
+    `for … of`. The rule and its edge cases:
+    [spec E14.2](../spec/expressions.md#e14-2).
 
 ## Block expressions
 
