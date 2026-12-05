@@ -568,6 +568,7 @@ import {
   helpBoxArmFn,
   helpBoxNewFn,
   helpBoxPayloadFn,
+  helpEqPairFn,
   helpListGrowFn,
   helpMapCompactFn,
   helpMapEntryFn,
@@ -1058,6 +1059,7 @@ import {
 import {
   atomEqSlotOfKind,
   eqKindIsRecord,
+  eqPairClaimed,
   eqRowFieldCount,
   eqRowFieldElemTyIx,
   eqRowFieldKind,
@@ -1302,8 +1304,6 @@ import {
   intMinMaxStashSlot,
   lcatScr,
   leqIScr,
-  leqRScr,
-  leqSScr,
   leqgScr,
   listGetScr,
   listIdxKindOf,
@@ -17707,190 +17707,6 @@ function emitStrLitValue(litIx: i32, fnIx: i32) {
 // and leaves a 0/1 (equality) or the new wrapper (concat), mirroring `emitStrEqCore`'s
 // block/loop/br structure — only the length source (`len`, not `array.len`) and the element compare differ per kind.
 
-// i32-list `==`: length + element compare over the LEQI frame.
-function emitListEqICore() {
-  const bA = leqIScr()
-  fbLocalSet(bA + 1)    // B
-  fbLocalSet(bA + 0)    // A
-  fbBlock(127)          // block i32
-  fbLocalGet(bA + 0)
-  fbStructGet(lTy(), 1) // lenA
-  fbLocalSet(bA + 3)    // n = lenA
-  fbLocalGet(bA + 3)
-  fbLocalGet(bA + 1)
-  fbStructGet(lTy(), 1) // lenB
-  fbI32Bin(71)          // i32.ne
-  fbIf(64)
-  fbI32Const(0)
-  fbBr(1)
-  fbEnd()
-  fbI32Const(0)
-  fbLocalSet(bA + 4)    // i = 0
-  fbLoop(64)
-  fbLocalGet(bA + 4)
-  fbLocalGet(bA + 3)
-  fbI32Bin(78)          // i >= n → done
-  fbIf(64)
-  fbElse()
-  fbLocalGet(bA + 0)
-  fbStructGet(lTy(), 0) // backing A
-  fbLocalGet(bA + 4)
-  fbArrayGet(aTy())
-  fbLocalGet(bA + 1)
-  fbStructGet(lTy(), 0) // backing B
-  fbLocalGet(bA + 4)
-  fbArrayGet(aTy())
-  fbI32Bin(71)          // element i32.ne
-  fbIf(64)
-  fbI32Const(0)
-  fbBr(3)               // mismatch → 0, exit block
-  fbEnd()
-  fbLocalGet(bA + 4)
-  fbI32Const(1)
-  fbI32Bin(106)         // i + 1
-  fbLocalSet(bA + 4)
-  fbBr(1)               // back to loop
-  fbEnd()               // end (ge_s if/else)
-  fbEnd()               // end (loop)
-  fbI32Const(1)
-  fbEnd()               // end (block)
-  return 0
-}
-
-// Pushes whether element `i` of the staged list A, then of B, in the LEQS frame at `bA`, is null.
-function leqSElemNullTest(bA: i32) {
-  fbLocalGet(bA + 0)
-  fbStructGet(mkListTy(), 0)
-  fbLocalGet(bA + 3)
-  fbArrayGet(mkArrTy())
-  fbRefIsNull()
-  fbLocalGet(bA + 1)
-  fbStructGet(mkListTy(), 0)
-  fbLocalGet(bA + 3)
-  fbArrayGet(mkArrTy())
-  fbRefIsNull()
-  return 0
-}
-
-// String-list `==`: outer loop over the LEQS frame; each element pair rides
-// `emitStrEqCore` (the string-op frame — disjoint locals, safe to nest). Any element may be
-// null, whatever the list's declared element: two nulls are equal, a null and a string are not.
-function emitListEqSCore() {
-  const bA = leqSScr()
-  fbLocalSet(bA + 1)         // B
-  fbLocalSet(bA + 0)         // A
-  fbBlock(127)               // block i32
-  fbLocalGet(bA + 0)
-  fbStructGet(mkListTy(), 1) // lenA
-  fbLocalSet(bA + 2)         // n
-  fbLocalGet(bA + 2)
-  fbLocalGet(bA + 1)
-  fbStructGet(mkListTy(), 1)
-  fbI32Bin(71)               // i32.ne
-  fbIf(64)
-  fbI32Const(0)
-  fbBr(1)
-  fbEnd()
-  fbI32Const(0)
-  fbLocalSet(bA + 3)         // i = 0
-  fbLoop(64)
-  fbLocalGet(bA + 3)
-  fbLocalGet(bA + 2)
-  fbI32Bin(78)
-  fbIf(64)
-  fbElse()
-  leqSElemNullTest(bA)
-  fbI32Bin(114)              // i32.or: either element null
-  fbIf(127)
-  leqSElemNullTest(bA)
-  fbI32And()                 // equal only when both are
-  fbElse()
-  // push elem A, elem B (non-null string refs), compare via the string core
-  fbLocalGet(bA + 0)
-  fbStructGet(mkListTy(), 0)
-  fbLocalGet(bA + 3)
-  fbArrayGet(mkArrTy())
-  fbRefAsNonNull()
-  fbLocalGet(bA + 1)
-  fbStructGet(mkListTy(), 0)
-  fbLocalGet(bA + 3)
-  fbArrayGet(mkArrTy())
-  fbRefAsNonNull()
-  if emitStrEqCore() < 0 { return -1 }
-  fbEnd()
-  fbI32Eqz() // 1 = mismatch
-  fbIf(64)
-  fbI32Const(0)
-  fbBr(3)
-  fbEnd()
-  fbLocalGet(bA + 3)
-  fbI32Const(1)
-  fbI32Bin(106)
-  fbLocalSet(bA + 3)
-  fbBr(1)
-  fbEnd()
-  fbEnd()
-  fbI32Const(1)
-  fbEnd()
-  return 0
-}
-
-// `i32[][]` `==`: outer loop over the slot's LEQR frame; each element pair (two
-// inner i32-list wrappers) recurses through `emitListEqICore` (disjoint frame).
-function emitListEqRCore(slot: i32, base: i32) {
-  fbLocalSet(base + 1) // B
-  fbLocalSet(base + 0) // A
-  fbBlock(127)         // block i32
-  fbLocalGet(base + 0)
-  fbStructGet(rlWrapIdx[slot], 1)
-  fbLocalSet(base + 2) // n
-  fbLocalGet(base + 2)
-  fbLocalGet(base + 1)
-  fbStructGet(rlWrapIdx[slot], 1)
-  fbI32Bin(71)
-  fbIf(64)
-  fbI32Const(0)
-  fbBr(1)
-  fbEnd()
-  fbI32Const(0)
-  fbLocalSet(base + 3) // i = 0
-  fbLoop(64)
-  fbLocalGet(base + 3)
-  fbLocalGet(base + 2)
-  fbI32Bin(78)
-  fbIf(64)
-  fbElse()
-  fbLocalGet(base + 0)
-  fbStructGet(rlWrapIdx[slot], 0)
-  fbLocalGet(base + 3)
-  fbArrayGet(rlBackIdx[slot])
-  fbRefAsNonNull()
-  fbLocalGet(base + 1)
-  fbStructGet(rlWrapIdx[slot], 0)
-  fbLocalGet(base + 3)
-  fbArrayGet(rlBackIdx[slot])
-  fbRefAsNonNull()
-  if emitListEqICore() < 0 { return -1 }
-  fbI32Eqz()
-  fbIf(64)
-  fbI32Const(0)
-  fbBr(3)
-  fbEnd()
-  fbLocalGet(base + 3)
-  fbI32Const(1)
-  fbI32Bin(106)
-  fbLocalSet(base + 3)
-  fbBr(1)
-  fbEnd()
-  fbEnd()
-  fbI32Const(1)
-  fbEnd()
-  return 0
-}
-
-// The reserved LEQR frame base for ref-list slot `slot`, or -1.
-function leqRBaseOfSlot(slot: i32) { return leqRScr(slot) }
-
 // The two locals a STRUCT-element compare parked its element pair in, or -1 outside one.
 // Read by `emitChainRead` through the root sentinels -2 / -3; see its header for why the
 // value rides here rather than as a parameter.
@@ -17903,21 +17719,37 @@ let eqStashR = -1
 // through all of them would put the flag at every call site instead of the one that sets it.
 let eqChainRecover = false
 
-// The `i32.ne`-class element opcode for a scalar-leaf list rep — the only byte that
-// differs between the four wide backings' element compares. Kind 0 covers every rep
-// that already is an i32 (boolean, an interned atom, an i32-based literal union) and
-// kind 10 (packed u8), since `fbArrayGet` zero-extends the byte before comparing.
-function eqgNeOpcode(kind: i32) {
-  if kind == LBK_F64_LIST {
-    return 98 // 0x62 f64.ne
-  }
-  if kind == LBK_I64_LIST {
-    return 82 // 0x52 i64.ne
-  }
-  if kind == LBK_F32_LIST {
-    return 92 // 0x5c f32.ne
-  }
-  return 71 // 0x47 i32.ne
+// Element `i` (local `iL`) of the two wrappers in locals `la` and `lb`, a list of lists: both
+// null equal, one null unequal, else the open `else` arm holds the two non-null inner lists for
+// the inner core, whose equality the caller closes with `fbEnd`. Every pair is tested, whatever
+// the declared element, because one slot's core serves `T[][]` and `(T[] | null)[]` alike.
+function leqRefElemNulOpen(la: i32, lb: i32, iL: i32, wrap: i32, back: i32) {
+  leqRefElemPairNull(la, lb, iL, wrap, back)
+  fbI32Bin(114) // i32.or: either element null
+  fbIf(127)
+  leqRefElemPairNull(la, lb, iL, wrap, back)
+  fbI32And()    // equal only when both are
+  fbElse()
+  leqRefElemRead(la, iL, wrap, back)
+  fbRefAsNonNull()
+  leqRefElemRead(lb, iL, wrap, back)
+  fbRefAsNonNull()
+}
+
+// `ref.is_null` of element `iL` of the wrapper in `la`, then of the one in `lb`.
+function leqRefElemPairNull(la: i32, lb: i32, iL: i32, wrap: i32, back: i32) {
+  leqRefElemRead(la, iL, wrap, back)
+  fbRefIsNull()
+  leqRefElemRead(lb, iL, wrap, back)
+  fbRefIsNull()
+}
+
+// Element `iL` of the wrapper in local `wl`, as stored.
+function leqRefElemRead(wl: i32, iL: i32, wrap: i32, back: i32) {
+  fbLocalGet(wl)
+  fbStructGet(wrap, 0)
+  fbLocalGet(iL)
+  fbArrayGet(back)
 }
 
 // The one entry for a list `==` at rep (kind, slot), with both wrapper refs already on
@@ -17937,18 +17769,9 @@ function emitListEqAnyRep(kind: i32, slot: i32, fnIx: i32) {
 }
 
 function emitListEqAnyRepAt(kind: i32, slot: i32, fnIx: i32) {
-  if kind == LBK_I32_LIST { return emitListEqICore() }
-  if kind == LBK_STR_LIST { return emitListEqSCore() }
-  if kind == LBK_REF {
-    if slot >= 0 && slot < rlElemTyIx.length {
-      if rlElemKindAt(slot) == RLK_I32_LIST {
-        const rb = leqRBaseOfSlot(slot)
-        if rb < 0 {
-          return emitFail("emitProgram: ref-list compare frame not reserved")
-        }
-        return emitListEqRCore(slot, rb)
-      }
-    }
+  if eqPairClaimed(kind, slot, kind, slot) {
+    fbCall(helpEqPairFn(kind, slot, kind, slot))
+    return 0
   }
   return emitListEqGCore(kind, slot, fnIx)
 }
@@ -18076,7 +17899,7 @@ function emitListEqGCore(kind: i32, slot: i32, fnIx: i32) {
   fbI32Bin(78)         // 0x4e i32.ge_s — i >= n → done
   fbIf(64)
   fbElse()
-  if cls != "struct" {
+  if cls != "struct" && cls != "list" {
     if emitEqGElemRead(bA, 0, wrap, back, isRef) < 0 { return -1 }
     if emitEqGElemRead(bA, 1, wrap, back, isRef) < 0 { return -1 }
   }
@@ -18114,20 +17937,18 @@ function emitListEqGCore(kind: i32, slot: i32, fnIx: i32) {
       fbCall(fnIdx(eqgCoreFeOfSlot(slot)))
       fbI32Eqz() // 0x45
     }
-    "scalar" => {
-      // Two scalar leaves: one opcode, and it leaves the MISMATCH the branch below tests.
-      wU8(eqgNeOpcode(kind))
-    }
-    // A REF leaf — a string or an inner list — through its own core, which leaves
-    // EQUALITY; the branch below tests mismatch, so negate once.
-    "string" => {
-      if emitStrEqCore() < 0 { return -1 }
-      fbI32Eqz() // 0x45
+    // A number or string list is a claimed pair, compared by `__eq_pair__` before this core.
+    "scalar" | "string" => {
+      return emitFail(
+        "emitProgram: a claimed list compare reached the generic list core",
+      )
     }
     "list" => {
+      leqRefElemNulOpen(bA + 0, bA + 1, bA + 3, wrap, back)
       if (emitListEqAnyRep(eqgInnerKind(slot), eqgInnerSlot(slot), fnIx) < 0) {
         return -1
       }
+      fbEnd()
       fbI32Eqz() // 0x45
     }
   }
@@ -18216,6 +18037,10 @@ function xrepElemKind(kind: i32, slot: i32): i32 {
 // slot, `fA`'s length and index, and each element pair compared by value at the wider number
 // (D15055). Leaves the 0/1 equality.
 function emitListEqXCore(kA: i32, sA: i32, kB: i32, sB: i32, fnIx: i32) {
+  if eqPairClaimed(kA, sA, kB, sB) {
+    fbCall(helpEqPairFn(kA, sA, kB, sB))
+    return 0
+  }
   const fA = leqgBaseOfRep(kA, sA)
   const fB = leqgBaseOfRep(kB, sB)
   const eA = xrepElemKind(kA, sA)
@@ -18796,19 +18621,15 @@ export function emitEqNonNullCore(binIx: i32, fnIx: i32) {
     const coreK = eqCoreKindOfBin(binIx, fnIx, eqLop)
     match coreK {
       "i32list" => {
-        return emitListEqICore()
+        return emitListEqAnyRep(LBK_I32_LIST, 0, fnIx)
       }
       "strlist" => {
-        return emitListEqSCore()
+        return emitListEqAnyRep(LBK_STR_LIST, 0, fnIx)
       }
       "reflist" => {
         let lslot = refListSlotOfExpr(e.binLeft, fnIx)
         if lslot < 0 { lslot = refListSlotOfExpr(e.binRight, fnIx) }
-        const lbase = leqRBaseOfSlot(lslot)
-        if lbase < 0 {
-          return emitFail("emitProgram: ref-list compare frame not reserved")
-        }
-        return emitListEqRCore(lslot, lbase)
+        return emitListEqAnyRep(LBK_REF, lslot, fnIx)
       }
       "str" => {
         return emitStrEqCore()
@@ -18817,11 +18638,15 @@ export function emitEqNonNullCore(binIx: i32, fnIx: i32) {
         return emitCloEqCore()
       }
       "glist" => {
-        return emitListEqAnyRep(
-          eqgListKindOfBin(binIx, fnIx, eqLop),
-          listOpSlotOfBin(binIx, fnIx),
-          fnIx,
-        )
+        const gk = eqgListKindOfBin(binIx, fnIx, eqLop)
+        const ls = listOpSlotOfBin(binIx, fnIx)
+        // Two ref-list slots a claimed pair spans are compared each at its own storage.
+        const rs = if gk == LBK_REF { refListSlotOfExpr(e.binRight, fnIx) } else { ls }
+        if rs != ls && eqPairClaimed(gk, ls, gk, rs) {
+          fbCall(helpEqPairFn(gk, ls, gk, rs))
+          return 0
+        }
+        return emitListEqAnyRep(gk, ls, fnIx)
       }
       "none" => {
         return emitFail(

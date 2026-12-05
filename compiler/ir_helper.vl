@@ -20,11 +20,31 @@ import {
 import { irLowerHelper } from "./ir_lower"
 import { irVerify } from "./ir_verify"
 import { irNoteVerifyFacts } from "./ir_verify_facts"
-import { emitFail, mapTypeIdxOf } from "./emit_bytes"
+import {
+  catBackIdxOf,
+  catWrapIdxOf,
+  emitFail,
+  mapTypeIdxOf,
+} from "./emit_bytes"
 import { repNodeOfTy, repRawOf } from "./emit_rep"
-import { TY_BOOL, TY_F64, TY_I32, TY_I64, TY_NEVER } from "./check_types"
+import {
+  TY_BOOL,
+  TY_F32,
+  TY_F64,
+  TY_I32,
+  TY_I64,
+  TY_NEVER,
+} from "./check_types"
+import {
+  eqPairClaimed,
+  eqPairNumKind,
+  eqPairWideKind,
+  eqgInnerKind,
+  eqgInnerSlot,
+} from "./emit_eq_rows"
 import {
   AS_FAIL_DOMS,
+  LBK_STR_LIST,
   LIST_OPEN_CAP,
   LIST_OPEN_DEBUG,
   aTy,
@@ -32,6 +52,10 @@ import {
   ba8Ty,
   bl8Ty,
   fa64TypeIdx,
+  gEqPairKA,
+  gEqPairKB,
+  gEqPairSA,
+  gEqPairSB,
   gImports,
   gInitGLocs,
   gInitGNames,
@@ -40,6 +64,7 @@ import {
   gMapGetMiss,
   gMapGetShape,
   gMapGetStrKey,
+  helpEqPairFn,
   helpStrEqFn,
   helpStrHashFn,
   helpUtf8DecFn,
@@ -65,6 +90,7 @@ export function irTyI64(): i32 { return TY_I64 }
 export function irTyF64(): i32 { return TY_F64 }
 function BOOL(): i32 { return repNodeOfTy(TY_BOOL) }
 function I64(): i32 { return repNodeOfTy(TY_I64) }
+function F32(): i32 { return repNodeOfTy(TY_F32) }
 
 // The VL type of scalar rep `r`, or -1 for a raw rep, which no VL type names.
 function tyOf(r: i32): i32 {
@@ -72,6 +98,7 @@ function tyOf(r: i32): i32 {
   if r == F64() { return TY_F64 }
   if r == BOOL() { return TY_BOOL }
   if r == I64() { return TY_I64 }
+  if r == F32() { return TY_F32 }
   return -1
 }
 
@@ -1489,6 +1516,118 @@ export function irListGrowFnCode(out: u8[], lTy: i32, bTy: i32): i32 {
   eff("struct.set", lTy, [l, bk], 0)
   eff("struct.set", lTy, [l, cap], 2)
   return finish("__grow__", out)
+}
+
+// `__eq_pair_<row>__(a, b) -> i32`: 1 when list `a`, at storage `(gEqPairKA, gEqPairSA)`, holds the
+// elements list `b` holds at its own storage. One ref (or both null) is equal and one null is not;
+// then the lengths, then each element pair as `eqPairElemSame` compares it (D18436).
+export function irEqPairFnCode(out: u8[], row: i32): i32 {
+  const ka = gEqPairKA[row]
+  const sa = gEqPairSA[row]
+  const kb = gEqPairKB[row]
+  const sb = gEqPairSB[row]
+  if !eqPairClaimed(ka, sa, kb, sb) {
+    return emitFail(
+      "emitProgram: helper __eq_pair__: a list pair it does not compare",
+    )
+  }
+  const wa = catWrapIdxOf(ka, sa)
+  const wb = catWrapIdxOf(kb, sb)
+  const ba = catBackIdxOf(ka, sa)
+  const bb = catBackIdxOf(kb, sb)
+  begin(I32())
+  const a = param(arr(wa, true))
+  const b = param(arr(wb, true))
+  const n = local(I32(), 2)
+  const i = local(I32(), 3)
+  const xa = local(arr(ba, true), 4)
+  const xb = local(arr(bb, true), 5)
+  const o = local(I32(), -1)
+  open()
+  yieldIf(raw(BOOL(), "ref.eq", -1, [a, b], 0), 0, i32(1))
+  yieldIf(test("or", isNull(a), isNull(b)), 0, i32(0))
+  set(n, field(a, wa, 1, I32()))
+  yieldIf(test("ne", n, field(b, wb, 1, I32())), 0, i32(0))
+  set(xa, field(a, wa, 0, arr(ba, true)))
+  set(xb, field(b, wb, 0, arr(bb, true)))
+  set(i, i32(0))
+  open()
+  exitIf(test("ge", i, n), 1)
+  eqPairElemSame(ka, sa, kb, sb, ba, bb, xa, xb, i)
+  set(i, add(i, i32(1)))
+  loopIn(1, close())
+  set(o, i32(1))
+  put({ bkLabel: 0, bkBody: close(), bkOut: o.ov })
+  ret(o)
+  return finish("__eq_pair__", out)
+}
+
+function isNull(x: Opnd): Opnd { return raw(BOOL(), "ref.is_null", -1, [x], 0) }
+
+// The scalar rep of number kind `k` (0 i32, 3 i64, 4 f64, 5 f32).
+function numRep(k: i32): i32 {
+  if k == 3 { return I64() }
+  if k == 4 { return F64() }
+  if k == 5 { return F32() }
+  return I32()
+}
+
+// Number `x` of kind `from` at the wider kind `to`: i32 to i64 or f64, f32 to f64.
+function widenTo(x: Opnd, from: i32, to: i32): Opnd {
+  if from == to { return x }
+  if from == 0 && to == 3 { return instr(I64(), 0xac, [x]) }
+  if from == 0 && to == 4 { return instr(F64(), 0xb7, [x]) }
+  return instr(F64(), 0xbb, [x])
+}
+
+// Element `i` of backings `xa` and `xb`, leaving block 0 with 0 when the pair differs: two numbers
+// at the wider kind, two strings by `__str_eq__` (null equal only to null), two lists by their
+// own pair's helper, which tests null itself.
+function eqPairElemSame(
+  ka: i32,
+  sa: i32,
+  kb: i32,
+  sb: i32,
+  ba: i32,
+  bb: i32,
+  xa: OVar,
+  xb: OVar,
+  i: OVar,
+) {
+  const na = eqPairNumKind(ka)
+  const nb = eqPairNumKind(kb)
+  if na >= 0 && nb >= 0 {
+    const w = eqPairWideKind(na, nb)
+    const ea = widenTo(raw(numRep(na), "array.get", ba, [xa, i], 0), na, w)
+    const eb = widenTo(raw(numRep(nb), "array.get", bb, [xb, i], 0), nb, w)
+    yieldIf(test("ne", ea, eb), 0, i32(0))
+    return 0
+  }
+  if ka == LBK_STR_LIST {
+    const sn = repRawOf(sTy(), true)
+    const ea = local(sn, 6)
+    const eb = local(sn, 7)
+    set(ea, raw(sn, "array.get", ba, [xa, i], 0))
+    set(eb, raw(sn, "array.get", bb, [xb, i], 0))
+    // The condition is built before the arm opens, so its temp is defined outside the arm.
+    const same = raw(BOOL(), "ref.eq", -1, [ea, eb], 0)
+    open()
+    yieldIf(test("or", isNull(ea), isNull(eb)), 0, i32(0))
+    const nna = raw(str(), "ref.as_non_null", -1, [ea], 0)
+    const nnb = raw(str(), "ref.as_non_null", -1, [eb], 0)
+    yieldIf(eqz(raw(I32(), "call", -1, [nna, nnb], helpStrEqFn())), 0, i32(0))
+    unless(same, close())
+    return 0
+  }
+  const ika = eqgInnerKind(sa)
+  const isa = eqgInnerSlot(sa)
+  const ikb = eqgInnerKind(sb)
+  const isb = eqgInnerSlot(sb)
+  const ea = raw(arr(catWrapIdxOf(ika, isa), true), "array.get", ba, [xa, i], 0)
+  const eb = raw(arr(catWrapIdxOf(ikb, isb), true), "array.get", bb, [xb, i], 0)
+  const child = helpEqPairFn(ika, isa, ikb, isb)
+  yieldIf(eqz(raw(I32(), "call", -1, [ea, eb], child)), 0, i32(0))
+  return 0
 }
 
 // —— scalar and record list views ——
