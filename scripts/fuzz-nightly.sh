@@ -5,6 +5,7 @@
 # This script runs a FRESH batch of random seeds each invocation, so coverage grows over time
 # instead of staying pinned to the same net. Driven nightly by .github/workflows/fuzz-nightly.yml;
 # fully runnable locally for triage.
+# Kind: fuzzer
 #
 # Same baseline contract as scripts/fuzz-vl.sh / rep-fuzz-check.sh: a `CLASS<TAB>SHAPE` line
 # present in the baseline is a committed known issue, suppressed. What's DIFFERENT from

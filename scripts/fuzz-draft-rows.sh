@@ -8,6 +8,7 @@
 # program still prints the generator's payload, the seed's repro line, and a family guess (the
 # open inventory rows whose text holds the same validator or trap sentence). A draft is a draft:
 # the mechanism and the ablation are a person's, and the guess is only where to look first.
+# Kind: report
 #
 # USAGE: scripts/fuzz-draft-rows.sh <sweep-or-leg-dir>...    (run from the checkout root)
 #   `$VL` names the binary (default the dev tree's), `$SEED_WASM` the compiler seed (default
