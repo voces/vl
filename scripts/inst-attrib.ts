@@ -5,6 +5,7 @@
 // outcomes per flip and program. The probe seeds live in a temporary directory removed on exit
 // (`--keep DIR` builds them in DIR and leaves them);
 // `build/vl-compiler.wasm` is only read.
+// Kind: census
 //
 //   deno run -A scripts/inst-attrib.ts [--flips a,b] [--cases FILE] [--json OUT] [--diag] [--keep DIR]
 //

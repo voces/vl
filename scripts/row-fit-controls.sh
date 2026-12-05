@@ -3,6 +3,7 @@
 # throwaway copy of compiler/ so a relation sees a row one heap type off, builds it with <seed>,
 # and requires that relation's row on its witness, which must still run as written. A control
 # that stays silent means the relation checks nothing.
+# Kind: harness
 #
 #     scripts/row-fit-controls.sh [<seed>]
 #

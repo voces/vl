@@ -207,6 +207,7 @@ type Row = {
   hasWant: boolean;
   wantBeforeRepro: boolean;
   families: string[];
+  mechanisms: string[];
 };
 
 /** Rows and the two properties that make one gradeable — the grader's own rules. */
@@ -228,6 +229,7 @@ function parseRows(text: string): Row[] {
         hasWant: false,
         wantBeforeRepro: false,
         families: [],
+        mechanisms: [],
       };
       continue;
     }
@@ -263,6 +265,7 @@ function parseRows(text: string): Row[] {
     // drift this test exists to prevent. Found by sabotage: deleting a row's program while
     // leaving its `Repro (…):` line made this pass and the grader fail.
     if (ln.startsWith("Family:")) cur.families.push(ln.slice(7).trim());
+    if (ln.startsWith("Mechanism:")) cur.mechanisms.push(ln.slice(10).trim());
     if (WANT.test(ln)) {
       cur.wantLabels++;
       if (cur.wantLabels === 1) {
@@ -280,9 +283,59 @@ function parseRows(text: string): Row[] {
   return rows;
 }
 
+// A ROW NAMES THE MECHANISM WHOSE INVARIANT IT BREAKS (docs/architecture/README.md §7,
+// coordinator ruling 2026-12-04). The line is `Mechanism: <id> (gap: …)`, naming a level-1
+// page or a proposal under docs/architecture/; `Mechanism: none → <proposal page>` for a row
+// that proposes one; or `Mechanism: n/a (tooling)` for a row about scripts, gates, the LSP or
+// the host. Rows filed from MECHANISM_CUTOFF on must carry one; a line on ANY row must name a
+// page that exists.
+const MECHANISM_CUTOFF = 18500;
+const ARCH = "docs/architecture";
+
+async function mechanismIds(): Promise<Set<string>> {
+  const ids = new Set<string>();
+  for await (const e of Deno.readDir(ARCH)) {
+    if (e.isFile && e.name.endsWith(".md") && e.name !== "README.md") ids.add(e.name.slice(0, -3));
+    if (e.isDirectory && e.name !== "proposals") {
+      try {
+        if ((await Deno.stat(`${ARCH}/${e.name}/README.md`)).isFile) ids.add(e.name);
+      } catch { /* a folder with no spec page names no mechanism */ }
+    }
+  }
+  for await (const e of Deno.readDir(`${ARCH}/proposals`)) {
+    if (e.isFile && e.name.endsWith(".md") && e.name !== "README.md") ids.add(e.name.slice(0, -3));
+  }
+  return ids;
+}
+
+function mechanismFault(r: { id: string; mechanisms: string[] }, ids: Set<string>): string | undefined {
+  const num = Number(/^D(\d+)/.exec(r.id)?.[1] ?? "0");
+  if (r.mechanisms.length === 0) {
+    return num >= MECHANISM_CUTOFF
+      ? "no `Mechanism:` line\n      want: `Mechanism: <id> (gap: …)`, `Mechanism: none → docs/architecture/proposals/<name>.md`, or `Mechanism: n/a (tooling)`\n      got:  none, on a row filed from the cutoff on"
+      : undefined;
+  }
+  if (r.mechanisms.length > 1) return `${r.mechanisms.length} \`Mechanism:\` lines\n      want: one, naming the primary mechanism\n      got:  ${r.mechanisms.join(" | ")}`;
+  const m = r.mechanisms[0];
+  if (/^n\/a \(tooling\)$/.test(m)) return undefined;
+  const none = /^none → (docs\/architecture\/proposals\/[A-Za-z0-9-]+\.md)(?:\s|$)/.exec(m);
+  if (none) {
+    try {
+      Deno.statSync(none[1]);
+      return undefined;
+    } catch {
+      return `\`Mechanism:\` proposes a page that does not exist\n      want: an existing ${ARCH}/proposals/<name>.md\n      got:  ${none[1]}`;
+    }
+  }
+  const id = /^([a-z0-9-]+)(?:\s|$)/.exec(m)?.[1];
+  if (id && ids.has(id)) return undefined;
+  return `\`Mechanism:\` names no mechanism page\n      want: one of [${[...ids].sort().join(", ")}], \`none → <proposal>\` or \`n/a (tooling)\`\n      got:  ${m}`;
+}
+
 Deno.test("every filed inventory row carries a witness the checker can run", async () => {
   const phrases = vocabulary(await Deno.readTextFile(CHECKER));
   const families = familyList(await Deno.readTextFile(LS));
+  const mechIds = await mechanismIds();
   const bad: string[] = [];
   let total = 0;
 
@@ -344,6 +397,8 @@ Deno.test("every filed inventory row carries a witness the checker can run", asy
               }`,
           );
         }
+        const mech = mechanismFault(r, mechIds);
+        if (mech) bad.push(`${doc}:${r.line}  ${r.id} — ${mech}`);
         if (r.wantLabels > 1) {
           bad.push(
             `${doc}:${r.line}  ${r.id} — ${r.wantLabels} \`Want:\` blocks\n` +

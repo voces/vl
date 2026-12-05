@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The MONOMORPHIZATION type-parameter grid — every constructor a type parameter can sit
 # behind, at every position that reaches a different emitter path, over three reps.
+# Kind: harness
 #
 # WHAT IT IS FOR. `monoSubstAnn` rebuilds a type SPELLING per generic instance, and a
 # rebuilt spelling is a second intern key (that function's own header says so). The failure

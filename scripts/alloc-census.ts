@@ -13,6 +13,7 @@
 // `--wasm` takes already-built modules in place of programs. `--no-same-output` skips the
 // uninstrumented reference run and reports `sameOutput: null`: the gates use it where another
 // run already proves the output. `$VL` names the host binary.
+// Kind: census
 import { vlHostImports } from "../compiler/vlHostImports.ts";
 
 /** Instantiate `wasm` over the shared JS imports: its printed lines, and its exports, which carry
