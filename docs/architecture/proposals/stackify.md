@@ -25,7 +25,8 @@ Operands evaluated in a different order from the source, or a lowering that cann
   variable, which locals the lowering cannot give (`noLocal`, from
   `compiler/ir_lower.vl:lwMarksOf`): a temp a legacy tail re-reads or a `return` writes as a tail
   call is never written at its `let`; `compiler/ir_lower.vl:tempLocalVeto` holds none at all, nor
-  does a temp of a runtime helper's body or a constant expression.
+  does a temp of a runtime helper `compiler/ir_lower.vl:irLowerHelper` lowers or of a constant
+  expression.
   No mark asks for a local the lowering would refuse.
 - **Rules the producer applies:** a node that consumes the pending run reads every value in it,
   or the one it does not read takes a local (`compiler/ir_stackify.vl:skConsume`, a body's end
