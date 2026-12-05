@@ -7,7 +7,7 @@
 > The model is **committed** — errors as values (O1), and the **`as` trio**
 > (`as` propagates · `as?` coalesces to null · `as!` traps, §Trio) — but the
 > implementation is **sequenced** behind the Phase-2 rep rewrite (§Sequencing);
-> the `DECISIONS.md` entry lands with implementation, not before — the spirit of
+> the spec rule lands with implementation, not before — the spirit of
 > `docs/guide/collections-design.md` and `docs/internals/modules-design.md`.
 > Examples and a cross-language survey are below (§Examples, §Survey); the
 > owner's rulings are collected at the end (§Open).
@@ -311,7 +311,7 @@ behaviors on one happy path; the happy-path type is identical in all three
 above is exact-or-fail, so all three of its rows are about a sad path. `as%`
 has none — it keeps the target width's low bits and always succeeds, which is
 the operation a binary format needs and the one no exact cast can express
-(DECISIONS.md §"`as%` is the wrap cast, the fourth member of the `as` family";
+([spec E8.4](spec/expressions.md#e8-4);
 asked for as `~/glean/docs/vl-issues.md` §VL-023 and §VL-044). Integers only,
 by ruling — a float on either side is refused at check and the message names
 `as!` / `as?`, and a non-numeric operand takes the sentence the exact casts
@@ -417,8 +417,8 @@ operand's _kind_ determines how:
   **trapping** on NaN / out-of-range. Numeric casts **do NOT propagate** — the
   trapping default is deliberate: a raw propagated `f64` would infect the
   enclosing signature's return type and carries _no error information_ (which
-  value? why?).~~ **REVISED by the owner's 2026-09-02 ruling** (DECISIONS.md
-  §"Numeric `as` to an INTEGER target is exact-or-fail under the trio"). A
+  value? why?).~~ **REVISED by the owner's 2026-09-02 ruling**
+  ([spec E8.1](spec/expressions.md#e8-1)). A
   numeric `as` to `i32` / `i64` succeeds iff the value is exactly representable
   — `f64 → i32` needs integral and in range; `i64 → i32` needs in range; `i32 →
   i64` / `i32 → f64` cannot fail — and otherwise fails **under the trio exactly

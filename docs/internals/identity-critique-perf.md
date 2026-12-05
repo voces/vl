@@ -133,7 +133,7 @@ between"). The relation is **pairwise over the whole module**, so identity-keyin
 must inject into `Circle`'s entire twin equivalence class — including `Dot`, never
 identity-keyed. Either P4's "zero for every other type" is false, or the twin splits and
 you have re-created the D280/D621/D623/D624/**D627** family on purpose. (D627 is filed
-**open**, `docs/internals/silent-class-inventory.md:18555`, not in `DECISIONS.md`.)
+**open**, `docs/internals/silent-class-inventory.md:18555`, not ruled.)
 
 **What I could not show.** All the above is cited, not inferred — but I tried to *witness* a
 behaviour change from a field-count split and **failed**: `twin.vl` (Circle and Dot as exact
@@ -527,5 +527,5 @@ only consumer, and a future deriver would be the second.
 `docs/internals/flat-records-design.md:156`. Flat types also get an ordinary `sNames` row
 (`emit_collect.vl:10619–10719`).
 
-**D627** is filed **open** at `docs/internals/silent-class-inventory.md:18555` (not in
-`DECISIONS.md`); D624's pin is `tests/cases/soundness/map-field-arm-shares-its-layout-twins-heap.vl`.
+**D627** is filed **open** at `docs/internals/silent-class-inventory.md:18555` (not
+ruled); D624's pin is `tests/cases/soundness/map-field-arm-shares-its-layout-twins-heap.vl`.

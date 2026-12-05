@@ -277,8 +277,8 @@ declaration node") and any symbol table must not depend on that spelling.
 
 - Each reason is a way an unchanged module's check was found to differ.
 - `SK_DEMAND`, `WI_DEMAND`, `skDeliv` and `skOcc` exist because an importer could change an
-  exporter's types. That was record adoption across modules (DECISIONS "Record adoption crosses
-  module boundaries", 2026-10-07).
+  exporter's types. That was record adoption across modules (ruled
+  2026-10-07).
 - `SK_WRITER`, `WI_WRITER`, `skAsk`, `skWr`, `skQs` and `skUse` record which whole-program
   questions a check asked.
 - `SK_AMBIENT` and `WI_AMBIENT` cover ambient statements.

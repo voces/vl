@@ -294,7 +294,7 @@ This is the ruling that made the feature small, so it is worth stating as one:
 constants; it SUBTRACTS nothing.** A flat type is not
 barred from being a value, a field, an array element, a return type. (Since 2026-12-05 it is
 also identified by its declaration: a permuted twin or a plain record is not delivered to it;
-DECISIONS "Structural identity ignores FIELD ORDER", spec types.md T4.8.)
+spec types.md T4.8.)
 
 The alternative — **`flat` marks a layout descriptor that cannot be a value** — is the
 purist reading and was rejected. It would mean a new kind of declaration that four dispatch

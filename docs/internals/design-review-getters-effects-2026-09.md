@@ -154,7 +154,7 @@ because binaryen does not unroll (game-perf).
   the hand-unrolled form.
 - **The number.** Pick it in steps, not trips, once the metric changes. Game-perf's 16 was a
   trip count for lane shapes; a step budget of a few hundred (Rust) and a trip budget of 16 cover
-  the same getters. Record the number in DECISIONS.md with the consumer it was sized for.
+  the same getters. Record the number in the spec with the consumer it was sized for.
 - TypeScript's action-at-a-distance concern is real but acceptable inside one program (C# makes
   the same call). The std baseline must record the step measure, or a std edit can raise a user
   getter's cost while its recorded bound stays 0 (type-theory).
@@ -195,7 +195,7 @@ answer: `-=` has to evaluate the receiver place once.
 
 **Recommended resolution: keep F7 ("none") for now, and do not narrow it to "none on value
 types".** Nobody but game-perf wants setters now, and the proposed narrowing is the one shape
-no lens asked for. Record in DECISIONS.md that game-perf's **store-through-handle setter** is
+no lens asked for. Record in the spec that game-perf's **store-through-handle setter** is
 the one credible narrow exception, to be designed if a flat-row consumer needs it. It would
 satisfy every majority condition except Rust's. Its body never assigns `self` (the CS1612
 point), there is no backing field to protect, and it can stay out of narrowing (PutGet).
@@ -404,7 +404,7 @@ minimalist's revert to loop-free.
 (ii) Metric? Recommend **steps, not trips**: a call costs 1 plus its callee, branches take the max,
 helpers are charged their worst case. This applies to v1 as well and closes D2061/D2063.
 (iii) Budget? Recommend choosing it in steps once (ii) lands, sized to a named consumer and
-recorded in DECISIONS.md. Game-perf's 16-trip figure is the reference point.
+recorded in the spec. Game-perf's 16-trip figure is the reference point.
 (iv) Refinement-bounded loops (`0 until i`, `i: Lane4`)? Recommend **never**, by name.
 
 **RULED (owner, 2026-09-22).**
@@ -438,7 +438,7 @@ private fields first, type-theory's no-narrowing, Rust's no hidden calls on `+=`
 "none on value types", which permits reference-type setters (no lens); (c) narrow to "none that
 write to `self`" (game-perf).
 Recommend **(a) now, and rule out (b)**. Record game-perf's **store-through-handle setter** in
-DECISIONS.md as the one credible narrow exception, to be designed if a flat-row consumer needs
+the spec as the one credible narrow exception, to be designed if a flat-row consumer needs
 it. Its design must answer the receiver-once `-=` spelling (`units[i].hp -= dmg` evaluates
 `units[i]` once), stay out of assignment narrowing (PutGet), and carry a cost contract like the
 getter's so the store cannot hide other effects. Record Swift's `withX` write-back as the other

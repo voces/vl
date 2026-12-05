@@ -4,7 +4,7 @@
 
 > Status: **SHIPPED.** Stage 2a (a heap type of its own), Stage 2b (the slice header and
 > O(1) views), **Stage 2c (UTF-8 storage and the byte-indexed surface)** and **Step 3 (the
-> cached header hash)** have all landed; the `DECISIONS.md` entry is written. What remains
+> cached header hash)** have all landed. What remains
 > of the migration list is Step 4 (`std:unicode`, `std:regex`), which changes neither the
 > storage nor the index unit.
 >
@@ -291,7 +291,7 @@ rather than the one that is expensive, data-dependent, and merely *less* wrong.
 - **The method surface is five operations** — `slice`, `indexOf`, `includes`,
   `charCodeAt`, `fromCodePoint` — plus `+`, `==`, `.length`, `s[i]`, and
   `for cp in s`. (It was six until 2026-09-01: `toString` was an ambient builtin
-  and is `std:fmt`'s export now — owner ruling, DECISIONS.md.) There is no `split`, `join`, `trim`, `replace`, `startsWith`,
+  and is `std:fmt`'s export now — owner ruling, [spec STD2.3](../spec/std.md#std2-3).) There is no `split`, `join`, `trim`, `replace`, `startsWith`,
   `endsWith`, `toUpper`, `toLower`, or padding. (§Methods — this is the largest
   user-facing gap in the whole area, and it is rep-independent.)
 - **Host boundaries transcode per element.** `__print_string__` streams char codes one
@@ -827,7 +827,7 @@ update stays an opportunistic compiler optimization, never a surface guarantee.
 > **CORRECTION — B7b DOES NOT SHIP, AND THE PERF TRAP IS OPEN.** An earlier version of
 > this section said "B7b string-accumulation fusion already ships on this basis," and
 > cited it as precedent that the compiler can pattern-lower a whole loop shape.
-> **`DECISIONS.md` records B7b as shipped, but it shipped in `compiler/toWasm.ts` and
+> **B7b shipped, but in `compiler/toWasm.ts`, and it
 > died with the TS core — it was never ported to `compiler/*.vl`.** There is no
 > recognizer: `grep -rn "accumulat" compiler/*.vl` finds only unrelated comments.
 >
@@ -871,7 +871,7 @@ guarantee — but today no such optimization exists for strings.
 > name from `std` to the core is additive, demoting one is not.
 >
 > Two things the implementation found that this document did not predict:
-> **(1)** the B7b string-accumulation fusion recorded in `DECISIONS.md` (and cited by
+> **(1)** the B7b string-accumulation fusion (cited by
 > §Mutability below) exists only in the DELETED TS emitter — `s = s + piece` in a
 > loop is measured quadratic on the native compiler today, so every builder in
 > `std:str` fills an `i32[]` and calls `fromCodePoints` once. **(2)** a bare member
@@ -1096,12 +1096,12 @@ newline inside `"…"` is content and a `\` before one joins the next line, stri
 indentation (owner, 2026-09-06 — Rust's rule; the backtick form that briefly carried
 multiline alone is removed). And `std:fmt` does back it — but not by scope lookup: a hole
 binds ABSOLUTELY to std's renderer through a compiler-injected import, so a string's
-meaning does not depend on the file's imports (DECISIONS.md, "A template literal's
-stringifier is bound ABSOLUTELY"). The hole domain is `string` plus whatever `std:fmt`'s renderer takes,
+meaning does not depend on the file's imports ([spec
+L7.3a](../spec/lexical.md#l7-3a)). The hole domain is `string` plus whatever `std:fmt`'s renderer takes,
 read off its declared parameter rather than spelled in the compiler — so serde
 Stage 0's f64 arm widened it with no template-side edit. A hole over a user type calls the
-`toString(self: T)` declared in `T`'s own module (coordinator, 2026-12-03, DECISIONS.md "An
-interpolation hole over a user type calls the type's home renderer"): the callee depends on the
+`toString(self: T)` declared in `T`'s own module (coordinator, 2026-12-03,
+[spec L7.3a](../spec/lexical.md#l7-3a)): the callee depends on the
 type, never on the file's imports. *Remaining: an explicit builder type for cases fusion cannot
 see, and a hole over a type parameter at a user-type instance.*
 
@@ -1186,4 +1186,4 @@ how far to push it over non-literal expressions is a tuning question.
   the SIMD proposal (`v128` over linear memory); the `wasm:js-string` builtins.
 - In-repo: `docs/guide/collections-design.md`, `docs/internals/memory-gc-design.md`
   (§2.2 word-at-a-time, §4.4 allocation), `docs/internals/modules-design.md`,
-  `ROADMAP.md` B7 / B-mem / H-M2, `DECISIONS.md` A7 / B7b.
+  `ROADMAP.md` B7 / B-mem / H-M2, [spec T1.7](../spec/types.md#t1-7).
