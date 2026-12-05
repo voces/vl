@@ -120,8 +120,8 @@ Why: [evidence](docs/internals/working-rules-evidence.md#std-review).
   reruns only a reading it disputes and otherwise takes the lane's and CI's. CI proves
   the merged tree with the full gate. A non-mechanical change after a review OK needs a re-OK.
 * **No catch-up re-merge.** A READY PR re-merges master only when GitHub reports a conflict;
-  master moving is no reason to re-merge or re-push. Master's push CI and `ci-bisect` check the
-  merged tree, and a squash that reds master is reverted at once.
+  master moving is no reason to re-merge or re-push. Master's hourly CI grade, `master-fast` on
+  every push and `ci-bisect` check the merged tree, and a squash that reds master is reverted at once.
 
 Why: [evidence](docs/internals/working-rules-evidence.md#agent-concurrency).
 
