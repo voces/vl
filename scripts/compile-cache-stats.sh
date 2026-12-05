@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Count the compile cache's trace log: what `VL_COMPILE_CACHE_TRACE=log` appended to
 # <cache dir>/compile/trace.log (scripts/vl-host/src/compile_cache.rs), per action kind.
+# Kind: report
 #
 #   scripts/compile-cache-stats.sh [<trace.log>]
 #
