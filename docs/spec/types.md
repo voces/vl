@@ -510,8 +510,8 @@ print(b.x)   // prints 1
 ```
 
 > Ruling: owner 2026-10-08 (C), D3870; [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "Structural
-> identity ignores FIELD ORDER — except for flat types" (owner 2026-08-19), read by the
-> coordinator 2026-12-05 as an exception for a flat type's layout, not its type ([T4.8](#t4-8)).
+> identity ignores FIELD ORDER — except for flat types" (owner 2026-08-19; a flat type is its
+> own type, [T4.8](#t4-8)).
 
 <a id="t4-2"></a>**T4.2** A record is a shared reference. Binding or passing it does not copy it, and a
 write through one name is seen through every other.
@@ -650,7 +650,8 @@ per-record allocation.
 
 Each field's offset is the sum of the declared widths before it, in declaration order. No byte is
 inserted, so there is no padding or alignment. The size is the total, and a nested flat field is
-inlined at its own size. `P.size` is the size in bytes and `P.f` is field `f`'s offset, both `i32`.
+inlined at its own size; as a value, that field holds a shared record ([T4.2](#t4-2)). `P.size` is the
+size in bytes and `P.f` is field `f`'s offset, both `i32`.
 
 ```vl
 flat type TValue = { value: i64, tt: i32, pad: i32 }
@@ -680,29 +681,44 @@ field named `size` are refused. A flat type may be declared wherever a `type` ma
 flat type B = { ok: boolean }   // refused: field 'ok' cannot be in a `flat` type: `boolean` has no declared byte width
 ```
 
-Otherwise a flat record is an ordinary record type ([T4.1](#t4-1)): its values are records, shared
-as any record is, and a field-permuted twin is the same type. Only the layout constants differ.
-This is a deliberate choice and a one-way door: making a permuted twin a different type later
-would refuse programs that compile today.
+A flat type is its own type, identified by its declaration, because its field order is its
+layout. A record of any other type, flat or not, is not delivered to it, even one with the same
+fields in the same order; an object literal builds one. An alias of a flat type ([T10.1](#t10-1))
+is the same type and has its layout constants. Its values are records, shared as any record is.
 
 ```vl
 flat type P = { x: i32, y: i32 }
-flat type Q = { y: i32, x: i32 }
-const q: Q = { y: 1, x: 2 }
-const p: P = q
+const p: P = { x: 1, y: 2 }
 function first(v: P): i32 { return v.x }
-print(p.x)        // prints 2
-print(first(q))   // prints 2
-print(P.x)        // prints 0
-print(Q.x)        // prints 4
+print(first(p))   // prints 1
+print(P.y)        // prints 4
 ```
 
-> Source: `docs/internals/flat-records-design.md` §2 (no implicit padding), §4 (`flat` adds
-> validation and constants and subtracts nothing) and §5 (`P.size`, `P.f`).
+> Status: two flat types that differ only in field order are merged into one type, so a twin is
+> delivered and a generic `T.x` through a join reads one layout for both; an alias of a flat type
+> has no layout constants (D18510).
+
+```vl
+// diverges: D18510
+flat type P = { x: i32, y: i32 }
+flat type Q = { y: i32, x: i32 }
+const q: Q = { y: 1, x: 2 }
+const p: P = q   // refused: Q is not P
+```
+
+```vl
+// diverges: D18510
+flat type Q = { y: i32, x: i32 }
+type R = Q
+print(R.x)   // prints 4
+```
+
+> Source: `docs/internals/flat-records-design.md` §2 (no implicit padding) and §5 (`P.size`,
+> `P.f`).
 
 > Ruling: owner 2026-08-19, [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "Structural identity ignores
-> FIELD ORDER — except for flat types"; coordinator 2026-12-05, reading that exception as one for
-> the layout, not for type identity (the permuted twin above).
+> FIELD ORDER — except for flat types": a permuted flat twin "must not dedup"; coordinator
+> 2026-12-05: an alias carries the layout, and a plain record is not delivered to a flat type.
 
 ## <a id="t5"></a>T5. Nullability
 
