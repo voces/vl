@@ -20,8 +20,8 @@ on branch `census-p3`, measured on `8fe1c97da`).
 
 Two facts the design leans on. The closure struct is **signature-free**: every closure, whatever
 its signature, is one heap type, and only the call names a `$fnsig`. And the bundle is already the
-owner's semantics (D3975, 2026-10-15; DECISIONS "A container slot called at several signatures
-holds one instance per signature"): a value called at several signatures holds one instance per
+owner's semantics (D3975, 2026-10-15;
+[spec T9.5](../spec/types.md#t9-5)): a value called at several signatures holds one instance per
 signature, never a widened join and never one instance picked for both. FNREP keeps that
 semantics and changes who decides it and where.
 
@@ -32,7 +32,7 @@ semantics and changes who decides it and where.
 A **place** is anything that holds a function value in the built IR: a local (binding or
 parameter) of one `IrFn` instance, a module global, a capture cell, a function's result, and the
 three container rows, keyed by row and not by value: a record row's field, a list rep's element,
-a map rep's value. The container rows are context-insensitive by design (DECISIONS 2026-11-16 and
+a map rep's value. The container rows are context-insensitive by design (rulings of 2026-11-16 and
 2026-11-19: "the slot store is context-insensitive"), so every `{f: …}` of one row shares one
 field place.
 

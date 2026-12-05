@@ -163,8 +163,8 @@ Deno.test({
     // the statements it names ever disappear.
     //
     // The COLUMN is the `toEqual`, not the `expect` — the matcher is what
-    // decided `false`, so the matcher is what reports (DECISIONS §"A failed
-    // assertion is located at the MATCHER, not at `expect`"). On this one-line
+    // decided `false`, so the matcher is what reports.
+    // On this one-line
     // spelling only the column distinguishes the two; the LINE-moving spelling
     // is pinned in the temp-dir grid below.
     const src = await Deno.readTextFile(`${FIXTURES}/fail.test.vl`);

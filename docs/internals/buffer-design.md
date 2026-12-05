@@ -3,8 +3,8 @@
 The design for **P0.1** (`Buffer`: allocation, the full load/store width matrix, bulk ops) and
 **P0.2** (exporting the module's linear memory), the last two items gating webcraft's M7 port.
 `docs/webcraft-requirements.md` §P0.1/§P0.2 is the consumer's ask; `ROADMAP.md` B-mem is our item;
-`DECISIONS.md` ("no second, self-managed object model — linear memory stays ONE scoped tier") is the
-constraint. Sibling docs: `memory-gc-design.md` §1.2 audits what is here, `numeric-intrinsics.md`
+[`docs/architecture/README.md`](../architecture/README.md) ("no second, self-managed object model — linear
+memory stays ONE scoped tier") is the constraint. Sibling docs: `memory-gc-design.md` §1.2 audits what is here, `numeric-intrinsics.md`
 records how P0.3/P0.4 shipped and is the closest template.
 
 This is a design pass. **No compiler source is touched by the change that carries this doc** — the
@@ -299,7 +299,7 @@ Why a GC struct and not a bare i32 handle:
 - It is what VL already does — measured working in §A5, including `.length` as a field, structural
   dedup, and passing across module boundaries.
 - A bare i32 handle would need a side table to answer `.length`, i.e. a second object model, which
-  `DECISIONS.md` forbids.
+  `docs/architecture/README.md` forbids.
 - It keeps the wasm validator as the memory-safety proof for the *descriptor*. Only the bytes are
   unchecked, and those the engine bounds-checks.
 
@@ -532,7 +532,7 @@ at init and never frees) but makes the general case worse.
 The consumer explicitly does not need it ("allocates a few large Buffers at init and never frees").
 Proposal: **no free, and say so** — bump only. This is the decision that keeps §C4 out of "a second,
 self-managed object model" territory, and it is the one worth being loudest about, because adding
-`free` later means adding a free list, which means the DECISIONS.md line gets renegotiated.
+`free` later means adding a free list, which means the one-object-model rule gets renegotiated.
 
 > **RULED reclamation YES, via MARK/RELEASE — shipped in S5, §J.** No per-object `free`, and no free
 > list: `bufferMark(): i32` reads the one bump pointer and `bufferRelease(mark: i32)` restores it.
@@ -575,7 +575,7 @@ becomes necessary if the memory is ever `shared` (webcraft's explicitly-later as
   (a view is the same shape: `{base, count}` over the same memory) or P1.2 `flat` records (which
   need layout control over *bytes*, not over the descriptor).
 - **Bump-only, no `free` (O6)** forecloses reclaiming a `Buffer`, forever, without a design change
-  that DECISIONS.md currently rules out. It does not foreclose *arenas* — a program can bump within
+  that the one-object-model rule currently rules out. It does not foreclose *arenas* — a program can bump within
   a `Buffer` it owns and reset its own cursor, which is what a Lua VM arena wants anyway.
 - **Free functions / UFCS over compiler-known methods (O1c)** forecloses nothing: the surface is
   identical under either lowering, which is the entire reason to prefer it. It *does* mean the first
@@ -899,8 +899,8 @@ callee-position skip) still needs no such pairing.
   pattern — could not be passed to `__store_i32__`, and had to be spelled as the signed i32
   (`-1072693248`). *Ruled away 2026-09-04*: a hex or binary literal is a BIT PATTERN of its
   destination's width, so `__store_i32__(8, 0xC0100000)` is now the i32 with those bits. Every
-  consumer laying down float bit patterns writes the pattern it means. DECISIONS.md
-  §"A hex literal is a bit pattern of its destination's width".
+  consumer laying down float bit patterns writes the pattern it means.
+  [spec T2.3](../spec/types.md#t2-3).
 
 ### H8. The detachment contract (B5), ruled for the hosts
 
@@ -1130,8 +1130,8 @@ These are the decisions O1(c) says are "ordinary code". Each is pinned by value 
   a whole page would force a `memory.grow`, and therefore a host view detachment, during the init of
   a program that otherwise fits in the default page. **1024 is now the DEFAULT of a per-build heap
   window** (`vl build --heap-base=/--heap-limit=`, read through two immutable globals), so that
-  separately compiled units sharing one memory can be given disjoint windows — `DECISIONS.md`
-  §"Linear memory is a layout contract". The default reproduces every behaviour pinned here.
+  separately compiled units sharing one memory can be given disjoint windows —
+  [`cli-design.md` §Build flags](cli-design.md#build-flags-todays-host-surface). The default reproduces every behaviour pinned here.
 - **`ALIGN = 8` — sizes round up, bases are 8-aligned.** 8 is the widest scalar VL can store
   (i64/f64), so every width's natural alignment is satisfied at offset 0 and every 8-multiple offset.
   This is a PERFORMANCE choice, not a correctness one — the wasm alignment immediate is a hint and
@@ -2059,7 +2059,7 @@ which the same table's `call` column shows being called once per access. There i
 shape, at which the count falls.
 
 The counts are module-wide within loops, and since a plain build writes an `unreachable` stub for
-every function no root reaches (DECISIONS.md, "A plain build drops the functions no root reaches"),
+every function no root reaches,
 the `none` column counts only what the kernel reaches, as the optimized columns always did. Before
 that, every `none` cell also carried the loops of `std:buffer` functions the kernel never calls —
 `storeBytes` and `loadBytes` (+1 trap, +1 call each), `window`'s trap message and the
@@ -2410,8 +2410,8 @@ Every kernel here is called per trip from a `main()` that runs once, and the col
 — the whole program inlined into that driver — puts the kernel's loop in code V8 never tiers up:
 V8 swaps in its optimizing compiler at a function's next call, and a run-once function has none.
 Measured under V8 (node 24), the old `-O3` module was 1.4–4x SLOWER than the unoptimized one on
-all eighteen kernels. `-O`/`-O3` now keep a hot callee of run-once code out of line (DECISIONS.md,
-"`-O3` keeps hot callees out of run-once code"), so the optimized rows carry the driver's per-trip
+all eighteen kernels. `-O`/`-O3` now keep a hot callee of run-once code out of line
+([`optimizer-in-vl.md`](optimizer-in-vl.md#how--o-is-wired-today)), so the optimized rows carry the driver's per-trip
 `call` again and the descriptor no longer melts into the driver; `scale-view` now reads like
 `scale-seedtwice`. The goldens in M7's two tests were re-recorded to that shape.
 
@@ -2440,8 +2440,8 @@ a descriptor) would pay off.
 
 ### M10. The descriptor travels as fields: no reload left (2026-10-04, D3625)
 
-The `-O`/`-O3` multi-value step (DECISIONS.md, "`-O` returns a small record's fields as
-multi-value") is that scalar replacement, done at the call boundary instead of at emit time.
+The `-O`/`-O3` multi-value step
+([`optimizer-in-vl.md`](optimizer-in-vl.md#how--o-is-wired-today)) is that scalar replacement, done at the call boundary instead of at emit time.
 A view descriptor is a small record no `struct.set` names, so `f32view` gets a twin returning
 its fields, and `getF32`/`setF32`/`Buf.loadF32` get twins taking the descriptor as fields: the
 kernel holds `base` and `length` in locals and reads no field per element. The `sget` column of
@@ -2487,7 +2487,7 @@ is parameters or the hoisted `*At` accessors (§M8).
 linear memory, and shipped with the rule that at most one of them may call `Buffer`: the bump
 pointer (`bumpOff`) is a per-instance global over a heap window fixed per build, so every
 instance handed out the same addresses. This section lifts the rule. The rationale and the
-alternatives are DECISIONS.md §"std:buffer's allocator over a shared memory"; what follows is
+alternatives are [`cli-design.md`](cli-design.md#linking-units-to-one-memory-the-provider-recipe); what follows is
 the layout and the behaviour a caller sees.
 
 ### N1. The header and the protocol

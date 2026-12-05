@@ -89,8 +89,7 @@ for (const rel of CASES_LIST) {
 
         // (a) optimized is a valid, non-empty module. Not compared with the plain build's
         // size: that build already drops unreachable functions, so `-O`'s inlining can make
-        // a small program larger than it (DECISIONS.md, "A plain build drops the functions no
-        // root reaches").
+        // a small program larger than it.
         if (sizeOf(opt) <= 0) throw new Error(`${rel}: -O produced an empty module`);
 
         // (b)+(c) wasmtime loads it and it behaves identically to the source.

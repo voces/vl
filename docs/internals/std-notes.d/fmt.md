@@ -1,6 +1,6 @@
 ## `std:fmt`
 
-- **`toString` replaced an ambient builtin, by owner ruling** (DECISIONS.md). The compiler
+- **`toString` replaced an ambient builtin, by owner ruling** ([spec STD2.3](../../spec/std.md#std2-3)). The compiler
   once carried a builtin of that name over `i32 | boolean`; retiring it lost no capability
   (this domain is a strict superset) and bought the UFCS spelling, since builtins are not
   `self`-first. Because std has no deprecation story the compiler pays for the break with
@@ -27,8 +27,8 @@
   **RUNS**, so by the old note's own instruction `bnLen` and the untrimmed limbs are now
   removable. That is a code change, not a comment one, and is left for whoever wants it.
 - **`parseI32`'s `as! i32` is correct twice over.** The bounds refused everything outside
-  i32 first; and since the 2026-09-02 numeric-`as` ruling (DECISIONS.md §"Numeric `as` to
-  an INTEGER target is exact-or-fail under the trio") an `i64 -> i32` `as!` is
+  i32 first; and since the 2026-09-02 numeric-`as` ruling
+  ([spec E8.1](../../spec/expressions.md#e8-1)) an `i64 -> i32` `as!` is
   exact-or-fail rather than a wrap, so an out-of-range value would TRAP rather than
   silently wrap. Moving the cast in front of the check would turn the null channel's job
   into an abort. (Until that ruling landed the comment there read "`as i32` is an unchecked

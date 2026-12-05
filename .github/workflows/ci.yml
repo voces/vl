@@ -11,7 +11,7 @@ on:
   # A manual run, or ci-bisect.yml's: `sha` runs this workflow on that master commit instead of
   # master's head (every checkout takes it), and `bisect` names the red master push it bisects.
   # master-fast.yml runs this workflow per master push with `fast`: seed, `ci` and the cheap
-  # `checks` rows only (coordinator ruling, 2026-12-05; merge-queue.md, master CI).
+  # `checks` rows only (coordinator ruling, 2026-12-05; coordinator.md, Master CI).
   workflow_call:
     inputs:
       sha:
@@ -116,11 +116,22 @@ jobs:
         if: steps.docs_check.outputs.docs_only == 'true'
         with:
           node-version: 22
+      # The list's `*.test.vl` files need the native host and a seed: the published ones
+      # (`seed-latest`, scripts/fetch-host.sh and fetch-seed.sh) download in seconds, and a
+      # docs-only change moves neither the compiler nor the host.
       - name: Doc checks (docs-only change)
         if: steps.docs_check.outputs.docs_only == 'true'
         run: |
-          deno test --preload tests/support/signal_guard.ts -A --no-check --parallel $(grep -v '^#' .github/docs-checks.txt | grep -v '^tests/node/')
+          deno test --preload tests/support/signal_guard.ts -A --no-check --parallel $(grep -v '^#' .github/docs-checks.txt | grep -v '^tests/node/' | grep -v '\.test\.vl$')
           node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test $(grep '^tests/node/' .github/docs-checks.txt)
+          vl=$(grep -v '^#' .github/docs-checks.txt | grep '\.test\.vl$' || true)
+          if [ -n "$vl" ]; then
+            scripts/fetch-host.sh && scripts/fetch-seed.sh
+            # shellcheck disable=SC2086  # one argument per file
+            VL_STD="$PWD/std" scripts/vl-host/target/release/vl test $vl --compiler build/vl-compiler.wasm
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
 
       # The LSP bundle is built with esbuild on Node (`npm run lsp:build`), so Node +
       # node_modules are needed for that step.
@@ -242,8 +253,8 @@ jobs:
       engine: ${{ steps.ir.outputs.engine }}
       release: ${{ steps.ir.outputs.release }}
     steps:
-      # The seed's compiled forms live in a private cache outside the checkout (DECISIONS.md,
-      # "The seed sidecar lives only in the user's private cache"); the seed cache steps save it.
+      # The seed's compiled forms live in a private cache outside the checkout
+      # (docs/internals/cli-design.md); the seed cache steps save it.
       - name: Seed cache location
         run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
 
@@ -404,7 +415,7 @@ jobs:
       # The working seed every later job compiles with is the published form of the proven
       # fixpoint (`--optimized`: binaryen 130 `-O`, inlining off, refused unless it compiles the
       # compiler back to the fixpoint byte for byte); the ratchets read the fixpoint beside it
-      # (DECISIONS.md, "The published seed is binaryen `-O` without inlining"). The oracle job
+      # (docs/architecture/README.md#6-bootstrap-and-the-seed). The oracle job
       # runs on the working seed, so the V8 stack bound the entry names is re-proven there.
       - name: Cache native binaryen
         if: steps.verdict.outputs.heavy == 'true'
