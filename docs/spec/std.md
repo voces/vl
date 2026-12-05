@@ -7,9 +7,16 @@ It does not restate std's API. Each module's own source is the contract for that
 ## <a id="std1"></a>STD1. What std is
 
 <a id="std1-1"></a>**STD1.1** std is a set of VL modules that ship inside the `vl` binary. A program reaches
-one by importing from `std:<name>`. Nothing in std is in scope without an import: there is
-no prelude ([modules.md §M5.3](modules.md#m5-3)). A `std:` name that is not one of the modules in STD3 is
-refused.
+one by importing from `std:<name>`. There is no prelude: a free std name is in scope only when
+imported ([modules.md §M5.3](modules.md#m5-3)). A method call resolves further: on a value of a named std type in
+that type's declaring module ([modules.md §M5.4](modules.md#m5-4)), and, **[planned]**, on a list or a string
+in its home module, `std:array` or `std:str` ([STD1.3](#std1-3)). A `std:` name that is not one of the
+modules in STD3 is refused.
+
+std holds the stable promises. Compiler-provided mechanism that VL cannot express is not std: it
+is the `__name__` intrinsics, planned to move to the unstable module `vl:intrinsics`, which std
+wraps where it adds a contract and re-exports where it does not; the ambient set is planned to
+shrink to the language's own names ([modules.md §M5.3](modules.md#m5-3); [DECISIONS.md §"The intrinsic surface"](../../DECISIONS.md#the-intrinsic-surface-coordinator-rulings-2026-12-05-one-owner-direction)).
 
 ```vl
 import { join, split } from "std:str"
@@ -26,12 +33,25 @@ import { x } from "std:nope"   // refused: Cannot resolve import "std:nope"
 
 <a id="std1-2"></a>**STD1.2** std is ordinary VL. Its functions are called, imported, renamed on import and
 re-exported like any module's ([modules.md](modules.md)). An export whose first parameter is `self` is
-called as a method only where it is imported, because a method call resolves only names in
-scope ([expressions.md §E11.4](expressions.md#e11-4), [modules.md §M5.4](modules.md#m5-4)).
+called as a method where it is in scope, on a value of the named type its module declares, and,
+**[planned]**, on a list or a string from its home module ([expressions.md §E11.4](expressions.md#e11-4),
+[modules.md §M5.4](modules.md#m5-4)).
 
 ```vl
-print("a,b".split(","))   // refused: 'split' is not imported
+import { Buffer } from "std:buffer"
+
+const b = Buffer(8)
+b.storeI32(0, 7)
+print(b.loadI8(0)) // prints 7
 ```
+
+```vl
+// diverges: D18522
+print("a,b".split(",").length) // prints 2
+```
+
+> Status: a list's or a string's std method needs its import today: `"a,b".split(",")` is refused,
+> "'split' is not imported" (D18522).
 
 ```vl
 import { split } from "std:str"
@@ -41,8 +61,8 @@ print("x;y".split(";").length) // prints 2
 
 > Ruling: owner 2026-09-02, [DECISIONS.md §"UFCS is never implicit"](../../DECISIONS.md#ufcs-is-never-implicit-the-compiler-resolves-xf-only-against-names-in-scope-the-lsp-surfaces-the-import-owner-2026-09-02).
 
-<a id="std1-3"></a>**STD1.3** The names that need no import (`print`, `__trap__` and the rest of the ambient
-set, [modules.md §M5.3](modules.md#m5-3)) are not std. Neither are the built-in methods on lists, strings,
+<a id="std1-3"></a>**STD1.3** The names that need no import (`print` and the rest of the ambient set,
+[modules.md §M5.3](modules.md#m5-3)) are not std, and neither are the `__name__` intrinsics such as `__trap__`. Neither are the built-in methods on lists, strings,
 maps and sets. The ruled set is storage operations only; today's built-in storage set is
 `push`, `pop`, `clear`, `length`, indexing, and the map and set operations. Every other
 operation on a built-in type is a std function. A free call needs its import. A method call on a
@@ -89,10 +109,11 @@ use, and `vl std --hash` names it.
 
 <a id="std2-3"></a>**STD2.3** std has no deprecation mechanism: no annotation marks a name as going away, and
 no version keeps an old name alive. A std name is expected to stay, except as [STD3.4](#std3-4) says. When one has been
-removed, the compiler refuses the old spelling with a message that names the replacement.
+removed, the compiler refuses the old spelling with a message that names the replacement, as a
+migration note that is itself removed at v1 ([diagnostics.md](diagnostics.md)).
 
 ```vl
-print(toString(42))   // refused: undeclared identifier 'toString' — `toString` is not a builtin any more
+print(toString(42))   // refused: undeclared identifier 'toString'
 ```
 
 ```vl

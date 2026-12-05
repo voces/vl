@@ -34,6 +34,16 @@ function f(xs: (i32 | null)[], i: i32): i32 {
 }
 ```
 
+**[planned]** A computed index narrows too, as part of the IR narrowing work: when the index is a
+literal, a `const`, or a `let` not reassigned between the test and the read. The narrowing ends at
+any write to the container at any index, at a rebinding of the container, and at a call that may
+write it; `m[k]` on a map follows the same rule.
+
+> Ruling: owner 2026-12-05, (a), answering "[N1.1](#n1-1): do we have plans to support computed indexes
+> (as much as feasible)?".
+
+> Status: not built (D18526); the refused example above is today's behaviour.
+
 <a id="n1-2"></a>**N1.2** A narrowing changes the type a place READS at. It never changes what the place
 accepts: a write is checked against the declared type ([N4.1](#n4-1)).
 
@@ -217,6 +227,10 @@ print(y)
 
 <a id="n3-4"></a>**N3.4** A chain of `if` and `else if` whose tests leave the tested place no member has no
 path past its last branch. A function may end in such a chain without a final value.
+Writing the last test explicitly, rather than a bare `else`, is the exhaustive spelling: adding a
+member to the union makes the chain fail to compile, where an `else` would silently take the new
+member. No lint discourages it, and a test that narrowing has already decided costs nothing at
+run time (**[planned]**, D18527).
 
 ```vl
 type A = { kind: "a", n: i32 }
@@ -224,6 +238,10 @@ type B = { kind: "b" }
 function f(u: A | B): i32 { return if u is A { u.n } else if u is B { 0 } }
 print(f({ kind: "a", n: 3 })) // prints 3
 ```
+
+> Ruling: coordinator 2026-12-05: no lint against the explicit final test.
+
+> Status: the decided test is still emitted as a tag compare and branch (D18527).
 
 <a id="n3-5"></a>**N3.5** Inside `if k.length > 0` or `while k.length > 0` (also `!= 0`, `>= 1` and
 `0 < k.length`), the first `k.pop()` has the element type, not `T | null`. A second pop, or
