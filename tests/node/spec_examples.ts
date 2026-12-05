@@ -15,6 +15,9 @@
 // removed, and the number of marks may only fall (MAX_DIVERGES). The independent oracle runs the
 // same examples in tests/node/oracle_smoke.ts. No assertion library, per CLAUDE.md.
 //
+// A second test holds the spec's anchors and links: every rule has a unique anchor, every link
+// resolves, and no rule reference is left unlinked (scripts/spec-links.ts writes them).
+//
 // Run: node --test tests/node/spec_examples.ts
 
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
@@ -22,6 +25,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { COMPILER, exec, ROOT, SKIP, VL } from "./support/vl.ts";
+import { problems } from "../../scripts/spec-links.ts";
 
 // The number of `// diverges:` marks in docs/spec. It may only fall: lower it with the PR that
 // removes a mark.
@@ -177,4 +181,9 @@ test("spec: every docs/spec example does what it says on the native vl", { skip:
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("spec: every rule has one anchor and every cross-reference is a link that resolves", () => {
+  const p = problems();
+  if (p.length) throw new Error(`want no anchor or link problems in docs/spec, got ${p.length}:\n` + p.join("\n"));
 });

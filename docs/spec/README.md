@@ -61,6 +61,14 @@ rule. The status line records the gap and does not relax the rule.
 `Open question:` and states what the compiler does today. The question is collected in
 OPEN-QUESTIONS.md with options and a recommendation. The spec does not answer it.
 
+**Rule ids and links.** A rule's id (`T4.6`) is stable, and so is its anchor
+(`types.md#t4-6`), which every rule and section carries. Every
+cross-reference is a link: a rule id, a chapter name, and a DECISIONS.md section citation where the
+section has a heading. The spec links only within itself and to DECISIONS.md; documents about the
+compiler link into the spec, not the other way. `node scripts/spec-links.ts` writes the anchors and
+links, and the spec test reds on a duplicate anchor, a link that resolves to nothing, or a rule
+reference left unlinked.
+
 **Sources, in order of authority.** The order is:
 
 1. Rulings, the owner's or the coordinator's.
