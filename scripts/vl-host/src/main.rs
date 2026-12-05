@@ -4815,7 +4815,7 @@ fn shortest_sci(v: f64) -> String {
 }
 
 /// `shortest_sci` at f32's own precision: the fewest digits that read back as the same f32,
-/// then the closest, then the even last digit (D18496).
+/// then the closest, then the even last digit (unfiled: D18496).
 fn shortest_sci32(v: f32) -> String {
     let shortest = format!("{:e}", v);
     let mant = shortest.split('e').next().unwrap_or("");
@@ -6890,7 +6890,7 @@ fn instantiate_program(
     linker.func_wrap("imports", "__print_f64__", move |v: f64| {
         palette.emit(&s, &js_number_to_string(v))
     })?;
-    // f32: the same rule at the f32's own width (D18496); the JS hosts render it alike
+    // f32: the same rule at the f32's own width (unfiled: D18496); the JS hosts render it alike
     // (`compiler/vlHostImports.ts`, `renderF32`).
     let s = sink.clone();
     linker.func_wrap("imports", "__print_f32__", move |v: f32| {

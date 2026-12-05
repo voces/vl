@@ -1,5 +1,5 @@
 // `Number::toString` for an f32 held exactly in a JS number: the shortest digits that read back
-// as the same f32, the closest of them, then the even last digit (D18496). A candidate is
+// as the same f32, the closest of them, then the even last digit (unfiled: D18496). A candidate is
 // accepted by an exact rational test against the f32's rounding interval, never by rounding
 // through f64, so the result matches the native host's `js_f32_to_string` byte for byte.
 // `scripts/vl-host/src/engine_shim.mjs` carries the same function for the node engine.

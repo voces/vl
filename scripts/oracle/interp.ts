@@ -488,7 +488,7 @@ const BUILTIN_TY = new Set([...NUMERIC, "boolean", "string", "void", "never", "a
 const WIDENS: Record<string, string[]> = { i32: ["i64", "f64"], f32: ["f64"] };
 const ANY: Ty = { k: "name", name: "any", args: [] };
 
-// An f32 renders at its own width (lexical.md L7.3b; D18496): its exact decimal rounded
+// An f32 renders at its own width (lexical.md L7.3a; unfiled: D18496): its exact decimal rounded
 // half-even to the fewest digits whose f32 rounding is the value, then a neighbour where the
 // rounded one falls in the narrower gap below a power of two. Independent of the hosts' test.
 const f32dv = new DataView(new ArrayBuffer(8));
@@ -4911,9 +4911,9 @@ const STD: Record<string, Record<string, (a: Val[], c: Interp) => Val>> = {
   },
   "std:fmt": {
     toString: (a: Val[], c: Interp) => {
-      const v0 = num(a[0]);
-      // Its parameter is `i32 | i64 | boolean | f64`: an f32 argument widens to the f64 arm.
-      const v = v0 instanceof Flt && v0.w === 32 ? toKind(v0, "f64") : v0;
+      const v = num(a[0]);
+      // Its parameter is `i32 | i64 | boolean | f64 | f32`: a float renders at its own width.
+      if (v instanceof Flt && v.w === 32) return showF32(v.v);
       if (!(typeof v === "number" || typeof v === "bigint" || typeof v === "boolean" || (v instanceof Flt && v.w === 64))) {
         throw new TypeFault("toString of " + show(v));
       }
