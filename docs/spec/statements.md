@@ -22,7 +22,8 @@ print("end")
 statement, and its value is discarded.
 
 ```vl
-const a = 1; const b = 2; print(a + b)   // prints 3
+const a = 1 // prints 3
+const b = 2; print(a + b)
 ```
 
 <a id="s1-3"></a>**S1.3** `return` is valid only inside a function. At the top level, directly or inside a
@@ -46,7 +47,7 @@ the value it holds can still be written.
 ```vl
 const p = { x: 1 }
 p.x = 5
-print(p.x)   // prints 5
+print(p.x) // prints 5
 ```
 
 ```vl
@@ -61,7 +62,7 @@ function f(n: i32): i32 {
   n = n * 2
   return n
 }
-print(f(4))   // prints 8
+print(f(4)) // prints 8
 ```
 
 <a id="s2-2"></a>**S2.2** A binding's type is its annotation when it has one, and otherwise its initialiser's
@@ -81,7 +82,7 @@ function f(c: boolean): i32 {
   if c { x = 1 } else { x = 2 }
   return x
 }
-print(f(true))   // prints 1
+print(f(true)) // prints 1
 ```
 
 ```vl
@@ -105,7 +106,7 @@ into it, within the kind its literal is spelled in ([types.md §T2.5](types.md#t
 ```vl
 const N = 7
 const f: f64 = N
-print(f / 2.0)   // prints 3.5
+print(f / 2.0) // prints 3.5
 ```
 
 ```vl
@@ -153,7 +154,7 @@ A `const` initialised by a bare literal is the exception: every read of it is th
 ([S2.4](#s2-4)), so it may be read above its declaration.
 
 ```vl
-print(k)   // prints 4
+print(k) // prints 4
 const k = 4
 ```
 
@@ -162,7 +163,7 @@ called before that binding's initialiser has run, the read traps and names the b
 
 ```vl
 function f(): i32 { return k + 1 }
-print(f())   // traps: `k` read before its initializer ran (line 3), via f
+print(f()) // traps: `k` read before its initializer ran (line 3), via f
 const k = [1, 2].length
 ```
 
@@ -177,9 +178,9 @@ The parameters of a function and the bindings directly in its body are one scope
 const x = 1
 if true {
   const x = "s"
-  print(x)   // prints s
+  print(x) // prints s
 }
-print(x)     // prints 1
+print(x) // prints 1
 ```
 
 ```vl
@@ -207,9 +208,11 @@ an empty block, and the empty record is written `({})`.
 
 ```vl
 function f() {
-  { print(1) }
+  {
+    print(1)
+  }
 }
-f()   // prints 1
+f() // prints 1
 ```
 
 ```vl
@@ -238,7 +241,13 @@ closing brace, on the same line or the next.
 
 ```vl
 const n = 2
-if n == 1 { print("a") } else if n == 2 { print("b") } else { print("c") }   // prints b
+if n == 1 {
+  print("a") // prints b
+} else if n == 2 {
+  print("b")
+} else {
+  print("c")
+}
 ```
 
 ```vl
@@ -260,7 +269,7 @@ is no `do … while`.
 ```vl
 let n = 0
 while n < 3 { n += 1 }
-print(n)   // prints 3
+print(n) // prints 3
 ```
 
 <a id="s5-2"></a>**S5.2** `for i in a to b { … }` counts `i` from `a` to `b` inclusive. `a until b` stops
@@ -268,9 +277,15 @@ before `b`. `step s` sets the increment, which may be negative. The bounds and t
 are `i32`, and each is evaluated once, before the first iteration.
 
 ```vl
-for i in 0 until 3 { print(i) }          // prints 0, 1, 2
-for i in 0 to 6 step 2 { print(i) }      // prints 0, 2, 4, 6
-for i in 3 to 0 step -1 { print(i) }     // prints 3, 2, 1, 0
+for i in 0 until 3 {
+  print(i) // prints 0, 1, 2
+}
+for i in 0 to 6 step 2 {
+  print(i) // prints 0, 2, 4, 6
+}
+for i in 3 to 0 step -1 {
+  print(i) // prints 3, 2, 1, 0
+}
 ```
 
 ```vl
@@ -291,7 +306,7 @@ for i in 3 to 0 { print(i) }   // refused: this range never runs: `3 to 0` count
 ```vl
 const xs = [1]
 for i in 3 until xs.length { print(i) }
-print("done")   // prints done
+print("done") // prints done
 ```
 
 > Ruling: [DECISIONS.md §"A CONSTANT range that cannot run is refused; a computed one still
@@ -300,7 +315,7 @@ print("done")   // prints done
 
 ```vl
 for i in 2 until 2 { print(i) }
-print("done")   // prints done
+print("done") // prints done
 ```
 
 <a id="s5-4"></a>**S5.4** A range's variable is a fresh binding for each iteration. The body may assign it,
@@ -319,7 +334,9 @@ for i in 0 to 5 {
 read at every step, so an element pushed during the walk is visited.
 
 ```vl
-for x, i in [10, 20] { print(x + i) }   // prints 10, 21
+for x, i in [10, 20] {
+  print(x + i) // prints 10, 21
+}
 ```
 
 The element variable may be assigned. The assignment does not write the list.
@@ -353,7 +370,7 @@ const m = Map<string, i32>()
 m.set("a", 1)
 m.set("b", 2)
 for k in m { m.delete(k) }
-print(m.length)   // prints 0
+print(m.length) // prints 0
 ```
 
 > Ruling: owner 2026-09-24 (a), [DECISIONS.md §"Deleting from a map while walking it is
@@ -362,7 +379,9 @@ print(m.length)   // prints 0
 <a id="s5-7"></a>**S5.7** `for c in s` over a `string` walks its code points, each an `i32`.
 
 ```vl
-for c in "ab" { print(c) }   // prints 97, 98
+for c in "ab" {
+  print(c) // prints 97, 98
+}
 ```
 
 <a id="s5-8"></a>**S5.8** A loop variable, and a binding declared in a loop body, is a new binding in each
@@ -371,8 +390,8 @@ iteration. A closure created in one iteration keeps that iteration's value.
 ```vl
 const fs: (() => i32)[] = []
 for i in 0 to 2 { fs.push(() => i) }
-print(fs[0]())   // prints 0
-print(fs[2]())   // prints 2
+print(fs[0]()) // prints 0
+print(fs[2]()) // prints 2
 ```
 
 > Ruling: owner 2026-09-24 (a), [DECISIONS.md §"Closures capture variables by reference"](../../DECISIONS.md#closures-capture-variables-by-reference-owner-ruling-2026-09-24--d2339)
@@ -454,7 +473,7 @@ const xs = [3, 12, 40]
 const found = for x in xs {
   if x > 10 { break x }
 }
-print(found)   // prints 12
+print(found) // prints 12
 ```
 
 ```vl
@@ -463,7 +482,7 @@ const v: i32 = while true {
   i += 1
   if i == 4 { break i * 2 }
 }
-print(v)   // prints 8
+print(v) // prints 8
 ```
 
 ```vl
@@ -487,10 +506,10 @@ a block. `s` is evaluated once.
 let n = 0
 function next(): i32 { n += 1; return n }
 match next() {
-  1 => print("one"),
-  _ => print("other"),
+  1 => print("one")
+  _ => print("other")
 }
-print(n)   // prints one, 1
+print(n) // prints one, 1
 ```
 
 <a id="s7-2"></a>**S7.2** The scrutinee is a union, an integer, a string or a `boolean` ([types.md §T3.2](types.md#t3-2)). A
@@ -501,12 +520,12 @@ literal named twice is an error.
 ```vl
 function f(s: string): i32 {
   return match s {
-    "a" => 1,
-    "b" | "c" => 2,
-    _ => 0,
+    "a" => 1
+    "b" | "c" => 2
+    _ => 0
   }
 }
-print(f("c"))   // prints 2
+print(f("c")) // prints 2
 ```
 
 ```vl
@@ -538,11 +557,11 @@ print(f(true))   // prints 1
 type K = "a" | "b" | "c"
 function f(k: K): i32 {
   return match k {
-    "a" => 1,
-    "b" | "c" => 2,
+    "a" => 1
+    "b" | "c" => 2
   }
 }
-print(f("c"))   // prints 2
+print(f("c")) // prints 2
 ```
 
 ```vl
@@ -565,21 +584,21 @@ type Quit = { kind: "q" }
 type Cmd = Move | Quit
 function f(c: Cmd): i32 {
   return match c {
-    Move{x, y: b} => x + b,
-    Quit => 0,
+    Move{x, y: b} => x + b
+    Quit => 0
   }
 }
-print(f({ kind: "m", x: 2, y: 5 }))   // prints 7
+print(f({ kind: "m", x: 2, y: 5 })) // prints 7
 ```
 
 ```vl
 function f(x: i32 | null): i32 {
   return match x {
-    null => 0,
-    i32 => x + 1,
+    null => 0
+    i32 => x + 1
   }
 }
-print(f(4))   // prints 5
+print(f(4)) // prints 5
 ```
 
 <a id="s7-5"></a>**S7.5** Over an `i32` or `i64` scrutinee the patterns are integer literals of its type,
@@ -588,14 +607,14 @@ negative ones included, and the `_` arm is required. `0x10` and `16` are the sam
 ```vl
 function f(n: i32): string {
   return match n {
-    0x10 => "sixteen",
-    1 | 2 => "small",
-    -1 => "neg",
-    _ => "other",
+    0x10 => "sixteen"
+    1 | 2 => "small"
+    -1 => "neg"
+    _ => "other"
   }
 }
-print(f(16))   // prints sixteen
-print(f(-1))   // prints neg
+print(f(16)) // prints sixteen
+print(f(-1)) // prints neg
 ```
 
 ```vl
@@ -616,12 +635,12 @@ const MAGIC = 7
 const ROOT = 9
 function f(n: i32): string {
   return match n {
-    MAGIC => "magic",
-    ROOT => "root",
-    _ => "?",
+    MAGIC => "magic"
+    ROOT => "root"
+    _ => "?"
   }
 }
-print(f(9))   // prints root
+print(f(9)) // prints root
 ```
 
 ```vl
@@ -647,36 +666,36 @@ example below.
 ```vl
 function f(n: i32): i32 {
   return match n {
-    16 => 1,
-    0x10 => 2,   // warns: redundant match arm: `0x10` is already covered
-    _ => 3,
+    16 => 1
+    0x10 => 2 // warns: redundant match arm: `0x10` is already covered
+    _ => 3
   }
 }
-print(f(16))   // prints 1
+print(f(16)) // prints 1
 ```
 
 ```vl
 function f(n: i32): i32 {
   return match n {
-    _ => 0,
+    _ => 0
     // diverges: D18491
-    1 => 1,   // warns: redundant match arm
+    1 => 1 // warns: redundant match arm
   }
 }
-print(f(1))   // prints 0
+print(f(1)) // prints 0
 ```
 
 ```vl
 type D = "a" | "b"
 function f(d: D): i32 {
   return match d {
-    "a" => 1,
-    "b" => 2,
+    "a" => 1
+    "b" => 2
     // diverges: D18509
-    _ => 3,   // warns: unreachable
+    _ => 3 // warns: unreachable
   }
 }
-print(f("a"))   // prints 1
+print(f("a")) // prints 1
 ```
 
 > Status: an arm after `_` is refused, "unreachable match arm — the `_` wildcard must be the last
@@ -710,7 +729,7 @@ function f(): i32 {
   return 1
   print("never")
 }
-print(f())   // prints 1
+print(f()) // prints 1
 ```
 
 <a id="s8-2"></a>**S8.2** A call to `__trap__()`, or to a function whose result is `never` (a declaration, an
@@ -725,7 +744,7 @@ function g(x: i32 | null): i32 {
   if x == null { fail("no") }
   return x
 }
-print(g(3))   // prints 3
+print(g(3)) // prints 3
 ```
 
 ```vl
@@ -751,7 +770,7 @@ function outer(n: i32): i32 {
   function add(k: i32): i32 { return base + k }
   return add(n)
 }
-print(outer(5))   // prints 15
+print(outer(5)) // prints 15
 ```
 
 ```vl
@@ -760,7 +779,7 @@ function outer(): i32 {
   function g(): i32 { return 1 }
   return r
 }
-print(outer())   // prints 1
+print(outer()) // prints 1
 ```
 
 ```vl
@@ -770,7 +789,7 @@ function outer(): i32 {
   function g(): i32 { return x }
   return r
 }
-print(outer())   // traps: `x` read before its initializer ran (line 3), via g
+print(outer()) // traps: `x` read before its initializer ran (line 3), via g
 ```
 
 ```vl
@@ -795,7 +814,7 @@ function f(): string {
   const p: P = { s: "in" }
   return p.s
 }
-print(f())   // prints in
+print(f()) // prints in
 ```
 
 > Ruling: owner 2026-09-02, [DECISIONS.md §"A `type` declared in a function body is legal and

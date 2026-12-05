@@ -12,8 +12,9 @@ no prelude ([modules.md §M5.3](modules.md#m5-3)). A `std:` name that is not one
 refused.
 
 ```vl
-import { split, join } from "std:str"
-print(join(split("a,b,c", ","), "-"))   // prints a-b-c
+import { join, split } from "std:str"
+
+print(join(split("a,b,c", ","), "-")) // prints a-b-c
 ```
 
 ```vl
@@ -34,7 +35,8 @@ print("a,b".split(","))   // refused: 'split' is not imported
 
 ```vl
 import { split } from "std:str"
-print("x;y".split(";").length)   // prints 2
+
+print("x;y".split(";").length) // prints 2
 ```
 
 > Ruling: owner 2026-09-02, [DECISIONS.md §"UFCS is never implicit"](../../DECISIONS.md#ufcs-is-never-implicit-the-compiler-resolves-xf-only-against-names-in-scope-the-lsp-surfaces-the-import-owner-2026-09-02).
@@ -47,8 +49,9 @@ operation on a built-in type is a std function and needs its import.
 
 ```vl
 import { includes } from "std:array"
+
 const xs = [1, 2, 3]
-print(xs.includes(2))   // prints true
+print(xs.includes(2)) // prints true
 ```
 
 > Ruling: owner 2026-10-03 (A′, answering sunpa SP-003), recorded in
@@ -91,7 +94,8 @@ print(toString(42))   // refused: undeclared identifier 'toString' — `toString
 
 ```vl
 import { toString } from "std:fmt"
-print(toString(42) + "!")   // prints 42!
+
+print(toString(42) + "!") // prints 42!
 ```
 
 > Ruling: [DECISIONS.md §"`toString` is std's name, not the compiler's — the ambient
@@ -104,15 +108,21 @@ caller narrows with `is`. A trap inside std is a bug in the program, for example
 out of range, or a bug in std.
 
 ```vl
-import { readTextFile, IoError, errnoName } from "std:fs"
+import { IoError, errnoName, readTextFile } from "std:fs"
+
 const r = readTextFile("no/such/file.txt")
-if r is IoError { print(errnoName(r.code)) } else { print(r) }   // prints ENOENT (no such file or directory)
+if r is IoError {
+  print(errnoName(r.code)) // prints ENOENT (no such file or directory)
+} else {
+  print(r)
+}
 ```
 
 ```vl
 import { parseI32 } from "std:fmt"
-print(parseI32("42") ?? -1)   // prints 42
-print(parseI32("4x") ?? -1)   // prints -1
+
+print(parseI32("42") ?? -1) // prints 42
+print(parseI32("4x") ?? -1) // prints -1
 ```
 
 > Ruling: owner 2026-07-26, `docs/error-handling-design.md` (errors as values: `T | null`
@@ -123,9 +133,16 @@ also exports that type, so one import is enough to narrow the result. `std:env`,
 `std:process` and `std:args` re-export the error types of their results this way.
 
 ```vl
-import { getEnv, IoError } from "std:env"
+import { IoError, getEnv } from "std:env"
+
 const v = getEnv("VL_SPEC_UNSET_NAME")
-if v is IoError { print(v.code) } else if v == null { print("unset") } else { print(v) }   // prints unset
+if v is IoError {
+  print(v.code) // prints unset
+} else if v == null {
+  print("unset")
+} else {
+  print(v)
+}
 ```
 
 > Source: the std review rubric, `docs/internals/std-api-review.md` §3 ("Can the
@@ -172,8 +189,9 @@ disjoint. A program may import both, and a method call picks by the receiver.
 ```vl
 import { lastIndexOf } from "std:str"
 import { lastIndexOf } from "std:array"
-print("abcb".lastIndexOf("b"))   // prints 3
-print([1, 2, 1].lastIndexOf(1))  // prints 2
+
+print("abcb".lastIndexOf("b"))  // prints 3
+print([1, 2, 1].lastIndexOf(1)) // prints 2
 ```
 
 > Ruling: owner 2026-10-07 (O1), receiver overloading; [modules.md §M5.1](modules.md#m5-1).
@@ -183,7 +201,8 @@ is `std:str`'s `split` ([modules.md §M4.5](modules.md#m4-5)).
 
 ```vl
 import { split } from "std:fmt"
-print(split("a b", " ").length)   // prints 2
+
+print(split("a b", " ").length) // prints 2
 ```
 
 A second name for one operation is not kept: `std:fmt`'s `padLeft`, the older spelling of
@@ -203,11 +222,12 @@ whatever bytes are there. The views, `window`, `storeBytes` and `loadBytes` chec
 trap. `bufferRelease(mark)` invalidates every buffer made after `mark`.
 
 ```vl
-import { Buffer, storeI32, loadI32 } from "std:buffer"
+import { Buffer, loadI32, storeI32 } from "std:buffer"
+
 const b = Buffer(8)
 storeI32(b, 4, 42)
-print(loadI32(b, 4))   // prints 42
-print(b.length)        // prints 8
+print(loadI32(b, 4)) // prints 42
+print(b.length)      // prints 8
 ```
 
 > Source: the `std:buffer` module header.

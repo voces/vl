@@ -15,9 +15,9 @@ An example's `// warns:`, `// info:` or `// hint:` comment quotes the start of t
 and no error builds and runs.
 
 ```vl
-let a = 4                // info: `a` is never reassigned
-const b: i32 = a * 2     // hint: redundant type annotation
-print(b)                 // prints 8
+let a = 4            // info: `a` is never reassigned
+const b: i32 = a * 2 // hint: redundant type annotation
+print(b)             // prints 8
 ```
 
 <a id="d1-2"></a>**D1.2** The severities mean:
@@ -115,14 +115,14 @@ program that was legal.
 
 ```vl
 function f(a: i32) {
-  let b = a              // info: `b` is never reassigned
+  let b = a // info: `b` is never reassigned
   if b > 0 {
-    let b = 2            // warns: `b` shadows the `b` declared at 2:7
+    let b = 2 // warns: `b` shadows the `b` declared at 2:7
     return b
   }
   return b
 }
-print(f(1))              // prints 2
+print(f(1)) // prints 2
 ```
 
 <a id="d3-2"></a>**D3.2** A name that starts with `_` is intentionally unused. An unused variable or
@@ -130,10 +130,10 @@ function so named gets a hint instead of a warning.
 
 ```vl
 function f() {
-  let _a = 1             // hint: Intentionally-unused variable `_a`
+  let _a = 1 // hint: Intentionally-unused variable `_a`
   return 0
 }
-print(f())               // prints 0
+print(f()) // prints 0
 ```
 
 <a id="d3-3"></a>**D3.3** A redundant-type hint is not reported on an exported declaration. The
@@ -141,8 +141,9 @@ annotations of an export are its API.
 
 ```vl
 export function f(): i32 { return 1 }
-function g(): i32 { return 2 }   // hint: redundant type annotation: `g` is inferred as `i32`
-print(f() + g())          // prints 3
+// hint (on the next line): redundant type annotation: `g` is inferred as `i32`
+function g(): i32 { return 2 }
+print(f() + g()) // prints 3
 ```
 
 <a id="d3-4"></a>**D3.4** A range with `step 0` is a check error, not a finding ([statements.md §S5.3](statements.md#s5-3)), and it
@@ -156,7 +157,7 @@ flag every severity is shown; with it, only the gate's severity and the ones abo
 
 ```vl
 let x = 3
-print(x)   // prints 3
+print(x) // prints 3
 ```
 
 `vl check` on this program shows one info and exits 0. `vl check --severity info` exits 1.
@@ -214,7 +215,8 @@ exits with `code`. Output printed before the call is kept.
 
 ```vl
 import { exit } from "std:process"
-print(1)   // prints 1
+
+print(1) // prints 1
 exit(5)
 print(2)
 ```
@@ -229,8 +231,8 @@ the engine's reason, the VL source frames from innermost out, and a note in word
 
 ```vl
 function f(a: i32, b: i32): i32 { return a / b }
-print(1)          // prints 1
-print(f(4, 0))    // traps: integer divide by zero
+print(1)       // prints 1
+print(f(4, 0)) // traps: integer divide by zero
 ```
 
 Expected absence is a value, not a trap: a lookup that can miss returns `T | null`, and a
@@ -255,7 +257,7 @@ zero) is a warning (`divide-by-zero`): "dividing by `0.0` gives Infinity or NaN"
 or computed divisor never warns, and `std:math`'s `INFINITY` and `NAN` spell the values.
 
 ```vl
-print(1.0 / 0.0)   // prints Infinity
+print(1.0 / 0.0) // prints Infinity
 ```
 
 > Ruling: owner 2026-11-15 (lane O's spec question 9): the float zero-divisor warning.

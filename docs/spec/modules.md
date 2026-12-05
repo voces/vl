@@ -368,9 +368,9 @@ are the floor std is written on. They are visible to every program, and std is t
 supported way to reach what they do.
 
 ```vl
-print(sqrt(9.0))    // prints 3
-print(popcnt(7))    // prints 3
-print(divU(-2, 2))  // prints 2147483647
+print(sqrt(9.0))   // prints 3
+print(popcnt(7))   // prints 3
+print(divU(-2, 2)) // prints 2147483647
 ```
 
 ```vl
@@ -379,7 +379,8 @@ print(trim(" a "))   // refused: undeclared identifier 'trim' — `trim` is expo
 
 ```vl
 import { trim } from "std:str"
-print(trim(" a "))   // prints a
+
+print(trim(" a ")) // prints a
 ```
 
 > Ruling: owner 2026-10-07, O7, [DECISIONS.md §"No prelude: every library name is imported"](../../DECISIONS.md#no-prelude-every-library-name-is-imported-owner-ruling-o7-2026-10-07).
@@ -390,9 +391,9 @@ type, as any inner binding does. After the scope ends the ambient name is visibl
 ```vl
 function f(): i32 {
   const print = (x: i32): i32 => x + 100
-  return print(3)          // calls the lambda
+  return print(3) // calls the lambda
 }
-print(f())          // prints 103
+print(f()) // prints 103
 ```
 
 A declaration named like a compiler intrinsic is refused: `function __trap__()` is "a

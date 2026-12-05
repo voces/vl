@@ -38,7 +38,7 @@ start of the check error.
 
 ```vl
 const x = 0x10 + 1
-print(x)   // prints 17
+print(x) // prints 17
 ```
 
 **Rulings.** A rule a ruling settled carries a `Ruling:` line. It names who ruled (the owner,

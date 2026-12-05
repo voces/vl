@@ -19,8 +19,10 @@ which attaches to the declaration that follows it (`docs/guide/doc-comments.md`)
 
 ```vl
 /// adds one
-function inc(x: i32): i32 { return x + 1 }   // trailing comment
-print(inc(1))                         // prints 2
+function inc(x: i32): i32 {
+  return x + 1 // trailing comment
+}
+print(inc(1)) // prints 2
 ```
 
 <a id="l2-2"></a>**L2.2** There are no block comments: VL has one comment form. `/*` is refused, with a message
@@ -65,13 +67,13 @@ identifiers elsewhere:
 let as = 6
 let to = 2
 let in = 3
-print(as + to + in)   // prints 11
+print(as + to + in) // prints 11
 ```
 
 ```vl
 type R = { readonly: i32 }
 const r: R = { readonly: 3 }
-print(r.readonly)   // prints 3
+print(r.readonly) // prints 3
 ```
 
 ## 4. Statement separation
@@ -79,7 +81,8 @@ print(r.readonly)   // prints 3
 <a id="l4-1"></a>**L4.1** A statement ends at a newline or at `;`. The two are equivalent.
 
 ```vl
-let a = 1; let b = 2; print(a + b)   // prints 3
+let a = 1 // prints 3
+let b = 2; print(a + b)
 ```
 
 <a id="l4-2"></a>**L4.2** A newline does not end an expression when the next line begins with a token that
@@ -87,11 +90,9 @@ cannot begin an expression: a binary operator other than `-`, `.`, or `?.`. The 
 continues the previous expression.
 
 ```vl
-const a = 1
-  + 2
-const s = "abc"
-  .length
-print(a + s)   // prints 6
+const a = 1 + 2
+const s = "abc".length
+print(a + s) // prints 6
 ```
 
 > Ruling: owner 2026-09-02, [DECISIONS.md §"A leading `.` on a new line continues the chain"](../../DECISIONS.md#a-leading--on-a-new-line-continues-the-chain-owner-2026-09-02);
@@ -103,11 +104,10 @@ follows the `-`. A `-` touching its operand starts a new statement.
 
 ```vl
 function f(): i32 {
-  const a = 10
-    - 2          // binary: a is 8
-  return -a             // a new statement
+  const a = 10 - 2 // binary: a is 8
+  return -a        // a new statement
 }
-print(f())       // prints -8
+print(f()) // prints -8
 ```
 
 > Ruling: owner 2026-10-05 (sunpa SP-040), [DECISIONS.md §"A line-leading `-` continues only
@@ -134,8 +134,8 @@ print(1__0)    // refused: `_` may only separate digits in a numeric literal
 letter may be either case. Its type and value follow the bit-pattern rule ([types.md §T2.3](types.md#t2-3)).
 
 ```vl
-print(0x10 + 0b11 + 0o7)   // prints 26
-print(0XFF)                // prints 255
+print(0x10 + 0b11 + 0o7) // prints 26
+print(0XFF)              // prints 255
 ```
 
 <a id="l5-3"></a>**L5.3** A float literal has a fraction (`1.5`), an exponent (`1e3`, `2.5E-1`), or both.
@@ -170,7 +170,7 @@ next line's leading whitespace.
 ```vl
 const t = "joined \
     here"
-print(t)   // prints joined here
+print(t) // prints joined here
 ```
 
 <a id="l7-2"></a>**L7.2** The escapes are `\n \t \r \\ \" \' \0 \b \f \v`, `\xHH`, `\uHHHH` and `\u{H…}`
@@ -202,9 +202,9 @@ one included.
 type P = { x: i32 }
 function toString(self: P): string { return "P" }
 const p: P = { x: 1 }
-print("p=\{p}")   // prints p=P
+print("p=\{p}") // prints p=P
 const x: f32 = 2.5
-print("x=\{x}")   // prints x=2.5
+print("x=\{x}") // prints x=2.5
 ```
 
 > Ruling: coordinator 2026-12-05, every numeric primitive renders in a hole, `f32` included.
@@ -218,7 +218,7 @@ observable output, so this rule is one-way.
 
 ```vl
 // diverges: D18496
-print(0.1 as f32)   // prints 0.1
+print(0.1 as f32) // prints 0.1
 ```
 
 > Status: an `f32` renders through its `f64` widening, so the example prints
@@ -242,7 +242,7 @@ let n = 0
   n += 1
   if n == 3 { break @outer }
 }
-print(n)   // prints 3
+print(n) // prints 3
 ```
 
 > Ruling: owner 2026-09-30, [DECISIONS.md §"A label is `@name`, and `{ name: … }` is always an
@@ -276,8 +276,8 @@ const f = (x: i32): i32 = > x + 1   // refused: expected an expression but found
 ```vl
 const a = [1]
 const b = [1]
-print(a === b)   // prints false
-print(a === a)   // prints true
+print(a === b) // prints false
+print(a === a) // prints true
 ```
 
 > Ruling: owner 2026-09-01, [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "Referential identity is

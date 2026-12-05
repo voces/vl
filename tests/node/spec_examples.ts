@@ -203,3 +203,35 @@ test("spec: every path a Cost line names exists", () => {
   }
   if (bad.length) throw new Error(`want every Cost-line path to exist, got:\n` + bad.join("\n"));
 });
+
+// Every runnable single-file example is in `vl fmt`'s canonical form (coordinator ruling,
+// 2026-12-05). Refused examples are exempt, and so is a diverging example `vl fmt` cannot parse yet.
+test("spec: every runnable example is fmt-stable", { skip: SKIP }, () => {
+  const tmp = mkdtempSync(join(tmpdir(), "vl-spec-fmt-"));
+  try {
+    const exs = examples().filter((ex) => ex.files.length === 1 && ex.refused.length === 0);
+    const names: string[] = [];
+    exs.forEach((ex, i) => {
+      const name = join(tmp, `f${i}.vl`);
+      writeFileSync(name, ex.files[0][1]);
+      names.push(name);
+    });
+    const r = exec(VL, ["fmt", "-w", ...names, "--compiler", COMPILER]);
+    const unparsed = new Set(
+      [...(r.out + r.err).matchAll(/fmt: (\S+\.vl): parse error/g)].map((m) => m[1]),
+    );
+    const bad: string[] = [];
+    exs.forEach((ex, i) => {
+      if (unparsed.has(names[i])) {
+        if (!ex.diverges) bad.push(`${ex.where}: vl fmt cannot parse it, and it carries no \`// diverges:\` mark`);
+        return;
+      }
+      if (readFileSync(names[i], "utf8") !== ex.files[0][1]) {
+        bad.push(`${ex.where}: not in vl fmt's form; run the example through \`vl fmt\``);
+      }
+    });
+    if (bad.length) throw new Error(`want every runnable spec example fmt-stable, got ${bad.length}:\n` + bad.join("\n"));
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
