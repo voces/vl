@@ -14830,3 +14830,41 @@ it: the program is legal and means exactly what it says, its dead arm never runn
 cases must not disagree. docs/spec/statements.md S7.7 states it; an arm after `_` is still
 refused today (D18491).
 
+## `==` is structural and ignores a map's insertion order; `===` is identity (owner ruling, 2026-12-04)
+
+The owner's words: "For maps I agree. == does not care about field order. === is for the literal
+same object in memory." and "Yes on unions of records." So `==` compares by value and ignores a
+map's insertion order (a map is a set of key-value pairs), `===` is reference identity, and `==`
+is defined on unions of records. This replaces the earlier position that a map has no defined
+value equality. The compiler still refuses `==` on maps (D18495). Spec: expressions.md E3.1.
+
+## Operator admission: the ten spec cells (coordinator rulings, 2026-12-05)
+
+From ISSUES-9's op-admission design (`supports(ty, op)`), where the spec was silent or
+contradicted itself:
+
+1. A literal type, and a literal union of one base, admits exactly its base's operators, and
+   the result has the base type (types.md T3.7).
+2. Every numeric primitive renders in an interpolation hole, `f32` included (lexical.md L7.3a).
+3. Ordering is defined when both operands are numbers whose members meet losslessly under E2.2,
+   compared at that meet (`i32 | i64` at `i64`, `i32 | f64` at `f64`; `i64 | f64` refused), or
+   both are strings, literal strings and unions included (expressions.md E3.3).
+4. `T | null` is a key when `T` is a key type (types.md T7.3).
+5. Maps follow the owner's 2026-12-04 ruling above.
+6. A string's `.length`, `s[i]`, `slice` and `bytes()` are stated in the spec (types.md T1.7).
+7. `==` on two functions is refused, pointing at `===` (types.md T8.4).
+8. A set has no index; `==` on sets is order-insensitive, by the same reasoning as the owner's
+   map ruling; a set is a key when its element type is (types.md T7.2, T7.3).
+9. Every operator on `T | null` is refused until narrowed, except `==`, `!=` and `??` (types.md
+   T5.1).
+10. `boolean` and record keys are allowed; `u8` is not a key, being storage-only (types.md
+    T7.3, T1.3).
+
+## A float literal that adopts `f32` rounds once to the nearest `f32` (owner, 2026-12-05)
+
+A float literal adopted at `f32` (`[0.1, x]` with `x: f32`) keeps the intent of the literal, in
+the owner's words: "we should hold the intention regardless; no one wants to type the actual
+nearest to 0.1 f32 literal". It rounds once to the nearest `f32` to the literal's decimal value;
+rounding through `f64` first can differ in rare double-rounding cases. Whether the compiler rounds
+once is ISSUES-9's to check. Spec: types.md T2.5.
+

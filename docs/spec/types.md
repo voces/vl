@@ -116,6 +116,20 @@ print(b + 1)   // refused: operator '+' is not defined for boolean and i32
 > Ruling: owner 2026-09-29 (C), DECISIONS.md §"A `boolean` is never a number; `as`
 > converts it" (D3218).
 
+**T1.7** A `string` is immutable UTF-8 text. `s.length` is its length in bytes, `s[i]` is the
+byte at index `i` as an `i32`, `s.slice(a, b)` is the substring of bytes `a` up to `b`, and
+`s.bytes()` is a fresh `u8[]` of its bytes. Code points are `std:str`'s (`codePoints`, `cpLen`).
+
+```vl
+const s = "héllo"
+print(s.length)   // prints 6
+print(s[1])   // prints 195
+print(s.slice(0, 1))   // prints h
+```
+
+> Ruling: DECISIONS.md §"Memory, runtime & object model", "A `string` is UTF-8 BYTES behind a
+> slice header, and the surface is BYTE-INDEXED"; coordinator 2026-12-05 (stated in the spec).
+
 ## T2. Literals and inference
 
 **T2.1** An integer literal with no context is `i32`. A decimal literal outside the `i32`
@@ -216,7 +230,8 @@ const k: i32 = c   // refused: constant 2.5 is not a whole number, so i32 cannot
 parameter, binding, field, element or return it is passed to, and every `x = e` or
 `x += e`. Operands do not retype it. The literal's spelling fixes its kind (integer or
 float) and its uses choose only its width: a use or a store widens it within its kind
-(`i32` to `i64`, `f32` to `f64`), and a binding never changes kind. A cross-kind use converts
+(`i32` to `i64`, `f32` to `f64`), and a binding never changes kind. A float literal that
+adopts `f32` rounds once to the nearest `f32` to the literal's decimal value. A cross-kind use converts
 at that use and leaves the binding's type alone. A store of the other kind is refused.
 
 ```vl
@@ -391,7 +406,7 @@ print(f(true, 1.5))   // prints 5
 
 ```vl
 function g(x: f32): f32 {
-  const v = [0.1, x]   // f32[]: a float literal adopts f32
+  const v = [0.1, x]   // f32[]: 0.1 adopts f32, rounding once to the nearest f32
   return v[1]
 }
 print(g(2.5))   // prints 2.5
@@ -430,6 +445,20 @@ function f(c: boolean, a: i64, b: f64): f64 {
 > and list joins keep an integer literal beside `f32` at `i32`, a list keeps a float literal
 > beside `f32` at `f64`, and `if` and lists keep `9000000000` beside `f64` at `i64`. The
 > acceptance grid is `scripts/oracle/join-grid.ts` (4 literals × 4 types × 4 join forms).
+
+**T3.7** A literal type, and a literal union of one base, admits exactly its base's
+operators, and the result has the base type.
+
+```vl
+type K = "a" | "b"
+const k: K = "a"
+print(k + "x")   // prints ax
+type N = 1 | 2
+const n: N = 2
+print(n * 3)   // prints 6
+```
+
+> Ruling: coordinator 2026-12-05.
 
 ## T4. Records
 
@@ -554,8 +583,9 @@ flat type P = { x: f32, y: f32, b: u8 }
 
 ## T5. Nullability
 
-**T5.1** `T | null` is the type of an optional `T`. A member access, call or arithmetic on
-a value whose type admits `null` is refused until a test removes `null` (narrowing.md).
+**T5.1** `T | null` is the type of an optional `T`. Every operator, member access and call on
+a value whose type admits `null` is refused until a test removes `null` (narrowing.md), except
+`==`, `!=` and `??`.
 
 ```vl
 function len(s: string | null): i32 {
@@ -688,7 +718,8 @@ for k, v in m { print(k + "=" + "\{v}") }   // prints a=1, then b=2
 > walking it is defined, and behaves like JS `Map`".
 
 **T7.2** `Set<T>` is a distinct type with `add`, `has` and `delete`. It is not a map to
-`boolean`.
+`boolean`, and it has no index. `==` on two sets compares their members, whatever the order
+they were added in (expressions.md E3.1).
 
 ```vl
 const s = Set<i32>()
@@ -696,11 +727,13 @@ s.add(1)
 print(s.has(1))   // prints true
 ```
 
-**T7.3** A map key or set element may be any type that `==` can compare. Keys compare by
-value, as `==` does.
+**T7.3** A map key or set element may be any type that `==` can compare: a primitive other
+than `u8` (a storage type, T1.3), `boolean`, a record, and `T | null` when `T` is a key type.
+A set is a key when its element type is. Keys compare by value, as `==` does.
 
 > Ruling: DECISIONS.md §"Types & semantics", "Keys: `Map`/`Set` keys are STRUCTURAL, and
-> key-eligible = `==`-comparable".
+> key-eligible = `==`-comparable"; coordinator 2026-12-05 (`T | null`, `boolean`, record and
+> set keys; `u8` is not a key).
 
 > Status: only `string`, `i32` and `i64` keys are built. Any other key type is refused with
 > "A f64-keyed Map isn't supported yet" or the same sentence for its type (ROADMAP A15,
@@ -770,8 +803,7 @@ result convert. A closure captures its enclosing bindings by reference.
 **T8.4** `==` is not defined on functions. Comparing two function values is refused, and
 the message points at `===`.
 
-> Status: not built. `f == g` on functions runs today and compares references (ROADMAP A15,
-> item 1).
+> Ruling: coordinator 2026-12-05; built: `f == g` is refused, pointing at `===`.
 
 ## T9. Generics
 

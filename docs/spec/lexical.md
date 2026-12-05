@@ -184,8 +184,8 @@ print("${x} costs $5") // prints ${x} costs $5
 
 > Ruling: owner 2026-09-01, DECISIONS.md §"ONE hole syntax, `\{expr}`".
 
-**L7.3a** A hole renders a `string` as itself, and `i32`, `i64`, `boolean` and `f64` through
-`std:fmt`, whatever the file imports or declares. A hole over a declared record, newtype or
+**L7.3a** A hole renders a `string` as itself, and every numeric primitive (`i32`, `i64`,
+`f32`, `f64`) and `boolean` through `std:fmt`, whatever the file imports or declares. A hole over a declared record, newtype or
 union calls that type's home renderer: the `toString(self: T)` declared in the module that
 declares `T`, with `self` its one parameter. It needs no import or export. A union with no
 renderer of its own renders by the member the value is. Any other hole is refused, a nullable
@@ -197,6 +197,8 @@ function toString(self: P): string { return "P" }
 const p: P = { x: 1 }
 print("p=\{p}")   // prints p=P
 ```
+
+> Ruling: coordinator 2026-12-05, every numeric primitive renders in a hole, `f32` included.
 
 > Ruling: coordinator 2026-12-03, DECISIONS.md §"An interpolation hole over a user type calls
 > the type's home renderer".

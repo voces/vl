@@ -154,7 +154,9 @@ print(max(a, b))    // prints 9
 ## E3. Comparison
 
 **E3.1** `==` and `!=` compare two values of compatible types and give `boolean`. Lists and
-records compare by value, recursively (types.md §T4.3). Values of unrelated types cannot
+records compare by value, recursively (types.md §T4.3), and so do unions of records. Maps
+compare as sets of key-value pairs, whatever their insertion order, and sets as sets of
+members. `===` is reference identity (E3.4). Values of unrelated types cannot
 be compared. Two numbers of different types compare only where E2.2 lets them meet: `i32`
 with `i64`, `i32` with `f64`, and `f32` with `f64` compare by value at the wider type.
 `i32` with `f32` and `i64` with `f64` are refused, for `==` and `!=` as for `<` and the
@@ -177,6 +179,11 @@ const b: f64 = 3.0
 print(a == b)   // refused: cannot compare i64 with f64
 ```
 
+> Ruling: owner 2026-12-04, DECISIONS.md §"`==` is structural and ignores a map's insertion
+> order; `===` is identity". Sets: coordinator 2026-12-05, the same reasoning.
+
+> Status: `==` on two maps or two sets is refused today (D18495).
+
 **E3.2** A float compare follows IEEE 754. NaN is not equal to itself, and `-0.0 == 0.0`.
 
 ```vl
@@ -186,7 +193,9 @@ print(n == n)       // prints false
 print(-0.0 == 0.0)  // prints true
 ```
 
-**E3.3** `<`, `<=`, `>` and `>=` compare two numbers or two strings. Strings compare by
+**E3.3** `<`, `<=`, `>` and `>=` compare two numbers whose members meet losslessly under
+E2.2, at that meet (`i32 | i64` at `i64`, `i32 | f64` at `f64`; `i64 | f64` is refused), or
+two strings, literal strings and unions of them included. Strings compare by
 code point. A `boolean` is not ordered. Comparisons do not chain, so `1 < 2 < 3` compares a
 `boolean` with a number and is refused.
 
@@ -198,6 +207,14 @@ print("é" > "z")   // prints true
 ```vl
 print(true < false)   // refused: comparison expects numeric operands, got boolean and boolean
 ```
+
+```vl
+const a: i32 | f64 = 3
+const b: i32 | f64 = 4.5
+print(a < b)   // prints true
+```
+
+> Ruling: coordinator 2026-12-05 (ordering over numeric and literal unions).
 
 **E3.4** `===` and `!==` compare reference identity (one `ref.eq`). They take a record, a list, a
 map, a function value, or a nullable of one; on a scalar or a `string` they are a check error
