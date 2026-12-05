@@ -27,7 +27,7 @@ trap cleanup EXIT
 say() { echo "sweep-train: $*"; }
 
 # The branch names this workflow makes; `delete_train` refuses any other.
-valid_name() { [[ "$1" =~ ^[0-9]+(-[ab])*$ ]]; }
+valid_name() { [[ "$1" =~ ^[0-9]+(-[ab])*(-p)?$ ]]; }
 
 # Deletes vl-train/<name> only when it is a train branch this workflow built: the name has the
 # train shape and the tip is the bot's commit titled with that name.
@@ -48,12 +48,12 @@ meta() { # <name> <field>: one line of the train's tip message
 }
 
 # Sets RESULT (green, red, pending, or void: cancelled, or never dispatched after 30 minutes) and
-# RESULT_URL for the train's Sweep run.
+# RESULT_URL and RESULT_ID for the train's Sweep run.
 result_of() {
   local name=$1 row status concl age
   row=$(gh api "repos/$REPO/actions/workflows/sweep.yml/runs?event=workflow_dispatch&per_page=100" \
-    --jq "[.workflow_runs[] | select(.display_title == \"Sweep train vl-train/$name\")][0] | \"\(.status) \(.conclusion) \(.html_url)\"")
-  read -r status concl RESULT_URL <<< "$row"
+    --jq "[.workflow_runs[] | select(.display_title == \"Sweep train vl-train/$name\")][0] | \"\(.status) \(.conclusion) \(.html_url) \(.id)\"")
+  read -r status concl RESULT_URL RESULT_ID <<< "$row"
   case "$status:$concl" in
     completed:success) RESULT=green ;;
     completed:failure) RESULT=red ;;
@@ -102,6 +102,27 @@ members $MERGED$extra"
     -f "inputs[base_ref]=$base" -f "inputs[head_ref]=vl-train/$name" -f "inputs[train]=true" >/dev/null
 }
 
+# A red train's base probe: vl-train/<name>-p is the bot's empty commit on <base>, so its tree is
+# the base's, and its Sweep (`probe`, which grades an empty diff) shows what the base alone fails.
+build_probe() {
+  local name=$1 base=$2
+  if [ -z "$WT" ]; then WT=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/vl-train.XXXXXX"); rmdir "$WT"; git worktree add -q --detach "$WT" "$base"; fi
+  git -C "$WT" checkout -q --detach "$base"
+  git -C "$WT" -c user.name="$BOT_NAME" -c user.email="$BOT_MAIL" commit -q --allow-empty \
+    -m "sweep-train $name-p" -m "base $base
+probe-of $name"
+  git -C "$WT" push -q origin "HEAD:refs/heads/vl-train/$name-p"
+  gh api -X POST "repos/$REPO/actions/workflows/sweep.yml/dispatches" -f ref=master \
+    -f "inputs[base_ref]=$base" -f "inputs[head_ref]=vl-train/$name-p" -f "inputs[train]=true" \
+    -f "inputs[probe]=true" >/dev/null
+}
+
+# The failed jobs of run <id>, matrix suffix dropped, comma-separated and sorted.
+failed_jobs() {
+  gh api "repos/$REPO/actions/runs/$1/jobs?per_page=100" \
+    --jq '[.jobs[] | select(.conclusion == "failure") | .name | sub(" \\(.*"; "")] | unique | join(",")'
+}
+
 # Applies the decider's lines for train <name>, whose run is at <url>. Returns 1 when it waits.
 apply() {
   local name=$1 base=$2 whole=$3 url=$4 lines=$5 kind rest pr sha halves=()
@@ -111,6 +132,7 @@ apply() {
     case "$kind" in
       success) status "$sha" success "proved in train $name" "$url"; say "#$pr proved ($name)" ;;
       failure) status "$sha" failure "train $name: $rest" "$url"; say "#$pr failed ($name): $rest" ;;
+      base-red) status "$sha" error "train $name: base-red, not attributable ($rest)" "$url"; say "#$pr not graded ($name): $rest" ;;
       split) halves+=("$pr${sha:+ $sha}${rest:+ $rest}") ;;
       wait) say "train $name: $pr $sha $rest"; return 1 ;;
     esac
@@ -125,10 +147,12 @@ apply() {
 }
 
 settle() {
-  local name base members whole sib mine url lines
+  local name base members whole sib mine url lines tid
   for name in $(git for-each-ref --format='%(refname:strip=4)' 'refs/remotes/origin/vl-train/'); do
     valid_name "$name" || continue
-    result_of "$name"; mine=$RESULT url=$RESULT_URL
+    # A probe is settled by its train, never on its own.
+    case "$name" in *-p) continue ;; esac
+    result_of "$name"; mine=$RESULT url=$RESULT_URL tid=$RESULT_ID
     [ "$mine" != pending ] || { say "train $name still running"; continue; }
     base=$(meta "$name" base) members=$(meta "$name" members)
     whole=$(meta "$name" whole) sib=$(meta "$name" sibling)
@@ -136,7 +160,29 @@ settle() {
       say "train $name void (cancelled or never ran); its members re-queue"
       delete_train "$name"; continue
     fi
-    if [ -z "$sib" ]; then
+    if [ -z "$sib" ] && [ "$mine" = red ]; then
+      # A red root train first asks whether its base alone fails the same jobs.
+      if ! git rev-parse -q --verify "origin/vl-train/$name-p" >/dev/null; then
+        build_probe "$name" "$base"
+        say "train $name red: probing its base $base before any split"
+        continue
+      fi
+      result_of "$name-p"
+      case "$RESULT" in
+        pending) say "train $name: base probe still running"; continue ;;
+        void)
+          say "train $name: base probe void; splitting without it"
+          # shellcheck disable=SC2086
+          lines=$($DECIDE outcome red $members)
+          ;;
+        *)
+          # shellcheck disable=SC2086
+          lines=$($DECIDE basecheck "$RESULT" "$(failed_jobs "$tid")" "$(failed_jobs "$RESULT_ID")" $members)
+          ;;
+      esac
+      if apply "$name" "$base" "$members" "$url" "$lines"; then delete_train "$name-p"; delete_train "$name"; fi
+      continue
+    elif [ -z "$sib" ]; then
       # shellcheck disable=SC2086
       lines=$($DECIDE outcome "$mine" $members)
     else

@@ -52,6 +52,9 @@ several function arms, where the arm is picked per member.
   - `compiler/fnrep_state.vl:fnrepResultTyOf`: the IR builder's result chain.
   - `compiler/wasmEmit.vl:tagDispatchArms` and `compiler/emit_bundle.vl:bundleFieldOfCall`: Tag
     dispatch and Bundle component choice at a call.
+  - `compiler/ir_fnrep.vl:irFnrepPlaceStorage`: a place's storage answer, read by
+    `compiler/ir_rep.vl:placeRepAt`: -1 where no function can be held there, -2 where the place
+    holds a function and the decision does not serve it yet.
 
 ## Entry points
 

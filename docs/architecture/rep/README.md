@@ -38,7 +38,8 @@ and read everywhere a value is built, moved or declared.
   `compiler/ir_rep.vl:repAt` (a node's rep in the function being built).
 - **Readers** (consume it): `compiler/ir_lower.vl:valtypeOf` (valtypes),
   `compiler/ir_lower.vl:repLocalValtype` (a declared local), `compiler/ir_verify.vl:irVerify` (the
-  checks).
+  checks), `compiler/ir_rep.vl:placeRepAt` (a destination's rep: the row's field kid, deferred to
+  [`fnrep`](../fnrep/README.md) where the place can hold a function).
 
 ## Entry points
 
