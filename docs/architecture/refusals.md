@@ -38,6 +38,14 @@ that compiles.
 assignable to and from anything, so the check continues without reporting the same failure at
 every consumer. The error type carries its origin, so a diagnosed error is never reported again.
 
+**A type mismatch is one sentence.** Every type-mismatch diagnostic at a value position
+(argument, binding, store, return or tail, parameter default, push/set/add) is the sentence
+`compiler/check_mismatch.vl:explainMismatch` builds, raised carrying `mismatchData(want)`:
+`<pos>: expected <WANT>[ (<members>)], got <ACT>[ — <difference or remedy>]`. A site names its
+position and builds no sentence. The note naming where a declared WANT is defined rides the
+diagnostic's payload and is rendered last, when the message is read (`compiler/driver.vl:vcDiagMsg`),
+so every sentence a later step appends precedes it.
+
 **Speculative checks.** A quiet probe's diagnostics are rolled back with its other tables, so a
 refusal is raised only by the check that keeps its result.
 
@@ -47,6 +55,9 @@ refusal is raised only by the check that keeps its result.
   `compiler/check_relate_core.vl:tErr` and its coded forms; the IR's decline channels
   `compiler/ir_build.vl:irBMiss` and `compiler/ir_lower.vl:irLMiss`; the emitter floor
   `compiler/emit_bytes.vl:emitFailAt`.
+- **The mismatch sentence**: `compiler/check_mismatch.vl:explainMismatch` and its position
+  forms, the only builder of a type-mismatch sentence at a value position; its payload is
+  `mismatchData`.
 - **Readers** (render or count it): the driver's diagnostic accessors
   (`compiler/driver.vl:diagAt` and siblings) for the CLI and the LSP;
   `scripts/emit-refusal-sites.vl` and `scripts/capability-probes.vl`.
@@ -74,7 +85,8 @@ refusal is raised only by the check that keeps its result.
 ## Prevents by construction
 
 A check-clean program refused later for a reason the design does not give, and one mistake
-reported several times in different words.
+reported several times in different words. One position wording a type mismatch differently from another,
+or a difference or remedy reaching one position but not its neighbour.
 
 ## Status and gaps
 
@@ -82,6 +94,14 @@ Partial: checker and emitter refusals are separated, but the wording, origin and
 carried as data.
 - Shared mismatch helpers render a sentence without the call node or the contract, so a refusal
   names the types, not the rule.
+- Mismatch sentences the renderer does not build yet, removed by DIAG-1 PR2 unless noted:
+  operands, conditions, index and key, intrinsics, callbacks, receivers and match patterns;
+  `compiler/check_demands.vl:argFlowErr` (an argument flowing into a hole parameter);
+  `compiler/check_narrow_flow.vl:judgeHoleLinks` and the null-started `let` deliveries beside it;
+  the container-variance refusals in `compiler/check_fit_rules.vl` (a separate contract, which keeps
+  its sentence and takes the renderer's type spelling).
+- Remedies appended after the renderer (`tErrWant`'s constant and brace notes, `tErrPush`'s
+  narrowing and adoption notes, the literal-default notes) are outside its two-part cap.
 - Error types do not record whether they were diagnosed, so a cascade can re-report.
 - Some relation judgements are boolean, so the reason a relation failed is lost before the
   sentence is written.
