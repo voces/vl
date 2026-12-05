@@ -95,9 +95,11 @@ A binding whose numeric kind depends on which stores or instance pins reach it.
 
 ## Status and gaps
 
-Partial: literals and constant trees meet the invariant; one path still rounds a tree at the
-wrong width, and one store does not join the width solve.
+Partial: literals and literal-spelled trees meet the invariant; two paths still round a tree at
+the wrong width, and one store does not join the width solve.
 
+- A named constant's tree is folded as a double and rounded again at `f32`: the `f32`
+  re-evaluation covers literal-spelled trees only, not a tree reached through a `const` name.
 - A whole store of a hole into an integer-literal `let` (`s = x`) takes no part in the width
   solve, so the binding keeps its literal's default where `s = s + x` widens it.
 - A radix tree's width is fixed when a generic template is checked rather than per instance, so
