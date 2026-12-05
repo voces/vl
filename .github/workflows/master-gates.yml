@@ -1,22 +1,17 @@
 # The merged tree's behaviour gates that no pull request runs in full: all eight capability-matrix
-# shards and the registration census, on master at most once an hour. A pull request grades one rotating
+# shards and the registration census, on master once an hour. A pull request grades one rotating
 # eighth of the matrix, and only under the `sweep` label, so two pull requests green apart can meet
-# red on master (sweep.yml); this run is where that shows. CI (ci.yml) already proves the rest of
-# the ladder on every master push.
+# red on master (sweep.yml); this run is where that shows. CI (ci.yml) proves the rest of the ladder
+# on every master push.
 #
-# A running grade is never cancelled: a newer push replaces only the waiting one, so every started
-# run finishes and a red run covers every commit since the last green one. A run that starts within
-# 60 minutes of the last one that graded cancels itself, so pushes coalesce into one grade an hour
-# (coordinator ruling, 2026-12-05: 58 grades a day cost 2,530 runner job-minutes under a saturated
-# 20-job cap); the hourly schedule grades a head a quiet hour's coalescing left behind, and CI's push
-# run still proves every merge. ci-bisect.yml bisects a red batch as it does a red CI push,
-# dispatching this workflow (`sha`, `bisect`) on the commits between. The first push or scheduled run
-# of each UTC day also dispatches the sweep's nightly grade (`nightly`).
+# It runs on a fixed hourly schedule against the then-current master sha and is never cancelled; a
+# master push does not start it (coordinator ruling, 2026-12-05: on push it was cancelled 70 of 77
+# times in 24 h with 2 successes). A red run covers every commit since the last green one, and
+# ci-bisect.yml bisects it by dispatching this workflow (`sha`, `bisect`) on the commits between.
+# The first scheduled run of each UTC day also dispatches the sweep's nightly grade (`nightly`).
 name: Master gates
 
 on:
-  push:
-    branches: [master]
   schedule:
     - cron: "41 * * * *"
   workflow_dispatch:
@@ -38,11 +33,10 @@ permissions:
   contents: read
   actions: read
 
-# Master pushes share one group that never cancels: one run grades, one waits, and a newer push
-# replaces the waiting one (coordinator ruling, 2026-12-03: every started grade finishes, at most
-# five jobs at once). A dispatch (a bisect step, or by hand) gets a group of its own.
+# Scheduled runs share one group that never cancels: one grades and the next hour's waits. A
+# dispatch (a bisect step, or by hand) gets a group of its own.
 concurrency:
-  group: master-gates-${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'master' || github.run_id }}
+  group: master-gates-${{ github.event_name == 'schedule' && 'master' || github.run_id }}
   cancel-in-progress: false
 
 # The same pinned feature level as ci.yml and sweep.yml, so a seed sidecar cached there loads here.
@@ -59,10 +53,9 @@ jobs:
   plan:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # `actions: write` lets a coalesced run cancel itself.
     permissions:
       contents: read
-      actions: write
+      actions: read
     outputs:
       go: ${{ steps.go.outputs.go }}
     steps:
@@ -77,23 +70,11 @@ jobs:
         run: |
           sha=$(git rev-parse HEAD)
           go=true
-          if [ "$EVENT" = push ] || [ "$EVENT" = schedule ]; then
+          if [ "$EVENT" = schedule ]; then
             master_runs() { # <jq select>: this workflow's master push and scheduled runs, newest first
               gh api "repos/$REPO/actions/workflows/master-gates.yml/runs?branch=master&per_page=30" \
                 --jq "[.workflow_runs[] | select(.id != $RUN and (.event == \"push\" or .event == \"schedule\")) | $1]" 2>/dev/null || echo "[]"
             }
-            # Coalesce: a run that graded (its seed job ran) and started in the last 60 minutes covers
-            # this commit within the hour, by the next push or the schedule. The run cancels itself
-            # rather than passing, so ci-bisect never counts this commit as proven.
-            for id in $(master_runs 'select((.conclusion == "success" or .conclusion == "failure") and ((.run_started_at | fromdate) > (now - 3600))) | .id' | jq -r '.[]'); do
-              graded=$(gh api "repos/$REPO/actions/runs/$id/jobs?per_page=50" --jq '[.jobs[] | select(.name == "seed" and .conclusion != "skipped")] | length' 2>/dev/null || echo 0)
-              if [ "$graded" != 0 ]; then
-                echo "run $id graded within the last 60 minutes: this run coalesces into the next grade"
-                echo "go=false" >> "$GITHUB_OUTPUT"
-                gh api -X POST "repos/$REPO/actions/runs/$RUN/cancel" || true
-                exit 0
-              fi
-            done
             # A scheduled run on a head a green run already graded has nothing new.
             last=$(master_runs 'select(.conclusion == "success") | .head_sha' | jq -r 'first // empty')
             if [ "$last" = "$sha" ]; then
@@ -335,11 +316,11 @@ jobs:
           exit "$rc"
 
   # The sweep's nightly grade (sweep.yml, `nightly` input) on master's head, dispatched by the first
-  # master push of each UTC day that finds none started since 00:00 UTC. GitHub created no
+  # scheduled run of each UTC day that finds none started since 00:00 UTC. GitHub created no
   # `schedule` run of sweep.yml at all, and fired ci.yml's and fuzz-nightly.yml's 9 to 20 hours
   # late or not at all, so the cron alone is no backstop.
   nightly-sweep:
-    if: github.event_name == 'push' || github.event_name == 'schedule'
+    if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
