@@ -492,7 +492,6 @@ import {
   recEqFieldWise,
   recEqSide,
   widerNumeric,
-  xrepListPair,
 } from "./check_ty_relate"
 import { nomBaseTyIx, nomErasedTyIx } from "./check_ty_rep"
 import { eqListFieldPath, nomBinMixes } from "./check_type_shape"
@@ -1446,15 +1445,15 @@ function coalPendContainerRead(x: i32, ty: i32, jt: i32) {
   return recPend(x, ty, jt, x)
 }
 
-// Whether operand `ix` is a list literal, through parentheses.
-function eqOperandIsListLit(ix: i32): boolean {
+// Whether operand `ix` is a list or record literal, through parentheses.
+function eqOperandIsLit(ix: i32): boolean {
   if ix < 0 || ix >= P.nodes.length { return false }
   const n = nodeAt(ix)
-  if n is Paren { return eqOperandIsListLit(n.parInner) }
-  return n is ArrayLit
+  if n is Paren { return eqOperandIsLit(n.parInner) }
+  return n is ArrayLit || n is ObjLit
 }
 
-// Records list literal `lit` (typed `own`) delivered at `other` when it fits it, else at `own`.
+// Records literal `lit` (typed `own`) delivered at `other` when it fits it, else at `own`.
 // The fit is asked quietly first, so a refused one leaves no element recorded at `other`.
 function eqLitDeliver(lit: i32, own: i32, other: i32): i32 {
   if fitsExpr(lit, own, other) && assignableExpr(lit, own, other) {
@@ -1630,6 +1629,18 @@ function checkEqualityBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
       return checkEqualityBinNode(n, ix, nlt, nrt)
     }
   }
+  // A literal operand is delivered at the other operand's type where it fits it, as any typed
+  // delivery is: a record, a list (packed elements included) or a nesting of both (D15091).
+  if lt != rt && !isNullTy(lt) && !isNullTy(rt) {
+    const litR = eqOperandIsLit(n.binRight) && !eqOperandIsLit(n.binLeft)
+    if litR && eqLitDeliver(n.binRight, rt, lt) == 1 {
+      return checkEqualityBinNode(n, ix, lt, lt)
+    }
+    const litL = eqOperandIsLit(n.binLeft) && !eqOperandIsLit(n.binRight)
+    if litL && eqLitDeliver(n.binLeft, lt, rt) == 1 {
+      return checkEqualityBinNode(n, ix, rt, rt)
+    }
+  }
   // A nominal newtype compared with a literal is compatible (`id == 0`) — the literal adopts
   // the brand, as in every other position; the genuine-mix reject already fired above.
   const nomEqLit = nomNameOfTy(lt) != nomNameOfTy(rt)
@@ -1653,12 +1664,6 @@ function checkEqualityBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
   if !eqMutual && !eqDeadByFlow(n, ix, -1, -1, eqMsg) { tErr(eqMsg, ix) }
   // Both `==` gates share one home (`eqRefusals`): structural soundness (field-by-field
   // compare needs every component comparable) and emitter-capability (no compare core exists).
-  // A list literal beside a list stored apart is delivered at the other operand's type where it
-  // fits it, else at its own, and the record says which: the compare reads the rep it is built at (D15091).
-  if xrepListPair(lt, rt) {
-    if eqOperandIsListLit(n.binLeft) { eqLitDeliver(n.binLeft, lt, rt) }
-    if eqOperandIsListLit(n.binRight) { eqLitDeliver(n.binRight, rt, lt) }
-  }
   const eqMsgs: string[] = []
   const eqChan: i32[] = []
   eqRefusals(op, lt, rt, eqMutual, false, eqMsgs, eqChan)
