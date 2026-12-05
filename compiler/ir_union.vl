@@ -6,11 +6,19 @@ import { RRecord, repNodeAt, repTyOf } from "./emit_rep"
 import { repStructRowOfTy } from "./emit_shape_rows"
 import {
   HoleBox,
+  boxAtomRetagKind,
   deepestArmOfRow,
   misarmedBoxFail,
   ruledArmOfRow,
   unionArmRowsOfTy,
+  wideRetagPairsOfTy,
 } from "./emit_plan_union"
+import { boxAtomKindOfMemberTy, boxTagOfTy, scalarTagOfKind } from "./emit_rep"
+import { mapRetagTagPairs, unionTyMemberTys } from "./emit_map_twins"
+import { widenMemberPairs } from "./check_ty_relate"
+import { assignable } from "./check_relate_core"
+import { TyMap, tyAmong } from "./check_types"
+import { unionLeavesInto } from "./tyquery"
 import {
   uTags,
   uVarTyIx,
@@ -203,4 +211,83 @@ function sameFieldNames(a: i32, b: i32): boolean {
     if !y.objFieldIx.has(f) { return false }
   }
   return true
+}
+
+// The box retag a value of union type `src` owes delivered at union type `dst`, as tag pairs onto
+// `fromTags` and `toTags`: each scalar member `dst` holds only widened or narrowed, each map member
+// it holds only as another map, and each record arm it holds only under the rule's wider arm.
+// Decided by the two types alone, since one box rep serves every union.
+export function unionRetagOf(
+  src: i32,
+  dst: i32,
+  fromTags: i32[],
+  toTags: i32[],
+) {
+  if src < 0 || dst < 0 || tySame(src, dst) { return 0 }
+  const ft: i32[] = []
+  const tt: i32[] = []
+  if unionTyMemberTys(src, ft) && unionTyMemberTys(dst, tt) {
+    for pt in ft {
+      const k = boxAtomRetagKind(pt, tt, ft)
+      if k >= 0 {
+        retagPairPush(scalarTagOfKind(boxAtomKindOfMemberTy(pt)), scalarTagOfKind(k), fromTags, toTags)
+      }
+    }
+  }
+  const dm: i32[] = []
+  unionLeavesInto(dst, dm, 8)
+  const wf: i32[] = []
+  const wt: i32[] = []
+  widenMemberPairs(src, dm, wf, wt)
+  let i = 0
+  while i < wf.length {
+    retagPairPush(scalarTagOfKind(boxTagOfTy(wf[i])), scalarTagOfKind(boxTagOfTy(wt[i])), fromTags, toTags)
+    i = i + 1
+  }
+  const sm: i32[] = []
+  unionLeavesInto(src, sm, 8)
+  const mf: i32[] = []
+  const mt: i32[] = []
+  for a in sm {
+    if tyAt(a) is TyMap && !tyAmong(a, dm) {
+      let found = false
+      for d in dm {
+        if !found && tyAt(d) is TyMap && assignable(a, d) {
+          mf.push(a)
+          mt.push(d)
+          found = true
+        }
+      }
+    }
+  }
+  const mft: i32[] = []
+  const mtt: i32[] = []
+  mapRetagTagPairs(mf, mt, mft, mtt)
+  i = 0
+  while i < mft.length {
+    retagPairPush(mft[i], mtt[i], fromTags, toTags)
+    i = i + 1
+  }
+  const rf: i32[] = []
+  const rt: i32[] = []
+  wideRetagPairsOfTy(src, dst, rf, rt)
+  i = 0
+  while i < rf.length {
+    retagPairPush(rf[i], rt[i], fromTags, toTags)
+    i = i + 1
+  }
+  return 0
+}
+
+// Pushes the pair `f` to `t` unless it is already there or moves no tag.
+function retagPairPush(f: i32, t: i32, fromTags: i32[], toTags: i32[]) {
+  if f < 0 || t < 0 || f == t { return 0 }
+  let i = 0
+  while i < fromTags.length {
+    if fromTags[i] == f { return 0 }
+    i = i + 1
+  }
+  fromTags.push(f)
+  toTags.push(t)
+  return 0
 }
