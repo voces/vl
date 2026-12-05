@@ -22535,15 +22535,19 @@ export function asCastArmOf(exprIx: i32, fnIx: i32): AsCastArm {
   const obj = e.asObj
   if e.asTy == "i64" && zextLoadOf(exprIx, fnIx) >= 0 { return "zextLoad" }
   if e.asTy == "v128" && !exprUnion(obj, fnIx) { return "v128" }
-  if e.asMode == "wrap" { return "wrap" }
+  if e.asMode == "wrap" && !nodeIsNumUnion(obj, fnIx) { return "wrap" }
   // A cast this instance's operand can never hit misses, as the instance's re-check found.
   if asInstMisses(asCastRoot(exprIx), elabKeyAt(fnIx)) { return "instMiss" }
   if asExprLitAtomCast(exprIx, fnIx) { return "litAtom" }
   if asExprNumLitScalarCast(exprIx, fnIx) { return "numLitScalar" }
-  // A numeric union converts at whichever member it holds when no member's conversion fails.
+  // A numeric union converts at whichever member it holds when no member's conversion fails, as
+  // a wrap always does at the integer members the checker admits.
   if numUnionMinted && nodeIsNumUnion(obj, fnIx) {
     const nuTo = njKindOfTy(nodeTyIxOf(exprIx))
-    if nuTo >= 0 && njAsConverts(njMembersOf(obj, fnIx), nuTo) {
+    if (
+      nuTo >= 0
+      && (e.asMode == "wrap" || njAsConverts(njMembersOf(obj, fnIx), nuTo))
+    ) {
       return "numUnion"
     }
   }
@@ -32725,7 +32729,7 @@ function njSlot(code: i32, kind: ListKind, key: i32): i32 {
 }
 
 // Converts the numeric value on the stack from kind `from` to kind `to`: the exact widenings a
-// pair performs and the conversions an infallible `as` names.
+// pair or a box read performs, the conversions an infallible `as` names, and `as%`'s wrap.
 function njConvert(from: i32, to: i32) {
   if from == to { return 0 }
   if to == 4 {
@@ -32739,6 +32743,7 @@ function njConvert(from: i32, to: i32) {
     if from == 4 { return fbF32DemoteF64() }
   }
   if to == 3 && from == 0 { return fbI64ExtendI32S() }
+  if to == 0 && from == 3 { return fbI32WrapI64() }
   return emitFail(
     "emitProgram: a numeric union member has no conversion to this type",
   )
@@ -34460,18 +34465,10 @@ export function optBoxLeafRead(p: OptBoxLeafPlan): i32 {
   if p.obBox == "" {
     boxPayloadAs(p.obFvb) // field 1: the payload anyref
     fbStructGet(p.obFvb, 0)
-    emitScalarWiden(p.obFk, p.obBk)
+    njConvert(p.obFk, p.obBk)
   }
   fbEnd()
   return 0
-}
-
-// The widening `scalarKindWidens` admits, applied to the scalar on the stack.
-function emitScalarWiden(from: i32, to: i32) {
-  if from == to { return 0 }
-  if to == 3 { return fbI64ExtendI32S() }
-  if from == 5 { return fbF64PromoteF32() }
-  return fbF64ConvertI32S()
 }
 
 // After a union-field `??`'s receiver: a box narrowed to one arm (`cast` its heap) unwrapped to
@@ -34836,7 +34833,7 @@ function coalElemOpen(
   fbLocalGet(slot)
   boxPayloadAs(vb) // field 1: the payload anyref
   fbStructGet(vb, 0)
-  emitScalarWiden(ak, k)
+  njConvert(ak, k)
   fbElse()
   return 0
 }
