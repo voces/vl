@@ -8,7 +8,7 @@
 mark on a `let` and proves no order of its own.
 
 Today the lowering reads the marks for every temp and valued out, and proves order only at the
-gaps listed below.
+gaps listed below; the builder does not yet emit strict ANF.
 
 ## Prevents by construction
 
@@ -33,13 +33,12 @@ Operands evaluated in a different order from the source, or a lowering that cann
 - **Reader:** `compiler/ir_lower.vl`. It stages the per-node roots (`compiler/ir_lower.vl:stageLeadOf`),
   writes a local-marked temp at its `let`, and spills a spill-marked one where it stages. A
   mismatch between its pending run and the marks is an internal compiler error, not a refusal.
-- **Builder (target):** emits only variable and immediate operands; a valued `if` (a boxed `??` is
-  one) is always the right-hand side of its own `let`. Not yet: see the gaps.
+- **Builder:** emits only variable and immediate operands; a valued `if` (a boxed `??` is one) is
+  always the right-hand side of its own `let`.
 
 ## How it would be built
 
-The marks and their reader are built. Strict ANF in the builder remains: once every operand is a
-variable or an immediate, the write order of each reader is the order of its `let`s, the
+Strict ANF in the builder completes it: once every operand is a variable or an immediate, the write order of each reader is the order of its `let`s, the
 per-construct staging in the builder (`compiler/ir_build.vl:irBStageLeads`,
 `compiler/ir_build.vl:ifBelowLead`, `compiler/ir.vl:PStaged`) and lowering's reordering
 (`compiler/ir_lower.vl:takeThenSpill`) are deleted, and `compiler/ir_verify.vl:irVerify` gains the
@@ -66,6 +65,10 @@ makes, and names the step that deletes it.
   by strict ANF.
 - **The helper `br_if` shape.** `compiler/ir_stackify.vl:skNode` copies the lowering's
   `if c { br L }` peephole for helper bodies. Deleted by strict ANF.
+- **Helpers and constant expressions hold no temp locals.** `compiler/ir_lower.vl:markLocal`
+  ignores a local mark while a runtime helper is lowered or a constant expression is emitted,
+  instead of passing that to the producer as an input. Deleted when `compiler/ir_lower.vl:lwMarksOf`
+  passes it as `noLocal`.
 - **Builder staging.** The builder still stages leads per construct (`compiler/ir_build.vl:irBStageLeads`,
   `compiler/ir_build.vl:ifBelowLead`). Deleted by strict ANF.
 

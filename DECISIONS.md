@@ -14994,7 +14994,10 @@ staged and then set into a local (a spill). The non-obvious choices:
   never written at its `let`, and a temp with no valtype (a closure call's head, a typed `null`, a
   raw heap) holds none at all. Before this the lowering flipped the producer's mark after the
   fact, which made it a second decider; an architecture review found that, and the mismatch
-  check that remains is an internal-compiler-error invariant, not a reconciliation.
+  check that remains is an internal-compiler-error invariant, not a reconciliation. The input is
+  computed lazily: the producer runs once with none, and again only for a variable it marked
+  local that the lowering bars. The bars are a function of the function alone, so this equals
+  computing them up front, without asking every variable's valtype in every function.
 - **Take-order covers constant leading operands only.** A value staged for an operand written
   after its reader's constant operand takes a local. Counting variable reads too moved values off
   the stack in programs that ran, because a variable receiver is read where its plan wants it,
