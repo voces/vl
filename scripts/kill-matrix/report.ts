@@ -2,6 +2,7 @@
 // caught it; per check, its catches, how many no other check made, and its cost; and the
 // checks a greedy pass can drop, most expensive first, while every caught mutant keeps at
 // least one catcher. docs/internals/testing-strategy.md says how a deletion is decided.
+// Kind: report
 //
 //   node scripts/kill-matrix/report.ts [DIR] [--json OUT]
 //

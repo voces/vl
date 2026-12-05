@@ -1,0 +1,85 @@
+# Instance types (`inst`)
+
+[Architecture](../README.md) › `inst`
+
+**Status:** partial
+
+**Invariant.** A node's type at an instance is `subst(templateTy(node), inst.args)`, and an
+instance key is the solved `TyId` vector.
+
+## How it works
+
+A generic function (declared `<T>`, or un-annotated, whose holes are solved per call) is compiled
+once per **instance**: one wasm function per distinct binding of its type parameters. Two facts
+define an instance.
+
+- **The key.** The binding the checker solved at the call: a vector of `TyId`s, one per type
+  parameter, in canonical order. Two calls with one solved vector share one instance; nothing but
+  the types enters the key.
+- **The node types.** The template is checked once. Every node's type at an instance is its
+  template type under the key's substitution. Nothing re-checks the body per instance, so a reader
+  that asks the template and a reader that asks an instance cannot disagree, and narrowing in an
+  instance is the template's narrowing under the substitution.
+
+The data flow: the checker records each template node's type (the per-node column) and each
+call's solved vector. The emitter enumerates instances as `(declaration, TyId[])`, the IR builder
+builds each from the template under its substitution, and every typed read in emission goes
+through one reader that applies it.
+
+## Interface
+
+- **Producers** (write the fact):
+  - `compiler/check_node_tys.vl:nodeTyIxOf`: the template column.
+  - `compiler/emit_elab.vl:elabRun`: enumerates instance keys.
+- **Readers** (consume it):
+  - `compiler/inst_ty.vl:tyAt` and `compiler/inst_ty.vl:tyAtIn`: the one reader, with and without
+    a mono frame.
+  - `compiler/emit_elab.vl:elabKeyStrFor`: the key a declaration would be instanced at for a
+    binding.
+
+## Entry points
+
+- `compiler/inst_ty.vl:tyAt`: a node's type at an instance, with no frame.
+- `compiler/inst_ty.vl:tyAtIn`: a node's type in a mono frame of an instance.
+- `compiler/emit_elab.vl:elabKeyStrFor`: the elaboration's canonical instance key.
+- `compiler/inst_shadow.vl:setInstShadow`: arms the substitution build's shadow (tooling builds).
+
+## How it is checked
+
+- `scripts/arch-ratchets.vl` counts reads of each type producer (the column, the elaboration's
+  typing readers, mono's re-check) against `scripts/arch-ratchets-baseline.txt`; each may only
+  fall.
+- `tests/vl/inst_keys.test.vl` and `tests/vl/instance_split_pin.test.vl` pin how instance keys
+  split and merge; `tests/vl/inst_ty_census_frame.test.vl` pins that a frame read answers at its
+  own instance; `tests/vl-heavy/inst_shadow_batch.test.vl` pins the substitution shadow's
+  independence from the previous compile.
+
+## Prevents by construction
+
+A reader of a node's type at an instance getting the template's open type, another instance's
+type, or a join over every instance.
+
+## Status and gaps
+
+Partial: one reader exists, but it does not yet answer from substitution alone.
+- Legacy: the elaboration re-checks each instance's body and the reader prefers its record
+  (`compiler/emit_elab.vl:elabNodeTyAt`, `compiler/emit_elab.vl:elabNodeTy`, picked by
+  `compiler/inst_src.vl:instSrcOf`); removed by INST I3.
+- Legacy: mono clones and re-checks each instance and re-runs collect passes over what it minted,
+  and the IR builder builds from the clone (`compiler/emit_mono.vl:monomorphize`); removed by INST I2
+  for declared generics and INST I3 for hole functions.
+- Legacy: which instance a column read answers depends on a frame its caller set in global state
+  (`compiler/check_node_tys.vl:nodeTyInstEnter`); removed by INST I1.
+- The instance key carries storage and delivered-rep entries beside the solved types, so storage
+  can split or merge instances.
+- An unwritten empty list has no "none yet" element type, so a key cannot tell a defaulted type
+  parameter from one bound by such a list, and `is K[]` on it is decided per instance.
+- The invariant (instance type equals substituted template type) is not checked mechanically; the
+  substitution shadow reports where it fails.
+
+## Detail
+
+Planned level-2 topics (pages arrive when the matching docs/internals pages move here):
+- instance-keys: from `docs/internals/per-instance-identity-2026-11.md`, `docs/internals/nested-per-encloser-2026-11.md`
+- elaboration: from `docs/internals/per-instance-result-design.md`
+- mono-clone (legacy): from `docs/internals/monomorphization-design.md`
