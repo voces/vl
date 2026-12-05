@@ -54,7 +54,7 @@ command you ran and its output.
    may add an arm only if the PR also files the family. Say which applies.
 5. **The page is edited in place.** The spec change lives in the mechanism's own page, in the
    section it belongs to. There is no addendum, no "Update:" paragraph, no new dated doc. The
-   rationale for a non-obvious choice goes to `DECISIONS.md`.
+   rationale for a non-obvious choice goes to a `decisions.d/` entry.
 
    Specifically:
    - status and gaps describe today, and every other section describes the target;
