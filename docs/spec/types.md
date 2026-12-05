@@ -435,12 +435,12 @@ print(f("ab")) // prints 2
 > (`{ v: i32 | null } | { v: 1 | null }`) builds an invalid module (D4268). Which arm an inline
 > literal fitting several arms builds is an open question (D4056).
 
-**[planned]** `x is A` holds of any record value assignable to `A`, extra fields included.
-Narrowing removes every arm assignable to `A`, so a union of `{ x }` and `{ x, y }` is told apart
-by testing the record with more fields first. An arm an earlier test already covers is never
-reached; the ruling has the `contained-arm-is-test` hint report it, which today reports only a
-test of a type contained in one arm. It exists so that every value entering a union answers at least
-one test. The door is one-way: reversing it would change what `g(a1)` returns.
+**[planned]** `x is A` holds of any record value assignable to `A`, extra fields included. Narrowing
+removes every arm assignable to `A`, so a union of `{ x }` and `{ x, y }` is told apart by testing
+the record with more fields first. An arm an earlier test already covers is never reached; the
+ruling has the `contained-arm-is-test` hint report it, which today reports only a test of a type
+contained in another arm, a report that stays. It exists so that every value entering a union
+answers at least one test. The door is one-way: reversing it would change what `g(a1)` returns.
 
 ```vl
 // diverges: D18523

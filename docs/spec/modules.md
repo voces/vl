@@ -375,9 +375,9 @@ supported way to reach what they do.
   home-module redesign lands. They become `std:math` re-exports of the intrinsics under the same
   names.
 - The compiler intrinsics move to a reserved module, `vl:intrinsics`, with the same `__name__`
-  spelling. Any module may import it, with no stability promise, until std offers trap or panic,
-  raw memory and call-site operations; then only std may. `__callsite__` stays ambient, as a language form, and declaring any
-  `__name__` stays refused.
+  spelling. Any module may import it, with no stability promise, until std offers trap or panic, raw
+  memory and call-site operations; then only std may. `__callsite__` stays ambient, as a language
+  form, and declaring any `__name__` stays refused.
 - `fromCodePoint` and `fromCodePoints` move to `std:str`. `Map` and `Set` stay, as type
   constructors.
 - `print` stays as the bootstrap output, and is retired once a std io module exists (the owner's
