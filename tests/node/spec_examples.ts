@@ -12,7 +12,7 @@
 // A `// file: <path>` line starts a file of a multi-file example; the last file is the entry.
 // An example the compiler does not yet agree with carries a `// diverges: <row or ruling>` line,
 // beside a `Status:` line on its rule. A marked example that now agrees fails until its mark is
-// removed, and the number of marks may only fall (MAX_DIVERGES). The independent oracle runs the
+// removed, and the number of marks is capped (MAX_DIVERGES). The independent oracle runs the
 // same examples in tests/node/oracle_smoke.ts. No assertion library, per CLAUDE.md.
 //
 // Run: node --test tests/node/spec_examples.ts
