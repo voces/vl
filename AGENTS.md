@@ -87,7 +87,7 @@ raw `__store_*__`/`__log__` API is reserved for tests that exercise the memory b
 
 - **`ROADMAP.md`** — the forward plan: what's next, dependencies, what's REMAINING per item.
 - **`docs/spec/`**, **`docs/architecture/`** — what the language means and which mechanism owns it.
-- A rule's *why* sits with the rule: under its `Ruling:` line in the spec, or in its architecture page.
+- A rule's *why* sits with the rule: as its `Why:` line in the spec, or in its architecture page.
 - **`docs/guide/unions.md`**, **`docs/guide/narrowing.md`** — mental models for the two subtle subsystems.
 
 ## Conventions

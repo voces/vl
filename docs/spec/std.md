@@ -16,7 +16,7 @@ modules in STD3 is refused.
 std holds the stable promises. Compiler-provided mechanism that VL cannot express is not std: it
 is the `__name__` intrinsics, planned to move to the unstable module `vl:intrinsics`, which std
 wraps where it adds a contract and re-exports where it does not; the ambient set is planned to
-shrink to the language's own names ([modules.md §M5.3](modules.md#m5-3); [DECISIONS.md §"The intrinsic surface"](../../DECISIONS.md#the-intrinsic-surface-coordinator-rulings-2026-12-05-one-owner-direction)).
+shrink to the language's own names ([modules.md §M5.3](modules.md#m5-3)).
 
 ```vl
 import { join, split } from "std:str"
@@ -28,8 +28,9 @@ print(join(split("a,b,c", ","), "-")) // prints a-b-c
 import { x } from "std:nope"   // refused: Cannot resolve import "std:nope"
 ```
 
-> Ruling: owner 2026-06-06, [DECISIONS.md §"The module system's eight decided directions"](../../DECISIONS.md#the-module-systems-eight-decided-directions-owner-review-2026-06-06--modules-design-5)
-> (directions 1 and 3); owner 2026-10-07 (O7), no default or configurable prelude.
+> Why: One module per concern keeps each import narrow, and whole-program dead-code elimination
+> leaves no size reason to bundle. With no prelude, every free std name a file uses is visible in
+> its imports.
 
 <a id="std1-2"></a>**STD1.2** std is ordinary VL. Its functions are called, imported, renamed on import and
 re-exported like any module's ([modules.md](modules.md)). An export whose first parameter is `self` is
@@ -59,10 +60,9 @@ import { split } from "std:str"
 print("x;y".split(";").length) // prints 2
 ```
 
-> Ruling: owner 2026-09-02, [DECISIONS.md §"UFCS is never implicit"](../../DECISIONS.md#ufcs-is-never-implicit-the-compiler-resolves-xf-only-against-names-in-scope-the-lsp-surfaces-the-import-owner-2026-09-02).
-> Type-bound reach (a method found in its named type's own module): 2026-09-07, the same section's
-> "partly superseded" note. Home modules for a list's and a string's methods: owner 2026-12-05,
-> [DECISIONS.md §"A list's and a string's methods come from their std home module"](../../DECISIONS.md#a-lists-and-a-strings-methods-come-from-their-std-home-module-owner-rulings-2026-12-05).
+> Why: A name callable as a method must be one the reader can find: in scope, or in the one
+> module that comes with the receiver's type. A list and a string have no declaring module, so
+> their std home module plays that part.
 
 <a id="std1-3"></a>**STD1.3** The names that need no import (`print` and the rest of the ambient set,
 [modules.md §M5.3](modules.md#m5-3)) are not std, and neither are the `__name__` intrinsics such as `__trap__`. Neither are the built-in methods on lists, strings,
@@ -79,15 +79,14 @@ const xs = [1, 2, 3]
 print(xs.includes(2)) // prints true
 ```
 
-> Ruling: owner 2026-10-03 (A′, answering sunpa SP-003), recorded in
-> `docs/internals/builtin-methods-to-std.md`. Owner 2026-12-05, [DECISIONS.md §"A list's and a string's methods come
-> from their std home module"](../../DECISIONS.md#a-lists-and-a-strings-methods-come-from-their-std-home-module-owner-rulings-2026-12-05) (home modules for method calls).
+> Why: Only what VL cannot write itself is built in; everything else is ordinary std code, which
+> is read, reviewed and changed like any module.
 
 > Status: not yet in force. Lists still have built-in `map`, `filter`, `slice` and `get`,
 > and strings built-in `indexOf`, `includes`, `cpAt`, `cpLen`, `isCharBoundary` and
 > `charCodeAt`, so `[1, 2, 3].filter((x: i32) => x > 1)` and `"abc".includes("b")` run
-> with no import. The move to std is sequenced behind six prerequisites listed in that
-> document.
+> with no import. The move to std is sequenced behind six prerequisites
+> (`docs/internals/builtin-methods-to-std.md`).
 
 ## <a id="std2"></a>STD2. What std promises
 
@@ -99,16 +98,13 @@ for a VL user, not for the compiler's maintainers. This chapter points to them a
 not repeat them. `vl std --dump <dir>` writes the sources out; in a VL checkout they are
 `std/<name>.vl`.
 
-> Ruling: owner 2026-09-03, recorded in CLAUDE.md §"`std:*` changes get a second pass":
-> a std comment is API surface, written for a consumer of VL.
-
 <a id="std2-2"></a>**STD2.2** std is version-locked to the compiler. Each `vl` binary carries exactly one std,
 and a program cannot ask for another version of it. `vl std` reports which std a run will
 use, and `vl std --hash` names it.
 
-> Ruling: owner 2026-09-03, [DECISIONS.md §"std ships inside the binary; a pin is one file;
-> development overrides are explicit and announced"](../../DECISIONS.md#std-ships-inside-the-binary-a-pin-is-one-file-development-overrides-are-explicit-and-announced-owner-question-2026-09-03--d1573d1574-built). `$VL_STD` replaces the embedded std
-> for development and is announced on stderr by a released `vl`.
+> Why: A binary that took std from a nearby checkout or the current directory could pair a
+> compiler with the wrong std without a word. So each binary carries its own copy, and an on-disk
+> override, `$VL_STD`, is an explicit development choice that a released `vl` announces on stderr.
 
 A `$VL_STD` that names no directory is an error when `vl` starts, naming the directory; it never
 stands for an empty std.
@@ -131,9 +127,8 @@ import { toString } from "std:fmt"
 print(toString(42) + "!") // prints 42!
 ```
 
-> Ruling: [DECISIONS.md §"`toString` is std's name, not the compiler's — the ambient
-> builtin is retired"](../../DECISIONS.md#tostring-is-stds-name-not-the-compilers--the-ambient-builtin-is-retired-owner-2026-09-01) (owner, 2026-09-01): "std has no deprecation story, so the compiler
-> pays instead".
+> Why: With no deprecation, the compiler carries the cost of a removal: the generic
+> undeclared-identifier message would strand a reader who has no reason to suspect a rename.
 
 <a id="std2-4"></a>**STD2.4** A std function never traps on an expected failure. Expected absence is a
 `T | null` result, and a failure with a reason is a `T | E` result whose error type `E` the
@@ -158,8 +153,9 @@ print(parseI32("42") ?? -1) // prints 42
 print(parseI32("4x") ?? -1) // prints -1
 ```
 
-> Ruling: owner 2026-07-26, `docs/error-handling-design.md` (errors as values: `T | null`
-> for absence, `T | E` for a reasoned failure, `__trap__` for bugs); [diagnostics.md §D6.1](diagnostics.md#d6-1).
+> Why: A missing file or a malformed number is a normal program state the caller must handle, so
+> it is a value whose type makes the caller look at it; a trap is kept for bugs, which no caller
+> can handle ([diagnostics.md §D6.1](diagnostics.md#d6-1)).
 
 <a id="std2-5"></a>**STD2.5** A module whose fallible export carries an error type from another std module
 also exports that type, so one import is enough to narrow the result. `std:env`,
@@ -178,9 +174,9 @@ if v is IoError {
 }
 ```
 
-> Source: the std review rubric, `docs/internals/std-api-review.md` §3 ("Can the
-> caller spell the error arm?"), which every std export passes before it merges. No owner
-> ruling states it.
+> Why: A caller narrows the result with `is`, which needs the error type's name; without the
+> re-export, handling one module's failure would take an import from a module the caller never
+> chose.
 
 <a id="std2-6"></a>**STD2.6** Findings that `vl check` reports inside std modules are hidden from a user's
 check, and errors are not ([diagnostics.md §D4.2](diagnostics.md#d4-2)).
@@ -225,7 +221,9 @@ print("abcb".lastIndexOf("b"))  // prints 3
 print([1, 2, 1].lastIndexOf(1)) // prints 2
 ```
 
-> Ruling: owner 2026-10-07 (O1), receiver overloading; [modules.md §M5.1](modules.md#m5-1).
+> Why: A method call picks by the receiver's kind alone, so disjoint first parameters are never
+> ambiguous, and modules such as `std:str` and `std:array` keep the names their users expect
+> ([modules.md §M5.1](modules.md#m5-1)).
 
 <a id="std3-2"></a>**STD3.2** A re-export is the same function, not a copy. `split` imported from `std:fmt`
 is `std:str`'s `split` ([modules.md §M4.5](modules.md#m4-5)).
@@ -242,7 +240,8 @@ A second name for one operation is not kept: `std:fmt`'s `padLeft`, the older sp
 
 > Status: not yet retired; `padLeft` still imports and runs.
 
-> Ruling: coordinator 2026-12-05 ([DECISIONS.md §"OPEN-QUESTIONS batch 1: five spec questions"](../../DECISIONS.md#open-questions-batch-1-five-spec-questions-coordinator-rulings-2026-12-05), Q15 (c)).
+> Why: A second name for one operation is duplication a reader must learn is the same thing; a
+> same-name re-export adds no second name, so it stays.
 
 <a id="std3-3"></a>**STD3.3** A byte buffer (`std:buffer`'s `Buf`) is a run of bytes of a fixed length that a
 program reads and writes by byte offset, as integers and floats of stated widths. The host may
@@ -261,8 +260,6 @@ print(loadI32(b, 4)) // prints 42
 print(b.length)      // prints 8
 ```
 
-> Source: the `std:buffer` module header.
-
 <a id="std3-4"></a>**STD3.4** `std:test`'s `vlt*` exports are the `vl test` runner's protocol. A program may
 import them, but they are outside std's contract: they may change or go without the refusal
 [STD2.3](#std2-3) promises. `std:seed`, with its `stdSmoke`, is retired, and an import of it no longer
@@ -272,4 +269,6 @@ resolves.
 import { stdSmoke } from "std:seed"   // refused: Cannot resolve import "std:seed"
 ```
 
-> Ruling: coordinator 2026-12-05 ([DECISIONS.md §"OPEN-QUESTIONS batch 1: five spec questions"](../../DECISIONS.md#open-questions-batch-1-five-spec-questions-coordinator-rulings-2026-12-05), Q14 (b) for `vlt*`); the owner retired `std:seed` the same day ("std:seed seems useless now?").
+> Why: `vl test` needs its protocol importable, but holding it to std's contract would freeze an
+> internal, and a third visibility level for one consumer is not worth adding. `std:seed` has no
+> user.
