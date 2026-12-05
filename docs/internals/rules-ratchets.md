@@ -30,8 +30,9 @@ each rule is in [`working-rules-evidence.md`](working-rules-evidence.md), under 
   hidden-argument globals, cross-phase tables and checker surface, in total and per module). The
   base is the merge-base with `origin/master` (`scripts/ci-merge-base.sh`; run `git fetch origin
   master` first locally: a stale origin/master is a valid base, only an older one); a master push
-  grades its own first parent. A fall or an equal count passes with nothing written. A rise fails
-  unless an entry the change **adds** in `scripts/ratchet-ledger.d/<branch>.txt` names that row and
+  grades its own first parent, and a stacked PR its parent branch (CI passes the PR's base branch as
+  `RATCHET_BASE_REF`; locally, set it and fetch that branch). A fall or an equal count passes with
+  nothing written. A rise fails unless an entry the change **adds** in `scripts/ratchet-ledger.d/<branch>.txt` names that row and
   its exact rise (`row<TAB>+delta<TAB>plan step<TAB>+A/-D<TAB>mechanism`; an entry for a total
   covers its `<total>:<file>` rows, and a file row that rose under a flat total is named alone); an
   entry whose row did not rise so fails too. `legacy-emit-lines` (`wasmEmit.vl` and the `emit_*.vl` the IR

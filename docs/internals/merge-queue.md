@@ -489,7 +489,8 @@ The coordinator ruled the driver on 2026-11-29, after a hand resolution doubled 
 `scripts/arch-ratchets-check.sh` (the gate's `arch ratchets` row, and CI's `checks` job) holds
 counts that may only fall against the same counts measured at the change's base: HEAD's counters
 over the merge-base's tree (a master push: its own first parent, so a rise two merged PRs make
-together reds the commit that made it). There is no committed baseline (coordinator ruling,
+together reds the commit that made it; a stacked PR: the merge-base with its base branch, so the
+parent's rises and entries stay the parent's, coordinator ruling 2026-12-05 after #11870 and #11862). There is no committed baseline (coordinator ruling,
 2026-12-05: the conflict source was one shared committed line every compiler PR rewrote, and
 measuring the base removes it by construction). Beside the review's five retirement
 counts, it makes the soundness review's freeze mechanical (coordinator ruled, 2026-11-30, after

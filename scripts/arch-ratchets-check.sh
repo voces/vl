@@ -7,11 +7,14 @@
 #
 #     scripts/arch-ratchets-check.sh [vl run flags, e.g. --compiler build/vl-compiler.wasm]
 #     RATCHET_BASE=HEAD^1 scripts/arch-ratchets-check.sh ...   # a master push: its own first parent
+#     RATCHET_BASE_REF=<branch> scripts/arch-ratchets-check.sh  # a stacked PR: its base branch
 #     scripts/arch-ratchets-check.sh --guard-ok <dir>           # exit 0 when the cleanup may remove <dir>
 #     scripts/arch-ratchets-check.sh --entries <base>           # the ledger entries a change adds over <base>
+#     scripts/arch-ratchets-check.sh --resolve [--compiler P]   # print the base and compiler, then stop
 #
-# The base is scripts/ci-merge-base.sh's (run `git fetch origin master` first locally: a stale
-# origin/master is a valid base, only an older one). Run it from the checkout root.
+# The base is scripts/ci-merge-base.sh's merge-base with `$RATCHET_BASE_REF` (default master; a
+# stacked PR names its parent, so the parent's entries and rises are the parent's); run `git fetch
+# origin <ref>` first locally (a stale ref is a valid base, only an older one). Run it from the checkout root.
 # Kind: ratchet
 set -euo pipefail
 
@@ -47,28 +50,38 @@ if [ "${1:-}" = --entries ]; then
 fi
 
 ROOT=$(pwd)
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 VL="${VL_BIN:-$ROOT/scripts/vl-host/target/release/vl}"
 case "$VL" in /*) ;; *) VL="$ROOT/$VL" ;; esac
-# The flags pass to both readings; the base one runs from another directory, so a relative
-# `--compiler` path is made absolute.
+# The flags pass to both readings. The base one runs from a tree with no build/, so the compiler
+# is made absolute and exported: every nested `vl` (the template count, the census) resolves it.
 ARGS=()
+COMPILER="${VL_COMPILER_WASM:-$ROOT/build/vl-compiler.wasm}"
 while [ $# -gt 0 ]; do
   if [ "$1" = --compiler ] && [ $# -gt 1 ]; then
-    case "$2" in /*) ARGS+=("$1" "$2") ;; *) ARGS+=("$1" "$ROOT/$2") ;; esac
+    COMPILER="$2"
     shift 2
   else
     ARGS+=("$1")
     shift
   fi
 done
-BASE="${RATCHET_BASE:-$("$ROOT/scripts/ci-merge-base.sh")}"
-[ -n "$BASE" ] || { echo "arch-ratchets: no base (no merge-base with origin/master); set RATCHET_BASE"; exit 2; }
+case "$COMPILER" in /*) ;; *) COMPILER="$ROOT/$COMPILER" ;; esac
+export VL_COMPILER_WASM="$COMPILER"
+ARGS+=(--compiler "$COMPILER")
+REF="${RATCHET_BASE_REF:-master}"
+BASE="${RATCHET_BASE:-$("$HERE/ci-merge-base.sh" "$REF")}"
+[ -n "$BASE" ] || { echo "arch-ratchets: no base (no merge-base with origin/$REF); set RATCHET_BASE"; exit 2; }
 # A named base (a master push's HEAD^1) a shallow checkout lacks is fetched, narrowly.
 if ! git rev-parse --verify --quiet "$BASE^{commit}" >/dev/null \
   && [ "$(git rev-parse --is-shallow-repository)" = true ]; then
   git fetch --no-tags --deepen=1 origin "+$(git rev-parse HEAD):refs/remotes/ci/head" >/dev/null 2>&1 || true
 fi
 BASE=$(git rev-parse --verify "$BASE^{commit}")
+if [ "${ARGS[0]:-}" = --resolve ]; then
+  printf 'base %s\ncompiler %s\n' "$BASE" "$COMPILER"
+  exit 0
+fi
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/vl-ratchet.XXXXXX")
 cleanup() { if guard_ok "$WORK"; then rm -rf -- "$WORK"; fi; }
@@ -82,8 +95,8 @@ git archive HEAD scripts ':(exclude)scripts/silent-sweep' ':(exclude)scripts/cap
 git archive "$BASE" compiler scripts/late-tags-baseline.txt | tar -x -C "$WORK/tree"
 # One reading of a tree: the arch counters (run from the tree) and the phase-state census.
 reading() {
-  (cd "$1" && VL_BIN="$VL" "$VL" run "$ROOT/scripts/arch-ratchets.vl" "${ARGS[@]}" -- --tsv) \
-    && "$VL" run "$ROOT/scripts/phase-state-census.vl" "${ARGS[@]}" -- --tsv --root "$1"
+  (cd "$1" && VL_BIN="$VL" "$VL" run "$HERE/arch-ratchets.vl" "${ARGS[@]}" -- --tsv) \
+    && "$VL" run "$HERE/phase-state-census.vl" "${ARGS[@]}" -- --tsv --root "$1"
 }
 reading "$WORK/tree" > "$WORK/base.tsv" \
   || { echo "arch-ratchets: the base reading ($BASE) failed"; cat "$WORK/base.tsv"; exit 1; }
@@ -94,4 +107,4 @@ reading "$ROOT" > "$WORK/head.tsv" \
 ENTRIES=()
 while IFS= read -r f; do [ -n "$f" ] && ENTRIES+=("$f"); done < <(entries_added "$BASE")
 echo "arch-ratchets: base $BASE; entries this change adds: ${#ENTRIES[@]}"
-"$VL" run scripts/arch-ratchets.vl "${ARGS[@]}" -- --compare "$WORK/base.tsv" "$WORK/head.tsv" "${ENTRIES[@]}"
+"$VL" run "$HERE/arch-ratchets.vl" "${ARGS[@]}" -- --compare "$WORK/base.tsv" "$WORK/head.tsv" "${ENTRIES[@]}"
