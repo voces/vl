@@ -165,6 +165,11 @@ The parts:
 * The census, the corpus files and named sets: [`rules-census.md`](docs/internals/rules-census.md).
   The seed-size, generated-code, self-compile fuel, architecture and late-demand ratchets:
   [`rules-ratchets.md`](docs/internals/rules-ratchets.md).
+* **The architecture ratchets measure the change's base** (`scripts/arch-ratchets-check.sh`, base
+  `git merge-base HEAD origin/master`; `git fetch origin master` first locally). There is no committed
+  baseline to write: a rise is named, with its exact delta, in an entry the PR adds under
+  `scripts/ratchet-ledger.d/`. The conflict source was a shared committed line, and measuring the base
+  removes it by construction (coordinator ruling, 2026-12-05).
 
 Why: [evidence](docs/internals/working-rules-evidence.md#gates).
 
