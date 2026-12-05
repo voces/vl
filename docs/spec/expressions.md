@@ -609,10 +609,6 @@ print(old[0]) // prints 5
 print(ys[0])  // prints 9
 ```
 
-> Status: a list push whose argument holds a `.pop` reads its receiver after the argument, so an
-> argument that writes the receiver's variable or field changes the list it pushes to, and a
-> narrowed receiver the argument sets to `null` traps (D18560).
-
 ```vl
 let xs: i32[] = [1]
 const old = xs
@@ -624,7 +620,6 @@ function h(n: i32): i32 {
 xs.push(h(ys.pop() ?? 0))
 print(old.length) // prints 2
 print(xs.length)  // prints 1
-// diverges: D18560
 ```
 
 > Ruling: [DECISIONS.md §"Evaluation order is SOURCE order, for every expression list in

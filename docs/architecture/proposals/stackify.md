@@ -38,7 +38,10 @@ Operands evaluated in a different order from the source, or a lowering that cann
   writes a local-marked temp at its `let`, and spills a spill-marked one where it stages. A
   mismatch between its pending run and the marks is an internal compiler error, not a refusal.
 - **Builder:** emits only variable and immediate operands; a valued `if` (a boxed `??` is one) is
-  always the right-hand side of its own `let`.
+  always the right-hand side of its own `let`. It defines every target (a call's receiver and
+  callee, an assignment's place) before the operands that follow it (spec E10.1); a target whose
+  reader writes it after them is held in a local of its own, as a late push's receiver is
+  (`compiler/ir_build.vl:pushLateRhs`).
 
 ## How it would be built
 
@@ -61,9 +64,10 @@ makes, and names the step that deletes it.
 - **Legacy tails re-read temps.** A legacy writer that re-derives a temp from its definition
   keeps it at its use on the next try (`compiler/ir_lower.vl:tempsRetry`). Deleted when those tails
   are IR-owned.
-- **A list push reads its value first.** `compiler/ir_stackify.vl:skPushReads` restates that a
-  push may read its value before its receiver. Deleted when a push reads its receiver first, which
-  is source order.
+- **A list push stages its receiver at the stack top.** `compiler/ir_stackify.vl:skPushReads`
+  restates that a push sets the receiver it takes from the stack into its stage slot at once
+  (`compiler/wasmEmit.vl:stageListRecvTail`), so the valued statements' outs pending above a
+  staged receiver wait in their locals. Deleted by strict ANF, where the receiver is a variable.
 - **The take-order rule.** `compiler/ir_stackify.vl:skTakeOrder` counts constants and local
   reads as writes above the stack, but not a variable's read, because a variable receiver is read
   where its plan wants it, nor an at-use temp's own result. Deleted by strict ANF.
