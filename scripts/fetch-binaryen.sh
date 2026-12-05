@@ -2,6 +2,7 @@
 # Print a directory holding binaryen's NATIVE release tools (wasm-opt, wasm-dis, wasm-merge,
 # wasm-as) at the version package.json pins, downloading it once into a cache; exit 1 when it
 # cannot (offline, an unpinned platform, a checksum or version mismatch).
+# Kind: ci
 #
 # The suites read it as $VL_BINARYEN (tests/support/tree.ts). npm's binaryen is the same
 # release compiled to JS/wasm under node: it writes byte-identical modules, but each call pays
