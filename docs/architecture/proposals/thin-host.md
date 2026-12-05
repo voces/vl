@@ -4,8 +4,8 @@
 
 **Status:** planned
 
-**Invariant.** Every decision of `vl` that can be made after the seed loads is made in the seed;
-the host answers each `CMD_*` with an effect or a fact and decides nothing.
+**Invariant.** Every decision of `vl` that no seed-free path also needs is made in the seed; the
+host answers each `CMD_*` with an effect or a fact and decides nothing.
 
 ## Prevents by construction
 
@@ -88,12 +88,14 @@ transcript. Every `CMD_HOST_FACT` reply is either a manifest-key part (fixed bef
 `isatty`, `seed:*`, `std:*`, `host:*`, an `env:` name the cache already keys) or a transcript
 entry the replay re-asks with no seed; every `CMD_RUN_TOOL` reply is a transcript entry keyed by
 the tool's identity (`wasm_opt_id`), its argv and the hashes of its input files. A session that
-asked a fact the replay cannot re-ask stores nothing.
+asked a fact the replay cannot re-ask, or issued a non-terminal `CMD_RUN_MODULE` (its reply is
+program output), stores nothing.
 
 **A terminal command** is the last of a session. The host performs it after the seed returns and
-its instance is dropped, so the compile cache stores the session as everything before it (the
-module and the printed lines), keyed as `check_cached` keys a check. A hit replays that result
-and performs the terminal command with no seed loaded, which keeps the cached `vl run` path
+its instance is dropped. A stored session is its effect commands in order (`CMD_PRINT_*`,
+`CMD_WRITE_BYTES`, `CMD_MKDIRS`, `CMD_REMOVE`) and its terminal command, keyed as `check_cached`
+keys a check. A hit replays the effects in order, then performs the terminal command with no seed
+loaded, which keeps the cached `vl run` path
 seed-free. A trap in the program is rendered by loading the seed on that error path only and
 handing it the raw frames, so trap text has one renderer and the success path pays nothing.
 
@@ -108,12 +110,13 @@ handing it the raw frames, so trap text has one renderer and the success path pa
 
 ## How it is checked
 
-Port 0 adds the first and third checks; the others exist.
+Port 0 adds the first and third checks; the others exist. Neither is a new gate: both go in as rows
+of `scripts/arch-ratchets-check.sh`, with a `scripts/ratchet-ledger.d/` entry.
 
 - The seed's import count is zero, asserted on the built seed.
 - `HOST_ABI` refuses a seed and host that disagree on the table.
-- A ratchet counts `std::env::var` reads in `main.rs` outside a named allowlist of pre-load knobs;
-  a knob the seed can read arrives as `env:` instead.
+- The count of `std::env::var` reads in `main.rs` outside a named allowlist of pre-load knobs does
+  not rise; a knob the seed can read arrives as `env:` instead.
 - The compile cache's verify mode (`VL_COMPILE_CACHE_VERIFY=1`) compares a hit with a cold run, so
   a fact a session read but did not key reds the run.
 
@@ -123,12 +126,15 @@ One PR per port, smallest risk first. A port deletes the Rust it replaces in the
 port that adds a command bumps `HOST_ABI` and lands a host rebuild and a seed refresh together
 (open question 1).
 
-0. **One command loop**, a merge of four arms into one enumeration with no new behaviour:
+0. **One command loop**, a merge of arms into one enumeration with no new behaviour:
    `serve_command` absorbs `pump_session`'s, `compile_test_file_cold`'s and `CheckWorker`'s
-   arms and `opt_pipeline`'s request codes, and validation goes through `CMD_VALIDATE` only.
-1. **Dev-instrument reports.** The seed prints its own `$VL_*` reports through `CMD_PRINT_ERR`
-   at the end of a compile, reading each knob as `env:`. Developer instruments only; each has a
-   gate reader pinning its output.
+   arms and `opt_pipeline`'s request codes. `opt_pipeline` keeps its own `wasmparser` validator,
+   which overlaps its steps on a thread; that second validator is a known gap of this mechanism,
+   closed by its own step after port 3 once its timing is measured.
+1. **Dev-instrument reports and `$VL_INLAY_PROBE`.** The seed prints its own `$VL_*` reports
+   through `CMD_PRINT_ERR` at the end of a compile, reading each knob as `env:`, and the inlay
+   probe becomes a pump session, so it no longer calls `stage_program`. Developer instruments
+   only; each has a gate reader pinning its output.
 2. **One diagnostic renderer.** `build` and `run` render through `cli.vl`, with the
    invalid-module sentence and trap text built from the raw validator and trap strings.
    `display_col` goes.
@@ -136,12 +142,12 @@ port that adds a command bumps `HOST_ABI` and lands a host rebuild and a seed re
    `CMD_RUN_TOOL`: the build driver, binaryen orchestration (with the `-O` cache folded into the
    session's transcript), the source-map writer. The build path stops calling `stage_program`;
    the function stays for `run`. Windows path slashing covers `-o` and the entry.
-4. **`vl run` onto the pump**, with `CMD_RUN_MODULE`: the run driver, the `--batch` loop,
+4. **`vl seed` and `vl std` reports**, with `CMD_HOST_FACT` and `CMD_WRITE_SEED`: the flag
+   dispatch and report text move; the precompile, cache-file and dump writes stay as handlers.
+5. **`vl run` onto the pump**, with `CMD_RUN_MODULE`: the run driver, the `--batch` loop,
    `--extern` parsing. This deletes `stage_program`, `has_template_hole`, `LinkOpts` and
    `CommandLine`, whose last readers go here. The PR quotes the cached `vl run` timing before
    and after.
-5. **`vl seed` and `vl std` reports**, with `CMD_HOST_FACT` and `CMD_WRITE_SEED`: the flag
-   dispatch and report text move; the precompile, cache-file and dump writes stay as handlers.
 
 The `js_engine.rs` wasm rewriting (the start-as-export copy and the companion module) is a
 question for the emitter, which could produce that variant itself; it is not in this order.
@@ -157,5 +163,5 @@ question for the emitter, which could produce that variant itself; it is not in 
 3. **`--version` hashing.** It stays native to diagnose a seed that will not load. Should it hash
    the whole seed on every call or read the `<seed>.key` memo the cache already writes?
 4. **`--engine=node|bun|deno`.** The launch inherits stdio and stays native. Do its discovery and
-   Deno permission policy move with port 4 through a "spawn with inherited stdio" command, or
+   Deno permission policy move with port 5 through a "spawn with inherited stdio" command, or
    stay with the launch?
