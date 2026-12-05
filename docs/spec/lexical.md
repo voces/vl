@@ -211,6 +211,9 @@ as the same value at its own width: an `f32` at `f32`, an `f64` at `f64`.
 print(0.1 as f32)   // prints 0.1
 ```
 
+> Status: an `f32` renders through its `f64` widening, so the example prints
+> `0.10000000149011612` (D18496).
+
 > Ruling: coordinator 2026-12-05, after the owner's `print(0.1 as f32)`.
 
 <a id="l7-4"></a>**L7.4** A backtick is not a string delimiter and is refused.
@@ -241,7 +244,7 @@ print(n)   // prints 3
 
     +  -  *  /  %  ^  =  !  >  <  (  )  {  }  [  ]  ,  ;  .  :  |  &  ?  ~
     ++  --  +=  -=  *=  /=  %=  &=  |=  ^=  <<  >>  &&  ||  ?.  ??  ==  !=  >=  <=
-    <<=  >>=  >>>  ...  >>>=
+    <<=  >>=  >>>  ...  >>>=  ===  !==
 
 Where several tokens could match, the lexer takes the longest. The lone `?` is used only
 for an optional parameter (`b?: i32`). Their meanings are given in [expressions.md](expressions.md).
@@ -256,8 +259,14 @@ print(f(1))   // prints 2
 
 > Open question (Q6): should `=>` be one token, so that `= >` is refused?
 
-<a id="l9-2"></a>**L9.2** `===` and `!==` are not tokens yet.
+<a id="l9-2"></a>**L9.2** `===` and `!==` are reference identity ([expressions.md §E3.4](expressions.md#e3-4)).
 
-> Status: not built. Reference identity `===`/`!==` is ruled (owner 2026-09-01,
-> DECISIONS.md §"Referential identity is `===`/`!==`"). Today, `a === b` is a parse error
-> (ROADMAP A15, item 1).
+```vl
+const a = [1]
+const b = [1]
+print(a === b)   // prints false
+print(a === a)   // prints true
+```
+
+> Ruling: owner 2026-09-01, [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "Referential identity is
+> `===`/`!==`"; built 2026-11-14 (D15975).

@@ -14844,19 +14844,26 @@ From ISSUES-9's op-admission design (`supports(ty, op)`), where the spec was sil
 contradicted itself:
 
 1. A literal type, and a literal union of one base, admits exactly its base's operators, and
-   the result has the base type (types.md T3.7).
+   the result has the base type (types.md T3.7), except `==`/`!=` against a literal the type
+   cannot hold, which the owner's D2198 refuses ("A `const` literal is never compared with a
+   literal it cannot equal").
 2. Every numeric primitive renders in an interpolation hole, `f32` included (lexical.md L7.3a).
-3. Ordering is defined when both operands are numbers whose members meet losslessly under E2.2,
-   compared at that meet (`i32 | i64` at `i64`, `i32 | f64` at `f64`; `i64 | f64` refused), or
-   both are strings, literal strings and unions included (expressions.md E3.3).
+3. Ordering is defined on two numbers, or two strings, literal strings and unions included
+   (expressions.md E3.3). Over a numeric union it dispatches per member pair, per the owner's
+   2026-09-30 ruling ("Runtime numbers of different types join as a union, and operators dispatch
+   per member"), and so does `==`; a pair that cannot meet refuses the operator. The first version
+   of this item refused `i64 | f64` outright, which contradicted that ruling; the coordinator
+   withdrew it (2026-12-05).
 4. `T | null` is a key when `T` is a key type (types.md T7.3).
 5. Maps follow the owner's 2026-12-04 ruling above.
-6. A string's `.length`, `s[i]`, `slice` and `bytes()` are stated in the spec (types.md T1.7).
-7. `==` on two functions is refused, pointing at `===` (types.md T8.4).
+6. A string's `.length`, `s[i]`, `slice`, `bytes()` and `cpLen()` (a built-in method) are stated
+   in the spec (types.md T1.7).
+7. `==` on functions is the owner's rule (2026-09-01, extended 2026-11-14 to every position,
+   D15975), not a ruling here; the spec states it (types.md T8.4).
 8. A set has no index; `==` on sets is order-insensitive, by the same reasoning as the owner's
    map ruling; a set is a key when its element type is (types.md T7.2, T7.3).
-9. Every operator on `T | null` is refused until narrowed, except `==`, `!=` and `??` (types.md
-   T5.1).
+9. Every operator on `T | null` is refused until narrowed, except `==`, `!=`, `===`, `!==`,
+   `??`, `?.` and `is` (types.md T5.1).
 10. `boolean` and record keys are allowed; `u8` is not a key, being storage-only (types.md
     T7.3, T1.3).
 

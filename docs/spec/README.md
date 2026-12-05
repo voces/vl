@@ -55,7 +55,7 @@ the spec follows the ruling and the guide is out of date.
 happens today and cites the open inventory row or `ROADMAP.md` item. The rule is still the
 rule. The status line records the gap and does not relax the rule.
 
-> Status: not built. `===` is a parse error today (ROADMAP A15, item 1).
+> Status: `==` on two maps or two sets is refused today (D18495).
 
 **Open questions.** Where the sources are silent or disagree, the chapter writes
 `Open question:` and states what the compiler does today. The question is collected in
