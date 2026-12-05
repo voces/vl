@@ -1296,6 +1296,12 @@ is cheapest to reverse later.
   environment is live. So the key is `tyToStr`, the CHECKER's renderer, whose contract is that
   `tyEq` is exactly its string equality and which folds nominality in. It is not `canon`, the
   emit-side spelling-dependent renderer that warning was about.
+- **BOUNDS CHAIN BY SUBSUMPTION, NOT BY DEFERRAL** (2026-09-01). Every other generic-body
+  constraint in the checker defers to the call-site pin; a bound must not. When the argument
+  is another generic's type parameter there is no instantiation type, but the demand is still
+  decidable — does the caller's bound grant what the callee's needs — and deferring instead
+  left `describe<T: Showable>` relayed through an unbounded `twice<U>` as check-clean invalid
+  wasm. Deciding it statically also puts the error on the declaration that is wrong.
 - **A BOUND HAS NO `Self`; IT NAMES THE TYPE PARAMETER IN SCOPE** (2026-09-01). A bound's
   member types are ordinary annotations resolved where the bound is USED, with the function's
   type parameters live, so `{ eq(T): boolean }` already means "takes another one of me". The
@@ -13002,6 +13008,21 @@ together are an open clause-1 row (filed with D16866's fix) until they get the s
 
 **Why.** The checker already accepts the un-annotated spelling, so building it changes no verdict; refusing
 it would newly reject a program `vl check` passes.
+
+## A numeric literal pattern is a type test first (2026-11-16, coordinator ruling) — D3689, D3703, D2221
+
+**The rule.** `x is 2` (an integer literal pattern) is an arm test when `x`'s type has any integer arm
+(an integer width or an integer literal member): it holds only for an integer-arm value equal to 2. Only
+when the subject has no integer arm (`f64`, `f32`, `f64 | string`, `f64 | null`, …) does it compare by
+value, the literal converted to the subject's float type: `const x: f64 = 2.0; x is 2` is true,
+`-0.0 is 0` is true, and an inexact literal compares after conversion as `==` does. The float-literal
+pattern is symmetric. So `1 | 2 | f64` or `i32 | f64` holding `2.0` gives `is 2` false (D2221 stands),
+and after a true `x is 2` on a float subject, `x` stays `f64`.
+
+**Why.** Narrowing must stay sound: a pattern that matched a float value and narrowed it to an integer
+arm builds an invalid module. "The pattern selects the arm of its own kind when one exists" is the one
+statement consistent with distinct int and float arms; an earlier broader wording (compare by value
+everywhere) is superseded.
 
 ## A hole set element and a hole map key close to `string` (2026-11-16, coordinator ruling) — D15040, D16207, D1887
 
