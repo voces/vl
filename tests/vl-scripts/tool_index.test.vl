@@ -1,12 +1,13 @@
 // `scripts/tool-index.vl --check` holds every tool under scripts/ to a purpose sentence and a
-// `Kind:` from the closed vocabulary. The tree itself must pass; each control is a scratch git
-// repo holding one tool that breaks one rule, and must fail naming it.
+// `Kind:`, a new tool to naming its siblings, and every tool to being reached by a root. The tree
+// itself must pass; each control is a scratch git repo that breaks or keeps one rule.
 
 import { fail, it } from "std:test"
 import { ensureDir } from "std:fs"
 import { decodeUtf8Lossy } from "std:utf8"
 import { lastIndexOf } from "std:str"
 import { IoError } from "std:fs"
+import { getEnv } from "std:env"
 import { build, env, runIn, scratchDir, writeIn } from "../vl/support/harness"
 
 type Run = { code: i32, out: string }
@@ -29,12 +30,13 @@ function indexModule(): string {
   return indexWasm
 }
 
-function check(dir: string): Run {
+function check(dir: string, base: string): Run {
   const r = runIn(
     dir,
     [
       "env",
       "NO_COLOR=1",
+      "TOOL_INDEX_BASE=" + base,
       env("VL_BIN"),
       "run",
       indexModule(),
@@ -45,83 +47,224 @@ function check(dir: string): Run {
   return { code: r.code, out: decodeUtf8Lossy(r.stdout) }
 }
 
-// A scratch repo whose one tracked tool is `rel` with `text`.
-function repo(name: string, rel: string, text: string): string {
-  const dir = scratchDir("tool-index-" + name)
+function put(dir: string, rel: string, text: string) {
   const slash = lastIndexOf(rel, "/")
-  if ensureDir(dir + "/" + rel.slice(0, slash)) is IoError {
+  if slash > 0 && ensureDir(dir + "/" + rel.slice(0, slash)) is IoError {
     fail("could not make " + rel)
   }
   writeIn(dir, rel, text)
-  for argv in [["git", "init", "-q"], ["git", "add", "-A"]] {
-    if runIn(dir, argv).code != 0 {
-      fail("git " + argv[1] + " failed in " + dir)
-    }
+}
+
+function git(dir: string, args: string[]) {
+  const argv = [
+    "git", "-c", "user.name=t", "-c", "user.email=t@t", "-c",
+    "commit.gpgsign=false",
+  ]
+  for a in args { argv.push(a) }
+  if runIn(dir, argv).code != 0 { fail("git " + args[0] + " failed in " + dir) }
+}
+
+// A scratch repo holding `files` (path, text, path, text, ...), all tracked, none committed.
+function repo(name: string, files: string[]): string {
+  const dir = scratchDir("tool-index-" + name)
+  let k = 0
+  while k + 1 < files.length {
+    put(dir, files[k], files[k + 1])
+    k = k + 2
   }
+  git(dir, ["init", "-q"])
+  git(dir, ["add", "-A"])
   return dir
 }
 
-function expectFail(name: string, rel: string, text: string, says: string) {
-  const r = check(repo(name, rel, text))
-  if r.code != 1 || r.out.indexOf(says) < 0 {
+const GRADER = "// Grades every widget against one seed.\n// Kind: grader\n"
+
+function want(name: string, r: Run, code: i32, says: string) {
+  if r.code != code || r.out.indexOf(says) < 0 {
     fail(
-      name + ": want rc 1 naming `" + says + "`, got rc \{r.code}:\n" + r.out,
+      name
+        + ": want rc \{code} naming `"
+        + says
+        + "`, got rc \{r.code}:\n"
+        + r.out,
     )
   }
 }
 
 it(
-  "tool index: the tree's own tools all carry a purpose and a known Kind",
+  "tool index: the tree's own tools all carry a purpose, a known Kind and a root",
   () => {
-    const r = check(root())
+    // CI sets $TOOL_INDEX_BASE to the PR's base; a local run takes origin/master.
+    const b = getEnv("TOOL_INDEX_BASE")
+    const r = check(root(), if b is string { b } else { "origin/master" })
     if r.code != 0 { fail("want rc 0, got rc \{r.code}:\n" + r.out) }
   },
 )
 
-it("tool index: a clean tool passes, in both comment styles", () => {
+it("tool index: a clean, reached tool passes, in both comment styles", () => {
   const dir = repo(
     "clean",
-    "scripts/a.vl",
-    "// Grades every widget against one seed.\n// Kind: grader\n",
+    [
+      "scripts/a.vl",
+      GRADER,
+      "scripts/b.sh",
+      "#!/usr/bin/env bash\n# Prints the seed's size in bytes.\n# Kind: seed\n",
+      "tests/refs.txt",
+      "vl run scripts/a.vl\nbash scripts/b.sh\n",
+    ],
   )
-  writeIn(
-    dir,
-    "scripts/b.sh",
-    "#!/usr/bin/env bash\n# Prints the seed's size in bytes.\n# Kind: seed\n",
-  )
-  runIn(dir, ["git", "add", "-A"])
-  const r = check(dir)
-  if r.code != 0 { fail("want rc 0, got rc \{r.code}:\n" + r.out) }
+  want("clean", check(dir, "HEAD"), 0, "clean, 2 tools")
 })
 
 it("tool index: a tool with no Kind line fails", () => {
-  expectFail(
+  const dir = repo(
     "no-kind",
-    "scripts/a.vl",
-    "// Grades every widget against one seed.\n",
-    "has no `Kind:` line",
+    [
+      "scripts/a.vl", "// Grades every widget against one seed.\n",
+      "tests/refs.txt", "vl run scripts/a.vl\n",
+    ],
   )
+  want("no-kind", check(dir, "HEAD"), 1, "has no `Kind:` line")
 })
 
 it("tool index: a Kind outside the vocabulary fails", () => {
-  expectFail(
+  const dir = repo(
     "bad-kind",
-    "scripts/a.sh",
-    "# Grades every widget against one seed.\n# Kind: widgeteer\n",
-    "not in the vocabulary",
+    [
+      "scripts/a.sh", "# Grades every widget against one seed.\n# Kind: widgeteer\n",
+      "tests/refs.txt", "bash scripts/a.sh\n",
+    ],
   )
+  want("bad-kind", check(dir, "HEAD"), 1, "not in the vocabulary")
 })
 
 it("tool index: a tool with no header fails", () => {
-  expectFail(
+  const dir = repo(
     "no-header",
-    "scripts/a.vl",
-    "print(1)\n",
-    "has no purpose sentence",
+    [
+      "scripts/a.vl", "print(1)\n", "tests/refs.txt", "vl run scripts/a.vl\n",
+    ],
   )
+  want("no-header", check(dir, "HEAD"), 1, "has no purpose sentence")
 })
 
 it("tool index: a file under a data directory is not a tool", () => {
-  const r = check(repo("data", "scripts/capability-probes/p.vl", "print(1)\n"))
-  if r.code != 0 { fail("want rc 0, got rc \{r.code}:\n" + r.out) }
+  const dir = repo("data", ["scripts/capability-probes/p.vl", "print(1)\n"])
+  want("data", check(dir, "HEAD"), 0, "clean, 0 tools")
 })
+
+it(
+  "tool index: a tool nothing reaches fails, and `Run by hand:` excuses it",
+  () => {
+    want(
+      "unreached",
+      check(repo("unreached", ["scripts/a.vl", GRADER]), "HEAD"),
+      1,
+      "reached by no gate",
+    )
+    const byHand = GRADER + "// Run by hand: when a widget is filed.\n"
+    want(
+      "by-hand",
+      check(repo("by-hand", ["scripts/a.vl", byHand]), "HEAD"),
+      0,
+      "clean, 1 tools",
+    )
+  },
+)
+
+// The shape `tests/vl_census_readers_test.ts` had: the path is built at run time from the
+// directory and a quoted tool name, so no literal path names the tool.
+it(
+  "tool index: a test that builds the path from a quoted name reaches the tool",
+  () => {
+    const dir = repo(
+      "template",
+      [
+        "scripts/fam/coverage.vl",
+        GRADER,
+        "tests/readers_test.ts",
+        "const CASES = [{ tool: \"coverage\" }]\nfor (const c of CASES) run(`${ROOT}/scripts/fam/${c.tool}.vl`)\n",
+      ],
+    )
+    want("template", check(dir, "HEAD"), 0, "clean, 1 tools")
+  },
+)
+
+it("tool index: a spike needs an unexpired Expires date", () => {
+  const spike = "// Times one thing once.\n// Kind: spike\n"
+  want(
+    "no-expiry",
+    check(repo("spike-none", ["scripts/s.vl", spike]), "HEAD"),
+    1,
+    "no `Expires:",
+  )
+  want(
+    "expired",
+    check(
+      repo("spike-old", ["scripts/s.vl", spike + "// Expires: 2000-01-01\n"]),
+      "HEAD",
+    ),
+    1,
+    "expired on 2000-01-01",
+  )
+  want(
+    "current",
+    check(
+      repo("spike-ok", ["scripts/s.vl", spike + "// Expires: 2999-01-01\n"]),
+      "HEAD",
+    ),
+    0,
+    "clean",
+  )
+})
+
+// A base commit holds one generator; the change adds a second.
+function withNewGenerator(name: string, header: string): string {
+  const gen = "// Writes widget programs for the grid.\n// Kind: generator\n"
+  const dir = repo(
+    name,
+    [
+      "scripts/g1.vl",
+      gen,
+      "tests/refs.txt",
+      "vl run scripts/g1.vl scripts/g2.vl\n",
+    ],
+  )
+  git(dir, ["commit", "-q", "-m", "base"])
+  put(dir, "scripts/g2.vl", gen + header)
+  git(dir, ["add", "-A"])
+  return dir
+}
+
+it(
+  "tool index: a new tool in a kind that has others must name a sibling",
+  () => {
+    want(
+      "no-siblings",
+      check(withNewGenerator("sib-none", ""), "HEAD"),
+      1,
+      "is a new `generator`",
+    )
+    want(
+      "bogus",
+      check(
+        withNewGenerator("sib-bogus", "// Siblings: scripts/nope.vl (none)\n"),
+        "HEAD",
+      ),
+      1,
+      "which is not a `generator` tool",
+    )
+    want(
+      "named",
+      check(
+        withNewGenerator(
+          "sib-ok",
+          "// Siblings: scripts/g1.vl (writes a different grid)\n",
+        ),
+        "HEAD",
+      ),
+      0,
+      "clean, 2 tools",
+    )
+  },
+)
