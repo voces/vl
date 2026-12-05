@@ -75,7 +75,7 @@ lowerable. `print(g("s", 2))` where `g<T>(a: T, n: i32): T { return n + 1 }` is 
 capability gap in any spelling, and neither is `.length` on a `boolean`.
 
 That does not retire the CLAUDE.md paragraph — it locates it. The four closes it correctly
-describes are all in one family (covariance over aliasing lists), and `DECISIONS.md` had
+describes are all in one family (covariance over aliasing lists), and the decision log had
 already written down, before they landed, that this was the family where it would happen.
 
 ## Rows that RUN today (free closes): NONE
@@ -114,7 +114,7 @@ Four instruments, in order of how often they settled a row:
 1. **The direct / neighbouring spelling.** A design rule does not usually distinguish two
    spellings of one type. `{[string]: i32} | null` inferred RUNS and `{[i32]: i32} | null`
    inferred does not (D1108). `if y is T` RUNS and `match y { T => … }` does not (D1118).
-2. **An owner ruling in `DECISIONS.md`.** Nine of the 36 DESIGN verdicts rest on one.
+2. **An owner ruling in the decision log.** Nine of the 36 DESIGN verdicts rest on one.
 3. **Contract vs mechanism in the refusal's own sentence.** "operator dispatch binds the LEFT
    operand to `self`" is a contract. "the two element storages differ, so the destination
    would have to hold a converted copy" is a mechanism.
@@ -127,7 +127,7 @@ Four instruments, in order of how often they settled a row:
 
 ### 1. The written-through covariance rule refuses SOUND programs, and its own ruling predicted this (D774, D821, D823, D852)
 
-`DECISIONS.md` §"Array covariance over ALIASING lists" prices four answers, adopts none, and
+The ruling "Array covariance over ALIASING lists" prices four answers, adopts none, and
 closes with a section headed *"What the compiler should NOT do, and this is the trap"*:
 
 > **Re-word the emit refusal into the checker.** It looks like a clause-2 close … It is not
@@ -181,7 +181,7 @@ The refusal says `operator '%' is integer-only`. `compiler/typecheck.vl:36827` s
 > beside `sqrt`/`trunc`/`copysign`.
 
 Both halves are in one comment: the operation is meaningful (capability language) and its home
-is an intrinsic rather than the operator (design language). `DECISIONS.md` records only the
+is an intrinsic rather than the operator (design language). The decision log records only the
 predicate-duplication fix, not a ruling on the spelling. **What would settle it:** an owner
 ruling on whether float remainder is spelled `%` or `fmod`. Until then the row's own close is
 right for its own question — the pin now agrees with the direct spelling — while the direct
@@ -274,8 +274,8 @@ two clauses" rule, twice.
 
 Grouped by the rule that forbids the program.
 
-**Operator declarations that nothing can reach (8) — `DECISIONS.md` §"A declaration nothing can
-reach is refused AT ITSELF (D444/D445)" and §"An operator reject's PLACEMENT is a language
+**Operator declarations that nothing can reach (8) — the rulings "A declaration nothing can
+reach is refused AT ITSELF (D444/D445)" and "An operator reject's PLACEMENT is a language
 decision (D425, D443, D444, D445)".** The refusal is by construction the negation of the
 dispatch gate.
 
@@ -317,7 +317,7 @@ declined to re-ask a question at the instance. The program is ill-typed at the i
 | D754 | `{[string]: i32} isn't equatable — a map has no defined value equality: its entries are insertion-ORDERED and observable that way` | filed **RULED**; rationale in `docs/internals/identity-critique-crosslang.md:198` |
 | D35 | same sentence, at a `T` pin | direct spelling refuses identically (measured). See the free-close note above: the row's ORIGINAL `Circle[]` witness now RUNS |
 | D421 | `{[string]: i32}[] isn't equatable (a field is not value-comparable)` | same rule one constructor up; `Circle[] == Circle[]` runs at BOTH spellings (measured) |
-| D221 / D228 | `` `is` check type 'i32' is not a variant of f64 \| null `` | ruling `DECISIONS.md:657` (2026-08-28): *"`x is T` asks a TAG question, so `assignable` is the wrong predicate for it — a numeric WIDENING is not a variant"*, with the alternative considered and rejected and the price named (44 programs that ran, named set `d228-is-widen`) |
+| D221 / D228 | `` `is` check type 'i32' is not a variant of f64 \| null `` | ruling (2026-08-28): *"`x is T` asks a TAG question, so `assignable` is the wrong predicate for it — a numeric WIDENING is not a variant"*, with the alternative considered and rejected and the price named (44 programs that ran, named set `d228-is-widen`) |
 
 **Soundness, forced (9).**
 
@@ -325,10 +325,10 @@ declined to re-ask a question at the instance. The program is ill-typed at the i
 |---|---|---|
 | D661B | `a Circle[] cannot be assigned to Shape[] here … WRITTEN THROUGH` | the witness stores an `Sq` and then reads `a[0].r` — no representation makes that read correct. **Caveat**: the RULE that fires is the capability-shaped one; with the element read removed the same program is still refused and its correct answer is `1` (measured) |
 | D741, D793, D832, D834, D853 | `a {r: i32}[] cannot be assigned to Other[] here: this list is ALSO declared with a DIFFERENT element union … and it is written through` | all five witnesses store a `Tri` and then read the element through a `Shape` handle. `wasm trap: cast failure` / the wrong `match` arm before the close. The rule IS gated on the element read, and spares the read-free program (measured: it runs, printing `1`) |
-| D938 | `an object of type OW cannot flow into ON: they agree on field names but differ INSIDE a field, and a struct field is mutable` | mutable-field invariance. Neighbours measured: TOP-LEVEL width flow `{a,b}` → `{a}` runs (prints `1`), and the message's own advice (rebuild the value) runs (prints `1`). **Caveat**: the rule fires on a read-only callee too, and has no ruling of its own in `DECISIONS.md` |
+| D938 | `an object of type OW cannot flow into ON: they agree on field names but differ INSIDE a field, and a struct field is mutable` | mutable-field invariance. Neighbours measured: TOP-LEVEL width flow `{a,b}` → `{a}` runs (prints `1`), and the message's own advice (rebuild the value) runs (prints `1`). **Caveat**: the rule fires on a read-only callee too, and has no ruling of its own |
 | D341 (inv-2) | `'xs[0]' was narrowed by a guard, but the call to 'clr' on line 6 can write it` | `clr` genuinely writes `ys[0] = null`. Contrast D452 below |
 
-**Name resolution (2) — `DECISIONS.md` §"UFCS is never implicit: the compiler resolves `x.f(…)`
+**Name resolution (2) — [spec E11.4](../spec/expressions.md#e11-4), "UFCS is never implicit: the compiler resolves `x.f(…)`
 only against names IN SCOPE".**
 
 | row | msg | evidence |
@@ -363,7 +363,7 @@ D852) are filed CLOSED.
 
 | row | msg | what was tried | what would settle it |
 |---|---|---|---|
-| D493 | `operator '%' is not defined for f64 and f64 (the call's argument types)` | Read `compiler/typecheck.vl:36822`'s 16-line rationale and `DECISIONS.md` §"A MIRROR is a claim about ORDER". The comment calls float remainder *"a meaningful operation … one wasm has no instruction for"* and prescribes an intrinsic rather than the operator. `DECISIONS.md` records only the predicate-duplication fix | an owner ruling: is float remainder spelled `%`, or `fmod` beside `sqrt`/`trunc`/`copysign`? DESIGN if the latter, CAPABILITY if the former |
+| D493 | `operator '%' is not defined for f64 and f64 (the call's argument types)` | Read `compiler/typecheck.vl:36822`'s 16-line rationale and the ruling "A MIRROR is a claim about ORDER". The comment calls float remainder *"a meaningful operation … one wasm has no instruction for"* and prescribes an intrinsic rather than the operator. The decision log records only the predicate-duplication fix | an owner ruling: is float remainder spelled `%`, or `fmod` beside `sqrt`/`trunc`/`copysign`? DESIGN if the latter, CAPABILITY if the former |
 | D1091 | `cannot infer a type for 'zs' — add a type annotation` | Measured three spellings: `const zs: i32[] = mk(6)` runs (`0`); `function mk(len: i32): i32[]` runs (`0`); the bare `const zs = __array_new_default__(6)` refuses identically, so the rule is applied consistently. The row's real defect is that `vl check --fix` DELETED the annotation, which is not a check-reject question | an owner ruling on whether `__array_new_default__`'s element type must be annotated at some binding, or whether local inference is expected to ground it from the use. Separately: the row is mis-shelved in a check_reject audit — grade it on the autofix |
 
 ---

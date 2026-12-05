@@ -993,8 +993,7 @@ fn pin_seed_isa(cfg: &mut Config) -> Result<()> {
 ///
 /// The null collector never frees, so a compile's peak memory is everything it ever
 /// allocated (2.4 GB for sunpa's `game.vl`), capped at the GC heap's 4 GiB. Copying holds
-/// that build to ~0.56 GB at no wall cost. DECISIONS.md, "The compiler's collector is copying
-/// by default".
+/// that build to ~0.56 GB at no wall cost (docs/internals/profiling-the-compiler.md).
 fn compile_engine(source_len: usize) -> Result<Engine> {
     let collector = compile_collector()?;
     // `$VL_COMPILE_GC_TRACE=1` names the choice on stderr, so a test can see it.
@@ -2263,8 +2262,8 @@ fn load_compiler_module(engine: &Engine, source: &CompilerSource) -> Result<Modu
 /// and nothing here reads the bytes before wasmtime does (a full digest would cost every warm
 /// run more than the run itself). Every `cache` a caller passes is a file this binary wrote in
 /// a directory `private_cache_dir` vouched for (`seed_cache_dir`, the embedded seed's cache
-/// root), never a path inside a checkout, so no repository can ship one. DECISIONS.md, "The
-/// seed sidecar lives only in the user's private cache".
+/// root), never a path inside a checkout, so no repository can ship one
+/// (docs/internals/cli-design.md).
 fn cached_module(
     engine: &Engine,
     cache: Option<&std::path::Path>,
@@ -2397,7 +2396,7 @@ fn seed_compile_lock(cache: &std::path::Path) -> Option<std::fs::File> {
 //   itself, all verified before `Module::deserialize` sees a byte. The seed's sidecar
 //   relies on the path alone; a cache dir holding thousands of entries written by
 //   interrupted, concurrent and differently-versioned processes earns the check.
-//   DECISIONS.md, "A user module's Cranelift compile is cached".
+//   docs/internals/cli-design.md.
 
 /// The size `<cache>/modules/` is pruned back to: `$VL_CACHE_MAX_MB` MiB, default 512.
 /// A SOFT bound — pruning runs at most once per `MODULE_CACHE_PRUNE_EVERY` (see
@@ -2455,7 +2454,7 @@ fn hex(bytes: &[u8]) -> String {
 /// Modules up to this many bytes validate and compile on a one-thread rayon pool of the
 /// calling thread's own: wasmtime fans functions out over the global pool, whose woken
 /// threads only spin for a module of a few functions. Larger modules keep the fan-out.
-/// DECISIONS.md, "Small modules compile on one rayon thread".
+/// docs/internals/cli-design.md.
 const SERIAL_COMPILE_MAX_BYTES: usize = 64 << 10;
 
 /// Run `f`, a validation or compile of a `len`-byte module, on the pool its size calls for.
@@ -3161,8 +3160,7 @@ struct SeedIds {
 
 /// The seed's identity, resolved ONCE per process and path. A valid `<seed>.key` memo
 /// answers it without reading the seed; otherwise the seed is read and hashed, and the
-/// memo is rewritten for the next process. DECISIONS.md, "The seed's identity is
-/// memoised by its stat".
+/// memo is rewritten for the next process (docs/internals/cli-design.md).
 fn seed_identity(path: &str) -> std::io::Result<SeedIds> {
     static IDS: Mutex<Option<(String, SeedIds)>> = Mutex::new(None);
     let mut slot = IDS.lock().unwrap_or_else(|p| p.into_inner());
@@ -7599,7 +7597,7 @@ fn opt_pipeline(
 }
 
 /// The `wasm-opt` worker count when `$BINARYEN_CORES` is unset. Measured on plumb units
-/// (DECISIONS.md, "`wasm-opt` runs on at most four threads"): four threads cost the CPU of
+/// (docs/internals/optimizer-in-vl.md): four threads cost the CPU of
 /// one, while binaryen's default of one per core cost 1.2-1.7x that and 2.5x the memory.
 const BINARYEN_CORES_DEFAULT: usize = 4;
 
@@ -10332,12 +10330,12 @@ fn src_rows_move(store: &mut Store<()>, inst: &Instance, moves: &[u8]) -> Result
 
 // ── `--source-map`: the `vl-src` rows as a wasm source map, through binaryen ─────────
 //
-// The `vl-src` rows describe the EMITTER's bytes, which `-O`/`-O3` rewrite (DECISIONS.md,
-// "`vl build --names -O` keeps function names"). A standard source map (v3, the wasm
-// convention: one generated line, each segment's column a MODULE byte offset) is what binaryen
-// can carry through its own rewrite with `--input-source-map`/`--output-source-map`, what
-// DevTools reads off a `sourceMappingURL` section, and what `vl addr2line` reads offline — so
-// the build writes one, and every `wasm-opt` run threads it (D3561).
+// The `vl-src` rows describe the EMITTER's bytes, which `-O`/`-O3` rewrite. A standard source map
+// (v3, the wasm convention: one generated line, each segment's column a MODULE byte offset) is
+// what binaryen can carry through its own rewrite with
+// `--input-source-map`/`--output-source-map`, what DevTools reads off a `sourceMappingURL`
+// section, and what `vl addr2line` reads offline — so the build writes one, and every `wasm-opt`
+// run threads it (D3561).
 
 /// `p`'s real path, for `CMD_REALPATH` and the source map's directories: symlinks resolved,
 /// `/`-separated, without Windows' `\\?\` prefix. `None` when it does not resolve.
@@ -10547,8 +10545,8 @@ fn report(err: Error) -> ! {
     if let Some(note) = trap.and_then(trap_explanation) {
         eprintln!("\nnote: {note}");
     }
-    // No automatic retry under copying: DECISIONS.md, "The compiler's collector is copying
-    // by default", says why. The escape is named instead.
+    // No automatic retry under copying: docs/internals/profiling-the-compiler.md says why.
+    // The escape is named instead.
     if compiler_bug
         && matches!(trap, Some(Trap::AllocationTooLarge))
         && COMPILE_UNDER_NULL.load(Ordering::Relaxed)
@@ -10957,7 +10955,7 @@ fn build_cmd(o: &BuildOpts) -> Result<()> {
         (true, _) => Names::Full,
     };
     // `--import-memory`: the module imports `env.memory` instead of defining and exporting
-    // it (DECISIONS.md §"Linear memory is a layout contract").
+    // it (docs/internals/cli-design.md).
     let link = o.link;
     // `_located`, so a written module the engine refuses names the function it came
     // from (D1578). The instance is read only on that failure path, and a module the engine

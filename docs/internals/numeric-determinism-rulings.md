@@ -42,8 +42,7 @@ print(2.5 as? i32)     // null
 
 This matches `docs/guide/operators.md` exactly and needed no correction — the exact-or-fail
 trio (bare `as` propagates null, `as?` yields null, `as!` traps) already covers "float target
-rounds and cannot fail; integer target is exact-or-fail" (DECISIONS.md §"Numeric `as` to an
-INTEGER target is exact-or-fail under the trio").
+rounds and cannot fail; integer target is exact-or-fail" ([spec E8.1](../spec/expressions.md#e8-1)).
 
 **Ruling: saturation (clamp-to-range) is not a fourth cast operator.** The operator surface is
 closed at four spellings — `as`, `as?`, `as!`, `as%` — each with one meaning (propagate / null /

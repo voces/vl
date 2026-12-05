@@ -213,7 +213,7 @@ ONE LINK PER LINE at `indent + 1`, starting from the FIRST link:
     .toEqual(want)
 
 The broken form is only printable because a leading `.` / `?.` on a new line
-CONTINUES the chain (DECISIONS.md, owner 2026-09-02); before that ruling the
+CONTINUES the chain ([spec L4.2](../spec/lexical.md#l4-2), owner 2026-09-02); before that ruling the
 formatter had no choice but to re-join one, which is what made the spelling
 unusable in a `fmt --check`ed tree.
 

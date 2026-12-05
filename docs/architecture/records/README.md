@@ -124,6 +124,8 @@ invariant.
 - A wider record in a list element or map value position is not lifted into a union arm.
 - Legacy: a fresh record adopted at a destination row is built at a type stamped beside its checked
   type, so some readers see the checked row ([rep](../rep/README.md)); removed by B1b.
+- The admission judgement of step 6 (`recRunPending`) is a decider of its own; the planned
+  [`assign`](../proposals/assign.md) relation takes it over, and this page keeps the layout.
 
 ## Detail
 

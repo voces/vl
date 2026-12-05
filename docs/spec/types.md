@@ -990,6 +990,9 @@ xs.push("a")   // refused: push: expected i32, got "a"; the list's element type 
 > `[null]` with no destination that names its element type is a check error: "a list of only
 > `null` has no element type; annotate it" (D1832).
 
+> Status: an unwritten empty list passed to a generic `K[] | null` parameter passes `vl check` and
+> is refused at build, since its instance has no element type to key on (D18604).
+
 <a id="t6-2"></a>**T6.2** A list is a shared reference. A mutable `S[]` is not a `T[]` for any `S` other than `T`,
 whether or not the element's storage changes, because a write through the `T[]` could store a `T`
 that is not an `S`. The one exception is a list of records delivered as a list of a narrower

@@ -507,7 +507,23 @@ print(f()) // prints 103
 
 A declaration named like a compiler intrinsic is refused: `function __trap__()` is "a
 compiler intrinsic and cannot be redefined". A `type` declaration named like a built-in type
-is refused (D1585); a value named like one, `const i32 = 3`, is accepted.
+is refused (D1585); a value named like one, `const i32 = 3`, is accepted. The shadowing above
+covers values; a built-in type name is never shadowed as a type.
+
+```vl
+type f64 = { x: i32 }   // refused: a `type` declaration may not take the built-in type name `f64`
+```
+
+```vl
+const i32 = 3
+print(i32) // prints 3
+```
+
+> Why: a built-in type name means the primitive in every annotation, so a `type` declaration
+> of that name could never be referred to, while a value of that name takes nothing from it.
+
+> Status: only top-level `type` declarations are screened: a `type f64 = …` inside a function
+> body is accepted and shadows the primitive there (D18609).
 
 > Ruling: owner 2026-10-12 (Q11 (b)), [DECISIONS.md §"A declaration shadows an ambient name
 > of the same name"](../../DECISIONS.md#a-declaration-shadows-an-ambient-name-of-the-same-name-q11-b-owner-ruling-2026-10-12--d4066).

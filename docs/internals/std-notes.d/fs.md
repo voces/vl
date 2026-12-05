@@ -115,7 +115,7 @@
   - **One union source, `data: u8[] | Buf`**, rather than `…From` twins: three write names,
     not a 2×2 matrix. The read side's `Into` has no `From` mirror because a write returns
     `IoResult` whatever the source, while a read's return changes with its destination.
-    VL has no overloading of named functions (`DECISIONS.md` B16). The widening changes no
+    VL has no overloading of named functions ([spec M5.1](../../spec/modules.md#m5-1)). The widening changes no
     function-value binding: `writeFile` could not be taken as a value before (its
     `IoResult` result has no function-value ABI) and still cannot. A partial write from a
     `Buf` is `std:buffer`'s `window`; there is no copy-free partial write from a `u8[]`.

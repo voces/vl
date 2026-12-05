@@ -370,7 +370,7 @@ Eleven of the 21 columns held under 1% non-default rows, six of them none. What 
 | anon-leaf index released after its passes (D2319) | 79 | 98 |
 
 Output is byte-identical at every step. The first heap then drops 384 → 256 MiB (the curve is
-in DECISIONS.md, "Why 256 MiB"). `--names -O --import-memory`, process-tree peak RSS sampled
+in [`perf/gc-heap-policy-2026-09.md`](perf/gc-heap-policy-2026-09.md#3--the-policy)). `--names -O --import-memory`, process-tree peak RSS sampled
 every 10 ms, median of 3 interleaved runs: `chunk_662` 415 → 291 MB, `chunk_466` 417 →
 294 MB, `chunk_550` (null collector) 170 → 156 MB.
 
@@ -418,8 +418,8 @@ interleaved, master host + seed against this branch): `chunk_335` 12.8 → 3.7 s
 13.2 → 6.5 s, `chunk_568` 15.0 → 6.2 s, `chunk_393` 11.9 → 8.3 s, `chunk_101` 10.1 → 7.2 s,
 `chunk_0` (median) 3.66 → 3.64 s. What is left on 334, 393 and 101 is the compile itself,
 ~4 s each and linear, and `inlining-optimizing`'s one re-run of the pipeline after the PL-027
-leaves are inlined. The pass-list rule and its runtime price: DECISIONS.md, "`-O` skips
-`ssa-nomerge` for a function over 8,192 sets".
+leaves are inlined. The pass-list rule and its runtime price:
+[`optimizer-in-vl.md`](optimizer-in-vl.md#how--o-is-wired-today).
 
 ## Measured 2026-09-25 — the plumb-shape fuel drift, merge by merge
 

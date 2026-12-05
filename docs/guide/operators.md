@@ -26,8 +26,8 @@ The prefix rule decides values at the edges, so they are worth stating. The nega
 the operand's own width, BEFORE the cast sees it: with `m: i32` holding `-2147483648`, `-m as
 i64` is `-2147483648` (the `i32` negation wraps), and `-(m as i64)` is `2147483648`. A negative
 literal is one constant: `-2147483648 as i32` is `i32`'s minimum, and `-1 as u8` and `-0.5 as
-i32` are check errors naming `-1` and `-0.5`, while `-1 as% u8` is 255. (DECISIONS.md §"Prefix
-operators bind tighter than `as`".)
+i32` are check errors naming `-1` and `-0.5`, while `-1 as% u8` is 255. ([spec
+E1.3](../spec/expressions.md#e1-3).)
 
 ## Arithmetic
 
@@ -63,7 +63,7 @@ print(a + 1)                    // -9223372036854775808 — i64 wraps the same w
 
 Nothing here checks for it: `2147483647 + 1` does not trap, does not become `i64`, and does
 not warn — the literal typing rule that infers `i64` for an out-of-range decimal literal
-(DECISIONS.md §"Numeric `as` to an INTEGER target is exact-or-fail under the trio") only
+([spec E8.1](../spec/expressions.md#e8-1)) only
 applies to a bare literal, not to two `i32`-typed values computed at runtime. **If a program
 needs to detect or clamp an overflow, write that check explicitly** — a checked or saturating
 add is not a different operator, it is ordinary code (or, for the common cases, a future
@@ -120,7 +120,7 @@ the quotient passes 2^53 — so `1e308 % 3.0` is `2`, not an approximation of it
 
 A bare numeric literal is an `i32` (an integer) or an `f64` (a `.` or exponent literal) unless
 its context says otherwise, and a binding it initialises follows two rules — provisional, per
-the owner's 2026-09-29 ruling (DECISIONS.md §"A literal binding takes its type from its uses").
+the owner's 2026-09-29 ruling ([spec T2.5](../spec/types.md#t2-5)).
 
 **A `const` is its literal at every read.** Each read takes the type the literal written there
 would take, so one `const` can be an `f32` in one place and an `i64` in another:

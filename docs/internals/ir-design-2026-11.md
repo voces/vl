@@ -638,8 +638,8 @@ existing rules decide each one:
    behaviour. A hoisted check has either been proved never to trap, or it stays behind the
    effects (a print, a store, a call). This is verifier rule 9, and it limits LICM to checks it can
    prove, or to loop prefixes with no effect.
-3. **Evaluation order is source order**, each operand exactly once (DECISIONS.md, "Evaluation order
-   is SOURCE order", D1510). ANF makes that explicit.
+3. **Evaluation order is source order**, each operand exactly once ([spec
+   E10.1](../spec/expressions.md#e10-1), D1510). ANF makes that explicit.
 
 The I10 passes run by default, which changes performance and not semantics. None of them reorders
 float operations.
