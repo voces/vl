@@ -198,7 +198,7 @@ first(m)
 
 The first two lines keep the types distinct. The last does not need them to be related: an
 un-annotated parameter records the container operations its body applies, and each call resolves
-them against the argument's kind (`docs/internals/refactor-notes/2026-11-19-container-demand.md`).
+them against the argument's kind ([`docs/internals/refactor-notes/2026-11-19-container-demand.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-19-container-demand.md)).
 So a list, a string or an i32-keyed map can each take the index.
 
 **The interface-by-bound route does not work for built-in methods today.**

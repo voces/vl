@@ -1,6 +1,7 @@
 // The report over one gen_fnval.ts or gen_inst.ts run: every cell the oracle does not AGREE with,
 // by verdict, its axis tuple and the compiler's first message, then how often each axis value is in
 // a failing cell.
+// Kind: report
 //
 //   node scripts/oracle/fnval_report.ts <cases> <out> <verdicts.jsonl> [--tsv FILE]
 //                                             [--classes FILE] [--gen fnval|inst]
