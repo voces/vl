@@ -62,7 +62,7 @@ loads them (coordinator process ruling, 2026-12-04):
   how to import it, what it deliberately does not do). Every `export` gets **1 to 4 lines** directly
   above it (what it does, its arguments, its return, the edge case a caller must know); a private
   helper 0 or 1. Compiler facts (defect id, PR number, date, mechanism, history) go to
-  `docs/internals/std-notes.md`, and **std does not link there**. `std-comment-audience`
+  `docs/internals/std-notes.d/<module>.md`, and **std does not link there**. `std-comment-audience`
   (`compiler/lint.vl`) enforces the mechanical half with **no baseline** — it stays at zero; the rest
   is `std-api-review.md` §4.
 
