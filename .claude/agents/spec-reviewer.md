@@ -35,6 +35,8 @@ This matters more than any rubric item.
 - **A claim about another language cites the page you read, by URL** (the reference, the
   manual, or the official docs). Recall of other languages is exactly what goes wrong: a
   half-remembered rule, a feature from a newer or older version, or two languages blended.
+  - The documentation sites may be outside the session's network. Each entry in the list
+    has a fetchable source on `raw.githubusercontent.com`; `curl` it and cite the file read.
   - If you could not fetch a page, the claim is marked **from memory, unverified**.
   - An unverified claim may raise a question. It may not carry a FAIL on its own.
   - Never put a URL on a claim the page does not make.
@@ -47,6 +49,12 @@ Grade each item PASS, FAIL or N/A, with evidence.
 a `DECISIONS.md` entry, or an open ruling.
 - Grep `docs/spec/`, `DECISIONS.md` and `docs/internals/open-rulings.md` for the construct's
   other mentions: its keyword, its operator, and the type names it uses.
+- Look for earlier rulings on the same construct, in `DECISIONS.md`, the design docs under
+  `docs/` and open inventory rows, whether the rule cites them or not. A coordinator ruling
+  cannot silently replace an owner ruling (CLAUDE.md §Rulings). An uncited earlier ruling that
+  the rule departs from FAILs.
+- Check that the `Ruling:` line credits who actually ruled, against the record it cites, and
+  carries no status.
 - Name each rule it touches by id.
 - Check the cross-references both ways. When rule A says "see B", does B agree?
 - A contradiction FAILs.
