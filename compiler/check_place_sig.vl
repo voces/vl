@@ -1,6 +1,6 @@
 // `check_place_sig.vl` — the check-time function place classes (`place-sig`): one class analysis
 // over every move in the program, joined before any read, whose `setOf` is the member set a held
-// function value may run. A place is per instance (an instance key from `ikCallKey`), never per
+// function value may run. A place is per instance (an instance key from `ikKeyIn`), never per
 // template. A move between two modules is cut: an imported binding or an exported function's
 // parameter is opaque. Built only when the host asks (`$VL_PLACE_SIG`); no reader yet.
 // Design: docs/architecture/proposals/place-sig.md.
@@ -66,10 +66,11 @@ import {
 } from "./check_callee"
 import { builtinSigOf, memberRungOnTy } from "./check_builtin_methods"
 import { crRows } from "./check_capture_rows"
-import { ikCallKey, ikGeneric } from "./check_inst_keys"
+import { ikGeneric, ikKeyIn } from "./check_inst_keys"
 import {
   CW_FR_MOD,
   cwBuildFrames,
+  cwEnclosingFnOf,
   cwFrameOf,
   fnDeclIx,
 } from "./check_write_scan"
@@ -145,6 +146,13 @@ let psUnknownNames: {[string]: boolean} = Map()
 let psUnknownRows: string[] = []
 let psInstIx: {[string]: i32} = Map()
 let psInstCount = 2
+// Per instance id: the declaration it instances, the binding its key closed to, its depth, and
+// the instance its declaration's enclosing frame lives in.
+let psInstFn: {[i32]: i32} = Map()
+let psInstParent: {[i32]: i32} = Map()
+let psInstNames: {[i32]: string[]} = Map()
+let psInstTys: {[i32]: i32[]} = Map()
+let psInstDepth: {[i32]: i32} = Map()
 let psWalked: {[string]: boolean} = Map()
 let psWorkFn: i32[] = []
 let psWorkInst: i32[] = []
@@ -209,15 +217,55 @@ function psOpaqueAt(p: i32, why: string) {
   return 0
 }
 
-function psInstOf(d: i32, key: string): i32 {
+// The instance id of declaration `d` at key `key`, minted with its binding `ns`/`ts` at `depth`.
+// A nested declaration's instance is per instance of its enclosing frame (`parent`), so a capture
+// reads the binding of the frame that declares it.
+function psInstOf(
+  d: i32,
+  key: string,
+  ns: string[],
+  ts: i32[],
+  depth: i32,
+  parent: i32,
+): i32 {
   if key == "" || psTemplate { return PS_INST_PLAIN }
-  if key == "?" { return PS_INST_OPEN }
-  const s = i32ToStr(d) + ":" + key
+  if key[0] == 63 { return PS_INST_OPEN }
+  const nested = cwEnclosingFnOf(d) >= 0
+  const s = i32ToStr(d)
+    + ":"
+    + key
+    + (if nested { "@" + i32ToStr(parent) } else { "" })
   const got = psInstIx[s] ?? -1
   if got >= 0 { return got }
   psInstIx[s] = psInstCount
+  psInstFn[psInstCount] = d
+  psInstNames[psInstCount] = ns
+  psInstTys[psInstCount] = ts
+  psInstDepth[psInstCount] = depth
+  psInstParent[psInstCount] = if nested { parent } else { PS_INST_PLAIN }
   psInstCount = psInstCount + 1
   return psInstCount - 1
+}
+
+// The instance, from `inst` up its enclosing frames, that walks function `f`'s frame: the first
+// whose declaration is `f` or encloses it, else the plain or open instance the climb ends at.
+function psOwnerInst(inst: i32, f: i32): i32 {
+  let i = inst
+  while i > PS_INST_OPEN && !psInstOwns(i, f) {
+    i = psInstParent[i] ?? PS_INST_PLAIN
+  }
+  return i
+}
+
+// Whether instance `i` walks function `f`'s frame: `f` is its declaration or nested in it.
+function psInstOwns(i: i32, f: i32): boolean {
+  const own = psInstFn[i] ?? -1
+  let g = f
+  while g >= 0 {
+    if g == own { return true }
+    g = cwEnclosingFnOf(g)
+  }
+  return false
 }
 
 function psEnqueue(d: i32, inst: i32) {
@@ -230,10 +278,13 @@ function psEnqueue(d: i32, inst: i32) {
 }
 
 // The instance a declaration's binding lives in: module scope is instance 0; a local lives in the
-// instance walking its frame (a lambda shares its enclosing instance).
+// instance walking its frame, found up the enclosing frames from `inst` (a lambda shares its
+// enclosing instance).
 function psDeclInst(decl: i32, inst: i32): i32 {
   const fr = if decl >= 0 && decl < cwFrameOf.length { cwFrameOf[decl] } else { CW_FR_MOD }
-  return if fr == CW_FR_MOD { PS_INST_PLAIN } else { inst }
+  if fr == CW_FR_MOD { return PS_INST_PLAIN }
+  const owner = cwEnclosingFnOf(decl)
+  return if owner < 0 || psInstOwns(inst, owner) { inst } else { psOwnerInst(inst, owner) }
 }
 
 // Member `m` (a function declaration or lambda, walked in instance `mi`) joins class `p`: its
@@ -535,13 +586,36 @@ function psIdent(e: i32, inst: i32): i32 {
   return p
 }
 
-// The instance callee `d` takes at call `e`: the key its row closes to, or open.
-function psCalleeInst(e: i32, d: i32): i32 {
+// The instance callee `d` takes at call `e` made in instance `inst`: the key its row closes to,
+// read inside `inst` when the row is relative to the declaration `inst` instances, or open.
+function psCalleeInst(e: i32, d: i32, inst: i32): i32 {
   if !ikGeneric(d) || psTemplate { return PS_INST_PLAIN }
   for r in psRowsAt[e] ?? [] {
     if instVecCalleeAt(r) == d {
-      const k = ikCallKey(r)
-      if k != "?" { return psInstOf(d, k) }
+      const ns: string[] = []
+      const ts: i32[] = []
+      const od: i32[] = []
+      const k = ikKeyIn(
+        r,
+        psInstFn[inst] ?? -1,
+        psInstNames[inst] ?? [],
+        psInstTys[inst] ?? [],
+        psInstDepth[inst] ?? 0,
+        ns,
+        ts,
+        od,
+      )
+      if k.length == 0 || k[0] != 63 {
+        const depth = if od.length > 0 { od[0] } else { 0 }
+        return psInstOf(
+          d,
+          k,
+          ns,
+          ts,
+          depth,
+          psOwnerInst(inst, cwEnclosingFnOf(d)),
+        )
+      }
     }
   }
   return PS_INST_OPEN
@@ -668,7 +742,7 @@ function psDirectCall(e: i32, cn: Call, d: i32, inst: i32, cur: i32): i32 {
   const f = nodeAt(d)
   psDirect = psDirect + 1
   const cut = ufcsModOfNode(d) != ufcsModOfNode(e)
-  const ci = if cut { PS_INST_OPEN } else { psCalleeInst(e, d) }
+  const ci = if cut { PS_INST_OPEN } else { psCalleeInst(e, d, inst) }
   if ci == PS_INST_OPEN && !cut { psOpenCalls = psOpenCalls + 1 }
   const cutWhy = if cut { "boundary" } else { "open-instance" }
   const args: i32[] = []
@@ -798,6 +872,11 @@ function psBuild() {
   psUnknownRows = []
   psInstIx = Map()
   psInstCount = 2
+  psInstFn = Map()
+  psInstParent = Map()
+  psInstNames = Map()
+  psInstTys = Map()
+  psInstDepth = Map()
   psWalked = Map()
   psWorkFn = []
   psWorkInst = []

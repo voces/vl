@@ -12,7 +12,9 @@ representation (Direct, Tag, Closure or Bundle), decided once over whole-program
 A **place** is anything in built IR that holds a function value: a local or parameter of one
 `IrFn` instance, a module global, a function's result, a capture cell, and the three container
 rows (a record row's field, a list rep's element, a map rep's value). Container rows are keyed by
-rep, not by value, so every value of one row shares one place.
+rep, not by value, so every value of one row shares one place. A field's storage is decided per
+record layout, not per flow, because record types are structural and every value of one type shares
+its field's storage; splitting per allocation site would be a type-system change.
 
 The fact is `fnRep(class, S)`, decided after every function's IR is built and before any body is
 lowered:
@@ -42,6 +44,14 @@ A move between two places of one class is the identity by construction: no id-to
 conversion, no per-position delivery arm. The two conversions that remain are at a class
 boundary: projecting a Closure class onto an extern's parameter, and injecting into a union with
 several function arms, where the arm is picked per member.
+
+Functions stored in one place need not return one type: a call through the place dispatches on the
+member, and its result is the join of theirs; requiring one result type would be a guard for a
+missing lowering, not a language rule. Two closures share a functype exactly when their rendered
+signatures are byte-identical, and that is decided where the bytes exist: the type section renders
+each signature-pool entry once and points a later identical entry at the first, since heap indices
+are not assigned when signatures are interned. A slot token's kind letter is a coercion contract
+read at the call, so two kinds that share a heap type still keep distinct tokens.
 
 ## Interface
 
