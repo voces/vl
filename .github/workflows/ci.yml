@@ -10,6 +10,25 @@ on:
     - cron: "17 3 * * *"
   # A manual run, or ci-bisect.yml's: `sha` runs this workflow on that master commit instead of
   # master's head (every checkout takes it), and `bisect` names the red master push it bisects.
+  # master-fast.yml runs this workflow per master push with `fast`: seed, `ci` and the cheap
+  # `checks` rows only (coordinator ruling, 2026-12-05; merge-queue.md, master CI).
+  workflow_call:
+    inputs:
+      sha:
+        type: string
+        required: false
+        default: ""
+      fast:
+        type: boolean
+        required: false
+        default: false
+    # The proven seed's and the host's cache keys, for a caller's job that runs after this one
+    # (master-fast's fuel record).
+    outputs:
+      seed_key:
+        value: ${{ jobs.seed.outputs.seed_key }}
+      bin_key:
+        value: ${{ jobs.seed.outputs.bin_key }}
   workflow_dispatch:
     inputs:
       sha:
@@ -42,7 +61,7 @@ env:
 # id), never cancelled or displaced. A cancelled previous head reads `cancelled` to
 # scripts/ci-verdict.sh, so the new run takes `full`, never `inherit`.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && github.ref == 'refs/heads/master') && 'master' || format('run-{0}', github.run_id) }}
+  group: ci-${{ inputs.fast && format('fast-{0}', github.run_id) || github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && github.ref == 'refs/heads/master') && 'master' || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -436,7 +455,7 @@ jobs:
       # publish its full path, never the proof.
       - name: Pack the proven seed for publish-seed
         id: packpub
-        if: steps.verdict.outputs.heavy == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/master'
+        if: steps.verdict.outputs.heavy == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/master' && inputs.fast != true
         run: ./scripts/ci-published-seed.sh pack
 
       - name: Upload the proven seed for publish-seed
@@ -457,7 +476,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ci-native:
     needs: seed
-    if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true'
+    if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true' && inputs.fast != true
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -705,14 +724,14 @@ jobs:
       # tests/vl-opt: the `vl test` files that build at `-O`/`-O3`, and the costly per-PR ones
       # (the rep-shadow sweeps), kept apart so tests/vl's CPU cap holds.
       - name: vl test suite (tests/vl-opt)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true }}
         run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-opt
 
       # tests/vl-instruments: the instruments' own suites (the filed-witness grader, the
       # emitter-state audit), which re-run a script over the tree; a root of its own so tests/vl
       # and tests/vl-opt stay under their split lines (coordinator ruling, 2026-12-04).
       - name: vl test suite (tests/vl-instruments)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true }}
         run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-instruments
 
       # Dogfood: `vl` lints + fmt-checks its own source (`compiler/*.vl` + driver + `std/`),
@@ -735,13 +754,13 @@ jobs:
       # The seed-size RATCHET, on the proven fixpoint (the artifact that ships), so its byte
       # count is the compiler's own codegen of itself. Growth past the bar fails.
       - name: Seed size (ratchet)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true }}
         run: scripts/vl-host/target/release/vl run scripts/seed-size.vl --compiler build/vl-compiler.wasm -- --check
 
       # The late-demand RATCHET: elaboration keys a compile mints after `elabRun` returned,
       # per file, against scripts/late-demands-baseline.txt. A file whose count rises fails.
       - name: Late demands (ratchet)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true }}
         run: scripts/vl-host/target/release/vl run scripts/late-demands.vl --compiler build/vl-compiler.wasm -- --check --seed "$(scripts/fixpoint-seed.sh)"
 
       # The architecture RATCHETS (review P2) and the phase-state census (L5): counts of code the
@@ -764,14 +783,14 @@ jobs:
 
       # Lane L7's invariant: no emitter module-scope state goes uncleared between compiles.
       - name: Emitter state (invariant)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true }}
         run: scripts/vl-host/target/release/vl run scripts/emitter-state-audit.vl -- --check
 
       # The capability probes' behavioural half: every witness-backed refusal still refuses
       # with its literal, and no probe traps the compiler, emits a module that does not
       # validate, or runs to the wrong answer (D2301).
       - name: Capability probes (live sites + clause-1 floor)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true }}
         run: |
           scripts/vl-host/target/release/vl run scripts/capability-probes.vl --compiler build/vl-compiler.wasm -- --live-sites --compiler build/vl-compiler.wasm
           scripts/vl-host/target/release/vl run scripts/capability-probes.vl --compiler build/vl-compiler.wasm -- --floor --compiler build/vl-compiler.wasm
@@ -779,13 +798,13 @@ jobs:
       # The kind-ladder ratchet itself rides the self-lint; this re-derives the lint's copy
       # of every closed set from the `export type` that declares it and fails on drift.
       - name: Kind-ladder sets
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true }}
         run: scripts/vl-host/target/release/vl run scripts/ladder-sets.vl --compiler build/vl-compiler.wasm
 
       # The dead-export RATCHET: `unused-function` exempts an exported declaration, which
       # for a tree whose only consumer is itself is a blind spot. Baseline at zero.
       - name: Dead-export budget (ratchet)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true }}
         run: |
           scripts/vl-host/target/release/vl run scripts/dead-exports.vl --compiler build/vl-compiler.wasm -- --out "$RUNNER_TEMP/dead-exports.json"
           scripts/vl-host/target/release/vl check --budget scripts/export-budget-baseline.json --findings "$RUNNER_TEMP/dead-exports.json" --compiler build/vl-compiler.wasm
@@ -793,7 +812,7 @@ jobs:
       # The render-parse RATCHET: `tyToEmitName(` calls and the type-string parsers in the
       # emitter may only fall, so a rep is decided from the checked type.
       - name: Render-parse budget (ratchet)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true }}
         run: |
           scripts/vl-host/target/release/vl run scripts/render-parse-census.vl --compiler build/vl-compiler.wasm -- --out "$RUNNER_TEMP/render-parse.json"
           scripts/vl-host/target/release/vl check --budget scripts/render-parse-budget-baseline.json --findings "$RUNNER_TEMP/render-parse.json" --compiler build/vl-compiler.wasm
@@ -802,14 +821,14 @@ jobs:
       # failing shape the baseline does not name (and on an unsound class in the baseline).
       # About 4 s; gate-only it gated no direct merge.
       - name: Rep-composition fuzz (no new failure)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true }}
         run: bash scripts/rep-fuzz-check.sh
 
       # The gate's `oracle adoptions` row: the oracle's one checker-sourced fact, each literal
       # binding's adoption verdict (D2996), against the compiler. About 51 s on 4 cores (the cases
       # compile in $VL_JOBS batches), where one serial batch took 85 s.
       - name: Oracle adoption verdicts are fresh
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true }}
         run: node scripts/oracle/oracle.ts cases --check-adoptions
 
       # The gate's `typed generator` row: gen_typed.ts's 600 pinned recursive programs over
@@ -817,19 +836,19 @@ jobs:
       # failing cell scripts/oracle/typed-baseline.txt does not name (only emit refusals are
       # baselined; a wrong value is filed in known/). About 18 CPU-s.
       - name: Typed generator (no new failure)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true }}
         run: bash scripts/oracle/typed-check.sh --gate
 
       # The gate's `splice scan` row: inventory rows a conflict resolution spliced together.
       - name: Splice scan
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true }}
         run: |
           scripts/vl-host/target/release/vl run scripts/inventory/splice-scan.vl --compiler build/vl-compiler.wasm -- --self-test > /dev/null
           scripts/vl-host/target/release/vl run scripts/inventory/splice-scan.vl --compiler build/vl-compiler.wasm
 
       # The gate's `ir debt` row: AST-backed Rhs kinds and IR miss sites may only fall.
       - name: IR debt (ratchet)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true }}
         run: scripts/vl-host/target/release/vl run scripts/ir-debt.vl --compiler build/vl-compiler.wasm -- --check
 
       # Collect the backgrounded self-lint. Bounded poll: the subshell wraps lint-self.sh
@@ -857,7 +876,7 @@ jobs:
   # ---------------------------------------------------------------------------
   vl-seed:
     needs: seed
-    if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true'
+    if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true' && inputs.fast != true
     runs-on: ubuntu-latest
     steps:
       - name: Seed cache location
@@ -922,7 +941,7 @@ jobs:
   # ---------------------------------------------------------------------------
   checks-suites:
     needs: seed
-    if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true'
+    if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true' && inputs.fast != true
     runs-on: ubuntu-latest
     steps:
       - name: Seed cache location
@@ -999,7 +1018,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ci-release-shape:
     needs: seed
-    if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true'
+    if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true' && inputs.fast != true
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -1153,7 +1172,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ci-cost:
     needs: seed
-    if: needs.seed.outputs.heavy == 'true'
+    if: needs.seed.outputs.heavy == 'true' && inputs.fast != true
     runs-on: ubuntu-latest
     timeout-minutes: 12
     # On master a newer commit cancels the older one's reading, part by part: nothing reads a
@@ -1302,7 +1321,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ci-distilled:
     needs: seed
-    if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true'
+    if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true' && inputs.fast != true
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -1358,7 +1377,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ci-engine:
     needs: seed
-    if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true'
+    if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true' && inputs.fast != true
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # Its steps run only when the pull request reaches them (`engine`, scripts/ci-needs.sh); the job
@@ -1446,7 +1465,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ci-witnesses:
     needs: seed
-    if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true'
+    if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true' && inputs.fast != true
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
@@ -1526,6 +1545,7 @@ jobs:
   # the `seed` job by the fixpoint ladder, which is where that gate belongs.
   # ---------------------------------------------------------------------------
   ci-embed-seed:
+    if: inputs.fast != true
     runs-on: ubuntu-latest
     permissions:
       contents: read

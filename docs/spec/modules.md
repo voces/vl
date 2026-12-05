@@ -9,9 +9,9 @@ modules run.
 An example of several files marks each with a `// file: name.vl` line. The files sit in
 one directory, and the last one is the entry.
 
-## M1. Modules
+## <a id="m1"></a>M1. Modules
 
-**M1.1** Every top-level declaration is private to its module unless it is marked `export`.
+<a id="m1-1"></a>**M1.1** Every top-level declaration is private to its module unless it is marked `export`.
 Two modules may each declare a private name, and the two do not collide.
 
 ```vl
@@ -24,14 +24,14 @@ function helper(): i32 { return 10 }
 print(one() + helper())   // prints 11
 ```
 
-**M1.2** Visibility has two levels: exported or private. There is no level between them.
+<a id="m1-2"></a>**M1.2** Visibility has two levels: exported or private. There is no level between them.
 
-> Ruling: owner review 2026-06-06, direction 8, DECISIONS.md §"The module system's eight
-> decided directions".
+> Ruling: owner review 2026-06-06, direction 8, [DECISIONS.md §"The module system's eight
+> decided directions"](../../DECISIONS.md#the-module-systems-eight-decided-directions-owner-review-2026-06-06--modules-design-5).
 
-## M2. Exports
+## <a id="m2"></a>M2. Exports
 
-**M2.1** `export` is written on a top-level declaration: `function`, `const`, `let` or
+<a id="m2-1"></a>**M2.1** `export` is written on a top-level declaration: `function`, `const`, `let` or
 `type`. A type, a function and a generic function export alike.
 
 ```vl
@@ -49,7 +49,7 @@ print(first(["a", "b"]))     // prints a
 > Status: `export` on a declaration inside a function or a block is accepted and does
 > nothing; the declaration stays local (D4065).
 
-**M2.2** An exported binding is shared, not copied. An importer reads the exporter's
+<a id="m2-2"></a>**M2.2** An exported binding is shared, not copied. An importer reads the exporter's
 binding as it is at the moment of the read, so a write the exporter makes to an exported
 `let` is seen by every importer.
 
@@ -64,7 +64,7 @@ bump()
 print(count)   // prints 2
 ```
 
-**M2.3** An imported `const` is read-only in the importing module. An imported `let` may
+<a id="m2-3"></a>**M2.3** An imported `const` is read-only in the importing module. An imported `let` may
 be assigned, and the write lands in the exporter's binding, so the exporter and every other
 importer read the new value; a re-exported `let` is written the same way through the
 re-export. The value either names may still be changed through its fields.
@@ -96,11 +96,11 @@ cfg.n = 9
 print(cfg.n)   // prints 9
 ```
 
-> Ruling: owner review 2026-06-06, direction 4, DECISIONS.md §"The module system's eight
-> decided directions"; the imported `let` half by owner ruling 2026-11-02, DECISIONS.md
+> Ruling: owner review 2026-06-06, direction 4, [DECISIONS.md §"The module system's eight
+> decided directions"](../../DECISIONS.md#the-module-systems-eight-decided-directions-owner-review-2026-06-06--modules-design-5); the imported `let` half by owner ruling 2026-11-02, DECISIONS.md
 > §"An importer may assign an imported `let`".
 
-**M2.4** A type that an exported declaration uses need not be exported itself. An importer
+<a id="m2-4"></a>**M2.4** A type that an exported declaration uses need not be exported itself. An importer
 can use a value of that type through its fields and the functions that take it, but cannot
 write the type's name.
 
@@ -113,13 +113,13 @@ import { make } from "./r"
 print(make().v)   // prints 4
 ```
 
-**M2.5** The entry module's exports are also the exports of the built wasm module. An
+<a id="m2-5"></a>**M2.5** The entry module's exports are also the exports of the built wasm module. An
 export of any other module is visible only to the VL modules that import it. The export
 ABI is in `docs/guide/extern.md`.
 
-## M3. Imports
+## <a id="m3"></a>M3. Imports
 
-**M3.1** An import names the bindings it takes: `import { a, b } from "spec"`. The names
+<a id="m3-1"></a>**M3.1** An import names the bindings it takes: `import { a, b } from "spec"`. The names
 must be exported by the module `spec` resolves to. There is no default import and no
 namespace import.
 
@@ -145,7 +145,7 @@ export function f(): i32 { return 3 }
 import c from "./c"   // refused: default imports are not supported — a VL module has only named exports
 ```
 
-**M3.2** `import { a as b }` binds the export `a` under the name `b` in the importing
+<a id="m3-2"></a>**M3.2** `import { a as b }` binds the export `a` under the name `b` in the importing
 module. The name `a` is then not bound there.
 
 ```vl
@@ -156,7 +156,7 @@ import { area as size } from "./geo"
 print(size())   // prints 6
 ```
 
-**M3.3** A specifier is one of:
+<a id="m3-3"></a>**M3.3** A specifier is one of:
 
 - a relative path starting `./` or `../`, resolved against the importing file's directory;
 - `std:` followed by a standard-library module name, such as `std:str`.
@@ -190,10 +190,10 @@ import { f } from "x"   // refused: an import names a relative path ("./x") or a
 import { f } from "/abs/x"   // refused: an absolute path is not an import specifier; write the path relative to this file
 ```
 
-> Ruling: owner review 2026-06-06, directions 1 and 6, DECISIONS.md §"The module system's
-> eight decided directions". A package registry is deferred; it would be another `scheme:`.
+> Ruling: owner review 2026-06-06, directions 1 and 6, [DECISIONS.md §"The module system's
+> eight decided directions"](../../DECISIONS.md#the-module-systems-eight-decided-directions-owner-review-2026-06-06--modules-design-5). A package registry is deferred; it would be another `scheme:`.
 
-**M3.4** An import is a top-level statement. It binds its names in the whole module,
+<a id="m3-4"></a>**M3.4** An import is a top-level statement. It binds its names in the whole module,
 including the code above it.
 
 ```vl
@@ -210,8 +210,8 @@ function g() {
 }
 ```
 
-**M3.5** An import with an empty list, `import {} from "./c"`, binds nothing and runs the
-module (M6.1).
+<a id="m3-5"></a>**M3.5** An import with an empty list, `import {} from "./c"`, binds nothing and runs the
+module ([M6.1](#m6-1)).
 
 ```vl
 // file: c.vl
@@ -222,7 +222,7 @@ print("main")
 // prints c ran, main
 ```
 
-**M3.6** An unused import is reported with a warning. Importing the same declaration twice
+<a id="m3-6"></a>**M3.6** An unused import is reported with a warning. Importing the same declaration twice
 is reported with a warning, and the program runs.
 
 ```vl
@@ -234,9 +234,9 @@ import { area } from "./a"   // warns: Duplicate import `area` from "./a" (remov
 print(area())   // prints 6
 ```
 
-## M4. Re-exports
+## <a id="m4"></a>M4. Re-exports
 
-**M4.1** `export { a, b as c } from "spec"` publishes the named exports of `spec` as
+<a id="m4-1"></a>**M4.1** `export { a, b as c } from "spec"` publishes the named exports of `spec` as
 exports of this module, under the alias where there is one. It also binds each public
 name in this module, as an import would.
 
@@ -251,10 +251,10 @@ import { g, h } from "./m1"
 print(g() + h())   // prints 7
 ```
 
-> Ruling: owner 2026-10-04, R1 (A), DECISIONS.md §"A re-export binds its name locally"
+> Ruling: owner 2026-10-04, R1 (A), [DECISIONS.md §"A re-export binds its name locally"](../../DECISIONS.md#a-re-export-binds-its-name-locally-owner-rulings-r1r3-2026-10-04--sunpa-sp-014-sp-020)
 > (sunpa SP-014).
 
-**M4.2** Under an alias, the source name is not part of the module's surface.
+<a id="m4-2"></a>**M4.2** Under an alias, the source name is not part of the module's surface.
 
 ```vl
 // file: m2.vl
@@ -265,14 +265,14 @@ export { f as g } from "./m2"
 import { f } from "./m1"   // refused: "f" is not exported by "./m1"
 ```
 
-**M4.3** An import of a name that the same module also re-exports from the same module is
+<a id="m4-3"></a>**M4.3** An import of a name that the same module also re-exports from the same module is
 redundant, and is reported with the duplicate-import warning.
 
-> Ruling: owner 2026-10-04, R2 (A), DECISIONS.md §"A re-export binds its name locally".
+> Ruling: owner 2026-10-04, R2 (A), [DECISIONS.md §"A re-export binds its name locally"](../../DECISIONS.md#a-re-export-binds-its-name-locally-owner-rulings-r1r3-2026-10-04--sunpa-sp-014-sp-020).
 
 > Status: no warning is given (D4064).
 
-**M4.4** An export list without `from` is refused, whether it names an import or a local
+<a id="m4-4"></a>**M4.4** An export list without `from` is refused, whether it names an import or a local
 declaration. A local declaration is exported by writing `export` on it; an import is
 passed on by `export { x } from "spec"`.
 
@@ -284,14 +284,14 @@ import { f } from "./m2"
 export { f }   // refused: `export { f }` names an imported binding; re-export it with `export { f } from "./m2"`
 ```
 
-> Ruling: owner 2026-10-04, R3 (A), DECISIONS.md §"A re-export binds its name locally".
+> Ruling: owner 2026-10-04, R3 (A), [DECISIONS.md §"A re-export binds its name locally"](../../DECISIONS.md#a-re-export-binds-its-name-locally-owner-rulings-r1r3-2026-10-04--sunpa-sp-014-sp-020).
 
-**M4.5** A re-exported binding is the same binding: a re-exported `let` stays shared, as
-in M2.2.
+<a id="m4-5"></a>**M4.5** A re-exported binding is the same binding: a re-exported `let` stays shared, as
+in [M2.2](#m2-2).
 
-## M5. Names in a module
+## <a id="m5"></a>M5. Names in a module
 
-**M5.1** A name at a module's top level has one binding. Two imports of different
+<a id="m5-1"></a>**M5.1** A name at a module's top level has one binding. Two imports of different
 declarations under one name are refused, and so is an import beside a top-level
 declaration of the same name. `as` resolves either.
 
@@ -313,8 +313,8 @@ import { area } from "./a"   // refused: Duplicate binding "area"
 function area(): i32 { 1 }
 ```
 
-> Ruling: DECISIONS.md §"One name may not bind two IMPORTS, and the test is on the
-> resolved DECLARATION" (D1120).
+> Ruling: [DECISIONS.md §"One name may not bind two IMPORTS, and the test is on the
+> resolved DECLARATION"](../../DECISIONS.md#one-name-may-not-bind-two-imports-and-the-test-is-on-the-resolved-declaration-d1120-2026-09-02) (D1120).
 
 The exception is receiver overloading: functions whose first parameters are of disjoint
 kinds may share a name, and only a method call `x.f()` chooses among them, by the type of
@@ -336,7 +336,7 @@ print([1, 2].size())  // prints 200
 > Ruling: owner 2026-10-07, O1 option 2 with plain calls by rule (e),
 > `docs/internals/receiver-overloading.md`.
 
-**M5.2** A declaration in a function or a block may shadow an imported name, as it may any
+<a id="m5-2"></a>**M5.2** A declaration in a function or a block may shadow an imported name, as it may any
 outer binding.
 
 ```vl
@@ -351,19 +351,19 @@ function f(): i32 {
 print(f())   // prints 5
 ```
 
-**M5.3** There is no prelude. A name is visible in a module only if the module declares
+<a id="m5-3"></a>**M5.3** There is no prelude. A name is visible in a module only if the module declares
 it, imports it, or it is one of the ambient names. Every standard-library name is imported
 from its `std:` module. The ambient names are:
 
 | kind | names |
 | --- | --- |
-| types | `i32`, `i64`, `f32`, `f64`, `boolean`, `string`, `void`, `null`, `never`, `u8`, `v128` (types.md §T1.1) |
+| types | `i32`, `i64`, `f32`, `f64`, `boolean`, `string`, `void`, `null`, `never`, `u8`, `v128` ([types.md §T1.1](types.md#t1-1)) |
 | functions | `print`, `fromCodePoint`, `fromCodePoints`, `Map`, `Set` |
 | float intrinsics | `abs`, `min`, `max`, `sqrt`, `floor`, `ceil`, `trunc`, `nearest`, `copysign` |
 | integer intrinsics | `clz`, `ctz`, `popcnt`, `rotl`, `rotr`, `divU`, `remU`, `ltU`, `leU`, `gtU`, `geU` |
 | compiler intrinsics | names spelled `__name__`, such as `__trap__` |
 
-`abs`, `min` and `max` also take integers (expressions.md §E2.7). The compiler intrinsics
+`abs`, `min` and `max` also take integers ([expressions.md §E2.7](expressions.md#e2-7)). The compiler intrinsics
 are the floor std is written on. They are visible to every program, and std is the
 supported way to reach what they do.
 
@@ -382,7 +382,7 @@ import { trim } from "std:str"
 print(trim(" a "))   // prints a
 ```
 
-> Ruling: owner 2026-10-07, O7, DECISIONS.md §"No prelude: every library name is imported".
+> Ruling: owner 2026-10-07, O7, [DECISIONS.md §"No prelude: every library name is imported"](../../DECISIONS.md#no-prelude-every-library-name-is-imported-owner-ruling-o7-2026-10-07).
 
 A declaration named like an ambient function shadows it in its scope, for the call and its
 type, as any inner binding does. After the scope ends the ambient name is visible again.
@@ -399,21 +399,21 @@ A declaration named like a compiler intrinsic is refused: `function __trap__()` 
 compiler intrinsic and cannot be redefined". A `type` declaration named like a built-in type
 is refused (D1585); a value named like one, `const i32 = 3`, is accepted.
 
-> Ruling: owner 2026-10-12 (Q11 (b)), DECISIONS.md §"A declaration shadows an ambient name
-> of the same name".
+> Ruling: owner 2026-10-12 (Q11 (b)), [DECISIONS.md §"A declaration shadows an ambient name
+> of the same name"](../../DECISIONS.md#a-declaration-shadows-an-ambient-name-of-the-same-name-q11-b-owner-ruling-2026-10-12--d4066).
 
-**M5.4** A method call `x.f(…)` reaches only a function `f` that is in scope. It never
+<a id="m5-4"></a>**M5.4** A method call `x.f(…)` reaches only a function `f` that is in scope. It never
 finds a function the module has not imported.
 
 ```vl
 print(" a ".trim())   // refused: 'trim' is not imported — a free `trim(self: …)` accepting string is exported by "std:str"
 ```
 
-> Ruling: owner 2026-09-02, DECISIONS.md §"UFCS is never implicit".
+> Ruling: owner 2026-09-02, [DECISIONS.md §"UFCS is never implicit"](../../DECISIONS.md#ufcs-is-never-implicit-the-compiler-resolves-xf-only-against-names-in-scope-the-lsp-surfaces-the-import-owner-2026-09-02).
 
-## M6. Running a program
+## <a id="m6"></a>M6. Running a program
 
-**M6.1** Before a module's own top-level code runs, every module it imports has run, each
+<a id="m6-1"></a>**M6.1** Before a module's own top-level code runs, every module it imports has run, each
 once, in the order of the module's import statements. So the entry runs last, and a module
 that several modules import runs once, at its first import. A module runs even when its
 importer uses only its functions or types, and even when nothing it imports is used. An
@@ -459,7 +459,7 @@ print("main")
 // prints a runs, main
 ```
 
-**M6.2** The imports may not form a cycle, whatever the modules in the cycle declare. The
+<a id="m6-2"></a>**M6.2** The imports may not form a cycle, whatever the modules in the cycle declare. The
 error is reported at the import that closes the cycle.
 
 ```vl
@@ -475,9 +475,9 @@ print(isEven(10))
 Open question (Q12): should a cycle of modules that declare only types and functions be
 allowed, and in what order do the modules of such a cycle run?
 
-## M7. Inference across modules
+## <a id="m7"></a>M7. Inference across modules
 
-**M7.1** A module is checked with its importers. A declaration's inferred type is the same
+<a id="m7-1"></a>**M7.1** A module is checked with its importers. A declaration's inferred type is the same
 as if every module of the program were one file: in particular, an exported record
 `const` or `let` without an annotation takes the field types its importers deliver it to.
 
@@ -490,5 +490,5 @@ function take(w: { x: i64, y: i64 }): i64 { return w.x + w.y }
 print(take(pt))   // prints 3
 ```
 
-> Ruling: owner 2026-10-07, incremental-compilation Q1 (B), DECISIONS.md §"Record adoption
-> crosses module boundaries".
+> Ruling: owner 2026-10-07, incremental-compilation Q1 (B), [DECISIONS.md §"Record adoption
+> crosses module boundaries"](../../DECISIONS.md#record-adoption-crosses-module-boundaries-owner-ruling-incremental-compilation-q1-b-2026-10-07).

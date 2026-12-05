@@ -102,7 +102,7 @@ const withDir = async (fn: (dir: string) => Promise<void>): Promise<void> => {
 };
 
 const BRACES = "an `if` body requires braces: `if cond { … }`";
-const TYPE_ERR = "cannot assign string to 'n' of type i32";
+const TYPE_ERR = "`n`: expected i32, got \"hi\"";
 
 // ── THE PAYOFF ────────────────────────────────────────────────────────────────
 

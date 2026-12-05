@@ -170,6 +170,7 @@ const IR_OWNED = [
   "emit_plan_coerce.vl",
   "emit_plan_if_join.vl",
   "emit_plan_list.vl",
+  "emit_plan_map.vl",
   "emit_plan_null.vl",
   "emit_plan_union.vl",
   "emit_rep.vl",
@@ -305,11 +306,91 @@ function holeFns(): i32 {
   return n
 }
 
+// Twins left behind under an old name in `compiler/*.vl`: a re-export under another name
+// (`export { a as b } from`) and a one-line `export function` that only passes its parameters, in
+// order, to another function. Their importers move to the survivor, so the count may only fall.
+function twinAliases(): i32 {
+  let n = 0
+  for f in compilerFiles("") {
+    for ln in split(readText(f), "\n") {
+      if (
+        startsWith(ln, "export {")
+        && findFrom(ln, " as ", 0) > 0
+        && findFrom(ln, "} from ", 0) > 0
+      ) {
+        n = n + 1
+      } else if isForwarder(ln) {
+        n = n + 1
+      }
+    }
+  }
+  return n
+}
+
+// Whether `s` is a bare name: letters, digits and `_`, not empty.
+function isIdent(s: string): boolean {
+  if s == "" { return false }
+  for c in s {
+    const ok = (c >= 'a' && c <= 'z')
+      || (c >= 'A' && c <= 'Z')
+      || (c >= '0' && c <= '9')
+      || c == '_'
+    if !ok { return false }
+  }
+  return true
+}
+
+// Whether `ln` is `export function f(a: A, b: B): R { return g(a, b) }`, its arguments exactly
+// its parameter names in order.
+function isForwarder(ln: string): boolean {
+  const open = findFrom(ln, "(", 0)
+  const close = findFrom(ln, ")", open)
+  const ret = findFrom(ln, " { return ", close)
+  if (
+    !startsWith(ln, "export function ")
+    || open < 0
+    || close < 0
+    || ret < 0
+    || !endsWith(ln, ") }")
+  ) {
+    return false
+  }
+  const callOpen = findFrom(ln, "(", ret)
+  if callOpen < 0 || !isIdent(ln.slice(ret + 10, callOpen)) { return false }
+  const params: string[] = []
+  for p in split(ln.slice(open + 1, close), ",") {
+    const name = trim(split(p, ":")[0])
+    if name != "" { params.push(name) }
+  }
+  const args: string[] = []
+  for a in split(ln.slice(callOpen + 1, ln.length - 3), ",") {
+    if trim(a) != "" { args.push(trim(a)) }
+  }
+  if args.length != params.length { return false }
+  let i = 0
+  while i < args.length {
+    if args[i] != params[i] { return false }
+    i = i + 1
+  }
+  return true
+}
+
 // Every `inferQuiet` identifier in `compiler/*.vl`, its declaration and writes included.
 function inferQuietReads(): i32 {
   let n = 0
   for f in compilerFiles("") {
     n = n + identCount(readText(f), "inferQuiet", true)
+  }
+  return n
+}
+
+// Every `mapShapeOfExpr` identifier in `compiler/*.vl`, its declaration and imports included: the
+// AST-keyed map-shape reader whose unmatched node reads as the string-keyed mono map. Its callers
+// move to `ir_rep.mapShapeAt` (coordinator ruling, 2026-12-04); the count falls to 0 with its deletion.
+function mapShapeOfExprRefs(): i32 {
+  let n = 0
+  for f in compilerFiles("") {
+    n = n + identCount(readText(f), "mapShapeOfExpr", true)
   }
   return n
 }
@@ -388,6 +469,11 @@ function counts(): Count[] {
       what: "`inferQuiet` references in compiler/*.vl",
     },
     {
+      name: "map-shape-of-expr-refs",
+      n: mapShapeOfExprRefs(),
+      what: "`mapShapeOfExpr` references in compiler/*.vl",
+    },
+    {
       name: "ir-refusal-templates",
       n: irTemplates(),
       what: "distinct IR decline templates",
@@ -396,6 +482,11 @@ function counts(): Count[] {
       name: "ir-build-legacy-imports",
       n: legacyImports(),
       what: "names ir_build.vl imports from wasmEmit and the legacy emit_* (IR_OWNED excluded)",
+    },
+    {
+      name: "twin-aliases",
+      n: twinAliases(),
+      what: "re-exports under another name and one-line pure forwarders in compiler/*.vl (merged twins' old names)",
     },
     {
       name: "staging-helper-refs",

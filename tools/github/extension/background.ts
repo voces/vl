@@ -13,7 +13,7 @@ import type { ModuleReader } from "../../../compiler/coreTypes.ts";
 import { type FeatureContext, hoverAt, inlayHintsAt } from "../../../lsp/src/features.ts";
 import { SEED_URL, stdPath, VL_REPO } from "../src/vl.ts";
 import { ext } from "./browser.ts";
-import type { Analysis, Ctx, Definition, Request, Resolved } from "./protocol.ts";
+import type { Analysis, Ctx, Definition, PullHead, Request, Resolved } from "./protocol.ts";
 
 const HOUR = 3600_000;
 const short = (sha: string) => sha.slice(0, 7);
@@ -156,11 +156,37 @@ const resolve = async (
   return null;
 };
 
+const heads = new Map<string, { head: PullHead; at: number }>();
+
+// A PR's head commit, re-read after a minute so a push to the PR is picked up on the next view.
+const pull = async (owner: string, repo: string, number: number): Promise<PullHead> => {
+  const key = `${owner}/${repo}#${number}`;
+  const memo = heads.get(key);
+  if (memo && Date.now() - memo.at < 60_000) return memo.head;
+  const r = await api(`/repos/${owner}/${repo}/pulls/${number}`);
+  if (!r.ok) return null;
+  const pr = (await r.json()) as {
+    state?: string;
+    head?: { sha?: string; repo?: { name?: string; owner?: { login?: string } } };
+  };
+  const h = pr.head;
+  const head = h?.sha && h.repo?.name && h.repo.owner?.login
+    ? { owner: h.repo.owner.login, repo: h.repo.name, sha: h.sha, open: pr.state === "open" }
+    : null;
+  heads.set(key, { head, at: Date.now() });
+  return head;
+};
+
+const fileSource = (ctx: Ctx): Promise<string | undefined> =>
+  ctx.kind === "file" ? source(raw(ctx.owner, ctx.repo, ctx.sha, ctx.path)) : Promise.resolve(undefined);
+
 const descends = new Map<string, boolean>();
 
-// Whether the seed's commit is `sha` or one of its ancestors, for a file in the VL repository.
+// Whether the seed's commit is `sha` or one of its ancestors, for a file in the VL repository;
+// an open PR's head and anything outside the VL repository are always checked.
 const diagnosticsShown = async (ctx: Ctx, info: SeedInfo): Promise<boolean> => {
-  if (ctx.kind !== "file" || ctx.owner !== VL_REPO.owner || ctx.repo !== VL_REPO.repo) return true;
+  if (ctx.kind !== "file" || ctx.openPr) return true;
+  if (ctx.owner !== VL_REPO.owner || ctx.repo !== VL_REPO.repo) return true;
   if (ctx.sha === info.commit) return true;
   const key = info.commit + ".." + ctx.sha;
   const memo = descends.get(key);
@@ -231,6 +257,10 @@ const handle = (req: Request): Promise<unknown> => {
   switch (req.op) {
     case "resolve":
       return resolve(req.owner, req.repo, req.refAndPath, req.hint);
+    case "pull":
+      return pull(req.owner, req.repo, req.number);
+    case "source":
+      return fileSource(req.ctx).then((t) => t ?? null);
     case "analyze":
       return analyze(req.ctx, req.source);
     case "hover":

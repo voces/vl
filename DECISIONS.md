@@ -890,9 +890,12 @@ _(Consolidated from ROADMAP.md, 2026-06-05.)_
   property was EMERGENT — it fell out of matching each queried field by name — rather than
   stated, which is why the sort is now deliberate and commented as the rule it enforces.
   **The exception is FLAT types, where field order IS the byte layout**, so a permuted twin
-  is a different layout and must not dedup. *(Open: confirm "flat" means the buffer/view
-  family, and pin a fixture proving a flat type does not dedup with a field-permuted twin —
-  nothing enforces the exception today.)*
+  is a different layout and must not dedup. A coordinator reading of 2026-12-05 (that the
+  exception held only for the layout, so twins were one type) is **withdrawn** the same day: it
+  gave one type two layouts, and a generic `T.x` through a join of twins read the first arm's
+  offset for both (D18510: it prints 0 for a `Q`). Coordinator ruling, 2026-12-05: a flat type is
+  identified by its declaration, so neither a twin nor a plain record is delivered to it, and an
+  alias of it carries its layout constants. Spec: types.md T4.8.
 
 - **A declared alias and its inline spelling are the SAME TYPE; the DIAGNOSTIC shows the
   LOCAL spelling** (owner ruling 2026-08-19). `type A = {v: i32}` and a bare `{v: i32}`
@@ -9358,6 +9361,17 @@ shared id space, deletes 2,000 behind, 32 lookups per insert, `-O`): with a reco
 (11.3–13.7 against 13.4–19.2), because `(i32 | null)[]` boxes every element; the tier-1 niche
 above is what would close that.
 
+**Owner amendment (2026-12-05): `std:idtable` is retired.** The owner: "idtable seems too
+particular to me to be in std when it doesn't really offer anything new". The clause "the dense
+int-keyed table is a named, consumer-chosen type" is withdrawn. The dense table is now a recipe
+on the cost page, a `(V | null)[]` written as user code.
+
+**Consequence for tier 3 (coordinator, 2026-12-05).** A dense mode inside `{[i32]: V}` no
+longer needs `IdTable` to exist. It still needs the `vl run --stats` observable and a trigger
+named in `docs/guide/costs.md`, and every other tier-3 condition still holds. The alternative
+reading, that the condition can no longer be met, was not taken: the recipe offers the same
+representation as user code.
+
 ## A tree of integer literals takes a 64-bit destination's width, and a literal shift count must be below the operand's (2026-09-26) — D2709, D2710
 
 **The rule.** A bare literal already takes its destination's type: `const x: i64 = 5` stores 5
@@ -10699,6 +10713,10 @@ The committee voted 2–1 for this option, amended from the open question's (b)
 (`docs/spec/OPEN-QUESTIONS.md` Q8). The checker does not enforce it yet (D4061).
 
 ## `is` tests whether the value fits the type (owner ruling (A), 2026-10-10) — D3885
+
+> **Amended by Q2(a) (owner ruling, 2026-12-05).** A record value with every field of the tested
+> record and more fits it; the declared-type clause (D4058) and the contained-arm hint are
+> superseded as the entry "Record `is` holds by width" states.
 
 **The rule.** `v is B` asks whether the value `v` holds fits `B` structurally, not which type
 `v` was declared at or built as. With `A = { x: i32 }` and `B = { x: 1 | 2 }`, a value
@@ -13929,6 +13947,10 @@ default (D18003). Ruled by the coordinator on lane COV-CALL's finding.
 
 ## A record that fits no arm of its union exactly takes the arm it was delivered at (coordinator ruling, 2026-11-29) — D17977
 
+> **Amended by Q2(a) (owner ruling, 2026-12-05).** The arm choice stands, but `is` is no longer
+> true for the chosen arm alone, and outside a union it is no longer exact fit: it holds of every
+> arm assignable to the tested record (entry "Record `is` holds by width").
+
 `is` and `match` over a record value of a union U assign it one arm, in three tiers. An arm that
 fits the value exactly wins, as before: the owner's D3885 ruling ("`is` tests whether the value
 fits the type") stands, and so do D3235 and D17440. Otherwise the value takes the arm its static
@@ -14924,6 +14946,68 @@ check's freshness question all read it; storage stays FNREP's emit-time decision
 
 **Ruled by** the coordinator (2026-12-04, amended 2026-12-05 on the architecture review). The
 owner may overrule.
+
+## An empty list has no type in a union with more than one list member (coordinator ruled, 2026-12-04) — ISSUES-7
+
+`vl check` refuses an empty list delivered into a union with more than one list member:
+`const v: i32[] | string[] = []`, and the same `[]` at a return, an argument, an assignment, a
+push, a map store, a record field, a list element, a nested list, or an `if` whose arms are all
+empty. The refusal names the union and asks for a binding annotated with the member.
+
+- Why: the literal names no member, and before this the checker and the oracle both built it as
+  the union's first list member. Unions are sets, so declaration order must not change a
+  program's behaviour.
+- What stays accepted: a union with one list member (`i32[] | string`); a join whose other arm
+  fixes the element (`if c { [] } else { [""] }`); an annotated binding delivered later.
+- Where: the pick is `constrainEmptyD`'s list-into-union arm. It reports each such union to
+  `constrainEmptyExpr`, which refuses at the delivery's node, so every delivery position is
+  covered by one check rather than one per spelling.
+- Not covered: an empty map or set in a union with more than one map or set member, which still
+  takes the first. It is the same question, and is left to a ruling of its own.
+
+**Ruled by** the coordinator (2026-12-04). The owner may overrule.
+
+## Every type mismatch is one sentence from one renderer (coordinator ruled, 2026-12-05) — DIAG-1
+
+A value refused where a type is wanted is said, at every position, as
+`<pos>: expected <WANT>[ (<members>)], got <ACT>[ — <difference or remedy>]`, with a closing
+`note: <Name> is defined at <file>:<line>:<col>` line when WANT has a declared name. One renderer
+(`compiler/check_mismatch.vl`) builds it; a site names its position and never the sentence.
+
+- ACT is the narrowest the source says: the literal as written (`"e"`, `2.5`, `["n", "q"]`), else
+  the type. WANT keeps the author's declared name; a declared union shows its members beside the
+  name while they are short (8 members, one line).
+- A long type gets its one deepest first difference instead of a dump (a missing field, the field
+  or element that does not fit, a literal that is no member, with the closest member only at a
+  real near miss), and at most one more remedy that applies. Never a chain of every note.
+- The LSP carries the same text, plus the note's location as related information: the message has
+  to stand alone, since a reader, human or LLM, cannot hover.
+- Why one form: "expected X, got Y" is the shape both readers already parse, the expansion sits
+  beside the name it expands, and one renderer gives every position the same quality by
+  construction. Pin churn was not a reason either way.
+- Out of scope: arity, and equality (ISSUES-8).
+
+**Ruled by** the coordinator (2026-12-05), prompted by the owner's question about
+`go("e")` against `type Dir = "n" | "s"`. The owner may overrule.
+
+## Record `is` holds by width (owner ruling Q2(a), 2026-12-05) — ISSUES-7, `is-width`
+
+`x is A` holds of any record value assignable to `A`, width included, and narrowing by `is A`
+removes every arm assignable to `A`. Over a union this is one set, the arms assignable to `A`;
+an arm whose fields only meet `A`'s literal sets is in it by a field test. `is`, `as`, narrowing,
+`match` coverage and the contained-arm hint read that set against the stored arm, which the
+delivered-at arm choice still decides (proposal: `docs/architecture/proposals/is-width.md`).
+
+- Why: a value's type is structural, so the test asks whether the value fits, and a wider record
+  fits a narrower one wherever it can be delivered there. Exact-field `is` made a value assignable
+  to `A` fail `is A`.
+- Downward tests: on a lone record operand of static type `A`, `is B` for a wider `B` is statically
+  never. `is` reads the stored arm's static type, never the heap row, so a template and each of its
+  instances answer alike, although a record stored at `A` may be a wider record's reference as a
+  prefix subtype. Over a union it reads the stored arm's membership in `B`'s set.
+
+**Ruled by** the owner (Q2(a), 2026-12-05), relayed by the coordinator. The downward-test choice
+was approved by the coordinator (2026-12-05) on ISSUES-7's design. The owner may overrule.
 
 ## The typed generator exercises inference by erasing annotations, class by class (`gen-erase`) — ORACLE-1
 

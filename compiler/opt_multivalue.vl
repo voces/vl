@@ -12,9 +12,12 @@ import { WasmCursor, wcByte, wcNew, wcOp, wcU32 } from "./wasm_read"
 import { readVal, wmRead } from "./wasm_write"
 import {
   copyBytes,
+  putDec,
+  putSleb,
   putText,
+  putUleb,
+  ulebWidth,
   wnEntry,
-  wnPutLeb,
   wnRead,
   wnTable,
   wnWrite,
@@ -2594,19 +2597,6 @@ function planCall(
 
 // ---- Emitting ----
 
-function putUleb(out: u8[], v: i32) { wnPutLeb(out, v) }
-
-// The bytes `putUleb` writes for `v`.
-function lebWidth(v: i32): i32 {
-  let n = 1
-  let x = v
-  while x >= 0x80 {
-    n = n + 1
-    x = x >> 7
-  }
-  return n
-}
-
 // The output module under construction, as pieces joined once at the end: `rpBuf[i]` from
 // `rpAt[i]` for `rpLen[i]` bytes. Short runs collect in `rpTail`; `rpSize` is the total so far.
 let rpBuf: u8[][] = []
@@ -2641,7 +2631,7 @@ function rpByte(x: i32) {
 
 function rpLeb(v: i32) {
   putUleb(rpTail, v)
-  rpSize = rpSize + lebWidth(v)
+  rpSize = rpSize + ulebWidth(v)
 }
 
 // Appends `b[at, at + len)`, where `b` is a buffer other than the input module.
@@ -2706,7 +2696,7 @@ function rpJoin(): u8[] {
 
 // Whether `mB[at - lebWidth(v), at)` holds the bytes `putUleb` writes for `v`.
 function minimalLebBefore(at: i32, v: i32): boolean {
-  const w = lebWidth(v)
+  const w = ulebWidth(v)
   const p = at - w
   if p < 0 || at > mB.length { return false }
   let i = 0
@@ -2716,21 +2706,6 @@ function minimalLebBefore(at: i32, v: i32): boolean {
     i = i + 1
   }
   return lebAt(p, at) == v
-}
-
-function putSleb(out: u8[], v: i32) {
-  let x = v
-  let more = true
-  while more {
-    const byte = x & 0x7f
-    x = x >> 7
-    if x == 0 && (byte & 0x40) == 0 || x == -1 && (byte & 0x40) != 0 {
-      out.push(byte)
-      more = false
-    } else {
-      out.push(byte | 0x80)
-    }
-  }
 }
 
 // Appends value type `v`; false when the step cannot spell it.
@@ -3063,10 +3038,10 @@ function assembleCodeSection(
   bodyIn: boolean[],
   pairAt: i32[],
 ) {
-  let size = lebWidth(bodies.length)
+  let size = ulebWidth(bodies.length)
   let b = 0
   while b < bodies.length {
-    size = size + lebWidth(bodyLen[b]) + bodyLen[b]
+    size = size + ulebWidth(bodyLen[b]) + bodyLen[b]
     b = b + 1
   }
   rpByte(10)
@@ -3074,7 +3049,7 @@ function assembleCodeSection(
   rpLeb(bodies.length)
   b = 0
   while b < bodies.length {
-    const w = lebWidth(bodyLen[b])
+    const w = ulebWidth(bodyLen[b])
     if bodyIn[b] && minimalLebBefore(bodyAt[b], bodyLen[b]) {
       pairAt.push(rpSize + w)
       rpInput(bodyAt[b] - w, w + bodyLen[b])
@@ -3331,11 +3306,6 @@ function logLine(s: string) {
 }
 
 function logDec(v: i32) { putDec(logOut, v) }
-
-function putDec(out: u8[], v: i32) {
-  if v >= 10 { putDec(out, v / 10) }
-  out.push(48 + v % 10)
-}
 
 // Function `f`'s name in the input's `name` section, else `func <f>`.
 function putName(out: u8[], f: i32) {
