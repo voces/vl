@@ -7,14 +7,13 @@
 **Invariant.** Whether `==` is defined on a type, and how it is computed, is decided by
 `eqPlan(ty)`, one memoized walk with no depth bound that both the checker and the emitter read.
 
-**Order.** Both operands are evaluated and held, left to right, before the comparison reads either
-([expressions.md §E10.1](../../spec/expressions.md#e10-1)); no guard, tag test or null test of
-one operand is written before the other is held.
-
 ## Prevents by construction
 
-The checker and the emitter disagreeing on whether, or how, two values compare, and a comparison
-reading an operand out of its evaluation order.
+The checker and the emitter disagreeing on whether, or how, two values compare. And a comparison
+reading an operand out of its evaluation order
+([expressions.md §E10.1](../../spec/expressions.md#e10-1)): `RValEq`'s operands are `Opnd`s, held
+left to right, so nothing is lowered between them and no guard, tag test or null test of one
+operand is written before the other is held.
 
 ## Interface
 
@@ -36,23 +35,30 @@ reading an operand out of its evaluation order.
   `compiler/ir_helper.vl:irEqRepFnCode` writes each `$eq` body by recursion on the element reps.
 - Legacy's list storage compares reach the same `$eq` through `compiler/ir_eq.vl:eqRepOfStorage`.
 
-## Union operands (step 3)
+## Union operands (target)
 
-Unions compare by value ([expressions.md §E3.1](../../spec/expressions.md#e3-1): "and so do unions
-of records"). A union operand is a case of the same op, decided on the rep pair:
+Unions compare by value ([expressions.md §E3.1](../../spec/expressions.md#e3-1)). Over a union,
+`==` compares per member pair at that pair's types: two values are equal when some member pair
+(a, b) that meets under [E2.2](../../spec/expressions.md#e2-2) has the left holding a and the
+right holding b, compared at the pair's wider type; a pair that cannot meet is refused by the
+checker. The pair set is a function of the two operand types (`eqPlan` over both), and each
+operand's member, tag and payload read come from the union-arms layout, never re-derived here:
 
-- **box beside a member** (a scalar, a string, a list or a record that is one of its arms): equal when
-  the box's tag is that member's and the payload, read at the member's rep, is equal to the other
-  operand by that pair's own `$eq` (or the scalar compare). The tag and the payload read come from
-  one function of the union-arms layout, `compiler/ir_union.vl:unionArmOf(boxRep, memberRep, uTy)`;
-  equality does not re-derive either.
-- **box beside a box:** equal when the two tags name the same member and the payloads are equal at
-  that member's rep pair; each common member is one arm of the `$eq` body.
-- **nullable beside a union** (a niche `T | null`, such as a map read): a null equals only a union
-  holding `null`; otherwise the inner value compares as above.
+- **box beside a non-union value**: the value's type is one side of each pair; `(i32|string) == 3 as i64`
+  compares the `i32` arm at `i64`.
+- **box beside a box**: each meeting member pair is one arm of the `$eq` body; a box of another union
+  type is read through `compiler/ir_union.vl:unionRetagOf`, so retagging is not decided twice.
+- **atom union** (a string-literal union's i32 id) beside `string` or a box: the atom rides under the
+  string tag; a literal set beside `string` compares by membership on the payload.
+- **nullable beside its own `T`, or beside a union**: a null equals only a null; otherwise the inner
+  value compares as above.
+- **nullable beside nullable**, under each discipline: the i32 sentinel (`boolean`), the atom
+  sentinel, the niche reference and the numeric box (`(i32|null) == (i64|null)`).
+- **closure arms** compare by identity; **map arms** wait on the map compare (Open questions).
 
-Every pair is one `$eq` per interned rep pair, and its operands are the two held values, so the
-order invariant holds for each case without a per-case guard.
+The tag and payload read of one arm: `compiler/ir_union.vl:unionArmOf(boxRep, memberRep, uTy)`
+(not yet built; agreed with union-arms' owner), composing the layout's own tag and self-boxed-arm
+facts. Every case is one `$eq` per interned rep pair over the two held operands.
 
 ## Gaps
 
@@ -62,6 +68,10 @@ order invariant holds for each case without a per-case guard.
 - `compiler/ir_eq.vl:eqRepOfStorage` re-derives a rep from legacy storage `(kind, slot)`, reading
   an atom list as the `i32[]` it is stored as. It goes when legacy's compare callers do (steps 2
   and 3).
+- The union compare ops, each with its legacy tail: `RUnionEq` (`compiler/wasmEmit.vl:unionUnionBoxesTail`),
+  `RUnionStagedEq` and its `RUnionStage` park ops (which write a side before the other is held),
+  `RUnionNumCrossEq`, `RUnionVariantEq` and `RNulNicheEq` (`compiler/ir_lower.vl:nulNicheEq`,
+  `nulNicheEqHead`). The union cases above delete them.
 - `compiler/check_ty_relate.vl:eqCmpKindOfArrayElem` still gates list equality on capability, so
   a list of nullable lists is refused: step 5.
 
