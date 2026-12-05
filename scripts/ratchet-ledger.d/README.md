@@ -18,3 +18,7 @@ not is named by its own row. `legacy-emit-lines` accepts no entry: it may only f
 row did not rise by its delta fails too. Each file is the change's own, so two changes never edit
 one line (coordinator ruling, 2026-12-05). The orchestrator folds merged entries into
 `scripts/compiler-lines-ledger.txt` with `scripts/ratchet-ledger-fold.sh`; a lane never folds.
+
+`tests/node/spec_examples.ts` grades the count of `// diverges:` marks in `docs/spec` the same way,
+as the row `spec-diverges` (`spec-diverges<TAB>+N<TAB>why`): a mark may be added only for a rule that
+has a Status line and a filed row. A fall needs nothing.

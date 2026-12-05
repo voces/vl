@@ -886,6 +886,7 @@ jobs:
         with:
           ref: ${{ inputs.sha }}
           fetch-depth: 0
+          filter: blob:none
 
       - name: Seed surface
         id: surface
@@ -1589,14 +1590,19 @@ jobs:
           else echo "run=false" >> "$GITHUB_OUTPUT"; echo "distribution build: no host change"; fi
 
       # The release link's glibc floor (#11491): build-binary.sh links the linux-gnu binaries with
-      # `cargo zigbuild` against glibc 2.17. A pull request reaches it only through the build
-      # script, release.yml or the host's manifest and lock; a push, the nightly and a manual run
+      # `cargo zigbuild` against glibc 2.17. A pull request or push reaches it only through the
+      # build script, release.yml or the host's manifest and lock; the nightly and a manual run
       # always build it.
       - name: Does this change reach the release link
         id: floor
         run: |
-          if [ "${{ github.event_name }}" != pull_request ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          hit=$(git diff --no-renames --name-only "${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" | grep -E -m1 '^(scripts/build-binary\.sh|\.github/workflows/release\.yml|scripts/vl-host/Cargo\.(toml|lock))$' || true)
+          case "${{ github.event_name }}" in
+            pull_request) range="${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" ;;
+            push) range="${{ steps.docs_check.outputs.base }}..${{ github.event.after }}"
+              git cat-file -e "${{ steps.docs_check.outputs.base }}^{commit}" 2>/dev/null || range="HEAD~1..HEAD" ;;
+            *) echo "run=true" >> "$GITHUB_OUTPUT"; exit 0 ;;
+          esac
+          hit=$(git diff --no-renames --name-only "$range" | grep -E -m1 '^(scripts/build-binary\.sh|\.github/workflows/release\.yml|scripts/vl-host/Cargo\.(toml|lock))$' || true)
           if [ -n "$hit" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; echo "release link: runs ($hit)"
           else echo "run=false" >> "$GITHUB_OUTPUT"; echo "release link: no release-build change"; fi
 
