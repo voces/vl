@@ -43,7 +43,6 @@ import {
   irPushBodies,
   irRhsOpnds,
 } from "./ir"
-import { irUseCounts } from "./ir_defuse"
 
 // Where a value waits: not a temp or out, written at its one use, left on the stack below a
 // statement that opens before its use, written at its `let` into a local, or a helper's push.
@@ -82,15 +81,7 @@ export function stackifyMarks(f: IrFn, forced: {[i32]: boolean}): StackMarks {
   }
   const out: StackMarks = { skMark: marks, skRoots: Map() }
   if !anyTemp { return out }
-  // A temp nothing reads is written at its `let` and left in its local.
-  const uses = irUseCounts(f)
   let v = 0
-  while v < marks.length {
-    if has[v] && f.irVars[v].vKind == "temp" && uses[v] == 0 {
-      marks[v] = STK_LOCAL
-    }
-    v = v + 1
-  }
   // A local only adds locals, so the walk settles.
   let again = true
   while again {
@@ -282,7 +273,7 @@ function skNode(w: SkWalk, st: SkStack, id: i32, pending: i32[], armOut: i32) {
         && f.irNodes[n.siThen[0]] is SBr
         && n.siElse.length == 0
       const roots = if exitBr || inline || brIf { [] } else { skStage(w, id, [n.siCond], pending) }
-      skClear(pending)
+      skConsume(w, if inline { [] } else { [n.siCond] }, pending)
       skAfter(st, pending, roots, n.siOut)
       skBodies(w, st, id, n.siOut)
     }
@@ -293,20 +284,20 @@ function skNode(w: SkWalk, st: SkStack, id: i32, pending: i32[], armOut: i32) {
       const ix = n.cbIdx
       if ix != null { cs.push(ix) }
       const roots = skStage(w, id, cs, pending)
-      skClear(pending)
+      skConsume(w, cs, pending)
       skAfter(st, pending, roots, n.cbOut)
       skPushBody(st, n.cbNull, n.cbOut)
       skPushBody(st, n.cbLB, -1)
     }
     SArmSite => {
       const roots = skStage(w, id, n.saOps, pending)
-      skClear(pending)
+      skConsume(w, n.saOps, pending)
       skAfter(st, pending, roots, n.saOut)
       for a in n.saArms { skPushBody(st, a, n.saOut) }
     }
     SIntSwitch => {
       const roots = skStage(w, id, [n.isOn], pending)
-      skClear(pending)
+      skConsume(w, [n.isOn], pending)
       skAfter(st, pending, roots, n.isOut)
       skPushBody(st, n.isElse, n.isOut)
       for a in n.isArms { skPushBody(st, a, n.isOut) }
@@ -316,24 +307,30 @@ function skNode(w: SkWalk, st: SkStack, id: i32, pending: i32[], armOut: i32) {
       skPushReads(w, r, pending)
       skTakeOrder(w, irRhsOpnds(r))
       const cs: Opnd[] = if r is RTagStash { [r.tgsV] } else if r is RStashSet { [r.ssV] } else if r is RUnionStage { [r.usV] } else { [] }
-      skStore(w, id, cs, pending)
+      skStore(w, id, cs, irRhsOpnds(r), pending)
     }
     SAssign => {
       skTakeOrder(w, [n.asSrc])
       const cs: Opnd[] = if armOut >= 0 && n.asDst == armOut { [] } else { [n.asSrc] }
-      skStore(w, id, cs, pending)
+      skStore(w, id, cs, [n.asSrc], pending)
     }
     SGlobalSet => {
       skTakeOrder(w, [n.gsSrc])
-      skStore(w, id, [n.gsSrc], pending)
+      skStore(w, id, [n.gsSrc], [n.gsSrc], pending)
     }
     SSetField => {
       skTakeOrder(w, [n.sfV, n.sfSrc])
-      skStore(w, id, [n.sfV, n.sfSrc], pending)
+      skStore(w, id, [n.sfV, n.sfSrc], [n.sfV, n.sfSrc], pending)
     }
     SListSet => {
       skTakeOrder(w, [n.lsV, n.lsIx, n.lsSrc])
-      skStore(w, id, [n.lsV, n.lsIx, n.lsSrc], pending)
+      skStore(
+        w,
+        id,
+        [n.lsV, n.lsIx, n.lsSrc],
+        [n.lsV, n.lsIx, n.lsSrc],
+        pending,
+      )
     }
     SSwitch => {
       skClear(pending)
@@ -343,23 +340,23 @@ function skNode(w: SkWalk, st: SkStack, id: i32, pending: i32[], armOut: i32) {
     SBoundsCheck => {}
     SBr => {
       skTakeOrder(w, [n.brVal])
-      skClear(pending)
+      skConsume(w, [n.brVal], pending)
     }
     SCellSet => {
       skTakeOrder(w, [n.csCell, n.csSrc])
-      skClear(pending)
+      skConsume(w, [n.csCell, n.csSrc], pending)
     }
     SDrop => {
       skTakeOrder(w, [n.dpV])
-      skClear(pending)
+      skConsume(w, [n.dpV], pending)
     }
     SRawOp => {
       skTakeOrder(w, n.srArgs)
-      skClear(pending)
+      skConsume(w, n.srArgs, pending)
     }
     SReturn => {
       skTakeOrder(w, [n.rtV])
-      skClear(pending)
+      skConsume(w, [n.rtV], pending)
     }
     SArmWrite | SBlock | SForIn | SLoop | STrap => {
       skClear(pending)
@@ -424,16 +421,47 @@ function skOut(w: SkWalk, t: i32, pending: i32[]) {
   return 0
 }
 
-// A store or stash reading operands `cs`: the pending values no operand of it reads stage below
-// it and wait for their reader after it, and it consumes the rest.
-function skStore(w: SkWalk, id: i32, cs: Opnd[], pending: i32[]) {
-  if cs.length == 0 || pending.length == 0 {
-    skClear(pending)
-    return 0
-  }
-  const roots = skStage(w, id, cs, pending)
-  skClear(pending)
+// A store or stash staging below itself the pending values its operands `cs` do not read, then
+// reading `reads`.
+function skStore(
+  w: SkWalk,
+  id: i32,
+  cs: Opnd[],
+  reads: Opnd[],
+  pending: i32[],
+) {
+  const roots: i32[] = if cs.length == 0 || pending.length == 0 { [] } else { skStage(w, id, cs, pending) }
+  skConsume(w, reads, pending)
   for r in roots { pending.push(r) }
+  return 0
+}
+
+// A node that consumes the pending run reading `ops`: a pending value it does not read cannot
+// wait for a later reader across it, so a temp takes a local and a staged value spills. A temp
+// nothing reads at all is the same case.
+function skConsume(w: SkWalk, ops: Opnd[], pending: i32[]) {
+  if pending.length > 0 {
+    const reads: {[i32]: boolean} = Map()
+    for o in ops { skReads(w, o, reads) }
+    for p in pending {
+      if !reads.has(p) { skAway(w, p) }
+    }
+  }
+  skClear(pending)
+  return 0
+}
+
+// Moves pending value `p` off the stack: a temp written at its use takes a local, a staged temp
+// spills, a staged out takes a local.
+function skAway(w: SkWalk, p: i32) {
+  if p < 0 || p >= w.kwMark.length { return 0 }
+  const m = w.kwMark[p]
+  if m == STK_AT_USE {
+    skLocal(w, p)
+  } else if m == STK_STACK {
+    w.kwMark[p] = if w.kwHas[p] { STK_SPILL } else { STK_LOCAL }
+    w.kwMoved = true
+  }
   return 0
 }
 
