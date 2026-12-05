@@ -1,0 +1,66 @@
+# The fast proof of each master push: ci.yml with `fast` (the seed, the `ci` job, and the cheap
+# `checks` rows: tests/vl, tests/vl-scripts, the architecture ratchets, no-python, self-lint and
+# fmt), then a `master-fast` commit status on the commit it tested. Full CI stays coalesced, with
+# hourly master-gates behind it (docs/internals/merge-queue.md, master CI; coordinator ruling,
+# 2026-12-05: every master red of that day was in one of these rows).
+#
+# Master pushes share one group that never cancels: a running proof always finishes and only the
+# newest pending one waits, so a red covers the few squashes since the last green. Bisect such a
+# range with this workflow itself: `gh workflow run master-fast.yml -f sha=<full sha>` per commit,
+# then revert the one squash it names. A dispatch gets a group of its own.
+name: Master fast
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: full 40-character master commit to prove (default the dispatched ref's head)
+        required: false
+        default: ""
+
+run-name: ${{ inputs.sha && format('Master fast {0}', inputs.sha) || '' }}
+
+# ci.yml's jobs ask for these; `statuses: write` posts the verdict.
+permissions:
+  contents: read
+  actions: read
+  checks: read
+  pull-requests: read
+  statuses: write
+
+concurrency:
+  group: master-fast-${{ github.event_name == 'push' && 'master' || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  fast:
+    uses: ./.github/workflows/ci.yml
+    with:
+      sha: ${{ inputs.sha || '' }}
+      fast: true
+
+  # The verdict on the commit the run tested: success, failure, or error for a cancelled run.
+  status:
+    needs: fast
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Post master-fast
+        run: |
+          case "$RESULT" in
+            success) state=success ;;
+            failure) state=failure ;;
+            *) state=error ;;
+          esac
+          gh api -X POST "repos/$REPO/statuses/$SHA" -f state="$state" -f context=master-fast \
+            -f description="ci.yml fast: $RESULT" -f target_url="$URL" >/dev/null
+          echo "master-fast: $state on $SHA"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ inputs.sha || github.sha }}
+          RESULT: ${{ needs.fast.result }}
+          URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

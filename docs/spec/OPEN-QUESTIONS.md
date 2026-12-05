@@ -20,11 +20,11 @@ whose fix takes a different shape under different options.
 | # | question | recommendation | blocked rows |
 | --- | --- | --- | --- |
 | 1 | [Q3](#q3-a-list-literal-of-bare-null) A list literal of bare `null` | in `docs/internals/open-rulings.md` §D1832 | D1832 |
-| 2 | [Q2](#q2-does-is-a-hold-of-a-record-with-more-fields-than-a) Does `is A` hold of a record with more fields than `A`? | (b) a record's field set is exact under `is` (today's behaviour) | none |
+| 2 | [Q2](#q2-does-is-a-hold-of-a-record-with-more-fields-than-a) Does `is A` hold of a record with more fields than `A`? | (a) width fits, so every value entering the union answers a test | none |
 | 3 | [Q7](#q7-a-whole-number-float-literal-at-an-integer-type) A whole-number float literal at an integer type | (a) accept it everywhere, so rulings A and C both hold | none |
 | 4 | [Q13](#q13-a-literal-zero-integer-divisor) A literal-zero integer divisor | (a) an error | none |
 | 5 | [Q15](#q15-two-spellings-of-one-std-operation) Two spellings of one std operation | (c) keep same-name re-exports, retire `padLeft` with a targeted refusal | none |
-| 6 | [Q14](#q14-exports-that-their-own-module-disowns) Exports that their own module disowns | (b) exported but not promised; retire `stdSmoke` | none |
+| 6 | [Q14](#q14-exports-that-their-own-module-disowns) Exports that their own module disowns | (b) exported but not promised (`stdSmoke` retired, owner 2026-12-05) | none |
 | 7 | [Q5](#q5-boolean-and-negative-integer-literal-types) Boolean and negative integer literal types | (b) both | none |
 | 8 | [Q12](#q12-import-cycles) Import cycles | (a) keep refusing every cycle, for now | none |
 | 9 | [Q9](#q9-a-constant-a-until-a) A constant `a until a` | (b) keep accepting it | none |
@@ -33,8 +33,9 @@ whose fix takes a different shape under different options.
 
 Why this order:
 - Q3's row is already in open-rulings.md with its options.
-- Q2 states today's behaviour, and the recommendation keeps it. Ruling it confirms the
-  reading D3885 left open.
+- Q2: today `is` answers by the arm a value enters at, so a record that fits no arm exactly
+  can reach a branch narrowed to the wrong type under (b). Ruling it closes the reading D3885
+  left open.
 - Q7 and Q13 are cases where the checker answers one program two ways.
 
 **Resolved.** [Q8](#q8-a-positional-argument-after-a-named-one), a positional argument after
@@ -90,45 +91,58 @@ the message, not the missing feature.
 
 Raised by types.md §T3.4.
 
-**Today.** Width subtyping lets a `{ x, y }` record be delivered where `{ x }` is expected
-(types.md §T4.6). But `is` over a union of the two does not treat the wider value as an
-`A`:
+**Today.** `is` answers by the arm at which the value enters the union, and a value enters at
+its own record type. A record delivered to a narrower record binding keeps its own type
+(types.md §T4.6, D4054), so the binding's annotation does not decide the arm:
 
 ```vl
 type A = { x: i32 }
 type B = { x: i32, y: i32 }
-function f(v: A | B): i32 {
+type C = { x: i32, z: i32 }
+function g(v: A | B): i32 {
   if v is A { return 1 }
-  return 2
+  return v.y
 }
-print(f({ x: 1, y: 2 }))   // prints 2
+const b: B = { x: 1, y: 2 }
+const a1: A = b
+print(g(a1))   // prints 2
+const c: C = { x: 1, z: 7 }
+const a2: A = c
+print(g(a2))   // prints 1
 ```
+
+`a1` is `b` at type `B`, so it enters at the `B` arm. `a2` is `c` at type `C`, which fits only
+`A`, so it enters at the `A` arm and `is A` holds although the value has a field `A` lacks.
 
 The `is` ruling of 2026-10-10 (D3885) says `is` tests whether the value fits the type,
 not the declaration it was built from. Its witness is a contained literal domain
 (`{x: i32}` against `{x: 1 | 2}`). It does not say whether a value with extra fields fits
 a record type with fewer.
 
-**(a) Width fits.** Any value with `A`'s fields is an `A`, matching assignability. The
-example prints `1`, and the `B` arm is reachable only when it is tested first. The
+**(a) Width fits.** Any value with `A`'s fields is an `A`, matching assignability. Both
+calls print `1`, and the `B` arm is reachable only when it is tested first. The
 contained-arm hint (`contained-arm-is-test`) would fire on `is A` here.
 
 ```vl
-print(f({ x: 1, y: 2 }))   // would print 1
+print(g(a1))   // would print 1
 ```
 
 **(b) A record's field set is exact under `is`.** `is A` holds of a record value whose
 fields are exactly `A`'s, and field types and literal domains still fit by value as D3885
-says. This is today's behaviour.
+says. Today's behaviour agrees for `b`, and differs for `c`.
 
 ```vl
-print(f({ x: 1, y: 2 }))   // prints 2
+print(g(a1))   // would print 2, as today
 ```
 
-**Recommendation: (b).** Its field set is the only discriminant a structural record has.
-Under (a), a union of `{ x }` and `{ x, y }` could not be told apart in either order
-without a hand-written field test. (b) also leaves every program that runs today
-unchanged.
+The hazard: under (b), `a2` (a `C`) is neither exactly an `A` nor a `B`. Neither test holds,
+the fall-through narrows `v` to `B`, and `v.y` reads a field the value does not have. (b) needs
+a third answer for a value that fits no arm exactly, or a refusal where such a value enters.
+
+**Recommendation: (a)** (coordinator, 2026-12-05, taken to the owner). Under (a) every value
+that enters `A | B` answers at least one test, so the fall-through is sound. A union of `{ x }`
+and `{ x, y }` is told apart by testing `is B` first. (b) leaves `a2` with no arm. The earlier
+recommendation of (b) rested on "(b) is today's behaviour", which `a2` shows is not so.
 
 ## Q3. A list literal of bare `null`
 
@@ -613,12 +627,13 @@ program that wants to stop has `__trap__` and a `never` function (statements.md 
 
 Raised by std.md §STD3.
 
-**Today.** Two std modules export names whose header says they are not for users.
+**Closed in part (owner, 2026-12-05): the `stdSmoke` half.** `std:seed` and its `stdSmoke`
+are retired. The owner: "std:seed seems useless now?". The `vlt*` half stays open.
+
+**Today.** One std module exports names whose header says they are not for users.
 `std:test`'s header says "The `vlt*` exports at the bottom are the runner's protocol, not
-part of the authoring surface"; `vl test` calls them. `std:seed`'s header says `stdSmoke`
-"is not part of the usable surface and can be retired once any real module stands in for
-it". Both import and run from user code like any export, and modules.md §M1.2 gives no
-visibility between exported and private.
+part of the authoring surface"; `vl test` calls them. They import and run from user code
+like any export, and modules.md §M1.2 gives no visibility between exported and private.
 
 ```vl
 import { vltCount } from "std:test"
@@ -626,11 +641,11 @@ print(vltCount())   // prints 0
 ```
 
 **(a) Promised surface.** Every std export is std surface, whatever its header says. The
-`vlt*` names and `stdSmoke` stay, and change only as STD2.3 allows any std name to change.
+`vlt*` names stay, and change only as STD2.3 allows any std name to change.
 
 ```vl
-import { stdSmoke } from "std:seed"
-print(stdSmoke())   // prints 7, and keeps doing so
+import { vltCount } from "std:test"
+print(vltCount())   // prints 0, and keeps doing so
 ```
 
 **(b) Exported but not promised.** The spec lists these names as outside std's contract: a
@@ -641,17 +656,16 @@ replacement.
 import { vltRun } from "std:test"   // legal today; the spec makes no promise about it
 ```
 
-**(c) Not importable by users.** The names move out of reach: `stdSmoke` is retired, and
-the runner protocol moves to a module or a visibility that only `vl test` can reach.
+**(c) Not importable by users.** The runner protocol moves to a module or a visibility that
+only `vl test` can reach.
 
 ```vl
 import { vltCount } from "std:test"   // would be refused: not exported
 ```
 
-**Recommendation: (b) now, (c) for `stdSmoke`.** (b) states what the headers already say
-and changes no program. `stdSmoke` has no user and its header plans its retirement, so
-retiring it costs nothing. A visibility level for the runner protocol would be a language
-feature for one consumer, against M1.2's decided two-level rule; (b) avoids it.
+**Recommendation: (b).** (b) states what the header already says and changes no program. A
+visibility level for the runner protocol would be a language feature for one consumer,
+against M1.2's decided two-level rule; (b) avoids it.
 
 ## Q15. Two spellings of one std operation
 

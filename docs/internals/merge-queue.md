@@ -54,13 +54,30 @@ re-merges master whenever it has moved.
   per concurrency group, so a merge that lands while a master run waits replaces it. Under a
   saturated queue most merges get no run of their own: a red names the span of squashes since the
   last green run, and `ci-bisect` cuts that span to one squash. The hourly master-gates schedule is
-  the backstop. A light per-merge job that cannot be replaced is approved in principle and comes
-  with trains (coordinator ruling, 2026-12-05, on PERF-6's measurement: about one master merge
+  the backstop (coordinator ruling, 2026-12-05, on PERF-6's measurement: about one master merge
   in ten got a CI run on 2026-12-05 between 01:30Z and 03:30Z).
+- **`master-fast` proves each master push quickly** (`.github/workflows/master-fast.yml`):
+  - What it runs: ci.yml with `fast`, meaning the seed, the `ci` job, and the cheap `checks`
+    rows (tests/vl, tests/vl-scripts, architecture ratchets, no-python, self-lint and fmt).
+  - What it posts: a `master-fast` commit status on the commit it tested.
+  - Concurrency: one group that never cancels. A running proof always finishes and only the
+    newest pending one waits, so a red covers the 1 to 3 squashes since the last green.
+  - Bisect: dispatch `master-fast.yml` with `sha` on each commit of the range, then revert the
+    one squash it names.
+  - Revisit: if ranges routinely pass 3, per-commit runs come back.
+  - Trains do not change it. Coordinator ruled, 2026-12-05: every master red that day (fmt
+    drift twice, repo-meta, tests/vl-scripts) was in these rows, and none was in the heavy
+    suites. A per-commit group was declined because about 130 extra runs a day would queue with
+    the PR runs.
 - **Revert, never fix forward.** When master's push CI reds, the coordinator reverts the squash
   `ci-bisect` names at once, as a revert PR merged on CI. The lane re-lands with the fix.
 - **Measured for 24 hours after the ruling:** master reds per day and time to green, before and
   after. Past two reds a day, batching (step 2) is designed.
+- **The whole capability matrix and the registration census grade after merge** (coordinator
+  ruling, 2026-12-05). Before merge, a PR's sweep grades the rotating eighth, the templates the PR
+  touches and those `matrix-areas.txt` maps its change to; `matrix-full` is applied only when a
+  lane's READY asks for it with a reason. Master-gates grades all eight shards and the census
+  hourly, under the revert rule above (`scripts/sweep.md`, "Matrix selection").
 
 ## The steps
 
@@ -480,17 +497,17 @@ The coordinator ruled the driver on 2026-11-29, after a hand resolution doubled 
   `scripts/oracle/cases-known/<family>.txt` per family, so two lanes filing different keys never
   conflict. A branch that still adds to `known.txt` or `cases-known.txt` gets a modify/delete
   conflict: take master's deletion and put its lines in the row's or family's file.
-- **A baseline a tool writes whole is resolved by regenerating it, never by hand-merging it.**
-  `scripts/phase-state-baseline.txt` is one: after the merge, run
-  `vl run scripts/phase-state-census.vl -- --write-baseline` on the merged tree. The coordinator
-  ruled both on 2026-11-30.
+- **A baseline a tool writes whole is resolved by regenerating it, never by hand-merging it.** The
+  coordinator ruled both on 2026-11-30. The phase-state census no longer has one: it is graded
+  against the measured base with the architecture ratchets (below).
 
 ## Architecture ratchets
 
 `scripts/arch-ratchets-check.sh` (the gate's `arch ratchets` row, and CI's `checks` job) holds
 counts that may only fall against the same counts measured at the change's base: HEAD's counters
 over the merge-base's tree (a master push: its own first parent, so a rise two merged PRs make
-together reds the commit that made it). There is no committed baseline (coordinator ruling,
+together reds the commit that made it; a stacked PR: the merge-base with its base branch, so the
+parent's rises and entries stay the parent's, coordinator ruling 2026-12-05 after #11870 and #11862). There is no committed baseline (coordinator ruling,
 2026-12-05: the conflict source was one shared committed line every compiler PR rewrote, and
 measuring the base removes it by construction). Beside the review's five retirement
 counts, it makes the soundness review's freeze mechanical (coordinator ruled, 2026-11-30, after
@@ -527,6 +544,13 @@ the legacy `emit_*.vl`, so an import from an `IR_OWNED` file is not a legacy imp
 An entry for this row is refused. Both sets are explicit lists in the script
 (`LEGACY_EMIT`, `IR_OWNED`): a `compiler/emit_*.vl` in neither fails the run until it is
 classified, and moving a file between them needs a coordinator ruling named in the PR body.
+
+**Phase state** (L5): the same run reads `scripts/phase-state-census.vl -- --tsv` at the base and
+the head: `phase-hidden`, `phase-cross` and `phase-surface` in total and per module
+(`phase-<metric>:<file>`, a module the base lacks read as 0). A rise lands with an entry naming the
+total (which covers its modules) or, when a module rose and the total did not, the module's row; the
+entry's mechanism column is the rise's mechanism. This replaced `scripts/phase-state-baseline.txt`
+(coordinator ruling, 2026-12-05, the same reasoning).
 
 ## Fuel drift
 
