@@ -126,7 +126,9 @@ Every `tests/*_test.ts` is `Deno.test`. A file goes where its subject is:
 stripping). What still runs on Deno, and where each goes (the DENO-RUNTIME lane's plan,
 2026-12-05, on the coordinator's brief: VL where VL can run it, else Node, else delete). A script is VL when it only reads files and spawns processes; it is Node
 when it must embed a wasm module and read its exports or globals, which std cannot (J2's named gap);
-it is deleted when nothing runs it and `vl` already does its job.
+it is deleted when nothing runs it and `vl` already does its job. Node means Node 24, the one
+version CI pins: on Node 22 (V8 12.4) the seed's output varied between identical runs under load,
+and both of V8's single tiers and Node 24 did not (#12050).
 
 | Script | Runs it | Destination |
 |---|---|---|
@@ -139,7 +141,7 @@ it is deleted when nothing runs it and `vl` already does its job.
 | `scripts/fn-coverage.ts` | by hand | Node (embeds a `--log-execution` seed) |
 | `scripts/pin-guard-census.ts`, `probe-rollback-census.ts` | by hand | Node (call the seed's `*Arm` exports) |
 | `bench/run.sh`'s JS column, `bench/vs-rust/bench.ts` | by hand | Node |
-| `bench/tagged-variants/{gen,run}.ts` | a dated study only | delete |
+| `bench/tagged-variants/{gen,run}.ts` | its study's re-run commands | Node |
 | `scripts/compat/node` (runs `node-shim.cjs` under Deno) | nothing once Node is required | delete |
 | `scripts/oracle/fuzz.sh`'s `deno` precondition | nightly fuzz | delete the line: the oracle is Node |
 | `scripts/perf/per-file-time.sh` | by hand, over `deno test` files | delete with the last native Deno suite |
@@ -154,7 +156,7 @@ and `node:child_process`) and keeps the script's output byte for byte; its PR sa
 playground, tools, bench) and `lsp/`, which differs in `lib` (`node`, `dom`, `es2022`, today in
 `lsp/deno.json`); both resolve packages from the root `node_modules`. The configs set
 `allowImportingTsExtensions` and `erasableSyntaxOnly` to match Node's type stripping, and
-`@types/node` moves to Node 22's. Replaced: the gate's `lsp typecheck` and `lsp lint` rows and CI's
+`@types/node` moves to Node 24's. Replaced: the gate's `lsp typecheck` and `lsp lint` rows and CI's
 `deno check compiler/*.ts`, lsp check and lsp lint steps, by one `tsc` row and one CI step.
 
 This adds checking: today only `compiler/*.ts` and `lsp/` are type-checked (every suite runs
