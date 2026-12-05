@@ -4,9 +4,10 @@
 
 **Status:** built
 
-**Invariant.** A record's layout is its name-sorted field row; a wider record stands where a
-narrower one is expected only as a WasmGC prefix subtype of that row or through a reader
-specialised to its own row; a delivery never copies a record, so every alias sees every write.
+**Invariant.** A record's layout is the field row `rowFieldOrder` decides, its lead arm's fields
+first and then by name; a wider record stands where a narrower one is expected only as a WasmGC
+prefix subtype of that row or through a reader specialised to its own row; a delivery never copies
+a record, so every alias sees every write.
 
 ## How it works
 

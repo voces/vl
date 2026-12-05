@@ -4,88 +4,97 @@
 
 **Status:** planned
 
-**Invariant.** A record shape's rows lead with the arm every delivery of the shape is boxed under,
-whether the record is delivered bare or as an arm of a union box retagged into another union; a
-shape no single field order can lead for all its arms is read at each arm through a per-site
-view, never a copy, and never a refusal the design does not owe.
+**Invariant.** For every record arm a box of shape `S` is delivered at, `S`'s row is that arm's
+row or declares it on its supertype chain, or the box keeps `S`'s own tag and is read at that arm
+by width.
 
 ## Prevents by construction
 
-A union box retagged into another union whose ruled arm its record's row does not extend, so the
-box keeps a tag no arm of the destination reads and `is` answers false for every arm.
+A union box delivered into another union whose arm its record's row does not extend, so the box
+keeps a tag no arm of the destination reads, or is cast to a heap it is not.
 
 ## Interface
 
-- **Producer:** `compiler/emit_arm_lead.vl:armLeadNote`, the one lead-arm fact
-  ([records](../records/README.md) step 2), fed from one list of record deliveries:
-  - a bare record boxed into a union (`compiler/emit_arm_set.vl:armDeliveriesInto`, today's only
-    source);
-  - each record arm of a union delivered into another union, at the arm the destination holds it
-    under (`compiler/ir_union.vl:unionRetagOf`'s record half,
-    `compiler/emit_plan_union.vl:wideRetagPairsOfTy`), read from the checker's delivery queue
-    (`compiler/check_rec_rows.vl:recPend`) before any row is minted, so the IR's retag and the
-    lead read the same type pairs.
-- **Readers:** `compiler/emit_arm_lead.vl:rowFieldOrder` (field order),
-  `compiler/emit_sections.vl:buildStructSupers` (the arm's row becomes the declared supertype),
-  `compiler/emit_plan_union.vl:ruledArmOfRow` (the retag pair, which then exists), and for an
-  incomparable shape the per-site union-arm view of [`views`](views.md).
+- **Producer of the deliveries:** one bank of union deliveries, each a (node, checked source
+  type, declared destination type) row recorded by the checker for the template and for every
+  instance, in the shape of `compiler/emit_arm_set.vl:elabBoxDeliveriesInto`. A bare record boxed
+  into a union is a row whose source is the record. The bank is filled before any row is minted.
+- **Producer of the layout:** `compiler/emit_arm_lead.vl:armLeadBuild`, from the bank alone: each
+  record arm of each source, at the arm the destination's rule assigns it
+  (`compiler/check_union_arm.vl:recArmOf`). A shape's lead is the widest of its arms whose fields
+  include every other arm's fields with equal storage, a function of the arm set, not of the
+  order deliveries are met.
+- **Readers:** `compiler/emit_arm_lead.vl:rowFieldOrder` (field order, variant rows included),
+  `compiler/emit_sections.vl:buildStructSupers` (the lead's row as supertype),
+  `compiler/ir_build.vl:unionRetagged`, which takes each delivery's destination from the bank at
+  its node, and `compiler/ir_union.vl:unionRetagOf`'s record half
+  (`compiler/emit_plan_union.vl:ruledArmOfRow`), which then finds a supertype chain or reads the
+  arm by width.
 
 ## How it would be built
 
-Today a shape leads with an arm only where a bare record of it is boxed into a union. Three
-gaps follow:
-
-1. **A union's own record arm keeps name order** (`armLeadSettle`'s cause 3). Its variant row is
-   its arm identity, so `R` in `R | string` never leads with `P`. A box of `R | string` delivered
-   into `P | string` then finds no supertype chain from `R`'s row to `P`'s heap
-   (`ruledArmOfRow` returns -1), `unionRetagOf` writes no pair, and the box keeps `R`'s tag:
-   check-clean, silently wrong, and a trap (cast failure) once the box is retagged again. A prefix layout (`{k}`, `{k, m}`, `{k, m, n}`) works at any
-   depth; depth is not the cause, field order is.
-2. **Union-to-union deliveries feed no lead.** Only `armDeliveriesInto`'s box nodes do.
-3. **Two incomparable arms** (cause 1: `P1 = {k}` and `P2 = {j}`, both taking `R = {j, k}`)
-   leave the shape with no lead, and a delivery that needs one is a loud `box ladder` refusal.
+Today a shape leads with an arm only where a bare record of it is boxed into a union
+(`compiler/emit_arm_set.vl:armDeliveriesInto`), an enumeration separate from the IR's deliveries.
+A union's own record arm keeps name order, so `R` in `R | string` never leads with `P`. A box of
+`R | string` delivered into `P | string` finds no supertype chain from `R`'s row to `P`'s heap,
+`unionRetagOf` writes no pair, and the box keeps `R`'s tag: check-clean, silently wrong, and a
+cast trap where the box is retagged again. A prefix layout works at any depth; depth is not the
+cause, field order is.
 
 The build, one step each:
 
-- **Step 0, loud first.** `wideRetagPairsOfTy` refuses, at the delivery, an arm whose ruled arm
-  its row does not extend, instead of writing no pair. That turns gap 1's silent value into a
-  named refusal while steps 1 and 2 land. It is a clause-2 debt, never a clause-1 one.
-- **Step 1, one delivery list.** `armLeadBuild` reads every record delivery the checker queued:
-  bare boxes as today, plus each (source union, destination union) pair, expanded into its
-  record arms with the arm the destination's rule assigns (`recArmOf`). That is the same rule
-  `unionRetagOf` applies, so the lead and the retag cannot disagree.
-- **Step 2, an arm may lead.** A shape that is itself an arm leads with a narrower arm like any
-  other. Tags are ranked by field signature (`variantTagKey`), not by order, so no tag moves. A
-  variant row's field order then follows `rowFieldOrder`, and `buildStructSupers` already
-  declares arm rows as supertypes (`armSuperOf`).
-- **Step 3, incomparable arms go through a view.** A shape asked to lead two arms no order
-  serves keeps its first lead. Each other arm reads it through the per-site union-arm view of
-  [`views`](views.md): a field-index accessor at that arm's site, not a `ref.cast` to the arm's
-  heap. Until `views` is built, gap 3 stays the loud refusal it is today.
+1. **One delivery bank.** The checker records every union delivery as above, per instance.
+   `armLeadBuild` and `unionRetagged` both read it, and the deliveries `armDeliveriesInto`
+   enumerates today become its bare-record rows. The retag's deliveries and the lead's deliveries
+   are then one bank.
+2. **An order-free variant key.** `compiler/emit_variant_sig.vl:variantSig` builds the signature
+   from the row's field order today, and `variantTagKey`, `assignTags`, `buildVariantTwins`'
+   literal fold and `variantFieldLayoutEq` read it. It becomes the sorted field names and their
+   storage, so a variant's tag key is its field-name set and storage, independent of the order
+   `rowFieldOrder` picks. Layout twins are keyed by `repCanonId` and leads by `repRowId`. Two
+   twins whose keys differ share one lead, chosen over the union of their arm sets, or stop being
+   twins.
+3. **An arm may lead.** The variant-row sites that lay out by name today (`emit_collect.vl`'s
+   arm rows) lay out by `rowFieldOrder`, so a shape that is itself an arm leads with its widest
+   arm like any other shape. `buildStructSupers` already declares arm rows as supertypes
+   (`armSuperOf`).
+4. **No widest arm: own tag, read by width.** A shape whose arms no single row extends (`P1 = {k}`
+   and `P2 = {j}` both taking `R = {j, k}`) keeps its own tag in the destination box. Two parts
+   read it:
+   - `is P1` answers from the width set of [`is-width`](is-width.md).
+   - A narrowed field read dispatches on the tag, as
+     `compiler/emit_variant_sig.vl:crossTagFitRows` already does for a shared field.
+
+   No conversion view of [`views`](views.md) is needed. Every union shares one box rep, so a view
+   chosen from a rep pair cannot tell `R`'s payload from `P1`'s, and the callee is compiled once.
+   The tag travels with the value and decides the read. The reserved-slot chain
+   (`armLeadChains`, `armLeadVia`, `armLeadResv`) settles a lift to a record, not a delivery into
+   a union, and is unchanged here.
+5. **Interim: loud, not silent.** Until steps 1 and 3 land, `wideRetagPairsOfTy` refuses at the
+   delivery exactly the case they close, and nothing else: the destination arm's fields are all
+   in the source arm's row with equal storage (`fieldStorageEq`), not as a prefix, and the source
+   is an existing box. A storage difference or a fresh literal built at its destination row keeps
+   today's path, which runs.
 
 A copy on delivery is not an option, and is not what `injectRecCopyArm` does. The checker
-refuses delivering an existing record where a copy would be owed, and copies only a fresh
-literal ([records](../records/README.md) step 6). Probed: writing through either name after a
-width delivery is seen through the other in every accepted spelling, and the widening spellings
-that would need a copy are check errors naming the fix.
+refuses delivering an existing record where a copy would be owed, and copies only a fresh literal
+([records](../records/README.md) step 6). A write through either name after a width delivery is
+seen through the other in every accepted spelling.
 
-### Population
+## How it is checked
 
-Census over `tests/cases` (10,691 programs), with a side-built compiler that flags each case:
-
-- **9 programs** reach a union-to-union delivery whose record arm has no ruled-arm row to retag
-  under. All 9 run as pinned, because their arms are stored apart and read by field name, never
-  `is`-tested at the missing arm.
-- **6 programs** have a shape asked to lead two incomparable arms (cause 1). All 6 run as pinned.
-
-None of the 15 prints a wrong value. The silent spelling (a box of a non-prefix wider arm,
-then `is`) is absent from the corpus.
+- `compiler/ir_verify.vl:irVerify` asserts two things:
+  - every record pair an `RBoxRetag` carries has `ruledArmOfRow >= 0`, unless its shape keeps its
+    own tag by step 4;
+  - every IR union delivery at a node finds its row in the bank.
+- The acceptance cells below are pinned under `tests/cases/unions/`, with the positions the bank
+  must cover:
+  - argument, return, join and list element;
+  - map value, nullable destination, generic pass-through and closure argument.
 
 ### Acceptance cells
 
-Each prints the commented value once built. Today the first block prints nothing for its first
-calls and then traps with a cast failure at the three-level delivery. The second block is a loud
-`box ladder` refusal.
+Each prints the commented value once built.
 
 ```
 type P = { k: i32 }
@@ -101,6 +110,29 @@ const r2: Q | string = r
 sp(viaQ(r2))                             // 3   (three levels, through a return)
 const w: P | string = if q is Q { r } else { "s" }
 sp(w)                                    // 3   (a join)
+const xs: (P | string)[] = [r]
+sp(xs[0])                                // 3   (a list element)
+const mp: {[string]: P | string} = Map()
+mp["a"] = r
+sp(mp["a"] ?? "none")                    // 3   (a map value)
+function pass<T>(x: R | T): P | T { return x }
+sp(pass(r))                              // 3   (a generic pass-through)
+function spn(x: P | string | null) { if x is P { print(x.k) } else { print("s") } }
+spn(r)                                   // 3   (a nullable destination)
+function call(f: (x: R | string) => i32, v: R | string): i32 { return f(v) }
+function spk(x: P | string): i32 { if x is P { return x.k } else { return -1 } }
+print(call(spk, r))                      // 3   (a closure argument)
+```
+
+```
+type P = { k: i32 }
+type Q = { k: i32, z: i32 }
+type R = { a: i32, k: i32, z: i32 }
+function sp(x: P | string) { if x is P { print(x.k) } else { print("s") } }
+function sq(x: Q | string) { if x is Q { print(x.z) } else { print("s") } }
+const r: R | string = { a: 1, k: 2, z: 3 }
+sp(r)                                    // 2   (comparable arms met narrowest first)
+sq(r)                                    // 3
 ```
 
 ```
@@ -110,14 +142,13 @@ type R = { j: i32, k: i32 }
 const rr: R = { j: 2, k: 5 }
 function s1(x: P1 | string) { if x is P1 { print(x.k) } else { print("s1") } }
 function s2(x: P2 | string) { if x is P2 { print(x.j) } else { print("s2") } }
-s1(rr)                                   // 5   (incomparable arms; step 3)
+s1(rr)                                   // 5   (no widest arm: own tag, read by width)
 s2(rr)                                   // 2
 ```
 
 ## Open questions
 
-- Whether step 2 may change an arm's variant-row field order when its twin
-  (`buildVariantTwins`) shares the heap with a shape that leads differently, or whether twins
-  split.
-- Whether step 3's view reads every incomparable arm, or only those after the first lead in a
-  fixed order (declaration order of the arms is the candidate, as it is deterministic).
+- Whether step 4's width-set `is` ships with [`is-width`](is-width.md) or ahead of it, for
+  record arms whose names and storage are a subset of the pattern's only.
+- Whether this becomes a `records` level-2 page on acceptance, since `rowFieldOrder` is a
+  `records` producer.
