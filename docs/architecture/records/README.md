@@ -81,7 +81,9 @@ emission.
   `compiler/emit_shape_intern.vl:recordHeapOfTy` and `compiler/emit_shape_intern.vl:recordHeapSubOf`
   (heap and subtyping), `compiler/ir.vl:RMakeRec` (construction),
   `compiler/check_ty_relate.vl:fieldStorageEq` (the checker's storage question),
-  `compiler/ir_build.vl:recFreshConvert` (the copy).
+  `compiler/check_emit_queries.vl:nominalRootDeclAt` (the declared record a shape names; it walks
+  `compiler/check_nj_join.vl:rootTypeDeclAts`, the root type declarations indexed per statement
+  list and arena epoch), `compiler/ir_build.vl:recFreshConvert` (the copy).
 
 ## Entry points
 
