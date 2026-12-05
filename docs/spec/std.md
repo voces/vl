@@ -277,21 +277,28 @@ import { stdSmoke } from "std:seed" // refused: Cannot resolve import "std:seed"
 completion, with no shell, and answer its exit code, its two captured streams and the CPU time it
 used; an `IoError` means it never ran. `opts` is a record of overrides, each `null` for "as this
 program has it": `cwd` starts the child in a directory; `stdin` is the bytes it reads before end of
-file (null: none, an immediate end of file); `env` is a list of `{ name, value }` applied in order to
-a copy of this program's environment, a `null` value removing the variable. The program's own
-environment is never changed. `cpuMicros` is the child's user plus system time in microseconds, or
-`null` on a host that cannot measure it. A `name` that is empty or holds `=` or a NUL byte is
-`EINVAL`.
+file (null or empty: an immediate end of file); `env` is a list of `{ name, value }` applied in
+order to a copy of this program's environment, a later edit of a name winning and a `null` value
+removing the variable. The program's own environment is never changed. `cpuMicros` is the child's
+user plus system time in microseconds, or `null` on a host that cannot measure it, so a caller must
+handle `null`; the field is permanent. An empty command, an empty `cwd`, an env `name` that is
+empty or holds `=`, or a NUL byte in any field is `EINVAL`; a `cwd` that is missing or not a
+directory is `ENOENT` or `ENOTDIR`.
 
 ```vl
-import { IoError, runProgramWith } from "std:process"
+import { IoError, errnoName, runProgramWith } from "std:process"
 import { encodeUtf8 } from "std:utf8"
 
 const r = runProgramWith("cat", [], { cwd: null, stdin: encodeUtf8("hi"), env: null })
 if r is IoError { print("no cat") } else { print(r.stdout.length) } // prints 2
+
+const bad = runProgramWith("cat", [], { cwd: null, stdin: null, env: [{ name: "A=B", value: "x" }] })
+if bad is IoError { print(errnoName(bad.code)) } // prints EINVAL (invalid argument)
 ```
 
 > Why: A test of another program needs to feed it input, set its environment and read what it cost,
 > and each of those is a property of one spawn, not of the calling program, so each is an option of
-> the call rather than ambient state set before it. The overrides are values (a list, bytes), so a
-> spawn's inputs are all visible at the call.
+> the call rather than ambient state set before it. The overrides are values, so a spawn's inputs
+> are all visible at the call: an ordered edit list rather than a map (the caller owns the order,
+> and a map would be a second type for one use), bytes rather than a string so input need not be
+> UTF-8, and `null` rather than `0` for an unmeasured time so it cannot be mistaken for a fast one.

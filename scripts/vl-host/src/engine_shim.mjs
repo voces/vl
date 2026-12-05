@@ -79,8 +79,6 @@ const NEEDS = {
   __fs_write_at__: "--allow-write",
   __fs_write_from__: "--allow-write",
   __env_get__: "--allow-env",
-  __proc_run__: "--allow-run and --allow-env",
-  __proc_run_in__: "--allow-run and --allow-env",
   __proc_spawn__: "--allow-run and --allow-env",
   __fs_mkdirs__: "--allow-write",
   __fs_rmtree__: "--allow-write and --allow-sys=homedir",
@@ -234,9 +232,10 @@ function procRun(row, block, cwd, extra) {
       dec.decode(parts[0]),
       parts.slice(1).map((a) => dec.decode(a)),
       {
-        stdio: [extra ? "pipe" : "ignore", "pipe", "pipe"],
+        stdio: ["pipe", "pipe", "pipe"],
         cwd,
-        ...(extra ? { input: extra.input, env: extra.env } : {}),
+        input: extra.input,
+        env: extra.env,
         maxBuffer: 1 << 30,
       },
     );
@@ -415,9 +414,6 @@ const floor = {
     }
     return -errno;
   },
-  __proc_run__: (b) => procRun("__proc_run__", bytesOf(b), undefined),
-  __proc_run_in__: (d, b) =>
-    procRun("__proc_run_in__", bytesOf(b), dec.decode(bytesOf(d))),
   // The environment edit is applied to a copy of this process's; child CPU is not measured here.
   __proc_spawn__: (d, b, e, i) => {
     const env = { ...process.env };

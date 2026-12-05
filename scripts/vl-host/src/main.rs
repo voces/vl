@@ -5431,7 +5431,7 @@ fn os_string(bytes: &[u8]) -> Result<std::ffi::OsString, i32> {
     }
 }
 
-/// The command and its arguments, out of `__proc_run__`'s one NUL-SEPARATED block.
+/// The command and its arguments, out of `__proc_spawn__`'s one NUL-SEPARATED block.
 /// NUL SEPARATES, it does not terminate: `cmd` alone is a command with no arguments and
 /// `cmd\0` is a command with one EMPTY argument. An empty argv element is legal and a NUL
 /// inside one is not, which is what makes this encoding lossless.
@@ -5439,7 +5439,7 @@ fn split_argv(block: &[u8]) -> Vec<Vec<u8>> {
     block.split(|b| *b == 0).map(<[u8]>::to_vec).collect()
 }
 
-/// The exit code `__proc_run__` answers for a finished child. A child KILLED BY A SIGNAL has
+/// The exit code `__proc_spawn__` answers for a finished child. A child KILLED BY A SIGNAL has
 /// no exit code at all, and `128 + signal` is the shell's own answer for it — a number the
 /// caller can act on rather than an error, because the process did run.
 fn child_code(status: std::process::ExitStatus) -> i32 {
@@ -5507,7 +5507,7 @@ fn fs_write_mode(p: &std::path::Path, off: i64, data: &[u8], mode: i32) -> i32 {
 /// (`__args_count__`, `__proc_out__`, `__proc_err__`) leave it alone, so `lastErrno()` stays
 /// meaningful right after an unrelated failed call.
 ///
-/// `proc_io` holds the last `__proc_run__`'s captured streams, for the two slots that fetch
+/// `proc_io` holds the last `__proc_spawn__`'s captured streams, for the two slots that fetch
 /// them: a wasm import returns ONE value, and stdout, stderr and the exit code are three.
 /// Per instance, so a `--batch` case cannot read another's; cleared at the START of each run,
 /// so a failed spawn answers empty.
@@ -5560,8 +5560,6 @@ const HOST_FLOOR: &[(&str, FloorFn)] = &[
     ("__fs_read_into__", floor_fs_read_into),
     ("__fs_list__", floor_fs_list),
     ("__args_get__", floor_args_get),
-    ("__proc_run__", floor_proc_run),
-    ("__proc_run_in__", floor_proc_run_in),
     ("__proc_spawn__", floor_proc_spawn),
     ("__proc_cpu__", floor_proc_cpu),
     ("__fs_mkdirs__", floor_fs_mkdirs),
@@ -6201,93 +6199,9 @@ fn floor_args_get(
     Ok(())
 }
 
-/// `__proc_run__(argv)` — run a program to completion and answer its exit code, or a
-/// negative `-errno` when it could not be started. NO SHELL, NO STDIN: the block is an
-/// argv and not a command line, so nothing here expands a glob or splits on a space, and
-/// the child's stdin is `/dev/null`. `errno` is 0 whenever the child ran, non-zero only
-/// when it did not — the exit code itself is an ANSWER, never a failure.
-fn floor_proc_run(
-    f: &Floor,
-    c: &mut Caller<'_, ()>,
-    args: &[Val],
-    results: &mut [Val],
-) -> Result<()> {
-    let block = read_u8_list(c, &args[0])?;
-    proc_run(f, &block, None, results);
-    Ok(())
-}
-
-/// `__proc_run_in__(dir, argv)` — `__proc_run__` with the child started in `dir`, so a
-/// relative command or argument resolves from there. A `dir` that is missing or not a
-/// directory fails the spawn (`-ENOENT`/`-ENOTDIR`): the child never ran.
-fn floor_proc_run_in(
-    f: &Floor,
-    c: &mut Caller<'_, ()>,
-    args: &[Val],
-    results: &mut [Val],
-) -> Result<()> {
-    let dir = read_u8_list(c, &args[0])?;
-    let block = read_u8_list(c, &args[1])?;
-    match os_path(&dir) {
-        Ok(d) => proc_run(f, &block, Some(d), results),
-        Err(code) => {
-            *f.proc_io.lock().unwrap() = (Vec::new(), Vec::new());
-            f.set_errno(code);
-            results[0] = Val::I32(-code);
-        }
-    }
-    Ok(())
-}
-
-/// The spawn both process rows share: the argv block, run in `dir` when one is given.
-fn proc_run(f: &Floor, block: &[u8], dir: Option<std::path::PathBuf>, results: &mut [Val]) {
-    let mut parts = split_argv(block);
-    // Cleared before the spawn, so a failed one leaves the previous run's output
-    // unreadable rather than answering it a second time.
-    *f.proc_io.lock().unwrap() = (Vec::new(), Vec::new());
-    let mut code = 0i32;
-    let mut rc = 0i32;
-    if parts.is_empty() || parts[0].is_empty() {
-        code = wasi::EINVAL; // the block names no command
-    } else {
-        let prog = parts.remove(0);
-        match os_string(&prog) {
-            Err(bad) => code = bad,
-            Ok(p) => {
-                let mut cmd = std::process::Command::new(&p);
-                cmd.stdin(std::process::Stdio::null());
-                if let Some(d) = &dir {
-                    cmd.current_dir(d);
-                }
-                for a in &parts {
-                    match os_string(a) {
-                        Err(bad) => {
-                            code = bad;
-                            break;
-                        }
-                        Ok(s) => {
-                            cmd.arg(s);
-                        }
-                    }
-                }
-                if code == 0 {
-                    match cmd.output() {
-                        Err(err) => code = wasi_errno(&err),
-                        Ok(out) => {
-                            rc = child_code(out.status);
-                            *f.proc_io.lock().unwrap() = (out.stdout, out.stderr);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    f.set_errno(code);
-    results[0] = Val::I32(if code != 0 { -code } else { rc });
-}
-
-/// `__proc_spawn__(cwd, argv, env, stdin)` — `__proc_run__` with the three per-spawn options.
-/// `cwd` is empty for this program's own; `env` is NUL-separated `NAME=VALUE` entries to set and
+/// `__proc_spawn__(cwd, argv, env, stdin)` — run a program to completion and answer its exit code,
+/// or a negative `-errno` when it could not be started (the exit code itself is an answer, never
+/// a failure; there is no shell). `cwd` is empty for this program's own; `env` is NUL-separated `NAME=VALUE` entries to set and
 /// bare `NAME` entries to remove, applied in order to a copy of the environment (empty block:
 /// none); `stdin` is the child's whole input (empty: an immediate end of file). The child's CPU
 /// time is left for `__proc_cpu__`.
@@ -6649,7 +6563,7 @@ mod rmtree_root_tests {
     }
 }
 
-/// `__proc_out__()` — the last `__proc_run__`'s captured stdout, EMPTY before the first run
+/// `__proc_out__()` — the last `__proc_spawn__`'s captured stdout, EMPTY before the first run
 /// and after a failed one. Cannot fail, so like `__args_count__` it leaves `errno` alone:
 /// the reason the spawn failed stays readable after the caller has asked for the output.
 fn floor_proc_out(
@@ -6663,7 +6577,7 @@ fn floor_proc_out(
     Ok(())
 }
 
-/// `__proc_err__()` — the last `__proc_run__`'s captured stderr, as `__proc_out__`.
+/// `__proc_err__()` — the last `__proc_spawn__`'s captured stderr, as `__proc_out__`.
 fn floor_proc_err(
     f: &Floor,
     c: &mut Caller<'_, ()>,

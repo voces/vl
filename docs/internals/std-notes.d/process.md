@@ -19,7 +19,7 @@
   one file. Rust's is `std::process::Output` and Deno's is `CommandOutput`; both peers call
   the `{code, stdout, stderr}` triple output.
 - **Why `runProgram` is three imports.** A wasm import answers ONE value and a finished
-  child has three. `__proc_run__` spawns and answers the code; `__proc_out__` /
+  child has three. `__proc_spawn__` spawns and answers the code; `__proc_out__` /
   `__proc_err__` read a per-instance cell it fills, cleared at the start of every run. The
   alternative — one length-prefixed block — copies both streams twice and needs byte-slicing
   in std; this shape copies once and the ambient cell never surfaces, because `runProgram`
@@ -49,8 +49,8 @@
   `function bail(n: i32) { exit(n) }`). Both now ask `fsRetIsVoid` on the slot rather than
   a spelling; the two positions are pinned by `tests/vl_std_process_test.ts`.
 - **`runProgramWith` and `ProcessOptions` (2026-12-04, IC-9 P5).** A working directory is the
-  floor row `__proc_run_in__(dir, argv)`; its streams come back through `__proc_out__` and
-  `__proc_err__` as `__proc_run__`'s do.
+  floor row `__proc_spawn__`; its streams come back through `__proc_out__` and
+  `__proc_err__` as `__proc_spawn__`'s do.
   - An options record, not `runProgramIn(dir, cmd, args)` (std-api-reviewer, shapes pass): two
     adjacent strings swap without a type error, and each later option (environment overrides
     are the likely next one) would need a new name. A record literal may leave a nullable field
@@ -66,17 +66,11 @@
   - On Deno every spawn needs `--allow-env` as well as `--allow-run`: `spawnSync` reads the
     environment it hands the child. Before this, a program that spawned without also calling
     `getEnv` was refused on Deno; the floor parity program called `getEnv` and hid it.
-- **stdin, environment edits and CPU time (2026-12-05, PORT-TESTS).** One floor row,
-  `__proc_spawn__(cwd, argv, env, stdin)`, now carries every spawn; `__proc_run__` and
-  `__proc_run_in__` are no longer called by std and stay in the table only because removing a row
-  renumbers the import slots a seed was built against. `__proc_cpu__()` answers the last
-  spawn's user plus system microseconds, -1 where unmeasured (the Deno shim cannot read a
-  child's rusage), which std maps to `null` so a caller cannot mistake it for a zero.
-  - Environment edits are a list of `{ name, value }`, not a map: order is the caller's, a
-    `null` value removes, and a map would add a second type for one use. A name with `=` or a NUL
-    cannot cross the block, so it is `EINVAL` ahead of the host, as an argument with a NUL is.
-  - `stdin` is bytes, not a string, so a test can feed input that is not UTF-8.
-  - The native host waits with `wait4(pid)` so the figure is the child's own, not the host's
-    `RUSAGE_CHILDREN`, which other spawns on other threads would move.
+- **One spawn row.** `__proc_spawn__(cwd, argv, env, stdin)` carries every spawn and
+  `__proc_cpu__()` answers its user plus system microseconds, -1 where unmeasured (the Deno shim
+  cannot read a child's rusage), which std maps to `null`. The native host waits with `wait4(pid)`
+  so the figure is the child's own, not the host's `RUSAGE_CHILDREN`.
+  - Environment edits are a list, not a map: order is the caller's, a `null` value removes. A name
+    with `=` or a NUL cannot cross the block, so it is `EINVAL` ahead of the host.
 - **Not here, and why:** no shell (the block is an argv, so nothing expands or splits); no
   streaming, pipelines or background processes.

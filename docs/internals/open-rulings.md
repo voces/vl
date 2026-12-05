@@ -965,10 +965,8 @@ a recommendation. The spec's own questions are in `docs/spec/OPEN-QUESTIONS.md`.
   std-api-reviewer. Brief: `docs/internals/utf8-byte-ready.md`.
 - **Concurrent children.** `runProgram` waits for its child. Does `std:process` grow a
   spawn-and-wait pair, or a batch `runPrograms(cmds, jobs)`, or does `xargs -P` stay the idiom?
-- **A child's env and cwd.** Does `runProgram` take an options record (`env`, `cwd`), or does
-  spawning `env` stay the idiom?
-- **A child's resource use.** Does the result grow CPU and peak-RSS fields from `wait4`, or does a
-  separate measured-run call exist?
+- **A child's peak memory.** `ProcessOutput` carries `cpuMicros`; does it also grow a peak-RSS
+  field from `wait4`?
 - **A digest in std.** Does `std:hash` grow `sha256(bytes)`, or does spawning `sha256sum` stay?
 - **A wall clock in std.** Does a `std:time` module arrive with a wall-clock read and a date
   formatter, or does spawning `date` stay?
