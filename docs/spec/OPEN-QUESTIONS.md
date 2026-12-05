@@ -45,7 +45,10 @@ one for that pair, and once a brand declares any `"+"`, an undeclared pair is re
 (c) Today's behaviour, with each module documenting its brand's gap.
 
 **Recommendation: (b).** It reuses the operator declarations E17 already has, so it needs no new
-syntax, and it lets a brand say what its arithmetic means.
+syntax. It is additive, since a brand that declares nothing keeps today's behaviour, and it lets
+`std:date` spell `t + d` and `b - a` and refuse `a + b`. A design owes the interaction with
+compound assignment (`+=`), with the numeric intrinsics (`abs`, `min`, `max`), and how a
+cross-brand operator is found when neither operand's module is imported.
 
 ## <a id="notes"></a>Notes
 
