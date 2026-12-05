@@ -20,9 +20,39 @@ import {
 import { irLowerHelper } from "./ir_lower"
 import { irVerify } from "./ir_verify"
 import { irNoteVerifyFacts } from "./ir_verify_facts"
-import { emitFail, mapTypeIdxOf } from "./emit_bytes"
+import {
+  catBackIdxOf,
+  catWrapIdxOf,
+  emitFail,
+  mapTypeIdxOf,
+  wFuncTypeTag,
+  wULEB,
+  wValI32,
+  wValRef,
+} from "./emit_bytes"
 import { repNodeOfTy, repRawOf } from "./emit_rep"
-import { TY_BOOL, TY_F64, TY_I32, TY_I64, TY_NEVER } from "./check_types"
+import {
+  TY_BOOL,
+  TY_F32,
+  TY_F64,
+  TY_I32,
+  TY_I64,
+  TY_NEVER,
+} from "./check_types"
+import {
+  eqRepClaimed,
+  eqRepElem,
+  eqRepIsStr,
+  eqRepKind,
+  eqRepList,
+  eqRepNumKind,
+  eqRepSlot,
+  eqRepWrapIdx,
+  eqWideKind,
+  gEqRepL,
+  gEqRepR,
+  helpEqRepFn,
+} from "./ir_eq"
 import {
   AS_FAIL_DOMS,
   LIST_OPEN_CAP,
@@ -65,6 +95,7 @@ export function irTyI64(): i32 { return TY_I64 }
 export function irTyF64(): i32 { return TY_F64 }
 function BOOL(): i32 { return repNodeOfTy(TY_BOOL) }
 function I64(): i32 { return repNodeOfTy(TY_I64) }
+function F32(): i32 { return repNodeOfTy(TY_F32) }
 
 // The VL type of scalar rep `r`, or -1 for a raw rep, which no VL type names.
 function tyOf(r: i32): i32 {
@@ -72,6 +103,7 @@ function tyOf(r: i32): i32 {
   if r == F64() { return TY_F64 }
   if r == BOOL() { return TY_BOOL }
   if r == I64() { return TY_I64 }
+  if r == F32() { return TY_F32 }
   return -1
 }
 
@@ -1928,4 +1960,120 @@ function unreachableHelper(out: u8[], name: string): i32 {
   begin(I32())
   put({ tpWhy: 0 })
   return finish(name, out)
+}
+
+// `$eq`'s functype for rep pair row `row`: each list as `(ref null $wrapper)` at its own storage,
+// and an i32 0/1 result.
+export function irEqRepFuncType(row: i32) {
+  wFuncTypeTag()
+  wULEB(2)
+  wValRef(eqRepWrapIdx(eqRepList(gEqRepL[row])), true)
+  wValRef(eqRepWrapIdx(eqRepList(gEqRepR[row])), true)
+  wULEB(1)
+  wValI32()
+  return 0
+}
+
+// `$eq` for rep pair row `row` (`helpEqRepFn`): 1 when list `a` holds the elements list `b` holds.
+// The same ref (or both null) is equal and one null is not; then the lengths, then each element
+// pair (`eqRepElemSame`).
+export function irEqRepFnCode(out: u8[], row: i32): i32 {
+  const la = eqRepList(gEqRepL[row])
+  const lb = eqRepList(gEqRepR[row])
+  if !eqRepClaimed(la, lb) {
+    return emitFail("emitProgram: helper $eq: a rep pair it does not compare")
+  }
+  const wa = eqRepWrapIdx(la)
+  const wb = eqRepWrapIdx(lb)
+  const ba = catBackIdxOf(eqRepKind(la), eqRepSlot(la))
+  const bb = catBackIdxOf(eqRepKind(lb), eqRepSlot(lb))
+  begin(I32())
+  const a = param(arr(wa, true))
+  const b = param(arr(wb, true))
+  const n = local(I32(), 2)
+  const i = local(I32(), 3)
+  const xa = local(arr(ba, true), 4)
+  const xb = local(arr(bb, true), 5)
+  const o = local(I32(), -1)
+  open()
+  yieldIf(raw(BOOL(), "ref.eq", -1, [a, b], 0), 0, i32(1))
+  yieldIf(test("or", isNull(a), isNull(b)), 0, i32(0))
+  set(n, field(a, wa, 1, I32()))
+  yieldIf(test("ne", n, field(b, wb, 1, I32())), 0, i32(0))
+  set(xa, field(a, wa, 0, arr(ba, true)))
+  set(xb, field(b, wb, 0, arr(bb, true)))
+  set(i, i32(0))
+  open()
+  exitIf(test("ge", i, n), 1)
+  eqRepElemSame(eqRepElem(la), eqRepElem(lb), ba, bb, xa, xb, i)
+  set(i, add(i, i32(1)))
+  loopIn(1, close())
+  set(o, i32(1))
+  put({ bkLabel: 0, bkBody: close(), bkOut: o.ov })
+  ret(o)
+  return finish("$eq", out)
+}
+
+function isNull(x: Opnd): Opnd { return raw(BOOL(), "ref.is_null", -1, [x], 0) }
+
+// The scalar rep of number kind `k` (0 i32, 3 i64, 4 f64, 5 f32).
+function numRep(k: i32): i32 {
+  if k == 3 { return I64() }
+  if k == 4 { return F64() }
+  if k == 5 { return F32() }
+  return I32()
+}
+
+// Number `x` of kind `from` at the wider kind `to`: i32 to i64 or f64, f32 to f64.
+function widenTo(x: Opnd, from: i32, to: i32): Opnd {
+  if from == to { return x }
+  if from == 0 && to == 3 { return instr(I64(), 0xac, [x]) }
+  if from == 0 && to == 4 { return instr(F64(), 0xb7, [x]) }
+  return instr(F64(), 0xbb, [x])
+}
+
+// Element `i` of backings `xa` and `xb`, of element reps `ea` and `eb`, leaving block 0 with 0 when
+// the pair differs: two numbers at the wider kind, two strings by `__str_eq__` (null equal only to
+// null), two lists by their own pair's `$eq`, which tests null itself.
+function eqRepElemSame(
+  ea: i32,
+  eb: i32,
+  ba: i32,
+  bb: i32,
+  xa: OVar,
+  xb: OVar,
+  i: OVar,
+) {
+  const na = eqRepNumKind(ea)
+  const nb = eqRepNumKind(eb)
+  if na >= 0 && nb >= 0 {
+    const w = eqWideKind(na, nb)
+    const va = widenTo(raw(numRep(na), "array.get", ba, [xa, i], 0), na, w)
+    const vb = widenTo(raw(numRep(nb), "array.get", bb, [xb, i], 0), nb, w)
+    yieldIf(test("ne", va, vb), 0, i32(0))
+    return 0
+  }
+  if eqRepIsStr(ea) {
+    const sn = repRawOf(sTy(), true)
+    const sa = local(sn, 6)
+    const sb = local(sn, 7)
+    set(sa, raw(sn, "array.get", ba, [xa, i], 0))
+    set(sb, raw(sn, "array.get", bb, [xb, i], 0))
+    // The condition is built before the arm opens, so its temp is defined outside the arm.
+    const same = raw(BOOL(), "ref.eq", -1, [sa, sb], 0)
+    open()
+    yieldIf(test("or", isNull(sa), isNull(sb)), 0, i32(0))
+    const nna = raw(str(), "ref.as_non_null", -1, [sa], 0)
+    const nnb = raw(str(), "ref.as_non_null", -1, [sb], 0)
+    yieldIf(eqz(raw(I32(), "call", -1, [nna, nnb], helpStrEqFn())), 0, i32(0))
+    unless(same, close())
+    return 0
+  }
+  const ia = eqRepList(ea)
+  const ib = eqRepList(eb)
+  const va = raw(arr(eqRepWrapIdx(ia), true), "array.get", ba, [xa, i], 0)
+  const vb = raw(arr(eqRepWrapIdx(ib), true), "array.get", bb, [xb, i], 0)
+  const child = helpEqRepFn(ia, ib)
+  yieldIf(eqz(raw(I32(), "call", -1, [va, vb], child)), 0, i32(0))
+  return 0
 }

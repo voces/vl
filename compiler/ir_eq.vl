@@ -1,0 +1,195 @@
+// `ir_eq.vl`: which interned rep pairs `RValEq` lowers through a minted `$eq` (`helpEqRepFn`), and
+// the list storage each side is read at. The answer is a function of the two reps alone: a list
+// whose elements, at any depth, are numbers, strings or lists. A list of `u8` (a packed backing),
+// a record or a union box is not claimed yet and takes legacy's compare.
+import {
+  RAtom,
+  RBox,
+  RClosure,
+  RList,
+  RMap,
+  RNoValue,
+  RNullable,
+  RPrim,
+  RRaw,
+  RRecord,
+  RUnsup,
+  repNodeAt,
+  repNodeOfTy,
+  repOfTy,
+  repTyOf,
+} from "./emit_rep"
+import {
+  LBK_F32_LIST,
+  LBK_F64_LIST,
+  LBK_I32_LIST,
+  LBK_I64_LIST,
+  LBK_REF,
+  LBK_STR_LIST,
+  rlElemTyIx,
+  tailHelpPush,
+} from "./emit_state"
+import { eqListKindOfListRep } from "./emit_list_rep"
+import { catWrapIdxOf } from "./emit_bytes"
+import {
+  TY_F32,
+  TY_F64,
+  TY_I32,
+  TY_I64,
+  TY_STR,
+  mkArrayTy,
+} from "./check_types"
+import { rlSlotOfTyOrTwin } from "./emit_shape_rows"
+import { tyRefArrElemOf } from "./emit_map_value_slots"
+
+// A rep pair compare's tail row, `EQ_REP_BASE + <row>`, above every legacy helper kind.
+const EQ_REP_BASE = 1310720
+
+// The interned (left, right) rep pairs compared out of line, one row each in the order a compare
+// first asked, and each row's function index (`helpEqRepFn`).
+export let gEqRepL: i32[] = []
+export let gEqRepR: i32[] = []
+let gEqRepFn: i32[] = []
+
+// Forgets the rep pair rows, with the tail rows they index into.
+export function eqRepRowsReset() {
+  gEqRepL = []
+  gEqRepR = []
+  gEqRepFn = []
+  return 0
+}
+
+// The function index of `$eq` for rep pair (`l`, `r`), minted on first ask and reserved before
+// its body is written, so a pair reached again while it is written calls itself.
+export function helpEqRepFn(l: i32, r: i32): i32 {
+  let k = 0
+  while k < gEqRepFn.length {
+    if gEqRepL[k] == l && gEqRepR[k] == r { return gEqRepFn[k] }
+    k = k + 1
+  }
+  gEqRepL.push(l)
+  gEqRepR.push(r)
+  const fi = tailHelpPush(EQ_REP_BASE + gEqRepFn.length)
+  gEqRepFn.push(fi)
+  return fi
+}
+
+// The rep pair row of tail helper kind `kind`, or -1 for a kind of another helper.
+export function eqRepRowOfKind(kind: i32): i32 {
+  return if kind >= EQ_REP_BASE { kind - EQ_REP_BASE } else { -1 }
+}
+
+// The list rep `r` is, or the list a niche-nullable `r` holds; -1 for any other rep.
+export function eqRepList(r: i32): i32 {
+  const n = repNodeAt(r)
+  if n == null { return -1 }
+  return match n {
+    RList => r
+    RNullable => if n.rnDisc == 1 && repNodeAt(n.rnInner) is RList { n.rnInner } else { -1 }
+    RPrim | RAtom | RMap | RBox | RClosure | RRecord | RUnsup | RNoValue | RRaw => -1
+  }
+}
+
+// The element rep of list rep `l`, or -1.
+export function eqRepElem(l: i32): i32 {
+  const n = repNodeAt(l)
+  return if n is RList { n.rlsElem } else { -1 }
+}
+
+// The number kind element rep `e` compares at (0 i32, 3 i64, 4 f64, 5 f32), or -1.
+export function eqRepNumKind(e: i32): i32 {
+  const n = repNodeAt(e)
+  if !(n is RPrim) { return -1 }
+  return match n.rpK {
+    "i32" | "bool" => 0
+    "i64" => 3
+    "f64" => 4
+    "f32" => 5
+    "u8" | "str" | "null" | "v128" => -1
+  }
+}
+
+// The number kind two element kinds compare at: the same one, or the lossless widening of one to
+// the other (i32 to i64 or f64, f32 to f64); -1 for any other pair.
+export function eqWideKind(a: i32, b: i32): i32 {
+  if a == b { return a }
+  if a == 0 && (b == 3 || b == 4) || a == 5 && b == 4 { return b }
+  if b == 0 && (a == 3 || a == 4) || b == 5 && a == 4 { return a }
+  return -1
+}
+
+// The list kind a list of number kind `k` is stored at.
+function eqNumListKind(k: i32) {
+  if k == 3 { return LBK_I64_LIST }
+  if k == 4 { return LBK_F64_LIST }
+  if k == 5 { return LBK_F32_LIST }
+  return LBK_I32_LIST
+}
+
+// Whether element rep `e` is a string, plain or niche-nullable.
+export function eqRepIsStr(e: i32): boolean {
+  const n = repNodeAt(e)
+  if n == null { return false }
+  return match n {
+    RPrim => n.rpK == "str"
+    RNullable => n.rnDisc == 1 && eqRepIsStr(n.rnInner)
+    RAtom | RList | RMap | RBox | RClosure | RRecord | RUnsup | RNoValue | RRaw => false
+  }
+}
+
+// The legacy list kind (`LBK_*`) list rep `l` is stored at, or -1.
+export function eqRepKind(l: i32): i32 {
+  const d = repOfTy(repTyOf(l))
+  if d.rdKind == null || d.rdNul != 0 { return -1 }
+  return eqListKindOfListRep(d.rdKind)
+}
+
+// The ref-list slot list rep `l` is stored at (its wrapper row), or 0 for a list of another kind.
+export function eqRepSlot(l: i32): i32 {
+  if eqRepKind(l) != LBK_REF { return 0 }
+  const d = repOfTy(repTyOf(l))
+  if d.rdSlot >= 0 { return d.rdSlot }
+  return rlSlotOfTyOrTwin(tyRefArrElemOf(repTyOf(l)))
+}
+
+// Whether `==` on reps `a` and `b` lowers through `$eq`: two lists whose element pair is two
+// numbers at one kind or a lossless widening, two strings, or two lists whose own pair is claimed.
+export function eqRepClaimed(a: i32, b: i32): boolean {
+  const la = eqRepList(a)
+  const lb = eqRepList(b)
+  if la < 0 || lb < 0 { return false }
+  const ka = eqRepKind(la)
+  const kb = eqRepKind(lb)
+  if ka < 0 || kb < 0 { return false }
+  const ea = eqRepElem(la)
+  const eb = eqRepElem(lb)
+  const na = eqRepNumKind(ea)
+  const nb = eqRepNumKind(eb)
+  if na >= 0 && nb >= 0 {
+    return eqWideKind(na, nb) >= 0
+      && ka == eqNumListKind(na)
+      && kb == eqNumListKind(nb)
+  }
+  if eqRepIsStr(ea) && eqRepIsStr(eb) {
+    return ka == LBK_STR_LIST && kb == LBK_STR_LIST
+  }
+  if ka != LBK_REF || kb != LBK_REF || eqRepSlot(la) < 0 || eqRepSlot(lb) < 0 {
+    return false
+  }
+  return eqRepClaimed(ea, eb)
+}
+
+// The wrapper heap type list rep `l` is stored at.
+export function eqRepWrapIdx(l: i32): i32 {
+  return catWrapIdxOf(eqRepKind(l), eqRepSlot(l))
+}
+
+// The list rep a legacy list held at storage `(kind, slot)` has, when `$eq` claims it and reads
+// that storage's own wrapper; -1 otherwise, so the caller keeps its own compare.
+export function eqRepOfStorage(kind: i32, slot: i32): i32 {
+  const el = if kind == LBK_I32_LIST { TY_I32 } else if kind == LBK_STR_LIST { TY_STR } else if kind == LBK_F64_LIST { TY_F64 } else if kind == LBK_I64_LIST { TY_I64 } else if kind == LBK_F32_LIST { TY_F32 } else if kind == LBK_REF && slot >= 0 && slot < rlElemTyIx.length { rlElemTyIx[slot] } else { -1 }
+  if el < 0 { return -1 }
+  const r = repNodeOfTy(mkArrayTy(el))
+  if eqRepList(r) != r || !eqRepClaimed(r, r) { return -1 }
+  return if eqRepWrapIdx(r) == catWrapIdxOf(kind, slot) { r } else { -1 }
+}
