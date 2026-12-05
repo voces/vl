@@ -1,0 +1,129 @@
+// scripts/ci-needs.sh decides whether a pull request's changed paths reach ci-cost part 2 (`l2`),
+// ci-engine (`engine`), the release suites (`release`) and the PR sweep (`sweep`). Each case feeds it a change list and
+// reads `true`/`false`. The controls: a compiler change reaches every job, and an empty or
+// unreadable list does too, so a job is skipped only when nothing it needs moved.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { join, trim } from "std:str"
+import { env, runIn, scratchDir } from "../vl/support/harness"
+
+const JOBS = ["l2", "engine", "release", "sweep"]
+
+function script(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4) + "/scripts/ci-needs.sh"
+}
+
+// The script's answer for each job, as `l2=…,engine=…,release=…`.
+function needs(paths: string[]): string {
+  const dir = scratchDir("ci-needs")
+  const out: string[] = []
+  for j in JOBS {
+    const cmd = "printf '"
+      + join(paths, "\\n")
+      + "' | bash '"
+      + script()
+      + "' "
+      + j
+    const r = runIn(dir, ["sh", "-c", cmd])
+    if r.code != 0 {
+      fail(
+        "ci-needs.sh " + j + " exited \{r.code}: " + decodeUtf8Lossy(r.stderr),
+      )
+    }
+    out.push(j + "=" + trim(decodeUtf8Lossy(r.stdout)))
+  }
+  return join(out, ",")
+}
+
+function expect(got: string, want: string, what: string) {
+  if got != want { fail(what + "\n  want " + want + "\n  got  " + got) }
+}
+
+const ALL = "l2=true,engine=true,release=true,sweep=true"
+const NONE = "l2=false,engine=false,release=false,sweep=false"
+
+it("ci needs: control — a compiler change reaches every job", () => {
+  expect(needs(["docs/a.md", "compiler/check_types.vl"]), ALL, "compiler/")
+  expect(needs(["std/fs.vl"]), ALL, "std/")
+  expect(needs(["scripts/vl-host/src/main.rs"]), ALL, "the host")
+})
+
+it("ci needs: control — an empty change list reaches every job", () => {
+  expect(needs([]), ALL, "no paths")
+})
+
+it(
+  "ci needs: the seed's scripts and CI's own definition reach every job",
+  () => {
+    expect(needs(["scripts/refresh-compiler.sh"]), ALL, "the seed ladder")
+    expect(needs([".github/workflows/ci.yml"]), ALL, "ci.yml")
+    expect(needs(["scripts/lib/common.vl"]), ALL, "scripts/lib")
+  },
+)
+
+it("ci needs: docs and tools that read no job's inputs reach none", () => {
+  expect(needs(["docs/internals/merge-queue.md", "CLAUDE.md"]), NONE, "docs")
+  expect(
+    needs(["scripts/perf/ci-history.sh", "scripts/kill-matrix/run.sh"]),
+    NONE,
+    "tools no job runs",
+  )
+})
+
+it("ci needs: each job's own inputs reach that job only", () => {
+  expect(
+    needs(["scripts/self-compile-time.sh"]),
+    "l2=true,engine=false,release=false,sweep=false",
+    "the L2 tripwire",
+  )
+  expect(
+    needs(["scripts/engine-parity.vl"]),
+    "l2=false,engine=true,release=false,sweep=false",
+    "engine parity",
+  )
+  expect(
+    needs(["scripts/ci-shard.sh"]),
+    "l2=false,engine=false,release=true,sweep=false",
+    "the release shard list",
+  )
+  expect(
+    needs(["tests/cases/loops/a.vl"]),
+    "l2=false,engine=true,release=true,sweep=true",
+    "a corpus case",
+  )
+})
+
+it("ci needs: an unknown job is a usage error", () => {
+  const r = runIn(
+    scratchDir("ci-needs"),
+    ["sh", "-c", "printf '' | bash '" + script() + "' nope"],
+  )
+  if r.code != 2 { fail("want rc 2 for an unknown job, got \{r.code}") }
+})
+
+it("ci needs: the sweep's own inputs reach the sweep only", () => {
+  expect(
+    needs(["scripts/oracle/cases.ts"]),
+    "l2=false,engine=false,release=false,sweep=true",
+    "the oracle",
+  )
+  expect(
+    needs([".github/workflows/sweep.yml"]),
+    "l2=false,engine=false,release=false,sweep=true",
+    "sweep.yml",
+  )
+  expect(
+    needs(["docs/internals/inventory/D1.md"]),
+    "l2=false,engine=false,release=false,sweep=true",
+    "an inventory row, which the matrix holdouts read",
+  )
+})
+
+it(
+  "ci needs: control — a change to the decider itself reaches every job",
+  () => {
+    expect(needs(["scripts/ci-needs.sh"]), ALL, "ci-needs.sh")
+  },
+)
