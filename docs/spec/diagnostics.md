@@ -8,6 +8,10 @@ one covers how a refusal, a finding and a trap reach the user.
 An example's `// warns:`, `// info:` or `// hint:` comment quotes the start of the finding
 `vl check` reports on that line.
 
+A migration note, the tail of a message that names a removed or renamed spelling ("is not a
+builtin any more", "was renamed to"), is not normative: every one is removed at v1, and the spec
+quotes a refusal without it ([DECISIONS.md §"Migration notes are removed at v1"](../../DECISIONS.md#migration-notes-are-removed-at-v1-owner-ruling-2026-12-05)).
+
 ## <a id="d1"></a>D1. Severities
 
 <a id="d1-1"></a>**D1.1** Every diagnostic has one of four severities: `error`, `warning`, `info` or
@@ -251,7 +255,7 @@ failure with a reason returns a union of the result and the error. A trap is for
 | integer `/` or `%` by zero, and `MIN / -1` | [types.md §T1.2](types.md#t1-2), [expressions.md §E2.3](expressions.md#e2-3) |
 | a list index out of range | [types.md §T6.1](types.md#t6-1), [expressions.md §E12.1](expressions.md#e12-1) |
 | `as!` on a value that does not fit | [expressions.md §E8](expressions.md#e8) |
-| a read of a module binding before its initializer ran | [statements.md §S3](statements.md#s3) |
+| a read of a module binding before its initializer ran (today; **[planned]** a check error once the init-order check lands) | [statements.md §S3.2](statements.md#s3-2) |
 | `__trap__(msg)`, or a call that returns `never` | [statements.md §S8.2](statements.md#s8-2) |
 
 <a id="d6-3"></a>**D6.3** Float division by zero does not trap. It gives the IEEE result ([expressions.md

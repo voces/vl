@@ -193,15 +193,28 @@ import { f } from "/abs/x"   // refused: an absolute path is not an import speci
 > Ruling: owner review 2026-06-06, directions 1 and 6, [DECISIONS.md §"The module system's
 > eight decided directions"](../../DECISIONS.md#the-module-systems-eight-decided-directions-owner-review-2026-06-06--modules-design-5). A package registry is deferred; it would be another `scheme:`.
 
-<a id="m3-4"></a>**M3.4** An import is a top-level statement. It binds its names in the whole module,
-including the code above it.
+<a id="m3-4"></a>**M3.4** An import is a top-level statement. It binds its names in the whole module.
+**[planned]** Imports come before every other top-level statement and declaration; an import after
+one is refused, since imports run before the module's own code ([M6.1](#m6-1)), and an import
+placed lower would read as running where it does not. Allowing it later would break nothing.
+This is Go's and Kotlin's placement; JavaScript, Python and Rust accept an import lower down.
 
 ```vl
 // file: c.vl
 export function f(): i32 { return 3 }
 // file: main.vl
-print(f())   // prints 3
 import { f } from "./c"
+
+print(f()) // prints 3
+```
+
+```vl
+// file: c.vl
+export function f(): i32 { return 3 }
+// file: main.vl
+print(f())
+// diverges: D18529
+import { f } from "./c" // refused: imports run before the module's code: move this import above the first statement
 ```
 
 ```vl
@@ -209,6 +222,11 @@ function g() {
   import { f } from "./c"   // refused: expected an expression but found IMPORT
 }
 ```
+
+> Ruling: coordinator 2026-12-05 (imports first, D18529), after the owner asked "What is the
+> purpose of allowing imports mid-module?".
+
+> Status: an import below other top-level code is accepted today and still runs first (D18529).
 
 <a id="m3-5"></a>**M3.5** An import with an empty list, `import {} from "./c"`, binds nothing and runs the
 module ([M6.1](#m6-1)).
@@ -313,6 +331,30 @@ import { area } from "./a"   // refused: Duplicate binding "area"
 function area(): i32 { 1 }
 ```
 
+`as` gives one of them another name ([M3.2](#m3-2)), and both run:
+
+```vl
+// file: a.vl
+export function area(): i32 { return 6 }
+// file: b.vl
+export function area(): i32 { return 7 }
+// file: main.vl
+import { area } from "./a"
+import { area as areaB } from "./b"
+
+print(area() + areaB()) // prints 13
+```
+
+```vl
+// file: a.vl
+export function area(): i32 { return 6 }
+// file: main.vl
+import { area as areaA } from "./a"
+
+function area(): i32 { return 1 }
+print(area() + areaA()) // prints 7
+```
+
 > Ruling: [DECISIONS.md §"One name may not bind two IMPORTS, and the test is on the
 > resolved DECLARATION"](../../DECISIONS.md#one-name-may-not-bind-two-imports-and-the-test-is-on-the-resolved-declaration-d1120-2026-09-02) (D1120).
 
@@ -375,9 +417,11 @@ supported way to reach what they do.
   home-module redesign lands. `std:math` then gives each plain name over its `vl:intrinsics`
   intrinsic, by a renaming re-export ([M4](#m4)) or a one-line forwarding function.
 - The compiler intrinsics move to a reserved module, `vl:intrinsics`, with the same `__name__`
-  spelling; it is the one home of every intrinsic, the numeric ones included. Any module may import it, with no stability promise, until std offers trap or panic, raw
-  memory and call-site operations; then only std may. `__callsite__` stays ambient, as a language
-  form, and declaring any `__name__` stays refused.
+  spelling; it is the one home of every intrinsic, the numeric ones included. Any module may import
+  it, with no stability promise, until std offers trap or panic, raw memory and call-site
+  operations; then only std may. `__callsite__` stays ambient, as a language form, and declaring any
+  `__name__` stays refused. `__name__` means compiler-provided, not expressible in VL, and not
+  private: the ambient `__callsite__` is stable, and a name imported from `vl:intrinsics` is not.
 - `fromCodePoint` and `fromCodePoints` move to `std:str`. `Map` and `Set` stay, as type
   constructors.
 - `print` stays as the bootstrap output, and is retired once a std io module exists (the owner's
@@ -467,13 +511,15 @@ print(" a ".trim())   // refused: 'trim' is not imported — a free `trim(self: 
 
 ## <a id="m6"></a>M6. Running a program
 
-<a id="m6-1"></a>**M6.1** Before a module's own top-level code runs, every module it imports has run, each
-once, in the order of the module's import statements. So the entry runs last, and a module
-that several modules import runs once, at its first import. A module runs even when its
-importer uses only its functions or types, and even when nothing it imports is used. An
-unused import gets a warning, and `vl check --fix` removes it only from a `std:` module,
-since removing an import of the program's own module would skip that module's top-level
-code.
+<a id="m6-1"></a>**M6.1** Before a module's own top-level code runs, every module it imports has
+run, each once, in the order of the module's import statements; an import's position orders it only
+among the other imports, never against the module's own code. So the entry runs last, and a module
+that several modules import runs once, at its first import. In an import cycle ([M6.2](#m6-2)), a
+module reached again while it is still running is not run again; the cycle's modules run in the
+order the entry's imports first reach them. A module runs even when its importer uses only its
+functions or types, and even when nothing it imports is used. An unused import gets a warning, and
+`vl check --fix` removes it only from a `std:` module, since removing an import of the program's own
+module would skip that module's top-level code.
 
 ```vl
 // file: y.vl
@@ -513,25 +559,65 @@ print("main")
 // prints a runs, main
 ```
 
-<a id="m6-2"></a>**M6.2** The imports may not form a cycle, whatever the modules in the cycle declare. The
-error is reported at the import that closes the cycle.
+<a id="m6-2"></a>**M6.2** **[planned]** An import cycle is allowed when no top-level code in it
+reads across it. Every module in the cycle may declare functions and types (declarations, not value
+bindings) that refer to each other freely. No top-level statement or initialiser of a member may
+reach a value binding of another member of the same cycle, directly or through any function it
+calls; such a read is refused, naming the cycle. Naming a declared function without calling it is
+not a read. A call whose callee cannot be resolved statically counts as a read. This is the same
+check as the within-module rule ([statements.md §S3.2](statements.md#s3-2)): the init-order design's
+transitive read set (`docs/internals/init-order-design-2026-11.md`) spans the cycle's modules, not a
+separate mechanism. A within-module read traps today and becomes a check error when that check
+lands; the cycle feature waits on the same check, so until then every cycle stays refused, and
+afterwards a read across a cycle is refused exactly as a within-module read is. A top-level `const`
+initialised by a bare lambda literal (`const f = (n: i32) => …`) counts as a declaration: naming or
+calling it across the cycle is treated as for a `function`, and what its body reads is still
+followed. A `const` initialised by a bare literal is read as the literal ([statements.md
+§S3.1](statements.md#s3-1)) and crosses the cycle freely. Any other initialiser makes a value
+binding. The modules run in [M6.1](#m6-1)'s order, a module reached again while it is still running
+not being run again, and since nothing at the top level reads across the cycle, only the order of
+their output can be observed. Widening the rule later to full initialisation-order analysis breaks
+nothing. The rule sits between Go, which refuses every import cycle, and JavaScript, which allows
+any cycle and fails at run time on a read too early.
 
 ```vl
 // file: a.vl
-import { isOdd } from "./main"   // refused: Import cycle detected
-export function isEven(n: i32): boolean { if n == 0 { true } else { isOdd(n - 1) } }
+import { isOdd } from "./main"
+
+export function isEven(n: i32): boolean {
+  return if n == 0 { true } else { isOdd(n - 1) }
+}
 // file: main.vl
+// diverges: D18542
 import { isEven } from "./a"
-export function isOdd(n: i32): boolean { if n == 0 { false } else { isEven(n - 1) } }
-print(isEven(10))
+
+export function isOdd(n: i32): boolean {
+  return if n == 0 { false } else { isEven(n - 1) }
+}
+print(isEven(10)) // prints true
 ```
 
-> Ruling: coordinator 2026-12-05 ([DECISIONS.md §"OPEN-QUESTIONS batch 2: four spec questions"](../../DECISIONS.md#open-questions-batch-2-four-spec-questions-coordinator-rulings-2026-12-05), Q12 (a)): every cycle is refused, for now.
+```vl
+// file: a.vl
+import { base } from "./main"
 
-The rule to adopt when a consumer asks is [OPEN-QUESTIONS.md §Q12](OPEN-QUESTIONS.md#q12) (b): a cycle is allowed
-when no module's top-level code in it reads a binding imported across the cycle, and its
-modules run in the order the entry's imports first reach them. Adopting it changes no program
-that compiles today.
+export const k = base + 1 // refused: a top-level initializer reads `base` across an import cycle
+// file: main.vl
+// diverges: D18542
+import { k } from "./a"
+
+export const base = [1].length
+print(k)
+```
+
+> Ruling: owner 2026-12-05, OPEN-QUESTIONS Q12 (b), [DECISIONS.md §"An import cycle is allowed
+> when no top-level code reads across it"](../../DECISIONS.md#an-import-cycle-is-allowed-when-no-top-level-code-reads-across-it-owner-ruling-2026-12-05--open-questions-q12-b-d18542) ("On your question, I agree with b."). It replaces the
+> coordinator's (a) of the same day. What "reads across" means (declarations, transitive reads,
+> unresolved callees) is the coordinator's clarification of the same day; the bare-lambda `const`
+> is the owner's (a) of the same day ("I guess a").
+
+> Status: every import cycle is refused today, "Import cycle detected", at the import that closes
+> the cycle (D18542).
 
 ## <a id="m7"></a>M7. Inference across modules
 

@@ -825,7 +825,9 @@ is cheapest to reverse later.
   own terms: a retired narrowing means the place reads at its declared type from there on.
 
 - **An INDEX place is deliberately not narrowable, and the retirement machinery is written
-  against that** (2026-08-28, silent-class-inventory-2 D11/D341). Making `xs[0] != null` narrow
+  against that** (2026-08-28, silent-class-inventory-2 D11/D341). **Partly superseded
+  2026-12-05 for computed indexes** by the owner's (a) (spec N1.1, D18526): the narrowing is
+  planned, landing only with all three retirement arms. Making `xs[0] != null` narrow
   `xs[0]` takes four checker rungs and buys 72 of 184 cells. It is REFUSED because the rest of
   the system states the invariant it breaks: `writeRetiresNarrowing`'s header reads "An
   unkeyable target (`xs[i] = …`) names no place and retires nothing — and no narrowing can key
@@ -14975,6 +14977,9 @@ the options and witnesses there. The owner may overrule any of them.
 
 ## OPEN-QUESTIONS batch 2: four spec questions (coordinator rulings, 2026-12-05)
 
+**Q12 superseded 2026-12-05 by the owner's (b)** (§"An import cycle is allowed when no top-level
+code reads across it").
+
 The spec's open questions Q12, Q9, Q6 and Q1, ruled on the options and witnesses in
 `docs/spec/OPEN-QUESTIONS.md`. The owner may overrule any of them.
 
@@ -15111,7 +15116,12 @@ review, 2026-12-05.)
 3. **The compiler floor moves to a reserved module `vl:intrinsics`.** Its names keep the `__x__`
    spelling. Any module may import it for now, with no stability promise; it becomes std-only once
    std offers trap or panic, raw memory and call-site operations. `__callsite__` stays ambient, as
-   a language form. Declaring any `__x__` name stays refused.
+   a language form. Declaring any `__x__` name stays refused. **What `__x__` means (coordinator
+   ruling, 2026-12-05):** compiler-provided, not expressible in VL; it does not mean private.
+   Stability comes from location: the one ambient `__x__`, `__callsite__`, is a specified, stable
+   language feature, and an `__x__` imported from `vl:intrinsics` is unstable plumbing.
+   `__callsite__` keeps its name: the dunder marks position-dependent magic, like C's `__FILE__`
+   and Swift's `#file`.
    **One intrinsics module, one spelling (coordinator ruling, 2026-12-05):** every intrinsic lives
    in `vl:intrinsics` under its `__x__` name, the numeric ones that are plain-named today
    included; there is no second, plain-named intrinsics module. `std:math` gives the plain name
@@ -15174,6 +15184,58 @@ context, so an accidental tail cannot silently change an inferred function resul
 runs zero or more times and has no single tail. Keeping the labelled block's tail is the status
 quo, so no program changes. This is Rust's camp (labelled blocks carry their tail; loops other
 than `loop` yield only through `break`), and Zig's labelled blocks yield only through `break`.
+
+## An import cycle is allowed when no top-level code reads across it (owner ruling, 2026-12-05) — OPEN-QUESTIONS Q12 (b), D18542
+
+**Ruled by the owner 2026-12-05: (b).** Asked "Why don't we support proper cyclic imports … maybe
+to a limited extent?", and offered (a) refuse every cycle, (b) limited cycles and (c) full cycles
+with initialisation-order analysis, the owner answered: "On your question, I agree with b." It
+replaces the coordinator's (a) of the same day (§"OPEN-QUESTIONS batch 2: four spec questions").
+- Every module in a cycle may declare functions and types that refer to each other freely.
+- No top-level statement or initialiser of a cycle member may refer to a binding of another member
+  of the same cycle, directly or through a function call: one conservative static check on the
+  module graph. A violation is refused at the reference, naming the cycle.
+- Run order is M6.1's deterministic import order, a module reached again while it is still
+  running not being run again; with no read across the cycle at initialisation, only output order
+  is observable.
+- Camp: between Go (every import cycle is illegal) and JavaScript (any cycle, with run-time errors
+  on a read too early).
+
+**What "reads across" means (coordinator, 2026-12-05, clarifying the owner's (b)).** The check is
+the within-module init-order check (§"Initialization order: a read before the initializer is an
+error, and the goal is a compile error"; `docs/internals/init-order-design-2026-11.md`) with its
+transitive read set spanning the cycle's modules, not a separate mechanism. A within-module read
+traps today and becomes a check error when that check lands; cycles wait on the same check, and
+afterwards a read across a cycle is refused exactly as a within-module read is.
+- "Functions and types may reference each other freely" means declarations: `function` and type
+  declarations. A value binding is not one.
+- "Reads across" is transitive through calls: top-level code in a member may not reach a value
+  binding of another member, directly or through any function it calls.
+- Naming a declared function without calling it is allowed.
+- A call whose callee cannot be resolved statically (an indirect call) is refused: the
+  conservative choice, easy to loosen later.
+- **A `const` bound to a bare lambda literal gets a declaration's timing (owner ruling,
+  2026-12-05, (a): "I guess a").** Naming or calling it across the cycle is treated as for a
+  `function` declaration, and what its body reads is still checked transitively. A `const`
+  bound to a bare literal is read as the literal (spec S3.1) and crosses the cycle freely. Any
+  other initialiser stays a value binding.
+
+Sound by construction, and it can widen to (c) later without breaking a program. Not built
+(D18542); low priority, behind the IR plan.
+
+## Migration notes are removed at v1 (owner ruling, 2026-12-05)
+
+**Ruled by the owner 2026-12-05**, prompted by the refusal "undeclared identifier 'toString' —
+`toString` is not a builtin any more": "We should plan to wipe these warnings when we hit v1 (then
+we can accrue them again)".
+- A migration note is the tail of a diagnostic that names a removed or renamed spelling ("is not
+  a builtin any more", "was renamed to", "is no longer a label"). It is transitional.
+- Every migration note is deleted at v1. Notes added after v1 accrue afresh until the next major
+  version.
+- **Coordinator addition (2026-12-05):** every migration note carries one uniform marker, so the v1
+  sweep is a single grep; lane DUP-1 marks the code sites.
+- The spec quotes a refusal without its migration note, since the spec states the stable message
+  (spec diagnostics.md, preamble).
 
 ## Function place classes are a check-time fact with one producer (`place-sig`) — FNREP-9
 
@@ -15308,6 +15370,41 @@ crosses the rep work of another lane.
 union delivery. The switch PR then applies the type-pair retag and deletes the per-node rows' coercion,
 the four box-plan arms and `deliveryRetagHas` with its readers.
 
+## The typed generator exercises inference by erasing annotations, class by class (`gen-erase`) — ORACLE-1
+
+The typed generator (`scripts/oracle/gen_typed.ts`) writes each program at the types it intends and
+then erases annotations by place class, each class legal only where the checker's inference yields
+the intended type (`docs/architecture/gen-erase.md`).
+
+- Why: most open function-storage and template-versus-instance witnesses are typed only by
+  inference over later uses, which a typed-first generator never writes. Erasure keeps the
+  generator's own type as the oracle's intent while handing the place to the checker.
+- A class's check-refusal share is reported per class in the PR that builds it, not gated. A
+  refusal of an erased spelling the design permits is a checker-inference find, filed or attached:
+  gating it would hide exactly the clause-2 finds the class exists to produce.
+- A class whose erasure the design refuses (an annotation the language requires) is kept as a
+  one-cell refusal probe that must stay refused, so the refusal itself stays tested.
+- Each class draws from its own RNG stream, apart from the structure stream, so the pinned set stays
+  stable and a baseline change reads as one class's effect. A first draft shared one erasure stream
+  across classes; the architecture review found that a new class would move an earlier class's
+  decisions, and the streams were split.
+- A `vl check` dump of a place's inferred type, to grade intended against inferred type directly,
+  is future work.
+
+**Ruled by** the coordinator (2026-12-05, approving the proposal and answering its open
+questions; the per-class streams on the architecture review). The owner may overrule.
+
+## An unwritten element contributes nothing to a join that types a list
+
+`xs[0] = (if c { ys[0] } else { x })`, where `ys` is a list nothing has written, types `xs` exactly as
+`xs[0] = x` does: the unwritten element puts no constraint on the join, so the join is `x`'s type.
+
+- Why: the two programs differ only by an arm that contributes nothing, and the neighbouring
+  spelling `xs[0] = x` already types `xs`; reading the join as leaving `xs` unwritten would make a
+  dead arm change the program's `is` answers. Found as gt_s70306_1724, where the oracle disagreed
+  with the compiler; the oracle now takes the join's remaining arm (`interp.ts:textPins`), and the
+  cell is pinned in `distilled/named/` (`oracle-join-write`).
+
 **Ruled by** the coordinator (2026-12-05). The owner may overrule.
 
 ## `skFloorReads` kept over a lowering floor rule (coordinator ruled, 2026-12-05) — STACK
@@ -15327,6 +15424,37 @@ the floor to let the effect read that value where it waits on the stack.
   ANF, where each effect is its own `let`.
 
 **Ruled by** the coordinator (2026-12-05), on STACK's evidence from #11839. The owner may overrule.
+
+## The stackify marks: four marks, a no-local input, and take-order over constants only (coordinator ruled, 2026-12-04 and 2026-12-05) — STACK
+
+The lowering reads one producer's marks (`compiler/ir_stackify.vl:stackifyMarks`) for where each
+temp and valued out waits: at its use, staged on the stack, written at its `let` into a local, or
+staged and then set into a local (a spill). The non-obvious choices:
+
+- **A spill mark beside a local mark.** A value staged below a statement and then read out of
+  stack order cannot be written at its `let`, because the temps pending before it are written
+  later. It is written where it stages and set into a local there. Two marks would force every
+  such value back to its `let` and reorder the operands before it.
+- **The lowering's no-local cases are the producer's input.** The producer never marks a local
+  the lowering would refuse: a temp a legacy tail re-reads or a `return` writes as a tail call is
+  never written at its `let`, and a temp with no valtype (a closure call's head, a typed `null`, a
+  raw heap) holds none at all. Before this the lowering flipped the producer's mark after the
+  fact, which made it a second decider; an architecture review found that, and the mismatch
+  check that remains is an internal-compiler-error invariant, not a reconciliation. The input is
+  computed lazily: the producer runs once with none, and again only for a variable it marked
+  local that the lowering bars. The bars are a function of the function alone, so this equals
+  computing them up front, without asking every variable's valtype in every function.
+- **Take-order covers constant leading operands only.** A value staged for an operand written
+  after its reader's constant operand takes a local. Counting variable reads too moved values off
+  the stack in programs that ran, because a variable receiver is read where its plan wants it,
+  not where it sits in the operand list. The rule stays narrow until strict ANF makes every
+  operand a `let`.
+- **Retry only inside an equality write.** Any other stack-order miss is a compiler fault. The
+  equality writers keep a retry backstop until equality is one IR op.
+
+**Ruled by** the coordinator (the retry scope and four marks 2026-12-04; the no-local input and the
+gaps on `docs/architecture/proposals/stackify.md`, on the architecture review, 2026-12-05). The
+owner may overrule.
 
 ## -O3 adds binaryen flexible inline size 40 (coordinator ruled, 2026-12-05) — PERF-4
 
