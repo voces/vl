@@ -130,11 +130,8 @@ line says how much.
 | [`views`](proposals/views.md) | a value stored at one row and read at another goes through a view, never a copy | planned |
 | [`place-solve`](proposals/place-solve.md) | every un-annotated place's type is solved from all its writes before any reader | planned |
 | [`reach-writes`](proposals/reach-writes.md) | a read of a re-pointed binding sees only the writes that reach it | planned |
-<<<<<<< HEAD
 | [`assign`](proposals/assign.md) | whether a value may be delivered to a place is one check-time relation over the type pair and freshness | planned |
-=======
 | [`narrow`](proposals/narrow.md) | every read of a place reads the one narrowing fact a test or a write produced; coverage reads it too | planned |
->>>>>>> origin/master
 | [`arm-lead`](proposals/arm-lead.md) | a record's row leads with every arm it is delivered at, boxed or bare | planned |
 | [`is-width`](proposals/is-width.md) | record `is` holds of every arm assignable to the pattern, one set every reader asks | planned |
 | [`value-join`](proposals/value-join.md) | one join for every joining construct; one contextual rule for a literal against a union | planned |
