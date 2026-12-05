@@ -42,7 +42,7 @@ const SOURCE_MARK = /^<!--\s*inventory-split:\s*source\s+(\S+)\s*-->\s*$/m;
 // thing to handle. Staleness is caught elsewhere: `tests/vl_inventory_rows_test.ts` fails
 // when every id in a reserved range IS filed, which is the real hazard here.
 const ROOT_FILES = ["DECISIONS.md", "ROADMAP.md", "CLAUDE.md", "CHANGELOG.md"];
-const ROOT_DIRS = ["docs", "std", "compiler", "tests", "scripts"];
+const ROOT_DIRS = ["docs", "std", "compiler", "tests", "scripts", "decisions.d"];
 const SKIP_PREFIX = ["scripts/inventory/", "docs/internals/inventory/reserved/"];
 const SCAN_EXT = /\.(md|vl|ts|py|sh|rs|yml)$/;
 
