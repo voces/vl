@@ -101,7 +101,7 @@ export const renderIndexHtml = (
 // The compiler seed's hashed name, handed to the bundle as a generated module
 // ---------------------------------------------------------------------------
 
-/** The generated module `wasmCheckerBrowser.ts` imports the seed's name from. */
+/** The generated module `main.ts` imports the seed's name from. */
 export const SEED_MODULE = new URL("src/generated/seedName.ts", HERE);
 
 /** The name used when there is no seed to hash (fresh clone, no `build/`). */
@@ -110,7 +110,7 @@ export const SEED_FALLBACK = "vl-compiler.wasm";
 /**
  * Write the generated module that pins the seed's hashed filename into the
  * bundle. A generated module (rather than a string-replace over
- * `wasmCheckerBrowser.ts`, or an esbuild `define`) means a missing name is a
+ * `main.ts`, or an esbuild `define`) means a missing name is a
  * BUILD error — an unresolved import — instead of a runtime 404 discovered by a
  * visitor. It is git-ignored (see playground/.gitignore); build.ts and verify.ts
  * both call this before bundling so it always exists when esbuild needs it.

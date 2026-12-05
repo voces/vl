@@ -6,11 +6,7 @@ import { armLeadIsArmTy } from "./emit_arm_lead"
 // It writes no bytes and imports nothing from `wasmEmit.vl` or `ir_*.vl`.
 
 import { mapShapeAt } from "./emit_plan_map"
-import {
-  recArmDeliveredTy,
-  recArmMisarmedText,
-  recArmOf,
-} from "./check_union_arm"
+import { recArmMisarmedText, recArmOf } from "./check_union_arm"
 import { recordHeapOfTy } from "./emit_shape_intern"
 import {
   ArrayLit,
@@ -161,7 +157,6 @@ import {
   exprRefArray,
   exprString,
   exprStringArray,
-  exprStruct,
   exprU8Array,
   exprUnion,
   exprValueTyAt,
@@ -182,7 +177,6 @@ import {
   nulScalarBoxRowOf,
   nulVariantIdxOfExpr,
   objVariantName,
-  objVariantRowCtx,
   optChainStructIdxOf,
   placeNicheAtomKind,
   readOwesNonNullRecover,
@@ -201,7 +195,6 @@ import {
   refArrBoxTagOf,
 } from "./emit_closure_sites"
 import {
-  elabFnSetIsOf,
   elabFnSetIsPassing,
   elabFnSetIsSet,
   elabIsTyIn,
@@ -423,9 +416,6 @@ import {
   mapExactHeldTyOf,
   mapReadScalarBoxKind,
   memReadBoxAmbiguous,
-  unionArmLandingForStructExpr,
-  unionArmVariantForObj,
-  unionArmVariantForStructExpr,
 } from "./emit_value_sites"
 import {
   crossTagFitRows,
@@ -484,9 +474,8 @@ export function monoStaticIsResult(isIx: i32, fnIx: i32) {
       return -1
     }
     if exprUnion(nd.isObj, fnIx) { return -1 }
-    // A function set answers member by member, by the fit the check reads each with (D17905).
-    const fsTy = isFnSetOperandTy(nd.isObj, fnIx)
-    if fsTy >= 0 { return elabFnSetIsOf(fsTy, isVarTyIxOf(isIx)) }
+    // A function set answers member by member, at run time.
+    if isFnSetOperandTy(nd.isObj, fnIx) >= 0 { return -1 }
     const objTy = nodeTyAt(unwrapParen(nd.isObj), fnIx)
     if isWholeOfOneListUnion(objTy, isVarTyIxOf(isIx)) { return 1 }
 
@@ -790,25 +779,11 @@ export function recoveredReadTyOf(ty: i32): i32 {
 export function nulNicheIsTestImpossible(recvIx: i32, ity: i32, fnIx: i32) {
   // An exact instance knows the member the niche holds: its twin shares the pattern's row (D2753).
   if exactUnionLacksTwin(recvIx, ity, fnIx) { return true }
-  // A record niche holds the instance's own record, so a tested record the `is` relation says
-  // it never is cannot be the value, and the test is not the null check (D16370).
-  if tyIsRecord(ity) {
+  // A niche holds its instance's one member, so a null-free pattern the `is` relation says that
+  // member never is cannot be the value, and the test is not the null check (D16713).
+  if !unMemIsMap(ity) && !tyAdmitsNull(ity) {
     const inner = nullableInnerOrNone(instanceReadTyOf(recvIx, fnIx))
-    if inner >= 0 && tyIsRecord(inner) && isTestAnswer(inner, ity) == 0 {
-      return true
-    }
-  }
-  // So does a list niche: its list's annotation fixes its elements, so a list the relation
-  // says it never is cannot be the value, even empty (D16713).
-  if tyArrayElemIx(ity) >= 0 {
-    const inner = nullableInnerOrNone(instanceReadTyOf(recvIx, fnIx))
-    if (
-      inner >= 0
-      && tyArrayElemIx(inner) >= 0
-      && isTestAnswer(inner, ity) == 0
-    ) {
-      return true
-    }
+    if inner >= 0 && isTestAnswer(inner, ity) == 0 { return true }
   }
   // A map niche holds one map type: a pattern naming another map is never it (D2493).
   if unMemIsMap(ity) && !exprUnion(recvIx, fnIx) {
@@ -2125,6 +2100,7 @@ export type HoleBoxArm = "null"
   | "rec"
   | "obj"
   | "recCopy"
+  | "recRep"
   | "numRebox"
   | "narrowBox"
   | "refList"
@@ -2171,6 +2147,16 @@ export function mapReadValTyOf(idxIx: i32, fnIx: i32): i32 {
   return tyMapValOf(mapRecvTyIn(rd.idxArr, fnIx))
 }
 
+// Whether `exprIx` (bare `bareIx`) is a record that cannot be null, so its arm is decided by its
+// rep and type once the IR has built it (`recRep`, `injectRecPlan`).
+function recRepOwed(exprIx: i32, bareIx: i32, fnIx: i32): boolean {
+  return (nodeAt(bareIx) is ObjLit
+    || exprVariantIndex(exprIx, fnIx) >= 0
+    || structIndexOfExpr(exprIx, fnIx) >= 0)
+    && !nodeTyIsNullable(bareIx)
+    && !tyBearsNull(nodeTyAt(bareIx, fnIx))
+}
+
 // The plan for boxing `exprIx` into `unionTy`, shared by the IR and `emitUnionBoxArg`: it decides
 // only the `T | null` boxes, and every rung of the ladder it skips declines the values it takes.
 export function holeBoxPlanOf(exprIx: i32, unionTy: i32, fnIx: i32): HoleBox {
@@ -2190,14 +2176,10 @@ export function holeBoxPlanOf(exprIx: i32, unionTy: i32, fnIx: i32): HoleBox {
   if bareIx < 0 { return ladder }
   const bare = nodeAt(bareIx)
   if callIsNever(bareIx) { return ladder }
-  // A join that is one arm's record reaches `emitUnionArmValueBox` whole, ahead of the ladder's
-  // if rung (`emitUnionIfValue`), which boxes every other join arm by arm.
+  // A join is boxed arm by arm (`emitUnionIfValue`), each arm by its own plan.
   // A join typed one wider number (`ifJoinAdaptsScalar`) is that number, which the scalar rungs
   // below box once, as legacy's ladder reaches them past its if rung (`unionCoerceIfArmOf`).
-  if bare is IfStmt && !ifJoinAdaptsScalar(bareIx, fnIx) {
-    const iv = recArmPlainOf(unionTy, exprIx, fnIx)
-    return if iv >= 0 { holeBox("rec", iv, -1) } else { ladder }
-  }
+  if bare is IfStmt && !ifJoinAdaptsScalar(bareIx, fnIx) { return ladder }
   // `emitUnionBoxArgGo`'s map-get rung: a map read delivers its miss as the union's own box. A
   // read of no union value, which that rung leaves to the ladder, takes the rungs below, as
   // legacy's does.
@@ -2236,23 +2218,9 @@ export function holeBoxPlanOf(exprIx: i32, unionTy: i32, fnIx: i32): HoleBox {
   if bare is Ident && isNullTy(nodeTyIxOf(bareIx)) {
     return holeBox("null", -1, -1)
   }
-  // `emitUnionArmValueBox`'s two plain rungs: a record boxed as itself under its arm.
-  const rv = recArmPlainOf(unionTy, exprIx, fnIx)
-  if rv >= 0 { return holeBox("rec", rv, -1) }
-  // `emitUnionCoerceRecord`'s literal rung: an object literal built as the arm the union's
-  // context picks for it (`emitUnionBoxAs`).
-  // Reached only where `emitUnionArmValueBox` declines: a literal with no variant of its own.
-  if (
-    bare is ObjLit
-    && exprVariantIndex(exprIx, fnIx) < 0
-    && !tyBearsNull(nodeTyAt(bareIx, fnIx))
-  ) {
-    // Where the union names no arm for it, the variant the literal's context names
-    // (`objVariantRowCtx`), as `emitUnionCoerceRecord` boxes it next through `emitUnionBox`.
-    const av = unionArmVariantForObj(unionTy, bareIx, fnIx)
-    const cv = if av >= 0 { av } else { objVariantRowCtx(bareIx, fnIx) }
-    if cv >= 0 && cv < uTags.length { return holeBox("obj", cv, -1) }
-  }
+  // A record that cannot be null and is built elsewhere is boxed under the arm its rep and type
+  // take, which the IR decides once the value is built (`injectRecArm`).
+  if recRepOwed(exprIx, bareIx, fnIx) { return holeBox("recRep", -1, -1) }
   // `emitUnionBoxNulNiche`'s boolean niche: tested on its value, the union's null or its bool atom.
   if nulBoolBoxesInto(boxDstName("", unionTy), unionTy, bareIx, fnIx) {
     return holeBox("nulBool", 1, -1)
@@ -2267,28 +2235,6 @@ export function holeBoxPlanOf(exprIx: i32, unionTy: i32, fnIx: i32): HoleBox {
     && unionSetHasNullTy(boxDstName("", unionTy), unionTy)
   ) {
     return holeBox("nulNiche", unionTy, -1)
-  }
-  // `emitUnionCoerceRecord`'s struct rung: a struct on its arm's variant heap, boxed as
-  // itself, past the niche rung that takes a struct that may be null.
-  // A struct that may be null is the niche legacy's ladder tests first, so it is not taken here.
-  const sv = structArmHeapOf(unionTy, exprIx, fnIx)
-  if (
-    sv >= 0
-    && !nodeTyIsNullable(bareIx)
-    && !tyBearsNull(nodeTyAt(bareIx, fnIx))
-  ) {
-    return holeBox("rec", sv, -1)
-  }
-  // `emitUnionCoerceRecord`'s copy rungs: a record at another row, copied field by field onto the
-  // arm it matches or lands on (`emitStructExprAsVariantBox`), then boxed under that arm.
-  const cv = recCopyArmOf(unionTy, exprIx, fnIx)
-  if (
-    cv >= 0
-    && !(bare is ObjLit)
-    && !nodeTyIsNullable(bareIx)
-    && !tyBearsNull(nodeTyAt(bareIx, fnIx))
-  ) {
-    return holeBox("recCopy", cv, -1)
   }
   // `emitUnionMapArmBox`'s nullable rung: a `M | null` under its map arm's tag, or the null box.
   if (
@@ -2653,41 +2599,6 @@ export function narrowBoxWideArmOf(unionTy: i32, exprIx: i32, fnIx: i32): i32 {
   return if wvi >= 0 && wvi < uTags.length { wvi } else { -1 }
 }
 
-// The arm of `unionTy` record `exprIx` boxes under as itself, or -1: a record, or a bare variant
-// whose heap no arm holds, its row a subtype of the arm's; never a literal naming an arm, a value
-// that can be null, or a box. `emitUnionWideArmBox`'s plain rung, and the box plan's `rec` arm.
-export function wideArmPlainOf(unionTy: i32, exprIx: i32, fnIx: i32): i32 {
-  const bareIx = unwrapParen(exprIx)
-  if bareIx < 0 || bareIx >= P.nodes.length { return -1 }
-  if nodeAt(bareIx) is ObjLit && exprVariantIndex(exprIx, fnIx) >= 0 {
-    return -1
-  }
-  if tyBearsNull(nodeTyAt(bareIx, fnIx)) || exprUnion(exprIx, fnIx) {
-    return -1
-  }
-  const atoms: i32[] = []
-  unionArmRowsOfTy(unionTy, atoms)
-  const svi = exprVariantIndex(exprIx, fnIx)
-  let row = -1
-  if svi >= 0 {
-    if armsHoldHeap(atoms, variantHeap(svi)) { return -1 }
-    row = variantRowOf(svi)
-  } else {
-    row = structIndexOfExpr(exprIx, fnIx)
-  }
-  // A row an arm holds is that arm exactly (tier 1), boxed as itself by the variant rung.
-  if row < 0 || row >= sHeapIdx.length || armsHoldHeap(atoms, sHeapIdx[row]) {
-    return -1
-  }
-  // A literal is built at the row its context picks for it, so the arm that row extends is the one
-  // it fits exactly (tier 1), whatever its widened static type says.
-  if nodeAt(bareIx) is ObjLit { return deepestArmOfRow(row, atoms) }
-  const st = recArmDeliveredTy(bareIx, nodeTyAt(bareIx, fnIx))
-  const vi = ruledArmOfRow(row, st, atoms, unionTy)
-  if vi == -2 { misarmedBoxFail(st, row, unionTy, exprIx) }
-  return if vi < 0 || vi >= uTags.length { -1 } else { vi }
-}
-
 // Whether `boolean | null` value `nnIx` boxes into union `unionTy` (keyed `unionKey`) as its niche:
 // the union admits `null` and the module has a bool value box (`emitUnionBoxNulNiche`).
 export function nulBoolBoxesInto(
@@ -2699,63 +2610,6 @@ export function nulBoolBoxesInto(
   return exprNulBool(nnIx, fnIx)
     && unionSetHasNullTy(unionKey, unionTy)
     && vbHeapIdxOfKind(1) >= 0
-}
-
-// The arm `emitUnionCoerceRecord` copies record `exprIx` onto before boxing it into `unionTy`: the
-// arm its layout matches, else the one its row lands on; -1 for a value with no row or no such arm.
-function recCopyArmOf(unionTy: i32, exprIx: i32, fnIx: i32): i32 {
-  if !exprStruct(exprIx, fnIx) || structIndexOfExpr(exprIx, fnIx) < 0 {
-    return -1
-  }
-  const rb = unionArmVariantForStructExpr(unionTy, exprIx, fnIx)
-  if rb >= 0 { return rb }
-  return unionArmLandingForStructExpr(unionTy, exprIx, fnIx)
-}
-
-// The arm whose variant heap struct value `exprIx` is on, which `emitUnionCoerceRecord` boxes it
-// under as itself, or -1 where no arm takes it or it is rebuilt onto the arm.
-export function structArmHeapOf(unionTy: i32, exprIx: i32, fnIx: i32): i32 {
-  if !exprStruct(exprIx, fnIx) { return -1 }
-  const vi = unionArmVariantForStructExpr(unionTy, exprIx, fnIx)
-  const si = structIndexOfExpr(exprIx, fnIx)
-  if vi < 0 || vi >= uTags.length || si < 0 || si >= sHeapIdx.length {
-    return -1
-  }
-  return if sHeapIdx[si] == variantHeap(vi) { vi } else { -1 }
-}
-
-// The arm a variant or struct value `exprIx` boxes under as itself (`armValuePlainOf`), or -1.
-function recArmPlainOf(unionTy: i32, exprIx: i32, fnIx: i32): i32 {
-  if exprVariantIndex(exprIx, fnIx) < 0 && structIndexOfExpr(exprIx, fnIx) < 0 {
-    return -1
-  }
-  return armValuePlainOf(unionTy, exprIx, fnIx)
-}
-
-// The arm `emitUnionArmValueBox` boxes non-null record `exprIx` under as itself, or -1: the arm
-// its row subtypes (`wideArmPlainOf`), else its own variant's arm where it is built on that
-// variant's heap. A value that may be null, a box, or a record rebuilt onto the arm is -1.
-export function armValuePlainOf(unionTy: i32, exprIx: i32, fnIx: i32): i32 {
-  const bareIx = unwrapParen(exprIx)
-  if (
-    exprUnion(exprIx, fnIx)
-    || nodeTyIsNullable(bareIx)
-    || tyBearsNull(nodeTyAt(bareIx, fnIx))
-  ) {
-    return -1
-  }
-  const wv = wideArmPlainOf(unionTy, exprIx, fnIx)
-  if wv >= 0 { return wv }
-  // A record read out of the union box it is held in is cast to its member's record
-  // (`boxedArmOfMember`), and boxes as that member.
-  const ovi = exprVariantIndex(exprIx, fnIx)
-  const svi = if ovi >= 0 { ovi } else { boxedArmOfMember(exprIx, fnIx) }
-  if svi < 0 || svi >= uTags.length { return -1 }
-  const si = structIndexOfExpr(exprIx, fnIx)
-  if si >= 0 && si < sHeapIdx.length && sHeapIdx[si] != variantHeap(svi) {
-    return -1
-  }
-  return svi
 }
 
 // The value-atom kind of primitive `pn`, -1 for one that is no value atom here.
@@ -4457,7 +4311,7 @@ function misarmedText(st: i32, row: i32, unionTy: i32): string {
 
 // The arm among `arms` struct row `row` extends that extends every other one it extends: the
 // nearest on its supertype chain; -1 where it extends none.
-function deepestArmOfRow(row: i32, arms: i32[]): i32 {
+export function deepestArmOfRow(row: i32, arms: i32[]): i32 {
   const cs: i32[] = []
   for t in arms {
     if t >= 0 && t < uTags.length && rowExtendsVariant(row, t) { cs.push(t) }

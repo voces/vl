@@ -956,7 +956,9 @@ _(Consolidated from ROADMAP.md, 2026-06-05.)_
   special-cased, all three in the `Map` header: a struct key holding a NaN is inserted
   and never found (IEEE — Go's behaviour; JS `Map` and Java special-case it, VL keeps
   one relation); the hash folds `-0.0` into `0.0` so `0.0 == -0.0` finds its entry; a
-  key mutated after insertion is lost (Java's rule). **`IdentityMap<K, V>` /
+  key mutated after insertion is lost (Java's rule). **The NaN clause and its Go-camp parenthetical are superseded**: a float key compares by
+  SameValueZero (2026-12-02 ruling below, #11302), and the key relation is compositional for
+  every composite key (coordinator, 2026-12-05; the owner may overrule). **`IdentityMap<K, V>` /
   `IdentitySet<K>` are the identity-keyed containers** — separate concrete types with
   `Map`/`Set`'s whole surface, `K` = anything `===` accepts. `{[K]: V}` names the
   concrete map, not a capability (Q1, 2026-09-25, reversing C2), so a signature that
@@ -985,6 +987,9 @@ _(Consolidated from ROADMAP.md, 2026-06-05.)_
   exists to forbid. Escape hatches stay one token (`16777217.0`, or `as f32`), so
   the gate removes silence, not reach. Chosen over C/Rust's uniform
   context-typing, which loses the digit without a word. (webcraft P2)
+  **Reconfirmed by the owner 2026-12-05**, for an adopted float literal too (`[0.1, x]` with
+  `x: f32`): "we should hold the intention regardless; no one wants to type the actual nearest to
+  0.1 f32 literal". Spec: types.md T2.2.
 - **`let x = null` is a nullable hole, not the `null` type.** `null` is
   hole-bearing like `[]` (it inhabits every `T | null`), so its `T` is inferred
   from later usage and the initializer contributes the `| null`: `let x = null;
@@ -6696,6 +6701,12 @@ bound: `to xs.length - 1` (the hand correction) and any `until` range are left a
 
 ## `match` over an integer scrutinee (2026-09-03) — D1572, BUILT
 
+**Superseded in part.** Duplicate arms warn (owner ruling 2026-11-12, `dead-test`); an arm after
+`_` warns and never runs (coordinator 2026-12-04), and a `_` after arms that cover every member of
+a union warns as unreachable (coordinator 2026-12-05), both in §"An arm after `_` in a `match`
+warns, as a redundant arm does". The reorder concern below is the lowering's to honour, not a
+reason to refuse.
+
 **A `match` whose scrutinee is `i32` or `i64` dispatches on integer LITERALS, and its `_` arm
 is MANDATORY.** Asked for by the language's first external consumer as VL-020: its decoders
 switch on integer tags, and before this a 105-way command-id dispatch had to be an if-chain or
@@ -9635,12 +9646,21 @@ desugared test is the hand-written `scrut == MAGIC` and types, narrows and emits
 the constant's literal is kept beside the node, and `switchLitPair` reads it, so a dense set of
 constant arms is one `br_table` exactly as its literal spelling is.
 
-## A literal binding takes its type from its uses (owner rulings (B), then B′ + C "for now", 2026-09-29) — D3246, plumb PL-054/PL-056
+## A literal binding takes its type from its uses (owner rulings (B), then B′ + C "for now", 2026-09-29; a binding keeps its kind, owner ruling 2026-12-05) — D3246, plumb PL-054/PL-056
 
-**Provisional.** The owner ruled (B) — a literal binding takes the join of its uses — and then,
-after review showed operands re-typing values in ways nobody expected (`i * 0.5` beside an index
-refused, `b / 3` turning into float division), refined it to **B′ for `let` and C for `const`,
-"at least for now"**. Both are below; the grid and the review generator grade exactly these.
+The owner ruled (B) — a literal binding takes the join of its uses — and then, after review
+showed operands re-typing values in ways nobody expected (`i * 0.5` beside an index refused,
+`b / 3` turning into float division), refined it to **B′ for `let` and C for `const`, "at least for now"**. Both are
+below; the grid and the review generator grade exactly these.
+
+**A binding keeps its kind** (owner ruling, 2026-12-05, refining B′; no longer provisional for
+`let`; the owner's words: "I'm fine with what you suggested for the let n = 1; n = 2.5"). A
+numeric literal's KIND (integer or float) comes from its spelling; its WIDTH (`i32`/`i64`,
+`f32`/`f64`) comes from its uses. A binding never changes kind after its declaration: `let n =
+1; n = 2.5` is refused ("`n` is an integer (from `1`); write `let n = 1.0` to make it a float").
+A store may still widen within the kind (`i32` → `i64`; `f32` → `f64`, D16490). Unchanged: mixed
+integer and float operands meet at the float type only when that is lossless (spec E2.2), so
+`2.5 / 2` is 1.25, and integer by integer truncates (E2.3). The compiler change is ISSUES-9's.
 
 **`let` (B′).** An un-annotated `let` initialised by a bare numeric literal — possibly negated or
 parenthesised — is re-typed only by:
@@ -9671,21 +9691,24 @@ Rules:
 * **Operands never choose.** `s < n64`, `b + mk()` or `take64(b + 1)` give `b` no type; a read
   inside an expression is an operand of it. It still vetoes a type that would make that
   expression wider than where it goes: `take64(b); xs[b - 6]` keeps `b` an `i32`.
-* **Within kind, except a float store.** An integer literal becomes only a wider integer (`i32`
+* **Within kind.** An integer literal becomes only a wider integer (`i32`
   → `i64`), a float one only `f32`/`f64`. A destination of the other kind widens at that use as
   it always did, and the binding keeps its type — `takeF64(b); print(b / 3)` stays integer
   division. Such a destination still vetoes a choice the binding could not widen from:
   `take64(b); takeF64(b)` keeps `i32`.
-* **A float stored into an integer literal `let` joins it** (owner ruling, 2026-11-15, reversing
-  the clause above for stores: ruling 4.3's one join rule applied to a literal `let`'s stores). A
-  store of a typed float that holds the literal exactly makes the binding that float — `let t =
-  0; t = t + 1.5` is `f64`, `t = f` with `f: f32` is `f32`. A float literal stored, whole or
-  beside the binding (`t = t - 0.1`), adopts a typed float stored there and makes it `f64` only
-  where none is (`t = f; t = t - 0.1` is `f32`, D16490). A float that does not hold the literal
-  exactly keeps the refusal (`let t = 16777217; t
-  = f`). In an un-annotated generic, a store of the parameter's hole (`t = t + xs[i]`, `for x in
-  xs { t = t + x }`) types the binding as that hole, so each call's pin decides: `sum([1, 2])` is
-  `i32`, `sum([1.5, 2.5])` is `f64` (D16293). Integer-only stores keep the integer widening.
+* **A float stored into an integer literal `let` is refused** (owner ruling 2026-12-05, above;
+  it supersedes the owner's ruling of 2026-11-15 that such a store joined the binding to the
+  float). Within the float kind, a store still joins: a float literal stored, whole or beside the
+  binding (`t = t - 0.1`), adopts a typed float stored there and makes it `f64` only where none
+  is (`t = f; t = t - 0.1` is `f32`, D16490). In an un-annotated generic, a store of the
+  parameter's hole (`t = t + xs[i]`) types the binding as that hole, so each call's pin decides
+  its WIDTH within its kind (D16293). A pin of the other kind is refused at that call: the
+  owner's 2026-12-05 words are general ("Kind comes from spelling, width from uses. A binding
+  never changes kind"), and they are applied to generic pins by the coordinator, 2026-12-05,
+  superseding D16293 for the cross-kind case; the owner may overrule: `sum([1.5, 2.5])` over an accumulator spelled `0` is refused with the same
+  hint (write `0.0`, or annotate). An exception would make a binding's kind depend on its caller,
+  which is what "a binding never changes kind" removes; one rule everywhere beats a rule and a
+  carve-out. Integer-only stores keep the integer widening.
 * **Vetoes keep the default.** A float-literal operand (rules out `i64`), a bitwise operand (an
   integer) and `==` with an integer literal (rules out `f32`) choose nothing; when the chosen type
   would break one, the binding keeps its literal's own type rather than being refused.
@@ -12456,6 +12479,11 @@ that no argument binds. For `const k: (x: f64) => f64 = sel(gid)`, with `sel<A>(
 
 ## A literal `let` joins to a float store (2026-11-15) — D16293 (a), 4.3 at stores
 
+**Superseded** by the owner's ruling of 2026-12-05 ("A literal binding takes its type from its
+uses", "A binding keeps its kind"): a float store into an integer literal `let` is refused. The
+generic cross-kind case below (`sum([1.5, 2.5])`) is refused too, by the coordinator's extension
+of that ruling (2026-12-05), which the owner may overrule. Kept for its history.
+
 **Ruled by the owner 2026-11-15: option (a).** Spec 4.3's adoption rule applies to stores as it
 does to joins. A `let` initialised by an integer literal and stored a float takes the float type:
 `let t = 0` followed by `t = t + xs[i]` with `xs: f64[]` makes `t` an `f64`, and the generic `sum`
@@ -14619,7 +14647,7 @@ Conditions:
    fnrep-design §2.7 R2a arm whose hold count is already 0, in §2.7 order. Then R2b, R2c, R2d,
    then R3, then R4. R3 waits until no class it decides is held (after R2d); fnrep-design §4 is
    corrected to say so.
-3. `$VL_TEST_FNREP_FAULT=6` (the off switch) and `scripts/fnrep-flip-check.sh` stay until R3: while
+3. `$VL_TEST_FNREP_FAULT=6` (the off switch; `$VL_TEST_FAULT=fnrep=6` since V1a) and `scripts/fnrep-flip-check.sh` stay until R3: while
    R2b–R2d delete arms, the on/off A/B is the bisect tool. The R3 PR deletes them.
 4. The 19 late tag rows the re-type marks (`fnTagMarkSwap`, a decision the override makes late by
    design) join the price. They are counted only by the `fnrep` re-type ratchet (baseline 19, may
@@ -14793,6 +14821,12 @@ right) rep pair. A child pair calls its own `$eq`, so a recursive record termina
 
 ## A union is equatable when every member is; maps compare as key sets (owner rulings, 2026-12-04) — ISSUES-8
 
+The owner's words: "For maps I agree. == does not care about field order. === is for the literal
+same object in memory." and "Yes on unions of records." So `==` compares by value and ignores a
+map's insertion order (a map is a set of key-value pairs), and `===` is reference identity. This
+replaces the earlier position that a map has no defined value equality. The compiler still
+refuses `==` on maps (D18495). Spec: expressions.md E3.1.
+
 `isEquatable`'s union arm changes from "only a literal union's one cell" to "equatable when every
 member is", so a union of records compares. The equality generator compares two union values tag
 first (different tags are unequal), then recurses on the matching arm pair; a union against a
@@ -14809,6 +14843,63 @@ concrete value is a tag test, then the payload.
   size check, then a lookup per key, recursing on the value pair); otherwise they wait.
 
 **Ruled by** the owner (2026-12-04), both rulings, relayed by the coordinator.
+
+## An arm after `_` in a `match` warns, as a redundant arm does (2026-12-04, coordinator ruling)
+
+It reverses two clauses of §"`match` over an integer scrutinee" (D1572): duplicate arms and an arm
+after `_` were check errors there.
+
+A redundant arm, one an earlier arm already covers (`16` then `0x10`), is a `dead-test` warning by
+the owner's ruling of 2026-11-12 ("An impossible test is an error only by its declared types",
+under "A call that may reassign a narrowed binding ends the narrowing"). An arm after `_` is the
+same case, and is reported the same way ("redundant match arm: … is already covered, so this arm
+never runs"), and the program builds. Refusing it would be a refusal with no contract behind it:
+the program is legal and means exactly what it says. docs/spec/statements.md S7.7 states it; an
+arm after `_` is still refused today (D18491).
+
+**A `_` after arms that cover every member is unreachable and warns** (coordinator ruling,
+2026-12-05). It would silently absorb a member added to the type later, defeating the
+exhaustiveness check that would otherwise report the new member, as Rust's `unreachable_patterns`
+does for an arm after a catch-all. Today it is silent (D18509).
+
+## Operator admission: the ten spec cells (coordinator rulings, 2026-12-05)
+
+From ISSUES-9's op-admission design (`supports(ty, op)`), where the spec was silent or
+contradicted itself:
+
+1. A literal type, and a literal union of one base, admits exactly its base's operators, and
+   the result has the base type (types.md T3.7), except `==`/`!=` against a literal the type
+   cannot hold, which the owner's D2198 refuses ("A `const` literal is never compared with a
+   literal it cannot equal").
+2. Every numeric primitive renders in an interpolation hole, `f32` included (lexical.md L7.3a).
+3. Ordering is defined on two numbers, or two strings, literal strings and unions included
+   (expressions.md E3.3). Over a numeric union it dispatches per member pair, per the owner's
+   2026-09-30 ruling ("Runtime numbers of different types join as a union, and operators dispatch
+   per member"), and so does `==`; a pair that cannot meet refuses the operator. The first version
+   of this item refused `i64 | f64` outright, which contradicted that ruling; the coordinator
+   withdrew it (2026-12-05).
+4. `T | null` is a key when `T` is a key type (types.md T7.3). A float key (`f32` or `f64`)
+   compares by SameValueZero (2026-12-02, #11302, extended to `f32`), and a composite key compares
+   component by component by the key relation, so a record holding NaN is found: key equality is
+   compositional, one relation for every key type.
+5. Maps follow the owner's 2026-12-04 ruling above.
+6. A string's `.length`, `s[i]`, `slice`, `bytes()` and `cpLen()` (a built-in method) are stated
+   in the spec (types.md T1.7).
+7. `==` on functions is the owner's rule (2026-09-01, extended 2026-11-14 to every position,
+   D15975), not a ruling here; the spec states it (types.md T8.4).
+8. A set has no index; `==` on sets is order-insensitive, by the same reasoning as the owner's
+   map ruling; a set is a key when its element type is (types.md T7.2, T7.3).
+9. Every operator on `T | null` is refused until narrowed, except `==`, `!=`, `===`, `!==`,
+   `??`, `?.`, `is` and a cast (types.md T5.1).
+10. `boolean` and record keys are allowed; `u8` is not a key, being storage-only (types.md
+    T7.3, T1.3).
+
+## A float renders as the shortest decimal that reads back at its own width (coordinator ruling, 2026-12-05)
+
+A float renders, in an interpolation hole or through `print`, as the shortest decimal that reads
+back as the same value at its own width, so `0.1 as f32` prints `0.1`, not its `f64` widening
+`0.10000000149011612`. Prompted by the owner's `print(0.1 as f32)`. The compiler renders an `f32`
+at `f64` width today (D18496); the change is ISSUES-9's. Spec: lexical.md L7.3b.
 
 ## Function place classes are a check-time fact with one producer (`place-sig`) — FNREP-9
 
