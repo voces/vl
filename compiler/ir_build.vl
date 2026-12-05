@@ -1029,6 +1029,7 @@ import {
   uVarTyIx,
 } from "./emit_state"
 import {
+  PLACE_REP_NONE,
   PLACE_REP_UNDECIDED,
   PlaceKind,
   elemOfIterableTyAt,
@@ -3139,12 +3140,14 @@ function objLitAt(
     }
     // A struct field whose place `placeRepAt` decides takes its value at that rep alone; a field
     // whose value can hold a function the FNREP decision does not serve yet keeps legacy's arm.
-    const decided = arm == "struct"
-      && placeRepAt(
-        { plKind: "field", plRow: rep, plField: k, plNode: -1, plPath: [] },
-        ibFnIx,
-      ) != PLACE_REP_UNDECIDED
-    const why = if decided { fieldAtPlaceWhy(row, fi, valIx, ks[k]) } else { fieldPlainWhy(arm, row, fi, valIx, ks[k]) }
+    const dstP = if arm == "struct" { placeRepAt(
+      { plKind: "field", plRow: rep, plField: k, plNode: -1, plPath: [] },
+      ibFnIx,
+    ) } else { PLACE_REP_UNDECIDED }
+    if dstP == PLACE_REP_NONE { return irBMiss("object field row rep") }
+    const decided = dstP != PLACE_REP_UNDECIDED
+    const dk = if decided { dstP } else { ks[k] }
+    const why = if decided { fieldAtPlaceWhy(row, fi, valIx, dk) } else { fieldPlainWhy(arm, row, fi, valIx, dk) }
     // A fresh `Map()` at another rep than its row's is legacy's own refusal, raised here alike.
     if why == "object field mapClash" && emitSoftFail {
       emitFailAt(
@@ -3155,60 +3158,62 @@ function objLitAt(
     if why != "" { return irBMiss(why) }
     const mark = b.length
     starts.push(mark)
-    const own = if decided { fieldAtPlaceNullOwn(valIx, ks[k]) } else { fieldExplicitNullOwn(arm, row, fi, valIx) }
+    const own = if decided { -1 } else { fieldExplicitNullOwn(arm, row, fi, valIx) }
+    // A decided `null`-unit field holds its one value after the value is read for its effects.
+    const nulSlot = decided && repPrim(dk) == "null"
     const typed = !decided && own < 0 && fieldExplicitNullTyped(arm, row, fi, valIx)
     // A variant's omitted sentinel field is its field's own null, as legacy's `emitVariantStruct`
     // writes the minted `null` at the field.
-    const omitOwn = if given < 0 && own < 0 && arm == "variant" { nullOwnOfRep(ks[k]) } else { -1 }
-    const omitNul = omitOwn >= 0 && nullOwnRepFits(omitOwn, ks[k])
+    const omitOwn = if given < 0 && own < 0 && arm == "variant" { nullOwnOfRep(dk) } else { -1 }
+    const omitNul = omitOwn >= 0 && nullOwnRepFits(omitOwn, dk)
     // A function name typed at a tagged set's id, into a field the row stores as a closure, is the
     // function's closure: the row's storage decides, not the set's id (D17665).
-    const idAsClo = own < 0 && !typed && tagIdIntoClosure(valIx, ks[k])
+    const idAsClo = own < 0 && !typed && tagIdIntoClosure(valIx, dk)
     // A nested struct literal laid out at another row than the one this field targets is built at
     // the field's rep, by the targeted row's layout (D17666).
-    const tgtRow = if arm == "struct" && own < 0 && !typed && !idAsClo { freshRowAt(valIx, ks[k], storageOf({ spFieldRow: row, spFieldIx: fi }).stRow) } else { -1 }
+    const tgtRow = if arm == "struct" && own < 0 && !typed && !idAsClo { freshRowAt(valIx, dk, storageOf({ spFieldRow: row, spFieldIx: fi }).stRow) } else { -1 }
     const hold = arm == "struct"
       && !decided
       && structFieldArmOf(row, fi, valIx, ibFnIx, false) == "holder"
-    const v0 = if hold { fieldHolderPick(b, valIx, ks[k]) } else if idAsClo { cloValue(b, unwrapParen(valIx), ks[k], fieldSiteTy(arm, row, fi)) } else if tgtRow >= 0 { objLitAt(
+    const v0 = if nulSlot { nulUnitSlotValue(b, valIx, dk) } else if hold { fieldHolderPick(b, valIx, dk) } else if idAsClo { cloValue(b, unwrapParen(valIx), dk, fieldSiteTy(arm, row, fi)) } else if tgtRow >= 0 { objLitAt(
       b,
       unwrapParen(valIx),
-      ks[k],
-      nestedLitTy(ks[k], fieldSiteTy(arm, row, fi)),
+      dk,
+      nestedLitTy(dk, fieldSiteTy(arm, row, fi)),
       tgtRow,
       false,
-    ) } else if omitNul { repTemp(b, { nuAt: valIx, nuOwn: omitOwn, nuRead: [] }, valIx, ks[k]) } else if own >= 0 { repTemp(b, { nuAt: valIx, nuOwn: own, nuRead: [] }, valIx, ks[k]) } else if typed { fieldNullTemp(b, row, fi, valIx, ks[k]) } else { deliver(b, valIx, ks[k], fieldSiteTy(arm, row, fi)) }
+    ) } else if omitNul { repTemp(b, { nuAt: valIx, nuOwn: omitOwn, nuRead: [] }, valIx, dk) } else if own >= 0 { repTemp(b, { nuAt: valIx, nuOwn: own, nuRead: [] }, valIx, dk) } else if typed { fieldNullTemp(b, row, fi, valIx, dk) } else { deliver(b, valIx, dk, fieldSiteTy(arm, row, fi)) }
     if ibMiss != "" { return v0 }
     // A value built at its own rep, into a field the row holds as that rep's nullable (a record
     // built at a wider row, D16957), is widened to it.
-    const v1 = if nullableOver(ks[k], irBOpRep(v0)) && heldAsBox(ks[k]) { boxTemp(b, v0, valIx, ks[k]) } else { v0 }
+    const v1 = if nullableOver(dk, irBOpRep(v0)) && heldAsBox(dk) { boxTemp(b, v0, valIx, dk) } else { v0 }
     if ibMiss != "" { return v1 }
     const vr = irBOpRep(v1)
     // A closure at a field legacy writes plainly whose kid names another signature: the row's heap
     // types its closure kid from another row, and the struct holds any closure.
-    const clo = vr != ks[k]
+    const clo = vr != dk
       && own < 0
       && !typed
       && repNodeAt(vr) is RClosure
-      && repNodeAt(ks[k]) is RClosure
-      && !holeRetagNoted(vr, ks[k], true)
+      && repNodeAt(dk) is RClosure
+      && !holeRetagNoted(vr, dk, true)
       && exprPrePathWhy(valIx, ibFnIx) == ""
       && recHeapNoted(rep)
     // A sub-word field (`repSubWord`) takes a plain i32, which the struct's field truncates.
-    const packed = repSubWord(ks[k]) && repPrim(vr) == "i32"
+    const packed = repSubWord(dk) && repPrim(vr) == "i32"
     // A niche closure field's retag reads the record's heap.
     if (
-      vr != ks[k]
+      vr != dk
       && !clo
       && !packed
       && own < 0
       && !typed
-      && cloNicheTakes(v1, ks[k], valIx)
+      && cloNicheTakes(v1, dk, valIx)
     ) {
       recHeapNoted(rep)
     }
     // Any other value goes in by the one delivery conversion.
-    const v = if vr == ks[k] || packed { v1 } else if clo { repTemp(b, { rgV: v1 }, valIx, ks[k]) } else { irConvertStored(b, v1, ks[k], fieldSiteTy(arm, row, fi), valIx) }
+    const v = if vr == dk || packed { v1 } else if clo { repTemp(b, { rgV: v1 }, valIx, dk) } else { irConvertStored(b, v1, dk, fieldSiteTy(arm, row, fi), valIx) }
     if ibMiss != "" { return v }
     if clo { irCloFieldRetagNote(ib, b[b.length - 1]) }
     layout[fi] = k
@@ -3527,12 +3532,7 @@ function fieldPlainWhy(
 // Why value `valIx` cannot go into struct field `fi` of row `row` at the rep `dst` its place decides
 // (`placeRepAt`), or "": the value is delivered at `dst`, and a miss there declines as at any site.
 function fieldAtPlaceWhy(row: i32, fi: i32, valIx: i32, dst: i32): string {
-  // A box goes in as the deliver fence lets it: a recorded box first, else legacy's plan.
-  if (
-    (repNodeAt(dst) is RBox || boxedNullable(dst))
-    && exprUnion(valIx, ibFnIx)
-    && boxIntoOtherUnion(valIx, dst, fieldSiteTy("struct", row, fi))
-  ) {
+  if placeBoxFromBox(valIx, dst, fieldSiteTy("struct", row, fi)) {
     return "object field box from a box"
   }
   if nulNicheRecoverOwed(sFieldStoreKind(row, fi), valIx, ibFnIx) {
@@ -3541,10 +3541,12 @@ function fieldAtPlaceWhy(row: i32, fi: i32, valIx: i32, dst: i32): string {
   return ""
 }
 
-// The null a struct field at decided rep `dst` holds for value `valIx`: the `null` unit's bottom ref
-// for a value that writes nothing, else -1, and the value is delivered at `dst`.
-function fieldAtPlaceNullOwn(valIx: i32, dst: i32): i32 {
-  return if repPrim(dst) == "null" && nulNoneWritesNothing(valIx) { NULL_OWN_NONE } else { -1 }
+// Whether union value `valIx`, into a place held at box rep `dst` (site type `siteTy`), is a box into
+// another union the deliver fence refuses: a recorded box goes in first, else legacy's plan.
+function placeBoxFromBox(valIx: i32, dst: i32, siteTy: i32): boolean {
+  return (repNodeAt(dst) is RBox || boxedNullable(dst))
+    && exprUnion(valIx, ibFnIx)
+    && boxIntoOtherUnion(valIx, dst, siteTy)
 }
 
 // The null struct field `fi` of row `row` takes for its explicit `null` value `valIx`, as
@@ -20880,12 +20882,7 @@ function fieldStoreAtPlace(
 ) {
   if dst < 0 { return skip("field store row rep") }
   const siteTy = if isStruct { structFieldBoxTy(sf[0], sf[1]) } else { variantFieldBoxTy(sf[0], sf[1]) }
-  // A box goes in as the deliver fence lets it: a recorded box first, else the box plan.
-  if (
-    (repNodeAt(dst) is RBox || boxedNullable(dst))
-    && exprUnion(n.binRight, ibFnIx)
-    && boxIntoOtherUnion(n.binRight, dst, siteTy)
-  ) {
+  if placeBoxFromBox(n.binRight, dst, siteTy) {
     return skip("field store box from a box")
   }
   const at = b.length

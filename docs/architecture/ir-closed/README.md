@@ -94,9 +94,12 @@ lowering is exhaustive over ops only.
 - Legacy: an object-literal struct field whose place answers `PLACE_REP_UNDECIDED`, and every
   variant field, take their arm from `compiler/wasmEmit.vl:structFieldArmOf` or
   `compiler/wasmEmit.vl:variantFieldArmOf` (the null owner, the holder pick); removed by FNREP R4
-  and the variant place step of TOTAL. A decided struct field is delivered at `placeRepAt`'s rep.
-- Legacy: a decided object-literal field still asks `compiler/wasmEmit.vl:nulNicheRecoverOwed` of
-  its row's store kind; removed by the TOTAL ratchets.
+  and the variant place step of TOTAL. A decided struct field the literal gives is delivered at `placeRepAt`'s rep.
+- Legacy: a decided object-literal field still asks `compiler/emit_value_sites.vl:nulNicheRecoverOwed`
+  of its row's store kind; removed by the TOTAL ratchets.
+- Legacy: an object-literal struct field the literal omits takes its null from
+  `compiler/wasmEmit.vl:emitOmittedFieldNull` by row (`RFieldNull`), not from `deliver` at
+  `placeRepAt`'s rep; removed by the omitted-field step of TOTAL.
 - Legacy: the builder's map iteration reads a map's shape through the AST-keyed
   `compiler/emit_classify.vl:mapShapeOfExpr` (`compiler/ir_build.vl:mapIterRhs`), not the
   type-keyed `compiler/emit_plan_map.vl:mapShapeAt`; removed by TOTAL step 2.
