@@ -29,7 +29,7 @@ print(f({ v: 4 })) // prints 5
 
 ```vl
 function f(xs: (i32 | null)[], i: i32): i32 {
-  if xs[i] != null { return xs[i] + 1 }   // refused: operator '+' is not defined for i32 | null and i32
+  if xs[i] != null { return xs[i] + 1 } // refused: operator '+' is not defined for i32 | null and i32
   return 0
 }
 ```
@@ -368,7 +368,7 @@ if x is i64 {
 ```vl
 let x: i64 | boolean = 3
 if x is i64 {
-  x = "s"   // refused: `x`: expected i64 | boolean, got "s"
+  x = "s" // refused: `x`: expected i64 | boolean, got "s"
 }
 ```
 
@@ -394,7 +394,7 @@ function f(c: boolean): boolean {
   let x: i64 | boolean = 3
   if x is i64 {
     if c { x = true }
-    return x   // refused: return: expected boolean, got i64 | boolean
+    return x // refused: return: expected boolean, got i64 | boolean
   }
   return false
 }
@@ -415,10 +415,12 @@ until a new test.
 
 ```vl
 let v: f64 | boolean = 1.5
-const k = () => { return v = true }
+const k = () => {
+  return v = true
+}
 if v is f64 {
   k()
-  print(v * 2.0)   // refused: operator '*' is not defined for f64 | boolean and f64 — 'v' is no longer narrowed to f64: the call to 'k' on line 4 may reassign it
+  print(v * 2.0) // refused: operator '*' is not defined for f64 | boolean and f64 — 'v' is no longer narrowed to f64: the call to 'k' on line 6 may reassign it
 }
 ```
 
@@ -440,7 +442,7 @@ function clr(o: O) { o.v = null }
 function f(o: O): i32 {
   if o.v != null {
     clr(o)
-    return o.v + 1   // refused: 'o.v' is no longer narrowed to i32: the call to 'clr' on line 5 may reassign it
+    return o.v + 1 // refused: 'o.v' is no longer narrowed to i32: the call to 'clr' on line 5 may reassign it
   }
   return 0
 }
@@ -453,7 +455,7 @@ function outer() { clr() }
 function f(): i32 {
   if v != null {
     outer()
-    return v + 1   // refused: 'v' is no longer narrowed to i32: the call to 'outer' on line 6 may reassign it
+    return v + 1 // refused: 'v' is no longer narrowed to i32: the call to 'outer' on line 6 may reassign it
   }
   return 0
 }
@@ -489,7 +491,7 @@ function f(x: i32 | null): i32 {
   if v != null {
     let t = 0
     for i in 0 until 2 {
-      t += v   // refused: 'v' is no longer narrowed to i32: the assignment to 'v' on line 7 in the loop around this read may reassign it
+      t += v // refused: 'v' is no longer narrowed to i32: the assignment to 'v' on line 7 in the loop around this read may reassign it
       v = null
     }
     return t
@@ -518,7 +520,7 @@ print(f({ v: 1 })) // prints 2
 type O = { v: i32 | null }
 function f(o: O): () => i32 {
   if o.v != null {
-    return (): i32 => o.v + 1   // refused: 'o.v' is not narrowed inside the function on line 4
+    return (): i32 => o.v + 1 // refused: 'o.v' is not narrowed inside the function on line 4
   }
   return (): i32 => 0
 }
