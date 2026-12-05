@@ -197,7 +197,7 @@ export function valueTailSplit(ix: i32, spine: i32[], leaves: i32[]) {
 // node it wraps, which the emitter reads in the tail's place once the tail adopted (D16371).
 // An instance's re-check notes each at the type its node has in that instance.
 export function tailParensSync(ix: i32) {
-  if inferQuiet && !elabCapLive() { return 0 }
+  if adoptUnrecorded() { return 0 }
   const todo: i32[] = [ix]
   while todo.length > 0 {
     const at = todo.pop() ?? -1
@@ -247,13 +247,7 @@ export function f32LitTailsAdopt(srcExpr: i32, dstTy: i32): boolean {
     }
     i = i + 1
   }
-  if !inferQuiet {
-    let s = 0
-    while s < spine.length {
-      if spine[s] < nodeTyIx.length { nodeTySet(spine[s], fty) }
-      s = s + 1
-    }
-  }
+  for sp in spine { adoptTyNote(sp, fty) }
   tailParensSync(srcExpr)
   return true
 }
@@ -410,7 +404,7 @@ export function shiftLitAdopt(ix: i32, ty: i32): i32 {
   const sx = parenPeelIx(ix)
   if sx < 0 || sx >= P.nodes.length { return ty }
   const e = nodeAt(sx)
-  if !(e is BinExpr) || inferQuiet && !elabCapLive() { return ty }
+  if !(e is BinExpr) || adoptUnrecorded() { return ty }
   litTreeAdopt(e.binLeft, ty)
   adoptTyNote(sx, ty)
   tailParensSync(ix)
@@ -424,6 +418,9 @@ function litTreeAdoptLeaf(ix: i32, ty: i32): i32 {
   sparseSet(litTreeTy, ix, ty)
   return ty
 }
+
+// Whether an adoption here records nothing: a speculative check, outside any instance's re-check.
+function adoptUnrecorded(): boolean { return inferQuiet && !elabCapLive() }
 
 // Types node `ix` as `ty` for an adoption: the column on the program's check, and on an
 // instance's re-check that instance's record, so each instance computes at its own width.
@@ -443,7 +440,7 @@ function adoptTyNote(ix: i32, ty: i32): i32 {
 export function litTreeAdoptDst(ix: i32, dstTy: i32): i32 {
   if ix < 0 { return -1 }
   const ty = litTreeWideTy(ix, dstTy)
-  if ty < 0 || inferQuiet && !elabCapLive() { return ty }
+  if ty < 0 || adoptUnrecorded() { return ty }
   return litTreeAdopt(ix, ty)
 }
 
@@ -454,7 +451,7 @@ export function floatTreeAdoptDst(ix: i32, dstTy: i32): i32 {
   if ix < 0 || dstTy < 0 || primNameOf(nonNullTy(dstTy)) != "f32" { return -1 }
   if !cexKeptF32Tree(ix) && !f32JoinTreeAt(ix) { return -1 }
   const ty = nonNullTy(dstTy)
-  if inferQuiet && !elabCapLive() { return ty }
+  if adoptUnrecorded() { return ty }
   return litTreeAdopt(ix, ty)
 }
 
@@ -704,24 +701,14 @@ function numLitTailsAt(ix: i32, prim: i32, cast: boolean) {
     if cast { numLitAdoptCastDst(lf, prim) } else { numLitAdoptDst(lf, prim) }
   }
   // The spine is typed where its leaves are: an instance's re-check notes it as it notes them.
-  for sp in spine {
-    if !inferQuiet {
-      if sp < nodeTyIx.length { nodeTySet(sp, prim) }
-    } else if elabCapLive() {
-      elabCapNote(sp, prim)
-    }
-  }
+  for sp in spine { adoptTyNote(sp, prim) }
   // From `ix`: the parentheses around the whole join are read in its place too (D16374).
   tailParensSync(ix)
 }
 
 // Types the parens and negations from `ix` down to its literal as `t`. Answers `t`.
 function numLitRetype(ix: i32, t: i32): i32 {
-  if inferQuiet {
-    if elabCapLive() { elabCapNote(ix, t) }
-  } else if ix < nodeTyIx.length {
-    nodeTySet(ix, t)
-  }
+  adoptTyNote(ix, t)
   const e = nodeAt(ix)
   if e is Paren { return numLitRetype(e.parInner, t) }
   if e is Unary { return numLitRetype(e.unArg, t) }
