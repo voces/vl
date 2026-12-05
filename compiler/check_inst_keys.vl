@@ -102,10 +102,10 @@ export function instKeysBuild(): i32 {
     } else if !ikRelative(r) {
       const ns: string[] = []
       const ts: i32[] = []
-      const k = ikKeyFor(d, instVecNamesAt(r), ikRowTys(r), [], [], ns, ts)
-      if k == "" {
+      const k = ikKeyIn(r, [], [], 0, ns, ts)
+      if k == "?canon" {
         openCanon = openCanon + 1
-      } else if ikBindsNothing(d, k) {
+      } else if k == "?unbound" {
         openUnbound = openUnbound + 1
       } else if !(seen[k] ?? false) {
         seen[k] = true
@@ -182,37 +182,23 @@ export function instKeysBuild(): i32 {
             && ikRelative(q)
             && cwEnclosingFnOf(instVecIxAt(q)) == e
           ) {
-            const st: i32[] = []
-            for t in ikRowTys(q) {
-              st.push(substTyDeepUnbanked(t, ens[ki], ets[ki]))
-            }
-            if !ikClosed(st) {
+            const ns: string[] = []
+            const ts: i32[] = []
+            const k = ikKeyIn(q, ens[ki], ets[ki], depth, ns, ts)
+            if k == "?hole" {
               openHole = openHole + 1
-            } else if depth + 1 >= MONO_NEST_MAX {
+            } else if k == "?capped" {
               capped = capped + 1
-            } else {
-              const ns: string[] = []
-              const ts: i32[] = []
-              const k = ikKeyFor(
-                d,
-                instVecNamesAt(q),
-                st,
-                ens[ki],
-                ets[ki],
-                ns,
-                ts,
-              )
-              if k == "" {
-                openCanon = openCanon + 1
-              } else if ikBindsNothing(d, k) {
-                openUnbound = openUnbound + 1
-              } else if !(seen[k] ?? false) {
-                seen[k] = true
-                checkKeys.push(k)
-                ikKeyAdd(keyNames, keyTys, d, ns, ts)
-                work.push(d)
-                workDepth.push(depth + 1)
-              }
+            } else if k == "?canon" {
+              openCanon = openCanon + 1
+            } else if k == "?unbound" {
+              openUnbound = openUnbound + 1
+            } else if !(seen[k] ?? false) {
+              seen[k] = true
+              checkKeys.push(k)
+              ikKeyAdd(keyNames, keyTys, d, ns, ts)
+              work.push(d)
+              workDepth.push(depth + 1)
             }
           }
           q = q + 1
@@ -860,13 +846,41 @@ function ikKeyFor(
 // The instance key row `r` closes to on its own, as `instKeysBuild` roots it: "" for a callee with
 // no per-binding instance, and "?" for a row open, relative to its enclosing instance or unbound.
 export function ikCallKey(r: i32): string {
+  const k = ikKeyIn(r, [], [], 0, [], [])
+  return if k.length > 0 && k[0] == 63 { "?" } else { k }
+}
+
+// The key row `r` closes to read inside the instance of its enclosing declaration bound at
+// `encNames`/`encTys` (empty: none), `depth` instances deep: "" for a callee with no per-binding
+// instance, the key with its binding left in `ns`/`ts`, or why it stays open (`?unbound`,
+// `?hole`, `?capped` past `MONO_NEST_MAX`, `?canon`).
+export function ikKeyIn(
+  r: i32,
+  encNames: string[],
+  encTys: i32[],
+  depth: i32,
+  ns: string[],
+  ts: i32[],
+): string {
   const d = instVecCalleeAt(r)
   if d < 0 || !ikGeneric(d) { return "" }
-  if ikUnbound(r) || ikRelative(r) { return "?" }
-  const ns: string[] = []
-  const ts: i32[] = []
-  const k = ikKeyFor(d, instVecNamesAt(r), ikRowTys(r), [], [], ns, ts)
-  return if k == "" || ikBindsNothing(d, k) { "?" } else { k }
+  if ikUnbound(r) { return "?unbound" }
+  let tys = ikRowTys(r)
+  let en: string[] = []
+  let et: i32[] = []
+  if ikRelative(r) {
+    if encNames.length == 0 { return "?hole" }
+    const st: i32[] = []
+    for t in tys { st.push(substTyDeepUnbanked(t, encNames, encTys)) }
+    if !ikClosed(st) { return "?hole" }
+    if depth + 1 >= MONO_NEST_MAX { return "?capped" }
+    tys = st
+    en = encNames
+    et = encTys
+  }
+  const k = ikKeyFor(d, instVecNamesAt(r), tys, en, et, ns, ts)
+  if k == "" { return "?canon" }
+  return if ikBindsNothing(d, k) { "?unbound" } else { k }
 }
 
 // Whether row `r` left one of its callee's names unbound: the check padded it with `never`, or
