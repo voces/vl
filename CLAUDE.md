@@ -5,7 +5,7 @@ Repo-wide RULES only. The measurements and incidents behind each rule are in
 same headings. Subsystem detail lives in `docs/internals/`; `ROADMAP.md` owns the forward plan,
 `CHANGELOG.md` the shipped work.
 
-**A rule's reason lives with the rule** (owner): a language rule's under its `Ruling:` line in
+**A rule's reason lives with the rule** (owner): a language rule's as its `Why:` line in
 `docs/spec/`, a mechanism's in its `docs/architecture/` page, a process rule's in its doc's `Why:`.
 `DECISIONS.md` and `decisions.d/` take no new entries and are being retired. **Docs carry no
 tombstones** (owner): a superseded rule, section or page is deleted, not marked "history",
@@ -83,13 +83,14 @@ Why: [evidence](docs/internals/working-rules-evidence.md#std-review).
 
 ## Spec rules get a second pass — required (coordinator ruling, 2026-12-05)
 
-* **A PR that adds or changes a spec rule** (a `Ruling:` line, a new construct, or changed
+* **A PR that adds or changes a spec rule** (a rule's text, a new construct, or changed
   semantics in `docs/spec/`) **MUST be reviewed by the `spec-reviewer` agent**, and its verdict is
-  quoted in the PR body. Not required for Status lines, example re-grades, links or typos. Rubric
+  quoted in the PR body. Not required for Status lines, example re-grades, links, typos, or a `Why:` line that
+  moves a reason without changing the rule. Rubric
   and procedure: `.claude/agents/spec-reviewer.md`; languages: `docs/spec/REFERENCE-LANGUAGES.md`.
 * **UNSOUND blocks.** SOUND WITH NOTED DEVIATIONS passes when the PR lists the deviations.
-* Item (a)'s search for earlier rulings on the same construct, and its check that each `Ruling:`
-  line credits who ruled, are mandatory steps.
+* Item (a)'s search for earlier rulings on the same construct, and its check of who set each
+  rule it touches (`git log` on the rule, then the PR bodies), are mandatory steps.
 * Why (coordinator's reasoning): on calibration it found real errors in three rule sets already
   written, including uncited owner rulings, misattributed rulings and cross-chapter contradictions.
 
