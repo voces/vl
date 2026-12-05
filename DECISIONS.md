@@ -9635,12 +9635,21 @@ desugared test is the hand-written `scrut == MAGIC` and types, narrows and emits
 the constant's literal is kept beside the node, and `switchLitPair` reads it, so a dense set of
 constant arms is one `br_table` exactly as its literal spelling is.
 
-## A literal binding takes its type from its uses (owner rulings (B), then B′ + C "for now", 2026-09-29) — D3246, plumb PL-054/PL-056
+## A literal binding takes its type from its uses (owner rulings (B), then B′ + C, 2026-09-29; a binding keeps its kind, owner ruling 2026-12-05) — D3246, plumb PL-054/PL-056
 
-**Provisional.** The owner ruled (B) — a literal binding takes the join of its uses — and then,
-after review showed operands re-typing values in ways nobody expected (`i * 0.5` beside an index
-refused, `b / 3` turning into float division), refined it to **B′ for `let` and C for `const`,
-"at least for now"**. Both are below; the grid and the review generator grade exactly these.
+The owner ruled (B) — a literal binding takes the join of its uses — and then, after review
+showed operands re-typing values in ways nobody expected (`i * 0.5` beside an index refused,
+`b / 3` turning into float division), refined it to **B′ for `let` and C for `const`**. Both are
+below; the grid and the review generator grade exactly these.
+
+**A binding keeps its kind** (owner ruling, 2026-12-05, refining B′; no longer provisional for
+`let`; the owner's words: "I'm fine with what you suggested for the let n = 1; n = 2.5"). A
+numeric literal's KIND (integer or float) comes from its spelling; its WIDTH (`i32`/`i64`,
+`f32`/`f64`) comes from its uses. A binding never changes kind after its declaration: `let n =
+1; n = 2.5` is refused ("`n` is an integer (from `1`); write `let n = 1.0` to make it a float").
+A store may still widen within the kind (`i32` → `i64`; `f32` → `f64`, D16490). Unchanged: mixed
+integer and float operands meet at the float type only when that is lossless (spec E2.2), so
+`2.5 / 2` is 1.25, and integer by integer truncates (E2.3). The compiler change is ISSUES-9's.
 
 **`let` (B′).** An un-annotated `let` initialised by a bare numeric literal — possibly negated or
 parenthesised — is re-typed only by:
@@ -9671,21 +9680,18 @@ Rules:
 * **Operands never choose.** `s < n64`, `b + mk()` or `take64(b + 1)` give `b` no type; a read
   inside an expression is an operand of it. It still vetoes a type that would make that
   expression wider than where it goes: `take64(b); xs[b - 6]` keeps `b` an `i32`.
-* **Within kind, except a float store.** An integer literal becomes only a wider integer (`i32`
+* **Within kind.** An integer literal becomes only a wider integer (`i32`
   → `i64`), a float one only `f32`/`f64`. A destination of the other kind widens at that use as
   it always did, and the binding keeps its type — `takeF64(b); print(b / 3)` stays integer
   division. Such a destination still vetoes a choice the binding could not widen from:
   `take64(b); takeF64(b)` keeps `i32`.
-* **A float stored into an integer literal `let` joins it** (owner ruling, 2026-11-15, reversing
-  the clause above for stores: ruling 4.3's one join rule applied to a literal `let`'s stores). A
-  store of a typed float that holds the literal exactly makes the binding that float — `let t =
-  0; t = t + 1.5` is `f64`, `t = f` with `f: f32` is `f32`. A float literal stored, whole or
-  beside the binding (`t = t - 0.1`), adopts a typed float stored there and makes it `f64` only
-  where none is (`t = f; t = t - 0.1` is `f32`, D16490). A float that does not hold the literal
-  exactly keeps the refusal (`let t = 16777217; t
-  = f`). In an un-annotated generic, a store of the parameter's hole (`t = t + xs[i]`, `for x in
-  xs { t = t + x }`) types the binding as that hole, so each call's pin decides: `sum([1, 2])` is
-  `i32`, `sum([1.5, 2.5])` is `f64` (D16293). Integer-only stores keep the integer widening.
+* **A float stored into an integer literal `let` is refused** (owner ruling 2026-12-05, above;
+  it supersedes the owner's ruling of 2026-11-15 that such a store joined the binding to the
+  float). Within the float kind, a store still joins: a float literal stored, whole or beside the
+  binding (`t = t - 0.1`), adopts a typed float stored there and makes it `f64` only where none
+  is (`t = f; t = t - 0.1` is `f32`, D16490). In an un-annotated generic, a store of the
+  parameter's hole (`t = t + xs[i]`) types the binding as that hole, so each call's pin decides
+  (D16293). Integer-only stores keep the integer widening.
 * **Vetoes keep the default.** A float-literal operand (rules out `i64`), a bitwise operand (an
   integer) and `==` with an integer literal (rules out `f32`) choose nothing; when the chosen type
   would break one, the binding keeps its literal's own type rather than being refused.

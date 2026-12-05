@@ -102,7 +102,7 @@ function f(c: boolean): i32 {
 **S2.4** An unannotated binding initialised by a numeric literal takes its type from how it
 is used. Each read of such a `const` is typed as the literal would be in its place
 (types.md §T2.4). Such a `let` takes the type of what it is delivered to and what is stored
-into it (types.md §T2.5).
+into it, within the kind its literal is spelled in (types.md §T2.5).
 
 ```vl
 const N = 7
@@ -112,11 +112,12 @@ print(f / 2.0)   // prints 3.5
 
 ```vl
 let x = 0
-x = 2.5
-print(x)   // prints 2.5
+// diverges: D18493
+x = 2.5   // refused: `x` is an integer (from `0`); write `let x = 0.0` to make it a float
 ```
 
-> Ruling: owner 2026-09-29 (B′ for `let`, C for `const`, "for now"), DECISIONS.md §"A
+> Ruling: owner 2026-12-05 (a binding keeps its kind, refining B′), owner 2026-09-29 (B′ for
+> `let`, C for `const`), DECISIONS.md §"A
 > literal binding takes its type from its uses" (D3246).
 
 **S2.5** A `let` initialised with a generic function, or with a lambda whose parameters

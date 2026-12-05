@@ -214,9 +214,10 @@ const k: i32 = c   // refused: constant 2.5 is not a whole number, so i32 cannot
 
 **T2.5** A `let` bound to a literal takes the type of its deliveries and stores: a typed
 parameter, binding, field, element or return it is passed to, and every `x = e` or
-`x += e`. Operands do not retype it. A use widens it only within its kind. A cross-kind
-use converts at that use and leaves the binding's type alone. A store joins its type into
-the binding's, so storing a float into a binding of an integer literal makes it a float.
+`x += e`. Operands do not retype it. The literal's spelling fixes its kind (integer or
+float) and its uses choose only its width: a use or a store widens it within its kind
+(`i32` to `i64`, `f32` to `f64`), and a binding never changes kind. A cross-kind use converts
+at that use and leaves the binding's type alone. A store of the other kind is refused.
 
 ```vl
 let n = 1
@@ -226,12 +227,14 @@ print(g(n))   // prints 0.5
 
 ```vl
 let n = 1
-n = 2.5
-print(n)   // prints 2.5
+// diverges: D18493
+n = 2.5   // refused: `n` is an integer (from `1`); write `let n = 1.0` to make it a float
 ```
 
-> Ruling: owner 2026-09-29 (B′ + C), same section as T2.4. The owner called this ruling
-> provisional ("for now").
+> Ruling: owner 2026-12-05, refining B′: a binding keeps its kind (DECISIONS.md §"A literal
+> binding takes its type from its uses", "A binding keeps its kind"). Owner 2026-09-29 (B′ +
+> C), same section as T2.4. The owner had called the 2026-09-29 ruling
+> provisional ("for now"); the 2026-12-05 ruling settles it for `let`.
 
 **T2.6** No implicit conversion loses information. Three numeric conversions happen
 implicitly, at every delivery and in mixed arithmetic: `i32` to `i64`, `i32` to `f64`, and
