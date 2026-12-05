@@ -374,6 +374,25 @@ kinds may share a name, and only a method call `x.f()` chooses among them, by th
 `x`. A plain call `f(x)` names the local declaration where there is one, and is refused
 when only imports carry the name.
 
+A first parameter's kind is its class: `string`, a list, a map, a `Set`, `boolean`, a number
+(every numeric type is one class), a function, or one declared record or `new` type. A union
+has its members' classes, so two first parameters overlap when they share a class. A type
+parameter, an un-annotated parameter, an anonymous record and a nullable type overlap every class.
+
+```vl
+type P = { n: i32 }
+function show(self: P): string { return "P" }
+function show(self: i32 | boolean): string { return "nb" }
+const p: P = { n: 1 }
+print(p.show())   // prints P
+print((3).show()) // prints nb
+```
+
+```vl
+function show(self: f64): string { return "f" }
+function show(self: i32 | boolean): string { return "nb" }   // refused: redeclared show
+```
+
 ```vl
 // file: s.vl
 export function size(self: string): i32 { return self.length }
@@ -389,6 +408,8 @@ print([1, 2].size())  // prints 200
 > Why: Std modules such as `std:str` and `std:array` need the same method names for different
 > receivers. A method call picks by the receiver's kind alone, so disjoint first parameters never
 > make it ambiguous; a plain call has no receiver to pick by, so it does not choose among imports.
+> A union's classes are exactly the receivers that can reach it, so a union beside a disjoint
+> candidate gives no receiver two callees.
 
 <a id="m5-2"></a>**M5.2** A declaration in a function or a block may shadow an imported name, as it may any
 outer binding.
