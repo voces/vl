@@ -119,6 +119,9 @@ the rep, and several conversions between disciplines are missing.
   checker's rows (`compiler/check_retag_rows.vl:recordListWidenRetag`), and a record field read at
   a narrowed union rebuilds its box by its own type pair (`compiler/wasmEmit.vl:structUnionBoxTail`);
   removed by routing both through `unionRetagOf`.
+- The closure-argument delivery's destination is the parameter rep's own type
+  (`compiler/ir_build.vl:directCallAt`'s closure path, `repTyOf`), not the parameter's declared
+  type; removed when the call key's parameter type is read there.
 - Arms whose value sets overlap need a payload membership test, which each rung must carry for
   itself.
 - Distinct arm types that resolve to one heap type collide inside one box.
