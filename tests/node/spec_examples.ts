@@ -12,7 +12,7 @@
 // A `// file: <path>` line starts a file of a multi-file example; the last file is the entry.
 // An example the compiler does not yet agree with carries a `// diverges: <row or ruling>` line,
 // beside a `Status:` line on its rule. A marked example that now agrees fails until its mark is
-// removed, and the number of marks is capped (MAX_DIVERGES). The independent oracle runs the
+// removed, and the number of marks may not rise over the change's base (markCap). The independent oracle runs the
 // same examples in tests/node/oracle_smoke.ts. No assertion library, per CLAUDE.md.
 //
 // A second test holds the spec's anchors and links: every rule has a unique anchor, every link
@@ -21,15 +21,40 @@
 // Run: node --test tests/node/spec_examples.ts
 
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { COMPILER, exec, ROOT, SKIP, VL } from "./support/vl.ts";
 import { problems } from "../../scripts/spec-links.ts";
 
-// The number of `// diverges:` marks in docs/spec. A PR lowers it when it removes a mark, and
-// raises it only for a mark whose rule has a Status line and whose row is filed.
-const MAX_DIVERGES = 25;
+// The most `// diverges:` marks docs/spec may hold: its count at the change's base (the
+// merge-base with origin/master, scripts/ci-merge-base.sh), plus the rise a ledger entry this
+// change adds names. A mark may be added only for a rule that has a Status line and a filed row,
+// and says so in `scripts/ratchet-ledger.d/<branch>.txt`, one tab-separated line
+// `spec-diverges<TAB>+N<TAB>why`. There is no committed count, so no two changes edit one number.
+// Returns null, and a note, when the tree has no base to measure from.
+function markCap(): number | null {
+  const git = (...a: string[]) => spawnSync("git", a, { cwd: ROOT, encoding: "utf8" });
+  const base = spawnSync("bash", ["scripts/ci-merge-base.sh"], { cwd: ROOT, encoding: "utf8" }).stdout.trim();
+  if (!base) {
+    console.log("spec: no merge-base with origin/master; the divergence-mark cap is not measured");
+    return null;
+  }
+  const at = git("grep", "-hE", "^\\s*//\\s*diverges:", base, "--", "docs/spec").stdout;
+  let cap = at.split("\n").filter((l) => l.trim()).length;
+  const ledger = join(ROOT, "scripts/ratchet-ledger.d");
+  if (existsSync(ledger)) {
+    for (const f of readdirSync(ledger).filter((n) => n.endsWith(".txt"))) {
+      if (git("cat-file", "-e", `${base}:scripts/ratchet-ledger.d/${f}`).status === 0) continue;
+      for (const l of readFileSync(join(ledger, f), "utf8").split("\n")) {
+        const [row, delta] = l.split("\t");
+        if (row === "spec-diverges" && /^\+\d+$/.test(delta ?? "")) cap += Number(delta);
+      }
+    }
+  }
+  return cap;
+}
 
 type Example = {
   where: string;
@@ -175,7 +200,10 @@ test("spec: every docs/spec example does what it says on the native vl", { skip:
         if (!why) bad.push(`${ex.where}: agrees with the compiler now; remove its \`// diverges:\` mark and its Status line`);
       } else if (why) bad.push(`${ex.where}: ${why}`);
     });
-    if (marks > MAX_DIVERGES) bad.push(`want at most ${MAX_DIVERGES} \`// diverges:\` marks in docs/spec, got ${marks}`);
+    const cap = markCap();
+    if (cap !== null && marks > cap) {
+      bad.push(`want at most ${cap} \`// diverges:\` marks in docs/spec (its count at the base, plus a spec-diverges ledger entry), got ${marks}`);
+    }
     if (exs.length < 300) bad.push(`want at least 300 spec examples graded, got ${exs.length}`);
     if (bad.length) throw new Error(`${bad.length} of ${exs.length} spec examples:\n` + bad.join("\n"));
   } finally {

@@ -1,5 +1,8 @@
 # Orchestration reset, 2026-12-02
 
+> **History.** The live procedure is [`lane-brief.md`](lane-brief.md) (lanes) and
+> [`coordinator.md`](coordinator.md) (the coordinator); this page is kept for its reasoning.
+
 A new coordinator took over at master `cb882e36`. The rulings below are the coordinator's
 (2026-12-02), made with the owner's direction to shift weight onto generalization (the #11060
 steps) while keeping one channel for perf and compiler issues. The owner may overrule any of them.

@@ -46,7 +46,6 @@ import {
 import { cexLitPeel, isFloatLitExpr, numUnionMembersOf } from "./check_num_lits"
 import { canonUnionMemberTysOf } from "./check_program"
 import { assignable, tyFitKind } from "./check_relate_core"
-import { deliveryRetagHas } from "./check_retag_rows"
 import { tyIsTpJoinUnion } from "./check_tp_join"
 import {
   mapTwinUnionMember,
@@ -167,7 +166,6 @@ import {
   instanceReadTyOf,
   listIsRecvTyOf,
   localIndexOf,
-  mapDeliveriesRecorded,
   memObjVariantIndex,
   memReadBoxNarrowTy,
   memReadNarrowOp,
@@ -279,7 +277,6 @@ import {
   repNodeAt,
   repNodeOfTy,
   repOfNode,
-  repVariantShapeRowOf,
   rlElemKindAt,
   scalarTagOfKind,
   tyDenotesFunc,
@@ -2100,8 +2097,6 @@ export type HoleBoxArm = "null"
   | "obj"
   | "recCopy"
   | "recRep"
-  | "numRebox"
-  | "narrowBox"
   | "refList"
   | "armLit"
   | "mapScalar"
@@ -2109,8 +2104,6 @@ export type HoleBoxArm = "null"
   | "map"
   | "nulMap"
   | "clo"
-  | "retag"
-  | "wideRetag"
   | "ladder"
 
 // Whether arm `a`'s head is a tag written ahead of a value that follows it, so a value built before
@@ -2118,8 +2111,8 @@ export type HoleBoxArm = "null"
 // after theirs; every other head writes nothing, or reads no value.
 export function holeBoxLeads(a: HoleBoxArm): boolean {
   return match a {
-    "atom" | "atomAsStr" | "atomList" | "rec" | "obj" | "recCopy" | "narrowBox" | "refList" | "armLit" | "map" | "nulMap" | "clo" => true
-    "null" | "lit" | "pass" | "memberBox" | "atomStr" | "nulNiche" | "nulBool" | "mapScalar" | "mapBox" | "retag" | "wideRetag" | "numRebox" | "recRep" | "ladder" => false
+    "atom" | "atomAsStr" | "atomList" | "rec" | "obj" | "recCopy" | "refList" | "armLit" | "map" | "nulMap" | "clo" => true
+    "null" | "lit" | "pass" | "memberBox" | "atomStr" | "nulNiche" | "nulBool" | "mapScalar" | "mapBox" | "recRep" | "ladder" => false
   }
 }
 
@@ -2215,7 +2208,7 @@ export function holeBoxPlanOf(exprIx: i32, unionTy: i32, fnIx: i32): HoleBox {
   const nk = if planSignedNumLit(bareIx) { litUnionNumKind(nodeTyAt(bareIx, fnIx)) } else { -1 }
   if nk == 0 { return holeBox("atom", 0, -1) }
   if nk >= 3 { return holeBox("lit", nk, -1) }
-  if exprUnion(exprIx, fnIx) { return holePassPlanOf(exprIx, unionTy, fnIx) }
+  if exprUnion(exprIx, fnIx) { return holePassPlanOf(exprIx, fnIx) }
   if memberBoxPasses(exprIx, unionTy, fnIx) {
     return holeBox("memberBox", -1, -1)
   }
@@ -2419,14 +2412,14 @@ function unionNestedArrayArmSlot(u: i32) {
   return -1
 }
 
-// Whether valued `if` `exprIx`, typed as a union, is a box that passes as `unionTy`'s unchanged
+// Whether valued `if` `exprIx`, typed as a union, is a box that passes into a union unchanged
 // (`holePassPlanOf`'s "pass"), which the ladder's if rung would box arm by arm.
-export function ifJoinBoxPasses(exprIx: i32, unionTy: i32, fnIx: i32): boolean {
+export function ifJoinBoxPasses(exprIx: i32, fnIx: i32): boolean {
   const bx = unwrapParen(exprIx)
   if bx < 0 || !(nodeAt(bx) is IfStmt) || !exprUnion(exprIx, fnIx) {
     return false
   }
-  return holePassPlanOf(exprIx, unionTy, fnIx).hbArm == "pass"
+  return holePassPlanOf(exprIx, fnIx).hbArm == "pass"
 }
 
 // The one list arm slot of union `unionTy` whose wrapper is ref-list slot `slot`'s, or -1 when
@@ -2589,22 +2582,6 @@ function listLitTakesAtomBox(unionTy: i32, exprIx: i32, fnIx: i32): boolean {
   return listLitRefArmSlotOf(unionTy, exprIx, fnIx) < 0
 }
 
-// The arm of `unionTy` whose tag box `exprIx`, narrowed to a record arm no arm of `unionTy` holds,
-// re-boxes its payload under (the arm that record's row subtypes), or -1.
-// `emitUnionWideArmBox`'s narrowed-box rung.
-export function narrowBoxWideArmOf(unionTy: i32, exprIx: i32, fnIx: i32): i32 {
-  if !exprUnion(exprIx, fnIx) { return -1 }
-  const vty = nodeTyAt(unwrapParen(exprIx), fnIx)
-  if vty < 0 || !(tyAt(vty) is TyObj) { return -1 }
-  const nvi = repVariantShapeRowOf(vty)
-  const atoms: i32[] = []
-  unionArmRowsOfTy(unionTy, atoms)
-  if nvi < 0 || armsHoldHeap(atoms, variantHeap(nvi)) { return -1 }
-  const wvi = ruledArmOfRow(variantRowOf(nvi), vty, atoms, unionTy)
-  if wvi == -2 { misarmedBoxFail(vty, variantRowOf(nvi), unionTy, exprIx) }
-  return if wvi >= 0 && wvi < uTags.length { wvi } else { -1 }
-}
-
 // Whether `boolean | null` value `nnIx` boxes into union `unionTy` (keyed `unionKey`) as its niche:
 // the union admits `null` and the module has a bool value box (`emitUnionBoxNulNiche`).
 export function nulBoolBoxesInto(
@@ -2657,51 +2634,11 @@ function holePrimKind(pn: PrimName): i32 {
   }
 }
 
-// `pass` for a box `exprIx` delivered into `unionTy` as it stands: no member re-tagged, re-boxed
-// or rebuilt on the way, else `ladder`.
-function holePassPlanOf(exprIx: i32, unionTy: i32, fnIx: i32): HoleBox {
-  const ladder = holeBox("ladder", -1, -1)
-  // A numeric union passes as its box unless legacy re-boxes it member by member.
-  if exprNullableMap(exprIx, fnIx) { return ladder }
-  // A numeric union legacy re-boxes member by member (`emitNumUnionRebox`), each member converted
-  // to the one it widens to.
-  if numUnionMinted && numUnionReboxes(exprIx, unionTy, fnIx) {
-    return holeBox("numRebox", unionTy, -1)
-  }
-  // A box narrowed to an arm wider than one of `unionTy`'s: its payload re-boxed under that arm.
-  const nw = narrowBoxWideArmOf(unionTy, exprIx, fnIx)
-  if nw >= 0 { return holeBox("narrowBox", nw, -1) }
-  const sty = unionBoxTyIxOfExpr(exprIx, fnIx)
-  // `emitUnionWideRetag`: a box with arms wider than arms of `unionTy`, each re-boxed under the
-  // arm it subtypes, then its members' retag where the box owes it.
-  const ft: i32[] = []
-  wideRetagPairsOfTy(sty, unionTy, ft, [])
-  if ft.length > 0 { return holeBox("wideRetag", unionTy, -1) }
-  if !boxPassesAsTy(sty, exprIx, unionTy) {
-    // `emitUnionBoxArg`'s tail: a box whose only debt is its members' retag is written as itself,
-    // then rebuilt at `unionTy` (`emitBoxAtomRetagMembers`).
-    return if boxRetagsOnly(sty, exprIx, unionTy) { holeBox("retag", unionTy, -1) } else { ladder }
-  }
+// `pass` for a box `exprIx` delivered into a union as it stands, its retag already applied by the
+// delivery (`unionRetagOf`), else `ladder` for a nullable map.
+function holePassPlanOf(exprIx: i32, fnIx: i32): HoleBox {
+  if exprNullableMap(exprIx, fnIx) { return holeBox("ladder", -1, -1) }
   return holeBox("pass", -1, -1)
-}
-
-// Whether a box of union `sty` delivered at `exprIx` into `unionTy` owes only its members' retag:
-// no arm re-tagged to a wider record, and a member retag the checker records none of.
-function boxRetagsOnly(sty: i32, exprIx: i32, unionTy: i32): boolean {
-  const ft: i32[] = []
-  wideRetagPairsOfTy(sty, unionTy, ft, [])
-  if ft.length > 0 || deliveryRetagHas(exprIx) { return false }
-  return boxRetagArmsOfTys(sty, unionTy, [], [])
-}
-
-// Whether a box of union `sty`, delivered at `exprIx` into `unionTy`, keeps every member's tag: no
-// arm re-tagged to a wider one, and no retag the boxes' member sets owe unless the checker records
-// one at the delivery.
-function boxPassesAsTy(sty: i32, exprIx: i32, unionTy: i32): boolean {
-  const ft: i32[] = []
-  wideRetagPairsOfTy(sty, unionTy, ft, [])
-  if ft.length > 0 { return false }
-  return deliveryRetagHas(exprIx) || !boxRetagArmsOfTys(sty, unionTy, [], [])
 }
 
 // Whether delivery `ix` is a member record read the box plan passes as its field's box
@@ -2728,27 +2665,11 @@ function memberBoxPasses(exprIx: i32, unionTy: i32, fnIx: i32): boolean {
       return false
     }
   }
-  return boxPassesAsTy(fty, exprIx, unionTy)
+  return true
 }
 
-// The tags of `exprIx`'s union whose arm is wider than an arm of `unionTy` into `fromTags`,
-// and that arm's tag beside each into `toTags`.
-export function wideRetagPairs(
-  exprIx: i32,
-  fnIx: i32,
-  unionTy: i32,
-  fromTags: i32[],
-  toTags: i32[],
-) {
-  return wideRetagPairsOfTy(
-    unionBoxTyIxOfExpr(exprIx, fnIx),
-    unionTy,
-    fromTags,
-    toTags,
-  )
-}
-
-// `wideRetagPairs` for a box of union `sty`.
+// The tags of a box of union `sty` whose arm is wider than an arm of `unionTy` into `fromTags`,
+// and the arm of `unionTy` the rule assigns each into `toTags`.
 export function wideRetagPairsOfTy(
   sty: i32,
   unionTy: i32,
@@ -3189,25 +3110,6 @@ export function scalarAtomNameOfKind(k: i32): string {
   return numPrimOfKind(k) ?? ""
 }
 
-// Whether a box held at union type `fromTy` needs a retag to be read at `toTy`, filling the
-// member types of each (`unionTyMemberTys`). False where either type is -1 or names no arms: a box
-// whose union no type covers is read as built.
-export function boxRetagArmsOfTys(
-  fromTy: i32,
-  toTy: i32,
-  ft: i32[],
-  tt: i32[],
-): boolean {
-  if fromTy < 0 || toTy < 0 { return false }
-  if !unionTyMemberTys(fromTy, ft) || !unionTyMemberTys(toTy, tt) {
-    return false
-  }
-  for pt in ft {
-    if boxAtomRetagKind(pt, tt, ft) >= 0 { return true }
-  }
-  return false
-}
-
 // The kind of the member of `toTys` that member `pt` of `fromTys` is rebuilt as, or -1: widened
 // by `boxWidenAtomFor`'s first-match rule, else narrowed back by its exact inverse
 // (`boxNarrowAtomFor`); a stored member two members widen to answers -1, never a guess.
@@ -3490,41 +3392,6 @@ export function njKindOfTy(t: i32): i32 {
   const k = boxTagOfTy(t)
   if k == 0 || k == 3 || k == 4 || k == 5 { return k }
   return -1
-}
-
-// The destination kind a numeric member of kind `k` is stored at in a union of kinds `dk`: its
-// own, else the one it widens to exactly (`i64` then `f64` for `i32`, `f64` for `f32`); -1 none.
-export function njStoreKind(k: i32, dk: i32[]): i32 {
-  for d in dk {
-    if d == k { return k }
-  }
-  let w: i32[] = []
-  if k == 0 { w = [3, 4] }
-  if k == 5 { w = [4] }
-  for c in w {
-    for d in dk {
-      if d == c { return c }
-    }
-  }
-  return -1
-}
-
-// Whether numeric union `ix` delivered into union `unionTy` is re-boxed member by member
-// (`emitNumUnionRebox`): every member stores at a kind the box holds, and one at a wider kind. A
-// delivery the checker recorded a re-tag for is re-tagged instead. Legacy and the IR ask it.
-export function numUnionReboxes(ix: i32, unionTy: i32, fnIx: i32): boolean {
-  if !nodeIsNumUnion(ix, fnIx) { return false }
-  if mapDeliveriesRecorded() && deliveryRetagHas(ix) { return false }
-  const dk: i32[] = []
-  if !msMemberValKindsOf(msSetOfTyAny(unionTy), dk) { return false }
-  let needs = false
-  for m in njMembersOf(ix, fnIx) {
-    const k = njKindOfTy(m)
-    const sk = njStoreKind(k, dk)
-    if sk < 0 { return false }
-    if sk != k { needs = true }
-  }
-  return needs
 }
 
 // Whether the value at `ix` is a union of numeric primitives (`njMembersOf`).
