@@ -368,13 +368,12 @@ import {
   irReadElemOf,
   irReadFieldHas,
   irReadVarOf,
+  irRecvRow,
   irRhsOpnds,
   irSigOf,
   irSiteArmAtOf,
   irSpanEndsOf,
   irSpansAtOf,
-  irVarHeapOf,
-  irVarRow,
   primOpcode,
   recHeapOf,
   repBoolNiche,
@@ -839,9 +838,9 @@ import {
 } from "./wasmEmit"
 import {
   HoleBox,
-  HoleBoxArm,
   arrLitVariantSlot,
   atomEqPlanOf,
+  holeBoxLeads,
   isArmOf,
   isPreArmOf,
   isRecvStageRep,
@@ -1266,6 +1265,8 @@ function coalNodeAt(ix: i32): boolean {
 // boxed nullable's nullable, an i32 niche's i32; none for one with no kind or no keyed shape.
 function repLocalValtype(r: i32, ty: i32): u8[] {
   const out: u8[] = []
+  // An atom rep is the atom's `i32` id, whatever string type (a lone literal) it is typed at.
+  if repNodeAt(r) is RAtom { return [127] }
   // A record type naming no row reads the rep's own type, which may (a binding's type is the
   // checker's, its rep the row it is built at).
   const d0 = repOfTy(if ty >= 0 { ty } else { repTyOf(r) })
@@ -1951,10 +1952,6 @@ function tempRepValtypeOf(v: i32, r: Rhs): u8[] {
   if v < 0 || v >= lw.irVars.length { return [] }
   const gv = tempGlobalValtype(v, r)
   if gv.length > 0 { return gv }
-  // An atom rep typed at a lone string literal (a field's atom read) holds the atom's `i32`, not
-  // the string its type's rep names.
-  const rr = repNodeAt(lw.irVars[v].vRep)
-  if rr is RAtom { return [127] }
   return repLocalValtype(lw.irVars[v].vRep, lw.irVars[v].vTy)
 }
 
@@ -4201,12 +4198,7 @@ function getFieldTail(r: RGetField, m: Member, box: boolean) {
 // The struct row receiver `v` is laid out at (`irVarRow`, else the row a struct literal's temp is
 // built at, `irVarHeapOf`), where that row holds field `name`; else -1.
 function recvStructRow(v: Opnd, name: string): i32 {
-  if !(v is OVar) || v.ov < 0 { return -1 }
-  const n = repNodeAt(opRepOf(v))
-  if !(n is RRecord) || n.rrVariant { return -1 }
-  const vr = irVarRow(lw, v.ov)
-  const row = if vr >= 0 { vr } else { irVarHeapOf(lw, v.ov) }
-  return if row >= 0 && sFieldIndex(row, name) >= 0 { row } else { -1 }
+  return if v is OVar { irRecvRow(lw, v.ov, name) } else { -1 }
 }
 
 // Struct row `si`'s field `idx` read off the receiver on the stack, then its recovers and unbox, as
@@ -6577,7 +6569,7 @@ function boxOpIn(r: RToBox, p: HoleBox) {
   const reads = p.hbArm != "null" && p.hbArm != "lit"
   // A payload already on the stack (a join's or a dispatch's out) is held while the head is written;
   // any other is written after the head, as a constant initializer's must be.
-  const lead = boxHeadPushes(p.hbArm)
+  const lead = holeBoxLeads(p.hbArm)
     && (gConstExprEmit || payReadsAfterHead(r.bxV))
   if lead {
     leaf()
@@ -6595,7 +6587,7 @@ function boxOpIn(r: RToBox, p: HoleBox) {
     numWidenTail(p.hbSrc, p.hbKind, r.bxAt, fnIx)
   }
   if p.hbArm == "atomAsStr" { atomStrTail(atomStrPlanOf(r.bxAt, fnIx, false)) }
-  if !boxHeadPushes(p.hbArm) {
+  if !holeBoxLeads(p.hbArm) {
     if !reads { leaf() }
     if holeBoxHead(p, r.bxAt, fnIx) < 0 { return -1 }
     return holeBoxTail(p, r.bxAt, fnIx)
@@ -6639,15 +6631,6 @@ function payReadsAfterHeadAt(v: Opnd, seen: i32[]): boolean {
     if !payReadsAfterHeadAt(o, seen) { return false }
   }
   return true
-}
-
-// Whether box plan arm `a`'s head pushes ahead of its payload, so the payload is held while it is
-// written (`boxOp`); every other head writes nothing, or reads no value.
-function boxHeadPushes(a: HoleBoxArm): boolean {
-  return match a {
-    "atom" | "atomAsStr" | "atomList" | "rec" | "obj" | "recCopy" | "narrowBox" | "refList" | "armLit" | "map" | "nulMap" | "clo" => true
-    "null" | "lit" | "pass" | "memberBox" | "atomStr" | "nulNiche" | "nulBool" | "mapScalar" | "mapBox" | "retag" | "wideRetag" | "numRebox" | "recRep" | "ladder" => false
-  }
 }
 
 // A `recCopy` box's value: the record copied onto variant `vi`, its source read as the IR wrote

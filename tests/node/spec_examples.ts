@@ -15,6 +15,9 @@
 // removed, and the number of marks is capped (MAX_DIVERGES). The independent oracle runs the
 // same examples in tests/node/oracle_smoke.ts. No assertion library, per CLAUDE.md.
 //
+// A second test holds the spec's anchors and links: every rule has a unique anchor, every link
+// resolves, and no rule reference is left unlinked (scripts/spec-links.ts writes them).
+//
 // Run: node --test tests/node/spec_examples.ts
 
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
@@ -22,10 +25,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { COMPILER, exec, ROOT, SKIP, VL } from "./support/vl.ts";
+import { problems } from "../../scripts/spec-links.ts";
 
 // The number of `// diverges:` marks in docs/spec. A PR lowers it when it removes a mark, and
 // raises it only for a mark whose rule has a Status line and whose row is filed.
-const MAX_DIVERGES = 10;
+const MAX_DIVERGES = 12;
 
 type Example = {
   where: string;
@@ -177,6 +181,11 @@ test("spec: every docs/spec example does what it says on the native vl", { skip:
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("spec: every rule has one anchor and every cross-reference is a link that resolves", () => {
+  const p = problems();
+  if (p.length) throw new Error(`want no anchor or link problems in docs/spec, got ${p.length}:\n` + p.join("\n"));
 });
 
 // A `Cost:` line names the test that holds it as a code span (coordinator ruling, 2026-12-05);

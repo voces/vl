@@ -890,9 +890,12 @@ _(Consolidated from ROADMAP.md, 2026-06-05.)_
   property was EMERGENT — it fell out of matching each queried field by name — rather than
   stated, which is why the sort is now deliberate and commented as the rule it enforces.
   **The exception is FLAT types, where field order IS the byte layout**, so a permuted twin
-  is a different layout and must not dedup. *(Open: confirm "flat" means the buffer/view
-  family, and pin a fixture proving a flat type does not dedup with a field-permuted twin —
-  nothing enforces the exception today.)*
+  is a different layout and must not dedup. A coordinator reading of 2026-12-05 (that the
+  exception held only for the layout, so twins were one type) is **withdrawn** the same day: it
+  gave one type two layouts, and a generic `T.x` through a join of twins read the first arm's
+  offset for both (D18510: it prints 0 for a `Q`). Coordinator ruling, 2026-12-05: a flat type is
+  identified by its declaration, so neither a twin nor a plain record is delivered to it, and an
+  alias of it carries its layout constants. Spec: types.md T4.8.
 
 - **A declared alias and its inline spelling are the SAME TYPE; the DIAGNOSTIC shows the
   LOCAL spelling** (owner ruling 2026-08-19). `type A = {v: i32}` and a bare `{v: i32}`
@@ -14944,6 +14947,24 @@ check's freshness question all read it; storage stays FNREP's emit-time decision
 **Ruled by** the coordinator (2026-12-04, amended 2026-12-05 on the architecture review). The
 owner may overrule.
 
+## The IR inliner's statement budget is 16 — PERF-4
+
+The general inline rule (`compiler/ir_inline.vl`, #11835) copies a same-module callee whose body
+holds at most `INL_BUDGET = 16` statements.
+
+- Why a budget, not a size model: the copy is lowered by the same exhaustive lowering as the
+  callee, so its cost is its statement count; binaryen's own inliner still runs under `-O`.
+- Why 16: it takes the small kernels the pass was written for (spectralnorm −8.5% guest fuel, two
+  view kernels −74% and −35%) at +0.57% self-compile fuel and +0.12% seed, measured under #11835's
+  admission. After the narrowing to `irRecvRow` rows, spectralnorm's fuel and self-compile fuel
+  are unchanged; the view kernels were not re-measured. A larger budget buys bigger copies the
+  measured kernels did not need, at more compile cost.
+- A field read is copied only where the callee's own lowering reads it at a row (`irRecvRow`), so
+  the copy and the callee read the same row from one producer (architecture review of #11835).
+
+**Chosen by** the PERF-4 lane on measurement; **ruled by** the coordinator (2026-12-05, the
+follow-up to #11835's architecture review). The owner may overrule.
+
 ## An empty list has no type in a union with more than one list member (coordinator ruled, 2026-12-04) — ISSUES-7
 
 `vl check` refuses an empty list delivered into a union with more than one list member:
@@ -15005,6 +15026,37 @@ delivered-at arm choice still decides (proposal: `docs/architecture/proposals/is
 
 **Ruled by** the owner (Q2(a), 2026-12-05), relayed by the coordinator. The downward-test choice
 was approved by the coordinator (2026-12-05) on ISSUES-7's design. The owner may overrule.
+
+## A union box's retag is decided by the delivery's two types, not by its rep (coordinator ruled, 2026-12-05) — UNION lane 6, U6c
+
+**The rule.** When a union value is delivered into another union type, the retag it owes is
+`unionRetagOf(source type, destination type)` in `compiler/ir_union.vl`. That covers:
+- each scalar member the destination holds only widened or narrowed;
+- each map member it holds only as another map;
+- each record arm it holds only under the rule's wider arm.
+
+The IR applies that one answer wherever it delivers. It replaces the checker's per-node retag rows
+(`recordWidenRetag`, `recordMapRetag`, applied by the `mapRetag` coercion) and the box plan's
+`retag`, `wideRetag`, `numRebox` and `narrowBox` arms.
+
+**Why types, not reps.** One box rep serves every union: `string | i32` and `string | i64` share it.
+So the IR's conversion step sees source rep equal to destination rep at exactly the deliveries
+that owe a retag, and a rep-keyed injection cannot decide it. Measured on master `2662876316`:
+- **Hook coverage.** The per-node rows fired at 60 nodes, 15 of which never reach the box plan.
+- **Box-plan rule.** At 28 of the 45 nodes that do reach it, the box plan's type rule
+  (`boxRetagArmsOfTys`) missed the retag the rows made: 18 map members and 10 literal-union members.
+
+Two owners with partial coverage each left a gap the other filled. One function of the type pair
+has no gap to fill.
+
+**Not taken.** Carrying member types in the box rep would make the retag rep-keyed. It is larger and
+crosses the rep work of another lane.
+
+**Order.** A report-only shadow first: it compares `unionRetagOf` with today's emitted pairs at every
+union delivery. The switch PR then applies the type-pair retag and deletes the per-node rows' coercion,
+the four box-plan arms and `deliveryRetagHas` with its readers.
+
+**Ruled by** the coordinator (2026-12-05). The owner may overrule.
 
 ## The stackify marks: four marks, a no-local input, and take-order over constants only (coordinator ruled, 2026-12-04 and 2026-12-05) — STACK
 
