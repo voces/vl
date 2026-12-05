@@ -278,7 +278,7 @@ function sum(xs) {
   return t
 }
 print(sum([1, 2]))   // prints 3
-print(sum([1.5, 2.5]))   // refused: an integer-spelled binding cannot take f64 — write its literal as a float (`0.0`)
+print(sum([1.5, 2.5]))   // refused: an integer-spelled binding cannot take f64 — `t` is an integer (from `0`)
 ```
 
 > Ruling: owner 2026-12-05, refining B′: a binding keeps its kind (DECISIONS.md §"A literal
