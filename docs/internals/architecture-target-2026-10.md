@@ -1,3 +1,5 @@
+> Superseded by [`docs/architecture/`](../architecture/README.md) (2026-12-04); kept as history.
+
 # VL compiler: architectural assessment and decided target
 
 Measured at origin/master 76a3eb8fd (2026-10-25), read and measure only. The witness programs and census

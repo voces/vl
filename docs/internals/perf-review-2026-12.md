@@ -201,6 +201,24 @@ The 2× is Cranelift's codegen and wasmtime's allocation sequence. **It is not a
 lever.** On the VL side the lever is the number of objects per operation — §1.3 and §1.4 — which
 every engine charges for.
 
+### Bench gaps that are the engine's, not the lowering's (PERF-5, 2026-12-04)
+
+Read before filing one of these as a lowering defect. Ratios from `bench/results/summary.md` (the
+2026-11-29 sweep, `eebe27fc8`); `V8←VL` runs VL's own module under deno, so a gap it shares is not
+VL's code.
+
+| bench | vl / deno | V8←VL / deno | what the module does |
+| --- | ---: | ---: | --- |
+| `arrays/reverse-inplace` | 3.65 | 3.28 | backing hoisted out of the loop, `ir_bce` removed VL's bounds checks; only wasm's own `array.get`/`array.set` checks remain |
+| `arrays/matmul` | 2.68 | 2.03 | the same loop shape |
+| `arrays/struct-soa` | 2.29 | 1.46 | the same loop shape |
+| `arrays/fill-sum` | 2.25 | 1.94 | the same loop shape |
+| `arith/i32-accum` (IDIOM-GAP 3.65× to `opt.vl`) | 1.55 | 1.66 | one accumulator; `opt.vl` unrolls into four, the instruction-level parallelism rustc gets by vectorizing; Cranelift does not vectorize |
+
+These are Liftoff-tier and WasmGC array access on V8 and Cranelift codegen on wasmtime. A lowering
+change would not move them; an IR-level unroll for `i32-accum` would be an optimizer feature, not a
+fix.
+
 ## 6. Lists — the self-compile's allocation load
 
 The self-compile's census is dominated by lists, not strings: 122,406,343 list headers and
@@ -261,6 +279,21 @@ lever (3.29M of 4.6M maps never inserted into, −9.86M allocations at most) is 
 map literal and set-body port out of `wasmEmit.vl` is worth doing as legacy retirement, never on its
 perf. The self-compile's allocation count is not where its wall goes; the lane's next ranking is by
 fuel, over the self-compile and user code together.
+
+**Record-list flattening for every build: parked too (coordinator, 2026-12-04).** The proposal was to
+move `-O`'s list flattening (inline-records-design.md §7) into the IR for plain builds. Measured first,
+with flattening isolated by `VL_OPT_NO_FLAT=1` (program fuel, `vl run`, three wall runs each):
+
+| bench | plain fuel | `-O` no-flat fuel | `-O` flat fuel | flat vs no-flat | wall no-flat / flat (s) |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `arrays/struct-aos` | 12.55G | 12.04G | 17.07G | +42% | 1.24 1.25 1.23 / 1.30 1.80 1.81 |
+| `collections/struct-array-scan` | 6.14G | 6.08G | 9.31G | +53% | 0.52 0.67 0.72 / 0.82 0.79 0.62 |
+| `collections/live-set-churn` | 3.08G | 2.18G | 2.78G | +28% | 0.20 0.21 0.24 / 0.17 0.18 0.18 |
+
+Soundness was never the obstacle: §1's type-level rule (never written, no `===`, a leaf, no boundary)
+makes a copy indistinguishable from a share. Cost is: flattening trades three bounds-checked reads and
+an index select per element for locality, and wins only on a pointer chase over a large live set.
+Moving it into every build would spread a measured regression; `-O`'s own case is D18494.
 
 ## 7. Dead-function elimination's cost (#11214), measured and not landed
 
