@@ -9,7 +9,10 @@
 #     scripts/fnrep-holds-check.sh [--compiler <seed.wasm>]
 #
 # The base reading builds the base's shadow compiler with this tree's seed. `$FNREP_SHADOW_COMPILER`,
-# when set, is this tree's shadow compiler, already built. Kind: ratchet
+# when set, is this tree's shadow compiler, already built.
+# Kind: ratchet
+# Siblings: scripts/arch-ratchets-check.sh reads text counters with no compile; this reading needs a
+# shadow build per side, so it runs only where CI's fnrep-shadow job runs.
 set -euo pipefail
 
 ROOT=$(pwd)
