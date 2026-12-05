@@ -1170,13 +1170,15 @@ receiver type: `function "+"(self: T, other: U): R`. The operators that can be d
 `[]` and `[]=` (index read and store) and `+`, `-`, `*`, `/`, `%`, `^`, `<`, `<=`, `>` and `>=`.
 Each takes an annotated `self` and one more parameter; `[]=` takes `self`, the index and the
 value. A number's, a string's and a list's operators are the language's own, so a declaration
-for one is refused. Several declarations may share an operator, one per receiver type.
+for one is refused. Several declarations may share an operator, one per receiver type, and
+declarations of one operator in one module follow [M5.1](modules.md#m5-1)'s receiver overloading
+([modules.md §M5.1](modules.md#m5-1)).
 
 A use `a + b`, `a[i]` or `a[i] = v` finds its declaration the way the method call `a.f(…)`
 finds `f` ([modules.md §M5.4](modules.md#m5-4)): among the declarations in scope, or those
 exported by the module that declares the named type `a`'s type was written through
 ([types.md §T10.1](types.md#t10-1)). A value typed only structurally finds only the declarations
-in scope, and two in scope that both accept it are refused at the use as ambiguous. Inside a
+in scope. Inside a
 generic body, an operator on a type parameter is checked at each call's own type
 ([types.md §T9.1](types.md#t9-1)). The door is one-way: withdrawing a declared operator would
 refuse every use of it.
@@ -1241,9 +1243,7 @@ print(qb() + qb()) // prints 2
 type P = { x: i32 }
 type Q = { x: i32 }
 function "+"(self: P, o: P): i32 { return 1 }
-function "+"(self: Q, o: Q): i32 { return 2 }
-const r = { x: 5 }
-print(r + r)   // refused: ambiguous
+function "+"(self: Q, o: Q): i32 { return 2 }   // refused: redeclared
 // diverges: D18615
 ```
 
@@ -1274,8 +1274,9 @@ Open question: whether a `new` type over a number keeps its base's arithmetic
 declared for it is refused.
 
 <a id="e17-2"></a>**E17.2** An operator declared in a module other than the one declaring its receiver's
-type is reached only where it is in scope, as a method is ([modules.md §M5.4](modules.md#m5-4)): a
-module that neither declares nor imports it never calls it.
+type is reached only in the module that declares it: a quoted name cannot be imported
+([modules.md §M3](modules.md#m3)), so it is never in another module's scope
+([modules.md §M5.4](modules.md#m5-4)).
 
 > Why: It is [M5.4](modules.md#m5-4)'s rule, so an operator has exactly the reach a method of the same receiver
 > has, and a reader finds a type's operators beside the type or in the file's imports.
