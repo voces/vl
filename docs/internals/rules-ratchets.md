@@ -26,13 +26,15 @@ each rule is in [`working-rules-evidence.md`](working-rules-evidence.md), under 
   change's base and over its tree: `hole*` functions, `inferQuiet` references, IR decline templates,
   names `ir_build.vl` imports from legacy, staging-helper references, the frozen files' functions,
   the late tag rows, and **code lines in `compiler/*.vl`** (non-blank, non-`//`), in total and for
-  the eight largest legacy files. The base is the merge-base with `origin/master`
-  (`scripts/ci-merge-base.sh`; run `git fetch origin master` first locally: a stale origin/master is a
-  valid base, only an older one); a master push grades its own first parent. A fall or an equal
-  count passes with nothing written. A rise fails unless an entry the change **adds** in
-  `scripts/ratchet-ledger.d/<branch>.txt` names that row and its exact rise (`row<TAB>+delta<TAB>plan
-  step<TAB>+A/-D<TAB>mechanism`; one `compiler-lines` entry covers the per-file rows); an entry
-  whose row did not rise so fails too. `legacy-emit-lines` (`wasmEmit.vl` and the `emit_*.vl` the IR
+  the eight largest legacy files; and the phase-state census (`scripts/phase-state-census.vl`:
+  hidden-argument globals, cross-phase tables and checker surface, in total and per module). The
+  base is the merge-base with `origin/master` (`scripts/ci-merge-base.sh`; run `git fetch origin
+  master` first locally: a stale origin/master is a valid base, only an older one); a master push
+  grades its own first parent. A fall or an equal count passes with nothing written. A rise fails
+  unless an entry the change **adds** in `scripts/ratchet-ledger.d/<branch>.txt` names that row and
+  its exact rise (`row<TAB>+delta<TAB>plan step<TAB>+A/-D<TAB>mechanism`; an entry for a total
+  covers its `<total>:<file>` rows, and a file row that rose under a flat total is named alone); an
+  entry whose row did not rise so fails too. `legacy-emit-lines` (`wasmEmit.vl` and the `emit_*.vl` the IR
   does not own) accepts no entry: new semantics go in `ir_*.vl`. There is no committed baseline and
   no `--write-baseline`: the conflict source was one shared committed line every compiler PR
   rewrote, and measuring the base removes it by construction (coordinator ruling, 2026-12-05;

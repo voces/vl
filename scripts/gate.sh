@@ -172,7 +172,7 @@ row_mem() {
     "scaling shape") echo 1000 ;;
     "capability probes"|"kind-ladder sets") echo 800 ;;
     "dead-export budget"|"render-parse budget") echo 600 ;;
-    "late demands"|"phase state") echo 500 ;;
+    "late demands"|"arch ratchets") echo 500 ;;
     "row fit") echo 1500 ;;
     "lsp typecheck"|"inventory refs") echo 400 ;;
     *) echo 200 ;;
@@ -307,15 +307,13 @@ run "seed size"                "$VL" run scripts/seed-size.vl --compiler "$SEED"
 # The late-demand RATCHET: elaboration keys minted after `elabRun` returned, per file,
 # against scripts/late-demands-baseline.txt. `$VL_BIN` makes the sweep use this host.
 run "late demands"             env VL_BIN="$VL" "$VL" run scripts/late-demands.vl --compiler "$SEED" -- --check --seed "$(scripts/fixpoint-seed.sh "$SEED")"
-# The phase-state RATCHET (L5): hidden-argument globals, cross-phase tables and the checker
-# symbols other phases import, per module, against scripts/phase-state-baseline.txt.
-run "phase state"              "$VL" run scripts/phase-state-census.vl --compiler "$SEED" -- --check
 # The IR lowering's row checks (V1): a `row invalid` row, a value built at a row its consumer
 # or its local does not hold, fails; `row fit` rows (D18077) may only fall against
 # scripts/row-fit-baseline.txt. The sweep runs it over the census population (`--all`).
 run "row fit"                  env VL="$VL" scripts/row-fit-check.sh --compiler "$SEED"
-# The architecture RATCHETS (review P2): counts of code the lanes retire, against the same counts
-# at the merge-base; a rise fails unless this change's scripts/ratchet-ledger.d/ entry names it.
+# The architecture RATCHETS (review P2) and the phase-state census (L5): counts of code the lanes
+# retire, against the same counts at the merge-base; a rise fails unless this change's
+# scripts/ratchet-ledger.d/ entry names it.
 run "arch ratchets"            env VL_BIN="$VL" scripts/arch-ratchets-check.sh --compiler "$SEED"
 # No Python anywhere in the tree: a tracked .py file or a python invocation in a script fails.
 run "no-python"                "$VL" run scripts/no-python.vl

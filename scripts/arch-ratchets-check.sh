@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# The architecture ratchets against this tree's base (rules-ratchets.md): HEAD's counters
-# (scripts/arch-ratchets.vl) read the base's tree and this one, and a row that rose must be named,
-# with its exact rise, by an entry this change adds under scripts/ratchet-ledger.d/. No committed
+# The architecture and phase-state ratchets against this tree's base (rules-ratchets.md): HEAD's
+# counters (scripts/arch-ratchets.vl, scripts/phase-state-census.vl) read the base's tree and this
+# one, and a row that rose must be named, with its exact rise, by an entry this change adds under
+# scripts/ratchet-ledger.d/. No committed
 # baseline: the base is measured, so two changes never edit one shared line.
 #
 #     scripts/arch-ratchets-check.sh [vl run flags, e.g. --compiler build/vl-compiler.wasm]
@@ -79,9 +80,14 @@ mkdir -p "$WORK/tree"
 git archive HEAD scripts ':(exclude)scripts/silent-sweep' ':(exclude)scripts/capability-probes' \
   | tar -x -C "$WORK/tree"
 git archive "$BASE" compiler scripts/late-tags-baseline.txt | tar -x -C "$WORK/tree"
-(cd "$WORK/tree" && VL_BIN="$VL" "$VL" run "$ROOT/scripts/arch-ratchets.vl" "${ARGS[@]}" -- --tsv) > "$WORK/base.tsv" \
+# One reading of a tree: the arch counters (run from the tree) and the phase-state census.
+reading() {
+  (cd "$1" && VL_BIN="$VL" "$VL" run "$ROOT/scripts/arch-ratchets.vl" "${ARGS[@]}" -- --tsv) \
+    && "$VL" run "$ROOT/scripts/phase-state-census.vl" "${ARGS[@]}" -- --tsv --root "$1"
+}
+reading "$WORK/tree" > "$WORK/base.tsv" \
   || { echo "arch-ratchets: the base reading ($BASE) failed"; cat "$WORK/base.tsv"; exit 1; }
-VL_BIN="$VL" "$VL" run scripts/arch-ratchets.vl "${ARGS[@]}" -- --tsv > "$WORK/head.tsv" \
+reading "$ROOT" > "$WORK/head.tsv" \
   || { echo "arch-ratchets: the head reading failed"; cat "$WORK/head.tsv"; exit 1; }
 
 # The entries this change adds: ledger files present here and absent at the base.

@@ -21,7 +21,6 @@ ROWS=(
   "lint-self + fmt"
   "seed size"
   "late demands"
-  "phase state"
   "arch ratchets"
   "no-python"
   "kind-ladder sets"
