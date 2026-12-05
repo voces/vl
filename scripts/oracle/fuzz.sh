@@ -3,14 +3,14 @@
 # and report every disagreement (docs/internals/refactor-notes/2026-11-14-oracle-design.md).
 # Kind: fuzzer
 #
-#   scripts/oracle/fuzz.sh [--seeds N] [--count M] [--gen arith|data|hof|rep|both|all] [--keep DIR]
+#   scripts/oracle/fuzz.sh [--seeds N] [--count M] [--gen arith|data|rep|both|all] [--keep DIR]
 #                          [--report-only arith,…]
 #
 # `arith` is scripts/oracle/gen.ts (arithmetic, widths, casts, evaluation order); `data` is
 # scripts/oracle/gen_data.ts (records, lists, maps, closures, loops, strings, evaluation order);
-# `hof` is scripts/oracle/gen_hof.ts (generics, hole functions, function values, declaration
-# order); `rep` is scripts/fuzzgen.vl's batch (the rep-composition programs fuzz-vl.sh runs); `both` is
-# arith and rep, `all` all four. Exit 1 on a new DISAGREE or UNSOUND verdict, a COMPILED-BAD
+# `rep` is scripts/fuzzgen.vl's batch (the rep-composition programs fuzz-vl.sh runs); `both` is
+# arith and rep, `all` all three. Generics and function values are gen_typed.ts's, run by
+# scripts/oracle/typed-check.sh and gated by family in the nightly. Exit 1 on a new DISAGREE or UNSOUND verdict, a COMPILED-BAD
 # one (scripts/oracle/known/ lists the filed cells, and the filed refusals by row), or a
 # generator whose share of cases `vl check` refuses passes its ceiling; 2 on setup failure.
 # Requires a fresh seed (scripts/refresh-compiler.sh) and deno.
@@ -50,9 +50,6 @@ for s in $(seq 1 "$SEEDS"); do
   if [ "$GEN" = data ] || [ "$GEN" = all ]; then
     node scripts/oracle/gen_data.ts "$WORK/cases" --seed "$s" --count "$COUNT" || exit 2
   fi
-  if [ "$GEN" = hof ] || [ "$GEN" = all ]; then
-    node scripts/oracle/gen_hof.ts "$WORK/cases" --seed "$s" --count "$COUNT" || exit 2
-  fi
   if [ "$GEN" = rep ] || [ "$GEN" = both ] || [ "$GEN" = all ]; then
     sed -e "s/^let SEED = .*/let SEED = $s/" -e "s/^let COUNT = .*/let COUNT = $COUNT/" \
       -e "s/^let BRANCHING = .*/let BRANCHING = 1/" -e "s/^let MULTIOBS = .*/let MULTIOBS = 1/" \
@@ -71,9 +68,9 @@ find "$WORK/cases" -maxdepth 1 -name '*.vl' -print0 | sort -z \
   || { echo "oracle-fuzz: vl run --batch failed"; exit 2; }
 node scripts/oracle/oracle.ts diff "$WORK/cases" "$WORK/out" --json "$WORK/verdicts.jsonl"
 rc=$?
-# `--report-only arith,hof`: those generators' new DISAGREE, UNSOUND and COMPILED-BAD cells are
+# `--report-only arith,data`: those generators' new DISAGREE, UNSOUND and COMPILED-BAD cells are
 # listed but do not fail the run; the rest, and every generator's refusal ceiling, still do.
-prefix_of() { case "$1" in arith) echo ar ;; data) echo da ;; hof) echo ho ;; rep) echo rep ;; *) echo "$1" ;; esac; }
+prefix_of() { case "$1" in arith) echo ar ;; data) echo da ;; rep) echo rep ;; *) echo "$1" ;; esac; }
 quiet_re='^$'
 for g in $(echo "$REPORT_ONLY" | tr ',' ' '); do quiet_re="$quiet_re|^$(prefix_of "$g")_"; done
 known_cells=$(cat scripts/oracle/known/*.txt | awk '{ sub(/#.*/, ""); if ($1 != "") print $1 }')
@@ -105,11 +102,10 @@ fi
 ceiling() {
   case "$1" in
     ar) echo 8 ;;   # 2026-11-15-oracle-arith-legal.md: refusals left after the constant filter
-    ho) echo 7 ;;   # 2026-11-15-oracle-refused-column.md: untriaged
     *) echo "${REFUSAL_MAX_PCT:-2}" ;;
   esac
 }
-for g in ar da ho rep; do
+for g in ar da rep; do
   total=$(find "$WORK/cases" -maxdepth 1 -name "${g}_*.vl" | wc -l)
   [ "$total" -gt 0 ] || continue
   refused=$(grep -l -E 'type error|parse error' "$WORK"/out/"${g}"_*.vl.err 2>/dev/null | wc -l)

@@ -21,15 +21,23 @@ each rule is in [`working-rules-evidence.md`](working-rules-evidence.md), under 
   `scripts/self-compile-ledger.txt` (fuel, commit, PR, mechanism); a baseline the ledger's last line
   does not name reds. The coordinator rules on a drift refresh; past **+3%** cumulative it first
   attributes the rise to PRs by measurement and names that in the line (`merge-queue.md` §Fuel drift).
-* **Architecture ratchets are gated:** `vl run scripts/arch-ratchets.vl -- --check` against
-  `scripts/arch-ratchets-baseline.txt`: `hole*` functions, `inferQuiet` references, IR decline
-  templates, names `ir_build.vl` imports from legacy, staging-helper references. Each may only
-  fall; the PR that lowers one runs `--write-baseline`. The same run counts **code lines in
-  `compiler/*.vl`** (non-blank, non-`//`), in total and for the eight largest legacy files: a rise
-  lands only with `--write-baseline` and a new last line in `scripts/compiler-lines-ledger.txt`
-  (total, PR, plan step, lines added/deleted, what it retires); a baseline the ledger's last line
-  does not name reds. `legacy-emit-lines` (`wasmEmit.vl` and the `emit_*.vl` the IR does not own)
-  may only fall, with no ledger: new semantics go in `ir_*.vl` (coordinator rulings, 2026-12-04).
+* **Architecture ratchets are gated against a measured base:** `scripts/arch-ratchets-check.sh`
+  (the gate's `arch ratchets` row) runs HEAD's counters (`scripts/arch-ratchets.vl`) over the
+  change's base and over its tree: `hole*` functions, `inferQuiet` references, IR decline templates,
+  names `ir_build.vl` imports from legacy, staging-helper references, the frozen files' functions,
+  the late tag rows, and **code lines in `compiler/*.vl`** (non-blank, non-`//`), in total and for
+  the eight largest legacy files. The base is the merge-base with `origin/master`
+  (`scripts/ci-merge-base.sh`; run `git fetch origin master` first locally: a stale origin/master is a
+  valid base, only an older one); a master push grades its own first parent. A fall or an equal
+  count passes with nothing written. A rise fails unless an entry the change **adds** in
+  `scripts/ratchet-ledger.d/<branch>.txt` names that row and its exact rise (`row<TAB>+delta<TAB>plan
+  step<TAB>+A/-D<TAB>mechanism`; one `compiler-lines` entry covers the per-file rows); an entry
+  whose row did not rise so fails too. `legacy-emit-lines` (`wasmEmit.vl` and the `emit_*.vl` the IR
+  does not own) accepts no entry: new semantics go in `ir_*.vl`. There is no committed baseline and
+  no `--write-baseline`: the conflict source was one shared committed line every compiler PR
+  rewrote, and measuring the base removes it by construction (coordinator ruling, 2026-12-05;
+  `scripts/compiler-lines-ledger.txt` is the folded archive, `scripts/ratchet-ledger-fold.sh` the
+  orchestrator's fold).
 * **Late demands are gated:** `vl run scripts/late-demands.vl -- --check` against
   `scripts/late-demands-baseline.txt`. A rise fails; a fall passes and is named, and the PR that
   earned it runs `--write-baseline`, **written from a FIXPOINT seed** (refresh until a second
@@ -37,8 +45,8 @@ each rule is in [`working-rules-evidence.md`](working-rules-evidence.md), under 
   The same run ratchets **late tag rows** (`scripts/late-tags-baseline.txt`): a function set the
   tag decision after the elaboration changes that the baseline does not name fails; fix it, or
   `--write-baseline` and name the set and its mechanism in the PR body. "May only fall" means no
-  existing program gains a late row; a program that newly builds may add one, named, raising the
-  arch ratchet's `late-tag-rows` in the same PR (coordinator ruling, 2026-12-01).
+  existing program gains a late row; a program that newly builds may add one, named, naming the
+  arch ratchet's `late-tag-rows` rise in its `scripts/ratchet-ledger.d/` entry (coordinator ruling, 2026-12-01).
 
 Why: [evidence](working-rules-evidence.md#gates).
 
