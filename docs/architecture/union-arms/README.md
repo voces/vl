@@ -6,7 +6,9 @@
 
 **Invariant.** A union value's layout is a pure function of its type (a tag and payload box, a
 niche discipline for a nullable, an interned atom for a string-literal union, a record arm that is
-its own box by heap prefix), and `is` reads the tag, or the niche or atom that stands in its place.
+its own box by heap prefix), `is` reads the tag, or the niche or atom that stands in its place, and
+a union value delivered at another union type is retagged by a function of the two types alone,
+since one box rep serves every union.
 
 ## How it works
 
@@ -50,6 +52,13 @@ monomorphization. No reader re-derives it from a spelling.
 
 The rung an `is`, a boxing site or a narrowed read takes is a function of the union's rep alone.
 
+7. **Retag between union types.** Every union shares the one box rep, so `string | i32` and
+   `string | i64` are the same rep and a conversion keyed on reps sees nothing to do. The retag a
+   box owes at another union type is `unionRetagOf(source type, destination type)`, as tag pairs:
+   each scalar member the destination holds only widened or narrowed (a literal member counted as
+   its base), each map member it holds only as another map, and each record arm it holds only
+   under the rule's wider arm.
+
 ## Interface
 
 - **Producers** (write the fact): `compiler/emit_rep.vl:unionRepClassOfTy` (the layout class),
@@ -60,6 +69,8 @@ The rung an `is`, a boxing site or a narrowed read takes is a function of the un
 - **Readers** (consume it): `compiler/emit_rep.vl:boxTagOfTy` (the tag a value boxes under),
   `compiler/wasmEmit.vl:armSelfBoxed` (whether an arm is its own box),
   `compiler/ir.vl:RTest` (the IR's tag compare).
+- **Retag producer** (target): `compiler/ir_union.vl:unionRetagOf`, the retag a box owes between
+  two union types; read today only by the retag shadow, which compares it with the legacy owners.
 
 ## Entry points
 
@@ -69,6 +80,7 @@ The rung an `is`, a boxing site or a narrowed read takes is a function of the un
 - `compiler/emit_rep.vl:scalarTagOfKind`: the one home of the atom-kind to tag table.
 - `compiler/wasmEmit.vl:armSelfBoxed`: the layout test for a record arm that is its own box.
 - `compiler/ir.vl:RTest`: the IR node that compares a box's tag.
+- `compiler/ir_union.vl:unionRetagOf`: the retag between two union types, from the type pair.
 
 ## How it is checked
 
@@ -85,7 +97,8 @@ The rung an `is`, a boxing site or a narrowed read takes is a function of the un
 ## Prevents by construction
 
 Two sites disagreeing on how a value of one union type is laid out, or on which tag one arm
-carries.
+carries; and a delivery between two union types that one owner of the retag covers and another
+misses, so the box keeps a tag the destination reads as a different member.
 
 ## Status and gaps
 
@@ -95,6 +108,10 @@ the rep, and several conversions between disciplines are missing.
 - Legacy: plan ladders choose the `is` rung, the boxing arm and the narrowed read per node, asked by
   the IR builder and the legacy writers (`compiler/emit_plan_union.vl:isArmOf`,
   `compiler/emit_plan_union.vl:holeBoxPlanOf`); removed by the unboxing design's U5–U9.
+- Legacy: a union box's retag at a delivery into another union type is split between the
+  checker's per-node retag rows (`compiler/check_retag_rows.vl:deliveryRetagHas`, applied by the
+  `mapRetag` coercion) and the box plan's retag arms (`compiler/emit_plan_union.vl:holeBoxPlanOf`);
+  the U6c switch removes both in favour of `compiler/ir_union.vl:unionRetagOf`.
 - Legacy: the union registry mints a row beside a name key, so the type key is not the only
   identity; removed by the registry-by-type step that deletes the name-keyed readers.
 - Arms whose value sets overlap need a payload membership test, which each rung must carry for

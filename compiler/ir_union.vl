@@ -329,7 +329,11 @@ function retagPairPush(f: i32, t: i32, fromTags: i32[], toTags: i32[]) {
   if f < 0 || t < 0 || f == t { return 0 }
   let i = 0
   while i < fromTags.length {
-    if fromTags[i] == f { return 0 }
+    if fromTags[i] == f {
+      // Two of the rules mapping one member to two arms is a disagreement the shadow reports.
+      if toTags[i] != t { retagPairClash = true }
+      return 0
+    }
     i = i + 1
   }
   fromTags.push(f)
@@ -344,6 +348,10 @@ let retagShadowOn = false
 let retagFoldOff = false
 let retagShadowRows: string[] = []
 let retagShadowSeen = 0
+let retagShadowApart = 0
+let retagPairClash = false
+let retagHookUsed: {[string]: boolean} = Map()
+let retagHookNode: {[string]: string} = Map()
 let retagHookSrc: {[string]: i32} = Map()
 let retagHookToday: {[string]: string} = Map()
 let retagHookAt: {[string]: string} = Map()
@@ -353,6 +361,9 @@ export function retagShadowSet(v: i32) {
   retagShadowOn = v != 0
   retagShadowRows = []
   retagShadowSeen = 0
+  retagShadowApart = 0
+  retagHookUsed = Map()
+  retagHookNode = Map()
   retagHookSrc = Map()
   retagHookToday = Map()
   retagHookAt = Map()
@@ -378,6 +389,21 @@ export function retagShadowRowAt(i: i32, j: i32) {
 
 // How many union deliveries the last build's shadow compared.
 export function retagShadowSiteCount() { return retagShadowSeen }
+
+// How many of those compared two different types, the deliveries that can owe a retag.
+export function retagShadowApartCount() { return retagShadowApart }
+
+// How many nodes the per-node rows retagged.
+export function retagShadowHookCount() { return retagHookAt.length }
+
+// How many nodes the per-node rows retagged that no delivery or box compared.
+export function retagShadowHookUncompared(): i32 {
+  let n = 0
+  for k in retagHookAt.keys() {
+    if !(retagHookUsed.get(k) ?? false) { n = n + 1 }
+  }
+  return n
+}
 
 // Notes value `key`, of type `src`, coerced at node `ix` of instance `fnIx`: where the checker's
 // per-node rows retag it (`emitMapRetagTail`), the pairs they write, which its delivery compares.
@@ -406,6 +432,7 @@ export function retagShadowHook(key: string, src: i32, ix: i32, fnIx: i32) {
   retagHookSrc.set(nk, src)
   retagHookToday.set(nk, today)
   retagHookAt.set(nk, today)
+  retagHookNode.set(key, nk)
   return 0
 }
 
@@ -426,6 +453,7 @@ export function retagShadowDelivery(
   const k = if retagHookSrc.has(key) { key } else { retagNodeKey(ix, fnIx) }
   const src = retagHookSrc.get(k) ?? -1
   if src < 0 { return retagShadowNote("delivery", ix, vt, dst, "-") }
+  retagHookUsed.set(retagHookNode.get(k) ?? k, true)
   return retagShadowNote("delivery", ix, src, dst, retagHookToday.get(k) ?? "-")
 }
 
@@ -444,6 +472,7 @@ function retagLeafToday(ix: i32, fnIx: i32): string {
       for x in valueTailLeaves(n.binRight) { work.push(x) }
     }
     const t = retagHookAt.get(retagNodeKey(l, fnIx)) ?? "-"
+    if t != "-" { retagHookUsed.set(retagNodeKey(l, fnIx), true) }
     if t != "-" {
       for x in retagSplit(t) {
         let has = false
@@ -521,6 +550,7 @@ export function retagShadowBox(
   if arm == "narrowBox" && p.hbKind >= 0 && p.hbKind < uTags.length {
     today = "*>" + i32ToStr(uTags[p.hbKind])
   }
+  if hs >= 0 { retagHookUsed.set(retagHookNode.get(key) ?? key, true) }
   // A retagged value boxed at its own type owes nothing there; its delivery is compared.
   if hs >= 0 && tySame(hs, uTy) { return 0 }
   if hs >= 0 && today == "-" { today = retagHookToday.get(key) ?? "-" }
@@ -545,12 +575,17 @@ export function retagShadowNote(
   today: string,
 ) {
   retagShadowSeen = retagShadowSeen + 1
+  if src >= 0 && dst >= 0 && !tySame(src, dst) {
+    retagShadowApart = retagShadowApart + 1
+  }
   const f: i32[] = []
   const t: i32[] = []
+  retagPairClash = false
   unionRetagOf(src, dst, f, t)
   const rule = retagPairsText(f, t)
   const same = if today.length > 1 && today[0] == 42 { retagToTagsText(t) == today } else { rule == today }
-  if same { return 0 }
+  if same && !retagPairClash { return 0 }
+  const clash = if retagPairClash { " (the rules map one member to two arms)" } else { "" }
   retagShadowRows.push(
     where
       + " at node "
@@ -562,7 +597,8 @@ export function retagShadowNote(
       + ": today "
       + today
       + ", rule "
-      + rule,
+      + rule
+      + clash,
   )
   return 0
 }
