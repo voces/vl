@@ -184,7 +184,9 @@ interface Var { name: string; ty: Ty; mut: boolean }
 // never called where a loop or a closure could be walking that list.
 // `num`: a hole function whose one type variable stands for i32, f64 or string, the types `+`
 // takes; it has no declared spelling.
-interface TopFn { name: string; vars: string[]; ps: Ty[]; r: Ty; hole: boolean; pushy: boolean; num?: Ty[] }
+// `bare`: the parameters an erasure left unannotated (proposal `gen-erase`); their arguments type
+// themselves, as a hole function's do.
+interface TopFn { name: string; vars: string[]; ps: Ty[]; r: Ty; hole: boolean; pushy: boolean; num?: Ty[]; bare?: boolean[] }
 const NUM: Ty[] = [I32, F64, STR];
 const ARITH: Ty[] = [I32, F64];
 const numOk = (f: TopFn, s: Map<string, Ty>) => !f.num || f.vars.every((v) => !s.has(v) || f.num!.some((n) => tyEq(n, s.get(v)!)));
@@ -223,13 +225,16 @@ const KEYS = ["k0", "k1"];
 
 export class Gen {
   r: Rng;
+  // The erasure stream (proposal `gen-erase`): erasure decisions draw only from it, so a new class
+  // leaves the structure of every cell it does not erase in as it was.
+  er: Rng;
   n = 0;
   tags = new Set<string>();
   recs: { name: string; ty: Ty }[] = [];
   // The width family `P` < `W` < `C` (each adds a field) and the nominal `N`, when the program
   // declares them.
   fam: { P: Ty; W: Ty; C: Ty; N: Ty } | null = null;
-  constructor(seed: number) { this.r = new Rng(seed); }
+  constructor(seed: number) { this.r = new Rng(seed); this.er = new Rng((seed ^ 0x5bd1e995) | 0); }
   fresh(p: string): string { return `${p}${this.n++}`; }
   tag(t: string) { this.tags.add(t); }
 
@@ -484,9 +489,9 @@ export class Gen {
   path(sc: Scope, t: Ty, fuel: number, sub = false): Ex {
     // `sub`: the slot states its type, so a wider record of it may fill it.
     const fits = (u: Ty) => tyEq(u, t) || (sub && wider(u, t));
-    type P = { parts: Node[]; ty: Ty; pure: boolean; steps: string[]; mut: boolean; hole?: boolean };
+    type P = { parts: Node[]; ty: Ty; pure: boolean; steps: string[]; mut: boolean; hole?: boolean; bare?: boolean[] };
     let frontier: P[] = sc.vars.map((v) => ({ parts: [v.name], ty: v.ty, pure: true, steps: [], mut: v.mut }));
-    for (const f of this.callable(sc)) if (f.vars.length === 0) frontier.push({ parts: [f.name], ty: { k: "fn", ps: f.ps, r: f.r }, pure: true, steps: ["named"], mut: false, hole: f.hole });
+    for (const f of this.callable(sc)) if (f.vars.length === 0) frontier.push({ parts: [f.name], ty: { k: "fn", ps: f.ps, r: f.r }, pure: true, steps: ["named"], mut: false, hole: f.hole, bare: f.bare });
     const hits: P[] = frontier.filter((p) => fits(p.ty) && p.parts.length === 1 && !p.steps.length);
     // A generic function named as a value, instanced at the slot's function type.
     if (t.k === "fn" && !hasVar(t)) {
@@ -533,7 +538,7 @@ export class Gen {
         const f = srcTy as Ty & { k: "fn" };
         const args: Node[] = [];
         // A hole function's parameter states no type, so its argument cannot be an empty literal.
-        f.ps.forEach((pt, i) => args.push(...(i ? [", "] : []), this.expr(sc, pt, fuel - 1, !(src as P).hole)));
+        f.ps.forEach((pt, i) => args.push(...(i ? [", "] : []), ((src as P).bare?.[i] ? this.holeValueAt(sc, pt) : null) ?? this.expr(sc, pt, fuel - 1, !((src as P).hole || (src as P).bare?.[i]))));
         const callee = s.length === 1 && typeof s[0] === "string" && /^[\w.]+$/.test(s[0]) ? s : ["(", ...s, ")"];
         core = [...callee, "(", ...args, ")"];
       }
@@ -572,6 +577,35 @@ export class Gen {
 
   // The top-level functions callable here: a pushy one only outside loops and closures, and a call
   // of one makes the function being written pushy too.
+  // The parameter P1 retypes in `ps` (in place) as an instance of a hole function in scope, or -1.
+  p1Param(sc: Scope, ps: Ty[]): number {
+    const holes = sc.fns.filter((f) => f.hole && f.vars.length && !this.calling.has(f.name));
+    if (!holes.length || !this.er.chance(0.3)) return -1;
+    const f = holes[this.er.int(holes.length)];
+    const leaves = [I32, F64, STR, BOOL];
+    const s = new Map(f.vars.map((v) => { const ok = f.num ?? leaves; return [v, ok[this.er.int(ok.length)]] as [string, Ty]; }));
+    const at = subst({ k: "fn", ps: f.ps, r: f.r }, s);
+    if (hasVar(at)) return -1;
+    const i = this.er.int(ps.length);
+    ps[i] = at;
+    this.tag("erase:p1-retyped");
+    return i;
+  }
+
+  // Erasure P1's argument: a hole function named as a value at `t`, so the call fixes its instance
+  // through an unannotated parameter. Null when none unifies or the erasure stream declines.
+  holeValueAt(sc: Scope, t: Ty): Ex | null {
+    if (t.k !== "fn" || hasVar(t) || !this.er.chance(0.7)) return null;
+    const fits = sc.fns.filter((f) => {
+      if (!f.hole || !f.vars.length || this.calling.has(f.name)) return false;
+      const s = new Map<string, Ty>();
+      return unify({ k: "fn", ps: f.ps, r: f.r }, t, new Set(f.vars), s) && f.vars.every((v) => s.has(v)) && numOk(f, s);
+    });
+    if (!fits.length) return null;
+    this.tag("erase:p1-hole-arg");
+    return ex(t, [fits[this.er.int(fits.length)].name], null);
+  }
+
   callable(sc: Scope): TopFn[] {
     return sc.fns.filter((f) => !f.pushy || (!sc.inLoop && !sc.inLambda));
   }
@@ -591,10 +625,11 @@ export class Gen {
     try {
     f.ps.forEach((p, i) => {
       const pt = subst(p, s);
-      const loose = f.hole || f.vars.length > 0;
+      const loose = f.hole || f.vars.length > 0 || !!f.bare?.[i];
       // An unwritten `[]` handed where the parameter states no element: the instance's open list.
       // Its element reads at the read-only default (DECISIONS.md, D16272), so only an `i32[]` slot.
-      const arg = loose && pt.k === "list" && pt.e.k === "i32" && this.r.chance(0.5) ? (this.tag("empty:arg"), ex(pt, ["[]"], "[]")) : this.expr(sc, pt, fuel - 1, !loose);
+      const held = f.bare?.[i] ? this.holeValueAt(sc, pt) : null;
+      const arg = held ?? (loose && pt.k === "list" && pt.e.k === "i32" && this.r.chance(0.5) ? (this.tag("empty:arg"), ex(pt, ["[]"], "[]")) : this.expr(sc, pt, fuel - 1, !loose));
       args.push(...(i ? [", "] : []), arg);
     });
     } finally {
@@ -915,17 +950,23 @@ export class Gen {
     const name = this.fresh("f");
     const inner: Scope = child(sc, { frame: "fn", owned: new Set() });
     const ps: Ty[] = Array.from({ length: 1 + this.r.int(2) }, () => (this.r.chance(0.5) ? this.fnTy(sc, 1) : this.ty(sc, 1)));
+    // Erasure P1, from the erasure stream: one parameter retyped as an instance of a hole function
+    // in scope and left unannotated, so a call hands that function as a value and fixes its instance.
+    const forced = this.p1Param(sc, ps);
     const pn = ps.map((p) => { const n = this.fresh("x"); inner.vars.push({ name: n, ty: p, mut: false }); return n; });
     inner.fnCtx = { params: new Set(pn), pushy: false };
     const r: Ty = this.r.chance(0.5) ? this.fnTy(sc, 1) : this.ty(sc, 1);
     const body = this.block(inner, this.r.int(3), 2);
     body.stmts.push(ret(this.expr(inner, r, 2, false)));
     const hole = this.r.chance(0.4);
-    sc.fns.push({ name, vars: [], ps, r, hole, pushy: inner.fnCtx!.pushy });
+    // Erasure P1: a function-typed parameter left unannotated, typed by its calls' arguments.
+    const bare = ps.map((p, i) => i === forced || (!hole && p.k === "fn" && this.er.chance(0.5)));
+    sc.fns.push({ name, vars: [], ps, r, hole, pushy: inner.fnCtx!.pushy, ...(bare?.some((b) => b) ? { bare } : {}) });
+    if (bare?.some((b) => b)) this.tag("erase:p1");
     if (hasFn(r)) this.tag("holder:ret");
     if (ps.some(hasFn)) this.tag("holder:param");
     this.tag(hole ? "fn:hole-closed" : "fn:closed");
-    const declared: Node[] = [`function ${name}(${pn.map((n, i) => `${n}: ${tyStr(ps[i])}`).join(", ")}): ${tyStr(r)} `, body];
+    const declared: Node[] = [`function ${name}(${pn.map((n, i) => bare?.[i] ? n : `${n}: ${tyStr(ps[i])}`).join(", ")}): ${tyStr(r)} `, body];
     const holed: Node[] = [`function ${name}(${pn.join(", ")}) `, body];
     return { kind: "s", parts: declared, alt: holed, useAlt: hole, tag: "closed" };
   }
