@@ -25,14 +25,17 @@ function inc(x: i32): i32 { return x + 1 }   // trailing comment
 print(inc(1))                         // prints 2
 ```
 
-<a id="l2-2"></a>**L2.2** There are no block comments. `/*` is two operator tokens.
+<a id="l2-2"></a>**L2.2** There are no block comments: VL has one comment form. `/*` is refused, with a message
+saying to start each line with `//`.
+
+> Status: the refusal reads "expected an expression but found SLASH" (D18504).
 
 ```vl
-/* block */   // refused: expected an expression but found SLASH
+// diverges: D18504
+/* block */   // refused: VL has no block comments; start each line with `//`
 ```
 
-Open question: should `/* … */` be a comment, and if not, should the refusal say so? See
-[OPEN-QUESTIONS.md](OPEN-QUESTIONS.md) [§Q1](OPEN-QUESTIONS.md#q1).
+> Ruling: coordinator 2026-12-05 (OPEN-QUESTIONS Q1 (a)).
 
 ## 3. Identifiers and keywords
 
@@ -246,15 +249,17 @@ print(n)   // prints 3
 Where several tokens could match, the lexer takes the longest. The lone `?` is used only
 for an optional parameter (`b?: i32`). Their meanings are given in [expressions.md](expressions.md).
 
-The arrow of a function type and a lambda, and of a `match` arm, is `=` followed by `>`.
-It is not one token, so `= >` with a space between is accepted.
+The arrow of a function type and a lambda, and of a `match` arm, is the one token `=>`. `= >`
+with a space between is refused, as `= =` is.
+
+> Status: `=>` is lexed as `=` then `>`, so `= >` is accepted (D18503).
 
 ```vl
-const f = (x: i32): i32 = > x + 1
-print(f(1))   // prints 2
+// diverges: D18503
+const f = (x: i32): i32 = > x + 1   // refused: expected an expression but found `>`
 ```
 
-> Open question (Q6): should `=>` be one token, so that `= >` is refused?
+> Ruling: coordinator 2026-12-05 (OPEN-QUESTIONS Q6 (a)).
 
 <a id="l9-2"></a>**L9.2** `===` and `!==` are not tokens yet.
 

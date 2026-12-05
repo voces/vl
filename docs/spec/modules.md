@@ -474,8 +474,12 @@ export function isOdd(n: i32): boolean { if n == 0 { false } else { isEven(n - 1
 print(isEven(10))
 ```
 
-Open question (Q12): should a cycle of modules that declare only types and functions be
-allowed, and in what order do the modules of such a cycle run?
+> Ruling: coordinator 2026-12-05 (OPEN-QUESTIONS Q12 (a)): every cycle is refused, for now.
+
+> Status: the rule to adopt when a consumer asks is OPEN-QUESTIONS Q12 (b): a cycle is allowed
+> when no module's top-level code in it reads a binding imported across the cycle, and its
+> modules run in the order the entry's imports first reach them. Adopting it changes no program
+> that compiles today.
 
 ## <a id="m7"></a>M7. Inference across modules
 

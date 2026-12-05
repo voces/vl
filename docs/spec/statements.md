@@ -278,9 +278,9 @@ for i in 0 to n { print(i) }   // refused: for-range bounds must be i32, got i32
 ```
 
 <a id="s5-3"></a>**S5.3** A range whose bounds and step are all constants, and whose direction contradicts
-its step, is refused, and so is a constant step of 0. `a to a` runs once. `a until a`
-runs zero times and is not refused. A range computed at run time that cannot run runs zero
-times.
+its step, is refused, and so is a constant step of 0. Nothing else about a range is refused:
+`a to a` runs once, and an empty constant range such as `a until a` runs zero times. A range
+computed at run time that cannot run runs zero times.
 
 ```vl
 for i in 3 to 0 { print(i) }   // refused: this range never runs: `3 to 0` counts up (step 1) from a start above its end
@@ -293,10 +293,13 @@ print("done")   // prints done
 ```
 
 > Ruling: [DECISIONS.md §"A CONSTANT range that cannot run is refused; a computed one still
-> runs zero times"](../../DECISIONS.md#a-constant-range-that-cannot-run-is-refused-a-computed-one-still-runs-zero-times-d1588-2026-09-04) (D1588, 2026-09-04).
+> runs zero times"](../../DECISIONS.md#a-constant-range-that-cannot-run-is-refused-a-computed-one-still-runs-zero-times-d1588-2026-09-04) (D1588, 2026-09-04);
+> coordinator 2026-12-05 (OPEN-QUESTIONS Q9 (b)), `a until a` is accepted.
 
-Open question (Q9): should a constant `a until a`, which never runs, be refused like
-`3 to 0`?
+```vl
+for i in 2 until 2 { print(i) }
+print("done")   // prints done
+```
 
 <a id="s5-4"></a>**S5.4** A range's variable is a fresh binding for each iteration. The body may assign it,
 and the next iteration steps from the assigned value.

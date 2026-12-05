@@ -14910,3 +14910,21 @@ the options and witnesses there. The owner may overrule any of them.
   over `boolean`. Not built: both are parse errors today (D18502), and the work is queued behind
   the generalisation work, per the owner's direction against additional features. Spec: types.md
   T3.2.
+
+## OPEN-QUESTIONS batch 2: four spec questions (coordinator rulings, 2026-12-05)
+
+The spec's open questions Q12, Q9, Q6 and Q1, ruled on the options and witnesses in
+`docs/spec/OPEN-QUESTIONS.md`. The owner may overrule any of them.
+
+* **Q12 (a): every import cycle is refused, for now.** Option (b), a cycle allowed when no
+  module's top-level code in it reads a binding imported across the cycle, with its modules run
+  in the order the entry's imports first reach them, is the rule to adopt when a consumer asks;
+  adopting it changes no program that compiles. Spec: modules.md M6.2.
+* **Q9 (b): a constant `a until a` is accepted** and runs zero times. Only a contradicted
+  direction (D1588) or a zero step is refused: D1588 refuses a confidently wrong order and names
+  the fix, and an empty range has neither. Spec: statements.md S5.3.
+* **Q6 (a): `=>` is one token**, so `= >` is refused as `= =` is. Every other multi-character
+  operator is one token. Today the space is accepted (D18503). Spec: lexical.md L9.1.
+* **Q1 (a): line comments only.** `/*` is refused with "VL has no block comments; start each line
+  with `//`"; today's "expected an expression but found SLASH" is the defect (D18504). Spec:
+  lexical.md L2.2.

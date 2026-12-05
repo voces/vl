@@ -20,10 +20,6 @@ whose fix takes a different shape under different options.
 | # | question | recommendation | blocked rows |
 | --- | --- | --- | --- |
 | 1 | [Q2](#q2-does-is-a-hold-of-a-record-with-more-fields-than-a) Does `is A` hold of a record with more fields than `A`? | (a) width fits, so every value entering the union answers a test | none |
-| 2 | [Q12](#q12-import-cycles) Import cycles | (a) keep refusing every cycle, for now | none |
-| 3 | [Q9](#q9-a-constant-a-until-a) A constant `a until a` | (b) keep accepting it | none |
-| 4 | [Q6](#q6-the-arrow--as-one-token) The arrow `=>` as one token | (a) one token | none |
-| 5 | [Q1](#q1-block-comments) Block comments | (a) line comments only, with a dedicated refusal | none |
 
 Why this order:
 - Q2: today `is` answers by the arm a value enters at, so a record that fits no arm exactly
@@ -47,9 +43,14 @@ destination that names its element type is refused. D1832 is closed.
 [Q5](#q5-boolean-and-negative-integer-literal-types) were ruled by the coordinator on 2026-12-05;
 each section names the option and the rule it became.
 
+[Q12](#q12-import-cycles), [Q9](#q9-a-constant-a-until-a), [Q6](#q6-the-arrow--as-one-token) and
+[Q1](#q1-block-comments) were ruled by the coordinator on 2026-12-05, the same way.
+
 ## <a id="q1"></a>Q1. Block comments
 
 Raised by [lexical.md §L2.2](lexical.md#l2-2).
+
+**Resolved 2026-12-05: (a), coordinator ruling.** Line comments only; `/*` is refused with "VL has no block comments; start each line with `//`" ([lexical.md L2.2](lexical.md#l2-2), D18504).
 
 **Today.** `/* … */` is not a comment. The lexer reads `/` and `*` as operators, and the
 parser refuses the line with a message that does not mention comments:
@@ -264,6 +265,8 @@ an odd gap.
 
 Raised by [lexical.md §L9.1](lexical.md#l9-1).
 
+**Resolved 2026-12-05: (a), coordinator ruling.** `=>` is one token, so `= >` is refused as `= =` is ([lexical.md L9.1](lexical.md#l9-1), D18503).
+
 **Today.** `=>` is lexed as `=` then `>`, so a space between them is accepted in a lambda,
 a function type and a `match` arm:
 
@@ -384,6 +387,8 @@ refuses nothing a program needs, since every call it refuses has an order that i
 ## <a id="q9"></a>Q9. A constant `a until a`
 
 Raised by [statements.md §S5.3](statements.md#s5-3).
+
+**Resolved 2026-12-05: (b), coordinator ruling.** `a until a` is accepted and runs zero times; only a contradicted direction (D1588) or a zero step is refused ([statements.md S5.3](statements.md#s5-3)).
 
 **Today.** A constant range whose direction contradicts its step is refused (D1588), and
 `a to a` runs once. `a until a` runs zero times, and nothing reports it: its bounds do not
@@ -540,6 +545,8 @@ call to one lowers to inline instructions and never reaches a declaration.
 ## <a id="q12"></a>Q12. Import cycles
 
 Raised by [modules.md §M6.2](modules.md#m6-2).
+
+**Resolved 2026-12-05: (a), coordinator ruling.** Every import cycle is refused for now; (b) is recorded as the rule to adopt when a consumer asks, and adopting it changes no compiling program ([modules.md M6.2](modules.md#m6-2)).
 
 **Today.** Every import cycle is refused, including one between modules that declare only
 functions or only types:
