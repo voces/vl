@@ -109,7 +109,7 @@ path that still decides part of the fact), **planned** (a proposal).
 | [`eq-plan`](proposals/eq-plan.md) | `==` is decided by one plan per type that checker and emitter both read | planned |
 | [`list-elem-fact`](proposals/list-elem-fact.md) | every class of list allocations is "none yet" or the join of its writes, decided once | planned |
 | [`op-admission`](proposals/op-admission.md) | an operation is admitted by one structural relation over a type's shape | planned |
-| [`place-sig`](proposals/place-sig.md) | each class of function-holding places has one signature set, known at check | planned |
+| [`place-sig`](proposals/place-sig.md) | each class of function-holding places, per instance, has one member set decided at check | planned |
 | [`views`](proposals/views.md) | a value stored at one row and read at another goes through a view, never a copy | planned |
 | [`place-solve`](proposals/place-solve.md) | every un-annotated place's type is solved from all its writes before any reader | planned |
 | [`reach-writes`](proposals/reach-writes.md) | a read of a re-pointed binding sees only the writes that reach it | planned |
@@ -148,6 +148,11 @@ program compiled by the previous seed.
 - **Proposals.** A planned mechanism is a page in [`proposals/`](proposals/README.md). On
   acceptance it becomes a level-1 page and a row above; on rejection it is deleted, with the
   reason in `DECISIONS.md`.
+- **Review.** A change that names a mechanism, or edits a page here, gets a pass from the
+  `architecture-reviewer` agent (`.claude/agents/architecture-reviewer.md`): invariant stated,
+  producers and readers named, the prevented class named, no per-spelling arms, the page edited
+  in place. Its calibration is measured in
+  [`docs/internals/review-calibration.md`](../internals/review-calibration.md).
 - **Rows.** An inventory row's `Mechanism:` line names one id from the table above (or proposes
   one), so `vl run scripts/inventory/ls.vl -- --status open --by-mechanism` counts the open defects against each
   mechanism. Owners and order are in `ROADMAP.md`.
