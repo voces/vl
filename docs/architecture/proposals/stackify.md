@@ -41,7 +41,7 @@ Operands evaluated in a different order from the source, or a lowering that cann
   always the right-hand side of its own `let`. It defines every target (a call's receiver and
   callee, an assignment's place) before the operands that follow it (spec E10.1); a target whose
   reader writes it after them is held in a local of its own, as a late push's receiver is
-  (`compiler/ir_build.vl:pushLateRhs`).
+  (`compiler/ir_build.vl:pushLateRhs`), except where the gap below reads it from its variable.
 
 ## How it would be built
 
@@ -64,6 +64,12 @@ makes, and names the step that deletes it.
 - **Legacy tails re-read temps.** A legacy writer that re-derives a temp from its definition
   keeps it at its use on the next try (`compiler/ir_lower.vl:tempsRetry`). Deleted when those tails
   are IR-owned.
+- **A push receiver kept in its own variable's local is read after the value.**
+  `compiler/ir_lower_ref.vl:lowerPush` skips the builder's receiver operand and appends through the
+  variable's local, and decides a late push from the argument (`exprPopBits`) rather than the plan;
+  `compiler/ir_build.vl:pushRhs` keeps such a receiver at its use unless
+  `compiler/ir_build.vl:pushValueAssignsRecv` finds the value assigning it, at the top level only.
+  Deleted when `lowerPush` reads `lpV` in every branch.
 - **A list push stages its receiver at the stack top.** `compiler/ir_stackify.vl:skPushReads`
   restates that a push sets the receiver it takes from the stack into its stage slot at once
   (`compiler/wasmEmit.vl:stageListRecvTail`), so the valued statements' outs pending above a
