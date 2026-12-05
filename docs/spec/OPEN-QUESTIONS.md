@@ -7,6 +7,8 @@ with a recommendation. The spec states only today's behaviour until the question
 The coordinator rules (CLAUDE.md §Rulings); the owner may overrule. A ruled question moves to
 `DECISIONS.md`, naming who ruled, and the chapter's `Open question:` line becomes a `Ruling:`
 line.
+An owner note that is not put for a ruling may also be recorded here, marked as a note, with no
+options or recommendation.
 
 ## The questions in the order to rule them
 
@@ -17,39 +19,36 @@ once programs use them ([std.md §STD2.3](std.md#std2-3)), so they are cheapest 
 comes after that, and lexical spelling last. A **blocked row** is an open inventory row
 whose fix takes a different shape under different options.
 
-| # | question | recommendation | blocked rows |
-| --- | --- | --- | --- |
-| 1 | [Q3](#q3-a-list-literal-of-bare-null) A list literal of bare `null` | in `docs/internals/open-rulings.md` §D1832 | D1832 |
-| 2 | [Q2](#q2-does-is-a-hold-of-a-record-with-more-fields-than-a) Does `is A` hold of a record with more fields than `A`? | (a) width fits, so every value entering the union answers a test | none |
-| 3 | [Q7](#q7-a-whole-number-float-literal-at-an-integer-type) A whole-number float literal at an integer type | (a) accept it everywhere, so rulings A and C both hold | none |
-| 4 | [Q13](#q13-a-literal-zero-integer-divisor) A literal-zero integer divisor | (a) an error | none |
-| 5 | [Q15](#q15-two-spellings-of-one-std-operation) Two spellings of one std operation | (c) keep same-name re-exports, retire `padLeft` with a targeted refusal | none |
-| 6 | [Q14](#q14-exports-that-their-own-module-disowns) Exports that their own module disowns | (b) exported but not promised (`stdSmoke` retired, owner 2026-12-05) | none |
-| 7 | [Q5](#q5-boolean-and-negative-integer-literal-types) Boolean and negative integer literal types | (b) both | none |
-| 8 | [Q12](#q12-import-cycles) Import cycles | (a) keep refusing every cycle, for now | none |
-| 9 | [Q9](#q9-a-constant-a-until-a) A constant `a until a` | (b) keep accepting it | none |
-| 10 | [Q6](#q6-the-arrow--as-one-token) The arrow `=>` as one token | (a) one token | none |
-| 11 | [Q1](#q1-block-comments) Block comments | (a) line comments only, with a dedicated refusal | none |
-
-Why this order:
-- Q3's row is already in open-rulings.md with its options.
-- Q2: today `is` answers by the arm a value enters at, so a record that fits no arm exactly
-  can reach a branch narrowed to the wrong type under (b). Ruling it closes the reading D3885
-  left open.
-- Q7 and Q13 are cases where the checker answers one program two ways.
+No question is waiting for a ruling.
 
 **Resolved.** [Q8](#q8-a-positional-argument-after-a-named-one), a positional argument after
-a named one, was ruled on 2026-10-11 as (b), amended (Kotlin 1.4). D4061 tracks the checker
-catching up.
+a named one, was ruled on 2026-10-11 as (b), amended (Kotlin 1.4); D4061 is closed.
 
 [Q4](#q4-two-record-arms-with-the-same-field-names-and-no-literal-field-to-tell-them-apart),
 [Q10](#q10-does-x--l-narrow-a-literal-union) and
 [Q11](#q11-declaring-a-name-an-ambient-name-has) were ruled on 2026-10-12 as (c), (a) and
-(b). D4059 is built; D4056 and D4066 await the build.
+(b). D4059, D4056 and D4066 are closed.
+
+[Q3](#q3-a-list-literal-of-bare-null), a list literal of bare `null`, was ruled on
+2026-10-12 as (a), by the owner (open-rulings.md §D1832): a list of only `null` with no
+destination that names its element type is refused. D1832 is closed.
+
+[Q7](#q7-a-whole-number-float-literal-at-an-integer-type), [Q13](#q13-a-literal-zero-integer-divisor),
+[Q15](#q15-two-spellings-of-one-std-operation), [Q14](#q14-exports-that-their-own-module-disowns) and
+[Q5](#q5-boolean-and-negative-integer-literal-types) were ruled by the coordinator on 2026-12-05;
+each section names the option and the rule it became.
+
+[Q12](#q12-import-cycles), [Q9](#q9-a-constant-a-until-a), [Q6](#q6-the-arrow--as-one-token) and
+[Q1](#q1-block-comments) were ruled by the coordinator on 2026-12-05, the same way.
+
+[Q2](#q2-does-is-a-hold-of-a-record-with-more-fields-than-a) was ruled by the owner on 2026-12-05
+as (a), width fits; D18523 holds the compiler change.
 
 ## <a id="q1"></a>Q1. Block comments
 
 Raised by [lexical.md §L2.2](lexical.md#l2-2).
+
+**Resolved 2026-12-05: (a), coordinator ruling.** Line comments only; `/*` is refused with "VL has no block comments; start each line with `//`" ([lexical.md L2.2](lexical.md#l2-2), D18504).
 
 **Today.** `/* … */` is not a comment. The lexer reads `/` and `*` as operators, and the
 parser refuses the line with a message that does not mention comments:
@@ -91,6 +90,8 @@ the message, not the missing feature.
 
 Raised by [types.md §T3.4](types.md#t3-4).
 
+**Resolved 2026-12-05: (a), owner ruling.** Width fits: `x is A` holds of any record value assignable to `A`, and narrowing removes every arm assignable to `A` ([types.md T3.4](types.md#t3-4), D18523).
+
 **Today.** `is` answers by the arm at which the value enters the union, and a value enters at
 its own record type. A record delivered to a narrower record binding keeps its own type
 ([types.md §T4.6](types.md#t4-6), D4054), so the binding's annotation does not decide the arm:
@@ -119,7 +120,8 @@ not the declaration it was built from. Its witness is a contained literal domain
 (`{x: i32}` against `{x: 1 | 2}`). It does not say whether a value with extra fields fits
 a record type with fewer.
 
-**(a) Width fits.** Any value with `A`'s fields is an `A`, matching assignability. Both
+**(a) Width fits.** Any value with `A`'s fields is an `A`, matching assignability, which
+will include read-only fields ([types.md §T4.9](types.md#t4-9)). Both
 calls print `1`, and the `B` arm is reachable only when it is tested first. The
 contained-arm hint (`contained-arm-is-test`) would fire on `is A` here.
 
@@ -146,14 +148,13 @@ recommendation of (b) rested on "(b) is today's behaviour", which `a2` shows is 
 
 ## <a id="q3"></a>Q3. A list literal of bare `null`
 
-Raised by [types.md §T6.1](types.md#t6-1). Already filed as D1832. Its options and recommendation are in
-`docs/internals/open-rulings.md` §D1832, and are not repeated here.
+Raised by [types.md §T6.1](types.md#t6-1).
 
-**Today.** `vl check` accepts the program and the build fails:
+**Resolved 2026-10-12: (a), owner ruling** (`docs/internals/open-rulings.md` §D1832). A list
+of only `null` that no destination gives an element type is refused:
 
 ```vl
-const e = [null]
-print(e.length)   // passes vl check; the build fails: bare null needs a struct-typed context
+const e = [null]   // refused: a list of only `null` has no element type; annotate it
 ```
 
 ## <a id="q4"></a>Q4. Two record arms with the same field names and no literal field to tell them apart
@@ -230,6 +231,8 @@ a refusal of a type that can be used without the test.
 
 Raised by [types.md §T3.2](types.md#t3-2).
 
+**Resolved 2026-12-05: (b), as the design, coordinator ruling.** Boolean and negated integer literal types, with `match` exhaustive over `boolean`; not yet built ([types.md T3.2](types.md#t3-2), D18502).
+
 **Today.** `true` and `false` are not types, and `match` does not take them as patterns. A
 negative integer literal type is a parse error.
 
@@ -263,6 +266,8 @@ an odd gap.
 
 Raised by [lexical.md §L9.1](lexical.md#l9-1).
 
+**Resolved 2026-12-05: (a), coordinator ruling.** `=>` is one token, so `= >` is refused as `= =` is ([lexical.md L9.1](lexical.md#l9-1), D18503).
+
 **Today.** `=>` is lexed as `=` then `>`, so a space between them is accepted in a lambda,
 a function type and a `match` arm:
 
@@ -285,6 +290,8 @@ spelling helps no author, and `vl fmt` would have to normalise it.
 ## <a id="q7"></a>Q7. A whole-number float literal at an integer type
 
 Raised by [types.md §T2.4](types.md#t2-4).
+
+**Resolved 2026-12-05: (b), coordinator ruling.** A float-spelled literal never reaches an integer type implicitly, applying the owner's 2026-12-05 ruling that a binding keeps its kind; it supersedes ruling A's whole-number float at an integer type ([types.md T2.4](types.md#t2-4), D18499).
 
 **Today.** The same literal is refused when written in place and accepted when it is read
 through a `const` or computed in a constant expression:
@@ -328,13 +335,13 @@ exactness rule still refuses every literal that has a fraction.
 
 Raised by [expressions.md §E11.2](expressions.md#e11-2).
 
-**Resolved 2026-10-11: (b), amended** — a committee on the owner's delegation, 2–1. A
+**Resolved 2026-10-11: (b), amended** — a coordinator ruling (a committee, 2–1). A
 positional argument may follow named ones only when every named argument before it sits in
 its own parameter position (Kotlin 1.4). Naming a parameter that a positional argument
 already filled is refused ("given twice"). The method-call receiver counts as position 0.
 A positional argument always lands at its written index. (a) was not chosen because it would
 break 11 diderven calls (`src/craft/recipes.vl`) whose in-position labels (b) also checks.
-[DECISIONS.md §"A positional argument lands at its written index"](../../DECISIONS.md#a-positional-argument-lands-at-its-written-index-q8-committee-on-owner-delegation-2026-10-11); the checker lags (D4061).
+[DECISIONS.md §"A positional argument lands at its written index"](../../DECISIONS.md#a-positional-argument-lands-at-its-written-index-q8-coordinator-ruling-2026-10-11); the checker lags (D4061).
 The text below is the question as it was put.
 
 **Today.** Named arguments bind first. Positional arguments then fill the parameters that
@@ -381,6 +388,8 @@ refuses nothing a program needs, since every call it refuses has an order that i
 ## <a id="q9"></a>Q9. A constant `a until a`
 
 Raised by [statements.md §S5.3](statements.md#s5-3).
+
+**Resolved 2026-12-05: (b), coordinator ruling.** `a until a` is accepted and runs zero times; only a contradicted direction (D1588) or a zero step is refused ([statements.md S5.3](statements.md#s5-3)).
 
 **Today.** A constant range whose direction contradicts its step is refused (D1588), and
 `a to a` runs once. `a until a` runs zero times, and nothing reports it: its bounds do not
@@ -538,6 +547,8 @@ call to one lowers to inline instructions and never reaches a declaration.
 
 Raised by [modules.md §M6.2](modules.md#m6-2).
 
+**Resolved 2026-12-05: (a), coordinator ruling.** Every import cycle is refused for now; (b) is recorded as the rule to adopt when a consumer asks, and adopting it changes no compiling program ([modules.md M6.2](modules.md#m6-2)).
+
 **Today.** Every import cycle is refused, including one between modules that declare only
 functions or only types:
 
@@ -591,6 +602,8 @@ the rule to adopt, and its order rule is the one [M6.1](modules.md#m6-1) already
 
 Raised by [diagnostics.md §D6.4](diagnostics.md#d6-4).
 
+**Resolved 2026-12-05: (a), coordinator ruling.** A literal-zero integer divisor is an error everywhere, as `step 0` is ([diagnostics.md D6.4](diagnostics.md#d6-4), D18501).
+
 **Today.** When both operands are constant, `10 / 0` is an error (`division by zero in a
 constant expression`), and the `divide-by-zero` warning is reported beside it. When the dividend is not constant, `a / 0` and `a % 0` get the
 `divide-by-zero` warning, the program builds, and it traps when the division runs. ROADMAP
@@ -627,8 +640,9 @@ program that wants to stop has `__trap__` and a `never` function ([statements.md
 
 Raised by [std.md](std.md) [§STD3](std.md#std3).
 
-**Closed in part (owner, 2026-12-05): the `stdSmoke` half.** `std:seed` and its `stdSmoke`
-are retired. The owner: "std:seed seems useless now?". The `vlt*` half stays open.
+**Resolved 2026-12-05.** The `stdSmoke` half was closed by the owner, who retired `std:seed`
+("std:seed seems useless now?"). The `vlt*` half: (b), coordinator ruling: the runner protocol
+is exported but outside the contract ([std.md STD3.4](std.md#std3-4)).
 
 **Today.** One std module exports names whose header says they are not for users.
 `std:test`'s header says "The `vlt*` exports at the bottom are the runner's protocol, not
@@ -671,6 +685,8 @@ against [M1.2](modules.md#m1-2)'s decided two-level rule; (b) avoids it.
 
 Raised by [std.md](std.md) [§STD3](std.md#std3).
 
+**Resolved 2026-12-05: (c), coordinator ruling.** Same-name re-exports stay; `padLeft` is retired with a refusal naming `padStart` ([std.md STD3.2](std.md#std3-2)).
+
 **Today.** `std:fmt` exports `padLeft`, whose comment calls it "This module's older
 spelling of `std:str`'s `padStart`" and says "New code should reach for `padStart`".
 `std:fmt` also re-exports `join`, `repeat` and `split` from `std:str`; these are the same
@@ -711,3 +727,47 @@ costs nothing to keep. A second name is the duplicated surface the std review ru
 (`docs/internals/std-api-review.md` §2) asks to avoid, and `padLeft`'s own comment already
 points users away from it. With no deprecation mechanism, a targeted refusal is the only
 way to remove it, and it is cheaper before more callers exist.
+
+## <a id="q16"></a>Q16. Tuple types
+
+Raised by [types.md §T6.3](types.md#t6-3).
+
+**Status: [on demand].** Not scheduled. This is an owner note, not a ruling and not a question
+put for one: [T6.3](types.md#t6-3) stands, and nothing here changes a rule.
+
+**Today.** There are no tuples ([types.md §T6.3](types.md#t6-3), owner 2026-09-29 (B), "No
+tuple syntax"). A function returns several values as a record, and a spread fills only a rest
+parameter.
+
+```vl
+type MinMax = { lo: i32, hi: i32 }
+function minMax(xs: i32[]): MinMax {
+  let lo = xs[0]
+  let hi = xs[0]
+  for x in xs {
+    if x < lo { lo = x }
+    if x > hi { hi = x }
+  }
+  return { lo: lo, hi: hi }
+}
+const r = minMax([3, 1, 4])
+print(r.lo)   // prints 1
+print(r.hi)   // prints 4
+```
+
+**The owner's note, 2026-12-05.** "another reason for tuple types: storing params for a
+function. But we don't need to build it now". That is, a tuple as the type of a function's
+parameter list, so a call's arguments can be stored and applied later; compare TypeScript's
+`Parameters<F>` with a spread, and Rust's and Swift's tuples.
+
+**Reasons already on record.** "Another reason" points at earlier ones:
+- Several results from one call. The owner's ruling of 2026-09-29 (B) answered it with a record
+  and left the cost to the compiler: [DECISIONS.md §"`-O` inlines a small record's producer"](../../DECISIONS.md#-o-inlines-a-small-records-producer-2026-09-29--plumb-pl-057058-owner-ruling-b)
+  and [DECISIONS.md §"`-O` returns a small record's fields as multi-value"](../../DECISIONS.md#-o-returns-a-small-records-fields-as-multi-value-2026-10-04--sunpa-owner-ruling-b-d3625).
+- A spread into a fixed-arity call. It is refused because "VL has no tuple type, so a list's
+  length is never known at the call" (`docs/guide/collections-design.md`, "A spread only ever
+  fills a rest parameter"). The owner's note is the same gap seen from the other side.
+- Composite map keys, where a tuple is one option beside a struct key
+  (`docs/internals/collections-representation-design.md`, Q8 (b)).
+- List destructuring, which A-destructure (`docs/internals/open-rulings.md`) says the no-tuples
+  ruling bounds. Object and parameter destructuring are a separate open question there.

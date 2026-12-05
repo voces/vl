@@ -38,7 +38,7 @@ start of the check error.
 
 ```vl
 const x = 0x10 + 1
-print(x)   // prints 17
+print(x) // prints 17
 ```
 
 **Rulings.** A rule a ruling settled carries a `Ruling:` line. It names who ruled (the owner,
@@ -56,10 +56,15 @@ The ruling outranks every other source. Where `docs/guide/` or a design doc says
 the spec follows the ruling and the guide is out of date.
 
 **Status.** A rule the compiler does not yet follow carries a `Status:` line. It says what
-happens today and cites the open inventory row or `ROADMAP.md` item. The rule is still the
+happens today and cites the open inventory row or `ROADMAP.md` item. A std name a ruling retires
+is the one exception: its Status says only that it still imports, since the retirement is std
+work that goes through the std-api-reviewer agent ([std.md STD3.2](std.md#std3-2), [STD3.4](std.md#std3-4)). The rule is still the
 rule. The status line records the gap and does not relax the rule.
 
 > Status: `==` on two maps or two sets is refused today (D18495).
+
+A part of a rule marked **[planned]** is ruled and not built; the rule's `Status:` line says what
+happens today.
 
 **Open questions.** Where the sources are silent or disagree, the chapter writes
 `Open question:` and states what the compiler does today. The question is collected in
