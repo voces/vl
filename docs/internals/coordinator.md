@@ -25,14 +25,15 @@ Read those two and this page, then the lane table (below), before acting.
 2. Check each lane session with `list_sessions` and `get_session`. A session that is idle with its
    work merged is archived. A lane that is still running is told who the new coordinator is.
 3. Write a retro only when something measurably changed (latency, conflicts, CI minutes). Put it
-   in a PR body, or in a dated page under `docs/internals/` that no evergreen doc depends on.
+   in the PR body of the change it motivates, not in a page.
 
 ## Starting a lane
 
 - **A lane is one cloud session that owns one step or one PR family, and is short.** It ends after
   its step's box is ticked or after about eight merged PRs, with a handoff comment on #11060 (what
   landed, what is open, the next PR). No lane carries context across days.
-- Create it with `create_session` on the personal `vl` environment. Its setup script installs
+- Create it with `create_session` on the personal `vl` environment, with
+  `source_url: https://github.com/voces/vl` (without it the session has no checkout). Its setup script installs
   Deno, the npm tools, the prebuilt host (`scripts/fetch-host.sh`), the seed and the compiler. A
   lane that starts shallow runs `git fetch --unshallow origin` first. Use Sonnet for mechanical
   lanes (cleanup, test dedup, splits) and the default model for compiler and design lanes.
@@ -77,16 +78,15 @@ re-merges master only when GitHub reports a conflict (CLAUDE.md, "No catch-up re
 ## Rulings
 
 A lane asks; the coordinator answers in one message and records the answer where the rule lives:
-a design ruling in `decisions.d/<slug>.md`, a process ruling in the doc that holds the rule, a spec
-ruling as a `Ruling:` line. Each says who ruled. A rule a lane needs again belongs in that doc, not
+a language ruling as a `Ruling:` line with its reason, a mechanism ruling in its architecture page,
+a process ruling in the doc that holds the rule. Each says who ruled. A rule a lane needs again belongs in that doc, not
 in a reply. A new process rule lands with the script or test that enforces it; otherwise it is an
 observation in `working-rules-evidence.md`.
 
 ## Keeping the prime docs evergreen
 
 `CLAUDE.md`, `AGENTS.md`, `lane-brief.md` and this page state the current procedure only. A change of
-procedure edits them in place. Dated retros, measurements and superseded rules live in dated pages
-or `working-rules-evidence.md`, and a prime doc never defers to a dated page.
+procedure edits them in place and deletes what it replaces (no tombstones); the PR body is the record.
 
 ## Master CI and the revert discipline
 
@@ -141,10 +141,14 @@ in one docs PR (refactor notes go in the PR body: coordinator ruling, 2026-12-04
 
 ## Corpus files merge by cell
 
-The generated corpus files are written one cell per line:
-- `scripts/silent-sweep/distilled/baseline.jsonl`;
-- `scripts/silent-sweep/distilled/expected.jsonl`;
-- `distilled/named/sources.json`;
+The distilled baseline, index and sources are one file per cell, so two PRs that touch different
+cells touch different files and GitHub merges them with no driver (the driver never ran on
+GitHub's server-side merge, which is what reports a PR conflicted):
+- `scripts/silent-sweep/distilled/baseline.d/<cell>.json`;
+- `scripts/silent-sweep/distilled/expected.d/<cell>.json`;
+- `scripts/silent-sweep/distilled/named/sources.d/<set>.txt`.
+
+The files below are still written one cell per line:
 - the named-set JSON under `scripts/silent-sweep/census/`.
 
 `.gitattributes` names the `vlcells` merge driver for them, and `scripts/merge-cells.vl` merges them by cell key.
@@ -168,7 +172,7 @@ Without that line, git falls back to a text merge for these files, the old behav
 
 When such a merge conflicts in one of these files, run the driver yourself on the three stages, from the checkout root:
 
-    S=<your scratchpad>; P=scripts/silent-sweep/distilled/baseline.jsonl   # the conflicted path
+    S=<your scratchpad>; P=scripts/silent-sweep/census/<set>.json   # the conflicted path
     git show :1:$P > $S/base; git show :2:$P > $S/ours; git show :3:$P > $S/theirs
     scripts/vl-host/target/release/vl run scripts/merge-cells.vl -- $S/base $S/ours $S/theirs $P
     cp $S/ours $P && git add $P
