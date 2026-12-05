@@ -115,7 +115,8 @@ function mapProse(text: string, f: (prose: string) => string): string {
   return text.split(/(^```[^\n]*\n[\s\S]*?^```[^\n]*$)/m).map((part, i) => (i % 2 ? part : f(part))).join("");
 }
 
-const LINK = String.raw`\[(?:[^\]\\]|\\.)*\]\([^)\s]*\)|<a id="[^"]*"><\/a>`;
+// A link whose text may hold one level of brackets (`is T[]`), or an anchor.
+const LINK = String.raw`\[(?:[^\[\]\\]|\\.|\[[^\[\]]*\])*\]\([^)\s]*\)|<a id="[^"]*"><\/a>`;
 const KEEP = LINK + "|`[^`\\n]*`";
 const DEC = String.raw`DECISIONS\.md\s+§"([^"]+)"`;
 const ID = String.raw`[A-Z]{1,3}\d+\.\d+[a-z]?`;
@@ -184,6 +185,12 @@ export function problems(): string[] {
       if (r && r[1] !== `<a id="${anchorOf(r[2])}"></a>`) out.push(`${file}:${i + 1}: ${r[2]} has no anchor #${anchorOf(r[2])}`);
     });
   }
+  // The script is idempotent, and the spec is its fixed point: a second run changes nothing.
+  for (const { file, text } of specs) {
+    const once = rewrite(file, text, ids, heads);
+    if (rewrite(file, once, ids, heads) !== once) out.push(`${file}: a second run of the script changes it again (not idempotent)`);
+    else if (once !== text) out.push(`${file}: is not the script's output; run node scripts/spec-links.ts`);
+  }
   for (const { file, text } of specs) {
     mapProse(text, (prose) => {
       for (const m of prose.matchAll(/\]\(([^)\s]*)\)/g)) {
@@ -199,6 +206,7 @@ export function problems(): string[] {
           else if (frag && !anchors.get(f)!.has(frag)) out.push(`${file}: link to ${m[1]}: no such rule`);
         }
       }
+      if (prose.includes(")](")) out.push(`${file}: a link nested inside another link's text`);
       const loose = prose.replace(new RegExp(KEEP, "g"), "").replace(/^\*\*[A-Z]{1,3}\d+\.\d+[a-z]?\*\*/gm, "");
       for (const m of loose.matchAll(new RegExp(`(?<![\\w/.#-])(§?${ID}|§[A-Z]{1,3}\\d+)(?![\\w])`, "g"))) {
         const id = m[1].replace("§", "");
