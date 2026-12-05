@@ -59,7 +59,6 @@ const TABLE: Record<string, string> = {
   slotRowTyOf: "the record type a struct row stores, for the builder's slot reads",
   variantHeap: "the heap type of a variant row the caller already chose",
   sTy: "the string header heap type, one fixed row",
-  sFieldCount: "the number of fields each struct row lays out, for the layout-twin test of a field read's stored row",
 
   // A field within a row the caller already chose.
   sFieldIndex: "a field's index within a chosen struct row",
