@@ -7,6 +7,7 @@
 #
 # `$REPO` is owner/name; it needs `gh` and the range's history.
 # Kind: report
+# Siblings: scripts/goal-scoreboard.vl (a measurement of the tree it runs on; this reads the fuel master-fast already posted, measuring nothing)
 set -uo pipefail
 REPO="${REPO:?REPO is owner/name}"
 FROM="${1:?usage: fuel-series.sh <from> [to]}"
