@@ -1,0 +1,172 @@
+// `$VL_PLACE_SIG` (`place-sig`): the check-time place-class audit prints its rows only when asked,
+// and an unasked compile's output is byte-identical to one with no audit. Armed, a hole
+// parameter's call gets one member set per instance, and permuting the declarations does not
+// change a row (the classes are joined before any read).
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { indexOfFrom, join, replaceAll, split, startsWith } from "std:str"
+import { parseI32 } from "std:fmt"
+import { env, runIn, scratchDir, writeIn } from "./support/harness"
+
+const DECLS: string[] = [
+  "function inc(a) { return a + 1 }",
+  "function shout(s) { return s + \"!\" }",
+  "function apply(f, x) { return f(x) }",
+  "function pick(c: boolean) { return if c { inc } else { (a: i32) => a * 2 } }",
+]
+const USES = "print(apply(inc, 1))\nprint(apply(shout, \"hi\"))\nconst g = pick(true)\nprint(g(3))\n"
+
+type Res = { out: string, err: string, code: i32 }
+
+let serial = 0
+
+// `vl check --codegen` on `src` from the checkout root, `vars` in its environment.
+function checkCodegen(src: string, vars: string[]): Res {
+  const path = writeIn(scratchDir("place-sig-\{serial}"), "p.vl", src)
+  serial = serial + 1
+  const s = env("VL_STD")
+  const argv = ["env"]
+  for v in vars { argv.push(v) }
+  for a in [
+    env("VL_BIN"),
+    "check",
+    "--codegen",
+    "--compiler",
+    env("VL_COMPILER_WASM"),
+    path,
+  ] {
+    argv.push(a)
+  }
+  const r = runIn(s.slice(0, s.length - 4), argv)
+  return {
+    out: decodeUtf8Lossy(r.stdout),
+    err: replaceAll(decodeUtf8Lossy(r.stderr), path, "<p>"),
+    code: r.code,
+  }
+}
+
+function program(order: i32[]): string {
+  let out = ""
+  for i in order { out = out + DECLS[i] + "\n" }
+  return out + USES
+}
+
+function rowsOf(err: string): string[] {
+  const out: string[] = []
+  for l in split(err, "\n") {
+    if startsWith(l, "[place-sig] ") { out.push(l) }
+  }
+  return out
+}
+
+// The integer after `key=` in `line`, or -1.
+function field(line: string, key: string): i32 {
+  const at = indexOfFrom(line, " " + key + "=", 0)
+  if at < 0 { return -1 }
+  const n = parseI32(
+    split(line.slice(at + key.length + 2, line.length), " ")[0],
+  )
+  if n is i32 { return n }
+  return -1
+}
+
+it("place sig: unset, no row and the same output as an explicit 0", () => {
+  const src = program([0, 1, 2, 3])
+  const unset = checkCodegen(src, [])
+  const zero = checkCodegen(src, ["VL_PLACE_SIG=0"])
+  if rowsOf(unset.err).length != 0 {
+    fail("want no [place-sig] row unset, got:\n" + unset.err)
+  }
+  if unset.out != zero.out || unset.err != zero.err || unset.code != zero.code {
+    fail(
+      "want byte-identical output unset and at 0\n"
+        + unset.err
+        + "\nvs\n"
+        + zero.err,
+    )
+  }
+})
+
+it("place sig: a hole parameter's call has one member set per instance", () => {
+  const on = checkCodegen(program([0, 1, 2, 3]), ["VL_PLACE_SIG=1"])
+  const off = checkCodegen(program([0, 1, 2, 3]), [])
+  if on.out != off.out || on.code != off.code {
+    fail("want the same stdout and exit armed\n" + on.out + "\nvs\n" + off.out)
+  }
+  const rows = rowsOf(on.err)
+  if (
+    rows.length == 0
+    || field(rows[0], "calls") != 3
+    || field(rows[0], "instances") != 2
+  ) {
+    fail(
+      "want 3 value calls over 2 instances of apply, got:\n" + join(rows, "\n"),
+    )
+  }
+  const want = [
+    "narrower apply f: today={inc,shout} setOf={inc}",
+    "narrower apply f: today={inc,shout} setOf={shout}",
+  ]
+  for w in want {
+    let seen = false
+    for r in rows {
+      if r.includes(w) { seen = true }
+    }
+    if !seen { fail("want a row `" + w + "`, got:\n" + join(rows, "\n")) }
+  }
+})
+
+it("place sig: permuting the declarations gives the same rows", () => {
+  const a = rowsOf(checkCodegen(program([0, 1, 2, 3]), ["VL_PLACE_SIG=1"]).err)
+  const b = rowsOf(checkCodegen(program([3, 2, 1, 0]), ["VL_PLACE_SIG=1"]).err)
+  const c = rowsOf(checkCodegen(program([2, 0, 3, 1]), ["VL_PLACE_SIG=1"]).err)
+  if (
+    a.length == 0
+    || join(a, "\n") != join(b, "\n")
+    || join(a, "\n") != join(c, "\n")
+  ) {
+    fail(
+      "want the same rows in every order, got:\n"
+        + join(a, "\n")
+        + "\n--\n"
+        + join(b, "\n")
+        + "\n--\n"
+        + join(c, "\n"),
+    )
+  }
+})
+
+// A receiver call spelled `?.` moves values as the `.` spelling does: a slot write, a slot read
+// and a method's parameter each keep the function handed through it.
+const OPT_CASES: string[][] = [
+  [
+    "function inc(a: i32) { return a + 1 }\nfunction dbl(a: i32) { return a * 2 }\nfunction mk(): ((a: i32) => i32)[] | null { return [inc] }\nconst fs = mk()\nfs?.push(dbl)\nif fs != null { print(fs[1](3)) }\n",
+    "fs[]: today={} setOf={dbl,inc}",
+  ],
+  [
+    "function inc(a: i32) { return a + 1 }\nfunction dbl(a: i32) { return a * 2 }\nfunction mk(): ((a: i32) => i32)[] | null { return [dbl] }\nconst fs = mk()\nconst g = fs?.pop() ?? inc\nprint(g(3))\n",
+    "g: today={} setOf={dbl,inc}",
+  ],
+  [
+    "type Box = { n: i32 }\nfunction inc(a: i32) { return a + 1 }\nfunction dbl(a: i32) { return a * 2 }\nfunction run(self: Box, f: (a: i32) => i32): i32 { return f(self.n) }\nfunction mk(): Box | null { return { n: 3 } }\nconst b = mk()\nprint(b?.run(dbl) ?? 0)\nconst c: Box = { n: 4 }\nprint(c.run(inc))\n",
+    "run f: today={} setOf={dbl,inc}",
+  ],
+  [
+    "type Box = { n: i32 }\nfunction dbl(a: i32) { return a * 2 }\nfunction run(self: Box, f: (a: i32) => i32): i32 { return f(self.n) }\nfunction mk(): Box | null { return { n: 3 } }\nconst b = mk()\nprint(b?.run(dbl) ?? 0)\n",
+    "run f: today={} setOf={dbl}",
+  ],
+]
+
+it("place sig: a `?.` receiver call moves values as `.` does", () => {
+  for c in OPT_CASES {
+    const rows = rowsOf(checkCodegen(c[0], ["VL_PLACE_SIG=1"]).err)
+    let seen = false
+    for r in rows {
+      if r.includes(c[1]) { seen = true }
+    }
+    if !seen {
+      fail("want a row with `" + c[1] + "`, got:\n" + join(rows, "\n"))
+    }
+  }
+})

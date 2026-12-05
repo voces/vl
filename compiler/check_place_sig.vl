@@ -1,0 +1,1211 @@
+// `check_place_sig.vl` — the check-time function place classes (`place-sig`): one class analysis
+// over every move in the program, joined before any read, whose `setOf` is the member set a held
+// function value may run. A place is per instance (an instance key from `ikCallKey`), never per
+// template. A move between two modules is cut: an imported binding or an exported function's
+// parameter is opaque. Built only when the host asks (`$VL_PLACE_SIG`); no reader yet.
+// Design: docs/architecture/proposals/place-sig.md.
+
+import {
+  ArrayLit,
+  AsExpr,
+  BinExpr,
+  Block,
+  BoolLit,
+  BreakStmt,
+  Call,
+  CharLit,
+  ContinueStmt,
+  ErrExpr,
+  FieldDef,
+  FieldInit,
+  ForIn,
+  ForRange,
+  FuncDecl,
+  Ident,
+  IfStmt,
+  ImportDecl,
+  Index,
+  IsExpr,
+  LetDecl,
+  LoopVar,
+  MatchExpr,
+  Member,
+  NullLit,
+  NumLit,
+  ObjLit,
+  OptMember,
+  P,
+  Param,
+  Paren,
+  Program,
+  RetStmt,
+  Spread,
+  StrLit,
+  TypeDecl,
+  TypeRef,
+  Unary,
+  UnionDecl,
+  WhileStmt,
+  declExported,
+  fnNameIsLambda,
+  i32ToStr,
+  nodeAt,
+  ufcsModOfNode,
+} from "./ast"
+import { instVecCalleeAt, instVecCount, instVecIxAt } from "./check_bind_rows"
+import {
+  builtinMethodOn,
+  callDeclFnIx,
+  callFnValueDecls,
+  recvTyOf,
+} from "./check_callee"
+import { crRows } from "./check_capture_rows"
+import { ikCallKey, ikGeneric } from "./check_inst_keys"
+import { CW_FR_MOD, cwBuildFrames, cwFrameOf } from "./check_write_scan"
+import { identDeclOf, memberDeclOf, methodFnOfDecl } from "./symbols"
+import {
+  T,
+  TyArray,
+  TyErr,
+  TyFunc,
+  TyLit,
+  TyMap,
+  TyNeg,
+  TyNullable,
+  TyObj,
+  TyPrim,
+  TyUnion,
+  TyVar,
+  tyAt,
+} from "./check_types"
+import {
+  PlaceClasses,
+  PlaceMembers,
+  freeze,
+  memberAdd,
+  members,
+  pcFind,
+  pcJoin,
+  pcKeySet,
+  pcKeyed,
+  pcKid,
+  pcKidSet,
+  pcKids,
+  pcNew,
+  pcNewPlace,
+  pmNew,
+} from "./place_class"
+
+// Place key tags: a binding, a function instance's result, an expression's value.
+const PS_BIND = 1
+const PS_RES = 2
+const PS_VAL = 3
+// Instance 0 is module scope and every function with one instance; 1 is an instance the check left
+// open, whose parameters are opaque.
+const PS_INST_PLAIN = 0
+const PS_INST_OPEN = 1
+// A method call whose callee the binder did not record and the walk will not guess.
+const PS_CALLEE_UNKNOWN = -3
+
+let PS: PlaceClasses = pcNew()
+let psScratch: i32[] = []
+// Members (kind `fn`, -1 for an opaque supplier) are frozen by class only once every move is joined.
+let PM: PlaceMembers = pmNew()
+let psOpaque: i32[] = []
+let psOpaqueWhy: string[] = []
+// Each argument handed to a call through a value, beside the callee's place: an opaque callee may
+// write anything into it.
+let psArgCallee: i32[] = []
+let psArgPlace: i32[] = []
+// The loops and labelled blocks being walked, innermost last: label and value place.
+let psLoopLabel: string[] = []
+let psLoopPlace: i32[] = []
+// Functions some call or value names; an empty set inside any other is dead code, not a miss.
+let psReached: {[i32]: boolean} = Map()
+// Method names some call the walk cannot name used; such a method's parameters are opaque.
+let psUnknownNames: {[string]: boolean} = Map()
+let psUnknownRows: string[] = []
+let psInstIx: {[string]: i32} = Map()
+let psInstCount = 2
+let psWalked: {[string]: boolean} = Map()
+let psWorkFn: i32[] = []
+let psWorkInst: i32[] = []
+// Per call node, the check's instance rows at it.
+let psRowsAt: {[i32]: i32[]} = Map()
+// The value calls met, with the callee's place.
+let psCallIx: i32[] = []
+let psCallPlace: i32[] = []
+let psCallInst: i32[] = []
+// Calls walked in a closed instance, whose open walk the audit leaves out.
+let psCallClosed: {[i32]: boolean} = Map()
+let psOpenCalls = 0
+let psDirect = 0
+let psBuiltin = 0
+let psWalks = 0
+let psRows: string[] = []
+let psArmed = false
+// The control: every function walked once, at one instance, so a member `setOf` lacks there is a
+// move the walk missed, never an instance split.
+let psTemplate = false
+
+function psKey(tag: i32, node: i32, inst: i32): i64 {
+  return ((tag as i64) * 8388608 + (node as i64)) * 2097152 + (inst as i64)
+}
+
+// The place for key (`tag`, `node`, `inst`), made on first use.
+function psPlace(tag: i32, node: i32, inst: i32): i32 {
+  const k = psKey(tag, node, inst)
+  const got = pcKeyed(PS, k)
+  if got >= 0 { return got }
+  const p = pcNewPlace(PS)
+  pcKeySet(PS, k, p)
+  return p
+}
+
+function psJoin(a: i32, b: i32) {
+  if a < 0 || b < 0 { return 0 }
+  psScratch = []
+  pcJoin(PS, a, b, psScratch)
+  return 0
+}
+
+// Slot `k` of `p`'s class, made on first use.
+function psKidOf(p: i32, k: string): i32 {
+  if p < 0 { return -1 }
+  const r = pcFind(PS, p)
+  const got = pcKid(PS, r, k)
+  if got >= 0 { return got }
+  const q = pcNewPlace(PS)
+  pcKidSet(PS, r, k, q)
+  return q
+}
+
+// Marks `p` opaque for reason `why`: `boundary` (the module cut), `open-instance` and
+// `open-member` (an instance the check left open), or a spelling the walker reads no move for
+// (`builtin-bare`, `builtin-result`, `value-call-empty`, `callee-not-fn`).
+function psOpaqueAt(p: i32, why: string) {
+  if p >= 0 {
+    psOpaque.push(p)
+    psOpaqueWhy.push(why)
+  }
+  return 0
+}
+
+function psInstOf(d: i32, key: string): i32 {
+  if key == "" || psTemplate { return PS_INST_PLAIN }
+  if key == "?" { return PS_INST_OPEN }
+  const s = i32ToStr(d) + ":" + key
+  const got = psInstIx[s] ?? -1
+  if got >= 0 { return got }
+  psInstIx[s] = psInstCount
+  psInstCount = psInstCount + 1
+  return psInstCount - 1
+}
+
+function psEnqueue(d: i32, inst: i32) {
+  const s = i32ToStr(d) + ":" + i32ToStr(inst)
+  if psWalked[s] ?? false { return 0 }
+  psWalked[s] = true
+  psWorkFn.push(d)
+  psWorkInst.push(inst)
+  return 0
+}
+
+// The instance a declaration's binding lives in: module scope is instance 0; a local lives in the
+// instance walking its frame (a lambda shares its enclosing instance).
+function psDeclInst(decl: i32, inst: i32): i32 {
+  const fr = if decl >= 0 && decl < cwFrameOf.length { cwFrameOf[decl] } else { CW_FR_MOD }
+  return if fr == CW_FR_MOD { PS_INST_PLAIN } else { inst }
+}
+
+// Member `m` (a function declaration or lambda, walked in instance `mi`) joins class `p`: its
+// parameters become the class's argument slots and its result the result slot.
+function psMember(p: i32, m: i32, mi: i32) {
+  memberAdd(PM, p, "fn", m)
+  const f = nodeAt(m)
+  if !(f is FuncDecl) { return 0 }
+  if mi == PS_INST_OPEN {
+    // A member whose instance or body is not walked: what it is handed and returns is opaque.
+    let k = 0
+    while k < f.fnParams.length {
+      psOpaqueAt(psKidOf(p, "a" + i32ToStr(k)), "open-member")
+      k = k + 1
+    }
+    psOpaqueAt(psKidOf(p, "r"), "open-member")
+    return 0
+  }
+  let i = 0
+  while i < f.fnParams.length {
+    psJoin(psKidOf(p, "a" + i32ToStr(i)), psPlace(PS_BIND, f.fnParams[i], mi))
+    i = i + 1
+  }
+  psJoin(psKidOf(p, "r"), psPlace(PS_RES, m, mi))
+  return 0
+}
+
+// The instance a member named as a value is walked in: one instance, or open for a declaration
+// with an instance per binding, whose binding a value position does not give.
+function psValueInst(d: i32): i32 {
+  return if ikGeneric(d) && !psTemplate { PS_INST_OPEN } else { PS_INST_PLAIN }
+}
+
+// Walks function `d`'s body in instance `inst`.
+function psWalkFn(d: i32, inst: i32) {
+  psWalks = psWalks + 1
+  const f = nodeAt(d)
+  if !(f is FuncDecl) { return 0 }
+  for pp in f.fnParams {
+    const bp = psPlace(PS_BIND, pp, inst)
+    if declExported(d) { psOpaqueAt(bp, "boundary") }
+    else if inst == PS_INST_OPEN { psOpaqueAt(bp, "open-instance") }
+    const pn = nodeAt(pp)
+    if pn is Param && pn.parDefault >= 0 {
+      psJoin(bp, psVal(pn.parDefault, inst, d))
+    }
+  }
+  if f.fnBody < 0 { return 0 }
+  const tail = psStmts(f.fnBody, inst, d)
+  psJoin(psPlace(PS_RES, d, inst), tail)
+  return 0
+}
+
+// Walks a block's statements; returns its tail value's place, or -1.
+function psStmts(b: i32, inst: i32, cur: i32): i32 {
+  const n = nodeAt(b)
+  if !(n is Block) { return psVal(b, inst, cur) }
+  let tail = -1
+  let prev = -1
+  let i = 0
+  while i < n.blkStmts.length {
+    const st = nodeAt(n.blkStmts[i])
+    // A `break` with a value delivers the statement just before it to the loop it leaves.
+    if st is BreakStmt && st.brkHasVal == 1 {
+      psJoin(psLoopTarget(st.brkLabel), prev)
+    }
+    const v = psStmt(n.blkStmts[i], inst, cur)
+    prev = v
+    tail = if i == n.blkStmts.length - 1 { v } else { -1 }
+    i = i + 1
+  }
+  return tail
+}
+
+// The value place of the innermost loop or labelled block a `break` to `label` leaves, or -1.
+function psLoopTarget(label: string): i32 {
+  let i = psLoopLabel.length - 1
+  while i >= 0 {
+    if label == "" || psLoopLabel[i] == label { return psLoopPlace[i] }
+    i = i - 1
+  }
+  return -1
+}
+
+// A `while` or labelled block: its value is its tail and every `break` value that leaves it.
+function psLoop(e: i32, n: WhileStmt, inst: i32, cur: i32): i32 {
+  const p = psPlace(PS_VAL, e, inst)
+  psVal(n.whileCond, inst, cur)
+  psLoopLabel.push(n.whileLabel)
+  psLoopPlace.push(p)
+  psJoin(p, psStmts(n.whileBody, inst, cur))
+  psLoopLabel.pop()
+  psLoopPlace.pop()
+  return p
+}
+
+// Walks one statement; returns its value's place when it is an expression, else -1.
+function psStmt(s: i32, inst: i32, cur: i32): i32 {
+  if s < 0 { return -1 }
+  const n = nodeAt(s)
+  if n is LetDecl {
+    const bp = psPlace(PS_BIND, s, psDeclInst(s, inst))
+    if n.letInit >= 0 { psJoin(bp, psVal(n.letInit, inst, cur)) }
+    // An importer may write an exported binding or its slots.
+    if declExported(s) { psOpaqueAt(bp, "boundary") }
+    return -1
+  }
+  if n is RetStmt {
+    if n.retArg >= 0 && cur >= 0 {
+      psJoin(psPlace(PS_RES, cur, inst), psVal(n.retArg, inst, cur))
+    }
+    return -1
+  }
+  if n is WhileStmt {
+    psLoop(s, n, inst, cur)
+    return -1
+  }
+  if n is ForRange {
+    psLoopLabel.push(n.frLabel)
+    psLoopPlace.push(-1)
+    psStmts(n.frBody, inst, cur)
+    psLoopLabel.pop()
+    psLoopPlace.pop()
+    return -1
+  }
+  if n is ForIn {
+    const it = psVal(n.fiIter, inst, cur)
+    const el = psKidOf(it, "[]")
+    if n.fiDecl1 >= 0 { psJoin(psPlace(PS_BIND, n.fiDecl1, inst), el) }
+    if n.fiDecl2 >= 0 { psJoin(psPlace(PS_BIND, n.fiDecl2, inst), el) }
+    // A `for` has no value; a `break` inside it leaves it, not an enclosing block.
+    psLoopLabel.push(n.fiLabel)
+    psLoopPlace.push(-1)
+    psStmts(n.fiBody, inst, cur)
+    psLoopLabel.pop()
+    psLoopPlace.pop()
+    return -1
+  }
+  if n is FuncDecl && n.fnName != "" {
+    // A nested named function is a member of its own binding. One with an instance per binding
+    // is walked per instance, as a top-level one is; any other shares the instance walking it.
+    if ikGeneric(s) {
+      psMember(psPlace(PS_BIND, s, inst), s, PS_INST_OPEN)
+      psEnqueue(s, PS_INST_OPEN)
+    } else {
+      psMember(psPlace(PS_BIND, s, inst), s, inst)
+      psWalkFn(s, inst)
+    }
+    return -1
+  }
+  return psVal(s, inst, cur)
+}
+
+// Walks expression `e` in instance `inst` of function `cur`; returns its value's place, or -1 for
+// a value no move tracks.
+function psVal(e: i32, inst: i32, cur: i32): i32 {
+  if e < 0 || e >= P.nodes.length { return -1 }
+  const n = nodeAt(e)
+  match n {
+    Paren => {
+      return psVal(n.parInner, inst, cur)
+    }
+    AsExpr => {
+      return psVal(n.asObj, inst, cur)
+    }
+    Ident => {
+      return psIdent(e, inst)
+    }
+    FuncDecl => {
+      const p = psPlace(PS_VAL, e, inst)
+      psMember(p, e, inst)
+      psWalkFn(e, inst)
+      return p
+    }
+    Call => {
+      return psCall(e, n, inst, cur)
+    }
+    Member => {
+      return psKidOf(psVal(n.memObj, inst, cur), "f:" + n.memProp)
+    }
+    OptMember => {
+      return psKidOf(psVal(n.omObj, inst, cur), "f:" + n.omProp)
+    }
+    Index => {
+      psVal(n.idxIndex, inst, cur)
+      return psKidOf(psVal(n.idxArr, inst, cur), "[]")
+    }
+    ObjLit => {
+      return psObjLit(e, n, inst, cur)
+    }
+    ArrayLit => {
+      return psArrayLit(e, n, inst, cur)
+    }
+    BinExpr => {
+      return psBin(e, n, inst, cur)
+    }
+    IfStmt => {
+      psVal(n.ifCond, inst, cur)
+      const p = psPlace(PS_VAL, e, inst)
+      psJoin(p, psStmts(n.ifThen, inst, cur))
+      if n.ifElse >= 0 { psJoin(p, psStmts(n.ifElse, inst, cur)) }
+      return p
+    }
+    MatchExpr => {
+      psVal(n.matchScrut, inst, cur)
+      const p = psPlace(PS_VAL, e, inst)
+      for bd in n.matchBodies { psJoin(p, psStmts(bd, inst, cur)) }
+      return p
+    }
+    Block => {
+      return psStmts(e, inst, cur)
+    }
+    Unary => {
+      psVal(n.unArg, inst, cur)
+      return -1
+    }
+    IsExpr => {
+      psVal(n.isObj, inst, cur)
+      return -1
+    }
+    // A spread delivers its argument's elements, at every position it appears.
+    Spread => {
+      return psKidOf(psVal(n.spdArg, inst, cur), "[]")
+    }
+    // Statements walk as statements; they have no value.
+    WhileStmt => {
+      return psLoop(e, n, inst, cur)
+    }
+    LetDecl | RetStmt | ForRange | ForIn => {
+      return psStmt(e, inst, cur)
+    }
+    // Leaves and declarations move no function value.
+    NumLit | StrLit | CharLit | BoolLit | NullLit | ErrExpr | Param | TypeRef | BreakStmt | ContinueStmt | Program | FieldDef | TypeDecl | FieldInit | UnionDecl | ImportDecl | LoopVar => {
+      return -1
+    }
+  }
+}
+
+function psObjLit(e: i32, n: ObjLit, inst: i32, cur: i32): i32 {
+  const p = psPlace(PS_VAL, e, inst)
+  for fi in n.objFields {
+    const fn = nodeAt(fi)
+    if fn is FieldInit {
+      psJoin(psKidOf(p, "f:" + fn.fiName), psVal(fn.fiValue, inst, cur))
+    }
+  }
+  return p
+}
+
+function psArrayLit(e: i32, n: ArrayLit, inst: i32, cur: i32): i32 {
+  const p = psPlace(PS_VAL, e, inst)
+  for x in n.arrElems { psJoin(psKidOf(p, "[]"), psVal(x, inst, cur)) }
+  return p
+}
+
+// An assignment moves its right side to its left; `??` and `||` join their operands.
+function psBin(e: i32, n: BinExpr, inst: i32, cur: i32): i32 {
+  if n.binOp == "=" {
+    const v = psVal(n.binRight, inst, cur)
+    psJoin(psLval(n.binLeft, inst, cur), v)
+    return v
+  }
+  const l = psVal(n.binLeft, inst, cur)
+  const r = psVal(n.binRight, inst, cur)
+  if n.binOp != "??" && n.binOp != "||" { return -1 }
+  const p = psPlace(PS_VAL, e, inst)
+  psJoin(p, l)
+  psJoin(p, r)
+  return p
+}
+
+// The place an assignment's left side names.
+function psLval(e: i32, inst: i32, cur: i32): i32 {
+  if e < 0 { return -1 }
+  const n = nodeAt(e)
+  if n is Ident { return psIdent(e, inst) }
+  if n is Paren { return psLval(n.parInner, inst, cur) }
+  return psVal(e, inst, cur)
+}
+
+// The place a name reads: a declared function is a fresh member place; a binding is its place in
+// the instance it lives in; a binding of another module is opaque.
+function psIdent(e: i32, inst: i32): i32 {
+  const d = identDeclOf(e)
+  if d < 0 || d >= P.nodes.length { return -1 }
+  const dn = nodeAt(d)
+  if dn is FuncDecl {
+    // A function of another module is a known member whose body this module does not walk.
+    const p = psPlace(PS_VAL, e, inst)
+    psReached[d] = true
+    const cut = ufcsModOfNode(d) != ufcsModOfNode(e)
+    const mi = if cut { PS_INST_OPEN } else { psValueInst(d) }
+    psMember(p, d, mi)
+    if mi == PS_INST_PLAIN { psEnqueue(d, mi) }
+    return p
+  }
+  const p = psPlace(PS_BIND, d, psDeclInst(d, inst))
+  if ufcsModOfNode(d) != ufcsModOfNode(e) { psOpaqueAt(p, "boundary") }
+  return p
+}
+
+// The instance callee `d` takes at call `e`: the key its row closes to, or open.
+function psCalleeInst(e: i32, d: i32): i32 {
+  if !ikGeneric(d) || psTemplate { return PS_INST_PLAIN }
+  for r in psRowsAt[e] ?? [] {
+    if instVecCalleeAt(r) == d {
+      const k = ikCallKey(r)
+      if k != "?" { return psInstOf(d, k) }
+    }
+  }
+  return PS_INST_OPEN
+}
+
+const PS_SLOT_WRITES: string[] = ["push", "unshift", "insert", "set", "append"]
+const PS_SLOT_READS: string[] = [
+  "pop", "shift", "get", "at", "first", "last", "find",
+]
+
+// The callee of call `e`: a function declaration, -1 for a value, -2 for a built-in. A name is read
+// by its declaration: the check's scope chain is gone by the time the walk runs.
+function psCallee(e: i32, cn: Call): i32 {
+  const cf = if cn.callFn >= 0 { nodeAt(cn.callFn) } else { null }
+  if cf is OptMember {
+    // `x?.m(a)`: a built-in of the receiver's type, a field of its record (a call through that
+    // value), the method the binder recorded, or a method the walk cannot name (`PS_CALLEE_UNKNOWN`).
+    const rt = recvTyOf(cf.omObj)
+    if builtinMethodOn(rt, cf.omProp) { return -2 }
+    if psHasField(rt, cf.omProp) { return -1 }
+    const md = memberDeclOf(cn.callFn)
+    if md >= 0 && methodFnOfDecl(md) == md { return md }
+    return PS_CALLEE_UNKNOWN
+  }
+  if !(cf is Ident) { return callDeclFnIx(cn, e) }
+  const d = identDeclOf(cn.callFn)
+  if d < 0 || d >= P.nodes.length { return -2 }
+  return if nodeAt(d) is FuncDecl { d } else { -1 }
+}
+
+// Whether type `t` holds a record with a field named `name`: the record itself, or a member of a
+// nullable or a union; no other kind has fields.
+function psHasField(t: i32, name: string): boolean {
+  if t < 0 || t >= T.tys.length { return false }
+  const ty = tyAt(t)
+  match ty {
+    TyObj => {
+      return (ty.objFieldIx[name] ?? -1) >= 0
+    }
+    TyNullable => {
+      return psHasField(ty.nInner, name)
+    }
+    TyUnion => {
+      for m in ty.uMembers {
+        if psHasField(m, name) { return true }
+      }
+      return false
+    }
+    TyPrim | TyErr | TyFunc | TyArray | TyMap | TyVar | TyLit | TyNeg => {
+      return false
+    }
+  }
+}
+
+// The receiver of a method call spelled `x.m(a)` or `x?.m(a)`, or -1 for any other callee.
+function psRecv(callee: i32): i32 {
+  if callee < 0 { return -1 }
+  const cf = nodeAt(callee)
+  match cf {
+    Member => {
+      return cf.memObj
+    }
+    OptMember => {
+      return cf.omObj
+    }
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => {
+      return -1
+    }
+  }
+}
+
+// The method name of a call spelled `x.m(a)` or `x?.m(a)`, or "" for any other callee.
+function psRecvProp(callee: i32): string {
+  if callee < 0 { return "" }
+  const cf = nodeAt(callee)
+  match cf {
+    Member => {
+      return cf.memProp
+    }
+    OptMember => {
+      return cf.omProp
+    }
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => {
+      return ""
+    }
+  }
+}
+
+function psCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
+  const d = psCallee(e, cn)
+  if d >= 0 && nodeAt(d) is FuncDecl {
+    return psDirectCall(e, cn, d, inst, cur)
+  }
+  if d == -2 { return psBuiltinCall(e, cn, inst, cur) }
+  if d == PS_CALLEE_UNKNOWN { return psUnknownCall(e, cn, inst, cur) }
+  // A call through a value: the arguments move to the class's argument slots.
+  const p = psVal(cn.callFn, inst, cur)
+  let i = 0
+  while i < cn.callArgs.length {
+    const v = psVal(cn.callArgs[i], inst, cur)
+    psJoin(psKidOf(p, "a" + i32ToStr(i)), v)
+    if p >= 0 && v >= 0 {
+      psArgCallee.push(p)
+      psArgPlace.push(v)
+    }
+    i = i + 1
+  }
+  psCallIx.push(e)
+  psCallPlace.push(p)
+  psCallInst.push(inst)
+  if inst != PS_INST_OPEN { psCallClosed[e] = true }
+  return psKidOf(p, "r")
+}
+
+// A method call the walk cannot name: any top-level method of that name may run, so each one's
+// parameters are opaque (marked when its body is walked), and so are this call's arguments and
+// result.
+function psUnknownCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
+  psUnknownNames[psRecvProp(cn.callFn)] = true
+  psUnknownRows.push(
+    "method-unresolved "
+      + psRecvProp(cn.callFn)
+      + " recv-ty="
+      + i32ToStr(recvTyOf(psRecv(cn.callFn))),
+  )
+  psOpaqueAt(psVal(psRecv(cn.callFn), inst, cur), "method-unresolved")
+  for a in cn.callArgs { psOpaqueAt(psVal(a, inst, cur), "method-unresolved") }
+  return psOpaqueVal(e, inst, "method-unresolved")
+}
+
+// A fresh place for value `e` that an unknown supplier fills: a move into it is never dropped.
+function psOpaqueVal(e: i32, inst: i32, why: string): i32 {
+  const p = psPlace(PS_VAL, e, inst)
+  psOpaqueAt(p, why)
+  return p
+}
+
+// A call of declaration `d`: each argument moves to its parameter in the instance the call takes
+// (a rest argument arrives packed as one list). A callee in another module, or an open instance,
+// is not walked: what it is handed and what it returns are opaque.
+function psDirectCall(e: i32, cn: Call, d: i32, inst: i32, cur: i32): i32 {
+  const f = nodeAt(d)
+  psDirect = psDirect + 1
+  const cut = ufcsModOfNode(d) != ufcsModOfNode(e)
+  const ci = if cut { PS_INST_OPEN } else { psCalleeInst(e, d) }
+  if ci == PS_INST_OPEN && !cut { psOpenCalls = psOpenCalls + 1 }
+  const cutWhy = if cut { "boundary" } else { "open-instance" }
+  const args: i32[] = []
+  if psRecv(cn.callFn) >= 0 { args.push(psRecv(cn.callFn)) }
+  for a in cn.callArgs { args.push(a) }
+  if !(f is FuncDecl) { return psOpaqueVal(e, inst, "callee-not-fn") }
+  let i = 0
+  while i < args.length {
+    const v = psVal(args[i], inst, cur)
+    if ci == PS_INST_OPEN {
+      psOpaqueAt(v, cutWhy)
+    } else if i < f.fnParams.length {
+      psJoin(psPlace(PS_BIND, f.fnParams[i], ci), v)
+    }
+    i = i + 1
+  }
+  psReached[d] = true
+  if ci == PS_INST_OPEN { return psOpaqueVal(e, inst, cutWhy) }
+  psEnqueue(d, ci)
+  return psPlace(PS_RES, d, ci)
+}
+
+// A built-in call. A listed slot write or read on the receiver moves values exactly; any other
+// built-in stores what it is handed into the receiver's elements and returns an opaque value. A
+// callback a built-in calls takes the receiver's elements as its arguments.
+function psBuiltinCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
+  psBuiltin = psBuiltin + 1
+  const vs: i32[] = []
+  for a in cn.callArgs { vs.push(psVal(a, inst, cur)) }
+  if psRecv(cn.callFn) < 0 {
+    // A bare built-in may call or keep what it is handed; one handed nothing (`Map()`) returns
+    // no function of this program.
+    for v in vs { psOpaqueAt(v, "builtin-bare") }
+    return if vs.length == 0 { psPlace(PS_VAL, e, inst) } else { psOpaqueVal(e, inst, "builtin-bare") }
+  }
+  const rv = psVal(psRecv(cn.callFn), inst, cur)
+  const el = psKidOf(rv, "[]")
+  for v in vs {
+    if v >= 0 {
+      psJoin(psKidOf(v, "a0"), el)
+      psJoin(psKidOf(v, "a1"), el)
+    }
+  }
+  if psHas(PS_SLOT_WRITES, psRecvProp(cn.callFn)) {
+    if vs.length > 0 { psJoin(el, vs[vs.length - 1]) }
+    return psOpaqueVal(e, inst, "builtin-result")
+  }
+  if psHas(PS_SLOT_READS, psRecvProp(cn.callFn)) { return el }
+  for v in vs { psJoin(el, v) }
+  return psOpaqueVal(e, inst, "builtin-result")
+}
+
+function psHas(xs: string[], s: string): boolean {
+  for x in xs {
+    if x == s { return true }
+  }
+  return false
+}
+
+// Builds the classes over every program root, then freezes each class's member set.
+function psBuild() {
+  PS = pcNew()
+  PM = pmNew()
+  psOpaque = []
+  psOpaqueWhy = []
+  psArgCallee = []
+  psArgPlace = []
+  psLoopLabel = []
+  psLoopPlace = []
+  psReached = Map()
+  psUnknownNames = Map()
+  psUnknownRows = []
+  psInstIx = Map()
+  psInstCount = 2
+  psWalked = Map()
+  psWorkFn = []
+  psWorkInst = []
+  psRowsAt = Map()
+  psCallIx = []
+  psCallPlace = []
+  psCallInst = []
+  psCallClosed = Map()
+  psOpenCalls = 0
+  psDirect = 0
+  psBuiltin = 0
+  psWalks = 0
+  cwBuildFrames()
+  let r = 0
+  while r < instVecCount() {
+    const ix = instVecIxAt(r)
+    const rs = psRowsAt[ix] ?? []
+    rs.push(r)
+    psRowsAt[ix] = rs
+    r = r + 1
+  }
+  const root = crRows.progRoot
+  const rn = if root >= 0 && root < P.nodes.length { nodeAt(root) } else { null }
+  if rn is Program {
+    for s in rn.progStmts {
+      const sn = nodeAt(s)
+      if sn is FuncDecl && sn.fnName != "" {
+        psEnqueue(s, psValueInst(s))
+      } else {
+        psStmt(s, PS_INST_PLAIN, -1)
+      }
+    }
+  }
+  let w = 0
+  while w < psWorkFn.length {
+    psWalkFn(psWorkFn[w], psWorkInst[w])
+    w = w + 1
+  }
+  // A method some unnamed call may run takes anything as its parameters.
+  let u = 0
+  while u < psWorkFn.length {
+    const uf = nodeAt(psWorkFn[u])
+    if (
+      uf is FuncDecl
+      && (psUnknownNames[uf.fnName] ?? false)
+      && methodFnOfDecl(psWorkFn[u]) == psWorkFn[u]
+    ) {
+      for pp in uf.fnParams {
+        psOpaqueAt(psPlace(PS_BIND, pp, psWorkInst[u]), "method-unresolved")
+      }
+    }
+    u = u + 1
+  }
+  // A call through a value whose class holds no function returns an opaque value, never an empty one.
+  freeze(PM, PS)
+  for cp in psCallPlace {
+    if cp >= 0 && members(PM, pcFind(PS, cp), "fn").length == 0 {
+      psOpaqueAt(psKidOf(cp, "r"), "value-call-empty")
+    }
+  }
+  for rt in psOpaqueRoots() { memberAdd(PM, rt, "fn", -1) }
+  freeze(PM, PS)
+  return 0
+}
+
+// The roots of every opaque class: an opaque place's, each slot of an opaque class (what it holds
+// is unknown too), and each argument handed to an opaque callee, closed to a fixpoint.
+function psOpaqueRoots(): i32[] {
+  const seen: {[i32]: boolean} = Map()
+  const out: i32[] = []
+  const work: i32[] = []
+  for o in psOpaque { work.push(pcFind(PS, o)) }
+  let changed = true
+  while changed {
+    changed = false
+    while work.length > 0 {
+      const r = pcFind(PS, work.pop())
+      if r >= 0 && !(seen[r] ?? false) {
+        seen[r] = true
+        out.push(r)
+        changed = true
+        for _k, q in pcKids(PS, r) { work.push(pcFind(PS, q)) }
+      }
+    }
+    let i = 0
+    while i < psArgCallee.length {
+      if (
+        (seen[pcFind(PS, psArgCallee[i])] ?? false)
+        && !(seen[pcFind(PS, psArgPlace[i])] ?? false)
+      ) {
+        work.push(pcFind(PS, psArgPlace[i]))
+      }
+      i = i + 1
+    }
+    if work.length > 0 { changed = true }
+  }
+  return out
+}
+
+function psHasI(xs: i32[], v: i32): boolean {
+  for x in xs {
+    if x == v { return true }
+  }
+  return false
+}
+
+// The member set place `p`'s class may hold, sorted; it contains -1 when an opaque supplier can
+// add a member.
+export function setOf(p: i32): i32[] {
+  if p < 0 { return [-1] }
+  return psSorted(members(PM, pcFind(PS, p), "fn"))
+}
+
+function psSorted(xs: i32[]): i32[] {
+  const out: i32[] = []
+  for x in xs {
+    let i = out.length
+    out.push(x)
+    while i > 0 && out[i - 1] > x {
+      out[i] = out[i - 1]
+      i = i - 1
+    }
+    out[i] = x
+  }
+  return out
+}
+
+// A member's name; a lambda that only calls a declared function (an adapter the check wrapped
+// around it) is named `=>` and that function's name.
+function psName(d: i32): string {
+  if d < 0 { return "?" }
+  const n = nodeAt(d)
+  if !(n is FuncDecl) { return "?" }
+  if n.fnName != "" && !fnNameIsLambda(n.fnName) { return n.fnName }
+  const b = if n.fnBody >= 0 { nodeAt(n.fnBody) } else { null }
+  const st = if b is Block && b.blkStmts.length == 1 { nodeAt(b.blkStmts[0]) } else { null }
+  const v = if st is RetStmt && st.retArg >= 0 { nodeAt(st.retArg) } else { st }
+  const cf = if v is Call && v.callFn >= 0 { identDeclOf(v.callFn) } else { -1 }
+  const cd = if cf >= 0 && cf < P.nodes.length { nodeAt(cf) } else { null }
+  if cd is FuncDecl && cd.fnName != "" { return "=>" + cd.fnName }
+  return "<lambda>"
+}
+
+function psNames(xs: i32[]): string {
+  const ns: string[] = []
+  for x in xs { ns.push(psName(x)) }
+  let out = ""
+  for s in psSortedStrs(ns) { out = if out == "" { s } else { out + "," + s } }
+  return "{" + out + "}"
+}
+
+function psSortedStrs(xs: string[]): string[] {
+  const out: string[] = []
+  for x in xs {
+    let i = out.length
+    out.push(x)
+    while i > 0 && out[i - 1] > x {
+      out[i] = out[i - 1]
+      i = i - 1
+    }
+    out[i] = x
+  }
+  return out
+}
+
+// The callee's spelling: a name, `o.f` or `o[]`; `_` for any other expression.
+function psCalleeText(e: i32): string {
+  if e < 0 { return "_" }
+  const n = nodeAt(e)
+  match n {
+    Ident => {
+      return n.identName
+    }
+    Member => {
+      return psCalleeText(n.memObj) + "." + n.memProp
+    }
+    Index => {
+      return psCalleeText(n.idxArr) + "[]"
+    }
+    Paren => {
+      return psCalleeText(n.parInner)
+    }
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Unary | BinExpr | Call | OptMember | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => {
+      return "_"
+    }
+  }
+}
+
+const PS_SPELLING: string[] = [
+  "builtin-bare", "builtin-result", "value-call-empty", "callee-not-fn",
+]
+
+// Per class root, the reasons it is opaque: its own places' reasons, then whatever reaches it as
+// a slot of an opaque class or an argument handed to one, closed to a fixpoint.
+function psWhyByRoot(): {[i32]: string[]} {
+  const out: {[i32]: string[]} = Map()
+  const work: i32[] = []
+  let i = 0
+  while i < psOpaque.length {
+    const r = pcFind(PS, psOpaque[i])
+    if psWhyAdd(out, r, [psOpaqueWhy[i]]) { work.push(r) }
+    i = i + 1
+  }
+  let changed = true
+  while changed {
+    while work.length > 0 {
+      const r = work.pop()
+      const ws = out[r] ?? []
+      for _k, q in pcKids(PS, r) {
+        const rq = pcFind(PS, q)
+        if psWhyAdd(out, rq, ws) { work.push(rq) }
+      }
+    }
+    changed = false
+    let a = 0
+    while a < psArgCallee.length {
+      const rc = pcFind(PS, psArgCallee[a])
+      const ra = pcFind(PS, psArgPlace[a])
+      if psWhyAdd(out, ra, out[rc] ?? []) {
+        work.push(ra)
+        changed = true
+      }
+      a = a + 1
+    }
+  }
+  return out
+}
+
+// Adds reasons `ws` to root `r`'s; true when one of them is new.
+function psWhyAdd(out: {[i32]: string[]}, r: i32, ws: string[]): boolean {
+  const have = out[r] ?? []
+  let grew = false
+  for w in ws {
+    if !psHas(have, w) {
+      have.push(w)
+      grew = true
+    }
+  }
+  out[r] = have
+  return grew
+}
+
+// Whether frame `fr` is a named function no call or value names, nor any importer.
+function psUncalled(fr: i32): boolean {
+  const f = if fr >= 0 && fr < P.nodes.length { nodeAt(fr) } else { null }
+  if !(f is FuncDecl) || fnNameIsLambda(f.fnName) || declExported(fr) {
+    return false
+  }
+  return !(psReached[fr] ?? false)
+}
+
+// Per call, the union of `setOf` over every instance that walked it.
+function psUnions(): {[i32]: i32[]} {
+  const out: {[i32]: i32[]} = Map()
+  let i = 0
+  while i < psCallIx.length {
+    const us = out[psCallIx[i]] ?? []
+    for m in setOf(psCallPlace[i]) {
+      if !psHasI(us, m) { us.push(m) }
+    }
+    out[psCallIx[i]] = us
+    i = i + 1
+  }
+  return out
+}
+
+function psSame(a: i32[], b: i32[]): boolean {
+  if a.length != b.length { return false }
+  let i = 0
+  while i < a.length {
+    if a[i] != b[i] { return false }
+    i = i + 1
+  }
+  return true
+}
+
+function psSubset(a: i32[], b: i32[]): boolean {
+  for x in a {
+    if !psHasI(b, x) { return false }
+  }
+  return true
+}
+
+// Arms the audit for the next check only (the host's `$VL_PLACE_SIG`).
+export function setPlaceSig(v: i32): i32 {
+  psArmed = v == 1
+  return 0
+}
+
+// The check's last step: builds the audit when armed, while the check's callee facts still stand.
+export function placeSigAfterCheck() {
+  if psArmed { placeSigBuild() }
+  psArmed = false
+  return 0
+}
+
+// The audit rows the last armed check built.
+export function placeSigCount(): i32 { return psRows.length }
+
+// Builds the audit rows: a summary of `setOf` against `callFnValueDecls` at every call through a
+// value, then each call they disagree at, sorted; returns how many.
+function placeSigBuild(): i32 {
+  psTemplate = true
+  psBuild()
+  const tmpl = psUnions()
+  psTemplate = false
+  psBuild()
+  psRows = []
+  let agree = 0
+  let wider = 0
+  let narrower = 0
+  let todayOpaque = 0
+  let setOpaque = 0
+  let bothOpaque = 0
+  let differ = 0
+  let keyed = 0
+  let empty = 0
+  let uncalled = 0
+  let missing = 0
+  let skipped = 0
+  const unions = psUnions()
+  const whys = psWhyByRoot()
+  let bySpelling = 0
+  const whyCount: {[string]: i32} = Map()
+  const detail: string[] = []
+  let i = 0
+  while i < psCallIx.length {
+    const e = psCallIx[i]
+    const cn = nodeAt(e)
+    const shadowed = psCallInst[i] == PS_INST_OPEN && (psCallClosed[e] ?? false)
+    if shadowed {
+      skipped = skipped + 1
+    } else if cn is Call {
+      const today = psSorted(callFnValueDecls(cn))
+      const mine = setOf(psCallPlace[i])
+      if psHasI(mine, -1) {
+        // An opaque class, by the reasons its own places carry (`propagated` when none do).
+        const cp = psCallPlace[i]
+        const ws = if cp < 0 { ["callee-unplaced"] } else { whys[pcFind(PS, cp)] ?? ["propagated"] }
+        let spelled = false
+        for w in ws {
+          whyCount[w] = (whyCount[w] ?? 0) + 1
+          if psHas(PS_SPELLING, w) { spelled = true }
+        }
+        if spelled { bySpelling = bySpelling + 1 }
+      }
+      const tOpen = today.length == 0
+      const mOpen = psHasI(mine, -1)
+      let kind = ""
+      const fr0 = if e < cwFrameOf.length { cwFrameOf[e] } else { CW_FR_MOD }
+      if mine.length == 0 && psUncalled(fr0) {
+        uncalled = uncalled + 1
+      } else if mine.length == 0 {
+        // No member and no opaque supplier reached the class: a move the walk gave no place.
+        empty = empty + 1
+        kind = "setof-empty"
+      } else if tOpen && (mOpen || mine.length == 0) {
+        bothOpaque = bothOpaque + 1
+      } else if tOpen {
+        todayOpaque = todayOpaque + 1
+        kind = "today-opaque"
+      } else if mOpen {
+        setOpaque = setOpaque + 1
+        kind = "setof-opaque"
+      } else if psSame(today, mine) {
+        agree = agree + 1
+      } else if psSubset(today, mine) {
+        wider = wider + 1
+        kind = "wider"
+      } else if psSubset(mine, today) && psSubset(today, unions[e] ?? []) {
+        // Each instance holds part of today's set and the instances together hold all of it.
+        narrower = narrower + 1
+        kind = "narrower"
+      } else if psSubset(mine, today) {
+        // Today joins what an upstream callee's instances keep apart.
+        keyed = keyed + 1
+        kind = "narrower-keyed"
+      } else {
+        differ = differ + 1
+        kind = "differ"
+      }
+      const tm = tmpl[e] ?? []
+      if !tOpen && !psHasI(tm, -1) && !psSubset(today, tm) {
+        missing = missing + 1
+        detail.push(
+          "template-missing "
+            + psCalleeText(cn.callFn)
+            + ": today="
+            + psNames(today)
+            + " template="
+            + psNames(psSorted(tm)),
+        )
+      }
+      if kind != "" {
+        const fr = if e < cwFrameOf.length { cwFrameOf[e] } else { CW_FR_MOD }
+        const where = if fr >= 0 { psName(fr) } else { "<module>" }
+        detail.push(
+          kind
+            + " "
+            + where
+            + " "
+            + psCalleeText(cn.callFn)
+            + ": today="
+            + psNames(today)
+            + " setOf="
+            + psNames(mine),
+        )
+      }
+    }
+    i = i + 1
+  }
+  psRows.push(
+    "summary calls="
+      + i32ToStr(psCallIx.length - skipped)
+      + " agree="
+      + i32ToStr(agree)
+      + " wider="
+      + i32ToStr(wider)
+      + " narrower="
+      + i32ToStr(narrower)
+      + " today-opaque="
+      + i32ToStr(todayOpaque)
+      + " setof-opaque="
+      + i32ToStr(setOpaque)
+      + " both-opaque="
+      + i32ToStr(bothOpaque)
+      + " differ="
+      + i32ToStr(differ)
+      + " narrower-keyed="
+      + i32ToStr(keyed)
+      + " template-missing="
+      + i32ToStr(missing)
+      + " setof-empty="
+      + i32ToStr(empty)
+      + " empty-uncalled="
+      + i32ToStr(uncalled)
+      + " opaque-by-spelling="
+      + i32ToStr(bySpelling)
+      + " open-instance-calls="
+      + i32ToStr(psOpenCalls)
+      + " instances="
+      + i32ToStr(psInstCount - 2)
+      + " direct="
+      + i32ToStr(psDirect)
+      + " builtin="
+      + i32ToStr(psBuiltin)
+      + " walks="
+      + i32ToStr(psWalks),
+  )
+  let why = "opaque-why"
+  for w in psSortedStrs(whyCount.keys()) {
+    why = why + " " + w + "=" + i32ToStr(whyCount[w] ?? 0)
+  }
+  psRows.push(why)
+  for d in psSortedStrs(detail) { psRows.push(d) }
+  for d in psSortedStrs(psUnknownRows) { psRows.push(d) }
+  return psRows.length
+}
+
+export function placeSigLen(i: i32): i32 {
+  return if i >= 0 && i < psRows.length { psRows[i].length } else { 0 }
+}
+
+export function placeSigAt(i: i32, j: i32): i32 {
+  return if i >= 0 && i < psRows.length && j >= 0 && j < psRows[i].length { psRows[i][j] } else { 0 }
+}
