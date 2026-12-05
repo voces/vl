@@ -52,10 +52,10 @@ In the first line `-m` is negated at `i32` and wraps, and then it is widened.
 <a id="e1-4"></a>**E1.4** A type test `x is T` takes a whole cast chain on its left. A prefix `!` applies to
 the whole test: `!x is T` is `!(x is T)`, and `x as T is U` is `(x as T) is U`.
 
-```vl
-function f(x: i32 | string): boolean { return !(x is i32) }
-print(f(1))   // prints false
-print(f("a")) // prints true
+```vl layout
+function f(x: i32 | string): boolean { return !x is i32 }
+print(f(1))     // prints false
+print(f("a"))   // prints true
 ```
 
 <a id="e1-5"></a>**E1.5** Assignment binds loosest of all and is right-associative (E7).

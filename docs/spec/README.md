@@ -34,7 +34,9 @@ rule is refused by `vl check` with an error, unless the rule says it traps at ru
 
 **Examples.** Every example in these chapters runs against the current compiler in CI
 (`tests/node/spec_examples.ts`). `// prints` gives the program's whole output. `// refused:` quotes the
-start of the check error.
+start of the check error. A runnable example is in `vl fmt`'s form, except one fenced
+` ```vl layout `: its line breaks, spacing or comments are what it shows, so the formatter would
+erase its point. Its `// prints` claims still run.
 
 ```vl
 const x = 0x10 + 1
