@@ -66,6 +66,17 @@
   - On Deno every spawn needs `--allow-env` as well as `--allow-run`: `spawnSync` reads the
     environment it hands the child. Before this, a program that spawned without also calling
     `getEnv` was refused on Deno; the floor parity program called `getEnv` and hid it.
+- **stdin, environment edits and CPU time (2026-12-05, PORT-TESTS).** One floor row,
+  `__proc_spawn__(cwd, argv, env, stdin)`, now carries every spawn; `__proc_run__` and
+  `__proc_run_in__` are no longer called by std and stay in the table only because removing a row
+  renumbers the import slots a seed was built against. `__proc_cpu__()` answers the last
+  spawn's user plus system microseconds, -1 where unmeasured (the Deno shim cannot read a
+  child's rusage), which std maps to `null` so a caller cannot mistake it for a zero.
+  - Environment edits are a list of `{ name, value }`, not a map: order is the caller's, a
+    `null` value removes, and a map would add a second type for one use. A name with `=` or a NUL
+    cannot cross the block, so it is `EINVAL` ahead of the host, as an argument with a NUL is.
+  - `stdin` is bytes, not a string, so a test can feed input that is not UTF-8.
+  - The native host waits with `wait4(pid)` so the figure is the child's own, not the host's
+    `RUSAGE_CHILDREN`, which other spawns on other threads would move.
 - **Not here, and why:** no shell (the block is an argv, so nothing expands or splits); no
-  stdin; no streaming, pipelines or background processes; no environment overrides — the
-  likely next `ProcessOptions` field, which no consumer needs yet.
+  streaming, pipelines or background processes.

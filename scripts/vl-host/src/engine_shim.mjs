@@ -81,6 +81,7 @@ const NEEDS = {
   __env_get__: "--allow-env",
   __proc_run__: "--allow-run and --allow-env",
   __proc_run_in__: "--allow-run and --allow-env",
+  __proc_spawn__: "--allow-run and --allow-env",
   __fs_mkdirs__: "--allow-write",
   __fs_rmtree__: "--allow-write and --allow-sys=homedir",
 };
@@ -151,6 +152,7 @@ function listOf(bytes) {
 const EMPTY = new Uint8Array(0);
 let errno = 0;
 let procIo = [EMPTY, EMPTY];
+let procCpu = -1;
 const progArgs = cfg.args.map((a) => enc.encode(a));
 
 function readAt(fd, buf, want, off) {
@@ -197,7 +199,7 @@ function writeMode(p, off, data, mode) {
 const sigNum = (s) => os.constants.signals[s] ?? 0;
 
 // The spawn both process rows share: the argv block, run in `cwd` when one is given.
-function procRun(row, block, cwd) {
+function procRun(row, block, cwd, extra) {
   const parts = [];
   let start = 0;
   for (let i = 0; i <= block.length; i++) {
@@ -207,6 +209,7 @@ function procRun(row, block, cwd) {
     }
   }
   procIo = [EMPTY, EMPTY];
+  procCpu = -1;
   if (parts.length === 0 || parts[0].length === 0) {
     errno = WASI.EINVAL;
     return -WASI.EINVAL;
@@ -231,8 +234,9 @@ function procRun(row, block, cwd) {
       dec.decode(parts[0]),
       parts.slice(1).map((a) => dec.decode(a)),
       {
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: [extra ? "pipe" : "ignore", "pipe", "pipe"],
         cwd,
+        ...(extra ? { input: extra.input, env: extra.env } : {}),
         maxBuffer: 1 << 30,
       },
     );
@@ -414,6 +418,26 @@ const floor = {
   __proc_run__: (b) => procRun("__proc_run__", bytesOf(b), undefined),
   __proc_run_in__: (d, b) =>
     procRun("__proc_run_in__", bytesOf(b), dec.decode(bytesOf(d))),
+  // The environment edit is applied to a copy of this process's; child CPU is not measured here.
+  __proc_spawn__: (d, b, e, i) => {
+    const env = { ...process.env };
+    const eb = bytesOf(e);
+    if (eb.length > 0) {
+      for (const ent of dec.decode(eb).split("\0")) {
+        const k = ent.indexOf("=");
+        if (k < 0) delete env[ent];
+        else env[ent.slice(0, k)] = ent.slice(k + 1);
+      }
+    }
+    const dir = bytesOf(d);
+    return procRun(
+      "__proc_spawn__",
+      bytesOf(b),
+      dir.length === 0 ? undefined : dec.decode(dir),
+      { input: bytesOf(i), env },
+    );
+  },
+  __proc_cpu__: () => BigInt(procCpu),
   __fs_mkdirs__: (p) => {
     try {
       // A string path: Deno's mkdirSync and rmSync take no Buffer, and a std path is UTF-8.

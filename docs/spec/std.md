@@ -201,7 +201,7 @@ marked *(type)* is a type; *(re)* means the module re-exports it from the module
 | `std:hash` | SHA-256, HMAC-SHA-256, a fast non-cryptographic 64-bit hash, constant-time comparison | `Sha256` *(type and constructor)*, `update`, `digest`, `sha256`, `hmacSha256`, `constantTimeEquals`, `xxh64` |
 | `std:json` | RFC 8259 JSON as a VL value tree | `Json`, `JsonError` *(types)*, `toJson`, `parseJson` |
 | `std:math` | deterministic trig, length, exp, log and pow, equal on every host | `PI`, `PI_F32`, `INFINITY`, `INFINITY_F32`, `NAN`, `NAN_F32`; `hypot`, `atan2`, `atan`, `asin`, `acos`, `sin`, `cos`, `exp`, `log`, `pow`, each as an `F64` and an `F32` variant |
-| `std:process` | running another program, and ending this one | `ProcessOutput` *(type)*, `runProgram`, `exit`; `EACCES`, `EINVAL`, `ENOENT`, `EPERM`, `IoError`, `errnoName` *(re, std:fs)* |
+| `std:process` | running another program, and ending this one | `ProcessOutput`, `ProcessOptions`, `EnvOverride` *(types)*, `runProgram`, `runProgramWith`, `exit`; `EACCES`, `EINVAL`, `ENOENT`, `EPERM`, `IoError`, `errnoName` *(re, std:fs)* |
 | `std:random` | a seedable SplitMix64 generator, and bytes from the system's entropy source | `Rng` *(type and constructor)*, `nextI64`, `nextBelow`, `nextF64`, `randomBytes` |
 | `std:simd` | 128-bit vectors: four f32 lanes, or 16 u8, 8 u16, 8 i16 or 4 i32 lanes | `F32x4`, `U8x16`, `U16x8`, `I16x8`, `I32x4`, `Mask32x4`, `Mask8x16`, `Mask16x8`, `Lane4` *(types)*; shape-suffixed `splatF32`/`splatU8`/`splatU16`/`splatI16`/`splatI32`, `f32x4`, `load<Shape>`, `store<Shape>`; methods keyed on the receiver's shape (receiver overloading): `add`, `sub`, `min`, `max`, `lt`, `le`, `gt`, `ge`, `eq`, `ne`, `select(m, other)`, `and`, `or`, `xor`, `andNot`, plus `addSat`/`subSat` on the integer shapes, `mul`, `div`, `abs`, `sqrt`, `reduceAdd`, `lane`, `withLane`, `dot`, `cross`, `normalize` on `F32x4`, `widenLow`/`widenHigh`, `narrowSatToU8x16`/`narrowSatToI16x8`/`narrowSatToU16x8`, and `not`, `anyTrue`, `allTrue`, `bitmask` on the masks; getters `x`, `y`, `z`, `w` |
 | `std:str` | string operations the core does not have | `startsWith`, `endsWith`, `lastIndexOf`, `split`, `join`, `replace`, `replaceAll`, `trimStart`, `trimEnd`, `trim`, `repeat`, `padStart`, `padEnd`, `toUpperAscii`, `toLowerAscii`, `toUpperLatin1`, `backwards`, `codePoints`, `indexOfFrom`, `startsWithAt`, `isAsciiSpace`, `isAsciiDigit`, `isAsciiAlpha`, `isAsciiAlnum`, `isAsciiHexDigit` |
@@ -272,3 +272,26 @@ import { stdSmoke } from "std:seed" // refused: Cannot resolve import "std:seed"
 > Why: `vl test` needs its protocol importable, but holding it to std's contract would freeze an
 > internal, and a third visibility level for one consumer is not worth adding. `std:seed` has no
 > user.
+
+<a id="std3-5"></a>**STD3.5** `runProgram(cmd, args)` and `runProgramWith(cmd, args, opts)` run another program to
+completion, with no shell, and answer its exit code, its two captured streams and the CPU time it
+used; an `IoError` means it never ran. `opts` is a record of overrides, each `null` for "as this
+program has it": `cwd` starts the child in a directory; `stdin` is the bytes it reads before end of
+file (null: none, an immediate end of file); `env` is a list of `{ name, value }` applied in order to
+a copy of this program's environment, a `null` value removing the variable. The program's own
+environment is never changed. `cpuMicros` is the child's user plus system time in microseconds, or
+`null` on a host that cannot measure it. A `name` that is empty or holds `=` or a NUL byte is
+`EINVAL`.
+
+```vl
+import { IoError, runProgramWith } from "std:process"
+import { encodeUtf8 } from "std:utf8"
+
+const r = runProgramWith("cat", [], { cwd: null, stdin: encodeUtf8("hi"), env: null })
+if r is IoError { print("no cat") } else { print(r.stdout.length) } // prints 2
+```
+
+> Why: A test of another program needs to feed it input, set its environment and read what it cost,
+> and each of those is a property of one spawn, not of the calling program, so each is an option of
+> the call rather than ambient state set before it. The overrides are values (a list, bytes), so a
+> spawn's inputs are all visible at the call.

@@ -5518,6 +5518,8 @@ fn fs_write_mode(p: &std::path::Path, off: i64, data: &[u8], mode: i32) -> i32 {
 struct Floor {
     errno: Arc<Mutex<i32>>,
     proc_io: Arc<Mutex<(Vec<u8>, Vec<u8>)>>,
+    /// The last spawn's child CPU time in microseconds, or -1 when it was not measured.
+    proc_cpu: Arc<Mutex<i64>>,
     list: Option<(StructType, ArrayType)>,
 }
 
@@ -5560,6 +5562,8 @@ const HOST_FLOOR: &[(&str, FloorFn)] = &[
     ("__args_get__", floor_args_get),
     ("__proc_run__", floor_proc_run),
     ("__proc_run_in__", floor_proc_run_in),
+    ("__proc_spawn__", floor_proc_spawn),
+    ("__proc_cpu__", floor_proc_cpu),
     ("__fs_mkdirs__", floor_fs_mkdirs),
     ("__fs_rmtree__", floor_fs_rmtree),
     ("__proc_out__", floor_proc_out),
@@ -5664,6 +5668,7 @@ fn register_fs_imports(
     let floor = Floor {
         errno: errno.clone(),
         proc_io: Arc::new(Mutex::new((Vec::new(), Vec::new()))),
+        proc_cpu: Arc::new(Mutex::new(-1)),
         list: u8_list_types(module),
     };
     for &(name, handler) in HOST_FLOOR {
@@ -6279,6 +6284,159 @@ fn proc_run(f: &Floor, block: &[u8], dir: Option<std::path::PathBuf>, results: &
     }
     f.set_errno(code);
     results[0] = Val::I32(if code != 0 { -code } else { rc });
+}
+
+/// `__proc_spawn__(cwd, argv, env, stdin)` — `__proc_run__` with the three per-spawn options.
+/// `cwd` is empty for this program's own; `env` is NUL-separated `NAME=VALUE` entries to set and
+/// bare `NAME` entries to remove, applied in order to a copy of the environment (empty block:
+/// none); `stdin` is the child's whole input (empty: an immediate end of file). The child's CPU
+/// time is left for `__proc_cpu__`.
+fn floor_proc_spawn(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    let dir = read_u8_list(c, &args[0])?;
+    let block = read_u8_list(c, &args[1])?;
+    let envb = read_u8_list(c, &args[2])?;
+    let input = read_u8_list(c, &args[3])?;
+    *f.proc_io.lock().unwrap() = (Vec::new(), Vec::new());
+    *f.proc_cpu.lock().unwrap() = -1;
+    let mut code = 0i32;
+    let mut rc = 0i32;
+    let mut parts = split_argv(&block);
+    if parts.is_empty() || parts[0].is_empty() {
+        code = wasi::EINVAL;
+    } else {
+        let prog = parts.remove(0);
+        match os_string(&prog) {
+            Err(bad) => code = bad,
+            Ok(p) => {
+                let mut cmd = std::process::Command::new(&p);
+                if !dir.is_empty() {
+                    match os_path(&dir) {
+                        Ok(d) => {
+                            cmd.current_dir(d);
+                        }
+                        Err(bad) => code = bad,
+                    }
+                }
+                for a in &parts {
+                    match os_string(a) {
+                        Err(bad) => code = bad,
+                        Ok(s) => {
+                            cmd.arg(s);
+                        }
+                    }
+                }
+                if !envb.is_empty() {
+                    for entry in split_argv(&envb) {
+                        let (name, value) = match entry.iter().position(|b| *b == b'=') {
+                            Some(i) => (&entry[..i], Some(&entry[i + 1..])),
+                            None => (&entry[..], None),
+                        };
+                        match (os_string(name), value.map(os_string)) {
+                            (Ok(n), None) => {
+                                cmd.env_remove(n);
+                            }
+                            (Ok(n), Some(Ok(v))) => {
+                                cmd.env(n, v);
+                            }
+                            (Err(bad), _) | (_, Some(Err(bad))) => code = bad,
+                        }
+                    }
+                }
+                if code == 0 {
+                    match spawn_measured(&mut cmd, &input) {
+                        Err(err) => code = wasi_errno(&err),
+                        Ok((status, out, err, cpu)) => {
+                            rc = child_code(status);
+                            *f.proc_io.lock().unwrap() = (out, err);
+                            *f.proc_cpu.lock().unwrap() = cpu;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    f.set_errno(code);
+    results[0] = Val::I32(if code != 0 { -code } else { rc });
+    Ok(())
+}
+
+/// `__proc_cpu__()` — the last `__proc_spawn__` child's user plus system CPU time in
+/// microseconds, or -1 when it did not run or the host cannot measure it.
+fn floor_proc_cpu(
+    f: &Floor,
+    _c: &mut Caller<'_, ()>,
+    _a: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    results[0] = Val::I64(*f.proc_cpu.lock().unwrap());
+    Ok(())
+}
+
+/// Run `cmd` with `input` on its stdin, capture both streams, and wait for it: its status,
+/// stdout, stderr and CPU microseconds (-1 off unix). Unix waits with `wait4` so the child's own
+/// resource usage is read, not the whole host's.
+fn spawn_measured(
+    cmd: &mut std::process::Command,
+    input: &[u8],
+) -> std::io::Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>, i64)> {
+    use std::io::{Read, Write};
+    cmd.stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn()?;
+    let mut sin = child.stdin.take();
+    let mut sout = child.stdout.take().expect("piped");
+    let mut serr = child.stderr.take().expect("piped");
+    let feed = input.to_vec();
+    let w = std::thread::spawn(move || {
+        if let Some(s) = sin.as_mut() {
+            // A child that exits without reading closes the pipe; that is its answer, not ours.
+            let _ = s.write_all(&feed);
+        }
+    });
+    let o = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let _ = sout.read_to_end(&mut v);
+        v
+    });
+    let e = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let _ = serr.read_to_end(&mut v);
+        v
+    });
+    let _ = w.join();
+    let out = o.join().unwrap_or_default();
+    let err = e.join().unwrap_or_default();
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        let pid = child.id() as libc::pid_t;
+        let mut st: libc::c_int = 0;
+        let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
+        loop {
+            let r = unsafe { libc::wait4(pid, &mut st, 0, &mut ru) };
+            if r == pid {
+                break;
+            }
+            let en = std::io::Error::last_os_error();
+            if en.kind() != std::io::ErrorKind::Interrupted {
+                return Err(en);
+            }
+        }
+        let us = |t: libc::timeval| i64::from(t.tv_sec) * 1_000_000 + i64::from(t.tv_usec);
+        let cpu = us(ru.ru_utime) + us(ru.ru_stime);
+        Ok((std::process::ExitStatus::from_raw(st), out, err, cpu))
+    }
+    #[cfg(not(unix))]
+    {
+        let status = child.wait()?;
+        Ok((status, out, err, -1))
+    }
 }
 
 /// `__fs_mkdirs__(path)` — make `path` a directory, creating any missing parents: 0, or
