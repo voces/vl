@@ -16,6 +16,7 @@
 # and tracked in known/; a PARSE or GENERATOR cell is a generator fault. A CHECK cell (a check
 # refusal of a program the oracle runs) is not baselined; their share is capped at
 # TYPED_CHECK_MAX_PCT. `--write-baseline` rewrites the baseline, refusing while an unsound line is new.
+# `--gate` also runs typed_coverage.ts --check: every retired generator's axis value stays reached.
 # Exit 0 green, 1 red, 2 on setup failure. Requires a fresh seed (scripts/refresh-compiler.sh).
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -100,6 +101,10 @@ fi
 echo "typed: CHECK refusals $checks of $total (ceiling ${CHECK_MAX_PCT}%)"
 if [ $((100 * checks)) -gt $((CHECK_MAX_PCT * total)) ]; then
   echo "typed: the check refuses more than ${CHECK_MAX_PCT}% of the set: the generator has drifted from the language"
+  rc=1
+fi
+if ! node scripts/oracle/typed_coverage.ts --check | tail -1; then
+  echo "typed: an axis value of the retired generators is reached under 5 times (typed_coverage.ts)"
   rc=1
 fi
 [ "$rc" = 0 ] && echo "typed: gate ok ($(wc -l < "$WORK/now.tsv") baselined REJECT cell(s), $total cells)"

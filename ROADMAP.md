@@ -102,8 +102,8 @@ Owners and parkings are a coordinator ruling (2026-12-04).
 | `stackify` | STACK-1 | K1 strict ANF behind a flag, K2 the stackify pass |
 | `oracle` | ORACLE-1 | the function-value and instance generator in a gate |
 | `list-elem-fact` | ISSUES-7, with FNREP-9 | built as the second client of FNREP's class analysis. Acceptance: D18040, D18396, D18423, D18425, D18428, D18434, D18437, D18438, D18439, D18441, D18447, D18451, D18452 |
-| `op-admission` | ISSUES-9 | the string-literal-union Rule A is its first row; ISSUES-8's `isEquatable` and UNION-1's U7b consume it. Acceptance: D18054, D18147, D18179, D18214, D18483, D18484, D18486 |
-| `eq-plan` | ISSUES-8 | the equality plan as ruled (DECISIONS, "Equality is one IR op lowered by recursion on the operands' reps"). Acceptance: D18461, D18480, D18481, D18482 |
+| `op-admission` | ISSUES-9 | the string-literal-union Rule A is its first row; ISSUES-8's `isEquatable` and UNION-1's U7b consume it. Acceptance: D18054, D18147, D18179, D18214, D18484, D18486 |
+| `eq-plan` | ISSUES-8 | the equality plan as ruled (DECISIONS, "Equality is one IR op lowered by recursion on the operands' reps"). Acceptance: D18436, D18461, D18480, D18481, D18482 |
 | `views` | UNION-1, after U7 | Acceptance: D12454, D16331, D16706, D16786, D17003, D17004, D18103, D18106 |
 | `place-sig` | ruling pending a design note from FNREP-9 (check-time `placeSig` against emit-only FNREP) | Acceptance: D2101, D3470, D5018, D15197, D16095, D16453, D16836, D16860, D18300, D18328, D18353 |
 | `place-solve` | parked on L2 | Acceptance: D4150, D16650, D18167, D18477 |
@@ -138,6 +138,12 @@ Owners and parkings are a coordinator ruling (2026-12-04).
   narrowing ends at any write the checker cannot rule out, including writes through aliases and
   callees it cannot see into. Tracking indirect writes precisely (alias and effect summaries) keeps
   more narrowings alive. DECISIONS.md §"`is K[]` tests a list's contents".
+- **At v1, delete every migration note** (owner ruling 2026-12-05). Diagnostic tails naming a
+  removed or renamed spelling are transitional; each carries one marker so the sweep is one grep.
+  DECISIONS.md §"Migration notes are removed at v1".
+- **Narrowing at a computed index** (owner ruling 2026-12-05, (a)). `if xs[i] != null` narrows
+  `xs[i]` when `i` is not reassigned before the read; it lands only with all three retirement arms
+  and an emitter channel. Parked against the `effects` step (FNREP R2). D18526; spec N1.1.
 - **Handing a narrowed list on when it cannot escape** (owner ruling 2026-11-19). A list
   narrowed by `is K[]` is not delivered as `K[]`. A purity or escape analysis could allow the
   delivery where the receiver provably neither keeps nor writes it. DECISIONS.md §"A narrowed list

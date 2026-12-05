@@ -38,6 +38,19 @@ that compiles.
 assignable to and from anything, so the check continues without reporting the same failure at
 every consumer. The error type carries its origin, so a diagnosed error is never reported again.
 
+**A type mismatch is one sentence.** Every type-mismatch diagnostic at a value position
+(argument, binding, store, return or tail, parameter default, push/set/add, condition, range
+bound, operator operand, index and key, member-call argument, callback, intrinsic argument,
+match pattern) is the sentence `compiler/check_mismatch.vl:explainMismatch` builds, raised
+carrying `mismatchData(want)`:
+`<pos>: expected <WANT>[ (<members>)], got <ACT>[ — <difference or remedy>]`. A site names its
+position and builds no sentence. A position that takes a category rather than a type (a number,
+an integer, a list, an iterable, a function, a container, a match scrutinee) uses the same
+sentence with the category as WANT, through `compiler/check_mismatch.vl:explainKind`, whose
+categories are the closed `KIND_*` enumeration. The note naming where a declared WANT is defined rides the
+diagnostic's payload and is rendered last, when the message is read (`compiler/driver.vl:vcDiagMsg`),
+so every sentence a later step appends precedes it.
+
 **Speculative checks.** A quiet probe's diagnostics are rolled back with its other tables, so a
 refusal is raised only by the check that keeps its result.
 
@@ -47,6 +60,9 @@ refusal is raised only by the check that keeps its result.
   `compiler/check_relate_core.vl:tErr` and its coded forms; the IR's decline channels
   `compiler/ir_build.vl:irBMiss` and `compiler/ir_lower.vl:irLMiss`; the emitter floor
   `compiler/emit_bytes.vl:emitFailAt`.
+- **The mismatch sentence**: `compiler/check_mismatch.vl:explainMismatch` and
+  `compiler/check_mismatch.vl:explainKind` with their position forms, the only builders of a
+  type-mismatch sentence at a value position; its payload is `mismatchData`.
 - **Readers** (render or count it): the driver's diagnostic accessors
   (`compiler/driver.vl:diagAt` and siblings) for the CLI and the LSP;
   `scripts/emit-refusal-sites.vl` and `scripts/capability-probes.vl`.
@@ -56,7 +72,8 @@ refusal is raised only by the check that keeps its result.
 - `compiler/check_relate_core.vl:tErr`: raise a checker diagnostic at a node.
 - `compiler/check_relate_core.vl:tErrCodedData`: the same with a stable code and payload.
 - `compiler/check_types.vl:TyErr`: the error type a failed judgement leaves.
-- `compiler/check_mismatch_notes.vl:letAssignMsg`: the shared assignment-mismatch sentence.
+- `compiler/check_mismatch.vl:explainMismatch`: the one type-mismatch sentence, at every position a value meets a typed slot.
+- `compiler/check_mismatch.vl:explainKind`: the same sentence where the position takes a category of type.
 - `compiler/emit_bytes.vl:emitFail`: the emitter's non-halting floor.
 - `compiler/ir_build.vl:irBMiss`: the IR builder's decline.
 - `compiler/emit_sections.vl:emitProgram`: fails the compile if any refusal was recorded.
@@ -74,7 +91,8 @@ refusal is raised only by the check that keeps its result.
 ## Prevents by construction
 
 A check-clean program refused later for a reason the design does not give, and one mistake
-reported several times in different words.
+reported several times in different words. One position wording a type mismatch differently from another,
+or a difference or remedy reaching one position but not its neighbour.
 
 ## Status and gaps
 
@@ -82,6 +100,19 @@ Partial: checker and emitter refusals are separated, but the wording, origin and
 carried as data.
 - Shared mismatch helpers render a sentence without the call node or the contract, so a refusal
   names the types, not the rule.
+- Each site chooses its raise: a site that calls `tErr` with a rendered sentence drops
+  `mismatchData`, so the payload is per site, not by construction. The member-argument
+  (`memberArgErr`) and argument (`argMismatchErr`) raises attach it.
+- Refusals that keep a sentence of their own, as separate contracts: `print`'s domain
+  (`compiler/check_diag_text.vl:printRefRefusal`), a function delivered where its parameters'
+  container operations are not met (`compiler/check_demands.vl`, "cannot be delivered as"), a
+  store through a union whose member stores it differently (`compiler/check_operators.vl`), and
+  the container-variance refusals in `compiler/check_fit_rules.vl`; each takes the renderer's
+  type spelling.
+- Deferred re-checks (`binCstrRefusalText`, `argFlowErr`, the hole-link and null-started `let`
+  deliveries) have no source node, so ACT is the type, not the literal, and some have no position.
+- Remedies appended after the renderer (`tErrWant`'s constant and brace notes, `tErrPush`'s
+  narrowing and adoption notes, the literal-default notes) are outside its two-part cap.
 - Error types do not record whether they were diagnosed, so a cascade can re-report.
 - Some relation judgements are boolean, so the reason a relation failed is lost before the
   sentence is written.

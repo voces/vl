@@ -154,39 +154,50 @@ its memory is managed by you: `bufferRelease(mark)` frees every `Buf` made after
 a `Buf` used after that reads whatever is there now. Copying between a `u8[]` and a `Buf` is
 O(n).
 
-## `IdTable<V>` — a table keyed by small ids
+## A dense table keyed by small ids
 
-`std:idtable` is a table for ids your program hands out itself, such as object handles or entity
-numbers. It is stored as a list with one slot per id, so a read is a list access with no
-hashing.
+For ids your program hands out itself, such as object handles or entity numbers, a list with
+one slot per id beats a map: a read is a list access with no hashing. std has no type for it;
+it is a few lines of your own code:
+
+```vl
+type Obj = { a: i32, b: i32 }
+const table: (Obj | null)[] = []
+
+function lookup(id: i32): Obj | null {
+  return if id < 0 || id >= table.length { null } else { table[id] }
+}
+
+function store(id: i32, v: Obj | null) {
+  while table.length <= id { table.push(null) }
+  table[id] = v
+}
+
+store(3, { a: 1, b: 2 })
+print(lookup(3)?.a ?? 0)   // prints 1
+store(3, null)             // delete: the slot stays
+print(lookup(3) == null)   // prints true
+```
 
 | operation | complexity |
 | --- | --- |
-| `t.get(id)`, `t[id]`, `t.has(id)` | O(1); `null` / `false` for a negative or unset id |
-| `t.set(id, v)`, `t[id] = v` | O(1), amortised O(id) when `id` is past the end |
-| `t.delete(id)` | O(1) |
-| `t.length` (how many ids are present) | O(1) |
-| `t.ids()` (present ids, ascending) | O(highest id) |
-| memory | one slot per id from 0 to the highest id ever set; the table never shrinks |
+| `lookup(id)` | O(1); `null` for a negative or unset id |
+| `store(id, v)` | O(1), amortised O(id) when `id` is past the end; a negative `id` traps |
+| walking the ids present | O(highest id): visit each slot and skip the `null`s |
+| memory | one slot per id from 0 to the highest id ever stored; the list never shrinks |
 
 Measured against a map on the same work (one million objects given ascending ids 7 apart in
 one shared id space, each deleted 2,000 objects later, 32 lookups per object, about one in ten
-missing):
+missing; `bench/collections/id-table/`):
 
-| value type | `IdTable<V>` | `{[i32]: V}` |
+| value type | `(V \| null)[]` | `{[i32]: V}` |
 | --- | --- | --- |
-| a record | 6.6 ns per operation | 10.6 ns (1.6× slower) |
-| `i32` | 11.3–13.7 ns | 13.4–19.2 ns |
+| a record | 6.2–6.8 ns per operation | 10.6 ns |
+| `i32` | 12.3 ns at 250,000 objects, 42.8 at 1,000,000 | 13.4–19.2 ns |
 
-With a number as the value, each stored value is boxed (see "A nullable number costs a box"
-above), which is why `IdTable<i32>` gains little over a map. Choose `IdTable` for dense or mostly
-dense ids with record or list values.
-
-`V` cannot yet be `string`, `boolean`, a literal union of strings, a function type, a union of
-records (`Circle | Square`), or a generic record (`Box<i32>`, `IdTable<Tex>`): the compiler
-refuses those with "a nullable-… list element has no rep", and a map serves them. Inside a generic
-function that declares a lambda, a record such as `IdTable<Tex>` that holds a `(V | null)[]`
-itself is refused the same way. Use a map when ids are large, negative, or sparse
+With a number as the value, each stored `null` and value is boxed (see "A nullable number costs
+a box" above), so the list gains little over a map and loses at size. Use the list for dense or
+mostly dense ids with record or list values. Use a map when ids are large, negative, or sparse
 enough that one slot per id wastes memory, or when you need insertion order.
 
 ## Running a whole program as one call
@@ -260,7 +271,9 @@ These are owner rulings, and they are what makes the tables above safe to rely o
 * A representation may be chosen by the **type** (as `u8[]` is today) at any time. One chosen by
   **size** alone must depend only on `.length`, must not flip back and forth, and must fall back
   exactly to the baseline. One chosen by the **pattern of the data** is allowed only when a named
-  type already offers the same representation, its exit back to the baseline is one-way,
-  `vl run --stats` reports each exit, and this page names what triggers it. None exists today.
+  type already offers the same representation (a dense integer-keyed mode inside `{[i32]: V}` is
+  exempt from this one condition), its exit back to the baseline is one-way, `vl run --stats`
+  reports each exit, and this page names what triggers it. None exists today.
 * No build flag selects a representation.
-* A dense integer-keyed table is a type you choose, `IdTable<V>`, not a mode a map switches into.
+* A dense integer-keyed table is a list you write yourself ("A dense table keyed by small ids"
+  above); a mode a map switches into would be tier 3, with an observable and a named trigger.

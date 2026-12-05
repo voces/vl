@@ -31,12 +31,14 @@ import {
   RUnsup,
   RpPrim,
   askRecordHeap,
+  repIsBoxShaped,
   repNodeAt,
   repNodeKids,
   repRecordFieldNames,
   repRecordKidOf,
   repTyOf,
 } from "./emit_rep"
+import { sFieldIndex } from "./emit_struct_order"
 
 // An operand: a variable, an immediate of a primitive rep, or an interned string.
 export type OVar = { ov: i32 }
@@ -1276,6 +1278,15 @@ export type IrFn = {
   irPacked: IrPacked | null,
 }
 
+// The rep operand `o` of `f` holds; -1 for a variable `f` does not have.
+export function irOpndRep(f: IrFn, o: Opnd): i32 {
+  return match o {
+    OVar => if o.ov >= 0 && o.ov < f.irVars.length { f.irVars[o.ov].vRep } else { -1 }
+    OImm => o.oiRep
+    OStr => o.osRep
+  }
+}
+
 // Whether effect node `id` is one `irNoTailEff` names.
 export function irNoTailEffHas(f: IrFn, id: i32): boolean {
   for t in f.irNoTailEff {
@@ -1774,6 +1785,18 @@ export function irVarHeapOf(f: IrFn, v: i32): i32 {
 
 // The struct row record variable `v` is laid out at (`irVarRowNote`), or -1 for none.
 export function irVarRow(f: IrFn, v: i32): i32 { return f.irVarRow[v] ?? -1 }
+
+// The struct row field `name` is read at off variable `v` of `f`: its laid-out row, else its built
+// row, when that row holds `name`. -1 for none, a variant or a non-record, where the lowering
+// reads the field off the frame instead.
+export function irRecvRow(f: IrFn, v: i32, name: string): i32 {
+  if v < 0 || v >= f.irVars.length { return -1 }
+  const n = repNodeAt(f.irVars[v].vRep)
+  if !(n is RRecord) || n.rrVariant { return -1 }
+  const vr = irVarRow(f, v)
+  const row = if vr >= 0 { vr } else { irVarHeapOf(f, v) }
+  return if row >= 0 && sFieldIndex(row, name) >= 0 { row } else { -1 }
+}
 
 // The struct row operand `o` is laid out at: its variable's (`irVarRow`), or -1 for an immediate.
 export function irOpRow(f: IrFn, o: Opnd): i32 {
@@ -2601,9 +2624,7 @@ export function boxListRetag(src: i32, dst: i32): boolean {
 // program-global, so a box whose every arm is an arm of `dst` (and whose null `dst` admits) is
 // already that box. A twin arm under another tag is no retag.
 export function boxRetag(src: i32, dst: i32): boolean {
-  if src == dst || !boxOrBoxedNullable(src) || !boxOrBoxedNullable(dst) {
-    return false
-  }
+  if src == dst || !repIsBoxShaped(src) || !repIsBoxShaped(dst) { return false }
   const a = repNodeAt(src)
   const d = repNodeAt(dst)
   if a is RNullable && !(d is RNullable) { return false }
@@ -2643,12 +2664,7 @@ export function boxMapRetag(src: i32, dst: i32): boolean {
   const a = repNodeAt(src)
   const d = repNodeAt(dst)
   if !(a is RMap) || !(d is RMap) || a.rmVal == d.rmVal { return false }
-  return boxOrBoxedNullable(a.rmVal) && boxOrBoxedNullable(d.rmVal)
-}
-
-function boxOrBoxedNullable(r: i32): boolean {
-  const n = repNodeAt(r)
-  return n is RBox || n is RNullable && n.rnDisc == 4
+  return repIsBoxShaped(a.rmVal) && repIsBoxShaped(d.rmVal)
 }
 
 // Whether a map at rep `src` is the map at rep `dst` as it stands: values stored alike

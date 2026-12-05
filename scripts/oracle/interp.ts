@@ -217,7 +217,8 @@ export class KV { k: Val; v: Val; constructor(k: Val, v: Val) { this.k = k; this
 // literal (`args`) or an unshadowed name (`names`), else null in both. `at` is the write's node.
 // `self[i]`: operand `i` is the variable of an enclosing `for` over the receiver itself, an element of
 // the list written back into it (D18446; unfiled: D18446, ISSUES-7 files its row).
-type TextWrite = { recv: string; op: "push" | "add" | "set" | "index"; args: (Expr | null)[]; names: (string | null)[]; self: boolean[]; line: number; at: Expr };
+// `arms`: a written `if` value's arm values, for a join whose arms are literals, names or element reads.
+type TextWrite = { recv: string; op: "push" | "add" | "set" | "index"; args: (Expr | null)[]; names: (string | null)[]; self: boolean[]; arms: (Expr[] | null)[]; line: number; at: Expr };
 const textWrites = new WeakMap<Stmt[], TextWrite[]>();
 // The write nodes whose receiver an enclosing `if recv is T` of the same function body narrows: a
 // write at `T` (D16047), which a scan of a body enclosing that `if` marks.
@@ -249,8 +250,14 @@ function writesIn(body: Stmt[]): TextWrite[] {
     const args = xs.map((x) => isNumLit(x) || x.k === "str" || x.k === "bool" ? x : null);
     const names = xs.map((x) => x.k === "id" && !sh.has(x.name) ? x.name : null);
     const self = xs.map((x) => x.k === "id" && loopOf.get(x.name) === recv.name);
+    const armOf = (b: Stmt[] | null): Expr | null => { const l = b?.[b.length - 1]; return l?.k === "expr" ? l.e : null; };
+    const arms = xs.map((x) => {
+      if (x.k !== "if") return null;
+      const vs = [armOf(x.t), armOf(x.f)];
+      return vs.every((v) => v && (isNumLit(v) || v.k === "str" || v.k === "bool" || (v.k === "id" && !sh.has(v.name)) || (v.k === "index" && v.e.k === "id"))) ? vs as Expr[] : null;
+    });
     if (nw.has(recv.name)) narrowedWrites.add(at);
-    out.push({ recv: recv.name, op, args, names, self, line, at });
+    out.push({ recv: recv.name, op, args, names, self, arms, line, at });
   };
   function stmts(b: Stmt[], sh: Set<string>) {
     for (const x of b) {
@@ -1128,6 +1135,17 @@ export class Interp {
         const vals = w.args.map((a, i): Val | undefined => {
           if (a) { try { return this.eval(a, env, null); } catch { return undefined; } }
           const n = w.names[i];
+          // A join's arm reading an element of a list nothing has written puts no constraint on the
+          // join, so the written value is a remaining arm's (coordinator ruling, 2026-12-05).
+          const unwrittenRead = (x: Expr) => {
+            if (x.k !== "index" || x.e.k !== "id") return false;
+            const l = env.lookup(x.e.name)?.v;
+            return Array.isArray(l) && l.length === 0 && !builtAt.has(l) && !(this.pins?.get(siteOf.get(l) as object)?.length);
+          };
+          const rest = w.arms[i]?.filter((x) => !unwrittenRead(x));
+          if (rest && rest.length && rest.length < w.arms[i]!.length && rest.every((x) => x.k !== "index")) {
+            try { return this.eval(rest[0], env, null); } catch { return undefined; }
+          }
           const v = n ? env.lookup(n)?.v : undefined;
           // An element of the list written back into it, by a loop the run never entered: the list
           // is written, at the read-only default element (D18446; D17968's ruling).
@@ -1902,6 +1920,13 @@ export class Interp {
         if (at.length === 1) return this.convert(v, at[0], env, depth + 1);
       }
     }
+    // With one function arm (a `F | null`) there is nothing to decide: the unwritten parameters
+    // take that arm's types, so an empty literal handed through it takes them too.
+    if (r.k === "union" && v instanceof Fn && v.decl.params.some((p) => !p.ty) && !mentionsParam(r, env)) {
+      let arms: Ty[] = [];
+      try { arms = this.unionArms(r, env).filter((a) => a.k === "fn"); } catch { /* none */ }
+      if (arms.length === 1) return this.convert(v, arms[0], env, depth + 1);
+    }
     if (r.k === "union" && v instanceof Fn && v.decl.params.some((p) => !p.ty)) return v;
     if (r.k === "union" && v instanceof Fn && !mentionsParam(r, env)) {
       let arms: Ty[] = [];
@@ -2125,7 +2150,7 @@ export class Interp {
       // its body, run by the same rules as the program's.
       const m = this.stdModule(s.from);
       if (m) mergeOperators(m, env);
-      // A name may be a type and a function at once (`IdTable`): the import binds each it is.
+      // A name may be a type and a function at once (`Rng`): the import binds each it is.
       if (!m || !(m.fns.has(n.name) || m.vars.has(n.name) || m.types.has(n.name))) throw new Unsupported(`import ${n.name} from ${s.from}`);
       if (m.fns.has(n.name)) env.fns.set(n.as, [...(env.fns.get(n.as) ?? []), ...m.fns.get(n.name)!]);
       else if (m.vars.has(n.name)) env.vars.set(n.as, m.vars.get(n.name)!);
@@ -4572,7 +4597,7 @@ function topEnv(e: Env): Env {
 // The std module a table entry was imported from.
 const stdBiFrom = new WeakMap<Bi, string>();
 // The std modules read off their source, in the coordinator's coverage order (cases-known README).
-const STD_SOURCE = new Set(["std:array", "std:str", "std:math", "std:buffer", "std:fmt", "std:json", "std:utf8", "std:utf16", "std:bytes", "std:idtable", "std:test"]);
+const STD_SOURCE = new Set(["std:array", "std:str", "std:math", "std:buffer", "std:fmt", "std:json", "std:utf8", "std:utf16", "std:bytes", "std:test"]);
 const STD_METHOD = new Set(["reverse", "concat", "insert", "indexOf", "includes", "lastIndexOf", "toString", "filled"]);
 
 function mentionsParam(t: Ty, env: Env): boolean {

@@ -14,11 +14,11 @@ import { mapShapeOfTyPeeled } from "./emit_union_atoms"
 // into its own buffer and leaves the emitter's state as found.
 import { irEffectPure, irRhsEffect } from "./ir_effect"
 import {
-  STK_AT_USE,
+  SK_NO_LET,
+  SK_NO_LOCAL,
   STK_LOCAL,
-  STK_NONE,
-  STK_STACK,
-  stackifyShadow,
+  STK_SPILL,
+  stackifyMarks,
 } from "./ir_stackify"
 import { fnEnvIdxOf, readNarrowedBoxToNull } from "./emit_capture_frames"
 import { heapFits, recIsVariant, valtypeHeapIdx } from "./ir_verify"
@@ -51,6 +51,7 @@ import { memNarrowVariantIndex } from "./emit_local_scope"
 import {
   RPrim,
   RepDesc,
+  nodeIsBoxShaped,
   repNodeOfTy,
   repOfTy,
   repTyOf,
@@ -362,19 +363,17 @@ import {
   irFnNew,
   irNoTailEffHas,
   irNoTailHas,
-  irPushBodies,
   irPushRecvAt,
   irReadAgainOf,
   irReadElemOf,
   irReadFieldHas,
   irReadVarOf,
+  irRecvRow,
   irRhsOpnds,
   irSigOf,
   irSiteArmAtOf,
   irSpanEndsOf,
   irSpansAtOf,
-  irVarHeapOf,
-  irVarRow,
   primOpcode,
   recHeapOf,
   repBoolNiche,
@@ -517,6 +516,7 @@ import {
   callRefStash,
   cloCellReaches,
   closureEqTail,
+  cmMapTy,
   coalAtomStrClose,
   coalAtomStrOpen,
   coalAtomStrReserve,
@@ -737,6 +737,7 @@ import {
   printStrTail,
   printUnionTail,
   promoSlotIn,
+  pushMapRef,
   recCopyPureEmit,
   refArrayUnionUnboxTail,
   sFieldStorageSlot,
@@ -837,9 +838,9 @@ import {
 } from "./wasmEmit"
 import {
   HoleBox,
-  HoleBoxArm,
   arrLitVariantSlot,
   atomEqPlanOf,
+  holeBoxLeads,
   isArmOf,
   isPreArmOf,
   isRecvStageRep,
@@ -1027,8 +1028,10 @@ import {
   gConstExprEmit,
   gHelpF64Rem,
   gIrShadow,
+  gMapDeletes,
   gTestClaimRefusal,
   globalStmts,
+  ia64Ty,
   liKinds,
   listIdxScratchBase,
   localIsRef,
@@ -1069,8 +1072,8 @@ let lwGlobalCtx: GlobalCtx = {
 let lwMiss = ""
 let lwTempRhs: Rhs[] = []
 let lwTempDef: boolean[] = []
-// A statement keeps its temps on the stack; one whose stack lowering misses is lowered again with
-// each temp written at its `let` into a local of its own (`localRun`). By temp, that local, else -1.
+// A temp its mark puts in a local (`STK_LOCAL`) is written at its `let` into a local of its own.
+// By temp, that local, else -1.
 let lwTempSlot: i32[] = []
 // The next temp local's holder tag, unique across nested fragments in one frame.
 let lwTempTagN = 0
@@ -1137,7 +1140,7 @@ let lwRowOpenTemp: {[i32]: i32} = Map()
 export function irLMiss(why: string) {
   if lwMiss == "" {
     lwMiss = why
-    localRun()
+    eqForce()
   }
   return 0
 }
@@ -1164,10 +1167,10 @@ function mapGlobalPlain(sym: i32, op: string): boolean {
   return false
 }
 
-// A stack-order miss: the function is lowered again with the statement that missed, and those
-// whose values wait on the stack, in locals (`localRun`), or the escalated statement's staging
-// node on the stack (`escalateRun`). One no retry holds is the compiler's fault, never a refusal;
-// `why` names the construct.
+// A stack-order miss: a reader took a value in an order the stack does not hold. Inside an
+// equality write, the function is lowered again with the values pending at the node that missed in
+// locals (`lwForced`); a temp a legacy tail re-read retries as `tempsRetry` says. Any other is
+// the compiler's fault, never a refusal; `why` names the construct.
 export function irLRetry(why: string) {
   return retryOrFault(
     "internal compiler error: a stack-order miss no retry holds ("
@@ -1177,21 +1180,20 @@ export function irLRetry(why: string) {
 }
 
 // A staging plan the lowering writes only from the stack (a receiver's stage, a staged `is` or
-// compare, a valued `if`'s out): a miss moves the statement to locals as `irLRetry` does, and one no
-// retry holds is the compiler's fault, never a refusal. `why` names the plan.
+// compare, a valued `if`'s out): a miss retries as `irLRetry` does. `why` names the plan.
 export function irLPlanRetry(why: string) {
   return retryOrFault(
     "internal compiler error: a staging plan no retry holds (" + why + ")",
   )
 }
 
-// The try misses and the function is lowered again (`localRun`, `escalateRun`), or, where no retry
-// changes anything (`retryPending`), the compiler faults with `fault`.
+// The try misses and the function is lowered again, or, where no retry changes anything
+// (`retryPending`), the compiler faults with `fault`.
 function retryOrFault(fault: string) {
   if lwMiss != "" { return 0 }
-  lwRetryWhy = fault
   lwMiss = "stack-order retry"
-  localRun()
+
+  eqForce()
   if !retryPending() {
     emitSoftFail = false
     emitFail(fault)
@@ -1199,9 +1201,19 @@ function retryOrFault(fault: string) {
   return 0
 }
 
+// Inside an equality write, names the node being lowered for the next try, which puts the values
+// pending there in locals.
+function eqForce() {
+  if lwEqDepth > 0 && lwCurNode >= 0 && !lwForced.has(lwCurNode) {
+    lwForced[lwCurNode] = true
+    lwForcedFresh = true
+  }
+  return 0
+}
+
 // Whether the try being lowered leaves the next one something to change (`tempsRetry`).
 function retryPending(): boolean {
-  if lwFullFresh { return true }
+  if lwForcedFresh { return true }
   for v in lwTempSkipped {
     if v >= lwTempKept.length || !lwTempKept[v] { return true }
   }
@@ -1253,6 +1265,8 @@ function coalNodeAt(ix: i32): boolean {
 // boxed nullable's nullable, an i32 niche's i32; none for one with no kind or no keyed shape.
 function repLocalValtype(r: i32, ty: i32): u8[] {
   const out: u8[] = []
+  // An atom rep is the atom's `i32` id, whatever string type (a lone literal) it is typed at.
+  if repNodeAt(r) is RAtom { return [127] }
   // A record type naming no row reads the rep's own type, which may (a binding's type is the
   // checker's, its rep the row it is built at).
   const d0 = repOfTy(if ty >= 0 { ty } else { repTyOf(r) })
@@ -1324,19 +1338,6 @@ function lwRowCheck(sub: i32, sup: i32, who: string) {
     lwRowFits.push("row fit: " + who)
   }
   return 0
-}
-
-// Where each temp of `f` waited in the lowering just done (`stackifyMarks`' marks).
-function lwTempMarks(f: IrFn): i32[] {
-  const out: i32[] = []
-  let v = 0
-  while v < f.irVars.length {
-    out.push(
-      if f.irVars[v].vKind != "temp" { STK_NONE } else if tempSlotOf(v) >= 0 { STK_LOCAL } else if v < lwStackVal.length && lwStackVal[v] { STK_STACK } else { STK_AT_USE },
-    )
-    v = v + 1
-  }
-  return out
 }
 
 // The `row fit` rows lowering has noted since the last take: a row a plan chose that the IR rep
@@ -1705,8 +1706,8 @@ function tempRhsWritesVar(e: i32, v: i32): boolean {
   return r is RCall && i32ListHas(r.caWb, v)
 }
 
-// Marks kept, ahead of the first try, each call temp a `return` may write in its tail form
-// (`ret`), through a retag or after its effects: its `let` would hand it back for a retry.
+// Marks kept each call temp a `return` may write in its tail form (`ret`), through a retag or
+// after its effects: one in a local would be called twice.
 function keepTailCallTemps(f: IrFn) {
   const rhsOf = letRhsOf(f)
   for v0 in returnedVars(f) {
@@ -1751,189 +1752,41 @@ function retPassedVar(r: Rhs): i32 {
   return if next != null && next is OVar { next.ov } else { -1 }
 }
 
-// By node, whether its statement keeps K1's stack path: one holding a node that stages the temps
-// pending below what it writes (`stagesLeads`). The debt D18105 holds until a per-statement
-// staging plan reads a temp's local in that order.
-let lwStackStmtAt: boolean[] = []
-// Whether the node being lowered is in such a statement.
-let lwStackStmt = false
-// By node, the first node of its outermost statement; the statements escalated by a stack value
-// read out of order, whose staging node keeps the stack path through its bodies; and whether a
-// try escalates one.
-let lwOuterRunOf: i32[] = []
-let lwFullRuns: {[i32]: boolean} = Map()
-let lwFullFresh = false
+// The stackify marks of the function being lowered (`stackifyMarks`), by variable; by staging
+// node, the pending values it leaves beneath itself; the nodes an equality write could not read
+// in order, whose pending values take locals; and whether a try added one.
+let lwMarks: i32[] = []
+let lwRoots: {[i32]: i32[]} = Map()
+let lwForced: {[i32]: boolean} = Map()
+let lwForcedFresh = false
+// How deep the lowering is in an equality write (`structEq`, `lowerListEq`), the one reader whose
+// stack-order miss retries (`irLRetry`).
+let lwEqDepth = 0
 // The node being lowered.
 let lwCurNode = -1
 
-// Marks each node of `f` whose statement holds a staging node (`stagesLeads`), nested bodies
-// included.
-function markStackStmts(f: IrFn) {
-  lwMarked = true
-  lwStackStmtAt = []
-  lwOuterRunOf = []
-  lwStagesDeep = []
-  for _n in f.irNodes {
-    lwStackStmtAt.push(false)
-    lwOuterRunOf.push(-1)
-    lwStagesDeep.push(-1)
+// Whether variable `v` takes a local by its mark: at its `let` (`STK_LOCAL`), or where it is
+// staged (`STK_SPILL`).
+function markLocal(v: i32): boolean {
+  if gConstExprEmit || lwNoTempLocals || v < 0 || v >= lwMarks.length {
+    return false
   }
-  return markRuns(f, f.irBody, false, -1)
+  return lwMarks[v] == STK_LOCAL || lwMarks[v] == STK_SPILL
 }
 
-// Marks body `b` statement by statement: a run from a node where a statement span opens to that
-// span's last node. Its nodes up to its first staging node keep the stack path, and through that
-// node's bodies too where its outermost statement `outer` is escalated (`lwFullRuns`).
-function markRuns(f: IrFn, b: i32[], inherit: boolean, outer: i32) {
-  let i = 0
-  while i < b.length {
-    let j = i
-    for s in f.irSpansAt[b[i]] ?? [] {
-      const last = if s < f.irSpanLast.length { f.irSpanLast[s] } else { -1 }
-      let k = i
-      while k < b.length && b[k] != last { k = k + 1 }
-      if k < b.length && k > j { j = k }
-    }
-    const run = if outer >= 0 { outer } else { b[i] }
-    const full = lwFullRuns.has(run)
-    // Stack first: a statement takes locals only once its stack lowering missed (`localRun`).
-    const stack = !lwLocalRuns.has(run)
-    let stop = -1
-    let x = i
-    while x <= j && stop < 0 {
-      if stagesDeep(f, b[x]) { stop = x }
-      x = x + 1
-    }
-    x = i
-    while x <= j {
-      const deep = inherit
-        || stack
-        || stop >= 0 && (x < stop || full && x == stop)
-      markDeep(f, b[x], deep, run)
-      if x == stop && b[x] < lwStackStmtAt.length { lwStackStmtAt[b[x]] = true }
-      x = x + 1
-    }
-    i = j + 1
-  }
+// Opens and closes an equality write's extent (`lwEqDepth`).
+export function irLEqEnter() {
+  lwEqDepth = lwEqDepth + 1
   return 0
 }
 
-// Whether node `id` or any node in the bodies it holds stages (`stagesLeads`).
-function stagesDeep(f: IrFn, id: i32): boolean {
-  if id < 0 || id >= f.irNodes.length { return false }
-  if id < lwStagesDeep.length && lwStagesDeep[id] >= 0 {
-    return lwStagesDeep[id] == 1
-  }
-  let got = stagesLeads(f.irNodes[id])
-  const bodies: i32[][] = []
-  const pos: i32[] = []
-  irPushBodies(f, id, bodies, pos)
-  for bd in bodies {
-    for c in bd {
-      if !got && stagesDeep(f, c) { got = true }
-    }
-  }
-  if id < lwStagesDeep.length { lwStagesDeep[id] = if got { 1 } else { 0 } }
-  return got
-}
-
-// By node, whether it or a node it holds stages (1), not (0), or unasked (-1), per function.
-let lwStagesDeep: i32[] = []
-
-// Marks node `id` and the nodes it holds, all of statement `run`: all staged when `staged`, else
-// each held body by its own statements.
-function markDeep(f: IrFn, id: i32, staged: boolean, run: i32) {
-  if id < 0 || id >= lwStackStmtAt.length { return 0 }
-  lwStackStmtAt[id] = staged
-  lwOuterRunOf[id] = run
-  const bodies: i32[][] = []
-  const pos: i32[] = []
-  irPushBodies(f, id, bodies, pos)
-  for bd in bodies { markRuns(f, bd, staged, run) }
-  return 0
-}
-
-// Whether node `n` stages the temps pending below its value (`stageLeadOf`): a valued `if` or a
-// `??` box.
-function stagesLeads(n: IrNode): boolean {
-  return n is SIf && n.siOut >= 0 || n is SCoalBox
-}
-
-// The outermost statements whose stack lowering missed, which take locals on the next try.
-let lwLocalRuns: {[i32]: boolean} = Map()
-// By value on the live stack, the node that left it there.
-let lwLiveRun: {[i32]: i32} = Map()
-// Whether the function being lowered has had its statements marked: only once a stack lowering
-// misses (`localRun`); until then every statement is on the stack.
-let lwMarked = false
-
-// Whether node `id`'s outermost statement has moved to locals (`localRun`).
-function stmtLocal(id: i32): boolean {
-  return lwMarked
-    && id < lwOuterRunOf.length
-    && lwLocalRuns.has(lwOuterRunOf[id])
-}
-
-// Moves the outermost statement of the node being lowered to locals for the next try, where its
-// stack lowering missed: temps stay on the stack wherever its order carries them.
-function localRun(): boolean {
-  if lwCurNode < 0 { return false }
-  if !lwMarked {
-    lwFullRuns = Map()
-    lwLocalRuns = Map()
-    keepTailCallTemps(lw)
-    markStackStmts(lw)
-  }
-  let moved = localMark(lwCurNode)
-  // A value left waiting on the stack by an earlier statement moves with it.
-  for v in lwLive {
-    if localMark(lwLiveRun[v] ?? -1) { moved = true }
-  }
-  return moved
-}
-
-// Moves node `id`'s outermost statement to locals.
-function localMark(id: i32): boolean {
-  const r = if id >= 0 && id < lwOuterRunOf.length { lwOuterRunOf[id] } else { -1 }
-  if r >= 0 && !lwLocalRuns.has(r) {
-    lwLocalRuns[r] = true
-    lwFullFresh = true
-    return true
-  }
-  return false
-}
-
-// Escalates the outermost statement of the node being lowered (`lwFullRuns`) for the next try:
-// only a statement whose live take fails pays, through `tempsRetry` (D18105's debt).
-function escalateRun() {
-  if !lwMarked || lwCurNode < 0 || lwCurNode >= lwOuterRunOf.length { return 0 }
-  const r = lwOuterRunOf[lwCurNode]
-  // A statement still on the stack takes locals first (`localRun`).
-  if r >= 0 && lwLocalRuns.has(r) && !lwFullRuns.has(r) {
-    lwFullRuns[r] = true
-    lwFullFresh = true
-  }
+export function irLEqLeave() {
+  lwEqDepth = lwEqDepth - 1
   return 0
 }
 
 // Whether a try left temps a legacy tail re-derived that no earlier try kept; each is marked kept
 // for the next try. The kept set only grows, so the tries end.
-// The order miss that asked for the try being lowered again, for `$VL_IR_SHADOW`.
-let lwRetryWhy = ""
-
-// `tempsRetry`, noting in `why` under `$VL_IR_SHADOW` what each retry moves.
-function tempsRetryWhy(why: string[]): boolean {
-  const tail = lwTempSkipped.length > 0
-  const order = lwFullFresh
-  const go = tempsRetry()
-  if go && gIrShadow == 1 {
-    if order { why.push("order: " + lwRetryWhy) }
-    if tail { why.push("a legacy tail re-reads a temp") }
-  }
-  lwRetryWhy = ""
-  return go
-}
-
 function tempsRetry(): boolean {
   let fresh = false
   for v in lwTempSkipped {
@@ -1942,9 +1795,9 @@ function tempsRetry(): boolean {
     lwTempKept[v] = true
   }
   lwTempSkipped = []
-  if lwFullFresh {
+  if lwForcedFresh {
     fresh = true
-    lwFullFresh = false
+    lwForcedFresh = false
   }
   return fresh
 }
@@ -2032,11 +1885,9 @@ let lwTempGlobalNn: i32[] = []
 
 // A plain global's read is at its cell's valtype, nullable, which its temp's rep need not name;
 // empty for any other temp.
-function tempGlobalValtype(v: i32): u8[] {
+function tempGlobalValtype(v: i32, r: Rhs): u8[] {
   const out: u8[] = []
-  if !isTemp(v) || v >= lwTempRhs.length { return out }
-  const r = lwTempRhs[v]
-  if !(r is RGlobalGet) { return out }
+  if !isTemp(v) || !(r is RGlobalGet) { return out }
   const g = r.ggSym
   if (
     !globalMinted(g)
@@ -2059,20 +1910,23 @@ function tempGlobalValtype(v: i32): u8[] {
   return out
 }
 
-// Whether temp `v` takes no local (`tempSlotFor`), asked before its
-// writer runs.
-function tempNoLocal(v: i32): boolean {
-  if gConstExprEmit || lwNoTempLocals || lwStackStmt { return true }
+// Whether temp `v` takes no local (`tempSlotFor`): its mark asks for none. The marks never ask
+// for one `tempLocalVeto` refuses (`lwMarksOf`).
+function tempNoLocal(v: i32): boolean { return !markLocal(v) }
+
+// Whether variable `v`, defined by `r` when a temp, can hold no local whatever its mark: the
+// stackify marks take this as an input (`lwReset`), so no mark asks for one.
+function tempLocalVeto(v: i32, r: Rhs): boolean {
   if v < 0 || v >= lw.irVars.length { return true }
   // A closure call's head leaves its env on the stack for its `RCallRef`, no value of its own.
-  if isTemp(v) && tempRhs(v) is RCallRefHead { return true }
+  if isTemp(v) && r is RCallRefHead { return true }
   // A typed `null` fits every reader's reference, which a local at the rep's heap would not.
-  if isTemp(v) && tempIsNull(tempRhs(v)) { return true }
+  if isTemp(v) && tempIsNull(r) { return true }
   // A raw heap reference is held at its own heap whatever its type's rep names.
   if tempNulOf(v) == 6 && !(repNodeAt(lw.irVars[v].vRep) is RRaw) {
     return true
   }
-  return tempRepValtype(v).length == 0
+  return tempRepValtypeOf(v, r).length == 0
 }
 
 // The local temp `v` would take, else -1.
@@ -2091,14 +1945,13 @@ function tempSlotFor(v: i32): i32 {
 }
 
 // The valtype temp `v`'s local takes by its rep (a plain global's read by its cell's), else empty.
-function tempRepValtype(v: i32): u8[] {
+function tempRepValtype(v: i32): u8[] { return tempRepValtypeOf(v, tempRhs(v)) }
+
+// `tempRepValtype` for `v` defined by `r`.
+function tempRepValtypeOf(v: i32, r: Rhs): u8[] {
   if v < 0 || v >= lw.irVars.length { return [] }
-  const gv = tempGlobalValtype(v)
+  const gv = tempGlobalValtype(v, r)
   if gv.length > 0 { return gv }
-  // An atom rep typed at a lone string literal (a field's atom read) holds the atom's `i32`, not
-  // the string its type's rep names.
-  const rr = repNodeAt(lw.irVars[v].vRep)
-  if rr is RAtom { return [127] }
   return repLocalValtype(lw.irVars[v].vRep, lw.irVars[v].vTy)
 }
 
@@ -2229,10 +2082,7 @@ export function irLOpnd(o: Opnd) {
       const v = o.ov
       if v >= 0 && v < lwStackVal.length && lwStackVal[v] {
         if !takeUse(v) { return irLMiss("non-stack temp: used twice") }
-        if !liveTake(v) {
-          escalateRun()
-          return irLRetry("stack value read out of order")
-        }
+        if !liveTake(v) { return irLRetry("stack value read out of order") }
         lwSeq.push(v)
         return 0
       }
@@ -2361,7 +2211,6 @@ function livePush(v: i32) {
     return 0
   }
   lwStackVal[v] = true
-  lwLiveRun[v] = lwCurNode
   lwLive.push(v)
   lwLiveEnd.push(wPos())
   return 0
@@ -4349,12 +4198,7 @@ function getFieldTail(r: RGetField, m: Member, box: boolean) {
 // The struct row receiver `v` is laid out at (`irVarRow`, else the row a struct literal's temp is
 // built at, `irVarHeapOf`), where that row holds field `name`; else -1.
 function recvStructRow(v: Opnd, name: string): i32 {
-  if !(v is OVar) || v.ov < 0 { return -1 }
-  const n = repNodeAt(opRepOf(v))
-  if !(n is RRecord) || n.rrVariant { return -1 }
-  const vr = irVarRow(lw, v.ov)
-  const row = if vr >= 0 { vr } else { irVarHeapOf(lw, v.ov) }
-  return if row >= 0 && sFieldIndex(row, name) >= 0 { row } else { -1 }
+  return if v is OVar { irRecvRow(lw, v.ov, name) } else { -1 }
 }
 
 // Struct row `si`'s field `idx` read off the receiver on the stack, then its recovers and unbox, as
@@ -4623,7 +4467,7 @@ function armSiteStmt(n: SArmSite, pending: i32[]) {
   if arms.length != n.saArms.length || n.saOps.length < 1 {
     return irLMiss("arm site arms")
   }
-  const roots = stageLeadOf(n.saOps, pending)
+  const roots = stageLeadOf(pending)
   if lwMiss != "" { return -1 }
   // Legacy takes an outer arm site's receiver stash before it writes this chain as that receiver.
   if stashedArmSiteReads(t) { sharedFieldRecvSlot() }
@@ -5965,12 +5809,25 @@ function mapDelete(r: RMapDelete) {
   return mapDeleteTail()
 }
 
-// `RMapClear`: the global, its recovery and the op context, then legacy's reset in place.
+// `RMapClear`: the global, its recovery and the op context, then legacy's reset in place. With
+// entry sequences, each is reset to -1 (no entry's), so a walk whose cursor stands past the new
+// count resyncs (`emitForInMapResync`) and visits the entries inserted after the clear.
 function mapClear(r: RMapClear) {
   if !mapGlobalPlain(r.mcSym, "clear") { return 0 }
   mapRecvRead(r.mcSym, r.mcNonNull, r.mcLoc)
   mapRecvRefTail(r.mcRecv, lw.irAt)
-  return mapClearTail(mapRecvShapeOf(r.mcRecv, lw.irAt))
+  const rc = mapClearTail(mapRecvShapeOf(r.mcRecv, lw.irAt))
+  if gMapDeletes {
+    pushMapRef()
+    fbStructGet(cmMapTy(), 7) // seqs
+    fbI32Const(0)
+    fbI64Const(-1, -1)
+    pushMapRef()
+    fbStructGet(cmMapTy(), 7)
+    fbArrayLen()
+    fbArrayFill(ia64Ty())
+  }
+  return rc
 }
 
 // `RMapSet`: the global, its recovery, the key and the op context, then the value and legacy's
@@ -6325,9 +6182,18 @@ function asgParked(r: RAsgParked) {
   return asgParkedElemTail(r.apAt, lw.irAt)
 }
 
+// `RStructEq`, inside an equality write's extent: the one reader whose stack-order miss retries
+// (`irLRetry`).
+function structEq(r: RStructEq) {
+  irLEqEnter()
+  const got = structEqWrite(r)
+  irLEqLeave()
+  return got
+}
+
 // `RStructEq`: legacy's field-wise record compare (`emitStructEq`): the stashed operands' values,
 // their slots, then the compare, which reads an unstashed operand from its variable's local.
-function structEq(r: RStructEq) {
+function structEqWrite(r: RStructEq) {
   const n = nodeAt(r.seAt)
   if !(n is BinExpr) { return irLMiss("record compare node") }
   if r.seApart { return structEqApart(r, n) }
@@ -6703,7 +6569,7 @@ function boxOpIn(r: RToBox, p: HoleBox) {
   const reads = p.hbArm != "null" && p.hbArm != "lit"
   // A payload already on the stack (a join's or a dispatch's out) is held while the head is written;
   // any other is written after the head, as a constant initializer's must be.
-  const lead = boxHeadPushes(p.hbArm)
+  const lead = holeBoxLeads(p.hbArm)
     && (gConstExprEmit || payReadsAfterHead(r.bxV))
   if lead {
     leaf()
@@ -6721,7 +6587,7 @@ function boxOpIn(r: RToBox, p: HoleBox) {
     numWidenTail(p.hbSrc, p.hbKind, r.bxAt, fnIx)
   }
   if p.hbArm == "atomAsStr" { atomStrTail(atomStrPlanOf(r.bxAt, fnIx, false)) }
-  if !boxHeadPushes(p.hbArm) {
+  if !holeBoxLeads(p.hbArm) {
     if !reads { leaf() }
     if holeBoxHead(p, r.bxAt, fnIx) < 0 { return -1 }
     return holeBoxTail(p, r.bxAt, fnIx)
@@ -6765,15 +6631,6 @@ function payReadsAfterHeadAt(v: Opnd, seen: i32[]): boolean {
     if !payReadsAfterHeadAt(o, seen) { return false }
   }
   return true
-}
-
-// Whether box plan arm `a`'s head pushes ahead of its payload, so the payload is held while it is
-// written (`boxOp`); every other head writes nothing, or reads no value.
-function boxHeadPushes(a: HoleBoxArm): boolean {
-  return match a {
-    "atom" | "atomAsStr" | "atomList" | "rec" | "obj" | "recCopy" | "narrowBox" | "refList" | "armLit" | "map" | "nulMap" | "clo" => true
-    "null" | "lit" | "pass" | "memberBox" | "atomStr" | "nulNiche" | "nulBool" | "mapScalar" | "mapBox" | "retag" | "wideRetag" | "numRebox" | "recRep" | "ladder" => false
-  }
 }
 
 // A `recCopy` box's value: the record copied onto variant `vi`, its source read as the IR wrote
@@ -7074,8 +6931,6 @@ function body(b0: i32[], tail0: boolean, out0: i32, keepTop: boolean): i32[] {
       // A valueless `return` after a call in its tail form writes nothing.
       if !(i > 0 && callReturns(b, i - 1)) {
         const tl = ft[top] && i == b.length - 1 || callReturns(b, i)
-        lwStackStmt = !lwMarked
-          || id < lwStackStmtAt.length && lwStackStmtAt[id]
         lwCurNode = id
         const wasAt = inlStmtEnter(id)
         const k = ifOpen(id, pending, tl)
@@ -7083,7 +6938,6 @@ function body(b0: i32[], tail0: boolean, out0: i32, keepTop: boolean): i32[] {
           node(id, pending, tl, if i == b.length - 1 { fo[top] } else { -1 })
         }
         lw.irAt = wasAt
-        lwStackStmt = false
         if k == IF_ELSE || k == IF_VALUED {
           const n = lw.irNodes[id]
           if n is SIf {
@@ -7103,7 +6957,7 @@ function body(b0: i32[], tail0: boolean, out0: i32, keepTop: boolean): i32[] {
       fi[top] = i + 1
       continue
     }
-    if lwMiss == "" && pending.length > 0 && !(keepTop && top == 0) {
+    if lwMiss == "" && pendingOnStack(pending) && !(keepTop && top == 0) {
       irLMiss("non-stack temp: unconsumed")
     }
     const ifId = fif[top]
@@ -7116,22 +6970,25 @@ function body(b0: i32[], tail0: boolean, out0: i32, keepTop: boolean): i32[] {
     fif.pop()
     fk.pop()
     if ifId >= 0 {
-      // The `if` closes on the stack while its whole statement is there; a statement moved to
-      // locals (`localRun`) closes it into its local.
-      lwStackStmt = !lwMarked
-        || ifId < lwStackStmtAt.length
-        && lwStackStmtAt[ifId]
-        && !stmtLocal(ifId)
+      // A valued `if` closes on the stack, or into its out's local where its mark says.
       lwCurNode = ifId
       const wasAt = inlStmtEnter(ifId)
       ifClose(ifId, k, fp[top - 1])
       lw.irAt = wasAt
-      lwStackStmt = false
       spanClose(ifId)
       fi[top - 1] = fi[top - 1] + 1
     }
   }
   return p0
+}
+
+// Whether a value in `pending` still waits on the stack: one in its local (a spill) is read where
+// it is wanted, as `irLSettle` counts it.
+function pendingOnStack(pending: i32[]): boolean {
+  for v in pending {
+    if tempSlotOf(v) < 0 { return true }
+  }
+  return false
 }
 
 // Sets the function index statement `id` lowers under, a copied statement's callee's, and answers
@@ -7160,7 +7017,7 @@ function callReturns(b: i32[], i: i32): boolean {
 // legacy writes it before the stash; its roots wait below the dispatch's `if`s for their reader.
 // Its own frame, so `node`'s recursive frame does not carry its locals.
 function tagStashEffect(r: RTagStash, pending: i32[]) {
-  const roots = stageLead(r.tgsV, pending)
+  const roots = stageLeadOf(pending)
   if lwMiss != "" { return 0 }
   lwFloors.push(lwFloor)
   lwFloor = lwLive.length - liveCountIn(pending)
@@ -7191,7 +7048,7 @@ function unionStageEffect(r: RUnionStage, pending: i32[]) {
     unionEqNulStageOpen(r.usKind == 1)
     return 0
   }
-  const roots = stageLead(r.usV, pending)
+  const roots = stageLeadOf(pending)
   if lwMiss != "" { return 0 }
   lwFloors.push(lwFloor)
   lwFloor = lwLive.length - liveCountIn(pending)
@@ -7210,7 +7067,7 @@ function unionStageEffect(r: RUnionStage, pending: i32[]) {
 // An order stash's field set. An operand the literal follows reaches the stack first, as legacy
 // writes it before the literal's fields; its roots wait below the set for their reader.
 function stashSetEffect(r: RStashSet, pending: i32[]) {
-  const roots = stageLead(r.ssV, pending)
+  const roots = stageLeadOf(pending)
   if lwMiss != "" { return 0 }
   lwFloors.push(lwFloor)
   lwFloor = lwLive.length - liveCountIn(pending)
@@ -7239,7 +7096,7 @@ function node(id: i32, pending: i32[], tail: boolean, armOut: i32) {
   }
   // An earlier operand's temps reach the stack before the store, as legacy writes that operand
   // first; they wait below it for their reader, as below a valued `if`.
-  const roots = stageLeadOf(ops, pending)
+  const roots = stageLeadOf(pending)
   if lwMiss != "" { return 0 }
   if roots.length == 0 { return nodeNow(id, pending, tail, armOut) }
   lwFloors.push(lwFloor)
@@ -7291,11 +7148,16 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
       lwTempDef[n.lDst] = true
       tempOpenMark(id, n.lDst)
       if (
-        !gConstExprEmit
-        && pending.length == 0
-        && !tempKept(n.lDst)
+        markLocal(n.lDst)
+        && lwMarks[n.lDst] == STK_LOCAL
         && !(n.lRhs is RRawOp && n.lRhs.rwOp == "push")
       ) {
+        // Its value is written now, so every temp pending before it already is.
+        for p in pending {
+          if !(p < lwStackVal.length && lwStackVal[p]) && tempSlotOf(p) < 0 {
+            return irLRetry("a local below a temp written at its use")
+          }
+        }
         if tempAsLocal(n.lDst) { return 0 }
       }
       pending.push(n.lDst)
@@ -7694,7 +7556,7 @@ function intSwitch(n: SIntSwitch, pending: i32[], tail: boolean, at: i32) {
   if t >= lw.irVars.length { return irLMiss("valued switch out") }
   // Values staged before the switch, which its operand does not read, stay on the stack beneath
   // its frame and follow it in definition order, as a valued `if`'s do.
-  const roots = stageLead(n.isOn, pending)
+  const roots = stageLeadOf(pending)
   if lwMiss != "" { return 0 }
   lwSeq = []
   while pending.length > 0 { pending.pop() }
@@ -7768,7 +7630,7 @@ function switchFrameOpen(t: i32, at: i32): boolean {
     fbBlock(127)
     return true
   }
-  if rr is RBox || rr is RNullable && rr.rnDisc == 4 {
+  if nodeIsBoxShaped(rr) {
     fbOpenBlock()
     fbValtype("union", -1)
     return true
@@ -7833,7 +7695,7 @@ function ifOpen(id: i32, pending: i32[], tail: boolean): i32 {
   }
   // An earlier operand's temps wait below a void `if` for their reader, as below a valued one.
   const none: i32[] = []
-  const roots = if exitBr { none } else { stageLead(n.siCond, pending) }
+  const roots = if exitBr { none } else { stageLeadOf(pending) }
   if lwMiss != "" { return IF_DONE }
   if roots.length > 0 {
     lwFloors.push(lwFloor)
@@ -7878,26 +7740,10 @@ function voidIfUnstage(roots: i32[], pending: i32[]) {
   return 0
 }
 
-// The operands a `??` reads in place: its left, and a fused map read's key or a list read's
-// index, which stay above any earlier operand it stages.
-function coalReads(n: SCoalBox): Opnd[] {
-  const cs: Opnd[] = [n.cbL]
-  const mp = n.cbMap
-  if mp != null { cs.push(mp.prKey) }
-  const ix = n.cbIdx
-  if ix != null { cs.push(ix) }
-  return cs
-}
-
-// Writes the temps an earlier operand left pending below the valued `if` about to open on `c`,
-// in definition order, as legacy writes that operand first; each root stays on the stack for its
-// one reader after the `if`, and `pending` keeps the condition's temps. Returns the roots.
-function stageLead(c: Opnd, pending: i32[]): i32[] {
-  return stageLeadOf([c], pending)
-}
-
-// `stageLead` below a node that reads operands `cs`.
-function stageLeadOf(cs: Opnd[], pending: i32[]): i32[] {
+// Writes the values the stackify marks stage below the node being lowered (`lwRoots`), in
+// definition order, as legacy writes that operand first; each stays on the stack for its one
+// reader after the node, and `pending` keeps the rest. Returns the staged values.
+function stageLeadOf(pending: i32[]): i32[] {
   const roots: i32[] = []
   // A temp in its local waits nowhere, so it is no lead to stage.
   const kept: i32[] = []
@@ -7906,59 +7752,34 @@ function stageLeadOf(cs: Opnd[], pending: i32[]): i32[] {
   }
   while pending.length > 0 { pending.pop() }
   for v in kept { pending.push(v) }
-  if pending.length == 0 { return roots }
-  // Keyed by the pending temps alone: every valued `if` of a function asks, so it costs theirs.
-  const inCond: {[i32]: boolean} = Map()
-  const readBy: {[i32]: boolean} = Map()
-  for c in cs { condTemps(c, inCond) }
-  // A temp another pending temp's definition reads is written inside that one, not staged.
-  for v in pending {
-    if v >= 0 && v < lwStackVal.length && !lwStackVal[v] && tempSlotOf(v) < 0 {
-      for o in irRhsOpnds(lwTempRhs[v]) {
-        if o is OVar { readBy[o.ov] = true }
-      }
-    }
-  }
-  let k = 0
-  while k < pending.length && !inCond.has(pending[k]) { k = k + 1 }
-  let i = k
-  while i < pending.length {
-    if !inCond.has(pending[i]) {
-      irLRetry("staged operand interleaves the condition")
-      return roots
-    }
-    i = i + 1
-  }
+  const planned = lwRoots.get(lwCurNode) ?? []
+  if pending.length == 0 || planned.length == 0 { return roots }
   lwSeq = []
-  i = 0
-  while i < k {
-    const v = pending[i]
-    if !readBy.has(v) {
-      roots.push(v)
-      if !lwStackVal[v] && tempSlotOf(v) < 0 {
-        // A root's definition reads above the roots already staged below it, which stay there.
-        lwRootRuns.push(lwRootRun)
-        lwRootRun = rootsFloor(lwLive, lwFloor, roots) - lwFloor
-        stageRoot(v)
-        lwRootRun = lwRootRuns.pop() ?? 0
-      }
-      lwSeq.push(v)
+  for v in planned {
+    // One spilled at an earlier node waits in its local, outside the pending order.
+    if tempSlotOf(v) >= 0 { continue }
+    roots.push(v)
+    if v >= 0 && v < lwStackVal.length && !lwStackVal[v] && tempSlotOf(v) < 0 {
+      // A root's definition reads above the roots already staged below it, which stay there.
+      lwRootRuns.push(lwRootRun)
+      lwRootRun = rootsFloor(lwLive, lwFloor, roots) - lwFloor
+      stageRoot(v)
+      lwRootRun = lwRootRuns.pop() ?? 0
     }
-    i = i + 1
+    lwSeq.push(v)
   }
-  // The roots and the temps their definitions read reach the stack in definition order.
-  i = 0
+  // The roots and the temps their definitions read are the pending prefix, in definition order.
+  const k = lwSeq.length
+  let i = 0
   while i < k {
-    if i >= lwSeq.length || lwSeq[i] != pending[i] {
+    if i >= pending.length || lwSeq[i] != pending[i] {
       irLRetry("non-stack temp: out of order")
       return roots
     }
     i = i + 1
   }
-  if lwSeq.length != k { irLRetry("non-stack temp: out of order") }
   lwSeq = []
   const rest: i32[] = []
-  i = k
   while i < pending.length {
     rest.push(pending[i])
     i = i + 1
@@ -8045,19 +7866,6 @@ function stageRoot(v: i32) {
   return livePush(v)
 }
 
-// Marks in `into` the temps condition `c` consumes: its own operand, and every temp a pending
-// definition among them reads.
-function condTemps(c: Opnd, into: {[i32]: boolean}) {
-  if !(c is OVar) || c.ov < 0 || c.ov >= lw.irVars.length || into.has(c.ov) {
-    return 0
-  }
-  into[c.ov] = true
-  if c.ov < lwStackVal.length && lwStackVal[c.ov] { return 0 }
-  if tempSlotOf(c.ov) >= 0 || !isTemp(c.ov) { return 0 }
-  for o in irRhsOpnds(lwTempRhs[c.ov]) { condTemps(o, into) }
-  return 0
-}
-
 // An `if` whose arms each end by writing its slotless out: a value-typed `if` (legacy's `&&` and
 // `||`), whose result stays on the stack for the out's one later read.
 function valuedIfOpen(id: i32, n: SIf, pending: i32[]): i32 {
@@ -8093,7 +7901,7 @@ function valuedIfOpen(id: i32, n: SIf, pending: i32[]): i32 {
   // A union join opens at the box's blocktype, as `emitUnionIfValueLink` does; so does an
   // else-less one its destination's union coercion writes there.
   const boxOut = !lw.irHelper
-    && (rr is RBox || rr is RNullable && rr.rnDisc == 4)
+    && nodeIsBoxShaped(rr)
     && at >= 0
     && (ifJoinPlanOf(at, lw.irAt).ijArm == "union"
     || elseLessUnionIfWhy(at, lw.irAt, lw.irVars[t].vTy) == ""
@@ -8129,7 +7937,7 @@ function valuedIfOpen(id: i32, n: SIf, pending: i32[]): i32 {
     irLPlanRetry("valued if rep")
     return IF_DONE
   }
-  const roots = stageLead(n.siCond, pending)
+  const roots = stageLeadOf(pending)
   if lwMiss != "" { return IF_DONE }
   // A row this `if` opens starts above the earlier operands staged below it (`emitIndexBanked`).
   rowOpenNote(id)
@@ -8181,7 +7989,7 @@ function coalBox(n: SCoalBox, pending: i32[]) {
     return irLMiss("coalesce box node")
   }
   // An earlier operand's temps are written below the operand, as legacy writes that operand first.
-  const roots = stageLeadOf(coalReads(n), pending)
+  const roots = stageLeadOf(pending)
   if lwMiss != "" { return -1 }
   lwFloors.push(lwFloor)
   lwFloor = lwLive.length - liveCountIn(pending)
@@ -9160,7 +8968,6 @@ function lwReset(f: IrFn, ctx: GlobalCtx, buf: u8[]) {
   lwBuildDst = []
   lwBuiltNow = []
   lwTempBuilt = []
-  lwStackStmt = false
   lwCurNode = -1
   lwVarHeaps = []
   lwRepHeaps = Map()
@@ -9217,6 +9024,47 @@ function lwReset(f: IrFn, ctx: GlobalCtx, buf: u8[]) {
   lwSinkFired = 0
   lwPushed = []
   lwPushing = false
+  lwMarksOf(f)
+  return 0
+}
+
+// The stackify marks of `f` (`lwMarks`, `lwRoots`). Where the lowering cannot give a local (a
+// temp a legacy tail re-reads or a `return` writes as a tail call is never written at its `let`;
+// `tempLocalVeto` holds none at all), that is the producer's input, so no mark asks for one.
+function lwMarksOf(f: IrFn) {
+  const bar: i32[] = []
+  let marks = stackifyMarks(f, lwForced, bar)
+  let defs: {[i32]: Rhs} = Map()
+  let asked = false
+  let again = true
+  while again {
+    again = false
+    let v = 0
+    while v < marks.skMark.length {
+      const m = marks.skMark[v]
+      const was = if v < bar.length { bar[v] } else { 0 }
+      if (m == STK_LOCAL || m == STK_SPILL) && was < SK_NO_LOCAL {
+        if !asked {
+          keepTailCallTemps(f)
+          defs = letRhsOf(f)
+          asked = true
+        }
+        const none: Rhs = { ggSym: -1, ggNonNull: false, ggNn: -1 }
+        const r = defs[v] ?? none
+        const atLet = m == STK_LOCAL && defs.has(v)
+        const now = if tempLocalVeto(v, r) { SK_NO_LOCAL } else if atLet && tempKept(v) { SK_NO_LET } else { 0 }
+        if now > was {
+          while bar.length <= v { bar.push(0) }
+          bar[v] = now
+          again = true
+        }
+      }
+      v = v + 1
+    }
+    if again { marks = stackifyMarks(f, lwForced, bar) }
+  }
+  lwMarks = marks.skMark
+  lwRoots = marks.skRoots
   return 0
 }
 
@@ -9262,14 +9110,11 @@ type LwFrame = {
   lfVarHeaps: i32[],
   lfRepHeaps: {[i32]: {[i32]: i32}},
   lfSlotHeaps: i32[],
-  lfStackStmtAt: boolean[],
-  lfOuterRunOf: i32[],
-  lfStagesDeep: i32[],
-  lfFullRuns: {[i32]: boolean},
-  lfLocalRuns: {[i32]: boolean},
-  lfFullFresh: boolean,
-  lfLiveRun: {[i32]: i32},
-  lfMarked: boolean,
+  lfMarks: i32[],
+  lfRoots: {[i32]: i32[]},
+  lfForced: {[i32]: boolean},
+  lfForcedFresh: boolean,
+  lfEqDepth: i32,
 }
 
 function lwSave(): LwFrame {
@@ -9314,14 +9159,11 @@ function lwSave(): LwFrame {
     lfVarHeaps: lwVarHeaps,
     lfRepHeaps: lwRepHeaps,
     lfSlotHeaps: lwSlotHeaps,
-    lfStackStmtAt: lwStackStmtAt,
-    lfOuterRunOf: lwOuterRunOf,
-    lfStagesDeep: lwStagesDeep,
-    lfFullRuns: lwFullRuns,
-    lfLocalRuns: lwLocalRuns,
-    lfFullFresh: lwFullFresh,
-    lfLiveRun: lwLiveRun,
-    lfMarked: lwMarked,
+    lfMarks: lwMarks,
+    lfRoots: lwRoots,
+    lfForced: lwForced,
+    lfForcedFresh: lwForcedFresh,
+    lfEqDepth: lwEqDepth,
   }
   return f
 }
@@ -9367,14 +9209,11 @@ function lwRestore(f: LwFrame) {
   lwVarHeaps = f.lfVarHeaps
   lwRepHeaps = f.lfRepHeaps
   lwSlotHeaps = f.lfSlotHeaps
-  lwStackStmtAt = f.lfStackStmtAt
-  lwOuterRunOf = f.lfOuterRunOf
-  lwStagesDeep = f.lfStagesDeep
-  lwFullRuns = f.lfFullRuns
-  lwLocalRuns = f.lfLocalRuns
-  lwFullFresh = f.lfFullFresh
-  lwLiveRun = f.lfLiveRun
-  lwMarked = f.lfMarked
+  lwMarks = f.lfMarks
+  lwRoots = f.lfRoots
+  lwForced = f.lfForced
+  lwForcedFresh = f.lfForcedFresh
+  lwEqDepth = f.lfEqDepth
   return 0
 }
 
@@ -9399,15 +9238,14 @@ export function irLowerFragment(
   lwTempKeptOuter.push(lwTempKept)
   lwTempKept = []
   lwTempWriting.push(-1)
-  // The fragment's statements are marked on a miss as a claimed function's are (`lwSave` keeps
-  // the marks of the function whose lowering it interrupts).
-  lwMarked = false
-  lwFullFresh = false
-  lwLiveRun = Map()
+  // The fragment is marked as a claimed function is (`lwSave` keeps the marks of the function
+  // whose lowering it interrupts).
+  lwForced = Map()
+  lwForcedFresh = false
+  lwEqDepth = 0
   lwReset(f, ctx, cur)
   fragmentBody(f.irBody, out)
   while tempsRetry() {
-    if lwMarked { markStackStmts(f) }
     while cur.length > at { cur.pop() }
     while dfeCallee.length > callees0 { dfeCallee.pop() }
     ctrlDepth = depth0
@@ -9507,23 +9345,22 @@ export function irLowerClaim(
   if gTestClaimRefusal == 1 {
     emitFail("emitProgram: test claim refusal before the body")
   }
-  lwMarked = false
-  lwFullFresh = false
+  lwForced = Map()
+  lwForcedFresh = false
+  lwEqDepth = 0
   let got = entry(f, ctx)
   let tries = 1
-  const why: string[] = []
-  while tempsRetryWhy(why) {
-    if lwMarked { markStackStmts(f) }
+  while tempsRetry() {
     while dfeCallee.length > callees0 { dfeCallee.pop() }
     fbResetLazyFrame()
     got = entry(f, ctx)
     tries = tries + 1
   }
   lwTempKept = []
-  if gIrShadow == 1 && lwMiss == "" {
-    for r in stackifyShadow(f, lwTempMarks(f), tries) { lwRowFits.push(r) }
-    for w in why { lwRowFits.push("stackify retry: " + w) }
-  }
+  // Under `$VL_IR_SHADOW`, a function lowered more than once (an equality write's miss, or a temp
+  // a legacy tail re-read) is a row: equality's own IR op closes the first kind.
+  if gIrShadow == 1 && tries > 1 { lwRowFits.push("stackify retried") }
+
   if gTestClaimRefusal == 2 {
     emitFail("emitProgram: test claim refusal after the body")
   }

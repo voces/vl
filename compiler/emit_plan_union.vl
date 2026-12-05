@@ -5,6 +5,7 @@ import { armLeadIsArmTy } from "./emit_arm_lead"
 // (`holeBoxPlanOf`), and how two union or atom operands compare.
 // It writes no bytes and imports nothing from `wasmEmit.vl` or `ir_*.vl`.
 
+import { mapShapeAt } from "./emit_plan_map"
 import { recArmMisarmedText, recArmOf } from "./check_union_arm"
 import { recordHeapOfTy } from "./emit_shape_intern"
 import {
@@ -167,7 +168,6 @@ import {
   listIsRecvTyOf,
   localIndexOf,
   mapDeliveriesRecorded,
-  mapShapeOfExpr,
   memObjVariantIndex,
   memReadBoxNarrowTy,
   memReadNarrowOp,
@@ -264,8 +264,6 @@ import {
 } from "./emit_plan_null"
 import { paramPosOfRead } from "./emit_query"
 import {
-  RBox,
-  RNullable,
   RpPrim,
   boxAtomKindOfMemberTy,
   boxTagOfPrim,
@@ -274,6 +272,7 @@ import {
   msHasPlainValKind,
   msMemberValKindsOf,
   msSetCarriesLitUnionArm,
+  nodeIsBoxShaped,
   nodeRepIs,
   nodeRepIsRefKind,
   nullValKind,
@@ -2114,6 +2113,16 @@ export type HoleBoxArm = "null"
   | "wideRetag"
   | "ladder"
 
+// Whether arm `a`'s head is a tag written ahead of a value that follows it, so a value built before
+// the box sits above that tag and is held while the head is written. `null` and `lit` write no value
+// after theirs; every other head writes nothing, or reads no value.
+export function holeBoxLeads(a: HoleBoxArm): boolean {
+  return match a {
+    "atom" | "atomAsStr" | "atomList" | "rec" | "obj" | "recCopy" | "narrowBox" | "refList" | "armLit" | "map" | "nulMap" | "clo" => true
+    "null" | "lit" | "pass" | "memberBox" | "atomStr" | "nulNiche" | "nulBool" | "mapScalar" | "mapBox" | "retag" | "wideRetag" | "numRebox" | "recRep" | "ladder" => false
+  }
+}
+
 // `hbSrc` is an `atom` plan's source number kind, and for a `rec` or `obj` plan the heap the IR
 // built its payload at (`boxPlanSelf`); -1 where neither is known.
 export type HoleBox = { hbArm: HoleBoxArm, hbKind: i32, hbSrc: i32 }
@@ -2163,10 +2172,7 @@ export function holeBoxPlanOf(exprIx: i32, unionTy: i32, fnIx: i32): HoleBox {
   const ladder = holeBox("ladder", -1, -1)
   const ur = repNodeAt(repNodeOfTy(unionTy))
   // A non-null value union's box and a boxed `T | null` share the box's tag and payload.
-  if (
-    !(ur is RBox || ur is RNullable && ur.rnDisc == 4)
-    || mapTwinUnionMember(unionTy) >= 0
-  ) {
+  if (!nodeIsBoxShaped(ur) || mapTwinUnionMember(unionTy) >= 0) {
     return ladder
   }
   if boxDstName("", unionTy) == "" || unionArmTagClash(unionTy) != "" {
@@ -2187,7 +2193,7 @@ export function holeBoxPlanOf(exprIx: i32, unionTy: i32, fnIx: i32): HoleBox {
     const mp = mapReadBoxPlanOf(exprIx, unionTy, fnIx)
     // A map whose values are stored as boxes falls through to legacy: it hands its box on, so
     // only a read of a value stored as itself reaches the rungs below.
-    const msh = mapShapeOfExpr(bare.idxArr, fnIx)
+    const msh = mapShapeAt(bare.idxArr, fnIx)
     const boxStored = msh >= 0 && mvValKindAt(msh) == "union"
     if mp.hbArm != "ladder" || exprUnion(exprIx, fnIx) || boxStored {
       // `emitUnionBoxArgGo`'s union-valued map rung (`emitMapGetUnionBox`), past its `null` rung.
@@ -2200,7 +2206,7 @@ export function holeBoxPlanOf(exprIx: i32, unionTy: i32, fnIx: i32): HoleBox {
   // `emitUnionMapArmBox`: a map rides the box under its map arm's tag, which its writer reads.
   if (
     exprMap(exprIx, fnIx)
-    && unionHasMapArmSlot(unionTy, mapShapeOfExpr(exprIx, fnIx))
+    && unionHasMapArmSlot(unionTy, mapShapeAt(exprIx, fnIx))
   ) {
     return holeBox("map", unionTy, -1)
   }
@@ -2240,7 +2246,7 @@ export function holeBoxPlanOf(exprIx: i32, unionTy: i32, fnIx: i32): HoleBox {
   if (
     !exprMap(exprIx, fnIx)
     && exprNullableMap(exprIx, fnIx)
-    && unionHasMapArmSlot(unionTy, mapShapeOfExpr(exprIx, fnIx))
+    && unionHasMapArmSlot(unionTy, mapShapeAt(exprIx, fnIx))
   ) {
     return holeBox("nulMap", unionTy, -1)
   }
@@ -2743,7 +2749,7 @@ export function wideRetagPairs(
 }
 
 // `wideRetagPairs` for a box of union `sty`.
-function wideRetagPairsOfTy(
+export function wideRetagPairsOfTy(
   sty: i32,
   unionTy: i32,
   fromTags: i32[],

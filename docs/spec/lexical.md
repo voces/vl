@@ -2,10 +2,10 @@
 
 ## 1. Source text
 
-**L1.1** A source file is UTF-8 text. CRLF and a lone CR each count as one line break.
+<a id="l1-1"></a>**L1.1** A source file is UTF-8 text. CRLF and a lone CR each count as one line break.
 Diagnostics report a 1-based line and column.
 
-**L1.2** Non-ASCII characters may appear only inside string literals, char literals and
+<a id="l1-2"></a>**L1.2** Non-ASCII characters may appear only inside string literals, char literals and
 comments. Anywhere else, one is refused.
 
 ```vl
@@ -14,29 +14,34 @@ const café = 1   // refused: Unexpected character 'é'
 
 ## 2. Comments
 
-**L2.1** `//` starts a comment that runs to the end of the line. `///` starts a doc comment,
+<a id="l2-1"></a>**L2.1** `//` starts a comment that runs to the end of the line. `///` starts a doc comment,
 which attaches to the declaration that follows it (`docs/guide/doc-comments.md`).
 
 ```vl
 /// adds one
-function inc(x: i32): i32 { return x + 1 }   // trailing comment
-print(inc(1))                         // prints 2
+function inc(x: i32): i32 {
+  return x + 1 // trailing comment
+}
+print(inc(1)) // prints 2
 ```
 
-**L2.2** There are no block comments. `/*` is two operator tokens.
+<a id="l2-2"></a>**L2.2** There are no block comments: VL has one comment form. `/*` is refused, with a message
+saying to start each line with `//`.
+
+> Status: the refusal reads "expected an expression but found SLASH" (D18504).
 
 ```vl
-/* block */   // refused: expected an expression but found SLASH
+// diverges: D18504
+/* block */   // refused: VL has no block comments; start each line with `//`
 ```
 
-Open question: should `/* … */` be a comment, and if not, should the refusal say so? See
-OPEN-QUESTIONS.md §Q1.
+> Ruling: coordinator 2026-12-05 ([DECISIONS.md §"OPEN-QUESTIONS batch 2: four spec questions"](../../DECISIONS.md#open-questions-batch-2-four-spec-questions-coordinator-rulings-2026-12-05), Q1 (a)).
 
 ## 3. Identifiers and keywords
 
-**L3.1** An identifier is `[A-Za-z_][A-Za-z0-9_]*`.
+<a id="l3-1"></a>**L3.1** An identifier is `[A-Za-z_][A-Za-z0-9_]*`.
 
-**L3.2** The following words are reserved and may not name anything:
+<a id="l3-2"></a>**L3.2** The following words are reserved and may not name anything:
 
     await break const continue else export extern false for function if
     import is let match null return true type while
@@ -45,7 +50,7 @@ OPEN-QUESTIONS.md §Q1.
 let match = 1   // refused: `match` is a keyword and can't name a variable — rename it
 ```
 
-**L3.3** Some words have a meaning only in a particular position and are ordinary
+<a id="l3-3"></a>**L3.3** Some words have a meaning only in a particular position and are ordinary
 identifiers elsewhere:
 
 | word | position |
@@ -56,63 +61,67 @@ identifiers elsewhere:
 | `from` | an `import` or re-export |
 | `new` | after `=` in a `type` declaration |
 | `flat` | before `type` |
-| `readonly` | before a list type |
+| `readonly` | before a type with slots (a list, a record, a map or a set), or before a field name in a record type ([types.md §T4.9](types.md#t4-9)) |
 
 ```vl
 let as = 6
 let to = 2
 let in = 3
-print(as + to + in)   // prints 11
+print(as + to + in) // prints 11
+```
+
+```vl
+type R = { readonly: i32 }
+const r: R = { readonly: 3 }
+print(r.readonly) // prints 3
 ```
 
 ## 4. Statement separation
 
-**L4.1** A statement ends at a newline or at `;`. The two are equivalent.
+<a id="l4-1"></a>**L4.1** A statement ends at a newline or at `;`. The two are equivalent.
 
 ```vl
-let a = 1; let b = 2; print(a + b)   // prints 3
+let a = 1 // prints 3
+let b = 2; print(a + b)
 ```
 
-**L4.2** A newline does not end an expression when the next line begins with a token that
+<a id="l4-2"></a>**L4.2** A newline does not end an expression when the next line begins with a token that
 cannot begin an expression: a binary operator other than `-`, `.`, or `?.`. The line
 continues the previous expression.
 
 ```vl
-const a = 1
-  + 2
-const s = "abc"
-  .length
-print(a + s)   // prints 6
+const a = 1 + 2
+const s = "abc".length
+print(a + s) // prints 6
 ```
 
-> Ruling: owner 2026-09-02, DECISIONS.md §"A leading `.` on a new line continues the chain";
+> Ruling: owner 2026-09-02, [DECISIONS.md §"A leading `.` on a new line continues the chain"](../../DECISIONS.md#a-leading--on-a-new-line-continues-the-chain-owner-2026-09-02);
 > owner 2026-09-04 ("B"), §"A line beginning with a token that cannot start an expression
 > continues the previous expression".
 
-**L4.3** A line beginning with `-` continues the previous expression only when whitespace
+<a id="l4-3"></a>**L4.3** A line beginning with `-` continues the previous expression only when whitespace
 follows the `-`. A `-` touching its operand starts a new statement.
 
 ```vl
 function f(): i32 {
-  const a = 10
-    - 2          // binary: a is 8
-  return -a             // a new statement, the block's value
+  const a = 10 - 2 // binary: a is 8
+  return -a        // a new statement
 }
-print(f())       // prints -8
+print(f()) // prints -8
 ```
 
-> Ruling: owner 2026-10-05 (sunpa SP-040), DECISIONS.md §"A line-leading `-` continues only
-> when whitespace follows it" (D3698).
+> Ruling: owner 2026-10-05 (sunpa SP-040), [DECISIONS.md §"A line-leading `-` continues only
+> when whitespace follows it"](../../DECISIONS.md#a-line-leading---continues-only-when-whitespace-follows-it-d3698-2026-10-05) (D3698).
 
-**L4.4** Inside an open `(`, `[` or object-literal `{`, a newline before a binary operator
+<a id="l4-4"></a>**L4.4** Inside an open `(`, `[` or object-literal `{`, a newline before a binary operator
 is whitespace.
 
-> Ruling: DECISIONS.md §"Newlines inside brackets are whitespace before a binary operator"
+> Ruling: [DECISIONS.md §"Newlines inside brackets are whitespace before a binary operator"](../../DECISIONS.md#newlines-inside-brackets-are-whitespace-before-a-binary-operator-d1581-2026-09-04)
 > (D1581).
 
 ## 5. Numeric literals
 
-**L5.1** A decimal integer literal is digits, optionally separated by single `_`. A `_` may
+<a id="l5-1"></a>**L5.1** A decimal integer literal is digits, optionally separated by single `_`. A `_` may
 appear only between two digits. A leading `0` does not make a literal octal.
 
 ```vl
@@ -121,15 +130,15 @@ print(017)     // prints 17
 print(1__0)    // refused: `_` may only separate digits in a numeric literal
 ```
 
-**L5.2** A radix literal is `0x`, `0b` or `0o` followed by digits of that base. The prefix
-letter may be either case. Its type and value follow the bit-pattern rule (types.md §T2.3).
+<a id="l5-2"></a>**L5.2** A radix literal is `0x`, `0b` or `0o` followed by digits of that base. The prefix
+letter may be either case. Its type and value follow the bit-pattern rule ([types.md §T2.3](types.md#t2-3)).
 
 ```vl
-print(0x10 + 0b11 + 0o7)   // prints 26
-print(0XFF)                // prints 255
+print(0x10 + 0b11 + 0o7) // prints 26
+print(0XFF)              // prints 255
 ```
 
-**L5.3** A float literal has a fraction (`1.5`), an exponent (`1e3`, `2.5E-1`), or both.
+<a id="l5-3"></a>**L5.3** A float literal has a fraction (`1.5`), an exponent (`1e3`, `2.5E-1`), or both.
 The fraction needs a digit on each side of the `.`.
 
 ```vl
@@ -137,11 +146,11 @@ print(1.5e2)   // prints 150
 print(.5)      // refused: expected an expression but found DOT
 ```
 
-**L5.4** A literal's type comes from its context (types.md §T2).
+<a id="l5-4"></a>**L5.4** A literal's type comes from its context ([types.md §T2](types.md#t2)).
 
 ## 6. Char literals
 
-**L6.1** `'c'` is exactly one character between single quotes, on one line. Its value is
+<a id="l6-1"></a>**L6.1** `'c'` is exactly one character between single quotes, on one line. Its value is
 the character's Unicode code point, as an `i32`. Char literals take the same escapes as
 strings.
 
@@ -154,24 +163,24 @@ print('')     // refused: Empty char literal
 
 ## 7. String literals
 
-**L7.1** A string literal is enclosed in `"`. It may span lines, and a raw line break inside
+<a id="l7-1"></a>**L7.1** A string literal is enclosed in `"`. It may span lines, and a raw line break inside
 it is part of the string. A `\` immediately before a line break removes the break and the
 next line's leading whitespace.
 
 ```vl
 const t = "joined \
     here"
-print(t)   // prints joined here
+print(t) // prints joined here
 ```
 
-**L7.2** The escapes are `\n \t \r \\ \" \' \0 \b \f \v`, `\xHH`, `\uHHHH` and `\u{H…}`
+<a id="l7-2"></a>**L7.2** The escapes are `\n \t \r \\ \" \' \0 \b \f \v`, `\xHH`, `\uHHHH` and `\u{H…}`
 (one to six hex digits, at most `0x10FFFF`). Any other character after `\` is refused.
 
 ```vl
 print("a\qb")   // refused: Unknown escape sequence
 ```
 
-**L7.3** `\{expr}` inside a string interpolates the value of `expr`. `${…}` has no meaning
+<a id="l7-3"></a>**L7.3** `\{expr}` inside a string interpolates the value of `expr`. `${…}` has no meaning
 and is ordinary text.
 
 ```vl
@@ -180,9 +189,9 @@ print("a\{x}b")        // prints a3b
 print("${x} costs $5") // prints ${x} costs $5
 ```
 
-> Ruling: owner 2026-09-01, DECISIONS.md §"ONE hole syntax, `\{expr}`".
+> Ruling: owner 2026-09-01, [DECISIONS.md §"ONE hole syntax, `\{expr}`"](../../DECISIONS.md#one-hole-syntax-expr-in-both-quoted-forms--the-trigger-lives-in-the-escape-namespace-owner-2026-09-01-ok-do-).
 
-**L7.3a** A hole renders a `string` as itself, and every numeric primitive (`i32`, `i64`,
+<a id="l7-3a"></a>**L7.3a** A hole renders a `string` as itself, and every numeric primitive (`i32`, `i64`,
 `f32`, `f64`) and `boolean` through `std:fmt`, whatever the file imports or declares. A hole over a declared record, newtype or
 union calls that type's home renderer: the `toString(self: T)` declared in the module that
 declares `T`, with `self` its one parameter. It needs no import or export. A union with no
@@ -193,23 +202,23 @@ one included.
 type P = { x: i32 }
 function toString(self: P): string { return "P" }
 const p: P = { x: 1 }
-print("p=\{p}")   // prints p=P
+print("p=\{p}") // prints p=P
 const x: f32 = 2.5
-print("x=\{x}")   // prints x=2.5
+print("x=\{x}") // prints x=2.5
 ```
 
 > Ruling: coordinator 2026-12-05, every numeric primitive renders in a hole, `f32` included.
 
-> Ruling: coordinator 2026-12-03, DECISIONS.md §"An interpolation hole over a user type calls
-> the type's home renderer".
+> Ruling: coordinator 2026-12-03, [DECISIONS.md §"An interpolation hole over a user type calls
+> the type's home renderer"](../../DECISIONS.md#an-interpolation-hole-over-a-user-type-calls-the-types-home-renderer-coordinator-ruled-2026-12-03).
 
-**L7.3b** A float renders, in a hole or through `print`, as the shortest decimal that reads back
+<a id="l7-3b"></a>**L7.3b** A float renders, in a hole or through `print`, as the shortest decimal that reads back
 as the same value at its own width: an `f32` at `f32`, an `f64` at `f64`. Rendered text is
 observable output, so this rule is one-way.
 
 ```vl
 // diverges: D18496
-print(0.1 as f32)   // prints 0.1
+print(0.1 as f32) // prints 0.1
 ```
 
 > Status: an `f32` renders through its `f64` widening, so the example prints
@@ -217,15 +226,15 @@ print(0.1 as f32)   // prints 0.1
 
 > Ruling: coordinator 2026-12-05, after the owner's `print(0.1 as f32)`.
 
-**L7.4** A backtick is not a string delimiter and is refused.
+<a id="l7-4"></a>**L7.4** A backtick is not a string delimiter and is refused.
 
 > Ruling: owner 2026-09-06, open-rulings.md §backtick-strings-second-form. VL has one string
 > form, which may span lines.
 
 ## 8. Labels
 
-**L8.1** `@name` is a label. It marks a block or loop and is the operand of `break` and
-`continue` (statements.md). A bare `@` is refused.
+<a id="l8-1"></a>**L8.1** `@name` is a label. It marks a block or loop and is the operand of `break` and
+`continue` ([statements.md](statements.md)). A bare `@` is refused.
 
 ```vl
 let n = 0
@@ -233,41 +242,43 @@ let n = 0
   n += 1
   if n == 3 { break @outer }
 }
-print(n)   // prints 3
+print(n) // prints 3
 ```
 
-> Ruling: owner 2026-09-30, DECISIONS.md §"A label is `@name`, and `{ name: … }` is always an
-> object" (D3374).
+> Ruling: owner 2026-09-30, [DECISIONS.md §"A label is `@name`, and `{ name: … }` is always an
+> object"](../../DECISIONS.md#a-label-is-name-and--name---is-always-an-object-owner-ruling-2026-09-30--d3374) (D3374).
 
 ## 9. Operators and punctuation
 
-**L9.1** The operator and punctuation tokens are:
+<a id="l9-1"></a>**L9.1** The operator and punctuation tokens are:
 
     +  -  *  /  %  ^  =  !  >  <  (  )  {  }  [  ]  ,  ;  .  :  |  &  ?  ~
     ++  --  +=  -=  *=  /=  %=  &=  |=  ^=  <<  >>  &&  ||  ?.  ??  ==  !=  >=  <=
     <<=  >>=  >>>  ...  >>>=  ===  !==
 
 Where several tokens could match, the lexer takes the longest. The lone `?` is used only
-for an optional parameter (`b?: i32`). Their meanings are given in expressions.md.
+for an optional parameter (`b?: i32`). Their meanings are given in [expressions.md](expressions.md).
 
-The arrow of a function type and a lambda, and of a `match` arm, is `=` followed by `>`.
-It is not one token, so `= >` with a space between is accepted.
+The arrow of a function type and a lambda, and of a `match` arm, is the one token `=>`. `= >`
+with a space between is refused, as `= =` is.
+
+> Status: `=>` is lexed as `=` then `>`, so `= >` is accepted (D18503).
 
 ```vl
-const f = (x: i32): i32 = > x + 1
-print(f(1))   // prints 2
+// diverges: D18503
+const f = (x: i32): i32 = > x + 1   // refused: expected an expression but found `>`
 ```
 
-> Open question (Q6): should `=>` be one token, so that `= >` is refused?
+> Ruling: coordinator 2026-12-05 ([DECISIONS.md §"OPEN-QUESTIONS batch 2: four spec questions"](../../DECISIONS.md#open-questions-batch-2-four-spec-questions-coordinator-rulings-2026-12-05), Q6 (a)).
 
-**L9.2** `===` and `!==` are reference identity (expressions.md §E3.4).
+<a id="l9-2"></a>**L9.2** `===` and `!==` are reference identity ([expressions.md §E3.4](expressions.md#e3-4)).
 
 ```vl
 const a = [1]
 const b = [1]
-print(a === b)   // prints false
-print(a === a)   // prints true
+print(a === b) // prints false
+print(a === a) // prints true
 ```
 
-> Ruling: owner 2026-09-01, DECISIONS.md §"Types & semantics", "Referential identity is
+> Ruling: owner 2026-09-01, [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "Referential identity is
 > `===`/`!==`"; built 2026-11-14 (D15975).

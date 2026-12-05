@@ -3143,29 +3143,13 @@ function armStructSlot(kind: VKind, structIdx: i32): i32 {
 // never reaches here — it zero-inits with `i32.const 0`.
 export function fbRefNullForKind(kind: VKind, structIdx: i32) {
   // A variant kind names its arm's struct row: the same heap, written by the struct arms.
-  const si = armStructSlot(kind, structIdx)
+  const si = fbShapedSlot(kind, structIdx)
   wU8(OP_REF_NULL) // 0xd0 ref.null
-  // Same unresolved-slot guard as `fbValtype`: fail loudly, never read a table OOB.
-  if (
-    kind == "struct"
-    || kind == "reflist"
-    || kind == "nulreflist"
-    || kind == "variant"
-    || kind == "nulvariant"
-    || kind == "nulstruct"
-  ) {
-    if (
-      si < 0
-      || ((kind == "struct"
-        || kind == "nulstruct"
-        || kind == "variant"
-        || kind == "nulvariant")
-        && si >= sHeapIdx.length)
-      || ((kind == "reflist" || kind == "nulreflist") && si >= rlWrapIdx.length)
-    ) {
-      wSLEB(aTy())
-      return emitFail("emitProgram: ref.null with no interned shape")
-    }
+  // A kind naming no interned heap fails loudly rather than read a table out of bounds; a
+  // placeholder keeps the buffer well-formed while `emitFail` unwinds.
+  if si < 0 && fbTableKind(kind) {
+    wSLEB(aTy())
+    return emitFail("emitProgram: ref.null with no interned shape")
   }
   // EXHAUSTIVE over `VKind` and deliberately `_`-less, like the three sibling writers: a 32nd
   // member without an arm is a compile error here rather than the array heap type, which is a
@@ -3412,34 +3396,12 @@ function fbFieldStorageRun(kind: VKind | null, code: i32, storageSlot: i32) {
 // the non-null `fbValtype` (so goldens are unchanged).
 export function fbValtypeNullable(kind: VKind, structIdx: i32) {
   // A variant kind names its arm's struct row: the same heap, written by the struct arms.
-  const si = armStructSlot(kind, structIdx)
-  // A struct/ref-list kind with NO resolved table slot (or one past its table)
-  // would read a table out of bounds (a trap). Fail loudly instead, writing a
-  // placeholder i32 so the buffer stays well-formed while `emitFail` unwinds.
-  if (
-    kind == "struct"
-    || kind == "reflist"
-    || kind == "nulreflist"
-    || kind == "variant"
-    || kind == "nulvariant"
-    || kind == "nulstruct"
-  ) {
-    if (
-      si < 0
-      || ((kind == "struct"
-        || kind == "nulstruct"
-        || kind == "variant"
-        || kind == "nulvariant")
-        && si >= sHeapIdx.length)
-      || ((kind == "reflist" || kind == "nulreflist") && si >= rlWrapIdx.length)
-    ) {
-      // An index past its table would trap; this guard converts it into a loud reject instead
-      // (`emitFail` records and returns rather than halting, so emission keeps running
-      // and an unbounded read here would otherwise still be reached).
-
-      wU8(VT_I32)
-      return emitFail("emitProgram: ref valtype with no interned shape")
-    }
+  const si = fbShapedSlot(kind, structIdx)
+  // A kind naming no interned heap fails loudly rather than read a table out of bounds; a
+  // placeholder keeps the buffer well-formed while `emitFail` unwinds.
+  if si < 0 && fbTableKind(kind) {
+    wU8(VT_I32)
+    return emitFail("emitProgram: ref valtype with no interned shape")
   }
   // The declarative VKind → nullable-cell valtype table, exhaustive like `fbValtype`'s:
   // a new VKind member without an arm is a checker-caught compile error, not a silent
@@ -3579,27 +3541,10 @@ export function fbValtypeNullable(kind: VKind, structIdx: i32) {
 // with `fbValtypeNullable` arm for arm — a mismatch between the two is invalid wasm.
 export function fbRefNullOfKind(kind: VKind, structIdx: i32) {
   // A variant kind names its arm's struct row: the same heap, written by the struct arms.
-  const si = armStructSlot(kind, structIdx)
-  // The same out-of-bounds guard `fbValtypeNullable` carries, for the same tables.
-  if (
-    kind == "struct"
-    || kind == "reflist"
-    || kind == "nulreflist"
-    || kind == "variant"
-    || kind == "nulvariant"
-    || kind == "nulstruct"
-  ) {
-    if (
-      si < 0
-      || ((kind == "struct"
-        || kind == "nulstruct"
-        || kind == "variant"
-        || kind == "nulvariant")
-        && si >= sHeapIdx.length)
-      || ((kind == "reflist" || kind == "nulreflist") && si >= rlWrapIdx.length)
-    ) {
-      return emitFail("emitProgram: ref null with no interned shape")
-    }
+  const si = fbShapedSlot(kind, structIdx)
+  // A kind naming no interned heap fails loudly rather than read a table out of bounds.
+  if si < 0 && fbTableKind(kind) {
+    return emitFail("emitProgram: ref null with no interned shape")
   }
   match kind {
     "i32" => {
@@ -3703,37 +3648,37 @@ export function fbRefNullOfKind(kind: VKind, structIdx: i32) {
   }
   return 0
 }
+// Whether `kind` reads its heap from a table by slot: a struct, variant or ref-list kind.
+function fbTableKind(kind: VKind): boolean {
+  return kind == "struct"
+    || kind == "nulstruct"
+    || kind == "variant"
+    || kind == "nulvariant"
+    || kind == "reflist"
+    || kind == "nulreflist"
+}
+
+// The slot `kind`'s heap is read at (`armStructSlot`), or -1 for a table kind whose slot never
+// resolved or is past its table, which names no interned heap.
+function fbShapedSlot(kind: VKind, structIdx: i32): i32 {
+  const si = armStructSlot(kind, structIdx)
+  if !fbTableKind(kind) { return si }
+  const n = if kind == "reflist" || kind == "nulreflist" { rlWrapIdx.length } else { sHeapIdx.length }
+  return if si >= 0 && si < n { si } else { -1 }
+}
+
 // ── valtype emission ───────────────────────────────────────────────────────────
 // Writes a wasm value type onto the current buffer. `kind` is a `VKind` member;
 // `structIdx` is the table slot it resolves through — a ref-list kind must select the
 // caller's own slot, since each ref-list element type has its own wrapper, never the first.
 export function fbValtype(kind: VKind, structIdx: i32) {
   // A variant kind names its arm's struct row: the same heap, written by the struct arms.
-  const si = armStructSlot(kind, structIdx)
-  // Same out-of-bounds guard as `fbValtypeNullable`: a struct/ref-list kind whose
-  // table slot never resolved (or overran its table) fails loudly, never traps.
-  if (
-    kind == "struct"
-    || kind == "reflist"
-    || kind == "variant"
-    || kind == "nulvariant"
-    || kind == "nulstruct"
-    || kind == "nulreflist"
-  ) {
-    if (
-      si < 0
-      || ((kind == "struct"
-        || kind == "nulstruct"
-        || kind == "variant"
-        || kind == "nulvariant")
-        && si >= sHeapIdx.length)
-      || ((kind == "reflist" || kind == "nulreflist") && si >= rlWrapIdx.length)
-    ) {
-      // Same bound as `fbValtypeNullable`'s guard — see there.
-
-      wU8(VT_I32)
-      return emitFail("emitProgram: ref valtype with no interned shape")
-    }
+  const si = fbShapedSlot(kind, structIdx)
+  // A kind naming no interned heap fails loudly rather than read a table out of bounds; a
+  // placeholder keeps the buffer well-formed while `emitFail` unwinds.
+  if si < 0 && fbTableKind(kind) {
+    wU8(VT_I32)
+    return emitFail("emitProgram: ref valtype with no interned shape")
   }
   // The declarative VKind → wasm valtype table. A non-null ref is `0x64` (100), a nullable
   // ref `0x63` (99); the scalars are their valtype bytes (i32 `0x7f`/127, i64 `0x7e`/126,

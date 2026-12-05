@@ -1,4 +1,11 @@
 import { tplInstHomeOf } from "./check_overload"
+import {
+  explainMemberArg,
+  explainMismatch,
+  explainStore,
+  mismatchErrAt,
+  posReturn,
+} from "./check_mismatch"
 
 // Whether an expression can be delivered to a type (`assignableExpr`), and the constraint
 // re-validation that rides a delivery: a generic function value's inherited constraints, a
@@ -86,6 +93,7 @@ import {
   addNode,
   adoptNodeTok,
   arenaSetNode,
+  fnHasHoleParam,
   i32ToStr,
   letNameAt,
   mkArrayLit,
@@ -278,7 +286,7 @@ import {
   tplInstPick,
   ufcsRule,
 } from "./check_demands"
-import { bmArgMsg, tpMembersListText } from "./check_diag_text"
+import { tpMembersListText } from "./check_diag_text"
 import { isBlockBody } from "./block_body"
 import {
   callDstTyForGeneric,
@@ -388,7 +396,6 @@ import {
   BM_SETVAL,
   CODE_GENERIC_BINDING_CONCRETE_WRITE,
 } from "./check_messages"
-import { boolForNumberNote, letAssignMsg } from "./check_mismatch_notes"
 import {
   narConvListDelivery,
   narHoleListDeliveryNote,
@@ -465,7 +472,6 @@ import {
   instFreshTy,
   joinLitsFitAt,
   litLeafFitting,
-  recFieldDiffNote,
   substTyDeep,
   tErr,
   tErrCoded,
@@ -1387,19 +1393,17 @@ function ctnWrittenCstrsAt(srcExpr: i32, srcTy: i32, dstTy: i32) {
     ) {
       const bg = substTyDeep(bndAt(BND_BM, ci).on, bNames, bTys)
       const bw = substTyDeep(bndAt(BND_BM, ci).a, bNames, bTys)
-      let bc = bndAt(BND_BM, ci).b
-      if bc >= 0 { bc = substTyDeep(bc, bNames, bTys) }
       const fitsDst = dv >= 0 && !tyHasHole(bw) && assignable(bw, dv)
       if !tyHasHole(bg) && !tyHasHole(bw) && !fitsDst {
         if !bmArgPred(bndAt(BND_BM, ci).c, bg, bw, bndAt(BND_BM, ci).site) {
-          const m = bmArgMsg(
+          const m = explainMemberArg(
             bndAt(BND_BM, ci).c,
             bndAt(BND_BM, ci).s,
+            bndAt(BND_BM, ci).site,
             bg,
             bw,
-            bc,
           )
-          tErr(m + at, srcExpr)
+          mismatchErrAt(m + at, srcExpr, bw)
           return 0
         }
       }
@@ -1416,14 +1420,15 @@ function ctnWrittenCstrsAt(srcExpr: i32, srcTy: i32, dstTy: i32) {
       const lw = substTyDeep(bndAt(BND_LET, ci).a, bNames, bTys)
       if !tyHasHole(lg) && !tyHasHole(lw) {
         if !assignableExpr(bndAt(BND_LET, ci).site, lg, lw) {
-          const m = letAssignMsg(
+          const m = explainStore(
+            bndAt(BND_LET, ci).s,
+            "",
+            -1,
             bndAt(BND_LET, ci).site,
             lg,
             lw,
-            bndAt(BND_LET, ci).s,
-            -1,
           )
-          tErr(m + recFieldDiffNote(lg, lw) + at, srcExpr)
+          mismatchErrAt(m + at, srcExpr, lw)
           return 0
         }
       }
@@ -3873,13 +3878,8 @@ export function retRule(
           || !litPinAssignable(row.site, rgc, rw, bNames, bTys, false)
             && !bundleMemberFits(row.on, rw, bNames, bTys, ix)
         ) {
-          tErr(
-            "return type mismatch: expected "
-              + tyToStr(rw)
-              + ", got "
-              + tyToStr(rgc)
-              + boolForNumberNote(rgc, rw)
-              + recFieldDiffNote(rgc, rw)
+          mismatchErrAt(
+            explainMismatch(posReturn(), row.site, rgc, rw, "")
               + " ("
               + atCallWhereAs(
               row.fn,
@@ -3894,6 +3894,7 @@ export function retRule(
               + unboundParamsNote(bNames, bTys)
               + ")",
             ix,
+            rw,
           )
         }
       }
@@ -4020,7 +4021,7 @@ function rowLetAnnotated(site: i32): boolean {
 }
 
 // The binding rule for one `BND_LET` bound `row` (row `ci` of its kind) of `calleeFn`: a value the
-// body stores in a `let` or `const` must fit it at the bindings (`letAssignMsg`, attributed to the
+// body stores in a `let` or `const` must fit it at the bindings (`explainStore`, attributed to the
 // call); either side still open re-defers.
 export function letRule(
   bNames: string[],
@@ -4104,10 +4105,16 @@ export function letRule(
         // A destination one member of a value called at several signatures fits (D15146).
         const member = !clash && bundleMemberFits(row.on, lw, bNames, bTys, ix)
         if !member {
-          tErr(
-            letAssignMsg(row.site, lg, lw, row.s, -1)
-              + litLetStoreNote(row.site, lg, lw)
-              + recFieldDiffNote(lg, lw)
+          mismatchErrAt(
+            explainStore(
+              row.s,
+              "",
+              -1,
+              row.site,
+              lg,
+              lw,
+              litLetStoreNote(row.site, lg, lw),
+            )
               + " ("
               + atCallWhereAs(
               row.fn,
@@ -4121,6 +4128,7 @@ export function letRule(
             )
               + ")",
             ix,
+            lw,
           )
         }
       }
@@ -4343,8 +4351,8 @@ export function bmRule(
         const fits = bmArgPred(row.c, bg, bw, row.site)
         stampsHeldSet(held)
         if !fits {
-          tErr(
-            bmArgMsg(row.c, row.s, bg, bw, bc)
+          mismatchErrAt(
+            explainMemberArg(row.c, row.s, row.site, bg, bw)
               + " ("
               + atCallWhereAs(
               row.fn,
@@ -4358,6 +4366,7 @@ export function bmRule(
             )
               + ")",
             ix,
+            bw,
           )
         }
       }
@@ -5566,12 +5575,7 @@ function fvaHoleMaker(decl: i32): boolean {
 // Whether `decl` has an un-annotated parameter.
 function fvaHasHoleParam(decl: i32): boolean {
   const fn = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { null }
-  if !(fn is FuncDecl) { return false }
-  for p in fn.fnParams {
-    const pn = nodeAt(p)
-    if pn is Param && pn.parType < 0 { return true }
-  }
-  return false
+  return fn is FuncDecl && fnHasHoleParam(fn)
 }
 
 // Whether a read in the subtree at `ix` names a binding declared inside `e` but outside `d`.
