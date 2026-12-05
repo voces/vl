@@ -86,7 +86,9 @@ source ─► lexer ─► parser ─► node arena ─► checker ────�
 ## 5. Mechanisms
 
 Status: **built** (the invariant holds), **partial** (it exists, with known holes or a legacy
-path that still decides part of the fact), **planned** (a proposal).
+path that still decides part of the fact), **planned** (a proposal). The column follows where the
+page lives: a page under `proposals/` is planned however much of it is built; its own Status
+line says how much.
 
 | mechanism | invariant | status |
 |---|---|---|
@@ -96,7 +98,7 @@ path that still decides part of the fact), **planned** (a proposal).
 | [`fnrep`](fnrep/README.md) | every class of function-holding places joined by moves has exactly one representation | partial |
 | [`union-arms`](union-arms/README.md) | a union value's layout is a pure function of its type, and `is` reads its tag | partial |
 | [`rep`](rep/README.md) | a value's wasm type is a function of its rep alone, over an exhaustive match | partial |
-| [`records`](records/README.md) | a record's layout is its name-sorted row; a wider record stands in by prefix subtype or a reader specialised to its row; a delivery never copies | built |
+| [`records`](records/README.md) | a record's layout is its name-sorted row; a wider record stands in by prefix subtype or a reader specialised to its row; a delivery never makes an observable copy | partial |
 | [`collections`](collections/README.md) | lists are a header over a typed backing; maps are insertion-ordered per key kind with JS-Map walks | partial |
 | [`strings`](strings.md) | a string is an immutable UTF-8 slice view; building a string is a lowering, never a spelling | built |
 | [`num-lits`](num-lits.md) | a numeric literal or constant tree is evaluated exactly and rounded once, at its use's width | partial |
@@ -108,14 +110,16 @@ path that still decides part of the fact), **planned** (a proposal).
 | [`oracle`](oracle.md) | generated well-typed programs that check must build and match the oracle | built |
 | [`gen-erase`](gen-erase.md) | the typed generator erases an annotation only where inference yields the type it intended | partial |
 | [`built-ty`](proposals/built-ty.md) | every delivery's conversion is a function of the built type and the place type | planned |
-| [`stackify`](proposals/stackify.md) | evaluation order is the order of `let`s; lowering proves no order | partial |
+| [`stackify`](proposals/stackify.md) | evaluation order is the order of `let`s; lowering proves no order | planned |
 | [`eq-plan`](proposals/eq-plan.md) | `==` is decided by one plan per type that checker and emitter both read | planned |
 | [`list-elem-fact`](proposals/list-elem-fact.md) | every class of list allocations is "none yet" or the join of its writes, decided once | planned |
-| [`op-admission`](proposals/op-admission.md) | an operation is admitted by one structural relation over a type's shape | partial |
-| [`place-sig`](proposals/place-sig.md) | each class of function-holding places, per instance, has one member set decided at check | partial |
+| [`op-admission`](proposals/op-admission.md) | an operation is admitted by one structural relation over a type's shape | planned |
+| [`place-sig`](proposals/place-sig.md) | each class of function-holding places, per instance, has one member set decided at check | planned |
 | [`views`](proposals/views.md) | a value stored at one row and read at another goes through a view, never a copy | planned |
 | [`place-solve`](proposals/place-solve.md) | every un-annotated place's type is solved from all its writes before any reader | planned |
 | [`reach-writes`](proposals/reach-writes.md) | a read of a re-pointed binding sees only the writes that reach it | planned |
+| [`arm-lead`](proposals/arm-lead.md) | a record's row leads with every arm it is delivered at, boxed or bare | planned |
+| [`is-width`](proposals/is-width.md) | record `is` holds of every arm assignable to the pattern, one set every reader asks | planned |
 | [`value-join`](proposals/value-join.md) | one join for every joining construct; one contextual rule for a literal against a union | planned |
 
 ## 6. Bootstrap and the seed
@@ -148,9 +152,9 @@ program compiled by the previous seed.
   construction, and its status. **Never** row ids, counts, owners, dates or history.
 - **No addenda.** A design change edits its page in place. The rationale goes to `DECISIONS.md`;
   history is git.
-- **Proposals.** A planned mechanism is a page in [`proposals/`](proposals/README.md). On
-  acceptance it becomes a level-1 page and a row above; on rejection it is deleted, with the
-  reason in `DECISIONS.md`.
+- **Proposals.** A planned mechanism is a page in [`proposals/`](proposals/README.md) and a row
+  above with status planned. On acceptance it becomes a level-1 page; on rejection it is
+  deleted, with the reason in `DECISIONS.md`.
 - **Review.** A change that names a mechanism, or edits a page here, gets a pass from the
   `architecture-reviewer` agent (`.claude/agents/architecture-reviewer.md`): invariant stated,
   producers and readers named, the prevented class named, no per-spelling arms, the page edited
