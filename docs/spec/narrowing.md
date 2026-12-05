@@ -184,22 +184,6 @@ answer it.
 > `V1` (`{[string]: K}` over `{[string]: i32}`) is refused, "`is` cannot tell … yet: they share
 > one representation" (D18614).
 
-```vl
-const w: {[string]: string | null} = Map()
-w["a"] = "x"
-const u: {[string]: string} | {[string]: string | null} = w
-print(u is {[string]: string}) // prints true
-// diverges: D18613
-```
-
-```vl
-type K = 1 | 2
-const w: {[string]: i32} = Map()
-w["a"] = 1
-print(w is {[string]: K}) // prints true
-// diverges: D18614
-```
-
 <a id="n2-3"></a>**N2.3** `x is L`, for a literal or a union of literals `L`, narrows a literal union the same
 way. A compare `x == L` against one literal narrows exactly as `x is L` does, and `x != L` as
 its negation.
