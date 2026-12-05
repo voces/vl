@@ -9,7 +9,8 @@
 #     scripts/fnrep-holds-check.sh [--compiler <seed.wasm>]
 #
 # The base reading builds the base's shadow compiler with this tree's seed. `$FNREP_SHADOW_COMPILER`,
-# when set, is this tree's shadow compiler, already built.
+# when set, is this tree's shadow compiler, already built. `$FNREP_HOLDS_BASE_TSV`, when set, caches
+# the base reading: a non-empty file there is read instead of measuring, and an absent one is written.
 # Kind: ratchet
 # Siblings: scripts/arch-ratchets-check.sh reads text counters with no compile; this reading needs a
 # shadow build per side, so it runs only where CI's fnrep-shadow job runs.
@@ -30,11 +31,18 @@ cleanup() { if "$HERE/arch-ratchets-check.sh" --guard-ok "$WORK"; then rm -rf --
 trap cleanup EXIT
 
 # The base's compiler, std and population, read by this tree's script.
-mkdir -p "$WORK/tree"
-git archive "$BASE" compiler std tests/cases/closures | tar -x -C "$WORK/tree"
-(cd "$WORK/tree" && VL_BIN="$VL" VL_STD="$WORK/tree/std" FNREP_SHADOW_COMPILER= FNREP_SHADOW_SEED="$SEED" \
-  "$VL" run "$HERE/fnrep-shadow.vl" --compiler "$SEED" -- --holds --tsv) > "$WORK/base.tsv" \
-  || { echo "fnrep-holds: the base reading ($BASE) failed"; cat "$WORK/base.tsv"; exit 1; }
+CACHED="${FNREP_HOLDS_BASE_TSV:-}"
+if [ -n "$CACHED" ] && [ -s "$CACHED" ]; then
+  echo "fnrep-holds: the base reading from $CACHED"
+  cp "$CACHED" "$WORK/base.tsv"
+else
+  mkdir -p "$WORK/tree"
+  git archive "$BASE" compiler std tests/cases/closures | tar -x -C "$WORK/tree"
+  (cd "$WORK/tree" && VL_BIN="$VL" VL_STD="$WORK/tree/std" FNREP_SHADOW_COMPILER= FNREP_SHADOW_SEED="$SEED" \
+    "$VL" run "$HERE/fnrep-shadow.vl" --compiler "$SEED" -- --holds --tsv) > "$WORK/base.tsv" \
+    || { echo "fnrep-holds: the base reading ($BASE) failed"; cat "$WORK/base.tsv"; exit 1; }
+  if [ -n "$CACHED" ]; then cp "$WORK/base.tsv" "$CACHED"; fi
+fi
 VL_BIN="$VL" FNREP_SHADOW_SEED="$SEED" "$VL" run "$HERE/fnrep-shadow.vl" --compiler "$SEED" -- --holds --tsv \
   > "$WORK/head.tsv" || { echo "fnrep-holds: the head reading failed"; cat "$WORK/head.tsv"; exit 1; }
 
