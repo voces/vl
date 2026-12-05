@@ -178,3 +178,19 @@ test("spec: every docs/spec example does what it says on the native vl", { skip:
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+// A `Cost:` line names the test that holds it as a code span (coordinator ruling, 2026-12-05);
+// every path-shaped span in one must exist in the tree.
+test("spec: every path a Cost line names exists", () => {
+  const bad: string[] = [];
+  const dir = join(ROOT, "docs/spec");
+  for (const f of readdirSync(dir).filter((n) => n.endsWith(".md"))) {
+    const text = readFileSync(join(dir, f), "utf8").replace(/```[\s\S]*?```/g, "");
+    for (const line of text.split("\n").filter((l) => /^Cost:/.test(l))) {
+      for (const m of line.matchAll(/`([\w./-]+\/[\w.-]+\.\w+)`/g)) {
+        if (!existsSync(join(ROOT, m[1]))) bad.push(`${f}: Cost line names ${m[1]}, which does not exist`);
+      }
+    }
+  }
+  if (bad.length) throw new Error(`want every Cost-line path to exist, got:\n` + bad.join("\n"));
+});

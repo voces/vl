@@ -196,6 +196,8 @@ type P = { x: i32 }
 function toString(self: P): string { return "P" }
 const p: P = { x: 1 }
 print("p=\{p}")   // prints p=P
+const x: f32 = 2.5
+print("x=\{x}")   // prints x=2.5
 ```
 
 > Ruling: coordinator 2026-12-05, every numeric primitive renders in a hole, `f32` included.
@@ -204,7 +206,8 @@ print("p=\{p}")   // prints p=P
 > the type's home renderer".
 
 **L7.3b** A float renders, in a hole or through `print`, as the shortest decimal that reads back
-as the same value at its own width: an `f32` at `f32`, an `f64` at `f64`.
+as the same value at its own width: an `f32` at `f32`, an `f64` at `f64`. Rendered text is
+observable output, so this rule is one-way.
 
 ```vl
 // diverges: D18496

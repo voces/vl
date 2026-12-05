@@ -180,8 +180,10 @@ const b: f64 = 3.0
 print(a == b)   // refused: cannot compare i64 with f64
 ```
 
-> Ruling: owner 2026-12-04, DECISIONS.md §"`==` is structural and ignores a map's insertion
-> order; `===` is identity". Sets: coordinator 2026-12-05, the same reasoning.
+Comparing maps and sets regardless of order fixes a meaning: it is one-way.
+
+> Ruling: owner 2026-12-04, DECISIONS.md §"A union is equatable when every member is; maps compare
+> as key sets". Sets: coordinator 2026-12-05, the same reasoning.
 
 > Status: `==` on two maps or two sets is refused today (D18495); for a set the message calls it
 > a map.
