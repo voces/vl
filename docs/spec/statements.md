@@ -35,8 +35,9 @@ const n = 3
 if n > 0 { return }   // refused: `return` is only valid inside a function
 ```
 
-> Ruling: owner 2026-09-23, [DECISIONS.md §"A `return` outside any function is refused"](../../DECISIONS.md#a-return-outside-any-function-is-refused-owner-ruling-2026-09-23--d2262-plumb-pl-028)
-> (D2262).
+> Why: `return` names a function's exit and a module has none, as in JavaScript modules and Python.
+> `exit(code)` from `std:process` already ends the program early, and reading the rest of the file
+> as unreachable would be a second, silent meaning.
 
 ## <a id="s2"></a>S2. Bindings
 
@@ -64,6 +65,9 @@ function f(n: i32): i32 {
 }
 print(f(4)) // prints 8
 ```
+
+> Why: `const` and `let` mean what they mean in JavaScript and TypeScript. Rebinding a name and
+> writing data are separate: `const` fixes only the name, and read-only data is `readonly`.
 
 <a id="s2-2"></a>**S2.2** A binding's type is its annotation when it has one, and otherwise its initialiser's
 type. A `const` with neither is refused; a `let` with neither is typed by its assignments
@@ -113,10 +117,9 @@ function g(c: boolean): i32 {
 print(g(true)) // prints 1
 ```
 
-> Ruling: owner 2026-12-05 (a), [DECISIONS.md §"An unannotated `let` with no initialiser is typed
-> by definite assignment"](../../DECISIONS.md#an-unannotated-let-with-no-initialiser-is-typed-by-definite-assignment-owner-ruling-2026-12-05--s23-a-d18524) ("We can def. just do a for now"); it builds on A-definite-assign
-> ([DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics)). Coordinator 2026-12-05, same section: the
-> assignments follow the reassignment rule.
+> Why: the assignments type the binding by the rule that types a reassignment, so one rule covers a
+> binding wherever its first value comes from. Refusing a join across kinds is the reversible
+> choice: a cross-kind union can be admitted later without breaking a program.
 
 > Status: an unannotated `let` with no initialiser is refused today, "'x' needs a type
 > annotation or initializer" (D18524).
@@ -141,9 +144,10 @@ x = 2.5   // refused: `x` is an integer (from `0`); write `let x = 0.0` to make 
 > Status: the compiler joins the store into the binding, so `let x = 0; x = 2.5` prints `2.5`
 > (D18493).
 
-> Ruling: owner 2026-12-05 (a binding keeps its kind, refining B′), owner 2026-09-29 (B′ for
-> `let`, C for `const`, "at least for now"), [DECISIONS.md §"A
-> literal binding takes its type from its uses"](../../DECISIONS.md#a-literal-binding-takes-its-type-from-its-uses-owner-rulings-b-then-b--c-for-now-2026-09-29-a-binding-keeps-its-kind-owner-ruling-2026-12-05--d3246-plumb-pl-054pl-056) (D3246).
+> Why: typing a literal binding from its uses lets `const N = 7` serve as an `f64` or an `i64`
+> without an annotation. Only the width follows the uses and the kind follows the spelling, because
+> letting operands re-type a value would turn `b / 3` into float division and refuse `i * 0.5`
+> beside an index.
 
 <a id="s2-5"></a>**S2.5** A `let` initialised with a generic function, or with a lambda whose parameters
 are unannotated, keeps that generic type. Another generic function of the same shape may be
@@ -158,7 +162,9 @@ k("s")
 k = cI32   // refused: cannot assign (i32) => void to `k`: it keeps the generic type of its initializer
 ```
 
-> Ruling: owner 2026-10-10 (C, "what TypeScript does"), inventory D3960.
+> Why: a type parameter accepts any argument, so a concrete function stored in a generic binding
+> would then be called at types it cannot take. Keeping the generic type, as TypeScript does,
+> refuses the mistake at the write, and the fix is an annotation.
 
 ## <a id="s3"></a>S3. Scope
 
@@ -186,10 +192,6 @@ function f(): i32 { return k + 1 }
 print(f()) // traps: `k` read before its initializer ran (line 3), via f
 const k = [1, 2].length
 ```
-
-> Ruling: owner 2026-09-26, inventory D2652: reading a module global before its initialiser
-> ran is a run-time error. The same ruling, [DECISIONS.md §"Initialization order: a read before
-> the initializer is an error, and the goal is a compile error"](../../DECISIONS.md#initialization-order-a-read-before-the-initializer-is-an-error-and-the-goal-is-a-compile-error-owner-ruling-2026-09-26), makes a compile error the goal.
 
 > Status: **[planned]** the trap is today's behaviour, not the end state. A read that is not
 > statically guaranteed to follow its initialiser becomes a check error once definite assignment
@@ -226,7 +228,9 @@ function outer(f: i32): i32 {
 }
 ```
 
-> Ruling: owner 2026-10-10, inventory D3945.
+> Why: a name has one binding per scope, so reading a name never needs overload resolution, and a
+> parameter and a function declared directly in the body bind into that one scope. An inner block or
+> function opens a new scope, so it may hide an outer name.
 
 <a id="s3-4"></a>**S3.4** A block standing as a statement runs its body once, in a new scope. An empty block
 `{}` as a statement is refused, since it does nothing. Where a value is expected, `{}` is
@@ -248,18 +252,19 @@ function f() {
 }
 ```
 
-> Ruling: owner 2026-09-23, [DECISIONS.md §"`{}` completes an all-nullable record; a `{}`
-> statement is an empty block and refused"](../../DECISIONS.md#-completes-an-all-nullable-record-a--statement-is-an-empty-block-and-refused-owner-2026-09-23) (D2223).
+> Why: an empty block as a statement does nothing at all, so writing one is a mistake, most often an
+> empty record meant as a value. Braces in statement position open a block, so the empty record is
+> spelled `({})` to say which one is meant.
 
 <a id="s3-5"></a>**S3.5** Where a body, branch or arm may hold a block or an object literal, braces whose
 first token is a name followed by `:` or `,` hold an object. In an `if` or `match` arm, a lone
 `{ name }` is a block whose value is `name`; after a lambda's `=>` it is an object
 ([expressions.md §E13.1](expressions.md#e13-1)).
 
-> Ruling: [DECISIONS.md §"`{ name, … }` is an object too; only a lone `{ name }` is a block"](../../DECISIONS.md#-name---is-an-object-too-only-a-lone--name--is-a-block-2026-10-02--d3475)
-> (D3475); owner 2026-09-30, §"A label is `@name`, and `{ name: … }` is always an object"
-> (D3374); owner 2026-11-15, [DECISIONS.md §"The hybrid return rule's details"](../../DECISIONS.md#the-hybrid-return-rules-details-2026-11-15--return-rule-a1-a2-a3) (A1, which makes a
-> lone `{ name }` after a lambda's `=>` an object).
+> Why: no statement is followed by a comma, so braces opening with `name,` can only be an object,
+> and reading them so changes no program's meaning. A lone `{ name }` in an `if` or `match` arm is a
+> legal block that reads naturally as one, so it stays a block; after a lambda's `=>` a block
+> returns a value only through `return`, so there it is read as the object it was meant to be.
 
 ## <a id="s4"></a>S4. `if`
 
@@ -286,8 +291,10 @@ if 1 { print(1) }   // refused: if-condition: expected boolean, got 1
 if false { print(1) } else print(2)   // refused: an `else` body requires braces: `else { … }`
 ```
 
-> Ruling: owner 2026-09-01, [DECISIONS.md §"`else` takes a block or an `if` — the brace is
-> required"](../../DECISIONS.md#else-takes-a-block-or-an-if--the-brace-is-required-owner-2026-09-01).
+> Why: braces are the one body spelling, so the rule a reader learns from `if c print(1)` being
+> refused also holds for the `else` on the next line, and no branch keyword doubles as an
+> identifier. A chain is `else` followed by another `if`, as in C, Rust and JavaScript; a fused
+> `elseif` keyword would be a second spelling of the same tree.
 
 ## <a id="s5"></a>S5. Loops
 
@@ -320,6 +327,10 @@ for i in 3 to 0 step -1 {
 const n: i64 = 3
 for i in 0 to n { print(i) }   // refused: for-range end: expected i32, got i64
 ```
+
+> Why: `to` stays inclusive because the word reads inclusive in English, but index iteration wants
+> the half-open span, so the exclusive form is a second keyword, `until`, as Kotlin spells it,
+> rather than a new meaning for `to`.
 
 <a id="s5-3"></a>**S5.3** A range whose bounds and step are all constants, and whose direction contradicts
 its step, is refused, and so is a constant step of 0. Nothing else about a range's emptiness is refused:
@@ -401,8 +412,10 @@ for k in m { m.delete(k) }
 print(m.length) // prints 0
 ```
 
-> Ruling: owner 2026-09-24 (a), [DECISIONS.md §"Deleting from a map while walking it is
-> defined, and behaves like JS `Map`"](../../DECISIONS.md#deleting-from-a-map-while-walking-it-is-defined-and-behaves-like-js-map-owner-ruling-2026-09-24--d2315) (D2315).
+> Why: mutating a map during its own walk is common, and JavaScript `Map` already defines the answer
+> users expect: every live entry is visited once, a deleted one is skipped, an inserted one is
+> visited. Left undefined, a delete could compact entries under the walk's cursor and skip live
+> keys.
 
 <a id="s5-7"></a>**S5.7** `for c in s` over a `string` walks its code points, each an `i32`. `s.codePoints()`
 is the same walk kept as a list.
@@ -421,9 +434,9 @@ for c in "ab".codePoints() {
 }
 ```
 
-> Ruling: the strings design (`docs/guide/strings-design.md`, "Code points: by iteration,
-> explicitly"; owner 2026-10-04 on `s.codePoints()`), reaffirmed by the owner 2026-12-05, [DECISIONS.md §"`for c in s` over a string
-> stays"](../../DECISIONS.md#for-c-in-s-over-a-string-stays-owner-ruling-2026-12-05--s57) ("K, let's keep the functionality").
+> Why: go makes the same split: `range` yields code points and `s[i]` a byte. Removing the loop
+> would break existing programs, std included, and a future character type can replace the bare
+> `i32` element without touching the loop.
 
 <a id="s5-8"></a>**S5.8** A loop variable, and a binding declared in a loop body, is a new binding in each
 iteration. A closure created in one iteration keeps that iteration's value.
@@ -435,8 +448,9 @@ print(fs[0]()) // prints 0
 print(fs[2]()) // prints 2
 ```
 
-> Ruling: owner 2026-09-24 (a), [DECISIONS.md §"Closures capture variables by reference"](../../DECISIONS.md#closures-capture-variables-by-reference-owner-ruling-2026-09-24--d2339)
-> (D2339).
+> Why: closures capture variables by reference, as in JavaScript, Swift and Go, so one loop variable
+> shared by every iteration would leave every closure seeing its last value. A fresh binding per
+> iteration, as JavaScript's `let` in a `for` gives, keeps each closure's own value.
 
 ## <a id="s6"></a>S6. Labels, `break` and `continue`
 
@@ -500,9 +514,9 @@ for i in 0 to 3 {
 The spellings before the 2026-09-30 ruling, `B: { … }`, `L: while`, `break :B` and
 `continue :L`, are refused with the spelling that replaces them.
 
-> Ruling: owner 2026-09-29, [DECISIONS.md §"Labels are marked at the exit, and any loop
-> carries a value"](../../DECISIONS.md#labels-are-marked-at-the-exit-and-any-loop-carries-a-value-owner-ruling-2026-09-29--plumb-pl-073); owner 2026-09-30, §"A label is `@name`, and `{ name: … }` is always an
-> object" (D3374).
+> Why: a label and a value share the operand slot after `break`, so the label carries its own mark
+> and `break v` stays the short form. A bare jump never targets a block, as Rust's E0695 also
+> refuses, so a block cannot silently capture a `break` meant for the loop around it.
 
 <a id="s6-4"></a>**S6.4** `break v` leaves a loop with the value `v`, and the loop is then an
 expression. The type is the join of its `break` values. A `while` or `for` that can end without a
@@ -547,9 +561,11 @@ const v = @L for x in xs {
 print(v) // prints 5
 ```
 
-> Ruling: owner 2026-09-29, [DECISIONS.md §"Labels are marked at the exit, and any loop carries a
-> value"](../../DECISIONS.md#labels-are-marked-at-the-exit-and-any-loop-carries-a-value-owner-ruling-2026-09-29--plumb-pl-073); coordinator 2026-12-05, [DECISIONS.md §"A labelled block keeps its tail value; a loop
-> stays break-only"](../../DECISIONS.md#a-labelled-block-keeps-its-tail-value-a-loop-stays-break-only-coordinator-ruling-2026-12-05) (the owner: "Up to you; decide based off first principles").
+> Why: a `while` or `for` whose condition fails has produced no value, and `null` is VL's absence,
+> as for an else-less `if` used as a value. `while true` cannot run out, so adding `null` would
+> force an unwrap that never fires on every search loop; the test is the literal `true`, not flow
+> analysis. A loop body runs zero or more times and has no single tail, so its value comes only from
+> `break`.
 
 ## <a id="s7"></a>S7. `match`
 
@@ -680,7 +696,9 @@ function f(n: i32): i32 {
 }
 ```
 
-> Ruling: [DECISIONS.md §"`match` over an integer scrutinee"](../../DECISIONS.md#match-over-an-integer-scrutinee-2026-09-03--d1572-built) (D1572, 2026-09-03).
+> Why: an integer type has too many values to list, so the `_` arm is the whole of exhaustiveness
+> for an integer `match`; without it, the scrutinee kind most likely to grow a case could fall
+> through. Float scrutinees are not admitted, because dispatching on float equality is a trap.
 
 <a id="s7-6"></a>**S7.6** A `const` whose initialiser is a literal is a pattern, and matches its value. Any
 other bare name that is not a type is refused.
@@ -707,8 +725,9 @@ function f(n: i32): string {
 }
 ```
 
-> Ruling: owner 2026-09-29 (A), [DECISIONS.md §"A `const` with a literal value is a `match`
-> arm"](../../DECISIONS.md#a-const-with-a-literal-value-is-a-match-arm-owner-ruling-a-2026-09-29--plumb-pl-062-d3271) (D3271).
+> Why: vL has no binding patterns, so a bare name in a pattern has no meaning other than a type or a
+> constant. Refusing any other name closes Rust's hazard where renaming a constant silently turns
+> its arm into a catch-all binding.
 
 <a id="s7-7"></a>**S7.7** An arm that earlier arms already cover (a type arm by its type, a literal arm by its value,
 so `0x10` after `16`) warns, and so does an
@@ -755,11 +774,6 @@ print(f("a")) // prints 1
 
 > Status: an arm after `_` is refused, "unreachable match arm — the `_` wildcard must be the last
 > arm" (D18491); a `_` after full coverage is silent (D18509).
-
-> Ruling: owner 2026-11-12 for a redundant arm, [DECISIONS.md §"A call that may reassign a
-> narrowed binding ends the narrowing"](../../DECISIONS.md#a-call-that-may-reassign-a-narrowed-binding-ends-the-narrowing-owner-ruling-2026-09-25--d2390), "An impossible test is an error only by its declared
-> types"; coordinator 2026-12-04 for an arm after `_`, and 2026-12-05 for a `_` after full
-> coverage, [DECISIONS.md §"An arm after `_` in a `match` warns, as a redundant arm does"](../../DECISIONS.md#an-arm-after-_-in-a-match-warns-as-a-redundant-arm-does-2026-12-04-coordinator-ruling).
 
 ## <a id="s8"></a>S8. `return` and `never`
 
@@ -812,9 +826,9 @@ print(g(3)) // prints 3
 function fail(): never { print("x") }   // refused: `fail` is declared `never` but can return
 ```
 
-> Ruling: owner 2026-09-22, [DECISIONS.md §"A call that never returns ends a path, through a
-> `never` type — and only a declared one"](../../DECISIONS.md#a-call-that-never-returns-ends-a-path-through-a-never-type--and-only-a-declared-one-owner-2026-09-22--d1972-plumb-pl-007-follow-up) (D1972).
-> The std `panic`: coordinator 2026-12-05 (D18528); its name and module are open to the std review.
+> Why: only a declared `never` ends a path. Inferring it would change the type of an existing
+> function whose body happens to trap, and an exported function's return type is API surface;
+> TypeScript draws the same line for function declarations.
 
 > Status: std has no `panic` yet (D18528); `import { panic } from "std:process"` is refused.
 
@@ -863,9 +877,8 @@ function outer(c: boolean): i32 {
 }
 ```
 
-> Ruling: owner 2026-12-01 (B), superseding the owner's (A) of 2026-10-04, [DECISIONS.md §"A
-> function declared in a block is visible throughout that block"](../../DECISIONS.md#a-function-declared-in-a-block-is-visible-throughout-that-block-as-a-top-level-function-is-throughout-its-module-owner-ruling-b-2026-12-01--d18164-d3608) (D18164, D3608). The read
-> before the initializer: owner 2026-09-26, D2652.
+> Why: a nested function is a declaration, as a top-level one is, so it is in scope throughout its
+> block and two local functions may call each other as top-level ones can.
 
 <a id="s9-2"></a>**S9.2** A `type` declared in a block is scoped to that block and hides an outer type of
 the same name. A local record type leaves the function as its shape. A local nominal type
@@ -881,5 +894,7 @@ function f(): string {
 print(f()) // prints in
 ```
 
-> Ruling: owner 2026-09-02, [DECISIONS.md §"A `type` declared in a function body is legal and
-> lexically scoped"](../../DECISIONS.md#a-type-declared-in-a-function-body-is-legal-and-lexically-scoped-may-name-the-enclosing-functions-type-parameters-and-is-refused-loudly-until-built-owner-2026-09-02) (D1045).
+> Why: a named function is already legal in a body, and a declaration legal there for functions but
+> not for types is a rule nobody would choose. A local record type leaves as its shape because the
+> shape is the type; a nominal type's identity is its name, and a caller cannot name a type declared
+> inside the function, so it cannot be an inferred return.
