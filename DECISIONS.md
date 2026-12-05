@@ -10886,6 +10886,10 @@ The questions and options are `docs/internals/modules-design.md` §2.1.1.
 
 ## No prelude: every library name is imported (owner ruling O7, 2026-10-07)
 
+**Partly superseded 2026-12-05 (owner):** a method call on a list or a string finds its std
+home module's exports with no import (§"A list's and a string's methods come from their std home
+module"). A free call still needs the import, and this section stands for it.
+
 **The rule.** No default prelude and no configurable one. Every library name, `std:str`'s
 and `std:array`'s included, is imported explicitly. The ambient names a module sees with
 no import are the intrinsic floor, not a prelude. This supersedes the configurable-prelude
@@ -12399,8 +12403,9 @@ a warning for a discarded pure tail, and whether callbacks get an exception.
   `return`. A call at the tail is never warned.
 - **A3.** No callback exception: a lambda's block body returns a value only through `return`.
   Where the expected function type wants a value, the valueless block is a type error at the tail,
-  with the same `--fix`. This departs from Kotlin, whose lambdas return their last expression;
-  Kotlin's split above holds for its functions.
+  with the same `--fix`. (Note, spec review 2026-12-05, not the owner's words: this departs from
+  Kotlin, whose lambdas return their last expression; Kotlin's split above holds for its
+  functions.)
 
 ## A radix literal is a bit pattern in an integer context and its value in a float context (2026-11-15) — spec 4.1, 4.2, D16390
 
@@ -15000,4 +15005,24 @@ scheduled. The owner (2026-12-05): "the readonly is just spec work; we don't nee
 anytime soon (until someone asks, basically; or if we run out of things to do)". When built, they
 wait on the representation, since a read across different storage must not copy (D2162). D2101
 records the work, with the parse errors, and is in no lane's queue. Spec: types.md T4.9.
+
+## A list's and a string's methods come from their std home module (owner rulings, 2026-12-05)
+
+**Ruled by the owner 2026-12-05.** Recorded by DOCS-1 from the coordinator's relay.
+- **Home modules: yes.** A method call `x.f()` on a built-in type finds the exports of that
+  type's std home module with no import: `T[]` and `readonly T[]` go to `std:array`, and `string`
+  to `std:str`. The caller's names in scope win, and a free call `f(x)` still needs the import.
+  This supersedes A′ (2026-10-03, "built-in methods are storage operations only") and O7
+  (2026-10-07, "stay explicit") for method calls only.
+- **Elevation.** A type's methods are everything its home module exports, re-exports included,
+  whose `self` parameter accepts the receiver. A home module may define a method directly (a
+  one-line wrapper over an intrinsic, say) or re-export one, and need not be a barrel file. The
+  owner's words: "A, which is B + pulling re-exports? I'm not saying all of them should be barrel
+  files; some of these std methods will just be single line drops to intrinsics".
+- **Numbers and booleans.** Numbers have no home module yet; a later `std:math` redesign may add
+  one. Booleans have none.
+
+It extends type-bound UFCS (§"UFCS is never implicit", partly superseded 2026-09-07), which
+searches a named type's declaring module, to the built-in types, which have no declaring module.
+Not built yet: spec expressions.md E11.4 carries it as planned.
 

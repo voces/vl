@@ -712,7 +712,8 @@ print(f("a")) // prints 1
 
 <a id="s8-1"></a>**S8.1** `return e` leaves the function with `e`, and a bare `return` leaves a function that
 returns nothing. A function with a declared non-`void` return type must return a value on
-every path, unless its return type admits `null`, where falling off the end returns `null`. A block body returns a value only through `return` ([expressions.md §E13.1](expressions.md#e13-1)).
+every path, unless its return type admits `null`, where falling off the end returns `null`.
+A block body returns a value only through `return` ([expressions.md §E13.1](expressions.md#e13-1)).
 
 ```vl
 function f(c: boolean): i32 {

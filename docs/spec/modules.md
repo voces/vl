@@ -353,7 +353,8 @@ print(f())   // prints 5
 
 <a id="m5-3"></a>**M5.3** There is no prelude. A name is visible in a module only if the module declares
 it, imports it, or it is one of the ambient names. Every standard-library name is imported
-from its `std:` module. The ambient names are:
+from its `std:` module; the one exception is a method call on a list or a string, which finds
+its std home module ([M5.4](#m5-4), **[planned]**). The ambient names are:
 
 | kind | names |
 | --- | --- |
@@ -386,10 +387,10 @@ print(trim(" a ")) // prints a
 
 > Ruling: owner 2026-10-07, O7, [DECISIONS.md §"No prelude: every library name is imported"](../../DECISIONS.md#no-prelude-every-library-name-is-imported-owner-ruling-o7-2026-10-07).
 
-> Source: `docs/guide/bytes.md` and `docs/guide/writing-bytes.md` for the four bit casts, which
-> need no import. Go keeps them in package `math` and Zig spells them `@bitCast`; VL treats them
-> as conversions, which need no import. Each ambient name is permanent surface: moving one into
-> std later would refuse every program that calls it without an import.
+> Source: `docs/guide/bytes.md` and `docs/guide/writing-bytes.md` for the four bit casts. No
+> ruling chose this: the guides document the four as intrinsics that need no import. Go keeps them
+> in package `math` and Zig spells them `@bitCast`. Each ambient name is permanent surface: moving
+> one into std later would refuse every program that calls it without an import.
 
 A declaration named like an ambient function shadows it in its scope, for the call and its
 type, as any inner binding does. After the scope ends the ambient name is visible again.
@@ -416,11 +417,13 @@ named type, one that the module declaring that type exports ([expressions.md §E
 other function the module has not imported: not one a third module declares for the type (an
 orphan method). A named type is one `x`'s type was written with, through a `type` declaration's
 name; a structurally equal value typed without that name is not named, and finds only what is in
-scope ([types.md §T10.1](types.md#t10-1)). A built-in type (a string, a list) has no declaring
-module, so its std methods need their import.
+scope ([types.md §T10.1](types.md#t10-1)). A built-in type has no declaring module. A list
+and a string have a std home module instead, searched the same way (**[planned]**,
+[expressions.md §E11.4](expressions.md#e11-4)); numbers, booleans, maps and sets have none, so
+their std methods need their import.
 
 It exists so that a value's methods come with its type, with exactly one module to look in. The
-door is one-way: dropping the lookup later would refuse `p.twice()` below.
+door is one-way: dropping the lookup later would refuse `p.twice()` below. Today a list's or a string's std method needs its import, as the refused example shows.
 
 ```vl
 // file: geo.vl
@@ -515,7 +518,8 @@ function takes the type inferred from its own module; an importer's use is check
 type at the use and never changes it. No export needs an annotation.
 
 It exists so that a module has a meaning on its own, which separate compilation and editor
-queries need.
+queries need. The door is one-way: reading an export through its importers again later would change
+what `half()` returns in the program the Status line names.
 
 ```vl
 // file: lib.vl

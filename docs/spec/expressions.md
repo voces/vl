@@ -622,11 +622,18 @@ that argument. `f` is looked up in this order:
 
 1. The names in scope in the calling module.
 2. If `x`'s type is a named type, the exports of the module that declares that type.
+3. **[planned]** If `x` is a list (`T[]` or `readonly T[]`), the exports of `std:array`; if it is
+   a string, the exports of `std:str`. Re-exports count, and a function is a method of `x` when
+   its `self` parameter accepts `x`.
 
-A function whose first parameter has another name is not a method. Methods on built-in
-types (lists, strings, maps, numbers) are found only through names in scope, so a std
-function must be imported. The compiler itself provides only the storage operations
-(`push`, `pop`, `length`, indexing, and the map and set operations).
+A function whose first parameter has another name is not a method. Numbers, booleans, maps and
+sets have no home module, so their std methods are found only through names in scope. A free call
+`f(x)` always needs `f` in scope. The compiler itself provides the storage operations (`push`,
+`pop`, `length`, indexing, and the map and set operations).
+
+It exists so that a list's or a string's operations are at hand on the value, as a named type's
+are, while a free name stays imported. The door is one-way: dropping step 3 once built would
+refuse `xs.includes(2)` written with no import.
 
 ```vl
 function double(self: i32): i32 { return self * 2 }
@@ -636,7 +643,7 @@ print(n.double()) // prints 8
 
 ```vl
 const xs = [1, 2, 3]
-print(xs.includes(2))   // refused: 'includes' is not imported
+print(includes(xs, 2))   // refused: undeclared identifier 'includes'
 ```
 
 ```vl
@@ -648,9 +655,13 @@ print(xs.includes(2)) // prints true
 
 > Ruling: owner 2026-09-02, [DECISIONS.md §"UFCS is never implicit"](../../DECISIONS.md#ufcs-is-never-implicit-the-compiler-resolves-xf-only-against-names-in-scope-the-lsp-surfaces-the-import-owner-2026-09-02); partly superseded
 > 2026-09-07 by type-bound UFCS (same section); refined 2026-09-22 (D1984). Owner
-> 2026-10-03 (A′): built-in methods are storage operations only. Owner 2026-10-07 (O1):
-> functions of one name may coexist when their first parameters are disjoint, and are told
-> apart only at `x.f(…)`.
+> 2026-10-07 (O1): functions of one name may coexist when their first parameters are disjoint,
+> and are told apart only at `x.f(…)`. Owner 2026-12-05, [DECISIONS.md §"A list's and a string's
+> methods come from their std home module"](../../DECISIONS.md#a-lists-and-a-strings-methods-come-from-their-std-home-module-owner-rulings-2026-12-05) (step 3; supersedes A′ of 2026-10-03, "built-in
+> methods are storage operations only", for method calls).
+
+> Status: step 3 is not built. `xs.includes(2)` with no import is refused today ("'includes' is
+> not imported"); a list's and a string's std methods need their import until it lands.
 
 <a id="e11-5"></a>**E11.5** A getter is read as `v.x` with no parentheses. It is declared
 `get x(self: T): R` beside a nominal type `T` ([types.md §T10.2](types.md#t10-2)), and it is read-only.
@@ -723,6 +734,9 @@ function g(): i32 {
 > Ruling: owner 2026-11-14, [DECISIONS.md §"A function's block body returns a value only through
 > `return`"](../../DECISIONS.md#a-functions-block-body-returns-a-value-only-through-return-2026-11-14--return-rule); owner 2026-11-15, [DECISIONS.md §"The hybrid return rule's details"](../../DECISIONS.md#the-hybrid-return-rules-details-2026-11-15--return-rule-a1-a2-a3) (A1 braces, A2 the
 > discarded tail, A3 no callback exception).
+
+> Source: observed behaviour for an unannotated function's `T | null`; the 2026-11-14 ruling
+> speaks of a declared type.
 
 <a id="e13-2"></a>**E13.2** `if c { a } else { b }` is an expression. When the arms have different types, its
 type is their join. An `if` without `else`, used as a value, has type `T | null`, where `T` is

@@ -45,7 +45,9 @@ print("x;y".split(";").length) // prints 2
 set, [modules.md §M5.3](modules.md#m5-3)) are not std. Neither are the built-in methods on lists, strings,
 maps and sets. The ruled set is storage operations only; today's built-in storage set is
 `push`, `pop`, `clear`, `length`, indexing, and the map and set operations. Every other
-operation on a built-in type is a std function and needs its import.
+operation on a built-in type is a std function. A free call needs its import. A method call on a
+list or a string finds the function in that type's std home module, `std:array` or `std:str`,
+with no import (**[planned]**, [expressions.md §E11.4](expressions.md#e11-4)).
 
 ```vl
 import { includes } from "std:array"
@@ -55,7 +57,8 @@ print(xs.includes(2)) // prints true
 ```
 
 > Ruling: owner 2026-10-03 (A′, answering sunpa SP-003), recorded in
-> `docs/internals/builtin-methods-to-std.md`.
+> `docs/internals/builtin-methods-to-std.md`. Owner 2026-12-05, [DECISIONS.md §"A list's and a string's methods come
+> from their std home module"](../../DECISIONS.md#a-lists-and-a-strings-methods-come-from-their-std-home-module-owner-rulings-2026-12-05) (home modules for method calls).
 
 > Status: not yet in force. Lists still have built-in `map`, `filter`, `slice` and `get`,
 > and strings built-in `indexOf`, `includes`, `cpAt`, `cpLen`, `isCharBoundary` and
