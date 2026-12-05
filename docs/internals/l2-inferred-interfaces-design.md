@@ -2,8 +2,7 @@
 
 Engineering review item L2 (`engineering-review-2026-11.md` §6). This note is docs only and changes no
 compiler code. It was measured at master `bcc1a353`, and every count names its command in §A. The
-owner ruled on 2026-11-15 that exports are frozen at the module boundary (DECISIONS.md, "Exports are
-frozen at the module boundary"), and this design is written for that ruling.
+owner ruled on 2026-11-15 that exports are frozen at the module boundary, and this design is written for that ruling.
 
 It builds on four other lanes' designs:
 - `relate` → `Coercion`, lane M3 ([`refactor-notes/2026-11-15-relate-recorder-design.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-15-relate-recorder-design.md));
@@ -284,7 +283,7 @@ The ruling: "an export's types and layouts are inferred from its own module alon
 - An exported un-annotated function's `Iface` is computed with its module's checker state only. No
   importer's call can add a bound or pin a variable.
 - An importer instantiates the `Iface` and solves it at its own call. The exporter's body is not
-  re-checked (DECISIONS: "It never re-checks or re-types the exporter's body").
+  re-checked.
 - The `Iface`, with exported types' shapes, is S5's interface hash
   (`incremental-compilation-design.md` §S5). An edit that leaves an export's `Iface` unchanged does not
   re-check its importers. That reverses Q4 (A)'s cost, as the ruling intends.

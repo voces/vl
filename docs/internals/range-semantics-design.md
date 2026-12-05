@@ -3,7 +3,7 @@
 > **RATIFIED (owner, 2026-09-07).** Option A with `until`, made primary, plus the lint (C):
 > `until` is the exclusive half-open range form, `to` stays inclusive. Built — lexer/parser
 > (soft keyword), emitter (`v < to`), the const-range rule (empty `0 until 0` legal, backwards
-> refused), and the `range-inclusive-length` lint. See `DECISIONS.md` and
+> refused), and the `range-inclusive-length` lint. See [spec S5.3](../spec/statements.md#s5-3) and
 > `docs/guide/soundness.md`. §6's open question resolved in favour of `until` over `..<`.
 
 VL's counted loop is `for v in <from> to <to> [step <s>]`, and **`to` is inclusive** at the top

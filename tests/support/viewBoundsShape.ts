@@ -37,8 +37,7 @@
 // columns together is what makes the transition legible.
 //
 // The `none` column counts only what the kernel can reach: a plain build writes an
-// `unreachable` stub for every function no root reaches (DECISIONS.md, "A plain
-// build drops the functions no root reaches"), and a stub has no loop. Before
+// `unreachable` stub for every function no root reaches, and a stub has no loop. Before
 // that, every `none` cell also carried the loops of `std:buffer` functions the
 // kernel never calls — `storeBytes`/`loadBytes` (+1 trap and +1 call each),
 // `window` (+1 call) and the `__utf8_cplen__` helper they drag in (+1 call) —
@@ -145,7 +144,7 @@ const c = (trap: number, call: number, sget: number): Counts => ({ trap, call, s
 // the base and the count left the loop and the body is the bare intrinsic (their
 // `sget` is per-TRIP, not per element). The `buf` rows isolate the call from the
 // check — the same call count as `view` at `none`, 0 traps anywhere.
-// RUN-ONCE DRIVERS (DECISIONS.md, "`-O3` keeps hot callees out of run-once code"). Every
+// RUN-ONCE DRIVERS (docs/internals/optimizer-in-vl.md). Every
 // fixture's driver is a `main()` called once, and `-O`/`-O3` no longer inline the kernel it
 // calls per trip: V8 would run the absorbed kernel on its baseline tier for the whole run
 // (2-4x slower than the UNOPTIMIZED module on all eighteen, measured). So every optimized row
@@ -155,11 +154,11 @@ const c = (trap: number, call: number, sget: number): Counts => ({ trap, call, s
 // view-construction reads of `axpy-at`, `axpy-fencedhoist` and `soa-at` moved into the
 // kernel, above its loop, so those rows read 0. The comments below describe the collapsed
 // shape these rows had before; §M of `buffer-design.md` carries the re-measured costs.
-// LEAF INLINING AT `-O` (DECISIONS.md, "`-O` inlines leaf helpers"): the three `buf` rows' `-O`
+// LEAF INLINING AT `-O` (docs/internals/optimizer-in-vl.md): the three `buf` rows' `-O`
 // cells read one call, the driver's per-trip one, as `-O3` does — `Buf.loadF32`/`storeF32` are
 // small enough to inline now, and the buffer base each one read is the `sget` that moved in.
-// MULTI-VALUE RECORDS (D3625; DECISIONS.md, "`-O` returns a small record's fields as
-// multi-value"; `buffer-design.md` §M10). The descriptor is a small record nothing writes, so
+// MULTI-VALUE RECORDS (D3625; docs/internals/optimizer-in-vl.md;
+// `buffer-design.md` §M10). The descriptor is a small record nothing writes, so
 // `f32view` returns its fields to the kernel and `getF32`/`setF32`/`Buf.loadF32` take them as
 // fields: every `view` and `buf` row's optimized `sget` is 0, the per-element reload the
 // comments below describe is gone, and every `trap` cell is unchanged.

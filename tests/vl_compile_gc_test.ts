@@ -1,5 +1,5 @@
-// THE COMPILER COMPILES UNDER THE COPYING COLLECTOR BY DEFAULT (DECISIONS.md, "The
-// compiler's collector is copying by default").
+// THE COMPILER COMPILES UNDER THE COPYING COLLECTOR BY DEFAULT
+// (docs/internals/profiling-the-compiler.md).
 //
 // `vl build` and `vl run` compile under the copying collector at every entry-file size;
 // `$VL_COMPILE_GC=null` picks the null collector, which never frees: about as fast, but a
@@ -11,7 +11,7 @@
 //   * the two collectors emit the SAME module bytes (a collector is not semantics), on a
 //     real program with structs, closures, unions and strings as well as a pad;
 //   * a null-collector compile that traps on `allocation size too large` names the escape.
-//     There is no automatic retry under copying; DECISIONS.md says why.
+//     There is no automatic retry under copying.
 //
 // `$VL_COMPILE_GC_TRACE=1` makes the host name its choice on stderr. The sources are a
 // comment pad, so each build is lexing and nothing else.

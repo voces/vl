@@ -32,8 +32,9 @@ lowered:
    captures is `Direct`; a closed set with no captures is `Tag` (an `i32` member index); a class
    with a capturing member, or one that reaches an extern, is `Closure`. A class called at several
    signatures is a `Bundle`: one value holding one instance per signature, never a widened join.
-   `Closure` is correct for any class, so every other choice is an optimisation, never a
-   capability.
+   `Bundle(S)`, one component per call signature in the class, is correct for any class, so every
+   other choice is an optimisation, never a capability; a single-signature `Closure` cannot stand
+   in for a class called at two or more signatures.
 4. **Rebuild.** The units on either end of an edge into a decided class are built again reading
    the decision. Lowering then reads the rep: Direct is `call $m`, Tag an arm chain of direct calls
    keyed by member index, Closure a load of the table index and `call_indirect` at the call's

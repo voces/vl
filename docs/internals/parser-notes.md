@@ -42,7 +42,7 @@ AST defined in `compiler/ast.vl`. Grammar covered:
   postfix    := primary ( tyArgs? "(" args? ")" | "." IDENT )*
   tyArgs     := "<" type ("," type)* ">"   (after a bare IDENT callee only, and only when
                 the whole run parses and a "(" follows the ">" — else "<" is a comparison;
-                DECISIONS.md §Parser, "Explicit type arguments on a call")
+                spec T9.1)
   primary    := NUMBER | STRING | CHAR | "true" | "false" | IDENT | "(" expr ")"
 
 ── Structure: mutual recursion ──────────────────────────────────────────────
@@ -104,7 +104,7 @@ construct), so a genuinely MISSING closer abandons at the boundary instead
 of swallowing following code.
 
 A ZERO-TOKEN SKIP IS A FAITHFUL RECOVERY, AND IS MARKED LOSSLESS (stage 2 of
-the lossless-recovery work; DECISIONS.md §"A recovered parse IS typechecked").
+the lossless-recovery work; spec D2.2).
 The two outcomes of the scan are not the same kind of event:
 
   • it stopped AT the boundary having consumed nothing — the closer is simply
@@ -207,7 +207,7 @@ because `(first char, length)` collides over this vocabulary) is gone with it.
 ## continuesLine — the continuing set is `binPrec` minus `-`
 
 A line whose first token cannot begin an expression continues the previous expression
-(DECISIONS.md, 2026-09-04). The set is not written out anywhere: `continuesLine` asks `binPrec`
+(spec L4.2, 2026-09-04). The set is not written out anywhere: `continuesLine` asks `binPrec`
 and subtracts `MINUS`, which is the table's only entry that is also a prefix operator. Adding a
 binary operator therefore adds it to the continuing set automatically, and that is deliberate —
 the two lists cannot drift apart. `PLUSPLUS`, `MINUSMINUS` and `TILDE` are prefix-only and were
@@ -249,8 +249,7 @@ Moved from `compiler/parser.vl` (the 29-line block at line 582, as it stood at 2
 
 ```text
 ── D1045: block-scoped `type` declarations ──────────────────────────────────
-A `type` declared inside a block is LEXICALLY SCOPED (DECISIONS.md §"A `type`
-declared in a function body is legal and lexically scoped"). The scope is
+A `type` declared inside a block is LEXICALLY SCOPED (spec S9.2). The scope is
 implemented HERE, in the parser, for one reason: recursive descent is lexical
 by construction, so "the rest of this block" and "the enclosing function's type
 parameters" are both already on the stack — every other pass would have to
@@ -408,8 +407,7 @@ operators over a postfix operand and its guard), then `parseCastChain`, then `pa
 **Amended 2026-09-04 — a line may now LEAD with `as`.** The archived block's last sentence read
 "a newline before `as` ends the statement (no `skipNewlines` here), so a following `as = 1`
 reassignment of the soft-keyword identifier is unaffected". Under the line-continuation ruling
-(DECISIONS.md, "A line beginning with a token that cannot start an expression continues the
-previous expression") the loop now scans past a NEWLINE run for `as` — but only ahead of a
+(spec L4.2) the loop now scans past a NEWLINE run for `as` — but only ahead of a
 NAMED cast target, an `IDENT` after the optional `? ! %` suffix. That is what keeps the second
 half of the old sentence true: `as = 12` on its own line is still a reassignment, because `=` is
 not a type. `asAfterNewlines` is the lookahead, and `tests/cases/lexer/soft-keywords-as-*.vl`
@@ -664,7 +662,7 @@ Moved from `compiler/parser.vl` (the 30-line block at line 2960, as it stood at 
 ```text
 A body that REQUIRES braces — `if` / `while` / `for`, and since 2026-09-01
 `else` too (it used to be the one arm where a bare statement was legal; see
-DECISIONS.md) — with BOUNDED recovery for the unbraced form.
+spec S4.1) — with BOUNDED recovery for the unbraced form.
 
 Without it a single missing brace CASCADES: `expect("LBRACE")` diagnoses and
 leaves the cursor put, `parseBlock` then swallows the rest of the file as the
@@ -685,7 +683,7 @@ THE RECOVERED ARM IS LOSSLESS, and the diagnostic says so (`dgMarkLossless`,
 ast.vl): the arm IS the statement the user wrote — `parseStmt` consumes it
 exactly as a braced body would have, no token is dropped and none is invented
 — so every type error over the resulting AST is a REAL one. That is what lets
-the driver run the checker anyway (DECISIONS.md, 2026-09-01) and report the
+the driver run the checker anyway (spec D2.2, 2026-09-01) and report the
 parse mistake TOGETHER with the type error four lines down, which the
 first-error bail used to swallow. The `parseBlock` fall-through below carries
 no mark of its own — whether it ends up lossless is `expectClose`'s answer,

@@ -78,8 +78,7 @@ some sites live in helpers the loop calls (a push's grow is one `__grow_<row>__`
 shape, inline again at `-O`); optimized, everything reachable has
 been inlined into the one loop, so the module IS the loop. The `(none)` column counts
 only reachable code too: a plain build writes an `unreachable` stub for every function
-no root reaches (DECISIONS.md, "A plain build drops the functions no root reaches"),
-which took the four sites of the unreached `__str_concat__` and `__utf8_enc__` helpers
+no root reaches, which took the four sites of the unreached `__str_concat__` and `__utf8_enc__` helpers
 out of the four list rows.
 
 The four `union-sink-*` fixtures in the same directory belong to the box sink and
@@ -267,7 +266,7 @@ wasmtime; traps compared as exit status). Zero divergences, zero `wasm-opt`
 failures.
 
 The invariant it rests on is stated in `wasm-toolchain-audit.md` §1 and is
-DECISIONS H6: **no GC type reaches an import or export.** VL's module boundary is
+[spec M2.5](../spec/modules.md#m2-5): **no GC type reaches an import or export.** VL's module boundary is
 scalar-only — i32 print imports, i32 driver exports. Under `--closed-world`
 binaryen treats any type reachable from the boundary as public, refuses to modify
 it, and a public type poisons its whole rec group; a scalar boundary means there
@@ -522,8 +521,8 @@ Timing cannot be the proxy — CI is shared, and this box was measured swinging
 The `none` column pins VL's own emission at zero rotated loops on the scalar
 fixtures. If a `compiler/*.vl` change ever emits the rotated form directly, the
 default build inherits the penalty with no flag available to escape it, and that row
-is what says so. Since a plain build emits an unreached function as an `unreachable` stub
-(DECISIONS.md, "A plain build drops the functions no root reaches"), the `none` column counts
+is what says so. Since a plain build emits an unreached function as an `unreachable` stub,
+the `none` column counts
 only the loops the program can reach, so a runtime helper the program never calls no longer
 moves it: `binsearch-probe` read 11,4,6 at `none`, then 3,0,6, and reads 3,0,3 since a plain
 build writes a `local.set` read straight back as one `local.tee` (a build `-O` optimises next
@@ -547,7 +546,7 @@ binaryen fixed this — and the golden update is the record of it.
   measured: `guard; loop { body; br_if loop }` is as slow under wasmtime as binaryen's `if`
   form — `mixed-width` 299 → 517 ms at the plain build, its range-loop spelling 194 → 470 ms —
   and neutral on V8. It would have moved this section's penalty into the `none` column.
-  DECISIONS.md, "Loops stay top-tested".
+  [`ir-closed`](../architecture/ir-closed/README.md#how-it-works) keeps loops top-tested.
 - **`--gufa` as a byte win in isolation**: it GROWS the compiler module by 7.9 KB
   and only nets −593 bytes because an `-O3` runs after it (§3).
 - **`--gufa`'s ~2s cost**: under a second, within noise of its own control (§3).

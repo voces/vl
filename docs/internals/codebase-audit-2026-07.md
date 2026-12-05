@@ -31,7 +31,7 @@ baseline. All counts and timings below were measured, not estimated.
 | Test suite | A− | 938-case directive corpus, strict-by-default runner, 1.7 s; weak positional oracle; no isolated unit tests of checker/emitter |
 | CI | A− | Everything that matters gated in ~3m15s; Linux-only; **publish-seed not gated on the corpus** |
 | Tooling (host/CLI/fmt/lint/LSP) | A− | 862-line Rust host is a model thin adapter; CLI-in-VL is a ~60-global state machine |
-| Internal docs / process | A− / **C hygiene** | Design docs are exceptional; CHANGELOG/DECISIONS/ROADMAP violate their own rules; AGENTS.md teaches the deleted TS pipeline |
+| Internal docs / process | A− / **C hygiene** | Design docs are exceptional; CHANGELOG/the decision log/ROADMAP violate their own rules; AGENTS.md teaches the deleted TS pipeline |
 | User docs / spec | **D** | No language tour or reference; no spec — the corpus + seed *are* the spec, circularly |
 | Risk posture | C | Bus factor 1; seed lineage break-glass-free; trusting-trust unaddressed |
 
@@ -245,7 +245,7 @@ consistent with a long tail, not convergence.
   not *correctness*, and the corpus cannot answer "what should this program do" for anything it
   doesn't sample — precisely the gap the widened fuzz net keeps proving.
 - **Process hygiene has drifted**: CHANGELOG "one-liners" — 205 of 345 lines exceed 500 chars
-  (274 KB); DECISIONS entries of 15–25 lines with function names against its own 2–4-line rule;
+  (274 KB); decision-log entries of 15–25 lines with function names against its own 2–4-line rule;
   `match` is shipped-but-⬜ in the roadmap with no CHANGELOG graduation. The docs *system* is
   excellent; its rules are not being followed at agent velocity.
 - **Risk**: bus factor 1 at ~12 PRs/day; seed lineage deliberately break-glass-free (GitHub

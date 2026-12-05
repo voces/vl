@@ -291,7 +291,7 @@ export type WasmMemberCompletion = {
  * with no module table.
  *
  * The candidate's name is NOT necessarily in scope — that is the point. VL never
- * resolves UFCS implicitly (DECISIONS.md, owner 2026-09-02), so a `self`-function
+ * resolves UFCS implicitly (spec E11.4), so a `self`-function
  * whose module the entry merely reaches is a call the author must import first,
  * and `moduleKey` is what lets the editor write that import.
  */
@@ -417,7 +417,7 @@ export type WasmChecker = {
   ) => Promise<{ bytes: Uint8Array | undefined; diagnostics: VLDiagnostic[] }>;
   /**
    * Toggle the emitter's name + `vl-src` sections for the NEXT `compile`
-   * (`setEmitNames` on the seed — the section rides `--names`, DECISIONS.md).
+   * (`setEmitNames` on the seed — the section rides `--names`, docs/internals/cli-design.md).
    * Off by default so editor-keystroke compiles stay lean and every golden emit
    * is byte-identical; a caller that means to run the module and resolve a trap
    * to its source line turns it on around that one compile. A no-op on a seed

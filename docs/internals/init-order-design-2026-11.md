@@ -2,9 +2,8 @@
 
 > Status: design, Phase 1 of ROADMAP "Next" item 3. No compiler or std source changes with this
 > note. Every "today" claim is a program run on a seed self-compiled from master `26f7a8fbb`
-> (2026-11-16), or a line of the tree cited by path. The owner ruling it builds on is DECISIONS.md
-> "Initialization order: a read before the initializer is an error, and the goal is a compile
-> error" (2026-09-26). §5 lists the language-visible choices for the owner. Nothing in §5 is
+> (2026-11-16), or a line of the tree cited by path. The owner ruling it builds on is
+> [spec S3.2](../spec/statements.md#s3-2) (2026-09-26). §5 lists the language-visible choices for the owner. Nothing in §5 is
 > decided here; each item there has options, code and a recommendation.
 
 **The ruling, restated.** A read or write of a module global before its initializer ran is an
@@ -65,7 +64,7 @@ via rn".
 
 Some globals are never guarded, because their value exists from instantiation:
 
-- a literal `const` (DECISIONS.md, the exact-constant ruling: "a literal `const` has no dead
+- a literal `const` (the exact-constant ruling: "a literal `const` has no dead
   zone");
 - a folded constant expression (`const n = 3 + 4`);
 - an `extern let`.
@@ -87,14 +86,14 @@ reachability test at all.
 
 ### 1.3 Modules and exports
 
-- Modules merge in dependency-first order, and an import cycle is a parse error (DECISIONS.md H0
-  sub-question (b); `docs/internals/open-rulings.md`, `modules-cross-module-init-order`). Every
+- Modules merge in dependency-first order, and an import cycle is a parse error (H0
+  sub-question (b), [spec M6.1](../spec/modules.md#m6-1); `docs/internals/open-rulings.md`, `modules-cross-module-init-order`). Every
   dependency's top level has therefore finished before an importer's top level starts. A
   dependency cannot name its importer's functions, so it cannot read an importer's global early.
   **Cross-module init order needs no analysis of its own.** The whole-program call graph covers
   callbacks the importer passes into a dependency, because those run in the importer's time.
-- Host-callable wasm exports come only from the entry module (DECISIONS.md "Host-callable wasm
-  exports"). The top level runs as the wasm **start function** (section 8, `emit_sections.vl`),
+- Host-callable wasm exports come only from the entry module ([spec
+  M2.5](../spec/modules.md#m2-5)). The top level runs as the wasm **start function** (section 8, `emit_sections.vl`),
   so it runs inside instantiation. A JS host gets no instance until the start function returns,
   so it cannot call an export during init. Wasmtime's `Caller::get_export` can, from inside an
   import the start function calls. That is the one host re-entry path (§5 Q4).
