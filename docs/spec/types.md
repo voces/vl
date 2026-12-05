@@ -544,6 +544,17 @@ const n: N = { x: 1 }
 const w: W = n   // refused: N is not W: they store field `x` differently (`i32` into `f64`), and a record is shared, not copied, so only a fresh record widens
 ```
 
+> Status: an existing record with more fields than the destination is accepted, and takes its own
+> type, so `w.x` below is the `i32` `1` (D18498).
+
+```vl
+// diverges: D18498
+type B = { x: i32, y: i32 }
+type W = { x: f64 }
+const b: B = { x: 1, y: 2 }
+const w: W = b   // refused: B is not W
+```
+
 > Ruling: owner 2026-09-29 ("A, with C eventually"), DECISIONS.md §"Record covariance:
 > only a fresh value widens" (D2996); owner 2026-09-30 (A), D3339.
 
@@ -559,13 +570,34 @@ const a: Animal = c
 print(a.name)   // prints tom
 ```
 
-> Status: an existing value passed to a declared record parameter is accepted. At a binding,
-> a return or an assignment it is accepted only when every dropped field's name sorts after
-> every kept one. Otherwise `vl check` refuses it with "type-valid (structural width
-> subtyping) but not yet supported by codegen" (D4054). Two parameters of one record type
-> that are both handed wider records are refused (D4021), and so is a wider record passed
-> inside a nullable or a list (D4022). A list of the wider record into a `readonly` list of the
-> narrower one is refused the same way (D4050).
+The narrower binding is the record itself, at the record's own type: no copy is made, and a
+declared record parameter is instantiated per concrete record. One storage has one layout, so a
+slot given records of two layouts is refused.
+
+```vl
+type K = { b: i32 }
+type W = { a: i32, b: i32 }
+const w: W = { a: 1, b: 2 }
+let j: K = { b: 0 }
+j = w   // refused: an existing record keeps its own record layout where it is delivered (no copy is made), and `j` is given records of two layouts
+```
+
+> Ruling: owner 2026-11-12 (A), DECISIONS.md §"Width subtyping of an existing record: specialize
+> per concrete record" (D4054); owner 2026-11-16 (b), §"Width subtyping reaches nested fields"
+> (D3431).
+
+> Status: a top-level binding that narrows a record inside a nullable passes `vl check` and
+> fails to build (D18497).
+
+```vl
+// diverges: D18497
+type A = { x: i32 }
+type B = { x: i32, y: i32 }
+const b: B = { x: 1, y: 2 }
+const n: B | null = b
+const m: A | null = n
+print(m?.x ?? 0)   // prints 1
+```
 
 **T4.7** A record type may be recursive through a nullable field, a list or a union.
 
