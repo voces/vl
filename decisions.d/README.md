@@ -15,6 +15,6 @@ conflict on GitHub. Cite it as you would a folded one, `DECISIONS.md, "Title"`.
 
 The orchestrator folds the queue in a docs PR: `vl run scripts/changelog-fold.vl -- --set decisions`
 (from the checkout root) appends each entry at the end of its section in file-name order, rewrites
-`FOLDED` and deletes the entries; then `node scripts/spec-links.ts` links any spec citation of a
+`FOLDED` and deletes the entries; then `vl run scripts/spec-links.vl` links any spec citation of a
 folded heading. `--check` validates without writing; `--repin` accepts `DECISIONS.md` as it stands.
 `tests/node/meta/changelog_d.ts` fails when `DECISIONS.md` no longer matches `FOLDED`.

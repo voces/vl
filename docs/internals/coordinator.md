@@ -71,7 +71,7 @@ Lanes do not merge; the coordinator does.
    `gh api -X PUT repos/voces/vl/pulls/<n>/merge -f merge_method=squash -f sha=<sha>`.
 4. Update the lane table. If a waiting lane depends on the merged PR, tell that lane.
 
-A docs-only or scripts-only PR merges on green CI with no READY. **A master push that goes red is
+A docs-only or scripts-only PR merges on green CI with no READY. **A squash that reds master is
 reverted at once**; the lane re-lands. Fix forward only when the fix is one obvious line. A READY PR
 re-merges master only when GitHub reports a conflict (CLAUDE.md, "No catch-up re-merge").
 
@@ -94,15 +94,18 @@ procedure edits them in place and deletes what it replaces (no tombstones); the 
 - **No catch-up re-merge.** A READY PR is re-merged with master only when GitHub reports a conflict
   (`mergeable_state` dirty); master having moved is no reason (re-proving catch-up merges were 22%
   of runner time, coordinator ruling, 2026-12-05).
-- **Master's push CI checks the merged tree, not every merge.** GitHub keeps one pending run per
-  concurrency group, so under load a red names the span of squashes since the last green run and
-  `ci-bisect` cuts that span to one squash. Master gates, hourly on a fixed schedule and never
-  cancelled, is the backstop.
+- **ci.yml grades master hourly, not per push** (coordinator ruling, 2026-12-05: 26 of 44 push
+  runs were cancelled waiting, so the batch already existed, unpredictably). The `CI master grade`
+  run takes master's then-current sha at :23, is never cancelled, and skips when that sha already
+  has a green run. A red names the span of squashes since the last green grade, and `ci-bisect`
+  cuts that span to one squash and its PR. Dispatch ci.yml by hand (`sha`) for an off-hour grade.
+  Master gates, hourly on its own schedule and never cancelled, grades the matrix and the census.
 - **`master-fast` proves each master push quickly** (`.github/workflows/master-fast.yml`): ci.yml
   with `fast` (the seed, the `ci` job and the cheap `checks` rows: tests/vl, tests/vl-scripts,
-  architecture ratchets, no-python, self-lint and fmt), posting a `master-fast` status on the commit.
+  architecture ratchets, no-python, self-lint and fmt), posting a `master-fast` status on the commit,
+  and records the commit's self-compile fuel and the L2 readings pull requests based on it reuse.
   Its concurrency group never cancels. To bisect, dispatch it with `sha` on each commit of the range.
-- **Revert, never fix forward.** On a red master push the coordinator reverts the squash `ci-bisect`
+- **Revert, never fix forward.** On a red master grade the coordinator reverts the squash `ci-bisect`
   names at once, as a revert PR merged on CI; the lane re-lands with the fix.
 - **The whole capability matrix and the registration census grade after merge.** A PR's sweep grades
   the rotating eighth, the templates the PR touches and those `matrix-areas.txt` maps its change to;
