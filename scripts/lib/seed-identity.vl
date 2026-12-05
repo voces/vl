@@ -1,0 +1,87 @@
+// The source identity a seed is recorded against: the FNV-1a fold of every `compiler/*.vl` in
+// byte order of name (`vl std --hash`'s fold), and the identity a seed's sidecar records. One
+// implementation for the recorder (`seed-provenance.vl`) and the graders that refuse a seed
+// built from other source (`check-filed-witnesses.vl`, `survey-regrade.vl`).
+// Kind: lib
+// Siblings: scripts/lib/witness-cache.vl (keys a witness's outcome; imports `fnvFeed` from here)
+//
+// Import with a relative path, `from "./lib/seed-identity"`.
+
+import { IoError, listDir, readFile, readTextFile } from "std:fs"
+import { toString } from "std:fmt"
+import { encodeHexI64 } from "std:bytes"
+import { endsWith, split, startsWith } from "std:str"
+import { insert } from "std:array"
+import { die, stripWs, wsLen } from "./common"
+
+// FNV-1a over every `compiler/*.vl` in sorted name order, and how many there were.
+export type Identity = { hash: string, files: i32 }
+
+// FNV-1a of `data`, continued from `h0`.
+export function fnvFeed(h0: i64, data: u8[]): i64 {
+  let h = h0
+  let i = 0
+  while i < data.length {
+    h = (h ^ (data[i] as i64)) * 1099511628211
+    i = i + 1
+  }
+  return h
+}
+
+// `names` in byte order (UTF-8 byte order is code point order, as Python's `sorted`).
+function sortNames(names: string[]): string[] {
+  const out: string[] = []
+  for n in names {
+    let at = out.length
+    while at > 0 && n < out[at - 1] { at = at - 1 }
+    out.insert(at, n)
+  }
+  return out
+}
+
+// The identity of `<root>/compiler/*.vl` ("." for the working directory). A directory or file
+// that cannot be read stops the run, naming `who`.
+export function sourceIdentity(root: string, who: string): Identity {
+  const dir = if root == "." { "compiler" } else { root + "/compiler" }
+  const listed = listDir(dir)
+  if listed is IoError {
+    die("\{who}: cannot list \{dir} (\{listed.msg})", 1)
+    return { hash: "", files: 0 }
+  }
+  const all: string[] = []
+  for n in listed {
+    if endsWith(n, ".vl") { all.push(n) }
+  }
+  const names = sortNames(all)
+  const zero: u8[] = [0]
+  let h: i64 = -3750763034362895579
+  for n in names {
+    const src = readFile(dir + "/" + n)
+    if src is IoError {
+      die("\{who}: cannot read \{dir}/\{n} (\{src.msg})", 1)
+      return { hash: "", files: 0 }
+    }
+    h = fnvFeed(h, n.bytes())
+    h = fnvFeed(h, zero)
+    h = fnvFeed(h, toString(src.length).bytes())
+    h = fnvFeed(h, zero)
+    h = fnvFeed(h, src)
+    h = fnvFeed(h, zero)
+  }
+  return { hash: encodeHexI64(h), files: names.length }
+}
+
+// The identity `sidecar` records: its first non-blank, non-comment line's first word, or "".
+export function recordedIdentity(sidecar: string): string {
+  const t = readTextFile(sidecar)
+  if t is IoError { return "" }
+  for raw in t.split("\n") {
+    const line = stripWs(raw)
+    if line != "" && !startsWith(line, "#") {
+      let e = 0
+      while e < line.length && wsLen(line, e) == 0 { e = e + 1 }
+      return line.slice(0, e)
+    }
+  }
+  return ""
+}

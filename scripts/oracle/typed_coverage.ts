@@ -1,7 +1,8 @@
-// How often gen_typed's pinned set reaches each axis value of the generators it replaces
-// (gen_fnval.ts, gen_inst.ts). An axis value is reached by a program when its predicate over the
-// program's productions (gen_typed's tags) or its text holds. The retirement of those generators
-// waits on every value being reached at least 5 times (coordinator ruling, 2026-12-04).
+// How often gen_typed's pinned set reaches each axis value of the generators it replaced (the
+// retired gen_fnval.ts and gen_inst.ts; their axes are the tables below, every value kept). A value
+// is reached by a program when its predicate over the program's productions (gen_typed's tags) or
+// its text holds. Every value stays reached at least 5 times (coordinator ruling, 2026-12-04).
+// Kind: report
 //
 //   node scripts/oracle/typed_coverage.ts [--seeds "1 2 3"] [--count 200] [--check]
 // `--check` exits 1 while any value is under 5. A value with no predicate is one gen_typed has no
@@ -9,8 +10,6 @@
 
 import process from "node:process";
 import { generate, renderProgram } from "./gen_typed.ts";
-import * as fnval from "./gen_fnval.ts";
-import * as inst from "./gen_inst.ts";
 
 type Cell = { tags: Set<string>; src: string };
 type Pred = ((c: Cell) => boolean) | null;
@@ -25,45 +24,45 @@ const FNVAL: Record<string, Record<string, Pred>> = {
   },
   members: {
     one: tag("delivery:named", "fn:lambda"), two: re(/\(if [^\n]*\{ \(?\(?[pq]\d+[^\n]*\} else \{ \(?\(?[pq]\d+/),
-    mixed2: re(/\{ [gh]\d+ \} else \{ \(\(?[pq]\d+/), mixed3: null, same: re(/(\b[gh]\d+\b)[^\n]*\1[^\n]*\1/),
+    mixed2: re(/\{ [gh]\d+ \} else \{ \(\(?[pq]\d+/), mixed3: re(/\(if [^\n]*\(if (?=[^\n]*\{ [fgh]\d+ \})(?=[^\n]*=>)/), same: re(/(\b[gh]\d+\b)[^\n]*\1[^\n]*\1/),
   },
   kind: {
     hole: tag("delivery:hole-generic-value", "fn:hole-numeric"), generic: tag("delivery:generic-value"),
     closed: tag("delivery:named"), lambda: tag("fn:lambda", "fn:lambda-block"), capture: tag("fn:capture"), encl: tag("fn:encl"),
   },
   write: {
-    none: () => true, direct: tag("write:reassign"), closure: tag("write:closure"), nested: null, twoclos: null,
+    none: () => true, direct: tag("write:reassign"), closure: tag("write:closure"), nested: tag("write:nested"), twoclos: tag("write:twoclos"),
     after: tag("write:reassign"), value: tag("write:field-fn", "write:mapset-fn"), pushbound: tag("write:push-fn"),
-    pushcap: null, pushlit: null, pushnamed: null, idxbound: null, fieldbound: tag("write:field-fn"),
+    pushcap: tag("write:push-capture"), pushlit: tag("write:push-literal"), pushnamed: tag("write:push-named"), idxbound: tag("write:index-fn"), fieldbound: tag("write:field-fn"),
   },
   delivery: {
     call: tag("delivery:call"), bind: tag("bind:inferred"), index: tag("delivery:index"), forin: tag("delivery:forin"),
-    field: tag("delivery:field"), fields2: re(/\.\w+\.\w+\(/), nested: re(/\)\(/), map: tag("delivery:map"),
-    ret: tag("holder:ret"), handed: tag("holder:param"), nullable: tag("delivery:nullable"), accum: null,
-    hpush: tag("write:push-handed"), hset: null, hfield: null, hcall: re(/^function \w+\([^)]*\) \{\n[^}]*\bx\d+\(/m), hsetd: null,
+    field: tag("delivery:field"), fields2: tag("delivery:fields2"), nested: re(/\)\(/), map: tag("delivery:map"),
+    ret: tag("holder:ret"), handed: tag("holder:param"), nullable: tag("delivery:nullable"), accum: tag("delivery:accum"),
+    hpush: tag("write:push-handed"), hset: tag("delivery:hset"), hfield: tag("delivery:hfield"), hcall: tag("delivery:hcall"), hsetd: tag("delivery:hsetd"),
   },
-  consumer: { sig1: () => true, sig2: tag("instances:2", "instances:3"), inert: null },
-  frame: { top: tag("frame:top"), fn: tag("frame:fn"), fn2: null },
+  consumer: { sig1: () => true, sig2: tag("instances:2", "instances:3"), inert: tag("consumer:inert") },
+  frame: { top: tag("frame:top"), fn: tag("frame:fn"), fn2: tag("frame:fn2") },
 };
 
 // gen_inst's axes: a generic or hole function instanced, its value delivered into a union, tested.
 const INST: Record<string, Record<string, Pred>> = {
   generic: {
     gdecl: tag("fn:generic"), hole: tag("fn:hole"), glist: re(/^function g\d+[^\n]*\b\w+: A\[\]/m), gmk: re(/return \{ a: x\d+/),
-    gfnval: re(/^function g\d+[^\n]*\(p0: A\) =>/m), glitw: null, glitneg: null, gjoin: null, gnarrow: tag("test:is-var"),
+    gfnval: re(/^function g\d+[^\n]*\(p0: A\) =>/m), glitw: tag("num:literal-list"), glitneg: tag("num:negated-list"), gjoin: tag("gen:gjoin"), gnarrow: tag("test:is-var"),
     gempty: tag("empty:arg"), gemptymap: tag("empty:map"),
   },
-  instances: { one: tag("instances:1"), two: tag("instances:2"), three: tag("instances:3"), same: null },
+  instances: { one: tag("instances:1"), two: tag("instances:2"), three: tag("instances:3"), same: tag("instances:same") },
   itype: {
-    i32: () => true, f64: re(/\b\d+\.\d+\b/), string: re(/"/), rec: tag("holder:field"), wide: null, wider: null, nom: null,
+    i32: () => true, f64: re(/\b\d+\.\d+\b/), string: re(/"/), rec: tag("holder:field"), wide: tag("itype:wide"), wider: tag("itype:wider"), nom: tag("itype:nom"),
   },
-  union: { null: tag("holder:opt", "delivery:nullable"), prim: tag("deliver:union"), width: null, nominal: null, three: null },
+  union: { null: tag("holder:opt", "delivery:nullable"), prim: tag("deliver:union"), width: tag("union:width"), nominal: tag("union:nominal"), three: re(/\w \| \w[^\n|]* \| \w/) },
   delivery: {
     bind: tag("bind:inferred"), arg: tag("call:generic", "call:hole-generic"), ret: tag("holder:ret"), field: tag("delivery:field"),
-    elem: tag("delivery:index"), ifjoin: tag("join:if"), redeliver: null,
+    elem: tag("delivery:index"), ifjoin: tag("join:if"), redeliver: tag("deliver:union-redeliver"),
   },
-  test: { is: tag("test:is-var", "test:is-union"), match: null, nullchk: re(/!= null/), fieldread: tag("delivery:field") },
-  frame: { top: tag("frame:top"), fn: tag("frame:fn"), fn2: null },
+  test: { is: tag("test:is-var", "test:is-union"), match: tag("test:match"), nullchk: re(/!= null/), fieldread: tag("delivery:field") },
+  frame: { top: tag("frame:top"), fn: tag("frame:fn"), fn2: tag("frame:fn2") },
 };
 
 const args = process.argv.slice(2);
@@ -77,11 +76,11 @@ for (const s of seeds) for (let k = 0; k < count; k++) {
 }
 
 let short = 0, values = 0;
-for (const [gen, axes, own] of [["gen_fnval", FNVAL, fnval.AXES], ["gen_inst", INST, inst.AXES]] as const) {
+for (const [gen, axes] of [["gen_fnval", FNVAL], ["gen_inst", INST]] as const) {
   console.log(`${gen} (${cells.length} gen_typed cells, seeds ${seeds.join(" ")})`);
-  for (const [axis, vs] of Object.entries(own)) {
-    const row = (vs as readonly string[]).map((v) => {
-      const p = (axes as Record<string, Record<string, Pred>>)[axis]?.[v];
+  for (const [axis, vs] of Object.entries(axes)) {
+    const row = Object.keys(vs).map((v) => {
+      const p = vs[v];
       const n = p ? cells.filter(p).length : 0;
       values++;
       if (n < 5) short++;
