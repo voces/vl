@@ -23,6 +23,10 @@ one exists, and is marked where the compiler has not caught up.
 
 Open questions the sources do not settle are collected in [OPEN-QUESTIONS.md](OPEN-QUESTIONS.md).
 
+A change to a rule here is reviewed against the languages in
+[REFERENCE-LANGUAGES.md](REFERENCE-LANGUAGES.md) by the `spec-reviewer` agent
+(`.claude/agents/spec-reviewer.md`).
+
 ## Conventions
 
 **Normative words.** *Must*, *is*, and *is refused* state the rule. A program that breaks a
