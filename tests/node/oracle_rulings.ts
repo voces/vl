@@ -62,6 +62,7 @@ test("oracle: an empty literal handed through a nullable function binding takes 
     "}",
     "run()",
   ].join("\n"), ["other"]);
+});
 
 // D17977's arm order holds for a record a union holds through a function that hands it back
 // unannotated: a `C` in `P | W` takes `P` (first width-conforming arm) on both sides of the call.
