@@ -32,14 +32,19 @@ on:
         description: "Grade as the nightly run does: head_ref alone, the whole matrix (master-gates.yml sets it)"
         type: boolean
         default: false
+      train:
+        description: "Grade head_ref as a pull request against base_ref (sweep-train.yml dispatches a train so)"
+        type: boolean
+        default: false
   pull_request:
     types: [opened, labeled, unlabeled, synchronize, reopened]
   # Nightly: the whole capability matrix on master's head, and nothing else.
   schedule:
     - cron: "37 2 * * *"
 
-# A dispatched nightly grade is titled so master-gates.yml can tell whether one ran today.
-run-name: ${{ inputs.nightly && 'Sweep nightly' || '' }}
+# A dispatched nightly grade is titled so master-gates.yml can tell whether one ran today, and a
+# train so sweep-train.yml can find its run.
+run-name: ${{ inputs.nightly && 'Sweep nightly' || inputs.train && format('Sweep train {0}', inputs.head_ref) || '' }}
 
 # `actions: read` finds and downloads a base recording another run already made (`base-cache`).
 permissions:
@@ -130,6 +135,10 @@ jobs:
             head=$(sha "${HEAD_REF:-master}")
             base=$head
             mode=nightly; sides='["head"]'
+          elif [ "$TRAIN" = true ]; then
+            head=$(sha "$HEAD_REF")
+            base=$(sha "$BASE_REF")
+            mode=pr; sides='["base","head"]'
           else
             head=$(sha "$HEAD_REF")
             base=$(sha "$BASE_REF")
@@ -147,6 +156,7 @@ jobs:
           HEAD_REF: ${{ inputs.head_ref }}
           BASE_REF: ${{ inputs.base_ref }}
           NIGHTLY: ${{ inputs.nightly }}
+          TRAIN: ${{ inputs.train }}
 
       # A `labeled` run has no work when another run already sweeps this head: one whose `plan`
       # ran or is running. An `opened` run whose `plan` was skipped (no label then) does not count.
@@ -358,7 +368,7 @@ jobs:
             echo "format sweep-base-v1"
             echo "base $BASE"
             echo "runner $RUNNER_OS $VL_ISA $(rustc -V | tr ' ' '_')"
-            echo "shards 8"
+            echo "shards 2"
             echo "workflow $(sha256sum .github/workflows/sweep.yml | cut -c1-64)"
             echo "tool-wasm $(sha256sum "$tool" | cut -c1-64)"
             echo "tool-src $TOOL_SRC"
@@ -418,7 +428,7 @@ jobs:
       fail-fast: false
       matrix:
         side: ${{ fromJSON(needs.base-cache.outputs.sides) }}
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2]
     steps:
       - name: Seed cache location
         run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
@@ -439,13 +449,13 @@ jobs:
           cp sides/head/vl-compiler.wasm build/
           mkdir -p -m 700 "$VL_SEED_CACHE_DIR" && cp sides/*/seed-*.cwasm "$VL_SEED_CACHE_DIR"/ 2>/dev/null || true
 
-      - name: Record shard ${{ matrix.shard }}/8 of ${{ matrix.side }}
+      - name: Record shard ${{ matrix.shard }}/2 of ${{ matrix.side }}
         run: |
           nproc
           s=sides/${{ matrix.side }}
           time scripts/vl-host/target/release/vl run scripts/sweep.vl -- record \
             --compiler "$s/vl-compiler.wasm" --std "$s/std" --vl "$s/vl" \
-            --shard ${{ matrix.shard }}/8 --out rec-${{ matrix.side }}-${{ matrix.shard }}.jsonl
+            --shard ${{ matrix.shard }}/2 --out rec-${{ matrix.side }}-${{ matrix.shard }}.jsonl
         env:
           JOBS: "4"
 

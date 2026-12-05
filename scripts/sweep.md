@@ -142,8 +142,8 @@ same program different bytes on every run.
   on. The base is the merge-base with the PR's base branch.
 * **By hand:** `gh workflow run sweep.yml -f base_ref=master -f head_ref=<branch or sha>`.
 
-The workflow builds each side's fixpoint seed, reusing ci.yml's caches. It records 8 shards per
-side on 16 runners, merges and diffs them, and writes the diff to the job summary. A base
+The workflow builds each side's fixpoint seed, reusing ci.yml's caches. It records 2 shards per
+side on 4 runners, merges and diffs them, and writes the diff to the job summary. A base
 recording is kept for 7 days as artifact `sweep-base-<key>`; a later run whose key matches (same
 base commit, head population, head-built sweep tool and workflow file, listed in the `base-cache`
 job) restores it and records only the head side; `diff` reads it unchanged. Artifact
@@ -212,7 +212,13 @@ and D17948.
 
 Being built in steps (coordinator ruling, 2026-12-05, S3). The aim is to run Sweep once per train
 of READY pull requests instead of once per PR. `scripts/sweep-train.sh` is the decider, tested by
-`tests/vl-scripts/sweep_train.test.vl`. Nothing calls it yet.
+`tests/vl-scripts/sweep_train.test.vl`. **In shadow:** `.github/workflows/sweep-train.yml` runs
+`scripts/sweep-train-run.sh`, which builds each train as branch `vl-train/<run id>` (a half adds
+`-a` or `-b`), dispatches the Sweep on it graded as a pull request (`train` input), and posts the
+`sweep-train (shadow)` status on each member head. Nothing requires that status yet. The shadow
+forms at most one train every two hours. It deletes a `vl-train/*` branch only when the name has
+the train shape and the tip is the bot's commit titled with that name, whichever run of the
+workflow made it (coordinator ruling, 2026-12-05).
 
 * **Admission.** A train takes up to 6 open PRs carrying `sweep`, in PR-number order. Each must
   have its own CI green on its head and reach the Sweep (`ci-needs.sh sweep`). A PR that reaches

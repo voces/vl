@@ -152,11 +152,14 @@ print(max(a, b))    // prints 9
 ## E3. Comparison
 
 **E3.1** `==` and `!=` compare two values of compatible types and give `boolean`. Lists and
-records compare by value, recursively (types.md §T4.3). Values of unrelated types cannot
+records compare by value, recursively (types.md §T4.3), and so do unions of records. Maps
+compare as sets of key-value pairs, whatever their insertion order, and sets as sets of
+members, membership by the key relation (types.md §T7.3). `===` is reference identity (E3.4). Values of unrelated types cannot
 be compared. Two numbers of different types compare only where E2.2 lets them meet: `i32`
 with `i64`, `i32` with `f64`, and `f32` with `f64` compare by value at the wider type.
 `i32` with `f32` and `i64` with `f64` are refused, for `==` and `!=` as for `<` and the
-other orderings.
+other orderings. Over a numeric union, `==` compares per member pair at that pair's types, and a
+pair that cannot meet refuses the operator, naming it (§E3.3).
 
 ```vl
 print([1, 2] == [1, 2])   // prints true
@@ -175,6 +178,14 @@ const b: f64 = 3.0
 print(a == b)   // refused: cannot compare i64 with f64
 ```
 
+Comparing maps and sets regardless of order fixes a meaning: it is one-way.
+
+> Ruling: owner 2026-12-04, DECISIONS.md §"A union is equatable when every member is; maps compare
+> as key sets". Sets: coordinator 2026-12-05, the same reasoning.
+
+> Status: `==` on two maps or two sets is refused today (D18495); for a set the message calls it
+> a map.
+
 **E3.2** A float compare follows IEEE 754. NaN is not equal to itself, and `-0.0 == 0.0`.
 
 ```vl
@@ -184,7 +195,10 @@ print(n == n)       // prints false
 print(-0.0 == 0.0)  // prints true
 ```
 
-**E3.3** `<`, `<=`, `>` and `>=` compare two numbers or two strings. Strings compare by
+**E3.3** `<`, `<=`, `>` and `>=` compare two numbers, or two strings, literal strings and unions
+of them included. Two numbers compare where E2.2 lets them meet. Over a numeric union, the
+operator runs per member pair at that pair's types, and a pair that cannot meet (`i64` with `f64`)
+refuses the operator, naming the pair. Strings compare by
 code point. A `boolean` is not ordered. Comparisons do not chain, so `1 < 2 < 3` compares a
 `boolean` with a number and is refused.
 
@@ -196,6 +210,35 @@ print("é" > "z")   // prints true
 ```vl
 print(true < false)   // refused: comparison expects numeric operands, got boolean and boolean
 ```
+
+```vl
+const a: i32 | f64 = 3
+const b: i32 | f64 = 4.5
+print(a < b)   // prints true
+```
+
+```vl
+function f(c: boolean): i64 | f64 {
+  const a: i64 = 3
+  const b: f64 = 4.5
+  return if c { a } else { b }
+}
+print(f(true) < 4)    // prints true
+print(f(false) < 4)   // prints false
+print(f(true) == 3)   // prints true
+```
+
+```vl
+function f(c: boolean): i64 | f64 {
+  const a: i64 = 3
+  const b: f64 = 4.5
+  return if c { a } else { b }
+}
+print(f(true) < f(false))   // refused: operator '<' over i64 | f64 and i64 | f64 mixes the members i64 and f64
+```
+
+> Ruling: owner 2026-09-30, DECISIONS.md §"Runtime numbers of different types join as a union,
+> and operators dispatch per member"; coordinator 2026-12-05 (string and literal-union ordering).
 
 **E3.4** `===` and `!==` compare reference identity (one `ref.eq`). They take a record, a list, a
 map, a function value, or a nullable of one; on a scalar or a `string` they are a check error
