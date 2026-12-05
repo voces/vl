@@ -487,8 +487,12 @@ The coordinator ruled the driver on 2026-11-29, after a hand resolution doubled 
 
 ## Architecture ratchets
 
-`vl run scripts/arch-ratchets.vl -- --check` (the gate's `arch ratchets` row) holds counts that
-may only fall against `scripts/arch-ratchets-baseline.txt`. Beside the review's five retirement
+`scripts/arch-ratchets-check.sh` (the gate's `arch ratchets` row, and CI's `checks` job) holds
+counts that may only fall against the same counts measured at the change's base: HEAD's counters
+over the merge-base's tree (a master push: its own first parent, so a rise two merged PRs make
+together reds the commit that made it). There is no committed baseline (coordinator ruling,
+2026-12-05: the conflict source was one shared committed line every compiler PR rewrote, and
+measuring the base removes it by construction). Beside the review's five retirement
 counts, it makes the soundness review's freeze mechanical (coordinator ruled, 2026-11-30, after
 #11077 raised the late tag rows 289 to 299 and added about 215 lines to the frozen files):
 
@@ -500,17 +504,19 @@ counts, it makes the soundness review's freeze mechanical (coordinator ruled, 20
   `nodeTyIx*`, coordinator ruling 2026-12-03; its reads funnel through `arrowTyAt` in
   `compiler/arrow_sites.vl`, so INST's one reader replaces a single call.
 
-**A PR may raise one only when its body names the clause-1 row it closes**, and it writes the
-baseline (`-- --write-baseline`) in the same PR. A fall is written by the PR that earns it.
+**A PR may raise one only when its body names the clause-1 row it closes**, and its own
+`scripts/ratchet-ledger.d/<branch>.txt` entry names the row and the exact rise. A fall needs
+nothing.
 
 **Compiler code lines** (coordinator ruled, 2026-12-04): the same run counts the non-blank,
 non-`//` lines of `compiler/*.vl`, in total and for `check_fn_tag.vl`, `emit_elab.vl`,
 `emit_mono.vl`, `check_calls.vl`, `check_operators.vl`, `wasmEmit.vl`, `ir_build.vl` and
-`ir_lower.vl`. A rise lands only with `--write-baseline` and a new last line in
-`scripts/compiler-lines-ledger.txt` naming the total, the PR, the plan step
-(`soundness-architecture-review-2026-11-30.md` §5.1), the lines added and deleted, and what it
-retires; `--check` refuses a baseline whose total that last line does not name. A fall passes,
-and the PR that earns it rewrites the baseline with a ledger line of its own.
+`ir_lower.vl`. A rise lands only with an entry the PR adds in `scripts/ratchet-ledger.d/<branch>.txt`
+(`compiler-lines<TAB>+delta<TAB>plan step<TAB>+A/-D<TAB>what it retires`, the plan step from
+`soundness-architecture-review-2026-11-30.md` §5.1); one such entry covers the per-file rows, and an
+entry whose row did not rise reds. The orchestrator folds merged entries into
+`scripts/compiler-lines-ledger.txt` (`scripts/ratchet-ledger-fold.sh`), so no lane appends to a
+shared file.
 
 **`legacy-emit-lines` may only fall, with no ledger** (coordinator ruled, 2026-12-04): the code
 lines of `wasmEmit.vl` and every `emit_*.vl` but the ones the IR path owns (the `emit_plan_*`
@@ -518,7 +524,7 @@ layer both emitters read, `emit_inst_key.vl`, `emit_dts.vl`, and `emit_rep.vl`, 
 reader, moved by a coordinator ruling on 2026-12-04 as a reclassification, not a deletion). New
 semantics belong in `ir_*.vl`. `ir-build-legacy-imports` counts only names from `wasmEmit.vl` and
 the legacy `emit_*.vl`, so an import from an `IR_OWNED` file is not a legacy import.
-`--write-baseline` never writes a rise of this row. Both sets are explicit lists in the script
+An entry for this row is refused. Both sets are explicit lists in the script
 (`LEGACY_EMIT`, `IR_OWNED`): a `compiler/emit_*.vl` in neither fails the run until it is
 classified, and moving a file between them needs a coordinator ruling named in the PR body.
 
