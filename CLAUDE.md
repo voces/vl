@@ -7,8 +7,7 @@ same headings. Subsystem detail lives in `docs/internals/`; `ROADMAP.md` owns th
 
 **A rule's reason lives with the rule** (owner): a language rule's as its `Why:` line in
 `docs/spec/`, a mechanism's in its `docs/architecture/` page, a process rule's in its doc's `Why:`.
-`DECISIONS.md` and `decisions.d/` take no new entries and are being retired. **Docs carry no
-tombstones** (owner): a superseded rule, section or page is deleted, not marked "history",
+**Docs carry no tombstones** (owner): a superseded rule, section or page is deleted, not marked "history",
 "superseded" or "retired"; the PR body says what replaced it, and git keeps the rest.
 
 A refactor note and a `changelog.d/<branch>.md` entry are **optional**, because docs and comments
