@@ -183,13 +183,10 @@ import {
   T,
   TyLit,
   tyChildrenOf,
-  tyHasHole,
-  tyHasInferHole,
   tyIsLitUnionOrLit,
   tyLitMemberTexts,
   tyMayHoldFn,
 } from "./check_types"
-import { tyHasTyVar } from "./tyquery"
 import {
   ATOMIC_SIG_FENCE,
   SIMD_SIG_LOAD,
@@ -1012,10 +1009,12 @@ import { memoCompileReset, memoPassAdvance } from "./memo"
 import { MAP_KEY_F64, MAP_KEY_I64, MAP_KEY_STR } from "./check_ty_rep"
 import { daTopAssignedAt } from "./check_definite"
 import {
+  instHeaderDeclineWhy,
   instHeaderEnter,
   instHeaderLeave,
   instParamPinsNote,
   instShadowReaders,
+  instTyOpen,
   tyAt as instTyAt,
   tyAtInstall,
 } from "./inst_ty"
@@ -8218,10 +8217,10 @@ function instShadowTables(n: i32) {
   return 0
 }
 
-// INST B3-2 and I2: builds slot `ci`, instance `fnIx` of a `closed` hole template (`instFamily`) or
-// of a function-free declared one mono copied unrewritten, from its header: the header's IR and
-// frame are the slot's and it is lowered in the header's context (`emitSlotCode`). A header that
-// declines keeps nothing, and the slot builds its clone (a row under `$VL_IR_SHADOW`).
+// INST B3-2b and I2: builds slot `ci`, instance `fnIx` of a keyed hole template or of a declared one
+// mono copied unrewritten, from its header: the header's IR and frame are the slot's and it is
+// lowered in the header's context (`emitSlotCode`). A header that declines keeps nothing, and the
+// slot builds its clone (a row under `$VL_IR_SHADOW`).
 function instHeaderSwitch(fnIx: i32, ci: i32): boolean {
   const tpl = instTemplateOf(fnIx)
   const t = if tpl >= 0 { nodeAt(tpl) } else { null }
@@ -8230,9 +8229,11 @@ function instHeaderSwitch(fnIx: i32, ci: i32): boolean {
   const key = elabKeyAt(fnIx)
   const decl = t.fnTyParams.length > 0
   const pfx = if decl { "inst decl" } else { "inst hole" }
-  const fam = if decl { "" } else { instFamily(t, key) }
-  if fam == "fnvalued" { return false }
-  if decl && !instFnFree(t, key) { return false }
+  const declined = instHeaderDeclineWhy(t, tpl, key, instFnFree(t, key))
+  if declined != "" {
+    irShadowNote(pfx + " " + declined)
+    return false
+  }
   // Mono's clone carries a rewrite the builder does not make yet: the clone builds.
   const shape = if decl { instCloneShape(t.fnBody, inst.fnBody) } else { "" }
   if shape != "" {
@@ -8437,11 +8438,6 @@ function instClosedMembers(t: FuncDecl): boolean {
     }
   }
   return true
-}
-
-// Whether type `t` is left open: unread, a hole or a type variable.
-function instTyOpen(t: i32): boolean {
-  return t < 0 || tyHasTyVar(t) || tyHasHole(t) || tyHasInferHole(t)
 }
 
 // The family B3-2 routes hole instance `key` of template `t` by: `fnvalued`, `fnfree` (members on an

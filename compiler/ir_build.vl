@@ -5,9 +5,11 @@ import { injectLitArm, injectRecArm, injectRecPlan } from "./ir_union"
 import { fnrepResultTyOf } from "./fnrep_state"
 import { fnPosHeader, fnPosHeaderOn, gInstShadow } from "./inst_src"
 import {
+  instDeclSlotsMany,
   instHeaderCallSlot,
   instHeaderMemberSlot,
   instHeaderOn,
+  instHeaderValueSlot,
   instSlotAtSig,
   luAlikeMemberTyAt,
 } from "./inst_ty"
@@ -1109,6 +1111,7 @@ import {
   mkObjTy,
   tyArrayElemIx,
   tyAt,
+  tyHasHole,
   tyIsRecord,
   tyScalarBasePrim,
 } from "./check_types"
@@ -6674,6 +6677,12 @@ function identRead(b: i32[], n: Ident, ix: i32, rep: i32, cell: boolean): Opnd {
   const d = identDeclOf(ix)
   if d < 0 { return irBMiss("unresolved read") }
   const dn = nodeAt(d)
+  // A header's read of an outer binding stored at an open function type holds one instance's
+  // closure, not this instance's: the slot keeps the clone, whose read mono pointed at its own.
+  if ibHeaderKey >= 0 && dn is LetDecl && !ownBinding(d) {
+    const st = scopeTyAt(d, -1)
+    if irTyOpen(st) || tyHasHole(st) { return irBMiss("open function binding") }
+  }
   // A bundle parameter holds a record of closures each instance types (D14841): read at a member
   // pick (`bundleCallRhs`), or whole as that record where the IR holds it as one.
   if dn is Param && bundleAnyNoted() && bundleParamOfRead(ix, ibFnIx) >= 0 {
@@ -8704,7 +8713,10 @@ function callRhs(b: i32[], c: Call, ix: i32): Rhs {
   // The function `emitCallCoreUserFn` calls, unless a binding of the name routes it to a closure.
   // A header shares its template's call nodes, so a generic callee its key does not name has no
   // target here: its name reaches the template's first instance.
-  const unkeyed = lf < 0 && ibHeaderKey >= 0 && d >= 0 && monoIsGenericDecl(d)
+  const unkeyed = lf < 0
+    && ibHeaderKey >= 0
+    && d >= 0
+    && (monoIsGenericDecl(d) || instDeclSlotsMany(d))
   const pos = if lf >= 0 { lf } else if unkeyed { -1 } else { userFnCallTarget(c, cf, ibFnIx) }
   if lf < 0 && userFnCallRoutesRef(c, cf, ibFnIx, pos) {
     return missRhs("call routed through a closure")
@@ -18059,6 +18071,7 @@ function tagBoxMember(b: i32[], m: i32, dst: i32): Opnd {
 // differs from its storage's, a module global that is no function value (`emitIdentNonLocalRead`)
 // or a capture of an unlifted closure (`emitCapturedRead`) is read as stored, the member id.
 function tagCallee(b: i32[], f: i32): Opnd {
+  if ibHeaderKey >= 0 { return irBMiss("tagged set call") }
   const n = nodeAt(f)
   if n is Ident && identReadArmOf(n, f, ibFnIx, false) == "nonlocal" {
     const d = identDeclOf(f)
@@ -22141,14 +22154,6 @@ function stmtNode(b: i32[], ix: i32, sibs: i32[], pos: i32) {
     if n.letInit >= 0 && cloLiftLetFe(cloLiftFramePos(ibFnIx), ix) >= 0 {
       return 0
     }
-    // In a header's build, the same `const` over the template's lambda, which mono lifted per instance.
-    if (
-      n.letKw == "const"
-      && fnPosHeaderOn
-      && (fnPosHeader.get(unwrapParen(n.letInit)) ?? -1) >= 0
-    ) {
-      return 0
-    }
     const fresh = (ibDeclVar[ix] ?? -1) < 0
     const v = irBDeclVar(ix)
     // A `const` every read copied the tree of computes nothing, as legacy writes it (D15001).
@@ -24084,18 +24089,35 @@ function cloInit(b: i32[], gi: i32, gst: i32, init: i32): Opnd {
 // initializer is never the stubbed write's right side, so no `stubRhs` exempts it.
 function cloValueFeOf(ix: i32): i32 {
   const n = nodeAt(ix)
-  if n is FuncDecl { return fnStmtsPosOf(ix) }
+  if n is FuncDecl {
+    // A lambda instanced at several keys names its instance only by mono's copy of the literal.
+    if ibHeaderKey >= 0 && instDeclSlotsMany(ix) {
+      irBMiss("lambda at several instances")
+      return -1
+    }
+    return if headerValueOpen(ix) { -1 } else { fnStmtsPosOf(ix) }
+  }
   if !(n is Ident) || identReadArmOf(n, ix, ibFnIx, false) != "nonlocal" {
     return -1
   }
-  const fe = fnValueFeOf(n, sidOfNode(ix), ix, ibFnIx)
-  if fe < 0 { return -1 }
+  const fe = instHeaderValueSlot(fnValueFeOf(n, sidOfNode(ix), ix, ibFnIx), ix)
+  if fe < 0 || headerValueOpen(ix) { return -1 }
   return match fnValueArmOf(fe, ix, -1) {
     "checked" | "inert" | "aliasCore" => fe
     // A value the checker coerced to return `void` closes over the function's void twin.
     "twin" => voidTwinForNode(ix, fe)
     "unfixed" => -1
   }
+}
+
+// Whether function value `ix` is read in a header with a type its frame does not close, so it names
+// no instance; the header declines it, and the slot keeps the clone mono instanced by delivery.
+function headerValueOpen(ix: i32): boolean {
+  if ibHeaderKey < 0 { return false }
+  const vt = nodeTyAt(ix, ibFnIx)
+  if !irTyOpen(vt) && !tyHasHole(vt) { return false }
+  irBMiss("open function value")
+  return true
 }
 
 // Whether closure value `ix` of function `fe` is written without the generic-value refusal: a name
