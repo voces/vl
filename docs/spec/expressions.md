@@ -624,8 +624,8 @@ that argument. `f` is looked up in this order:
 2. If `x`'s type is a named type, the exports of the module that declares that type.
 3. **[planned]** If `x` is a list (`T[]` or `readonly T[]`), the exports of `std:array`; if it is
    a string, the exports of `std:str`. Re-exports count, and a function is a method of `x` when
-   its `self` parameter accepts `x`. A name in scope whose `self` is declared with a different kind
-   than `x` (O1's disjoint first parameters) does not stop the search: after
+   its `self` parameter accepts `x`. A name in scope whose `self` is declared with a first-parameter
+   class disjoint from `x`'s (O1: a number, a string, a list, …) does not stop the search: after
    `import { lastIndexOf } from "std:str"`, `xs.lastIndexOf(1)` on an `i32[]` reaches
    `std:array`'s. An un-annotated or generic `self` keeps the call, as under D1984.
 
@@ -662,8 +662,8 @@ print(xs.includes(2)) // prints true
 > and are told apart only at `x.f(…)`. Owner 2026-12-05, [DECISIONS.md §"A list's and a string's
 > methods come from their std home module"](../../DECISIONS.md#a-lists-and-a-strings-methods-come-from-their-std-home-module-owner-rulings-2026-12-05) (step 3; supersedes A′ of 2026-10-03, "built-in
 > methods are storage operations only", for method calls); coordinator 2026-12-05, same
-> section (a name in scope whose `self` is declared with a different kind does not stop the
-> search).
+> section (a name in scope whose `self` is declared with a first-parameter class disjoint from
+> `x`'s does not stop the search).
 
 > Status: step 3 is not built (D18522). `xs.includes(2)` with no import is refused today
 > ("'includes' is not imported"); a list's and a string's std methods need their import until it

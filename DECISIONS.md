@@ -15034,14 +15034,16 @@ It extends type-bound UFCS (§"UFCS is never implicit", partly superseded 2026-0
 searches a named type's declaring module, to the built-in types, which have no declaring module.
 Not built yet: spec expressions.md E11.4 carries it as planned.
 
-**A name in scope whose `self` is declared with a different kind than the receiver does not stop
-the search (coordinator ruling, 2026-12-05; the owner may overrule).** An un-annotated or generic
-`self` keeps the call, as under D1984. (The kind wording, in place of "cannot accept", is spec
-review's: an acceptance test is the one D1984 rejected.) It builds on the owner's D1984 (2026-09-22) and O1
+**A name in scope whose `self` is declared with a first-parameter class disjoint from the
+receiver's (O1's classes) does not stop the search (coordinator ruling, 2026-12-05; the owner may
+overrule).** An un-annotated or generic `self` keeps the call, as under D1984. (The class
+wording, in place of "cannot accept", is spec review's: an acceptance test is the one D1984
+rejected.) It builds on the owner's D1984 (2026-09-22) and O1
 (2026-10-07) and on the home-module ruling above; the coordinator ruled the extension. A scope
 name whose `self` accepts the receiver always wins, as D1984 requires, so nothing that applies is
-silently bypassed. A scope name whose `self` is declared with a kind disjoint from the receiver's
-is not a candidate, so stepping past it hijacks nothing. This is O1, same-name functions with disjoint first parameters
+silently bypassed. A scope name whose `self` is declared with a class disjoint from the receiver's
+is not a candidate, so stepping past it hijacks nothing. This is O1, same-name functions with
+disjoint first parameters
 told apart at `x.f(…)`, applied across the boundary between scope and home module. D1984's
 newtype clause is unchanged. The example is the collision O7's memo named:
 `import { lastIndexOf } from "std:str"`, then `xs.lastIndexOf(1)` on an `i32[]`, reaches
@@ -15109,16 +15111,16 @@ home-module build.
 
 **Ruled by the owner 2026-12-05: (a).** The owner's words: "We can def. just do a for now". It
 builds on A-definite-assign (§"Types & semantics": an uninitialised `let x` is non-null and
-definite-assignment-checked) and departs from A-infer-null's pin for this one form: an
-initialised `let` keeps its initialiser's type and a later store may not widen it, while a `let`
-with neither annotation nor initialiser takes the join of all its assignments within one kind.
+definite-assignment-checked). Its assignments follow the reassignment rule (S2.4, the
+complete-type pin), so the only joins are widening within a numeric kind and `null`.
 - An unannotated `let x` with no initialiser is allowed.
 - Reading `x` before every path has assigned it is a compile error.
 - `x`'s type is the join of its assignments.
-- **Within one kind (coordinator ruling, 2026-12-05).** Every assignment must fit one kind, as a
-  reassignment must (S2.4, the complete-type pin); `null` joins in, per A-infer-null, so
-  `let x; if c { x = null } else { x = 1 }` is `i32 | null`. Two assignments of different kinds
-  (`i32` and `f64`, `i32` and `string`) are refused, as `let x = 0; x = 2.5` is. Why: one rule for
+- **The reassignment rule (coordinator ruling, 2026-12-05).** Every assignment must fit the type
+  the others give, as a reassignment must (S2.4, the complete-type pin), widening only within a
+  numeric kind (integer or float, as T2.5 uses "kind"); `null` joins in, per A-infer-null, so
+  `let x; if c { x = null } else { x = 1 }` is `i32 | null`. An integer and a float, or `i32` and
+  `string`, are refused, as `let x = 0; x = 2.5` is; a record follows the reassignment rule too. Why: one rule for
   a binding's type wherever its first value comes from, and the reversible choice, since a
   cross-kind union can be admitted later. The owner's (a) settled definite assignment against
   implicit `null`; the cross-kind detail is the coordinator's.
@@ -15168,5 +15170,7 @@ only through `return`"): a tail value is implicit only where the position states
 labelled block in value position (`const v = @B { … }`) runs exactly once, like an `if` arm, so
 its tail is the intended value; in statement position its tail is discarded, as in any void
 context, so an accidental tail cannot silently change an inferred function result. A loop body
-runs zero or more times and has no single tail.
+runs zero or more times and has no single tail. Keeping the labelled block's tail is the status
+quo, so no program changes. This is Rust's camp (labelled blocks carry their tail; loops other
+than `loop` yield only through `break`), and Zig's labelled blocks yield only through `break`.
 

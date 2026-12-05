@@ -76,13 +76,14 @@ const x   // refused: 'x' needs a type annotation or initializer
 <a id="s2-3"></a>**S2.3** A `let` with an annotation may omit its initialiser. It must then be assigned on
 every path before it is read.
 
-**[planned]** So may a `let` with no annotation. Its type is the join of its assignments within one
-kind, with `null` joining in: two assignments of different kinds are refused, as a reassignment
-across kinds is ([S2.4](#s2-4)). It is nullable only when `null` is assigned: a `let` is never
-implicitly `null`. A closure that captures it before it is definitely assigned is refused, since the
-closure would read it before its type is known; an annotated `let` keeps today's rule. It exists so
-that a value chosen by branches needs no annotation written ahead of it. The door is one-way:
-reversing it would refuse the example below.
+**[planned]** So may a `let` with no annotation. Its type comes from its assignments by the rule a
+reassignment follows ([S2.4](#s2-4)): each must fit the type the others give, widening only within a
+numeric kind (integer or float, as [types.md §T2.5](types.md#t2-5) uses it), with `null` joining in.
+Assignments of an integer and a float, or of `i32` and `string`, are refused. It is nullable only
+when `null` is assigned: a `let` is never implicitly `null`. A closure that captures it before it is
+definitely assigned is refused, since the closure would read it before its type is known; an
+annotated `let` keeps today's rule. It exists so that a value chosen by branches needs no annotation
+written ahead of it. The door is one-way: reversing it would refuse the example below.
 
 ```vl
 function f(c: boolean): i32 {
@@ -113,8 +114,8 @@ print(g(true)) // prints 1
 
 > Ruling: owner 2026-12-05 (a), [DECISIONS.md §"An unannotated `let` with no initialiser is typed
 > by definite assignment"](../../DECISIONS.md#an-unannotated-let-with-no-initialiser-is-typed-by-definite-assignment-owner-ruling-2026-12-05--s23-a-d18524) ("We can def. just do a for now"); it builds on A-definite-assign
-> ([DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics)). Coordinator 2026-12-05, same section: the join
-> stays within one kind.
+> ([DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics)). Coordinator 2026-12-05, same section: the
+> assignments follow the reassignment rule.
 
 > Status: an unannotated `let` with no initialiser is refused today, "'x' needs a type
 > annotation or initializer" (D18524).
