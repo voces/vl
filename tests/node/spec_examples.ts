@@ -235,3 +235,51 @@ test("spec: every runnable example is fmt-stable", { skip: SKIP }, () => {
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+// modules.md M5.3's ambient-function table matches the compiler. The candidates are every
+// identifier the compiler compares a name against (`== "name"`); one is ambient when calling it
+// with no import is not "undeclared identifier". Types and `__name__` intrinsics are not compared.
+test("spec: M5.3's ambient functions are the compiler's", { skip: SKIP }, () => {
+  const KEYWORDS = new Set(("await break const continue else export extern false for function if import is let match " +
+    "null return true type while as in to until step from new flat readonly").split(" "));
+  const cands = new Set<string>();
+  const cdir = join(ROOT, "compiler");
+  for (const f of readdirSync(cdir).filter((n) => n.endsWith(".vl"))) {
+    for (const m of readFileSync(join(cdir, f), "utf8").matchAll(/== "([a-zA-Z][a-zA-Z0-9_]*)"/g)) {
+      if (!KEYWORDS.has(m[1])) cands.add(m[1]);
+    }
+  }
+  const tmp = mkdtempSync(join(tmpdir(), "vl-spec-amb-"));
+  try {
+    const files = [...cands].map((n) => {
+      const p = join(tmp, `p_${n}.vl`);
+      writeFileSync(p, `${n}()\n`);
+      return p;
+    });
+    const c = exec(VL, ["check", "--batch", "--json", ...files, "--compiler", COMPILER]);
+    const ambient = new Set<string>();
+    for (const l of c.out.split("\n")) {
+      if (!l.startsWith("{")) continue;
+      const j = JSON.parse(l);
+      const name = j.file.split("/").pop().slice(2, -3);
+      const errs: string[] = (j.diagnostics ?? []).filter((d: { severity: string }) => d.severity === "error")
+        .map((d: { message: string }) => d.message);
+      if (errs.some((m) => m.includes(`undeclared identifier '${name}'`))) continue;
+      if (errs.some((m) => /expected|found|keyword|unknown type|is a type/.test(m))) continue;
+      ambient.add(name);
+    }
+    const spec = readFileSync(join(ROOT, "docs/spec/modules.md"), "utf8");
+    const table = spec.slice(spec.indexOf('<a id="m5-3">'), spec.indexOf('<a id="m5-4">'));
+    const listed = new Set<string>();
+    for (const row of table.split("\n").filter((l) => l.startsWith("| ") && !l.startsWith("| types") && !l.startsWith("| kind"))) {
+      for (const m of row.matchAll(/`([a-zA-Z][a-zA-Z0-9_]*)`/g)) listed.add(m[1]);
+    }
+    const missing = [...ambient].filter((n) => !listed.has(n)).sort();
+    const extra = [...listed].filter((n) => !ambient.has(n)).sort();
+    if (missing.length || extra.length) {
+      throw new Error(`want M5.3's ambient functions to match the compiler, got missing ${JSON.stringify(missing)}, not ambient ${JSON.stringify(extra)}`);
+    }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
