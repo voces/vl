@@ -13,7 +13,8 @@ Two readers of one list disagreeing on whether it has been written.
 
 ## Interface
 
-- **Producer:** FNREP's class analysis (`compiler/ir_fnrep.vl:irFnrepUnit`,
+- **Producer:** FNREP's class analysis over the shared union-find of
+  [`place-sig`](place-sig.md) (`compiler/ir_fnrep.vl:irFnrepUnit`,
   [`fnrep`](../fnrep/README.md)) over its existing places and moves. Its members are list
   allocations and list writes (push, set, pop, clear, index store, a copy into a list). A write
   with no place counts as written for every class. A list held inside a record, map or list is

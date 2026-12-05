@@ -1,5 +1,6 @@
-// The census readers under `scripts/silent-sweep/census/` (`delta`, `coverage`, `siblings`,
-// `rescue`, `families`, `mkset`), held to the output of the Python they replaced.
+// The census readers under `scripts/silent-sweep/census/` (`delta`, `mkset`), held to the
+// output of the Python they replaced. (`coverage`, `siblings`, `rescue` and `families` were
+// deleted in #11801, with their cases.)
 //
 // They were `.py` files until T3 of the architecture refactor. Each port was graded by
 // running both over two real census blocks (28,224 cells, gradings synthesised over their
@@ -41,31 +42,6 @@ const CASES: { name: string; tool: string; args: string[]; code: number }[] = [
     name: "delta-b",
     tool: "delta",
     args: ["b", "b.before.json", "b.after.json", "--limit", "2"],
-    code: 0,
-  },
-  { name: "coverage", tool: "coverage", args: ["a", "b"], code: 0 },
-  {
-    name: "siblings",
-    tool: "siblings",
-    args: ["a", "a.after.json", "b", "b.after.json"],
-    code: 0,
-  },
-  {
-    name: "rescue",
-    tool: "rescue",
-    args: ["a", "a.before.json", "b", "b.before.json"],
-    code: 0,
-  },
-  {
-    name: "rescue-none",
-    tool: "rescue",
-    args: ["b", "b.dark.json"],
-    code: 0,
-  },
-  {
-    name: "families",
-    tool: "families",
-    args: ["a", "a.before.json", "b", "b.before.json"],
     code: 0,
   },
   { name: "mkset", tool: "mkset", args: ["out", "set.json", "grid"], code: 0 },

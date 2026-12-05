@@ -30,6 +30,12 @@ loads them (coordinator process ruling, 2026-12-04):
   reach, and that PR files the family. (2) **Generalise first**: no per-spelling arms, no parallel
   rewrite of a pass. (3) **Lines are a signal, not a gate**: report +A/-D and what is superseded.
   (4) **Perf is a goal**, general and measured. (5) **Velocity**: no new gate.
+* **`architecture-reviewer` is required** (coordinator ruling, 2026-12-05) on every new or changed
+  page under `docs/architecture/proposals/`, and on every compiler PR that ADDS a producer, a
+  mechanism or an arm; quote its verdict in the PR body. Not required for deletion-only or
+  merge-of-arms PRs, docs or scripts. A PER-ROW verdict does not block: it needs the coordinator's
+  ruling, with the reviewer's "smallest change" quoted. Why: soundness by construction; the check
+  costs an agent run, not CI time, and scoping it to additions keeps deletions fast.
 * **New rows name their mechanism; a row with none proposes one in `docs/architecture/proposals/`.**
   The spec is [`docs/architecture/`](docs/architecture/README.md), one page per mechanism
   (coordinator ruling, 2026-12-04).
@@ -60,6 +66,18 @@ loads them (coordinator process ruling, 2026-12-04):
   is `std-api-review.md` §4.
 
 Why: [evidence](docs/internals/working-rules-evidence.md#std-review).
+
+## Spec rules get a second pass — required (coordinator ruling, 2026-12-05)
+
+* **A PR that adds or changes a spec rule** (a `Ruling:` line, a new construct, or changed
+  semantics in `docs/spec/`) **MUST be reviewed by the `spec-reviewer` agent**, and its verdict is
+  quoted in the PR body. Not required for Status lines, example re-grades, links or typos. Rubric
+  and procedure: `.claude/agents/spec-reviewer.md`; languages: `docs/spec/REFERENCE-LANGUAGES.md`.
+* **UNSOUND blocks.** SOUND WITH NOTED DEVIATIONS passes when the PR lists the deviations.
+* Item (a)'s search for earlier rulings on the same construct, and its check that each `Ruling:`
+  line credits who ruled, are mandatory steps.
+* Why (coordinator's reasoning): on calibration it found real errors in three rule sets already
+  written, including uncited owner rulings, misattributed rulings and cross-chapter contradictions.
 
 ## Function-storage arms are frozen (coordinator ruling, 2026-11-30; plan #11060)
 
