@@ -211,6 +211,7 @@ import {
   declOrigOf,
   identDeclOf,
   instTemplateOf,
+  listIsTestSeen,
   nodeSrcOf,
 } from "./symbols"
 import { monoLamTplOf, monoLamTplSlots } from "./emit_lam_tpl"
@@ -465,6 +466,15 @@ let stashOp: Opnd[] = []
 let parkRep = -1
 let parkPlace = -1
 
+// The list element fact's members: each empty list allocation's place and node, and each list
+// write's container place (-1 when the write has none, which `lwUnplaced` records); and the
+// allocations the decision found written, by node. No member joins a place.
+let alPlace: i32[] = []
+let alAt: i32[] = []
+let lwPlace: i32[] = []
+let lwUnplaced = false
+let alWritten: {[i32]: boolean} = Map()
+
 export function irFnrepReset() {
   setKids = []
   setFieldWrite = false
@@ -504,6 +514,11 @@ export function irFnrepReset() {
   decFrozen = false
   decRoot = Map()
   progFnVals = fnValUsed || fnTagTaggedSets().length > 0
+  alPlace = []
+  alAt = []
+  lwPlace = []
+  lwUnplaced = false
+  alWritten = Map()
   unitVarDecl = Map()
   valueDecls = Map()
   flipUnits = []
@@ -1417,7 +1432,51 @@ function elemRead(dRep: i32, dP: i32, c: i32, lRep: i32, lTy: i32) {
   return 0
 }
 
+// An empty list allocated into place `p` at node `at`: a member of the list element fact, which
+// joins nothing.
+function listAlloc(p: i32, at: i32) {
+  if decFrozen { return 0 }
+  alPlace.push(p)
+  alAt.push(at)
+  return 0
+}
+
+// A write into the list at place `c`; with no place, every class counts as written.
+function listWrite(c: i32) {
+  if decFrozen { return 0 }
+  if c < 0 { lwUnplaced = true } else { lwPlace.push(c) }
+  return 0
+}
+
+// Decides which empty allocations some write reaches: one whose class holds a write member, or
+// every one when some write had no place. Runs once every unit is walked.
+export function listElemDecide() {
+  const written: {[i32]: boolean} = Map()
+  for p in lwPlace { written[find(p)] = true }
+  let i = 0
+  while i < alPlace.length {
+    const p = alPlace[i]
+    const w = lwUnplaced || p < 0 || (written[find(p)] ?? false)
+    alWritten[alAt[i]] = w || (alWritten[alAt[i]] ?? false)
+    i = i + 1
+  }
+  return 0
+}
+
+// The list element fact's census for the shadow: empty allocations recorded, and those no write
+// reaches.
+export function listElemCounts(): i32[] {
+  let unwritten = 0
+  let n = 0
+  for _at, w in alWritten {
+    n = n + 1
+    if !w { unwritten = unwritten + 1 }
+  }
+  return [n, unwritten]
+}
+
 function elemWrite(c: i32, lRep: i32, lTy: i32, fnPos: i32, f: IrFn, o: Opnd) {
+  listWrite(c)
   const ls = listsOf(lRep)
   for l in ls {
     const n = repNodeAt(l)
@@ -2045,7 +2104,16 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     }
     // Lists.
     RListGet => elemRead(dRep, dP, ctrOf(fnPos, f, r.lgV), opRep(f, r.lgV), opTy(f, r.lgV))
-    RListPop => elemRead(dRep, dP, ctrOf(fnPos, f, r.lqV), opRep(f, r.lqV), opTy(f, r.lqV))
+    RListPop => {
+      listWrite(ctrOf(fnPos, f, r.lqV))
+      elemRead(
+        dRep,
+        dP,
+        ctrOf(fnPos, f, r.lqV),
+        opRep(f, r.lqV),
+        opTy(f, r.lqV),
+      )
+    }
     RListPush => {
       const lr = match r.lpV {
         PStaged => stagedRep(f, r.lpV.pstNode)
@@ -2064,31 +2132,45 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
       }
       elemWrite(lc, lr, lt, fnPos, f, r.lpX)
     }
-    RListPushMany => ctrCopy(fnPos, f, r.pmL, opRep(f, r.pmV), ctrOf(fnPos, f, r.pmV), "e")
+    RListClear => listWrite(ctrOf(fnPos, f, r.lkV))
+    RListPushMany => {
+      listWrite(ctrOf(fnPos, f, r.pmV))
+      ctrCopy(fnPos, f, r.pmL, opRep(f, r.pmV), ctrOf(fnPos, f, r.pmV), "e")
+    }
     RListCat => {
       site(dP)
+      listWrite(dP)
       ctrCopy(fnPos, f, r.ljL, dRep, dP, "e")
       ctrCopy(fnPos, f, r.ljR, dRep, dP, "e")
     }
     RListCopy => {
       site(dP)
+      for o in r.lcArgs { listWrite(ctrOf(fnPos, f, o)) }
       for o in r.lcArgs { ctrCopy(fnPos, f, o, dRep, dP, "e") }
     }
     RListSlice => {
       site(dP)
+      listWrite(dP)
       ctrCopy(fnPos, f, r.scV, dRep, dP, "e")
     }
     RMakeList => {
       site(dP)
+      if r.mlElems.length == 0 { listAlloc(dP, r.mlAt) }
       for o in r.mlElems { elemWrite(dP, dRep, varTy(f, dst), fnPos, f, o) }
     }
     RListNew => {
       site(dP)
       elemWrite(dP, dRep, varTy(f, dst), fnPos, f, r.lnFill)
     }
-    RMapNew | RListFresh | RListNewDefault => site(dP)
+    RMapNew => site(dP)
+    RListFresh => site(dP)
+    RListNewDefault => {
+      site(dP)
+      listWrite(dP)
+    }
     RSpread => {
       site(dP)
+      listWrite(dP)
       for o in r.spSrcs {
         const sr = opRep(f, o)
         const ls = listsOf(sr)
@@ -2168,7 +2250,6 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
       RInitProgress |
       RIsStaged |
       RJoinNull |
-      RListClear |
       RListEmpty |
       RListEmptyArms |
       RListEq |
@@ -2887,7 +2968,7 @@ let progFnVals = false
 // Whether FNREP's walk and decision run: under the override, or for the shadow's rows. A default
 // build pays for neither (fnrep-design §4, R2a's seed debt).
 export function fnrepWalkOn(): boolean {
-  return progFnVals && (fnrepFlipOn() || gFnrepShadow == 1)
+  return (progFnVals || listIsTestSeen) && (fnrepFlipOn() || gFnrepShadow == 1)
 }
 
 // Node `n`'s type in frame `fx` (-1 the column), as the builder reads it.
