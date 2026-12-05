@@ -91,6 +91,14 @@ export function stackifyMarks(f: IrFn, forced: {[i32]: boolean}): StackMarks {
       if marks[v] == STK_STACK && has[v] { marks[v] = STK_AT_USE }
       v = v + 1
     }
+    const seen: i32[] = []
+    const seenBy: i32[] = []
+    const staged: boolean[] = []
+    for _x in marks {
+      seen.push(-1)
+      seenBy.push(-1)
+      staged.push(false)
+    }
     const w: SkWalk = {
       kwF: f,
       kwMark: marks,
@@ -98,7 +106,10 @@ export function stackifyMarks(f: IrFn, forced: {[i32]: boolean}): StackMarks {
       kwHas: has,
       kwForced: forced,
       kwRoots: out.skRoots,
-      kwStaged: Map(),
+      kwStaged: staged,
+      kwSeen: seen,
+      kwSeenBy: seenBy,
+      kwEpoch: 0,
       kwMoved: false,
     }
     skWalk(w, f.irBody)
@@ -108,7 +119,8 @@ export function stackifyMarks(f: IrFn, forced: {[i32]: boolean}): StackMarks {
 }
 
 // One walk's state: the function, its marks and definitions, the forced nodes, the roots each
-// staging node leaves, and whether the walk moved a value to a local.
+// staging node leaves, which temps are staged, two mark arrays stamped with `kwEpoch` (a node's
+// reads, and the temps pending definitions read), and whether the walk moved a value to a local.
 type SkWalk = {
   kwF: IrFn,
   kwMark: i32[],
@@ -116,7 +128,10 @@ type SkWalk = {
   kwHas: boolean[],
   kwForced: {[i32]: boolean},
   kwRoots: {[i32]: i32[]},
-  kwStaged: {[i32]: boolean},
+  kwStaged: boolean[],
+  kwSeen: i32[],
+  kwSeenBy: i32[],
+  kwEpoch: i32,
   kwMoved: boolean,
 }
 
@@ -428,7 +443,7 @@ function skSpillIn(w: SkWalk, o: Opnd) {
     w.kwMoved = true
     return 0
   }
-  if m == STK_AT_USE && w.kwHas[o.ov] && !w.kwStaged.has(o.ov) {
+  if m == STK_AT_USE && w.kwHas[o.ov] && !w.kwStaged[o.ov] {
     for x in irRhsOpnds(w.kwDefs[o.ov]) { skSpillIn(w, x) }
   }
   return 0
@@ -462,10 +477,10 @@ function skStore(
 // nothing reads at all is the same case.
 function skConsume(w: SkWalk, ops: Opnd[], pending: i32[]) {
   if pending.length > 0 {
-    const reads: {[i32]: boolean} = Map()
-    for o in ops { skReads(w, o, reads) }
+    const ep = skEpoch(w)
+    for o in ops { skReads(w, o, ep) }
     for p in pending {
-      if !reads.has(p) { skAway(w, p) }
+      if w.kwSeen[p] != ep { skAway(w, p) }
     }
   }
   skClear(pending)
@@ -503,22 +518,23 @@ function skBodies(w: SkWalk, st: SkStack, id: i32, out: i32) {
 function skStage(w: SkWalk, id: i32, cs: Opnd[], pending: i32[]): i32[] {
   const roots: i32[] = []
   if pending.length == 0 { return roots }
-  const inCond: {[i32]: boolean} = Map()
-  for c in cs { skReads(w, c, inCond) }
-  const readBy: {[i32]: boolean} = Map()
+  const ep = skEpoch(w)
+  for c in cs { skReads(w, c, ep) }
   for v in pending {
     if skUnwritten(w, v) {
       for o in irRhsOpnds(w.kwDefs[v]) {
-        if o is OVar { readBy[o.ov] = true }
+        if o is OVar && o.ov >= 0 && o.ov < w.kwSeenBy.length {
+          w.kwSeenBy[o.ov] = ep
+        }
       }
     }
   }
   let k = 0
-  while k < pending.length && !inCond.has(pending[k]) { k = k + 1 }
+  while k < pending.length && w.kwSeen[pending[k]] != ep { k = k + 1 }
   let i = 0
   while i < k {
     const v = pending[i]
-    if !readBy.has(v) {
+    if w.kwSeenBy[v] != ep {
       roots.push(v)
       // A spilled temp stages as a stack-carried one does.
       w.kwStaged[v] = true
@@ -537,16 +553,27 @@ function skStage(w: SkWalk, id: i32, cs: Opnd[], pending: i32[]): i32[] {
   return roots
 }
 
-// Marks in `into` the variable `c` reads and every temp a written-at-use definition among them
-// reads.
-function skReads(w: SkWalk, c: Opnd, into: {[i32]: boolean}) {
-  if !(c is OVar) || c.ov < 0 || c.ov >= w.kwMark.length || into.has(c.ov) {
+// Stamps with `ep` the variable `c` reads and every temp a written-at-use definition among them
+// reads (`kwSeen`).
+function skReads(w: SkWalk, c: Opnd, ep: i32) {
+  if (
+    !(c is OVar)
+    || c.ov < 0
+    || c.ov >= w.kwMark.length
+    || w.kwSeen[c.ov] == ep
+  ) {
     return 0
   }
-  into[c.ov] = true
+  w.kwSeen[c.ov] = ep
   if !skUnwritten(w, c.ov) { return 0 }
-  for o in irRhsOpnds(w.kwDefs[c.ov]) { skReads(w, o, into) }
+  for o in irRhsOpnds(w.kwDefs[c.ov]) { skReads(w, o, ep) }
   return 0
+}
+
+// A fresh stamp for `kwSeen` and `kwSeenBy`.
+function skEpoch(w: SkWalk): i32 {
+  w.kwEpoch = w.kwEpoch + 1
+  return w.kwEpoch
 }
 
 function skTrue(o: Opnd): boolean { return o is OImm && o.oiBits == 1 }
@@ -558,7 +585,7 @@ function skClear(xs: i32[]) {
 
 // Whether temp `v` is pending and not yet written: at its use, or a spill not yet staged.
 function skUnwritten(w: SkWalk, v: i32): boolean {
-  if v < 0 || v >= w.kwMark.length || !w.kwHas[v] || w.kwStaged.has(v) {
+  if v < 0 || v >= w.kwMark.length || !w.kwHas[v] || w.kwStaged[v] {
     return false
   }
   return w.kwMark[v] == STK_AT_USE || w.kwMark[v] == STK_SPILL
