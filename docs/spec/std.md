@@ -60,6 +60,9 @@ print("x;y".split(";").length) // prints 2
 ```
 
 > Ruling: owner 2026-09-02, [DECISIONS.md §"UFCS is never implicit"](../../DECISIONS.md#ufcs-is-never-implicit-the-compiler-resolves-xf-only-against-names-in-scope-the-lsp-surfaces-the-import-owner-2026-09-02).
+> Type-bound reach (a method found in its named type's own module): 2026-09-07, the same section's
+> "partly superseded" note. Home modules for a list's and a string's methods: owner 2026-12-05,
+> [DECISIONS.md §"A list's and a string's methods come from their std home module"](../../DECISIONS.md#a-lists-and-a-strings-methods-come-from-their-std-home-module-owner-rulings-2026-12-05).
 
 <a id="std1-3"></a>**STD1.3** The names that need no import (`print` and the rest of the ambient set,
 [modules.md §M5.3](modules.md#m5-3)) are not std, and neither are the `__name__` intrinsics such as `__trap__`. Neither are the built-in methods on lists, strings,

@@ -806,8 +806,9 @@ print(f()) // prints 1
 a call or loop.
 
 **[planned]** A program stops on a bug through a std function, `panic(msg: string): never` (proposed
-for `std:process`); `__trap__` stays the primitive that std and the compiler call. The examples here
-move to it when it lands.
+for `std:process`). `__trap__` stays the primitive in `vl:intrinsics`, which any module may import
+until std offers trap or panic, raw memory and call-site operations. The examples here move to it
+when it lands.
 
 ```vl
 function fail(msg: string): never { __trap__(msg) }
@@ -824,7 +825,7 @@ function fail(): never { print("x") }   // refused: `fail` is declared `never` b
 
 > Ruling: owner 2026-09-22, [DECISIONS.md §"A call that never returns ends a path, through a
 > `never` type — and only a declared one"](../../DECISIONS.md#a-call-that-never-returns-ends-a-path-through-a-never-type--and-only-a-declared-one-owner-2026-09-22--d1972-plumb-pl-007-follow-up) (D1972).
-> The std `panic`: coordinator 2026-12-05; its name and module are open to the std review.
+> The std `panic`: coordinator 2026-12-05 (D18528); its name and module are open to the std review.
 
 > Status: std has no `panic` yet (D18528); `import { panic } from "std:process"` is refused.
 

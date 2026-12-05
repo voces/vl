@@ -825,7 +825,9 @@ is cheapest to reverse later.
   own terms: a retired narrowing means the place reads at its declared type from there on.
 
 - **An INDEX place is deliberately not narrowable, and the retirement machinery is written
-  against that** (2026-08-28, silent-class-inventory-2 D11/D341). Making `xs[0] != null` narrow
+  against that** (2026-08-28, silent-class-inventory-2 D11/D341). **Partly superseded
+  2026-12-05 for computed indexes** by the owner's (a) (spec N1.1, D18526): the narrowing is
+  planned, landing only with all three retirement arms. Making `xs[0] != null` narrow
   `xs[0]` takes four checker rungs and buys 72 of 184 cells. It is REFUSED because the rest of
   the system states the invariant it breaks: `writeRetiresNarrowing`'s header reads "An
   unkeyable target (`xs[i] = …`) names no place and retires nothing — and no narrowing can key
@@ -15193,8 +15195,11 @@ replaces the coordinator's (a) of the same day (§"OPEN-QUESTIONS batch 2: four 
 - No top-level statement or initialiser of a cycle member may refer to a binding of another member
   of the same cycle, directly or through a function call: one conservative static check on the
   module graph. A violation is refused at the reference, naming the cycle.
-- Run order is M6.1's deterministic import order; with no read across the cycle at
-  initialisation, only output order is observable.
+- Run order is M6.1's deterministic import order, a module reached again while it is still
+  running not being run again; with no read across the cycle at initialisation, only output order
+  is observable.
+- Camp: between Go (every import cycle is illegal) and JavaScript (any cycle, with run-time errors
+  on a read too early).
 
 **What "reads across" means (coordinator, 2026-12-05, clarifying the owner's (b)).** The check is
 the within-module init-order check (§"Initialization order: a read before the initializer is an
@@ -15211,8 +15216,9 @@ afterwards a read across a cycle is refused exactly as a within-module read is.
   conservative choice, easy to loosen later.
 - **A `const` bound to a bare lambda literal gets a declaration's timing (owner ruling,
   2026-12-05, (a): "I guess a").** Naming or calling it across the cycle is treated as for a
-  `function` declaration, and what its body reads is still checked transitively. Any other
-  initialiser stays a value binding.
+  `function` declaration, and what its body reads is still checked transitively. A `const`
+  bound to a bare literal is read as the literal (spec S3.1) and crosses the cycle freely. Any
+  other initialiser stays a value binding.
 
 Sound by construction, and it can widen to (c) later without breaking a program. Not built
 (D18542); low priority, behind the IR plan.

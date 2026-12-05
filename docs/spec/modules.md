@@ -197,6 +197,7 @@ import { f } from "/abs/x"   // refused: an absolute path is not an import speci
 **[planned]** Imports come before every other top-level statement and declaration; an import after
 one is refused, since imports run before the module's own code ([M6.1](#m6-1)), and an import
 placed lower would read as running where it does not. Allowing it later would break nothing.
+This is Go's and Kotlin's placement; JavaScript, Python and Rust accept an import lower down.
 
 ```vl
 // file: c.vl
@@ -222,8 +223,8 @@ function g() {
 }
 ```
 
-> Ruling: coordinator 2026-12-05 (imports first), after the owner asked "What is the purpose of
-> allowing imports mid-module?".
+> Ruling: coordinator 2026-12-05 (imports first, D18529), after the owner asked "What is the
+> purpose of allowing imports mid-module?".
 
 > Status: an import below other top-level code is accepted today and still runs first (D18529).
 
@@ -510,14 +511,15 @@ print(" a ".trim())   // refused: 'trim' is not imported — a free `trim(self: 
 
 ## <a id="m6"></a>M6. Running a program
 
-<a id="m6-1"></a>**M6.1** Before a module's own top-level code runs, every module it imports has run, each
-once, in the order of the module's import statements; an import's position orders it only among
-the other imports, never against the module's own code. So the entry runs last, and a module
-that several modules import runs once, at its first import. A module runs even when its
-importer uses only its functions or types, and even when nothing it imports is used. An
-unused import gets a warning, and `vl check --fix` removes it only from a `std:` module,
-since removing an import of the program's own module would skip that module's top-level
-code.
+<a id="m6-1"></a>**M6.1** Before a module's own top-level code runs, every module it imports has
+run, each once, in the order of the module's import statements; an import's position orders it only
+among the other imports, never against the module's own code. So the entry runs last, and a module
+that several modules import runs once, at its first import. In an import cycle ([M6.2](#m6-2)), a
+module reached again while it is still running is not run again; the cycle's modules run in the
+order the entry's imports first reach them. A module runs even when its importer uses only its
+functions or types, and even when nothing it imports is used. An unused import gets a warning, and
+`vl check --fix` removes it only from a `std:` module, since removing an import of the program's own
+module would skip that module's top-level code.
 
 ```vl
 // file: y.vl
@@ -557,23 +559,26 @@ print("main")
 // prints a runs, main
 ```
 
-<a id="m6-2"></a>**M6.2** **[planned]** An import cycle is allowed when no top-level code in it reads across
-it. Every module in the cycle may declare functions and types (declarations, not value bindings)
-that refer to each other freely. No top-level statement or initialiser of a member may reach a
-value binding of another member of the same cycle, directly or through any function it calls;
-such a read is refused, naming the cycle. Naming a declared function without calling it is not a
-read. A call whose callee cannot be resolved statically counts as a read. This is the same check as
-the within-module rule ([statements.md §S3.2](statements.md#s3-2)): the init-order design's
-transitive read set (`docs/internals/init-order-design-2026-11.md`) spans the cycle's modules,
-not a separate mechanism. A within-module read traps today and becomes a check error when that
-check lands; the cycle feature waits on the same check, so until then every cycle stays refused,
-and afterwards a read across a cycle is refused exactly as a within-module read is. A top-level
-`const` initialised by a bare lambda literal (`const f = (n: i32) => …`) counts as a declaration: naming
-or calling it across the cycle is treated as for a `function`, and what its body reads is still
-followed. Any other initialiser makes a value binding.
-The modules run in [M6.1](#m6-1)'s import order, and since nothing at the top level reads across the
-cycle, only the order of their output can be observed. Widening the rule later to full
-initialisation-order analysis breaks nothing.
+<a id="m6-2"></a>**M6.2** **[planned]** An import cycle is allowed when no top-level code in it
+reads across it. Every module in the cycle may declare functions and types (declarations, not value
+bindings) that refer to each other freely. No top-level statement or initialiser of a member may
+reach a value binding of another member of the same cycle, directly or through any function it
+calls; such a read is refused, naming the cycle. Naming a declared function without calling it is
+not a read. A call whose callee cannot be resolved statically counts as a read. This is the same
+check as the within-module rule ([statements.md §S3.2](statements.md#s3-2)): the init-order design's
+transitive read set (`docs/internals/init-order-design-2026-11.md`) spans the cycle's modules, not a
+separate mechanism. A within-module read traps today and becomes a check error when that check
+lands; the cycle feature waits on the same check, so until then every cycle stays refused, and
+afterwards a read across a cycle is refused exactly as a within-module read is. A top-level `const`
+initialised by a bare lambda literal (`const f = (n: i32) => …`) counts as a declaration: naming or
+calling it across the cycle is treated as for a `function`, and what its body reads is still
+followed. A `const` initialised by a bare literal is read as the literal ([statements.md
+§S3.1](statements.md#s3-1)) and crosses the cycle freely. Any other initialiser makes a value
+binding. The modules run in [M6.1](#m6-1)'s order, a module reached again while it is still running
+not being run again, and since nothing at the top level reads across the cycle, only the order of
+their output can be observed. Widening the rule later to full initialisation-order analysis breaks
+nothing. The rule sits between Go, which refuses every import cycle, and JavaScript, which allows
+any cycle and fails at run time on a read too early.
 
 ```vl
 // file: a.vl
@@ -601,13 +606,15 @@ export const k = base + 1 // refused: a top-level initializer reads `base` acros
 // diverges: D18542
 import { k } from "./a"
 
-export const base = 1
+export const base = [1].length
 print(k)
 ```
 
 > Ruling: owner 2026-12-05, OPEN-QUESTIONS Q12 (b), [DECISIONS.md §"An import cycle is allowed
 > when no top-level code reads across it"](../../DECISIONS.md#an-import-cycle-is-allowed-when-no-top-level-code-reads-across-it-owner-ruling-2026-12-05--open-questions-q12-b-d18542) ("On your question, I agree with b."). It replaces the
-> coordinator's (a) of the same day.
+> coordinator's (a) of the same day. What "reads across" means (declarations, transitive reads,
+> unresolved callees) is the coordinator's clarification of the same day; the bare-lambda `const`
+> is the owner's (a) of the same day ("I guess a").
 
 > Status: every import cycle is refused today, "Import cycle detected", at the import that closes
 > the cycle (D18542).
