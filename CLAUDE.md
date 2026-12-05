@@ -30,6 +30,9 @@ loads them (coordinator process ruling, 2026-12-04):
   reach, and that PR files the family. (2) **Generalise first**: no per-spelling arms, no parallel
   rewrite of a pass. (3) **Lines are a signal, not a gate**: report +A/-D and what is superseded.
   (4) **Perf is a goal**, general and measured. (5) **Velocity**: no new gate.
+* **New rows name their mechanism; a row with none proposes one in `docs/architecture/proposals/`.**
+  The spec is [`docs/architecture/`](docs/architecture/README.md), one page per mechanism
+  (coordinator ruling, 2026-12-04).
 
 ## Rulings — nothing waits on the owner
 
