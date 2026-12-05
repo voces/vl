@@ -8,7 +8,7 @@
 niche discipline for a nullable, an interned atom for a string-literal union, a record arm that is
 its own box by heap prefix), `is` reads the tag, or the niche or atom that stands in its place, and
 a union value delivered at another union type is retagged by a function of the two types alone,
-since one box rep serves every union.
+since one box rep serves every union, so a union box's type always names the tags it holds.
 
 ## How it works
 
@@ -56,8 +56,11 @@ The rung an `is`, a boxing site or a narrowed read takes is a function of the un
    `string | i64` are the same rep and a conversion keyed on reps sees nothing to do. The retag a
    box owes at another union type is `unionRetagOf(source type, destination type)`, as tag pairs:
    each scalar member the destination holds only widened or narrowed (a literal member counted as
-   its base), each map member it holds only as another map, and each record arm it holds only
-   under the rule's wider arm.
+   its base), each map member it holds only as the map stored as it, and each record arm it holds
+   only under the rule's wider arm. The IR builder applies it wherever it moves a box to another
+   union type (`unionRetagged`): a box plan's value, a delivery, and a conversion. The box carries
+   the pairs (`RToBox`'s `bxRetag`) and the lowering rebuilds a box under each from tag, so every
+   box's type names the tags its bits hold, which the verifier checks.
 
 ## Interface
 
@@ -69,8 +72,9 @@ The rung an `is`, a boxing site or a narrowed read takes is a function of the un
 - **Readers** (consume it): `compiler/emit_rep.vl:boxTagOfTy` (the tag a value boxes under),
   `compiler/wasmEmit.vl:armSelfBoxed` (whether an arm is its own box),
   `compiler/ir.vl:RTest` (the IR's tag compare).
-- **Retag producer** (target): `compiler/ir_union.vl:unionRetagOf`, the retag a box owes between
-  two union types; read today only by the retag shadow, which compares it with the legacy owners.
+- **Retag producer**: `compiler/ir_union.vl:unionRetagOf`, the retag a box owes between two union
+  types. Its one reader is `compiler/ir_build.vl:unionRetagged`, which the three seams call; the
+  lowering (`compiler/ir_lower.vl:unionRetagChain`) writes the pairs the box carries.
 
 ## Entry points
 
@@ -81,6 +85,11 @@ The rung an `is`, a boxing site or a narrowed read takes is a function of the un
 - `compiler/wasmEmit.vl:armSelfBoxed`: the layout test for a record arm that is its own box.
 - `compiler/ir.vl:RTest`: the IR node that compares a box's tag.
 - `compiler/ir_union.vl:unionRetagOf`: the retag between two union types, from the type pair.
+- `compiler/ir_build.vl:unionRetagged`: the one applier, at a box plan's value
+  (`compiler/ir_build.vl:boxTempIn`), a delivery (`compiler/ir_build.vl:deliver`) and a conversion
+  (`compiler/ir_build.vl:irConvert`).
+- `compiler/ir_verify.vl:boxLabelHolds`: refuses a box retagged or passed without the retag its
+  type owes (rule 2).
 
 ## How it is checked
 
@@ -108,10 +117,9 @@ the rep, and several conversions between disciplines are missing.
 - Legacy: plan ladders choose the `is` rung, the boxing arm and the narrowed read per node, asked by
   the IR builder and the legacy writers (`compiler/emit_plan_union.vl:isArmOf`,
   `compiler/emit_plan_union.vl:holeBoxPlanOf`); removed by the unboxing design's U5–U9.
-- Legacy: a union box's retag at a delivery into another union type is split between the
-  checker's per-node retag rows (`compiler/check_retag_rows.vl:deliveryRetagHas`, applied by the
-  `mapRetag` coercion) and the box plan's retag arms (`compiler/emit_plan_union.vl:holeBoxPlanOf`);
-  the U6c switch removes both in favour of `compiler/ir_union.vl:unionRetagOf`.
+- A box staged at a narrower union type (`RStage`: a binding its flow narrowed, or a readonly
+  view's element whose read re-boxes a stale member) keeps a type that can owe a pair no tag it
+  holds takes, so the verifier's box-type check leaves stages out.
 - Legacy: the union registry mints a row beside a name key, so the type key is not the only
   identity; removed by the registry-by-type step that deletes the name-keyed readers.
 - Arms whose value sets overlap need a payload membership test, which each rung must carry for

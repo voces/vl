@@ -8,7 +8,7 @@ oracle lacks a rule the compiler implements by a ruling, `spec:` the spec is sil
 filed row, `pin:` a wrong pin). A `msg:` family is grouped by the oracle's fault message, not by
 an ablation.
 
-Four families are filed; every other `@run` case the oracle runs agrees with its pin. A new divergence is
+Five families are filed; every other `@run` case the oracle runs agrees with its pin. A new divergence is
 delta-debugged to a minimal witness (a line stays removed only while VL still runs and the
 oracle's fault message holds) and confirmed by a one-line probe before its family is named.
 
@@ -18,6 +18,7 @@ oracle's fault message holds) and confirmed by a one-line probe before its famil
 | `instance-newtype-render` | a hole over a type parameter at a newtype instance calls the newtype's home renderer (D18343); the oracle erases `T`, and a newtype value is its base number with no brand, so it renders the base | DECISIONS.md "Generic bodies", D18343 | `templates/home-renderer-newtype-in-generic-body.vl` |
 | `instance-union-members-render` | a hole over a type parameter at an undeclared union instance renders member by member through each member's home renderer (D18363); the oracle erases `T` and finds no renderer for the union, so it faults printing the record | DECISIONS.md "Generic bodies", D18363 | `templates/home-renderer-union-members-in-generic-body.vl` |
 | `holder-push-element` | a list pushed into an un-annotated list of lists takes the holder's element type (`keep = [[1]]; keep.push(x)` makes `x` an `i32[]`), so `x is string[]` is false while `x` is empty; the oracle has no rule unifying an un-annotated list's element with a holder it is pushed into, and answers an empty list's `is` by its emptiness. Oracle gap, VL correct (coordinator ruling, 2026-12-04) | D18413, coordinator ruling 2026-12-04 | `lists/unannotated-holder-push-fixes-the-pushed-list.vl` |
+| `map-member-twin-arm` | a map delivered into a union with two map arms it fits by value types (`{[string]: string}` into `C \| B \| i32`, `B` its twin, `C` a wider value type) takes the arm stored as it, since a container never widens implicitly; the oracle has no storage rule, finds both arms, and answers `is B` and `is C` false. Oracle gap, VL correct (D18550) | D18550 | `unions/union-retag-applied-once-across-seams.vl` |
 
 ## Scope: what the oracle skips on purpose
 

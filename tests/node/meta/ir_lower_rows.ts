@@ -143,6 +143,7 @@ const TABLE: Record<string, string> = {
   irOnceRefSlot: "the local a once-evaluated ref is held in",
   irOnceRefSlotAt: "the local a once-evaluated ref is held in, under a holder tag of its own",
   unionAsBoxSlot: "the local a union box being retagged is held in",
+  vbHeapIdxOfKind: "the value box heap a retagged scalar member is rebuilt in",
   irOnceSlot: "the local a once-evaluated value is held in, at its given valtype",
   irOnceSlotAt: "the local a once-evaluated value is held in, per holder",
   sharedFieldRecvSlot: "the local the shared-field receiver is stashed in",
