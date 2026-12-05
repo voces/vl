@@ -287,7 +287,7 @@ base_fuel() {
     && echo "$a1" > "$cache/allocs" && echo "$a2" > "$cache/alloc_bytes"
   echo "$f $c $l $a1 $a2"
 }
-BASEREF="${SELF_COMPILE_BASE:-$(git merge-base HEAD origin/master 2>/dev/null || true)}"
+BASEREF="${SELF_COMPILE_BASE:-$("$ROOT/scripts/ci-merge-base.sh")}"
 # A default base behind origin/master's tip grades this tree against the merges since too: warned,
 # not red, since a branch may truly sit on an older master. A stale local origin/master hides it.
 TIP=$(git rev-parse --verify --quiet origin/master 2>/dev/null || true)
