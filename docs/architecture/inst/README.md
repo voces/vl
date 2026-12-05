@@ -47,8 +47,8 @@ through one reader that applies it.
 ## How it is checked
 
 - `scripts/arch-ratchets.vl` counts reads of each type producer (the column, the elaboration's
-  typing readers, mono's re-check) against `scripts/arch-ratchets-baseline.txt`; each may only
-  fall.
+  typing readers, mono's re-check) against the change's measured base (`scripts/arch-ratchets-check.sh`); each
+  may only fall.
 - `tests/vl/inst_keys.test.vl` and `tests/vl/instance_split_pin.test.vl` pin how instance keys
   split and merge; `tests/vl/inst_ty_census_frame.test.vl` pins that a frame read answers at its
   own instance; `tests/vl-heavy/inst_shadow_batch.test.vl` pins the substitution shadow's
