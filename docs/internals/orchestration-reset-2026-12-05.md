@@ -24,7 +24,7 @@ Not working:
    `arch-ratchets-baseline.txt` and `compiler-lines-ledger.txt`. One (#11858) closes a row
    (D18471) that #11866 already closed.
 3. **Conflict magnets.** Edits on master since 12-02: `DECISIONS.md` 48, `.github/workflows/ci.yml`
-   42, `scripts/ci-shard.sh` 37, `scripts/phase-state-baseline.txt` 30, the distilled baseline 21,
+   42, `scripts/ci-shard.sh` 37, the phase-state baseline 30 (since retired by #11885), the distilled baseline 21,
    `ROADMAP.md` 16, the fnrep holds baseline 16. `changelog.d/` already solved this shape once.
 4. **Process churn.** 32 workflow-only PRs, 15 `CLAUDE.md` edits and 17 `merge-queue.md` edits in
    four days. Each rule change is re-read by every lane and every subagent (`CLAUDE.md` is 18 KB,
@@ -47,7 +47,7 @@ Not working:
   `changelog.d/`; `ROADMAP.md` is edited only by the coordinator. Removes the largest conflict
   source by construction.
 - **P2. Baselines measure the base.** Apply the 12-05 arch-ratchet rule (measure merge-base, name
-  a rise in a `ratchet-ledger.d/` entry) to `phase-state-baseline.txt`, the fnrep holds baseline
+  a rise in a `ratchet-ledger.d/` entry) to the fnrep holds baseline
   and the distilled baseline.
 - **P3. Process freeze for a week.** One lane owns CI and process files; no other lane edits
   `.github/`, `CLAUDE.md`, `merge-queue.md`, `lane-brief.md` or `ci-shard.sh`. Process changes
