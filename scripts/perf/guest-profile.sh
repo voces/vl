@@ -5,6 +5,7 @@
 # given seed re-JITs it (the epoch-instrumented engine has its own `.cwasm`
 # sidecar); every later one deserializes, so read the ranking off a warm run.
 #   scripts/perf/guest-profile.sh <out-dir> <cmd> <file> [more files...]
+# Kind: report
 set -u
 cd "$(dirname "$0")/../.."
 export VL_STD="$PWD/std"
