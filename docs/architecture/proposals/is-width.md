@@ -4,10 +4,11 @@
 
 **Status:** planned
 
-**Invariant.** `x is A` over records answers from one set per (operand, pattern) pair, in which
-each arm whose record type is assignable to `A` (width included) is in always, each whose fields
-only meet `A`'s literal sets is in by a field test, and the test, narrowing, `as`, `match` coverage
-and the arm hint all read that set against the stored arm.
+**Invariant.** `x is A` over records answers from one set per pattern `A`, keyed by runtime tag:
+every module variant assignable to `A` (width included), plus each whose fields only meet `A`'s
+literal sets, in by a field test. The static answer is that set read at a statically known tag,
+and the test, narrowing, `as`, `match` coverage, the arm hint and [`arm-lead`](arm-lead.md)'s
+own-tag boxes all read it.
 
 ## Prevents by construction
 
@@ -15,9 +16,10 @@ An `is`, an `as`, a narrowing and a `match` that disagree about which arms are `
 
 ## Interface
 
-- **Producer:** `isArmSet(u, A)`, which is
-  `compiler/check_relate_core.vl:tyTestMemberFit`'s record rung rebuilt on assignability. Its
-  cache is that function's per-pair cache. A lone record operand is a one-arm union. The stored
+- **Producer:** `isArmSet(A)`, a tag set cached per pattern:
+  `compiler/check_relate_core.vl:tyTestMemberFit`'s record rung rebuilt on assignability. The
+  static per-operand answer is a reader of it, the set read at each of the operand's statically
+  known arms. A lone record operand is a one-arm union. The stored
   arm it is read against comes from `compiler/check_union_arm.vl:recArmOf`, the delivered-at arm
   choice, which is unchanged.
 - **Readers:**
@@ -51,10 +53,11 @@ The contained-arm hint changes meaning. Where every arm of the operand is in the
 always true and the hint says so. Where only some are, it names the arms the test admits.
 
 **A downward test** (static record `A`, tested against a wider `B`) is statically never on a lone
-record operand. `is` reads the stored arm's static type, never the heap row, so a template and
-each of its instances answer alike. A record stored at `A` may be a wider record's reference as
-a prefix subtype, but no reader may ask the heap row which. Over a union, the test reads the stored
-arm's membership in `B`'s set, which costs one tag comparison per arm in the set.
+record operand. `is` reads the box's tag, never the heap row; where the stored arm is statically
+known, that tag is a constant and the answer folds, so a template and each of its instances
+answer alike. A record stored at `A` may be a wider record's reference as a prefix subtype, but no
+reader may ask the heap row which. Over a union, the test is the tag's membership in `B`'s set,
+one tag comparison per tag in the set the box can hold.
 
 **Spec rules it changes:** T3.4 (`is` on records; its open question on wider records is
 answered), N2.2 (narrowing by a record pattern), S7.4 (a type pattern narrows to every arm in its
