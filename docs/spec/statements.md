@@ -405,14 +405,12 @@ print(m.length) // prints 0
 > Ruling: owner 2026-09-24 (a), [DECISIONS.md §"Deleting from a map while walking it is
 > defined, and behaves like JS `Map`"](../../DECISIONS.md#deleting-from-a-map-while-walking-it-is-defined-and-behaves-like-js-map-owner-ruling-2026-09-24--d2315) (D2315).
 
-<a id="s5-7"></a>**S5.7** **[planned]** `for c in s` over a `string` is refused, with a message naming
-`s.codePoints()` and `s.bytes()`. A string has no one element sequence: bytes, code units, code
-points and graphemes all differ, and `s[i]` reads a byte. The loop names the one it walks.
+<a id="s5-7"></a>**S5.7** `for c in s` over a `string` walks its code points, each an `i32`. `s.codePoints()`
+is the same walk kept as a list.
 
 ```vl
-// diverges: D18525
-for c in "ab" { // refused: a string has no single element encoding
-  print(c)
+for c in "ab" {
+  print(c) // prints 97, 98
 }
 ```
 
@@ -424,12 +422,9 @@ for c in "ab".codePoints() {
 }
 ```
 
-> Ruling: coordinator 2026-12-05, (b), [DECISIONS.md §"`for c in s` over a string is refused"](../../DECISIONS.md#for-c-in-s-over-a-string-is-refused-coordinator-ruling-2026-12-05--s57-b-d18525);
-> the owner, asked, answered "Up to you". It partly supersedes [DECISIONS.md §"Memory, runtime &
-> object model"](../../DECISIONS.md#memory-runtime--object-model) (code points from `for cp in s`) and the strings design's canonical loop.
-
-> Status: not built (D18525). Today `for c in s` walks code points, each an `i32`: `for c in "ab"`
-> prints `97` then `98`.
+> Ruling: owner 2026-10-04 (`docs/guide/strings-design.md`, "Code points: by iteration,
+> explicitly"), reaffirmed by the owner 2026-12-05, [DECISIONS.md §"`for c in s` over a string
+> stays"](../../DECISIONS.md#for-c-in-s-over-a-string-stays-owner-ruling-2026-12-05--s57) ("K, let's keep the functionality").
 
 <a id="s5-8"></a>**S5.8** A loop variable, and a binding declared in a loop body, is a new binding in each
 iteration. A closure created in one iteration keeps that iteration's value.

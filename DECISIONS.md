@@ -1413,9 +1413,7 @@ it worked.
 - **A `string` is UTF-8 BYTES behind a slice header, and the surface is
   BYTE-INDEXED.** `s[i]` is a byte (0–255, O(1)), `.length` is the byte count
   (O(1)), `slice(a, b)` takes byte offsets and returns an O(1) view; code points
-  come from `for cp in s` (a UTF-8 decode with a variable stride; partly superseded
-  2026-12-05, coordinator, S5.7: `for c in s` is refused, and code points come from
-  `s.codePoints()`), `s.cpAt(i)`
+  come from `for cp in s` (a UTF-8 decode with a variable stride), `s.cpAt(i)`
   (O(1), at a BYTE offset) and `s.cpLen()` (O(n), named so the cost is visible).
   `s.bytes()` is the storage as a `u8[]`, `s.isCharBoundary(i)` an O(1) bit test.
   This puts VL in the Go/Rust camp and was taken on measurement, not taste: a
@@ -15131,32 +15129,13 @@ complete-type pin), so the only joins are widening within a numeric kind and `nu
 
 Not built (D18524); it builds after the hole-inference generalisation.
 
-## `for c in s` over a string is refused (coordinator ruling, 2026-12-05) — S5.7 (b), D18525
+## `for c in s` over a string stays (owner ruling, 2026-12-05) — S5.7
 
-**Ruled by the coordinator 2026-12-05: (b).** The owner, asked, replied "Up to you". `for c in s`
-over a `string` is refused, with a message naming `s.codePoints()` and `s.bytes()`.
-
-It reverses a decided design: §"Memory, runtime & object model" ("code points come from `for cp
-in s`", now marked partly superseded) and `docs/guide/strings-design.md` §"Code points: by
-iteration, explicitly — DECIDED" ("`for cp in s` is the canonical loop"). The owner's 2026-10-04
-ruling there defines `s.codePoints()` as "what `for cp in s` visits"; it is re-anchored to the
-string's code points in order, which is the same sequence. This is Rust's choice (`.chars()` or
-`.bytes()`), against Go's code points, Swift's graphemes and JS's code points. The change refuses
-programs that run today, in user code as well as in the tree.
-
-Why:
-- The loop picks an encoding silently: bytes, code units, code points or graphemes.
-- It disagrees with `s[i]`, which reads a byte, so on any non-ASCII string the two walk different
-  sequences.
-- The element is a bare `i32`.
-- The explicit spelling costs nothing once home modules make `s.codePoints()` work with no import.
-- It follows the owner's direction to bias towards the decision cheapest to reverse: refusing now
-  and admitting later breaks nothing, and the reverse breaks programs.
-
-Not built (D18525), low priority and parked behind the IR plan. The row lists the build
-preconditions: `for c in s.codePoints()` allocates no list, `s.bytes()` exists in `std:str`
-(it is built in today, T1.7), and every `for c in <string>` site in std, the compiler and
-scripts is migrated in the PR that adds the refusal.
+**Ruled by the owner 2026-12-05**, reaffirming their 2026-10-04 design (`for cp in s` is the
+canonical loop; `docs/guide/strings-design.md`): "K, let's keep the functionality". Refusing the
+loop was considered the same day (D18525, withdrawn) and dropped: Go has the same split (`range`
+yields code points, `s[i]` a byte), removing the loop breaks existing programs, std included, and
+a future character type can fix the bare-`i32` element without touching the loop.
 
 ## A labelled block keeps its tail value; a loop stays break-only (coordinator ruling, 2026-12-05)
 
