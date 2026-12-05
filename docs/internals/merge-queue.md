@@ -583,7 +583,8 @@ status `self-compile-fuel` with the reading and its delta on the nearest recorde
 ancestor, plus a run-summary line. A coalesced range that rose past 0.3% is bisected, each midpoint
 measured and posted, so a merge race or a pull request whose ci-cost had no base master can no
 longer hide a share. It never reds: the per-PR tier above stays the only grade, and the statuses
-are what a refresh's attribution reads first.
+are what a refresh's attribution reads first (`scripts/fuel-series.sh <from> [to]` prints them as
+ledger rows).
 
 ## Coordinator PRs and goals
 

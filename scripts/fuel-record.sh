@@ -12,6 +12,7 @@
 #
 # `$REPO` is owner/name; `$VL_BIN` the host. It needs `gh` and the first-parent history.
 # Kind: ci
+# Siblings: scripts/ci-bisect.sh (bisects a red master push by dispatching CI per commit; this bisects a fuel rise by measuring, and never reds)
 set -uo pipefail
 CTX=self-compile-fuel
 SPLIT_PCT=0.3

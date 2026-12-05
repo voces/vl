@@ -6,7 +6,7 @@
 import { fail, it } from "std:test"
 import { IoError, ensureDir } from "std:fs"
 import { decodeUtf8Lossy } from "std:utf8"
-import { trim } from "std:str"
+import { startsWith, trim } from "std:str"
 import { toString } from "std:fmt"
 import { env, runIn, scratchDir, writeIn } from "../vl/support/harness"
 
@@ -116,3 +116,42 @@ it(
     }
   },
 )
+
+// scripts/fuel-series.sh reads the statuses back as ledger rows, oldest first; a commit with no
+// reading prints `-`.
+it("fuel record: fuel-series renders the recorded statuses as rows", () => {
+  const dir = scratchDir("fuel-series")
+  git(dir, ["init", "-q"])
+  const a = commit(dir, "a")
+  const b = commit(dir, "b")
+  commit(dir, "c")
+  const bin = dir + "/bin"
+  if ensureDir(bin) is IoError { fail("could not make " + bin) }
+  writeIn(
+    bin,
+    "gh",
+    "#!/bin/sh\ncase \"$*\" in *"
+      + b
+      + "*) echo '120000000000 (+0.10% on x over 1 commit(s))' ;; esac\n",
+  )
+  if runIn(dir, ["chmod", "+x", bin + "/gh"]).code != 0 { fail("chmod") }
+  const r = run(
+    dir,
+    [
+      "env",
+      "PATH=" + bin + ":" + env("PATH"),
+      "REPO=o/r",
+      root() + "/scripts/fuel-series.sh",
+      a,
+    ],
+  )
+  const rows = trim(r.out)
+  want(
+    rows.startsWith(
+      "120000000000\t" + b.slice(0, 10) + "\tb\t(+0.10% on x over 1 commit(s))",
+    ),
+    "b's row first with its reading",
+    r.out,
+  )
+  want(rows.includes("\n-\t"), "c's row with no reading", r.out)
+})
