@@ -63,6 +63,7 @@ const TABLE: Record<string, string> = {
   slotRowTyOf: "the record type a struct row stores, for the builder's slot reads",
   variantHeap: "the heap type of a variant row the caller already chose",
   sTy: "the string header heap type, one fixed row",
+  sBackTy: "the string backing array type, one fixed row",
 
   // A field within a row the caller already chose.
   sFieldIndex: "a field's index within a chosen struct row",
@@ -192,6 +193,7 @@ const TABLE: Record<string, string> = {
   liKinds: "each list literal's kind, by emission order",
   listIdxScratchBase: "the list index scratch's base local",
   fbEagerScratch: "the eager scratch local",
+  strScr: "the string scratch frame's base local, which an accumulator append's lengths and backing use",
   fbFrameParams: "the frame's parameter count",
   callRefDepth: "the call_ref nesting depth",
   ctrlDepth: "the control nesting depth",

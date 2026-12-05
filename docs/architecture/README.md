@@ -104,8 +104,9 @@ path that still decides part of the fact), **planned** (a proposal).
 | [`ir-verify`](ir-verify.md) | every IR move and declared slot is checked against the destination's rep | partial |
 | [`std-resolve`](std-resolve.md) | `std:` resolves from exactly one root per compilation | built |
 | [`oracle`](oracle.md) | generated well-typed programs that check must build and match the oracle | built |
+| [`gen-erase`](gen-erase.md) | the typed generator erases an annotation only where inference yields the type it intended | partial |
 | [`built-ty`](proposals/built-ty.md) | every delivery's conversion is a function of the built type and the place type | planned |
-| [`stackify`](proposals/stackify.md) | evaluation order is the order of `let`s; lowering proves no order | planned |
+| [`stackify`](proposals/stackify.md) | evaluation order is the order of `let`s; lowering proves no order | partial |
 | [`eq-plan`](proposals/eq-plan.md) | `==` is decided by one plan per type that checker and emitter both read | planned |
 | [`list-elem-fact`](proposals/list-elem-fact.md) | every class of list allocations is "none yet" or the join of its writes, decided once | planned |
 | [`op-admission`](proposals/op-admission.md) | an operation is admitted by one structural relation over a type's shape | partial |

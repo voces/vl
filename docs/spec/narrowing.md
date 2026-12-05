@@ -8,10 +8,8 @@ in [types.md](types.md) [§T3.4](types.md#t3-4), and the `match` arm types in [s
 conditional operator; an `if` with an `else` is an expression and narrows as [N3.1](#n3-1) says.
 
 ```vl
-function f(x: i32 | null): i32 {
-  return if x != null { x } else { 0 }
-}
-print(f(5))   // prints 5
+function f(x: i32 | null): i32 { return if x != null { x } else { 0 } }
+print(f(5)) // prints 5
 ```
 
 ## <a id="n1"></a>N1. Places
@@ -26,7 +24,7 @@ function f(o: O): i32 {
   if o.v != null { return o.v + 1 }
   return 0
 }
-print(f({ v: 4 }))   // prints 5
+print(f({ v: 4 })) // prints 5
 ```
 
 ```vl
@@ -35,6 +33,18 @@ function f(xs: (i32 | null)[], i: i32): i32 {
   return 0
 }
 ```
+
+**[planned]** A computed index narrows too, as part of the IR narrowing work: when the index is a
+`const` or a `let` not reassigned between the test and the read. The narrowing ends at
+any write to the container at any index, at a rebinding of the container, and at a call that may
+write it; `m[k]` on a map follows the same rule.
+
+> Ruling: owner 2026-12-05, (a), plan computed-index narrowing as part of the IR narrowing work,
+> answering "[N1.1](#n1-1): do we have plans to support computed indexes (as much as feasible)?"
+> (D18526). It partly supersedes the 2026-08-28 refusal to narrow an index place,
+> [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics).
+
+> Status: not built (D18526); the refused example above is today's behaviour.
 
 <a id="n1-2"></a>**N1.2** A narrowing changes the type a place READS at. It never changes what the place
 accepts: a write is checked against the declared type ([N4.1](#n4-1)).
@@ -49,7 +59,7 @@ function len(s: string | null): i32 {
   if s == null { return 0 }
   return s.length
 }
-print(len("abc"))   // prints 3
+print(len("abc")) // prints 3
 ```
 
 <a id="n2-2"></a>**N2.2** `x is T` narrows `x` to the members of its type that fit `T` where the test holds,
@@ -59,20 +69,23 @@ and to the members left over where it fails. `x !is T` is the same test reversed
 function f(x: i32 | string): i32 {
   return if x is i32 { x + 1 } else { x.length }
 }
-print(f("abc"))   // prints 3
+print(f("abc")) // prints 3
 ```
 
 `x is T` is true exactly when the value fits `T`, not when its declared type is `T`. A
 record value with the same field names as a record type fits it when each field's value
-fits that type's field. Whether a record with more fields than the type fits it is not
-settled by the ruling (D4062).
+fits that type's field. A record with more fields than the type fits it too (**[planned]**,
+[types.md §T3.4](types.md#t3-4), D18523).
 
 ```vl
 type A = { x: i32 }
 type B = { x: 1 | 2 }
-function f(v: A | B): string { if v is B { return "B" } return "A" }
+function f(v: A | B): string {
+  if v is B { return "B" }
+  return "A"
+}
 const a: A = { x: 1 }
-print(f(a))   // prints B
+print(f(a)) // prints B
 ```
 
 > Ruling: owner 2026-10-10 (A), [DECISIONS.md §"`is` tests whether the value fits the type"](../../DECISIONS.md#is-tests-whether-the-value-fits-the-type-owner-ruling-a-2026-10-10--d3885)
@@ -94,7 +107,7 @@ function f(k: K): string {
   const j: "b" | "c" = k
   return j
 }
-print(f("c"))   // prints c
+print(f("c")) // prints c
 ```
 
 > Ruling: owner 2026-10-12 (Q10 (a)), [DECISIONS.md §"`x == L` narrows a literal union as
@@ -113,7 +126,7 @@ function f(c: M | Q): i32 {
   if c.kind == "m" { return c.x }
   return 0
 }
-print(f({ kind: "m", x: 6 }))   // prints 6
+print(f({ kind: "m", x: 6 })) // prints 6
 ```
 
 <a id="n2-5"></a>**N2.5** `!` swaps where a test's facts hold. `a && b` checks and runs `b` with `a`'s facts,
@@ -126,7 +139,7 @@ function f(x: P | null): i32 {
   if x != null && x.y != null && x.y > 0 { return x.y }
   return 0
 }
-print(f({ y: 4 }))   // prints 4
+print(f({ y: 4 })) // prints 4
 ```
 
 ```vl
@@ -134,7 +147,7 @@ function f(a: i32 | null, b: i32 | null): i32 {
   if a == null || b == null { return 0 }
   return a + b
 }
-print(f(2, 3))   // prints 5
+print(f(2, 3)) // prints 5
 ```
 
 <a id="n2-6"></a>**N2.6** `x?.y is T` narrows `x` to non-null and `x.y` to `T` where it holds. `x?.y != null`
@@ -146,7 +159,7 @@ function f(x: I | null): i32 {
   if x?.y is i32 { return x.y + 1 }
   return 0
 }
-print(f({ y: 4 }))   // prints 5
+print(f({ y: 4 })) // prints 5
 ```
 
 ```vl
@@ -155,7 +168,7 @@ function f(x: I | null): i32 {
   if x?.y != null { return x.y + 1 }
   return 0
 }
-print(f({ y: 4 }))   // prints 5
+print(f({ y: 4 })) // prints 5
 ```
 
 <a id="n2-7"></a>**N2.7** Inside a generic function, `y is T` tests against the type `T` is instantiated at.
@@ -165,8 +178,8 @@ function pick<T>(x: T, y: T | null): T {
   if y is T { return y }
   return x
 }
-print(pick(1, null))   // prints 1
-print(pick(1, 5))      // prints 5
+print(pick(1, null)) // prints 1
+print(pick(1, 5))    // prints 5
 ```
 
 ## <a id="n3"></a>N3. Where a fact holds
@@ -188,7 +201,7 @@ function f(u: A | B | C): i32 {
   if u is B { return u.s.length }
   return u.z
 }
-print(f({ kind: "c", z: 9 }))   // prints 9
+print(f({ kind: "c", z: 9 })) // prints 9
 ```
 
 ```vl
@@ -198,7 +211,7 @@ for x in xs {
   if x == null { continue }
   t += x
 }
-print(t)   // prints 4
+print(t) // prints 4
 ```
 
 <a id="n3-3"></a>**N3.3** A `while` condition's facts hold in its body, and are tested again before every
@@ -214,17 +227,24 @@ print(y)
 // prints 4, true
 ```
 
-<a id="n3-4"></a>**N3.4** A chain of `if` and `else if` whose tests leave the tested place no member has no
-path past its last branch. A function may end in such a chain without a final value.
+<a id="n3-4"></a>**N3.4** A chain of `if` and `else if` whose tests leave the tested place no member
+has no path past its last branch. A function may end in such a chain without a final value. Writing
+the last test explicitly, rather than a bare `else`, is the exhaustive spelling: adding a member to
+the union makes the chain fail to compile wherever its value has a declared type, or where it ends a
+function in statement position; with an inferred result the type silently gains `| null`. An `else`
+would silently take the new member. No lint discourages it, and a test that narrowing has already
+decided costs nothing at run time (**[planned]**, D18527).
 
 ```vl
 type A = { kind: "a", n: i32 }
 type B = { kind: "b" }
-function f(u: A | B): i32 {
-  return if u is A { u.n } else if u is B { 0 }
-}
-print(f({ kind: "a", n: 3 }))   // prints 3
+function f(u: A | B): i32 { return if u is A { u.n } else if u is B { 0 } }
+print(f({ kind: "a", n: 3 })) // prints 3
 ```
+
+> Ruling: coordinator 2026-12-05: no lint against the explicit final test (D18527).
+
+> Status: the decided test is still emitted as a tag compare and branch (D18527).
 
 <a id="n3-5"></a>**N3.5** Inside `if k.length > 0` or `while k.length > 0` (also `!= 0`, `>= 1` and
 `0 < k.length`), the first `k.pop()` has the element type, not `T | null`. A second pop, or
@@ -235,7 +255,7 @@ function f(k: i32[]): i32 {
   if k.length > 0 { return k.pop() + 1 }
   return 0
 }
-print(f([4]))   // prints 5
+print(f([4])) // prints 5
 ```
 
 > Ruling: owner on sunpa SP-008 (A), [DECISIONS.md §"Flow narrowing: per-path facts meet at
@@ -274,7 +294,7 @@ function f(s: string | null): i32 {
   if t == null { t = "fresh" }
   return t.length
 }
-print(f(null))   // prints 5
+print(f(null)) // prints 5
 ```
 
 ```vl
@@ -311,7 +331,9 @@ if v is f64 {
 
 ```vl
 let v: f64 | boolean = 1.5
-const k = () => { return v = true }
+const k = () => {
+  return v = true
+}
 if v is f64 {
   k()
   if v is f64 { print(v) } else { print("flipped") }
@@ -354,7 +376,7 @@ function f(): i32 {
   }
   return 0
 }
-print(f())   // prints 2
+print(f()) // prints 2
 ```
 
 A read later in the same statement as such a call is refused.
@@ -394,7 +416,7 @@ function f(o: O): i32 {
   }
   return 0
 }
-print(f({ v: 1 }))   // prints 2
+print(f({ v: 1 })) // prints 2
 ```
 
 ```vl
