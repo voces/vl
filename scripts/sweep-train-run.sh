@@ -9,7 +9,7 @@
 # A train is branch vl-train/<name> (`<run id>`, a half `<parent>-a` or `-b`) whose tip commit's
 # message reads `sweep-train <name>`, then `base`, `members` and, for a half, `whole` and `sibling`
 # lines. Its Sweep is the dispatched run titled `Sweep train vl-train/<name>`. GAP_MIN spaces new
-# trains (the shadow forms one an hour); CAP is the train size. Trains are built in a scratch
+# trains (the shadow forms one every two hours); CAP is the train size. Trains are built in a scratch
 # worktree, so no member's tree is ever the checkout these scripts run from.
 set -euo pipefail
 : "${REPO:?}" "${CONTEXT:?}" "${RUN_ID:?}"

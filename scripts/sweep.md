@@ -216,8 +216,9 @@ of READY pull requests instead of once per PR. `scripts/sweep-train.sh` is the d
 `scripts/sweep-train-run.sh`, which builds each train as branch `vl-train/<run id>` (a half adds
 `-a` or `-b`), dispatches the Sweep on it graded as a pull request (`train` input), and posts the
 `sweep-train (shadow)` status on each member head. Nothing requires that status yet. The shadow
-forms at most one train an hour. It deletes a `vl-train/*` branch only when the tip is its own
-commit titled with that name.
+forms at most one train every two hours. It deletes a `vl-train/*` branch only when the name has
+the train shape and the tip is the bot's commit titled with that name, whichever run of the
+workflow made it (coordinator ruling, 2026-12-05).
 
 * **Admission.** A train takes up to 6 open PRs carrying `sweep`, in PR-number order. Each must
   have its own CI green on its head and reach the Sweep (`ci-needs.sh sweep`). A PR that reaches
