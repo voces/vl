@@ -86,6 +86,9 @@ Partial: every unit goes through the IR, but the builder is not yet a closed lan
 lowering is exhaustive over ops only.
 - Legacy: the builder imports rep classifiers and planners from `wasmEmit.vl` and `emit_*.vl`;
   removed by the TOTAL ratchets.
+- Legacy: the builder's map iteration reads a map's shape through the AST-keyed
+  `compiler/emit_classify.vl:mapShapeOfExpr` (`compiler/ir_build.vl:mapIterRhs`), not the
+  type-keyed `compiler/emit_plan_map.vl:mapShapeAt`; removed by TOTAL step 2.
 - Legacy: per-rep cases in the lowering are `is` tests and calls into legacy writers (work list
   derived in `docs/internals/ir-legacy-tails.md`); removed by the TOTAL ratchets.
 - Both the builder and the lowering keep a decline channel (`compiler/ir_lower.vl:irLMiss`), so an
