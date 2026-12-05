@@ -3,7 +3,7 @@
 Status: **measured and parked** (coordinator ruling, 2026-12-01: "7c-BCE is parked"; item 7 moves to LVN). Rulings (a)–(c) below were granted; §7's census showed no target. Lane COV-START, 2026-12-01. Compiler
 review 2026-11-29 §5, item 7: "effect summaries propagated bottom-up ... a call to a pure helper
 stops killing BCE facts". Item 7b's outcome is
-`refactor-notes/2026-11-30-item7b-inlining-parked.md`.
+[`refactor-notes/2026-11-30-item7b-inlining-parked.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-30-item7b-inlining-parked.md).
 
 ## 1. The summary already exists; 7c consumes it
 

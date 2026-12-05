@@ -27,6 +27,8 @@ that owns each one. The detail lives in that doc, and each fact has one home.
 - **Defects:** one row each in [`docs/internals/inventory/`](docs/internals/inventory/) and
   [`inventory-2/`](docs/internals/inventory-2/). The queue is
   `vl run scripts/inventory/ls.vl -- --status open`.
+- **The architecture:** [`docs/architecture/`](docs/architecture/README.md), one spec page per
+  mechanism; owners and next steps are under "Mechanisms: owners and next steps" below.
 - **The refactor's order and status:**
   - the target and its migration order are in
     [`architecture-target-2026-10.md`](docs/internals/architecture-target-2026-10.md) §3;
@@ -42,7 +44,7 @@ that owns each one. The detail lives in that doc, and each fact has one home.
 1. **The architecture migration**, in [target §3](docs/internals/architecture-target-2026-10.md)
    order. Per-step status is the target's status section; the dated measurements are in
    [`refactor-notes/`](docs/internals/refactor-notes/README.md), and the forward items after the first
-   landings in [§3.1's notes](docs/internals/refactor-notes/2026-10-25-first-landings-findings.md),
+   landings in [§3.1's notes](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-10-25-first-landings-findings.md),
    "Open after #5115". The lane table is in [the plan](docs/internals/architecture-refactor-plan.md).
 2. **Clause-1 defects:** run `ls.vl -- --status open` and grep for `clause 1`.
 3. **Initialization order** (DECISIONS.md, "Initialization order"). Make init-before-read a compile
@@ -69,21 +71,53 @@ unmeasured.
 | 8 identical-body folding at lowering | adopted | COV-CALL, after the list-header surplus unit (coordinator re-prioritisation 2026-11-29) |
 | 9 never-written fields immutable | adopted | COV-CALL, after 8 |
 | 11, 17 unboxed nullable scalars, value types | adopted (scalar replacement, item 10, is built: `ir_rec_sroa.vl`) | unassigned |
-| 12 checker structures | adopted. The profile (profiling-the-compiler.md, 2026-11-29) put the cross-query `assignable` memo first: it is built, with an epoch. Hash-consed types were measured (`refactor-notes/2026-11-29-type-hashcons-function-rows.md`): the duplicates are function rows, which are rarely compared, so interning wins under 0.1% of fuel and allocations. It is not a fuel unit; it waits for L2, which needs id equality. The prepass dedup and the single if-condition walk were measured below the 3% bar (−0.04% and ≈0.6% of build). Integer hole ids come next, then an expected type in `checkNode` | CENSUS |
+| 12 checker structures | adopted. The profile (profiling-the-compiler.md, 2026-11-29) put the cross-query `assignable` memo first: it is built, with an epoch. Hash-consed types were measured ([`refactor-notes/2026-11-29-type-hashcons-function-rows.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-29-type-hashcons-function-rows.md)): the duplicates are function rows, which are rarely compared, so interning wins under 0.1% of fuel and allocations. It is not a fuel unit; it waits for L2, which needs id equality. The prepass dedup and the single if-condition walk were measured below the 3% bar (−0.04% and ≈0.6% of build). Integer hole ids come next, then an expected type in `checkNode` | CENSUS |
 | 13 worklist | declined, coordinator 2026-11-29: item 3's reading has the self-compile and 92.0% of the corpus (8,798 of 9,563 `tests/cases` programs; 624 run 2 passes, 55 run 3, 2 run 7, 84 parse errors run 0) on one check pass, so a worklist has almost nothing to save; the re-check causes are `pin:literal` 248, `etaAgain` 207, `pin:lamRet` 176, `settle:literal` 40, `pin:width` 31, `deepIs` 19, `pin:slot` 8, `settle:slot` 2, `pin:expParam` 2 | — |
 | 14 incremental check by module | with L2 | unassigned |
-| 15 compiler allocation | closed as measured (coordinator ruling 2026-11-29): the collector is about 5% of the self-compile wall, under a 10% noise floor, so allocation cuts are not a wall lever at the current heap ([note](docs/internals/refactor-notes/2026-11-29-allocation-wall-ceiling.md)) | — |
+| 15 compiler allocation | closed as measured (coordinator ruling 2026-11-29): the collector is about 5% of the self-compile wall, under a 10% noise floor, so allocation cuts are not a wall lever at the current heap ([note](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-29-allocation-wall-ceiling.md)) | — |
 | 16 native collector story | the native collector is not redesigned; `vl run` gains optional JS-engine executors (Deno, Node, Bun), wasmtime staying the default, after the frame probe (`bench/frame-probe/README.md`) (owner ruling 2026-11-29). Design: `docs/internals/js-engine-executor-design.md` | START-2 |
 | 24 nominal variants | the owner keeps the 2026-11-14 ruling, unions stay structural, to be revisited once L2 lands (owner ruling 2026-11-29) | — |
 | — L2 inferred interfaces | in progress. S0–S4 landed (`fnTagRedecide` is FNREP R3's); S5 (the `hole*` judges), S7 and the `inferQuiet` → `quietDepth` swap left; 34 of the 35 acceptance rows closed ([l2 design §8.1](docs/internals/l2-inferred-interfaces-design.md)). Items 14 and 24 and type interning wait on it | CENSUS |
-| — union unboxing with hidden variant id | in progress: U1–U4 landed ([union-unboxing-design-2026-11.md](docs/internals/union-unboxing-design-2026-11.md)) | COV-IS |
+| — union unboxing with hidden variant id | in progress: steps 1–3, U1–U4 and UNION (2) landed; U5–U9 next ([union-unboxing-design-2026-11.md](docs/internals/union-unboxing-design-2026-11.md)) | UNION (lane 6) |
 | 18–21, 23, 25 | noted, not scheduled | — |
+
+## Mechanisms: owners and next steps
+
+The mechanisms are specified in [`docs/architecture/`](docs/architecture/README.md). This table
+owns who builds each one and what comes next; the spec pages carry no owners or order. An open
+row names its mechanism on its `Mechanism:` line, and `vl run scripts/inventory/ls.vl -- --status
+open --by-mechanism` counts them. The acceptance set of a mechanism is its open rows
+(`ls.vl -- --status open --mechanism <id>`), plus the rows listed here for the planned ones.
+Owners and parkings are a coordinator ruling (2026-12-04).
+
+| mechanism | owner | next step |
+|---|---|---|
+| `fnrep` | FNREP-9 | R1 shadow classes, then R2 (lowering reads one class rep), R3 (delete the late decision) |
+| `inst` | INST-7 | I1 one reader `tyAt`, I2 declared generics by substitution, I3 hole functions |
+| `hole-infer` | CENSUS (L2) | S5 judge families; a hole carries a type index (TyHole) |
+| `union-arms` | UNION-1 | U5–U9 of the unboxing design |
+| `rep`, `ir-verify` | VERIFY-1 | B1b: one `repValtype` over an exhaustive `RepNode` match; the verifier checks every move |
+| `built-ty` | VERIFY-1 | B1a, parked behind INST (instances keyed by the adopted type); comparison operands join the delivery relation |
+| `ir-closed` | DENO-7 (the TOTAL lane) | the TOTAL ratchets: refusal templates, legacy names `ir_build.vl` imports |
+| `stackify` | STACK-1 | K1 strict ANF behind a flag, K2 the stackify pass |
+| `oracle` | ORACLE-1 | the function-value and instance generator in a gate |
+| `list-elem-fact` | ISSUES-7, with FNREP-9 | built as the second client of FNREP's class analysis. Acceptance: D18040, D18396, D18423, D18425, D18428, D18434, D18437, D18438, D18439, D18441, D18447, D18451, D18452 |
+| `op-admission` | ISSUES-9 | the string-literal-union Rule A is its first row; ISSUES-8's `isEquatable` and UNION-1's U7b consume it. Acceptance: D18054, D18147, D18179, D18214, D18483, D18484, D18486, D18487 |
+| `eq-plan` | ISSUES-8 | the equality plan as ruled (DECISIONS, "Equality is one IR op lowered by recursion on the operands' reps"). Acceptance: D18436, D18461, D18480, D18481, D18482 |
+| `views` | UNION-1, after U7 | Acceptance: D12454, D16331, D16706, D16786, D17003, D17004, D18103, D18106 |
+| `place-sig` | ruling pending a design note from FNREP-9 (check-time `placeSig` against emit-only FNREP) | Acceptance: D2101, D3470, D5018, D15197, D16095, D16453, D16836, D16860, D18300, D18328, D18353 |
+| `place-solve` | parked on L2 | Acceptance: D4150, D16650, D18167, D18477 |
+| `reach-writes` | parked against L2 | may merge with `effects` once it has a design. Acceptance: D16096, D16180, D16552 |
+| `value-join` | parked against L2 | Acceptance: D17032, D17912 |
+| `num-lits` | parked against INST I3 for the instance face | the named-constant tree gap. Acceptance: D18473 |
+| `effects` | parked against FNREP R2 (place classes with `ir_effect`) | write-reachability for narrowed deliveries. Acceptance: D14827 |
+| `refusals`, `records`, `collections`, `strings`, `std-resolve`, `ty-canon` | the issues lanes, by row | no planned step; their open rows are fixed at the mechanism |
 
 ## Parked: ruled low priority, or built on ask
 
 - Compiler review item 7's SCC inlining, effect summaries, LVN and LICM, parked on their censuses
-  ([7b](docs/internals/refactor-notes/2026-11-30-item7b-inlining-parked.md),
-  [item 7 closed](docs/internals/refactor-notes/2026-12-01-item7-lvn-licm-parked-item7-closed.md)).
+  ([7b](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-30-item7b-inlining-parked.md),
+  [item 7 closed](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-12-01-item7-lvn-licm-parked-item7-closed.md)).
 - `vl test --trace` inline run values, and `vl compile` to a standalone executable.
 - A-LISTAS: list `as` conversion (`b as K[]`), until someone asks.
 - SIMD f64x2 and relaxed SIMD, when a consumer asks (SIMD/threads ruling).

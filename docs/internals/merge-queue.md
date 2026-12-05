@@ -23,18 +23,39 @@ The sha is the head the lane proved. A READY with no PR number, or a short sha, 
 a master merge the lane sends a new READY with the new sha, and says whether the resolution was
 mechanical (lists, imports) and so proved by `scripts/gate.sh --fast` alone.
 
+The `sweep` label goes on the PR when the lane is about to send READY, after its last planned
+push, never when the PR opens (coordinator ruling, 2026-12-04, on PERF-6's measurement: superseded
+Sweep runs cost about 2,185 job-minutes a day and delayed every lane's queue). CI still runs on
+every push, and a push after READY reruns Sweep on its own.
+
 ## Who may merge on what
 
 - **IR PRs** need the IR reviewer's OK on the head being merged. A non-mechanical change after
   that OK needs a re-OK.
 - **Docs- or scripts-only PRs** merge on green CI; the queue does not gate them.
-- **A PR that touches no compiler source** lands on a green head without another master cycle
-  when master has moved only by PRs that touch none of its files and GitHub reports it mergeable;
-  master's own CI proves the merged tree. Compiler source here is `compiler/`, `std/`,
-  `scripts/vl-host/` and the gate scripts. A PR touching any of them re-merges master whenever it
-  has moved (coordinator ruled 2026-11-30, after a scripts-and-docs PR went green four times
-  behind a moving master).
+- **A READY PR lands on its green head** while GitHub reports it mergeable, whatever it touches
+  and however far master has moved; it is re-merged with master only when GitHub reports a
+  conflict (`mergeable_state` dirty). See "Re-merges and the revert discipline" below.
 - Everything else merges on a passing queue gate (below).
+
+## Re-merges and the revert discipline
+
+Coordinator ruling, 2026-12-05, on PERF-6's measurement of 24 hours of CI (2026-12-04T00:45Z to
+12-05T00:42Z): re-proving catch-up merges cost about 4,750 runner job-minutes a day, 22% of all
+runner time, under a 20-job concurrency cap that was saturated (in-progress jobs p50 19, p90 20).
+Of 104 catch-up merges, 87 brought compiler, std or host changes from master, so CI's `inherit`
+verdict could not skip them. It replaces the 2026-11-30 rule that a PR touching compiler source
+re-merges master whenever it has moved.
+
+- **No catch-up re-merge.** A READY PR is re-merged with master only when GitHub reports a
+  conflict (`mergeable_state` dirty). Master having moved is not a reason. A lane does not re-merge
+  or re-push to freshen a branch.
+- **Master's push CI checks the merged tree**, with `ci-bisect` when a red covers several merges.
+  It runs per merge, so a red names one squash.
+- **Revert, never fix forward.** When master's push CI reds on a PR's squash, the coordinator
+  reverts that squash at once, as a revert PR merged on CI. The lane re-lands with the fix.
+- **Measured for 24 hours after the ruling:** master reds per day and time to green, before and
+  after. Past two reds a day, batching (step 2) is designed.
 
 ## The steps
 
@@ -402,8 +423,8 @@ program's behaviour is its pinned output, graded as the vetoes above say.
 ## Folds
 
 About every 25 merges the coordinator folds `changelog.d/` (`scripts/changelog-fold.vl`,
-`changelog.d/README.md`) and the refactor notes into architecture-target's Status and the notes
-index, in one docs PR. At each fold it also lists every open IR PR that is in no batch, with
+`changelog.d/README.md`) and updates architecture-target's Status from the merged PRs' bodies,
+in one docs PR (refactor notes go in the PR body: coordinator ruling, 2026-12-04). At each fold it also lists every open IR PR that is in no batch, with
 why (Q4).
 
 ## Corpus files merge by cell

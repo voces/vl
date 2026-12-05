@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Exact rep-composition fuzz check — the CI gate over a broad pinned seed set.
+# Kind: fuzzer
 #
 # The baseline is a COMPLETE, class-tagged snapshot of every shape that currently fails
 # (any class: INVALID-WASM / TRAP / MISMATCH / REJECT). The rule is simply NO REGRESSION —

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # The `vl test` suite: every `*.test.vl` under a root, run by the native binary on a given seed.
+# Kind: harness
 #
 #   bash scripts/vl-test.sh [<vl> [<seed> [<root>]]]   (defaults: the dev tree's binary and seed,
 #                                                        root tests/vl)

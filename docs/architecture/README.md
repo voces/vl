@@ -1,0 +1,153 @@
+# VL compiler architecture
+
+This directory is the compiler's implementation spec, organised by **mechanism**. A mechanism is
+one fact the compiler decides, with one place it is decided and an invariant that says what the
+fact guarantees. This page is level 0: what the compiler is, its pipeline, its core data
+structures, and the table of mechanisms. Each mechanism has a level-1 page with the spec; a
+mechanism that needs depth is a folder whose pages under it are level 2.
+
+**The language spec and this spec.** `docs/spec/` is normative for what VL programs mean; this
+directory is how the compiler implements it. Links go one way, from here to the spec: the language
+spec never names a mechanism. A refusal cites the spec rule it enforces.
+
+This directory is normative for the implementation. When the code and a page disagree, one of them
+is a defect: either the code breaks the invariant (the page's status and gaps say so), or the page
+is wrong and changes in the same PR as the code. Why a choice was made is `DECISIONS.md`; the
+order of work is `ROADMAP.md`; defects are rows in `docs/internals/inventory/`.
+
+## 1. What the compiler guarantees
+
+VL compiles a statically typed, structurally typed language to WebAssembly with the GC proposal.
+The compiler is written in VL and compiled by its previous build (the seed). The standing goal has
+two clauses:
+
+1. **Soundness.** If `vl check` accepts a program, it builds and runs correctly. Check-clean
+   invalid wasm, a wrong value, or a trap the program did not ask for violates clause 1.
+2. **No capability refusals.** The compiler rejects only what the language design forbids. A
+   refusal raised after `vl check` returned 0 violates clause 2 by construction.
+
+Each mechanism below holds part of that goal as an invariant. **Every defect is a hole in a
+mechanism's invariant; its inventory row names the primary one** (its `Mechanism:` line). A defect
+that fits no mechanism proposes one in [`proposals/`](proposals/README.md).
+
+## 2. The pipeline
+
+```
+source ─► lexer ─► parser ─► node arena ─► checker ─────────► IR ───────────────────► lowering ─► module bytes ─► host
+          tokens   AST                     (inference,       (build every function,   (one code    (-O: opt_pipe
+                                           instances,        optimise, verify)        entry per    + wasm-opt)
+                                           refusals)                                  function)
+```
+
+- **Driver** (`compiler/driver.vl`): `compileSrc` and `checkSrc` reset the module state, load and
+  parse one module or a module graph, and check. `compileSrc` then elaborates instances, emits and
+  appends the `vl-src` section. Return codes: 0 success, 1 lex or parse error, 2 type error, 3
+  emit refusal. `compiler/entry.vl` is the seed's export surface.
+- **Lexer** (`compiler/lexer.vl`) turns source into tokens. **Parser** (`compiler/parser.vl`)
+  builds the node arena; a node is its index.
+- **Checker** (`compiler/check*.vl`) types every node, infers un-annotated parameters
+  ([`hole-infer`](hole-infer/README.md)), decides instances ([`inst`](inst/README.md)), and owns
+  every design refusal ([`refusals`](refusals.md)).
+- **IR** (`compiler/ir*.vl`): every function is built to IR from its checked types, optimised,
+  verified ([`ir-verify`](ir-verify.md)), then lowered ([`ir-closed`](ir-closed/README.md)).
+- **Hosts:** the native host (`scripts/vl-host`, the `vl` binary, wasmtime) loads the seed, gives
+  it files and runs the module it produces. Emitted modules also run in JavaScript (the
+  playground and `vl run --engine=node|bun|deno`).
+
+## 3. Core data structures
+
+- **Node arena and columns.** `P.nodes` (`compiler/ast.vl`) is the arena. Facts about nodes live
+  in parallel arrays indexed by node, owned by the phase that produces the fact, read through
+  bounded accessors that return a declared sentinel past their length.
+- **Type arena.** The checker's `T.tys` holds every type it builds as a `Ty` element; a node's
+  type is `nodeTyIx[node]`. Structural identity and canonical spelling are
+  [`ty-canon`](ty-canon.md).
+- **Reps.** A rep is how a value of a type is laid out in wasm: a scalar, an atom, a struct, a
+  list, a map, a tagged box, a nullable, a closure. The IR stores a rep id from the closed
+  `RepNode` set, hash-consed. See [`rep`](rep/README.md).
+- **Instances.** A generic or un-annotated function compiles once per distinct instantiation;
+  an instance is identified by its key. See [`inst`](inst/README.md).
+
+## 4. Cross-cutting principles
+
+- **One producer per fact.** Every fact (a node's type, a call's binding, a value's rep, a
+  function value's storage) has one producer, and every consumer reads it. A second producer is
+  correct only while it agrees, and nothing checks that it does. Rendering a type and parsing the
+  string back is a second producer by construction. Most mechanisms below exist to make some fact
+  single-producer.
+- **A refusal is decided once, by the phase that owns its rule.** See [`refusals`](refusals.md).
+- **State is reset per compilation.** Module state is reset by the driver before each compile;
+  no fact survives from one compilation to the next.
+- **Sentinels are declared.** Every column accessor states its sentinel; a sentinel is never a
+  valid index of the thing it stands for.
+
+## 5. Mechanisms
+
+Status: **built** (the invariant holds), **partial** (it exists, with known holes or a legacy
+path that still decides part of the fact), **planned** (a proposal).
+
+| mechanism | invariant | status |
+|---|---|---|
+| [`ty-canon`](ty-canon.md) | one structural type has one interned id and one canonical spelling | built |
+| [`hole-infer`](hole-infer/README.md) | an un-annotated parameter's type is solved from one constraint scheme over its body's demands and its call sites | partial |
+| [`inst`](inst/README.md) | a node's type at an instance is the template's type under the instance's substitution | partial |
+| [`fnrep`](fnrep/README.md) | every class of function-holding places joined by moves has exactly one representation | partial |
+| [`union-arms`](union-arms/README.md) | a union value's layout is a pure function of its type, and `is` reads its tag | partial |
+| [`rep`](rep/README.md) | a value's wasm type is a function of its rep alone, over an exhaustive match | partial |
+| [`records`](records/README.md) | a record's layout is its name-sorted row; a wider record stands in by prefix subtype or a reader specialised to its row; a delivery never copies | built |
+| [`collections`](collections/README.md) | lists are a header over a typed backing; maps are insertion-ordered per key kind with JS-Map walks | partial |
+| [`strings`](strings.md) | a string is an immutable UTF-8 slice view; building a string is a lowering, never a spelling | built |
+| [`num-lits`](num-lits.md) | a numeric literal or constant tree is evaluated exactly and rounded once, at its use's width | partial |
+| [`effects`](effects.md) | a call's write effect summarises what it may run; a narrowing dies only by a write that reaches it | partial |
+| [`refusals`](refusals.md) | a refusal is decided once by the phase owning its rule and names its contract | partial |
+| [`ir-closed`](ir-closed/README.md) | the IR builder reads only types and rows; lowering is exhaustive over op × rep kind | partial |
+| [`ir-verify`](ir-verify.md) | every IR move and declared slot is checked against the destination's rep | partial |
+| [`std-resolve`](std-resolve.md) | `std:` resolves from exactly one root per compilation | built |
+| [`oracle`](oracle.md) | generated well-typed programs that check must build and match the oracle | built |
+| [`built-ty`](proposals/built-ty.md) | every delivery's conversion is a function of the built type and the place type | planned |
+| [`stackify`](proposals/stackify.md) | evaluation order is the order of `let`s; lowering proves no order | planned |
+| [`eq-plan`](proposals/eq-plan.md) | `==` is decided by one plan per type that checker and emitter both read | planned |
+| [`list-elem-fact`](proposals/list-elem-fact.md) | every class of list allocations is "none yet" or the join of its writes, decided once | planned |
+| [`op-admission`](proposals/op-admission.md) | an operation is admitted by one structural relation over a type's shape | planned |
+| [`place-sig`](proposals/place-sig.md) | each class of function-holding places has one signature set, known at check | planned |
+| [`views`](proposals/views.md) | a value stored at one row and read at another goes through a view, never a copy | planned |
+| [`place-solve`](proposals/place-solve.md) | every un-annotated place's type is solved from all its writes before any reader | planned |
+| [`reach-writes`](proposals/reach-writes.md) | a read of a re-pointed binding sees only the writes that reach it | planned |
+| [`value-join`](proposals/value-join.md) | one join for every joining construct; one contextual rule for a literal against a union | planned |
+
+## 6. Bootstrap and the seed
+
+The compiler is the VL program rooted at `compiler/entry.vl`; `build/vl-compiler.wasm` is that
+program compiled by the previous seed.
+
+- **Refresh.** `scripts/refresh-compiler.sh` compiles `compiler/` with the current seed, runs a
+  sanity program with the result, and replaces the seed only if it passes.
+- **Fixpoint.** `refresh-compiler.sh --prove-fixpoint` compiles the compiler with itself until two
+  successive builds are byte-identical; a change to code generation must reach it.
+- **No host imports.** The seed loads with no host imports beyond its ABI, so `compiler/` cannot
+  use string interpolation (lint `compiler-no-interpolation`).
+- **Cost and size** are gated (`scripts/self-compile-time.sh`, `scripts/seed-size.vl`). A cost
+  regression appears one bootstrap step late.
+
+## 7. How this directory works
+
+- **Levels.** Level 0 is this page. Level 1 is a mechanism's spec: `<id>.md`, or
+  `<id>/README.md` when it has detail pages. Level 2 is `<id>/<topic>.md`: the full algorithm,
+  worked examples, edge cases, costs, alternatives. A fourth level only when one topic is itself a
+  self-contained sub-system; nothing is deeper than `<id>/<topic>/<page>.md`. A page that grows
+  past about 300 lines splits into sibling topics before it nests; a mechanism that needs more
+  depth is two mechanisms.
+- **Every page** links to its parent and its children. A level-2 page never restates the
+  invariant; it links up to it.
+- **What a page holds:** the invariant, how it works, its interface (producers and readers of the
+  fact), entry points (`path:function`, checked to exist by
+  `tests/node/meta/architecture_pages.ts`), how it is checked, the class of defect it prevents by
+  construction, and its status. **Never** row ids, counts, owners, dates or history.
+- **No addenda.** A design change edits its page in place. The rationale goes to `DECISIONS.md`;
+  history is git.
+- **Proposals.** A planned mechanism is a page in [`proposals/`](proposals/README.md). On
+  acceptance it becomes a level-1 page and a row above; on rejection it is deleted, with the
+  reason in `DECISIONS.md`.
+- **Rows.** An inventory row's `Mechanism:` line names one id from the table above (or proposes
+  one), so `vl run scripts/inventory/ls.vl -- --status open --by-mechanism` counts the open defects against each
+  mechanism. Owners and order are in `ROADMAP.md`.
