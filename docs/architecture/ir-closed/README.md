@@ -101,8 +101,8 @@ lowering is exhaustive over ops only.
 - Both the builder and the lowering keep a decline channel (`compiler/ir_lower.vl:irLMiss`), so an
   unhandled combination is a refusal rather than an unrepresentable state.
 - Many ops carry an AST index the lowering re-reads instead of operands alone.
-- The IR is not strict ANF: some operands stay on the wasm stack and each construct proves its
-  own order (the planned [`stackify`](../proposals/stackify.md)).
+- The IR is not strict ANF: the lowering reads [`stackify`](../proposals/stackify.md)'s marks,
+  but the builder still stages leads per construct.
 - Legacy: the inliner proves its own stack order (`compiler/ir_inline.vl:heldAcross`, argument
   spills last first); removed by stackify.
 - Legacy: the function index a copied node lowers under has three maps (`irInlTemp` by temp,
