@@ -246,8 +246,9 @@ print(sum([1.5, 2.5]))   // refused: `t` is an integer (from `0`); write `let t 
 > and `sum([1.5, 2.5])` prints `4` (D18493).
 
 > Ruling: owner 2026-12-05, refining B′: a binding keeps its kind (DECISIONS.md §"A literal
-> binding takes its type from its uses", "A binding keeps its kind"); in a generic body,
-> coordinator 2026-12-05 (D16293's cross-kind case). Owner 2026-09-29 (B′ +
+> binding takes its type from its uses", "A binding keeps its kind": "Kind comes from spelling,
+> width from uses. A binding never changes kind"); applied to generic pins by the coordinator,
+> 2026-12-05 (D16293's cross-kind case), which the owner may overrule. Owner 2026-09-29 (B′ +
 > C), same section as T2.4. The owner had called the 2026-09-29 ruling
 > provisional ("for now"); the 2026-12-05 ruling settles it for `let`.
 

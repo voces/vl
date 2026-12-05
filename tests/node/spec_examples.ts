@@ -25,7 +25,7 @@ import { COMPILER, exec, ROOT, SKIP, VL } from "./support/vl.ts";
 
 // The number of `// diverges:` marks in docs/spec. A PR lowers it when it removes a mark, and
 // raises it only for a mark whose rule has a Status line and whose row is filed.
-const MAX_DIVERGES = 5;
+const MAX_DIVERGES = 6;
 
 type Example = {
   where: string;

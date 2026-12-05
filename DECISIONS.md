@@ -9691,9 +9691,10 @@ Rules:
   binding (`t = t - 0.1`), adopts a typed float stored there and makes it `f64` only where none
   is (`t = f; t = t - 0.1` is `f32`, D16490). In an un-annotated generic, a store of the
   parameter's hole (`t = t + xs[i]`) types the binding as that hole, so each call's pin decides
-  its WIDTH within its kind (D16293). A pin of the other kind is refused at that call
-  (coordinator ruling, 2026-12-05, applying the owner's ruling above, superseding D16293 for the
-  cross-kind case): `sum([1.5, 2.5])` over an accumulator spelled `0` is refused with the same
+  its WIDTH within its kind (D16293). A pin of the other kind is refused at that call: the
+  owner's 2026-12-05 words are general ("Kind comes from spelling, width from uses. A binding
+  never changes kind"), and they are applied to generic pins by the coordinator, 2026-12-05,
+  superseding D16293 for the cross-kind case; the owner may overrule: `sum([1.5, 2.5])` over an accumulator spelled `0` is refused with the same
   hint (write `0.0`, or annotate). An exception would make a binding's kind depend on its caller,
   which is what "a binding never changes kind" removes; one rule everywhere beats a rule and a
   carve-out. Integer-only stores keep the integer widening.
@@ -14835,4 +14836,9 @@ same case, and is reported the same way ("redundant match arm: … is already co
 never runs"), and the program builds. Refusing it would be a refusal with no contract behind it:
 the program is legal and means exactly what it says. docs/spec/statements.md S7.7 states it; an
 arm after `_` is still refused today (D18491).
+
+**A `_` after arms that cover every member is unreachable and warns** (coordinator ruling,
+2026-12-05). It would silently absorb a member added to the type later, defeating the
+exhaustiveness check that would otherwise report the new member; Rust's `unreachable_patterns`
+warns the same way. Today it is silent (D18509).
 
