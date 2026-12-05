@@ -251,7 +251,7 @@ async function checkout(): Promise<string> {
   const dir = await mkdtempSync(join(tmpdir(), "fuel_base_"));
   await mkdirSync(`${dir}/scripts`);
   await mkdirSync(`${dir}/compiler`);
-  for (const f of ["self-compile-time.sh", "self-compile-gc.sh"]) {
+  for (const f of ["self-compile-time.sh", "self-compile-gc.sh", "ci-merge-base.sh"]) {
     await copyFileSync(`${ROOT}scripts/${f}`, `${dir}/scripts/${f}`);
   }
   await writeFileSync(`${dir}/deno.json`, "{}\n");
@@ -290,6 +290,7 @@ async function gradeOnBase(
   seed: string,
   fuel: number,
   explicit = true,
+  extra: Record<string, string> = {},
 ): Promise<{ code: number; out: string }> {
   const dir = await mkdtempSync(join(tmpdir(), "fuel_grade_"));
   await writeFileSync(
@@ -315,6 +316,7 @@ async function gradeOnBase(
       FAKE_SEED: seed,
       FAKE_FUEL: String(fuel),
       ALLOC_CENSUS: await fakeCensus(dir),
+      ...extra,
     },
   });
   const dec = new TextDecoder();
@@ -378,6 +380,21 @@ test("fuel grade: another fixpoint of the same tree gets its own entry", async (
       0,
       `+0.00% on ${G} (base `,
     );
+  } finally {
+    await rmSync(co, { recursive: true, force: true });
+  }
+});
+
+test("fuel grade: under TRUST_CACHE the base's cached fixpoint and readings are read, not rebuilt", async () => {
+  // ci.yml restores only the entry the base commit's own master push wrote, so the cached
+  // fixpoint stands for the base: the rungs that would build fix-b do not run.
+  const co = await checkout();
+  try {
+    expect("first", await gradeOnBase(co, "fix-a", G * 1.004), 0, "-0.40% on ");
+    const trust = { SELF_COMPILE_BASE_TRUST_CACHE: "1" };
+    const r = await gradeOnBase(co, "fix-b", G, true, trust);
+    expect("served", r, 0, "its fixpoint and readings from cache entry");
+    expect("its readings", r, 0, "-0.40% on ");
   } finally {
     await rmSync(co, { recursive: true, force: true });
   }
