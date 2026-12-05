@@ -130,7 +130,8 @@ ABI is in `docs/guide/extern.md`.
 
 <a id="m3-1"></a>**M3.1** An import names the bindings it takes: `import { a, b } from "spec"`. The names
 must be exported by the module `spec` resolves to. There is no default import and no
-namespace import.
+namespace import. A name is an identifier, so an operator declaration's quoted name cannot be
+imported ([expressions.md §E17.2](expressions.md#e17-2)).
 
 ```vl
 // file: geo.vl

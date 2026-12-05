@@ -1171,7 +1171,7 @@ receiver type: `function "+"(self: T, other: U): R`. The operators that can be d
 Each takes an annotated `self` and one more parameter; `[]=` takes `self`, the index and the
 value. A number's, a string's and a list's operators are the language's own, so a declaration
 for one is refused. Several declarations may share an operator, one per receiver type, and
-declarations of one operator in one module follow [M5.1](modules.md#m5-1)'s receiver overloading
+declarations of one operator in one module follow receiver overloading
 ([modules.md §M5.1](modules.md#m5-1)).
 
 A use `a + b`, `a[i]` or `a[i] = v` finds its declaration the way the method call `a.f(…)`
@@ -1279,7 +1279,7 @@ type is reached only in the module that declares it: a quoted name cannot be imp
 ([modules.md §M5.4](modules.md#m5-4)).
 
 > Why: It is [M5.4](modules.md#m5-4)'s rule, so an operator has exactly the reach a method of the same receiver
-> has, and a reader finds a type's operators beside the type or in the file's imports.
+> has, and a reader finds a type's operators beside the type, or in the module that uses it.
 
 <a id="e17-3"></a>**E17.3** `==` and `!=` cannot be declared. Every type compares by
 [E3.1](#e3-1).
