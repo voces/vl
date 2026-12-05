@@ -44,7 +44,15 @@ against its published SHA-256. Imports and std are read at the viewed commit. A 
 the seed's own gets no diagnostics, since today's compiler would report what was legal then; hover,
 hints and definitions still work there. A VL block has no commit, so it is checked as today's VL.
 It fetches only from github.com, api.github.com, raw.githubusercontent.com and the release-asset
-host. PR diffs are not covered yet.
+host.
+
+**PR diffs** (both pieces highlight them; the extension adds the rest on the new side). Each diff
+line is highlighted on its own, and a line with GitHub's intra-line change marks keeps GitHub's
+paint. The extension reads the file at the PR's head commit (a fork's too), so hover, underlines,
+inlay hints and Ctrl+click work on added and unchanged lines. An open PR's head is checked as
+today's VL, since it merges into current master. Verified only on github.com's classic diff view,
+which signed-out visitors get; the newer "Files changed" view that signed-in accounts may see has
+a different page structure and may get no highlighting.
 
 ## Files
 
