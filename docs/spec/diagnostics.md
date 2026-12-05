@@ -112,6 +112,9 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `shift-mask-is-logical-shift` | hint | `(x >> k) & mask` that is exactly `x >>> k` |
 | `inferred-export-param` | hint | an uncalled export's parameter type inferred from its body |
 
+**[planned]** `is-arm-unreachable` (hint): an `is` test or `match` arm that an earlier `is` test
+has left with no member it could match ([types.md §T3.4](types.md#t3-4), D18523).
+
 The set of findings may grow. A new finding is never an error, so it never refuses a
 program that was legal.
 

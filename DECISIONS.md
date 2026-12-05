@@ -8,6 +8,10 @@ section. Roadmap items reference these by their tag (e.g. A15, B14).
 
 _(Consolidated from ROADMAP.md, 2026-06-05.)_
 
+**Owner direction, standing (2026-12-05):** "Generally we can bias towards the non-trap door
+decisions easiest." Read as: when options are close, prefer the decision that is cheapest to
+reverse later.
+
 ## Types & semantics
 
 - **A HEX OR BINARY LITERAL IS A BIT PATTERN OF ITS DESTINATION'S WIDTH; A DECIMAL LITERAL IS
@@ -15050,9 +15054,11 @@ free function `lastIndexOf` takes `self: string`".
   built from"), extended to width.
 - Narrowing removes every arm assignable to `A`. After `if v is A { … } else { … }` over `A | B`,
   where `B` is `A` with more fields, the else branch has neither arm.
-- An arm made unreachable by an earlier, wider test draws the existing `contained-arm-is-test`
-  hint, so a program tests the specific type first. (Spec review note: today that hint reports
-  only `x is T` where `T` is contained in one arm; reporting an unreachable arm is part of D18523.)
+- An arm made unreachable by an earlier, wider test draws a new hint, `is-arm-unreachable`: "this
+  arm is unreachable because an earlier `is` test removed every member it could match". So a
+  program tests the specific type first. `contained-arm-is-test` keeps its meaning, a test of a
+  type contained in another arm (coordinator ruling, 2026-12-05: one code, one meaning; a code
+  whose message changes meaning is the normalised-message trap).
 
 Why (the recommendation the owner took): every value that enters `A | B` then answers at least
 one test, so the fall-through is sound. Under (b), exact field sets, a `C = { x, z }` delivered to
@@ -15070,23 +15076,38 @@ needs a body": once the intrinsics live in a module, std re-exports them with no
 `export { sqrt }` with no `from` is refused). "VL has no overload resolution": still true for a
 plain call, since O1 chooses between same-named functions only at `x.f(…)`, but a re-export keeps
 the intrinsic's own width rule, so none is needed. (The premises' wording was corrected in spec
-review, 2026-12-05.) Which module holds the plain-named intrinsics that `std:math` re-exports is
-not yet ruled.
+review, 2026-12-05.)
 
 1. **`print` stays ambient for now**, as the bootstrap output. **Owner direction (2026-12-05),
    with no target date:** "print I eventually want to kill TBH, once we have an io std or something." It
    is retired once a std io module exists.
 2. **The 24 plain numeric and bit names** (`abs` … `copysign`, `clz` … `geU`, and `f32bits`,
    `f32fromBits`, `f64bits`, `f64fromBits`) leave the ambient set when the `std:math` home-module
-   redesign lands. They become `std:math` re-exports of the intrinsics under their plain names,
-   not wrapper bodies. Until then they stay ambient.
+   redesign lands. Until then they stay ambient.
 3. **The compiler floor moves to a reserved module `vl:intrinsics`.** Its names keep the `__x__`
    spelling. Any module may import it for now, with no stability promise; it becomes std-only once
    std offers trap or panic, raw memory and call-site operations. `__callsite__` stays ambient, as
    a language form. Declaring any `__x__` name stays refused.
+   **One intrinsics module, one spelling (coordinator ruling, 2026-12-05):** every intrinsic lives
+   in `vl:intrinsics` under its `__x__` name, the numeric ones that are plain-named today
+   included; there is no second, plain-named intrinsics module. `std:math` gives the plain name
+   by a renaming re-export if the language has one when the move lands, and otherwise by a
+   one-line forwarding function, which the inliner removes. Why: two homes for one floor double
+   the surface the std-only restriction later has to close.
 4. **`Map` and `Set` stay ambient**, as type constructors. **`fromCodePoint` and
    `fromCodePoints` move to `std:str`.**
 
 None is built; spec modules.md M5.3 carries each as planned. A compiler lane follows the
 home-module build.
+
+## An unannotated `let` with no initialiser is typed by definite assignment (owner ruling, 2026-12-05) — S2.3 (a), D18524
+
+**Ruled by the owner 2026-12-05: (a).** The owner's words: "We can def. just do a for now".
+- An unannotated `let x` with no initialiser is allowed.
+- Reading `x` before every path has assigned it is a compile error.
+- `x`'s type is the join of its assignments.
+- There is no implicit nullable: `null` is written, `let x = null` or `let x: T | null`.
+- A closure that captures `x` before `x` is definitely assigned is refused.
+
+Not built (D18524); it builds after the hole-inference generalisation.
 
