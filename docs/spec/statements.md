@@ -619,7 +619,8 @@ function f(n: i32): string {
 > Ruling: owner 2026-09-29 (A), DECISIONS.md §"A `const` with a literal value is a `match`
 > arm" (D3271).
 
-**S7.7** An arm that an earlier arm already covers, compared by value, warns, and so does an
+**S7.7** An arm that earlier arms already cover (a type arm by its type, a literal arm by its value,
+so `0x10` after `16`) warns, and so does an
 arm after `_`, and so does a `_` after arms that already cover every member: each is dead code,
 not a program the design forbids. The last of these matters most: such a `_` would silently
 absorb a member added to the type later, which the exhaustiveness check would otherwise report.

@@ -239,7 +239,7 @@ function sum(xs) {
 }
 print(sum([1, 2]))   // prints 3
 // diverges: D18493
-print(sum([1.5, 2.5]))   // refused: `t` is an integer (from `0`); write `let t = 0.0`, or `let t: T = 0` to follow the element type
+print(sum([1.5, 2.5]))   // refused: `t` is an integer (from `0`); write `let t = 0.0`, or declare `sum<T>(xs: T[])` and write `let t: T = 0` to follow the element type
 ```
 
 > Status: the compiler joins a float store into the binding: `let n = 1; n = 2.5` prints `2.5`,

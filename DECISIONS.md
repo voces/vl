@@ -6696,6 +6696,12 @@ bound: `to xs.length - 1` (the hand correction) and any `until` range are left a
 
 ## `match` over an integer scrutinee (2026-09-03) — D1572, BUILT
 
+**Superseded in part.** Duplicate arms warn (owner ruling 2026-11-12, `dead-test`); an arm after
+`_` warns and never runs (coordinator 2026-12-04), and a `_` after arms that cover every member of
+a union warns as unreachable (coordinator 2026-12-05), both in §"An arm after `_` in a `match`
+warns, as a redundant arm does". The reorder concern below is the lowering's to honour, not a
+reason to refuse.
+
 **A `match` whose scrutinee is `i32` or `i64` dispatches on integer LITERALS, and its `_` arm
 is MANDATORY.** Asked for by the language's first external consumer as VL-020: its decoders
 switch on integer tags, and before this a 105-way command-id dispatch had to be an if-chain or
@@ -14829,6 +14835,9 @@ concrete value is a tag test, then the payload.
 
 ## An arm after `_` in a `match` warns, as a redundant arm does (2026-12-04, coordinator ruling)
 
+It reverses two clauses of §"`match` over an integer scrutinee" (D1572): duplicate arms and an arm
+after `_` were check errors there.
+
 A redundant arm, one an earlier arm already covers (`16` then `0x10`), is a `dead-test` warning by
 the owner's ruling of 2026-11-12 ("An impossible test is an error only by its declared types",
 under "A call that may reassign a narrowed binding ends the narrowing"). An arm after `_` is the
@@ -14839,6 +14848,6 @@ arm after `_` is still refused today (D18491).
 
 **A `_` after arms that cover every member is unreachable and warns** (coordinator ruling,
 2026-12-05). It would silently absorb a member added to the type later, defeating the
-exhaustiveness check that would otherwise report the new member; Rust's `unreachable_patterns`
-warns the same way. Today it is silent (D18509).
+exhaustiveness check that would otherwise report the new member, as Rust's `unreachable_patterns`
+does for an arm after a catch-all. Today it is silent (D18509).
 
