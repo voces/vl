@@ -51,6 +51,7 @@ import { memNarrowVariantIndex } from "./emit_local_scope"
 import {
   RPrim,
   RepDesc,
+  nodeIsBoxShaped,
   repNodeOfTy,
   repOfTy,
   repTyOf,
@@ -517,6 +518,7 @@ import {
   callRefStash,
   cloCellReaches,
   closureEqTail,
+  cmMapTy,
   coalAtomStrClose,
   coalAtomStrOpen,
   coalAtomStrReserve,
@@ -737,6 +739,7 @@ import {
   printStrTail,
   printUnionTail,
   promoSlotIn,
+  pushMapRef,
   recCopyPureEmit,
   refArrayUnionUnboxTail,
   sFieldStorageSlot,
@@ -837,9 +840,9 @@ import {
 } from "./wasmEmit"
 import {
   HoleBox,
-  HoleBoxArm,
   arrLitVariantSlot,
   atomEqPlanOf,
+  holeBoxLeads,
   isArmOf,
   isPreArmOf,
   isRecvStageRep,
@@ -1027,8 +1030,10 @@ import {
   gConstExprEmit,
   gHelpF64Rem,
   gIrShadow,
+  gMapDeletes,
   gTestClaimRefusal,
   globalStmts,
+  ia64Ty,
   liKinds,
   listIdxScratchBase,
   localIsRef,
@@ -5965,12 +5970,25 @@ function mapDelete(r: RMapDelete) {
   return mapDeleteTail()
 }
 
-// `RMapClear`: the global, its recovery and the op context, then legacy's reset in place.
+// `RMapClear`: the global, its recovery and the op context, then legacy's reset in place. With
+// entry sequences, each is reset to -1 (no entry's), so a walk whose cursor stands past the new
+// count resyncs (`emitForInMapResync`) and visits the entries inserted after the clear.
 function mapClear(r: RMapClear) {
   if !mapGlobalPlain(r.mcSym, "clear") { return 0 }
   mapRecvRead(r.mcSym, r.mcNonNull, r.mcLoc)
   mapRecvRefTail(r.mcRecv, lw.irAt)
-  return mapClearTail(mapRecvShapeOf(r.mcRecv, lw.irAt))
+  const rc = mapClearTail(mapRecvShapeOf(r.mcRecv, lw.irAt))
+  if gMapDeletes {
+    pushMapRef()
+    fbStructGet(cmMapTy(), 7) // seqs
+    fbI32Const(0)
+    fbI64Const(-1, -1)
+    pushMapRef()
+    fbStructGet(cmMapTy(), 7)
+    fbArrayLen()
+    fbArrayFill(ia64Ty())
+  }
+  return rc
 }
 
 // `RMapSet`: the global, its recovery, the key and the op context, then the value and legacy's
@@ -6703,7 +6721,7 @@ function boxOpIn(r: RToBox, p: HoleBox) {
   const reads = p.hbArm != "null" && p.hbArm != "lit"
   // A payload already on the stack (a join's or a dispatch's out) is held while the head is written;
   // any other is written after the head, as a constant initializer's must be.
-  const lead = boxHeadPushes(p.hbArm)
+  const lead = holeBoxLeads(p.hbArm)
     && (gConstExprEmit || payReadsAfterHead(r.bxV))
   if lead {
     leaf()
@@ -6721,7 +6739,7 @@ function boxOpIn(r: RToBox, p: HoleBox) {
     numWidenTail(p.hbSrc, p.hbKind, r.bxAt, fnIx)
   }
   if p.hbArm == "atomAsStr" { atomStrTail(atomStrPlanOf(r.bxAt, fnIx, false)) }
-  if !boxHeadPushes(p.hbArm) {
+  if !holeBoxLeads(p.hbArm) {
     if !reads { leaf() }
     if holeBoxHead(p, r.bxAt, fnIx) < 0 { return -1 }
     return holeBoxTail(p, r.bxAt, fnIx)
@@ -6765,15 +6783,6 @@ function payReadsAfterHeadAt(v: Opnd, seen: i32[]): boolean {
     if !payReadsAfterHeadAt(o, seen) { return false }
   }
   return true
-}
-
-// Whether box plan arm `a`'s head pushes ahead of its payload, so the payload is held while it is
-// written (`boxOp`); every other head writes nothing, or reads no value.
-function boxHeadPushes(a: HoleBoxArm): boolean {
-  return match a {
-    "atom" | "atomAsStr" | "atomList" | "rec" | "obj" | "recCopy" | "narrowBox" | "refList" | "armLit" | "map" | "nulMap" | "clo" => true
-    "null" | "lit" | "pass" | "memberBox" | "atomStr" | "nulNiche" | "nulBool" | "mapScalar" | "mapBox" | "retag" | "wideRetag" | "numRebox" | "ladder" => false
-  }
 }
 
 // A `recCopy` box's value: the record copied onto variant `vi`, its source read as the IR wrote
@@ -7077,10 +7086,12 @@ function body(b0: i32[], tail0: boolean, out0: i32, keepTop: boolean): i32[] {
         lwStackStmt = !lwMarked
           || id < lwStackStmtAt.length && lwStackStmtAt[id]
         lwCurNode = id
+        const wasAt = inlStmtEnter(id)
         const k = ifOpen(id, pending, tl)
         if k == IF_NOT {
           node(id, pending, tl, if i == b.length - 1 { fo[top] } else { -1 })
         }
+        lw.irAt = wasAt
         lwStackStmt = false
         if k == IF_ELSE || k == IF_VALUED {
           const n = lw.irNodes[id]
@@ -7121,13 +7132,26 @@ function body(b0: i32[], tail0: boolean, out0: i32, keepTop: boolean): i32[] {
         && lwStackStmtAt[ifId]
         && !stmtLocal(ifId)
       lwCurNode = ifId
+      const wasAt = inlStmtEnter(ifId)
       ifClose(ifId, k, fp[top - 1])
+      lw.irAt = wasAt
       lwStackStmt = false
       spanClose(ifId)
       fi[top - 1] = fi[top - 1] + 1
     }
   }
   return p0
+}
+
+// Sets the function index statement `id` lowers under, a copied statement's callee's, and answers
+// the index it replaced.
+function inlStmtEnter(id: i32): i32 {
+  const was = lw.irAt
+  if lw.irInlOwn >= 0 {
+    const at = lw.irInlStmt[id] ?? -1
+    if at >= 0 { lw.irAt = at }
+  }
+  return was
 }
 
 // Whether node `i` of `b` is a void call a valueless `return` follows, so the call returns.
@@ -7753,7 +7777,7 @@ function switchFrameOpen(t: i32, at: i32): boolean {
     fbBlock(127)
     return true
   }
-  if rr is RBox || rr is RNullable && rr.rnDisc == 4 {
+  if nodeIsBoxShaped(rr) {
     fbOpenBlock()
     fbValtype("union", -1)
     return true
@@ -8078,7 +8102,7 @@ function valuedIfOpen(id: i32, n: SIf, pending: i32[]): i32 {
   // A union join opens at the box's blocktype, as `emitUnionIfValueLink` does; so does an
   // else-less one its destination's union coercion writes there.
   const boxOut = !lw.irHelper
-    && (rr is RBox || rr is RNullable && rr.rnDisc == 4)
+    && nodeIsBoxShaped(rr)
     && at >= 0
     && (ifJoinPlanOf(at, lw.irAt).ijArm == "union"
     || elseLessUnionIfWhy(at, lw.irAt, lw.irVars[t].vTy) == ""

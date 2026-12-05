@@ -125,7 +125,7 @@ const expectRuns = (what: string, r: Res) => {
 const expectErrorAt = (what: string, r: Res, path: string, line: number) => {
   const text = r.out + r.err;
   const at = `${path}:${line}:18`;
-  if (r.code !== 1 || !text.includes(at) || !text.includes("cannot assign string to 'bad'")) {
+  if (r.code !== 1 || !text.includes(at) || !text.includes('`bad`: expected i32, got "no"')) {
     throw new Error(`${what}: want rc 1 with the type error at ${at}, got ${show(r)}`);
   }
 };

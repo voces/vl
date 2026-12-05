@@ -71,7 +71,7 @@ import {
   nodeTyRecord,
   tyCarrySrcNote,
 } from "./check_node_tys"
-import { keyHasPrefix, parenPeelIx } from "./check_places"
+import { keyHasPrefix } from "./check_places"
 import {
   elabCallHandMemberAt,
   elabCallKeepsRecordAt,
@@ -1597,7 +1597,6 @@ import {
   AtomEqArm,
   AtomEqPlan,
   HoleBox,
-  HoleBoxArm,
   IsArm,
   LIST_ARM_NONNULL,
   LIST_ARM_NULLS,
@@ -8289,15 +8288,6 @@ export function holeBoxTyAt(exprIx: i32, fnIx: i32): i32 {
   return boxRecordUnionTyOf(boxRecordTyAt(exprIx, fnIx))
 }
 
-// Whether arm `a`'s head (`holeBoxHead`) is a tag written ahead of a value that follows it, so a
-// value built before the box sits above that tag. `null` and `lit` write no value after theirs.
-export function holeBoxLeads(a: HoleBoxArm): boolean {
-  return match a {
-    "atom" | "atomAsStr" | "atomList" | "rec" | "obj" | "recCopy" | "narrowBox" | "refList" | "armLit" | "map" | "nulMap" | "clo" => true
-    "null" | "lit" | "pass" | "memberBox" | "atomStr" | "nulNiche" | "nulBool" | "mapScalar" | "mapBox" | "retag" | "wideRetag" | "numRebox" | "ladder" => false
-  }
-}
-
 // A box site's arm: a variant index, or one of these for a payload that is no union record arm.
 export const BOX_ARM_NONREC = -1
 export const BOX_ARM_ANY = -2
@@ -8328,7 +8318,7 @@ export function boxPlanSelf(p: HoleBox, exprIx: i32, fnIx: i32): boolean {
       const si = boxPayloadRowOf(exprIx, fnIx)
       si >= 0 && si < sHeapIdx.length && armSelfAtHeap(p.hbKind, sHeapIdx[si])
     }
-    "null" | "pass" | "memberBox" | "atom" | "atomList" | "lit" | "atomStr" | "atomAsStr" | "nulNiche" | "nulBool" | "numRebox" | "narrowBox" | "refList" | "armLit" | "mapScalar" | "mapBox" | "map" | "nulMap" | "clo" | "retag" | "wideRetag" | "ladder" => false
+    "null" | "pass" | "memberBox" | "atom" | "atomList" | "lit" | "atomStr" | "atomAsStr" | "nulNiche" | "nulBool" | "numRebox" | "narrowBox" | "refList" | "armLit" | "mapScalar" | "mapBox" | "map" | "nulMap" | "clo" | "retag" | "wideRetag" | "recRep" | "ladder" => false
   }
 }
 
@@ -8482,7 +8472,7 @@ export function holeBoxHead(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
     "nulNiche" => if nulNicheBoxSlot() < 0 { -1 } else { 0 }
     "nulBool" => if nulBoolBoxSlot() < 0 { -1 } else { 0 }
     "pass" | "memberBox" | "atomStr" | "mapScalar" | "mapBox" | "retag" | "wideRetag" | "numRebox" => 0
-    "ladder" => emitFail("emitProgram: a box plan with no arm was written")
+    "ladder" | "recRep" => emitFail("emitProgram: a box plan with no arm was written")
   }
 }
 
@@ -8503,7 +8493,7 @@ export function holeBoxTail(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
     "retag" => boxRetagTail(p.hbKind, exprIx, fnIx)
     "mapBox" | "wideRetag" => mapBoxTail(p.hbKind, exprIx, fnIx)
     "nulMap" => nulMapArmBoxTail()
-    "pass" | "memberBox" | "mapScalar" | "numRebox" | "ladder" => 0
+    "pass" | "memberBox" | "mapScalar" | "numRebox" | "ladder" | "recRep" => 0
   }
 }
 
@@ -11701,7 +11691,7 @@ export function arrLitIsForIter(arrIx: i32): boolean {
 // the map struct. The i64-keyed rep has the same five (`mapI64KeyLocal`). `cmKeyKind` picks.
 
 // The current op's map struct heap type / vals wrapper / vals backing.
-function cmMapTy() { return mapTypeIdxOf(cmSlot) }
+export function cmMapTy() { return mapTypeIdxOf(cmSlot) }
 function cmValsWrap() { return mvValsWrapOf(cmSlot) }
 function cmValsBack() { return mvValsBackOf(cmSlot) }
 
@@ -11828,7 +11818,7 @@ function emitMapWalkClone() {
 }
 
 // `local.get` / `local.set` of the current op's mapRef.
-function pushMapRef() {
+export function pushMapRef() {
   fbLocalGet(cmMapRefLocal()) // 0x20 local.get
   return 0
 }
@@ -23998,12 +23988,12 @@ function emitTagSetAt(ix: i32, fnIx: i32): i32 {
 // Whether the callee `f` reads a parameter whose recorded type in this function is tagged set
 // `s`, or an element chain off one whose list holds `s`, so its value is a member's id.
 function emitTagParamHolds(f: i32, s: i32): boolean {
-  let r = parenPeelIx(f)
+  let r = unwrapParen(f)
   let chain = false
   let hops = 0
   while r >= 0 && hops < 16 {
     const n = nodeAt(r)
-    if n is Index { r = parenPeelIx(n.idxArr) } else { hops = 16 }
+    if n is Index { r = unwrapParen(n.idxArr) } else { hops = 16 }
     if hops < 16 {
       chain = true
       hops = hops + 1
@@ -32135,7 +32125,7 @@ export function fnValueArmOf(fe: i32, exprIx: i32, stubRhs: i32): FnValueArm {
 // The null (`NULL_OWN_*`) the destination of `null`-typed read `exprIx` holds where its rep's kind,
 // or its struct row, is not the read's storage's, else -1: the storage read is that null.
 export function nullReadDstOwnOf(exprIx: i32, fnIx: i32): i32 {
-  const at = parenPeelIx(exprIx)
+  const at = unwrapParen(exprIx)
   let dst = ctxTyAt(at, fnIx)
   // A respelled read (a shared cell's `c[0]`) takes the destination of the name it respells.
   if dst < 0 { dst = ctxTyAt(nodeSrcOf(at), fnIx) }

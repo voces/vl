@@ -1,4 +1,11 @@
 import { heldListRetTy, rtpHeldUfcsNote, rtpHoldOpen } from "./check_rtp_hold"
+import {
+  argMismatchErr,
+  explainMemberArg,
+  explainStore,
+  mismatchData,
+  mismatchErrAt,
+} from "./check_mismatch"
 import { emptyPinListRefuse, emptyPinMapRefuse } from "./check_empty_pin_raise"
 import { UM_UFCS_SITE_TO, undoSetStrCol } from "./check_map_undo"
 import { parenPeelIx } from "./check_places"
@@ -150,7 +157,6 @@ import {
 } from "./check_demands"
 import {
   bmArgMsg,
-  bmPushMsg,
   boundMemberUnknownMsg,
   noteUfcsMiss,
   spreadNoRestMsg,
@@ -218,7 +224,6 @@ import {
   BM_SETKEY,
   BM_SETVAL,
 } from "./check_messages"
-import { letAssignMsg } from "./check_mismatch_notes"
 import { nePopTakes } from "./check_narrow_ends"
 import {
   calleeWritePrePin,
@@ -247,7 +252,6 @@ import {
   ufcsScopeStepsAside,
 } from "./check_overload"
 import {
-  argMismatchErr,
   assignable,
   bindGenWalk,
   cnhFill,
@@ -1244,8 +1248,26 @@ function checkListPushArgs(
         // A spread binding of a fresh list is delivered whole as the list (D15287).
       } else if set >= 0 {
         if !bmArgOk(BM_PUSH, "push", set, tyElemOf(rt), recvTy, spd) {
-          const pm = bmArgMsg(BM_PUSH, "push", set, tyElemOf(rt), recvTy)
-          if !emptyPinListRefuse(pm, ix, rt, set, recvIx) { tErr(pm, ix) }
+          const pm = explainMemberArg(
+            BM_PUSH,
+            "push",
+            spd,
+            set,
+            tyElemOf(rt),
+            recvTy,
+          )
+          if (
+            !emptyPinListRefuse(
+              pm,
+              ix,
+              rt,
+              set,
+              recvIx,
+              mismatchData(tyElemOf(rt)),
+            )
+          ) {
+            mismatchErrAt(pm, ix, tyElemOf(rt))
+          }
         }
         // A spread literal appends its elements, so each is delivered to the element as a
         // pushed value is, through its adapter when the element is a closed function (D15067).
@@ -1310,16 +1332,35 @@ function checkListPushArgs(
         if pushHoleFnToConcrete(pat, tyElemOf(rt)) {
           if !assignableExpr(margs[mi], pat, tyElemOf(rt)) {
             tErrWant(
-              letAssignMsg(margs[mi], pat, tyElemOf(rt), "", -1),
+              explainStore("", "push", -1, margs[mi], pat, tyElemOf(rt)),
               margs[mi],
               tyElemOf(rt),
+              mismatchData(tyElemOf(rt)),
             )
           }
         } else if (
           !bmArgOk(BM_PUSH, "push", pat, tyElemOf(rt), recvTy, margs[mi])
         ) {
-          const pm = bmPushMsg("push", pat, tyElemOf(rt), recvTy, margs[mi])
-          if !emptyPinListRefuse(pm, ix, rt, pat, recvIx) { tErr(pm, ix) }
+          const pm = explainMemberArg(
+            BM_PUSH,
+            "push",
+            margs[mi],
+            pat,
+            tyElemOf(rt),
+            recvTy,
+          )
+          if (
+            !emptyPinListRefuse(
+              pm,
+              ix,
+              rt,
+              pat,
+              recvIx,
+              mismatchData(tyElemOf(rt)),
+            )
+          ) {
+            mismatchErrAt(pm, ix, tyElemOf(rt))
+          }
         } else if !inferQuiet {
           // A pushed container binding is delivered whole at the element, as a literal's element
           // is: its written functions are judged and pinned there (D17756).
@@ -1351,8 +1392,17 @@ function pushSpreadLitElems(
     cnhFill(tyElemOf(rt), nullReadHoleTy(el, pat))
     constrainEmptyExpr(el, pat, tyElemOf(rt))
     if !bmArgOk(BM_PUSH, "push", pat, tyElemOf(rt), recvTy, el) {
-      const pm = bmPushMsg("push", pat, tyElemOf(rt), recvTy, el)
-      if !emptyPinListRefuse(pm, ix, rt, pat, -1) { tErr(pm, ix) }
+      const pm = explainMemberArg(
+        BM_PUSH,
+        "push",
+        el,
+        pat,
+        tyElemOf(rt),
+        recvTy,
+      )
+      if !emptyPinListRefuse(pm, ix, rt, pat, -1, mismatchData(tyElemOf(rt))) {
+        mismatchErrAt(pm, ix, tyElemOf(rt))
+      }
     }
   }
   return true
@@ -1382,7 +1432,18 @@ function pushSpreadFreshList(
   }
   const lt = mkArrayTy(tyElemOf(rt))
   if !assignableExpr(x, nodeTyIxOf(x), lt) {
-    tErr(bmArgMsg(BM_PUSH, "push", spreadElemTy(spd), tyElemOf(rt), recvTy), ix)
+    mismatchErrAt(
+      explainMemberArg(
+        BM_PUSH,
+        "push",
+        -1,
+        spreadElemTy(spd),
+        tyElemOf(rt),
+        recvTy,
+      ),
+      ix,
+      tyElemOf(rt),
+    )
   }
   return true
 }
@@ -1726,8 +1787,27 @@ function memberCallMapTy(
         recordCtxTy(margs2[0], tyKeyOf(rt))
         checkInferredMapKey(tyKeyOf(rt), rt.mSet, ix)
       } else if !bmArgOk(BM_SETKEY, "set", k0, tyKeyOf(rt), -1, margs2[0]) {
-        const km = bmArgMsg(BM_SETKEY, "set", k0, tyKeyOf(rt), -1)
-        if !emptyPinMapRefuse(km, ix, rt, true, k0, recvIx) { tErr(km, ix) }
+        const km = explainMemberArg(
+          BM_SETKEY,
+          "set",
+          margs2[0],
+          k0,
+          tyKeyOf(rt),
+          -1,
+        )
+        if (
+          !emptyPinMapRefuse(
+            km,
+            ix,
+            rt,
+            true,
+            k0,
+            recvIx,
+            mismatchData(tyKeyOf(rt)),
+          )
+        ) {
+          mismatchErrAt(km, ix, tyKeyOf(rt))
+        }
       }
       if tyValOpen(rt) {
         tyPinVal(
@@ -1764,14 +1844,34 @@ function memberCallMapTy(
         if pushHoleFnToConcrete(v0, tyValOf(rt)) {
           if !assignableExpr(margs2[1], v0, tyValOf(rt)) {
             tErrWant(
-              letAssignMsg(margs2[1], v0, tyValOf(rt), "", -1),
+              explainStore("", "set", -1, margs2[1], v0, tyValOf(rt)),
               margs2[1],
               tyValOf(rt),
+              mismatchData(tyValOf(rt)),
             )
           }
         } else if !bmArgOk(BM_SETVAL, "set", v0, tyValOf(rt), -1, margs2[1]) {
-          const vm = bmArgMsg(BM_SETVAL, "set", v0, tyValOf(rt), -1)
-          if !emptyPinMapRefuse(vm, ix, rt, false, v0, recvIx) { tErr(vm, ix) }
+          const vm = explainMemberArg(
+            BM_SETVAL,
+            "set",
+            margs2[1],
+            v0,
+            tyValOf(rt),
+            -1,
+          )
+          if (
+            !emptyPinMapRefuse(
+              vm,
+              ix,
+              rt,
+              false,
+              v0,
+              recvIx,
+              mismatchData(tyValOf(rt)),
+            )
+          ) {
+            mismatchErrAt(vm, ix, tyValOf(rt))
+          }
         } else if v0 == tyValOf(rt) {
           // A later store at the slot's own type is an own-storage delivery, as the first is.
           recOwnPend(margs2[1], v0)
@@ -1827,8 +1927,27 @@ function memberCallMapTy(
         recordCtxTy(margs2[0], tyKeyOf(rt))
         checkInferredMapKey(tyKeyOf(rt), rt.mSet, ix)
       } else if !bmArgOk(BM_ADDKEY, "add", ka, tyKeyOf(rt), -1, margs2[0]) {
-        const am = bmArgMsg(BM_ADDKEY, "add", ka, tyKeyOf(rt), -1)
-        if !emptyPinMapRefuse(am, ix, rt, true, ka, recvIx) { tErr(am, ix) }
+        const am = explainMemberArg(
+          BM_ADDKEY,
+          "add",
+          margs2[0],
+          ka,
+          tyKeyOf(rt),
+          -1,
+        )
+        if (
+          !emptyPinMapRefuse(
+            am,
+            ix,
+            rt,
+            true,
+            ka,
+            recvIx,
+            mismatchData(tyKeyOf(rt)),
+          )
+        ) {
+          mismatchErrAt(am, ix, tyKeyOf(rt))
+        }
       }
     }
     return TY_VOID
