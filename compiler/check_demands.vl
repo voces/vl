@@ -1,10 +1,22 @@
 import { UM_AS_MISS_NULL, undoSetNodeI32 } from "./check_map_undo"
 import {
+  KIND_CONTAINER,
+  KIND_INDEXABLE,
+  KIND_INTEGER,
+  KIND_KEYED,
+  KIND_LIST,
+  KIND_MAP,
+  KIND_MAP_OR_SET,
+  KIND_NUMBER,
+  KIND_SET,
   argMismatchErr,
   explainArgMismatch,
+  explainKind,
   explainMismatch,
+  kindPhrase,
   mismatchErrAt,
   posArg,
+  posOperand,
 } from "./check_mismatch"
 
 // The demands a call or a hole leaves for later: argument and member constraint validation
@@ -398,11 +410,7 @@ import {
   CODE_UFCS_NOT_IMPORTED,
   CODE_UFCS_NOT_METHOD,
 } from "./check_messages"
-import {
-  boolForNumberNote,
-  ubNoteArgDemand,
-  ubOwnTpUseNote,
-} from "./check_mismatch_notes"
+import { ubNoteArgDemand, ubOwnTpUseNote } from "./check_mismatch_notes"
 import { neKeys, neKill } from "./check_narrow_ends"
 import {
   callMayWrite,
@@ -568,6 +576,7 @@ import {
   TyPrim,
   TyUnion,
   TyVar,
+  admits,
   cUnionNames,
   cUserTypes,
   mkArrayTy,
@@ -580,16 +589,16 @@ import {
   primNameStr,
   softenLitTy,
   strLitAsSet,
+  strLitRecvTy,
   structNameOfTy,
+  supports,
   tyAt,
-  tyBuiltinIndexable,
   tyElemOf,
   tyElemOpen,
   tyEq,
   tyFreshEnd,
   tyHasHole,
   tyIsHole,
-  tyIsLitUnion,
   tyIsNonIndexableScalar,
   tyJoinMark,
   tyJoinMinted,
@@ -1618,7 +1627,7 @@ export function holeFnDeliveryDemands(
               + ": parameter "
               + i32ToStr(i + 1)
               + " wants "
-              + ctnWantStr(op)
+              + kindPhrase(ctnWantKind(op))
               + ", not "
               + tyToStr(at)
               + " — its body "
@@ -1798,16 +1807,16 @@ export function ctnRule(
   }
   const op = ctnRefusedOp(ops, at)
   if op != row.a { return 0 }
+  const argIx = cstrArgNodeOf(argN, hArgNo, hArgNode)
   tErr(
-    "argument "
-      + i32ToStr(argN)
-      + ": expected "
-      + ctnWantStr(op)
-      + ", got "
-      + tyToStr(at)
-      + " — the body "
-      + ctnUseStr(op),
-    argNodeOr(cstrArgNodeOf(argN, hArgNo, hArgNode), ix),
+    explainKind(
+      posArg(argN),
+      argIx,
+      at,
+      ctnWantKind(op),
+      "the body " + ctnUseStr(op),
+    ),
+    argNodeOr(argIx, ix),
   )
   return 0
 }
@@ -1816,16 +1825,16 @@ function argNodeOr(node: i32, ix: i32): i32 {
   return if node >= 0 { node } else { ix }
 }
 
-// The container kinds `ctnOpsTaken` grants operation `op`.
-function ctnWantStr(op: i32): string {
-  if op < 0 || op >= CTN_OPS.length { return "a container" }
-  if op == CTN_IDX { return "a list, string or i32-keyed map" }
-  if op == CTN_VARIDX { return "a list, string or map" }
+// The container kind (a `KIND_*`) `ctnOpsTaken` grants operation `op`.
+function ctnWantKind(op: i32): i32 {
+  if op < 0 || op >= CTN_OPS.length { return KIND_CONTAINER }
+  if op == CTN_IDX { return KIND_INDEXABLE }
+  if op == CTN_VARIDX { return KIND_KEYED }
   const nm = CTN_OPS[op]
-  if op == CTN_KEY || nm == "get" || nm == "set" { return "a map" }
-  if op >= CTN_LIST0 { return "a list" }
-  if nm == "add" { return "a set" }
-  return "a map or set"
+  if op == CTN_KEY || nm == "get" || nm == "set" { return KIND_MAP }
+  if op >= CTN_LIST0 { return KIND_LIST }
+  if nm == "add" { return KIND_SET }
+  return KIND_MAP_OR_SET
 }
 
 // How the body applies operation `op`.
@@ -2199,7 +2208,8 @@ function tplCallsDecl(callIx: i32, d: i32): boolean {
 // `recv.prop` is a legal read (or deferred), otherwise the exact words `checkMemberNode`
 // raises. Mirrors that arm arm-for-arm, in its order — load-bearing, since the pin's whole
 // soundness argument is that it refuses only what the direct spelling already refuses.
-function memberFloorMsg(objTy: i32, prop: string) {
+function memberFloorMsg(objTy0: i32, prop: string) {
+  const objTy = strLitRecvTy(objTy0)
   if objTy == TY_NEVER && elabCapLive() { return "" }
   if objTy < 0 { return "" }
   const ot = tyAt(objTy)
@@ -2214,7 +2224,6 @@ function memberFloorMsg(objTy: i32, prop: string) {
   if ot is TyErr { return "" }
   if ot is TyUnion {
     if sharedUnionFieldTy(ot, prop) >= 0 { return "" }
-    if prop == "length" && tyIsLitUnion(objTy) { return "" }
     return "field '"
       + prop
       + "' is not on every member of "
@@ -2473,9 +2482,10 @@ export function noteUfcsNotMethod(
 // `checkIndexNode`'s `cannot index non-array …`. The write-only operator case also answers
 // "" rather than borrow that arm's sentence — its diagnostic names a missing declaration,
 // not this receiver, and repeating it at a call site the reader never wrote it at would mislead.
-export function indexFloorMsg(arrTy: i32) {
+export function indexFloorMsg(arrTy0: i32) {
+  const arrTy = strLitRecvTy(arrTy0)
   if arrTy < 0 { return "" }
-  if tyBuiltinIndexable(arrTy) { return "" }
+  if admits(arrTy, "index") { return "" }
   if opIdxDeclared() {
     if opSelfFnKeyFor(OP_INDEX_GET, arrTy) != "" { return "" }
     if opSelfFnKeyFor(OP_INDEX_SET, arrTy) != "" { return "" }
@@ -2491,6 +2501,9 @@ export function indexFloorMsg(arrTy: i32) {
         if tt.fnParamTypes.length == 1 { return "" }
       }
     }
+  }
+  if supports(arrTy, "index") {
+    return "not yet lowered: indexing over the mixed union " + tyToStr(arrTy)
   }
   return "cannot index non-array " + tyToStr(arrTy)
 }
@@ -2716,8 +2729,7 @@ export function argCstrErr(rat: i32, rexp: i32, ci: i32, ix: i32) {
   }
   if bndAt(BND_ARG, ci).c == ACF_INDEX {
     return tErr(
-      "array index must be i32, got "
-        + tyToStr(rat)
+      explainMismatch("index", -1, rat, TY_I32, "")
         + " ("
         + argRowWhere(ci, ix)
         + ")",
@@ -2778,19 +2790,14 @@ function argRowWhere(ci: i32, ix: i32): string {
 export function argFlowErr(rat: i32, rexp: i32, ci: i32, ix: i32) {
   let who = bndAt(BND_ARG, ci).s
   if who == "" { who = "a call" } else { who = "`" + who + "`" }
-  return tErr(
-    "argument of type "
-      + tyToStr(rat)
-      + " flows into "
-      + who
-      + " expecting "
-      + tyToStr(rexp)
-      + boolForNumberNote(rat, rexp)
+  return mismatchErrAt(
+    explainMismatch("argument of " + who, -1, rat, rexp, "")
       + " ("
       + argRowWhere(ci, ix)
       + ")"
       + ubOwnTpUseNote(bndAt(BND_ARG, ci).fn, argCstrFromOf(ci)),
     ix,
+    rexp,
   )
 }
 
@@ -3312,7 +3319,7 @@ export function memRule(
       // or the read/write reaches the emitter as a raw Index over a receiver with no list
       // rep — a clause-2 emit reject on a check-clean program (D1892). GET's site is the
       // index node, SET's the assignment node; each constraint carries the right `site`.
-      if opIdxDeclared() && !tyBuiltinIndexable(mr) {
+      if opIdxDeclared() && !admits(mr, "index") {
         if row.s == OP_INDEX_GET {
           const gfn = opSelfFnKeyFor(OP_INDEX_GET, mr)
           if gfn != "" {
@@ -3565,13 +3572,16 @@ function binCstrRefusalText(ci: i32, clt: i32, crt: i32): string {
     + " and "
     + tyToStr(crt)
   if bndAt(BND_BIN, ci).s == OP_NEG {
-    refusal = "unary '-' expects a numeric type, got " + tyToStr(clt)
+    refusal = explainKind(posOperand("-", ""), -1, clt, KIND_NUMBER, "")
   }
   if bndAt(BND_BIN, ci).s == OP_BNOT {
-    refusal = "unary '~' expects a numeric type, got " + tyToStr(clt)
-    if isNumeric(clt) {
-      refusal = "operator '~' is integer-only, got " + tyToStr(clt)
-    }
+    refusal = explainKind(
+      posOperand("~", ""),
+      -1,
+      clt,
+      if isNumeric(clt) { KIND_INTEGER } else { KIND_NUMBER },
+      "",
+    )
   }
   if bndAt(BND_BIN, ci).s == OP_AS { refusal = asPinRefusal(clt, crt) }
   if bndAt(BND_BIN, ci).s == OP_LITFIT {
@@ -3587,10 +3597,14 @@ function binCstrRefusalText(ci: i32, clt: i32, crt: i32): string {
     && (tyIsGradualUnion(bndAt(BND_BIN, ci).on)
       || tyIsGradualUnion(bndAt(BND_BIN, ci).a))
   ) {
-    refusal = "comparison expects numeric operands, got "
-      + tyToStr(clt)
-      + " and "
-      + tyToStr(crt)
+    const cmpLeft = !isNumeric(clt)
+    refusal = explainKind(
+      posOperand(cop, if cmpLeft { "left" } else { "right" }),
+      -1,
+      if cmpLeft { clt } else { crt },
+      KIND_NUMBER,
+      "",
+    )
   }
   return refusal
 }
