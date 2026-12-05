@@ -554,8 +554,6 @@ export let cexWideFloatOk: {[i32]: boolean} = Map()
 export let cexReported: {[i32]: boolean} = Map()
 // The operands of negations, whose literal may be 2^63.
 export let cexNegOperand: {[i32]: boolean} = Map()
-// Set when a delivery rewrote a whole float constant into its integer.
-export let cexConverted = false
 
 // A constant tree the fold leaves unfolded (radix arithmetic, a width-dependent shift or `~`, a
 // float past the double range) computes whole at its use's width, so no part of it folds on its
@@ -862,16 +860,11 @@ export function lbiSolveOne(
   const ats: i32[] = []
   const vks: i32[] = []
   const vus: i32[] = []
-  let def = lbiDef[c]
-  let intKind = def == TY_I32 || def == TY_I64
+  const def = lbiDef[c]
+  const intKind = def == TY_I32 || def == TY_I64
   if intKind {
     const ht = lbiHoleStoreTy(rs)
     if ht >= 0 { return ht }
-  }
-  const fdef = lbiFloatStoreDef(c, rs, chosen)
-  if intKind && fdef >= 0 {
-    def = fdef
-    intKind = false
   }
   for r0 in rs {
     let r = r0
@@ -947,36 +940,6 @@ function lbiHoleStoreTy(rs: i32[]): i32 {
     }
   }
   return hole
-}
-
-// The float an integer literal candidate `c` joins its float stores `rs` at (ruling 4.3): `f32`
-// when every typed float stored is one, else `f64`; a stored float literal adopts a typed store
-// and is `f64` only where none is (D16490). -1 with no float store, beside an `i64` store, or
-// where that float does not hold the literal exactly.
-function lbiFloatStoreDef(c: i32, rs: i32[], chosen: i32[]): i32 {
-  if c < 0 || c >= lbiCands.length || !lbiIntTy(lbiDef[c]) { return -1 }
-  let typed = false
-  let lit = false
-  let wide = false
-  for r in rs {
-    if r >= 0 {
-      const k = lbiKind[r]
-      let u = lbiTy[r]
-      if lbiEdgeKind(k) { u = i32ListAt(chosen, u) }
-      if k == LBI_LO || lbiEdgeKind(k) {
-        if u == TY_I64 { return -1 }
-        if u == TY_F32 || u == TY_F64 { typed = true }
-        if u == TY_F64 || u == TY_I32 { wide = true }
-      }
-      if k == LBI_LIT && (u & LBI_FIT_I64) == 0 { lit = true }
-    }
-  }
-  if !typed && !lit { return -1 }
-  if !typed { wide = true }
-  const fits = lbiLitFits(lbiLitOf(c))
-  if !wide && (fits & LBI_FIT_F32) != 0 { return TY_F32 }
-  if wide && (fits & LBI_FIT_F64) != 0 { return TY_F64 }
-  return -1
 }
 
 // The refusal for literal binding `d` whose uses no type satisfies: the first use no type the
@@ -2486,7 +2449,6 @@ function nodePosOf(ix: i32): i32 {
 // Restores this module's per-compile globals to their initial values, as a fresh instance
 // has them (`checkStateReset`).
 export function checkNumLitStateStateReset() {
-  cexConverted = false
   lbiNoDest = false
   lbiWriteTgt = -1
   return 0
