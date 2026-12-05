@@ -59,11 +59,16 @@ The build, one step each:
    arm like any other shape. `buildStructSupers` already declares arm rows as supertypes
    (`armSuperOf`).
 4. **No widest arm: own tag, read by width.** A shape whose arms no single row extends (`P1 = {k}`
-   and `P2 = {j}` both taking `R = {j, k}`) keeps its own tag in the destination box. Two parts
-   read it:
-   - `is P1` answers from the width set of [`is-width`](is-width.md).
-   - A narrowed field read dispatches on the tag, as
-     `compiler/emit_variant_sig.vl:crossTagFitRows` already does for a shared field.
+   and `P2 = {j}` both taking `R = {j, k}`) keeps its own tag in the destination box. A box read at
+   record arm `A` then accepts every module tag whose variant is assignable to `A`: a tag-keyed
+   width set, produced once per arm (`armWidthTags(A)`) from the variants `assignTags` ranks.
+   Its readers:
+   - `is A` and `match` coverage and dispatch;
+   - `as A`;
+   - a narrowed field read, dispatching on the tag as
+     `compiler/emit_variant_sig.vl:crossTagFitRows` already does for a shared field;
+   - box `==` (`compiler/emit_plan_union.vl:unionBoxEqColumns`);
+   - a further retag of the box (`unionRetagOf` reads the set, not only the static arms).
 
    No conversion view of [`views`](views.md) is needed. Every union shares one box rep, so a view
    chosen from a rep pair cannot tell `R`'s payload from `P1`'s, and the callee is compiled once.
@@ -148,7 +153,8 @@ s2(rr)                                   // 2
 
 ## Open questions
 
-- Whether step 4's width-set `is` ships with [`is-width`](is-width.md) or ahead of it, for
-  record arms whose names and storage are a subset of the pattern's only.
+- [`is-width`](is-width.md)'s set is per (operand, pattern) over the operand's static arms;
+  step 4's is keyed by the tag at run time over every module variant. Whether `is-width` widens
+  its invariant to the tag-keyed set, or the two stay separate sets with one reader each.
 - Whether this becomes a `records` level-2 page on acceptance, since `rowFieldOrder` is a
   `records` producer.
