@@ -1,5 +1,5 @@
 #!/bin/bash
-# Worktree setup for parallel compiler agents (removed; in git history).
+# Worktree setup for parallel compiler agents (docs/agent-playbook.md).
 # Symlinks the warm cargo target + node_modules from the main checkout,
 # builds the seed compiler, then checks the host. Run from the WORKTREE root.
 #   scripts/agent-setup.sh               set up, then check the host

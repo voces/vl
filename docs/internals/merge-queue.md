@@ -1,5 +1,8 @@
 # Merge queue — how a PR gets from READY to master
 
+> **History.** The live procedure is [`lane-brief.md`](lane-brief.md) (lanes) and
+> [`coordinator.md`](coordinator.md) (the coordinator); this page is kept for its reasoning.
+
 The procedure the coordinator runs as the merge queue, and what a lane must send it. CLAUDE.md
 holds the rules ("Gates", "Agent concurrency"); this page holds the steps. Who proves what is
 CLAUDE.md's "Each proof runs once" bullet: the lane proves its change once, the queue proves the

@@ -31,7 +31,7 @@ against an expectation computed in the generator from the rep's own values — n
 build verdict.
 
 Reproducible from this worktree's private `_scratch/` (untracked, per
-[`agent-playbook.md`](https://github.com/voces/vl/blob/c4252cd9f26b3789a7e1ba30cf081c7e843d00d3/docs/internals/agent-playbook.md) §Scratch space):
+`agent-playbook.md` §Scratch space):
 
 | script | job |
 |---|---|
@@ -43,7 +43,7 @@ Reproducible from this worktree's private `_scratch/` (untracked, per
 | `_scratch/pivot2.py` | the tallies below |
 | `_scratch/sabotage2.py`, `_scratch/PREDICTIONS.txt` | the grader proof, with the counts written down before the run |
 
-`_scratch/` is **untracked by design** — [`agent-playbook.md`](https://github.com/voces/vl/blob/c4252cd9f26b3789a7e1ba30cf081c7e843d00d3/docs/internals/agent-playbook.md) requires it, because agents once
+`_scratch/` is **untracked by design** — `agent-playbook.md` requires it, because agents once
 shared a scratchpad and one overwrote another's generator mid-run. So this file is written to be
 self-contained: **every defect below carries its minimal program and its working control pasted
 in full**, and every number carries its denominator, so nothing here depends on the scripts
