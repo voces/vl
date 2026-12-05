@@ -3137,7 +3137,14 @@ function objLitAt(
       oi = oi + 1
       continue
     }
-    const why = fieldPlainWhy(arm, row, fi, valIx, ks[k])
+    // A struct field whose place `placeRepAt` decides takes its value at that rep alone; a field
+    // whose value can hold a function the FNREP decision does not serve yet keeps legacy's arm.
+    const decided = arm == "struct"
+      && placeRepAt(
+        { plKind: "field", plRow: rep, plField: k, plNode: -1, plPath: [] },
+        ibFnIx,
+      ) != PLACE_REP_UNDECIDED
+    const why = if decided { fieldAtPlaceWhy(row, fi, valIx, ks[k]) } else { fieldPlainWhy(arm, row, fi, valIx, ks[k]) }
     // A fresh `Map()` at another rep than its row's is legacy's own refusal, raised here alike.
     if why == "object field mapClash" && emitSoftFail {
       emitFailAt(
@@ -3148,8 +3155,8 @@ function objLitAt(
     if why != "" { return irBMiss(why) }
     const mark = b.length
     starts.push(mark)
-    const own = fieldExplicitNullOwn(arm, row, fi, valIx)
-    const typed = own < 0 && fieldExplicitNullTyped(arm, row, fi, valIx)
+    const own = if decided { fieldAtPlaceNullOwn(valIx, ks[k]) } else { fieldExplicitNullOwn(arm, row, fi, valIx) }
+    const typed = !decided && own < 0 && fieldExplicitNullTyped(arm, row, fi, valIx)
     // A variant's omitted sentinel field is its field's own null, as legacy's `emitVariantStruct`
     // writes the minted `null` at the field.
     const omitOwn = if given < 0 && own < 0 && arm == "variant" { nullOwnOfRep(ks[k]) } else { -1 }
@@ -3161,6 +3168,7 @@ function objLitAt(
     // the field's rep, by the targeted row's layout (D17666).
     const tgtRow = if arm == "struct" && own < 0 && !typed && !idAsClo { freshRowAt(valIx, ks[k], storageOf({ spFieldRow: row, spFieldIx: fi }).stRow) } else { -1 }
     const hold = arm == "struct"
+      && !decided
       && structFieldArmOf(row, fi, valIx, ibFnIx, false) == "holder"
     const v0 = if hold { fieldHolderPick(b, valIx, ks[k]) } else if idAsClo { cloValue(b, unwrapParen(valIx), ks[k], fieldSiteTy(arm, row, fi)) } else if tgtRow >= 0 { objLitAt(
       b,
@@ -3514,6 +3522,29 @@ function fieldPlainWhy(
     return "object field recovery"
   }
   return ""
+}
+
+// Why value `valIx` cannot go into struct field `fi` of row `row` at the rep `dst` its place decides
+// (`placeRepAt`), or "": the value is delivered at `dst`, and a miss there declines as at any site.
+function fieldAtPlaceWhy(row: i32, fi: i32, valIx: i32, dst: i32): string {
+  // A box goes in as the deliver fence lets it: a recorded box first, else legacy's plan.
+  if (
+    (repNodeAt(dst) is RBox || boxedNullable(dst))
+    && exprUnion(valIx, ibFnIx)
+    && boxIntoOtherUnion(valIx, dst, fieldSiteTy("struct", row, fi))
+  ) {
+    return "object field box from a box"
+  }
+  if nulNicheRecoverOwed(sFieldStoreKind(row, fi), valIx, ibFnIx) {
+    return "object field recovery"
+  }
+  return ""
+}
+
+// The null a struct field at decided rep `dst` holds for value `valIx`: the `null` unit's bottom ref
+// for a value that writes nothing, else -1, and the value is delivered at `dst`.
+function fieldAtPlaceNullOwn(valIx: i32, dst: i32): i32 {
+  return if repPrim(dst) == "null" && nulNoneWritesNothing(valIx) { NULL_OWN_NONE } else { -1 }
 }
 
 // The null struct field `fi` of row `row` takes for its explicit `null` value `valIx`, as
