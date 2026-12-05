@@ -19,7 +19,9 @@ refusal names a capability gap ("not yet lowered: …"), never a rule.
 The operator cells follow types.md T3.7 (a literal at its base), lexical.md L7.3a (every numeric
 primitive renders), expressions.md E3.3 (ordering) and types.md T5.1, T7.2, T7.3; their rationale
 is DECISIONS.md, "Operator admission: the ten spec cells". Equality stays with
-[`eq-plan`](eq-plan.md).
+[`eq-plan`](eq-plan.md). Key admission is structural ([types.md §T7.3](../../spec/types.md#t7-3)):
+a key is a type `==` accepts whose every part is itself a key type, and a storage type is never
+one.
 
 ## Interface
 
@@ -70,6 +72,4 @@ Partial. Co-producers the mechanism has not yet absorbed, each with the step tha
 - `exprStrOperand` and the other `exprIsLitAtom` callers outside `strPartAt` decide the atom's
   read from its rep: removed as each moves onto `readContainerTyAt`.
 - Render, order, equality and key admission have their own predicates: removed as each joins `SOp`.
-  Key admission is structural: a type is a key exactly when `==` is defined on it
-  ([types.md §T7.3](../../spec/types.md#t7-3)).
 

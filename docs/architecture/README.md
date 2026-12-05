@@ -118,6 +118,7 @@ line says how much.
 | [`views`](proposals/views.md) | a value stored at one row and read at another goes through a view, never a copy | planned |
 | [`place-solve`](proposals/place-solve.md) | every un-annotated place's type is solved from all its writes before any reader | planned |
 | [`reach-writes`](proposals/reach-writes.md) | a read of a re-pointed binding sees only the writes that reach it | planned |
+| [`arm-lead`](proposals/arm-lead.md) | a record's row leads with every arm it is delivered at, boxed or bare | planned |
 | [`is-width`](proposals/is-width.md) | record `is` holds of every arm assignable to the pattern, one set every reader asks | planned |
 | [`value-join`](proposals/value-join.md) | one join for every joining construct; one contextual rule for a literal against a union | planned |
 
@@ -151,9 +152,9 @@ program compiled by the previous seed.
   construction, and its status. **Never** row ids, counts, owners, dates or history.
 - **No addenda.** A design change edits its page in place. The rationale goes to `DECISIONS.md`;
   history is git.
-- **Proposals.** A planned mechanism is a page in [`proposals/`](proposals/README.md). On
-  acceptance it becomes a level-1 page and a row above; on rejection it is deleted, with the
-  reason in `DECISIONS.md`.
+- **Proposals.** A planned mechanism is a page in [`proposals/`](proposals/README.md) and a row
+  above with status planned. On acceptance it becomes a level-1 page; on rejection it is
+  deleted, with the reason in `DECISIONS.md`.
 - **Review.** A change that names a mechanism, or edits a page here, gets a pass from the
   `architecture-reviewer` agent (`.claude/agents/architecture-reviewer.md`): invariant stated,
   producers and readers named, the prevented class named, no per-spelling arms, the page edited

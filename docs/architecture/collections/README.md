@@ -52,7 +52,9 @@ every growth.
    dead entry and saves the current entry's sequence; after the body,
    if a compaction moved the entry, `__map_resync__` (`irMapResyncFnCode`) moves the cursor to just
    before the first entry with a later sequence, where JS `Map` iteration goes next.
-5. A `keys()` or `values()` head walks its own copy.
+5. A `keys()` or `values()` head walks a copy of the entries taken at the call: a materialised
+   list, or, for a map whose value slot stores another type, a clone of its entry arrays
+   (`compiler/emit_classify.vl:forInMapSnaps`).
 
 ## Interface
 
@@ -100,11 +102,9 @@ was built at because a reader with no rule for the operand fell through to a rea
 
 ## Status and gaps
 
-Partial: the layouts hold for every collection, but the walk's resync is switched on by one
-operation's name, so its JS `Map` semantics have a known hole.
+Partial: the layouts hold for every collection, but whether a list is written is approximated,
+and legacy writers still emit part of the map walk.
 
-- A `keys()` or `values()` head walks a copy, so an entry inserted during the walk is not
-  visited, where [statements.md §S5.6](../../spec/statements.md#s5-6) makes it the map's own walk.
 - Whether a list allocation is ever written is approximated per site (the open mark and its
   read and escape whitelists), not decided once over the program's list flows.
 - Legacy: the map walk's skip and resync are written by legacy writers the IR lowering calls
