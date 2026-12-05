@@ -17,6 +17,9 @@ A place's type depending on which write, delivery or declaration the check met f
   and delivery adds a constraint (`compiler/check_cstr_rows.vl:noteArgCstr` on the collection side),
   solved together by `compiler/check_assignable.vl:solvePlain` before narrowing. It extends the
   constraint scheme of [`hole-infer`](../hole-infer/README.md) from parameters to every place.
+  The solve is per module ([modules.md §M7.1](../../spec/modules.md#m7-1)): a module binding takes
+  the type its own module's writes give it, and an importer's write
+  ([modules.md §M2.3](../../spec/modules.md#m2-3)) is checked against that type and never changes it.
 - **Readers:** narrowing, every checker judge of a read (through
   `compiler/check_node_tys.vl:nodeTyIxOf`), defaulting.
 
@@ -31,4 +34,3 @@ numeric and `null` widening, which becomes one solver rule.
 ## Open questions
 
 - The widening rule: whether writes widen a place's type or a disagreeing write is refused.
-- Whether the solve is per module or whole-program for module bindings read across modules.
