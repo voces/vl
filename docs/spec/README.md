@@ -33,7 +33,7 @@ A change to a rule here is reviewed against the languages in
 rule is refused by `vl check` with an error, unless the rule says it traps at run time.
 
 **Examples.** Every example in these chapters runs against the current compiler in CI
-(`tests/node/spec_examples.ts`). `// prints` gives the program's whole output. `// refused:` quotes the
+(`tests/vl-scripts/spec_examples.test.vl`). `// prints` gives the program's whole output. `// refused:` quotes the
 start of the check error. A runnable example is in `vl fmt`'s form, except one fenced
 ` ```vl layout `: its line breaks, spacing or comments are what it shows, so the formatter would
 erase its point. Its `// prints` claims still run.
@@ -63,8 +63,8 @@ happens today.
 **Open questions.** Where the sources are silent or disagree, the chapter writes
 `Open question:` and states what the compiler does today. The question is collected in
 [OPEN-QUESTIONS.md](OPEN-QUESTIONS.md) with options and a recommendation. The spec does not answer it.
-Once ruled, the question's section is deleted there, and the chapter's `Ruling:` line records
-the ruling.
+Once ruled, the question's section is deleted there, and the chapter states the rule, with a
+`Why:` line where its reason is not evident.
 
 **Purpose.** A construct whose reason to exist is not evident from its meaning gets one sentence
 saying what it is for ("It exists for …"). The sentence is one line of intent, never a design
@@ -73,7 +73,7 @@ argument; the argument, when one is needed, is the rule's `Why:` line.
 **Rule ids and links.** A rule's id (`T4.6`) is stable, and so is its anchor
 (`types.md#t4-6`), which every rule and section carries. Every
 cross-reference is a link: a rule id or a chapter name. The spec links only within itself; documents about the
-compiler link into the spec, not the other way. `node scripts/spec-links.ts` writes the anchors and
+compiler link into the spec, not the other way. `vl run scripts/spec-links.vl` writes the anchors and
 links, and the spec test reds on a duplicate anchor, a link that resolves to nothing, or a rule
 reference left unlinked.
 

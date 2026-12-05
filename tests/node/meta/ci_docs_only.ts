@@ -40,7 +40,7 @@ const NOT_READERS: Record<string, string> = {
     "lists tracked .ts files, reads no doc",
   "tests/vl/std_comment_audience.test.vl": "fixture",
   // Needs the seed, so the doc it reads is carved out of docs-only instead.
-  "tests/node/spec_examples.ts":
+  "tests/vl-scripts/spec_examples.test.vl":
     "carved: docs/spec/ is not docs-only (.github/actions/docs-only)",
 };
 
