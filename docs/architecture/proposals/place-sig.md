@@ -27,8 +27,9 @@ another.
   places; initialiser, assignment, argument, return, field, element, map value and capture as
   moves; declarations and lambdas as members. A place's instance is the key
   `compiler/check_inst_keys.vl:ikCallKey` closes its call to. A move between modules is cut: an
-  imported binding and an exported function's parameter are opaque, and so is what an opaque class
-  holds or an open instance is handed. No reader falls back to a type-fitting set.
+  imported binding, an exported function's parameter, and what an imported function is handed and
+  returns are opaque (its body is not walked), and so is what an opaque class holds or an open
+  instance is handed or returns. A value no move gives a place is opaque, never empty. No reader falls back to a type-fitting set.
 - **Audit:** `$VL_PLACE_SIG=1` prints `setOf` against today's per-binding sets at every call
   through a value, beside a control that walks every function at one instance, where a member
   `setOf` lacks is a missed move.

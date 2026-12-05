@@ -30,6 +30,7 @@ import {
   LoopVar,
   MatchExpr,
   Member,
+  Node,
   NullLit,
   NumLit,
   ObjLit,
@@ -186,7 +187,17 @@ function psDeclInst(decl: i32, inst: i32): i32 {
 function psMember(p: i32, m: i32, mi: i32) {
   memberAdd(PM, p, "fn", m)
   const f = nodeAt(m)
-  if !(f is FuncDecl) || mi == PS_INST_OPEN { return 0 }
+  if !(f is FuncDecl) { return 0 }
+  if mi == PS_INST_OPEN {
+    // A member whose instance or body is not walked: what it is handed and returns is opaque.
+    let k = 0
+    while k < f.fnParams.length {
+      psOpaqueAt(psKidOf(p, "a" + i32ToStr(k)))
+      k = k + 1
+    }
+    psOpaqueAt(psKidOf(p, "r"))
+    return 0
+  }
   let i = 0
   while i < f.fnParams.length {
     psJoin(psKidOf(p, "a" + i32ToStr(i)), psPlace(PS_BIND, f.fnParams[i], mi))
@@ -417,8 +428,10 @@ function psIdent(e: i32, inst: i32): i32 {
   if d < 0 || d >= P.nodes.length { return -1 }
   const dn = nodeAt(d)
   if dn is FuncDecl {
+    // A function of another module is a known member whose body this module does not walk.
     const p = psPlace(PS_VAL, e, inst)
-    const mi = psValueInst(d)
+    const cut = ufcsModOfNode(d) != ufcsModOfNode(e)
+    const mi = if cut { PS_INST_OPEN } else { psValueInst(d) }
     psMember(p, d, mi)
     if mi == PS_INST_PLAIN { psEnqueue(d, mi) }
     return p
@@ -459,53 +472,9 @@ function psCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
   const d = psCallee(e, cn)
   const cf = if cn.callFn >= 0 { nodeAt(cn.callFn) } else { null }
   if d >= 0 && nodeAt(d) is FuncDecl {
-    const f = nodeAt(d)
-    psDirect = psDirect + 1
-    const ci = psCalleeInst(e, d)
-    if ci == PS_INST_OPEN { psOpenCalls = psOpenCalls + 1 }
-    const args: i32[] = []
-    if cf is Member { args.push(cf.memObj) }
-    for a in cn.callArgs { args.push(a) }
-    if f is FuncDecl {
-      let i = 0
-      while i < args.length {
-        const v = psVal(args[i], inst, cur)
-        if i < f.fnParams.length && ci != PS_INST_OPEN {
-          psJoin(psPlace(PS_BIND, f.fnParams[i], ci), v)
-        } else {
-          // An open instance's body may store anything into what it is handed.
-          psOpaqueAt(v)
-        }
-        i = i + 1
-      }
-    }
-    if ci != PS_INST_OPEN { psEnqueue(d, ci) }
-    return if ci != PS_INST_OPEN { psPlace(PS_RES, d, ci) } else { -1 }
+    return psDirectCall(e, cn, d, cf, inst, cur)
   }
-  if d == -2 {
-    psBuiltin = psBuiltin + 1
-    // A built-in: a slot write or read on its receiver moves values; other arguments only walk.
-    const vs: i32[] = []
-    for a in cn.callArgs { vs.push(psVal(a, inst, cur)) }
-    if cf is Member {
-      const rv = psVal(cf.memObj, inst, cur)
-      if psHas(PS_SLOT_WRITES, cf.memProp) && vs.length > 0 {
-        psJoin(psKidOf(rv, "[]"), vs[vs.length - 1])
-      }
-      // A callback the built-in calls takes the receiver's elements as its arguments.
-      for v in vs {
-        if v >= 0 {
-          psJoin(psKidOf(v, "a0"), psKidOf(rv, "[]"))
-          psJoin(psKidOf(v, "a1"), psKidOf(rv, "[]"))
-        }
-      }
-      if psHas(PS_SLOT_READS, cf.memProp) { return psKidOf(rv, "[]") }
-    } else {
-      // A bare built-in may call or keep what it is handed.
-      for v in vs { psOpaqueAt(v) }
-    }
-    return -1
-  }
+  if d == -2 { return psBuiltinCall(e, cn, cf, inst, cur) }
   // A call through a value: the arguments move to the class's argument slots.
   const p = psVal(cn.callFn, inst, cur)
   let i = 0
@@ -523,6 +492,92 @@ function psCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
   psCallInst.push(inst)
   if inst != PS_INST_OPEN { psCallClosed[e] = true }
   return psKidOf(p, "r")
+}
+
+// A fresh place for value `e` that an unknown supplier fills: a move into it is never dropped.
+function psOpaqueVal(e: i32, inst: i32): i32 {
+  const p = psPlace(PS_VAL, e, inst)
+  psOpaqueAt(p)
+  return p
+}
+
+// A call of declaration `d`: each argument moves to its parameter in the instance the call takes,
+// a spread's elements to every parameter from its position. A callee in another module, or an
+// open instance, is not walked: what it is handed and what it returns are opaque.
+function psDirectCall(
+  e: i32,
+  cn: Call,
+  d: i32,
+  cf: Node | null,
+  inst: i32,
+  cur: i32,
+): i32 {
+  const f = nodeAt(d)
+  psDirect = psDirect + 1
+  const cut = ufcsModOfNode(d) != ufcsModOfNode(e)
+  const ci = if cut { PS_INST_OPEN } else { psCalleeInst(e, d) }
+  if ci == PS_INST_OPEN && !cut { psOpenCalls = psOpenCalls + 1 }
+  const args: i32[] = []
+  if cf is Member { args.push(cf.memObj) }
+  for a in cn.callArgs { args.push(a) }
+  if !(f is FuncDecl) { return psOpaqueVal(e, inst) }
+  let spread = -1
+  let i = 0
+  while i < args.length {
+    const an = nodeAt(args[i])
+    const v = if an is Spread { psKidOf(psVal(an.spdArg, inst, cur), "[]") } else { psVal(args[i], inst, cur) }
+    if an is Spread && spread < 0 { spread = i }
+    if ci == PS_INST_OPEN {
+      psOpaqueAt(v)
+    } else if spread >= 0 {
+      let j = spread
+      while j < f.fnParams.length {
+        psJoin(psPlace(PS_BIND, f.fnParams[j], ci), v)
+        j = j + 1
+      }
+    } else if i < f.fnParams.length {
+      psJoin(psPlace(PS_BIND, f.fnParams[i], ci), v)
+    }
+    i = i + 1
+  }
+  if ci == PS_INST_OPEN { return psOpaqueVal(e, inst) }
+  psEnqueue(d, ci)
+  return psPlace(PS_RES, d, ci)
+}
+
+// A built-in call. A listed slot write or read on the receiver moves values exactly; any other
+// built-in stores what it is handed into the receiver's elements and returns an opaque value. A
+// callback a built-in calls takes the receiver's elements as its arguments.
+function psBuiltinCall(
+  e: i32,
+  cn: Call,
+  cf: Node | null,
+  inst: i32,
+  cur: i32,
+): i32 {
+  psBuiltin = psBuiltin + 1
+  const vs: i32[] = []
+  for a in cn.callArgs { vs.push(psVal(a, inst, cur)) }
+  if !(cf is Member) {
+    // A bare built-in may call or keep what it is handed.
+    for v in vs { psOpaqueAt(v) }
+    return psOpaqueVal(e, inst)
+  }
+  const rv = psVal(cf.memObj, inst, cur)
+  const el = psKidOf(rv, "[]")
+  for v in vs {
+    if v >= 0 {
+      psJoin(psKidOf(v, "a0"), el)
+      psJoin(psKidOf(v, "a1"), el)
+    }
+  }
+  if psHas(PS_SLOT_WRITES, cf.memProp) {
+    if vs.length > 0 { psJoin(el, vs[vs.length - 1]) }
+    return psOpaqueVal(e, inst)
+  }
+  if psHas(PS_SLOT_READS, cf.memProp) { return el }
+  for v in vs { psJoin(el, v) }
+  return psOpaqueVal(e, inst)
 }
 
 function psHas(xs: string[], s: string): boolean {
@@ -772,6 +827,7 @@ function placeSigBuild(): i32 {
   let bothOpaque = 0
   let differ = 0
   let keyed = 0
+  let empty = 0
   let missing = 0
   let skipped = 0
   const unions = psUnions()
@@ -787,9 +843,13 @@ function placeSigBuild(): i32 {
       const today = psSorted(callFnValueDecls(cn))
       const mine = setOf(psCallPlace[i])
       const tOpen = today.length == 0
-      const mOpen = psHasI(mine, -1) || mine.length == 0
+      const mOpen = psHasI(mine, -1)
       let kind = ""
-      if tOpen && mOpen {
+      if !tOpen && mine.length == 0 {
+        // No member reached a class today's answer fills: a move the walk gave no place.
+        empty = empty + 1
+        kind = "setof-empty"
+      } else if tOpen && (mOpen || mine.length == 0) {
         bothOpaque = bothOpaque + 1
       } else if tOpen {
         todayOpaque = todayOpaque + 1
@@ -865,6 +925,8 @@ function placeSigBuild(): i32 {
       + i32ToStr(keyed)
       + " template-missing="
       + i32ToStr(missing)
+      + " setof-empty="
+      + i32ToStr(empty)
       + " open-instance-calls="
       + i32ToStr(psOpenCalls)
       + " instances="

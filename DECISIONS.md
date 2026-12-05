@@ -14928,13 +14928,19 @@ check's freshness question all read it; storage stays FNREP's emit-time decision
   producer: an architecture review of the proposal found that, and the first draft was amended.
 - Places are per instance (per call signature for a hole or generic parameter), never per
   template, so one generic's callers do not join their members.
-- Module boundary: sets are module-local. An exported or imported place is seeded with its
-  declared type's fitting set, or is opaque where an import can supply a member, so a module's
-  check depends only on its source and its imports' interfaces and the cache keys do not change.
+- Module boundary: sets are module-local. Checking runs over the merged program, so the walker
+  cuts every move between two modules. An imported binding, an exported function's parameter, and
+  what an imported function is handed and returns are opaque, and an imported function's body is
+  not walked. A module's sets then depend only on its source and its imports' interfaces, and the
+  cache keys do not change.
+- Instance identity is the callee with the closed key the instance-key shadow gives its call
+  (`ikCallKey`), the notion INST uses; an instance the check leaves open is not guessed, and what
+  it is handed or returns is opaque.
 - The union-find is one module shared with FNREP's emit walk and the list-element fact.
 
-**Ruled by** the coordinator (2026-12-04, amended 2026-12-05 on the architecture review). The
-owner may overrule.
+**Ruled by** the coordinator (2026-12-04, amended 2026-12-05 on the architecture review; the
+module cut and instance identity ruled 2026-12-05 on FNREP-9's walker plan). The owner may
+overrule.
 
 ## An empty list has no type in a union with more than one list member (coordinator ruled, 2026-12-04) — ISSUES-7
 
