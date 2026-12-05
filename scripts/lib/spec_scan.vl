@@ -1,0 +1,265 @@
+// Scanners the spec harness shares: the ```vl fences of a markdown file, the claims an example makes
+// in its `//` comments, and `fmt` diagnostics. Byte-level over UTF-8, no regex (VL has none).
+// Import with a relative path, e.g. `from "../../scripts/lib/spec_scan"`.
+// Kind: lib
+
+import { toString } from "std:fmt"
+import { endsWith, indexOfFrom, split, startsWithAt, trim } from "std:str"
+
+// One ```vl or ```vl layout fence: its text, and the 1-based line its first code line sits on.
+export type Fence = { layout: boolean, body: string, line: i32 }
+
+// One graded example: a file name and its text, per file of a multi-file example.
+export type ExFile = { name: string, body: string }
+
+export type Example = {
+  where: string,
+  files: ExFile[],
+  prints: string[],
+  refused: string[],
+  warns: string[],
+  traps: boolean,
+  diverges: boolean,
+  layout: boolean,
+}
+
+export function isWs(b: i32): boolean { return b == 32 || (b >= 9 && b <= 13) }
+
+export function isWord(b: i32): boolean {
+  return (b >= 48 && b <= 57)
+    || (b >= 65 && b <= 90)
+    || (b >= 97 && b <= 122)
+    || b == 95
+}
+
+function skipWs(s: string, from: i32): i32 {
+  let i = from
+  while i < s.length && isWs(s[i]) { i = i + 1 }
+  return i
+}
+
+// The fences of `text` whose opener is ```vl or ```vl layout, in order. A fence ends at the next
+// ``` anywhere after its opener; an opener with no closer ends the scan.
+export function fences(text: string): Fence[] {
+  const out: Fence[] = []
+  let pos = 0
+  let counted = 0
+  let newlines = 0
+  while true {
+    const p = indexOfFrom(text, "```vl", pos)
+    if p < 0 { break }
+    let bodyAt = -1
+    let layout = false
+    if startsWithAt(text, "```vl\n", p) {
+      bodyAt = p + 6
+    } else if startsWithAt(text, "```vl layout\n", p) {
+      bodyAt = p + 13
+      layout = true
+    }
+    if bodyAt < 0 {
+      pos = p + 1
+      continue
+    }
+    const end = indexOfFrom(text, "```", bodyAt)
+    if end < 0 { break }
+    while counted < p {
+      if text[counted] == 10 { newlines = newlines + 1 }
+      counted = counted + 1
+    }
+    out.push(
+      { layout: layout, body: text.slice(bodyAt, end), line: newlines + 2 },
+    )
+    pos = end + 3
+  }
+  return out
+}
+
+// What follows the first `//`, optional whitespace, `word` (then `:` when `colon` is 1 required or
+// 2 optional) on `line`, with at least one whitespace after when `needWs`; null when none does.
+function after(
+  line: string,
+  word: string,
+  colon: i32,
+  needWs: boolean,
+): string | null {
+  let at = indexOfFrom(line, "//", 0)
+  while at >= 0 {
+    let j = skipWs(line, at + 2)
+    if startsWithAt(line, word, j) {
+      j = j + word.length
+      let ok = true
+      if colon > 0 {
+        if j < line.length && line[j] == 58 { j = j + 1 }
+        else if colon == 1 { ok = false }
+      }
+      if ok && needWs && !(j < line.length && isWs(line[j])) { ok = false }
+      if ok { return line.slice(j, line.length) }
+    }
+    at = indexOfFrom(line, "//", at + 1)
+  }
+  return null
+}
+
+// Whether `line` has a `//` and, later, the word `traps` on word boundaries.
+function trapsIn(line: string): boolean {
+  const at = indexOfFrom(line, "//", 0)
+  if at < 0 { return false }
+  let k = indexOfFrom(line, "traps", at + 2)
+  while k >= 0 {
+    const before = k == 0 || !isWord(line[k - 1])
+    const e = k + 5
+    const afterOk = e >= line.length || !isWord(line[e])
+    if before && afterOk { return true }
+    k = indexOfFrom(line, "traps", k + 1)
+  }
+  return false
+}
+
+function divergesIn(line: string): boolean {
+  const i = skipWs(line, 0)
+  if !startsWithAt(line, "//", i) { return false }
+  return startsWithAt(line, "diverges:", skipWs(line, i + 2))
+}
+
+// Splits at ", " and at ", then " (the spec writes both for one-per-line output).
+function splitCommas(s: string): string[] {
+  const out: string[] = []
+  let start = 0
+  let i = 0
+  while i < s.length {
+    if s[i] == 44 && i + 1 < s.length && s[i + 1] == 32 {
+      out.push(s.slice(start, i))
+      i = i + 2
+      if startsWithAt(s, "then ", i) { i = i + 5 }
+      start = i
+    } else {
+      i = i + 1
+    }
+  }
+  out.push(s.slice(start, s.length))
+  return out
+}
+
+const ONE_PER_LINE = " (one per line)"
+
+// The lines a `// prints` comment claims.
+function printsOf(rest: string): string[] {
+  const v = trim(rest)
+  if endsWith(v, ONE_PER_LINE) {
+    return splitCommas(v.slice(0, v.length - ONE_PER_LINE.length))
+  }
+  const out: string[] = []
+  for piece in split(v, ", then ") {
+    for l in split(piece, "\n") { out.push(l) }
+  }
+  return out
+}
+
+// The examples of one markdown file named `file` (its text `text`) that say what they do: a
+// `// prints`, a `// refused` or a `// traps`. A `// file: <path>` line starts a file of a
+// multi-file example (the last is the entry).
+export function examples(file: string, text: string): Example[] {
+  const out: Example[] = []
+  for f in fences(text) {
+    const prints: string[] = []
+    const refused: string[] = []
+    const warns: string[] = []
+    let traps = false
+    let diverges = false
+    for l in split(f.body, "\n") {
+      const p = after(l, "prints", 0, true)
+      if p is string {
+        for x in printsOf(p) { prints.push(x) }
+      }
+      const r = after(l, "refused", 2, false)
+      if r is string { refused.push(trim(r)) }
+      const w = after(l, "warns", 1, false)
+      if w is string { warns.push(trim(w)) }
+      if trapsIn(l) { traps = true }
+      if divergesIn(l) { diverges = true }
+    }
+    if prints.length == 0 && refused.length == 0 && !traps { continue }
+    const files = splitFiles(f.body)
+    if files.length == 0 {
+      const stem = file.slice(0, file.length - 3)
+      files.push({ name: stem + "_" + toString(f.line) + ".vl", body: f.body })
+    }
+    out.push(
+      {
+        where: file + ":" + toString(f.line),
+        files: files,
+        prints: prints,
+        refused: refused,
+        warns: warns,
+        traps: traps,
+        diverges: diverges,
+        layout: f.layout,
+      },
+    )
+  }
+  return out
+}
+
+// The `// file: <name>` sections of `src`; empty when it has none. A marker is a whole line, its
+// name a run of non-space characters.
+function splitFiles(src: string): ExFile[] {
+  const out: ExFile[] = []
+  const marker = "// file: "
+  let name = ""
+  let bodyStart = 0
+  let lineStart = 0
+  while lineStart <= src.length {
+    let nl = indexOfFrom(src, "\n", lineStart)
+    const last = nl < 0
+    if last { nl = src.length }
+    if startsWithAt(src, marker, lineStart) && !last {
+      const n = src.slice(lineStart + marker.length, nl)
+      if (
+        n.length > 0
+        && indexOfFrom(n, " ", 0) < 0
+        && indexOfFrom(n, "\t", 0) < 0
+      ) {
+        if name != "" {
+          out.push({ name: name, body: src.slice(bodyStart, lineStart) })
+        }
+        name = n
+        bodyStart = nl + 1
+      }
+    }
+    if last { break }
+    lineStart = nl + 1
+  }
+  if name != "" {
+    out.push({ name: name, body: src.slice(bodyStart, src.length) })
+  }
+  return out
+}
+
+// Whether `got` holds each `…`-separated piece of `want`, in order (a trailing `.` of `want` is
+// ignored).
+export function says(want: string, got: string): boolean {
+  let w = want
+  if endsWith(w, ".") { w = w.slice(0, w.length - 1) }
+  let at = 0
+  for raw in split(w, "…") {
+    const piece = trim(raw)
+    if piece.length == 0 { continue }
+    const k = indexOfFrom(got, piece, at)
+    if k < 0 { return false }
+    at = k + piece.length
+  }
+  return true
+}
+
+// The paths `vl fmt` reported it could not parse: `fmt: <path>.vl: parse error` lines of `text`.
+export function fmtParseErrors(text: string): string[] {
+  const out: string[] = []
+  for l in split(text, "\n") {
+    const at = indexOfFrom(l, "fmt: ", 0)
+    if at < 0 { continue }
+    const rest = l.slice(at + 5, l.length)
+    const e = indexOfFrom(rest, ".vl: parse error", 0)
+    if e >= 0 { out.push(rest.slice(0, e + 3)) }
+  }
+  return out
+}
