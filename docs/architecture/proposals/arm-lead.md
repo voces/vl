@@ -56,7 +56,9 @@ The build, one step each:
    reads its destination from them at its node, refusing where the IR's own destination differs.
    A stamp that is stale today is fixed at the stamp producer, not refused at the delivery: a
    generic call's argument is stamped with the instance's closed type, and a folded `??` with its
-   post-fold type (`recordJoinBoxTy`'s producer).
+   post-fold type (`recordJoinBoxTy`'s producer). Where the source has a record arm, each exit
+   that today returns the box unretagged refuses instead: an open or hole type, no ruled arm, a
+   ruled arm stored differently, and a value already retagged at another destination.
 2. **An order-free variant key, and one lead per shared heap or tag.**
    `compiler/emit_variant_sig.vl:variantSig` builds the signature from the row's field order
    today, and `variantTagKey`, `assignTags` and `buildVariantTwins` read it. It becomes the sorted
