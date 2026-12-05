@@ -655,9 +655,6 @@ print(xs.length)  // prints 1
 > scratch locals first. A trap is not an effect here, since an order for trap messages would force
 > every literal through scratch locals.
 
-> Ruling: targets as operands (the receiver, the callee expression, the assignment place):
-> coordinator ruling, 2026-12-05, asked by the STACK lane.
-
 > Why: [E7.2](#e7-2) already reads the place first, and D3756, D18088 and D18090 took receiver-first as
 > their target, so one rule states the order for every target. Narrowing relies on it:
 > [N5.1](narrowing.md#n5-1) ends a fact only for reads after a call, so a narrowed `x.push(f())` or
