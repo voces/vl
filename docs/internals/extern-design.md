@@ -139,6 +139,14 @@ One cost, stated: a program declaring an extern reserves the four-entry print fa
 never prints, because the call lowering hardcodes indices 0..3 for that family. Every host
 provides those already.
 
+A global is imported from the same `extern` namespace as functions and is an ordinary module
+`let`/`const` with no initializer, so lookup, merge, assignment and closures serve it unchanged, and
+every access is on the import, never a snapshot. Only scalars cross, since a GC reference cannot
+reach a browser host. Several units link through a generated facade rather than an `extern … from`
+clause, which would be permanent syntax for one generated-code consumer. `vl run` refuses an extern
+global with no `--extern` value rather than zero-filling it, so a program never reads a value nobody
+set.
+
 ## 4. Who provides them
 
 **(a) A browser loader passes an object under the `extern` key.** The shape, from
@@ -246,8 +254,10 @@ The types are §4(a)'s marshalling: `number` for `i32`/`f32`/`f64`, `bigint` for
 `boolean` is `number` with a doc comment saying it crosses as 0 or 1. A WasmGC value (a `std:fs`
 intrinsic's `u8[]`, an exported function's `string`) is `unknown`. The spread is not decoration:
 an `interface` has no index signature, so `VlImports` is not assignable to `WebAssembly.Imports`
-as it stands. No hand-written `.d.ts` exists for a VL module, and the mapping and the reasons are
-`DECISIONS.md` §"The compiler generates a module's TypeScript host declaration". Pinned by
+as it stands. No hand-written `.d.ts` exists for a VL module. Generating the declaration from the
+tables the import and export sections are written from means it cannot name an import the binary
+lacks or miss one it has. The mapping is the JS-wasm default a host receives with no glue, and there
+is no typed `instantiate`, since a `.d.ts` has no body behind it to keep in step. Pinned by
 `tests/node/dts.ts` (a golden, the binary's own entries, and a host stub that `tsc` type-checks
 and Node runs).
 
@@ -263,7 +273,6 @@ and Node runs).
   `concurrency-design.md` §8 says every import must.
 - **Globals now cross (PL-003(b), 2026-09-22):** `extern let` / `extern const` import a mutable /
   immutable scalar global from this same `extern` namespace, and the entry module's scalar
-  `export let` / `export const` export one. The rules and why are `DECISIONS.md` §"Globals cross
-  the wasm boundary"; the parser mints an ordinary `LetDecl` and `ast.vl`'s `extG*` manifest is
+  `export let` / `export const` export one. §3 gives the rules' reason; the parser mints an ordinary `LetDecl` and `ast.vl`'s `extG*` manifest is
   what turns its cell into an import. **The memory is imported by `--import-memory` (`env.memory`,
   PL-003(a)); no table import exists.**

@@ -87,7 +87,7 @@ const namedAt = new WeakMap<Rec, { name: string; env: Env }>();
 // An imported type's declaring module.
 const tyDefHome = new WeakMap<TyDef, Env>();
 // The record type each record value was last delivered at: the static type a union it reaches
-// next was handed it at (coordinator ruling, DECISIONS.md, D17977).
+// next was handed it at (D17977).
 const deliveredAt = new WeakMap<object, string>();
 // The union binding a record last entered, carried with the value: a function that hands it back
 // unannotated leaves its static type unknown, yet it holds the arm it took there.
@@ -348,13 +348,13 @@ class Brk { label: string | null; v: Val | undefined; constructor(label: string 
 const brkVals = new WeakMap<Stmt[], Val>();
 class Cont { label: string | null; constructor(label: string | null) { this.label = label; } }
 // A bare `as` that failed: the enclosing function returns null (E8.2), or, for a cast selecting a
-// member of a union, the operand itself, the remainder (DECISIONS.md "a union `as` puts its remainder").
+// member of a union, the operand itself, the remainder (E8.6).
 class NullOut { v: Val; constructor(v: Val = null) { this.v = v; } }
 
 // `tree`: an un-annotated `const`'s float constant tree, folded again at each read's use type (E9.1).
 // `init`: an un-annotated binding's initializer, which `staticTy` reads its static type through.
 // `arm`: the arm a record took where it was delivered into this union-typed binding, when that is
-// its static type there or a union binding's it was handed on from (DECISIONS, D17977).
+// its static type there or a union binding's it was handed on from (D17977).
 // `unset`: a `let` with no initialiser not yet assigned, whose read traps (D14360, D16023); a
 // module one is assigned only by a top-level statement (`modUnset`), not by a function it calls.
 type Box = { v: Val; ty: Ty | null; mut: boolean; tree?: Expr; init?: Expr; arm?: string; unset?: boolean; modUnset?: boolean; neverNull?: boolean };
@@ -763,9 +763,8 @@ function isConstTree(e: Expr, env?: Env): boolean {
 }
 
 // A constant tree that may also hold an `if` whose arms are constant trees: a literal join, whose
-// value is a literal whatever its condition, so the tree folds at the width it is used at. DECISIONS:
-// "A numeric literal joined with a typed value adopts its type when it fits (2026-11-15)" and "A
-// literal binding takes its type from its uses" (an f64 meeting an `f32` operand) (4.3, Q9).
+// value is a literal whatever its condition, so the tree folds at the width it is used at
+// (T3.6, T2.5; an f64 meeting an `f32` operand) (4.3, Q9).
 function isJoinTree(e: Expr): boolean {
   if (isConstTree(e)) return true;
   if (e.k === "if") {
@@ -946,7 +945,7 @@ function litArith(op: string, a: Lit, b: Lit, expK: string | null = null): Val {
 }
 
 // `expK` is the numeric destination, when there is one. A constant that does not fit its typed
-// peer computes at a wider destination instead, the peer widened (DECISIONS D3043: an i64
+// peer computes at a wider destination instead, the peer widened (E9.1, D3043: an i64
 // binding, return, argument or operator peer adopts the literal tree).
 function arith(op: string, a: Val, b: Val, expK: string | null = null): Val {
   // A typed count never types the operand (Q8, D16378): an `i64` count shifts an `i32` value by
@@ -1141,7 +1140,7 @@ export class Interp {
 
   // The writes the program text holds into each empty-literal site, resolved through the scopes
   // this run entered: a write in an arm not taken or a closure never called pins its list as an
-  // executed one does (DECISIONS.md, D16047, coordinator ruling 2026-11-30). A body is resolved in
+  // executed one does (T6.1, D16047). A body is resolved in
   // at most its first 32 scopes; a written value that is neither a literal nor a name is not read.
   textPins(): Map<object, Val[]> {
     const found = new Map<object, { v: Val; line: number; key: string }[]>();
@@ -1919,7 +1918,7 @@ export class Interp {
       if (arm) builtAt.set(v, { t: arm, env });
     }
     const r = this.resolve(t, env);
-    // A computed value stored at a `u8` keeps its low 8 bits (DECISIONS.md, D3428).
+    // A computed value stored at a `u8` keeps its low 8 bits (D3428).
     // A sub-word storage type (u8, i8, u16, i16) keeps a stored value's low bits, read back
     // zero- or sign-extended (T1.3).
     if (r.k === "name" && r.name in SUBWORD && typeof v === "number") {
@@ -2292,8 +2291,8 @@ export class Interp {
         } else if (!s.ty) throw new Unsupported("let without type or initialiser");
         const tree = s.kind === "const" && !s.ty && s.e && isConstTree(s.e, env) && (treeHas(s.e, "float", env) || treeHas(s.e, "radix", env)) ? s.e : undefined;
         env.pending.delete(s.name);
-        // A binding that holds only a literal adopts its deliveries' record type (DECISIONS.md "Record
-        // covariance: only a fresh value widens", D3339 (A)), so it is rebuilt in place, unless the
+        // A binding that holds only a literal adopts its deliveries' record type (T4.5,
+        // D3339 (A)), so it is rebuilt in place, unless the
         // checker undid the adoption (`undoneAdoptions`); any other record is held.
         if (v instanceof Rec && (!(s.e && s.e.k === "obj") || undoneAdoptions.has(`${s.line}:${s.name}`))) held.add(v);
         // A list literal binding adopts as a record one does (D3339 (A) applied to lists): its records
@@ -2725,7 +2724,7 @@ export class Interp {
       try {
         // the body's last expression is delivered to the return type, so it is its context
         // A block body returns a value only through `return`; an expression body is its value
-        // (DECISIONS, "A function's block body returns a value only through `return`").
+        // (E13.1).
         if (Array.isArray(d.body)) {
           this.execBlock(d.body, env, d.ret);
           r = VOID;
@@ -3419,7 +3418,7 @@ export class Interp {
       if (radixR && treeHas(e.l, "float") && !radixL) return arith(op, this.eval(e.l, env, null), this.eval(e.r, env, F64_TY));
       if (radixL && treeHas(e.r, "float") && !radixR) return arith(op, this.eval(e.l, env, F64_TY), this.eval(e.r, env, null));
     }
-    // A constant operand takes its typed peer's type as its context (DECISIONS D3043: an operator
+    // A constant operand takes its typed peer's type as its context (E9.1, D3043: an operator
     // peer adopts the literal tree). A constant has no effects, so its side may run second.
     // A shift of a constant by a variable count takes a peer's type as a constant does (Q8).
     const peerTyped = (x: Expr) => isConstTree(x) || (x.k === "bin" && ["<<", ">>", ">>>"].includes(x.op) && isConstTree(x.l));
@@ -3986,7 +3985,7 @@ export class Interp {
         return this.callFn(f, [{ name: null, v: recv, e: null }, ...e.args.map((a) => ({ name: a.name, v: null, e: a.e }))], env, e.line);
       }
       if (box && box.v instanceof Bi && STD_METHOD.has(box.v.name)) return box.v.call([recv, ...this.evalArgs(e.args, env)], this);
-      // Type-bound UFCS (DECISIONS 2026-09-07): with no function in scope, `x.f(..)` on a value of
+      // Type-bound UFCS: with no function in scope, `x.f(..)` on a value of
       // a named type finds `f` in the module that declares the type.
       const home = this.typeHomeFns(recv, name);
       if (home) {
@@ -4161,7 +4160,7 @@ export class Interp {
           const s = a.length > 0 ? this.asI32(a[0], "slice start") : 0;
           const t = a.length > 1 ? this.asI32(a[1], "slice end") : b.length;
           // Byte offsets, clamped as a list slice is. A slice that cuts a code point is legal VL
-          // (DECISIONS: Go-lean strings) but has no exact value here, where a string is text.
+          // (T1.7) but has no exact value here, where a string is text.
           try { return utf8d.decode(b.slice(s, t)); } catch { throw new Unsupported("spec gap: slice inside a code point"); }
         }
         case "includes": return o.includes(a[0] as string);
@@ -4205,8 +4204,7 @@ export class Interp {
     throw new TypeFault("call of " + show(f));
   }
 
-  // DECISIONS.md, "Under `as%`, a literal tree's `>>>` acts at the target's carrier width"
-  // (coordinator, 2026-11-29): under `as%` to an integer target, a literal tree with an operator is
+  // E8.4: under `as%` to an integer target, a literal tree with an operator is
   // computed on exact values within the i64 envelope, and `>>>` shifts the operand's
   // carrier-width pattern and yields that width's unsigned value. Null where `e` is no such tree.
   wrapTree(e: Expr, env: Env, carrier: bigint): bigint | null {
@@ -4327,8 +4325,7 @@ export class Interp {
     // at i64 before an integer cast checks its range
     if (v instanceof Lit && v.radix && (v.radix === 64 || v.wideDec) && k !== "f64" && k !== "f32" && e.mode !== "as%") v = litTo(v, "i64");
     // `as` gives its operand no context: a float constant is its f64 default, which `as f32`
-    // then converts, rounding twice (coordinator ruling, DECISIONS.md "`as` gives its operand
-    // no context").
+    // then converts, rounding twice (E8.1).
     if (v instanceof Lit && v.f !== null && k === "f32") return new Flt(f32Finite(v.f, Math.fround(v.f)), 32);
     // 4.1 / D1890: `as f32` / `as f64` rounds an integer constant to the nearest float, once.
     if (v instanceof Lit && v.i !== null && !v.radix && (k === "f32" || k === "f64")) return k === "f64" ? new Flt(Number(v.i), 64) : new Flt(bigToF32(v.i), 32);
@@ -4477,8 +4474,7 @@ export class Interp {
     if (exp && !(exp.k === "name" && exp.name === "any")) {
       if (wideOther()) return litTo(v as Lit, "i64");
       if (v instanceof Lit && kOther && joinFits(v, kOther)) { try { return litTo(v, kOther); } catch { /* the join */ } }
-      // A destination delivers a runtime arm by its own member (coordinator ruling, DECISIONS.md
-      // "A union destination delivers a join per arm at every position").
+      // A destination delivers a runtime arm by its own member (T3.6).
       return v instanceof Lit ? asJoin(v) : v;
     }
     if (v instanceof Lit) {
@@ -4510,7 +4506,7 @@ export class Interp {
       if (!joinFits(lit, kv)) { const dk = numKind(litDefault(lit))!; if (WIDENS[kv]?.includes(dk)) return toKind(v, dk); }
     }
     // Two runtime numbers of different types join as their union, each keeping its own type
-    // (DECISIONS.md "Runtime numbers of different types join as a union", D3345): no widening.
+    // (T3.6, D3345): no widening.
     return v;
   }
 

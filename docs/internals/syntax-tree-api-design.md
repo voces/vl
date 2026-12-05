@@ -140,9 +140,9 @@ meaning none (`compiler/ast.vl`). Five properties of that arena decide the desig
   template is a `Template` node and not a `+` chain. Byte-exact round trip holds by
   construction: `text(node)` is `source[start(node), end(node))`, and whitespace is simply
   the gap between two tokens. A comment is **attached** to a node by one rule, which the
-  view and the formatter share: a leading comment belongs to the next node on the lines
-  below it, and a trailing comment to the node on its own line. `remove(node)` therefore
-  takes the node's own comments with it and never orphans a neighbour's.
+  view and the formatter share: the comment anchor of
+  [`fmt`](../architecture/fmt.md#the-contract), property 2. `remove(node)` therefore takes
+  the node's own comments with it and never orphans a neighbour's.
 
 * **(b) A lossless green tree emitted by the parser.** This is the Roslyn, rowan and Biome
   model: every token and every piece of trivia is a leaf, trees are immutable and shared,

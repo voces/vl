@@ -33,7 +33,7 @@
   This function REWRITES them. Go draws the same line between `string(b)` and
   `strings.ToValidUTF8`.
 - **One private renderer per module was REFUSED.** `toString` is `std:fmt`'s export as of
-  2026-09-01 (owner ruling, DECISIONS.md), so `std:utf8`, `std:fs` and `std:args` each import
+  2026-09-01 (owner ruling, [spec STD2.3](../../spec/std.md#std2-3)), so `std:utf8`, `std:fs` and `std:args` each import
   it rather than carrying a decimal renderer: one implementation beats smaller output, and
   three copies that must agree about i32 min is exactly the drift that ruling protects
   against. VL has no cross-module dead-code elimination, so an unoptimized module carries all

@@ -318,11 +318,11 @@ cell with `cmp`, §7.1.
 For a **struct** newtype the emitted module is byte-identical to the same program
 with `new` deleted from the declaration. Two DIFFERENT struct newtypes of the
 same shape still share one wasm heap type through the existing structural slot
-dedup (`sTwin`, `DECISIONS.md` "structural slot dedup") — nominal identity is a
+dedup (`sTwin`, [`records`](../architecture/records/README.md#how-it-works)) — nominal identity is a
 checker fact and does not reach the type section.
 
 **This contradicts a forward-compat note and the contradiction is deliberate.**
-`DECISIONS.md:142` and `emit_rep.vl:934` both anticipated that *"a future
+The A14 ruling and `emit_rep.vl:934` both anticipated that *"a future
 nominal/opaque type opts OUT of dedup by injecting its nominal identity into
 `repCanonKey`, giving it a unique key and a private heap type"*. That seam is
 still there and still works, but taking it would make a struct newtype cost a

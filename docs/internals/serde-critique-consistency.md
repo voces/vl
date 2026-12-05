@@ -170,7 +170,7 @@ wrong number.
 graded against the standing bar, and the bar is the repo's constitution.
 
 That omission is not cosmetic, because the one clause call the doc does make is miscategorised
-by the repo's own criterion. D711/D712 (`DECISIONS.md`) settled how to tell a design rule from a
+by the repo's own criterion. D711/D712 settled how to tell a design rule from a
 capability gap: **"ask whether the argument's MEMBERS are inside the domain. If they are, the
 refusal is a capability. If the value has no members in the domain at all, the refusal is the
 domain."**
@@ -437,8 +437,8 @@ names the offending `T`. That is precisely what `serialize<T>` needs, and it ans
 stated worry (*"the checker's errors must be careful to blame the CALL SITE's `T`"*) as a shipped
 mechanism rather than an open problem. The doc should cite it.
 
-**But citing it means inheriting its documented limits**, all in `DECISIONS.md` under *"A REFUSAL
-the checker holds must ride the pin"*:
+**But citing it means inheriting its documented limits**, all under the ruling *"A REFUSAL
+the checker holds must ride the pin"* ([spec T9.1](../spec/types.md#t9-1)):
 
 - It needs `tyHasHole`, not `tyIsHole` (D421) — `serialize<T[]>`, or a `T` reached through a field,
   records no constraint at all under the naive predicate.

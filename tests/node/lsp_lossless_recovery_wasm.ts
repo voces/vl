@@ -6,7 +6,7 @@
 // was missing the editor lost EVERY type diagnostic in the file: squiggles
 // vanished wholesale, and came back only when the syntax was repaired.
 //
-// The stage-1 rule (DECISIONS.md, 2026-09-01) lifts that bail for files whose
+// The stage-1 rule (spec D2.2) lifts that bail for files whose
 // every parse diagnostic is a LOSSLESS recovery — the unbraced-body arm, where
 // the recovered statement is exactly the one the user wrote. This suite asserts
 // it at the surface the LSP actually uses (`wasmChecker.check` / `.lint` /

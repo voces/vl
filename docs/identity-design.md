@@ -5,7 +5,7 @@
 and supersedes the proposal where they differ (P2, P4 and P5 are amended in place). Written
 by the tooling track at the owner's request; this is the language question serde decision D
 split off (`docs/internals/serde-critique-synthesis.md`, OQ-11 in `docs/serde-design.md`),
-and it resolves the half of A15 that `DECISIONS.md` left as "would be `===` or
+and it resolves the half of A15 that the earlier ruling left as "would be `===` or
 `identical(a, b)` — deferred". Every fact below marked **(RUN)** was measured on the live
 seed on 2026-09-01; the rest was examined by three critics and then ruled on.
 
@@ -16,7 +16,8 @@ that? Similar to JS? Or is that a footgun?"*
 ## 0. The ruling
 
 Ten decisions, in the synthesis's order, each as the owner ruled it. Build order and
-acceptance are in `ROADMAP.md` A15; the rationale is in `DECISIONS.md` A15.
+acceptance are in `ROADMAP.md` A15; the rules are
+[spec T4.3](spec/types.md#t4-3), [E3.4](spec/expressions.md#e3-4) and [T7.3](spec/types.md#t7-3).
 
 1. **Spelling: `===` / `!==`.** Kotlin kept `===` with structural `==` and retrofitted
    diagnostics for the value-typed cases; Dart removed it. VL takes Kotlin's route knowing
@@ -206,7 +207,7 @@ the error message pointing at `==`.
 
 ## 5. What the ruling recorded
 
-The A15 remainder in `DECISIONS.md` now reads: identity is spelled `===`/`!==`, reference
+The A15 remainder now reads: identity is spelled `===`/`!==`, reference
 reps only, functions included and `==` on them an error; `Map`/`Set` keys structural and
 `==`-comparable; `IdentityMap`/`IdentitySet` as concrete types satisfying `{[K]: V}`, flat
 scan first, serial when measured. OQ-11 in `docs/serde-design.md` is closed. `ROADMAP.md`

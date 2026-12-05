@@ -7,8 +7,7 @@
 # fixpoint's file name and sha256. Both forms emit the same bytes, so compiling with either is the
 # same; only a tool that measures the seed itself must read the fixpoint. A working seed with no
 # marker is the plain fixpoint. A marker whose fixpoint is missing or whose hash differs is a loud
-# error, never a silent fall back to the working seed (DECISIONS.md, "The published seed is
-# binaryen `-O` without inlining").
+# error, never a silent fall back to the working seed (docs/internals/genesis-design.md).
 fixpoint_seed() {
   local work="$1" mark="$1.optimized" name sum fix got
   if [ ! -f "$mark" ]; then

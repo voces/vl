@@ -1,7 +1,7 @@
 # Identity proposal — critique synthesis
 
 **Status: RULED, 2026-09-01 — all ten §4 decisions taken one at a time; the rulings are
-`docs/identity-design.md` §0 and `DECISIONS.md` A15, the build order `ROADMAP.md` A15.**
+`docs/identity-design.md` §0 and A15 ([spec E3.4](../spec/expressions.md#e3-4)), the build order `ROADMAP.md` A15.**
 Where the owner overrode a recommendation here it is marked `Ruled:` under the item — the
 key-eligibility (5: `==`-comparable, not the Rust field set), the interface (6: the identity
 containers DO satisfy `{[K]: V}`), and functions (7: they compare only by `===`, `==` on
@@ -49,13 +49,13 @@ third's position where it had one.
 | **`===` costs nothing** | — | — | 5: Heap2Local models `ref.eq` precisely (`escapes = false`), folds it and deletes the allocation; 0.43 ns when it survives **(RUN)** | §4.1's worry is closed. Delete it. |
 | **Union of struct arms** | (cannot see) | F1 BLOCKING: box allocated per widening; `u === v` false outside an `is` guard, true inside **(RUN)** | 7: `ref.eq` on the box answers `a === a` false; payload answers true **(RUN)** | `===` on a union compares **payloads**, never boxes — an invariant in P1, not a §4 question. `A \| null` is the `nulvariant` niche (bare `ref null`) and is sound as one `ref.eq`. |
 | **Function values** | 10: `mk(1) == mk(1)` is `false` — `==` on functions is already allocation identity of the env **(RUN)** | F2 BLOCKING: closure struct is per-binding, so `ref.eq` on it disagrees with `==` (`const a = f; const b = f`: `==` true, `ref.eq` false); `ROADMAP.md:1007` says funcrefs admit no `ref.eq` | — | Drop function values from `===` in v1. `==` already gives the useful notion there (table index + `ref.eq` on env). |
-| **Strings** | answers section: "the highest-confidence call in the document" — forbid; 4: the message needs three arms (scalar / string / union) | F10: the message must render the user's spelling (`Id`, not the erased base, `DECISIONS.md:814–825`) | — | `string === string` is a check error. One message template, three arms, rendered at the user's spelling. |
+| **Strings** | answers section: "the highest-confidence call in the document" — forbid; 4: the message needs three arms (scalar / string / union) | F10: the message must render the user's spelling (`Id`, not the erased base) | — | `string === string` is a check error. One message template, three arms, rendered at the user's spelling. |
 | **Serial: lazy** | 6: every GC'd runtime assigns identity hash lazily; eager is what none do | — | 4: eager survives `-O3` as a `global.set` in a loop whose `struct.new` was deleted — the counter advances for objects that never existed; eager +10.9%/+19.4% per allocation, lazy **free** on both sides **(RUN)** | Lazy, 0 = unassigned, one predicted branch at keying. Not a choice — a finding. |
 | **Serial: it is a hash SEED** | 5: bucket compare is `ref.eq`; the serial is HotSpot's 31-bit identity hash, not an identity | F11: under the error model a wrap is a perf event if the bucket compare is `ref.eq`, and must TRAP if serials are compared as identity — say which | 2 and 9: "under `ref.eq`-checked lookup [a wrap] is a correctness-preserving slowdown"; reuse the i32-keyed map rep and `fbI32HashMix` (murmur3 `fmix32`) so the raw-modulo 2048× cliff never exists **(RUN)** | The container hashes the serial and resolves the bucket with `ref.eq`. Never compares serials as identity. Reuses VL's map rep and mix. |
 | **`IdentityMap`/`IdentitySet` are their own types, off the `Map`/`Set` interfaces** | 7: keep the separate type (the only shape where substitution is visible to the checker); adopt `IdentityHashMap`'s disclaimer as a RULE | F9: must not subtype the C2 interfaces (recommended: no, the way C2.2 keeps `Set` off `Mapping`); `Set<T>` is unbuilt, so it is a prerequisite, not a parallel task | 9: implement on the existing i32-keyed map rep | Two names, not a mode parameter. Not subtypes of `{[K]: V}`. `Set<T>` first. |
 | **P3 structural keys need an eligibility rule** | 1: `==` is not reflexive over `f64` (`n == n` false, `0.0 == -0.0` true **(RUN)**) — Rust's model: an `f64` field makes the struct key-ineligible | F3: a struct with a FUNCTION field is `==`-comparable but has no hash (`typecheck.vl:15508`) — exclude by name | 8: a container-bearing key walks its payload on every lookup, 4697× at length 4096, over MUTABLE keys (Java's lost-key bug) — refuse in v1 **(RUN)** | Key-eligible = struct whose fields are transitively `i32`/`i64`/`boolean`/`string`/eligible-struct. No `f64`, no function, no container, no map — each refused by field name. And the mutable-key rule goes in the header. |
 | **The `==` ladder is the key ladder** | 8: the motivating shape (`{v, kids: T[]}`) cannot be asked `==` today | — | — | Filed as **D1017**: the ingredient is a struct-element list at field position. P3's key lowering and `==` must be ONE code path, or the key path inherits every hole the `==` ladder has. |
-| **Doc hygiene** | 2: Swift is not evidence (value-type structs); Kotlin is, with three retrofitted diagnostics. 9: for maps, `===` is the ONLY equality — motivation, not consequence. 10: A15's parenthetical over-promises | F7: `DECISIONS.md:835` "A custom `==` overrides" is stale — `function "=="` is a parse error (D46) | — | §3 cites Kotlin only; A15's sentence is rewritten (§4, decision 9). |
+| **Doc hygiene** | 2: Swift is not evidence (value-type structs); Kotlin is, with three retrofitted diagnostics. 9: for maps, `===` is the ONLY equality — motivation, not consequence. 10: A15's parenthetical over-promises | F7: A15's "A custom `==` overrides" is stale — `function "=="` is a parse error (D46) | — | §3 cites Kotlin only; A15's sentence is rewritten (§4, decision 9). |
 
 ## 2. Where they disagree, and how this document resolves it
 
@@ -84,8 +84,8 @@ alternatives are a hidden field or O(n). That confirms OQ-11's own framing and m
 **2c. P4's cost model — "one field, those types only, fine whole-program".** Three
 independent findings say the price is different from the one quoted:
 
-* **Consistency F4:** injection takes the `repCanonKey` opt-out seam `DECISIONS.md:1242`
-  reserved for opaque types; under the alias ruling (`:814–825`) a `{x: i32}` keyed in one
+* **Consistency F4:** injection takes the `repCanonKey` opt-out seam A14
+  reserved for opaque types; under the alias ruling a `{x: i32}` keyed in one
   file and an unrelated `{x: i32}` elsewhere are ONE row, so either both pay or the serial
   splits the dedup; and `flat` types must be refused by name because the field changes the
   byte layout their contract exposes.
@@ -244,7 +244,7 @@ later. VL is not shipped; the reversal column is what "not shipped" is worth her
    on the env) — two closures from separate calls of one factory are unequal even when
    their captures hold equal values" (measured, not "same closure object", which is also
    inexact: `const a = f; const b = f` are two closure objects and `==` is `true`).
-   `DECISIONS.md:835` "A custom `==` overrides" is deleted (D46). §3 cites Kotlin only.
+   A15's "A custom `==` overrides" is deleted (D46). §3 cites Kotlin only.
    Map `===` moves to the motivation: it is the only map equality VL has.
    **Ruled: all six, in the same PR as this status line.**
 
@@ -269,7 +269,7 @@ later. VL is not shipped; the reversal column is what "not shipped" is worth her
 (Written before the ruling; kept as the recommendation. Where it differs from what was
 ruled — key-eligibility, the interface, functions — `docs/identity-design.md` §0 wins.)
 
-If the recommendations stand, the A15 remainder in `DECISIONS.md` reads: identity is
+If the recommendations stand, the A15 remainder reads: identity is
 spelled `===`/`!==`, one `ref.eq`, over struct / list / map / nullable-of-those and the
 payload of a union of struct arms — never a scalar, a string, a function value or a box;
 `Map`/`Set` struct keys are structural over the key-eligible subset (no `f64`, no function,

@@ -1,6 +1,6 @@
 // `-O`/`-O3` KEEP HOT CALLEES OUT OF RUN-ONCE CODE (lane L8 of
-// `docs/internals/perf-decoder-gap-2026-09.md`; DECISIONS.md, "`-O3` keeps hot callees out of
-// run-once code").
+// `docs/internals/perf-decoder-gap-2026-09.md`;
+// `docs/internals/optimizer-in-vl.md`).
 //
 // V8 tiers a wasm function up to its optimizing compiler only at the function's next call, so
 // code that runs once — the start function, and a `main()` it calls once — stays on the

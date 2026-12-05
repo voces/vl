@@ -124,6 +124,14 @@ let cmtLine: i32[] = []
 let cmtTrailing: i32[] = []
 let cmtCursor = 0
 
+// A trailing comment belongs to the statement that ends in the gap between the code it
+// follows and the comment itself (only spaces, tabs and `;` between them). `cmtHeld[k]` says
+// some statement does, and that statement alone places it (`attachHeld`); a line printer
+// never takes a held comment. `cmtDone[k]` marks one placed out of cursor order.
+let cmtHeld: boolean[] = []
+const TRAIL_MARK = "\u{1}"
+let cmtDone: boolean[] = []
+
 // Per-line start offsets, indexed by 1-based line, so an offset → line lookup is
 // a scan over this small table. Rebuilt by `fmtSetSource`.
 let lineStart: i32[] = []
@@ -147,6 +155,8 @@ export function fmtResetComments() {
   cmtLine = []
   cmtTrailing = []
   cmtCursor = 0
+  cmtHeld = []
+  cmtDone = []
   return 0
 }
 
@@ -160,6 +170,8 @@ export function fmtAddComment(
   cmtStart.push(start)
   cmtLine.push(line)
   cmtTrailing.push(trailing)
+  cmtHeld.push(false)
+  cmtDone.push(false)
   return 0
 }
 
@@ -351,6 +363,7 @@ function markVerbatim(start: i32, stop: i32) {
 
 // Whether comment `k` lies inside a recorded verbatim span (already emitted).
 function commentCovered(k: i32) {
+  if cmtDone[k] { return true }
   let i = 0
   while i < vbStart.length {
     if cmtStart[k] >= vbStart[i] && cmtStart[k] < vbStop[i] { return true }
@@ -406,10 +419,14 @@ function emitLeadingComments(indent: i32, line: i32) {
     // Keep a single source blank line between consecutive own-line comments, so a
     // section header stays separated from the comment that follows it.
     if prev > 0 && cmtLine[cmtCursor] - prev > 1 { fmtEmitRaw("\n") }
-    emitLine(indent, cmtText[cmtCursor])
     prev = cmtLine[cmtCursor]
-    cmtCursor = cmtCursor + 1
-    skipCovered()
+    if trailsOpener(cmtCursor) {
+      emitTrailer(indent, cmtCursor)
+    } else {
+      emitLine(indent, cmtText[cmtCursor])
+      cmtCursor = cmtCursor + 1
+      skipCovered()
+    }
   }
   // …and a blank between the last comment and the code it precedes.
   if prev > 0 && line > 0 && line - prev > 1 { fmtEmitRaw("\n") }
@@ -444,7 +461,7 @@ function peekLeadingCount(line: i32) {
 function trailingOn(line: i32) {
   skipCovered()
   if cmtCursor < cmtText.length {
-    const isTrail = cmtTrailing[cmtCursor] == 1
+    const isTrail = cmtTrailing[cmtCursor] == 1 && !cmtHeld[cmtCursor]
     if isTrail && cmtLine[cmtCursor] == line {
       const t = cmtText[cmtCursor]
       cmtCursor = cmtCursor + 1
@@ -514,16 +531,120 @@ function sliceSpanFallback(start: i32, stop: i32) {
   return rstripWsAll(text)
 }
 
-// Whether any pending comment starts on a line within `[startLine, stopLine]`.
-function commentInSpan(startLine: i32, stopLine: i32) {
-  let i = cmtCursor
-  while i < cmtText.length {
-    const cl = cmtLine[i]
-    if cl < startLine { i = i + 1 }
-    else if cl > stopLine { return false }
-    else { return true }
+// Whether any pending comment starts inside the source from node `a`'s start to node `b`'s
+// end. A comment after `b` trails the construct, so it never stops a collapse.
+function commentInNodes(a: i32, b: i32) {
+  return commentInCharSpan(nodePos(a), nodeEndOf(b))
+}
+
+// Decide `cmtHeld` for every trailing comment from the statement lists under `root`, as
+// folded: a statement holds the comment when its end lies in the comment's gap.
+function markHeldComments(root: i32) {
+  const ends: {[i32]: boolean} = Map()
+  const todo: i32[] = [root]
+  while todo.length > 0 {
+    const ix = todo.pop() ?? -1
+    if ix >= 0 && ix < P.nodes.length {
+      const kids = nodeChildren(ix)
+      let i = 0
+      while i < kids.length {
+        todo.push(kids[i])
+        i = i + 1
+      }
+      const n = nodeAt(ix)
+      if n is Block { markEnds(ends, n.blkStmts) }
+      if n is Program { markEnds(ends, n.progStmts) }
+    }
   }
-  return false
+  let k = 0
+  while k < cmtText.length {
+    if cmtTrailing[k] == 1 {
+      let o = trailGapStart(k)
+      while o <= cmtStart[k] && !cmtHeld[k] {
+        if ends.has(o) { cmtHeld[k] = true }
+        o = o + 1
+      }
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+// An import or extern is recovered from tokens and places its own comment, so it holds none.
+function markEnds(ends: {[i32]: boolean}, stmts: i32[]) {
+  for st in stmts {
+    const e = nodeEndOf(st)
+    const n = nodeAt(st)
+    if e >= 0 && !(n is ImportDecl) && externGlobalLinkOfNode(st) < 0 {
+      ends[e] = true
+    }
+  }
+  return 0
+}
+
+// The offset just past the code trailing comment `k` follows: its start with the spaces,
+// tabs and `;` before it skipped.
+function trailGapStart(k: i32) {
+  let i = cmtStart[k]
+  while (
+    i > 0
+    && (fmtSrc[i - 1] == ' ' || fmtSrc[i - 1] == '\t' || fmtSrc[i - 1] == ';')
+  ) {
+    i = i - 1
+  }
+  return i
+}
+
+// Place the held trailing comment of statement `ix`, if it has one still unplaced. Every
+// printer of a statement ends here, so the comment follows the statement's last token
+// whatever layout the statement took.
+function attachHeld(ix: i32) {
+  const k = trailerAt(nodeEndOf(ix))
+  if k >= 0 && cmtHeld[k] { emitTrailer(0, k) }
+  return 0
+}
+
+// The unplaced trailing comment whose gap holds offset `e` (the end of the code it follows),
+// or -1. It searches rather than reads the cursor, since a hoisted declaration is printed
+// before the comments that precede it in the source.
+function trailerAt(e: i32) {
+  if e < 0 { return -1 }
+  let lo = 0
+  let hi = cmtText.length
+  while lo < hi {
+    const mid = lo + (hi - lo) / 2
+    if cmtStart[mid] < e { lo = mid + 1 } else { hi = mid }
+  }
+  const k = lo
+  if (
+    k >= cmtText.length
+    || cmtTrailing[k] != 1
+    || cmtDone[k]
+    || commentCovered(k)
+  ) {
+    return -1
+  }
+  if trailGapStart(k) > e { return -1 }
+  return k
+}
+
+// Whether trailing comment `k` follows a block's opening `{`.
+function trailsOpener(k: i32) {
+  if cmtTrailing[k] != 1 { return false }
+  const g = trailGapStart(k)
+  return g > 0 && fmtSrc[g - 1] == '{'
+}
+
+// Write trailing comment `k` as a line marked `TRAIL_MARK`, placed right after the line that
+// ends with its anchor token; `joinTrailers` folds it onto that line once the text is whole,
+// which a printer that builds its text as a string cannot do itself.
+function emitTrailer(indent: i32, k: i32) {
+  let gap = " "
+  if gapBefore(cmtStart[k]) >= 2 { gap = "  " }
+  cmtDone[k] = true
+  emitLine(indent, TRAIL_MARK + gap + cmtText[k])
+  skipCovered()
+  return 0
 }
 
 // ── entry ─────────────────────────────────────────────────────────────────────
@@ -547,6 +668,7 @@ export function formatProgram(progRoot: i32) {
     topPrevLine = emitImports()
     fmtBrkVal = Map()
     fmtFoldBreaks(progRoot)
+    markHeldComments(progRoot)
     const stmts: i32[] = []
     let fi = 0
     while fi < root.progStmts.length {
@@ -563,7 +685,39 @@ export function formatProgram(progRoot: i32) {
     flushRemaining(0)
   }
   const text = joinOut()
-  return alignComments(normalizeProgram(text))
+  return alignComments(normalizeProgram(joinTrailers(text)))
+}
+
+// Fold every `TRAIL_MARK` line onto the line before it, the line its comment trails. A marked
+// line with no code line before it (an own-line comment or a blank) stays a line of its own.
+function joinTrailers(text: string) {
+  if !hasMark(text) { return text }
+  const lines = splitLines(text)
+  const out: string[] = []
+  for line in lines {
+    const t = trimWsStart(line)
+    if t.length > 0 && t[0] == '\u{1}' {
+      const body = t.slice(1, t.length)
+      const prev = out.length - 1
+      if prev >= 0 && !isBlankLine(out[prev]) && !isOwnLineComment(out[prev]) {
+        out[prev] = out[prev] + body
+      } else {
+        out.push(line.slice(0, line.length - t.length) + trimWsStart(body))
+      }
+    } else {
+      out.push(line)
+    }
+  }
+  return joinLines(out) + "\n"
+}
+
+function hasMark(text: string) {
+  let i = 0
+  while i < text.length {
+    if text[i] == '\u{1}' { return true }
+    i = i + 1
+  }
+  return false
 }
 
 // `break v` parses as the value's statement followed by the break (`brkHasVal`). The printer
@@ -839,7 +993,9 @@ function emitImports() {
       // reproduced in place — consume them so they are not re-emitted after it
       // (no-op for the reflowed form: no pending comment lies in its span).
       consumeInlineSpan(startLine, endTok.line)
-      emitLine(0, src + trailerSuffix(endTok.line))
+      emitLine(0, src)
+      const tk = trailerAt(endTok.start + endTok.text.length)
+      if tk >= 0 { emitTrailer(0, tk) }
       prevLine = endTok.line
       i = found + 1
     } else {
@@ -1015,23 +1171,24 @@ function joinOut() {
 
 // ── statements ────────────────────────────────────────────────────────────────
 
-// The end index (exclusive) of a maximal run `stmts[from..]` the author wrote on one source
-// line as a `;`-joined sequence, every member a leaf statement. `from + 1` when there is no
-// such run — the next statement is on another line, or is not a leaf.
+// The end index (exclusive) of the run `stmts[from..]` the author wrote on one source line as a
+// `;`-joined sequence, and whether every member is a leaf statement. `from + 1` when the next
+// statement is on another line. A run holding a non-leaf is split at every `;`, never in part.
 function sameLineRunEnd(stmts: i32[], from: i32) {
   const line0 = startLineOf(stmts[from])
-  if line0 == 0 || !isLeafStmt(stmts[from]) { return from + 1 }
+  if line0 == 0 { return from + 1 }
   let j = from + 1
-  let going = j < stmts.length
-  while going {
-    if !isLeafStmt(stmts[j]) || startLineOf(stmts[j]) != line0 {
-      going = false
-    } else {
-      j = j + 1
-      going = j < stmts.length
-    }
-  }
+  while j < stmts.length && startLineOf(stmts[j]) == line0 { j = j + 1 }
   return j
+}
+
+function allLeaves(stmts: i32[], from: i32, to: i32) {
+  let i = from
+  while i < to {
+    if !isLeafStmt(stmts[i]) { return false }
+    i = i + 1
+  }
+  return true
 }
 
 // Emit a sequence of statements at `indent`, preserving a single source blank line between
@@ -1076,17 +1233,17 @@ function emitStatements(stmts: i32[], indent: i32) {
     }
     afterImports = false
     emitLeadingComments(indent, sLine)
-    // Preserve a `;`-joined one-liner: a run of leaf statements the user put on one source
-    // line is re-emitted joined by `; ` IF it fits in the width (else each on its own line).
-    // Bail when a comment sits on that line (a trailing `// …` would be lost) — the per-
-    // statement path below handles it. Never introduce a join across separate source lines.
+    // A `;` run the author wrote on one line stays joined when every member is a leaf, no
+    // comment lies inside it and it fits; otherwise it splits at every `;`. Its trailing
+    // comment is its last statement's. A join is never introduced across lines.
     let grouped = false
     const runEnd = sameLineRunEnd(stmts, i)
-    if runEnd - i >= 2 && !commentInSpan(sLine, sLine) {
+    if runEnd - i >= 2 {
       let joined = ""
-      let ok = true
+      let ok = !commentInNodes(ix, stmts[runEnd - 1])
+        && allLeaves(stmts, i, runEnd)
       let g = i
-      while g < runEnd {
+      while ok && g < runEnd {
         const inner = statementInline(stmts[g], indent)
         if hasNewline(inner) { ok = false }
         if g > i { joined = joined + "; " }
@@ -1095,16 +1252,17 @@ function emitStatements(stmts: i32[], indent: i32) {
       }
       if ok && indent * 2 + dispWidth(joined) <= fmtWidth {
         emitLine(indent, joined)
+        attachHeld(stmts[runEnd - 1])
       } else {
-        // The one-liner is over the width (or an item went multi-line): expand the whole
-        // run to one statement per line — never a partial regroup of the tail.
+        // A run that cannot stay one line splits at every `;`, never a partial regroup.
         let e = i
         while e < runEnd {
           emitStatement(stmts[e], indent)
           e = e + 1
         }
       }
-      prevLine = sLine
+      prevLine = stopLineOf(stmts[runEnd - 1])
+      if prevLine == 0 { prevLine = sLine }
       i = runEnd
       grouped = true
     }
@@ -1165,6 +1323,7 @@ function emitStatement(ix: i32, indent: i32) {
   } else {
     emitExpressionStatement(ix, indent)
   }
+  attachHeld(ix)
   return 0
 }
 
@@ -1516,7 +1675,7 @@ function emitIf(ix: i32, node: IfStmt, indent: i32) {
   if didChain { return 0 }
   // Every branch renders braced — a branch parsed from the bare single-statement sugar (a
   // synthesized one-statement `Block`, `pos < 0`) folds to the same one-line
-  // `if cond { stmt }` a braced source does. There is no `then` spelling (DECISIONS.md).
+  // `if cond { stmt }` a braced source does. There is no `then` spelling (spec S4.1).
   const oneLine = collapseSingleIf(ix, node, indent)
   if oneLine.length > 0 {
     emitLine(indent, oneLine)
@@ -1587,8 +1746,7 @@ function inlineBlockBody(blockIx: i32, indent: i32) {
   const n = nodeAt(blockIx)
   return if n is Block {
     const sl = startLineOf(blockIx)
-    const el = stopLineOf(blockIx)
-    if sl > 0 && commentInSpan(sl, el) { return "" }
+    if sl > 0 && commentInNodes(blockIx, blockIx) { return "" }
     const st = n.blkStmts
     if st.length == 0 { return "{}" }
     // A multi-statement body inlines only when the author wrote every statement on the
@@ -1678,7 +1836,7 @@ function emitIfChain(ix: i32, node: IfStmt, indent: i32) {
   // is a single simple statement whose `if c { x }` line fits, render one clause per line.
   // The parser accepts `else` on a new line, so this round-trips; otherwise fall through to
   // the block layout below.
-  if !commentInSpan(startLineOf(ix), stopLineOf(ix)) {
+  if !commentInNodes(ix, ix) {
     const clauseLines: string[] = []
     let ok = true
     let q = 0
@@ -1703,6 +1861,14 @@ function emitIfChain(ix: i32, node: IfStmt, indent: i32) {
       const eln = "else " + eb
       if eb.length == 0 || indent * 2 + dispWidth(eln) > fmtWidth { ok = false }
       clauseLines.push(eln)
+    }
+    // A chain the author wrote on one line stays on one line when it fits, as a `;` run does.
+    if ok && startLineOf(ix) > 0 && startLineOf(ix) == stopLineOf(ix) {
+      const one = joinClauses(clauseLines)
+      if indent * 2 + dispWidth(one) <= fmtWidth {
+        emitLine(indent, one)
+        return true
+      }
     }
     if ok {
       let r = 0
@@ -1739,6 +1905,15 @@ function emitIfChain(ix: i32, node: IfStmt, indent: i32) {
   }
   closingBrace(indent, stopLineOf(ix))
   return true
+}
+
+function joinClauses(clauses: string[]): string {
+  let one = ""
+  for c in clauses {
+    if one.length > 0 { one = one + " " }
+    one = one + c
+  }
+  return one
 }
 
 // ── function declarations ─────────────────────────────────────────────────────
@@ -2367,27 +2542,11 @@ function unary(_ix: i32, node: Unary, indent: i32, column: i32) {
       }
     }
   }
-  let operand = expr(node.unArg, indent, column)
-  if node.unOp == "!" && node.unArg >= 0 {
-    const a = nodeAt(node.unArg)
-    let needs = false
-    match a {
-      BinExpr => {
-        if a.binOp != "=" { needs = true }
-      }
-      IsExpr => {
-        needs = true
-      }
-      // Every other operand binds tighter than `!`.
-      NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | Call | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => {}
-    }
-    if needs { operand = "(" + operand + ")" }
-  }
-  // `- -x` printed tight would lex as the decrement `--x`, and `- -x` with a space would
-  // continue the line above when it leads a statement, so the inner operand is parenthesised.
-  if node.unOp == "-" && operand.slice(0, 1) == "-" {
-    return "-(" + operand + ")"
-  }
+  // A source parenthesis is a `Paren` node and prints itself; the printer adds none, since the
+  // operand it parsed binds as written (`!x is T` is `!` over the guard).
+  const operand = expr(node.unArg, indent, column)
+  // `- -x` printed tight would lex as the decrement `--x`; the space keeps the source's tokens.
+  if node.unOp == "-" && operand.slice(0, 1) == "-" { return "- " + operand }
   return node.unOp + operand
 }
 

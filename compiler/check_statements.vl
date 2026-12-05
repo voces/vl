@@ -1172,7 +1172,7 @@ export function checkLetDeclNodeIn(n: LetDecl, ix: i32) {
     }
   }
   // A read before the first write takes the initialiser's `null`, not the hole a later write
-  // fills in place (DECISIONS.md, "A read of a `let` takes its most recent write's type").
+  // fills in place (spec N4.1).
   if annot < 0 && isNullTy(initTy) && n.letKw == "let" {
     noteNarShadow(ix, NAR_KIND_ASG)
     narLayerNote(ix, T.frames.length - 1, initTy)
@@ -1470,6 +1470,13 @@ export function checkIfStmtNode(ix: i32) {
   const savedTails: boolean[] = []
   let cur = ix
   let elseRes = TY_VOID
+  // A link whose test is always true at the pin leaves every later link dead, and when it and
+  // every link before it exit, the rest of the block.
+  let chainDead = false
+  let chainOuter = false
+  let chainD0 = 0
+  let allExit = true
+  let restDead = false
   while cur >= 0 {
     const c = nodeAt(cur)
     const at = cur
@@ -1477,10 +1484,17 @@ export function checkIfStmtNode(ix: i32) {
     if c is IfStmt {
       const head = checkIfHead(c, at)
       frames.push(head)
+      allExit = allExit && head.thenExits
+      if head.elseDead && !chainDead && allExit { restDead = true }
       // A discarded chain discards every link and arm under it.
       if c.ifElse >= 0 && valDiscarded(at) { markValDiscard(c.ifElse) }
       if c.ifElse >= 0 {
         if nodeAt(c.ifElse) is IfStmt {
+          if head.elseDead && !chainDead {
+            chainDead = true
+            chainOuter = elabCapDeadEnter()
+            chainD0 = T.diags.length
+          }
           // A link of literals beside a literal-union then arm types as that union (D4037).
           seedJoinWant(c.ifElse, linkOwnLitUnion(at, head.thenTy, c.ifElse))
           // `checkNode`'s entry for the inner link; an `if` is a tail-spine node.
@@ -1501,6 +1515,7 @@ export function checkIfStmtNode(ix: i32) {
       }
     }
   }
+  if chainDead { elabCapDeadLeave(chainOuter, chainD0) }
   const savedOnTail = ifChainOnFnTail
   ifChainOnFnTailSet(ifChainSpine)
   const savedVloOn = vloMemoOn
@@ -1521,6 +1536,7 @@ export function checkIfStmtNode(ix: i32) {
   vloMemoSet(savedVlo)
   ifChainOnFnTailSet(savedOnTail)
   ifChainSpineSet(savedChainSpine)
+  if restDead { elabCapDeadRestSet(true) }
   return res
 }
 
@@ -1806,10 +1822,8 @@ function checkIfHead(n: IfStmt, ix: i32): IfChk {
   // marked (D1972): the post-guard leg and the `else if` hand-up ask the
   // same predicate.
   const thenExits = stmtAlwaysExits(n.ifThen)
-  // A test always true at the pin leaves its `else` arm dead, and when its arm always exits
-  // and it has none, the rest of the block.
+  // A test always true at the pin leaves its `else` arm dead (`checkIfStmtNode` decides the rest).
   const elseDead = if condNot { negElseDead } else { elabCapLive() && elabCapAlwaysTests > rwA0 }
-  if elseDead && thenExits && n.ifElse < 0 { elabCapDeadRestSet(true) }
   if guardedRet { guardAltStackPop() }
   retTailPosSet(false)
   const thenTy = blockTailTy
@@ -2201,7 +2215,7 @@ function listReadTyped(bound: i32, ix: i32): boolean {
 }
 
 // Pins an open list the `for` loop at `lp` walks to the annotated type its element variable is
-// read into (DECISIONS.md "No default type"), so the variable binds there.
+// read into (spec T6.1), so the variable binds there.
 function forInPinFromTypedRead(lp: i32, iterTy: i32) {
   if !unresolvedHole(iterTy) { return 0 }
   const dl = cwLoopVarTypedLet(lp)
@@ -2296,7 +2310,7 @@ function coalDefaultObjTy(o: ObjLit): i32 {
 
 // Pins the open key and value of read-only map or set `bound`, bound by `let` `ix`, to the type
 // the annotated `let` a key or value read is delivered to names (`cwMapReadTypedLet`), before the
-// declaration default settles what stays open (DECISIONS.md "No default type").
+// declaration default settles what stays open (spec T6.1).
 function mapPinFromTypedReads(bound: i32, ix: i32) {
   const t = tyAt(bound)
   if !(t is TyMap) { return 0 }

@@ -93,8 +93,8 @@ census and §6.6 match on the node-input count (77).
 
 Graded by input:
 
-- **Node input (77): mostly BY DESIGN under an existing ruling.** DECISIONS.md §"How step 7's
-  classifier half finishes" rules that a read's row is the emitter's own storage, and every other
+- **Node input (77): mostly BY DESIGN under an existing ruling.** The ruling "How step 7's
+  classifier half finishes" says that a read's row is the emitter's own storage, and every other
   node's is its rep's. `structIndexOfExpr` is that shape already: storage first, then
   `structIndexOfRep` (#7069, `2026-11-10-step7-struct-index-of-expr.md`). The `*Store` arms it
   dispatches to are its own body split up. What is left to grade is a node producer that is neither

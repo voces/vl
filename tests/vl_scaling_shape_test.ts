@@ -2412,8 +2412,8 @@ const genLiteralChain = (n: number): string => {
   return o.join("\n") + "\n";
 };
 
-// The flow-narrowing join at an `if` (DECISIONS.md, "Flow narrowing: per-path facts meet at
-// joins") folds the ledger rows of its own subtree once, and hands its enclosing join one
+// The flow-narrowing join at an `if` (spec N4.2)
+// folds the ledger rows of its own subtree once, and hands its enclosing join one
 // summary row per key. Two GROWTH pairs, `n` against `n/4`, so linear reads 4 and quadratic 16:
 // `n` sequential joins of one name in one function, and joins nested `n` deep. Sequential reads
 // 3.98. Nested reads 5.26 and is super-linear in DEPTH, not size: a write walks the name's

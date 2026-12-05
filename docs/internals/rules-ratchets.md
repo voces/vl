@@ -20,7 +20,7 @@ each rule is in [`working-rules-evidence.md`](working-rules-evidence.md), under 
   PR owns with `--write-baseline` from a fixpoint seed plus one line in
   `scripts/self-compile-ledger.txt` (fuel, commit, PR, mechanism); a baseline the ledger's last line
   does not name reds. The coordinator rules on a drift refresh; past **+3%** cumulative it first
-  attributes the rise to PRs by measurement and names that in the line (`merge-queue.md` §Fuel drift).
+  attributes the rise to PRs by measurement and names that in the line ("Fuel drift", below).
 * **Architecture ratchets are gated against a measured base:** `scripts/arch-ratchets-check.sh`
   (the gate's `arch ratchets` row) runs HEAD's counters (`scripts/arch-ratchets.vl`) over the
   change's base and over its tree: `hole*` functions, `inferQuiet` references, IR decline templates,
@@ -101,3 +101,88 @@ Why: [evidence](working-rules-evidence.md#table-read).
   `vl check compiler --severity info` names the blocks.
 
 Why: [evidence](working-rules-evidence.md#comments).
+
+## Architecture ratchets
+
+`scripts/arch-ratchets-check.sh` (the gate's `arch ratchets` row, and CI's `checks` job) holds
+counts that may only fall against the same counts measured at the change's base: HEAD's counters
+over the merge-base's tree (a master push: its own first parent, so a rise two merged PRs make
+together reds the commit that made it; a stacked PR: the merge-base with its base branch, so the
+parent's rises and entries stay the parent's, coordinator ruling 2026-12-05 after #11870 and #11862). There is no committed baseline (coordinator ruling,
+2026-12-05: the conflict source was one shared committed line every compiler PR rewrote, and
+measuring the base removes it by construction). Beside the review's five retirement
+counts, it makes the soundness review's freeze mechanical (coordinator ruled, 2026-11-30, after
+#11077 raised the late tag rows 289 to 299 and added about 215 lines to the frozen files):
+
+- the function count of each P1-frozen file: `check_fn_tag.vl`, `emit_elab.vl` and `emit_mono.vl`,
+  and of `recFreshConvert*` functions anywhere in `compiler/`;
+- the rows of `scripts/late-tags-baseline.txt`;
+- I1a's three old type producers, read outside INST's one reader: `nodeTyIx*`, `elab*TyAt` and
+  `monoRecheckDepth` references in `compiler/`. Exception: the INST L2 solver (ARROW-2), +2 on
+  `nodeTyIx*`, coordinator ruling 2026-12-03; its reads funnel through `arrowTyAt` in
+  `compiler/arrow_sites.vl`, so INST's one reader replaces a single call.
+
+**A PR may raise one only when its body names the clause-1 row it closes**, and its own
+`scripts/ratchet-ledger.d/<branch>.txt` entry names the row and the exact rise. A fall needs
+nothing.
+
+**Compiler code lines** (coordinator ruled, 2026-12-04): the same run counts the non-blank,
+non-`//` lines of `compiler/*.vl`, in total and for `check_fn_tag.vl`, `emit_elab.vl`,
+`emit_mono.vl`, `check_calls.vl`, `check_operators.vl`, `wasmEmit.vl`, `ir_build.vl` and
+`ir_lower.vl`. A rise lands only with an entry the PR adds in `scripts/ratchet-ledger.d/<branch>.txt`
+(`compiler-lines<TAB>+delta<TAB>plan step<TAB>+A/-D<TAB>what it retires`, the plan step from
+`soundness-architecture-review-2026-11-30.md` §5.1); one such entry covers the per-file rows, and an
+entry whose row did not rise reds. The orchestrator folds merged entries into
+`scripts/compiler-lines-ledger.txt` (`scripts/ratchet-ledger-fold.sh`), so no lane appends to a
+shared file.
+
+**`legacy-emit-lines` may only fall, with no ledger** (coordinator ruled, 2026-12-04): the code
+lines of `wasmEmit.vl` and every `emit_*.vl` but the ones the IR path owns (the `emit_plan_*`
+layer both emitters read, `emit_inst_key.vl`, `emit_dts.vl`, and `emit_rep.vl`, the type-to-rep
+reader, moved by a coordinator ruling on 2026-12-04 as a reclassification, not a deletion). New
+semantics belong in `ir_*.vl`. `ir-build-legacy-imports` counts only names from `wasmEmit.vl` and
+the legacy `emit_*.vl`, so an import from an `IR_OWNED` file is not a legacy import.
+An entry for this row is refused. Both sets are explicit lists in the script
+(`LEGACY_EMIT`, `IR_OWNED`): a `compiler/emit_*.vl` in neither fails the run until it is
+classified, and moving a file between them needs a coordinator ruling named in the PR body.
+
+**Phase state** (L5): the same run reads `scripts/phase-state-census.vl -- --tsv` at the base and
+the head: `phase-hidden`, `phase-cross` and `phase-surface` in total and per module
+(`phase-<metric>:<file>`, a module the base lacks read as 0). A rise lands with an entry naming the
+total (which covers its modules) or, when a module rose and the total did not, the module's row; the
+entry's mechanism column is the rise's mechanism. This replaced `scripts/phase-state-baseline.txt`
+(coordinator ruling, 2026-12-05, the same reasoning).
+
+## Fuel drift
+
+The per-PR fuel tier grades a candidate against its base master's own L2, so master's accumulated
+drift never reds a batch (coordinator ruling, 2026-11-21, after batches R and U each lost 15 to 25
+minutes to drift reds and three refresh PRs landed in 13 hours). The base's L2 is measured once per
+base tree and cached; `SELF_COMPILE_BASE_FUEL` passes a reading the verifier already took. The
+cumulative rise on `scripts/self-compile-baseline.json` is still printed by every run, and past +3%
+it is reported, not graded: it marks a drift refresh as due.
+
+A per-PR L2 rise past +0.1% is accepted as source growth when the PR shows the same-tree pair
+(its head seed compiling the base tree at the base seed's fuel, within ±0.01%) and attributes the
+rest to source by phase (`self-compile-time.sh --phases`, head on head against base on base). A
+rise the pair does not show is generated-code cost and is graded as before (coordinator ruling,
+2026-11-22; #9441, D17046).
+
+The coordinator rules on a refresh of `scripts/self-compile-baseline.json` that names no single
+mechanism. Its `scripts/self-compile-ledger.txt` line gives the PR range and the cumulative rise
+since the last attributed baseline. Under +3% cumulative the refresh is routine. Past +3% it first
+attributes the rise by measurement: the top contributing PRs, each with its fuel delta, each
+accepted with its reason or sent back to its lane to cut. The line names that attribution. The
+current reference is the 103.94G line (#9283), a coordinator ruling at +3.18% on the 100.73G
+reference (#9194). A ledger line names the owner only for a ruling the owner made. Existing ledger
+lines are not edited.
+
+**Each master commit's fuel is recorded after merge** (coordinator ruling, 2026-12-05, after the
+drift between #11583 and #11786 was found partly unsplittable): `master-fast`'s `fuel-record` job
+(`scripts/fuel-record.sh`) measures the commit's self-compile at its plain fixpoint and posts commit
+status `self-compile-fuel` with the reading and its delta on the nearest recorded first-parent
+ancestor, plus a run-summary line. A coalesced range that rose past 0.3% is bisected, each midpoint
+measured and posted, so a merge race or a pull request whose ci-cost had no base master can no
+longer hide a share. It never reds: the per-PR tier above stays the only grade, and the statuses
+are what a refresh's attribution reads first (`scripts/fuel-series.sh <from> [to]` prints them as
+ledger rows).
