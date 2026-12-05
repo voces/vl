@@ -1,0 +1,140 @@
+// scripts/sweep-train.sh decides which READY PRs form a Sweep train and what a train's result
+// means for each member; the workflow only builds, dispatches and posts statuses. Each case feeds
+// synthetic rows and reads the decision lines, so nothing is dispatched or posted here.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { join, trim } from "std:str"
+import { env, runIn, scratchDir } from "../vl/support/harness"
+
+type Res = { code: i32, out: string }
+
+function script(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4) + "/scripts/sweep-train.sh"
+}
+
+function sh(cmd: string): Res {
+  const r = runIn(scratchDir("sweep-train"), ["sh", "-c", cmd])
+  return {
+    code: r.code,
+    out: trim(decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr)),
+  }
+}
+
+// `admit` over `rows` (`<pr> <sha> <ci> <needed> <solo>`), with `vars` set.
+function admit(vars: string, rows: string[]): string {
+  const r = sh(
+    "printf '"
+      + join(rows, "\\n")
+      + "\\n' | "
+      + vars
+      + " bash '"
+      + script()
+      + "' admit",
+  )
+  if r.code != 0 { fail("admit exited \{r.code}: " + r.out) }
+  return r.out
+}
+
+function run(args: string): Res { return sh("bash '" + script() + "' " + args) }
+
+function expect(got: string, want: string, what: string) {
+  if got != want {
+    fail(what + "\n  want [" + want + "]\n  got  [" + got + "]")
+  }
+}
+
+it("sweep train: a train takes green, reaching PRs in PR-number order", () => {
+  expect(
+    admit(
+      "",
+      [
+        "12 aa success true false",
+        "9 bb success true false",
+        "15 cc failure true false",
+        "20 dd success false false",
+      ],
+    ),
+    "wait 15 its own CI is not green on cc\npass 20 dd\ntrain 9:bb 12:aa",
+    "admission",
+  )
+})
+
+it("sweep train: a full train leaves the rest for the next one", () => {
+  expect(
+    admit(
+      "CAP=2",
+      ["1 a success true false", "2 b success true false", "3 c success true false"],
+    ),
+    "wait 3 the train is full (2)\ntrain 1:a 2:b",
+    "the cap",
+  )
+})
+
+it("sweep train: while a train is in flight no other train forms", () => {
+  expect(
+    admit("LIVE=1", ["1 a success true false", "2 b success true false"]),
+    "wait 1 a train is in flight\nwait 2 a train is in flight",
+    "one train in flight",
+  )
+})
+
+it("sweep train: a solo PR rides alone, in its turn", () => {
+  expect(
+    admit("", ["12 aa success true false", "8 ee success true true"]),
+    "wait 12 #8 rides alone\ntrain 8:ee",
+    "the lowest PR is solo",
+  )
+  expect(
+    admit("", ["12 aa success true false", "14 ee success true true"]),
+    "wait 14 rides alone, after the PRs before it\ntrain 12:aa",
+    "a solo PR behind others waits",
+  )
+})
+
+it(
+  "sweep train: green proves every member; red splits until one PR is left",
+  () => {
+    expect(
+      run("outcome green 1:a 2:b").out,
+      "success 1 a\nsuccess 2 b",
+      "green",
+    )
+    expect(
+      run("outcome red 1:a 2:b 3:c").out,
+      "split 1:a 2:b\nsplit 3:c",
+      "red of three",
+    )
+    expect(run("outcome red 1:a").out, "failure 1 a isolated", "red of one")
+  },
+)
+
+it(
+  "sweep train: a red whole with two green halves fails every member as an interaction",
+  () => {
+    expect(
+      run("interaction red green green 1:a 2:b").out,
+      "failure 1 a interaction with #2\nfailure 2 b interaction with #1",
+      "interaction",
+    )
+    expect(
+      run("interaction red red green 1:a 2:b").out,
+      "",
+      "a red half settles itself",
+    )
+    expect(
+      run("interaction green green green 1:a 2:b").out,
+      "",
+      "a green whole",
+    )
+  },
+)
+
+it(
+  "sweep train: control — a result that is neither green nor red is refused",
+  () => {
+    const r = run("outcome cancelled 1:a")
+    if r.code != 2 { fail("want exit 2, got \{r.code}: " + r.out) }
+  },
+)
