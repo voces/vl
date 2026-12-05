@@ -1,0 +1,393 @@
+// docs/architecture/spec-coverage.md maps each rule anchor of docs/spec/ to the mechanism that
+// implements it. `faults` reads the chapters, the page, the architecture README and the proposals
+// list and names every disagreement: a rule with no row or two, a row for a rule the spec lost, a
+// status its mechanism's home does not allow (owned and partial need a level-1 page, planned a
+// proposal, unowned a page or an id under To propose, review the std review), a row whose link
+// is not its id's page, a To-propose id that already has a page, and a by-mechanism index that
+// lists other rules than the rows. The tree must have none, and each control below must.
+
+import { fail, it } from "std:test"
+import { IoError, listDir, readTextFile } from "std:fs"
+import {
+  endsWith,
+  indexOfFrom,
+  join,
+  replace,
+  split,
+  startsWith,
+  trim,
+} from "std:str"
+import { toString } from "std:fmt"
+import { env } from "../vl/support/harness"
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+function text(path: string): string {
+  const t = readTextFile(path)
+  if t is IoError { fail("could not read " + path) }
+  return t
+}
+
+type Chapter = { name: string, text: string }
+
+type Tree = {
+  chapters: Chapter[],
+  page: string,
+  readme: string,
+  proposals: string[],
+}
+
+// The text between the first `open` at or after `from` and the next `close`, or "" with none.
+function between(s: string, open: string, close: string, from: i32): string {
+  const a = indexOfFrom(s, open, from)
+  if a < 0 { return "" }
+  const b = indexOfFrom(s, close, a + open.length)
+  if b < 0 { return "" }
+  return s.slice(a + open.length, b)
+}
+
+// `chapter#anchor` for every rule anchor `<a id="t4-6"></a>**`; a section anchor has no dash.
+function specRules(t: Tree): string[] {
+  const out: string[] = []
+  for ch in t.chapters {
+    let at = 0
+    while true {
+      const k = indexOfFrom(ch.text, "<a id=\"", at)
+      if k < 0 { break }
+      const e = indexOfFrom(ch.text, "\"></a>**", k)
+      const q = indexOfFrom(ch.text, "\"", k + 7)
+      if e >= 0 && e == q {
+        const id = ch.text.slice(k + 7, e)
+        if id.includes("-") { out.push(ch.name + "#" + id) }
+      }
+      at = k + 7
+    }
+  }
+  return out
+}
+
+// Each level-1 mechanism id the README table links outside proposals/, with its page.
+type Page = { id: string, path: string }
+
+function builtPages(readme: string): Page[] {
+  const out: Page[] = []
+  for line in split(readme, "\n") {
+    if !startsWith(line, "| [`") { continue }
+    const id = between(line, "[`", "`]", 0)
+    const path = between(line, "`](", ")", 0)
+    if id != "" && path != "" && !startsWith(path, "proposals/") {
+      out.push({ id: id, path: path })
+    }
+  }
+  return out
+}
+
+function builtPath(pages: Page[], id: string): string {
+  for p in pages {
+    if p.id == id { return p.path }
+  }
+  return ""
+}
+
+function has(xs: string[], x: string): boolean {
+  for y in xs {
+    if y == x { return true }
+  }
+  return false
+}
+
+type Row = { key: string, mech: string }
+
+// The rule anchors a by-mechanism index line names, as `chapter#anchor`.
+function specLinks(cell: string): string[] {
+  const out: string[] = []
+  let at = 0
+  while true {
+    const k = indexOfFrom(cell, "../spec/", at)
+    if k < 0 { break }
+    const h = indexOfFrom(cell, ".md#", k)
+    const e = indexOfFrom(cell, ")", h)
+    if h < 0 || e < 0 { break }
+    out.push(cell.slice(k + 8, h) + "#" + cell.slice(h + 4, e))
+    at = e
+  }
+  return out
+}
+
+function sameSet(a: string[], b: string[]): boolean {
+  if a.length != b.length { return false }
+  for x in a {
+    if !has(b, x) { return false }
+  }
+  return true
+}
+
+function faults(t: Tree): string[] {
+  const out: string[] = []
+  const rules = specRules(t)
+  const built = builtPages(t.readme)
+  const toPropose: string[] = []
+  const rows: Row[] = []
+  const indexLines: string[] = []
+  let section = ""
+  for line in split(t.page, "\n") {
+    if startsWith(line, "## ") {
+      section = line
+      continue
+    }
+    if section.includes("to-propose") && startsWith(line, "| `") {
+      toPropose.push(between(line, "| `", "`", 0))
+    } else if (
+      section.includes("by-mechanism")
+      && startsWith(line, "| ")
+      && line.includes("../spec/")
+    ) {
+      indexLines.push(line)
+    } else if (
+      section.includes("id=\"rules\"")
+      && startsWith(line, "| [")
+      && line.includes("](../spec/")
+    ) {
+      const cells = split(line, " | ")
+      if cells.length != 3 {
+        out.push(
+          "a rule row with " + cells.length.toString() + " cells: " + line,
+        )
+        continue
+      }
+      const link = specLinks(cells[0])
+      const key = if link.length == 1 { link[0] } else { "?" }
+      const cell = cells[1]
+      const status = trim(cells[2].replace("|", ""))
+      const id = between(cell, "`", "`", 0)
+      const target = between(cell, "](", ")", 0)
+      const proposal = id != "" && has(t.proposals, id)
+      const known = id != "" && builtPath(built, id) != ""
+      if !has(rules, key) {
+        out.push(key + ": a row for a rule the spec no longer has")
+      }
+      let ok = false
+      if status == "review" {
+        ok = cell.includes("std-api-review.md")
+      } else if status == "planned" {
+        ok = proposal
+      } else if status == "unowned" {
+        ok = known || proposal || has(toPropose, id)
+      } else if status == "owned" || status == "partial" {
+        ok = known
+      } else {
+        out.push(key + ": unknown status \"" + status + "\"")
+      }
+      if !ok {
+        out.push(key + ": status " + status + " with mechanism " + cell)
+      }
+      if target != "" && !startsWith(target, "#") && status != "review" {
+        const want = if proposal { "proposals/" + id + ".md" } else { builtPath(built, id) }
+        if target != want {
+          out.push(
+            key + ": `" + id + "` links to " + target + ", not its page " + want,
+          )
+        }
+      }
+      rows.push(
+        { key: key, mech: if status == "review" { "std-review" } else { id } },
+      )
+    }
+  }
+  for id in toPropose {
+    if builtPath(built, id) != "" || has(t.proposals, id) {
+      out.push(
+        id + ": has a page, so it leaves To propose and its rows link the page",
+      )
+    }
+  }
+  for r in rules {
+    let n = 0
+    for row in rows {
+      if row.key == r { n = n + 1 }
+    }
+    if n != 1 { out.push(r + ": " + n.toString() + " coverage rows") }
+  }
+  // The by-mechanism index lists, for each mechanism, exactly the rules its rows give it.
+  const mechs: string[] = []
+  for row in rows {
+    if !has(mechs, row.mech) { mechs.push(row.mech) }
+  }
+  for line in indexLines {
+    const head = split(line, " | ")[0]
+    const m = if head.includes("std-api-review.md") { "std-review" } else { between(head, "`", "`", 0) }
+    if !has(mechs, m) { mechs.push(m) }
+  }
+  for m in mechs {
+    const fromRows: string[] = []
+    for row in rows {
+      if row.mech == m { fromRows.push(row.key) }
+    }
+    let fromIndex: string[] = []
+    for line in indexLines {
+      const cells = split(line, " | ")
+      const head = cells[0]
+      const im = if head.includes("std-api-review.md") { "std-review" } else { between(head, "`", "`", 0) }
+      if im == m && cells.length > 1 { fromIndex = specLinks(cells[1]) }
+    }
+    if !sameSet(fromRows, fromIndex) {
+      out.push(
+        "by-mechanism index for "
+          + m
+          + " disagrees with the rule rows: rows "
+          + join(fromRows, " ")
+          + "; index "
+          + join(fromIndex, " "),
+      )
+    }
+  }
+  return out
+}
+
+// The checkout's tree: every chapter of docs/spec/ (so a new chapter is covered unedited).
+function tree(): Tree {
+  const r = root()
+  const names = listDir(r + "/docs/spec")
+  if names is IoError { fail("could not list docs/spec") }
+  const chapters: Chapter[] = []
+  for n in names {
+    if (
+      !endsWith(n, ".md")
+      || n == "README.md"
+      || n == "OPEN-QUESTIONS.md"
+      || n == "REFERENCE-LANGUAGES.md"
+    ) {
+      continue
+    }
+    chapters.push(
+      { name: n.slice(0, n.length - 3), text: text(r + "/docs/spec/" + n) },
+    )
+  }
+  const props = listDir(r + "/docs/architecture/proposals")
+  if props is IoError { fail("could not list docs/architecture/proposals") }
+  const proposals: string[] = []
+  for p in props {
+    if endsWith(p, ".md") && p != "README.md" {
+      proposals.push(p.slice(0, p.length - 3))
+    }
+  }
+  return {
+    chapters: chapters,
+    page: text(r + "/docs/architecture/spec-coverage.md"),
+    readme: text(r + "/docs/architecture/README.md"),
+    proposals: proposals,
+  }
+}
+
+function with(t: Tree, page: string): Tree {
+  return {
+    chapters: t.chapters,
+    page: page,
+    readme: t.readme,
+    proposals: t.proposals,
+  }
+}
+
+// Whether some fault contains `needle`.
+function names(fs: string[], needle: string): boolean {
+  for f in fs {
+    if f.includes(needle) { return true }
+  }
+  return false
+}
+
+it(
+  "every spec rule anchor has one coverage row, and every row agrees with its mechanism",
+  () => {
+    const t = tree()
+    if specRules(t).length < 200 {
+      fail(
+        "want the spec's rule anchors, got " + specRules(t).length.toString(),
+      )
+    }
+    const fs = faults(t)
+    if fs.length > 0 {
+      fail(fs.length.toString() + " coverage fault(s):\n  " + join(fs, "\n  "))
+    }
+  },
+)
+
+it("a rule with no row is named", () => {
+  const t = tree()
+  const row = "| [L5.4](../spec/lexical.md#l5-4) | [`num-lits`](num-lits.md) | owned |\n"
+  if !t.page.includes(row) {
+    fail("control: the L5.4 row moved; update this control")
+  }
+  if (
+    !names(
+      faults(with(t, t.page.replace(row, ""))),
+      "lexical#l5-4: 0 coverage rows",
+    )
+  ) {
+    fail("want a removed row named")
+  }
+})
+
+it("a row linking another mechanism's page is named", () => {
+  const t = tree()
+  const row = "| [L5.4](../spec/lexical.md#l5-4) | [`num-lits`](num-lits.md) | owned |"
+  const bad = "| [L5.4](../spec/lexical.md#l5-4) | [`num-lits`](rep/README.md) | owned |"
+  if (
+    !names(faults(with(t, t.page.replace(row, bad))), "links to rep/README.md")
+  ) {
+    fail("want a wrong link named")
+  }
+})
+
+it("a status the mechanism's home does not allow is named", () => {
+  const t = tree()
+  const row = "| [L5.4](../spec/lexical.md#l5-4) | [`num-lits`](num-lits.md) | owned |"
+  const bad = "| [L5.4](../spec/lexical.md#l5-4) | [`num-lits`](num-lits.md) | planned |"
+  if (
+    !names(
+      faults(with(t, t.page.replace(row, bad))),
+      "lexical#l5-4: status planned",
+    )
+  ) {
+    fail("want a planned row on a level-1 page named")
+  }
+})
+
+it("a To-propose id that has a page is named", () => {
+  const t = tree()
+  const ids = split(between(t.page, "id=\"to-propose\"", "## ", 0), "\n")
+  let id = ""
+  for l in ids {
+    if startsWith(l, "| `") { id = between(l, "| `", "`", 0) }
+  }
+  if id == "" { fail("control: To propose is empty; update this control") }
+  const ps: string[] = []
+  for p in t.proposals { ps.push(p) }
+  ps.push(id)
+  const t2: Tree = {
+    chapters: t.chapters,
+    page: t.page,
+    readme: t.readme,
+    proposals: ps,
+  }
+  if !names(faults(t2), id + ": has a page") {
+    fail("want a To-propose id with a page named")
+  }
+})
+
+it("a by-mechanism index that drops a rule is named", () => {
+  const t = tree()
+  const cut = "[L5.4](../spec/lexical.md#l5-4), "
+  const at = t.page.indexOf("id=\"by-mechanism\"")
+  if at < 0 || indexOfFrom(t.page, cut, at) < 0 {
+    fail("control: num-lits' index entry moved")
+  }
+  const k = indexOfFrom(t.page, cut, at)
+  const page = t.page.slice(0, k) + t.page.slice(k + cut.length, t.page.length)
+  if !names(faults(with(t, page)), "by-mechanism index for num-lits") {
+    fail("want the index disagreement named")
+  }
+})
