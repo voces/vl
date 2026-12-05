@@ -7,6 +7,8 @@
 // Run: node scripts/spec-links.ts            rewrite docs/spec in place (idempotent)
 //      node scripts/spec-links.ts --check    list what is unlinked or does not resolve
 // tests/node/spec_examples.ts runs the check.
+//
+// Kind: codemod
 
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
