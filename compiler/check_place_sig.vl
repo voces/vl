@@ -95,6 +95,10 @@ let psOpaque: i32[] = []
 // write anything into it.
 let psArgCallee: i32[] = []
 let psArgPlace: i32[] = []
+// Each spread handed to a call through a value: the callee's place, the position, the elements.
+let psSpreadCallee: i32[] = []
+let psSpreadAt: i32[] = []
+let psSpreadVal: i32[] = []
 let psInstIx: {[string]: i32} = Map()
 let psInstCount = 2
 let psWalked: {[string]: boolean} = Map()
@@ -251,12 +255,10 @@ function psStmt(s: i32, inst: i32, cur: i32): i32 {
   if s < 0 { return -1 }
   const n = nodeAt(s)
   if n is LetDecl {
-    if n.letInit >= 0 {
-      psJoin(
-        psPlace(PS_BIND, s, psDeclInst(s, inst)),
-        psVal(n.letInit, inst, cur),
-      )
-    }
+    const bp = psPlace(PS_BIND, s, psDeclInst(s, inst))
+    if n.letInit >= 0 { psJoin(bp, psVal(n.letInit, inst, cur)) }
+    // An importer may write an exported binding or its slots.
+    if declExported(s) { psOpaqueAt(bp) }
     return -1
   }
   if n is RetStmt {
@@ -364,8 +366,9 @@ function psVal(e: i32, inst: i32, cur: i32): i32 {
       psVal(n.isObj, inst, cur)
       return -1
     }
+    // A spread delivers its argument's elements, at every position it appears.
     Spread => {
-      return psVal(n.spdArg, inst, cur)
+      return psKidOf(psVal(n.spdArg, inst, cur), "[]")
     }
     // Statements walk as statements; they have no value.
     LetDecl | RetStmt | WhileStmt | ForRange | ForIn => {
@@ -391,14 +394,7 @@ function psObjLit(e: i32, n: ObjLit, inst: i32, cur: i32): i32 {
 
 function psArrayLit(e: i32, n: ArrayLit, inst: i32, cur: i32): i32 {
   const p = psPlace(PS_VAL, e, inst)
-  for x in n.arrElems {
-    const xn = nodeAt(x)
-    if xn is Spread {
-      psJoin(psKidOf(p, "[]"), psKidOf(psVal(xn.spdArg, inst, cur), "[]"))
-    } else {
-      psJoin(psKidOf(p, "[]"), psVal(x, inst, cur))
-    }
-  }
+  for x in n.arrElems { psJoin(psKidOf(p, "[]"), psVal(x, inst, cur)) }
   return p
 }
 
@@ -487,6 +483,11 @@ function psCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
   while i < cn.callArgs.length {
     const v = psVal(cn.callArgs[i], inst, cur)
     psJoin(psKidOf(p, "a" + i32ToStr(i)), v)
+    if nodeAt(cn.callArgs[i]) is Spread && p >= 0 {
+      psSpreadCallee.push(p)
+      psSpreadAt.push(i)
+      psSpreadVal.push(v)
+    }
     if p >= 0 && v >= 0 {
       psArgCallee.push(p)
       psArgPlace.push(v)
@@ -530,9 +531,8 @@ function psDirectCall(
   let spread = -1
   let i = 0
   while i < args.length {
-    const an = nodeAt(args[i])
-    const v = if an is Spread { psKidOf(psVal(an.spdArg, inst, cur), "[]") } else { psVal(args[i], inst, cur) }
-    if an is Spread && spread < 0 { spread = i }
+    const v = psVal(args[i], inst, cur)
+    if nodeAt(args[i]) is Spread && spread < 0 { spread = i }
     if ci == PS_INST_OPEN {
       psOpaqueAt(v)
     } else if spread >= 0 {
@@ -601,6 +601,9 @@ function psBuild() {
   psOpaque = []
   psArgCallee = []
   psArgPlace = []
+  psSpreadCallee = []
+  psSpreadAt = []
+  psSpreadVal = []
   psInstIx = Map()
   psInstCount = 2
   psWalked = Map()
@@ -641,8 +644,38 @@ function psBuild() {
     psWalkFn(psWorkFn[w], psWorkInst[w])
     w = w + 1
   }
+  psSpreadJoins()
   for rt in psOpaqueRoots() { memberAdd(PM, rt, "fn", -1) }
   freeze(PM, PS)
+  return 0
+}
+
+// A spread handed to a call through a value reaches every parameter of every member from its
+// position on; a join can add members, so this runs to a fixpoint.
+function psSpreadJoins() {
+  let changed = psSpreadCallee.length > 0
+  while changed {
+    changed = false
+    freeze(PM, PS)
+    let i = 0
+    while i < psSpreadCallee.length {
+      for m in members(PM, pcFind(PS, psSpreadCallee[i]), "fn") {
+        const f = if m >= 0 { nodeAt(m) } else { null }
+        if f is FuncDecl {
+          let j = psSpreadAt[i]
+          while j < f.fnParams.length {
+            const k = psKidOf(psSpreadCallee[i], "a" + i32ToStr(j))
+            if pcFind(PS, k) != pcFind(PS, psSpreadVal[i]) {
+              psJoin(k, psSpreadVal[i])
+              changed = true
+            }
+            j = j + 1
+          }
+        }
+      }
+      i = i + 1
+    }
+  }
   return 0
 }
 
@@ -852,8 +885,8 @@ function placeSigBuild(): i32 {
       const tOpen = today.length == 0
       const mOpen = psHasI(mine, -1)
       let kind = ""
-      if !tOpen && mine.length == 0 {
-        // No member reached a class today's answer fills: a move the walk gave no place.
+      if mine.length == 0 {
+        // No member and no opaque supplier reached the class: a move the walk gave no place.
         empty = empty + 1
         kind = "setof-empty"
       } else if tOpen && (mOpen || mine.length == 0) {

@@ -28,12 +28,14 @@ another.
   places; initialiser, assignment, argument, return, field, element, map value and capture as
   moves; declarations and lambdas as members. A place's instance is the key
   `compiler/check_inst_keys.vl:ikCallKey` closes its call to. A move between modules is cut: an
-  imported binding, an exported function's parameter, and what an imported function is handed and
-  returns are opaque (its body is not walked), and so is what an opaque class holds or an open
-  instance is handed or returns. A value no move gives a place is opaque, never empty. No reader falls back to a type-fitting set.
+  imported or exported binding, an exported function's parameter, and what an imported function is
+  handed and returns are opaque (its body is not walked), and so is what an opaque class holds or an
+  open instance is handed or returns. A value no move gives a place is opaque, never empty, and a
+  spread delivers its argument's elements at every position. No reader falls back to a type-fitting set.
 - **Audit:** `$VL_PLACE_SIG=1` prints `setOf` against today's per-binding sets at every call
-  through a value, beside a control that walks every function at one instance, where a member
-  `setOf` lacks is a missed move.
+  through a value, beside a control that walks every function at one instance. The control
+  separates an instance split from a missed move only where today's answer is known; a move both
+  walks miss shows only as an empty set, which the audit counts apart.
 - **Readers:** call-result typing (the join of each member's result at the call's argument types),
   the slot, set, choice and `let` judges, write effects (`compiler/check_write_effects.vl:fnWriteEffects`),
   and the sharing check's freshness question, all through `setOf`.

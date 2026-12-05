@@ -14929,13 +14929,19 @@ check's freshness question all read it; storage stays FNREP's emit-time decision
 - Places are per instance (per call signature for a hole or generic parameter), never per
   template, so one generic's callers do not join their members.
 - Module boundary: sets are module-local. Checking runs over the merged program, so the walker
-  cuts every move between two modules. An imported binding, an exported function's parameter, and
+  cuts every move between two modules. An imported or exported binding, an exported function's
+  parameter, and
   what an imported function is handed and returns are opaque, and an imported function's body is
   not walked. A module's sets then depend only on its source and its imports' interfaces, and the
   cache keys do not change.
 - Instance identity is the callee with the closed key the instance-key shadow gives its call
   (`ikCallKey`), the notion INST uses; an instance the check leaves open is not guessed, and what
   it is handed or returns is opaque.
+- A value no move gives a place is opaque, never empty, so a move the walker misses costs precision
+  and never correctness. A built-in's named slot reads and writes (`push`, `get`, ...) are moved
+  exactly; any other built-in stores what it is handed into the receiver's elements and returns an
+  opaque value, and one handed nothing returns a fresh value. A spread delivers its argument's
+  elements, at every position.
 - The union-find is one module shared with FNREP's emit walk and the list-element fact.
 
 **Ruled by** the coordinator (2026-12-04, amended 2026-12-05 on the architecture review; the
