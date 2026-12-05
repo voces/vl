@@ -29,7 +29,7 @@ print(f({ v: 4 })) // prints 5
 
 ```vl
 function f(xs: (i32 | null)[], i: i32): i32 {
-  if xs[i] != null { return xs[i] + 1 }   // refused: operator '+' is not defined for i32 | null and i32
+  if xs[i] != null { return xs[i] + 1 } // refused: operator '+' is not defined for i32 | null and i32
   return 0
 }
 ```
@@ -39,15 +39,52 @@ function f(xs: (i32 | null)[], i: i32): i32 {
 any write to the container at any index, at a rebinding of the container, and at a call that may
 write it; `m[k]` on a map follows the same rule.
 
-> Ruling: owner 2026-12-05, (a), plan computed-index narrowing as part of the IR narrowing work,
-> answering "[N1.1](#n1-1): do we have plans to support computed indexes (as much as feasible)?"
-> (D18526). It partly supersedes the 2026-08-28 refusal to narrow an index place,
-> [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics).
+> Why: An element is a place only because every write that can change it ends its fact: a write
+> to the container at any index, a rebinding of the container, and a call that may write it.
+> Narrowing an element without all three would let a checked program read a stale value.
 
 > Status: not built (D18526); the refused example above is today's behaviour.
 
 <a id="n1-2"></a>**N1.2** A narrowing changes the type a place READS at. It never changes what the place
 accepts: a write is checked against the declared type ([N4.1](#n4-1)).
+
+A record, list or map narrowed by `is` to a type narrower than its declared type, whether or
+not the two store alike ([types.md §T4.5](types.md#t4-5)), is read at the narrowed type, and is never delivered as it: not bound, passed,
+pushed, assigned, returned, or placed in a literal at the narrowed type. The refusal names a
+copy, which is delivered instead. An un-annotated binding of the narrowed place takes the
+declared type.
+
+```vl
+type A = { x: i32 }
+type B = { x: 1 | 2 }
+const keep: B[] = []
+function stash(a: A) {
+  if a is B { keep.push({ x: a.x }) }
+}
+stash({ x: 2 })
+stash({ x: 7 })
+print(keep.length) // prints 1
+```
+
+```vl
+type A = { x: i32 }
+type B = { x: 1 | 2 }
+const keep: B[] = []
+function stash(a: A) { if a is B { keep.push(a) } }   // refused: 'a' is narrowed by `is` only for reading its fields; it is still declared A and a later write may widen it, so it cannot be delivered as B
+```
+
+```vl
+type K = 1 | 2
+function f(xs: i32[]): K[] {
+  if xs is K[] { return xs }   // refused: 'xs' is narrowed by `is` only for reading its elements
+  return []
+}
+```
+
+> Why: A record, list or map is shared, not copied. The narrowing is a fact about its contents
+> now, and a holder of the declared type may write a value the narrowed type does not allow after
+> the narrowed scope ends, so a delivered narrowed value could later hold that value. A correct
+> program with no such write is refused too, and spells the copy.
 
 ## <a id="n2"></a>N2. Tests that narrow
 
@@ -88,13 +125,64 @@ const a: A = { x: 1 }
 print(f(a)) // prints B
 ```
 
-> Ruling: owner 2026-10-10 (A), [DECISIONS.md §"`is` tests whether the value fits the type"](../../DECISIONS.md#is-tests-whether-the-value-fits-the-type-owner-ruling-a-2026-10-10--d3885)
-> (D3885).
+> Why: VL's records are structural, with same-shape records one type, so an `is` that answered by
+> declared type would need a hidden tag on every record and would contradict that.
 
-> Status: when `x`'s declared type is a single record type `A`, or `A | null`, and `T` is
-> a record type contained in `A`, `x is T` is `true` whatever the value, and the then-branch
-> reads `x.x` at `1 | 2` while it holds `7` (D4058). When `T` contains `x`'s declared
-> type, so that the test always holds, it is refused as one that "can never match" (D4062).
+Over a list, `xs is K[]` is true when every element fits `K`, at every nesting depth, whatever
+list type stores the elements; an empty list fits every list type. Over a map typed
+`{[K]: V1}`, `m is {[K]: V2}` with `V2` narrower than `V1` is true when every value is a `V2`,
+whatever map type stores the values, a union of map types included; an empty map passes. Where
+the test holds, elements and values read at the narrowed type until a write that may store a
+value outside it: a write through the place or any alias of it, or a call that may write it
+([N5.1](#n5-1)). A write of a value that fits keeps the narrowing. A key read still answers
+`V2 | null`. The door is one-way: reversing it would change what `q is K[]` prints below.
+
+```vl
+type K = 0 | 1
+const b: i32[] = [5, 6]
+const c: i32[] = [0, 1]
+const e: i32[] = []
+print(b is K[]) // prints false
+print(c is K[]) // prints true
+print(e is K[]) // prints true
+```
+
+```vl
+type K = 1 | 2
+const a: u8[] = [1, 2]
+const q: u8[] | K[] = a
+print(q is K[]) // prints true
+```
+
+```vl
+const w: {[string]: string | null} = Map()
+w["a"] = "x"
+print(w is {[string]: string}) // prints true
+```
+
+```vl
+type K = 1 | 2
+function f(xs: i32[]): i32 {
+  if xs is K[] {
+    xs.push(5)
+    const j: K = xs[0]   // refused: `j`: expected K (1 | 2), got i32 — 'xs' is no longer narrowed to K[]
+    return j
+  }
+  return 0
+}
+```
+
+The test costs a loop over the elements or values, paid only where the static types cannot
+answer it.
+
+> Why: A list or map fits a type when its contents do, as a record fits when its fields do. How
+> a list is stored never decides the answer. The narrowing ends at the first write that might add
+> a non-`K`, and where the checker cannot tell whether a write reaches the container it ends too.
+
+> Status: over a union of map types, `is` reads the member the value was delivered as, so a value
+> that fits the narrower member answers `false` (D18613). `m is {[K]: V2}` where `V2` stores like
+> `V1` (`{[string]: K}` over `{[string]: i32}`) is refused, "`is` cannot tell … yet: they share
+> one representation" (D18614).
 
 <a id="n2-3"></a>**N2.3** `x is L`, for a literal or a union of literals `L`, narrows a literal union the same
 way. A compare `x == L` against one literal narrows exactly as `x is L` does, and `x != L` as
@@ -110,11 +198,13 @@ function f(k: K): string {
 print(f("c")) // prints c
 ```
 
-> Ruling: owner 2026-10-12 (Q10 (a)), [DECISIONS.md §"`x == L` narrows a literal union as
-> `x is L` does"](../../DECISIONS.md#x--l-narrows-a-literal-union-as-x-is-l-does-q10-a-owner-ruling-2026-10-12--d4059). The narrowing covers the then-branch, the else-branch, the fall-through
-> after an exiting guard, and `!=` reversed, and composes under `&&`, `||` and `!` wherever
-> `is` does. As with `is`, a later compare or `match` arm naming a member narrowed away is
-> refused (D4059).
+The narrowing covers the then-branch, the else-branch, the fall-through
+after an exiting guard, and `!=` reversed, and composes under `&&`, `||` and `!` wherever
+`is` does. As with `is`, a later compare or `match` arm naming a member narrowed away is
+refused (D4059).
+
+> Why: `x is L` reads as `x == L` with narrowing, and one spelling that narrows beside one that
+> does not would be a trap.
 
 <a id="n2-4"></a>**N2.4** A compare of a record's literal-typed field with a literal, `c.kind == "m"`, narrows
 `c` to the members of its union whose field can hold that literal.
@@ -242,8 +332,6 @@ function f(u: A | B): i32 { return if u is A { u.n } else if u is B { 0 } }
 print(f({ kind: "a", n: 3 })) // prints 3
 ```
 
-> Ruling: coordinator 2026-12-05: no lint against the explicit final test (D18527).
-
 > Status: the decided test is still emitted as a tag compare and branch (D18527).
 
 <a id="n3-5"></a>**N3.5** Inside `if k.length > 0` or `while k.length > 0` (also `!= 0`, `>= 1` and
@@ -258,8 +346,8 @@ function f(k: i32[]): i32 {
 print(f([4])) // prints 5
 ```
 
-> Ruling: owner on sunpa SP-008 (A), [DECISIONS.md §"Flow narrowing: per-path facts meet at
-> joins"](../../DECISIONS.md#flow-narrowing-per-path-facts-meet-at-joins-owner-ruling-2026-09-29--plumb-pl-064-d3285), "A `.length` test proves the next pop" (D3558).
+> Why: A pop on a list just tested non-empty cannot return `null`, so typing it `T | null` would
+> force a check that can never fail. Only the first pop is proven, since it may empty the list.
 
 ## <a id="n4"></a>N4. Writes
 
@@ -280,9 +368,13 @@ if x is i64 {
 ```vl
 let x: i64 | boolean = 3
 if x is i64 {
-  x = "s"   // refused: `x`: expected i64 | boolean, got "s"
+  x = "s" // refused: `x`: expected i64 | boolean, got "s"
 }
 ```
+
+> Why: An annotation bounds what may be written; it does not fix what a read sees. A read takes
+> the most recent write's type, not the join of all writes, so
+> `let x = null; const y: string | null = x; x = 5` delivers a `null` soundly.
 
 <a id="n4-2"></a>**N4.2** After an `if`, a place reads at the join of the types each path through the `if`
 left it at. A path that always exits contributes nothing. An `if` with no `else` has a path
@@ -302,15 +394,16 @@ function f(c: boolean): boolean {
   let x: i64 | boolean = 3
   if x is i64 {
     if c { x = true }
-    return x   // refused: return: expected boolean, got i64 | boolean
+    return x // refused: return: expected boolean, got i64 | boolean
   }
   return false
 }
 ```
 
-> Ruling: owner 2026-09-29, [DECISIONS.md §"Flow narrowing: per-path facts meet at joins"](../../DECISIONS.md#flow-narrowing-per-path-facts-meet-at-joins-owner-ruling-2026-09-29--plumb-pl-064-d3285)
-> (plumb PL-064, D3285). Joins at `match`, `&&`, `||` and loops are later slices of the
-> same ruling.
+> Why: One general rule replaces special cases such as `if x == null { x = 0 }`: each path
+> through the `if` carries its own facts and the place reads at their meet afterwards. A fact a
+> call or alias write may have ended on any path stays ended after the join, which is sound and
+> deliberately imprecise.
 
 ## <a id="n5"></a>N5. What ends a fact
 
@@ -322,10 +415,12 @@ until a new test.
 
 ```vl
 let v: f64 | boolean = 1.5
-const k = () => { return v = true }
+const k = () => {
+  return v = true
+}
 if v is f64 {
   k()
-  print(v * 2.0)   // refused: operator '*' is not defined for f64 | boolean and f64 — 'v' is no longer narrowed to f64: the call to 'k' on line 4 may reassign it
+  print(v * 2.0) // refused: operator '*' is not defined for f64 | boolean and f64 — 'v' is no longer narrowed to f64: the call to 'k' on line 6 may reassign it
 }
 ```
 
@@ -347,7 +442,7 @@ function clr(o: O) { o.v = null }
 function f(o: O): i32 {
   if o.v != null {
     clr(o)
-    return o.v + 1   // refused: 'o.v' is no longer narrowed to i32: the call to 'clr' on line 5 may reassign it
+    return o.v + 1 // refused: 'o.v' is no longer narrowed to i32: the call to 'clr' on line 5 may reassign it
   }
   return 0
 }
@@ -360,7 +455,7 @@ function outer() { clr() }
 function f(): i32 {
   if v != null {
     outer()
-    return v + 1   // refused: 'v' is no longer narrowed to i32: the call to 'outer' on line 6 may reassign it
+    return v + 1 // refused: 'v' is no longer narrowed to i32: the call to 'outer' on line 6 may reassign it
   }
   return 0
 }
@@ -381,8 +476,10 @@ print(f()) // prints 2
 
 A read later in the same statement as such a call is refused.
 
-> Ruling: owner 2026-09-25 (a), [DECISIONS.md §"A call that may reassign a narrowed binding
-> ends the narrowing"](../../DECISIONS.md#a-call-that-may-reassign-a-narrowed-binding-ends-the-narrowing-owner-ruling-2026-09-25--d2390) (D2390).
+> Why: A narrowed read is a representation decision (the value is read unboxed as the narrowed
+> member), so keeping a narrowing across a call that may reassign the binding would trap rather
+> than throw as TypeScript's unsound rule does. Only a call that may reach a writer ends it, so
+> an unrelated callback such as `xs.map((x) => x + 1)` keeps the narrowing.
 
 <a id="n5-2"></a>**N5.2** Inside a loop, a fact from outside the loop that a write in the loop may falsify is
 refused at its reads, since a read before the write runs again after it. A test inside the
@@ -394,7 +491,7 @@ function f(x: i32 | null): i32 {
   if v != null {
     let t = 0
     for i in 0 until 2 {
-      t += v   // refused: 'v' is no longer narrowed to i32: the assignment to 'v' on line 7 in the loop around this read may reassign it
+      t += v // refused: 'v' is no longer narrowed to i32: the assignment to 'v' on line 7 in the loop around this read may reassign it
       v = null
     }
     return t
@@ -423,14 +520,15 @@ print(f({ v: 1 })) // prints 2
 type O = { v: i32 | null }
 function f(o: O): () => i32 {
   if o.v != null {
-    return (): i32 => o.v + 1   // refused: 'o.v' is not narrowed inside the function on line 4
+    return (): i32 => o.v + 1 // refused: 'o.v' is not narrowed inside the function on line 4
   }
   return (): i32 => 0
 }
 ```
 
-> Ruling: owner 2026-09-25 (a), [DECISIONS.md §"A call that may reassign a narrowed binding
-> ends the narrowing"](../../DECISIONS.md#a-call-that-may-reassign-a-narrowed-binding-ends-the-narrowing-owner-ruling-2026-09-25--d2390), "An escaping closure loses what it captured" (D2407).
+> Why: An escaped closure may run after the function that made it has returned, when any holder
+> of the object may have written a captured path, so no analysis of that function bounds it. A
+> closure used locally by name runs while that analysis still holds.
 
 > Status: without the `: i32` annotation, the escaping lambda above is reported with two
 > more errors, which name `<error>` and `''` (D4060).

@@ -16,7 +16,7 @@ rules there apply here, and `tests/node/meta/roadmap_honest.ts` gates this file 
   `string`. The else branch does not prune by negation (string minus string = never). A4's only
   consumer is A5b. Whether open-world negation is built at all is an open ruling (open-rulings §E).
 - **A5c. Literal-preserving inference for strings.** A function whose every return is a string
-  literal infers `string`, not the literal. `let` keeps `string` by ruling (DECISIONS 2026-09-23).
+  literal infers `string`, not the literal. `let` keeps `string` by ruling (2026-09-23).
 - **A6. `is`.** Add a `ref.test` fast path for ref-vs-ref, which is unmeasured.
 - **A6b. Proof-carrying narrowing.** Two stages:
   - **Stage A.** A guard on a call's result narrows its argument (`if bar(x) is null`), via the
@@ -83,7 +83,7 @@ rules there apply here, and `tests/node/meta/roadmap_honest.ts` gates this file 
   [`destringify-types-program.md`](../internals/destringify-types-program.md) still finds
   rendered-type comparisons in `compiler/`; some are emptiness tests (`!= ""`), not a comparison of
   two renders. Run it, and classify each hit as nominal or diagnostic, or fix it. The migration's L6 work may delete them.
-- **A clamp-to-range `std:math` helper** is the ruled substitute for saturating casts (DECISIONS,
-  "saturation is a std helper"). Confirm it exists or file it.
+- **A clamp-to-range `std:math` helper** is the ruled substitute for saturating casts ([spec
+  E8.2](../spec/expressions.md#e8-2)). Confirm it exists or file it.
 - **B21.3, `match` over literal members.** Check which numeric-literal spelling (`n is 0`) still
   refuses. The const-pattern ruling answers part of it.

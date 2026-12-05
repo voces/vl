@@ -116,7 +116,7 @@ const s = { b: sq(3), a: 1 }
 The literal is out of layout order (fields are laid out by name, D622), and `sq(3)` is a
 `Call`, so `objLitNeedsOrderStash` fires. At `-O0` the module has 2 `local.set`s and is 216
 bytes. Written in layout order (`{ a: 1, b: sq(3) }`) it has 0 and is 202 bytes. `sq` has no
-effect, so the stash buys nothing. `DECISIONS.md` §"Evaluation order is SOURCE order" prices
+effect, so the stash buys nothing. The source-order ruling ([spec E10.1](../spec/expressions.md#e10-1)) prices
 the whole stash at 14 of 82 out-of-order literals and 272 seed bytes, so **D1510 is not the
 reason to build this**. It is the consumer that shows the summary's semantics must be exact
 (§G1).
@@ -183,7 +183,7 @@ litunion compact rep are two of those changes). §C3 turns on this.
 
 - `concurrency-design.md` §4 rules an inferred effect analysis with three jobs (the
   serialization lint, mechanism selection, and eliding the machinery). None of it is built.
-- `DECISIONS.md` B6: "property syntax (no parens) is reserved for O(1) members". Today only the
+- [spec T7.4](../spec/types.md#t7-4): "property syntax (no parens) is reserved for O(1) members". Today only the
   compiler declares such members (`length`), and nothing checks the rule.
 - `std-api-review.md` §2 is critical of "a name that promises more than it delivers". A getter
   that loops is that criticism applied to a member.
@@ -367,7 +367,7 @@ from it, and only the budget's number may change.
   `Unbounded` (§I15).
 - **The budget.** A getter's total must be at most **one named budget, 16 steps**, tuned by
   usage. That number is the only part of this rule that may change, and changing it takes a
-  `DECISIONS.md` entry and a std review, because std exports' eligibility depends on it. The
+  spec edit ([E11.5](../spec/expressions.md#e11-5)) and a std review, because std exports' eligibility depends on it. The
   summary carries the exact number (saturating, so a pathological product cannot overflow) and
   applies no budget of its own. Each consumer applies its own threshold: getters take `≤ 16`,
   and D1510 and hoisting take any `Bounded(n)`. An over-budget error names the call path.
@@ -582,7 +582,7 @@ Point 6(ii): the word must also work as the future type qualifier. Candidates:
 | `@pure` | `@pure function f` | `@pure (i32) => i32` reads badly | D-style attributes | reject. It opens an attribute syntax class that invites D's "attribute soup", and it composes worse in type position |
 | `func` | Nim: `func` = no side effects | — | — | reject. `func` versus `function` is a one-letter semantic difference |
 | `view` | Solidity: reads allowed, no writes | — | — | reject. It names the permissive half, and nobody outside Solidity knows it |
-| `total` | Koka, Idris: terminates | `total (i32) => i32` | termination | reject **for this axis**. VL already uses "totality" for return-path exhaustiveness (`design-review-2026-09/functional-type-theory.md` §1) |
+| `total` | Koka, Idris: terminates | `total (i32) => i32` | termination | reject **for this axis**. VL already uses "totality" for return-path exhaustiveness ([`design-review-2026-09/functional-type-theory.md`](https://github.com/voces/vl/blob/c4252cd9f26b3789a7e1ba30cf081c7e843d00d3/docs/internals/design-review-2026-09/functional-type-theory.md) §1) |
 | `bounded` / `cheap` | a cost promise | — | none standard | a candidate for the **cost** axis if it ever gets a word (§E4), never for effects |
 
 **Should one word promise both effects and cost?** No. The reasons, in order of weight:
@@ -633,7 +633,7 @@ the repo already runs. It is checked, it needs no syntax, and it covers the only
 has. A new predicate appearing or a bound falling (a body getting cheaper) prints and passes.
 
 **When a keyword becomes necessary:** when a second boundary exists whose bodies the compiler
-cannot see. Separately compiled units (`incremental-build-design.md`, and plumb's
+cannot see. Separately compiled units ([`incremental-build-design.md`](https://github.com/voces/vl/blob/c4252cd9f26b3789a7e1ba30cf081c7e843d00d3/docs/internals/incremental-build-design.md), and plumb's
 separate-compilation axis) are that boundary. A getter in one unit that calls an `extern` from
 another unit has no body to grade, and it needs a declared cost promise. The cost word is
 chosen then, with a real consumer (§I4).
@@ -778,8 +778,8 @@ through a parameter exactly what the message carried.
 A narrowing holds until something may write the narrowed place, and a call is the write the
 checker cannot see syntactically. Every narrowing-drop site already asks one query,
 `callMayWrite(call, key)` (`typecheck.vl`), with `key` a bare name or a path such as `o.v` or
-`xs[0]`; today it is answered by two syntactic rules (DECISIONS.md, "A call that may reassign a
-narrowed binding ends the narrowing"). The summary replaces those answers without touching a
+`xs[0]`; today it is answered by two syntactic rules ([spec
+N5.1](../spec/narrowing.md#n5-1)). The summary replaces those answers without touching a
 caller, and to do so it needs more than §C1's `W` bit:
 
 - **`W` per PATH.** Which places the instance may write: a captured binding (a closure's own
@@ -806,7 +806,7 @@ operands' paths alone.
 | --- | --- | --- |
 | Summaries are inferred and never written (points 2–3) | nothing: a written form can be added later | yes |
 | Getter body must be getter-eligible (point 1, §C1b) | getters that allocate, recurse, loop over data, exceed a budget of 16 steps, or read a `let` | **relaxing is easy** (raise the budget, admit `R.let`). Tightening later would break getters. Reads of the receiver's heap and of linear memory are already admitted |
-| The bound's invariant: computable at compile time, never data-dependent (§C1a) | a getter that loops over a receiver's list, however short in practice | **ruled as permanent** (owner, 2026-09-22). Only the budget number may change, through `DECISIONS.md` and a std review |
+| The bound's invariant: computable at compile time, never data-dependent (§C1a) | a getter that loops over a receiver's list, however short in practice | **ruled as permanent** (owner, 2026-09-22). Only the budget number may change, through a spec edit and a std review |
 | `pure` = effects only (§E2) | using `pure` to mean cost; a cost promise via `pure` | **one-way**: the word's meaning is permanent once std exports carry it |
 | `pure` excludes `R.let`, `R.mem`, `R.heap[const]` (§C1b) | `pure` functions that read `let` globals, linear memory, or a `const` table's heap | relaxing (admitting a read class) is safe; tightening later is breaking |
 | `U` reserved (§C1) | nothing today | free: it is 0 until VL has exceptions |
@@ -914,7 +914,7 @@ cost, a loop multiplies, a branch takes the max. The total, transitive through c
 most one named budget of **16 steps**, tuned by usage, which supersedes the earlier 64
 iterations; the error names the call path. A constant-range loop variable gets an internal
 interval type `[lo, hi)`, with no user syntax. Only the budget number may change, through a
-`DECISIONS.md` entry and a std review. Build after the persona review's contract rows close
+spec edit and a std review. Build after the persona review's contract rows close
 (steps over calls, string-literal compares, f64 `%`) and D2064 (intrinsics, closed #3048).
 Why: steps charge calls, which trip counts left free. §C1a is the rule.
 

@@ -12,7 +12,7 @@
 # tests/node/meta/ci_docs_only.ts fails when a test reads a doc and is not listed there,
 # or when a listed test needs the seed. A doc that only a SEED-BACKED check can
 # grade must instead be carved out of the pattern below, so its change runs it all:
-# docs/spec/ is, because tests/node/spec_examples.ts runs its examples on the native vl.
+# docs/spec/ is, because tests/vl-scripts/spec_examples.test.vl runs its examples on the native vl.
 #
 # We intentionally do NOT use top-level `paths`/`paths-ignore` to skip whole
 # workflows: that would leave a required check in a permanent "pending" state
@@ -24,11 +24,13 @@
 # every commit the base branch gained since the PR branched (as reversals), so
 # a docs-only PR off an older master reads as non-docs and loses the skip.
 # On `push` events we diff the pushed range (BEFORE → AFTER), falling back to
-# HEAD~1 when the before-sha is unavailable (first push to a new branch). A push
-# to master diffs from the last master run that passed instead: a newer push
-# replaces a waiting master run, so this run is the only proof of every commit
-# since that one, and a docs-only last commit must not skip them. Any other
-# event (nightly, manual, bisect) is never docs-only.
+# HEAD~1 when the before-sha is unavailable (first push to a new branch). The
+# hourly master grade (ci.yml's "23 * * * *" schedule) diffs from the last
+# master run of ci.yml that passed: it is the only proof of every commit since
+# that one, and a docs-only last commit must not skip them. When that sha
+# itself already passed, there is nothing to grade and the run reads as
+# docs-only (its heavy jobs skip, green). Any other event (nightly, manual,
+# bisect) is never docs-only.
 #
 # Requires the repo to be checked out with enough history for the merge-base
 # (the CI jobs use fetch-depth: 0, blobless). `--no-renames` keeps the diff to
@@ -54,7 +56,9 @@ runs:
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
-        if [ "${{ github.event_name }}" != pull_request ] && [ "${{ github.event_name }}" != push ]; then
+        GRADE=false
+        if [ "${{ github.event_name }}" = schedule ] && [ "${{ github.event.schedule }}" = "23 * * * *" ]; then GRADE=true; fi
+        if [ "${{ github.event_name }}" != pull_request ] && [ "${{ github.event_name }}" != push ] && [ "$GRADE" != true ]; then
           echo "docs_only=false" >> "$GITHUB_OUTPUT"
           echo "${{ github.event_name }} run: never docs-only."
           exit 0
@@ -67,9 +71,18 @@ runs:
         else
           BASE="${{ github.event.before }}"
           HEAD="${{ github.event.after }}"
+          [ -n "$HEAD" ] || HEAD=$(git rev-parse HEAD)
           if [ "${{ github.ref }}" = refs/heads/master ]; then
-            GREEN=$(gh api "repos/${{ github.repository }}/actions/workflows/ci.yml/runs?branch=master&event=push&status=success&per_page=10" \
-              --jq "[.workflow_runs[] | select(.head_sha != \"$HEAD\")] | first | .head_sha // empty" 2>/dev/null || true)
+            # ci.yml's master grades that passed, newest first: hourly ones and the push runs before them.
+            GREENS=$(gh api "repos/${{ github.repository }}/actions/workflows/ci.yml/runs?branch=master&status=success&per_page=30" \
+              --jq '[.workflow_runs[] | select(.event == "push" or .event == "schedule") | .head_sha]' 2>/dev/null || echo "[]")
+            if [ "$GRADE" = true ] && jq -e --arg h "$HEAD" 'any(.[]; . == $h)' <<< "$GREENS" > /dev/null; then
+              echo "Master grade: ${HEAD:0:9} already has a green run; nothing to grade."
+              echo "base=$HEAD" >> "$GITHUB_OUTPUT"
+              echo "docs_only=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            GREEN=$(jq -r --arg h "$HEAD" '[.[] | select(. != $h)] | first // empty' <<< "$GREENS")
             if [ -n "$GREEN" ] && git merge-base --is-ancestor "$GREEN" "$HEAD" 2>/dev/null; then
               echo "Master run: changes since the last green master run, ${GREEN:0:9}."
               BASE="$GREEN"

@@ -211,18 +211,38 @@ jobs:
           PROBE: ${{ inputs.probe }}
 
       # The matrix (scripts/matrix-select.sh, scripts/sweep.md "Matrix selection"): every shard
-      # nightly, on a dispatch, under the `matrix-full` label, or when a PR changes the grader; on
-      # any other PR one rotating eighth (by UTC day) plus the templates the PR touches and those
-      # scripts/capability-probes/matrix-areas.txt maps its change to.
+      # nightly, on a dispatch, when a PR changes the grader, or on the run that adding the
+      # `matrix-full` label (or opening a PR with it) starts; on any other PR one rotating eighth
+      # (by UTC day), the shards this PR's newest earlier matrix grade failed, the templates the PR touches
+      # and those scripts/capability-probes/matrix-areas.txt maps its change to.
       - name: Matrix shards
         id: matrix
         run: |
+          if [ "$EVENT" = pull_request ]; then
+            # The newest earlier sweep of this PR that graded any matrix shard, whatever its run
+            # concluded: a push cancels a run whose failed shards must still be graded again.
+            for id in $(gh api "repos/$REPO/actions/workflows/sweep.yml/runs?event=pull_request&branch=$BRANCH&status=completed&per_page=10" \
+                --jq ".workflow_runs[] | select(.id != $RUN) | .id") ; do
+              graded=$(gh api "repos/$REPO/actions/runs/$id/jobs?per_page=100" \
+                --jq '[.jobs[] | select((.name | test("^matrix \\([1-8]\\)$")) and (.conclusion == "success" or .conclusion == "failure"))]') || continue
+              [ "$(jq length <<<"$graded")" -gt 0 ] || continue
+              MATRIX_RETRY=$(jq -r '[.[] | select(.conclusion == "failure") | .name | capture("\\((?<n>[1-8])\\)").n] | join(",")' <<<"$graded")
+              echo "sweep: run $id graded the matrix; failed shards [$MATRIX_RETRY]"
+              export MATRIX_RETRY
+              break
+            done
+          fi
           scripts/matrix-select.sh "$MODE" "$BASE" "$HEAD" | tee -a "$GITHUB_OUTPUT"
         env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.run_id }}
+          EVENT: ${{ github.event_name }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
           MODE: ${{ steps.refs.outputs.mode }}
           BASE: ${{ steps.refs.outputs.base }}
           HEAD: ${{ steps.refs.outputs.head }}
-          MATRIX_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'matrix-full') && '1' || '0' }}
+          MATRIX_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'matrix-full') && github.event.action != 'synchronize' && '1' || '0' }}
 
   # One side's toolchain: the host binary, the proven fixpoint seed with its sidecars, and
   # `std/`, packed as artifact `sweep-side-<side>`. Keys and caches are ci.yml's `seed` job's,
@@ -237,8 +257,8 @@ jobs:
       matrix:
         side: ${{ fromJSON(needs.plan.outputs.sides) }}
     steps:
-      # The seed's compiled forms live in a private cache outside the checkout (DECISIONS.md,
-      # "The seed sidecar lives only in the user's private cache"); the seed cache steps save it.
+      # The seed's compiled forms live in a private cache outside the checkout
+      # (docs/internals/cli-design.md); the seed cache steps save it.
       - name: Seed cache location
         run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
 
@@ -635,7 +655,8 @@ jobs:
 
   # The shared-instance differential over the whole corpus (scripts/shared-instance-diff.ts): each
   # import-free case compiled after its colliding predecessors on one instance against its fresh
-  # compile. The gate runs a sample (tests/node/shared_instance_diff.ts).
+  # compile, one process per runner core. The gate runs a sample
+  # (tests/node/shared_instance_diff.ts).
   shared-instance:
     needs: [plan, record]
     runs-on: ubuntu-latest
@@ -663,7 +684,7 @@ jobs:
           tar -I zstd -xf side.tar.zst -C sides/head --strip-components=1
           cp sides/head/vl-compiler.wasm build/
           set +e
-          deno run -A scripts/shared-instance-diff.ts > shared.txt
+          deno run -A scripts/shared-instance-diff.ts --jobs 4 > shared.txt
           rc=$?
           set -e
           tail -c 200000 shared.txt
@@ -875,6 +896,7 @@ jobs:
         with:
           ref: ${{ needs.plan.outputs.head }}
           fetch-depth: 0
+          filter: blob:none
 
       - name: FNREP surface
         id: surface
@@ -970,6 +992,7 @@ jobs:
         with:
           ref: ${{ needs.plan.outputs.head }}
           fetch-depth: 0
+          filter: blob:none
 
       - name: Tooling surfaces
         id: surface

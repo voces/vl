@@ -3,8 +3,8 @@
 **What changed.** The join of an unwritten `[]` with a fixed `K[]` was pinned at the join (D2209's
 `constrainEmpty` pair in `joinTysAcc`). So a test of an unwritten value answered by its sibling's
 element (D18437–D18441). The emitter then tried to undo the pin with a reachability walk of its own
-(`lwo*`), plus a checker walk over returns (`lro*`). Both are deleted. Design ruling: DECISIONS.md,
-"An empty list joined with a fixed one" (coordinator, 2026-12-04).
+(`lwo*`), plus a checker walk over returns (`lro*`). Both are deleted. Design ruling:
+[spec T6.1](../../spec/types.md#t6-1) (coordinator, 2026-12-04).
 
 **The mechanism** (`compiler/check_open_join.vl`):
 

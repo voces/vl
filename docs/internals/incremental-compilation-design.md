@@ -18,7 +18,7 @@ shared state, no cross-file inference coupling and no shared failure. So every f
 below has to be invisible: **a cached or shared result is byte-for-byte what a fresh compile
 of the same inputs would produce**, and the design is graded on how it proves that.
 
-This supersedes `incremental-build-design.md`, which describes the retired TypeScript
+This supersedes [`incremental-build-design.md`](https://github.com/voces/vl/blob/c4252cd9f26b3789a7e1ba30cf081c7e843d00d3/docs/internals/incremental-build-design.md), which describes the retired TypeScript
 pipeline (`compiler/buildCache.ts`, `toWasm`, binaryen.js `optimize()`). Its two durable ideas
 are kept here: a cache keyed on emitted bytes survives compiler churn, and the unit of real
 incrementality inside one module is the function or monomorphic instance, not a linked
@@ -58,10 +58,6 @@ so load cannot move it.
 | `vl build game.vl` (no `-O`) | 25.0 s wall, 23.0 s user CPU, 2.44 GB peak, 1,765,678 bytes out |
 | the same, `VL_FUEL=1` | 83.7 G guest fuel, 2.40 GB guest allocation |
 | `vl build -O3`, `VL_PROFILE=1` | 32.3 s wall: `compile.call` 21.7 s, host `-O` steps 0.49 s, `opt.rung` (wasm-opt) 9.83 s, `stage_program` 0.10 s, `load_compiler` 7 ms |
-
-An earlier pass, 14:07–14:11 on the live checkout, read 27.8 s for a plain build, 82.1 G fuel
-and 42.9 s for `-O3`. sunpa merged `6890dcb` at 14:09:46, inside that window, so those rows
-straddle two commits and are superseded by the table above.
 
 Two readings follow from the table:
 
@@ -380,7 +376,7 @@ the same under `rules.test.vl` as under `beast.test.vl`.
 | lex | the module's bytes | yes | **yes**, and already reused within one instance (`modCache*`, `driver.vl:558–636`; the LSP's `modCommitCached`, 3095) |
 | parse | the module's tokens | **the image is** (S5's second step): its node, token and spelling indices are offset by earlier modules in the one shared arena, and the parse image rebases them on the module's own start | the image is, and a reused instance replays it (S5's third step, `compiler/parse_bank.vl`). `compiler/parse_image.vl`; `tests/vl_parse_image_stable_test.ts` and `tests/vl_parse_replay_test.ts` hold it |
 | order + rename | the order: the whole graph; the rename: M's key and the set of keys | **the rename, yes** (S5's first step); the order, no | the rename only. `$mN` was the discovery position, so an import added above M renamed everything in M. N is now a 31-bit FNV-1a hash of M's normalised key, written in decimal: a `std:` key as written, otherwise the path relative to the cwd the host stages, or absolute when M lies outside it. When two keys collide, the one that sorts later is salted until unique, so the id depends only on the SET of keys. Digits keep every `$m\d+` demangler working. `tests/vl_module_id_stable_test.ts` holds it |
-| checker: exported `let` inference | M + its imports | **yes, by rule**: "an exported `let` is typed only by its own module's uses; an importer's use is an ordinary use" (DECISIONS.md, the B′+C literal-binding entry). Probe below. | yes, after rename and arena are fixed |
+| checker: exported `let` inference | M + its imports | **yes, by rule**: "an exported `let` is typed only by its own module's uses; an importer's use is an ordinary use" ([spec T2.5](../spec/types.md#t2-5)). Probe below. | yes, after rename and arena are fixed |
 | checker: un-annotated `const` | each use site | yes: typed per use, "no cross-module effect" (same entry) | yes |
 | checker: record adoption | **the importers' deliveries** | **no**. Probe below. | ruled (Q1, B): adoption crosses the boundary, so M's result is keyed on its importers' deliveries |
 | checker: a generic's body | each instance's arguments | diagnostics land at the importer's call site | the generic's BODY is part of M's interface (GHC's unfoldings) |
@@ -749,7 +745,7 @@ An `-O` build is two actions chained:
 | A2 | unoptimized bytes (with `vl-src` already stripped unless `--source-map`) + optimizing flags + host build id + binaryen id (every `BINARYEN_*` variable; `wasm-opt` path, version and hash, or absent) + `-o` when `--source-map` is set | → final bytes |
 
 - A2's key carries no compiler identity: the bytes are the input. So A2 hits across compiler
-  changes that do not move the emitted code, the same insight `incremental-build-design.md`
+  changes that do not move the emitted code, the same insight [`incremental-build-design.md`](https://github.com/voces/vl/blob/c4252cd9f26b3789a7e1ba30cf081c7e843d00d3/docs/internals/incremental-build-design.md)
   recorded for binaryen.js.
 - It also hits across source edits that change no emitted byte once `vl-src` is stripped, such
   as a comment or formatting edit that moves no line. Which edits qualify is measured by S2's
@@ -2408,8 +2404,8 @@ caller that reads rows from a served check would need the rows banked with the m
 ### Owner questions
 
 Each question lists options with code and a recommendation. None is decided here.
-Q1 has since been ruled (B) by the owner, 2026-10-07: DECISIONS.md §"Record adoption
-crosses module boundaries".
+Q1 has since been ruled (B) by the owner, 2026-10-07: record adoption
+crosses module boundaries.
 
 **Q1. Should record adoption stop at a module boundary, as literal-binding inference does?**
 
@@ -2488,8 +2484,8 @@ vl watch test src/          # (B) a wrapper command
 - C is a fine interim: with S1, an external watcher already gets the whole S3 win except warm
   instances. S3 can therefore wait for a consumer to ask.
 
-Q4 has since been ruled (A) by the owner, 2026-10-17: DECISIONS.md §"Exported signatures
-are not frozen at the module boundary".
+Q4 has since been ruled (A) by the owner, 2026-10-17: exported signatures
+are not frozen at the module boundary.
 
 **Q4. Should an exported function's signature be frozen at the module boundary?**
 

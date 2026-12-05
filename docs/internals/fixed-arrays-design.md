@@ -108,7 +108,7 @@ Each is **[measured]** (a program was run on today's master seed, `0502ce8f0`), 
 * **A3 [read]. The unroller is the constant-index machine.** `emitRangeUnrolled` unrolls a
   range loop with constant ends of 1–16 trips and at most 640 AST nodes, and declines when the
   body writes the loop variable, holds a function, makes a call that is not an inline memory
-  intrinsic, or a step would wrap (DECISIONS.md, "Small constant range loops are unrolled").
+  intrinsic, or a step would wrap ([`ir-closed`](../architecture/ir-closed/README.md#how-it-works)).
 * **A4 [read]. Records, lists and maps stay reference types.** Nothing here changes them.
 * **A5 [read]. This overrides two sections of `docs/guide/collections-design.md`.** §VL.6 and
   §OQ.2 hold that value-versus-reference is a language-wide call. Q1 makes `T[N]` the
@@ -842,7 +842,7 @@ per-signature budget of 256 parameter slots and 64 result slots (the rest pass b
 the cap the value is boxed. Inline fields and flattened lists have **no cap**: a field's cost
 is the record's size, and a list's stride is arithmetic. Julia's rule of thumb is 100 elements;
 64 is the nearest power of two under it that the measurements support. All three numbers are
-lowering constants recorded in DECISIONS.md, not part of the type system. Crossing the cap is
+lowering constants, not part of the type system. Crossing the cap is
 silent placement plus a hint (D25), never a type error.
 
 ### 6.7 Build slices, sized in agent-days

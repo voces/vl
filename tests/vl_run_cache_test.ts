@@ -16,7 +16,7 @@
 //
 // Evidence is the trace lines and the files on disk, never timing. Every case gets a private
 // `VL_CACHE_DIR`. The population is one two-module program and the variants named here.
-// DECISIONS.md, "An unchanged `vl run` is served by the compile cache".
+// See docs/internals/cli-design.md.
 //
 // @test-timing native
 

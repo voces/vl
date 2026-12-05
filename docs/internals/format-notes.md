@@ -213,7 +213,7 @@ ONE LINK PER LINE at `indent + 1`, starting from the FIRST link:
     .toEqual(want)
 
 The broken form is only printable because a leading `.` / `?.` on a new line
-CONTINUES the chain (DECISIONS.md, owner 2026-09-02); before that ruling the
+CONTINUES the chain ([spec L4.2](../spec/lexical.md#l4-2), owner 2026-09-02); before that ruling the
 formatter had no choice but to re-join one, which is what made the spelling
 unusable in a `fmt --check`ed tree.
 
@@ -400,10 +400,14 @@ at `fp0`), which a written value after a `:` never can, so `fieldIsShorthand` re
 off that and nothing is added to the arena. A lone shorthand field written with a
 comma keeps it (`{ id, }`, `loneShorthandComma`): in a body position the comma is what makes
 it an object (D3475). Until D3478 the printer expanded every shorthand,
-which is why the tree held none: the whole-tree A/B of this change moved zero files. The
-rationale and the one-line-when-it-fits layout are in `DECISIONS.md`; the round trip (shorthand
-in a body position, nested, beside a comment, with a trailing comma) is pinned in
-`tests/vl_fmt_test.ts` and `tests/cases/objects/field-shorthand-kept.vl`.
+which is why the tree held none: the whole-tree A/B of this change moved zero files.
+
+Shorthand is a supported spelling, and a formatter that rewrites it leaves a file holding only the
+long form and moves text under the author's next scripted edit. An object literal takes the
+`wrapList` layout every bracketed list takes (one line when it fits, else one field per line),
+since keeping the author's breaks would make objects the one list whose layout is the author's. The
+round trip (shorthand in a body position, nested, beside a comment, with a trailing comma) is
+pinned in `tests/vl_fmt_test.ts` and `tests/cases/objects/field-shorthand-kept.vl`.
 
 ## a `match` arm's or-patterns written one per line stay one per line
 

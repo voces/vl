@@ -17,7 +17,10 @@ A delivery that copies a stored value and loses a later write through the origin
   `compiler/ir_build.vl:irConvert`, chooses the view from (built rep, place rep) alone: an arrow
   adapter for a function at a wider arrow; an element or record view (read-only or write-back,
   converting on read) over a stored row; a per-site union-arm view where an arm's heap cannot
-  extend the shape, following [`union-arms`](../union-arms/README.md).
+  extend the shape, following [`union-arms`](../union-arms/README.md). A nested read-only list
+  delivery reads through views composed per element, to any depth, because a copy is sound only
+  where no inner list is written later; an inner view is minted per read, not cached, since
+  structural `==` makes list identity unobservable.
 - **Readers:** every IR delivery and read of a stored-apart value; lowering emits the accessors.
 
 ## How it would be built

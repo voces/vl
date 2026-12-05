@@ -112,7 +112,7 @@ review is spent inside the consequences of this tier existing), and **numerics**
 strided/2-D helper). Four lenses, from safety, workload, minimalism and performance angles,
 all land inside the same architectural seam.
 
-**Status: a chosen, documented tradeoff, not a defect** — see below (`DECISIONS.md`, "No
+**Status: a chosen, documented tradeoff, not a defect** — see below ([`docs/architecture/README.md`](../architecture/README.md), "No
 second, self-managed object model — linear memory stays ONE scoped tier," names the cost
 explicitly and gives the one case that would justify more: non-GC engine targets). Recorded
 here because four independent hostile readings landing on the same seam is worth knowing even
@@ -143,7 +143,7 @@ wastes a roadmap row and re-litigates a ruling nobody asked to reopen.
 **Chosen tradeoffs — VL made a considered call, the cost is real, and reversing it is a
 different language, not a fix:**
 
-- **Two memory models** (convergence #5 above). `DECISIONS.md` names the cost and the one
+- **Two memory models** (convergence #5 above). `docs/architecture/README.md` names the cost and the one
   condition that would justify more (non-GC engine targets). Not filed.
 - **Structural typing over nominal ADTs**, and everything downstream of it — three union
   runtime encodings, a global structural tag registry, flow-sensitive narrowing standing in
@@ -365,7 +365,7 @@ general "did you mean," which compounds the first finding and is filed narrower 
 
 **C# / evolvability** (full review: [`csharp-evolvability.md`](https://github.com/voces/vl/blob/182434809de3f58d6d28a78001a822c46a06ea2e/docs/internals/design-review-2026-09/csharp-evolvability.md)).
 Sharpest findings: std's total absence of a deprecation mechanism is already turning into a
-standing conservatism tax (two named cases in `DECISIONS.md` of a useful API declined *because*
+standing conservatism tax (two named rulings of a useful API declined *because*
 it can't be taken back) rather than merely a risk; and `flat`'s "subtracts nothing" founding
 invariant already broke once for sub-word fields, with no checker-visible way for a future
 consumer to ask which side of the split a given `flat` type is on.
@@ -383,7 +383,7 @@ story forces a choice no shipping engine should have to make — arbitrary entit
 unmeasured-pause GC heap, or LIFO-only reclamation with silent corruption on misuse, with no
 generational/pooled allocator offered as a third option.
 
-**Compiler architect** (full review: [`compiler-architecture.md`](design-review-2026-09/compiler-architecture.md)).
+**Compiler architect** (full review: [`compiler-architecture.md`](https://github.com/voces/vl/blob/c4252cd9f26b3789a7e1ba30cf081c7e843d00d3/docs/internals/design-review-2026-09/compiler-architecture.md)).
 Sharpest findings: the two strategic items above (whole-program monomorphization with no
 separate-compilation escape hatch; the rep model's 519-site reconciliation standing in for a
 materialized per-node representation) — both argued from what a serious compiler's IR pipeline
@@ -397,7 +397,7 @@ outright, not merely "harder than it should be" (now DESIGNED, #3002); and the e
 cast trio has no `clamp`, so ordinary int8 quantization — the single most common numeric-kernel
 operation — hand-rolls a guard or traps the whole process on the first out-of-range activation.
 
-**Functional / type-theory** (full review: [`functional-type-theory.md`](design-review-2026-09/functional-type-theory.md)).
+**Functional / type-theory** (full review: [`functional-type-theory.md`](https://github.com/voces/vl/blob/c4252cd9f26b3789a7e1ba30cf081c7e843d00d3/docs/internals/design-review-2026-09/functional-type-theory.md)).
 Sharpest findings: a fresh, live-reproduced soundness bug in the totality checker's
 inferred-return path (now FIXED, D1950/#3000) — found by testing the one case the guide's own
 examples never show; and the checker/emitter gap restated in the sharpest type-theoretic terms

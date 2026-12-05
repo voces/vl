@@ -5,8 +5,8 @@ what the standard library and the command-line tool promise. It does not say how
 compiler achieves any of that. Representations, passes and emitted wasm are covered in
 `docs/ARCHITECTURE.md` and `docs/internals/`.
 
-Each chapter states the rules in force today. Each rule cites the ruling that set it, where
-one exists, and is marked where the compiler has not caught up.
+Each chapter states the rules in force today, says why where the reason is not evident, and is
+marked where the compiler has not caught up.
 
 ## Chapters
 
@@ -33,27 +33,21 @@ A change to a rule here is reviewed against the languages in
 rule is refused by `vl check` with an error, unless the rule says it traps at run time.
 
 **Examples.** Every example in these chapters runs against the current compiler in CI
-(`tests/node/spec_examples.ts`). `// prints` gives the program's whole output. `// refused:` quotes the
-start of the check error.
+(`tests/vl-scripts/spec_examples.test.vl`). `// prints` gives the program's whole output. `// refused:` quotes the
+start of the check error. A runnable example is in `vl fmt`'s form, except one fenced
+` ```vl layout `: its line breaks, spacing or comments are what it shows, so the formatter would
+erase its point. Its `// prints` claims still run.
 
 ```vl
 const x = 0x10 + 1
 print(x) // prints 17
 ```
 
-**Rulings.** A rule a ruling settled carries a `Ruling:` line. It names who ruled (the owner,
-or the coordinator per CLAUDE.md §Rulings), the date, the option taken, and where the ruling is
-recorded. That is a `DECISIONS.md` section, a
-section of `docs/internals/open-rulings.md`, or an inventory row `D<id>`
-(`docs/internals/inventory/D<id>.md`).
+**Why.** A rule whose reason is not evident from its text carries a `Why:` line: the reason in
+one to three sentences, why this rule and not another. It names no person, date or record; git
+history and the PR that set the rule carry who decided it (`git log -S` on the rule).
 
-> Ruling: owner 2026-09-29 (C), [DECISIONS.md §"A `boolean` is never a number"](../../DECISIONS.md#a-boolean-is-never-a-number-as-converts-it-owner-ruling-c-2026-09-29--d3218).
-
-A rule that rests on a guide, a design document or a std convention rather than a ruling
-carries a `Source:` line instead.
-
-The ruling outranks every other source. Where `docs/guide/` or a design doc says otherwise,
-the spec follows the ruling and the guide is out of date.
+> Why: A `boolean` that is silently a number makes `flag + 1` and `count == true` legal, and both are mistakes.
 
 **Status.** A rule the compiler does not yet follow carries a `Status:` line. It says what
 happens today and cites the open inventory row or `ROADMAP.md` item. A std name a ruling retires
@@ -69,25 +63,26 @@ happens today.
 **Open questions.** Where the sources are silent or disagree, the chapter writes
 `Open question:` and states what the compiler does today. The question is collected in
 [OPEN-QUESTIONS.md](OPEN-QUESTIONS.md) with options and a recommendation. The spec does not answer it.
+Once ruled, the question's section is deleted there, and the chapter states the rule, with a
+`Why:` line where its reason is not evident.
 
 **Purpose.** A construct whose reason to exist is not evident from its meaning gets one sentence
 saying what it is for ("It exists for …"). The sentence is one line of intent, never a design
-argument; the design lives in DECISIONS.md.
+argument; the argument, when one is needed, is the rule's `Why:` line.
 
 **Rule ids and links.** A rule's id (`T4.6`) is stable, and so is its anchor
 (`types.md#t4-6`), which every rule and section carries. Every
-cross-reference is a link: a rule id, a chapter name, and a DECISIONS.md section citation where the
-section has a heading. The spec links only within itself and to DECISIONS.md; documents about the
-compiler link into the spec, not the other way. `node scripts/spec-links.ts` writes the anchors and
+cross-reference is a link: a rule id or a chapter name. The spec links only within itself; documents about the
+compiler link into the spec, not the other way. `vl run scripts/spec-links.vl` writes the anchors and
 links, and the spec test reds on a duplicate anchor, a link that resolves to nothing, or a rule
 reference left unlinked.
 
 **Sources, in order of authority.** The order is:
 
-1. Rulings, the owner's or the coordinator's.
+1. The spec's rules, as rulings set them.
 2. `docs/guide/` and the design documents in `docs/`.
 3. The compiler's observed behaviour.
 
-Behaviour that contradicts a ruling is a defect, and is filed as an inventory row.
-Behaviour that no ruling or document covers is described as it is, and is marked as an
+Behaviour that contradicts a rule is a defect, and is filed as an inventory row.
+Behaviour that no rule or document covers is described as it is, and is marked as an
 open question if it matters.

@@ -243,8 +243,9 @@ Deno.test({
       if (!fmt.out.includes("\n  - b\n") && !fmt.out.includes("a - b")) {
         throw new Error(`fmt lost the joined subtraction:\n${fmt.out}`);
       }
-      // `neg1`'s statement is a negated negation (`-(-x)`); `neg2`'s joins as `note("m") - -x`.
-      if (fmt.out.includes("{ - -x") || !fmt.out.includes("-(-x)")) {
+      // `neg1`'s statement is a negated negation, kept as written (`- -x`: fmt adds no parenthesis,
+      // docs/architecture/fmt.md); `neg2`'s joins as `note("m") - -x`. Neither leads a line.
+      if (/(^|\n|\{)\s*- -x/.test(fmt.out) || !fmt.out.includes("return - -x")) {
         throw new Error(`fmt printed a negated negation that would join the line above:\n${fmt.out}`);
       }
       const g = `${dir}/a.formatted.vl`;

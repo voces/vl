@@ -1,0 +1,93 @@
+// "All code that can be VL is VL" (CLAUDE.md): every tracked .ts/.tsx/.js/.mjs/.cjs file outside
+// the host dirs must be named in `ts-allowlist.txt`, so the list refuses growth. A listed path that
+// is gone is not a failure (a PR that deletes a .ts must not race this check); the PR that ports a
+// file deletes its line too.
+
+import { fail, it } from "std:test"
+import { IoError, readTextFile } from "std:fs"
+import { decodeUtf8Lossy } from "std:utf8"
+import { endsWith, join, split, startsWith } from "std:str"
+import { env, runIn } from "../vl/support/harness"
+
+// Dirs where VL cannot run (wasm host glue, editor hosts, the independent oracle).
+const ALLOWED_DIRS = [
+  "lsp/", "playground/", "scripts/vl-host/", "scripts/oracle/", "compiler/",
+]
+const EXTS = [".ts", ".tsx", ".js", ".mjs", ".cjs"]
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+function isCode(path: string): boolean {
+  for e in EXTS {
+    if endsWith(path, e) { return true }
+  }
+  return false
+}
+
+function inAllowedDir(path: string): boolean {
+  for d in ALLOWED_DIRS {
+    if startsWith(path, d) { return true }
+  }
+  return false
+}
+
+// Paths of `text`'s lines, blanks dropped.
+function lines(text: string): string[] {
+  const out: string[] = []
+  for l in split(text, "\n") {
+    if l != "" { out.push(l) }
+  }
+  return out
+}
+
+function has(xs: string[], x: string): boolean {
+  for y in xs {
+    if y == x { return true }
+  }
+  return false
+}
+
+// One message per tracked code path missing from `listed`.
+function problems(tracked: string[], listed: string[]): string[] {
+  const out: string[] = []
+  for p in tracked {
+    if isCode(p) && !inAllowedDir(p) && !has(listed, p) {
+      out.push(
+        "not in tests/vl-scripts/ts-allowlist.txt (write it in VL, or add the path and say why VL cannot run it): "
+          + p,
+      )
+    }
+  }
+  return out
+}
+
+it("ts allowlist: every .ts/.js outside the host dirs is listed", () => {
+  const r = runIn(root(), ["git", "ls-files"])
+  if r.code != 0 { fail("git ls-files failed") }
+  const listed = readTextFile(root() + "/tests/vl-scripts/ts-allowlist.txt")
+  if listed is IoError { fail("cannot read ts-allowlist.txt: " + listed.msg) }
+  const ps = problems(lines(decodeUtf8Lossy(r.stdout)), lines(listed))
+  if ps.length > 0 { fail(ps.join("\n")) }
+})
+
+it("ts allowlist: control, an unlisted .ts is refused", () => {
+  const ps = problems(["tools/new.ts", "lsp/src/a.ts", "std/x.vl"], [])
+  if ps.length != 1 || ps[0].indexOf("tools/new.ts") < 0 {
+    fail("want one problem naming tools/new.ts, got " + ps.join("|"))
+  }
+})
+
+it("ts allowlist: control, a listed path that is gone is not a failure", () => {
+  if problems(["tools/a.ts"], ["tools/a.ts", "tools/gone.ts"]).length != 0 {
+    fail("a listed path that no longer exists was refused")
+  }
+})
+
+it("ts allowlist: control, a listed and tracked path passes", () => {
+  if problems(["tools/a.ts"], ["tools/a.ts"]).length != 0 {
+    fail("a listed path was refused")
+  }
+})

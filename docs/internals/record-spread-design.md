@@ -135,7 +135,7 @@ For a plain record, "has type `P`" is about display (A1). For a newtype record
   `` this spread drops R's brand: the result is {base: i32, length: i64}, not an R ``.
   Dropping the brand is safe, because an unbranded record cannot flow into a brand (A1). The hint
   exists because losing the brand is rarely what was meant.
-- Getters are nominal-only (`DECISIONS.md` §Getters), so they survive rule 1 and are lost under
+- Getters are nominal-only ([spec E11.5](../spec/expressions.md#e11-5)), so they survive rule 1 and are lost under
   rules 3 and 4.
 - A spread copies FIELDS and never calls a getter, unlike JavaScript.
 

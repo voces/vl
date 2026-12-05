@@ -1,0 +1,260 @@
+// `vl fmt` keeps its contract (docs/architecture/fmt.md) on every `tests/cases` program, every
+// `docs/spec` ```vl block (not ```vl layout) and the `tests/fixtures/fmt-comments` inputs: the
+// token stream and each comment's anchor are unchanged, and fmt(fmt(x)) == fmt(x). The
+// fixtures also pin their formatted text (`<name>.want`).
+
+import { fail, it } from "std:test"
+import { IoError, listDir, pathKind, readTextFile } from "std:fs"
+import { endsWith, join, split, startsWith, trim } from "std:str"
+import { sorted } from "std:array"
+import { decodeUtf8Lossy } from "std:utf8"
+import { tokenize } from "../../compiler/lexer"
+import { env, scratchDir, vl, writeIn } from "./support/harness"
+
+const FIXTURES = "tests/fixtures/fmt-comments"
+
+type Input = { name: string, origin: string, text: string }
+
+function readOr(path: string): string {
+  const t = readTextFile(path)
+  if t is IoError { fail("could not read " + path + ": " + t.msg) }
+  return t
+}
+
+function listOr(dir: string): string[] {
+  const xs = listDir(dir)
+  if xs is IoError { fail("could not list " + dir + ": " + xs.msg) }
+  return xs
+}
+
+// Every `.vl` file under `dir`, recursively.
+function collectVl(dir: string, out: Input[]) {
+  for e in listOr(dir) {
+    const p = dir + "/" + e
+    const k = pathKind(p)
+    if k == "dir" {
+      collectVl(p, out)
+    } else if endsWith(e, ".vl") {
+      out.push({ name: "c\{out.length}.vl", origin: p, text: readOr(p) })
+    }
+  }
+}
+
+// Every ```vl block of every page under `dir`, except ```vl layout.
+function collectSpec(dir: string, out: Input[]) {
+  for e in listOr(dir) {
+    if endsWith(e, ".md") {
+      const p = dir + "/" + e
+      const lines = split(readOr(p), "\n")
+      let i = 0
+      while i < lines.length {
+        if trim(lines[i]) == "```vl" {
+          let at = i + 2
+          let body = ""
+          i = i + 1
+          while i < lines.length && !startsWith(trim(lines[i]), "```") {
+            // A `// file:` line starts another module of a multi-file example.
+            if startsWith(lines[i], "// file:") && trim(body) != "" {
+              pushSpec(out, p, at, body)
+              body = ""
+              at = i + 1
+            }
+            body = body + lines[i] + "\n"
+            i = i + 1
+          }
+          pushSpec(out, p, at, body)
+        }
+        i = i + 1
+      }
+    }
+  }
+}
+
+function pushSpec(out: Input[], page: string, line: i32, body: string) {
+  out.push({ name: "s\{out.length}.vl", origin: page + ":\{line}", text: body })
+}
+
+function collectFixtures(out: Input[]) {
+  for e in listOr(FIXTURES) {
+    if endsWith(e, ".in") {
+      const p = FIXTURES + "/" + e
+      out.push({ name: "f\{out.length}.vl", origin: p, text: readOr(p) })
+    }
+  }
+}
+
+type Shape = { ok: boolean, toks: string[], cmts: string[] }
+
+// The significant tokens of `src`: every token but the separators a layout may change (a line
+// break, `;`, `,`), with the import declarations, which fmt sorts and hoists, as one sorted
+// entry each. A comment is `<anchor>|<trailing>|<text>`, its anchor the count of other tokens
+// before it, or the import declaration it trails or stands right above; the comments compare as
+// a set, since a hoisted import takes its comments past others.
+function shape(src: string): Shape {
+  const r = tokenize(src)
+  if r.diags.length > 0 { return { ok: false, toks: [], cmts: [] } }
+  const toks: string[] = []
+  const starts: i32[] = []
+  const imports: string[] = []
+  const impStart: i32[] = []
+  const impEnd: i32[] = []
+  const impText: string[] = []
+  let i = 0
+  while i < r.tokens.length {
+    const t = r.tokens[i]
+    const k: string = t.kind
+    if k == "IMPORT" {
+      const names: string[] = []
+      let spec = ""
+      let end = t.start
+      i = i + 1
+      while i < r.tokens.length && spec == "" {
+        const u = r.tokens[i]
+        if u.kind == "STRING" { spec = u.text }
+        else if u.kind == "IDENT" { names.push(u.text) }
+        end = u.start + u.text.length
+        i = i + 1
+      }
+      const unit = "import " + join(sorted(names, strLess), " ") + " " + spec
+      imports.push(unit)
+      impStart.push(t.start)
+      impEnd.push(end)
+      impText.push(unit)
+    } else {
+      if k != "NEWLINE" && k != "SEMI" && k != "COMMA" && k != "EOF" {
+        toks.push(k + " " + t.text)
+        starts.push(t.start)
+      }
+      i = i + 1
+    }
+  }
+  const all = sorted(imports, strLess)
+  for x in toks { all.push(x) }
+  const cmts: string[] = []
+  let at = 0
+  for c in r.comments {
+    while at < starts.length && starts[at] < c.start { at = at + 1 }
+    let anchor = "\{at}"
+    let j = 0
+    while j < impEnd.length {
+      if (
+        c.trailing
+        && impEnd[j] <= c.start
+        && onlySpace(src, impEnd[j], c.start)
+      ) {
+        anchor = impText[j]
+      }
+      // An own-line comment right above an import travels with it when fmt hoists it.
+      if (
+        !c.trailing
+        && c.start < impStart[j]
+        && nextTokenAt(starts, c.start) > impStart[j]
+      ) {
+        anchor = "above " + impText[j]
+      }
+      j = j + 1
+    }
+    cmts.push(anchor + "|\{c.trailing}|" + c.text)
+  }
+  return { ok: true, toks: all, cmts: sorted(cmts, strLess) }
+}
+
+// The start of the first non-import token at or after `off`, or a large offset.
+function nextTokenAt(starts: i32[], off: i32): i32 {
+  for s in starts {
+    if s >= off { return s }
+  }
+  return 2147483647
+}
+
+function strLess(a: string, b: string): boolean { return a < b }
+
+// Whether `src[from, to)` holds only spaces and tabs.
+function onlySpace(src: string, from: i32, to: i32): boolean {
+  let i = from
+  while i < to {
+    if src[i] != ' ' && src[i] != '\t' { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// The first difference between two lists, or "".
+function firstDiff(a: string[], b: string[]): string {
+  let i = 0
+  while i < a.length && i < b.length {
+    if a[i] != b[i] { return "#\{i}: " + a[i] + "  ->  " + b[i] }
+    i = i + 1
+  }
+  if a.length != b.length { return "length \{a.length} -> \{b.length}" }
+  return ""
+}
+
+// Write `inputs` to a fresh directory and `vl fmt -w` it; the directory.
+function formatAll(name: string, inputs: Input[], texts: string[]): string {
+  const d = scratchDir(name)
+  let i = 0
+  while i < inputs.length {
+    writeIn(d, inputs[i].name, texts[i])
+    i = i + 1
+  }
+  const r = vl(["fmt", "-w", d, "--compiler", env("VL_COMPILER_WASM")])
+  if r.code != 0 && r.code != 2 {
+    fail("vl fmt -w: rc \{r.code}\n" + decodeUtf8Lossy(r.stderr))
+  }
+  return d
+}
+
+it(
+  "vl-fmt-props: fmt keeps tokens and comment anchors, and is idempotent",
+  () => {
+    const inputs: Input[] = []
+    collectFixtures(inputs)
+    collectSpec("docs/spec", inputs)
+    collectVl("tests/cases", inputs)
+    const src: string[] = []
+    for x in inputs { src.push(x.text) }
+    const d1 = formatAll("fmt-props-1", inputs, src)
+    const once: string[] = []
+    for x in inputs { once.push(readOr(d1 + "/" + x.name)) }
+    const d2 = formatAll("fmt-props-2", inputs, once)
+    const bad: string[] = []
+    let i = 0
+    while i < inputs.length {
+      const a = shape(src[i])
+      if a.ok {
+        const b = shape(once[i])
+        const td = firstDiff(a.toks, b.toks)
+        if td != "" { bad.push(inputs[i].origin + ": token stream " + td) }
+        const cd = firstDiff(a.cmts, b.cmts)
+        if cd != "" { bad.push(inputs[i].origin + ": comment anchor " + cd) }
+        if readOr(d2 + "/" + inputs[i].name) != once[i] {
+          bad.push(inputs[i].origin + ": not idempotent")
+        }
+      }
+      i = i + 1
+    }
+    if bad.length > 0 {
+      let msg = "\{bad.length} violations:"
+      let k = 0
+      while k < bad.length && k < 40 {
+        msg = msg + "\n  " + bad[k]
+        k = k + 1
+      }
+      fail(msg)
+    }
+  },
+)
+
+it("vl-fmt-props: the comment fixtures format to their pinned text", () => {
+  const inputs: Input[] = []
+  collectFixtures(inputs)
+  const src: string[] = []
+  for x in inputs { src.push(x.text) }
+  const d = formatAll("fmt-props-want", inputs, src)
+  for x in inputs {
+    const want = readOr(x.origin.slice(0, x.origin.length - 3) + ".want")
+    const got = readOr(d + "/" + x.name)
+    if got != want { fail(x.origin + ":\nwant:\n" + want + "got:\n" + got) }
+  }
+})
