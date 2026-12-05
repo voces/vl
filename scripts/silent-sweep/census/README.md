@@ -60,7 +60,7 @@ The full cross is 217,728,000 cells. The census is a fractional design in five b
 | **E** | `order` and `pval` crossed EXHAUSTIVELY against the nominal ingredients, so every cell has its exact twin | 19,224 |
 | | **total** | **250,238** |
 
-`coverage.vl` re-derives the guarantee from the manifests rather than asserting it:
+`coverage.vl` (removed in #11801; in git history) re-derives the guarantee from the manifests rather than asserting it:
 
 * **2,185 of 2,217 axis-value pairs covered.** All 32 missing pairs are structurally
   impossible and are listed by name (a local has no module-scope spelling; only the `nul`
@@ -149,10 +149,9 @@ correct**, exactly as `REPRODUCE.md` publishes.
           scratch-silent/census/cells$B build/vl-compiler.wasm scratch-silent/census/$B.json
     done
 
-    vl run scripts/silent-sweep/census/coverage.vl -- scratch-silent/census/cells{A,B,C,D,E}
-    vl run scripts/silent-sweep/census/families.vl -- <celldir> <json> ...
-    vl run scripts/silent-sweep/census/siblings.vl -- <celldir> <json> ...
-    vl run scripts/silent-sweep/census/rescue.vl --   <celldir> <json> ...
+The post-hoc readers `coverage.vl`, `families.vl`, `siblings.vl` and `rescue.vl` were removed in
+#11801 (in git history); group a silent family by ablation instead (CLAUDE.md, "A validator sentence
+is not a mechanism").
 
 `JOBS` defaults to 4 and nothing here raises it (`vl check` peaks around 650 MB RSS). The
 cell programs and result files are NOT committed — 250,238 files, ~180 MB; everything
@@ -325,7 +324,7 @@ marker, so the common cell costs two process spawns.
 
 ## RESULT — the axes that MOVE an outcome, and the ones that do not
 
-`siblings.vl` compares every pair of graded coordinates differing in EXACTLY ONE axis:
+`siblings.vl` (removed in #11801; in git history) compares every pair of graded coordinates differing in EXACTLY ONE axis:
 
 | axis | compared | outcome differs | rate | → silent | → loud |
 |---|---|---|---|---|---|
