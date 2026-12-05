@@ -30,12 +30,14 @@ another.
   `compiler/check_inst_keys.vl:ikCallKey` closes its call to. A move between modules is cut: an
   imported or exported binding, an exported function's parameter, and what an imported function is
   handed and returns are opaque (its body is not walked), and so is what an opaque class holds or an
-  open instance is handed or returns. A value no move gives a place is opaque, never empty, and a
-  spread delivers its argument's elements at every position. No reader falls back to a type-fitting set.
+  open instance is handed or returns. A value no move gives a place is opaque, never empty. A
+  method call reads its receiver the same way through `.` and `?.`. A spread delivers its
+  argument's elements; a rest argument reaches the walk packed as a list literal. No reader falls back to a type-fitting set.
 - **Audit:** `$VL_PLACE_SIG=1` prints `setOf` against today's per-binding sets at every call
   through a value, beside a control that walks every function at one instance. The control
-  separates an instance split from a missed move only where today's answer is known; a move both
-  walks miss shows only as an empty set, which the audit counts apart.
+  separates an instance split from a missed move only where today's answer is known. A move both
+  walks miss shows as an empty set (counted apart, and apart again inside an uncalled function), or,
+  where its class has another member and today's answer is open, not at all.
 - **Readers:** call-result typing (the join of each member's result at the call's argument types),
   the slot, set, choice and `let` judges, write effects (`compiler/check_write_effects.vl:fnWriteEffects`),
   and the sharing check's freshness question, all through `setOf`.
@@ -45,6 +47,8 @@ another.
 ## How it would be built
 
 1. Built: the check walker, its member tables, `setOf`, the boundary cut and the order control.
+   Left for step 2: a callback handed to a built-in other than a named slot read or write joins
+   the receiver's elements, which widens their class with members of another type.
 2. Switch the readers. This deletes the co-producers and the arms that replace a set:
    - the co-producers `compiler/check_callee.vl:callFnValueDecls` and its target walks, the set
      half of `compiler/check_fn_tag.vl:fnTagDecide`, and `compiler/check_elab_cap.vl:elabFnSetOf`
