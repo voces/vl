@@ -5071,6 +5071,13 @@ function mkListRow(elem: i32, read: i32): i32 {
   return tyInternRow("A" + i32ToStr(c) + "/" + i32ToStr(read), t)
 }
 
+// A list row over fixed element `elem` that is never interned, so it stays apart from every equal
+// row; minted whole, it moves no memo epoch.
+export function mkListRowApart(elem: i32): i32 {
+  const t: Ty = { aElem: strLitAsSet(elem), aRead: 0 }
+  return addTy(t)
+}
+
 // A list element, map value or nullable inner of one string literal is its one-member set, so
 // `"a"[]` and `"a" | null` are `K[]` and `K | null` over `type K = "a"`, one atom (D7340, D7446).
 export function strLitAsSet(elem: i32): i32 {
@@ -5629,6 +5636,10 @@ function tvSlotShownAs(binder: i32, idx: i32): i32 {
 // Pins open element `v` into list row `t` in place, advancing `tyMutEpoch`: the one writer of a
 // list row's element after its mint, so every pin invalidates the epoch-stamped memos.
 export function tyPinElem(t: TyArray, v: i32) {
+  if tyMintedOpen(t.aElem) {
+    tyMintShut(-4 - t.aElem)
+    if holeView(t.aElem) == v { return 0 }
+  }
   const h = holeIxOf(t.aElem)
   const was = holeView(t.aElem)
   if !holeSolve(t.aElem, v) { t.aElem = v }
@@ -5719,7 +5730,64 @@ export function holeReset() {
   holeSol = []
   holePinAt = []
   pinSiteNow = -1
+  tyMintOpen = []
+  tyMintCount = 0
+  tyMintOn = true
   return 0
+}
+
+// Element holes a join row solved when it minted (`tyMintElem`): every reader types the element,
+// while a pin guard still reads the row as open, and the first pin closes it as it would an open one.
+// The state is the checker's join phase only: `tyMintStop` closes every mint at the settle.
+let tyMintOpen: boolean[] = []
+let tyMintCount = 0
+let tyMintOn = true
+
+// Closes every minted row at the join rows' settle; a later mint, as an instance re-check makes,
+// only pins, so nothing past the check reads a solved element as open.
+export function tyMintStop() {
+  tyMintOpen = []
+  tyMintCount = 0
+  tyMintOn = false
+  return 0
+}
+
+// Solves list row `t`'s open element hole to `v` now, keeping it open to a pin. False when the
+// element is no hole; it then stays open.
+export function tyMintElem(t: TyArray, v: i32): boolean {
+  if !isHoleCode(t.aElem) { return false }
+  const h = -4 - t.aElem
+  tyPinElem(t, v)
+  if !tyMintOn { return true }
+  while tyMintOpen.length <= h { tyMintOpen.push(false) }
+  if !tyMintOpen[h] {
+    tyMintOpen[h] = true
+    tyMintCount = tyMintCount + 1
+  }
+  return true
+}
+
+// Closes list row `t` when it is minted and still open to a pin, keeping its element; whether it
+// closed one.
+export function tyMintClose(t: TyArray): boolean {
+  if !tyMintedOpen(t.aElem) { return false }
+  tyMintShut(-4 - t.aElem)
+  return true
+}
+
+// Marks the minted row whose element child is hole code `-4 - h` closed.
+function tyMintShut(h: i32) {
+  tyMintOpen[h] = false
+  tyMintCount = tyMintCount - 1
+  return 0
+}
+
+// Whether element child `c` is a minted row's own hole code, still open to a pin. Keyed by the
+// row's code, not its root, so the check costs no walk.
+function tyMintedOpen(c: i32): boolean {
+  if tyMintCount == 0 || c > -4 { return false }
+  const h = -4 - c
+  return h < tyMintOpen.length && tyMintOpen[h]
 }
 
 // The field value for a freshly minted child `v`: a new hole when it is `TY_OPEN`, else `v`.
@@ -5890,7 +5958,7 @@ export function tyLinkVal(a: TyMap, b: TyMap): boolean {
 }
 
 // Whether list row `t`'s element is open: `tyElemOpen(t)`.
-export function tyElemOpen(t: TyArray): boolean { return tyOpen(tyElemOf(t)) }
+export function tyElemOpen(t: TyArray): boolean { return tyMintedOpen(t.aElem) || tyOpen(tyElemOf(t)) }
 
 // Whether map row `t`'s key is open.
 export function tyKeyOpen(t: TyMap): boolean { return tyOpen(tyKeyOf(t)) }

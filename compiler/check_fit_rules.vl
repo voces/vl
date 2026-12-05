@@ -9800,7 +9800,10 @@ export function heldRecJoinOf(join: i32, arms: i32[], tys: i32[]): i32 {
 // so the literal it ends in is built at `jw` as it would be at a binding of that type.
 function joinArmDeliver(arm: i32, armTy: i32, jw: i32) {
   const tail = joinArmTail(arm)
-  if tail < 0 || armTy < 0 || assignable(armTy, jw) { return 0 }
+  if tail < 0 || armTy < 0 { return 0 }
+  // An empty arm is built at the destination, which its own open element would let it skip (D2209).
+  if tyReachesEmptyHole(armTy) { constrainEmptyExpr(tail, armTy, jw) }
+  if assignable(armTy, jw) { return 0 }
   checkerForceFn(1, tail, armTy, jw)
   return 0
 }
@@ -11488,6 +11491,24 @@ export function stampNullUnitCell(src: i32, dst: i32): boolean {
   return true
 }
 
+// The one list member of union `u` that a value of list type `vt` with a settled element fits,
+// or -1 when `vt` is no such list or no member, or more than one, fits it.
+function valueListArmOf(vt: i32, u: i32): i32 {
+  if vt < 0 || vt >= T.tys.length { return -1 }
+  const v = tyAt(vt)
+  if !(v is TyArray) || tyElemOpen(v) { return -1 }
+  const ms: i32[] = []
+  flattenVariantsInto(u, ms)
+  let arm = -1
+  for m in ms {
+    if m >= 0 && m < T.tys.length && tyAt(m) is TyArray && assignable(vt, m) {
+      if arm >= 0 { return -1 }
+      arm = m
+    }
+  }
+  return arm
+}
+
 // Stamps `dstTy` onto literal `srcExpr` and, at any depth, its fields and elements, in the
 // `nodeRepTyIx` sidecar or an elaboration's own; nullable wrappers are peeled. A quiet probe and a
 // pin's re-check stamp nothing: their types do not stand, and a pin's literal is a generic body's
@@ -11599,9 +11620,13 @@ export function recordRepTyAdopt(srcExpr: i32, dstTy: i32) {
         numLitAdoptDeep(srcExpr, dtix)
         return 0
       }
+      // At a union the whole value is built as the one list arm its join fits, so an arm the
+      // join has not yet settled is built there too, not at the union's first list member.
+      const va = if d is TyUnion { valueListArmOf(nodeTyIxOf(srcExpr), dtix) } else { -1 }
+      const at = if va >= 0 { va } else { dtix }
       let any = 0
       for l in valueTailLeaves(srcExpr) {
-        if l != srcExpr { any = any | recordRepTyAdopt(l, dtix) }
+        if l != srcExpr { any = any | recordRepTyAdopt(l, at) }
       }
       if any != 0 && d is TyObj { repStamp(srcExpr, dtix) }
       return any

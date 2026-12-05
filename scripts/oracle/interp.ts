@@ -216,7 +216,7 @@ export class KV { k: Val; v: Val; constructor(k: Val, v: Val) { this.k = k; this
 // `recv[k] = x`, whose receiver is a name the scanned body binds or sees. Each operand is a
 // literal (`args`) or an unshadowed name (`names`), else null in both. `at` is the write's node.
 // `self[i]`: operand `i` is the variable of an enclosing `for` over the receiver itself, an element of
-// the list written back into it (D18446; unfiled: D18446, ISSUES-7 files its row).
+// the list written back into it (D18446).
 type TextWrite = { recv: string; op: "push" | "add" | "set" | "index"; args: (Expr | null)[]; names: (string | null)[]; self: boolean[]; line: number; at: Expr };
 const textWrites = new WeakMap<Stmt[], TextWrite[]>();
 // The write nodes whose receiver an enclosing `if recv is T` of the same function body narrows: a
