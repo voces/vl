@@ -290,7 +290,8 @@ emits **byte-identical** bytes (§7.2).
 
 This is the ruling that made the feature small, so it is worth stating as one:
 
-**RULING: `flat` ADDS validation and constants; it SUBTRACTS nothing.** A flat type is not
+**RULING (superseded in part 2026-12-05, see the note below): `flat` ADDS validation and
+constants; it SUBTRACTS nothing.** A flat type is not
 barred from being a value, a field, an array element, a return type. (Since 2026-12-05 it is
 also identified by its declaration: a permuted twin or a plain record is not delivered to it;
 DECISIONS "Structural identity ignores FIELD ORDER", spec types.md T4.8.)

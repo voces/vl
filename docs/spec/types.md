@@ -313,7 +313,7 @@ function sum(xs) {
 }
 print(sum([1, 2]))   // prints 3
 // diverges: D18493
-print(sum([1.5, 2.5]))   // refused: `t` is an integer (from `0`); write `let t = 0.0`, or `let t: T = 0` to follow the element type
+print(sum([1.5, 2.5]))   // refused: `t` is an integer (from `0`); write `let t = 0.0`, or declare `sum<T>(xs: T[])` and write `let t: T = 0` to follow the element type
 ```
 
 > Status: the compiler joins a float store into the binding: `let n = 1; n = 2.5` prints `2.5`,
@@ -540,7 +540,9 @@ print(k == "z")   // refused: cannot compare K with "z" — not a member of the 
 
 <a id="t4-1"></a>**T4.1** `{ f: T, g: U }` is a record type. Records are structural: two record types with
 the same field names and field types are the same type, whatever they are called and in
-whatever order the fields are written. `A | B` of two same-shape records is `A`.
+whatever order the fields are written. `A | B` of two same-shape records is `A`. A flat record
+type is the exception: it is identified by its declaration ([T4.8](#t4-8)), so this rule and the
+`A | B` collapse do not join it with another type.
 
 ```vl
 type A = { x: i32, y: i32 }
@@ -759,9 +761,11 @@ field named `size` are refused. A flat type may be declared wherever a `type` ma
 flat type B = { ok: boolean }   // refused: field 'ok' cannot be in a `flat` type: `boolean` has no declared byte width
 ```
 
-A flat type is its own type, identified by its declaration, because its field order is its
-layout. A record of any other type, flat or not, is not delivered to it, even one with the same
-fields in the same order; an object literal builds one. An alias of a flat type ([T10.1](#t10-1))
+A flat type is its own type, identified by its declaration, so a value's layout is always the one
+its declaration names, never one the compiler picks between equal types. A record of any other
+type, flat or not, is not delivered to it, even one with the same fields in the same order; an
+object literal, or a binding that holds only one ([T4.5](#t4-5)), builds one. A flat record may itself be
+delivered to a plain record type as any record is ([T4.6](#t4-6)). An alias of a flat type ([T10.1](#t10-1))
 is the same type and has its layout constants. Its values are records, shared as any record is.
 
 ```vl
@@ -796,7 +800,8 @@ print(R.x)   // prints 4
 
 > Ruling: owner 2026-08-19, [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "Structural identity ignores
 > FIELD ORDER — except for flat types": a permuted flat twin "must not dedup"; coordinator
-> 2026-12-05: an alias carries the layout, and a plain record is not delivered to a flat type.
+> 2026-12-05: a flat type is identified by its declaration, so neither a flat twin (in any field
+> order) nor a plain record is delivered to it, and an alias carries the layout.
 
 <a id="t4-9"></a>**T4.9** A record field may be marked read-only: `{ readonly foo: T }`. A read-only field is never
 written through that type. It is not a freeze: another type that holds the same record may still
@@ -1093,10 +1098,11 @@ print(s[0])   // refused: a Set has no index — test membership with `.has(x)`
 <a id="t7-3"></a>**T7.3** A map key or set element may be any type `==` accepts: a primitive other than `u8` (a
 storage type, [§T1.3](#t1-3)), `boolean`, `string`, a record, a list, a map or a set, and `T | null`, when
 each part is itself a key type. A record with a function field is not a key, since `==` refuses
-it ([§T8.4](#t8-4)); nor are `void`, `never` and `v128`. Keys compare as `==` does, with one exception:
-an `f64` key compares by SameValueZero, so every NaN is one key and `-0.0` finds `0.0`'s entry. A
-record key compares field by field by the same key relation, so a record holding NaN is found. A
-key mutated after insertion is lost.
+it ([§T8.4](#t8-4)); nor are `void`, `never` and `v128`. Keys compare by the key relation: a float key
+(`f32` or `f64`) compares by SameValueZero, so every NaN is one key and `-0.0` finds `0.0`'s entry.
+Every other key compares as `==` does, and a composite key (a record, a list, a map, a set or
+`T | null`) compares component by component by the key relation. A key mutated after insertion is
+lost.
 
 ```vl
 const m = Map<f64, i32>()
@@ -1123,8 +1129,8 @@ const m = Map<u8, i32>()   // refused: `u8` is a storage type, not a value type
 > Ruling: [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "Keys: `Map`/`Set` keys are STRUCTURAL, and
 > key-eligible = `==`-comparable", with its `-0.0` and mutated-key consequences; coordinator
 > 2026-12-02, [DECISIONS.md §"`Map`/`Set` keys of type `f64` compare by SameValueZero"](../../DECISIONS.md#mapset-keys-of-type-f64-compare-by-samevaluezero-coordinator-ruling-2026-12-02--11302) (#11302);
-> coordinator 2026-12-05 (`T | null`, `boolean`, record and set keys; `u8` is not a key; a record
-> key compares field by field by the key relation).
+> coordinator 2026-12-05 (`T | null`, `boolean`, record and set keys; `u8` is not a key; the key
+> relation covers `f32` and is compositional for every composite key).
 
 <a id="t7-4"></a>**T7.4** `.length` is an `i32`: a list's element count, a map's entry count, and a set's
 member count. Writing an existing key or adding an existing member does not change it.
