@@ -10,9 +10,9 @@ import {
   WasmCursor,
   wcByte,
   wcFail,
+  wcLimits,
   wcNew,
   wcOp,
-  wcSkipLeb,
   wcU32,
 } from "./wasm_read"
 import { WasmModule, wmRead } from "./wasm_write"
@@ -34,7 +34,7 @@ import {
   mvTableArity,
 } from "./opt_multivalue"
 import { namesFields } from "./opt_inline"
-import { i32ListEq, i32ListHas } from "./listutil"
+import { i32ListEq, i32ListHas, ufRoot } from "./listutil"
 
 const NONE = -1
 // Operand stack entries: a number, the validator's bottom and unknown reference, or a reference
@@ -385,15 +385,15 @@ function readModule(b: u8[]): boolean {
     const c = wcNew(b, M.secStart[s], M.secEnd[s])
     wcByte(c)
     wcU32(c)
-    if id == 2 { readImports(c) }
+    if id == 2 { readImports() }
     if id == 3 {
       for ft in M.funcTypes { funcType.push(ft) }
     }
     if id == 4 { readTables(c) }
-    if id == 6 { readGlobals(c) }
-    if id == 7 { readExports(c) }
+    if id == 6 { readGlobals() }
+    if id == 7 { readExports() }
     if id == 9 { readElements(c) }
-    if id == 13 { readTags(c) }
+    if id == 13 { readTags() }
     if c.failed || bad { return false }
     s = s + 1
   }
@@ -402,71 +402,46 @@ function readModule(b: u8[]): boolean {
   return true
 }
 
-function readImports(c: WasmCursor) {
-  const n = wcU32(c)
-  let i = 0
-  while i < n && !c.failed {
+function readImports() {
+  for im in M.imports {
     const w = whats.length
     const what: u8[] = []
     putText(what, "import ")
-    readName(c, what)
+    copyBytes(what, B, im.modAt, im.modEnd - im.modAt)
     what.push(46)
-    readName(c, what)
+    copyBytes(what, B, im.fieldAt, im.fieldEnd - im.fieldAt)
     whats.push(what)
-    const kind = wcByte(c)
-    if kind == 0 {
-      const t = wcU32(c)
-      funcType.push(t)
+    if im.kind == 0 {
+      funcType.push(im.idx)
       nImports = nImports + 1
-      if isFunc(t) {
-        for v in sigP(t) { boundary(v, w) }
-        for v in sigR(t) { boundary(v, w) }
+      if isFunc(im.idx) {
+        for v in sigP(im.idx) { boundary(v, w) }
+        for v in sigR(im.idx) { boundary(v, w) }
       }
-    } else if kind == 1 {
-      const rt = rdVal(c)
-      readLimits(c)
+    } else if im.kind == 1 {
+      const rt = rdValAt(im.valAt, im.valEnd)
       tableImported = true
       tables.push(rt)
       boundary(rt, w)
-    } else if kind == 2 {
-      readLimits(c)
-    } else if kind == 3 {
-      const vt = rdVal(c)
-      wcByte(c)
+    } else if im.kind == 3 {
+      const vt = rdValAt(im.valAt, im.valEnd)
       globals.push(vt)
       boundary(vt, w)
-    } else if kind == 4 {
-      wcByte(c)
-      const t = wcU32(c)
-      tags.push(t)
-      if isFunc(t) {
-        for v in sigP(t) { boundary(v, w) }
+    } else if im.kind == 4 {
+      tags.push(im.idx)
+      if isFunc(im.idx) {
+        for v in sigP(im.idx) { boundary(v, w) }
       }
-    } else {
-      wcFail(c)
     }
-    i = i + 1
   }
 }
 
-// Appends a name's bytes to `out`.
-function readName(c: WasmCursor, out: u8[]) {
-  const len = wcU32(c)
-  if c.failed || len < 0 || len > c.end - c.pos { wcFail(c); return }
-  let i = 0
-  while i < len {
-    out.push(c.b[c.pos + i])
-    i = i + 1
-  }
-  c.pos = c.pos + len
-}
-
-function readLimits(c: WasmCursor) {
-  const flags = wcByte(c)
-  if flags > 15 { wcFail(c); return }
-  wcSkipLeb(c)
-  if (flags & 1) != 0 { wcSkipLeb(c) }
-  if (flags & 8) != 0 { wcU32(c) }
+// `rdVal` over the value type `B[at, end)`; one this step cannot read refuses the module.
+function rdValAt(at: i32, end: i32): i32 {
+  const c = wcNew(B, at, end)
+  const v = rdVal(c)
+  if c.failed { bad = true }
+  return v
 }
 
 function readTables(c: WasmCursor) {
@@ -480,39 +455,31 @@ function readTables(c: WasmCursor) {
       init = true
     }
     tables.push(rdVal(c))
-    readLimits(c)
+    wcLimits(c)
     if init { constScan(c, false) }
     i = i + 1
   }
 }
 
-function readGlobals(c: WasmCursor) {
-  const n = wcU32(c)
-  let i = 0
-  while i < n && !c.failed {
-    globals.push(rdVal(c))
-    wcByte(c)
+function readGlobals() {
+  for g in M.globals {
+    globals.push(rdValAt(g.valAt, g.valEnd))
+    const c = wcNew(B, g.initAt, g.initEnd)
     constScan(c, true)
-    i = i + 1
+    if c.failed { bad = true }
   }
 }
 
-function readExports(c: WasmCursor) {
-  const n = wcU32(c)
-  let i = 0
-  while i < n && !c.failed {
+function readExports() {
+  for e in M.exports {
     const what: u8[] = []
     putText(what, "export ")
-    readName(c, what)
-    const kind = wcByte(c)
-    const ix = wcU32(c)
-    if kind > 4 { wcFail(c) }
-    if kind == 1 { tableExported = true }
-    exKind.push(kind)
-    exIdx.push(ix)
+    copyBytes(what, B, e.nameAt, e.nameEnd - e.nameAt)
+    if e.kind == 1 { tableExported = true }
+    exKind.push(e.kind)
+    exIdx.push(e.idx)
     exWhat.push(whats.length)
     whats.push(what)
-    i = i + 1
   }
 }
 
@@ -537,14 +504,8 @@ function readElements(c: WasmCursor) {
   }
 }
 
-function readTags(c: WasmCursor) {
-  const n = wcU32(c)
-  let i = 0
-  while i < n && !c.failed {
-    wcByte(c)
-    tags.push(wcU32(c))
-    i = i + 1
-  }
+function readTags() {
+  for t in M.tags { tags.push(t) }
 }
 
 // Skips a constant expression, marking every struct and non-empty array type it makes. Under
@@ -797,8 +758,8 @@ function classify() {
     const sup = superOf[t]
     if sup >= 0 {
       hasSub[sup] = true
-      const ra = root(t)
-      const rb = root(sup)
+      const ra = ufRoot(comp, t)
+      const rb = ufRoot(comp, sup)
       if ra < 0 || rb < 0 { bad = true }
       else if ra < rb { comp[rb] = ra }
       else { comp[ra] = rb }
@@ -807,7 +768,7 @@ function classify() {
   }
   t = 0
   while t < nTypes {
-    comp[t] = root(t)
+    comp[t] = ufRoot(comp, t)
     t = t + 1
   }
   canon()
@@ -850,15 +811,6 @@ function rootShaped(t: i32): boolean {
     return false
   }
   return st.params[0] == 0x7f && !st.mutable[0]
-}
-
-function root(t: i32): i32 {
-  let x = t
-  while comp[x] != x {
-    comp[x] = comp[comp[x]]
-    x = comp[x]
-  }
-  return x
 }
 
 // `single[t]`: no other rec group canonicalizes to the one `t` is in.

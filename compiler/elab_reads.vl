@@ -822,6 +822,9 @@ let mfrLitStoredFn: SparseTable = sparseNew(0)
 let mfrLitStoredDepth = 0
 let mfrLitDirect = false
 let mfrLitStored = false
+// The field and element reads the walk is inside: a read reached again within itself is a binding
+// whose literal reads its own field back (D18450), and answers unknown.
+let mfrLitReading: i32[] = []
 
 // Fills the literal roots of every binding, its links gated as the chain walk's are.
 export function mfrLitsRun() {
@@ -851,6 +854,7 @@ export function mfrLitsRun() {
   mfrLitMapDecl = sparseNew(-1)
   mfrLitDirectFn = sparseNew(0)
   mfrLitStoredFn = sparseNew(0)
+  mfrLitReading = []
   let i = 0
   while i < len {
     const n = nodeAt(i)
@@ -1095,32 +1099,50 @@ function mfrLitsVal(v0: i32, out: i32[]): boolean {
       return mfrLitsCall(v, n, out)
     }
     Index => {
-      const base: i32[] = []
-      if !mfrLitsVal(n.idxArr, base) || base.length == 0 { return false }
-      // A map read at any key holds every value the map stores.
-      if mfrLitAllMaps(base) { return mfrLitsStored(base, out) }
-      const kn = nodeAt(n.idxIndex)
-      if !(kn is NumLit) { return false }
-      for b in base {
-        const el = mfrLitElemOf(b, kn.numText)
-        if el < 0 || !mfrLitsVal(el, out) { return false }
-      }
-      return true
+      if i32ListHas(mfrLitReading, v) { return false }
+      mfrLitReading.push(v)
+      const ok = mfrLitsIndex(n, out)
+      mfrLitReading.pop()
+      return ok
     }
     Member => {
-      const base: i32[] = []
-      if !mfrLitsVal(n.memObj, base) { return false }
-      for b in base {
-        const fv = mfrLitFieldOf(b, n.memProp)
-        if fv < 0 || !mfrLitsVal(fv, out) { return false }
-      }
-      return true
+      if i32ListHas(mfrLitReading, v) { return false }
+      mfrLitReading.push(v)
+      const ok = mfrLitsMember(n, out)
+      mfrLitReading.pop()
+      return ok
     }
     // no other node holds a literal the walk follows
     NumLit | StrLit | CharLit | BoolLit | NullLit | Unary | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => {
       return false
     }
   }
+}
+
+// An index read's roots: every stored value of a map, else element `k` of each list root.
+function mfrLitsIndex(n: Index, out: i32[]): boolean {
+  const base: i32[] = []
+  if !mfrLitsVal(n.idxArr, base) || base.length == 0 { return false }
+  // A map read at any key holds every value the map stores.
+  if mfrLitAllMaps(base) { return mfrLitsStored(base, out) }
+  const kn = nodeAt(n.idxIndex)
+  if !(kn is NumLit) { return false }
+  for b in base {
+    const el = mfrLitElemOf(b, kn.numText)
+    if el < 0 || !mfrLitsVal(el, out) { return false }
+  }
+  return true
+}
+
+// A field read's roots: field `memProp` of each record root.
+function mfrLitsMember(n: Member, out: i32[]): boolean {
+  const base: i32[] = []
+  if !mfrLitsVal(n.memObj, base) { return false }
+  for b in base {
+    const fv = mfrLitFieldOf(b, n.memProp)
+    if fv < 0 || !mfrLitsVal(fv, out) { return false }
+  }
+  return true
 }
 
 // A call's roots: a `self`-function's or a declared function's returns, a slice's receiver's,
