@@ -383,17 +383,14 @@ print(a)
 // diverges: D18616
 ```
 
-> Why: An untyped literal has no width until its use gives one, and with none the count is the
-> only width the program states; a count of 32 or more can mean only a 64-bit shift. This is Go's
-> exact constants, bounded at 64 bits, rather than Rust, which counts such a shift as overflow of
-> the literal's default type.
+> Why: Wasm takes a shift count modulo the operand's width, so a constant count at or above it
+> would silently mean a different shift, and Rust refuses it too. An untyped literal has no width
+> until its use gives one, so the check runs after the tree takes its destination's width, and
+> with no destination a count of 32 to 63 can mean only a 64-bit shift: Go's exact constants,
+> bounded at 64 bits.
 
 > Status: a literal tree at an `i32` destination is folded exactly and only its value is
 > checked, so `const a: i32 = 0 << 40` is accepted (D18616).
-
-> Why: Wasm takes a shift count modulo the operand's width, so a constant count at or above it would
-> silently mean a different shift; Rust and Go refuse it too. The check runs after a literal tree
-> has taken its destination's width, so `const a: i64 = 1 << 40` is accepted.
 
 ## <a id="e7"></a>E7. Assignment
 
@@ -1161,16 +1158,16 @@ const await = 1   // refused: `await` is a keyword and can't name a constant —
 > Status: `await f()` is refused as a plain parse error, "expected an expression but found
 > AWAIT", which does not say that `await` is reserved.
 
-<a id="e16-4"></a>**E16.4** There is no postfix `!`. `x!` is refused; narrow with `if x != null`, or give a
-default with `??`.
+<a id="e16-4"></a>**E16.4** There is no postfix `!`. `x!` is refused; narrow with `if x != null`, give a
+default with `??`, or assert with `x as! T` ([E8.2](#e8-2)).
 
 ```vl
 const x: i32 | null = 3
 print(x!)   // refused: VL has no postfix `!` (non-null assertion)
 ```
 
-> Why: A non-null assertion is an unchecked cast that traps or lies when wrong; a narrowing test
-> or a default says what happens when the value is `null`.
+> Why: VL's checked assertion is `x as! T`, which names the type it asserts. TypeScript's `x!` is
+> unchecked, and beside `is` it reads as `x !is` ([E1.4](#e1-4)).
 
 ## <a id="e17"></a>E17. Operator declarations
 
@@ -1178,14 +1175,17 @@ print(x!)   // refused: VL has no postfix `!` (non-null assertion)
 receiver type: `function "+"(self: T, other: U): R`. The operators that can be declared are
 `[]` and `[]=` (index read and store) and `+`, `-`, `*`, `/`, `%`, `^`, `<`, `<=`, `>` and `>=`.
 Each takes `self` and one more parameter; `[]=` takes `self`, the index and the value. `self`
-is annotated with a `new` type over a record ([types.md §T10.2](types.md#t10-2)), so that the
-type has one declaring module. A use `a + b`, `a[i]` or `a[i] = v` whose left operand has that
+is annotated with a `new` type whose base has no arithmetic of its own, a record or `v128`
+([types.md §T10.2](types.md#t10-2)), so that the type has one declaring module. A use `a + b`, `a[i]` or `a[i] = v` whose left operand has that
 type calls the declaration. Several declarations may share an operator, one per receiver type.
 An operator is found through its receiver's type, never by name, so a use needs no import of
-it. An operator does not mix two nominal types ([types.md §T10.2](types.md#t10-2)), so a
-declaration whose `other` is another nominal type is never called. A `new` type over a number
-keeps its base's arithmetic within the brand, and has no declared operators. The door is
-one-way: withdrawing a declared operator would refuse every use of it.
+it. The door is one-way: withdrawing a declared operator would refuse every use of it.
+
+Open question: whether a `new` type over a number may declare operators, and whether `other`
+may be another nominal type ([OPEN-QUESTIONS.md Q17](OPEN-QUESTIONS.md#q17)). Today a `new` type
+over a number keeps its base's arithmetic within the brand, a declaration on it is refused, and
+a declaration whose `other` is another nominal type checks clean but no use reaches it, since
+an operator does not mix two nominal types ([types.md §T10.2](types.md#t10-2)).
 
 It exists so that a type can carry its own arithmetic, comparison or indexing, such as a vector's
 `+` or a view's `[]`.
@@ -1210,6 +1210,13 @@ function "+"(self: Money, other: Money): Money { return mkMoney(self.cents + oth
 // file: main.vl
 import { mkMoney } from "./money"
 print((mkMoney(10) + mkMoney(20)).cents) // prints 30
+```
+
+```vl
+import { splatF32 } from "std:simd"
+
+const a = splatF32(1.5)
+print((a + a).x) // prints 3
 ```
 
 ```vl
