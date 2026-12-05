@@ -21,124 +21,18 @@ import {
   wcPreamble,
   wcU32,
 } from "../compiler/wasm_read"
-
-// One heap type of the module: 1 struct, 2 array, 3 func; its field storage codes and
-// mutability; for a reference field, its target type index (-1 for an abstract one, and `abs`
-// the byte of an abstract one).
-type HType = { form: i32, codes: i32[], muts: i32[], refs: i32[], abs: i32[] }
+import {
+  HType,
+  heapAt,
+  putS64,
+  putU32,
+  readCompType,
+  section,
+  storageAt,
+  u32At,
+} from "./lib/wasm-rewrite"
 
 const types: HType[] = []
-
-function u32At(b: u8[], pos: i32, out: i32[]): i32 {
-  let r = 0
-  let shift = 0
-  let p = pos
-  while p < b.length {
-    const x = b[p] as i32
-    r = r | ((x & 0x7f) << shift)
-    p = p + 1
-    if (x & 0x80) == 0 {
-      out.push(r)
-      return p
-    }
-    shift = shift + 7
-  }
-  out.push(r)
-  return p
-}
-
-function putU32(o: u8[], v0: i32) {
-  let v = v0
-  while true {
-    const x = v & 0x7f
-    v = v >>> 7
-    if v == 0 {
-      o.push(x as% u8)
-      return 0
-    }
-    o.push((x | 0x80) as% u8)
-  }
-}
-
-function putS64(o: u8[], v0: i64) {
-  let v = v0
-  while true {
-    const x = (v & 0x7f) as i32
-    v = v >> 7
-    const done = v == 0 && (x & 0x40) == 0 || v == -1 && (x & 0x40) != 0
-    if done {
-      o.push(x as% u8)
-      return 0
-    }
-    o.push((x | 0x80) as% u8)
-  }
-}
-
-// A heap type immediate (s33): a non-negative type index, or a negative abstract type.
-function heapAt(c: WasmCursor): i32 {
-  const first = c.b[c.pos] as i32
-  if first >= 0x40 && first < 0x80 {
-    c.pos = c.pos + 1
-    return 0 - first
-  }
-  return wcU32(c)
-}
-
-// A storage type: its code (0x64 for any reference), with its target type index or -1.
-function storageAt(c: WasmCursor, refs: i32[], abs: i32[]): i32 {
-  const t = wcByte(c)
-  if t == 0x63 || t == 0x64 {
-    const h = heapAt(c)
-    refs.push(if h >= 0 { h } else { -1 })
-    abs.push(if h < 0 { 0 - h } else { 0 })
-    return 0x64
-  }
-  if t >= 0x69 && t <= 0x74 {
-    refs.push(-1)
-    abs.push(t)
-    return 0x64
-  }
-  refs.push(-1)
-  abs.push(0)
-  return t
-}
-
-function readCompType(c: WasmCursor): HType {
-  const form = wcByte(c)
-  const codes: i32[] = []
-  const muts: i32[] = []
-  const refs: i32[] = []
-  const abs: i32[] = []
-  if form == 0x5f || form == 0x5e {
-    const n = if form == 0x5f { wcU32(c) } else { 1 }
-    let i = 0
-    while i < n {
-      codes.push(storageAt(c, refs, abs))
-      muts.push(wcByte(c))
-      i = i + 1
-    }
-    return {
-      form: if form == 0x5f { 1 } else { 2 },
-      codes: codes,
-      muts: muts,
-      refs: refs,
-      abs: abs,
-    }
-  }
-  const np = wcU32(c)
-  let i = 0
-  while i < np {
-    storageAt(c, refs, abs)
-    i = i + 1
-  }
-  const nr = wcU32(c)
-  i = 0
-  while i < nr {
-    storageAt(c, refs, abs)
-    i = i + 1
-  }
-  return { form: 3, codes: [], muts: [], refs: [], abs: [] }
-}
 
 const superOfT: i32[] = []
 function readSubType(c: WasmCursor) {
@@ -179,13 +73,6 @@ function readTypes(b: u8[], start: i32, end: i32) {
     }
     i = i + 1
   }
-  return 0
-}
-
-function section(o: u8[], id: i32, body: u8[]) {
-  o.push(id as% u8)
-  putU32(o, body.length)
-  for x in body { o.push(x) }
   return 0
 }
 
