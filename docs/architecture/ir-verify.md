@@ -4,8 +4,9 @@
 
 **Status:** partial
 
-**Invariant.** Every IR move and every declared slot is checked against the destination's rep,
-so a disagreement is an internal error at the building function, never an invalid wasm module.
+**Invariant.** Every IR move, every declared slot, and every decision a node carries for its
+lowering is checked against the reps it reads, so a disagreement is an internal error at the
+building function, never an invalid wasm module.
 
 ## How it works
 
@@ -44,6 +45,13 @@ the rep ([`rep`](rep/README.md)), so the verifier asks the emitter nothing.
   heap type and pushes in order.
 - **Flip dispatch** (`compiler/ir_verify.vl:irVerifyFlips`): a storage flip's dispatch tests every
   member of its class and calls each member's unit at the call's signature.
+- **Node decisions against operands.** A decision a node carries for its lowering fits its
+  operand's rep under the builder's own relation: a null test's arm (`RNulTest.ntArm`) by
+  `compiler/ir.vl:nulTestArmFits`. A recovered read (`RRecover`), which the lowering writes as its
+  operand and `ref.as_non_null`, lands a reference nullable in no scalar and recovers no scalar
+  sentinel. The lowering reads such a decision off the node and never derives it again from the
+  AST, because at its own function index (an instance header, an inlined copy) the AST can answer
+  differently from the builder that built and checked the node.
 
 **On failure.** The unit's refusal becomes "internal compiler error: the IR built for … breaks
 verifier rule N (…)". It is never a fallback to another lowering and never reported through the
@@ -58,6 +66,9 @@ declared at one valtype and written at another is a broken rule at the unit.
   variable and node).
 - **Readers** (consume the verdict): `compiler/ir_build.vl:verifyIce` turns a broken rule into
   the unit's refusal; the claim and keep paths read that refusal.
+- **Node decisions:** the builder's null-test sites write `ntArm` once
+  (`compiler/ir_build.vl:nulTest`, `isNulTest`, `testNull`); `compiler/ir_lower.vl:nulTestOp`
+  writes the tail `ntArm` names and re-reads nothing.
 
 ## Entry points
 
@@ -66,6 +77,8 @@ declared at one valtype and written at another is a broken rule at the unit.
 - `compiler/ir_verify_bounds.vl:irBoundsRule`: the bounds rule.
 - `compiler/ir_verify.vl:irVerifyFlips`: the storage-flip dispatch rule.
 - `compiler/ir_build.vl:verifyIce`: verdict to internal error at the unit.
+- `compiler/ir.vl:nulTestArmFits` and `compiler/ir.vl:repNulTestArm`: the null test's arm
+  against its operand's rep.
 
 ## How it is checked
 
@@ -77,7 +90,8 @@ has its own fixture, `tests/vl/fnrep_flip_verify.test.vl`.
 ## Prevents by construction
 
 A builder and a lowering disagreeing on a value's rep reaching the engine as an invalid module or a
-wrong value, with no unit named.
+wrong value, with no unit named; and a lowering choosing a node's encoding by a different
+derivation, or in a different function context, than the builder that built and checked it.
 
 ## Status and gaps
 
@@ -98,6 +112,10 @@ Partial: the rules above run on every unit, but which moves they check is a subs
   ratchets.
 - The byte builder keeps no typed operand stack.
 - The unit is verified once after all passes, so a pass that breaks a rule is not named.
+- Most decisions a node implies are not carried on it: the lowering asks an AST-keyed planner
+  again at its own function index (`lw.irAt`), so in an instance header or an inlined copy it can
+  answer differently from the builder, and no rule sees it. Carried and checked today: the null
+  test's arm. Removed by carrying each such decision on its node.
 
 ## Detail
 
