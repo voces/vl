@@ -1,7 +1,5 @@
 # Types
 
-Examples run on master `98a4ed71b`, 2026-10-11.
-
 VL is statically and structurally typed. Every value has one type that `vl check`
 knows, and there is no `dynamic` type. Annotations are never required where inference
 can decide.
@@ -283,12 +281,16 @@ function sum(xs) {
 }
 print(sum([1, 2]))   // prints 3
 // diverges: D18493
-print(sum([1.5, 2.5]))   // refused: `t` is an integer (from `0`); write `let t = 0.0` to make it a float
+print(sum([1.5, 2.5]))   // refused: `t` is an integer (from `0`); write `let t = 0.0`, or `let t: T = 0` to follow the element type
 ```
 
+> Status: the compiler joins a float store into the binding: `let n = 1; n = 2.5` prints `2.5`,
+> and `sum([1.5, 2.5])` prints `4` (D18493).
+
 > Ruling: owner 2026-12-05, refining B′: a binding keeps its kind (DECISIONS.md §"A literal
-> binding takes its type from its uses", "A binding keeps its kind"); in a generic body,
-> coordinator 2026-12-05 (D16293's cross-kind case). Owner 2026-09-29 (B′ +
+> binding takes its type from its uses", "A binding keeps its kind": "Kind comes from spelling,
+> width from uses. A binding never changes kind"); applied to generic pins by the coordinator,
+> 2026-12-05 (D16293's cross-kind case), which the owner may overrule. Owner 2026-09-29 (B′ +
 > C), same section as T2.4. The owner had called the 2026-09-29 ruling
 > provisional ("for now"); the 2026-12-05 ruling settles it for `let`.
 
@@ -468,10 +470,9 @@ function f(c: boolean, a: i64, b: f64): f64 {
 > union, and operators dispatch per member" (D3345, D3363). Owner 2026-11-15 (lane O's spec
 > question 3): one literal-adoption rule for every join form.
 
-> Status: the compiler differs by form today, so the first two examples are refused. `if`
-> and list joins keep an integer literal beside `f32` at `i32`, a list keeps a float literal
-> beside `f32` at `f64`, and `if` and lists keep `9000000000` beside `f64` at `i64`. The
-> acceptance grid is `scripts/oracle/join-grid.ts` (4 literals × 4 types × 4 join forms).
+> Status: the refusal of a member that does not convert exactly reads "return type mismatch:
+> expected f64, got i64 | f64", with no contract or fix (D18489). The acceptance grid is
+> `scripts/oracle/join-grid.ts` (4 literals × 4 types × 4 join forms).
 
 **T3.7** A literal type, and a literal union of one base, admits exactly its base's
 operators, and the result has the base type. The exception is `==` and `!=` against a literal
@@ -726,7 +727,9 @@ print(x)   // refused: `x` is used before it is assigned
 
 **T6.1** `T[]` is a growable list of `T`. `xs[i]` with `i` out of range traps. A list
 literal takes its element type from its elements or its context. An empty literal with
-neither has an open element type: nothing written to it fixes one, and it fits every `is T[]`.
+neither takes its element type from what is written to it. While nothing written to it fixes
+one, its element type is open (shown `never[]`), and it fits every `is T[]`. Accepting the
+unwritten empty literal is one-way: refusing it later would break `const xs = []`.
 
 ```vl
 const xs = [1, 2]
@@ -739,7 +742,14 @@ const xs = []
 print(xs.length)   // prints 0
 ```
 
-> Ruling: DECISIONS.md §"A collection whose element nothing writes fits every `is T[]`"
+```vl
+const xs = []
+xs.push(1)
+xs.push("a")   // refused: push: cannot add string to i32[]
+```
+
+> Ruling: owner 2026-11-18, DECISIONS.md §"No default type: an empty container's element is
+> inferred from its uses" (D4961); DECISIONS.md §"A collection whose element nothing writes fits every `is T[]`"
 > (D16047) and §"An empty list nothing writes answers `is` by an open mark" (coordinator,
 > 2026-12-04, D18397).
 

@@ -9640,11 +9640,11 @@ desugared test is the hand-written `scrut == MAGIC` and types, narrows and emits
 the constant's literal is kept beside the node, and `switchLitPair` reads it, so a dense set of
 constant arms is one `br_table` exactly as its literal spelling is.
 
-## A literal binding takes its type from its uses (owner rulings (B), then B′ + C, 2026-09-29; a binding keeps its kind, owner ruling 2026-12-05) — D3246, plumb PL-054/PL-056
+## A literal binding takes its type from its uses (owner rulings (B), then B′ + C "for now", 2026-09-29; a binding keeps its kind, owner ruling 2026-12-05) — D3246, plumb PL-054/PL-056
 
 The owner ruled (B) — a literal binding takes the join of its uses — and then, after review
 showed operands re-typing values in ways nobody expected (`i * 0.5` beside an index refused,
-`b / 3` turning into float division), refined it to **B′ for `let` and C for `const`**. Both are
+`b / 3` turning into float division), refined it to **B′ for `let` and C for `const`, "at least for now"**. Both are
 below; the grid and the review generator grade exactly these.
 
 **A binding keeps its kind** (owner ruling, 2026-12-05, refining B′; no longer provisional for
@@ -9696,9 +9696,10 @@ Rules:
   binding (`t = t - 0.1`), adopts a typed float stored there and makes it `f64` only where none
   is (`t = f; t = t - 0.1` is `f32`, D16490). In an un-annotated generic, a store of the
   parameter's hole (`t = t + xs[i]`) types the binding as that hole, so each call's pin decides
-  its WIDTH within its kind (D16293). A pin of the other kind is refused at that call
-  (coordinator ruling, 2026-12-05, applying the owner's ruling above, superseding D16293 for the
-  cross-kind case): `sum([1.5, 2.5])` over an accumulator spelled `0` is refused with the same
+  its WIDTH within its kind (D16293). A pin of the other kind is refused at that call: the
+  owner's 2026-12-05 words are general ("Kind comes from spelling, width from uses. A binding
+  never changes kind"), and they are applied to generic pins by the coordinator, 2026-12-05,
+  superseding D16293 for the cross-kind case; the owner may overrule: `sum([1.5, 2.5])` over an accumulator spelled `0` is refused with the same
   hint (write `0.0`, or annotate). An exception would make a binding's kind depend on its caller,
   which is what "a binding never changes kind" removes; one rule everywhere beats a rule and a
   carve-out. Integer-only stores keep the integer widening.
@@ -12472,6 +12473,11 @@ that no argument binds. For `const k: (x: f64) => f64 = sel(gid)`, with `sel<A>(
 
 ## A literal `let` joins to a float store (2026-11-15) — D16293 (a), 4.3 at stores
 
+**Superseded** by the owner's ruling of 2026-12-05 ("A literal binding takes its type from its
+uses", "A binding keeps its kind"): a float store into an integer literal `let` is refused. The
+generic cross-kind case below (`sum([1.5, 2.5])`) is refused too, by the coordinator's extension
+of that ruling (2026-12-05), which the owner may overrule. Kept for its history.
+
 **Ruled by the owner 2026-11-15: option (a).** Spec 4.3's adoption rule applies to stores as it
 does to joins. A `let` initialised by an integer literal and stored a float takes the float type:
 `let t = 0` followed by `t = t + xs[i]` with `xs: f64[]` makes `t` an `f64`, and the generic `sum`
@@ -14832,14 +14838,20 @@ concrete value is a tag test, then the payload.
 
 **Ruled by** the owner (2026-12-04), both rulings, relayed by the coordinator.
 
-## A redundant or unreachable `match` arm warns; it is dead code, not a forbidden program (2026-12-04, coordinator ruling)
+## An arm after `_` in a `match` warns, as a redundant arm does (2026-12-04, coordinator ruling)
 
-An arm that an earlier arm already covers, compared by value (`16` then `0x10`), and an arm
-after `_` are reported as warnings ("redundant match arm: … is already covered, so this arm
-never runs"), and the program builds. Refusing either would be a refusal with no contract behind
-it: the program is legal and means exactly what it says, its dead arm never running, and the two
-cases must not disagree. docs/spec/statements.md S7.7 states it; an arm after `_` is still
-refused today (D18491).
+A redundant arm, one an earlier arm already covers (`16` then `0x10`), is a `dead-test` warning by
+the owner's ruling of 2026-11-12 ("An impossible test is an error only by its declared types",
+under "A call that may reassign a narrowed binding ends the narrowing"). An arm after `_` is the
+same case, and is reported the same way ("redundant match arm: … is already covered, so this arm
+never runs"), and the program builds. Refusing it would be a refusal with no contract behind it:
+the program is legal and means exactly what it says. docs/spec/statements.md S7.7 states it; an
+arm after `_` is still refused today (D18491).
+
+**A `_` after arms that cover every member is unreachable and warns** (coordinator ruling,
+2026-12-05). It would silently absorb a member added to the type later, defeating the
+exhaustiveness check that would otherwise report the new member; Rust's `unreachable_patterns`
+warns the same way. Today it is silent (D18509).
 
 ## Operator admission: the ten spec cells (coordinator rulings, 2026-12-05)
 
