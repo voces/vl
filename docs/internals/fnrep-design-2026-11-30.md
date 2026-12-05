@@ -6,7 +6,7 @@ builders (COV-CLOS-3, COV-UNION), who start after lane 1's W1. It expands review
 the coordinator's refinement on voces/vl#11060 (2026-11-30): the fact is `fnRep(class, S)`,
 `Bundle` is in R2 from the start, an unvalidated member/signature pair gets a trap stub, and the
 generator is the gate for R1 and R2. Facts below were read at master `296145af`. Figures from
-lane CENSUS's P3 run are its own, from its final note (`refactor-notes/2026-11-30-p3-all-closure.md`
+lane CENSUS's P3 run are its own, from its final note ([`refactor-notes/2026-11-30-p3-all-closure.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-30-p3-all-closure.md)
 on branch `census-p3`, measured on `8fe1c97da`).
 
 ## 0. Today, as it lowers
@@ -448,7 +448,7 @@ and on the corpus.
 ### 3.4 Grading against the generator
 
 The generator (lane 8's `scripts/oracle/gen_fnval.ts`, design
-[`refactor-notes/2026-11-30-fnval-generator-design.md`](refactor-notes/2026-11-30-fnval-generator-design.md)) is the acceptance set
+[`refactor-notes/2026-11-30-fnval-generator-design.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-30-fnval-generator-design.md)) is the acceptance set
 for R1 and R2 (#11060). For R1, run the shadow over the full filtered product (20,979 tuples,
 about 187 CPU-s per #11060) and join each tuple's oracle verdict with its classes' lines:
 

@@ -2,6 +2,7 @@
 // docs/spec/lexical.md and docs/spec/expressions.md, not from compiler/parser.vl, so a
 // parser defect in the compiler cannot be shared. Anything outside the subset throws
 // `Unsupported`, which the runner reports as "not in the oracle subset", never a verdict.
+// Kind: lib
 
 
 export class Unsupported extends Error {}

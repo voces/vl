@@ -5,6 +5,7 @@
 # the two entries that export it), the suite, its harness, the std it imports, its runner and the
 # workflow (coordinator ruling, 2026-12-04). The change is the diff from the merge-base with
 # $SEED_SURFACE_BASE (default origin/master) plus the working tree; SEED_SURFACE_ALL=1 forces 0.
+# Kind: ci
 #
 #   bash scripts/seed-surface.sh && echo touched
 cd "$(dirname "$0")/.."

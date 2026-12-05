@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # The PR gate, as ONE command, fanned out.
+# Kind: ci
 #
 # Every gate below is independent once the seed is built, so they run concurrently and the
 # wall clock is the slowest one rather than the sum. That matters: a merge gate that takes

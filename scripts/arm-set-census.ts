@@ -1,6 +1,7 @@
 // The arm-set shadow's census (union-unboxing design, U1): builds each program on a fresh
 // instance of the seed with the shadow armed, and lists every delivery whose `recArmOf` arm
 // differs from the arm the heap-prefix walk boxes it under today.
+// Kind: census
 //
 //   deno run -A scripts/arm-set-census.ts [--compiler build/vl-compiler.wasm] <file.vl | dir>...
 //
