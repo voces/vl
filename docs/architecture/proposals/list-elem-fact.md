@@ -29,10 +29,10 @@ Two readers of one list disagreeing on whether it has been written.
 
 The flow half lands first: the members and the decision in `ir_fnrep.vl`, then its readers. "None
 yet" as a real type (INST's empty-list element) is the type half and lands later. It deletes
-`compiler/wasmEmit.vl:listLitIsFixed`, `compiler/wasmEmit.vl:listLitIsOpen`,
+`compiler/wasmEmit.vl:listLitIsFixed`, `compiler/check_open_join.vl:openJoinTagNode`,
 `compiler/wasmEmit.vl:neverOpenPlanOf`, `compiler/wasmEmit.vl:emitListOpenTest`,
 `compiler/ir.vl:LE_FIT_OPEN`, `compiler/symbols.vl:listIsOpenOnly`,
-`compiler/check_operators.vl:listTestReturnOpen`, the per-instance list `is` settle
+`compiler/check_open_join.vl:openSoloNote` (the join and solo rows), the per-instance list `is` settle
 (`compiler/check_operators.vl:settleListIsPins`), the runtime open mark and its capacity encoding,
 `compiler/check_narrow_flow.vl:defaultReadOnlyContainer`'s eager settle, and the read and escape
 whitelists for holders, aliases, contexts, reassignments and `for`.
