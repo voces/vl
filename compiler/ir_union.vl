@@ -33,12 +33,22 @@ import { unRowOfTyKey } from "./emit_union_tykey_text"
 // The arm of `uTy` a record of rep `r` at static type `st` is boxed under as itself: its own
 // heap's, its type's, its built row's (`builtRow`, -1 unless built here), else the union's rule.
 // -2 where the row extends another arm than the rule's (D18089); -1 where a copy is owed.
-export function injectRecArm(r: i32, st: i32, uTy: i32, builtRow: i32): i32 {
+export function injectRecArm(
+  r: i32,
+  st: i32,
+  uTy: i32,
+  builtArm: i32,
+  builtRow: i32,
+): i32 {
   if !(repNodeAt(r) is RRecord) || uTy < 0 { return -1 }
   const h = recHeapOf(r)
   if h < 0 { return -1 }
   const arms: i32[] = []
   unionArmRowsOfTy(uTy, arms)
+  // A literal built at an arm (`builtArm`) is that arm, twins included.
+  for t in arms {
+    if t == builtArm && t >= 0 { return t }
+  }
   // Twins share one heap (`buildVariantTwins`); the rule on the static type tells them apart.
   const on: i32[] = []
   for t in arms {
@@ -101,19 +111,26 @@ export function injectRecCopyArm(row: i32, st: i32, uTy: i32): i32 {
 // The row a record of rep `r` is stored at.
 function injectRecRow(r: i32): i32 { return repStructRowOfTy(repTyOf(r)) }
 
+// The type value `ix`, of IR type `vt`, is delivered at (tier 2): a width-rewritten call's declared
+// return, a name's declared record, else `vt`. The one node-keyed type reader the union rule
+// takes; it goes once a width rewrite writes the delivered type as the node's (lane B1).
+export function deliveredTyAt(ix: i32, vt: i32): i32 {
+  return if ix >= 0 { recArmDeliveredTy(unwrapParen(ix), vt) } else { vt }
+}
+
 // The box plan of record `r`, of IR type `vt`, delivered at node `ix` into `uTy`: under the arm it
-// is boxed as itself, else the arm it is copied onto, else the ladder. The rule reads the type
-// the checker delivers the node at (tier 2, `recArmDeliveredTy`).
+// is boxed as itself, else the arm it is copied onto, else the ladder.
 export function injectRecPlan(
   r: i32,
   vt: i32,
   ix: i32,
   uTy: i32,
+  builtArm: i32,
   builtRow: i32,
 ): HoleBox {
   const ladder: HoleBox = { hbArm: "ladder", hbKind: -1, hbSrc: -1 }
-  const st = if ix >= 0 { recArmDeliveredTy(unwrapParen(ix), vt) } else { vt }
-  const a = injectRecArm(r, st, uTy, builtRow)
+  const st = deliveredTyAt(ix, vt)
+  const a = injectRecArm(r, st, uTy, builtArm, builtRow)
   if a >= 0 {
     const rp: HoleBox = { hbArm: "rec", hbKind: a, hbSrc: -1 }
     return rp
@@ -126,4 +143,52 @@ export function injectRecPlan(
   if c < 0 { return ladder }
   const cp: HoleBox = { hbArm: "recCopy", hbKind: c, hbSrc: -1 }
   return cp
+}
+
+// The arm of union `uTy` a record literal of static type `st` is built at: the variant whose
+// type is the member the union's rule assigns `st` (`recArmOf`); -1 where the rule assigns none.
+export function injectLitArm(st: i32, uTy: i32): i32 {
+  const arms: i32[] = []
+  unionArmRowsOfTy(uTy, arms)
+  // Tier 1 over every arm, a nested union's included: the variant whose type the literal's is.
+  for t in arms {
+    if t >= 0 && t < uVarTyIx.length && st >= 0 && tySame(uVarTyIx[t], st) {
+      return t
+    }
+  }
+  // A literal is built at the one arm whose field names are its own: the checker accepted it
+  // into the union, and its own type has lost any literal field type the arm keeps.
+  let named = -1
+  let n = 0
+  for t in arms {
+    if t >= 0 && t < uVarTyIx.length && sameFieldNames(uVarTyIx[t], st) {
+      named = t
+      n = n + 1
+    }
+  }
+  if n == 1 { return named }
+  const arm = recArmOf(st, uTy)
+  if arm < 0 { return -1 }
+  for t in arms {
+    if t >= 0 && t < uVarTyIx.length && tySame(uVarTyIx[t], arm) { return t }
+  }
+  return -1
+}
+
+// Whether record types `a` and `b` name the same fields, in any order.
+function sameFieldNames(a: i32, b: i32): boolean {
+  if a < 0 || b < 0 { return false }
+  const x = tyAt(a)
+  const y = tyAt(b)
+  if (
+    !(x is TyObj)
+    || !(y is TyObj)
+    || x.objFieldNames.length != y.objFieldNames.length
+  ) {
+    return false
+  }
+  for f in x.objFieldNames {
+    if !y.objFieldIx.has(f) { return false }
+  }
+  return true
 }
