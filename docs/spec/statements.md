@@ -69,11 +69,27 @@ print(f(4)) // prints 8
 type. A `const` with neither is refused; a `let` with neither is typed by its assignments
 (**[planned]**, [S2.3](#s2-3)). An unannotated binding's type does not depend on the order of its
 declaration's uses: a binding whose type comes from what it is given (an empty list, a `Map()`, a
-`let` bound to `null`) takes the one type all its writes and deliveries agree on, wherever they
-stand (**[planned]**).
+`let` bound to `null`) takes the narrowest type that every write fits and every delivery accepts,
+wherever they stand, and is refused when there is none (**[planned]**).
 
 ```vl
 const x   // refused: 'x' needs a type annotation or initializer
+```
+
+```vl
+// diverges: D18607
+function g(xs: f64[]): i32 { return xs.length }
+const xs = []
+xs.push(1)
+print(g(xs)) // prints 1
+```
+
+```vl
+function g(xs: f64[]): i32 { return xs.length }
+function h(xs: i32[]): i32 { return xs.length }
+const xs = []
+print(g(xs))
+print(h(xs))   // refused: argument 1: expected i32[], got f64[]
 ```
 
 > Status: such a binding takes the type of its first write or delivery: `xs.push(1)` before
@@ -396,11 +412,6 @@ m.set("b", 2)
 for k in m { m.delete(k) }
 print(m.length) // prints 0
 ```
-
-A `for` over `m.keys()` or `m.values()` is the same walk: an entry inserted during it is visited.
-
-> Status: a `keys()` or `values()` head walks a copy taken before the first iteration, so an
-> entry inserted during the walk is not visited (D18602).
 
 > Ruling: owner 2026-09-24 (a), [DECISIONS.md §"Deleting from a map while walking it is
 > defined, and behaves like JS `Map`"](../../DECISIONS.md#deleting-from-a-map-while-walking-it-is-defined-and-behaves-like-js-map-owner-ruling-2026-09-24--d2315) (D2315).

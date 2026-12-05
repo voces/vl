@@ -209,7 +209,8 @@ Every command exits 70 when the compiler itself trapped, emitted a module the en
 refuses as invalid, or refused a program after `vl check` accepted it ([D2.4](#d2-4)). Each is a
 compiler defect.
 
-> Status: a refusal after `vl check` accepted the program, at build time, exits 1 (D18605).
+> Status: a refusal after `vl check` accepted the program exits 1 under `vl run`, `vl build` and
+> `vl check --codegen` (D18605).
 
 > Status: `vl build` ignores an unknown flag and exits 0, though it exits 2 with no input
 > file (D4100); `vl check` and `vl run`
