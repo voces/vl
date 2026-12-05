@@ -137,8 +137,9 @@ The parts:
 4. `scripts/rep-fuzz-check.sh` — **mandatory** for anything touching the rep layer or the interner.
 5. **`scripts/silent-sweep/distilled/regress.vl`**: `cells/` (derived, one per behavioural class)
    plus `named/` (curated cells a regression named). It exits non-zero when a `runs` cell stops
-   running, when a floor-set cell goes silent, and under `--verify-fresh` (gate.sh passes it on
-   master) when any cell moves; other movements are printed and read.
+   running, when a floor-set cell goes silent, when the baseline records a clause-1 outcome, and
+   under `--verify-fresh` (gate.sh passes it on master) when any cell moves; other movements are
+   printed and read.
 6. `scripts/mono-tyaram-grid.sh` for monomorphizer changes. Not a gate row: its cells are
    `regress.vl`'s `mono-tyaram` floor set, and the script is the on-demand and sabotage
    instrument for the class (its header).
@@ -163,7 +164,8 @@ Why: [evidence](docs/internals/working-rules-evidence.md#gates).
   and `--sites` the headline; when they disagree the probe is right, and `--sites` reaching zero is
   not clause 2 being met.** Grade a capability change on the probe runner AND `--sites`. Add a probe
   when you find a gap; each ZERO row in `--sites` needs a hand-written probe.
-* The corpus holds no emit reject and no clause-1 cell, so `regress.vl` only reports losses; open
+* The corpus holds no clause-1 cell (regress.vl refuses one in its baseline); its loud emit-reject
+  cells each name an open row. `regress.vl` reports losses; open
   work is `scripts/inventory/ls.vl -- --status open` and the capability probes. A lane briefed off a
   corpus family count re-runs `regress.vl` first. A rising `runs` is not the whole answer.
 * **Read a gate by its exit code or its summary line, never by `tail -1`** (`lint-self.sh` passes
