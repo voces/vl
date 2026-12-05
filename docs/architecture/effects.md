@@ -83,7 +83,9 @@ that cannot touch it (a refusal of a correct program).
 Partial: summaries exist and the kill asks them, but they are coarse where function values are
 involved and the delivery check does not ask them at all.
 - A call through a function held in a list, field or call result is charged "writes anything"
-  whenever the stored set is not known, which kills every live narrowing.
+  whenever the stored set is not known, which kills every live narrowing. The set comes from
+  `compiler/check_callee.vl:callFnValueDecls`, a co-producer that
+  [`place-sig`](proposals/place-sig.md)'s `setOf` replaces in its reader switch.
 - A narrowed or widened delivery is refused for fear of a later write even when no write can
   reach it; there is no write-reachability fact to ask.
 - Three summaries answer "what may this call write" (the narrowing-kill summaries, the

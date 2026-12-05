@@ -158,7 +158,7 @@ Over the 247,427 DISTINCT coordinates, **4,434 move, all `check-clean invalid wa
 
 ### The families, RE-DERIVED on `e04b1567` rather than read from any published run
 
-`rescue.vl`'s grouping was re-derived from this tree's own grading of the merged base. **Do
+`rescue.vl` (removed in #11801; in git history)'s grouping was re-derived from this tree's own grading of the merged base. **Do
 not quote a census family size; measure it** — every agent that re-derived one this week found
 it had moved (1,896 -> 1,518 -> 1,084 for `union`; 1,992 -> 2,032 -> 1,982 for `cont`).
 
