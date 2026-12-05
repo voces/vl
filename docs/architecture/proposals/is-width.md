@@ -7,7 +7,9 @@
 **Invariant.** `x is A` over records answers from one set per (operand, pattern) pair, in which
 each arm whose record type is assignable to `A` (width included) is in always, each whose fields
 only meet `A`'s literal sets is in by a field test, and the test, narrowing, `as`, `match` coverage
-and the arm hint all read that set against the stored arm.
+and the arm hint all read that set against the stored arm. The set is keyed by the box's runtime
+tag (every module variant assignable to `A`); the static answer is it read at a statically known
+tag, and [`arm-lead`](arm-lead.md)'s own-tag boxes read the same set.
 
 ## Prevents by construction
 

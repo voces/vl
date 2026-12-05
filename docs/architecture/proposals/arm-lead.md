@@ -8,6 +8,11 @@
 row or declares it on its supertype chain, or the box keeps `S`'s own tag and is read at that arm
 by width.
 
+**Spec:** [T3.4](../../spec/types.md#t3-4) (`is` tests whether the value fits, field by field),
+[T4.6](../../spec/types.md#t4-6) (width subtyping keeps the record, no copy, and a slot given two
+layouts holds both) and [N2.2](../../spec/narrowing.md#n2-2) (narrowing by `is`). Together they
+decide every cell below, the incomparable arms included: `R` fits both `P1` and `P2`.
+
 ## Prevents by construction
 
 A union box delivered into another union whose arm its record's row does not extend, so the box
@@ -60,9 +65,10 @@ The build, one step each:
    (`armSuperOf`).
 4. **No widest arm: own tag, read by width.** A shape whose arms no single row extends (`P1 = {k}`
    and `P2 = {j}` both taking `R = {j, k}`) keeps its own tag in the destination box. A box read at
-   record arm `A` then accepts every module tag whose variant is assignable to `A`: a tag-keyed
-   width set, produced once per arm (`armWidthTags(A)`) from the variants `assignTags` ranks.
-   Its readers:
+   record arm `A` then accepts every module tag whose variant is assignable to `A`: the width set
+   of [`is-width`](is-width.md), which becomes keyed by the box's runtime tag. Its static
+   per-(operand, pattern) answer is that one set read at a statically known tag, so there is no
+   second enumeration of which shapes are `A`'s width (coordinator ruling, 2026-12-05). Its readers:
    - `is A` and `match` coverage and dispatch;
    - `as A`;
    - a narrowed field read, dispatching on the tag as
@@ -153,8 +159,5 @@ s2(rr)                                   // 2
 
 ## Open questions
 
-- [`is-width`](is-width.md)'s set is per (operand, pattern) over the operand's static arms;
-  step 4's is keyed by the tag at run time over every module variant. Whether `is-width` widens
-  its invariant to the tag-keyed set, or the two stay separate sets with one reader each.
 - Whether this becomes a `records` level-2 page on acceptance, since `rowFieldOrder` is a
   `records` producer.
