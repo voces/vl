@@ -3,6 +3,7 @@
 // back through `is`, `match` or a null test. Each program is one tuple of those axes, named by it.
 // The oracle supplies every expectation, including which arm a record takes (DECISIONS.md, D17977:
 // exact fit, then the static type it was delivered at, then the first width-conforming arm).
+// Kind: generator
 //
 //   node scripts/oracle/gen_inst.ts <out-dir> [--set pairwise|all] [--list]
 

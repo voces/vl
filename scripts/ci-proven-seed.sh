@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Carry a pull request's PROVEN seed to a later CI run with the same seed key, across the
 # cache scope GitHub draws between a pull request and master.
+# Kind: ci
 #
 #   scripts/ci-proven-seed.sh pack           (pull request, after the fixpoint ladder)
 #   scripts/ci-proven-seed.sh fetch <name>   (any other run, after an exact seed-key miss)

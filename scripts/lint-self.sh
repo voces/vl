@@ -3,6 +3,7 @@
 # code it's compiled from (the kill-TS endgame). Gated at `info`, so a
 # `prefer-const` opportunity, an unused binding/function, or any warning/error in
 # our source fails CI.
+# Kind: harness
 #
 # The compiler is a real module graph (entry.vl → driver → the pipeline), and a
 # single-file `vl check` lints EVERY module of the resolved graph (the
