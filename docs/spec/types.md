@@ -833,10 +833,11 @@ print(s[0])   // refused: a Set has no index — test membership with `.has(x)`
 **T7.3** A map key or set element may be any type `==` accepts: a primitive other than `u8` (a
 storage type, §T1.3), `boolean`, `string`, a record, a list, a map or a set, and `T | null`, when
 each part is itself a key type. A record with a function field is not a key, since `==` refuses
-it (§T8.4); nor are `void`, `never` and `v128`. Keys compare as `==` does, with one exception:
-an `f64` key compares by SameValueZero, so every NaN is one key and `-0.0` finds `0.0`'s entry. A
-record key compares field by field by the same key relation, so a record holding NaN is found. A
-key mutated after insertion is lost.
+it (§T8.4); nor are `void`, `never` and `v128`. Keys compare by the key relation: a float key
+(`f32` or `f64`) compares by SameValueZero, so every NaN is one key and `-0.0` finds `0.0`'s entry.
+Every other key compares as `==` does, and a composite key (a record, a list, a map, a set or
+`T | null`) compares component by component by the key relation. A key mutated after insertion is
+lost.
 
 ```vl
 const m = Map<f64, i32>()
@@ -863,8 +864,8 @@ const m = Map<u8, i32>()   // refused: `u8` is a storage type, not a value type
 > Ruling: DECISIONS.md §"Types & semantics", "Keys: `Map`/`Set` keys are STRUCTURAL, and
 > key-eligible = `==`-comparable", with its `-0.0` and mutated-key consequences; coordinator
 > 2026-12-02, DECISIONS.md §"`Map`/`Set` keys of type `f64` compare by SameValueZero" (#11302);
-> coordinator 2026-12-05 (`T | null`, `boolean`, record and set keys; `u8` is not a key; a record
-> key compares field by field by the key relation).
+> coordinator 2026-12-05 (`T | null`, `boolean`, record and set keys; `u8` is not a key; the key
+> relation covers `f32` and is compositional for every composite key).
 
 **T7.4** `.length` is an `i32`: a list's element count, a map's entry count, and a set's
 member count. Writing an existing key or adding an existing member does not change it.
