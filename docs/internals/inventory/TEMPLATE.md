@@ -40,7 +40,9 @@ spelling, the second delivery position, the sibling row this was predicted to fi
     `now a loud check reject`, `now a loud emit reject`, `loud check reject`,
     `loud emit reject`, `check-clean invalid wasm`, `check-clean silently wrong`,
     `check-clean wrong evaluation`, `compiler trap`, `loads then traps`,
-    `trap after load`. Do not negate one: `not closed` grades as `closed`.
+    `trap after load`, `does not terminate`. Do not negate one: `not closed` grades as `closed`.
+  * A `does not terminate` row's witness is graded alone, each `vl` channel bounded at 10 s and
+    not retried; a stop is the filed outcome, and a witness that now returns grades MOVED.
   * A `check-clean silently wrong` row must carry a `// PRINTS <text>` line in its repro
     (the WHOLE of today's wrong stdout), a `Want:` block, or both.
   * `Want:` then a 4-space-indented block, after blank lines only, holding the CORRECT stdout,
