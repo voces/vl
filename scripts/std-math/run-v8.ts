@@ -1,4 +1,5 @@
 // Run a VL-built module under Deno (V8) with the repo's JS host imports; write prints to a file.
+// Kind: harness
 import { vlHostImports } from "../../compiler/vlHostImports.ts";
 
 const [wasmPath, outPath] = Deno.args;

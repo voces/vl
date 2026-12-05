@@ -3,8 +3,12 @@
 // JavaScript engine through `vl run --batch [--engine=<e>]`. A case's stdout must be identical,
 // and it must fail on both or on neither. A difference the design owns is listed, with its reason,
 // in `scripts/engine-parity-divergences.txt`; any other fails, and so does a listed one that agrees.
+// Kind: harness
 //
-//     vl run scripts/engine-parity.vl -- --engine=<node|bun|deno> [--shard <i>/<n>] [--require]
+//     vl run scripts/engine-parity.vl -- --engine=<node|bun|deno>[,...] [--shard <i>/<n>] [--require]
+//
+// Each case compiles once and every face runs those bytes; `--engine=node,bun` grades both
+// engines against one wasmtime run.
 //
 // Run it from the checkout root; `$VL` names the binary and `$VL_JOBS` the batches run at once.
 // An engine that is not installed is a printed skip, exit 0, unless `--require` makes it a failure.
@@ -135,9 +139,11 @@ function readOr(path: string): string {
 function main() {
   const args = programArgs()
   if !(args is string[]) { die("cannot read the arguments") }
-  const engine = flagValue(args, "--engine")
-  if engine != "node" && engine != "bun" && engine != "deno" {
-    die("--engine=<node|bun|deno> is required")
+  const engines = split(flagValue(args, "--engine"), ",")
+  for e in engines {
+    if e != "node" && e != "bun" && e != "deno" {
+      die("--engine=<node|bun|deno>[,...] is required")
+    }
   }
   const vl = envOr("VL", "scripts/vl-host/target/release/vl")
   const jobs = envOr("VL_JOBS", "4")
@@ -162,22 +168,24 @@ function main() {
   if tmp.code != 0 || work == "" { die("mktemp failed: \{tmp.err}") }
   temps.push(work)
   writeTextFile("\{work}/probe.vl", "print(1)\n")
-  const probe = spawn(vl, ["run", "--engine=\{engine}", "\{work}/probe.vl"])
-  if probe.code == 2 {
-    print(
-      "engine-parity: \{engine} is not installed, so its parity is SKIPPED, not passed: \{probe.err.trim()}",
-    )
-    cleanup()
-    exit(if hasFlag(args, "--require") { 1 } else { 0 })
-  }
-  if probe.out != "1\n" {
-    die("\{engine} does not run a program that prints: \{probe.err}")
+  for engine in engines {
+    const probe = spawn(vl, ["run", "--engine=\{engine}", "\{work}/probe.vl"])
+    if probe.code == 2 {
+      print(
+        "engine-parity: \{engine} is not installed, so its parity is SKIPPED, not passed: \{probe.err.trim()}",
+      )
+      cleanup()
+      exit(if hasFlag(args, "--require") { 1 } else { 0 })
+    }
+    if probe.out != "1\n" {
+      die("\{engine} does not run a program that prints: \{probe.err}")
+    }
   }
 
   const dirs: string[] = []
   const cases: string[][] = []
   collect(CASES, dirs, cases)
-  // Each directory's cases are one batch per face, so a file name is unique within its out dir.
+  // Each directory's cases are one batch, so a file name is unique within its out dir.
   const lists: string[] = []
   let total = 0
   let d = 0
@@ -192,32 +200,111 @@ function main() {
     d = d + 1
   }
   writeTextFile("\{work}/lists.txt", lists.join("\n") + "\n")
-  for face in ["wasmtime", engine] {
+
+  // Each case compiles ONCE: `vl check --codegen` keeps the module it validated, which is the
+  // module `vl run` builds (`vl build --names`), and every face runs those bytes. The compile is
+  // engine-independent, so compiling per face only repeated it. A case with no kept module (a
+  // refusal, a trap, a seed that keeps none) runs from source on every face, as before.
+  fanOut(
+    "\{work}/lists.txt",
+    jobs,
+    "n=$(basename \"$1\" .txt); VL_JOBS=1 VL_CHECK_KEEP_MODULES=\"\{work}/wasm/$n\" \"\{vl}\" check --codegen $(cat \"$1\") > \"\{work}/check-$n.log\" 2>&1; exit 0",
+    "the compile",
+  )
+  const mlists: string[] = []
+  const flists: string[] = []
+  let fallback = 0
+  d = 0
+  while d < dirs.length {
+    if (d as i64) % shards == shard {
+      const mods: string[] = []
+      const srcs: string[] = []
+      for c in cases[d] {
+        const m = "\{work}/wasm/\{d}/\{baseOf(c)}.wasm"
+        if isFile(m) { mods.push(m) } else { srcs.push(c) }
+      }
+      if mods.length > 0 {
+        spawn("mkdir", ["-p", "\{work}/mlists", "\{work}/flists"])
+        writeTextFile("\{work}/mlists/\{d}.txt", mods.join("\n") + "\n")
+        mlists.push("\{work}/mlists/\{d}.txt")
+      }
+      if srcs.length > 0 {
+        spawn("mkdir", ["-p", "\{work}/mlists", "\{work}/flists"])
+        writeTextFile("\{work}/flists/\{d}.txt", srcs.join("\n") + "\n")
+        flists.push("\{work}/flists/\{d}.txt")
+        fallback = fallback + srcs.length
+      }
+    }
+    d = d + 1
+  }
+  writeTextFile("\{work}/mlists.txt", mlists.join("\n") + "\n")
+  writeTextFile("\{work}/flists.txt", flists.join("\n") + "\n")
+
+  const faces = ["wasmtime"]
+  for e in engines { faces.push(e) }
+  for face in faces {
     const flag = if face == "wasmtime" { "" } else { "--engine=\{face}" }
-    const script = "n=$(basename \"$1\" .txt); \"\{vl}\" run --batch \{flag} --out-dir \"\{work}/\{face}/$n\" $(cat \"$1\")"
-    const r = spawn(
-      "sh",
-      fanOutArgv(
-        "\{work}/lists.txt",
+    for kind in ["mlists", "flists"] {
+      fanOut(
+        "\{work}/\{kind}.txt",
         jobs,
-        ["sh", "-c", script, "batch"],
-      ),
-    )
-    if r.code != 0 { die("a \{face} batch failed (rc \{r.code}):\n\{r.err}") }
+        "n=$(basename \"$1\" .txt); \"\{vl}\" run --batch \{flag} --out-dir \"\{work}/\{face}/$n\" $(cat \"$1\")",
+        "a \{face} batch",
+      )
+    }
   }
 
+  let failed = false
+  for engine in engines {
+    if !verdict(engine, work, dirs, cases, shard, shards, total, fallback) {
+      failed = true
+    }
+  }
+  cleanup()
+  if failed { exit(1) }
+}
+
+// Run `script` once per line of `listFile`, `jobs` at a time; an empty list runs nothing.
+function fanOut(listFile: string, jobs: string, script: string, what: string) {
+  const t = readTextFile(listFile)
+  if t is IoError || t.trim() == "" { return }
+  const r = spawn(
+    "sh",
+    fanOutArgv(listFile, jobs, ["sh", "-c", script, "batch"]),
+  )
+  if r.code != 0 { die("\{what} failed (rc \{r.code}):\n\{r.err}") }
+}
+
+function baseOf(path: string): string {
+  const parts = split(path, "/")
+  return parts[parts.length - 1]
+}
+
+// Grade `engine` against wasmtime over this shard's cases; prints its summary line and returns
+// whether it passed.
+function verdict(
+  engine: string,
+  work: string,
+  dirs: string[],
+  cases: string[][],
+  shard: i64,
+  shards: i64,
+  total: i32,
+  fallback: i32,
+): boolean {
   const allowed = expected(engine)
   const seen: string[] = []
   let agree = 0
   const bad: string[] = []
-  d = 0
+  let d = 0
   while d < dirs.length {
     if (d as i64) % shards == shard {
       for c in cases[d] {
-        const parts = split(c, "/")
-        const base = parts[parts.length - 1]
-        const w = "\{work}/wasmtime/\{d}/\{base}"
-        const e = "\{work}/\{engine}/\{d}/\{base}"
+        const base = baseOf(c)
+        let name = base + ".wasm"
+        if !isFile("\{work}/wasm/\{d}/\{name}") { name = base }
+        const w = "\{work}/wasmtime/\{d}/\{name}"
+        const e = "\{work}/\{engine}/\{d}/\{name}"
         let why = ""
         if readOr(w + ".out") != readOr(e + ".out") {
           why = "stdout differs"
@@ -247,11 +334,10 @@ function main() {
     }
   }
   print(
-    "engine-parity \{engine}: \{total} cases, \{agree} agree, \{seen.length} expected divergences, \{bad.length} unexpected",
+    "engine-parity \{engine}: \{total} cases, \{agree} agree, \{seen.length} expected divergences, \{bad.length} unexpected; each compiled once, \{fallback} from source",
   )
   for b in bad { print("  \{b}") }
-  cleanup()
-  if bad.length > 0 { exit(1) }
+  return bad.length == 0
 }
 
 main()

@@ -1,5 +1,6 @@
 // The report over one gen_typed.ts run (typed-check.sh): every cell the oracle does not AGREE
 // with, by verdict and the compiler's first message.
+// Kind: report
 //
 //   node scripts/oracle/typed_report.ts <out> <verdicts.jsonl> [--classes FILE]
 // `--classes` writes `CLASS<TAB>cell` per failing cell `known/` does not list, sorted, in

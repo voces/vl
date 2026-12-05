@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The typed generator's run: scripts/oracle/gen_typed.ts writes its cells, `vl run --batch`
 # compiles and runs them, the oracle grades them, and typed_report.ts classes what does not agree.
+# Kind: harness
 #
 #   scripts/oracle/typed-check.sh [--seed S] [--count N] [--keep DIR] [--gate] [--write-baseline]
 #

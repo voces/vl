@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Decide how much of ci.yml this run has to repeat. Prints one `mode=` line (to
 # $GITHUB_OUTPUT when set) and the reason. Every refusal below answers `full`.
+# Kind: ci
 #
 #   full     run everything.
 #   inherit  a same-repository pull_request `synchronize` whose new head is a CLEAN merge of
@@ -26,7 +27,7 @@ MODES=${MODES:-inherit tree}
 INHERIT_EXEMPT=""
 CI_YML=${CI_YML:-.github/workflows/ci.yml}
 # The jobs a `tree` verdict skips on master; each must have passed on the PR's run.
-TREE_SKIPS="ci-native ci-release-shape checks checks-suites ci-distilled ci-engine ci-witnesses ci-i8-sweep ci-embed-seed vl-seed"
+TREE_SKIPS="ci-native ci-release-shape checks checks-suites ci-distilled ci-engine ci-witnesses ci-embed-seed vl-seed"
 WAIT=${VERDICT_WAIT:-180}
 POLL=${VERDICT_POLL:-15}
 

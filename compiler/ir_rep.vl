@@ -1,0 +1,134 @@
+// The rep a node's value has, as the IR builder reads it: the node's type in the function being
+// built, through INST's one reader (`nodeTyAt`, which routes to `tyAt` with the frame's pins),
+// then the rep tree. The builder asks this instead of the legacy emitter's AST-keyed classifiers
+// (the TOTAL rule).
+
+import {
+  T,
+  TY_I32,
+  TyArray,
+  TyErr,
+  TyFunc,
+  TyLit,
+  TyMap,
+  TyNeg,
+  TyNullable,
+  TyObj,
+  TyPrim,
+  TyUnion,
+  TyVar,
+  tyAt,
+  tyElemOf,
+  tyKeyOf,
+} from "./check_types"
+import { nodeTyAt } from "./emit_capture_frames"
+import { isStringTy, primIsSubWord, primNameOf } from "./tyquery"
+import {
+  RAtom,
+  RBox,
+  RClosure,
+  RList,
+  RMap,
+  RNoValue,
+  RNullable,
+  RPrim,
+  RRaw,
+  RRecord,
+  RUnsup,
+  repNodeAt,
+  repNodeOfTy,
+} from "./emit_rep"
+
+// Node `ix`'s rep in function `fnIx` (-1 at module scope); -1 for a node with no type.
+export function repAt(ix: i32, fnIx: i32): i32 {
+  if ix < 0 { return -1 }
+  return repNodeOfTy(nodeTyAt(ix, fnIx))
+}
+
+// The map rep `r` is, -1 for any other rep; with `nullable`, also the map a nullable `r` holds.
+function mapOfRep(r: i32, nullable: boolean): i32 {
+  const n = repNodeAt(r)
+  if n == null { return -1 }
+  return match n {
+    RMap => r
+    RNullable => if nullable { mapOfRep(n.rnInner, false) } else { -1 }
+    RPrim | RAtom | RList | RBox | RClosure | RRecord | RUnsup | RNoValue | RRaw => -1
+  }
+}
+
+// Whether node `ix` is a map in `fnIx`.
+export function repIsMapAt(ix: i32, fnIx: i32): boolean {
+  return mapOfRep(repAt(ix, fnIx), false) >= 0
+}
+
+// Whether node `ix` is a nullable map in `fnIx`: a nullable whose inner rep is a map.
+export function repIsNulMapAt(ix: i32, fnIx: i32): boolean {
+  const r = repAt(ix, fnIx)
+  return mapOfRep(r, false) < 0 && mapOfRep(r, true) >= 0
+}
+
+// The rep of the values map receiver `recvIx` holds in `fnIx`, or -1 when it is no map.
+export function mapValRepAt(recvIx: i32, fnIx: i32): i32 {
+  const m = mapOfRep(repAt(recvIx, fnIx), false)
+  if m < 0 { return -1 }
+  const n = repNodeAt(m)
+  return if n is RMap { n.rmVal } else { -1 }
+}
+
+// Whether rep `r` is the literal-union atom, or the nullable atom (`K | null`).
+function repIsAtomish(r: i32): boolean {
+  const n = repNodeAt(r)
+  if n == null { return false }
+  return match n {
+    RAtom => true
+    RNullable => {
+      const inner = repNodeAt(n.rnInner)
+      inner != null && inner is RAtom
+    }
+    RPrim | RList | RMap | RBox | RClosure | RRecord | RUnsup | RNoValue | RRaw => false
+  }
+}
+
+// Whether rep `r` is `boolean | null` or the `null` unit.
+function repIsNulBoolish(r: i32): boolean {
+  const n = repNodeAt(r)
+  if n == null { return false }
+  return match n {
+    RPrim => n.rpK == "null"
+    RNullable => {
+      const inner = repNodeAt(n.rnInner)
+      inner != null && inner is RPrim && inner.rpK == "bool"
+    }
+    RAtom | RList | RMap | RBox | RClosure | RRecord | RUnsup | RNoValue | RRaw => false
+  }
+}
+
+// Whether map receiver `recvIx` holds atoms (`{[string]: K}`, `K` a literal union, or `K | null`).
+export function mapValIsAtomAt(recvIx: i32, fnIx: i32): boolean {
+  const v = mapValRepAt(recvIx, fnIx)
+  return v >= 0 && repIsAtomish(v)
+}
+
+// Whether map receiver `recvIx` holds `boolean | null`, or only `null`.
+export function mapValIsNulBoolAt(recvIx: i32, fnIx: i32): boolean {
+  const v = mapValRepAt(recvIx, fnIx)
+  return v >= 0 && repIsNulBoolish(v)
+}
+
+// The type a `for v in it` binds `v` at over iterable node `iterIx` in `fnIx`: a list's element
+// (a sub-word element widened to `i32`), a map's or set's key, a string's `i32` code unit; -1 for
+// no iterable.
+export function elemOfIterableTyAt(iterIx: i32, fnIx: i32): i32 {
+  return elemOfIterableTy(nodeTyAt(iterIx, fnIx))
+}
+
+function elemOfIterableTy(ty: i32): i32 {
+  if ty < 0 || ty >= T.tys.length { return -1 }
+  const t = tyAt(ty)
+  return match t {
+    TyArray => if primIsSubWord(primNameOf(tyElemOf(t))) { TY_I32 } else { tyElemOf(t) }
+    TyMap => tyKeyOf(t)
+    TyPrim | TyLit => if isStringTy(ty) { TY_I32 } else { -1 }
+    TyUnion | TyNullable | TyObj | TyFunc | TyVar | TyErr | TyNeg => -1
+  }
+}

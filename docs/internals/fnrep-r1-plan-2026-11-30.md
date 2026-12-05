@@ -3,7 +3,7 @@
 Status: plan, docs only, nothing built. Lane FNREP-DESIGN, for builders COV-CLOS-3 and COV-UNION,
 to start when W1b lands. It implements §3 of
 [fnrep-design-2026-11-30.md](fnrep-design-2026-11-30.md) (the design); read that first. W1's
-phases are [refactor-notes/2026-11-30-w1-whole-program-ir.md](refactor-notes/2026-11-30-w1-whole-program-ir.md).
+phases are [refactor-notes/2026-11-30-w1-whole-program-ir.md](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-30-w1-whole-program-ir.md).
 Facts were read at master `da6c0fbf4`. Names marked **new** do not exist yet.
 
 R1 changes no byte of any output. It is graded by the shadow's rows, never by the build.

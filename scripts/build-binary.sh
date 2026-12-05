@@ -7,6 +7,7 @@
 # Replaces the retired deno-compile path (scripts/build-binary.ts): the brains are
 # the same wasm seed either way, but the host is now the Rust binary, so the shipped
 # `vl` carries no V8/node/binaryen runtime.
+# Kind: seed
 #
 #   scripts/build-binary.sh                 # host target  → dist/vl[.exe]
 #   scripts/build-binary.sh --target <T>    # one target   → dist/vl-<T>[.exe]

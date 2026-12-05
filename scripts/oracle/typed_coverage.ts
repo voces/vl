@@ -2,6 +2,7 @@
 // retired gen_fnval.ts and gen_inst.ts; their axes are the tables below, every value kept). A value
 // is reached by a program when its predicate over the program's productions (gen_typed's tags) or
 // its text holds. Every value stays reached at least 5 times (coordinator ruling, 2026-12-04).
+// Kind: report
 //
 //   node scripts/oracle/typed_coverage.ts [--seeds "1 2 3"] [--count 200] [--check]
 // `--check` exits 1 while any value is under 5. A value with no predicate is one gen_typed has no

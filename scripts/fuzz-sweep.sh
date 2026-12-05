@@ -12,6 +12,7 @@
 # sweep dir with the same layout the workflow artifacted (seed_*.tsv / keep_* / summary.md).
 # Each unsound finding then gets a ready-to-file row draft, `keep_<seed>/case_N.row.md`
 # (scripts/fuzz-draft-rows.sh: minimised, de-duplicated, with a family guess); `--no-drafts` skips it.
+# Kind: fuzzer
 #
 # USAGE: scripts/fuzz-sweep.sh [--seeds N] [--count M] [--depths "4 5 6"] [--jobs J]
 #                              [--out-dir DIR] [--legs "plain branching multiobs declared oracle"] [--no-drafts]

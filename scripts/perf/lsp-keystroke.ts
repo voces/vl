@@ -1,4 +1,5 @@
 // PART C2: one LSP keystroke, in two views.
+// Kind: spike
 //
 // RAW drives the seed's driver exports the way `lsp/src/wasmChecker.ts`'s `prepare` +
 // `ensurePrepared` do, pushing every module in full, and splits the host-visible halves.

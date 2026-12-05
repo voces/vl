@@ -4,6 +4,7 @@
 // it, so a function value reaches every holder and delivery position by recursion, not by a list.
 // Generic functions are written once and spelled declared (`<A>`) or hole (annotations erased).
 // The programs carry no expectation; the oracle supplies it.
+// Kind: generator
 //
 //   node scripts/oracle/gen_typed.ts <out-dir> [--seed S] [--count N] [--tags]
 // Cell `k` of seed `S` is `gt_s<S>_<k>.vl`; the same (S, k) writes the same bytes. `--tags` also

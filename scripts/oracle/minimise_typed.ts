@@ -6,6 +6,7 @@
 // Siblings: scripts/day-one/reduce.vl and minimise.vl reduce day-one pairs by line removal over VL
 // text and re-render their own axis plans; this one edits gen_typed.ts's typed tree, which only the
 // TypeScript generator holds, so it cannot be a mode of theirs.
+// Kind: reducer
 //
 //   node scripts/oracle/minimise_typed.ts --seed S --index K [--json OUT]
 //   node scripts/oracle/minimise_typed.ts --report <verdicts.jsonl> [--all] [--gate] [--out report.md] [--json OUT]
