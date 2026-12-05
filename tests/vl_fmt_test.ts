@@ -2238,8 +2238,8 @@ Deno.test({
 });
 
 // ── member / call CHAINS are fit-or-break ────────────────────────────────────
-// A leading `.` / `?.` on a new line continues the postfix chain (DECISIONS.md,
-// owner 2026-09-02), which is what finally lets the formatter BREAK one: before
+// A leading `.` / `?.` on a new line continues the postfix chain (spec
+// L4.2), which is what finally lets the formatter BREAK one: before
 // the ruling any broken chain was re-joined by the next `vl fmt`, so the spelling
 // was unusable in a tree `lint-self.sh` runs `fmt --check` over.
 //

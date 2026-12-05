@@ -121,7 +121,7 @@ const HARD: readonly string[] = (() => {
 // its TEXT at one position. Two documented adjustments, and they are the only
 // hand-entered facts in this file:
 //
-//   EXCLUDED `then` — REMOVED from the language on 2026-08-31 (DECISIONS.md). Its
+//   EXCLUDED `then` — REMOVED from the language (spec S4.1). Its
 //     surviving parser site is a targeted refusal ("`then` was removed — wrap the
 //     branch in braces"), not syntax, so it is not a keyword any surface should
 //     paint, offer, or refuse as a name.
