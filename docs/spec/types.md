@@ -153,7 +153,8 @@ admitted in a float context only when the float holds it exactly.
 
 ```vl
 const x: f32 = 0.1
-print(x)   // prints 0.10000000149011612
+// diverges: D18496
+print(x)   // prints 0.1
 ```
 
 ```vl

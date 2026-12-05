@@ -203,6 +203,16 @@ print("p=\{p}")   // prints p=P
 > Ruling: coordinator 2026-12-03, DECISIONS.md §"An interpolation hole over a user type calls
 > the type's home renderer".
 
+**L7.3b** A float renders, in a hole or through `print`, as the shortest decimal that reads back
+as the same value at its own width: an `f32` at `f32`, an `f64` at `f64`.
+
+```vl
+// diverges: D18496
+print(0.1 as f32)   // prints 0.1
+```
+
+> Ruling: coordinator 2026-12-05, after the owner's `print(0.1 as f32)`.
+
 **L7.4** A backtick is not a string delimiter and is refused.
 
 > Ruling: owner 2026-09-06, open-rulings.md §backtick-strings-second-form. VL has one string

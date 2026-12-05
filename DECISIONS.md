@@ -14868,3 +14868,10 @@ nearest to 0.1 f32 literal". It rounds once to the nearest `f32` to the literal'
 rounding through `f64` first can differ in rare double-rounding cases. Whether the compiler rounds
 once is ISSUES-9's to check. Spec: types.md T2.5.
 
+## A float renders as the shortest decimal that reads back at its own width (coordinator ruling, 2026-12-05)
+
+A float renders, in an interpolation hole or through `print`, as the shortest decimal that reads
+back as the same value at its own width, so `0.1 as f32` prints `0.1`, not its `f64` widening
+`0.10000000149011612`. Prompted by the owner's `print(0.1 as f32)`. The compiler renders an `f32`
+at `f64` width today (D18496); the change is ISSUES-9's. Spec: lexical.md L7.3b.
+
