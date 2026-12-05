@@ -15197,3 +15197,17 @@ afterwards a read across a cycle is refused exactly as a within-module read is.
 Sound by construction, and it can widen to (c) later without breaking a program. Not built
 (D18542); low priority, behind the IR plan.
 
+## Migration notes are removed at v1 (owner ruling, 2026-12-05)
+
+**Ruled by the owner 2026-12-05**, prompted by the refusal "undeclared identifier 'toString' —
+`toString` is not a builtin any more": "We should plan to wipe these warnings when we hit v1 (then
+we can accrue them again)".
+- A migration note is the tail of a diagnostic that names a removed or renamed spelling ("is not
+  a builtin any more", "was renamed to", "is no longer a label"). It is transitional.
+- Every migration note is deleted at v1. Notes added after v1 accrue afresh until the next major
+  version.
+- **Coordinator addition (2026-12-05):** every migration note carries one uniform marker, so the v1
+  sweep is a single grep; lane DUP-1 marks the code sites.
+- The spec quotes a refusal without its migration note, since the spec states the stable message
+  (spec diagnostics.md, preamble).
+

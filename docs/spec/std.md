@@ -109,10 +109,11 @@ use, and `vl std --hash` names it.
 
 <a id="std2-3"></a>**STD2.3** std has no deprecation mechanism: no annotation marks a name as going away, and
 no version keeps an old name alive. A std name is expected to stay, except as [STD3.4](#std3-4) says. When one has been
-removed, the compiler refuses the old spelling with a message that names the replacement.
+removed, the compiler refuses the old spelling with a message that names the replacement, as a
+migration note that is itself removed at v1 ([diagnostics.md](diagnostics.md)).
 
 ```vl
-print(toString(42))   // refused: undeclared identifier 'toString' — `toString` is not a builtin any more
+print(toString(42))   // refused: undeclared identifier 'toString'
 ```
 
 ```vl

@@ -138,6 +138,9 @@ Owners and parkings are a coordinator ruling (2026-12-04).
   narrowing ends at any write the checker cannot rule out, including writes through aliases and
   callees it cannot see into. Tracking indirect writes precisely (alias and effect summaries) keeps
   more narrowings alive. DECISIONS.md §"`is K[]` tests a list's contents".
+- **At v1, delete every migration note** (owner ruling 2026-12-05). Diagnostic tails naming a
+  removed or renamed spelling are transitional; each carries one marker so the sweep is one grep.
+  DECISIONS.md §"Migration notes are removed at v1".
 - **Narrowing at a computed index** (owner ruling 2026-12-05, (a)). `if xs[i] != null` narrows
   `xs[i]` when `i` is not reassigned before the read; it lands only with all three retirement arms
   and an emitter channel. Parked against the `effects` step (FNREP R2). D18526; spec N1.1.

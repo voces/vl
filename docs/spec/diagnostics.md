@@ -8,6 +8,10 @@ one covers how a refusal, a finding and a trap reach the user.
 An example's `// warns:`, `// info:` or `// hint:` comment quotes the start of the finding
 `vl check` reports on that line.
 
+A migration note, the tail of a message that names a removed or renamed spelling ("is not a
+builtin any more", "was renamed to"), is not normative: every one is removed at v1, and the spec
+quotes a refusal without it ([DECISIONS.md §"Migration notes are removed at v1"](../../DECISIONS.md#migration-notes-are-removed-at-v1-owner-ruling-2026-12-05)).
+
 ## <a id="d1"></a>D1. Severities
 
 <a id="d1-1"></a>**D1.1** Every diagnostic has one of four severities: `error`, `warning`, `info` or
