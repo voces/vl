@@ -123,6 +123,19 @@ function f(x: never) {} // refused: `never` has no values, so it is legal only a
 > never-returning call ends its path for narrowing, definite assignment, reachability and lowering
 > alike, because all of them read one path-ending rule.
 
+A list whose element type is `never` holds no value, so it is empty. A read of its element is
+the out-of-range trap of [T6.1](#t6-1), at whatever type the read is delivered to.
+
+```vl
+function first<T>(xs: T[]): T { return xs[0] }
+const e = []
+const v: i32 = first(e) // traps
+print(v)
+```
+
+> Why: `T = never` is a correct binding for a list nothing writes, so the read checks and must
+> build. The trap is the one any read past a list's end already gives, so it needs no new contract.
+
 <a id="t1-6"></a>**T1.6** `boolean` is not a number. No operator converts it implicitly. `b as i32` gives
 `0` or `1`.
 
@@ -366,6 +379,34 @@ print(y is i32) // prints true
 > `is` disagree with `==`; refusing the spelling would fail at instantiations such as `T | "err"`
 > at `T = string` that the author never wrote.
 
+A value that fits more than one member of a union lands in the member its own type selects:
+its own type, else its nearest lossless widening ([T2.6](#t2-6)), `i64` before `f64`. A list
+lands where its element would. A value whose type selects none is refused: an empty list literal
+delivered to a union with more than one list member, at any delivery (a binding, a return, an
+argument, a store, a field, an element), and a function with an un-annotated parameter that fits
+more than one function member ([T8.3](#t8-3)). A union with one list member takes an empty list,
+and so does a join whose other arm fixes the element. The door is one-way: another choice would
+change what `v is i64` prints below.
+
+```vl
+const x: i32 = 3
+const v: i64 | f64 = x
+print(v is i64) // prints true
+```
+
+```vl
+const v: i32[] | string = []
+print(v is i32[]) // prints true
+```
+
+```vl
+const v: i32[] | string[] = []   // refused: an empty list delivered to `i32[] | string[]` has no type, since the union has more than one list member
+```
+
+> Why: A union is a set, so its declaration order may not pick a member; the value's own type
+> does, by the widening it would take anyway, and a value whose type names no member is refused.
+> A list and its elements always agree on the member.
+
 <a id="t3-2"></a>**T3.2** A string literal, an integer literal (a negated one included), `true` and `false`
 are also types, each with the one value it spells. A union of literal types is VL's enumeration. There is no separate `enum`.
 
@@ -414,8 +455,36 @@ type X = 1.5 // refused: a float literal cannot be a type
 > value. No `is` or `==` could test such a set honestly, which is also why Python's `Literal`
 > excludes floats.
 
+`x is 2` is a type test first. When `x`'s type has an integer member (an integer type or an
+integer literal), it holds only for a value of an integer member equal to 2. When `x`'s type has
+no integer member, it compares by value, the literal converted to `x`'s float type as `==` does,
+and `x` keeps its type.
+
+```vl
+const x: f64 = 2.0
+print(x is 2) // prints true
+const y: i32 | f64 = 2.0
+print(y is 2) // prints false
+const z: f64 = -0.0
+print(z is 0) // prints true
+```
+
+> Why: A pattern that matched a float and narrowed it to an integer member would be unsound. The
+> pattern selects the member of its own kind when one exists, which is the one reading consistent
+> with distinct integer and float members.
+
 <a id="t3-4"></a>**T3.4** `x is T` is true when the value of `x` fits `T`. It tests the value, not the
-declaration the value was built from. When `T` is a literal type, `is` is a value test.
+declaration the value was built from. When `T` is a literal type, `is` is a value test, and
+over a type with integer and float members a numeric literal selects the member of its own kind
+first ([T3.3](#t3-3)). `==` compares by value per member pair instead
+([expressions.md §E3.1](expressions.md#e3-1)) and narrows nothing over such a union, so the two
+can differ: a float holding `2.0` is `== 2` but not `is 2`.
+
+```vl
+const y: i32 | f64 = 2.0
+print(y == 2) // prints true
+print(y is 2) // prints false
+```
 After a true test, `x` has the narrowed type ([narrowing.md](narrowing.md)). `x !is T` is the negation.
 
 ```vl
@@ -573,6 +642,30 @@ print(b.x) // prints 1
 > Why: A union member is a type, not a name, so two records of one shape are one type, and a
 > shared literal field already tells apart the members a program needs to distinguish. A flat
 > type's layout is part of its meaning, so it alone is identified by its declaration.
+
+A union written with two members of one type warns, and so does an `is` or `match` arm naming a
+member the test cannot tell from another.
+
+```vl
+type NotFound = { msg: string }
+type Denied = { msg: string }
+type E = NotFound | Denied   // warns: `Denied` is the same type as `NotFound` ({msg: string}); this union has one member
+```
+
+```vl
+type NotFound = { msg: string }
+type Denied = { msg: string }
+function f(e: NotFound | Denied): i32 {
+  if e is NotFound {
+    return 1 // warns: `is NotFound` also matches `Denied`
+  }
+  return 0
+}
+print(f({ msg: "x" })) // prints 1
+```
+
+> Why: The warning takes the place of nominal union members: it names the case where a reader
+> expects two members and the type has one, and a discriminant field is the fix.
 
 <a id="t4-2"></a>**T4.2** A record is a shared reference. Binding or passing it does not copy it, and a
 write through one name is seen through every other.
@@ -942,6 +1035,22 @@ function n(p: P | i32): string { return p?.name ?? "none" } // refused: member a
 > Why: A `null` from `?.` always means the receiver was `null`, never that it was another union
 > member; a non-null member is told apart with `is`.
 
+`x?.f` is `null` whenever `x` is `null`, also when `x`'s type is only `null`: a binding of
+`null`, or a hole or type parameter handed `null`. Outside a generic body this draws an `info`
+note that the expression is always
+`null`. The door is one-way: refusing it would refuse `g(null)` below.
+
+```vl
+type P = { n: i32 }
+const x = null
+print(x?.n ?? 3) // prints 3
+function g<T>(v: T) { return v?.n ?? 0 }
+print(g(null))   // prints 0
+```
+
+> Why: `?.` exists to absorb `null`, and generic code written for `R | null` must compose when
+> handed `null`; a refusal at the `null` instance would fail a body that checked.
+
 <a id="t5-3"></a>**T5.3** `let x = null` declares a binding whose type is `T | null`, where `T` comes from
 its later stores. `let x: T` with no initialiser is not nullable. It must be assigned on
 every path before it is read.
@@ -996,6 +1105,36 @@ xs.push("a") // refused: push: expected i32, got "a"; the list's element type wa
 
 > Status: an unwritten empty list passed to a generic `K[] | null` parameter passes `vl check` and
 > is refused at build, since its instance has no element type to key on (D18604).
+
+A read of an element nothing has written puts no constraint on a join that types a list:
+`xs[0] = if c { ys[0] } else { x }`, with `ys` an unwritten list, types `xs` as `xs[0] = x` does.
+
+```vl
+const ys = []
+const c = false
+const xs = [0]
+xs[0] = if c { ys[0] } else { 5 }
+print(xs[0]) // prints 5
+```
+
+`.map`, `.filter` and `std:array`'s `reduce`, `mapIndexed`, `some` and `every` read the list's
+length once, before the first call of the callback. An element the callback pushes is not
+visited. An index the callback removes (by `pop` or `clear`) is skipped by `filter`, `reduce`,
+`some` and `every`, and ends `map` and `mapIndexed` with the out-of-range trap.
+
+```vl
+const xs = [1, 2]
+const ys = xs.map((x) => {
+  xs.push(9)
+  return x
+})
+print(ys.length) // prints 2
+print(xs.length) // prints 4
+```
+
+> Why: An arm that contributes nothing must not change what a program's `is` answers. A callback
+> that pushes on every call must still end, and fixing the length at entry is JavaScript's rule;
+> `map` traps where JavaScript would leave a hole, since a list has no hole.
 
 <a id="t6-2"></a>**T6.2** A list is a shared reference. A mutable `S[]` is not a `T[]` for any `S` other than `T`,
 whether or not the element's storage changes, because a write through the `T[]` could store a `T`
@@ -1078,6 +1217,37 @@ const cats: Cat[] = [{ a: "c", z: 9 }]
 const animals: Animal[] = cats
 animals.push({ a: "dog" }) // refused: an existing list keeps its elements' own record layout where it is delivered (no copy is made)
 ```
+
+A list binding that holds only literals, which nothing else holds, is fresh, as a fresh record
+is ([T4.5](#t4-5)): delivered to a wider list type of its own kind (`i32[]` to `i64[]`, `f32[]`
+to `f64[]`), it adopts that type at every read, before the delivery and after it. A delivery of
+the other kind is refused, since a binding never changes kind ([T2.5](#t2-5)), and so is an
+existing list. This is Rust's camp: a literal's width comes from its uses, its kind from its
+spelling.
+
+> Status: a literal-holding list binding takes its literal's type, so a delivery to a wider list
+> type is refused as an existing list's (D18612).
+
+```vl
+const xs = [1, 2]
+const ys: i64[] = xs
+ys.push(5000000000)
+print(ys.length) // prints 3
+// diverges: D18612
+```
+
+When a list fits more than one list member of a destination union, it lands in the member its
+element would land in ([T3.1](#t3-1)).
+
+```vl
+const xs: i32[] = [1, 2]
+const v: readonly f64[] | readonly i64[] = xs
+print(v is readonly i64[]) // prints true
+```
+
+> Why: A literal-holding binding is a literal written once and read where it is delivered, as a
+> fresh record is. A list landing in another member than its elements would let a list and its
+> elements disagree about which member they are.
 
 <a id="t6-3"></a>**T6.3** There are no tuples and no destructuring. `(1, 2)` is a parse error. A function
 returns several values as a record.
@@ -1204,6 +1374,14 @@ f(n: 2) // refused: named arguments work only on declared functions, not on a fu
 > Why: Names as part of a function type's identity would put a name on every lambda and inferred
 > function type, and make two otherwise equal closures unassignable over a spelling.
 
+A function type names every parameter or none of them.
+
+```vl
+type G = (fn: i32, i64) => i32   // refused: name every parameter of a function type, or none of them
+```
+
+> Why: A half-named list reads as though the unnamed slots were a different kind of parameter.
+
 <a id="t8-2"></a>**T8.2** A parameter may be optional (`b?: T`, type `T | null`) or have a default
 (`b: T = e`). A default is the declaration's expression, evaluated at each call that leaves
 the argument out. A last parameter `...xs: T[]` collects the remaining arguments, and
@@ -1229,6 +1407,42 @@ result convert. A closure captures its enclosing bindings by reference.
 > Why: The delivery is adapted as a lambda calling the value at the destination's type would be,
 > so each argument and the result convert through deliveries that already exist, and a conversion
 > the language refuses is refused as a hand-written wrapper would be.
+
+A function with an un-annotated parameter delivered to a union of function types is built at
+the one member it fits. One that fits more than one member is refused ([T3.1](#t3-1)); one that
+fits none is refused as any delivery is.
+
+```vl
+function str(_a) { return "s" }
+type F = ((a: i32) => string) | ((a: i32) => boolean)
+const k: F = str
+print(if k is (a: i32) => string { k(1) } else { "b" }) // prints s
+```
+
+```vl
+function ff(x) { return x + 1 }
+const u: ((x: i32) => i32) | ((x: f64) => f64) = ff   // refused: this function fits more than one member of the union
+```
+
+An un-annotated join of function values (the arms of an `if` or `match`, a block's tail, a
+function's returns) whose arms take the same parameter types is one function type: the
+parameters shared, the results joined. Each arm is delivered at that type, and an `is` naming
+one arm's own signature cannot hold, and warns. Arms whose parameter types differ join as the
+union of their function types, which a call does not take: test a member with `is` first. This
+part is provisional: a function value carries no tag today, and if it gains one the `is` answer
+changes.
+
+```vl
+function inc(x: i32): i32 { return x + 1 }
+function name(x: i32): string { return "n" }
+function pick(c: boolean) { return if c { inc } else { name } }
+const f = pick(true)
+print(f(1)) // prints 2
+```
+
+> Why: A union value holds one function, so choosing among several members it fits would be
+> arbitrary. A function value carries no tag, so a join is one signature; an annotated union of
+> function types keeps its members and tests them.
 
 <a id="t8-4"></a>**T8.4** `==` is not defined on functions. It is refused exactly when both operands can hold a
 function in the same position: the values themselves, a union arm, a nullable's inner type, a
@@ -1300,6 +1514,44 @@ print(sum([1, 2])) // refused: i32 does not satisfy `{n:i32}`: no field `n: i32`
 > Why: A bound member is satisfied exactly when the matching field read checks on that type, so
 > satisfaction is not a second rule that could disagree with field access.
 
+A bound may also name a method, `<T: { show(): string }>`. It is satisfied when `x.show()`
+checks on the type with that result: a field holding such a function, or a `self`-function in
+scope at the call. A field bound is satisfied only by a stored field. A bound's member types are
+read where the bound is used, so `<T: { eq(T): boolean }>` takes another `T`; a bound alias's
+body is read in its own scope and cannot name the parameter.
+
+```vl
+type P = { n: i32 }
+function show(self: P): string { return "P" }
+function describe<T: { show(): string }>(x: T): string { return x.show() }
+const p: P = { n: 1 }
+print(describe(p)) // prints P
+type Q = { show: () => string }
+const q: Q = { show: () => "Q" }
+print(describe(q)) // prints Q
+```
+
+```vl
+type P = { m: i32 }
+function n(self: P): i32 { return 3 }
+function get<T: { n: i32 }>(x: T): i32 { return x.n }
+const p: P = { m: 1 }
+print(get(p))   // refused: P does not satisfy `{n:i32}`: no field `n: i32`
+```
+
+A bound with a method member is not a type: it constrains a type parameter and has no values.
+A type parameter handed to another generic's bounded parameter takes that bound as a
+requirement ([T9.7](#t9-7)).
+
+```vl
+type Showable = { show(): string }
+const s: Showable = { show: () => "x" }   // refused: `Showable` is a BOUND, not a type
+```
+
+> Why: A method bound means `x.m(a)` type-checks, so satisfaction is the existing call resolution
+> and cannot disagree with it. A value of a bound type would need dynamic dispatch, which a
+> language that compiles one instance per type does not build.
+
 <a id="t9-3"></a>**T9.3** A `let` initialised with a generic function keeps the generic type. Another
 generic function of a compatible type may be stored in it. A concrete function may not.
 
@@ -1313,6 +1565,31 @@ g = (x: i32) => x + 1 // refused: cannot assign (i32) => i32 to `g`: it keeps th
 > through it check at any type while the binding holds a function of one, so the write is refused,
 > as TypeScript does. Writing another generic of compatible type keeps every call through the
 > binding sound.
+
+A generic function value a call hands back, directly or captured in a closure, keeps its generic
+type and may be called at several types. A callee that calls the value itself fixes its type
+inside that callee.
+
+```vl
+function a<T>(x: T): T { return x }
+function pass<F>(f: F): F { return f }
+const p = pass(a)
+print(p(3))   // prints 3
+print(p("s")) // prints s
+```
+
+> Status: a generic value handed back inside a closure and called at two types checks clean and
+> fails to build, "a generic function taken as a value reaches no call that fixes its type"
+> (D16934).
+
+```vl
+function a<T>(x: T): T { return x }
+function wrap<F>(f: F) { return () => f }
+const w = wrap(a)
+print(w()(3))   // prints 3
+print(w()("s")) // prints s
+// diverges: D16934
+```
 
 <a id="t9-4"></a>**T9.4** A type alias may take type parameters.
 
@@ -1355,6 +1632,201 @@ print(tag(1)) // refused: operator '+' is not defined for i32 and string
 
 > Status: check leaves the uninstanced function's type open and the default is applied in
 > emit (D16898). A body that does not check at the default is built with no body (D16927).
+
+A hole parameter written into a place of type `T | null` stays open, and each instance writes
+it at its own type; the place's type does not infer the parameter's.
+
+```vl
+let s: string | null = null
+function g(x) {
+  s = x
+  return 0
+}
+g("abc")
+if s != null {
+  print(s.length) // prints 3
+}
+```
+
+> Why: Inference runs from a value to the places it reaches, not back from a place to the
+> parameter written into it.
+
+<a id="t9-6"></a>**T9.6** A call binds its callee's type parameters from its arguments. Where the
+arguments' uses of one parameter differ only by a lossless numeric widening (`i32` to `i64` or
+`f64`, `f32` to `f64`), the parameter binds at the wider type, whatever the argument order. An
+argument that only a union of type parameters admits binds every one of them to its type.
+
+```vl
+function f<T>(x: T, g: (i32) => T) { return g(2) }
+const two: i32 = 2
+print(f(two, (i) => i * 1.5)) // prints 3
+function G<A, B>(v: A | B): A | B { return v }
+print(G(5)) // prints 5
+```
+
+```vl
+function f<T>(x: T, y: T) { return y }
+const a: i64 = 2
+print(f(a, 1.5))   // refused: argument 2: expected i64, got 1.5
+```
+
+A parameter no argument binds is bound by the call's destination. Failing that, a parameter
+only the result names is bound by the uses of the result, each call separately; with no use, it
+stays open, as a parameter a call leaves open does (below). Two uses asking two types are
+refused.
+
+```vl
+function gid<T>(x: T): T { return x }
+function sel<A>(f: (x: A) => A): (x: A) => A { return f }
+const k: (x: f64) => f64 = sel(gid)
+print(k(1.5)) // prints 1.5
+function mkId<A>(): (x: A) => A { return (x: A) => x }
+print(mkId()(1.5)) // prints 1.5
+function mk<T>(): T[] { return [] }
+const p = mk()
+p.push(0.5)
+print(p.length) // prints 1
+```
+
+```vl
+function mkId<A>(): (x: A) => A { return (x: A) => x }
+const f = mkId()
+print(f("s"))
+print(f(1))   // refused: argument 1: expected string, got 1
+```
+
+> Status: the conflict's refusal is the plain argument mismatch; it does not name the use that
+> bound the parameter (D18619).
+
+A parameter a call leaves open, one a union member admits whole (`v: A | i32` called with
+`5`) or one an empty `[]` meets, is `never` at that call: in the result's type, where a member
+that becomes `never` drops, and in the check of the body's return.
+
+```vl
+function G<A>(v: A | i32): A { return v }
+const y: boolean = G(5)   // refused: return: expected never, got i32
+```
+
+An un-annotated function returning a fresh list is the same case: each call's list takes its
+element type from that call's uses.
+
+> Status: the un-annotated maker's list has one element type for every call, so the second
+> call's `push("s")` is refused (D18098).
+
+```vl
+function mk() { return [] }
+const p = mk()
+p.push(0.5)
+const q = mk()
+q.push("s")
+print(p.length + q.length) // prints 2
+// diverges: D18098
+```
+
+> Why: Binding at the first use would make two declarations that differ only in parameter order
+> accept different programs, and the widening edges are ones every numeric context already takes.
+> A type parameter's binding comes from the facts at the call, never from a guess, and the minimal
+> binding for an open parameter is `never`, which no value needs.
+
+<a id="t9-7"></a>**T9.7** A type parameter carries the requirements its body places on it: the operators,
+fields and joins the body uses, and the bound of any generic parameter the body hands it to. A
+call is checked against them, and a call inside a generic body is typed by them.
+
+```vl
+function add<U>(a: U, b: f64) { return a + b }
+print(add(1, 2.5)) // prints 3.5
+function getValue<U>(v: U) { return v.value }
+print(getValue({ value: 7 })) // prints 7
+```
+
+```vl
+type Showable = { show(): string }
+function describe<T: Showable>(x: T): string { return x.show() }
+function twice<U>(x: U): string { return describe(x) }
+type P = { n: i32 }
+function show(self: P): string { return "P" }
+const p: P = { n: 1 }
+print(twice(p)) // prints P
+// diverges: D18617
+```
+
+> Status: a type parameter handed to a bounded parameter is refused unless its own bound grants
+> the callee's, "`describe` needs `T: Showable` … but `U` is unbounded" (D18617).
+
+> Why: A parameter forced to one concrete type would refuse callers the body serves; its
+> requirements are exactly what a call must meet.
+> Unlike Rust and TypeScript, which check a body against its declared bounds, the requirements
+> are inferred from the body, as Zig's `anytype` is.
+
+<a id="t9-8"></a>**T9.8** A generic function that calls itself at a type built from its own type parameter,
+and a generic alias that names itself at a larger argument, are refused.
+
+```vl
+function f<T>(u: T | null, n: i32) {   // refused: binds `T` to a type built from itself
+  if n > 0 { f<T[]>(null, n - 1) }
+}
+f<i32>(null, 2)
+```
+
+```vl
+type L<T> = { v: T, next: L<L<T>> | null }   // refused: the generic type `L` uses itself at a larger type argument
+const x: L<i32> = { v: 1, next: null }
+```
+
+> Why: Each instance is compiled separately, and these need infinitely many. Capping the depth
+> would make whether a program runs depend on its input. A uniform representation for exactly
+> these generics would lift the refusal later.
+
+<a id="t9-9"></a>**T9.9** A generic call whose argument is a union of list or map types, each member of
+which binds the type parameter, dispatches at run time on the value's member: each member's value
+goes to the instance it binds, and the result is the union of those instances' results. At most
+two such arguments are dispatched per call; past two, the call is refused.
+
+```vl
+function h(c: boolean, t: string) {
+  if c { return [t] }
+  return [1]
+}
+function glen<T>(xs: T[]): i32 { return xs.length }
+const q = h(true, "s")
+print(glen(q)) // prints 1
+```
+
+> Status: past two such arguments, the refusal says each member "would bind `A` differently",
+> naming no cap (D18619).
+
+> Why: Each member binds the parameter cleanly, so the call means what it means at that member.
+> The dispatch over two arguments is the product of their members, which is why it is capped.
+
+<a id="t9-10"></a>**T9.10** A binding annotated with a type parameter, `let b: F = a1`, has the type `F`
+is bound to at that call: one type per instance, polymorphic when `F` is bound to a generic
+signature. It holds what is written to it, never another value of that type.
+
+```vl
+function mid<F>(a1: F, call: (f: F) => i32): i32 {
+  const b: F = a1
+  return call(b)
+}
+print(mid((x: i32) => x + 1, (f) => f(2))) // prints 3
+```
+
+When `F` is bound to a concrete function type, a call through the binding at another type is
+refused.
+
+```vl
+function mid<F>(a1: F, call: (f: F) => i32): i32 {
+  const b: F = a1
+  return call(b)
+}
+function cI32(x: i32): i32 { return x }
+print(mid(cI32, (f) => f("s")))   // refused: argument 1: expected i32, got "s"
+```
+
+> Status: the refusal does not name `F`, as "`cI32` is passed as `F`, but `mid` calls `F` with
+> `string`" would (D18619).
+
+> Why: A type parameter means one thing on a parameter and on a binding, and [T9.1](#t9-1) checks
+> each call at its own type arguments.
 
 ## <a id="t10"></a>T10. Aliases and nominal types
 
@@ -1407,3 +1879,29 @@ print(m + f) // refused: operator '+' mixes Meters and Feet
 
 > Status: a variable delivered across a brand without `as` is refused, as the rule
 > requires, but the message calls the conversion lossy (D4053).
+
+A generic nominal type is branded per instance: `Handle<Texture>` and `Handle<Mesh>` are
+distinct types. Brands are erased at run time, so a union of a nominal type and its base, which
+`is` could not tell apart, is refused.
+
+```vl
+type Handle<T> = new i32
+const h: Handle<string> = 4
+print(h as i32) // prints 4
+```
+
+```vl
+type Texture = { t: i32 }
+type Mesh = { m: i32 }
+type Handle<T> = new i32
+const h: Handle<Texture> = 1
+const m: Handle<Mesh> = h   // refused: `m`: expected Handle<Mesh>, got Handle<Texture>
+```
+
+```vl
+type Handle<T> = new i32
+function f(h: Handle<string> | i32): boolean { return h is i32 }   // refused: union members 'Handle<string>' and 'i32' have the same runtime representation
+```
+
+> Why: A handle to one kind of resource passed where another kind is expected is the mistake a
+> nominal type exists to catch, and a brand that cost a run-time tag would not be free.
