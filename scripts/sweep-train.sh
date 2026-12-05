@@ -7,6 +7,7 @@
 #   LIVE=<0|1> CAP=<n> scripts/sweep-train.sh admit < rows
 #   scripts/sweep-train.sh outcome <green|red> <pr:sha>...
 #   scripts/sweep-train.sh interaction <whole> <left half> <right half> <pr:sha>...
+#   WHOLE=<pr:sha>... scripts/sweep-train.sh half <green|red> <green|red|pending> <pr:sha>...
 #
 # `admit` rows are `<pr> <head sha> <ci> <needed> <solo>`, one per open PR carrying `sweep`:
 # `ci` is `success` when the PR's own CI is green on that head, `needed` is ci-needs.sh's sweep
@@ -76,8 +77,32 @@ interaction() {
   done
 }
 
+# One half of a split train, once it has run. A red half settles itself (`outcome red`). A green
+# half waits for its sibling: a red sibling proves this half's members, a green one makes the
+# whole an interaction. WHOLE lists the split train's members, for the interaction's names.
+half() {
+  local mine=$1 sib=$2; shift 2
+  case "$mine:$sib" in
+    red:*) outcome red "$@" ;;
+    green:pending) echo "wait the sibling half has not finished" ;;
+    green:red) outcome green "$@" ;;
+    green:green)
+      : "${WHOLE:?half needs WHOLE, the members of the split train}"
+      local m line
+      # shellcheck disable=SC2086 # WHOLE is a space-separated member list
+      for m in "$@"; do
+        while read -r line; do
+          case "$line" in "failure ${m%%:*} "*) echo "$line" ;; esac
+        done < <(interaction red green green $WHOLE)
+      done
+      ;;
+    *) echo "half: results must be green, red or pending, not $mine $sib" >&2; exit 2 ;;
+  esac
+}
+
 case "${1:-}" in
   admit) admit ;;
+  half) [ $# -ge 4 ] || { echo "usage: WHOLE=<pr:sha>... half <mine> <sibling> <pr:sha>..." >&2; exit 2; }; shift; half "$@" ;;
   outcome) [ $# -ge 3 ] || { echo "usage: outcome <green|red> <pr:sha>..." >&2; exit 2; }; shift; outcome "$@" ;;
   interaction) [ $# -ge 5 ] || { echo "usage: interaction <whole> <left> <right> <pr:sha>..." >&2; exit 2; }; shift; interaction "$@" ;;
   *) echo "usage: sweep-train.sh admit | outcome <green|red> <pr:sha>... | interaction <whole> <left> <right> <pr:sha>..." >&2; exit 2 ;;

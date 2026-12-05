@@ -85,7 +85,8 @@ test("shared-instance: a kept start scan leaves no string-accumulator rows to th
     if (alone(second) !== 0) throw new Error("the second program must compile clean alone");
     // The override on (fault 1), which runs the start prebuild that keeps the scan.
     const e = seedExports();
-    e.setTestFnrepFault(1);
+    for (const b of new TextEncoder().encode("fnrep=1")) e.testFaultByte(b);
+    e.testFaultByte(0);
     const [a, b] = [first, second].map((s) => drive(e, s));
     if (a !== 0 || b !== 0) {
       throw new Error(`want rc 0 for both on one instance, got ${a} then ${b}`);
