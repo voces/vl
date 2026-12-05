@@ -32,7 +32,7 @@ The question came from the owner: how many tests can never be broken without bre
 | test files in the gate | 347 |
 | reach no compiler function (tooling, LSP, host, meta) | 51 |
 | reach a compiler function nothing else reaches (presumptively non-redundant) | 60 |
-| scanned with mutants | 56 (the 36 costliest, DUP-1's clusters, a random 20) |
+| scanned with mutants | 56: DUP-1's 6 named files, the 30 costliest by CPU, a random 20 |
 | shown NON-REDUNDANT (a mutant fails it alone) | 13 |
 | never alone, at K≥10 (meet the bar) | 3 (the C4 cluster) |
 | never alone, at K<10 (unjudged) | 32 |
