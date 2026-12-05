@@ -226,12 +226,14 @@ function f() {
 > statement is an empty block and refused"](../../DECISIONS.md#-completes-an-all-nullable-record-a--statement-is-an-empty-block-and-refused-owner-2026-09-23) (D2223).
 
 <a id="s3-5"></a>**S3.5** Where a body, branch or arm may hold a block or an object literal, braces whose
-first token is a name followed by `:` or `,` hold an object. A lone `{ name }` is a block
-whose value is `name`.
+first token is a name followed by `:` or `,` hold an object. In an `if` or `match` arm, a lone
+`{ name }` is a block whose value is `name`; after a lambda's `=>` it is an object
+([expressions.md §E13.1](expressions.md#e13-1)).
 
 > Ruling: [DECISIONS.md §"`{ name, … }` is an object too; only a lone `{ name }` is a block"](../../DECISIONS.md#-name---is-an-object-too-only-a-lone--name--is-a-block-2026-10-02--d3475)
 > (D3475); owner 2026-09-30, §"A label is `@name`, and `{ name: … }` is always an object"
-> (D3374).
+> (D3374); owner 2026-11-15, [DECISIONS.md §"The hybrid return rule's details"](../../DECISIONS.md#the-hybrid-return-rules-details-2026-11-15--return-rule-a1-a2-a3) (A1, which makes a
+> lone `{ name }` after a lambda's `=>` an object).
 
 ## <a id="s4"></a>S4. `if`
 
@@ -710,7 +712,7 @@ print(f("a")) // prints 1
 
 <a id="s8-1"></a>**S8.1** `return e` leaves the function with `e`, and a bare `return` leaves a function that
 returns nothing. A function with a declared non-`void` return type must return a value on
-every path. A block body returns a value only through `return` ([expressions.md §E13.1](expressions.md#e13-1)).
+every path, unless its return type admits `null`, where falling off the end returns `null`. A block body returns a value only through `return` ([expressions.md §E13.1](expressions.md#e13-1)).
 
 ```vl
 function f(c: boolean): i32 {

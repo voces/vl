@@ -1314,7 +1314,9 @@ print(tag(1))   // refused: operator '+' is not defined for i32 and string
 
 ## <a id="t10"></a>T10. Aliases and nominal types
 
-<a id="t10-1"></a>**T10.1** `type N = T` makes `N` another name for `T`. They are the same type everywhere.
+<a id="t10-1"></a>**T10.1** `type N = T` makes `N` another name for `T`. They are the same type everywhere,
+with one exception: a method call on a value typed through `N` also searches the module declaring
+`N` ([modules.md §M5.4](modules.md#m5-4)).
 A bodyless `type N` is refused. A `type` declared in a function body is scoped to that
 body.
 

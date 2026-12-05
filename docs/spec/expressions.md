@@ -681,11 +681,16 @@ print(m["b"] ?? 0) // prints 0
 
 <a id="e13-1"></a>**E13.1** An `if` arm, a `match` arm and a labelled block ([E13.4](#e13-4)) take their last
 expression as their value. A function's or a lambda's block body returns a value only through
-`return`; falling off its end returns nothing, or `null` where the declared type admits it. An
-expression body (`(x) => x + 1`) is its value. After `=>`, `{` begins an object literal when a
-valid field list follows, and a block otherwise; after a function signature, `{` always begins a
-block. A pure expression left at a body's tail, its value discarded, warns, with a fix that
-inserts `return`.
+`return`; falling off its end returns nothing, or `null` where the return type admits it. An
+unannotated function that returns a value on some paths and falls off the end on others returns
+`T | null`. An expression body (`(x) => x + 1`) is its value. After a lambda's `=>`, `{` begins
+an object literal when a valid field list follows, and a block otherwise; after a function
+signature, `{` always begins a block. A pure expression left at a body's tail, its value
+discarded, warns (`discarded-tail-value`), with a fix that inserts `return`.
+
+It exists so that an accidental tail value cannot silently change a function's inferred type.
+`(x) => { x }` builds a record, where TypeScript reads the same spelling as a block. The door is
+one-way: reading it as a block later would change what running programs return.
 
 ```vl
 const mk = (x: i32) => { x } // an object: { x: x }
@@ -695,14 +700,29 @@ print(inc(1))                // prints 2
 ```
 
 ```vl
+function h(c: boolean): i32 | null {
+  if c { return 1 }
+}
+print(h(true))  // prints 1
+print(h(false)) // prints null
+```
+
+```vl
+function f(x: i32) {
+  x + 1 // warns: this value is discarded; did you mean `return …`?
+}
+f(1)
+```
+
+```vl
 function g(): i32 {
   1   // refused: `g` returns i32, but a block body returns a value only through `return`
 }
 ```
 
 > Ruling: owner 2026-11-14, [DECISIONS.md §"A function's block body returns a value only through
-> `return`"](../../DECISIONS.md#a-functions-block-body-returns-a-value-only-through-return-2026-11-14--return-rule); owner 2026-11-15, §"The hybrid return rule's details" (A1 braces, A2 the discarded
-> tail, A3 no callback exception).
+> `return`"](../../DECISIONS.md#a-functions-block-body-returns-a-value-only-through-return-2026-11-14--return-rule); owner 2026-11-15, [DECISIONS.md §"The hybrid return rule's details"](../../DECISIONS.md#the-hybrid-return-rules-details-2026-11-15--return-rule-a1-a2-a3) (A1 braces, A2 the
+> discarded tail, A3 no callback exception).
 
 <a id="e13-2"></a>**E13.2** `if c { a } else { b }` is an expression. When the arms have different types, its
 type is their join. An `if` without `else`, used as a value, has type `T | null`, where `T` is
@@ -750,10 +770,11 @@ print(v) // prints 1
 ## <a id="e14"></a>E14. Function expressions
 
 <a id="e14-1"></a>**E14.1** `(a: A, b: B): R => body` is a function value. The return type may be left out, and so
-may any parameter's type. An unannotated parameter takes its type from a known function type when
-the lambda is delivered to one; otherwise it is generic, an open hole as an unbounded `<T>` is
-([types.md §T9.5](types.md#t9-5)), and each call instances it. The same holds for a `function`
-declaration. An exported function's interface is the signature inferred from its own module.
+may any parameter's type. An unannotated parameter takes its type from the function type the
+lambda is delivered to; otherwise it is an open hole ([types.md §T9.5](types.md#t9-5)).
+
+It exists so that a short lambda needs no annotation. The door is one-way: making an undelivered
+parameter an error later would refuse `const g = (x) => x + 1` called at two types.
 
 ```vl
 function apply(f: (x: i32) => i32, v: i32): i32 { return f(v) }
@@ -763,9 +784,12 @@ print(g(2)) // prints 3
 print(g(2.5)) // prints 3.5
 ```
 
-> Ruling: owner 2026-09-03, [DECISIONS.md §"An unbounded `<T>` is an ENTIRELY OPEN HOLE"](../../DECISIONS.md#an-unbounded-t-is-an-entirely-open-hole-and-its-refusal-is-the-holes-sentence-owner-2026-09-03--d1431-built); owner
-> 2026-11-15, [DECISIONS.md §"Exports are frozen at the module boundary"](../../DECISIONS.md#exports-are-frozen-at-the-module-boundary-2026-11-15--engineering-review-2026-11-l2) (no annotation is
-> required; an export's interface is its inferred signature).
+```vl
+const g = (x) => x + "!"
+print(g(1)) // refused: argument 1: operator '+' is not defined for i32 and string
+```
+
+> Ruling: owner 2026-09-03, [DECISIONS.md §"An unbounded `<T>` is an ENTIRELY OPEN HOLE"](../../DECISIONS.md#an-unbounded-t-is-an-entirely-open-hole-and-its-refusal-is-the-holes-sentence-owner-2026-09-03--d1431-built).
 
 <a id="e14-2"></a>**E14.2** A closure captures the variables it names by reference. It sees later writes,
 and its own writes are seen outside it. A `let` declared inside a loop body is a new

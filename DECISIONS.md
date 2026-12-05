@@ -12399,7 +12399,8 @@ a warning for a discarded pure tail, and whether callbacks get an exception.
   `return`. A call at the tail is never warned.
 - **A3.** No callback exception: a lambda's block body returns a value only through `return`.
   Where the expected function type wants a value, the valueless block is a type error at the tail,
-  with the same `--fix`.
+  with the same `--fix`. This departs from Kotlin, whose lambdas return their last expression;
+  Kotlin's split above holds for its functions.
 
 ## A radix literal is a bit pattern in an integer context and its value in a float context (2026-11-15) — spec 4.1, 4.2, D16390
 

@@ -364,8 +364,7 @@ from its `std:` module. The ambient names are:
 | bit casts | `f32bits`, `f32fromBits`, `f64bits`, `f64fromBits`: a float's bits as the integer of its width, and back |
 | compiler intrinsics | names spelled `__name__`, such as `__trap__` |
 
-`abs`, `min` and `max` also take integers ([expressions.md §E2.7](expressions.md#e2-7)). A test derives the ambient functions
-from the compiler and fails when this table differs from them. The compiler intrinsics
+`abs`, `min` and `max` also take integers ([expressions.md §E2.7](expressions.md#e2-7)). The compiler intrinsics
 are the floor std is written on. They are visible to every program, and std is the
 supported way to reach what they do.
 
@@ -387,6 +386,11 @@ print(trim(" a ")) // prints a
 
 > Ruling: owner 2026-10-07, O7, [DECISIONS.md §"No prelude: every library name is imported"](../../DECISIONS.md#no-prelude-every-library-name-is-imported-owner-ruling-o7-2026-10-07).
 
+> Source: `docs/guide/bytes.md` and `docs/guide/writing-bytes.md` for the four bit casts, which
+> need no import. Go keeps them in package `math` and Zig spells them `@bitCast`; VL treats them
+> as conversions, which need no import. Each ambient name is permanent surface: moving one into
+> std later would refuse every program that calls it without an import.
+
 A declaration named like an ambient function shadows it in its scope, for the call and its
 type, as any inner binding does. After the scope ends the ambient name is visible again.
 
@@ -405,10 +409,18 @@ is refused (D1585); a value named like one, `const i32 = 3`, is accepted.
 > Ruling: owner 2026-10-12 (Q11 (b)), [DECISIONS.md §"A declaration shadows an ambient name
 > of the same name"](../../DECISIONS.md#a-declaration-shadows-an-ambient-name-of-the-same-name-q11-b-owner-ruling-2026-10-12--d4066).
 
+> Status: `type i8 = …`, `type u16 = …` and `type i16 = …` are accepted today (D18513).
+
 <a id="m5-4"></a>**M5.4** A method call `x.f(…)` reaches a function `f` that is in scope, or, when `x`'s type is a
 named type, one that the module declaring that type exports ([expressions.md §E11.4](expressions.md#e11-4)). It finds no
-other function the module has not imported. A built-in type (a string, a list) has no declaring
+other function the module has not imported: not one a third module declares for the type (an
+orphan method). A named type is one `x`'s type was written with, through a `type` declaration's
+name; a structurally equal value typed without that name is not named, and finds only what is in
+scope ([types.md §T10.1](types.md#t10-1)). A built-in type (a string, a list) has no declaring
 module, so its std methods need their import.
+
+It exists so that a value's methods come with its type, with exactly one module to look in. The
+door is one-way: dropping the lookup later would refuse `p.twice()` below.
 
 ```vl
 // file: geo.vl
@@ -425,7 +437,8 @@ print(" a ".trim())   // refused: 'trim' is not imported — a free `trim(self: 
 ```
 
 > Ruling: owner 2026-09-02, [DECISIONS.md §"UFCS is never implicit"](../../DECISIONS.md#ufcs-is-never-implicit-the-compiler-resolves-xf-only-against-names-in-scope-the-lsp-surfaces-the-import-owner-2026-09-02); partly superseded
-> 2026-09-07 by type-bound UFCS (same section): a named type's declaring module is searched.
+> 2026-09-07 by type-bound UFCS (same section, which does not record who ruled): a named type's
+> declaring module is searched.
 
 ## <a id="m6"></a>M6. Running a program
 
@@ -497,18 +510,25 @@ that compiles today.
 
 ## <a id="m7"></a>M7. Inference across modules
 
-<a id="m7-1"></a>**M7.1** A module is checked with its importers. A declaration's inferred type is the same
-as if every module of the program were one file: in particular, an exported record
-`const` or `let` without an annotation takes the field types its importers deliver it to.
+<a id="m7-1"></a>**M7.1** A module's declarations are typed from that module alone. An exported binding or
+function takes the type inferred from its own module; an importer's use is checked against that
+type at the use and never changes it. No export needs an annotation.
+
+It exists so that a module has a meaning on its own, which separate compilation and editor
+queries need.
 
 ```vl
-// file: r.vl
-export let pt = { x: 1, y: 2 }
+// file: lib.vl
+export let origin = { x: 1, y: 2 }
+export function half() { return origin.x / 2 } // () => i32, from lib.vl alone
 // file: main.vl
-import { pt } from "./r"
-function take(w: { x: i64, y: i64 }): i64 { return w.x + w.y }
-print(take(pt))   // prints 3
+import { half } from "./lib"
+print(half())   // prints 0
 ```
 
-> Ruling: owner 2026-10-07, incremental-compilation Q1 (B), [DECISIONS.md §"Record adoption
-> crosses module boundaries"](../../DECISIONS.md#record-adoption-crosses-module-boundaries-owner-ruling-incremental-compilation-q1-b-2026-10-07).
+> Ruling: owner 2026-11-14, [DECISIONS.md §"An exported binding takes its type from its own
+> module"](../../DECISIONS.md#an-exported-binding-takes-its-type-from-its-own-module-2026-11-14--engineering-review-2026-11-exports); owner 2026-11-15, [DECISIONS.md §"Exports are frozen at the module boundary"](../../DECISIONS.md#exports-are-frozen-at-the-module-boundary-2026-11-15--engineering-review-2026-11-l2). Both
+> reverse "Record adoption crosses module boundaries" (incremental-compilation Q1 (B)).
+
+> Status: not built (ROADMAP.md, L2). An importer's use still types an export: if `main.vl` also
+> passes `origin` to a `{ x: f64, y: f64 }` parameter, `half()` prints `0.5`.

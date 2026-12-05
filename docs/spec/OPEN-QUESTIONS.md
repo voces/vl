@@ -7,6 +7,8 @@ with a recommendation. The spec states only today's behaviour until the question
 The coordinator rules (CLAUDE.md §Rulings); the owner may overrule. A ruled question moves to
 `DECISIONS.md`, naming who ruled, and the chapter's `Open question:` line becomes a `Ruling:`
 line.
+An owner note that is not put for a ruling may also be recorded here, marked as a note, with no
+options or recommendation.
 
 ## The questions in the order to rule them
 
@@ -770,4 +772,5 @@ parameter list, so a call's arguments can be stored and applied later; compare T
   fills a rest parameter"). The owner's note is the same gap seen from the other side.
 - Composite map keys, where a tuple is one option beside a struct key
   (`docs/internals/collections-representation-design.md`, Q8 (b)).
-- Destructuring, held back by the same ruling (`docs/internals/open-rulings.md`, A-destructure).
+- List destructuring, which A-destructure (`docs/internals/open-rulings.md`) says the no-tuples
+  ruling bounds. Object and parameter destructuring are a separate open question there.
