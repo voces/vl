@@ -15,7 +15,9 @@ define an instance.
 
 - **The key.** The binding the checker solved at the call: a vector of `TyId`s, one per type
   parameter, in canonical order. Two calls with one solved vector share one instance; nothing but
-  the types enters the key.
+  the types enters the key. A template holding a per-instance pick keys instances by its pins'
+  checker types, because two same-shape records from different modules can carry different
+  type-bound members.
 - **The node types.** The template is checked once. Every node's type at an instance is its
   template type under the key's substitution. Nothing re-checks the body per instance, so a reader
   that asks the template and a reader that asks an instance cannot disagree, and narrowing in an
