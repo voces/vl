@@ -31,8 +31,8 @@ order:
    the checked AST of one unit becomes an `IrFn`. Partial unrolling is decided here
    (`compiler/ir_unroll.vl:irUnrollFact`). A construct the builder has no case for is a named
    miss for that unit (`compiler/ir_build.vl:irBMiss`); legacy lowering never takes it over.
-2. **Optimise**, IR to IR, in a fixed order: inlining of small leaf callees
-   (`compiler/ir_inline.vl:irInlineCalls`), address folding into memory offsets
+2. **Optimise**, IR to IR, in a fixed order: inlining of same-module callees whose body holds
+   at most a fixed statement budget (`compiler/ir_inline.vl:irInlineCalls`), address folding into memory offsets
    (`compiler/ir_inline.vl:irMemFoldAdds`), scalar replacement of local records
    (`compiler/ir_rec_sroa.vl:irRecSroa`), dead-code elimination (`compiler/ir_dce.vl:irDce`) and
    bounds-check elimination (`compiler/ir_bce.vl:irBce`). The deletable and movable classes
@@ -96,6 +96,15 @@ lowering is exhaustive over ops only.
 - Many ops carry an AST index the lowering re-reads instead of operands alone.
 - The IR is not strict ANF: some operands stay on the wasm stack and each construct proves its
   own order (the planned [`stackify`](../proposals/stackify.md)).
+- Legacy: the inliner proves its own stack order (`compiler/ir_inline.vl:heldAcross`, argument
+  spills last first); removed by stackify.
+- Legacy: the function index a copied node lowers under has three maps (`irInlTemp` by temp,
+  `irInlEff` by effect, `irInlStmt` by node) with a fallback between them; removed by folding the
+  first two into `irInlStmt`, read by node everywhere.
+- The inliner admits right-hand-side kinds by list (the leaf's, a copy, a field read at a row),
+  not every kind; a field read off a record parameter with no noted row reads the frame
+  (`irRecvRow` answers -1), so a callee that reads one stays a call until parameters carry their
+  row.
 
 ## Detail
 
