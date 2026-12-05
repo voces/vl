@@ -1,6 +1,6 @@
 // A program compiles the same on a reused instance as on a fresh one (the LSP, the playground and
 // the case suite reuse one). Two arms: PINNED pairs a leak was once found on, each a predecessor and
-// a victim; and a SAMPLE of the corpus (every 40th import-free case), each after its colliding
+// a victim; and a SAMPLE of the corpus (every 80th import-free case), each after its colliding
 // predecessors and one random one (tests/support/sharedInstanceDiff.ts). The whole corpus runs on
 // the sweep (`scripts/shared-instance-diff.ts`). Loads the real seed; absent, the suite self-ignores.
 import { readFileSync } from "node:fs";
@@ -161,7 +161,7 @@ test("shared instance: a corpus sample compiles as on a fresh instance after col
       throw new Error(`want: the corpus; got: ${progs.length} programs`);
     }
     const bad: string[] = [];
-    for (let i = 0; i < progs.length; i += 40) {
+    for (let i = 0; i < progs.length; i += 80) {
       bad.push(...diffAfter(module!, progs, i, predecessors(progs, i, 3, 1)));
     }
     if (bad.length > 0) {

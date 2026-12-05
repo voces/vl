@@ -1,7 +1,5 @@
 # Expressions
 
-Examples run on master `98a4ed71b`, 2026-10-11.
-
 An expression computes a value. In VL `if`, `match`, a labelled block and an assignment
 are all expressions. Statements, bindings and loops are in [statements.md](statements.md).
 Tests that narrow a type (`is`, `!= null`) are in [narrowing.md](narrowing.md).

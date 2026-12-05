@@ -480,17 +480,17 @@ The coordinator ruled the driver on 2026-11-29, after a hand resolution doubled 
   `scripts/oracle/cases-known/<family>.txt` per family, so two lanes filing different keys never
   conflict. A branch that still adds to `known.txt` or `cases-known.txt` gets a modify/delete
   conflict: take master's deletion and put its lines in the row's or family's file.
-- **A baseline a tool writes whole is resolved by regenerating it, never by hand-merging it.**
-  `scripts/phase-state-baseline.txt` is one: after the merge, run
-  `vl run scripts/phase-state-census.vl -- --write-baseline` on the merged tree. The coordinator
-  ruled both on 2026-11-30.
+- **A baseline a tool writes whole is resolved by regenerating it, never by hand-merging it.** The
+  coordinator ruled both on 2026-11-30. The phase-state census no longer has one: it is graded
+  against the measured base with the architecture ratchets (below).
 
 ## Architecture ratchets
 
 `scripts/arch-ratchets-check.sh` (the gate's `arch ratchets` row, and CI's `checks` job) holds
 counts that may only fall against the same counts measured at the change's base: HEAD's counters
 over the merge-base's tree (a master push: its own first parent, so a rise two merged PRs make
-together reds the commit that made it). There is no committed baseline (coordinator ruling,
+together reds the commit that made it; a stacked PR: the merge-base with its base branch, so the
+parent's rises and entries stay the parent's, coordinator ruling 2026-12-05 after #11870 and #11862). There is no committed baseline (coordinator ruling,
 2026-12-05: the conflict source was one shared committed line every compiler PR rewrote, and
 measuring the base removes it by construction). Beside the review's five retirement
 counts, it makes the soundness review's freeze mechanical (coordinator ruled, 2026-11-30, after
@@ -527,6 +527,13 @@ the legacy `emit_*.vl`, so an import from an `IR_OWNED` file is not a legacy imp
 An entry for this row is refused. Both sets are explicit lists in the script
 (`LEGACY_EMIT`, `IR_OWNED`): a `compiler/emit_*.vl` in neither fails the run until it is
 classified, and moving a file between them needs a coordinator ruling named in the PR body.
+
+**Phase state** (L5): the same run reads `scripts/phase-state-census.vl -- --tsv` at the base and
+the head: `phase-hidden`, `phase-cross` and `phase-surface` in total and per module
+(`phase-<metric>:<file>`, a module the base lacks read as 0). A rise lands with an entry naming the
+total (which covers its modules) or, when a module rose and the total did not, the module's row; the
+entry's mechanism column is the rise's mechanism. This replaced `scripts/phase-state-baseline.txt`
+(coordinator ruling, 2026-12-05, the same reasoning).
 
 ## Fuel drift
 
