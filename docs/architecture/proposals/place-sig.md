@@ -20,8 +20,9 @@ another.
   state is a value (`PlaceClasses`), so the check and emit instances coexist. Its union-find is
   `pcNewPlace`, `pcKeyed`/`pcKeySet` (key interning), `compiler/place_class.vl:pcJoin` (which reports
   each slot and pointee pair it merges, for the caller's edges) and `pcFind`; each analysis keeps its
-  own key tags. Its member tables (`PlaceMembers`: `memberAdd`, `freeze`, `members(root, kind)`,
-  `membersByKind(kind)`) group members by class only once every join is made.
+  own key tags. Its member tables (`PlaceMembers`: `memberAdd`, `freeze`, `members(root, kind)`) group
+  members by class only once every join is made; `membersByKind(kind)` arrives with its first
+  reader.
 - **Producer:** the only one, `compiler/check_place_sig.vl:placeSigAfterCheck`, the check's last
   step. A walker over the checked program adds bindings, parameters, results and holder paths as
   places; initialiser, assignment, argument, return, field, element, map value and capture as
