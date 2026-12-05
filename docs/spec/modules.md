@@ -26,8 +26,9 @@ print(one() + helper())   // prints 11
 
 <a id="m1-2"></a>**M1.2** Visibility has two levels: exported or private. There is no level between them.
 
-> Ruling: owner review 2026-06-06, direction 8, [DECISIONS.md §"The module system's eight
-> decided directions"](../../DECISIONS.md#the-module-systems-eight-decided-directions-owner-review-2026-06-06--modules-design-5).
+> Why: Two levels are what a module needs to keep its internals its own. Finer levels, like Rust's
+> `pub(crate)`, sit on the same axis as read-only exports and belong with that design rather than
+> a separate mechanism.
 
 ## <a id="m2"></a>M2. Exports
 
@@ -45,6 +46,10 @@ const p: Pt = { x: 3, y: 4 }
 print(sum(p))                // prints 7
 print(first(["a", "b"]))     // prints a
 ```
+
+> Why: A module's public surface is the declarations marked `export`, so it can be found by
+> search, rather than following capitalisation (Go) or exporting everything (Python). The keyword
+> is `export`, not `pub`, to match `import` and the ECMAScript family.
 
 > Status: `export` on a declaration inside a function or a block is accepted and does
 > nothing; the declaration stays local (D4065).
@@ -96,9 +101,9 @@ cfg.n = 9
 print(cfg.n)   // prints 9
 ```
 
-> Ruling: owner review 2026-06-06, direction 4, [DECISIONS.md §"The module system's eight
-> decided directions"](../../DECISIONS.md#the-module-systems-eight-decided-directions-owner-review-2026-06-06--modules-design-5); the imported `let` half by owner ruling 2026-11-02, DECISIONS.md
-> §"An importer may assign an imported `let`".
+> Why: Exports are live references, as JavaScript's live bindings are, and modules routinely
+> assign imported `let`s, the compiler's own included; a read-only rule would need a setter for
+> each. The price is that no analysis of a module's `let` may assume only its own module writes it.
 
 <a id="m2-4"></a>**M2.4** A type that an exported declaration uses need not be exported itself. An importer
 can use a value of that type through its fields and the functions that take it, but cannot
@@ -116,6 +121,10 @@ print(make().v)   // prints 4
 <a id="m2-5"></a>**M2.5** The entry module's exports are also the exports of the built wasm module. An
 export of any other module is visible only to the VL modules that import it. The export
 ABI is in `docs/guide/extern.md`.
+
+> Why: A wasm export is a dead-code root, so exporting every module's functions would keep code no
+> host calls. An export is a thin wrapper with scalar parameters and results and no closure
+> environment, so no GC type crosses the module boundary.
 
 ## <a id="m3"></a>M3. Imports
 
@@ -190,8 +199,10 @@ import { f } from "x"   // refused: an import names a relative path ("./x") or a
 import { f } from "/abs/x"   // refused: an absolute path is not an import specifier; write the path relative to this file
 ```
 
-> Ruling: owner review 2026-06-06, directions 1 and 6, [DECISIONS.md §"The module system's
-> eight decided directions"](../../DECISIONS.md#the-module-systems-eight-decided-directions-owner-review-2026-06-06--modules-design-5). A package registry is deferred; it would be another `scheme:`.
+> Why: A `scheme:` names where a module comes from, as Node's `node:` and Deno's `npm:` do, while
+> `./` names a file; `std/x` would read like a path from a `std` root, and a package registry would
+> be another scheme. With one extension and no registry, appending `.vl` is unambiguous, so the
+> extension is omitted and no index or directory is guessed.
 
 <a id="m3-4"></a>**M3.4** An import is a top-level statement. It binds its names in the whole module.
 **[planned]** Imports come before every other top-level statement and declaration; an import after
@@ -222,9 +233,6 @@ function g() {
   import { f } from "./c"   // refused: expected an expression but found IMPORT
 }
 ```
-
-> Ruling: coordinator 2026-12-05 (imports first, D18529), after the owner asked "What is the
-> purpose of allowing imports mid-module?".
 
 > Status: an import below other top-level code is accepted today and still runs first (D18529).
 
@@ -269,8 +277,8 @@ import { g, h } from "./m1"
 print(g() + h())   // prints 7
 ```
 
-> Ruling: owner 2026-10-04, R1 (A), [DECISIONS.md §"A re-export binds its name locally"](../../DECISIONS.md#a-re-export-binds-its-name-locally-owner-rulings-r1r3-2026-10-04--sunpa-sp-014-sp-020)
-> (sunpa SP-014).
+> Why: Binding the re-exported name locally lets one line both use and publish a name, as
+> `std:fs` does with `Buf` in its signatures; JavaScript and TypeScript bind nothing locally here.
 
 <a id="m4-2"></a>**M4.2** Under an alias, the source name is not part of the module's surface.
 
@@ -286,7 +294,7 @@ import { f } from "./m1"   // refused: "f" is not exported by "./m1"
 <a id="m4-3"></a>**M4.3** An import of a name that the same module also re-exports from the same module is
 redundant, and is reported with the duplicate-import warning.
 
-> Ruling: owner 2026-10-04, R2 (A), [DECISIONS.md §"A re-export binds its name locally"](../../DECISIONS.md#a-re-export-binds-its-name-locally-owner-rulings-r1r3-2026-10-04--sunpa-sp-014-sp-020).
+> Why: The re-export already binds the name locally ([M4.1](#m4-1)), so the import adds nothing.
 
 > Status: no warning is given (D4064).
 
@@ -302,7 +310,8 @@ import { f } from "./m2"
 export { f }   // refused: `export { f }` names an imported binding; re-export it with `export { f } from "./m2"`
 ```
 
-> Ruling: owner 2026-10-04, R3 (A), [DECISIONS.md §"A re-export binds its name locally"](../../DECISIONS.md#a-re-export-binds-its-name-locally-owner-rulings-r1r3-2026-10-04--sunpa-sp-014-sp-020).
+> Why: Passing an import on then has one spelling, `export { x } from "m"`, and exporting a local
+> declaration has one, `export` on the declaration.
 
 <a id="m4-5"></a>**M4.5** A re-exported binding is the same binding: a re-exported `let` stays shared, as
 in [M2.2](#m2-2).
@@ -355,8 +364,10 @@ function area(): i32 { return 1 }
 print(area() + areaA()) // prints 7
 ```
 
-> Ruling: [DECISIONS.md §"One name may not bind two IMPORTS, and the test is on the
-> resolved DECLARATION"](../../DECISIONS.md#one-name-may-not-bind-two-imports-and-the-test-is-on-the-resolved-declaration-d1120-2026-09-02) (D1120).
+> Why: A name bound to two different declarations has no single meaning. The test is on the
+> resolved declaration, not the specifier text: importing one declaration twice, directly or
+> through a re-export, is redundant rather than ambiguous and only draws the `duplicate-import`
+> warning.
 
 The exception is receiver overloading: functions whose first parameters are of disjoint
 kinds may share a name, and only a method call `x.f()` chooses among them, by the type of
@@ -375,8 +386,9 @@ print("abc".size())   // prints 3
 print([1, 2].size())  // prints 200
 ```
 
-> Ruling: owner 2026-10-07, O1 option 2 with plain calls by rule (e),
-> `docs/internals/receiver-overloading.md`.
+> Why: Std modules such as `std:str` and `std:array` need the same method names for different
+> receivers. A method call picks by the receiver's kind alone, so disjoint first parameters never
+> make it ambiguous; a plain call has no receiver to pick by, so it does not choose among imports.
 
 <a id="m5-2"></a>**M5.2** A declaration in a function or a block may shadow an imported name, as it may any
 outer binding.
@@ -446,16 +458,16 @@ import { trim } from "std:str"
 print(trim(" a ")) // prints a
 ```
 
-> Ruling: owner 2026-10-07, O7, [DECISIONS.md §"No prelude: every library name is imported"](../../DECISIONS.md#no-prelude-every-library-name-is-imported-owner-ruling-o7-2026-10-07).
-> The planned moves: coordinator 2026-12-05, [DECISIONS.md §"The intrinsic surface"](../../DECISIONS.md#the-intrinsic-surface-coordinator-rulings-2026-12-05-one-owner-direction); `print`'s
-> retirement is the owner's direction recorded there.
+> Why: `std:str` and `std:array` collide on several names, so a prelude would need type-directed
+> dispatch or a new shadowable scope tier; tooling carries the typing cost instead, adding the
+> import. Every intrinsic is to have one home and one spelling, `vl:intrinsics` and `__x__`, so a
+> later std-only restriction has one surface to close.
 
 > Status: none of the planned moves is built; every name in the table is ambient today.
 
-> Source: `docs/guide/bytes.md` and `docs/guide/writing-bytes.md` for the four bit casts. No
-> ruling chose this: the guides document the four as intrinsics that need no import. Go keeps them
-> in package `math` and Zig spells them `@bitCast`. Moving one into std refuses every program that
-> calls it without the import; the planned moves below take that cost.
+> Why: The four bit casts are ambient beside the other numeric intrinsics; moving one into std
+> refuses every program that calls it without the import, a cost the planned moves take once for
+> all 24 names. Go keeps them in package `math` and Zig spells them `@bitCast`.
 
 A declaration named like an ambient function shadows it in its scope, for the call and its
 type, as any inner binding does. After the scope ends the ambient name is visible again.
@@ -505,9 +517,9 @@ print(p.twice())   // prints 6
 print(" a ".trim())   // refused: 'trim' is not imported — a free `trim(self: …)` accepting string is exported by "std:str"
 ```
 
-> Ruling: owner 2026-09-02, [DECISIONS.md §"UFCS is never implicit"](../../DECISIONS.md#ufcs-is-never-implicit-the-compiler-resolves-xf-only-against-names-in-scope-the-lsp-surfaces-the-import-owner-2026-09-02); partly superseded
-> 2026-09-07 by type-bound UFCS (same section, which does not record who ruled): a named type's
-> declaring module is searched.
+> Why: Any other implicit source would make callable a name the reader cannot find in the file,
+> and every such source is a place for two answers to disagree. Writing the missing import is the
+> editor's job, since it knows the receiver's type.
 
 ## <a id="m6"></a>M6. Running a program
 
@@ -566,7 +578,7 @@ reach a value binding of another member of the same cycle, directly or through a
 calls; such a read is refused, naming the cycle. Naming a declared function without calling it is
 not a read. A call whose callee cannot be resolved statically counts as a read. This is the same
 check as the within-module rule ([statements.md §S3.2](statements.md#s3-2)): the init-order design's
-transitive read set (`docs/internals/init-order-design-2026-11.md`) spans the cycle's modules, not a
+transitive read set spans the cycle's modules, not a
 separate mechanism. A within-module read traps today and becomes a check error when that check
 lands; the cycle feature waits on the same check, so until then every cycle stays refused, and
 afterwards a read across a cycle is refused exactly as a within-module read is. A top-level `const`
@@ -610,12 +622,6 @@ export const base = [1].length
 print(k)
 ```
 
-> Ruling: owner 2026-12-05, OPEN-QUESTIONS Q12 (b), [DECISIONS.md §"An import cycle is allowed
-> when no top-level code reads across it"](../../DECISIONS.md#an-import-cycle-is-allowed-when-no-top-level-code-reads-across-it-owner-ruling-2026-12-05--open-questions-q12-b-d18542) ("On your question, I agree with b."). It replaces the
-> coordinator's (a) of the same day. What "reads across" means (declarations, transitive reads,
-> unresolved callees) is the coordinator's clarification of the same day; the bare-lambda `const`
-> is the owner's (a) of the same day ("I guess a").
-
 > Status: every import cycle is refused today, "Import cycle detected", at the import that closes
 > the cycle (D18542).
 
@@ -637,10 +643,6 @@ export function half() { return origin.x / 2 } // () => i32, from lib.vl alone
 import { half } from "./lib"
 print(half())   // prints 0
 ```
-
-> Ruling: owner 2026-11-14, [DECISIONS.md §"An exported binding takes its type from its own
-> module"](../../DECISIONS.md#an-exported-binding-takes-its-type-from-its-own-module-2026-11-14--engineering-review-2026-11-exports); owner 2026-11-15, [DECISIONS.md §"Exports are frozen at the module boundary"](../../DECISIONS.md#exports-are-frozen-at-the-module-boundary-2026-11-15--engineering-review-2026-11-l2). Both
-> reverse "Record adoption crosses module boundaries" (incremental-compilation Q1 (B)).
 
 > Status: not built (ROADMAP.md, L2). An importer's use still types an export: if `main.vl` also
 > passes `origin` to a `{ x: f64, y: f64 }` parameter, `half()` prints `0.5`.

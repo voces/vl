@@ -1,6 +1,6 @@
 # The performance landscape — VL against Rust, V8 and CPython
 
-> **Stale in part (2026-12-01).** §3.1, §4.6, §4.8, P3, P4, P8 and the linear-memory half of P12 describe string code that has since moved: strings are UTF-8 with a cached hash (Stage 2c, Step 3), `int-format` goes through `__str_from_bytes__` (D4784), string accumulation is the loop builder (D6), and the named `emitStrEqFnCode`/`emitStrIndexOf` helpers are now `compiler/ir_helper.vl`'s. Current string, number-printing, map and JSON measurements: `perf-review-2026-12.md`.
+> **Current state of strings.** Where §3.1, §4.6, §4.8, P3, P4, P8 and the linear-memory half of P12 say otherwise, this note wins: strings are UTF-8 with a cached hash (Stage 2c, Step 3), `int-format` goes through `__str_from_bytes__` (D4784), string accumulation is the loop builder (D6), and the named `emitStrEqFnCode`/`emitStrIndexOf` helpers are now `compiler/ir_helper.vl`'s. Current string, number-printing, map and JSON measurements: `perf-review-2026-12.md`.
 
 Measured 2026-08-02 on master `1dd3d6a2` with `bench/run.sh` (46 benchmarks, 45 measured, one
 VOID). The suite exists to answer one question — **where does VL actually sit, and what is making
@@ -1096,7 +1096,7 @@ That one IS a profile question rather than an upstream one. `run.sh` now raises 
 performance, so a gap between `main.vl` and a contorted variant is filed, never recommended. `opt.vl`
 exists as *documentation of the gap*.
 
-> **Superseded where the shipped work closed a gap.** This table is the 08-02 sweep; the 08-03
+> **Where the shipped work closed a gap, read the 08-03 variant table.** This table is the 08-02 sweep; the 08-03
 > variant table (`bench/results/summary.md`, "Extra VL spellings") reads:
 >
 > | benchmark | gap 08-02 | gap 08-03 | |

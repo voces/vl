@@ -1,5 +1,8 @@
 # Parallel-agent playbook (selfhost parity slices)
 
+> **History.** The live procedure is [`lane-brief.md`](lane-brief.md) (lanes) and
+> [`coordinator.md`](coordinator.md) (the coordinator); this page is kept for its reasoning.
+
 The standing rules for worktree-isolated agents working on `compiler/*.vl`
 native↔host parity. Launch prompts should reference this file and add only:
 the capability, the file scope, the target corpus bucket, and any

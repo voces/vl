@@ -893,7 +893,7 @@ bytes are what reach stdout, and validation still runs. Two refusals, both loud:
 
 **This is `vl seed`'s convention, not a new one.** That command already streams raw wasm
 to stdout and already refuses a tty in those words (*"writes N bytes of wasm to stdout,
-and stdout is a terminal"*), pinned by `tests/vl_help_test.ts`. `build` differs in one
+and stdout is a terminal"*), pinned by `tests/vl/vl_help.test.vl`. `build` differs in one
 place on purpose: its tty refusal exits **2**, because `vl help build`'s own table reads
 *0 wrote a valid module; 1 compile/optimize/validate failure; 2 usage*, and asking for a
 binary on a terminal is usage, not a compile failure. `vl seed` bails at 1 and has no

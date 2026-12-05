@@ -383,7 +383,7 @@ story forces a choice no shipping engine should have to make — arbitrary entit
 unmeasured-pause GC heap, or LIFO-only reclamation with silent corruption on misuse, with no
 generational/pooled allocator offered as a third option.
 
-**Compiler architect** (full review: [`compiler-architecture.md`](design-review-2026-09/compiler-architecture.md)).
+**Compiler architect** (full review: [`compiler-architecture.md`](https://github.com/voces/vl/blob/c4252cd9f26b3789a7e1ba30cf081c7e843d00d3/docs/internals/design-review-2026-09/compiler-architecture.md)).
 Sharpest findings: the two strategic items above (whole-program monomorphization with no
 separate-compilation escape hatch; the rep model's 519-site reconciliation standing in for a
 materialized per-node representation) — both argued from what a serious compiler's IR pipeline
@@ -397,7 +397,7 @@ outright, not merely "harder than it should be" (now DESIGNED, #3002); and the e
 cast trio has no `clamp`, so ordinary int8 quantization — the single most common numeric-kernel
 operation — hand-rolls a guard or traps the whole process on the first out-of-range activation.
 
-**Functional / type-theory** (full review: [`functional-type-theory.md`](design-review-2026-09/functional-type-theory.md)).
+**Functional / type-theory** (full review: [`functional-type-theory.md`](https://github.com/voces/vl/blob/c4252cd9f26b3789a7e1ba30cf081c7e843d00d3/docs/internals/design-review-2026-09/functional-type-theory.md)).
 Sharpest findings: a fresh, live-reproduced soundness bug in the totality checker's
 inferred-return path (now FIXED, D1950/#3000) — found by testing the one case the guide's own
 examples never show; and the checker/emitter gap restated in the sharpest type-theoretic terms
