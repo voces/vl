@@ -517,6 +517,7 @@ import {
   callRefStash,
   cloCellReaches,
   closureEqTail,
+  cmMapTy,
   coalAtomStrClose,
   coalAtomStrOpen,
   coalAtomStrReserve,
@@ -737,6 +738,7 @@ import {
   printStrTail,
   printUnionTail,
   promoSlotIn,
+  pushMapRef,
   recCopyPureEmit,
   refArrayUnionUnboxTail,
   sFieldStorageSlot,
@@ -1027,8 +1029,10 @@ import {
   gConstExprEmit,
   gHelpF64Rem,
   gIrShadow,
+  gMapDeletes,
   gTestClaimRefusal,
   globalStmts,
+  ia64Ty,
   liKinds,
   listIdxScratchBase,
   localIsRef,
@@ -2609,7 +2613,13 @@ function rhs(r: Rhs, tail: boolean) {
       irLOpnd(r.nuV)
       const bs = numUnionStashTail(true, -1, key)
       numUnionStashLeave()
-      numUnionConvertTail(r.nuAt, r.nuTo, lw.irAt, bs)
+      // Legacy's kinds number `i32` 0 where the IR's number it 1 (`numKindOf`).
+      numUnionConvertTail(
+        r.nuAt,
+        if r.nuTo == 1 { 0 } else { r.nuTo },
+        lw.irAt,
+        bs,
+      )
     }
     RNumIntr => {
       for a in r.nxArgs { irLOpnd(a) }
@@ -5959,12 +5969,25 @@ function mapDelete(r: RMapDelete) {
   return mapDeleteTail()
 }
 
-// `RMapClear`: the global, its recovery and the op context, then legacy's reset in place.
+// `RMapClear`: the global, its recovery and the op context, then legacy's reset in place. With
+// entry sequences, each is reset to -1 (no entry's), so a walk whose cursor stands past the new
+// count resyncs (`emitForInMapResync`) and visits the entries inserted after the clear.
 function mapClear(r: RMapClear) {
   if !mapGlobalPlain(r.mcSym, "clear") { return 0 }
   mapRecvRead(r.mcSym, r.mcNonNull, r.mcLoc)
   mapRecvRefTail(r.mcRecv, lw.irAt)
-  return mapClearTail(mapRecvShapeOf(r.mcRecv, lw.irAt))
+  const rc = mapClearTail(mapRecvShapeOf(r.mcRecv, lw.irAt))
+  if gMapDeletes {
+    pushMapRef()
+    fbStructGet(cmMapTy(), 7) // seqs
+    fbI32Const(0)
+    fbI64Const(-1, -1)
+    pushMapRef()
+    fbStructGet(cmMapTy(), 7)
+    fbArrayLen()
+    fbArrayFill(ia64Ty())
+  }
+  return rc
 }
 
 // `RMapSet`: the global, its recovery, the key and the op context, then the value and legacy's
@@ -6766,7 +6789,7 @@ function payReadsAfterHeadAt(v: Opnd, seen: i32[]): boolean {
 function boxHeadPushes(a: HoleBoxArm): boolean {
   return match a {
     "atom" | "atomAsStr" | "atomList" | "rec" | "obj" | "recCopy" | "narrowBox" | "refList" | "armLit" | "map" | "nulMap" | "clo" => true
-    "null" | "lit" | "pass" | "memberBox" | "atomStr" | "nulNiche" | "nulBool" | "mapScalar" | "mapBox" | "retag" | "wideRetag" | "numRebox" | "ladder" => false
+    "null" | "lit" | "pass" | "memberBox" | "atomStr" | "nulNiche" | "nulBool" | "mapScalar" | "mapBox" | "retag" | "wideRetag" | "numRebox" | "recRep" | "ladder" => false
   }
 }
 
@@ -7071,10 +7094,12 @@ function body(b0: i32[], tail0: boolean, out0: i32, keepTop: boolean): i32[] {
         lwStackStmt = !lwMarked
           || id < lwStackStmtAt.length && lwStackStmtAt[id]
         lwCurNode = id
+        const wasAt = inlStmtEnter(id)
         const k = ifOpen(id, pending, tl)
         if k == IF_NOT {
           node(id, pending, tl, if i == b.length - 1 { fo[top] } else { -1 })
         }
+        lw.irAt = wasAt
         lwStackStmt = false
         if k == IF_ELSE || k == IF_VALUED {
           const n = lw.irNodes[id]
@@ -7115,13 +7140,26 @@ function body(b0: i32[], tail0: boolean, out0: i32, keepTop: boolean): i32[] {
         && lwStackStmtAt[ifId]
         && !stmtLocal(ifId)
       lwCurNode = ifId
+      const wasAt = inlStmtEnter(ifId)
       ifClose(ifId, k, fp[top - 1])
+      lw.irAt = wasAt
       lwStackStmt = false
       spanClose(ifId)
       fi[top - 1] = fi[top - 1] + 1
     }
   }
   return p0
+}
+
+// Sets the function index statement `id` lowers under, a copied statement's callee's, and answers
+// the index it replaced.
+function inlStmtEnter(id: i32): i32 {
+  const was = lw.irAt
+  if lw.irInlOwn >= 0 {
+    const at = lw.irInlStmt[id] ?? -1
+    if at >= 0 { lw.irAt = at }
+  }
+  return was
 }
 
 // Whether node `i` of `b` is a void call a valueless `return` follows, so the call returns.

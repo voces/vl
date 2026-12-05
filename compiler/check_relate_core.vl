@@ -623,6 +623,7 @@ import {
   tyPinKey,
   tyPinVal,
   tyPrintsAsRef,
+  tyReachesEmptyHole,
   tyReachesSelf,
   tySame,
   tyToStr,
@@ -1092,7 +1093,13 @@ export function nhFillLinked(h: i32, inner: i32) {
 // `T[]`-returning tail) has its open holes pinned to the destination's, in place. A no-op
 // unless the shapes match. Depth-bounded: a recursive struct would otherwise recur forever.
 export function constrainEmpty(srcTy: i32, dstTy: i32) {
-  return constrainEmptyD(srcTy, dstTy, 12)
+  return constrainEmptyD(srcTy, dstTy, 12, [])
+}
+
+// `constrainEmpty`, pushing to `amb` each union with more than one list member it delivers a list
+// into while the list still holds an open hole: unions are sets, so that list has no type.
+export function constrainEmptyAmb(srcTy: i32, dstTy: i32, amb: i32[]) {
+  return constrainEmptyD(srcTy, dstTy, 12, amb)
 }
 
 // The callee type parameters a call argument's open element must not be pinned to: ones no
@@ -1207,7 +1214,7 @@ function ceHeldPin(row: i32, el: i32, depth: i32) {
   return tyPinElem(r, el)
 }
 
-function constrainEmptyD(srcTy: i32, dstTy: i32, depth: i32) {
+function constrainEmptyD(srcTy: i32, dstTy: i32, depth: i32, amb: i32[]) {
   if srcTy < 0 || dstTy < 0 || depth <= 0 { return 0 }
   const s = tyAt(srcTy)
   const d = tyAt(dstTy)
@@ -1218,7 +1225,7 @@ function constrainEmptyD(srcTy: i32, dstTy: i32, depth: i32) {
       // A nullable destination pins the same holes its inner shape does: a `string[] | null`
       // field or map value accepts a non-null `[]`, and the hole behind it needs the element
       // rep either way.
-      return constrainEmptyD(srcTy, d.nInner, depth - 1)
+      return constrainEmptyD(srcTy, d.nInner, depth - 1, amb)
     }
     // Every other destination is lined up against the source's shape below.
     TyPrim | TyErr | TyObj | TyFunc | TyUnion | TyArray | TyMap | TyVar | TyLit | TyNeg => {}
@@ -1227,19 +1234,23 @@ function constrainEmptyD(srcTy: i32, dstTy: i32, depth: i32) {
     TyNullable => {
       // Unwrapped on the source side too, so a nullable producer flowing into a nullable slot
       // lines its inner shapes up rather than stopping at the wrapper.
-      return constrainEmptyD(s.nInner, dstTy, depth - 1)
+      return constrainEmptyD(s.nInner, dstTy, depth - 1, amb)
     }
     TyArray => {
       match d {
         TyUnion => {
-          // An open `[]` delivered to a union is built as its first list member, the arm
+          // An open `[]` delivered to a union is built as its list member, the arm
           // `recordRepTyAdopt` records for a literal, so a call returning one pins the same way.
+          // A union with more than one goes to `amb`; the first is pinned so no hole is left.
+          if unionListArmCount(dstTy) > 1 && tyReachesEmptyHole(srcTy) {
+            amb.push(dstTy)
+          }
           if tyElemOpen(s) {
             const vs: i32[] = []
             flattenVariantsInto(dstTy, vs)
             for v in vs {
               if v >= 0 && v < T.tys.length && tyAt(v) is TyArray {
-                return constrainEmptyD(srcTy, v, depth - 1)
+                return constrainEmptyD(srcTy, v, depth - 1, amb)
               }
             }
           }
@@ -1258,7 +1269,7 @@ function constrainEmptyD(srcTy: i32, dstTy: i32, depth: i32) {
               tyPinElem(s, tyElemOf(d))
             }
           } else {
-            constrainEmptyD(tyElemOf(s), tyElemOf(d), depth - 1)
+            constrainEmptyD(tyElemOf(s), tyElemOf(d), depth - 1, amb)
           }
         }
         // A list pins only into a list, or into a union's first list member.
@@ -1290,7 +1301,7 @@ function constrainEmptyD(srcTy: i32, dstTy: i32, depth: i32) {
               tyPinVal(s, tyValOf(d))
             }
           } else {
-            constrainEmptyD(tyValOf(s), tyValOf(d), depth - 1)
+            constrainEmptyD(tyValOf(s), tyValOf(d), depth - 1, amb)
           }
         }
         // An open map or set delivered to a union is built as its first member of the same kind,
@@ -1298,7 +1309,7 @@ function constrainEmptyD(srcTy: i32, dstTy: i32, depth: i32) {
         TyUnion => {
           if tyKeyOpen(s) || tyValOpen(s) {
             const arm = unionMapArmOf(dstTy, s.mSet)
-            if arm >= 0 { return constrainEmptyD(srcTy, arm, depth - 1) }
+            if arm >= 0 { return constrainEmptyD(srcTy, arm, depth - 1, amb) }
           }
         }
         // A map pins only into a map, or into a union's one map member.
@@ -1332,7 +1343,7 @@ function constrainEmptyD(srcTy: i32, dstTy: i32, depth: i32) {
                 dft = objFieldType(d, nm)
               }
               if dft >= 0 {
-                constrainEmptyD(s.objFieldTypes[i], dft, depth - 1)
+                constrainEmptyD(s.objFieldTypes[i], dft, depth - 1, amb)
               }
             }
             i = i + 1
@@ -1347,12 +1358,12 @@ function constrainEmptyD(srcTy: i32, dstTy: i32, depth: i32) {
     TyUnion => {
       for m in s.uMembers {
         if m >= 0 && m < T.tys.length && tyAt(m) is TyMap {
-          constrainEmptyD(m, dstTy, depth - 1)
+          constrainEmptyD(m, dstTy, depth - 1, amb)
         } else if m >= 0 && m < T.tys.length && tyAt(m) is TyArray {
           // A list member holding an unwritten collection pins into the destination member it
           // fits only through that collection (D16047).
           const dm = openFitArmOf(m, dstTy)
-          if dm >= 0 { constrainEmptyD(m, dm, depth - 1) }
+          if dm >= 0 { constrainEmptyD(m, dm, depth - 1, amb) }
         }
       }
     }
@@ -1361,13 +1372,24 @@ function constrainEmptyD(srcTy: i32, dstTy: i32, depth: i32) {
     TyFunc => {
       const fd = tyAt(nonNullTy(dstTy))
       if fd is TyFunc && s.fnParamTypes.length == fd.fnParamTypes.length {
-        return constrainEmptyD(s.fnRet, fd.fnRet, depth - 1)
+        return constrainEmptyD(s.fnRet, fd.fnRet, depth - 1, amb)
       }
     }
     // No other source carries an open hole to pin.
     TyPrim | TyErr | TyVar | TyLit | TyNeg => {}
   }
   return 0
+}
+
+// How many variants of union `u`, its nested unions and `| null` flattened, are lists.
+function unionListArmCount(u: i32): i32 {
+  const vs: i32[] = []
+  flattenVariantsInto(u, vs)
+  let n = 0
+  for v in vs {
+    if v >= 0 && v < T.tys.length && tyAt(v) is TyArray { n = n + 1 }
+  }
+  return n
 }
 
 // The first variant of union `u`, its nested unions and `| null` flattened, that is a map whose
