@@ -4,6 +4,7 @@
 # The native-fixpoint gate (stage3 == stage4) proves the refreshed seed is a
 # faithful fixed point, so it is a drop-in for every consumer (`vl … --compiler`,
 # the native test suites, native-fixpoint.sh).
+# Kind: seed
 #
 # Iteration loop this enables: edit compiler/*.vl → `scripts/refresh-compiler.sh`
 # → `vl check/run/build` against the refreshed seed reflects the edit, seconds

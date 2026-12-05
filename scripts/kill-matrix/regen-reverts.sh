@@ -3,6 +3,7 @@
 # SINCE (default: two weeks ago) whose compiler/*.vl half still reverses cleanly on HEAD. A fix
 # is a commit whose subject starts `D<id>:` or names `closes D<id>`. A revert that no longer
 # applies grades nothing, so the list is regenerated rather than kept.
+# Kind: generator
 #
 #   scripts/kill-matrix/regen-reverts.sh [SINCE]     # SINCE: a date or a commit, for git log
 set -eu

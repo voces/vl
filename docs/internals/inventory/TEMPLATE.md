@@ -7,6 +7,8 @@
 
 Family: F6
 
+Mechanism: ir-closed (gap: lowering has no arm for an out-of-range index read)
+
 Repro:
 
     const xs: i32[] = [1, 2]
@@ -58,5 +60,11 @@ spelling, the second delivery position, the sibling row this was predicted to fi
     template versus instance (non-function), F4 evaluation order kept per site, F5 union layout
     and heap identity, F6 optimizer gaps and prices, F7 tooling, F8 other checker semantics
     (soundness-architecture-review-2026-11-30.md §1.2). One value; `ls.vl --family F` lists them.
+  * `Mechanism: <id> (gap: …)` names the mechanism whose invariant the row breaks: a page under
+    docs/architecture/ (a level-1 page or a proposal). A row no mechanism covers writes
+    `Mechanism: none → docs/architecture/proposals/<name>.md` and adds that proposal; a row about
+    scripts, gates, the LSP or the host writes `Mechanism: n/a (tooling)`. A cost row about
+    generated code or compiler cost names the mechanism whose lowering or pass is slow. Required
+    on rows filed from the test's cutoff on; on any row it must name a page that exists.
   * At most three `####` sections, in this order: mechanism, ablation, grading list.
 -->

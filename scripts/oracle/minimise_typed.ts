@@ -3,12 +3,18 @@
 // only while the failure's class AND its message hold, and the oracle still runs the program.
 // The ablation changes one ingredient of the witness at a time; the ingredients whose change makes
 // the failure vanish are the family (CLAUDE.md: group by ablation, never by message).
+// Siblings: scripts/day-one/reduce.vl and minimise.vl reduce day-one pairs by line removal over VL
+// text and re-render their own axis plans; this one edits gen_typed.ts's typed tree, which only the
+// TypeScript generator holds, so it cannot be a mode of theirs.
+// Kind: reducer
 //
 //   node scripts/oracle/minimise_typed.ts --seed S --index K [--json OUT]
-//   node scripts/oracle/minimise_typed.ts --report <verdicts.jsonl> [--all] [--out report.md] [--json OUT]
+//   node scripts/oracle/minimise_typed.ts --report <verdicts.jsonl> [--all] [--gate] [--out report.md] [--json OUT]
 // `--report` minimises every failing gen_typed cell of a `oracle.ts diff` verdict file (cells named
 // `gt_s<S>_<K>`, regenerated from their seed) and groups them by family; only the clause-1 ones
-// (wrong value, trap, invalid module) unless `--all`. Needs a fresh seed.
+// (wrong value, trap, invalid module) unless `--all`. `--gate` then fails unless every family is a
+// filed open row's, by known/'s `typed` rules. NAMED_SEED names a compiler trap's site. Needs a
+// fresh seed.
 
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -17,6 +23,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { type Blk, type Ex, generate, type Node, renderProgram, type St } from "./gen_typed.ts";
 import { interpret } from "./oracle.ts";
+import { KNOWN_DIR, listLines } from "./lists.ts";
 
 const VL = process.env.VL ?? "scripts/vl-host/target/release/vl";
 const SEED_WASM = process.env.SEED_WASM ?? "build/vl-compiler.wasm";
@@ -46,7 +53,11 @@ export function failureOf(src: string, dir: string): Failure | null | "oracle" {
   if (/the compiler itself trapped/.test(err)) return { cls: "COMPILER-TRAP", msg: trapSite(file) };
   const at = /\.vl:\d+:\d+: (.*)/.exec(err);
   if (/type error|parse error/.test(err) && at) return { cls: "CHECK", msg: norm(at[1]) };
-  if (/failed to compile|failed to parse WebAssembly|translation error|Invalid input WebAssembly|failed to validate/.test(err)) return { cls: "INVALID-WASM", msg: "" };
+  if (/failed to compile|failed to parse WebAssembly|translation error|Invalid input WebAssembly|failed to validate/.test(err)) {
+    // The validator's complaint without its offsets and type indices.
+    const v = /failed to validate inside [^:]*: ([^\n]*?)(\s*\(at offset|$)/m.exec(err)?.[1] ?? "";
+    return { cls: "INVALID-WASM", msg: v.replace(/\$\w+/g, "$").trim() };
+  }
   if (/emitProgram:|emit error|internal compiler error/.test(err)) {
     const line = err.split("\n").find((l) => /emitProgram:|emit error|internal compiler error/.test(l)) ?? "";
     return { cls: "REJECT", msg: norm(line.replace(/^.*?\.vl:\d+:\d+: /, "")) };
@@ -216,6 +227,31 @@ function renderWitness(w: Witness): string {
   ].join("\n");
 }
 
+// A filed family, as a known/ line `typed <row> <class-regex> <key-regex> [<witness-regex>]`: a
+// reduced witness belongs to it when its class, its key (class, then the trap site or message) and,
+// where given, its minimised text match. A regex writes a space as `\s`.
+export type FamilyRule = { row: string; cls: RegExp; key: RegExp; src: RegExp | null };
+export function familyRules(lines = listLines(KNOWN_DIR)): FamilyRule[] {
+  return lines.map((l) => l.split("#")[0].trim()).filter((l) => l.startsWith("typed ")).map((l) => {
+    const [, row, cls, key, src] = l.split(/\s+/);
+    return { row, cls: new RegExp(`^(${cls})$`), key: new RegExp(key ?? ""), src: src ? new RegExp(src) : null };
+  });
+}
+export function familyOf(w: { failure: Failure; src: string }, rules: FamilyRule[]): string | null {
+  const key = `${w.failure.cls}${w.failure.msg ? " " + w.failure.msg : ""}`;
+  return rules.find((r) => r.cls.test(w.failure.cls) && r.key.test(key) && (!r.src || r.src.test(w.src)))?.row ?? null;
+}
+// Whether a row is closed, by its status line; a fresh failure in a closed row's family is a regression.
+function rowClosed(row: string): boolean {
+  for (const dir of ["inventory", "inventory-2"]) {
+    try {
+      const t = readFileSync(new URL(`../../docs/internals/${dir}/${row}.md`, import.meta.url), "utf8");
+      return /^\*\*closed/m.test(t);
+    } catch { /* the other inventory */ }
+  }
+  return false;
+}
+
 // A verdict the gate never baselines: a wrong value, a trap (the program's or the compiler's), an
 // invalid module. Refusals (emit or check) are minimised only under `--all`.
 function clauseOne(r: { verdict: string; why?: string }): boolean {
@@ -246,6 +282,20 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         md.push(`## ${list.length} × ${f}`, "", `cells: ${list.map((w) => w.cell).join(" ")}`, "", renderWitness(list[0]));
       }
       if (flag("--out")) writeFileSync(flag("--out"), md.join("\n")); else console.log(md.join("\n"));
+      // `--gate`: every reduced family must be a filed open row's; an unmatched one, or one whose
+      // row is closed, fails the run.
+      if (args.includes("--gate")) {
+        const rules = familyRules();
+        let bad = 0;
+        for (const w of ws) {
+          const row = familyOf(w, rules);
+          const why = row === null ? "no filed family" : rowClosed(row) ? `${row} is closed: a regression` : "";
+          console.log(`typed gate: ${w.cell} ${w.failure.cls}${w.failure.msg ? " " + w.failure.msg : ""} -> ${row ?? "-"}${why ? "  RED: " + why : ""}`);
+          if (why) bad++;
+        }
+        console.log(`typed gate: ${ws.length} clause-1 cell(s), ${bad} outside a filed open family`);
+        if (bad) process.exitCode = 1;
+      }
     } else {
       const w = reduceCell(Number(flag("--seed")), Number(flag("--index")), dir);
       if (!w) { console.log("the cell does not fail"); process.exit(1); }
