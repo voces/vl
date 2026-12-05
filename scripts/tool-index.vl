@@ -5,19 +5,24 @@
 //     vl run scripts/tool-index.vl                       # every tool, grouped by kind
 //     vl run scripts/tool-index.vl -- --kind generator   # one kind
 //     vl run scripts/tool-index.vl -- --grep oracle      # path or purpose contains the word
-//     vl run scripts/tool-index.vl -- --check            # gate: every tool has a purpose and a Kind
+//     vl run scripts/tool-index.vl -- --check            # the gate (below)
 //
-// A tool is a tracked `.vl`, `.ts`, `.sh`, `.jq` or `.awk` file under scripts/ outside DATA. Its
-// header is the first comment block; a `Kind:` line in it names the kind. Run from the checkout root.
+// A tool is a tracked `.vl`, `.ts`, `.sh`, `.jq` or `.awk` file under scripts/ outside DATA; its
+// header is its first comment block. `--check` fails on a tool with no purpose sentence or Kind; on
+// one added since the merge-base with $TOOL_INDEX_BASE (default origin/master) whose kind has other
+// tools and whose `Siblings:` line does not name one; and on one no root reaches (ROOTS) that is not
+// a `Kind: spike` with an unexpired `Expires:` or marked `Run by hand:`. Run from the checkout root.
 
 import { IoError, readTextFile } from "std:fs"
-import { exit, runProgram } from "std:process"
+import { ProcessOutput, exit, runProgram } from "std:process"
 import { programArgs } from "std:args"
 import { toString } from "std:fmt"
 import { decodeUtf8Lossy } from "std:utf8"
 import {
   endsWith,
+  isAsciiAlnum,
   join,
+  lastIndexOf,
   padEnd,
   split,
   startsWith,
@@ -25,6 +30,9 @@ import {
   trim,
 } from "std:str"
 import { includes, sort } from "std:array"
+import { now } from "std:time"
+import { getEnv } from "std:env"
+import { toIsoUtc } from "std:date"
 import { Utf8Error } from "std:utf8"
 
 // The closed vocabulary. A new kind is a reviewed edit of this list and of KIND_DOC.
@@ -60,7 +68,29 @@ const DATA = [
 ]
 const EXTS = [".vl", ".ts", ".sh", ".jq", ".awk"]
 
-type Tool = { path: string, kind: string, purpose: string }
+// The files a tool may be reached from: a gate, CI, a test, an editor, the host, or a document
+// the rules make every lane read.
+const ROOT_FILES = [
+  "scripts/gate.sh", "deno.json", "package.json", "CLAUDE.md", "AGENTS.md",
+  "scripts/sweep.md", "docs/internals/lane-brief.md",
+  "docs/internals/merge-queue.md", "docs/internals/testing-strategy.md",
+]
+const ROOT_DIRS = [
+  ".github/", ".claude/", "tests/", "lsp/", "playground/",
+  "scripts/vl-host/src/", "docs/internals/rules-",
+]
+// Inputs under the root directories that name no tool: test programs and fixtures.
+const ROOT_SKIP = ["tests/cases/", "tests/fixtures/"]
+
+type Tool = {
+  path: string,
+  kind: string,
+  purpose: string,
+  siblings: string,
+  byHand: boolean,
+  expires: string,
+  text: string,
+}
 
 function git(args: readonly string[]): string[] {
   const r = runProgram("git", args)
@@ -115,7 +145,7 @@ function purposeOf(h: string[]) {
   const words: string[] = []
   for l in h {
     if l == "" { break }
-    if startsWith(l, "Kind:") { continue }
+    if isTag(l) { continue }
     words.push(l)
   }
   const s = join(words, " ")
@@ -124,9 +154,19 @@ function purposeOf(h: string[]) {
   return s
 }
 
-function kindOf(h: string[]) {
+const TAGS = ["Kind:", "Siblings:", "Run by hand:", "Expires:"]
+
+function isTag(l: string) {
+  for t in TAGS {
+    if startsWith(l, t) { return true }
+  }
+  return false
+}
+
+// The value of header line `tag`, "" when the header has none.
+function tagOf(h: string[], tag: string) {
   for l in h {
-    if startsWith(l, "Kind:") { return trim(l.slice(5, l.length)) }
+    if startsWith(l, tag) { return trim(l.slice(tag.length, l.length)) }
   }
   return ""
 }
@@ -136,7 +176,232 @@ function load(p: string): Tool {
   const text = if t is IoError { "" } else { t }
   const hash = endsWith(p, ".sh") || endsWith(p, ".awk") || endsWith(p, ".jq")
   const h = header(text, hash)
-  return { path: p, kind: kindOf(h), purpose: purposeOf(h) }
+  return {
+    path: p,
+    kind: tagOf(h, "Kind:"),
+    purpose: purposeOf(h),
+    siblings: tagOf(h, "Siblings:"),
+    byHand: tagOf(h, "Run by hand:") != "",
+    expires: tagOf(h, "Expires:"),
+    text: text,
+  }
+}
+
+// Every path a text names, cut at each `/` and taken with and without its extension, and every
+// quoted bare word: a tool is reached through either (`reaches`).
+type Names = { paths: Map<string, boolean>, quoted: Map<string, boolean> }
+
+function pathByte(b: i32) {
+  return b.isAsciiAlnum() || b == 95 || b == 46 || b == 47 || b == 45
+}
+
+function addPath(n: Names, tok: string) {
+  let t = tok
+  while t.length > 0 && t[t.length - 1] == 47 { t = t.slice(0, t.length - 1) }
+  if t.length == 0 { return }
+  n.paths[t] = true
+  const slash = lastIndexOf(t, "/")
+  const dot = lastIndexOf(t, ".")
+  if dot > slash + 1 { n.paths[t.slice(0, dot)] = true }
+}
+
+function namesOf(text: string): Names {
+  const n: Names = { paths: Map(), quoted: Map() }
+  let i = 0
+  while i < text.length {
+    if !pathByte(text[i]) {
+      const q = text[i]
+      if q == 34 || q == 39 || q == 96 {
+        let j = i + 1
+        while (
+          j < text.length
+          && (text[j].isAsciiAlnum() || text[j] == 95 || text[j] == 45)
+        ) {
+          j = j + 1
+        }
+        if j > i + 1 && j < text.length && text[j] == q {
+          n.quoted[text.slice(i + 1, j)] = true
+        }
+      }
+      i = i + 1
+      continue
+    }
+    const a = i
+    while i < text.length && pathByte(text[i]) { i = i + 1 }
+    const tok = text.slice(a, i)
+    addPath(n, tok)
+    let k = 0
+    while k < tok.length {
+      if tok[k] == 47 { addPath(n, tok.slice(k + 1, tok.length)) }
+      k = k + 1
+    }
+  }
+  return n
+}
+
+function dirOf(p: string) {
+  const s = lastIndexOf(p, "/")
+  if s < 0 { return "" }
+  return p.slice(0, s)
+}
+
+// Whether a text with names `n`, in directory `from` under scripts/ (or "-" outside it), names
+// tool `t`: by its path, by its directory and its bare stem quoted (a path built at run time), or
+// from its own directory by its file name.
+function reaches(n: Names, t: Tool, from: string) {
+  const rel = t.path.slice(8, t.path.length)
+  if n.paths[rel] != null || n.paths["scripts/" + rel] != null { return true }
+  const dir = dirOf(rel)
+  const base = rel.slice(
+    dir.length + (if dir == "" { 0 } else { 1 }),
+    rel.length,
+  )
+  const dot = lastIndexOf(base, ".")
+  const stem = if dot > 0 { base.slice(0, dot) } else { base }
+  if dir == "" {
+    return n.paths[base] != null || n.paths["scripts/" + stem] != null
+  }
+  if n.paths[dir + "/" + stem] != null { return true }
+  if n.paths[dir] != null && n.quoted[stem] != null { return true }
+  return from == dir && (n.paths[base] != null || n.paths[stem] != null)
+}
+
+function isRootFile(p: string) {
+  if includes(ROOT_FILES, p) { return true }
+  for s in ROOT_SKIP {
+    if startsWith(p, s) { return false }
+  }
+  for d in ROOT_DIRS {
+    if startsWith(p, d) { return true }
+  }
+  return false
+}
+
+// The tools no root reaches, directly or through tools a root reaches.
+function unreached(tools: Tool[]): Tool[] {
+  const hit: boolean[] = []
+  for t in tools { hit.push(false) }
+  const todo: i32[] = []
+  for p in git(["ls-files"]) {
+    if !isRootFile(p) { continue }
+    const t = readTextFile(p)
+    if t is IoError { continue }
+    const n = namesOf(t)
+    let k = 0
+    while k < tools.length {
+      if !hit[k] && reaches(n, tools[k], "-") {
+        hit[k] = true
+        todo.push(k)
+      }
+      k = k + 1
+    }
+  }
+  while todo.length > 0 {
+    const from = tools[todo.pop()]
+    const n = namesOf(from.text)
+    const fd = dirOf(from.path.slice(8, from.path.length))
+    let k = 0
+    while k < tools.length {
+      if !hit[k] && reaches(n, tools[k], fd) {
+        hit[k] = true
+        todo.push(k)
+      }
+      k = k + 1
+    }
+  }
+  const out: Tool[] = []
+  let k = 0
+  while k < tools.length {
+    if !hit[k] { out.push(tools[k]) }
+    k = k + 1
+  }
+  return out
+}
+
+// The tools added since the merge-base with $TOOL_INDEX_BASE, or null when there is none.
+function addedSinceBase(): string[] | null {
+  const b = getEnv("TOOL_INDEX_BASE")
+  const base = if b is string { b } else { "origin/master" }
+  // The merge-base where history reaches it; else the base commit itself (a shallow CI clone
+  // holds the head and the base, not the history between them).
+  let at = ""
+  const mb = runProgram("git", ["merge-base", "HEAD", base])
+  if mb is ProcessOutput && mb.code == 0 {
+    at = trim(decodeUtf8Lossy(mb.stdout))
+  } else {
+    const c = runProgram(
+      "git",
+      ["rev-parse", "--verify", "--quiet", base + "^{commit}"],
+    )
+    if c is IoError || c.code != 0 { return null }
+    at = trim(decodeUtf8Lossy(c.stdout))
+  }
+  const out: string[] = []
+  for p in git(["diff", "--name-only", "--diff-filter=A", at, "--", "scripts"]) {
+    if isTool(p) { out.push(p) }
+  }
+  return out
+}
+
+// A finding for each added tool whose kind holds other tools and whose `Siblings:` line does not
+// name one of them.
+function siblingFindings(tools: Tool[], added: string[]): string[] {
+  const out: string[] = []
+  for t in tools {
+    if !includes(added, t.path) { continue }
+    const others: string[] = []
+    for o in tools {
+      if o.kind == t.kind && o.path != t.path && !includes(added, o.path) {
+        others.push(o.path)
+      }
+    }
+    if others.length == 0 { continue }
+    if t.siblings == "" {
+      const shown = if others.length > 6 { join(others.slice(0, 6), ", ") + ", …" } else { join(others, ", ") }
+      out.push(
+        "\{t.path} is a new `\{t.kind}`; name the existing ones it does not extend, and why, in a `Siblings:` header line (\{shown})",
+      )
+      continue
+    }
+    for item in split(t.siblings, ",") {
+      const w = split(trim(item), " ")[0]
+      if !includes(others, w) && w.length > 0 && startsWith(w, "scripts/") {
+        out.push(
+          "\{t.path}'s `Siblings:` names \{w}, which is not a `\{t.kind}` tool",
+        )
+      }
+    }
+    let named = false
+    for item in split(t.siblings, ",") {
+      if includes(others, split(trim(item), " ")[0]) { named = true }
+    }
+    if !named {
+      out.push("\{t.path}'s `Siblings:` names no existing `\{t.kind}` tool")
+    }
+  }
+  return out
+}
+
+// A finding for each tool no root reaches that is neither run by hand nor a dated spike.
+function reachFindings(tools: Tool[]): string[] {
+  const today = toIsoUtc(now()).slice(0, 10)
+  const out: string[] = []
+  for t in tools {
+    if t.kind == "spike" && t.expires == "" {
+      out.push("\{t.path} is a spike with no `Expires: YYYY-MM-DD` line")
+    } else if t.kind == "spike" && t.expires < today {
+      out.push(
+        "\{t.path} is a spike that expired on \{t.expires}: delete it, or give it a home",
+      )
+    }
+  }
+  for t in unreached(tools) {
+    if t.byHand || t.kind == "spike" { continue }
+    out.push(
+      "\{t.path} is reached by no gate, workflow, test or rules document; delete it, wire it, or say how it is run in a `Run by hand:` header line",
+    )
+  }
+  return out
 }
 
 function cut(s: string, n: i32): string {
@@ -216,6 +481,21 @@ function main() {
         )
         bad = bad + 1
       }
+    }
+    const added = addedSinceBase()
+    if added == null {
+      print(
+        "tool-index: no merge-base with $TOOL_INDEX_BASE (default origin/master): Siblings not checked",
+      )
+    } else {
+      for f in siblingFindings(tools, added) {
+        print("tool-index: " + f)
+        bad = bad + 1
+      }
+    }
+    for f in reachFindings(tools) {
+      print("tool-index: " + f)
+      bad = bad + 1
     }
     if bad > 0 {
       print(
