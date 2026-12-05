@@ -22,6 +22,16 @@ downstream.
   with its own (`compiler/ir_lower.vl:irLMiss`), and a unit no one claimed fails the compile with
   "the compiler cannot yet lower …"; a broken verifier rule is an internal error at the unit
   ([`ir-verify`](ir-verify.md)). The driver returns 3 (`compiler/driver.vl:compileSrc`).
+- **Driver codes are internal.** The driver's return codes (1 parse, 2 type, 3 emit) are not the
+  CLI's exit codes: the host maps all three to exit 1, "a compile error"
+  ([diagnostics.md §D5.1](../spec/diagnostics.md#d5-1)); only a compiler trap or an invalid
+  module exits 70. A refusal after a clean `vl check` is a defect by this page's rule, not by its
+  exit code.
+
+A reject derived from a dispatch decision calls the predicate that makes the decision rather than
+re-listing its cases, so the refused set is by construction the set dispatch passes over. The phase
+is chosen by what the predicate reads: a rule about the token stream, such as an operator's arity,
+lives in the parser; one that needs a resolved type lives in the checker.
 
 A reject derived from a dispatch decision calls the predicate that makes the decision rather than
 re-listing its cases, so the refused set is by construction the set dispatch passes over. The phase

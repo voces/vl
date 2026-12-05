@@ -1,5 +1,4 @@
-// Which test files hand wasm to a JS engine or the native runner, by what compile path, for
-// what grade, in which tier.
+// Which test files hand wasm to a JS engine or the native runner, and by which route.
 // Kind: census
 //
 //     vl run scripts/wasm-runner-census.vl [-- --cells]
@@ -7,9 +6,11 @@
 // The population is derived from `tests/*.ts` and `tests/node/*.ts`, in code rather than a
 // comment: an ENGINE spelling, an import of a support module that has one, of `nativeRun` or
 // `casesWasmOracle`, of the playground's runtime or `runProgram`, or a spawn of
-// `jsHostTrapFrames.ts`. It is held to CLASSIFIED; an unclassified or stale file exits 1.
-// A `seed host` runs the compiler seed itself on a JS engine. `--cells` prints the oracle's
-// graded-cell SET, which a corpus collapse has to hold fixed. Run from the checkout root.
+// `jsHostTrapFrames.ts`. Each file's route is read from its code, so there is no table to keep:
+// `oracle` (casesWasmOracle), `native` (nativeRun), `engine` (an engine spelling or a support
+// module with one), `playground` (its runtime or `runProgram`) and `trap-frames`. `--cells`
+// prints the oracle's graded-cell SET, which a corpus collapse has to hold fixed. Run from the
+// checkout root.
 
 import { IoError, listDir } from "std:fs"
 import { exit } from "std:process"
@@ -21,371 +22,6 @@ import { padRight, readText, sortStrings } from "./lib/corpus"
 
 const TESTS = "tests"
 const CASES = "tests/cases"
-
-// One row per test file the derivation finds: its role, its compile path, and what it
-// asserts. A `node/` file runs under `node --test`, every other one under Deno. A derived file with no row fails
-// tests/vl_wasm_runner_census_test.ts until it is classified.
-type Row = { file: string, role: string, path: string, grade: string }
-
-const ORACLE_GRADE = "@log output / @trap reason / @hint text"
-
-const CLASSIFIED: Row[] = [
-  {
-    file: "cases_wasm_0_test.ts",
-    role: "oracle shard",
-    path: "native vl check --codegen (kept modules)",
-    grade: ORACLE_GRADE,
-  },
-  {
-    file: "cases_wasm_1_test.ts",
-    role: "oracle shard",
-    path: "native vl check --codegen (kept modules)",
-    grade: ORACLE_GRADE,
-  },
-  {
-    file: "cases_wasm_2_test.ts",
-    role: "oracle shard",
-    path: "native vl check --codegen (kept modules)",
-    grade: ORACLE_GRADE,
-  },
-  {
-    file: "cases_wasm_3_test.ts",
-    role: "oracle shard",
-    path: "native vl check --codegen (kept modules)",
-    grade: ORACLE_GRADE,
-  },
-  {
-    file: "node/codegen_check_agreement.ts",
-    role: "standalone",
-    path: "seed (in-process, shared instance)",
-    grade: "a program's module is the same after another on one instance; --codegen agrees with vl run",
-  },
-  {
-    file: "node/deep_else_chain.ts",
-    role: "standalone",
-    path: "seed under V8 (the editor's compile)",
-    grade: "a deep else-if chain compiles on the editor's stack and its module runs",
-  },
-  {
-    file: "node/cli_args_entry.ts",
-    role: "standalone",
-    path: "seed under V8 (the pump's args entry)",
-    grade: "the record and the --extern defines the args entry answers the host with",
-  },
-  {
-    file: "node/deep_nesting.ts",
-    role: "standalone",
-    path: "seed under V8 (the editor's compile)",
-    grade: "deep block nesting compiles on the editor's stack and its module runs",
-  },
-  {
-    file: "node/label_block_object.ts",
-    role: "standalone",
-    path: "seed under V8 (the editor's compile)",
-    grade: "a `{ name: … }` body is an object, in shapes `vl fmt` would respell",
-  },
-  {
-    file: "node/extern.ts",
-    role: "standalone",
-    path: "native vl build",
-    grade: "JS-function and WebAssembly.Global externs; units linked as instances",
-  },
-  {
-    file: "node/opt_inline_const.ts",
-    role: "standalone",
-    path: "seed + binaryen.js under V8, then vl run",
-    grade: "the inline-record step takes apart only a struct.new initializer",
-  },
-  {
-    file: "node/playground_lsp_wasm.ts",
-    role: "seed host",
-    path: "seed under V8 (LSP checker)",
-    grade: "the playground's compile, run path and LSP features on the seed",
-  },
-  {
-    file: "node/playground_trap_frames.ts",
-    role: "standalone",
-    path: "seed under V8 (the playground's run path)",
-    grade: "runProgram resolves a trap to the instruction's source frames",
-  },
-  {
-    file: "node/addr2line.ts",
-    role: "standalone",
-    path: "native vl build --source-map",
-    grade: "a V8 trap's wasm offset maps to the line that trapped",
-  },
-  {
-    file: "node/dts.ts",
-    role: "standalone",
-    path: "native vl build --dts; a tsc-checked host stub run on Node",
-    grade: "the .d.ts matches its golden and the module's entries; a stub typed by it runs two exports",
-  },
-  {
-    file: "node/exported_memory.ts",
-    role: "standalone",
-    path: "native vl build",
-    grade: "host reads instance.exports.memory in place",
-  },
-  {
-    file: "node/instance_state_leak.ts",
-    role: "standalone",
-    path: "seed (in-process, shared instance)",
-    grade: "emission byte-identity vs a fresh-instance oracle, which runs on vl run --engine=node",
-  },
-  {
-    file: "node/import_memory.ts",
-    role: "standalone",
-    path: "native vl build (+ wasm-merge)",
-    grade: "host-owned env.memory: guest stores, heap window, two linked units",
-  },
-  {
-    file: "node/initial_memory.ts",
-    role: "standalone",
-    path: "native vl build",
-    grade: "a host view kept across an allocation under --initial-memory",
-  },
-  {
-    file: "node/shared_memory.ts",
-    role: "standalone",
-    path: "native vl build",
-    grade: "one module in several Workers over one shared memory: allocator, growth to the max",
-  },
-  {
-    file: "node/shared_memory_bands.ts",
-    role: "standalone",
-    path: "native vl build",
-    grade: "one module in owner + helper Workers: band sums equal a serial model; barrier",
-  },
-  {
-    file: "node/playground_runtime.ts",
-    role: "standalone",
-    path: "native vl build",
-    grade: "the playground's runtime answers std:random and std:time",
-  },
-  {
-    file: "node/lsp_completion_docs.ts",
-    role: "seed host",
-    path: "seed under V8 (LSP checker)",
-    grade: "a declaration's `///` block reaches the completion panel",
-  },
-  {
-    file: "node/lsp_field_docs.ts",
-    role: "seed host",
-    path: "seed under V8 (LSP checker)",
-    grade: "a struct field's `///` reaches the member-completion panel",
-  },
-  {
-    file: "node/lsp_module_cache_wasm.ts",
-    role: "seed host",
-    path: "seed under V8 (LSP checker)",
-    grade: "the seed's per-module scan/token cache and the LSP's use of it",
-  },
-  {
-    file: "node/lsp_prepared_memo_wasm.ts",
-    role: "seed host",
-    path: "seed under V8 (LSP checker)",
-    grade: "the wasm checker's prepared-state memo is keyed on everything it reads",
-  },
-  {
-    file: "node/lsp_type_completion.ts",
-    role: "seed host",
-    path: "seed under V8 (LSP checker)",
-    grade: "a user `type` name is a completion item, with its `///`",
-  },
-  {
-    file: "node/lsp_ufcs_docs.ts",
-    role: "seed host",
-    path: "seed under V8 (LSP checker)",
-    grade: "a free `self`-function's `///` reaches the method-completion panel",
-  },
-  {
-    file: "node/playground_claim_invalid_module.ts",
-    role: "seed host",
-    path: "seed under V8 + V8 validate",
-    grade: "a claimed module the engine refuses is located in the source",
-  },
-  {
-    file: "node/playground_completion.ts",
-    role: "seed host",
-    path: "seed under V8 (LSP checker)",
-    grade: "the playground's completion bridge matches the server's",
-  },
-  {
-    file: "node/playground_import_actions.ts",
-    role: "seed host",
-    path: "seed under V8 (LSP checker)",
-    grade: "the playground adapter's import completions and code actions",
-  },
-  {
-    file: "node/bulk_intake.ts",
-    role: "seed host",
-    path: "seed under V8 (one instance)",
-    grade: "the bulk source-intake ABI over the seed's linear memory",
-  },
-  {
-    file: "node/bulk_readback.ts",
-    role: "seed host",
-    path: "seed under V8 (one instance)",
-    grade: "the bulk result read-back ABI over the seed's linear memory",
-  },
-  {
-    file: "node/diag_code.ts",
-    role: "seed host",
-    path: "seed under V8 (one instance)",
-    grade: "an emitter-capability rejection carries its category code",
-  },
-  {
-    file: "node/arm_set_shadow.ts",
-    role: "seed host",
-    path: "seed under V8 (one instance)",
-    grade: "the arm-set shadow reports a delivery whose arm differs from the box's",
-  },
-  {
-    file: "node/check_skip.ts",
-    role: "seed host",
-    path: "seed under V8 (one instance)",
-    grade: "a check serving unchanged dependents from the bank is a whole check",
-  },
-  {
-    file: "node/check_within.ts",
-    role: "seed host",
-    path: "seed under V8 (one instance)",
-    grade: "a target served from an importer's check is its own check",
-  },
-  {
-    file: "node/checker_program_isolation.ts",
-    role: "seed host",
-    path: "seed under V8 (one instance)",
-    grade: "a program compiles the same whatever the instance compiled before",
-  },
-  {
-    file: "node/elab_arg_rep.ts",
-    role: "seed host",
-    path: "seed under V8 (one instance)",
-    grade: "a call argument's delivered rep differs from its type only as allowed",
-  },
-  {
-    file: "node/elab_rets_reach.ts",
-    role: "seed host",
-    path: "seed under V8 (one instance)",
-    grade: "the return-reach query answers every time",
-  },
-  {
-    file: "node/hole_row_binding.ts",
-    role: "seed host",
-    path: "seed under V8 (one instance)",
-    grade: "a hole-pin row records the binding its pins came from",
-  },
-  {
-    file: "node/ident_audit.ts",
-    role: "seed host",
-    path: "seed under V8 (one instance)",
-    grade: "every reachable Ident carries its declaration after the last rewrite",
-  },
-  {
-    file: "node/iface_hash.ts",
-    role: "seed host",
-    path: "seed under V8 (one instance)",
-    grade: "an unchanged interface hash leaves every dependent unchanged",
-  },
-  {
-    file: "node/lint_parse_bank.ts",
-    role: "seed host",
-    path: "seed under V8 (one instance)",
-    grade: "lintSrc after checkSrc reports what lintSrc alone does",
-  },
-  {
-    file: "node/mint_facts.ts",
-    role: "seed host",
-    path: "seed under V8 (one instance)",
-    grade: "an un-annotated function's instances keep their call facts",
-  },
-  {
-    file: "node/minted_annot.ts",
-    role: "seed host",
-    path: "seed under V8 (one instance)",
-    grade: "a rewrite-minted annotation is read at the instance's bindings",
-  },
-  {
-    file: "node/module_id_stable.ts",
-    role: "seed host",
-    path: "seed under V8 (one instance)",
-    grade: "a module's merged names are a function of the module",
-  },
-  {
-    file: "node/opt_js_host.ts",
-    role: "seed host",
-    path: "seed under V8 + binaryen.js",
-    grade: "-O in the JS hosts is byte-identical to the native -O",
-  },
-  {
-    file: "node/parse_image_stable.ts",
-    role: "seed host",
-    path: "seed under V8 (one instance)",
-    grade: "a module's parse image is a function of the module",
-  },
-  {
-    file: "node/parse_replay.ts",
-    role: "seed host",
-    path: "seed under V8 + V8 validate",
-    grade: "a replayed parse is the parse, and its module validates",
-  },
-  {
-    file: "node/pin_guard.ts",
-    role: "seed host",
-    path: "seed under V8 (one instance)",
-    grade: "the pin guard's arm",
-  },
-  {
-    file: "node/probe_rollback.ts",
-    role: "seed host",
-    path: "seed under V8 (one instance)",
-    grade: "the quiet probes roll back what they wrote",
-  },
-  {
-    file: "node/row_classes.ts",
-    role: "seed host",
-    path: "seed under V8 (one instance)",
-    grade: "the record rows the collect passes decide",
-  },
-  {
-    file: "node/shared_instance_check_state.ts",
-    role: "seed host",
-    path: "seed under V8 (one instance)",
-    grade: "no check state carries one program's fact into the next",
-  },
-  {
-    file: "node/shared_instance_diff.ts",
-    role: "seed host",
-    path: "seed under V8 (one instance)",
-    grade: "a program compiles the same on a reused instance as on a fresh one",
-  },
-  {
-    file: "node/shared_instance_order.ts",
-    role: "seed host",
-    path: "seed under V8 + V8 validate",
-    grade: "two programs on one instance, both orders, byte-identical and valid",
-  },
-  {
-    file: "node/shared_instance.ts",
-    role: "seed host",
-    path: "seed under V8 (one instance)",
-    grade: "per-instance compiler state does not leak between programs",
-  },
-  {
-    file: "node/union_inst_renote.ts",
-    role: "seed host",
-    path: "seed under V8 (one instance)",
-    grade: "the union-instance judgment is idempotent",
-  },
-]
-
-function rowOf(f: string): Row | null {
-  for r in CLASSIFIED {
-    if r.file == f { return r }
-  }
-  return null
-}
 
 function sortedNames(dir: string): string[] {
   const names = listDir(dir)
@@ -478,54 +114,48 @@ function importsTestModule(c: string, rel: string): boolean {
     || importsFrom(c, "from", false, "\"../" + rel + "\"")
 }
 
+type Hit = { file: string, via: string[] }
+
 // The files that hand wasm to a JS engine or to the native runner: `tests/*.ts` and the
-// `node --test` files under `tests/node/`, the latter named `node/<file>`. A file is in when
-// its code spells an ENGINE entry point, imports a support module that does, imports the
-// native runner or the oracle, runs the playground's runtime or `runProgram`, or spawns
-// `jsHostTrapFrames.ts`.
-function executingFiles(): string[] {
+// `node --test` files under `tests/node/`, the latter named `node/<file>`, each with the routes
+// its code takes: `oracle`, `native`, `engine` (a spelling, or a support module with one),
+// `playground` (its runtime or `runProgram`) and `trap-frames` (spawns `jsHostTrapFrames.ts`).
+function executingFiles(): Hit[] {
   const support = engineSupport(TESTS + "/support")
   const nodeSupport = engineSupport(TESTS + "/node/support")
-  const out: string[] = []
+  const out: Hit[] = []
   const names: string[] = []
   for f in sortedNames(TESTS) { names.push(f) }
   for f in sortedNames(TESTS + "/node") { names.push("node/" + f) }
   for f in names {
     if !endsWith(f, ".ts") || !isFile(TESTS + "/" + f) { continue }
     const c = code(readText(TESTS + "/" + f))
-    let hit = usesEngine(c)
-      || importsTestModule(c, "support/casesWasmOracle.ts")
-      || importsTestModule(c, "support/nativeRun.ts")
-      || importsFrom(
-      c,
-      "from",
-      false,
-      "\"../../playground/src/runtime.ts\"",
-    )
-      || importsFrom(
-      c,
-      "from",
-      false,
-      "\"../playground/src/playground.ts\"",
-    )
-      || importsFrom(
-      c,
-      "from",
-      false,
-      "\"../../playground/src/playground.ts\"",
-    )
-      || findFrom(c, "/tests/support/jsHostTrapFrames.ts", 0) >= 0
+    const via: string[] = []
+    if importsTestModule(c, "support/casesWasmOracle.ts") { via.push("oracle") }
+    if importsTestModule(c, "support/nativeRun.ts") { via.push("native") }
+    let engine = usesEngine(c)
     for m in support {
-      if importsTestModule(c, "support/" + m) { hit = true }
+      if importsTestModule(c, "support/" + m) { engine = true }
     }
     if startsWith(f, "node/") {
       for m in nodeSupport {
         if importsFrom(c, "from", false, "\"./support/" + m + "\"") {
-          hit = true
+          engine = true
         }
       }
     }
-    if hit { out.push(f) }
+    if engine { via.push("engine") }
+    if (
+      importsFrom(c, "from", false, "\"../../playground/src/runtime.ts\"")
+      || importsFrom(c, "from", false, "\"../playground/src/playground.ts\"")
+      || importsFrom(c, "from", false, "\"../../playground/src/playground.ts\"")
+    ) {
+      via.push("playground")
+    }
+    if findFrom(c, "/tests/support/jsHostTrapFrames.ts", 0) >= 0 {
+      via.push("trap-frames")
+    }
+    if via.length > 0 { out.push({ file: f, via: via }) }
   }
   return out
 }
@@ -604,9 +234,10 @@ type Named = { file: string, cells: string[] }
 
 // The `tests/cases` paths a wasm-executing standalone suite names: cells run a second time,
 // by a second compile path, which is a cross-path agreement check and not redundancy.
-function namedCells(pop: string[]): Named[] {
+function namedCells(pop: Hit[]): Named[] {
   const hits: Named[] = []
-  for f in pop {
+  for h in pop {
+    const f = h.file
     if f.length >= 11 && f.slice(0, 11) == "cases_wasm_" { continue }
     const c = code(readText(TESTS + "/" + f))
     const found: string[] = []
@@ -628,38 +259,24 @@ function main(args: string[]): i32 {
     return 0
   }
 
-  const unclassified: string[] = []
-  for f in pop {
-    if rowOf(f) == null { unclassified.push(f) }
-  }
-  const stale: string[] = []
-  for r in CLASSIFIED {
-    if !hasFlag(pop, r.file) { stale.push(r.file) }
-  }
-
-  print(
-    "\{padRight("file", 40)} \{padRight("role", 13)} \{padRight("compile path", 32)} grade",
-  )
-  for f in pop {
-    const r = rowOf(f)
-      ?? { file: f, role: "UNCLASSIFIED", path: "?", grade: "?" }
-    print(
-      "\{padRight(f, 40)} \{padRight(r.role, 13)} \{padRight(r.path, 32)} \{r.grade}",
-    )
-  }
+  print("\{padRight("file", 44)} routes")
+  for h in pop { print("\{padRight(h.file, 44)} \{join(h.via, ", ")}") }
   print("")
   print("files executing wasm: \{toString(pop.length)}")
-  for role in ["oracle shard", "standalone", "seed host", "seed ABI"] {
+  for route in ["oracle", "native", "engine", "playground", "trap-frames"] {
     let deno = 0
     let node = 0
-    for f in pop {
-      const r = rowOf(f)
-      if r != null && r.role == role {
-        if startsAt(f, 0, "node/") { node = node + 1 } else { deno = deno + 1 }
+    for h in pop {
+      if hasFlag(h.via, route) {
+        if startsAt(h.file, 0, "node/") {
+          node = node + 1
+        } else {
+          deno = deno + 1
+        }
       }
     }
     print(
-      "  \{padRight(role, 13)} \{padRight(toString(deno + node), 3)} Deno \{toString(deno)}, Node \{toString(node)}",
+      "  \{padRight(route, 12)} \{padRight(toString(deno + node), 3)} Deno \{toString(deno)}, Node \{toString(node)}",
     )
   }
   print("")
@@ -668,20 +285,11 @@ function main(args: string[]): i32 {
   let total = 0
   for h in named { total = total + h.cells.length }
   print(
-    "cells a standalone suite ALSO runs: \{toString(total)}, over \{toString(named.length)} files",
+    "cells a non-oracle suite ALSO runs: \{toString(total)}, over \{toString(named.length)} files",
   )
   for h in named {
     print("  \{padRight(h.file, 40)} \{toString(h.cells.length)}")
   }
-  if unclassified.length > 0 {
-    print("")
-    print("UNCLASSIFIED (add a row to CLASSIFIED): \{join(unclassified, ", ")}")
-  }
-  if stale.length > 0 {
-    print("")
-    print("STALE (classified but no longer executing): \{join(stale, ", ")}")
-  }
-  if unclassified.length > 0 || stale.length > 0 { return 1 }
   return 0
 }
 

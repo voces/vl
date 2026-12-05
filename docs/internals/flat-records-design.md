@@ -290,7 +290,7 @@ emits **byte-identical** bytes (§7.2).
 
 This is the ruling that made the feature small, so it is worth stating as one:
 
-**RULING (superseded in part 2026-12-05, see the note below): `flat` ADDS validation and
+**RULING (amended 2026-12-05, see the note below): `flat` ADDS validation and
 constants; it SUBTRACTS nothing.** A flat type is not
 barred from being a value, a field, an array element, a return type. (Since 2026-12-05 it is
 also identified by its declaration: a permuted twin or a plain record is not delivered to it;
@@ -381,7 +381,7 @@ a generic container plus a generic operator, never a `buf.rows<T>` method (§11.
    **REAL, and closed by §11**: the checker types the member and the monomorphizer folds it,
    per instance.
 
-### 6.2 `stack[i].tt` — SUPERSEDED by §9
+### 6.2 `stack[i].tt` (resolved in §9)
 
 This section filed `stack[i].tt` as blocked because `function "[]"(self: V, i: i32)` did not
 parse. **That premise expired**: B14's free index operators ship

@@ -32,7 +32,8 @@ Read those two and this page, then the lane table (below), before acting.
 - **A lane is one cloud session that owns one step or one PR family, and is short.** It ends after
   its step's box is ticked or after about eight merged PRs, with a handoff comment on #11060 (what
   landed, what is open, the next PR). No lane carries context across days.
-- Create it with `create_session` on the personal `vl` environment. Its setup script installs
+- Create it with `create_session` on the personal `vl` environment, with
+  `source_url: https://github.com/voces/vl` (without it the session has no checkout). Its setup script installs
   Deno, the npm tools, the prebuilt host (`scripts/fetch-host.sh`), the seed and the compiler. A
   lane that starts shallow runs `git fetch --unshallow origin` first. Use Sonnet for mechanical
   lanes (cleanup, test dedup, splits) and the default model for compiler and design lanes.

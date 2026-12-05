@@ -18,10 +18,11 @@ refusal names a capability gap ("not yet lowered: …"), never a rule.
 
 The operator cells follow types.md T3.7 (a literal at its base), lexical.md L7.3a (every numeric
 primitive renders), expressions.md E3.3 (ordering) and types.md T5.1, T7.2, T7.3. Each cell
-follows an existing rule rather than a new one: a literal type has its base's operators, ordering
-and `==` over a numeric union dispatch per member pair, and key equality is one compositional
-relation, so a record holding NaN is found. Equality stays with
-[`eq-plan`](eq-plan.md).
+follows an existing rule rather than a new one: a literal type has its base's operators, and
+ordering and `==` over a numeric union dispatch per member pair. Equality stays with
+[`eq-plan`](eq-plan.md). Key admission is structural ([types.md §T7.3](../../spec/types.md#t7-3)):
+a key is a type `==` accepts whose every part is itself a key type, and a storage type is never
+one, so key equality is one compositional relation and a record holding NaN is found.
 
 ## Interface
 
@@ -73,6 +74,3 @@ Partial. Co-producers the mechanism has not yet absorbed, each with the step tha
   read from its rep: removed as each moves onto `readContainerTyAt`.
 - Render, order, equality and key admission have their own predicates: removed as each joins `SOp`.
 
-## Open questions
-
-- Whether "hashable" is a structural property of the type or a ruled list of kinds (T7.3 lists kinds).

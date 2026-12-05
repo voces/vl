@@ -59,10 +59,6 @@ so load cannot move it.
 | the same, `VL_FUEL=1` | 83.7 G guest fuel, 2.40 GB guest allocation |
 | `vl build -O3`, `VL_PROFILE=1` | 32.3 s wall: `compile.call` 21.7 s, host `-O` steps 0.49 s, `opt.rung` (wasm-opt) 9.83 s, `stage_program` 0.10 s, `load_compiler` 7 ms |
 
-An earlier pass, 14:07–14:11 on the live checkout, read 27.8 s for a plain build, 82.1 G fuel
-and 42.9 s for `-O3`. sunpa merged `6890dcb` at 14:09:46, inside that window, so those rows
-straddle two commits and are superseded by the table above.
-
 Two readings follow from the table:
 
 - **The front end is the minority.** `vl check` runs parse, the full checker (including the
