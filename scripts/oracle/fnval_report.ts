@@ -1,6 +1,7 @@
 // The report over one gen_fnval.ts or gen_inst.ts run: every cell the oracle does not AGREE with,
 // by verdict, its axis tuple and the compiler's first message, then how often each axis value is in
 // a failing cell.
+// Kind: report
 //
 //   node scripts/oracle/fnval_report.ts <cases> <out> <verdicts.jsonl> [--tsv FILE]
 //                                             [--classes FILE] [--gen fnval|inst]
@@ -66,7 +67,9 @@ function classOf(verdict: string, msg: string): string {
   if (verdict === "REFUSED-FILED") return "REJECT";
   if (/^wasm trap:|error while executing/.test(msg)) return "TRAP";
   if (/failed to compile|failed to validate|invalid module/.test(msg)) return "INVALID-WASM";
-  if (/^emitProgram:|^emit error/.test(msg)) return "REJECT";
+  // The IR verifier's refusal (`internal compiler error: … breaks verifier rule`) is loud, as an emit
+  // refusal is; a module that is built and then fails is INVALID-WASM above.
+  if (/^emitProgram:|^emit error|^internal compiler error/.test(msg)) return "REJECT";
   return "TRAP";
 }
 

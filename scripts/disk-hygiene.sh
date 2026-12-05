@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # What VL work leaves on disk, and the cleanup of it.
+# Kind: ci
 #
 #   scripts/disk-hygiene.sh            # report: every place VL work grows, with sizes
 #   scripts/disk-hygiene.sh --check    # one line; exit 1 when the total is over $VL_DISK_BUDGET_GB
