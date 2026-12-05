@@ -328,7 +328,7 @@ Facts that constrain the design, each verified this session:
 
    - **`toString` is not a builtin at all any more.** It is `std:fmt`'s export, reached by
      `import { toString } from "std:fmt"`; the ambient builtin is retired and its name
-     transferred (owner ruling, `DECISIONS.md`; the measurement trail is `std/fmt.vl`'s
+     transferred (owner ruling, [spec STD2.3](spec/std.md#std2-3); the measurement trail is `std/fmt.vl`'s
      header). An unimported `toString(5)` now refuses with a note naming the import line
      **(RUN 2026-09-01)**. ~~accepts only `i32 | boolean`~~ its domain is
      **`i32 | i64 | boolean | f64`** — a strict superset of what the builtin served.
@@ -372,7 +372,7 @@ Facts that constrain the design, each verified this session:
      which also spans lines (2026-09-06), so the JSON spellings below need no delimiter
      change and their bare braces stay data. Anywhere below that reasons about hand-built strings
      being quadratic or awkward, interpolation is now the spelling — and the absolute binding
-     (`DECISIONS.md`, "A template literal's stringifier is bound ABSOLUTELY") is the precedent
+     ([spec L7.3a](spec/lexical.md#l7-3a)) is the precedent
      OQ-1 leans on.
 7. **i64 is a real 64-bit integer end to end.** `9007199254740993` (2^53 + 1) prints
    exactly **(RUN 2026-09-01)** — so any format that funnels numbers through an f64, JSON
@@ -1121,7 +1121,7 @@ Staged, sized honestly:
   **`parseI64` / `parseI32` LANDED 2026-09-01**, closing the other half of stage 0's
   remainder — and they landed INDEPENDENTLY of decision B. Decision B was RULED the same
   day (OQ-9: `i64` is ALWAYS a JSON number; `docs/internals/serde-critique-synthesis.md`
-  §"Decisions that are the owner's", DECISIONS.md), but the ruling is not what admitted
+  §"Decisions that are the owner's"), but the ruling is not what admitted
   these two: the recommendation's own clause did — needed "regardless … by every option", since until
   they landed the only text→number path was the `parseF64` funnel, which cannot be exact
   wherever the integer is not representable as a double
@@ -1586,8 +1586,8 @@ one"), never a std file.
 - **S2 — `i32` / `i64` fields accept an INTEGRAL, IN-RANGE number and nothing else.**
   `8080` reads into `port: i32`; `80.5`, `3e9`, `NaN` do not match. This is exactly the
   exact-`as` rule the owner ruled for `json-design.md` §6 question 2 on 2026-09-02 (a numeric
-  `as` to an integer target succeeds iff exactly representable — DECISIONS.md §"Numeric `as`
-  to an INTEGER target is exact-or-fail under the trio"), so the two land on one definition:
+  `as` to an integer target succeeds iff exactly representable —
+  [spec E8.1](spec/expressions.md#e8-1)), so the two land on one definition:
   an `i32` field under the walk matches iff `v as? i32` would be non-null. Recommend: exact-or-fail; a consumer that wants truncation declares `f64`
   and truncates in VL, where the loss is spelled.
 - **S3 — an ABSENT key matches a `T | null` field and reads as `null`. RULED (owner,
@@ -1808,7 +1808,7 @@ Recorded. `serialize<T>`/`deserialize<T>` as ambient compiler builtins is OFF th
 and the ruling is consistent with the day's other one: the ambient `toString` builtin was
 retired the same day and its name given to `std:fmt`'s export, on the argument that there
 should be exactly one of a name and it should live at the std surface, reached by an
-ordinary import (`DECISIONS.md`; `std/fmt.vl`'s header carries the measurement trail). A
+ordinary import ([spec STD2.3](spec/std.md#std2-3); `std/fmt.vl`'s header carries the measurement trail). A
 serde builtin would have re-created the thing that was just removed.
 
 **What is still open is the sub-choice**, and it is real because "no builtin" does not by
@@ -1832,8 +1832,8 @@ import, so it reads exactly like `toString` or `encodeBase64`; the emitter recog
 bound symbol and generates the per-shape walk in place of an ordinary call. *For:* **the
 precedent exists and shipped this week.** An interpolation hole binds ABSOLUTELY to
 std's renderer through one constant, `TPL_RENDER_EXPORT` in `driver.vl`, with the module
-merge rewriting an unspellable name onto the merged symbol (`DECISIONS.md`, "A template
-literal's stringifier is bound ABSOLUTELY"; `docs/constraints-design.md` §1). That is the
+merge rewriting an unspellable name onto the merged symbol ([spec
+L7.3a](spec/lexical.md#l7-3a); `docs/constraints-design.md` §1). That is the
 same mechanism this needs, already built and already reasoned about — a compiler-known std
 symbol, not an ambient name. It keeps the surface at the std tier where the owner's ruling
 puts it, it costs no new syntax, it is namespaced (a program that never imports `std:serde`
@@ -2807,7 +2807,7 @@ encodings and field-name sorting (`docs/guide/unions.md`), string internals
 webcraft's snapshot placement (`docs/webcraft-requirements.md`), the canon
 spelling-dependence finding (B229, `docs/internals/destringify-types-program.md`), the
 constraints ruling (`docs/constraints-design.md`), the template-literal absolute binding and
-the `toString` rename (`DECISIONS.md`, `std/fmt.vl`'s header), all external format and
+the `toString` rename ([spec L7.3a](spec/lexical.md#l7-3a), [STD2.3](spec/std.md#std2-3), `std/fmt.vl`'s header), all external format and
 engine-capability claims (spec knowledge as of writing; the wasmtime/Wizer capability
 statements should be re-verified before anything is scheduled against them).
 

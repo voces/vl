@@ -139,7 +139,7 @@ of ids converts" one delivery position per PR over seven more (#10976–#11052) 
 - **L2 S3.4d** (the check's arrow facts reach every set, then `fnTagRedecide` is deleted) closes
   F1a's late decision: partly. It removes decider 2. It keeps storage as a side fact per
   (key, parameter) beside the type, so deciders 1, 3 and 4 remain, and F1b and F1c with them.
-- **The four layers.** DECISIONS.md on master has no section titled "Delivery after I8: four
+- **The four layers.** The decision log on master has no section titled "Delivery after I8: four
   layers" **[ran, grep]**. The four rulings it refers to are "One structural converter,
   `irConvert`", "A value's IR rep follows its storage", "A generic call's instance follows the
   rep its argument is built at" and "A fresh binding is built at the one destination type its
@@ -255,8 +255,7 @@ Each sketch is at the level of L2's §2: the one fact, who decides it, when, and
 
 - **The one fact.** `fnRep(class)`: for each equivalence class of function-holding places, one
   of `Direct(f)`, `Tag(members)`, `Closure(sig)`, or `Bundle(sig…)` for a class used at several
-  signatures (today's bundle record, DECISIONS "A maker's returned hole lambda held at two
-  signatures…").
+  signatures (today's bundle record).
 - **Who decides.** One pass, `ir_fnrep`, after every function's IR is built (review item 6) and
   before any is lowered.
 - **How.** The builder gives every function value one abstract rep, `RFn(sig)`, and decides
@@ -280,7 +279,7 @@ Each sketch is at the level of L2's §2: the one fact, who decides it, when, and
   takes that to its end and removes storage from the instance key as well.
 - **Deletes.** `fnTagRedecide` and the round loop in `elabPrepare`; `fnTagDecide`'s storage
   half and most of `check_fn_tag.vl`; the `elabMint*` and `mint*Note` producers; the `fva*`
-  adapters; `recFreshConvert*`'s id arms; mono's `monoCell*` storage arms; the DECISIONS
+  adapters; `recFreshConvert*`'s id arms; mono's `monoCell*` storage arms; the ruling
   sections on tag retries, eta re-checks and late deciders (about 15 since 2026-11-16).
 
 ### 4.2 INST: an instance is a substitution
@@ -376,7 +375,7 @@ closes and the runs it moves.
 | | R2 lowering reads `fnRep(class)`; builder emits `RFn` | **F1b (18), most of F1c (29)** | the open F1b/F1c rows run; `distilled/named/` sets for d3204, d17997; fuel within the +1% rule or a ledger line | `recFreshConvert*` id arms, `fva*` adapters, `monoCell*` storage arms |
 | | R3 delete the late decision | **F1a (24)** | the 13 F1a pins still run; late demands and late tag rows at 0 with the baselines deleted | `fnTagRedecide`, the 16-round loop, `elabMint*`, `mint*Note`, `late-tags-baseline.txt` |
 | | R3's deletion is **parked** behind INST B2 (218 programs) and I3-1's scheme key (30) (coordinator ruling, 2026-12-04) | | at master `182434809`, the late round switched off made 300 `@run` programs differ: 292 loud, 8 wrong or trapping (pinned as `distilled/named/late_round_*`). Mono runs before `buildCodePayload`, and it reads the late round's tagged set types and minted keys, so FNREP's decision cannot replace the round | |
-| | R4 delete the check's storage decision | | `check_fn_tag.vl` under 1,500 lines | `fnTagDecide`'s storage half, ~15 DECISIONS sections |
+| | R4 delete the check's storage decision | | `check_fn_tag.vl` under 1,500 lines | `fnTagDecide`'s storage half, ~15 ruling sections |
 | **3. L2** (CENSUS) | S3.4d **without** its storage half (types and arrow facts only), S3.4e, S4, then S5 one judge family per PR | the hole half of **F2**; the typed half of F1c | L2 §6.1's 13 open rows; the 224 hole and inferred matrices | the `hole*` judges, `callFtyPinCstrs`'s fixed steps, `paramSolveProbe`, `cstrProbe` |
 | **4. INST** (COV-CALL, after P4) | I1 one reader `tyAt(node, inst)` over today's producers, identical | | 0 disagreements against P4's census outside its named population | 81 `isVarTyIxOf` sites, the `nodeTyInstEnter` global |
 | | I2 declared `<T>` generics by substitution (no L2 dependency) | **F2's generic half** | `mono-tyaram-grid.sh`; D18003, D18037, D18020, D18028 | clone and re-check for `<T>` |
@@ -449,7 +448,7 @@ and, for F1 and F2, is filed parked against its step unless it is clause 1.
 | INST I3 | polymorphic recursion through an un-annotated function (L2 choice 3); programs whose instance re-check found a type the template cannot express | P4 names them before any code moves; an inexpressible type is a missing bound kind and goes to L2 |
 | STACK K1 | none in behaviour; fuel and seed size rise until K2 | K1 lands behind a flag, default off, so the fuel gate is not spent; K2 flips it |
 | UNION | layouts move for every record in a union | its own design's staging; `rep-fuzz-check.sh` is mandatory |
-| BUILT B1 | a stamp some reader depended on that the type does not carry. Measured 2026-12-01 (I8-PREP), each foldable `repStamp` site folded alone: 7 moved nothing, of which B1a folds 5 (a null site and a record-literal site stay stamps). The rest are named: (a) an instance's adoption written into the template column every instance shares waits on INST; (b) a `null`'s built type is `null`, a rep fact by ruling (DECISIONS.md); (c) function values, and records at a destination, wait on FNREP R2 (D18077, D18243) | I1's single reader makes the stamp's readers countable; a stamp's presence is read as "adopted at a destination" (24 `nodeRepStamped` callers), so a site's readers move to that fact before its stamp is deleted (B1b) |
+| BUILT B1 | a stamp some reader depended on that the type does not carry. Measured 2026-12-01 (I8-PREP), each foldable `repStamp` site folded alone: 7 moved nothing, of which B1a folds 5 (a null site and a record-literal site stay stamps). The rest are named: (a) an instance's adoption written into the template column every instance shares waits on INST; (b) a `null`'s built type is `null`, a rep fact by ruling ([`built-ty`](../architecture/proposals/built-ty.md#interface)); (c) function values, and records at a destination, wait on FNREP R2 (D18077, D18243) | I1's single reader makes the stamp's readers countable; a stamp's presence is read as "adopted at a destination" (24 `nodeRepStamped` callers), so a site's readers move to that fact before its stamp is deleted (B1b) |
 | all | two lanes editing `emit_elab.vl`, the hottest file | P1's freeze is what makes lanes 2, 3 and 4 able to share it: with no new arms, their edits are deletions |
 
 Every step keeps the standing vetoes: a `runs` cell lost, a new compiler trap, a corpus module

@@ -79,7 +79,7 @@ kind code, to express something the operand does not need to carry.
 
 *Amended 2026-10-03 and 2026-10-04 (owner rulings U1–U4):* VL adds `u32` and `u64` as value
 types, and the type picks the unsigned operation. `divU`, `remU`, `ltU` and `>>>` stay, for `i32`
-and `i64` operands. See DECISIONS.md §"`u32` and `u64` are value types" and
+and `i64` operands. See [spec T1.1](../spec/types.md#t1-1) and
 [unsigned-types-design.md](unsigned-types-design.md).
 
 ## Shadowing

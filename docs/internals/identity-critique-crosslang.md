@@ -205,7 +205,7 @@ it is a strict gain, and the clearest independent motivation for the operator in
 
 ### 10 — A15's wording for function equality does not match the measured behaviour. *(low)*
 
-`DECISIONS.md` A15 says function-valued fields compare "by reference (same function + same
+A15 says function-valued fields compare "by reference (same function + same
 captured env)". Measured **(RUN 2026-09-01)**: for `function mk(n: i32) { return (x: i32) => x + n }`,
 `mk(1) == mk(1)` is **`false`** — same code, equal captured environment, two closure
 allocations. It is allocation identity, not "same function + same env". (`const c = a; a == c`

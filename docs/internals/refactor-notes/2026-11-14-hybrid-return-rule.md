@@ -6,7 +6,7 @@ Lane D. Owner ruling, 2026-11-14:
 3. A function's block body (`function f() { … }`, `(x) => { … }`) returns a value only through
    `return`. With no `return expr`, it returns nothing.
 
-Recorded in DECISIONS.md, "A function's block body returns a value only through `return`" (#8139),
+Recorded in [spec E13.1](../../spec/expressions.md#e13-1) (#8139),
 with lane O's interaction: falling off the end of a body whose declared type admits `null`
 returns `null`. This settles `open-rulings.md` §`bare-block-as-expression`: a trailing bare block
 is a statement. D3477 closes as DESIGN. Nothing is built yet; this note comes before code.
@@ -43,10 +43,10 @@ alone.
 | `function f() { x: 3 }` **[A1]** | a block body: `x: 3` is not a statement, so it is refused, and the record is `return { x: 3 }` |
 
 Three consequences:
-- **The void-context discard rule** (DECISIONS 2026-08-31, "VOID CONTEXTS DISCARD IMPLICIT TAIL
+- **The void-context discard rule** (2026-08-31, "VOID CONTEXTS DISCARD IMPLICIT TAIL
   VALUES") becomes moot. A block body never has a tail value to discard. Its `return expr`
   half stands unchanged.
-- **"Assignment is an expression yielding its right-hand side"** (DECISIONS) keeps the
+- **"Assignment is an expression yielding its right-hand side"** ([spec E7.1](../../spec/expressions.md#e7-1)) keeps the
   expression. Its example "a function whose trailing statement is an assignment returns the
   assigned value" becomes `return count = count + 1`.
 - **"AN ELSE-LESS `if` THAT ENDS AN ARM IS A VALUE"** (2026-09-22) now applies only in value
@@ -111,7 +111,7 @@ census below used the same rule. It is idempotent by construction, since a tail 
   - every `tests/cases` expectation is unchanged;
   - regress, the capability matrix and the probes are unchanged.
 - **Code samples in docs.** The rule also respells ` ```vl ` fences and filed `Repro:` blocks.
-  DECISIONS' own L2 example, `function add<U>(a: U, b: f64) { a + b }`, is a block body with a
+  The L2 ruling's own example, `function add<U>(a: U, b: f64) { a + b }`, is a block body with a
   value tail, so it becomes `{ return a + b }`. Fences go through the same lint as a file. The
   witness check grades the rows; `vl_doc_script_paths_test` already walks every `.md`.
 - **As landed**, the codemod was a whole-tree `--migrate-return` mode on a pre-fold seed. The

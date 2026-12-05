@@ -544,7 +544,7 @@ The boundaries, and why each is where it is:
 
 **std ships INSIDE the binary, a pin is one file, and every on-disk copy is a
 DEVELOPMENT override that is explicit and announced.** (Owner question 2026-09-03;
-DECISIONS.md §"std ships inside the binary"; rows D1573 and D1574.)
+[spec STD2.2](../spec/std.md#std2-2); rows D1573 and D1574.)
 
 Resolution, first hit wins:
 
@@ -992,7 +992,7 @@ default build by geometric mean over the 47 benchmarks, but `-O` is more than 10
 faster. The rungs are not sold as speed rungs until that row closes.
 
 `-O3` is a PROFILE, not a level passed through — its load-bearing member,
-`--closed-world`, is a claim about the module boundary (scalar-only, DECISIONS H6)
+`--closed-world`, is a claim about the module boundary (scalar-only, [spec M2.5](../spec/modules.md#m2-5))
 rather than an optimization level, and the level itself is measurably not the
 lever. What it buys, what each flag is worth, and the two scratch shapes that do
 NOT melt: `docs/internals/opt-profile-design.md`.

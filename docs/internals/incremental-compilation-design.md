@@ -380,7 +380,7 @@ the same under `rules.test.vl` as under `beast.test.vl`.
 | lex | the module's bytes | yes | **yes**, and already reused within one instance (`modCache*`, `driver.vl:558–636`; the LSP's `modCommitCached`, 3095) |
 | parse | the module's tokens | **the image is** (S5's second step): its node, token and spelling indices are offset by earlier modules in the one shared arena, and the parse image rebases them on the module's own start | the image is, and a reused instance replays it (S5's third step, `compiler/parse_bank.vl`). `compiler/parse_image.vl`; `tests/vl_parse_image_stable_test.ts` and `tests/vl_parse_replay_test.ts` hold it |
 | order + rename | the order: the whole graph; the rename: M's key and the set of keys | **the rename, yes** (S5's first step); the order, no | the rename only. `$mN` was the discovery position, so an import added above M renamed everything in M. N is now a 31-bit FNV-1a hash of M's normalised key, written in decimal: a `std:` key as written, otherwise the path relative to the cwd the host stages, or absolute when M lies outside it. When two keys collide, the one that sorts later is salted until unique, so the id depends only on the SET of keys. Digits keep every `$m\d+` demangler working. `tests/vl_module_id_stable_test.ts` holds it |
-| checker: exported `let` inference | M + its imports | **yes, by rule**: "an exported `let` is typed only by its own module's uses; an importer's use is an ordinary use" (DECISIONS.md, the B′+C literal-binding entry). Probe below. | yes, after rename and arena are fixed |
+| checker: exported `let` inference | M + its imports | **yes, by rule**: "an exported `let` is typed only by its own module's uses; an importer's use is an ordinary use" ([spec T2.5](../spec/types.md#t2-5)). Probe below. | yes, after rename and arena are fixed |
 | checker: un-annotated `const` | each use site | yes: typed per use, "no cross-module effect" (same entry) | yes |
 | checker: record adoption | **the importers' deliveries** | **no**. Probe below. | ruled (Q1, B): adoption crosses the boundary, so M's result is keyed on its importers' deliveries |
 | checker: a generic's body | each instance's arguments | diagnostics land at the importer's call site | the generic's BODY is part of M's interface (GHC's unfoldings) |
@@ -2408,8 +2408,8 @@ caller that reads rows from a served check would need the rows banked with the m
 ### Owner questions
 
 Each question lists options with code and a recommendation. None is decided here.
-Q1 has since been ruled (B) by the owner, 2026-10-07: DECISIONS.md §"Record adoption
-crosses module boundaries".
+Q1 has since been ruled (B) by the owner, 2026-10-07: record adoption
+crosses module boundaries.
 
 **Q1. Should record adoption stop at a module boundary, as literal-binding inference does?**
 
@@ -2488,8 +2488,8 @@ vl watch test src/          # (B) a wrapper command
 - C is a fine interim: with S1, an external watcher already gets the whole S3 win except warm
   instances. S3 can therefore wait for a consumer to ask.
 
-Q4 has since been ruled (A) by the owner, 2026-10-17: DECISIONS.md §"Exported signatures
-are not frozen at the module boundary".
+Q4 has since been ruled (A) by the owner, 2026-10-17: exported signatures
+are not frozen at the module boundary.
 
 **Q4. Should an exported function's signature be frozen at the module boundary?**
 

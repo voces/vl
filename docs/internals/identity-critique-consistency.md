@@ -8,7 +8,7 @@ where the rep is the claim. This angle does not price the feature; see the closi
 ## Verdict — **yes with changes**, and two of them are blocking
 
 The shape is right and lands where VL's own rulings point: `is` is taken by narrowing so the
-operator needs its own spelling (`DECISIONS.md:836`); `==` is *not* overloadable, so `===` is
+operator needs its own spelling; `==` is *not* overloadable, so `===` is
 not a second escape hatch but the only user-visible identity there will ever be; and two names
 rather than a mode parameter is what the std rubric asks for (`docs/internals/std-api-review.md:64`).
 But **P1's central claim — "`a === b` is one `ref.eq`" — is false for two of the reps P1
@@ -105,10 +105,10 @@ function field passes that gate by design.
 keying by name**, with the reason (no identity hash) in the message. "One mechanism, two
 customers" is the claim to drop: serde's walk has no such constraint.
 
-## F4 — HIGH. The serial field takes the dedup opt-out seam DECISIONS reserved for opaque types, and the alias ruling makes it contagious
+## F4 — HIGH. The serial field takes the dedup opt-out seam A14 reserved for opaque types, and the alias ruling makes it contagious
 
 **Proposal (P4):** a hidden serial field on "exactly the struct types that are identity-keyed
-somewhere in the program … zero for every other type." **Three rulings, all `DECISIONS.md`:**
+somewhere in the program … zero for every other type." **Three rulings:**
 * `:1242` — *"A14 forward-compat: a future nominal/opaque type opts OUT of dedup by injecting its
   nominal identity into `repCanonKey`, giving it a unique key and a private heap type."* That is
   the seam P4 is standing on, unnamed.
@@ -160,7 +160,7 @@ saying `===` is not the substitute for it, plus F5's §VL.7 caveat.
 
 ## F7 — MEDIUM. A15's own paragraph is half stale, and §5 proposes to edit it
 
-`DECISIONS.md:835` still reads *"A custom `==` overrides. (A15)"*. Measured (RUN 2026-09-01):
+A15's paragraph still reads *"A custom `==` overrides. (A15)"*. Measured (RUN 2026-09-01):
 `function "=="(self: Circle, other: Circle): boolean { true }` is now a **parse error** — ``  `==`
 is not overloadable — every type compares structurally, and a `function "=="` declaration would
 be ignored``. Graduated as `tests/cases/objects/error-equality-not-overloadable.vl` from
@@ -217,7 +217,7 @@ supported yet — `Map`/`Set` keys must be `string` or `i32` `` (RUN). The shape
 spelling, em-dash cause, imperative remedy. The proposal's ``=== compares identity, and `i32` has
 none — use `==` `` fits it.
 
-Two corrections. (a) `DECISIONS.md:814`–`:825` rules that *"a message must render the spelling
+Two corrections. (a) The spelling ruling says that *"a message must render the spelling
 the user WROTE at that position"* — so under `type Id = new i32` the message must say `Id`, not
 the erased base, and §4.4's newtype answer routes straight through that erasure. Add a fixture
 with a newtype operand. (b) P1's `null === null` is **new capability**, not carry-over:
@@ -242,7 +242,7 @@ container's header, next to the liveness note §4.6 already asks for.
 
 * **Whether `===` is a good idea for humans.** The JS-reflex argument in §3, the Swift/Kotlin
   precedent, and `identical(a, b)` vs `===` are a cross-language/ergonomics judgement. This
-  angle only establishes that the *spelling* is unblocked (`is` is taken, `DECISIONS.md:836`)
+  angle only establishes that the *spelling* is unblocked (`is` is taken)
   and that `==` cannot be overloaded to mean it.
 * **The cost of the serial.** One field plus one counter increment per allocation of an
   identity-keyed type — and, per F4, per allocation of everything that dedups onto it — is a
