@@ -29,8 +29,11 @@ until something may change what it observed. At each call while a narrowing is l
 asks `compiler/check_narrow_flow.vl:callMayWrite` for the narrowed place: a `const` is never
 reassigned; a path asks whether the call can write through it; a bare binding asks whether any
 function the call may run assigns it (`compiler/check_narrow_paths.vl:crCallReaches`). A yes
-retires the narrowing after the open statement, so later reads see the declared type. An
-unresolved callee keeps the refusal rather than guessing.
+retires the narrowing at the call: a read later in the same statement is refused, naming the
+call, and later statements read the declared type. An unresolved callee keeps the refusal
+rather than guessing. A module `let` is narrowed by its initializer, so each later call must ask
+whether it may write the cell, which takes one linear writer analysis of the module; a `const` is
+never narrowed this way and pays nothing.
 
 **Deliveries of a narrowed value.** A value narrowed by `is` fits its narrowed type only by its
 current contents, so delivering it at that type is refused only when a later write through its

@@ -180,8 +180,8 @@ host does precisely this with `captureCollector` while compiling the body
 
 ### 3.2 Recommended representation: `call_ref` + a typed-funcref closure struct (NOT a table)
 
-> **SUPERSEDED BY MEASUREMENT — the emitter now uses a table + `call_indirect`.** Two of
-> this section's load-bearing predictions were measured and are false. (a) *"On perf and
+> **The emitter uses a table + `call_indirect`, not this section's recommendation.** Two of
+> its load-bearing predictions measured false. (a) *"On perf and
 > size the two are ~neutral"*: in wasmtime a `funcref` cannot live in the GC heap as a
 > pointer, so reading the `code` field is not a load but the builtin host call
 > `get_interned_func_ref` — **8.4 ns against ~0.15 ns for any other field of the same

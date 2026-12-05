@@ -15,12 +15,17 @@ Two writers disagreeing on the type a value was built at, so a delivery converts
 ## Interface
 
 - **Producer:** [`assign`](assign.md)'s `deliver` verdict `adopt`: a fresh binding is built at
-  the one destination type its uses name, written as the node's type, not a stamp beside it.
+  the one destination type its uses name, written as the node's type, not a stamp beside it. A
+  `null` keeps type `null` as its built type and takes only its rep from the destination, because
+  lowering needs the type to know the value is a null; a null's type and rep differ by design.
 - **Comparison operands:** `==` and `!=` are a symmetric delivery position; a fresh-literal operand
   adopts the other operand's type, so both reach the compare at one rep.
 - **Readers:** the rep producer (`compiler/emit_rep.vl:repOfTy`), every IR delivery through
   `compiler/ir_build.vl:irConvert`, and the verifier's move rule. The rep half is
-  [`rep`](../rep/README.md).
+  [`rep`](../rep/README.md). Every delivery site converts through the one structural converter,
+  `irConvert`, because the argument, return and tail coercions are one conversion recursing through
+  containers (closure openness, element widening, record row, nullable or box wrapping); built per
+  site they would be copies of one walk.
 
 ## How it would be built
 
