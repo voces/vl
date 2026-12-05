@@ -4,6 +4,7 @@
 # is a commit whose subject starts `D<id>:` or names `closes D<id>`. A revert that no longer
 # applies grades nothing, so the list is regenerated rather than kept.
 # Kind: generator
+# Run by hand: before a kill-matrix run (run.sh); its output, mutants/reverts.txt, is committed.
 #
 #   scripts/kill-matrix/regen-reverts.sh [SINCE]     # SINCE: a date or a commit, for git log
 set -eu

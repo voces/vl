@@ -2,6 +2,7 @@
 // literal in a float context is the value its digits spell, rounded to the float. One program per
 // literal × position; a `.want` beside each holds the oracle's answer under the rule.
 // Kind: oracle
+// Run by hand: when the T2.3 float-context rule or its lowering changes; usage below.
 //
 //   node scripts/oracle/radix-float-grid.ts <out-dir>
 //   vl run --batch --out-dir <outs> <out-dir>/*.vl && node scripts/oracle/oracle.ts diff <out-dir> <outs>

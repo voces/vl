@@ -96,8 +96,9 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - A class with a member that has no instance at one of its call signatures is held, because
   instances are not yet demanded for the class's signatures.
 - No trap stub exists for a member and signature pair the checker never validated.
-- The checker's set judges refuse from check-time set facts that no class analysis feeds; whether
-  the class analysis also runs at check is unruled.
+- The checker's set judges refuse from check-time set facts that no class analysis feeds. The
+  check-time classes are [`place-sig`](../proposals/place-sig.md), built on the union-find this
+  analysis shares; storage stays this mechanism's decision.
 
 ## Detail
 
