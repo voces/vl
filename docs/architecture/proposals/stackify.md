@@ -28,8 +28,9 @@ Operands evaluated in a different order from the source, or a lowering that cann
   No mark asks for a local the lowering would refuse.
 - **Rules the producer applies:** a node that consumes the pending run reads every value in it,
   or the one it does not read takes a local (`compiler/ir_stackify.vl:skConsume`, a body's end
-  included); a value staged for an operand written after its reader's constant operand takes a
-  local (`compiler/ir_stackify.vl:skTakeOrder`).
+  included); a reader takes the values staged for it in their stack order before it writes
+  anything else, so one it takes after a constant or a local's read, or below one it took
+  already, takes a local (`compiler/ir_stackify.vl:skTakeOrder`).
 - **Reader:** `compiler/ir_lower.vl`. It stages the per-node roots (`compiler/ir_lower.vl:stageLeadOf`),
   writes a local-marked temp at its `let`, and spills a spill-marked one where it stages. A
   mismatch between its pending run and the marks is an internal compiler error, not a refusal.
@@ -60,9 +61,10 @@ makes, and names the step that deletes it.
 - **A list push reads its value first.** `compiler/ir_stackify.vl:skPushReads` restates that a
   push may read its value before its receiver. Deleted when a push reads its receiver first, which
   is source order.
-- **The constant-leading-operand rule.** `compiler/ir_stackify.vl:skTakeOrder` models only
-  constant leading operands, because a variable receiver is read where its plan wants it. Deleted
-  by strict ANF.
+- **The take-order rule.** `compiler/ir_stackify.vl:skTakeOrder` counts constants and local
+  reads as writes above the stack, not variable reads, because a variable receiver is read where
+  its plan wants it; and `compiler/ir_stackify.vl:skWrites` restates that a record literal writes
+  its fields in its layout's order (`compiler/ir_lower.vl:makeRec`). Deleted by strict ANF.
 - **An after-effects value's effects sit above their own floor.** `compiler/ir_stackify.vl:skFloorReads`
   restates that `compiler/ir_lower.vl:rhs` writes each effect of an `RAfterEffects` above a fresh
   floor, so a value staged below one that the effect reads takes a local. A floor rule in the

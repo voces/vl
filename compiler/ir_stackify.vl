@@ -14,6 +14,7 @@ import {
   Opnd,
   RAfterEffects,
   RListPush,
+  RMakeRec,
   RRawOp,
   RStashSet,
   RTagStash,
@@ -83,7 +84,7 @@ export function stackifyMarks(
   let anyTemp = false
   for n in f.irNodes {
     if n is SLet && n.lDst >= 0 && n.lDst < ops.length {
-      ops[n.lDst] = irRhsOpnds(n.lRhs)
+      ops[n.lDst] = skWrites(n.lRhs)
       has[n.lDst] = true
       anyTemp = true
     }
@@ -364,30 +365,30 @@ function skNode(w: SkWalk, st: SkStack, id: i32, pending: i32[], armOut: i32) {
       const r = n.efRhs
       skPushReads(w, r, pending)
       skFloorReads(w, r)
-      const reads = irRhsOpnds(r)
-      skTakeOrder(w, reads)
+      const reads = skWrites(r)
+      skTakeOrder(w, reads, pending)
       const cs: Opnd[] = if r is RTagStash { [r.tgsV] } else if r is RStashSet { [r.ssV] } else if r is RUnionStage { [r.usV] } else { SK_NO_OPS }
       skStore(w, id, cs, reads, pending)
     }
     SAssign => {
       const src = [n.asSrc]
-      skTakeOrder(w, src)
+      skTakeOrder(w, src, pending)
       const cs = if armOut >= 0 && n.asDst == armOut { SK_NO_OPS } else { src }
       skStore(w, id, cs, src, pending)
     }
     SGlobalSet => {
       const src = [n.gsSrc]
-      skTakeOrder(w, src)
+      skTakeOrder(w, src, pending)
       skStore(w, id, src, src, pending)
     }
     SSetField => {
       const ops = [n.sfV, n.sfSrc]
-      skTakeOrder(w, ops)
+      skTakeOrder(w, ops, pending)
       skStore(w, id, ops, ops, pending)
     }
     SListSet => {
       const ops = [n.lsV, n.lsIx, n.lsSrc]
-      skTakeOrder(w, ops)
+      skTakeOrder(w, ops, pending)
       skStore(w, id, ops, ops, pending)
     }
     SSwitch => {
@@ -399,26 +400,26 @@ function skNode(w: SkWalk, st: SkStack, id: i32, pending: i32[], armOut: i32) {
     SBoundsCheck => {}
     SBr => {
       const ops = [n.brVal]
-      skTakeOrder(w, ops)
+      skTakeOrder(w, ops, pending)
       skConsume(w, ops, pending)
     }
     SCellSet => {
       const ops = [n.csCell, n.csSrc]
-      skTakeOrder(w, ops)
+      skTakeOrder(w, ops, pending)
       skConsume(w, ops, pending)
     }
     SDrop => {
       const ops = [n.dpV]
-      skTakeOrder(w, ops)
+      skTakeOrder(w, ops, pending)
       skConsume(w, ops, pending)
     }
     SRawOp => {
-      skTakeOrder(w, n.srArgs)
+      skTakeOrder(w, n.srArgs, pending)
       skConsume(w, n.srArgs, pending)
     }
     SReturn => {
       const ops = [n.rtV]
-      skTakeOrder(w, ops)
+      skTakeOrder(w, ops, pending)
       skConsume(w, ops, pending)
     }
     SArmWrite => {
@@ -470,16 +471,54 @@ function skFloorReads(w: SkWalk, r: Rhs) {
   return 0
 }
 
-// A reader writes its leading constant operands (an immediate, a string) before
-// the operands after them; a value staged for one of those later operands would sit below the
-// leaves, so it waits in a local instead (a staged temp spills, an out takes a local).
-function skTakeOrder(w: SkWalk, ops: Opnd[]) {
-  let leaf = false
-  for o in ops {
-    if leaf { skSpillIn(w, o) }
-    if skLeaf(o) { leaf = true }
+// A reader takes the values staged for it bottom first, before it writes anything else: one it
+// takes after a constant leaf (an immediate, a string) or a value read from a local, or below one
+// it took already, waits in a local instead (a staged temp spills, an out takes a local).
+function skTakeOrder(w: SkWalk, ops: Opnd[], pending: i32[]) {
+  const t: SkTake = { tkAbove: false, tkAt: -1 }
+  for o in ops { skTakeIn(w, o, pending, t) }
+  return 0
+}
+
+// A reader's progress through its writes: whether it wrote a value above the stack, and the
+// highest position in the pending run of a staged value it took.
+type SkTake = { tkAbove: boolean, tkAt: i32 }
+
+// `skTakeOrder` over operand `o`, through the temps it writes at their use.
+function skTakeIn(w: SkWalk, o: Opnd, pending: i32[], t: SkTake) {
+  if skLeaf(o) {
+    t.tkAbove = true
+    return 0
+  }
+  if !(o is OVar) || o.ov < 0 || o.ov >= w.kwMark.length { return 0 }
+  const m = w.kwMark[o.ov]
+  if m == STK_STACK {
+    let at = 0
+    while at < pending.length && pending[at] != o.ov { at = at + 1 }
+    if t.tkAbove || at < t.tkAt {
+      skSpill(w, o.ov)
+      t.tkAbove = true
+    } else if at < pending.length {
+      t.tkAt = at
+    }
+  } else if m == STK_LOCAL || m == STK_SPILL {
+    t.tkAbove = true
+  } else if m == STK_AT_USE && w.kwHas[o.ov] && !w.kwStaged[o.ov] {
+    for x in w.kwOps[o.ov] { skTakeIn(w, x, pending, t) }
   }
   return 0
+}
+
+// The operands `r` reads, in the order its lowering writes them: a record literal's fields in its
+// layout's order, or, under the order stash, in source order.
+function skWrites(r: Rhs): Opnd[] {
+  if !(r is RMakeRec) || r.mrSet { return irRhsOpnds(r) }
+  const order = if r.mrSrc.length > 0 { r.mrSrc } else { r.mrLayout }
+  const out: Opnd[] = []
+  for k in order {
+    if k >= 0 && k < r.mrFields.length { out.push(r.mrFields[k]) }
+  }
+  return if out.length == r.mrFields.length { out } else { irRhsOpnds(r) }
 }
 
 // Whether operand `o` is a constant leaf, written where the reader reads it: a variable's read
