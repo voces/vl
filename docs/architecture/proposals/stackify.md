@@ -63,6 +63,10 @@ makes, and names the step that deletes it.
 - **The constant-leading-operand rule.** `compiler/ir_stackify.vl:skTakeOrder` models only
   constant leading operands, because a variable receiver is read where its plan wants it. Deleted
   by strict ANF.
+- **An after-effects value's effects sit above their own floor.** `compiler/ir_stackify.vl:skFloorReads`
+  restates that `compiler/ir_lower.vl:rhs` writes each effect of an `RAfterEffects` above a fresh
+  floor, so a value staged below one that the effect reads takes a local. Deleted by strict ANF,
+  where each effect is its own `let`.
 - **The helper `br_if` shape.** `compiler/ir_stackify.vl:skNode` copies the lowering's
   `if c { br L }` peephole for helper bodies. Deleted by strict ANF.
 - **Helpers and constant expressions hold no temp locals.** `compiler/ir_lower.vl:markLocal`

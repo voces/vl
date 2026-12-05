@@ -12,6 +12,7 @@ import {
   OStr,
   OVar,
   Opnd,
+  RAfterEffects,
   RListPush,
   RRawOp,
   RStashSet,
@@ -301,6 +302,7 @@ function skNode(w: SkWalk, st: SkStack, id: i32, pending: i32[], armOut: i32) {
         return 0
       }
       skPushReads(w, r, pending)
+      skFloorReads(w, r)
       // Written at its `let`, it needs every temp pending there written already: each takes a
       // local too.
       if w.kwMark[v] == STK_LOCAL {
@@ -361,6 +363,7 @@ function skNode(w: SkWalk, st: SkStack, id: i32, pending: i32[], armOut: i32) {
     SEffect => {
       const r = n.efRhs
       skPushReads(w, r, pending)
+      skFloorReads(w, r)
       const reads = irRhsOpnds(r)
       skTakeOrder(w, reads)
       const cs: Opnd[] = if r is RTagStash { [r.tgsV] } else if r is RStashSet { [r.ssV] } else if r is RUnionStage { [r.usV] } else { SK_NO_OPS }
@@ -445,6 +448,19 @@ function skPushReads(w: SkWalk, r: Rhs, pending: i32[]) {
   for p in pending {
     if above && !w.kwHas[p] { skLocal(w, p) }
     if p == rv.ov { above = true }
+  }
+  return 0
+}
+
+// An after-effects value writes each effect not staged itself above a floor of its own, so
+// a value staged below it cannot be read there: each one an effect reads through the temps it
+// writes at their use waits in a local instead.
+function skFloorReads(w: SkWalk, r: Rhs) {
+  if !(r is RAfterEffects) { return 0 }
+  for e in r.aeEff {
+    if e is OVar && e.ov >= 0 && e.ov < w.kwMark.length && w.kwMark[e.ov] == STK_AT_USE {
+      for x in w.kwOps[e.ov] { skSpillIn(w, x) }
+    }
   }
   return 0
 }
