@@ -956,7 +956,9 @@ _(Consolidated from ROADMAP.md, 2026-06-05.)_
   special-cased, all three in the `Map` header: a struct key holding a NaN is inserted
   and never found (IEEE — Go's behaviour; JS `Map` and Java special-case it, VL keeps
   one relation); the hash folds `-0.0` into `0.0` so `0.0 == -0.0` finds its entry; a
-  key mutated after insertion is lost (Java's rule). **`IdentityMap<K, V>` /
+  key mutated after insertion is lost (Java's rule). **The NaN clause and its Go-camp parenthetical are superseded**: a float key compares by
+  SameValueZero (2026-12-02 ruling below, #11302), and the key relation is compositional for
+  every composite key (coordinator, 2026-12-05; the owner may overrule). **`IdentityMap<K, V>` /
   `IdentitySet<K>` are the identity-keyed containers** — separate concrete types with
   `Map`/`Set`'s whole surface, `K` = anything `===` accepts. `{[K]: V}` names the
   concrete map, not a capability (Q1, 2026-09-25, reversing C2), so a signature that
@@ -985,6 +987,9 @@ _(Consolidated from ROADMAP.md, 2026-06-05.)_
   exists to forbid. Escape hatches stay one token (`16777217.0`, or `as f32`), so
   the gate removes silence, not reach. Chosen over C/Rust's uniform
   context-typing, which loses the digit without a word. (webcraft P2)
+  **Reconfirmed by the owner 2026-12-05**, for an adopted float literal too (`[0.1, x]` with
+  `x: f32`): "we should hold the intention regardless; no one wants to type the actual nearest to
+  0.1 f32 literal". Spec: types.md T2.2.
 - **`let x = null` is a nullable hole, not the `null` type.** `null` is
   hole-bearing like `[]` (it inhabits every `T | null`), so its `T` is inferred
   from later usage and the initializer contributes the `| null`: `let x = null;
@@ -14816,6 +14821,12 @@ right) rep pair. A child pair calls its own `$eq`, so a recursive record termina
 
 ## A union is equatable when every member is; maps compare as key sets (owner rulings, 2026-12-04) — ISSUES-8
 
+The owner's words: "For maps I agree. == does not care about field order. === is for the literal
+same object in memory." and "Yes on unions of records." So `==` compares by value and ignores a
+map's insertion order (a map is a set of key-value pairs), and `===` is reference identity. This
+replaces the earlier position that a map has no defined value equality. The compiler still
+refuses `==` on maps (D18495). Spec: expressions.md E3.1.
+
 `isEquatable`'s union arm changes from "only a literal union's one cell" to "equatable when every
 member is", so a union of records compares. The equality generator compares two union values tag
 first (different tags are unequal), then recurses on the matching arm pair; a union against a
@@ -14850,6 +14861,45 @@ arm after `_` is still refused today (D18491).
 2026-12-05). It would silently absorb a member added to the type later, defeating the
 exhaustiveness check that would otherwise report the new member, as Rust's `unreachable_patterns`
 does for an arm after a catch-all. Today it is silent (D18509).
+
+## Operator admission: the ten spec cells (coordinator rulings, 2026-12-05)
+
+From ISSUES-9's op-admission design (`supports(ty, op)`), where the spec was silent or
+contradicted itself:
+
+1. A literal type, and a literal union of one base, admits exactly its base's operators, and
+   the result has the base type (types.md T3.7), except `==`/`!=` against a literal the type
+   cannot hold, which the owner's D2198 refuses ("A `const` literal is never compared with a
+   literal it cannot equal").
+2. Every numeric primitive renders in an interpolation hole, `f32` included (lexical.md L7.3a).
+3. Ordering is defined on two numbers, or two strings, literal strings and unions included
+   (expressions.md E3.3). Over a numeric union it dispatches per member pair, per the owner's
+   2026-09-30 ruling ("Runtime numbers of different types join as a union, and operators dispatch
+   per member"), and so does `==`; a pair that cannot meet refuses the operator. The first version
+   of this item refused `i64 | f64` outright, which contradicted that ruling; the coordinator
+   withdrew it (2026-12-05).
+4. `T | null` is a key when `T` is a key type (types.md T7.3). A float key (`f32` or `f64`)
+   compares by SameValueZero (2026-12-02, #11302, extended to `f32`), and a composite key compares
+   component by component by the key relation, so a record holding NaN is found: key equality is
+   compositional, one relation for every key type.
+5. Maps follow the owner's 2026-12-04 ruling above.
+6. A string's `.length`, `s[i]`, `slice`, `bytes()` and `cpLen()` (a built-in method) are stated
+   in the spec (types.md T1.7).
+7. `==` on functions is the owner's rule (2026-09-01, extended 2026-11-14 to every position,
+   D15975), not a ruling here; the spec states it (types.md T8.4).
+8. A set has no index; `==` on sets is order-insensitive, by the same reasoning as the owner's
+   map ruling; a set is a key when its element type is (types.md T7.2, T7.3).
+9. Every operator on `T | null` is refused until narrowed, except `==`, `!=`, `===`, `!==`,
+   `??`, `?.`, `is` and a cast (types.md T5.1).
+10. `boolean` and record keys are allowed; `u8` is not a key, being storage-only (types.md
+    T7.3, T1.3).
+
+## A float renders as the shortest decimal that reads back at its own width (coordinator ruling, 2026-12-05)
+
+A float renders, in an interpolation hole or through `print`, as the shortest decimal that reads
+back as the same value at its own width, so `0.1 as f32` prints `0.1`, not its `f64` widening
+`0.10000000149011612`. Prompted by the owner's `print(0.1 as f32)`. The compiler renders an `f32`
+at `f64` width today (D18496); the change is ISSUES-9's. Spec: lexical.md L7.3b.
 
 ## Function place classes are a check-time fact with one producer (`place-sig`) — FNREP-9
 

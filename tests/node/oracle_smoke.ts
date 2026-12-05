@@ -82,6 +82,12 @@ test("oracle: pinned regressions", () => {
     ["print(7 + 0xFFFFFFFF)", "6"],
     ["print(0x1_0000_0000)", "4294967296"],
     ["print(0.1 + 0.2)", "0.30000000000000004"], // E9.1: a float constant folds in IEEE
+    // Owner ruling A1: a lambda's braces holding a field list are an object; `{ x }` is `{ x: x }`
+    ["const mk = (x: i32) => { x }\nprint(mk(3).x)", "3"],
+    ["const mk = (x: i32) => { x, y: x + 1, }\nprint(mk(3).y)", "4"],
+    ["const f = (x: i32) => { print(x) }\nf(5)", "5"], // not a field list: a block
+    // `readonly` is contextual: a field may be named `readonly`
+    ["type R = { readonly: i32 }\nconst r: R = { readonly: 3 }\nprint(r.readonly)", "3"],
     ["print(1.5 % 0.1)", "0.09999999999999992"],
     ["print((1.5 % 0.1) / (2.5 % 0.1))", "1.0000000000000007"],
     // T2.3 (ruling 4.1, revised): a radix literal in a float context is its digits' value, rounded
