@@ -15263,9 +15263,12 @@ check's freshness question all read it; storage stays FNREP's emit-time decision
   (`ikCallKey`), the notion INST uses; an instance the check leaves open is not guessed, and what
   it is handed or returns is opaque.
 - A value no move gives a place is opaque, never empty, so a move the walker misses costs precision
-  and never correctness. A built-in's named slot reads and writes (`push`, `get`, ...) are moved
-  exactly; any other built-in stores what it is handed into the receiver's elements and returns an
-  opaque value, and one handed nothing returns a fresh value. A spread delivers its argument's
+  and never correctness. A method call's callee is the checker's (the banked member-call rung,
+  else its member order on the receiver), never a second rule by name. A built-in moves values by
+  its declared signature (`builtinSigOf`): an argument whose parameter is the element joins the
+  elements, a result that is the element or a list of it reads them, and a `map` or `filter`
+  callback takes one element. A built-in with no stated signature is opaque, and a bare one handed
+  nothing returns a fresh value. A spread delivers its argument's
   elements, at every position.
 - The union-find is one module shared with FNREP's emit walk and the list-element fact.
 

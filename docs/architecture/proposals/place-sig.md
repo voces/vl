@@ -31,9 +31,11 @@ another.
   imported or exported binding, an exported function's parameter, and what an imported function is
   handed and returns are opaque (its body is not walked), and so is what an opaque class holds or an
   open instance is handed or returns. A value no move gives a place is opaque, never empty. A
-  method call reads its receiver the same way through `.` and `?.`; a `?.` callee is a built-in,
-  a field of the receiver's record, or the method the binder recorded, and any other is not
-  guessed: every method of that name takes opaque parameters. A spread delivers its
+  method call, `.` or `?.`, takes its callee from the rung the checker banked at the call
+  (`compiler/ast.vl:memberCallRungOf`), else from the checker's member order on the receiver
+  (`compiler/check_builtin_methods.vl:memberRungOnTy`): a built-in, a call through the field's
+  value, or the `self`-function the checker chose. A built-in moves values by its declared
+  signature (`builtinSigOf`); a `map` or `filter` callback takes one element. A spread delivers its
   argument's elements; a rest argument reaches the walk packed as a list literal. No reader falls back to a type-fitting set.
 - **Audit:** `$VL_PLACE_SIG=1` prints `setOf` against today's per-binding sets at every call
   through a value, beside a control that walks every function at one instance. The control
@@ -53,16 +55,15 @@ another.
 1. Built: the check walker, its member tables, `setOf`, the boundary cut and the order control.
    Left for step 2, each costing precision only (the audit counts them as opaque by spelling, and
    step 2 explains each before a reader switches):
-   - a callback handed to a built-in other than a named slot read or write joins the receiver's
-     elements, which widens their class with members of another type;
-   - the result of a built-in other than a named slot read (`builtin-result`), and what a bare
-     built-in is handed or returns (`builtin-bare`), are opaque;
+   - a built-in with no stated signature makes its arguments, the receiver's elements and its
+     result opaque (`builtin-unsigned`), and so does what a bare built-in is handed or returns
+     (`builtin-bare`);
    - a call through a value whose class holds no function returns an opaque value
      (`value-call-empty`);
-   - a `?.` method call the binder did not record, on a receiver whose type is not a record, is
-     not guessed: every method of that name takes opaque parameters (`method-unresolved`).
-   The walker takes a `.` call's callee from the callee producer, so it inherits that producer's
-   name fallback, which can answer a field call with a same-named method of another type.
+   - a method call neither the banked rung nor the member order resolves (a type-parameter
+     receiver) makes every method of that name take opaque parameters (`method-unresolved`);
+   - a call whose instance row is relative to its enclosing instance is open, its arguments and
+     result opaque, until `ikCallKey` composes with the enclosing instance's key.
 2. Switch the readers. This deletes the co-producers and the arms that replace a set:
    - the co-producers `compiler/check_callee.vl:callFnValueDecls` and its target walks, the set
      half of `compiler/check_fn_tag.vl:fnTagDecide`, and `compiler/check_elab_cap.vl:elabFnSetOf`

@@ -28,6 +28,9 @@ import {
   IsExpr,
   LetDecl,
   LoopVar,
+  MC_RUNG_BUILTIN,
+  MC_RUNG_FIELD,
+  MC_RUNG_SELF_FN,
   MatchExpr,
   Member,
   NullLit,
@@ -49,22 +52,28 @@ import {
   declExported,
   fnNameIsLambda,
   i32ToStr,
+  memberCallRungOf,
   nodeAt,
+  ufcsAliasAtSite,
   ufcsModOfNode,
 } from "./ast"
 import { instVecCalleeAt, instVecCount, instVecIxAt } from "./check_bind_rows"
-import {
-  builtinMethodOn,
-  callDeclFnIx,
-  callFnValueDecls,
-  recvTyOf,
-} from "./check_callee"
+import { callDeclFnIx, callFnValueDecls, recvTyOf } from "./check_callee"
+import { builtinSigOf, memberRungOnTy } from "./check_builtin_methods"
 import { crRows } from "./check_capture_rows"
 import { ikCallKey, ikGeneric } from "./check_inst_keys"
-import { CW_FR_MOD, cwBuildFrames, cwFrameOf } from "./check_write_scan"
+import {
+  CW_FR_MOD,
+  cwBuildFrames,
+  cwFrameOf,
+  fnDeclIx,
+} from "./check_write_scan"
 import { identDeclOf, memberDeclOf, methodFnOfDecl } from "./symbols"
+import { nomErasedTyIx } from "./check_ty_rep"
+import { nonNullTy } from "./tyquery"
 import {
   T,
+  TY_STR,
   TyArray,
   TyErr,
   TyFunc,
@@ -76,7 +85,11 @@ import {
   TyPrim,
   TyUnion,
   TyVar,
+  strLitRecvTy,
   tyAt,
+  tyElemOf,
+  tyKeyOf,
+  tyValOf,
 } from "./check_types"
 import {
   PlaceClasses,
@@ -529,23 +542,19 @@ function psCalleeInst(e: i32, d: i32): i32 {
   return PS_INST_OPEN
 }
 
-const PS_SLOT_WRITES: string[] = ["push", "unshift", "insert", "set", "append"]
-const PS_SLOT_READS: string[] = [
-  "pop", "shift", "get", "at", "first", "last", "find",
-]
-
 // The callee of call `e`: a function declaration, -1 for a value, -2 for a built-in. A name is read
-// by its declaration: the check's scope chain is gone by the time the walk runs.
+// by its declaration: the check's scope chain is gone by the time the walk runs. A method call,
+// `.` or `?.`, takes the rung the checker banked, else the checker's member order on the receiver.
 function psCallee(e: i32, cn: Call): i32 {
   const cf = if cn.callFn >= 0 { nodeAt(cn.callFn) } else { null }
-  if cf is OptMember {
-    // `x?.m(a)`: a built-in of the receiver's type, a field of its record (a call through that
-    // value), the method the binder recorded, or a method the walk cannot name (`PS_CALLEE_UNKNOWN`).
-    const rt = recvTyOf(cf.omObj)
-    if builtinMethodOn(rt, cf.omProp) { return -2 }
-    if psHasField(rt, cf.omProp) { return -1 }
-    const md = memberDeclOf(cn.callFn)
-    if md >= 0 && methodFnOfDecl(md) == md { return md }
+  const recv = psRecv(cn.callFn)
+  if recv >= 0 {
+    const prop = psRecvProp(cn.callFn)
+    let rung = memberCallRungOf(e)
+    if rung == 0 { rung = memberRungOnTy(nonNullTy(recvTyOf(recv)), prop) }
+    if rung == MC_RUNG_BUILTIN { return -2 }
+    if rung == MC_RUNG_FIELD { return -1 }
+    if rung == MC_RUNG_SELF_FN { return psSelfFnOf(e, prop) }
     return PS_CALLEE_UNKNOWN
   }
   if !(cf is Ident) { return callDeclFnIx(cn, e) }
@@ -554,28 +563,14 @@ function psCallee(e: i32, cn: Call): i32 {
   return if nodeAt(d) is FuncDecl { d } else { -1 }
 }
 
-// Whether type `t` holds a record with a field named `name`: the record itself, or a member of a
-// nullable or a union; no other kind has fields.
-function psHasField(t: i32, name: string): boolean {
-  if t < 0 || t >= T.tys.length { return false }
-  const ty = tyAt(t)
-  match ty {
-    TyObj => {
-      return (ty.objFieldIx[name] ?? -1) >= 0
-    }
-    TyNullable => {
-      return psHasField(ty.nInner, name)
-    }
-    TyUnion => {
-      for m in ty.uMembers {
-        if psHasField(m, name) { return true }
-      }
-      return false
-    }
-    TyPrim | TyErr | TyFunc | TyArray | TyMap | TyVar | TyLit | TyNeg => {
-      return false
-    }
-  }
+// The `self`-function the checker chose for method call `e` named `prop`: the declaration banked
+// at the call, else the one its site's alias names; any other answer is not guessed.
+function psSelfFnOf(e: i32, prop: string): i32 {
+  const md = memberDeclOf(e)
+  if md >= 0 && methodFnOfDecl(md) == md { return md }
+  const ad = fnDeclIx[ufcsAliasAtSite(e, prop)] ?? -1
+  if ad >= 0 && methodFnOfDecl(ad) == ad { return ad }
+  return PS_CALLEE_UNKNOWN
 }
 
 // The receiver of a method call spelled `x.m(a)` or `x?.m(a)`, or -1 for any other callee.
@@ -691,9 +686,10 @@ function psDirectCall(e: i32, cn: Call, d: i32, inst: i32, cur: i32): i32 {
   return psPlace(PS_RES, d, ci)
 }
 
-// A built-in call. A listed slot write or read on the receiver moves values exactly; any other
-// built-in stores what it is handed into the receiver's elements and returns an opaque value. A
-// callback a built-in calls takes the receiver's elements as its arguments.
+// A built-in call, read from the built-in's declared signature: an argument whose parameter is the
+// receiver's element moves into its elements, and a result that is the element, or a list of it, is
+// read from them. A `map` or `filter` callback takes one element; a built-in with no stated
+// signature makes its arguments, the receiver's elements and its result opaque.
 function psBuiltinCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
   psBuiltin = psBuiltin + 1
   const vs: i32[] = []
@@ -704,21 +700,43 @@ function psBuiltinCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
     for v in vs { psOpaqueAt(v, "builtin-bare") }
     return if vs.length == 0 { psPlace(PS_VAL, e, inst) } else { psOpaqueVal(e, inst, "builtin-bare") }
   }
-  const rv = psVal(psRecv(cn.callFn), inst, cur)
-  const el = psKidOf(rv, "[]")
-  for v in vs {
-    if v >= 0 {
-      psJoin(psKidOf(v, "a0"), el)
-      psJoin(psKidOf(v, "a1"), el)
+  const prop = psRecvProp(cn.callFn)
+  const rty = nomErasedTyIx(
+    strLitRecvTy(nonNullTy(recvTyOf(psRecv(cn.callFn)))),
+  )
+  const el = psKidOf(psVal(psRecv(cn.callFn), inst, cur), "[]")
+  const elTy = psElemTyOf(rty)
+  if (prop == "map" || prop == "filter") && vs.length == 1 && elTy >= 0 {
+    const out = psPlace(PS_VAL, e, inst)
+    psJoin(psKidOf(vs[0], "a0"), el)
+    psJoin(
+      psKidOf(out, "[]"),
+      if prop == "map" { psKidOf(vs[0], "r") } else { el },
+    )
+    return out
+  }
+  const params: i32[] = []
+  const res = if elTy >= 0 { builtinSigOf(rty, prop, vs.length, params) } else { -1 }
+  if res < 0 {
+    for v in vs { psOpaqueAt(v, "builtin-unsigned") }
+    psOpaqueAt(el, "builtin-unsigned")
+    return psOpaqueVal(e, inst, "builtin-unsigned")
+  }
+  let i = 0
+  while i < vs.length && i < params.length {
+    if params[i] == elTy { psJoin(el, vs[i]) }
+    i = i + 1
+  }
+  const rt = nonNullTy(res)
+  if rt == elTy { return el }
+  const out = psPlace(PS_VAL, e, inst)
+  if rt >= 0 && rt < T.tys.length {
+    const rtt = tyAt(rt)
+    if rtt is TyArray && tyElemOf(rtt) == elTy {
+      psJoin(psKidOf(out, "[]"), el)
     }
   }
-  if psHas(PS_SLOT_WRITES, psRecvProp(cn.callFn)) {
-    if vs.length > 0 { psJoin(el, vs[vs.length - 1]) }
-    return psOpaqueVal(e, inst, "builtin-result")
-  }
-  if psHas(PS_SLOT_READS, psRecvProp(cn.callFn)) { return el }
-  for v in vs { psJoin(el, v) }
-  return psOpaqueVal(e, inst, "builtin-result")
+  return out
 }
 
 function psHas(xs: string[], s: string): boolean {
@@ -726,6 +744,27 @@ function psHas(xs: string[], s: string): boolean {
     if x == s { return true }
   }
   return false
+}
+
+// The element type a built-in's elements slot holds on receiver type `t`: a list's element, a
+// map's value or a set's key; -1 for a receiver whose built-ins hold none.
+function psElemTyOf(t: i32): i32 {
+  if t < 0 || t >= T.tys.length { return -1 }
+  const ty = tyAt(t)
+  match ty {
+    TyArray => {
+      return tyElemOf(ty)
+    }
+    TyMap => {
+      return if ty.mSet == 1 { tyKeyOf(ty) } else { tyValOf(ty) }
+    }
+    TyPrim => {
+      return if ty.primName == "string" { TY_STR } else { -1 }
+    }
+    TyErr | TyObj | TyFunc | TyUnion | TyNullable | TyVar | TyLit | TyNeg => {
+      return -1
+    }
+  }
 }
 
 // Builds the classes over every program root, then freezes each class's member set.
@@ -932,7 +971,7 @@ function psCalleeText(e: i32): string {
 }
 
 const PS_SPELLING: string[] = [
-  "builtin-bare", "builtin-result", "value-call-empty", "callee-not-fn",
+  "builtin-bare", "builtin-unsigned", "value-call-empty", "callee-not-fn",
 ]
 
 // Per class root, the reasons it is opaque: its own places' reasons, then whatever reaches it as
