@@ -776,7 +776,7 @@ const xs = []
 print(xs.length)   // prints 0
 ```
 
-> Ruling: [[[[[[[[[[[DECISIONS.md §"A collection whose element nothing writes fits every `is T[]`"](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)
+> Ruling: [[[[[[[[[[[[DECISIONS.md §"A collection whose element nothing writes fits every `is T[]`"](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)
 > (D16047) and §"An empty list nothing writes answers `is` by an open mark" (coordinator,
 > 2026-12-04, D18397).
 
@@ -806,12 +806,49 @@ const fs: f64[] = ns   // refused: … a container never widens implicitly, and 
 function f(xs: readonly i32[]) { return xs.push(1) }   // refused: `.push()` writes the list, and readonly i32[] is a read-only view
 ```
 
+`readonly` marks the one list it stands before, and is shallow: the lists inside it are not
+read-only. `readonly T[][]` is a read-only list of mutable lists, and `(readonly T[])[]` is a
+mutable list of read-only lists. `readonly` describes a list only, so `(readonly T)[]` is refused.
+
+```vl
+const xs: readonly i32[][] = [[1]]
+xs[0].push(2)
+print(xs[0].length)   // prints 2
+```
+
+```vl
+const xs: readonly i32[][] = [[1]]
+xs.push([2])   // refused: `.push()` writes the list, and readonly i32[][] is a read-only view
+```
+
+```vl
+const xs: (readonly i32[])[] = [[1]]
+xs.push([2])
+print(xs.length)   // prints 2
+```
+
+```vl
+const xs: (readonly i32[])[] = [[1]]
+xs[0].push(2)   // refused: `.push()` writes the list, and readonly i32[] is a read-only view
+```
+
+```vl
+const xs: (readonly i32)[] = [1]   // refused: `readonly` describes a list — write `readonly T[]`
+```
+
 > Ruling: owner 2026-09-23, [DECISIONS.md §"No implicit container widening"](../../DECISIONS.md#no-implicit-container-widening-owner-ruling-2026-09-23);
 > open-rulings.md §D1686/D1687 (the readonly view).
 
-> Status: a mutable list of records into a list of a narrower record is refused, as the
-> ruling requires, but the refusal says the program is type-valid and only codegen is
-> missing (D4051).
+A mutable list of records delivered as a list of a narrower record is shared, not copied, so a
+write through it that would store a record of another layout is refused.
+
+```vl
+type Animal = { a: string }
+type Cat = { a: string, z: i32 }
+const cats: Cat[] = [{ a: "c", z: 9 }]
+const animals: Animal[] = cats
+animals.push({ a: "dog" })   // refused: an existing list keeps its elements' own record layout where it is delivered (no copy is made)
+```
 
 <a id="t6-3"></a>**T6.3** There are no tuples and no destructuring. `(1, 2)` is a parse error. A function
 returns several values as a record.
@@ -840,8 +877,8 @@ print(m["z"] ?? -1)   // prints -1
 for k, v in m { print(k + "=" + "\{v}") }   // prints a=1, then b=2
 ```
 
-> Ruling: owner 2026-09-25 (Q1), [[[[[[[[[[[DECISIONS.md §"`{[K]: V}` and `T[]` are concrete types;
-> `Set<T>` is a distinct type"](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25); owner 2026-09-24, [DECISIONS.md §"Deleting from a map while
+> Ruling: owner 2026-09-25 (Q1), [[[[[[[[[[[[DECISIONS.md §"`{[K]: V}` and `T[]` are concrete types;
+> `Set<T>` is a distinct type"](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25); owner 2026-09-24, [DECISIONS.md §"Deleting from a map while
 > walking it is defined, and behaves like JS `Map`"](../../DECISIONS.md#deleting-from-a-map-while-walking-it-is-defined-and-behaves-like-js-map-owner-ruling-2026-09-24--d2315).
 
 <a id="t7-2"></a>**T7.2** `Set<T>` is a distinct type with `add`, `has` and `delete`. It is not a map to
