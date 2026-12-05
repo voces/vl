@@ -357,13 +357,15 @@ from its `std:` module. The ambient names are:
 
 | kind | names |
 | --- | --- |
-| types | `i32`, `i64`, `f32`, `f64`, `boolean`, `string`, `void`, `null`, `never`, `u8`, `v128` ([types.md §T1.1](types.md#t1-1)) |
+| types | `i32`, `i64`, `f32`, `f64`, `boolean`, `string`, `void`, `null`, `never`, `u8`, `i8`, `u16`, `i16`, `v128` ([types.md §T1.1](types.md#t1-1)) |
 | functions | `print`, `fromCodePoint`, `fromCodePoints`, `Map`, `Set` |
 | float intrinsics | `abs`, `min`, `max`, `sqrt`, `floor`, `ceil`, `trunc`, `nearest`, `copysign` |
 | integer intrinsics | `clz`, `ctz`, `popcnt`, `rotl`, `rotr`, `divU`, `remU`, `ltU`, `leU`, `gtU`, `geU` |
+| bit casts | `f32bits`, `f32fromBits`, `f64bits`, `f64fromBits`: a float's bits as the integer of its width, and back |
 | compiler intrinsics | names spelled `__name__`, such as `__trap__` |
 
-`abs`, `min` and `max` also take integers ([expressions.md §E2.7](expressions.md#e2-7)). The compiler intrinsics
+`abs`, `min` and `max` also take integers ([expressions.md §E2.7](expressions.md#e2-7)). A test derives the ambient functions
+from the compiler and fails when this table differs from them. The compiler intrinsics
 are the floor std is written on. They are visible to every program, and std is the
 supported way to reach what they do.
 
