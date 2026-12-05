@@ -105,7 +105,7 @@ follows the `-`. A `-` touching its operand starts a new statement.
 function f(): i32 {
   const a = 10
     - 2          // binary: a is 8
-  return -a             // a new statement, the block's value
+  return -a             // a new statement
 }
 print(f())       // prints -8
 ```

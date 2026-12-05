@@ -672,10 +672,30 @@ print(m["b"] ?? 0)   // prints 0
 
 ## <a id="e13"></a>E13. Blocks, `if` and `match` as values
 
-<a id="e13-1"></a>**E13.1** The value of a block is the value of its last expression. A function body,
-an `if` arm, a `match` arm and a lambda body are blocks. A `{` in expression position
-begins an object literal, not a block. A block used as a value is written as a labelled
-block ([E13.4](#e13-4)).
+<a id="e13-1"></a>**E13.1** An `if` arm, a `match` arm and a labelled block ([E13.4](#e13-4)) take their last
+expression as their value. A function's or a lambda's block body returns a value only through
+`return`; falling off its end returns nothing, or `null` where the declared type admits it. An
+expression body (`(x) => x + 1`) is its value. After `=>`, `{` begins an object literal when a
+valid field list follows, and a block otherwise; after a function signature, `{` always begins a
+block. A pure expression left at a body's tail, its value discarded, warns, with a fix that
+inserts `return`.
+
+```vl
+const mk = (x: i32) => { x }   // an object: { x: x }
+print(mk(3).x)                 // prints 3
+const inc = (x: i32): i32 => x + 1
+print(inc(1))                  // prints 2
+```
+
+```vl
+function g(): i32 {
+  1   // refused: `g` returns i32, but a block body returns a value only through `return`
+}
+```
+
+> Ruling: owner 2026-11-14, [DECISIONS.md §"A function's block body returns a value only through
+> `return`"](../../DECISIONS.md#a-functions-block-body-returns-a-value-only-through-return-2026-11-14--return-rule); owner 2026-11-15, §"The hybrid return rule's details" (A1 braces, A2 the discarded
+> tail, A3 no callback exception).
 
 <a id="e13-2"></a>**E13.2** `if c { a } else { b }` is an expression. When the arms have different types, its
 type is their join. An `if` without `else`, used as a value, has type `T | null`, where `T` is

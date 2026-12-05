@@ -402,14 +402,27 @@ is refused (D1585); a value named like one, `const i32 = 3`, is accepted.
 > Ruling: owner 2026-10-12 (Q11 (b)), [DECISIONS.md §"A declaration shadows an ambient name
 > of the same name"](../../DECISIONS.md#a-declaration-shadows-an-ambient-name-of-the-same-name-q11-b-owner-ruling-2026-10-12--d4066).
 
-<a id="m5-4"></a>**M5.4** A method call `x.f(…)` reaches only a function `f` that is in scope. It never
-finds a function the module has not imported.
+<a id="m5-4"></a>**M5.4** A method call `x.f(…)` reaches a function `f` that is in scope, or, when `x`'s type is a
+named type, one that the module declaring that type exports ([expressions.md §E11.4](expressions.md#e11-4)). It finds no
+other function the module has not imported. A built-in type (a string, a list) has no declaring
+module, so its std methods need their import.
+
+```vl
+// file: geo.vl
+export type P = { x: i32 }
+export function twice(self: P): i32 { return self.x * 2 }
+// file: main.vl
+import { P } from "./geo"
+const p: P = { x: 3 }
+print(p.twice())   // prints 6
+```
 
 ```vl
 print(" a ".trim())   // refused: 'trim' is not imported — a free `trim(self: …)` accepting string is exported by "std:str"
 ```
 
-> Ruling: owner 2026-09-02, [DECISIONS.md §"UFCS is never implicit"](../../DECISIONS.md#ufcs-is-never-implicit-the-compiler-resolves-xf-only-against-names-in-scope-the-lsp-surfaces-the-import-owner-2026-09-02).
+> Ruling: owner 2026-09-02, [DECISIONS.md §"UFCS is never implicit"](../../DECISIONS.md#ufcs-is-never-implicit-the-compiler-resolves-xf-only-against-names-in-scope-the-lsp-surfaces-the-import-owner-2026-09-02); partly superseded
+> 2026-09-07 by type-bound UFCS (same section): a named type's declaring module is searched.
 
 ## <a id="m6"></a>M6. Running a program
 
