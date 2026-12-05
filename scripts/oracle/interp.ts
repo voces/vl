@@ -574,8 +574,9 @@ function litTo(l: Lit, k: string, cast = false): Val {
     switch (k) {
       case "f64": return new Flt(f, 64);
       case "f32": return new Flt(f32Finite(f, l.q && l.q[0] !== 0n ? ratToF32(l.q[0], l.q[1]) : Math.fround(f)), 32);
-      // T2.5 (D18493): a float constant is a float wherever it goes, so outside a cast it adopts no
-      // integer type (the checker refuses it at an integer slot; a comparison meets at the float).
+      // T2.5 (unfiled: D18493): a float constant is a float wherever it goes, so outside a cast it
+      // adopts no integer type (the checker refuses it at an integer slot; a comparison meets at the
+      // float).
       case "i32": case "i64":
         if (!cast) return new Flt(f, 64);
         if (!Number.isInteger(f)) throw new LitFault(`literal typed from uses: constant ${f} is not a whole number`);

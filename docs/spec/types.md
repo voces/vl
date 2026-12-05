@@ -195,13 +195,12 @@ build a constant are in expressions.md §E9.
 
 ```vl
 const c = 1e3
-const k: i32 = c
-print(k)   // prints 1000
+const k: i32 = c   // refused: constant 1000.0 is a float, so i32 cannot hold it
 ```
 
 ```vl
 const c = 2.5
-const k: i32 = c   // refused: constant 2.5 is not a whole number, so i32 cannot hold it
+const k: i32 = c   // refused: constant 2.5 is a float, so i32 cannot hold it
 ```
 
 > Ruling: owner 2026-09-29 (C), DECISIONS.md §"A literal binding takes its type from its
@@ -226,7 +225,7 @@ print(g(n))   // prints 0.5
 
 ```vl
 let n = 1
-n = 2.5   // refused: cannot assign f64 to i32 — `n` on line 1 has no annotation, so its literal defaulted to `i32`
+n = 2.5   // refused: cannot assign f64 to i32 — `n` is an integer (from `1`); write `let n = 1.0` to make it a float
 ```
 
 > Ruling: owner 2026-09-29 (B′ + C), same section as T2.4. The owner called this ruling

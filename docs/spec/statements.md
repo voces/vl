@@ -112,7 +112,7 @@ print(f / 2.0)   // prints 3.5
 
 ```vl
 let x = 0
-x = 2.5   // refused: cannot assign f64 to i32 — `x` on line 1 has no annotation, so its literal defaulted to `i32`
+x = 2.5   // refused: cannot assign f64 to i32 — `x` is an integer (from `0`); write `let x = 0.0` to make it a float
 ```
 
 > Ruling: owner 2026-09-29 (B′ for `let`, C for `const`, "for now"), DECISIONS.md §"A
