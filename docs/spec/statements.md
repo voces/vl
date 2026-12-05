@@ -31,7 +31,7 @@ program.
 
 ```vl
 const n = 3
-if n > 0 { return }   // refused: `return` is only valid inside a function
+if n > 0 { return } // refused: `return` is only valid inside a function
 ```
 
 > Why: `return` names a function's exit and a module has none, as in JavaScript modules and Python.
@@ -52,7 +52,7 @@ print(p.x) // prints 5
 
 ```vl
 const x = 1
-x = 2   // refused: cannot reassign `const` x
+x = 2 // refused: cannot reassign `const` x
 ```
 
 A parameter is a `let`: the body may assign it, and the caller's value does not change.
@@ -73,7 +73,7 @@ type. A `const` with neither is refused; a `let` with neither is typed by its as
 (**[planned]**, [S2.3](#s2-3)).
 
 ```vl
-const x   // refused: 'x' needs a type annotation or initializer
+const x // refused: 'x' needs a type annotation or initializer
 ```
 
 <a id="s2-3"></a>**S2.3** A `let` with an annotation may omit its initialiser. It must then be assigned on
@@ -102,7 +102,7 @@ print(f(true)) // prints 1
 function f(c: boolean): i32 {
   let x: i32
   if c { x = 1 }
-  return x   // refused: `x` is used before it is assigned
+  return x // refused: `x` is used before it is assigned
 }
 ```
 
@@ -137,7 +137,7 @@ print(f / 2.0) // prints 3.5
 ```vl
 let x = 0
 // diverges: D18493
-x = 2.5   // refused: `x` is an integer (from `0`); write `let x = 0.0` to make it a float
+x = 2.5 // refused: `x` is an integer (from `0`); write `let x = 0.0` to make it a float
 ```
 
 > Status: the compiler joins the store into the binding, so `let x = 0; x = 2.5` prints `2.5`
@@ -158,7 +158,7 @@ function cI32(n: i32) { print(n) }
 let k = inner
 k(1)
 k("s")
-k = cI32   // refused: cannot assign (i32) => void to `k`: it keeps the generic type of its initializer
+k = cI32 // refused: cannot assign (i32) => void to `k`: it keeps the generic type of its initializer
 ```
 
 > Why: A type parameter accepts any argument, so a concrete function stored in a generic binding
@@ -171,7 +171,7 @@ k = cI32   // refused: cannot assign (i32) => void to `k`: it keeps the generic 
 of the block that holds it. A read above the declaration is refused.
 
 ```vl
-print(k)   // refused: `k` is used before it is assigned
+print(k) // refused: `k` is used before it is assigned
 const k: i32 = 4
 ```
 
@@ -212,7 +212,7 @@ print(x) // prints 1
 
 ```vl
 function f(x: i32): i32 {
-  const x = 2   // refused: redeclared x
+  const x = 2 // refused: redeclared x
   return x
 }
 ```
@@ -222,7 +222,7 @@ inner block may reuse the parameter's name.
 
 ```vl
 function outer(f: i32): i32 {
-  function f(): i32 { return 2 }   // refused: redeclared f: the parameter `f` and the function `f` declared in the same body are one scope
+  function f(): i32 { return 2 } // refused: redeclared f: the parameter `f` and the function `f` declared in the same body are one scope
   return f()
 }
 ```
@@ -275,7 +275,7 @@ if n == 1 { print("a") } else if n == 2 { print("b") } else { print("c") }   // 
 ```
 
 ```vl
-if 1 { print(1) }   // refused: if-condition: expected boolean, got 1
+if 1 { print(1) } // refused: if-condition: expected boolean, got 1
 ```
 
 ```vl
@@ -310,7 +310,7 @@ for i in 3 to 0 step -1 { print(i) }     // prints 3, 2, 1, 0
 
 ```vl
 const n: i64 = 3
-for i in 0 to n { print(i) }   // refused: for-range end: expected i32, got i64
+for i in 0 to n { print(i) } // refused: for-range end: expected i32, got i64
 ```
 
 > Why: `to` stays inclusive because the word reads inclusive in English, but index iteration wants
@@ -324,7 +324,7 @@ computed at run time that cannot run runs zero times. Accepting an empty constan
 one-way: refusing it later would break the `2 until 2` example below.
 
 ```vl
-for i in 3 to 0 { print(i) }   // refused: this range never runs: `3 to 0` counts up (step 1) from a start above its end
+for i in 3 to 0 { print(i) } // refused: this range never runs: `3 to 0` counts up (step 1) from a start above its end
 ```
 
 ```vl
@@ -526,7 +526,7 @@ print(v) // prints 8
 
 ```vl
 let i = 0
-const v: i32 = while i < 9 {   // refused: `v`: expected i32, got i32 | null
+const v: i32 = while i < 9 { // refused: `v`: expected i32, got i32 | null
   i += 1
   if i == 4 { break i }
 }
@@ -582,9 +582,9 @@ print(f("c"))   // prints 2
 
 ```vl
 function f(x: f64): i32 {
-  return match x {   // refused: match scrutinee: expected a union, an integer or a string, got f64
-    1.5 => 1,
-    _ => 2,
+  return match x { // refused: match scrutinee: expected a union, an integer or a string, got f64
+    1.5 => 1
+    _ => 2
   }
 }
 ```
@@ -619,9 +619,9 @@ print(f("c"))   // prints 2
 ```vl
 type K = "a" | "b" | "c"
 function f(k: K): i32 {
-  return match k {   // refused: non-exhaustive match — missing "c" (add the arm or a `_`)
-    "a" => 1,
-    "b" => 2,
+  return match k { // refused: non-exhaustive match — missing "c" (add the arm or a `_`)
+    "a" => 1
+    "b" => 2
   }
 }
 ```
@@ -671,8 +671,8 @@ print(f(-1))   // prints neg
 
 ```vl
 function f(n: i32): i32 {
-  return match n {   // refused: non-exhaustive match — an integer `match` needs a `_` arm
-    0 => 1,
+  return match n { // refused: non-exhaustive match — an integer `match` needs a `_` arm
+    0 => 1
   }
 }
 ```
@@ -700,8 +700,8 @@ print(f(9))   // prints root
 ```vl
 function f(n: i32): string {
   return match n {
-    MAGICK => "magic",   // refused: unknown name `MAGICK` in match pattern
-    _ => "?",
+    MAGICK => "magic" // refused: unknown name `MAGICK` in match pattern
+    _ => "?"
   }
 }
 ```
@@ -765,12 +765,12 @@ A block body returns a value only through `return` ([expressions.md §E13.1](exp
 
 ```vl
 function f(c: boolean): i32 {
-  if c { return 1 }   // refused: not all code paths return a value in 'f'
+  if c { return 1 } // refused: not all code paths return a value in 'f'
 }
 ```
 
 ```vl
-function f(): i32 { return }   // refused: return needs a value of type i32
+function f(): i32 { return } // refused: return needs a value of type i32
 ```
 
 Code after a `return` in the same block is legal. It never runs, and `vl check` warns.
@@ -804,7 +804,7 @@ print(g(3)) // prints 3
 ```
 
 ```vl
-function fail(): never { print("x") }   // refused: `fail` is declared `never` but can return
+function fail(): never { print("x") } // refused: `fail` is declared `never` but can return
 ```
 
 > Why: Only a declared `never` ends a path. Inferring it would change the type of an existing
@@ -853,8 +853,10 @@ print(outer()) // traps: `x` read before its initializer ran (line 3), via g
 
 ```vl
 function outer(c: boolean): i32 {
-  if c { function g(): i32 { return 1 } }
-  return g()   // refused: undeclared identifier 'g'
+  if c {
+    function g(): i32 { return 1 }
+  }
+  return g() // refused: undeclared identifier 'g'
 }
 ```
 

@@ -44,8 +44,8 @@ an error, reported with the line and column of the construct that broke the rule
 error in the program is reported, not only the first.
 
 ```vl
-const a: i32 = "x"       // refused: `a`: expected i32, got "x"
-const b: string = 1      // refused: `b`: expected string, got 1
+const a: i32 = "x"  // refused: `a`: expected i32, got "x"
+const b: string = 1 // refused: `b`: expected string, got 1
 ```
 
 <a id="d2-2"></a>**D2.2** A parse error is an error like any other. Where the parser can recover without
@@ -65,7 +65,7 @@ value is an error, not a trap.
 
 ```vl
 const a = 0
-print(10 / a)            // refused: division by zero in a constant expression
+print(10 / a) // refused: division by zero in a constant expression
 ```
 
 <a id="d2-4"></a>**D2.4** A program `vl check` accepts with no error builds and runs. A refusal that comes
@@ -281,7 +281,7 @@ print(1.0 / 0.0) // prints Infinity
 
 ```vl
 // diverges: D18501
-function f(a: i32): i32 { return a / 0 }   // refused: division by zero
+function f(a: i32): i32 { return a / 0 } // refused: division by zero
 ```
 
 > Why: The division never yields a value, so it is a bug whatever the dividend; legality must not

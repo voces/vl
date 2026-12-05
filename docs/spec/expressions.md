@@ -22,7 +22,7 @@ print(1 << 2 + 1) // prints 8
 is refused.
 
 ```vl
-print(6 & 3 == 2)   // refused: operator '&' is not defined for i32 and boolean
+print(6 & 3 == 2) // refused: operator '&' is not defined for i32 and boolean
 ```
 
 <a id="e1-2"></a>**E1.2** `??` and `||` share a level, and mixing them without parentheses is refused.
@@ -88,7 +88,7 @@ print(a + c) // prints 3.5
 ```vl
 const a: i64 = 3
 const b: f64 = 0.5
-print(a + b)   // refused: operator '+' mixes i64 and f64
+print(a + b) // refused: operator '+' mixes i64 and f64
 ```
 
 <a id="e2-3"></a>**E2.3** Integer `+`, `-` and `*` wrap on overflow. Integer `/` truncates toward zero.
@@ -139,7 +139,7 @@ print(ys.length)   // prints 4
 ```
 
 ```vl
-print("a" + 1)   // refused: operator '+' is not defined for string and i32
+print("a" + 1) // refused: operator '+' is not defined for string and i32
 ```
 
 <a id="e2-7"></a>**E2.7** The intrinsics `abs`, `min` and `max` keep an integer operand's width. A float
@@ -174,13 +174,13 @@ print(a == b)           // prints true
 ```
 
 ```vl
-print(1 == "1")   // refused: cannot compare i32 with string
+print(1 == "1") // refused: cannot compare i32 with string
 ```
 
 ```vl
 const a: i64 = 3
 const b: f64 = 3.0
-print(a == b)   // refused: cannot compare i64 with f64
+print(a == b) // refused: cannot compare i64 with f64
 ```
 
 Comparing maps and sets regardless of order fixes a meaning: it is one-way.
@@ -214,7 +214,7 @@ print("é" > "z") // prints true
 ```
 
 ```vl
-print(true < false)   // refused: operator '<' left operand: expected a number, got true
+print(true < false) // refused: operator '<' left operand: expected a number, got true
 ```
 
 ```vl
@@ -240,7 +240,7 @@ function f(c: boolean): i64 | f64 {
   const b: f64 = 4.5
   return if c { a } else { b }
 }
-print(f(true) < f(false))   // refused: operator '<' over i64 | f64 and i64 | f64 mixes the members i64 and f64
+print(f(true) < f(false)) // refused: operator '<' over i64 | f64 and i64 | f64 mixes the members i64 and f64
 ```
 
 > Why: Two runtime numbers of different types join as their union rather than widening, so the value
@@ -264,7 +264,7 @@ condition must be a `boolean`.
 
 ```vl
 const n = 1
-if n { print(1) }   // refused: if-condition: expected boolean, got 1
+if n { print(1) } // refused: if-condition: expected boolean, got 1
 ```
 
 > Why: Logical operators are symbols, and `!` is the one negation token for values, types and type
@@ -307,7 +307,7 @@ print(-16 >>> 28) // prints 15
 ```
 
 ```vl
-print(1.0 & 2)   // refused: operator '&' is integer-only, got f64 and i32
+print(1.0 & 2) // refused: operator '&' is integer-only, got f64 and i32
 ```
 
 <a id="e6-2"></a>**E6.2** A shift count that is a constant must be less than the operand's width. A count
@@ -320,7 +320,7 @@ print(sh(1, 33)) // prints 2
 
 ```vl
 const x: i32 = 1
-print(x << 32)   // refused: shift count 32 is out of range for an i32 operand (0 to 31)
+print(x << 32) // refused: shift count 32 is out of range for an i32 operand (0 to 31)
 ```
 
 > Why: Wasm takes a shift count modulo the operand's width, so a constant count at or above it would
@@ -404,7 +404,7 @@ print(half(4.5)) // prints null
 
 ```vl
 function f(d: f64): i32 {
-  return d as i32   // refused: `as i32` propagates null, which the enclosing function cannot return (it returns i32)
+  return d as i32 // refused: `as i32` propagates null, which the enclosing function cannot return (it returns i32)
 }
 print(f(1.0))
 ```
@@ -448,7 +448,7 @@ print(-1 as% u8)          // prints 255
 
 ```vl
 const f: f64 = 1.5
-print(f as% i32)   // refused: `as%` wraps between integer widths, and f64 is a float
+print(f as% i32) // refused: `as%` wraps between integer widths, and f64 is a float
 ```
 
 > Why: The wrap is a cast suffix rather than an intrinsic because it takes a target type, and the
@@ -513,7 +513,7 @@ function digit(c: i32): i32 | ParseError {
   return { msg: "not a digit" }
 }
 function g(a: i32): i32 {
-  const x = digit(a) as i32   // refused: `as i32` propagates ParseError, which the enclosing function cannot return
+  const x = digit(a) as i32 // refused: `as i32` propagates ParseError, which the enclosing function cannot return
   return x
 }
 ```
@@ -527,7 +527,7 @@ function g(a: i32): i32 {
 
 ```vl
 const s = "3"
-print(s as i32)   // refused: `as` supports numeric conversions only
+print(s as i32) // refused: `as` supports numeric conversions only
 ```
 
 ## <a id="e9"></a>E9. Constant expressions
@@ -552,7 +552,7 @@ print(1.0 / 0.0) // prints Infinity
 ```
 
 ```vl
-const x: i32 = 2147483647 + 1   // refused: constant 2147483648 overflows i32
+const x: i32 = 2147483647 + 1 // refused: constant 2147483648 overflows i32
 ```
 
 Integer division by a constant zero is refused. A float division by zero gives IEEE's
@@ -598,7 +598,7 @@ must match, except for parameters that are optional or have defaults ([types.md 
 
 ```vl
 function f(a: i32): i32 { return a }
-print(f(1, 2))   // refused: wrong number of arguments: expected 1, got 2
+print(f(1, 2)) // refused: wrong number of arguments: expected 1, got 2
 ```
 
 <a id="e11-2"></a>**E11.2** Arguments may be named, `f(h: 2, w: 3)`. They work only on a call to a declared
@@ -632,7 +632,7 @@ print(join2("a", "b", "+")) // prints a+b
 ```
 
 ```vl
-function j(a: string, b: string = a): string { return a + b }   // refused: a default value must be a literal, a module-level `const`, or `__callsite__`
+function j(a: string, b: string = a): string { return a + b } // refused: a default value must be a literal, a module-level `const`, or `__callsite__`
 print(j("x"))
 ```
 
@@ -671,7 +671,7 @@ print(n.double()) // prints 8
 
 ```vl
 const xs = [1, 2, 3]
-print(includes(xs, 2))   // refused: undeclared identifier 'includes'
+print(includes(xs, 2)) // refused: undeclared identifier 'includes'
 ```
 
 ```vl
@@ -767,7 +767,7 @@ f(1)
 
 ```vl
 function g(): i32 {
-  1   // refused: `g` returns i32, but a block body returns a value only through `return`
+  1 // refused: `g` returns i32, but a block body returns a value only through `return`
 }
 ```
 
@@ -890,7 +890,7 @@ print(xs.length) // prints 4
 
 ```vl
 function f(a: i32, b: i32): i32 { return a + b }
-print(f(...[1, 2]))   // refused: `...` unpacks a list into a rest parameter, and `f` has none
+print(f(...[1, 2])) // refused: `...` unpacks a list into a rest parameter, and `f` has none
 ```
 
 > Why: VL has no tuple type, so a list's length is never known at a call and nothing could check a
@@ -902,7 +902,7 @@ print(f(...[1, 2]))   // refused: `...` unpacks a list into a rest parameter, an
 
 ```vl
 const xs = [1, 2]
-print(1 in xs)   // refused: `in` is not an operator in VL outside a `for` loop's head
+print(1 in xs) // refused: `in` is not an operator in VL outside a `for` loop's head
 ```
 
 > Why: `has` already answers membership for a map and a set, and on a list `in` would have to pick
