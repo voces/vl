@@ -893,7 +893,7 @@ _(Consolidated from ROADMAP.md, 2026-06-05.)_
   is a different layout and must not dedup. A coordinator reading of 2026-12-05 (that the
   exception held only for the layout, so twins were one type) is **withdrawn** the same day: it
   gave one type two layouts, and a generic `T.x` through a join of twins read the first arm's
-  offset for both (D18510, prints 0, 4, 4). Coordinator ruling, 2026-12-05: a flat type is
+  offset for both (D18510: it prints 0 for a `Q`). Coordinator ruling, 2026-12-05: a flat type is
   identified by its declaration, so neither a twin nor a plain record is delivered to it, and an
   alias of it carries its layout constants. Spec: types.md T4.8.
 

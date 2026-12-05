@@ -518,7 +518,9 @@ print(k == "z")   // refused: cannot compare K with "z" — not a member of the 
 
 <a id="t4-1"></a>**T4.1** `{ f: T, g: U }` is a record type. Records are structural: two record types with
 the same field names and field types are the same type, whatever they are called and in
-whatever order the fields are written. `A | B` of two same-shape records is `A`.
+whatever order the fields are written. `A | B` of two same-shape records is `A`. A flat record
+type is the exception: it is identified by its declaration ([T4.8](#t4-8)), so this rule and the
+`A | B` collapse do not join it with another type.
 
 ```vl
 type A = { x: i32, y: i32 }
@@ -710,9 +712,11 @@ field named `size` are refused. A flat type may be declared wherever a `type` ma
 flat type B = { ok: boolean }   // refused: field 'ok' cannot be in a `flat` type: `boolean` has no declared byte width
 ```
 
-A flat type is its own type, identified by its declaration, because its field order is its
-layout. A record of any other type, flat or not, is not delivered to it, even one with the same
-fields in the same order; an object literal builds one. An alias of a flat type ([T10.1](#t10-1))
+A flat type is its own type, identified by its declaration, so a value's layout is always the one
+its declaration names, never one the compiler picks between equal types. A record of any other
+type, flat or not, is not delivered to it, even one with the same fields in the same order; an
+object literal, or a binding that holds only one ([T4.5](#t4-5)), builds one. A flat record may itself be
+delivered to a plain record type as any record is ([T4.6](#t4-6)). An alias of a flat type ([T10.1](#t10-1))
 is the same type and has its layout constants. Its values are records, shared as any record is.
 
 ```vl
@@ -747,7 +751,8 @@ print(R.x)   // prints 4
 
 > Ruling: owner 2026-08-19, [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "Structural identity ignores
 > FIELD ORDER — except for flat types": a permuted flat twin "must not dedup"; coordinator
-> 2026-12-05: an alias carries the layout, and a plain record is not delivered to a flat type.
+> 2026-12-05: a flat type is identified by its declaration, so neither a flat twin (in any field
+> order) nor a plain record is delivered to it, and an alias carries the layout.
 
 ## <a id="t5"></a>T5. Nullability
 
