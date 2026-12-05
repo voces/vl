@@ -75,8 +75,7 @@ several function arms, where the arm is picked per member.
   and this assert must refuse.
 - `scripts/fnrep-flip-check.sh` runs every `@run` case with the decision on and off and fails on
   any difference outside `scripts/fnrep-shadow/flip-allow.txt`.
-- `scripts/fnrep-shadow.vl` (`--holds-compare`, with `tests/vl-heavy/fnrep_holds.test.vl`)
-  ratchets held classes by reason; `scripts/late-demands.vl` ratchets late tag rows; and
+- `scripts/fnrep-holds-check.sh` ratchets held classes by reason against the change's base; `scripts/late-demands.vl` ratchets late tag rows; and
   `scripts/arch-ratchets.vl` holds the frozen files' function counts so they may only shrink.
 
 ## Prevents by construction

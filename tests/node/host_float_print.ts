@@ -16,6 +16,8 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
+import { renderF32 } from "../../compiler/renderF32.ts";
+import { showF32 } from "../../scripts/oracle/interp.ts";
 import { COMPILER, command, exists, ROOT, VL } from "./support/tree.ts";
 
 const GATED = process.env.SELFHOST_NATIVE_ALIGN === "1";
@@ -104,4 +106,61 @@ while i < xs.length {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+});
+
+// An f32 renders at its own width (D18496): the native `print`, a template hole (std:fmt's
+// `toString`) and the JS hosts' `renderF32` agree on every f32 power of two, the subnormal and
+// normal boundaries and a seeded random sample, each at both signs; and `renderF32`'s exact
+// test agrees with the oracle's independent one (`showF32`) on every one of them.
+const f32view = new DataView(new ArrayBuffer(4));
+const toF32 = (b: number): number => {
+  f32view.setUint32(0, b >>> 0, true);
+  return f32view.getFloat32(0, true);
+};
+const sample32 = (): number[] => {
+  const out: number[] = [];
+  for (let i = 0; i < 23; i++) out.push(1 << i);
+  for (let e = 1; e <= 254; e++) out.push(e << 23);
+  out.push(0x007FFFFF, 0x00800001, 0x7F7FFFFF, 0x3F800001, 0x3F7FFFFF, 0x3DCCCCCD);
+  // The specials: +0, +Inf and NaN (with the sign bit below, -0 and -Inf); the ruling's
+  // examples 0.1 (above), 2^-12 (an exact tie) and 1.5 * 0.1; 2^31 and 2^32, whole past 2^24.
+  out.push(0, 0x7F800000, 0x7FC00000, 0x39800000, 0x3E19999A, 0x4F000000, 0x4F800000);
+  for (let i = 0; i < 2000; i++) {
+    const b = Number(next() & 0x7FFFFFFFn);
+    if ((b & 0x7F800000) !== 0x7F800000 && b !== 0) out.push(b);
+  }
+  return [...out, ...out.map((b) => (b | 0x80000000) >>> 0)];
+};
+test("host float print: an f32 prints at its own width under every renderer", { skip: !ENABLED }, () => {
+  const bits = sample32();
+  const src = `const xs: i32[] = [\n  ${bits.map((b) => String(b | 0)).join(",\n  ")},\n]
+for b in xs {
+  const x = f32fromBits(b)
+  print(x)
+  print("\\{x}")
+}
+`;
+  const dir = mkdtempSync(`${tmpdir()}/vl_host_float_print32_`);
+  try {
+    const entry = `${dir}/probe.vl`;
+    writeFileSync(entry, src);
+    const { code, stdout, stderr } = command(VL, {
+      args: ["run", entry, "--compiler", COMPILER],
+      env: { RUST_BACKTRACE: "0", NO_COLOR: "1", VL_STD: `${ROOT}/std` },
+    });
+    const dec = new TextDecoder();
+    if (code !== 0) throw new Error(`\`vl run\` exited ${code}:\n${dec.decode(stderr)}`);
+    const got = dec.decode(stdout).split("\n").slice(0, -1);
+    if (got.length !== 2 * bits.length) throw new Error(`want ${2 * bits.length} lines, got ${got.length}`);
+    const bad: string[] = [];
+    bits.forEach((b, i) => {
+      const v = toF32(b), want = renderF32(v);
+      if (showF32(v) !== want) bad.push(`bits ${b}: renderF32 ${want}, oracle ${showF32(v)}`);
+      if (got[2 * i] !== want) bad.push(`bits ${b}: print want ${want}, got ${got[2 * i]}`);
+      if (got[2 * i + 1] !== want) bad.push(`bits ${b}: hole want ${want}, got ${got[2 * i + 1]}`);
+    });
+    if (bad.length > 0) throw new Error(`${bad.length} disagreements:\n${bad.slice(0, 20).join("\n")}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

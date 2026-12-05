@@ -6,6 +6,7 @@ import {
   mapShapeRow,
   mapShapeSetToMap,
 } from "./map_shapes"
+import { openJoinTagNode } from "./check_open_join"
 import { mapShapeAt, mapShapeOfMapAt } from "./emit_plan_map"
 import {
   asGradualScalar,
@@ -331,6 +332,7 @@ import {
   isExprKid,
   listFitShadowKey,
   listFitShadowRootOf,
+  memberCallRecvOf,
   mkArrayLit,
   mkBinary,
   mkBlock,
@@ -1453,6 +1455,7 @@ import { srcmapFileOfTok } from "./srcmap"
 import { covarRootName, cwKeyFrame, cwKeyOfRoot } from "./check_write_scan"
 import {
   flattenVariantsInto,
+  isBooleanTy,
   isNullTy,
   isVoidTy,
   nonNullTy,
@@ -1671,6 +1674,7 @@ import {
   nulStrReppedNulLitPlace,
   strReppedLitUnionAt,
 } from "./emit_plan_if_join"
+export { memberCallRecvOf as pushManyRecvOf } from "./ast"
 
 export function capCacheBuild() {
   capStartTbl = []
@@ -5554,8 +5558,7 @@ function listFixedTestable(kind: ListKind, slot: i32): boolean {
 
 // How `is` test `isIx` in `fnIx`, which the instance's type answers false, reads the open mark
 // instead: the receiver's depth-1 list kind and ref row, for a test the checker left to the open
-// mark (`listIsOpenOnly`) whose receiver carries its capacity, when some empty literal in the
-// program is proven open (`listLitIsOpen`); `noOk` false otherwise.
+// mark (`listIsOpenOnly`) whose receiver carries its capacity; `noOk` false otherwise.
 export type NeverOpenPlan = { noOk: boolean, noKind: ListKind, noSlot: i32 }
 
 export function neverOpenPlanOf(isIx: i32, fnIx: i32): NeverOpenPlan {
@@ -5571,7 +5574,6 @@ export function neverOpenPlanOf(isIx: i32, fnIx: i32): NeverOpenPlan {
     return no
   }
   if exprUnion(nd.isObj, fnIx) || nodeTyIsNullable(nd.isObj) { return no }
-  if !lwoAnyOpen() { return no }
   let kind: ListKind = "list"
   let slot = 0
   if exprRefArray(nd.isObj, fnIx) {
@@ -14104,7 +14106,7 @@ export function arrLitMarkSet(mark: i32) {
 // construction: a fixed literal is written or annotated, and an open one is neither.
 export function arrLitMarkOf(lit: i32): i32 {
   const fixed = listLitIsFixed(lit)
-  const open = listLitIsOpen(lit)
+  const open = openJoinTagNode(nodeSrcOr(lit)) || listLitIsOpen(lit)
   if LIST_OPEN_DEBUG == 1 && fixed && open {
     emitFail("list literal proven both fixed and open")
   }
@@ -14362,20 +14364,6 @@ let lwoWalked: {[i32]: boolean} = Map()
 let lwoCallee: {[i32]: i32} = Map()
 // 1 safe, 0 not or still being decided: a cycle proves nothing.
 let lwoMemo: {[i32]: i32} = Map()
-// The program's empty literals, and whether any is proven open (-1 not yet asked).
-let lwoLits: i32[] = []
-let lwoAny = -1
-
-function lwoAnyOpen(): boolean {
-  if !lwoDone { lwoBuild() }
-  if lwoAny < 0 {
-    lwoAny = 0
-    for l in lwoLits {
-      if lwoAny == 0 && lwoSafe(l) { lwoAny = 1 }
-    }
-  }
-  return lwoAny == 1
-}
 
 function lwoBuild() {
   lwoDone = true
@@ -14384,8 +14372,6 @@ function lwoBuild() {
   lwoCalls = Map()
   lwoEscapes = Map()
   lwoMemo = Map()
-  lwoLits = []
-  lwoAny = -1
   lwoTree = Map()
   lwoSlot = Map()
   lwoWalked = Map()
@@ -14456,7 +14442,6 @@ function lwoWalk(ix: i32, seen: {[i32]: boolean}) {
     seen[ix] = true
     lwoWalked[ix] = true
   }
-  if n is ArrayLit && n.arrElems.length == 0 { lwoLits.push(ix) }
   if n is Ident {
     const d = identDeclOf(ix)
     if d >= 0 {
@@ -19328,18 +19313,11 @@ function apartWidenOf(rowN: i32, fa: i32, rowW: i32, fw: i32): string {
     return "atom"
   }
   if kn == "str" && kw == "nulstr" { return "nulstr" }
-  if kn == "i32" && kw == "nulbool" && apartTyIsBool(tn) { return "nulbool" }
+  if kn == "i32" && kw == "nulbool" && isBooleanTy(tn) { return "nulbool" }
   if kw == "union" && apartBoxTakes(tn, sFieldRowTyAt(rowW, fw)) {
     return "box"
   }
   return ""
-}
-
-// Whether type `t` is `boolean`.
-function apartTyIsBool(t: i32): boolean {
-  if t < 0 || t >= T.tys.length { return false }
-  const p = tyAt(t)
-  return p is TyPrim && p.primName == "boolean"
 }
 
 // Whether a value of scalar type `tn` compares against value box type `tw`: a number, boolean or
@@ -25860,15 +25838,6 @@ function pushRunListBuild(
   return lb
 }
 
-// The receiver of variadic push call `callIx` (`xs` of `xs.push(a, b)`), or -1.
-export function pushManyRecvOf(callIx: i32): i32 {
-  if callIx < 0 || callIx >= P.nodes.length { return -1 }
-  const c = nodeAt(callIx)
-  if !(c is Call) || c.callFn < 0 { return -1 }
-  const callee = nodeAt(c.callFn)
-  return if callee is Member { callee.memObj } else { -1 }
-}
-
 // The plan of a variadic push's append: the receiver's list kind and row, the wrapper and
 // backing types, and the frame slots it stages into, asked before the receiver as legacy asks
 // them; null, after an `emitFail`, where the receiver is not a collected list.
@@ -25883,7 +25852,7 @@ export type PushManyPlan = {
 }
 
 export function pushManyOpen(callIx: i32, fnIx: i32): PushManyPlan | null {
-  const recv = pushManyRecvOf(callIx)
+  const recv = memberCallRecvOf(callIx)
   const kk = if recv >= 0 { mfRecvKindOf(recv, fnIx) } else { null }
   if kk == null {
     emitFail("emitProgram: .push receiver is not a list")
@@ -25914,7 +25883,7 @@ export function pushManyOpen(callIx: i32, fnIx: i32): PushManyPlan | null {
 // The list build a variadic push's run takes in instance `fnIx` (`pushRunListBuild` at the
 // receiver's kind and row), asking no type or slot; null where the receiver is not a list.
 export function pushManyRunBuild(callIx: i32, fnIx: i32): ListBuild | null {
-  const recv = pushManyRecvOf(callIx)
+  const recv = memberCallRecvOf(callIx)
   const kk = if recv >= 0 { mfRecvKindOf(recv, fnIx) } else { null }
   if kk == null { return null }
   let row = 0
@@ -25931,14 +25900,14 @@ export function pushManyRunLit(callIx: i32, fnIx: i32): i32 {
   while i + 1 < seen.length {
     // The node is the call's, and its holder is noted again on every ask, as `spreadRunLit` notes it.
     if seen[i] == fnIx {
-      return spreadRunNoteAt(seen[i + 1], pushManyRecvOf(callIx))
+      return spreadRunNoteAt(seen[i + 1], memberCallRecvOf(callIx))
     }
     i = i + 2
   }
   if callIx < 0 || callIx >= P.nodes.length { return -1 }
   const c = nodeAt(callIx)
   if !(c is Call) { return -1 }
-  const recv = pushManyRecvOf(callIx)
+  const recv = memberCallRecvOf(callIx)
   const ix = spreadRunLit(c.callArgs, callIx, recv, c.pos)
   seen.push(fnIx)
   seen.push(ix)
@@ -31321,8 +31290,6 @@ export function wasmEmitStateReset() {
   lwoCalls = Map()
   lwoEscapes = Map()
   lwoMemo = Map()
-  lwoLits = []
-  lwoAny = -1
   lwoTree = Map()
   lwoSlot = Map()
   lwoWalked = Map()

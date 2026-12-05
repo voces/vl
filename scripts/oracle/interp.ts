@@ -216,7 +216,7 @@ export class KV { k: Val; v: Val; constructor(k: Val, v: Val) { this.k = k; this
 // `recv[k] = x`, whose receiver is a name the scanned body binds or sees. Each operand is a
 // literal (`args`) or an unshadowed name (`names`), else null in both. `at` is the write's node.
 // `self[i]`: operand `i` is the variable of an enclosing `for` over the receiver itself, an element of
-// the list written back into it (D18446; unfiled: D18446, ISSUES-7 files its row).
+// the list written back into it (D18446).
 // `arms`: a written `if` value's arm values, for a join whose arms are literals, names or element reads.
 type TextWrite = { recv: string; op: "push" | "add" | "set" | "index"; args: (Expr | null)[]; names: (string | null)[]; self: boolean[]; arms: (Expr[] | null)[]; line: number; at: Expr };
 const textWrites = new WeakMap<Stmt[], TextWrite[]>();
@@ -495,13 +495,38 @@ const BUILTIN_TY = new Set([...NUMERIC, "boolean", "string", "void", "never", "a
 const WIDENS: Record<string, string[]> = { i32: ["i64", "f64"], f32: ["f64"] };
 const ANY: Ty = { k: "name", name: "any", args: [] };
 
+// An f32 renders at its own width (lexical.md L7.3a; D18496): its exact decimal rounded
+// half-even to the fewest digits whose f32 rounding is the value, then a neighbour where the
+// rounded one falls in the narrower gap below a power of two. Independent of the hosts' test.
+const f32dv = new DataView(new ArrayBuffer(8));
+export function showF32(x: number): string {
+  if (!Number.isFinite(x) || x === 0) return x === 0 ? "0" : String(x);
+  const a = Math.abs(x);
+  f32dv.setFloat64(0, a);
+  const bits = f32dv.getBigUint64(0);
+  const be = Number((bits >> 52n) & 2047n), frac = bits & ((1n << 52n) - 1n);
+  const m = be === 0 ? frac : frac | (1n << 52n), e2 = (be === 0 ? 1 : be) - 1075;
+  // a = D × 10^E exactly.
+  const D = (e2 >= 0 ? m << BigInt(e2) : m * 5n ** BigInt(-e2)).toString(), E = Math.min(e2, 0);
+  const at = (q: bigint, ex: number) => Number(`${q}e${ex}`);
+  for (let p = 1; p <= 9; p++) {
+    const ex = E + D.length - p;
+    let q = BigInt(D.slice(0, p) || "0");
+    const rest = D.slice(p), half = "5" + "0".repeat(Math.max(rest.length - 1, 0));
+    if (rest.length && (rest > half || (rest === half && q % 2n === 1n))) q += 1n;
+    const ok = [q, q - 1n, q + 1n].filter((c) => c > 0n && Math.fround(at(c, ex)) === a);
+    if (ok.length) return (x < 0 ? "-" : "") + String(at(ok[0], ex));
+  }
+  return String(x);
+}
+
 export function show(v: Val): string {
   if (v === null) return "null";
   if (typeof v === "number") return String(v);
   if (typeof v === "bigint") return String(v);
   if (typeof v === "boolean") return String(v);
   if (typeof v === "string") return v;
-  if (v instanceof Flt) return String(v.v);
+  if (v instanceof Flt) return v.w === 32 ? showF32(v.v) : String(v.v);
   if (v instanceof Lit) return v.i !== null ? String(v.i) : String(v.f);
   if (Array.isArray(v)) return "[" + v.map(show).join(", ") + "]";
   if (v instanceof Rec) return "{" + [...v.f].map(([k, x]) => k + ": " + show(x)).join(", ") + "}";
@@ -4936,9 +4961,9 @@ const STD: Record<string, Record<string, (a: Val[], c: Interp) => Val>> = {
   },
   "std:fmt": {
     toString: (a: Val[], c: Interp) => {
-      const v0 = num(a[0]);
-      // Its parameter is `i32 | i64 | boolean | f64`: an f32 argument widens to the f64 arm.
-      const v = v0 instanceof Flt && v0.w === 32 ? toKind(v0, "f64") : v0;
+      const v = num(a[0]);
+      // Its parameter is `i32 | i64 | boolean | f64 | f32`: a float renders at its own width.
+      if (v instanceof Flt && v.w === 32) return showF32(v.v);
       if (!(typeof v === "number" || typeof v === "bigint" || typeof v === "boolean" || (v instanceof Flt && v.w === 64))) {
         throw new TypeFault("toString of " + show(v));
       }

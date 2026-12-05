@@ -119,6 +119,7 @@ export const runWasmOpt = (b: Binaryen, bytes: Uint8Array, argv: readonly string
   let closedWorld = false;
   let lowMemory = false;
   let alwaysInline = 2;
+  let flexibleInline = 20;
   let levels: [number, number] = [0, 0];
   const skips: string[] = [];
   for (let i = 0; i < argv.length; i++) {
@@ -134,6 +135,10 @@ export const runWasmOpt = (b: Binaryen, bytes: Uint8Array, argv: readonly string
       const n = Number(argv[++i]);
       if (!Number.isInteger(n)) throw new Error(`wasm-opt: ${a} wants a size, got ${argv[i]}`);
       alwaysInline = n;
+    } else if (a === "--flexible-inline-max-function-size") {
+      const n = Number(argv[++i]);
+      if (!Number.isInteger(n)) throw new Error(`wasm-opt: ${a} wants a size, got ${argv[i]}`);
+      flexibleInline = n;
     } else if (a.startsWith("--skip-pass=")) skips.push(a.slice("--skip-pass=".length));
     else if (a.startsWith("--no-inline=")) steps.push({ pass: "no-inline", arg: a.slice(12) });
     else if (/^--[a-z][a-z0-9-]*$/.test(a)) steps.push({ pass: a.slice(2) });
@@ -146,6 +151,7 @@ export const runWasmOpt = (b: Binaryen, bytes: Uint8Array, argv: readonly string
     b.setClosedWorld(false);
     b.setLowMemoryUnused(false);
     b.setAlwaysInlineMaxSize(2);
+    b.setFlexibleInlineMaxSize(20);
     b.setOptimizeLevel(2);
     b.setShrinkLevel(1);
     b.setGenerateStackIR(false);
@@ -161,6 +167,7 @@ export const runWasmOpt = (b: Binaryen, bytes: Uint8Array, argv: readonly string
     b.setClosedWorld(closedWorld);
     b.setLowMemoryUnused(lowMemory);
     b.setAlwaysInlineMaxSize(alwaysInline);
+    b.setFlexibleInlineMaxSize(flexibleInline);
     for (const s of skips) b.addPassToSkip(s);
     // Plain passes run at the levels of the LAST `-O<n>`, as the CLI's pass options do.
     let queue: string[] = [];
