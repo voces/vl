@@ -52,7 +52,6 @@ import { clsCensusReset } from "./emit_cls_census"
 // `isTopLevelFuncTypeName` stays out of it because it also writes the module-level
 // `funcArrowAt` bank; `mapValNameOf`, because its span differs.
 import { collectRetValues } from "./check_nj_join"
-import { parenPeelIx } from "./check_places"
 import {
   ArrayLit,
   AsExpr,
@@ -3054,7 +3053,7 @@ function bindCellGo(letIx: i32, fnIx: i32): BindCellGo {
 export function letInitCaptureRow(letIx: i32, fnIx: i32): i32 {
   const d = nodeAt(letIx)
   if !(d is LetDecl) || d.letType >= 0 { return -1 }
-  const c = parenPeelIx(d.letInit)
+  const c = unwrapParen(d.letInit)
   const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
   if !(cn is Call) { return -1 }
   const fe = callCaptureRowFe(cn, fnIx)
@@ -5796,7 +5795,7 @@ export function binMixHardF64(leftIx: i32, rightIx: i32, fnIx: i32) {
 // number literal its built width. Else its `exprValueTyAt` type peeled to one base scalar ("" for
 // a numeric union, a box).
 export function exprScalarWidth(exprIx0: i32, fnIx: i32): string {
-  const exprIx = parenPeelIx(exprIx0)
+  const exprIx = unwrapParen(exprIx0)
   if exprIx < 0 { return "" }
   const n = nodeAt(exprIx)
   if n is NumLit { return numLitWidth(exprIx, fnIx) }
@@ -5820,7 +5819,7 @@ export function exprScalarWidth(exprIx0: i32, fnIx: i32): string {
 // The type expression `exprIx0` has inside instance `fnIx`, parentheses peeled: a `??` or a call
 // the checker left open reads at the elaboration's type, anything else at `nodeTyAt`.
 export function exprValueTyAt(exprIx0: i32, fnIx: i32): i32 {
-  const exprIx = parenPeelIx(exprIx0)
+  const exprIx = unwrapParen(exprIx0)
   if exprIx < 0 { return -1 }
   const n = nodeAt(exprIx)
   let ty = if n is BinExpr && n.binOp == "??" { coalResultTyOf(exprIx, fnIx) } else { nodeTyAt(exprIx, fnIx) }
@@ -9890,7 +9889,7 @@ export function fnRetCaptureRow(fe: i32): i32 {
   a20RetWalk(fd.fnBody, true, vals)
   let row = -1
   for v in vals {
-    const pv = parenPeelIx(v)
+    const pv = unwrapParen(v)
     const n = if pv >= 0 && pv < P.nodes.length { nodeAt(pv) } else { null }
     if !(n is Ident) { return -1 }
     const d = identDeclOf(pv)
@@ -10283,7 +10282,7 @@ let memberBoxReadIx = -1
 // the two marks to restore.
 export function memberBoxReadEnter(ix: i32): i32[] {
   const saved = [memberBoxReadIx, storageReadEnter(ix)]
-  memberBoxReadIx = parenPeelIx(ix)
+  memberBoxReadIx = unwrapParen(ix)
   return saved
 }
 
@@ -10294,7 +10293,7 @@ export function memberBoxReadLeave(saved: i32[]) {
 
 // Whether `ix` is the member record read a `memberBox` plan is writing as its field's box.
 export function isMemberBoxRead(ix: i32): boolean {
-  return ix >= 0 && parenPeelIx(ix) == memberBoxReadIx
+  return ix >= 0 && unwrapParen(ix) == memberBoxReadIx
 }
 
 // `boxedArmOfMember` over the receiver's row `bsi`, already asked, for the read `r` of `prop`.
@@ -13069,7 +13068,7 @@ function fnRetsAreParamReads(fe: i32): boolean {
   a20RetWalk(fd.fnBody, true, vals)
   if vals.length == 0 { return false }
   for v in vals {
-    const pv = parenPeelIx(v)
+    const pv = unwrapParen(v)
     if pv < 0 || pv >= P.nodes.length || !(nodeAt(pv) is Ident) { return false }
     const d = identDeclOf(pv)
     if d < 0 || d >= P.nodes.length || !(nodeAt(d) is Param) { return false }
@@ -13094,7 +13093,7 @@ function fnRetRepTy(fe: i32, depth: i32): i32 {
   for v in vals {
     const vr = exprRepTy(v, fnStmts[fe], depth - 1)
     if vr < 0 || (r >= 0 && !tyEqSealed(r, vr)) { return -1 }
-    if nodeAt(parenPeelIx(v)) is NullLit { nul = true }
+    if nodeAt(unwrapParen(v)) is NullLit { nul = true }
     r = vr
   }
   return if nul { -1 } else { r }
@@ -13655,7 +13654,7 @@ export function exprPackedRow(exprIx: i32, fnIx: i32): i32 {
 // list's being its list's, or null when its checked column names no list. Each `expr*Array` predicate is this answer
 // compared with one kind, so no two of them can claim one expression (D2275).
 export function exprListRep(exprIx0: i32, fnIx: i32): VKind | null {
-  const exprIx = parenPeelIx(exprIx0)
+  const exprIx = unwrapParen(exprIx0)
   if exprIx < 0 || tyIsNoListHead(nodeTyIxOf(exprIx)) { return null }
   // The checked-rep column at its instance's type, or at its receiver's list for a read an
   // `is K[]` narrowed (D4916). Only a node's own type read through its hole asks the node.
@@ -15307,13 +15306,13 @@ function capRowLetFe(atIx: i32, fnIx: i32): i32 {
 // `capRowLetFe` of field read `m`: the closure field `m.memProp` of the record literal an
 // un-annotated binding `m.memObj` reads is initialized with; -1 otherwise.
 function capRowFieldFe(m: Member, fnIx: i32): i32 {
-  const ob = parenPeelIx(m.memObj)
+  const ob = unwrapParen(m.memObj)
   if ob < 0 || !(nodeAt(ob) is Ident) { return -1 }
   const sd = bindingDeclInScope(ob)
   const d = if sd >= 0 { sd } else { identDeclOf(ob) }
   const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   if !(dn is LetDecl) || dn.letType >= 0 { return -1 }
-  const li = parenPeelIx(dn.letInit)
+  const li = unwrapParen(dn.letInit)
   const ol = if li >= 0 && li < P.nodes.length { nodeAt(li) } else { null }
   if !(ol is ObjLit) { return -1 }
   for fx in ol.objFields {
@@ -15440,7 +15439,7 @@ function fnHandsBackTaggedParam(fn: FuncDecl): boolean {
   collectRetValues(fn.fnBody, vs)
   if vs.length == 0 { return false }
   for v in vs {
-    const x = parenPeelIx(v)
+    const x = unwrapParen(v)
     if x < 0 || !(nodeAt(x) is Ident) { return false }
     // A cloned body shares its reads with the template, so the parameter is matched by name.
     const rd = nodeAt(identDeclOf(x))
