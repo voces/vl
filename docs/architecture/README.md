@@ -32,6 +32,13 @@ that fits no mechanism proposes one in [`proposals/`](proposals/README.md). The 
 comes from the language spec first: a defect the spec does not decide gets its rule there before
 the page is widened, and the fix follows the widened page, not the row.
 
+Memory safety comes from the target, not from the compiler. Heap values are WasmGC structs and
+arrays, so the engine's collector manages memory and the wasm validator proves memory safety. There
+is no second, self-managed object model: a linear-memory heap would need a hand-written collector
+and a shadow stack, and would lose the validator as the memory-safety proof. Linear memory is an
+opt-in tier, and byte-level work uses the scoped `Buffer` tier
+([memory-gc-design](../internals/memory-gc-design.md)).
+
 ## 2. The pipeline
 
 ```
@@ -46,7 +53,11 @@ source ─► lexer ─► parser ─► node arena ─► checker ────�
   appends the `vl-src` section. Return codes: 0 success, 1 lex or parse error, 2 type error, 3
   emit refusal. `compiler/entry.vl` is the seed's export surface.
 - **Lexer** (`compiler/lexer.vl`) turns source into tokens. **Parser** (`compiler/parser.vl`)
-  builds the node arena; a node is its index.
+  builds the node arena; a node is its index. One lexical binder walk per module
+  (`compiler/bind.vl`), ahead of checking, writes every identifier's declaration, module bindings
+  first so a forward function resolves; nothing else resolves a name, because resolving through the
+  checker's scope stack as it walks would be a second, late producer of the same fact. An identifier
+  minted after binding takes its declaration from its source, never from its name.
 - **Checker** (`compiler/check*.vl`) types every node, infers un-annotated parameters
   ([`hole-infer`](hole-infer/README.md)), decides instances ([`inst`](inst/README.md)), and owns
   every design refusal ([`refusals`](refusals.md)).
@@ -134,7 +145,12 @@ program compiled by the previous seed.
 - **No host imports.** The seed loads with no host imports beyond its ABI, so `compiler/` cannot
   use string interpolation (lint `compiler-no-interpolation`).
 - **Cost and size** are gated (`scripts/self-compile-time.sh`, `scripts/seed-size.vl`). A cost
-  regression appears one bootstrap step late.
+  regression appears one bootstrap step late. A seed is sized only at its fixpoint, since one
+  refresh off a stale seed measures the previous compiler.
+- **Published seed.** The published seed is the fixpoint through `wasm-opt --no-inline=* -O`
+  (`scripts/optimize-seed.sh`), and it ships only when it compiles the compiler back to the
+  fixpoint. Inlining stays off because an inlined seed needs about twice the V8 stack. Every
+  ratchet reads the plain fixpoint (`scripts/fixpoint-seed.sh`), so no baseline moves with the optimizer.
 
 ## 7. How this directory works
 
