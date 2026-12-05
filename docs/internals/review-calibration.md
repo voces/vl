@@ -62,5 +62,28 @@ The rubric's PREDICTION instructions name these shapes for hole-infer reviews.
 
 ## After the rule
 
-Not yet measured. Fill in the same table for the next ten compiler PRs, and add the per-row
-share beside the baseline.
+The window: the first ten compiler PRs opened after the reviewer became required and since
+merged, leaving out comment-only and hotfix PRs (coordinator ruling). Each was reviewed blind
+against `docs/architecture/` as it stood at its merge commit. The last column is what the PR
+body carried about the reviewer.
+
+| PR | Mechanism | Adds an arm, whitelist or producer | Verdict | PR body |
+|---|---|---|---|---|
+| #11895 | built-ty | yes: a syntactic literal test beside the freshness producer, and a delivery producer beside the old adoptions | PER-ROW | none |
+| #11896 | op-admission | no: `admits` replaces the kind tables | WITH NOTED DEVIATIONS | verdict quoted; agreed |
+| #11901 | fnrep | yes: a second "this field can hold a function" predicate beside the walk's | PER-ROW | none |
+| #11905 | value-join | no: reports from the existing pin walk | WITH NOTED DEVIATIONS | none |
+| #11926 | hole-infer | yes: a third index op, and key fit left to the instance re-check | PER-ROW | none |
+| #11927 | std-resolve | no: generated rows removed | WITH NOTED DEVIATIONS | none |
+| #11929 | place-solve | yes: a late-read signature arm keyed on one lambda spelling | PER-ROW | none |
+| #11935 | rep | no: five copies merged into one predicate | WITH NOTED DEVIATIONS | none |
+| #11940 | union-arms | no: two identical matches merged | WITH NOTED DEVIATIONS | not-required line; agreed |
+| #11943 | ir-closed | no: a reader moved onto the rep producer | WITH NOTED DEVIATIONS | verdict quoted; agreed |
+
+**After the rule: 4 of 10 add an arm, a whitelist or a producer, against 8 of 10 before.**
+
+- **Compliance:** 3 of the 10 bodies carry the review. All 3 add nothing. The 4 that add
+  something are among the 7 that did not run it. The window closed before the rule was
+  enforced at merge, so the next window measures the enforced rule.
+- **Caveat:** ten PRs a side is a small sample. The windows also differ in mix: the baseline
+  was mostly fix PRs, while this window holds more merges and staged migrations.

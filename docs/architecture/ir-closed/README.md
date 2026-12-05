@@ -62,6 +62,8 @@ over the rep kind in the same form, so a new rep breaks the self-compile the sam
 - `compiler/ir.vl:IrFn`: one unit's IR: variables with reps, nodes, recorded facts.
 - `compiler/ir.vl:Rhs`: the closed set of value-producing ops.
 - `compiler/ir_rep.vl:repAt`: the builder's one question about a node's rep, by type.
+- `compiler/ir_rep.vl:placeRepAt`: the builder's one question about a destination's rep, by place
+  (a record or variant field today).
 - `compiler/ir_build.vl:irPrebuildFn`: build, pass and verify one function.
 - `compiler/ir_build.vl:irBMiss`: the builder's named miss for a unit.
 - `compiler/ir_lower.vl:irLowerClaim`: lower a kept unit to its code entry.
@@ -86,6 +88,11 @@ Partial: every unit goes through the IR, but the builder is not yet a closed lan
 lowering is exhaustive over ops only.
 - Legacy: the builder imports rep classifiers and planners from `wasmEmit.vl` and `emit_*.vl`;
   removed by the TOTAL ratchets.
+- Legacy: a field store whose place answers `PLACE_REP_UNDECIDED` (its value can hold a function
+  the FNREP decision does not serve yet) takes its value arm from
+  `compiler/wasmEmit.vl:fieldStoreValueArmOf`; removed by FNREP R4.
+- Legacy: object-literal fields take their arm from `compiler/wasmEmit.vl:structFieldArmOf` (the
+  null owner, the holder pick, niche recovery); removed by the object-literal place step of TOTAL.
 - Legacy: the builder's map iteration reads a map's shape through the AST-keyed
   `compiler/emit_classify.vl:mapShapeOfExpr` (`compiler/ir_build.vl:mapIterRhs`), not the
   type-keyed `compiler/emit_plan_map.vl:mapShapeAt`; removed by TOTAL step 2.
@@ -94,8 +101,8 @@ lowering is exhaustive over ops only.
 - Both the builder and the lowering keep a decline channel (`compiler/ir_lower.vl:irLMiss`), so an
   unhandled combination is a refusal rather than an unrepresentable state.
 - Many ops carry an AST index the lowering re-reads instead of operands alone.
-- The IR is not strict ANF: some operands stay on the wasm stack and each construct proves its
-  own order (the planned [`stackify`](../proposals/stackify.md)).
+- The IR is not strict ANF: the lowering reads [`stackify`](../proposals/stackify.md)'s marks,
+  but the builder still stages leads per construct.
 - Legacy: the inliner proves its own stack order (`compiler/ir_inline.vl:heldAcross`, argument
   spills last first); removed by stackify.
 - Legacy: the function index a copied node lowers under has three maps (`irInlTemp` by temp,

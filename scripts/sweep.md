@@ -231,9 +231,15 @@ workflow made it (coordinator ruling, 2026-12-05).
   have its own CI green on its head and reach the Sweep (`ci-needs.sh sweep`). A PR that reaches
   nothing passes at once. Only one train is in flight at a time. A solo PR rides alone, in its
   turn: one that edits the Sweep, or one an interaction red re-queued.
-* **Result.** A green train proves every member at its head. A red train of one fails that PR. A
-  red train of more is split into halves, each run on the same base. A red whole whose halves both
-  pass is an interaction: every member fails and re-queues alone.
+* **Result.** A green train proves every member at its head.
+  * **Base probe first.** A red train first runs one probe: the Sweep on its base alone, built as
+    branch `vl-train/<id>-p`, the bot's empty commit, with the `probe` input. If the base fails
+    every job the train failed, the train is graded `base-red: not attributable`: each member gets
+    an `error` status, which does not block admission, and re-queues (coordinator ruling,
+    2026-12-05). The ruling followed a red train whose base predated a baseline refresh.
+  * **Otherwise, as before.** A red train of one fails that PR. A red train of more is split into
+    halves, each run on the same base. A red whole whose halves both pass is an interaction: every
+    member fails and re-queues alone.
 * **Base drift is a chosen price.** A train proves against its base B. Members may land after
   master has moved past B through other merges. Master's push CI and the hourly master-gates are
   the backstop, under the revert discipline (`docs/internals/merge-queue.md`).
