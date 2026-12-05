@@ -1130,7 +1130,6 @@ import {
   tyAt,
   tyHasHole,
   tyIsRecord,
-  tySame,
   tyScalarBasePrim,
 } from "./check_types"
 import { declSlotPinned } from "./emit_collect"
@@ -2590,7 +2589,7 @@ export function irBArmSiteArm(
   ibArmIdxOps = io
   let d = if heldAsBox(rep) || lit { exprAt(b, ix, false) } else { deliver(b, ix, rep, -1) }
   if heldAsBox(rep) && ibMiss == "" && irBOpRep(d) != rep {
-    d = boxTempIn(b, d, ix, rep, -1, u)
+    d = boxTempRetag(b, d, ix, rep, -1, u)
   }
   const sk = numKindOf(irBOpRep(d))
   if lit && ibMiss == "" && irBOpRep(d) != rep && sk > 0 && numKindOf(rep) > 0 {
@@ -5965,11 +5964,11 @@ function floorDeliver(b: i32[], ix: i32, dst: i32, uty: i32): Opnd {
   const owed = boxOwedAt(ix, ibFnIx)
   if !owed && nodeAt(unwrapParen(ix)) is NullLit {
     const nulV: Opnd = { oiRep: ibNoValue, oiBits: 0 }
-    return boxTempIn(b, nulV, ix, dst, -1, uty)
+    return boxTempRetag(b, nulV, ix, dst, -1, uty)
   }
   const v = deliver(b, ix, dst, uty)
   if ibMiss == "" && !owed && irBOpRep(v) != dst {
-    return boxTempIn(b, v, ix, dst, -1, uty)
+    return boxTempRetag(b, v, ix, dst, -1, uty)
   }
   return v
 }
@@ -6029,7 +6028,7 @@ function unionIfArm(
   const x0 = floorDeliver(body, tv, rep, uty)
   // An arm the checker recorded no box for is boxed into the join's union here, as legacy's
   // `emitUnionIfValue` boxes each arm (`emitUnionBoxArg`).
-  const x = if ibMiss == "" && irBOpRep(x0) != rep && heldAsBox(rep) && uty >= 0 { boxTempIn(body, x0, tv, rep, -1, uty) } else { x0 }
+  const x = if ibMiss == "" && irBOpRep(x0) != rep && heldAsBox(rep) && uty >= 0 { boxTempRetag(body, x0, tv, rep, -1, uty) } else { x0 }
   if ibMiss == "" && irBOpRep(x) != rep { irBMiss("union if arm rep") }
   if ibMiss == "" {
     irBNode(body, { asDst: t, asSrc: x }, -1, ibNoValue, blockIx)
@@ -6361,7 +6360,7 @@ function armBoxDeliver(b: i32[], tv: i32, vr: i32, uty: i32): Opnd {
   if uty < 0 || ibMiss != "" || irBOpRep(x) == vr || boxOwedAt(tv, ibFnIx) {
     return x
   }
-  return boxTempIn(b, x, tv, vr, -1, uty)
+  return boxTempRetag(b, x, tv, vr, -1, uty)
 }
 
 // One arm of `letIfSinkLink`: its prelude, then its value boxed at `v`'s union `uty`
@@ -6687,6 +6686,7 @@ function heldCopyReadApart(n: Ident, ix: i32, d: i32): boolean {
 }
 
 function identRead(b: i32[], n: Ident, ix: i32, rep: i32, cell: boolean): Opnd {
+  if ix < 0 || ix >= P.nodes.length { return irBMiss("no node") }
   const d = identDeclOf(ix)
   if d < 0 { return irBMiss("unresolved read") }
   const dn = nodeAt(d)
@@ -9173,7 +9173,7 @@ function directCallAt(b: i32[], c: Call, ix: i32, pos: i32, recv: i32): Rhs {
       // A `null` literal at the floor is its union's null box; a fresh value is built at the
       // parameter's rep (`deliverFresh`).
       const fresh = if fu < 0 { deliverFresh(b, cargs[i], pr, pt) } else { null }
-      const a = if fresh != null { fresh } else if fu >= 0 && nodeAt(unwrapParen(cargs[i])) is NullLit { boxTempIn(b, { oiRep: ibNoValue, oiBits: 0 }, cargs[i], pr, -1, fu) } else { deliver(b, cargs[i], pr, fu) }
+      const a = if fresh != null { fresh } else if fu >= 0 && nodeAt(unwrapParen(cargs[i])) is NullLit { boxTempRetag(b, { oiRep: ibNoValue, oiBits: 0 }, cargs[i], pr, -1, fu) } else { deliver(b, cargs[i], pr, fu) }
       if ibMiss != "" { return missRhsKept() }
       if i > 0 && !leadsWritten && !irBStageLeads(b, at, starts, args, cargs) {
         return missRhsKept()
@@ -9182,7 +9182,7 @@ function directCallAt(b: i32[], c: Call, ix: i32, pos: i32, recv: i32): Rhs {
       const ra = if convertKindOf(a, pr, pt, cargs[i]) >= 0 { irConvert(b, a, pr, pt, cargs[i]) } else { a }
       // A union parameter boxes the argument as legacy's `emitUnionBoxOwed` does (the floor); a
       // reference its parameter's valtype holds as it stands is passed as is (`repStoresAs`).
-      const fa0 = if fu >= 0 && irBOpRep(ra) != pr { boxTempIn(b, ra, cargs[i], pr, -1, fu) } else { ra }
+      const fa0 = if fu >= 0 && irBOpRep(ra) != pr { boxTempRetag(b, ra, cargs[i], pr, -1, fu) } else { ra }
       if ibMiss != "" { return missRhs(ibMiss) }
       const fa = irConvert(b, fa0, pr, pt, cargs[i])
       if ibMiss != "" { return missRhs(ibMiss) }
@@ -12881,7 +12881,14 @@ function deliver(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
 function unionRetagged(b: i32[], v: Opnd, dstTy: i32, at: i32): Opnd {
   if ibMiss != "" || !retagTyClosed(dstTy, false) || !(v is OVar) { return v }
   const r = irBOpRep(v)
-  if !heldAsBox(r) || irBoxRetaggedAt(ib, v.ov) { return v }
+  if (
+    !heldAsBox(r)
+    || v.ov < 0
+    || v.ov >= ib.irVars.length
+    || irBoxRetaggedAt(ib, v.ov)
+  ) {
+    return v
+  }
   const u = unwrapParen(at)
   const st = if u >= 0 && u < P.nodes.length { nodeTyAt(u, ibFnIx) } else { -1 }
   if !retagTyClosed(st, true) { return v }
@@ -13584,12 +13591,12 @@ function armLitAt(b: i32[], ix: i32, dst: i32): Opnd | null {
   const lv = arrayLit(b, an, al, repNodeOfTy(at), lb, at)
   ibArmLitBuild = false
   if ibMiss != "" { return lv }
-  return boxTempIn(b, lv, ix, dst, -1, uTy)
+  return boxTempRetag(b, lv, ix, dst, -1, uTy)
 }
 
 // `boxTemp` for `v` built at variant row `at`, or at its own layout where `at` is -1.
 function boxTempAt(b: i32[], v: Opnd, ix: i32, dst: i32, at: i32): Opnd {
-  return boxTempIn(b, v, ix, dst, at, holeBoxTyAt(ix, ibFnIx))
+  return boxTempRetag(b, v, ix, dst, at, holeBoxTyAt(ix, ibFnIx))
 }
 
 // Whether box `v` holds record arm `recRep`, a bool: its tag against the variant tag the record's
@@ -13722,9 +13729,8 @@ function boxSrcFree(ix: i32): boolean {
   return exprEffectFree(ix)
 }
 
-// `boxTempAt` into union `uTy`, which legacy's box plan is made at; a union box is then retagged
-// there.
-function boxTempIn(
+// `boxTempIn`, which legacy's box plan is made at; a union box is then retagged there.
+function boxTempRetag(
   b: i32[],
   v: Opnd,
   ix: i32,
@@ -13732,12 +13738,12 @@ function boxTempIn(
   at: i32,
   uTy0: i32,
 ): Opnd {
-  const o = boxTempInGo(b, v, ix, dst, at, uTy0)
+  const o = boxTempIn(b, v, ix, dst, at, uTy0)
   return unionRetagged(b, o, uTy0, ix)
 }
 
-// `boxTempIn` before its retag.
-function boxTempInGo(
+// `boxTempAt` into union `uTy`, before its retag.
+function boxTempIn(
   b: i32[],
   v: Opnd,
   ix: i32,
@@ -15191,7 +15197,7 @@ function arrNew(b: i32[], n: Call, ix: i32, rep: i32): Opnd {
   const et = repTyOf(ln.rlsElem)
   // A `null[]`'s fill is its i32 storage's sentinel, as an element store writes it.
   const nulFill = repPrim(ln.rlsElem) == "null"
-  const v0 = if nulFill { nulSentinelStore(b, fill, repNodeOfTy(TY_I32)) } else if boxTy >= 0 { boxTempIn(b, unionElemValue(b, fill), fill, ln.rlsElem, -1, boxTy) } else { deliver(b, fill, ln.rlsElem, et) }
+  const v0 = if nulFill { nulSentinelStore(b, fill, repNodeOfTy(TY_I32)) } else if boxTy >= 0 { boxTempRetag(b, unionElemValue(b, fill), fill, ln.rlsElem, -1, boxTy) } else { deliver(b, fill, ln.rlsElem, et) }
   if ibMiss != "" { return v0 }
   const ops: Opnd[] = [len0, v0]
   if (
@@ -15712,7 +15718,7 @@ function arrayLit(
       er,
       arrRefUnionElemTy(ix, lb.lbSlot, ibFnIx),
       e,
-    ) } else if vslot >= 0 { variantElem(b, e, er, vslot) } else if uslot >= 0 { boxTempIn(
+    ) } else if vslot >= 0 { variantElem(b, e, er, vslot) } else if uslot >= 0 { boxTempRetag(
       b,
       unionElemValue(b, e),
       e,
@@ -18118,7 +18124,7 @@ function tagBoxMember(b: i32[], m: i32, dst: i32): Opnd {
     sig,
   )
   if ibMiss != "" { return c }
-  return boxTempIn(b, c, m, dst, -1, repTyOf(dst))
+  return boxTempRetag(b, c, m, dst, -1, repTyOf(dst))
 }
 
 // A tagged call's callee `f`, as `emitFnTagDispatch` writes it (`emitExpr`): where its checked rep
@@ -18354,7 +18360,7 @@ function namedArmFe(a: i32): i32 {
 
 // Arm value `v` of arm `a` boxed into union `uTy` at rep `rep`.
 function tagArmBoxed(b: i32[], v: Opnd, a: i32, rep: i32, uTy: i32): Opnd {
-  const bv = boxTempIn(b, v, a, rep, -1, uTy)
+  const bv = boxTempRetag(b, v, a, rep, -1, uTy)
   if ibMiss == "" && irBOpRep(bv) != rep {
     return irBMiss("tag dispatch arm coercion")
   }
@@ -20623,7 +20629,7 @@ function elemStore(b: i32[], n: BinExpr, t: Index, ix: i32) {
     return skip("store null unit sentinel rep")
   }
   // Every value a `null[]` element takes is its sentinel, the value read for its effects.
-  const x0 = if nulStore || repPrim(ln.rlsElem) == "null" { nulSentinelStore(b, n.binRight, er) } else if site { boxTempIn(b, unionElemValue(b, n.binRight), n.binRight, er, -1, st.unionTy) } else { deliver(b, n.binRight, er, -1) }
+  const x0 = if nulStore || repPrim(ln.rlsElem) == "null" { nulSentinelStore(b, n.binRight, er) } else if site { boxTempRetag(b, unionElemValue(b, n.binRight), n.binRight, er, -1, st.unionTy) } else { deliver(b, n.binRight, er, -1) }
   if ibMiss != "" { return 0 }
   // A value at another rep goes into the element's slot through the one converter.
   const x = if irBOpRep(x0) != er { irConvertStored(b, x0, er, repTyOf(er), n.binRight) } else { x0 }
@@ -22681,7 +22687,7 @@ function retDelivered(b: i32[], arg: i32): Opnd {
   const fu = if ru >= 0 && repNodeOfTy(ru) == r { ru } else { -1 }
   if fu >= 0 && nodeAt(unwrapParen(arg)) is NullLit {
     const nulV: Opnd = { oiRep: ibNoValue, oiBits: 0 }
-    return boxTempIn(b, nulV, arg, r, -1, fu)
+    return boxTempRetag(b, nulV, arg, r, -1, fu)
   }
   // A returned `Map()` is built at the result's map, the shape legacy's constructor writes for
   // this instance (`mapNewShapeOf`), where a generic's shared node is typed at its template.
@@ -22716,7 +22722,7 @@ function retDelivered(b: i32[], arg: i32): Opnd {
   }
   const v = deliver(b, arg, r, fu)
   if ibMiss == "" && fu >= 0 && irBOpRep(v) != r {
-    return boxTempIn(b, v, arg, r, -1, fu)
+    return boxTempRetag(b, v, arg, r, -1, fu)
   }
   return retRecover(b, v, arg)
 }
@@ -22907,7 +22913,7 @@ function tailArm(blockIx: i32): i32[] {
   // owed box writes (`emitUnionBoxOwed`).
   const v1 = if irBOpRep(v0) != ib.irRetRep
     && heldAsBox(ib.irRetRep)
-    && repPrim(irBOpRep(v0)) != null { boxTempIn(body, v0, last, ib.irRetRep, -1, ib.irRetTy) } else { v0 }
+    && repPrim(irBOpRep(v0)) != null { boxTempRetag(body, v0, last, ib.irRetRep, -1, ib.irRetTy) } else { v0 }
   const v = irConvert(body, v1, ib.irRetRep, ib.irRetTy, last)
   if ibMiss != "" { return body }
   // Legacy banks no statement row for an arm's tail value (`emitTailReturnExit`).
@@ -24390,6 +24396,7 @@ export function irConvert(
   at: i32,
 ): Opnd {
   if ibMiss != "" { return v }
+  if dst < 0 { return irConvertGo(b, v, dst, dstTy, at) }
   return irConvertGo(b, unionRetagged(b, v, dstTy, at), dst, dstTy, at)
 }
 
@@ -24399,7 +24406,7 @@ function irConvertGo(b: i32[], v: Opnd, dst: i32, dstTy: i32, at: i32): Opnd {
   if k == CONVERT_AS_IS { return v }
   if k == CONVERT_RETAG { return repTempTy(b, { rgV: v }, at, dst, dstTy) }
   if k == CONVERT_NICHE { return nicheInto(b, v, dst, at) }
-  if k == CONVERT_BOX { return boxTempIn(b, v, at, dst, -1, dstTy) }
+  if k == CONVERT_BOX { return boxTempRetag(b, v, at, dst, -1, dstTy) }
   if k == CONVERT_ATOMSTR { return atomToStr(b, v, at, dst) }
   if k == CONVERT_TAGCLO || k == CONVERT_CLOTAG {
     return tagCrossInto(b, v, dst, dstTy, at)
