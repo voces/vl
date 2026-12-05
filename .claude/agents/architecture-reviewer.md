@@ -108,7 +108,7 @@ so make it specific enough to write a probe from. The PR body quotes it; the aut
 neighbour and either shows it runs or files it.
 
 Predictions are weakest on hole-infer, where the next rows were not neighbours of the patched
-spelling (`docs/architecture/review-calibration.md`). For a hole-infer change, also predict for:
+spelling (`docs/internals/review-calibration.md`). For a hole-infer change, also predict for:
 - uncalled or escaping hole-typed lambdas (F1c);
 - template-versus-instance walks over hole literals (F2);
 - hole demands recorded at the wrong type, or pinned by a literal key (F8).

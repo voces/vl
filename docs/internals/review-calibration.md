@@ -1,9 +1,9 @@
 # Review calibration
 
-Parent: [README.md](README.md). This is the `architecture-reviewer` agent's measurement record,
-not a mechanism page. It is the one file here that holds counts and PR numbers, because its job
-is to be the baseline the review rule is measured against. It names no inventory rows; the
-rows a prediction anticipated are found with `vl run scripts/inventory/ls.vl -- --mechanism <id>`.
+The `architecture-reviewer` agent's measurement record (the rule is in
+[`docs/architecture/README.md`](../architecture/README.md) §7): the baseline the review rule is
+measured against. The rows a prediction anticipated are found with
+`vl run scripts/inventory/ls.vl -- --mechanism <id>`.
 
 ## The measurement
 
