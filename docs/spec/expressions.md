@@ -154,8 +154,13 @@ print(max(a, b))    // prints 9
 <a id="e3-1"></a>**E3.1** `==` and `!=` compare two values of compatible types and give `boolean`. Lists and
 records compare by value, recursively ([types.md §T4.3](types.md#t4-3)), and so do unions of records. Maps
 compare as sets of key-value pairs, whatever their insertion order, and sets as sets of
+<<<<<<< HEAD
 members, membership by the key relation ([types.md §T7.3](types.md#t7-3)). `===` is reference identity ([E3.4](#e3-4)). Values of unrelated types cannot
 be compared. Two numbers of different types compare only where [E2.2](#e2-2) lets them meet: `i32`
+=======
+members, membership by the key relation ([types.md §T7.3](types.md#t7-3)). `===` is reference identity ([E3.4](#e3-4)). Values of unrelated types cannot
+be compared. Two numbers of different types compare only where [E2.2](#e2-2) lets them meet: `i32`
+>>>>>>> spec/cell-rulings
 with `i64`, `i32` with `f64`, and `f32` with `f64` compare by value at the wider type.
 `i32` with `f32` and `i64` with `f64` are refused, for `==` and `!=` as for `<` and the
 other orderings. Over a numeric union, `==` compares per member pair at that pair's types, and a
