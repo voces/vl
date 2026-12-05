@@ -156,10 +156,11 @@ reports its gates cancelled, not failed (coordinator ruling, 2026-12-03); a fail
 still reds them.
 Adding the label re-runs the workflow (`labeled`), and removing it re-runs it green.
 
-Beside the diff, a `census` job runs `scripts/registration-census.vl --check` on the head seed over
-the distilled corpus. It is red when any program registers a union, struct or variant row once
-`registerReachRows` has made the rows final. Every compile already refuses a late union row
-(`unTyKeyPushRow`); the census also counts struct and variant rows and names each producer.
+The registration census (`scripts/registration-census.vl --check`, red when a program registers a
+union, struct or variant row once `registerReachRows` has made the rows final) runs in
+master-gates.yml after merge, not here (coordinator ruling, 2026-12-05: master-gates grades hourly
+and a squash that reds master is reverted at once). Every compile still refuses a late union row
+(`unTyKeyPushRow`).
 
 A `shared-instance` job runs `scripts/shared-instance-diff.ts` on the head seed: every import-free
 case, compiled right after each of three predecessors on one instance (two that declare the most
@@ -181,9 +182,9 @@ A pull request's sweep also grades capability-matrix templates (`matrix` jobs,
 `scripts/capability-matrix-shard.vl`). `scripts/matrix-select.sh` picks them in `plan`:
 
 * **Every shard** nightly, on a dispatch, when the PR changes the grader, or when the PR carries
-  the **`matrix-full`** label. The coordinator applies `matrix-full` to a decision-switch PR (a
-  flip, a changed default, a rep-epoch change); a lane may ask for it in its READY. Adding the label
-  sweeps the head again in full and cancels that head's partial run.
+  the **`matrix-full`** label. The label is not routine: a lane asks for it in its READY with a
+  reason, and the coordinator applies it. Adding the label sweeps the head again in full and
+  cancels that head's partial run.
 * **Otherwise one rotating eighth** (by UTC day), plus the templates the PR touches, plus every
   template `scripts/capability-probes/matrix-areas.txt` maps its change to. A rule there names a
   changed-path regex, a regex over the added and removed lines of its `compiler/*.vl` changes, and
@@ -200,6 +201,12 @@ templates a change can reach, and the label pays for the whole matrix only where
 any cell. Rotating the shard by head commit instead of day was ruled out: it still grades one
 eighth and catches nothing deterministically. The day rotation stays as baseline coverage.
 
+Why the label is not routine (coordinator ruling, 2026-12-05, on PERF-6's 24-hour measurement): 78
+of 138 pull request sweeps carried `matrix-full`, and the 70 eight-shard sweeps of compiler PRs
+cost 2,648 runner job-minutes a day under a saturated 20-job cap. Master-gates grades all eight
+shards on master every hour, and a squash that reds it is reverted at once (merge-queue.md,
+"Re-merges and the revert discipline"), so the whole matrix is graded after merge.
+
 Another job, `drain-order`, reports and gates nothing, so it runs nightly and on a dispatch, not on a
 pull request. It builds the head compiler with
 `ELAB_SETTLE_REVERSED` (the elaboration walks each settle's keys last first) and diffs that
@@ -212,7 +219,13 @@ and D17948.
 
 Being built in steps (coordinator ruling, 2026-12-05, S3). The aim is to run Sweep once per train
 of READY pull requests instead of once per PR. `scripts/sweep-train.sh` is the decider, tested by
-`tests/vl-scripts/sweep_train.test.vl`. Nothing calls it yet.
+`tests/vl-scripts/sweep_train.test.vl`. **In shadow:** `.github/workflows/sweep-train.yml` runs
+`scripts/sweep-train-run.sh`, which builds each train as branch `vl-train/<run id>` (a half adds
+`-a` or `-b`), dispatches the Sweep on it graded as a pull request (`train` input), and posts the
+`sweep-train (shadow)` status on each member head. Nothing requires that status yet. The shadow
+forms at most one train every two hours. It deletes a `vl-train/*` branch only when the name has
+the train shape and the tip is the bot's commit titled with that name, whichever run of the
+workflow made it (coordinator ruling, 2026-12-05).
 
 * **Admission.** A train takes up to 6 open PRs carrying `sweep`, in PR-number order. Each must
   have its own CI green on its head and reach the Sweep (`ci-needs.sh sweep`). A PR that reaches

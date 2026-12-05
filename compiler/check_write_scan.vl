@@ -57,6 +57,7 @@ import {
   nodeChildren,
   nodeChildrenPush,
   nodeSpineChildrenPush,
+  unwrapParen,
 } from "./ast"
 import {
   identDeclOf,
@@ -70,6 +71,7 @@ import {
 } from "./symbols"
 import { i32ListHas, i32ListIndexOf } from "./listutil"
 import { demangleName } from "./check_suggest"
+export { unwrapParen as cwPeel } from "./ast"
 
 // —— which binding does a name mean: the frame table the write scan keys on (D1610/D1611) ——
 // A name is not a value: two bindings of `b` may mean two lists. Every predicate below keys on
@@ -155,7 +157,7 @@ function cwArgDstAnn(u: i32, dstAnn: i32[], dstPart: i32[]): boolean {
 
 // The annotation node of the `let` or `const` the bare name `x` reads, or -1.
 function cwWrittenAnnOf(x: i32): i32 {
-  const p = cwPeel(x)
+  const p = unwrapParen(x)
   if p < 0 || p >= P.nodes.length || !(nodeAt(p) is Ident) { return -1 }
   const d = identDeclOf(p)
   const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
@@ -165,7 +167,7 @@ function cwWrittenAnnOf(x: i32): i32 {
 // Whether `v` is the name of a function declaration or a read of a `let`, which a narrowed read
 // names in turn; a parameter's value is neither.
 function cwWritesNamedFn(v: i32): boolean {
-  const p = cwPeel(v)
+  const p = unwrapParen(v)
   if p < 0 || p >= P.nodes.length || !(nodeAt(p) is Ident) { return false }
   const d = identDeclOf(p)
   const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
@@ -506,7 +508,7 @@ function cwIxMethodEnsure(sid: i32) {
 
 // Record that `at` projects out of `obj`, and that `obj` is consumed by projecting.
 function cwIxPlace(at: i32, obj: i32) {
-  const p = cwPeel(obj)
+  const p = unwrapParen(obj)
   cwIxObj[at] = p
   if p >= 0 && p < cwIxIsObj.length { cwIxIsObj[p] = 1 }
   cwIxUpSet(obj, at, CW_UP_OBJ, 0)
@@ -516,7 +518,7 @@ function cwIxPlace(at: i32, obj: i32) {
 // Record that `at` consumes the expression `child` in the role `kind`. Peels first: the
 // readers all ask about the value, and a `Paren` carries no fact of its own.
 function cwIxUpSet(child: i32, at: i32, kind: i32, aux: i32) {
-  const p = cwPeel(child)
+  const p = unwrapParen(child)
   if p < 0 || !cwIxCovers(p) { return 0 }
   cwIxUp[p] = at
   cwIxUpKind[p] = kind
@@ -541,7 +543,7 @@ function cwIxNoteIdxWrite(at: i32, l: i32) {
     cwIxAnyWrite = 1
     if covarRootName(ln.idxArr) == "" {
       cwIxWrNode.push(at)
-      cwIxWrRecv.push(cwPeel(ln.idxArr))
+      cwIxWrRecv.push(unwrapParen(ln.idxArr))
     }
   }
   return 0
@@ -559,7 +561,7 @@ function cwIxNoteCallWrite(at: i32, cf: i32) {
         cwIxAnyWrite = 1
         if covarRootName(cn.memObj) == "" {
           cwIxWrNode.push(at)
-          cwIxWrRecv.push(cwPeel(cn.memObj))
+          cwIxWrRecv.push(unwrapParen(cn.memObj))
         }
       }
     }
@@ -598,14 +600,14 @@ function cwIxNote(at: i32) {
       if n.binOp == "=" {
         cwIxUpSet(n.binLeft, at, CW_UP_ASG_LHS, 0)
         cwIxUpSet(n.binRight, at, CW_UP_ASG_RHS, 0)
-        cwIxNoteIdxWrite(at, cwPeel(n.binLeft))
-        const lm = cwPeel(n.binLeft)
+        cwIxNoteIdxWrite(at, unwrapParen(n.binLeft))
+        const lm = unwrapParen(n.binLeft)
         const lmn = if lm >= 0 && lm < P.nodes.length { nodeAt(lm) } else { n }
         if lmn is Member { cwIxFieldWrites[lmn.memProp] = true }
         const ls = covarRootSid(n.binLeft)
         if ls >= 0 {
           cwIxOcc(ls, at, cwFrameOfUse(cwPeelValue(n.binLeft)), CW_OCC_ASG)
-          cwIxHold(cwPeel(n.binRight))
+          cwIxHold(unwrapParen(n.binRight))
         }
       }
       if n.binOp == "==" || n.binOp == "!=" {
@@ -626,10 +628,10 @@ function cwIxNote(at: i32) {
         cwIxUpSet(n.callArgs[a], at, CW_UP_ARG, a)
         a = a + 1
       }
-      cwIxNoteCallWrite(at, cwPeel(n.callFn))
+      cwIxNoteCallWrite(at, unwrapParen(n.callFn))
       const cs = covarRootSid(n.callFn)
       if cs >= 0 { cwIxOcc(cs, at, CW_FR_UNKNOWN, CW_OCC_CALL) }
-      const mcf = nodeAt(cwPeel(n.callFn))
+      const mcf = nodeAt(unwrapParen(n.callFn))
       if mcf is Member {
         cwIxOcc(
           sidOf(demangleName(mcf.memProp)),
@@ -713,7 +715,7 @@ function cwIxNote(at: i32) {
     LetDecl => {
       cwIxOcc(sidOfNode(at), at, cwFrameOfDecl(at), CW_OCC_BIND)
       if n.letInit >= 0 {
-        cwIxHold(cwPeel(n.letInit))
+        cwIxHold(unwrapParen(n.letInit))
         cwIxUpSet(n.letInit, at, CW_UP_LETINIT, 0)
       }
     }
@@ -1148,22 +1150,10 @@ export let cwWriteAts: i32[] = []
 export let cwLastWriteAt = -1
 export let cwArenaLen = -1
 
-// `unwrapParen`'s twin — that one lives in `emit_base`, which is downstream of this file.
-export function cwPeel(ix: i32): i32 {
-  let cur = ix
-  let done = false
-  while !done {
-    if cur < 0 || cur >= P.nodes.length { return cur }
-    const n = nodeAt(cur)
-    if n is Paren { cur = n.parInner } else { done = true }
-  }
-  return cur
-}
-
 // `cwPeel`, and through an assignment used as a value to its right side, the value it yields
 // (D2411).
 export function cwPeelValue(ix: i32): i32 {
-  const p = cwPeel(ix)
+  const p = unwrapParen(ix)
   const r = cwAsgRight(p)
   if r < 0 { return p }
   return cwPeelValue(r)
@@ -1299,7 +1289,7 @@ function cwMethodCallPickOf(c: i32, sid: i32): i32 {
   if c < 0 || c >= P.nodes.length { return -1 }
   const n = nodeAt(c)
   if !(n is Call) { return -1 }
-  const cf = cwPeel(n.callFn)
+  const cf = unwrapParen(n.callFn)
   if cf < 0 || cf >= P.nodes.length { return -1 }
   if !(nodeAt(cf) is Member) { return -1 }
   const d = memberDeclOf(cf)
@@ -1375,7 +1365,7 @@ export function cwLambdaDeclOf(b: i32): i32 {
 // to, or the initialiser of the un-annotated `const` or once-bound `let` it reads, followed
 // through aliases (D8981); -1 else.
 export function cwFnValueDeclOf(a: i32): i32 {
-  let ix = cwPeel(a)
+  let ix = unwrapParen(a)
   let hops = 0
   while ix >= 0 && ix < P.nodes.length && hops < 8 {
     const n = nodeAt(ix)
@@ -1387,7 +1377,7 @@ export function cwFnValueDeclOf(a: i32): i32 {
     if dn is FuncDecl { return d }
     if !(dn is LetDecl) || dn.letType >= 0 || dn.letInit < 0 { return -1 }
     if dn.letKw == "const" {
-      ix = cwPeel(dn.letInit)
+      ix = unwrapParen(dn.letInit)
     } else {
       ix = cwBoundInitOf(cwBindingOf(ix))
     }
@@ -1400,7 +1390,7 @@ export function cwFnValueDeclOf(a: i32): i32 {
 // the checker has resolved it: a declared function, or what a binding bound once holds, followed
 // through aliases; -1 else.
 export function cwHeldFnOf(a: i32): i32 {
-  let ix = cwPeel(a)
+  let ix = unwrapParen(a)
   let hops = 0
   while ix >= 0 && ix < P.nodes.length && hops < 8 {
     const n = nodeAt(ix)
@@ -1447,7 +1437,7 @@ function cwBoundInitScan(b: i32): i32 {
     if cwIxKind[r] == CW_OCC_BIND {
       const bn = nodeAt(cwIxNode[r])
       if bn is LetDecl {
-        const init = cwPeel(bn.letInit)
+        const init = unwrapParen(bn.letInit)
         if init >= 0 && init < P.nodes.length { return init }
       }
     }
@@ -1532,10 +1522,10 @@ function cwFvCollect(b: i32, out: i32[]): boolean {
     if (
       cwIxKind[r] == CW_OCC_ASG
       && n is BinExpr
-      && nodeAt(cwPeel(n.binLeft)) is Ident
+      && nodeAt(unwrapParen(n.binLeft)) is Ident
     ) {
       // `nm = nm` stores nothing the binding does not already hold.
-      const rv = cwPeel(n.binRight)
+      const rv = unwrapParen(n.binRight)
       const self = rv >= 0
         && rv < P.nodes.length
         && nodeAt(rv) is Ident
@@ -1561,7 +1551,10 @@ export function cwFnValueWriteOf(b: i32, decl: i32): i32 {
         return n.letInit
       }
     } else if cwIxKind[r] == CW_OCC_ASG && n is BinExpr {
-      if nodeAt(cwPeel(n.binLeft)) is Ident && cwFvAddValue(n.binRight, one) {
+      if (
+        nodeAt(unwrapParen(n.binLeft)) is Ident
+        && cwFvAddValue(n.binRight, one)
+      ) {
         if i32ListHas(one, decl) { return at }
       }
     }
@@ -1588,7 +1581,7 @@ export function cwLetFnTargets(bd: i32): i32[] {
 // Whether the name `a` reads is a binding some `nm = v` re-points: what a call through it runs is
 // chosen at run time, even where every value is one declared function.
 export function cwReadsWrittenLet(a: i32): boolean {
-  const ix = cwPeel(a)
+  const ix = unwrapParen(a)
   if ix < 0 || ix >= P.nodes.length || !(nodeAt(ix) is Ident) { return false }
   cwIxWant()
   if !cwFramedNode(ix) || cwKeyOfRoot(ix) < 0 { return false }
@@ -1616,12 +1609,12 @@ export function cwSpreadPeers(d: i32): i32[] {
     }
   }
   const dn = nodeAt(d)
-  const li = if dn is LetDecl && dn.letInit >= 0 { cwPeel(dn.letInit) } else { -1 }
+  const li = if dn is LetDecl && dn.letInit >= 0 { unwrapParen(dn.letInit) } else { -1 }
   const ln = if li >= 0 && li < P.nodes.length { nodeAt(li) } else { null }
   if ln is ArrayLit {
     for e in ln.arrElems {
-      const en = nodeAt(cwPeel(e))
-      const a = if en is Spread { cwPeel(en.spdArg) } else { -1 }
+      const en = nodeAt(unwrapParen(e))
+      const a = if en is Spread { unwrapParen(en.spdArg) } else { -1 }
       const b = if a >= 0 && a < P.nodes.length && nodeAt(a) is Ident { identDeclOf(a) } else { -1 }
       if (
         b >= 0
@@ -1646,7 +1639,7 @@ export function cwDeclAssigned(d: i32): boolean {
     if (
       cwIxKind[ow.row] == CW_OCC_ASG
       && n is BinExpr
-      && nodeAt(cwPeel(n.binLeft)) is Ident
+      && nodeAt(unwrapParen(n.binLeft)) is Ident
     ) {
       return true
     }
@@ -1675,7 +1668,7 @@ export function cwDeclWriteValues(d: i32): i32[] {
   const ow = cwOccWalk(d)
   while cwOccNext(ow) {
     const n = nodeAt(cwIxNode[ow.row])
-    const l = if n is BinExpr { cwPeel(n.binLeft) } else { -1 }
+    const l = if n is BinExpr { unwrapParen(n.binLeft) } else { -1 }
     if (
       cwIxKind[ow.row] == CW_OCC_ASG
       && n is BinExpr
@@ -1716,7 +1709,7 @@ export function cwSoleReadInit(v: i32): i32 {
     if !bind && !(cwIxKind[r] == CW_OCC_USE && u == x) { return -1 }
   }
   if cwEnclosingFnOf(x) != cwEnclosingFnOf(d) { return -1 }
-  return cwPeel(dn.letInit)
+  return unwrapParen(dn.letInit)
 }
 
 // The function declaration nearest above node `x`, -1 at module scope.
@@ -1740,7 +1733,7 @@ export function cwLetWrittenInClosure(bd: i32): boolean {
     const r = ow.row
     const n = nodeAt(cwIxNode[r])
     if cwIxKind[r] == CW_OCC_ASG && n is BinExpr {
-      const l = cwPeel(n.binLeft)
+      const l = unwrapParen(n.binLeft)
       if l < 0 || l >= P.nodes.length { return true }
       if nodeAt(l) is Ident {
         if !cwFrameOfOpen(l) || cwFrameOfUse(l) != cwFrameOf[l] { return true }
@@ -1855,7 +1848,7 @@ export function cwLetRepointFnTargets(bd: i32): i32[] {
   const out: i32[] = []
   const none: i32[] = []
   for v in cwLexStores[bd] ?? none {
-    const lit = nodeAt(cwPeel(v))
+    const lit = nodeAt(unwrapParen(v))
     if !(lit is ArrayLit) { return bad }
     for e in lit.arrElems {
       if !cwFvAddValue(e, out) { return bad }
@@ -1895,7 +1888,7 @@ function cwLexScopeOk(bd: i32): boolean {
 
 // Whether node `e`, parentheses peeled, reads the binding the `let` node `bd` declares.
 function cwLexReadsDecl(e: i32, bd: i32): boolean {
-  const v = cwPeel(e)
+  const v = unwrapParen(e)
   if bd < 0 || v < 0 || v >= P.nodes.length { return false }
   return nodeAt(v) is Ident && identDeclOf(v) == bd
 }
@@ -1984,7 +1977,7 @@ function cwLexWalk(ix: i32, nm: string, cur: i32): i32 {
       nodeChildrenPush(ix, kids)
     }
     BinExpr => {
-      const l = nodeAt(cwPeel(n.binLeft))
+      const l = nodeAt(unwrapParen(n.binLeft))
       if n.binOp == "=" && l is Ident && l.identName == nm && cur >= 0 {
         const have = cwLexStores[cur] ?? []
         have.push(n.binRight)
@@ -2028,7 +2021,7 @@ export function cwBindingWrittenValues(b: i32): i32[] {
     if cwIxKind[r] == CW_OCC_BIND && n is LetDecl && n.letInit >= 0 {
       out.push(n.letInit)
     } else if cwIxKind[r] == CW_OCC_ASG && n is BinExpr {
-      if nodeAt(cwPeel(n.binLeft)) is Ident { out.push(n.binRight) }
+      if nodeAt(unwrapParen(n.binLeft)) is Ident { out.push(n.binRight) }
     }
   }
   return out
@@ -2041,7 +2034,7 @@ export function cwBindingWrittenValues(b: i32): i32[] {
 export function cwSlotPath(a: i32, path: string[]): i32 {
   const rev: string[] = []
   const seen: i32[] = []
-  let ix = cwPeel(a)
+  let ix = unwrapParen(a)
   while ix >= 0 && ix < P.nodes.length && !i32ListHas(seen, ix) {
     seen.push(ix)
     const n = nodeAt(ix)
@@ -2050,10 +2043,10 @@ export function cwSlotPath(a: i32, path: string[]): i32 {
       const fl = nodeAt(fi)
       if !(fl is ForIn) { return -1 }
       rev.push("[]")
-      ix = cwPeel(fl.fiIter)
+      ix = unwrapParen(fl.fiIter)
     } else if n is Ident && cwElemCallbackRecvOfRead(ix) >= 0 {
       rev.push("[]")
-      ix = cwPeel(cwElemCallbackRecvOfRead(ix))
+      ix = unwrapParen(cwElemCallbackRecvOfRead(ix))
     } else if n is Ident {
       let k = rev.length - 1
       while k >= 0 {
@@ -2063,18 +2056,18 @@ export function cwSlotPath(a: i32, path: string[]): i32 {
       return ix
     } else if n is Index {
       rev.push("[]")
-      ix = cwPeel(n.idxArr)
+      ix = unwrapParen(n.idxArr)
     } else if cwGetRecv(ix) >= 0 {
       rev.push("[]")
-      ix = cwPeel(cwGetRecv(ix))
+      ix = unwrapParen(cwGetRecv(ix))
     } else if cwSliceRecv(ix) >= 0 {
-      ix = cwPeel(cwSliceRecv(ix))
+      ix = unwrapParen(cwSliceRecv(ix))
     } else if n is Member {
       rev.push(n.memProp)
-      ix = cwPeel(n.memObj)
+      ix = unwrapParen(n.memObj)
     } else if n is OptMember {
       rev.push(n.omProp)
-      ix = cwPeel(n.omObj)
+      ix = unwrapParen(n.omObj)
     } else {
       return -1
     }
@@ -2085,12 +2078,12 @@ export function cwSlotPath(a: i32, path: string[]): i32 {
 // The receiver of `ix` when it is a `.get(k)` call, which reads an element of a list or a value
 // of a map as an index does; -1 otherwise.
 export function cwGetRecv(ix: i32): i32 {
-  const x = cwPeel(ix)
+  const x = unwrapParen(ix)
   if x < 0 || x >= P.nodes.length { return -1 }
   const c = nodeAt(x)
   if !(c is Call) || c.callArgs.length != 1 || c.callFn < 0 { return -1 }
   if hasNamedArgs(c.callArgNames) { return -1 }
-  const m = nodeAt(cwPeel(c.callFn))
+  const m = nodeAt(unwrapParen(c.callFn))
   if !(m is Member) || m.memProp != "get" { return -1 }
   return m.memObj
 }
@@ -2098,12 +2091,12 @@ export function cwGetRecv(ix: i32): i32 {
 // The receiver of `ix` when it is a list's `.slice(…)`, whose elements are the receiver's own; -1
 // otherwise, and for a receiver not yet typed as a list.
 export function cwSliceRecv(ix: i32): i32 {
-  const x = cwPeel(ix)
+  const x = unwrapParen(ix)
   if x < 0 || x >= P.nodes.length { return -1 }
   const c = nodeAt(x)
   if !(c is Call) || c.callArgs.length > 2 || c.callFn < 0 { return -1 }
   if hasNamedArgs(c.callArgNames) { return -1 }
-  const m = nodeAt(cwPeel(c.callFn))
+  const m = nodeAt(unwrapParen(c.callFn))
   if !(m is Member) || m.memProp != "slice" { return -1 }
   const rt = nodeTyIxOf(m.memObj)
   if rt < 0 || !(tyAt(rt) is TyArray) { return -1 }
@@ -2114,8 +2107,10 @@ export function cwSliceRecv(ix: i32): i32 {
 function cwFreshMap(x: i32): boolean {
   const c = nodeAt(x)
   if !(c is Call) || c.callArgs.length != 0 || c.callFn < 0 { return false }
-  const f = nodeAt(cwPeel(c.callFn))
-  return f is Ident && f.identName == "Map" && identDeclOf(cwPeel(c.callFn)) < 0
+  const f = nodeAt(unwrapParen(c.callFn))
+  return f is Ident
+    && f.identName == "Map"
+    && identDeclOf(unwrapParen(c.callFn)) < 0
 }
 
 // Every value stored at `path` under the binding `b0` (`cwBindingOf`) in `vals`, each blamed in
@@ -2426,16 +2421,16 @@ function cwSlotAliasPathOf(b: i32, prefix: string[]): i32 {
   if bd < 0 || bd >= P.nodes.length || !cwBoundOnce(cwOccWalk(bd)) { return -1 }
   const bn = nodeAt(bd)
   if !(bn is LetDecl) { return -1 }
-  let init = cwPeel(bn.letInit)
+  let init = unwrapParen(bn.letInit)
   const rev: string[] = []
   while init >= 0 && init < P.nodes.length && rev.length < 16 {
     const mn = nodeAt(init)
     if mn is Member {
       rev.push(mn.memProp)
-      init = cwPeel(mn.memObj)
+      init = unwrapParen(mn.memObj)
     } else if mn is Index {
       rev.push(CW_ELEM_FLD)
-      init = cwPeel(mn.idxArr)
+      init = unwrapParen(mn.idxArr)
     } else {
       break
     }
@@ -2514,7 +2509,7 @@ function cwSlotWritesThrough(
               && cwPathPrefix(lp, path)
             ) {
               for v in c.callArgs {
-                if nodeAt(cwPeel(v)) is Spread { return false }
+                if nodeAt(unwrapParen(v)) is Spread { return false }
                 if lp.length == path.length - 1 {
                   vals.push(v)
                   ats.push(v)
@@ -2552,7 +2547,7 @@ function cwSlotWritesThrough(
 // The `for` loop whose element variable the read `ix` names, a map walk's value variable
 // included, or -1.
 export function cwForInBinderOf(ix: i32): i32 {
-  const p = cwPeel(ix)
+  const p = unwrapParen(ix)
   if p < 0 || p >= P.nodes.length || !cwFramedNode(p) { return -1 }
   if !(nodeAt(p) is Ident) { return -1 }
   const d = identDeclOf(p)
@@ -2562,7 +2557,7 @@ export function cwForInBinderOf(ix: i32): i32 {
   if l is ForIn {
     if l.fiDecl1 == d { return lp }
     // A map walk's second variable is its value; a list walk's is its index.
-    const it = nodeTyIxOf(cwPeel(l.fiIter))
+    const it = nodeTyIxOf(unwrapParen(l.fiIter))
     if l.fiVar2 != "" && l.fiDecl2 == d && it >= 0 && tyAt(it) is TyMap {
       return lp
     }
@@ -2593,7 +2588,7 @@ function cwFieldReadOf(v: i32, out: string[]): i32 {
 function cwIdentityArgOf(v: i32): i32 {
   const n = nodeAt(v)
   if !(n is Call) || n.callFn < 0 { return -1 }
-  const fd = identDeclOf(cwPeel(n.callFn))
+  const fd = identDeclOf(unwrapParen(n.callFn))
   if fd < 0 || fd >= P.nodes.length || !(nodeAt(fd) is FuncDecl) { return -1 }
   return recHoleIdentityArg(v, fd)
 }
@@ -2609,7 +2604,7 @@ export function cwSlotDescend(
   vals: i32[],
   ats: i32[],
 ): boolean {
-  const v = cwPeel(e)
+  const v = unwrapParen(e)
   if v < 0 || v >= P.nodes.length { return false }
   if k >= path.length {
     vals.push(v)
@@ -2660,7 +2655,7 @@ export function cwSlotDescend(
     cwDescendDepth = cwDescendDepth + 1
     let ok = true
     for r in rv {
-      cwFollowedRets.push(cwPeel(r))
+      cwFollowedRets.push(unwrapParen(r))
       cwFollowedRetAt.push(k)
       if ok && !cwSlotDescend(r, path, k, blame, vals, ats) { ok = false }
     }
@@ -2670,7 +2665,7 @@ export function cwSlotDescend(
   if path[k] == "[]" {
     if !(n is ArrayLit) { return false }
     for el in n.arrElems {
-      if nodeAt(cwPeel(el)) is Spread { return false }
+      if nodeAt(unwrapParen(el)) is Spread { return false }
       if !cwSlotDescend(el, path, k + 1, blame, vals, ats) { return false }
     }
     return true
@@ -2734,7 +2729,7 @@ function cwSlotDescendBinding(
 // Add the functions the value expression `e` may be to `out`: a lambda, or what the name it is
 // spells may be. False for anything else.
 function cwFvAddValue(e: i32, out: i32[]): boolean {
-  const v = cwPeel(e)
+  const v = unwrapParen(e)
   if v < 0 || v >= P.nodes.length { return false }
   const n = nodeAt(v)
   if n is FuncDecl {
@@ -2801,7 +2796,7 @@ const cwFvRetOpen: i32[] = []
 // Add to `out` what each value the named function `c` calls returns may be; false when the
 // callee is not a named function declared in reach, it returns nothing, or a value is unresolved.
 function cwFvAddCallResult(c: Call, out: i32[]): boolean {
-  const f = cwPeel(c.callFn)
+  const f = unwrapParen(c.callFn)
   if f < 0 || !(nodeAt(f) is Ident) { return false }
   const d = cwFnDeclAt(f)
   if d < 0 || i32ListHas(cwFvRetOpen, d) { return false }
@@ -2890,7 +2885,7 @@ function cwParamArgCalls(pIx: i32, out: i32[], calls: i32[]): boolean {
       if hasNamedArgs(c.callArgNames) { return false }
       let a = 0
       while a < c.callArgs.length && a <= j {
-        if nodeAt(cwPeel(c.callArgs[a])) is Spread { return false }
+        if nodeAt(unwrapParen(c.callArgs[a])) is Spread { return false }
         a = a + 1
       }
       if j < c.callArgs.length { out.push(c.callArgs[j]) }
@@ -2919,7 +2914,7 @@ function cwLambdaConstOf(f: i32): i32 {
   if (
     !(d is LetDecl)
     || d.letKw != "const"
-    || cwPeel(d.letInit) != f
+    || unwrapParen(d.letInit) != f
     || cwDeclAssigned(at)
   ) {
     return f
@@ -2949,10 +2944,10 @@ export function cwElemCallbackRecv(pIx: i32): i32 {
   }
   if at < 0 || at >= P.nodes.length { return -1 }
   const c = nodeAt(at)
-  if !(c is Call) || c.callArgs.length != 1 || cwPeel(c.callArgs[0]) != f {
+  if !(c is Call) || c.callArgs.length != 1 || unwrapParen(c.callArgs[0]) != f {
     return -1
   }
-  const cf = cwPeel(c.callFn)
+  const cf = unwrapParen(c.callFn)
   if cf < 0 || cf >= P.nodes.length { return -1 }
   const m = nodeAt(cf)
   if !(m is Member) || (m.memProp != "map" && m.memProp != "filter") {
@@ -2986,7 +2981,7 @@ export function cwCalleeDeclOf(callFnIx: i32): i32 {
 // taking `self` first, so a closure-valued field read (`o.fn(x)`) does not resolve to an
 // unrelated top-level `fn`. D1799.
 export function cwUfcsDeclOf(callFnIx: i32): i32 {
-  const cf = cwPeel(callFnIx)
+  const cf = unwrapParen(callFnIx)
   if cf < 0 || cf >= P.nodes.length { return -1 }
   const m = nodeAt(cf)
   if m is Member {
@@ -3089,7 +3084,7 @@ function cwJoinPath(a: string, b: string): string {
 // The identifier a projection chain bottoms out at, or -1 where it bottoms out at anything
 // else — a call result, a literal — which names no container.
 export function cwProjRootNode(ix: i32): i32 {
-  const p = cwPeel(ix)
+  const p = unwrapParen(ix)
   if p < 0 || p >= P.nodes.length { return -1 }
   const n = nodeAt(p)
   match n {
@@ -3115,7 +3110,7 @@ export function cwProjRootNode(ix: i32): i32 {
 // `CW_ELEM_FLD` for an index, `""` for the root name itself. An index position is not read,
 // so one recorded element makes every element a handle — the safe direction.
 function cwProjPath(ix: i32): string {
-  const p = cwPeel(ix)
+  const p = unwrapParen(ix)
   if p < 0 || p >= P.nodes.length { return "" }
   const n = nodeAt(p)
   match n {
@@ -3408,7 +3403,7 @@ export function cwEscapeByLit(
 export function cwEscapeByStore(i: i32, owners: i32[], flds: string[]) {
   const n = nodeAt(i)
   if n is BinExpr {
-    const dst = cwPeel(n.binLeft)
+    const dst = unwrapParen(n.binLeft)
     const ok = cwEscapeKey(dst)
     if ok != -1 { cwFileEscape(ok, cwEscapeFld(dst, false), owners, flds) }
   }
@@ -3505,7 +3500,7 @@ export function cwIsEscapedHandle(
   flds: string[],
 ): boolean {
   if flds.length == 0 { return false }
-  const p = cwPeel(ix)
+  const p = unwrapParen(ix)
   if p < 0 || p >= P.nodes.length { return false }
   const rt = cwProjRootNode(p)
   // The root name itself is not a handle on what it holds, and a chain rooting at anything
@@ -3586,7 +3581,7 @@ export function cwCallResultNodes(frames: i32[], out: i32[]) {
 // The `self`-function a receiver member `x.f` or `x?.f` calls, or -1 — `cwUfcsDeclOf` with
 // the optional-chain spelling, whose receiver binds `self` the same way.
 export function cwRecvDeclOf(mIx: i32): i32 {
-  const mp = cwPeel(mIx)
+  const mp = unwrapParen(mIx)
   if mp < 0 || mp >= P.nodes.length { return -1 }
   const m = nodeAt(mp)
   if m is OptMember {
@@ -3745,7 +3740,7 @@ function cwUseAccounted(u: i32, retOk: i32[]): boolean {
     if n is BinExpr {
       if covarRootName(n.binLeft) != "" { return true }
       // a store INTO a container: claimed only where the container is sealed
-      return cwStoreSealed(cwPeel(n.binLeft), false)
+      return cwStoreSealed(unwrapParen(n.binLeft), false)
     }
     return false
   }
@@ -3755,7 +3750,7 @@ function cwUseAccounted(u: i32, retOk: i32[]): boolean {
       if covarRootName(c.callFn) != "" { return true }
       // A method call delivers into its RECEIVER, not into a parameter list: `xs.push(b)`
       // is a container store and is claimed on the container's terms.
-      return cwStoreSealed(cwPeel(c.callFn), true)
+      return cwStoreSealed(unwrapParen(c.callFn), true)
     }
     return false
   }
