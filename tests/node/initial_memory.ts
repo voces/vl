@@ -2,7 +2,7 @@
 // `tests/vl_initial_memory_test.ts` only a JS embedder can state. Growing a wasm memory detaches
 // every view of its old buffer, so a host that keeps views across calls breaks the first time a
 // `Buffer()` grows the memory (sunpa SP-011). Starting the memory large enough means
-// `std:buffer` never grows it (D3560; DECISIONS.md §"A memory's size is a build flag").
+// `std:buffer` never grows it (D3560; docs/internals/cli-design.md).
 //
 // Run: node --test tests/node/
 import { test } from "node:test";

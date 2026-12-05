@@ -81,7 +81,7 @@ is **no** instruction that reads a `v128` out of a WasmGC `(array i8)` / `(array
 opaque managed objects with no addressable bytes. VL's collections (`T[]`, `string`) are WasmGC; VL's
 `Buffer` (`std:buffer`, a `Buf = { base, length }` over linear memory) is the **one place a `v128` can
 come from or go to.** So SIMD is structurally a member of the `Buffer` tier — the same "one deliberate
-escape to linear memory" `DECISIONS.md` already rules is the sole self-managed memory model. This is
+escape to linear memory" `docs/architecture/README.md` already rules is the sole self-managed memory model. This is
 settled by the target, not a choice.
 
 A `flat`-record array *is* addressable bytes in a `Buffer` (`flat-records-design.md`), so a `flat`
@@ -545,7 +545,7 @@ Stated so a reversal's cost is on the record (the `buffer-design.md` §E discipl
 - **Broad operator overloading via one general mechanism, not a SIMD-only carve-out (O4)** —
   forecloses treating `F32x4`'s `+ - * /` as a special case; the receiver-keyed, orphan-rule-gated
   mechanism (#3003) is available to any nominal type in its own declaring module, and SIMD's
-  operators are an ordinary use of it, not a bespoke exception `DECISIONS.md` has to carry twice.
+  operators are an ordinary use of it, not a bespoke exception the spec has to carry twice.
 - **Requiring base SIMD (D7)** — forecloses running on a hypothetical no-SIMD host without a
   `-mno-simd` rebuild. Costs veldt nothing (all its targets have SIMD); the fallback is designed so
   the door is not welded.
@@ -596,7 +596,7 @@ existing `[]`/`[]=` receiver-keyed exception to binary arithmetic and relational
 / % ^ > >= < <=`). Equality (`==`/`!=`) is a separate, deliberately non-overloadable case (D46,
 refused at the parser) and #3003 does not touch it — consistent with §D4's compare ops being named
 functions (`ltF32x4`, …), never `==`. So `F32x4`'s `+ - * /` ride the general mechanism, not a
-special case, and `DECISIONS.md` B14/B16 are updated to match. A13's separate question — whether a
+special case, and [spec M5.1](../spec/modules.md#m5-1) is updated to match. A13's separate question — whether a
 `"+"`-named struct FIELD is spellable — is unrelated and still open.
 
 **O5 — Unaligned by default.** RULED: `align 0`, works at any `Buf` offset (veldt's records are not
@@ -794,8 +794,8 @@ never accessed, which turns a wrapping add into a trap. That is false of VL prog
 --low-memory-unused` (or `-O3`) promises it for a module whose layout makes it true, as plumb's
 does. Under the promise the compiler folds too, before binaryen: `p + C` and an i64 `(p + C) as%
 i32` put `C` in the memarg while `C` plus the access's offset is below the promised size, and
-`--low-memory-unused=<bytes>` promises more than binaryen's fixed 1 KiB (DECISIONS.md,
-"PL-061"). Not covered: the `load*_lane`/`store*_lane` SIMD forms, which tier 1 does not have.
+`--low-memory-unused=<bytes>` promises more than binaryen's fixed 1 KiB ([`ir-closed`](../architecture/ir-closed/README.md#how-it-works),
+PL-061). Not covered: the `load*_lane`/`store*_lane` SIMD forms, which tier 1 does not have.
 
 **Where wasm and x86 SSE disagree.** A translator or a future SSE-shaped std layer has to correct
 three differences (found by plumb porting its SSE helpers, and checked against real CPU output):

@@ -18,7 +18,7 @@ tables below are the historical census.
 
 Reacher is the first two reachers found, `(+n)` for more. D rules: a per-grid
 `scripts/silent-sweep/dNNN/README.md` that says "re-run with" counts as D; a mention only in
-an inventory row, `CHANGELOG.md`, `DECISIONS.md`, a dated report or a code comment does not.
+an inventory row, `CHANGELOG.md`, a dated report or a code comment does not.
 Data (`distilled/named/`, `census/*.json`, `nulvariant/*.csv`) was kept; only code was deleted.
 `scripts/twin-agreement.py` (since ported to `.vl`) was D by activity, not by a doc: the L2 refactor lane edited it in
 #3562, #3603 and #3608.

@@ -3,7 +3,7 @@
 # against the nearest first-parent ancestor that has a reading, as commit status
 # `self-compile-fuel` on HEAD and a line in the run summary. A coalesced range that rose more than
 # 0.3% is split by bisection, each measured commit getting its own status, so neither a merge race
-# nor a pull request measured without a base master can hide a share (merge-queue.md, Fuel drift).
+# nor a pull request measured without a base master can hide a share (rules-ratchets.md, Fuel drift).
 #
 #     scripts/fuel-record.sh                      # CI (master-fast): HEAD with its plain fixpoint
 #     scripts/fuel-record.sh --parse "<desc>"     # the fuel a status description carries

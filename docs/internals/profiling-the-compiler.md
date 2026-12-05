@@ -42,9 +42,11 @@ collector from a 256 MiB first heap; `VL_COMPILE_GC=null` and `=copying` are the
 `VL_COMPILE_GC_HEAP` sets the first heap, and `VL_GC_STATS=1` prints the collection count and
 the peak live set. The self-compile scripts pin copying from a 2 GiB first heap
 (`scripts/self-compile-gc.sh`): CPU level with null, 45% less memory, and a cap on the live set
-rather than on total allocation, which null's self-compile had grown to 85% of. Measurements
-and the options declined: DECISIONS.md, "The compiler's collector is copying by default" and
-"The self-compile runs under copying from a 2 GiB heap".
+rather than on total allocation, which null's self-compile had grown to 85% of. Copying is the
+compile default at every size because null holds every byte a compile allocates (2.4 GB for a
+260 KB entry over a 2 MB graph) and, with a warm seed sidecar, copying is no slower; an entry-file
+threshold could not see the import graph. The first heap is 256 MiB because one just above twice the
+live set re-collects over and over, and each distinct value costs another seed sidecar.
 
 Notes, each of which cost something to learn:
 
@@ -77,7 +79,10 @@ where the sample shares move by a point or more with box load. `scripts/self-com
 prints this split on every gate run (the pair's stage 4 is profiled this way) and under
 `--phases`. It prints, never grades: the 1% tier stays on the total. A host that predates the flag
 writes time weights; `--weighted` sees their total miss the fuel and falls back to sample shares,
-and says so.
+and says so. Under `$VL_FUEL` the root and compile pools are off and every root checks in one instance (one
+predicate, `compile_pool_allowed`, gates both), because a pooled check serves roots from a worker's
+memo depending on scheduling, so the total would count the schedule rather than the work. An
+unpooled reading is therefore not comparable with a pooled baseline.
 
 **CHECKER COST: `VL_CHECK_COST=1`.** Each compile prints `[check-cost] <path>:` rows: `passes N`, one
 `pass <cause> N` per cause of a full check pass (`first`, `pin:<phase>`, `settle:<phase>`,
@@ -365,7 +370,7 @@ Eleven of the 21 columns held under 1% non-default rows, six of them none. What 
 | anon-leaf index released after its passes (D2319) | 79 | 98 |
 
 Output is byte-identical at every step. The first heap then drops 384 → 256 MiB (the curve is
-in DECISIONS.md, "Why 256 MiB"). `--names -O --import-memory`, process-tree peak RSS sampled
+in [`perf/gc-heap-policy-2026-09.md`](perf/gc-heap-policy-2026-09.md#3--the-policy)). `--names -O --import-memory`, process-tree peak RSS sampled
 every 10 ms, median of 3 interleaved runs: `chunk_662` 415 → 291 MB, `chunk_466` 417 →
 294 MB, `chunk_550` (null collector) 170 → 156 MB.
 
@@ -413,8 +418,8 @@ interleaved, master host + seed against this branch): `chunk_335` 12.8 → 3.7 s
 13.2 → 6.5 s, `chunk_568` 15.0 → 6.2 s, `chunk_393` 11.9 → 8.3 s, `chunk_101` 10.1 → 7.2 s,
 `chunk_0` (median) 3.66 → 3.64 s. What is left on 334, 393 and 101 is the compile itself,
 ~4 s each and linear, and `inlining-optimizing`'s one re-run of the pipeline after the PL-027
-leaves are inlined. The pass-list rule and its runtime price: DECISIONS.md, "`-O` skips
-`ssa-nomerge` for a function over 8,192 sets".
+leaves are inlined. The pass-list rule and its runtime price:
+[`optimizer-in-vl.md`](optimizer-in-vl.md#how--o-is-wired-today).
 
 ## Measured 2026-09-25 — the plumb-shape fuel drift, merge by merge
 

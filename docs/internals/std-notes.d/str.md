@@ -21,7 +21,7 @@
 - **`padStart` measures with `cpLen()` and not `.length`.** That is O(n), and naming it at
   the call site is §Codepoints' own principle satisfied. Code points are still not DISPLAY
   width; grapheme- or width-correct padding belongs to `std:unicode`.
-- **The degenerate inputs follow the unanimous precedent.** `DECISIONS.md` already put the
+- **The degenerate inputs follow the unanimous precedent.** [Spec T1.7](../../spec/types.md#t1-7) already puts the
   core's string methods in the JS camp, and a std module disagreeing with its own core
   would be a seam. THE ONE LAW is `s.replaceAll(f, t) == s.split(f).join(t)` for a NON-EMPTY
   `f`, which is why the two share `findFrom`; for an empty `f` it cannot hold.

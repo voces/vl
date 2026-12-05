@@ -11,9 +11,10 @@ same headings. Subsystem detail lives in `docs/internals/`; `ROADMAP.md` owns th
 tombstones** (owner): a superseded rule, section or page is deleted, not marked "history",
 "superseded" or "retired"; the PR body says what replaced it, and git keeps the rest.
 
-A refactor note and a `changelog.d/<branch>.md` entry are **optional**; a refactor note goes in the
-PR body. **A PR never edits `CHANGELOG.md` or `ROADMAP.md`**: it adds `changelog.d/<branch>.md`,
-which the coordinator folds (`scripts/changelog-fold.vl`); only the coordinator edits `ROADMAP.md`.
+A refactor note and a `changelog.d/<branch>.md` entry are **optional**, because docs and comments
+are the coordinator's (owner) and no PR has to write prose; a refactor note goes in the PR body.
+**A PR never edits `CHANGELOG.md` or `ROADMAP.md`**: it adds `changelog.d/<branch>.md`, which the
+coordinator folds (`scripts/changelog-fold.vl`); only the coordinator edits `ROADMAP.md`.
 
 **Read on trigger.** These files are binding rules too, kept out of this one so that not every lane
 loads them (coordinator process ruling, 2026-12-04):
@@ -119,8 +120,8 @@ Why: [evidence](docs/internals/working-rules-evidence.md#std-review).
   reruns only a reading it disputes and otherwise takes the lane's and CI's. CI proves
   the merged tree with the full gate. A non-mechanical change after a review OK needs a re-OK.
 * **No catch-up re-merge.** A READY PR re-merges master only when GitHub reports a conflict;
-  master moving is no reason to re-merge or re-push. Master's push CI and `ci-bisect` check the
-  merged tree, and a squash that reds master is reverted at once.
+  master moving is no reason to re-merge or re-push. Master's hourly CI grade, `master-fast` on
+  every push and `ci-bisect` check the merged tree, and a squash that reds master is reverted at once.
 
 Why: [evidence](docs/internals/working-rules-evidence.md#agent-concurrency).
 
@@ -193,7 +194,10 @@ Why: [evidence](docs/internals/working-rules-evidence.md#gates).
   answer.* **Every `loud emit reject` is a clause-2 violation by construction.**
 * A silent→loud close is still open unless the refusal is one the design owed. Grade it by whether a
   NEIGHBOURING spelling runs and whether the refusal names a CONTRACT or a MECHANISM
-  (`docs/internals/check-reject-audit-2026-09.md`).
+  (`docs/internals/check-reject-audit-2026-09.md`). A large fix may first close a silent failure to a
+  refusal, since a wrong run of accepted code is worse: a check refusal where the check can see the
+  defect, an emit refusal only where it cannot (coordinator ruling); the row stays open because the
+  capability is still owed.
 * **Count progress in programs that RUN.** `vl run scripts/goal-scoreboard.vl` is the measurement —
   do not hand-count. It is a lower bound: **`vl run scripts/capability-probes.vl` is the instrument
   and `--sites` the headline; when they disagree the probe is right, and `--sites` reaching zero is

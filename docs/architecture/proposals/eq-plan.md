@@ -105,8 +105,10 @@ case is one `$eq` per interned rep pair over the two held operands.
 
 ## How it would be built
 
-It is built as ruled in DECISIONS ("Equality is one IR op lowered by recursion on the
-operands' reps"). `compiler/check_ty_relate.vl:isEquatable` becomes the walk;
+Equality is one IR op lowered by recursion on the operands' reps, because per-shape compare cores
+and refusal keys leave each missing shape a defect; one recursion covers every shape, and a
+recursive type terminates by self-call. Equatability is a property of the type, never of storage.
+`compiler/check_ty_relate.vl:isEquatable` becomes the walk;
 `compiler/check_ty_relate.vl:eqCmpKindOfTy` is deleted. The per-shape ops
 `compiler/ir_build.vl:structEqOp`, `compiler/ir_build.vl:unionEq` and `compiler/ir_build.vl:listEq`
 fold into the one op, and `compiler/ir_build.vl:irClaimEqHelp` becomes the per-rep-pair helper.

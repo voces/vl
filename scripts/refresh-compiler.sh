@@ -54,8 +54,8 @@
 # refused unless it compiles the compiler back to the fixpoint byte for byte). A marker
 # `<seed>.optimized` names the fixpoint and its hash; every tool that measures the seed itself
 # reads the fixpoint through scripts/fixpoint-seed.sh. CI and the gate jobs refresh this way, where
-# many compiles follow one refresh; the local edit-refresh-run loop stays plain (DECISIONS.md, "The
-# published seed is binaryen `-O` without inlining"). VL_SEED_PLAIN=1 refuses the flag's work
+# many compiles follow one refresh; the local edit-refresh-run loop stays plain
+# (docs/internals/genesis-design.md). VL_SEED_PLAIN=1 refuses the flag's work
 # loudly on a machine without binaryen and keeps the plain seed, never silently.
 #
 # --fuel-stash=<dir>: also warm the two `$VL_FUEL=1` sidecars of the seed that SHIPS, and leave
@@ -67,8 +67,7 @@ cd "$(dirname "$0")/.."
 
 VL="${VL:-scripts/vl-host/target/release/vl}"
 # The self-compile's collector is a CHOICE, not the default's accident: copying from a 2 GiB
-# first heap, owned by scripts/self-compile-gc.sh (DECISIONS.md, "The self-compile runs under
-# copying from a 2 GiB heap").
+# first heap, owned by scripts/self-compile-gc.sh (docs/internals/profiling-the-compiler.md).
 . scripts/self-compile-gc.sh
 SEED="${SEED:-build/vl-compiler.wasm}"
 OUT="${OUT:-build/vl-compiler.wasm}"
@@ -350,8 +349,8 @@ if [ -n "$FUEL_STASH" ]; then
     fi
   done
 fi
-# Compiled forms live in the seed cache, keyed by content, never beside the seed (DECISIONS.md,
-# "The seed sidecar lives only in the user's private cache"); one left there by an older `vl`
+# Compiled forms live in the seed cache, keyed by content, never beside the seed
+# (docs/internals/cli-design.md); one left there by an older `vl`
 # is never read, so it is removed.
 rm -f "$OUT".cwasm "$OUT".*.cwasm
 # RECORD WHAT THIS SEED WAS BUILT FROM. A grade taken against `$OUT` is a grade of these

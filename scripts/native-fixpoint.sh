@@ -22,8 +22,7 @@ export VL_NO_COMPILE_CACHE=1
 
 VL="${VL:-scripts/vl-host/target/release/vl}"
 # The self-compile's collector is a CHOICE, not the default's accident: copying from a 2 GiB
-# first heap, owned by scripts/self-compile-gc.sh (DECISIONS.md, "The self-compile runs under
-# copying from a 2 GiB heap").
+# first heap, owned by scripts/self-compile-gc.sh (docs/internals/profiling-the-compiler.md).
 . scripts/self-compile-gc.sh
 SEED="${SEED:-$(scripts/fixpoint-seed.sh build/vl-compiler.wasm)}"
 WORK="$(mktemp -d)"

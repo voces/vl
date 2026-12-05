@@ -662,9 +662,11 @@ let expDeclCol: i32[] = []
 let expKwLine: i32[] = []
 let expKwCol: i32[] = []
 // The modules each name is exported from, by `expName` row and by `reExpPublic` row: an index
-// over the two tables' rows `[0, *Read)`, extended on each read and dropped by `modReset`.
+// over the two tables' rows `[0, *Read)`, extended on each read and dropped by `modReset`;
+// `expReRowsBy` holds each public name's `reExp*` rows themselves, ascending.
 let expOwnBy: {[string]: i32[]} = Map()
 let expReBy: {[string]: i32[]} = Map()
+let expReRowsBy: {[string]: i32[]} = Map()
 let expOwnRead = 0
 let expReRead = 0
 // Resolved keys imported by committed modules that are neither committed nor
@@ -2849,7 +2851,7 @@ export function builtinScan(): i32 {
   // `print` is an overload set, not a polymorphic function, so the accepted set
   // renders as a union of the reps that actually print. Advertised and enforced
   // domain are literally one `printDomainStr()` (also `tyPrintsAsRef`'s refusal
-  // string), so they cannot drift. `toString` lives in `std:fmt` instead (DECISIONS.md).
+  // string), so they cannot drift. `toString` lives in `std:fmt` instead (spec STD2.3).
   blPush("print", 1, "(" + printDomainStr() + ") => void")
   blPush("fromCodePoint", 1, "(i32) => string")
   blPush("fromCodePoints", 1, "(i32[]) => string")
@@ -3402,7 +3404,7 @@ function spanTokModule(t: i32): i32 {
 // ── the `vl-src` custom section: a module byte offset → the source line ──────────
 // Serialises the `emitFnSpan*` table plus its per-statement rows, so a host turns a trap
 // frame's offset into the instruction's line with no compiler session. Rows are already
-// module-relative. Rides `--names` — DECISIONS.md §"The `vl-src` section rides `--names`".
+// module-relative. Rides `--names` (docs/internals/cli-design.md).
 function emitSrcSection(): i32 {
   if gEmitNames == 0 || gEmitSrcMap == 0 { return 0 }
   if emitFnSpanStart.length == 0 { return 0 }
@@ -3760,6 +3762,7 @@ export function modReset(): i32 {
   reExpTarget = []
   expOwnBy = Map()
   expReBy = Map()
+  expReRowsBy = Map()
   expOwnRead = 0
   expReRead = 0
   modPending = []
@@ -4850,6 +4853,7 @@ function modDeclExports(m: i32, name: string) {
 function expReByNow(): {[string]: i32[]} {
   while expReRead < reExpMod.length {
     strMapListPush(expReBy, reExpPublic[expReRead], reExpMod[expReRead])
+    strMapListPush(expReRowsBy, reExpPublic[expReRead], expReRead)
     expReRead = expReRead + 1
   }
   return expReBy
@@ -5017,9 +5021,12 @@ function modExportOrigin(m: i32, name: string): ModOrigin {
   while hops < MOD_DEPTH_MAX {
     let nextMod = -1
     let nextName = ""
-    let r = 0
-    while r < reExpMod.length && nextMod < 0 {
-      if reExpMod[r] == cm && reExpPublic[r] == cn {
+    expReByNow()
+    const rows = expReRowsBy[cn] ?? []
+    let k = 0
+    while k < rows.length && nextMod < 0 {
+      const r = rows[k]
+      if reExpMod[r] == cm {
         let ii = 0
         while ii < impMod.length && nextMod < 0 {
           if (
@@ -5036,7 +5043,7 @@ function modExportOrigin(m: i32, name: string): ModOrigin {
           ii = ii + 1
         }
       }
-      r = r + 1
+      k = k + 1
     }
     if nextMod < 0 { return { oMod: cm, oName: cn } }
     cm = nextMod

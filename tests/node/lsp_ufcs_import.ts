@@ -1,5 +1,5 @@
-// UFCS method completion + the missing-import quick-fix (LSP; DECISIONS.md, owner
-// 2026-09-02 "UFCS is never implicit: the compiler resolves `x.f(…)` only against
+// UFCS method completion + the missing-import quick-fix (LSP; spec E11.4,
+// "UFCS is never implicit: the compiler resolves `x.f(…)` only against
 // names IN SCOPE; the LSP surfaces the import").
 //
 // `expect(1 + 2).toEqual(3)` is `toEqual(expect(1 + 2), 3)` over a free

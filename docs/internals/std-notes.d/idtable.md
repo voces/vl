@@ -5,7 +5,7 @@ offer anything new". The dense table is a recipe in `docs/guide/costs.md`. The n
 the record.
 
 - **Admitted by the owner's collections Q4 ruling (2026-09-25)**: "The dense int-keyed table is
-  a named, consumer-chosen type" (DECISIONS.md, "A collection's stated cost is contract"). The
+  a named, consumer-chosen type" ([`costs.md`](../../guide/costs.md#the-rules-the-compiler-keeps)). The
   consumer is plumb, which hand-rolls ten of these: seven from `~/plumb/src/render.vl:313`
   (`texsT`, `bufsT`, `viewsT`, …), `ctxs` and `shaderBinds` later in that file, and `socks` in
   `src/win32.vl`, each a
