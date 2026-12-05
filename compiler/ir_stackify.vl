@@ -59,22 +59,25 @@ export const STK_SPILL = 4
 // leaves on the stack beneath itself, in definition order.
 export type StackMarks = { skMark: i32[], skRoots: {[i32]: i32[]} }
 
+// Shared empty lists the walk reads and never writes: no allocation where a node has none.
+const SK_NONE: i32[] = []
+const SK_NO_OPS: Opnd[] = []
+
 // The marks of `f`. `forced` names nodes whose pending values its lowering found it could not
 // read in order (an equality write's, `irLRetry`): each takes a local.
 export function stackifyMarks(f: IrFn, forced: {[i32]: boolean}): StackMarks {
   const marks: i32[] = []
-  const defs: Rhs[] = []
+  const ops: Opnd[][] = []
   const has: boolean[] = []
-  const none: Rhs = { ggSym: -1, ggNonNull: false, ggNn: -1 }
   for _v in f.irVars {
     marks.push(STK_NONE)
-    defs.push(none)
+    ops.push(SK_NO_OPS)
     has.push(false)
   }
   let anyTemp = false
   for n in f.irNodes {
-    if n is SLet && n.lDst >= 0 && n.lDst < defs.length {
-      defs[n.lDst] = n.lRhs
+    if n is SLet && n.lDst >= 0 && n.lDst < ops.length {
+      ops[n.lDst] = irRhsOpnds(n.lRhs)
       has[n.lDst] = true
       anyTemp = true
     }
@@ -84,47 +87,50 @@ export function stackifyMarks(f: IrFn, forced: {[i32]: boolean}): StackMarks {
   let v = 0
   // A local only adds locals, so the walk settles.
   let again = true
+  const seen: i32[] = []
+  const seenBy: i32[] = []
+  const staged: boolean[] = []
+  for _x in marks {
+    seen.push(-1)
+    seenBy.push(-1)
+    staged.push(false)
+  }
+  let epoch = 0
   while again {
     out.skRoots = Map()
     v = 0
     while v < marks.length {
       if marks[v] == STK_STACK && has[v] { marks[v] = STK_AT_USE }
+      staged[v] = false
       v = v + 1
-    }
-    const seen: i32[] = []
-    const seenBy: i32[] = []
-    const staged: boolean[] = []
-    for _x in marks {
-      seen.push(-1)
-      seenBy.push(-1)
-      staged.push(false)
     }
     const w: SkWalk = {
       kwF: f,
       kwMark: marks,
-      kwDefs: defs,
+      kwOps: ops,
       kwHas: has,
       kwForced: forced,
       kwRoots: out.skRoots,
       kwStaged: staged,
       kwSeen: seen,
       kwSeenBy: seenBy,
-      kwEpoch: 0,
+      kwEpoch: epoch,
       kwMoved: false,
     }
     skWalk(w, f.irBody)
+    epoch = w.kwEpoch
     again = w.kwMoved
   }
   return out
 }
 
-// One walk's state: the function, its marks and definitions, the forced nodes, the roots each
+// One walk's state: the function, its marks, each temp's definition's operands, the forced nodes, the roots each
 // staging node leaves, which temps are staged, two mark arrays stamped with `kwEpoch` (a node's
 // reads, and the temps pending definitions read), and whether the walk moved a value to a local.
 type SkWalk = {
   kwF: IrFn,
   kwMark: i32[],
-  kwDefs: Rhs[],
+  kwOps: Opnd[][],
   kwHas: boolean[],
   kwForced: {[i32]: boolean},
   kwRoots: {[i32]: i32[]},
@@ -210,7 +216,7 @@ function skPushRun(st: SkStack, b: i32[], out: i32, keep: boolean) {
   st.ksAt.push(0)
   st.ksPend.push(pend)
   st.ksOut.push(out)
-  st.ksRoots.push([])
+  st.ksRoots.push(SK_NONE)
   st.ksAfterOut.push(-1)
   st.ksAfter.push(false)
   st.ksKeep.push(keep)
@@ -299,7 +305,7 @@ function skNode(w: SkWalk, st: SkStack, id: i32, pending: i32[], armOut: i32) {
         && n.siThen.length == 1
         && f.irNodes[n.siThen[0]] is SBr
         && n.siElse.length == 0
-      const roots = if exitBr || inline || brIf { [] } else { skStage(w, id, [n.siCond], pending) }
+      const roots = if exitBr || inline || brIf { SK_NONE } else { skStage(w, id, [n.siCond], pending) }
       skConsume(w, if inline { [] } else { [n.siCond] }, pending)
       skAfter(st, pending, roots, n.siOut)
       skBodies(w, st, id, n.siOut)
@@ -323,8 +329,9 @@ function skNode(w: SkWalk, st: SkStack, id: i32, pending: i32[], armOut: i32) {
       for a in n.saArms { skPushBody(st, a, n.saOut) }
     }
     SIntSwitch => {
-      const roots = skStage(w, id, [n.isOn], pending)
-      skConsume(w, [n.isOn], pending)
+      const on = [n.isOn]
+      const roots = skStage(w, id, on, pending)
+      skConsume(w, on, pending)
       skAfter(st, pending, roots, n.isOut)
       skPushBody(st, n.isElse, n.isOut)
       for a in n.isArms { skPushBody(st, a, n.isOut) }
@@ -332,32 +339,31 @@ function skNode(w: SkWalk, st: SkStack, id: i32, pending: i32[], armOut: i32) {
     SEffect => {
       const r = n.efRhs
       skPushReads(w, r, pending)
-      skTakeOrder(w, irRhsOpnds(r))
-      const cs: Opnd[] = if r is RTagStash { [r.tgsV] } else if r is RStashSet { [r.ssV] } else if r is RUnionStage { [r.usV] } else { [] }
-      skStore(w, id, cs, irRhsOpnds(r), pending)
+      const reads = irRhsOpnds(r)
+      skTakeOrder(w, reads)
+      const cs: Opnd[] = if r is RTagStash { [r.tgsV] } else if r is RStashSet { [r.ssV] } else if r is RUnionStage { [r.usV] } else { SK_NO_OPS }
+      skStore(w, id, cs, reads, pending)
     }
     SAssign => {
-      skTakeOrder(w, [n.asSrc])
-      const cs: Opnd[] = if armOut >= 0 && n.asDst == armOut { [] } else { [n.asSrc] }
-      skStore(w, id, cs, [n.asSrc], pending)
+      const src = [n.asSrc]
+      skTakeOrder(w, src)
+      const cs = if armOut >= 0 && n.asDst == armOut { SK_NO_OPS } else { src }
+      skStore(w, id, cs, src, pending)
     }
     SGlobalSet => {
-      skTakeOrder(w, [n.gsSrc])
-      skStore(w, id, [n.gsSrc], [n.gsSrc], pending)
+      const src = [n.gsSrc]
+      skTakeOrder(w, src)
+      skStore(w, id, src, src, pending)
     }
     SSetField => {
-      skTakeOrder(w, [n.sfV, n.sfSrc])
-      skStore(w, id, [n.sfV, n.sfSrc], [n.sfV, n.sfSrc], pending)
+      const ops = [n.sfV, n.sfSrc]
+      skTakeOrder(w, ops)
+      skStore(w, id, ops, ops, pending)
     }
     SListSet => {
-      skTakeOrder(w, [n.lsV, n.lsIx, n.lsSrc])
-      skStore(
-        w,
-        id,
-        [n.lsV, n.lsIx, n.lsSrc],
-        [n.lsV, n.lsIx, n.lsSrc],
-        pending,
-      )
+      const ops = [n.lsV, n.lsIx, n.lsSrc]
+      skTakeOrder(w, ops)
+      skStore(w, id, ops, ops, pending)
     }
     SSwitch => {
       const on: Opnd = { ov: n.swOn }
@@ -367,24 +373,28 @@ function skNode(w: SkWalk, st: SkStack, id: i32, pending: i32[], armOut: i32) {
     // A bounds check writes nothing; the values pending before it wait for the next node.
     SBoundsCheck => {}
     SBr => {
-      skTakeOrder(w, [n.brVal])
-      skConsume(w, [n.brVal], pending)
+      const ops = [n.brVal]
+      skTakeOrder(w, ops)
+      skConsume(w, ops, pending)
     }
     SCellSet => {
-      skTakeOrder(w, [n.csCell, n.csSrc])
-      skConsume(w, [n.csCell, n.csSrc], pending)
+      const ops = [n.csCell, n.csSrc]
+      skTakeOrder(w, ops)
+      skConsume(w, ops, pending)
     }
     SDrop => {
-      skTakeOrder(w, [n.dpV])
-      skConsume(w, [n.dpV], pending)
+      const ops = [n.dpV]
+      skTakeOrder(w, ops)
+      skConsume(w, ops, pending)
     }
     SRawOp => {
       skTakeOrder(w, n.srArgs)
       skConsume(w, n.srArgs, pending)
     }
     SReturn => {
-      skTakeOrder(w, [n.rtV])
-      skConsume(w, [n.rtV], pending)
+      const ops = [n.rtV]
+      skTakeOrder(w, ops)
+      skConsume(w, ops, pending)
     }
     SArmWrite => {
       skConsume(w, [n.awV], pending)
@@ -444,7 +454,7 @@ function skSpillIn(w: SkWalk, o: Opnd) {
     return 0
   }
   if m == STK_AT_USE && w.kwHas[o.ov] && !w.kwStaged[o.ov] {
-    for x in irRhsOpnds(w.kwDefs[o.ov]) { skSpillIn(w, x) }
+    for x in w.kwOps[o.ov] { skSpillIn(w, x) }
   }
   return 0
 }
@@ -466,7 +476,7 @@ function skStore(
   reads: Opnd[],
   pending: i32[],
 ) {
-  const roots: i32[] = if cs.length == 0 || pending.length == 0 { [] } else { skStage(w, id, cs, pending) }
+  const roots = if cs.length == 0 || pending.length == 0 { SK_NONE } else { skStage(w, id, cs, pending) }
   skConsume(w, reads, pending)
   for r in roots { pending.push(r) }
   return 0
@@ -516,13 +526,12 @@ function skBodies(w: SkWalk, st: SkStack, id: i32, out: i32) {
 // Leaves `pending` holding the values from that first one on, and returns and records the staged
 // ones.
 function skStage(w: SkWalk, id: i32, cs: Opnd[], pending: i32[]): i32[] {
-  const roots: i32[] = []
-  if pending.length == 0 { return roots }
+  if pending.length == 0 { return SK_NONE }
   const ep = skEpoch(w)
   for c in cs { skReads(w, c, ep) }
   for v in pending {
     if skUnwritten(w, v) {
-      for o in irRhsOpnds(w.kwDefs[v]) {
+      for o in w.kwOps[v] {
         if o is OVar && o.ov >= 0 && o.ov < w.kwSeenBy.length {
           w.kwSeenBy[o.ov] = ep
         }
@@ -531,10 +540,12 @@ function skStage(w: SkWalk, id: i32, cs: Opnd[], pending: i32[]): i32[] {
   }
   let k = 0
   while k < pending.length && w.kwSeen[pending[k]] != ep { k = k + 1 }
+  let roots = SK_NONE
   let i = 0
   while i < k {
     const v = pending[i]
     if w.kwSeenBy[v] != ep {
+      if roots.length == 0 { roots = [] }
       roots.push(v)
       // A spilled temp stages as a stack-carried one does.
       w.kwStaged[v] = true
@@ -542,13 +553,14 @@ function skStage(w: SkWalk, id: i32, cs: Opnd[], pending: i32[]): i32[] {
     }
     i = i + 1
   }
-  const rest: i32[] = []
+  // The values from the first one `cs` reads on stay pending, moved to the front in place.
+  let j = 0
   while i < pending.length {
-    rest.push(pending[i])
+    pending[j] = pending[i]
     i = i + 1
+    j = j + 1
   }
-  skClear(pending)
-  for v in rest { pending.push(v) }
+  while pending.length > j { pending.pop() }
   if roots.length > 0 { w.kwRoots[id] = roots }
   return roots
 }
@@ -566,7 +578,7 @@ function skReads(w: SkWalk, c: Opnd, ep: i32) {
   }
   w.kwSeen[c.ov] = ep
   if !skUnwritten(w, c.ov) { return 0 }
-  for o in irRhsOpnds(w.kwDefs[c.ov]) { skReads(w, o, ep) }
+  for o in w.kwOps[c.ov] { skReads(w, o, ep) }
   return 0
 }
 
