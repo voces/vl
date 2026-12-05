@@ -107,6 +107,12 @@ neighbours of what it fixed. This line was the most predictive part of the revie
 so make it specific enough to write a probe from. The PR body quotes it; the author probes each
 neighbour and either shows it runs or files it.
 
+Predictions are weakest on hole-infer, where the next rows were not neighbours of the patched
+spelling (`docs/architecture/review-calibration.md`). For a hole-infer change, also predict for:
+- uncalled or escaping hole-typed lambdas (F1c);
+- template-versus-instance walks over hole literals (F2);
+- hole demands recorded at the wrong type, or pinned by a literal key (F8).
+
 End with exactly one verdict:
 - **BY CONSTRUCTION**: every item passes.
 - **BY CONSTRUCTION WITH NOTED DEVIATIONS**: items 2 and 4 pass, and the only failures are in items
