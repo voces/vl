@@ -5,7 +5,7 @@ Census for step 7's "VKind becomes derived from the rep descriptor" and the slot
 Base is master `61d7d912` (#7091). The seed is a fixpoint: three `refresh-compiler.sh` runs are
 byte-identical at 6,600,459 bytes.
 
-The instrument is `vl run scripts/vkind-census.vl` (`--list`, `--slots`, `--slots-list`). It is a
+The instrument is `vl run scripts/vkind-census.vl` (removed in #11801; in git history) (`--list`, `--slots`, `--slots-list`). It is a
 text walk over `compiler/*.vl`. It finds producers by signature and by name, and it does not
 resolve calls. Its families are a first sort; the tables below are graded by reading each body.
 

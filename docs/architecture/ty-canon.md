@@ -71,7 +71,7 @@ an index, never by a spelling.
   `scripts/render-parse-floors.txt` counts renders and type-string parses in the emitter, a
   count that may only fall; `tests/vl_render_parse_budget_test.ts` validates the ratchet
   against controls.
-- `scripts/registry-census.vl` lists every spelling-keyed registry in the emitter.
+- `scripts/registry-census.vl` (removed in #11801; in git history) lists every spelling-keyed registry in the emitter.
 - The corpus pins field-order and alias independence by output, for example
   `tests/cases/types/permuted-named-alias-shares-row.vl`.
 
