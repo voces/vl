@@ -53,10 +53,8 @@ import {
   splitLines,
   stripWs,
   univNl,
-  wsLen,
 } from "./lib/common"
 import {
-  IdKey,
   OUTCOMES_SORTED,
   Row,
   contains,
@@ -69,7 +67,6 @@ import {
   parseRows,
   resolve,
   rstripByte,
-  sortKeys,
   splitFiles,
 } from "./lib/inventory"
 import { numField, strField } from "./lib/corpus"
@@ -79,8 +76,8 @@ import {
   ROW_MARK,
   decodeRecords,
   encodeRecords,
-  fnvFeed,
 } from "./lib/witness-cache"
+import { fnvFeed, recordedIdentity, sourceIdentity } from "./lib/seed-identity"
 
 const VL = "./scripts/vl-host/target/release/vl"
 const COMPILER = "build/vl-compiler.wasm"
@@ -1137,59 +1134,11 @@ function grade(
 
 // ── seed provenance, as `scripts/seed-provenance.vl` computes it ──────────────────
 
-// FNV-1a over every `compiler/*.vl` in sorted name order, and how many there were.
-type Identity = { hash: string, files: i32 }
-
-function sourceIdentity(): Identity {
-  const listed = listDir("compiler")
-  if listed is IoError {
-    die("check-filed-witnesses: cannot list compiler/ (" + listed.msg + ")", 1)
-    return { hash: "", files: 0 }
-  }
-  const keys: IdKey[] = []
-  for n in listed {
-    if endsWith(n, ".vl") { keys.push({ pre: n, num: 0, rest: "", path: n }) }
-  }
-  const names: string[] = []
-  for k in sortKeys(keys) { names.push(k.path) }
-  const zero: u8[] = [0]
-  let h: i64 = -3750763034362895579
-  for n in names {
-    const src = readFile("compiler/" + n)
-    if src is IoError {
-      die("check-filed-witnesses: cannot read compiler/\{n} (\{src.msg})", 1)
-      return { hash: "", files: 0 }
-    }
-    h = fnvFeed(h, n.bytes())
-    h = fnvFeed(h, zero)
-    h = fnvFeed(h, toString(src.length).bytes())
-    h = fnvFeed(h, zero)
-    h = fnvFeed(h, src)
-    h = fnvFeed(h, zero)
-  }
-  return { hash: encodeHexI64(h), files: names.length }
-}
-
-// The identity `refresh-compiler.sh` recorded beside the seed, or "" when there is none.
-function recordedIdentity(): string {
-  const t = readTextFile(SIDECAR)
-  if t is IoError { return "" }
-  for raw in splitLines(univNl(t)) {
-    const line = stripWs(raw)
-    if line != "" && !startsWith(line, "#") {
-      let e = 0
-      while e < line.length && wsLen(line, e) == 0 { e = e + 1 }
-      return line.slice(0, e)
-    }
-  }
-  return ""
-}
-
 // Print the seed's provenance and answer an exit code, or 0 to carry on.
 function provenance(moved: i32): i32 {
   const what = "check-filed-witnesses"
-  const have = sourceIdentity()
-  const want = recordedIdentity()
+  const have = sourceIdentity(".", "check-filed-witnesses")
+  const want = recordedIdentity(SIDECAR)
   const n = toString(have.files)
   if want == "" {
     print(
