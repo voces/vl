@@ -375,8 +375,8 @@ supported way to reach what they do.
   home-module redesign lands. They become `std:math` re-exports of the intrinsics under the same
   names.
 - The compiler intrinsics move to a reserved module, `vl:intrinsics`, with the same `__name__`
-  spelling. Any module may import it, with no stability promise, until std covers what they do;
-  then only std may. `__callsite__` stays ambient, as a language form, and declaring any
+  spelling. Any module may import it, with no stability promise, until std offers trap or panic,
+  raw memory and call-site operations; then only std may. `__callsite__` stays ambient, as a language form, and declaring any
   `__name__` stays refused.
 - `fromCodePoint` and `fromCodePoints` move to `std:str`. `Map` and `Set` stay, as type
   constructors.
@@ -410,8 +410,8 @@ print(trim(" a ")) // prints a
 
 > Source: `docs/guide/bytes.md` and `docs/guide/writing-bytes.md` for the four bit casts. No
 > ruling chose this: the guides document the four as intrinsics that need no import. Go keeps them
-> in package `math` and Zig spells them `@bitCast`. Each ambient name is permanent surface: moving
-> one into std later would refuse every program that calls it without an import.
+> in package `math` and Zig spells them `@bitCast`. Moving one into std refuses every program that
+> calls it without the import; the planned moves below take that cost.
 
 A declaration named like an ambient function shadows it in its scope, for the call and its
 type, as any inner binding does. After the scope ends the ambient name is visible again.

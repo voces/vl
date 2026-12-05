@@ -1848,7 +1848,8 @@ it worked.
   §VL.6)
 - **Single-instruction numeric operations are compiler intrinsics, spelled as
   bare free functions, and shadowable.** (Partly superseded 2026-12-05, coordinator: §"The
-  intrinsic surface" moves these names to `std:math` and the floor to `vl:intrinsics`.) A std function needs a body; these have
+  intrinsic surface" moves these names to `std:math` and the floor to `vl:intrinsics`.)
+  A std function needs a body; these have
   only an opcode, so `std/` cannot hold them. Bare over dunder because the rule
   the builtin surface actually follows is *raw-floor machinery is dunder, safe
   total functions are bare* (`print`/`fromCodePoint` vs
@@ -15048,7 +15049,8 @@ free function `lastIndexOf` takes `self: string`".
 - Narrowing removes every arm assignable to `A`. After `if v is A { … } else { … }` over `A | B`,
   where `B` is `A` with more fields, the else branch has neither arm.
 - An arm made unreachable by an earlier, wider test draws the existing `contained-arm-is-test`
-  hint, so a program tests the specific type first.
+  hint, so a program tests the specific type first. (Spec review note: today that hint reports
+  only `x is T` where `T` is contained in one arm; reporting an unreachable arm is part of D18523.)
 
 Why (the recommendation the owner took): every value that enters `A | B` then answers at least
 one test, so the fall-through is sound. Under (b), exact field sets, a `C = { x, z }` delivered to
@@ -15061,12 +15063,16 @@ Not built: today `is` answers by the arm a value entered at (D18523).
 **Ruled by the coordinator 2026-12-05**, not the owner, except where marked. The reasoning is the
 majorities of a five-panelist debate the coordinator ran, and two premises of the entry
 "Single-instruction numeric operations are compiler intrinsics, spelled as bare free functions,
-and shadowable" (§"Memory, runtime & object model") that no longer hold: "A std function needs a
-body" (a std module may re-export an intrinsic under a plain name) and "VL has no overload
-resolution" (functions of one name now coexist when their first parameters are disjoint, O1).
+and shadowable" (§"Memory, runtime & object model") that do not bind this plan. "A std function
+needs a body": once the intrinsics live in a module, std re-exports them with no body (today an
+`export { sqrt }` with no `from` is refused). "VL has no overload resolution": still true for a
+plain call, since O1 chooses between same-named functions only at `x.f(…)`, but a re-export keeps
+the intrinsic's own width rule, so none is needed. (The premises' wording was corrected in spec
+review, 2026-12-05.) Which module holds the plain-named intrinsics that `std:math` re-exports is
+not yet ruled.
 
 1. **`print` stays ambient for now**, as the bootstrap output. **Owner direction (2026-12-05),
-   with no date:** "print I eventually want to kill TBH, once we have an io std or something." It
+   with no target date:** "print I eventually want to kill TBH, once we have an io std or something." It
    is retired once a std io module exists.
 2. **The 24 plain numeric and bit names** (`abs` … `copysign`, `clz` … `geU`, and `f32bits`,
    `f32fromBits`, `f64bits`, `f64fromBits`) leave the ambient set when the `std:math` home-module

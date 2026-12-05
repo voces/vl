@@ -437,9 +437,10 @@ print(f("ab")) // prints 2
 
 **[planned]** `x is A` holds of any record value assignable to `A`, extra fields included.
 Narrowing removes every arm assignable to `A`, so a union of `{ x }` and `{ x, y }` is told apart
-by testing the wider record first; the arm a wider test makes unreachable draws the
-`contained-arm-is-test` hint. It exists so that every value entering a union answers at least
-one test.
+by testing the record with more fields first. An arm an earlier test already covers is never
+reached; the ruling has the `contained-arm-is-test` hint report it, which today reports only a
+test of a type contained in one arm. It exists so that every value entering a union answers at least
+one test. The door is one-way: reversing it would change what `g(a1)` returns.
 
 ```vl
 // diverges: D18523
