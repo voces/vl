@@ -242,7 +242,7 @@ Lower `compiler/ir*.vl` directly to machine code, with its own object layout, GC
   still changing under four lanes.
 - **Risk: high now.** Every C1–C5 cause in the soundness review becomes a cause in two backends.
   Today's lowering has 901 distinct refusal templates and the IR builder imports 753 legacy names
-  (`scripts/arch-ratchets-baseline.txt` **[ran]**). A second lowering written against that
+  (`scripts/arch-ratchets.vl -- --tsv` **[ran]**). A second lowering written against that
   surface inherits each refusal or adds its own. And native code from the IR has no validator:
   `ir_verify` would become the only memory-safety proof, and it checks the IR, not the bytes.
 - **Needs:** §3's list, all of it.
@@ -726,5 +726,5 @@ Run from the checkout root at `d3b50926`. `$S` is a scratch directory.
     gcc -O2 -msse4.2 m.c -o m && taskset -c 2 ./m
 
     # 3 ratchets and #11060
-    cat scripts/arch-ratchets-baseline.txt
+    vl run scripts/arch-ratchets.vl -- --tsv
     gh api repos/voces/vl/issues/11060 --jq .body | grep -E '^\s*- \[[ x]\]'
