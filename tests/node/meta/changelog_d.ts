@@ -58,5 +58,13 @@ test("every changelog.d entry names a CHANGELOG section and starts with a bullet
           `then a "- " bullet; got ${JSON.stringify(lines.slice(0, 2))}`,
       );
     }
+    // The fold's cap (scripts/changelog-fold.vl, MAX_ENTRY): one bullet line, at most 300 characters.
+    const chars = [...lines[1]].length;
+    if (lines.length !== 2 || chars > 300) {
+      throw new Error(
+        `changelog.d/${e.name}: want one "- " bullet line of at most 300 characters; ` +
+          `got ${lines.length - 1} line(s), the first ${chars} characters. Put the detail in the PR body.`,
+      );
+    }
   }
 });

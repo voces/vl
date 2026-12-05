@@ -1,4 +1,5 @@
 // COMPILE TWO PROGRAMS IN ONE COMPILER INSTANCE — the shape no other instrument has.
+// Kind: spike
 //
 // Every grader in this repo runs ONE program per process: `check-filed-witnesses.vl`,
 // `regress.vl`, the census, `corpuscmp`, `vl` itself. So a defect that needs a compiler
