@@ -130,6 +130,80 @@ function loadSrc(rel: string, path: string): Src {
   }
 }
 
+// The `{ a, b as c } from "./x"` list keyword `kw` opens at `i`: the sibling's key and each name
+// with the local it binds, or an empty key when `i` opens no such list.
+type BraceList = { key: string, names: string[], locals: string[] }
+
+function braceListAt(text: string, i: i32, kw: string): BraceList {
+  const none: BraceList = { key: "", names: [], locals: [] }
+  if !startsWith(text.slice(i, i + kw.length), kw) { return none }
+  const rb = findFrom(text, "}", i)
+  const fk = skipWs(text, rb + 1)
+  const q = skipWs(text, fk + 4)
+  const qe = findFrom(text, "\"", q + 1)
+  const rel = text.slice(q + 1, qe)
+  if (
+    !(rb > i
+      && text.slice(fk, fk + 4) == "from"
+      && qe > q
+      && startsWith(rel, "./"))
+  ) {
+    return none
+  }
+  let key = "compiler/" + rel.slice(2, rel.length)
+  if !endsWith(key, ".vl") { key = key + ".vl" }
+  const names: string[] = []
+  const locals: string[] = []
+  for part in split(text.slice(i + kw.length, rb), ",") {
+    const words = split(strip(part), " ")
+    let local = words[0]
+    if words.length == 3 && words[1] == "as" { local = words[2] }
+    if local != "" {
+      names.push(words[0])
+      locals.push(local)
+    }
+  }
+  return { key: key, names: names, locals: locals }
+}
+
+// Each line start of `text`.
+function lineStarts(text: string): i32[] {
+  const out: i32[] = [0]
+  let i = findFrom(text, "\n", 0)
+  while i >= 0 {
+    out.push(i + 1)
+    i = findFrom(text, "\n", i + 1)
+  }
+  return out
+}
+
+// Add to each source's `fnNames` the public names of its `export { a as b } from "./x"`
+// re-exports of a function, through chains, as the driver stages them for the lint.
+function linkReExports(srcs: Src[]) {
+  const byRel: Map<string, Map<string, boolean>> = Map()
+  for s in srcs { byRel[s.rel] = s.fnNames }
+  let grew = true
+  while grew {
+    grew = false
+    for s in srcs {
+      const text = join(s.lines, "\n")
+      for i in lineStarts(text) {
+        const b = braceListAt(text, i, "export {")
+        const fns = byRel[b.key] ?? Map()
+        let k = 0
+        while k < b.names.length {
+          if fns.has(b.names[k]) && !s.fnNames.has(b.locals[k]) {
+            s.fnNames[b.locals[k]] = true
+            grew = true
+          }
+          k = k + 1
+        }
+      }
+    }
+  }
+  0
+}
+
 // Fill each source's `imported` from the `import { … } from "./x"` statements the driver
 // resolves, against the sibling sources already loaded: a default calling one of those has
 // delegated as much as one calling a function of its own module, as the lint reads it.
@@ -138,35 +212,14 @@ function linkImports(srcs: Src[]) {
   for s in srcs { byRel[s.rel] = s.fnNames }
   for s in srcs {
     const text = join(s.lines, "\n")
-    let i = 0
-    while i < text.length {
-      if startsWith(text.slice(i, i + 8), "import {") {
-        const rb = findFrom(text, "}", i)
-        const fk = skipWs(text, rb + 1)
-        const q = skipWs(text, fk + 4)
-        const qe = findFrom(text, "\"", q + 1)
-        const rel = text.slice(q + 1, qe)
-        if (
-          rb > i
-          && text.slice(fk, fk + 4) == "from"
-          && qe > q
-          && startsWith(rel, "./")
-        ) {
-          let key = "compiler/" + rel.slice(2, rel.length)
-          if !endsWith(key, ".vl") { key = key + ".vl" }
-          const fns = byRel[key] ?? Map()
-          for part in split(text.slice(i + 8, rb), ",") {
-            const words = split(strip(part), " ")
-            const name = words[0]
-            let local = name
-            if words.length == 3 && words[1] == "as" { local = words[2] }
-            if fns.has(name) && local != "" { s.imported[local] = true }
-          }
-        }
+    for i in lineStarts(text) {
+      const b = braceListAt(text, i, "import {")
+      const fns = byRel[b.key] ?? Map()
+      let k = 0
+      while k < b.names.length {
+        if fns.has(b.names[k]) { s.imported[b.locals[k]] = true }
+        k = k + 1
       }
-      const nl = findFrom(text, "\n", i)
-      if nl < 0 { break }
-      i = nl + 1
     }
   }
   0
@@ -1130,6 +1183,7 @@ function main(args: string[]) {
   }
   const srcs: Src[] = []
   for m in modules(TOOL, ".") { srcs.push(loadSrc(m[0], m[1])) }
+  linkReExports(srcs)
   linkImports(srcs)
   const per: Ladder[][] = []
   const lads: Ladder[] = []

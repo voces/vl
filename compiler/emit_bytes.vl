@@ -206,6 +206,7 @@ import {
   variantHeap,
   variantRowOf,
 } from "./emit_state"
+import { putSleb, putUleb, ulebWidth } from "./wasm_names"
 
 // ── wasm opcode / type-byte constants ─────────────────────────────────────────
 // Named constants for the raw wasm bytes this encoder emits — instruction opcodes,
@@ -436,42 +437,14 @@ function wI32Bytes(vs: i32[]) {
   }
   return 0
 }
-// Streaming unsigned-LEB: append straight to the current buffer (used for
-// section-length framing and operand encoding). A direct 7-bit shift loop —
-// one LEB is written per wasm operand, so this path must not allocate.
-export function wULEB(value: i32) {
-  let v = value
-  let more = true
-  while more {
-    const byte = v & 0x7f
-    v = v >>> 7
-    if v == 0 {
-      curBuf.push(byte)
-      more = false
-    } else {
-      curBuf.push(byte | 0x80)
-    }
-  }
+// `v` as an unsigned LEB128 (read as a u32) on the current buffer.
+export function wULEB(v: i32) {
+  putUleb(curBuf, v)
   return 0
 }
-// Streaming signed-LEB: append straight to the current buffer. Same shift loop
-// with the SLEB termination rule: stop once the remaining value is all-0 with
-// the sign bit clear, or all-1 with the sign bit set.
-export function wSLEB(value: i32) {
-  let v = value
-  let more = true
-  while more {
-    const byte = v & 0x7f
-    v = v >> 7
-    let signBit = 0
-    if (byte & 0x40) != 0 { signBit = 1 }
-    if (v == 0 && signBit == 0) || (v == -1 && signBit == 1) {
-      curBuf.push(byte)
-      more = false
-    } else {
-      curBuf.push(byte | 0x80)
-    }
-  }
+// `v` as a signed LEB128 on the current buffer.
+export function wSLEB(v: i32) {
+  putSleb(curBuf, v)
   return 0
 }
 // Writes a name: ULEB(byte length) followed by the name's UTF-8 encoding. Only correct
@@ -599,9 +572,9 @@ export function fbLocalGet(i: i32) {
   // the two encodings are the same length, so no recorded position moves.
   if (
     fbLastIs(OP_LOCAL_SET, i)
-    && curBuf[fbLastEnd - ulebLen(i) - 1] == OP_LOCAL_SET
+    && curBuf[fbLastEnd - ulebWidth(i) - 1] == OP_LOCAL_SET
   ) {
-    curBuf[fbLastEnd - ulebLen(i) - 1] = OP_LOCAL_TEE
+    curBuf[fbLastEnd - ulebWidth(i) - 1] = OP_LOCAL_TEE
     fbLastEnd = -1
     if fbLocalIsUnsetRef(i - fbFrameParams) { fbRefAsNonNull() }
     return 0
@@ -619,14 +592,14 @@ export function fbLocalGet(i: i32) {
 export function fbTakeLocalGet(): i32 {
   const i = fbLastArg
   if !fbLastIs(OP_LOCAL_GET, i) { return -1 }
-  const at = fbLastEnd - ulebLen(i) - 1
+  const at = fbLastEnd - ulebWidth(i) - 1
   if curBuf[at] != OP_LOCAL_GET || fbPosGen == curBufGen && fbPosEnd > at {
     emitFail(
       "emitProgram: internal: a kept offset points into a `local.get` an index stash unwrites",
     )
     return -1
   }
-  wDropBack(ulebLen(i) + 1)
+  wDropBack(ulebWidth(i) + 1)
   return i
 }
 export function fbLocalSet(i: i32) {
@@ -677,16 +650,6 @@ function fbLastIs(op: i32, arg: i32): boolean {
     && fbLastEnd == curBuf.length
     && fbLastGen == curBufGen
     && fbLastEnd > 0
-}
-// The number of bytes `wULEB(v)` writes for a non-negative `v`.
-function ulebLen(v: i32): i32 {
-  let n = 1
-  let x = v >> 7
-  while x != 0 {
-    n = n + 1
-    x = x >> 7
-  }
-  return n
 }
 // `local.tee i` — store the stack top into local `i` and LEAVE it on the stack, i.e.
 // `local.set` + `local.get` in one opcode. For a value that is both consumed here and
