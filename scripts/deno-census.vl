@@ -1,0 +1,95 @@
+// What still depends on Deno, read from the tree: the Deno test files by family, the files that
+// call `Deno.`, the `deno.json` tasks and the workflows that set Deno up.
+// Kind: census
+// Siblings: scripts/wasm-runner-census.vl lists the test files that run emitted wasm; this counts what still depends on Deno at all.
+// Run by hand: when a Deno port lands, to read the remaining surface (docs/internals/deno-deprecation.md).
+//
+//     vl run scripts/deno-census.vl
+//
+// docs/internals/deno-deprecation.md keeps the plan; this prints the progress. Run from the
+// checkout root. It reports and never fails.
+
+import { IoError, listDir } from "std:fs"
+import { toString } from "std:fmt"
+import { join, split, startsWith } from "std:str"
+import { Json, parseJson } from "std:json"
+import { findFrom, isDir } from "./lib/common"
+import { padLeft, padRight, readText, sortStrings } from "./lib/corpus"
+
+function endsWith(s: string, suf: string): boolean {
+  return s.length >= suf.length
+    && s.slice(s.length - suf.length, s.length) == suf
+}
+
+function names(dir: string): string[] {
+  const n = listDir(dir)
+  if n is IoError { return [] }
+  return sortStrings(n)
+}
+
+// Every `.ts` file under `dir`, skipping `node_modules` and `skip`.
+function tsFiles(dir: string, skip: string, out: string[]) {
+  for n in names(dir) {
+    const p = dir + "/" + n
+    if n == "node_modules" || p == skip || startsWith(n, ".") { continue }
+    if isDir(p) { tsFiles(p, skip, out) }
+    else if endsWith(n, ".ts") { out.push(p) }
+  }
+}
+
+function callsDeno(path: string): boolean {
+  return findFrom(readText(path), "Deno.", 0) >= 0
+}
+
+function count(files: string[]): i32 {
+  let n = 0
+  for f in files {
+    if callsDeno(f) { n = n + 1 }
+  }
+  return n
+}
+
+function main() {
+  const fam: Map<string, i32> = Map()
+  const order: string[] = []
+  let tests = 0
+  for n in names("tests") {
+    if !endsWith(n, "_test.ts") { continue }
+    tests = tests + 1
+    const stem = n.slice(0, n.length - 8)
+    const k = findFrom(stem, "_", 0)
+    const f = if k > 0 { stem.slice(0, k) } else { stem }
+    if !fam.has(f) { order.push(f) }
+    fam[f] = (fam[f] ?? 0) + 1
+  }
+  print("tests/*_test.ts (run by `deno test`): \{toString(tests)}")
+  const rows: string[] = []
+  for f in sortStrings(order) {
+    rows.push(padRight(f, 14) + padLeft(toString(fam[f] ?? 0), 4))
+  }
+  print("  by first name segment: " + join(rows, ", "))
+  const outside: string[] = []
+  for d in ["tests", "scripts", "lsp", "playground", "compiler"] {
+    if isDir(d) { tsFiles(d, "tests/node", outside) }
+  }
+  print(
+    "`.ts` files outside tests/node that call `Deno.`: \{toString(count(outside))} of \{toString(outside.length)}",
+  )
+  const tasks: string[] = []
+  const j = parseJson(readText("deno.json"))
+  if j is Map<string, Json> {
+    const t = j["tasks"]
+    if t is Map<string, Json> {
+      for k in t.keys() { tasks.push(k) }
+    }
+  }
+  print("deno.json tasks: " + join(sortStrings(tasks), ", "))
+  const wf: string[] = []
+  for n in names(".github/workflows") {
+    const parts = split(readText(".github/workflows/" + n), "setup-deno")
+    if parts.length > 1 { wf.push(n + " " + toString(parts.length - 1)) }
+  }
+  print("workflows naming setup-deno: " + join(wf, ", "))
+}
+
+main()
