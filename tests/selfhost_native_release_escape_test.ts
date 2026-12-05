@@ -1,6 +1,6 @@
 // `-O`/`-O3` INLINE THE HELPERS A PER-CALL STRUCT IS PASSED TO (lane L4 of
-// `docs/internals/perf/decode-bench-gap-2026-09.md`; DECISIONS.md, "`-O` inlines the helpers a
-// per-call struct is passed to").
+// `docs/internals/perf/decode-bench-gap-2026-09.md`;
+// `docs/internals/optimizer-in-vl.md`).
 //
 // binaryen's `--heap2local` keeps an allocation off the GC heap only when it never leaves its
 // function, so a state struct handed to small helpers stays on the heap unless every helper is

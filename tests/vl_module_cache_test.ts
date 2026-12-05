@@ -14,8 +14,7 @@
 //      all: a forged entry there would reach `Module::deserialize`.
 //
 // Evidence is `VL_CACHE_TRACE=1`'s stderr line and the files on disk, never timing. Every
-// run gets a private `VL_CACHE_DIR`. DECISIONS.md, "A user module's Cranelift compile is
-// cached".
+// run gets a private `VL_CACHE_DIR`. See docs/internals/cli-design.md.
 //
 // The `vl_` prefix is load-bearing: it is one of the globs `ci-native` auto-discovers
 // (tests/node/meta/ci_seed_coverage.ts). Gated on `SELFHOST_NATIVE_ALIGN=1` plus a built
