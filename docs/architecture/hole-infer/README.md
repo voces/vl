@@ -31,7 +31,7 @@ of its holes.
    parameter with its argument's type, and solves the bounds in body order (rows by width
    subtyping, arrows against the argument's function type or each member of its set at the call
    shape, operators by the operator table, narrowings by subtraction). A failed bound is reported
-   at the call, against the printed signature. The solved instantiation is a vector of `TyId`s,
+   against the call (where: see Open questions). The solved instantiation is a vector of `TyId`s,
    which is the instance key the [`inst`](../inst/README.md) mechanism builds from.
 5. **Uncalled holes.** A hole function no call reaches has no instance. An argument made only of
    such functions is keyed at the `() => void` stub, so the caller's instance is still closed.
@@ -100,6 +100,12 @@ still answer part of a hole's type.
   scheme: the first destination wins and the answer can depend on declaration order.
 - Function-holding places (slots, fields, re-pointed bindings, captured cells) are judged
   position by position, with no check-time class joining them by moves.
+
+## Open questions
+
+- Where a failed bound is reported: at the call against the printed signature, or at the body
+  operation with the call named (today: the body, with an "(in the call of `f`, at …)" note). No
+  spec rule says which.
 
 ## Detail
 
