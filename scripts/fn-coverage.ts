@@ -2,6 +2,7 @@
 // `--log-execution` (a call at every function entry, loop and return), drives `compileSrc` over
 // each program on the instrumented module, and lists the functions no id of theirs fired in.
 // Kind: census
+// Run by hand: to find compiler code a corpus never reaches, and (`--per-program`) as the test-redundancy scan's pre-filter.
 //
 //   vl build compiler/entry.vl --names -o /tmp/names.wasm
 //   deno run -A scripts/fn-coverage.ts --names /tmp/names.wasm [--list <file>] [--matrix]
