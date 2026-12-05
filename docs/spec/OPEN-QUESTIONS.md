@@ -19,14 +19,7 @@ once programs use them ([std.md §STD2.3](std.md#std2-3)), so they are cheapest 
 comes after that, and lexical spelling last. A **blocked row** is an open inventory row
 whose fix takes a different shape under different options.
 
-| # | question | recommendation | blocked rows |
-| --- | --- | --- | --- |
-| 1 | [Q2](#q2-does-is-a-hold-of-a-record-with-more-fields-than-a) Does `is A` hold of a record with more fields than `A`? | (a) width fits, so every value entering the union answers a test | none |
-
-Why this order:
-- Q2: today `is` answers by the arm a value enters at, so a record that fits no arm exactly
-  can reach a branch narrowed to the wrong type under (b). Ruling it closes the reading D3885
-  left open.
+No question is waiting for a ruling.
 
 **Resolved.** [Q8](#q8-a-positional-argument-after-a-named-one), a positional argument after
 a named one, was ruled on 2026-10-11 as (b), amended (Kotlin 1.4); D4061 is closed.
@@ -47,6 +40,9 @@ each section names the option and the rule it became.
 
 [Q12](#q12-import-cycles), [Q9](#q9-a-constant-a-until-a), [Q6](#q6-the-arrow--as-one-token) and
 [Q1](#q1-block-comments) were ruled by the coordinator on 2026-12-05, the same way.
+
+[Q2](#q2-does-is-a-hold-of-a-record-with-more-fields-than-a) was ruled by the owner on 2026-12-05
+as (a), width fits; D18523 holds the compiler change.
 
 ## <a id="q1"></a>Q1. Block comments
 
@@ -93,6 +89,8 @@ the message, not the missing feature.
 ## <a id="q2"></a>Q2. Does `is A` hold of a record with more fields than `A`?
 
 Raised by [types.md §T3.4](types.md#t3-4).
+
+**Resolved 2026-12-05: (a), owner ruling.** Width fits: `x is A` holds of any record value assignable to `A`, and narrowing removes every arm assignable to `A` ([types.md T3.4](types.md#t3-4), D18523).
 
 **Today.** `is` answers by the arm at which the value enters the union, and a value enters at
 its own record type. A record delivered to a narrower record binding keeps its own type

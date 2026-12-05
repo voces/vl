@@ -354,8 +354,8 @@ print(f())   // prints 5
 <a id="m5-3"></a>**M5.3** There is no prelude. A name is visible in a module only if the module declares
 it, imports it, or it is one of the ambient names. Every standard-library name is imported
 from its `std:` module, except through a method call: a named type's declaring module is
-searched ([M5.4](#m5-4)), so `b.loadI8(0)` on a `Buf` from `std:buffer` needs no import, and,
-**[planned]**, so is a list's or a string's std home module. The ambient names are:
+searched ([M5.4](#m5-4)), so `b.loadI8(0)` on a `Buf` from `std:buffer` needs no import; and,
+**[planned]**, a list's or a string's std home module is searched too. The ambient names are:
 
 | kind | names |
 | --- | --- |
@@ -369,6 +369,22 @@ searched ([M5.4](#m5-4)), so `b.loadI8(0)` on a `Buf` from `std:buffer` needs no
 `abs`, `min` and `max` also take integers ([expressions.md §E2.7](expressions.md#e2-7)). The compiler intrinsics
 are the floor std is written on. They are visible to every program, and std is the
 supported way to reach what they do.
+
+**[planned]** The ambient set shrinks:
+- The float and integer intrinsics and the bit casts, 24 names, leave it when the `std:math`
+  home-module redesign lands. They become `std:math` re-exports of the intrinsics under the same
+  names.
+- The compiler intrinsics move to a reserved module, `vl:intrinsics`, with the same `__name__`
+  spelling. Any module may import it, with no stability promise, until std covers what they do;
+  then only std may. `__callsite__` stays ambient, as a language form, and declaring any
+  `__name__` stays refused.
+- `fromCodePoint` and `fromCodePoints` move to `std:str`. `Map` and `Set` stay, as type
+  constructors.
+- `print` stays as the bootstrap output, and is retired once a std io module exists (the owner's
+  direction, with no date).
+
+Each move refuses a program that calls the name without the new import, so each lands with a
+refusal naming the import to add.
 
 ```vl
 print(sqrt(9.0))   // prints 3
@@ -387,6 +403,10 @@ print(trim(" a ")) // prints a
 ```
 
 > Ruling: owner 2026-10-07, O7, [DECISIONS.md §"No prelude: every library name is imported"](../../DECISIONS.md#no-prelude-every-library-name-is-imported-owner-ruling-o7-2026-10-07).
+> The planned moves: coordinator 2026-12-05, [DECISIONS.md §"The intrinsic surface"](../../DECISIONS.md#the-intrinsic-surface-coordinator-rulings-2026-12-05-one-owner-direction); `print`'s
+> retirement is the owner's direction recorded there.
+
+> Status: none of the planned moves is built; every name in the table is ambient today.
 
 > Source: `docs/guide/bytes.md` and `docs/guide/writing-bytes.md` for the four bit casts. No
 > ruling chose this: the guides document the four as intrinsics that need no import. Go keeps them

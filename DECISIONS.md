@@ -1847,7 +1847,8 @@ it worked.
   (`boolean|null`) builds its `null` from the i32 sentinel, not `ref.null`. (B6,
   §VL.6)
 - **Single-instruction numeric operations are compiler intrinsics, spelled as
-  bare free functions, and shadowable.** A std function needs a body; these have
+  bare free functions, and shadowable.** (Partly superseded 2026-12-05, coordinator: §"The
+  intrinsic surface" moves these names to `std:math` and the floor to `vl:intrinsics`.) A std function needs a body; these have
   only an opcode, so `std/` cannot hold them. Bare over dunder because the rule
   the builtin surface actually follows is *raw-floor machinery is dunder, safe
   total functions are bare* (`print`/`fromCodePoint` vs
@@ -15025,4 +15026,47 @@ records the work, with the parse errors, and is in no lane's queue. Spec: types.
 It extends type-bound UFCS (§"UFCS is never implicit", partly superseded 2026-09-07), which
 searches a named type's declaring module, to the built-in types, which have no declaring module.
 Not built yet: spec expressions.md E11.4 carries it as planned.
+
+## `is A` holds of a record with more fields than `A` (owner ruling, 2026-12-05) — OPEN-QUESTIONS Q2 (a), D18523
+
+**Ruled by the owner 2026-12-05: (a), width fits**, after both arguments (OPEN-QUESTIONS Q2).
+- `x is A` holds of any record value assignable to `A`, extra fields included. This is the
+  reading D3885 left open ("`is` tests whether the value fits the type, not the declaration it was
+  built from"), extended to width.
+- Narrowing removes every arm assignable to `A`. After `if v is A { … } else { … }` over `A | B`,
+  where `B` is `A` with more fields, the else branch has neither arm.
+- An arm made unreachable by an earlier, wider test draws the existing `contained-arm-is-test`
+  hint, so a program tests the specific type first.
+
+Why (the recommendation the owner took): every value that enters `A | B` then answers at least
+one test, so the fall-through is sound. Under (b), exact field sets, a `C = { x, z }` delivered to
+`A` fits no arm and the fall-through reads a field the value lacks.
+
+Not built: today `is` answers by the arm a value entered at (D18523).
+
+## The intrinsic surface (coordinator rulings, 2026-12-05; one owner direction)
+
+**Ruled by the coordinator 2026-12-05**, not the owner, except where marked. The reasoning is the
+majorities of a five-panelist debate the coordinator ran, and two premises of the entry
+"Single-instruction numeric operations are compiler intrinsics, spelled as bare free functions,
+and shadowable" (§"Memory, runtime & object model") that no longer hold: "A std function needs a
+body" (a std module may re-export an intrinsic under a plain name) and "VL has no overload
+resolution" (functions of one name now coexist when their first parameters are disjoint, O1).
+
+1. **`print` stays ambient for now**, as the bootstrap output. **Owner direction (2026-12-05),
+   with no date:** "print I eventually want to kill TBH, once we have an io std or something." It
+   is retired once a std io module exists.
+2. **The 24 plain numeric and bit names** (`abs` … `copysign`, `clz` … `geU`, and `f32bits`,
+   `f32fromBits`, `f64bits`, `f64fromBits`) leave the ambient set when the `std:math` home-module
+   redesign lands. They become `std:math` re-exports of the intrinsics under their plain names,
+   not wrapper bodies. Until then they stay ambient.
+3. **The compiler floor moves to a reserved module `vl:intrinsics`.** Its names keep the `__x__`
+   spelling. Any module may import it for now, with no stability promise; it becomes std-only once
+   std offers trap or panic, raw memory and call-site operations. `__callsite__` stays ambient, as
+   a language form. Declaring any `__x__` name stays refused.
+4. **`Map` and `Set` stay ambient**, as type constructors. **`fromCodePoint` and
+   `fromCodePoints` move to `std:str`.**
+
+None is built; spec modules.md M5.3 carries each as planned. A compiler lane follows the
+home-module build.
 

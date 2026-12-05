@@ -624,8 +624,7 @@ that argument. `f` is looked up in this order:
 2. If `x`'s type is a named type, the exports of the module that declares that type.
 3. **[planned]** If `x` is a list (`T[]` or `readonly T[]`), the exports of `std:array`; if it is
    a string, the exports of `std:str`. Re-exports count, and a function is a method of `x` when
-   its `self` parameter accepts `x`, as the owner's ruling says; step 2 decides by declared names
-   (D1984).
+   its `self` parameter accepts `x`.
 
 A function whose first parameter has another name is not a method. Numbers, booleans, maps and
 sets have no home module, so their std methods are found only through names in scope. A free call
