@@ -89,6 +89,10 @@ const tyDefHome = new WeakMap<TyDef, Env>();
 // The record type each record value was last delivered at: the static type a union it reaches
 // next was handed it at (coordinator ruling, DECISIONS.md, D17977).
 const deliveredAt = new WeakMap<object, string>();
+// The union binding a record last entered, carried with the value: a function that hands it back
+// unannotated leaves its static type unknown, yet it holds the arm it took there.
+const unionAtOf = new WeakMap<object, { arm: string | undefined; ty: Ty; env: Env }>();
+
 // Whether an `is` subject's static type has an integer arm, by subject node (D3689).
 const intArmOf = new WeakMap<object, boolean>();
 // Whether an operand node's static type is a two-width integer literal set (D3512).
@@ -717,12 +721,13 @@ function floatJoinTree(e: Expr): boolean {
   return !isConstTree(e) && leaf(e);
 }
 
-function isConstTree(e: Expr): boolean {
+function isConstTree(e: Expr, env?: Env): boolean {
   if (isNumLit(e)) return true;
-  // A name whose only declaration is a `const` of a constant tree is that constant (T2.4, Q8).
-  if (e.k === "id") return constNames.has(e.name);
-  if (e.k === "un") return (e.op === "-" || e.op === "~") && isConstTree(e.e);
-  return e.k === "bin" && ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>"].includes(e.op) && isConstTree(e.l) && isConstTree(e.r);
+  // A name whose only declaration is a `const` of a constant tree is that constant (T2.4, Q8); a
+  // block-local one is, once declared, when `env` is given (D18473).
+  if (e.k === "id") return constNames.has(e.name) || !!env?.lookup(e.name)?.tree;
+  if (e.k === "un") return (e.op === "-" || e.op === "~") && isConstTree(e.e, env);
+  return e.k === "bin" && ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>"].includes(e.op) && isConstTree(e.l, env) && isConstTree(e.r, env);
 }
 
 // A constant tree that may also hold an `if` whose arms are constant trees: a literal join, whose
@@ -764,12 +769,13 @@ function radixShaped(e: Expr): boolean {
 }
 
 // Whether a constant tree holds a radix literal, or a float literal.
-function treeHas(e: Expr, what: "radix" | "float"): boolean {
+// A name reads the tree of the `const` it names: a local one's from `env`, else a module one's.
+function treeHas(e: Expr, what: "radix" | "float", env?: Env): boolean {
   if (e.k === "int") return what === "radix" && !!e.radix;
   if (e.k === "float") return what === "float";
-  if (e.k === "id") { const d = constInits.get(e.name); return !!d && treeHas(d, what); }
-  if (e.k === "un") return treeHas(e.e, what);
-  return e.k === "bin" && (treeHas(e.l, what) || treeHas(e.r, what));
+  if (e.k === "id") { const d = env?.lookup(e.name)?.tree ?? constInits.get(e.name); return !!d && treeHas(d, what, env); }
+  if (e.k === "un") return treeHas(e.e, what, env);
+  return e.k === "bin" && (treeHas(e.l, what, env) || treeHas(e.r, what, env));
 }
 const F64_TY: Ty = { k: "name", name: "f64", args: [] };
 const I64_TY: Ty = { k: "name", name: "i64", args: [] };
@@ -891,8 +897,11 @@ function litArith(op: string, a: Lit, b: Lit, expK: string | null = null): Val {
     // E9.1 (owner ruling 2026-11-15): a float constant folds in IEEE, as at run time; an integer
     // operand converts to the nearest double first. JS numbers are IEEE doubles, `%` is `fmod`.
     // A tree used at `f32` folds in f32 arithmetic instead (`expK`, or `f32Fold` at a binding).
-    const at = f32Fold || expK === "f32" ? (v: number) => f32Finite(v, Math.fround(v)) : (v: number) => v;
-    const x = at(a.f ?? Number(a.i)), y = at(b.f ?? Number(b.i));
+    const f32 = f32Fold || expK === "f32";
+    const at = f32 ? (v: number) => f32Finite(v, Math.fround(v)) : (v: number) => v;
+    // At f32 a written leaf rounds once from its exact value, not again from its double.
+    const leaf = (l: Lit) => f32 && l.q ? f32Finite(l.f ?? Number(l.i), ratToF32(l.q[0], l.q[1])) : at(l.f ?? Number(l.i));
+    const x = leaf(a), y = leaf(b);
     switch (op) {
       case "+": return new Lit(null, at(x + y), false);
       case "-": return new Lit(null, at(x - y), false);
@@ -1608,7 +1617,11 @@ export class Interp {
     if (!(v instanceof Rec) || this.resolve(t, env).k !== "rec") return false;
     const stv = st ?? this.staticTy(opnd, env);
     const u = stv ? this.resolve(stv, env) : null;
-    if (!u || u.k !== "union" || mentionsParam(u, env)) return false;
+    if (!u || u.k !== "union" || mentionsParam(u, env)) {
+      // No union in view (a hole function handed it back): the arm the value took in its union.
+      const held = stv ? undefined : this.heldArm(v);
+      return held !== undefined && held === this.canonTy(t, env);
+    }
     const arms = this.unionArms(u, env);
     if (arms.some((a) => this.isTest(v, a, env, true))) return false;
     const w = this.fallbackArm(v, arms, env, opnd);
@@ -1625,6 +1638,28 @@ export class Interp {
     const own = at === undefined ? undefined : arms.find((a) => this.canonTy(a, env) === at);
     if (own) return own;
     return arms.find((a) => this.resolve(a, env).k === "rec" && !this.nominalTy(a, env) && this.isTest(v, a, env, false)) ?? null;
+  }
+
+  // Records on a record entering a binding typed `ty` that union and the arm it takes there (`arm`),
+  // for `heldArm` to read once its static type is lost. Returns `arm`.
+  noteArm(v: Val, arm: string | undefined, ty: Ty | null, env: Env): string | undefined {
+    if (v instanceof Rec && ty && !mentionsParam(ty, env)) {
+      try { if (this.resolve(ty, env).k === "union") unionAtOf.set(v, { arm, ty, env }); } catch { /* none */ }
+    }
+    return arm;
+  }
+
+  // The arm a record took in the union binding it last entered: its noted arm, else the arm `is`
+  // gives it there (an exact fit, then the first width-conforming record arm). Undefined if none.
+  heldArm(v: Rec): string | undefined {
+    const at = unionAtOf.get(v);
+    if (!at) return undefined;
+    if (at.arm !== undefined) return at.arm;
+    try {
+      const arms = this.unionArms(this.resolve(at.ty, at.env), at.env);
+      const x = arms.find((a) => this.isTest(v, a, at.env, true)) ?? this.fallbackArm(v, arms, at.env, null);
+      return x ? this.canonTy(x, at.env) : undefined;
+    } catch { return undefined; }
   }
 
   // Whether `t` names a type declared `new`.
@@ -2090,7 +2125,7 @@ export class Interp {
       // its body, run by the same rules as the program's.
       const m = this.stdModule(s.from);
       if (m) mergeOperators(m, env);
-      // A name may be a type and a function at once (`IdTable`): the import binds each it is.
+      // A name may be a type and a function at once (`Rng`): the import binds each it is.
       if (!m || !(m.fns.has(n.name) || m.vars.has(n.name) || m.types.has(n.name))) throw new Unsupported(`import ${n.name} from ${s.from}`);
       if (m.fns.has(n.name)) env.fns.set(n.as, [...(env.fns.get(n.as) ?? []), ...m.fns.get(n.name)!]);
       else if (m.vars.has(n.name)) env.vars.set(n.as, m.vars.get(n.name)!);
@@ -2205,7 +2240,7 @@ export class Interp {
           if (s.ty) v = this.deliver(this.litSetAtFloat(v, s.e, s.ty, env), s.ty, env, `binding '${s.name}'`);
           else if (v === VOID) throw new TypeFault(`binding '${s.name}' to a void value`);
         } else if (!s.ty) throw new Unsupported("let without type or initialiser");
-        const tree = s.kind === "const" && !s.ty && s.e && isConstTree(s.e) && (treeHas(s.e, "float") || treeHas(s.e, "radix")) ? s.e : undefined;
+        const tree = s.kind === "const" && !s.ty && s.e && isConstTree(s.e, env) && (treeHas(s.e, "float", env) || treeHas(s.e, "radix", env)) ? s.e : undefined;
         env.pending.delete(s.name);
         // A binding that holds only a literal adopts its deliveries' record type (DECISIONS.md "Record
         // covariance: only a fresh value widens", D3339 (A)), so it is rebuilt in place, unless the
@@ -2216,7 +2251,7 @@ export class Interp {
         if (Array.isArray(v) && s.e && s.e.k === "list" && undoneAdoptions.has(`${s.line}:${s.name}`)) for (const x of v) if (x instanceof Rec) held.add(x);
         if (Array.isArray(v)) boundList.add(v);
         const unset = !s.e && s.kind === "let";
-        env.vars.set(s.name, { v, ty: s.ty, mut: s.kind === "let", tree, init: s.ty || !s.e ? undefined : s.e, unset, modUnset: unset && this.depth === 0, arm: this.entryArm(v, s.e, env, s.ty, env) });
+        env.vars.set(s.name, { v, ty: s.ty, mut: s.kind === "let", tree, init: s.ty || !s.e ? undefined : s.e, unset, modUnset: unset && this.depth === 0, arm: this.noteArm(v, this.entryArm(v, s.e, env, s.ty, env), s.ty, env) });
         return;
       }
       case "fn": env.pendingFns.delete(s.fn.name); return;
@@ -2453,7 +2488,7 @@ export class Interp {
           if (x.k === "expr" && x.e.k === "if") return walk(x.e.t) && (!x.e.f || walk(x.e.f));
           return true;
         });
-        if (!walk(d.body) || !rs.length || !rs.every(isConstTree)) return null;
+        if (!walk(d.body) || !rs.length || !rs.every((r) => isConstTree(r))) return null;
         const ks = new Set(rs.map((x) => { try { const v = this.eval(x, env, null); return v instanceof Lit ? numKind(litDefault(v)) : null; } catch { return null; } }));
         if (ks.has(null)) return null;
         if (ks.size === 1) return [...ks][0];
@@ -2624,7 +2659,7 @@ export class Interp {
             neverNull = !!rt && rt.k === "name" && NUMERIC.has(rt.name);
           } catch { neverNull = false; }
         }
-        env.vars.set(p.name, { v, ty: p.ty, mut: true, arm: callerEnv ? this.entryArm(v, argSrc, callerEnv, p.ty, env) : undefined, neverNull });
+        env.vars.set(p.name, { v, ty: p.ty, mut: true, arm: callerEnv ? this.noteArm(v, this.entryArm(v, argSrc, callerEnv, p.ty, env), p.ty, env) : undefined, neverNull });
         argSrc = null;
       }
       if (pi < pos.length) throw new TypeFault(`too many arguments to ${d.name}`);
@@ -3454,7 +3489,7 @@ export class Interp {
       this.store(target, v, env);
       if (e.target.k === "id") {
         const b = env.lookup(e.target.name);
-        if (b) b.arm = this.entryArm(v, e.e, env, b.ty, env);
+        if (b) b.arm = this.noteArm(v, this.entryArm(v, e.e, env, b.ty, env), b.ty, env);
       }
       return v;
     } else {
@@ -4537,7 +4572,7 @@ function topEnv(e: Env): Env {
 // The std module a table entry was imported from.
 const stdBiFrom = new WeakMap<Bi, string>();
 // The std modules read off their source, in the coordinator's coverage order (cases-known README).
-const STD_SOURCE = new Set(["std:array", "std:str", "std:math", "std:buffer", "std:fmt", "std:json", "std:utf8", "std:utf16", "std:bytes", "std:idtable", "std:test"]);
+const STD_SOURCE = new Set(["std:array", "std:str", "std:math", "std:buffer", "std:fmt", "std:json", "std:utf8", "std:utf16", "std:bytes", "std:test"]);
 const STD_METHOD = new Set(["reverse", "concat", "insert", "indexOf", "includes", "lastIndexOf", "toString", "filled"]);
 
 function mentionsParam(t: Ty, env: Env): boolean {

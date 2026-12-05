@@ -125,6 +125,7 @@ import {
   ufcsImpSpec,
   ufcsModOfNode,
   ufcsSiteRoot,
+  unwrapParen,
   valueIfAdd,
 } from "./ast"
 import { flatLayoutPinMsg, resolveAnnot } from "./check_annot_resolve"
@@ -295,6 +296,7 @@ import {
   CTN_KEY,
   CTN_LIST0,
   CTN_OPS,
+  CTN_VARIDX,
   calleeWriteNote,
   coalHoleFn,
   coalHoleTy,
@@ -430,7 +432,6 @@ import {
   nodeTySet,
   nodeTySetGrow,
 } from "./check_node_tys"
-import { peelParenIx } from "./check_write_effects"
 import { cexEvalAt, cexFoldedFrom, cexTreeShape } from "./check_num_lit_state"
 import {
   castConstMisfit,
@@ -1697,7 +1698,9 @@ export function ctnRefusedOp(ops: i32, at: i32): i32 {
 // its list uses are left to the instance's own check, except a scalar's, which has none.
 function ctnOpsTaken(at: i32): i32 {
   const all = (1 << CTN_OPS.length) - 1
-  const listOps = ctnOpBits(["map", "filter", "push", "pop"]) | (1 << CTN_IDX)
+  const listOps = ctnOpBits(["map", "filter", "push", "pop"])
+    | (1 << CTN_IDX)
+    | (1 << CTN_VARIDX)
   const t = tyAt(at)
   if t is TyArray { return listOps }
   if t is TyMap {
@@ -1706,6 +1709,7 @@ function ctnOpsTaken(at: i32): i32 {
     }
     const mapOps = ctnOpBits(["get", "set", "has", "delete", "keys", "values"])
       | (1 << CTN_KEY)
+      | (1 << CTN_VARIDX)
     if tyKeyOpen(t) || tyIsHole(tyKeyOf(t)) || assignable(tyKeyOf(t), TY_I32) {
       return mapOps | (1 << CTN_IDX)
     }
@@ -1739,7 +1743,9 @@ function ctnOpsTaken(at: i32): i32 {
   }
   // A type variable or an earlier error answers at its own pin.
   if t is TyVar || at == TY_ERR { return all }
-  if t is TyPrim && t.primName == "string" { return 1 << CTN_IDX }
+  if t is TyPrim && t.primName == "string" {
+    return (1 << CTN_IDX) | (1 << CTN_VARIDX)
+  }
   if tyIsNonIndexableScalar(at) { return 0 }
   return listOps
 }
@@ -1807,6 +1813,7 @@ function argNodeOr(node: i32, ix: i32): i32 {
 function ctnWantStr(op: i32): string {
   if op < 0 || op >= CTN_OPS.length { return "a container" }
   if op == CTN_IDX { return "a list, string or i32-keyed map" }
+  if op == CTN_VARIDX { return "a list, string or map" }
   const nm = CTN_OPS[op]
   if op == CTN_KEY || nm == "get" || nm == "set" { return "a map" }
   if op >= CTN_LIST0 { return "a list" }
@@ -1819,6 +1826,7 @@ function ctnUseStr(op: i32): string {
   if op < 0 || op >= CTN_OPS.length { return "uses it as one" }
   if op == CTN_IDX { return "indexes it with an i32" }
   if op == CTN_KEY { return "indexes it with a key" }
+  if op == CTN_VARIDX { return "indexes it with another parameter" }
   return "calls `." + CTN_OPS[op] + "` on it"
 }
 
@@ -2867,7 +2875,7 @@ export function pinBmCstrElems(
   const pinRows = callSiteOpenListRows(args)
   // A literal written at the call owns the open lists inside it, as a bare `[]` does (D16422).
   for a in args {
-    const ax = peelParenIx(a)
+    const ax = unwrapParen(a)
     if ax >= 0 && ax < P.nodes.length {
       const an = nodeAt(ax)
       if an is ArrayLit || an is ObjLit {

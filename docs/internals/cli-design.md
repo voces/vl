@@ -385,7 +385,7 @@ renderer shifts once: `--concise`'s `[line:col]`, `--json`'s `col`/`endCol`, the
 block's `at file:line:col`, and the `path:line:col: message` that `vl run` / `vl build`
 print from the host. The host was the exception until the code-quality survey found it: it
 printed the raw 0-based column, so one diagnostic reached column 15 under `run` and 16
-under `check`, and a suite pinned both. `tests/selfhost_native_diag_pos_test.ts` now runs
+under `check`, and a suite pinned both. `tests/vl/diag_position.test.vl` now runs
 one diagnostic through three channels and requires one column.
 
 Semantics shared with the human renderers, unchanged: `--severity` sets both the

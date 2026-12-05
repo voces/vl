@@ -4241,12 +4241,15 @@ fn compile_vl_instance(
             set.call(&mut store, k.parse().unwrap_or(0))?;
         }
     }
-    // `$VL_TEST_FNREP_FAULT=1|2|3`: FNREP R2a's override on (1), dropping (2) or misdirecting (3)
-    // each flipped dispatch's first arm (tests only), the verifier's control. A seed without the
-    // export ignores it.
-    if let Ok(k) = std::env::var("VL_TEST_FNREP_FAULT") {
-        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setTestFnrepFault") {
-            set.call(&mut store, k.parse().unwrap_or(0))?;
+    // `$VL_TEST_FAULT=<name>=<k>[,<name>=<k>…]`: the compiler's test-only faults (`fnrep`,
+    // `verify-move`, …), each read by name in the guest (`compiler/test_fault.vl`). The spec goes over
+    // a byte at a time, then 0. A seed without the export ignores it.
+    if let Ok(spec) = std::env::var("VL_TEST_FAULT") {
+        if let Ok(push) = inst.get_typed_func::<i32, i32>(&mut store, "testFaultByte") {
+            for b in spec.bytes().filter(|b| *b != 0) {
+                push.call(&mut store, i32::from(b))?;
+            }
+            push.call(&mut store, 0)?;
         }
     }
     // `$VL_IR_GRAPH=1`: each claimed function banks its IR def-use as shadow rows, which

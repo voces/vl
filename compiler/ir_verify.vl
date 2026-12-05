@@ -200,6 +200,8 @@ import {
   RRaw,
   RRecord,
   RUnsup,
+  nodeIsBoxShaped,
+  repIsBoxShaped,
   repNodeAt,
   repNodeKids,
   repNodeOfTy,
@@ -248,12 +250,6 @@ export type IrVerdict = { vfRule: i32, vfNode: i32, vfMsg: string }
 function nicheNarrowRetag(src: i32, dst: i32): boolean {
   const n = repNodeAt(src)
   return n is RNullable && (n.rnDisc == 2 || n.rnDisc == 3) && n.rnInner == dst
-}
-
-// Whether rep `r` is held as a union box: a box, or a null-tagged one.
-function heldBox(r: i32): boolean {
-  const n = repNodeAt(r)
-  return n is RBox || n is RNullable && n.rnDisc == 4
 }
 
 let vf = irFnNew(-1, "")
@@ -578,11 +574,7 @@ function callSig(fnPos: i32, args: Opnd[], dst: i32, at: i32, never: boolean) {
   }
   let i = 0
   while i < ps.length {
-    if (
-      opRep(args[i]) != ps[i]
-      && !repNullRefFits(opRep(args[i]), ps[i])
-      && !vfStoresAs(ps[i], opRep(args[i]))
-    ) {
+    if !moveFits(opRep(args[i]), ps[i]) {
       return fail(
         6,
         at,
@@ -593,12 +585,7 @@ function callSig(fnPos: i32, args: Opnd[], dst: i32, at: i32, never: boolean) {
   }
   // A callee that never returns has no result: its call takes its consumer's rep.
   const noRet = never && repIsNoValue(vf.irSigRet[si])
-  if (
-    dst >= 0
-    && dst != vf.irSigRet[si]
-    && !vfStoresAs(dst, vf.irSigRet[si])
-    && !noRet
-  ) {
+  if dst >= 0 && !moveFits(vf.irSigRet[si], dst) && !noRet {
     return fail(6, at, "the result rep is not the callee's")
   }
   return 0
@@ -608,6 +595,154 @@ function kidAt(r: i32, i: i32): i32 {
   const ks = repNodeKids(r)
   if i < 0 || i >= ks.length { return -1 }
   return ks[i]
+}
+
+// The one relation a move obeys (rule 2): a value of rep `src` stands where rep `dst` is asked when
+// they are one rep, the bottom ref meets a nullable reference, both store at one valtype, or `dst`
+// is a ref niche whose inner takes `src`.
+function moveFits(src: i32, dst: i32): boolean {
+  return src == dst
+    || repNullRefFits(src, dst)
+    || vfStoresAs(dst, src)
+    || vfNicheTakes(dst, src)
+}
+
+// The rep right-hand side `r` leaves, fixed by its operands, which its
+// destination must take (`moveFits`); -1 for one built at its destination's rep, or whose own arm
+// in `rhsCheck` relates the two.
+function rhsResultRep(r: Rhs): i32 {
+  return match r {
+    RCallRefHead => opRep(r.chFn)
+    RCopy => opRep(r.cpV)
+    RAfterEffects |
+      RArmUnbox |
+      RAsHit |
+      RAsTail |
+      RAsUnion |
+      RAsgParked |
+      RAsgUnwiden |
+      RAtomEq |
+      RAtomSole |
+      RAtomStr |
+      RAtomWide |
+      RAtomic |
+      RBoxField |
+      RBoxNarrow |
+      RBundlePick |
+      RCall |
+      RCallHost |
+      RCallRef |
+      RCast |
+      RCellGet |
+      RCellNew |
+      RCloTag |
+      RClosureEq |
+      RCoalAtomStr |
+      RCoalStr |
+      RCoerce |
+      RDeadNever |
+      RDeadNullTest |
+      REnvDrop |
+      REnvGet |
+      REqHelp |
+      RFieldNull |
+      RFnId |
+      RGetField |
+      RGlobalGet |
+      RHandPick |
+      RHolderPick |
+      RHoleOptBox |
+      RIdentityEq |
+      RInitProgress |
+      RIsStaged |
+      RJoinNull |
+      RListCat |
+      RListClear |
+      RListCopy |
+      RListEmpty |
+      RListEmptyArms |
+      RListEq |
+      RListFitIs |
+      RListFresh |
+      RListGet |
+      RListIsAcross |
+      RListLen |
+      RListNew |
+      RListNewDefault |
+      RListPop |
+      RListPush |
+      RListPushMany |
+      RListSlice |
+      RListStage |
+      RLitArms |
+      RMaFoldInit |
+      RMakeClo |
+      RMakeList |
+      RMakeRec |
+      RMapClear |
+      RMapDelete |
+      RMapEq |
+      RMapFilter |
+      RMapGet |
+      RMapGetOr |
+      RMapHas |
+      RMapIter |
+      RMapNew |
+      RMapOp |
+      RMapSet |
+      RMemAccess |
+      RMemOp |
+      RNicheRead |
+      RNulNicheEq |
+      RNulNoneBox |
+      RNulTest |
+      RNullOf |
+      RNumCast |
+      RNumIntr |
+      RNumIs |
+      RNumUnionBin |
+      RNumUnionConvert |
+      RNumWiden |
+      ROptRead |
+      RPrimOp |
+      RPrint |
+      RPrintOpen |
+      RRawOp |
+      RRecCopyPure |
+      RRecDown |
+      RRecMember |
+      RRecordFitIs |
+      RRecover |
+      RRel |
+      RResultPick |
+      RRetNull |
+      RRetag |
+      RSharedFieldSet |
+      RSharedRead |
+      RSimd |
+      RSpread |
+      RStage |
+      RStashSet |
+      RStrOp |
+      RStrToAtom |
+      RStrToAtomStaged |
+      RStructEq |
+      RTagClo |
+      RTagIs |
+      RTagOf |
+      RTagStash |
+      RTest |
+      RToBox |
+      RTruncSat |
+      RUnionConcreteEq |
+      RUnionEq |
+      RUnionNumCrossEq |
+      RUnionStage |
+      RUnionStagedEq |
+      RUnionVariantEq |
+      RVariantChain |
+      RVariantDiscrim => -1
+  }
 }
 
 // Rule 2: `r`'s operands and its result rep against destination rep `dst` (-1 for an effect).
@@ -691,9 +826,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       if !(repNodeAt(opRep(r.chFn)) is RClosure) {
         return fail(2, at, "call_ref head of a non-closure")
       }
-      if dst != opRep(r.chFn) {
-        return fail(2, at, "a call_ref head is at its closure's rep")
-      }
       0
     }
     RCallHost => {
@@ -706,7 +838,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
     RBoxField => {
       use(r.bfV, at)
       const bf = repNodeAt(opRep(r.bfV))
-      if !(bf is RBox) && !(bf is RNullable && bf.rnDisc == 4) {
+      if !nodeIsBoxShaped(bf) {
         return fail(2, at, "a narrowed field's receiver is a box")
       }
       0
@@ -714,7 +846,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
     RSharedRead => {
       // A global receiver is read again at each push; its recorded cell is the box, `srV` unread.
       if r.srGlobal >= 0 {
-        if !boxShaped(irGlobalRepOf(vf, r.srGlobal)) {
+        if !repIsBoxShaped(irGlobalRepOf(vf, r.srGlobal)) {
           return fail(2, at, "a shared read's global receiver is a box")
         }
         if !(r.srV is OImm) {
@@ -739,7 +871,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       }
       // A boxed `U | null` (discipline 4) is held in the same box.
       const sn = repNodeAt(opRep(r.srV))
-      if !(sn is RBox) && !(sn is RNullable && sn.rnDisc == 4) {
+      if !nodeIsBoxShaped(sn) {
         return fail(2, at, "a shared read's receiver is a box")
       }
       0
@@ -749,7 +881,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       if dst >= 0 { return fail(2, at, "a shared field store is a statement") }
       // A global receiver is read again at each push; its recorded cell is the box, `shR` unread.
       if r.shGlobal >= 0 {
-        if !boxShaped(irGlobalRepOf(vf, r.shGlobal)) {
+        if !repIsBoxShaped(irGlobalRepOf(vf, r.shGlobal)) {
           return fail(2, at, "a shared field store's global receiver is a box")
         }
         return 0
@@ -769,14 +901,14 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
           "a shared field store's receiver is a variable read more than once",
         )
       }
-      if !boxShaped(opRep(r.shR)) {
+      if !repIsBoxShaped(opRep(r.shR)) {
         return fail(2, at, "a shared field store's receiver is a box")
       }
       0
     }
     RArmUnbox => {
       use(r.uaV, at)
-      if !boxShaped(opRep(r.uaV)) {
+      if !repIsBoxShaped(opRep(r.uaV)) {
         return fail(2, at, "an arm unbox's operand is a box")
       }
       const dn = repNodeAt(dst)
@@ -793,7 +925,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
     }
     RNicheRead => {
       use(r.nrV, at)
-      if !boxShaped(opRep(r.nrV)) {
+      if !repIsBoxShaped(opRep(r.nrV)) {
         return fail(2, at, "a niche read's operand is a box")
       }
       const dn = repNodeAt(dst)
@@ -887,7 +1019,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       use(r.teV, at)
       if dst >= 0 && dst != vfBool { return fail(2, at, "`is` yields bool") }
       const tn = repNodeAt(opRep(r.teV))
-      if !(tn is RBox) && !(tn is RNullable && tn.rnDisc == 4) {
+      if !nodeIsBoxShaped(tn) {
         return fail(2, at, "a box test's operand is a box")
       }
       0
@@ -916,7 +1048,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       // stored as its one list reads that list; what it yields is the cast's own rep.
       const on = repNodeAt(opRep(r.auV))
       const ln = if on is RNullable { repNodeAt(on.rnInner) } else { on }
-      if !(on is RBox || on is RNullable && on.rnDisc == 4 || ln is RList) {
+      if !(nodeIsBoxShaped(on) || ln is RList) {
         return fail(2, at, "a union cast's operand is a box")
       }
       0
@@ -1003,7 +1135,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       // A literal-union member is boxed as its string, which the unbox `gfStr` names leaves.
       const tr = repNodeOfTy(irFactTyOf(vf, at))
       const kk = repNodeAt(k)
-      const unboxed = (kk is RBox || kk is RNullable && kk.rnDisc == 4)
+      const unboxed = nodeIsBoxShaped(kk)
         && (dst == tr
         || r.gfStr && dst == vfStr && repNodeAt(tr) is RAtom)
       // A nullable field the checker narrowed past its null reads at its inner rep.
@@ -1019,7 +1151,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
         return fail(2, at, "a shared member read is not at its field's rep")
       }
       // A read at its storage is the field's own box or boxed nullable, unboxed nowhere.
-      const kb = repNodeAt(k) is RBox || kn is RNullable && kn.rnDisc == 4
+      const kb = nodeIsBoxShaped(kn)
       if r.gfStored && (!kb || dst != k) {
         return fail(2, at, "a field read at its storage is its declared box")
       }
@@ -1057,7 +1189,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       if r.spBoxRow >= 0 {
         const dl = repNodeAt(dst)
         const de = if dl is RList { repNodeAt(dl.rlsElem) } else { null }
-        if !(de is RBox) && !(de is RNullable && de.rnDisc == 4) {
+        if !nodeIsBoxShaped(de) {
           return fail(2, at, "a boxing spread is not a list of boxes")
         }
         for s in r.spSrcs {
@@ -1170,7 +1302,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       const en = repNodeAt(kidAt(l, 0))
       const recovered = en is RNullable && en.rnInner == dst
       // A box element may read unboxed at the member its place narrows to.
-      const unboxed = en is RBox || en is RNullable && en.rnDisc == 4
+      const unboxed = nodeIsBoxShaped(en)
       if (
         l != vfStr
         && dst >= 0
@@ -1261,7 +1393,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
         )
       }
       if own == 1 {
-        if !(d is RBox) && !(d is RNullable && d.rnDisc == 4) {
+        if !nodeIsBoxShaped(d) {
           return fail(2, at, "a null box is not delivered into a union box")
         }
       } else if own == 0 && repPrim(dst) == "null" {
@@ -1317,7 +1449,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
           )
         }
       }
-      if !boxShaped(dst) {
+      if !repIsBoxShaped(dst) {
         return fail(2, at, "a null-typed box lands at no box")
       }
       0
@@ -1328,7 +1460,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       use(r.ntV, at)
       const d = repNodeAt(opRep(r.ntV))
       // A union box (discipline 4 included) answers by its null tag.
-      const box = d is RBox || d is RNullable && d.rnDisc == 4
+      const box = nodeIsBoxShaped(d)
       // A record reference's `ref.is_null` answers too, for a holder read as its record.
       if (
         !box
@@ -1463,17 +1595,11 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       }
       0
     }
-    RCopy => {
-      use(r.cpV, at)
-      if opRep(r.cpV) != dst {
-        return fail(2, at, "a copy's rep is not its destination's")
-      }
-      0
-    }
+    RCopy => use(r.cpV, at)
     RToBox => {
       use(r.bxV, at)
       // A box planned at a union lands at a box.
-      if r.bxTy >= 0 && !boxShaped(dst) {
+      if r.bxTy >= 0 && !repIsBoxShaped(dst) {
         return fail(2, at, "a box planned at a union lands at no box")
       }
       // Legacy's box writer may leave an immediate unread, so one stands only for an effect-free node.
@@ -1488,7 +1614,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
     RHoleOptBox => {
       use(r.hxV, at)
       // A type parameter's `as?` boxes the scalar its plain cast yields into a value union's box.
-      if !repIsScalar(opRep(r.hxV)) || dst >= 0 && !boxShaped(dst) {
+      if !repIsScalar(opRep(r.hxV)) || dst >= 0 && !repIsBoxShaped(dst) {
         return fail(2, at, "a type parameter's cast box is no box of a scalar")
       }
       0
@@ -1772,9 +1898,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       // boxed `T | null`.
       const nc = nodeAt(r.ncAt)
       const dn = repNodeAt(dst)
-      const boxed = nc is AsExpr
-        && nc.asMode == "null"
-        && (dn is RBox || dn is RNullable && dn.rnDisc == 4)
+      const boxed = nc is AsExpr && nc.asMode == "null" && nodeIsBoxShaped(dn)
       if !repIsScalar(opRep(r.ncV)) || dst >= 0 && !repIsScalar(dst) && !boxed {
         return fail(2, at, "a numeric cast is between scalars")
       }
@@ -1866,7 +1990,9 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
         && repNodeAt(repBoxCore(dst)) is RBox
         && repBoxCore(dst) == repBoxCore(m.rmVal)
       // …or that box held at the smaller union the read is narrowed to: box tags are global.
-      const narrowBox = m is RMap && heldBox(dst) && heldBox(m.rmVal)
+      const narrowBox = m is RMap
+        && repIsBoxShaped(dst)
+        && repIsBoxShaped(m.rmVal)
       // A scalar value's read the box plan boxes (`mtBox`) is a box of the union it delivers to.
       const scalarBox = r.mtBox >= 0
         && m is RMap
@@ -2232,7 +2358,9 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
     RStage => {
       use(r.sgV, at)
       // A literal stages only at its own string rep; the box-view escape is for a variable.
-      const view = !(r.sgV is OStr) && boxShaped(dst) && boxShaped(opRep(r.sgV))
+      const view = !(r.sgV is OStr)
+        && repIsBoxShaped(dst)
+        && repIsBoxShaped(opRep(r.sgV))
       if dst >= 0 && dst != opRep(r.sgV) && !view {
         return fail(2, at, "a staged operand is a value at its own rep")
       }
@@ -2240,12 +2368,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
     }
   }
   return 0
-}
-
-// Whether rep `r` is the union box: a union's own, or a boxed `T | null` (disc 4).
-function boxShaped(r: i32): boolean {
-  const n = repNodeAt(r)
-  return n is RBox || n is RNullable && n.rnDisc == 4
 }
 
 // Whether rep `r` is raw, at heap `heap` unless that is -1.
@@ -2318,11 +2440,11 @@ function rawEff(e: SRawOp, at: i32) {
     const varOk = e.srOp == "sink.null"
       || v >= 0
       && v < vf.irVars.length
-      && sinkBoxRep(vf.irVars[v].vRep)
+      && repIsBoxShaped(vf.irVars[v].vRep)
     if (
       e.srArgs.length != n0
       || !varOk
-      || n0 == 1 && !sinkBoxRep(opRep(e.srArgs[0]))
+      || n0 == 1 && !repIsBoxShaped(opRep(e.srArgs[0]))
     ) {
       return fail(10, at, e.srOp + " is not a union box into the sink pair")
     }
@@ -2366,12 +2488,6 @@ function rawEff(e: SRawOp, at: i32) {
   return 0
 }
 
-// Whether rep `r` is a union box, or a nullable one held as the same `{tag, payload}`.
-function sinkBoxRep(r: i32): boolean {
-  const d = repNodeAt(r)
-  return d is RBox || d is RNullable && d.rnDisc == 4
-}
-
 // Whether node `id` leaves its body: a branch, a return, a trap or a call that never returns.
 function exits(id: i32): boolean {
   if id < 0 || id >= vf.irNodes.length { return false }
@@ -2397,7 +2513,7 @@ function endsWriting(body: i32[], out: i32, at: i32) {
 // union is (discipline 4).
 function coalBoxWhy(n: SCoalBox): string {
   const lr = repNodeAt(opRep(n.cbL))
-  if lr is RBox || lr is RNullable && lr.rnDisc == 4 { return "" }
+  if nodeIsBoxShaped(lr) { return "" }
   return "a boxed `??` reads no box"
 }
 
@@ -2520,7 +2636,7 @@ function coalNulBoolJoinWhy(n: SCoalBox): string {
     return "a boolean join `??` writes no variable"
   }
   const on = repNodeAt(vf.irVars[o].vRep)
-  const box = on is RBox || on is RNullable && on.rnDisc == 4
+  const box = nodeIsBoxShaped(on)
   return if box { "" } else { "a boolean join `??` yields no box" }
 }
 
@@ -2554,7 +2670,7 @@ function coalNulRefWhy(n: SCoalBox): string {
   }
   const or = vf.irVars[o].vRep
   const on = repNodeAt(or)
-  const boxed = on is RBox || on is RNullable && on.rnDisc == 4
+  const boxed = nodeIsBoxShaped(on)
   // A nullable map's `??` may yield its default's wider map, stored alike (D15050).
   const ir = repNodeAt(lr.rnInner)
   const wv = if on is RMap { repNodeAt(on.rmVal) } else { null }
@@ -2600,7 +2716,7 @@ function coalNulStrWhy(n: SCoalBox): string {
   }
   const or = vf.irVars[o].vRep
   const on = repNodeAt(or)
-  const boxed = on is RBox || on is RNullable && on.rnDisc == 4
+  const boxed = nodeIsBoxShaped(on)
   if !boxed && or != opRep(n.cbL) && or != lr.rnInner {
     return "a string `??` yields neither the string, its inner, nor a box"
   }
@@ -2793,8 +2909,7 @@ function printOpenPairsWhy(body: i32[]): string {
 // arm's assignment then delivers at that box's rep.
 function atBoxOut(out: i32): boolean {
   if out < 0 || out >= vf.irVars.length { return false }
-  const r = repNodeAt(vf.irVars[out].vRep)
-  return r is RBox || r is RNullable && r.rnDisc == 4
+  return repIsBoxShaped(vf.irVars[out].vRep)
 }
 
 // Whether value `if` `h` at node `id`, its out a record or a nullable record, opens at a struct row
@@ -2900,9 +3015,7 @@ function labelled(label: i32, out: i32, body: i32[]) {
 // one's null its tag.
 function coalBoxStashWhy(n: SCoalBox): string {
   const r = repNodeAt(opRep(n.cbL))
-  if !(r is RBox) && !(r is RNullable && r.rnDisc == 4) {
-    return "a box stash `??` reads a box"
-  }
+  if !nodeIsBoxShaped(r) { return "a box stash `??` reads a box" }
   return ""
 }
 
@@ -2976,7 +3089,7 @@ function coalBoxCheck(n: SCoalBox, id: i32) {
 // An arm write's checks: its box, and per arm a local payload variable and its store's body.
 function armWriteCheck(n: SArmWrite, id: i32) {
   use(n.awV, id)
-  if !boxShaped(opRep(n.awV)) {
+  if !repIsBoxShaped(opRep(n.awV)) {
     return fail(2, id, "an arm write stores through a union box")
   }
   if n.awArms.length == 0 || n.awArms.length != n.awVars.length {
@@ -2995,7 +3108,11 @@ function armWriteCheck(n: SArmWrite, id: i32) {
 // and a body that writes the out.
 function armSiteCheck(n: SArmSite, id: i32) {
   for o in n.saOps { use(o, id) }
-  if n.saOps.length < 1 || n.saOps.length > 2 || !boxShaped(opRep(n.saOps[0])) {
+  if (
+    n.saOps.length < 1
+    || n.saOps.length > 2
+    || !repIsBoxShaped(opRep(n.saOps[0]))
+  ) {
     return fail(
       2,
       id,
@@ -3045,6 +3162,10 @@ function stmt(id: i32, prev: i32) {
         return fail(4, id, "defines no variable")
       }
       rhsCheck(n.lRhs, vf.irVars[d].vRep, id)
+      const rr = rhsResultRep(n.lRhs)
+      if rr >= 0 && !moveFits(rr, vf.irVars[d].vRep) {
+        return fail(2, id, "a result rep is not its destination's")
+      }
       const r = n.lRhs
       if r is RRawOp && r.rwOp == "push" {
         vfPushed.push(d)
@@ -3116,12 +3237,7 @@ function stmt(id: i32, prev: i32) {
       if g < 0 { return fail(2, id, "writes a global with no recorded rep") }
       // A source that stores as the cell's valtype (`vfStoresAs`) needs no coercion, nor does a
       // reference stored into its own ref niche (`vfNicheTakes`).
-      if (
-        opRep(n.gsSrc) != g
-        && !repNullRefFits(opRep(n.gsSrc), g)
-        && !vfStoresAs(g, opRep(n.gsSrc))
-        && !vfNicheTakes(g, opRep(n.gsSrc))
-      ) {
+      if !moveFits(opRep(n.gsSrc), g) {
         return fail(2, id, "a global store needs a coercion")
       }
       0
@@ -3264,13 +3380,7 @@ function stmt(id: i32, prev: i32) {
       }
       if n.rtHas {
         use(n.rtV, id)
-        if (
-          opRep(n.rtV) != vf.irRetRep
-          && !vfOpenTakes(vf.irRetTy, vf.irRetRep, opRep(n.rtV))
-          && !vfStoresAs(vf.irRetRep, opRep(n.rtV))
-          && !repNullRefFits(opRep(n.rtV), vf.irRetRep)
-          && !vfNicheTakes(vf.irRetRep, opRep(n.rtV))
-        ) {
+        if !moveFits(opRep(n.rtV), vf.irRetRep) {
           return fail(2, id, "a return's rep is not the result's")
         }
       }

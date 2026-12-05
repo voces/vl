@@ -263,7 +263,7 @@ const installMemoryStorage = (): void => {
 };
 
 const main = async (): Promise<void> => {
-  // `wasmCheckerBrowser.ts` imports the git-ignored, build-generated module that
+  // `main.ts` imports the git-ignored, build-generated module that
   // pins the seed's hashed name. Regenerate it here so `verify` works on a fresh
   // clone that has never run `playground:build` — otherwise the full-bundle build
   // below would fail on an unresolved import. Uses the real seed's hash when one

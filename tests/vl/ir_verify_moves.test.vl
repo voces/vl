@@ -1,0 +1,85 @@
+// Verifier rule 2's moves and the fault knob that controls them. `$VL_TEST_FAULT=verify-move=<k>`
+// makes one move of class `k` wrong in each built function before it is verified
+// (`compiler/ir_verify_fault.vl`); the verifier must refuse each as an internal compiler error.
+// With no fault the program runs. A host or seed that ignores the knob fails the refusals, never
+// skips them.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { trim } from "std:str"
+import { env, runIn, scratchDir, writeIn } from "./support/harness"
+
+const SRC = "let g = 0\nfunction f(a: i32, s: string): i32 {\n  g = a\n  print(s)\n  return a\n}\nfunction main() {\n  const s = \"x\"\n  const n = 2\n  print(f(n, s))\n  print(g)\n}\nmain()\n"
+const WANT = "x\n2\n2"
+
+type Res = { code: i32, out: string, err: string }
+
+// `vl run` of SRC with `$VL_TEST_FAULT=<spec>`, uncached.
+function run(spec: string): Res {
+  const dir = scratchDir("ir-verify-moves-" + spec)
+  const p = writeIn(dir, "t.vl", SRC)
+  const r = runIn(
+    dir,
+    [
+      "env",
+      "VL_NO_CACHE=1",
+      "VL_NO_COMPILE_CACHE=1",
+      "VL_TEST_FAULT=" + spec,
+      env("VL_BIN"),
+      "run",
+      p,
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ],
+  )
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+it("verify moves: the program runs with no move fault", () => {
+  for spec in ["none=0", "verify-move=0"] {
+    const r = run(spec)
+    if r.code != 0 || trim(r.out) != WANT {
+      fail(
+        spec
+          + ": want rc 0 printing "
+          + WANT
+          + ", got rc \{r.code}: "
+          + r.out
+          + r.err,
+      )
+    }
+  }
+})
+
+it(
+  "verify moves: a wrong returned value, call argument or global store is an ICE",
+  () => {
+    const want = [
+      ["1", "a return's rep is not the result's"],
+      ["2", "'s rep is not its parameter's"],
+      ["3", "a global store needs a coercion"],
+    ]
+    for w in want {
+      const r = run("verify-move=" + w[0])
+      if (
+        r.code == 0
+        || !r.err.includes("internal compiler error")
+        || !r.err.includes(w[1])
+      ) {
+        fail(
+          "verify-move="
+            + w[0]
+            + ": want the ICE ("
+            + w[1]
+            + "), got rc \{r.code}: "
+            + r.out
+            + r.err,
+        )
+      }
+    }
+  },
+)

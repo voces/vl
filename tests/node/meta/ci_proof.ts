@@ -54,7 +54,7 @@ const LOCAL: Record<string, string> = {
 // What ci.yml must run for each covered row: fragments of the same command, on the seed.
 const CI_RUNS: Record<string, string[]> = {
   "ci-native": [
-    "bash scripts/ci-shard.sh native ${{ matrix.shard }} 5",
+    "bash scripts/ci-shard.sh native ${{ matrix.shard }} 2",
     "bash scripts/ci-shard.sh release ${{ matrix.shard }} 1",
   ],
   "lsp typecheck": [
@@ -67,9 +67,6 @@ const CI_RUNS: Record<string, string[]> = {
   ],
   "late demands": [
     'vl run scripts/late-demands.vl --compiler build/vl-compiler.wasm -- --check --seed "$(scripts/fixpoint-seed.sh)"',
-  ],
-  "phase state": [
-    "vl run scripts/phase-state-census.vl --compiler build/vl-compiler.wasm -- --check",
   ],
   "arch ratchets": [
     "scripts/arch-ratchets-check.sh --compiler build/vl-compiler.wasm",
