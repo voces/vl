@@ -8,7 +8,7 @@ as amended by [`orchestration-reset-2026-12-02.md`](orchestration-reset-2026-12-
 ## Setup (a fresh cloud session, from the checkout root)
 
 ```
-(cd scripts/vl-host && cargo build --release -j 4)     # about 5 min
+scripts/fetch-host.sh                                   # prebuilt host, or cargo build (5 min)
 scripts/refresh-compiler.sh                             # fetches seed-latest, self-compiles
 npm ci --silent                                         # wasm-dis, wasm-opt
 deno --version || curl -fsSL https://deno.land/install.sh | sh -s -- -y
