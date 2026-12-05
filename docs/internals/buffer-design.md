@@ -2478,7 +2478,7 @@ the loop condition and in the fence's `if`s, and a `struct.get` through a nullab
 trap. No pass order tried moves them; `--traps-never-happen` would, and would remove the fence
 too. A std accessor cannot help, because the reload happens at each inlined call site. The
 codegen fix is recorded as post-IR-cutover work in
-`refactor-notes/2026-11-23-view-global-reload.md`; until then the multi-column kernel spelling
+[`refactor-notes/2026-11-23-view-global-reload.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-23-view-global-reload.md); until then the multi-column kernel spelling
 is parameters or the hoisted `*At` accessors (§M8).
 
 ## N. The allocator over a shared memory (2026-09-24)

@@ -2,6 +2,7 @@
 // through printing calls (E10.1), records, lists and maps under mutation and aliasing, closures
 // that capture by reference (E14.2), loops with break and continue, and strings. Like gen.ts,
 // the programs carry no expectation: the oracle supplies it.
+// Kind: generator
 //
 //   node scripts/oracle/gen_data.ts <out-dir> [--seed S] [--count N]
 

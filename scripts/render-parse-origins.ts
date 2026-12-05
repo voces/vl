@@ -1,5 +1,6 @@
 // Grades each type-string parse site the render-parse census counts by where its input spelling
 // came from, and writes scripts/render-parse-origins.txt, which the census reads.
+// Kind: census
 //
 //   deno run -A scripts/render-parse-origins.ts [--seed S] [--jobs N] [--report FILE] [--check]
 //

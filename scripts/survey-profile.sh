@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Take one guest profile of a self-compile and grade the survey's share rows against it.
+# Kind: grader
 #
 # WHY THIS IS A GATE ROW AND NOT A MANUAL PASS. `--strict` alone is VACUOUS for a share row:
 # without a profile those rows report `skipped`, and a skip is neither `moved` nor `broken`, so
