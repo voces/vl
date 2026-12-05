@@ -378,6 +378,9 @@ A first parameter's kind is its class: `string`, a list, a map, a `Set`, `boolea
 (every numeric type is one class), a function, or one declared record or `new` type. A union
 has its members' classes, so two first parameters overlap when they share a class. A type
 parameter, an un-annotated parameter, an anonymous record and a nullable type overlap every class.
+A one-member alias has its member's class, and a function with no parameters has a class of its
+own. A method call on a union receiver whose members reach different candidates is refused. The
+door is one-way: overlapping unions again would refuse `show` beside `show(self: P)` below.
 
 ```vl
 type P = { n: i32 }

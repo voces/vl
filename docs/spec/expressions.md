@@ -58,8 +58,9 @@ print(f(1))     // prints false
 print(f("a"))   // prints true
 ```
 
-A `!` written against its operand and apart from a following `is` (`x! is O`, `xs[0]! is O`)
-is refused. `x !is O`, `x!is O` and `x ! is O` are the negated test.
+There is no postfix `!` ([E16.4](#e16-4)), so a `!` written against its operand and apart from a
+following `is` (`x! is O`, `xs[0]! is O`) is refused, with a message naming both spellings the
+writer may have meant. `x !is O`, `x!is O` and `x ! is O` are the negated test.
 
 ```vl
 type O = { a: i32 }
@@ -73,8 +74,7 @@ function f(x: O | null): boolean { return x! is O }   // refused: VL has no post
 ```
 
 > Why: `x! is O` is TypeScript's non-null assertion followed by a type test, and read as `x !is O`
-> it would answer the opposite of what its writer meant. VL has no postfix `!`, so refusing the
-> spelling loses nothing.
+> it would answer the opposite of what its writer meant.
 
 <a id="e1-5"></a>**E1.5** Assignment binds loosest of all and is right-associative (E7).
 
@@ -311,11 +311,12 @@ const p: P | null = null
 print(p?.name ?? "none") // prints none
 ```
 
-When the left side of `??` contributes no literal of its own, a literal default is checked
-against the destination, as a valued `if`'s literal arms are ([E13.2](#e13-2)).
+When the left side of `??` contributes no literal of its own (it is `null`, or an open hole), a
+literal default is checked against the destination, as a valued `if`'s literal arms are
+([E13.2](#e13-2)). The door is one-way: refusing it again would refuse `n ?? "m"` below.
 
 ```vl
-const n: "m" | "n" | null = null
+const n: null = null
 const r: "m" | "n" = n ?? "m"
 print(r) // prints m
 ```
@@ -325,7 +326,7 @@ An un-annotated return still widens its literal, so a function returning `x ?? "
 
 ```vl
 function j(x: null) { return x ?? "m" }
-const r: "m" | "n" = j(null)   // refused: `j` declares no result type, and an un-annotated return widens its literal to string
+const r: "m" | "n" = j(null)   // refused: `r`: expected "m" | "n"
 ```
 
 > Why: A `??` is a join of its two sides, and the destination already decides a valued `if`'s
@@ -362,9 +363,11 @@ const x: i32 = 1
 print(x << 32)   // refused: shift count 32 is out of range for an i32 operand (0 to 31)
 ```
 
-A constant count from 32 to 63 makes an untyped literal operand `i64`, so `1 << 40` is
-1099511627776. A count of 64 or more is refused for every operand. An operand whose type is
-already fixed, a typed binding or a literal at an `i32` destination, keeps the refusal above.
+A constant count from 32 to 63 is accepted on an untyped literal operand: the tree is exact
+([E9.1](#e9-1)), and with no destination `1 << 40` is the `i64` 1099511627776. A count of 64
+or more is refused for every operand. An operand whose type is already fixed, a typed binding
+or a literal at an `i32` destination, keeps the refusal above. The door is one-way: refusing
+again would refuse `print(1 << 40)`.
 
 ```vl
 print(1 << 40) // prints 1099511627776
@@ -373,6 +376,20 @@ print(1 << 40) // prints 1099511627776
 ```vl
 print(1 << 64)   // refused: shift count 64 is out of range for an i64 operand (0 to 63)
 ```
+
+```vl
+const a: i32 = 0 << 40   // refused: shift count 40 is out of range for an i32 operand
+print(a)
+// diverges: D18616
+```
+
+> Why: An untyped literal has no width until its use gives one, and with none the count is the
+> only width the program states; a count of 32 or more can mean only a 64-bit shift. This is Go's
+> exact constants, bounded at 64 bits, rather than Rust, which counts such a shift as overflow of
+> the literal's default type.
+
+> Status: a literal tree at an `i32` destination is folded exactly and only its value is
+> checked, so `const a: i32 = 0 << 40` is accepted (D18616).
 
 > Why: Wasm takes a shift count modulo the operand's width, so a constant count at or above it would
 > silently mean a different shift; Rust and Go refuse it too. The check runs after a literal tree
@@ -427,7 +444,9 @@ integer type cannot fail.
 `as` gives its operand no context. A literal operand takes its type with no context
 ([types.md §T2.1](types.md#t2-1), [§T2.2](types.md#t2-2)), and the cast converts that value. So
 `1.00000017881393432617187 as f32` rounds twice, to `f64` and then to `f32`, where the same
-literal at an `f32` destination rounds once from its exact value ([E9.1](#e9-1)).
+literal at an `f32` destination rounds once from its exact value ([E9.1](#e9-1)). The one
+exception is a literal tree's `>>>` under `as%`, which acts at the target's width
+([E8.4](#e8-4)). The door is one-way: rounding once would change `f32bits(a)` below.
 
 ```vl
 const a = 1.00000017881393432617187 as f32
@@ -524,10 +543,11 @@ print(f as% i32)   // refused: `as%` wraps between integer widths, and f64 is a 
 
 A literal tree under `as% T` (literals, radix literals included, joined by operators, and joins
 of literals) is computed exactly, as every constant is ([E9.1](#e9-1)), and `as% T` wraps that
-exact value. `>>>` and the rotates are the exception: they act at the carrier width of `T`
+exact value. `>>>` is the exception: it acts at the carrier width of `T`
 (`i32` for `i32`, `u8`, `i8`, `u16` and `i16`; `i64` for `i64`) on the operand's two's-complement
-pattern at that width, and their result continues exactly. Exact means within the 64-bit range
-the tree computes in.
+pattern at that width, and its result continues exactly. Exact means within the 64-bit range
+the tree computes in. The door is one-way: computing at 32 bits again would change
+`(0xFFFFFFFF / 2) as% i32` below.
 
 ```vl
 print((0xFFFFFFFF * 2) as% i64)  // prints 8589934590
@@ -624,7 +644,8 @@ print(s as i32)   // refused: `as` supports numeric conversions only
 
 A cast whose operand is a type parameter is checked once, against the function. At an instance
 whose type holds no value the target could take, the cast misses on every run, and is not
-refused: `as?` gives `null`, `as!` traps and a bare `as` propagates, as [E8.2](#e8-2) says.
+refused: `as?` gives `null`, `as!` traps and a bare `as` propagates, as [E8.2](#e8-2) says. The door
+is one-way: refusing such an instance would refuse `size<string>` below.
 
 ```vl
 function size<T>(x: T): i32 { return (x as? i32) ?? 0 }
@@ -632,9 +653,9 @@ print(size<string>("ab")) // prints 0
 print(size(5))            // prints 5
 ```
 
-> Why: A cast inside an instance means what the same cast means at the instance's types, and a
-> generic body is accepted once, so an instance cannot add a refusal of its own; the miss is the
-> answer the cast already gives a value that does not fit.
+> Why: The body is checked once against `T`, where the cast can succeed; at an instance where it
+> cannot, the cast gives the answer it gives any value that does not fit, rather than a refusal the
+> body's author could not see.
 
 ## <a id="e9"></a>E9. Constant expressions
 
@@ -665,6 +686,7 @@ Integer division by a constant zero is refused. A float division by zero gives I
 Infinity or NaN.
 A radix literal (`0x…`, `0b…`, `0o…`) is a bit pattern at its use's width under every
 operator ([types.md §T2.3](types.md#t2-3)).
+A constant shift count is still bounded ([E6.2](#e6-2)).
 
 > Why: A read of a literal `const` is the literal written there, so a tree of literals folds the
 > same whether written in place or held by a `const`. Integer constants are exact, like Go's untyped
@@ -749,7 +771,8 @@ print(j("x"))
 > would then need to know which arguments were omitted.
 
 <a id="e11-4"></a>**E11.4** `x.f(a)` calls a function `f` whose first parameter is named `self`, with `x` as
-that argument. `f` is looked up in this order:
+that argument, after a built-in method and a field, which come first ([E11.6](#e11-6)). `f` is
+looked up in this order:
 
 1. The names in scope in the calling module.
 2. If `x`'s type is a named type, the exports of the module that declares that type.
@@ -835,6 +858,14 @@ const r: R = { tag: () => "field" }
 print(show(r)) // prints field
 ```
 
+```vl
+function slice(self: string | boolean, a: i32, b: i32): i32 { return 0 }
+function f<T>(x: T): i32 { return x.slice(0, 2) + 1 }
+print(f("hello"))   // refused: `.slice` on string is its built-in method, not the `slice` in scope
+```
+
+The door is one-way: another order would change which `tag` `show(r)` calls.
+
 > Why: One order everywhere means a member call has one answer a reader can find, and a generic
 > body means at each instance what the same call means written at that instance's types.
 
@@ -850,6 +881,13 @@ function get(self: {[i32]: i32}, k: i32): i32 { return 0 }   // refused: `get` i
 ```vl
 type P = { x: i32 }
 function x(self: P): i32 { return 1 }   // refused: `x` is already a field of `P`, so `p.x(…)` would never call this function — rename it
+```
+
+```vl
+type P = { x: i32 }
+function x(self: P | null): i32 { return 1 }
+const p: P | null = null
+print(p.x()) // prints 1
 ```
 
 > Why: Such a function is not merely unused; the spelling its `self` parameter exists for can
@@ -877,6 +915,13 @@ print(xs.get(5) ?? -1) // prints -1
 const e: i32[] = []
 print(e.pop())         // prints null
 ```
+
+```vl
+const xs = [1, 2]
+const n: i32 = xs.get(0)   // refused: `n`: expected i32, got i32 | null
+```
+
+The door is one-way: a trapping `get` would turn `?? -1` above into a trap.
 
 > Why: An index out of range is a bug, so it traps; a map lookup can miss in a correct program, so
 > its absence is the value `null`. A read that may be out of range in a correct program says so with
@@ -940,9 +985,19 @@ print(f(false)) // prints null
 > an `else`, as Kotlin does, would refuse a useful spelling; in statement position the `if` is
 > `void`.
 
+At a destination, each arm is checked against it, so a literal arm may take a literal type the
+destination holds.
+
+```vl
+function f(c: boolean): "a" | "b" { return if c { "a" } else { "b" } }
+print(f(false)) // prints b
+```
+
 With no destination, a join whose arms are a value of a string-literal union `U` and string
 literals that are all members of `U` has type `U`; a `null` arm makes it `U | null`. A literal
-outside `U` makes the join `string`. The same holds for `match` arms and `else if` chains.
+outside `U` makes the join `string`. The same holds for `match` arms, `else if` chains and `??`
+([E5.1](#e5-1)); a list literal's elements are not arms ([E15.2](#e15-2)). The door is one-way:
+widening to `string` again would refuse `pick`'s `return look` below.
 
 ```vl
 type Look = "knife" | "none"
@@ -1106,16 +1161,31 @@ const await = 1   // refused: `await` is a keyword and can't name a constant —
 > Status: `await f()` is refused as a plain parse error, "expected an expression but found
 > AWAIT", which does not say that `await` is reserved.
 
+<a id="e16-4"></a>**E16.4** There is no postfix `!`. `x!` is refused; narrow with `if x != null`, or give a
+default with `??`.
+
+```vl
+const x: i32 | null = 3
+print(x!)   // refused: VL has no postfix `!` (non-null assertion)
+```
+
+> Why: A non-null assertion is an unchecked cast that traps or lies when wrong; a narrowing test
+> or a default says what happens when the value is `null`.
+
 ## <a id="e17"></a>E17. Operator declarations
 
 <a id="e17-1"></a>**E17.1** A function named by a quoted operator declares that operator for its
 receiver type: `function "+"(self: T, other: U): R`. The operators that can be declared are
 `[]` and `[]=` (index read and store) and `+`, `-`, `*`, `/`, `%`, `^`, `<`, `<=`, `>` and `>=`.
 Each takes `self` and one more parameter; `[]=` takes `self`, the index and the value. `self`
-is annotated with a record type or a `new` type. A use `a + b`, `a[i]` or `a[i] = v` whose left
-operand has that type calls the declaration. Several declarations may share an operator, one per
-receiver type. An operator is found through its receiver's type, never by name, so a use needs no
-import of it.
+is annotated with a `new` type over a record ([types.md §T10.2](types.md#t10-2)), so that the
+type has one declaring module. A use `a + b`, `a[i]` or `a[i] = v` whose left operand has that
+type calls the declaration. Several declarations may share an operator, one per receiver type.
+An operator is found through its receiver's type, never by name, so a use needs no import of
+it. An operator does not mix two nominal types ([types.md §T10.2](types.md#t10-2)), so a
+declaration whose `other` is another nominal type is never called. A `new` type over a number
+keeps its base's arithmetic within the brand, and has no declared operators. The door is
+one-way: withdrawing a declared operator would refuse every use of it.
 
 It exists so that a type can carry its own arithmetic, comparison or indexing, such as a vector's
 `+` or a view's `[]`.
@@ -1148,15 +1218,29 @@ function "&"(self: V, o: V): V { return o }   // refused: a quoted function name
 ```
 
 ```vl
-function "+"(self: i32, o: i32): i32 { return 0 }   // refused: operator `+` can never dispatch: `self` is the LEFT OPERAND and dispatch needs an object, but i32 is not one
+function "+"(self: i32, o: i32): i32 { return 0 }   // refused: operator `+` can never dispatch
 print(1 + 2)
 ```
 
-> Why: The receiver type is an operator's dispatch key, so one symbol is declared once per type
-> and two newtypes over one structure can carry different operators. A declared operator is a direct call, not an indirect call through a function stored
-> in each value. A number's, a string's and a list's operators are the language's own.
+```vl
+type P = { x: i32 }
+function "+"(self: P, o: P): P { return { x: self.x + o.x } }   // refused: an operator's `self` is a `new` record type
+const p: P = { x: 1 }
+print((p + p).x)
+// diverges: D18615
+```
 
-> Status: an un-annotated `self` is accepted and its receiver inferred from the calls (D18611).
+> Why: The receiver type is an operator's dispatch key, so one symbol is declared once per type
+> and two newtypes over one structure can carry different operators. A structural record has no
+> single declaring module, since two modules may declare one shape under two names, so it carries
+> no operators. A declared operator is a direct call, not an indirect call through a function
+> stored in each value. The set is the arithmetic and ordering operators and indexing; `&`, `|`,
+> `~` and the shifts are integer bit operations ([E6.1](#e6-1)), which a record does not have.
+
+> Status: a structural record `self` is accepted, and two modules' declarations for one record
+> shape are chosen by import order (D18615). An un-annotated `self` is accepted and its receiver
+> inferred from the calls (D18611). The refusals name dispatch ("can never dispatch") rather than
+> the contract.
 
 <a id="e17-2"></a>**E17.2** Only the module that declares a type declares its operators. An operator
 declaration whose `self` type is declared in another module is refused.
@@ -1172,9 +1256,9 @@ print((mk(1) + mk(2)).cents)
 // diverges: D18610
 ```
 
-> Why: An operator needs no import, so it must have exactly one place to be declared. With the
-> type's own module as that place, two modules can never declare one operator for one type, and a
-> reader finds a type's operators beside the type.
+> Why: An operator needs no import, so it must have exactly one place to be declared. A `new`
+> type has one declaring module, so two modules can never declare one operator for one type, and
+> a reader finds a type's operators beside the type.
 
 > Status: an operator declared in another module is accepted and dispatches (D18610).
 
@@ -1189,3 +1273,5 @@ function "=="(self: V, o: V): boolean { return true }   // refused: `==` is not 
 > Why: `==` reaches into lists, records, map keys and std's searches, so a user `==` honoured at
 > the top level and ignored one container deep would give two answers to one comparison. Structural
 > equality everywhere gives one.
+
+> Status: the refusal says the declaration "would be ignored", though it is refused.
