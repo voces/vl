@@ -260,7 +260,7 @@ if x is i64 {
 ```vl
 let x: i64 | boolean = 3
 if x is i64 {
-  x = "s"   // refused: cannot assign string to i64 | boolean
+  x = "s"   // refused: `x`: expected i64 | boolean, got "s"
 }
 ```
 
@@ -282,7 +282,7 @@ function f(c: boolean): boolean {
   let x: i64 | boolean = 3
   if x is i64 {
     if c { x = true }
-    return x   // refused: return type mismatch: expected boolean, got i64 | boolean
+    return x   // refused: return: expected boolean, got i64 | boolean
   }
   return false
 }

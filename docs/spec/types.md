@@ -188,7 +188,7 @@ print(x)   // prints 0.1
 ```
 
 ```vl
-const x: f32 = 16777217   // refused: constant 16777217 is not exact at f32 — write it as a float literal to round it
+const x: f32 = 16777217   // refused: `x`: expected f32, got 16777217 — constant 16777217 is not exact at f32 — write it as a float literal to round it
 ```
 
 A float literal at `f32`, written or adopted (`[0.1, x]` with `x: f32`), rounds once to the
@@ -265,8 +265,8 @@ const k: i32 = c   // refused: constant 2.5 is not a whole number, so i32 cannot
 > uses"](../../DECISIONS.md#a-literal-binding-takes-its-type-from-its-uses-owner-rulings-b-then-b--c-for-now-2026-09-29-a-binding-keeps-its-kind-owner-ruling-2026-12-05--d3246-plumb-pl-054pl-056) (D3246); owner 2026-09-30 (A), §"Exact constant arithmetic".
 
 > Open question (Q7): the float literal written in place is refused where the `const`
-> holding it is accepted. `const k: i32 = 1e3` is refused with "f64 doesn't fit in i32",
-> and `f(1e3)` with `f(x: i32)` with "argument 1: expected i32, got f64", while
+> holding it is accepted. `const k: i32 = 1e3` is refused with "`k`: expected i32, got 1e3",
+> and `f(1e3)` with `f(x: i32)` with "argument 1: expected i32, got 1e3", while
 > `const k: i32 = 1e3 * 1` runs.
 
 <a id="t2-5"></a>**T2.5** A `let` bound to a literal takes the type of its deliveries and stores: a typed
@@ -328,7 +328,7 @@ print(e)   // prints 1.5
 
 ```vl
 const a: i64 = 5
-const b: f64 = a   // refused: i64 doesn't fit in f64 — the conversion is lossy
+const b: f64 = a   // refused: `b`: expected f64, got i64 — the conversion is lossy
 ```
 
 ## <a id="t3"></a>T3. Unions and literal types
@@ -359,7 +359,7 @@ print(go("s"))   // prints 2
 ```vl
 type Dir = "n" | "s"
 function go(d: Dir) { }
-go("e")   // refused: argument 1: expected Dir, got string
+go("e")   // refused: argument 1: expected Dir ("n" | "s"), got "e"
 ```
 
 > Ruling: [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "Literal unions are the enum idiom".
@@ -478,8 +478,7 @@ print(f(false, 1, 2.5))   // prints 3.5
 ```vl
 function f(c: boolean, a: i64, b: f64): f64 {
   const v = if c { a } else { b }
-  // diverges: D18489
-  return v   // refused: expected f64, got i64 | f64 — a member does not convert to f64 exactly; write `x as f64`
+  return v   // refused: return: expected f64, got i64 | f64 — a member does not convert to f64 exactly; write `x as f64`
 }
 ```
 
@@ -487,9 +486,7 @@ function f(c: boolean, a: i64, b: f64): f64 {
 > union, and operators dispatch per member"](../../DECISIONS.md#runtime-numbers-of-different-types-join-as-a-union-and-operators-dispatch-per-member-owner-ruling-2026-09-30--d3345-d3363-d3449-d3450) (D3345, D3363). Owner 2026-11-15 (lane O's spec
 > question 3): one literal-adoption rule for every join form.
 
-> Status: the refusal of a member that does not convert exactly reads "return type mismatch:
-> expected f64, got i64 | f64", with no contract or fix (D18489). The acceptance grid is
-> `scripts/oracle/join-grid.ts` (4 literals × 4 types × 4 join forms).
+> The acceptance grid is `scripts/oracle/join-grid.ts` (4 literals × 4 types × 4 join forms).
 
 <a id="t3-7"></a>**T3.7** A literal type, and a literal union of one base, admits exactly its base's
 operators, and the result has the base type. The exception is `==` and `!=` against a literal
@@ -839,7 +836,7 @@ print(xs.length)   // prints 0
 ```vl
 const xs = []
 xs.push(1)
-xs.push("a")   // refused: push: cannot add string to i32[]
+xs.push("a")   // refused: push: expected i32, got "a"; the list's element type was inferred as i32 from its first use
 ```
 
 > Ruling: owner 2026-11-18, [DECISIONS.md §"No default type: an empty container's element is
