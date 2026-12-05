@@ -8,6 +8,7 @@
 #     scripts/arch-ratchets-check.sh [vl run flags, e.g. --compiler build/vl-compiler.wasm]
 #     RATCHET_BASE=HEAD^1 scripts/arch-ratchets-check.sh ...   # a master push: its own first parent
 #     RATCHET_BASE_REF=<branch> scripts/arch-ratchets-check.sh  # a stacked PR: its base branch
+#     scripts/arch-ratchets-check.sh --base-ref                 # print the base branch it would use
 #     scripts/arch-ratchets-check.sh --guard-ok <dir>           # exit 0 when the cleanup may remove <dir>
 #     scripts/arch-ratchets-check.sh --entries <base>           # the ledger entries a change adds over <base>
 #     scripts/arch-ratchets-check.sh --resolve [--compiler P]   # print the base and compiler, then stop
@@ -40,9 +41,31 @@ entries_added() {
     git cat-file -e "$1:$f" 2>/dev/null || echo "$f"
   done
 }
+# The branch the base is measured from, as CI picks it: `$RATCHET_BASE_REF` (CI passes the PR's
+# base branch), else `git config branch.<branch>.vl-base`, else the open PR's base branch (`gh`,
+# when installed), else master. A stacked branch so grades against its parent locally too.
+base_ref() {
+  if [ -n "${RATCHET_BASE_REF:-}" ]; then echo "$RATCHET_BASE_REF"; return; fi
+  local br cfg slug pr
+  br=$(git symbolic-ref --quiet --short HEAD 2>/dev/null) || { echo master; return; }
+  cfg=$(git config --get "branch.$br.vl-base" 2>/dev/null || true)
+  if [ -n "$cfg" ]; then echo "$cfg"; return; fi
+  slug=$(git remote get-url origin 2>/dev/null | sed -nE 's#.*github\.com[:/]([^/]+/[^/]+)$#\1#p')
+  slug="${slug%.git}"
+  if [ -n "$slug" ] && command -v gh >/dev/null 2>&1; then
+    pr=$(timeout 20 gh api "repos/$slug/pulls?head=${slug%%/*}:$br&state=open" \
+      --jq '.[0].base.ref // empty' 2>/dev/null || true)
+    if [ -n "$pr" ]; then echo "$pr"; return; fi
+  fi
+  echo master
+}
 if [ "${1:-}" = --guard-ok ]; then
   guard_ok "${2:?--guard-ok takes a directory}"
   exit $?
+fi
+if [ "${1:-}" = --base-ref ]; then
+  base_ref
+  exit 0
 fi
 if [ "${1:-}" = --entries ]; then
   entries_added "$(git rev-parse --verify "${2:?--entries takes a commit}^{commit}")"
@@ -69,7 +92,11 @@ done
 case "$COMPILER" in /*) ;; *) COMPILER="$ROOT/$COMPILER" ;; esac
 export VL_COMPILER_WASM="$COMPILER"
 ARGS+=(--compiler "$COMPILER")
-REF="${RATCHET_BASE_REF:-master}"
+REF=$(base_ref)
+# A base branch this clone has not fetched yet (a stacked PR's parent) is fetched, narrowly.
+if [ -z "${RATCHET_BASE:-}" ] && ! git rev-parse --verify --quiet "origin/$REF^{commit}" >/dev/null; then
+  git fetch --no-tags origin "+$REF:refs/remotes/origin/$REF" >/dev/null 2>&1 || true
+fi
 BASE="${RATCHET_BASE:-$("$HERE/ci-merge-base.sh" "$REF")}"
 [ -n "$BASE" ] || { echo "arch-ratchets: no base (no merge-base with origin/$REF); set RATCHET_BASE"; exit 2; }
 # A named base (a master push's HEAD^1) a shallow checkout lacks is fetched, narrowly.
@@ -79,7 +106,7 @@ if ! git rev-parse --verify --quiet "$BASE^{commit}" >/dev/null \
 fi
 BASE=$(git rev-parse --verify "$BASE^{commit}")
 if [ "${ARGS[0]:-}" = --resolve ]; then
-  printf 'base %s\ncompiler %s\n' "$BASE" "$COMPILER"
+  printf 'base %s\nref %s\ncompiler %s\n' "$BASE" "$REF" "$COMPILER"
   exit 0
 fi
 
@@ -106,5 +133,5 @@ reading "$ROOT" > "$WORK/head.tsv" \
 # The entries this change adds: ledger files present here and absent at the base.
 ENTRIES=()
 while IFS= read -r f; do [ -n "$f" ] && ENTRIES+=("$f"); done < <(entries_added "$BASE")
-echo "arch-ratchets: base $BASE; entries this change adds: ${#ENTRIES[@]}"
+echo "arch-ratchets: base $BASE (origin/$REF); entries this change adds: ${#ENTRIES[@]}"
 "$VL" run "$HERE/arch-ratchets.vl" "${ARGS[@]}" -- --compare "$WORK/base.tsv" "$WORK/head.tsv" "${ENTRIES[@]}"
