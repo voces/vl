@@ -289,10 +289,18 @@ directory is `ENOENT` or `ENOTDIR`.
 import { IoError, errnoName, runProgramWith } from "std:process"
 import { encodeUtf8 } from "std:utf8"
 
-const r = runProgramWith("cat", [], { cwd: null, stdin: encodeUtf8("hi"), env: null })
+const r = runProgramWith(
+  "cat",
+  [],
+  { cwd: null, stdin: encodeUtf8("hi"), env: null },
+)
 if r is IoError { print("no cat") } else { print(r.stdout.length) } // prints 2
 
-const bad = runProgramWith("cat", [], { cwd: null, stdin: null, env: [{ name: "A=B", value: "x" }] })
+const bad = runProgramWith(
+  "cat",
+  [],
+  { cwd: null, stdin: null, env: [{ name: "A=B", value: "x" }] },
+)
 if bad is IoError { print(errnoName(bad.code)) } // prints EINVAL (invalid argument)
 ```
 
