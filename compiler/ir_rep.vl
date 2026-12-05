@@ -22,6 +22,7 @@ import {
   tyKeyOf,
 } from "./check_types"
 import { nodeTyAt } from "./emit_capture_frames"
+import { irFnrepPlaceStorage } from "./ir_fnrep"
 import { isStringTy, primIsSubWord, primNameOf } from "./tyquery"
 import {
   RAtom,
@@ -36,6 +37,7 @@ import {
   RRecord,
   RUnsup,
   repNodeAt,
+  repNodeKids,
   repNodeOfTy,
 } from "./emit_rep"
 
@@ -141,4 +143,50 @@ export function repIsListAt(ix: i32, fnIx: i32): boolean {
     RList => true
     RPrim | RAtom | RMap | RBox | RClosure | RRecord | RNullable | RUnsup | RNoValue | RRaw => false
   }
+}
+
+// A destination a value is delivered into, keyed by its holder: a struct or variant record's field
+// (`plRow` the record's rep, `plField` its field index). `plNode` and `plPath` name a place reached
+// from a node (a map value, a nested field); no such kind is served yet.
+export type PlaceKind = "field" | "variantField"
+export type Place = {
+  plKind: PlaceKind,
+  plRow: i32,
+  plField: i32,
+  plNode: i32,
+  plPath: string[],
+}
+
+// No such place: the holder has no field there. It is answered before the FNREP question, whose
+// -1 also covers a missing field.
+export const PLACE_REP_NONE = 0 - 1
+// A place whose stored value holds a function the storage decision has not served yet.
+export const PLACE_REP_UNDECIDED = 0 - 2
+
+// The rep the value stored at place `p` is held at in `fnIx`: the one reader of a destination's rep.
+// A place whose value can hold a function answers what the FNREP decision serves there, today
+// `PLACE_REP_UNDECIDED` until that decision serves its class.
+export function placeRepAt(p: Place, fnIx: i32): i32 {
+  const own = match p.plKind {
+    "field" | "variantField" => recordFieldPlaceRep(p.plRow, p.plField)
+  }
+  if own < 0 { return own }
+  const fr = irFnrepPlaceStorage(
+    p.plKind,
+    p.plRow,
+    p.plField,
+    p.plNode,
+    p.plPath,
+    fnIx,
+  )
+  return if fr == 0 - 2 { PLACE_REP_UNDECIDED } else { own }
+}
+
+// The rep record `row` holds field `fi` at, or `PLACE_REP_NONE` where `row` has no such field.
+function recordFieldPlaceRep(row: i32, fi: i32): i32 {
+  const n = repNodeAt(row)
+  if n == null || !(n is RRecord) { return PLACE_REP_NONE }
+  const ks = repNodeKids(row)
+  if fi < 0 || fi >= ks.length { return PLACE_REP_NONE }
+  return ks[fi]
 }

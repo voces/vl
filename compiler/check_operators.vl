@@ -3,16 +3,21 @@
 
 import { emptyPinListRefuse, emptyPinMapRefuse } from "./check_empty_pin_raise"
 import {
+  KIND_INTEGER,
+  KIND_NUMBER,
+  explainKind,
+  explainMismatch,
   explainStore,
   mismatchData,
   mismatchErrAt,
+  posOperand,
   posPlace,
 } from "./check_mismatch"
 import { sparseGet } from "./sparse_table"
 import { OP_SHIFTFIT } from "./check_leaf_steps"
 import { intLitIsNegated } from "./check_num_lits"
 import { cexDecText } from "./const_exact"
-import { mkLitTy } from "./check_types"
+import { mkLitTy, strLitRecvTy } from "./check_types"
 import { wsSlotTestNote } from "./check_width"
 import { nodeLineOf } from "./check_capture_loss"
 import {
@@ -139,7 +144,6 @@ import {
 import { assignableExpr, eqAtomListCopy, fitsExpr } from "./check_assignable"
 import { recOriginExpr } from "./check_rec_fresh"
 import { recPend } from "./check_rec_rows"
-import { strLitRecvTy } from "./check_builtin_methods"
 import {
   opBinSiteTook,
   opIdxParamTy,
@@ -278,7 +282,7 @@ import {
   gnotRecordBase,
 } from "./check_hole_pins"
 import {
-  holeDemandStr,
+  holeDemandTy,
   holeElemRecLink,
   holeIsArrayWriteDemanded,
   holeMapOf,
@@ -328,7 +332,7 @@ import {
   noteCmpConstLit,
 } from "./check_match_desugar"
 import { unkTyClash } from "./check_messages"
-import { noteU8StoreRhs } from "./check_mismatch_notes"
+import { boolForNumberNoteAt, noteU8StoreRhs } from "./check_mismatch_notes"
 import {
   NAR_KIND_ASG,
   declTyOf,
@@ -523,13 +527,13 @@ import {
   TyPrim,
   TyUnion,
   TyVar,
+  admits,
   mkNullableTy,
   nomNameOfTy,
   objFieldType,
   primNameStr,
   softenLitTy,
   tyAt,
-  tyBuiltinIndexable,
   tyElemOf,
   tyElemOpen,
   tyEq,
@@ -699,26 +703,19 @@ function opSelfFnTy(op: string, lt: i32, rt: i32, rightIx: i32, ix: i32) {
     const p1t = tyAt(params[1])
     if p1t is TyVar {
       if !holeDemandOk(p1t.tvName, rightIx, rt) {
-        tErr(
-          "operator '"
-            + op
-            + "': expected "
-            + holeDemandStr(p1t.tvName)
-            + ", got "
-            + tyToStr(rt),
+        const dem = holeDemandTy(p1t.tvName)
+        mismatchErrAt(
+          explainMismatch(posOperand(op, "right"), rightIx, rt, dem, ""),
           ix,
+          dem,
         )
       }
     }
     if !assignableExpr(rightIx, rt, expected) {
-      tErr(
-        "operator '"
-          + op
-          + "': expected "
-          + tyToStr(expected)
-          + ", got "
-          + tyToStr(rt),
+      mismatchErrAt(
+        explainMismatch(posOperand(op, "right"), rightIx, rt, expected, ""),
         ix,
+        expected,
       )
     }
     if bNames.length > 0 { retTy = substTyDeep(retTy, bNames, bTys) }
@@ -800,9 +797,16 @@ function checkLogicalBinNode(n: BinExpr, ix: i32): i32 {
   }
   popScope()
   if !assignable(clt, TY_BOOL) || !assignable(crt, TY_BOOL) {
-    const lgMsg = "operator '" + op + "' expects boolean operands"
-    // A `void` operand of a function that discards its last call names that function.
+    // The void operand, when one is, is the side named, so its note describes that side.
     const vOp = if isVoidTy(clt) { n.binLeft } else if isVoidTy(crt) { n.binRight } else { -1 }
+    const lgLeft = if vOp >= 0 { vOp == n.binLeft } else { !assignable(clt, TY_BOOL) }
+    const lgMsg = explainMismatch(
+      posOperand(op, if lgLeft { "left" } else { "right" }),
+      if lgLeft { n.binLeft } else { n.binRight },
+      if lgLeft { clt } else { crt },
+      TY_BOOL,
+      "",
+    )
     if vOp >= 0 { voidValueErr(lgMsg, vOp, ix) } else { tErr(lgMsg, ix) }
   }
   return TY_BOOL
@@ -1215,7 +1219,7 @@ function checkAssignBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
     // Free index-write operator (B14): banked on THIS assignment node, not the target —
     // the target keeps its read resolution, which `x[i] += v` needs (its desugaring re-reads it).
     if opIdxDeclared() {
-      if !tyBuiltinIndexable(arrTy0) {
+      if !admits(arrTy0, "index") {
         const wfn = opSelfFnKeyFor(OP_INDEX_SET, arrTy0)
         if wfn != "" {
           const wbNames: string[] = []
@@ -1229,9 +1233,10 @@ function checkAssignBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
           }
           if vt >= 0 {
             if !assignableExpr(n.binRight, rt, vt) {
-              tErr(
-                "index write: expected " + tyToStr(vt) + ", got " + tyToStr(rt),
+              mismatchErrAt(
+                explainMismatch(posPlace(n.binLeft), n.binRight, rt, vt, ""),
                 ix,
+                vt,
               )
             }
           }
@@ -1265,12 +1270,16 @@ function checkAssignBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
         if wt is TyFunc {
           if wt.fnParamTypes.length == 2 {
             if !assignableExpr(n.binRight, rt, wt.fnParamTypes[1]) {
-              tErr(
-                "index write: expected "
-                  + tyToStr(wt.fnParamTypes[1])
-                  + ", got "
-                  + tyToStr(rt),
+              mismatchErrAt(
+                explainMismatch(
+                  posPlace(n.binLeft),
+                  n.binRight,
+                  rt,
+                  wt.fnParamTypes[1],
+                  "",
+                ),
                 ix,
+                wt.fnParamTypes[1],
               )
             }
             return rt
@@ -2007,14 +2016,16 @@ function checkBinArithTail(n: BinExpr, ix: i32, lt0: i32, rt0: i32): i32 {
         if oft is TyFunc {
           if oft.fnParamTypes.length == 1 {
             if !assignableExpr(n.binRight, rt, oft.fnParamTypes[0]) {
-              tErr(
-                "operator '"
-                  + op
-                  + "': expected "
-                  + tyToStr(oft.fnParamTypes[0])
-                  + ", got "
-                  + tyToStr(rt),
+              mismatchErrAt(
+                explainMismatch(
+                  posOperand(op, "right"),
+                  n.binRight,
+                  rt,
+                  oft.fnParamTypes[0],
+                  "",
+                ),
                 ix,
+                oft.fnParamTypes[0],
               )
             }
             crRows.opOpaque[ix] = true
@@ -2054,12 +2065,20 @@ function checkBinCmpTail(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
     if tyIsHole(olt) && isStringTy(ort) { return TY_BOOL }
     // A hole operand reaching a numeric comparison is used numerically — record the demand.
     if !isNumeric(olt) || !isNumeric(ort) {
-      const cmpMsg = "comparison expects numeric operands, got "
-        + tyToStr(olt)
-        + " and "
-        + tyToStr(ort)
-      // A `void` operand of a function that discards its last call names that function.
+      // The void operand, when one is, is the side named, so its note describes that side.
       const vOp = if isVoidTy(olt) { n.binLeft } else if isVoidTy(ort) { n.binRight } else { -1 }
+      const cmpLeft = if vOp >= 0 { vOp == n.binLeft } else { !isNumeric(olt) }
+      // The other operand is the number wanted, so a boolean's remedy converts at its type.
+      const cmpSrc = if cmpLeft { n.binLeft } else { n.binRight }
+      const cmpGot = if cmpLeft { olt } else { ort }
+      const cmpPeer = softenLitTy(if cmpLeft { ort } else { olt })
+      const cmpMsg = explainKind(
+        posOperand(n.binOp, if cmpLeft { "left" } else { "right" }),
+        cmpSrc,
+        cmpGot,
+        KIND_NUMBER,
+        if isNumeric(cmpPeer) { boolForNumberNoteAt(cmpSrc, cmpGot, cmpPeer) } else { "" },
+      )
       if vOp >= 0 { voidValueErr(cmpMsg, vOp, ix) } else { tErr(cmpMsg, ix) }
     } else if (
       !sameNumeric(olt, ort)
@@ -3218,7 +3237,13 @@ export function checkUnaryNode(n: Unary, ix: i32) {
   const arg = checkNodeHook(n.unArg)
   if n.unOp == "!" {
     if !assignable(arg, TY_BOOL) {
-      const notMsg = "operator '!' expects boolean, got " + tyToStr(arg)
+      const notMsg = explainMismatch(
+        posOperand("!", ""),
+        n.unArg,
+        arg,
+        TY_BOOL,
+        "",
+      )
       if isVoidTy(arg) {
         voidValueErr(notMsg, n.unArg, ix)
       } else {
@@ -3233,7 +3258,16 @@ export function checkUnaryNode(n: Unary, ix: i32) {
     // A numeric union's step is its `x = x + 1`, checked above; its old value is the place's own.
     if numUnionMinted && tyIsNumUnion(arg) { return arg }
     if !isNumeric(arg) {
-      tErr("'++'/'--' expects a numeric variable, got " + tyToStr(arg), ix)
+      tErr(
+        explainKind(
+          posOperand(if n.unOp == "p+" { "++" } else { "--" }, ""),
+          n.unArg,
+          arg,
+          KIND_NUMBER,
+          "",
+        ),
+        ix,
+      )
       return TY_ERR
     }
     return arg
@@ -3273,10 +3307,13 @@ function unTyOfArg(n: Unary, ix: i32, arg: i32) {
     arg2 = softenLitOpTy(arg2)
   }
   if !isNumeric(arg2) {
-    const unMsg = "unary '"
-      + n.unOp
-      + "' expects a numeric type, got "
-      + tyToStr(arg2)
+    const unMsg = explainKind(
+      posOperand(n.unOp, ""),
+      n.unArg,
+      arg2,
+      KIND_NUMBER,
+      "",
+    )
     if isVoidTy(arg2) {
       voidValueErr(unMsg, n.unArg, ix)
     } else {
@@ -3286,7 +3323,7 @@ function unTyOfArg(n: Unary, ix: i32, arg: i32) {
   }
   // `~` flips bits and a float has none, the binary bitwise family's rule (D3629).
   if n.unOp == "~" && binFloatOperandPair(arg2, arg2) {
-    tErr("operator '~' is integer-only, got " + tyToStr(arg2), ix)
+    tErr(explainKind(posOperand("~", ""), n.unArg, arg2, KIND_INTEGER, ""), ix)
     return TY_ERR
   }
   // Host parity: the host folds `-lit` into a signed literal before defaulting, so

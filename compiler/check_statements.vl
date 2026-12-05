@@ -3,6 +3,8 @@
 
 import { bindDestAnnots, bindSlotStored } from "./check_rec_fresh"
 import {
+  KIND_COLLECTION,
+  explainKind,
   explainMismatch,
   explainStore,
   mismatchData,
@@ -138,7 +140,7 @@ import {
   markFnLitBinding,
   markObjLitBinding,
 } from "./check_bind_rows"
-import { strLitRecvTy } from "./check_builtin_methods"
+import { strLitRecvAt } from "./check_builtin_methods"
 import { coalPinTy, hdMint, mkDerivedHole } from "./check_coal"
 import { mkTyVarOwned, unannotParamTy } from "./check_subst"
 import {
@@ -406,12 +408,14 @@ import {
   TyPrim,
   TyUnion,
   TyVar,
+  admits,
   mkArrayTy,
   mkFuncTy,
   mkMapTy,
   mkNullableTy,
   mkObjTy,
   objFieldType,
+  supports,
   tyAt,
   tyElemOf,
   tyElemOpen,
@@ -449,7 +453,6 @@ import { recMapCtorCall } from "./check_record_origins"
 import {
   isNeverTy,
   isNullTy,
-  isStringTy,
   isVoidTy,
   primNameOf,
   tyHasTyVar,
@@ -1623,7 +1626,7 @@ function ifCheckCondNarrows(
 ) {
   const condTy = checkNodeHook(n.ifCond)
   if !assignable(condTy, TY_BOOL) {
-    const icMsg = "if-condition must be boolean, got " + tyToStr(condTy)
+    const icMsg = explainMismatch("if-condition", n.ifCond, condTy, TY_BOOL, "")
     if isVoidTy(condTy) {
       voidValueErr(icMsg, n.ifCond, n.ifCond)
     } else {
@@ -2057,7 +2060,13 @@ export function checkWhileStmtNode(n: WhileStmt, ix: i32) {
   pushReBarrier(crLoopRdSlots.length)
   const wc = checkNodeHook(n.whileCond)
   if !assignable(wc, TY_BOOL) {
-    const wcMsg = "while-condition must be boolean, got " + tyToStr(wc)
+    const wcMsg = explainMismatch(
+      "while-condition",
+      n.whileCond,
+      wc,
+      TY_BOOL,
+      "",
+    )
     if isVoidTy(wc) {
       voidValueErr(wcMsg, n.whileCond, n.whileCond)
     } else {
@@ -2128,11 +2137,15 @@ export function checkForRangeNode(n: ForRange, ix: i32) {
         ix,
       )
     } else {
+      const badFrom = !assignable(frFrom, TY_I32)
       tErr(
-        "for-range bounds must be i32, got "
-          + tyToStr(frFrom)
-          + " and "
-          + tyToStr(frTo),
+        explainMismatch(
+          if badFrom { "for-range start" } else { "for-range end" },
+          if badFrom { n.frFrom } else { n.frTo },
+          if badFrom { frFrom } else { frTo },
+          TY_I32,
+          "",
+        ),
         ix,
       )
     }
@@ -2151,7 +2164,10 @@ export function checkForRangeNode(n: ForRange, ix: i32) {
           ix,
         )
       } else {
-        tErr("for-range step must be i32, got " + tyToStr(frStep), ix)
+        tErr(
+          explainMismatch("for-range step", n.frStep, frStep, TY_I32, ""),
+          ix,
+        )
       }
     }
   }
@@ -2315,7 +2331,7 @@ function mapPinFromTypedReads(bound: i32, ix: i32) {
 export function checkForInNode(n: ForIn, ix: i32) {
   crLoopPreRetire(ix)
   let iterTy = checkNodeHook(n.fiIter)
-  if iterTy >= 0 { iterTy = strLitRecvTy(iterTy) }
+  if iterTy >= 0 { iterTy = strLitRecvAt(n.fiIter, iterTy) }
   // A storage alias is walked at its storage, as its element reads are (D17816).
   const fai = parenPeelIx(n.fiIter)
   const fas = if fai >= 0 && nodeAt(fai) is Ident { recCovArgOf(identDeclOf(fai)) } else { -1 }
@@ -2423,7 +2439,7 @@ export function checkForInNode(n: ForIn, ix: i32) {
       elemTy = if elemTy < 0 { e1 } else { joinTys(elemTy, e1) }
       elem2Ty = if elem2Ty < 0 { e2 } else { joinTys(elem2Ty, e2) }
     }
-  } else if it is TyArray || it is TyMap || isStringTy(iterTy) || it is TyErr {
+  } else if admits(iterTy, "iter") {
     // Iterable (or already reported): `forInBindTy` has typed both bindings.
   } else if it is TyObj {
     // A struct is a NOMINAL record whose fields have different types, so a loop variable over
@@ -2435,11 +2451,13 @@ export function checkForInNode(n: ForIn, ix: i32) {
         + "` has nothing to iterate — use a map (`{[string]: i32}`) for keyed iteration, or read the fields by name",
       n.fiIter,
     )
-  } else {
+  } else if supports(iterTy, "iter") {
     tErr(
-      "for-in expects an array, a map or a string, got " + tyToStr(iterTy),
+      "not yet lowered: walking the mixed union " + tyToStr(iterTy),
       n.fiIter,
     )
+  } else {
+    tErr(explainKind("for-in", n.fiIter, iterTy, KIND_COLLECTION, ""), n.fiIter)
   }
   // See ForRange: a `for` body re-executes with nothing to re-establish a narrowing.
   pushReBarrier(crLoopRdSlots.length)

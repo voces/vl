@@ -44,8 +44,19 @@ import {
 import { intLitMisfitAtFloat } from "./check_num_lits"
 import { cexWideConstNote } from "./check_num_lit_state"
 import { diagDataField } from "./check_overload"
-import { BM_ADDKEY, BM_PUSH, BM_SETKEY, BM_SETVAL } from "./check_messages"
-import { bmArgMsg } from "./check_diag_text"
+import {
+  BM_ADDKEY,
+  BM_BOUNDMUST,
+  BM_BOUNDS0,
+  BM_BOUNDS1,
+  BM_BYTEOFF,
+  BM_IDXPHRASE,
+  BM_INDEXMUST,
+  BM_KEYMUST,
+  BM_PUSH,
+  BM_SETKEY,
+  BM_SETVAL,
+} from "./check_messages"
 import { parenPeelIx, placeKeyOf } from "./check_places"
 import {
   assignable,
@@ -116,6 +127,46 @@ export function posPlace(lhsIx: i32): string {
   return "`" + demangleName(k) + "`"
 }
 
+// The `side` (`left`, `right`, or "" for a unary one) operand of operator `op`.
+export function posOperand(op: string, side: string): string {
+  if side == "" { return "operator '" + op + "' operand" }
+  return "operator '" + op + "' " + side + " operand"
+}
+
+// The categories a position can take in place of one type, each one phrase: a number, an
+// integer, a list, a collection (iterated, or indexed by a key), a receiver an i32 indexes, a
+// function, the containers a body's operations ask of a parameter, and a match scrutinee.
+export const KIND_NUMBER = 0
+export const KIND_INTEGER = 1
+export const KIND_LIST = 2
+export const KIND_COLLECTION = 3
+export const KIND_INDEXABLE = 4
+export const KIND_FUNCTION = 5
+export const KIND_MAP = 6
+export const KIND_SET = 7
+export const KIND_MAP_OR_SET = 8
+export const KIND_CONTAINER = 9
+export const KIND_MATCHABLE = 10
+
+// The phrase category `kind` (a `KIND_*`) reads as, for a sentence that names a category.
+export function kindPhrase(kind: i32): string {
+  if kind == KIND_NUMBER { return "a number" }
+  if kind == KIND_INTEGER { return "an integer" }
+  if kind == KIND_LIST { return "a list" }
+  if kind == KIND_COLLECTION { return "a list, a map or a string" }
+  if kind == KIND_INDEXABLE { return "a list, a string or an i32-keyed map" }
+  if kind == KIND_FUNCTION { return "a function" }
+  if kind == KIND_MAP { return "a map" }
+  if kind == KIND_SET { return "a set" }
+  if kind == KIND_MAP_OR_SET { return "a map or a set" }
+  if kind == KIND_CONTAINER { return "a container" }
+  if kind == KIND_MATCHABLE { return "a union, an integer or a string" }
+  return unknownKind()
+}
+
+// An unknown kind is a caller bug: the enumeration above is closed.
+function unknownKind(): string { return __trap__() }
+
 // ── the renderer ─────────────────────────────────────────────────────────────
 
 // The sentence for source `srcIx` (-1 when none), typed `got`, refused where `want` is wanted
@@ -128,6 +179,27 @@ export function explainMismatch(
   hint: string,
 ): string {
   return mismatchText(pos, "", -1, srcIx, got, want, hint)
+}
+
+// The sentence for source `srcIx` typed `got` where position `pos` takes category `kind` (a
+// `KIND_*`) rather than one type; the same shape, with no difference to walk. `hint` is the
+// position's own remedy, tried before the category's.
+export function explainKind(
+  pos: string,
+  srcIx: i32,
+  got: i32,
+  kind: i32,
+  hint: string,
+): string {
+  let s = mismatchHead(pos, kindPhrase(kind), "", srcIx, got)
+  const parts: string[] = []
+  partPush(parts, hint)
+  // With no remedy of the position's own, a boolean converts at the default number, `i32`.
+  if hint == "" && (kind == KIND_NUMBER || kind == KIND_INTEGER) {
+    partPush(parts, boolForNumberNoteAt(srcIx, got, TY_I32))
+  }
+  for p in parts { s = s + LEAD + p }
+  return s
 }
 
 // `explainMismatch` for argument `argN` of a call whose parameter is named `pName` ("" when the
@@ -171,10 +243,7 @@ function mismatchText(
 ): string {
   const wantText = annotTyStr(want, annIx)
   const members = expansionOf(want, wantText)
-  let head = "expected " + wantText
-  if members != "" { head = head + " (" + members + ")" }
-  head = head + ", got " + actText(srcIx, got)
-  if pos != "" { head = pos + ": " + head }
+  const head = mismatchHead(pos, wantText, members, srcIx, got)
   const parts: string[] = []
   const diff = mismatchDiff(srcIx, got, want, "", members != "", [])
   if diff != "" { parts.push(diff) }
@@ -192,6 +261,21 @@ function mismatchText(
   let s = head
   for p in parts { s = s + LEAD + p }
   return s
+}
+
+// `<pos>: expected <wantText>[ (<members>)], got <ACT>`, the head every mismatch sentence shares.
+function mismatchHead(
+  pos: string,
+  wantText: string,
+  members: string,
+  srcIx: i32,
+  got: i32,
+): string {
+  let head = "expected " + wantText
+  if members != "" { head = head + " (" + members + ")" }
+  head = head + ", got " + actText(srcIx, got)
+  if pos != "" { head = pos + ": " + head }
+  return head
 }
 
 // Appends note `n` to `parts`, its leading ` — ` or enclosing ` (…)` dropped, while fewer than
@@ -699,26 +783,59 @@ function declaredNameOf(ty: i32): string {
   return ""
 }
 
-// The sentence a builtin member's argument refusal takes: a value stored into the receiver
-// (`push`, `set`, `add`), from source `srcIx`, is a mismatch at that member; every other form
-// keeps its own phrase (`bmArgMsg`). `ctx` is the receiver or the other bound.
+// The sentence a builtin member's argument refusal takes, at the position its form names
+// (`get key`, `slice start`, `push`), for source `srcIx` typed `got` against `want`; the arm
+// and its pin (`bmRule`) share this one call, and raise it with `want`'s payload.
 export function explainMemberArg(
   form: i32,
   label: string,
   srcIx: i32,
   got: i32,
   want: i32,
-  ctx: i32,
 ): string {
+  return explainMismatch(
+    label + memberArgPart(form),
+    srcIx,
+    got,
+    want,
+    neverElemNote(want),
+  )
+}
+
+// Raises `explainMemberArg`'s sentence at node `at`, carrying where `want`'s name is defined.
+export function memberArgErr(
+  form: i32,
+  label: string,
+  srcIx: i32,
+  got: i32,
+  want: i32,
+  at: i32,
+) {
+  return mismatchErrAt(
+    explainMemberArg(form, label, srcIx, got, want),
+    at,
+    want,
+  )
+}
+
+// The part of a builtin member's call form `form` names after the member: "" for the value
+// stored into the receiver, else the argument's role.
+function memberArgPart(form: i32): string {
   if (
     form == BM_PUSH
     || form == BM_SETVAL
     || form == BM_SETKEY
     || form == BM_ADDKEY
   ) {
-    return explainMismatch(label, srcIx, got, want, neverElemNote(want))
+    return ""
   }
-  return bmArgMsg(form, label, got, want, ctx)
+  if form == BM_KEYMUST { return " key" }
+  if form == BM_INDEXMUST || form == BM_IDXPHRASE { return " index" }
+  if form == BM_BOUNDMUST { return " bound" }
+  if form == BM_BYTEOFF { return " byte offset" }
+  if form == BM_BOUNDS0 { return " start" }
+  if form == BM_BOUNDS1 { return " end" }
+  return " argument"
 }
 
 // The note a store into a `never` element takes: a call that binds no type to its parameter
@@ -748,6 +865,22 @@ export function argMismatchErr(
 ) {
   const msg = explainArgMismatch(argN, pName, argIx, got, want, hint)
   return mismatchRaise(msg, argIx, got, want)
+}
+
+// Raises argument `argN`'s mismatch (source `srcIx` typed `got` against `want`) at node `at`,
+// carrying `want`'s payload; `argMismatchErr` anchors at the argument instead.
+export function argMismatchErrAt(
+  argN: i32,
+  srcIx: i32,
+  got: i32,
+  want: i32,
+  at: i32,
+) {
+  return mismatchErrAt(
+    explainArgMismatch(argN, "", srcIx, got, want, ""),
+    at,
+    want,
+  )
 }
 
 // Raises mismatch sentence `msg` for source `srcIx` typed `got` against `want`, at `srcIx`,
