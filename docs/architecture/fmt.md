@@ -45,14 +45,15 @@ the spellings the arena does not keep (types, imports, externs) are recovered fr
 and tokens. The lexer's comments come in as a table in source order with a cursor; an own-line
 comment is printed by the statement walk before the first statement that starts below it.
 
-**Trailing comments are anchored, not found by line.** Before printing, `markHeldComments`
-records, for every trailing comment, whether a statement of some statement list ends in the
-comment's gap (the spaces, tabs and `;` between the code and the `//`). Such a comment is *held*:
-no printer that asks for "the comment on line L" may take it. The statement that holds it places
-it, in `emitStatement`'s epilogue (`attachHeld`), whatever layout the statement took: collapsed,
-expanded, or joined into a `;` run (the run places its last statement's). A comment after a
-block's opening `{` is placed the same way by the block's first comment flush. An import, hoisted
-past code, looks its comment up by the same anchor (`trailerAt`), not by cursor.
+**Trailing comments are anchored, not found by line.** A trailing comment's anchor is the token
+it follows: the comment's gap (the spaces, tabs, `;` and `,` between the code and the `//`)
+holds that token's end offset. The printer that writes the line ending with that token takes the
+comment by the offset (`trailerAt`), and no printer asks for "the comment on line L". A statement
+takes the comment anchored at its last token in `emitStatement`'s epilogue (`attachHeld`),
+whatever layout the statement took: collapsed, expanded, or joined into a `;` run (the run takes
+its last statement's). The other line-ending tokens take theirs the same way: a block's opening
+`{` (the block's first comment flush), a `match` arm's body, a chain link, a bare loop header, an
+extern, and an import hoisted past code.
 
 **One placement device.** A placed trailing comment is written as its own line carrying a marker,
 right after the line that ends with its anchor token; `joinTrailers` folds each marked line onto
@@ -61,20 +62,25 @@ into the buffer (a lambda body, a block expression, a `match`), therefore places
 as a statement printer does.
 
 **Layout never consults a comment's line.** Whether a construct may collapse (`inlineBlockBody`,
-the `else if` chain, a `;` run) asks whether a comment lies inside the construct's own source
-span (`commentInNodes`). A comment after the construct's last token trails it and is placed by
-its anchor, so it can neither force an expansion nor end up inside the expanded body.
+the `else if` chain, a `;` run, a lambda body, a `match`) asks whether a comment lies inside the
+construct's own source span (`commentInNodes`). A comment after the construct's last token trails
+it and is placed by its anchor, so it can neither force an expansion nor end up inside the
+expanded body. Whether the author wrote a construct on one line is one test
+(`writtenOnOneLine`), read by the `else if` chain, a multi-statement block body, a lambda's block
+body and a `match`.
 
 ## Interface
 
-- **Producers:** `compiler/format.vl:markHeldComments` (which trailing comments a statement
-  holds); `compiler/format.vl:trailerAt` (the comment anchored at an offset);
+- **Producers:** `compiler/format.vl:trailerAt` (the comment anchored at a token's end offset);
   `compiler/format.vl:commentInNodes` (whether a construct holds a comment and must stay
-  multi-line).
-- **Readers:** `compiler/format.vl:attachHeld` (every statement), `compiler/format.vl:emitImports`
-  (a hoisted import), `compiler/format.vl:emitLeadingComments` (a comment after `{`),
-  `compiler/format.vl:inlineBlockBody`, `compiler/format.vl:emitIfChain` and
-  `compiler/format.vl:emitStatements` (the collapse and join decisions).
+  multi-line); `compiler/format.vl:writtenOnOneLine` (whether the author wrote it on one line).
+- **Readers:** `compiler/format.vl:attachHeld` (every statement), `compiler/format.vl:trailerFor`
+  (a printer that builds the line as a string: `match` arms, chain links, bare loop headers,
+  externs), `compiler/format.vl:emitImports` (a hoisted import),
+  `compiler/format.vl:emitLeadingComments` (a comment after `{`);
+  `compiler/format.vl:inlineBlockBody`, `compiler/format.vl:emitIfChain`,
+  `compiler/format.vl:emitStatements`, `compiler/format.vl:functionExpr` and
+  `compiler/format.vl:matchExprFmt` (the collapse and join decisions).
 - **Placement:** `compiler/format.vl:emitTrailer` writes the marked line;
   `compiler/format.vl:joinTrailers` folds it.
 
@@ -92,7 +98,8 @@ its anchor, so it can neither force an expansion nor end up inside the expanded 
 - `tests/vl/fmt_props.test.vl` checks properties 1 to 3 over every `tests/cases` program, every
   `docs/spec` ```vl block (a multi-file block split at its `// file:` lines; a ```vl layout block
   is skipped) and `tests/fixtures/fmt-comments/*.in`, and pins each fixture's formatted text
-  (`*.want`), which covers 4 and 5 for the trailing-comment, `;`-run and one-line chain shapes.
+  (`*.want`), which covers 4 and 5 for the trailing-comment, `;`-run, one-line chain, lambda and
+  `match` shapes.
 - `compiler/driver.vl:formatSrc` re-parses every output, so a format that does not parse fails
   loudly instead of being written.
 - `scripts/lint-self.sh` keeps the tree a fixed point of `vl fmt`.
@@ -107,17 +114,9 @@ and a one-liner expanded, or a `;` run split, only because a comment followed it
 
 - Own-line comments are still placed by line through the cursor; one that sits inside an
   expression a printer reflows is kept by reproducing the expression's source verbatim.
-- A trailing comment after an opening `(` or `[`, or after a `,`, is held by no statement; the
-  list printers keep it by reproducing the list's source verbatim rather than through the anchor.
-- Property 5 is checked only by the pinned fixtures; nothing sweeps the width rule. A lambda
-  block body or a `match` written on one line is expanded even when it fits. The "written on one
-  line" test is spelled three times (`emitStatements`' run, `inlineBlockBody`, `emitIfChain`);
-  it becomes one helper that the lambda and `match` printers also read.
-- Trailing comments that no statement holds are still taken by line through `trailerSuffix`:
-  `closingBrace`, `emitMultiline`, the bare-body `while` and `for` headers, `match` arm bodies,
-  chain links, and externs (kept out of the anchor by `markEnds`). The removal step: every printer
-  takes trailing comments only through `trailerAt` and `emitTrailer`, with the anchor widened to
-  every token, and `trailerSuffix` is deleted.
-- A string-built printer that renders twice for a fit test marks a held comment placed in the
-  trial render; a render discarded after placing one would drop it. Comment consumption is not
-  transactional over a trial render.
+- A trailing comment after an opening `(` or `[`, or after a list item's `,`, is kept by the list
+  printer reproducing the list's source verbatim rather than through the anchor.
+- Property 5 is checked only by the pinned fixtures; nothing sweeps the width rule.
+- A string-built printer that renders twice for a fit test consumes a comment in the trial render;
+  a render discarded after placing one would drop it. Comment consumption is not transactional
+  over a trial render.
