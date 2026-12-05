@@ -14924,3 +14924,23 @@ check's freshness question all read it; storage stays FNREP's emit-time decision
 
 **Ruled by** the coordinator (2026-12-04, amended 2026-12-05 on the architecture review). The
 owner may overrule.
+
+## An empty list has no type in a union with more than one list member (coordinator ruled, 2026-12-04) — ISSUES-7
+
+`vl check` refuses an empty list delivered into a union with more than one list member:
+`const v: i32[] | string[] = []`, and the same `[]` at a return, an argument, an assignment, a
+push, a map store, a record field, a list element, a nested list, or an `if` whose arms are all
+empty. The refusal names the union and asks for a binding annotated with the member.
+
+- Why: the literal names no member, and before this the checker and the oracle both built it as
+  the union's first list member. Unions are sets, so declaration order must not change a
+  program's behaviour.
+- What stays accepted: a union with one list member (`i32[] | string`); a join whose other arm
+  fixes the element (`if c { [] } else { [""] }`); an annotated binding delivered later.
+- Where: the pick is `constrainEmptyD`'s list-into-union arm. It reports each such union to
+  `constrainEmptyExpr`, which refuses at the delivery's node, so every delivery position is
+  covered by one check rather than one per spelling.
+- Not covered: an empty map or set in a union with more than one map or set member, which still
+  takes the first. It is the same question, and is left to a ruling of its own.
+
+**Ruled by** the coordinator (2026-12-04). The owner may overrule.
