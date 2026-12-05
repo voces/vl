@@ -5,7 +5,7 @@
 // Starting the memory large enough means `std:buffer` never grows it; that host's view is
 // `tests/node/initial_memory.ts`, under `node --test`. Sizes are bytes or
 // KiB/MiB/GiB, a whole number of 64 KiB pages; `--max-memory` and `--shared-memory` both declare
-// the max and are refused together (D3560; DECISIONS.md §"A memory's size is a build flag").
+// the max and are refused together (D3560; docs/internals/cli-design.md).
 //
 // Gated like the other native suites (binary + seed). The `vl_` prefix puts it in ci-native.
 //

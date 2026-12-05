@@ -72,8 +72,8 @@ function minMax(xs: i32[]): MinMax {
   return { lo: lo, hi: hi }
 }
 const r = minMax([3, 1, 4])
-print(r.lo)   // prints 1
-print(r.hi)   // prints 4
+print(r.lo) // prints 1
+print(r.hi) // prints 4
 ```
 
 **The owner's note, 2026-12-05.** "another reason for tuple types: storing params for a

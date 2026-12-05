@@ -3,8 +3,8 @@
 // The flag declares the one memory SHARED (limits flag 0x03) with a max of <pages>, imported
 // (`--import-memory`) or defined alike. It is what lets one module run in several Web Workers
 // over one `WebAssembly.Memory({ shared: true })`; only the memory is shared, each instance keeps
-// its own GC heap and globals. DECISIONS.md §"A shared memory is a build flag" has the rationale,
-// and §"std:buffer's allocator over a shared memory" the allocator every instance shares.
+// its own GC heap and globals. docs/internals/cli-design.md has the rationale and the allocator
+// every instance shares.
 //
 // Gated like the other native suites (binary + seed); the `-O` rows also need binaryen's
 // `wasm-opt` (`$VL_BINARYEN`, else `node_modules/.bin`). The `vl_` prefix puts it in the

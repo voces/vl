@@ -9,7 +9,7 @@
 //
 // The seed is COPIED (a hard link would move the real seed's ctime); its sidecars live in the
 // seed cache keyed by content, so the copy shares them and no case compiles the seed.
-// DECISIONS.md, "The seed's identity is memoised by its stat".
+// See docs/internals/cli-design.md.
 //
 // The `vl_` prefix puts this in `ci-native` (tests/node/meta/ci_seed_coverage.ts). Gated on
 // `SELFHOST_NATIVE_ALIGN=1` plus a built binary and seed; the memo is Unix only.

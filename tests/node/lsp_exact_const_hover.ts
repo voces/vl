@@ -1,6 +1,6 @@
 // Exact constants in the editor. An un-annotated literal `const` has no single type: it is an
-// exact value, typed at each use as the literal written there would be (DECISIONS.md, "Exact
-// constant arithmetic"). So hover shows the VALUE — `const SIZE = 192` at the declaration and
+// exact value, typed at each use as the literal written there would be (spec
+// E9.1). So hover shows the VALUE — `const SIZE = 192` at the declaration and
 // `SIZE: i64 = 192` at a use that took `i64` — the way gopls shows Go's untyped constants, and
 // completion shows `= 192` where any other binding shows `: T`.
 //

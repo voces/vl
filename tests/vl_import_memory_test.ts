@@ -5,7 +5,7 @@
 // supplies the memory. This file pins the module shape, the window flags' refusals and warnings,
 // and `vl run`'s refusal of the link flags. A host-owned memory, the heap window at run time and
 // two merged units sharing one memory are `tests/node/import_memory.ts`, under `node --test`.
-// DECISIONS.md §"Linear memory is a layout contract" carries the rationale.
+// docs/internals/cli-design.md carries the rationale.
 //
 // Gated like the other native suites (binary + seed). The `vl_` prefix puts it in the ci-native
 // glob.

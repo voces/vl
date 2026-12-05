@@ -25,7 +25,7 @@ print(join(split("a,b,c", ","), "-")) // prints a-b-c
 ```
 
 ```vl
-import { x } from "std:nope"   // refused: Cannot resolve import "std:nope"
+import { x } from "std:nope" // refused: Cannot resolve import "std:nope"
 ```
 
 > Why: One module per concern keeps each import narrow, and whole-program dead-code elimination
@@ -118,7 +118,7 @@ removed, the compiler refuses the old spelling with a message that names the rep
 migration note that is itself removed at v1 ([diagnostics.md](diagnostics.md)).
 
 ```vl
-print(toString(42))   // refused: undeclared identifier 'toString'
+print(toString(42)) // refused: undeclared identifier 'toString'
 ```
 
 ```vl
@@ -266,7 +266,7 @@ import them, but they are outside std's contract: they may change or go without 
 resolves.
 
 ```vl
-import { stdSmoke } from "std:seed"   // refused: Cannot resolve import "std:seed"
+import { stdSmoke } from "std:seed" // refused: Cannot resolve import "std:seed"
 ```
 
 > Why: `vl test` needs its protocol importable, but holding it to std's contract would freeze an

@@ -2,7 +2,7 @@
 // LITERAL BUILT AT ITS PARAMETER (`elabCallArgRep`, `elabArgDeliveredTy`, compiler/emit_elab.vl).
 //
 // The elaboration keeps an instance's type and the rep its call delivers each argument at as
-// separate facts (DECISIONS.md, "An instance's type and its rep are separate facts"). The reach
+// separate facts (docs/architecture/inst/README.md). The reach
 // rows record the rep only where it is not the parameter's type, and it may differ in two ways
 // alone: the record of one closure per signature a bundle parameter is called at, or a record the
 // call builds wider than the parameter's type. `elabArgRepProbe` grades every row: wider records

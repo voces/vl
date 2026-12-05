@@ -2,8 +2,7 @@
 // `WebAssembly.Memory({ shared: true })` — the half of `tests/vl_shared_memory_test.ts` only a JS
 // host can state. Only the memory is shared; each instance keeps its own GC heap and globals, and
 // `std:buffer`'s allocator lives in the shared memory, so every instance allocates from one
-// pointer. DECISIONS.md §"A shared memory is a build flag" and §"std:buffer's allocator over a
-// shared memory" have the rationale. The Workers are `node:worker_threads` behind a web-Worker
+// pointer. docs/internals/cli-design.md has the rationale. The Workers are `node:worker_threads` behind a web-Worker
 // shim (`support/workers.ts`).
 //
 // Run: node --test tests/node/
@@ -32,8 +31,8 @@ test("shared-memory: a defined shared memory is exported backed by a SharedArray
 // One module, two instances, the reviewer's ordering: A writes and allocates, THEN B
 // instantiates. VL emits no data segment, so B's instantiation writes nothing and A's plain
 // stores survive; B reads them through its own instance. The `std:buffer` bump pointer lives in
-// the shared memory, so B's first `Buffer` lands after A's (DECISIONS.md, "std:buffer's
-// allocator over a shared memory").
+// the shared memory, so B's first `Buffer` lands after A's
+// (docs/internals/cli-design.md).
 //
 // `fill` stamps every word of a new `Buf`; `stress` makes `count` of them back to back and
 // answers where its record of them starts (the bases, then the lengths, in a `Buf` of its own).
