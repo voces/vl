@@ -235,6 +235,12 @@ export function eqUnionArms(r: i32): i32[] {
 }
 
 function eqUnionMembers(r: i32): i32[] {
+  const out: i32[] = []
+  for x in eqUnionMembersRaw(r) { out.push(eqReadRep(x)) }
+  return out
+}
+
+function eqUnionMembersRaw(r: i32): i32[] {
   const n = repNodeAt(r)
   if n == null { return [r] }
   return match n {
@@ -249,12 +255,16 @@ function eqUnionMembers(r: i32): i32[] {
   }
 }
 
+// The rep a union compare reads a value of rep `r` at: an atom as its member string ([E3.1]: a
+// literal compares as its string; a box holds one under the string tag), else `r`.
+export function eqReadRep(r: i32): i32 {
+  return if repNodeAt(r) is RAtom { repNodeOfTy(TY_STR) } else { r }
+}
+
 // The atom kind of member rep `a` (0 i32, 1 boolean, 2 string, 3 i64, 4 f64, 5 f32, 6 null), or
 // -1 for a member a union compare does not read yet.
 export function eqArmKind(a: i32): i32 {
   const n = repNodeAt(a)
-  // A box holds an atom member as its member string, under the string tag.
-  if n is RAtom { return 2 }
   if !(n is RPrim) { return -1 }
   return match n.rpK {
     "i32" => 0
@@ -289,7 +299,7 @@ export function eqRepUnionClaimed(a: i32, b: i32): boolean {
   const xa = eqUnionArms(a)
   const xb = eqUnionArms(b)
   if !eqArmsRead(xa) || !eqArmsRead(xb) { return false }
-  if !eqArmsHeld(sa, a, xa) || !eqArmsHeld(sb, b, xb) { return false }
+  if !eqArmsHeld(sa, a) || !eqArmsHeld(sb, b) { return false }
   for x in xa {
     for y in xb {
       const kx = eqArmKind(x)
@@ -302,11 +312,23 @@ export function eqRepUnionClaimed(a: i32, b: i32): boolean {
   return true
 }
 
-// Whether every member `xs` of a box side (`s` 1) of rep `r` has its arm in the layout.
-function eqArmsHeld(s: i32, r: i32, xs: i32[]): boolean {
+// Whether every member of a box side (`s` 1) of rep `r` has its arm in the layout, members of one
+// kind under one tag.
+function eqArmsHeld(s: i32, r: i32): boolean {
   if s != 1 { return true }
-  for x in xs {
-    if unionArmOf(r, x) == null { return false }
+  const kinds: i32[] = []
+  const tags: i32[] = []
+  for x in eqUnionMembers(r) {
+    const arm = unionArmOf(r, x)
+    if arm == null { return false }
+    // Members of one kind share one arm only where they carry one tag.
+    let i = 0
+    while i < kinds.length {
+      if kinds[i] == eqArmKind(x) && tags[i] != arm.uaTag { return false }
+      i = i + 1
+    }
+    kinds.push(eqArmKind(x))
+    tags.push(arm.uaTag)
   }
   return true
 }

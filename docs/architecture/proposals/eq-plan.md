@@ -67,13 +67,14 @@ case is one `$eq` per interned rep pair over the two held operands.
 
 - **Producer:** `compiler/ir_eq.vl:eqRepUnionClaimed`, on the two operands' `RepNode`s: a side is a
   plain number, boolean or string, a box (a `T | null` box included), a string niche or the
-  boolean niche (`eqUnionSide`); its members (`eqUnionArms`, one per kind) are numbers, booleans,
-  strings and `null`, an atom member counting as the string it rides as; two number members that do not meet at a lossless kind
+  boolean niche (`eqUnionSide`); its members (`eqUnionArms`, one per kind, read at
+  `compiler/ir_eq.vl:eqReadRep`, which reads an atom as its member string) are numbers, booleans,
+  strings and `null`, members of one kind under one tag (`eqArmsHeld`); two number members that do not meet at a lossless kind
   (`eqArmsMeet`) decline the pair. `compiler/ir_union.vl:unionArmOf` answers a scalar, string or
-  `null` member's tag and payload rep; the claim admits a box only when every member has one.
+  `null` member's tag and payload rep (an atom member is asked as the string it rides as); the claim
+  admits a box only when every member has one.
 - **Readers:** `compiler/ir_build.vl:unionValEq` builds `RValEq` from the operands' checked types,
-  each operand built and held in written order, an atom or nullable atom operand delivered as its
-  string (`eqOperandRep`); two plain atoms keep their interned-id compare; `compiler/ir_lower_ref.vl:lowerValEqWrite` calls
+  each operand built and held in written order; `compiler/ir_lower_ref.vl:lowerValEqWrite` calls
   the pair's `$eq`; `compiler/ir_helper.vl:eqUnionFnCode` writes one arm per meeting member pair,
   each payload read inside its pair's tag test.
 - The compare's operand boxes are interned for every `==`/`!=` operand of a value union or
@@ -94,6 +95,14 @@ case is one `$eq` per interned rep pair over the two held operands.
   `RUnionNumCrossEq`, `RUnionVariantEq` and `RNulNicheEq` (`compiler/ir_lower.vl:nulNicheEq`,
   `nulNicheEqHead`). They now take only the pairs `eqRepUnionClaimed` declines. Step 3's later
   cuts claim record, list and closure members, and delete these ops with their tails.
+- An atom operand, plain or nullable, is not claimed (`eqUnionSide` reads no atom rep):
+  `compiler/emit_plan_union.vl:atomEqPlanOf` (`compiler/ir_build.vl:atomCompare`) compares it by
+  interned id, folding and pinning literals by lexeme, and beside a plain `string` the string op
+  decodes it (`compiler/ir_build.vl:eqOperandRaw`, a co-producer of "an atom is read as its
+  string"). Delivering it as its string into `$eq` was refused: the decode inlines a tower of the
+  member strings at every site, and an atom's compare must stay O(1). A nullable atom map read
+  beside an atom valued `if` stays a loud refusal ("nullable eq right operand") until `$eq` reads
+  an atom by id against a box's string member.
 - `compiler/ir_build.vl:exprAtPre` decides the union claim from the operands' checked types, which
   [`built-ty`](built-ty.md) makes the built types; until then a built rep the producer declines is
   an internal fault (`unionValEq`).
