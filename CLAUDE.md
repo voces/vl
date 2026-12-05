@@ -194,8 +194,9 @@ Why: [evidence](docs/internals/working-rules-evidence.md#gates).
 * A silent→loud close is still open unless the refusal is one the design owed. Grade it by whether a
   NEIGHBOURING spelling runs and whether the refusal names a CONTRACT or a MECHANISM
   (`docs/internals/check-reject-audit-2026-09.md`). A large fix may first close a silent failure to a
-  check refusal, never an emit refusal, since a wrong run of accepted code is worse; the row stays
-  open because the capability is still owed.
+  refusal, since a wrong run of accepted code is worse: a check refusal where the check can see the
+  defect, an emit refusal only where it cannot (coordinator ruling); the row stays open because the
+  capability is still owed.
 * **Count progress in programs that RUN.** `vl run scripts/goal-scoreboard.vl` is the measurement —
   do not hand-count. It is a lower bound: **`vl run scripts/capability-probes.vl` is the instrument
   and `--sites` the headline; when they disagree the probe is right, and `--sites` reaching zero is
