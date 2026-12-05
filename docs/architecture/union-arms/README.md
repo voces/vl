@@ -57,11 +57,11 @@ The rung an `is`, a boxing site or a narrowed read takes is a function of the un
    box owes at another union type is `unionRetagOf(source type, destination type)`, as tag pairs:
    each scalar member the destination holds only widened or narrowed (a literal member counted as
    its base), each map member it holds only as another map stored as it, and each record arm it
-   holds only under the rule's wider arm. The IR builder applies it at the one conversion step
-   (`irConvert`), at a box plan's source (`boxTempIn`) and at a delivery (`deliver`), taking the
-   source type from the delivered node's checked type, since a temp's own type is its rep's; the
-   retag is an `RBoxRetag` node, lowered by `boxRetagPairs`. Applying it twice is harmless: each
-   pair moves a tag the destination lacks onto one it holds.
+   holds only under the rule's wider arm. The IR builder decides it once per value
+   (`unionRetagged`), wherever the value is first converted or delivered at a closed union type:
+   the source is the delivered node's checked type, the destination the delivery's declared type,
+   and a type with a hole or type variable decides nothing. The retag is an `RBoxRetag` node,
+   lowered by `boxRetagPairs`.
 
 ## Interface
 
@@ -115,6 +115,10 @@ the rep, and several conversions between disciplines are missing.
   `compiler/emit_plan_union.vl:holeBoxPlanOf`); removed by the unboxing design's U5–U9.
 - Legacy: the union registry mints a row beside a name key, so the type key is not the only
   identity; removed by the registry-by-type step that deletes the name-keyed readers.
+- Legacy: a list of union boxes delivered as a `readonly` list takes its element retag from the
+  checker's rows (`compiler/check_retag_rows.vl:recordListWidenRetag`), and a record field read at
+  a narrowed union rebuilds its box by its own type pair (`compiler/wasmEmit.vl:structUnionBoxTail`);
+  removed by routing both through `unionRetagOf`.
 - Arms whose value sets overlap need a payload membership test, which each rung must carry for
   itself.
 - Distinct arm types that resolve to one heap type collide inside one box.

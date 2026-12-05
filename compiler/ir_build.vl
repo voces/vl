@@ -287,6 +287,8 @@ import {
   binPrimOp,
   coalArmStagesLeads,
   irBodyLeaves,
+  irBoxRetagNote,
+  irBoxRetaggedAt,
   irCloFieldRetagNote,
   irCompact,
   irCompactNonLeaf,
@@ -12870,30 +12872,36 @@ function coalDefaultHoldsAt(n: BinExpr, dst: i32): boolean {
 function deliver(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
   const o = deliverAt(b, ix, dst, dstTy)
   if dst < 0 { return o }
-  return unionRetagged(b, o, if dstTy >= 0 { dstTy } else { repTyOf(dst) }, ix)
+  return unionRetagged(b, o, dstTy, ix)
 }
 
 // Union box `v` of delivered node `at` at union type `dstTy`: retagged where its type's members sit
-// under other tags there (`unionRetagOf`), else `v` as it stands. Its type is the node's checked
-// type, since union boxes share one rep and a temp's own type is its rep's.
+// under other tags there (`unionRetagOf`), else `v` as it stands. The source is the node's checked
+// type, since union boxes share one rep; both types must be closed unions, else nothing is decided.
 function unionRetagged(b: i32[], v: Opnd, dstTy: i32, at: i32): Opnd {
-  if ibMiss != "" || dstTy < 0 || !(v is OVar) { return v }
+  if ibMiss != "" || !retagTyClosed(dstTy, false) || !(v is OVar) { return v }
   const r = irBOpRep(v)
-  if !heldAsBox(r) || v.ov < 0 || v.ov >= ib.irVars.length { return v }
+  if !heldAsBox(r) || irBoxRetaggedAt(ib, v.ov) { return v }
   const u = unwrapParen(at)
-  const nt = if u >= 0 && u < P.nodes.length { nodeTyAt(u, ibFnIx) } else { -1 }
-  const st = if nt >= 0 { nt } else { ib.irVars[v.ov].vTy }
-  if st < 0 || tySame(st, dstTy) { return v }
+  const st = if u >= 0 && u < P.nodes.length { nodeTyAt(u, ibFnIx) } else { -1 }
+  if !retagTyClosed(st, true) { return v }
   const f: i32[] = []
   const t: i32[] = []
   unionRetagOf(st, dstTy, f, t)
   if f.length == 0 { return v }
   // Every union box is one wasm type, so the retagged box is held at the destination's box rep.
   const d = repNodeOfTy(dstTy)
-  if d >= 0 && heldAsBox(d) {
-    return irBLetTempTy(b, { brV: v, brFrom: f, brTo: t }, at, d, dstTy)
-  }
-  return repTempTy(b, { brV: v, brFrom: f, brTo: t }, at, r, st)
+  const o = if d >= 0 && heldAsBox(d) { irBLetTempTy(b, { brV: v, brFrom: f, brTo: t }, at, d, dstTy) } else { repTempTy(b, { brV: v, brFrom: f, brTo: t }, at, r, st) }
+  if o is OVar { irBoxRetagNote(ib, o.ov) }
+  return o
+}
+
+// Whether `ty` is a closed type held as a union box, or with `arm` a closed record (a narrowed arm
+// still held as its box): a type `unionRetagOf` decides on, with no hole or type variable in it.
+function retagTyClosed(ty: i32, arm: boolean): boolean {
+  if ty < 0 || irTyOpen(ty) || tyHasHole(ty) { return false }
+  const r = repNodeOfTy(ty)
+  return r >= 0 && heldAsBox(r) || arm && tyIsRecord(ty)
 }
 
 // `deliver`'s value, before its union retag.
@@ -13714,18 +13722,30 @@ function boxSrcFree(ix: i32): boolean {
   return exprEffectFree(ix)
 }
 
-// `boxTempAt` into union `uTy`, which legacy's box plan is made at; a union box is retagged there
-// first.
+// `boxTempAt` into union `uTy`, which legacy's box plan is made at; a union box is then retagged
+// there.
 function boxTempIn(
   b: i32[],
-  v0: Opnd,
+  v: Opnd,
   ix: i32,
   dst: i32,
   at: i32,
   uTy0: i32,
 ): Opnd {
-  if ibMiss != "" { return v0 }
-  const v = unionRetagged(b, v0, if uTy0 < 0 { repTyOf(dst) } else { uTy0 }, ix)
+  const o = boxTempInGo(b, v, ix, dst, at, uTy0)
+  return unionRetagged(b, o, uTy0, ix)
+}
+
+// `boxTempIn` before its retag.
+function boxTempInGo(
+  b: i32[],
+  v: Opnd,
+  ix: i32,
+  dst: i32,
+  at: i32,
+  uTy0: i32,
+): Opnd {
+  if ibMiss != "" { return v }
   // A value with no recorded box union is boxed into its destination rep's own union.
   let uTy = if uTy0 < 0 { repTyOf(dst) } else { uTy0 }
   // A `null`-typed call is the box ladder's first rung (`emitNulNoneBoxPayload`), the call its
@@ -24370,9 +24390,7 @@ export function irConvert(
   at: i32,
 ): Opnd {
   if ibMiss != "" { return v }
-  if dst < 0 { return irConvertGo(b, v, dst, dstTy, at) }
-  const ut = if dstTy >= 0 { dstTy } else { repTyOf(dst) }
-  return irConvertGo(b, unionRetagged(b, v, ut, at), dst, dstTy, at)
+  return irConvertGo(b, unionRetagged(b, v, dstTy, at), dst, dstTy, at)
 }
 
 // `irConvert` past the union retag.
