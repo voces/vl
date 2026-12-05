@@ -562,8 +562,13 @@ it. Every module in the cycle may declare functions and types (declarations, not
 that refer to each other freely. No top-level statement or initialiser of a member may reach a
 value binding of another member of the same cycle, directly or through any function it calls;
 such a read is refused, naming the cycle. Naming a declared function without calling it is not a
-read. A call whose callee cannot be resolved statically counts as a read. A top-level `const`
-initialised by a bare lambda literal (`const f = (n: i32) => …`) counts as a declaration: naming
+read. A call whose callee cannot be resolved statically counts as a read. This is the same check as
+the within-module rule ([statements.md §S3.2](statements.md#s3-2)): the init-order design's
+transitive read set (`docs/internals/init-order-design-2026-11.md`) spans the cycle's modules,
+not a separate mechanism. A within-module read traps today and becomes a check error when that
+check lands; the cycle feature waits on the same check, so until then every cycle stays refused,
+and afterwards a read across a cycle is refused exactly as a within-module read is. A top-level
+`const` initialised by a bare lambda literal (`const f = (n: i32) => …`) counts as a declaration: naming
 or calling it across the cycle is treated as for a `function`, and what its body reads is still
 followed. Any other initialiser makes a value binding.
 The modules run in [M6.1](#m6-1)'s import order, and since nothing at the top level reads across the

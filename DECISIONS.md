@@ -15176,7 +15176,12 @@ replaces the coordinator's (a) of the same day (§"OPEN-QUESTIONS batch 2: four 
 - Run order is M6.1's deterministic import order; with no read across the cycle at
   initialisation, only output order is observable.
 
-**What "reads across" means (coordinator, 2026-12-05, clarifying the owner's (b)).**
+**What "reads across" means (coordinator, 2026-12-05, clarifying the owner's (b)).** The check is
+the within-module init-order check (§"Initialization order: a read before the initializer is an
+error, and the goal is a compile error"; `docs/internals/init-order-design-2026-11.md`) with its
+transitive read set spanning the cycle's modules, not a separate mechanism. A within-module read
+traps today and becomes a check error when that check lands; cycles wait on the same check, and
+afterwards a read across a cycle is refused exactly as a within-module read is.
 - "Functions and types may reference each other freely" means declarations: `function` and type
   declarations. A value binding is not one.
 - "Reads across" is transitive through calls: top-level code in a member may not reach a value

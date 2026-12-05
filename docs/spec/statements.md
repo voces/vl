@@ -196,7 +196,13 @@ const k = [1, 2].length
 ```
 
 > Ruling: owner 2026-09-26, inventory D2652: reading a module global before its initialiser
-> ran is a run-time error.
+> ran is a run-time error. The same ruling, [DECISIONS.md §"Initialization order: a read before
+> the initializer is an error, and the goal is a compile error"](../../DECISIONS.md#initialization-order-a-read-before-the-initializer-is-an-error-and-the-goal-is-a-compile-error-owner-ruling-2026-09-26), makes a compile error the goal.
+
+> Status: **[planned]** the trap is today's behaviour, not the end state. A read that is not
+> statically guaranteed to follow its initialiser becomes a check error once definite assignment
+> is carried through calls over resolved callees (`docs/internals/init-order-design-2026-11.md`;
+> ROADMAP.md, "Next" item 3).
 
 <a id="s3-3"></a>**S3.3** Two bindings of one name in one scope are refused. A binding in an inner block or
 an inner function may reuse an outer name, and hides the outer binding until its block ends.
