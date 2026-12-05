@@ -15176,6 +15176,17 @@ replaces the coordinator's (a) of the same day (§"OPEN-QUESTIONS batch 2: four 
 - Run order is M6.1's deterministic import order; with no read across the cycle at
   initialisation, only output order is observable.
 
+**What "reads across" means (coordinator, 2026-12-05, clarifying the owner's (b)).**
+- "Functions and types may reference each other freely" means declarations: `function` and type
+  declarations. A value binding is not one.
+- "Reads across" is transitive through calls: top-level code in a member may not reach a value
+  binding of another member, directly or through any function it calls.
+- Naming a declared function without calling it is allowed.
+- A call whose callee cannot be resolved statically (an indirect call) is refused: the
+  conservative choice, easy to loosen later.
+- Pending the owner: whether a `const` bound to a bare lambda literal gets a declaration's timing
+  (the coordinator recommends that it does).
+
 Sound by construction, and it can widen to (c) later without breaking a program. Not built
 (D18542); low priority, behind the IR plan.
 

@@ -558,9 +558,12 @@ print("main")
 ```
 
 <a id="m6-2"></a>**M6.2** **[planned]** An import cycle is allowed when no top-level code in it reads across
-it. Every module in the cycle may declare functions and types that refer to each other freely. No
-top-level statement or initialiser of a member may refer to a binding of another member of the
-same cycle, directly or through a function call; such a reference is refused, naming the cycle.
+it. Every module in the cycle may declare functions and types (declarations, not value bindings)
+that refer to each other freely. No top-level statement or initialiser of a member may reach a
+value binding of another member of the same cycle, directly or through any function it calls;
+such a read is refused, naming the cycle. Naming a declared function without calling it is not a
+read. A call whose callee cannot be resolved statically counts as a read.
+<!-- TODO (coordinator, awaiting the owner): whether a `const` bound to a bare lambda literal gets a declaration's timing. -->
 The modules run in [M6.1](#m6-1)'s import order, and since nothing at the top level reads across the
 cycle, only the order of their output can be observed. Widening the rule later to full
 initialisation-order analysis breaks nothing.
@@ -584,14 +587,14 @@ print(isEven(10)) // prints true
 
 ```vl
 // file: a.vl
-import { isOdd } from "./main"
+import { base } from "./main"
 
-export const k = isOdd(1) // refused: a top-level initializer reads `isOdd` across an import cycle
+export const k = base + 1 // refused: a top-level initializer reads `base` across an import cycle
 // file: main.vl
 // diverges: D18542
 import { k } from "./a"
 
-export function isOdd(n: i32): boolean { return n % 2 == 1 }
+export const base = 1
 print(k)
 ```
 
