@@ -153,12 +153,10 @@ marked *(type)* is a type; *(re)* means the module re-exports it from the module
 | `std:fmt` | numbers as text, and parsing them back | `toString`, `padLeft`, `parseI64`, `parseI32`, `toFixed`, `parseF64`; `join`, `repeat`, `split` *(re, std:str)* |
 | `std:fs` | files and directories | `IoError`, `IoResult`, `FileKind` *(types)*; `EACCES`, `EILSEQ`, `EINVAL`, `EIO`, `EISDIR`, `ENOENT`, `ENOSPC`, `ENOTDIR`, `EPERM`; `errnoName`, `readFile`, `readTextFile`, `readFileRange`, `fileSize`, `readFileInto`, `readFileRangeInto`, `writeFile`, `writeFileRange`, `appendFile`, `writeTextFile`, `appendTextFile`, `listDir`, `pathKind`, `pathExists`; `Buf` *(re, std:buffer)* |
 | `std:hash` | SHA-256, HMAC-SHA-256, a fast non-cryptographic 64-bit hash, constant-time comparison | `Sha256` *(type and constructor)*, `update`, `digest`, `sha256`, `hmacSha256`, `constantTimeEquals`, `xxh64` |
-| `std:idtable` | a table keyed by small non-negative ids | `IdTable` *(type and constructor)*, `get`, `has`, `set`, `delete`, `ids` |
 | `std:json` | RFC 8259 JSON as a VL value tree | `Json`, `JsonError` *(types)*, `toJson`, `parseJson` |
 | `std:math` | deterministic trig, length, exp, log and pow, equal on every host | `PI`, `PI_F32`, `INFINITY`, `INFINITY_F32`, `NAN`, `NAN_F32`; `hypot`, `atan2`, `atan`, `asin`, `acos`, `sin`, `cos`, `exp`, `log`, `pow`, each as an `F64` and an `F32` variant |
 | `std:process` | running another program, and ending this one | `ProcessOutput` *(type)*, `runProgram`, `exit`; `EACCES`, `EINVAL`, `ENOENT`, `EPERM`, `IoError`, `errnoName` *(re, std:fs)* |
 | `std:random` | a seedable SplitMix64 generator, and bytes from the system's entropy source | `Rng` *(type and constructor)*, `nextI64`, `nextBelow`, `nextF64`, `randomBytes` |
-| `std:seed` | a smoke module for `std:` resolution | `stdSmoke` |
 | `std:simd` | 128-bit vectors: four f32 lanes, or 16 u8, 8 u16, 8 i16 or 4 i32 lanes | `F32x4`, `U8x16`, `U16x8`, `I16x8`, `I32x4`, `Mask32x4`, `Mask8x16`, `Mask16x8`, `Lane4` *(types)*; shape-suffixed `splatF32`/`splatU8`/`splatU16`/`splatI16`/`splatI32`, `f32x4`, `load<Shape>`, `store<Shape>`; methods keyed on the receiver's shape (receiver overloading): `add`, `sub`, `min`, `max`, `lt`, `le`, `gt`, `ge`, `eq`, `ne`, `select(m, other)`, `and`, `or`, `xor`, `andNot`, plus `addSat`/`subSat` on the integer shapes, `mul`, `div`, `abs`, `sqrt`, `reduceAdd`, `lane`, `withLane`, `dot`, `cross`, `normalize` on `F32x4`, `widenLow`/`widenHigh`, `narrowSatToU8x16`/`narrowSatToI16x8`/`narrowSatToU16x8`, and `not`, `anyTrue`, `allTrue`, `bitmask` on the masks; getters `x`, `y`, `z`, `w` |
 | `std:str` | string operations the core does not have | `startsWith`, `endsWith`, `lastIndexOf`, `split`, `join`, `replace`, `replaceAll`, `trimStart`, `trimEnd`, `trim`, `repeat`, `padStart`, `padEnd`, `toUpperAscii`, `toLowerAscii`, `toUpperLatin1`, `backwards`, `codePoints`, `indexOfFrom`, `startsWithAt`, `isAsciiSpace`, `isAsciiDigit`, `isAsciiAlpha`, `isAsciiAlnum`, `isAsciiHexDigit` |
 | `std:test` | the in-language test surface, driven by `vl test` | `CallerLoc` *(type)*, `describe`, `it`, `itSkip`, `beforeEach`, `afterEach`, `expect`, `not`, `toEqual`, `toBeCloseTo`, `toBeTrue`, `toBeFalse`, `fail`, `done`; `vltCount`, `vltNameLen`, `vltNameAt`, `vltSkipped`, `vltRun`, `vltFailLen`, `vltFailAt` |
@@ -187,8 +185,7 @@ print(split("a b", " ").length)   // prints 2
 ```
 
 > Open question (Q14): whether the `std:test` exports its header calls "the runner's
-> protocol, not part of the authoring surface" (`vlt*`) and `std:seed`'s `stdSmoke`, which
-> its header says "can be retired", are promised std surface.
+> protocol, not part of the authoring surface" (`vlt*`) are promised std surface.
 
 > Open question (Q15): whether std keeps two spellings of one operation: `std:fmt`'s
 > `padLeft` beside `std:str`'s `padStart`, and `std:fmt`'s re-exports of `split`, `join`

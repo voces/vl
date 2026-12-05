@@ -4,13 +4,18 @@
 import type { VLDiagnostic } from "../../../compiler/diagnostics.ts";
 import type { TypeInlayHint } from "../../../lsp/src/typeFeatures.ts";
 
-/** A file at a commit, or a fence (no commit; checked as today's VL against the seed's std). */
+/**
+ * A file at a commit, or a fence (no commit; checked as today's VL against the seed's std).
+ * `openPr` marks an open PR's head, which is checked as today's VL: it merges into current master.
+ */
 export type Ctx =
-  | { kind: "file"; owner: string; repo: string; sha: string; path: string }
+  | { kind: "file"; owner: string; repo: string; sha: string; path: string; openPr?: boolean }
   | { kind: "snippet"; id: string };
 
 export type Request =
   | { op: "resolve"; owner: string; repo: string; refAndPath: string; hint?: Hint }
+  | { op: "pull"; owner: string; repo: string; number: number }
+  | { op: "source"; ctx: Ctx }
   | { op: "analyze"; ctx: Ctx; source: string }
   | { op: "hover"; ctx: Ctx; source: string; line: number; character: number }
   | { op: "definition"; ctx: Ctx; source: string; line: number; character: number };
@@ -19,6 +24,9 @@ export type Request =
 export type Hint = { oid: string; path: string };
 
 export type Resolved = { sha: string; path: string } | null;
+
+/** A pull request's head: the repository it lives in (a fork, perhaps) and its commit. */
+export type PullHead = { owner: string; repo: string; sha: string; open: boolean } | null;
 
 /** `note` says which compiler checked; `diagnostics` is empty when the commit predates it. */
 export type Analysis = {

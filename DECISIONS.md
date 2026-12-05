@@ -9361,6 +9361,17 @@ shared id space, deletes 2,000 behind, 32 lookups per insert, `-O`): with a reco
 (11.3–13.7 against 13.4–19.2), because `(i32 | null)[]` boxes every element; the tier-1 niche
 above is what would close that.
 
+**Owner amendment (2026-12-05): `std:idtable` is retired.** The owner: "idtable seems too
+particular to me to be in std when it doesn't really offer anything new". The clause "the dense
+int-keyed table is a named, consumer-chosen type" is withdrawn. The dense table is now a recipe
+on the cost page, a `(V | null)[]` written as user code.
+
+**Consequence for tier 3 (coordinator, 2026-12-05).** A dense mode inside `{[i32]: V}` no
+longer needs `IdTable` to exist. It still needs the `vl run --stats` observable and a trigger
+named in `docs/guide/costs.md`, and every other tier-3 condition still holds. The alternative
+reading, that the condition can no longer be met, was not taken: the recipe offers the same
+representation as user code.
+
 ## A tree of integer literals takes a 64-bit destination's width, and a literal shift count must be below the operand's (2026-09-26) — D2709, D2710
 
 **The rule.** A bare literal already takes its destination's type: `const x: i64 = 5` stores 5
@@ -14650,7 +14661,7 @@ Conditions:
    fnrep-design §2.7 R2a arm whose hold count is already 0, in §2.7 order. Then R2b, R2c, R2d,
    then R3, then R4. R3 waits until no class it decides is held (after R2d); fnrep-design §4 is
    corrected to say so.
-3. `$VL_TEST_FNREP_FAULT=6` (the off switch) and `scripts/fnrep-flip-check.sh` stay until R3: while
+3. `$VL_TEST_FNREP_FAULT=6` (the off switch; `$VL_TEST_FAULT=fnrep=6` since V1a) and `scripts/fnrep-flip-check.sh` stay until R3: while
    R2b–R2d delete arms, the on/off A/B is the bisect tool. The R3 PR deletes them.
 4. The 19 late tag rows the re-type marks (`fnTagMarkSwap`, a decision the override makes late by
    design) join the price. They are counted only by the `fnrep` re-type ratchet (baseline 19, may
@@ -14927,3 +14938,23 @@ check's freshness question all read it; storage stays FNREP's emit-time decision
 
 **Ruled by** the coordinator (2026-12-04, amended 2026-12-05 on the architecture review). The
 owner may overrule.
+
+## An empty list has no type in a union with more than one list member (coordinator ruled, 2026-12-04) — ISSUES-7
+
+`vl check` refuses an empty list delivered into a union with more than one list member:
+`const v: i32[] | string[] = []`, and the same `[]` at a return, an argument, an assignment, a
+push, a map store, a record field, a list element, a nested list, or an `if` whose arms are all
+empty. The refusal names the union and asks for a binding annotated with the member.
+
+- Why: the literal names no member, and before this the checker and the oracle both built it as
+  the union's first list member. Unions are sets, so declaration order must not change a
+  program's behaviour.
+- What stays accepted: a union with one list member (`i32[] | string`); a join whose other arm
+  fixes the element (`if c { [] } else { [""] }`); an annotated binding delivered later.
+- Where: the pick is `constrainEmptyD`'s list-into-union arm. It reports each such union to
+  `constrainEmptyExpr`, which refuses at the delivery's node, so every delivery position is
+  covered by one check rather than one per spelling.
+- Not covered: an empty map or set in a union with more than one map or set member, which still
+  takes the first. It is the same question, and is left to a ruling of its own.
+
+**Ruled by** the coordinator (2026-12-04). The owner may overrule.

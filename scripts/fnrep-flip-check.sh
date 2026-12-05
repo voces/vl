@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # FNREP R2a's override, held honest beside the legacy decision (coordinator ruling (c), 2026-12-01):
-# every `@run` program under tests/cases runs twice on one seed, once with `$VL_TEST_FNREP_FAULT=6`
-# (the override off, whatever the build's default) and once with `$VL_TEST_FNREP_FAULT=1` (on), and
+# every `@run` program under tests/cases runs twice on one seed, once with `$VL_TEST_FAULT=fnrep=6`
+# (the override off, whatever the build's default) and once with `$VL_TEST_FAULT=fnrep=1` (on), and
 # any difference in output or exit code fails,
 # a verifier rule 11 or call-type assert hit among them. The rows it prints are the programs that
 # differ, with the first line the override's run wrote.
@@ -26,9 +26,9 @@ trap 'rm -rf "$OUT"' EXIT
 # trap's message and the exit code are compared, its frames are not.
 one() {
   local f=$1 a b
-  a=$({ VL_NO_CACHE=1 VL_TEST_FNREP_FAULT=6 timeout 120 "$VL" run --compiler "$SEED" "$f" 2>&1; echo "rc=$?"; } \
+  a=$({ VL_NO_CACHE=1 VL_TEST_FAULT=fnrep=6 timeout 120 "$VL" run --compiler "$SEED" "$f" 2>&1; echo "rc=$?"; } \
     | sed -E '/^ *[0-9]+: +0x[0-9a-f]+ - /d')
-  b=$({ VL_NO_CACHE=1 VL_TEST_FNREP_FAULT=1 timeout 120 "$VL" run --compiler "$SEED" "$f" 2>&1; echo "rc=$?"; } \
+  b=$({ VL_NO_CACHE=1 VL_TEST_FAULT=fnrep=1 timeout 120 "$VL" run --compiler "$SEED" "$f" 2>&1; echo "rc=$?"; } \
     | sed -E '/^ *[0-9]+: +0x[0-9a-f]+ - /d')
   if [ "$a" != "$b" ]; then
     printf 'DIFF %s :: %s\n' "$f" "$(printf '%s\n' "$b" | grep -v '^ *[0-9]*: \|^ *at ' | head -2 | tr '\n' ' ')"
@@ -47,13 +47,13 @@ function both(g: (i32) => i32, x: i32) { print(g(x)) }
 both(note, 4)
 both(inc, 4)
 VL
-if VL_NO_CACHE=1 VL_TEST_FNREP_FAULT=3 "$VL" run --compiler "$SEED" "$OUT/control.vl" > /dev/null 2>&1; then
+if VL_NO_CACHE=1 VL_TEST_FAULT=fnrep=3 "$VL" run --compiler "$SEED" "$OUT/control.vl" > /dev/null 2>&1; then
   echo "fnrep flip check: the control ran under fault 3; the knob is not honoured, nothing measured"
   exit 2
 fi
 # The off switch's control: fault 6 must run the same program, which a seed taking 6 for one of
 # the arm faults would refuse.
-if ! VL_NO_CACHE=1 VL_TEST_FNREP_FAULT=6 "$VL" run --compiler "$SEED" "$OUT/control.vl" > /dev/null 2>&1; then
+if ! VL_NO_CACHE=1 VL_TEST_FAULT=fnrep=6 "$VL" run --compiler "$SEED" "$OUT/control.vl" > /dev/null 2>&1; then
   echo "fnrep flip check: the control failed under fault 6; the off switch is not honoured"
   exit 2
 fi
@@ -92,7 +92,7 @@ if [ -f "$ALLOW" ]; then
       continue
     fi
     want=$(sed -n 's|^// @log ||p' "$prog")
-    got=$(VL_NO_CACHE=1 VL_TEST_FNREP_FAULT=1 timeout 120 "$VL" run --compiler "$SEED" "$prog" 2>&1) || true
+    got=$(VL_NO_CACHE=1 VL_TEST_FAULT=fnrep=1 timeout 120 "$VL" run --compiler "$SEED" "$prog" 2>&1) || true
     if [ "$got" != "$want" ]; then
       echo "flip-allow: $id $prog: the override's output is not the program's @log lines"
       bad=$((bad + 1))

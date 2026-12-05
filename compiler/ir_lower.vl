@@ -13,13 +13,15 @@ import { mapShapeOfTyPeeled } from "./emit_union_atoms"
 // shape it cannot lower is a named miss, never a guess. It writes through the plain byte writers
 // into its own buffer and leaves the emitter's state as found.
 import { irEffectPure, irRhsEffect } from "./ir_effect"
-import { fnEnvIdxOf, readNarrowedBoxToNull } from "./emit_capture_frames"
 import {
-  heapFits,
-  recIsVariant,
-  valtypeFits,
-  valtypeHeapIdx,
-} from "./ir_verify"
+  STK_AT_USE,
+  STK_LOCAL,
+  STK_NONE,
+  STK_STACK,
+  stackifyShadow,
+} from "./ir_stackify"
+import { fnEnvIdxOf, readNarrowedBoxToNull } from "./emit_capture_frames"
+import { heapFits, recIsVariant, valtypeHeapIdx } from "./ir_verify"
 import { rlSlotOfTyOrTwin } from "./emit_shape_rows"
 import {
   cloRetValSlot,
@@ -515,6 +517,7 @@ import {
   callRefStash,
   cloCellReaches,
   closureEqTail,
+  cmMapTy,
   coalAtomStrClose,
   coalAtomStrOpen,
   coalAtomStrReserve,
@@ -655,7 +658,6 @@ import {
   mapHasTail,
   mapKeysFrameOf,
   mapListStep,
-  mapNewShapeOf,
   mapPrepProbeTail,
   mapRecvIsSet,
   mapRecvKeyTail,
@@ -736,6 +738,7 @@ import {
   printStrTail,
   printUnionTail,
   promoSlotIn,
+  pushMapRef,
   recCopyPureEmit,
   refArrayUnionUnboxTail,
   sFieldStorageSlot,
@@ -881,14 +884,10 @@ import {
 } from "./emit_plan_list"
 import {
   emitFail,
-  fbLastHeapHere,
   fbOpenIf,
   fbRefNullValtype,
-  fbRefValtype,
   fbValtype,
   fbValtypeNullable,
-  mapTypeIdxOf,
-  noteLastHeap,
 } from "./emit_bytes"
 import {
   EmptyFitArmsPlan,
@@ -1030,8 +1029,10 @@ import {
   gConstExprEmit,
   gHelpF64Rem,
   gIrShadow,
+  gMapDeletes,
   gTestClaimRefusal,
   globalStmts,
+  ia64Ty,
   liKinds,
   listIdxScratchBase,
   localIsRef,
@@ -1041,7 +1042,6 @@ import {
   loopContDepth,
   loopContLabel,
   rlWrapIdx,
-  sFieldCount,
   sHeapIdx,
   sTy,
   uBoxIdx,
@@ -1193,6 +1193,7 @@ export function irLPlanRetry(why: string) {
 // changes anything (`retryPending`), the compiler faults with `fault`.
 function retryOrFault(fault: string) {
   if lwMiss != "" { return 0 }
+  lwRetryWhy = fault
   lwMiss = "stack-order retry"
   localRun()
   if !retryPending() {
@@ -1329,6 +1330,19 @@ function lwRowCheck(sub: i32, sup: i32, who: string) {
   return 0
 }
 
+// Where each temp of `f` waited in the lowering just done (`stackifyMarks`' marks).
+function lwTempMarks(f: IrFn): i32[] {
+  const out: i32[] = []
+  let v = 0
+  while v < f.irVars.length {
+    out.push(
+      if f.irVars[v].vKind != "temp" { STK_NONE } else if tempSlotOf(v) >= 0 { STK_LOCAL } else if v < lwStackVal.length && lwStackVal[v] { STK_STACK } else { STK_AT_USE },
+    )
+    v = v + 1
+  }
+  return out
+}
+
 // The `row fit` rows lowering has noted since the last take: a row a plan chose that the IR rep
 // it lays out does not hold.
 let lwRowFits: string[] = []
@@ -1460,20 +1474,6 @@ function lwSlotHeapAt(slot: i32): i32 {
 // By temp, the heap type its producer built it at (`lwRowBuilt`), else -1 (`irLowerTempBuilt`).
 let lwTempBuilt: i32[] = []
 
-// By temp, the heap type its writer leaves where its rep need not name it (D18077), else -1: a
-// `Map()` / `Set()` construction's map struct, a plain struct field read's declared field row.
-let lwTempLeft: i32[] = []
-
-// Notes heap type `heap` as the one the open temp's writer leaves.
-function tempLeftNote(heap: i32) {
-  const n = lwBuildDst.length
-  const t = if n > 0 { lwBuildDst[n - 1] } else { -1 }
-  if t < 0 { return 0 }
-  while lwTempLeft.length <= t { lwTempLeft.push(-1) }
-  lwTempLeft[t] = heap
-  return 0
-}
-
 // The heap type temp `v`'s producer built it at, or -1 where no row reader chose one.
 export function irLowerTempBuilt(v: i32): i32 { return i32At(lwTempBuilt, v) }
 
@@ -1589,11 +1589,6 @@ function lwRowJoinCheck(rj: RefJoin, nul: boolean, t: i32, who: string) {
   if t >= 0 && isTemp(t) {
     while lwTempBuilt.length <= t { lwTempBuilt.push(-1) }
     lwTempBuilt[t] = h
-  }
-  // Any out's local holds the join's value at the block's heap (D18077).
-  if t >= 0 && h >= 0 {
-    while lwTempLeft.length <= t { lwTempLeft.push(-1) }
-    lwTempLeft[t] = h
   }
   return h
 }
@@ -1927,6 +1922,22 @@ function escalateRun() {
 
 // Whether a try left temps a legacy tail re-derived that no earlier try kept; each is marked kept
 // for the next try. The kept set only grows, so the tries end.
+// The order miss that asked for the try being lowered again, for `$VL_IR_SHADOW`.
+let lwRetryWhy = ""
+
+// `tempsRetry`, noting in `why` under `$VL_IR_SHADOW` what each retry moves.
+function tempsRetryWhy(why: string[]): boolean {
+  const tail = lwTempSkipped.length > 0
+  const order = lwFullFresh
+  const go = tempsRetry()
+  if go && gIrShadow == 1 {
+    if order { why.push("order: " + lwRetryWhy) }
+    if tail { why.push("a legacy tail re-reads a temp") }
+  }
+  lwRetryWhy = ""
+  return go
+}
+
 function tempsRetry(): boolean {
   let fresh = false
   for v in lwTempSkipped {
@@ -2000,7 +2011,6 @@ function tempAsLocal(v: i32): boolean {
   if r is RGlobalGet && irGlobalReadMiss(r.ggSym, lwGlobalCtx) != "" {
     return false
   }
-  // The local is chosen once the writer has built the value (`tempBuiltValtype`).
   if tempNoLocal(v) { return false }
   // A read of a variable no slot holds yet (a staged `is` receiver's, mapped by `isStaged`) waits
   // for its owner on the stack.
@@ -2072,7 +2082,7 @@ function tempNoLocal(v: i32): boolean {
 // The local temp `v` would take, else -1.
 function tempSlotFor(v: i32): i32 {
   if tempNoLocal(v) { return -1 }
-  const vt = tempBuiltValtype(v, tempRepValtype(v))
+  const vt = tempRepValtype(v)
   if vt.length == 0 { return -1 }
   const tag = tempTagFor(vt)
   while lwTempTagOf.length <= v {
@@ -2093,133 +2103,7 @@ function tempRepValtype(v: i32): u8[] {
   // the string its type's rep names.
   const rr = repNodeAt(lw.irVars[v].vRep)
   if rr is RAtom { return [127] }
-  if rr is RRaw && rr.rwHeap >= 0 { return builtValtype([0x63], rr.rwHeap) }
   return repLocalValtype(lw.irVars[v].vRep, lw.irVars[v].vTy)
-}
-
-// Rep valtype `vt`, at the heap type temp `v`'s producer built it at where that does not fit
-// `vt`'s (`irLowerTempBuilt`): the local holds what the writer left, as the stack would. It works
-// around a rep naming another row than the one built (D18077).
-function tempBuiltValtype(v: i32, vt: u8[]): u8[] {
-  const h0 = i32At(lwTempLeft, v)
-  const h1 = if h0 >= 0 { h0 } else { irLowerTempBuilt(v) }
-  const h = if h1 >= 0 { h1 } else { tempTwinFieldHeap(v, vt) }
-  // A map held at another map struct than its type's base: what its source holds.
-  const mv = if h < 0 { tempMapSourceValtype(v) } else { [] }
-  if mv.length > 0 && !valtypeFits(vt, mv) { return mv }
-  if h < 0 || vt.length < 2 || valtypeFits(vt, builtValtype(vt, h)) {
-    return vt
-  }
-  return builtValtype(vt, h)
-}
-
-// For map temp `v`, the valtype its writer leaves (D18077): a retag's operand's local, a direct
-// call's declared result; empty for any other temp.
-function tempMapSourceValtype(v: i32): u8[] {
-  if v < 0 || v >= lw.irVars.length { return [] }
-  const k = repOfTy(lw.irVars[v].vTy).rdKind
-  if k != "map" && k != "nulmap" { return [] }
-  const rv = retagSourceValtype(tempRhs(v))
-  return if rv.length > 0 { rv } else { callResultValtype(tempRhs(v)) }
-}
-
-// A retag's operand's local valtype; empty for any other right-hand side.
-function retagSourceValtype(r: Rhs): u8[] {
-  return if r is RRetag && r.rgV is OVar { varLocalValtype(r.rgV.ov) } else { [] }
-}
-
-// A direct call's declared result valtype; empty for any other right-hand side.
-function callResultValtype(r: Rhs): u8[] {
-  return if r is RCall { calleeResultValtype(r.caCallee) } else { [] }
-}
-
-// The valtype variable `u`'s value is held at: a temp's local, a variable's declared local.
-function varLocalValtype(u: i32): u8[] {
-  if u < 0 || u >= lw.irVars.length { return [] }
-  if tempSlotOf(u) >= 0 && u < lwTempVtOf.length { return lwTempVtOf[u] }
-  if isTemp(u) { return [] }
-  const s = varSlot(u)
-  return if s >= 0 { irSlotValtype(s) } else { [] }
-}
-
-// The valtype function `ti` declares its result at (`fRetKind`, `cloRetValSlot`), for a map
-// result; empty for any other.
-function calleeResultValtype(ti: i32): u8[] {
-  if (
-    ti < 0
-    || ti >= fRetVoid.length
-    || ti >= fRetKind.length
-    || fRetVoid[ti] == 1
-  ) {
-    return []
-  }
-  const k = fRetKind[ti]
-  if k != "map" && k != "nulmap" { return [] }
-  const out: u8[] = []
-  const p = wTarget(out)
-  fbValtype(k, cloRetValSlot(ti))
-  wTarget(p)
-  return out
-}
-
-// For field read temp `v`, the struct row its value is stored at (`structIndexOfExpr`) where that
-// row is a layout twin of the row rep valtype `vt` names, the twin D18077 lets a rep name; else -1.
-function tempTwinFieldHeap(v: i32, vt: u8[]): i32 {
-  const r = tempRhs(v)
-  if !(r is RGetField) { return -1 }
-  // The value is the read's own result, so no operand is compared.
-  const si = lwRowStructOfExpr(r.gfAt, lw.irAt, lwNoOpnd())
-  const rh = valtypeHeapIdx(vt)
-  if si < 0 || rh < 0 { return -1 }
-  let ri = 0
-  while ri < sHeapIdx.length && sHeapIdx[ri] != rh { ri = ri + 1 }
-  if ri >= sHeapIdx.length || !rowsLayoutSame(si, ri) { return -1 }
-  return structHeapOf(si)
-}
-
-// Whether struct rows `i` and `j` lay out their fields alike: count and storage kind (a map
-// field's shape may differ, the key D18077 lets a rep merge).
-function rowsLayoutSame(i: i32, j: i32): boolean {
-  if i == j || i >= sFieldCount.length || j >= sFieldCount.length {
-    return false
-  }
-  if sFieldCount[i] != sFieldCount[j] { return false }
-  let k = 0
-  while k < sFieldCount[i] {
-    if (
-      fieldRowStorageKind(sFieldFlatRow(i, k))
-      != fieldRowStorageKind(sFieldFlatRow(j, k))
-    ) {
-      return false
-    }
-    k = k + 1
-  }
-  return true
-}
-
-// The struct row function `ti` declares its result at, a closure signature's included (its result
-// is the same row); -1 for any other result.
-function calleeStructRetHeap(ti: i32): i32 {
-  if (
-    ti < 0
-    || ti >= fRetKind.length
-    || ti >= fRetVoid.length
-    || fRetVoid[ti] == 1
-  ) {
-    return -1
-  }
-  const k = fRetKind[ti]
-  if k != "struct" && k != "nulstruct" { return -1 }
-  return lwKindHeap(k, cloRetValSlot(ti))
-}
-
-// Heap type `h` at reference valtype `vt`'s nullability.
-function builtValtype(vt: u8[], h: i32): u8[] {
-  const out: u8[] = []
-  const p = wTarget(out)
-  if vt[0] == 0x64 { fbRefValtype(h) } else { fbRefNullValtype(h) }
-  wTarget(p)
-  return out
 }
 
 // A holder tag for a temp local of valtype `vt`: one a read already freed, else a new one. A tag
@@ -2620,11 +2504,6 @@ function call(c: RCall, tail: boolean) {
     fbReturnCall(fnIdx(c.caCallee))
   } else {
     fbCall(fnIdx(c.caCallee))
-    // The call leaves its callee's declared result row (D18077).
-    if c.caWb.length == 0 {
-      const rh = calleeStructRetHeap(c.caCallee)
-      if rh >= 0 { noteLastHeap(rh) }
-    }
     let j = c.caWb.length - 1
     while j >= 0 {
       const w = varSlot(c.caWb[j])
@@ -2637,19 +2516,26 @@ function call(c: RCall, tail: boolean) {
   return 0
 }
 
-// The slot and depth each `RCallRefHead` written and not yet read left for its `RCallRef`; heads
-// nest as their calls do.
+// The slot and depth each `RCallRefHead` written and not yet read left for its `RCallRef`, by the
+// head's temp: a call's arguments may hold calls whose heads are written after its own.
 let lwHeadSlot: i32[] = []
 let lwHeadDepth: i32[] = []
 
 // `RCallRefHead`: the closure, its stash and its env, as `callRef` writes them before its arguments.
 function callRefHead(r: RCallRefHead) {
+  const n = lwBuildDst.length
+  const v = if n > 0 { lwBuildDst[n - 1] } else { -1 }
+  if v < 0 { return irLMiss("call_ref head") }
   irLOpnd(r.chFn)
   const d = callRefDepth
   const s = callRefStash()
   callRefEnvOpen(s, d)
-  lwHeadSlot.push(s)
-  lwHeadDepth.push(d)
+  while lwHeadSlot.length <= v {
+    lwHeadSlot.push(-1)
+    lwHeadDepth.push(-1)
+  }
+  lwHeadSlot[v] = s
+  lwHeadDepth[v] = d
   return 0
 }
 
@@ -2659,8 +2545,10 @@ function callRefHead(r: RCallRefHead) {
 function callRef(r: RCallRef, tail: boolean) {
   irLOpnd(r.crFn)
   // A staged head wrote the callee, stash and env already, and left its slot and depth.
-  const d = if r.crHead { lwHeadDepth.pop() ?? -1 } else { callRefDepth }
-  const s = if r.crHead { lwHeadSlot.pop() ?? -1 } else { callRefStash() }
+  const h = if r.crHead && r.crFn is OVar { r.crFn.ov } else { -1 }
+  const known = h >= 0 && h < lwHeadSlot.length
+  const d = if !r.crHead { callRefDepth } else if known { lwHeadDepth[h] } else { -1 }
+  const s = if !r.crHead { callRefStash() } else if known { lwHeadSlot[h] } else { -1 }
   if s < 0 || d < 0 { return irLMiss("call_ref head") }
   if !r.crHead { callRefEnvOpen(s, d) }
   for a in r.crArgs { irLOpnd(a) }
@@ -2725,7 +2613,13 @@ function rhs(r: Rhs, tail: boolean) {
       irLOpnd(r.nuV)
       const bs = numUnionStashTail(true, -1, key)
       numUnionStashLeave()
-      numUnionConvertTail(r.nuAt, r.nuTo, lw.irAt, bs)
+      // Legacy's kinds number `i32` 0 where the IR's number it 1 (`numKindOf`).
+      numUnionConvertTail(
+        r.nuAt,
+        if r.nuTo == 1 { 0 } else { r.nuTo },
+        lw.irAt,
+        bs,
+      )
     }
     RNumIntr => {
       for a in r.nxArgs { irLOpnd(a) }
@@ -3022,7 +2916,6 @@ function rhs(r: Rhs, tail: boolean) {
     RMapNew => {
       leaf()
       emitMapNew(r.mnAt, lw.irAt)
-      tempLeftNote(mapTypeIdxOf(mapNewShapeOf(r.mnAt, lw.irAt)))
     }
     RRawOp => rawOp(r)
     RRel => {
@@ -3310,13 +3203,6 @@ function makeRecStashFields(r: RMakeRec, row: i32, variant: boolean) {
     fbLocalGet(s)
   }
   return if variant { variantStructNewTail(row) } else { objStructNewTail(row) }
-}
-
-// The struct row field `fi` of row `row` is declared at, for a field stored as a struct; else -1.
-function fieldRowHeap(row: i32, fi: i32): i32 {
-  const k = fieldRowStorageKind(sFieldFlatRow(row, fi))
-  if k != "struct" && k != "nulstruct" { return -1 }
-  return structHeapOf(sFieldStorageSlot(row, fi))
 }
 
 // The slot `objOrderStashSlot` opens for layout position `fi` of record row `row`.
@@ -4406,9 +4292,7 @@ function getField(r: RGetField) {
     if v is OVar && !memRecvOwesNonNull(r.gfAt, lw.irAt) { lwNnElideV = v.ov }
     irLOpnd(r.gfV)
     lwNnElideV = -1
-    const rc = nnElideDone(structFieldRead(rsi, ridx, r.gfAt))
-    tempLeftNote(fieldRowHeap(rsi, ridx))
-    return rc
+    return nnElideDone(structFieldRead(rsi, ridx, r.gfAt))
   }
   // A read the builder built at its storage has its shape there.
   const sm = if r.gfStored { storageReadEnter(r.gfAt) } else { storageReadEnter(-1) }
@@ -6085,12 +5969,25 @@ function mapDelete(r: RMapDelete) {
   return mapDeleteTail()
 }
 
-// `RMapClear`: the global, its recovery and the op context, then legacy's reset in place.
+// `RMapClear`: the global, its recovery and the op context, then legacy's reset in place. With
+// entry sequences, each is reset to -1 (no entry's), so a walk whose cursor stands past the new
+// count resyncs (`emitForInMapResync`) and visits the entries inserted after the clear.
 function mapClear(r: RMapClear) {
   if !mapGlobalPlain(r.mcSym, "clear") { return 0 }
   mapRecvRead(r.mcSym, r.mcNonNull, r.mcLoc)
   mapRecvRefTail(r.mcRecv, lw.irAt)
-  return mapClearTail(mapRecvShapeOf(r.mcRecv, lw.irAt))
+  const rc = mapClearTail(mapRecvShapeOf(r.mcRecv, lw.irAt))
+  if gMapDeletes {
+    pushMapRef()
+    fbStructGet(cmMapTy(), 7) // seqs
+    fbI32Const(0)
+    fbI64Const(-1, -1)
+    pushMapRef()
+    fbStructGet(cmMapTy(), 7)
+    fbArrayLen()
+    fbArrayFill(ia64Ty())
+  }
+  return rc
 }
 
 // `RMapSet`: the global, its recovery, the key and the op context, then the value and legacy's
@@ -6892,7 +6789,7 @@ function payReadsAfterHeadAt(v: Opnd, seen: i32[]): boolean {
 function boxHeadPushes(a: HoleBoxArm): boolean {
   return match a {
     "atom" | "atomAsStr" | "atomList" | "rec" | "obj" | "recCopy" | "narrowBox" | "refList" | "armLit" | "map" | "nulMap" | "clo" => true
-    "null" | "lit" | "pass" | "memberBox" | "atomStr" | "nulNiche" | "nulBool" | "mapScalar" | "mapBox" | "retag" | "wideRetag" | "numRebox" | "ladder" => false
+    "null" | "lit" | "pass" | "memberBox" | "atomStr" | "nulNiche" | "nulBool" | "mapScalar" | "mapBox" | "retag" | "wideRetag" | "numRebox" | "recRep" | "ladder" => false
   }
 }
 
@@ -7197,10 +7094,12 @@ function body(b0: i32[], tail0: boolean, out0: i32, keepTop: boolean): i32[] {
         lwStackStmt = !lwMarked
           || id < lwStackStmtAt.length && lwStackStmtAt[id]
         lwCurNode = id
+        const wasAt = inlStmtEnter(id)
         const k = ifOpen(id, pending, tl)
         if k == IF_NOT {
           node(id, pending, tl, if i == b.length - 1 { fo[top] } else { -1 })
         }
+        lw.irAt = wasAt
         lwStackStmt = false
         if k == IF_ELSE || k == IF_VALUED {
           const n = lw.irNodes[id]
@@ -7241,13 +7140,26 @@ function body(b0: i32[], tail0: boolean, out0: i32, keepTop: boolean): i32[] {
         && lwStackStmtAt[ifId]
         && !stmtLocal(ifId)
       lwCurNode = ifId
+      const wasAt = inlStmtEnter(ifId)
       ifClose(ifId, k, fp[top - 1])
+      lw.irAt = wasAt
       lwStackStmt = false
       spanClose(ifId)
       fi[top - 1] = fi[top - 1] + 1
     }
   }
   return p0
+}
+
+// Sets the function index statement `id` lowers under, a copied statement's callee's, and answers
+// the index it replaced.
+function inlStmtEnter(id: i32): i32 {
+  const was = lw.irAt
+  if lw.irInlOwn >= 0 {
+    const at = lw.irInlStmt[id] ?? -1
+    if at >= 0 { lw.irAt = at }
+  }
+  return was
 }
 
 // Whether node `i` of `b` is a void call a valueless `return` follows, so the call returns.
@@ -8110,9 +8022,6 @@ function tempRhsWrite(v: i32) {
   lwBuildDst.push(v)
   lwBuiltNow.push(-1)
   const rc = tempRhsWriteAt(v)
-  // A writer ending in a `struct.new` / `ref.cast` leaves that heap type (D18077).
-  const last = fbLastHeapHere()
-  if last >= 0 { tempLeftNote(last) }
   lwBuildDst.pop()
   const built = lwBuiltNow.pop() ?? -1
   if v >= 0 {
@@ -9268,7 +9177,6 @@ function lwReset(f: IrFn, ctx: GlobalCtx, buf: u8[]) {
   lwBuildDst = []
   lwBuiltNow = []
   lwTempBuilt = []
-  lwTempLeft = []
   lwStackStmt = false
   lwCurNode = -1
   lwVarHeaps = []
@@ -9368,7 +9276,6 @@ type LwFrame = {
   lfBuildDst: i32[],
   lfBuiltNow: i32[],
   lfTempBuilt: i32[],
-  lfTempLeft: i32[],
   lfVarHeaps: i32[],
   lfRepHeaps: {[i32]: {[i32]: i32}},
   lfSlotHeaps: i32[],
@@ -9421,7 +9328,6 @@ function lwSave(): LwFrame {
     lfBuildDst: lwBuildDst,
     lfBuiltNow: lwBuiltNow,
     lfTempBuilt: lwTempBuilt,
-    lfTempLeft: lwTempLeft,
     lfVarHeaps: lwVarHeaps,
     lfRepHeaps: lwRepHeaps,
     lfSlotHeaps: lwSlotHeaps,
@@ -9475,7 +9381,6 @@ function lwRestore(f: LwFrame) {
   lwBuildDst = f.lfBuildDst
   lwBuiltNow = f.lfBuiltNow
   lwTempBuilt = f.lfTempBuilt
-  lwTempLeft = f.lfTempLeft
   lwVarHeaps = f.lfVarHeaps
   lwRepHeaps = f.lfRepHeaps
   lwSlotHeaps = f.lfSlotHeaps
@@ -9622,13 +9527,20 @@ export function irLowerClaim(
   lwMarked = false
   lwFullFresh = false
   let got = entry(f, ctx)
-  while tempsRetry() {
+  let tries = 1
+  const why: string[] = []
+  while tempsRetryWhy(why) {
     if lwMarked { markStackStmts(f) }
     while dfeCallee.length > callees0 { dfeCallee.pop() }
     fbResetLazyFrame()
     got = entry(f, ctx)
+    tries = tries + 1
   }
   lwTempKept = []
+  if gIrShadow == 1 && lwMiss == "" {
+    for r in stackifyShadow(f, lwTempMarks(f), tries) { lwRowFits.push(r) }
+    for w in why { lwRowFits.push("stackify retry: " + w) }
+  }
   if gTestClaimRefusal == 2 {
     emitFail("emitProgram: test claim refusal after the body")
   }
