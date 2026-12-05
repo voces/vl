@@ -1,7 +1,5 @@
 # Types
 
-Examples run on master `98a4ed71b`, 2026-10-11.
-
 VL is statically and structurally typed. Every value has one type that `vl check`
 knows, and there is no `dynamic` type. Annotations are never required where inference
 can decide.
@@ -134,7 +132,8 @@ print(b + 1)   // refused: operator '+' is not defined for boolean and i32
 > converts it"](../../DECISIONS.md#a-boolean-is-never-a-number-as-converts-it-owner-ruling-c-2026-09-29--d3218) (D3218).
 
 <a id="t1-7"></a>**T1.7** A `string` is UTF-8 text whose bytes a program cannot change: an index assignment is
-refused. `s.length` is its length in bytes, `s[i]` is the byte at index `i` as an `i32`,
+refused. `s.length` is its length in bytes, `s[i]` is the byte at index `i` as an `i32` (out of
+range, it traps),
 `s.slice(a, b)` is the substring of bytes `a` up to `b`, and `s.bytes()` is a fresh `u8[]` of its
 bytes. `s.cpLen()` is its length in code points; `std:str`'s `codePoints` lists them.
 
@@ -149,6 +148,11 @@ print(s.cpLen())   // prints 5
 ```vl
 let s = "abc"
 s[0] = 65   // refused: index assignment on a string: strings are immutable
+```
+
+```vl
+const s = "abc"
+print(s[5])   // traps
 ```
 
 Cost: `s.slice(a, b)` shares the string's bytes and copies none; `s.bytes()` copies them.
@@ -187,8 +191,20 @@ print(x)   // prints 0.1
 const x: f32 = 16777217   // refused: constant 16777217 is not exact at f32 — write it as a float literal to round it
 ```
 
+A float literal at `f32`, written or adopted (`[0.1, x]` with `x: f32`), rounds once to the
+nearest `f32` to its decimal value, never through `f64`.
+
+```vl
+const x: f32 = 1.000000178813934326171874999
+print(x as f64)   // prints 1.0000001192092896
+```
+
+> Status: an `f32` renders through its `f64` widening, so the first example prints
+> `0.10000000149011612` (D18496).
+
 > Ruling: [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "A literal in an f32 context is admitted when
-> f32 holds the best…".
+> f32 holds the best…", reconfirmed by the owner 2026-12-05 ("we should hold the intention
+> regardless").
 
 <a id="t2-3"></a>**T2.3** A hex, binary or octal literal is a bit pattern. In an `i32` context, a pattern
 of 32 bits or fewer is the `i32` with those bits. In an `i64` context it is the
@@ -262,7 +278,7 @@ const k: i32 = c   // refused: `c` is a float
 ```
 
 > Ruling: owner 2026-09-29 (C), [DECISIONS.md §"A literal binding takes its type from its
-> uses"](../../DECISIONS.md#a-literal-binding-takes-its-type-from-its-uses-owner-rulings-b-then-b--c-2026-09-29-a-binding-keeps-its-kind-owner-ruling-2026-12-05--d3246-plumb-pl-054pl-056) (D3246); owner 2026-09-30 (A), §"Exact constant arithmetic";
+> uses"](../../DECISIONS.md#a-literal-binding-takes-its-type-from-its-uses-owner-rulings-b-then-b--c-for-now-2026-09-29-a-binding-keeps-its-kind-owner-ruling-2026-12-05--d3246-plumb-pl-054pl-056) (D3246); owner 2026-09-30 (A), §"Exact constant arithmetic";
 > coordinator 2026-12-05, [DECISIONS.md §"OPEN-QUESTIONS batch 1: five spec questions"](../../DECISIONS.md#open-questions-batch-1-five-spec-questions-coordinator-rulings-2026-12-05), Q7 (b),
 > extending the owner's 2026-12-05 kind rule from bindings to constants; this reverses ruling
 > A's whole-number clause, and the owner may overrule. It follows Rust; Go and Zig accept a whole
@@ -272,8 +288,7 @@ const k: i32 = c   // refused: `c` is a float
 parameter, binding, field, element or return it is passed to, and every `x = e` or
 `x += e`. Operands do not retype it. The literal's spelling fixes its kind (integer or
 float) and its uses choose only its width: a use or a store widens it within its kind
-(`i32` to `i64`, `f32` to `f64`), and a binding never changes kind. A float literal that
-adopts `f32` rounds once to the nearest `f32` to the literal's decimal value. A cross-kind use converts
+(`i32` to `i64`, `f32` to `f64`), and a binding never changes kind. A cross-kind use converts
 at that use and leaves the binding's type alone. A store of the other kind is refused.
 
 ```vl
@@ -298,12 +313,16 @@ function sum(xs) {
 }
 print(sum([1, 2]))   // prints 3
 // diverges: D18493
-print(sum([1.5, 2.5]))   // refused: `t` is an integer (from `0`); write `let t = 0.0` to make it a float
+print(sum([1.5, 2.5]))   // refused: `t` is an integer (from `0`); write `let t = 0.0`, or `let t: T = 0` to follow the element type
 ```
 
+> Status: the compiler joins a float store into the binding: `let n = 1; n = 2.5` prints `2.5`,
+> and `sum([1.5, 2.5])` prints `4` (D18493).
+
 > Ruling: owner 2026-12-05, refining B′: a binding keeps its kind ([DECISIONS.md §"A literal
-> binding takes its type from its uses"](../../DECISIONS.md#a-literal-binding-takes-its-type-from-its-uses-owner-rulings-b-then-b--c-2026-09-29-a-binding-keeps-its-kind-owner-ruling-2026-12-05--d3246-plumb-pl-054pl-056), "A binding keeps its kind"); in a generic body,
-> coordinator 2026-12-05 (D16293's cross-kind case). Owner 2026-09-29 (B′ +
+> binding takes its type from its uses"](../../DECISIONS.md#a-literal-binding-takes-its-type-from-its-uses-owner-rulings-b-then-b--c-for-now-2026-09-29-a-binding-keeps-its-kind-owner-ruling-2026-12-05--d3246-plumb-pl-054pl-056), "A binding keeps its kind": "Kind comes from spelling,
+> width from uses. A binding never changes kind"); applied to generic pins by the coordinator,
+> 2026-12-05 (D16293's cross-kind case), which the owner may overrule. Owner 2026-09-29 (B′ +
 > C), same section as [T2.4](#t2-4). The owner had called the 2026-09-29 ruling
 > provisional ("for now"); the 2026-12-05 ruling settles it for `let`.
 
@@ -490,10 +509,9 @@ function f(c: boolean, a: i64, b: f64): f64 {
 > union, and operators dispatch per member"](../../DECISIONS.md#runtime-numbers-of-different-types-join-as-a-union-and-operators-dispatch-per-member-owner-ruling-2026-09-30--d3345-d3363-d3449-d3450) (D3345, D3363). Owner 2026-11-15 (lane O's spec
 > question 3): one literal-adoption rule for every join form.
 
-> Status: the compiler differs by form today, so the first two examples are refused. `if`
-> and list joins keep an integer literal beside `f32` at `i32`, a list keeps a float literal
-> beside `f32` at `f64`, and `if` and lists keep `9000000000` beside `f64` at `i64`. The
-> acceptance grid is `scripts/oracle/join-grid.ts` (4 literals × 4 types × 4 join forms).
+> Status: the refusal of a member that does not convert exactly reads "return type mismatch:
+> expected f64, got i64 | f64", with no contract or fix (D18489). The acceptance grid is
+> `scripts/oracle/join-grid.ts` (4 literals × 4 types × 4 join forms).
 
 <a id="t3-7"></a>**T3.7** A literal type, and a literal union of one base, admits exactly its base's
 operators, and the result has the base type. The exception is `==` and `!=` against a literal
@@ -514,8 +532,9 @@ const k: K = "a"
 print(k == "z")   // refused: cannot compare K with "z" — not a member of the union
 ```
 
-> Ruling: coordinator 2026-12-05; the exception is the owner's, [DECISIONS.md §"A `const`
-> literal is never compared with a literal it cannot equal"](../../DECISIONS.md#a-const-literal-is-never-compared-with-a-literal-it-cannot-equal-owner-2026-09-23--d2198) (D2198).
+> Ruling: coordinator 2026-12-05; the exception for string literals is the owner's, DECISIONS.md
+> §"A `const` literal is never compared with a literal it cannot equal" (D2198), extended to
+> numeric literal types by the coordinator, 2026-12-05.
 
 ## <a id="t4"></a>T4. Records
 
@@ -532,8 +551,8 @@ print(b.x)   // prints 1
 ```
 
 > Ruling: owner 2026-10-08 (C), D3870; [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "Structural
-> identity ignores FIELD ORDER — except for flat types", whose exception is the layout, not the
-> type: a flat type's offsets follow its field order ([T4.8](#t4-8)).
+> identity ignores FIELD ORDER — except for flat types" (owner 2026-08-19; a flat type is its
+> own type, [T4.8](#t4-8)).
 
 <a id="t4-2"></a>**T4.2** A record is a shared reference. Binding or passing it does not copy it, and a
 write through one name is seen through every other.
@@ -655,19 +674,29 @@ print(a.name)   // prints tom
 ```
 
 The narrower binding is the record itself, at the record's own type: no copy is made, and a
-declared record parameter is instantiated per concrete record. One storage has one layout, so a
-slot given records of two layouts is refused.
+declared record parameter is instantiated per concrete record. A slot given records of two
+layouts holds both: it becomes a view, with no spelling, and `is` may narrow it back to its
+concrete record.
+
+Cost: one instance of a function per concrete record type delivered to its record parameter.
+
+> Status: only option A is built: a slot given records of two layouts is refused with "an
+> existing record keeps its own record layout where it is delivered (no copy is made), and `j` is
+> given records of two layouts" (D18507).
 
 ```vl
+// diverges: D18507
 type K = { b: i32 }
 type W = { a: i32, b: i32 }
 const w: W = { a: 1, b: 2 }
 let j: K = { b: 0 }
-j = w   // refused: an existing record keeps its own record layout where it is delivered (no copy is made), and `j` is given records of two layouts
+j = w
+print(j.b)   // prints 2
 ```
 
 > Ruling: owner 2026-11-12 (A), [DECISIONS.md §"Width subtyping of an existing record: specialize
-> per concrete record"](../../DECISIONS.md#width-subtyping-of-an-existing-record-specialize-per-concrete-record-owner-ruling-a-b-later-2026-11-12--d4054) (D4054); owner 2026-11-16 (b), §"Width subtyping reaches nested fields"
+> per concrete record"](../../DECISIONS.md#width-subtyping-of-an-existing-record-specialize-per-concrete-record-owner-ruling-a-b-later-2026-11-12--d4054) (D4054), and option B, "implicit" (owner 2026-11-12, open-rulings.md
+> §width-view-implicit-or-spelled); owner 2026-11-16 (b), §"Width subtyping reaches nested fields"
 > (D3431).
 
 > Status: a top-level binding that narrows a record inside a nullable passes `vl check` and
@@ -699,7 +728,8 @@ per-record allocation.
 
 Each field's offset is the sum of the declared widths before it, in declaration order. No byte is
 inserted, so there is no padding or alignment. The size is the total, and a nested flat field is
-inlined at its own size. `P.size` is the size in bytes and `P.f` is field `f`'s offset, both `i32`.
+inlined at its own size; as a value, that field holds a shared record ([T4.2](#t4-2)). `P.size` is the
+size in bytes and `P.f` is field `f`'s offset, both `i32`.
 
 ```vl
 flat type TValue = { value: i64, tt: i32, pad: i32 }
@@ -722,36 +752,51 @@ print(loadI32(rows, 56))   // prints 7
 ```
 
 A field is `i32`, `i64`, `f32`, `f64`, a storage width (`u8`, `i8`, `u16`, `i16`, [T1.3](#t1-3)), a
-newtype over one of those, or another flat type. A `boolean`, a reference, a type parameter and a
+newtype over `i32`, `i64`, `f32` or `f64`, or another flat type. A `boolean`, a reference, a type parameter and a
 field named `size` are refused. A flat type may be declared wherever a `type` may.
 
 ```vl
 flat type B = { ok: boolean }   // refused: field 'ok' cannot be in a `flat` type: `boolean` has no declared byte width
 ```
 
-Otherwise a flat record is an ordinary record type ([T4.1](#t4-1)): its values are records, shared
-as any record is, and a field-permuted twin is the same type. Only the layout constants differ.
-This is a deliberate choice and a one-way door: making a permuted twin a different type later
-would refuse programs that compile today.
+A flat type is its own type, identified by its declaration, because its field order is its
+layout. A record of any other type, flat or not, is not delivered to it, even one with the same
+fields in the same order; an object literal builds one. An alias of a flat type ([T10.1](#t10-1))
+is the same type and has its layout constants. Its values are records, shared as any record is.
 
 ```vl
 flat type P = { x: i32, y: i32 }
-flat type Q = { y: i32, x: i32 }
-const q: Q = { y: 1, x: 2 }
-const p: P = q
+const p: P = { x: 1, y: 2 }
 function first(v: P): i32 { return v.x }
-print(p.x)        // prints 2
-print(first(q))   // prints 2
-print(P.x)        // prints 0
-print(Q.x)        // prints 4
+print(first(p))   // prints 1
+print(P.y)        // prints 4
 ```
 
-> Source: `docs/internals/flat-records-design.md` §2 (no implicit padding), §4 (`flat` adds
-> validation and constants and subtracts nothing) and §5 (`P.size`, `P.f`).
+> Status: two flat types that differ only in field order are merged into one type, so a twin is
+> delivered and a generic `T.x` through a join reads one layout for both; an alias of a flat type
+> has no layout constants (D18510).
+
+```vl
+// diverges: D18510
+flat type P = { x: i32, y: i32 }
+flat type Q = { y: i32, x: i32 }
+const q: Q = { y: 1, x: 2 }
+const p: P = q   // refused: Q is not P
+```
+
+```vl
+// diverges: D18510
+flat type Q = { y: i32, x: i32 }
+type R = Q
+print(R.x)   // prints 4
+```
+
+> Source: `docs/internals/flat-records-design.md` §2 (no implicit padding) and §5 (`P.size`,
+> `P.f`).
 
 > Ruling: owner 2026-08-19, [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "Structural identity ignores
-> FIELD ORDER — except for flat types"; coordinator 2026-12-05, reading that exception as one for
-> the layout, not for type identity (the permuted twin above).
+> FIELD ORDER — except for flat types": a permuted flat twin "must not dedup"; coordinator
+> 2026-12-05: an alias carries the layout, and a plain record is not delivered to a flat type.
 
 <a id="t4-9"></a>**T4.9** A record field may be marked read-only: `{ readonly foo: T }`. A read-only field is never
 written through that type. It is not a freeze: another type that holds the same record may still
@@ -828,7 +873,7 @@ print(q.x + 1)
 
 <a id="t5-1"></a>**T5.1** `T | null` is the type of an optional `T`. Every operator, member access and call on
 a value whose type admits `null` is refused until a test removes `null` ([narrowing.md](narrowing.md)), except
-`==`, `!=`, `===`, `!==`, `??`, `?.` and `is`.
+`==`, `!=`, `===`, `!==`, `??`, `?.`, `is`, and a cast ([expressions.md §E8.6](expressions.md#e8-6)).
 
 ```vl
 function len(s: string | null): i32 {
@@ -848,6 +893,9 @@ print(f({ x: 3 }))   // prints 3
 ```vl
 function len(s: string | null): i32 { return s.length }   // refused: member access '.length' on non-object string | null
 ```
+
+> Status: the refusal names neither `null` nor the fix (narrow with `!= null`, or use `?.` or
+> `??`) (D18508).
 
 <a id="t5-2"></a>**T5.2** `a?.f` is `null` when `a` is `null` and `a.f` otherwise. `a ?? b` is `a` when `a`
 is not `null` and `b` otherwise. `?.` guards `null` only, not other union members.
@@ -888,7 +936,9 @@ print(x)   // refused: `x` is used before it is assigned
 
 <a id="t6-1"></a>**T6.1** `T[]` is a growable list of `T`. `xs[i]` with `i` out of range traps. A list
 literal takes its element type from its elements or its context. An empty literal with
-neither has an open element type: nothing written to it fixes one, and it fits every `is T[]`.
+neither takes its element type from what is written to it. While nothing written to it fixes
+one, its element type is open (shown `never[]`), and it fits every `is T[]`. Accepting the
+unwritten empty literal is one-way: refusing it later would break `const xs = []`.
 
 ```vl
 const xs = [1, 2]
@@ -901,7 +951,14 @@ const xs = []
 print(xs.length)   // prints 0
 ```
 
-> Ruling: [DECISIONS.md §"A collection whose element nothing writes fits every `is T[]`"](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)
+```vl
+const xs = []
+xs.push(1)
+xs.push("a")   // refused: push: cannot add string to i32[]
+```
+
+> Ruling: owner 2026-11-18, [DECISIONS.md §"No default type: an empty container's element is
+> inferred from its uses"](../../DECISIONS.md#no-default-type-an-empty-containers-element-is-inferred-from-its-uses-2026-11-18--d4961-d4964-d4551) (D4961); [DECISIONS.md §"A collection whose element nothing writes fits every `is T[]`"](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)
 > (D16047) and §"An empty list nothing writes answers `is` by an open mark" (coordinator,
 > 2026-12-04, D18397).
 
@@ -1028,12 +1085,18 @@ s.add(1)
 print(s.has(1))   // prints true
 ```
 
+```vl
+const s = Set<i32>()
+print(s[0])   // refused: a Set has no index — test membership with `.has(x)`
+```
+
 <a id="t7-3"></a>**T7.3** A map key or set element may be any type `==` accepts: a primitive other than `u8` (a
 storage type, [§T1.3](#t1-3)), `boolean`, `string`, a record, a list, a map or a set, and `T | null`, when
 each part is itself a key type. A record with a function field is not a key, since `==` refuses
-it ([§T8.4](#t8-4)); nor are `void`, `never` and `v128`. Keys compare as `==` does, which has two
-consequences: a key holding NaN is inserted and never found, and a key mutated after insertion is
-lost. `-0.0` finds `0.0`'s entry.
+it ([§T8.4](#t8-4)); nor are `void`, `never` and `v128`. Keys compare as `==` does, with one exception:
+an `f64` key compares by SameValueZero, so every NaN is one key and `-0.0` finds `0.0`'s entry. A
+record key compares field by field by the same key relation, so a record holding NaN is found. A
+key mutated after insertion is lost.
 
 ```vl
 const m = Map<f64, i32>()
@@ -1042,21 +1105,26 @@ m.set(-0.0, 2)
 print(m.length)   // prints 1
 ```
 
-> Status: `string`, `i32`, `i64` and `f64` keys are built. Any other key type is refused with
-> "A boolean-keyed Map isn't supported yet" or the same sentence for its type (ROADMAP A15,
-> item 2). A bare `f64` NaN key is found again (D18506).
-
 ```vl
-// diverges: D18506
-const n = 0.0 / 0.0
-const m = Map<f64, i32>()
-m.set(n, 1)
-print(m.get(n) ?? 0)   // prints 0
+const s = Set<f64>()
+s.add(0.0 / 0.0)
+s.add(0.0 / 0.0)
+print(s.length)   // prints 1
 ```
 
+```vl
+const m = Map<u8, i32>()   // refused: `u8` is a storage type, not a value type
+```
+
+> Status: `string`, `i32`, `i64` and `f64` keys are built. Any other key type is refused with
+> "A boolean-keyed Map isn't supported yet" or the same sentence for its type (ROADMAP A15,
+> item 2).
+
 > Ruling: [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "Keys: `Map`/`Set` keys are STRUCTURAL, and
-> key-eligible = `==`-comparable", with its NaN, `-0.0` and mutated-key consequences;
-> coordinator 2026-12-05 (`T | null`, `boolean`, record and set keys; `u8` is not a key).
+> key-eligible = `==`-comparable", with its `-0.0` and mutated-key consequences; coordinator
+> 2026-12-02, [DECISIONS.md §"`Map`/`Set` keys of type `f64` compare by SameValueZero"](../../DECISIONS.md#mapset-keys-of-type-f64-compare-by-samevaluezero-coordinator-ruling-2026-12-02--11302) (#11302);
+> coordinator 2026-12-05 (`T | null`, `boolean`, record and set keys; `u8` is not a key; a record
+> key compares field by field by the key relation).
 
 <a id="t7-4"></a>**T7.4** `.length` is an `i32`: a list's element count, a map's entry count, and a set's
 member count. Writing an existing key or adding an existing member does not change it.
@@ -1121,7 +1189,7 @@ result convert. A closure captures its enclosing bindings by reference.
 
 <a id="t8-4"></a>**T8.4** `==` is not defined on functions. It is refused exactly when both operands can hold a
 function in the same position: the values themselves, a union arm, a nullable's inner type, a
-record field or a list element. The message points at `===`. `u == 5` and `cb == null` stay legal.
+record field, a list element or a map's value. The message points at `===`. `u == 5` and `cb == null` stay legal.
 
 ```vl
 const f = (x: i32): i32 => x + 1
@@ -1145,7 +1213,8 @@ print(f === f)     // prints true
 ```
 
 > Ruling: owner 2026-09-01, extended 2026-11-14 to every position (D15975), DECISIONS.md
-> §"Types & semantics", "Referential identity is `===`/`!==`".
+> §"Types & semantics", "Referential identity is `===`/`!==`"; a map's value, coordinator
+> 2026-12-05, since maps now have `==` ([expressions.md §E3.1](expressions.md#e3-1)).
 
 ## <a id="t9"></a>T9. Generics
 

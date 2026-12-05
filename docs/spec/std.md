@@ -1,7 +1,5 @@
 # The standard library
 
-Examples run on master `98a4ed71b`, 2026-10-11.
-
 This chapter says what std is, how a program reaches it, and what kind of promise it makes.
 It does not restate std's API. Each module's own source is the contract for that module
 ([STD2.1](#std2-1)), and the table in STD3 is only an index of what each module exports.
@@ -199,7 +197,18 @@ A second name for one operation is not kept: `std:fmt`'s `padLeft`, the older sp
 <a id="std3-3"></a>**STD3.3** A byte buffer (`std:buffer`'s `Buf`) is a run of bytes of a fixed length that a
 program reads and writes by byte offset, as integers and floats of stated widths. The host may
 read and write the same bytes. A buffer holds bytes, not values: what a range of it means is up to
-the program, which may describe it with a flat record ([types.md §T4.8](types.md#t4-8)).
+the program, which may describe it with a flat record ([types.md §T4.8](types.md#t4-8)). The offset
+accessors (`loadI32`, `storeI32` and the rest) do not check the offset: a read past the end reads
+whatever bytes are there. The views, `window`, `storeBytes` and `loadBytes` check the range and
+trap. `bufferRelease(mark)` invalidates every buffer made after `mark`.
+
+```vl
+import { Buffer, storeI32, loadI32 } from "std:buffer"
+const b = Buffer(8)
+storeI32(b, 4, 42)
+print(loadI32(b, 4))   // prints 42
+print(b.length)        // prints 8
+```
 
 > Source: the `std:buffer` module header.
 

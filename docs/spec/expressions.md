@@ -1,7 +1,5 @@
 # Expressions
 
-Examples run on master `98a4ed71b`, 2026-10-11.
-
 An expression computes a value. In VL `if`, `match`, a labelled block and an assignment
 are all expressions. Statements, bindings and loops are in [statements.md](statements.md).
 Tests that narrow a type (`is`, `!= null`) are in [narrowing.md](narrowing.md).
@@ -180,8 +178,10 @@ const b: f64 = 3.0
 print(a == b)   // refused: cannot compare i64 with f64
 ```
 
-> Ruling: owner 2026-12-04, [DECISIONS.md §"`==` is structural and ignores a map's insertion
-> order; `===` is identity"](../../DECISIONS.md#-is-structural-and-ignores-a-maps-insertion-order--is-identity-owner-ruling-2026-12-04). Sets: coordinator 2026-12-05, the same reasoning.
+Comparing maps and sets regardless of order fixes a meaning: it is one-way.
+
+> Ruling: owner 2026-12-04, [DECISIONS.md §"A union is equatable when every member is; maps compare
+> as key sets"](../../DECISIONS.md#a-union-is-equatable-when-every-member-is-maps-compare-as-key-sets-owner-rulings-2026-12-04--issues-8). Sets: coordinator 2026-12-05, the same reasoning.
 
 > Status: `==` on two maps or two sets is refused today (D18495); for a set the message calls it
 > a map.
@@ -361,7 +361,8 @@ succeeds only when the value is a whole number in the target's range. A cast to 
 integer type cannot fail.
 
 <a id="e8-2"></a>**E8.2** The suffix chooses what a failed cast does: `as!` where a failure is a bug, `as?`
-where the caller tests the result, and a bare `as` to hand the failure to the caller.
+where the code at the cast tests the result, and a bare `as` to hand the failure to the enclosing
+function's caller.
 
 | spelling | type | on failure |
 | --- | --- | --- |
