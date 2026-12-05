@@ -40,15 +40,17 @@ operand is written before the other is held.
 Unions compare by value ([expressions.md §E3.1](../../spec/expressions.md#e3-1)). Over a union,
 `==` compares per member pair at that pair's types: two values are equal when some member pair
 (a, b) that meets under [E2.2](../../spec/expressions.md#e2-2) has the left holding a and the
-right holding b, compared at the pair's wider type; a pair that cannot meet is refused by the
-checker. The pair set is a function of the two operand types (`eqPlan` over both), and each
+right holding b, compared at the pair's wider type. A numeric member pair that cannot meet under
+E2.2 refuses the operator (the checker); members of different non-numeric kinds never hold equal
+values. The pair set is a function of the two operand types (`eqPlan` over both), and each
 operand's member, tag and payload read come from the union-arms layout, never re-derived here:
 
 - **box beside a non-union value**: the value's type is one side of each pair; `(i32|string) == 3 as i64`
   compares the `i32` arm at `i64`.
 - **box beside a box**: each meeting member pair is one arm of the `$eq` body. Each side's member is
   read under its own tag (tags are module-wide), so a box of another union type owes no retag: a
-  compare delivers neither operand anywhere.
+  compare delivers neither operand anywhere (DECISIONS.md, "A union compare reads each operand's
+  members under their own tags and owes no retag").
 - **atom union** (a string-literal union's i32 id) beside `string` or a box: the atom rides under the
   string tag; a literal set beside `string` compares by membership on the payload.
 - **nullable beside its own `T`, or beside a union**: a null equals only a null; otherwise the inner
@@ -68,7 +70,7 @@ case is one `$eq` per interned rep pair over the two held operands.
   boolean niche (`eqUnionSide`); its members (`eqUnionArms`) are numbers, booleans, strings and
   `null`, of distinct kinds; two number members that do not meet at a lossless kind
   (`eqArmsMeet`) decline the pair. `compiler/ir_union.vl:unionArmOf` answers a scalar, string or
-  `null` member's tag and payload rep.
+  `null` member's tag and payload rep; the claim admits a box only when every member has one.
 - **Readers:** `compiler/ir_build.vl:unionValEq` builds `RValEq` from the operands' checked types,
   each operand built and held in written order; `compiler/ir_lower_ref.vl:lowerValEqWrite` calls
   the pair's `$eq`; `compiler/ir_helper.vl:eqUnionFnCode` writes one arm per meeting member pair,
@@ -89,8 +91,15 @@ case is one `$eq` per interned rep pair over the two held operands.
 - The union compare ops, each with its legacy tail: `RUnionEq` (`compiler/wasmEmit.vl:unionUnionBoxesTail`),
   `RUnionStagedEq` and its `RUnionStage` park ops (which write a side before the other is held),
   `RUnionNumCrossEq`, `RUnionVariantEq` and `RNulNicheEq` (`compiler/ir_lower.vl:nulNicheEq`,
-  `nulNicheEqHead`). They now take only the pairs `eqRepUnionClaimed` declines; the remaining
-  union cases above delete them.
+  `nulNicheEqHead`). They now take only the pairs `eqRepUnionClaimed` declines. Step 3's later
+  cuts claim atom members and atom unions (delivered as their string), then record, list and
+  closure members, and delete these ops with their tails.
+- `compiler/ir_build.vl:exprAtPre` decides the union claim from the operands' checked types, which
+  [`built-ty`](built-ty.md) makes the built types; until then a built rep the producer declines is
+  an internal fault (`unionValEq`).
+- `compiler/check_ty_relate.vl:eqRefusals` and `compiler/ir_eq.vl:eqRepUnionClaimed` decide union
+  compares separately until `eqPlan` is the one walk: the claim declines a number pair that cannot
+  meet, which the checker already refuses.
 - `compiler/check_ty_relate.vl:eqCmpKindOfArrayElem` still gates list equality on capability, so
   a list of nullable lists is refused: step 5.
 
