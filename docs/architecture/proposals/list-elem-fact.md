@@ -9,8 +9,11 @@ marks every empty literal it can follow to reads only, in a program with a test 
 mark, and so also answers the lone literals the solo rows answer; the two agree and are combined.
 It answers the literal a function returns from a statement, which the rows cannot: the return's
 replay joins pin the joined member before the rows settle. Both producers are deleted
-by step 2 below, the emit-side fact. Known gaps: the rows' write test asks a binding rather than each
-value it held, and reads a binary operand or a callee's narrowing at the joined element.
+by step 2 below, the emit-side fact. A join member's element is solved when its row is minted
+(`compiler/check_types.vl:tyMintElem`) and reads open to a pin guard until the settle, which closes
+every mint; the state is the checker's only. Known gaps: the rows' write test asks a binding rather
+than each value it held, reads a binary operand or a callee's narrowing at the joined element, and
+does not see a compound store (`+=`) as a write.
 
 **Invariant.** Every class of list allocations joined by moves has one element fact, "none yet"
 or the join of its writes, decided once at emit over whole-program IR by FNREP's class analysis.
@@ -45,7 +48,8 @@ a list type (`compiler/symbols.vl:listIsTestSeen`); that gate goes when the walk
 readers themselves. "None yet" as a real type (INST's empty-list element) is the type half and
 lands later.
 
-Step 2 deletes `compiler/wasmEmit.vl:listLitIsFixed`, `compiler/wasmEmit.vl:listLitIsOpen`,
+Step 2 deletes `compiler/check_types.vl:tyMintElem` and its minted-open table,
+`compiler/wasmEmit.vl:listLitIsFixed`, `compiler/wasmEmit.vl:listLitIsOpen`,
 `compiler/check_open_join.vl:openJoinTagNode`, `compiler/check_operators.vl:listTestReturnOpen`,
 `compiler/wasmEmit.vl:neverOpenPlanOf`, `compiler/wasmEmit.vl:emitListOpenTest`,
 `compiler/ir.vl:LE_FIT_OPEN`, `compiler/symbols.vl:listIsOpenOnly`,
