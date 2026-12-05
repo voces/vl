@@ -184,14 +184,17 @@ A pull request's sweep also grades capability-matrix templates (`matrix` jobs,
 * **Every shard** nightly, on a dispatch, when the PR changes the grader, or when the PR carries
   the **`matrix-full`** label. The label is not routine: a lane asks for it in its READY with a
   reason, and the coordinator applies it. Adding the label sweeps the head again in full and
-  cancels that head's partial run.
-* **Otherwise one rotating eighth** (by UTC day), plus the templates the PR touches, plus every
-  template `scripts/capability-probes/matrix-areas.txt` maps its change to. A rule there names a
-  changed-path regex, a regex over the added and removed lines of its `compiler/*.vl` changes, and
+  cancels that head's partial run. The label grades only the head it was added on: a later push
+  grades the selection below, and the coordinator removes and re-adds the label when a new
+  READY asks for the whole matrix again.
+* **Otherwise one rotating eighth** (by UTC day), plus every shard the PR's last finished sweep
+  failed (so a fix is graded on the shard that caught it), plus the templates the PR touches, plus
+  every template `scripts/capability-probes/matrix-areas.txt` maps its change to. A rule there names
+  a changed-path regex, a regex over the added and removed lines of its `compiler/*.vl` changes, and
   a template stem glob; either trigger adds the templates. The first rule maps the function-storage
   modules, and any compiler change naming `fnrep`, `FNREP` or `fnTag`, to `fn-value-*`.
-  `tests/node/meta/ci_sweep_matrix_select.ts` holds that rule: a diff flipping `FNREP_FLIP` must select
-  the two templates #11583 broke.
+  `tests/node/meta/ci_sweep_matrix_select.ts` holds that rule: a diff flipping `FNREP_FLIP` must
+  select the two templates #11583 broke.
 
 Why (coordinator ruling, 2026-12-03): #11583 flipped `FNREP_FLIP` and edited no template, so its
 sweep graded shard 2 of 8 and merged ten compiler faults in shard 6 (`fn-value-lambda-result-null`,
@@ -200,6 +203,12 @@ fixed. A shard costs about 5 runner-minutes and all eight 40 to 70, so the map a
 templates a change can reach, and the label pays for the whole matrix only where a switch can move
 any cell. Rotating the shard by head commit instead of day was ruled out: it still grades one
 eighth and catches nothing deterministically. The day rotation stays as baseline coverage.
+
+Why the label grades one head (CI lane, 2026-12-05; the coordinator rules on it at merge): in the
+8.9 h from 11:30Z, 16 pull request sweeps graded all eight shards, 10 of them later heads of four
+PRs that kept the label through repeated red heads, about 900 runner job-minutes a day. The failed
+shards are still re-graded before merge; a shard that passed on an earlier head is graded after
+merge by master-gates, as the ruling below already accepts for every PR.
 
 Why the label is not routine (coordinator ruling, 2026-12-05, on PERF-6's 24-hour measurement): 78
 of 138 pull request sweeps carried `matrix-full`, and the 70 eight-shard sweeps of compiler PRs

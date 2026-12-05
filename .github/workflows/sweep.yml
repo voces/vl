@@ -211,18 +211,34 @@ jobs:
           PROBE: ${{ inputs.probe }}
 
       # The matrix (scripts/matrix-select.sh, scripts/sweep.md "Matrix selection"): every shard
-      # nightly, on a dispatch, under the `matrix-full` label, or when a PR changes the grader; on
-      # any other PR one rotating eighth (by UTC day) plus the templates the PR touches and those
-      # scripts/capability-probes/matrix-areas.txt maps its change to.
+      # nightly, on a dispatch, when a PR changes the grader, or on the run that adding the
+      # `matrix-full` label (or opening a PR with it) starts; on any other PR one rotating eighth
+      # (by UTC day), the shards this PR's last finished sweep failed, the templates the PR touches
+      # and those scripts/capability-probes/matrix-areas.txt maps its change to.
       - name: Matrix shards
         id: matrix
         run: |
+          if [ "$EVENT" = pull_request ]; then
+            last=$(gh api "repos/$REPO/actions/workflows/sweep.yml/runs?event=pull_request&branch=$BRANCH&status=completed&per_page=20" \
+              --jq "[.workflow_runs[] | select(.id != $RUN and (.conclusion == \"success\" or .conclusion == \"failure\"))][0].id // empty") || last=""
+            if [ -n "$last" ]; then
+              MATRIX_RETRY=$(gh api "repos/$REPO/actions/runs/$last/jobs?per_page=100" \
+                --jq '[.jobs[] | select(.conclusion == "failure") | .name | capture("^matrix \\((?<n>[1-8])\\)$").n] | join(",")') || MATRIX_RETRY=""
+              echo "sweep: run $last failed matrix shards [$MATRIX_RETRY]"
+              export MATRIX_RETRY
+            fi
+          fi
           scripts/matrix-select.sh "$MODE" "$BASE" "$HEAD" | tee -a "$GITHUB_OUTPUT"
         env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.run_id }}
+          EVENT: ${{ github.event_name }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
           MODE: ${{ steps.refs.outputs.mode }}
           BASE: ${{ steps.refs.outputs.base }}
           HEAD: ${{ steps.refs.outputs.head }}
-          MATRIX_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'matrix-full') && '1' || '0' }}
+          MATRIX_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'matrix-full') && github.event.action != 'synchronize' && '1' || '0' }}
 
   # One side's toolchain: the host binary, the proven fixpoint seed with its sidecars, and
   # `std/`, packed as artifact `sweep-side-<side>`. Keys and caches are ci.yml's `seed` job's,
