@@ -5,8 +5,9 @@
 **Status:** partial
 
 **Invariant.** A list is a header (backing, len, cap) over a backing array typed by its element
-rep; a map or set is one struct per key kind, insertion-ordered; a walk over a map has JS `Map`
-semantics under any mutation.
+rep; a map or set is one struct per key kind, insertion-ordered; a map or set's shape (its struct
+and value row) is a function of its checked type, read through one reader; a walk over a map has
+JS `Map` semantics under any mutation.
 
 ## How it works
 
@@ -59,7 +60,10 @@ every growth.
 - **Producers** (write the fact): `compiler/check_ty_rep.vl:mapKeyKindOfTy` (the key kind),
   `compiler/emit_state.vl:mapTy` and siblings (the map structs), `compiler/emit_state.vl:lTy` (a
   scalar list wrapper), `compiler/emit_shape_rows.vl:rlSlotOfTyOrTwin` (a ref-list slot),
-  `compiler/emit_state.vl:mapDeleteMerge` (the delete family switch).
+  `compiler/emit_state.vl:mapDeleteMerge` (the delete family switch),
+  `compiler/emit_plan_map.vl:mapShapeAt` (a node's map shape, off its checked type) and
+  `compiler/emit_plan_map.vl:mapShapeOfMapAt` (the same read, refusing a node whose type names no
+  map).
 - **Readers** (consume it): the runtime helpers in `compiler/ir_helper.vl`
   (`compiler/ir_helper.vl:irMapGetFnCode`, `compiler/ir_helper.vl:irMapCompactFnCode`,
   `compiler/ir_helper.vl:irMapResyncFnCode`, `compiler/ir_helper.vl:irListGrowFnCode`), and the
@@ -72,6 +76,7 @@ every growth.
 - `compiler/emit_shape_rows.vl:rlSlotOfTyOrTwin`: the ref-list slot of an element type.
 - `compiler/ir_helper.vl:irListGrowFnCode`: the grow helper a full `push` calls.
 - `compiler/emit_state.vl:mapDeleteMerge`: switches the delete family on for the whole program.
+- `compiler/emit_plan_map.vl:mapShapeAt`: the shape a map operation reads, by its operand's type.
 - `compiler/ir_helper.vl:irMapCompactFnCode`: insert-time compaction of dead entries.
 - `compiler/ir_helper.vl:irMapResyncFnCode`: the cursor resync after a compaction.
 
@@ -90,8 +95,9 @@ every growth.
 
 ## Prevents by construction
 
-Two names for one list or map seeing different contents, and a map walk visiting entries in an
-order other than insertion order.
+Two names for one list or map seeing different contents, a map walk visiting entries in an order
+other than insertion order, and a map operation reading a struct other than the one its operand
+was built at because a reader with no rule for the operand fell through to a real shape.
 
 ## Status and gaps
 
@@ -106,6 +112,14 @@ operation's name, so its JS `Map` semantics have a known hole.
 - Legacy: the map walk's skip and resync are written by legacy writers the IR lowering calls
   (`compiler/wasmEmit.vl:emitForInTombstoneSkip`, `compiler/wasmEmit.vl:emitForInMapResync`);
   removed by the TOTAL ratchets.
+- Legacy: `compiler/emit_classify.vl:mapShapeOfExpr` is a second, AST-keyed producer of a map's
+  shape for the readers it still serves (function-valued maps held at a bundle or closure slot,
+  and maps whose values are held at a built row); removed by FNREP R4 and the built-type step of
+  TOTAL.
+- Legacy: a map is built at its built type (`compiler/wasmEmit.vl:mapNewShapeOf`) while
+  `mapShapeAt` finds the value slot by checked type, and a find that misses answers the
+  string-keyed mono shape, so the two agree only where the built and checked value types share a
+  slot; removed by the built-type step of TOTAL.
 
 ## Detail
 
