@@ -121,15 +121,11 @@ const CI_RUNS: Record<string, string[]> = {
   "conflict markers": [],
   "corpus oracle": ["- name: Corpus oracle on the wasm compiler"],
   "rep-fuzz": ["run: bash scripts/rep-fuzz-check.sh"],
-  "fnval generator": ["run: bash scripts/oracle/fnval-check.sh --gate"],
   "oracle adoptions": [
     "run: node scripts/oracle/oracle.ts cases --check-adoptions",
   ],
-  "inst generator": [
-    "run: bash scripts/oracle/fnval-check.sh --gen inst --gate",
-  ],
   "typed generator": [
-    "run: bash scripts/oracle/fnval-check.sh --gen typed --gate",
+    "run: bash scripts/oracle/typed-check.sh --gate",
   ],
   "ir debt": [
     "vl run scripts/ir-debt.vl --compiler build/vl-compiler.wasm -- --check",
