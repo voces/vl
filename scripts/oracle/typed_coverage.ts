@@ -5,8 +5,8 @@
 // Kind: report
 //
 //   node scripts/oracle/typed_coverage.ts [--seeds "1 2 3"] [--count 200] [--check]
-// `--check` exits 1 while any value is under 5. A value with no predicate is one gen_typed has no
-// production for: it reads `none` and counts as 0.
+// `--check` exits 1 while any value is under 5; typed-check.sh --gate runs it. A value with no
+// predicate is one gen_typed has no production for: it reads `none` and counts as 0.
 
 import process from "node:process";
 import { generate, renderProgram } from "./gen_typed.ts";
