@@ -15091,7 +15091,12 @@ review, 2026-12-05.)
 3. **The compiler floor moves to a reserved module `vl:intrinsics`.** Its names keep the `__x__`
    spelling. Any module may import it for now, with no stability promise; it becomes std-only once
    std offers trap or panic, raw memory and call-site operations. `__callsite__` stays ambient, as
-   a language form. Declaring any `__x__` name stays refused.
+   a language form. Declaring any `__x__` name stays refused. **What `__x__` means (coordinator
+   ruling, 2026-12-05):** compiler-provided, not expressible in VL; it does not mean private.
+   Stability comes from location: the one ambient `__x__`, `__callsite__`, is a specified, stable
+   language feature, and an `__x__` imported from `vl:intrinsics` is unstable plumbing.
+   `__callsite__` keeps its name: the dunder marks position-dependent magic, like C's `__FILE__`
+   and Swift's `#file`.
    **One intrinsics module, one spelling (coordinator ruling, 2026-12-05):** every intrinsic lives
    in `vl:intrinsics` under its `__x__` name, the numeric ones that are plain-named today
    included; there is no second, plain-named intrinsics module. `std:math` gives the plain name

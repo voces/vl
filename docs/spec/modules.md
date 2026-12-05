@@ -399,9 +399,11 @@ supported way to reach what they do.
   home-module redesign lands. `std:math` then gives each plain name over its `vl:intrinsics`
   intrinsic, by a renaming re-export ([M4](#m4)) or a one-line forwarding function.
 - The compiler intrinsics move to a reserved module, `vl:intrinsics`, with the same `__name__`
-  spelling; it is the one home of every intrinsic, the numeric ones included. Any module may import it, with no stability promise, until std offers trap or panic, raw
-  memory and call-site operations; then only std may. `__callsite__` stays ambient, as a language
-  form, and declaring any `__name__` stays refused.
+  spelling; it is the one home of every intrinsic, the numeric ones included. Any module may import
+  it, with no stability promise, until std offers trap or panic, raw memory and call-site
+  operations; then only std may. `__callsite__` stays ambient, as a language form, and declaring any
+  `__name__` stays refused. `__name__` means compiler-provided, not expressible in VL, and not
+  private: the ambient `__callsite__` is stable, and a name imported from `vl:intrinsics` is not.
 - `fromCodePoint` and `fromCodePoints` move to `std:str`. `Map` and `Set` stay, as type
   constructors.
 - `print` stays as the bootstrap output, and is retired once a std io module exists (the owner's
