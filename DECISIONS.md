@@ -14936,6 +14936,22 @@ check's freshness question all read it; storage stays FNREP's emit-time decision
 **Ruled by** the coordinator (2026-12-04, amended 2026-12-05 on the architecture review). The
 owner may overrule.
 
+## The IR inliner's statement budget is 16 — PERF-4
+
+The general inline rule (`compiler/ir_inline.vl`, #11835) copies a same-module callee whose body
+holds at most `INL_BUDGET = 16` statements.
+
+- Why a budget, not a size model: the copy is lowered by the same exhaustive lowering as the
+  callee, so its cost is its statement count; binaryen's own inliner still runs under `-O`.
+- Why 16: it takes the small kernels the pass was written for (spectralnorm −8.5% guest fuel, two
+  view kernels −74% and −35%) at +0.57% self-compile fuel and +0.12% seed. A larger budget buys
+  bigger copies the measured kernels did not need, at more compile cost.
+- A field read is copied only where the callee's own lowering reads it at a row (`irRecvRow`), so
+  the copy and the callee read the same row from one producer (architecture review of #11835).
+
+**Chosen by** the PERF-4 lane on measurement; **ruled by** the coordinator (2026-12-05, the
+follow-up to #11835's architecture review). The owner may overrule.
+
 ## An empty list has no type in a union with more than one list member (coordinator ruled, 2026-12-04) — ISSUES-7
 
 `vl check` refuses an empty list delivered into a union with more than one list member:
