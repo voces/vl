@@ -1,0 +1,206 @@
+// Union injection decided by representation: which arm of a union a value of a given rep is
+// boxed under. Imported by the IR builder; it reads reps, types and the union registry, never an
+// AST node, so one answer serves every delivery position.
+import { recHeapOf } from "./ir"
+import { RRecord, repNodeAt, repTyOf } from "./emit_rep"
+import { repStructRowOfTy } from "./emit_shape_rows"
+import {
+  HoleBox,
+  deepestArmOfRow,
+  misarmedBoxFail,
+  ruledArmOfRow,
+  unionArmRowsOfTy,
+} from "./emit_plan_union"
+import {
+  uTags,
+  uVarTyIx,
+  unVarCount,
+  unVarStart,
+  variantHeap,
+  variantRowOf,
+} from "./emit_state"
+import { recArmDeliveredTy, recArmOf } from "./check_union_arm"
+import { unwrapParen } from "./emit_base"
+import { TyObj, tyAt, tySame } from "./check_types"
+import { recAdLanding } from "./check_ty_relate"
+import { nonNulTyOf } from "./tyquery"
+import {
+  structIdxConvertsToVariantIdx,
+  structIdxMatchesVariantIdx,
+} from "./emit_obj_lit_fits"
+import { unRowOfTyKey } from "./emit_union_tykey_text"
+
+// The arm of `uTy` a record of rep `r` at static type `st` is boxed under as itself: its own
+// heap's, its type's, its built row's (`builtRow`, -1 unless built here), else the union's rule.
+// -2 where the row extends another arm than the rule's (D18089); -1 where a copy is owed.
+export function injectRecArm(
+  r: i32,
+  st: i32,
+  uTy: i32,
+  builtArm: i32,
+  builtRow: i32,
+): i32 {
+  if !(repNodeAt(r) is RRecord) || uTy < 0 { return -1 }
+  const h = recHeapOf(r)
+  if h < 0 { return -1 }
+  const arms: i32[] = []
+  unionArmRowsOfTy(uTy, arms)
+  // A literal built at an arm (`builtArm`) is that arm, twins included.
+  for t in arms {
+    if t == builtArm && t >= 0 { return t }
+  }
+  // Twins share one heap (`buildVariantTwins`); the rule on the static type tells them apart.
+  const on: i32[] = []
+  for t in arms {
+    if t >= 0 && t < uTags.length && variantHeap(t) == h { on.push(t) }
+  }
+  if on.length == 1 { return on[0] }
+  if on.length > 1 {
+    const arm = recArmOf(st, uTy)
+    for t in on {
+      if t < uVarTyIx.length && arm >= 0 && tySame(uVarTyIx[t], arm) {
+        return t
+      }
+    }
+    return on[0]
+  }
+  // A record whose static type is an arm is that arm (tier 1).
+  for t in arms {
+    if t >= 0 && t < uVarTyIx.length && st >= 0 && tySame(uVarTyIx[t], st) {
+      return t
+    }
+  }
+  if builtRow >= 0 {
+    for t in arms {
+      if t >= 0 && t < uTags.length && variantRowOf(t) == builtRow { return t }
+    }
+    return deepestArmOfRow(builtRow, arms)
+  }
+  const row = injectRecRow(r)
+  return ruledArmOfRow(row, st, arms, uTy)
+}
+
+// The arm of union `uTy` a record at struct row `row`, of static type `st`, is copied onto before
+// it is boxed, where no arm takes it as it is: the arm whose layout the row matches, else the one
+// the checker lands `st` on by widening numbers (`recAdLanding`); -1 where neither holds.
+export function injectRecCopyArm(row: i32, st: i32, uTy: i32): i32 {
+  if row < 0 { return -1 }
+  const u = unRowOfTyKey(uTy)
+  if u < 0 || u >= unVarStart.length || u >= unVarCount.length { return -1 }
+  const end = unVarStart[u] + unVarCount[u]
+  let vi = unVarStart[u]
+  while vi < end {
+    if structIdxMatchesVariantIdx(row, vi) { return vi }
+    vi = vi + 1
+  }
+  const own = nonNulTyOf(st)
+  const dst = nonNulTyOf(uTy)
+  if own < 0 || dst < 0 || !(tyAt(own) is TyObj) { return -1 }
+  const land = recAdLanding(own, dst)
+  if land == dst || land < 0 || !(tyAt(land) is TyObj) { return -1 }
+  vi = unVarStart[u]
+  while vi < end && vi < uVarTyIx.length {
+    if uVarTyIx[vi] >= 0 && tySame(uVarTyIx[vi], land) {
+      return if structIdxConvertsToVariantIdx(row, vi) { vi } else { -1 }
+    }
+    vi = vi + 1
+  }
+  return -1
+}
+
+// The row a record of rep `r` is stored at.
+function injectRecRow(r: i32): i32 { return repStructRowOfTy(repTyOf(r)) }
+
+// The type value `ix`, of IR type `vt`, is delivered at (tier 2): a width-rewritten call's declared
+// return, a name's declared record, else `vt`. The one node-keyed type reader the union rule
+// takes; it goes once a width rewrite writes the delivered type as the node's (lane B1).
+export function deliveredTyAt(ix: i32, vt: i32): i32 {
+  return if ix >= 0 { recArmDeliveredTy(unwrapParen(ix), vt) } else { vt }
+}
+
+// The box plan of record `r`, of IR type `vt`, delivered at node `ix` into `uTy`: under the arm it
+// is boxed as itself, else the arm it is copied onto, else the ladder.
+export function injectRecPlan(
+  r: i32,
+  vt: i32,
+  ix: i32,
+  uTy: i32,
+  builtArm: i32,
+  builtRow: i32,
+): HoleBox {
+  const ladder: HoleBox = { hbArm: "ladder", hbKind: -1, hbSrc: -1 }
+  const st = deliveredTyAt(ix, vt)
+  const a = injectRecArm(r, st, uTy, builtArm, builtRow)
+  if a >= 0 {
+    const rp: HoleBox = { hbArm: "rec", hbKind: a, hbSrc: -1 }
+    return rp
+  }
+  if a == -2 {
+    misarmedBoxFail(st, injectRecRow(r), uTy, ix)
+    return ladder
+  }
+  const c = injectRecCopyArm(injectRecRow(r), st, uTy)
+  if c < 0 { return ladder }
+  const cp: HoleBox = { hbArm: "recCopy", hbKind: c, hbSrc: -1 }
+  return cp
+}
+
+// The arm of union `uTy` a record literal of static type `st` is built at: the variant whose
+// type is the member the union's rule assigns `st` (`recArmOf`); -1 where the rule assigns none.
+export function injectLitArm(st: i32, uTy: i32): i32 {
+  const arms: i32[] = []
+  unionArmRowsOfTy(uTy, arms)
+  // Tier 1 over every arm, a nested union's included: the variant whose type the literal's is.
+  for t in arms {
+    if t >= 0 && t < uVarTyIx.length && st >= 0 && tySame(uVarTyIx[t], st) {
+      return t
+    }
+  }
+  // A literal is built at the one arm whose field names are its own: the checker accepted it
+  // into the union, and its own type has lost any literal field type the arm keeps.
+  let named = -1
+  let n = 0
+  for t in arms {
+    if t >= 0 && t < uVarTyIx.length && sameFieldNames(uVarTyIx[t], st) {
+      named = t
+      n = n + 1
+    }
+  }
+  if n == 1 { return named }
+  // A literal setting a field the ruled arm lacks is built at its own row, then boxed (D15094).
+  const arm = recArmOf(st, uTy)
+  if arm < 0 || !namesWithin(st, arm) { return -1 }
+  for t in arms {
+    if t >= 0 && t < uVarTyIx.length && tySame(uVarTyIx[t], arm) { return t }
+  }
+  return -1
+}
+
+// Whether record type `a` names no field record type `b` lacks.
+function namesWithin(a: i32, b: i32): boolean {
+  const x = tyAt(a)
+  const y = tyAt(b)
+  if !(x is TyObj) || !(y is TyObj) { return false }
+  for f in x.objFieldNames {
+    if !y.objFieldIx.has(f) { return false }
+  }
+  return true
+}
+
+// Whether record types `a` and `b` name the same fields, in any order.
+function sameFieldNames(a: i32, b: i32): boolean {
+  if a < 0 || b < 0 { return false }
+  const x = tyAt(a)
+  const y = tyAt(b)
+  if (
+    !(x is TyObj)
+    || !(y is TyObj)
+    || x.objFieldNames.length != y.objFieldNames.length
+  ) {
+    return false
+  }
+  for f in x.objFieldNames {
+    if !y.objFieldIx.has(f) { return false }
+  }
+  return true
+}
