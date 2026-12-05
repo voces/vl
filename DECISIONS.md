@@ -3,8 +3,9 @@
 Decisions where the **rationale isn't recoverable from the code**.
 Implementation detail lives in the code, git history, and `docs/`; this file is
 the "why we chose X over Y." Keep entries terse (≈2–4 lines) — the decision and
-rationale, not a code walkthrough. Append new entries under the relevant
-section. Roadmap items reference these by their tag (e.g. A15, B14).
+rationale, not a code walkthrough. A new entry goes in its own
+`decisions.d/<slug>.md`, never here; the orchestrator folds it in (`decisions.d/README.md`;
+coordinator ruling, 2026-12-05). Roadmap items reference these by their tag (e.g. A15, B14).
 
 _(Consolidated from ROADMAP.md, 2026-06-05.)_
 
@@ -15369,17 +15370,6 @@ crosses the rep work of another lane.
 **Order.** A report-only shadow first: it compares `unionRetagOf` with today's emitted pairs at every
 union delivery. The switch PR then applies the type-pair retag and deletes the per-node rows' coercion,
 the four box-plan arms and `deliveryRetagHas` with its readers.
-
-**Built (U6c switch, 2026-12-05).** The source type is the delivered node's checked type, not the
-IR temp's: union boxes share one rep, so a temp made by rep alone is typed at that rep's own union
-(`repTyOf`), which can name a type the box does not hold (`dead-coalesce-widens-member-at-delivery.vl`
-read a `1 | "s"` box typed `i64 | string`). For the same reason the destination is the delivery's
-declared type, never a rep's, and either type holding a hole or type variable decides nothing.
-Each value is retagged at most once (`irBoxRetaggedAt`); a second application would be harmless
-to the value, since each pair moves a tag the destination lacks onto one it holds, but not to the
-code size. The map half takes the first destination map stored as the source member, which
-closes D18550. The architecture review's PER-ROW verdict on the first draft (rep-derived
-fallbacks, the retag written up to four times) is what these rules answer.
 
 ## The typed generator exercises inference by erasing annotations, class by class (`gen-erase`) — ORACLE-1
 
