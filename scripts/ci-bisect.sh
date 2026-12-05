@@ -3,6 +3,7 @@
 # push replaces a waiting master run, so a red run proves a batch: every
 # commit since that workflow's last green master run. Called by ci-bisect.yml when a run of either
 # completes; stateless, it re-derives the bisection from the runs that exist, per workflow.
+# Kind: ci
 #
 #   a red master push      bisect its batch, unless an earlier red push in the same batch owns it.
 #   a `CI bisect` run      continue the bisection of the red push its title names.

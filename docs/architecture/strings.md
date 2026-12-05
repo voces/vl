@@ -1,0 +1,99 @@
+# Strings (`strings`)
+
+[Architecture](README.md) › `strings`
+
+**Status:** built
+
+**Invariant.** A string is an immutable UTF-8 slice view (backing, start, len, cached hash), and
+building a string is a lowering (n-ary concat fusion, in-place accumulator, site-cached append),
+never a spelling the user has to know.
+
+## How it works
+
+**Representation.** Every `string` value is one header struct over a shared byte array: the
+backing `(array (mut i8))` holding UTF-8 bytes, a byte offset `start`, a byte length `len`, and one
+mutable `hash` field where 0 means "not yet computed". The emitter mints the header, the backing
+and the raw `i32` array together on first ask (`sTy`, `sBackTy`), so a module with no string
+value carries none of them. `s.slice`, re-slicing and `.length` read or allocate a header only;
+no operation writes into a backing that a visible view already covers. `s[i]` and lengths are
+byte-indexed; code points come from iteration, as the strings design fixes.
+
+**Runtime helpers.** Hashing, equality, two-part concat, the byte view and its inverse, and the
+literal fill are shared helpers written once as IR in `ir_helper.vl` and lowered by
+`irLowerHelper` into the code section's helper slots. Hash is FNV-1a over the view's bytes,
+memoised in the header; equality compares length first, then bytes. The literal pool
+(`collectStrPool`) gives every fitting literal its own exact-fit `array.new_fixed`, so a literal
+never has slack.
+
+**Building is chosen at emit, per site, from facts the source already proves:**
+
+1. *N-ary fusion.* `exprIsStrConcat` is the one predicate that both routes a `+` to string
+   lowering and flattens a maximal `+` chain, so the walk and the dispatch cannot disagree about
+   where a chain ends. A chain of three or more parts evaluates each part left to right exactly
+   once, sums the lengths, allocates one exact-fit backing and copies each part in
+   (`emitStrCatN`). A parenthesised sub-chain is its own chain.
+2. *In-place accumulator.* `strAccScan` proves, per function, that a local `let s = "..."` is only
+   ever reassigned `s = s + parts` or a literal, that no part mentions `s`, and that no nested
+   function captures it. Then the append grows the binding's own backing by doubling and writes
+   past the old end. The backing is the string; there is no builder object to materialise.
+   `strAccScanStart` runs the same proof over the whole module for a top-level accumulator.
+3. *Site-cached append.* Every other `p = p + parts` or `p = parts + p` in a loop (a field, a
+   list cell, a map value, a parameter, a prepend) owns two locals: the buffer that site last
+   allocated and its frontier. `strSiteCatTail` extends in place only when the value's backing
+   is that buffer (`ref.eq`) and its edge is the frontier; any other value copies into a fresh
+   exact-fit buffer that becomes the site's. A stale answer costs a copy, never a wrong value.
+
+All three keep the copying lowering's evaluation order, so printed output does not depend on
+which one fired. Only the allocation differs.
+
+## Interface
+
+- **Producers** (write the fact): `compiler/emit_state.vl:sTy` and `compiler/emit_state.vl:sBackTy`
+  mint the representation; `compiler/emit_sections.vl:collectStrPool` builds literals;
+  `compiler/wasmEmit.vl:strAccScan` and `compiler/wasmEmit.vl:strAccScanStart` decide which
+  bindings accumulate in place.
+- **Readers** (consume it): `compiler/wasmEmit.vl:emitStrCatN`,
+  `compiler/wasmEmit.vl:strSiteCatTail` and the shared helpers in `compiler/ir_helper.vl`
+  (`irStrHashFnCode`, `irStrEqFnCode`, `irStrConcatFnCode`, `irStrBytesFnCode`), which every
+  map key, `==`, `is` and `print` on a string goes through.
+
+## Entry points
+
+- `compiler/emit_state.vl:sTy`: the string header heap type, minting the string trio on first ask.
+- `compiler/ir_helper.vl:irStrHashFnCode`: the memoised hash every string-keyed map reads.
+- `compiler/ir_helper.vl:irStrConcatFnCode`: the two-part concat the fused and cached forms replace.
+- `compiler/emit_classify.vl:exprIsStrConcat`: the one predicate for "this `+` is a string concat".
+- `compiler/wasmEmit.vl:emitStrCatN`: one allocation for an n-part chain.
+- `compiler/wasmEmit.vl:strAccScan`: the per-function accumulator proof.
+- `compiler/wasmEmit.vl:strAccScanStart`: the same proof for a module-level accumulator.
+- `compiler/wasmEmit.vl:strSiteCatTail`: the run-time-checked append for every other place.
+
+## How it is checked
+
+- The corpus under `tests/cases/strings/` pins output for every building shape: the accumulator
+  (`accum-*`), its disqualifiers, the site-cached forms, chain order, equality and hashing
+  agreement, slicing and byte views.
+- `scripts/oracle/gen_data.ts` generates programs over strings and evaluation order, graded
+  against the oracle (see [`oracle`](oracle.md)).
+- A cost regression in building shows in the seed-size and self-compile fuel ratchets
+  (`docs/internals/rules-ratchets.md`), since the compiler builds its own output with these
+  lowerings.
+
+## Prevents by construction
+
+A program whose output depends on whether a string was built by `+`, a builder, or an append
+that aliases a view someone else still holds.
+
+## Status and gaps
+
+Built: the representation and all three lowerings hold today.
+
+- A template-spelled self-append (`` s = `${s}x` ``) is not recognised as an append, so it takes
+  the copying lowering: a cost gap, not a wrong value.
+
+## Detail
+
+Planned level-2 topics (pages arrive when the matching docs/internals pages move here):
+- representation: from `docs/internals/string-rep-measurements.md`
+- building: from `docs/internals/perf-opportunities-2026-09.md` (the inline-or-helper section)
+- utf8: from `docs/internals/str-byte-semantics.md` and `docs/internals/utf8-byte-ready.md`

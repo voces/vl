@@ -3,6 +3,7 @@
 # must be built and that family's rows graded; exit 1 when it does not. The change is the diff from
 # the merge-base with $TOOLING_SURFACE_BASE (default origin/master; $FNREP_SURFACE_BASE is read too)
 # plus the working tree. TOOLING_ALL=1 forces 0 for every family, FNREP_SHADOW=1 for `fnrep`.
+# Kind: ci
 #
 #   bash scripts/tooling-surface.sh fnrep && echo touched
 #   bash scripts/tooling-surface.sh parse-image && echo touched

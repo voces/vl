@@ -3,6 +3,7 @@
 # master+PR would produce typechecks and, where master's compiler/ moved since the PR's merge base,
 # builds and keeps every distilled cell running. Its last line is then the `READY #<pr> <sha>` a
 # lane sends the coordinator, who merges. Usage: scripts/land-check.sh <pr-number>
+# Kind: ci
 set -euo pipefail
 pr=$1
 here=$(cd "$(dirname "$0")" && pwd)
