@@ -592,7 +592,6 @@ print(t("x") + t("y") * t("w") + r.a)
 // prints z, a, x, y, w, 3 (one per line)
 ```
 
-<<<<<<< HEAD
 ```vl
 type P = { v: i32 }
 function show(self: P, n: i32): i32 { return self.v * 10 + n }
