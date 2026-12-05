@@ -20,7 +20,6 @@ with status `planned`, saying what it would replace in "How it would be built", 
 | [`place-solve`](place-solve.md) | every un-annotated place is solved from all its writes before any reader |
 | [`reach-writes`](reach-writes.md) | a read of a re-pointed binding sees only the writes that reach it |
 | [`value-join`](value-join.md) | one covariant join for `??`, `if` and `match`; one rule for a literal against a union |
-| [`gen-erase`](gen-erase.md) | the typed generator erases an annotation only where inference yields the type it intended |
 | [`is-width`](is-width.md) | record `is` holds of every arm assignable to the pattern, one set every reader asks |
 
 ## Lifecycle

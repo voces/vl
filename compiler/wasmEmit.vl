@@ -16516,7 +16516,7 @@ function strCatSide(ix: i32, fnIx: i32, parts: i32[]) {
 // (`liBack` code 18) and cached for the rest of the function. One pool serves every
 // nesting depth: `emitStrCatN` evaluates every part onto the stack before writing a
 // single slot, so a nested chain has finished with the pool before the outer chain touches it.
-function strCatSlot(i: i32) {
+export function strCatSlot(i: i32) {
   while strCatSlotIx.length <= i {
     liKinds.push("list")
     liSlots.push(0)
@@ -17319,7 +17319,7 @@ function saAccGlobalIdx(k: i32) {
 // Read the accumulator. A function local by slot; otherwise the module binding through
 // `emitUserGlobalGet`, the storage-class chokepoint, which is also what makes a future
 // promotion of this cell follow without a second decision here.
-function saAccGet(slot: i32, gIx: i32) {
+export function saAccGet(slot: i32, gIx: i32) {
   if slot >= 0 {
     fbLocalGet(slot)
     return 0
@@ -17328,7 +17328,7 @@ function saAccGet(slot: i32, gIx: i32) {
 }
 
 // The write half of the pair above.
-function saAccSet(slot: i32, gIx: i32) {
+export function saAccSet(slot: i32, gIx: i32) {
   if slot >= 0 {
     fbLocalSet(slot)
     return 0
@@ -17357,106 +17357,24 @@ function strAccAppendOk(binIx: i32, fnIx: i32) {
   return false
 }
 
-// After the appended parts (every chain part but the first) are on the stack: accumulator
-// append `binIx` grows the target's buffer if they do not fit, copies them and stores it.
-export function strAccAppendTail(binIx: i32, fnIx: i32) {
+// The function local an accumulator append `binIx` writes, by slot, else -1.
+export function strAccSlotOf(binIx: i32, fnIx: i32): i32 {
+  const t = strAccIdentOf(binIx)
+  return if t >= 0 { localIndexOf(fnIx, t) } else { -1 }
+}
+
+// The `globalStmts` position of the module cell accumulator-append `binIx` writes, else -1.
+export function strAccGlobalOf(binIx: i32): i32 {
+  const t = strAccIdentOf(binIx)
+  return if t >= 0 { saAccGlobalIdx(hoistDeclKey(identDeclOf(t))) } else { -1 }
+}
+
+// The identifier an accumulator append assigns, else -1.
+function strAccIdentOf(binIx: i32): i32 {
   const a = nodeAt(binIx)
-  if a is BinExpr {
-    const tIx = unwrapParen(a.binLeft)
-    if tIx >= 0 && nodeAt(tIx) is Ident {
-      const slot = localIndexOf(fnIx, tIx)
-      const gIx = saAccGlobalIdx(hoistDeclKey(identDeclOf(tIx)))
-      const parts: i32[] = []
-      strCatParts(a.binRight, fnIx, parts)
-      const n = parts.length
-      let j = n - 1
-      while j >= 1 {
-        fbLocalSet(strCatSlot(j - 1))
-        j = j - 1
-      }
-      fbLocalGet(strCatSlot(0))
-      fbStrLen()
-      let k = 2
-      while k < n {
-        fbLocalGet(strCatSlot(k - 1))
-        fbStrLen()
-        fbI32Bin(106) // i32.add
-        k = k + 1
-      }
-      fbLocalSet(strScr() + 3) // I0 = the added length
-      saAccGet(slot, gIx)
-      fbStrLen()
-      fbLocalSet(strScr() + 4) // I1 = the current length
-      saAccGet(slot, gIx)
-      fbStrStart()
-      fbLocalSet(strScr() + 6) // I3 = the current start
-      saAccGet(slot, gIx)
-      fbStrBack()
-      fbLocalSet(strScr() + 2) // OUT = the current backing
-      fbLocalGet(strScr() + 6)
-      fbLocalGet(strScr() + 4)
-      fbI32Bin(106)
-      fbLocalGet(strScr() + 3)
-      fbI32Bin(106)
-      fbLocalGet(strScr() + 2)
-      fbArrayLen()
-      fbI32Bin(74)             // i32.gt_s — start + len + added past the backing?
-      fbIf(64)                 // void
-      fbLocalGet(strScr() + 2)
-      fbLocalSet(strScr() + 7) // ABK = the old buffer
-      fbLocalGet(strScr() + 4)
-      fbLocalGet(strScr() + 3)
-      fbI32Bin(106)
-      fbI32Const(1)
-      fbI32Bin(116)            // i32.shl — capacity DOUBLING is what makes the loop linear
-      fbI32Const(16)
-      fbI32Bin(106)
-      fbArrayNewDefault(sBackTy())
-      fbLocalSet(strScr() + 2)
-      fbLocalGet(strScr() + 2)
-      fbI32Const(0)
-      fbLocalGet(strScr() + 7)
-      fbLocalGet(strScr() + 6)
-      fbLocalGet(strScr() + 4)
-      fbArrayCopy(sBackTy(), sBackTy())
-      fbI32Const(0)
-      fbLocalSet(strScr() + 6) // the fresh buffer starts at 0
-      fbEnd()
-      fbLocalGet(strScr() + 6)
-      fbLocalGet(strScr() + 4)
-      fbI32Bin(106)
-      fbLocalSet(strScr() + 5) // I2 = the running destination offset
-      let m = 1
-      while m < n {
-        fbLocalGet(strScr() + 2)
-        fbLocalGet(strScr() + 5)
-        fbLocalGet(strCatSlot(m - 1))
-        fbStrBack()
-        fbLocalGet(strCatSlot(m - 1))
-        fbStrStart()
-        fbLocalGet(strCatSlot(m - 1))
-        fbStrLen()
-        fbArrayCopy(sBackTy(), sBackTy())
-        if m + 1 < n {
-          fbLocalGet(strScr() + 5)
-          fbLocalGet(strCatSlot(m - 1))
-          fbStrLen()
-          fbI32Bin(106)
-          fbLocalSet(strScr() + 5)
-        }
-        m = m + 1
-      }
-      fbLocalGet(strScr() + 2)
-      fbLocalGet(strScr() + 6)
-      fbLocalGet(strScr() + 4)
-      fbLocalGet(strScr() + 3)
-      fbI32Bin(106)
-      fbStrNew()
-      saAccSet(slot, gIx)
-      return 0
-    }
-  }
-  return emitFail("emitProgram: expected a string accumulator append")
+  if !(a is BinExpr) { return -1 }
+  const t = unwrapParen(a.binLeft)
+  return if t >= 0 && nodeAt(t) is Ident { t } else { -1 }
 }
 
 // The quoted-literal operand string `==`/`!=` at `binIx` compares in place, or -1. Equality is
