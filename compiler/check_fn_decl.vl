@@ -2303,6 +2303,34 @@ function blockTailIsValue(tl: i32): boolean {
   return !isStmtNode(tl)
 }
 
+// The signature of a binding whose initializer is a lambda with every parameter and its result
+// written, or -1: a body reads it without checking that lambda's body, as a hoisted declaration's
+// signature is read, so lambdas that call each other (or themselves) bind as a letrec (D18505).
+function lateLambdaSig(ln: LetDecl): i32 {
+  if ln.letInit < 0 || ln.letInit >= P.nodes.length { return -1 }
+  const f = nodeAt(ln.letInit)
+  if (
+    !(f is FuncDecl)
+    || f.fnName != ""
+    || f.fnRet < 0
+    || f.fnTyParams.length > 0
+  ) {
+    return -1
+  }
+  for p in f.fnParams {
+    const pn = nodeAt(p)
+    if !(pn is Param) || pn.parType < 0 || pn.parDefault >= 0 { return -1 }
+    if pn.parOpt != 0 || pn.parRest != 0 { return -1 }
+  }
+  const ret = hoistRetTy(f, ln.letInit)
+  if ret < 0 { return -1 }
+  const ps = hoistParamTys(f, ln.letInit)
+  for t in ps {
+    if t == TY_ERR { return -1 }
+  }
+  return mkFuncTy(ps, ret)
+}
+
 // The type of a `let` a function body reads before the statement declaring it has run (the body
 // runs when called), for a read nothing else names (`bindLateDeclOf`), which now resolves to it:
 // its annotation, else its initializer's type checked quietly here. -1 when there is none.
@@ -2319,6 +2347,8 @@ export function lateLetTy(ix: i32): i32 {
     return -1
   }
   if ln.letInit < 0 { return -1 }
+  const sig = lateLambdaSig(ln)
+  if sig >= 0 { return sig }
   const run = quietRunOpen()
   const t = checkNodeHook(ln.letInit)
   quietRunEnd(run)
