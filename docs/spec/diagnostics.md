@@ -96,7 +96,7 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `divide-by-zero` | warning | an integer `/` or `%` by a literal `0` (today, D18501; also beside the error when the dividend is constant, [D2.3](#d2-3)); a float `/` or `%` by a zero literal ([D6.3](#d6-3)) |
 | `range-inclusive-length` | warning | `0 to xs.length`, one step past the last index |
 | `unconditional-recursion` | warning | a function every path of which calls itself again |
-| `unused-pure-expression` | warning | a value computed and dropped, not the last statement of its block |
+| `unused-pure-expression` | warning | a value computed and dropped: a statement that is not the last of its block, or the last statement of a block whose value is discarded (an `if` statement's arm, a loop body), recursively (coordinator ruling 2026-11-28, [DECISIONS.md §"A pure final statement of a discarded block has no effect"](../../DECISIONS.md#a-pure-final-statement-of-a-discarded-block-has-no-effect-coordinator-ruling-2026-11-28--d17877)) |
 | `discarded-tail-value` | warning | a pure expression left at the tail of a function's block body, its value discarded ([expressions.md §E13.1](expressions.md#e13-1)) |
 | `shadowed-local` | warning | a block-scoped binding hiding one of the same function |
 | `shadowed-function` | warning | a binding hiding a function the same function calls above it |

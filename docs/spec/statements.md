@@ -18,7 +18,8 @@ print("end")
 // prints 7, end
 ```
 
-<a id="s1-2"></a>**S1.2** Statements are separated by a newline or a `;`. Any expression may stand as a
+<a id="s1-2"></a>**S1.2** Statements are separated by a newline or a `;`, or abut on one line where the next
+token cannot continue the statement before it ([lexical.md §L4.1](lexical.md#l4-1)). Any expression may stand as a
 statement, and its value is discarded.
 
 ```vl layout
@@ -330,6 +331,9 @@ print("done") // prints done
 for i in 2 until 2 { print(i) }
 print("done") // prints done
 ```
+
+> Status: only literal bounds and steps are checked: a bound or step that is a named constant is
+> not, so `const hi = 0` then `for i in 3 to hi` runs zero times (D18601).
 
 <a id="s5-4"></a>**S5.4** A range's variable is a fresh binding for each iteration. The body may assign it,
 and the next iteration steps from the assigned value.

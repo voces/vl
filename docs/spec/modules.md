@@ -472,6 +472,9 @@ A declaration named like a compiler intrinsic is refused: `function __trap__()` 
 compiler intrinsic and cannot be redefined". A `type` declaration named like a built-in type
 is refused (D1585); a value named like one, `const i32 = 3`, is accepted.
 
+> Ruling: owner 2026-09-04 ("agreed"), [DECISIONS.md §"A VALUE may take a builtin type name; the TYPE keeps it"](../../DECISIONS.md#a-value-may-take-a-builtin-type-name-the-type-keeps-it-d1571-2026-09-03) (D1585): a `type`
+> declaration named like a built-in type is refused in every module.
+
 > Ruling: owner 2026-10-12 (Q11 (b)), [DECISIONS.md §"A declaration shadows an ambient name
 > of the same name"](../../DECISIONS.md#a-declaration-shadows-an-ambient-name-of-the-same-name-q11-b-owner-ruling-2026-10-12--d4066).
 

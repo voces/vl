@@ -76,11 +76,20 @@ print(r.readonly) // prints 3
 
 ## 4. Statement separation
 
-<a id="l4-1"></a>**L4.1** A statement ends at a newline or at `;`. The two are equivalent.
+<a id="l4-1"></a>**L4.1** A statement ends at a newline, at `;`, or where the next token cannot continue
+it. A newline and `;` are equivalent, and neither is required: statements may abut on one line.
+A newline matters only where the next line could continue the expression ([L4.2](#l4-2), [L4.3](#l4-3)).
 
 ```vl layout
 let a = 1; let b = 2; print(a + b)   // prints 3
 ```
+
+```vl layout
+let a = 1 let b = 2
+print(a + b) // prints 3
+```
+
+> Ruling: owner 2026-06-07 (G8, "newlines are SOFT statement boundaries"), [DECISIONS.md §"Parser, distribution & bootstrapping"](../../DECISIONS.md#parser-distribution--bootstrapping).
 
 <a id="l4-2"></a>**L4.2** A newline does not end an expression when the next line begins with a token that
 cannot begin an expression: a binary operator other than `-`, `.`, or `?.`. The line
