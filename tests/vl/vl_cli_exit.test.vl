@@ -1,11 +1,15 @@
 // `vl check`'s exit code and report, driven through the binary under test: a clean
-// program is rc 0, a type error is rc 1 and names its position.
+// program is rc 0, a type error is rc 1 and names its position, and under `--codegen` an emit
+// refusal carries file:line:col in the module that defines the refused code. Each emit witness
+// must still refuse: `emitFail` keeps emitting, so a witness that compiles would measure nothing.
 
 import { describe, expect, fail, it, toBeTrue, toEqual } from "std:test"
 import { getEnv } from "std:env"
 import { ProcessOutput, runProgram } from "std:process"
 import { IoError, writeTextFile } from "std:fs"
 import { decodeUtf8Lossy } from "std:utf8"
+import { split, startsWith } from "std:str"
+import { hasNumbered, scratchDir, vlIn, writeIn } from "./support/harness"
 
 function env(name: string): string {
   const v = getEnv(name)
@@ -39,4 +43,156 @@ describe("vl check", () => {
     expect(text.includes("cannot assign string to 'x' of type i32")).toBeTrue()
     expect(text.includes("bad.vl:1:16")).toBeTrue()
   })
+})
+
+// `vl check --codegen <extra> <target>` from `dir`; the `[ERROR]` block of its report (a HINT
+// or WARNING block carries its own `at file:line:col`), or the whole report when the refusal
+// sentence `want` is absent, so a witness that stopped refusing fails loudly.
+function emitBlock(
+  dir: string,
+  target: string,
+  extra: string[],
+  want: string,
+): string {
+  const args = ["check", "--codegen"]
+  for e in extra { args.push(e) }
+  args.push(target)
+  args.push("--compiler")
+  args.push(env("VL_COMPILER_WASM"))
+  const r = vlIn(dir, args)
+  const out = decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr)
+  if !out.includes(want) {
+    fail(
+      "the witness no longer reaches `"
+        + want
+        + "`, so this guard measures nothing:\n"
+        + out,
+    )
+  }
+  const lines = split(out, "\n")
+  let blk = ""
+  let inErr = false
+  for l in lines {
+    if startsWith(l, "[") { inErr = startsWith(l, "[ERROR]") }
+    if inErr { blk = blk + l + "\n" }
+  }
+  return blk
+}
+
+const BODY_WITNESS = "function twice(n: i32) {\n  return n * 2\n}\nfunction ap<T>(g: () => T): T { return g() }\nfunction main(sel: i32) {\n  print(twice(sel))\n  const r = ap(() => if sel == 0 { { o: { f: 1 } } } else { { o: { f: \"s\" } } })\n  print(r.o.f)\n}\nmain(0)\n"
+const INSTANCE_WITNESS = "function __vl_test_emit_refusal__() {}\nconst u = 5\nconst two = 2\nconst pad = 0\nfunction take(a) {\n  print(1)\n  __vl_test_emit_refusal__()\n  print(two + a + pad)\n}\n"
+const MONO_WITNESS = "function same<T>(k: T): T { return k }\nfunction mid<F>(a: F, b: F, n: i32) {\n  print(a(\"x\"))\n  print(b(n))\n  const fs = [a]\n  print(fs.length)\n  if n > 0 { mid(b, a, n - 1) }\n}\nmid(same, same, 1)\n"
+const GLOBAL_CELL_WITNESS = "const pad = [1]\nlet __vl_test_emit_refusal__ = [2, 3]\nprint(pad.length + __vl_test_emit_refusal__.length)\n"
+
+type Shape = { name: string, lib: string, main: string }
+
+describe("vl check --codegen: an emit refusal's position", () => {
+  it("names the refused call's line in a function body", () => {
+    const dir = scratchDir("emit-pos-body")
+    writeIn(dir, "body.vl", BODY_WITNESS)
+    const blk = emitBlock(dir, "body.vl", [], "emit error")
+    if !hasNumbered(blk, "body.vl:7:", "") {
+      fail(
+        "want the anchor at body.vl:7:<col> (the refused call), got:\n" + blk,
+      )
+    }
+  })
+  it("names the imported module that holds the refusal, not the entry", () => {
+    const dir = scratchDir("emit-pos-mod")
+    writeIn(
+      dir,
+      "lib.vl",
+      BODY_WITNESS + "export function one(): i32 { return 1 }\n",
+    )
+    writeIn(dir, "main.vl", "import { one } from \"./lib\"\nprint(one())\n")
+    const blk = emitBlock(dir, "main.vl", [], "emit error")
+    if !hasNumbered(blk, "lib.vl:", ":") {
+      fail("want the refusal attributed to lib.vl:<line>:<col>, got:\n" + blk)
+    }
+    if hasNumbered(blk, "main.vl:", ":") {
+      fail("the refusal is labelled against the ENTRY file:\n" + blk)
+    }
+  })
+  it(
+    "names a parameter instance's body line, in its own module, for every caller shape",
+    () => {
+      const shapes: Shape[] = [
+        {
+          name: "one file",
+          lib: INSTANCE_WITNESS + "take(u)\n",
+          main: "",
+        },
+        {
+          name: "a function after it",
+          lib: INSTANCE_WITNESS
+            + "take(u)\nexport function one(): i32 { return 1 }\n",
+          main: "",
+        },
+        {
+          name: "a wrapper call",
+          lib: INSTANCE_WITNESS
+            + "function run() { take(u) }\nrun()\n",
+          main: "",
+        },
+        {
+          name: "imported, at the module's top level",
+          lib: INSTANCE_WITNESS
+            + "take(u)\nexport function one(): i32 { return 1 }\n",
+          main: "import { one } from \"./lib\"\nprint(one())\n",
+        },
+        {
+          name: "imported, a generic instance",
+          lib: INSTANCE_WITNESS
+            + "function pass<T>(x: T): T { return x }\nexport function run() { take(pass(u)) }\n",
+          main: "import { run } from \"./lib\"\nrun()\n",
+        },
+      ]
+      let n = 0
+      for s in shapes {
+        const dir = scratchDir("emit-pos-inst-\{n}")
+        n = n + 1
+        writeIn(dir, "lib.vl", s.lib)
+        let target = "lib.vl"
+        if s.main != "" {
+          writeIn(dir, "main.vl", s.main)
+          target = "main.vl"
+        }
+        const blk = emitBlock(
+          dir,
+          target,
+          ["--test-emit-refusal"],
+          "test-only refusal",
+        )
+        if !blk.includes("lib.vl:7:28") {
+          fail(
+            s.name
+              + ": want the anchor at lib.vl:7:28 (the hook call in `take`), got:\n"
+              + blk,
+          )
+        }
+      }
+    },
+  )
+  it(
+    "names the call or declaration of a refusal raised before any body is lowered",
+    () => {
+      const mono = scratchDir("emit-pos-mono")
+      writeIn(mono, "early.vl", MONO_WITNESS)
+      const m = emitBlock(mono, "early.vl", [], "emit error")
+      if !hasNumbered(m, "early.vl:9:", "") {
+        fail("monomorphize: want the anchor at early.vl:9, got:\n" + m)
+      }
+      const cell = scratchDir("emit-pos-cell")
+      writeIn(cell, "early.vl", GLOBAL_CELL_WITNESS)
+      const c = emitBlock(
+        cell,
+        "early.vl",
+        ["--test-emit-refusal"],
+        "emit error",
+      )
+      if !hasNumbered(c, "early.vl:2:", "") {
+        fail("global cell: want the anchor at early.vl:2, got:\n" + c)
+      }
+    },
+  )
 })
