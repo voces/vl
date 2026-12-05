@@ -3519,11 +3519,13 @@ export type SOp = "index" | "iter"
 // asked again at its pin. A newtype over one of these is included: a brand renames a type.
 export function supports(ty: i32, op: SOp): boolean {
   if ty < 0 { return true }
+  const lb = litUnionBaseTy(ty)
+  if lb >= 0 { return supports(lb, op) }
   const t = tyAt(ty)
   return match t {
     TyArray | TyMap | TyVar | TyErr => true
     TyPrim => t.primName == "string"
-    TyLit => supports(litBaseTy(t), op)
+    TyLit => false
     TyUnion => supportsEvery(t.uMembers, op)
     TyFunc | TyObj | TyNullable | TyNeg => false
   }
@@ -3542,7 +3544,8 @@ function supportsEvery(ms: i32[], op: SOp): boolean {
 // at one base (a literal union); per-arm dispatch over any other union is not built yet.
 function lowered(ty: i32, op: SOp): boolean {
   if ty < 0 || !(tyAt(ty) is TyUnion) { return true }
-  return tyIsLitUnion(ty) && supports(TY_STR, op)
+  const lb = litUnionBaseTy(ty)
+  return lb >= 0 && supports(lb, op)
 }
 
 // The language's own answer for `op` over `ty`, which every admission site asks: a user operator
@@ -4681,16 +4684,20 @@ export function tyIsLitUnionOrLit(ty: i32) {
   return tyIsLitUnion(ty)
 }
 
-// A receiver typed as a string literal, or a union of them, is a `string` to every member, method,
-// index and walk: each literal is one value of that type (D2159, D18483).
-export function strLitRecvTy(ty: i32): i32 {
-  if ty < 0 { return ty }
+// The base a literal stands at (T3.7), or the one base a literal union's members share: `string`
+// for `"a" | "b"`. -1 for any other type. The one encoding of a literal at its base.
+export function litUnionBaseTy(ty: i32): i32 {
+  if ty < 0 { return -1 }
   const t = tyAt(ty)
-  if t is TyLit {
-    if t.litKind == "str" { return TY_STR }
-  }
+  if t is TyLit { return litBaseTy(t) }
   if tyIsLitUnion(ty) { return TY_STR }
-  return ty
+  return -1
+}
+
+// A receiver typed as a string literal, or a union of them, is a `string` to member, index, walk
+// and built-in method (`strLitRecvAt`); a `self`-function takes the literal itself.
+export function strLitRecvTy(ty: i32): i32 {
+  return if litUnionBaseTy(ty) == TY_STR { TY_STR } else { ty }
 }
 
 // Whether `ty` is a union whose members are all string-literal types (`"a" | "b"`) — a
