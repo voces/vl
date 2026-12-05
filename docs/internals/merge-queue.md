@@ -33,13 +33,29 @@ every push, and a push after READY reruns Sweep on its own.
 - **IR PRs** need the IR reviewer's OK on the head being merged. A non-mechanical change after
   that OK needs a re-OK.
 - **Docs- or scripts-only PRs** merge on green CI; the queue does not gate them.
-- **A PR that touches no compiler source** lands on a green head without another master cycle
-  when master has moved only by PRs that touch none of its files and GitHub reports it mergeable;
-  master's own CI proves the merged tree. Compiler source here is `compiler/`, `std/`,
-  `scripts/vl-host/` and the gate scripts. A PR touching any of them re-merges master whenever it
-  has moved (coordinator ruled 2026-11-30, after a scripts-and-docs PR went green four times
-  behind a moving master).
+- **A READY PR lands on its green head** while GitHub reports it mergeable, whatever it touches
+  and however far master has moved; it is re-merged with master only when GitHub reports a
+  conflict (`mergeable_state` dirty). See "Re-merges and the revert discipline" below.
 - Everything else merges on a passing queue gate (below).
+
+## Re-merges and the revert discipline
+
+Coordinator ruling, 2026-12-05, on PERF-6's measurement of 24 hours of CI (2026-12-04T00:45Z to
+12-05T00:42Z): re-proving catch-up merges cost about 4,750 runner job-minutes a day, 22% of all
+runner time, under a 20-job concurrency cap that was saturated (in-progress jobs p50 19, p90 20).
+Of 104 catch-up merges, 87 brought compiler, std or host changes from master, so CI's `inherit`
+verdict could not skip them. It replaces the 2026-11-30 rule that a PR touching compiler source
+re-merges master whenever it has moved.
+
+- **No catch-up re-merge.** A READY PR is re-merged with master only when GitHub reports a
+  conflict (`mergeable_state` dirty). Master having moved is not a reason. A lane does not re-merge
+  or re-push to freshen a branch.
+- **Master's push CI checks the merged tree**, with `ci-bisect` when a red covers several merges.
+  It runs per merge, so a red names one squash.
+- **Revert, never fix forward.** When master's push CI reds on a PR's squash, the coordinator
+  reverts that squash at once, as a revert PR merged on CI. The lane re-lands with the fix.
+- **Measured for 24 hours after the ruling:** master reds per day and time to green, before and
+  after. Past two reds a day, batching (step 2) is designed.
 
 ## The steps
 

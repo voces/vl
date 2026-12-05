@@ -5,6 +5,10 @@ open row to the plan step that would close it by construction (review §5.1,
 [soundness-architecture-review-2026-11-30.md](soundness-architecture-review-2026-11-30.md)), and
 name the mechanisms no step provides. Census by PREDICT-1.
 
+This is a dated snapshot. Rows now name their mechanism on a `Mechanism:` line (ids in
+[`docs/architecture/`](../architecture/README.md)), and the per-mechanism figures come from
+`vl run scripts/inventory/ls.vl -- --status open --by-mechanism`.
+
 ## 0. Result
 
 | | rows |
