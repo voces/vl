@@ -131,14 +131,16 @@ it is deleted when nothing runs it and `vl` already does its job.
 | Script | Runs it | Destination |
 |---|---|---|
 | `scripts/std-math/run-v8.ts` | `math-check.sh`, `trig-check.sh` | delete: `vl run --engine=node <module.wasm>` |
-| `bench/v8-run.ts` | `bench/run.sh` (V8←VL columns) | delete: `vl run --engine=node`; `--no-liftoff` through a `$VL_NODE` wrapper |
-| `scripts/render-parse-origins.ts` | by hand; writes `render-parse-origins.txt` | VL (spawns `vl`, reads files) |
-| `scripts/alloc-census.ts` | `self-compile-time.sh` (CI L2 tripwire), `bench-fuel.vl` | Node (reads the instrumented module's `__ac_*` globals) |
+| `bench/v8-run.ts` | `bench/run.sh` (V8←VL columns), `bench/frame-probe/run.sh` | delete: `vl run --engine=node`; `--no-liftoff` through a `$VL_NODE` wrapper |
+| `scripts/render-parse-origins.ts` | by hand; writes `render-parse-origins.txt` | VL (spawns `vl`, reads files; its `--jobs` fan-out is `xargs -P`, as `registration-census.vl` does) |
+| `scripts/alloc-census.ts` program and `--wasm` modes | `bench-fuel.vl` (the `bench fuel` row) | VL: `alloc-census.vl` appends a print of the `__ac_*` counts to `_start`, and `vl run` runs the result |
+| `scripts/alloc-census.ts --self` | `self-compile-time.sh` (CI L2 tripwire) | Node (drives a seed, which has no print import, and reads its globals) |
 | `scripts/shared-instance-diff.ts` | `sweep.yml` | Node (one shared seed instance) |
 | `scripts/fn-coverage.ts` | by hand | Node (embeds a `--log-execution` seed) |
-| `scripts/pin-guard-census.ts`, `probe-rollback-census.ts` | by hand; `tests/node` | Node (call the seed's `*Arm` exports) |
+| `scripts/pin-guard-census.ts`, `probe-rollback-census.ts` | by hand | Node (call the seed's `*Arm` exports) |
 | `bench/run.sh`'s JS column, `bench/vs-rust/bench.ts` | by hand | Node |
 | `bench/tagged-variants/{gen,run}.ts` | a dated study only | delete |
+| `scripts/compat/node` (runs `node-shim.cjs` under Deno) | nothing once Node is required | delete |
 | `scripts/oracle/fuzz.sh`'s `deno` precondition | nightly fuzz | delete the line: the oracle is Node |
 | `scripts/perf/per-file-time.sh` | by hand, over `deno test` files | delete with the last native Deno suite |
 
@@ -147,14 +149,24 @@ test`'s output when the gate's Deno rows go (below). A Node port is mechanical (
 and `node:child_process`) and keeps the script's output byte for byte; its PR says so.
 
 ### Typecheck and lint
-`deno check` and `deno lint` move to `tsc --noEmit` (the pinned devDependency, J1's ruling) over one
-`tsconfig.json` per tree: the root (compiler leaves, scripts, tests/node, playground, tools, bench)
-and `lsp/` (its npm types from `node_modules`, not `lsp/deno.json`'s `npm:` map). The gate rows
-`lsp typecheck` and `deno lint` and CI's `deno check compiler/*.ts` become one `tsc` row; no row is
-added. What stops being checked: `deno lint`'s recommended rules. `noUnusedLocals`,
-`noUnusedParameters` and `noFallthroughCasesInSwitch` take over `no-unused-vars` and
-`no-fallthrough`; `prefer-const`, `require-await` and `no-explicit-any` are style and nothing replaces them;
-`no-import-prefix` and `no-unversioned-import` only mean something under Deno's resolver.
+`deno check` moves to `tsc --noEmit` (the pinned devDependency, J1's ruling) over two
+`tsconfig.json`s: the root (compiler leaves, `scripts/oracle`, the Node scripts, `tests/node`,
+playground, tools, bench) and `lsp/`, which differs in `lib` (`node`, `dom`, `es2022`, today in
+`lsp/deno.json`); both resolve packages from the root `node_modules`. The configs set
+`allowImportingTsExtensions` and `erasableSyntaxOnly` to match Node's type stripping, and
+`@types/node` moves to Node 22's. Replaced: the gate's `lsp typecheck` and `lsp lint` rows and CI's
+`deno check compiler/*.ts`, lsp check and lsp lint steps, by one `tsc` row and one CI step.
+
+This adds checking: today only `compiler/*.ts` and `lsp/` are type-checked (every suite runs
+`--no-check`), so the first `tsc` PR fixes or excludes, by name, what reds. Files that still call
+`Deno.` (the `tests/*_test.ts`, `tests/support/`, unported scripts) are excluded, and the root `deno
+lint` row stays over them until J6, so nothing stops being linted before its file leaves Deno.
+
+What stops being checked when `deno lint` goes: `noUnusedLocals`, `noUnusedParameters` and
+`noFallthroughCasesInSwitch` take over `no-unused-vars` and `no-fallthrough`; the rest of the
+recommended set (`no-empty`, `no-constant-condition`, `no-self-assign`, `no-unsafe-finally`,
+`ban-ts-comment`, `prefer-const`, `require-await`, `no-explicit-any`, …) is dropped; `no-import-prefix`
+and `no-unversioned-import` mean something only under Deno's resolver.
 
 ### J4 — bundling — DONE
 `npm run lsp:build` and `npm run playground:build` / `playground:verify` run esbuild on Node, pinned
@@ -171,8 +183,12 @@ and `publish-seed`'s corpus step) is deleted with its last file: that file's `vl
 checks it. Then:
 - delete `deno.json`, `deno.lock`, `lsp/deno.json`, `lsp/deno.lock` and `.dvmrc`;
 - drop `denoland/setup-deno` and the `~/.cache/deno` steps from every workflow;
-- point the tools that copy or name `deno.json` (`registration-census.vl`, `self-compile-time.sh`,
-  `tool-index.vl`, `kill-matrix/run.sh`) at what replaced it;
+- delete the root `deno lint` row, `ci-proof.sh`'s `"deno lint"` and `gate.sh`'s Deno cost
+  entries, and the docs-checks `deno test` step;
+- point the tools that copy, match or name Deno files (`registration-census.vl`,
+  `self-compile-time.sh`, `tool-index.vl`, `ci-needs.sh`, `kill-matrix/run.sh`'s `deno test` awk,
+  `tests/vl-scripts/ts-allowlist.txt`) at what replaced them, and delete `scripts/deno-census.vl`;
+- delete the stale `deno check` and `deno-lint-ignore` comments in `lsp/` and `playground/`;
 - rewrite AGENTS.md's command list and drop its dual-runtime constraint.
 `vl run --engine=deno` and the project-root rule's `deno.json` marker are the product's and stay.
 
@@ -189,6 +205,6 @@ J6 teardown                                 ── after J2 and J3; deno.json go
 ```
 
 The order is one PR per group: the deletes; `render-parse-origins` to VL; `alloc-census` to Node;
-the other Node scripts; the `tsc` rows; then J6.
+the other Node scripts; the `tsc` rows (with Deno files excluded); then J6.
 
 **Hard dependency:** J6 waits on J2 (PORT-TESTS) and on every J3 row; everything else is unblocked.
