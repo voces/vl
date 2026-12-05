@@ -5,7 +5,8 @@
 **Status:** planned
 
 **Invariant.** Every delivery's conversion is `irConvert(repOf(builtTy(src)), repOf(placeTy(dst)))`,
-a function of two types.
+a function of two types, and between two union types, which share one box rep, it reads the type
+pair itself ([union-arms](../union-arms/README.md)).
 
 ## Prevents by construction
 
