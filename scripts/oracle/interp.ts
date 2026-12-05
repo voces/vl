@@ -12,7 +12,7 @@
 
 import { readFileSync } from "node:fs";
 import { type Expr, type FnDecl, lex, parse, Parser, type Stmt, type Ty, Unsupported } from "./syntax.ts";
-import { type T25Resolver, useJoin } from "./t25.ts";
+import { treeKind, type T25Resolver, useJoin } from "./t25.ts";
 
 export class Trap extends Error {}
 export class TypeFault extends Error {}
@@ -346,7 +346,7 @@ class NullOut { v: Val; constructor(v: Val = null) { this.v = v; } }
 // its static type there or a union binding's it was handed on from (DECISIONS, D17977).
 // `unset`: a `let` with no initialiser not yet assigned, whose read traps (D14360, D16023); a
 // module one is assigned only by a top-level statement (`modUnset`), not by a function it calls.
-type Box = { v: Val; ty: Ty | null; mut: boolean; tree?: Expr; init?: Expr; arm?: string; unset?: boolean; modUnset?: boolean; neverNull?: boolean };
+type Box = { v: Val; ty: Ty | null; mut: boolean; tree?: Expr; init?: Expr; arm?: string; unset?: boolean; modUnset?: boolean; neverNull?: boolean; intSpelled?: boolean };
 type TyDef = { params: string[]; ty: Ty; nominal?: boolean; bound?: boolean };
 
 // Whether a body holds a `return` with a value, outside the lambdas and functions it declares.
@@ -2191,6 +2191,8 @@ export class Interp {
     switch (s.k) {
       case "let": {
         const adopted = !s.ty && s.e && (s.e.k === "obj" || s.e.k === "list") ? keptAdoptions.get(`${s.line}:${s.name}`) : undefined;
+        // T2.5: an unannotated `let` of an integer-spelled literal takes no float store.
+        const intSpelled = s.kind === "let" && !s.ty && !!s.e && treeKind(s.e) === "int";
         // T2.5: a literal `let` is typed by its deliveries and stores (t25.ts).
         const t25 = !s.ty ? t25Ty.get(s) : undefined;
         if (t25) s = { ...s, ty: { k: "name", name: t25, args: [] } };
@@ -2223,7 +2225,7 @@ export class Interp {
         if (Array.isArray(v) && s.e && s.e.k === "list" && undoneAdoptions.has(`${s.line}:${s.name}`)) for (const x of v) if (x instanceof Rec) held.add(x);
         if (Array.isArray(v)) boundList.add(v);
         const unset = !s.e && s.kind === "let";
-        env.vars.set(s.name, { v, ty: s.ty, mut: s.kind === "let", tree, init: s.ty || !s.e ? undefined : s.e, unset, modUnset: unset && this.depth === 0, arm: this.entryArm(v, s.e, env, s.ty, env) });
+        env.vars.set(s.name, { v, ty: s.ty, mut: s.kind === "let", tree, init: s.ty || !s.e ? undefined : s.e, intSpelled, unset, modUnset: unset && this.depth === 0, arm: this.entryArm(v, s.e, env, s.ty, env) });
         return;
       }
       case "fn": env.pendingFns.delete(s.fn.name); return;
@@ -3439,6 +3441,15 @@ export class Interp {
     return arith(op, l, r, expK);
   }
 
+  // T2.5: a float stored into an integer-spelled `let` is refused, whatever its width.
+  intSpelledStore(target: Expr, v: Val, env: Env): void {
+    if (target.k !== "id") return;
+    const b = env.lookup(target.name);
+    if (b?.intSpelled && (v instanceof Flt || (v instanceof Lit && v.i === null))) {
+      throw new TypeFault(`cannot store a float into the integer-spelled binding '${target.name}'`);
+    }
+  }
+
   assign(e: Extract<Expr, { k: "assign" }>, env: Env): Val {
     let v: Val;
     if (e.op === "=") {
@@ -3458,6 +3469,7 @@ export class Interp {
         return src;
       }
       v = this.eval(e.e, env, this.targetTy(target, env));
+      this.intSpelledStore(target, v, env);
       this.store(target, v, env);
       if (e.target.k === "id") {
         const b = env.lookup(e.target.name);
@@ -3482,6 +3494,7 @@ export class Interp {
       if (bop === "+" && typeof cur === "string" && typeof rhs === "string") v = cur + rhs;
       else if (bop === "+" && Array.isArray(cur) && Array.isArray(rhs)) v = this.concatLists(cur, rhs);
       else v = arith(bop, cur, rhs);
+      this.intSpelledStore(target, v, env);
       this.store(target, v, env);
       return v;
     }

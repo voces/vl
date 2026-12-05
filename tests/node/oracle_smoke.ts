@@ -200,9 +200,9 @@ test("oracle: the T3.6 join grid", () => {
   }
 });
 
-// D16410 and D16293 (a): the oracle gives every case of the ruling grid what the ruling gives, and
-// a check refusal (`refused`) is the oracle's type fault.
-test("oracle: the D16410 and D16293 (a) ruling grid", () => {
+// D16410 and T2.5 at stores: the oracle gives every case of the ruling grid what the ruling gives,
+// and a check refusal (`refused`) is the oracle's type fault.
+test("oracle: the D16410 and T2.5 store ruling grid", () => {
   for (const c of rulingGrid()) {
     const o = interpret(c.src);
     const got = o.kind === "fault" ? "refused" : o.kind === "ok" ? o.out.join("\n") : `${o.kind} ${o.msg}`;
