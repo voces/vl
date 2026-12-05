@@ -313,7 +313,7 @@ Deno.test({
       // source, a message fragment that picks the diagnostic out, its stage
       const cases: [string, string, string][] = [
         ["let x = (\n", "expected an expression", "parse"],
-        ['const x: i32 = "s"\nprint(x)\n', "cannot assign string", "type"],
+        ['const x: i32 = "s"\nprint(x)\n', '`x`: expected i32, got "s"', "type"],
         [
           'import { a } from "./nope"\nprint(1)\n',
           "Cannot resolve import",

@@ -19,6 +19,7 @@ const MAP_FIELDS = [
   "irGlobalStoreTy",
   "irIdxRowAt",
   "irInlEff",
+  "irInlStmt",
   "irInlTemp",
   "irLocalAt",
   "irPushRecv",

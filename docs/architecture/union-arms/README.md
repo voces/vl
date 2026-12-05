@@ -1,0 +1,131 @@
+# Union arm layout (`union-arms`)
+
+[Architecture](../README.md) › `union-arms`
+
+**Status:** partial
+
+**Invariant.** A union value's layout is a pure function of its type (a tag and payload box, a
+niche discipline for a nullable, an interned atom for a string-literal union, a record arm that is
+its own box by heap prefix), `is` reads the tag, or the niche or atom that stands in its place, and
+a union value delivered at another union type is retagged by a function of the two types alone,
+since one box rep serves every union.
+
+## How it works
+
+The fact is decided in the emitter, from the checked instance type alone, after
+monomorphization. No reader re-derives it from a spelling.
+
+1. **Classify the union.** `unionRepClassOfTy` runs one ordered ladder over a `TyUnion`: a
+   string-literal set is the atom; its nullable is the atom niche; a union whose arms are all one
+   type is that type (a record arm is the record itself); arms that all spell one list are that
+   list; a numeric literal set is its base scalar; an arm still open has no rep; maps nothing can
+   tell apart are their one map; anything else is a box. `rtOfUnion` builds the rep node from the
+   class: an atom, a nullable, the member's own node, or a box with one arm per member, in member
+   order.
+2. **Nullable niches.** For `T | null`, `nulDisciplineOfTy(T)` picks the discipline: a nullable
+   reference for strings, records, lists, maps and closures; an i32 sentinel for `boolean`; the
+   atom sentinel for a string literal or literal set; a box for a numeric scalar or a tagged
+   function id. It is an exhaustive `match` with no default, so a new primitive must declare its
+   discipline. A type with no discipline answers "none", and its rep is `RUnsup`, never a guess.
+   A doubled nullable is the single one, and two nullable types over one inner share one node.
+3. **Literal atoms.** Each string literal is interned once per module to an i32 id
+   (`internAtom`). A string-literal union is that i32, whatever its spelling, so `x is "a"` is an
+   i32 compare. Inside a mixed box an atom rides as its member string under the string tag, which
+   is why the box tag (`boxTagOfTy`) and the value's rep differ for a literal union.
+4. **Tags are module-wide.** `assignTags` ranks every record variant by its field signature
+   (`variantTagKey`), so equal signatures share one tag and a record carries the same tag in every
+   union that holds it; widening one union into another re-tags no record. Value atoms (scalars,
+   `null`, scalar lists, closures) take fixed codes above the variant ranks (`scalarTagOfKind`);
+   ref-element lists, maps and closure signatures take interned slot bands above those. A
+   registered row's member columns stay in member order and are never deduplicated or reordered.
+5. **The box, and record arms by heap prefix.** Every union's valtype is `(ref null $uBox)`, where
+   `$uBox` is the tag-only root `(sub (struct i32))`. A record arm whose heap carries its tag at
+   field 0 subtypes the root and is its own box (`armSelfBoxed`): nothing wraps it, and a narrowed
+   read is one `ref.cast` of the value itself. Every other arm sits in `$uBoxP`,
+   `(sub $uBox (struct i32 anyref))`. A record arm's fields are its record's struct row
+   ([records](../records/README.md)); a wider record delivered into the union is the same
+   reference, as the arm's prefix subtype.
+6. **`is` reads the tag.** A box test reads field 0 and compares it to the arm's tag (the IR's
+   `RTest`); a niche test is a null or sentinel compare; an atom test is an i32 compare. Arms whose
+   value sets overlap (a literal set beside `string`) cannot be told apart by one tag, so that
+   test adds a membership compare on the payload.
+
+The rung an `is`, a boxing site or a narrowed read takes is a function of the union's rep alone.
+
+7. **Retag between union types.** Every union shares the one box rep, so `string | i32` and
+   `string | i64` are the same rep and a conversion keyed on reps sees nothing to do. The retag a
+   box owes at another union type is `unionRetagOf(source type, destination type)`, as tag pairs:
+   each scalar member the destination holds only widened or narrowed (a literal member counted as
+   its base), each map member it holds only as another map, and each record arm it holds only
+   under the rule's wider arm.
+
+## Interface
+
+- **Producers** (write the fact): `compiler/emit_rep.vl:unionRepClassOfTy` (the layout class),
+  `compiler/emit_rep.vl:rtOfUnion` (the rep node), `compiler/emit_rep.vl:nulDisciplineOfTy`
+  (niches), `compiler/emit_lit_atoms.vl:internAtom` (atom ids),
+  `compiler/emit_collect.vl:assignTags` (variant tags), `compiler/emit_rep.vl:scalarTagOfKind`
+  (atom tags), `compiler/emit_union_atoms.vl:buildVariantTwins` (same-layout arms onto one heap).
+- **Readers** (consume it): `compiler/emit_rep.vl:boxTagOfTy` (the tag a value boxes under),
+  `compiler/wasmEmit.vl:armSelfBoxed` (whether an arm is its own box),
+  `compiler/ir.vl:RTest` (the IR's tag compare).
+- **Retag producer** (target): `compiler/ir_union.vl:unionRetagOf`, the retag a box owes between
+  two union types; read today only by the retag shadow, which compares it with the legacy owners.
+
+## Entry points
+
+- `compiler/emit_rep.vl:unionRepClassOfTy`: the one ladder that decides a union's layout class.
+- `compiler/emit_rep.vl:nulDisciplineOfTy`: the niche discipline of a nullable, exhaustive over types.
+- `compiler/emit_collect.vl:assignTags`: the module-wide tag of every record variant.
+- `compiler/emit_rep.vl:scalarTagOfKind`: the one home of the atom-kind to tag table.
+- `compiler/wasmEmit.vl:armSelfBoxed`: the layout test for a record arm that is its own box.
+- `compiler/ir.vl:RTest`: the IR node that compares a box's tag.
+- `compiler/ir_union.vl:unionRetagOf`: the retag between two union types, from the type pair.
+
+## How it is checked
+
+- `compiler/ir_verify.vl:irVerify`: closed reps and rep agreement on every definition, so a boxed
+  value and its narrowed read must agree on the union's rep; a break is an internal error at the
+  unit.
+- `scripts/rep-fuzz-check.sh` (a gate row): rep-composition fuzz over union shapes, with only loud
+  refusals baselineable.
+- The union capability matrices under `scripts/capability-probes/matrix/`, and the pinned programs
+  in `tests/cases/unions/` and `tests/cases/literal-unions/`.
+- The exhaustive `match` in `nulDisciplineOfTy` fails the self-compile when a type variant has no
+  discipline.
+
+## Prevents by construction
+
+Two sites disagreeing on how a value of one union type is laid out, or on which tag one arm
+carries; and a delivery between two union types that one owner of the retag covers and another
+misses, so the box keeps a tag the destination reads as a different member.
+
+## Status and gaps
+
+Partial: the layout is a function of the type, but how a site reads it is not yet a function of
+the rep, and several conversions between disciplines are missing.
+
+- Legacy: plan ladders choose the `is` rung, the boxing arm and the narrowed read per node, asked by
+  the IR builder and the legacy writers (`compiler/emit_plan_union.vl:isArmOf`,
+  `compiler/emit_plan_union.vl:holeBoxPlanOf`); removed by the unboxing design's U5–U9.
+- Legacy: a union box's retag at a delivery into another union type is split between the
+  checker's per-node retag rows (`compiler/check_retag_rows.vl:deliveryRetagHas`, applied by the
+  `mapRetag` coercion) and the box plan's retag arms (`compiler/emit_plan_union.vl:holeBoxPlanOf`);
+  the U6c switch removes both in favour of `compiler/ir_union.vl:unionRetagOf`.
+- Legacy: the union registry mints a row beside a name key, so the type key is not the only
+  identity; removed by the registry-by-type step that deletes the name-keyed readers.
+- Arms whose value sets overlap need a payload membership test, which each rung must carry for
+  itself.
+- Distinct arm types that resolve to one heap type collide inside one box.
+- No conversion rung exists between every pair of disciplines (an atom niche delivered into a box
+  that holds a string).
+- A temporary narrowed out of a box payload can lack the shape row its type names.
+- A wider record joined beside another arm's literal can name a heap type no row interned.
+
+## Detail
+
+Planned level-2 topics (pages arrive when the matching docs/internals pages move here):
+- niches: from `docs/internals/unboxed-union-rep-design.md` and `docs/internals/overlapping-arm-defects.md`
+- literal-atoms: from `docs/internals/litunion-compact-rep-design.md`
+- record-arms: from `docs/internals/union-registry-by-type.md` and `docs/internals/tagged-variants-study-2026-11.md`
+- unboxing: from `docs/internals/union-unboxing-design-2026-11.md`

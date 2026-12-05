@@ -216,7 +216,7 @@ const tree = async (dir: string, probes: Record<string, string> = PROBES) => {
   });
   await Deno.copyFile(`${ROOT}/${P}.vl`, `${dir}/${P}.vl`);
   await Deno.mkdir(`${dir}/scripts/lib`, { recursive: true });
-  for (const l of ["common.vl", "probe-grade.vl"]) {
+  for (const l of ["common.vl", "corpus.vl", "probe-grade.vl"]) {
     await Deno.copyFile(`${ROOT}/scripts/lib/${l}`, `${dir}/scripts/lib/${l}`);
   }
   await Deno.symlink(STD, `${dir}/std`);

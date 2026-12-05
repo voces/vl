@@ -157,7 +157,8 @@ first marker is a free header.
                   (`return_inferred` computes inside a function with no declared result), so
                   both of their faces read WANT_UNANNOTATED
     @@OWED_ANNOTATED@@  a check refusal the design owes in the annotated face at every built-in
-                  position, one spelling per line, any of which grades the cell OWED (a cell's
+                  position, and in the un-annotated face of the positions that still deliver
+                  into TYPE, one spelling per line, any of which grades the cell OWED (a cell's
                   own `// owed-annotated:` is the per-cell form)
     @@OWED@@      the same in BOTH faces, for a template whose program the design refuses
                   (`// owed:` is the per-cell form); a template every graded cell of which

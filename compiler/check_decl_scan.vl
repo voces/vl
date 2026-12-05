@@ -73,6 +73,7 @@ import {
   tsKind,
   tsText,
   ufcsModOfNode,
+  unwrapParen,
 } from "./ast"
 import { nodeStartTok } from "./fmt_util"
 import { identDeclOf } from "./symbols"
@@ -196,6 +197,13 @@ import { collectRetValues } from "./check_nj_join"
 export let cBoundDecls: {[string]: i32} = Map()
 export function cBoundDeclsSetAt(k: string, v: i32) {
   return cBoundDecls[k] = v
+}
+
+// Every top-level `type` declaration, name → its node, registered in pass 0a: where a type a
+// diagnostic names is declared (`mismatchData`).
+export let cTypeDeclIx: {[string]: i32} = Map()
+export function cTypeDeclIxSetAt(k: string, v: i32) {
+  return cTypeDeclIx[k] = v
 }
 
 // The function a local `let`/`const` is declared in, and the binding a plain `x = e` write stores
@@ -449,12 +457,13 @@ export function lbiScanModLits(stmts: i32[]) {
 function cexFoldModInit(init: i32): boolean {
   const p = parenPeelIx(init)
   if p < 0 || !cexRootShape(p) { return false }
+  // The rewrite's `f32` evaluation reads the same module literals the double one did.
   cexModScan = true
   const v = cexEvalAt(p, 0)
+  const ok = cexOk(v) && !cexPastF64(v)
+  if ok { cexRewrite(p, v) }
   cexModScan = false
-  if !cexOk(v) || cexPastF64(v) { return false }
-  cexRewrite(p, v)
-  return true
+  return ok
 }
 
 // A read `ix` of the name `name`, recorded when it is a candidate's.
@@ -674,7 +683,7 @@ export function ctnWrUnreachedBy(
   if c < 0 || c >= P.nodes.length { return false }
   const cn = nodeAt(c)
   if !(cn is Call) { return false }
-  const r = ctnPeel(ctnWrRecv.get(v) ?? -1)
+  const r = unwrapParen(ctnWrRecv.get(v) ?? -1)
   if r < 0 { return false }
   const rn = nodeAt(r)
   if !(rn is Ident) { return false }
@@ -700,7 +709,7 @@ function ctnDeclUnreachedBy(d: i32, cn: Call): boolean {
   if !wrFnChainClosed(fx) { return false }
   const gets = ctnScan(d, dn.letName, fx)
   if gets == null { return false }
-  const f = ctnPeel(cn.callFn)
+  const f = unwrapParen(cn.callFn)
   if f < 0 { return false }
   const fname = identNameAt(f)
   if fname != "" { return !strListHas(gets, fname) }
@@ -761,7 +770,7 @@ function ctnParamArgScan(p: i32): i32[] | null {
         const rd = identDeclOf(at)
         if rd == fdIx || rd < 0 { total = total + 1 }
       } else if n is Call {
-        const f = ctnPeel(n.callFn)
+        const f = unwrapParen(n.callFn)
         if (
           f >= 0
           && identNameAt(f) == fd.fnName
@@ -776,7 +785,7 @@ function ctnParamArgScan(p: i32): i32[] | null {
             if nodeAt(n.callArgs[si]) is Spread { return null }
             si = si + 1
           }
-          const a = ctnPeel(n.callArgs[k])
+          const a = unwrapParen(n.callArgs[k])
           if a < 0 || !(nodeAt(a) is Ident) { return null }
           const ad = identDeclOf(a)
           if ad < 0 || ad >= P.nodes.length || !(nodeAt(ad) is LetDecl) {
@@ -795,12 +804,12 @@ function ctnParamArgScan(p: i32): i32[] | null {
 // The `let`/`const` declaration whose binding the value `v` is written into by a write method
 // or an index write, or -1 when the receiver is no such binding.
 export function ctnWrDeclOf(v: i32): i32 {
-  return ctnBindingDeclOf(ctnPeel(ctnWrRecv.get(v) ?? -1))
+  return ctnBindingDeclOf(unwrapParen(ctnWrRecv.get(v) ?? -1))
 }
 
 // The `let`/`const` declaration `ix` reads, directly or through element reads (`ys[1]`), or -1.
 export function ctnBindingDeclOf(ix: i32): i32 {
-  const p = ctnPeel(ix)
+  const p = unwrapParen(ix)
   if p < 0 { return -1 }
   const n = nodeAt(p)
   if n is Index { return ctnBindingDeclOf(n.idxArr) }
@@ -1018,17 +1027,9 @@ function ctnElemRead(ix: i32, name: string, d: i32): boolean {
   return n is Index && ctnIsRead(n.idxArr, name, d)
 }
 
-// `ix` with its parentheses removed, or -1 when `ix` is no arena node.
-function ctnPeel(ix: i32): i32 {
-  if ix < 0 || ix >= P.nodes.length { return -1 }
-  const n = nodeAt(ix)
-  if n is Paren { return ctnPeel(n.parInner) }
-  return ix
-}
-
 // Whether `ix` reads binding `d` named `name`; an unresolved read of the name counts.
 function ctnIsRead(ix: i32, name: string, d: i32): boolean {
-  const p = ctnPeel(ix)
+  const p = unwrapParen(ix)
   if p < 0 { return false }
   const n = nodeAt(p)
   if !(n is Ident) || n.identName != name { return false }
@@ -1094,7 +1095,7 @@ function ctnReadsKept(
       const n = nodeAt(at)
       if n is FuncDecl && n.fnTyParams.length > 0 { gen = true }
       if delivers && !gen && n is LetDecl && n.letType >= 0 {
-        const li = ctnPeel(n.letInit)
+        const li = unwrapParen(n.letInit)
         if li >= 0 && (ctnIsRead(li, name, d) || ctnElemRead(li, name, d)) {
           kept = kept + 1
         } else {
@@ -1108,7 +1109,7 @@ function ctnReadsKept(
           if rd == d || rd < 0 { total = total + 1 }
         }
       } else if n is Call {
-        const fi = ctnPeel(n.callFn)
+        const fi = unwrapParen(n.callFn)
         if fi >= 0 && (ctnWriteRecv(fi, name, d) || ctnElemRead(fi, name, d)) {
           kept = kept + 1
         }
@@ -1127,12 +1128,12 @@ function ctnReadsKept(
           kept = kept + 1
         }
       } else if n is BinExpr {
-        const li = ctnPeel(n.binLeft)
+        const li = unwrapParen(n.binLeft)
         if n.binOp == "=" && li >= 0 && ctnElemRead(li, name, d) {
           kept = kept + 1
         }
       } else if n is LetDecl {
-        if n.letKw == "const" && ctnGetOf(ctnPeel(n.letInit), name, d) {
+        if n.letKw == "const" && ctnGetOf(unwrapParen(n.letInit), name, d) {
           kept = kept + 1
           gets.push(n.letName)
         }
@@ -1169,7 +1170,7 @@ function ctnHandsBack(ix: i32, name: string, d: i32): i32 {
   if ix < 0 { return -1 }
   const c = nodeAt(ix)
   if !(c is Call) { return -1 }
-  const f = ctnPeel(c.callFn)
+  const f = unwrapParen(c.callFn)
   const fname = identNameAt(f)
   if fname == "" { return -1 }
   const fx = fnDeclIx[fname] ?? -1
@@ -1217,7 +1218,7 @@ function ctnGetOf(ix: i32, name: string, d: i32): boolean {
   if ix < 0 { return false }
   const n = nodeAt(ix)
   if !(n is Call) || n.callArgs.length != 1 { return false }
-  const g = ctnPeel(n.callFn)
+  const g = unwrapParen(n.callFn)
   if g < 0 { return false }
   const gn = nodeAt(g)
   return gn is Member && gn.memProp == "get" && ctnIsRead(gn.memObj, name, d)
@@ -1236,11 +1237,11 @@ function ctnGetKept(roots: i32[], g: string): boolean {
       if n is Ident {
         if n.identName == g { total = total + 1 }
       } else if n is Call {
-        const fi = ctnPeel(n.callFn)
+        const fi = unwrapParen(n.callFn)
         if fi >= 0 && identNameAt(fi) == g { kept = kept + 1 }
       } else if n is BinExpr {
-        const l = ctnPeel(n.binLeft)
-        const r = ctnPeel(n.binRight)
+        const l = unwrapParen(n.binLeft)
+        const r = unwrapParen(n.binRight)
         if (n.binOp == "==" || n.binOp == "!=") && l >= 0 && r >= 0 {
           if identNameAt(l) == g && nodeAt(r) is NullLit { kept = kept + 1 }
           if identNameAt(r) == g && nodeAt(l) is NullLit { kept = kept + 1 }
@@ -1261,7 +1262,7 @@ function ctnArgWriteOnly(n: Call, ai: i32): boolean {
     if nodeAt(n.callArgs[si]) is Spread { return false }
     si = si + 1
   }
-  const callee = ctnPeel(n.callFn)
+  const callee = unwrapParen(n.callFn)
   const cname = identNameAt(callee)
   if cname == "" { return false }
   const fdIx = fnDeclIx[cname] ?? -1
@@ -1526,6 +1527,7 @@ export function matchPatNamesType(nm: string) {
 
 export function declScanReset() {
   cBoundDecls = Map()
+  cTypeDeclIx = Map()
   letDeclFn = Map()
   lamBindName = Map()
   arrNewInFn = Map()

@@ -962,7 +962,7 @@ test("diag-code: a store contradicting an empty container's inferred type carrie
   }
   // A written type keeps the plain sentence and no code.
   const { diags } = check(exp, 'const m: {[string]: i32} = Map()\nm["k"] = 1\nm["j"] = "x"\n');
-  if (diags.length !== 1 || diags[0].code !== "" || diags[0].message !== "cannot assign string to i32") {
+  if (diags.length !== 1 || diags[0].code !== "" || diags[0].message !== "`m[\"j\"]`: expected i32, got \"x\"") {
     throw new Error(`want the plain sentence, got: ${JSON.stringify(diags)}`);
   }
 });

@@ -653,7 +653,7 @@ Each now says so, in the shape the `concat`-vs-`+` bullet uses.
   - **`digits` outside 0..=100 traps.** JS throws `RangeError`. Clamping was the other
     candidate the ruling named; it was declined because a clamp hands back a string the
     caller did not ask for, silently, and the error model's channel for a caller bug is a
-    trap (`std:array`'s `filled` and `std:idtable`'s `set` trap the same way on a negative
+    trap (`std:array`'s `filled` traps the same way on a negative
     count). A `T | E` return was not considered: a formatter that can fail gives every call
     site a second error channel for an argument that is almost always a literal.
   - **|x| >= 1e21 renders as `toString`**, i.e. exponential (`"1e+21"`), matching JS rather
@@ -887,7 +887,11 @@ Each now says so, in the shape the `concat`-vs-`+` bullet uses.
   of `std:str` and `std:fmt` for one i32 rendering; binaryen's DCE at `-O3` removes almost all
   of it.
 
-## `std:idtable`
+## `std:idtable` (retired 2026-12-05)
+
+Retired by the owner: "idtable seems too particular to me to be in std when it doesn't really
+offer anything new". The dense table is a recipe in `docs/guide/costs.md`. The notes below are
+the record.
 
 - **Admitted by the owner's collections Q4 ruling (2026-09-25)**: "The dense int-keyed table is
   a named, consumer-chosen type" (DECISIONS.md, "A collection's stated cost is contract"). The
@@ -1056,7 +1060,9 @@ Each now says so, in the shape the `concat`-vs-`+` bullet uses.
 * **Lowercase out, either case in**: the spelling `sha256sum` and every digest tool writes,
   and the one a caller pasting upper-case text expects to be read.
 
-## `std:seed`
+## `std:seed` (retired 2026-12-05)
+
+Retired by the owner: "std:seed seems useless now?". The notes below are the record.
 
 Kept only to prove the `std:` resolution plumbing end to end — both resolvers, the Rust
 host's std-dir mapping, the CLI's `fsRead` wrap, the LSP's embedded map. It can be retired
@@ -1124,7 +1130,7 @@ only cross-host variance is IEEE-754 itself.
   `k < 2^50` with their ±1-ulp neighbours, and specials; graded by mpmath, since ported to
   `trig-grade.vl`, which reproduces that grading byte for byte). Max error:
   `sinF64` 0.772 ulp, `cosF64` 0.761 ulp, `sinF32`/`cosF32` 0.5014 ulp, against a published
-  bound of 1 ulp. `scripts/std-math/trig-f32-exhaustive.vl` runs all 2,139,095,040
+  bound of 1 ulp. `scripts/std-math/trig-f32-exhaustive.vl` (removed in #11801; in git history) runs all 2,139,095,040
   non-negative finite f32 against the f64 pair (~150 s at `-O3`): worst 0.50148 ulp for both,
   and 396,590 (`sinF32`) / 408,475 (`cosF32`) results, ~0.02%, are not the correctly rounded
   f32, so the f32 bound is exhaustive rather than sampled.
@@ -1194,7 +1200,7 @@ only cross-host variance is IEEE-754 itself.
   within 1e-9 of 1 and `|y|` up to 1e12, every small integer power, and every pair of 39
   edge values). Max error: `expF64` 0.5265 ulp, `logF64` 0.5000, `powF64` 0.5284 (0.5043 in
   the subnormals); `expF32`/`logF32`/`powF32` 0.5000. Every edge case matched, every exact
-  power exact. `scripts/std-math/math-f32-exhaustive.vl` runs every f32 `expF32` and
+  power exact. `scripts/std-math/math-f32-exhaustive.vl` (removed in #11801; in git history) runs every f32 `expF32` and
   `logF32` compute (~4.3e9; ~12 min with the arc functions, at `-O3`): worst 0.5000024 ulp for `expF32`, 0.5 for
   `logF32`; 218 and 2 results differ from the f64 function rounded to f32.
 - **Determinism.** The grid's transcript is byte-identical between wasmtime and V8 at `-O0`

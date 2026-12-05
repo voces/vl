@@ -1,0 +1,642 @@
+// STACK's stackify pass (review §4.4): one walk over a function that decides, per temp and per
+// valued statement's out, where its value waits between its definition and its one use. Lowering
+// reads the marks and has no order to prove. A temp is written at its use; or, when a statement
+// that reads other operands first opens between the two (a valued `if`, a `??` box, an arm site,
+// an integer switch, a stash, a store), before that statement, left on the stack beneath it; or,
+// where its reader cannot take it from the stack in order, at its `let`, into a local. A local's
+// value is written at its `let`, so every temp pending there is written by then too.
+
+import {
+  IrFn,
+  OImm,
+  OStr,
+  OVar,
+  Opnd,
+  RAfterEffects,
+  RListPush,
+  RRawOp,
+  RStashSet,
+  RTagStash,
+  RUnionStage,
+  Rhs,
+  SArmSite,
+  SArmWrite,
+  SAssign,
+  SBlock,
+  SBoundsCheck,
+  SBr,
+  SCellSet,
+  SCoalBox,
+  SDrop,
+  SEffect,
+  SForIn,
+  SGlobalSet,
+  SIf,
+  SIntSwitch,
+  SLet,
+  SListSet,
+  SLoop,
+  SRawOp,
+  SReturn,
+  SSetField,
+  SSwitch,
+  STrap,
+  irPushBodies,
+  irRhsOpnds,
+} from "./ir"
+
+// Where a value waits: not a temp or out, written at its one use, left on the stack below a
+// statement that opens before its use, written at its `let` into a local, or a helper's push.
+export const STK_NONE = -1
+export const STK_AT_USE = 0
+export const STK_STACK = 1
+export const STK_LOCAL = 2
+export const STK_PUSH = 3
+// Staged below a statement as `STK_STACK` is, then set into a local there instead of left on the
+// stack.
+export const STK_SPILL = 4
+
+// The marks of a function's variables, by index, and by staging node the pending values it
+// leaves on the stack beneath itself, in definition order.
+export type StackMarks = { skMark: i32[], skRoots: {[i32]: i32[]} }
+
+// Shared empty lists the walk reads and never writes: no allocation where a node has none.
+const SK_NONE: i32[] = []
+const SK_NO_OPS: Opnd[] = []
+
+// The marks of `f`. `forced` names nodes whose pending values its lowering found it could not
+// read in order (an equality write's, `irLRetry`): each takes a local. `noLocal` says, by
+// variable, which locals the lowering cannot give (`SK_NO_LET`, `SK_NO_LOCAL`): no mark asks for one.
+export function stackifyMarks(
+  f: IrFn,
+  forced: {[i32]: boolean},
+  noLocal: i32[],
+): StackMarks {
+  const marks: i32[] = []
+  const ops: Opnd[][] = []
+  const has: boolean[] = []
+  for _v in f.irVars {
+    marks.push(STK_NONE)
+    ops.push(SK_NO_OPS)
+    has.push(false)
+  }
+  let anyTemp = false
+  for n in f.irNodes {
+    if n is SLet && n.lDst >= 0 && n.lDst < ops.length {
+      ops[n.lDst] = irRhsOpnds(n.lRhs)
+      has[n.lDst] = true
+      anyTemp = true
+    }
+  }
+  const out: StackMarks = { skMark: marks, skRoots: Map() }
+  if !anyTemp { return out }
+  let v = 0
+  // A local only adds locals, so the walk settles.
+  let again = true
+  const seen: i32[] = []
+  const seenBy: i32[] = []
+  const staged: boolean[] = []
+  for _x in marks {
+    seen.push(-1)
+    seenBy.push(-1)
+    staged.push(false)
+  }
+  let epoch = 0
+  while again {
+    out.skRoots = Map()
+    v = 0
+    while v < marks.length {
+      if marks[v] == STK_STACK && has[v] { marks[v] = STK_AT_USE }
+      staged[v] = false
+      v = v + 1
+    }
+    const w: SkWalk = {
+      kwF: f,
+      kwMark: marks,
+      kwOps: ops,
+      kwHas: has,
+      kwForced: forced,
+      kwNoLocal: noLocal,
+      kwRoots: out.skRoots,
+      kwStaged: staged,
+      kwSeen: seen,
+      kwSeenBy: seenBy,
+      kwEpoch: epoch,
+      kwMoved: false,
+    }
+    skWalk(w, f.irBody)
+    epoch = w.kwEpoch
+    again = w.kwMoved
+  }
+  return out
+}
+
+// One walk's state: the function, its marks, each temp's definition's operands, the forced nodes, the roots each
+// staging node leaves, which temps are staged, two mark arrays stamped with `kwEpoch` (a node's
+// reads, and the temps pending definitions read), and whether the walk moved a value to a local.
+type SkWalk = {
+  kwF: IrFn,
+  kwMark: i32[],
+  kwOps: Opnd[][],
+  kwHas: boolean[],
+  kwForced: {[i32]: boolean},
+  kwNoLocal: i32[],
+  kwRoots: {[i32]: i32[]},
+  kwStaged: boolean[],
+  kwSeen: i32[],
+  kwSeenBy: i32[],
+  kwEpoch: i32,
+  kwMoved: boolean,
+}
+
+// A value the lowering writes at its use or where it stages, never at its `let` (a temp a legacy
+// tail re-reads, a call a `return` writes in its tail form); and one it holds in no local at all.
+export const SK_NO_LET = 1
+export const SK_NO_LOCAL = 2
+
+// How far `v` is barred from a local (`kwNoLocal`): 0, `SK_NO_LET` or `SK_NO_LOCAL`.
+function skBar(w: SkWalk, v: i32): i32 {
+  return if v < w.kwNoLocal.length { w.kwNoLocal[v] } else { 0 }
+}
+
+// Moves value `v`, left on the stack, into a local where it is staged (a temp spills, an out
+// takes a local), unless it can hold none.
+function skSpill(w: SkWalk, v: i32) {
+  if v < 0 || v >= w.kwMark.length || skBar(w, v) >= SK_NO_LOCAL { return 0 }
+  w.kwMark[v] = if w.kwHas[v] { STK_SPILL } else { STK_LOCAL }
+  w.kwMoved = true
+  return 0
+}
+
+// Marks `v` local where it would wait elsewhere.
+function skLocal(w: SkWalk, v: i32) {
+  if v < 0 || v >= w.kwMark.length || skBar(w, v) >= SK_NO_LET { return 0 }
+  const m = w.kwMark[v]
+  if m == STK_AT_USE || m == STK_STACK {
+    w.kwMark[v] = STK_LOCAL
+    w.kwMoved = true
+  }
+  return 0
+}
+
+// The walk's work list, one loop and no recursion, so a 10,000-link `else if` chain costs no
+// stack: a body being walked (its nodes, the next one's position, its pending values and the out
+// its last node writes), or, after a node's bodies, that node's staged values and out to hand back
+// to the body holding it (`skAfter`).
+type SkStack = {
+  ksBody: i32[][],
+  ksAt: i32[],
+  ksPend: i32[][],
+  ksOut: i32[],
+  ksRoots: i32[][],
+  ksAfterOut: i32[],
+  ksAfter: boolean[],
+  ksKeep: boolean[],
+}
+
+// Walks body `b0` and every body it holds.
+function skWalk(w: SkWalk, b0: i32[]) {
+  const st: SkStack = {
+    ksBody: [],
+    ksAt: [],
+    ksPend: [],
+    ksOut: [],
+    ksRoots: [],
+    ksAfterOut: [],
+    ksAfter: [],
+    ksKeep: [],
+  }
+  skPushBody(st, b0, -1)
+  while st.ksBody.length > 0 {
+    const top = st.ksBody.length - 1
+    const b = st.ksBody[top]
+    const i = st.ksAt[top]
+    const pending = st.ksPend[top]
+    if st.ksAfter[top] {
+      const roots = st.ksRoots[top]
+      const out = st.ksAfterOut[top]
+      skPop(st)
+      for r in roots { pending.push(r) }
+      skOut(w, out, pending)
+    } else if i >= b.length {
+      // A body's end reads none of what is still pending, unless its value is its holder's.
+      if !st.ksKeep[top] { skConsume(w, [], pending) }
+      skPop(st)
+    } else {
+      st.ksAt[top] = i + 1
+      const armOut = if i == b.length - 1 { st.ksOut[top] } else { -1 }
+      skNode(w, st, b[i], pending, armOut)
+    }
+  }
+  return 0
+}
+
+// Queues body `b`, a fresh run of pending values, whose last node writes `out`.
+function skPushBody(st: SkStack, b: i32[], out: i32) {
+  return skPushRun(st, b, out, false)
+}
+
+// `skPushBody`, `keep` when what the body leaves pending is its holder's operand (a `??`'s left).
+function skPushRun(st: SkStack, b: i32[], out: i32, keep: boolean) {
+  const pend: i32[] = []
+  st.ksBody.push(b)
+  st.ksAt.push(0)
+  st.ksPend.push(pend)
+  st.ksOut.push(out)
+  st.ksRoots.push(SK_NONE)
+  st.ksAfterOut.push(-1)
+  st.ksAfter.push(false)
+  st.ksKeep.push(keep)
+  return 0
+}
+
+// Queues the end of a node whose bodies are queued after it: `roots` and out `out` go back onto
+// `pending`, the run of the body holding the node.
+function skAfter(st: SkStack, pending: i32[], roots: i32[], out: i32) {
+  st.ksBody.push([])
+  st.ksAt.push(0)
+  st.ksPend.push(pending)
+  st.ksOut.push(-1)
+  st.ksRoots.push(roots)
+  st.ksAfterOut.push(out)
+  st.ksAfter.push(true)
+  st.ksKeep.push(false)
+  return 0
+}
+
+function skPop(st: SkStack) {
+  st.ksBody.pop()
+  st.ksAt.pop()
+  st.ksPend.pop()
+  st.ksOut.pop()
+  st.ksRoots.pop()
+  st.ksAfterOut.pop()
+  st.ksAfter.pop()
+  st.ksKeep.pop()
+  return 0
+}
+
+// Node `id` against the values `pending` its body defined and no node has consumed yet.
+function skNode(w: SkWalk, st: SkStack, id: i32, pending: i32[], armOut: i32) {
+  const f = w.kwF
+  if id < 0 || id >= f.irNodes.length { return 0 }
+  // A reader that could not take the values pending here in order finds those left on the stack
+  // (staged temps, valued statements' outs) in their locals.
+  if w.kwForced.has(id) {
+    for p in pending {
+      if !w.kwHas[p] { skLocal(w, p) }
+      else if w.kwMark[p] == STK_STACK { skSpill(w, p) }
+    }
+  }
+
+  const n = f.irNodes[id]
+  match n {
+    SLet => {
+      const v = n.lDst
+      if v < 0 || v >= w.kwMark.length || f.irVars[v].vKind != "temp" {
+        return 0
+      }
+      const r = n.lRhs
+      if r is RRawOp && r.rwOp == "push" {
+        w.kwMark[v] = STK_PUSH
+        return 0
+      }
+      skPushReads(w, r, pending)
+      skFloorReads(w, r)
+      // Written at its `let`, it needs every temp pending there written already: each takes a
+      // local too.
+      if w.kwMark[v] == STK_LOCAL {
+        for p in pending {
+          if w.kwMark[p] == STK_AT_USE { skLocal(w, p) }
+        }
+        return 0
+      }
+      if w.kwMark[v] == STK_NONE { w.kwMark[v] = STK_AT_USE }
+      pending.push(v)
+    }
+    SIf => {
+      const exitBr = n.siOut < 0
+        && n.siThen.length == 0
+        && n.siElse.length == 1
+        && f.irNodes[n.siElse[0]] is SBr
+      const inline = n.siOut < 0
+        && skTrue(n.siCond)
+        && n.siElse.length == 0
+        && !n.siElseKw
+      // A helper's `if c { br L }` is a `br_if` on the condition alone.
+      const brIf = f.irHelper
+        && n.siOut < 0
+        && n.siThen.length == 1
+        && f.irNodes[n.siThen[0]] is SBr
+        && n.siElse.length == 0
+      const roots = if exitBr || inline || brIf { SK_NONE } else { skStage(w, id, [n.siCond], pending) }
+      skConsume(w, if inline { [] } else { [n.siCond] }, pending)
+      skAfter(st, pending, roots, n.siOut)
+      skBodies(w, st, id, n.siOut)
+    }
+    SCoalBox => {
+      const cs: Opnd[] = [n.cbL]
+      const mp = n.cbMap
+      if mp != null { cs.push(mp.prKey) }
+      const ix = n.cbIdx
+      if ix != null { cs.push(ix) }
+      const roots = skStage(w, id, cs, pending)
+      skConsume(w, cs, pending)
+      skAfter(st, pending, roots, n.cbOut)
+      skPushBody(st, n.cbNull, n.cbOut)
+      skPushRun(st, n.cbLB, -1, true)
+    }
+    SArmSite => {
+      const roots = skStage(w, id, n.saOps, pending)
+      skConsume(w, n.saOps, pending)
+      skAfter(st, pending, roots, n.saOut)
+      for a in n.saArms { skPushBody(st, a, n.saOut) }
+    }
+    SIntSwitch => {
+      const on = [n.isOn]
+      const roots = skStage(w, id, on, pending)
+      skConsume(w, on, pending)
+      skAfter(st, pending, roots, n.isOut)
+      skPushBody(st, n.isElse, n.isOut)
+      for a in n.isArms { skPushBody(st, a, n.isOut) }
+    }
+    SEffect => {
+      const r = n.efRhs
+      skPushReads(w, r, pending)
+      skFloorReads(w, r)
+      const reads = irRhsOpnds(r)
+      skTakeOrder(w, reads)
+      const cs: Opnd[] = if r is RTagStash { [r.tgsV] } else if r is RStashSet { [r.ssV] } else if r is RUnionStage { [r.usV] } else { SK_NO_OPS }
+      skStore(w, id, cs, reads, pending)
+    }
+    SAssign => {
+      const src = [n.asSrc]
+      skTakeOrder(w, src)
+      const cs = if armOut >= 0 && n.asDst == armOut { SK_NO_OPS } else { src }
+      skStore(w, id, cs, src, pending)
+    }
+    SGlobalSet => {
+      const src = [n.gsSrc]
+      skTakeOrder(w, src)
+      skStore(w, id, src, src, pending)
+    }
+    SSetField => {
+      const ops = [n.sfV, n.sfSrc]
+      skTakeOrder(w, ops)
+      skStore(w, id, ops, ops, pending)
+    }
+    SListSet => {
+      const ops = [n.lsV, n.lsIx, n.lsSrc]
+      skTakeOrder(w, ops)
+      skStore(w, id, ops, ops, pending)
+    }
+    SSwitch => {
+      const on: Opnd = { ov: n.swOn }
+      skConsume(w, [on], pending)
+      skBodies(w, st, id, n.swOut)
+    }
+    // A bounds check writes nothing; the values pending before it wait for the next node.
+    SBoundsCheck => {}
+    SBr => {
+      const ops = [n.brVal]
+      skTakeOrder(w, ops)
+      skConsume(w, ops, pending)
+    }
+    SCellSet => {
+      const ops = [n.csCell, n.csSrc]
+      skTakeOrder(w, ops)
+      skConsume(w, ops, pending)
+    }
+    SDrop => {
+      const ops = [n.dpV]
+      skTakeOrder(w, ops)
+      skConsume(w, ops, pending)
+    }
+    SRawOp => {
+      skTakeOrder(w, n.srArgs)
+      skConsume(w, n.srArgs, pending)
+    }
+    SReturn => {
+      const ops = [n.rtV]
+      skTakeOrder(w, ops)
+      skConsume(w, ops, pending)
+    }
+    SArmWrite => {
+      skConsume(w, [n.awV], pending)
+      skBodies(w, st, id, -1)
+    }
+    SForIn => {
+      skConsume(w, [n.xfList], pending)
+      skBodies(w, st, id, -1)
+    }
+    SBlock | SLoop | STrap => {
+      skConsume(w, [], pending)
+      skBodies(w, st, id, -1)
+    }
+  }
+  return 0
+}
+
+// A list push may read its value before its receiver (its plan's order, not the stack's): with
+// the receiver staged below, the valued statements' outs pending above it wait in their locals.
+function skPushReads(w: SkWalk, r: Rhs, pending: i32[]) {
+  if !(r is RListPush) { return 0 }
+  const rv = r.lpV
+  if !(rv is OVar) || rv.ov < 0 || rv.ov >= w.kwMark.length { return 0 }
+  if w.kwMark[rv.ov] != STK_STACK { return 0 }
+  let above = false
+  for p in pending {
+    if above && !w.kwHas[p] { skLocal(w, p) }
+    if p == rv.ov { above = true }
+  }
+  return 0
+}
+
+// An after-effects value writes each effect not staged itself above a floor of its own, so
+// a value staged below it cannot be read there: each one an effect reads through the temps it
+// writes at their use waits in a local instead.
+function skFloorReads(w: SkWalk, r: Rhs) {
+  if !(r is RAfterEffects) { return 0 }
+  for e in r.aeEff {
+    if (
+      e is OVar
+      && e.ov >= 0
+      && e.ov < w.kwMark.length
+      && w.kwMark[e.ov] == STK_AT_USE
+    ) {
+      for x in w.kwOps[e.ov] { skSpillIn(w, x) }
+    }
+  }
+  return 0
+}
+
+// A reader writes its leading constant operands (an immediate, a string) before
+// the operands after them; a value staged for one of those later operands would sit below the
+// leaves, so it waits in a local instead (a staged temp spills, an out takes a local).
+function skTakeOrder(w: SkWalk, ops: Opnd[]) {
+  let leaf = false
+  for o in ops {
+    if leaf { skSpillIn(w, o) }
+    if skLeaf(o) { leaf = true }
+  }
+  return 0
+}
+
+// Whether operand `o` is a constant leaf, written where the reader reads it: a variable's read
+// may be taken from its local elsewhere (a held receiver), so it is none.
+function skLeaf(o: Opnd): boolean { return o is OImm || o is OStr }
+
+// Moves to a local each value left on the stack that operand `o` reads, through the temps it
+// writes at their use.
+function skSpillIn(w: SkWalk, o: Opnd) {
+  if !(o is OVar) || o.ov < 0 || o.ov >= w.kwMark.length { return 0 }
+  const m = w.kwMark[o.ov]
+  if m == STK_STACK {
+    skSpill(w, o.ov)
+    return 0
+  }
+  if m == STK_AT_USE && w.kwHas[o.ov] && !w.kwStaged[o.ov] {
+    for x in w.kwOps[o.ov] { skSpillIn(w, x) }
+  }
+  return 0
+}
+
+// A valued statement's out `t` waits on the stack for its reader, unless it takes a local.
+function skOut(w: SkWalk, t: i32, pending: i32[]) {
+  if t < 0 || t >= w.kwMark.length { return 0 }
+  if w.kwMark[t] == STK_NONE { w.kwMark[t] = STK_STACK }
+  if w.kwMark[t] != STK_LOCAL { pending.push(t) }
+  return 0
+}
+
+// A store or stash staging below itself the pending values its operands `cs` do not read, then
+// reading `reads`.
+function skStore(
+  w: SkWalk,
+  id: i32,
+  cs: Opnd[],
+  reads: Opnd[],
+  pending: i32[],
+) {
+  const roots = if cs.length == 0 || pending.length == 0 { SK_NONE } else { skStage(w, id, cs, pending) }
+  skConsume(w, reads, pending)
+  for r in roots { pending.push(r) }
+  return 0
+}
+
+// A node that consumes the pending run reading `ops`: a pending value it does not read cannot
+// wait for a later reader across it, so a temp takes a local and a staged value spills. A temp
+// nothing reads at all is the same case.
+function skConsume(w: SkWalk, ops: Opnd[], pending: i32[]) {
+  if pending.length > 0 {
+    const ep = skEpoch(w)
+    for o in ops { skReads(w, o, ep) }
+    for p in pending {
+      if w.kwSeen[p] != ep { skAway(w, p) }
+    }
+  }
+  skClear(pending)
+  return 0
+}
+
+// Moves pending value `p` off the stack: a temp written at its use takes a local, a staged temp
+// spills, a staged out takes a local.
+function skAway(w: SkWalk, p: i32) {
+  if p < 0 || p >= w.kwMark.length { return 0 }
+  const m = w.kwMark[p]
+  if m == STK_AT_USE { skLocal(w, p) }
+  else if m == STK_STACK { skSpill(w, p) }
+  return 0
+}
+
+// Queues the bodies node `id` holds, each a fresh run of pending values; `out` is what their
+// last nodes write.
+function skBodies(w: SkWalk, st: SkStack, id: i32, out: i32) {
+  const bodies: i32[][] = []
+  const pos: i32[] = []
+  irPushBodies(w.kwF, id, bodies, pos)
+  for b in bodies { skPushBody(st, b, out) }
+  return 0
+}
+
+// Stages, below node `id` reading `cs`, the pending values defined before the first one `cs`
+// reads that no other pending temp's definition reads; a temp among them is marked stack-carried.
+// Leaves `pending` holding the values from that first one on, and returns and records the staged
+// ones.
+function skStage(w: SkWalk, id: i32, cs: Opnd[], pending: i32[]): i32[] {
+  if pending.length == 0 { return SK_NONE }
+  const ep = skEpoch(w)
+  for c in cs { skReads(w, c, ep) }
+  for v in pending {
+    if skUnwritten(w, v) {
+      for o in w.kwOps[v] {
+        if o is OVar && o.ov >= 0 && o.ov < w.kwSeenBy.length {
+          w.kwSeenBy[o.ov] = ep
+        }
+      }
+    }
+  }
+  let k = 0
+  while k < pending.length && w.kwSeen[pending[k]] != ep { k = k + 1 }
+  let roots = SK_NONE
+  let i = 0
+  while i < k {
+    const v = pending[i]
+    if w.kwSeenBy[v] != ep {
+      if roots.length == 0 { roots = [] }
+      roots.push(v)
+      // A spilled temp stages as a stack-carried one does.
+      w.kwStaged[v] = true
+      if w.kwMark[v] == STK_AT_USE { w.kwMark[v] = STK_STACK }
+    }
+    i = i + 1
+  }
+  // The values from the first one `cs` reads on stay pending, moved to the front in place.
+  let j = 0
+  while i < pending.length {
+    pending[j] = pending[i]
+    i = i + 1
+    j = j + 1
+  }
+  while pending.length > j { pending.pop() }
+  if roots.length > 0 { w.kwRoots[id] = roots }
+  return roots
+}
+
+// Stamps with `ep` the variable `c` reads and every temp a written-at-use definition among them
+// reads (`kwSeen`).
+function skReads(w: SkWalk, c: Opnd, ep: i32) {
+  if (
+    !(c is OVar)
+    || c.ov < 0
+    || c.ov >= w.kwMark.length
+    || w.kwSeen[c.ov] == ep
+  ) {
+    return 0
+  }
+  w.kwSeen[c.ov] = ep
+  if !skUnwritten(w, c.ov) { return 0 }
+  for o in w.kwOps[c.ov] { skReads(w, o, ep) }
+  return 0
+}
+
+// A fresh stamp for `kwSeen` and `kwSeenBy`.
+function skEpoch(w: SkWalk): i32 {
+  w.kwEpoch = w.kwEpoch + 1
+  return w.kwEpoch
+}
+
+function skTrue(o: Opnd): boolean { return o is OImm && o.oiBits == 1 }
+
+function skClear(xs: i32[]) {
+  while xs.length > 0 { xs.pop() }
+  return 0
+}
+
+// Whether temp `v` is pending and not yet written: at its use, or a spill not yet staged.
+function skUnwritten(w: SkWalk, v: i32): boolean {
+  if v < 0 || v >= w.kwMark.length || !w.kwHas[v] || w.kwStaged[v] {
+    return false
+  }
+  return w.kwMark[v] == STK_AT_USE || w.kwMark[v] == STK_SPILL
+}

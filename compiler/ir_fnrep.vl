@@ -5,6 +5,23 @@
 // by rep (records by rep and kid, lists and maps by rep, box arms by box and arm rep), so moving a
 // record, list, map or box joins the places of the reps involved, never a place of its own.
 import {
+  PC_KID,
+  PlaceClasses,
+  pcCount,
+  pcFind,
+  pcJoin,
+  pcKeySet,
+  pcKeyed,
+  pcKid,
+  pcKidRoots,
+  pcKidSet,
+  pcKids,
+  pcNew,
+  pcNewPlace,
+  pcPtee,
+  pcPteeSet,
+} from "./place_class"
+import {
   fnrepResultSet,
   fnrepResultTyOf,
   fnrepResultsClear,
@@ -171,6 +188,7 @@ import {
   SSwitch,
   STrap,
   irGlobalRepOf,
+  irOpndRep,
   irPushBodies,
 } from "./ir"
 import {
@@ -184,6 +202,7 @@ import {
   Param,
   Paren,
   RetStmt,
+  fnDeclIsOpenAt,
   fnNameIsLambda,
   i32ToStr,
   nodeAt,
@@ -194,6 +213,7 @@ import {
   declOrigOf,
   identDeclOf,
   instTemplateOf,
+  listIsTestSeen,
   nodeSrcOf,
 } from "./symbols"
 import { monoLamTplOf, monoLamTplSlots } from "./emit_lam_tpl"
@@ -228,7 +248,6 @@ import {
   fnStmtsPosOf,
   fnValUsed,
   fnrepFaultNow,
-  fnrepFaultSet,
   fnrepMintedNote,
   fnrepSwitchOn,
   lvExitLoops,
@@ -309,8 +328,7 @@ function fnrepDevirtNone(_fnPos: i32, _f: IrFn, _id: i32, _callee: i32): i32 {
 }
 
 // Places by key, and the union-find over them: a place is a node, a root is a class. A class's
-// pointee (`ufPtee`, -1 for none) is its cell content's place (plan §2, Steensgaard).
-let placeKey: {[i64]: i32} = Map()
+// pointee (`pcPtee`, -1 for none) is its cell content's place (plan §2, Steensgaard).
 // Directed edges beside the classes: a value at place `eFrom[i]` reaches place `eTo[i]` (a move,
 // or both ways for an alias). `lost` reads what reaches a place along them (plan §5, stage (e)).
 export let eFrom: i32[] = []
@@ -359,12 +377,9 @@ let namesBuilt = false
 // Each `Ident` under `root`, by the declaration it reads, keyed by `keyNN("r", root, decl)`.
 let readsByDecl: {[i64]: i32[]} = Map()
 let readsWalked: {[i32]: boolean} = Map()
-export let ufParent: i32[] = []
-let ufSize: i32[] = []
-let ufPtee: i32[] = []
-// By class root, its container slots: `e` an element, `m` a map value, `f:<name>` a field. A
-// container's slots are its class's, merged when classes merge (Steensgaard's heap).
-let ufKids: {[i32]: {[string]: i32}} = Map()
+// The classes of places (`place_class.vl`); a class root's container slots are `e` an element,
+// `m` a map value, `f:<name>` a field.
+let PC: PlaceClasses = pcNew()
 // Each place's kind (its key's tag: `v` variable, `p` parameter, `r` result, `g` global, `s` env
 // slot, `f` field, `e` element, `m` map value, `a` box arm), and the rep and type its value has.
 export let placeKind: string[] = []
@@ -453,16 +468,21 @@ let stashOp: Opnd[] = []
 let parkRep = -1
 let parkPlace = -1
 
+// The list element fact's members: each empty list allocation's place and node, and each list
+// write's container place (-1 when the write has none, which `lwUnplaced` records); and the
+// allocations the decision found written, by node. No member joins a place.
+let alPlace: i32[] = []
+let alAt: i32[] = []
+let lwPlace: i32[] = []
+let lwUnplaced = false
+let alWritten: {[i32]: boolean} = Map()
+
 export function irFnrepReset() {
-  placeKey = Map()
   setKids = []
   setFieldWrite = false
   decWhy = Map()
   globalReaders = Map()
-  ufParent = []
-  ufSize = []
-  ufPtee = []
-  ufKids = Map()
+  PC = pcNew()
   placeKind = []
   placeRep = []
   placeTy = []
@@ -496,10 +516,17 @@ export function irFnrepReset() {
   decFrozen = false
   decRoot = Map()
   progFnVals = fnValUsed || fnTagTaggedSets().length > 0
+  alPlace = []
+  alAt = []
+  lwPlace = []
+  lwUnplaced = false
+  alWritten = Map()
   unitVarDecl = Map()
   valueDecls = Map()
   flipUnits = []
   flipArms = Map()
+  singleUnit = Map()
+  singletonCalls = 0
   crMember = []
   crCapturing = []
   vcPlace = []
@@ -569,10 +596,7 @@ export function irFnrepReset() {
 }
 
 function newPlace(): i32 {
-  const p = ufParent.length
-  ufParent.push(p)
-  ufSize.push(1)
-  ufPtee.push(-1)
+  const p = pcNewPlace(PC)
   placeKind.push("")
   placeRep.push(-1)
   placeTy.push(-1)
@@ -590,10 +614,10 @@ function noteShape(p: i32, r: i32, ty: i32) {
 
 // The place for `key`, interned as its own class the first time it is asked for.
 export function placeOf(key: i64): i32 {
-  const got = placeKey[key] ?? -1
+  const got = pcKeyed(PC, key)
   if got >= 0 { return got }
   const p = newPlace()
-  placeKey[key] = p
+  pcKeySet(PC, key, p)
   const kt = keyTag(key)
   if p >= 0 && p < placeKind.length { placeKind[p] = kt }
   if kt == "v" || kt == "p" || kt == "r" { placeUnit[p] = keyA(key) }
@@ -601,68 +625,29 @@ export function placeOf(key: i64): i32 {
 }
 
 // The root of place `p`'s class, halving the path on the way.
-export function find(p: i32): i32 {
-  let x = p
-  while ufParent[x] != x {
-    ufParent[x] = ufParent[ufParent[x]]
-    x = ufParent[x]
-  }
-  return x
-}
+export function find(p: i32): i32 { return pcFind(PC, p) }
 
-// Merges the classes of `a` and `b`, the smaller under the larger, and then their pointees.
+// The number of places made.
+export function placeCount(): i32 { return pcCount(PC) }
+
+// Merges the classes of `a` and `b`, and then their slots and pointees; each pair merged on the
+// way gets its edges both ways, a slot pair's as one storage (`kidMerging`).
 function join(a: i32, b: i32) {
   if a < 0 || b < 0 { return 0 }
   if !kidMerging {
     joinA.push(a)
     joinB.push(b)
   }
-  // Pairs still to merge, in order: a merge of two pointed classes queues their pointees.
-  const ws: i32[] = [a, b]
+  const m: i32[] = []
+  pcJoin(PC, a, b, m)
   let i = 0
-  while i + 1 < ws.length {
-    const ra = find(ws[i])
-    const rb = find(ws[i + 1])
-    i = i + 2
-    if (
-      ra == rb
-      || ra < 0
-      || rb < 0
-      || ra >= ufSize.length
-      || rb >= ufSize.length
-    ) {
-      continue
-    }
-    const big = if ufSize[ra] < ufSize[rb] { rb } else { ra }
-    const small = if big == ra { rb } else { ra }
-    ufParent[small] = big
-    ufSize[big] = ufSize[big] + ufSize[small]
-    const kb = ufKids[big] ?? Map()
-    for kk, q in ufKids[small] ?? Map() {
-      const qb = kb[kk] ?? -1
-      if qb < 0 {
-        kb[kk] = q
-      } else {
-        kidMerging = true
-        edge(qb, q)
-        edge(q, qb)
-        kidMerging = false
-        ws.push(qb)
-        ws.push(q)
-      }
-    }
-    ufKids[big] = kb
-    const pb = ufPtee[big]
-    const ps = ufPtee[small]
-    if pb < 0 {
-      ufPtee[big] = ps
-    } else if ps >= 0 {
-      // Two cells' contents merged are one storage: a value in either reaches the other.
-      edge(pb, ps)
-      edge(ps, pb)
-      ws.push(pb)
-      ws.push(ps)
-    }
+  while i + 2 < m.length {
+    const kid = m[i] == PC_KID
+    if kid { kidMerging = true }
+    edge(m[i + 1], m[i + 2])
+    edge(m[i + 2], m[i + 1])
+    if kid { kidMerging = false }
+    i = i + 3
   }
   return 0
 }
@@ -792,12 +777,9 @@ function alias(a: i32, b: i32) {
 // The place of the content of the cell whose reference is in place `p`'s class.
 function pointeeOf(p: i32): i32 {
   const r = find(p)
-  if r < 0 || r >= ufPtee.length { return -1 }
-  if ufPtee[r] < 0 {
-    const q = newPlace()
-    ufPtee[r] = q
-  }
-  return ufPtee[r]
+  if r < 0 || r >= pcCount(PC) { return -1 }
+  if pcPtee(PC, r) < 0 { pcPteeSet(PC, r, newPlace()) }
+  return pcPtee(PC, r)
 }
 
 export function unkeyed(kind: string) {
@@ -878,13 +860,11 @@ export function isCtr(r: i32): boolean {
 function kidOf(c: i32, k: string): i32 {
   if c < 0 { return -1 }
   const r = find(c)
-  const ks = ufKids[r] ?? Map()
-  const got = ks[k] ?? -1
+  const got = pcKid(PC, r, k)
   if got >= 0 { return got }
   const q = newPlace()
   if q >= 0 && q < placeKind.length { placeKind[q] = kindStr(k[0] - 97) }
-  ks[k] = q
-  ufKids[r] = ks
+  pcKidSet(PC, r, k, q)
   return q
 }
 
@@ -949,7 +929,7 @@ function writeKid(
     sharedSlot[kp] = true
   }
   axOpen(kp, c, k, r, ty)
-  flow(r, kp, opRep(f, o), sP)
+  flow(r, kp, irOpndRep(f, o), sP)
   immCreation(kp, o)
   return axClose()
 }
@@ -963,7 +943,11 @@ function ctrOf(fnPos: i32, f: IrFn, o: Opnd): i32 {
 // slots, become one; without both places, their reps join as before.
 function ctrMove(fnPos: i32, f: IrFn, o: Opnd, dRep: i32, dP: i32) {
   const sP = ctrOf(fnPos, f, o)
-  if sP >= 0 && dP >= 0 { move(sP, dP) } else { joinReps(dRep, opRep(f, o)) }
+  if sP >= 0 && dP >= 0 {
+    move(sP, dP)
+  } else {
+    joinReps(dRep, irOpndRep(f, o))
+  }
   return 0
 }
 
@@ -1011,14 +995,14 @@ export function irFnrepSitesDone() {
 export function classKids(p: i32): i32[] {
   const out: i32[] = []
   if p < 0 { return out }
-  for _, q in ufKids[find(p)] ?? Map() { out.push(q) }
+  for _, q in pcKids(PC, find(p)) { out.push(q) }
   return out
 }
 
 // Slot `k` of place `p`'s container class, or -1 when it has none.
 export function classKid(p: i32, k: string): i32 {
   if p < 0 { return -1 }
-  return (ufKids[find(p)] ?? Map())[k] ?? -1
+  return pcKid(PC, find(p), k)
 }
 
 // The container place of global `sym`, or -1.
@@ -1261,14 +1245,6 @@ function varRep(f: IrFn, v: i32): i32 {
   return if v >= 0 && v < f.irVars.length { f.irVars[v].vRep } else { -1 }
 }
 
-function opRep(f: IrFn, o: Opnd): i32 {
-  return match o {
-    OVar => varRep(f, o.ov)
-    OImm => o.oiRep
-    OStr => o.osRep
-  }
-}
-
 function opPlace(fnPos: i32, f: IrFn, o: Opnd): i32 {
   return if o is OVar { varPlace(fnPos, f, o.ov) } else { -1 }
 }
@@ -1276,7 +1252,7 @@ function opPlace(fnPos: i32, f: IrFn, o: Opnd): i32 {
 // Operand `o` moved into variable `dst`.
 function flowVO(fnPos: i32, f: IrFn, dst: i32, o: Opnd) {
   const dP = varPlace(fnPos, f, dst)
-  flow(varRep(f, dst), dP, opRep(f, o), opPlace(fnPos, f, o))
+  flow(varRep(f, dst), dP, irOpndRep(f, o), opPlace(fnPos, f, o))
   immCreation(dP, o)
   return 0
 }
@@ -1328,7 +1304,7 @@ function readSlot(dRep: i32, dP: i32, key: i64, r: i32, ty: i32) {
 function writeSlot(key: i64, r: i32, ty: i32, fnPos: i32, f: IrFn, o: Opnd) {
   const sP = opPlace(fnPos, f, o)
   const p = slot(key, r, ty, sP)
-  flow(r, p, opRep(f, o), sP)
+  flow(r, p, irOpndRep(f, o), sP)
   immCreation(p, o)
   return 0
 }
@@ -1456,7 +1432,51 @@ function elemRead(dRep: i32, dP: i32, c: i32, lRep: i32, lTy: i32) {
   return 0
 }
 
+// An empty list allocated into place `p` at node `at`: a member of the list element fact, which
+// joins nothing.
+function listAlloc(p: i32, at: i32) {
+  if decFrozen { return 0 }
+  alPlace.push(p)
+  alAt.push(at)
+  return 0
+}
+
+// A write into the list at place `c`; with no place, every class counts as written.
+function listWrite(c: i32) {
+  if decFrozen { return 0 }
+  if c < 0 { lwUnplaced = true } else { lwPlace.push(c) }
+  return 0
+}
+
+// Decides which empty allocations some write reaches: one whose class holds a write member, or
+// every one when some write had no place. Runs once every unit is walked.
+export function listElemDecide() {
+  const written: {[i32]: boolean} = Map()
+  for p in lwPlace { written[find(p)] = true }
+  let i = 0
+  while i < alPlace.length {
+    const p = alPlace[i]
+    const w = lwUnplaced || p < 0 || (written[find(p)] ?? false)
+    alWritten[alAt[i]] = w || (alWritten[alAt[i]] ?? false)
+    i = i + 1
+  }
+  return 0
+}
+
+// The list element fact's census for the shadow: empty allocations recorded, and those no write
+// reaches.
+export function listElemCounts(): i32[] {
+  let unwritten = 0
+  let n = 0
+  for _at, w in alWritten {
+    n = n + 1
+    if !w { unwritten = unwritten + 1 }
+  }
+  return [n, unwritten]
+}
+
 function elemWrite(c: i32, lRep: i32, lTy: i32, fnPos: i32, f: IrFn, o: Opnd) {
+  listWrite(c)
   const ls = listsOf(lRep)
   for l in ls {
     const n = repNodeAt(l)
@@ -1503,8 +1523,7 @@ let fieldKidMemo: {[i64]: string} = Map()
 // stores it alike.
 function joinFieldByRec(c: i32, rec: i32, k: i32) {
   if c < 0 { return 0 }
-  const ks = ufKids[find(c)] ?? Map()
-  const q = ks[fieldKid(rec, k)] ?? -1
+  const q = pcKid(PC, find(c), fieldKid(rec, k))
   // One storage for the layout, not a move: the shadow's site reach does not follow it.
   kidMerging = true
   if q >= 0 { alias(q, placeOf(keyNN("f", rec, k))) }
@@ -1617,7 +1636,7 @@ function fieldWriteByRep(
   o: Opnd,
   kind: string,
 ) {
-  const hs = byRepHits(cRep, opRep(f, o))
+  const hs = byRepHits(cRep, irOpndRep(f, o))
   let i = 1
   while i + 1 < hs.length {
     const t = if hs[0] == 1 && hs[i] == strip(cRep) { cTy } else { -1 }
@@ -1851,7 +1870,7 @@ export function callersByCallee(): {[i32]: i32[]} {
 }
 
 function park(fnPos: i32, f: IrFn, o: Opnd) {
-  parkRep = opRep(f, o)
+  parkRep = irOpndRep(f, o)
   parkPlace = opPlace(fnPos, f, o)
   return 0
 }
@@ -1899,7 +1918,7 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
       let i = 0
       while i < r.mcEnv.length {
         const o = r.mcEnv[i]
-        const sr = opRep(f, o)
+        const sr = irOpndRep(f, o)
         writeSlot(keyNN("s", r.mcFn, i), sr, opTy(f, o), fnPos, f, o)
         i = i + 1
       }
@@ -1916,7 +1935,7 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
         if (
           p < 0
           && o is OVar
-          && isContainer(opRep(f, o))
+          && isContainer(irOpndRep(f, o))
           && holdsFn(f.irVars[o.ov].vTy)
         ) {
           unkeyed("RCallHost container argument")
@@ -1964,7 +1983,7 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     }
     // Records.
     RGetField => {
-      const rec = strip(opRep(f, r.gfV))
+      const rec = strip(irOpndRep(f, r.gfV))
       if repNodeAt(rec) is RRecord {
         fieldRead(dRep, dP, ctrOf(fnPos, f, r.gfV), rec, r.gfIx, opTy(f, r.gfV))
       } else {
@@ -2008,7 +2027,7 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
       stashOp.push(r.ssV)
     }
     RRecMember => {
-      const rec = strip(opRep(f, r.rmbV))
+      const rec = strip(irOpndRep(f, r.rmbV))
       if repNodeAt(rec) is RRecord {
         fieldRead(
           dRep,
@@ -2031,15 +2050,15 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     }
     RBoxField => {
       const cp = ctrOf(fnPos, f, r.bfV)
-      fieldReadByRep(dRep, dP, cp, opRep(f, r.bfV), -1, "RBoxField")
+      fieldReadByRep(dRep, dP, cp, irOpndRep(f, r.bfV), -1, "RBoxField")
     }
     RSharedRead => {
-      const c = if r.srGlobal >= 0 { globalRep(f, r.srGlobal) } else { opRep(f, r.srV) }
+      const c = if r.srGlobal >= 0 { globalRep(f, r.srGlobal) } else { irOpndRep(f, r.srV) }
       const cp = if r.srGlobal >= 0 { ctrOfGlobal(f, r.srGlobal) } else { ctrOf(fnPos, f, r.srV) }
       fieldReadByRep(dRep, dP, cp, c, -1, "RSharedRead")
     }
     RSharedFieldSet => {
-      const c = if r.shGlobal >= 0 { globalRep(f, r.shGlobal) } else { opRep(f, r.shR) }
+      const c = if r.shGlobal >= 0 { globalRep(f, r.shGlobal) } else { irOpndRep(f, r.shR) }
       const cp = if r.shGlobal >= 0 { ctrOfGlobal(f, r.shGlobal) } else { ctrOf(fnPos, f, r.shR) }
       for o in r.shVs {
         fieldWriteByRep(cp, c, -1, fnPos, f, o, "RSharedFieldSet")
@@ -2052,14 +2071,21 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
         dRep,
         dP,
         cp,
-        opRep(f, r.bpV),
+        irOpndRep(f, r.bpV),
         opTy(f, r.bpV),
         "RBundlePick",
       )
     }
     RHandPick => {
       const cp = ctrOf(fnPos, f, r.hpV)
-      fieldReadByRep(dRep, dP, cp, opRep(f, r.hpV), opTy(f, r.hpV), "RHandPick")
+      fieldReadByRep(
+        dRep,
+        dP,
+        cp,
+        irOpndRep(f, r.hpV),
+        opTy(f, r.hpV),
+        "RHandPick",
+      )
     }
     RHolderPick => {
       const cp = ctrOf(fnPos, f, r.hkV)
@@ -2067,7 +2093,7 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
         dRep,
         dP,
         cp,
-        opRep(f, r.hkV),
+        irOpndRep(f, r.hkV),
         opTy(f, r.hkV),
         "RHolderPick",
       )
@@ -2078,14 +2104,23 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
         dRep,
         dP,
         cp,
-        opRep(f, r.rkV),
+        irOpndRep(f, r.rkV),
         opTy(f, r.rkV),
         "RResultPick",
       )
     }
     // Lists.
-    RListGet => elemRead(dRep, dP, ctrOf(fnPos, f, r.lgV), opRep(f, r.lgV), opTy(f, r.lgV))
-    RListPop => elemRead(dRep, dP, ctrOf(fnPos, f, r.lqV), opRep(f, r.lqV), opTy(f, r.lqV))
+    RListGet => elemRead(dRep, dP, ctrOf(fnPos, f, r.lgV), irOpndRep(f, r.lgV), opTy(f, r.lgV))
+    RListPop => {
+      listWrite(ctrOf(fnPos, f, r.lqV))
+      elemRead(
+        dRep,
+        dP,
+        ctrOf(fnPos, f, r.lqV),
+        irOpndRep(f, r.lqV),
+        opTy(f, r.lqV),
+      )
+    }
     RListPush => {
       const lr = match r.lpV {
         PStaged => stagedRep(f, r.lpV.pstNode)
@@ -2104,33 +2139,47 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
       }
       elemWrite(lc, lr, lt, fnPos, f, r.lpX)
     }
-    RListPushMany => ctrCopy(fnPos, f, r.pmL, opRep(f, r.pmV), ctrOf(fnPos, f, r.pmV), "e")
+    RListClear => listWrite(ctrOf(fnPos, f, r.lkV))
+    RListPushMany => {
+      listWrite(ctrOf(fnPos, f, r.pmV))
+      ctrCopy(fnPos, f, r.pmL, irOpndRep(f, r.pmV), ctrOf(fnPos, f, r.pmV), "e")
+    }
     RListCat => {
       site(dP)
+      listWrite(dP)
       ctrCopy(fnPos, f, r.ljL, dRep, dP, "e")
       ctrCopy(fnPos, f, r.ljR, dRep, dP, "e")
     }
     RListCopy => {
       site(dP)
+      for o in r.lcArgs { listWrite(ctrOf(fnPos, f, o)) }
       for o in r.lcArgs { ctrCopy(fnPos, f, o, dRep, dP, "e") }
     }
     RListSlice => {
       site(dP)
+      listWrite(dP)
       ctrCopy(fnPos, f, r.scV, dRep, dP, "e")
     }
     RMakeList => {
       site(dP)
+      if r.mlElems.length == 0 { listAlloc(dP, r.mlAt) }
       for o in r.mlElems { elemWrite(dP, dRep, varTy(f, dst), fnPos, f, o) }
     }
     RListNew => {
       site(dP)
       elemWrite(dP, dRep, varTy(f, dst), fnPos, f, r.lnFill)
     }
-    RMapNew | RListFresh | RListNewDefault => site(dP)
+    RMapNew => site(dP)
+    RListFresh => site(dP)
+    RListNewDefault => {
+      site(dP)
+      listWrite(dP)
+    }
     RSpread => {
       site(dP)
+      listWrite(dP)
       for o in r.spSrcs {
-        const sr = opRep(f, o)
+        const sr = irOpndRep(f, o)
         const ls = listsOf(sr)
         if ls.length > 0 {
           ctrCopy(fnPos, f, o, dRep, dP, "e")
@@ -2141,20 +2190,20 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     }
     // Maps.
     RMapGet => {
-      const m = if r.mtSym >= 0 { globalRep(f, r.mtSym) } else { opRep(f, r.mtLoc) }
+      const m = if r.mtSym >= 0 { globalRep(f, r.mtSym) } else { irOpndRep(f, r.mtLoc) }
       const mt = if r.mtSym >= 0 { globalTy(f, r.mtSym) } else { opTy(f, r.mtLoc) }
       const mc = if r.mtSym >= 0 { ctrOfGlobal(f, r.mtSym) } else { ctrOf(fnPos, f, r.mtLoc) }
       valRead(dRep, dP, mc, m, mt)
     }
     RMapGetOr => {
-      const m = if r.mgSym >= 0 { globalRep(f, r.mgSym) } else { opRep(f, r.mgLoc) }
+      const m = if r.mgSym >= 0 { globalRep(f, r.mgSym) } else { irOpndRep(f, r.mgLoc) }
       const mt = if r.mgSym >= 0 { globalTy(f, r.mgSym) } else { opTy(f, r.mgLoc) }
       const mc = if r.mgSym >= 0 { ctrOfGlobal(f, r.mgSym) } else { ctrOf(fnPos, f, r.mgLoc) }
       valRead(dRep, dP, mc, m, mt)
       flowVO(fnPos, f, dst, r.mgDef)
     }
     RMapSet => {
-      const m = if r.msSym >= 0 { globalRep(f, r.msSym) } else { opRep(f, r.msLoc) }
+      const m = if r.msSym >= 0 { globalRep(f, r.msSym) } else { irOpndRep(f, r.msLoc) }
       const mt = if r.msSym >= 0 { globalTy(f, r.msSym) } else { opTy(f, r.msLoc) }
       const mc = if r.msSym >= 0 { ctrOfGlobal(f, r.msSym) } else { ctrOf(fnPos, f, r.msLoc) }
       valWrite(mc, m, mt, fnPos, f, r.msVal)
@@ -2163,7 +2212,7 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     RMapOp => {}
     RMapIter => {
       if r.miVals {
-        const m = opRep(f, r.miV)
+        const m = irOpndRep(f, r.miV)
         const v = mapVal(m)
         if v >= 0 {
           for l in listsOf(dRep) {
@@ -2208,7 +2257,6 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
       RInitProgress |
       RIsStaged |
       RJoinNull |
-      RListClear |
       RListEmpty |
       RListEmptyArms |
       RListEq |
@@ -2279,7 +2327,7 @@ function stmt(fnPos: i32, f: IrFn, id: i32, n: IrNode) {
     SAssign => flowVO(fnPos, f, n.asDst, n.asSrc)
     SSetField => {
       setFieldWrite = true
-      const rec = strip(opRep(f, n.sfV))
+      const rec = strip(irOpndRep(f, n.sfV))
       if repNodeAt(rec) is RRecord {
         fieldWrite(
           ctrOf(fnPos, f, n.sfV),
@@ -2307,7 +2355,7 @@ function stmt(fnPos: i32, f: IrFn, id: i32, n: IrNode) {
     SListSet => {
       elemWrite(
         ctrOf(fnPos, f, n.lsV),
-        opRep(f, n.lsV),
+        irOpndRep(f, n.lsV),
         opTy(f, n.lsV),
         fnPos,
         f,
@@ -2339,7 +2387,7 @@ function stmt(fnPos: i32, f: IrFn, id: i32, n: IrNode) {
       if n.brHas && out >= 0 { flowVO(fnPos, f, out, n.brVal) }
     }
     SForIn => {
-      const lr = opRep(f, n.xfList)
+      const lr = irOpndRep(f, n.xfList)
       const lt = opTy(f, n.xfList)
       const m = mapVal(lr)
       if m >= 0 {
@@ -2850,7 +2898,7 @@ export function irFnrepDecide(): i32 {
   instGrewByDecide = monoInstFe.length - instAtWalk
   const flip: {[i32]: boolean} = Map()
   let p = 0
-  while p < ufParent.length {
+  while p < pcCount(PC) {
     const r = find(p)
     const kd = placeKind[p]
     const ok = kd == "v"
@@ -2882,7 +2930,7 @@ export function irFnrepDecide(): i32 {
   for q in noInstCall { noInst[find(q)] = true }
   const byDeclined: {[i32]: boolean} = Map()
   let q2 = 0
-  while q2 < ufParent.length {
+  while q2 < pcCount(PC) {
     const u = if q2 < placeUnit.length { placeUnit[q2] } else { -2 }
     if u != -2 && (declinedUnit[u] ?? false) { byDeclined[find(q2)] = true }
     q2 = q2 + 1
@@ -2907,13 +2955,59 @@ export function irFnrepDecide(): i32 {
     decKind.push(kind)
     decMembers.push(ms)
   }
+  singletonUnitsBuild()
   decFrozen = true
   return decKind.length
 }
 
+// Each value call through a `direct` class (one declared member, no capture, nothing external),
+// by `flipCallKey`: the one unit every creation in the class takes at the call's signature.
+let singleUnit: {[i64]: i32} = Map()
+export let singletonCalls = 0
+
+function singletonUnitsBuild() {
+  const crs: {[i32]: i32[]} = Map()
+  let c = 0
+  while c < crPlace.length {
+    const r = find(crPlace[c])
+    const i = decRoot[r] ?? -1
+    if i >= 0 && decKind[i] == "direct" {
+      const l = crs[r] ?? []
+      l.push(c)
+      crs[r] = l
+    }
+    c = c + 1
+  }
+  let v = 0
+  while v < vcPlace.length {
+    const r = find(vcPlace[v])
+    const u = singleUnitAt(crs[r] ?? [], vcSig[v])
+    const want = if u >= 0 { unitArity[u] ?? -1 } else { -1 }
+    const arityOk = !vcArgsKnown[v] || want < 0 || want == vcArgs[v].length
+    if u >= 0 && vcAt[v] >= 0 && arityOk {
+      singleUnit[flipCallKey(v)] = u
+      singletonCalls = singletonCalls + 1
+    }
+    v = v + 1
+  }
+  return 0
+}
+
+// The unit creations `cs` all take at signature `sg`, or -1 when any names no declaration or two
+// take different units.
+function singleUnitAt(cs: i32[], sg: i32): i32 {
+  let u = -1
+  for c in cs {
+    if crDecl[c] < 0 || crCapturing[c] { return -1 }
+    const cu = creationUnitAt(c, sg)
+    if cu < 0 || (u >= 0 && cu != u) { return -1 }
+    u = cu
+  }
+  return u
+}
+
 // The override's switch and its test fault live in `emit_state` (`fnrepFlipOn`, `fnrepFault`),
-// which row registration reads too.
-export function setTestFnrepFault(k: i32) { return fnrepFaultSet(k) }
+// which row registration reads too; `$VL_TEST_FAULT=fnrep=<k>` sets the fault (`test_fault`).
 
 // Whether R2a's override runs in this build.
 export function fnrepFlipOn(): boolean { return fnrepSwitchOn() }
@@ -2928,7 +3022,7 @@ let progFnVals = false
 // Whether FNREP's walk and decision run: under the override, or for the shadow's rows. A default
 // build pays for neither (fnrep-design §4, R2a's seed debt).
 export function fnrepWalkOn(): boolean {
-  return progFnVals && (fnrepFlipOn() || gFnrepShadow == 1)
+  return (progFnVals || listIsTestSeen) && (fnrepFlipOn() || gFnrepShadow == 1)
 }
 
 // Node `n`'s type in frame `fx` (-1 the column), as the builder reads it.
@@ -3041,7 +3135,7 @@ export function irFnrepRetype(): i32 {
   decRetyped = 0
   const placesOf: {[i32]: i32[]} = Map()
   let p = 0
-  while p < ufParent.length {
+  while p < pcCount(PC) {
     const r = find(p)
     if (decRoot[r] ?? -1) >= 0 {
       const ps = placesOf[r] ?? []
@@ -3095,8 +3189,8 @@ export function irFnrepRetype(): i32 {
   // record re-type of a field class.
   const kidHome: {[i32]: i32} = Map()
   const kidName: {[i32]: string} = Map()
-  for kr in ufKids.keys() {
-    const ks = ufKids[kr] ?? Map()
+  for kr in pcKidRoots(PC) {
+    const ks = pcKids(PC, kr)
     for kk in ks.keys() {
       const q0 = ks[kk] ?? -1
       kidHome[q0] = kr
@@ -3105,7 +3199,7 @@ export function irFnrepRetype(): i32 {
   }
   const allOf: {[i32]: i32[]} = Map()
   let pa = 0
-  while pa < ufParent.length {
+  while pa < pcCount(PC) {
     const ra = find(pa)
     const xs = allOf[ra] ?? []
     xs.push(pa)
@@ -3340,7 +3434,7 @@ export function irFnrepRetype(): i32 {
         || annotatedResultIn(resU) && !returnsPlainAll(resU))
     ) {
       for m in ms {
-        if memberIsHole(m) { holeMember = true }
+        if fnDeclIsOpenAt(m) { holeMember = true }
       }
     }
     if holeMember {
@@ -3864,6 +3958,12 @@ function flipCallKey(v: i32): i64 {
   return keyNN("x", u, vcAt[v])
 }
 
+// The one unit value call `call` in unit `fnPos` reaches whatever its callee's storage, when its
+// class holds one declared function capturing nothing and nothing external; -1 otherwise.
+export function irFnrepSingletonUnit(fnPos: i32, call: i32): i32 {
+  return singleUnit[keyNN("x", fnPos, call)] ?? -1
+}
+
 // The arms the IR dispatches a flipped class's call `call` over, in unit `fnPos` (a start body at
 // its negative position): member and unit pairs, flattened; [] for any other call.
 export function irFnrepFlipArms(fnPos: i32, call: i32): i32[] {
@@ -3935,7 +4035,7 @@ function annotatedParamIn(ps: i32[], r: i32): boolean {
     let i = 0
     while i < f.fnParams.length {
       const pn = nodeAt(f.fnParams[i])
-      const pq = placeKey[keyNN("p", u, i)] ?? -1
+      const pq = pcKeyed(PC, keyNN("p", u, i))
       if pn is Param && pn.parType >= 0 && pq >= 0 && find(pq) == r {
         return true
       }
@@ -3974,18 +4074,6 @@ function returnsPlainAll(units: i32[]): boolean {
     }
   }
   return true
-}
-
-// Whether member declaration `m` is a hole: generic, or with a parameter written without a type.
-function memberIsHole(m: i32): boolean {
-  const f = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { null }
-  if !(f is FuncDecl) { return false }
-  if f.fnTyParams.length > 0 { return true }
-  for p in f.fnParams {
-    const pn = nodeAt(p)
-    if pn is Param && pn.parType < 0 { return true }
-  }
-  return false
 }
 
 // The direct calls by callee, built once per decision from `dcCallee`.
@@ -4392,14 +4480,14 @@ export function addAll(to: i32[], from: i32[]): boolean {
 export let sitelessAccesses = 0
 
 // `sts` and `slotIx` are filled with each place's sites and each slot node by "site|name" (its
-// node is `ufParent.length` past its index), for `siteReadMisses`.
+// node is `pcCount(PC)` past its index), for `siteReadMisses`.
 export function reachSites(
   sts: {[i32]: i32[]},
   slotIx: {[string]: i32},
 ): {[i32]: i32[]} {
   sitelessAccesses = 0
   const rel = relevantClasses()
-  const n0 = ufParent.length
+  const n0 = pcCount(PC)
   const adj: {[i32]: i32[]} = Map()
   const adjSeen: {[i64]: boolean} = Map()
   // Both lists hold edge indices in push order, so one pass skips them.
@@ -4786,7 +4874,7 @@ export function relevantClasses(): {[i32]: boolean} {
   const holders: {[i32]: i32[]} = Map()
   const work: i32[] = []
   let p = 0
-  while p < ufParent.length {
+  while p < pcCount(PC) {
     const r = find(p)
     if !(done[r] ?? false) {
       done[r] = true
@@ -4897,7 +4985,7 @@ function rroot(p: i32): i32 {
 function reachRootsBuild() {
   reachRoot = []
   let p = 0
-  while p < ufParent.length {
+  while p < pcCount(PC) {
     reachRoot.push(p)
     p = p + 1
   }
@@ -5065,5 +5153,40 @@ export function axEndAll(
     out.push(slotNode(st, k, kp, slotIx, slotKp, slotK, looseKp, n0, adj, seen))
   }
   if (loose[cc] ?? false) && kp >= 0 { out.push(kp) }
+  return out
+}
+
+// The FNREP branch of `ir_rep.vl:placeRepAt`, its only caller: -1 where the place of `kind` can
+// hold no function value (a field whose rep reaches none), -2 where it can and this branch does
+// not yet serve its class's storage. A type fact, so valid before the decision runs.
+export function irFnrepPlaceStorage(
+  kind: string,
+  row: i32,
+  field: i32,
+  _node: i32,
+  _path: string[],
+  _fnIx: i32,
+): i32 {
+  if kind != "field" && kind != "variantField" { return -2 }
+  const rn = if row >= 0 { repNodeAt(strip(row)) } else { null }
+  if !(rn is RRecord) || field < 0 || field >= rn.rrFields.length { return -1 }
+  const fr = rn.rrFields[field]
+  const fnLike = leafRep(fr)
+    || holdsFn(repTyOf(strip(fr)))
+    || holdsFn(repTyOf(fr))
+  return if fnLike { -2 } else { -1 }
+}
+
+// The record rep and field index of each rep-keyed field place (`keyNN("f", rec, k)`), as pairs,
+// for the shadow's audit of `irFnrepPlaceStorage`.
+export function fieldPlaceKeys(): i32[] {
+  const out: i32[] = []
+  const span = KEY_SPAN as i64
+  for key in PC.pcKey.keys() {
+    if keyTag(key) == "f" {
+      out.push(keyA(key))
+      out.push((key % span) as% i32 - KEY_OFF)
+    }
+  }
   return out
 }

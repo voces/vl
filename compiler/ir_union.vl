@@ -1,0 +1,639 @@
+// Union injection decided by representation: which arm of a union a value of a given rep is
+// boxed under, and the retag a union value owes delivered at another union type. Imported by the
+// IR builder; it reads reps, types and the union registry, never an AST node, so one answer serves
+// every delivery position. The retag shadow alone reads today's node-keyed rows to compare.
+import { recHeapOf } from "./ir"
+import {
+  RRecord,
+  boxAtomKindOfMemberTy,
+  boxTagOfTy,
+  repNodeAt,
+  repTyOf,
+  scalarTagOfKind,
+} from "./emit_rep"
+import { repStructRowOfTy } from "./emit_shape_rows"
+import {
+  HoleBox,
+  boxAtomRetagKind,
+  boxRetagArmsOfTys,
+  deepestArmOfRow,
+  misarmedBoxFail,
+  njKindOfTy,
+  njMembersOf,
+  njStoreKind,
+  ruledArmOfRow,
+  unionArmRowsOfTy,
+  wideRetagPairsOfTy,
+} from "./emit_plan_union"
+import { mapRetagTagPairs, unionTyMemberTys } from "./emit_map_twins"
+import { assignable } from "./check_relate_core"
+import {
+  uTags,
+  uVarTyIx,
+  unVarCount,
+  unVarStart,
+  variantHeap,
+  variantRowOf,
+} from "./emit_state"
+import { recArmDeliveredTy, recArmOf } from "./check_union_arm"
+import { unwrapParen } from "./emit_base"
+import {
+  TyLit,
+  TyMap,
+  TyObj,
+  litBaseTy,
+  tyAmong,
+  tyAt,
+  tySame,
+  tyToStr,
+} from "./check_types"
+import { recAdLanding, widenMemberPairs } from "./check_ty_relate"
+import { nonNulTyOf, unionLeavesInto } from "./tyquery"
+import { BinExpr, i32ToStr, nodeAt } from "./ast"
+import {
+  deliveryRetagHas,
+  mapRetagRowsAt,
+  widenRetagRowsAt,
+} from "./check_retag_rows"
+import { elabKeyAt } from "./emit_elab"
+import { valueTailLeaves } from "./check_num_adopt"
+import { exprUnion, unionBoxTyIxOfExpr } from "./emit_classify"
+import { msMemberValKindsOf } from "./emit_rep"
+import { msSetOfTyAny } from "./emit_union_registry"
+import {
+  structIdxConvertsToVariantIdx,
+  structIdxMatchesVariantIdx,
+} from "./emit_obj_lit_fits"
+import { unRowOfTyKey } from "./emit_union_tykey_text"
+
+// The arm of `uTy` a record of rep `r` at static type `st` is boxed under as itself: its own
+// heap's, its type's, its built row's (`builtRow`, -1 unless built here), else the union's rule.
+// -2 where the row extends another arm than the rule's (D18089); -1 where a copy is owed.
+export function injectRecArm(
+  r: i32,
+  st: i32,
+  uTy: i32,
+  builtArm: i32,
+  builtRow: i32,
+): i32 {
+  if !(repNodeAt(r) is RRecord) || uTy < 0 { return -1 }
+  const h = recHeapOf(r)
+  if h < 0 { return -1 }
+  const arms: i32[] = []
+  unionArmRowsOfTy(uTy, arms)
+  // A literal built at an arm (`builtArm`) is that arm, twins included.
+  for t in arms {
+    if t == builtArm && t >= 0 { return t }
+  }
+  // Twins share one heap (`buildVariantTwins`); the rule on the static type tells them apart.
+  const on: i32[] = []
+  for t in arms {
+    if t >= 0 && t < uTags.length && variantHeap(t) == h { on.push(t) }
+  }
+  if on.length == 1 { return on[0] }
+  if on.length > 1 {
+    const arm = recArmOf(st, uTy)
+    for t in on {
+      if t < uVarTyIx.length && arm >= 0 && tySame(uVarTyIx[t], arm) {
+        return t
+      }
+    }
+    return on[0]
+  }
+  // A record whose static type is an arm is that arm (tier 1).
+  for t in arms {
+    if t >= 0 && t < uVarTyIx.length && st >= 0 && tySame(uVarTyIx[t], st) {
+      return t
+    }
+  }
+  if builtRow >= 0 {
+    for t in arms {
+      if t >= 0 && t < uTags.length && variantRowOf(t) == builtRow { return t }
+    }
+    return deepestArmOfRow(builtRow, arms)
+  }
+  const row = injectRecRow(r)
+  return ruledArmOfRow(row, st, arms, uTy)
+}
+
+// The arm of union `uTy` a record at struct row `row`, of static type `st`, is copied onto before
+// it is boxed, where no arm takes it as it is: the arm whose layout the row matches, else the one
+// the checker lands `st` on by widening numbers (`recAdLanding`); -1 where neither holds.
+export function injectRecCopyArm(row: i32, st: i32, uTy: i32): i32 {
+  if row < 0 { return -1 }
+  const u = unRowOfTyKey(uTy)
+  if u < 0 || u >= unVarStart.length || u >= unVarCount.length { return -1 }
+  const end = unVarStart[u] + unVarCount[u]
+  let vi = unVarStart[u]
+  while vi < end {
+    if structIdxMatchesVariantIdx(row, vi) { return vi }
+    vi = vi + 1
+  }
+  const own = nonNulTyOf(st)
+  const dst = nonNulTyOf(uTy)
+  if own < 0 || dst < 0 || !(tyAt(own) is TyObj) { return -1 }
+  const land = recAdLanding(own, dst)
+  if land == dst || land < 0 || !(tyAt(land) is TyObj) { return -1 }
+  vi = unVarStart[u]
+  while vi < end && vi < uVarTyIx.length {
+    if uVarTyIx[vi] >= 0 && tySame(uVarTyIx[vi], land) {
+      return if structIdxConvertsToVariantIdx(row, vi) { vi } else { -1 }
+    }
+    vi = vi + 1
+  }
+  return -1
+}
+
+// The row a record of rep `r` is stored at.
+function injectRecRow(r: i32): i32 { return repStructRowOfTy(repTyOf(r)) }
+
+// The type value `ix`, of IR type `vt`, is delivered at (tier 2): a width-rewritten call's declared
+// return, a name's declared record, else `vt`. The one node-keyed type reader the union rule
+// takes; it goes once a width rewrite writes the delivered type as the node's (lane B1).
+export function deliveredTyAt(ix: i32, vt: i32): i32 {
+  return if ix >= 0 { recArmDeliveredTy(unwrapParen(ix), vt) } else { vt }
+}
+
+// The box plan of record `r`, of IR type `vt`, delivered at node `ix` into `uTy`: under the arm it
+// is boxed as itself, else the arm it is copied onto, else the ladder.
+export function injectRecPlan(
+  r: i32,
+  vt: i32,
+  ix: i32,
+  uTy: i32,
+  builtArm: i32,
+  builtRow: i32,
+): HoleBox {
+  const ladder: HoleBox = { hbArm: "ladder", hbKind: -1, hbSrc: -1 }
+  const st = deliveredTyAt(ix, vt)
+  const a = injectRecArm(r, st, uTy, builtArm, builtRow)
+  if a >= 0 {
+    const rp: HoleBox = { hbArm: "rec", hbKind: a, hbSrc: -1 }
+    return rp
+  }
+  if a == -2 {
+    misarmedBoxFail(st, injectRecRow(r), uTy, ix)
+    return ladder
+  }
+  const c = injectRecCopyArm(injectRecRow(r), st, uTy)
+  if c < 0 { return ladder }
+  const cp: HoleBox = { hbArm: "recCopy", hbKind: c, hbSrc: -1 }
+  return cp
+}
+
+// The arm of union `uTy` a record literal of static type `st` is built at: the variant whose
+// type is the member the union's rule assigns `st` (`recArmOf`); -1 where the rule assigns none.
+export function injectLitArm(st: i32, uTy: i32): i32 {
+  const arms: i32[] = []
+  unionArmRowsOfTy(uTy, arms)
+  // Tier 1 over every arm, a nested union's included: the variant whose type the literal's is.
+  for t in arms {
+    if t >= 0 && t < uVarTyIx.length && st >= 0 && tySame(uVarTyIx[t], st) {
+      return t
+    }
+  }
+  // A literal is built at the one arm whose field names are its own: the checker accepted it
+  // into the union, and its own type has lost any literal field type the arm keeps.
+  let named = -1
+  let n = 0
+  for t in arms {
+    if t >= 0 && t < uVarTyIx.length && sameFieldNames(uVarTyIx[t], st) {
+      named = t
+      n = n + 1
+    }
+  }
+  if n == 1 { return named }
+  // A literal setting a field the ruled arm lacks is built at its own row, then boxed (D15094).
+  const arm = recArmOf(st, uTy)
+  if arm < 0 || !namesWithin(st, arm) { return -1 }
+  for t in arms {
+    if t >= 0 && t < uVarTyIx.length && tySame(uVarTyIx[t], arm) { return t }
+  }
+  return -1
+}
+
+// Whether record type `a` names no field record type `b` lacks.
+function namesWithin(a: i32, b: i32): boolean {
+  const x = tyAt(a)
+  const y = tyAt(b)
+  if !(x is TyObj) || !(y is TyObj) { return false }
+  for f in x.objFieldNames {
+    if !y.objFieldIx.has(f) { return false }
+  }
+  return true
+}
+
+// Whether record types `a` and `b` name the same fields, in any order.
+function sameFieldNames(a: i32, b: i32): boolean {
+  if a < 0 || b < 0 { return false }
+  const x = tyAt(a)
+  const y = tyAt(b)
+  if (
+    !(x is TyObj)
+    || !(y is TyObj)
+    || x.objFieldNames.length != y.objFieldNames.length
+  ) {
+    return false
+  }
+  for f in x.objFieldNames {
+    if !y.objFieldIx.has(f) { return false }
+  }
+  return true
+}
+
+// The box retag a value of union type `src` owes delivered at union type `dst`, as tag pairs onto
+// `fromTags` and `toTags`: each scalar member `dst` holds only widened or narrowed, each map member
+// it holds only as another map, and each record arm it holds only under the rule's wider arm.
+// Decided by the two types alone, since one box rep serves every union.
+export function unionRetagOf(
+  src: i32,
+  dst: i32,
+  fromTags: i32[],
+  toTags: i32[],
+) {
+  if src < 0 || dst < 0 || tySame(src, dst) { return 0 }
+  const ft: i32[] = []
+  const tt: i32[] = []
+  if unionTyMemberTys(src, ft) && unionTyMemberTys(dst, tt) {
+    for pt in ft {
+      const k = boxAtomRetagKind(pt, tt, ft)
+      if k >= 0 {
+        retagPairPush(
+          scalarTagOfKind(boxAtomKindOfMemberTy(pt)),
+          scalarTagOfKind(k),
+          fromTags,
+          toTags,
+        )
+      }
+    }
+  }
+  // A box holds a literal member under its base's tag, so the destination's literals count as it.
+  const dl: i32[] = []
+  unionLeavesInto(dst, dl, 8)
+  const dm: i32[] = []
+  for l in dl {
+    const lt = tyAt(l)
+    const b = if lt is TyLit && !retagFoldOff { litBaseTy(lt) } else { l }
+    if !tyAmong(b, dm) { dm.push(b) }
+  }
+  const wf: i32[] = []
+  const wt: i32[] = []
+  widenMemberPairs(src, dm, wf, wt)
+  let i = 0
+  while i < wf.length {
+    retagPairPush(
+      scalarTagOfKind(boxTagOfTy(wf[i])),
+      scalarTagOfKind(boxTagOfTy(wt[i])),
+      fromTags,
+      toTags,
+    )
+    i = i + 1
+  }
+  const sm: i32[] = []
+  unionLeavesInto(src, sm, 8)
+  const mf: i32[] = []
+  const mt: i32[] = []
+  for a in sm {
+    if tyAt(a) is TyMap && !tyAmong(a, dm) {
+      let found = false
+      for d in dm {
+        if !found && tyAt(d) is TyMap && assignable(a, d) {
+          mf.push(a)
+          mt.push(d)
+          found = true
+        }
+      }
+    }
+  }
+  const mft: i32[] = []
+  const mtt: i32[] = []
+  mapRetagTagPairs(mf, mt, mft, mtt)
+  i = 0
+  while i < mft.length {
+    retagPairPush(mft[i], mtt[i], fromTags, toTags)
+    i = i + 1
+  }
+  const rf: i32[] = []
+  const rt: i32[] = []
+  wideRetagPairsOfTy(src, dst, rf, rt)
+  i = 0
+  while i < rf.length {
+    retagPairPush(rf[i], rt[i], fromTags, toTags)
+    i = i + 1
+  }
+  return 0
+}
+
+// Pushes the pair `f` to `t` unless it is already there or moves no tag.
+function retagPairPush(f: i32, t: i32, fromTags: i32[], toTags: i32[]) {
+  if f < 0 || t < 0 || f == t { return 0 }
+  let i = 0
+  while i < fromTags.length {
+    if fromTags[i] == f {
+      // Two of the rules mapping one member to two arms is a disagreement the shadow reports.
+      if toTags[i] != t { retagPairClash = true }
+      return 0
+    }
+    i = i + 1
+  }
+  fromTags.push(f)
+  toTags.push(t)
+  return 0
+}
+
+// The retag shadow: with it on, each union delivery the builder makes notes the retag today's
+// emitter writes (the checker's per-node rows, or the box plan's arm) beside `unionRetagOf`'s,
+// and keeps a row where they differ. Off by default; it builds nothing.
+let retagShadowOn = false
+let retagFoldOff = false
+let retagShadowRows: string[] = []
+let retagShadowSeen = 0
+let retagShadowApart = 0
+let retagPairClash = false
+let retagHookUsed: {[string]: boolean} = Map()
+let retagHookNode: {[string]: string} = Map()
+let retagHookSrc: {[string]: i32} = Map()
+let retagHookToday: {[string]: string} = Map()
+let retagHookAt: {[string]: string} = Map()
+
+// Turns the shadow on (`v` != 0) or off, clearing its rows.
+export function retagShadowSet(v: i32) {
+  retagShadowOn = v != 0
+  retagShadowRows = []
+  retagShadowSeen = 0
+  retagShadowApart = 0
+  retagHookUsed = Map()
+  retagHookNode = Map()
+  retagHookSrc = Map()
+  retagHookToday = Map()
+  retagHookAt = Map()
+  return 0
+}
+
+// The shadow's control: with `v` != 0, `unionRetagOf` stops counting a destination literal as its
+// base, which makes it owe a retag the box never takes.
+export function retagFoldOffSet(v: i32) {
+  retagFoldOff = v != 0
+  return 0
+}
+
+export function retagShadowIsOn(): boolean { return retagShadowOn }
+
+export function retagShadowRowCount() { return retagShadowRows.length }
+
+export function retagShadowRowLen(i: i32) { return retagShadowRows[i].length }
+
+export function retagShadowRowAt(i: i32, j: i32) {
+  return retagShadowRows[i][j]
+}
+
+// How many union deliveries the last build's shadow compared.
+export function retagShadowSiteCount() { return retagShadowSeen }
+
+// How many of those compared two different types, the deliveries that can owe a retag.
+export function retagShadowApartCount() { return retagShadowApart }
+
+// How many nodes the per-node rows retagged.
+export function retagShadowHookCount() { return retagHookAt.length }
+
+// How many nodes the per-node rows retagged that no delivery or box compared.
+export function retagShadowHookUncompared(): i32 {
+  let n = 0
+  for k in retagHookAt.keys() {
+    if !(retagHookUsed.get(k) ?? false) { n = n + 1 }
+  }
+  return n
+}
+
+// Notes value `key`, of type `src`, coerced at node `ix` of instance `fnIx`: where the checker's
+// per-node rows retag it (`emitMapRetagTail`), the pairs they write, which its delivery compares.
+export function retagShadowHook(key: string, src: i32, ix: i32, fnIx: i32) {
+  if !deliveryRetagHas(ix) { return 0 }
+  const k = if fnIx >= 0 { elabKeyAt(fnIx) } else { -1 }
+  const mf: i32[] = []
+  const mt: i32[] = []
+  mapRetagRowsAt(ix, k, mf, mt)
+  const f: i32[] = []
+  const t: i32[] = []
+  mapRetagTagPairs(mf, mt, f, t)
+  const wf: i32[] = []
+  const wt: i32[] = []
+  widenRetagRowsAt(ix, k, wf, wt)
+  let i = 0
+  while i < wf.length && i < wt.length {
+    f.push(scalarTagOfKind(boxTagOfTy(wf[i])))
+    t.push(scalarTagOfKind(boxTagOfTy(wt[i])))
+    i = i + 1
+  }
+  const today = retagPairsText(f, t)
+  const nk = retagNodeKey(ix, fnIx)
+  retagHookSrc.set(key, src)
+  retagHookToday.set(key, today)
+  retagHookSrc.set(nk, src)
+  retagHookToday.set(nk, today)
+  retagHookAt.set(nk, today)
+  retagHookNode.set(key, nk)
+  return 0
+}
+
+// The shadow's name for node `ix` in instance `fnIx`.
+function retagNodeKey(ix: i32, fnIx: i32): string {
+  return "n" + i32ToStr(fnIx) + ":" + i32ToStr(unwrapParen(ix))
+}
+
+// Compares delivery `ix` of value `key`, of type `vt`, in instance `fnIx` into union `dst`: from
+// the type the per-node rows retagged it from, else as it stands, which today owes no retag.
+export function retagShadowDelivery(
+  key: string,
+  vt: i32,
+  ix: i32,
+  fnIx: i32,
+  dst: i32,
+) {
+  const k = if retagHookSrc.has(key) { key } else { retagNodeKey(ix, fnIx) }
+  const src = retagHookSrc.get(k) ?? -1
+  if src < 0 { return retagShadowNote("delivery", ix, vt, dst, "-") }
+  retagHookUsed.set(retagHookNode.get(k) ?? k, true)
+  return retagShadowNote("delivery", ix, src, dst, retagHookToday.get(k) ?? "-")
+}
+
+// The pairs the per-node rows wrote at the value tails of node `ix` (a join's arms), or "-".
+function retagLeafToday(ix: i32, fnIx: i32): string {
+  const f: string[] = []
+  const work = valueTailLeaves(unwrapParen(ix))
+  let w = 0
+  while w < work.length {
+    const l = work[w]
+    w = w + 1
+    // A `??` hands over both operands, each a tail of its own (`recordMapRetagTails`).
+    const n = nodeAt(l)
+    if n is BinExpr && n.binOp == "??" {
+      for x in valueTailLeaves(n.binLeft) { work.push(x) }
+      for x in valueTailLeaves(n.binRight) { work.push(x) }
+    }
+    const t = retagHookAt.get(retagNodeKey(l, fnIx)) ?? "-"
+    if t != "-" { retagHookUsed.set(retagNodeKey(l, fnIx), true) }
+    if t != "-" {
+      for x in retagSplit(t) {
+        let has = false
+        for y in f {
+          if y == x { has = true }
+        }
+        if !has { f.push(x) }
+      }
+    }
+  }
+  return retagSortedText(f)
+}
+
+// The items of a `retagPairsText` text.
+function retagSplit(t: string): string[] {
+  const out: string[] = []
+  let cur = ""
+  let i = 0
+  while i < t.length {
+    if t[i] == 44 {
+      out.push(cur)
+      cur = ""
+    } else {
+      cur = cur + t.slice(i, i + 1)
+    }
+    i = i + 1
+  }
+  if cur != "" { out.push(cur) }
+  return out
+}
+
+// Compares box plan `p` for value `key`, of type `vt`, at node `ix` of instance `fnIx` into union
+// `uTy`: the pairs its arm writes (or the per-node rows', where it passes the value they retagged).
+export function retagShadowBox(
+  p: HoleBox,
+  key: string,
+  vt: i32,
+  ix: i32,
+  fnIx: i32,
+  uTy: i32,
+) {
+  const hs = retagHookSrc.get(key) ?? -1
+  const sty = unionBoxTyIxOfExpr(ix, fnIx)
+  const f: i32[] = []
+  const t: i32[] = []
+  const arm = p.hbArm
+  const wide = arm == "wideRetag" || arm == "mapBox"
+  if arm == "retag" || wide && exprUnion(ix, fnIx) && !deliveryRetagHas(ix) {
+    const ft: i32[] = []
+    const tt: i32[] = []
+    if boxRetagArmsOfTys(sty, uTy, ft, tt) {
+      for pt in ft {
+        const k = boxAtomRetagKind(pt, tt, ft)
+        if k >= 0 {
+          f.push(scalarTagOfKind(boxAtomKindOfMemberTy(pt)))
+          t.push(scalarTagOfKind(k))
+        }
+      }
+    }
+  }
+  if wide { wideRetagPairsOfTy(sty, uTy, f, t) }
+  if arm == "numRebox" {
+    const dk: i32[] = []
+    msMemberValKindsOf(msSetOfTyAny(uTy), dk)
+    for m in njMembersOf(ix, fnIx) {
+      const k = njKindOfTy(m)
+      const sk = njStoreKind(k, dk)
+      if sk != k {
+        f.push(scalarTagOfKind(k))
+        t.push(scalarTagOfKind(sk))
+      }
+    }
+  }
+  let today = retagPairsText(f, t)
+  if arm == "narrowBox" && p.hbKind >= 0 && p.hbKind < uTags.length {
+    today = "*>" + i32ToStr(uTags[p.hbKind])
+  }
+  if hs >= 0 { retagHookUsed.set(retagHookNode.get(key) ?? key, true) }
+  // A retagged value boxed at its own type owes nothing there; its delivery is compared.
+  if hs >= 0 && tySame(hs, uTy) { return 0 }
+  if hs >= 0 && today == "-" { today = retagHookToday.get(key) ?? "-" }
+  // A join whose arms the per-node rows retagged has today's pairs at those arms.
+  if hs < 0 && today == "-" { today = retagLeafToday(ix, fnIx) }
+  return retagShadowNote(
+    "box " + arm,
+    ix,
+    if hs >= 0 { hs } else { vt },
+    uTy,
+    today,
+  )
+}
+
+// Compares a delivery at node `at` of a value of type `src` into union `dst`, where today's
+// emitter writes the pairs `today` (`retagPairsText`; `*>t` names only the arm a re-box writes).
+export function retagShadowNote(
+  where: string,
+  at: i32,
+  src: i32,
+  dst: i32,
+  today: string,
+) {
+  retagShadowSeen = retagShadowSeen + 1
+  if src >= 0 && dst >= 0 && !tySame(src, dst) {
+    retagShadowApart = retagShadowApart + 1
+  }
+  const f: i32[] = []
+  const t: i32[] = []
+  retagPairClash = false
+  unionRetagOf(src, dst, f, t)
+  const rule = retagPairsText(f, t)
+  const same = if today.length > 1 && today[0] == 42 { retagToTagsText(t) == today } else { rule == today }
+  if same && !retagPairClash { return 0 }
+  const clash = if retagPairClash { " (the rules map one member to two arms)" } else { "" }
+  retagShadowRows.push(
+    where
+      + " at node "
+      + i32ToStr(at)
+      + ": "
+      + tyToStr(src)
+      + " into "
+      + tyToStr(dst)
+      + ": today "
+      + today
+      + ", rule "
+      + rule
+      + clash,
+  )
+  return 0
+}
+
+// Tag pairs as sorted `from>to` items joined by commas, or "-" for none.
+export function retagPairsText(f: i32[], t: i32[]): string {
+  const xs: string[] = []
+  let i = 0
+  while i < f.length && i < t.length {
+    xs.push(i32ToStr(f[i]) + ">" + i32ToStr(t[i]))
+    i = i + 1
+  }
+  return retagSortedText(xs)
+}
+
+// The to-tags of `t` as `*>to` items, the form a re-box under one arm is compared in.
+function retagToTagsText(t: i32[]): string {
+  const xs: string[] = []
+  for x in t { xs.push("*>" + i32ToStr(x)) }
+  return retagSortedText(xs)
+}
+
+function retagSortedText(xs: string[]): string {
+  let a = 1
+  while a < xs.length {
+    let j = a
+    while j > 0 && xs[j - 1] > xs[j] {
+      const tmp = xs[j]
+      xs[j] = xs[j - 1]
+      xs[j - 1] = tmp
+      j = j - 1
+    }
+    a = a + 1
+  }
+  let o = ""
+  for x in xs { o = if o == "" { x } else { o + "," + x } }
+  return if o == "" { "-" } else { o }
+}

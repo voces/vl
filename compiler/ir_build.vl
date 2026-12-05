@@ -1,10 +1,23 @@
+import { testFault } from "./test_fault"
+import { irVerifyFault } from "./ir_verify_fault"
 import { irDce } from "./ir_dce"
+import {
+  injectLitArm,
+  injectRecArm,
+  injectRecPlan,
+  retagShadowBox,
+  retagShadowDelivery,
+  retagShadowHook,
+  retagShadowIsOn,
+} from "./ir_union"
 import { fnrepResultTyOf } from "./fnrep_state"
 import { fnPosHeader, fnPosHeaderOn, gInstShadow } from "./inst_src"
 import {
+  instDeclSlotsMany,
   instHeaderCallSlot,
   instHeaderMemberSlot,
   instHeaderOn,
+  instHeaderValueSlot,
   instSlotAtSig,
   luAlikeMemberTyAt,
 } from "./inst_ty"
@@ -28,6 +41,7 @@ import {
   irFnrepStartTouched,
   irFnrepUnit,
   irTyCount,
+  listElemDecide,
   startPosOf,
 } from "./ir_fnrep"
 import { UNROLL_COPIES, UnrollFact, irUnrollFact } from "./ir_unroll"
@@ -39,6 +53,7 @@ import {
 } from "./check_fn_tag"
 import {
   irInlineCalls,
+  irInlineFnCacheReset,
   irInlineReset,
   irIsLeaf,
   irLeafNote,
@@ -47,7 +62,12 @@ import {
 import { coerceTakesAtomAsStr } from "./emit_plan_union"
 import { msSetOfRow } from "./emit_union_registry"
 import { unRowOfTyKey } from "./emit_union_tykey_text"
-import { boxAtomKindOfMemberTy, scalarTagOfKind } from "./emit_rep"
+import {
+  boxAtomKindOfMemberTy,
+  nodeIsBoxShaped,
+  repIsBoxShaped,
+  scalarTagOfKind,
+} from "./emit_rep"
 import {
   mapShapeOfTyPeeled,
   unionClosureArmTyOfTy,
@@ -230,6 +250,7 @@ import {
   RListSlice,
   RListStage,
   RMakeClo,
+  RMakeRec,
   RMapDelete,
   RMapGet,
   RMapIter,
@@ -429,7 +450,6 @@ import {
   calleeTypedDead,
   capturedArgArmOf,
   clearPlanOf,
-  clearRecvIsList,
   cloCellReaches,
   closureValueCoreWhy,
   closureValueIsGeneric,
@@ -465,7 +485,6 @@ import {
   holderCallRefPlainKey,
   holderCallSigs,
   holderPickOf,
-  holeBoxLeads,
   holeBoxTyAt,
   hostCallNamed,
   hostCallPlanOf,
@@ -628,6 +647,7 @@ import {
 import {
   V128_ATOM_KIND,
   arrLitVariantSlot,
+  holeBoxLeads,
   identUnboxAtomOf,
   listWrapHeapOfKind,
   narrowedFieldIsUnionBox,
@@ -1010,9 +1030,13 @@ import {
   uVarTyIx,
 } from "./emit_state"
 import {
+  PLACE_REP_UNDECIDED,
+  PlaceKind,
   elemOfIterableTyAt,
   mapValIsAtomAt,
   mapValIsNulBoolAt,
+  placeRepAt,
+  repIsListAt,
   repIsMapAt,
   repIsNulMapAt,
 } from "./ir_rep"
@@ -1105,6 +1129,7 @@ import {
   mkObjTy,
   tyArrayElemIx,
   tyAt,
+  tyHasHole,
   tyIsRecord,
   tyScalarBasePrim,
 } from "./check_types"
@@ -1307,6 +1332,7 @@ export function irPrebuildReset() {
   preDecl = Map()
   rbBefore = Map()
   irFnrepReset()
+  irInlineFnCacheReset()
   return 0
 }
 
@@ -1778,6 +1804,7 @@ export function irPrebuildStart(
 export function irFnrepDecideOnce() {
   if !fnrepWalkOn() { return 0 }
   irFnrepDecide()
+  listElemDecide()
   if fnrepFlipOn() {
     irFnrepRetype()
     const touched: i32[] = []
@@ -2361,20 +2388,13 @@ function memberEqMissOf(recvIx: i32, ix: i32, r: i32): string {
     const ok = match a {
       "str" => repPrim(r) == "str"
       "nulStr" => rn is RNullable && repPrim(rn.rnInner) == "str"
-      "union" => tagBoxRep(r) && boxLitsMissOf(recvIx, [quoteLex(texts[i])]) == ""
+      "union" => repIsBoxShaped(r) && boxLitsMissOf(recvIx, [quoteLex(texts[i])]) == ""
       "num" => false
     }
     if !ok { return "is literal member " + a + " at " + repWhat(r) }
     i = i + 1
   }
   return ""
-}
-
-// Whether rep `r` is a box whose tag a literal's test reads: a box, or a null-tagged box, whose
-// null is one more tag of the same box.
-function tagBoxRep(r: i32): boolean {
-  const n = repNodeAt(r)
-  return n is RBox || n is RNullable && n.rnDisc == 4
 }
 
 // Why a box receiver `recvIx` is not tested against each literal of `lexes` by a tag test (or a
@@ -2409,7 +2429,7 @@ function isLitArmsTest(
     "atomNotNul" => atomNullable(irBOpRep(v))
     "atomEq" => vn is RAtom || atomNullable(irBOpRep(v))
     "memberEq" => true
-    "boxLits" | "numBox" => tagBoxRep(irBOpRep(v))
+    "boxLits" | "numBox" => repIsBoxShaped(irBOpRep(v))
     "mapNull" | "mapHas" | "nicheNever" | "nicheTest" | "atomTrue" | "memberNoRecv" | "memberTrue" | "none" => false
   }
   if !ok { return irBMiss("is literal arms operand rep") }
@@ -6670,6 +6690,12 @@ function identRead(b: i32[], n: Ident, ix: i32, rep: i32, cell: boolean): Opnd {
   const d = identDeclOf(ix)
   if d < 0 { return irBMiss("unresolved read") }
   const dn = nodeAt(d)
+  // A header's read of an outer binding stored at an open function type holds one instance's
+  // closure, not this instance's: the slot keeps the clone, whose read mono pointed at its own.
+  if ibHeaderKey >= 0 && dn is LetDecl && !ownBinding(d) {
+    const st = scopeTyAt(d, -1)
+    if irTyOpen(st) || tyHasHole(st) { return irBMiss("open function binding") }
+  }
   // A bundle parameter holds a record of closures each instance types (D14841): read at a member
   // pick (`bundleCallRhs`), or whole as that record where the IR holds it as one.
   if dn is Param && bundleAnyNoted() && bundleParamOfRead(ix, ibFnIx) >= 0 {
@@ -8161,7 +8187,7 @@ function boxNarrowArmOf(
   arm: IdentReadArm,
 ): BoxNarrowArm {
   const c = repNodeAt(cellRep)
-  if !(c is RBox || c is RNullable && c.rnDisc == 4) { return "none" }
+  if !nodeIsBoxShaped(c) { return "none" }
   if (
     repNodeAt(rep) is RRecord
     && narrowedVariantRepIs(narrowedBoxVariantPlain(ix, ibFnIx), rep)
@@ -8700,7 +8726,10 @@ function callRhs(b: i32[], c: Call, ix: i32): Rhs {
   // The function `emitCallCoreUserFn` calls, unless a binding of the name routes it to a closure.
   // A header shares its template's call nodes, so a generic callee its key does not name has no
   // target here: its name reaches the template's first instance.
-  const unkeyed = lf < 0 && ibHeaderKey >= 0 && d >= 0 && monoIsGenericDecl(d)
+  const unkeyed = lf < 0
+    && ibHeaderKey >= 0
+    && d >= 0
+    && (monoIsGenericDecl(d) || instDeclSlotsMany(d))
   const pos = if lf >= 0 { lf } else if unkeyed { -1 } else { userFnCallTarget(c, cf, ibFnIx) }
   if lf < 0 && userFnCallRoutesRef(c, cf, ibFnIx, pos) {
     return missRhs("call routed through a closure")
@@ -11022,7 +11051,7 @@ function methodRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
     return missRhs("method " + m.memProp)
   }
   const starts = [b.length]
-  const args: Opnd[] = [irBExpr(b, m.memObj)]
+  const args: Opnd[] = [strPartAt(b, m.memObj)]
   if ibMiss != "" { return missRhsKept() }
   if (!stagedOperands(b, args, starts, [m.memObj], c.callArgs)) {
     return missRhs(ibMiss)
@@ -11761,15 +11790,13 @@ function popStmt(b: i32[], c: Call, ix: i32) {
   return 0
 }
 
-// Whether call `c` is a no-argument `.clear()` on a list, legacy's own gate (`clearRecvIsList`).
+// Whether call `c` is a no-argument `.clear()` on a list.
 function isListClearStmt(c: Call): boolean {
   if c.callFn < 0 || c.callFn >= P.nodes.length || c.callArgs.length != 0 {
     return false
   }
   const f = nodeAt(c.callFn)
-  return f is Member
-    && f.memProp == "clear"
-    && clearRecvIsList(f.memObj, ibFnIx)
+  return f is Member && f.memProp == "clear" && repIsListAt(f.memObj, ibFnIx)
 }
 
 // A list `.clear()` statement, through legacy's plan (`clearPlanOf`) and length reset.
@@ -12843,6 +12870,31 @@ function coalDefaultHoldsAt(n: BinExpr, dst: i32): boolean {
 
 // legacy's own literal writers, which the IR does not share yet, so each is a named miss.
 function deliver(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
+  const o = deliverAt(b, ix, dst, dstTy)
+  if retagShadowIsOn() && ibMiss == "" && dst >= 0 && heldAsBox(irBOpRep(o)) {
+    retagShadowDelivery(
+      retagKey(o),
+      retagOpTy(o),
+      ix,
+      ibFnIx,
+      if dstTy >= 0 { dstTy } else { repTyOf(dst) },
+    )
+  }
+  return o
+}
+
+// The retag shadow's name for value `v` within this instance, or "" for no variable.
+function retagKey(v: Opnd): string {
+  return if v is OVar { i32ToStr(ibFnIx) + ":" + i32ToStr(v.ov) } else { "" }
+}
+
+// The IR type of value `v`, or -1 for no variable.
+function retagOpTy(v: Opnd): i32 {
+  return if v is OVar && v.ov >= 0 && v.ov < ib.irVars.length { ib.irVars[v.ov].vTy } else { -1 }
+}
+
+// `deliver`'s value, before the retag shadow compares it.
+function deliverAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
   // A tagged set's value delivered into a union of function types is boxed per member (D17864).
   const boxTy = if dstTy >= 0 { dstTy } else if dst >= 0 { repTyOf(dst) } else { -1 }
   if tagBoxReady(ix, dst, boxTy) { return tagBoxDispatch(b, ix, dst, boxTy) }
@@ -13437,16 +13489,13 @@ function memberBoxTemp(b: i32[], ix: i32, dst: i32): Opnd {
   return boxTemp(b, v, ix, dst)
 }
 
-// The variant row the box plan builds object literal `ix` at where that is not the literal's own
-// layout (`obj` arm), or -1.
+// The variant row object literal `ix` is built at where that is not its own layout: the arm its
+// type takes in the union it is boxed into (`injectLitArm`), or -1.
 function boxLitArmRow(ix: i32): i32 {
   const lit = unwrapParen(ix)
   if lit < 0 || lit >= P.nodes.length || !(nodeAt(lit) is ObjLit) { return -1 }
-  const p = holeBoxPlanOf(ix, holeBoxTyAt(ix, ibFnIx), ibFnIx)
-  if p.hbArm != "obj" || objLitVariantLayoutOf(lit, ibFnIx) == p.hbKind {
-    return -1
-  }
-  return p.hbKind
+  const vi = injectLitArm(nodeTyAt(lit, ibFnIx), holeBoxTyAt(ix, ibFnIx))
+  return if vi < 0 || objLitVariantLayoutOf(lit, ibFnIx) == vi { -1 } else { vi }
 }
 
 // Object literal `ix` built at variant row `vi`, at the row's own type: a box's arm and a literal
@@ -13593,15 +13642,11 @@ function boxPlanOfRep(rep: i32, unionTy: i32): HoleBox {
   for mt in mems {
     if repNodeOfTy(mt) != rep { continue }
     if tyAt(mt) is TyObj {
-      let vi = 0
-      while vi < uVarTyIx.length {
-        if repNodeOfTy(uVarTyIx[vi]) == rep && vi < uTags.length {
-          const rp: HoleBox = { hbArm: "rec", hbKind: vi, hbSrc: -1 }
-          return rp
-        }
-        vi = vi + 1
-      }
-      return ladder
+      // The arm of `unionTy`'s own row, never another union's variant of the same rep.
+      const vi = injectRecArm(rep, mt, unionTy, -1, -1)
+      if vi < 0 { return ladder }
+      const rp: HoleBox = { hbArm: "rec", hbKind: vi, hbSrc: -1 }
+      return rp
     }
     // A map rides under its map arm's tag (`emitUnionMapArmBox`), the member `hbSrc` naming its shape.
     if (
@@ -13706,7 +13751,10 @@ function boxTempIn(
     }
     return repTemp(b, { nnV: v, nnPay: false, nnAt: ix }, ix, dst)
   }
-  let p = holeBoxPlanOf(ix, uTy, ibFnIx)
+  let p = recRepPlan(b, holeBoxPlanOf(ix, uTy, ibFnIx), v, ix, uTy, at)
+  if retagShadowIsOn() && heldAsBox(irBOpRep(v)) {
+    retagShadowBox(p, retagKey(v), retagOpTy(v), ix, ibFnIx, uTy)
+  }
   // A call that never returns has no value to box: its temp takes the box's rep, its consumer's,
   // as legacy writes the call alone (`callIsNever`).
   if neverCallTempIn(b, v) {
@@ -13745,7 +13793,7 @@ function boxTempIn(
   // legacy's box writes (its null box tag is the program's, whatever the record names).
   const dTy = repTyOf(dst)
   if p.hbArm == "ladder" && dTy >= 0 && dTy != uTy {
-    const rp = holeBoxPlanOf(ix, dTy, ibFnIx)
+    const rp = recRepPlan(b, holeBoxPlanOf(ix, dTy, ibFnIx), v, ix, dTy, at)
     if rp.hbArm != "ladder" {
       p = rp
       uTy = dTy
@@ -13757,7 +13805,7 @@ function boxTempIn(
   const a0 = nodeAt(unwrapParen(ix))
   if p.hbArm == "ladder" && a0 is BinExpr && a0.binOp == "=" {
     const tgt = unwrapParen(a0.binLeft)
-    const tp = if tgt >= 0 && tgt < P.nodes.length && nodeAt(tgt) is Ident { holeBoxPlanOf(tgt, uTy, ibFnIx) } else { p }
+    const tp = if tgt >= 0 && tgt < P.nodes.length && nodeAt(tgt) is Ident { recRepPlan(b, holeBoxPlanOf(tgt, uTy, ibFnIx), v, tgt, uTy, -1) } else { p }
     if tp.hbArm == "atom" {
       p = tp
       pAt = tgt
@@ -13811,16 +13859,6 @@ function boxTempIn(
   if p.hbArm == "nulNiche" && nulNicheBoxTagOf(p.hbKind, ix, ibFnIx) < 0 {
     return irBMiss("box niche with no arm")
   }
-  // A literal boxed as its context arm is the IR's record only when it is built at that arm.
-  const row = if at >= 0 { at } else { objLitVariantLayoutOf(unwrapParen(ix), ibFnIx) }
-  if p.hbArm == "obj" && row != p.hbKind {
-    // A literal built at another row (a generic instance's arm interned apart) boxes by the
-    // union member its built rep is.
-    const rp = boxPlanOfRep(irBOpRep(wv), uTy)
-    if rp.hbArm != "rec" { return irBMiss("box literal arm") }
-    p = rp
-    pAt = ix
-  }
   return repTemp(
     b,
     {
@@ -13833,6 +13871,25 @@ function boxTempIn(
     ix,
     dst,
   )
+}
+
+// Plan `p` with a `recRep` arm decided by built record `v`'s rep and type (`injectRecPlan`); `at`
+// is the variant a literal is built at, else -1.
+function recRepPlan(
+  b: i32[],
+  p: HoleBox,
+  v: Opnd,
+  ix: i32,
+  uTy: i32,
+  at: i32,
+): HoleBox {
+  if p.hbArm != "recRep" { return p }
+  const r = irBOpRep(v)
+  const vt = if v is OVar && v.ov >= 0 && v.ov < ib.irVars.length { ib.irVars[v.ov].vTy } else { repTyOf(r) }
+  const fr = letRhsIn(b, b.length, v)
+  const built = if fr != null && fr is RMakeRec { if fr.mrRow >= 0 { fr.mrRow } else { fr.mrBuiltRow } } else { -1 }
+  const arm = if at >= 0 { at } else if built >= 0 { injectLitArm(vt, uTy) } else { -1 }
+  return injectRecPlan(r, vt, ix, uTy, arm, built)
 }
 
 // Whether plan `p` boxes at a wide number atom with no source kind: the value is taken to the
@@ -13861,7 +13918,7 @@ function boxPlanWhy(p: HoleBox, v: Opnd, ix: i32): string {
     "atomAsStr" => repNodeAt(r) is RAtom
     "nulNiche" => refNullable(r) || strNullable(r)
     "nulBool" => repBoolNiche(r)
-    "rec" | "obj" | "recCopy" => repNodeAt(r) is RRecord
+    "rec" | "obj" | "recCopy" | "recRep" => repNodeAt(r) is RRecord
     "refList" | "atomList" | "armLit" => repNodeAt(r) is RList
     // A scalar map read is built as the probe's own box (`mapGetAt`), which this plan writes as is.
     "mapScalar" => boxedNullable(r)
@@ -18055,6 +18112,7 @@ function tagBoxMember(b: i32[], m: i32, dst: i32): Opnd {
 // differs from its storage's, a module global that is no function value (`emitIdentNonLocalRead`)
 // or a capture of an unlifted closure (`emitCapturedRead`) is read as stored, the member id.
 function tagCallee(b: i32[], f: i32): Opnd {
+  if ibHeaderKey >= 0 { return irBMiss("tagged set call") }
   const n = nodeAt(f)
   if n is Ident && identReadArmOf(n, f, ibFnIx, false) == "nonlocal" {
     const d = identDeclOf(f)
@@ -18334,7 +18392,11 @@ function coerced(b: i32[], ix: i32, cell: boolean): Opnd {
   ) {
     return irBMiss("pre-path coercion retag rep")
   }
-  return irBLetTempTy(b, { cvV: v, cvAt: ix }, ix, rep, ty)
+  const o = irBLetTempTy(b, { cvV: v, cvAt: ix }, ix, rep, ty)
+  if retagShadowIsOn() {
+    retagShadowHook(retagKey(o), retagOpTy(v), ix, ibFnIx)
+  }
+  return o
 }
 
 // The type coercion `ck` at `ix` delivers: a list copy's destination, a union of maps' one map
@@ -19347,11 +19409,11 @@ function tyMembersOrSelf(t: i32): i32[] {
   return out
 }
 
-// An infallible `as` over a numeric union's box (`asCastArmOf`'s `numUnion`), as
+// An infallible `as` or an `as%` over a numeric union's box (`asCastArmOf`'s `numUnion`), as
 // `emitNumUnionConvert` writes it: the box, converted at the member it holds (`RNumUnionConvert`).
 function asNumUnion(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
   const dk = numKindOf(rep)
-  if dk < 3 { return irBMiss("numeric union cast rep") }
+  if dk < 0 { return irBMiss("numeric union cast rep") }
   if !numUnionSideBoxed(n.asObj, ibFnIx) {
     return irBMiss("numeric union cast unboxed")
   }
@@ -19836,6 +19898,7 @@ function memberBoxTagOf(kr: i32, vr: i32): i32 {
       "nulBool" |
       "obj" |
       "recCopy" |
+      "recRep" |
       "numRebox" |
       "narrowBox" |
       "armLit" |
@@ -20679,8 +20742,6 @@ function fieldStore(b: i32[], n: BinExpr, t: Member, ix: i32) {
   if (arm == "narrowVariant" && narrowedRecvVariant(t.memObj) != sf[0]) {
     return skip("field store narrowed variant")
   }
-  const va = if arm == "struct" { fieldStoreValueArmOf(sf[0], sf[1], n.binRight, ibFnIx) } else { variantFieldStoreValueArmOf(sf[0], sf[1], n.binRight, ibFnIx) }
-  if !fieldStoreValueDelivers(va) { return skip("field store value " + va) }
   const vAt = b.length
   const v0 = irBExpr(b, t.memObj)
   if ibMiss != "" { return 0 }
@@ -20689,11 +20750,36 @@ function fieldStore(b: i32[], n: BinExpr, t: Member, ix: i32) {
   if !(repNodeAt(r0) is RRecord) { return skip("field store receiver") }
   const k0 = repRecordKidOf(r0, rt, t.memProp)
   if k0 < 0 { return skip("field kid") }
-  // A receiver instanced at a stored row (D15827) is built at that row, whose field legacy's store
-  // writes, where its type reads the field at another rep; so is a receiver built at a record row
-  // other than its type's that holds the field at a rep the value fits.
+  // A receiver instanced at a stored row (D15827), or built at a record row other than its type's
+  // that holds the field, is written at that row's field.
   const vRep = irBOpRep(v0)
   const kv = if vRep != r0 && repNodeAt(vRep) is RRecord { repRecordKidOf(vRep, rt, t.memProp) } else { -1 }
+  // The value goes in at the rep `placeRepAt` answers for the field the store writes; a field whose
+  // value can hold a function the FNREP decision does not serve yet keeps legacy's value arm below.
+  const pk: PlaceKind = if arm == "struct" { "field" } else { "variantField" }
+  const rP = if kv >= 0 { vRep } else { r0 }
+  const kP = if kv >= 0 { kv } else { k0 }
+  const dstP = placeRepAt(
+    { plKind: pk, plRow: rP, plField: kP, plNode: -1, plPath: [] },
+    ibFnIx,
+  )
+  if dstP != PLACE_REP_UNDECIDED {
+    return fieldStoreAtPlace(
+      b,
+      n,
+      t,
+      ix,
+      arm == "struct",
+      sf,
+      vAt,
+      v0,
+      rP,
+      kP,
+      dstP,
+    )
+  }
+  const va = if arm == "struct" { fieldStoreValueArmOf(sf[0], sf[1], n.binRight, ibFnIx) } else { variantFieldStoreValueArmOf(sf[0], sf[1], n.binRight, ibFnIx) }
+  if !fieldStoreValueDelivers(va) { return skip("field store value " + va) }
   const own = kv >= 0 && fieldStoreRepFits(va, repNodeKids(vRep)[kv])
   const r = if own { vRep } else if fieldStoreRepFits(va, repNodeKids(r0)[k0]) { r0 } else { vRep }
   const k = if r == r0 { k0 } else if repNodeAt(r) is RRecord { repRecordKidOf(r, rt, t.memProp) } else { -1 }
@@ -20718,6 +20804,48 @@ function fieldStore(b: i32[], n: BinExpr, t: Member, ix: i32) {
   if ibMiss != "" { return 0 }
   // Legacy reads the receiver, then the value: a receiver variable is staged at its own start, so
   // the lowering writes it below a valued `if` the value wrote ahead of the store.
+  const leads: Opnd[] = [v0]
+  if !stageLeadBelow(b, vAt, at, leads, t.memObj) { return 0 }
+  const v = leads[0]
+  if irBOpRep(v) != r { return skip("field store receiver rep") }
+  irBNode(b, { sfV: v, sfIx: k, sfSrc: x, sfPark: false }, -1, ibNoValue, ix)
+  return 0
+}
+
+// `fieldStore` where the place the store writes, field `k` of the receiver's built row `r`, answers
+// its rep `dst` (`placeRepAt`, PLACE_REP_NONE declining): the value is delivered at `dst`, a `null`
+// slot taking the bottom ref, with `v0` (built from `vAt`) as the receiver.
+function fieldStoreAtPlace(
+  b: i32[],
+  n: BinExpr,
+  t: Member,
+  ix: i32,
+  isStruct: boolean,
+  sf: i32[],
+  vAt: i32,
+  v0: Opnd,
+  r: i32,
+  k: i32,
+  dst: i32,
+) {
+  if dst < 0 { return skip("field store row rep") }
+  const siteTy = if isStruct { structFieldBoxTy(sf[0], sf[1]) } else { variantFieldBoxTy(sf[0], sf[1]) }
+  // A box goes in as the deliver fence lets it: a recorded box first, else the box plan.
+  if (
+    (repNodeAt(dst) is RBox || boxedNullable(dst))
+    && exprUnion(n.binRight, ibFnIx)
+    && boxIntoOtherUnion(n.binRight, dst, siteTy)
+  ) {
+    return skip("field store box from a box")
+  }
+  const at = b.length
+  const x0 = if repPrim(dst) == "null" { nulUnitSlotValue(b, n.binRight, dst) } else { deliver(b, n.binRight, dst, siteTy) }
+  if ibMiss != "" { return 0 }
+  // A sub-word field (`repSubWord`) takes a plain i32, which `struct.set` truncates.
+  const subWord = repSubWord(dst) && repPrim(irBOpRep(x0)) == "i32"
+  const x = if subWord { x0 } else { irConvertStored(b, x0, dst, siteTy, n.binRight) }
+  if ibMiss != "" { return 0 }
+  // The receiver is read before the value: a receiver variable is staged at its own start.
   const leads: Opnd[] = [v0]
   if !stageLeadBelow(b, vAt, at, leads, t.memObj) { return 0 }
   const v = leads[0]
@@ -20894,7 +21022,7 @@ function forInStmtAt(
 
   const none: Opnd = { oiRep: ibNoValue, oiBits: 0 }
   const src = if mr >= 0 { mr } else { n.fiIter }
-  const l = if g >= 0 { none } else { irBExpr(b, src) }
+  const l = if g >= 0 { none } else { strPartAt(b, src) }
   // An arm walk's body reads no receiver as the arm's payload; a walk nested in it may set its own.
   if walkArm {
     ibArmRecvIx = -1
@@ -22136,14 +22264,6 @@ function stmtNode(b: i32[], ix: i32, sibs: i32[], pos: i32) {
     if n.letInit >= 0 && cloLiftLetFe(cloLiftFramePos(ibFnIx), ix) >= 0 {
       return 0
     }
-    // In a header's build, the same `const` over the template's lambda, which mono lifted per instance.
-    if (
-      n.letKw == "const"
-      && fnPosHeaderOn
-      && (fnPosHeader.get(unwrapParen(n.letInit)) ?? -1) >= 0
-    ) {
-      return 0
-    }
     const fresh = (ibDeclVar[ix] ?? -1) < 0
     const v = irBDeclVar(ix)
     // A `const` every read copied the tree of computes nothing, as legacy writes it (D15001).
@@ -22857,6 +22977,8 @@ function flipCheck() {
 
 // Verifies `f` once the facts its checks read are noted on it (`irNoteVerifyFacts`).
 function irBVerify(f: IrFn): IrVerdict {
+  const k = testFault("verify-move")
+  if k > 0 { irVerifyFault(f, k) }
   irNoteVerifyFacts(f)
   return irVerify(f)
 }
@@ -24077,18 +24199,35 @@ function cloInit(b: i32[], gi: i32, gst: i32, init: i32): Opnd {
 // initializer is never the stubbed write's right side, so no `stubRhs` exempts it.
 function cloValueFeOf(ix: i32): i32 {
   const n = nodeAt(ix)
-  if n is FuncDecl { return fnStmtsPosOf(ix) }
+  if n is FuncDecl {
+    // A lambda instanced at several keys names its instance only by mono's copy of the literal.
+    if ibHeaderKey >= 0 && instDeclSlotsMany(ix) {
+      irBMiss("lambda at several instances")
+      return -1
+    }
+    return if headerValueOpen(ix) { -1 } else { fnStmtsPosOf(ix) }
+  }
   if !(n is Ident) || identReadArmOf(n, ix, ibFnIx, false) != "nonlocal" {
     return -1
   }
-  const fe = fnValueFeOf(n, sidOfNode(ix), ix, ibFnIx)
-  if fe < 0 { return -1 }
+  const fe = instHeaderValueSlot(fnValueFeOf(n, sidOfNode(ix), ix, ibFnIx), ix)
+  if fe < 0 || headerValueOpen(ix) { return -1 }
   return match fnValueArmOf(fe, ix, -1) {
     "checked" | "inert" | "aliasCore" => fe
     // A value the checker coerced to return `void` closes over the function's void twin.
     "twin" => voidTwinForNode(ix, fe)
     "unfixed" => -1
   }
+}
+
+// Whether function value `ix` is read in a header with a type its frame does not close, so it names
+// no instance; the header declines it, and the slot keeps the clone mono instanced by delivery.
+function headerValueOpen(ix: i32): boolean {
+  if ibHeaderKey < 0 { return false }
+  const vt = nodeTyAt(ix, ibFnIx)
+  if !irTyOpen(vt) && !tyHasHole(vt) { return false }
+  irBMiss("open function value")
+  return true
 }
 
 // Whether closure value `ix` of function `fe` is written without the generic-value refusal: a name
