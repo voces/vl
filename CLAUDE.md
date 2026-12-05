@@ -67,6 +67,18 @@ loads them (coordinator process ruling, 2026-12-04):
 
 Why: [evidence](docs/internals/working-rules-evidence.md#std-review).
 
+## Spec rules get a second pass — required (coordinator ruling, 2026-12-05)
+
+* **A PR that adds or changes a spec rule** (a `Ruling:` line, a new construct, or changed
+  semantics in `docs/spec/`) **MUST be reviewed by the `spec-reviewer` agent**, and its verdict is
+  quoted in the PR body. Not required for Status lines, example re-grades, links or typos. Rubric
+  and procedure: `.claude/agents/spec-reviewer.md`; languages: `docs/spec/REFERENCE-LANGUAGES.md`.
+* **UNSOUND blocks.** SOUND WITH NOTED DEVIATIONS passes when the PR lists the deviations.
+* Item (a)'s search for earlier rulings on the same construct, and its check that each `Ruling:`
+  line credits who ruled, are mandatory steps.
+* Why (coordinator's reasoning): on calibration it found real errors in three rule sets already
+  written, including uncited owner rulings, misattributed rulings and cross-chapter contradictions.
+
 ## Function-storage arms are frozen (coordinator ruling, 2026-11-30; plan #11060)
 
 * **No new holder-position, delivery-position or per-reader fallback arm** in `check_fn_tag.vl`,
