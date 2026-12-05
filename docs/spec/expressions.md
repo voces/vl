@@ -550,10 +550,16 @@ annotated `const` is one value of its annotation.
 
 <a id="e10-1"></a>**E10.1** Operands, arguments, list elements, map entries and object-literal fields are
 evaluated left to right, in the order they are written. This holds whatever order the
-values are stored in. A method call's receiver is its first operand: in `x.f(a)`, `x` is evaluated
-before `a`. This holds for the storage operations the compiler provides ([E11.4](#e11-4)) as for a
-declared method, so an argument that writes the receiver's variable or place (`x = …`, `r.xs = …`,
-`rows[i] = …`) does not change which value the call acts on.
+values are stored in. A target is an operand too, evaluated before what follows it:
+
+- a method call's receiver: in `x.f(a)`, `x` before `a`, for the storage operations the compiler
+  provides ([E11.4](#e11-4)) as for a declared method;
+- a call's callee expression: in `h.f(a)` or `fs[i](a)`, the function value is read before `a`;
+- an assignment's place: in `xs[i] = e` or `r.f = e`, the list or record and the index are
+  evaluated before `e` ([E7.1](#e7-1); [E7.2](#e7-2) for the compound forms).
+
+So an operand that writes a target's variable or place (`x = …`, `r.xs = …`, `rows[i] = …`) does
+not change which value the call or the store acts on.
 
 ```vl
 function t(s: string): i32 { print(s); return 1 }
@@ -583,6 +589,22 @@ print(xs.length)   // prints 1
 print(p.show(g())) // prints 13
 ```
 
+```vl
+type H = { f: (n: i32) => i32 }
+let h: H = { f: (n: i32): i32 => 100 + n }
+let ys: i32[] = [4]
+function g(): i32 {
+  h = { f: (n: i32): i32 => 200 + n }
+  ys = [9]
+  return 5
+}
+print(h.f(g())) // prints 105
+const old = ys
+ys[0] = g()
+print(old[0])   // prints 5
+print(ys[0])    // prints 9
+```
+
 > Status: a list push whose argument holds a `.pop` reads its receiver after the argument, so an
 > argument that writes the receiver's variable or field changes the list it pushes to (D18560).
 
@@ -602,8 +624,18 @@ print(xs.length)  // prints 1
 
 > Ruling: [DECISIONS.md §"Evaluation order is SOURCE order, for every expression list in
 > the language"](../../DECISIONS.md#evaluation-order-is-source-order-for-every-expression-list-in-the-language-2026-09-03--d1510-built) (2026-09-03, D1510).
-> The receiver as the first operand: coordinator ruling, 2026-12-05 (STACK, step S2c of the
-> stackify plan), DECISIONS.md, "A method call's receiver is its first operand".
+> Targets as operands (the receiver, the callee expression, the assignment place): coordinator
+> ruling, 2026-12-05 (STACK, step S2c of the stackify plan). Why: D1510 named argument lists but
+> not the receiver, callee or place; E11.2 already makes the receiver position 0, E7.2 the place
+> first, and D3756, D18088 and D18090 took receiver-first as their target, so one rule states the
+> order each position implies. Rust, Kotlin, JavaScript and Python read the receiver and callee
+> first; Go leaves a variable read unordered against calls and OCaml leaves application order
+> unspecified; Swift's mutating method takes `self` after the arguments. For the place,
+> JavaScript evaluates it first, while Rust and Python evaluate the assigned value first. VL reads
+> every target first, as JavaScript does, because its lists and records are references: a call or
+> store acts on the value the target denoted when it was read, and a place read late would let
+> `xs[0] = f()` write a list `f` stored. The door is one-way: reading a target after the operands
+> that follow it would change what `xs.push(f())` or `xs[0] = f()` acts on when `f` writes `xs`.
 
 <a id="e10-2"></a>**E10.2** A trap is not an observable effect for this rule. When two operands without side
 effects can both trap, either one may be the one that traps.
