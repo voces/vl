@@ -4,8 +4,10 @@
 // a .vl file view (one `.react-file-line[data-line-number]` per line, TypeScript-coloured through
 // .gitattributes). GitHub navigates without page loads and renders long files lazily, so one
 // MutationObserver rescans; painting is idempotent, keyed on a `span[data-vl-t]` wrapper.
+// Each fence and file also gets an "Open in playground" link carrying its source in the URL.
 
-import { highlightVl, type Span, VL_EXT, VL_FENCE } from "./vl.ts";
+import { encodeSource } from "../../../playground/src/share.ts";
+import { highlightVl, PLAYGROUND_URL, type Span, VL_EXT, VL_FENCE } from "./vl.ts";
 
 const MARK = "data-vl-t";
 
@@ -27,10 +29,39 @@ const render = (spans: Span[]): HTMLSpanElement => {
 
 const painted = (el: Element): boolean => el.querySelector(`:scope > span[${MARK}]`) !== null;
 
+const PLAY = "data-vl-play";
+
+// A link that opens `source` in the playground; its href is filled once the source is encoded.
+const playLink = (source: string, className: string): HTMLAnchorElement => {
+  const a = document.createElement("a");
+  a.setAttribute(PLAY, "");
+  a.className = className;
+  a.target = "_blank";
+  a.rel = "noopener";
+  a.textContent = "Open in playground";
+  a.title = "Open this VL in the playground";
+  encodeSource(source).then((hash) => (a.href = PLAYGROUND_URL + hash));
+  return a;
+};
+
+// The fence link shows on hover and focus, as GitHub's copy button does, so it never covers code.
+const style = document.createElement("style");
+style.textContent = `.snippet-clipboard-content > a[${PLAY}] { opacity: 0 }
+.snippet-clipboard-content:hover > a[${PLAY}], a[${PLAY}]:focus { opacity: 1 }`;
+
 const paintFences = () => {
+  if (!style.isConnected) document.head?.append(style);
   for (const code of document.querySelectorAll<HTMLElement>(`pre[lang="${VL_FENCE}"] > code`)) {
     if (painted(code)) continue;
-    const lines = highlightVl(code.textContent ?? "");
+    const source = code.textContent ?? "";
+    // GitHub wraps a fence in a position-relative box that also holds its copy button.
+    const box = code.parentElement?.parentElement;
+    if (box && !box.querySelector(`:scope > a[${PLAY}]`)) {
+      const a = playLink(source.replace(/\n$/, ""), "btn btn-sm");
+      a.style.cssText = "position:absolute;right:8px;bottom:8px;";
+      box.append(a);
+    }
+    const lines = highlightVl(source);
     const wrap = document.createElement("span");
     wrap.setAttribute(MARK, "");
     lines.forEach((spans, i) => {
@@ -42,7 +73,7 @@ const paintFences = () => {
 };
 
 // The raw text and spans of the .vl file this page shows, fetched once per path.
-type Blob = { path: string; lines: Span[][]; text: string[] };
+type Blob = { path: string; src: string; lines: Span[][]; text: string[] };
 let blob: Blob | null = null;
 let loading: string | null = null;
 
@@ -59,7 +90,7 @@ const loadBlob = (path: string) => {
     .then((src) => {
       if (loading !== path) return;
       const lines = highlightVl(src);
-      blob = { path, lines, text: lines.map((l) => l.map((s) => s.text).join("")) };
+      blob = { path, src, lines, text: lines.map((l) => l.map((s) => s.text).join("")) };
       loading = null;
       schedule();
     })
@@ -72,6 +103,7 @@ const paintBlob = () => {
   const path = blobPath();
   if (!path) return;
   if (blob?.path !== path) return loadBlob(path);
+  addBlobLink(blob);
   for (const el of document.querySelectorAll<HTMLElement>(".react-file-line[data-line-number]")) {
     if (painted(el)) continue;
     const n = Number(el.dataset.lineNumber) - 1;
@@ -85,6 +117,20 @@ const paintBlob = () => {
     wrap.append(tail);
     el.replaceChildren(wrap);
   }
+};
+
+// The file header's Raw button is the anchor; the link copies its classes to match it.
+const addBlobLink = (b: Blob) => {
+  const old = document.querySelector<HTMLAnchorElement>(`a[${PLAY}][data-path]`);
+  if (old?.dataset.path === b.path) return;
+  old?.remove();
+  const raw = document.querySelector<HTMLAnchorElement>('a[data-testid="raw-button"]');
+  const group = raw?.parentElement?.parentElement;
+  if (!raw || !group) return;
+  const a = playLink(b.src, raw.className);
+  a.dataset.path = b.path;
+  a.style.cssText = "margin-right:8px;";
+  group.before(a);
 };
 
 let queued = false;

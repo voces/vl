@@ -13,7 +13,7 @@ const header = [
   "// ==UserScript==",
   "// @name         VL on GitHub",
   "// @namespace    https://github.com/voces/vl",
-  "// @description  Highlights VL (```vl blocks and .vl files) on github.com.",
+  "// @description  Highlights VL (```vl blocks and .vl files) on github.com, with playground links.",
   "// @version      1." + Math.floor(Date.now() / 1000),
   "// @match        https://github.com/*",
   "// @run-at       document-idle",

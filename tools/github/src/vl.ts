@@ -63,3 +63,6 @@ const merge = (tokens: Token[]): Span[] => {
 /** The file extension and fence info-string this language is shown under. */
 export const VL_FENCE = "vl";
 export const VL_EXT = ".vl";
+
+/** The deployed playground (.github/workflows/pages.yml); a `#v1:` hash carries the source. */
+export const PLAYGROUND_URL = "https://voces.github.io/vl/";
