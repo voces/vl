@@ -276,7 +276,7 @@ Raised by types.md §T2.4.
 through a `const` or computed in a constant expression:
 
 ```vl
-const a: i32 = 1e3       // refused: f64 doesn't fit in i32 — the conversion is lossy
+const a: i32 = 1e3       // refused: `a`: expected i32, got 1e3 — the conversion is lossy
 const c = 1e3
 const b: i32 = c         // runs: b is 1000
 const d: i32 = 1e3 * 1   // runs: d is 1000
@@ -301,7 +301,7 @@ reverses part of ruling A.
 
 ```vl
 const c = 1e3
-const b: i32 = c   // would be refused: f64 doesn't fit in i32
+const b: i32 = c   // would be refused: `b`: expected i32, got f64
 ```
 
 **(c) Keep today's split.**

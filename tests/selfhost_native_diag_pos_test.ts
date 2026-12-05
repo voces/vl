@@ -85,7 +85,7 @@ Deno.test({
     await assertPositioned(
       "let x: i32 = 1\nlet y: string = x\n",
       "type",
-      ": error [2:17] cannot assign i32 to 'y' of type string",
+      ": error [2:17] `y`: expected string, got i32",
     );
   },
 });
@@ -622,7 +622,7 @@ Deno.test({
       FN_SET_LIST +
         "const ys: readonly ((x: i32) => string)[] = zs\nprint(ys.length)\n",
       "type",
-      ": error [8:45] cannot assign ((T) => T)[] to 'ys' of type readonly ((i32) => string)[]",
+      ": error [8:45] `ys`: expected readonly ((i32) => string)[], got ((T) => T)[]",
     );
   },
 });

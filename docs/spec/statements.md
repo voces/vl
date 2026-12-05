@@ -461,7 +461,7 @@ print(v)   // prints 8
 
 ```vl
 let i = 0
-const v: i32 = while i < 9 {   // refused: cannot assign i32 | null to 'v' of type i32
+const v: i32 = while i < 9 {   // refused: `v`: expected i32, got i32 | null
   i += 1
   if i == 4 { break i }
 }

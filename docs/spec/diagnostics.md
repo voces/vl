@@ -45,8 +45,8 @@ an error, reported with the line and column of the construct that broke the rule
 error in the program is reported, not only the first.
 
 ```vl
-const a: i32 = "x"       // refused: cannot assign string to 'a' of type i32
-const b: string = 1      // refused: cannot assign i32 to 'b' of type string
+const a: i32 = "x"       // refused: `a`: expected i32, got "x"
+const b: string = 1      // refused: `b`: expected string, got 1
 ```
 
 **D2.2** A parse error is an error like any other. Where the parser can recover without

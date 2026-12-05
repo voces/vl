@@ -143,7 +143,7 @@ print(x)   // prints 0.10000000149011612
 ```
 
 ```vl
-const x: f32 = 16777217   // refused: i32 doesn't fit in f32 — the conversion is lossy
+const x: f32 = 16777217   // refused: `x`: expected f32, got 16777217 — constant 16777217 is not exact at f32
 ```
 
 > Ruling: DECISIONS.md §"Types & semantics", "A literal in an f32 context is admitted when
@@ -208,8 +208,8 @@ const k: i32 = c   // refused: constant 2.5 is not a whole number, so i32 cannot
 > uses" (D3246); owner 2026-09-30 (A), §"Exact constant arithmetic".
 
 > Open question (Q7): the float literal written in place is refused where the `const`
-> holding it is accepted. `const k: i32 = 1e3` is refused with "f64 doesn't fit in i32",
-> and `f(1e3)` with `f(x: i32)` with "argument 1: expected i32, got f64", while
+> holding it is accepted. `const k: i32 = 1e3` is refused with "`k`: expected i32, got 1e3",
+> and `f(1e3)` with `f(x: i32)` with "argument 1: expected i32, got 1e3", while
 > `const k: i32 = 1e3 * 1` runs.
 
 **T2.5** A `let` bound to a literal takes the type of its deliveries and stores: a typed
@@ -249,7 +249,7 @@ print(e)   // prints 1.5
 
 ```vl
 const a: i64 = 5
-const b: f64 = a   // refused: i64 doesn't fit in f64 — the conversion is lossy
+const b: f64 = a   // refused: `b`: expected f64, got i64 — the conversion is lossy
 ```
 
 ## T3. Unions and literal types
@@ -280,7 +280,7 @@ print(go("s"))   // prints 2
 ```vl
 type Dir = "n" | "s"
 function go(d: Dir) { }
-go("e")   // refused: argument 1: expected Dir, got string
+go("e")   // refused: argument 1: expected Dir ("n" | "s"), got "e"
 ```
 
 > Ruling: DECISIONS.md §"Types & semantics", "Literal unions are the enum idiom".
@@ -399,7 +399,7 @@ print(f(false, 1, 2.5))   // prints 3.5
 ```vl
 function f(c: boolean, a: i64, b: f64): f64 {
   const v = if c { a } else { b }
-  return v   // refused: expected f64, got i64 | f64 — a member does not convert to f64 exactly; write `x as f64`
+  return v   // refused: return: expected f64, got i64 | f64 — a member does not convert to f64 exactly; write `x as f64`
 }
 ```
 

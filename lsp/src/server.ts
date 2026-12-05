@@ -7,6 +7,7 @@ import {
   CompletionItemKind,
   createConnection,
   Diagnostic,
+  DiagnosticRelatedInformation,
   DiagnosticSeverity,
   DiagnosticTag,
   DocumentHighlight,
@@ -182,7 +183,28 @@ const heldFiltered = (uri: string, diagnostics: VLDiagnostic[]): VLDiagnostic[] 
 // folder, and the false positives that cost it doing otherwise).
 const lintPathFor = (uri: string): string | undefined => lintPathForFile(uriToPath(uri));
 
-const toLspDiagnostic = (d: VLDiagnostic): Diagnostic => ({
+// A type mismatch's payload (`mismatchData`, compiler/check_mismatch.vl) as related information:
+// the declaration its closing note line names. `defPath` is spelled relative to the entry's
+// directory, a `std:` key, or "" for the document itself.
+const relatedOf = (
+  uri: string,
+  d: VLDiagnostic,
+): DiagnosticRelatedInformation[] | undefined => {
+  const note = d.data?.note?.[0];
+  const line = Number(d.data?.defLine?.[0]);
+  const col = Number(d.data?.defCol?.[0]);
+  if (note === undefined || !(line > 0) || !(col > 0)) return undefined;
+  const path = d.data?.defPath?.[0] ?? "";
+  const target = path === ""
+    ? uri
+    : crossFileUriOf(
+      path.startsWith("std:") || path.startsWith("/") ? path : join(dirname(uriToPath(uri)), path),
+    );
+  const at = { line: line - 1, character: col - 1 };
+  return [{ location: { uri: target, range: { start: at, end: at } }, message: note }];
+};
+
+const toLspDiagnostic = (uri: string) => (d: VLDiagnostic): Diagnostic => ({
   message: d.message,
   severity: severityMap[d.severity],
   range: d.range,
@@ -194,6 +216,8 @@ const toLspDiagnostic = (d: VLDiagnostic): Diagnostic => ({
   source: d.source,
   // `unnecessary` → VS Code dims/greys the span (unused/unreachable code).
   tags: d.tags?.map((t) => tagMap[t]),
+
+  relatedInformation: relatedOf(uri, d),
 });
 
 // ---- Project-wide unused-export hints (debounced workspace pass) ------------
@@ -308,7 +332,7 @@ const runUnusedExportPass = async (): Promise<void> => {
       uri: doc.uri,
       version: doc.version,
       diagnostics: [...heldFiltered(doc.uri, cached), ...hints]
-        .map(toLspDiagnostic),
+        .map(toLspDiagnostic(doc.uri)),
     });
   }
 
@@ -398,7 +422,7 @@ const checkDocument = async (uri: string): Promise<void> => {
     uri: doc.uri,
     version,
     diagnostics: [...heldFiltered(doc.uri, diagnostics), ...hints]
-      .map(toLspDiagnostic),
+      .map(toLspDiagnostic(doc.uri)),
   });
 };
 
@@ -787,7 +811,7 @@ connection.onCodeAction((params): CodeAction[] => {
     uri,
     params.range,
     params.context.diagnostics,
-    () => (diagnosticsByUri.get(uri) ?? []).map(toLspDiagnostic),
+    () => (diagnosticsByUri.get(uri) ?? []).map(toLspDiagnostic(uri)),
     params.context.only,
     wasmChecker,
     lintPathFor(uri),

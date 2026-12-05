@@ -14809,3 +14809,26 @@ concrete value is a tag test, then the payload.
   size check, then a lookup per key, recursing on the value pair); otherwise they wait.
 
 **Ruled by** the owner (2026-12-04), both rulings, relayed by the coordinator.
+
+## Every type mismatch is one sentence from one renderer (coordinator ruled, 2026-12-05) — DIAG-1
+
+A value refused where a type is wanted is said, at every position, as
+`<pos>: expected <WANT>[ (<members>)], got <ACT>[ — <difference or remedy>]`, with a closing
+`note: <Name> is defined at <file>:<line>:<col>` line when WANT has a declared name. One renderer
+(`compiler/check_mismatch.vl`) builds it; a site names its position and never the sentence.
+
+- ACT is the narrowest the source says: the literal as written (`"e"`, `2.5`, `["n", "q"]`), else
+  the type. WANT keeps the author's declared name; a declared union shows its members beside the
+  name while they are short (8 members, one line).
+- A long type gets its one deepest first difference instead of a dump (a missing field, the field
+  or element that does not fit, a literal that is no member, with the closest member only at a
+  real near miss), and at most one more remedy that applies. Never a chain of every note.
+- The LSP carries the same text, plus the note's location as related information: the message has
+  to stand alone, since a reader, human or LLM, cannot hover.
+- Why one form: "expected X, got Y" is the shape both readers already parse, the expansion sits
+  beside the name it expands, and one renderer gives every position the same quality by
+  construction. Pin churn was not a reason either way.
+- Out of scope: arity, and equality (ISSUES-8).
+
+**Ruled by** the coordinator (2026-12-05), prompted by the owner's question about
+`go("e")` against `type Dir = "n" | "s"`. The owner may overrule.

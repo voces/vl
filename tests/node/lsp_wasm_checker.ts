@@ -25,6 +25,13 @@ const log = (m: string) => logs.push(m);
 
 const noSiblings = () => undefined;
 
+// The mismatch renderer's remedy for a narrowing number (compiler/check_mismatch.vl).
+const LOSSY_F32 = "argument 1: expected f32, got f64 — the conversion is lossy and must be made " +
+  "explicit with `as` (write `x as f32`)";
+const LOSSY_I32 = " — the conversion is lossy and must be made explicit with `as` (write " +
+  "`x as! i32` to trap when it does not fit, `x as? i32` for an `i32 | null`, or `x as% i32` to " +
+  "keep its low bits)";
+
 test("wasm-checker: missing seed degrades to undefined", { skip: ignore }, () => {
     const checker = loadWasmChecker("/nonexistent/vl-compiler.wasm", log);
     if (checker !== undefined) {
@@ -77,13 +84,32 @@ test("wasm-checker: a type error carries a message and a non-empty range", { ski
 // range the editor gets ends on the node's LAST line; before the end line rode the ABI the
 // same diagnostic collapsed to a one-column caret on the literal's opening `{`. The control
 // is the second assertion: the range must cover more than the line it starts on.
+// DIAG-1 — a type mismatch carries where its declared type is defined, twice: as the message's
+// closing note line (CLI and editor read the same text) and as the payload the LSP turns into
+// related information.
+test("wasm-checker: a mismatch names where its declared type is defined", { skip: ignore }, async () => {
+  const checker = loadWasmChecker(SEED, log)!;
+  const src = 'type Dir = "n" | "s"\nfunction go(d: Dir): i32 { return 0 }\nprint(go("e"))\n';
+  const errs = (await checker.check(src, "/tmp/x.vl", noSiblings)).filter((d) => d.severity === "error");
+  const want = 'argument 1: expected Dir ("n" | "s"), got "e"\n  note: Dir is defined at line 1, column 6';
+  if (errs.length !== 1 || errs[0].message !== want) {
+    throw new Error(`want ${JSON.stringify([want])}, got ${JSON.stringify(errs.map((d) => d.message))}`);
+  }
+  const data = errs[0].data ?? {};
+  const got = [data.note?.[0], data.defPath?.[0], data.defLine?.[0], data.defCol?.[0]];
+  const wantData = ["Dir is defined at line 1, column 6", "", "1", "6"];
+  if (JSON.stringify(got) !== JSON.stringify(wantData)) {
+    throw new Error(`want data ${JSON.stringify(wantData)}, got ${JSON.stringify(got)}`);
+  }
+});
+
 test("wasm-checker: a multi-line node's range ends on its last line", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, log)!;
   const src =
     'type P = { x: i32 }\nconst p: P = {\n  x: "one",\n}\nprint(p.x)\n';
   const diags = await checker.check(src, "/tmp/x.vl", noSiblings);
   const d = diags.find((x) =>
-    x.severity === "error" && x.message.includes("cannot assign")
+    x.severity === "error" && x.message.includes("expected P, got")
   );
   if (d === undefined) {
     throw new Error(
@@ -169,7 +195,8 @@ test("wasm-checker: a defaulted numeric literal names its declaration", { skip: 
     "const keepT: f64[] = TABLE\nprint(keepT[0])\n";
   const hit = await msgs(body);
   const wantHit = [
-    "argument 1: expected f32, got f64 — `TABLE` on line 2 has no annotation, so its literal " +
+    "argument 1: expected f32, got f64 — the conversion is lossy and must be made explicit with " +
+    "`as` (write `x as f32`) — `TABLE` on line 2 has no annotation, so its literal " +
     "defaulted to `f64[]`; annotate it: `const TABLE: f32[] = …`",
   ];
   if (JSON.stringify(hit) !== JSON.stringify(wantHit)) {
@@ -195,7 +222,7 @@ test("wasm-checker: a defaulted numeric literal names its declaration", { skip: 
     const miss = await msgs(src);
     if (
       JSON.stringify(miss) !==
-        JSON.stringify(["argument 1: expected f32, got f64"])
+        JSON.stringify([LOSSY_F32])
     ) {
       throw new Error(
         `want the bare mismatch for ${JSON.stringify(src)}, got ${
@@ -210,11 +237,11 @@ test("wasm-checker: a defaulted numeric literal names its declaration", { skip: 
   const scalars: [string, string[]][] = [
     [
       g + "let w = 1.5\nprint(g(w))\nw = src()\n",
-      ["argument 1: expected f32, got f64", conflict("w", 4, "f32", 5, "f64")],
+      [LOSSY_F32, conflict("w", 4, "f32", 5, "f64")],
     ],
     [
       g + "let u = 1.5\nu += src()\nprint(g(u))\n",
-      ["argument 1: expected f32, got f64", conflict("u", 4, "f64", 5, "f32")],
+      [LOSSY_F32, conflict("u", 4, "f64", 5, "f32")],
     ],
     // A literal `const` is its literal at the read, so the mismatch is the literal's own.
     ["function h(a: i32): i32 { return a }\nconst F = 2.5\nprint(h(F))\n", [
@@ -241,7 +268,8 @@ test("wasm-checker: a defaulted numeric literal names its declaration", { skip: 
     read,
   )).filter((d) => d.severity === "error").map((d) => d.message);
   const wantCross = [
-    "argument 1: expected f32, got f64 — `TABLE` on line 1 of lib.vl has no annotation, so its " +
+    "argument 1: expected f32, got f64 — the conversion is lossy and must be made explicit with " +
+    "`as` (write `x as f32`) — `TABLE` on line 1 of lib.vl has no annotation, so its " +
     "literal defaulted to `f64[]`; annotate it: `export const TABLE: f32[] = …`",
   ];
   if (JSON.stringify(cross) !== JSON.stringify(wantCross)) {
@@ -288,20 +316,24 @@ test("wasm-checker: a store into a defaulted literal names its declaration", { s
   const g =
     "function big(): i64 { return 5 }\nfunction fl(): f32 { return 1.5 }\n";
   const misses: [string, string[]][] = [
-    [g + "let a: i32 = 0\na = big()\nprint(a)\n", ["cannot assign i64 to i32"]],
+    [g + "let a: i32 = 0\na = big()\nprint(a)\n", ["`a`: expected i32, got i64" + LOSSY_I32]],
     [g + "let b = 0\nb = big()\nb = fl()\nprint(b)\n", [
-      "cannot assign f32 to i64",
+      "`b`: expected i64, got f32 — the conversion is lossy and must be made explicit with `as` " +
+      "(write `x as! i64` to trap when it does not fit, or `x as? i64` for an `i64 | null`)",
     ]],
-    [g + "let c = 0.5\nc = big()\nprint(c)\n", ["cannot assign i64 to f64"]],
+    [g + "let c = 0.5\nc = big()\nprint(c)\n", [
+      "`c`: expected f64, got i64 — the conversion is lossy and must be made explicit with `as` " +
+      "(write `x as f64`)",
+    ]],
     // A whole store to a `const` is refused; a `const` is never re-typed by a store.
     [
       "function big(): i64 { return 5000000000 }\nconst t = 0\n" +
       "function run() { const s = 0; s += big(); t = big() }\nrun()\n",
       [
         "cannot reassign `const` s",
-        "cannot assign i64 to i32",
+        "`s`: expected i32, got i64" + LOSSY_I32,
         "cannot reassign `const` t",
-        "cannot assign i64 to i32",
+        "`t`: expected i32, got i64" + LOSSY_I32,
       ],
     ],
   ];

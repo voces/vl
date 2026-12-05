@@ -4,7 +4,6 @@ import {
   quietRunEnd,
   quietRunOpen,
 } from "./check_rollback"
-import { emptyPinUseNote } from "./check_empty_pin"
 import { OP_SHIFTFIT } from "./check_leaf_steps"
 import { cexCountBelow } from "./check_num_lits"
 import { numLexFitsI32 } from "./emit_bignum"
@@ -267,7 +266,6 @@ import {
   tyParamListText,
   unknownTyTextIn,
 } from "./check_diag_text"
-import { fnLitRetMismatchSite } from "./check_fn_lit_sites"
 import { gaDeclIxs, gaIndexOf } from "./check_gen_alias_anns"
 import { narPinWrite, noteHoleLink, noteRowWritten } from "./check_hole_links"
 import { holeSetEarlyLamNote } from "./check_hole_rows"
@@ -347,14 +345,7 @@ import {
   unkTyPart,
   unkTyPartSet,
 } from "./check_messages"
-import {
-  boolForNumberNote,
-  charLitForStringNote,
-  fracForIntParamNote,
-  litMemberNote,
-  storageListNote,
-  zeroBytesFixIx,
-} from "./check_mismatch_notes"
+import { zeroBytesFixIx } from "./check_mismatch_notes"
 import { collectRetValues, isTopLevelStmt, joinArmIsLit } from "./check_nj_join"
 import { nodeTyIx, nodeTyIxOf, nodeTyOf, nodeTySet } from "./check_node_tys"
 import {
@@ -398,7 +389,6 @@ import {
   cexMisfitMsg,
   exprNegatedArg,
   intLitIsNegated,
-  intLitMisfitAtFloat,
   isFloatLitExpr,
   numLitAnnotNote,
   numLitArithOp,
@@ -571,7 +561,6 @@ import {
   nestParentOf,
   nomNameOfTy,
   nwTyIxs,
-  objFieldIndexOf,
   objFieldType,
   objLacksField,
   objNameSetOfRow,
@@ -646,7 +635,6 @@ import {
   mkJoinUnionTy,
   mkUnionTy,
   noteUnionMembers,
-  numUnionLossNote,
   softenLitOpTy,
   tyIsNumUnion,
   tyOfMembers,
@@ -2127,7 +2115,7 @@ export function tErr(msg: string, at: i32) { return tErrCoded(msg, at, "") }
 
 // `tErr` for a value delivered to a `want`-typed destination, which lets the numeric-literal note
 // find a literal binding inside a record, list or arithmetic value.
-export function tErrWant(msg: string, at: i32, want: i32) {
+export function tErrWant(msg: string, at: i32, want: i32, data: string = "") {
   let m = msg
   // An `i64` made only of constants, one of which overflows `i32`: that constant is the
   // error, refused at its own span (D3780). Beside other operands, the note names it.
@@ -2137,7 +2125,7 @@ export function tErrWant(msg: string, at: i32, want: i32) {
   }
   m = m + braceNameNote(at, want)
   nlWantTy = want
-  tErr(m, at)
+  tErrCodedData(m, at, "", data)
   nlWantTy = -1
   return 0
 }
@@ -2280,6 +2268,7 @@ export function tErrPush(
       recAdPass.looseAt.push(at)
     }
   }
+  msg = msg + diagNoteLine(data)
   T.diags.push(
     {
       tmsg: msg,
@@ -2292,6 +2281,34 @@ export function tErrPush(
     },
   )
   return 0
+}
+
+// The closing note line a raise's `data` asks for (its `note` field, the encoding
+// `diagDataField` documents), after every sentence a later step appends; "" when it has none.
+function diagNoteLine(data: string): string {
+  let i = 0
+  let key = ""
+  while i < data.length {
+    let c = i
+    let len = 0
+    while c < data.length && data[c] != ':' {
+      len = len * 10 + (data[c] - '0')
+      c = c + 1
+    }
+    const start = c + 1
+    const end = start + len
+    if c >= data.length || end > data.length { return "" }
+    const field = data.slice(start, end)
+    if key == "" {
+      key = field
+      if key == "" { return "" }
+    } else {
+      if key == "note" { return "\n  note: " + field }
+      key = ""
+    }
+    i = end + 1
+  }
+  return ""
 }
 
 // ── small numeric / string helpers (no union narrowing) ──────────────────────
@@ -5582,112 +5599,6 @@ function assignableGo(src: i32, dst: i32) {
 // These helpers receive an already-narrowed `Node` variant as a struct parameter, narrow
 // further children themselves, and call back into `checkNode` — a host miscompile once
 // prohibited this shape, fixed and pinned by `union-two-visitors.vl`.
-
-// Why record `got` does not fit record `want`: " (missing `c`)" or " (`p.a` is f64, expected
-// i32)", the first difference in `want`'s field order, nested records by path. A missing field
-// whose type admits null fits and is not named. "" when either side is no record.
-export function recFieldDiffNote(got: i32, want: i32): string {
-  const d = recFieldDiff(got, want, "", [])
-  if d == "" { return "" }
-  return " (" + d + ")"
-}
-
-// `onPath` holds the destinations being descended, so a record reached again is a cycle.
-function recFieldDiff(
-  got: i32,
-  want: i32,
-  path: string,
-  onPath: i32[],
-): string {
-  if got < 0 || want < 0 || got >= T.tys.length || want >= T.tys.length {
-    return ""
-  }
-  if i32ListHas(onPath, want) { return "" }
-  const g = tyAt(got)
-  const w = tyAt(want)
-  if !(g is TyObj) || !(w is TyObj) { return "" }
-  const n = if w.objFieldNames.length < w.objFieldTypes.length { w.objFieldNames.length } else { w.objFieldTypes.length }
-  const missing: string[] = []
-  let i = 0
-  while i < n {
-    const nm = w.objFieldNames[i]
-    if objFieldIndexOf(g, nm) < 0 && !tyAdmitsNull(w.objFieldTypes[i]) {
-      missing.push("`" + path + nm + "`")
-    }
-    i = i + 1
-  }
-  if missing.length > 0 { return "missing " + andList(missing) }
-  i = 0
-  while i < n {
-    const gi = objFieldIndexOf(g, w.objFieldNames[i])
-    if gi >= 0 && gi < g.objFieldTypes.length {
-      const gt = g.objFieldTypes[gi]
-      const wt = w.objFieldTypes[i]
-      if !assignable(gt, wt) {
-        const at = path + w.objFieldNames[i]
-        onPath.push(want)
-        const sub = recFieldDiff(gt, wt, at + ".", onPath)
-        onPath.pop()
-        if sub != "" { return sub }
-        return "`" + at + "` is " + tyToStr(gt) + ", expected " + tyToStr(wt)
-      }
-    }
-    i = i + 1
-  }
-  return ""
-}
-
-// `a`, `a and b`, `a, b and c`.
-function andList(xs: string[]): string {
-  let out = ""
-  let i = 0
-  while i < xs.length {
-    if i > 0 { out = out + (if i == xs.length - 1 { " and " } else { ", " }) }
-    out = out + xs[i]
-    i = i + 1
-  }
-  return out
-}
-
-// Reports an `argument N: expected …, got …` mismatch — one home for the wording and the
-// anchor policy, shared by the general call path and the UFCS one. The anchor is the
-// argument node, not the call, whose closing-paren anchor is a whole call away. A
-// function-literal argument anchors at its first value-bearing return site when only the return type offends; otherwise at the literal's start token.
-export function argMismatchErr(
-  argN: i32,
-  expected: i32,
-  at: i32,
-  argIx: i32,
-  pName: string = "",
-  note: string = "",
-) {
-  const litMsg = intLitMisfitAtFloat(argIx, expected)
-  const msg = if litMsg != "" { "argument " + i32ToStr(argN) + ": " + litMsg } else { "argument "
-    + i32ToStr(argN)
-    + ": expected "
-    + tyToStr(expected)
-    + ", got "
-    + tyToStr(at)
-    + charLitForStringNote(argIx, expected)
-    + boolForNumberNote(at, expected)
-    + fracForIntParamNote(at, expected, pName)
-    + numUnionLossNote(at, expected)
-    + storageListNote(argIx, at, expected)
-    + litMemberNote(argIx, expected, 8)
-    + recFieldDiffNote(at, expected)
-    + emptyPinUseNote(argIx, expected)
-    + note }
-  if argIx >= 0 && argIx < P.nodes.length {
-    const n = nodeAt(argIx)
-    if n is FuncDecl {
-      const site = fnLitRetMismatchSite(n, expected, at)
-      if site >= 0 { return tErr(msg, site) }
-      return tErr(msg, argIx)
-    }
-  }
-  if isVoidTy(at) { return voidValueErr(msg, argIx, argIx) }
-  return tErrWant(msg, argIx, expected)
-}
 
 // Raises `msg`, a value slot's refusal of the `void` expression `exprIx`. When the expression calls
 // an un-annotated function whose block body ends in a call it discards, the note names it and the
