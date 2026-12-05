@@ -49,8 +49,8 @@ operand's member, tag and payload read come from the union-arms layout, never re
   compares the `i32` arm at `i64`.
 - **box beside a box**: each meeting member pair is one arm of the `$eq` body. Each side's member is
   read under its own tag (tags are module-wide), so a box of another union type owes no retag: a
-  compare delivers neither operand anywhere (DECISIONS.md, "A union compare reads each operand's
-  members under their own tags and owes no retag").
+  compare delivers neither operand anywhere. Why: a retag belongs to a delivery, and routing a
+  compare through `unionRetagOf` would decide a second time a fact the layout already holds.
 - **atom union** (a string-literal union's i32 id) beside `string` or a box: the atom rides under the
   string tag; a literal set beside `string` compares by membership on the payload.
 - **nullable beside its own `T`, or beside a union**: a null equals only a null; otherwise the inner
