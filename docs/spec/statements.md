@@ -1,7 +1,5 @@
 # Statements
 
-Examples run on master `98a4ed71b`, 2026-10-11.
-
 A statement runs for its effect. This chapter covers program structure, bindings and their
 scope, `if`, the three loops, labels and `break`, `match`, `return`, and declarations inside
 a body. The VALUE of an `if`, a `match`, a loop or a labelled block is in
@@ -116,9 +114,12 @@ let x = 0
 x = 2.5   // refused: `x` is an integer (from `0`); write `let x = 0.0` to make it a float
 ```
 
+> Status: the compiler joins the store into the binding, so `let x = 0; x = 2.5` prints `2.5`
+> (D18493).
+
 > Ruling: owner 2026-12-05 (a binding keeps its kind, refining B′), owner 2026-09-29 (B′ for
-> `let`, C for `const`), [DECISIONS.md §"A
-> literal binding takes its type from its uses"](../../DECISIONS.md#a-literal-binding-takes-its-type-from-its-uses-owner-rulings-b-then-b--c-2026-09-29-a-binding-keeps-its-kind-owner-ruling-2026-12-05--d3246-plumb-pl-054pl-056) (D3246).
+> `let`, C for `const`, "at least for now"), [DECISIONS.md §"A
+> literal binding takes its type from its uses"](../../DECISIONS.md#a-literal-binding-takes-its-type-from-its-uses-owner-rulings-b-then-b--c-for-now-2026-09-29-a-binding-keeps-its-kind-owner-ruling-2026-12-05--d3246-plumb-pl-054pl-056) (D3246).
 
 <a id="s2-5"></a>**S2.5** A `let` initialised with a generic function, or with a lambda whose parameters
 are unannotated, keeps that generic type. Another generic function of the same shape may be
@@ -619,8 +620,11 @@ function f(n: i32): string {
 > arm"](../../DECISIONS.md#a-const-with-a-literal-value-is-a-match-arm-owner-ruling-a-2026-09-29--plumb-pl-062-d3271) (D3271).
 
 <a id="s7-7"></a>**S7.7** An arm that an earlier arm already covers, compared by value, warns, and so does an
-arm after `_`: each is dead code, not a program the design forbids. A `_` after arms that
-already cover every member is allowed.
+arm after `_`, and so does a `_` after arms that already cover every member: each is dead code,
+not a program the design forbids. The last of these matters most: such a `_` would silently
+absorb a member added to the type later, which the exhaustiveness check would otherwise report.
+Accepting a dead arm is one-way: refusing it later would break a program such as the first
+example below.
 
 ```vl
 function f(n: i32): i32 {
@@ -638,14 +642,32 @@ function f(n: i32): i32 {
   return match n {
     _ => 0,
     // diverges: D18491
-    1 => 1,   // warns: unreachable match arm
+    1 => 1,   // warns: redundant match arm
   }
 }
 print(f(1))   // prints 0
 ```
 
-> Ruling: coordinator 2026-12-04, [DECISIONS.md §"A redundant or unreachable `match` arm warns;
-> it is dead code, not a forbidden program"](../../DECISIONS.md#a-redundant-or-unreachable-match-arm-warns-it-is-dead-code-not-a-forbidden-program-2026-12-04-coordinator-ruling).
+```vl
+type D = "a" | "b"
+function f(d: D): i32 {
+  return match d {
+    "a" => 1,
+    "b" => 2,
+    // diverges: D18509
+    _ => 3,   // warns: unreachable
+  }
+}
+print(f("a"))   // prints 1
+```
+
+> Status: an arm after `_` is refused, "unreachable match arm — the `_` wildcard must be the last
+> arm" (D18491); a `_` after full coverage is silent (D18509).
+
+> Ruling: owner 2026-11-12 for a redundant arm, [DECISIONS.md §"A call that may reassign a
+> narrowed binding ends the narrowing"](../../DECISIONS.md#a-call-that-may-reassign-a-narrowed-binding-ends-the-narrowing-owner-ruling-2026-09-25--d2390), "An impossible test is an error only by its declared
+> types"; coordinator 2026-12-04 for an arm after `_`, and 2026-12-05 for a `_` after full
+> coverage, [DECISIONS.md §"An arm after `_` in a `match` warns, as a redundant arm does"](../../DECISIONS.md#an-arm-after-_-in-a-match-warns-as-a-redundant-arm-does-2026-12-04-coordinator-ruling).
 
 ## <a id="s8"></a>S8. `return` and `never`
 
@@ -701,7 +723,9 @@ function fail(): never { print("x") }   // refused: `fail` is declared `never` b
 function is throughout its module: it may be called above its declaration, and two local
 functions may call each other. It may read the bindings around it and may call itself. A call
 that reads a captured binding before that binding's initializer ran is a runtime error naming
-the binding; refusing it at check time is planned (ROADMAP, "Initialization order").
+the binding; refusing it at check time is planned (ROADMAP, "Initialization order"). A call
+from outside the block does not see the function. Visibility above the declaration is one-way:
+narrowing it later would break a program such as the second example below.
 
 ```vl
 function outer(n: i32): i32 {
@@ -729,6 +753,13 @@ function outer(): i32 {
   return r
 }
 print(outer())   // traps: `x` read before its initializer ran (line 3), via g
+```
+
+```vl
+function outer(c: boolean): i32 {
+  if c { function g(): i32 { return 1 } }
+  return g()   // refused: undeclared identifier 'g'
+}
 ```
 
 > Ruling: owner 2026-12-01 (B), superseding the owner's (A) of 2026-10-04, [DECISIONS.md §"A

@@ -1,7 +1,5 @@
 # Modules
 
-Examples run on master `98a4ed71b`, 2026-10-11.
-
 A program is one or more files. Each file is a module. The file given to `vl run` or
 `vl build` is the entry module, and the program is the entry together with every module it
 imports, directly or through another import. This chapter says what a module exports, how

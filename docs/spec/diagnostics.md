@@ -1,7 +1,5 @@
 # Diagnostics
 
-Examples run on master `98a4ed71b`, 2026-10-11.
-
 This chapter says what `vl check` reports about a program, which of those reports make a
 program illegal, what each command's exit code means, and what happens when a running
 program traps. Which programs are legal is stated rule by rule in the other chapters. This
