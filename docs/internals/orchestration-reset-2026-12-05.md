@@ -1,9 +1,11 @@
 # Orchestration reset, 2026-12-05
 
 A new coordinator took over at master `19279bfe` with 14 PRs open and no lane running. This page is
-the retro on 2026-12-02 to 12-05 and the proposals that follow from it. Nothing here is a ruling
-yet; each proposal says what it would change. Where adopted, the ruling is recorded where the rule
-lives, with who ruled.
+the retro on 2026-12-02 to 12-05 and the proposals that follow from it.
+
+**Rulings (coordinator, 2026-12-05):** P1, P2, P4, P5, P6, P7 and P8 are adopted; P3 is adopted
+as "one lane owns CI and process files" without the daily batching. Each lands with the lane that
+builds it, and is recorded where its rule lives.
 
 ## Retro, 2026-12-02 to 2026-12-05 (measured from GitHub)
 
