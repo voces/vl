@@ -1232,8 +1232,10 @@ print((p + p).x)
 
 > Why: The receiver type is an operator's dispatch key, so one symbol is declared once per type
 > and two newtypes over one structure can carry different operators. A structural record has no
-> single declaring module, since two modules may declare one shape under two names, so it carries
-> no operators. A declared operator is a direct call, not an indirect call through a function
+> single declaring module, since two modules may declare one shape under two names; refusing a
+> second declaration for one shape would need a whole-program check, so importing an unrelated
+> module could break a program that typed alone ([modules.md §M7.1](modules.md#m7-1)). A `new`
+> type gives the orphan rule one declaring module by construction. A declared operator is a direct call, not an indirect call through a function
 > stored in each value. The set is the arithmetic and ordering operators and indexing; `&`, `|`,
 > `~` and the shifts are integer bit operations ([E6.1](#e6-1)), which a record does not have.
 
