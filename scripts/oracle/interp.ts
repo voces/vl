@@ -537,7 +537,8 @@ function f32Finite(f: number, r: number): number {
   if (Number.isFinite(f) && !Number.isFinite(r)) throw new LitFault(`literal typed from uses: constant ${f} overflows f32`);
   return r;
 }
-function litTo(l: Lit, k: string): Val {
+// `cast` marks an `as` conversion; anywhere else a float constant stays a float.
+function litTo(l: Lit, k: string, cast = false): Val {
   if (l.i !== null) {
     const x = l.i;
     switch (k) {
@@ -566,14 +567,17 @@ function litTo(l: Lit, k: string): Val {
         // as at f64, and the result rounds to f32.
         if (l.radix) return new Flt(Math.fround(Number(wrap64(v64(l)))), 32);
         return new Flt(intAtFloat(x, Math.fround(Number(x)), "f32"), 32);
-      case "u8": case "u16": case "u32": case "i8": case "i16": return litTo(l, "i32");
+      case "u8": case "u16": case "u32": case "i8": case "i16": return litTo(l, "i32", cast);
     }
   } else {
     const f = l.f!;
     switch (k) {
       case "f64": return new Flt(f, 64);
       case "f32": return new Flt(f32Finite(f, l.q && l.q[0] !== 0n ? ratToF32(l.q[0], l.q[1]) : Math.fround(f)), 32);
+      // T2.5 (D18493): a float constant is a float wherever it goes, so outside a cast it adopts no
+      // integer type (the checker refuses it at an integer slot; a comparison meets at the float).
       case "i32": case "i64":
+        if (!cast) return new Flt(f, 64);
         if (!Number.isInteger(f)) throw new LitFault(`literal typed from uses: constant ${f} is not a whole number`);
         return litTo(new Lit(BigInt(f), null, false), k);
     }
@@ -1041,7 +1045,9 @@ function equal(a: Val, b: Val): boolean {
   const na = a instanceof Lit || numKind(a), nb = b instanceof Lit || numKind(b);
   if (na && nb) {
     if (a instanceof Lit && b instanceof Lit) return equal(pairDefault(a, b), pairDefault(b, a));
-    const k = a instanceof Lit ? numKind(b)! : b instanceof Lit ? numKind(a)! : wider(numKind(a)!, numKind(b)!);
+    // A float constant beside an integer meets it at the float (T2.5): it adopts no integer type.
+    const floatLit = (l: Val, o: Val) => l instanceof Lit && l.i === null && (numKind(o) === "i32" || numKind(o) === "i64");
+    const k = floatLit(a, b) || floatLit(b, a) ? "f64" : a instanceof Lit ? numKind(b)! : b instanceof Lit ? numKind(a)! : wider(numKind(a)!, numKind(b)!);
     const p = toKind(a, k), q = toKind(b, k);
     return p instanceof Flt ? p.v === (q as Flt).v : p === q;
   }
@@ -4255,7 +4261,7 @@ export class Interp {
         if ((v as Lit).join) return this.castFail(e, "not exact");
         throw new TypeFault(`a constant cast that never succeeds: ${why}`);
       };
-      try { r = litTo(v, k === "u8" ? "i32" : k); } catch (x) { if (!(x instanceof LitFault)) throw x; return never(x.message); }
+      try { r = litTo(v, k === "u8" ? "i32" : k, true); } catch (x) { if (!(x instanceof LitFault)) throw x; return never(x.message); }
       // E8.3: `as u8` checks the 0..255 domain; a radix constant is its 32-bit pattern there.
       if (k === "u8" && ((r as number) < 0 || (r as number) > 255)) return never(`${String(r)} as u8`);
       return r;
