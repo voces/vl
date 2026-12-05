@@ -20,9 +20,9 @@ the invariant, and each is checked over every case and spec example (below).
 2. **Comment anchors.** A comment's anchor is its position in that token stream, with whether it
    trails code on its line. A trailing comment stays on the line of the token it follows; an
    own-line comment stays an own-line comment between the same two tokens. So a comment after `}`
-   or after the last statement on a line stays after it, and a one-liner with a trailing comment
-   stays a one-liner. The comment is never a reason to change a construct's layout, except that a
-   comment inside a construct keeps it on more than one line.
+   or after the last statement on a line stays after it. A comment after a construct never changes
+   its layout: the construct takes the layout it takes without the comment. A comment inside a
+   construct keeps it on more than one line.
 3. **Idempotence.** `fmt(fmt(x)) == fmt(x)`.
 4. **Uniform statement separation.** A run of statements the author wrote on one line, every one
    a leaf (no block of its own), stays joined by `; ` when it fits the width, and is split one
@@ -106,4 +106,15 @@ and a one-liner expanded, or a `;` run split, only because a comment followed it
   expression a printer reflows is kept by reproducing the expression's source verbatim.
 - A trailing comment after an opening `(` or `[`, or after a `,`, is held by no statement; the
   list printers keep it by reproducing the list's source verbatim rather than through the anchor.
-- Property 5 is checked only by the pinned fixtures; nothing sweeps the width rule.
+- Property 5 is checked only by the pinned fixtures; nothing sweeps the width rule. A lambda
+  block body or a `match` written on one line is expanded even when it fits. The "written on one
+  line" test is spelled three times (`emitStatements`' run, `inlineBlockBody`, `emitIfChain`);
+  it becomes one helper that the lambda and `match` printers also read.
+- Trailing comments that no statement holds are still taken by line through `trailerSuffix`:
+  `closingBrace`, `emitMultiline`, the bare-body `while` and `for` headers, `match` arm bodies,
+  chain links, and externs (kept out of the anchor by `markEnds`). The removal step: every printer
+  takes trailing comments only through `trailerAt` and `emitTrailer`, with the anchor widened to
+  every token, and `trailerSuffix` is deleted.
+- A string-built printer that renders twice for a fit test marks a held comment placed in the
+  trial render; a render discarded after placing one would drop it. Comment consumption is not
+  transactional over a trial render.
