@@ -3,14 +3,15 @@
 // of the background. Diagnostics are CSS custom highlights over the painted text, so no text node
 // moves; inlay hints sit at the end of their line (an inline hint would shift every column after
 // it under GitHub's selection overlay). Hover shows the type, docs and any diagnostic under the
-// pointer; Ctrl or Cmd + click goes to the definition. Positions come from the rendered glyphs
-// (`elementsFromPoint`), which also works beneath the overlay GitHub lays over a file view.
+// pointer; Ctrl or Cmd + click goes to the definition. A PR diff gets all of it on its new side.
+// Positions come from the rendered glyphs (`elementsFromPoint`), which also works beneath the
+// overlay GitHub lays over a file view.
 
 import type { VLDiagnostic } from "../../../compiler/diagnostics.ts";
-import { blobLine, blobLink, type Blob, type Fence, startPage } from "../src/page.ts";
+import { blobLine, blobLink, type Blob, type Diff, type Fence, startPage } from "../src/page.ts";
 import { highlightVl } from "../src/vl.ts";
 import { ext } from "./browser.ts";
-import type { Analysis, Ctx, Definition, Hint, Request, Resolved } from "./protocol.ts";
+import type { Analysis, Ctx, Definition, Hint, PullHead, Request, Resolved } from "./protocol.ts";
 
 const send = async <T>(req: Request): Promise<T> => {
   const reply = (await ext.runtime.sendMessage(req)) as { value?: T; error?: string } | undefined;
@@ -24,6 +25,7 @@ type Target = { ctx: Ctx; source: string; analysis: Analysis | null; line: (n: n
 
 let file: (Target & { path: string }) | null = null;
 const snippets = new Map<HTMLElement, Target>();
+const diffs = new Map<Element, Target | "pending">();
 
 const hash = (s: string): string => {
   let h = 0x811c9dc5;
@@ -60,6 +62,9 @@ const analyzeInto = (t: Target) => {
     .catch((err) => console.debug("[vl] analyze:", err));
 };
 
+// A failed lookup (a network error, the API's rate limit) is retried on a paint pass after this.
+const RETRY = 15_000;
+
 let tracking = "";
 
 const trackFile = (b: Blob) => {
@@ -71,7 +76,8 @@ const trackFile = (b: Blob) => {
   const [, owner, repo, refAndPath] = m;
   send<Resolved>({ op: "resolve", owner, repo, refAndPath: decodeURI(refAndPath), hint: pageHint() })
     .then((r) => {
-      if (!r || tracking !== b.path) return;
+      if (!r) throw new Error("commit not resolved");
+      if (tracking !== b.path) return;
       file = {
         path: b.path,
         ctx: { kind: "file", owner, repo, sha: r.sha, path: r.path },
@@ -81,7 +87,10 @@ const trackFile = (b: Blob) => {
       };
       analyzeInto(file);
     })
-    .catch((err) => console.debug("[vl] resolve:", err));
+    .catch((err) => {
+      console.debug("[vl] resolve:", err);
+      setTimeout(() => tracking === b.path && (tracking = ""), RETRY);
+    });
 };
 
 const trackFence = (f: Fence) => {
@@ -94,6 +103,29 @@ const trackFence = (f: Fence) => {
   };
   snippets.set(f.code, t);
   analyzeInto(t);
+};
+
+// A PR diff's new side is the head commit's file; deleted files and old sides get paint only.
+const trackDiff = (d: Diff) => {
+  if (diffs.has(d.entry)) return;
+  const m = /^\/([^/]+)\/([^/]+)\/pull\/(\d+)/.exec(location.pathname);
+  if (!m) return;
+  diffs.set(d.entry, "pending");
+  send<PullHead>({ op: "pull", owner: m[1], repo: m[2], number: Number(m[3]) })
+    .then(async (head) => {
+      if (!head) throw new Error("no PR head");
+      const { owner, repo, sha, open } = head;
+      const ctx: Ctx = { kind: "file", owner, repo, sha, path: d.path, openPr: open };
+      const text = await send<string | null>({ op: "source", ctx });
+      if (text === null) return; // deleted on the head: paint only
+      const t: Target = { ctx, source: text, analysis: null, line: d.line };
+      diffs.set(d.entry, t);
+      analyzeInto(t);
+    })
+    .catch((err) => {
+      console.debug("[vl] diff:", err);
+      setTimeout(() => diffs.delete(d.entry), RETRY);
+    });
 };
 
 // ---- decorations ------------------------------------------------------------------------------
@@ -160,7 +192,11 @@ const inlayText = (t: Target, h: { line: number; char: number; label: string }):
   return (/[A-Za-z_][A-Za-z0-9_]*$/.exec(before)?.[0] ?? "") + h.label;
 };
 
-const targets = (): Target[] => [...(file ? [file] : []), ...snippets.values()];
+const targets = (): Target[] => [
+  ...(file ? [file] : []),
+  ...snippets.values(),
+  ...[...diffs.values()].filter((t): t is Target => t !== "pending"),
+];
 
 const decorate = () => {
   if (!css.isConnected) document.head?.append(css);
@@ -235,6 +271,14 @@ const locate = (x: number, y: number): Hit | null => {
       const code = lineEl?.closest("code");
       t = code ? snippets.get(code as HTMLElement) : undefined;
       line = Number(lineEl?.dataset.vlLine);
+    }
+    if (!t && el instanceof HTMLElement && el.closest("td.blob-code > span.blob-code-inner")) {
+      lineEl = el.closest<HTMLElement>("td.blob-code > span.blob-code-inner");
+      const num = lineEl?.parentElement?.previousElementSibling;
+      const n = /R(\d+)$/.exec(num?.id ?? "")?.[1];
+      for (const [entry, d] of diffs) if (d !== "pending" && entry.contains(el)) t = d;
+      line = n ? Number(n) - 1 : -1;
+      if (line < 0) t = undefined;
     }
     if (!t || !lineEl) continue;
     const character = charAt(lineEl, x, y);
@@ -333,7 +377,7 @@ document.addEventListener("mousemove", (e) => {
     if (!hit) return hideTip();
     send<string | null>({ op: "hover", ctx: hit.t.ctx, source: hit.t.source, line: hit.line, character: hit.character })
       .then((md) => shownFor === key && showTip(hit, md, e.clientX, e.clientY))
-      .catch(() => {});
+      .catch((err) => console.debug("[vl] hover:", err));
   }, 300);
 }, { passive: true });
 
@@ -349,13 +393,15 @@ document.addEventListener("click", (e) => {
       if ("url" in d) location.assign(d.url);
       else hit.t.line(d.line)?.scrollIntoView({ block: "center" });
     })
-    .catch(() => {});
+    .catch((err) => console.debug("[vl] definition:", err));
 }, true);
 
 startPage({
-  afterPaint: (fences, b) => {
+  afterPaint: (fences, b, ds) => {
     for (const f of fences) trackFence(f);
     for (const code of snippets.keys()) if (!code.isConnected) snippets.delete(code);
+    for (const d of ds) trackDiff(d);
+    for (const entry of diffs.keys()) if (!entry.isConnected) diffs.delete(entry);
     if (b) trackFile(b);
     else if (location.pathname !== tracking) {
       tracking = "";
