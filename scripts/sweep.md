@@ -204,8 +204,8 @@ eighth and catches nothing deterministically. The day rotation stays as baseline
 Why the label is not routine (coordinator ruling, 2026-12-05, on PERF-6's 24-hour measurement): 78
 of 138 pull request sweeps carried `matrix-full`, and the 70 eight-shard sweeps of compiler PRs
 cost 2,648 runner job-minutes a day under a saturated 20-job cap. Master-gates grades all eight
-shards on master every hour, and a squash that reds it is reverted at once (merge-queue.md,
-"Re-merges and the revert discipline"), so the whole matrix is graded after merge.
+shards on master every hour, and a squash that reds it is reverted at once (coordinator.md,
+"Master CI and the revert discipline"), so the whole matrix is graded after merge.
 
 Another job, `drain-order`, reports and gates nothing, so it runs nightly and on a dispatch, not on a
 pull request. It builds the head compiler with
@@ -223,7 +223,9 @@ of READY pull requests instead of once per PR. `scripts/sweep-train.sh` is the d
 `scripts/sweep-train-run.sh`, which builds each train as branch `vl-train/<run id>` (a half adds
 `-a` or `-b`), dispatches the Sweep on it graded as a pull request (`train` input), and posts the
 `sweep-train (shadow)` status on each member head. Nothing requires that status yet. The shadow
-forms at most one train every two hours. It deletes a `vl-train/*` branch only when the name has
+forms at most one train every 30 minutes, for about 24 hours of comparison data (coordinator
+ruling, 2026-12-05: it had settled about six trains at a two-hour gap; about 350 job-minutes a
+day while in shadow). It deletes a `vl-train/*` branch only when the name has
 the train shape and the tip is the bot's commit titled with that name, whichever run of the
 workflow made it (coordinator ruling, 2026-12-05).
 
@@ -240,6 +242,11 @@ workflow made it (coordinator ruling, 2026-12-05).
   * **Otherwise, as before.** A red train of one fails that PR. A red train of more is split into
     halves, each run on the same base. A red whole whose halves both pass is an interaction: every
     member fails and re-queues alone.
+* **Flipping trains to required** (coordinator ruling, 2026-12-05), replacing the per-PR Sweep,
+  needs the shadow's comparison over about 24 hours: (1) every per-PR Sweep red in the window that
+  was the PR's fault is caught by its train, with any miss listed with its cause; (2) a red
+  train's time to name the guilty PR, p50 and p90, and the merge latency that adds; (3) the net
+  job-minutes a day. The numbers are recorded here with the flip.
 * **Base drift is a chosen price.** A train proves against its base B. Members may land after
   master has moved past B through other merges. Master's push CI and the hourly master-gates are
-  the backstop, under the revert discipline (`docs/internals/merge-queue.md`).
+  the backstop, under the revert discipline (`docs/internals/coordinator.md`).
