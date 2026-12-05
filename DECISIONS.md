@@ -957,11 +957,11 @@ _(Consolidated from ROADMAP.md, 2026-06-05.)_
   field kind `==` accepts keys — `f64`, lists, nested structs included; the key hash and
   `==` share ONE lowering (D1017 is why). Consequences recorded rather than
   special-cased, all three in the `Map` header: a struct key holding a NaN is inserted
-  and never found (superseded: a key compares by SameValueZero at an `f64` leaf, by the
-  2026-12-02 ruling below, and field by field in a record, the coordinator's reading of
-  2026-12-05, which the owner may overrule) (IEEE — Go's behaviour; JS `Map` and Java special-case it, VL keeps
+  and never found (IEEE — Go's behaviour; JS `Map` and Java special-case it, VL keeps
   one relation); the hash folds `-0.0` into `0.0` so `0.0 == -0.0` finds its entry; a
-  key mutated after insertion is lost (Java's rule). **`IdentityMap<K, V>` /
+  key mutated after insertion is lost (Java's rule). **The NaN clause and its Go-camp parenthetical are superseded**: a float key compares by
+  SameValueZero (2026-12-02 ruling below, #11302), and the key relation is compositional for
+  every composite key (coordinator, 2026-12-05; the owner may overrule). **`IdentityMap<K, V>` /
   `IdentitySet<K>` are the identity-keyed containers** — separate concrete types with
   `Map`/`Set`'s whole surface, `K` = anything `===` accepts. `{[K]: V}` names the
   concrete map, not a capability (Q1, 2026-09-25, reversing C2), so a signature that
@@ -6703,6 +6703,12 @@ which reads one past the last index — and suggests `until`. It fires only on a
 bound: `to xs.length - 1` (the hand correction) and any `until` range are left alone.
 
 ## `match` over an integer scrutinee (2026-09-03) — D1572, BUILT
+
+**Superseded in part.** Duplicate arms warn (owner ruling 2026-11-12, `dead-test`); an arm after
+`_` warns and never runs (coordinator 2026-12-04), and a `_` after arms that cover every member of
+a union warns as unreachable (coordinator 2026-12-05), both in §"An arm after `_` in a `match`
+warns, as a redundant arm does". The reorder concern below is the lowering's to honour, not a
+reason to refuse.
 
 **A `match` whose scrutinee is `i32` or `i64` dispatches on integer LITERALS, and its `_` arm
 is MANDATORY.** Asked for by the language's first external consumer as VL-020: its decoders
@@ -14843,6 +14849,9 @@ concrete value is a tag test, then the payload.
 
 ## An arm after `_` in a `match` warns, as a redundant arm does (2026-12-04, coordinator ruling)
 
+It reverses two clauses of §"`match` over an integer scrutinee" (D1572): duplicate arms and an arm
+after `_` were check errors there.
+
 A redundant arm, one an earlier arm already covers (`16` then `0x10`), is a `dead-test` warning by
 the owner's ruling of 2026-11-12 ("An impossible test is an error only by its declared types",
 under "A call that may reassign a narrowed binding ends the narrowing"). An arm after `_` is the
@@ -14853,8 +14862,8 @@ arm after `_` is still refused today (D18491).
 
 **A `_` after arms that cover every member is unreachable and warns** (coordinator ruling,
 2026-12-05). It would silently absorb a member added to the type later, defeating the
-exhaustiveness check that would otherwise report the new member; Rust's `unreachable_patterns`
-warns the same way. Today it is silent (D18509).
+exhaustiveness check that would otherwise report the new member, as Rust's `unreachable_patterns`
+does for an arm after a catch-all. Today it is silent (D18509).
 
 ## Operator admission: the ten spec cells (coordinator rulings, 2026-12-05)
 
@@ -14872,10 +14881,10 @@ contradicted itself:
    per member"), and so does `==`; a pair that cannot meet refuses the operator. The first version
    of this item refused `i64 | f64` outright, which contradicted that ruling; the coordinator
    withdrew it (2026-12-05).
-4. `T | null` is a key when `T` is a key type (types.md T7.3). A record key compares field by
-   field by the key relation, so its `f64` fields compare by SameValueZero (2026-12-02, #11302)
-   and a record holding NaN is found: key equality is compositional, one relation for every key
-   type.
+4. `T | null` is a key when `T` is a key type (types.md T7.3). A float key (`f32` or `f64`)
+   compares by SameValueZero (2026-12-02, #11302, extended to `f32`), and a composite key compares
+   component by component by the key relation, so a record holding NaN is found: key equality is
+   compositional, one relation for every key type.
 5. Maps follow the owner's 2026-12-04 ruling above.
 6. A string's `.length`, `s[i]`, `slice`, `bytes()` and `cpLen()` (a built-in method) are stated
    in the spec (types.md T1.7).
