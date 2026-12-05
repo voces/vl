@@ -361,6 +361,8 @@ clears it in passing (coordinator ruling, 2026-12-01).
   (test-timing-2026-09.md §1). `gate.sh` prints each row's own CPU beside its WALL.
 * **One pass is not a reading** (ibid. §2). Quote a minimum of several runs, and name the
   load each number was taken at.
+* **Measure `vl` spawns with `RUST_BACKTRACE=0`**, as `scripts/vl-test.sh` does: set to 1, every
+  erroring spawn captures a backtrace, and a port of a spawn-heavy suite reads about 2× too high.
 * **CI per-file weights** come from CI logs, as `scripts/ci-shard.sh` says. Deno rounds at
   one second, so they are good for balancing shards and nothing finer.
 
