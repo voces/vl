@@ -22,9 +22,10 @@ lowered:
    element or map-value place, a capture and its cell, a global read or write. Each creation of a
    function value (a named function read as a value, a lambda, a closure) is recorded as a member
    entering a place.
-2. **Unify.** Union-find joins the two ends of every move. A class's **members** are the
-   declarations whose values flow into it; its signature set `S` is the sealed signatures of every
-   call made through any of its places.
+2. **Unify.** The shared union-find (`compiler/place_class.vl:pcJoin`) joins the two ends of
+   every move, and merges the classes' container slots and cell pointees with them. A class's
+   **members** are the declarations whose values flow into it; its signature set `S` is the sealed
+   signatures of every call made through any of its places.
 3. **Decide.** The rep is a pure function of the members and their reach: one member with no
    captures is `Direct`; a closed set with no captures is `Tag` (an `i32` member index); a class
    with a capturing member, or one that reaches an extern, is `Closure`. A class called at several
@@ -54,6 +55,7 @@ several function arms, where the arm is picked per member.
 
 ## Entry points
 
+- `compiler/place_class.vl:pcJoin`: the union-find this analysis and the check-time classes share.
 - `compiler/ir_build.vl:irFnrepDecideOnce`: runs the decision once over the prebuild, then drops
   the start bodies it touched so they build again.
 - `compiler/ir_fnrep.vl:irFnrepUnit`: records one unit's places, moves and creations.

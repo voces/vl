@@ -334,6 +334,48 @@ it("arch ratchets: a stacked PR is graded against its base branch", () => {
   )
 })
 
+// The base branch is picked as CI picks it, so a stacked branch grades against its parent in the
+// gate too: `$RATCHET_BASE_REF`, else `branch.<branch>.vl-base`, else the open PR's base branch
+// (`gh`, here a stub), else master; a detached HEAD or a failing `gh` gives master.
+it(
+  "arch ratchets: the base branch: env, then git config, then the PR's base, then master",
+  () => {
+    const dir = scratchDir("arch-ratchets-base-ref")
+    git(dir, ["init", "-q"])
+    writeIn(dir, "f.txt", "x\n")
+    git(dir, ["add", "-A"])
+    git(dir, ["commit", "-qm", "one"])
+    git(dir, ["checkout", "-q", "-b", "child"])
+    git(dir, ["remote", "add", "origin", "https://github.com/o/r"])
+    const bin = dir + "/bin"
+    if ensureDir(bin) is IoError { fail("could not make " + bin) }
+    writeIn(bin, "gh", "#!/bin/sh\necho stacked-parent\n")
+    if runIn(dir, ["chmod", "+x", bin + "/gh"]).code != 0 { fail("chmod") }
+    const sh = root() + "/scripts/arch-ratchets-check.sh"
+    const path = "PATH=" + bin + ":" + env("PATH")
+    function ref(extra: string[]): string {
+      const argv = ["env", "-u", "RATCHET_BASE_REF", path]
+      for e in extra { argv.push(e) }
+      argv.push(sh)
+      argv.push("--base-ref")
+      return trim(run(dir, argv).out)
+    }
+    want(
+      ref(["RATCHET_BASE_REF=named"]) == "named",
+      "the env first",
+      ref(["RATCHET_BASE_REF=named"]),
+    )
+    want(ref([]) == "stacked-parent", "the open PR's base branch", ref([]))
+    git(dir, ["config", "branch.child.vl-base", "configured"])
+    want(ref([]) == "configured", "git config before the PR lookup", ref([]))
+    git(dir, ["config", "--unset", "branch.child.vl-base"])
+    writeIn(bin, "gh", "#!/bin/sh\nexit 1\n")
+    want(ref([]) == "master", "master when the lookup fails", ref([]))
+    git(dir, ["checkout", "-q", "--detach"])
+    want(ref([]) == "master", "master on a detached HEAD", ref([]))
+  },
+)
+
 it(
   "arch ratchets: the cleanup removes only a vl-ratchet mktemp directory",
   () => {

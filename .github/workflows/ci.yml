@@ -122,7 +122,10 @@ jobs:
           restore-keys: |
             deno-${{ runner.os }}-
 
+      # The checks below run once the deps installed, even after an earlier check fails, so one
+      # red never hides the rest; the job still fails on any red.
       - name: Install node deps
+        id: deps
         if: steps.verdict.outputs.heavy == 'true'
         run: npm ci
 
@@ -130,7 +133,7 @@ jobs:
       # diagnostics.ts) — the TS compiler core is deleted; the `.vl` compiler is
       # type-checked by the native checker (lint-self.sh in the `checks` job).
       - name: Type-check (compiler)
-        if: steps.verdict.outputs.heavy == 'true'
+        if: ${{ !cancelled() && steps.verdict.outputs.heavy == 'true' && steps.deps.outcome == 'success' }}
         run: deno check compiler/*.ts
 
       # The root deno.json EXCLUDES lsp/ and the test suites run --no-check, so
@@ -144,38 +147,38 @@ jobs:
       # nearest-manifest rule graded three different answers across those
       # layouts (measured 2026-09-01).
       - name: Type-check (lsp)
-        if: steps.verdict.outputs.heavy == 'true'
+        if: ${{ !cancelled() && steps.verdict.outputs.heavy == 'true' && steps.deps.outcome == 'success' }}
         run: deno check --node-modules-dir=none --config lsp/deno.json lsp/src/*.ts
 
       - name: Lint
-        if: steps.verdict.outputs.heavy == 'true'
+        if: ${{ !cancelled() && steps.verdict.outputs.heavy == 'true' && steps.deps.outcome == 'success' }}
         run: deno lint
 
       # The root deno.json EXCLUDES lsp/ from the step above — even a path passed
       # explicitly on its CLI is skipped — so lsp/ is linted by nothing without
       # this. lsp/deno.json carries no exclude of its own.
       - name: Lint (lsp)
-        if: steps.verdict.outputs.heavy == 'true'
+        if: ${{ !cancelled() && steps.verdict.outputs.heavy == 'true' && steps.deps.outcome == 'success' }}
         run: deno lint --config lsp/deno.json lsp/src/ lsp/scripts/
 
       - name: Test (.vl corpus)
-        if: steps.verdict.outputs.heavy == 'true'
+        if: ${{ !cancelled() && steps.verdict.outputs.heavy == 'true' && steps.deps.outcome == 'success' }}
         run: deno task test
 
       # The repo-meta checks (tests/node/meta/): readers of ci.yml, docs and ratchet files, seedless.
       - name: Repo-meta tests (node --test)
-        if: steps.verdict.outputs.heavy == 'true'
+        if: ${{ !cancelled() && steps.verdict.outputs.heavy == 'true' && steps.deps.outcome == 'success' }}
         run: npm run test:meta
 
       - name: Build LSP bundle (verify it compiles)
-        if: steps.verdict.outputs.heavy == 'true'
+        if: ${{ !cancelled() && steps.verdict.outputs.heavy == 'true' && steps.deps.outcome == 'success' }}
         run: npm run lsp:build
 
   # ---------------------------------------------------------------------------
   # The NATIVE self-hosting path (scripts/vl-host + the self-host compiler wasm), end to
   # end with zero TS/deno in the compile+run loop past the seed, as a job GRAPH:
   #
-  #   seed ──┬── ci-native (5)        the auto-discovered native suites, split by weight
+  #   seed ──┬── ci-native (2)        the auto-discovered native suites, split by weight
   #          ├── checks               ratchets, probes, self-lint, corpus oracle
   #          ├── ci-release-shape (1) the binaryen-backed suites
   #          ├── ci-cost (2)         fuel/RSS cost ratchets
@@ -459,7 +462,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5]
+        shard: [1, 2]
     steps:
       - name: Seed cache location
         run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
@@ -523,7 +526,7 @@ jobs:
       - name: Does this shard meter fuel
         id: fuel
         run: |
-          files=$(bash scripts/ci-shard.sh native ${{ matrix.shard }} 5)
+          files=$(bash scripts/ci-shard.sh native ${{ matrix.shard }} 2)
           # shellcheck disable=SC2086  # one argument per file
           if grep -q VL_FUEL $files; then echo "need=true" >> "$GITHUB_OUTPUT"; fi
 
@@ -553,14 +556,14 @@ jobs:
       # case spawns its own `vl` subprocess, so cases are isolated regardless of schedule.
       - name: Native binary suites (corpus alignment, build -O, vl CLI)
         run: |
-          files=$(bash scripts/ci-shard.sh native ${{ matrix.shard }} 5)
-          [ -n "$files" ] || { echo "native shard ${{ matrix.shard }} of 5 is empty" >&2; exit 1; }
+          files=$(bash scripts/ci-shard.sh native ${{ matrix.shard }} 2)
+          [ -n "$files" ] || { echo "native shard ${{ matrix.shard }} of 2 is empty" >&2; exit 1; }
           # shellcheck disable=SC2086  # one argument per file
           deno test --preload tests/support/signal_guard.ts -A --no-check --parallel $files
         env:
           SELFHOST_NATIVE_ALIGN: "1"
           # A SELF_SHARDED file (ci-shard.sh) runs in every shard and asserts only this share.
-          VL_CI_SHARD: ${{ matrix.shard }}/5
+          VL_CI_SHARD: ${{ matrix.shard }}/2
 
   # ---------------------------------------------------------------------------
   # checks — the ratchets, the capability probes and the self-lint on the proven seed. The
@@ -672,12 +675,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
+      # Every check below runs once setup succeeded, even after an earlier check fails, so one red
+      # never hides the rest; the job still fails on any red (coordinator ruling, 2026-12-05).
       - name: wasm-tools for tests/vl
+        id: ready
         run: echo "VL_WASM_TOOLS=$HOME/.local/bin/wasm-tools" >> "$GITHUB_ENV"
 
       # The `vl test` suite (tests/vl/*.test.vl) on the proven seed. scripts/vl-test.sh also
       # fails an empty walk, a missing summary or zero passed, which `vl test` reads as green.
       - name: vl test suite (tests/vl)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm
 
       # tests/vl-scripts: the suites of the repo's own scripts and ratchets (ports, lint ratchets,
@@ -686,23 +693,26 @@ jobs:
       # tests/vl-scripts/tool_index.test.vl asks which tools this pull request adds; the shallow
       # checkout holds no history, so the base commit is fetched and named for it.
       - name: The pull request's base, for the tool index
-        if: github.event_name == 'pull_request'
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && github.event_name == 'pull_request' }}
         run: |
           git fetch -q --depth=1 origin "${{ github.event.pull_request.base.sha }}"
           echo "TOOL_INDEX_BASE=${{ github.event.pull_request.base.sha }}" >> "$GITHUB_ENV"
 
       - name: vl test suite (tests/vl-scripts)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-scripts
 
       # tests/vl-opt: the `vl test` files that build at `-O`/`-O3`, and the costly per-PR ones
       # (the rep-shadow sweeps), kept apart so tests/vl's CPU cap holds.
       - name: vl test suite (tests/vl-opt)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-opt
 
       # tests/vl-instruments: the instruments' own suites (the filed-witness grader, the
       # emitter-state audit), which re-run a script over the tree; a root of its own so tests/vl
       # and tests/vl-opt stay under their split lines (coordinator ruling, 2026-12-04).
       - name: vl test suite (tests/vl-instruments)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-instruments
 
       # Dogfood: `vl` lints + fmt-checks its own source (`compiler/*.vl` + driver + `std/`),
@@ -715,6 +725,7 @@ jobs:
       # FAILING lint would abort at `timeout` and never write its rc. A leftover rc would
       # make the result step exit 0 on a lint that never ran, hence the `rm`.
       - name: Self-lint (start, concurrent with the steps below)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: |
           rm -f /tmp/lint-self.rc /tmp/lint-self.log
           ( set +e
@@ -724,11 +735,13 @@ jobs:
       # The seed-size RATCHET, on the proven fixpoint (the artifact that ships), so its byte
       # count is the compiler's own codegen of itself. Growth past the bar fails.
       - name: Seed size (ratchet)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: scripts/vl-host/target/release/vl run scripts/seed-size.vl --compiler build/vl-compiler.wasm -- --check
 
       # The late-demand RATCHET: elaboration keys a compile mints after `elabRun` returned,
       # per file, against scripts/late-demands-baseline.txt. A file whose count rises fails.
       - name: Late demands (ratchet)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: scripts/vl-host/target/release/vl run scripts/late-demands.vl --compiler build/vl-compiler.wasm -- --check --seed "$(scripts/fixpoint-seed.sh)"
 
       # The architecture RATCHETS (review P2) and the phase-state census (L5): counts of code the
@@ -737,6 +750,7 @@ jobs:
       # its own base branch (a stacked PR's parent); a push grades its own first parent, so a rise
       # two merged PRs make together reds the commit that made it.
       - name: Architecture ratchets
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
           RATCHET_BASE_REF: ${{ github.base_ref || 'master' }}
         run: |
@@ -745,16 +759,19 @@ jobs:
 
       # No Python: a tracked .py file or a python invocation in a script fails.
       - name: No Python
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: scripts/vl-host/target/release/vl run scripts/no-python.vl
 
       # Lane L7's invariant: no emitter module-scope state goes uncleared between compiles.
       - name: Emitter state (invariant)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: scripts/vl-host/target/release/vl run scripts/emitter-state-audit.vl -- --check
 
       # The capability probes' behavioural half: every witness-backed refusal still refuses
       # with its literal, and no probe traps the compiler, emits a module that does not
       # validate, or runs to the wrong answer (D2301).
       - name: Capability probes (live sites + clause-1 floor)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: |
           scripts/vl-host/target/release/vl run scripts/capability-probes.vl --compiler build/vl-compiler.wasm -- --live-sites --compiler build/vl-compiler.wasm
           scripts/vl-host/target/release/vl run scripts/capability-probes.vl --compiler build/vl-compiler.wasm -- --floor --compiler build/vl-compiler.wasm
@@ -762,11 +779,13 @@ jobs:
       # The kind-ladder ratchet itself rides the self-lint; this re-derives the lint's copy
       # of every closed set from the `export type` that declares it and fails on drift.
       - name: Kind-ladder sets
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: scripts/vl-host/target/release/vl run scripts/ladder-sets.vl --compiler build/vl-compiler.wasm
 
       # The dead-export RATCHET: `unused-function` exempts an exported declaration, which
       # for a tree whose only consumer is itself is a blind spot. Baseline at zero.
       - name: Dead-export budget (ratchet)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: |
           scripts/vl-host/target/release/vl run scripts/dead-exports.vl --compiler build/vl-compiler.wasm -- --out "$RUNNER_TEMP/dead-exports.json"
           scripts/vl-host/target/release/vl check --budget scripts/export-budget-baseline.json --findings "$RUNNER_TEMP/dead-exports.json" --compiler build/vl-compiler.wasm
@@ -774,6 +793,7 @@ jobs:
       # The render-parse RATCHET: `tyToEmitName(` calls and the type-string parsers in the
       # emitter may only fall, so a rep is decided from the checked type.
       - name: Render-parse budget (ratchet)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: |
           scripts/vl-host/target/release/vl run scripts/render-parse-census.vl --compiler build/vl-compiler.wasm -- --out "$RUNNER_TEMP/render-parse.json"
           scripts/vl-host/target/release/vl check --budget scripts/render-parse-budget-baseline.json --findings "$RUNNER_TEMP/render-parse.json" --compiler build/vl-compiler.wasm
@@ -782,12 +802,14 @@ jobs:
       # failing shape the baseline does not name (and on an unsound class in the baseline).
       # About 4 s; gate-only it gated no direct merge.
       - name: Rep-composition fuzz (no new failure)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash scripts/rep-fuzz-check.sh
 
       # The gate's `oracle adoptions` row: the oracle's one checker-sourced fact, each literal
       # binding's adoption verdict (D2996), against the compiler. About 51 s on 4 cores (the cases
       # compile in $VL_JOBS batches), where one serial batch took 85 s.
       - name: Oracle adoption verdicts are fresh
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: node scripts/oracle/oracle.ts cases --check-adoptions
 
       # The gate's `typed generator` row: gen_typed.ts's 600 pinned recursive programs over
@@ -795,21 +817,25 @@ jobs:
       # failing cell scripts/oracle/typed-baseline.txt does not name (only emit refusals are
       # baselined; a wrong value is filed in known/). About 18 CPU-s.
       - name: Typed generator (no new failure)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash scripts/oracle/typed-check.sh --gate
 
       # The gate's `splice scan` row: inventory rows a conflict resolution spliced together.
       - name: Splice scan
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: |
           scripts/vl-host/target/release/vl run scripts/inventory/splice-scan.vl --compiler build/vl-compiler.wasm -- --self-test > /dev/null
           scripts/vl-host/target/release/vl run scripts/inventory/splice-scan.vl --compiler build/vl-compiler.wasm
 
       # The gate's `ir debt` row: AST-backed Rhs kinds and IR miss sites may only fall.
       - name: IR debt (ratchet)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: scripts/vl-host/target/release/vl run scripts/ir-debt.vl --compiler build/vl-compiler.wasm -- --check
 
       # Collect the backgrounded self-lint. Bounded poll: the subshell wraps lint-self.sh
       # in `timeout 420`, so 450 s is a margin over that and a dead subshell fails fast.
       - name: Self-lint (result)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: |
           for _ in $(seq 1 450); do
             [ -f /tmp/lint-self.rc ] && break
@@ -1009,6 +1035,8 @@ jobs:
           restore-keys: |
             deno-${{ runner.os }}-
 
+      # The checks below run once the deps installed, even after an earlier check fails, so one
+      # red never hides the rest; the job still fails on any red.
       - name: Install node deps
         run: npm ci
 
@@ -1115,9 +1143,9 @@ jobs:
   # count no runner can move, so they are not flaky. They run on every heavy pull request too:
   # the scaling-shape programs are also the only check that compiles generics calling each
   # other in a cycle, and #5373 merged a compiler that traps on them and hangs on `fn-flow`
-  # because no PR job ran this file. Each part takes 18–29 s against ci-native's 26–51 s, so
+  # because no PR job ran this file. Each part runs beside the ci-native shards, so
   # it adds no PR wall time, and `timeout-minutes` turns a hang into a red job, not a runner
-  # held for 40 minutes. Two parts, each about as long as a ci-native shard: the scaling-shape
+  # held for 40 minutes. Two parts: the scaling-shape
   # file in halves (`$VL_SCALING_SHARD`, each pair still graded whole inside one job), and
   # plumb-shape (5 s) beside the first half. Four parts paid 9-16 s of setup each for 6-14 s of
   # tests (run 41267459907). `seed` warms the two fuel sidecars once, beside its

@@ -183,13 +183,10 @@ import {
   T,
   TyLit,
   tyChildrenOf,
-  tyHasHole,
-  tyHasInferHole,
   tyIsLitUnionOrLit,
   tyLitMemberTexts,
   tyMayHoldFn,
 } from "./check_types"
-import { tyHasTyVar } from "./tyquery"
 import {
   ATOMIC_SIG_FENCE,
   SIMD_SIG_LOAD,
@@ -473,10 +470,6 @@ import {
   fa32TypeIdx,
   fa64Ty,
   fa64TypeIdx,
-  fbLastHeap,
-  fbLastHeapAt,
-  fbLastHeapBack,
-  fbLastHeapGen,
   fl128Ty,
   fl32Ty,
   fl32TypeIdx,
@@ -779,7 +772,6 @@ import {
   fbF32Const,
   fbF64Const,
   fbFieldMutability,
-  fbFrameTypesReset,
   fbGlobalGet,
   fbGlobalSet,
   fbI32Const,
@@ -1011,15 +1003,18 @@ import {
   userGlobalIdx,
   wasmEmitStateReset,
 } from "./wasmEmit"
-import { i32ListHas, strListHas, ulebWidth } from "./listutil"
+import { i32ListHas, strListHas } from "./listutil"
+import { ulebWidth } from "./wasm_names"
 import { memoCompileReset, memoPassAdvance } from "./memo"
 import { MAP_KEY_F64, MAP_KEY_I64, MAP_KEY_STR } from "./check_ty_rep"
 import { daTopAssignedAt } from "./check_definite"
 import {
+  instHeaderDeclineWhy,
   instHeaderEnter,
   instHeaderLeave,
   instParamPinsNote,
   instShadowReaders,
+  instTyOpen,
   tyAt as instTyAt,
   tyAtInstall,
 } from "./inst_ty"
@@ -1492,10 +1487,6 @@ export function fnFrameLayout(
   uSinkFired = 0
   uSinkCanon = false
   uBoxNewEnd = -1
-  fbLastHeap = -1
-  fbLastHeapAt = -1
-  fbLastHeapGen = -1
-  fbLastHeapBack = false
   tailCallEnd = -1
   tailCallIdx = -1
   tailCallVoid = false
@@ -4829,10 +4820,10 @@ function scanPrintUse() {
       // without this the `ba8`/`bl8` pair is never minted and `struct.new $bl8` names a heap type
       // that does not exist. Matched on the property name alone, deliberately: over-forcing is a pair of unused 3-byte types, under-forcing is invalid wasm.
       if pcallee is Member {
-        // Any `.delete(…)` reserves the map delete family and the i64 array its sequences use
-        // (D2315); matched on the name alone, since over-reserving costs unused helpers and a
-        // miss only forgoes compaction.
-        if pcallee.memProp == "delete" {
+        // Any `.delete(…)` or `.clear()` reserves the map delete family and the i64 array its
+        // sequences use (D2315); matched on the name alone, since over-reserving costs unused
+        // helpers. A walk that clears and then inserts finds the new entries only through them.
+        if pcallee.memProp == "delete" || pcallee.memProp == "clear" {
           mapDeleteNote(pscan)
           // The i64 pair mints on first read (`ia64Ty`).
         }
@@ -6206,7 +6197,6 @@ function armLeadRowOf(c: i32): i32 {
 // its super's, so both carry the id or neither does.
 function buildVidHeaps() {
   vidHeapsReset()
-  fbFrameTypesReset()
   let vi = 0
   while vi < uVarRow.length {
     const r = variantRowOf(vi)
@@ -8227,10 +8217,10 @@ function instShadowTables(n: i32) {
   return 0
 }
 
-// INST B3-2 and I2: builds slot `ci`, instance `fnIx` of a `closed` hole template (`instFamily`) or
-// of a function-free declared one mono copied unrewritten, from its header: the header's IR and
-// frame are the slot's and it is lowered in the header's context (`emitSlotCode`). A header that
-// declines keeps nothing, and the slot builds its clone (a row under `$VL_IR_SHADOW`).
+// INST B3-2b and I2: builds slot `ci`, instance `fnIx` of a keyed hole template or of a declared one
+// mono copied unrewritten, from its header: the header's IR and frame are the slot's and it is
+// lowered in the header's context (`emitSlotCode`). A header that declines keeps nothing, and the
+// slot builds its clone (a row under `$VL_IR_SHADOW`).
 function instHeaderSwitch(fnIx: i32, ci: i32): boolean {
   const tpl = instTemplateOf(fnIx)
   const t = if tpl >= 0 { nodeAt(tpl) } else { null }
@@ -8239,9 +8229,11 @@ function instHeaderSwitch(fnIx: i32, ci: i32): boolean {
   const key = elabKeyAt(fnIx)
   const decl = t.fnTyParams.length > 0
   const pfx = if decl { "inst decl" } else { "inst hole" }
-  const fam = if decl { "" } else { instFamily(t, key) }
-  if fam == "fnvalued" { return false }
-  if decl && !instFnFree(t, key) { return false }
+  const declined = instHeaderDeclineWhy(t, tpl, key, instFnFree(t, key))
+  if declined != "" {
+    irShadowNote(pfx + " " + declined)
+    return false
+  }
   // Mono's clone carries a rewrite the builder does not make yet: the clone builds.
   const shape = if decl { instCloneShape(t.fnBody, inst.fnBody) } else { "" }
   if shape != "" {
@@ -8446,11 +8438,6 @@ function instClosedMembers(t: FuncDecl): boolean {
     }
   }
   return true
-}
-
-// Whether type `t` is left open: unread, a hole or a type variable.
-function instTyOpen(t: i32): boolean {
-  return t < 0 || tyHasTyVar(t) || tyHasHole(t) || tyHasInferHole(t)
 }
 
 // The family B3-2 routes hole instance `key` of template `t` by: `fnvalued`, `fnfree` (members on an
