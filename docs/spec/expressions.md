@@ -554,7 +554,7 @@ values are stored in. A target is an operand too, evaluated before what follows 
 
 - a method call's receiver: in `x.f(a)`, `x` before `a`, for the storage operations the compiler
   provides ([E11.4](#e11-4)) as for a declared method;
-- a call's callee expression: in `h.f(a)` or `fs[i](a)`, the function value is read before `a`;
+- a call's callee expression: in `h.f(a)` or `pick()(a)`, the function value is read before `a`;
 - an assignment's place: in `xs[i] = e` or `r.f = e`, the list or record and the index are
   evaluated before `e` ([E7.1](#e7-1); [E7.2](#e7-2) for the compound forms).
 
@@ -626,7 +626,7 @@ print(xs.length)  // prints 1
 > the language"](../../DECISIONS.md#evaluation-order-is-source-order-for-every-expression-list-in-the-language-2026-09-03--d1510-built) (2026-09-03, D1510).
 > Targets as operands (the receiver, the callee expression, the assignment place): coordinator
 > ruling, 2026-12-05 (STACK, step S2c of the stackify plan). Why: D1510 named argument lists but
-> not the receiver, callee or place; E11.2 already makes the receiver position 0, E7.2 the place
+> not the receiver, callee or place; [E11.2](#e11-2) already makes the receiver position 0, [E7.2](#e7-2) the place
 > first, and D3756, D18088 and D18090 took receiver-first as their target, so one rule states the
 > order each position implies. Rust, Kotlin, JavaScript and Python read the receiver and callee
 > first; Go leaves a variable read unordered against calls and OCaml leaves application order
