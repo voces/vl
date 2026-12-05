@@ -227,6 +227,10 @@ print(y)
 
 <a id="n3-4"></a>**N3.4** A chain of `if` and `else if` whose tests leave the tested place no member has no
 path past its last branch. A function may end in such a chain without a final value.
+Writing the last test explicitly, rather than a bare `else`, is the exhaustive spelling: adding a
+member to the union makes the chain fail to compile, where an `else` would silently take the new
+member. No lint discourages it, and a test that narrowing has already decided costs nothing at
+run time (**[planned]**, D18527).
 
 ```vl
 type A = { kind: "a", n: i32 }
@@ -234,6 +238,10 @@ type B = { kind: "b" }
 function f(u: A | B): i32 { return if u is A { u.n } else if u is B { 0 } }
 print(f({ kind: "a", n: 3 })) // prints 3
 ```
+
+> Ruling: coordinator 2026-12-05: no lint against the explicit final test.
+
+> Status: the decided test is still emitted as a tag compare and branch (D18527).
 
 <a id="n3-5"></a>**N3.5** Inside `if k.length > 0` or `while k.length > 0` (also `!= 0`, `>= 1` and
 `0 < k.length`), the first `k.pop()` has the element type, not `T | null`. A second pop, or
