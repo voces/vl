@@ -193,15 +193,27 @@ import { f } from "/abs/x"   // refused: an absolute path is not an import speci
 > Ruling: owner review 2026-06-06, directions 1 and 6, [DECISIONS.md §"The module system's
 > eight decided directions"](../../DECISIONS.md#the-module-systems-eight-decided-directions-owner-review-2026-06-06--modules-design-5). A package registry is deferred; it would be another `scheme:`.
 
-<a id="m3-4"></a>**M3.4** An import is a top-level statement. It binds its names in the whole module,
-including the code above it.
+<a id="m3-4"></a>**M3.4** An import is a top-level statement. It binds its names in the whole module.
+**[planned]** Imports come before every other top-level statement and declaration; an import after
+one is refused, since imports run before the module's own code ([M6.1](#m6-1)), and an import
+placed lower would read as running where it does not. Allowing it later would break nothing.
 
 ```vl
 // file: c.vl
 export function f(): i32 { return 3 }
 // file: main.vl
-print(f())   // prints 3
 import { f } from "./c"
+
+print(f()) // prints 3
+```
+
+```vl
+// file: c.vl
+export function f(): i32 { return 3 }
+// file: main.vl
+print(f())
+// diverges: D18529
+import { f } from "./c" // refused: imports run before the module's code: move this import above the first statement
 ```
 
 ```vl
@@ -209,6 +221,11 @@ function g() {
   import { f } from "./c"   // refused: expected an expression but found IMPORT
 }
 ```
+
+> Ruling: coordinator 2026-12-05 (imports first), after the owner asked "What is the purpose of
+> allowing imports mid-module?".
+
+> Status: an import below other top-level code is accepted today and still runs first (D18529).
 
 <a id="m3-5"></a>**M3.5** An import with an empty list, `import {} from "./c"`, binds nothing and runs the
 module ([M6.1](#m6-1)).
@@ -494,7 +511,8 @@ print(" a ".trim())   // refused: 'trim' is not imported — a free `trim(self: 
 ## <a id="m6"></a>M6. Running a program
 
 <a id="m6-1"></a>**M6.1** Before a module's own top-level code runs, every module it imports has run, each
-once, in the order of the module's import statements. So the entry runs last, and a module
+once, in the order of the module's import statements; an import's position orders it only among
+the other imports, never against the module's own code. So the entry runs last, and a module
 that several modules import runs once, at its first import. A module runs even when its
 importer uses only its functions or types, and even when nothing it imports is used. An
 unused import gets a warning, and `vl check --fix` removes it only from a `std:` module,
