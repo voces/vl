@@ -64,3 +64,43 @@ jobs:
           SHA: ${{ inputs.sha || github.sha }}
           RESULT: ${{ needs.fast.result }}
           URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+  # The self-compile fuel of the commit this run tested, against its nearest recorded first-parent
+  # ancestor, as commit status `self-compile-fuel` and a summary line; a coalesced range that rose
+  # past 0.3% is bisected (scripts/fuel-record.sh). After merge and never a gate: it posts success
+  # whatever it reads (coordinator ruling, 2026-12-05). A dispatched run records its own commit.
+  fuel-record:
+    needs: fast
+    if: ${{ !cancelled() && needs.fast.outputs.seed_key != '' && needs.fast.outputs.bin_key != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha || github.sha }}
+          fetch-depth: 50
+
+      - name: Restore vl-host binary
+        uses: actions/cache/restore@v5
+        with:
+          path: scripts/vl-host/target/release/vl
+          key: ${{ needs.fast.outputs.bin_key }}
+          fail-on-cache-miss: true
+
+      - name: Restore the proven seed
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            build/vl-compiler.wasm
+            build/vl-compiler.wasm.src
+            build/vl-compiler.wasm.optimized
+            build/vl-compiler.fixpoint.wasm
+            ${{ runner.temp }}/vl-seed-cache
+          key: ${{ needs.fast.outputs.seed_key }}
+          fail-on-cache-miss: true
+
+      - name: Record the self-compile fuel
+        run: bash scripts/fuel-record.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
