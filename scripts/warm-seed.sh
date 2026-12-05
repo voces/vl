@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Warm the seed's `.cwasm` sidecars: one per ENGINE CONFIGURATION the host compiles the seed
 # under, so no later `vl` re-JITs it and parallel workers never race to.
+# Kind: seed
 #
 #   scripts/warm-seed.sh [--fuel | --fuel-only] [--stash <dir>] [<seed>]     default seed: build/vl-compiler.wasm
 #

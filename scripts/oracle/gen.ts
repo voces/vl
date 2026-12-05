@@ -1,6 +1,7 @@
 // A generator of well-typed VL programs over the axis scripts/fuzzgen.vl leaves out:
 // arithmetic, mixed widths, casts, constant folding and evaluation order. fuzzgen's payload
 // round-trip needs no oracle; these programs need one, and the oracle is what supplies it.
+// Kind: generator
 //
 //   node scripts/oracle/gen.ts <out-dir> [--seed S] [--count N]
 //

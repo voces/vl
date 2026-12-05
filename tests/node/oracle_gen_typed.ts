@@ -30,3 +30,19 @@ test("gen_typed: every program of the pinned set parses in the oracle", () => {
     }
   }
 });
+
+// The nightly gate's control: a reduced family on a filed key matches its row, and one no rule
+// names matches none, so it reds (minimise_typed.ts --gate).
+test("gen_typed gate: a filed family matches its row and an unfiled one matches none", async () => {
+  const { familyOf, familyRules } = await import("../../scripts/oracle/minimise_typed.ts");
+  const rules = familyRules();
+  const filed = { failure: { cls: "COMPILER-TRAP" as const, msg: "tyAt < tyIsOpenNullHole < noteIfHoleJoin" }, src: "const v = []\n" };
+  const got = familyOf(filed, rules);
+  if (got !== "D18447") throw new Error(`gate control: want D18447 for the noteIfHoleJoin trap, got ${got}`);
+  const fresh = { failure: { cls: "COMPILER-TRAP" as const, msg: "noSuchFunction < neverFiled" }, src: "print(1)\n" };
+  const none = familyOf(fresh, rules);
+  if (none !== null) throw new Error(`gate control: want no family for an unfiled trap site, got ${none}`);
+  const wrong = { failure: { cls: "MISMATCH" as const, msg: "" }, src: "print(1)\n" };
+  const w = familyOf(wrong, rules);
+  if (w !== null) throw new Error(`gate control: want no family for a bare wrong value, got ${w}`);
+});

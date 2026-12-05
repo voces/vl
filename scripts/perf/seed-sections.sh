@@ -3,6 +3,7 @@
 # The seed is JIT/deserialize input for every `vl` process in ci-native, so its
 # size is a per-process cost, not just a download.
 #   scripts/perf/seed-sections.sh [seed.wasm]
+# Kind: report
 set -u
 cd "$(dirname "$0")/../.."
 SEED="${1:-build/vl-compiler.wasm}"
