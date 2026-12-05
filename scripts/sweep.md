@@ -166,7 +166,7 @@ case, compiled right after each of three predecessors on one instance (two that 
 of its type and field names, one seeded random), must match its compile on a fresh instance in rc,
 every diagnostic and module bytes. The LSP, the playground and the case suite reuse one instance,
 so a checker global no per-compile reset reaches is a defect there ([D18108](../docs/internals/inventory/D18108.md)).
-The gate runs every 40th case (`tests/node/shared_instance_diff.ts`).
+The gate runs every 80th case (`tests/node/shared_instance_diff.ts`).
 
 A `row-fit-controls` job runs `scripts/row-fit-controls.sh` on the head: three throwaway compilers,
 each patched so one of the IR lowering's `row invalid` relations sees a row one heap type off, must

@@ -1,7 +1,5 @@
 # Types
 
-Examples run on master `98a4ed71b`, 2026-10-11.
-
 VL is statically and structurally typed. Every value has one type that `vl check`
 knows, and there is no `dynamic` type. Annotations are never required where inference
 can decide.
@@ -143,7 +141,7 @@ print(x)   // prints 0.10000000149011612
 ```
 
 ```vl
-const x: f32 = 16777217   // refused: i32 doesn't fit in f32 — the conversion is lossy
+const x: f32 = 16777217   // refused: constant 16777217 is not exact at f32 — write it as a float literal to round it
 ```
 
 > Ruling: DECISIONS.md §"Types & semantics", "A literal in an f32 context is admitted when
@@ -213,9 +211,10 @@ const k: i32 = c   // refused: constant 2.5 is a float, so i32 cannot hold it
 
 **T2.5** A `let` bound to a literal takes the type of its deliveries and stores: a typed
 parameter, binding, field, element or return it is passed to, and every `x = e` or
-`x += e`. Operands do not retype it. A use widens it only within its kind. A cross-kind
-use converts at that use and leaves the binding's type alone. A store of the other kind is
-refused.
+`x += e`. Operands do not retype it. The literal's spelling fixes its kind (integer or
+float) and its uses choose only its width: a use or a store widens it within its kind
+(`i32` to `i64`, `f32` to `f64`), and a binding never changes kind. A cross-kind use converts
+at that use and leaves the binding's type alone. A store of the other kind is refused.
 
 ```vl
 let n = 1
@@ -228,8 +227,24 @@ let n = 1
 n = 2.5   // refused: cannot assign f64 to i32 — `n` is an integer (from `1`); write `let n = 1.0` to make it a float
 ```
 
-> Ruling: owner 2026-09-29 (B′ + C), same section as T2.4. The owner called this ruling
-> provisional ("for now").
+In a generic body too, a call's pin may widen such a binding within its kind but not change it.
+
+```vl
+function sum(xs) {
+  let t = 0
+  for x in xs { t = t + x }
+  return t
+}
+print(sum([1, 2]))   // prints 3
+print(sum([1.5, 2.5]))   // refused: an integer-spelled binding cannot take f64 — write its literal as a float (`0.0`)
+```
+
+> Ruling: owner 2026-12-05, refining B′: a binding keeps its kind (DECISIONS.md §"A literal
+> binding takes its type from its uses", "A binding keeps its kind": "Kind comes from spelling,
+> width from uses. A binding never changes kind"); applied to generic pins by the coordinator,
+> 2026-12-05 (D16293's cross-kind case), which the owner may overrule. Owner 2026-09-29 (B′ +
+> C), same section as T2.4. The owner had called the 2026-09-29 ruling
+> provisional ("for now"); the 2026-12-05 ruling settles it for `let`.
 
 **T2.6** No implicit conversion loses information. Three numeric conversions happen
 implicitly, at every delivery and in mixed arithmetic: `i32` to `i64`, `i32` to `f64`, and
@@ -398,6 +413,7 @@ print(f(false, 1, 2.5))   // prints 3.5
 ```vl
 function f(c: boolean, a: i64, b: f64): f64 {
   const v = if c { a } else { b }
+  // diverges: D18489
   return v   // refused: expected f64, got i64 | f64 — a member does not convert to f64 exactly; write `x as f64`
 }
 ```
@@ -406,10 +422,9 @@ function f(c: boolean, a: i64, b: f64): f64 {
 > union, and operators dispatch per member" (D3345, D3363). Owner 2026-11-15 (lane O's spec
 > question 3): one literal-adoption rule for every join form.
 
-> Status: the compiler differs by form today, so the first two examples are refused. `if`
-> and list joins keep an integer literal beside `f32` at `i32`, a list keeps a float literal
-> beside `f32` at `f64`, and `if` and lists keep `9000000000` beside `f64` at `i64`. The
-> acceptance grid is `scripts/oracle/join-grid.ts` (4 literals × 4 types × 4 join forms).
+> Status: the refusal of a member that does not convert exactly reads "return type mismatch:
+> expected f64, got i64 | f64", with no contract or fix (D18489). The acceptance grid is
+> `scripts/oracle/join-grid.ts` (4 literals × 4 types × 4 join forms).
 
 ## T4. Records
 
@@ -588,7 +603,9 @@ print(x)   // refused: `x` is used before it is assigned
 
 **T6.1** `T[]` is a growable list of `T`. `xs[i]` with `i` out of range traps. A list
 literal takes its element type from its elements or its context. An empty literal with
-neither is refused.
+neither takes its element type from what is written to it. While nothing written to it fixes
+one, its element type is open (shown `never[]`), and it fits every `is T[]`. Accepting the
+unwritten empty literal is one-way: refusing it later would break `const xs = []`.
 
 ```vl
 const xs = [1, 2]
@@ -597,8 +614,20 @@ print(xs.length)   // prints 3
 ```
 
 ```vl
-const xs = []   // refused: cannot infer a type for 'xs' — an empty array literal has no element type
+const xs = []
+print(xs.length)   // prints 0
 ```
+
+```vl
+const xs = []
+xs.push(1)
+xs.push("a")   // refused: push: cannot add string to i32[]
+```
+
+> Ruling: owner 2026-11-18, DECISIONS.md §"No default type: an empty container's element is
+> inferred from its uses" (D4961); DECISIONS.md §"A collection whose element nothing writes fits every `is T[]`"
+> (D16047) and §"An empty list nothing writes answers `is` by an open mark" (coordinator,
+> 2026-12-04, D18397).
 
 > `[null]` with no destination that names its element type is a check error: "a list of only
 > `null` has no element type; annotate it" (D1832, ruled 2026-10-12, open-rulings.md §D1832).
