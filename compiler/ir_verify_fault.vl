@@ -1,0 +1,67 @@
+// The verifier's fault-injection control (`$VL_TEST_FAULT=verify-move=<k>`, tests only): before a
+// built function is verified, one move of class `k` is made wrong in each function that has one,
+// so rule 2 must refuse it: 1 a returned value, 2 a direct call's argument, 3 a global store's
+// source, each swapped for a variable of another rep, so only the move is wrong.
+import { IrFn, OVar, Opnd, RCall, SGlobalSet, SLet, SReturn } from "./ir"
+
+// Makes the first move of class `k` in `f` wrong, where `f` has one and a variable of another rep.
+export function irVerifyFault(f: IrFn, k: i32) {
+  let i = 0
+  while i < f.irNodes.length {
+    if faultAt(f, i, k) { return 0 }
+    i = i + 1
+  }
+  return 0
+}
+
+// Whether node `i` holds a move of class `k`, now made wrong.
+function faultAt(f: IrFn, i: i32, k: i32): boolean {
+  const n = f.irNodes[i]
+  if k == 2 && n is SLet {
+    const r = n.lRhs
+    return r is RCall && swapFirst(f, r.caArgs)
+  }
+  if k == 1 && n is SReturn && n.rtHas {
+    const w = otherVar(f, n.rtV)
+    if w < 0 { return false }
+    const nr: SReturn = { rtHas: true, rtV: { ov: w } }
+    f.irNodes[i] = nr
+    return true
+  }
+  if k == 3 && n is SGlobalSet {
+    const w = otherVar(f, n.gsSrc)
+    if w < 0 { return false }
+    const ng: SGlobalSet = { gsSym: n.gsSym, gsSrc: { ov: w } }
+    f.irNodes[i] = ng
+    return true
+  }
+  return false
+}
+
+// Swaps the first of operands `os` a variable of another rep can replace.
+function swapFirst(f: IrFn, os: Opnd[]): boolean {
+  let j = 0
+  while j < os.length {
+    const w = otherVar(f, os[j])
+    if w >= 0 {
+      const o: Opnd = { ov: w }
+      os[j] = o
+      return true
+    }
+    j = j + 1
+  }
+  return false
+}
+
+// A parameter or local of another rep than variable operand `o`'s, else -1.
+function otherVar(f: IrFn, o: Opnd): i32 {
+  if !(o is OVar) || o.ov < 0 || o.ov >= f.irVars.length { return -1 }
+  const r = f.irVars[o.ov].vRep
+  let v = 0
+  while v < f.irVars.length {
+    const x = f.irVars[v]
+    if x.vKind != "temp" && x.vRep != r { return v }
+    v = v + 1
+  }
+  return -1
+}

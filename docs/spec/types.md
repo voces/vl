@@ -1,7 +1,5 @@
 # Types
 
-Examples run on master `98a4ed71b`, 2026-10-11.
-
 VL is statically and structurally typed. Every value has one type that `vl check`
 knows, and there is no `dynamic` type. Annotations are never required where inference
 can decide.
@@ -116,6 +114,35 @@ print(b + 1)   // refused: operator '+' is not defined for boolean and i32
 > Ruling: owner 2026-09-29 (C), DECISIONS.md §"A `boolean` is never a number; `as`
 > converts it" (D3218).
 
+**T1.7** A `string` is UTF-8 text whose bytes a program cannot change: an index assignment is
+refused. `s.length` is its length in bytes, `s[i]` is the byte at index `i` as an `i32` (out of
+range, it traps),
+`s.slice(a, b)` is the substring of bytes `a` up to `b`, and `s.bytes()` is a fresh `u8[]` of its
+bytes. `s.cpLen()` is its length in code points; `std:str`'s `codePoints` lists them.
+
+```vl
+const s = "héllo"
+print(s.length)   // prints 6
+print(s[1])   // prints 195
+print(s.slice(0, 1))   // prints h
+print(s.cpLen())   // prints 5
+```
+
+```vl
+let s = "abc"
+s[0] = 65   // refused: index assignment on a string: strings are immutable
+```
+
+```vl
+const s = "abc"
+print(s[5])   // traps
+```
+
+Cost: `s.slice(a, b)` shares the string's bytes and copies none; `s.bytes()` copies them.
+
+> Ruling: DECISIONS.md §"Memory, runtime & object model", "A `string` is UTF-8 BYTES behind a
+> slice header, and the surface is BYTE-INDEXED"; coordinator 2026-12-05 (stated in the spec).
+
 ## T2. Literals and inference
 
 **T2.1** An integer literal with no context is `i32`. A decimal literal outside the `i32`
@@ -139,15 +166,28 @@ admitted in a float context only when the float holds it exactly.
 
 ```vl
 const x: f32 = 0.1
-print(x)   // prints 0.10000000149011612
+// diverges: D18496
+print(x)   // prints 0.1
 ```
 
 ```vl
-const x: f32 = 16777217   // refused: i32 doesn't fit in f32 — the conversion is lossy
+const x: f32 = 16777217   // refused: constant 16777217 is not exact at f32 — write it as a float literal to round it
 ```
 
+A float literal at `f32`, written or adopted (`[0.1, x]` with `x: f32`), rounds once to the
+nearest `f32` to its decimal value, never through `f64`.
+
+```vl
+const x: f32 = 1.000000178813934326171874999
+print(x as f64)   // prints 1.0000001192092896
+```
+
+> Status: an `f32` renders through its `f64` widening, so the first example prints
+> `0.10000000149011612` (D18496).
+
 > Ruling: DECISIONS.md §"Types & semantics", "A literal in an f32 context is admitted when
-> f32 holds the best…".
+> f32 holds the best…", reconfirmed by the owner 2026-12-05 ("we should hold the intention
+> regardless").
 
 **T2.3** A hex, binary or octal literal is a bit pattern. In an `i32` context, a pattern
 of 32 bits or fewer is the `i32` with those bits. In an `i64` context it is the
@@ -214,9 +254,10 @@ const k: i32 = c   // refused: constant 2.5 is not a whole number, so i32 cannot
 
 **T2.5** A `let` bound to a literal takes the type of its deliveries and stores: a typed
 parameter, binding, field, element or return it is passed to, and every `x = e` or
-`x += e`. Operands do not retype it. A use widens it only within its kind. A cross-kind
-use converts at that use and leaves the binding's type alone. A store of the other kind is
-refused.
+`x += e`. Operands do not retype it. The literal's spelling fixes its kind (integer or
+float) and its uses choose only its width: a use or a store widens it within its kind
+(`i32` to `i64`, `f32` to `f64`), and a binding never changes kind. A cross-kind use converts
+at that use and leaves the binding's type alone. A store of the other kind is refused.
 
 ```vl
 let n = 1
@@ -226,11 +267,32 @@ print(g(n))   // prints 0.5
 
 ```vl
 let n = 1
-n = 2.5   // refused: cannot assign f64 to i32 — `n` on line 1 has no annotation, so its literal defaulted to `i32`
+// diverges: D18493
+n = 2.5   // refused: `n` is an integer (from `1`); write `let n = 1.0` to make it a float
 ```
 
-> Ruling: owner 2026-09-29 (B′ + C), same section as T2.4. The owner called this ruling
-> provisional ("for now").
+In a generic body too, a call's pin may widen such a binding within its kind but not change it.
+
+```vl
+function sum(xs) {
+  let t = 0
+  for x in xs { t = t + x }
+  return t
+}
+print(sum([1, 2]))   // prints 3
+// diverges: D18493
+print(sum([1.5, 2.5]))   // refused: `t` is an integer (from `0`); write `let t = 0.0`, or declare `sum<T>(xs: T[])` and write `let t: T = 0` to follow the element type
+```
+
+> Status: the compiler joins a float store into the binding: `let n = 1; n = 2.5` prints `2.5`,
+> and `sum([1.5, 2.5])` prints `4` (D18493).
+
+> Ruling: owner 2026-12-05, refining B′: a binding keeps its kind (DECISIONS.md §"A literal
+> binding takes its type from its uses", "A binding keeps its kind": "Kind comes from spelling,
+> width from uses. A binding never changes kind"); applied to generic pins by the coordinator,
+> 2026-12-05 (D16293's cross-kind case), which the owner may overrule. Owner 2026-09-29 (B′ +
+> C), same section as T2.4. The owner had called the 2026-09-29 ruling
+> provisional ("for now"); the 2026-12-05 ruling settles it for `let`.
 
 **T2.6** No implicit conversion loses information. Three numeric conversions happen
 implicitly, at every delivery and in mixed arithmetic: `i32` to `i64`, `i32` to `f64`, and
@@ -373,7 +435,7 @@ print(f(true, 1.5))   // prints 5
 
 ```vl
 function g(x: f32): f32 {
-  const v = [0.1, x]   // f32[]: a float literal adopts f32
+  const v = [0.1, x]   // f32[]: 0.1 adopts f32, rounding once to the nearest f32
   return v[1]
 }
 print(g(2.5))   // prints 2.5
@@ -399,6 +461,7 @@ print(f(false, 1, 2.5))   // prints 3.5
 ```vl
 function f(c: boolean, a: i64, b: f64): f64 {
   const v = if c { a } else { b }
+  // diverges: D18489
   return v   // refused: expected f64, got i64 | f64 — a member does not convert to f64 exactly; write `x as f64`
 }
 ```
@@ -407,10 +470,32 @@ function f(c: boolean, a: i64, b: f64): f64 {
 > union, and operators dispatch per member" (D3345, D3363). Owner 2026-11-15 (lane O's spec
 > question 3): one literal-adoption rule for every join form.
 
-> Status: the compiler differs by form today, so the first two examples are refused. `if`
-> and list joins keep an integer literal beside `f32` at `i32`, a list keeps a float literal
-> beside `f32` at `f64`, and `if` and lists keep `9000000000` beside `f64` at `i64`. The
-> acceptance grid is `scripts/oracle/join-grid.ts` (4 literals × 4 types × 4 join forms).
+> Status: the refusal of a member that does not convert exactly reads "return type mismatch:
+> expected f64, got i64 | f64", with no contract or fix (D18489). The acceptance grid is
+> `scripts/oracle/join-grid.ts` (4 literals × 4 types × 4 join forms).
+
+**T3.7** A literal type, and a literal union of one base, admits exactly its base's
+operators, and the result has the base type. The exception is `==` and `!=` against a literal
+the type cannot hold, which is refused, since the answer is known.
+
+```vl
+type K = "a" | "b"
+const k: K = "a"
+print(k + "x")   // prints ax
+type N = 1 | 2
+const n: N = 2
+print(n * 3)   // prints 6
+```
+
+```vl
+type K = "a" | "b"
+const k: K = "a"
+print(k == "z")   // refused: cannot compare K with "z" — not a member of the union
+```
+
+> Ruling: coordinator 2026-12-05; the exception for string literals is the owner's, DECISIONS.md
+> §"A `const` literal is never compared with a literal it cannot equal" (D2198), extended to
+> numeric literal types by the coordinator, 2026-12-05.
 
 ## T4. Records
 
@@ -495,6 +580,17 @@ const n: N = { x: 1 }
 const w: W = n   // refused: N is not W: they store field `x` differently (`i32` into `f64`), and a record is shared, not copied, so only a fresh record widens
 ```
 
+> Status: an existing record with more fields than the destination is accepted, and takes its own
+> type, so `w.x` below is the `i32` `1` (D18498).
+
+```vl
+// diverges: D18498
+type B = { x: i32, y: i32 }
+type W = { x: f64 }
+const b: B = { x: 1, y: 2 }
+const w: W = b   // refused: B is not W
+```
+
 > Ruling: owner 2026-09-29 ("A, with C eventually"), DECISIONS.md §"Record covariance:
 > only a fresh value widens" (D2996); owner 2026-09-30 (A), D3339.
 
@@ -510,13 +606,44 @@ const a: Animal = c
 print(a.name)   // prints tom
 ```
 
-> Status: an existing value passed to a declared record parameter is accepted. At a binding,
-> a return or an assignment it is accepted only when every dropped field's name sorts after
-> every kept one. Otherwise `vl check` refuses it with "type-valid (structural width
-> subtyping) but not yet supported by codegen" (D4054). Two parameters of one record type
-> that are both handed wider records are refused (D4021), and so is a wider record passed
-> inside a nullable or a list (D4022). A list of the wider record into a `readonly` list of the
-> narrower one is refused the same way (D4050).
+The narrower binding is the record itself, at the record's own type: no copy is made, and a
+declared record parameter is instantiated per concrete record. A slot given records of two
+layouts holds both: it becomes a view, with no spelling, and `is` may narrow it back to its
+concrete record.
+
+Cost: one instance of a function per concrete record type delivered to its record parameter.
+
+> Status: only option A is built: a slot given records of two layouts is refused with "an
+> existing record keeps its own record layout where it is delivered (no copy is made), and `j` is
+> given records of two layouts" (D18544).
+
+```vl
+// diverges: D18544
+type K = { b: i32 }
+type W = { a: i32, b: i32 }
+const w: W = { a: 1, b: 2 }
+let j: K = { b: 0 }
+j = w
+print(j.b)   // prints 2
+```
+
+> Ruling: owner 2026-11-12 (A), DECISIONS.md §"Width subtyping of an existing record: specialize
+> per concrete record" (D4054), and option B, "implicit" (owner 2026-11-12, open-rulings.md
+> §width-view-implicit-or-spelled); owner 2026-11-16 (b), §"Width subtyping reaches nested fields"
+> (D3431).
+
+> Status: a top-level binding that narrows a record inside a nullable passes `vl check` and
+> fails to build (D18497).
+
+```vl
+// diverges: D18497
+type A = { x: i32 }
+type B = { x: i32, y: i32 }
+const b: B = { x: 1, y: 2 }
+const n: B | null = b
+const m: A | null = n
+print(m?.x ?? 0)   // prints 1
+```
 
 **T4.7** A record type may be recursive through a nullable field, a list or a union.
 
@@ -535,8 +662,9 @@ flat type P = { x: f32, y: f32, b: u8 }
 
 ## T5. Nullability
 
-**T5.1** `T | null` is the type of an optional `T`. A member access, call or arithmetic on
-a value whose type admits `null` is refused until a test removes `null` (narrowing.md).
+**T5.1** `T | null` is the type of an optional `T`. Every operator, member access and call on
+a value whose type admits `null` is refused until a test removes `null` (narrowing.md), except
+`==`, `!=`, `===`, `!==`, `??`, `?.`, `is`, and a cast (expressions.md §E8.6).
 
 ```vl
 function len(s: string | null): i32 {
@@ -547,8 +675,18 @@ print(len("abc"))   // prints 3
 ```
 
 ```vl
+type P = { x: i32 }
+function f(p: P | null): i32 { return p?.x ?? 0 }
+print(f(null))       // prints 0
+print(f({ x: 3 }))   // prints 3
+```
+
+```vl
 function len(s: string | null): i32 { return s.length }   // refused: member access '.length' on non-object string | null
 ```
+
+> Status: the refusal names neither `null` nor the fix (narrow with `!= null`, or use `?.` or
+> `??`) (D18545).
 
 **T5.2** `a?.f` is `null` when `a` is `null` and `a.f` otherwise. `a ?? b` is `a` when `a`
 is not `null` and `b` otherwise. `?.` guards `null` only, not other union members.
@@ -589,7 +727,9 @@ print(x)   // refused: `x` is used before it is assigned
 
 **T6.1** `T[]` is a growable list of `T`. `xs[i]` with `i` out of range traps. A list
 literal takes its element type from its elements or its context. An empty literal with
-neither is refused.
+neither takes its element type from what is written to it. While nothing written to it fixes
+one, its element type is open (shown `never[]`), and it fits every `is T[]`. Accepting the
+unwritten empty literal is one-way: refusing it later would break `const xs = []`.
 
 ```vl
 const xs = [1, 2]
@@ -598,8 +738,20 @@ print(xs.length)   // prints 3
 ```
 
 ```vl
-const xs = []   // refused: cannot infer a type for 'xs' — an empty array literal has no element type
+const xs = []
+print(xs.length)   // prints 0
 ```
+
+```vl
+const xs = []
+xs.push(1)
+xs.push("a")   // refused: push: cannot add string to i32[]
+```
+
+> Ruling: owner 2026-11-18, DECISIONS.md §"No default type: an empty container's element is
+> inferred from its uses" (D4961); DECISIONS.md §"A collection whose element nothing writes fits every `is T[]`"
+> (D16047) and §"An empty list nothing writes answers `is` by an open mark" (coordinator,
+> 2026-12-04, D18397).
 
 > `[null]` with no destination that names its element type is a check error: "a list of only
 > `null` has no element type; annotate it" (D1832, ruled 2026-10-12, open-rulings.md §D1832).
@@ -664,7 +816,8 @@ for k, v in m { print(k + "=" + "\{v}") }   // prints a=1, then b=2
 > walking it is defined, and behaves like JS `Map`".
 
 **T7.2** `Set<T>` is a distinct type with `add`, `has` and `delete`. It is not a map to
-`boolean`.
+`boolean`, and it has no index. `==` on two sets compares their members, whatever the order
+they were added in (expressions.md E3.1).
 
 ```vl
 const s = Set<i32>()
@@ -672,15 +825,47 @@ s.add(1)
 print(s.has(1))   // prints true
 ```
 
-**T7.3** A map key or set element may be any type that `==` can compare. Keys compare by
-value, as `==` does.
+```vl
+const s = Set<i32>()
+print(s[0])   // refused: a Set has no index — test membership with `.has(x)`
+```
+
+**T7.3** A map key or set element may be any type `==` accepts: a primitive other than `u8` (a
+storage type, §T1.3), `boolean`, `string`, a record, a list, a map or a set, and `T | null`, when
+each part is itself a key type. A record with a function field is not a key, since `==` refuses
+it (§T8.4); nor are `void`, `never` and `v128`. Keys compare by the key relation: a float key
+(`f32` or `f64`) compares by SameValueZero, so every NaN is one key and `-0.0` finds `0.0`'s entry.
+Every other key compares as `==` does, and a composite key (a record, a list, a map, a set or
+`T | null`) compares component by component by the key relation. A key mutated after insertion is
+lost.
+
+```vl
+const m = Map<f64, i32>()
+m.set(0.0, 1)
+m.set(-0.0, 2)
+print(m.length)   // prints 1
+```
+
+```vl
+const s = Set<f64>()
+s.add(0.0 / 0.0)
+s.add(0.0 / 0.0)
+print(s.length)   // prints 1
+```
+
+```vl
+const m = Map<u8, i32>()   // refused: `u8` is a storage type, not a value type
+```
+
+> Status: `string`, `i32`, `i64` and `f64` keys are built. Any other key type is refused with
+> "A boolean-keyed Map isn't supported yet" or the same sentence for its type (ROADMAP A15,
+> item 2).
 
 > Ruling: DECISIONS.md §"Types & semantics", "Keys: `Map`/`Set` keys are STRUCTURAL, and
-> key-eligible = `==`-comparable".
-
-> Status: only `string`, `i32` and `i64` keys are built. Any other key type is refused with
-> "A f64-keyed Map isn't supported yet" or the same sentence for its type (ROADMAP A15,
-> item 2).
+> key-eligible = `==`-comparable", with its `-0.0` and mutated-key consequences; coordinator
+> 2026-12-02, DECISIONS.md §"`Map`/`Set` keys of type `f64` compare by SameValueZero" (#11302);
+> coordinator 2026-12-05 (`T | null`, `boolean`, record and set keys; `u8` is not a key; the key
+> relation covers `f32` and is compositional for every composite key).
 
 **T7.4** `.length` is an `i32`: a list's element count, a map's entry count, and a set's
 member count. Writing an existing key or adding an existing member does not change it.
@@ -743,11 +928,34 @@ result convert. A closure captures its enclosing bindings by reference.
 > Ruling: DECISIONS.md §"A function value at another function type is adapted where it is
 > delivered" (D3073, D3112).
 
-**T8.4** `==` is not defined on functions. Comparing two function values is refused, and
-the message points at `===`.
+**T8.4** `==` is not defined on functions. It is refused exactly when both operands can hold a
+function in the same position: the values themselves, a union arm, a nullable's inner type, a
+record field, a list element or a map's value. The message points at `===`. `u == 5` and `cb == null` stay legal.
 
-> Status: not built. `f == g` on functions runs today and compares references (ROADMAP A15,
-> item 1).
+```vl
+const f = (x: i32): i32 => x + 1
+const g = (x: i32): i32 => x + 2
+print(f == g)   // refused: `==` compares values, and a function has none
+```
+
+```vl
+const f = (x: i32): i32 => x + 1
+const g = (x: i32): i32 => x + 2
+const xs = [f]
+const ys = [g]
+print(xs == ys)   // refused: `==` compares values, and a list of functions has none
+```
+
+```vl
+const f = (x: i32): i32 => x + 1
+const a: ((x: i32) => i32) | null = f
+print(a == null)   // prints false
+print(f === f)     // prints true
+```
+
+> Ruling: owner 2026-09-01, extended 2026-11-14 to every position (D15975), DECISIONS.md
+> §"Types & semantics", "Referential identity is `===`/`!==`"; a map's value, coordinator
+> 2026-12-05, since maps now have `==` (expressions.md §E3.1).
 
 ## T9. Generics
 
