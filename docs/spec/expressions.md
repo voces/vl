@@ -463,22 +463,33 @@ print(f("x"))   // prints -1
 
 A bare `u as T` over a union propagates the remainder. When the value is not a `T`, the enclosing
 function returns the operand itself, so its return type must admit the operand's other members.
-Over a bare type parameter, a miss propagates `null` as [E8.2](#e8-2) says.
+It is for errors as values: a result `T | E` unwraps to its `T` and hands an `E` to the caller,
+as Zig's `try` does. Over a bare type parameter, a miss propagates `null` as [E8.2](#e8-2) says.
 
 ```vl
-function name(u: string | i32): string {
-  const n = u as i32   // a string returns from name as it is
-  return "#\{n}"
+type ParseError = { msg: string }
+function digit(c: i32): i32 | ParseError {
+  if c >= 48 && c <= 57 { return c - 48 }
+  return { msg: "not a digit" }
 }
-print(name(7))     // prints #7
-print(name("x"))   // prints x
+function twoDigits(a: i32, b: i32): i32 | ParseError {
+  const x = digit(a) as i32   // a ParseError returns from twoDigits as it is
+  const y = digit(b) as i32
+  return x * 10 + y
+}
+const ok = twoDigits(52, 50)
+if ok is i32 { print(ok) }        // prints 42
+const bad = twoDigits(52, 120)
+if bad is ParseError { print(bad.msg) }   // prints not a digit
 ```
 
-> Ruling: owner 2026-09-02, [DECISIONS.md §"Numeric `as` to an INTEGER target is exact-or-fail
+> Ruling: owner 2026-07-26, `docs/error-handling-design.md` §"The `as` trio" (errors as values;
+> Zig's `try`, generalised); owner 2026-09-02, [DECISIONS.md §"Numeric `as` to an INTEGER target is exact-or-fail
 > under the trio; a float target rounds; nothing ships in std"](../../DECISIONS.md#numeric-as-to-an-integer-target-is-exact-or-fail-under-the-trio-a-float-target-rounds-nothing-ships-in-std-owner-2026-09-02) ("the same place a union `as`
 > puts its remainder").
 
-<a id="e8-7"></a>**E8.7** `as` converts numbers only. Any other operand is refused.
+<a id="e8-7"></a>**E8.7** Outside a union ([E8.6](#e8-6)), `as` converts numbers only: a non-union operand that is not a
+number is refused.
 
 ```vl
 const s = "3"
@@ -565,8 +576,8 @@ print(box(3, h: 2))      // prints 32
 print(box(w: 3, 2))      // prints 32
 ```
 
-> Ruling: Q8, committee ruling, 2026-10-11, [DECISIONS.md §"A positional
-> argument lands at its written index"](../../DECISIONS.md#a-positional-argument-lands-at-its-written-index-q8-committee-ruling-2026-10-11).
+> Ruling: Q8, coordinator ruling, 2026-10-11, [DECISIONS.md §"A positional
+> argument lands at its written index"](../../DECISIONS.md#a-positional-argument-lands-at-its-written-index-q8-coordinator-ruling-2026-10-11).
 
 > Status: `box(h: 3, 2)` and `box(3, w: 2)` pass `vl check` and print 23, binding the
 > positional argument to a later parameter (D4061).

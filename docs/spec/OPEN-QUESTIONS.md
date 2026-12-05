@@ -335,13 +335,13 @@ exactness rule still refuses every literal that has a fraction.
 
 Raised by [expressions.md §E11.2](expressions.md#e11-2).
 
-**Resolved 2026-10-11: (b), amended** — a committee ruling, 2–1. A
+**Resolved 2026-10-11: (b), amended** — a coordinator ruling (a committee, 2–1). A
 positional argument may follow named ones only when every named argument before it sits in
 its own parameter position (Kotlin 1.4). Naming a parameter that a positional argument
 already filled is refused ("given twice"). The method-call receiver counts as position 0.
 A positional argument always lands at its written index. (a) was not chosen because it would
 break 11 diderven calls (`src/craft/recipes.vl`) whose in-position labels (b) also checks.
-[DECISIONS.md §"A positional argument lands at its written index"](../../DECISIONS.md#a-positional-argument-lands-at-its-written-index-q8-committee-ruling-2026-10-11); the checker lags (D4061).
+[DECISIONS.md §"A positional argument lands at its written index"](../../DECISIONS.md#a-positional-argument-lands-at-its-written-index-q8-coordinator-ruling-2026-10-11); the checker lags (D4061).
 The text below is the question as it was put.
 
 **Today.** Named arguments bind first. Positional arguments then fill the parameters that

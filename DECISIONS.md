@@ -10678,7 +10678,7 @@ from U2: `i32 ↔ u32` has no lossless edge.
 Questions U5–U14 of the design doc are not yet ruled. Nothing here is built.
 
 
-## A positional argument lands at its written index (Q8, committee ruling, 2026-10-11)
+## A positional argument lands at its written index (Q8, coordinator ruling, 2026-10-11)
 
 **The rule.** A positional argument may follow named ones only when every named argument
 before it sits in its own parameter position. Naming a parameter that a positional argument
