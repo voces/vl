@@ -48,7 +48,7 @@ follow T7.3; `T | null` follows T5.1 (refused until narrowed, except `==`, `!=` 
 | `x[i]` | `admits(x, "index")` | array, map, string; literal at its base; union if every member | built (replaces `tyBuiltinIndexable`) |
 | `for e in x` | `admits(x, "iter")` | the same | built (replaces the arm's kind test) |
 | `.length`, string methods | the receiver funnel | a literal union is its string | built (the two `.length` literal-union arms deleted) |
-| render | `tplUnionRendersTy` | every member renders | left: a mixed union's render is per-arm dispatch, [`union-arms`](../union-arms/README.md) (D18484) |
+| render | `tplUnionRendersTy` | every member renders | left: a mixed union's render is per-arm dispatch, [`union-arms`](../union-arms/README.md) |
 | `as%` | per member | every integer member wraps | built in #11857; joins `admits` with its next consumer |
 | order | E3.3 | the members' lossless meet | left, with its consumer |
 | `==` | `isEquatable` | eq-plan | ISSUES-8 |
@@ -58,9 +58,9 @@ follow T7.3; `T | null` follows T5.1 (refused until narrowed, except `==`, `!=` 
 cells as it lowers each operation, and each cell has a capability probe
 (`scripts/capability-probes/index-over-mixed-union-of-string-and-list.vl`,
 `for-in-over-mixed-union-of-string-and-list.vl`). Acceptance: the string-literal-union matrix
-(`scripts/capability-probes/matrix/strlit-union-ops.matrix.vl`) runs 82 of 82; D18483, D18487 and
-D18492 run; D18486, D18179 and D18484 are UNION-1's once `lowered` flips; D18147 and D18054 are
-ISSUES-8's and the maps owner's; D18214 is a delivery rule, not an operation.
+(`scripts/capability-probes/matrix/strlit-union-ops.matrix.vl`) runs 82 of 82; the rows filed under
+`Mechanism: op-admission` close as their operations move onto `admits`, the mixed-union ones once
+`lowered` flips; a nullable field widening is a delivery rule, not an operation.
 
 ## Open questions
 
