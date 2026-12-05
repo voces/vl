@@ -41,7 +41,6 @@ Compiler internals, self-hosting, contributor and agent process.
 - [`internals/match-design.md`](internals/match-design.md) — `match` exhaustive value/variant dispatch.
 - [`internals/modules-design.md`](internals/modules-design.md) — module system (`import`/`export`).
 - [`internals/native-modules-design.md`](internals/native-modules-design.md) — module resolution in the native build.
-- [`internals/incremental-build-design.md`](internals/incremental-build-design.md) — build caching.
 - [`internals/std-design.md`](internals/std-design.md) — embedded `.vl` std and the `std:` scheme.
 - [`internals/test-runner-design.md`](internals/test-runner-design.md) — `vl test` design.
 - [`internals/binaryen-transition.md`](internals/binaryen-transition.md) — binaryen's role off V8.

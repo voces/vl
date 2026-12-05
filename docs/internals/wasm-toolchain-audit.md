@@ -155,13 +155,10 @@ heap corruption ([#13321](https://github.com/bytecodealliance/wasmtime/pull/1332
 
 ### 4.1 GC: collector choice + heap knobs
 
-> **Superseded — see [`memory-gc-design.md`](memory-gc-design.md) §4/§6.** The
-> "watch it" below resolved: wasmtime **46** made the **copying** collector the
-> default and gave it an in-Wasm bump-allocation fast path, so the tracing answer
-> to the churn problem shipped. The host now pins wasmtime 47, runs user programs
-> on `Collector::Auto` (tracing) with a `$VL_GC` override, and keeps `Null` for the
-> compiler instance. The measurements are in that doc; the survey below is kept for
-> the `Config` knobs it enumerates.
+> The collector in use is in [`memory-gc-design.md`](memory-gc-design.md) §4/§6: the host
+> pins wasmtime 47, runs user programs on `Collector::Auto` (tracing) with a `$VL_GC`
+> override, and keeps `Null` for the compiler instance. The list below enumerates the
+> `Config` knobs.
 
 - **`Config::collector(Collector)`** ([docs](https://docs.wasmtime.dev/api/wasmtime/enum.Collector.html)):
   - `Collector::DeferredReferenceCounting` (DRC, the default behind `Auto` through wasmtime 45):

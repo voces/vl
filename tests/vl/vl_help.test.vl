@@ -1,0 +1,275 @@
+// `vl`'s self-discovery surface, driven through the binary under test: bare `vl` is a short
+// stderr hint (exit 2, reserved for a REPL), `--help`/`-h`/`help` print the overview to stdout,
+// `help <cmd>` and `<cmd> --help` agree, an unknown command points at `vl --help` and a near
+// miss suggests, `--version` leads with one `vl <version> (host ABI N)` line and names the seed
+// by length and content hash, `vl seed` stdout is the raw seed, `vl run p.vl --help` keeps its
+// exit-2 diagnostic, and a seed that does not load costs help only a remedy line.
+
+import { fail, it } from "std:test"
+import { ProcessOutput, runProgram } from "std:process"
+import { IoError, readFile, writeFile } from "std:fs"
+import { decodeUtf8Lossy } from "std:utf8"
+import { indexOfFrom, split, startsWith } from "std:str"
+import { env, scratchDir, vl, writeIn } from "./support/harness"
+
+// `vl <args>` with `$VL_COMPILER_WASM` replaced by `seed`; the child's output.
+function vlWithSeed(seed: string, args: string[]): ProcessOutput {
+  const argv = ["VL_COMPILER_WASM=" + seed, env("VL_BIN")]
+  for a in args { argv.push(a) }
+  const r = runProgram("env", argv)
+  if r is ProcessOutput { return r }
+  fail("could not start env: " + r.msg)
+}
+
+function has(s: string, n: string): boolean { return indexOfFrom(s, n, 0) >= 0 }
+
+function text(b: u8[]): string { return decodeUtf8Lossy(b) }
+
+function must(what: string, ok: boolean, got: string) {
+  if !ok { fail(what + "\n  got:\n" + got) }
+}
+
+function seedBytes(): u8[] {
+  const b = readFile(env("VL_COMPILER_WASM"))
+  if b is IoError { fail("could not read the seed: " + b.msg) }
+  return b
+}
+
+// The 16 lowercase hex digits of `h`.
+function hex16(h: i64): string {
+  const digits = "0123456789abcdef"
+  let out = ""
+  let i = 15
+  while i >= 0 {
+    const k = ((h >>> ((i * 4) as i64)) & 15) as! i32
+    out = out + digits.slice(k, k + 1)
+    i = i - 1
+  }
+  return out
+}
+
+// Mirrors `seed_hash` in scripts/vl-host/src/main.rs: FNV-1a over `"seed"`, 0, the decimal
+// length, 0, the bytes, 0. Derived from the seed file, not copied from a printed value.
+function seedHash(bytes: u8[]): string {
+  let h = 0xcbf29ce484222325 as% i64
+  const prime = 0x100000001b3 as i64
+  const feed = (b: i32): void => {
+    h = (h ^ (b as i64)) * prime
+  }
+  for c in "seed" { feed(c) }
+  feed(0)
+  for c in "\{bytes.length}" { feed(c) }
+  feed(0)
+  for b in bytes { feed(b) }
+  feed(0)
+  return hex16(h)
+}
+
+// The `seed:` line of a `--version` report, as [byte count, hash].
+function seedLine(out: string): string[] {
+  for l in split(out, "\n") {
+    if startsWith(l, "seed:") {
+      const open = indexOfFrom(l, "(", 0)
+      const rest = l.slice(open + 1, l.length)
+      const parts = split(split(rest, ")")[0], ", ")
+      return [split(parts[0], " ")[0], parts[1]]
+    }
+  }
+  fail("no `seed:` line in:\n" + out)
+}
+
+it("bare `vl` is a short stderr hint, exit 2", () => {
+  const r = vl([])
+  const err = text(r.stderr)
+  if r.code != 2 { fail("want exit 2, got \{r.code}\n" + err) }
+  if text(r.stdout) != "" {
+    fail("bare `vl` printed to stdout:\n" + text(r.stdout))
+  }
+  must("the hint must point at `vl --help`", has(err, "vl --help"), err)
+  const n = split(err, "\n").length - 1
+  if n > 8 { fail("the bare hint should stay short, got \{n} lines:\n" + err) }
+})
+
+it("--help / -h / `vl help` print the overview to stdout, exit 0", () => {
+  for args in [["--help"], ["-h"], ["help"]] {
+    const r = vl(args)
+    if r.code != 0 {
+      fail("vl \{args[0]}: want exit 0, got \{r.code}\n" + text(r.stderr))
+    }
+    if text(r.stderr) != "" {
+      fail("vl \{args[0]} wrote stderr:\n" + text(r.stderr))
+    }
+    for want in ["Usage:", "run", "build", "check", "fmt", "test", "seed", "vl help <command>"] {
+      must(
+        "vl \{args[0]} overview should mention \{want}",
+        has(text(r.stdout), want),
+        text(r.stdout),
+      )
+    }
+  }
+})
+
+it("`vl help <cmd>` and `vl <cmd> --help` agree, stdout, exit 0", () => {
+  for cmd in ["run", "build", "check", "fmt", "test", "seed", "std"] {
+    const a = vl(["help", cmd])
+    const b = vl([cmd, "--help"])
+    if a.code != 0 || b.code != 0 {
+      fail("\{cmd}: want exit 0, got help=\{a.code} --help=\{b.code}")
+    }
+    if text(a.stdout) != text(b.stdout) {
+      fail("`vl help \{cmd}` and `vl \{cmd} --help` should print the same text")
+    }
+    must(
+      "help for \{cmd} should carry a synopsis",
+      has(text(a.stdout), "Usage:") && has(text(a.stdout), "vl " + cmd),
+      text(a.stdout),
+    )
+  }
+})
+
+it("an unknown command exits 2 with a pointer; a near miss suggests", () => {
+  const bad = vl(["frobnicate"])
+  if bad.code != 2 {
+    fail("want exit 2 for an unknown command, got \{bad.code}")
+  }
+  must(
+    "the error must name the offender and point at vl --help",
+    has(text(bad.stderr), "`frobnicate`") && has(text(bad.stderr), "vl --help"),
+    text(bad.stderr),
+  )
+  const typo = vl(["chekc", "x.vl"])
+  must(
+    "`vl chekc` should exit 2 and suggest `check`",
+    typo.code == 2 && has(text(typo.stderr), "check"),
+    text(typo.stderr),
+  )
+})
+
+it(
+  "--version leads with one `vl <version>` line, then names seed and std",
+  () => {
+    const bytes = seedBytes()
+    const want = seedHash(bytes)
+    for flag in ["--version", "-V"] {
+      const r = vl([flag])
+      const out = text(r.stdout)
+      const lines = split(out, "\n")
+      if (
+        r.code != 0
+        || !startsWith(lines[0], "vl ")
+        || !has(lines[0], "(host ABI ")
+      ) {
+        fail(
+          "\{flag}: want a `vl <version> (host ABI N)` first line at exit 0, got \{r.code}:\n"
+            + out,
+        )
+      }
+      for l in ["commit:", "seed:", "std:"] {
+        let seen = false
+        for x in lines {
+          if startsWith(x, l) { seen = true }
+        }
+        if !seen { fail("\{flag} should carry a `\{l}` line, got:\n" + out) }
+      }
+      const got = seedLine(out)
+      if got[0] != "\{bytes.length}" {
+        fail(
+          "the `seed:` byte count disagrees with the seed file (want \{bytes.length}): \{got[0]}",
+        )
+      }
+      if got[1] != want {
+        fail(
+          "the `seed:` hash is not the seed file's own FNV-1a fold (want \{want}): \{got[1]}",
+        )
+      }
+    }
+  },
+)
+
+it("--version's seed hash tells apart two same-length seeds", () => {
+  const original = seedBytes()
+  const mutated: u8[] = []
+  for b in original { mutated.push(b) }
+  mutated[0] = (mutated[0] ^ 255) as% u8
+  const dir = scratchDir("vl-help-seed")
+  const alt = dir + "/vl-compiler.wasm"
+  if writeFile(alt, mutated) is IoError { fail("could not write " + alt) }
+  const r = vlWithSeed(alt, ["--version"])
+  if r.code != 0 { fail("want exit 0, got \{r.code}:\n" + text(r.stderr)) }
+  const got = seedLine(text(r.stdout))
+  if got[0] != "\{original.length}" {
+    fail("the mutated seed changed length, which defeats this test's premise")
+  }
+  const wantMutated = seedHash(mutated)
+  if wantMutated == seedHash(original) {
+    fail("test bug: the one-byte flip did not change the reference hash")
+  }
+  if got[1] != wantMutated {
+    fail("want the MUTATED seed's hash \{wantMutated}, got \{got[1]}")
+  }
+})
+
+it("`vl seed` stdout stays raw wasm bytes, byte-identical to the seed", () => {
+  const r = vl(["seed"])
+  if r.code != 0 {
+    fail(
+      "want exit 0 from `vl seed` to a pipe, got \{r.code}\n" + text(r.stderr),
+    )
+  }
+  const seed = seedBytes()
+  if r.stdout.length != seed.length {
+    fail(
+      "`vl seed` stdout must be exactly the seed: want \{seed.length} bytes, got \{r.stdout.length}",
+    )
+  }
+  let i = 0
+  while i < seed.length {
+    if r.stdout[i] != seed[i] {
+      fail("`vl seed` stdout differs from the seed at byte \{i}")
+    }
+    i = i + 1
+  }
+})
+
+it("`vl run <file> --help` keeps the exit-2 program-args diagnostic", () => {
+  const file = writeIn(scratchDir("vl-help-run"), "probe.vl", "print(1)\n")
+  const r = vl(["run", file, "--help"])
+  if r.code != 2 {
+    fail("want exit 2 (tokens after the file are the program's), got \{r.code}")
+  }
+  must(
+    "the diagnostic should explain `--`",
+    has(text(r.stderr), "after `--`"),
+    text(r.stderr),
+  )
+})
+
+it(
+  "a seed that does not load prints its error, then how to restore one",
+  () => {
+    const broken = writeIn(
+      scratchDir("vl-help-broken"),
+      "broken.wasm",
+      "not a wasm module",
+    )
+    for args in [["--help"], ["help", "run"], ["check", "--help"]] {
+      const r = vlWithSeed(broken, args)
+      const err = text(r.stderr)
+      const lines = split(err, "\n")
+      let last = lines[lines.length - 1]
+      if last == "" && lines.length > 1 { last = lines[lines.length - 2] }
+      must(
+        "vl \{args[0]} on a broken seed: want rc 1, no stdout, the load error then the remedy line; got rc \{r.code}",
+        r.code == 1
+          && text(r.stdout) == ""
+          && has(err, "loading compiler module")
+          && startsWith(
+          last,
+          "vl: the command line is read by the compiler seed, which did not load",
+        )
+          && has(last, "scripts/refresh-compiler.sh"),
+        err,
+      )
+    }
+  },
+)

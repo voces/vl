@@ -1,16 +1,9 @@
-// EVERY FILE THAT EXECUTES EMITTED WASM IS CLASSIFIED (ROADMAP row 28).
+// THE CENSUS OF FILES THAT EXECUTE EMITTED WASM IS DERIVED FROM THE TESTS (ROADMAP row 28).
 //
 // The row asked whether the corpus runner is redundant, and quoted a hand-count that had
-// already gone stale: it said four standalone suites when there were five. `vl_std_process`
-// arrived and nothing noticed, because nothing was counting.
-//
-// So the population is DERIVED by `scripts/wasm-runner-census.vl` and this holds it to a
-// committed classification. A new file that imports `nativeRun` or `casesWasmOracle`, hands
-// wasm to a JS engine itself or through a support module (a `seed host` runs the compiler seed
-// so), fails here until somebody says what it grades and by which compile path — which is the question the row turned out to hinge on, since two suites run
-// corpus cells through the NATIVE `vl build` while the oracle compiles in-process.
-//
-// It runs no emitted wasm of its own: the census reads the tests directory and its own table.
+// already gone stale: nothing was counting. `scripts/wasm-runner-census.vl` derives the
+// population and each file's route (oracle, native runner, JS engine, playground) from the code,
+// with no table to keep; this pins that the derivation still sees the tiers it exists to see.
 //
 // GATING: env-gated (`SELFHOST_NATIVE_ALIGN=1`) AND requires the built binary + seed
 // wasm, like the other native `vl_*` suites, because the census is a VL program.
@@ -45,31 +38,25 @@ const census = async (args: string[] = []): Promise<{ code: number; out: string 
 };
 
 Deno.test({
-  name: "every wasm-executing test file is classified in the census",
+  name: "the census still sees the oracle, the JS-engine tier and the native runner",
   ignore: !ENABLED,
   fn: async () => {
     const { code, out } = await census();
-    if (code !== 0) {
-      throw new Error(
-        "the wasm-runner census has an unclassified or stale entry — add or remove its row in\n" +
-          "scripts/wasm-runner-census.vl's CLASSIFIED table, saying what the suite grades and\n" +
-          "which compile path it uses:\n\n" + out,
-      );
-    }
+    if (code !== 0) throw new Error(`the wasm-runner census exited ${code}:\n${out}`);
     // Pin the derivation itself, so a census that stopped seeing files cannot pass empty.
     const m = out.match(/^files executing wasm: (\d+)$/m);
     if (!m || Number(m[1]) === 0) {
       throw new Error(`want a non-zero "files executing wasm: N" line, got:\n${out}`);
     }
-    // The widened derivation (engine spellings, engine-using support modules) must keep seeing
-    // the files that run the seed itself on a JS engine, and the `node --test` tier.
-    const seed = out.match(/^ {2}seed host\s+(\d+)\s+Deno \d+, Node \d+$/m);
-    if (!seed || Number(seed[1]) === 0) {
-      throw new Error(`want a non-zero "seed host" row, got:\n${out}`);
+    for (const route of ["oracle", "engine", "native"]) {
+      const r = out.match(new RegExp(`^ {2}${route}\\s+(\\d+)\\s+Deno \\d+, Node \\d+$`, "m"));
+      if (!r || Number(r[1]) === 0) {
+        throw new Error(`want a non-zero "${route}" row, got:\n${out}`);
+      }
     }
-    const node = out.match(/^ {2}standalone\s+\d+\s+Deno \d+, Node (\d+)$/m);
+    const node = out.match(/^ {2}engine\s+\d+\s+Deno \d+, Node (\d+)$/m);
     if (!node || Number(node[1]) === 0) {
-      throw new Error(`want standalone files under node --test, got:\n${out}`);
+      throw new Error(`want engine files under node --test, got:\n${out}`);
     }
   },
 });

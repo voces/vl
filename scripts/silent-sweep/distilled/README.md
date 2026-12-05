@@ -181,9 +181,11 @@ the risk was real, since the deciding axis was not in the population at all. Re-
 after each full sweep, and adding every named backward set to `named/`, is what keeps that risk
 falling instead of growing.
 
-## File format — one line per cell, and why it is not a storage question
+## File format — one file per cell, and why it is not a storage question
 
-`baseline.jsonl` and `expected.jsonl` are rewritten by nearly every defect PR, so their
+`baseline.d/` and `expected.d/` hold one `<cell>.json` per cell (the single line below), so two
+PRs that move different cells touch different files and never conflict. They were
+`baseline.d` and `expected.d`, rewritten by nearly every defect PR, so their
 serialisation is a REVIEW and MERGE concern rather than a disk one. Pretty-printed JSON spent
 four lines on each cell: a 207-cell change arrived as an 860-line diff, and a rebase resolved
 cell boundaries wrongly **without saying so** — twice in one day, once silently corrupting the
@@ -199,11 +201,11 @@ census block manifests, and `gradecensus.vl` reads only `manifest.json`'s `expec
 copies that used to sit in `expected.json` and in both `manifest.json` files were written and
 never read back, three times over. They are gone; the census manifests remain the one source.
 
-Provenance for a curated set lives once in `named/sources.json`, keyed by set name, instead of
+Provenance for a curated set lives once in `named/sources.d/<set>.txt`, keyed by set name, instead of
 being repeated verbatim on all 529 curated cells. A cell is curated exactly when its `block` is
 not one of the five census blocks `A`–`E`.
 
-## `expected.jsonl` carries only what is READ, because a stale field reads as live
+## `expected.d` carries only what is READ, because a stale field reads as live
 
 It holds `block` and `represents`, and **every graded cell has a row** — `regress.vl`
 refuses to grade a corpus it cannot describe, in either direction, before it pays for the
@@ -219,19 +221,19 @@ vl run scripts/silent-sweep/distilled/regress.vl -- <seed.wasm> --write-baseline
 vl run scripts/silent-sweep/distilled/index.vl -- --check   # every cell has a row, every row a cell, every set a source
 ```
 
-A set name must already be a key in `named/sources.json`. That is the same rule one level
+A set name must already be a key in `named/sources.d/<set>.txt`. That is the same rule one level
 out: a set nobody described is another confident answer nobody computed.
 
 It used to hold `class` and `msg` too, written from the
 last graded snapshot — and nothing refreshed them when a landing moved the baseline. Measured
-2026-08-29: **1,593 of 3,671 cells (43%) disagreed with `baseline.jsonl`**, and an agent
+2026-08-29: **1,593 of 3,671 cells (43%) disagreed with `baseline.d`**, and an agent
 grading D501 nearly took a verdict off the stale copy.
 
 This is the same failure as the `coords` blob removed in #1988 and it is worse in one respect.
 `coords` was obviously derived data nobody would grade against; `class` and `msg` read as
 authoritative. **A field nothing refreshes will rot, and a rotted field that looks like a
 measurement is more dangerous than no field at all.** Current behaviour lives in
-`baseline.jsonl`, which `--write-baseline` keeps honest.
+`baseline.d`, which `--write-baseline` keeps honest.
 
 The general form is the same rule the `--price` guard and the do-nothing rule state at two
 other levels: an artefact must not be able to give a confident answer it did not compute.

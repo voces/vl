@@ -2,17 +2,22 @@
 
 [Architecture](../README.md) › `records`
 
-**Status:** built
+**Status:** partial
 
-**Invariant.** A record's layout is its name-sorted field row; a wider record stands where a
-narrower one is expected only as a WasmGC prefix subtype of that row or through a reader
-specialised to its own row; a delivery never copies a record, so every alias sees every write.
+**Invariant.** A record's layout is the field row `rowFieldOrder` decides, its lead arm's fields
+first and then by name; a wider record stands where a narrower one is expected only as a WasmGC
+prefix subtype of that row or through a reader specialised to its own row; a delivery never makes
+an observable copy: a record with another alias is never copied, so every alias sees every write,
+and only a fresh value may be copied into the destination's row.
+
+> Why: a fresh value has no other name, so copying it to change its layout cannot be seen; a copy
+> of a shared record would hide one name's writes from the others.
 
 ## How it works
 
 The fact is a struct row: a heap type, a field order and a storage code per field. It is decided
 in the emitter's collect passes from checked record types, and the checker guarantees no delivery
-asks for a copy.
+asks for a copy of a record another name can reach.
 
 1. **One row per record type and storage.** `collectS` (`emit_collect.vl`) fills the struct table
    from declared records, and the shape interner (`emit_shape_intern.vl`) adds rows for inline
@@ -39,8 +44,13 @@ asks for a copy.
 6. **No copy on delivery.** The checker queues every delivery and join that could widen an
    existing record and judges them once per pass (`recRunPending`). An existing record delivered
    where the destination stores a field differently (`fieldStorageEq`) is refused, with the
-   copy-it-yourself fix named; only a fresh literal is built at its destination's row. So every
-   delivery of an existing record moves the same reference.
+   copy-it-yourself fix named; a fresh literal is built at its destination's row, and a fresh call
+   result is copied field by field into the destination's row: at the same field set with
+   different storage by `compiler/check_fit_rules.vl:recSitesLandAt` (its storage test is
+   `compiler/check_fit_rules.vl:recCopyNarrows`), and at another row, width included, by
+   `compiler/ir_build.vl:recFreshConvert`, where `compiler/check_fn_tag.vl:ftValueConvertKind`
+   decides freshness. So every delivery of a record another name can reach moves the same
+   reference.
 7. **The IR.** A record is built by `RMakeRec` at a row. A record variable names its struct row,
    its rep is that row's, and it lives on that row's heap. A `-O` pass may scalar-replace or
    inline a record (`irRecSroa`) only where its identity cannot be observed.
@@ -54,11 +64,13 @@ emission.
 - **Producers** (write the fact): `compiler/emit_collect.vl:collectS` (the struct table),
   `compiler/emit_shape_intern.vl:internShapeDeepTy` (rows for inline and nested records),
   `compiler/emit_arm_lead.vl:rowFieldOrder` (field order),
-  `compiler/emit_sections.vl:buildStructSupers` (prefix supertypes).
+  `compiler/emit_sections.vl:buildStructSupers` (prefix supertypes); for a fresh copy,
+  `compiler/check_fit_rules.vl:recSitesLandAt` and `compiler/check_fn_tag.vl:ftValueConvertKind`.
 - **Readers** (consume it): `compiler/emit_atom_kinds.vl:structIndexOfTy` (a type's row),
   `compiler/emit_shape_intern.vl:recordHeapOfTy` and `compiler/emit_shape_intern.vl:recordHeapSubOf`
   (heap and subtyping), `compiler/ir.vl:RMakeRec` (construction),
-  `compiler/check_ty_relate.vl:fieldStorageEq` (the checker's storage question).
+  `compiler/check_ty_relate.vl:fieldStorageEq` (the checker's storage question),
+  `compiler/ir_build.vl:recFreshConvert` (the copy).
 
 ## Entry points
 
@@ -69,6 +81,8 @@ emission.
 - `compiler/emit_shape_intern.vl:recordHeapSubOf`: whether one record's heap is a declared supertype of another's.
 - `compiler/check_program.vl:recRunPending`: judges every queued record delivery, refusing a widening copy.
 - `compiler/check_ty_relate.vl:fieldStorageEq`: whether two records store every field alike.
+- `compiler/check_fit_rules.vl:recSitesLandAt`: whether a fresh call result's sites may land at
+  another storage of the same fields; `compiler/check_fit_rules.vl:recCopyNarrows` is its storage test.
 
 ## How it is checked
 
@@ -87,10 +101,13 @@ A write through one name of a record that another name for the same record does 
 
 ## Status and gaps
 
-Built: every record has one row, width is a prefix subtype or a per-row specialisation, and no
-delivery copies. The known holes are refusals of programs the design permits, not breaks of the
+Partial: every record has one row, width is a prefix subtype or a per-row specialisation, and no
+delivery copies a record another name can reach, but two producers decide a fresh copy. The known holes are refusals of programs the design permits, not breaks of the
 invariant.
 
+- Legacy: two producers decide a fresh copy, `recSitesLandAt` at check and `ftValueConvertKind`
+  read by `recFreshConvert` at IR build; removed by the built-type step of TOTAL, where one
+  check-time freshness fact feeds both.
 - A storage that would hold records of two layouts (a slot fed two shapes, a join, a map value, a
   capture) is refused until a view rep exists.
 - A wider record in a list element or map value position is not lifted into a union arm.
