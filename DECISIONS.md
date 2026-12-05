@@ -15058,6 +15058,24 @@ the four box-plan arms and `deliveryRetagHas` with its readers.
 
 **Ruled by** the coordinator (2026-12-05). The owner may overrule.
 
+## `skFloorReads` kept over a lowering floor rule (coordinator ruled, 2026-12-05) — STACK
+
+An after-effects value's effects are written above a floor of their own, so stackify spills each
+staged value an effect reads through its written-at-use temps (`skFloorReads`). It does not lower
+the floor to let the effect read that value where it waits on the stack.
+
+- Why: an effect is sometimes a frame. An inlined call opens its body before it reads its staged
+  argument, so the lowered floor still faults there
+  (`tests/cases/eval-order/after-effects-inlined-call-effects-read-staged.vl`).
+- A floor rule would need to know whether the effect opens a frame first: a second copy of the
+  inliner's shape, which is worse than the listed gap.
+- The architecture reviewer proposed the floor rule as the smaller change. It was reasoned, not
+  run; built, it fails clause 1 on the reviewer's own neighbour.
+- `skFloorReads` is a listed gap on `docs/architecture/proposals/stackify.md`, deleted by strict
+  ANF, where each effect is its own `let`.
+
+**Ruled by** the coordinator (2026-12-05), on STACK's evidence from #11839. The owner may overrule.
+
 ## The stackify marks: four marks, a no-local input, and take-order over constants only (coordinator ruled, 2026-12-04 and 2026-12-05) — STACK
 
 The lowering reads one producer's marks (`compiler/ir_stackify.vl:stackifyMarks`) for where each
