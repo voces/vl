@@ -154,6 +154,9 @@ program compiled by the previous seed.
   producers and readers named, the prevented class named, no per-spelling arms, the page edited
   in place. Its calibration is measured in
   [`docs/internals/review-calibration.md`](../internals/review-calibration.md).
+- **Spec coverage.** [`spec-coverage.md`](spec-coverage.md) maps every spec rule to the mechanism
+  that implements it, and names the mechanism each unowned rule should belong to. It is an index
+  page, not a mechanism page, so the list of what a page holds does not apply to it.
 - **Rows.** An inventory row's `Mechanism:` line names one id from the table above (or proposes
   one), so `vl run scripts/inventory/ls.vl -- --status open --by-mechanism` counts the open defects against each
   mechanism. Owners and order are in `ROADMAP.md`.
