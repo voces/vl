@@ -14,9 +14,8 @@ Two writers disagreeing on the type a value was built at, so a delivery converts
 
 ## Interface
 
-- **Producer:** the check's delivery relation, at each adoption site
-  (`compiler/check_rec_fresh.vl:bindDestAnnots`): a fresh binding is built at the one destination
-  type its uses name, written as the node's type, not a stamp beside it.
+- **Producer:** [`assign`](assign.md)'s `deliver` verdict `adopt`: a fresh binding is built at
+  the one destination type its uses name, written as the node's type, not a stamp beside it.
 - **Comparison operands:** `==` and `!=` are a symmetric delivery position; a fresh-literal operand
   adopts the other operand's type, so both reach the compare at one rep.
 - **Readers:** the rep producer (`compiler/emit_rep.vl:repOfTy`), every IR delivery through
