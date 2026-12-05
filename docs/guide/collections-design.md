@@ -48,8 +48,8 @@ with `m[k] = true`, since `.add` is a Set method. A set and a map whose value is
 `` `Map` needs its key and value types — write `Map<K, V>` ``.
 
 **What each operation costs** — its complexity, which is contract, and a measured time — is
-on [the cost page](costs.md), with when `u8[]`, a `Buf`, or `std:idtable`'s `IdTable<V>` (a
-table keyed by small ids you hand out yourself) is the right tool.
+on [the cost page](costs.md), with when `u8[]`, a `Buf`, or a `(V | null)[]` you write yourself
+(a table keyed by small ids you hand out) is the right tool.
 
 A map is an ordinary field type, so the struct glean's VL-033 wanted is:
 

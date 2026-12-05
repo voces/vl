@@ -9358,6 +9358,17 @@ shared id space, deletes 2,000 behind, 32 lookups per insert, `-O`): with a reco
 (11.3–13.7 against 13.4–19.2), because `(i32 | null)[]` boxes every element; the tier-1 niche
 above is what would close that.
 
+**Owner amendment (2026-12-05): `std:idtable` is retired.** The owner: "idtable seems too
+particular to me to be in std when it doesn't really offer anything new". The clause "the dense
+int-keyed table is a named, consumer-chosen type" is withdrawn. The dense table is now a recipe
+on the cost page, a `(V | null)[]` written as user code.
+
+**Consequence for tier 3 (coordinator, 2026-12-05).** A dense mode inside `{[i32]: V}` no
+longer needs `IdTable` to exist. It still needs the `vl run --stats` observable and a trigger
+named in `docs/guide/costs.md`, and every other tier-3 condition still holds. The alternative
+reading, that the condition can no longer be met, was not taken: the recipe offers the same
+representation as user code.
+
 ## A tree of integer literals takes a 64-bit destination's width, and a literal shift count must be below the operand's (2026-09-26) — D2709, D2710
 
 **The rule.** A bare literal already takes its destination's type: `const x: i64 = 5` stores 5
