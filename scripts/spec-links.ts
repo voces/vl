@@ -9,6 +9,8 @@
 // tests/node/spec_examples.ts runs the check.
 //
 // Kind: codemod
+// Siblings: scripts/codemods/label-at.vl rewrites labels in VL source; this one rewrites markdown
+// cross-references in docs/spec, a different input with no shared code.
 
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
