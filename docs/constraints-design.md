@@ -352,16 +352,6 @@ nominality in so a newtype keys apart from its base. It is NOT `canon`/`tyToEmit
 emit-side spelling-dependent renderer CLAUDE.md warns about; that one runs a phase later and
 answers a different question.
 
-**Bounds chain by SUBSUMPTION, not by deferral — the plan's "for free" was half right.** §6
-OQ-3 says bounds chain through nested bounded generics for free. They do at EMIT. They did not
-at CHECK, and the witness is `describe<T: Showable>` relayed through an unbounded `twice<U>`:
-`twice(2.0)` was `vl check`-clean invalid wasm, because the inner call's "instantiation type"
-is still a type variable and deferring it hands the question to a pin that never asks. The
-demand IS knowable there — `U`'s bound either grants what `T`'s bound needs or it does not —
-so it is decided statically, which also puts the error on the declaration that is wrong rather
-than on a caller three modules away. Fixtures: `bound-chains-through-generic.vl` and
-`error-bound-chain-unbounded-relay.vl`.
-
 ### 7.3 Refusals, all with wording
 
 | situation | message |

@@ -648,10 +648,12 @@ type E = NotFound | Denied   // warns: `Denied` is the same type as `NotFound` (
 type NotFound = { msg: string }
 type Denied = { msg: string }
 function f(e: NotFound | Denied): i32 {
-  if e is NotFound { return 1 }   // warns: `is NotFound` also matches `Denied`
+  if e is NotFound {
+    return 1 // warns: `is NotFound` also matches `Denied`
+  }
   return 0
 }
-print(f({ msg: "x" }))
+print(f({ msg: "x" })) // prints 1
 ```
 
 > Why: The warning takes the place of nominal union members: it names the case where a reader
@@ -1675,6 +1677,9 @@ print(f("s"))
 print(f(1))   // refused: argument 1: expected string, got 1
 ```
 
+> Status: the conflict's refusal is the plain argument mismatch; it does not name the use that
+> bound the parameter (D18619).
+
 A parameter a call leaves open, one a union member admits whole (`v: A | i32` called with
 `5`) or one an empty `[]` meets, is `never` at that call: in the result's type, where a member
 that becomes `never` drops, and in the check of the body's return.
@@ -1768,7 +1773,7 @@ print(glen(q)) // prints 1
 ```
 
 > Status: past two such arguments, the refusal says each member "would bind `A` differently",
-> naming no cap.
+> naming no cap (D18619).
 
 > Why: Each member binds the parameter cleanly, so the call means what it means at that member.
 > The dispatch over two arguments is the product of their members, which is why it is capped.
@@ -1796,6 +1801,9 @@ function mid<F>(a1: F, call: (f: F) => i32): i32 {
 function cI32(x: i32): i32 { return x }
 print(mid(cI32, (f) => f("s")))   // refused: argument 1: expected i32, got "s"
 ```
+
+> Status: the refusal does not name `F`, as "`cI32` is passed as `F`, but `mid` calls `F` with
+> `string`" would (D18619).
 
 > Why: A type parameter means one thing on a parameter and on a binding, and [T9.1](#t9-1) checks
 > each call at its own type arguments.
