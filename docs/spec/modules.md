@@ -562,8 +562,10 @@ it. Every module in the cycle may declare functions and types (declarations, not
 that refer to each other freely. No top-level statement or initialiser of a member may reach a
 value binding of another member of the same cycle, directly or through any function it calls;
 such a read is refused, naming the cycle. Naming a declared function without calling it is not a
-read. A call whose callee cannot be resolved statically counts as a read.
-<!-- TODO (coordinator, awaiting the owner): whether a `const` bound to a bare lambda literal gets a declaration's timing. -->
+read. A call whose callee cannot be resolved statically counts as a read. A top-level `const`
+initialised by a bare lambda literal (`const f = (n: i32) => …`) counts as a declaration: naming
+or calling it across the cycle is treated as for a `function`, and what its body reads is still
+followed. Any other initialiser makes a value binding.
 The modules run in [M6.1](#m6-1)'s import order, and since nothing at the top level reads across the
 cycle, only the order of their output can be observed. Widening the rule later to full
 initialisation-order analysis breaks nothing.

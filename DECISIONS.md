@@ -15184,8 +15184,10 @@ replaces the coordinator's (a) of the same day (§"OPEN-QUESTIONS batch 2: four 
 - Naming a declared function without calling it is allowed.
 - A call whose callee cannot be resolved statically (an indirect call) is refused: the
   conservative choice, easy to loosen later.
-- Pending the owner: whether a `const` bound to a bare lambda literal gets a declaration's timing
-  (the coordinator recommends that it does).
+- **A `const` bound to a bare lambda literal gets a declaration's timing (owner ruling,
+  2026-12-05, (a): "I guess a").** Naming or calling it across the cycle is treated as for a
+  `function` declaration, and what its body reads is still checked transitively. Any other
+  initialiser stays a value binding.
 
 Sound by construction, and it can widen to (c) later without breaking a program. Not built
 (D18542); low priority, behind the IR plan.
