@@ -10,6 +10,7 @@ const ROOT = new URL("../../../", import.meta.url);
 
 // Every map-typed field of `IrFn`: written by the builder and the passes, before a unit is kept.
 const MAP_FIELDS = [
+  "irBoxRetagged",
   "irCloFieldRetag",
   "irFactInt",
   "irFactKidTy",
