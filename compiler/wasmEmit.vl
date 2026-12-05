@@ -6,6 +6,7 @@ import {
   mapShapeRow,
   mapShapeSetToMap,
 } from "./map_shapes"
+import { mapShapeAt, mapShapeOfMapAt } from "./emit_plan_map"
 import {
   asGradualScalar,
   irOnceRefSlotAt,
@@ -71,7 +72,7 @@ import {
   nodeTyRecord,
   tyCarrySrcNote,
 } from "./check_node_tys"
-import { keyHasPrefix, parenPeelIx } from "./check_places"
+import { keyHasPrefix } from "./check_places"
 import {
   elabCallHandMemberAt,
   elabCallKeepsRecordAt,
@@ -1597,7 +1598,6 @@ import {
   AtomEqArm,
   AtomEqPlan,
   HoleBox,
-  HoleBoxArm,
   IsArm,
   LIST_ARM_NONNULL,
   LIST_ARM_NULLS,
@@ -7774,7 +7774,7 @@ export function emitNicheReadTail(exprIx: i32, ak: i32, fnIx: i32) {
     fbRefNull(cloStructIdx)
   } else if ak == NICHE_NUL_MAP {
     // A map's niche is its nullable struct, the one the read's consumer is typed against.
-    const mt = mapTypeIdxOf(mapShapeOfExpr(exprIx, fnIx))
+    const mt = mapTypeIdxOf(mapShapeOfMapAt(exprIx, fnIx))
     fbIfRefNul(mt, true)
     fbRefNull(mt)
     fbElse()
@@ -7858,7 +7858,7 @@ function emitPlaceNarrowContainerUnbox(exprIx: i32, fnIx: i32): i32 {
     // `mapShapeOfExpr` answers the mono sentinel -1 for an atom-valued map exactly as the
     // name resolver does, and `mapTypeIdxOf(-1)` is the shared `$mStructIdx` — so the miss
     // and the hit agree here for the same reason they do in `emitMapUnionUnboxRead`.
-    fbRefCast(mapTypeIdxOf(mapShapeOfExpr(exprIx, fnIx)))
+    fbRefCast(mapTypeIdxOf(mapShapeOfMapAt(exprIx, fnIx)))
     return 1
   }
   return 0
@@ -8004,7 +8004,7 @@ function listFitWrapPossible(wrap: i32): boolean {
 export function mapUnionUnboxTail(exprIx: i32, fnIx: i32) {
   boxPayload(BOX_ARM_ANY) // 0xfb 0x02 <box ht> field 1: value (anyref)
   // The arm's map-value slot, the one `mapShapeOfExpr` types this read's consumer against.
-  fbRefCast(mapTypeIdxOf(mapShapeOfExpr(exprIx, fnIx))) // the payload IS the map struct ref
+  fbRefCast(mapTypeIdxOf(mapShapeOfMapAt(exprIx, fnIx))) // the payload IS the map struct ref
   return 0
 }
 
@@ -8106,7 +8106,7 @@ function cloArmBoxHead(unionTy: i32, exprIx: i32, fnIx: i32): i32 {
 // where the arm names none. The shape is member type `memTy`'s where a plan names one (else -1, the
 // node's). The value and the `struct.new` follow (`emitHoleBox`'s `map`).
 function mapArmBoxHead(unionTy: i32, memTy: i32, exprIx: i32, fnIx: i32): i32 {
-  const sh = if memTy >= 0 { mapShapeOfTyPeeled(memTy) } else { mapShapeOfExpr(exprIx, fnIx) }
+  const sh = if memTy >= 0 { mapShapeOfTyPeeled(memTy) } else { mapShapeAt(exprIx, fnIx) }
   const tag = mapBoxTagOf(sh, unionTy, exprIx, fnIx)
   if tag < 0 { return -1 }
   return fbI32Const(tag)
@@ -8289,15 +8289,6 @@ export function holeBoxTyAt(exprIx: i32, fnIx: i32): i32 {
   return boxRecordUnionTyOf(boxRecordTyAt(exprIx, fnIx))
 }
 
-// Whether arm `a`'s head (`holeBoxHead`) is a tag written ahead of a value that follows it, so a
-// value built before the box sits above that tag. `null` and `lit` write no value after theirs.
-export function holeBoxLeads(a: HoleBoxArm): boolean {
-  return match a {
-    "atom" | "atomAsStr" | "atomList" | "rec" | "obj" | "recCopy" | "narrowBox" | "refList" | "armLit" | "map" | "nulMap" | "clo" => true
-    "null" | "lit" | "pass" | "memberBox" | "atomStr" | "nulNiche" | "nulBool" | "mapScalar" | "mapBox" | "retag" | "wideRetag" | "numRebox" | "ladder" => false
-  }
-}
-
 // A box site's arm: a variant index, or one of these for a payload that is no union record arm.
 export const BOX_ARM_NONREC = -1
 export const BOX_ARM_ANY = -2
@@ -8328,7 +8319,7 @@ export function boxPlanSelf(p: HoleBox, exprIx: i32, fnIx: i32): boolean {
       const si = boxPayloadRowOf(exprIx, fnIx)
       si >= 0 && si < sHeapIdx.length && armSelfAtHeap(p.hbKind, sHeapIdx[si])
     }
-    "null" | "pass" | "memberBox" | "atom" | "atomList" | "lit" | "atomStr" | "atomAsStr" | "nulNiche" | "nulBool" | "numRebox" | "narrowBox" | "refList" | "armLit" | "mapScalar" | "mapBox" | "map" | "nulMap" | "clo" | "retag" | "wideRetag" | "ladder" => false
+    "null" | "pass" | "memberBox" | "atom" | "atomList" | "lit" | "atomStr" | "atomAsStr" | "nulNiche" | "nulBool" | "numRebox" | "narrowBox" | "refList" | "armLit" | "mapScalar" | "mapBox" | "map" | "nulMap" | "clo" | "retag" | "wideRetag" | "recRep" | "ladder" => false
   }
 }
 
@@ -8470,9 +8461,7 @@ export function holeBoxHead(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
     "rec" | "obj" | "recCopy" | "narrowBox" => boxHead(p.hbKind, boxPlanSelf(p, exprIx, fnIx))
     "refList" | "armLit" => fbI32Const(p.hbKind)
     "map" => mapArmBoxHead(p.hbKind, p.hbSrc, exprIx, fnIx)
-    "nulMap" => nulMapArmBoxHead(
-      mapBoxTagOf(mapShapeOfExpr(exprIx, fnIx), p.hbKind, exprIx, fnIx),
-    )
+    "nulMap" => nulMapArmBoxHead(mapBoxTagOf(mapShapeAt(exprIx, fnIx), p.hbKind, exprIx, fnIx))
     "clo" => cloArmBoxHead(p.hbKind, exprIx, fnIx)
     "lit" => {
       fbI32Const(scalarTagOfKind(p.hbKind))
@@ -8482,7 +8471,7 @@ export function holeBoxHead(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
     "nulNiche" => if nulNicheBoxSlot() < 0 { -1 } else { 0 }
     "nulBool" => if nulBoolBoxSlot() < 0 { -1 } else { 0 }
     "pass" | "memberBox" | "atomStr" | "mapScalar" | "mapBox" | "retag" | "wideRetag" | "numRebox" => 0
-    "ladder" => emitFail("emitProgram: a box plan with no arm was written")
+    "ladder" | "recRep" => emitFail("emitProgram: a box plan with no arm was written")
   }
 }
 
@@ -8503,7 +8492,7 @@ export function holeBoxTail(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
     "retag" => boxRetagTail(p.hbKind, exprIx, fnIx)
     "mapBox" | "wideRetag" => mapBoxTail(p.hbKind, exprIx, fnIx)
     "nulMap" => nulMapArmBoxTail()
-    "pass" | "memberBox" | "mapScalar" | "numRebox" | "ladder" => 0
+    "pass" | "memberBox" | "mapScalar" | "numRebox" | "ladder" | "recRep" => 0
   }
 }
 
@@ -8541,7 +8530,7 @@ function unionBoxArgGoMapRead(exprIx: i32, fnIx: i32): boolean {
   if boxOperandIsNulNone(exprIx, fnIx) { return false }
   const rd = nodeAt(unwrapParen(exprIx))
   if !(rd is Index) || !exprMap(rd.idxArr, fnIx) { return false }
-  const sh = mapShapeOfExpr(rd.idxArr, fnIx)
+  const sh = mapShapeAt(rd.idxArr, fnIx)
   return sh >= 0 && sh < mvValRep.length && mvValKindAt(sh) == "union"
 }
 
@@ -11701,7 +11690,7 @@ export function arrLitIsForIter(arrIx: i32): boolean {
 // the map struct. The i64-keyed rep has the same five (`mapI64KeyLocal`). `cmKeyKind` picks.
 
 // The current op's map struct heap type / vals wrapper / vals backing.
-function cmMapTy() { return mapTypeIdxOf(cmSlot) }
+export function cmMapTy() { return mapTypeIdxOf(cmSlot) }
 function cmValsWrap() { return mvValsWrapOf(cmSlot) }
 function cmValsBack() { return mvValsBackOf(cmSlot) }
 
@@ -11828,7 +11817,7 @@ function emitMapWalkClone() {
 }
 
 // `local.get` / `local.set` of the current op's mapRef.
-function pushMapRef() {
+export function pushMapRef() {
   fbLocalGet(cmMapRefLocal()) // 0x20 local.get
   return 0
 }
@@ -12029,7 +12018,7 @@ function mapNewCallAt(ix: i32): boolean {
 // -1/-4/-6 the mono map by key, an mv slot >= 0 that value type's map struct, -3 none.
 export function mapNewShapeOf(exprIx: i32, fnIx: i32): i32 {
   const mt = litRepTyAt(exprIx, fnIx)
-  const slot = if mt >= 0 { mapCtorShapeOf(exprIx, mt) } else { mapShapeOfExpr(exprIx, fnIx) }
+  const slot = if mt >= 0 { mapCtorShapeOf(exprIx, mt) } else { mapShapeAt(exprIx, fnIx) }
   return mapShapeSetToMap(slot)
 }
 
@@ -13055,7 +13044,7 @@ export function mapListStep(q: MapListFrame, step: i32) {
 // Whether map receiver `recvIx` is a Set, whose `.values()` are its elements, its keys: for both
 // key reps, which is why the Set sentinel is a pair.
 export function mapValuesAreKeys(recvIx: i32, fnIx: i32): boolean {
-  return mapShapeIsSet(mapShapeOfExpr(recvIx, fnIx))
+  return mapShapeIsSet(mapShapeAt(recvIx, fnIx))
 }
 
 // `emitMapValues`'s frame for map receiver `recvIx`, no Set: the vals list. A mono map's frame is its
@@ -21716,7 +21705,7 @@ function nulNicheHeapOf(obj: i32, payload: i32, fnIx: i32): i32 {
   }
   if exprNulClosure(obj, fnIx) { return cloStructIdx }
   if exprNullableMap(obj, fnIx) {
-    let ms = mapShapeOfExpr(obj, fnIx)
+    let ms = mapShapeAt(obj, fnIx)
     if ms == -3 { ms = mapShapeOfTyPeeled(nodeTyAt(obj, fnIx)) }
     if ms != -3 { return mapTypeIdxOf(ms) }
   }
@@ -22535,15 +22524,19 @@ export function asCastArmOf(exprIx: i32, fnIx: i32): AsCastArm {
   const obj = e.asObj
   if e.asTy == "i64" && zextLoadOf(exprIx, fnIx) >= 0 { return "zextLoad" }
   if e.asTy == "v128" && !exprUnion(obj, fnIx) { return "v128" }
-  if e.asMode == "wrap" { return "wrap" }
+  if e.asMode == "wrap" && !nodeIsNumUnion(obj, fnIx) { return "wrap" }
   // A cast this instance's operand can never hit misses, as the instance's re-check found.
   if asInstMisses(asCastRoot(exprIx), elabKeyAt(fnIx)) { return "instMiss" }
   if asExprLitAtomCast(exprIx, fnIx) { return "litAtom" }
   if asExprNumLitScalarCast(exprIx, fnIx) { return "numLitScalar" }
-  // A numeric union converts at whichever member it holds when no member's conversion fails.
+  // A numeric union converts at whichever member it holds when no member's conversion fails, as
+  // a wrap always does at the integer members the checker admits.
   if numUnionMinted && nodeIsNumUnion(obj, fnIx) {
     const nuTo = njKindOfTy(nodeTyIxOf(exprIx))
-    if nuTo >= 0 && njAsConverts(njMembersOf(obj, fnIx), nuTo) {
+    if (
+      nuTo >= 0
+      && (e.asMode == "wrap" || njAsConverts(njMembersOf(obj, fnIx), nuTo))
+    ) {
       return "numUnion"
     }
   }
@@ -23994,12 +23987,12 @@ function emitTagSetAt(ix: i32, fnIx: i32): i32 {
 // Whether the callee `f` reads a parameter whose recorded type in this function is tagged set
 // `s`, or an element chain off one whose list holds `s`, so its value is a member's id.
 function emitTagParamHolds(f: i32, s: i32): boolean {
-  let r = parenPeelIx(f)
+  let r = unwrapParen(f)
   let chain = false
   let hops = 0
   while r >= 0 && hops < 16 {
     const n = nodeAt(r)
-    if n is Index { r = parenPeelIx(n.idxArr) } else { hops = 16 }
+    if n is Index { r = unwrapParen(n.idxArr) } else { hops = 16 }
     if hops < 16 {
       chain = true
       hops = hops + 1
@@ -32131,7 +32124,7 @@ export function fnValueArmOf(fe: i32, exprIx: i32, stubRhs: i32): FnValueArm {
 // The null (`NULL_OWN_*`) the destination of `null`-typed read `exprIx` holds where its rep's kind,
 // or its struct row, is not the read's storage's, else -1: the storage read is that null.
 export function nullReadDstOwnOf(exprIx: i32, fnIx: i32): i32 {
-  const at = parenPeelIx(exprIx)
+  const at = unwrapParen(exprIx)
   let dst = ctxTyAt(at, fnIx)
   // A respelled read (a shared cell's `c[0]`) takes the destination of the name it respells.
   if dst < 0 { dst = ctxTyAt(nodeSrcOf(at), fnIx) }
@@ -32725,7 +32718,7 @@ function njSlot(code: i32, kind: ListKind, key: i32): i32 {
 }
 
 // Converts the numeric value on the stack from kind `from` to kind `to`: the exact widenings a
-// pair performs and the conversions an infallible `as` names.
+// pair or a box read performs, the conversions an infallible `as` names, and `as%`'s wrap.
 function njConvert(from: i32, to: i32) {
   if from == to { return 0 }
   if to == 4 {
@@ -32739,6 +32732,7 @@ function njConvert(from: i32, to: i32) {
     if from == 4 { return fbF32DemoteF64() }
   }
   if to == 3 && from == 0 { return fbI64ExtendI32S() }
+  if to == 0 && from == 3 { return fbI32WrapI64() }
   return emitFail(
     "emitProgram: a numeric union member has no conversion to this type",
   )
@@ -34460,18 +34454,10 @@ export function optBoxLeafRead(p: OptBoxLeafPlan): i32 {
   if p.obBox == "" {
     boxPayloadAs(p.obFvb) // field 1: the payload anyref
     fbStructGet(p.obFvb, 0)
-    emitScalarWiden(p.obFk, p.obBk)
+    njConvert(p.obFk, p.obBk)
   }
   fbEnd()
   return 0
-}
-
-// The widening `scalarKindWidens` admits, applied to the scalar on the stack.
-function emitScalarWiden(from: i32, to: i32) {
-  if from == to { return 0 }
-  if to == 3 { return fbI64ExtendI32S() }
-  if from == 5 { return fbF64PromoteF32() }
-  return fbF64ConvertI32S()
 }
 
 // After a union-field `??`'s receiver: a box narrowed to one arm (`cast` its heap) unwrapped to
@@ -34836,7 +34822,7 @@ function coalElemOpen(
   fbLocalGet(slot)
   boxPayloadAs(vb) // field 1: the payload anyref
   fbStructGet(vb, 0)
-  emitScalarWiden(ak, k)
+  njConvert(ak, k)
   fbElse()
   return 0
 }

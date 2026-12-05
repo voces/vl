@@ -129,13 +129,12 @@ is correct) and `driver.vl:1032`'s keyword classifier (an LSP highlighting set; 
 highlighted as an identifier, exactly as `new` is — a cosmetic gap shared with the shipped
 precedent, filed not fixed).
 
-### Scope: top-level declarations only
+### Scope: wherever a `type` may be declared
 
-A `flat type` inside a function body is not measured — but neither is a plain `type`. VL's
-declaration pass walks the top-level statement list only, so a nested `type Inside = { … }`
-is `unknown type 'Inside'` on master too. Verified against master's own compiler, both
-spellings. This is inherited scope, not a limitation of `flat`, and widening it is a change
-to where declarations register, not to this feature.
+This section used to say top-level only, because the declaration pass then walked only the
+top-level statements. Declarations in a function body now register, and a `flat type` there is
+measured like one at the top (sizes, offsets and nested inlining checked 2026-12-05; spec
+types.md T4.8).
 
 ### `flat` requires a record body
 
@@ -291,8 +290,11 @@ emits **byte-identical** bytes (§7.2).
 
 This is the ruling that made the feature small, so it is worth stating as one:
 
-**RULING: `flat` ADDS validation and constants; it SUBTRACTS nothing.** A flat type is not
-barred from being a value, a field, an array element, a return type.
+**RULING (superseded in part 2026-12-05, see the note below): `flat` ADDS validation and
+constants; it SUBTRACTS nothing.** A flat type is not
+barred from being a value, a field, an array element, a return type. (Since 2026-12-05 it is
+also identified by its declaration: a permuted twin or a plain record is not delivered to it;
+DECISIONS "Structural identity ignores FIELD ORDER", spec types.md T4.8.)
 
 The alternative — **`flat` marks a layout descriptor that cannot be a value** — is the
 purist reading and was rejected. It would mean a new kind of declaration that four dispatch
@@ -454,11 +456,13 @@ a raw intrinsic at a HAND-COMPUTED one (`base + i * 16 + 8`). Three consecutive 
 constant that is right for row 0 and wrong for the stride cannot pass; then all five scalar
 widths, including the f64 at the straddling offset 4.
 
-### 7.3 Zero cost — byte-identical
+### 7.3 Zero cost — the same size
 
 A program declaring three flat records and using them as ordinary values (literal, parameter,
 return, nested field, array element) and the same program with the three `flat` markers
-DELETED both compile to **635 bytes, `cmp`-identical**, same output. The control is
+DELETED both compile to the same size with the same output. They were `cmp`-identical when this
+was written; they now differ in the type section, where a flat record keeps its declared field
+order. The control is
 `flat`-deleted, not declaration-deleted — the distinction P1.5 had to correct for itself.
 
 ### 7.4 The reject grid — 17 cells, 16 inverted controls clean

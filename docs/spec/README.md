@@ -47,7 +47,7 @@ recorded. That is a `DECISIONS.md` section, a
 section of `docs/internals/open-rulings.md`, or an inventory row `D<id>`
 (`docs/internals/inventory/D<id>.md`).
 
-> Ruling: owner 2026-09-29 (C), DECISIONS.md §"A `boolean` is never a number".
+> Ruling: owner 2026-09-29 (C), [DECISIONS.md §"A `boolean` is never a number"](../../DECISIONS.md#a-boolean-is-never-a-number-as-converts-it-owner-ruling-c-2026-09-29--d3218).
 
 A rule that rests on a guide, a design document or a std convention rather than a ruling
 carries a `Source:` line instead.
@@ -63,7 +63,19 @@ rule. The status line records the gap and does not relax the rule.
 
 **Open questions.** Where the sources are silent or disagree, the chapter writes
 `Open question:` and states what the compiler does today. The question is collected in
-OPEN-QUESTIONS.md with options and a recommendation. The spec does not answer it.
+[OPEN-QUESTIONS.md](OPEN-QUESTIONS.md) with options and a recommendation. The spec does not answer it.
+
+**Purpose.** A construct whose reason to exist is not evident from its meaning gets one sentence
+saying what it is for ("It exists for …"). The sentence is one line of intent, never a design
+argument; the design lives in DECISIONS.md.
+
+**Rule ids and links.** A rule's id (`T4.6`) is stable, and so is its anchor
+(`types.md#t4-6`), which every rule and section carries. Every
+cross-reference is a link: a rule id, a chapter name, and a DECISIONS.md section citation where the
+section has a heading. The spec links only within itself and to DECISIONS.md; documents about the
+compiler link into the spec, not the other way. `node scripts/spec-links.ts` writes the anchors and
+links, and the spec test reds on a duplicate anchor, a link that resolves to nothing, or a rule
+reference left unlinked.
 
 **Sources, in order of authority.** The order is:
 

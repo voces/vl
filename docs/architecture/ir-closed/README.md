@@ -93,6 +93,9 @@ lowering is exhaustive over ops only.
   `compiler/wasmEmit.vl:fieldStoreValueArmOf`; removed by FNREP R4.
 - Legacy: object-literal fields take their arm from `compiler/wasmEmit.vl:structFieldArmOf` (the
   null owner, the holder pick, niche recovery); removed by the object-literal place step of TOTAL.
+- Legacy: the builder's map iteration reads a map's shape through the AST-keyed
+  `compiler/emit_classify.vl:mapShapeOfExpr` (`compiler/ir_build.vl:mapIterRhs`), not the
+  type-keyed `compiler/emit_plan_map.vl:mapShapeAt`; removed by TOTAL step 2.
 - Legacy: per-rep cases in the lowering are `is` tests and calls into legacy writers (work list
   derived in `docs/internals/ir-legacy-tails.md`); removed by the TOTAL ratchets.
 - Both the builder and the lowering keep a decline channel (`compiler/ir_lower.vl:irLMiss`), so an

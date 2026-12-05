@@ -2,6 +2,12 @@
 // operator function), `in`, unary operators, `as` casts and `is` tests.
 
 import { emptyPinListRefuse, emptyPinMapRefuse } from "./check_empty_pin_raise"
+import {
+  explainStore,
+  mismatchData,
+  mismatchErrAt,
+  posPlace,
+} from "./check_mismatch"
 import { sparseGet } from "./sparse_table"
 import { OP_SHIFTFIT } from "./check_leaf_steps"
 import { intLitIsNegated } from "./check_num_lits"
@@ -322,7 +328,7 @@ import {
   noteCmpConstLit,
 } from "./check_match_desugar"
 import { unkTyClash } from "./check_messages"
-import { letAssignMsg, noteU8StoreRhs } from "./check_mismatch_notes"
+import { noteU8StoreRhs } from "./check_mismatch_notes"
 import {
   NAR_KIND_ASG,
   declTyOf,
@@ -415,6 +421,7 @@ import {
   numJoinPrim,
   numLitOwnTy,
   numUnionAsConverts,
+  numUnionMembersOf,
   numUnionOp,
   radixLitTreeAt,
 } from "./check_num_lits"
@@ -443,7 +450,6 @@ import {
   numUnionBinTy,
   opSelfFnKeyFor,
   recContainedIn,
-  recFieldDiffNote,
   sameTypeTestNote,
   substTyDeep,
   subtractTy,
@@ -491,7 +497,6 @@ import {
   recEqFieldWise,
   recEqSide,
   widerNumeric,
-  xrepListPair,
 } from "./check_ty_relate"
 import { nomBaseTyIx, nomErasedTyIx } from "./check_ty_rep"
 import { eqListFieldPath, nomBinMixes } from "./check_type_shape"
@@ -554,7 +559,12 @@ import {
 } from "./check_union_mint"
 import { isWideLitJoin } from "./check_wide_lits"
 import { cwUseInOtherFrame, fnDeclIx } from "./check_write_scan"
-import { identDeclOf, listIsOpenOnly, sidOfNode } from "./symbols"
+import {
+  identDeclOf,
+  listIsOpenOnly,
+  listIsTestNote,
+  sidOfNode,
+} from "./symbols"
 import {
   arrElemValueTy,
   flattenVariantsInto,
@@ -816,8 +826,14 @@ function mapStoreSlotTy(tgt: i32): i32 {
 }
 
 // Raises `msg` as the refusal of index store `n` of `rt` into an empty container whose slot a use
-// fixed (`check_empty_pin.vl`); false where a written type fixed it.
-function emptyPinStoreRefuse(msg: string, n: BinExpr, rt: i32): boolean {
+// fixed (`check_empty_pin.vl`), carrying `data` (its `mismatchData`); false where a written type
+// fixed it.
+function emptyPinStoreRefuse(
+  msg: string,
+  n: BinExpr,
+  rt: i32,
+  data: string,
+): boolean {
   const t = nodeAt(n.binLeft)
   if !(t is Index) { return false }
   let ct = elabLiveTyOf(t.idxArr)
@@ -828,8 +844,8 @@ function emptyPinStoreRefuse(msg: string, n: BinExpr, rt: i32): boolean {
   if ct < 0 || ct >= T.tys.length { return false }
   const c = tyAt(ct)
   return match c {
-    TyMap => emptyPinMapRefuse(msg, n.binRight, c, false, rt, t.idxArr)
-    TyArray => emptyPinListRefuse(msg, n.binRight, c, rt, t.idxArr)
+    TyMap => emptyPinMapRefuse(msg, n.binRight, c, false, rt, t.idxArr, data)
+    TyArray => emptyPinListRefuse(msg, n.binRight, c, rt, t.idxArr, data)
     // No other row is indexed and stored into.
     TyPrim | TyErr | TyObj | TyFunc | TyUnion | TyNullable | TyVar | TyLit | TyNeg => false
   }
@@ -892,9 +908,17 @@ function checkAssignStore(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
     } else {
       nlAsgTgt = n.binLeft
       nlAsgGot = rt
-      const am = letAssignMsg(n.binRight, rt, asgLt, "", -1)
-        + recFieldDiffNote(rt, asgLt)
-      if !emptyPinStoreRefuse(am, n, rt) { tErrWant(am, n.binRight, asgLt) }
+      const am = explainStore(
+        "",
+        posPlace(n.binLeft),
+        -1,
+        n.binRight,
+        rt,
+        asgLt,
+      )
+      if !emptyPinStoreRefuse(am, n, rt, mismatchData(asgLt)) {
+        tErrWant(am, n.binRight, asgLt, mismatchData(asgLt))
+      }
       nlAsgTgt = -1
     }
   } else {
@@ -1445,15 +1469,15 @@ function coalPendContainerRead(x: i32, ty: i32, jt: i32) {
   return recPend(x, ty, jt, x)
 }
 
-// Whether operand `ix` is a list literal, through parentheses.
-function eqOperandIsListLit(ix: i32): boolean {
+// Whether operand `ix` is a list or record literal, through parentheses.
+function eqOperandIsLit(ix: i32): boolean {
   if ix < 0 || ix >= P.nodes.length { return false }
   const n = nodeAt(ix)
-  if n is Paren { return eqOperandIsListLit(n.parInner) }
-  return n is ArrayLit
+  if n is Paren { return eqOperandIsLit(n.parInner) }
+  return n is ArrayLit || n is ObjLit
 }
 
-// Records list literal `lit` (typed `own`) delivered at `other` when it fits it, else at `own`.
+// Records literal `lit` (typed `own`) delivered at `other` when it fits it, else at `own`.
 // The fit is asked quietly first, so a refused one leaves no element recorded at `other`.
 function eqLitDeliver(lit: i32, own: i32, other: i32): i32 {
   if fitsExpr(lit, own, other) && assignableExpr(lit, own, other) {
@@ -1629,6 +1653,18 @@ function checkEqualityBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
       return checkEqualityBinNode(n, ix, nlt, nrt)
     }
   }
+  // A literal operand is delivered at the other operand's type where it fits it, as any typed
+  // delivery is: a record, a list (packed elements included) or a nesting of both (D15091).
+  if lt != rt && !isNullTy(lt) && !isNullTy(rt) {
+    const litR = eqOperandIsLit(n.binRight) && !eqOperandIsLit(n.binLeft)
+    if litR && eqLitDeliver(n.binRight, rt, lt) == 1 {
+      return checkEqualityBinNode(n, ix, lt, lt)
+    }
+    const litL = eqOperandIsLit(n.binLeft) && !eqOperandIsLit(n.binRight)
+    if litL && eqLitDeliver(n.binLeft, lt, rt) == 1 {
+      return checkEqualityBinNode(n, ix, rt, rt)
+    }
+  }
   // A nominal newtype compared with a literal is compatible (`id == 0`) — the literal adopts
   // the brand, as in every other position; the genuine-mix reject already fired above.
   const nomEqLit = nomNameOfTy(lt) != nomNameOfTy(rt)
@@ -1652,12 +1688,6 @@ function checkEqualityBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
   if !eqMutual && !eqDeadByFlow(n, ix, -1, -1, eqMsg) { tErr(eqMsg, ix) }
   // Both `==` gates share one home (`eqRefusals`): structural soundness (field-by-field
   // compare needs every component comparable) and emitter-capability (no compare core exists).
-  // A list literal beside a list stored apart is delivered at the other operand's type where it
-  // fits it, else at its own, and the record says which: the compare reads the rep it is built at (D15091).
-  if xrepListPair(lt, rt) {
-    if eqOperandIsListLit(n.binLeft) { eqLitDeliver(n.binLeft, lt, rt) }
-    if eqOperandIsListLit(n.binRight) { eqLitDeliver(n.binRight, rt, lt) }
-  }
   const eqMsgs: string[] = []
   const eqChan: i32[] = []
   eqRefusals(op, lt, rt, eqMutual, false, eqMsgs, eqChan)
@@ -2810,8 +2840,15 @@ export function checkCastNode(n: AsExpr, ix: i32) {
   // Union-operand `as` is the ruled propagation cast: `x as T` over `x: A|B|...` names the arm
   // wanted, everything else is the error. A nullable operand is a union operand — one arm, no second ladder.
   const argU = castUnionOperandOf(arg)
-  // `as%` picks no arm — it is the wrap cast over two integer widths, so a union operand is
-  // simply not a number and takes the numeric ladder's own refusal below.
+  // `as%` picks no arm: over a numeric union it wraps at whichever member it holds, as `as`
+  // converts there. Wrapping is total on an integer member; a float member is refused as a float is.
+  if n.asMode == "wrap" {
+    const ms = numUnionMembersOf(argU)
+    for m in ms {
+      if wrapCastFloatRefused(m, target, ix) { return TY_ERR }
+    }
+    if ms.length > 0 { return target }
+  }
   if argU >= 0 && n.asMode != "wrap" {
     const argT = tyAt(argU)
     if argT is TyUnion {
@@ -4064,6 +4101,8 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
   crIsObjSet(savedIsObj)
   wsSlotTestNote(ix, objTy, n.isVariant)
   const chkTy = isTypeTy(n.isVariant, ix)
+  // A test of a list type reads the list element fact, so its program is walked for it.
+  if chkTy >= 0 && tySoleListMember(chkTy) >= 0 { listIsTestNote() }
   const chkClash = if chkTy < 0 { unkTyClash } else { "" }
   // A literal set that only overlaps the operand's tests as the overlap (D2205), and a base
   // scalar tests the literal members it is the base of (D3522).
@@ -4282,9 +4321,10 @@ export function resolveOpenElemReads() {
       const dst = oerAsgDst[ix] ?? -1
       const rt = oerOperandTy(e.binRight)
       if dst >= 0 && rt >= 0 && !assignable(rt, dst) {
-        tErr(
-          letAssignMsg(e.binRight, rt, dst, "", -1) + recFieldDiffNote(rt, dst),
+        mismatchErrAt(
+          explainStore("", posPlace(e.binLeft), -1, e.binRight, rt, dst),
           e.binRight,
+          dst,
         )
       }
     } else if e is BinExpr {

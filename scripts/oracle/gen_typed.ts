@@ -451,16 +451,19 @@ export class Gen {
         if (t.fs.some(([, f]) => hasFn(f))) this.tag("holder:field");
         return ex(t, [...parts, " }"], lf);
       }
-      case "fn": return this.lambda(sc, t, fuel);
+      case "fn": return this.lambda(sc, t, fuel, expect);
     }
   }
 
-  // A lambda of `t`: an expression body, or a block body that may write what it captures.
-  lambda(sc: Scope, t: Ty & { k: "fn" }, fuel: number): Ex {
+  // A lambda of `t`: an expression body, or a block body that may write what it captures. Its
+  // parameters may be unannotated, typed by the destination (`expect`) or else by the body and uses.
+  lambda(sc: Scope, t: Ty & { k: "fn" }, fuel: number, expect: boolean): Ex {
     if (t.ps.some(hasVar)) throw new NoGen();
     const inner = child(sc, { inLoop: false, inLambda: true, owned: new Set() });
     const outer = new Set(sc.vars.map((v) => v.name));
-    const ps = t.ps.map((p) => { const n = this.fresh("p"); inner.vars.push({ name: n, ty: p, mut: false }); return `${n}: ${tyStr(p)}`; });
+    const bare = t.ps.length > 0 && this.r.chance(expect ? 0.35 : 0.15);
+    if (bare) this.tag(expect ? "fn:lambda-bare-ctx" : "fn:lambda-bare");
+    const ps = t.ps.map((p) => { const n = this.fresh("p"); inner.vars.push({ name: n, ty: p, mut: false }); return bare ? n : `${n}: ${tyStr(p)}`; });
     let parts: Node[];
     if (this.r.chance(0.35) && fuel > 1) {
       const body = this.block(inner, 1 + this.r.int(2), fuel - 1);
