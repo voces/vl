@@ -5,6 +5,23 @@
 // by rep (records by rep and kid, lists and maps by rep, box arms by box and arm rep), so moving a
 // record, list, map or box joins the places of the reps involved, never a place of its own.
 import {
+  PC_KID,
+  PlaceClasses,
+  pcCount,
+  pcFind,
+  pcJoin,
+  pcKeySet,
+  pcKeyed,
+  pcKid,
+  pcKidRoots,
+  pcKidSet,
+  pcKids,
+  pcNew,
+  pcNewPlace,
+  pcPtee,
+  pcPteeSet,
+} from "./place_class"
+import {
   fnrepResultSet,
   fnrepResultTyOf,
   fnrepResultsClear,
@@ -228,7 +245,6 @@ import {
   fnStmtsPosOf,
   fnValUsed,
   fnrepFaultNow,
-  fnrepFaultSet,
   fnrepMintedNote,
   fnrepSwitchOn,
   lvExitLoops,
@@ -309,8 +325,7 @@ function fnrepDevirtNone(_fnPos: i32, _f: IrFn, _id: i32, _callee: i32): i32 {
 }
 
 // Places by key, and the union-find over them: a place is a node, a root is a class. A class's
-// pointee (`ufPtee`, -1 for none) is its cell content's place (plan §2, Steensgaard).
-let placeKey: {[i64]: i32} = Map()
+// pointee (`pcPtee`, -1 for none) is its cell content's place (plan §2, Steensgaard).
 // Directed edges beside the classes: a value at place `eFrom[i]` reaches place `eTo[i]` (a move,
 // or both ways for an alias). `lost` reads what reaches a place along them (plan §5, stage (e)).
 export let eFrom: i32[] = []
@@ -359,12 +374,9 @@ let namesBuilt = false
 // Each `Ident` under `root`, by the declaration it reads, keyed by `keyNN("r", root, decl)`.
 let readsByDecl: {[i64]: i32[]} = Map()
 let readsWalked: {[i32]: boolean} = Map()
-export let ufParent: i32[] = []
-let ufSize: i32[] = []
-let ufPtee: i32[] = []
-// By class root, its container slots: `e` an element, `m` a map value, `f:<name>` a field. A
-// container's slots are its class's, merged when classes merge (Steensgaard's heap).
-let ufKids: {[i32]: {[string]: i32}} = Map()
+// The classes of places (`place_class.vl`); a class root's container slots are `e` an element,
+// `m` a map value, `f:<name>` a field.
+let PC: PlaceClasses = pcNew()
 // Each place's kind (its key's tag: `v` variable, `p` parameter, `r` result, `g` global, `s` env
 // slot, `f` field, `e` element, `m` map value, `a` box arm), and the rep and type its value has.
 export let placeKind: string[] = []
@@ -454,15 +466,11 @@ let parkRep = -1
 let parkPlace = -1
 
 export function irFnrepReset() {
-  placeKey = Map()
   setKids = []
   setFieldWrite = false
   decWhy = Map()
   globalReaders = Map()
-  ufParent = []
-  ufSize = []
-  ufPtee = []
-  ufKids = Map()
+  PC = pcNew()
   placeKind = []
   placeRep = []
   placeTy = []
@@ -569,10 +577,7 @@ export function irFnrepReset() {
 }
 
 function newPlace(): i32 {
-  const p = ufParent.length
-  ufParent.push(p)
-  ufSize.push(1)
-  ufPtee.push(-1)
+  const p = pcNewPlace(PC)
   placeKind.push("")
   placeRep.push(-1)
   placeTy.push(-1)
@@ -590,10 +595,10 @@ function noteShape(p: i32, r: i32, ty: i32) {
 
 // The place for `key`, interned as its own class the first time it is asked for.
 export function placeOf(key: i64): i32 {
-  const got = placeKey[key] ?? -1
+  const got = pcKeyed(PC, key)
   if got >= 0 { return got }
   const p = newPlace()
-  placeKey[key] = p
+  pcKeySet(PC, key, p)
   const kt = keyTag(key)
   if p >= 0 && p < placeKind.length { placeKind[p] = kt }
   if kt == "v" || kt == "p" || kt == "r" { placeUnit[p] = keyA(key) }
@@ -601,68 +606,29 @@ export function placeOf(key: i64): i32 {
 }
 
 // The root of place `p`'s class, halving the path on the way.
-export function find(p: i32): i32 {
-  let x = p
-  while ufParent[x] != x {
-    ufParent[x] = ufParent[ufParent[x]]
-    x = ufParent[x]
-  }
-  return x
-}
+export function find(p: i32): i32 { return pcFind(PC, p) }
 
-// Merges the classes of `a` and `b`, the smaller under the larger, and then their pointees.
+// The number of places made.
+export function placeCount(): i32 { return pcCount(PC) }
+
+// Merges the classes of `a` and `b`, and then their slots and pointees; each pair merged on the
+// way gets its edges both ways, a slot pair's as one storage (`kidMerging`).
 function join(a: i32, b: i32) {
   if a < 0 || b < 0 { return 0 }
   if !kidMerging {
     joinA.push(a)
     joinB.push(b)
   }
-  // Pairs still to merge, in order: a merge of two pointed classes queues their pointees.
-  const ws: i32[] = [a, b]
+  const m: i32[] = []
+  pcJoin(PC, a, b, m)
   let i = 0
-  while i + 1 < ws.length {
-    const ra = find(ws[i])
-    const rb = find(ws[i + 1])
-    i = i + 2
-    if (
-      ra == rb
-      || ra < 0
-      || rb < 0
-      || ra >= ufSize.length
-      || rb >= ufSize.length
-    ) {
-      continue
-    }
-    const big = if ufSize[ra] < ufSize[rb] { rb } else { ra }
-    const small = if big == ra { rb } else { ra }
-    ufParent[small] = big
-    ufSize[big] = ufSize[big] + ufSize[small]
-    const kb = ufKids[big] ?? Map()
-    for kk, q in ufKids[small] ?? Map() {
-      const qb = kb[kk] ?? -1
-      if qb < 0 {
-        kb[kk] = q
-      } else {
-        kidMerging = true
-        edge(qb, q)
-        edge(q, qb)
-        kidMerging = false
-        ws.push(qb)
-        ws.push(q)
-      }
-    }
-    ufKids[big] = kb
-    const pb = ufPtee[big]
-    const ps = ufPtee[small]
-    if pb < 0 {
-      ufPtee[big] = ps
-    } else if ps >= 0 {
-      // Two cells' contents merged are one storage: a value in either reaches the other.
-      edge(pb, ps)
-      edge(ps, pb)
-      ws.push(pb)
-      ws.push(ps)
-    }
+  while i + 2 < m.length {
+    const kid = m[i] == PC_KID
+    if kid { kidMerging = true }
+    edge(m[i + 1], m[i + 2])
+    edge(m[i + 2], m[i + 1])
+    if kid { kidMerging = false }
+    i = i + 3
   }
   return 0
 }
@@ -792,12 +758,9 @@ function alias(a: i32, b: i32) {
 // The place of the content of the cell whose reference is in place `p`'s class.
 function pointeeOf(p: i32): i32 {
   const r = find(p)
-  if r < 0 || r >= ufPtee.length { return -1 }
-  if ufPtee[r] < 0 {
-    const q = newPlace()
-    ufPtee[r] = q
-  }
-  return ufPtee[r]
+  if r < 0 || r >= pcCount(PC) { return -1 }
+  if pcPtee(PC, r) < 0 { pcPteeSet(PC, r, newPlace()) }
+  return pcPtee(PC, r)
 }
 
 export function unkeyed(kind: string) {
@@ -878,13 +841,11 @@ export function isCtr(r: i32): boolean {
 function kidOf(c: i32, k: string): i32 {
   if c < 0 { return -1 }
   const r = find(c)
-  const ks = ufKids[r] ?? Map()
-  const got = ks[k] ?? -1
+  const got = pcKid(PC, r, k)
   if got >= 0 { return got }
   const q = newPlace()
   if q >= 0 && q < placeKind.length { placeKind[q] = kindStr(k[0] - 97) }
-  ks[k] = q
-  ufKids[r] = ks
+  pcKidSet(PC, r, k, q)
   return q
 }
 
@@ -1011,14 +972,14 @@ export function irFnrepSitesDone() {
 export function classKids(p: i32): i32[] {
   const out: i32[] = []
   if p < 0 { return out }
-  for _, q in ufKids[find(p)] ?? Map() { out.push(q) }
+  for _, q in pcKids(PC, find(p)) { out.push(q) }
   return out
 }
 
 // Slot `k` of place `p`'s container class, or -1 when it has none.
 export function classKid(p: i32, k: string): i32 {
   if p < 0 { return -1 }
-  return (ufKids[find(p)] ?? Map())[k] ?? -1
+  return pcKid(PC, find(p), k)
 }
 
 // The container place of global `sym`, or -1.
@@ -1503,8 +1464,7 @@ let fieldKidMemo: {[i64]: string} = Map()
 // stores it alike.
 function joinFieldByRec(c: i32, rec: i32, k: i32) {
   if c < 0 { return 0 }
-  const ks = ufKids[find(c)] ?? Map()
-  const q = ks[fieldKid(rec, k)] ?? -1
+  const q = pcKid(PC, find(c), fieldKid(rec, k))
   // One storage for the layout, not a move: the shadow's site reach does not follow it.
   kidMerging = true
   if q >= 0 { alias(q, placeOf(keyNN("f", rec, k))) }
@@ -2850,7 +2810,7 @@ export function irFnrepDecide(): i32 {
   instGrewByDecide = monoInstFe.length - instAtWalk
   const flip: {[i32]: boolean} = Map()
   let p = 0
-  while p < ufParent.length {
+  while p < pcCount(PC) {
     const r = find(p)
     const kd = placeKind[p]
     const ok = kd == "v"
@@ -2882,7 +2842,7 @@ export function irFnrepDecide(): i32 {
   for q in noInstCall { noInst[find(q)] = true }
   const byDeclined: {[i32]: boolean} = Map()
   let q2 = 0
-  while q2 < ufParent.length {
+  while q2 < pcCount(PC) {
     const u = if q2 < placeUnit.length { placeUnit[q2] } else { -2 }
     if u != -2 && (declinedUnit[u] ?? false) { byDeclined[find(q2)] = true }
     q2 = q2 + 1
@@ -2912,8 +2872,7 @@ export function irFnrepDecide(): i32 {
 }
 
 // The override's switch and its test fault live in `emit_state` (`fnrepFlipOn`, `fnrepFault`),
-// which row registration reads too.
-export function setTestFnrepFault(k: i32) { return fnrepFaultSet(k) }
+// which row registration reads too; `$VL_TEST_FAULT=fnrep=<k>` sets the fault (`test_fault`).
 
 // Whether R2a's override runs in this build.
 export function fnrepFlipOn(): boolean { return fnrepSwitchOn() }
@@ -3041,7 +3000,7 @@ export function irFnrepRetype(): i32 {
   decRetyped = 0
   const placesOf: {[i32]: i32[]} = Map()
   let p = 0
-  while p < ufParent.length {
+  while p < pcCount(PC) {
     const r = find(p)
     if (decRoot[r] ?? -1) >= 0 {
       const ps = placesOf[r] ?? []
@@ -3095,8 +3054,8 @@ export function irFnrepRetype(): i32 {
   // record re-type of a field class.
   const kidHome: {[i32]: i32} = Map()
   const kidName: {[i32]: string} = Map()
-  for kr in ufKids.keys() {
-    const ks = ufKids[kr] ?? Map()
+  for kr in pcKidRoots(PC) {
+    const ks = pcKids(PC, kr)
     for kk in ks.keys() {
       const q0 = ks[kk] ?? -1
       kidHome[q0] = kr
@@ -3105,7 +3064,7 @@ export function irFnrepRetype(): i32 {
   }
   const allOf: {[i32]: i32[]} = Map()
   let pa = 0
-  while pa < ufParent.length {
+  while pa < pcCount(PC) {
     const ra = find(pa)
     const xs = allOf[ra] ?? []
     xs.push(pa)
@@ -3935,7 +3894,7 @@ function annotatedParamIn(ps: i32[], r: i32): boolean {
     let i = 0
     while i < f.fnParams.length {
       const pn = nodeAt(f.fnParams[i])
-      const pq = placeKey[keyNN("p", u, i)] ?? -1
+      const pq = pcKeyed(PC, keyNN("p", u, i))
       if pn is Param && pn.parType >= 0 && pq >= 0 && find(pq) == r {
         return true
       }
@@ -4392,14 +4351,14 @@ export function addAll(to: i32[], from: i32[]): boolean {
 export let sitelessAccesses = 0
 
 // `sts` and `slotIx` are filled with each place's sites and each slot node by "site|name" (its
-// node is `ufParent.length` past its index), for `siteReadMisses`.
+// node is `pcCount(PC)` past its index), for `siteReadMisses`.
 export function reachSites(
   sts: {[i32]: i32[]},
   slotIx: {[string]: i32},
 ): {[i32]: i32[]} {
   sitelessAccesses = 0
   const rel = relevantClasses()
-  const n0 = ufParent.length
+  const n0 = pcCount(PC)
   const adj: {[i32]: i32[]} = Map()
   const adjSeen: {[i64]: boolean} = Map()
   // Both lists hold edge indices in push order, so one pass skips them.
@@ -4786,7 +4745,7 @@ export function relevantClasses(): {[i32]: boolean} {
   const holders: {[i32]: i32[]} = Map()
   const work: i32[] = []
   let p = 0
-  while p < ufParent.length {
+  while p < pcCount(PC) {
     const r = find(p)
     if !(done[r] ?? false) {
       done[r] = true
@@ -4897,7 +4856,7 @@ function rroot(p: i32): i32 {
 function reachRootsBuild() {
   reachRoot = []
   let p = 0
-  while p < ufParent.length {
+  while p < pcCount(PC) {
     reachRoot.push(p)
     p = p + 1
   }
@@ -5065,5 +5024,40 @@ export function axEndAll(
     out.push(slotNode(st, k, kp, slotIx, slotKp, slotK, looseKp, n0, adj, seen))
   }
   if (loose[cc] ?? false) && kp >= 0 { out.push(kp) }
+  return out
+}
+
+// The FNREP branch of `ir_rep.vl:placeRepAt`, its only caller: -1 where the place of `kind` can
+// hold no function value (a field whose rep reaches none), -2 where it can and this branch does
+// not yet serve its class's storage. A type fact, so valid before the decision runs.
+export function irFnrepPlaceStorage(
+  kind: string,
+  row: i32,
+  field: i32,
+  _node: i32,
+  _path: string[],
+  _fnIx: i32,
+): i32 {
+  if kind != "field" && kind != "variantField" { return -2 }
+  const rn = if row >= 0 { repNodeAt(strip(row)) } else { null }
+  if !(rn is RRecord) || field < 0 || field >= rn.rrFields.length { return -1 }
+  const fr = rn.rrFields[field]
+  const fnLike = leafRep(fr)
+    || holdsFn(repTyOf(strip(fr)))
+    || holdsFn(repTyOf(fr))
+  return if fnLike { -2 } else { -1 }
+}
+
+// The record rep and field index of each rep-keyed field place (`keyNN("f", rec, k)`), as pairs,
+// for the shadow's audit of `irFnrepPlaceStorage`.
+export function fieldPlaceKeys(): i32[] {
+  const out: i32[] = []
+  const span = KEY_SPAN as i64
+  for key in PC.pcKey.keys() {
+    if keyTag(key) == "f" {
+      out.push(keyA(key))
+      out.push((key % span) as% i32 - KEY_OFF)
+    }
+  }
   return out
 }

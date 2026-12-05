@@ -4,7 +4,8 @@
 // `pre[lang="vl"] > code`, plain text) and a .vl file view (one `.react-file-line[data-line-number]`
 // per line, TypeScript-coloured through .gitattributes). GitHub navigates without page loads and
 // renders long files lazily, so one MutationObserver rescans; painting is idempotent, keyed on a
-// `span[data-vl-t]` wrapper. Each fence and file also gets an "Open in playground" link.
+// `span[data-vl-t]` wrapper. Each fence and file also gets an "Open in playground" link. A PR
+// diff's .vl lines are painted one line at a time, since a diff shows only fragments of a file.
 
 import { encodeSource } from "../../../playground/src/share.ts";
 import { highlightVl, PLAYGROUND_URL, type Span, VL_EXT, VL_FENCE } from "./vl.ts";
@@ -17,8 +18,11 @@ export type Fence = { code: HTMLElement; source: string };
 /** The .vl file a blob view shows: its URL path, raw text, and spans and text per line. */
 export type Blob = { path: string; src: string; lines: Span[][]; text: string[] };
 
+/** A .vl file in a PR diff: its path, and the code cell of 0-based new-side `line` if shown. */
+export type Diff = { entry: Element; path: string; line: (n: number) => HTMLElement | null };
+
 /** What the extension adds: called after every paint pass with what is on the page now. */
-export type Hooks = { afterPaint?: (fences: Fence[], blob: Blob | null) => void };
+export type Hooks = { afterPaint?: (fences: Fence[], blob: Blob | null, diffs: Diff[]) => void };
 
 const render = (spans: Span[], wrap: HTMLSpanElement): HTMLSpanElement => {
   for (const s of spans) {
@@ -166,6 +170,34 @@ const addBlobLink = (b: Blob) => {
   group.before(a);
 };
 
+// The code cell beside a new-side line number: `td[id$=R<n>]`, in unified and split views alike.
+const newSideCell = (entry: Element, line: number): HTMLElement | null => {
+  const num = entry.querySelector(`td[id$="R${line + 1}"]`);
+  return num?.nextElementSibling?.querySelector<HTMLElement>("span.blob-code-inner") ?? null;
+};
+
+const diffEntries = new WeakMap<Element, Diff>();
+
+const paintDiffs = (): Diff[] => {
+  const out: Diff[] = [];
+  const sel = `copilot-diff-entry[data-file-path$="${VL_EXT}"], div.file[data-tagsearch-path$="${VL_EXT}"]`;
+  for (const entry of document.querySelectorAll(sel)) {
+    // A cell with intra-line change marks (`.x`) keeps GitHub's paint: those marks matter more.
+    for (const cell of entry.querySelectorAll<HTMLElement>("td.blob-code > span.blob-code-inner")) {
+      if (painted(cell) || cell.querySelector(".x")) continue;
+      cell.replaceChildren(render(highlightVl(cell.textContent ?? "")[0] ?? [], marked()));
+    }
+    let d = diffEntries.get(entry);
+    if (!d) {
+      const path = entry.getAttribute("data-file-path") ?? entry.getAttribute("data-tagsearch-path") ?? "";
+      d = { entry, path, line: (n) => newSideCell(entry, n) };
+      diffEntries.set(entry, d);
+    }
+    out.push(d);
+  }
+  return out;
+};
+
 let hooks: Hooks = {};
 let queued = false;
 const schedule = () => {
@@ -175,7 +207,8 @@ const schedule = () => {
     queued = false;
     const fences = paintFences();
     const b = paintBlob();
-    hooks.afterPaint?.(fences, b);
+    const diffs = paintDiffs();
+    hooks.afterPaint?.(fences, b, diffs);
   });
 };
 
