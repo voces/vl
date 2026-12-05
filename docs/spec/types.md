@@ -133,16 +133,25 @@ print(b + 1)   // refused: operator '+' is not defined for boolean and i32
 > Ruling: owner 2026-09-29 (C), [DECISIONS.md §"A `boolean` is never a number; `as`
 > converts it"](../../DECISIONS.md#a-boolean-is-never-a-number-as-converts-it-owner-ruling-c-2026-09-29--d3218) (D3218).
 
-<a id="t1-7"></a>**T1.7** A `string` is immutable UTF-8 text. `s.length` is its length in bytes, `s[i]` is the
-byte at index `i` as an `i32`, `s.slice(a, b)` is the substring of bytes `a` up to `b`, and
-`s.bytes()` is a fresh `u8[]` of its bytes. Code points are `std:str`'s (`codePoints`, `cpLen`).
+<a id="t1-7"></a>**T1.7** A `string` is UTF-8 text whose bytes a program cannot change: an index assignment is
+refused. `s.length` is its length in bytes, `s[i]` is the byte at index `i` as an `i32`,
+`s.slice(a, b)` is the substring of bytes `a` up to `b`, and `s.bytes()` is a fresh `u8[]` of its
+bytes. `s.cpLen()` is its length in code points; `std:str`'s `codePoints` lists them.
 
 ```vl
 const s = "héllo"
 print(s.length)   // prints 6
 print(s[1])   // prints 195
 print(s.slice(0, 1))   // prints h
+print(s.cpLen())   // prints 5
 ```
+
+```vl
+let s = "abc"
+s[0] = 65   // refused: index assignment on a string: strings are immutable
+```
+
+Cost: `s.slice(a, b)` shares the string's bytes and copies none; `s.bytes()` copies them.
 
 > Ruling: [DECISIONS.md §"Memory, runtime & object model"](../../DECISIONS.md#memory-runtime--object-model), "A `string` is UTF-8 BYTES behind a
 > slice header, and the surface is BYTE-INDEXED"; coordinator 2026-12-05 (stated in the spec).
@@ -465,7 +474,8 @@ function f(c: boolean, a: i64, b: f64): f64 {
 > acceptance grid is `scripts/oracle/join-grid.ts` (4 literals × 4 types × 4 join forms).
 
 <a id="t3-7"></a>**T3.7** A literal type, and a literal union of one base, admits exactly its base's
-operators, and the result has the base type.
+operators, and the result has the base type. The exception is `==` and `!=` against a literal
+the type cannot hold, which is refused, since the answer is known.
 
 ```vl
 type K = "a" | "b"
@@ -476,7 +486,14 @@ const n: N = 2
 print(n * 3)   // prints 6
 ```
 
-> Ruling: coordinator 2026-12-05.
+```vl
+type K = "a" | "b"
+const k: K = "a"
+print(k == "z")   // refused: cannot compare K with "z" — not a member of the union
+```
+
+> Ruling: coordinator 2026-12-05; the exception is the owner's, [DECISIONS.md §"A `const`
+> literal is never compared with a literal it cannot equal"](../../DECISIONS.md#a-const-literal-is-never-compared-with-a-literal-it-cannot-equal-owner-2026-09-23--d2198) (D2198).
 
 ## <a id="t4"></a>T4. Records
 
@@ -691,7 +708,7 @@ print(Q.x)        // prints 4
 
 <a id="t5-1"></a>**T5.1** `T | null` is the type of an optional `T`. Every operator, member access and call on
 a value whose type admits `null` is refused until a test removes `null` ([narrowing.md](narrowing.md)), except
-`==`, `!=` and `??`.
+`==`, `!=`, `===`, `!==`, `??`, `?.` and `is`.
 
 ```vl
 function len(s: string | null): i32 {
@@ -699,6 +716,13 @@ function len(s: string | null): i32 {
   return s.length
 }
 print(len("abc"))   // prints 3
+```
+
+```vl
+type P = { x: i32 }
+function f(p: P | null): i32 { return p?.x ?? 0 }
+print(f(null))       // prints 0
+print(f({ x: 3 }))   // prints 3
 ```
 
 ```vl
@@ -835,17 +859,35 @@ s.add(1)
 print(s.has(1))   // prints true
 ```
 
-<a id="t7-3"></a>**T7.3** A map key or set element may be any type that `==` can compare: a primitive other
-than `u8` (a storage type, [T1.3](#t1-3)), `boolean`, a record, and `T | null` when `T` is a key type.
-A set is a key when its element type is. Keys compare by value, as `==` does.
+<a id="t7-3"></a>**T7.3** A map key or set element may be any type `==` accepts: a primitive other than `u8` (a
+storage type, [§T1.3](#t1-3)), `boolean`, `string`, a record, a list, a map or a set, and `T | null`, when
+each part is itself a key type. A record with a function field is not a key, since `==` refuses
+it ([§T8.4](#t8-4)); nor are `void`, `never` and `v128`. Keys compare as `==` does, which has two
+consequences: a key holding NaN is inserted and never found, and a key mutated after insertion is
+lost. `-0.0` finds `0.0`'s entry.
+
+```vl
+const m = Map<f64, i32>()
+m.set(0.0, 1)
+m.set(-0.0, 2)
+print(m.length)   // prints 1
+```
+
+> Status: `string`, `i32`, `i64` and `f64` keys are built. Any other key type is refused with
+> "A boolean-keyed Map isn't supported yet" or the same sentence for its type (ROADMAP A15,
+> item 2). A bare `f64` NaN key is found again (D18506).
+
+```vl
+// diverges: D18506
+const n = 0.0 / 0.0
+const m = Map<f64, i32>()
+m.set(n, 1)
+print(m.get(n) ?? 0)   // prints 0
+```
 
 > Ruling: [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "Keys: `Map`/`Set` keys are STRUCTURAL, and
-> key-eligible = `==`-comparable"; coordinator 2026-12-05 (`T | null`, `boolean`, record and
-> set keys; `u8` is not a key).
-
-> Status: only `string`, `i32` and `i64` keys are built. Any other key type is refused with
-> "A f64-keyed Map isn't supported yet" or the same sentence for its type (ROADMAP A15,
-> item 2).
+> key-eligible = `==`-comparable", with its NaN, `-0.0` and mutated-key consequences;
+> coordinator 2026-12-05 (`T | null`, `boolean`, record and set keys; `u8` is not a key).
 
 <a id="t7-4"></a>**T7.4** `.length` is an `i32`: a list's element count, a map's entry count, and a set's
 member count. Writing an existing key or adding an existing member does not change it.
@@ -908,10 +950,33 @@ result convert. A closure captures its enclosing bindings by reference.
 > Ruling: [DECISIONS.md §"A function value at another function type is adapted where it is
 > delivered"](../../DECISIONS.md#a-function-value-at-another-function-type-is-adapted-where-it-is-delivered-2026-09-30--d3073-d3112) (D3073, D3112).
 
-<a id="t8-4"></a>**T8.4** `==` is not defined on functions. Comparing two function values is refused, and
-the message points at `===`.
+<a id="t8-4"></a>**T8.4** `==` is not defined on functions. It is refused exactly when both operands can hold a
+function in the same position: the values themselves, a union arm, a nullable's inner type, a
+record field or a list element. The message points at `===`. `u == 5` and `cb == null` stay legal.
 
-> Ruling: coordinator 2026-12-05; built: `f == g` is refused, pointing at `===`.
+```vl
+const f = (x: i32): i32 => x + 1
+const g = (x: i32): i32 => x + 2
+print(f == g)   // refused: `==` compares values, and a function has none
+```
+
+```vl
+const f = (x: i32): i32 => x + 1
+const g = (x: i32): i32 => x + 2
+const xs = [f]
+const ys = [g]
+print(xs == ys)   // refused: `==` compares values, and a list of functions has none
+```
+
+```vl
+const f = (x: i32): i32 => x + 1
+const a: ((x: i32) => i32) | null = f
+print(a == null)   // prints false
+print(f === f)     // prints true
+```
+
+> Ruling: owner 2026-09-01, extended 2026-11-14 to every position (D15975), DECISIONS.md
+> §"Types & semantics", "Referential identity is `===`/`!==`".
 
 ## <a id="t9"></a>T9. Generics
 

@@ -160,7 +160,8 @@ members. `===` is reference identity ([E3.4](#e3-4)). Values of unrelated types 
 be compared. Two numbers of different types compare only where [E2.2](#e2-2) lets them meet: `i32`
 with `i64`, `i32` with `f64`, and `f32` with `f64` compare by value at the wider type.
 `i32` with `f32` and `i64` with `f64` are refused, for `==` and `!=` as for `<` and the
-other orderings.
+other orderings. Over a numeric union, `==` compares per member pair at that pair's types, and a
+pair that cannot meet refuses the operator, naming it ([§E3.3](#e3-3)).
 
 ```vl
 print([1, 2] == [1, 2])   // prints true
@@ -182,7 +183,8 @@ print(a == b)   // refused: cannot compare i64 with f64
 > Ruling: owner 2026-12-04, [DECISIONS.md §"`==` is structural and ignores a map's insertion
 > order; `===` is identity"](../../DECISIONS.md#-is-structural-and-ignores-a-maps-insertion-order--is-identity-owner-ruling-2026-12-04). Sets: coordinator 2026-12-05, the same reasoning.
 
-> Status: `==` on two maps or two sets is refused today (D18495).
+> Status: `==` on two maps or two sets is refused today (D18495); for a set the message calls it
+> a map.
 
 <a id="e3-2"></a>**E3.2** A float compare follows IEEE 754. NaN is not equal to itself, and `-0.0 == 0.0`.
 
@@ -193,9 +195,10 @@ print(n == n)       // prints false
 print(-0.0 == 0.0)  // prints true
 ```
 
-<a id="e3-3"></a>**E3.3** `<`, `<=`, `>` and `>=` compare two numbers whose members meet losslessly under
-[E2.2](#e2-2), at that meet (`i32 | i64` at `i64`, `i32 | f64` at `f64`; `i64 | f64` is refused), or
-two strings, literal strings and unions of them included. Strings compare by
+<a id="e3-3"></a>**E3.3** `<`, `<=`, `>` and `>=` compare two numbers, or two strings, literal strings and unions
+of them included. Two numbers compare where [E2.2](#e2-2) lets them meet. Over a numeric union, the
+operator runs per member pair at that pair's types, and a pair that cannot meet (`i64` with `f64`)
+refuses the operator, naming the pair. Strings compare by
 code point. A `boolean` is not ordered. Comparisons do not chain, so `1 < 2 < 3` compares a
 `boolean` with a number and is refused.
 
@@ -214,7 +217,28 @@ const b: i32 | f64 = 4.5
 print(a < b)   // prints true
 ```
 
-> Ruling: coordinator 2026-12-05 (ordering over numeric and literal unions).
+```vl
+function f(c: boolean): i64 | f64 {
+  const a: i64 = 3
+  const b: f64 = 4.5
+  return if c { a } else { b }
+}
+print(f(true) < 4)    // prints true
+print(f(false) < 4)   // prints false
+print(f(true) == 3)   // prints true
+```
+
+```vl
+function f(c: boolean): i64 | f64 {
+  const a: i64 = 3
+  const b: f64 = 4.5
+  return if c { a } else { b }
+}
+print(f(true) < f(false))   // refused: operator '<' over i64 | f64 and i64 | f64 mixes the members i64 and f64
+```
+
+> Ruling: owner 2026-09-30, [DECISIONS.md §"Runtime numbers of different types join as a union,
+> and operators dispatch per member"](../../DECISIONS.md#runtime-numbers-of-different-types-join-as-a-union-and-operators-dispatch-per-member-owner-ruling-2026-09-30--d3345-d3363-d3449-d3450); coordinator 2026-12-05 (string and literal-union ordering).
 
 <a id="e3-4"></a>**E3.4** `===` and `!==` compare reference identity (one `ref.eq`). They take a record, a list, a
 map, a function value, or a nullable of one; on a scalar or a `string` they are a check error
