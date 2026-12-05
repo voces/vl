@@ -14,11 +14,10 @@ Two writers disagreeing on the type a value was built at, so a delivery converts
 
 ## Interface
 
-- **Producer:** the check's delivery relation, at each adoption site
-  (`compiler/check_rec_fresh.vl:bindDestAnnots`): a fresh binding is built at the one destination
-  type its uses name, written as the node's type, not a stamp beside it. A `null` keeps type `null`
-  as its built type and takes only its rep from the destination, because lowering needs the type to
-  know the value is a null; a null's type and rep differ by design.
+- **Producer:** [`assign`](assign.md)'s `deliver` verdict `adopt`: a fresh binding is built at
+  the one destination type its uses name, written as the node's type, not a stamp beside it. A
+  `null` keeps type `null` as its built type and takes only its rep from the destination, because
+  lowering needs the type to know the value is a null; a null's type and rep differ by design.
 - **Comparison operands:** `==` and `!=` are a symmetric delivery position; a fresh-literal operand
   adopts the other operand's type, so both reach the compare at one rep.
 - **Readers:** the rep producer (`compiler/emit_rep.vl:repOfTy`), every IR delivery through

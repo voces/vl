@@ -38,7 +38,6 @@ list in the same change.
 | `capture` | a binding a closure captures is one cell that every reader and writer shares, and a binding declared in a loop body gets a fresh cell per iteration |
 | `modules` | each exported name has one binding, owned by its declaring module, and every import, re-export and std alias reads that binding |
 | `call-bind` | a call's binding of arguments to parameters (count, positional, named, default, rest) is decided once at check, and the emitter reads it |
-| `assign` | whether a value of one type may be delivered to a place of another is one relation, decided at check; [`built-ty`](proposals/built-ty.md) owns the conversion, and [`records`](records/README.md)' width rule is a case of this relation, not a second one |
 | `findings` | every warning, info and hint is produced by one findings pass, and taking its advice never changes what a program means |
 | `exit-codes` | a command's exit code is a function of its diagnostics, its gate and the program's own `exit`, decided in one place |
 
@@ -49,7 +48,7 @@ under [Rules](#rules).
 
 | mechanism | rules |
 |---|---|
-| `assign` ([to propose](#to-propose)) | [T4.4](../spec/types.md#t4-4), [T4.5](../spec/types.md#t4-5), [T4.9](../spec/types.md#t4-9), [T9.2](../spec/types.md#t9-2) |
+| [`assign`](proposals/assign.md) | [T4.4](../spec/types.md#t4-4), [T4.5](../spec/types.md#t4-5), [T4.9](../spec/types.md#t4-9), [T9.2](../spec/types.md#t9-2) |
 | [`built-ty`](proposals/built-ty.md) | [T8.3](../spec/types.md#t8-3) |
 | `call-bind` ([to propose](#to-propose)) | [T8.2](../spec/types.md#t8-2), [E11.1](../spec/expressions.md#e11-1), [E11.2](../spec/expressions.md#e11-2), [E11.3](../spec/expressions.md#e11-3), [E15.3](../spec/expressions.md#e15-3) |
 | `capture` ([to propose](#to-propose)) | [E14.2](../spec/expressions.md#e14-2), [S5.4](../spec/statements.md#s5-4), [S5.8](../spec/statements.md#s5-8) |
@@ -138,12 +137,12 @@ By rule, in spec order.
 | [T4.1](../spec/types.md#t4-1) | [`records`](records/README.md) | owned |
 | [T4.2](../spec/types.md#t4-2) | [`records`](records/README.md) | owned |
 | [T4.3](../spec/types.md#t4-3) | [`eq-plan`](proposals/eq-plan.md) | planned |
-| [T4.4](../spec/types.md#t4-4) | `assign` ([to propose](#to-propose)) | unowned |
-| [T4.5](../spec/types.md#t4-5) | `assign` ([to propose](#to-propose)) | unowned |
+| [T4.4](../spec/types.md#t4-4) | [`assign`](proposals/assign.md) | planned |
+| [T4.5](../spec/types.md#t4-5) | [`assign`](proposals/assign.md) | planned |
 | [T4.6](../spec/types.md#t4-6) | [`records`](records/README.md) | owned |
 | [T4.7](../spec/types.md#t4-7) | [`rep`](rep/README.md) | partial |
 | [T4.8](../spec/types.md#t4-8) | [`records`](records/README.md) | owned |
-| [T4.9](../spec/types.md#t4-9) | `assign` ([to propose](#to-propose)) | unowned |
+| [T4.9](../spec/types.md#t4-9) | [`assign`](proposals/assign.md) | planned |
 | [T5.1](../spec/types.md#t5-1) | [`union-arms`](union-arms/README.md) | owned |
 | [T5.2](../spec/types.md#t5-2) | [`value-join`](proposals/value-join.md) | planned |
 | [T5.3](../spec/types.md#t5-3) | [`place-solve`](proposals/place-solve.md) | planned |
@@ -160,7 +159,7 @@ By rule, in spec order.
 | [T8.3](../spec/types.md#t8-3) | [`built-ty`](proposals/built-ty.md) | planned |
 | [T8.4](../spec/types.md#t8-4) | [`eq-plan`](proposals/eq-plan.md) | planned |
 | [T9.1](../spec/types.md#t9-1) | [`inst`](inst/README.md) | owned |
-| [T9.2](../spec/types.md#t9-2) | `assign` ([to propose](#to-propose)) | unowned |
+| [T9.2](../spec/types.md#t9-2) | [`assign`](proposals/assign.md) | planned |
 | [T9.3](../spec/types.md#t9-3) | [`place-sig`](proposals/place-sig.md) | planned |
 | [T9.4](../spec/types.md#t9-4) | [`ty-canon`](ty-canon.md) | unowned |
 | [T9.5](../spec/types.md#t9-5) | [`hole-infer`](hole-infer/README.md) | owned |
