@@ -47,9 +47,9 @@ Grade each item PASS, FAIL or N/A, with evidence.
 
 **(a) Self-consistency.** Check whether the rule contradicts or duplicates another spec rule,
 a `DECISIONS.md` entry, or an open ruling.
-- Grep `docs/spec/`, `DECISIONS.md` and `docs/internals/open-rulings.md` for the construct's
+- Grep `docs/spec/`, `DECISIONS.md`, `decisions.d/` and `docs/internals/open-rulings.md` for the construct's
   other mentions: its keyword, its operator, and the type names it uses.
-- Look for earlier rulings on the same construct, in `DECISIONS.md`, the design docs under
+- Look for earlier rulings on the same construct, in `DECISIONS.md`, `decisions.d/`, the design docs under
   `docs/` and open inventory rows, whether the rule cites them or not. A coordinator ruling
   cannot silently replace an owner ruling (CLAUDE.md §Rulings). An uncited earlier ruling that
   the rule departs from FAILs.
