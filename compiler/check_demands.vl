@@ -575,6 +575,7 @@ import {
   TyPrim,
   TyUnion,
   TyVar,
+  admits,
   cUnionNames,
   cUserTypes,
   mkArrayTy,
@@ -587,16 +588,16 @@ import {
   primNameStr,
   softenLitTy,
   strLitAsSet,
+  strLitRecvTy,
   structNameOfTy,
+  supports,
   tyAt,
-  tyBuiltinIndexable,
   tyElemOf,
   tyElemOpen,
   tyEq,
   tyFreshEnd,
   tyHasHole,
   tyIsHole,
-  tyIsLitUnion,
   tyIsNonIndexableScalar,
   tyJoinMark,
   tyJoinMinted,
@@ -2206,7 +2207,8 @@ function tplCallsDecl(callIx: i32, d: i32): boolean {
 // `recv.prop` is a legal read (or deferred), otherwise the exact words `checkMemberNode`
 // raises. Mirrors that arm arm-for-arm, in its order — load-bearing, since the pin's whole
 // soundness argument is that it refuses only what the direct spelling already refuses.
-function memberFloorMsg(objTy: i32, prop: string) {
+function memberFloorMsg(objTy0: i32, prop: string) {
+  const objTy = strLitRecvTy(objTy0)
   if objTy == TY_NEVER && elabCapLive() { return "" }
   if objTy < 0 { return "" }
   const ot = tyAt(objTy)
@@ -2221,7 +2223,6 @@ function memberFloorMsg(objTy: i32, prop: string) {
   if ot is TyErr { return "" }
   if ot is TyUnion {
     if sharedUnionFieldTy(ot, prop) >= 0 { return "" }
-    if prop == "length" && tyIsLitUnion(objTy) { return "" }
     return "field '"
       + prop
       + "' is not on every member of "
@@ -2480,9 +2481,10 @@ export function noteUfcsNotMethod(
 // `checkIndexNode`'s `cannot index non-array …`. The write-only operator case also answers
 // "" rather than borrow that arm's sentence — its diagnostic names a missing declaration,
 // not this receiver, and repeating it at a call site the reader never wrote it at would mislead.
-export function indexFloorMsg(arrTy: i32) {
+export function indexFloorMsg(arrTy0: i32) {
+  const arrTy = strLitRecvTy(arrTy0)
   if arrTy < 0 { return "" }
-  if tyBuiltinIndexable(arrTy) { return "" }
+  if admits(arrTy, "index") { return "" }
   if opIdxDeclared() {
     if opSelfFnKeyFor(OP_INDEX_GET, arrTy) != "" { return "" }
     if opSelfFnKeyFor(OP_INDEX_SET, arrTy) != "" { return "" }
@@ -2498,6 +2500,9 @@ export function indexFloorMsg(arrTy: i32) {
         if tt.fnParamTypes.length == 1 { return "" }
       }
     }
+  }
+  if supports(arrTy, "index") {
+    return "not yet lowered: indexing over the mixed union " + tyToStr(arrTy)
   }
   return "cannot index non-array " + tyToStr(arrTy)
 }
@@ -3313,7 +3318,7 @@ export function memRule(
       // or the read/write reaches the emitter as a raw Index over a receiver with no list
       // rep — a clause-2 emit reject on a check-clean program (D1892). GET's site is the
       // index node, SET's the assignment node; each constraint carries the right `site`.
-      if opIdxDeclared() && !tyBuiltinIndexable(mr) {
+      if opIdxDeclared() && !admits(mr, "index") {
         if row.s == OP_INDEX_GET {
           const gfn = opSelfFnKeyFor(OP_INDEX_GET, mr)
           if gfn != "" {
