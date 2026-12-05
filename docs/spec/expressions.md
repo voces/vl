@@ -4,9 +4,9 @@ An expression computes a value. In VL `if`, `match`, a labelled block and an ass
 are all expressions. Statements, bindings and loops are in [statements.md](statements.md).
 Tests that narrow a type (`is`, `!= null`) are in [narrowing.md](narrowing.md).
 
-## E1. Precedence and grouping
+## <a id="e1"></a>E1. Precedence and grouping
 
-**E1.1** Binary operators bind as follows, loosest first. Every level is left-associative.
+<a id="e1-1"></a>**E1.1** Binary operators bind as follows, loosest first. Every level is left-associative.
 
 ```
 ??  ||   <   &&   <   |   <   ^   <   &   <   ==  !=   <   <  <=  >  >=   <   <<  >>  >>>   <   +  -   <   *  /  %
@@ -25,7 +25,7 @@ is refused.
 print(6 & 3 == 2)   // refused: operator '&' is not defined for i32 and boolean
 ```
 
-**E1.2** `??` and `||` share a level, and mixing them without parentheses is refused.
+<a id="e1-2"></a>**E1.2** `??` and `||` share a level, and mixing them without parentheses is refused.
 
 ```vl
 const x: i32 | null = null
@@ -33,7 +33,7 @@ const c = false
 print(x ?? 3 == 3 || c)   // refused: unparenthesized `??` mixed with `||` — add parentheses to make the grouping explicit
 ```
 
-**E1.3** The cast operators `as`, `as?`, `as!` and `as%` bind tighter than every binary
+<a id="e1-3"></a>**E1.3** The cast operators `as`, `as?`, `as!` and `as%` bind tighter than every binary
 operator. Every prefix operator (`-`, `!`, `~`, `++`, `--`) binds tighter than a cast.
 Postfix forms bind tightest: member access, indexing, calls and `x++`.
 
@@ -45,10 +45,10 @@ print(-(m as i64))   // prints 2147483648
 
 In the first line `-m` is negated at `i32` and wraps, and then it is widened.
 
-> Ruling: owner 2026-10-04 (A), DECISIONS.md §"Prefix operators bind tighter than `as`"
+> Ruling: owner 2026-10-04 (A), [DECISIONS.md §"Prefix operators bind tighter than `as`"](../../DECISIONS.md#prefix-operators-bind-tighter-than-as-owner-ruling-a-2026-10-04--d3629)
 > (D3629).
 
-**E1.4** A type test `x is T` takes a whole cast chain on its left. A prefix `!` applies to
+<a id="e1-4"></a>**E1.4** A type test `x is T` takes a whole cast chain on its left. A prefix `!` applies to
 the whole test: `!x is T` is `!(x is T)`, and `x as T is U` is `(x as T) is U`.
 
 ```vl
@@ -57,15 +57,15 @@ print(f(1))     // prints false
 print(f("a"))   // prints true
 ```
 
-**E1.5** Assignment binds loosest of all and is right-associative (E7).
+<a id="e1-5"></a>**E1.5** Assignment binds loosest of all and is right-associative (E7).
 
-## E2. Arithmetic
+## <a id="e2"></a>E2. Arithmetic
 
-**E2.1** `+`, `-`, `*`, `/` and `%` take two numbers. When both operands have the same type,
-the result has that type. A literal operand adapts to the other operand (types.md §T2).
+<a id="e2-1"></a>**E2.1** `+`, `-`, `*`, `/` and `%` take two numbers. When both operands have the same type,
+the result has that type. A literal operand adapts to the other operand ([types.md §T2](types.md#t2)).
 
-**E2.2** Two runtime operands of different numeric types meet at the wider type, by the
-implicit widenings of types.md §T2.6:
+<a id="e2-2"></a>**E2.2** Two runtime operands of different numeric types meet at the wider type, by the
+implicit widenings of [types.md §T2.6](types.md#t2-6):
 
 - `i32` with `i64` gives `i64`.
 - `i32` with `f64` gives `f64`.
@@ -73,8 +73,8 @@ implicit widenings of types.md §T2.6:
 - `i32` with `f32`, and `i64` with `f64`, are refused, because the conversion could lose
   information. Write the cast you mean.
 
-An operand that is a union of numeric types computes at each member's own type (types.md
-§T3.6).
+An operand that is a union of numeric types computes at each member's own type ([types.md
+§T3.6](types.md#t3-6)).
 
 ```vl
 const a: i32 = 3
@@ -90,18 +90,18 @@ const b: f64 = 0.5
 print(a + b)   // refused: operator '+' mixes i64 and f64
 ```
 
-**E2.3** Integer `+`, `-` and `*` wrap on overflow. Integer `/` truncates toward zero.
-Integer `/` and `%` trap on a zero divisor and on `MIN / -1` (types.md §T1.2).
+<a id="e2-3"></a>**E2.3** Integer `+`, `-` and `*` wrap on overflow. Integer `/` truncates toward zero.
+Integer `/` and `%` trap on a zero divisor and on `MIN / -1` ([types.md §T1.2](types.md#t1-2)).
 
 ```vl
 function div(a: i32, b: i32): i32 { return a / b }
 print(div(-7, 2))   // prints -3
 ```
 
-> Ruling: owner 2026-09-07, DECISIONS.md §"Integer overflow wraps by default; `MIN / -1`
-> still traps".
+> Ruling: owner 2026-09-07, [DECISIONS.md §"Integer overflow wraps by default; `MIN / -1`
+> still traps"](../../DECISIONS.md#integer-overflow-wraps-by-default-min---1-still-traps-owner-2026-09-07).
 
-**E2.4** Float arithmetic is IEEE 754. A float division by zero gives an infinity or NaN.
+<a id="e2-4"></a>**E2.4** Float arithmetic is IEEE 754. A float division by zero gives an infinity or NaN.
 
 ```vl
 const z = 0.0
@@ -109,7 +109,7 @@ print(1.0 / z)   // prints Infinity
 print(0.0 / z)   // prints NaN
 ```
 
-**E2.5** `a % b` is the truncated remainder, `a - b * trunc(a / b)`. Its sign is the sign of
+<a id="e2-5"></a>**E2.5** `a % b` is the truncated remainder, `a - b * trunc(a / b)`. Its sign is the sign of
 the dividend. On floats it is C's `fmod`.
 
 ```vl
@@ -118,11 +118,11 @@ print(7 % -2)       // prints 1
 print(-7.5 % 2.0)   // prints -1.5
 ```
 
-> Ruling: owner 2026-09-04, DECISIONS.md §"`%` over floats is the truncated remainder".
+> Ruling: owner 2026-09-04, [DECISIONS.md §"`%` over floats is the truncated remainder"](../../DECISIONS.md#-over-floats-is-the-truncated-remainder-rust--javascript--c-fmod-owner-2026-09-04).
 
-**E2.6** `+` also joins two strings, and joins two lists of the same type into a new list.
+<a id="e2-6"></a>**E2.6** `+` also joins two strings, and joins two lists of the same type into a new list.
 Neither operand is changed. `+` between a string and a number is refused. String
-interpolation formats a value (lexical.md §L7.3).
+interpolation formats a value ([lexical.md §L7.3](lexical.md#l7-3)).
 
 ```vl
 print("ab" + "cd")   // prints abcd
@@ -137,7 +137,7 @@ print(ys.length)     // prints 4
 print("a" + 1)   // refused: operator '+' is not defined for string and i32
 ```
 
-**E2.7** The intrinsics `abs`, `min` and `max` keep an integer operand's width. A float
+<a id="e2-7"></a>**E2.7** The intrinsics `abs`, `min` and `max` keep an integer operand's width. A float
 operand makes the result a float. `abs` of the minimum integer wraps to itself, as `0 - x`
 does.
 
@@ -149,17 +149,17 @@ const b: i32 = 9
 print(max(a, b))    // prints 9
 ```
 
-## E3. Comparison
+## <a id="e3"></a>E3. Comparison
 
-**E3.1** `==` and `!=` compare two values of compatible types and give `boolean`. Lists and
-records compare by value, recursively (types.md §T4.3), and so do unions of records. Maps
+<a id="e3-1"></a>**E3.1** `==` and `!=` compare two values of compatible types and give `boolean`. Lists and
+records compare by value, recursively ([types.md §T4.3](types.md#t4-3)), and so do unions of records. Maps
 compare as sets of key-value pairs, whatever their insertion order, and sets as sets of
-members, membership by the key relation (types.md §T7.3). `===` is reference identity (E3.4). Values of unrelated types cannot
-be compared. Two numbers of different types compare only where E2.2 lets them meet: `i32`
+members, membership by the key relation ([types.md §T7.3](types.md#t7-3)). `===` is reference identity ([E3.4](#e3-4)). Values of unrelated types cannot
+be compared. Two numbers of different types compare only where [E2.2](#e2-2) lets them meet: `i32`
 with `i64`, `i32` with `f64`, and `f32` with `f64` compare by value at the wider type.
 `i32` with `f32` and `i64` with `f64` are refused, for `==` and `!=` as for `<` and the
 other orderings. Over a numeric union, `==` compares per member pair at that pair's types, and a
-pair that cannot meet refuses the operator, naming it (§E3.3).
+pair that cannot meet refuses the operator, naming it ([§E3.3](#e3-3)).
 
 ```vl
 print([1, 2] == [1, 2])   // prints true
@@ -180,13 +180,13 @@ print(a == b)   // refused: cannot compare i64 with f64
 
 Comparing maps and sets regardless of order fixes a meaning: it is one-way.
 
-> Ruling: owner 2026-12-04, DECISIONS.md §"A union is equatable when every member is; maps compare
-> as key sets". Sets: coordinator 2026-12-05, the same reasoning.
+> Ruling: owner 2026-12-04, [DECISIONS.md §"A union is equatable when every member is; maps compare
+> as key sets"](../../DECISIONS.md#a-union-is-equatable-when-every-member-is-maps-compare-as-key-sets-owner-rulings-2026-12-04--issues-8). Sets: coordinator 2026-12-05, the same reasoning.
 
 > Status: `==` on two maps or two sets is refused today (D18495); for a set the message calls it
 > a map.
 
-**E3.2** A float compare follows IEEE 754. NaN is not equal to itself, and `-0.0 == 0.0`.
+<a id="e3-2"></a>**E3.2** A float compare follows IEEE 754. NaN is not equal to itself, and `-0.0 == 0.0`.
 
 ```vl
 const z = 0.0
@@ -195,8 +195,8 @@ print(n == n)       // prints false
 print(-0.0 == 0.0)  // prints true
 ```
 
-**E3.3** `<`, `<=`, `>` and `>=` compare two numbers, or two strings, literal strings and unions
-of them included. Two numbers compare where E2.2 lets them meet. Over a numeric union, the
+<a id="e3-3"></a>**E3.3** `<`, `<=`, `>` and `>=` compare two numbers, or two strings, literal strings and unions
+of them included. Two numbers compare where [E2.2](#e2-2) lets them meet. Over a numeric union, the
 operator runs per member pair at that pair's types, and a pair that cannot meet (`i64` with `f64`)
 refuses the operator, naming the pair. Strings compare by
 code point. A `boolean` is not ordered. Comparisons do not chain, so `1 < 2 < 3` compares a
@@ -237,17 +237,17 @@ function f(c: boolean): i64 | f64 {
 print(f(true) < f(false))   // refused: operator '<' over i64 | f64 and i64 | f64 mixes the members i64 and f64
 ```
 
-> Ruling: owner 2026-09-30, DECISIONS.md §"Runtime numbers of different types join as a union,
-> and operators dispatch per member"; coordinator 2026-12-05 (string and literal-union ordering).
+> Ruling: owner 2026-09-30, [DECISIONS.md §"Runtime numbers of different types join as a union,
+> and operators dispatch per member"](../../DECISIONS.md#runtime-numbers-of-different-types-join-as-a-union-and-operators-dispatch-per-member-owner-ruling-2026-09-30--d3345-d3363-d3449-d3450); coordinator 2026-12-05 (string and literal-union ordering).
 
-**E3.4** `===` and `!==` compare reference identity (one `ref.eq`). They take a record, a list, a
+<a id="e3-4"></a>**E3.4** `===` and `!==` compare reference identity (one `ref.eq`). They take a record, a list, a
 map, a function value, or a nullable of one; on a scalar or a `string` they are a check error
 pointing at `==` (DECISIONS.md, "Referential identity is `===`/`!==`"). `==` on two function
-values is refused, pointing at `===` (types.md §T8.4).
+values is refused, pointing at `===` ([types.md §T8.4](types.md#t8-4)).
 
-## E4. Logical operators
+## <a id="e4"></a>E4. Logical operators
 
-**E4.1** `&&`, `||` and `!` take `boolean` operands only. There is no truthiness. A
+<a id="e4-1"></a>**E4.1** `&&`, `||` and `!` take `boolean` operands only. There is no truthiness. A
 condition must be a `boolean`.
 
 ```vl
@@ -255,7 +255,7 @@ const n = 1
 if n { print(1) }   // refused: if-condition must be boolean, got i32
 ```
 
-**E4.2** `&&` and `||` evaluate their right operand only when the left one does not decide
+<a id="e4-2"></a>**E4.2** `&&` and `||` evaluate their right operand only when the left one does not decide
 the result.
 
 ```vl
@@ -266,11 +266,11 @@ print(t("c") || t("d"))
 // prints a, false, c, true (one per line)
 ```
 
-## E5. Null operators
+## <a id="e5"></a>E5. Null operators
 
-**E5.1** `a?.f` and `a ?? b` are defined in types.md §T5.2. When `a ?? b` has two runtime
-numbers of different types, they join as a union, the same as an `if` would (types.md §T3.6).
-`??` binds at the loosest binary level (E1.2).
+<a id="e5-1"></a>**E5.1** `a?.f` and `a ?? b` are defined in [types.md §T5.2](types.md#t5-2). When `a ?? b` has two runtime
+numbers of different types, they join as a union, the same as an `if` would ([types.md §T3.6](types.md#t3-6)).
+`??` binds at the loosest binary level ([E1.2](#e1-2)).
 
 ```vl
 type P = { name: string }
@@ -278,9 +278,9 @@ const p: P | null = null
 print(p?.name ?? "none")   // prints none
 ```
 
-## E6. Bitwise operators and shifts
+## <a id="e6"></a>E6. Bitwise operators and shifts
 
-**E6.1** `&`, `|`, `^`, `~`, `<<`, `>>` and `>>>` take integers only. `>>` is the arithmetic
+<a id="e6-1"></a>**E6.1** `&`, `|`, `^`, `~`, `<<`, `>>` and `>>>` take integers only. `>>` is the arithmetic
 shift, which copies the sign bit. `>>>` is the logical shift, which shifts in zeros. Both
 work at the operand's own width.
 
@@ -295,7 +295,7 @@ print(-16 >>> 28)   // prints 15
 print(1.0 & 2)   // refused: operator '&' is integer-only, got f64 and i32
 ```
 
-**E6.2** A shift count that is a constant must be less than the operand's width. A count
+<a id="e6-2"></a>**E6.2** A shift count that is a constant must be less than the operand's width. A count
 known only at run time is taken modulo the width.
 
 ```vl
@@ -308,12 +308,12 @@ const x: i32 = 1
 print(x << 32)   // refused: shift count 32 is out of range for an i32 operand (0 to 31)
 ```
 
-> Ruling: DECISIONS.md §"A tree of integer literals takes a 64-bit destination's width, and
-> a literal shift count must be below the operand's" (D2709, D2710).
+> Ruling: [DECISIONS.md §"A tree of integer literals takes a 64-bit destination's width, and
+> a literal shift count must be below the operand's"](../../DECISIONS.md#a-tree-of-integer-literals-takes-a-64-bit-destinations-width-and-a-literal-shift-count-must-be-below-the-operands-2026-09-26--d2709-d2710) (D2709, D2710).
 
-## E7. Assignment
+## <a id="e7"></a>E7. Assignment
 
-**E7.1** `x = e` stores `e` and is itself an expression whose value is `e`. It is
+<a id="e7-1"></a>**E7.1** `x = e` stores `e` and is itself an expression whose value is `e`. It is
 right-associative, so `a = b = 5` sets both.
 
 ```vl
@@ -324,10 +324,10 @@ print(a)   // prints 5
 print(b)   // prints 5
 ```
 
-> Ruling: DECISIONS.md §"Assignment is an expression yielding its right-hand side"
+> Ruling: [DECISIONS.md §"Assignment is an expression yielding its right-hand side"](../../DECISIONS.md#assignment-is-an-expression-yielding-its-right-hand-side)
 > (2026-06).
 
-**E7.2** Every arithmetic, bitwise and shift operator has a compound form: `+= -= *= /= %=`,
+<a id="e7-2"></a>**E7.2** Every arithmetic, bitwise and shift operator has a compound form: `+= -= *= /= %=`,
 `&= |= ^=`, `<<= >>= >>>=`. `x op= e` means `x = x op (e)`, with the same operand rules.
 The place is evaluated once, before `e`. There is no `&&=`, `||=` or `??=`.
 
@@ -340,7 +340,7 @@ print(xs[0])   // prints 15
 print(n)       // prints 1
 ```
 
-**E7.3** `++x` and `--x` add or subtract one and give the new value. `x++` and `x--` give
+<a id="e7-3"></a>**E7.3** `++x` and `--x` add or subtract one and give the new value. `x++` and `x--` give
 the old value.
 
 ```vl
@@ -353,20 +353,22 @@ print(++i)   // prints 3
 > Status: postfix `++` and `--` work only on a plain name. On a field or an element
 > (`c.n++`, `xs[0]++`) they are a parse error, while the prefix forms run (D4055).
 
-## E8. Casts
+## <a id="e8"></a>E8. Casts
 
-**E8.1** `x as T` converts a number to another numeric type. A cast to a float type rounds
+<a id="e8-1"></a>**E8.1** `x as T` converts a number to another numeric type. A cast to a float type rounds
 to the nearest value and cannot fail. A cast to an integer type is exact or fails. It
 succeeds only when the value is a whole number in the target's range. A cast to a wider
 integer type cannot fail.
 
-**E8.2** The suffix chooses what a failed cast does.
+<a id="e8-2"></a>**E8.2** The suffix chooses what a failed cast does: `as!` where a failure is a bug, `as?`
+where the code at the cast tests the result, and a bare `as` to hand the failure to the enclosing
+function's caller.
 
 | spelling | type | on failure |
 | --- | --- | --- |
 | `x as! T` | `T` | traps, with `as! T at <line>:<col>: not exact` |
 | `x as? T` | `T \| null` | gives `null` |
-| `x as T` | `T` | returns `null` from the enclosing function; over a union, returns the operand (E8.6) |
+| `x as T` | `T` | returns `null` from the enclosing function; over a union, returns the operand ([E8.6](#e8-6)) |
 
 A bare `as` that can fail is legal only in a function whose return type admits what it returns:
 `null`, or, over a union, the operand's other members.
@@ -402,12 +404,12 @@ print(trunc(2.7) as! i32)    // prints 2
 print(floor(-2.5) as! i32)   // prints -3
 ```
 
-> Ruling: owner 2026-09-02, DECISIONS.md §"Numeric `as` to an INTEGER target is
-> exact-or-fail under the trio; a float target rounds"; owner 2026-09-07, §"Float→int
+> Ruling: owner 2026-09-02, [DECISIONS.md §"Numeric `as` to an INTEGER target is
+> exact-or-fail under the trio; a float target rounds"](../../DECISIONS.md#numeric-as-to-an-integer-target-is-exact-or-fail-under-the-trio-a-float-target-rounds-nothing-ships-in-std-owner-2026-09-02); owner 2026-09-07, §"Float→int
 > out-of-range casts keep the trio".
 
-**E8.3** `x as u8` is the same cast with the range 0 to 255. Its result is an `i32` in that
-range (types.md §T1.3).
+<a id="e8-3"></a>**E8.3** `x as u8` is the same cast with the range 0 to 255. Its result is an `i32` in that
+range ([types.md §T1.3](types.md#t1-3)).
 
 ```vl
 const v: i32 = 300
@@ -415,11 +417,12 @@ print(v as? u8)    // prints null
 print(200 as! u8)  // prints 200
 ```
 
-> Ruling: owner 2026-09-04, DECISIONS.md §"`x as u8` is the i64 → i32 narrowing with a
-> byte-sized domain".
+> Ruling: owner 2026-09-04, [DECISIONS.md §"`x as u8` is the i64 → i32 narrowing with a
+> byte-sized domain"](../../DECISIONS.md#x-as-u8-is-the-i64--i32-narrowing-with-a-byte-sized-domain-owner-2026-09-04).
 
-**E8.4** `x as% T` converts between integer widths by keeping the target's low bits. It
-cannot fail. A float operand is refused.
+<a id="e8-4"></a>**E8.4** `x as% T` converts between integer widths by keeping the target's low bits. It
+cannot fail. It exists for bit-level code, such as hashing or packing a format, where the low
+bits are the intended result. A float operand is refused.
 
 ```vl
 print(0xb81a1aaa as% i32)   // prints -1206248790
@@ -432,11 +435,11 @@ const f: f64 = 1.5
 print(f as% i32)   // refused: `as%` wraps between integer widths, and f64 is a float
 ```
 
-> Ruling: owner 2026-09-04, DECISIONS.md §"`as%` is the wrap cast".
+> Ruling: owner 2026-09-04, [DECISIONS.md §"`as%` is the wrap cast"](../../DECISIONS.md#as-is-the-wrap-cast-the-fourth-member-of-the-as-family-owner-2026-09-04).
 
-**E8.5** A `boolean` converts to a number only through `as`: `true` is 1 and `false` is 0.
+<a id="e8-5"></a>**E8.5** A `boolean` converts to a number only through `as`: `true` is 1 and `false` is 0.
 This cannot fail. A number does not convert to a `boolean`, so write the comparison you
-mean (types.md §T1.6).
+mean ([types.md §T1.6](types.md#t1-6)).
 
 ```vl
 const b = true
@@ -444,10 +447,10 @@ print(b as i32)       // prints 1
 print(false as f64)   // prints 0
 ```
 
-> Ruling: owner 2026-09-29 (C), DECISIONS.md §"A `boolean` is never a number; `as` converts
-> it" (D3218).
+> Ruling: owner 2026-09-29 (C), [DECISIONS.md §"A `boolean` is never a number; `as` converts
+> it"](../../DECISIONS.md#a-boolean-is-never-a-number-as-converts-it-owner-ruling-c-2026-09-29--d3218) (D3218).
 
-**E8.6** A cast whose operand is a union selects a member, with the same three suffixes.
+<a id="e8-6"></a>**E8.6** A cast whose operand is a union selects a member, with the same three suffixes.
 `u as? i32` is the `i32` member, or `null` when the value is not an `i32`. A cast over a
 union of numbers to a type that every member converts to without failing (a float type, or
 `i64` over integer members) converts the value.
@@ -460,7 +463,7 @@ print(f("x"))   // prints -1
 
 A bare `u as T` over a union propagates the remainder. When the value is not a `T`, the enclosing
 function returns the operand itself, so its return type must admit the operand's other members.
-Over a bare type parameter, a miss propagates `null` as E8.2 says.
+Over a bare type parameter, a miss propagates `null` as [E8.2](#e8-2) says.
 
 ```vl
 function name(u: string | i32): string {
@@ -471,20 +474,20 @@ print(name(7))     // prints #7
 print(name("x"))   // prints x
 ```
 
-> Ruling: owner 2026-09-02, DECISIONS.md §"Numeric `as` to an INTEGER target is exact-or-fail
-> under the trio; a float target rounds; nothing ships in std" ("the same place a union `as`
+> Ruling: owner 2026-09-02, [DECISIONS.md §"Numeric `as` to an INTEGER target is exact-or-fail
+> under the trio; a float target rounds; nothing ships in std"](../../DECISIONS.md#numeric-as-to-an-integer-target-is-exact-or-fail-under-the-trio-a-float-target-rounds-nothing-ships-in-std-owner-2026-09-02) ("the same place a union `as`
 > puts its remainder").
 
-**E8.7** `as` converts numbers only. Any other operand is refused.
+<a id="e8-7"></a>**E8.7** `as` converts numbers only. Any other operand is refused.
 
 ```vl
 const s = "3"
 print(s as i32)   // refused: `as` supports numeric conversions only
 ```
 
-## E9. Constant expressions
+## <a id="e9"></a>E9. Constant expressions
 
-**E9.1** An expression built only from numeric literals, literal `const`s, parentheses,
+<a id="e9-1"></a>**E9.1** An expression built only from numeric literals, literal `const`s, parentheses,
 unary `-` and `~`, and the arithmetic, bitwise and shift operators is a constant. Its type
 is chosen where it is used, and an annotated `const` uses its annotation as that
 destination. Integer arithmetic is exact, without wrapping, and a use that cannot hold the
@@ -510,18 +513,18 @@ const x: i32 = 2147483647 + 1   // refused: constant 2147483648 overflows i32
 Integer division by a constant zero is refused. A float division by zero gives IEEE's
 Infinity or NaN.
 A radix literal (`0x…`, `0b…`, `0o…`) is a bit pattern at its use's width under every
-operator (types.md §T2.3).
+operator ([types.md §T2.3](types.md#t2-3)).
 
-> Ruling: owner 2026-09-30 (A), DECISIONS.md §"Exact constant arithmetic"; owner 2026-11-15
+> Ruling: owner 2026-09-30 (A), [DECISIONS.md §"Exact constant arithmetic"](../../DECISIONS.md#exact-constant-arithmetic-owner-ruling-a-2026-09-30--d2712-d2724-d2725-d3053-d3054); owner 2026-11-15
 > (lane O's spec question 9): float constants fold in IEEE, which reverses that ruling's
 > float half.
 
 A `const` with no annotation is a constant, so each read computes at its own use type; an
 annotated `const` is one value of its annotation.
 
-## E10. Evaluation order
+## <a id="e10"></a>E10. Evaluation order
 
-**E10.1** Operands, arguments, list elements, map entries and object-literal fields are
+<a id="e10-1"></a>**E10.1** Operands, arguments, list elements, map entries and object-literal fields are
 evaluated left to right, in the order they are written. This holds whatever order the
 values are stored in.
 
@@ -533,23 +536,23 @@ print(t("x") + t("y") * t("w") + r.a)
 // prints z, a, x, y, w, 3 (one per line)
 ```
 
-> Ruling: DECISIONS.md §"Evaluation order is SOURCE order, for every expression list in
-> the language" (2026-09-03, D1510).
+> Ruling: [DECISIONS.md §"Evaluation order is SOURCE order, for every expression list in
+> the language"](../../DECISIONS.md#evaluation-order-is-source-order-for-every-expression-list-in-the-language-2026-09-03--d1510-built) (2026-09-03, D1510).
 
-**E10.2** A trap is not an observable effect for this rule. When two operands without side
+<a id="e10-2"></a>**E10.2** A trap is not an observable effect for this rule. When two operands without side
 effects can both trap, either one may be the one that traps.
 
-## E11. Calls
+## <a id="e11"></a>E11. Calls
 
-**E11.1** `f(a, b)` calls a declared function or a function value. The number of arguments
-must match, except for parameters that are optional or have defaults (types.md §T8.2).
+<a id="e11-1"></a>**E11.1** `f(a, b)` calls a declared function or a function value. The number of arguments
+must match, except for parameters that are optional or have defaults ([types.md §T8.2](types.md#t8-2)).
 
 ```vl
 function f(a: i32): i32 { return a }
 print(f(1, 2))   // refused: wrong number of arguments: expected 1, got 2
 ```
 
-**E11.2** Arguments may be named, `f(h: 2, w: 3)`. They work only on a call to a declared
+<a id="e11-2"></a>**E11.2** Arguments may be named, `f(h: 2, w: 3)`. They work only on a call to a declared
 function, not on a function value. A positional argument binds the parameter at its written
 index. It may follow named arguments only when each of them names its own position, and a
 named argument may not name a parameter a positional one already filled. In `x.f(…)` the
@@ -562,13 +565,13 @@ print(box(3, h: 2))      // prints 32
 print(box(w: 3, 2))      // prints 32
 ```
 
-> Ruling: Q8, committee on owner delegation, 2026-10-11, DECISIONS.md §"A positional
-> argument lands at its written index".
+> Ruling: Q8, committee on owner delegation, 2026-10-11, [DECISIONS.md §"A positional
+> argument lands at its written index"](../../DECISIONS.md#a-positional-argument-lands-at-its-written-index-q8-committee-on-owner-delegation-2026-10-11).
 
 > Status: `box(h: 3, 2)` and `box(3, w: 2)` pass `vl check` and print 23, binding the
 > positional argument to a later parameter (D4061).
 
-**E11.3** A default value is a literal, a module-level `const`, or `__callsite__`. Its names
+<a id="e11-3"></a>**E11.3** A default value is a literal, a module-level `const`, or `__callsite__`. Its names
 resolve where the function is declared, and it is evaluated at each call.
 
 ```vl
@@ -583,9 +586,9 @@ function j(a: string, b: string = a): string { return a + b }   // refused: a de
 print(j("x"))
 ```
 
-> Ruling: owner 2026-09-01, DECISIONS.md §"Default arguments v1".
+> Ruling: owner 2026-09-01, [DECISIONS.md §"Default arguments v1"](../../DECISIONS.md#default-arguments-v1-the-expression-is-the-declarations-the-evaluation-position-is-the-calls-owner-2026-09-01).
 
-**E11.4** `x.f(a)` calls a function `f` whose first parameter is named `self`, with `x` as
+<a id="e11-4"></a>**E11.4** `x.f(a)` calls a function `f` whose first parameter is named `self`, with `x` as
 that argument. `f` is looked up in this order:
 
 1. The names in scope in the calling module.
@@ -613,14 +616,14 @@ const xs = [1, 2, 3]
 print(xs.includes(2))   // prints true
 ```
 
-> Ruling: owner 2026-09-02, DECISIONS.md §"UFCS is never implicit"; partly superseded
+> Ruling: owner 2026-09-02, [DECISIONS.md §"UFCS is never implicit"](../../DECISIONS.md#ufcs-is-never-implicit-the-compiler-resolves-xf-only-against-names-in-scope-the-lsp-surfaces-the-import-owner-2026-09-02); partly superseded
 > 2026-09-07 by type-bound UFCS (same section); refined 2026-09-22 (D1984). Owner
 > 2026-10-03 (A′): built-in methods are storage operations only. Owner 2026-10-07 (O1):
 > functions of one name may coexist when their first parameters are disjoint, and are told
 > apart only at `x.f(…)`.
 
-**E11.5** A getter is read as `v.x` with no parentheses. It is declared
-`get x(self: T): R` beside a nominal type `T` (types.md §T10.2), and it is read-only.
+<a id="e11-5"></a>**E11.5** A getter is read as `v.x` with no parentheses. It is declared
+`get x(self: T): R` beside a nominal type `T` ([types.md §T10.2](types.md#t10-2)), and it is read-only.
 
 ```vl
 type Color = new i32
@@ -629,12 +632,12 @@ const c = 0x123456 as! Color
 print(c.r)   // prints 18
 ```
 
-> Ruling: owner 2026-09-22, DECISIONS.md §"Getters: declared, nominal-only, read-only, with
-> a checked body".
+> Ruling: owner 2026-09-22, [DECISIONS.md §"Getters: declared, nominal-only, read-only, with
+> a checked body"](../../DECISIONS.md#getters-declared-nominal-only-read-only-with-a-checked-body-owner-2026-09-22--built).
 
-## E12. Indexing
+## <a id="e12"></a>E12. Indexing
 
-**E12.1** `xs[i]` reads element `i` of a list and traps when `i` is out of range. `m[k]`
+<a id="e12-1"></a>**E12.1** `xs[i]` reads element `i` of a list and traps when `i` is out of range. `m[k]`
 reads a map and has type `V | null`, which is `null` when the key is absent.
 
 ```vl
@@ -644,14 +647,14 @@ print(m["a"] ?? 0)   // prints 1
 print(m["b"] ?? 0)   // prints 0
 ```
 
-## E13. Blocks, `if` and `match` as values
+## <a id="e13"></a>E13. Blocks, `if` and `match` as values
 
-**E13.1** The value of a block is the value of its last expression. A function body,
+<a id="e13-1"></a>**E13.1** The value of a block is the value of its last expression. A function body,
 an `if` arm, a `match` arm and a lambda body are blocks. A `{` in expression position
 begins an object literal, not a block. A block used as a value is written as a labelled
-block (E13.4).
+block ([E13.4](#e13-4)).
 
-**E13.2** `if c { a } else { b }` is an expression. When the arms have different types, its
+<a id="e13-2"></a>**E13.2** `if c { a } else { b }` is an expression. When the arms have different types, its
 type is their join. An `if` without `else`, used as a value, has type `T | null`, where `T` is
 its arm's type.
 
@@ -661,10 +664,10 @@ print(f(true))    // prints hi
 print(f(false))   // prints null
 ```
 
-> Ruling: owner 2026-09-02, DECISIONS.md §"An else-less `if` used as a VALUE is `T | null`
-> in every position" (D1086).
+> Ruling: owner 2026-09-02, [DECISIONS.md §"An else-less `if` used as a VALUE is `T | null`
+> in every position"](../../DECISIONS.md#an-else-less-if-used-as-a-value-is-t--null-in-every-position-owner-2026-09-02--d1086-built) (D1086).
 
-**E13.3** `match` is an expression. Its arms and exhaustiveness are in
+<a id="e13-3"></a>**E13.3** `match` is an expression. Its arms and exhaustiveness are in
 [statements.md](statements.md).
 
 ```vl
@@ -678,7 +681,7 @@ function name(n: i32): string {
 print(name(7))   // prints many
 ```
 
-**E13.4** `@B { … }` is a labelled block. Its value is its last expression, or the value
+<a id="e13-4"></a>**E13.4** `@B { … }` is a labelled block. Its value is its last expression, or the value
 given to a `break @B v` that leaves it.
 
 ```vl
@@ -690,13 +693,13 @@ const v = @B {
 print(v)   // prints 1
 ```
 
-> Ruling: owner 2026-09-29 and 2026-09-30, DECISIONS.md §"Labels are marked at the exit,
-> and any loop carries a value" and §"A label is `@name`, and `{ name: … }` is always an
+> Ruling: owner 2026-09-29 and 2026-09-30, [DECISIONS.md §"Labels are marked at the exit,
+> and any loop carries a value"](../../DECISIONS.md#labels-are-marked-at-the-exit-and-any-loop-carries-a-value-owner-ruling-2026-09-29--plumb-pl-073) and §"A label is `@name`, and `{ name: … }` is always an
 > object" (D3374).
 
-## E14. Function expressions
+## <a id="e14"></a>E14. Function expressions
 
-**E14.1** `(a: A, b: B): R => body` is a function value. The return type may be left out.
+<a id="e14-1"></a>**E14.1** `(a: A, b: B): R => body` is a function value. The return type may be left out.
 A parameter's type may be left out when the lambda is delivered to a known function type.
 
 ```vl
@@ -704,7 +707,7 @@ function apply(f: (x: i32) => i32, v: i32): i32 { return f(v) }
 print(apply((x) => x * 2, 5))   // prints 10
 ```
 
-**E14.2** A closure captures the variables it names by reference. It sees later writes,
+<a id="e14-2"></a>**E14.2** A closure captures the variables it names by reference. It sees later writes,
 and its own writes are seen outside it. A `let` declared inside a loop body is a new
 variable on each iteration.
 
@@ -715,12 +718,12 @@ k = 5
 print(g())   // prints 5
 ```
 
-> Ruling: owner 2026-09-24 (a), DECISIONS.md §"Closures capture variables by reference"
+> Ruling: owner 2026-09-24 (a), [DECISIONS.md §"Closures capture variables by reference"](../../DECISIONS.md#closures-capture-variables-by-reference-owner-ruling-2026-09-24--d2339)
 > (D2339).
 
-## E15. List spread
+## <a id="e15"></a>E15. List spread
 
-**E15.1** `...xs` in a list literal inserts every element of the list `xs`, in order. The
+<a id="e15-1"></a>**E15.1** `...xs` in a list literal inserts every element of the list `xs`, in order. The
 literal builds a new list, so a later write to it is not seen through `xs`. The copy is
 shallow: a record element is shared.
 
@@ -732,7 +735,7 @@ print(ys.length)   // prints 5
 print(xs[0])       // prints 1
 ```
 
-**E15.2** The element type of a list literal is the join of its elements' types and its
+<a id="e15-2"></a>**E15.2** The element type of a list literal is the join of its elements' types and its
 spreads' element types.
 
 ```vl
@@ -747,8 +750,8 @@ print(c[1])   // prints a
 > beside an `i32` (D2965), an `f64[]` spread beside a `string` (D2969), and a spread beside
 > `null` in a generic (D2970).
 
-**E15.3** `...` spreads only a list. A string is refused. In a call, a spread fills only a
-rest parameter (types.md §T8.2). `push` takes any number of arguments, so `xs.push(...ys)`
+<a id="e15-3"></a>**E15.3** `...` spreads only a list. A string is refused. In a call, a spread fills only a
+rest parameter ([types.md §T8.2](types.md#t8-2)). `push` takes any number of arguments, so `xs.push(...ys)`
 appends each element of `ys`.
 
 ```vl
@@ -765,21 +768,21 @@ print(f(...[1, 2]))   // refused: `...` unpacks a list into a rest parameter, an
 > Ruling: owner 2026-09-06 (A), ROADMAP.md §"Variadics, then spread";
 > `docs/guide/collections-design.md` §"Spread and rest parameters".
 
-## E16. What is not an operator
+## <a id="e16"></a>E16. What is not an operator
 
-**E16.1** `in` is part of the `for` head only. It is not a membership operator.
+<a id="e16-1"></a>**E16.1** `in` is part of the `for` head only. It is not a membership operator.
 
 ```vl
 const xs = [1, 2]
 print(1 in xs)   // refused: `in` is not an operator in VL outside a `for` loop's head
 ```
 
-> Ruling: owner 2026-09-25 (Q10), DECISIONS.md §"`in` is a for-loop keyword, not an
-> operator".
+> Ruling: owner 2026-09-25 (Q10), [DECISIONS.md §"`in` is a for-loop keyword, not an
+> operator"](../../DECISIONS.md#in-is-a-for-loop-keyword-not-an-operator-owner-ruling-q10-2026-09-25).
 
-**E16.2** There is no conditional operator `c ? a : b`. Write `if c { a } else { b }`.
+<a id="e16-2"></a>**E16.2** There is no conditional operator `c ? a : b`. Write `if c { a } else { b }`.
 
-**E16.3** `await` is a reserved keyword. It cannot name a binding, and it has no meaning in
+<a id="e16-3"></a>**E16.3** `await` is a reserved keyword. It cannot name a binding, and it has no meaning in
 an expression.
 
 ```vl
