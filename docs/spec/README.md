@@ -32,8 +32,8 @@ A change to a rule here is reviewed against the languages in
 **Normative words.** *Must*, *is*, and *is refused* state the rule. A program that breaks a
 rule is refused by `vl check` with an error, unless the rule says it traps at run time.
 
-**Examples.** Every example in these chapters was run on the compiler of the date in its
-chapter's header. `// prints` gives the program's whole output. `// refused:` quotes the
+**Examples.** Every example in these chapters runs against the current compiler in CI
+(`tests/node/spec_examples.ts`). `// prints` gives the program's whole output. `// refused:` quotes the
 start of the check error.
 
 ```vl
@@ -59,7 +59,7 @@ the spec follows the ruling and the guide is out of date.
 happens today and cites the open inventory row or `ROADMAP.md` item. The rule is still the
 rule. The status line records the gap and does not relax the rule.
 
-> Status: not built. `===` is a parse error today (ROADMAP A15, item 1).
+> Status: `==` on two maps or two sets is refused today (D18495).
 
 **Open questions.** Where the sources are silent or disagree, the chapter writes
 `Open question:` and states what the compiler does today. The question is collected in

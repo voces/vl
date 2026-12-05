@@ -364,6 +364,39 @@ export class Parser {
     if (a.k === "p" && a.v === "}") return false;
     return (a.k === "id" || a.k === "str") && b.k === "p" && (b.v === ":" || b.v === ",");
   }
+  // Whether the `{` at the cursor opens a field list, the compiler's `looksLikeFieldList` (owner
+  // ruling A1): a lambda's braces are then an object literal, `(x) => { x }` the object `{ x: x }`.
+  // Each entry is a name, `name: expr` or `...expr`, comma-separated; empty braces are a block.
+  fieldListAhead(): boolean {
+    const isP = (j: number, v: string) => this.t[j]?.k === "p" && this.t[j].v === v;
+    let j = this.i + 1;
+    if (isP(j, "}")) return false;
+    for (;;) {
+      const t = this.t[j];
+      if (isP(j, "...")) j = this.fieldEnd(j + 1);
+      else if (t && ((t.k === "id" && !STMT_KEYWORDS.has(t.v)) || t.k === "str")) {
+        j++;
+        if (isP(j, ":")) j = this.fieldEnd(j + 1);
+        else if (t.k === "str") return false;
+      } else return false;
+      if (j < 0) return false;
+      if (!isP(j, ",")) return isP(j, "}");
+      j++;
+      if (isP(j, "}")) return true;
+    }
+  }
+  // The index of the `,` or `}` ending a field's expression from `j`, at bracket depth 0, or -1.
+  fieldEnd(j: number): number {
+    let d = 0;
+    for (; j < this.t.length && this.t[j].k !== "eof"; j++) {
+      const t = this.t[j];
+      if (t.k !== "p") continue;
+      if (d === 0 && (t.v === "," || t.v === "}")) return j;
+      if (t.v === "(" || t.v === "[" || t.v === "{") d++;
+      else if (t.v === ")" || t.v === "]" || t.v === "}") d--;
+    }
+    return -1;
+  }
 
   importStmt(): Stmt {
     this.want("import");
@@ -491,7 +524,8 @@ export class Parser {
       }
       const fields: { name: string; ty: Ty; opt: boolean }[] = [];
       while (!this.eat("}")) {
-        this.eat("readonly");
+        // `readonly` is contextual: a modifier when a field name follows it, else the field's name.
+        if (this.at("readonly") && this.peek(1).k === "id") this.i++;
         const name = this.ident();
         const opt = this.eat("?");
         // A method member `f(a: A): R` is a field of function type (a bound's witness, T9.2).
@@ -734,7 +768,7 @@ export class Parser {
           this.want("=>");
           const saved = this.noBrace;
           this.noBrace = 0;
-          const body = this.at("{") && !this.objAhead() ? this.block() : this.expr();
+          const body = this.at("{") && !this.fieldListAhead() ? this.block() : this.expr();
           this.noBrace = saved;
           return { k: "lambda", fn: { name: "<lambda>", tparams: [], params, ret, body, line, col: t.col } };
         }
@@ -853,7 +887,7 @@ export class Parser {
         // x => body
         const name = this.ident();
         this.i++;
-        const body = this.at("{") && !this.objAhead() ? this.block() : this.expr();
+        const body = this.at("{") && !this.fieldListAhead() ? this.block() : this.expr();
         return { k: "lambda", fn: { name: "<lambda>", tparams: [], params: [{ name, ty: null, def: null, opt: false, rest: false }], ret: null, body, line: t.line, col: t.col } };
       }
       this.i++;

@@ -89,6 +89,10 @@ const tyDefHome = new WeakMap<TyDef, Env>();
 // The record type each record value was last delivered at: the static type a union it reaches
 // next was handed it at (coordinator ruling, DECISIONS.md, D17977).
 const deliveredAt = new WeakMap<object, string>();
+// The union binding a record last entered, carried with the value: a function that hands it back
+// unannotated leaves its static type unknown, yet it holds the arm it took there.
+const unionAtOf = new WeakMap<object, { arm: string | undefined; ty: Ty; env: Env }>();
+
 // Whether an `is` subject's static type has an integer arm, by subject node (D3689).
 const intArmOf = new WeakMap<object, boolean>();
 // Whether an operand node's static type is a two-width integer literal set (D3512).
@@ -1608,7 +1612,11 @@ export class Interp {
     if (!(v instanceof Rec) || this.resolve(t, env).k !== "rec") return false;
     const stv = st ?? this.staticTy(opnd, env);
     const u = stv ? this.resolve(stv, env) : null;
-    if (!u || u.k !== "union" || mentionsParam(u, env)) return false;
+    if (!u || u.k !== "union" || mentionsParam(u, env)) {
+      // No union in view (a hole function handed it back): the arm the value took in its union.
+      const held = stv ? undefined : this.heldArm(v);
+      return held !== undefined && held === this.canonTy(t, env);
+    }
     const arms = this.unionArms(u, env);
     if (arms.some((a) => this.isTest(v, a, env, true))) return false;
     const w = this.fallbackArm(v, arms, env, opnd);
@@ -1625,6 +1633,28 @@ export class Interp {
     const own = at === undefined ? undefined : arms.find((a) => this.canonTy(a, env) === at);
     if (own) return own;
     return arms.find((a) => this.resolve(a, env).k === "rec" && !this.nominalTy(a, env) && this.isTest(v, a, env, false)) ?? null;
+  }
+
+  // Records on a record entering a binding typed `ty` that union and the arm it takes there (`arm`),
+  // for `heldArm` to read once its static type is lost. Returns `arm`.
+  noteArm(v: Val, arm: string | undefined, ty: Ty | null, env: Env): string | undefined {
+    if (v instanceof Rec && ty && !mentionsParam(ty, env)) {
+      try { if (this.resolve(ty, env).k === "union") unionAtOf.set(v, { arm, ty, env }); } catch { /* none */ }
+    }
+    return arm;
+  }
+
+  // The arm a record took in the union binding it last entered: its noted arm, else the arm `is`
+  // gives it there (an exact fit, then the first width-conforming record arm). Undefined if none.
+  heldArm(v: Rec): string | undefined {
+    const at = unionAtOf.get(v);
+    if (!at) return undefined;
+    if (at.arm !== undefined) return at.arm;
+    try {
+      const arms = this.unionArms(this.resolve(at.ty, at.env), at.env);
+      const x = arms.find((a) => this.isTest(v, a, at.env, true)) ?? this.fallbackArm(v, arms, at.env, null);
+      return x ? this.canonTy(x, at.env) : undefined;
+    } catch { return undefined; }
   }
 
   // Whether `t` names a type declared `new`.
@@ -2216,7 +2246,7 @@ export class Interp {
         if (Array.isArray(v) && s.e && s.e.k === "list" && undoneAdoptions.has(`${s.line}:${s.name}`)) for (const x of v) if (x instanceof Rec) held.add(x);
         if (Array.isArray(v)) boundList.add(v);
         const unset = !s.e && s.kind === "let";
-        env.vars.set(s.name, { v, ty: s.ty, mut: s.kind === "let", tree, init: s.ty || !s.e ? undefined : s.e, unset, modUnset: unset && this.depth === 0, arm: this.entryArm(v, s.e, env, s.ty, env) });
+        env.vars.set(s.name, { v, ty: s.ty, mut: s.kind === "let", tree, init: s.ty || !s.e ? undefined : s.e, unset, modUnset: unset && this.depth === 0, arm: this.noteArm(v, this.entryArm(v, s.e, env, s.ty, env), s.ty, env) });
         return;
       }
       case "fn": env.pendingFns.delete(s.fn.name); return;
@@ -2624,7 +2654,7 @@ export class Interp {
             neverNull = !!rt && rt.k === "name" && NUMERIC.has(rt.name);
           } catch { neverNull = false; }
         }
-        env.vars.set(p.name, { v, ty: p.ty, mut: true, arm: callerEnv ? this.entryArm(v, argSrc, callerEnv, p.ty, env) : undefined, neverNull });
+        env.vars.set(p.name, { v, ty: p.ty, mut: true, arm: callerEnv ? this.noteArm(v, this.entryArm(v, argSrc, callerEnv, p.ty, env), p.ty, env) : undefined, neverNull });
         argSrc = null;
       }
       if (pi < pos.length) throw new TypeFault(`too many arguments to ${d.name}`);
@@ -3454,7 +3484,7 @@ export class Interp {
       this.store(target, v, env);
       if (e.target.k === "id") {
         const b = env.lookup(e.target.name);
-        if (b) b.arm = this.entryArm(v, e.e, env, b.ty, env);
+        if (b) b.arm = this.noteArm(v, this.entryArm(v, e.e, env, b.ty, env), b.ty, env);
       }
       return v;
     } else {
