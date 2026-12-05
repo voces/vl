@@ -4,7 +4,8 @@
 #   scripts/matrix-select.sh <mode> <base> <head>
 # Every shard unless <mode> is `pr`; on a PR, every shard when `$MATRIX_FULL` is 1 (the
 # `matrix-full` label) or the grader changed, else one rotating eighth (by UTC day, or
-# `$MATRIX_DAY`) plus the templates the PR touches and those `matrix-areas.txt` maps its change to.
+# `$MATRIX_DAY`), the shards `$MATRIX_RETRY` lists (comma-separated: those the PR's previous sweep
+# failed), plus the templates the PR touches and those `matrix-areas.txt` maps its change to.
 # Run from the checkout root; `$MATRIX_AREAS` and `$MATRIX_DIR` override the map and the templates.
 # Kind: ci
 set -euo pipefail
@@ -20,7 +21,8 @@ if [ "$mode" != pr ] || [ "${MATRIX_FULL:-0}" = 1 ] \
   exit 0
 fi
 day=${MATRIX_DAY:-$(date -u +%j)}
-echo "shards=[$(( (10#$day % 8) + 1 ))]"
+shards=$(printf '%s\n' "$(( (10#$day % 8) + 1 ))" ${MATRIX_RETRY:+${MATRIX_RETRY//,/ }} | grep -xE '[1-8]' | sort -nu | paste -sd, -)
+echo "shards=[$shards]"
 stems=$(git diff --name-only "$base" "$head" -- scripts/capability-probes/matrix scripts/capability-probes/matrix-holdouts \
   | sed -nE 's#^scripts/capability-probes/matrix/([^/]+)\.matrix\.vl$#\1#p; s#^scripts/capability-probes/matrix-holdouts/([^/]+)/.*#\1#p')
 paths=$(git diff --name-only "$base" "$head")
