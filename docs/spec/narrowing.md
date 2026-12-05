@@ -326,7 +326,7 @@ const k = () => {
 }
 if v is f64 {
   k()
-  print(v * 2.0) // refused: operator '*' is not defined for f64 | boolean and f64 — 'v' is no longer narrowed to f64: the call to 'k' on line 4 may reassign it
+  print(v * 2.0) // refused: operator '*' is not defined for f64 | boolean and f64 — 'v' is no longer narrowed to f64: the call to 'k' on line 6 may reassign it
 }
 ```
 

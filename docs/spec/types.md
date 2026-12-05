@@ -1274,7 +1274,7 @@ function f<T>(x: T | null): i32 {
   if x == null { return 0 }
   return x + 1
 }
-print(f("s")) // refused: operator '+' is not defined for string and i32 (the body of `f`, used at 1:68)
+print(f("s")) // refused: operator '+' is not defined for string and i32 (the body of `f`, used at 3:10)
 ```
 
 > Why: An explicit `<T>` with no bound is an open hole, exactly as an unannotated parameter is, so
