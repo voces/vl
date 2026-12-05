@@ -1011,9 +1011,13 @@ import {
   uVarTyIx,
 } from "./emit_state"
 import {
+  PLACE_REP_NONE,
+  PLACE_REP_UNDECIDED,
+  PlaceKind,
   elemOfIterableTyAt,
   mapValIsAtomAt,
   mapValIsNulBoolAt,
+  placeRepAt,
   repIsListAt,
   repIsMapAt,
   repIsNulMapAt,
@@ -20679,6 +20683,19 @@ function fieldStore(b: i32[], n: BinExpr, t: Member, ix: i32) {
   if (arm == "narrowVariant" && narrowedRecvVariant(t.memObj) != sf[0]) {
     return skip("field store narrowed variant")
   }
+  // The value goes in at the field's rep (`placeRepAt`); a field whose value can hold a function the
+  // FNREP decision does not serve yet keeps legacy's value arm below.
+  const pk: PlaceKind = if arm == "struct" { "field" } else { "variantField" }
+  const rtP = nodeTyAt(t.memObj, ibFnIx)
+  const r0P = repNodeOfTy(rtP)
+  const k0P = if repNodeAt(r0P) is RRecord { repRecordKidOf(r0P, rtP, t.memProp) } else { 0 - 1 }
+  const typePlace = if k0P >= 0 { placeRepAt(
+    { plKind: pk, plRow: r0P, plField: k0P, plNode: -1, plPath: [] },
+    ibFnIx,
+  ) } else { PLACE_REP_NONE }
+  if typePlace != PLACE_REP_UNDECIDED {
+    return fieldStoreAtPlace(b, n, t, ix, arm == "struct", sf, pk)
+  }
   const va = if arm == "struct" { fieldStoreValueArmOf(sf[0], sf[1], n.binRight, ibFnIx) } else { variantFieldStoreValueArmOf(sf[0], sf[1], n.binRight, ibFnIx) }
   if !fieldStoreValueDelivers(va) { return skip("field store value " + va) }
   const vAt = b.length
@@ -20718,6 +20735,60 @@ function fieldStore(b: i32[], n: BinExpr, t: Member, ix: i32) {
   if ibMiss != "" { return 0 }
   // Legacy reads the receiver, then the value: a receiver variable is staged at its own start, so
   // the lowering writes it below a valued `if` the value wrote ahead of the store.
+  const leads: Opnd[] = [v0]
+  if !stageLeadBelow(b, vAt, at, leads, t.memObj) { return 0 }
+  const v = leads[0]
+  if irBOpRep(v) != r { return skip("field store receiver rep") }
+  irBNode(b, { sfV: v, sfIx: k, sfSrc: x, sfPark: false }, -1, ibNoValue, ix)
+  return 0
+}
+
+// `fieldStore` where the field's place answers its rep: the store writes the receiver as built (a
+// receiver instanced or built at another record row than its type's, D15827, at that row's
+// field), and the value is delivered at that field's rep, a `null` slot taking the bottom ref.
+function fieldStoreAtPlace(
+  b: i32[],
+  n: BinExpr,
+  t: Member,
+  ix: i32,
+  isStruct: boolean,
+  sf: i32[],
+  pk: PlaceKind,
+) {
+  const vAt = b.length
+  const v0 = irBExpr(b, t.memObj)
+  if ibMiss != "" { return 0 }
+  const rt = nodeTyAt(t.memObj, ibFnIx)
+  const r0 = repNodeOfTy(rt)
+  if !(repNodeAt(r0) is RRecord) { return skip("field store receiver") }
+  const k0 = repRecordKidOf(r0, rt, t.memProp)
+  if k0 < 0 { return skip("field kid") }
+  const vRep = irBOpRep(v0)
+  const kv = if vRep != r0 && repNodeAt(vRep) is RRecord { repRecordKidOf(vRep, rt, t.memProp) } else { 0 - 1 }
+  const r = if kv >= 0 { vRep } else { r0 }
+  const k = if kv >= 0 { kv } else { k0 }
+  const dst = placeRepAt(
+    { plKind: pk, plRow: r, plField: k, plNode: -1, plPath: [] },
+    ibFnIx,
+  )
+  if dst < 0 { return skip("field store row rep") }
+  const siteTy = if isStruct { structFieldBoxTy(sf[0], sf[1]) } else { variantFieldBoxTy(sf[0], sf[1]) }
+  // A box goes in as the deliver fence lets it: a recorded box first, else the box plan.
+  if (
+    (repNodeAt(dst) is RBox || boxedNullable(dst))
+    && exprUnion(n.binRight, ibFnIx)
+    && boxIntoOtherUnion(n.binRight, dst, siteTy)
+  ) {
+    return skip("field store box from a box")
+  }
+  const at = b.length
+  const x0 = if repPrim(dst) == "null" { nulUnitSlotValue(b, n.binRight, dst) } else { deliver(b, n.binRight, dst, siteTy) }
+  if ibMiss != "" { return 0 }
+  // A sub-word field (`repSubWord`) takes a plain i32, which `struct.set` truncates.
+  const subWord = repSubWord(dst) && repPrim(irBOpRep(x0)) == "i32"
+  const x = if subWord { x0 } else { irConvertStored(b, x0, dst, siteTy, n.binRight) }
+  if ibMiss != "" { return 0 }
+  // The receiver is read before the value: a receiver variable is staged at its own start.
   const leads: Opnd[] = [v0]
   if !stageLeadBelow(b, vAt, at, leads, t.memObj) { return 0 }
   const v = leads[0]
