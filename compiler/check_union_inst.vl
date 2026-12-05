@@ -21,7 +21,14 @@ import { recArgRepNote, recArgRepOf } from "./check_rec_rows"
 import { cwIxCoveredLen, cwIxParent } from "./check_write_scan"
 import { nodeTyIxOf } from "./check_node_tys"
 import { parenPeelIx } from "./check_places"
-import { T, TY_NEVER, TyPrim, TyUnion, tyAt, tySame } from "./check_types"
+import {
+  T,
+  TY_NEVER,
+  TyUnion,
+  tyAt,
+  tyIsPrimUnion,
+  tySame,
+} from "./check_types"
 import { identDeclOf } from "./symbols"
 import { i32ListIndexOf } from "./listutil"
 import { tyIsValuePrim } from "./tyquery"
@@ -187,9 +194,12 @@ function noteCall(
       if (
         m >= 0
         && pu is TyUnion
-        && allPrim(pu.uMembers)
+        && tyIsPrimUnion(pt)
         && armsStoreMembers(pt, pu.uMembers)
       ) {
+        // The rep layer is asked only of such a union: a record member's rep asked before the
+        // elaboration would be fixed early.
+
         if note {
           recArgRepNote(x, fd, m)
           unionInstAny = true
@@ -216,6 +226,19 @@ function exactMemberOf(u: i32, t: i32): i32 {
     if tySame(m, t) { return m }
   }
   return -1
+}
+
+// The member argument `x` hands parameter `i` of `decl` where union-member instancing copies the
+// callee at it, else -1: the copy is the instance keyed at that member (D17931).
+export function unionInstArgMemberOf(decl: i32, i: i32, x: i32): i32 {
+  const fd = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { null }
+  if !(fd is FuncDecl) || i < 0 || i >= fd.fnParams.length { return -1 }
+  return if unionInstParamIs(fd.fnParams[i]) { recArgRepOf(x) } else { -1 }
+}
+
+// Whether parameter `par` is instanced at a member by some call (`unionInstNote`).
+export function unionInstParamIs(par: i32): boolean {
+  return unionInstAny && unionInstParams.has(par)
 }
 
 // The type read `ix` of a union-instanced parameter takes in frame `fnIx`, a copy that pins it at
@@ -264,8 +287,8 @@ export function unionPinReadTy(ix: i32, raw: i32, fnIx: i32): i32 {
   if t < 0 || t >= T.tys.length { return -1 }
   if tySame(t, pin) || exactMemberOf(t, pin) >= 0 { return pin }
   // A read narrowed away from the member, to other primitives only, is unreachable in this copy:
-  // `never`. A copy has no instance key, so this stands in for the re-check's own narrowing until
-  // D17931 gives it one. A narrowing within the member (a literal set of it) keeps its type.
+  // `never`; a keyed frame's re-check types it instead (`scopeTyAt`, D17931). A narrowing within
+  // the member (a literal set of it) keeps its type.
   if read && primsWithout(t, pin) { return TY_NEVER }
   return -1
 }
@@ -294,16 +317,6 @@ function inValuedIfArm(x: i32): boolean {
   if up < 0 || up >= lim { return true }
   const un = nodeAt(up)
   return !(un is Block) && !(un is Program)
-}
-
-// Whether every member is a primitive type: the rep layer is asked only of such a union, since a
-// record member's rep asked before the elaboration would be fixed early, and any other member
-// fails the scalar-arm test anyway.
-function allPrim(members: i32[]): boolean {
-  for m in members {
-    if m < 0 || m >= T.tys.length || !(tyAt(m) is TyPrim) { return false }
-  }
-  return true
 }
 
 // Whether argument `x` is free for a union instance at member `m`: held at no storage yet, or at

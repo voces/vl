@@ -151,6 +151,11 @@ export function judge(o: Outcome, c: Compiled, expect: string[] | null): { v: Ve
 }
 
 function loadJsonl(path: string): Record<string, unknown>[] {
+  // A `.d` path is a cellmap directory: one `<cell>.json` per cell.
+  if (path.endsWith(".d")) {
+    return readdirSync(path).filter((n) => n.endsWith(".json")).sort()
+      .map((n) => JSON.parse(readFileSync(`${path}/${n}`, "utf8")));
+  }
   return readFileSync(path, "utf8").split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
 }
 function classOf(s: string): Compiled["cls"] {
@@ -232,7 +237,7 @@ export function asExpectation(out: string[]): string[] {
 }
 function distilled(args: string[]): number {
   const root = "scripts/silent-sweep/distilled";
-  const gradesPath = flag(args, "--grades") ?? root + "/baseline.jsonl";
+  const gradesPath = flag(args, "--grades") ?? root + "/baseline.d";
   const budget = Number(flag(args, "--budget-ms") ?? "0");
   const only = flag(args, "--only");
   const grades = new Map<string, string>();

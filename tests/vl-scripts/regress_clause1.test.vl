@@ -5,7 +5,7 @@
 import { fail, it } from "std:test"
 import { IoError, readTextFile } from "std:fs"
 import { decodeUtf8Lossy } from "std:utf8"
-import { join, replace, replaceAll, split } from "std:str"
+import { replace, replaceAll } from "std:str"
 import { build, env, runIn, scratchDir, writeIn } from "../vl/support/harness"
 
 function root(): string {
@@ -13,24 +13,25 @@ function root(): string {
   return s.slice(0, s.length - 4)
 }
 
-// The committed baseline with the first `runs` line's class replaced by `cls`.
-function tampered(cls: string): string {
+// A one-cell baseline directory in `dir`: the committed `runs` cell a000000 with its class
+// replaced by `cls`. Returns the directory.
+function tampered(dir: string, cls: string): string {
   const t = readTextFile(
-    root() + "/scripts/silent-sweep/distilled/baseline.jsonl",
+    root() + "/scripts/silent-sweep/distilled/baseline.d/a000000.json",
   )
-  if t is IoError { fail("could not read baseline.jsonl") }
-  const lines = split(t, "\n")
-  let k = 0
-  while k < lines.length && lines[k].indexOf("\"class\": \"runs\"") < 0 {
-    k = k + 1
+  if t is IoError { fail("could not read baseline.d/a000000.json") }
+  if t.indexOf("\"class\": \"runs\"") < 0 {
+    fail("baseline.d/a000000.json is not a `runs` cell")
   }
-  if k == lines.length { fail("baseline.jsonl holds no `runs` cell") }
-  lines[k] = replace(
-    lines[k],
-    "\"class\": \"runs\"",
-    "\"class\": \"" + cls + "\"",
+  const out = dir + "/baseline.d"
+  const mk = runIn(dir, ["mkdir", "-p", out])
+  if mk.code != 0 { fail("could not create " + out) }
+  writeIn(
+    out,
+    "a000000.json",
+    replace(t, "\"class\": \"runs\"", "\"class\": \"" + cls + "\""),
   )
-  return join(lines, "\n")
+  return out
 }
 
 let regressWasm = ""
@@ -65,7 +66,7 @@ it(
   "regress: a baseline cell recorded as a wrong value reds before grading",
   () => {
     const dir = scratchDir("regress-clause1")
-    const f = writeIn(dir, "baseline.jsonl", tampered("runs but wrong value"))
+    const f = tampered(dir, "runs but wrong value")
     const r = regress(f)
     if r.code != 1 || r.out.indexOf("CLAUSE-1 BASELINE") < 0 {
       fail("want rc 1 and `CLAUSE-1 BASELINE`, got rc \{r.code}:\n" + r.out)
@@ -78,7 +79,7 @@ it(
   () => {
     for cls in ["trap_loads", "check-clean invalid wasm", "compiler trap"] {
       const dir = scratchDir("regress-clause1-" + replaceAll(cls, " ", "-"))
-      const r = regress(writeIn(dir, "baseline.jsonl", tampered(cls)))
+      const r = regress(tampered(dir, cls))
       if r.code != 1 || r.out.indexOf("(" + cls + ")") < 0 {
         fail(cls + ": want rc 1 naming the class, got rc \{r.code}:\n" + r.out)
       }

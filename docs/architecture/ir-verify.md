@@ -25,7 +25,10 @@ the rep ([`rep`](rep/README.md)), so the verifier asks the emitter nothing.
 - **Rep agreement.** For each `let`, the right-hand side's result rep is the destination's: a
   coercion's source and destination reps match its operand and destination, a cast's target
   matches, and every other op has an operand-rep signature. An assignment's source rep is the
-  destination's. A mismatch is a missing coercion.
+  destination's. A mismatch is a missing coercion. A byte-free retag between two record reps is
+  admitted only for the same struct (one heap, or the declared sub chain), because wasm struct types
+  are nominal: two field-alike records on different heaps are two types. Identity is one compare and
+  terminates on recursive types, where a field-by-field comparison does not.
 - **Types against reps.** A plain value's rep is its type's rep; a function-holding place's rep
   is its storage row's. This catches a builder reading a template's type at an instance.
 - **Definitions before uses**, by structured scoping.

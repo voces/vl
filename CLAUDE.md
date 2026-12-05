@@ -3,13 +3,18 @@
 Repo-wide RULES only. The measurements and incidents behind each rule are in
 [`docs/internals/working-rules-evidence.md`](docs/internals/working-rules-evidence.md), under the
 same headings. Subsystem detail lives in `docs/internals/`; `ROADMAP.md` owns the forward plan,
-`CHANGELOG.md` the shipped work, `DECISIONS.md` the non-obvious rationale.
+`CHANGELOG.md` the shipped work.
 
-A refactor note and a `changelog.d/<branch>.md` entry are **optional** (DECISIONS.md, "Docs and
-comments are not part of the job"). A refactor note, when written, goes in the PR body (coordinator
-ruling, 2026-12-04). **A PR never edits `CHANGELOG.md`, `DECISIONS.md` or `ROADMAP.md`**: it adds
-`changelog.d/<branch>.md` or `decisions.d/<slug>.md`, which the orchestrator folds
-(`scripts/changelog-fold.vl`); only the coordinator edits `ROADMAP.md` (coordinator ruling, 2026-12-05).
+**A rule's reason lives with the rule** (owner): a language rule's as its `Why:` line in
+`docs/spec/`, a mechanism's in its `docs/architecture/` page, a process rule's in its doc's `Why:`.
+`DECISIONS.md` and `decisions.d/` take no new entries and are being retired. **Docs carry no
+tombstones** (owner): a superseded rule, section or page is deleted, not marked "history",
+"superseded" or "retired"; the PR body says what replaced it, and git keeps the rest.
+
+A refactor note and a `changelog.d/<branch>.md` entry are **optional**, because docs and comments
+are the coordinator's (owner) and no PR has to write prose; a refactor note goes in the PR body.
+**A PR never edits `CHANGELOG.md` or `ROADMAP.md`**: it adds `changelog.d/<branch>.md`, which the
+coordinator folds (`scripts/changelog-fold.vl`); only the coordinator edits `ROADMAP.md`.
 
 **Read on trigger.** These files are binding rules too, kept out of this one so that not every lane
 loads them (coordinator process ruling, 2026-12-04):
@@ -37,16 +42,25 @@ loads them (coordinator process ruling, 2026-12-04):
   merge-of-arms PRs, docs or scripts. A PER-ROW verdict does not block: it needs the coordinator's
   ruling, with the reviewer's "smallest change" quoted. Why: soundness by construction; the check
   costs an agent run, not CI time, and scoping it to additions keeps deletions fast.
-* **New rows name their mechanism; a row with none proposes one in `docs/architecture/proposals/`.**
-  The spec is [`docs/architecture/`](docs/architecture/README.md), one page per mechanism
-  (coordinator ruling, 2026-12-04).
+* **Every behaviour change goes spec, then architecture, then code** (owner's process): a bug fix,
+  a new row, a feature, a construct, a std export. (1) **Spec**: the `docs/spec/` rule that says
+  what the behaviour is; if none does, the change adds it first (spec-reviewer applies). (2)
+  **Architecture**: the mechanism that owns it (`docs/architecture/README.md` §1). For a bug, the
+  code broke the page's invariant, or the page has a hole. For a feature, the page gains the case.
+  Either way the page is widened to cover the class, in the same PR or a proposal first. (3)
+  **Code** follows the page. The PR body says `Spec:` and `Architecture:`. A bug or feature
+  request found outside your lane goes to the coordinator with (1) and (2) answered.
+
+* **All code that can be VL is VL** (owner). A new script, test, harness or tool is a `.vl` file;
+  TypeScript or another language only where VL cannot run (the wasm host glue: `scripts/vl-host`,
+  the LSP and playground hosts and their `.ts` leaves) or for the independent oracle, and the PR
+  says which. Porting an existing `.ts` to VL is always in scope.
 
 ## Rulings — nothing waits on the owner
 
 * **The coordinator rules** on every process and design question: gates, baselines, open
   questions, `open-rulings.md` entries. A doc that says something waits on the owner means it
-  waits on the coordinator. Record a design ruling in `decisions.d/` and a process ruling where the
-  rule lives, with the reasoning and **who ruled**.
+  waits on the coordinator. Record a ruling where the rule lives (above), with the reasoning and **who ruled**.
 * **Never record a ruling as the owner's** (or "under the owner's delegation") unless the owner
   made it. The owner may overrule any ruling.
 
@@ -62,7 +76,7 @@ loads them (coordinator process ruling, 2026-12-04):
   how to import it, what it deliberately does not do). Every `export` gets **1 to 4 lines** directly
   above it (what it does, its arguments, its return, the edge case a caller must know); a private
   helper 0 or 1. Compiler facts (defect id, PR number, date, mechanism, history) go to
-  `docs/internals/std-notes.md`, and **std does not link there**. `std-comment-audience`
+  `docs/internals/std-notes.d/<module>.md`, and **std does not link there**. `std-comment-audience`
   (`compiler/lint.vl`) enforces the mechanical half with **no baseline** — it stays at zero; the rest
   is `std-api-review.md` §4.
 
@@ -70,13 +84,14 @@ Why: [evidence](docs/internals/working-rules-evidence.md#std-review).
 
 ## Spec rules get a second pass — required (coordinator ruling, 2026-12-05)
 
-* **A PR that adds or changes a spec rule** (a `Ruling:` line, a new construct, or changed
+* **A PR that adds or changes a spec rule** (a rule's text, a new construct, or changed
   semantics in `docs/spec/`) **MUST be reviewed by the `spec-reviewer` agent**, and its verdict is
-  quoted in the PR body. Not required for Status lines, example re-grades, links or typos. Rubric
+  quoted in the PR body. Not required for Status lines, example re-grades, links, typos, or a `Why:` line that
+  moves a reason without changing the rule. Rubric
   and procedure: `.claude/agents/spec-reviewer.md`; languages: `docs/spec/REFERENCE-LANGUAGES.md`.
 * **UNSOUND blocks.** SOUND WITH NOTED DEVIATIONS passes when the PR lists the deviations.
-* Item (a)'s search for earlier rulings on the same construct, and its check that each `Ruling:`
-  line credits who ruled, are mandatory steps.
+* Item (a)'s search for earlier rulings on the same construct, and its check of who set each
+  rule it touches (`git log` on the rule, then the PR bodies), are mandatory steps.
 * Why (coordinator's reasoning): on calibration it found real errors in three rule sets already
   written, including uncited owner rulings, misattributed rulings and cross-chapter contradictions.
 
@@ -90,25 +105,23 @@ Why: [evidence](docs/internals/working-rules-evidence.md#std-review).
 * Why (coordinator's reasoning): each arm is code FNREP and INST delete, and about half of them
   have filed a row of their own.
 
-## Agent concurrency — no fixed cap; refill on measured load, memory and token spend
+## Lanes — cloud sessions run by one coordinator
 
-* No fixed number of concurrent worktree agents. At each agent completion, start another lane while
-  the 5-minute load is under **0.75 × `nproc`**, more than **15 GiB** is available, and there is
-  independent work touching no running lane's files. Stop refilling above load **`nproc`** or under
-  **10 GiB** available (`earlyoom` SIGTERMs at 10%).
-* Builds stay at `JOBS=6` / `DENO_JOBS=4`; the full census runs alone. Start agents **one at a
-  time**, re-reading the load first.
-* CPU is the binding resource. A builder does not re-run proof the merge queue re-proves on the
-  merged tree: the full identity diff, the three-run L2 fuel comparison, the whole `vl_*` shard.
+* One coordinator session starts lane sessions, rules, and merges; its procedure is
+  [`docs/internals/coordinator.md`](docs/internals/coordinator.md). A lane follows
+  [`docs/internals/lane-brief.md`](docs/internals/lane-brief.md) and never merges.
+* Lanes run as many as there is independent work touching no other lane's files. In a shared
+  checkout, builds stay at `JOBS=6` / `DENO_JOBS=4` and the full census runs alone.
+* CPU is the binding resource. A lane does not re-run proof CI re-proves on the merged tree: the
+  full identity diff, the three-run L2 fuel comparison, the whole `vl_*` shard.
 * **Each proof runs once.** The lane proves its change once, before its first READY. After merging
   master with a mechanical resolution (lists, imports) it runs only `scripts/gate.sh --fast`, and
   says the resolution was mechanical. The reviewer
-  reruns only a reading it disputes and otherwise takes the lane's and the queue's. The queue proves
+  reruns only a reading it disputes and otherwise takes the lane's and CI's. CI proves
   the merged tree with the full gate. A non-mechanical change after a review OK needs a re-OK.
 * **No catch-up re-merge.** A READY PR re-merges master only when GitHub reports a conflict;
   master moving is no reason to re-merge or re-push. Master's push CI and `ci-bisect` check the
-  merged tree, and a squash that reds master is reverted at once (coordinator ruling, 2026-12-05:
-  catch-up re-proofs were 22% of CI, about 4,750 job-minutes a day; `merge-queue.md`).
+  merged tree, and a squash that reds master is reverted at once.
 
 Why: [evidence](docs/internals/working-rules-evidence.md#agent-concurrency).
 
@@ -130,16 +143,15 @@ Why: [evidence](docs/internals/working-rules-evidence.md#disk).
 * What earns a place in the gate: `docs/internals/testing-strategy.md` — a check stays while it
   catches a breakage nothing else catches (kill matrix, `scripts/kill-matrix/`); a redundant one is
   deleted with its intent folded into a survivor.
-* **Byte identity is not a gate** (coordinator ruling, 2026-11-25; DECISIONS.md, "Byte identity with
-  legacy stops being a gate"); behaviour is, through each
+* **Byte identity is not a gate** (coordinator ruling); behaviour is, through each
   program's pinned output (the corpus oracle, the distilled corpus, the filed witnesses, the
   probes) and ready-check's sweep. A case that prints carries `@run`: `@log` alone is unread.
 * **`scripts/gate.sh` runs the whole ladder and is the thing to run.** The full gate refuses inside
-  `.claude/worktrees/` (override `GATE_IN_WORKTREE=1`) because the merge queue gates every PR;
+  `.claude/worktrees/` (override `GATE_IN_WORKTREE=1`) because CI gates every PR;
   `--fast` runs anywhere. Fan-out caps: `GATE_MAX_PAR`, `GATE_MEM_BUDGET_MB`; WALL >> CPU in its
-  table means starved. Budget in CPU, not wall: about **1,100 CPU-s** on the 4-core queue box;
+  table means starved. Budget in CPU, not wall: about **1,100 CPU-s** on a 4-core runner;
   a row whose CPU rises sharply needs rethinking.
-* The merge queue's procedure (READY, batching, vetoes, folds): `docs/internals/merge-queue.md`.
+* READY and landing: `docs/internals/lane-brief.md`; merging: `docs/internals/coordinator.md`.
 * The proof sweep is `scripts/sweep.vl`; CI runs it on the `sweep` label (`scripts/sweep.md`).
 
 The parts:
@@ -182,7 +194,9 @@ Why: [evidence](docs/internals/working-rules-evidence.md#gates).
   answer.* **Every `loud emit reject` is a clause-2 violation by construction.**
 * A silent→loud close is still open unless the refusal is one the design owed. Grade it by whether a
   NEIGHBOURING spelling runs and whether the refusal names a CONTRACT or a MECHANISM
-  (`docs/internals/check-reject-audit-2026-09.md`).
+  (`docs/internals/check-reject-audit-2026-09.md`). A large fix may first close a silent failure to a
+  check refusal, never an emit refusal, since a wrong run of accepted code is worse; the row stays
+  open because the capability is still owed.
 * **Count progress in programs that RUN.** `vl run scripts/goal-scoreboard.vl` is the measurement —
   do not hand-count. It is a lower bound: **`vl run scripts/capability-probes.vl` is the instrument
   and `--sites` the headline; when they disagree the probe is right, and `--sites` reaching zero is
