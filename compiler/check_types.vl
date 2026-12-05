@@ -5073,19 +5073,31 @@ function unionRowInterned(members: i32[], join: i32, hole: i32): i32 {
   const t: Ty = { uMembers: members, uJoin: join, uHole: hole, uElse: -1 }
   // A declared union's placeholder is minted empty and filled in place (D17835).
   if members.length == 0 { return addTy(t) }
-  const k: u8[] = [85]
-  pushI32Digits(k, join)
-  k.push(47)
-  pushI32Digits(k, hole)
-  k.push(58)
   for m in members {
     if m < 0 { return addTy(t) }
-    pushI32Digits(k, m)
-    k.push(44)
   }
   // A null-fold wrapper is rewritten by the tie (D17836).
   if members.length == 1 && tyAt(members[0]) is TyNullable { return addTy(t) }
-  return tyInternRow(__str_from_bytes__(k, 0, k.length), t)
+  return tyInternRow(unionKeyOf(join, hole, -1, members), t)
+}
+
+// A union row's intern key: `U<join>/<hole>:`, or `U<join>/0/<else>:` for an else remainder,
+// then each member and a comma. Every writer of a union key spells it here.
+function unionKeyOf(join: i32, hole: i32, uElse: i32, members: i32[]): string {
+  const k: u8[] = [85]
+  pushI32Digits(k, join)
+  k.push(47)
+  pushI32Digits(k, if uElse >= 0 { 0 } else { hole })
+  if uElse >= 0 {
+    k.push(47)
+    pushI32Digits(k, uElse)
+  }
+  k.push(58)
+  for m in members {
+    pushI32Digits(k, m)
+    k.push(44)
+  }
+  return __str_from_bytes__(k, 0, k.length)
 }
 
 // Whether the null-fold tie can replace child `c` of a list or nullable row: a union the table
@@ -5189,12 +5201,7 @@ function tyInternKeyNow(ix: i32): string {
       return "G" + i32ToStr(t.negTy)
     }
     TyUnion => {
-      let k = "U" + i32ToStr(t.uJoin) + "/" + i32ToStr(t.uHole) + ":"
-      if t.uElse >= 0 {
-        k = "U" + i32ToStr(t.uJoin) + "/0/" + i32ToStr(t.uElse) + ":"
-      }
-      for m in t.uMembers { k = k + i32ToStr(m) + "," }
-      return k
+      return unionKeyOf(t.uJoin, t.uHole, t.uElse, t.uMembers)
     }
     // The table interns no other kind.
     TyPrim | TyErr | TyObj | TyFunc | TyVar | TyLit => {
@@ -5243,9 +5250,7 @@ export function mkElseRemUnionRow(base: TyUnion, baseIx: i32): i32 {
   const ms: i32[] = []
   for m in base.uMembers { ms.push(m) }
   const t: Ty = { uMembers: ms, uJoin: base.uJoin, uHole: 0, uElse: baseIx }
-  let k = "U" + i32ToStr(base.uJoin) + "/0/" + i32ToStr(baseIx) + ":"
-  for m in ms { k = k + i32ToStr(m) + "," }
-  return tyInternRow(k, t)
+  return tyInternRow(unionKeyOf(base.uJoin, 0, baseIx, ms), t)
 }
 
 // `TyUnion.uElse` of `t`, -1 for a type that is no else remainder.
