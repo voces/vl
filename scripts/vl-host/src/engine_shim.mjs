@@ -444,11 +444,52 @@ const floor = {
   },
 };
 
+// `compiler/renderF32.ts`'s `renderF32`, for this shim's standalone run: an f32 printed at its
+// own width (D18496).
+const f32b = new Float32Array(1), u32b = new Uint32Array(f32b.buffer), f64b = new Float64Array(1), u64b = new BigUint64Array(f64b.buffer);
+// The exact value of a finite f64 as [num, den] BigInts.
+const ratOf = (x) => {
+  f64b[0] = x; const bits = u64b[0];
+  const be = Number((bits >> 52n) & 2047n), frac = bits & ((1n << 52n) - 1n);
+  const m = be === 0 ? frac : frac | (1n << 52n), e = (be === 0 ? 1 : be) - 1075;
+  return e >= 0 ? [m << BigInt(e), 1n] : [m, 1n << BigInt(-e)];
+};
+const f32At = (bits) => { u32b[0] = bits; return f32b[0]; };
+function renderF32(v) {
+  if (!Number.isFinite(v) || v === 0) return v === 0 ? "0" : String(v);
+  const a = Math.abs(v);
+  f32b[0] = a; const bits = u32b[0];
+  const lo = bits === 0 ? 0 : f32At(bits - 1), hi = bits === 0x7f7fffff ? a + (a - lo) : f32At(bits + 1);
+  const [ln, ld] = ratOf((lo + a) / 2), [hn, hd] = ratOf((a + hi) / 2), even = (bits & 1) === 0;
+  // Whether c × 10^e (c, e integers) rounds to `a` at f32.
+  const [an, ad] = ratOf(a);
+  const reads = (c, e) => {
+    const [n, d] = e >= 0 ? [c * 10n ** BigInt(e), 1n] : [c, 10n ** BigInt(-e)];
+    const cl = n * ld - ln * d, ch = n * hd - hn * d;
+    return even ? cl >= 0n && ch <= 0n : cl > 0n && ch < 0n;
+  };
+  const dist = (c, e) => {
+    const x = e >= 0 ? c * 10n ** BigInt(e) * ad - an : c * ad - an * 10n ** BigInt(-e);
+    return x < 0n ? -x : x;
+  };
+  for (let p = 1; p <= 9; p++) {
+    const [mant, ex] = a.toExponential(p - 1).split("e");
+    const c = BigInt(mant.replace(".", "")), e = Number(ex) - (p - 1);
+    let best = 0n;
+    for (const t of [c - 1n, c, c + 1n]) {
+      if (t <= 0n || !reads(t, e)) continue;
+      if (best === 0n || dist(t, e) < dist(best, e) || (dist(t, e) === dist(best, e) && t % 2n === 0n)) best = t;
+    }
+    if (best !== 0n) return (v < 0 ? "-" : "") + String(Number(`${best}e${e}`));
+  }
+  return String(v);
+}
+
 let chars = [];
 const prints = {
   __print_i32__: (v) => line(String(v)),
   __print_i64__: (v) => line(v.toString()),
-  __print_f32__: (v) => line(String(v)),
+  __print_f32__: (v) => line(renderF32(v)),
   __print_f64__: (v) => line(String(v)),
   __print_bool__: (v) => line(v ? "true" : "false"),
   __print_char__: (c) => chars.push(c),

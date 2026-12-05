@@ -10,8 +10,10 @@
 // `extern.nowMillis` are the whole shared ABI. A host that needs more — the Deno
 // harness's throwing fs/proc stubs — MERGES them into the returned `imports`.
 //
-// Dependency-free and host-agnostic on purpose, so it sits beside `vlSrcSection.ts`
+// Host-agnostic and free of dependencies outside `compiler/` on purpose, so it sits beside `vlSrcSection.ts`
 // in `compiler/` and both the playground and the test tree import the one copy.
+
+import { renderF32 } from "./renderF32.ts";
 
 /** The two import namespaces an emitted module declares. */
 export type VlHostImports = {
@@ -47,7 +49,7 @@ export const vlHostImports = (
     // rest as numbers. Booleans render as `true`/`false`.
     __print_i32__: (v: number) => logs.push(String(v)),
     __print_i64__: (v: bigint) => logs.push(v.toString()),
-    __print_f32__: (v: number) => logs.push(String(v)),
+    __print_f32__: (v: number) => logs.push(renderF32(v)),
     __print_f64__: (v: number) => logs.push(String(v)),
     __print_bool__: (v: number) => logs.push(v ? "true" : "false"),
     // A string prints by streaming its UTF-8 bytes; flush decodes the line.

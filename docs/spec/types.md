@@ -137,7 +137,7 @@ admitted in a float context only when the float holds it exactly.
 
 ```vl
 const x: f32 = 0.1
-print(x)   // prints 0.10000000149011612
+print(x)   // prints 0.1
 ```
 
 ```vl
@@ -162,7 +162,7 @@ print(m)                         // prints 4294967295
 print(0x1_0000_0000)             // prints 4294967296
 print(0xFF as f32)               // prints 255
 print(1.5 + 0xFFFFFFFF)          // prints 4294967296.5
-print(0xFFFFFFFF as f32)         // prints 4294967296
+print(0xFFFFFFFF as f32)         // prints 4294967300
 const y: f64 = 0xFFFFFFFF / 2
 print(y)                         // prints 2147483647
 ```

@@ -2,12 +2,12 @@
 //
 //     import { toString, toFixed, parseI32, parseI64, parseF64 } from "std:fmt"
 //
-// `toString`'s domain is exactly `i32 | i64 | boolean | f64`, and it is this module's
+// `toString`'s domain is exactly `i32 | i64 | boolean | f64 | f32`, and it is this module's
 // export rather than a builtin — a file that declares its own `toString` cannot also
-// import this one. The float style is ECMAScript's, so `print(x.toString())` and
-// `print(x)` agree. `join`, `repeat` and `split` are re-exported from `std:str`. No `f32`,
-// no radix but ten (an i64's hex is `encodeHexI64` in `std:bytes`), no unsigned parser, and
-// no locale: the point is always `.`, digits are never grouped, and the parsers accept only that.
+// import this one. The float style is ECMAScript's at the value's own width, so
+// `print(x.toString())` and `print(x)` agree. `join`, `repeat` and `split` are re-exported
+// from `std:str`. No `f32` parser, no radix but ten (an i64's hex is `encodeHexI64` in
+// `std:bytes`), no unsigned parser, and no locale: the point is always `.`, digits are never grouped.
 
 import { padStart } from "std:str"
 
@@ -42,11 +42,11 @@ function renderI64(n: i64) {
   return __str_from_bytes__(digitBuf, p, 20 - p)
 }
 
-// The decimal rendering of `self`: `n.toString()` over an i32, an i64, an f64
-// or a boolean. Floats follow ECMAScript's `Number::toString` — the shortest
-// text that reads back as the same value — with `"NaN"`, `"Infinity"` and
-// `"-Infinity"` for the specials, and `"0"` for both zeros.
-export function toString(self: i32 | i64 | boolean | f64) {
+// The decimal rendering of `self`: `n.toString()` over an i32, an i64, an f64, an f32
+// or a boolean. A float follows ECMAScript's `Number::toString` layout with the shortest
+// text that reads back as the same value at its own width, with `"NaN"`, `"Infinity"`
+// and `"-Infinity"` for the specials, and `"0"` for both zeros.
+export function toString(self: i32 | i64 | boolean | f64 | f32) {
   if self is boolean {
     if self { return "true" }
     return "false"
@@ -56,6 +56,7 @@ export function toString(self: i32 | i64 | boolean | f64) {
     return renderI64(wide)
   }
   if self is f64 { return renderF64(self) }
+  if self is f32 { return renderF32(self) }
   return renderI64(self)
 }
 
@@ -398,25 +399,35 @@ function upperTest(r: i64[], mp: i64[], s: i64[], inclusive: boolean): boolean {
   return c > 0
 }
 
-// Burger–Dybvig over exact rationals; `x` must be finite and strictly positive.
-// The value is held as R/S with its two half-ulp boundaries, all exact, and
-// digits are generated until the emitted prefix already identifies the value
-// uniquely — so no digit is emitted that the interval does not force.
+// The shortest digits of a positive finite f64, at f64's precision.
 function shortestDigits(x: f64): DecDigits {
   const bits = f64bits(x)
   const be = ((bits >>> 52) & 2047) as! i32
   const frac = bits & 4503599627370495
-  let m = frac
-  let e = -1074
-  if be != 0 {
-    m = frac + 4503599627370496
-    e = be - 1075
-  }
-  const evenB = (m & 1) == 0
+  if be == 0 { return shortestDigitsOf(frac, -1074, false) }
   // The gap BELOW is half the gap above exactly at the bottom of a binade with a
   // binade beneath it. Get this wrong and powers of two render one digit long.
-  const smaller = frac == 0 && be > 1
+  return shortestDigitsOf(frac + 4503599627370496, be - 1075, frac == 0 && be > 1)
+}
 
+// The shortest digits of a positive finite f32, at f32's precision: its significand and
+// exponent are read off its exact f64 widening, so its boundaries are f32's.
+function shortestDigits32(x: f32): DecDigits {
+  const w: f64 = x
+  const bits = f64bits(w)
+  const ub = (((bits >>> 52) & 2047) as! i32) - 1023
+  const sig = (bits & 4503599627370495) + 4503599627370496
+  if ub < -126 { return shortestDigitsOf(sig >>> (29 - 126 - ub), -149, false) }
+  const m = sig >>> 29
+  return shortestDigitsOf(m, ub - 23, m == 8388608 && ub > -126)
+}
+
+// Burger–Dybvig over exact rationals, for the value `m × 2^e` (`m` positive) whose gap
+// below is half its gap above when `smaller`. The value is held as R/S with its two
+// half-ulp boundaries, all exact, and digits are generated until the emitted prefix
+// already identifies the value uniquely — so no digit is emitted the interval does not force.
+function shortestDigitsOf(m: i64, e: i32, smaller: boolean): DecDigits {
+  const evenB = (m & 1) == 0
   const r = bnFromI64(m)
   const s = bnFromI64(1)
   const mp = bnFromI64(1)
@@ -634,6 +645,22 @@ function renderF64(x: f64): string {
   const fd = fastDigits(ax)
   const dd = if fd != null { fd } else { shortestDigits(ax) }
   return layoutDec(dd, bits < 0)
+}
+
+// `toString`'s f32 arm: `renderF64`'s rule at f32's own precision, so `0.1 as f32`
+// renders `"0.1"`, the shortest text that reads back as the same f32.
+function renderF32(x: f32): string {
+  const w: f64 = x
+  if w != w { return "NaN" }
+  if w == 0.0 { return "0" }
+  const ax = abs(w)
+  if ax > 3.4028234663852886e38 {
+    if w < 0.0 { return "-Infinity" }
+    return "Infinity"
+  }
+  // A whole value below 2^24 has its exact digits as its shortest text.
+  if ax < 16777216.0 && floor(ax) == ax { return renderI64(w as! i64) }
+  return layoutDec(shortestDigits32(abs(x)), w < 0.0)
 }
 
 // `a >>= bits`, in place; the bits shifted out are dropped.

@@ -488,13 +488,38 @@ const BUILTIN_TY = new Set([...NUMERIC, "boolean", "string", "void", "never", "a
 const WIDENS: Record<string, string[]> = { i32: ["i64", "f64"], f32: ["f64"] };
 const ANY: Ty = { k: "name", name: "any", args: [] };
 
+// An f32 renders at its own width (lexical.md L7.3b; D18496): its exact decimal rounded
+// half-even to the fewest digits whose f32 rounding is the value, then a neighbour where the
+// rounded one falls in the narrower gap below a power of two. Independent of the hosts' test.
+const f32dv = new DataView(new ArrayBuffer(8));
+export function showF32(x: number): string {
+  if (!Number.isFinite(x) || x === 0) return x === 0 ? "0" : String(x);
+  const a = Math.abs(x);
+  f32dv.setFloat64(0, a);
+  const bits = f32dv.getBigUint64(0);
+  const be = Number((bits >> 52n) & 2047n), frac = bits & ((1n << 52n) - 1n);
+  const m = be === 0 ? frac : frac | (1n << 52n), e2 = (be === 0 ? 1 : be) - 1075;
+  // a = D × 10^E exactly.
+  const D = (e2 >= 0 ? m << BigInt(e2) : m * 5n ** BigInt(-e2)).toString(), E = Math.min(e2, 0);
+  const at = (q: bigint, ex: number) => Number(`${q}e${ex}`);
+  for (let p = 1; p <= 9; p++) {
+    const ex = E + D.length - p;
+    let q = BigInt(D.slice(0, p) || "0");
+    const rest = D.slice(p), half = "5" + "0".repeat(Math.max(rest.length - 1, 0));
+    if (rest.length && (rest > half || (rest === half && q % 2n === 1n))) q += 1n;
+    const ok = [q, q - 1n, q + 1n].filter((c) => c > 0n && Math.fround(at(c, ex)) === a);
+    if (ok.length) return (x < 0 ? "-" : "") + String(at(ok[0], ex));
+  }
+  return String(x);
+}
+
 export function show(v: Val): string {
   if (v === null) return "null";
   if (typeof v === "number") return String(v);
   if (typeof v === "bigint") return String(v);
   if (typeof v === "boolean") return String(v);
   if (typeof v === "string") return v;
-  if (v instanceof Flt) return String(v.v);
+  if (v instanceof Flt) return v.w === 32 ? showF32(v.v) : String(v.v);
   if (v instanceof Lit) return v.i !== null ? String(v.i) : String(v.f);
   if (Array.isArray(v)) return "[" + v.map(show).join(", ") + "]";
   if (v instanceof Rec) return "{" + [...v.f].map(([k, x]) => k + ": " + show(x)).join(", ") + "}";
