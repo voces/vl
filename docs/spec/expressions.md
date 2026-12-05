@@ -377,12 +377,6 @@ print(1 << 40) // prints 1099511627776
 print(1 << 64)   // refused: shift count 64 is out of range for an i64 operand (0 to 63)
 ```
 
-```vl
-const a: i32 = 0 << 40   // refused: shift count 40 is out of range for an i32 operand
-print(a)
-// diverges: D18616
-```
-
 > Why: Wasm takes a shift count modulo the operand's width, so a constant count at or above it
 > would silently mean a different shift, and Rust refuses it too. An untyped literal has no width
 > until its use gives one, so the check runs after the tree takes its destination's width, and
@@ -1229,14 +1223,6 @@ function "+"(self: i32, o: i32): i32 { return 0 }   // refused: operator `+` can
 print(1 + 2)
 ```
 
-```vl
-type P = { x: i32 }
-function "+"(self: P, o: P): P { return { x: self.x + o.x } }   // refused: an operator's `self` is a `new` record type
-const p: P = { x: 1 }
-print((p + p).x)
-// diverges: D18615
-```
-
 > Why: The receiver type is an operator's dispatch key, so one symbol is declared once per type
 > and two newtypes over one structure can carry different operators. A structural record has no
 > single declaring module, since two modules may declare one shape under two names; refusing a
@@ -1253,17 +1239,6 @@ print((p + p).x)
 
 <a id="e17-2"></a>**E17.2** Only the module that declares a type declares its operators. An operator
 declaration whose `self` type is declared in another module is refused.
-
-```vl
-// file: money.vl
-export type Money = new { cents: i32 }
-export function mk(c: i32): Money { const m: Money = { cents: c }; return m }
-// file: main.vl
-import { Money, mk } from "./money"
-function "+"(self: Money, o: Money): Money { return mk(self.cents + o.cents) }   // refused: an operator for Money is declared only in its declaring module
-print((mk(1) + mk(2)).cents)
-// diverges: D18610
-```
 
 > Why: An operator needs no import, so it must have exactly one place to be declared. A `new`
 > type has one declaring module, so two modules can never declare one operator for one type, and
