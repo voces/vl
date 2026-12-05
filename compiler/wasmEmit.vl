@@ -331,6 +331,7 @@ import {
   isExprKid,
   listFitShadowKey,
   listFitShadowRootOf,
+  memberCallRecvOf,
   mkArrayLit,
   mkBinary,
   mkBlock,
@@ -1453,6 +1454,7 @@ import { srcmapFileOfTok } from "./srcmap"
 import { covarRootName, cwKeyFrame, cwKeyOfRoot } from "./check_write_scan"
 import {
   flattenVariantsInto,
+  isBooleanTy,
   isNullTy,
   isVoidTy,
   nonNullTy,
@@ -1671,6 +1673,7 @@ import {
   nulStrReppedNulLitPlace,
   strReppedLitUnionAt,
 } from "./emit_plan_if_join"
+export { memberCallRecvOf as pushManyRecvOf } from "./ast"
 
 export function capCacheBuild() {
   capStartTbl = []
@@ -19410,18 +19413,11 @@ function apartWidenOf(rowN: i32, fa: i32, rowW: i32, fw: i32): string {
     return "atom"
   }
   if kn == "str" && kw == "nulstr" { return "nulstr" }
-  if kn == "i32" && kw == "nulbool" && apartTyIsBool(tn) { return "nulbool" }
+  if kn == "i32" && kw == "nulbool" && isBooleanTy(tn) { return "nulbool" }
   if kw == "union" && apartBoxTakes(tn, sFieldRowTyAt(rowW, fw)) {
     return "box"
   }
   return ""
-}
-
-// Whether type `t` is `boolean`.
-function apartTyIsBool(t: i32): boolean {
-  if t < 0 || t >= T.tys.length { return false }
-  const p = tyAt(t)
-  return p is TyPrim && p.primName == "boolean"
 }
 
 // Whether a value of scalar type `tn` compares against value box type `tw`: a number, boolean or
@@ -25942,15 +25938,6 @@ function pushRunListBuild(
   return lb
 }
 
-// The receiver of variadic push call `callIx` (`xs` of `xs.push(a, b)`), or -1.
-export function pushManyRecvOf(callIx: i32): i32 {
-  if callIx < 0 || callIx >= P.nodes.length { return -1 }
-  const c = nodeAt(callIx)
-  if !(c is Call) || c.callFn < 0 { return -1 }
-  const callee = nodeAt(c.callFn)
-  return if callee is Member { callee.memObj } else { -1 }
-}
-
 // The plan of a variadic push's append: the receiver's list kind and row, the wrapper and
 // backing types, and the frame slots it stages into, asked before the receiver as legacy asks
 // them; null, after an `emitFail`, where the receiver is not a collected list.
@@ -25965,7 +25952,7 @@ export type PushManyPlan = {
 }
 
 export function pushManyOpen(callIx: i32, fnIx: i32): PushManyPlan | null {
-  const recv = pushManyRecvOf(callIx)
+  const recv = memberCallRecvOf(callIx)
   const kk = if recv >= 0 { mfRecvKindOf(recv, fnIx) } else { null }
   if kk == null {
     emitFail("emitProgram: .push receiver is not a list")
@@ -25996,7 +25983,7 @@ export function pushManyOpen(callIx: i32, fnIx: i32): PushManyPlan | null {
 // The list build a variadic push's run takes in instance `fnIx` (`pushRunListBuild` at the
 // receiver's kind and row), asking no type or slot; null where the receiver is not a list.
 export function pushManyRunBuild(callIx: i32, fnIx: i32): ListBuild | null {
-  const recv = pushManyRecvOf(callIx)
+  const recv = memberCallRecvOf(callIx)
   const kk = if recv >= 0 { mfRecvKindOf(recv, fnIx) } else { null }
   if kk == null { return null }
   let row = 0
@@ -26013,14 +26000,14 @@ export function pushManyRunLit(callIx: i32, fnIx: i32): i32 {
   while i + 1 < seen.length {
     // The node is the call's, and its holder is noted again on every ask, as `spreadRunLit` notes it.
     if seen[i] == fnIx {
-      return spreadRunNoteAt(seen[i + 1], pushManyRecvOf(callIx))
+      return spreadRunNoteAt(seen[i + 1], memberCallRecvOf(callIx))
     }
     i = i + 2
   }
   if callIx < 0 || callIx >= P.nodes.length { return -1 }
   const c = nodeAt(callIx)
   if !(c is Call) { return -1 }
-  const recv = pushManyRecvOf(callIx)
+  const recv = memberCallRecvOf(callIx)
   const ix = spreadRunLit(c.callArgs, callIx, recv, c.pos)
   seen.push(fnIx)
   seen.push(ix)
