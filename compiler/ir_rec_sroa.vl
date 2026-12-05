@@ -119,7 +119,7 @@ function recTree(
     const kids = repNodeKids(f.irVars[root].vRep)
     const nested: i32[][] = []
     for _k in kids { nested.push([]) }
-    const cls = recAliasClass(f, d, root, extra, parent, hidden, nested)
+    const cls = aliasClass(f, d, root, extra, parent, hidden, kids, nested)
     if cls.length == 0 { return -1 }
     tree[at].rnCls = cls
     const lit = f.irNodes[mk]
@@ -240,21 +240,21 @@ function recordRoot(f: IrFn, d: IrDu, v: i32): i32 {
 }
 
 // The alias class rooted at `root`, or empty where a member escapes: the root, `extra`, and every
-// variable whose only definition copies a member; each other read must be a field read or store.
-// A read of a nested record's field lands in `nested[kid]`, which joins that record's class; the
-// root's use as `parent`'s field is the tree's own.
-function recAliasClass(
+// variable whose only definition copies a member; each other use must be the aggregate's local use
+// (`recLocalUse`), and a keyed one also one it rewrites in place (`recInPlace`). The root's use as
+// `parent`'s field is the tree's own. `kids` and `nested` are the aggregate's, handed through.
+function aliasClass(
   f: IrFn,
   d: IrDu,
   root: i32,
   extra: i32[],
   parent: i32,
   hidden: {[i32]: boolean},
+  kids: i32[],
   nested: i32[][],
 ): i32[] {
   const cls: i32[] = [root]
   for e in extra { cls.push(e) }
-  const kids = repNodeKids(f.irVars[root].vRep)
   let i = 0
   while i < cls.length {
     const m = cls[i]
@@ -272,13 +272,9 @@ function recAliasClass(
         return []
       }
       const n = f.irNodes[u]
-      // A field read or store is rewritten in its own node, where a lowering table's key on it
-      // still names where its writing begins; any other keyed use keeps the record.
-      if (
-        irNodeKeyed(f, u)
-        && !(n is SSetField)
-        && !(n is SLet && n.lRhs is RGetField)
-      ) {
+      // A use rewritten in its own node keeps a lowering table's key on it naming where its
+      // writing begins; any other keyed use keeps the aggregate.
+      if irNodeKeyed(f, u) && !recInPlace(n) {
         why("a keyed use")
         return []
       }
@@ -296,11 +292,7 @@ function recAliasClass(
           return []
         }
         if !i32Has(cls, w) { cls.push(w) }
-      } else if nestedRead(f, n, m, kids) {
-        const g = if n is SLet { n.lDst } else { -1 }
-        const gr = if n is SLet { n.lRhs } else { null }
-        if gr is RGetField && g >= 0 { nested[gr.gfIx].push(g) }
-      } else if !fieldUse(f, n, m, kids) {
+      } else if !recLocalUse(f, n, m, kids, nested) {
         why("escapes")
         return []
       }
@@ -308,6 +300,29 @@ function recAliasClass(
     i = i + 1
   }
   return cls
+}
+
+// A record member's local use: a read of a nested record's field, which lands in `nested[kid]`
+// and joins that record's class, or a scalar field read or store (`fieldUse`).
+function recLocalUse(
+  f: IrFn,
+  n: IrNode,
+  m: i32,
+  kids: i32[],
+  nested: i32[][],
+): boolean {
+  if nestedRead(f, n, m, kids) {
+    const g = if n is SLet { n.lDst } else { -1 }
+    const gr = if n is SLet { n.lRhs } else { null }
+    if gr is RGetField && g >= 0 { nested[gr.gfIx].push(g) }
+    return true
+  }
+  return fieldUse(f, n, m, kids)
+}
+
+// The record uses the split rewrites in their own node: a field store and a field read.
+function recInPlace(n: IrNode): boolean {
+  return n is SSetField || n is SLet && n.lRhs is RGetField
 }
 
 // Whether `n` reads record kid of `m` into a temp at the kid's rep, a temp that joins the kid's class.
