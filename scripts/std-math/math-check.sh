@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # The accuracy and determinism grid for std:math's exp, log, pow, atan, asin, acos, atan2 and hypot.
+# Kind: harness
 #
 # Builds scripts/std-math/math-grid.vl at -O0 and -O3, runs both under wasmtime (`vl run`)
 # and V8 (Deno), requires all four transcripts to agree bit for bit on every RESULT, then

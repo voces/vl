@@ -5,6 +5,7 @@
 // host (`nativeRun`), where the oracle runs it.
 // Also answers whether per-case cost DRIFTS on the one instance the oracle keeps.
 //   deno run -A scripts/perf/oracle-abi-probe.ts [n-cases]
+// Kind: spike
 import { filePath } from "../../tests/support/filePath.ts";
 import { nativeRun } from "../../tests/support/nativeRun.ts";
 const SEED = filePath(new URL("../../build/vl-compiler.wasm", import.meta.url));

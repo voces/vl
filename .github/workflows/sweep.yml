@@ -992,13 +992,45 @@ jobs:
           done
           exit "$rc"
 
+  # The row-fit controls (scripts/row-fit-controls.sh): each patches a throwaway compiler so one of
+  # the IR lowering's `row invalid` relations sees a row one heap type off, and requires that
+  # relation's row on its witness. A control that stays silent means `row fit` (gate.sh) checks
+  # nothing. Three compiler builds, about 300 CPU-s, so here rather than in the gate (coordinator
+  # ruling, 2026-12-04): on every labelled PR and nightly.
+  row-fit-controls:
+    needs: [plan, seed]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.plan.outputs.head }}
+
+      - uses: actions/download-artifact@v5
+        with:
+          name: sweep-side-head
+
+      - name: Row-fit controls
+        run: |
+          mkdir -p sides/head scripts/vl-host/target/release build
+          tar -I zstd -xf side.tar.zst -C sides/head --strip-components=1
+          cp sides/head/vl scripts/vl-host/target/release/vl
+          cp sides/head/vl-compiler.wasm build/
+          set +e
+          VL_STD="$PWD/std" bash scripts/row-fit-controls.sh build/vl-compiler.wasm > rowfit.txt 2>&1
+          rc=$?
+          set -e
+          cat rowfit.txt
+          { echo "## Row-fit controls (exit $rc)"; echo; echo '```'; grep '^control ' rowfit.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
   # The required status. A pull_request run's checks attach to the PR head SHA. A failed or
   # timed-out job reds it; a cancelled run (superseded by a newer one) leaves it cancelled, which
   # blocks a merge as a failure does, until the newer run's gate reports.
   # A `labeled` run on a head another run already sweeps reports no gate: that run's gate is the
   # head's verdict.
   sweep-gate:
-    needs: [plan, diff, census, shared-instance, staging-matrix, fnrep-shadow, tooling-suites, matrix-gate]
+    needs: [plan, diff, census, shared-instance, staging-matrix, fnrep-shadow, tooling-suites, matrix-gate, row-fit-controls]
     if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.plan.outputs.go != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -1009,8 +1041,8 @@ jobs:
             echo "sweep-gate: no \`sweep\` label on PR #$PR, nothing to wait for"
             exit 0
           fi
-          echo "sweep-gate: \`sweep\` label on PR #$PR, diff $DIFF, census $CENSUS, shared-instance $SHARED, staging-matrix $STAGING, fnrep-shadow $FNREP, tooling-suites $TOOLSUITES, matrix $MATRIX"
-          [ "$DIFF" = success ] && [ "$CENSUS" = success ] && [ "$SHARED" = success ] && [ "$STAGING" = success ] && [ "$FNREP" = success ] && [ "$TOOLSUITES" = success ] && [ "$MATRIX" = success ]
+          echo "sweep-gate: \`sweep\` label on PR #$PR, diff $DIFF, census $CENSUS, shared-instance $SHARED, staging-matrix $STAGING, fnrep-shadow $FNREP, tooling-suites $TOOLSUITES, matrix $MATRIX, row-fit controls $ROWFIT"
+          [ "$DIFF" = success ] && [ "$CENSUS" = success ] && [ "$SHARED" = success ] && [ "$STAGING" = success ] && [ "$FNREP" = success ] && [ "$TOOLSUITES" = success ] && [ "$MATRIX" = success ] && [ "$ROWFIT" = success ]
         env:
           LABELED: ${{ contains(github.event.pull_request.labels.*.name, 'sweep') }}
           DIFF: ${{ needs.diff.result }}
@@ -1020,4 +1052,5 @@ jobs:
           FNREP: ${{ needs.fnrep-shadow.result }}
           TOOLSUITES: ${{ needs.tooling-suites.result }}
           MATRIX: ${{ needs.matrix-gate.result }}
+          ROWFIT: ${{ needs.row-fit-controls.result }}
           PR: ${{ github.event.pull_request.number }}
