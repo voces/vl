@@ -12,6 +12,7 @@
 # sweep dir with the same layout the workflow artifacted (seed_*.tsv / keep_* / summary.md).
 # Each unsound finding then gets a ready-to-file row draft, `keep_<seed>/case_N.row.md`
 # (scripts/fuzz-draft-rows.sh: minimised, de-duplicated, with a family guess); `--no-drafts` skips it.
+# Kind: fuzzer
 #
 # USAGE: scripts/fuzz-sweep.sh [--seeds N] [--count M] [--depths "4 5 6"] [--jobs J]
 #                              [--out-dir DIR] [--legs "plain branching multiobs declared oracle"] [--no-drafts]
@@ -82,7 +83,6 @@ oracle_new_cells() {
       case "$cell" in
         ar_*) gen="node scripts/oracle/gen.ts /tmp/oc --seed $seed --count $COUNT" ;;
         da_*) gen="node scripts/oracle/gen_data.ts /tmp/oc --seed $seed --count $COUNT" ;;
-        ho_*) gen="node scripts/oracle/gen_hof.ts /tmp/oc --seed $seed --count $COUNT" ;;
         *) gen="scripts/oracle/fuzz.sh --seeds $seed --count $COUNT --gen rep --keep /tmp/oc"; path="/tmp/oc/cases/$cell.vl" ;;
       esac
       echo "✗ $verdict $cell"

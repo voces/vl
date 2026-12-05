@@ -6,6 +6,7 @@
 # rep does not name (D18077): their count per accessor and program may only fall against
 # scripts/row-fit-baseline.txt. `$VL_IR_SHADOW` is also what turns the `row fit` comparison on
 # (the host's `setIrShadow`): a build without it computes none.
+# Kind: harness
 #
 #     scripts/row-fit-check.sh [--compiler <seed>] [--all <programs.txt>] [--write-baseline]
 #

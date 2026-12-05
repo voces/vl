@@ -4,6 +4,7 @@
 # cancelled before it expanded keeps its bare name (`record`); a newer leg of it (`record (…)`)
 # supersedes it. Input: the check runs as one array (`jq -s`); output: the name of each check
 # whose newest run is not a completed success or skip, an unfinished newest run included.
+# Kind: ci
 def leg_after($r): (.name | startswith($r.name + " (")) and .started_at > $r.started_at;
 . as $all
 | group_by(.name)
