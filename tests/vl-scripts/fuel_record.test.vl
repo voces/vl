@@ -1,0 +1,157 @@
+// scripts/fuel-record.sh, the per-push self-compile fuel record, validated against controls it
+// must fire on: a status description's fuel is parsed or refused, the nearest first-parent ancestor
+// with a reading is found (and its distance counted) through a stub `gh`, and the cleanup removes
+// only the directory it made.
+
+import { fail, it } from "std:test"
+import { IoError, ensureDir } from "std:fs"
+import { decodeUtf8Lossy } from "std:utf8"
+import { startsWith, trim } from "std:str"
+import { toString } from "std:fmt"
+import { env, runIn, scratchDir, writeIn } from "../vl/support/harness"
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+type Res = { code: i32, out: string }
+
+function run(cwd: string, argv: string[]): Res {
+  const r = runIn(cwd, argv)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function want(cond: boolean, what: string, got: string) {
+  if !cond { fail("want " + what + ", got:\n" + got) }
+}
+
+function git(dir: string, args: string[]): Res {
+  const argv = [
+    "git", "-c", "user.name=t", "-c", "user.email=t@t", "-c",
+    "commit.gpgsign=false",
+  ]
+  for a in args { argv.push(a) }
+  const r = run(dir, argv)
+  if r.code != 0 { fail("git " + args[0] + " failed:\n" + r.out) }
+  return r
+}
+
+function commit(dir: string, name: string): string {
+  writeIn(dir, name + ".txt", name + "\n")
+  git(dir, ["add", "-A"])
+  git(dir, ["commit", "-qm", name])
+  return trim(git(dir, ["rev-parse", "HEAD"]).out)
+}
+
+function sh(): string { return root() + "/scripts/fuel-record.sh" }
+
+it("fuel record: a status description's fuel is its leading count", () => {
+  const dir = scratchDir("fuel-record-parse")
+  const cases: string[][] = [
+    [
+      "133093749915 (+0.31% on 8900133 over 1 commit(s))", "133093749915",
+    ],
+    ["133093749915", "133093749915"],
+    ["no recorded ancestor", ""],
+    ["1.2G (rounded)", ""],
+  ]
+  for c in cases {
+    const r = run(dir, [sh(), "--parse", c[0]])
+    want(trim(r.out) == c[1], "\"" + c[1] + "\" from \"" + c[0] + "\"", r.out)
+  }
+})
+
+// Commits a, b, c, d on one line; the stub `gh` answers a reading for `b` alone, so from `d` the
+// base is `b`, two commits back, and from `b` there is none.
+it(
+  "fuel record: the base is the nearest first-parent ancestor with a reading",
+  () => {
+    const dir = scratchDir("fuel-record-base")
+    git(dir, ["init", "-q"])
+    commit(dir, "a")
+    const b = commit(dir, "b")
+    commit(dir, "c")
+    const d = commit(dir, "d")
+    const bin = dir + "/bin"
+    if ensureDir(bin) is IoError { fail("could not make " + bin) }
+    writeIn(
+      bin,
+      "gh",
+      "#!/bin/sh\ncase \"$*\" in *"
+        + b
+        + "*) echo '120000000000 (no recorded ancestor)' ;; esac\n",
+    )
+    if runIn(dir, ["chmod", "+x", bin + "/gh"]).code != 0 { fail("chmod") }
+    const path = "PATH=" + bin + ":" + env("PATH")
+    const r = run(dir, ["env", path, "REPO=o/r", sh(), "--base", d])
+    want(trim(r.out) == b + " 120000000000 2", "b, its fuel, 2 commits", r.out)
+    const none = run(dir, ["env", path, "REPO=o/r", sh(), "--base", b])
+    want(trim(none.out) == "", "no base below the only reading", none.out)
+  },
+)
+
+it(
+  "fuel record: the cleanup removes only a vl-fuelrec mktemp directory",
+  () => {
+    const tmp = env("VL_TEST_TMP")
+    const mine = tmp + "/vl-fuelrec.abc123"
+    if ensureDir(mine) is IoError { fail("could not make " + mine) }
+    const cases: string[][] = [
+      [mine, "0"],
+      [tmp, "1"],
+      [tmp + "/vl-fuelrec.abc123/../..", "1"],
+      [tmp + "/vl-ratchet.abc123", "1"],
+    ]
+    for c in cases {
+      const r = runIn(tmp, ["env", "TMPDIR=" + tmp, sh(), "--guard-ok", c[0]])
+      want(
+        r.code.toString() == c[1],
+        c[0] + " exits " + c[1],
+        r.code.toString(),
+      )
+    }
+  },
+)
+
+// scripts/fuel-series.sh reads the statuses back as ledger rows, oldest first; a commit with no
+// reading prints `-`.
+it("fuel record: fuel-series renders the recorded statuses as rows", () => {
+  const dir = scratchDir("fuel-series")
+  git(dir, ["init", "-q"])
+  const a = commit(dir, "a")
+  const b = commit(dir, "b")
+  commit(dir, "c")
+  const bin = dir + "/bin"
+  if ensureDir(bin) is IoError { fail("could not make " + bin) }
+  writeIn(
+    bin,
+    "gh",
+    "#!/bin/sh\ncase \"$*\" in *"
+      + b
+      + "*) echo '120000000000 (+0.10% on x over 1 commit(s))' ;; esac\n",
+  )
+  if runIn(dir, ["chmod", "+x", bin + "/gh"]).code != 0 { fail("chmod") }
+  const r = run(
+    dir,
+    [
+      "env",
+      "PATH=" + bin + ":" + env("PATH"),
+      "REPO=o/r",
+      root() + "/scripts/fuel-series.sh",
+      a,
+    ],
+  )
+  const rows = trim(r.out)
+  want(
+    rows.startsWith(
+      "120000000000\t" + b.slice(0, 10) + "\tb\t(+0.10% on x over 1 commit(s))",
+    ),
+    "b's row first with its reading",
+    r.out,
+  )
+  want(rows.includes("\n-\t"), "c's row with no reading", r.out)
+})
