@@ -208,7 +208,7 @@ print("é" > "z")   // prints true
 ```
 
 ```vl
-print(true < false)   // refused: comparison expects numeric operands, got boolean and boolean
+print(true < false)   // refused: operator '<' left operand: expected a number, got true
 ```
 
 ```vl
@@ -252,7 +252,7 @@ condition must be a `boolean`.
 
 ```vl
 const n = 1
-if n { print(1) }   // refused: if-condition must be boolean, got i32
+if n { print(1) }   // refused: if-condition: expected boolean, got 1
 ```
 
 **E4.2** `&&` and `||` evaluate their right operand only when the left one does not decide

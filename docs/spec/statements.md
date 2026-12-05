@@ -242,7 +242,7 @@ if n == 1 { print("a") } else if n == 2 { print("b") } else { print("c") }   // 
 ```
 
 ```vl
-if 1 { print(1) }   // refused: if-condition must be boolean, got i32
+if 1 { print(1) }   // refused: if-condition: expected boolean, got 1
 ```
 
 ```vl
@@ -275,7 +275,7 @@ for i in 3 to 0 step -1 { print(i) }     // prints 3, 2, 1, 0
 
 ```vl
 const n: i64 = 3
-for i in 0 to n { print(i) }   // refused: for-range bounds must be i32, got i32 and i64
+for i in 0 to n { print(i) }   // refused: for-range end: expected i32, got i64
 ```
 
 **S5.3** A range whose bounds and step are all constants, and whose direction contradicts
@@ -507,7 +507,7 @@ print(f("c"))   // prints 2
 
 ```vl
 function f(x: f64): i32 {
-  return match x {   // refused: match scrutinee must be a union, an integer or a string, got f64
+  return match x {   // refused: match scrutinee: expected a union, an integer or a string, got f64
     1.5 => 1,
     _ => 2,
   }
