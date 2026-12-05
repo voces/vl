@@ -15027,6 +15027,18 @@ It extends type-bound UFCS (§"UFCS is never implicit", partly superseded 2026-0
 searches a named type's declaring module, to the built-in types, which have no declaring module.
 Not built yet: spec expressions.md E11.4 carries it as planned.
 
+**A name in scope that cannot accept the receiver does not stop the search (coordinator ruling,
+2026-12-05; the owner may overrule).** It builds on the owner's D1984 (2026-09-22) and O1
+(2026-10-07) and on the home-module ruling above; the coordinator ruled the extension. A scope
+name whose `self` accepts the receiver always wins, as D1984 requires, so nothing that applies is
+silently bypassed. A scope name whose `self` cannot accept the receiver is not a candidate, so
+stepping past it hijacks nothing. This is O1, same-name functions with disjoint first parameters
+told apart at `x.f(…)`, applied across the boundary between scope and home module. D1984's
+newtype clause is unchanged. The example is the collision O7's memo named:
+`import { lastIndexOf } from "std:str"`, then `xs.lastIndexOf(1)` on an `i32[]`, reaches
+`std:array`'s `lastIndexOf`; today it is refused with "no method 'lastIndexOf' for i32[] — the
+free function `lastIndexOf` takes `self: string`".
+
 ## `is A` holds of a record with more fields than `A` (owner ruling, 2026-12-05) — OPEN-QUESTIONS Q2 (a), D18523
 
 **Ruled by the owner 2026-12-05: (a), width fits**, after both arguments (OPEN-QUESTIONS Q2).
