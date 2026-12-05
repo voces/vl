@@ -690,6 +690,14 @@ jobs:
       # tests/vl-scripts: the suites of the repo's own scripts and ratchets (ports, lint ratchets,
       # the queue and seed tooling, CLI arguments), split from tests/vl at its 55 CPU-s line
       # (coordinator ruling, 2026-12-04).
+      # tests/vl-scripts/tool_index.test.vl asks which tools this pull request adds; the shallow
+      # checkout holds no history, so the base commit is fetched and named for it.
+      - name: The pull request's base, for the tool index
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && github.event_name == 'pull_request' }}
+        run: |
+          git fetch -q --depth=1 origin "${{ github.event.pull_request.base.sha }}"
+          echo "TOOL_INDEX_BASE=${{ github.event.pull_request.base.sha }}" >> "$GITHUB_ENV"
+
       - name: vl test suite (tests/vl-scripts)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-scripts
@@ -736,18 +744,15 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: scripts/vl-host/target/release/vl run scripts/late-demands.vl --compiler build/vl-compiler.wasm -- --check --seed "$(scripts/fixpoint-seed.sh)"
 
-      # The phase-state RATCHET (L5): hidden-argument globals, cross-phase tables and checker
-      # symbols imported by other phases, per module. A module whose count rises fails.
-      - name: Phase state (ratchet)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: scripts/vl-host/target/release/vl run scripts/phase-state-census.vl --compiler build/vl-compiler.wasm -- --check
-
-      # The architecture RATCHETS (review P2): counts of code the lanes retire, against the same
-      # counts at the base; a rise fails unless an entry the change adds under
-      # scripts/ratchet-ledger.d/ names it. A pull request's base is its merge-base; a push grades
-      # its own first parent, so a rise two merged PRs make together reds the commit that made it.
+      # The architecture RATCHETS (review P2) and the phase-state census (L5): counts of code the
+      # lanes retire, against the same counts at the base; a rise fails unless an entry the change
+      # adds under scripts/ratchet-ledger.d/ names it. A pull request's base is its merge-base with
+      # its own base branch (a stacked PR's parent); a push grades its own first parent, so a rise
+      # two merged PRs make together reds the commit that made it.
       - name: Architecture ratchets
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          RATCHET_BASE_REF: ${{ github.base_ref || 'master' }}
         run: |
           if [ "${{ github.event_name }}" != pull_request ]; then export RATCHET_BASE=HEAD^1; fi
           scripts/arch-ratchets-check.sh --compiler build/vl-compiler.wasm
