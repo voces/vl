@@ -545,6 +545,30 @@ const n: N = { x: 1 }
 const w: W = n   // refused: N is not W: they store field `x` differently (`i32` into `f64`), and a record is shared, not copied, so only a fresh record widens
 ```
 
+Where the two records store every field alike (a literal type into its base, a list into its
+`readonly` view), an existing record may be delivered, and is shared, provided nothing it reaches
+writes a field whose type the destination widens. Such a write is refused at the delivery, naming
+the write.
+
+```vl
+type L = { k: 1 | 2 }
+type B = { k: i32 }
+function show(b: B): i32 { return b.k }
+const l: L = { k: 2 }
+print(show(l))   // prints 2
+```
+
+```vl
+type L = { k: 1 | 2 }
+type B = { k: i32 }
+function bump(b: B) { b.k = 7 }
+const l: L = { k: 2 }
+bump(l)   // refused: a L cannot be delivered as B here: the assignment on line 3 writes a widened field
+```
+
+> Ruling: owner A9 (reads-only), [DECISIONS.md §"Record depth covariance: the reads-only rule,
+> field by field"](../../DECISIONS.md#record-depth-covariance-the-reads-only-rule-field-by-field-d2060-2026-09-22) (D2060), as limited since 2026-09-29 to deliveries that share a storage.
+
 > Status: an existing record with more fields than the destination is accepted, and takes its own
 > type, so `w.x` below is the `i32` `1` (D18498).
 
@@ -735,7 +759,7 @@ const xs = []
 print(xs.length)   // prints 0
 ```
 
-> Ruling: [[[[[DECISIONS.md §"A collection whose element nothing writes fits every `is T[]`"](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)
+> Ruling: [[[[[[DECISIONS.md §"A collection whose element nothing writes fits every `is T[]`"](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)
 > (D16047) and §"An empty list nothing writes answers `is` by an open mark" (coordinator,
 > 2026-12-04, D18397).
 
@@ -799,8 +823,8 @@ print(m["z"] ?? -1)   // prints -1
 for k, v in m { print(k + "=" + "\{v}") }   // prints a=1, then b=2
 ```
 
-> Ruling: owner 2026-09-25 (Q1), [[[[[DECISIONS.md §"`{[K]: V}` and `T[]` are concrete types;
-> `Set<T>` is a distinct type"](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25); owner 2026-09-24, [DECISIONS.md §"Deleting from a map while
+> Ruling: owner 2026-09-25 (Q1), [[[[[[DECISIONS.md §"`{[K]: V}` and `T[]` are concrete types;
+> `Set<T>` is a distinct type"](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25); owner 2026-09-24, [DECISIONS.md §"Deleting from a map while
 > walking it is defined, and behaves like JS `Map`"](../../DECISIONS.md#deleting-from-a-map-while-walking-it-is-defined-and-behaves-like-js-map-owner-ruling-2026-09-24--d2315).
 
 <a id="t7-2"></a>**T7.2** `Set<T>` is a distinct type with `add`, `has` and `delete`. It is not a map to
