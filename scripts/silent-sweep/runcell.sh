@@ -2,6 +2,7 @@
 # Run ONE cell: $1 = cell .vl path (relative to repo root), $2 = result dir.
 # Writes exactly ONE result file per cell (never a shared append), so concurrent
 # interleaving cannot tear or drop a record.
+# Kind: grader
 #
 # Three stages, the third only when the run stage failed:
 #   check  -- the DIAGNOSTIC channel ([ERROR] / [HINT] / [WARNING])

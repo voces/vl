@@ -199,8 +199,10 @@ print("é" > "z")   // prints true
 print(true < false)   // refused: comparison expects numeric operands, got boolean and boolean
 ```
 
-**E3.4** `===` is reserved for reference identity and is not yet a token. `==` on two
-function values is to be refused (types.md §T8.4).
+**E3.4** `===` and `!==` compare reference identity (one `ref.eq`). They take a record, a list, a
+map, a function value, or a nullable of one; on a scalar or a `string` they are a check error
+pointing at `==` (DECISIONS.md, "Referential identity is `===`/`!==`"). `==` on two function
+values is refused, pointing at `===` (types.md §T8.4).
 
 ## E4. Logical operators
 

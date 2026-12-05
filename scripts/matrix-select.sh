@@ -6,6 +6,7 @@
 # `matrix-full` label) or the grader changed, else one rotating eighth (by UTC day, or
 # `$MATRIX_DAY`) plus the templates the PR touches and those `matrix-areas.txt` maps its change to.
 # Run from the checkout root; `$MATRIX_AREAS` and `$MATRIX_DIR` override the map and the templates.
+# Kind: ci
 set -euo pipefail
 mode=$1 base=$2 head=$3
 root=$(cd "$(dirname "$0")/.." && pwd)
