@@ -476,7 +476,15 @@ print(z is 0) // prints true
 <a id="t3-4"></a>**T3.4** `x is T` is true when the value of `x` fits `T`. It tests the value, not the
 declaration the value was built from. When `T` is a literal type, `is` is a value test, and
 over a type with integer and float members a numeric literal selects the member of its own kind
-first ([T3.3](#t3-3)); `==` with a literal does the same ([narrowing.md §N2.3](narrowing.md#n2-3)).
+first ([T3.3](#t3-3)). `==` compares by value per member pair instead
+([expressions.md §E3.1](expressions.md#e3-1)) and narrows nothing over such a union, so the two
+can differ: a float holding `2.0` is `== 2` but not `is 2`.
+
+```vl
+const y: i32 | f64 = 2.0
+print(y == 2) // prints true
+print(y is 2) // prints false
+```
 After a true test, `x` has the narrowed type ([narrowing.md](narrowing.md)). `x !is T` is the negation.
 
 ```vl
