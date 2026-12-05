@@ -37,9 +37,9 @@ case "$event" in
     [ "$concl" = failure ] || { say "push run $run_id is $concl: nothing to bisect"; exit 0; }
     bad=$head ;;
   schedule)
-    # master-gates.yml grades hourly and on a push the hour has not graded: its scheduled run is
-    # a master grade like a push run (ci.yml's nightly run is not bisected).
-    [ "$wf" = master-gates.yml ] || { say "schedule run of $wf: nothing to bisect"; exit 0; }
+    # Both grade master hourly: a scheduled run is a master grade like a push run was (ci.yml's
+    # nightly run, which is not titled `CI master grade`, is not bisected).
+    [ "$wf" = master-gates.yml ] || [ "$title" = "CI master grade" ] || { say "schedule run of $wf: nothing to bisect"; exit 0; }
     [ "$concl" = failure ] || { say "schedule run $run_id is $concl: nothing to bisect"; exit 0; }
     bad=$head ;;
   workflow_dispatch)
@@ -57,11 +57,9 @@ runs() { # <query> <jq filter>: three pages, newest first (a master run per push
   for p in 1 2 3; do gh api "repos/$REPO/actions/workflows/$wf/runs?$1&per_page=100&page=$p" --jq "$2" || return; done
 }
 # master-gates.yml's scheduled runs grade master too.
-if [ "$wf" = master-gates.yml ]; then
-  push_runs=$(runs "branch=master" '.workflow_runs[] | select(.event == "push" or .event == "schedule") | "\(.head_sha)\t\(.status)\t\(.conclusion)"')
-else
-  push_runs=$(runs "branch=master&event=push" '.workflow_runs[] | "\(.head_sha)\t\(.status)\t\(.conclusion)"')
-fi
+# Scheduled master grades of both count (ci.yml's: the hourly one, titled `CI master grade`), with
+# the push runs from before ci.yml moved to the hourly schedule.
+push_runs=$(runs "branch=master" '.workflow_runs[] | select(.event == "push" or (.event == "schedule" and ((.path | endswith("master-gates.yml")) or .display_title == "CI master grade"))) | "\(.head_sha)\t\(.status)\t\(.conclusion)"')
 bisect_runs=$(gh api "repos/$REPO/actions/workflows/$wf/runs?event=workflow_dispatch&per_page=100" \
   --jq '.workflow_runs[] | select(.display_title | startswith("CI bisect ")) | "\(.display_title | split(" ")[2])\t\(.status)\t\(.conclusion)"')
 
