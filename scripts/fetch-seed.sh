@@ -4,6 +4,7 @@
 # docs/genesis-design.md). The fetched seed need only be new enough to compile
 # current compiler/*.vl — refresh-compiler.sh self-compiles current source with it
 # and native-fixpoint.sh re-proves it — so a one-push-stale `seed-latest` is fine.
+# Kind: seed
 #
 # The published release IS the seed's source of truth: there is no TypeScript
 # genesis path. `seed-v0` (the immutable tagged release) anchors the auditable

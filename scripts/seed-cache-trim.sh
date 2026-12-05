@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Leave only <seed>'s compiled forms in the seed cache (`vl seed --cache-dir`), so a CI cache
 # of that directory saves the proven seed's entries, not every rung's and older seed's.
+# Kind: seed
 #
 #   scripts/seed-cache-trim.sh [<seed>]     (default build/vl-compiler.wasm)
 set -euo pipefail

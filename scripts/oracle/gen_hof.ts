@@ -5,6 +5,7 @@
 //   - records, lists and maps of closures;
 //   - declaration order: every top-level function may be declared before or after its uses.
 // Like gen.ts the programs carry no expectation; the oracle supplies it.
+// Kind: generator
 //
 //   node scripts/oracle/gen_hof.ts <out-dir> [--seed S] [--count N] [--stmts K] [--omit a,b]
 // `--stmts 1` makes one statement a program, so a failure names its case (the `// case` line);
