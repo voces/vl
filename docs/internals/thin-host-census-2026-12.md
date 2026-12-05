@@ -73,8 +73,7 @@ mechanism inside a V region becomes a command handler.
 
 The largest native blocks are the import surface (1,710), the pools (1,163), the pump (894) and
 engine configuration (560). A thin host is about 8,000 lines of `main.rs` plus the new handlers,
-not a few hundred; the 410-line `scripts/wasmtime-host.rs` spike has no caches, pools, profiler or
-floor.
+not a few hundred.
 
 ## Timings
 
