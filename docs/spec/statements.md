@@ -1,7 +1,5 @@
 # Statements
 
-Examples run on master `98a4ed71b`, 2026-10-11.
-
 A statement runs for its effect. This chapter covers program structure, bindings and their
 scope, `if`, the three loops, labels and `break`, `match`, `return`, and declarations inside
 a body. The VALUE of an `if`, a `match`, a loop or a labelled block is in
@@ -102,7 +100,7 @@ function f(c: boolean): i32 {
 **S2.4** An unannotated binding initialised by a numeric literal takes its type from how it
 is used. Each read of such a `const` is typed as the literal would be in its place
 (types.md §T2.4). Such a `let` takes the type of what it is delivered to and what is stored
-into it (types.md §T2.5).
+into it, within the kind its literal is spelled in (types.md §T2.5).
 
 ```vl
 const N = 7
@@ -112,10 +110,15 @@ print(f / 2.0)   // prints 3.5
 
 ```vl
 let x = 0
-x = 2.5   // refused: cannot assign f64 to i32 — `x` on line 1 has no annotation, so its literal defaulted to `i32`
+// diverges: D18493
+x = 2.5   // refused: `x` is an integer (from `0`); write `let x = 0.0` to make it a float
 ```
 
-> Ruling: owner 2026-09-29 (B′ for `let`, C for `const`, "for now"), DECISIONS.md §"A
+> Status: the compiler joins the store into the binding, so `let x = 0; x = 2.5` prints `2.5`
+> (D18493).
+
+> Ruling: owner 2026-12-05 (a binding keeps its kind, refining B′), owner 2026-09-29 (B′ for
+> `let`, C for `const`, "at least for now"), DECISIONS.md §"A
 > literal binding takes its type from its uses" (D3246).
 
 **S2.5** A `let` initialised with a generic function, or with a lambda whose parameters
@@ -616,27 +619,56 @@ function f(n: i32): string {
 > Ruling: owner 2026-09-29 (A), DECISIONS.md §"A `const` with a literal value is a `match`
 > arm" (D3271).
 
-**S7.7** An arm that an earlier arm already covers is refused, and so is an arm after `_`.
-A `_` after arms that already cover every member is allowed.
+**S7.7** An arm that earlier arms already cover (a type arm by its type, a literal arm by its value,
+so `0x10` after `16`) warns, and so does an
+arm after `_`, and so does a `_` after arms that already cover every member: each is dead code,
+not a program the design forbids. The last of these matters most: such a `_` would silently
+absorb a member added to the type later, which the exhaustiveness check would otherwise report.
+Accepting a dead arm is one-way: refusing it later would break a program such as the first
+example below.
 
 ```vl
 function f(n: i32): i32 {
   return match n {
     16 => 1,
-    0x10 => 2,   // refused: redundant match arm: `0x10` is already covered
+    0x10 => 2,   // warns: redundant match arm: `0x10` is already covered
     _ => 3,
   }
 }
+print(f(16))   // prints 1
 ```
 
 ```vl
 function f(n: i32): i32 {
   return match n {
     _ => 0,
-    1 => 1,   // refused: unreachable match arm — the `_` wildcard must be the last arm
+    // diverges: D18491
+    1 => 1,   // warns: redundant match arm
   }
 }
+print(f(1))   // prints 0
 ```
+
+```vl
+type D = "a" | "b"
+function f(d: D): i32 {
+  return match d {
+    "a" => 1,
+    "b" => 2,
+    // diverges: D18509
+    _ => 3,   // warns: unreachable
+  }
+}
+print(f("a"))   // prints 1
+```
+
+> Status: an arm after `_` is refused, "unreachable match arm — the `_` wildcard must be the last
+> arm" (D18491); a `_` after full coverage is silent (D18509).
+
+> Ruling: owner 2026-11-12 for a redundant arm, DECISIONS.md §"A call that may reassign a
+> narrowed binding ends the narrowing", "An impossible test is an error only by its declared
+> types"; coordinator 2026-12-04 for an arm after `_`, and 2026-12-05 for a `_` after full
+> coverage, DECISIONS.md §"An arm after `_` in a `match` warns, as a redundant arm does".
 
 ## S8. `return` and `never`
 
@@ -688,9 +720,13 @@ function fail(): never { print("x") }   // refused: `fail` is declared `never` b
 
 ## S9. Declarations in a body
 
-**S9.1** A `function` declared in a block is visible from its declaration to the end of the
-block. It may read the bindings around it and may call itself. It may not be called above
-its declaration, so two local functions cannot call each other.
+**S9.1** A `function` declared in a block is visible throughout that block, as a top-level
+function is throughout its module: it may be called above its declaration, and two local
+functions may call each other. It may read the bindings around it and may call itself. A call
+that reads a captured binding before that binding's initializer ran is a runtime error naming
+the binding; refusing it at check time is planned (ROADMAP, "Initialization order"). A call
+from outside the block does not see the function. Visibility above the declaration is one-way:
+narrowing it later would break a program such as the second example below.
 
 ```vl
 function outer(n: i32): i32 {
@@ -703,13 +739,33 @@ print(outer(5))   // prints 15
 
 ```vl
 function outer(): i32 {
-  const r = g()   // refused: undeclared identifier 'g'
+  const r = g()
   function g(): i32 { return 1 }
   return r
 }
+print(outer())   // prints 1
 ```
 
-> Ruling: owner 2026-10-04 (A), inventory D3608.
+```vl
+function outer(): i32 {
+  const r = g()
+  let x = 5
+  function g(): i32 { return x }
+  return r
+}
+print(outer())   // traps: `x` read before its initializer ran (line 3), via g
+```
+
+```vl
+function outer(c: boolean): i32 {
+  if c { function g(): i32 { return 1 } }
+  return g()   // refused: undeclared identifier 'g'
+}
+```
+
+> Ruling: owner 2026-12-01 (B), superseding the owner's (A) of 2026-10-04, DECISIONS.md §"A
+> function declared in a block is visible throughout that block" (D18164, D3608). The read
+> before the initializer: owner 2026-09-26, D2652.
 
 **S9.2** A `type` declared in a block is scoped to that block and hides an outer type of
 the same name. A local record type leaves the function as its shape. A local nominal type

@@ -28,6 +28,8 @@ const NOT_READERS: Record<string, string> = {
   "tests/vl_seed_provenance_test.ts": "fixture",
   "tests/vl_survey_regrade_port_test.ts": "fixture",
   "tests/node/meta/ci_docs_only.ts": "this guard: reads only the list and ci.yml",
+  // Needs the seed, so the doc it reads is carved out of docs-only instead.
+  "tests/node/spec_examples.ts": "carved: docs/spec/ is not docs-only (.github/actions/docs-only)",
 };
 
 const MAY_READ = /docs(\/|\\\/)|\.md\b|ls-files/;

@@ -1,7 +1,5 @@
 # Narrowing
 
-Examples run on master `98a4ed71b`, 2026-10-11.
-
 A test such as `x != null` or `x is T` gives `x` a narrower type in the code that runs only
 when the test held, and in the code that runs only when it failed. This chapter says which
 tests narrow, where the narrower type holds, and what ends it. The `is` operator itself is
