@@ -82,11 +82,17 @@ The build, one step each:
    The tag travels with the value and decides the read. The reserved-slot chain
    (`armLeadChains`, `armLeadVia`, `armLeadResv`) settles a lift to a record, not a delivery into
    a union, and is unchanged here.
-5. **Interim: loud, not silent.** Until steps 1 and 3 land, `wideRetagPairsOfTy` refuses at the
-   delivery exactly the case they close, and nothing else: the destination arm's fields are all
-   in the source arm's row with equal storage (`fieldStorageEq`), not as a prefix, and the source
-   is an existing box. A storage difference or a fresh literal built at its destination row keeps
-   today's path, which runs.
+5. **Interim: loud, not silent (built).** Until steps 1 and 3 land, the retag refuses at the
+   delivery the case they close: `ruledArmOfRow` answers -3 (the ruled arm is among the arms and
+   the row extends none), the destination arm's fields are all in the source arm's row with equal
+   storage (`fieldStorageEq`), and the source is an existing box. A storage difference or a fresh
+   literal built at its destination row keeps today's path, which runs.
+
+   **Chosen deviation** (coordinator ruling, 2026-12-05: a silent wrong value outranks refusing a
+   program that ran). The refusal is at the delivery, so it also refuses a box that is never read
+   at the narrower arm: tested only against the other arm, compared with `==`, or counted in a
+   list. Those ran before and are refused until steps 1 to 3, pinned as
+   `tests/cases/unions/error-box-retag-wider-arm-unread-*.vl`.
 
 A copy on delivery is not an option, and is not what `injectRecCopyArm` does. The checker
 refuses delivering an existing record where a copy would be owed, and copies only a fresh literal
