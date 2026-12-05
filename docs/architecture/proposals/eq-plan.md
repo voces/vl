@@ -7,9 +7,14 @@
 **Invariant.** Whether `==` is defined on a type, and how it is computed, is decided by
 `eqPlan(ty)`, one memoized walk with no depth bound that both the checker and the emitter read.
 
+**Order.** Both operands are evaluated and held, left to right, before the comparison reads either
+([expressions.md §E10.1](../../spec/expressions.md#e10-1)); no guard, tag test or null test of
+one operand is written before the other is held.
+
 ## Prevents by construction
 
-The checker and the emitter disagreeing on whether, or how, two values compare.
+The checker and the emitter disagreeing on whether, or how, two values compare, and a comparison
+reading an operand out of its evaluation order.
 
 ## Interface
 
@@ -30,6 +35,24 @@ The checker and the emitter disagreeing on whether, or how, two values compare.
 - **Readers:** `compiler/ir_lower_ref.vl:lowerValEqWrite` lowers `RValEq`;
   `compiler/ir_helper.vl:irEqRepFnCode` writes each `$eq` body by recursion on the element reps.
 - Legacy's list storage compares reach the same `$eq` through `compiler/ir_eq.vl:eqRepOfStorage`.
+
+## Union operands (step 3)
+
+Unions compare by value ([expressions.md §E3.1](../../spec/expressions.md#e3-1): "and so do unions
+of records"). A union operand is a case of the same op, decided on the rep pair:
+
+- **box beside a member** (a scalar, a string, a list or a record that is one of its arms): equal when
+  the box's tag is that member's and the payload, read at the member's rep, is equal to the other
+  operand by that pair's own `$eq` (or the scalar compare). The tag and the payload read come from
+  one function of the union-arms layout, `compiler/ir_union.vl:unionArmOf(boxRep, memberRep, uTy)`;
+  equality does not re-derive either.
+- **box beside a box:** equal when the two tags name the same member and the payloads are equal at
+  that member's rep pair; each common member is one arm of the `$eq` body.
+- **nullable beside a union** (a niche `T | null`, such as a map read): a null equals only a union
+  holding `null`; otherwise the inner value compares as above.
+
+Every pair is one `$eq` per interned rep pair, and its operands are the two held values, so the
+order invariant holds for each case without a per-case guard.
 
 ## Gaps
 
@@ -53,5 +76,5 @@ Any depth-bounded walk answering an equality question goes.
 
 ## Open questions
 
-- Whether a map compare and a union-of-records compare land with the generator or wait.
+- Whether a map compare lands with the generator or waits.
 - Whether the plan's memo is per compilation or per instance key.
