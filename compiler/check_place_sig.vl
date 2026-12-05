@@ -66,6 +66,7 @@ import {
   pcKeyed,
   pcKid,
   pcKidSet,
+  pcKids,
   pcNew,
   pcNewPlace,
 } from "./place_class"
@@ -86,6 +87,10 @@ let psScratch: i32[] = []
 let psMemPlace: i32[] = []
 let psMemDecl: i32[] = []
 let psOpaque: i32[] = []
+// Each argument handed to a call through a value, beside the callee's place: an opaque callee may
+// write anything into it.
+let psArgCallee: i32[] = []
+let psArgPlace: i32[] = []
 let psInstIx: {[string]: i32} = Map()
 let psInstCount = 2
 let psWalked: {[string]: boolean} = Map()
@@ -106,6 +111,9 @@ let psWalks = 0
 let psSetOf: {[i32]: i32[]} = Map()
 let psRows: string[] = []
 let psArmed = false
+// The control: every function walked once, at one instance, so a member `setOf` lacks there is a
+// move the walk missed, never an instance split.
+let psTemplate = false
 
 function psKey(tag: i32, node: i32, inst: i32): i64 {
   return ((tag as i64) * 8388608 + (node as i64)) * 2097152 + (inst as i64)
@@ -145,7 +153,7 @@ function psOpaqueAt(p: i32) {
 }
 
 function psInstOf(d: i32, key: string): i32 {
-  if key == "" { return PS_INST_PLAIN }
+  if key == "" || psTemplate { return PS_INST_PLAIN }
   if key == "?" { return PS_INST_OPEN }
   const s = i32ToStr(d) + ":" + key
   const got = psInstIx[s] ?? -1
@@ -190,7 +198,7 @@ function psMember(p: i32, m: i32, mi: i32) {
 // The instance a member named as a value is walked in: one instance, or open for a declaration
 // with an instance per binding, whose binding a value position does not give.
 function psValueInst(d: i32): i32 {
-  return if ikGeneric(d) { PS_INST_OPEN } else { PS_INST_PLAIN }
+  return if ikGeneric(d) && !psTemplate { PS_INST_OPEN } else { PS_INST_PLAIN }
 }
 
 // Walks function `d`'s body in instance `inst`.
@@ -386,7 +394,7 @@ function psIdent(e: i32, inst: i32): i32 {
 
 // The instance callee `d` takes at call `e`: the key its row closes to, or open.
 function psCalleeInst(e: i32, d: i32): i32 {
-  if !ikGeneric(d) { return PS_INST_PLAIN }
+  if !ikGeneric(d) || psTemplate { return PS_INST_PLAIN }
   for r in psRowsAt[e] ?? [] {
     if instVecCalleeAt(r) == d {
       const k = ikCallKey(r)
@@ -400,7 +408,7 @@ const PS_SLOT_WRITES: string[] = ["push", "unshift", "insert", "set", "append"]
 const PS_SLOT_READS: string[] = ["pop", "shift", "get", "at", "first", "last", "find"]
 
 // The callee of call `e`: a function declaration, -1 for a value, -2 for a built-in. A name is read
-// by its declaration, since the check's scope chain no longer stands when the walk runs.
+// by its declaration: the check's scope chain is gone by the time the walk runs.
 function psCallee(e: i32, cn: Call): i32 {
   const cf = if cn.callFn >= 0 { nodeAt(cn.callFn) } else { null }
   if !(cf is Ident) { return callDeclFnIx(cn, e) }
@@ -426,6 +434,9 @@ function psCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
         const v = psVal(args[i], inst, cur)
         if i < f.fnParams.length && ci != PS_INST_OPEN {
           psJoin(psPlace(PS_BIND, f.fnParams[i], ci), v)
+        } else {
+          // An open instance's body may store anything into what it is handed.
+          psOpaqueAt(v)
         }
         i = i + 1
       }
@@ -443,7 +454,17 @@ function psCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
       if psHas(PS_SLOT_WRITES, cf.memProp) && vs.length > 0 {
         psJoin(psKidOf(rv, "[]"), vs[vs.length - 1])
       }
+      // A callback the built-in calls takes the receiver's elements as its arguments.
+      for v in vs {
+        if v >= 0 {
+          psJoin(psKidOf(v, "a0"), psKidOf(rv, "[]"))
+          psJoin(psKidOf(v, "a1"), psKidOf(rv, "[]"))
+        }
+      }
       if psHas(PS_SLOT_READS, cf.memProp) { return psKidOf(rv, "[]") }
+    } else {
+      // A bare built-in may call or keep what it is handed.
+      for v in vs { psOpaqueAt(v) }
     }
     return -1
   }
@@ -451,7 +472,12 @@ function psCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
   const p = psVal(cn.callFn, inst, cur)
   let i = 0
   while i < cn.callArgs.length {
-    psJoin(psKidOf(p, "a" + i32ToStr(i)), psVal(cn.callArgs[i], inst, cur))
+    const v = psVal(cn.callArgs[i], inst, cur)
+    psJoin(psKidOf(p, "a" + i32ToStr(i)), v)
+    if p >= 0 && v >= 0 {
+      psArgCallee.push(p)
+      psArgPlace.push(v)
+    }
     i = i + 1
   }
   psCallIx.push(e)
@@ -474,6 +500,8 @@ function psBuild() {
   psMemPlace = []
   psMemDecl = []
   psOpaque = []
+  psArgCallee = []
+  psArgPlace = []
   psInstIx = Map()
   psInstCount = 2
   psWalked = Map()
@@ -503,7 +531,7 @@ function psBuild() {
     for s in rn.progStmts {
       const sn = nodeAt(s)
       if sn is FuncDecl && sn.fnName != "" {
-        psEnqueue(s, if ikGeneric(s) { PS_INST_OPEN } else { PS_INST_PLAIN })
+        psEnqueue(s, psValueInst(s))
       } else {
         psStmt(s, PS_INST_PLAIN, -1)
       }
@@ -523,13 +551,43 @@ function psBuild() {
     psSetOf[rt] = ms
     m = m + 1
   }
-  for o in psOpaque {
-    const rt = pcFind(PS, o)
+  for rt in psOpaqueRoots() {
     const ms = psSetOf[rt] ?? []
     if !psHasI(ms, -1) { ms.push(-1) }
     psSetOf[rt] = ms
   }
   return 0
+}
+
+// The roots of every opaque class: an opaque place's, each slot of an opaque class (what it holds
+// is unknown too), and each argument handed to an opaque callee, closed to a fixpoint.
+function psOpaqueRoots(): i32[] {
+  const seen: {[i32]: boolean} = Map()
+  const out: i32[] = []
+  const work: i32[] = []
+  for o in psOpaque { work.push(pcFind(PS, o)) }
+  let changed = true
+  while changed {
+    changed = false
+    while work.length > 0 {
+      const r = pcFind(PS, work.pop())
+      if r >= 0 && !(seen[r] ?? false) {
+        seen[r] = true
+        out.push(r)
+        changed = true
+        for _k, q in pcKids(PS, r) { work.push(pcFind(PS, q)) }
+      }
+    }
+    let i = 0
+    while i < psArgCallee.length {
+      if (seen[pcFind(PS, psArgCallee[i])] ?? false) && !(seen[pcFind(PS, psArgPlace[i])] ?? false) {
+        work.push(pcFind(PS, psArgPlace[i]))
+      }
+      i = i + 1
+    }
+    if work.length > 0 { changed = true }
+  }
+  return out
 }
 
 function psHasI(xs: i32[], v: i32): boolean {
@@ -613,6 +671,21 @@ function psCalleeText(e: i32): string {
   }
 }
 
+// Per call, the union of `setOf` over every instance that walked it.
+function psUnions(): {[i32]: i32[]} {
+  const out: {[i32]: i32[]} = Map()
+  let i = 0
+  while i < psCallIx.length {
+    const us = out[psCallIx[i]] ?? []
+    for m in setOf(psCallPlace[i]) {
+      if !psHasI(us, m) { us.push(m) }
+    }
+    out[psCallIx[i]] = us
+    i = i + 1
+  }
+  return out
+}
+
 function psSame(a: i32[], b: i32[]): boolean {
   if a.length != b.length { return false }
   let i = 0
@@ -648,6 +721,10 @@ export function placeSigCount(): i32 { return psRows.length }
 // Builds the audit rows: a summary of `setOf` against `callFnValueDecls` at every call through a
 // value, then each call they disagree at, sorted; returns how many.
 function placeSigBuild(): i32 {
+  psTemplate = true
+  psBuild()
+  const tmpl = psUnions()
+  psTemplate = false
   psBuild()
   psRows = []
   let agree = 0
@@ -657,7 +734,10 @@ function placeSigBuild(): i32 {
   let setOpaque = 0
   let bothOpaque = 0
   let differ = 0
+  let keyed = 0
+  let missing = 0
   let skipped = 0
+  const unions = psUnions()
   const detail: string[] = []
   let i = 0
   while i < psCallIx.length {
@@ -685,12 +765,22 @@ function placeSigBuild(): i32 {
       } else if psSubset(today, mine) {
         wider = wider + 1
         kind = "wider"
-      } else if psSubset(mine, today) {
+      } else if psSubset(mine, today) && psSubset(today, unions[e] ?? []) {
+        // Each instance holds part of today's set and the instances together hold all of it.
         narrower = narrower + 1
         kind = "narrower"
+      } else if psSubset(mine, today) {
+        // Today joins what an upstream callee's instances keep apart.
+        keyed = keyed + 1
+        kind = "narrower-keyed"
       } else {
         differ = differ + 1
         kind = "differ"
+      }
+      const tm = tmpl[e] ?? []
+      if !tOpen && !psHasI(tm, -1) && !psSubset(today, tm) {
+        missing = missing + 1
+        detail.push("template-missing " + psCalleeText(cn.callFn) + ": today=" + psNames(today) + " template=" + psNames(psSorted(tm)))
       }
       if kind != "" {
         const fr = if e < cwFrameOf.length { cwFrameOf[e] } else { CW_FR_MOD }
@@ -707,7 +797,9 @@ function placeSigBuild(): i32 {
     "summary calls=" + i32ToStr(psCallIx.length - skipped) + " agree=" + i32ToStr(agree) + " wider="
       + i32ToStr(wider) + " narrower=" + i32ToStr(narrower) + " today-opaque="
       + i32ToStr(todayOpaque) + " setof-opaque=" + i32ToStr(setOpaque) + " both-opaque="
-      + i32ToStr(bothOpaque) + " differ=" + i32ToStr(differ) + " open-instance-calls="
+      + i32ToStr(bothOpaque) + " differ=" + i32ToStr(differ) + " narrower-keyed=" + i32ToStr(keyed) + " template-missing="
+      + i32ToStr(missing)
+      + " open-instance-calls="
       + i32ToStr(psOpenCalls) + " instances=" + i32ToStr(psInstCount - 2) + " direct="
       + i32ToStr(psDirect) + " builtin=" + i32ToStr(psBuiltin) + " walks=" + i32ToStr(psWalks),
   )
