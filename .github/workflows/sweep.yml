@@ -107,6 +107,7 @@ jobs:
       base: ${{ steps.refs.outputs.base }}
       head: ${{ steps.refs.outputs.head }}
       go: ${{ steps.dup.outputs.go }}
+      needed: ${{ steps.needs.outputs.needed }}
       mode: ${{ steps.refs.outputs.mode }}
       sides: ${{ steps.refs.outputs.sides }}
       shards: ${{ steps.matrix.outputs.shards }}
@@ -179,6 +180,21 @@ jobs:
           LABEL: ${{ github.event.label.name }}
           HEAD: ${{ steps.refs.outputs.head }}
 
+      # Whether the pull request reaches anything the sweep reads (scripts/ci-needs.sh sweep, a
+      # NEEDED list that fails closed): when it does not, the sweep's jobs skip and sweep-gate passes.
+      - name: Does this change reach the sweep
+        id: needs
+        run: |
+          if [ "$MODE" != pr ]; then echo "needed=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          changed=$(git diff --no-renames --name-only "$BASE" "$HEAD" || true)
+          needed=$(printf '%s' "$changed" | bash scripts/ci-needs.sh sweep)
+          echo "sweep: needed=$needed"
+          echo "needed=$needed" >> "$GITHUB_OUTPUT"
+        env:
+          MODE: ${{ steps.refs.outputs.mode }}
+          BASE: ${{ steps.refs.outputs.base }}
+          HEAD: ${{ steps.refs.outputs.head }}
+
       # The matrix (scripts/matrix-select.sh, scripts/sweep.md "Matrix selection"): every shard
       # nightly, on a dispatch, under the `matrix-full` label, or when a PR changes the grader; on
       # any other PR one rotating eighth (by UTC day) plus the templates the PR touches and those
@@ -198,7 +214,7 @@ jobs:
   # so a commit CI already built restores both and proves out in one self-compile.
   seed:
     needs: plan
-    if: needs.plan.outputs.go == 'true'
+    if: needs.plan.outputs.go == 'true' && needs.plan.outputs.needed != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -778,7 +794,7 @@ jobs:
   # template counts sum to the head's template count.
   matrix-gate:
     needs: [plan, matrix]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.go == 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.go == 'true' && needs.plan.outputs.needed != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -1044,10 +1060,15 @@ jobs:
             echo "sweep-gate: no \`sweep\` label on PR #$PR, nothing to wait for"
             exit 0
           fi
+          if [ "$NEEDED" = false ]; then
+            echo "sweep-gate: PR #$PR changes nothing the sweep reads (scripts/ci-needs.sh sweep), so it grades nothing"
+            exit 0
+          fi
           echo "sweep-gate: \`sweep\` label on PR #$PR, diff $DIFF, census $CENSUS, shared-instance $SHARED, staging-matrix $STAGING, fnrep-shadow $FNREP, tooling-suites $TOOLSUITES, matrix $MATRIX, row-fit controls $ROWFIT"
           [ "$DIFF" = success ] && [ "$CENSUS" = success ] && [ "$SHARED" = success ] && [ "$STAGING" = success ] && [ "$FNREP" = success ] && [ "$TOOLSUITES" = success ] && [ "$MATRIX" = success ] && [ "$ROWFIT" = success ]
         env:
           LABELED: ${{ contains(github.event.pull_request.labels.*.name, 'sweep') }}
+          NEEDED: ${{ needs.plan.outputs.needed }}
           DIFF: ${{ needs.diff.result }}
           CENSUS: ${{ needs.census.result }}
           SHARED: ${{ needs.shared-instance.result }}
