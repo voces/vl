@@ -6,8 +6,10 @@
 #
 # Each job lists what makes it NEEDED: the compiler, std and host, the scripts that build or warm
 # the seed it runs, CI's own definition, and the job's own inputs. Any changed path matching that
-# list prints `true`; so does an empty or unreadable change list. ci.yml runs the job's steps only
-# on `true`, and the job stays green either way, so CI's inherit and tree verdicts still see it.
+# list prints `true`. It fails closed to every job: an empty or unreadable change list, and any
+# change to the compiler, std, host, the seed's scripts or ci.yml, reaches every job; only a path
+# outside every job's list (a doc, a tool no job runs) skips. ci.yml runs the job's steps only on
+# `true`, and the job stays green either way, so CI's inherit and tree verdicts still see it.
 set -euo pipefail
 job=${1:?usage: scripts/ci-needs.sh <l2|engine|release> < changed-paths}
 shared='^(compiler/|std/|scripts/vl-host/|scripts/lib/|scripts/(refresh-compiler|optimize-seed|fetch-binaryen|fetch-seed|warm-seed|fixpoint-seed|seed-cache-trim)\.sh$|\.github/workflows/ci\.yml$|\.github/actions/|deno\.(json|lock)$|\.dvmrc$|package(-lock)?\.json$|tests/support/)'
