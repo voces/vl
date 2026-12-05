@@ -1,6 +1,7 @@
 // The oracle over `tests/cases`: each `@run` case (a multi-file one from its `entry.vl`) is run and compared with its
 // own `@log` lines, or with its `@trap`. CI proves the compiled program prints those pins
 // (`tests/cases_wasm_*_test.ts`), so a difference here is a pin, the oracle or the spec at fault.
+// Kind: oracle
 //
 //   node scripts/oracle/oracle.ts cases [--write-baseline] [--json OUT]
 //

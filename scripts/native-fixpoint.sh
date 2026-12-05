@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The NATIVE self-hosting fixpoint — gcc-style stage3 == stage4 with zero
 # TS/deno/V8 in the loop. The auditable bootstrap proof:
+# Kind: harness
 #
 #   stage3 = vl build compiler/entry.vl                       (seeded compiler)
 #   stage4 = vl build compiler/entry.vl --compiler stage3     (self-rebuilt compiler)
