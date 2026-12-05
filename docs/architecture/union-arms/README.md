@@ -31,7 +31,11 @@ monomorphization. No reader re-derives it from a spelling.
 3. **Literal atoms.** Each string literal is interned once per module to an i32 id
    (`internAtom`). A string-literal union is that i32, whatever its spelling, so `x is "a"` is an
    i32 compare. Inside a mixed box an atom rides as its member string under the string tag, which
-   is why the box tag (`boxTagOfTy`) and the value's rep differ for a literal union.
+   is why the box tag (`boxTagOfTy`) and the value's rep differ for a literal union. Comparing
+   string-literal values must cost O(1) wherever they live, a field included, so the rep follows the
+   member set rather than the spelling: an inline literal set is registered as a hidden alias and is
+   the same atom as a declared one. Teaching each rep consumer a second rep for inline sets would
+   spread one change over every site and leave cross-module and generic spellings to miss.
 4. **Tags are module-wide.** `assignTags` ranks every record variant by its field signature
    (`variantTagKey`), so equal signatures share one tag and a record carries the same tag in every
    union that holds it; widening one union into another re-tags no record. Value atoms (scalars,
@@ -48,7 +52,10 @@ monomorphization. No reader re-derives it from a spelling.
 6. **`is` reads the tag.** A box test reads field 0 and compares it to the arm's tag (the IR's
    `RTest`); a niche test is a null or sentinel compare; an atom test is an i32 compare. Arms whose
    value sets overlap (a literal set beside `string`) cannot be told apart by one tag, so that
-   test adds a membership compare on the payload.
+   test adds a membership compare on the payload. The tag is read rather than a WasmGC `ref.test` on
+   the arm's heap type because structurally identical arms share one heap type, which no type test
+   can tell apart; where arms are distinct, `ref.test` saves nothing, since the narrowed read's cast
+   follows either way.
 
 The rung an `is`, a boxing site or a narrowed read takes is a function of the union's rep alone.
 
@@ -56,8 +63,23 @@ The rung an `is`, a boxing site or a narrowed read takes is a function of the un
    `string | i64` are the same rep and a conversion keyed on reps sees nothing to do. The retag a
    box owes at another union type is `unionRetagOf(source type, destination type)`, as tag pairs:
    each scalar member the destination holds only widened or narrowed (a literal member counted as
-   its base), each map member it holds only as another map, and each record arm it holds only
-   under the rule's wider arm.
+   its base), each map member it holds only as another map stored as it, and each record arm it
+   holds only under the rule's wider arm. The IR builder decides it once per value
+   (`unionRetagged`), wherever the value is first converted or delivered at a closed union type:
+   the source is the delivered node's checked type, the destination the delivery's declared type,
+   and a type with a hole or type variable decides nothing. The retag is an `RBoxRetag` node,
+   lowered by `boxRetagPairs`.
+
+A union row's identity is its literal-preserving type key, not its rep canon id, because literals
+decide dispatch: a union whose arms differ only in literal-set fields needs `is` to tell them apart,
+while the canon id folds a literal to its base scalar and would merge it with a different union.
+Records of one canonical shape with literals folded are one layout family, and a literal-set field
+is stored at the join of the twins' field types so the family has one layout. Converting at the
+narrowing would miss writes through aliases, since a record is shared, not copied; dispatching at
+every narrowed consumer would multiply the positions to wire. A record literal
+written into an un-annotated map and read into a union-typed place is built at that union's arm, as
+a `const` bound to it is, because the checker already accepts the spelling; reads at two disagreeing
+arms are refused at check, never resolved by a pick.
 
 ## Interface
 
@@ -69,8 +91,9 @@ The rung an `is`, a boxing site or a narrowed read takes is a function of the un
 - **Readers** (consume it): `compiler/emit_rep.vl:boxTagOfTy` (the tag a value boxes under),
   `compiler/wasmEmit.vl:armSelfBoxed` (whether an arm is its own box),
   `compiler/ir.vl:RTest` (the IR's tag compare).
-- **Retag producer** (target): `compiler/ir_union.vl:unionRetagOf`, the retag a box owes between
-  two union types; read today only by the retag shadow, which compares it with the legacy owners.
+- **Retag producer**: `compiler/ir_union.vl:unionRetagOf`, the retag a box owes between two union
+  types. Reader: `compiler/ir_build.vl:unionRetagged`, which builds `compiler/ir.vl:RBoxRetag`;
+  writer: `compiler/wasmEmit.vl:boxRetagPairs`, shared with a `readonly` list's element retag.
 
 ## Entry points
 
@@ -108,12 +131,17 @@ the rep, and several conversions between disciplines are missing.
 - Legacy: plan ladders choose the `is` rung, the boxing arm and the narrowed read per node, asked by
   the IR builder and the legacy writers (`compiler/emit_plan_union.vl:isArmOf`,
   `compiler/emit_plan_union.vl:holeBoxPlanOf`); removed by the unboxing design's U5–U9.
-- Legacy: a union box's retag at a delivery into another union type is split between the
-  checker's per-node retag rows (`compiler/check_retag_rows.vl:deliveryRetagHas`, applied by the
-  `mapRetag` coercion) and the box plan's retag arms (`compiler/emit_plan_union.vl:holeBoxPlanOf`);
-  the U6c switch removes both in favour of `compiler/ir_union.vl:unionRetagOf`.
 - Legacy: the union registry mints a row beside a name key, so the type key is not the only
   identity; removed by the registry-by-type step that deletes the name-keyed readers.
+- Legacy: a list of union boxes delivered as a `readonly` list takes its element retag from the
+  checker's rows (`compiler/check_retag_rows.vl:recordListWidenRetag`), and a record field read at
+  a narrowed union rebuilds its box by its own type pair (`compiler/wasmEmit.vl:structUnionBoxTail`);
+  removed by routing both through `unionRetagOf`.
+- The closure-argument delivery's destination is the parameter rep's own type
+  (`compiler/ir_build.vl:directCallAt`'s closure path, `repTyOf`), not the parameter's declared
+  type; removed when the call key's parameter type is read there.
+- A record arm whose row does not extend the destination's ruled arm writes no retag pair, so the
+  box keeps a tag the destination does not read (proposal [`arm-lead`](../proposals/arm-lead.md)).
 - Arms whose value sets overlap need a payload membership test, which each rung must carry for
   itself.
 - Distinct arm types that resolve to one heap type collide inside one box.

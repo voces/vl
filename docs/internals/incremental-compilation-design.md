@@ -18,7 +18,7 @@ shared state, no cross-file inference coupling and no shared failure. So every f
 below has to be invisible: **a cached or shared result is byte-for-byte what a fresh compile
 of the same inputs would produce**, and the design is graded on how it proves that.
 
-This supersedes `incremental-build-design.md`, which describes the retired TypeScript
+This supersedes [`incremental-build-design.md`](https://github.com/voces/vl/blob/c4252cd9f26b3789a7e1ba30cf081c7e843d00d3/docs/internals/incremental-build-design.md), which describes the retired TypeScript
 pipeline (`compiler/buildCache.ts`, `toWasm`, binaryen.js `optimize()`). Its two durable ideas
 are kept here: a cache keyed on emitted bytes survives compiler churn, and the unit of real
 incrementality inside one module is the function or monomorphic instance, not a linked
@@ -58,10 +58,6 @@ so load cannot move it.
 | `vl build game.vl` (no `-O`) | 25.0 s wall, 23.0 s user CPU, 2.44 GB peak, 1,765,678 bytes out |
 | the same, `VL_FUEL=1` | 83.7 G guest fuel, 2.40 GB guest allocation |
 | `vl build -O3`, `VL_PROFILE=1` | 32.3 s wall: `compile.call` 21.7 s, host `-O` steps 0.49 s, `opt.rung` (wasm-opt) 9.83 s, `stage_program` 0.10 s, `load_compiler` 7 ms |
-
-An earlier pass, 14:07–14:11 on the live checkout, read 27.8 s for a plain build, 82.1 G fuel
-and 42.9 s for `-O3`. sunpa merged `6890dcb` at 14:09:46, inside that window, so those rows
-straddle two commits and are superseded by the table above.
 
 Two readings follow from the table:
 
@@ -749,7 +745,7 @@ An `-O` build is two actions chained:
 | A2 | unoptimized bytes (with `vl-src` already stripped unless `--source-map`) + optimizing flags + host build id + binaryen id (every `BINARYEN_*` variable; `wasm-opt` path, version and hash, or absent) + `-o` when `--source-map` is set | → final bytes |
 
 - A2's key carries no compiler identity: the bytes are the input. So A2 hits across compiler
-  changes that do not move the emitted code, the same insight `incremental-build-design.md`
+  changes that do not move the emitted code, the same insight [`incremental-build-design.md`](https://github.com/voces/vl/blob/c4252cd9f26b3789a7e1ba30cf081c7e843d00d3/docs/internals/incremental-build-design.md)
   recorded for binaryen.js.
 - It also hits across source edits that change no emitted byte once `vl-src` is stripped, such
   as a comment or formatting edit that moves no line. Which edits qualify is measured by S2's
