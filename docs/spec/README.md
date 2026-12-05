@@ -63,6 +63,9 @@ rule. The status line records the gap and does not relax the rule.
 
 > Status: `==` on two maps or two sets is refused today (D18495).
 
+A part of a rule marked **[planned]** is ruled and not built; the rule's `Status:` line says what
+happens today.
+
 **Open questions.** Where the sources are silent or disagree, the chapter writes
 `Open question:` and states what the compiler does today. The question is collected in
 [OPEN-QUESTIONS.md](OPEN-QUESTIONS.md) with options and a recommendation. The spec does not answer it.

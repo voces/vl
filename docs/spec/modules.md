@@ -353,8 +353,9 @@ print(f())   // prints 5
 
 <a id="m5-3"></a>**M5.3** There is no prelude. A name is visible in a module only if the module declares
 it, imports it, or it is one of the ambient names. Every standard-library name is imported
-from its `std:` module; the one exception is a method call on a list or a string, which finds
-its std home module ([M5.4](#m5-4), **[planned]**). The ambient names are:
+from its `std:` module, except through a method call: a named type's declaring module is
+searched ([M5.4](#m5-4)), so `b.loadI8(0)` on a `Buf` from `std:buffer` needs no import, and,
+**[planned]**, so is a list's or a string's std home module. The ambient names are:
 
 | kind | names |
 | --- | --- |
@@ -423,7 +424,8 @@ and a string have a std home module instead, searched the same way (**[planned]*
 their std methods need their import.
 
 It exists so that a value's methods come with its type, with exactly one module to look in. The
-door is one-way: dropping the lookup later would refuse `p.twice()` below. Today a list's or a string's std method needs its import, as the refused example shows.
+door is one-way: dropping the lookup later would refuse `p.twice()` below. Today a list's or a
+string's std method needs its import, as the refused example shows.
 
 ```vl
 // file: geo.vl
@@ -517,9 +519,9 @@ that compiles today.
 function takes the type inferred from its own module; an importer's use is checked against that
 type at the use and never changes it. No export needs an annotation.
 
-It exists so that a module has a meaning on its own, which separate compilation and editor
-queries need. The door is one-way: reading an export through its importers again later would change
-what `half()` returns in the program the Status line names.
+It exists so that a module has a meaning on its own, which separate compilation and editor queries
+need. The door is one-way: reading an export through its importers again later would change what
+`half()` returns in the program the Status line names.
 
 ```vl
 // file: lib.vl
