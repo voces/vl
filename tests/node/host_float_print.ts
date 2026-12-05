@@ -122,6 +122,9 @@ const sample32 = (): number[] => {
   for (let i = 0; i < 23; i++) out.push(1 << i);
   for (let e = 1; e <= 254; e++) out.push(e << 23);
   out.push(0x007FFFFF, 0x00800001, 0x7F7FFFFF, 0x3F800001, 0x3F7FFFFF, 0x3DCCCCCD);
+  // The specials: +0, +Inf and NaN (with the sign bit below, -0 and -Inf); the ruling's
+  // examples 0.1 (above), 2^-12 (an exact tie) and 1.5 * 0.1; 2^31 and 2^32, whole past 2^24.
+  out.push(0, 0x7F800000, 0x7FC00000, 0x39800000, 0x3E19999A, 0x4F000000, 0x4F800000);
   for (let i = 0; i < 2000; i++) {
     const b = Number(next() & 0x7FFFFFFFn);
     if ((b & 0x7F800000) !== 0x7F800000 && b !== 0) out.push(b);
