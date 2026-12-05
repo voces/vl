@@ -1,0 +1,225 @@
+// `check_open_join.vl`: the join rows an empty list literal's open element meets a fixed list in
+// (D16047, D2209). A join row J is a list of the fixed side's element that records the open rows
+// it joined (its members). End of check settles each J: a write reaching its value pins the
+// members to J's element; an unwritten member is solved to it too and its literals carry the open
+// tag, which an `is` test reading J answers by. No J outlives the checker.
+import {
+  T,
+  TyArray,
+  mkListRowApart,
+  tyAt,
+  tyElemOf,
+  tyElemOpen,
+  tyHasHole,
+  tyMintClose,
+  tyMintElem,
+  tyPinElem,
+  tySame,
+} from "./check_types"
+import { i32ListHas } from "./listutil"
+
+let ojRow: i32[] = []
+let ojMem: i32[][] = []
+let ojNodes: i32[][] = []
+let ojOf: {[i32]: i32} = Map()
+let ojTests: {[i32]: i32[]} = Map()
+let ojMemNodes: {[i32]: i32[]} = Map()
+let ojTagNodes: {[i32]: boolean} = Map()
+let ojTagTests: {[i32]: boolean} = Map()
+let ojSolo: i32[] = []
+
+// Clears every join row and settled answer (called from the checker's reset surface).
+export function openJoinReset() {
+  ojRow = []
+  ojMem = []
+  ojNodes = []
+  ojOf = Map()
+  ojTests = Map()
+  ojMemNodes = Map()
+  ojTagNodes = Map()
+  ojTagTests = Map()
+  ojSolo = []
+  return 0
+}
+
+// The open rows list row `t` stands for: itself when its element is open, a join row's members,
+// else none.
+function ojMembersOf(t: i32): i32[] {
+  const r = ojOf[t] ?? -1
+  if r >= 0 { return ojMem[r] }
+  const out: i32[] = []
+  if t >= 0 && t < T.tys.length {
+    const a = tyAt(t)
+    if a is TyArray {
+      if a.aRead == 0 && tyElemOpen(a) { out.push(t) }
+    }
+  }
+  return out
+}
+
+// The fixed element of list row `t`, or -1 when it is no writable list of a hole-free element.
+function ojFixedElem(t: i32): i32 {
+  if t < 0 || t >= T.tys.length { return -1 }
+  const a = tyAt(t)
+  if a is TyArray {
+    if a.aRead != 0 || tyElemOpen(a) || tyHasHole(t) { return -1 }
+    return tyElemOf(a)
+  }
+  return -1
+}
+
+// A member row `x` one join already solved, met by fixed list `y` of another element, is closed at
+// its first row's element, as a pin at that join would have left it; the pair joins as two fixed lists.
+function ojCloseAt(x: i32, y: i32) {
+  if x < 0 || x >= T.tys.length { return 0 }
+  const xt = tyAt(x)
+  if xt is TyArray {
+    const ey = ojFixedElem(y)
+    if ey >= 0 && !tySame(tyElemOf(xt), ey) { tyMintClose(xt) }
+  }
+  return 0
+}
+
+// The join of lists `a` and `b` when an open row meets a fixed one: a fresh row of the fixed
+// element recording every open row either side stands for, each solved to that element now
+// (`tyMintElem`) so later readers type it, while its open tag waits for the settle. -1 otherwise.
+export function openListJoin(a: i32, b: i32): i32 {
+  ojCloseAt(a, b)
+  ojCloseAt(b, a)
+  const ea = ojFixedElem(a)
+  const eb = ojFixedElem(b)
+  let el = -1
+  if ea >= 0 && eb >= 0 {
+    if !tySame(ea, eb) { return -1 }
+    el = ea
+  } else if ea >= 0 {
+    el = ea
+  } else if eb >= 0 {
+    el = eb
+  } else {
+    return -1
+  }
+  const ma = ojMembersOf(a)
+  const mb = ojMembersOf(b)
+  if ma.length == 0 && mb.length == 0 { return -1 }
+  if ea < 0 && ma.length == 0 { return -1 }
+  if eb < 0 && mb.length == 0 { return -1 }
+  const mem: i32[] = []
+  for m in ma { mem.push(m) }
+  for m in mb {
+    if !i32ListHas(mem, m) { mem.push(m) }
+  }
+  const j = mkListRowApart(el)
+  ojOf[j] = ojRow.length
+  ojRow.push(j)
+  ojMem.push(mem)
+  ojNodes.push([])
+  for m in mem {
+    if ojMemNodes[m] == null { ojMemNodes[m] = [] }
+    const mt = tyAt(m)
+    if mt is TyArray {
+      if tyElemOpen(mt) { tyMintElem(mt, el) }
+    }
+  }
+  return j
+}
+
+// Notes that node `x` is of type `t`, for the join row or member row `t` may be.
+export function openJoinNodeNote(x: i32, t: i32) {
+  const r = ojOf[t] ?? -1
+  if r >= 0 { ojNodes[r].push(x) }
+  const mn = ojMemNodes[t]
+  if mn != null { mn.push(x) }
+  return 0
+}
+
+// Whether row `t` is a join row.
+export function openJoinIs(t: i32): boolean { return (ojOf[t] ?? -1) >= 0 }
+
+// How many join rows exist; row `i`'s type and the nodes of that type.
+export function openJoinCount(): i32 { return ojRow.length }
+export function openJoinRowAt(i: i32): i32 { return ojRow[i] }
+export function openJoinNodesAt(i: i32): i32[] { return ojNodes[i] }
+
+// Notes that `is` test `ix` reads an operand of join row or open list row `t`.
+export function openJoinTestNote(ix: i32, t: i32) {
+  if !openJoinIs(t) && ojMembersOf(t).length == 0 { return 0 }
+  const ts = ojTests[t]
+  if ts == null { ojTests[t] = [ix] } else { ts.push(ix) }
+  return 0
+}
+
+// Settles join row `i`: `written` pins its open members to its element; otherwise they are solved
+// to it as well, and they and every test of the row read the open tag.
+export function openJoinSettle(i: i32, written: boolean) {
+  const jt = tyAt(ojRow[i])
+  if !(jt is TyArray) { return 0 }
+  const el = tyElemOf(jt)
+  let tagged = false
+  for m in ojMem[i] {
+    const mt = tyAt(m)
+    if mt is TyArray {
+      if tyElemOpen(mt) {
+        if !written {
+          for x in ojMemNodes[m] ?? [] { ojTagNodes[x] = true }
+          tagged = true
+        }
+        tyPinElem(mt, el)
+      }
+    }
+  }
+  if tagged {
+    for ix in ojTests[ojRow[i]] ?? [] { ojTagTests[ix] = true }
+  }
+  return 0
+}
+
+// Notes empty literal row `t`, still open and in no join, as a solo row: settled alone by the same
+// write predicate, its nodes tagged when no write reaches it, its element left to the flush.
+export function openSoloNote(t: i32) {
+  if t < 0 || t >= T.tys.length || ojMemNodes[t] != null { return 0 }
+  const a = tyAt(t)
+  if a is TyArray {
+    if a.aRead == 0 && tyElemOpen(a) {
+      ojSolo.push(t)
+      ojMemNodes[t] = []
+    }
+  }
+  return 0
+}
+
+// How many solo rows exist; row `i`'s type and the nodes of that type.
+export function openSoloCount(): i32 { return ojSolo.length }
+export function openSoloRowAt(i: i32): i32 { return ojSolo[i] }
+export function openSoloNodesAt(i: i32): i32[] {
+  return ojMemNodes[ojSolo[i]] ?? []
+}
+
+// Tags solo row `i`'s nodes and tests as open when its element is still open, so no join settled it.
+export function openSoloTag(i: i32) {
+  const a = tyAt(ojSolo[i])
+  if a is TyArray {
+    if tyElemOpen(a) {
+      for x in ojMemNodes[ojSolo[i]] ?? [] { ojTagNodes[x] = true }
+      for ix in ojTests[ojSolo[i]] ?? [] { ojTagTests[ix] = true }
+    }
+  }
+  return 0
+}
+
+// Whether some list test reads an open list row, so a lone empty literal's tag has a reader.
+export function openSoloWanted(): boolean { return ojTests.length > 0 }
+
+// Whether node `x` is of an open member's type that no write reached: a literal of it carries the
+// open tag.
+export function openJoinTagNode(x: i32): boolean {
+  return ojTagNodes[x] ?? false
+}
+
+// Appends each test that reads the open tag to `out`.
+export function openJoinTagTestsInto(out: i32[]) {
+  for ix in ojTagTests.keys() {
+    if !i32ListHas(out, ix) { out.push(ix) }
+  }
+  return 0
+}
