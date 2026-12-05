@@ -335,17 +335,19 @@ one class, so it has nothing to adapt. Deleted at R2d, with the last `RTagClo`.
 | R4 | `fnTagDecide`'s storage half, `fnTagged` and `fnTagMark`, the response re-typing, `ftLeafTys`, `ikStorageRows` | — |
 
 **Hold count** (FNREP batch 1, coordinator ruling 2026-12-03): the classes the decision keeps at
-today's storage, summed over the `held-*` reasons of `scripts/fnrep-shadow/holds-baseline.txt`
-(the closures corpus and the self-compile), not counting the `held-foreign-<callee kind>` lines,
+today's storage, summed over the `held-*` reasons of `fnrep-shadow.vl --holds` (the closures
+corpus and the self-compile), not counting the `held-foreign-<callee kind>` lines,
 which split `held-foreign-call`. A step's arms are deleted only once the holds of the classes they
-serve are 0; R2a's serve every class the decision holds today, so none is deleted yet. The baseline
-ratchets in `fnrep-shadow.vl --check`: a rise reds, a fall passes named and is rewritten
-(`--holds --write`) by the PR that earned it. `--holds --full` reads all of `tests/cases` (nightly).
+serve are 0; R2a's serve every class the decision holds today, so none is deleted yet.
+`scripts/fnrep-holds-check.sh` ratchets the counts against the change's base: a fall passes with
+nothing written, a rise reds unless a `scripts/ratchet-ledger.d/` entry names row
+`fnrep-holds:<reason>` with its exact rise (coordinator ruling, 2026-12-05, replacing the committed
+baseline). `--holds --full` reads all of `tests/cases` (nightly).
 
-**A relabel may rewrite the baseline** (coordinator ruling, 2026-12-03). When a PR narrows one hold,
-the classes it no longer holds may fall to a later hold, so other reasons rise. Such a PR rewrites
-the baseline only if (1) the total falls or stays equal, (2) its body carries the per-reason table
-(before, after, delta) with every rise matched to classes that moved out of the narrowed reason, the
+**A relabel may name its rises** (coordinator ruling, 2026-12-03; ledger form 2026-12-05). When a
+PR narrows one hold, the classes it no longer holds may fall to a later hold, so other reasons rise.
+Such a PR names those rises in its ledger entry only if (1) the total falls or stays equal, (2) its
+body carries the per-reason table (before, after, delta) with every rise matched to classes that moved out of the narrowed reason, the
 same programs listed and no class decided differently, and (3) the shadow's `decide` rows show those
 classes held before and after. A rise no relabel explains still reds. FNREP-10 (narrowing
 `held-foreign-call` to builtin callees) was the first.
