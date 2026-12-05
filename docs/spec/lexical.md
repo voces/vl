@@ -208,12 +208,8 @@ as the same value at its own width: an `f32` at `f32`, an `f64` at `f64`. Render
 observable output, so this rule is one-way.
 
 ```vl
-// diverges: D18496
 print(0.1 as f32)   // prints 0.1
 ```
-
-> Status: an `f32` renders through its `f64` widening, so the example prints
-> `0.10000000149011612` (D18496).
 
 > Ruling: coordinator 2026-12-05, after the owner's `print(0.1 as f32)`.
 

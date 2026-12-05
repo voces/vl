@@ -4817,6 +4817,20 @@ fn shortest_sci(v: f64) -> String {
     }
 }
 
+/// `shortest_sci` at f32's own precision: the fewest digits that read back as the same f32,
+/// then the closest, then the even last digit (D18496).
+fn shortest_sci32(v: f32) -> String {
+    let shortest = format!("{:e}", v);
+    let mant = shortest.split('e').next().unwrap_or("");
+    let k = mant.bytes().filter(|b| b.is_ascii_digit()).count().max(1);
+    let even = format!("{:.*e}", k - 1, v);
+    if even.parse::<f32>() == Ok(v) {
+        even
+    } else {
+        shortest
+    }
+}
+
 /// Render an f64 exactly as JS `String(v)` does (ECMA-262 `Number::toString`, radix 10). The JS
 /// hosts (`playground/src/runtime.ts`, `vl run --engine=node`) sink through `String(v)`, so a
 /// corpus `@log` line reads the same under either host; `tests/node/host_float_print.ts`
@@ -4832,19 +4846,33 @@ fn shortest_sci(v: f64) -> String {
 /// | `1e-7`          | `0.0000001`               | `1e-7`         |
 /// | `f64::INFINITY` | `inf`                     | `Infinity`     |
 fn js_number_to_string(v: f64) -> String {
+    js_special(v).unwrap_or_else(|| js_layout(v < 0.0, &shortest_sci(v.abs())))
+}
+
+/// An f32 rendered by `js_number_to_string`'s rule at its own width: the digits are the shortest
+/// that read back as the same f32, not those of its f64 widening (`0.1 as f32` prints `0.1`).
+fn js_f32_to_string(v: f32) -> String {
+    js_special(v as f64).unwrap_or_else(|| js_layout(v < 0.0, &shortest_sci32(v.abs())))
+}
+
+/// The specials of `Number::toString`: NaN, the infinities, and both zeros as `0`.
+fn js_special(v: f64) -> Option<String> {
     if v.is_nan() {
-        return "NaN".to_string();
+        return Some("NaN".to_string());
     }
     if v.is_infinite() {
-        return if v > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
+        return Some(if v > 0.0 { "Infinity" } else { "-Infinity" }.to_string());
     }
     // `v == 0.0` holds for BOTH signs of zero, which is exactly the spec's rule:
     // `Number::toString` returns "0" for -0 as well as +0.
     if v == 0.0 {
-        return "0".to_string();
+        return Some("0".to_string());
     }
-    let neg = v < 0.0;
-    let sci = shortest_sci(v.abs());
+    None
+}
+
+/// `Number::toString`'s layout of a finite nonzero value given its shortest `{:e}` digits.
+fn js_layout(neg: bool, sci: &str) -> String {
     let (mant, exp) = sci
         .split_once('e')
         .expect("Rust's {:e} always emits an exponent");
@@ -6865,12 +6893,11 @@ fn instantiate_program(
     linker.func_wrap("imports", "__print_f64__", move |v: f64| {
         palette.emit(&s, &js_number_to_string(v))
     })?;
-    // f32: widen to f64 first, because that is what the JS hosts see — a wasm f32
-    // arrives as a JS number, i.e. its exact f64 value — then render by the same rule.
-    // (Slice 5.)
+    // f32: the same rule at the f32's own width (D18496); the JS hosts render it alike
+    // (`compiler/vlHostImports.ts`, `renderF32`).
     let s = sink.clone();
     linker.func_wrap("imports", "__print_f32__", move |v: f32| {
-        palette.emit(&s, &js_number_to_string(v as f64))
+        palette.emit(&s, &js_f32_to_string(v))
     })?;
     // Node colours `true`/`false` with the SAME yellow it gives numbers
     // (`util.inspect.styles.boolean === 'yellow'`), so this shares `Palette::value`

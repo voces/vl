@@ -183,7 +183,6 @@ admitted in a float context only when the float holds it exactly.
 
 ```vl
 const x: f32 = 0.1
-// diverges: D18496
 print(x)   // prints 0.1
 ```
 
@@ -198,9 +197,6 @@ nearest `f32` to its decimal value, never through `f64`.
 const x: f32 = 1.000000178813934326171874999
 print(x as f64)   // prints 1.0000001192092896
 ```
-
-> Status: an `f32` renders through its `f64` widening, so the first example prints
-> `0.10000000149011612` (D18496).
 
 > Ruling: [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "A literal in an f32 context is admitted when
 > f32 holds the best…", reconfirmed by the owner 2026-12-05 ("we should hold the intention
@@ -221,7 +217,7 @@ print(m)                         // prints 4294967295
 print(0x1_0000_0000)             // prints 4294967296
 print(0xFF as f32)               // prints 255
 print(1.5 + 0xFFFFFFFF)          // prints 4294967296.5
-print(0xFFFFFFFF as f32)         // prints 4294967296
+print(0xFFFFFFFF as f32)         // prints 4294967300
 const y: f64 = 0xFFFFFFFF / 2
 print(y)                         // prints 2147483647
 ```
