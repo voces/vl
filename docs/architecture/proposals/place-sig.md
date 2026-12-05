@@ -35,7 +35,8 @@ another.
   (`compiler/ast.vl:memberCallRungOf`), else from the checker's member order on the receiver
   (`compiler/check_builtin_methods.vl:memberRungOnTy`): a built-in, a call through the field's
   value, or the `self`-function the checker chose. A built-in moves values by its declared
-  signature (`builtinSigOf`); a `map` or `filter` callback takes one element. A spread delivers its
+  signature (`builtinSigOf`), and an argument or result that is not its element is opaque; a
+  `map` or `filter` callback takes one element. A spread delivers its
   argument's elements; a rest argument reaches the walk packed as a list literal. No reader falls back to a type-fitting set.
 - **Audit:** `$VL_PLACE_SIG=1` prints `setOf` against today's per-binding sets at every call
   through a value, beside a control that walks every function at one instance. The control
@@ -55,15 +56,17 @@ another.
 1. Built: the check walker, its member tables, `setOf`, the boundary cut and the order control.
    Left for step 2, each costing precision only (the audit counts them as opaque by spelling, and
    step 2 explains each before a reader switches):
-   - a built-in with no stated signature makes its arguments, the receiver's elements and its
-     result opaque (`builtin-unsigned`), and so does what a bare built-in is handed or returns
+   - a built-in's argument or result that is not the receiver's element (up to `| null`) or a
+     list of it is opaque, and a built-in with no stated signature also makes the receiver's
+     elements opaque (`builtin-unsigned`); so is what a bare built-in is handed or returns
      (`builtin-bare`);
    - a call through a value whose class holds no function returns an opaque value
      (`value-call-empty`);
-   - a method call neither the banked rung nor the member order resolves (a type-parameter
-     receiver) makes every method of that name take opaque parameters (`method-unresolved`);
-   - a call whose instance row is relative to its enclosing instance is open, its arguments and
-     result opaque, until `ikCallKey` composes with the enclosing instance's key.
+   - a method call neither the banked rung nor the member order resolves (for example a
+     type-parameter receiver) makes every method of that name take opaque parameters (`method-unresolved`);
+   - a call whose instance row is relative to its enclosing instance (a hole forwarded through a
+     second generic) is open, its arguments and result opaque, until `ikCallKey` composes with the
+     enclosing instance's key; step 2 closes it before the first reader switches.
 2. Switch the readers. This deletes the co-producers and the arms that replace a set:
    - the co-producers `compiler/check_callee.vl:callFnValueDecls` and its target walks, the set
      half of `compiler/check_fn_tag.vl:fnTagDecide`, and `compiler/check_elab_cap.vl:elabFnSetOf`

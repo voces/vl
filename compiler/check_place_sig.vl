@@ -58,7 +58,12 @@ import {
   ufcsModOfNode,
 } from "./ast"
 import { instVecCalleeAt, instVecCount, instVecIxAt } from "./check_bind_rows"
-import { callDeclFnIx, callFnValueDecls, recvTyOf } from "./check_callee"
+import {
+  builtinMethodRunsArgs,
+  callDeclFnIx,
+  callFnValueDecls,
+  recvTyOf,
+} from "./check_callee"
 import { builtinSigOf, memberRungOnTy } from "./check_builtin_methods"
 import { crRows } from "./check_capture_rows"
 import { ikCallKey, ikGeneric } from "./check_inst_keys"
@@ -686,10 +691,10 @@ function psDirectCall(e: i32, cn: Call, d: i32, inst: i32, cur: i32): i32 {
   return psPlace(PS_RES, d, ci)
 }
 
-// A built-in call, read from the built-in's declared signature: an argument whose parameter is the
-// receiver's element moves into its elements, and a result that is the element, or a list of it, is
-// read from them. A `map` or `filter` callback takes one element; a built-in with no stated
-// signature makes its arguments, the receiver's elements and its result opaque.
+// A built-in call, read from its declared signature: an argument whose parameter is the receiver's
+// element moves into its elements, a result that is the element, or a list of it, reads them, and
+// any other argument or result is opaque. A `map` or `filter` callback takes one element; a
+// built-in with no stated signature also makes the receiver's elements opaque.
 function psBuiltinCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
   psBuiltin = psBuiltin + 1
   const vs: i32[] = []
@@ -706,7 +711,7 @@ function psBuiltinCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
   )
   const el = psKidOf(psVal(psRecv(cn.callFn), inst, cur), "[]")
   const elTy = psElemTyOf(rty)
-  if (prop == "map" || prop == "filter") && vs.length == 1 && elTy >= 0 {
+  if builtinMethodRunsArgs(prop) && vs.length == 1 && elTy >= 0 {
     const out = psPlace(PS_VAL, e, inst)
     psJoin(psKidOf(vs[0], "a0"), el)
     psJoin(
@@ -722,21 +727,32 @@ function psBuiltinCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
     psOpaqueAt(el, "builtin-unsigned")
     return psOpaqueVal(e, inst, "builtin-unsigned")
   }
+  // A parameter or result that is not the element (up to `| null`) has an unknown supplier.
   let i = 0
-  while i < vs.length && i < params.length {
-    if params[i] == elTy { psJoin(el, vs[i]) }
+  while i < vs.length {
+    if i < params.length && psIsElem(params[i], elTy) {
+      psJoin(el, vs[i])
+    } else {
+      psOpaqueAt(vs[i], "builtin-unsigned")
+    }
     i = i + 1
   }
+  if psIsElem(res, elTy) { return el }
   const rt = nonNullTy(res)
-  if rt == elTy { return el }
-  const out = psPlace(PS_VAL, e, inst)
   if rt >= 0 && rt < T.tys.length {
     const rtt = tyAt(rt)
-    if rtt is TyArray && tyElemOf(rtt) == elTy {
+    if rtt is TyArray && psIsElem(tyElemOf(rtt), elTy) {
+      const out = psPlace(PS_VAL, e, inst)
       psJoin(psKidOf(out, "[]"), el)
+      return out
     }
   }
-  return out
+  return psOpaqueVal(e, inst, "builtin-unsigned")
+}
+
+// Whether type `t` is the element type `elTy`, up to `| null`.
+function psIsElem(t: i32, elTy: i32): boolean {
+  return t >= 0 && (t == elTy || nonNullTy(t) == nonNullTy(elTy))
 }
 
 function psHas(xs: string[], s: string): boolean {

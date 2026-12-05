@@ -15267,8 +15267,8 @@ check's freshness question all read it; storage stays FNREP's emit-time decision
   else its member order on the receiver), never a second rule by name. A built-in moves values by
   its declared signature (`builtinSigOf`): an argument whose parameter is the element joins the
   elements, a result that is the element or a list of it reads them, and a `map` or `filter`
-  callback takes one element. A built-in with no stated signature is opaque, and a bare one handed
-  nothing returns a fresh value. A spread delivers its argument's
+  callback takes one element. Any other argument or result, up to `| null`, is opaque, as is a built-in
+  with no stated signature; a bare one handed nothing returns a fresh value. A spread delivers its argument's
   elements, at every position.
 - The union-find is one module shared with FNREP's emit walk and the list-element fact.
 
