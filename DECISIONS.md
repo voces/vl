@@ -10711,6 +10711,10 @@ The committee voted 2–1 for this option, amended from the open question's (b)
 
 ## `is` tests whether the value fits the type (owner ruling (A), 2026-10-10) — D3885
 
+> **Amended by Q2(a) (owner ruling, 2026-12-05).** A record value with every field of the tested
+> record and more fits it; the declared-type clause (D4058) and the contained-arm hint are
+> superseded as the entry "Record `is` holds by width" states.
+
 **The rule.** `v is B` asks whether the value `v` holds fits `B` structurally, not which type
 `v` was declared at or built as. With `A = { x: i32 }` and `B = { x: 1 | 2 }`, a value
 `const a: A = { x: 1 }` gives `a is B` true, and `{ x: 7 }` gives false. Values carry no
@@ -13940,6 +13944,10 @@ default (D18003). Ruled by the coordinator on lane COV-CALL's finding.
 
 ## A record that fits no arm of its union exactly takes the arm it was delivered at (coordinator ruling, 2026-11-29) — D17977
 
+> **Amended by Q2(a) (owner ruling, 2026-12-05).** The arm choice stands, but `is` is no longer
+> true for the chosen arm alone, and outside a union it is no longer exact fit: it holds of every
+> arm assignable to the tested record (entry "Record `is` holds by width").
+
 `is` and `match` over a record value of a union U assign it one arm, in three tiers. An arm that
 fits the value exactly wins, as before: the owner's D3885 ruling ("`is` tests whether the value
 fits the type") stands, and so do D3235 and D17440. Otherwise the value takes the arm its static
@@ -14978,6 +14986,25 @@ A value refused where a type is wanted is said, at every position, as
 
 **Ruled by** the coordinator (2026-12-05), prompted by the owner's question about
 `go("e")` against `type Dir = "n" | "s"`. The owner may overrule.
+
+## Record `is` holds by width (owner ruling Q2(a), 2026-12-05) — ISSUES-7, `is-width`
+
+`x is A` holds of any record value assignable to `A`, width included, and narrowing by `is A`
+removes every arm assignable to `A`. Over a union this is one set, the arms assignable to `A`;
+an arm whose fields only meet `A`'s literal sets is in it by a field test. `is`, `as`, narrowing,
+`match` coverage and the contained-arm hint read that set against the stored arm, which the
+delivered-at arm choice still decides (proposal: `docs/architecture/proposals/is-width.md`).
+
+- Why: a value's type is structural, so the test asks whether the value fits, and a wider record
+  fits a narrower one wherever it can be delivered there. Exact-field `is` made a value assignable
+  to `A` fail `is A`.
+- Downward tests: on a lone record operand of static type `A`, `is B` for a wider `B` is statically
+  never. `is` reads the stored arm's static type, never the heap row, so a template and each of its
+  instances answer alike, although a record stored at `A` may be a wider record's reference as a
+  prefix subtype. Over a union it reads the stored arm's membership in `B`'s set.
+
+**Ruled by** the owner (Q2(a), 2026-12-05), relayed by the coordinator. The downward-test choice
+was approved by the coordinator (2026-12-05) on ISSUES-7's design. The owner may overrule.
 
 ## A union box's retag is decided by the delivery's two types, not by its rep (coordinator ruled, 2026-12-05) — UNION lane 6, U6c
 
