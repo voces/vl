@@ -18,6 +18,8 @@ import {
   RCall,
   RCopy,
   RGetField,
+  RGlobalGet,
+  RListGet,
   RMemAccess,
   RNumCast,
   RNumWiden,
@@ -46,6 +48,10 @@ import {
   SSwitch,
   STrap,
   irFnBuiltOnce,
+  irGlobalNote,
+  irGlobalRepOf,
+  irGlobalStoreNote,
+  irGlobalStoreTyOf,
   irNodeNew,
   irOutVarOf,
   irPushBodies,
@@ -1025,11 +1031,15 @@ function genIfCost(f: IrFn, n: SIf): i32 {
 }
 
 // Whether the general rule copies right side `r` of `f`, a list of admitted kinds: the leaf's, a
-// copy, and a field read the callee's lowering reads at a row (`irRecvRow`), which a copy reads at
-// the same row. A read off the frame, a shared template or a stored field stays a call, as does a
-// call: its signature row is the callee's own (`irSigOf`).
+// copy, a global's read, a list element read (it traps out of bounds, so the in-order copy keeps
+// it after its guard and never drops it), and a field read the callee's lowering reads at a row
+// (`irRecvRow`). A read built at its storage is copied only off a global (`genGlobalRooted`). A
+// read off the frame or a shared template stays a call, as does a call (`irSigOf`).
 function genRhsOk(f: IrFn, r: Rhs): boolean {
+  if r is RGlobalGet { return true }
+  if r is RListGet { return !r.lgStored || genGlobalRooted(f, r.lgV) }
   if r is RGetField {
+    if r.gfStored && !r.gfShared { return genGlobalRooted(f, r.gfV) }
     if r.gfShared || r.gfStored { return false }
     const v = r.gfV
     const m = nodeAt(r.gfAt)
@@ -1038,6 +1048,48 @@ function genRhsOk(f: IrFn, r: Rhs): boolean {
     return irRecvRow(f, v.ov, m.memProp) >= 0
   }
   return leafWhy(r) == "" || r is RCopy
+}
+
+// Whether every global callee `g` reads is one caller `f` either never reads or records the same
+// way: the same rep, storage-row type and whole-record hold, which every read of it in `f` shares.
+function genGlobalsAgree(f: IrFn, g: IrFn): boolean {
+  for sym in g.irGlobalSym {
+    if irGlobalRepOf(f, sym) >= 0 {
+      if irGlobalRepOf(f, sym) != irGlobalRepOf(g, sym) { return false }
+      if irGlobalStoreTyOf(f, sym) != irGlobalStoreTyOf(g, sym) { return false }
+      if (f.irGlobalHeld[sym] ?? false) != (g.irGlobalHeld[sym] ?? false) {
+        return false
+      }
+    }
+  }
+  return true
+}
+
+// Records in caller `f` what callee `g` records for each global it reads, for a copy of its body.
+function genGlobalsNote(f: IrFn, g: IrFn) {
+  for sym in g.irGlobalSym {
+    if irGlobalRepOf(f, sym) < 0 {
+      irGlobalNote(f, sym, irGlobalRepOf(g, sym))
+      const st = irGlobalStoreTyOf(g, sym)
+      if st >= 0 { irGlobalStoreNote(f, sym, st) }
+      if g.irGlobalHeld[sym] ?? false { f.irGlobalHeld[sym] = true }
+    }
+  }
+  return 0
+}
+
+// Whether `o` holds a global's value or a stored field read off one: a read built at its storage
+// off such a receiver lowers from its own node under the callee's index, the same in any caller.
+function genGlobalRooted(f: IrFn, o: Opnd): boolean {
+  if !(o is OVar) || o.ov < 0 { return false }
+  const d = leafDef(f, o.ov)
+  if d < 0 { return false }
+  const n = f.irNodes[d]
+  if !(n is SLet) { return false }
+  const r = n.lRhs
+  if r is RGlobalGet { return true }
+  if r is RGetField { return r.gfStored && !r.gfShared && genGlobalRooted(f, r.gfV) }
+  return false
 }
 
 // One general copy in progress: the callee, each callee variable's operand in the caller, and the
@@ -1079,6 +1131,7 @@ function genAt(f: IrFn, bd: IlBody, i: i32): boolean {
     q0 = q0 + 1
   }
   if !genFieldsOk(f, g, gb, c.caArgs, pidx, assigned) { return false }
+  if !genGlobalsAgree(f, g) { return false }
   const cp: GenCopy = { gcF: g, gcVar: Map() }
   const spills: i32[] = []
   let p = 0
@@ -1119,6 +1172,7 @@ function genAt(f: IrFn, bd: IlBody, i: i32): boolean {
     k = k + 1
   }
   bd.ibBefore[i] = list
+  genGlobalsNote(f, g)
   f.irInlOwn = f.irAt
   // The call's own node takes the returned value, so its spans and tail marks keep pointing at it.
   if gEnd is SReturn && gEnd.rtHas {
@@ -1481,6 +1535,18 @@ function genRhs(cp: GenCopy, r: Rhs): Rhs {
   if r is RCopy {
     const cv: Rhs = { cpV: genOpnd(cp, r.cpV) }
     return cv
+  }
+  if r is RGlobalGet { return r }
+  if r is RListGet {
+    const lg: Rhs = {
+      lgV: genOpnd(cp, r.lgV),
+      lgIx: genOpnd(cp, r.lgIx),
+      lgAt: r.lgAt,
+      lgStored: r.lgStored,
+      lgAgain: r.lgAgain,
+      lgProven: r.lgProven,
+    }
+    return lg
   }
   const os = leafOpnds(r)
   if os == null {
