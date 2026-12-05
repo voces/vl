@@ -28,8 +28,9 @@ another.
   places; initialiser, assignment, argument, return, field, element, map value and capture as
   moves; declarations and lambdas as members. A place's instance is the key
   `compiler/check_inst_keys.vl:ikKeyIn` closes its call to, read inside the walking instance when
-  the call's row is relative to the declaration that instance instances (the one composition the
-  instance-key shadow also uses). A move between modules is cut: an
+  the call's row is relative to the declaration that instance instances: the shadow's own
+  composition, enclosing-instance test and depth. A nested declaration's instance is per instance
+  of its enclosing frame, so a capture reads the frame that declares it. A move between modules is cut: an
   imported or exported binding, an exported function's parameter, and what an imported function is
   handed and returns are opaque (its body is not walked), and so is what an opaque class holds or an
   open instance is handed or returns. A value no move gives a place is opaque, never empty. A
@@ -71,7 +72,8 @@ another.
      value closes its members at the call's argument types, as the instance-key arrow rule does;
      step 2 closes it before the first reader switches;
    - a call relative to a lambda's own enclosing instance, inside a generic, stays open, as the
-     instance-key shadow leaves it.
+     instance-key shadow leaves it; step 2 closes it in the shadow, and so in `ikKeyIn`, before the
+     first reader switches.
 2. Switch the readers. This deletes the co-producers and the arms that replace a set:
    - the co-producers `compiler/check_callee.vl:callFnValueDecls` and its target walks, the set
      half of `compiler/check_fn_tag.vl:fnTagDecide`, and `compiler/check_elab_cap.vl:elabFnSetOf`

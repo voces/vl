@@ -102,7 +102,7 @@ export function instKeysBuild(): i32 {
     } else if !ikRelative(r) {
       const ns: string[] = []
       const ts: i32[] = []
-      const k = ikKeyIn(r, [], [], 0, ns, ts)
+      const k = ikKeyIn(r, -1, [], [], 0, ns, ts, [])
       if k == "?canon" {
         openCanon = openCanon + 1
       } else if k == "?unbound" {
@@ -175,16 +175,11 @@ export function instKeysBuild(): i32 {
         let q = 0
         while q < instVecCount() {
           const d = instVecCalleeAt(q)
-          if (
-            d >= 0
-            && ikGeneric(d)
-            && !ikUnbound(q)
-            && ikRelative(q)
-            && cwEnclosingFnOf(instVecIxAt(q)) == e
-          ) {
+          if (d >= 0 && ikGeneric(d) && !ikUnbound(q) && ikReadIn(q, e)) {
             const ns: string[] = []
             const ts: i32[] = []
-            const k = ikKeyIn(q, ens[ki], ets[ki], depth, ns, ts)
+            const od: i32[] = []
+            const k = ikKeyIn(q, e, ens[ki], ets[ki], depth, ns, ts, od)
             if k == "?hole" {
               openHole = openHole + 1
             } else if k == "?capped" {
@@ -198,7 +193,7 @@ export function instKeysBuild(): i32 {
               checkKeys.push(k)
               ikKeyAdd(keyNames, keyTys, d, ns, ts)
               work.push(d)
-              workDepth.push(depth + 1)
+              workDepth.push(od[0])
             }
           }
           q = q + 1
@@ -843,24 +838,25 @@ function ikKeyFor(
   return elabKeyStrFor(d, ns, ts)
 }
 
-// The instance key row `r` closes to on its own, as `instKeysBuild` roots it: "" for a callee with
-// no per-binding instance, and "?" for a row open, relative to its enclosing instance or unbound.
-export function ikCallKey(r: i32): string {
-  const k = ikKeyIn(r, [], [], 0, [], [])
-  return if k.length > 0 && k[0] == 63 { "?" } else { k }
+// Whether row `r` is read inside an instance of `encFn`: its binding is relative to that
+// declaration, the one nearest above the call.
+export function ikReadIn(r: i32, encFn: i32): boolean {
+  return encFn >= 0 && ikRelative(r) && cwEnclosingFnOf(instVecIxAt(r)) == encFn
 }
 
-// The key row `r` closes to read inside the instance of its enclosing declaration bound at
-// `encNames`/`encTys` (empty: none), `depth` instances deep: "" for a callee with no per-binding
-// instance, the key with its binding left in `ns`/`ts`, or why it stays open (`?unbound`,
-// `?hole`, `?capped` past `MONO_NEST_MAX`, `?canon`).
+// The key row `r` closes to, read inside the instance of `encFn` bound at `encNames`/`encTys`
+// (`encFn` -1: none) `depth` instances deep: "" for a callee with no per-binding instance, the
+// key with its binding in `ns`/`ts` and the callee's depth pushed on `outDepth`, or why it stays
+// open (`?unbound`, `?hole`, `?capped` past `MONO_NEST_MAX`, `?canon`).
 export function ikKeyIn(
   r: i32,
+  encFn: i32,
   encNames: string[],
   encTys: i32[],
   depth: i32,
   ns: string[],
   ts: i32[],
+  outDepth: i32[],
 ): string {
   const d = instVecCalleeAt(r)
   if d < 0 || !ikGeneric(d) { return "" }
@@ -868,8 +864,9 @@ export function ikKeyIn(
   let tys = ikRowTys(r)
   let en: string[] = []
   let et: i32[] = []
+  let at = 0
   if ikRelative(r) {
-    if encNames.length == 0 { return "?hole" }
+    if !ikReadIn(r, encFn) || encNames.length == 0 { return "?hole" }
     const st: i32[] = []
     for t in tys { st.push(substTyDeepUnbanked(t, encNames, encTys)) }
     if !ikClosed(st) { return "?hole" }
@@ -877,10 +874,13 @@ export function ikKeyIn(
     tys = st
     en = encNames
     et = encTys
+    at = depth + 1
   }
   const k = ikKeyFor(d, instVecNamesAt(r), tys, en, et, ns, ts)
   if k == "" { return "?canon" }
-  return if ikBindsNothing(d, k) { "?unbound" } else { k }
+  if ikBindsNothing(d, k) { return "?unbound" }
+  outDepth.push(at)
+  return k
 }
 
 // Whether row `r` left one of its callee's names unbound: the check padded it with `never`, or
