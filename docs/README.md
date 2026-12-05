@@ -60,6 +60,8 @@ Compiler internals, self-hosting, contributor and agent process.
 - [`internals/emit-sections-notes.md`](internals/emit-sections-notes.md) — long-form emitter-section rationale, moved out of `compiler/emit_sections.vl`.
 - [`internals/rep-fuzz-findings.md`](internals/rep-fuzz-findings.md) — rep-composition fuzzer findings.
 - [`internals/vl-tech-debt.md`](internals/vl-tech-debt.md) — remaining cleanups and limitations.
-- [`internals/agent-playbook.md`](internals/agent-playbook.md) — agent operating playbook.
+- [`internals/coordinator.md`](internals/coordinator.md) — how the coordinator session runs lanes, rulings and merges.
+- [`internals/lane-brief.md`](internals/lane-brief.md) — a lane's whole procedure: setup, ownership, READY, landing.
+- [`internals/agent-playbook.md`](internals/agent-playbook.md) — history: the worktree-agent playbook.
 - [`internals/agent-pr-watch.md`](internals/agent-pr-watch.md) — PR-watch runbook.
-- [`internals/merge-queue.md`](internals/merge-queue.md) — the merge queue's procedure: READY, batching, vetoes, folds.
+- [`internals/merge-queue.md`](internals/merge-queue.md) — history: the merge queue's rules and Q-list (live procedure: `coordinator.md`).
