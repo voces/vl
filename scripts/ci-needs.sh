@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Whether a pull request's changed paths reach a CI job: prints `true` or `false`.
+# Kind: ci
+#
+#   git diff --name-only <base>...<head> | scripts/ci-needs.sh <job>
+#
+# Each job lists what makes it NEEDED: the compiler, std and host, the scripts that build or warm
+# the seed it runs, CI's own definition, and the job's own inputs. Any changed path matching that
+# list prints `true`; so does an empty or unreadable change list. ci.yml runs the job's steps only
+# on `true`, and the job stays green either way, so CI's inherit and tree verdicts still see it.
+set -euo pipefail
+job=${1:?usage: scripts/ci-needs.sh <l2|engine|release> < changed-paths}
+shared='^(compiler/|std/|scripts/vl-host/|scripts/lib/|scripts/(refresh-compiler|optimize-seed|fetch-binaryen|fetch-seed|warm-seed|fixpoint-seed|seed-cache-trim)\.sh$|\.github/workflows/ci\.yml$|\.github/actions/|deno\.(json|lock)$|\.dvmrc$|package(-lock)?\.json$|tests/support/)'
+case "$job" in
+  l2) own='^(scripts/self-compile|scripts/alloc-census\.ts$)' ;;
+  engine) own='^(tests/cases/|scripts/engine-parity|tests/vl_engine_test\.ts$)' ;;
+  release) own='^(tests/selfhost_native_(opt|release)|tests/vl_(buffer_view_bounds|getter_body|closure_lift)_shape_test\.ts$|tests/fixtures/|tests/cases/|scripts/ci-shard\.sh$)' ;;
+  *) echo "ci-needs: unknown job $job" >&2; exit 2 ;;
+esac
+paths=$(cat)
+if [ -z "$paths" ] || printf '%s\n' "$paths" | grep -Eq "$shared|$own"; then echo true; else echo false; fi
