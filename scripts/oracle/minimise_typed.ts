@@ -139,6 +139,9 @@ function edits(root: Blk): { ingredient: string; apply: (r: Blk) => boolean }[] 
       const what = s.tag === "generic" ? "generic" : "function";
       out.push({ ingredient: `${what} spelled ${s.useAlt ? "declared, not hole" : "hole, not declared"}`, apply: (r) => { const t = at(r); t.useAlt = !t.useAlt; return true; } });
     }
+    for (const pa of s.pann ?? []) {
+      out.push({ ingredient: "parameter annotated", apply: (r) => { const t = at(r); t.parts[pa.at] = pa.ann; return true; } });
+    }
     if (s.tag === "decl" && s.ann !== undefined) {
       const on = s.parts[1] !== "";
       out.push({ ingredient: on ? "binding unannotated" : "binding annotated", apply: (r) => { const t = at(r); t.parts[1] = on ? "" : t.ann!; return true; } });

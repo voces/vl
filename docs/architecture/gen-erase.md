@@ -22,24 +22,30 @@ intended type. It comes from [`hole-infer`](hole-infer/README.md),
 |---|---|---|---|
 | U | a lambda's parameter | the destination states its type, or the body and calls fix it | built (structure stream) |
 | P | a concrete or generic function's parameters | every call and every value delivery passes the same type | built (structure stream) |
-| P1 | a function-typed parameter of a concrete function | its calls' arguments type it; a call may hand a hole function value, which the call instances | built (erasure stream) |
+| P1 | a function-typed parameter that states no type: a concrete function's, erased, or one parameter retyped to an instance of a hole function in scope | its calls' arguments type it; a call may hand a hole function value, which the call instances | built (erasure stream) |
 | M | `let x: T = []` / `Map()` | a write of `T`'s element in the same frame types it | prototyped |
 | F | a parameter of record type with function fields | each call hands a literal of that record | planned |
 | R | a function's result | the body's join is the declared result, with no wider union | planned |
 
-The erasure decisions draw from their own RNG stream (`Gen.er`), seeded per cell apart from the
-structure stream. Adding a class leaves the structure of every cell it does not erase as it was,
-so a baseline change reads as the erasures' effect. The one exception: a writer attempt the
-generator discards after an erasure decision was drawn in it. That cell carries the decision's tag
-too, so "a cell changes only where an erasure decision fired" holds by tag.
+A class whose erasure the design refuses (an annotation the language requires) is kept as a refusal
+probe of one cell that must stay refused, not dropped.
+
+Each class draws its decisions from its own RNG stream (`Gen.erOf`), seeded per cell and per class
+apart from the structure stream. Adding a class moves neither the structure of a cell it does not
+erase nor another class's decisions, so a baseline change reads as the new class's effect. The one
+exception is a writer attempt the generator discards after a decision was drawn in it; that cell
+carries the decision's tag too, so "a cell changes only where an erasure decision fired" holds by
+tag. A function P1 erased that no call reaches exercises no inference and is tagged apart
+(`erase:p1-uncalled`).
 
 ## Interface
 
 - **Producer:** the erasure classes in `scripts/oracle/gen_typed.ts:Gen`. P1 marks the parameters it
   leaves unannotated on the function's scope entry (`bare`), and the call writers give an
   unannotated parameter's argument no stated type, as they do for a hole function's.
-- **Readers:** the tree's `ann` marks, which `scripts/oracle/minimise_typed.ts:reduceCell` toggles in
-  its ablation, so a reduced witness shows which erasure it needs. The pinned gate and the nightly
+- **Readers:** the tree's annotation marks (a binding's `ann`, an erased parameter's `pann`), which
+  `scripts/oracle/minimise_typed.ts:reduceCell` toggles in its ablation, so a reduced witness shows
+  which erasure it needs ("parameter annotated"). The pinned gate and the nightly
   read the result unchanged. The typed reach report counts the open F1/F2 witnesses whose failure a
   generated cell shares; it measures each class.
 
@@ -48,7 +54,8 @@ too, so "a cell changes only where an erasure decision fired" holds by tag.
 Each class lands as one PR, which states:
 - the reach report before and after on 8,000 fresh-seed cells;
 - the strict reach: new hits minimised, a hit counting only while the reduced witness needs the erasure;
-- the class's check-refusal share, reported and not gated.
+- the class's check-refusal share, reported and not gated; a refusal of an erased spelling the design
+  permits is a checker-inference find, filed or attached.
 
 The pinned set's stability is checked by regenerating the 600 pinned cells before and after: every
 cell that differs carries an erasure tag.
@@ -62,24 +69,12 @@ functions handed to a hole parameter, a hole function stored at one signature an
 
 ## Status and gaps
 
-- **P1 (built).** On 8,000 fresh-seed cells, 828 carry a P1 decision. Reach is unchanged at 13 of 33
-  rows with a specific key, and strict reach is 0. P1's failures name one new family and faces of
-  four filed ones. Check refusals among erased cells: 4.3%.
-- **M (prototyped).** On 2,000 cells, 27 of the 57 with an erasable binding fail, against about 17%
-  of cells normally. The failures fall in three checker-inference families, one of them newly filed.
-- **Gap:** the classes are not yet one table. U and P are the hole spellings in the lambda, concrete
-  and generic writers, drawn from the structure stream; moving them to the erasure stream reshuffles
-  the pinned set once. P1 is written at its two sites (the parameter writer and the call writers).
-- **Gap:** F and R are not built.
-
-## Rulings
-
-Coordinator rulings, 2026-12-05:
-- The proposal is approved; P1 is built first.
-- A class's check-refusal share is reported per class in its PR body and is not a gate. A refusal of
-  an erased spelling the design permits is a checker-inference find: it is filed or attached.
-- A class whose erasure the design refuses (an annotation the language requires) is kept as a
-  refusal probe, one cell, that must stay refused; it is not dropped.
-- A `vl check` dump of a place's inferred type, to grade a class by intended against inferred type,
-  is future work, out of scope now.
-- The separate erasure stream stands; the pinned set is kept stable.
+- **U, P and P1** are built; **M** is prototyped; **F** and **R** are not built. Each class's reach
+  and refusal share are in the PR that built it.
+- **Gap:** the classes are not yet one table. "Parameter `i` states no type" has two encodings, a
+  function's `hole` and P1's `bare`, which each call writer recombines. The step is one per-parameter
+  `stated: boolean[]` on the function's scope entry (a hole function's all false), read by both call
+  writers and by P1's argument choice; U, P and P1 then set it from the class table, and U and P move
+  to the erasure streams (reshuffling the pinned set once).
+- **Gap:** a `vl check` dump of a place's inferred type, to grade a class by intended against
+  inferred type rather than by outcomes, is future work.

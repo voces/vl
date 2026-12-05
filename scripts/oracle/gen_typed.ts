@@ -158,7 +158,8 @@ export type Node = string | Ex | Blk;
 export interface Ex { kind: "e"; ty: Ty; parts: Node[]; leaf: string | null }
 // A declaration also carries its annotation's text (`ann`) and name, so an ablation can write or
 // erase the annotation and swap `let` for `const`.
-export interface St { kind: "s"; parts: Node[]; alt?: Node[]; useAlt?: boolean; tag?: string; ann?: string; name?: string }
+// `pann`: an erased parameter's part index and its annotated spelling, so an ablation can restore it.
+export interface St { kind: "s"; parts: Node[]; alt?: Node[]; useAlt?: boolean; tag?: string; ann?: string; name?: string; pann?: { at: number; ann: string }[] }
 export interface Blk { kind: "b"; stmts: St[] }
 
 const ex = (ty: Ty, parts: Node[], leaf: string | null): Ex => ({ kind: "e", ty, parts, leaf });
@@ -225,16 +226,29 @@ const KEYS = ["k0", "k1"];
 
 export class Gen {
   r: Rng;
-  // The erasure stream (proposal `gen-erase`): erasure decisions draw only from it, so a new class
-  // leaves the structure of every cell it does not erase in as it was.
-  er: Rng;
+  // One erasure stream per class (`gen-erase`): a class's decisions draw only from its own, so a new
+  // class moves neither the structure nor another class's decisions.
+  private ers = new Map<string, Rng>();
+  private seed: number;
+  // The functions P1 left a parameter unannotated in, to tag those no call reaches.
+  p1Fns: string[] = [];
   n = 0;
   tags = new Set<string>();
   recs: { name: string; ty: Ty }[] = [];
   // The width family `P` < `W` < `C` (each adds a field) and the nominal `N`, when the program
   // declares them.
   fam: { P: Ty; W: Ty; C: Ty; N: Ty } | null = null;
-  constructor(seed: number) { this.r = new Rng(seed); this.er = new Rng((seed ^ 0x5bd1e995) | 0); }
+  constructor(seed: number) { this.r = new Rng(seed); this.seed = seed; }
+  erOf(cls: string): Rng {
+    let g = this.ers.get(cls);
+    if (!g) {
+      let h = 0;
+      for (const c of cls) h = (h * 31 + c.charCodeAt(0)) | 0;
+      g = new Rng((this.seed ^ 0x5bd1e995 ^ h) | 0);
+      this.ers.set(cls, g);
+    }
+    return g;
+  }
   fresh(p: string): string { return `${p}${this.n++}`; }
   tag(t: string) { this.tags.add(t); }
 
@@ -580,13 +594,13 @@ export class Gen {
   // The parameter P1 retypes in `ps` (in place) as an instance of a hole function in scope, or -1.
   p1Param(sc: Scope, ps: Ty[]): number {
     const holes = sc.fns.filter((f) => f.hole && f.vars.length && !this.calling.has(f.name));
-    if (!holes.length || !this.er.chance(0.3)) return -1;
-    const f = holes[this.er.int(holes.length)];
+    if (!holes.length || !this.erOf("p1").chance(0.3)) return -1;
+    const f = holes[this.erOf("p1").int(holes.length)];
     const leaves = [I32, F64, STR, BOOL];
-    const s = new Map(f.vars.map((v) => { const ok = f.num ?? leaves; return [v, ok[this.er.int(ok.length)]] as [string, Ty]; }));
+    const s = new Map(f.vars.map((v) => { const ok = f.num ?? leaves; return [v, ok[this.erOf("p1").int(ok.length)]] as [string, Ty]; }));
     const at = subst({ k: "fn", ps: f.ps, r: f.r }, s);
     if (hasVar(at)) return -1;
-    const i = this.er.int(ps.length);
+    const i = this.erOf("p1").int(ps.length);
     ps[i] = at;
     this.tag("erase:p1-retyped");
     return i;
@@ -595,7 +609,7 @@ export class Gen {
   // Erasure P1's argument: a hole function named as a value at `t`, so the call fixes its instance
   // through an unannotated parameter. Null when none unifies or the erasure stream declines.
   holeValueAt(sc: Scope, t: Ty): Ex | null {
-    if (t.k !== "fn" || hasVar(t) || !this.er.chance(0.7)) return null;
+    if (t.k !== "fn" || hasVar(t) || !this.erOf("p1").chance(0.7)) return null;
     const fits = sc.fns.filter((f) => {
       if (!f.hole || !f.vars.length || this.calling.has(f.name)) return false;
       const s = new Map<string, Ty>();
@@ -603,7 +617,7 @@ export class Gen {
     });
     if (!fits.length) return null;
     this.tag("erase:p1-hole-arg");
-    return ex(t, [fits[this.er.int(fits.length)].name], null);
+    return ex(t, [fits[this.erOf("p1").int(fits.length)].name], null);
   }
 
   callable(sc: Scope): TopFn[] {
@@ -960,15 +974,22 @@ export class Gen {
     body.stmts.push(ret(this.expr(inner, r, 2, false)));
     const hole = this.r.chance(0.4);
     // Erasure P1: a function-typed parameter left unannotated, typed by its calls' arguments.
-    const bare = ps.map((p, i) => i === forced || (!hole && p.k === "fn" && this.er.chance(0.5)));
+    const bare = ps.map((p, i) => i === forced || (!hole && p.k === "fn" && this.erOf("p1").chance(0.5)));
     sc.fns.push({ name, vars: [], ps, r, hole, pushy: inner.fnCtx!.pushy, ...(bare?.some((b) => b) ? { bare } : {}) });
-    if (bare?.some((b) => b)) this.tag("erase:p1");
+    if (bare?.some((b) => b)) { this.tag("erase:p1"); this.p1Fns.push(name); }
     if (hasFn(r)) this.tag("holder:ret");
     if (ps.some(hasFn)) this.tag("holder:param");
     this.tag(hole ? "fn:hole-closed" : "fn:closed");
-    const declared: Node[] = [`function ${name}(${pn.map((n, i) => bare?.[i] ? n : `${n}: ${tyStr(ps[i])}`).join(", ")}): ${tyStr(r)} `, body];
+    const declared: Node[] = [`function ${name}(`];
+    const pann: { at: number; ann: string }[] = [];
+    pn.forEach((n, i) => {
+      if (i) declared.push(", ");
+      if (bare?.[i]) pann.push({ at: declared.length, ann: `${n}: ${tyStr(ps[i])}` });
+      declared.push(bare?.[i] ? n : `${n}: ${tyStr(ps[i])}`);
+    });
+    declared.push(`): ${tyStr(r)} `, body);
     const holed: Node[] = [`function ${name}(${pn.join(", ")}) `, body];
-    return { kind: "s", parts: declared, alt: holed, useAlt: hole, tag: "closed" };
+    return { kind: "s", parts: declared, alt: holed, useAlt: hole, tag: "closed", ...(pann.length ? { pann } : {}) };
   }
 
   program(): Blk {
@@ -1030,6 +1051,9 @@ export class Gen {
 export function generate(seed: number, k: number): { tree: Blk; tags: string[] } {
   const g = new Gen((seed * 1000003 + k * 7919) | 0);
   const tree = g.program();
+  // A P1 function no call reaches exercises no inference: tagged apart, so reach does not count it.
+  const text = renderProgram(tree);
+  if (g.p1Fns.some((f) => !new RegExp(`(?<!function )\\b${f}\\(`).test(text))) g.tag("erase:p1-uncalled");
   return { tree, tags: [...g.tags].sort() };
 }
 

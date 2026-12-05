@@ -14924,3 +14924,27 @@ check's freshness question all read it; storage stays FNREP's emit-time decision
 
 **Ruled by** the coordinator (2026-12-04, amended 2026-12-05 on the architecture review). The
 owner may overrule.
+
+## The typed generator exercises inference by erasing annotations, class by class (`gen-erase`) — ORACLE-1
+
+The typed generator (`scripts/oracle/gen_typed.ts`) writes each program at the types it intends and
+then erases annotations by place class, each class legal only where the checker's inference yields
+the intended type (`docs/architecture/gen-erase.md`).
+
+- Why: most open function-storage and template-versus-instance witnesses are typed only by
+  inference over later uses, which a typed-first generator never writes. Erasure keeps the
+  generator's own type as the oracle's intent while handing the place to the checker.
+- A class's check-refusal share is reported per class in the PR that builds it, not gated. A
+  refusal of an erased spelling the design permits is a checker-inference find, filed or attached:
+  gating it would hide exactly the clause-2 finds the class exists to produce.
+- A class whose erasure the design refuses (an annotation the language requires) is kept as a
+  one-cell refusal probe that must stay refused, so the refusal itself stays tested.
+- Each class draws from its own RNG stream, apart from the structure stream, so the pinned set stays
+  stable and a baseline change reads as one class's effect. A first draft shared one erasure stream
+  across classes; the architecture review found that a new class would move an earlier class's
+  decisions, and the streams were split.
+- A `vl check` dump of a place's inferred type, to grade intended against inferred type directly,
+  is future work.
+
+**Ruled by** the coordinator (2026-12-05, approving the proposal and answering its open
+questions; the per-class streams on the architecture review). The owner may overrule.
