@@ -353,24 +353,43 @@ print(f())   // prints 5
 
 <a id="m5-3"></a>**M5.3** There is no prelude. A name is visible in a module only if the module declares
 it, imports it, or it is one of the ambient names. Every standard-library name is imported
-from its `std:` module. The ambient names are:
+from its `std:` module, except through a method call: a named type's declaring module is
+searched ([M5.4](#m5-4)), so `b.loadI8(0)` on a `Buf` from `std:buffer` needs no import; and,
+**[planned]**, a list's or a string's std home module is searched too. The ambient names are:
 
 | kind | names |
 | --- | --- |
-| types | `i32`, `i64`, `f32`, `f64`, `boolean`, `string`, `void`, `null`, `never`, `u8`, `v128` ([types.md §T1.1](types.md#t1-1)) |
+| types | `i32`, `i64`, `f32`, `f64`, `boolean`, `string`, `void`, `null`, `never`, `u8`, `i8`, `u16`, `i16`, `v128` ([types.md §T1.1](types.md#t1-1)) |
 | functions | `print`, `fromCodePoint`, `fromCodePoints`, `Map`, `Set` |
 | float intrinsics | `abs`, `min`, `max`, `sqrt`, `floor`, `ceil`, `trunc`, `nearest`, `copysign` |
 | integer intrinsics | `clz`, `ctz`, `popcnt`, `rotl`, `rotr`, `divU`, `remU`, `ltU`, `leU`, `gtU`, `geU` |
+| bit casts | `f32bits`, `f32fromBits`, `f64bits`, `f64fromBits`: a float's bits as the integer of its width, and back |
 | compiler intrinsics | names spelled `__name__`, such as `__trap__` |
 
 `abs`, `min` and `max` also take integers ([expressions.md §E2.7](expressions.md#e2-7)). The compiler intrinsics
 are the floor std is written on. They are visible to every program, and std is the
 supported way to reach what they do.
 
+**[planned]** The ambient set shrinks:
+- The float and integer intrinsics and the bit casts, 24 names, leave it when the `std:math`
+  home-module redesign lands. `std:math` then gives each plain name over its `vl:intrinsics`
+  intrinsic, by a renaming re-export ([M4](#m4)) or a one-line forwarding function.
+- The compiler intrinsics move to a reserved module, `vl:intrinsics`, with the same `__name__`
+  spelling; it is the one home of every intrinsic, the numeric ones included. Any module may import it, with no stability promise, until std offers trap or panic, raw
+  memory and call-site operations; then only std may. `__callsite__` stays ambient, as a language
+  form, and declaring any `__name__` stays refused.
+- `fromCodePoint` and `fromCodePoints` move to `std:str`. `Map` and `Set` stay, as type
+  constructors.
+- `print` stays as the bootstrap output, and is retired once a std io module exists (the owner's
+  direction, with no date).
+
+Each move refuses a program that calls the name without the new import, so each lands with a
+refusal naming the import to add.
+
 ```vl
-print(sqrt(9.0))    // prints 3
-print(popcnt(7))    // prints 3
-print(divU(-2, 2))  // prints 2147483647
+print(sqrt(9.0))   // prints 3
+print(popcnt(7))   // prints 3
+print(divU(-2, 2)) // prints 2147483647
 ```
 
 ```vl
@@ -379,10 +398,20 @@ print(trim(" a "))   // refused: undeclared identifier 'trim' — `trim` is expo
 
 ```vl
 import { trim } from "std:str"
-print(trim(" a "))   // prints a
+
+print(trim(" a ")) // prints a
 ```
 
 > Ruling: owner 2026-10-07, O7, [DECISIONS.md §"No prelude: every library name is imported"](../../DECISIONS.md#no-prelude-every-library-name-is-imported-owner-ruling-o7-2026-10-07).
+> The planned moves: coordinator 2026-12-05, [DECISIONS.md §"The intrinsic surface"](../../DECISIONS.md#the-intrinsic-surface-coordinator-rulings-2026-12-05-one-owner-direction); `print`'s
+> retirement is the owner's direction recorded there.
+
+> Status: none of the planned moves is built; every name in the table is ambient today.
+
+> Source: `docs/guide/bytes.md` and `docs/guide/writing-bytes.md` for the four bit casts. No
+> ruling chose this: the guides document the four as intrinsics that need no import. Go keeps them
+> in package `math` and Zig spells them `@bitCast`. Moving one into std refuses every program that
+> calls it without the import; the planned moves below take that cost.
 
 A declaration named like an ambient function shadows it in its scope, for the call and its
 type, as any inner binding does. After the scope ends the ambient name is visible again.
@@ -390,9 +419,9 @@ type, as any inner binding does. After the scope ends the ambient name is visibl
 ```vl
 function f(): i32 {
   const print = (x: i32): i32 => x + 100
-  return print(3)          // calls the lambda
+  return print(3) // calls the lambda
 }
-print(f())          // prints 103
+print(f()) // prints 103
 ```
 
 A declaration named like a compiler intrinsic is refused: `function __trap__()` is "a
@@ -402,14 +431,39 @@ is refused (D1585); a value named like one, `const i32 = 3`, is accepted.
 > Ruling: owner 2026-10-12 (Q11 (b)), [DECISIONS.md §"A declaration shadows an ambient name
 > of the same name"](../../DECISIONS.md#a-declaration-shadows-an-ambient-name-of-the-same-name-q11-b-owner-ruling-2026-10-12--d4066).
 
-<a id="m5-4"></a>**M5.4** A method call `x.f(…)` reaches only a function `f` that is in scope. It never
-finds a function the module has not imported.
+> Status: `type i8 = …`, `type u16 = …` and `type i16 = …` are accepted today (D18513).
+
+<a id="m5-4"></a>**M5.4** A method call `x.f(…)` reaches a function `f` that is in scope, or, when `x`'s type is a
+named type, one that the module declaring that type exports ([expressions.md §E11.4](expressions.md#e11-4)). It finds no
+other function the module has not imported: not one a third module declares for the type (an
+orphan method). A named type is one `x`'s type was written with, through a `type` declaration's
+name; a structurally equal value typed without that name is not named, and finds only what is in
+scope ([types.md §T10.1](types.md#t10-1)). A built-in type has no declaring module. A list
+and a string have a std home module instead, searched the same way (**[planned]**,
+[expressions.md §E11.4](expressions.md#e11-4)); numbers, booleans, maps and sets have none, so
+their std methods need their import.
+
+It exists so that a value's methods come with its type, with exactly one module to look in. The
+door is one-way: dropping the lookup later would refuse `p.twice()` below. Today a list's or a
+string's std method needs its import, as the refused example shows.
+
+```vl
+// file: geo.vl
+export type P = { x: i32 }
+export function twice(self: P): i32 { return self.x * 2 }
+// file: main.vl
+import { P } from "./geo"
+const p: P = { x: 3 }
+print(p.twice())   // prints 6
+```
 
 ```vl
 print(" a ".trim())   // refused: 'trim' is not imported — a free `trim(self: …)` accepting string is exported by "std:str"
 ```
 
-> Ruling: owner 2026-09-02, [DECISIONS.md §"UFCS is never implicit"](../../DECISIONS.md#ufcs-is-never-implicit-the-compiler-resolves-xf-only-against-names-in-scope-the-lsp-surfaces-the-import-owner-2026-09-02).
+> Ruling: owner 2026-09-02, [DECISIONS.md §"UFCS is never implicit"](../../DECISIONS.md#ufcs-is-never-implicit-the-compiler-resolves-xf-only-against-names-in-scope-the-lsp-surfaces-the-import-owner-2026-09-02); partly superseded
+> 2026-09-07 by type-bound UFCS (same section, which does not record who ruled): a named type's
+> declaring module is searched.
 
 ## <a id="m6"></a>M6. Running a program
 
@@ -472,23 +526,35 @@ export function isOdd(n: i32): boolean { if n == 0 { false } else { isEven(n - 1
 print(isEven(10))
 ```
 
-Open question (Q12): should a cycle of modules that declare only types and functions be
-allowed, and in what order do the modules of such a cycle run?
+> Ruling: coordinator 2026-12-05 ([DECISIONS.md §"OPEN-QUESTIONS batch 2: four spec questions"](../../DECISIONS.md#open-questions-batch-2-four-spec-questions-coordinator-rulings-2026-12-05), Q12 (a)): every cycle is refused, for now.
+
+The rule to adopt when a consumer asks is [OPEN-QUESTIONS.md §Q12](OPEN-QUESTIONS.md#q12) (b): a cycle is allowed
+when no module's top-level code in it reads a binding imported across the cycle, and its
+modules run in the order the entry's imports first reach them. Adopting it changes no program
+that compiles today.
 
 ## <a id="m7"></a>M7. Inference across modules
 
-<a id="m7-1"></a>**M7.1** A module is checked with its importers. A declaration's inferred type is the same
-as if every module of the program were one file: in particular, an exported record
-`const` or `let` without an annotation takes the field types its importers deliver it to.
+<a id="m7-1"></a>**M7.1** A module's declarations are typed from that module alone. An exported binding or
+function takes the type inferred from its own module; an importer's use is checked against that
+type at the use and never changes it. No export needs an annotation.
+
+It exists so that a module has a meaning on its own, which separate compilation and editor queries
+need. The door is one-way: reading an export through its importers again later would change what
+`half()` returns in the program the Status line names.
 
 ```vl
-// file: r.vl
-export let pt = { x: 1, y: 2 }
+// file: lib.vl
+export let origin = { x: 1, y: 2 }
+export function half() { return origin.x / 2 } // () => i32, from lib.vl alone
 // file: main.vl
-import { pt } from "./r"
-function take(w: { x: i64, y: i64 }): i64 { return w.x + w.y }
-print(take(pt))   // prints 3
+import { half } from "./lib"
+print(half())   // prints 0
 ```
 
-> Ruling: owner 2026-10-07, incremental-compilation Q1 (B), [DECISIONS.md §"Record adoption
-> crosses module boundaries"](../../DECISIONS.md#record-adoption-crosses-module-boundaries-owner-ruling-incremental-compilation-q1-b-2026-10-07).
+> Ruling: owner 2026-11-14, [DECISIONS.md §"An exported binding takes its type from its own
+> module"](../../DECISIONS.md#an-exported-binding-takes-its-type-from-its-own-module-2026-11-14--engineering-review-2026-11-exports); owner 2026-11-15, [DECISIONS.md §"Exports are frozen at the module boundary"](../../DECISIONS.md#exports-are-frozen-at-the-module-boundary-2026-11-15--engineering-review-2026-11-l2). Both
+> reverse "Record adoption crosses module boundaries" (incremental-compilation Q1 (B)).
+
+> Status: not built (ROADMAP.md, L2). An importer's use still types an export: if `main.vl` also
+> passes `origin` to a `{ x: f64, y: f64 }` parameter, `half()` prints `0.5`.

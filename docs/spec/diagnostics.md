@@ -15,9 +15,9 @@ An example's `// warns:`, `// info:` or `// hint:` comment quotes the start of t
 and no error builds and runs.
 
 ```vl
-let a = 4                // info: `a` is never reassigned
-const b: i32 = a * 2     // hint: redundant type annotation
-print(b)                 // prints 8
+let a = 4            // info: `a` is never reassigned
+const b: i32 = a * 2 // hint: redundant type annotation
+print(b)             // prints 8
 ```
 
 <a id="d1-2"></a>**D1.2** The severities mean:
@@ -91,11 +91,13 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `unused-import` | warning | an imported name never used |
 | `duplicate-import` | warning | a name imported twice from one module |
 | `unreachable-code` | warning | a statement after `return`, `break` or a diverging branch |
+| `dead-test` | warning | an `is` test, `==` or `match` arm that flow alone makes impossible: an earlier test's or a write's narrowing, or an arm already covered |
 | `constant-condition` | warning | an `if` or `while` whose condition is a literal boolean that makes a branch dead |
-| `divide-by-zero` | warning | `/` or `%` by a literal `0`, also beside the error when the dividend is constant ([D2.3](#d2-3)); a float `/` or `%` by a zero literal ([D6.3](#d6-3)) |
+| `divide-by-zero` | warning | an integer `/` or `%` by a literal `0` (today, D18501; also beside the error when the dividend is constant, [D2.3](#d2-3)); a float `/` or `%` by a zero literal ([D6.3](#d6-3)) |
 | `range-inclusive-length` | warning | `0 to xs.length`, one step past the last index |
 | `unconditional-recursion` | warning | a function every path of which calls itself again |
 | `unused-pure-expression` | warning | a value computed and dropped, not the last statement of its block |
+| `discarded-tail-value` | warning | a pure expression left at the tail of a function's block body, its value discarded ([expressions.md §E13.1](expressions.md#e13-1)) |
 | `shadowed-local` | warning | a block-scoped binding hiding one of the same function |
 | `shadowed-function` | warning | a binding hiding a function the same function calls above it |
 | `byte-as-code-point` | warning | a string's byte `s[i]` passed where a code point is expected |
@@ -104,6 +106,7 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `prefer-interpolation` | info | a string built with `+` from three or more pieces that are string literals |
 | `map-has-guard-reread` | info | a `has` test guarding a read of the same key, `m[k]` or `m[k] as!` |
 | `union-let-no-melt` | info | a union-typed `let` written on more than one path inside a loop |
+| `contained-arm-is-test` | hint | `x is T` where `T` is contained in another of `x`'s arms, so the test tests the value |
 | `redundant-type` | hint | an annotation equal to what the checker infers |
 | `identity-null-test` | hint | `x === null` or `x !== null`, a null test that `==` spells |
 | `float-list-as-vector` | hint | a 2-to-4-element float list used only at fixed indexes |
@@ -115,14 +118,14 @@ program that was legal.
 
 ```vl
 function f(a: i32) {
-  let b = a              // info: `b` is never reassigned
+  let b = a // info: `b` is never reassigned
   if b > 0 {
-    let b = 2            // warns: `b` shadows the `b` declared at 2:7
+    let b = 2 // warns: `b` shadows the `b` declared at 2:7
     return b
   }
   return b
 }
-print(f(1))              // prints 2
+print(f(1)) // prints 2
 ```
 
 <a id="d3-2"></a>**D3.2** A name that starts with `_` is intentionally unused. An unused variable or
@@ -130,10 +133,10 @@ function so named gets a hint instead of a warning.
 
 ```vl
 function f() {
-  let _a = 1             // hint: Intentionally-unused variable `_a`
+  let _a = 1 // hint: Intentionally-unused variable `_a`
   return 0
 }
-print(f())               // prints 0
+print(f()) // prints 0
 ```
 
 <a id="d3-3"></a>**D3.3** A redundant-type hint is not reported on an exported declaration. The
@@ -141,8 +144,9 @@ annotations of an export are its API.
 
 ```vl
 export function f(): i32 { return 1 }
-function g(): i32 { return 2 }   // hint: redundant type annotation: `g` is inferred as `i32`
-print(f() + g())          // prints 3
+// hint (on the next line): redundant type annotation: `g` is inferred as `i32`
+function g(): i32 { return 2 }
+print(f() + g()) // prints 3
 ```
 
 <a id="d3-4"></a>**D3.4** A range with `step 0` is a check error, not a finding ([statements.md §S5.3](statements.md#s5-3)), and it
@@ -156,7 +160,7 @@ flag every severity is shown; with it, only the gate's severity and the ones abo
 
 ```vl
 let x = 3
-print(x)   // prints 3
+print(x) // prints 3
 ```
 
 `vl check` on this program shows one info and exits 0. `vl check --severity info` exits 1.
@@ -214,7 +218,8 @@ exits with `code`. Output printed before the call is kept.
 
 ```vl
 import { exit } from "std:process"
-print(1)   // prints 1
+
+print(1) // prints 1
 exit(5)
 print(2)
 ```
@@ -228,9 +233,9 @@ caught. Output printed before the trap is kept, `vl run` exits 1, and it writes 
 the engine's reason, the VL source frames from innermost out, and a note in words.
 
 ```vl
-function f(a: i32): i32 { return a / 0 }   // warns: `/ 0` traps at run time
+function f(a: i32, b: i32): i32 { return a / b }
 print(1)       // prints 1
-print(f(4))    // traps: integer divide by zero, at main.vl:1:27 in `f`
+print(f(4, 0)) // traps: integer divide by zero
 ```
 
 Expected absence is a value, not a trap: a lookup that can miss returns `T | null`, and a
@@ -255,17 +260,23 @@ zero) is a warning (`divide-by-zero`): "dividing by `0.0` gives Infinity or NaN"
 or computed divisor never warns, and `std:math`'s `INFINITY` and `NAN` spell the values.
 
 ```vl
-print(1.0 / 0.0)   // prints Infinity
+print(1.0 / 0.0) // prints Infinity
 ```
 
 > Ruling: owner 2026-11-15 (lane O's spec question 9): the float zero-divisor warning.
 
-<a id="d6-4"></a>**D6.4** An integer `/` or `%` whose divisor is the literal `0` and whose dividend is not
-constant is a warning (`divide-by-zero`), and traps when it runs ([D6.1](#d6-1)). When both
-operands are constant it is an error ([D2.3](#d2-3)), and the same warning is reported beside it.
+<a id="d6-4"></a>**D6.4** An integer `/` or `%` whose divisor is a constant equal to 0 ([types.md §T2.4](types.md#t2-4),
+[expressions.md §E9](expressions.md#e9)) is an error, whatever the dividend, as `step 0` is. A float divisor of `0.0` is not.
 
-> Open question (Q13): whether a literal-zero integer divisor is an error, as ROADMAP B17
-> planned, or stays a warning.
+> Status: with a non-constant dividend it is a warning (`divide-by-zero`), and the program traps
+> when the division runs ([D6.1](#d6-1)); only a constant dividend is an error ([D2.3](#d2-3)) (D18501).
+
+```vl
+// diverges: D18501
+function f(a: i32): i32 { return a / 0 }   // refused: division by zero
+```
+
+> Ruling: coordinator 2026-12-05 ([DECISIONS.md §"OPEN-QUESTIONS batch 1: five spec questions"](../../DECISIONS.md#open-questions-batch-1-five-spec-questions-coordinator-rulings-2026-12-05), Q13 (a)).
 
 ## <a id="d7"></a>D7. Suppression
 

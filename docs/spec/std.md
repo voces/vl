@@ -12,8 +12,9 @@ no prelude ([modules.md §M5.3](modules.md#m5-3)). A `std:` name that is not one
 refused.
 
 ```vl
-import { split, join } from "std:str"
-print(join(split("a,b,c", ","), "-"))   // prints a-b-c
+import { join, split } from "std:str"
+
+print(join(split("a,b,c", ","), "-")) // prints a-b-c
 ```
 
 ```vl
@@ -34,7 +35,8 @@ print("a,b".split(","))   // refused: 'split' is not imported
 
 ```vl
 import { split } from "std:str"
-print("x;y".split(";").length)   // prints 2
+
+print("x;y".split(";").length) // prints 2
 ```
 
 > Ruling: owner 2026-09-02, [DECISIONS.md §"UFCS is never implicit"](../../DECISIONS.md#ufcs-is-never-implicit-the-compiler-resolves-xf-only-against-names-in-scope-the-lsp-surfaces-the-import-owner-2026-09-02).
@@ -43,16 +45,20 @@ print("x;y".split(";").length)   // prints 2
 set, [modules.md §M5.3](modules.md#m5-3)) are not std. Neither are the built-in methods on lists, strings,
 maps and sets. The ruled set is storage operations only; today's built-in storage set is
 `push`, `pop`, `clear`, `length`, indexing, and the map and set operations. Every other
-operation on a built-in type is a std function and needs its import.
+operation on a built-in type is a std function. A free call needs its import. A method call on a
+list or a string finds the function in that type's std home module, `std:array` or `std:str`,
+with no import (**[planned]**, [expressions.md §E11.4](expressions.md#e11-4)).
 
 ```vl
 import { includes } from "std:array"
+
 const xs = [1, 2, 3]
-print(xs.includes(2))   // prints true
+print(xs.includes(2)) // prints true
 ```
 
 > Ruling: owner 2026-10-03 (A′, answering sunpa SP-003), recorded in
-> `docs/internals/builtin-methods-to-std.md`.
+> `docs/internals/builtin-methods-to-std.md`. Owner 2026-12-05, [DECISIONS.md §"A list's and a string's methods come
+> from their std home module"](../../DECISIONS.md#a-lists-and-a-strings-methods-come-from-their-std-home-module-owner-rulings-2026-12-05) (home modules for method calls).
 
 > Status: not yet in force. Lists still have built-in `map`, `filter`, `slice` and `get`,
 > and strings built-in `indexOf`, `includes`, `cpAt`, `cpLen`, `isCharBoundary` and
@@ -82,7 +88,7 @@ use, and `vl std --hash` names it.
 > for development and is announced on stderr by a released `vl`.
 
 <a id="std2-3"></a>**STD2.3** std has no deprecation mechanism: no annotation marks a name as going away, and
-no version keeps an old name alive. A std name is expected to stay. When one has been
+no version keeps an old name alive. A std name is expected to stay, except as [STD3.4](#std3-4) says. When one has been
 removed, the compiler refuses the old spelling with a message that names the replacement.
 
 ```vl
@@ -91,7 +97,8 @@ print(toString(42))   // refused: undeclared identifier 'toString' — `toString
 
 ```vl
 import { toString } from "std:fmt"
-print(toString(42) + "!")   // prints 42!
+
+print(toString(42) + "!") // prints 42!
 ```
 
 > Ruling: [DECISIONS.md §"`toString` is std's name, not the compiler's — the ambient
@@ -104,15 +111,21 @@ caller narrows with `is`. A trap inside std is a bug in the program, for example
 out of range, or a bug in std.
 
 ```vl
-import { readTextFile, IoError, errnoName } from "std:fs"
+import { IoError, errnoName, readTextFile } from "std:fs"
+
 const r = readTextFile("no/such/file.txt")
-if r is IoError { print(errnoName(r.code)) } else { print(r) }   // prints ENOENT (no such file or directory)
+if r is IoError {
+  print(errnoName(r.code)) // prints ENOENT (no such file or directory)
+} else {
+  print(r)
+}
 ```
 
 ```vl
 import { parseI32 } from "std:fmt"
-print(parseI32("42") ?? -1)   // prints 42
-print(parseI32("4x") ?? -1)   // prints -1
+
+print(parseI32("42") ?? -1) // prints 42
+print(parseI32("4x") ?? -1) // prints -1
 ```
 
 > Ruling: owner 2026-07-26, `docs/error-handling-design.md` (errors as values: `T | null`
@@ -123,9 +136,16 @@ also exports that type, so one import is enough to narrow the result. `std:env`,
 `std:process` and `std:args` re-export the error types of their results this way.
 
 ```vl
-import { getEnv, IoError } from "std:env"
+import { IoError, getEnv } from "std:env"
+
 const v = getEnv("VL_SPEC_UNSET_NAME")
-if v is IoError { print(v.code) } else if v == null { print("unset") } else { print(v) }   // prints unset
+if v is IoError {
+  print(v.code) // prints unset
+} else if v == null {
+  print("unset")
+} else {
+  print(v)
+}
 ```
 
 > Source: the std review rubric, `docs/internals/std-api-review.md` §3 ("Can the
@@ -170,8 +190,9 @@ disjoint. A program may import both, and a method call picks by the receiver.
 ```vl
 import { lastIndexOf } from "std:str"
 import { lastIndexOf } from "std:array"
-print("abcb".lastIndexOf("b"))   // prints 3
-print([1, 2, 1].lastIndexOf(1))  // prints 2
+
+print("abcb".lastIndexOf("b"))  // prints 3
+print([1, 2, 1].lastIndexOf(1)) // prints 2
 ```
 
 > Ruling: owner 2026-10-07 (O1), receiver overloading; [modules.md §M5.1](modules.md#m5-1).
@@ -181,15 +202,17 @@ is `std:str`'s `split` ([modules.md §M4.5](modules.md#m4-5)).
 
 ```vl
 import { split } from "std:fmt"
-print(split("a b", " ").length)   // prints 2
+
+print(split("a b", " ").length) // prints 2
 ```
 
-> Open question (Q14): whether the `std:test` exports its header calls "the runner's
-> protocol, not part of the authoring surface" (`vlt*`) are promised std surface.
+A second name for one operation is not kept: `std:fmt`'s `padLeft`, the older spelling of
+`std:str`'s `padStart`, is retired, and an import of it is refused with a message naming
+`padStart` ([STD2.3](#std2-3)). A same-name re-export stays.
 
-> Open question (Q15): whether std keeps two spellings of one operation: `std:fmt`'s
-> `padLeft` beside `std:str`'s `padStart`, and `std:fmt`'s re-exports of `split`, `join`
-> and `repeat` from `std:str`.
+> Status: not yet retired; `padLeft` still imports and runs.
+
+> Ruling: coordinator 2026-12-05 ([DECISIONS.md §"OPEN-QUESTIONS batch 1: five spec questions"](../../DECISIONS.md#open-questions-batch-1-five-spec-questions-coordinator-rulings-2026-12-05), Q15 (c)).
 
 <a id="std3-3"></a>**STD3.3** A byte buffer (`std:buffer`'s `Buf`) is a run of bytes of a fixed length that a
 program reads and writes by byte offset, as integers and floats of stated widths. The host may
@@ -200,11 +223,23 @@ whatever bytes are there. The views, `window`, `storeBytes` and `loadBytes` chec
 trap. `bufferRelease(mark)` invalidates every buffer made after `mark`.
 
 ```vl
-import { Buffer, storeI32, loadI32 } from "std:buffer"
+import { Buffer, loadI32, storeI32 } from "std:buffer"
+
 const b = Buffer(8)
 storeI32(b, 4, 42)
-print(loadI32(b, 4))   // prints 42
-print(b.length)        // prints 8
+print(loadI32(b, 4)) // prints 42
+print(b.length)      // prints 8
 ```
 
 > Source: the `std:buffer` module header.
+
+<a id="std3-4"></a>**STD3.4** `std:test`'s `vlt*` exports are the `vl test` runner's protocol. A program may
+import them, but they are outside std's contract: they may change or go without the refusal
+[STD2.3](#std2-3) promises. `std:seed`, with its `stdSmoke`, is retired, and an import of it no longer
+resolves.
+
+```vl
+import { stdSmoke } from "std:seed"   // refused: Cannot resolve import "std:seed"
+```
+
+> Ruling: coordinator 2026-12-05 ([DECISIONS.md §"OPEN-QUESTIONS batch 1: five spec questions"](../../DECISIONS.md#open-questions-batch-1-five-spec-questions-coordinator-rulings-2026-12-05), Q14 (b) for `vlt*`); the owner retired `std:seed` the same day ("std:seed seems useless now?").
