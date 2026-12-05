@@ -31,4 +31,7 @@ numeric and `null` widening, which becomes one solver rule.
 ## Open questions
 
 - The widening rule: whether writes widen a place's type or a disagreeing write is refused.
-- Whether the solve is per module or whole-program for module bindings read across modules.
+
+The solve is per module: a module's declarations are typed from that module alone
+([modules.md §M7.1](../../spec/modules.md#m7-1)), so a module binding read across modules is
+solved in its own module.

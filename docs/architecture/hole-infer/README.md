@@ -100,6 +100,13 @@ still answer part of a hole's type.
   scheme: the first destination wins and the answer can depend on declaration order.
 - Function-holding places (slots, fields, re-pointed bindings, captured cells) are judged
   position by position, with no check-time class joining them by moves.
+- A failed bound is reported in the body, with an "(in the call of `f`, at …)" note naming the
+  call, not at the call as step 4 says.
+
+## Open questions
+
+- Where a failed bound is reported: at the call against the printed signature, or at the body
+  operation with the call named. No spec rule says which.
 
 ## Detail
 

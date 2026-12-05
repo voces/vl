@@ -70,7 +70,6 @@ Partial. Co-producers the mechanism has not yet absorbed, each with the step tha
 - `exprStrOperand` and the other `exprIsLitAtom` callers outside `strPartAt` decide the atom's
   read from its rep: removed as each moves onto `readContainerTyAt`.
 - Render, order, equality and key admission have their own predicates: removed as each joins `SOp`.
+  Key admission is structural: a type is a key exactly when `==` is defined on it
+  ([types.md §T7.3](../../spec/types.md#t7-3)).
 
-## Open questions
-
-- Whether "hashable" is a structural property of the type or a ruled list of kinds (T7.3 lists kinds).
