@@ -30,7 +30,9 @@ another.
   `compiler/check_inst_keys.vl:ikKeyIn` closes its call to, read inside the walking instance when
   the call's row is relative to the declaration that instance instances: the shadow's own
   composition, enclosing-instance test and depth. A nested declaration's instance is per instance
-  of its enclosing frame, so a capture reads the frame that declares it. A move between modules is cut: an
+  of its enclosing frame, so a capture reads the frame that declares it; that refines INST's key
+  by the enclosing instance, and a reader keyed by INST joins a nested declaration's sets over its
+  parents. A move between modules is cut: an
   imported or exported binding, an exported function's parameter, and what an imported function is
   handed and returns are opaque (its body is not walked), and so is what an opaque class holds or an
   open instance is handed or returns. A value no move gives a place is opaque, never empty. A
