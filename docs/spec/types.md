@@ -419,7 +419,6 @@ print(f(false, 1, 2.5))   // prints 3.5
 ```vl
 function f(c: boolean, a: i64, b: f64): f64 {
   const v = if c { a } else { b }
-  // diverges: D18489
   return v   // refused: return: expected f64, got i64 | f64 — a member does not convert to f64 exactly; write `x as f64`
 }
 ```
@@ -428,9 +427,7 @@ function f(c: boolean, a: i64, b: f64): f64 {
 > union, and operators dispatch per member" (D3345, D3363). Owner 2026-11-15 (lane O's spec
 > question 3): one literal-adoption rule for every join form.
 
-> Status: the refusal of a member that does not convert exactly reads "return type mismatch:
-> expected f64, got i64 | f64", with no contract or fix (D18489). The acceptance grid is
-> `scripts/oracle/join-grid.ts` (4 literals × 4 types × 4 join forms).
+> The acceptance grid is `scripts/oracle/join-grid.ts` (4 literals × 4 types × 4 join forms).
 
 ## T4. Records
 
@@ -627,7 +624,7 @@ print(xs.length)   // prints 0
 ```vl
 const xs = []
 xs.push(1)
-xs.push("a")   // refused: push: cannot add string to i32[]
+xs.push("a")   // refused: push: expected i32, got "a"; the list's element type was inferred as i32 from its first use
 ```
 
 > Ruling: owner 2026-11-18, DECISIONS.md §"No default type: an empty container's element is
