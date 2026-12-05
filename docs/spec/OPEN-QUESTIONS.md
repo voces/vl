@@ -24,7 +24,7 @@ whose fix takes a different shape under different options.
 | 3 | [Q7](#q7-a-whole-number-float-literal-at-an-integer-type) A whole-number float literal at an integer type | (a) accept it everywhere, so rulings A and C both hold | none |
 | 4 | [Q13](#q13-a-literal-zero-integer-divisor) A literal-zero integer divisor | (a) an error | none |
 | 5 | [Q15](#q15-two-spellings-of-one-std-operation) Two spellings of one std operation | (c) keep same-name re-exports, retire `padLeft` with a targeted refusal | none |
-| 6 | [Q14](#q14-exports-that-their-own-module-disowns) Exports that their own module disowns | (b) exported but not promised; retire `stdSmoke` | none |
+| 6 | [Q14](#q14-exports-that-their-own-module-disowns) Exports that their own module disowns | (b) exported but not promised (`stdSmoke` retired, owner 2026-12-05) | none |
 | 7 | [Q5](#q5-boolean-and-negative-integer-literal-types) Boolean and negative integer literal types | (b) both | none |
 | 8 | [Q12](#q12-import-cycles) Import cycles | (a) keep refusing every cycle, for now | none |
 | 9 | [Q9](#q9-a-constant-a-until-a) A constant `a until a` | (b) keep accepting it | none |
@@ -613,12 +613,13 @@ program that wants to stop has `__trap__` and a `never` function (statements.md 
 
 Raised by std.md §STD3.
 
-**Today.** Two std modules export names whose header says they are not for users.
+**Closed in part (owner, 2026-12-05): the `stdSmoke` half.** `std:seed` and its `stdSmoke`
+are retired. The owner: "std:seed seems useless now?". The `vlt*` half stays open.
+
+**Today.** One std module exports names whose header says they are not for users.
 `std:test`'s header says "The `vlt*` exports at the bottom are the runner's protocol, not
-part of the authoring surface"; `vl test` calls them. `std:seed`'s header says `stdSmoke`
-"is not part of the usable surface and can be retired once any real module stands in for
-it". Both import and run from user code like any export, and modules.md §M1.2 gives no
-visibility between exported and private.
+part of the authoring surface"; `vl test` calls them. They import and run from user code
+like any export, and modules.md §M1.2 gives no visibility between exported and private.
 
 ```vl
 import { vltCount } from "std:test"
@@ -626,11 +627,11 @@ print(vltCount())   // prints 0
 ```
 
 **(a) Promised surface.** Every std export is std surface, whatever its header says. The
-`vlt*` names and `stdSmoke` stay, and change only as STD2.3 allows any std name to change.
+`vlt*` names stay, and change only as STD2.3 allows any std name to change.
 
 ```vl
-import { stdSmoke } from "std:seed"
-print(stdSmoke())   // prints 7, and keeps doing so
+import { vltCount } from "std:test"
+print(vltCount())   // prints 0, and keeps doing so
 ```
 
 **(b) Exported but not promised.** The spec lists these names as outside std's contract: a
@@ -641,17 +642,16 @@ replacement.
 import { vltRun } from "std:test"   // legal today; the spec makes no promise about it
 ```
 
-**(c) Not importable by users.** The names move out of reach: `stdSmoke` is retired, and
-the runner protocol moves to a module or a visibility that only `vl test` can reach.
+**(c) Not importable by users.** The runner protocol moves to a module or a visibility that
+only `vl test` can reach.
 
 ```vl
 import { vltCount } from "std:test"   // would be refused: not exported
 ```
 
-**Recommendation: (b) now, (c) for `stdSmoke`.** (b) states what the headers already say
-and changes no program. `stdSmoke` has no user and its header plans its retirement, so
-retiring it costs nothing. A visibility level for the runner protocol would be a language
-feature for one consumer, against M1.2's decided two-level rule; (b) avoids it.
+**Recommendation: (b).** (b) states what the header already says and changes no program. A
+visibility level for the runner protocol would be a language feature for one consumer,
+against M1.2's decided two-level rule; (b) avoids it.
 
 ## Q15. Two spellings of one std operation
 
