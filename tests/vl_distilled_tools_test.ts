@@ -123,7 +123,7 @@ const RED = HEAD +
   "      fx_reject  loud check reject -> loud check reject   [1 cells]\n\n" +
   "distilled: REGRESSION — 1 behavioural class(es) stopped running\n";
 const INCOMPLETE =
-  "distilled: THE CORPUS INDEX IS INCOMPLETE — expected.jsonl does not describe the cells this run would grade, and grading anyway means defaulting an answer nobody computed.\n";
+  "distilled: THE CORPUS INDEX IS INCOMPLETE — expected.d does not describe the cells this run would grade, and grading anyway means defaulting an answer nobody computed.\n";
 const NO_ROW = INCOMPLETE +
   "  1 cell(s) on disk with NO row: fx_new\n" +
   "    fix: vl run scripts/silent-sweep/distilled/index.vl -- --set <named-set> --missing   (a curated set),\n" +
@@ -151,8 +151,28 @@ const want = (label: string, got: Out, code: number, out: string) => {
   }
 };
 
+// A cellmap's text: a `.d` directory is one `<cell>.json` per cell, read back as the lines of a
+// file sorted by cell; any other path is the file itself.
+const readCells = async (path: string): Promise<string> => {
+  if (!path.endsWith(".d")) return await Deno.readTextFile(path);
+  const cells = [...Deno.readDirSync(path)].map((e) => e.name.slice(0, -5))
+    .sort();
+  let text = "";
+  for (const c of cells) text += await Deno.readTextFile(`${path}/${c}.json`);
+  return text;
+};
+
+const writeCells = async (path: string, text: string) => {
+  await Deno.remove(path, { recursive: true }).catch(() => {});
+  await Deno.mkdir(path, { recursive: true });
+  for (const line of text.split("\n")) {
+    if (line.trim() === "") continue;
+    await Deno.writeTextFile(`${path}/${JSON.parse(line).cell}.json`, line + "\n");
+  }
+};
+
 const sameFile = async (label: string, path: string, body: string) => {
-  const got = await Deno.readTextFile(path).catch(() => "<absent>");
+  const got = await readCells(path).catch(() => "<absent>");
   if (got !== body) {
     throw new Error(`${label}: ${path}\nwant:\n${body}\ngot:\n${got}`);
   }
@@ -224,14 +244,9 @@ const gradingFixture = async (dir: string, omit: string[] = []) => {
     if (omit.includes(c)) continue;
     rows.push(`{"cell": "${c}", "block": "fx-set", "represents": 1}`);
   }
-  await Deno.writeTextFile(
-    `${dir}/${D}/expected.jsonl`,
-    rows.sort().join("\n") + "\n",
-  );
-  await Deno.writeTextFile(
-    `${dir}/${D}/named/sources.json`,
-    JSON.stringify({ "fx-set": { "named by": "this test" } }),
-  );
+  await writeCells(`${dir}/${D}/expected.d`, rows.sort().join("\n") + "\n");
+  await Deno.mkdir(`${dir}/${D}/named/sources.d`, { recursive: true });
+  await Deno.writeTextFile(`${dir}/${D}/named/sources.d/fx-set.txt`, "this test\n");
 };
 
 const runner = (dir: string) => {
@@ -320,14 +335,14 @@ Deno.test({
       await sameFile("gradecensus.vl", `${dir}/gc.json`, cellsHalf);
 
       // A committed baseline that records a clause-1 class reds before anything is graded.
-      await Deno.writeTextFile(`${dir}/${D}/baseline.jsonl`, BASELINE);
+      await writeCells(`${dir}/${D}/baseline.d`, BASELINE);
       want(
         "a clause-1 baseline",
         await regress([seed]),
         1,
-        clause1(`BASELINE (${D}/baseline.jsonl)`),
+        clause1(`BASELINE (${D}/baseline.d)`),
       );
-      await Deno.writeTextFile(`${dir}/${D}/baseline.jsonl`, CLEAN);
+      await writeCells(`${dir}/${D}/baseline.d`, CLEAN);
       want(
         "a clean diff",
         await regress([seed]),
@@ -403,8 +418,8 @@ Deno.test({
       );
 
       // The index: a cell with no row, refused, then repaired by `--set`; then an orphan row.
-      const index = `${dir}/${D}/expected.jsonl`;
-      const rows = await Deno.readTextFile(index);
+      const index = `${dir}/${D}/expected.d`;
+      const rows = await readCells(index);
       await Deno.writeTextFile(`${dir}/${D}/named/fx_new.vl`, "print(3)\n");
       want("a cell with no index row", await regress([seed]), 2, NO_ROW);
       want(
@@ -417,7 +432,7 @@ Deno.test({
         "an unknown --set",
         await regress([seed, "--write-baseline", "--set", "nosuchset"]),
         1,
-        "index: `nosuchset` has no `named/sources.json` entry. A curated set carries its provenance there — what named it and what it cost — before it carries index rows.\n",
+        "index: `nosuchset` has no `named/sources.d/<set>.txt` entry. A curated set carries its provenance there — what named it and what it cost — before it carries index rows.\n",
       );
       // A new cell is graded only once its `.out` names its stdout, so the one-move add writes
       // that first; the baseline then holds the cell.
@@ -507,8 +522,8 @@ Deno.test({
     const idx = (argv: string[]) => runner(dir)(`${D}/index.vl`, argv);
     try {
       await gradingFixture(dir);
-      const index = `${dir}/${D}/expected.jsonl`;
-      const rows = await Deno.readTextFile(index);
+      const index = `${dir}/${D}/expected.d`;
+      const rows = await readCells(index);
       want(
         "--check",
         await idx(["--check"]),
@@ -615,8 +630,8 @@ Deno.test({
       await snap(`${census}/g1/b.json`, ids.map((c) => "b" + c.slice(1)), 2); // no cellsB
       await Deno.writeTextFile(`${dir}/${D}/cells/stale.vl`, "print(0)\n");
       await Deno.writeTextFile(`${dir}/${D}/named/fx_one.vl`, "print(1)\n");
-      await Deno.writeTextFile(
-        `${dir}/${D}/expected.jsonl`,
+      await writeCells(
+        `${dir}/${D}/expected.d`,
         `{"cell": "fx_one", "block": "fx-set", "represents": 1}\n` +
           `{"cell": "stale", "block": "A", "represents": 9}\n`,
       );
@@ -638,7 +653,7 @@ Deno.test({
         await redistil([]),
         0,
         summary +
-          `wrote ${dir}/${D}/cells/*.vl (6 cells), cells/manifest.json and expected.jsonl (6 derived rows re-derived, 1 curated rows carried over)\n` +
+          `wrote ${dir}/${D}/cells/*.vl (6 cells), cells/manifest.json and expected.d (6 derived rows re-derived, 1 curated rows carried over)\n` +
           "named/ left untouched: 1 curated cells\n" +
           "now re-baseline:  vl run scripts/silent-sweep/distilled/regress.vl -- <seed.wasm> --write-baseline\n",
       );
@@ -655,7 +670,7 @@ Deno.test({
       }
       await sameFile(
         "a rebuild",
-        `${dir}/${D}/expected.jsonl`,
+        `${dir}/${D}/expected.d`,
         reps.map((c, i) =>
           `{"cell": "${c}", "block": "A", "represents": ${i < 2 ? 18 : 17}}\n`
         ).join("") +
