@@ -84,7 +84,7 @@ use, and `vl std --hash` names it.
 > for development and is announced on stderr by a released `vl`.
 
 <a id="std2-3"></a>**STD2.3** std has no deprecation mechanism: no annotation marks a name as going away, and
-no version keeps an old name alive. A std name is expected to stay. When one has been
+no version keeps an old name alive. A std name is expected to stay, except as [STD3.4](#std3-4) says. When one has been
 removed, the compiler refuses the old spelling with a message that names the replacement.
 
 ```vl
@@ -194,7 +194,7 @@ A second name for one operation is not kept: `std:fmt`'s `padLeft`, the older sp
 
 > Status: not yet retired; `padLeft` still imports and runs.
 
-> Ruling: coordinator 2026-12-05 (OPEN-QUESTIONS Q15 (c)).
+> Ruling: coordinator 2026-12-05 ([DECISIONS.md §"OPEN-QUESTIONS batch 1: five spec questions"](../../DECISIONS.md#open-questions-batch-1-five-spec-questions-coordinator-rulings-2026-12-05), Q15 (c)).
 
 <a id="std3-3"></a>**STD3.3** A byte buffer (`std:buffer`'s `Buf`) is a run of bytes of a fixed length that a
 program reads and writes by byte offset, as integers and floats of stated widths. The host may
@@ -205,8 +205,9 @@ the program, which may describe it with a flat record ([types.md §T4.8](types.m
 
 <a id="std3-4"></a>**STD3.4** `std:test`'s `vlt*` exports are the `vl test` runner's protocol. A program may
 import them, but they are outside std's contract: they may change or go without the refusal
-[STD2.3](#std2-3) promises. `std:seed`'s `stdSmoke` is retired.
+[STD2.3](#std2-3) promises. `std:seed`'s `stdSmoke` is retired: an import of it is refused with a
+message saying it was a resolution smoke test and has no replacement.
 
 > Status: `stdSmoke` is not yet retired, and still imports and runs.
 
-> Ruling: coordinator 2026-12-05 (OPEN-QUESTIONS Q14: (b) for `vlt*`, (c) for `stdSmoke`).
+> Ruling: coordinator 2026-12-05 ([DECISIONS.md §"OPEN-QUESTIONS batch 1: five spec questions"](../../DECISIONS.md#open-questions-batch-1-five-spec-questions-coordinator-rulings-2026-12-05), Q14: (b) for `vlt*`, (c) for `stdSmoke`).

@@ -256,14 +256,17 @@ const d: i32 = 1e3 * 1   // refused: f64
 ```
 
 ```vl
+// diverges: D18499
 const c = 2.5
-const k: i32 = c   // refused: constant 2.5 is not a whole number, so i32 cannot hold it
+const k: i32 = c   // refused: `c` is a float
 ```
 
 > Ruling: owner 2026-09-29 (C), [DECISIONS.md §"A literal binding takes its type from its
 > uses"](../../DECISIONS.md#a-literal-binding-takes-its-type-from-its-uses-owner-rulings-b-then-b--c-2026-09-29-a-binding-keeps-its-kind-owner-ruling-2026-12-05--d3246-plumb-pl-054pl-056) (D3246); owner 2026-09-30 (A), §"Exact constant arithmetic";
-> coordinator 2026-12-05 (OPEN-QUESTIONS Q7 (b)), applying the owner's 2026-12-05 ruling that a
-> binding keeps its kind, which supersedes ruling A's whole-number float at an integer type.
+> coordinator 2026-12-05, [DECISIONS.md §"OPEN-QUESTIONS batch 1: five spec questions"](../../DECISIONS.md#open-questions-batch-1-five-spec-questions-coordinator-rulings-2026-12-05), Q7 (b),
+> extending the owner's 2026-12-05 kind rule from bindings to constants; this reverses ruling
+> A's whole-number clause, and the owner may overrule. It follows Rust; Go and Zig accept a whole
+> float constant at an integer type.
 
 <a id="t2-5"></a>**T2.5** A `let` bound to a literal takes the type of its deliveries and stores: a typed
 parameter, binding, field, element or return it is passed to, and every `x = e` or
@@ -357,8 +360,10 @@ go("e")   // refused: argument 1: expected Dir, got string
 
 > Ruling: [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), "Literal unions are the enum idiom".
 
-A `true`/`false` field discriminates a union of records, and `match` takes `true` and `false` as
-patterns, exhaustive over `boolean`.
+A `true`/`false` field discriminates a union of records, as a literal field does
+([narrowing.md §N2.4](narrowing.md#n2-4)), and `match` takes `true` and `false` as patterns, exhaustive over
+`boolean` ([statements.md §S7.2](statements.md#s7-2)). Outside a literal-type context `true` and `false` keep type
+`boolean`, so no program that compiles today changes meaning; once used, the rule is one-way.
 
 > Status: not built. `true`, `false` and a negated integer literal are parse errors as types
 > (D18502), queued behind the generalisation work.
@@ -374,7 +379,7 @@ print(s)                       // prints -1
 print(f({ ok: true, v: 3 }))   // prints 3
 ```
 
-> Ruling: coordinator 2026-12-05 (OPEN-QUESTIONS Q5 (b)), as the design.
+> Ruling: coordinator 2026-12-05 ([DECISIONS.md §"OPEN-QUESTIONS batch 1: five spec questions"](../../DECISIONS.md#open-questions-batch-1-five-spec-questions-coordinator-rulings-2026-12-05), Q5 (b)), as the design.
 
 <a id="t3-3"></a>**T3.3** A float literal is not a type. An integer literal type does not admit a float.
 
@@ -617,7 +622,8 @@ const l: L = { k: 2 }
 bump(l)   // refused: a L cannot be delivered as B here: the assignment on line 3 writes a widened field
 ```
 
-A read-only field ([T4.9](#t4-9)) states this promise in the type.
+A read-only field ([T4.9](#t4-9)) states this promise in the type. The tier permits, so it is one-way:
+reversing it would break every shared same-storage delivery, such as `show(l)` above.
 
 > Ruling: owner A9 (reads-only), [DECISIONS.md §"Record depth covariance: the reads-only rule,
 > field by field"](../../DECISIONS.md#record-depth-covariance-the-reads-only-rule-field-by-field-d2060-2026-09-22) (D2060), as limited since 2026-09-29 to deliveries that share a storage.
@@ -759,13 +765,19 @@ container's own slots, which are a record's fields, a list's elements and length
 map's entries and a set's members.
 
 A record whose field `foo` holds an `S` may be delivered where `{ readonly foo: T }` is expected
-when an `S` converts to a `T`, and never the reverse. A writable field stays invariant ([T4.5](#t4-5)).
+when an `S` converts to a `T`, and never the reverse. An existing record is not delivered to a
+writable field that stores differently ([T4.5](#t4-5)); within one storage, [T4.5](#t4-5)'s reads-only tier
+applies.
 A read across different storage is specialised per type: no adaptor and no run-time view is
 built, and a position that cannot be specialised (a mixed list, a function-typed parameter, a
 record field) is refused. A write through a read-only field is refused at the write. This gives
 [T4.5](#t4-5)'s same-storage reads-only tier a spelling; that rule stays.
 
-Cost: each read is specialised to the delivered type, with no per-read dispatch and no copy.
+Once built, the permitted deliveries, the shallowness and "not a freeze" fix meanings, so the rule
+is one-way: a deep or freezing read-only would be a new spelling, not a change to this one.
+
+Cost: each read is specialised to the delivered type, with no per-read dispatch and no copy; the
+code holds one specialised body per delivered storage, as [T4.6](#t4-6) holds one per concrete record.
 
 > Status: not scheduled: built when a consumer asks (owner, 2026-12-05). Lists only today; a
 > read-only field and `readonly R` are parse errors (D2101).
@@ -782,7 +794,27 @@ show(s)   // prints ok
 ```vl
 // diverges: D2101
 type R = { readonly foo: i32 }
-function f(r: R) { r.foo = 2 }   // refused: `foo` is read-only
+function f(r: R) { r.foo = 2 }   // refused: `foo` is read-only in R, so this function may not write it
+```
+
+```vl
+// diverges: D2101
+type R = { foo: i32 }
+function f(r: readonly R) { print(r.foo) }
+f({ foo: 1 })   // prints 1
+```
+
+```vl
+// diverges: D2101
+type W = { foo: i32 }
+function g(r: { readonly foo: i32 }) { const w: W = r }   // refused: a read-only `foo` cannot be delivered where `foo` is writable
+```
+
+```vl
+const q = { x: 1 }
+const ks = [(p: { x: i32 | string }) => { if p.x is i32 { print(p.x) } }]
+ks[0](q)   // refused: a {x: i32} cannot be delivered as {x: i32 | string} here: it reaches the call to `ks[…]`
+print(q.x + 1)
 ```
 
 > Ruling: owner 2026-09-22, `docs/internals/property-access-design.md` F5 (review D-Q4 (c)):
@@ -876,8 +908,10 @@ print(xs.length)   // prints 0
 > `[null]` with no destination that names its element type is a check error: "a list of only
 > `null` has no element type; annotate it" (D1832, ruled 2026-10-12, open-rulings.md §D1832).
 
-<a id="t6-2"></a>**T6.2** A list is a shared reference and is invariant. `S[]` is not a `T[]` even when
-every `S` is a `T`, because a write through the `T[]` could store a `T` that is not an `S`.
+<a id="t6-2"></a>**T6.2** A list is a shared reference. `S[]` is not a `T[]` when an `S` is stored differently
+from a `T`, because a write through the `T[]` could store a `T` that is not an `S`. A list of
+records delivered as a list of a narrower record ([T4.6](#t4-6)) is shared, and a write that would
+store another layout is refused (below).
 `readonly T[]` is a read-only view of a list. It exists so a function that only reads a list can
 accept lists of every element type that converts to its own, and its caller knows the list is not
 written. A `readonly` list is covariant: an `S[]` may
@@ -902,7 +936,7 @@ function f(xs: readonly i32[]) { return xs.push(1) }   // refused: `.push()` wri
 `readonly` marks the one list it stands before (for records, see [T4.9](#t4-9)), and is shallow: the lists inside it are not
 read-only. `readonly T[][]` is a read-only list of mutable lists, and `(readonly T[])[]` is a
 mutable list of read-only lists. `readonly` on a type with no slots (a primitive, a function) is
-refused; on a record it marks the fields ([T4.9](#t4-9)).
+refused; on a record it marks the fields ([T4.9](#t4-9)). An alias of a list type takes `readonly` as the list does.
 
 ```vl
 const xs: readonly i32[][] = [[1]]
@@ -928,6 +962,15 @@ xs[0].push(2)   // refused: `.push()` writes the list, and readonly i32[] is a r
 
 ```vl
 const xs: (readonly i32)[] = [1]   // refused: `readonly` describes a list — write `readonly T[]`
+```
+
+> Status: `readonly` before an alias of a list type is refused (D18512).
+
+```vl
+// diverges: D18512
+type L = i32[]
+function f(xs: readonly L): i32 { return xs[0] }
+print(f([1]))   // prints 1
 ```
 
 > Ruling: owner 2026-09-23, [DECISIONS.md §"No implicit container widening"](../../DECISIONS.md#no-implicit-container-widening-owner-ruling-2026-09-23);
@@ -1167,13 +1210,21 @@ print(inc(2))     // prints 3
 print(inc(2.5))   // prints 3.5
 const r = { f: inc }
 print(r.f(4))     // prints 5
+```
+
+```vl
 function tag(a) { return a + "!" }
-const fs = { t: tag }
-print("built")    // prints built
+const fs = { t: tag }   // stored, never called: tag gets no instance; its body does not check at the i32 default (D16927), and the program still builds
+print("built")          // prints built
+```
+
+```vl
+function tag(a) { return a + "!" }
+print(tag(1))   // refused: operator '+' is not defined for i32 and string
 ```
 
 > Ruling: owner 2026-09-03, [DECISIONS.md §"An unbounded `<T>` is an ENTIRELY OPEN HOLE"](../../DECISIONS.md#an-unbounded-t-is-an-entirely-open-hole-and-its-refusal-is-the-holes-sentence-owner-2026-09-03--d1431-built);
-> 2026-11-17, chosen under the owner's delegation, [DECISIONS.md §"An un-instantiated
+> coordinator 2026-11-17, [DECISIONS.md §"An un-instantiated
 > function's hole parameters close at check to the hole default"](../../DECISIONS.md#an-un-instantiated-functions-hole-parameters-close-at-check-to-the-hole-default-2026-11-17-coordinator-ruling--d16898) (D16898).
 
 > Status: check leaves the uninstanced function's type open and the default is applied in

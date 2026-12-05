@@ -35,7 +35,7 @@ saying to start each line with `//`.
 /* block */   // refused: VL has no block comments; start each line with `//`
 ```
 
-> Ruling: coordinator 2026-12-05 (OPEN-QUESTIONS Q1 (a)).
+> Ruling: coordinator 2026-12-05 ([DECISIONS.md §"OPEN-QUESTIONS batch 2: four spec questions"](../../DECISIONS.md#open-questions-batch-2-four-spec-questions-coordinator-rulings-2026-12-05), Q1 (a)).
 
 ## 3. Identifiers and keywords
 
@@ -61,7 +61,7 @@ identifiers elsewhere:
 | `from` | an `import` or re-export |
 | `new` | after `=` in a `type` declaration |
 | `flat` | before `type` |
-| `readonly` | before a list type, or before a field name in a record type ([types.md §T4.9](types.md#t4-9)) |
+| `readonly` | before a type with slots (a list, a record, a map or a set), or before a field name in a record type ([types.md §T4.9](types.md#t4-9)) |
 
 ```vl
 let as = 6
@@ -268,7 +268,7 @@ with a space between is refused, as `= =` is.
 const f = (x: i32): i32 = > x + 1   // refused: expected an expression but found `>`
 ```
 
-> Ruling: coordinator 2026-12-05 (OPEN-QUESTIONS Q6 (a)).
+> Ruling: coordinator 2026-12-05 ([DECISIONS.md §"OPEN-QUESTIONS batch 2: four spec questions"](../../DECISIONS.md#open-questions-batch-2-four-spec-questions-coordinator-rulings-2026-12-05), Q6 (a)).
 
 <a id="l9-2"></a>**L9.2** `===` and `!==` are reference identity ([expressions.md §E3.4](expressions.md#e3-4)).
 

@@ -4105,8 +4105,9 @@ one is built there ("Record covariance: only a fresh value widens", below).
   non-silent answer to an unfollowable handle (a function-typed parameter, a consumer the index
   does not model) is the refusal. That is the price, and it is the D1686/D1687 shape: the list
   twin was settled by a `readonly T[]` spelling, and the owner has since ruled the record one —
-  `{ readonly x }` bounds plus inferred read-only parameters (D-Q4 (c)). Filed as D2101, which
-  that build closes. The unfollowable handles are now function values held outside a parameter
+  `{ readonly x }` bounds plus inferred read-only parameters (D-Q4 (c)). Filed as D2101. Under
+  F5 a function value held outside a parameter is a position that cannot be specialised, so
+  that build leaves D2101's witness refused, with a message naming that contract. The unfollowable handles are now function values held outside a parameter
   (a list element, a record field) and chains past a depth limit of about a thousand calls.
 * **Where it meets the container rule** ("No implicit container widening", above). A delivered
   list or map whose ELEMENT changes storage (`i32[]` into `f64[]`, a literal union into
@@ -9835,7 +9836,8 @@ tree read stays an editor reference.
   0.30000000000000004, `1.5 % 0.1` is 0.09999999999999992, `(1.5 % 0.1) / (2.5 % 0.1)` is
   1.0000000000000007, and `1.0 + 1.0/9007199254740992.0` is `1.0`. A float zero keeps its sign
   (`0.0 * -1.0` is `-0`). The integer part of a mixed tree still folds exactly, and a float
-  result at an integer destination is still refused unless it is whole. A tree initialising a
+  result at an integer destination is still refused unless it is whole (superseded 2026-12-05:
+  a float result never reaches an integer destination implicitly; OPEN-QUESTIONS batch 1, Q7). A tree initialising a
   binding annotated `f32` folds in `f32` arithmetic; at any other `f32` use the fold sees no use
   type, so the double result rounds once more to `f32` (D16414, open).
 * **Precision.** Integers are exact to 512 bits, past which the expression is a check error
@@ -10664,7 +10666,7 @@ from U2: `i32 ↔ u32` has no lossless edge.
 Questions U5–U14 of the design doc are not yet ruled. Nothing here is built.
 
 
-## A positional argument lands at its written index (Q8, committee on owner delegation, 2026-10-11)
+## A positional argument lands at its written index (Q8, committee ruling, 2026-10-11)
 
 **The rule.** A positional argument may follow named ones only when every named argument
 before it sits in its own parameter position. Naming a parameter that a positional argument
@@ -14914,7 +14916,9 @@ the options and witnesses there. The owner may overrule any of them.
   Spec: std.md STD3.4.
 * **Q5 (b), as the design: boolean and negated integer literal types.** `true`, `false` and a
   negated integer literal are types, and `match` takes `true` and `false` as patterns, exhaustive
-  over `boolean`. Not built: both are parse errors today (D18502), and the work is queued behind
+  over `boolean`. Why: `{ ok: true, … } | { ok: false, … }` is the common shape of a result record
+  and needs a boolean literal discriminant, and a negative literal is already one constant
+  everywhere else. Not built: both are parse errors today (D18502), and the work is queued behind
   the generalisation work, per the owner's direction against additional features. Spec: types.md
   T3.2.
 
@@ -14926,14 +14930,17 @@ The spec's open questions Q12, Q9, Q6 and Q1, ruled on the options and witnesses
 * **Q12 (a): every import cycle is refused, for now.** Option (b), a cycle allowed when no
   module's top-level code in it reads a binding imported across the cycle, with its modules run
   in the order the entry's imports first reach them, is the rule to adopt when a consumer asks;
-  adopting it changes no program that compiles. Spec: modules.md M6.2.
+  adopting it changes no program that compiles. Why: refusing is the two-way door, no consumer
+  has asked for a cycle, and the workaround is one module. Spec: modules.md M6.2.
 * **Q9 (b): a constant `a until a` is accepted** and runs zero times. Only a contradicted
   direction (D1588) or a zero step is refused: D1588 refuses a confidently wrong order and names
   the fix, and an empty range has neither. Spec: statements.md S5.3.
 * **Q6 (a): `=>` is one token**, so `= >` is refused as `= =` is. Every other multi-character
   operator is one token. Today the space is accepted (D18503). Spec: lexical.md L9.1.
 * **Q1 (a): line comments only.** `/*` is refused with "VL has no block comments; start each line
-  with `//`"; today's "expected an expression but found SLASH" is the defect (D18504). Spec:
+  with `//`"; today's "expected an expression but found SLASH" is the defect (D18504). Why: one
+  comment form keeps `vl fmt`, `///` doc comments and the comment lints simple, and every line
+  tokenises out of context, as Zig chose. Spec:
   lexical.md L2.2.
 
 ## Read-only record fields; `readonly R` is sugar for every field (owner ruling and coordinator rulings, 2026-12-05) — D2101
@@ -14953,10 +14960,14 @@ field", with per-field `readonly`, e.g. `{readonly foo: i32 | string}` accepting
    its fields; for a list its elements and shape (today's `readonly T[]`); for a map its entries
    and for a set its members, as design.
 4. Variance: `{ foo: S }` passes where `{ readonly foo: T }` is expected when an `S` converts to a
-   `T`, never the reverse. A mutable field stays invariant, and D2996 ("Record covariance: only a
-   fresh value widens") stands for it.
+   `T`, never the reverse. An existing record is not delivered to a writable field that stores
+   differently (D2996, "Record covariance: only a fresh value widens"); within one storage,
+   D2060's reads-only rule applies.
 5. It gives D2060's reads-only rule a spelling: the promise lives in the type, so a later write in
    a body is refused at that write. D2060's rule stays, and A9 stays open.
+6. Once built, the permitted deliveries, the shallowness and "not a freeze" are one-way: a deep
+   or freezing read-only would be a new spelling, not a change to this one. It extends "Variance
+   and exactness: inferred, with no annotation surface in v1", as `readonly T[]` did for lists.
 
 It builds on the owner's F5 ruling (2026-09-22, `docs/internals/property-access-design.md`,
 review D-Q4 (c)): `{ readonly x: T }` is a bound satisfied by fields and getters, specialised per

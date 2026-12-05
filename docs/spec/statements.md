@@ -278,9 +278,10 @@ for i in 0 to n { print(i) }   // refused: for-range bounds must be i32, got i32
 ```
 
 <a id="s5-3"></a>**S5.3** A range whose bounds and step are all constants, and whose direction contradicts
-its step, is refused, and so is a constant step of 0. Nothing else about a range is refused:
+its step, is refused, and so is a constant step of 0. Nothing else about a range's emptiness is refused:
 `a to a` runs once, and an empty constant range such as `a until a` runs zero times. A range
-computed at run time that cannot run runs zero times.
+computed at run time that cannot run runs zero times. Accepting an empty constant range is
+one-way: refusing it later would break the `2 until 2` example below.
 
 ```vl
 for i in 3 to 0 { print(i) }   // refused: this range never runs: `3 to 0` counts up (step 1) from a start above its end
@@ -294,7 +295,7 @@ print("done")   // prints done
 
 > Ruling: [DECISIONS.md §"A CONSTANT range that cannot run is refused; a computed one still
 > runs zero times"](../../DECISIONS.md#a-constant-range-that-cannot-run-is-refused-a-computed-one-still-runs-zero-times-d1588-2026-09-04) (D1588, 2026-09-04);
-> coordinator 2026-12-05 (OPEN-QUESTIONS Q9 (b)), `a until a` is accepted.
+> coordinator 2026-12-05 ([DECISIONS.md §"OPEN-QUESTIONS batch 2: four spec questions"](../../DECISIONS.md#open-questions-batch-2-four-spec-questions-coordinator-rulings-2026-12-05), Q9 (b)), `a until a` is accepted.
 
 ```vl
 for i in 2 until 2 { print(i) }
@@ -491,8 +492,8 @@ match next() {
 print(n)   // prints one, 1
 ```
 
-<a id="s7-2"></a>**S7.2** The scrutinee is a union, an integer or a string. A `boolean` or float scrutinee
-is refused. Over an integer or a string the patterns are literals of its type, compared by
+<a id="s7-2"></a>**S7.2** The scrutinee is a union, an integer, a string or a `boolean` ([types.md §T3.2](types.md#t3-2)). A
+float scrutinee is refused. Over an integer or a string the patterns are literals of its type, compared by
 value (a string byte for byte), and a `_` arm is required: the set of values is open. A
 literal named twice is an error.
 
@@ -514,6 +515,19 @@ function f(x: f64): i32 {
     _ => 2,
   }
 }
+```
+
+> Status: a `boolean` scrutinee is refused; `true` and `false` are not patterns today (D18502).
+
+```vl
+// diverges: D18502
+function f(b: boolean): i32 {
+  return match b {
+    true => 1,
+    false => 0,
+  }
+}
+print(f(true))   // prints 1
 ```
 
 <a id="s7-3"></a>**S7.3** Over a literal union the patterns are its literals. `p | q` matches either. A

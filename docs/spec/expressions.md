@@ -491,8 +491,8 @@ unary `-` and `~`, and the arithmetic, bitwise and shift operators is a constant
 is chosen where it is used, and an annotated `const` uses its annotation as that
 destination. Integer arithmetic is exact, without wrapping, and a use that cannot hold the
 exact value is refused. Once a float operand enters, the operation is IEEE-754 and rounds
-as it would at run time; a float result at an integer destination is refused unless it is
-whole.
+as it would at run time; a float result never reaches an integer destination implicitly
+([types.md §T2.4](types.md#t2-4); today a whole one is accepted, D18499).
 
 ```vl
 const K = 2147483647 + 1
@@ -564,8 +564,8 @@ print(box(3, h: 2))      // prints 32
 print(box(w: 3, 2))      // prints 32
 ```
 
-> Ruling: Q8, committee on owner delegation, 2026-10-11, [DECISIONS.md §"A positional
-> argument lands at its written index"](../../DECISIONS.md#a-positional-argument-lands-at-its-written-index-q8-committee-on-owner-delegation-2026-10-11).
+> Ruling: Q8, committee ruling, 2026-10-11, [DECISIONS.md §"A positional
+> argument lands at its written index"](../../DECISIONS.md#a-positional-argument-lands-at-its-written-index-q8-committee-ruling-2026-10-11).
 
 > Status: `box(h: 3, 2)` and `box(3, w: 2)` pass `vl check` and print 23, binding the
 > positional argument to a later parameter (D4061).

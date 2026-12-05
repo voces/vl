@@ -474,9 +474,9 @@ export function isOdd(n: i32): boolean { if n == 0 { false } else { isEven(n - 1
 print(isEven(10))
 ```
 
-> Ruling: coordinator 2026-12-05 (OPEN-QUESTIONS Q12 (a)): every cycle is refused, for now.
+> Ruling: coordinator 2026-12-05 ([DECISIONS.md §"OPEN-QUESTIONS batch 2: four spec questions"](../../DECISIONS.md#open-questions-batch-2-four-spec-questions-coordinator-rulings-2026-12-05), Q12 (a)): every cycle is refused, for now.
 
-> Status: the rule to adopt when a consumer asks is OPEN-QUESTIONS Q12 (b): a cycle is allowed
+The rule to adopt when a consumer asks is [OPEN-QUESTIONS.md §Q12](OPEN-QUESTIONS.md#q12) (b): a cycle is allowed
 > when no module's top-level code in it reads a binding imported across the cycle, and its
 > modules run in the order the entry's imports first reach them. Adopting it changes no program
 > that compiles today.
