@@ -1,7 +1,8 @@
-// The acceptance grid for two owner rulings of 2026-11-15: D16410 (a call's destination type
-// binds a type parameter no argument binds) and D16293 (a) (an integer literal `let` stored a
-// float takes the float, spec 4.3 at stores). Each case states what the ruling makes it print, or
-// `refused` for a check refusal; the oracle gives every one (tests/node/oracle_smoke.ts).
+// The acceptance grid for two owner rulings: D16410 (a call's destination type binds a type
+// parameter no argument binds) and T2.5 at stores (a literal's kind is its spelling's: a
+// float-spelled `let` takes the floats stored into it, an integer-spelled one is refused them).
+// Each case states what the ruling makes it print, or `refused` for a check refusal; the oracle
+// gives every one (tests/node/oracle_smoke.ts).
 // Kind: oracle
 //
 //   node scripts/oracle/ruling-grid.ts write <dir>
@@ -26,21 +27,25 @@ const MK = "function mk<T>(): T[] { return [] }\n";
 export type Case = { name: string; ruling: string; src: string; want: string };
 
 export function grid(): Case[] {
-  const store = (name: string, body: string, want: string): Case => ({ name: `rg_store_${name}`, ruling: "D16293", src: KIND + body, want });
+  const store = (name: string, body: string, want: string): Case => ({ name: `rg_store_${name}`, ruling: "T2.5", src: KIND + body, want });
   const dest = (name: string, src: string, want: string): Case => ({ name: `rg_dest_${name}`, ruling: "D16410", src, want });
   return [
-    store("witness", "function sum(xs) {\n  let t = 0\n  let i = 0\n  while i < xs.length { t = t + xs[i]; i = i + 1 }\n  return t\n}\nprint(sum([1.5, 2.5]))\nprint(sum([1, 2]))\n", "4\n3"),
-    store("plain", "let t = 0\nt = 1.5\nprint(t)\nprint(kind(t))\n", "1.5\nf64"),
-    store("compound", "let t = 0\nt = t + 0.5\nprint(t)\nprint(kind(t))\n", "0.5\nf64"),
-    store("f32", "const f: f32 = 1.5\nlet t = 0\nt = f\nprint(kind(t))\n", "f32"),
+    store("witness", "function sum(xs) {\n  let t = 0.0\n  let i = 0\n  while i < xs.length { t = t + xs[i]; i = i + 1 }\n  return t\n}\nprint(sum([1.5, 2.5]))\nprint(sum([1, 2]))\n", "4\n3"),
+    store("witness_int", "function sum(xs) {\n  let t = 0\n  let i = 0\n  while i < xs.length { t = t + xs[i]; i = i + 1 }\n  return t\n}\nprint(sum([1.5, 2.5]))\n", "refused"),
+    store("plain", "let t = 0.0\nt = 1.5\nprint(t)\nprint(kind(t))\n", "1.5\nf64"),
+    store("plain_int", "let t = 0\nt = 1.5\nprint(t)\n", "refused"),
+    store("compound", "let t = 0.0\nt = t + 0.5\nprint(t)\nprint(kind(t))\n", "0.5\nf64"),
+    store("compound_int", "let t = 0\nt = t + 0.5\nprint(t)\n", "refused"),
+    store("f32", "const f: f32 = 1.5\nlet t = 0.0\nt = f\nprint(kind(t))\n", "f32"),
+    store("f32_int", "const f: f32 = 1.5\nlet t = 0\nt = f\nprint(t)\n", "refused"),
     store("int_only", "let t = 0\nt = t + 1\nprint(kind(t))\n", "i32"),
-    store("read_before", "let t = 0\nprint(t)\nt = 2.5\nprint(t)\nprint(kind(t))\n", "0\n2.5\nf64"),
-    store("loop", "let t = 3\nconst xs: f64[] = [0.25, 0.5]\nfor x in xs { t = t + x }\nprint(t)\nprint(kind(t))\n", "3.75\nf64"),
-    store("i64_literal", "let t = 9000000000\nt = 0.5\nprint(kind(t))\n", "f64"),
-    store("param", "function f(x: f32) {\n  let t = 0\n  t = x\n  print(kind(t))\n}\nf(1.5)\n", "f32"),
+    store("read_before", "let t = 0.0\nprint(t)\nt = 2.5\nprint(t)\nprint(kind(t))\n", "0\n2.5\nf64"),
+    store("loop", "let t = 3.0\nconst xs: f64[] = [0.25, 0.5]\nfor x in xs { t = t + x }\nprint(t)\nprint(kind(t))\n", "3.75\nf64"),
+    store("i64_literal", "let t = 9000000000\nt = 0.5\nprint(t)\n", "refused"),
+    store("param", "function f(x: f32) {\n  let t = 0.0\n  t = x\n  print(kind(t))\n}\nf(1.5)\n", "f32"),
     // D16490: a float literal beside `t` adopts its `f32`, and a float-literal `let` stored only `f32` is `f32`
-    store("f32_then_literal", "const f: f32 = 1.5\nlet t = 0\nt = f\nt = t - 0.1\nprint(t)\nprint(kind(t))\n", "1.399999976158142\nf32"),
-    store("f32_then_compound", "const f: f32 = 1.5\nlet t = 0\nt = f\nt -= 0.25\nprint(kind(t))\n", "f32"),
+    store("f32_then_literal", "const f: f32 = 1.5\nlet t = 0.0\nt = f\nt = t - 0.1\nprint(t)\nprint(kind(t))\n", "1.399999976158142\nf32"),
+    store("f32_then_compound", "const f: f32 = 1.5\nlet t = 0.0\nt = f\nt -= 0.25\nprint(kind(t))\n", "f32"),
     store("float_init_f32", "const f: f32 = 1.5\nlet t = 0.0\nt = f\nprint(t - 0.1)\nprint(kind(t))\n", "1.399999976158142\nf32"),
     dest("witness", SEL + "const k: (x: f64) => f64 = sel(gid)\nprint(k(1.5))\n", "1.5"),
     dest("string", SEL + 'const k: (x: string) => string = sel(gid)\nprint(k("ab"))\n', "ab"),

@@ -139,12 +139,8 @@ print(f / 2.0) // prints 3.5
 
 ```vl
 let x = 0
-// diverges: D18493
-x = 2.5   // refused: `x` is an integer (from `0`); write `let x = 0.0` to make it a float
+x = 2.5   // refused: `x`: expected i32, got 2.5 — … — `x` is an integer (from `0`); write `let x = 0.0` to make it a float
 ```
-
-> Status: the compiler joins the store into the binding, so `let x = 0; x = 2.5` prints `2.5`
-> (D18493).
 
 > Ruling: owner 2026-12-05 (a binding keeps its kind, refining B′), owner 2026-09-29 (B′ for
 > `let`, C for `const`, "at least for now"), [DECISIONS.md §"A

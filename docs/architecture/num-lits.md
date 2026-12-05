@@ -6,7 +6,8 @@
 
 **Invariant.** A numeric literal or constant tree is evaluated exactly and rounded once, at the
 width of its use, and the three lossless widenings (`i32`→`i64`, `i32`→`f64`, `f32`→`f64`) are
-the only implicit numeric conversions.
+the only implicit numeric conversions; and a literal's kind (integer or float) is its
+spelling's: no use, store or pin changes it.
 
 ## How it works
 
@@ -19,7 +20,11 @@ and edges between bindings that flow into one another. `lbiSolveOne` picks the t
 rows through the literal-binding lattice in `check_num_lits.vl` (`lbiChoose`: the join of the
 typed uses, else the meet of the destinations, else the narrowest type the rows need).
 `lbiApplyPins` writes each solved type back as the declaration's annotation, and the program is
-checked again as if the author had written it.
+checked again as if the author had written it. The literal's spelling fixes the binding's kind;
+its uses choose only its width within that kind. A store of a hole types the binding as that
+hole (`lbiHoleStoreTy`); `lbiApplyHolePin` records the binding's kind with the pin
+(`lbiHolePinInt`), each store into it then records an `OP_INTKIND` demand, and every instance's
+pin is judged against that kind (`binOpDefinedFor`), so no instance makes it a float.
 
 **2. A constant tree's value.** A literal, or an operator tree whose leaves are literals or
 folded constants, is evaluated in exact arithmetic (`const_exact.vl`): integers as arbitrary
@@ -32,7 +37,7 @@ at the width it is read at.
 
 **3. Admission at the destination.** `cexDeliver` asks whether the destination type holds the
 constant exactly: an integer that does not fit, or a float constant at an integer, is refused
-naming the value; a whole float constant delivered to an integer becomes that integer. For
+naming the value, whole or not; only a cast crosses kinds. For
 `f32`, a decimal-point literal is typed `f32` from birth and rounded once at 24 bits; an integer
 literal is admitted only when `f32` holds it exactly (`isF32AdoptingLitExpr`,
 `intLexemeIsExactF32`), so `16777217` is refused rather than silently changed. A float tree
@@ -49,10 +54,14 @@ from the folded literal's text, so no second rounding happens in codegen.
 
 - **Producers** (write the fact): `compiler/check_num_lit_state.vl:lbiSolveOne` and
   `compiler/check_num_lit_state.vl:lbiApplyPins` (a binding's type),
+  `compiler/check_num_lit_state.vl:lbiApplyHolePin` (a hole-pinned binding's kind, `lbiHolePinInt`),
   `compiler/check_fit_rules.vl:cexTryFold` (a tree's folded value),
   `compiler/check_fit_rules.vl:cexDeliver` (admission at a width).
 - **Readers** (consume it): the assignability and call checks through
-  `compiler/check_ty_relate.vl:numWidens`; the emitter's literal writers in
+  `compiler/check_ty_relate.vl:numWidens`; the store hook
+  `compiler/check_assignable.vl:intKindStoreDemand` and its judge
+  `compiler/check_relate_core.vl:binOpDefinedFor` (`OP_INTKIND`), whose refusal
+  `compiler/check_demands.vl` words through `compiler/check_num_lits.vl:intKindNote`; the emitter's literal writers in
   `compiler/emit_bignum.vl`; the oracle, which reads the solved adoptions as a checker-sourced
   fact (see [`oracle`](oracle.md)).
 
@@ -61,7 +70,7 @@ from the folded literal's text, so no second rounding happens in codegen.
 - `compiler/const_exact.vl:cexOfLexeme`: the exact value of one literal lexeme.
 - `compiler/check_num_lit_state.vl:cexEvalAt`: the exact value of a constant tree.
 - `compiler/check_fit_rules.vl:cexTryFold`: fold a tree in place, or report its error.
-- `compiler/check_fit_rules.vl:cexDeliver`: refuse or convert a constant at its destination type.
+- `compiler/check_fit_rules.vl:cexDeliver`: refuse a constant its destination type does not hold.
 - `compiler/check_num_lits.vl:lbiChoose`: the lattice rule that types a literal binding from its rows.
 - `compiler/check_num_lits.vl:isF32AdoptingLitExpr`: the one predicate every `f32` literal grant asks.
 - `compiler/check_ty_relate.vl:numWidensName`: the implicit widening lattice.
@@ -82,14 +91,17 @@ from the folded literal's text, so no second rounding happens in codegen.
 ## Prevents by construction
 
 A constant whose printed value depends on the order the compiler folded, rounded and widened it.
+A binding whose numeric kind depends on which stores or instance pins reach it.
 
 ## Status and gaps
 
 Partial: literals and literal-spelled trees meet the invariant; two paths still round a tree at
-the wrong width.
+the wrong width, and one store does not join the width solve.
 
 - A named constant's tree is folded as a double and rounded again at `f32`: the `f32`
   re-evaluation covers literal-spelled trees only, not a tree reached through a `const` name.
+- A whole store of a hole into an integer-literal `let` (`s = x`) takes no part in the width
+  solve, so the binding keeps its literal's default where `s = s + x` widens it.
 - A radix tree's width is fixed when a generic template is checked rather than per instance, so
   an instance at another width reads the template's bit pattern (where `num-lits` meets
   [`inst`](inst/README.md)).

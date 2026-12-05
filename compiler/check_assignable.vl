@@ -242,6 +242,7 @@ import {
   cvNow,
   cvPick,
   noteArgCstrAt,
+  noteBinCstrAt,
   noteBmCstr,
   noteLetCstr,
   noteRetCstr,
@@ -430,11 +431,12 @@ import {
   anyArgIsLitOnly,
   argIsLitOnly,
   argIsNullLit,
-  cexConverted,
   cexFloatUse,
+  lbiHolePinInt,
   nlAsgTgt,
 } from "./check_num_lit_state"
 import {
+  OP_INTKIND,
   cexLitPeel,
   isExactF64IntLitExpr,
   isF32AdoptingLitExpr,
@@ -2421,12 +2423,24 @@ function asgStoredAt(x: i32, dstTy: i32): boolean {
   return lt >= 0 && tySame(lt, dstTy)
 }
 
+// A store into `tgt`, a binding the solve pinned at a hole with an integer-kind literal
+// (`lbiHolePinInt`): each pin keeps the binding an integer, never a float (T2.5).
+function intKindStoreDemand(src: i32, tgt: i32, dstTy: i32) {
+  if tgt < 0 || inferQuiet { return 0 }
+  const t = parenPeelIx(tgt)
+  if t < 0 || t >= P.nodes.length || !(nodeAt(t) is Ident) { return 0 }
+  const d = identDeclOf(t)
+  if !(lbiHolePinInt[d] ?? false) { return 0 }
+  return noteBinCstrAt(dstTy, OP_INTKIND, dstTy, src, d)
+}
+
 function assignableExprIn(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   recordCopySafe(srcExpr, srcTy, dstTy)
   if narConvListDelivery(srcExpr, srcTy, dstTy) > 0 { return true }
   narHoleListDeliveryNote(srcExpr, srcTy, dstTy, cstrOwnerTop())
   if freshMapAtDstStorage(srcExpr, srcTy, dstTy) { return true }
   lbiNoteDelivery(srcExpr, dstTy, nlAsgTgt)
+  intKindStoreDemand(srcExpr, nlAsgTgt, dstTy)
   nolNoteDelivery(srcExpr, dstTy)
   if fsbName.length > 0 && !inferQuiet && srcExpr >= 0 {
     fsbNoteFnDelivery(srcExpr, dstTy)
@@ -2830,8 +2844,6 @@ function assignableArrLitElems(
 ): boolean {
   let i = 0
   let ok = true
-  const cexWas = cexConverted
-  cexConverted = false
   while i < e.arrElems.length {
     const sp = nodeAt(e.arrElems[i])
     if sp is Spread {
@@ -2852,10 +2864,6 @@ function assignableArrLitElems(
     }
     i = i + 1
   }
-  // A whole float constant an element became is an integer, so the list is built at the
-  // destination's element type.
-  const cexElem = cexConverted
-  cexConverted = cexWas || cexElem
   // Context adoption (atom lists): a literal array accepted by a literal-union element target
   // is that atom list (`const ks: VK[] = ["aa", "bb"]`), so the destination array type is
   // recorded on the literal node and the emitter classifies it as the i32 atom-id list. The
@@ -2867,7 +2875,6 @@ function assignableArrLitElems(
       || tyIsNicheNulScalarElem(tyElemOf(d))
       || arrLitJoinUnionElem(srcExpr, dtix)
       || arrLitSoftenedUnionElem(srcExpr, dtix)
-      || cexElem
       || f32ElemsAdoptedOver(srcExpr, tyElemOf(d)))
   ) {
     if srcExpr < nodeTyIx.length { nodeTySet(srcExpr, dtix) }
