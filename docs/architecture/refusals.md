@@ -56,7 +56,7 @@ refusal is raised only by the check that keeps its result.
 - `compiler/check_relate_core.vl:tErr`: raise a checker diagnostic at a node.
 - `compiler/check_relate_core.vl:tErrCodedData`: the same with a stable code and payload.
 - `compiler/check_types.vl:TyErr`: the error type a failed judgement leaves.
-- `compiler/check_mismatch_notes.vl:letAssignMsg`: the shared assignment-mismatch sentence.
+- `compiler/check_mismatch.vl:explainMismatch`: the one type-mismatch sentence, at every position a value meets a typed slot.
 - `compiler/emit_bytes.vl:emitFail`: the emitter's non-halting floor.
 - `compiler/ir_build.vl:irBMiss`: the IR builder's decline.
 - `compiler/emit_sections.vl:emitProgram`: fails the compile if any refusal was recorded.
