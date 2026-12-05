@@ -38,7 +38,8 @@ operators are specified in [expressions.md](expressions.md).
 
 <a id="t1-3"></a>**T1.3** `u8` is a storage type. It may be a list element (`u8[]`) or a field of a `flat`
 record. It may not be the type of a local, parameter, return, ordinary field, map value or
-generic argument; those are values, and a byte read as a value is `i32`. A literal stored
+generic argument; those are values, and a byte read as a value is `i32`. It exists so a list
+or flat record of bytes takes one byte per element. A literal stored
 to a `u8` element must be in `0..255`. A computed value stores its low 8 bits.
 
 ```vl
@@ -607,12 +608,62 @@ const t: Tree = { v: 1, left: { v: 2, left: null, right: null }, right: null }
 print(t.left?.v ?? 0)   // prints 2
 ```
 
-<a id="t4-8"></a>**T4.8** `flat type P = { … }` declares a flat record. A flat record's field order is part
-of its type, and it may have `u8` fields ([T1.3](#t1-3)).
+<a id="t4-8"></a>**T4.8** `flat type P = { … }` declares a flat record: a record with a declared byte layout.
+It is for data whose bytes must match a format outside the program (a file or wire format, a
+buffer shared with the host, another runtime's structs), or to keep many records in one byte
+buffer ([std.md §STD3.3](std.md#std3-3)), addressed by `P.size` and `P.f` offsets, with no
+per-record allocation.
+
+Each field's offset is the sum of the declared widths before it, in declaration order. No byte is
+inserted, so there is no padding or alignment. The size is the total, and a nested flat field is
+inlined at its own size. `P.size` is the size in bytes and `P.f` is field `f`'s offset, both `i32`.
 
 ```vl
-flat type P = { x: f32, y: f32, b: u8 }
+flat type TValue = { value: i64, tt: i32, pad: i32 }
+flat type Odd = { a: i32, b: i64, c: u8 }
+print(TValue.size)   // prints 16
+print(TValue.tt)     // prints 8
+print(Odd.b)         // prints 4
+print(Odd.size)      // prints 13
 ```
+
+A buffer row is read and written field by field at those offsets. No operation moves a whole flat
+record into or out of a buffer.
+
+```vl
+import { Buffer, storeI32, loadI32 } from "std:buffer"
+flat type TValue = { value: i64, tt: i32, pad: i32 }
+const rows = Buffer(100 * TValue.size)
+storeI32(rows, 3 * TValue.size + TValue.tt, 7)
+print(loadI32(rows, 56))   // prints 7
+```
+
+A field is `i32`, `i64`, `f32`, `f64`, a storage width (`u8`, `i8`, `u16`, `i16`, [T1.3](#t1-3)), a
+newtype over one of those, or another flat type. A `boolean`, a reference, a type parameter and a
+field named `size` are refused. A flat type may be declared wherever a `type` may.
+
+```vl
+flat type B = { ok: boolean }   // refused: `boolean` has no declared byte width
+```
+
+Otherwise a flat record is an ordinary record type ([T4.1](#t4-1)): its values are records, shared
+as any record is, and a field-permuted twin is assignable to it. Only the layout constants differ.
+
+```vl
+flat type P = { x: i32, y: i32 }
+flat type Q = { y: i32, x: i32 }
+const q: Q = { y: 1, x: 2 }
+const p: P = q
+print(p.x)   // prints 2
+print(P.x)   // prints 0
+print(Q.x)   // prints 4
+```
+
+> Source: `docs/internals/flat-records-design.md` §2 (no implicit padding), §4 (`flat` adds
+> validation and constants and subtracts nothing) and §5 (`P.size`, `P.f`); and
+> [DECISIONS.md §"Types & semantics"](../../DECISIONS.md#types--semantics), the bullet "Structural identity ignores FIELD ORDER —
+> except for flat types" (owner 2026-08-19), read by the coordinator 2026-12-05 as an
+> exception for the layout, not for type identity.
 
 ## <a id="t5"></a>T5. Nullability
 
@@ -684,7 +735,7 @@ const xs = []
 print(xs.length)   // prints 0
 ```
 
-> Ruling: [[DECISIONS.md §"A collection whose element nothing writes fits every `is T[]`"](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)
+> Ruling: [[[[[DECISIONS.md §"A collection whose element nothing writes fits every `is T[]`"](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)](../../DECISIONS.md#a-collection-whose-element-nothing-writes-fits-every-is-t-a-write-through-a-narrowing-pins-it-2026-11-14--d16047)
 > (D16047) and §"An empty list nothing writes answers `is` by an open mark" (coordinator,
 > 2026-12-04, D18397).
 
@@ -693,7 +744,9 @@ print(xs.length)   // prints 0
 
 <a id="t6-2"></a>**T6.2** A list is a shared reference and is invariant. `S[]` is not a `T[]` even when
 every `S` is a `T`, because a write through the `T[]` could store a `T` that is not an `S`.
-`readonly T[]` is a read-only view of a list. A `readonly` list is covariant: an `S[]` may
+`readonly T[]` is a read-only view of a list. It exists so a function that only reads a list can
+accept lists of every element type that converts to its own, and its caller knows the list is not
+written. A `readonly` list is covariant: an `S[]` may
 be delivered where `readonly T[]` is expected when an `S` converts to a `T`. Converting
 the list itself needs a copy, such as `.map`.
 
@@ -746,8 +799,8 @@ print(m["z"] ?? -1)   // prints -1
 for k, v in m { print(k + "=" + "\{v}") }   // prints a=1, then b=2
 ```
 
-> Ruling: owner 2026-09-25 (Q1), [[DECISIONS.md §"`{[K]: V}` and `T[]` are concrete types;
-> `Set<T>` is a distinct type"](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25); owner 2026-09-24, [DECISIONS.md §"Deleting from a map while
+> Ruling: owner 2026-09-25 (Q1), [[[[[DECISIONS.md §"`{[K]: V}` and `T[]` are concrete types;
+> `Set<T>` is a distinct type"](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25)](../../DECISIONS.md#k-v-and-t-are-concrete-types-sett-is-a-distinct-type-owner-rulings-q1-and-q2-2026-09-25); owner 2026-09-24, [DECISIONS.md §"Deleting from a map while
 > walking it is defined, and behaves like JS `Map`"](../../DECISIONS.md#deleting-from-a-map-while-walking-it-is-defined-and-behaves-like-js-map-owner-ruling-2026-09-24--d2315).
 
 <a id="t7-2"></a>**T7.2** `Set<T>` is a distinct type with `add`, `has` and `delete`. It is not a map to
@@ -936,7 +989,8 @@ type Point   // refused: A type alias requires a body
 
 <a id="t10-2"></a>**T10.2** `type N = new B` makes a nominal type with `B`'s representation. A value crosses
 between `N` and `B`, or between two nominal types, only through `as`. An operator does not
-mix two different nominal types. A literal is admitted directly.
+mix two different nominal types. It exists to keep apart values that share a representation but
+not a meaning, such as an id and a count, at no run-time cost. A literal is admitted directly.
 
 ```vl
 type Meters = new f64

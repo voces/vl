@@ -890,9 +890,12 @@ _(Consolidated from ROADMAP.md, 2026-06-05.)_
   property was EMERGENT — it fell out of matching each queried field by name — rather than
   stated, which is why the sort is now deliberate and commented as the rule it enforces.
   **The exception is FLAT types, where field order IS the byte layout**, so a permuted twin
-  is a different layout and must not dedup. *(Open: confirm "flat" means the buffer/view
-  family, and pin a fixture proving a flat type does not dedup with a field-permuted twin —
-  nothing enforces the exception today.)*
+  is a different layout and must not dedup. **Reading (coordinator, 2026-12-05; the owner may
+  overrule it):** the exception holds for the LAYOUT, not for type identity. A flat type's
+  layout constants (`P.size`, `P.f`) follow declaration order, so a permuted twin has other
+  constants; its values are ordinary records, and a permuted twin is assignable to it
+  (`docs/internals/flat-records-design.md` §4: `flat` adds validation and constants and
+  subtracts nothing; spec types.md T4.8).
 
 - **A declared alias and its inline spelling are the SAME TYPE; the DIAGNOSTIC shows the
   LOCAL spelling** (owner ruling 2026-08-19). `type A = {v: i32}` and a bare `{v: i32}`

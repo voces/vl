@@ -336,7 +336,8 @@ to the nearest value and cannot fail. A cast to an integer type is exact or fail
 succeeds only when the value is a whole number in the target's range. A cast to a wider
 integer type cannot fail.
 
-<a id="e8-2"></a>**E8.2** The suffix chooses what a failed cast does.
+<a id="e8-2"></a>**E8.2** The suffix chooses what a failed cast does: `as!` where a failure is a bug, `as?`
+where the caller tests the result, and a bare `as` to hand the failure to the caller.
 
 | spelling | type | on failure |
 | --- | --- | --- |
@@ -395,7 +396,8 @@ print(200 as! u8)  // prints 200
 > byte-sized domain"](../../DECISIONS.md#x-as-u8-is-the-i64--i32-narrowing-with-a-byte-sized-domain-owner-2026-09-04).
 
 <a id="e8-4"></a>**E8.4** `x as% T` converts between integer widths by keeping the target's low bits. It
-cannot fail. A float operand is refused.
+cannot fail. It exists for bit-level code, such as hashing or packing a format, where the low
+bits are the intended result. A float operand is refused.
 
 ```vl
 print(0xb81a1aaa as% i32)   // prints -1206248790

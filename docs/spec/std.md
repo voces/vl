@@ -148,7 +148,7 @@ marked *(type)* is a type; *(re)* means the module re-exports it from the module
 | `std:array` | list helpers, generic in the element type | `filled`, `indexOf`, `lastIndexOf`, `includes`, `count`, `reduce`, `reverse`, `mapIndexed`, `extend`, `concat`, `sort`, `sorted` |
 | `std:atomic` | indivisible i32 reads, writes and waits on a `Buf`, for instances sharing one memory | `atomicLoadI32`, `atomicStoreI32`, `atomicAddI32`, `atomicSubI32`, `atomicAndI32`, `atomicOrI32`, `atomicExchangeI32`, `atomicCompareExchangeI32`, `atomicWaitI32`, `atomicNotify` |
 | `std:base64` | RFC 4648 base64, standard alphabet, padded | `Base64Error` *(type)*, `encodeBase64`, `decodeBase64` |
-| `std:buffer` | raw bytes in linear memory | `Buf`, `F32View`, `I32View`, `U8View`, `U16View`, `F32Base`, `I32Base`, `U8Base`, `U16Base` *(types)*; `Buffer`, `bufferMark`, `bufferRelease`; `loadI8`, `loadU8`, `loadI16`, `loadU16`, `loadI32`, `loadI64`, `loadF32`, `loadF64`; `store8`, `store16`, `storeI32`, `storeI64`, `storeF32`, `storeF64`; `fill`, `copyFrom`, `storeBytes`, `loadBytes`, `window`; `f32view`, `i32view`, `u8view`, `u16view`, `getF32`, `setF32`, `getI32`, `setI32`, `getU8`, `setU8`, `getU16`, `setU16`, `byteAddrF32`, `byteAddrI32`, `byteAddrU8`, `byteAddrU16`, `f32base`, `i32base`, `u8base`, `u16base`, `getF32At`, `setF32At`, `getI32At`, `setI32At`, `getU8At`, `setU8At`, `getU16At`, `setU16At` |
+| `std:buffer` | byte buffers ([STD3.3](#std3-3)) | `Buf`, `F32View`, `I32View`, `U8View`, `U16View`, `F32Base`, `I32Base`, `U8Base`, `U16Base` *(types)*; `Buffer`, `bufferMark`, `bufferRelease`; `loadI8`, `loadU8`, `loadI16`, `loadU16`, `loadI32`, `loadI64`, `loadF32`, `loadF64`; `store8`, `store16`, `storeI32`, `storeI64`, `storeF32`, `storeF64`; `fill`, `copyFrom`, `storeBytes`, `loadBytes`, `window`; `f32view`, `i32view`, `u8view`, `u16view`, `getF32`, `setF32`, `getI32`, `setI32`, `getU8`, `setU8`, `getU16`, `setU16`, `byteAddrF32`, `byteAddrI32`, `byteAddrU8`, `byteAddrU16`, `f32base`, `i32base`, `u8base`, `u16base`, `getF32At`, `setF32At`, `getI32At`, `setI32At`, `getU8At`, `setU8At`, `getU16At`, `setU16At` |
 | `std:bytes` | a zeroed `u8[]`, integers read out of one, and hex text | `HexError` *(type)*; `zeroBytes`, `u16le`, `u16be`, `i16le`, `i16be`, `i32le`, `i32be`, `i64le`, `i64be`; `encodeHex`, `decodeHex`, `encodeHexI32`, `encodeHexI64` |
 | `std:date` | instants, durations and civil dates, UTC conversion and ISO 8601 text | `Instant`, `Duration` *(i64 nanosecond brands)*, `PlainDate`, `PlainTime`, `PlainDateTime`, `DateError` *(types)*; `plus`, `minus`, `since`, `instantFromEpochMillis`, `epochMillis`, `durationFromMillis`, `totalMillis`, `toPlainDateTimeUtc`, `toInstantUtc`, `toIso`, `toIsoUtc`, `parsePlainDate`, `parseInstant` |
 | `std:env` | the environment the program started with | `getEnv`; `EILSEQ`, `EINVAL`, `IoError`, `errnoName` *(re, std:fs)* |
@@ -195,3 +195,10 @@ print(split("a b", " ").length)   // prints 2
 > Open question (Q15): whether std keeps two spellings of one operation: `std:fmt`'s
 > `padLeft` beside `std:str`'s `padStart`, and `std:fmt`'s re-exports of `split`, `join`
 > and `repeat` from `std:str`.
+
+<a id="std3-3"></a>**STD3.3** A byte buffer (`std:buffer`'s `Buf`) is a run of bytes of a fixed length that a
+program reads and writes by byte offset, as integers and floats of stated widths. The host may
+read and write the same bytes. A buffer holds bytes, not values: what a range of it means is up to
+the program, which may describe it with a flat record ([types.md §T4.8](types.md#t4-8)).
+
+> Source: the `std:buffer` module header.

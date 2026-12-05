@@ -129,13 +129,12 @@ is correct) and `driver.vl:1032`'s keyword classifier (an LSP highlighting set; 
 highlighted as an identifier, exactly as `new` is — a cosmetic gap shared with the shipped
 precedent, filed not fixed).
 
-### Scope: top-level declarations only
+### Scope: wherever a `type` may be declared
 
-A `flat type` inside a function body is not measured — but neither is a plain `type`. VL's
-declaration pass walks the top-level statement list only, so a nested `type Inside = { … }`
-is `unknown type 'Inside'` on master too. Verified against master's own compiler, both
-spellings. This is inherited scope, not a limitation of `flat`, and widening it is a change
-to where declarations register, not to this feature.
+This section used to say top-level only, because the declaration pass then walked only the
+top-level statements. Declarations in a function body now register, and a `flat type` there is
+measured like one at the top (sizes, offsets and nested inlining checked 2026-12-05; spec
+types.md T4.8).
 
 ### `flat` requires a record body
 

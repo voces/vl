@@ -61,6 +61,10 @@ rule. The status line records the gap and does not relax the rule.
 `Open question:` and states what the compiler does today. The question is collected in
 [OPEN-QUESTIONS.md](OPEN-QUESTIONS.md) with options and a recommendation. The spec does not answer it.
 
+**Purpose.** A construct whose reason to exist is not evident from its meaning gets one sentence
+saying what it is for ("It exists for …"). The sentence is one line of intent, never a design
+argument; the design lives in DECISIONS.md.
+
 **Rule ids and links.** A rule's id (`T4.6`) is stable, and so is its anchor
 (`types.md#t4-6`), which every rule and section carries. Every
 cross-reference is a link: a rule id, a chapter name, and a DECISIONS.md section citation where the
