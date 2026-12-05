@@ -1124,7 +1124,7 @@ only cross-host variance is IEEE-754 itself.
   `k < 2^50` with their ±1-ulp neighbours, and specials; graded by mpmath, since ported to
   `trig-grade.vl`, which reproduces that grading byte for byte). Max error:
   `sinF64` 0.772 ulp, `cosF64` 0.761 ulp, `sinF32`/`cosF32` 0.5014 ulp, against a published
-  bound of 1 ulp. `scripts/std-math/trig-f32-exhaustive.vl` runs all 2,139,095,040
+  bound of 1 ulp. `scripts/std-math/trig-f32-exhaustive.vl` (removed in #11801; in git history) runs all 2,139,095,040
   non-negative finite f32 against the f64 pair (~150 s at `-O3`): worst 0.50148 ulp for both,
   and 396,590 (`sinF32`) / 408,475 (`cosF32`) results, ~0.02%, are not the correctly rounded
   f32, so the f32 bound is exhaustive rather than sampled.
@@ -1194,7 +1194,7 @@ only cross-host variance is IEEE-754 itself.
   within 1e-9 of 1 and `|y|` up to 1e12, every small integer power, and every pair of 39
   edge values). Max error: `expF64` 0.5265 ulp, `logF64` 0.5000, `powF64` 0.5284 (0.5043 in
   the subnormals); `expF32`/`logF32`/`powF32` 0.5000. Every edge case matched, every exact
-  power exact. `scripts/std-math/math-f32-exhaustive.vl` runs every f32 `expF32` and
+  power exact. `scripts/std-math/math-f32-exhaustive.vl` (removed in #11801; in git history) runs every f32 `expF32` and
   `logF32` compute (~4.3e9; ~12 min with the arc functions, at `-O3`): worst 0.5000024 ulp for `expF32`, 0.5 for
   `logF32`; 218 and 2 results differ from the f64 function rounded to f32.
 - **Determinism.** The grid's transcript is byte-identical between wasmtime and V8 at `-O0`
