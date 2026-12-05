@@ -12,12 +12,12 @@
 // row's command runs under `timeout 600 sh -c`; `mktemp` and `rm` stand in
 // for the directory operations `std:fs` lacks (a `dogfood:` row in ROADMAP.md).
 
-import { IoError, listDir, readFile, readTextFile, writeTextFile } from "std:fs"
+import { IoError, readTextFile, writeTextFile } from "std:fs"
 import { exit, runProgram } from "std:process"
 import { programArgs } from "std:args"
 import { Utf8Error, decodeUtf8Lossy } from "std:utf8"
 import { parseF64, toFixed, toString } from "std:fmt"
-import { encodeHexI64 } from "std:bytes"
+import {} from "std:bytes"
 import { Json, JsonError, parseJson } from "std:json"
 import {
   endsWith,
@@ -34,11 +34,11 @@ import {
   isDigit,
   jsonStr,
   rstripWs,
-  splitLines,
   stripWs,
   univNl,
   wsLen,
 } from "./lib/common"
+import { recordedIdentity, sourceIdentity } from "./lib/seed-identity"
 
 const SIDECAR = "build/vl-compiler.wasm.src"
 const KINDS = ["shell", "profile-incl", "profile-self", "none"]
@@ -621,75 +621,11 @@ function runShell(cmd: string): string[] {
 
 // ── seed provenance, as `scripts/seed-provenance.vl` computes it ──────────────────────
 
-function fnvFeed(h0: i64, data: u8[]): i64 {
-  let h = h0
-  let i = 0
-  while i < data.length {
-    h = (h ^ (data[i] as i64)) * 1099511628211
-    i = i + 1
-  }
-  return h
-}
-
-type Identity = { hash: string, files: i32 }
-
-// FNV-1a over every `compiler/*.vl` in sorted name order, and how many there were.
-function sourceIdentity(): Identity {
-  const listed = listDir("compiler")
-  if listed is IoError {
-    die("survey-regrade: cannot list compiler/ (" + listed.msg + ")", 1)
-    return { hash: "", files: 0 }
-  }
-  const names: string[] = []
-  for n in listed {
-    if endsWith(n, ".vl") {
-      let at = names.length
-      names.push(n)
-      while at > 0 && names[at - 1] > n {
-        names[at] = names[at - 1]
-        at = at - 1
-      }
-      names[at] = n
-    }
-  }
-  const zero: u8[] = [0]
-  let h: i64 = -3750763034362895579
-  for n in names {
-    const src = readFile("compiler/" + n)
-    if src is IoError {
-      die("survey-regrade: cannot read compiler/\{n} (\{src.msg})", 1)
-      return { hash: "", files: 0 }
-    }
-    h = fnvFeed(h, n.bytes())
-    h = fnvFeed(h, zero)
-    h = fnvFeed(h, toString(src.length).bytes())
-    h = fnvFeed(h, zero)
-    h = fnvFeed(h, src)
-    h = fnvFeed(h, zero)
-  }
-  return { hash: encodeHexI64(h), files: names.length }
-}
-
-// The identity `refresh-compiler.sh` recorded beside the seed, or "" when there is none.
-function recordedIdentity(): string {
-  const t = readTextFile(SIDECAR)
-  if t is IoError { return "" }
-  for raw in splitLines(univNl(t)) {
-    const line = stripWs(raw)
-    if line != "" && !startsWith(line, "#") {
-      let e = 0
-      while e < line.length && wsLen(line, e) == 0 { e = e + 1 }
-      return line.slice(0, e)
-    }
-  }
-  return ""
-}
-
 // Print the seed's provenance and answer an exit code, or 0 to carry on.
 function provenance(moved: i32): i32 {
   const what = "survey-regrade"
-  const have = sourceIdentity()
-  const want = recordedIdentity()
+  const have = sourceIdentity(".", "survey-regrade")
+  const want = recordedIdentity(SIDECAR)
   const n = toString(have.files)
   if want == "" {
     say(
