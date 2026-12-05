@@ -2,8 +2,7 @@
 
 This is the whole procedure for a lane. Read `CLAUDE.md` once for the tree's rules, then this page
 and your brief's step; nothing else up front. The coordinator's side is
-[`coordinator.md`](coordinator.md). Dated pages (`orchestration-reset-*.md`, `merge-queue.md`'s
-R- and Q-lists) are history; where one conflicts with this page, this page wins.
+[`coordinator.md`](coordinator.md).
 
 ## Lane life
 

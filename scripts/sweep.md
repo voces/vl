@@ -204,8 +204,8 @@ eighth and catches nothing deterministically. The day rotation stays as baseline
 Why the label is not routine (coordinator ruling, 2026-12-05, on PERF-6's 24-hour measurement): 78
 of 138 pull request sweeps carried `matrix-full`, and the 70 eight-shard sweeps of compiler PRs
 cost 2,648 runner job-minutes a day under a saturated 20-job cap. Master-gates grades all eight
-shards on master every hour, and a squash that reds it is reverted at once (merge-queue.md,
-"Re-merges and the revert discipline"), so the whole matrix is graded after merge.
+shards on master every hour, and a squash that reds it is reverted at once (coordinator.md,
+"Master CI and the revert discipline"), so the whole matrix is graded after merge.
 
 Another job, `drain-order`, reports and gates nothing, so it runs nightly and on a dispatch, not on a
 pull request. It builds the head compiler with
@@ -242,4 +242,4 @@ workflow made it (coordinator ruling, 2026-12-05).
     member fails and re-queues alone.
 * **Base drift is a chosen price.** A train proves against its base B. Members may land after
   master has moved past B through other merges. Master's push CI and the hourly master-gates are
-  the backstop, under the revert discipline (`docs/internals/merge-queue.md`).
+  the backstop, under the revert discipline (`docs/internals/coordinator.md`).
