@@ -10,8 +10,8 @@
 // cells are graded `$JOBS` at a time (default 6), their modules compiled through the cache
 // at `$VL_DISTILLED_CACHE` (default `~/.cache/vl-distilled`, `off` for none). `--set` records
 // new `named/*.vl` cells in `expected.jsonl` and the baseline in one move. Exit 1 only
-// when a `runs` cell stopped running, a FLOOR-set cell went silent, or under
-// `--verify-fresh` when any cell moved.
+// when a `runs` cell stopped running, a FLOOR-set cell went silent, the baseline records a
+// clause-1 outcome (`SILENT`), or under `--verify-fresh` when any cell moved.
 
 import { exit } from "std:process"
 import { programArgs } from "std:args"
@@ -123,6 +123,33 @@ function isSilent(cls: string): boolean {
   return false
 }
 
+// The cells of `recs` (cell -> class) whose class is clause-1, holdouts aside: a baseline may
+// not accept a wrong value, a trap or an invalid module, so each one blocks until fixed or removed.
+function clause1Cells(
+  recs: Map<string, string>,
+  held: Map<string, string>,
+): string[] {
+  const out: string[] = []
+  for c, cls in recs {
+    if !isSilent(cls) { continue }
+    if (
+      held[HERE + "/cells/" + c + ".vl"] != null
+      || held[HERE + "/named/" + c + ".vl"] != null
+    ) {
+      continue
+    }
+    out.push(c + " (" + cls + ")")
+  }
+  return sortStrings(out)
+}
+
+function sayClause1(bad: string[], what: string) {
+  print(
+    "distilled: CLAUSE-1 \{what} — \{toString(bad.length)} cell(s) record a wrong value, a trap or an invalid module; fix each cell's defect or remove the cell:",
+  )
+  for b in bad { print("      " + b) }
+}
+
 // The named sets that block on loud -> silent as well as on runs -> not-runs, each one whose
 // bar is "never silent": `mono-tyaram` replaced a grid that failed on any invalid module or
 // crash, `d16121-map-of-maps-read-back` and `d18031-written-binding-holder` each hold loud cells a
@@ -174,7 +201,7 @@ function flagArg(args: string[], flag: string, dflt: string): string {
   return dflt
 }
 
-const USAGE = "usage: vl run scripts/silent-sweep/distilled/regress.vl -- <seed.wasm> [--baseline F] [--json OUT]\n           [--write-baseline [--set <named-set>]] [--verify-fresh]\nRun from the checkout root; `$JOBS` chunks at a time (default 6).\nExit 1 only when a cell went `runs` -> not-runs, a floor-set cell went silent,\nor under --verify-fresh when any cell moved; 2 on a usage error or an incomplete corpus index."
+const USAGE = "usage: vl run scripts/silent-sweep/distilled/regress.vl -- <seed.wasm> [--baseline F] [--json OUT]\n           [--write-baseline [--set <named-set>]] [--verify-fresh]\nRun from the checkout root; `$JOBS` chunks at a time (default 6).\nExit 1 only when a cell went `runs` -> not-runs, a floor-set cell went silent,\nthe baseline records a clause-1 outcome, or under --verify-fresh when any cell moved; 2 on a usage error or an incomplete corpus index."
 
 function mainReport(args: string[]): i32 {
   if args.length < 1 {
@@ -217,12 +244,29 @@ function mainReport(args: string[]): i32 {
     return 2
   }
 
+  if !writing {
+    const was: Map<string, string> = Map()
+    for c, b in loadCells(baseline) { was[c] = strField(b, "class") }
+    const bad = clause1Cells(was, holdouts())
+    if bad.length > 0 {
+      sayClause1(bad, "BASELINE (\{baseline})")
+      return 1
+    }
+  }
+
   const g = gradeCorpus(seed, out)
   if g.rc != 0 { return g.rc }
   const now = g.now
   const cells = sortStrings(now.keys())
   writeText(out, lastJson(now, cells))
   if writing {
+    const classes: Map<string, string> = Map()
+    for c in cells { classes[c] = (now[c] ?? { cls: "", msg: "" }).cls }
+    const bad = clause1Cells(classes, holdouts())
+    if bad.length > 0 {
+      sayClause1(bad, "OUTCOME, baseline not written")
+      return 1
+    }
     const recs: Map<string, JsonMap> = Map()
     for c in cells {
       const r = now[c] ?? { cls: "", msg: "" }
