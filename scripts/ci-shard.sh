@@ -93,7 +93,6 @@ vl_getter_codegen_test.ts 3
 vl_perf_tools_test.ts 3
 selfhost_native_release_escape_test.ts 2.9
 selfhost_native_release_melt_test.ts 2.9
-vl_help_test.ts 2.9
 vl_gen_cases_test.ts 2.8
 vl_std_time_test.ts 2.8
 vl_std_base64_test.ts 2.7
