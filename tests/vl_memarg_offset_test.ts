@@ -161,7 +161,7 @@ const bodies = (wat: string): string =>
 
 // PL-061: under the promise, an i64 address `(p + C) as% i32` takes C as its memarg offset the
 // way `p as% i32` with an explicit offset does, and so does an i32 `q + C`. The fold stops at the
-// promise's size: C plus the access's offset has to be below it (DECISIONS.md, "PL-061").
+// promise's size: C plus the access's offset has to be below it (docs/architecture/ir-closed/README.md).
 Deno.test({
   name: "memarg offset: --low-memory-unused[=<bytes>] folds `p + C` below the promised size",
   ignore: !ENABLED,

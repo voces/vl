@@ -81,7 +81,9 @@ emission.
   `compiler/emit_shape_intern.vl:recordHeapOfTy` and `compiler/emit_shape_intern.vl:recordHeapSubOf`
   (heap and subtyping), `compiler/ir.vl:RMakeRec` (construction),
   `compiler/check_ty_relate.vl:fieldStorageEq` (the checker's storage question),
-  `compiler/ir_build.vl:recFreshConvert` (the copy).
+  `compiler/check_emit_queries.vl:nominalRootDeclAt` (the declared record a shape names; it walks
+  `compiler/check_nj_join.vl:rootTypeDeclAts`, the root type declarations indexed per statement
+  list and arena epoch), `compiler/ir_build.vl:recFreshConvert` (the copy).
 
 ## Entry points
 
@@ -124,6 +126,8 @@ invariant.
 - A wider record in a list element or map value position is not lifted into a union arm.
 - Legacy: a fresh record adopted at a destination row is built at a type stamped beside its checked
   type, so some readers see the checked row ([rep](../rep/README.md)); removed by B1b.
+- The admission judgement of step 6 (`recRunPending`) is a decider of its own; the planned
+  [`assign`](../proposals/assign.md) relation takes it over, and this page keeps the layout.
 
 ## Detail
 

@@ -100,7 +100,7 @@ constraint that `serialize<T>` needs, which already ships and blames the call si
 > below carries its ruling at the end of its paragraph; the arguments are left exactly as
 > they were written, because what was adopted is what they said. Applied to
 > `docs/serde-design.md` (header, §Recommendation, §Cycles, OQ-6/OQ-7 amended, OQ-8/9/10/11
-> added), `DECISIONS.md` and the `ROADMAP.md` ledger the same day.
+> added) and the `ROADMAP.md` ledger the same day.
 
 Each is a ruling, not engineering. Recommendation first; the alternative is stated so the
 choice is real.

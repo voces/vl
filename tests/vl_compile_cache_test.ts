@@ -212,7 +212,7 @@ testOpt("an -O hit is byte-identical to its cold build", async () => {
 });
 
 test("TRACE=log appends each line to <cache>/compile/trace.log, and stats counts them", async () => {
-  // The trial week's counts (DECISIONS.md): a log that outlives the session's commands, read by
+  // The trial week's counts (docs/internals/incremental-compilation-design.md): a log that outlives the session's commands, read by
   // scripts/compile-cache-stats.sh. Nothing reaches stderr, so no command's output changes.
   const { tmp, p } = await setup();
   try {

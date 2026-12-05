@@ -1,8 +1,8 @@
 # Unsigned integer types — `u32` and `u64`
 
 **Status: U1–U4 ruled, U5–U14 open, nothing built.** The owner ruled (a) on U1–U3 on
-2026-10-03 and on U4 on 2026-10-04. The rulings are recorded in `DECISIONS.md` §"`u32` and
-`u64` are value types". U1 amends `DECISIONS.md` §"Types & semantics", *"Unsigned integer ops
+2026-10-03 and on U4 on 2026-10-04. The rulings are recorded in
+[spec T1.1](../spec/types.md#t1-1). U1 amends the earlier ruling *"Unsigned integer ops
 are operations, not a `u32` type"*, and `numeric-intrinsics.md` §"Unsigned integer ops:
 operations, not a type". Section 1.4 explains why the question was reopened.
 
@@ -110,12 +110,12 @@ does not need to carry."* Two things have changed since it was written:
 
 1. **The radix ruling (2026-09-30) moved signedness into the use.** A hex literal is a bit pattern
    at its use's width under every operator, so `0xFFFFFFFF % 7` is `-1`. The unsigned reading
-   must be spelled `remU`. `DECISIONS.md` §"Exact constant arithmetic" (around line 9082) records
+   must be spelled `remU`. The exact-constant ruling ([spec E9.1](../spec/expressions.md#e9-1)) records
    it as *"an unsigned reading is spelled `divU`, `remU`, `ltU` or `>>>`"*, and the owner's ruling
    gave the reason as *"mirroring Wasm's `_s`/`_u` instruction pairs (Wasm has no u32/u64
    types)"*. **This proposal amends that sentence rather than contradicting it:** it stays true
    for every `i32`/`i64` use, and gains a second clause — at a `u32`/`u64` use, the plain
-   operators are the unsigned reading. If adopted, the DECISIONS.md entry is edited to say so in
+   operators are the unsigned reading. If adopted, the spec rule is edited to say so in
    the same PR as the type. The bit pattern is the same, but the program now has to choose the
    instruction at every operation instead of once, at the declaration. Section 4 counts how
    often consumers make that choice.

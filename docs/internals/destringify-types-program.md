@@ -2955,7 +2955,7 @@ Full text: [destringify-types-program.md at `b343c1a01a1f`, line 53036](https://
 
 Full text: [destringify-types-program.md at `b343c1a01a1f`, line 53083](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/destringify-types-program.md?plain=1#L53083).
 
-## B202 — censusing DECISIONS instead of renders, and what it leaves
+## B202 — censusing rulings instead of renders, and what it leaves
 
 Full text: [destringify-types-program.md at `b343c1a01a1f`, line 53152](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/destringify-types-program.md?plain=1#L53152).
 

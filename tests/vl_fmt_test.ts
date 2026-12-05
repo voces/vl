@@ -1176,19 +1176,28 @@ Deno.test({
 });
 
 Deno.test({
-  name: "vl-fmt: an else-if chain of single-statement clauses renders one clause per line",
+  name: "vl-fmt: an else-if chain of single-statement clauses keeps one line when written on one, else one clause per line",
   ignore: !ENABLED,
   fn: async () => {
     const dir = await makeTempDir({ prefix: "vl_fmt_" });
     try {
-      // Every clause body is one simple statement → switch-like per-clause layout
-      // (`else` on its own line, which the parser accepts). A clause with a
-      // compound body falls back to the stable block layout.
+      // Every clause body is one simple statement: a chain written on one line that fits stays
+      // on one line (docs/architecture/fmt.md, the width rule); written across lines it takes
+      // the per-clause layout (`else` on its own line, which the parser accepts). A clause with
+      // a compound body falls back to the stable block layout.
+      const one = `${dir}/one.vl`;
+      const chain = "  if rc == 1 { s = 1 } else if rc == 2 { s = 2 } else { s = 3 }\n";
+      await Deno.writeTextFile(one, "function f(rc: i32): i32 {\n  let s = 0\n" + chain + "  s\n}\n");
+      const r1 = await run([one]);
+      if (r1.code !== 0) throw new Error(`fmt failed: ${r1.err}`);
+      if (!r1.out.includes(chain)) {
+        throw new Error(`a one-line chain that fits did not stay one line:\n${r1.out}`);
+      }
       const f = `${dir}/c.vl`;
       const src =
         "function f(rc: i32): i32 {\n" +
         "  let s = 0\n" +
-        "  if rc == 1 { s = 1 } else if rc == 2 { s = 2 } else { s = 3 }\n" +
+        "  if rc == 1 { s = 1 } else if rc == 2 {\n    s = 2\n  } else { s = 3 }\n" +
         "  s\n" +
         "}\n";
       await Deno.writeTextFile(f, src);
@@ -2238,8 +2247,8 @@ Deno.test({
 });
 
 // ── member / call CHAINS are fit-or-break ────────────────────────────────────
-// A leading `.` / `?.` on a new line continues the postfix chain (DECISIONS.md,
-// owner 2026-09-02), which is what finally lets the formatter BREAK one: before
+// A leading `.` / `?.` on a new line continues the postfix chain (spec
+// L4.2), which is what finally lets the formatter BREAK one: before
 // the ruling any broken chain was re-joined by the next `vl fmt`, so the spelling
 // was unusable in a tree `lint-self.sh` runs `fmt --check` over.
 //

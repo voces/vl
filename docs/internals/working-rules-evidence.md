@@ -204,8 +204,8 @@ CI's `checks` job, `--write-baseline` in the SAME PR as the growth it records. I
 **+3%** — shrinkage and small growth print and pass, because the thing being defended is
 *nobody noticed*, not a byte target. **And the deciding reading is the FIXPOINT's**: one
 self-compile off a stale seed is the PREVIOUS compiler's output, so CI takes it on the `seed` job's
-`--prove-fixpoint` output. Rationale and both measurements: DECISIONS.md §"The seed's size is a
-per-landing number".
+`--prove-fixpoint` output. Rationale and both measurements:
+[`docs/architecture/README.md` §6](../architecture/README.md#6-bootstrap-and-the-seed).
 
 **IT IS THE FIRST ORCHESTRATOR SCRIPT WRITTEN IN VL**, so it is compiled by the seed it
 measures and this row now needs the binary and a working seed where the Python needed neither.
@@ -738,7 +738,7 @@ and the too-long message names the budget it applied.
 
 What belongs in a code comment: the CONTRACT (inputs, the sentinel it returns and when, the
 invariant it keeps), the WHY (what breaks without it), and the id where the evidence lives —
-`D<row>`, a `DECISIONS.md` section, a `docs/**.md`. What does not: census counts, probe
+`D<row>`, a spec rule, a `docs/**.md`. What does not: census counts, probe
 outputs, A/B tables, dates, history. **A comment is never re-graded; a row is re-run by every
 gate**, so a number in a comment goes stale in silence. Three wrong fixes on 2026-09-02 came
 from comments that were confidently STALE, not long — a length budget alone would have
@@ -885,7 +885,7 @@ alone) in ~15ms, without running any program.
 
 **And `tests/vl_inventory_refs_test.ts` asks the question none of the above can**: of every
 `D<id>` the tree CITES, which one has NO row? #2405 resolved a conflict in the inventory's
-tail and deleted a row, leaving ten citations standing in `DECISIONS.md`, `ROADMAP.md`,
+tail and deleted a row, leaving ten citations standing in the decision log, `ROADMAP.md`,
 `compiler/check_state.vl` and a test — and every gate was green, because every instrument
 here reads the rows that ARE there. 11,787 citations over 10,827 files in ~230 ms. A row id
 mentioned before its row exists gets an `unfiled: D<id>` marker in the citing file, which

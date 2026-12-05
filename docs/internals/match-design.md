@@ -67,14 +67,14 @@ Phase 2b (now):
 
 Phase 3 (now):
 - **Integer literal** — `0x10 => 14`, `-1 => 99` over an `i32`/`i64` scrutinee, with a MANDATORY
-  `_`. See "An integer scrutinee" below; the ruling is DECISIONS.md §"`match` over an integer
-  scrutinee".
+  `_`. See "An integer scrutinee" below; the rule is
+  [spec S7.5](../spec/statements.md#s7-5).
 
 Phase 3b (now):
 - **Constant** — `MAGIC => …` where `MAGIC` is a `const` with a literal value, over any scrutinee
   a literal arm takes: compared by value, with the literal arm's duplicate, exhaustiveness and
   `br_table` treatment. A bare name that is neither a type nor such a constant is an error. The
-  ruling and its edges are DECISIONS.md §"A `const` with a literal value is a `match` arm".
+  rule and its edges are [spec S7.6](../spec/statements.md#s7-6).
 
 Deferred (follow-ups, captured here so we don't reinvent them):
 - **Guards** — `pat if cond => …` (`when`-style). Keep `if`-conditions OUT of the pattern grammar
@@ -319,8 +319,8 @@ Arm bodies, the statement/expression forms and the value join are `match`'s exis
 `null` gives the whole thing `T | null` (D1086). A duplicate literal and an arm after the `_`
 are compile errors. Not admitted: `string`/`boolean`/float scrutinees, a numeric literal UNION
 (`type N = 0 | 1 | 2` — its arms would need a literal `is`, which has no rep), and range
-patterns. The full ruling, including why each of those is out, is DECISIONS.md §"`match` over
-an integer scrutinee".
+patterns. The full rule, including why each of those is out, is
+[spec S7.5](../spec/statements.md#s7-5).
 
 **An UN-ANNOTATED scrutinee works, and costs no annotation the if-chain twin does not.**
 `function len(id) { match id { 0x10 => 14, _ => -1 } }` runs. A hole names no vocabulary, so

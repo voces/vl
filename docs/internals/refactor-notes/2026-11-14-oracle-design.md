@@ -26,7 +26,7 @@ question.
   and `Math.imul`. An i64 is a `bigint` wrapped with `BigInt.asIntN(64, …)`. An f64 is a
   number, an f32 is `Math.fround`, and a constant is an exact `bigint`, or an exact rational
   for a float constant, rounded once at its use (E9.1). JS `Number#toString` is the shortest
-  round-trip rendering both hosts print (DECISIONS §print renders host-side).
+  round-trip rendering both hosts print.
 * **Its own parser.** The oracle's lexer and parser (`syntax.ts`) are written from
   `docs/spec/`, not from `compiler/parser.vl`. Reusing the compiler's parser would have been
   acceptable, but it is reachable only through the seed, and a parser of its own is about
@@ -75,20 +75,20 @@ today, except those marked as bugs.
 
 | question | answer | source |
 | --- | --- | --- |
-| integer overflow | wraps; `MIN / -1` and division by zero trap | E2.3, T1.2; DECISIONS §"Integer overflow wraps by default" |
+| integer overflow | wraps; `MIN / -1` and division by zero trap | E2.3, T1.2 |
 | `/` and `%` | `/` truncates toward zero, `%` takes the dividend's sign; float `%` is fmod | E2.3, E2.5 |
 | shift counts | masked to the width at run time, a constant count `< width` | E6.2 |
 | numeric widening | i32→i64, i32→f64, f32→f64 at deliveries and in mixed arithmetic; nothing else | E2.2, T2.6 |
-| constant arithmetic | exact, one rounding at the use; `0.1 + 0.2` prints `0.3` | E9.1; DECISIONS §"Exact constant arithmetic" |
-| a constant's type | from its context, else the T2.1/T2.2 default; a cast gives its operand no context, so `1.00000017881393432617187 as f32` rounds through f64 (coordinator ruling 2026-11-30, DECISIONS.md) | T2.1–T2.4 |
-| a constant tree at an i64 destination | the tree computes at 64 bits and its i32 peer widens | DECISIONS D3043 (§"A negation chain … is a literal tree") |
+| constant arithmetic | exact, one rounding at the use; `0.1 + 0.2` prints `0.3` | E9.1 |
+| a constant's type | from its context, else the T2.1/T2.2 default; a cast gives its operand no context, so `1.00000017881393432617187 as f32` rounds through f64 (coordinator ruling 2026-11-30) | T2.1–T2.4 |
+| a constant tree at an i64 destination | the tree computes at 64 bits and its i32 peer widens | D3043 |
 | radix literals | a bit pattern at the use's width; a pattern over 32 bits is i64 | T2.3, E9.1 |
 | a constant at a one-member join | adapts to the other side, or the join widens | T3.6 |
 | evaluation order | source order for operands, arguments, elements and fields | E10.1 (D1510) |
 | `&&` and `||` | short-circuit; no truthiness | E4.1, E4.2 |
 | a compound assignment's target | its object and index are evaluated once | E7.2 |
 | string comparison and length | compare by code point; `length` and `s[i]` count UTF-8 bytes | E3.3; `print("é".length)` prints 2 |
-| float printing and equality | shortest round-trip, `Infinity`, `NaN`, `0` for both zeros; NaN ≠ NaN | DECISIONS §print; E3.2 |
+| float printing and equality | shortest round-trip, `Infinity`, `NaN`, `0` for both zeros; NaN ≠ NaN | E3.2 |
 | casts | `as` exact-or-null-out, `as?` null, `as!` trap, `as%` low bits, a float target rounds | E8.1–E8.5 |
 | `is` on records | exact field set; extra fields do not fit | OPEN-QUESTIONS Q2, today's behaviour (b) |
 | map iteration | insertion order, live under deletion | T7.1 |
@@ -118,7 +118,7 @@ them yields a verdict until it is ruled.
    The compiler accepts a body whose return type admits `null` and has no `return`, and the
    result is `null`. The D912/D918 rows depend on that.
 6. **A map's `.length`.** The compiler accepts it, but T7 names no count.
-7. **A stale DECISIONS sentence.** D3043's entry says `print(-(-2147483648))` "still wraps at
+7. **A stale ruling sentence.** D3043's entry says `print(-(-2147483648))` "still wraps at
    i32". Both E9.1 and the compiler print 2147483648.
 
 ## (d) Integration

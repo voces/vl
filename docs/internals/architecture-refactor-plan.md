@@ -1142,7 +1142,7 @@ One bullet per step or PR, oldest first. Append at the end of a lane's log; do n
     - 1 DESIGN moved.
   - Moved, DESIGN:
     - `asgTargetIsPlace` (check_operators.vl) refuses an assignment or prefix `++`/`--` whose target is not a variable, field or element (D2689, D3052, D3483).
-    - `voidStoreCheck` (check_relate_core.vl) refuses a written `void` list element, map key or map value (D4052). The rule is DECISIONS.md §"`void` is a real type" (d).
+    - `voidStoreCheck` (check_relate_core.vl) refuses a written `void` list element, map key or map value (D4052). The rule is [spec T1.4](../spec/types.md#t1-4).
     - Each was a loud emit reject, and is now a loud check reject.
   - Filed, CAPABILITY: D12450-D12466. These are 17 sites with no open row. Each witness was re-run verbatim, and each row names a running neighbour. Filed, UNDECIDED: D12467. A written top-level `i32 | void` parameter is check-clean, and ruling (d) does not cover it.
   - Residue, not done:
@@ -1162,7 +1162,7 @@ One bullet per step or PR, oldest first. Append at the end of a lane's log; do n
     - A nested read off a type-variable-rooted derivation, at a place no narrowing touches, is re-asked at each pin (D1433, D3437). A bare-name object is declined, because its `else` remainder keeps no fact.
     - A call through a binding whose writes all reach functions re-asks each one's parked casts (D3691).
     - `T.size` with `T` named by no parameter cannot be inferred (`emit_mono.vl` 9184's site; probe `flat-layout-const-unbound-type-param` removed).
-    - A written `T | void` parameter, binding, field or result is refused, pointing to `T | null` (D12467, owner ruling; DECISIONS.md §"`void` is a real type" (d)).
+    - A written `T | void` parameter, binding, field or result is refused, pointing to `T | null` (D12467, owner ruling; [spec T1.4](../spec/types.md#t1-4)).
   - D10893 and D12471: a lambda judged at one generic's call bound every same-named type parameter of another (`holeBindsOnly`, D12471, filed closed). With that fixed, D10893 runs: a call of `xs[k]` through a constant list whose element `k` is a module-scope generic is typed through that element (`constListFnElemTy`). D10892, D10894 and D10895 run too. Filed open: D12472 (two elements each called with a lambda, one at two instances), D12473 (a literal-discriminant `==` on a member path, not narrowed at emit).
   - Held at emit as floors: `emit_mono.vl` 9197 and 9207 (a flat generic row's phantom `T`, which only the monomorphizer binds; the disagreement is filed as D12470, clause 1) and `emit_sections.vl` 10209 (the `memory` export depends on `--import-memory` and emit's `memUsed`).
   - Results against master `59cb5d9c1`:

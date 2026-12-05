@@ -1,4 +1,4 @@
-// `-O` INLINES LEAF HELPERS (plumb PL-027; DECISIONS.md, "`-O` inlines leaf helpers").
+// `-O` INLINES LEAF HELPERS (plumb PL-027; `docs/internals/optimizer-in-vl.md`).
 //
 // Binaryen's `-O` inlines a multi-caller function only at size 2 or less, so a helper like
 // `rg(i) = __load_i64__(CTX + i * 8)` stayed a call at every use — thousands per plumb unit,
@@ -9,7 +9,7 @@
 // The CONTROL runs a bare binaryen `-O` and must find the calls kept: otherwise a fixture
 // binaryen would inline anyway passes whether or not the host passes the size.
 //
-// The second test is plumb PL-053's shape (DECISIONS.md, "`-O` inlines a fast path"): a
+// The second test is plumb PL-053's shape (`docs/internals/optimizer-in-vl.md`): a
 // NaN-exact float helper, an operation plus a branch to an out-of-line `nan32`, is inlined at
 // `-O`, and every result keeps the exact NaN bits the unoptimized module prints.
 //

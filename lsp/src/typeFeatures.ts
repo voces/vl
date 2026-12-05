@@ -1382,7 +1382,7 @@ export const memberCompletionsFromWasm = (
 // the flat record) are contextual keywords the earlier list never had; both are
 // measurably NOT reserved (`const new = 1` and `const flat = 2` run and print),
 // which is why they belong here and not above. `then` is deliberately in NEITHER
-// list: it was removed from the language on 2026-08-31 (see DECISIONS.md) and its
+// list: it is not in the language (spec S4.1), and its
 // remaining parser site is a targeted refusal, not syntax.
 //
 // Exported (beyond the completion list below) for rename's new-name validation
@@ -1669,8 +1669,7 @@ export const importInsertionEdit = (
 //
 // `x.f(a)` is `f(x, a)` over a free `function f(self: T, …)`, and VL resolves it
 // against names IN SCOPE — never by looking into the module that declares `T`
-// (DECISIONS.md, owner 2026-09-02: "UFCS is never implicit; the LSP surfaces the
-// import"). So the compiler is right to REFUSE `expect(1).toEqual(2)` — it says
+// (spec E11.4). So the compiler is right to REFUSE `expect(1).toEqual(2)` — it says
 // so under `ufcs-not-imported` (D1230) — and the EDITOR owes the missing import. The
 // checker answers which functions dispatch (`ufcsCandidatesAt` — a receiver's fit
 // against a generic `self` is a question only it can answer); the two helpers

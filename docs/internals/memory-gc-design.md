@@ -2,7 +2,7 @@
 
 How VL allocates: what the WasmGC object model gives us, what it structurally
 cannot give us, what linear memory is (and isn't) today, and where the collector
-choice belongs. Companion to `DECISIONS.md` ("Allocation = WasmGC") and
+choice belongs. Companion to [`docs/architecture/README.md`](../architecture/README.md) ("Allocation = WasmGC") and
 `docs/internals/wasm-toolchain-audit.md` §4.1 (wasmtime collector knobs).
 
 ## TL;DR
@@ -41,8 +41,8 @@ choice belongs. Companion to `DECISIONS.md` ("Allocation = WasmGC") and
 
 Every VL heap value is a WasmGC struct or array. Nothing about this is
 placeholder: the emitter's hardest machinery exists to make wasm's *nominal* heap
-types carry VL's *structural* types (`repCanonKey` twin dedup — `DECISIONS.md`,
-"Struct heap-type identity is STRUCTURAL"). The representations:
+types carry VL's *structural* types (`repCanonKey` twin dedup —
+[`records`](../architecture/records/README.md#how-it-works)). The representations:
 
 | VL value | wasm shape |
 |---|---|
@@ -187,11 +187,11 @@ fixes any of them.
 | 3 | **No interior or derived pointers.** You cannot hold a pointer into an array. | Slices must copy — which `collections-design.md` already concedes ("v1 `slice` copies"). No zero-copy views, ever. |
 | 4 | **No reinterpret / bitcast between types.** An `(array i8)` cannot be read as i32s. | The B7 UTF-8/i8 packing direction gets 4× the density and loses word-at-a-time scanning: byte-at-a-time forever. |
 | 5 | **No control over layout, alignment, padding or field order.** Packed i8/i16 *fields* exist; nothing else does. | No cache-line-aware structures, no bit-packing across fields, no explicit false-sharing avoidance. |
-| 6 | **No address identity or address hashing.** `ref.eq` answers equality; nothing yields a stable hash, and funcrefs admit no `ref.eq` at all. | An identity-keyed map needs a side identity counter stamped into every object. `DECISIONS.md`/A15 already hits this for function-value equality. |
+| 6 | **No address identity or address hashing.** `ref.eq` answers equality; nothing yields a stable hash, and funcrefs admit no `ref.eq` at all. | An identity-keyed map needs a side identity counter stamped into every object. A15 already hits this for function-value equality. |
 | 7 | **Every field has one fixed type.** No `void*`, no untyped slot. | Heterogeneous containers need a tagged wrapper struct per arm — VL's `{tag, value}` boxing is an allocation per union value. |
 | 8 | **No weak references and no finalization.** | Caches and interning tables can only grow. VL's string interning and the emitter's memo tables are unbounded by construction. |
 | 9 | **No free, and no way to hint the collector.** Not even "this arena is dead." | The compiler *knows* its whole AST/type arena dies at the end of a compile and cannot say so. The only lever is choosing a collector that ignores the problem (§4). |
-| 10 | **No runtime GC-array ↔ linear-memory copy.** `array.new_data` / `array.init_data` read a *passive data segment* (constant, build-time); nothing copies a live GC array to or from memory. | This is precisely the H4.5 "byte handoff" blocker `DECISIONS.md` names for the libbinaryen FFI route — and the reason `ioMem` bulk I/O (§1.3) needs a per-element loop on the guest side even once it exists. |
+| 10 | **No runtime GC-array ↔ linear-memory copy.** `array.new_data` / `array.init_data` read a *passive data segment* (constant, build-time); nothing copies a live GC array to or from memory. | This is precisely the H4.5 "byte handoff" blocker named for the libbinaryen FFI route — and the reason `ioMem` bulk I/O (§1.3) needs a per-element loop on the guest side even once it exists. |
 
 ### 2.1 Worked example — the hash map
 
@@ -246,7 +246,7 @@ and any browser with GC disabled.
 3. **The wasm validator stops being VL's memory-safety proof.** Today, an emitter
    bug that confuses two struct types produces an *un-instantiable module* — loud,
    at build time. That is not a nicety; it is how the structural-twin soundness bug
-   in `DECISIONS.md` was caught, and `docs/guide/soundness.md` leans on it. With raw
+   was caught, and `docs/guide/soundness.md` leans on it. With raw
    offsets, the same bug becomes silent memory corruption. VL's fuzzing corpus
    (`rep-fuzz-findings.md`) is built around loud rejection.
 4. **The emitter roughly doubles at its most fragile layer.** Six representations
@@ -369,7 +369,7 @@ variable.
 A collector flag treats the symptom. The compiler-side levers are already on the
 roadmap and are worth naming as the real program:
 
-- **Heap2Local** (binaryen escape analysis) — `DECISIONS.md` commits to leaning on
+- **Heap2Local** (binaryen escape analysis) — the plan is to lean on
   it rather than hand-rolling SROA, but the native path only runs `wasm-opt` under
   an explicit `-O`. Non-escaping allocations should not exist at all; an inline
   allocation fast path is the consolation prize for the ones that do.

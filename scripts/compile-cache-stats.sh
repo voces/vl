@@ -8,7 +8,7 @@
 # The cache dir is found as the host finds it: $VL_CACHE_DIR, $XDG_CACHE_HOME/vl, $HOME/.cache/vl.
 # One line per kind (`compile`, `-O`, `args`) and event (`hit`, `miss`, `stored`, `verified`,
 # `MISMATCH`, `off`, `rejected`, `verify-selects`, `verify-skips`, ...), then the window the log
-# covers. A MISMATCH line is a cache defect: file an inventory row (DECISIONS.md, the trial week).
+# covers. A MISMATCH line is a cache defect: file an inventory row.
 set -euo pipefail
 
 log=${1:-}

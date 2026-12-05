@@ -1,7 +1,7 @@
 // LOSSLESS RECOVERY, STAGE 1 — a recovered parse still gets TYPECHECKED, and a
 // lossy one still does not.
 //
-// The rule (DECISIONS.md, owner ruling 2026-09-01): the checker runs past parse
+// The rule (spec D2.2): the checker runs past parse
 // diagnostics IFF EVERY parse diagnostic in the file carries the lossless flag.
 // Exactly one site sets it — `parseBracedBody`'s unbraced-body recovery, where
 // the recovered arm IS the statement the user wrote, nothing dropped and nothing

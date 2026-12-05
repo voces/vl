@@ -4,7 +4,7 @@
 > The module system's first phase — relative-path named `import`/`export` with a
 > whole-program resolver — has shipped (CHANGELOG H0 phase 1); the standard-library
 > layout and remaining points below stay design. The final word lands in
-> `DECISIONS.md` (in the spirit of
+> the spec (in the spirit of
 > `docs/guide/collections-design.md`). The eight points the owner reviewed (§5) are now
 > **decided directions (pending implementation)** — settled leanings, not open
 > questions — and the prose below reflects them. Remaining sub-questions and exact
@@ -168,7 +168,7 @@ inference**.
 ## 2. Proposed shape for VL
 
 > Reminder: this is owner-reviewed **direction pending implementation**, not yet
-> in `DECISIONS.md`. The reviewed points (specifier scheme, no prelude,
+> in the spec. The reviewed points (specifier scheme, no prelude,
 > fine-grained modules, export semantics, `as` rename, no extension, LSP phasing,
 > visibility) are settled leanings below; exact keyword spellings and unreviewed
 > details remain open.
@@ -300,8 +300,8 @@ message spells the re-export of the same binding:
 `` `export { sinF64 }` names an imported binding; re-export it with `export { sinF64 } from "std:math"` ``.
 A name declared in the module is pointed at the declaration-site `export` keyword.
 
-**Ruled by the owner 2026-10-04: 1(a), 2 warn, 3(a)** (DECISIONS.md §"A re-export binds
-its name locally"). The questions as they were put (sunpa SP-014, SP-020):
+**Ruled by the owner 2026-10-04: 1(a), 2 warn, 3(a)** ([spec
+M4.1](../spec/modules.md#m4-1)). The questions as they were put (sunpa SP-014, SP-020):
 
 1. *Does a re-export bind locally?* (a) Yes, as today: one line both uses and
    publishes. std relies on it: `std:fs` uses `Buf` throughout with only
@@ -594,7 +594,7 @@ model is what lets those files still become the *one* module H-M2 requires.
   soundness contract holds end-to-end). This is *why* whole-program compile is the
   fit (§2.3).
 - **LSP (cross-file + std navigation) — Phase 3, perf-bounded.** Currently
-  single-document (`SymbolTable` is per-document; DECISIONS D2 explicitly scopes
+  single-document (`SymbolTable` is per-document; the D2 ruling scopes
   cross-file out). Modules make go-to-def / hover / find-refs inherently
   cross-file, and navigation *into the embedded std* is a natural extension. Both
   are **Phase 3** — later tooling, **not a constraint on the module system itself**
@@ -654,7 +654,7 @@ model is what lets those files still become the *one* module H-M2 requires.
    - Workspace of parsed modules; cross-file go-to-def / hover / find-refs;
      navigation into the embedded std (indexed once + cached); import-aware
      completion. Indexing strategy bounded by perf (lazy first, eager only if
-     needed). Expands DECISIONS D2 from single-document to workspace.
+     needed). Expands D2 from single-document to workspace.
 
 Phases 1 and 2 are independent enough that Phase 1 can land and serve the H3 port
 while Phase 2 proceeds; Phase 3 is purely additive tooling.
@@ -705,7 +705,7 @@ while Phase 2 proceeds; Phase 3 is purely additive tooling.
 
 The eight points below were **owner-reviewed** and are now **decided directions
 (pending implementation)** — settled leanings, with the formal record landing in
-`DECISIONS.md` at implementation time. Remaining sub-questions stay listed under
+the spec at implementation time. Remaining sub-questions stay listed under
 each, and the unreviewed item (cross-module init order) stays fully open.
 
 ### Decided directions (owner-reviewed, pending implementation)
@@ -790,6 +790,6 @@ each, and the unreviewed item (cross-module init order) stays fully open.
   [WebAssembly component model overview](https://component-model.bytecodealliance.org/),
   [Wasmtime](https://docs.wasmtime.dev/).
 - Internal: `docs/guide/collections-design.md` (§LS.1–LS.7, the std-over-primitives
-  recommendation + the open module question), `ROADMAP.md` Track H, `DECISIONS.md`
-  (B16, D2), `compiler/defaultScope.ts`, `compiler/compile.ts`,
+  recommendation + the open module question), `ROADMAP.md` Track H,
+  [spec M5.1](../spec/modules.md#m5-1), `compiler/defaultScope.ts`, `compiler/compile.ts`,
   `compiler/symbols.ts`, `compiler/cli.ts`.
