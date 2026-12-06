@@ -2,6 +2,7 @@
 // under different tags fit each other.
 
 import { tySameSealed } from "./emit_ty_seal"
+import { fieldNameOrder } from "./check_obj_shape"
 import { i32ToStr } from "./ast"
 import { emitFail } from "./emit_bytes"
 import {
@@ -28,7 +29,7 @@ import {
   tyPathWith,
   tyPrimNameOf,
 } from "./check_types"
-import { armDeclSame, fieldLitTyIn } from "./emit_rep"
+import { armDeclSame, armOwnAtRecv, fieldLitTyIn } from "./emit_rep"
 import {
   armRowIsPlainI32,
   armRowIsStr,
@@ -51,7 +52,7 @@ import {
 import { uFieldElemKeyKindAt } from "./emit_struct_order"
 import { strListHas } from "./listutil"
 import { memoKeyClear, memoKeyNew, memoMoved3, uFieldReLays } from "./memo"
-import { isArmSetKind, tyFitKind } from "./check_relate_core"
+import { armSetRowsOf, isArmSetKind, tyFitKind } from "./check_relate_core"
 import { fieldStorageEq } from "./check_ty_relate"
 import { flattenVariantsInto, litSetBaseTy, tyHasTyVar } from "./tyquery"
 
@@ -97,19 +98,42 @@ export function variantSig(vi: i32) {
   return uVarSigMemo[vi]
 }
 
-// The signature itself, built by concatenation. Pure in `uFieldStart`, `uFieldCount` and
-// `armFieldNames`, which is what lets the column above stand in for it.
+// The signature itself: the row's field names in name order, whatever order the row lays them
+// out in. Pure in `uFieldStart`, `uFieldCount` and `armFieldNames`, which is what lets the column
+// above stand in for it.
 function variantSigGo(vi: i32) {
-  let out = ""
+  const names: string[] = []
   const start = uFieldStart[vi]
-  const cnt = uFieldCount[vi]
   let j = 0
-  while j < cnt {
-    if j > 0 { out = out + "," }
-    out = out + armFieldNames()[start + j]
+  while j < uFieldCount[vi] {
+    names.push(armFieldNames()[start + j])
     j = j + 1
   }
+  let out = ""
+  for k in fieldNameOrder(names) {
+    if out != "" { out = out + "," }
+    out = out + names[k]
+  }
   return out
+}
+
+// Whether variants `a` and `b` lay out one field-name set in one order, so field `k` of one is
+// field `k` of the other: the only pairs a positional comparator may compare.
+export function variantLaidOutAlike(a: i32, b: i32): boolean {
+  if variantSig(a) != variantSig(b) || uFieldCount[a] != uFieldCount[b] {
+    return false
+  }
+  let k = 0
+  while k < uFieldCount[a] {
+    if (
+      armFieldNames()[uFieldStart[a] + k]
+      != armFieldNames()[uFieldStart[b] + k]
+    ) {
+      return false
+    }
+    k = k + 1
+  }
+  return true
 }
 
 // The tag key of variant `vi`: its signature, then the first row with that signature whose
@@ -124,7 +148,6 @@ export function variantTagKey(vi: i32): string {
   ) {
     uTagKeyMemo = []
     uTagKeyGroups = Map()
-    uTagKeyGroupOf = []
   }
   if vi < 0 || vi >= uFieldStart.length || vi >= uFieldCount.length {
     return variantSig(vi)
@@ -142,28 +165,15 @@ export function variantTagKey(vi: i32): string {
       if rep == r && variantRowsTagEqual(q, r) { rep = q }
     }
     peers.push(r)
-    uTagKeyGroupOf.push(peers)
     uTagKeyMemo.push(sig + "#" + i32ToStr(rep))
   }
   return uTagKeyMemo[vi]
-}
-
-// The rows sharing row `vi`'s field-name set, `vi` among them; empty for a row outside the
-// span tables.
-function variantSigPeers(vi: i32): i32[] {
-  if vi < 0 || vi >= uFieldStart.length || vi >= uFieldCount.length {
-    return []
-  }
-  variantTagKey(uFieldStart.length - 1)
-  if vi >= uTagKeyGroupOf.length { return [] }
-  return uTagKeyGroupOf[vi]
 }
 
 // `variantTagKey`'s rows, filled in row order, with the rows met so far per signature; refilled
 // when a span table grows.
 let uTagKeyMemo: string[] = []
 let uTagKeyGroups: {[string]: i32[]} = Map()
-let uTagKeyGroupOf: i32[][] = []
 const uTagKeyGenKey = memoKeyNew(3)
 
 // Whether rows `a` and `b`, which share a field-name set, hold the same values in every field.
@@ -296,22 +306,25 @@ export function crossTagFitRows(
   kinds: i32[],
   fnIx: i32,
 ) {
-  if vi < 0 || xTy < 0 || vi >= uVarTyIx.length { return 0 }
-  const peers = variantSigPeers(vi)
-  if peers.length < 2 || !tyIsRecord(xTy) { return 0 }
+  if vi < 0 || xTy < 0 || vi >= uVarTyIx.length || !tyIsRecord(xTy) { return 0 }
+  const own = armOwnAtRecv(recvIx, fnIx)
   const keys: string[] = [variantTagKey(vi)]
   let holds: i32[] = []
   let holdsRead = false
-  for j in peers {
-    const yTy = if j < uVarTyIx.length { uVarTyIx[j] } else { -1 }
+  const inSet = armSetRowsOf(xTy, uVarTyIx, uFieldStart.length)
+  let c = 0
+  while c + 1 < inSet.length {
+    const j = inSet[c]
+    const yTy = uVarTyIx[j]
     const k = if j != vi { variantTagKey(j) } else { keys[0] }
-    const kind = if yTy >= 0 && !strListHas(keys, k) && tyIsRecord(yTy) { isArmSetKind(xTy, yTy) } else { 0 }
+    const kind = if strListHas(keys, k) { 0 } else { inSet[c + 1] }
+    c = c + 2
     if kind != 0 {
       if !holdsRead {
         holds = recvRecordMembers(recvIx, fnIx)
         holdsRead = true
       }
-      if recvCanHold(holds, yTy) {
+      if recvCanHold(holds, yTy) || i32In(own, yTy) {
         keys.push(k)
         rows.push(j)
         kinds.push(kind)
@@ -319,6 +332,13 @@ export function crossTagFitRows(
     }
   }
   return 0
+}
+
+function i32In(xs: i32[], x: i32): boolean {
+  for y in xs {
+    if y == x { return true }
+  }
+  return false
 }
 
 // Whether an `is` of variant row `vi` (tested type `ity`) answers from the value because

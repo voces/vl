@@ -278,8 +278,10 @@ Comparing maps and sets regardless of order fixes a meaning: it is one-way.
 > a map.
 >
 > Status: a union compare whose list members' elements pair `i32` with `f32` or `i64` with `f64`
-> passes `vl check` (D18645); record
-> member pairs compare by member, not by value (D18647). The checker refuses compares of types that overlap only at some
+> passes `vl check` (D18645); record member pairs compare by member, not by value (D18647); list
+> members that share a box tag with a `null[]` member compare by member (D18707); list members
+> whose elements meet only at `null`, or pair an atom with a string, compare unequal (D18708). The
+> checker refuses compares of types that overlap only at some
 > members or values: `i32 | string` with `string | boolean`, `i32[]` with `string[]`, records
 > whose fields overlap only at the empty list, `i32 | null` with `string | null` (D18650).
 
@@ -374,8 +376,7 @@ print(t("c") || t("d"))
 
 ## <a id="e5"></a>E5. Null operators
 
-<a id="e5-1"></a>**E5.1** `a?.f` and `a ?? b` are defined in [types.md §T5.2](types.md#t5-2). When `a ?? b` has two runtime
-numbers of different types, they join as a union, the same as an `if` would ([types.md §T3.6](types.md#t3-6)).
+<a id="e5-1"></a>**E5.1** `a?.f` and `a ?? b`, and the type of `a ?? b`, are defined in [types.md §T5.2](types.md#t5-2).
 `??` binds at the loosest binary level ([E1.2](#e1-2)).
 
 ```vl
@@ -390,21 +391,14 @@ literal default is checked against the destination, as a valued `if`'s literal a
 
 ```vl
 const n: null = null
-const r: "m" | "n" = n ?? "m"
+const r: "m" | "n" = n ?? "m" // warns: this `??` always takes its default
 print(r) // prints m
 ```
 
-An un-annotated return still widens its literal, so a function returning `x ?? "m"` returns
-`string`.
-
-```vl
-function j(x: null) { return x ?? "m" }
-const r: "m" | "n" = j(null) // refused: `r`: expected "m" | "n"
-```
+With no destination, the literal type of a `??` result is kept ([types.md §T2.7](types.md#t2-7)).
 
 > Why: A `??` is a join of its two sides, and the destination already decides a valued `if`'s
-> literal arms. Widening at an un-annotated return keeps a function's inferred signature
-> independent of its callers.
+> literal arms.
 
 ## <a id="e6"></a>E6. Bitwise operators and shifts
 
@@ -774,6 +768,8 @@ that can never succeed is ([E8.2](#e8-2)). Inside a generic body the assertion i
 against the type parameter, and at each instance it traps whenever the value is `null`
 ([E8.7](#e8-7)). A bare type parameter may hold `null`, so a `!` on it is never dead.
 
+> Status: an operand typed only `null` checks clean and traps (D18724).
+
 ```vl
 function f(x: i32 | null): i32 {
   if x != null { return x! } // warns: `x` is already narrowed to i32 here
@@ -944,7 +940,27 @@ effects can both trap, either one may be the one that traps.
 ## <a id="e11"></a>E11. Calls
 
 <a id="e11-1"></a>**E11.1** `f(a, b)` calls a declared function or a function value. The number of arguments
-must match, except for parameters that are optional or have defaults ([types.md §T8.2](types.md#t8-2)).
+must match, except that a call to a declared function may leave out parameters that are optional or
+have defaults ([types.md §T8.2](types.md#t8-2), [E11.3](#e11-3)), and may pass any number of
+arguments to a rest parameter. Through a function value, a rest parameter is one list argument.
+
+```vl
+function sum(...xs: i32[]): i32 { return xs.length }
+const s = sum
+print(sum(1, 2, 3)) // prints 3
+print(s([1, 2, 3])) // prints 3
+```
+
+```vl
+function sum(...xs: i32[]): i32 { return xs.length }
+const s = sum
+print(s(1, 2, 3)) // refused: wrong number of arguments: expected 1, got 3
+```
+
+> Why: A function type has no rest form, so a value's type names the list it receives, as it names
+> every defaulted parameter. This is Kotlin's choice, not Swift's, whose function types keep
+> `Int...`. It is one-way: a later rest form in function types must leave `const s = sum` typed as
+> taking a list, or `s([1, 2, 3])` above stops compiling.
 
 ```vl
 function f(a: i32): i32 { return a }
@@ -986,11 +1002,36 @@ function j(a: string, b: string = a): string { return a + b } // refused: a defa
 print(j("x"))
 ```
 
+A function used as a value keeps every parameter, optional and defaulted ones included
+([E11.1](#e11-1)), so a call through the value passes them all; an optional one takes `null`. To
+get a value that takes fewer arguments, write a lambda.
+
+```vl
+function add(a: i32, b: i32 = 10): i32 { return a + b }
+const f = add
+print(f(1, 2)) // prints 3
+const g = (a: i32): i32 => add(a)
+print(g(1)) // prints 11
+```
+
+```vl
+function add(a: i32, b: i32 = 10): i32 { return a + b }
+const f = add
+print(f(1)) // refused: wrong number of arguments: expected 2, got 1
+```
+
+```vl
+function add(a: i32, b: i32 = 10): i32 { return a + b }
+const f: (a: i32) => i32 = add // refused: `f`: expected (a: i32) => i32, got (i32, i32) => i32
+```
+
 > Why: Names resolve at the declaration so a library's default means the library's binding, not
 > whatever the caller happens to name. It is evaluated at the call so `__callsite__` can be the
 > call's position. Only literals, module-level `const`s and `__callsite__` are admitted because they
 > read the same at every call; anything else would have to be evaluated inside the callee, which
-> would then need to know which arguments were omitted.
+> would then need to know which arguments were omitted. A default fills in a direct call only,
+> so each function has one arity and no call needs overload resolution. TypeScript instead makes a
+> defaulted parameter optional in the function's type, so `f(1)` above is legal there.
 
 <a id="e11-4"></a>**E11.4** `x.f(a)` calls a function `f` whose first parameter is named `self`, with `x` as
 that argument, in the order [E11.6](#e11-6) gives: a field comes first, and a function found by
@@ -1285,8 +1326,9 @@ print(f(false)) // prints b
 ```
 
 With no destination, a join whose arms are a value of a string-literal union `U` and string
-literals that are all members of `U` has type `U`; a `null` arm makes it `U | null`. A literal
-outside `U` makes the join `string`. The same holds for `match` arms, `else if` chains and `??`
+literals that are all members of `U` has type `U`; a `null` arm makes it `U | null`.
+**[planned]** A literal outside `U` joins as a member ([types.md §T2.7](types.md#t2-7)); today it makes the join
+`string` (D18711). The same holds for `match` arms, `else if` chains and `??`
 ([E5.1](#e5-1)); a list literal's elements are not arms ([E15.2](#e15-2)). The door is one-way:
 widening to `string` again would refuse `pick`'s `return look` below.
 
@@ -1300,12 +1342,14 @@ print(pick(false, "knife")) // prints none
 ```
 
 ```vl
+// diverges: D18711
 type Look = "knife" | "none"
 function pick(ok: boolean, l: Look): string {
   let s = if ok { l } else { "none" }
-  s = "other" // refused: `s`: expected Look ("knife" | "none"), got "other"
+  s = "other"
   return s
 }
+print(pick(false, "knife")) // prints other
 ```
 
 A binding that must hold a wider string is annotated: `let s: string = …`.

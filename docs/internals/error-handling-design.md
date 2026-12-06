@@ -109,9 +109,10 @@ parser production) than an abort path warrants. `__trap__(msg)` lowers as
 message-to-host-boundary (like `__log_string__`) then the same `unreachable`, so
 a bug aborts with a _reason a human can read_; bare `__trap__()` is unchanged.
 The dunder spelling doubles as a signal: traps are for bugs, so the call
-_should_ look like the raw floor of the language, not an ergonomic API. If a
-friendlier spelling is ever wanted, it can be a plain std wrapper decided
-separately — nothing here forecloses it.
+_should_ look like the raw floor of the language, not an ergonomic API. The
+friendlier spelling is the plain std wrapper this left room for: `panic(msg)` in
+`std:panic` (coordinator ruling 2026-12-05, D18528; module per the std-api
+review), which names its call site and traps through `__trap__(msg)`.
 
 **A trap ends a path (2026-09-22, D1972).** `__trap__(…)` has type `never`, and
 so does a call to any function declared `: never` — the way to write that
@@ -515,7 +516,8 @@ intent, which is why it was judged acceptable.
   (`Err`? `Failure`?) or stays spelled inline.
 - **O4 — trap-with-message.** ~~Adopt `panic(msg)`?~~ **Ruled (2026-07): extend
   `__trap__` with an optional message instead — no new intrinsic name (VL keeps
-  intrinsics dunder-only, on purpose), no keyword. Resolves std-design.md OD2.**
+  intrinsics dunder-only, on purpose), no keyword. Resolves std-design.md OD2.** The std
+  wrapper over it is `std:panic`'s `panic(msg)` (D18528).
 - **O5 — the `as` trio.** ~~Accept union-`as` as the chartered propagation
   mechanism; five sub-questions.~~ **RULED (2026-07-26, owner): `as` PROPAGATES ·
   `as?` COALESCES TO NULL · `as!` TRAPS.** The fork is closed — see §Trio for the

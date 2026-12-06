@@ -150,7 +150,7 @@ test("wasm-tokens: a deep-`is` program's generated walkers reach no query family
   const body = [
     "type Json = null | boolean | f64 | string | Json[] | { [string]: Json }",
     "type Cfg = { port: i32, host: string | null }",
-    "function a(r: Json): i32 { if r is Cfg { return bump(r.port) }  return 0 }",
+    "function a(r: Json): i32 { if r is Cfg { return bump(r.port) }; return 0 }",
     "const m: { [string]: Json } = Map()",
     "const n = a(m)",
     "print(n)",
