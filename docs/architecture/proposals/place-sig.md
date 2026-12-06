@@ -174,7 +174,9 @@ producer, because a type-fitting set beside it for effects would be a second pro
    `typeof` run and before the set decision, not inside the pass that types the program: `setOf`
    needs that pass's types, so a judge in the pass would read a set the pass has not decided.
    Each round builds the sets (`psBuild`) after its re-check, and a round that writes re-runs the
-   `literal` and `typeof` phases. The post-pass replay of the slot judge
+   `literal` and `typeof` phases. A later re-check of the driver (a `wsDecline` re-check, or the
+   `etaAgain` re-entry, which runs every phase again) recomputes the demands from scratch, by the
+   no-table rule, and the set decision's rows read the sets the last build left. The post-pass replay of the slot judge
    (`compiler/check_relate_core.vl:holeSlotLateRun`) folds into this phase and is deleted.
    - What a judge reads: only the members `setOf` gives the read's place, over every instance it
      is walked in; a capped instance (`compiler/emit_mono.vl:MONO_NEST_MAX`) reads opaque
@@ -184,11 +186,15 @@ producer, because a type-fitting set beside it for effects would be a second pro
    - What a judge writes: a refusal the design owes, raised only in the round after which no
      re-check runs (`pinLate`'s rule); or a demand, a member's parameter checked at a call's
      argument types, which the round recomputes from that round's `setOf` and writes as a pin
-     into the tree, as every pin phase's write persists. A written pin is never removed; no
-     demand table survives a restart (`pinsRestart` empties the arena).
+     into the tree. A `judge` pin is never removed (unlike a literal adoption, which the
+     `literal` phase's settle may undo, and which no demand reads); no demand table survives a
+     restart (`pinsRestart` empties the arena). Two instances that demand different types at one
+     template hole cannot both be pinned there: that is a refusal the design owes, naming both
+     instances.
    - Why the restart ends: each round that re-checks writes at least one pin, and the measure that
-     falls is the number of unpinned hole positions over the program's instances, which is finite
-     because instance nesting is capped. The phase's budget is a guard: the `judge` arm of
+     falls is the number of hole positions in the tree with no `judge` pin. No round raises it: a
+     pin is never removed and a restart adds no position. Instance nesting is capped, so the
+     instances a round judges are finite too. The phase's budget is a guard: the `judge` arm of
      `pinUnsettled` refuses at the first pending demand, naming the read. (That several existing
      phases drop at a spent budget is a gap of the pin driver, not of this mechanism.)
    - Cost: the phase runs only where some read a judge reads exists, gated as
