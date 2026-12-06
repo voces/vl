@@ -39,8 +39,9 @@ lands the value on another.
   never-filled `let x = null` lands on the value written.
   Whether a write keeps the narrowing in force is whether that member is within it
   (`compiler/check_narrow_flow.vl:writeLandsWithin`), asked alike by a straight-line write, an
-  arm, a guard and a loop's pre-retirement. A value it names no member for (a type variable, or
-  a value several members fit) keeps the narrowing gradually, and the instance decides. Three
+  arm, a guard and a loop's pre-retirement. A value whose type the instance decides (a type
+  parameter's, written or a hole, that no member names) lands on itself; whether it, or a value
+  several members fit, keeps the narrowing is answered gradually, and the instance decides both. Three
   readers still ask `assignable` instead and move onto `writeLandsWithin`: a guard's outer layers
   (`compiler/check_narrow_flow.vl:narRetireLayers`), the kept write's end clamp in
   `retireNameNarrowing`, and `writeRetiresOwn` for a target with no storage type. A nullable

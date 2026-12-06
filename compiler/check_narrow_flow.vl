@@ -708,6 +708,7 @@ import {
   isNullTy,
   litPeekBaseTy,
   litSetBaseTy,
+  nhOpen,
   nonNullTy,
   tyAdmitsNull,
   tyFloatIntLitTest,
@@ -1080,8 +1081,6 @@ function narRetireLayers(s: i32, now: i32, store: i32) {
 // admits it. `store` when neither holds.
 function writeNarrowAfter(store: i32, pre: i32, rt: i32): i32 {
   const rn = writeMemberTy(store, rt)
-  // A value typed at a type parameter no member names reads as itself (spec N4.1).
-  if rn == store && (tyIsDeclaredParam(rt) || tyIsParamHole(rt)) { return rt }
   if rn == store && rt >= 0 && pre >= 0 && writeLandsWithin(store, rt, pre) {
     return pre
   }
@@ -2368,6 +2367,11 @@ function pathWriteLeavesLoopEntry(tgtIx: i32, rt: i32): boolean {
   return !writeLandsWithin(store, rt, npTys[slot])
 }
 
+// Whether `t` is a type parameter's value, written or a hole: what it stores is its instance's.
+function tyIsTyParamValue(t: i32): boolean {
+  return tyIsDeclaredParam(t) || tyIsParamHole(t)
+}
+
 // Whether a value typed `rt` written into storage `store` lands on a member `cap` holds: each
 // member of a union value lands where it would alone, and `null` needs `cap` to admit it.
 function writeLandsWithin(store: i32, rt: i32, cap: i32): boolean {
@@ -2386,7 +2390,16 @@ function writeLandsWithin(store: i32, rt: i32, cap: i32): boolean {
     return writeLandsWithin(store, rT.nInner, cap)
   }
   const m = writeMemberTy(store, rt)
-  if m == store { return assignable(rt, cap) }
+  // A value that lands on no member, or on itself as a type parameter no member names, is
+  // decided at its instance: the template keeps the narrowing gradually. A write into a
+  // never-filled `let x = null` fills it, so the value is its member.
+  if m == store
+    || m == rt
+      && tyIsTyParamValue(rt)
+      && !tyMemberWithin(rt, store)
+      && !nhOpen(store) {
+    return assignable(rt, cap)
+  }
   return tyMemberWithin(m, cap)
 }
 
@@ -3087,16 +3100,6 @@ function retireNameNarrowing(tgtIx: i32, rt: i32, atIx: i32, preAsgTy: i32) {
       // A kept write ends at the member of the declaration it stored, when that is narrower
       // than the narrowing it kept (a nullable union's inner member); else at that narrowing.
       if !retires && !guarded { keptEnd = writeMemberTy(dcl, rt) }
-      // A value typed at a type parameter no member names reads as itself (spec N4.1): kept
-      // gradually, an earlier narrowing would be a fact the instance does not have.
-      if (
-        !retires
-        && !guarded
-        && keptEnd == dcl
-        && (tyIsDeclaredParam(rt) || tyIsParamHole(rt))
-      ) {
-        keptEnd = rt
-      }
       // A write to a `let` of a union type narrows its reads to the member it stored (spec N4.1).
       if !retires && !guarded && letUnionWriteNarrows(s, dcl, keptEnd) {
         noteNarShadow(s, NAR_KIND_ASG)
