@@ -172,7 +172,7 @@ row_mem() {
     "dead-export budget"|"render-parse budget") echo 600 ;;
     "late demands"|"arch ratchets") echo 500 ;;
     "row fit") echo 1500 ;;
-    "lsp typecheck"|"inventory refs") echo 400 ;;
+    "tsc"|"inventory refs") echo 400 ;;
     *) echo 200 ;;
   esac
 }
@@ -255,20 +255,9 @@ ORACLE=$(ls tests/cases_wasm_*_test.ts | paste -sd, -)
 run "deno task test"           deno test --preload tests/support/signal_guard.ts -A --no-check --parallel --ignore="$ROW1_IGNORE" tests/
 # shellcheck disable=SC2086
 run "ci-native"                env SELFHOST_NATIVE_ALIGN=1 deno test --preload tests/support/signal_guard.ts -A --no-check --parallel $CI_NATIVE
-# Root deno.json excludes lsp/ and every suite runs --no-check, so a type error
-# in lsp/src/*.ts is invisible to all the other gates (esbuild strips types
-# without checking). Mirrors ci.yml's "Type-check (lsp)" step.
-# --node-modules-dir=none: resolve the mapped npm deps from deno's own cache,
-# never from node_modules — the check then grades identically in CI (npm ci
-# layout), the main checkout, and agent worktrees (node_modules symlinked or
-# absent). Measured 2026-09-01: byonm graded three different answers across
-# those three layouts under deno 2.9.6's nearest-manifest rule.
-run "lsp typecheck"            deno check --node-modules-dir=none --config lsp/deno.json lsp/src/*.ts
-# Same hole, for lint: root deno.json's top-level `exclude` drops lsp/ from the
-# "deno lint" row below too, silently — even a path passed explicitly on the
-# CLI is skipped. lsp/deno.json carries no exclude, so linting through it sees
-# lsp/src/ and lsp/scripts/. Mirrors ci.yml's "Lint (lsp)" step.
-run "lsp lint"                 deno lint --config lsp/deno.json lsp/src/ lsp/scripts/
+# tsc --noEmit over the root tree and lsp/ (deno-deprecation.md, "Typecheck and lint"). The
+# suites run with types stripped and esbuild does not check, so a type error is caught only here.
+run "tsc"                      bash -c 'node_modules/.bin/tsc -p tsconfig.json && node_modules/.bin/tsc -p lsp/tsconfig.json'
 # THE SELF-COMPILE PAIR: the native fixpoint, the L2 fuel and heap tripwire, and the survey's
 # share rows, read off ONE pair of self-compiles — the seed's `--names` build, then that build
 # compiling the compiler under fuel, GC stats and the guest profiler. Each verdict is still its

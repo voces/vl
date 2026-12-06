@@ -397,7 +397,7 @@ type Result = {
   /** One `line:col message` per diagnostic; empty on rc 0 (the store is not read there). */
   diags: string[];
   /** Present iff rc 0. */
-  bytes?: Uint8Array;
+  bytes?: Uint8Array<ArrayBuffer>;
 };
 
 /**
@@ -422,7 +422,7 @@ const compile = (exp: Exports, src: string): Result => {
       );
     }
   }
-  let bytes: Uint8Array | undefined;
+  let bytes: Uint8Array<ArrayBuffer> | undefined;
   if (rc === 0) {
     const n = exp.rbyteLen();
     bytes = new Uint8Array(n);
