@@ -87,7 +87,6 @@ import { numLexIsFloat } from "./emit_bignum"
 import { lbiInitLit } from "./check_num_lit_state"
 import { tyHasTyVar } from "./tyquery"
 import { moduleDeclOf } from "./bind"
-import { emptyCtorInit } from "./check_redundant_annot"
 import { curFnDeclIx, tpEnvNames } from "./check_cursor"
 import { fnOwnerKey } from "./check_subst"
 import { recEnclosingFn } from "./check_fit_rules"
@@ -169,6 +168,15 @@ export function typeofTy(op: i32, ro: boolean): i32 {
   }
   toLast[op] = t
   return t
+}
+
+// Whether operand `op` stands in a named nested function's signature, which binds before its
+// block's statements do (D18687): the binder's record of the signature holding it.
+function typeofInHoistedSig(op: i32): boolean {
+  const f = typeofSigFnOf(op)
+  if f < 0 || f >= P.nodes.length { return false }
+  const fn = nodeAt(f)
+  return fn is FuncDecl && fn.fnName != ""
 }
 
 // The declaration operand `op`'s root name resolves to, or -1.
@@ -256,18 +264,6 @@ function typeofRootTy(op: i32, name: string): i32 {
   if dn is Param && dn.parType >= 0 {
     return typeofAnnTy(op, d, name, dn.parType)
   }
-  if dn is LetDecl && typeofWriteTyped(dn) {
-    return typeofRefuse(
-      op,
-      "`typeof "
-        + name
-        + "`: `"
-        + name
-        + "` takes its type from what is later written to it; annotate `"
-        + name
-        + "`",
-    )
-  }
   if dn is FuncDecl && dn.fnTyParams.length > 0 {
     return typeofRefuse(op, typeofGenericMsg(op))
   }
@@ -293,14 +289,33 @@ function typeofRootTy(op: i32, name: string): i32 {
     return TY_ERR
   }
   let t = typeofStoreTy(op, name, dn)
-  // A function whose return is inferred is answered by a copy of its spelled type, never its
-  // own row: sharing it would let that return fill with this very place (spec T11.4).
-  if t >= 0 && t != TY_ERR && dn is FuncDecl && dn.fnRet < 0 {
-    if tyHasHole(t) {
+  // A bound answer is a copy of its spelled type, never the binding's own row: a write through
+  // the `typeof` place must not choose the binding's type (spec T11.4), nor an inferred return
+  // fill with this very place. A type holding a variable is shared, since no write fills one; a
+  // type with no spelling still waits on later writes (spec S2.2), refused (D18685).
+  if t >= 0 && t != TY_ERR && t < T.tys.length && !tyHasTyVar(t) {
+    if dn is FuncDecl && dn.fnRet < 0 && tyHasHole(t) {
       t = TY_ERR
     } else {
       const copy = tyToTs(t)
-      t = if copy >= 0 { tsToTy(copy) } else { TY_ERR }
+      let ct = if copy >= 0 { tsToTy(copy) } else { -1 }
+      if ct < 0 && !(dn is LetDecl) {
+        // A function's or loop variable's type with no spelling is shared as it is.
+        ct = t
+      }
+      if ct < 0 {
+        return typeofRefuse(
+          op,
+          "`typeof "
+            + name
+            + "`: `"
+            + name
+            + "` takes its type from what is later written to it; annotate `"
+            + name
+            + "` (D18685)",
+        )
+      }
+      t = ct
     }
   }
   if t < 0 {
@@ -314,9 +329,9 @@ function typeofRootTy(op: i32, name: string): i32 {
     && pin < 0
     && !(dn is Param)
     && moduleDeclOf(name) != d
+    && typeofInHoistedSig(op)
   ) {
-    // A binding inside a function is bound by its declaration's statement; a read with none
-    // is a hoisted nested function's signature standing before it (D18687).
+    // A named nested function's signature binds before its block's statements (D18687).
     return typeofRefuse(
       op,
       "`typeof "
@@ -378,16 +393,6 @@ function typeofLate(dn: Node): boolean {
   if !(dn is LetDecl) || dn.letType >= 0 || dn.letKw != "let" { return false }
   if dn.letInit < 0 || dn.letInit >= P.nodes.length { return false }
   return lbiInitLit(dn.letInit) >= 0
-}
-
-// Whether an unannotated `let` or `const` takes its type from later writes (spec S2.2): it has
-// no initialiser, or one that fixes no element or arm, as the redundant-annotation hint reads it.
-function typeofWriteTyped(n: LetDecl): boolean {
-  if n.letInit < 0 { return true }
-  if n.letInit >= P.nodes.length { return false }
-  const i = unwrapParen(n.letInit)
-  if i < 0 || i >= P.nodes.length { return false }
-  return nodeAt(i) is NullLit || emptyCtorInit(i)
 }
 
 // Whether `dn` is an unannotated `const` of a negated integer or a boolean, whose literal type
@@ -618,8 +623,12 @@ export function typeofVerify(late: boolean): boolean {
           + nm
           + "` or write a type parameter",
       )
-    } else if moduleDeclOf(typeofDeclName(d)) != d {
-      // A binding inside a function is read after its declaration, at its final store.
+    } else if (
+      moduleDeclOf(typeofDeclName(d)) != d
+      && !(late && typeofLate(nodeAt(d)))
+    ) {
+      // A binding inside a function is read after its declaration, at its final store; a literal
+      // one is pinned once the literal phase has chosen its width, as a module binding is.
     } else if fin < 0 || typeofHasErr(fin, []) {
       // Still waiting on itself after the pass: a cycle through an initialiser.
       if T.diags.length == 0 {

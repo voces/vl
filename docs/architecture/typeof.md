@@ -48,14 +48,19 @@ annotation resolves through its spelling tree alone, the operand moves to a spel
    bindings. A literal binding whose width its uses chose, and an adopted record, are this source
    in the pass that stands, since their co-producers wrote that choice as the annotation.
 2. *A binding the current pass has bound* answers its storage type, never a narrowing layer, with
-   an exact constant mapped to its literal type. A function whose return is inferred answers a
-   fresh copy of its spelled type, never its own row: a shared row would let that return fill
-   with the very place the `typeof` stands in, building a type that holds itself.
+   an exact constant mapped to its literal type. The answer is a fresh copy of its spelled type,
+   never the binding's own row: a shared row would let a write through the `typeof` place choose
+   the binding's element type, or an inferred return fill with the very place the `typeof`
+   stands in. A type holding a type variable is shared, since no write fills a variable; a type
+   with no spelling still waits on later writes (an open element or hole) and is refused. This
+   is the write-typed refusal, decided on the type rather than the initialiser's spelling.
 3. *Otherwise*: a module binding read before this pass bound it, or a literal `let` before the
    literal solve has chosen its width (the solve's own test, `lbiInitLit`): the spelling an
-   earlier pass pinned for the operand, and before any pin `TY_ERR`. A function-local binding has
-   no pin: one read before its statement binds it (a hoisted nested function's signature) is
-   refused.
+   earlier pass pinned for the operand, and before any pin `TY_ERR`. A function-local binding read
+   before its statement binds it is refused where the binder places the operand in a named nested
+   function's signature, which binds before its block's statements; any other such read is a
+   checker lookahead resolving the place ahead of the operand's own initialiser, answered
+   `TY_ERR` quietly and read again in place.
 
 **The `typeof` pin phase closes the loop for module bindings.** Every answer of source 2 or 3 is a
 site. After a pass, `typeofVerify` reads each module binding's store as the pass left it and, where
@@ -66,12 +71,12 @@ still moving is refused; a spent budget refuses too. A site whose type still hol
 depth after a pass, or whose type has no spelling, with no other refusal to explain it, is a cycle
 through an initialiser or a return, refused there.
 
-**A function-local binding is answered where it is read, by construction of three rules.** It is
-read only once its statement has bound it (otherwise refused, above). Its store does not change
-after that: the literal solve writes the width of every literal `let` a `typeof` names as its
-annotation, the default included, so the re-check reads it as source 1; an adopted record's row is
-written the same way; and a binding whose type comes from later writes is refused. So the store a
-site reads is the binding's type in the pass that stands, and the verify has nothing to correct.
+**A function-local binding.** Its store does not change after its statement, except by the
+literal solve, which writes a typed width as the declaration's annotation (source 1) or, for a
+width it keeps on the binding, is pinned by the late verify like a module binding's; an adopted
+record's row is written as an annotation too; and since every answer is a copy, no write through
+a `typeof` place reaches the binding. So the store an in-place read sees is the binding's type in
+the pass that stands.
 
 **A `typeof` place is not a use of its operand** (spec T11.4). A literal `let`'s `typeof` answers
 `TY_ERR` until the literal solve has chosen, so a delivery to the place adds no row to that solve;
@@ -88,8 +93,8 @@ enclosing function's). Any other variable (a generic function's, a lambda's own 
 refused, whatever the operand spelled.
 
 **What it refuses, and where.** Each rule is decided once ([`refusals`](refusals.md)): the
-operand's name and field steps, and a binding whose type comes from later writes (the same test
-the redundant-annotation hint reads, `emptyCtorInit`), in `typeofTy`; a resolved type holding a
+operand's name and field steps, and a binding whose type comes from later writes (its type has no
+spelling), in `typeofTy`; a resolved type holding a
 type variable not bound where the binding is visible (a generic function or a per-call hole,
 whatever the operand spelled) in `typeofTy`, or in `typeofVerify` for a pinned answer; a
 function signature naming a type variable of a function around it, in `typeofTy`; cycles and an
@@ -155,6 +160,7 @@ signature or alias, or a literal `let`, pays one re-check per round that pins, n
 - A forward chain of module bindings settles one link per re-check, within the phase's budget.
 - A named nested function's signature cannot name a local its block declares before it.
 - A cycle through a lambda initialiser is refused as "cannot infer a return type".
-- The write-typed test reads the initialiser (`emptyCtorInit`, `null`); a record or list holding
-  an empty container is refused by the spent budget instead, naming the mechanism. Removed by
-  `place-solve`, or by reading the binding's checked type for an open element.
+- A binding whose type still holds an open element or hole is refused until `place-solve`.
+- Checker lookaheads (a sole read's destination resolved during the initialiser) answer `TY_ERR`
+  and re-read in place; removed when those lookaheads skip a `typeof` destination of the binding
+  they deliver.
