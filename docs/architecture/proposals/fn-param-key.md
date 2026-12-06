@@ -8,58 +8,74 @@
 instance's binding) and [T8](../../spec/types.md#t8) (a function value's type is its signature);
 no new rule.
 
-**Invariant.** An instance key's entry for a function-typed hole parameter is that parameter's type
-at the call: the closed arrow the check binds from the callee's call sites. The parameter's storage
-is a separate key entry beside it, so two calls with one arrow and different storage key apart.
+**Invariant.** Every instance key entry a function value binds (a hole parameter, or a type
+parameter that alone annotates one) is the type the call's bind row solves for it, never the
+argument's identity, and the member set legacy storage is decided from is one separate entry beside
+it, so two calls with one type and different member sets key apart.
 
 ## Prevents by construction
 
 A substitution reader reading `_` at a call through a function-typed parameter, or at the nodes of
 the function handed to it, because the key spells the parameter by the argument's own open type
-(`?lap.0=(_) => _`) where the call's arrow is closed. And two calls that differ only in storage
-merging into one instance once the entry is the type.
+where the call's type is closed; and two calls whose member sets differ merging into one instance
+once the entry is the type.
 
 ## Interface
 
-- **Producer of the type entry:** the call's bind row, which the check already writes at the closed
-  arrow (`compiler/check_calls.vl:pinHoleLambdaVals` for a lambda argument,
-  `compiler/check_demands.vl:instGenFnHolePins` for a named one, both through
-  `compiler/check_bind_rows.vl:callBindNote`). The elaboration keys the call from that row
-  (`compiler/emit_elab.vl:elabSetArgBind`) and does not replace the entry.
-- **Producer of the storage entry:** `compiler/emit_elab.vl:elabSetArgBind`, for an argument whose
-  type is a tagged function set: an entry `$fs.<i>` for parameter `<i>`, spelled by the set's
-  function ids (`elabFnIdsStr`), beside the `$rep.<i>` storage entries
-  (`compiler/emit_elab.vl:elabStorageEntries`). It is a transitional entry owned by
-  [`fnrep`](../fnrep/README.md).
-- **Readers:** the key's string (`compiler/emit_elab.vl:elabKeyOf`), mono's frame, which reads the
-  key attached to the call (`compiler/emit_mono.vl:monoMakeInstanceGo` through `elabWalkKeyOf`),
-  and the storage readers that today read the set off the parameter's type
-  (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged` on the bound type); those read the `$fs.<i>`
-  entry instead.
+- **Producer of the type entry:** the call's bind row, which the check writes at the type it solves
+  (`compiler/check_calls.vl:pinHoleLambdaVals` for a lambda argument,
+  `compiler/check_demands.vl:instGenFnHolePins` for a named one, both recorded by
+  `compiler/check_bind_rows.vl:callBindNote`). For a called parameter it is the closed arrow; a
+  parameter the body never calls, or hands back, takes the type its row or its destination gives.
+  `compiler/emit_elab.vl:elabSetArgBind` keys the call from that row and, in one rewrite at its
+  exit, puts the row's type in place of every set-typed binding its branches chose, handing the set
+  on as the key's set source.
+- **Producer of the set entry:** `compiler/emit_elab.vl:elabEnqueueAt`, from the set source it
+  already receives, so every keying path writes it: a root call, a call inside an instance, a hole
+  row. The entry is `$fs.<i>` for parameter `<i>`, spelled by the set's function ids
+  (`elabFnIdsStr`), present exactly where `elabBindStr` spells ids today. `elabBindSetOf` reads it,
+  and `ekBindSetTy` is derived from it, so a key's member set has one record.
+- **Readers:** the instance's substitution binds the parameter at
+  `compiler/check_elab_cap.vl:elabFnSetTyMint` of the type and the `$fs` set: closed, and carrying
+  the set every legacy storage reader (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged` and its
+  readers in mono and the classifiers) reads off the type, so no storage reader changes. Mono's
+  frame reads the key attached to the call (`compiler/emit_mono.vl:monoMakeInstanceGo` through
+  `elabWalkKeyOf`). The check's shadow key (`compiler/check_inst_keys.vl:ikKeyIn`) gains the same
+  `$fs` entry, so the census compares like with like.
 
 ## How it would be built
 
-1. `elabSetArgBind`'s tagged-set branch keeps the bind row's closed arrow as the parameter's entry
-   and records the set as `$fs.<i>` (`elabBindSetNote` already keeps it beside the key). Its output
-   is replaced; no arm is added, and nothing in mono's frame choice or a storage reader gains an arm.
-2. The call is then keyed at the closed arrow, which is the key the hole row already mints
-   unframed (`compiler/emit_elab.vl:elabDrainHoleRows`); the framed and the hole-row key become
-   one. An open-arrow instance no call reaches after this is deleted, not kept.
-3. A storage mismatch that remains once the key is closed is filed under the function-storage
-   family (F4c) against FNREP R4 and not fixed here.
-4. The coordination text changes with the code, in place: the L2 design's "storage versus type
-   identity" paragraph says the storage decision is the key's `$fs.<i>` entry beside the
-   parameter's type, and `compiler/arrow_sites.vl`'s header says the parameter's entry is the
-   closed arrow the call binds, with storage in that entry.
-5. FNREP R4, which makes storage a decision of the IR class rep rather than of the type, deletes
-   the `$fs.<i>` entry; the type entry stays.
+1. `elabSetArgBind`'s exit rewrites each set-typed binding to the bind row's type and passes the
+   set on; no branch is edited alone and no arm is added, in `emit_elab.vl` or in mono's frame
+   choice or any storage reader.
+2. `elabEnqueueAt` mints `$fs.<i>` from the set source; `elabBindSetOf` reads it; the paths that
+   pass the bound types as their set source today pass the set.
+3. The substitution binds the parameter at `elabFnSetTyMint(type, set)`.
+4. A hole row whose call is -1 mints no key for a declaration a call bind row keys; an open-type
+   instance no call reaches after this is deleted, not kept.
+5. A storage mismatch that remains once the key is closed, and is not clause 1, is filed under the
+   function-storage family (F4c) against FNREP R4. A clause-1 one is fixed here, at the
+   substitution, never by a reader's fallback.
+6. With the code, in place: the L2 design's "storage versus type identity" paragraph says the key
+   carries the member set legacy storage is decided from as its `$fs.<i>` entry beside the
+   parameter's type; `compiler/arrow_sites.vl`'s header says the parameter's entry is the closed
+   arrow the call binds and storage is the key's `$fs.<i>` entry beside it, FNREP's until R4; inst's
+   and fnrep's gaps name the entry as legacy, removed by FNREP R4, and R4's list in the FNREP
+   design gains it.
+7. FNREP R4 deletes the `$fs.<i>` entry and the set in the substitution: there a generic
+   instance's parameters read the decided storage by slot and position, and calls merged into one
+   instance join into one parameter class, which one storage serves.
 
-Acceptance: the I3 census's A1 open-key population (214 pairs on master `44749e46126`), whose
-keys hold an open arrow, reads the closed arrow at the call and at the handed function's nodes; no
-program's printed output moves.
+`$fs` takes its member set from [`place-sig`](place-sig.md)'s set once that switches, and splits
+emit instances more finely than `place-sig`'s instance; a `place-sig` reader keyed by the instance
+joins the set over its `$fs` splits. Every parameter this closes moves into fnrep's IR decision,
+which `held-keyed` no longer exempts for it; `scripts/fnrep-flip-check.sh` reads that.
+
+Acceptance: the I3 census's open-key pairs for this fact read the closed type at the call and at
+the handed function's nodes; no program's printed output moves.
 
 ## Open questions
 
-- Whether a function value whose type is closed on its own (one member, a declared signature)
-  needs a `$fs.<i>` entry at all, or only a tagged set of two or more does. The build answers it by
-  measurement: the entry is added where today's key spells ids (`elabBindStr`), no more.
+- A hole row whose call is -1 joins the set over every call that binds the declaration, and is
+  ambiguous where two calls disagree: whether such a row keys at all once every call key carries
+  its own `$fs` (step 4 says it does not), measured on the corpus.

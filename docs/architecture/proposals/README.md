@@ -30,7 +30,7 @@ with status `planned`, saying what it would replace in "How it would be built", 
 | [`phase-life`](phase-life.md) | every compiler table is released at the entry of the phase after its last reading phase; a read after release traps |
 | [`recv-lookup`](recv-lookup.md) | a method call and an operator use find their declaration by one lookup |
 | [`thin-host`](thin-host.md) | every decision of `vl` no seed-free path needs is made in the seed; the host performs `CMD_*` and decides nothing |
-| [`fn-param-key`](fn-param-key.md) | an instance key's entry for a function-typed parameter is its closed arrow; storage is a separate entry |
+| [`fn-param-key`](fn-param-key.md) | a key entry a function value binds is its solved type; its member set is one separate entry |
 | [`write-sites`](write-sites.md) | every write to a place reaches every analysis that reads writes, through one enumeration of write sites and of the expressions that carry a value to them |
 
 ## Lifecycle
