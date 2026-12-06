@@ -83,11 +83,11 @@ compiler imports nothing. What a JS `vl` would need is the rest of the Rust host
 | `-O`/`-O3` | spawns binaryen's `wasm-opt` | `binaryen` from npm (already a dependency, used by the playground) | none |
 | program execution (`vl run`) | wasmtime | `engine_shim.mjs` plus the companion module | none: `vl run --engine` |
 | `--shared-memory` programs | wasmtime threads | workers with a shared memory | port work, not built |
-| a trap's source lines | `vl-src` plus wasmtime frames | `vlSrcSection.ts` plus V8 frames | Bun/JSC reports no wasm frames |
+| a trap's source lines | `vl-src` plus wasmtime frames | the seed's report (`trapHost.ts`) plus V8 frames | Bun/JSC reports no wasm frames |
 
 **Nothing in the list is a capability gap on Node or Deno.** Every row is a JS port of host code
 the Rust host already has, and much of it exists in JS already: the LSP's checker, the playground's
-runtime, `vlSrcSection.ts`. On Bun the trap-frame row is a real gap, the same one `vl run --engine`
+runtime, `trapHost.ts`. On Bun the trap-frame row is a real gap, the same one `vl run --engine`
 names.
 
 ## 3. What would not carry over

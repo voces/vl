@@ -39,6 +39,11 @@ const seedChecker = (): WasmChecker => {
 // A short budget keeps the suite fast; the page's is RUN_BUDGET_MS, pinned below.
 const BUDGET = 400;
 const execute = workerExecutor(sourceRunWorker, BUDGET);
+// A fresh seed instance renders a trap's report, as the page's `freshSeed` does.
+const seed = () => (module ? new WebAssembly.Instance(module, {}).exports : undefined);
+// The `at` lines of a trap's report.
+const frames = (report: string | undefined): string[] =>
+  (report ?? "").split("\n").filter((l) => l.startsWith("    at ")).map((l) => l.trim());
 
 // The same executor with the budget's stop fired by the test, not the clock: `stopOnLine` fires it
 // once the worker has delivered that many lines, and with none it never fires, so a run ends only
@@ -116,17 +121,22 @@ test("playground worker: an `as!` failure prints its reason, then traps", {
 }, async () => {
   const src =
     "function f(x: f64): i32 { return x as! i32 }\nprint(1)\nprint(f(2.5))\n";
-  const r = await runProgram(src, seedChecker(), { execute: driven() });
+  const r = await runProgram(src, seedChecker(), { execute: driven(), seed });
   same(r.logs, ["1", "as! i32 at 1:40: not exact"], "lines");
   same(
     r.diagnostics.map((d) => d.message),
     ["Runtime error: unreachable"],
     "diagnostics",
   );
-  same(r.sourceFrames, [
+  same(frames(r.trapReport), [
     "at main.vl:1:27  in `f`",
     "at main.vl:3:1  in `__start__`",
   ], "frames");
+  same(
+    r.trapReport?.split("\n").slice(0, 2),
+    ["Error: wasm trap: wasm `unreachable` instruction executed", "    (browser: unreachable)"],
+    "the report's head",
+  );
 });
 
 test("playground worker: a run that prints past MAX_LINES is cut there", {

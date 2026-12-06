@@ -19,7 +19,7 @@ will drift.
 | lint | `compiler/lint.vl` (`vl lint`) | language and repo rules | — (it is the seed) |
 | test runner | `compiler/cli.vl` (`vl test`), host `main.rs` | executing test modules across a pool | discovery, compiling, planning, reporting |
 | ratchets | `compiler/cli_budget.vl` (`vl check --budget`) | a per-file count that may only fall, with `--why` | the findings, when the rule exists in `lint.vl` |
-| TS mirrors | `compiler/moduleGate.ts`, `compiler/vlSrcSection.ts` | the module-arming predicate; the `vl-src` section reader | nothing; each is a mirror |
+| TS mirrors | `compiler/moduleGate.ts` | the module-arming predicate | nothing; it is a mirror |
 | TS vocabulary | `compiler/coreTypes.ts`, `compiler/diagnostics.ts`, `compiler/vlHostImports.ts` | shared types for the editor layer; the JS hosts' import table | nothing; leaves with no compiler logic |
 
 Rules:
@@ -33,8 +33,8 @@ Rules:
 - **Mirrors are tested against their original.** `compiler/moduleGate.ts` answers "does this
   source need the module fetch loop" for the TS hosts; the same predicate is written in
   `cli_util.vl` (`cliNeedsModules`) and in the native host, and
-  `tests/node/meta/module_gate_agreement.ts` requires the copies to agree. `compiler/vlSrcSection.ts`
-  reads the `vl-src` section for the JS hosts, and the native host reads it in `main.rs`.
+  `tests/node/meta/module_gate_agreement.ts` requires the copies to agree. The `vl-src` section is
+  read by the seed alone; `compiler/trapHost.ts` hands it a JS engine's trap frames.
 
 **The LSP.** `lsp/src/server.ts` speaks the protocol and owns editor state; every question about
 source goes to a seed instance through `wasmChecker.ts` (`wasmCheckerNode.ts` loads it in Node,

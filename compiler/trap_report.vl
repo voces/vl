@@ -1,7 +1,8 @@
 // The report `vl run` prints when the program traps, built here so a wasmtime trap and a trap on
 // a JavaScript engine read alike (diagnostics.md D6.1). The host stages raw facts through
-// `trapInPush`/`trapInLoad` and `trapInCommit`: the engine's own error text, the trap's kind, the
-// engine's name and message, and each frame's module offset. `trapReportBuild` writes the report
+// `trapInPush`/`trapInLoad` and `trapInCommit`: the engine's own error text, the engine's name, the
+// trap's one-line message (wasmtime's `Trap` text, or a JavaScript engine's), and each frame's module
+// offset; the trap's kind is named from the message. `trapReportBuild` writes the report
 // to `trapReportLen`/`trapReportAt`. The module's `vl-src` rows are loaded beforehand through
 // `srcRowsLoad`; a frame they do not cover is left out, and a frame's name is its function's.
 
@@ -17,9 +18,11 @@ import { srcFunctionNameOut, srcLocateOut, srcOutText } from "./src_rows"
 const trAcc = cpAccNew()
 // The engine's whole error text (wasmtime), or its one-line trap text (a JavaScript engine).
 let trHead = ""
-// The trap's kind as the engines' shims name it (`div0`, `array`, …), or "" for none.
+// The trap's kind (`div0`, `array`, …), named from its message; "other" for none.
 let trKind = ""
-// A JavaScript engine's name and message; empty for wasmtime.
+// The error's root cause, as the engine wrote it.
+let trRoot = ""
+// A JavaScript engine's name, empty for wasmtime, and the trap's message on one line.
 let trEngine = ""
 let trMessage = ""
 // The frames' module byte offsets, innermost first.
@@ -33,6 +36,7 @@ export function trapReset(): i32 {
   cpAccReset(trAcc)
   trHead = ""
   trKind = ""
+  trRoot = ""
   trEngine = ""
   trMessage = ""
   trOff = []
@@ -51,14 +55,39 @@ export function trapInLoad(count: i32): i32 {
   return 0
 }
 
-// Takes the staged string as fact `field`: 0 the head, 1 the kind, 2 the engine, 3 its message.
+// Takes the staged string as fact `field`: 0 the head, 1 the error's root cause, 2 the engine, 3
+// the trap's message, its whitespace runs one space each.
 export function trapInCommit(field: i32): i32 {
   const s = cpAccTake(trAcc)
   if field == 0 { trHead = s }
-  if field == 1 { trKind = s }
+  if field == 1 { trRoot = s }
   if field == 2 { trEngine = s }
-  if field == 3 { trMessage = s }
+  if field == 3 { trMessage = trapOneLine(s) }
   return 0
+}
+
+// `s` with each run of spaces, tabs, carriage returns and newlines one space, trimmed.
+function trapOneLine(s: string): string {
+  let out = ""
+  let gap = false
+  let i = 0
+  let from = 0
+  while i < s.length {
+    const c = s[i]
+    if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+      if !gap {
+        out = out + s.slice(from, i)
+        gap = true
+      }
+    } else if gap {
+      if out != "" { out = out + " " }
+      from = i
+      gap = false
+    }
+    i = i + 1
+  }
+  if !gap { out = out + s.slice(from, s.length) }
+  return out
 }
 
 // Adds a frame at module byte offset `off`.
@@ -105,6 +134,82 @@ function trapNote(kind: string): string {
   return ""
 }
 
+// The engine text wasmtime gives a trap of kind `kind`, which every engine's report heads with,
+// or "" for a kind without one.
+function trapHeadOf(kind: string): string {
+  const w = "wasm trap: "
+  if kind == "unreachable" {
+    return w + "wasm `unreachable` instruction executed"
+  }
+  if kind == "div0" { return w + "integer divide by zero" }
+  if kind == "overflow" { return w + "integer overflow" }
+  if kind == "conversion" { return w + "invalid conversion to integer" }
+  if kind == "array" { return w + "out of bounds array access" }
+  if kind == "memory" { return w + "out of bounds memory access" }
+  if kind == "null" { return w + "null reference" }
+  if kind == "cast" { return w + "cast failure" }
+  if kind == "stack" { return w + "call stack exhausted" }
+  if kind == "alloc" { return w + "allocation size too large" }
+  if kind == "table" {
+    return w + "undefined element: out of bounds table access"
+  }
+  return ""
+}
+
+// Where lower-case `w` first occurs in `m` at or after `from`, ignoring ASCII case, or -1.
+function trapFind(m: string, w: string, from: i32): i32 {
+  let i = from
+  while i + w.length <= m.length {
+    let j = 0
+    while j < w.length {
+      const c = m[i + j]
+      const l = if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+      if l != w[j] { break }
+      j = j + 1
+    }
+    if j == w.length { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+// Whether `m` holds any of the lower-case `words`, ignoring ASCII case.
+function trapHas(m: string, words: string[]): boolean {
+  for w in words {
+    if trapFind(m, w, 0) >= 0 { return true }
+  }
+  return false
+}
+
+// The kind a trap message `m` names, by wasmtime's and the JavaScript engines' wording, first match
+// wins; "other" for none.
+function trapKindOf(m: string): string {
+  if trapHas(m, ["unreachable"]) { return "unreachable" }
+  if trapHas(m, ["divide by zero", "division by zero", "remainder by zero"]) {
+    return "div0"
+  }
+  if trapHas(m, ["divide result unrepresentable", "integer overflow"]) {
+    return "overflow"
+  }
+  if trapHas(m, ["float unrepresentable", "truncat", "conversion to integer"]) {
+    return "conversion"
+  }
+  const a = trapFind(m, "array", 0)
+  if trapHas(m, ["array element access", "array index", "out of bounds array"])
+    || (a >= 0 && trapFind(m, "out of bounds", a) >= 0) {
+    return "array"
+  }
+  if trapHas(m, ["memory access out of bounds", "out of bounds memory"]) {
+    return "memory"
+  }
+  if trapHas(m, ["null", "dereferenc"]) { return "null" }
+  if trapHas(m, ["cast"]) { return "cast" }
+  if trapHas(m, ["call stack", "stack overflow"]) { return "stack" }
+  if trapHas(m, ["too large", "out of memory", "allocation"]) { return "alloc" }
+  if trapHas(m, ["table"]) { return "table" }
+  return "other"
+}
+
 // The `    at <file>:<line>:<col>  in \`<name>\`` lines of the frames the rows cover.
 function trapFrames(): string {
   let out = ""
@@ -129,10 +234,12 @@ function trapFrames(): string {
 // Builds the report into `trapReportLen`/`trapReportAt`.
 export function trapReportBuild(): i32 {
   let out = ""
+  trKind = trapKindOf(trMessage)
   if trEngine == "" {
     out = "Error: " + trHead + "\n"
   } else {
-    const head = if trHead == "" { "the program trapped" } else { trHead }
+    const known = if trHead == "" { trapHeadOf(trKind) } else { trHead }
+    const head = if known == "" { "the program trapped" } else { known }
     out = "Error: " + head + "\n    (" + trEngine + ": " + trMessage + ")\n"
   }
   const frames = trapFrames()
@@ -148,6 +255,27 @@ export function trapReportBuild(): i32 {
   const note = trapNote(trKind)
   if note != "" { out = out + "\nnote: " + note + "\n" }
   trOut = out
+  return 0
+}
+
+// Builds the one-line cause `vl test` prints for a failure that stopped a test, into
+// `trapReportLen`/`trapReportAt`: the first line of the error (the head), or of its root cause (the
+// root cause) when the head is the engine's wrapper that names nothing.
+export function trapCauseBuild(): i32 {
+  const wrapped = trHead.indexOf("error while executing") == 0
+  const text = if wrapped { trRoot } else { trHead }
+  let end = text.indexOf("\n")
+  if end < 0 { end = text.length }
+  let a = 0
+  let b = end
+  while a < b && (text[a] == ' ' || text[a] == '\t' || text[a] == '\r') {
+    a = a + 1
+  }
+  while b > a
+    && (text[b - 1] == ' ' || text[b - 1] == '\t' || text[b - 1] == '\r') {
+    b = b - 1
+  }
+  trOut = if b > a { text.slice(a, b) } else { "execution failed" }
   return 0
 }
 

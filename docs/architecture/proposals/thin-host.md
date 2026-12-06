@@ -2,24 +2,27 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `thin-host`
 
-**Status:** planned; step 2's refusal and trap-report halves are built, and the invalid-module
-report renders in `compiler/invalid_report.vl` for `build` and `run` (the host keeps
-`heap_names.rs`, a validator re-run fact); `vl check --codegen` renders its own beside it
-(`cli.vl`, sharing `emitFnSpanWhere`), the TS hosts carry a copy (`lsp/src/claimFallback.ts`)
-until they call the seed's exports, and the host owns exit 70 and `claims_taken` and chooses which
-claim text a call site prints (`invalid_claims`' mode) until step 3 moves the build and run
-drivers; the test runner's one-line trap cause (`trap_text`) remains in the host, and the
-playground renders trap frames itself (`compiler/vlSrcSection.ts:sourceFrames`) until it calls
-the seed's renderer
+**Status:** planned; step 2's refusal and trap-report halves are built, the trap report for every
+host (each engine's kind named from its trap text, the test runner's one-line cause, and the
+playground through `compiler/trapHost.ts`), and the invalid-module report renders in
+`compiler/invalid_report.vl` for `build` and `run` (the host keeps `heap_names.rs`, a validator
+re-run fact); `vl check --codegen` renders its own beside it (`cli.vl`, sharing
+`emitFnSpanWhere`), the TS hosts carry a copy (`lsp/src/claimFallback.ts`) until they call the
+seed's exports, and the host owns exit 70 and `claims_taken` and chooses which claim text a call
+site prints (`invalid_claims`' mode) until step 3 moves the build and run drivers; the hosts still
+read wasm frame offsets off a JavaScript engine's stack (`engine_shim.mjs`, `compiler/trapHost.ts`)
+until step 2 stages the raw stack, and `trapHeadOf` copies wasmtime's trap text for the engines
+that have none
 
 **Invariant.** Every decision of `vl` that no seed-free path also needs is made in the seed; the
 host answers each `CMD_*` with an effect or a fact and decides nothing.
 
 ## Prevents by construction
 
-A behaviour implemented twice, once in Rust and once in VL, where one copy is fixed and the other
-is not, as a source column the host printed had to stay in step with `cli.vl`'s. The host's
-`stage_program` drives a module fetch beside the pump's VL-driven fetch. Four loops service seed
+A behaviour implemented twice, once in a host (the Rust host, the engine shim or a TS host) and once
+in VL, where one copy is fixed and the other is not, as a source column the host printed had to
+stay in step with `cli.vl`'s. The host's `stage_program` drives a module fetch beside the pump's
+VL-driven fetch. Four loops service seed
 requests by hand: `pump_session`, `compile_test_file_cold`, `CheckWorker`, and `opt_pipeline`'s
 `optPipeStart`/`optPipeResume` loop, whose request codes sit outside `CMD_*` and whose validation
 goes through `wasmparser` while `CMD_VALIDATE` goes through wasmtime.
@@ -146,7 +149,8 @@ handing it the raw frames, so trap text has one renderer and the success path pa
 - `scripts/vl-host/src/main.rs:check_cached`: the session-as-cache-action pattern a terminal command extends.
 - `scripts/vl-host/src/main.rs:read_module_key`: the replay reader, owned by `std-resolve`.
 - `compiler/cli.vl:cliNext`: the seed's next command.
-- `compiler/trap_report.vl:trapReportBuild`: the one renderer of a trapped program's report.
+- `compiler/trap_report.vl:trapReportBuild`: the one renderer of a trapped program's report, with
+  `trapCauseBuild` for the test runner's line; `compiler/trapHost.ts` hands it a JS engine's frames.
 - `compiler/invalid_report.vl:invalidReportOut`: the renderer of an engine-refused module for
   `build` and `run`, with `invalidClaimsOut` for a declined IR claim.
 - `compiler/opt_pipe.vl:optPipeStart`: the fourth request loop, folded into the command table.
@@ -186,7 +190,8 @@ older host refuses by name.
 2. **One diagnostic renderer.** `build` and `run` render through `cli.vl`, with the
    invalid-module sentence and trap text built from the raw validator and trap strings.
    `display_col` goes. The test runner's one-line trap cause and the playground's frames block
-   move onto the same renderer.
+   move onto the same renderer, and a JavaScript engine's trap is staged as its raw stack and the
+   module-rewrite delta, the seed reading the frame offsets (`addr2line.vl:a2lLocation`).
 3. **`vl build` onto the pump**, with `CMD_WRITE_BYTES`, `CMD_MKDIRS`, `CMD_REMOVE` and
    `CMD_RUN_TOOL`: the build driver, binaryen orchestration (with the `-O` cache folded into the
    session's transcript), the source-map writer. The build path stops calling `stage_program`;

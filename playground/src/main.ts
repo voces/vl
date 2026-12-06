@@ -1103,6 +1103,7 @@ const run = async () => {
     const opts = {
       execute,
       wat: true,
+      seed: freshSeed,
       optimize: optimize
         ? {
           freshSeed: async () => {
@@ -1125,13 +1126,10 @@ const run = async () => {
 
     const errors = result.diagnostics.filter((d) => d.severity === "error");
     if (errors.length > 0) {
-      // A runtime trap resolves to the trapping instruction's source line(s) —
-      // the same block `vl run` prints. Show it in the Run pane beside the verdict
-      // (the message itself stays in the Diagnostics tab), innermost frame first.
-      const framesHtml = result.sourceFrames?.length
-        ? `<div class="trap-frames">${
-          result.sourceFrames.map((f) => `<code>${escapeHtml(f)}</code>`).join("")
-        }</div>`
+      // A runtime trap's report, the one `vl run` prints, in the Run pane beside the
+      // verdict (the message itself stays in the Diagnostics tab).
+      const framesHtml = result.trapReport
+        ? `<pre class="trap-report">${escapeHtml(result.trapReport)}</pre>`
         : "";
       // What a trapping run printed first stays above the verdict: an `as!` failure
       // prints its reason, then traps.
