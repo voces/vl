@@ -53,10 +53,10 @@ enumeration, and `match` over it must cover every member.
 type Dir = "north" | "south" | "east" | "west"
 function turn(d: Dir): Dir {
   return match d {
-    "north" => "east",
-    "east" => "south",
-    "south" => "west",
-    "west" => "north",
+    "north" => "east"
+    "east" => "south"
+    "south" => "west"
+    "west" => "north"
   }
 }
 print(turn("north")) // prints east
@@ -72,8 +72,8 @@ type Num = { n: i32 }
 type Add = { l: i32, r: i32 }
 function eval(e: Num | Add): i32 {
   return match e {
-    Num => e.n,
-    Add => e.l + e.r,
+    Num => e.n
+    Add => e.l + e.r
   }
 }
 print(eval({ n: 4 })) // prints 4
@@ -154,7 +154,10 @@ whose field happens to lie in `B`'s literal set is a `B`. The checker adds a hin
 ```vl
 type A = { x: i32 }
 type B = { x: 1 | 2 }
-function f(v: A | B): string { if v is B { return "B" } return "A" }
+function f(v: A | B): string {
+  if v is B { return "B" }
+  return "A"
+}
 const a: A = { x: 1 }
 print(f(a)) // prints B
 const c: A = { x: 7 }
@@ -167,7 +170,10 @@ Overlapping literal sets are legal too. A value in both sets is a member of both
 ```vl
 type A = { k: "x" | "y" }
 type B = { k: "y" | "z" }
-function f(s: A | B): string { if s is A { return "A" } return "B" }
+function f(s: A | B): string {
+  if s is A { return "A" }
+  return "B"
+}
 const v: B = { k: "y" }
 print(f(v)) // prints A
 const w: B = { k: "z" }
