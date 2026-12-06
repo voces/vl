@@ -6,9 +6,9 @@ finds every place VL is slower than it should be.
 | runtime | role | what a gap means |
 |---|---|---|
 | **Rust** (rustc 1.96, `-O`) | the native ceiling | the ratio is VL's **headroom**, not a loss. 2-3x off native is respectable for WasmGC; **10x+ is a finding** |
-| **deno / V8** (2.9) | the closest peer — a JIT'd *dynamic* language | VL is statically typed and AOT-compiled. **VL losing to JS is a defect** |
-| **V8←VL** | VL's own `-O` module run under deno through the shared host imports (`bench/v8-run.ts`) | beside the deno column it separates the compiler from the engine: a gap V8←VL shares is the compiler's code, one only `vl` shows is wasmtime's |
-| **V8 TF←VL** | the same module under deno with `--v8-flags=--no-liftoff` | V8 has no on-stack replacement for wasm: a hot loop in a function called once stays in Liftoff, the baseline tier, so `V8←VL` reads Liftoff for most benches; this column reads TurboFan, what a long-running program reaches |
+| **node / V8** (24) | the closest peer — a JIT'd *dynamic* language | VL is statically typed and AOT-compiled. **VL losing to JS is a defect** |
+| **V8←VL** | VL's own `-O` module run under node through the shared host imports (`vl run --engine=node`) | beside the node column it separates the compiler from the engine: a gap V8←VL shares is the compiler's code, one only `vl` shows is wasmtime's |
+| **V8 TF←VL** | the same module under node with `--no-liftoff` | V8 has no on-stack replacement for wasm: a hot loop in a function called once stays in Liftoff, the baseline tier, so `V8←VL` reads Liftoff for most benches; this column reads TurboFan, what a long-running program reaches |
 | **VL** | the subject | idiomatic spelling first; a hand-optimized variant only where the idiom measured slow |
 
 > The project's explicit goal is that **users must not need hacks to get good performance.**
@@ -109,7 +109,7 @@ that column as unreliable and re-size the benchmark.
 
 **5. CPU pinning.** Default `taskset -c 2-5`. The box is a 24-thread i9-12900KF; under WSL2 the
 kernel presents 12 uniform SMT cores, so there is no P/E asymmetry to defend against here, but
-pinning still removes scheduler-migration noise. **Pinning to a single cpu was rejected**: deno's
+pinning still removes scheduler-migration noise. **Pinning to a single cpu was rejected**: node's
 background optimizing-compiler and GC threads and wasmtime's helper threads would be squeezed onto
 the same cpu as the mutator, which penalises exactly the runtimes VL is being compared against.
 Four sibling hw threads (2 physical cores) is the compromise, and the choice is recorded in
@@ -135,7 +135,7 @@ excluded here with the reason printed.
 Two independent reads, both in `summary.md`:
 
 - **repeat probe** — after the sweep, one identical configuration (`BENCH_NOISE`, default
-  `arith/i32-accum`) is re-run from scratch for VL, Rust and deno; the report prints
+  `arith/i32-accum`) is re-run from scratch for VL, Rust and node; the report prints
   `|median₂ − median₁| / median₁`.
 - **within-configuration spread** — `(max − min) / median` across every measured configuration in
   the sweep, at p50 / p90 / p99.
@@ -151,7 +151,7 @@ pattern: 49 outlier samples across 49 of 253 configurations, one apiece), an unr
 on the box and the median of N absorbs it. Broad noise would instead show many outliers
 concentrated in a few configurations, and would mean the medians are soft.
 
-Because of that, `summary.md` carries a **`vl/deno(min)`** column beside `vl/deno`: the same ratio
+Because of that, `summary.md` carries a **`vl/node(min)`** column beside `vl/node`: the same ratio
 computed on min-of-N instead of median-of-N. Min-of-N cannot be inflated by a noisy neighbour at
 all. **The two columns agreeing is what makes a row trustworthy**; where they disagree by more
 than the noise floor, believe neither and re-run. (In the recorded sweep they agree to within 3%
@@ -167,9 +167,9 @@ This is not a hypothetical guard. A 1-rep smoke sweep taken minutes before the r
 
 Computed on startup-subtracted times.
 
-### versus deno — the peer that decides whether something is a defect
+### versus node — the peer that decides whether something is a defect
 
-| ratio `vl / deno` | verdict | reading |
+| ratio `vl / node` | verdict | reading |
 |---|---|---|
 | < 0.80 | **WIN** | VL is meaningfully ahead of a JIT'd dynamic language |
 | 0.80 – 1.25 | **PAR** | inside the band where wasmtime-vs-TurboFan codegen noise lives |

@@ -19,9 +19,9 @@ quotes a refusal without it.
 and no error builds and runs.
 
 ```vl
-let a = 4            // info: `a` is never reassigned
+let a = 4 // info: `a` is never reassigned
 const b: i32 = a * 2 // hint: redundant type annotation
-print(b)             // prints 8
+print(b) // prints 8
 ```
 
 <a id="d1-2"></a>**D1.2** The severities mean:
@@ -44,7 +44,7 @@ an error, reported with the line and column of the construct that broke the rule
 error in the program is reported, not only the first.
 
 ```vl
-const a: i32 = "x"  // refused: `a`: expected i32, got "x"
+const a: i32 = "x" // refused: `a`: expected i32, got "x"
 const b: string = 1 // refused: `b`: expected string, got 1
 ```
 
@@ -53,7 +53,7 @@ guessing, it goes on, and the rest of the file is still checked and reported. Th
 names the earliest stage that failed: `(parse error)` or `(type error)`.
 
 ```vl
-const a = (1             // refused: expected `)` but found end of input
+const a = (1 // refused: expected `)` but found end of input
 ```
 
 > Why: Recovery never guesses, because a second message anchored on a position derived from the
@@ -244,7 +244,7 @@ the engine's reason, the VL source frames from innermost out, and a note in word
 
 ```vl
 function f(a: i32, b: i32): i32 { return a / b }
-print(1)       // prints 1
+print(1) // prints 1
 print(f(4, 0)) // traps: integer divide by zero
 ```
 
