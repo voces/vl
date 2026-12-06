@@ -4908,57 +4908,60 @@ fn js_layout(neg: bool, sci: &str) -> String {
     }
 }
 
-/// A VL-level explanation for a wasm trap, or `None` when the trap carries no VL
-/// meaning worth restating.
-///
-/// A trap escapes as `wasm trap: integer overflow` over an address backtrace: that
-/// names the OPCODE that refused, which is the one thing a VL author cannot act on.
-/// Every arm below maps a trap code back to the VL SOURCE CONSTRUCT that emits it.
-///
-/// These are the deliberate stops of the language, not accidents: VL's numeric
-/// conversions trap instead of manufacturing a value out of one they cannot
-/// represent (docs/internals/numeric-conversion-ruling.md). Where several
-/// constructs share a trap code the text lists them — the host cannot tell them
-/// apart, and guessing one would send the reader to the wrong line.
-fn trap_explanation(trap: Trap) -> Option<&'static str> {
-    Some(match trap {
-        // `i32.trunc_f64_s` and friends. VL's `as` traps rather than saturating
-        // (Rust) or wrapping (JS) — the ruling and its alternatives are written up
-        // in docs/internals/numeric-conversion-ruling.md.
-        Trap::IntegerOverflow => {
-            "a float→integer conversion (`as i32` / `as i64`) whose value lies outside \
-             the target integer's range, or `i32.MIN / -1`.\n      \
-             VL truncates toward zero and TRAPS out of range — it does not saturate \
-             (as Rust does) or wrap (as JS does).\n      \
-             Guard the range before converting."
-        }
-        Trap::BadConversionToInteger => {
-            "a float→integer conversion (`as i32` / `as i64`) whose value is NaN or \
-             infinite.\n      \
-             No integer represents these, so VL stops rather than inventing 0."
-        }
-        Trap::IntegerDivisionByZero => "an integer division or remainder by zero.",
-        Trap::ArrayOutOfBounds | Trap::TableOutOfBounds => {
-            "an index outside the bounds of an array."
-        }
-        Trap::MemoryOutOfBounds => "a load or store outside the bounds of memory.",
-        Trap::NullReference => "a null value was used where a non-null one was required.",
-        Trap::CastFailure => "a value was not an instance of the type it was narrowed to.",
-        Trap::StackOverflow => "the call stack was exhausted — most often unbounded recursion.",
-        // The failure mode a long `vl check`/`vl fmt` directory walk hits: the pump's
-        // GC heap could not satisfy a request. `cli_pump` uses a COLLECTING collector
-        // for exactly this reason, so reaching here means a genuinely oversized
-        // allocation rather than accumulated garbage.
-        Trap::AllocationTooLarge => "an allocation larger than the GC heap can ever hold.",
-        // An optimizer that proves a trap always fires may fold it into `unreachable`, so an
-        // `-O`/`-O3` build reports that trap's cause here too (D3723).
-        Trap::UnreachableCodeReached => {
-            "an `unreachable` instruction — a compiler-emitted trap.\n      \
-             An -O/-O3 build also stops this way where the optimizer proved another trap \
-             always fires, such as an out-of-range index or a failed `as`."
-        }
-        _ => return None,
-    })
+/// The kind of `trap` as the engines' shims name it (`js_engine::trap_of` reads it back), the
+/// key `compiler/trap_report.vl` explains it by; `""` for a trap with no VL meaning to restate.
+fn trap_kind(trap: Trap) -> &'static str {
+    match trap {
+        Trap::UnreachableCodeReached => "unreachable",
+        Trap::IntegerDivisionByZero => "div0",
+        Trap::IntegerOverflow => "overflow",
+        Trap::BadConversionToInteger => "conversion",
+        Trap::ArrayOutOfBounds => "array",
+        Trap::MemoryOutOfBounds => "memory",
+        Trap::NullReference => "null",
+        Trap::CastFailure => "cast",
+        Trap::StackOverflow => "stack",
+        Trap::AllocationTooLarge => "alloc",
+        Trap::TableOutOfBounds => "table",
+        _ => "",
+    }
+}
+
+/// A trapped program's report, rendered by the seed (`trapReportBuild`, compiler/trap_report.vl)
+/// from raw facts: `head` the engine's text, `kind` the trap's (`trap_kind`), `engine` and
+/// `message` a JavaScript engine's (empty for wasmtime), and `frames` each frame's module offset
+/// and engine name, located against `module`'s `vl-src` rows. `None` when the seed does not load.
+fn trap_report(
+    module: Option<&[u8]>,
+    head: &str,
+    kind: &str,
+    engine: &str,
+    message: &str,
+    frames: &[(u32, String)],
+) -> Option<String> {
+    let seed_engine = copying_seed_engine().ok()?;
+    let (mut store, inst) = load_compiler(&seed_engine, &resolve_compiler(None)).ok()?;
+    let f = |store: &mut Store<()>, name: &str| inst.get_typed_func::<i32, i32>(&mut *store, name);
+    inst.get_typed_func::<(), i32>(&mut store, "trapReset").ok()?.call(&mut store, ()).ok()?;
+    let rows = match module {
+        Some(b) => src_rows_load(&mut store, &inst, b).unwrap_or(false),
+        None => false,
+    };
+    f(&mut store, "trapRowsSet").ok()?.call(&mut store, i32::from(rows)).ok()?;
+    let input = StrIn::probe(&mut store, &inst, "trapIn").ok()?;
+    let commit = f(&mut store, "trapInCommit").ok()?;
+    let add = f(&mut store, "trapFrameAdd").ok()?;
+    for (field, text) in [(0, head), (1, kind), (2, engine), (3, message)] {
+        input.send(&mut store, text).ok()?;
+        commit.call(&mut store, field).ok()?;
+    }
+    for (off, name) in frames {
+        input.send(&mut store, name).ok()?;
+        commit.call(&mut store, 4).ok()?;
+        add.call(&mut store, *off as i32).ok()?;
+    }
+    inst.get_typed_func::<(), i32>(&mut store, "trapReportBuild").ok()?.call(&mut store, ()).ok()?;
+    StrOut::probe(&mut store, &inst, "trapReport").ok()?.read(&mut store).ok()
 }
 
 /// Instantiate an emitted VL program with the host print-import family and run it
@@ -10258,94 +10261,18 @@ fn note_src_map(bytes: &[u8]) {
     }
 }
 
-/// The `at <file>:<line>:<col>` block under a trap, one line per wasm frame that resolves.
-/// Printed BESIDE wasmtime's own backtrace rather than replacing it: the offsets and the
-/// function names are what a bug report quotes, and this adds the position they lacked.
-/// The rows are read by the compiler seed (`srcLocateOut`); a seed that does not load leaves
-/// the trap's own report as it is.
-fn source_frames(err: &Error) -> Option<String> {
+/// A trap's wasm frames, innermost first, with a module offset: the offset and the engine's
+/// name for each, for `trap_report`.
+fn wasm_frames(err: &Error) -> Vec<(u32, String)> {
     // anyhow's own downcast, not the `chain()` one: wasmtime attaches the backtrace as a
-    // CONTEXT value and `WasmBacktrace` does not implement `std::error::Error`, so the
-    // `&dyn Error` chain never yields it.
-    let bt = err.downcast_ref::<WasmBacktrace>()?;
-    if bt.frames().iter().all(|f| f.module_offset().is_none()) {
-        return None;
-    }
-    let bytes = SRC_MODULE.lock().ok()?.clone()?;
-    let mut rows = SrcLocator::new(&bytes)?;
-    let mut out = String::new();
-    for frame in bt.frames() {
-        let Some(where_) = frame.module_offset().and_then(|o| rows.at(o as u32)) else {
-            continue;
-        };
-        let name = frame.func_name().unwrap_or("");
-        // The name section's own `@file:line` suffix is the DECLARATION's, and this
-        // line is the instruction's — printing both would read as a contradiction.
-        let name = name.split('@').next().unwrap_or(name);
-        if name.is_empty() {
-            out.push_str(&format!("    at {where_}\n"));
-        } else {
-            out.push_str(&format!("    at {where_}  in `{name}`\n"));
-        }
-    }
-    if out.is_empty() {
-        None
-    } else {
-        Some(out)
-    }
-}
-
-/// A module's `vl-src` rows on a compiler instance of their own, for a trap's source frames.
-struct SrcLocator {
-    store: Store<()>,
-    inst: Instance,
-    locate: TypedFunc<i32, i32>,
-}
-
-impl SrcLocator {
-    /// `None` when `bytes` has no rows, or the compiler seed does not load or predates them.
-    fn new(bytes: &[u8]) -> Option<Self> {
-        let engine = copying_seed_engine().ok()?;
-        let (mut store, inst) = load_compiler(&engine, &resolve_compiler(None)).ok()?;
-        if !src_rows_load(&mut store, &inst, bytes).ok()? {
-            return None;
-        }
-        let locate = inst
-            .get_typed_func::<i32, i32>(&mut store, "srcLocateOut")
-            .ok()?;
-        Some(SrcLocator {
-            store,
-            inst,
-            locate,
-        })
-    }
-
-    /// The name of the function whose body holds `off` (`srcFunctionNameOut`), or `None` when
-    /// that function has no name or no body holds it.
-    fn function_name(&mut self, off: u32) -> Option<String> {
-        let name = self
-            .inst
-            .get_typed_func::<i32, i32>(&mut self.store, "srcFunctionNameOut")
-            .ok()?;
-        if name.call(&mut self.store, off as i32).ok()? != 1 {
-            return None;
-        }
-        let text = BytesOut::probe(&mut self.store, &self.inst, "srcOut")
-            .and_then(|o| o.read(&mut self.store))
-            .ok()?;
-        Some(String::from_utf8_lossy(&text).into_owned())
-    }
-
-    /// `file:line:col` (display column) of the narrowest row holding `off`, or `None`.
-    fn at(&mut self, off: u32) -> Option<String> {
-        if self.locate.call(&mut self.store, off as i32).ok()? != 1 {
-            return None;
-        }
-        let text = BytesOut::probe(&mut self.store, &self.inst, "srcOut")
-            .and_then(|o| o.read(&mut self.store))
-            .ok()?;
-        Some(String::from_utf8_lossy(&text).into_owned())
-    }
+    // CONTEXT value and `WasmBacktrace` does not implement `std::error::Error`.
+    let Some(bt) = err.downcast_ref::<WasmBacktrace>() else {
+        return Vec::new();
+    };
+    bt.frames()
+        .iter()
+        .filter_map(|f| Some((f.module_offset()? as u32, f.func_name().unwrap_or("").to_string())))
+        .collect()
 }
 
 /// Reads `bytes`' `vl-src` rows into the compiler's `src_rows.vl`; false when it has none.
@@ -10579,13 +10506,19 @@ fn report(err: Error) -> ! {
         eprintln!("{}", r.text);
         std::process::exit(EXIT_FAILED);
     }
-    eprintln!("Error: {err:?}");
-    if let Some(frames) = source_frames(&err) {
-        eprintln!("\nvl source frames (innermost first):");
-        eprint!("{frames}");
-    }
-    if let Some(note) = trap.and_then(trap_explanation) {
-        eprintln!("\nnote: {note}");
+    // A trap is reported by the seed's renderer; any other error, or a seed that does not load,
+    // prints as the engine's own text.
+    let frames = wasm_frames(&err);
+    let module = SRC_MODULE.lock().ok().and_then(|m| m.clone());
+    let rendered = if trap.is_some() || !frames.is_empty() {
+        let kind = trap.map(trap_kind).unwrap_or("");
+        trap_report(module.as_deref(), &format!("{err:?}"), kind, "", "", &frames)
+    } else {
+        None
+    };
+    match rendered {
+        Some(text) => eprint!("{text}"),
+        None => eprintln!("Error: {err:?}"),
     }
     // No automatic retry under copying: docs/internals/profiling-the-compiler.md says why.
     // The escape is named instead.
