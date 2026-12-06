@@ -1000,10 +1000,11 @@ PERF-4 measures `--flexible-inline-max-function-size 40` in RELEASE_PASSES after
 
 **Ruling: expose the inline budget as a build flag; do not put it in `RELEASE_PASSES`.**
 
-`--always-inline-max-function-size=60` melts the view descriptor outright — `axpy-view`
-1.736 → 0.636 ns/elem in a kernel module 113 B *smaller* — but costs the 1.16 MB compiler module
-**+82% bytes** (955,265 → 1,740,871) and **+127% `wasm-opt` time** (22 s → 50 s) for no self-compile
-speedup at all. `--flexible-inline-max-function-size=60` is the shippable half: 1.45x for +28%
+`--always-inline-max-function-size=70` melts the view descriptor outright — `axpy-view`
+1.736 → 0.636 ns/elem in a kernel module 113 B *smaller*, measured at a threshold of 60 before
+`Buffer` carried its refusal call — but costs the 6.45 MB release compiler module **+453% bytes**
+(6,454,280 → 35,708,304) and **+369% `wasm-opt` time** (115 s → 539 s), measured at 70; at 60 it
+bought no self-compile speedup at all. `--flexible-inline-max-function-size=60` is the shippable half: 1.45x for +28%
 compiler size.
 
 Same shape and same answer as **C10** (the names section): a large fixed tax on every module to buy
