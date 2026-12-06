@@ -69,7 +69,7 @@ case is one `$eq` per interned rep pair over the two held operands.
   plain number, boolean or string, a box (a `T | null` box included), a string niche or the
   boolean niche (`eqUnionSide`); its members (`eqUnionArms`, one per kind, read at
   `compiler/ir_eq.vl:eqReadRep`, which reads an atom as its member string) are numbers, booleans,
-  strings and `null`, members of one kind under one tag (`eqArmsHeld`); two number members that do not meet at a lossless kind
+  strings and `null`; two number members that do not meet at a lossless kind
   (`eqArmsMeet`) decline the pair. `compiler/ir_union.vl:unionArmOf` answers a scalar, string or
   `null` member's tag and payload rep (an atom member is asked as the string it rides as); the claim
   admits a box only when every member has one.
@@ -98,11 +98,11 @@ case is one `$eq` per interned rep pair over the two held operands.
 - An atom operand, plain or nullable, is not claimed (`eqUnionSide` reads no atom rep):
   `compiler/emit_plan_union.vl:atomEqPlanOf` (`compiler/ir_build.vl:atomCompare`) compares it by
   interned id, folding and pinning literals by lexeme, and beside a plain `string` the string op
-  decodes it (`compiler/ir_build.vl:eqOperandRaw`, a co-producer of "an atom is read as its
-  string"). Delivering it as its string into `$eq` was refused: the decode inlines a tower of the
-  member strings at every site, and an atom's compare must stay O(1). A nullable atom map read
-  beside an atom valued `if` stays a loud refusal ("nullable eq right operand") until `$eq` reads
-  an atom by id against a box's string member.
+  decodes it (`compiler/ir_build.vl:eqOperandRaw`). A nullable atom beside an atom valued `if`
+  is a loud refusal ("nullable eq right operand"). Step 3's atom-by-id cut makes these `RValEq`.
+- `compiler/ir_eq.vl:eqReadRep` reads a box's atom member as its member string, mirroring
+  `compiler/emit_rep.vl:btGo`'s literal-union arm; it and `eqOperandRaw` restate the layout's
+  "an atom rides a box as its string" until `unionArmOf` answers an atom member itself.
 - `compiler/ir_build.vl:exprAtPre` decides the union claim from the operands' checked types, which
   [`built-ty`](built-ty.md) makes the built types; until then a built rep the producer declines is
   an internal fault (`unionValEq`).
@@ -114,8 +114,12 @@ case is one `$eq` per interned rep pair over the two held operands.
 
 ## How it would be built
 
-It is built as ruled in DECISIONS ("Equality is one IR op lowered by recursion on the
-operands' reps"). `compiler/check_ty_relate.vl:isEquatable` becomes the walk;
+Equality is one IR op lowered by recursion on the operands' reps, because per-shape compare cores
+and refusal keys leave each missing shape a defect; one recursion covers every shape, and a
+recursive type terminates by self-call. Equatability is a property of the type, never of storage.
+An atom operand compares by interned id, so an atom compare stays O(1); `$eq` reads an atom by
+id against a box's string member.
+`compiler/check_ty_relate.vl:isEquatable` becomes the walk;
 `compiler/check_ty_relate.vl:eqCmpKindOfTy` is deleted. The per-shape ops
 `compiler/ir_build.vl:structEqOp`, `compiler/ir_build.vl:unionEq` and `compiler/ir_build.vl:listEq`
 fold into the one op, and `compiler/ir_build.vl:irClaimEqHelp` becomes the per-rep-pair helper.
