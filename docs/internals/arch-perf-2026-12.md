@@ -389,3 +389,97 @@ line on the L2 row; no new gate. The collections leg stays as it is: 21 → 23 i
 and passes. If `phase-life` reds it, that PR names the rise in `scripts/ratchet-ledger.d/` with
 the bytes-copied drop as its reason. No leg is widened or replaced ahead of a measured red, and
 bytes copied stays report-only because it depends on wasmtime's trace-log text.
+
+## 12. `phase-life` step 1: static lifetimes, measured
+
+**Instrument.** `scripts/perf/phase-life.vl` over the `--names` seed built from this tree's
+compiler (master `285f3e5129` plus the global-name subsection, which leaves every default build
+byte-identical: the compiler itself and 42 other programs, compiled by this tree's seed and by the
+base's, `cmp` equal). For 14,767 tables (named user globals and `P`'s four fields) and 23,222
+functions, it walks each entry's driver code in instruction order and charges a read to the
+current phase level: a phase's whole call graph (other phases' entries included, since `checkProgram`
+re-lexes and re-parses for deep-`is` walkers) reads at the higher of the current level and its own;
+code after `return`, `unreachable` or an unconditional branch is dead to the end of its construct;
+`if` arms join at their end and a branch's level reaches every enclosing construct; a loop whose
+level rose is walked again from it; `pipelineReset` starts a fresh compile on its path; a recursive
+cycle is iterated until its exit level holds. An indirect call reaches every address-taken function
+of its canonical type (the seed's types are one rec group and no function type declares a
+supertype, which the instrument checks). `P`'s field names come from `compiler/ast.vl` sorted by
+name, checked against its struct type's field count. It runs in about a second.
+
+**Sound, and small.** Against the dynamic masks of the same seed's self-compile (§3's instrument,
+rerun; byte-identical output), in MiB of the walked heap at each phase entry:
+
+| at entry of | dynamically dead | released statically, `cliNext` | released statically, `compileSrc` | released statically but read later |
+| --- | ---: | ---: | ---: | ---: |
+| `checkProgram` | 29 | 0.4 | 4.9 | 0 |
+| `elabPrepare` | 162 | 2.6 | 31.1 | 0 |
+| `runEmitPasses` | 274 | 29.1 | 57.7 | 0 |
+| `emitModule` | 401 | 48.3 | 76.8 | 0 |
+| `buildCodePayload` | 421 | 55.6 | 84.2 | 0 |
+
+The static table never releases a table the run read later. On the native path (`cliNext`) it
+releases 55.6 MiB of the 421 MiB the self-compile leaves dead at the payload phase, against the
+170 MiB of the dynamic prototype (§8), because the payload phase can statically reach readers of
+nearly every checker and elaboration table: those paths are data-dependent (generic aliases,
+uncalled value slots, self-dispatch operators), the self-compile never takes them, and another
+program can. A release from the dynamic masks would trap on such a program, which is why the
+lifetime is static. The masks record `global.get` only, as the static walk does, so their agreement
+is not evidence about a table reference kept in a local or stored elsewhere across a phase; release
+therefore rebinds the table's global and never mutates the object (the proposal).
+
+**The cut list.** `--holds --sizes`, the sizes being the dynamically dead tables at the payload
+phase's entry: each table the native path keeps to the payload phase or later, grouped by the
+first call out of `buildCodePayload` on the shortest static path to a reader. A table also held by
+another path counts under its shortest, so a figure is what that cut releases at most. The groups
+sum to 362 MiB, the 421 MiB dead less the 55.6 MiB the static table already releases.
+
+| cut (first call from `buildCodePayload`) | tables | dead MiB | largest, and its path |
+| --- | ---: | ---: | --- |
+| `irFnrepDecideOnce` | 3,621 | 255 | `EPL`: `irFnrepRetype` → `monoGenericAliasFe` → `monoNamesUsedAsValue` → `elabValueSlotUncalled` → `elabSlotUncalledOmitting` → `eplSlotDelivered` |
+| `renderGlobalEntries` | 521 | 32 | `cwIxUp`: `letCellSlot` → `letBindTy` → `letHeldTyOf` → `letNamedHeldTy` → `recLitOnlyDeclOf` → `recHeldDecl` → `recHeldRetDecl` → `rcwCallSites` |
+| driver code | 1,420 | 28 | `gInVal` (16 MiB), the lexer's intern table |
+| `prebuildAgain` | 671 | 18 | `ufcsSiteTo`: `fnFrameLayout` → `fnUnionRetSinkOk` → `retExitCount` → `stmtIsTailValue` → `ufcsAliasAtSite` → `ufcsSiteOf` |
+| `prebuildStarts` | 1,674 | 16 | `fnPosMo`: `nodeTyInstEnter` → `elabKeyAt` → `fnStmtsPosOf` → `fnStmtsIndexOf` |
+| `prebuildFns` | 164 | 8 | `elabGenTy`: `prebuildSlot` → (indirect) → `tyAtElabIn` → `elabNodeTy` → `elabTyIn` |
+| `collectCloThunks` | 165 | 5 | `fnSlotCallArgs`: `fnSigIdxOfFn` → `cloSigKeyExt` → `fnSigKeyOf` → … → `elabHeldFnTyIn` → `fnSlotCallArgsAt` |
+
+Two holds belong to no step yet. The lexer's intern table is read by `lexInternReset`, which
+clears it in place when the CLI re-tokenizes a sibling file after the compile; a reset that
+rebinds the table instead of clearing it in place would not read it. `renderGlobalEntries` reaches
+the checker's held-record rows through a global cell's layout (`letCellSlot`).
+
+## 13. The first closure switches on whole-program closure passes
+
+Reported by the coordinator: one capturing lambda passed to `map` in `compiler/emit_mono.vl`
+raises the L2 self-compile's fuel by about 3% while the generated code stays the same. Reproduced on
+`067a723b22` by compiling a copy of the tree with `monoPinCall`'s argument loop written as
+`n.callArgs.map((a) => monoPinBinOps(a, pNames, pTys))`, the same seed compiling both:
+
+| tree | fuel |
+| --- | ---: |
+| as is | 130,423,823,660 |
+| one capturing lambda (`emit_mono.vl`) | 134,373,817,694 (+3.95G, +3.03%) |
+| and a second one (`emit_ty_seal.vl`, `canonObj`) | 134,418,806,241 (+0.045G more) |
+
+So the cost is not per lambda: the first one switches on passes that the compiler, which today
+passes no capturing lambda to a callback, never runs. Fuel-weighted guest profiles of the first two
+trees (`--names` seed; the sample weights sum to each run's fuel exactly), the rise by pass:
+
+| pass | before (G) | after (G) | rise (G) |
+| --- | ---: | ---: | ---: |
+| `monomorphize` (`monoProgTopOf` 0.42, `monoPruneTemplates` 0.36, `monoPinLamAtDelivery` 0.32, `fnStmtsPosOf` 0.21, `fnTagValueArms` 0.18, self 0.20) | 0.17 | 2.71 | 2.54 |
+| `capCacheBuild` (capture analysis) | 0.001 | 0.54 | 0.54 |
+| `collectArrNewFrames` | 1.09 | 1.44 | 0.35 |
+| `cloLiftScan` | 0.001 | 0.24 | 0.24 |
+| `cloSigTwinsBuild` | 0 | 0.16 | 0.16 |
+| `collectCloSigs` | 0.60 | 0.73 | 0.13 |
+
+Each is a whole-program pass gated on "the program has a closure" or "the program has an
+instance", so its cost scales with the program once one closure exists, not with the closures it
+serves: a fixed price of about 3% of the self-compile that every program with a lambda pays, and
+that the compiler pays the day it holds one. Ranked beside §10: the ceiling is the same order as
+`phase-life`'s CPU ceiling (about 3% of fuel, against about 4.5% of CPU), its reach is every program
+with a closure, and its mechanism is demand: a closure or instance pass walks the closures and
+instances it serves, reached from the sites that need them, instead of the program. The passes
+are the monomorphizer's (the `inst` mechanism) and the function-storage ones (`fnrep`).
