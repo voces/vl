@@ -1,4 +1,4 @@
-import { rowFieldOrder } from "./emit_arm_lead"
+import { rowFieldOrder } from "./emit_plan_arm_lead"
 import { SparseTable, sparseGet, sparseNew, sparseSet } from "./sparse_table"
 import { cloLiftCapN, cloLiftWrReset, cloLiftedFes } from "./ir_lift"
 import { reachFirstDeadAt } from "./emit_reach_first"
@@ -108,7 +108,6 @@ import {
 } from "./check_canon_raw"
 import { collectRetValues, unionAliasMembers } from "./check_nj_join"
 import { declAnnRawTyName, declAnnTyOf } from "./check_gen_alias_anns"
-import { fieldNameOrder } from "./check_obj_shape"
 import {
   inferIfJoinCount,
   inferIfJoinTyAt,
@@ -872,6 +871,7 @@ import {
   litFieldRowIsAtomisable,
   variantFieldIndex,
   variantFieldSetFlag,
+  variantLaidOutAlike,
   variantRowFieldTysSame,
   variantSig,
   variantSigMemoDrop,
@@ -6950,8 +6950,8 @@ function collectShapeVariantFields(shapeTy: i32) {
   const fnames = shp.objFieldNames
   const ftys = shp.objFieldTypes
   uFieldStart.push(armStageNames.length)
-  // Cross-table twin tests compare codes positionally, so the order is the canonical one.
-  const cOrd = fieldNameOrder(fnames)
+  // The order a row of the shape lays out in (`rowFieldOrder`), so the arm is its row.
+  const cOrd = rowFieldOrder(fnames, shapeTy)
   let cnt = 0
   let fx = 0
   while fx < fnames.length {
@@ -7005,8 +7005,8 @@ function collectVariantFields(stmts: i32[], ty: i32) {
       if s.tdName == dn {
         uFieldStart.push(armStageNames.length)
         const fields0 = s.tdFields
-        // D622 — the canonical field order: cross-table twin tests compare field codes
-        // positionally, so an arm and its declared struct twin must agree on the sequence.
+        // The order the arm's rows lay out in (`rowFieldOrder`): cross-table twin tests compare
+        // field codes positionally, so an arm and its declared struct twin agree on it (D622).
         const fields: i32[] = []
         const vnames: string[] = []
         let vp = 0
@@ -7016,7 +7016,7 @@ function collectVariantFields(stmts: i32[], ty: i32) {
           vp = vp + 1
         }
         if s.tdFlat == 0 && vnames.length == fields0.length {
-          const vOrd = fieldNameOrder(vnames)
+          const vOrd = rowFieldOrder(vnames, ty)
           let vq = 0
           while vq < vOrd.length {
             fields.push(fields0[vOrd[vq]])
@@ -7122,7 +7122,8 @@ function recordShapesOneRow(ta: i32, tb: i32): boolean {
 // identity, not storage: `{a: i32}` and `{a: boolean}` share a wasm code but are different
 // types, so the field's type (`variantRowFieldTysSame`), not just the code, decides.
 function variantFieldTysEq(a: i32, b: i32) {
-  if uFieldCount[a] != uFieldCount[b] { return false }
+  // Compared field `k` with field `k`, so a pair laid out in two orders differs.
+  if !variantLaidOutAlike(a, b) { return false }
   let fi = 0
   while fi < uFieldCount[a] {
     if !armRowsStoreAlike(uFieldStart[a] + fi, uFieldStart[b] + fi) {
@@ -7171,7 +7172,10 @@ function unifyMixedLitRepArms(): i32 {
         const sameSig = variantSig(va) == variantSig(vb)
         if sameSig && variantTagKey(va) != variantTagKey(vb) {
           if reLayLitFieldsByName(va, vb) < 0 { return -1 }
-        } else if sameSig && variantLitRepUnifiable(va, vb) {
+        } else if (
+          variantLaidOutAlike(va, vb)
+          && variantLitRepUnifiable(va, vb)
+        ) {
           let fi = 0
           while fi < uFieldCount[va] {
             if variantFieldLitRepMixed(va, vb, fi) {

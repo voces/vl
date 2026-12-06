@@ -30,6 +30,8 @@ import {
 } from "./check_emit_queries"
 import { nodeTyIxOf } from "./check_node_tys"
 import { nodeTyAt } from "./emit_capture_frames"
+import { readNarrowedStoreAt } from "./emit_elab"
+import { isArmSetKind } from "./check_relate_core"
 import { i32ToStr } from "./ast"
 import { unRowOfTyKey } from "./emit_union_tykey_text"
 import { emitFail } from "./emit_bytes"
@@ -198,17 +200,20 @@ import {
   tyHasInferHole,
   tyIsLitUnion,
   tyIsNullableLitUnion,
+  tyIsRecord,
   tyIxIsVariantMember,
   tyKeyOf,
   tyPathCycles,
   tyPathWith,
   tyPrimNameIs,
+  tySame,
   tyToStrUser,
   tyValOf,
 } from "./check_types"
 import { sidOf } from "./symbols"
 import {
   isNullTy,
+  nonNullTy,
   primIsSubWord,
   primNameOf,
   tyEmitElemNulPrimOf,
@@ -2747,6 +2752,12 @@ export function recordUnMemTys(set: string) {
       if tys[j] < 0 { tys[j] = TY_NULL }
       j = j + 1
     }
+    // A record held under its own tag is a member of the row.
+    for st in armOwnArmsOf(rowTy) {
+      if !boxRowMembersInto(st, tys, atoms, lits) {
+        emitFail("emitProgram: union row has a member with no render: " + set)
+      }
+    }
   } else if tyHasTyVar(rowTy) {
     // A generic body's row over an unsolved type parameter: each instance mints its own row,
     // so this one has no members.
@@ -2767,6 +2778,78 @@ export function recordUnMemTys(set: string) {
     i = i + 1
   }
   return 0
+}
+
+// Each union type a record shape with no lead arm is delivered at, index-parallel to the record
+// types it holds under their own tag.
+let armOwnU: i32[] = []
+let armOwnSts: i32[][] = []
+
+export function armOwnReset() {
+  armOwnU = []
+  armOwnSts = []
+  return 0
+}
+
+// The record types union `u` holds under their own tag.
+export function armOwnArmsOf(u0: i32): i32[] {
+  // Keyed by the box: `U` and `U | null`, an alias and its expansion, and member order are one.
+  const u = nonNullTy(u0)
+  let i = 0
+  while i < armOwnU.length {
+    if armOwnU[i] == u || tySame(armOwnU[i], u) { return armOwnSts[i] }
+    i = i + 1
+  }
+  return []
+}
+
+// The record types the union a read at `recvIx` is stored at holds under their own tag: a
+// narrowed read's is the union it is narrowed out of.
+export function armOwnAtRecv(recvIx: i32, fnIx: i32): i32[] {
+  if recvIx < 0 { return [] }
+  const st = readNarrowedStoreAt(recvIx, fnIx)
+  return armOwnArmsOf(if st >= 0 { st } else { nodeTyAt(recvIx, fnIx) })
+}
+
+// Whether a read at `recvIx` may hold, under its own tag, a record that record type `ty` takes by
+// width, so the read is no `ty` record.
+export function ownTagFitsAt(ty: i32, recvIx: i32, fnIx: i32): boolean {
+  if ty < 0 || !tyIsRecord(ty) { return false }
+  for o in armOwnAtRecv(recvIx, fnIx) {
+    if isArmSetKind(ty, o) == 1 { return true }
+  }
+  return false
+}
+
+// Appends to `tys`, the members a read at `recvIx` holds, each own-tag record one of them takes.
+export function ownTagHeldTys(recvIx: i32, fnIx: i32, tys: i32[]) {
+  const n = tys.length
+  for o in armOwnAtRecv(recvIx, fnIx) {
+    let i = 0
+    while i < n {
+      if tys[i] >= 0 && tyIsRecord(tys[i]) && isArmSetKind(tys[i], o) == 1 {
+        tys.push(o)
+        i = n
+      }
+      i = i + 1
+    }
+  }
+  return 0
+}
+
+// Adds record type `st` to union `u`'s own-tag arms; true when `st` is new to them.
+export function armOwnAdd(u: i32, st: i32): boolean {
+  const sts = armOwnArmsOf(u)
+  for t in sts {
+    if t == st || tySame(t, st) { return false }
+  }
+  if sts.length == 0 {
+    armOwnU.push(nonNullTy(u))
+    armOwnSts.push([st])
+  } else {
+    sts.push(st)
+  }
+  return true
 }
 
 // The record type struct row `si` stores, or -1 when neither the mint sidecar nor the row's
@@ -4947,7 +5030,9 @@ export type RList = { rlsElem: i32 }
 export type RMap = { rmVal: i32 }
 export type RBox = { rbArms: i32[] }
 export type RClosure = { rcParams: i32[], rcRet: i32, rcVoid: boolean }
-export type RRecord = { rrFields: i32[], rrVariant: boolean }
+// `rrHeapKey` holds what decides the record's heap that its field nodes do not (`rtRecHeapKey`),
+// so two types the twin tables put on two heaps never share a node.
+export type RRecord = { rrFields: i32[], rrVariant: boolean, rrHeapKey: i32 }
 export type RNullable = { rnInner: i32, rnDisc: i32 }
 export type RUnsup = { ruReason: string }
 // `never`: a type no value has. A result of it returns nothing; elsewhere it has no flat kind.
@@ -5192,6 +5277,7 @@ function rtKeyOf(n: RepNode, ty: i32): i32 {
     }
     RRecord => {
       args.push(if n.rrVariant { 1 } else { 0 })
+      args.push(n.rrHeapKey)
       for a in n.rrFields { args.push(a) }
       const t = tyAt(ty)
       if t is TyObj {
@@ -5447,6 +5533,78 @@ export function repRecordFieldNames(r: i32): string[] {
   return if t is TyObj { t.objFieldNames } else { [] }
 }
 
+// Record type `ty`'s heap key: the facts of its own fields that their nodes do not show and that
+// the canonical identity the twin tables merge by keeps (`rtFieldHeapFacts`). A nested record's
+// node holds its own, so the key and the field nodes together refine the heap.
+function rtRecHeapKey(ty: i32): i32 {
+  if ty < 0 || ty >= T.tys.length { return -1 }
+  const t = tyAt(ty)
+  if !(t is TyObj) { return -1 }
+  let k = ""
+  for ft in t.objFieldTypes { k = k + rtFieldHeapFacts(ft, 0, []) + ";" }
+  return rtStrId(k)
+}
+
+// The heap facts field type `ft` holds that the field's node does not: a string literal set's
+// member count and a map's key kind, through list, nullable, map-value and union layers. A nested
+// record stops the walk, since its own node holds its facts.
+function rtFieldHeapFacts(ft: i32, depth: i32, seen: i32[]): string {
+  if ft < 0 || ft >= T.tys.length { return "" }
+  // A type met again on this walk is a cycle, which the canonical identity folds the same way.
+  if i32ListHas(seen, ft) { return "R" }
+  seen.push(ft)
+  const t = tyAt(ft)
+  const out = match t {
+    TyLit => if t.litKind == "str" { "L1" } else { "" }
+    TyUnion => rtMembersHeapFacts(t.uMembers, depth, seen)
+    TyArray => "A" + rtFieldHeapFacts(tyElemOf(t), depth + 1, seen)
+    TyNullable => "N" + rtFieldHeapFacts(t.nInner, depth + 1, seen)
+    TyMap => "M"
+      + i32ToStr(mapKeyKindOfTy(tyMapKeyOf(ft)))
+      + "k"
+      + rtFieldHeapFacts(tyMapKeyOf(ft), depth + 1, seen)
+      + "v"
+      + rtFieldHeapFacts(tyMapValOf(ft), depth + 1, seen)
+    TyObj | TyFunc | TyPrim | TyErr | TyVar | TyNeg => ""
+  }
+  seen.pop()
+  return out
+}
+
+// A union's: its string literal members' count and its other members' facts, or "" for neither.
+function rtMembersHeapFacts(ms: i32[], depth: i32, seen: i32[]): string {
+  let k = ""
+  for m in ms {
+    const t = tyAt(m)
+    if !(t is TyLit) {
+      const f = rtFieldHeapFacts(m, depth + 1, seen)
+      if f != "" { k = k + f + "," }
+    }
+  }
+  const n = rtLitCount(ms, depth == 0)
+  if n == 0 && k == "" { return "" }
+  return "U" + i32ToStr(n) + ":" + k
+}
+
+// How many of union members `ms` are literals, as the canonical identity keeps them: every
+// literal, unless all are numeric and the union is the field's own type (`fold`), which folds to
+// its base.
+function rtLitCount(ms: i32[], fold: boolean): i32 {
+  let n = 0
+  let str = false
+  let other = false
+  for m in ms {
+    const t = tyAt(m)
+    if t is TyLit {
+      n = n + 1
+      if t.litKind == "str" { str = true }
+    } else {
+      other = true
+    }
+  }
+  return if str || other || !fold { n } else { 0 }
+}
+
 // The struct-node builder, split from `rtOfObj` so a single-member union can
 // build its member's shape under the union's memo index with variant-ness forced
 // off. `memoTy` keys `rtByTy` (the cycle breaker, so a self-reference through the
@@ -5457,7 +5615,11 @@ function rtOfObjAs(
   variant: boolean,
   fieldTys: i32[],
 ): i32 {
-  const rn: RRecord = { rrFields: [], rrVariant: variant }
+  const rn: RRecord = {
+    rrFields: [],
+    rrVariant: variant,
+    rrHeapKey: rtRecHeapKey(objTy),
+  }
   const ix = rtAlloc(rn, objTy)
   rtByTyPut(memoTy, ix)
   const fs: i32[] = []

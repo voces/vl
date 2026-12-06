@@ -1,0 +1,63 @@
+// The `std-intrinsic-wrapper` lint fires on an intrinsic call in a library std module, and not on
+// `__trap__`, not in a floor module (`std:bytes`) or floor function (`std:array`'s `filled`), and
+// not outside `std/`.
+
+import { expect, fail, it, toEqual } from "std:test"
+import { Json, parseJson } from "std:json"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, scratchDir, vlIn, writeIn } from "./support/harness"
+import { runProgram } from "std:process"
+
+const CODE = "std-intrinsic-wrapper"
+const FILLED = "export function filled(n: i32, v: i32): i32[] {\n  return __array_new__(n, v)\n}\nexport function other(n: i32): i32[] {\n  return __array_new__(n, 0)\n}\n"
+const FIXTURE = "export function a(n: i32): u8[] {\n  if n < 0 { __trap__(\"negative\") }\n  const out: u8[] = __array_new_default__(n)\n  return out\n}\n"
+
+// The lines `vl check --severity info --json` reports `CODE` at on `path`, run from `dir`.
+function lines(dir: string, path: string): i32[] {
+  const r = vlIn(
+    dir,
+    [
+      "check",
+      path,
+      "--severity",
+      "info",
+      "--json",
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ],
+  )
+  if r.code > 1 {
+    fail("vl check \{path} exited \{r.code}: " + decodeUtf8Lossy(r.stderr))
+  }
+  const j = parseJson(decodeUtf8Lossy(r.stdout))
+  if !(j is Json[]) {
+    fail("vl check --json: want an array, got " + decodeUtf8Lossy(r.stdout))
+  }
+  const out: i32[] = []
+  for d in j {
+    if d is { [string]: Json } {
+      const code = d.get("code")
+      const line = d.get("line")
+      if code is string && code == CODE && line is f64 {
+        out.push(line as! i32)
+      }
+    }
+  }
+  return out
+}
+
+it(
+  "std-intrinsic-wrapper: a library module's intrinsic call fires, and only there",
+  () => {
+    const dir = scratchDir("siw")
+    runProgram("mkdir", ["-p", dir + "/std", dir + "/lib"])
+    writeIn(dir, "std/lib1.vl", FIXTURE)
+    writeIn(dir, "std/bytes.vl", FIXTURE)
+    writeIn(dir, "lib/lib1.vl", FIXTURE)
+    writeIn(dir, "std/array.vl", FILLED)
+    expect(lines(dir, "std/lib1.vl")).toEqual([3])
+    expect(lines(dir, "std/bytes.vl").length).toEqual(0)
+    expect(lines(dir, "lib/lib1.vl").length).toEqual(0)
+    expect(lines(dir, "std/array.vl")).toEqual([5])
+  },
+)

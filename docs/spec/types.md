@@ -105,11 +105,13 @@ const v = f() // refused: `f(…)` returns no value (`void`), so it cannot initi
 <a id="t1-5"></a>**T1.5** `never` has no values. It may be written only as a result: a function's or an
 `extern function`'s declared return type, or the result of a function type
 (`(string) => never`). A `never` function must end every path in another never-returning call,
-such as `__trap__(msg)`, or in a `while true` that no `break` leaves. A call to one ends the path it is on, so a branch that calls it does not
+such as `panic(msg)` ([statements.md §S8.2](statements.md#s8-2)), or in a `while true` that no `break` leaves. A call to one ends the path it is on, so a branch that calls it does not
 contribute to the type of an `if` or `match`.
 
 ```vl
-function fail(msg: string): never { __trap__(msg) }
+import { panic } from "std:panic"
+
+function fail(msg: string): never { panic(msg) }
 function f(c: boolean): i32 { return if c { 1 } else { fail("no") } }
 print(f(true)) // prints 1
 ```
@@ -198,9 +200,9 @@ print(big) // prints 3000000000
 print(9223372036854775808) // refused: integer literal … overflows i64
 ```
 
-> Why: An unannotated literal has its base type, not its literal type, so a literal type comes
-> only from an annotation such as `let x: 0 | 1`, or from `typeof` of an exact constant
-> ([T11.2](#t11-2)).
+> Why: An unannotated numeric literal has its base type, not its literal type, so a numeric
+> literal type comes only from an annotation such as `let x: 0 | 1`, or from `typeof` of an exact
+> constant ([T11.2](#t11-2)). A string literal is the other way round ([T2.7](#t2-7)).
 
 <a id="t2-2"></a>**T2.2** A literal with a fraction or an exponent is `f64` with no context. It is admitted
 in an `f32` context when `f32` holds the nearest representable value. An integer literal is
@@ -351,6 +353,70 @@ print(e) // prints 1.5
 const a: i64 = 5
 const b: f64 = a // refused: `b`: expected f64, got i64 — the conversion is lossy
 ```
+
+<a id="t2-7"></a>**T2.7** **[planned]** Inference never widens a string literal to `string`. A string
+literal keeps its literal type at every inferred position: an unannotated binding, an
+unannotated return, the arms of a join ([T3.6](#t3-6), [expressions.md §E13.2](expressions.md#e13-2)), and the
+elements of a list or record literal. A destination or a delivery decides: an annotation, a
+typed parameter, field or element, or a store into a typed place. An unannotated binding
+initialised by a string literal is typed as [statements.md §S2.2](statements.md#s2-2)'s given-type bindings are: the
+narrowest type every write fits and every delivery accepts, so `let s = "a"; s = "b"` is
+`"a" | "b"`. A literal type, though not a container of one, is delivered to `string` wherever
+one is asked for ([T3.2](#t3-2)); a list or record literal returned unannotated keeps its literal
+element and field types, so delivering it to `string[]` or to a written `{ kind: string }` is
+refused ([T6.2](#t6-2), [T4.5](#t4-5)) unless the return says `: string[]` or the record's type. Writing
+`: string` keeps a binding or a signature at `string`. So [T3.7](#t3-7)'s refusal of a compare with
+a literal the type cannot hold reaches every inferred string literal, not only a `const`. A
+string literal type has `string`'s representation: inferring one creates no instance or layout of
+its own. The door is one-way: widening again would refuse `const r: "m" | "n" = k()` below.
+
+```vl
+// diverges: D18711
+function k() { return "m" }
+const r: "m" | "n" = k()
+print(r) // prints m
+```
+
+```vl
+// diverges: D18711
+function mode() { return "debug" }
+if mode() == "relaese" { print(1) } // refused: cannot compare "debug" with "relaese"
+```
+
+```vl
+function mode(): string { return "debug" }
+if mode() == "release" { print(1) } else { print(2) } // prints 2
+```
+
+> Why: A literal widened to `string` accepts any string, so a typo that the literal type would
+> refuse goes through; a program's hard-coded strings lose little by keeping their literal types,
+> since a literal (not inside a container) is delivered to `string` wherever one is asked for, and a signature that must
+> stay `string` says so with `: string`. TypeScript and Flow widen at a `let`, a single-literal
+> return and inside containers; VL keeps the literal and lets the destination decide.
+
+> Status: a `const` bound to a string literal keeps it, and a `let` adopts its first delivery and
+> widens on a store. A binding of a join (`??`, `if`), an unannotated return, and a join with a
+> literal outside its union widen to `string` (D18711). Building this refuses programs accepted
+> today: a returned literal compared with one it cannot equal, and an unannotated returned list
+> or record of literals delivered to `string[]` or a `string` field; each takes a `string`
+> annotation (`: string`, `: string[]` or the record's type). An explicit literal type argument
+> mints its own instance today (`id<"a">`), and whether a type argument inferred from a literal
+> keeps it is not yet ruled. The change depends on place-solve ([statements.md §S2.2](statements.md#s2-2)).
+
+<a id="t2-8"></a>**T2.8** **[planned]** An inferred union of string literal types has at most a fixed
+number of members. One that would have more is refused, and the refusal offers two fixes, spell
+the union as a `type` or annotate `string`, and a third if a marker passes the cap. No
+reference language caps an inferred literal union; OCaml's open tag unions have none. Raising
+the cap later is a relaxation, and lowering it is not.
+
+Open question: the cap, and whether a marker passes it and its spelling
+([OPEN-QUESTIONS.md Q24](OPEN-QUESTIONS.md#q24)).
+
+> Why: An inferred union grows with every literal a program writes to a place, and past a point
+> it is neither readable in a message nor what the author meant; the cap turns that point into
+> a decision.
+
+> Status: no cap exists; an inferred position widens to `string` first (D18711).
 
 ## <a id="t3"></a>T3. Unions and literal types
 
@@ -535,14 +601,26 @@ type N = !string // refused: `!string` is a NEGATION, which says what a value is
 > where it is subtracted from a known set; a slot holding many values would need a box with every
 > other representation as an arm.
 
-<a id="t3-6"></a>**T3.6** Two numeric values of different types that meet at a join (`if` arms, `match`
-arms, `??`, list literal elements) have the union of their types. A numeric literal joined
-with a typed numeric value adopts that value's type when it fits: an integer literal when
-the type holds it exactly, a float literal at `f32` or `f64` (at `f32` it rounds, as
-`let x: f32 = 0.1` does). A literal that does not fit keeps its default type ([T2.1](#t2-1), [T2.2](#t2-2))
-and joins as a member. The rule is the same in every join form. A numeric union is
-delivered to one numeric type only when the conversion is exact for every member.
-Arithmetic on a numeric union is specified in [expressions.md](expressions.md).
+<a id="t3-6"></a>**T3.6** Two numeric values of different types that meet at a join (`if` arms,
+`match` arms, `??`, list literal elements, `break` values
+([statements.md §S6.4](statements.md#s6-4)), the returns of a function with no written return type)
+have the union of their types. A numeric literal joined with a typed numeric value adopts that
+value's type when it fits: an integer literal when the type holds it exactly, a float literal at
+`f64`, and at `f32` when `f32` holds its nearest value ([T2.2](#t2-2)), rounding as
+`let x: f32 = 0.1` does. A literal that does not fit keeps its default type ([T2.1](#t2-1),
+[T2.2](#t2-2)), and the join widens to that type where [T2.6](#t2-6) converts the typed value's type
+to it: `i32` beside `2.5` is `f64`, and beside `3000000000` is `i64`. Where no such conversion
+exists, the two types are members of the join: `i64` beside `2.5` is `i64 | f64`. At a destination
+each arm is delivered to it ([expressions.md §E13.2](expressions.md#e13-2)), so these join types
+apply where there is none. The door is one-way: a member join would change what `k` below prints.
+The rule is the same in every join form. A numeric union is delivered to one numeric type only when
+the conversion is exact for every member. Arithmetic on a numeric union is specified in
+[expressions.md](expressions.md).
+
+> Status: an `f32` beside a float literal `f32` cannot hold keeps `f32` as a member:
+> `if c { x } else { 1e40 }` with `x: f32` is `f32 | f64`, not `f64` (D18742). At a union
+> destination `??` widens before delivery where the `if` it spells delivers per arm:
+> `const v: i32 | f64 = x ?? 2.5` gives `v is i32` false for `x = 3` (D18743).
 
 ```vl
 function f(c: boolean, x: f32): f32 {
@@ -569,6 +647,14 @@ h(true, 1.5) // prints 9000000000
 ```
 
 ```vl
+function k(c: boolean, x: i32) {
+  const v = if c { x } else { 2.5 } // f64: 2.5 does not fit i32, and i32 converts to f64
+  print(v is f64)
+}
+k(true, 3) // prints true
+```
+
+```vl
 function f(c: boolean, a: i32, b: f64): f64 {
   const v = if c { a } else { b }
   return v + 1
@@ -584,11 +670,12 @@ function f(c: boolean, a: i64, b: f64): f64 {
 }
 ```
 
-> Why: No annotation should ever be required, and a join that silently widened `i32` into `f64`
-> would lose the one fact an annotation keeps: which type the value is. Operators compute at each
-> member's own type, as Julia dispatches, so `i64 | f64` stays exact and `is` still answers after
-> arithmetic. Every join form follows one rule, so rewriting `??` or a list literal as the `if` it
-> spells never changes what a program prints.
+> Why: No annotation should be required, and two typed values keep apart because each carries a type
+> an annotation chose; a literal that does not fit chose only its kind, so the join meets it where
+> [expressions.md §E2.2](expressions.md#e2-2) meets two operands, and `x ?? 0.5` divides as
+> `x + 0.5` does. Operators compute at each member's own type, as Julia dispatches, so `i64 | f64`
+> stays exact and `is` still answers after arithmetic. Every join form follows one rule, so
+> rewriting `??` or a list literal as the `if` it spells never changes what a program prints.
 
 > The acceptance grid is `scripts/oracle/join-grid.ts` (4 literals × 4 types × 4 join forms).
 
@@ -1013,12 +1100,25 @@ function len(s: string | null): i32 { return s.length } // refused: member acces
 > `??`) (D18545).
 
 <a id="t5-2"></a>**T5.2** `a?.f` is `null` when `a` is `null` and `a.f` otherwise. `a ?? b` is `a` when `a`
-is not `null` and `b` otherwise. `?.` guards `null` only, not other union members.
+is not `null` and `b` otherwise. `?.` guards `null` only, not other union members. The type of
+`a ?? b` is `a`'s type without `null`, joined with `b`'s type as the arms of a valued `if` are
+([T3.6](#t3-6), [expressions.md §E13.2](expressions.md#e13-2)). So for `x: null`, `x ?? "m"` is `"m"`; at a
+binding it is widened today ([T2.7](#t2-7)).
 
 ```vl
 type P = { name: string }
 function n(p: P | null): string { return p?.name ?? "none" }
 print(n(null)) // prints none
+```
+
+```vl
+function f(x: i32 | null): i32 | string { return x ?? "none" }
+print(f(null)) // prints none
+print(f(4)) // prints 4
+```
+
+```vl
+function g(x: i32 | null): i32 { return x ?? "none" } // refused: return: expected i32, got i32 | string
 ```
 
 ```vl
@@ -1359,27 +1459,25 @@ print(s.length) // prints 1
 
 ## <a id="t8"></a>T8. Functions
 
-<a id="t8-1"></a>**T8.1** `(a: A, b: B) => R` is a function type. Parameter names in a function type are
-documentation only. Two function types that differ only in their parameter names are the
-same type. Named arguments work only in a call to a declared function, not through a
-function value.
+<a id="t8-1"></a>**T8.1** `(a: A, b: B) => R` is the type of a function that takes an `A` and a `B` and returns an `R`.
 
 ```vl
 function twice(f: (n: i32) => i32, x: i32): i32 { return f(f(x)) }
 print(twice((k: i32) => k + 1, 1)) // prints 3
 ```
 
+Parameter names in a function type are documentation only: two function types that
+differ only in their names are the same type. So named arguments work only in a call to a
+declared function.
+
 ```vl
 const f = (n: i32) => n
 f(n: 2) // refused: named arguments work only on declared functions, not on a function value
 ```
 
-> Why: Names as part of a function type's identity would put a name on every lambda and inferred
-> function type, and make two otherwise equal closures unassignable over a spelling.
-
 A function type may name some of its parameters and not others. A keyword cannot be a name, and
-one list cannot name two parameters alike; `_` may repeat. Once used, the rule is one-way: a
-half-named type such as `(node: i32, i32) => boolean` compiles.
+one list cannot name the same parameter twice; `_` may repeat. A half-named type such as
+`(node: i32, i32) => boolean` compiles, and once programs use one this cannot be taken back.
 
 ```vl
 type Visit = (node: i32, i32) => boolean
@@ -1391,12 +1489,11 @@ print(v(1, 2)) // prints true
 type D = (a: i32, a: i64) => i32 // refused: the parameter name `a` appears twice in this function type
 ```
 
-> Why: A name is documentation only, so naming just the slots worth naming loses nothing.
+> Why: If names were part of the type, every lambda would need them, and two closures that differ
+> only in a parameter's spelling could not be assigned to each other. Since a name is
+> documentation only, naming just the parameters worth naming loses nothing.
 
-<a id="t8-2"></a>**T8.2** A parameter may be optional (`b?: T`, type `T | null`) or have a default
-(`b: T = e`). A default is the declaration's expression, evaluated at each call that leaves
-the argument out. A last parameter `...xs: T[]` collects the remaining arguments, and
-`f(...list)` spreads a list into them.
+<a id="t8-2"></a>**T8.2** A parameter can be optional, have a default, or collect the rest of the arguments.
 
 ```vl
 function add(a: i32, b: i32 = 10): i32 { return a + b }
@@ -1407,21 +1504,32 @@ print(sum(1, 2, 3)) // prints 3
 print(sum(...[4, 5])) // prints 2
 ```
 
-> Why: A default's names resolve at the declaration, so a library's default means what its author
-> wrote, and it is evaluated at each call, so a default can depend on the call. A list unpacks
-> into arguments only through a rest parameter, since VL has no tuple type and a list's length is
-> not known statically.
+An optional `b?: T` has type `T | null`. A default `b: T = e` is evaluated at each call
+that leaves `b` out, with its names meaning what they mean where the function is declared. Only
+the last parameter can be a rest parameter `...xs: T[]`. `f(...list)` spreads a list into a rest
+parameter, and only into one.
 
-<a id="t8-3"></a>**T8.3** A function value is delivered to another function type when its parameters and
-result convert. A closure captures its enclosing bindings by reference.
+> Why: A list spreads only into a rest parameter because VL has no tuple type, and a list's length
+> is not known when the program is checked.
 
-> Why: The delivery is adapted as a lambda calling the value at the destination's type would be,
-> so each argument and the result convert through deliveries that already exist, and a conversion
-> the language refuses is refused as a hand-written wrapper would be.
+<a id="t8-3"></a>**T8.3** A function can be used as another function type when each argument of that type
+converts to the function's parameter, and the function's result converts to that type's result,
+exactly as a hand-written wrapper would. A closure sees later
+changes to the variables it captures.
 
-A function with an un-annotated parameter delivered to a union of function types is built at
-the one member it fits. One that fits more than one member is refused ([T3.1](#t3-1)); one that
-fits none is refused as any delivery is.
+```vl
+function f(x: i32 | null): i32 { return 1 }
+const g: (x: i32) => i32 | null = f // as if `(x: i32) => f(x)`
+print(g(3)) // prints 1
+let n = 1
+const get = () => n
+n = 2
+print(get()) // prints 2
+```
+
+A function with an un-annotated parameter, used as a union of function types, takes the
+one member it fits. If it fits several it is refused ([T3.1](#t3-1)); if it fits none, as any
+mismatch is.
 
 ```vl
 function str(_a) { return "s" }
@@ -1435,10 +1543,10 @@ function ff(x) { return x + 1 }
 const u: ((x: i32) => i32) | ((x: f64) => f64) = ff // refused: this function fits more than one member of the union
 ```
 
-A lambda written at the delivery is such a function too. Its un-annotated body is typed by the
-member it is built at, so only its arity and its annotations select one: with an un-annotated
-parameter, it is refused where more than one member takes its arity, its annotated parameters and
-its annotated result, in either member order.
+A lambda written where such a union is expected follows the same rule. Its un-annotated body is
+typed by whichever member it is built at, so only its number of parameters and its annotations
+pick a member. With an un-annotated parameter it is refused when more than one member matches its
+parameter count, its annotated parameters and its annotated result, whatever the member order.
 
 ```vl
 const u: ((x: i32) => i32) | ((x: f64) => f64) = (x) => x + 1 // refused: this function fits more than one member of the union
@@ -1464,49 +1572,31 @@ const u: ((x: i32) => i32) | ((x: f64) => f64) = (x: i32) => x + 1
 print(u is (x: i32) => i32) // prints true
 ```
 
-An un-annotated join of function values (the arms of an `if` or `match`, a block's tail, a
-function's returns) whose arms take the same parameter types is one function type: the
-parameters shared, the results joined. Each arm is delivered at that type, and an `is` naming
-one arm's own signature cannot hold, and warns. Arms whose parameter types differ join as the
-union of their function types, which a call does not take: test a member with `is` first. This
-part is provisional: a function value carries no tag today, and if it gains one the `is` answer
-changes.
+When an `if`, a `match`, a block or a function's returns can produce different functions and no
+type is written, functions with the same parameter types combine into one function type whose
+result is the union of theirs; an `is` test for one branch's own signature can then never be
+true, and warns. Functions with different parameter types combine into a union of function
+types, which cannot be called until an `is` test picks a member. This is provisional: a function
+carries no runtime tag today, and if it gains one the `is` answer changes.
 
 ```vl
 function inc(x: i32): i32 { return x + 1 }
 function name(x: i32): string { return "n" }
 function pick(c: boolean) { return if c { inc } else { name } }
-const f = pick(true)
-print(f(1)) // prints 2
+print(pick(true)(1)) // prints 2
 ```
 
-> Why: A union value holds one function, so choosing among several members it fits would be
-> arbitrary. Refusing every open spelling alike is the safe choice and can be opened later on
-> request; a lambda's body cannot select, since checking it at each member would make the choice
-> depend on which members its body happens to type at. A function value carries no tag, so a join
-> is one signature; an annotated union of function types keeps its members and tests them.
+> Why: A union value holds one function, so picking among several members it fits would be
+> arbitrary. Refusing every such spelling alike is the safe choice and can be relaxed later on
+> request. A lambda's body cannot pick the member, because checking it at each member would make
+> the choice depend on which members its body happens to type-check at.
 
 > Status: a lambda in a record field or a list element takes the first member it fits (D18657),
-> and an annotated lambda is seeded from the first member of its arity, so `(x: i32) => x + 1` is
-> refused with its members swapped (D18658).
+> and an annotated lambda is checked against the first member with its parameter count, so
+> `(x: i32) => x + 1` is refused when the members are swapped (D18658).
 
-<a id="t8-4"></a>**T8.4** `==` is not defined on functions. It is refused exactly when both operands can hold a
-function in the same position: the values themselves, a union arm, a nullable's inner type, a
-record field, a list element or a map's value. The message points at `===`. `u == 5` and `cb == null` stay legal.
-
-```vl
-const f = (x: i32): i32 => x + 1
-const g = (x: i32): i32 => x + 2
-print(f == g) // refused: `==` compares values, and a function has none
-```
-
-```vl
-const f = (x: i32): i32 => x + 1
-const g = (x: i32): i32 => x + 2
-const xs = [f]
-const ys = [g]
-print(xs == ys) // refused: `==` compares values, and a list of functions has none
-```
+<a id="t8-4"></a>**T8.4** Functions cannot be compared with `==`; `===` tests whether two values are the
+same function.
 
 ```vl
 const f = (x: i32): i32 => x + 1
@@ -1515,9 +1605,22 @@ print(a == null) // prints false
 print(f === f) // prints true
 ```
 
-> Why: `==` compares values, and a function has none to compare: equality of behaviour is
-> undecidable, and comparing captures would be a third relation. So any position where both sides
-> may hold a function is refused, and the message points at `===`.
+```vl
+const f = (x: i32): i32 => x + 1
+print(f == f) // refused: `==` compares values, and a function has none
+```
+
+`==` is refused whenever both sides can hold a function in the same place: the values
+themselves, a union member, the inside of a nullable, a record field, a list element or a map
+value. The error points at `===`. `u == 5` and `cb == null` stay legal.
+
+```vl
+const xs = [(x: i32): i32 => x + 1]
+print(xs == xs) // refused: `==` compares values, and a list of functions has none
+```
+
+> Why: Whether two functions behave the same cannot be decided, and comparing what they capture
+> would be a third kind of equality.
 
 ## <a id="t9"></a>T9. Generics
 

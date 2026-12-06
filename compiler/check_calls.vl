@@ -281,9 +281,12 @@ import {
   wsOrigTyOf,
 } from "./check_demands"
 import {
+  VALUE_REST_NOTE,
   printRefRefusal,
+  spreadIntoValueMsg,
   spreadNoRestMsg,
   tyArgReadHintIfAny,
+  valueArityHint,
 } from "./check_diag_text"
 import {
   callDstTyForGeneric,
@@ -639,6 +642,7 @@ import {
   primNameOf,
   tyHasTyVar,
   tyHoldsHole,
+  tyIsListTy,
   tyPackedElem,
   tyStoresVoid,
   tysHoldVar,
@@ -2036,8 +2040,10 @@ function callFtyNormArgs(
   // A rest parameter is the one thing that makes the accepted arity unbounded above, and the
   // pack below is what puts it back: after it the argument list is index-parallel with the
   // parameter list again, which is the invariant everything from here down is written around.
+  // With no declaration's parameter list, the call is through a function value (E11.1).
+  const viaValue = dParams.length != params.length
   let restIx = -1
-  if dParams.length == params.length { restIx = restParamIndex(dParams) }
+  if !viaValue { restIx = restParamIndex(dParams) }
   if restIx >= 0 {
     if !callIsRestPacked(ix) {
       const lo = restRequiredArity(dParams, restIx)
@@ -2059,17 +2065,30 @@ function callFtyNormArgs(
       if restHoleUnionErr(params[restIx], args[restIx], ix) { return args }
     }
   } else if hasSpreadItem(args) {
-    tErr(spreadNoRestMsg(calleeIdentName(cfn)), ix)
+    if viaValue {
+      tErr(spreadIntoValueMsg(calleeIdentName(cfn)), ix)
+    } else {
+      tErr(spreadNoRestMsg(calleeIdentName(cfn)), ix)
+    }
     return args
   }
   let required = params.length
-  if dParams.length == params.length { required = fnRequiredArity(dParams) }
+  if !viaValue { required = fnRequiredArity(dParams) }
   if args.length < required || args.length > params.length {
+    let valueHint = ""
+    if viaValue {
+      valueHint = valueArityHint(
+        params.length,
+        args.length,
+        lastParamIsList(params),
+      )
+    }
     tErr(
       "wrong number of arguments: expected "
         + arityWantText(required, params.length)
         + ", got "
         + i32ToStr(args.length)
+        + valueHint
         + tyArgReadHintIfAny(args)
         + ovPlainHint(ix)
         + expectChainHint(calleeIdentName(cfn), args),
@@ -3095,14 +3114,11 @@ function callFtyArgAssign(
     // never at the call node — see `argMismatchErr`.
     const cd = wsCalleeDecl(n)
     const pn = if cd >= 0 { declParamNameAt(fnParamsOfDecl(cd), i) } else { "" }
-    argMismatchErr(
-      i + 1,
-      expected,
-      at,
-      args[i],
-      pn,
-      unboundDefaultNote(callFnTy, at),
-    )
+    let note = unboundDefaultNote(callFnTy, at)
+    if note == "" && valueRestSlotMiss(n, params, i, at) {
+      note = VALUE_REST_NOTE
+    }
+    argMismatchErr(i + 1, expected, at, args[i], pn, note)
   }
 }
 
@@ -3112,6 +3128,20 @@ function calleeDeclaresTyParams(n: Call): boolean {
   if d < 0 { return false }
   const f = nodeAt(d)
   return f is FuncDecl && f.fnTyParams.length > 0
+}
+
+// Whether the last parameter of `params`, a function type's, is a list.
+function lastParamIsList(params: i32[]): boolean {
+  return params.length > 0 && tyIsListTy(params[params.length - 1])
+}
+
+// Whether argument `i` of call `n` through a function value, typed `at`, is an element where
+// the value's last parameter takes a list: a rest parameter is one list argument there (E11.1).
+function valueRestSlotMiss(n: Call, params: i32[], i: i32, at: i32): boolean {
+  if i != params.length - 1 || !lastParamIsList(params) || tyIsListTy(at) {
+    return false
+  }
+  return calleeDeclParams(n.callFn).length != params.length
 }
 
 // The open parameters of `names` that call `n` of declaration `d` fixes, into `outN`/`outT`: each

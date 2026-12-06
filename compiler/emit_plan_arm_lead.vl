@@ -1,0 +1,563 @@
+// The lead arm of each record shape and the records a union holds under their own tag
+// (`arm-lead`), decided from every delivery of a record into a union before any row is minted. A
+// row of a shape lays its lead arm's fields out first and takes that arm's row as its supertype,
+// so the arm a record is boxed under is the arm the union's rule assigns. A shape with no widest
+// arm keeps its own tag: it is a member of each union row it is delivered at (`armOwnBuild`),
+// which the IR reads through those rows. It writes no bytes and imports nothing from `wasmEmit.vl`
+// or `ir_*.vl`.
+import { P, i32ToStr } from "./ast"
+import { nodeBoxTyIxOf } from "./check_core_state"
+import {
+  fieldNameOrder,
+  objWidthLiftAt,
+  objWidthLiftDst,
+  objWidthLiftSrc,
+} from "./check_obj_shape"
+import { boxRowMembersInto } from "./check_program"
+import { recFieldsHeldAlike } from "./check_ty_relate"
+import { nomErasedTyIx } from "./check_ty_rep"
+import { T, TyObj, tyAt, tySame } from "./check_types"
+import { recArmDeliveredTy, recArmMembers, recArmOf } from "./check_union_arm"
+import { elabBoxDeliveriesInto } from "./emit_elab"
+import {
+  RNullable,
+  RPrim,
+  armOwnAdd,
+  armOwnArmsOf,
+  armOwnReset,
+  repNodeAt,
+  repNodeOfTy,
+  repRowId,
+} from "./emit_rep"
+import { sTyIx } from "./emit_state"
+import { i32ListHas } from "./listutil"
+
+// Shape (`repRowId`) to the arm type its rows lead with.
+let armLeadArm: {[i32]: i32} = Map()
+
+export function armLeadReset() {
+  armLeadArm = Map()
+  armLeadArms = Map()
+  armLeadMates = []
+  armLeadMatesSeen = Map()
+  armLeadRoot = Map()
+  armLeadIsArm = Map()
+  armLeadLifts = []
+  armLeadVia = Map()
+  armLeadResv = Map()
+  return 0
+}
+
+// The lifts with no conversion, as (source type, record type) pairs, settled after every note.
+let armLeadLifts: i32[] = []
+// A shape lifted to an arm while it leads with another: that arm's type. Its rows lead with its
+// lead arm's fields, then the lifted-to arm's, so they extend both.
+let armLeadVia: {[i32]: i32} = Map()
+// An arm a shape is lifted to, to the lead arm whose fields its rows reserve ahead of its own.
+let armLeadResv: {[i32]: i32} = Map()
+
+// Shape to the distinct arm types it is delivered at, one per row (`repRowId`).
+let armLeadArms: {[i32]: i32[]} = Map()
+// Groups of record types one union holds under one field-name set (tag-mates, or rolled and
+// unrolled spellings of one type): each group's shapes share one lead.
+let armLeadMates: i32[][] = []
+
+// Notes that a record of static type `st` is delivered at union arm `arm`.
+export function armLeadNote(st: i32, arm: i32) {
+  const key = armLeadKey(st)
+  if key < 0 || arm < 0 || repRowId(arm) == key { return 0 }
+  const arms = armLeadArms[key] ?? []
+  if arms.length == 0 { armLeadArms[key] = arms }
+  for a in arms {
+    if repRowId(a) == repRowId(arm) { return 0 }
+  }
+  arms.push(arm)
+  return 0
+}
+
+// Unions whose arms `armLeadMatesNote` grouped.
+let armLeadMatesSeen: {[i32]: boolean} = Map()
+
+// Notes the record arms `mems` of union `u`: those sharing a field-name set share one lead.
+export function armLeadMatesNote(u: i32, mems: i32[]) {
+  if armLeadMatesSeen.has(u) { return 0 }
+  armLeadMatesSeen[u] = true
+  const done: boolean[] = []
+  for m in mems { done.push(false) }
+  let i = 0
+  while i < mems.length {
+    if !done[i] {
+      const g: i32[] = [mems[i]]
+      let j = i + 1
+      while j < mems.length {
+        if !done[j] && armLeadSameNames(mems[i], mems[j]) {
+          g.push(mems[j])
+          done[j] = true
+        }
+        j = j + 1
+      }
+      if g.length > 1 { armLeadMates.push(g) }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// Whether record types `a` and `b` name one field set.
+function armLeadSameNames(a: i32, b: i32): boolean {
+  const x = tyAt(nomErasedTyIx(a))
+  const y = tyAt(nomErasedTyIx(b))
+  if (
+    !(x is TyObj)
+    || !(y is TyObj)
+    || x.objFieldNames.length != y.objFieldNames.length
+  ) {
+    return false
+  }
+  for n in x.objFieldNames {
+    if !y.objFieldIx.has(n) { return false }
+  }
+  return true
+}
+
+// Decides each shape's lead from its arm set, shared by its tag-mates (`armLeadPool`): the arm
+// whose fields hold every other arm's, stored alike, the least row id among equals; none, no lead
+// (the shape keeps its own tag). A lead is then delivered at the arms it holds, so its own row extends them.
+function armLeadPick() {
+  armLeadPool()
+  let changed = true
+  while changed {
+    changed = false
+    for key in armLeadArms.keys() {
+      const arms = armLeadArms[key] ?? []
+      const lead = armLeadWidest(arms)
+      if lead >= 0 && repRowId(lead) != key {
+        armLeadArm[key] = lead
+        for a in arms {
+          if repRowId(a) != repRowId(lead) && armLeadAdd(armLeadKey(lead), a) {
+            changed = true
+          }
+        }
+      } else {
+        armLeadArm.delete(key)
+      }
+    }
+  }
+  return 0
+}
+
+// The arm of `arms` holding every other one's fields stored alike, the least row id first; -1.
+function armLeadWidest(arms: i32[]): i32 {
+  let lead = -1
+  for w in arms {
+    let holds = true
+    for a in arms {
+      if repRowId(a) != repRowId(w) && !recFieldsHeldAlike(w, a) {
+        holds = false
+      }
+    }
+    if holds && (lead < 0 || repRowId(w) < repRowId(lead)) { lead = w }
+  }
+  return lead
+}
+
+// Adds arm `arm` to shape `key`'s arm set; true when `arm` is new to it.
+function armLeadAdd(key: i32, arm: i32): boolean {
+  if key < 0 || arm < 0 || repRowId(arm) == key { return false }
+  const arms = armLeadArms[key] ?? []
+  if arms.length == 0 { armLeadArms[key] = arms }
+  for a in arms {
+    if repRowId(a) == repRowId(arm) { return false }
+  }
+  arms.push(arm)
+  return true
+}
+
+// Shape to its mate group's root (`armLeadPool`). Only a root is linked, and only to another root,
+// so a chain ends.
+let armLeadRoot: {[i32]: i32} = Map()
+
+function armLeadRootOf(k: i32): i32 {
+  let r = k
+  while (armLeadRoot[r] ?? r) != r { r = armLeadRoot[r] ?? r }
+  return r
+}
+
+// Merges every mate group transitively, and gives each merged group's shapes one shared arm set.
+function armLeadPool() {
+  for g in armLeadMates {
+    const r0 = armLeadRootOf(armLeadKey(g[0]))
+    for m in g {
+      const r = armLeadRootOf(armLeadKey(m))
+      if r >= 0 && r0 >= 0 && r != r0 { armLeadRoot[r] = r0 }
+    }
+  }
+  const pools: {[i32]: i32[]} = Map()
+  for g in armLeadMates {
+    for m in g {
+      const k = armLeadKey(m)
+      const r = armLeadRootOf(k)
+      if k >= 0 && r >= 0 {
+        const pool = pools[r] ?? []
+        if pool.length == 0 { pools[r] = pool }
+        for a in armLeadArms[k] ?? [] {
+          let has = false
+          for b in pool {
+            if repRowId(b) == repRowId(a) { has = true }
+          }
+          if !has && repRowId(a) != k { pool.push(a) }
+        }
+        armLeadArms[k] = pool
+      }
+    }
+  }
+  return 0
+}
+
+// Notes that the checker lifted record type `src` to record `dst` with no conversion, so its rows
+// keep `dst`'s fields ahead of the rest; `armLeadSettle` decides what that does to its lead.
+export function armLeadLiftNote(src: i32, dst: i32) {
+  armLeadLifts.push(src)
+  armLeadLifts.push(dst)
+  return 0
+}
+
+// Shapes that are themselves a union's record arm.
+let armLeadIsArm: {[i32]: boolean} = Map()
+
+// Notes record type `m` as some union's arm, which a lift's reserved-slot chain may not run
+// through (`armLeadChains`).
+export function armLeadArmNote(m: i32) {
+  const key = armLeadKey(m)
+  if key >= 0 { armLeadIsArm[key] = true }
+  return 0
+}
+
+// Picks each shape's lead (`armLeadPick`), then settles the lifts: a lifted shape keeps its lead
+// only where the arm it is lifted to can reserve the lead's fields (`armLeadChains`); otherwise
+// it has no lead.
+export function armLeadSettle() {
+  armLeadPick()
+  let i = 0
+  while i + 1 < armLeadLifts.length {
+    armLeadLiftSettle(armLeadLifts[i], armLeadLifts[i + 1])
+    i = i + 2
+  }
+  armLeadChainsCheck()
+  return 0
+}
+
+function armLeadLiftSettle(src: i32, dst: i32) {
+  const key = armLeadKey(src)
+  const lead = if key < 0 { -1 } else { armLeadArm[key] ?? -1 }
+  if lead < 0 || repRowId(lead) == armLeadKey(dst) { return 0 }
+  if armLeadChains(key, dst, dst, lead) {
+    armLeadVia[key] = dst
+    armLeadResv[armLeadKey(dst)] = lead
+    return 0
+  }
+  if armLeadChains(key, dst, lead, dst) {
+    armLeadVia[key] = dst
+    armLeadResv[armLeadKey(lead)] = dst
+    return 0
+  }
+  return armLeadLiftDecline(key)
+}
+
+// Declines the lead of shape `key` and of every tag-mate sharing it.
+function armLeadLiftDecline(key: i32) {
+  const r = armLeadRootOf(key)
+  const drop: i32[] = []
+  for k in armLeadArm.keys() {
+    if armLeadRootOf(k) == r { drop.push(k) }
+  }
+  for k in drop {
+    armLeadArm.delete(k)
+    armLeadVia.delete(k)
+  }
+  return 0
+}
+
+// Whether shape `key`, lifted to arm `dst`, can extend both chain arms by `r` reserving `t`'s
+// fields (`dst` and the lead, either way round): `dst` is an arm, no other shape leads with `r`,
+// `r` reserves only `t`, `t` reserves nothing and is no arm's target, the arms share no field
+// name, and each of `t`'s fields has a default.
+function armLeadChains(key: i32, dst: i32, r: i32, t: i32): boolean {
+  const dk = armLeadKey(dst)
+  const rk = armLeadKey(r)
+  const tk = armLeadKey(t)
+  if armLeadIsArm.has(key) || !armLeadIsArm.has(dk) || rk == tk { return false }
+  const via = armLeadVia[key] ?? -1
+  if via >= 0 && armLeadKey(via) != dk { return false }
+  const had = armLeadResv[rk] ?? -1
+  if had >= 0 && armLeadKey(had) != tk { return false }
+  if armLeadResv.has(tk) { return false }
+  for k in armLeadResv.keys() {
+    if armLeadKey(armLeadResv[k] ?? -1) == rk { return false }
+  }
+  for k in armLeadArm.keys() {
+    if k != key && armLeadKey(armLeadArm[k] ?? -1) == rk { return false }
+  }
+  const ro = tyAt(r)
+  const to = tyAt(t)
+  if !(ro is TyObj) || !(to is TyObj) { return false }
+  for n in to.objFieldNames {
+    for m in ro.objFieldNames {
+      if n == m { return false }
+    }
+  }
+  for ft in to.objFieldTypes {
+    if !armLeadReservable(ft) { return false }
+  }
+  return true
+}
+
+// The arm of shape `key`'s chain that reserves the other's fields, or -1 for no chain.
+function armLeadReserver(key: i32): i32 {
+  const via = armLeadVia[key] ?? -1
+  if via < 0 { return -1 }
+  if armLeadResv.has(armLeadKey(via)) { return via }
+  const lead = armLeadArm[key] ?? -1
+  return if lead >= 0 && armLeadResv.has(armLeadKey(lead)) { lead } else { -1 }
+}
+
+// Every lift into a reserving arm must be a chain through it; one that is not declines every
+// shape chained through that arm.
+function armLeadChainsCheck() {
+  const bad: i32[] = []
+  let i = 0
+  while i + 1 < armLeadLifts.length {
+    const sk = armLeadKey(armLeadLifts[i])
+    const dk = armLeadKey(armLeadLifts[i + 1])
+    if armLeadResv.has(dk) && armLeadKey(armLeadReserver(sk)) != dk {
+      bad.push(dk)
+    }
+    i = i + 2
+  }
+  for rk in bad {
+    if armLeadResv.has(rk) {
+      const srcs: i32[] = []
+      for k in armLeadVia.keys() {
+        if armLeadKey(armLeadReserver(k)) == rk { srcs.push(k) }
+      }
+      for k in srcs { armLeadLiftDecline(k) }
+      armLeadResv.delete(rk)
+    }
+  }
+  return 0
+}
+
+// Whether a field of type `t` has a default a reserved slot can hold: its rep a number, a
+// boolean, or nullable.
+function armLeadReservable(t: i32): boolean {
+  if t < 0 || t >= T.tys.length { return false }
+  const n = repNodeAt(repNodeOfTy(t))
+  if n is RNullable { return true }
+  if !(n is RPrim) { return false }
+  const k = n.rpK
+  return k == "i32" || k == "bool" || k == "i64" || k == "f32" || k == "f64"
+}
+
+// The lead arm whose fields arm type `ty`'s rows reserve ahead of their own, or -1.
+export function armLeadResvOf(ty: i32): i32 {
+  const key = armLeadKey(ty)
+  return if key < 0 { -1 } else { armLeadResv[key] ?? -1 }
+}
+
+// The arm record type `ty`'s shape is lifted to while it leads with another arm, or -1.
+export function armLeadViaOf(ty: i32): i32 {
+  const key = armLeadKey(ty)
+  return if key < 0 { -1 } else { armLeadVia[key] ?? -1 }
+}
+
+// Whether record type `ty`'s shape is delivered at arms none of which holds every other one's
+// fields (a shape that keeps its own tag).
+export function armLeadNoWidest(ty: i32): boolean {
+  const key = armLeadKey(ty)
+  const arms = if key < 0 { [] } else { armLeadArms[key] ?? [] }
+  return arms.length > 1 && armLeadWidest(arms) < 0
+}
+
+// The arm record type `ty`'s rows lead with, or -1.
+export function armLeadOf(ty: i32): i32 {
+  const key = armLeadKey(ty)
+  return if key < 0 { -1 } else { armLeadArm[key] ?? -1 }
+}
+
+// The arm the rows of struct row `si`'s type lead with, or -1.
+export function armLeadOfRow(si: i32): i32 {
+  return if si < 0 || si >= sTyIx.length { -1 } else { armLeadOf(sTyIx[si]) }
+}
+
+// The layout order of a row of type `ty` with fields `names`: its lead arm's fields first, in the
+// arm's own row order, then the rest by name; by name alone when the type leads with no arm.
+export function rowFieldOrder(names: string[], ty: i32): i32[] {
+  return rowFieldOrderAt(names, ty, [])
+}
+
+// `path` holds the shapes whose lead arms led here; a revisit is a cycle and keeps name order.
+function rowFieldOrderAt(names: string[], ty: i32, path: i32[]): i32[] {
+  const key = armLeadKey(ty)
+  if key < 0 || i32ListHas(path, key) { return fieldNameOrder(names) }
+  const arm = armLeadOf(ty)
+  if arm < 0 || !(tyAt(arm) is TyObj) { return fieldNameOrder(names) }
+  const a = tyAt(arm)
+  if !(a is TyObj) { return fieldNameOrder(names) }
+  const lead: string[] = []
+  path.push(key)
+  for i in rowFieldOrderAt(a.objFieldNames, arm, path) {
+    lead.push(a.objFieldNames[i])
+  }
+  const via = armLeadViaOf(ty)
+  const v = if via >= 0 { tyAt(via) } else { null }
+  const vs: string[] = []
+  if v is TyObj {
+    for i in rowFieldOrderAt(v.objFieldNames, via, path) {
+      vs.push(v.objFieldNames[i])
+    }
+  }
+  path.pop()
+  // A chain's reserved target leads: the lifted-to arm when the lead arm is the one reserving.
+  const viaFirst = vs.length > 0 && armLeadResv.has(armLeadKey(arm))
+  const first = if viaFirst { vs } else { lead }
+  const second = if viaFirst { lead } else { vs }
+  const order: string[] = []
+  for n in first { order.push(n) }
+  for n in second { order.push(n) }
+  const ord: i32[] = []
+  const taken: boolean[] = []
+  for n in names { taken.push(false) }
+  for ln in order {
+    let j = 0
+    while j < names.length {
+      if !taken[j] && names[j] == ln {
+        ord.push(j)
+        taken[j] = true
+      }
+      j = j + 1
+    }
+  }
+  for j in fieldNameOrder(names) {
+    if !taken[j] { ord.push(j) }
+  }
+  return ord
+}
+
+// The order-free shape id of record type `ty`, a nominal brand erased; -1 for no record.
+export function armLeadKey(ty: i32): i32 {
+  if ty < 0 || ty >= T.tys.length { return -1 }
+  const b = nomErasedTyIx(ty)
+  if b < 0 || b >= T.tys.length || !(tyAt(b) is TyObj) { return -1 }
+  return repRowId(b)
+}
+
+// Every record delivery into a union the checker and each instance banked, as triples onto
+// `out`: the node, the union, and the static type the delivery is made at.
+function armDeliveriesInto(out: i32[]) {
+  let ix = 0
+  while ix < P.nodes.length {
+    const u = nodeBoxTyIxOf(ix)
+    if u >= 0 {
+      out.push(ix)
+      out.push(u)
+      out.push(recArmDeliveredTy(ix, -1))
+    }
+    ix = ix + 1
+  }
+  const ds: i32[] = []
+  elabBoxDeliveriesInto(ds)
+  let i = 0
+  while i + 2 < ds.length {
+    out.push(ds[i])
+    out.push(ds[i + 1])
+    out.push(recArmDeliveredTy(ds[i], ds[i + 2]))
+    i = i + 3
+  }
+  return 0
+}
+
+// Decides each record shape's lead arm from every delivery, before any row is minted.
+export function armLeadBuild() {
+  armLeadReset()
+  armOwnReset()
+  const ds: i32[] = []
+  const pairs: i32[] = []
+  armDeliveriesInto(ds)
+  let i = 0
+  // Each (source, union) pair is decided once; a source of the union's own type notes nothing.
+  const seen: {[string]: boolean} = Map()
+  while i + 2 < ds.length {
+    const pk = i32ToStr(ds[i + 2]) + "," + i32ToStr(ds[i + 1])
+    if (
+      !seen.has(pk)
+      && !(ds[i + 2] == ds[i + 1] || tySame(ds[i + 2], ds[i + 1]))
+    ) {
+      seen[pk] = true
+      pairs.push(ds[i + 2])
+      pairs.push(ds[i + 1])
+      // A union source delivers each of its record arms.
+      const srcs: i32[] = []
+      recArmMembers(ds[i + 2], srcs)
+      if srcs.length == 0 { srcs.push(ds[i + 2]) }
+      for st in srcs {
+        const arm = recArmOf(st, ds[i + 1])
+        if arm >= 0 { armLeadNote(st, arm) }
+      }
+    }
+    const mems: i32[] = []
+    recArmMembers(ds[i + 1], mems)
+    for m in mems { armLeadArmNote(m) }
+    armLeadMatesNote(ds[i + 1], mems)
+    i = i + 3
+  }
+  // A lift checked at a node boxed into a union is the union's arm test, not a store.
+  let k = 0
+  while (
+    k < objWidthLiftSrc.length
+    && k < objWidthLiftDst.length
+    && k < objWidthLiftAt.length
+  ) {
+    const at = objWidthLiftAt[k]
+    if at < 0 || nodeBoxTyIxOf(at) < 0 {
+      armLeadLiftNote(objWidthLiftSrc[k], objWidthLiftDst[k])
+    }
+    k = k + 1
+  }
+  armLeadSettle()
+  return armOwnBuild(pairs)
+}
+
+// The record types each union holds under their own tag, from the (source, union) delivery
+// `pairs`: a shape with no widest arm, which a union row can hold as a member, whose fields hold its ruled arm's alike, delivered itself or as a
+// union box's own-tag arm, to a fixed point.
+function armOwnBuild(pairs: i32[]) {
+  // Each pass only adds to a finite set, so the loop ends.
+  let changed = true
+  while changed {
+    changed = false
+    let i = 0
+    while i + 1 < pairs.length {
+      const srcs: i32[] = []
+      recArmMembers(pairs[i], srcs)
+      if srcs.length == 0 { srcs.push(pairs[i]) }
+      for o in armOwnArmsOf(pairs[i]) { srcs.push(o) }
+      for st in srcs {
+        const arm = recArmOf(st, pairs[i + 1])
+        const key = armLeadKey(st)
+        if (
+          arm >= 0
+          && key >= 0
+          && repRowId(arm) != key
+          && armLeadNoWidest(st)
+          && boxRowMembersInto(st, [], [], [])
+          && recFieldsHeldAlike(st, arm)
+          && armOwnAdd(pairs[i + 1], st)
+        ) {
+          changed = true
+        }
+      }
+      i = i + 2
+    }
+  }
+  return 0
+}
