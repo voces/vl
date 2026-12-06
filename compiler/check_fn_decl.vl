@@ -119,13 +119,6 @@ import {
   settledMemo,
 } from "./check_core_state"
 import { crRows } from "./check_capture_rows"
-import { crStmtEnter } from "./check_cr_walk"
-import {
-  neLeave,
-  nePushClear,
-  nePushStmt,
-  neWalkOpen,
-} from "./check_narrow_ends"
 import { noteRetCstr } from "./check_cstr_rows"
 import { pgrNoteBody } from "./check_poly_growth"
 import {
@@ -226,24 +219,20 @@ import {
 } from "./check_leaf_steps"
 import { declTyOf, narFnEpoch } from "./check_nar_store"
 import {
+  bodyStmtEnter,
+  bodyStmtLeave,
+  bodyWalkClose,
+  bodyWalkOpen,
   crCaptureWiden,
-  crStmtLeave,
   narrowFreshBinding,
   popScope,
 } from "./check_narrow_flow"
 import {
+  NarClobLedger,
   crFnEnter,
   crFnLeave,
-  narClobDepths,
-  narClobDepthsSet,
-  narClobPlace,
-  narClobPlaceSet,
-  narClobPrev,
-  narClobPrevSet,
-  narClobRetired,
-  narClobRetiredSet,
-  narClobTys,
-  narClobTysSet,
+  narClobLedgerEnter,
+  narClobLedgerLeave,
   pushScope,
   retSiteTypedByAnnot,
 } from "./check_narrow_paths"
@@ -891,7 +880,7 @@ function checkFuncDeclNodeReal(n: FuncDecl, fnIx: i32) {
   narFnEpoch = narFnEpoch + 1
   // The body keeps its own ledger; the enclosing function's rows, and the marks an enclosing
   // `if` holds into them, come back when it closes.
-  const savedClob = fnDeclEnterClobLedger()
+  const savedClob = narClobLedgerEnter()
   fnDeclEnterBodyScope(n, fnIx)
   const fsbCallsAt = fsbCallIx.length
   const cstrOwnerPushed = fnDeclPushCstrOwner(n, fnIx)
@@ -1084,7 +1073,7 @@ function fnDeclLeaveBody(
   flushInferRetHoles()
   popScope()
   crFnLeave()
-  fnDeclLeaveClobLedger(savedClob)
+  narClobLedgerLeave(savedClob)
   if !inferQuiet {
     // Marks only the registered top-level decl (not a nested/shadowing namesake).
     if n.fnName != "" && (fnDeclIx[n.fnName] ?? -1) == fnIx {
@@ -1174,42 +1163,6 @@ function fnDeclRetMode(n: FuncDecl, fnIx: i32): FnRetMode {
   const ucVoided = inferring && fnResultUnconsumed(fnIx)
   if ucVoided { inferring = false }
   return { inferring: inferring, bareRetVoid: bareRetVoid, ucVoided: ucVoided }
-}
-
-// The enclosing function's narrowing-clobber ledger, held while a nested body keeps its own.
-type NarClobLedger = {
-  places: i32[],
-  tys: i32[],
-  prev: i32[],
-  depths: i32[],
-  retired: i32[],
-}
-
-// Saves the live clobber ledger and starts an empty one for the body about to be checked.
-function fnDeclEnterClobLedger(): NarClobLedger {
-  const saved: NarClobLedger = {
-    places: narClobPlace,
-    tys: narClobTys,
-    prev: narClobPrev,
-    depths: narClobDepths,
-    retired: narClobRetired,
-  }
-  narClobPlaceSet([])
-  narClobTysSet([])
-  narClobPrevSet([])
-  narClobDepthsSet([])
-  narClobRetiredSet([])
-  return saved
-}
-
-// Puts back the ledger `fnDeclEnterClobLedger` saved.
-function fnDeclLeaveClobLedger(saved: NarClobLedger) {
-  narClobPlaceSet(saved.places)
-  narClobTysSet(saved.tys)
-  narClobPrevSet(saved.prev)
-  narClobDepthsSet(saved.depths)
-  narClobRetiredSet(saved.retired)
-  return 0
 }
 
 // The enclosing body's per-function checker state, held while a nested body is checked.
@@ -1781,9 +1734,8 @@ function fnDeclCheckBody(
     const body = nodeAt(n.fnBody)
     if body is Block {
       const stmts = body.blkStmts
-      nestedFnHoist(stmts)
       let restMark = -1
-      const neMark = neWalkOpen()
+      const neMark = bodyWalkOpen(n.fnBody)
       let s = 0
       while s < stmts.length {
         // The LAST statement's value is the implicit return, unless a statement before it always
@@ -1817,8 +1769,7 @@ function fnDeclCheckBody(
         } else if tailIsReturn && tpEnvNames.length > 0 {
           tpIfMarkOk(stmts[s])
         }
-        crStmtEnter(stmts[s])
-        nePushClear()
+        bodyStmtEnter(stmts[s])
         const savedSpine = spineAt
         spineAtSet(-1)
         if s == stmts.length - 1 { spineAtSet(stmts[s]) }
@@ -1826,8 +1777,7 @@ function fnDeclCheckBody(
         const ruleTok = if ruleTail { nodeStartTok(tailBlockIfInner(stmts[s])) } else { -1 }
         const stTy = checkNodeHook(stmts[s])
         spineAtSet(savedSpine)
-        crStmtLeave()
-        nePushStmt(stmts[s], curFnDeclIx)
+        bodyStmtLeave(stmts[s], curFnDeclIx)
         restMark = elabDeadRestOpen(restMark)
         retTailPosSet(savedRTPbody)
         if ucVoided && tailIsReturn {
@@ -1862,7 +1812,7 @@ function fnDeclCheckBody(
         s = s + 1
       }
       elabDeadRestClose(restMark)
-      neLeave(neMark)
+      bodyWalkClose(neMark)
     }
   }
   chkStmtBlkSet(savedStmtBlk)
