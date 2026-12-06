@@ -1223,6 +1223,9 @@ later step of the same chain is skipped and the whole chain is `null`: a member 
 skipped step's arguments and subscripts are not evaluated. Otherwise each step reads the value the
 chain has reached as the same step written without the guard would. The chain's type is its last
 step's type joined with `null` ([T3.6](#t3-6)), so `?.` itself reads any member a `.` reads.
+When the receiver of the first `?.` is only ever `null` ([T5.2](#t5-2)), the whole chain is `null`
+however many steps follow. A `?.` whose receiver cannot be `null` reads as `.` does, as in
+TypeScript.
 
 ```vl
 type P = { xs: i32[], name: string }
@@ -1285,17 +1288,31 @@ function g(p: P | null): i32 | null { return (p?.xs).length } // refused: member
 
 ```vl
 type P = { xs: i32[] }
+function f(p: P | null) { p?.xs[0] = 1 } // refused: cannot index non-array i32[] | null
+```
+
+```vl
+type P = { xs: i32[] }
 function g(p: P | null): i32 { return p?.xs.length ?? 0 }
 print(g(null)) // prints 0
 print(g({ xs: [4, 5, 6] })) // prints 3
 ```
 
-> Why: (owner, 2026-12-06) one `?.` answers one question, whether its receiver is there, so the
-> steps written after it belong to the same answer; a guard that stopped after one step would make
-> `p?.xs.length` read `.length` off `null`. TypeScript, JavaScript, C# and Swift short-circuit the
-> whole chain the same way, and Kotlin's per-step `?.` would add a `?.` to every later step. A
-> step's own `null` is not absorbed, so a nullable field read without `?.` stays an error, as in
-> TypeScript, rather than silently turning into the chain's `null`.
+> Status: a chain whose first receiver is only ever `null` at a generic instance is refused at its
+> second step (D18799); the write refusal names neither the chain nor the fix (D18800); in an
+> un-annotated function a step's own `null` is read as the chain's (D18801).
+
+The door is one-way: guarding only the next step would refuse `p?.xs.length` above, and would
+evaluate `arg()` in `run(null)`.
+
+> Why: one `?.` answers one question, whether its receiver is there, so the steps written after it
+> belong to the same answer; a guard that stopped after one step would make `p?.xs.length` read
+> `.length` off `null`. TypeScript, JavaScript, C# and Swift short-circuit the whole chain the same
+> way, and Kotlin's per-step `?.` would add a `?.` to every later step. A step's own `null` is not
+> absorbed, so a nullable field read without `?.` stays an error, as in TypeScript, rather than
+> silently turning into the chain's `null`. A write through a chain is refused, as in JavaScript
+> and TypeScript: Swift and C# allow it and skip the right side when the chain meets `null`, which
+> would make one `=` a conditional write whose right side may not run.
 
 <a id="t5-3"></a>**T5.3** `let x = null` declares a binding whose type is `T | null`, where `T` comes from
 its later stores. `let x: T` with no initialiser is not nullable. It must be assigned on

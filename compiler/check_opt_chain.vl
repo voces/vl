@@ -10,6 +10,7 @@ import {
   Index,
   LetDecl,
   OptMember,
+  P,
   i32ToStr,
   mkBinary,
   mkBlock,
@@ -24,7 +25,7 @@ import {
 } from "./ast"
 import { luDecl } from "./check_annot_resolve"
 import { checkNodeHook } from "./check_core_state"
-import { omGuardSet } from "./check_leaf_steps"
+import { omGuardSet, omGuardTyAt } from "./check_leaf_steps"
 import { luAt, luRef, luValueAt, monoRecheckDepth } from "./check_list_union"
 import { nodeTyIxOf } from "./check_node_tys"
 import { TY_ERR, TyNullable, tyAt, tyIsHole } from "./check_types"
@@ -35,7 +36,7 @@ import { isNullTy } from "./tyquery"
 // Whether node `x` is a link of a guarded chain: a `?.` or guarded `.` read, a lowered step, or
 // an index or call whose receiver is one. A parenthesis or `!` between them ends the chain.
 export function optChainLinkAt(x: i32): boolean {
-  if x < 0 { return false }
+  if x < 0 || x >= P.nodes.length { return false }
   const n = nodeAt(x)
   if n is OptMember { return true }
   if n is Index { return optChainLinkAt(n.idxArr) }
@@ -45,7 +46,7 @@ export function optChainLinkAt(x: i32): boolean {
 
 // Whether `x` is a step `optStepLower` rewrote: its value block opens with its own `$oq<x>`.
 export function optLoweredAt(x: i32): boolean {
-  if x < 0 { return false }
+  if x < 0 || x >= P.nodes.length { return false }
   const n = nodeAt(x)
   if !(n is IfStmt) { return false }
   const b = nodeAt(n.ifThen)
@@ -61,6 +62,14 @@ export function optStepGuards(recvTy: i32): boolean {
   const t = tyAt(recvTy)
   if t is TyNullable { return !isNullTy(recvTy) }
   return tyIsHole(recvTy)
+}
+
+// Whether an index or call off `recv`, of type `recvTy`, is a guarded step to lower: `recv` is a
+// chain link whose own value, before the chain's `null`, is not nullable in its own right.
+export function optStepOwes(recv: i32, recvTy: i32): boolean {
+  if !optChainLinkAt(recv) || !optStepGuards(recvTy) { return false }
+  const g = omGuardTyAt(recv)
+  return !(g >= 0 && tyAt(g) is TyNullable)
 }
 
 // Rewrites guarded step `site` over chain receiver `recv` (of type `recvTy`) as the header says,
@@ -85,10 +94,10 @@ export function optStepLower(site: i32, recv: i32, recvTy: i32): i32 {
   } else if n is Index {
     step = luAt(mkIndex(ref, n.idxIndex, pos), site)
   } else if n is Call {
-    const cf = nodeAt(n.callFn)
     let callee = ref
-    if cf is OptMember && n.callFn != recv {
-      callee = luAt(mkMember(ref, cf.omProp, pos), site)
+    if n.callFn != recv && n.callFn >= 0 && n.callFn < P.nodes.length {
+      const cf = nodeAt(n.callFn)
+      if cf is OptMember { callee = luAt(mkMember(ref, cf.omProp, pos), site) }
     }
     step = ufcsSiteCarry(
       luAt(mkCallN(callee, n.callArgs, n.callArgNames, pos), site),
