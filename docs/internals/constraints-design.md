@@ -42,7 +42,7 @@ function dbl2(a) { return a + a }             // unannotated parameter (inferred
 Both check and RUN at `i32` (`6`), `f64` (`3`), and `string` (`"abab"`), and both refuse a
 boolean argument **at the call site**:
 
-```
+```text
 operator '+' is not defined for boolean and boolean (the call's argument types)
 ```
 
@@ -67,7 +67,7 @@ parses and checks (function types take unnamed parameters — `(self: i32)` insi
 a parse error at the `:`). But it means a real closure **field**. With a free
 `toString(self: Circle)` in scope, `render(c)` refuses:
 
-```
+```text
 argument 1: expected {toString: (Circle) => string}, got Circle
 ```
 
@@ -81,7 +81,7 @@ builtin is GONE and `std:fmt`'s export carries the name — executed the same da
 the bound name is one constant, `TPL_RENDER_EXPORT` in `driver.vl`), eventually to the
 derived `show<T>`. As built, the hole's call names an identifier no program can spell and
 the module merge rewrites it onto the merged symbol — see
-[spec L7.3a](spec/lexical.md#l7-3a). A hole over a user type calls that type's home
+[spec L7.3a](../spec/lexical.md#l7-3a). A hole over a user type calls that type's home
 renderer, the `toString(self: T)` its own module declares, which keeps the binding absolute
 because the callee depends on the type alone (coordinator, 2026-12-03). Bounds, by contrast,
 may be scope-relative — §4 argues why.

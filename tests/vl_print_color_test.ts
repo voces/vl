@@ -1,5 +1,5 @@
 // COLORED `print` — STAGE C0, and the one property it exists to protect: ANSI
-// NEVER LEAKS. The ruling is docs/serde-design.md §"Print, templates, and color
+// NEVER LEAKS. The ruling is docs/internals/serde-design.md §"Print, templates, and color
 // ride the same renderer"; the mechanism is `Palette` in scripts/vl-host/src/main.rs.
 //
 // The policy, and the row of this file that pins each clause:

@@ -19,280 +19,8 @@
 > surface type. The forcing annotations and their spellings (§VL.7, §OQ.7) are an
 > explicitly uncommitted future surface.
 
-## What you write TODAY (the shipped spellings)
-
-Everything below this section is design vocabulary and a decision record; this block is
-the shipped surface, and it is here because the rest of the document did not state it in
-one place.
-
-| you want | the TYPE | the VALUE |
-| --- | --- | --- |
-| a sequence | `T[]` — `string[]`, `i32[][]` | `[...]` — `["a", "b"]`, `[]` |
-| a byte sequence | `u8[]` | `[...]` of `i32`s, `std:bytes`'s `zeroBytes(n)`, or `std:fs`'s `readFile` |
-| a map | `Map<K, V>` or `{[K]: V}` — `Map<string, i32>` | `Map()`, `Map<string, i32>()` |
-| a set | `Set<T>` — `Set<string>` | `Set()`, `Set<string>()` |
-
-**`Map<K, V>` and `{[K]: V}` are two spellings of ONE type** (A15): either flows where the
-other is written, both carry the whole map surface, and a hover or an error prints the
-index-signature spelling. Both shorthands, `{[K]: V}` and `T[]`, name CONCRETE types with
-their full methods, and `T[]` is not a subtype of `{[i32]: T}` (owner ruling Q1, 2026-09-25,
-which retires §C2's interface reading — see the banner there). **`Set<T>` is its own type**
-(ruling Q2): `add`, `has`, `delete`, `clear()`, `keys()`/`values()` (the elements, `T[]`), `length` and
-`for x in s`; no index and no `get`/`set`; and it is neither a list nor a map, so it flows
-to no `T[]` or `{[K]: V}` destination and neither flows to it. It prints as `Set<T>`.
-`{[K]: boolean}` is still legal and is a plain map of booleans, built with `Map()`; it inserts
-with `m[k] = true`, since `.add` is a Set method. A set and a map whose value is one `i32` cell
-(`boolean`, `i32`, a literal union) cannot share a union yet (D2673); two such maps can
-(`{[K]: i32} | {[K]: boolean}`), and `is` tells them apart. A bare
-`Map` or `Set` with no type arguments is not a type — the checker says
-`` `Map` needs its key and value types — write `Map<K, V>` ``.
-
-**What each operation costs** — its complexity, which is contract, and a measured time — is
-on [the cost page](costs.md), with when `u8[]`, a `Buf`, or a `(V | null)[]` you write yourself
-(a table keyed by small ids you hand out) is the right tool.
-
-A map is an ordinary field type, so the struct glean's VL-033 wanted is:
-
-```vl
-type Interner = { names: string[], index: Map<string, i32> }
-const it: Interner = { names: [], index: Map() }
-it.index.set("main", 0)
-print(it.index["main"] ?? -1)
-```
-
-Keys must be `string`, `i32` or `i64` (anything else is a named refusal, at `Map<f64, i32>` as
-at `{[f64]: i32}`). **Write `const m = Map()`**: an empty map takes its key and value types from
-its uses, the first of which fixes them, as an empty `[]` and `Set()` do (owner ruling,
-2026-12-03). Write the type (`Map<string, i32 | null>()`, or an annotation on the binding) only
-when the key or value is a union, `null` included. A later use of another type is refused naming
-the first use and the constructor that holds both; an annotation inference already gives is a
-`redundant type annotation` hint.
-
-```vl
-const m = Map()
-m["a"] = 1 // fixes {[string]: i32}
-m["b"] = "x" // refused: …inferred as i32 from its first use, at 2:1;
-// to hold both, write `Map<string, i32 | string>()`
-```
-
-**Every collection counts with `.length`, and other languages' spellings are refused with
-the VL one named** (owner ruling Q9, 2026-09-25;
-[spec T7.4](../spec/types.md#t7-4)). A list, a map, a `Set` and a string all answer `.length`; there is no second name.
-What you might reach for from elsewhere, and what the checker says:
-
-| you wrote | the checker says |
-| --- | --- |
-| `m.size`, `s.size`, `xs.size`, `"ab".size` | ``no field 'size' on map {[string]: i32}; did you mean '.length'?`` |
-| `xs.count`, `m.count` | ``no field 'count' on array i32[]; did you mean '.length'?`` |
-| `len(xs)` (a list, map, set or string) | ``undeclared identifier 'len' — a length is a member in VL; did you mean 'xs.length'?`` |
-| `Array<i32>` | ``unknown type 'Array<i32>'; did you mean 'i32[]'?`` |
-| `Record<string, i32>` | ``unknown type 'Record<string,i32>'; did you mean '{[string]: i32}' or 'Map<string, i32>'?`` |
-| `xs.contains(x)` | ``no method '.contains' on array i32[]; did you mean '.includes'?`` |
-| `"a" in m` | `` `in` is not an operator in VL outside a `for` loop's head; to test for a key, use `m.has(k)` `` |
-| `x in s` (a `Set`) | ``… ; to test set membership, use `s.has(x)` `` |
-| `x in xs` (a list) | ``… ; use `xs.includes(x)` for a value, or `i < xs.length` for an index`` |
-| `"a" in s` (a string) | ``… ; to test for a substring, use `s.includes("a")` `` |
-
-The names stay free for your own use: a record field called `size`, a `self`-function
-`size(self: {[string]: i32})` called as `m.size()`, a function of your own called `len`, and a
-type of your own called `Array` or `Record` all work, and the redirects above fire only when
-nothing in scope has the name. `in` is a keyword only in a `for` head (`for x in xs`); in an
-expression it parses at a comparison's precedence purely so that `if x in xs && y` is one
-diagnostic rather than a parse cascade (ruling Q10;
-[spec E16.1](../spec/expressions.md#e16-1)).
-
-**Explicit type arguments on any generic call.** The same `<…>` works on a call of your own
-generic function, TypeScript's way: `id<f64>(3)`, `make<string>()`. The written types bind
-the function's type parameters in declaration order before any argument is checked, so an
-argument that disagrees is the argument's error (`id<string>(3)` reports argument 1), a bound
-is checked at the written type, and a type parameter no parameter mentions becomes callable.
-The parse rule is TypeScript's: after a name, `<` opens type arguments only when what follows
-parses as a type list, closes with `>`, and is directly followed by `(`; every other `<` is a
-comparison. So `a < b > (c)` now reads as a generic call — a relational chain VL's checker
-never accepted, since `a < b` is a `boolean` — and so does `f(a < b, c > (d))`, which DID run
-before as two comparisons and is now refused with a hint; parenthesise a comparison there:
-`f((a < b), c > (d))`.
-
-**Iterating a collection — reach for the element, not the index.** The first spelling to
-try binds the elements directly; it needs no bound and cannot run off the end:
-
-```vl sketch
-for x in xs { … } // each element, in order
-for x, i in xs { … } // element FIRST, then its index (0, 1, 2, …)
-for k in m { … } // a map's keys, in insertion order
-for k, v in m { … } // a map's key, then the value at it
-```
-
-The two-variable *list* form binds the **value first and the index second** — `for x, i in
-[10, 20, 30]` gives `x = 10, i = 0`, then `x = 20, i = 1`, … — because the value is what you
-almost always want, so it leads. A map's companion is its value (`for k, v in m`).
-
-**A list walk is live.** The iterable is evaluated once, so rebinding the variable inside the
-body does not change what is walked — but the list's length is checked on every step, so an
-element pushed during the walk (through any alias) is visited and a `pop` ends it early. A
-body that makes no call cannot change the length, and the compiler then reads the list's
-header once before the loop; the answer is the same either way.
-
-When you genuinely need a numeric range rather than a collection's elements, there are two
-forms, and the keyword says which interval:
-
-```vl sketch
-for i in 0 until n { … } // half-open [0, n): binds 0 … n-1, exactly n trips — the INDEX range
-for i in a to b { … } // inclusive [a, b]: binds a … b — a closed span you named on purpose
-```
-
-`until` stops **before** its bound; `to` **includes** it. So `for i in 0 until xs.length`
-walks every index of `xs` with no `- 1` and no out-of-range read, and `for day in 1 to 31`
-enumerates a closed range. The inclusive `for i in 0 to xs.length` reads `xs[xs.length]` on
-its last turn and **traps** — a `warning`-tier lint flags that exact shape and points you at
-`until`. Full semantics and the constant-range rules are in `docs/guide/soundness.md`; the
-design rationale is `docs/internals/range-semantics-design.md`.
-
-**`u8` is an ELEMENT type only, and a `u8[]` store TRUNCATES.** `u8[]` is one byte per
-element (a packed WasmGC `(array (mut i8))`); every value crossing its boundary is an
-ordinary `i32`, so `b[i]` reads back 0..255 (zero-extended) and `b[i] = v` / `b.push(v)`
-keep the LOW BYTE of `v`. `bytes.push(300)` therefore stores 44, and `bytes.push(-1)`
-stores 255. There is no `u8` VALUE — no local, parameter, return, field or map value may
-hold one. An out-of-range non-negative LITERAL is the one case the compiler rejects
-instead of truncating, because a hand-written `300` silently becoming `44` is a typo it
-can see.
-
-**`x as u8` is a CAST you can write, and it is the range check the store is not (D1587).**
-It narrows a number into 0..255 exactly-or-fails, under the same trio as `big as i32`, and
-the value it produces is an `i32` in that range:
-
-```vl
-function demo(v: i32): i32 | null {
-  const bytes: u8[] = []
-  bytes.push(v as! u8) // a trap, `as! u8 at L:C: not exact`, if v is not a byte
-  const b = v as? u8 // `i32 | null` — null when v is not a byte
-  return b
-}
-function byteOf(v: i32): i32 | null { return v as u8 } // bare `as` propagates the null
-```
-
-Every numeric source can fail it — `i32` included, since 300 is a perfectly good `i32` and
-not a byte — and a float source must be integral as well as in range (`3.9 as! u8` traps,
-`200.0 as! u8` is 200). The cast and the store are **two different answers to one
-question**: `bytes.push(v)` keeps the low byte and never complains, `bytes.push(v as! u8)`
-insists the value was already a byte. Whether the implicit store should require the cast is
-NOT decided — the store's truncation is unchanged by this ruling.
-
-**`readonly T[]` is a READ-ONLY VIEW of a list, and it is covariant** (owner ruling
-2026-09-06). It is spellable wherever a type is written — parameter, binding, struct field,
-return, map value, generic argument — and it is a view, not a copy: the same value at the
-same representation, so handing a `T[]` to a `readonly T[]` position costs nothing.
-
-```vl
-type Circle = { r: i32 }
-type Shape = Circle | { s: i32 }
-function total(xs: readonly Shape[]): i32 { return xs.length } // never writes its argument
-const circles: Circle[] = [{ r: 7 }]
-print(total(circles)) // covariant: a Circle[] passes
-```
-
-Two rules, and they are the whole feature:
-
-* **A view forbids writes to the LIST** — `push`, `pop`, `clear`, and index assignment
-  (`xs[0] = v`) are refused on a `readonly T[]` receiver. `.map`, `.filter` and `.slice`
-  build a NEW list and hand back an ordinary mutable `T[]`.
-* **A view is SHALLOW** — the marker is on the list, not on what the list holds. Writing an
-  element's own field through a view (`xs[0].r = 2`) is allowed and is visible through
-  every other handle on the same list, as Kotlin's `List` and C#'s `IReadOnlyList` are.
-
-`T[]` converts to `readonly T[]`; **`readonly T[]` never converts back to `T[]`**, at any
-position, or a single binding would launder every write the view forbids. `readonly` binds
-the outermost list, so `readonly T[][]` is a read-only list of ordinary mutable lists, and
-`(readonly T[])[]` is a mutable list of views. It is a contextual keyword: a declared type
-named `readonly` still resolves.
-
-One refusal is not the receiver's own: an un-annotated type parameter whose body writes the
-list (`function grow<T>(xs: T) { xs.push(1) }`) refuses a view at the CALL, because the body
-checked its write against a list the compiler synthesized for the hole and nothing else would
-compare that to the argument. Read-only uses through the same parameter (`xs[0]`, `xs.length`)
-are unaffected, and spelling the parameter `readonly T[]` says the body only reads.
-
-**A list does not widen implicitly** (owner ruling 2026-09-23). An `i32[]` is not an
-`(i32 | null)[]` or an `(i32 | string)[]`, a `K[]` of a literal union is not a `string[]`, a
-list that is written is not a list of a wider number type, and the same holds for a map's key
-and value types. Changing how the elements are stored takes
-a copy, and a copy made behind your back would stop sharing writes with the original — a
-callee's `xs[0] = 9.5` would never reach your list. So you write the copy, or build the list at
-the wide type from the start:
-
-```vl
-const counts: i32[] = [1, 2]
-const scaled: f64[] = counts.map((x) => x as f64) // an explicit copy
-const maybe: (i32 | null)[] = counts.map((x): i32 | null => x) // the same, for a union
-const wide: f64[] = [1, 2] // or build it wide
-```
-
-**Only a `readonly` list is covariant** (owner ruling 2026-09-23). A mutable wider list is
-refused even where the elements keep their storage: `C[]` into `(C | null)[]` would share the
-list, and a `null` stored through the wider handle would land in the `C[]`. The refusal names
-both fixes — declare the destination `readonly` when it only reads, or copy with `.map`:
-
-```vl
-type C = { n: i32 }
-function count(xs: readonly (C | null)[]): i32 { return xs.length } // only reads: a view
-const cs: C[] = [{ n: 1 }]
-print(count(cs))
-const grown: (C | null)[] = cs.map((x): C | null => x) // will be written: a copy
-grown.push(null)
-```
-
-A list of lists is a view at every level — `C[][]` passes as `readonly (readonly (C | null)[])[]`
-— and a map never widens the lists it holds, since it has no read-only spelling: build it at the wider
-type and fill it.
-
-Two things are not covariant destinations, so they need neither fix. An un-annotated parameter
-is compiled once per argument type, so `function total(xs) { … }` takes an `i32[]` and an
-`f64[]` alike, with no copy. And a list the compiler inferred, `const cs = [{ n: 1 }]`, is built
-at the type it flows into, so there is no narrower list to protect.
-
-Covariance is where the view earns its place. A `Circle[]` delivered into a `Shape[]` needs
-an element-converting copy, which is only sound where nothing writes either list — and the
-compiler proves that by following every handle, which it cannot always do. A `readonly`
-parameter makes the proof unnecessary: nothing may write through it, so the delivery is
-licensed by the type rather than by an analysis (D1686, D1687). Until the view shares storage
-for such a pair, the copy is still a snapshot, so a `readonly Shape[]` built from a `Circle[]`
-is refused when that `Circle[]` is written afterwards.
-
-### Spread and rest parameters — `[...a, b]`, `f(...xs)`, `xs.push(...ys)`
-
-`...` before a list unpacks it. It reads three ways, and they are one rule:
-
-| you write | what it means |
-| --- | --- |
-| `function f(a: i32, ...xs: i32[])` | `xs` is a **rest parameter** — the trailing arguments pack into it, and inside `f` it is an ordinary mutable `i32[]` |
-| `f(1, 2, ...ys, 3)` | a **call-site spread** — `ys`'s elements join the trailing arguments, in the order written |
-| `const c = [...a, 9, ...b]` | a **list-literal spread** — a NEW list of every element of `a`, then `9`, then every element of `b` |
-| `xs.push(4, 5)` / `xs.push(...ys)` | `push` is **variadic**, so it appends each argument, and a spread appends each of its source's elements |
-
-A rest parameter is **last** and there is **at most one**; it takes no default and no `?`,
-because "no argument reached it" already means the empty list. A call to a variadic function
-is positional — a named argument binds one parameter and the rest parameter is many.
-
-**A spread only ever fills a rest parameter.** `f(...ys)` into a fixed-arity `f` is refused,
-and the reason is worth knowing: VL has no tuple type, so a list's length is never known at
-the call, and nothing could check the arity. Declare the last parameter `...xs: T[]`, or pass
-the elements one by one.
-
-**Every spread COPIES.** The list a spread builds is fresh, so writing through it is not
-visible through the source — which is also why a `readonly T[]` may be spread even though it
-may not be written: spreading reads it, and what comes out is a new mutable list. The copy is
-SHALLOW, exactly as the read-only view is: the elements themselves are shared, so
-`c[0].x = 7` is visible through `a[0]`.
-
-One thing `...` is not: it does not spread a **string** — a string is a byte sequence with a
-code-point iteration, not a list of characters.
-
-**A list literal infers `i32[]` for small integers; a `u8[]` comes from an annotation or from
-copying one.** `[1, 2]` is `i32[]`, and so is `[bs[0], 9]` — reading an element of a `u8[]`
-gives you an `i32`. The one inferred exception is the copy `[...bs]`, which is the source's own
-type. So a spread MIXED with a plain element (`[...bs, 9]`) has no inferred element type and is
-refused; write the destination — `const c: u8[] = [...bs, 9]` — and it runs, accepting an
-integer element and range-checking a literal against `0..255`.
+The shipped surface is the guide, [`docs/guide/collections.md`](../guide/collections.md); this
+page is the design record behind it.
 
 ## Summary / recommendation
 
@@ -519,7 +247,7 @@ reclaims it.
 
 **Decision.** A WasmGC struct, monomorphized per element type `T`:
 
-```
+```text
 List<T>  ≅  (struct
                (field $backing (mut (ref (array mut T))))   ;; the slots
                (field $len     (mut i32))                   ;; logical size
@@ -690,7 +418,7 @@ thing `[...]` ever means. (Reminder per the naming caveat: `List`/`Array` below 
   positional element. The capacity constructor is safe *on its own*.
 
   We do **not** *also* offer an element-seeding `List(0, 1, 2)`. VL now has variadics
-  (a rest parameter, see the shipped spellings above), but it still has **no ad-hoc
+  (a rest parameter, see the guide), but it still has **no ad-hoc
   overloading** (one binding per name per scope — [spec M5.1](../spec/modules.md#m5-1)), so an element-seeding
   `List(...)` would need a second `List` binding overloading the capacity constructor. Seeded construction is the **`[...]`
   literal** instead, which is exactly why the literal *is* the collection literal.
@@ -1214,7 +942,7 @@ membership as a map-to-bool, and it should never have been observable.
 ### C2.3 — Size unifies on `.length`
 
 **Shipped** (ruling Q9, 2026-09-25): `m.size` is gone, and `.size`/`.count` on any collection
-or string is refused with a redirect to `.length` (see "What you write TODAY").
+or string is refused with a redirect to `.length` (see the guide).
 
 **Decision.** Drop `.size` for `Map`/`Set`; use **`.length`** uniformly across
 `List`, `Map`, and `Set`. This is the **[spec T7.4](../spec/types.md#t7-4)** member: O(1), read-only,
@@ -1624,7 +1352,7 @@ expose both as **low-level intrinsics in the same class as `__store_i32__` /
 
 Proposed shapes (a sketch for the follow-up PR, not committed signatures):
 
-```
+```text
 // (1) allocate a backing array of `length` slots, each set to `fill`
 __array_new__<T>(length: i32, fill: T): T[]          // → array.new
 // (1) allocate `length` zero/default-initialized slots

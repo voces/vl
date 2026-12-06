@@ -38,7 +38,7 @@ instruction. The rule the code actually follows — read off the builtin surface
 is *raw-floor machinery is dunder-spelled, ergonomic total functions are bare*: `__trap__`,
 `__store_i32__`, `__array_copy__` are unsafe or address-level; `print`, `toString`, `fromCodePoint`
 are safe, total and user-facing. `sqrt` and `f32bits` are safe and total, so they are bare.
-(`docs/error-handling-design.md` states VL "deliberately has no intrinsic functions outside the
+(`docs/internals/error-handling-design.md` states VL "deliberately has no intrinsic functions outside the
 `__dunder__` convention". Six shipped bare-name builtins say otherwise; the ruling it was recording
 is narrower — *don't mint a new bare name for an abort primitive* — and that reading is preserved
 here.)

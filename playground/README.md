@@ -207,16 +207,18 @@ that branch is skipped.
    tokens) and faint **inlay hints** (`: i32`) after unannotated declarations.
 4. **Hover** an identifier — a tooltip shows its `name: type` (e.g. `x: i32`).
    **Ctrl/Cmd-click** (or F12) a use to jump to its declaration.
-5. Pick the **error** sample: a **red squiggle** appears under the mismatch and
-   the Diagnostics pane lists `error [3:14] Type error: …`. Add an unused
-   variable like `let _x = 1` — it greys out (the `unnecessary` lint tag).
-6. Click **Run** (or Ctrl/Cmd+Enter): the Output pane shows the program's
-   `log`/`print` lines (the **print** sample shows `42`, `30`, `3.5`, …).
+5. Pick the **error** sample: picking a sample runs it, so the Diagnostics tab
+   opens on `Cannot run — 1 error`, a **red squiggle** appears under the mismatch
+   and the pane lists `error [3:14] Type error: …`. Add an unused variable like
+   `let _x = 1` — it greys out (the `unnecessary` lint tag).
+6. Pick the **print** sample: it runs at once, and the Output pane shows its
+   `log`/`print` lines (`42`, `30`, `3.5`, …). After an edit, click **Run** (or
+   Ctrl/Cmd+Enter); edits run on their own only with the **auto-run** toggle on.
 7. Toggle **Show WAT** and Run a clean sample to see the emitted module text.
 
 ## Layout
 
-```
+```text
 playground/
   index.html        single-page UI (Monaco host, Run, output panes) — the TEMPLATE;
                     {{JS}}/{{CSS}} are resolved into dist/index.html by build.ts

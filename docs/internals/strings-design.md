@@ -326,7 +326,7 @@ GC-backed strings and is confronted directly in §Memory.
 
 ### Representation: a slice header — DECIDED
 
-```
+```text
 string  ≅  (struct (field $backing (ref (array i8)))   ;; the UTF-8 bytes
                    (field $start   i32)                ;; byte offset into $backing
                    (field $len     i32)                ;; byte length of this view
@@ -430,7 +430,7 @@ the element is**, not whether you can index.
 
 ### Code points: by iteration, explicitly — DECIDED
 
-```
+```text
 for cp in s        { … }   ;; forward,  O(1)/step, O(n) total   — works today
 for cp in s.backwards() { … }  ;; reverse, O(1)/step, O(n) total
 s.cpAt(i)                  ;; the code point at BYTE offset i   — O(1)
@@ -498,7 +498,7 @@ print(fromCodePoints([72, 105])) // "Hi"     — any i32[] expression, not just 
 This is the one genuine hazard of the byte-indexed camp, and the one place VL can
 improve on the camp it joins.
 
-```
+```text
 if s[i] == 'é' { … }        ;; silently ALWAYS FALSE
 ```
 
@@ -512,7 +512,7 @@ but only because the literal is constant.
 roadmap): `'é'` carries a literal type whose value and UTF-8 width are both known, so
 the checker rejects the comparison outright with a message that names the fix:
 
-```
+```text
 a char literal that encodes to 2 UTF-8 bytes can never equal a single byte
   — use `s.cpAt(i) == 'é'`, or compare the byte sequence
 ```
@@ -532,7 +532,7 @@ VL introduces **no cursor type**. A `String.Index`-style object is the ergonomic
 language exists to avoid, and it is unnecessary: with O(1) slicing, "the rest of the
 string" *is* the cursor.
 
-```
+```text
 while s.length > 0 {
   if s[0] == ' ' { s = s.slice(1, s.length); continue }
   …
@@ -548,7 +548,7 @@ type.
 Erlang/Elixir's binary patterns (`<<"GET ", Path/binary>>`) destructure a string by
 *structure* instead of walking it:
 
-```
+```text
 match request {
   "GET " + path  => get(path)
   "POST " + path => post(path)
@@ -1184,6 +1184,6 @@ how far to push it over non-literal expressions is a tuning question.
 - Unicode: UAX #29 (grapheme cluster boundaries), UAX #15 (normalization).
 - WebAssembly: the GC proposal (packed `i8` array storage, `array.get_u`/`array.copy`);
   the SIMD proposal (`v128` over linear memory); the `wasm:js-string` builtins.
-- In-repo: `docs/guide/collections-design.md`, `docs/internals/memory-gc-design.md`
+- In-repo: `docs/internals/collections-design.md`, `docs/internals/memory-gc-design.md`
   (§2.2 word-at-a-time, §4.4 allocation), `docs/internals/modules-design.md`,
   `ROADMAP.md` B7 / B-mem / H-M2, [spec T1.7](../spec/types.md#t1-7).
