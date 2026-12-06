@@ -7151,12 +7151,23 @@ function variantFieldTysEq(a: i32, b: i32) {
   return true
 }
 
-// D1050 — lays a mixed-spelling discriminated pair out under one rep: each field goes to
-// the rep its arms can both hold — two sets meet on the atom (cheap, all consumers already
-// built), a set beside its base meets on the string (an arbitrary string has no interned id).
-// Two rows move per field either way: the variant row casts through, the struct row builds everywhere else.
+// D1050 — lays a mixed-spelling discriminated pair out under one rep: two sets meet on the atom,
+// a set beside its base on the string (an arbitrary string has no interned id). A field moves on
+// every arm of its record type, whose one row every union reads, so the union pairs are re-read
+// until no row moves.
 function unifyMixedLitRepArms(): i32 {
   if !uDeclared { return 0 }
+  litDemotedRows = []
+  let seen = -1
+  while seen != litFieldReLaid {
+    seen = litFieldReLaid
+    if unifyMixedLitRepPass() < 0 { return -1 }
+  }
+  return 0
+}
+
+// One pass of `unifyMixedLitRepArms` over every union's arm pairs.
+function unifyMixedLitRepPass(): i32 {
   let ui = 0
   while ui < unVarStart.length {
     const vs0 = unVarStart[ui]
@@ -7235,11 +7246,57 @@ function litSetAtomNameOfTy(lty: i32): string {
   return "\"" + texts[0] + "\""
 }
 
+// Re-lays field `fi` of variant `vi` as an atom, on every arm of `vi`'s record type: a record
+// type has one row, so its arms in every union store the field alike.
+function promoteLitFieldToAtom(vi: i32, fi: i32): i32 {
+  for vj in recordArmsOf(vi) {
+    const fj = recordArmFieldIx(vi, fi, vj)
+    if fj >= 0 && promoteLitFieldAt(vj, fj) < 0 { return -1 }
+  }
+  return 0
+}
+
+// `promoteLitFieldToAtom`'s string twin: the field goes to the string rep on every arm.
+function demoteLitFieldToString(vi: i32, fi: i32): i32 {
+  for vj in recordArmsOf(vi) {
+    const fj = recordArmFieldIx(vi, fi, vj)
+    if fj >= 0 && demoteLitFieldAt(vj, fj) < 0 { return -1 }
+  }
+  return 0
+}
+
+// Variant `vi` and every other arm of its record type, in any union.
+function recordArmsOf(vi: i32): i32[] {
+  const out: i32[] = [vi]
+  const t = if vi < uVarTyIx.length { uVarTyIx[vi] } else { -1 }
+  if t < 0 { return out }
+  let j = 0
+  while j < uVarTyIx.length {
+    if j != vi && uVarTyIx[j] >= 0 && tySameSealed(uVarTyIx[j], t) {
+      out.push(j)
+    }
+    j = j + 1
+  }
+  return out
+}
+
+// Arm `vj`'s index of variant `vi`'s field `fi`, by name; -1 when `vj` has no such field.
+function recordArmFieldIx(vi: i32, fi: i32, vj: i32): i32 {
+  if vj == vi { return fi }
+  return variantFieldIndex(vj, armStageNames[uFieldStart[vi] + fi])
+}
+
+// The count of field re-lays that changed a row, so the pairwise pass runs until none does.
+let litFieldReLaid = 0
+// The arm field rows a demotion reached; the string rep is a sink, so no promotion moves them back
+// and the passes end.
+let litDemotedRows: i32[] = []
+
 // Re-lays variant `vi`'s field `fi` — a string literal set — under the interned-atom rep, in
 // both tables; a row already at code 0 (the alias arm) is untouched, so the pass is idempotent.
 // The arena sidecar must move with the code, since `variantFieldIsLitUnion`/`sFieldIsLitUnion`
 // read it to tell an interned atom from a plain i32 — its type comes from `armFieldLitTyIx`.
-function promoteLitFieldToAtom(vi: i32, fi: i32): i32 {
+function promoteLitFieldAt(vi: i32, fi: i32): i32 {
   const r = uFieldStart[vi] + fi
   const lty = fieldLitTyIn(
     armStageLitTyIx,
@@ -7250,7 +7307,9 @@ function promoteLitFieldToAtom(vi: i32, fi: i32): i32 {
   if lty < 0 { return 0 }
   const nm = litSetAtomNameOfTy(lty)
   if nm == "" { return 0 }
+  if i32ListHas(litDemotedRows, r) { return 0 }
   if fieldCodeIn(armStageStoreTy, r, "promote") != FC_I32 {
+    litFieldReLaid = litFieldReLaid + 1
     armStageElemName[r] = nm
     uFieldReLayNote()
     setUFieldElemRowTy(r, lty)
@@ -7272,7 +7331,7 @@ function promoteLitFieldToAtom(vi: i32, fi: i32): i32 {
 // rep, in both tables; a row already at code 3 is untouched, so idempotent. The row lands
 // exactly where a declared inline set's row already is, so no consumer needs a new arm:
 // `discrimFieldEqTail`'s code-3 arm and `strReppedLitUnionAt` already handle it (D1460).
-function demoteLitFieldToString(vi: i32, fi: i32): i32 {
+function demoteLitFieldAt(vi: i32, fi: i32): i32 {
   const r = uFieldStart[vi] + fi
   const lty = fieldLitTyIn(
     armStageLitTyIx,
@@ -7282,7 +7341,9 @@ function demoteLitFieldToString(vi: i32, fi: i32): i32 {
   )
   if lty < 0 { return 0 }
   const nm = litUnionInlineNameOfTy(lty)
+  if !i32ListHas(litDemotedRows, r) { litDemotedRows.push(r) }
   if fieldCodeIn(armStageStoreTy, r, "demote") != FC_STR {
+    litFieldReLaid = litFieldReLaid + 1
     armStageElemName[r] = nm
     storeTyPut(armStageStoreTy, r, TY_STR)
     uFieldReLayNote()
