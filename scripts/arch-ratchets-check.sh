@@ -98,7 +98,7 @@ if [ -z "${RATCHET_BASE:-}" ] && ! git rev-parse --verify --quiet "origin/$REF^{
   git fetch --no-tags origin "+$REF:refs/remotes/origin/$REF" >/dev/null 2>&1 || true
 fi
 BASE="${RATCHET_BASE:-$("$HERE/ci-merge-base.sh" "$REF")}"
-[ -n "$BASE" ] || { echo "arch-ratchets: no base (no merge-base with origin/$REF); set RATCHET_BASE"; exit 2; }
+[ -n "$BASE" ] || { echo "arch-ratchets: no base (no merge-base with origin/$REF; any fetch failure is printed above); set RATCHET_BASE"; exit 2; }
 # A named base (a master push's HEAD^1) a shallow checkout lacks is fetched, narrowly.
 if ! git rev-parse --verify --quiet "$BASE^{commit}" >/dev/null \
   && [ "$(git rev-parse --is-shallow-repository)" = true ]; then
