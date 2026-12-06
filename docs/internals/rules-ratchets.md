@@ -139,7 +139,11 @@ shared file.
 **`legacy-emit-lines` may only fall, with no ledger** (coordinator ruled, 2026-12-04): the code
 lines of `wasmEmit.vl` and every `emit_*.vl` but the ones the IR path owns (the `emit_plan_*`
 layer both emitters read, `emit_inst_key.vl`, `emit_dts.vl`, and `emit_rep.vl`, the type-to-rep
-reader, moved by a coordinator ruling on 2026-12-04 as a reclassification, not a deletion). New
+reader, moved by a coordinator ruling on 2026-12-04 as a reclassification, not a deletion; and
+`emit_plan_arm_lead.vl`, the arm-lead pick and own-tag arms that decide the members of `emit_rep`'s
+union rows, which `ir_union.vl` reads, moved there from `emit_arm_lead.vl` and `emit_arm_set.vl`
+(coordinator ruled, 2026-12-06): a pre-body producer of union-row members or row layout that the IR
+reads and that calls no legacy body emitter is IR-owned). New
 semantics belong in `ir_*.vl`. Import lines are not counted (coordinator ruling, 2026-12-06):
 wiring a legacy file to an `ir_*` predicate is the intended direction. `ir-build-legacy-imports` counts only names from `wasmEmit.vl` and
 the legacy `emit_*.vl`, so an import from an `IR_OWNED` file is not a legacy import.
