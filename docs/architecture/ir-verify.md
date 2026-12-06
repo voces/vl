@@ -105,6 +105,8 @@ Partial: the rules above run on every unit, but which moves they check is a subs
 - The bounds rule checks only the fused shape; a check a pass separates from its access is unchecked.
 - Rep agreement at open types is permissive: a destination of open type takes any value whose
   stored valtype matches, so a heap-type mismatch at the same valtype passes.
+- Types against reps admits any type whose rep is the variable's, so a value typed as another type
+  of the same layout passes; only an untyped value is caught.
 - Struct-row fit (a value built at one row delivered at another) is checked at lowering, and only
   under the shadow mode, not by the verifier.
 - Legacy: facts only a legacy planner knows (a rep pair's stored-at valtype, held open parts) are

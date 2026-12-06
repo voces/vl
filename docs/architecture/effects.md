@@ -55,6 +55,9 @@ This mechanism may merge with the planned reach-writes mechanism once that has a
   `compiler/check_write_effects.vl:fnWriteFreePaths` (per-function summaries);
   `compiler/check_callee.vl:callFnValueDecls` (the functions a call through a value may run);
   `compiler/ir_effect.vl:irRhsEffect` (the IR's per-op class).
+- **Reads** the write sites of [`write-sites`](proposals/write-sites.md): an intrinsic's write is
+  `compiler/check_write_effects.vl:weIntrinsicShape`, over
+  `compiler/check_intrinsics.vl:intrinsicWrittenArg`.
 - **Readers** (consume it): `compiler/check_narrow_flow.vl:callMayWrite` (the narrowing kill);
   `compiler/check_narrow_flow.vl:narListDeliveryErr` (narrowed deliveries); `compiler/ir_dce.vl:irDce`,
   `compiler/ir_bce.vl:irBce` and the other IR passes (what may be deleted or moved).

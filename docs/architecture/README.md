@@ -31,7 +31,10 @@ Each mechanism below holds part of that goal as an invariant. **Every defect is 
 mechanism's invariant; its inventory row names the primary one** (its `Mechanism:` line). A defect
 that fits no mechanism proposes one in [`proposals/`](proposals/README.md). The right behaviour
 comes from the language spec first: a defect the spec does not decide gets its rule there before
-the page is widened, and the fix follows the widened page, not the row.
+the page is widened, and the fix follows the page, not the row. A page is widened only where a
+plain reading of its invariant does not already cover the defect; a defect the invariant covers
+is cited, not written in. Why (owner, 2026-12-06): a page that grows a precise clause per defect
+stops being readable as the mechanism's contract.
 
 Memory safety comes from the target, not from the compiler. Heap values are WasmGC structs and
 arrays, so the engine's collector manages memory and the wasm validator proves memory safety. There
@@ -72,7 +75,8 @@ source ─► lexer ─► parser ─► node arena ─► checker ────�
 
 - **Node arena and columns.** `P.nodes` (`compiler/ast.vl`) is the arena. Facts about nodes live
   in parallel arrays indexed by node, owned by the phase that produces the fact, read through
-  bounded accessors that return a declared sentinel past their length.
+  bounded accessors that return a declared sentinel past their length; a table released at its
+  last phase ([`phase-life`](proposals/phase-life.md)) traps instead.
 - **Type arena.** The checker's `T.tys` holds every type it builds as a `Ty` element; a node's
   type is `nodeTyIx[node]`. Structural identity and canonical spelling are
   [`ty-canon`](ty-canon.md).
@@ -90,8 +94,10 @@ source ─► lexer ─► parser ─► node arena ─► checker ────�
   string back is a second producer by construction. Most mechanisms below exist to make some fact
   single-producer.
 - **A refusal is decided once, by the phase that owns its rule.** See [`refusals`](refusals.md).
-- **State is reset per compilation.** Module state is reset by the driver before each compile;
-  no fact survives from one compilation to the next.
+- **State lives from the phase that produces it to the last phase that reads it.** The driver
+  releases it through one registry, the per-compile reset, so no fact survives from one
+  compilation to the next. Releasing at the entry of the phase after the last reader is
+  [`phase-life`](proposals/phase-life.md) (planned).
 - **Sentinels are declared.** Every column accessor states its sentinel; a sentinel is never a
   valid index of the thing it stands for.
 
@@ -118,13 +124,16 @@ line says how much.
 | [`refusals`](refusals.md) | a refusal is decided once by the phase owning its rule and names its contract | partial |
 | [`ir-closed`](ir-closed/README.md) | the IR builder reads only types and rows; lowering is exhaustive over op × rep kind | partial |
 | [`ir-verify`](ir-verify.md) | every IR move and declared slot is checked against the destination's rep | partial |
+| [`member-call`](member-call.md) | a member call has one callee per site and receiver type, decided once by the checker and read by every later pass | partial |
 | [`std-resolve`](std-resolve.md) | `std:` resolves from exactly one root per compilation | built |
 | [`host-floor`](host-floor.md) | every host-floor import is one `FS_FLOOR` row; each host provides exactly the rows' names, with their signatures, and nothing else | partial |
 | [`fmt`](fmt.md) | `vl fmt` changes layout only: the output keeps the input's tokens and every comment's anchor, and is its own fixed point | partial |
 | [`oracle`](oracle.md) | generated well-typed programs that check must build and match the oracle | built |
 | [`gen-erase`](gen-erase.md) | the typed generator erases an annotation only where inference yields the type it intended | partial |
+| [`typeof`](typeof.md) | every `typeof x` in the standing check pass resolves to the binding type that pass gives `x`'s declaration | partial |
 | [`built-ty`](proposals/built-ty.md) | every delivery's conversion is a function of the built type and the place type | planned |
 | [`stackify`](proposals/stackify.md) | evaluation order is the order of `let`s; lowering proves no order | planned |
+| [`strict-anf`](proposals/strict-anf.md) | every operand a reader reads is an immediate, a temp bound in operand order, or a variable no later operand writes | planned |
 | [`eq-plan`](proposals/eq-plan.md) | `==` is decided by one plan per type that checker and emitter both read | planned |
 | [`list-elem-fact`](proposals/list-elem-fact.md) | every class of list allocations is "none yet" or the join of its writes, decided once | planned |
 | [`op-admission`](proposals/op-admission.md) | an operation is admitted by one structural relation over a type's shape | planned |
@@ -137,7 +146,11 @@ line says how much.
 | [`arm-lead`](proposals/arm-lead.md) | a record's row leads with every arm it is delivered at, boxed or bare | planned |
 | [`is-width`](proposals/is-width.md) | record `is` holds of every arm assignable to the pattern, one set every reader asks | planned |
 | [`value-join`](proposals/value-join.md) | one join for every joining construct; one contextual rule for a literal against a union | planned |
+| [`scope`](proposals/scope.md) | every name use resolves to one binding from the scope chain, the ambient names outermost | planned |
+| [`recv-lookup`](proposals/recv-lookup.md) | a method call and an operator use find their declaration by one lookup: the use's scope, then the receiver type's module's exports | planned |
 | [`thin-host`](proposals/thin-host.md) | every decision of `vl` no seed-free path needs is made in the seed; the host answers each `CMD_*` and decides nothing | planned |
+| [`phase-life`](proposals/phase-life.md) | every compiler table is released at the entry of the phase after its last reading phase, through the per-compile reset's registry; a read after release traps | planned |
+| [`write-sites`](proposals/write-sites.md) | every write to a place reaches every analysis that reads writes, through one enumeration of write sites and carriers | planned |
 
 ## 6. Bootstrap and the seed
 

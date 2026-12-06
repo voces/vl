@@ -60,6 +60,7 @@ identifiers elsewhere:
 | `from` | an `import` or re-export |
 | `new` | after `=` in a `type` declaration |
 | `flat` | before `type` |
+| `typeof` | before a name where a type is expected ([types.md §T11.1](types.md#t11-1)) |
 | `readonly` | before a type with slots (a list, a record, a map or a set), or before a field name in a record type ([types.md §T4.9](types.md#t4-9)) |
 
 ```vl
@@ -77,21 +78,18 @@ print(r.readonly) // prints 3
 
 ## 4. Statement separation
 
-<a id="l4-1"></a>**L4.1** A `;` always ends a statement. A newline ends one unless the next line continues it
-([L4.2](#l4-2), [L4.3](#l4-3)). Neither is required: a statement also ends where the next token cannot
-continue it, so statements may abut on one line. Most languages need a `;` between two statements
-on one line (Swift, Kotlin, JavaScript, Rust, Zig); VL does not. Allowing abutment is one-way:
-requiring a separator later would refuse `let a = 1 let b = 2`.
+<a id="l4-1"></a>**L4.1** A statement ends at a `;` or at a newline, unless the next line continues it
+([L4.2](#l4-2), [L4.3](#l4-3)). Two statements or declarations on one line with neither between them
+are refused, and `vl fmt` inserts the `;`.
 
 ```vl
-let a = 1; let b = 2; print(a + b) // prints 3
+const a = 1; const b = 2; print(a + b) // prints 3
 ```
 
 `vl fmt` rewrites this example: it separates the two statements with `;`.
 
 ```vl layout
-let a = 1 let b = 2
-print(a + b) // prints 3
+const a = 1 const b = 2 // refused: expected `;` or a newline between two statements on one line
 ```
 
 A token that can continue the statement does: `-2` after `1` is a subtraction, not a new statement.
@@ -103,8 +101,11 @@ const a = 1 -2
 print(a) // prints -1
 ```
 
-> Why: a newline carries meaning only where leaving it out would be ambiguous, so the author
-> never has to separate statements that cannot be read as one.
+> Why: two statements with nothing between them read as one, and VL ships wasm, not source, so
+> leaving the separator out saves nothing. Go, Swift and Python refuse it everywhere; TypeScript,
+> Rust and Zig refuse it only after a statement that does not end in `}`, and VL makes no such
+> exception. `vl fmt`'s `;` is the wrong fix where an operator was dropped (`price tax()`), which
+> the refusal shows before the formatter runs.
 
 <a id="l4-2"></a>**L4.2** A newline does not end an expression when the next line begins with a token that
 cannot begin an expression: a binary operator other than `-`, `.`, or `?.`. The line

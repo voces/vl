@@ -1,3 +1,4 @@
+import { typeofReset, typeofUnsettled, typeofVerify } from "./check_typeof"
 import { placeSigAfterCheck } from "./check_place_sig"
 import { ckPassCause, ckPassWhy } from "./check_stats"
 // The checker's driver: one walk of the program, then the pin solvers in a fixed order, each
@@ -199,7 +200,13 @@ import {
 // The re-checking solvers, in the order the driver runs them after the first walk: an uncalled
 // export's parameters (D3817), a wider record passed on (D3992), a declared record slot that takes
 // a wider record's own type, then a literal binding's type and a record's adopted width.
-type PinPhase = "tyArg" | "lamRet" | "expParam" | "width" | "slot" | "literal"
+type PinPhase = "typeof"
+  | "tyArg"
+  | "lamRet"
+  | "expParam"
+  | "width"
+  | "slot"
+  | "literal"
 
 // Whether this check expanded its deep `is` sites and checked the program again, which leaves
 // no site recorded; a bank of the check cannot replay that pass.
@@ -245,6 +252,7 @@ export function checkProgram(rootIx: i32) {
   pinDeepIsOff = pinDeepIsHeld
   pinDeepIsHeld = false
   tyFillMisuseReset()
+  typeofReset()
   checkProgramResumed(rootIx)
   copySafeRecordAll()
   fvaAliasConflictsAll()
@@ -376,6 +384,7 @@ function checkProgramResumed(rootIx: i32) {
   checkProgramPass(rootIx)
   holeSlotLateRun()
   pinSolve()
+  pinRun("typeof", rootIx)
   pinRun("tyArg", rootIx)
   pinRun("lamRet", rootIx)
   pinRun("expParam", rootIx)
@@ -384,11 +393,16 @@ function checkProgramResumed(rootIx: i32) {
   // A dropped slot handed to a declared record parameter leaves that parameter's rewrite pending.
   if wsPendDecl.length > 0 { pinRun("width", rootIx) }
   pinRun("literal", rootIx)
+  typeofLateRun = true
+  pinRun("typeof", rootIx)
+  typeofLateRun = false
   // A rewrite still pending after the last pass quieted a refusal nothing will apply.
   if wsDecline() {
     ckPassCause("wsDecline")
     checkProgramAgain(rootIx)
   }
+  // The pass that stands is verified once more: a `typeof` it still moves cannot settle.
+  if typeofVerify(true) { typeofUnsettled() }
   slotContractWords(rootIx)
   pinReport()
   if P.diags.length == 0 && T.diags.length == 0 { namedCallsPositional(rootIx) }
@@ -546,10 +560,21 @@ function pinDeepIs(rootIx: i32) {
   checkProgramResumed(rootIx)
 }
 
+// Whether the `typeof` phase also answers bindings whose uses choose their type: only once the
+// literal phase has chosen it.
+let typeofLateRun = false
+
+// Clears the late-run mark: a new compile.
+export function typeofLateRunReset() {
+  typeofLateRun = false
+  return 0
+}
+
 // The most re-checks a phase pays. A forwarding chain gains one link a width round; a literal
 // round settles a whole chain of `Map()` bindings at once (D14506).
 function pinBudget(p: PinPhase): i32 {
   return match p {
+    "typeof" => 4
     "tyArg" => 8
     "lamRet" => 2
     "expParam" => 1
@@ -562,6 +587,7 @@ function pinBudget(p: PinPhase): i32 {
 // Applies phase `p`'s pending annotations; true when it wrote any, so a re-check is owed.
 function pinApply(p: PinPhase, rootIx: i32): boolean {
   return match p {
+    "typeof" => typeofVerify(typeofLateRun)
     "tyArg" => tyArgApply() > 0
     "lamRet" => lamRetApply() > 0
     "expParam" => expParamInfer() > 0
@@ -610,6 +636,7 @@ function pinLate(late: LateMiss | null) {
 // the program built at a type nothing settled (D14506).
 function pinUnsettled(p: PinPhase) {
   return match p {
+    "typeof" => typeofUnsettled()
     "tyArg" => 0
     "lamRet" => 0
     "expParam" => 0
@@ -642,6 +669,7 @@ function pinUnsettled(p: PinPhase) {
 // stays, since its reads mean the adopted type (D3339).
 function pinSettle(p: PinPhase, mark: i32, rootIx: i32) {
   return match p {
+    "typeof" => 0
     "tyArg" => 0
     "lamRet" => 0
     "expParam" => 0

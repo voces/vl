@@ -40,7 +40,7 @@ shared; a bound satisfied by a field rule the delivery seam does not hold.
 - **Readers:** every delivery position through
   `compiler/check_assignable.vl:assignableExpr` (`letRule`, `retRule`, `bmRule`, arguments,
   stores, literal fields and elements); bound satisfaction,
-  `compiler/check_calls.vl:checkBoundsAtCall`, which asks for `specialise`, so a `{ n: i32 }` record
+  `compiler/check_call_bounds.vl:checkBoundsAtCall`, which asks for `specialise`, so a `{ n: i32 }` record
   satisfies `<T: { n: i32 | null }>`; the obligation's discharge,
   `compiler/check_program.vl:rcwRunPending`; [`built-ty`](built-ty.md), whose built type is D
   where the verdict is `adopt`; [`is-width`](is-width.md) and [`value-join`](value-join.md).
@@ -118,4 +118,8 @@ write to a widened field), [T4.9](../../spec/types.md#t4-9) (read-only fields),
   the covariant write scan, which overlap.
 - How the width rewrites (`compiler/check_width.vl:wsStep`, `compiler/check_width_slot.vl:slotApply`)
   and the adoption pin (`recAdPinLet`), which decide by re-checking a rewritten program, read a
-  verdict the rewrite itself changes.
+  verdict the rewrite itself changes. The width slot's held test (`slotHeld`) keeps a dropped
+  annotation only when the re-check types every node the pass before typed exactly as before,
+  outside the slot's value and the reads it reaches through a field, an element, an assignment, an
+  argument or an un-annotated binding. It prevents a rewrite whose acceptance depends on a
+  declaration unrelated to the slot.

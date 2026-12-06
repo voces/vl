@@ -104,7 +104,7 @@ Owners and parkings are a coordinator ruling (2026-12-04).
 | `list-elem-fact` | ISSUES-7, with FNREP-9 | built as the second client of FNREP's class analysis. Acceptance: D18040, D18396, D18423, D18425, D18428, D18434, D18447, D18451, D18452 |
 | `op-admission` | ISSUES-9 | the string-literal-union Rule A is its first row; ISSUES-8's `isEquatable` and UNION-1's U7b consume it. Acceptance: D18054, D18147, D18179, D18214, D18484, D18486 |
 | `eq-plan` | ISSUES-8 | the equality plan as ruled (`docs/architecture/proposals/eq-plan.md`). Acceptance: D18436, D18461, D18480, D18481, D18482 |
-| `views` | UNION-1, after U7 | Acceptance: D12454, D16331, D16706, D16786, D17003, D17004, D18103, D18106 |
+| `views` | UNION-1, after U7 | Acceptance: D12454, D16331, D16706, D16786, D17003, D17004, D18106 |
 | `place-sig` | ruling pending a design note from FNREP-9 (check-time `placeSig` against emit-only FNREP) | Acceptance: D2101, D3470, D5018, D15197, D16095, D16453, D16836, D16860, D18300, D18328, D18353 |
 | `place-solve` | parked on L2 | Acceptance: D4150, D16650, D18167, D18477 |
 | `reach-writes` | parked against L2 | may merge with `effects` once it has a design. Acceptance: D16096, D16180, D16552 |
@@ -216,7 +216,7 @@ Each consumer keeps its own list. Re-run an ask before scheduling it.
   module declares and nothing reads. The goal is to refuse only a global that reachable code reads or
   writes.
 - **C-ci-compile.** The cross-program checked-form cache (perf-opportunities-2026-09.md §B1) would
-  remove the per-file std re-check that dominates `vl_check_codegen_test.ts`. Re-measure first.
+  remove the per-file std re-check that dominates `tests/vl/check_codegen.test.vl`. Re-measure first.
 - **`vl test` follow-ups:**
   - f64 failure rendering;
   - per-test timings and timeouts;

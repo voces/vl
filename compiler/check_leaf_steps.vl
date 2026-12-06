@@ -1,3 +1,4 @@
+import { methodWrites } from "./write_sites"
 import { holeLinkClosure, settledRows } from "./check_hole_links"
 import {
   BND_ARG,
@@ -124,6 +125,7 @@ import {
   hdDepthOf,
   hdField,
   hdKind,
+  hdSiteNote,
   tyIsTvWriteOf,
 } from "./check_hole_pins"
 import {
@@ -296,7 +298,6 @@ import { binArithOp, mkJoinUnionTy, mkUnionTy } from "./check_union_mint"
 import { fnBoundNames } from "./check_write_effects"
 import {
   cwCalleeDeclOf,
-  cwMutatesList,
   cwPeel,
   declFirstParamIsSelf,
   fnDeclIx,
@@ -2473,15 +2474,6 @@ export function namedOrderSlotOwner(paramNames: string[], at: i32): string {
   return ", which is `" + paramNames[at] + "`'s"
 }
 
-// The result type of a `TyFunc`, or `TY_ERR` — the one place a bound member's
-// declared result is read out for a message.
-export function retOfFuncTy(tyIx: i32) {
-  if tyIx < 0 { return TY_ERR }
-  const t = tyAt(tyIx)
-  if t is TyFunc { return t.fnRet }
-  return TY_ERR
-}
-
 // `boundMemberTy`'s third answer: the member EXISTS but its own annotation did not
 // resolve. Kept apart from -1 ("no such member") because the two need different
 // sentences and only one of them is the author's spelling mistake.
@@ -2571,10 +2563,10 @@ export function minMaxHoleOperand(name: string, argTys: i32[]) {
 }
 
 // The list methods that change the list's own shape, and so the ones a `readonly T[]` view
-// refuses. Deliberately not `cwMutatesList`'s set, which also names the map/set spellings
+// refuses. Deliberately not `methodWrites`' set, which also names the map/set spellings
 // (`set`/`add`/`delete`) a list receiver never reaches.
 export function listMethodMutates(p: string): boolean {
-  return cwMutatesList(p) && collIsListSpelling(p)
+  return methodWrites(p) && collIsListSpelling(p)
 }
 
 // Whether a `self`-function named `prop` is in scope at member call `ix`, so a hole receiver
@@ -2975,6 +2967,7 @@ export function fusedMapReadRecvIx(lhsIx: i32) {
 // the operator, so a program declaring no overload records exactly what it recorded before.
 export function mkBinOpRetTy(
   n: BinExpr,
+  ix: i32,
   bTy: i32,
   lt: i32,
   wide: i32,
@@ -2990,13 +2983,14 @@ export function mkBinOpRetTy(
   // pinned: a literal-set pin holds no result outside the set, and beside a wider `wide` operand
   // the pin computes at that width (D9631).
   if binArithOp(op) && tyIsHole(bTy) {
-    const pm = mkBinOpPerMember(op, lt, wide, adopts)
+    const pm = mkBinOpPerMember(op, lt, wide, adopts, ix)
     if pm >= 0 { return pm }
   }
   if binArithOp(op) && tyIsHole(bTy) {
     let alt = wide
     if alt == bTy { alt = lt }
     const ad = mkBinOpHole(op, bTy, alt, adopts, bTy)
+    hdSiteNote(ad, ix)
     if ad >= 0 { return ad }
   }
   if !tyIsHole(lt) { return bTy }
@@ -3015,12 +3009,19 @@ export function mkBinOpRetTy(
   // resolved body type at each pin (`noteRetCstr`/`retRule`), so a per-pin deferral is safe.
   const d = mkDerivedHole(HD_BINOP, op, bTy, -1, lt)
   if d < 0 { return bTy }
+  hdSiteNote(d, ix)
   return d
 }
 
 // The join of arithmetic `op` over each member of `u`, a union of type variables only; -1 for
 // any other operand.
-function mkBinOpPerMember(op: string, u: i32, wide: i32, adopts: boolean): i32 {
+function mkBinOpPerMember(
+  op: string,
+  u: i32,
+  wide: i32,
+  adopts: boolean,
+  site: i32,
+): i32 {
   if u < 0 || u >= T.tys.length { return -1 }
   const ut = tyAt(u)
   if !(ut is TyUnion) { return -1 }
@@ -3029,6 +3030,7 @@ function mkBinOpPerMember(op: string, u: i32, wide: i32, adopts: boolean): i32 {
     if m < 0 || m >= T.tys.length || !(tyAt(m) is TyVar) { return -1 }
     const d = mkBinOpHole(op, m, wide, adopts, m)
     if d < 0 { return -1 }
+    hdSiteNote(d, site)
     ms.push(d)
   }
   // The per-member join is a join as `u` is (`TyUnion.uJoin`).

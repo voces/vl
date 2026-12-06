@@ -62,7 +62,6 @@ import {
   rcoalColAt,
   rcoalCount,
   rcoalEndAt,
-  rcoalIsInfo,
   rcoalLineAt,
   rcoalMsgAt,
   redunCount,
@@ -100,6 +99,7 @@ import {
   emitFnSpanModule,
   emitFnSpanNameLen,
   emitFnSpanWhere,
+  entryPathText,
   expInfModuleAt,
   isvalModuleAt,
   lintGraphCodeAt,
@@ -115,9 +115,12 @@ import {
   lintSrc,
   lintUseCheck,
   modExportNamesOf,
+  modKeyCount,
+  modKeyOf,
   modKeyScheme,
   modPendingCount,
   modReset,
+  modSrcOf,
   rcoalModuleAt,
   redunIsReturnAt,
   redunModuleAt,
@@ -128,6 +131,7 @@ import {
   vcDiagData,
   vcDiagMsg,
   vcFmtOut,
+  vcSource,
   wiArm,
   wiBankedCount,
   wiBankedHeld,
@@ -1160,6 +1164,27 @@ function cliTrimEndCol(raw: string) {
   }
   return e
 }
+// A source line wider than `CLI_EXCERPT_BYTES` is shown as the window around the anchor, so
+// one report's size is bounded whatever the line's length. Both ends sit on a UTF-8 boundary.
+const CLI_EXCERPT_BYTES = 200
+const CLI_EXCERPT_LEAD = 80
+
+function cliExcerptLo(line: string, col: i32): i32 {
+  if line.length <= CLI_EXCERPT_BYTES { return 0 }
+  let lo = col - CLI_EXCERPT_LEAD
+  if lo < 0 { lo = 0 }
+  if lo > line.length { lo = line.length }
+  while lo > 0 && lo < line.length && (line[lo] & 0xC0) == 0x80 { lo = lo - 1 }
+  return lo
+}
+
+function cliExcerptHi(line: string, lo: i32): i32 {
+  let hi = lo + CLI_EXCERPT_BYTES
+  if hi >= line.length { return line.length }
+  while hi > lo && (line[hi] & 0xC0) == 0x80 { hi = hi - 1 }
+  return hi
+}
+
 // Pretty rustc/Deno-style block: `[SEVERITY]: msg` / source line / caret /
 // `at file:line:col`. A positionless diagnostic drops the source+caret block.
 function cliFmtPretty(d: i32) {
@@ -1176,15 +1201,23 @@ function cliFmtPretty(d: i32) {
   if dgLine[d] > 0 {
     const idx = dgLine[d] - 1
     if idx >= 0 && idx < dgSrcLines.length {
-      const raw = dgSrcLines[idx]
+      const line = dgSrcLines[idx]
+      const lo = cliExcerptLo(line, col)
+      const hi = cliExcerptHi(line, lo)
+      let lead = ""
+      if lo > 0 { lead = "..." }
+      let tail = ""
+      if hi < line.length { tail = "..." }
+      const raw = lead + line.slice(lo, hi) + tail
+      const at = col - lo + lead.length
       const shown = cliDetab(raw)
       out = out + "\n  " + shown
-      const start = cliVisualWidth(raw, col)
-      let endc = dgEnd[d]
+      const start = cliVisualWidth(raw, at)
+      let endc = dgEnd[d] - lo + lead.length
       // A span ending on a later line draws the first line's slice: the caret runs from the
       // anchor to the end of the text on this line, which the `remaining` clamp below caps.
       if dgEndLine[d] > dgLine[d] { endc = cliTrimEndCol(raw) }
-      if endc < col + 1 { endc = col + 1 }
+      if endc < at + 1 { endc = at + 1 }
       const end = cliVisualWidth(raw, endc)
       let remaining = shown.length - start
       if remaining < 1 { remaining = 1 }
@@ -1328,7 +1361,7 @@ function cliParseArgs() {
     if a == "--compiler" {
       // The host's concern (it selects the compiler module) — skip flag + value.
       i = i + 1
-    } else if sub == "check" && a == "--concise" {
+    } else if (sub == "check" || sub == "test") && a == "--concise" {
       cliConcise = 1
     } else if sub == "check" && a == "--codegen" {
       cliCodegen = 1
@@ -1475,7 +1508,7 @@ function cliParseArgs() {
   }
   // --json is machine output: never ANSI, whatever the host-resolved --color
   // (TTY detection / NO_COLOR) says.
-  if cliJson != 0 { cliColor = 0 }
+  if cliJson != 0 || cliTestJson { cliColor = 0 }
   return 0
 }
 
@@ -1595,10 +1628,7 @@ function cliCheckCurFile() {
     cliWiBankRows()
   }
   cliFixPassRc = rc
-  cliLastStage = ""
-  if rc == 1 { cliLastStage = "parse" }
-  else if rc == 2 { cliLastStage = "type" }
-  else if rc == 3 { cliLastStage = "emit" }
+  cliLastStage = cliStageOf(rc)
 
   // `--codegen` promises the program lowers, which the emitter returning 0 does not
   // establish, so the bytes cross to the engine. The round-trip reads `rbyte*` and
@@ -1648,7 +1678,7 @@ function cliCheckCurFileRest() {
   // An `error`, because the alternative is a clean `check --codegen` that cannot load.
   if cliValidateMsg.length > 0 {
     const vsp = emitFnSpanAt(engineFailOffset(cliValidateMsg))
-    const vwhere = emitFnSpanWhere(vsp)
+    const vwhere = emitFnSpanWhere(vsp, "")
     // The underline covers the name where there is one; a module-scope statement has
     // none, so it gets a one-column caret rather than an empty span.
     let vlen = emitFnSpanNameLen(vsp)
@@ -1818,6 +1848,22 @@ function cliCheckCurFileRest() {
   return cliStartFile()
 }
 
+// Driver diagnostic `i` as an `error`. Read before `lintSrc` resets `P.toks` / `nodeToks`,
+// which `diagModule` and `diagStage` resolve through; single-file mode is module 0.
+function cliAddDriverDiag(i: i32) {
+  return cliAddDiagSpan(
+    "error",
+    diagStage(i),
+    "",
+    diagLine(i),
+    diagCol(i),
+    diagEndLine(i),
+    diagEndCol(i),
+    vcDiagMsg(i),
+    diagModule(i),
+  )
+}
+
 // `cliCheckCurFileRest`'s error tier: resets the per-file diagnostic and `--fix` note
 // columns, then adds every driver diagnostic as an `error`, noting the entry module's
 // fixable ones when `--fix` is on.
@@ -1846,20 +1892,7 @@ function cliCaptureErrorDiags() {
   const n = diagCount()
   let i = 0
   while i < n {
-    // Capture the owning module and the producing stage before `lintSrc` resets
-    // `P.toks` / `nodeToks`, which `diagModule` and `diagStage` resolve through.
-    // Single-file mode is module 0, the entry.
-    cliAddDiagSpan(
-      "error",
-      diagStage(i),
-      "",
-      diagLine(i),
-      diagCol(i),
-      diagEndLine(i),
-      diagEndCol(i),
-      vcDiagMsg(i),
-      diagModule(i),
-    )
+    cliAddDriverDiag(i)
     if cliFix != 0 && diagModule(i) == 0 {
       cliNoteImportFix(i)
       cliNoteZeroBytesFix(i)
@@ -2027,7 +2060,7 @@ function cliStreamRows(mod: i32): CliRows {
       const ln = rcoalLineAt(ci)
       cliRowAdd(
         r,
-        if rcoalIsInfo(ci) == 1 { "info" } else { "warning" },
+        "warning",
         rcoalCodeAt(ci),
         ln,
         rcoalColAt(ci),
@@ -2325,28 +2358,20 @@ function cliFinishSummary() {
       "Checked " + i32ToStr(nf) + " " + noun + ", no errors.",
     )
   } else {
-    let parts = cliPlural(cliErrors, "error")
-    if cliWarnings > 0 {
-      parts = parts + ", " + cliPlural(cliWarnings, "warning")
-    }
     let note = ""
     if cliGating > 0 && cliSeverity != "error" {
       note = " (failing at severity " + cliSeverity + ")"
     }
-    let stageNote = ""
+    let stage = ""
     if (
       cliBatch == 0
       && cliDirMode == 0
       && cliFiles.length == 1
       && cliErrors > 0
-      && cliLastStage != ""
     ) {
-      stageNote = " (" + cliLastStage + " error)"
+      stage = cliLastStage
     }
-    const text = "Found " + parts + "." + note + stageNote
-    let code = "33"
-    if cliGating > 0 { code = "31" }
-    summary = cliAnsi(cliColor, code, text)
+    summary = cliFoundLine(cliErrors, cliWarnings, note, stage, cliGating > 0)
   }
   cliOut.push(summary)
   cliHiddenNotes()
@@ -2362,6 +2387,78 @@ function cliCheckExit(): CliExit {
   if cliGating > 0 { return EXIT_FAILED }
   return EXIT_OK
 }
+
+// The failing stage a compile's `rc` names, or "" for 0.
+function cliStageOf(rc: i32): string {
+  if rc == 1 { return "parse" }
+  if rc == 2 { return "type" }
+  if rc == 3 { return "emit" }
+  return ""
+}
+
+// The `Found …` summary: the counts, `note`, then `(<stage> error)` when `stage` is set; red
+// when something gates, else yellow.
+function cliFoundLine(
+  errors: i32,
+  warnings: i32,
+  note: string,
+  stage: string,
+  gates: boolean,
+): string {
+  let parts = cliPlural(errors, "error")
+  if warnings > 0 { parts = parts + ", " + cliPlural(warnings, "warning") }
+  let stageNote = ""
+  if stage != "" { stageNote = " (" + stage + " error)" }
+  const code = if gates { "31" } else { "33" }
+  return cliAnsi(cliColor, code, "Found " + parts + "." + note + stageNote)
+}
+
+// A refused compile's report as `vl check` prints it: each driver diagnostic as an error, in
+// check's order and style (`cliConcise`, `cliColor`), then the summary naming `rc`'s stage.
+function cliCompileReport(rc: i32): string {
+  cliClearDiags()
+  const order: i32[] = []
+  let i = 0
+  while i < diagCount() {
+    cliAddDriverDiag(i)
+    order.push(i)
+    i = i + 1
+  }
+  cliStableSort(order)
+  let out = ""
+  for d in order {
+    if cliConcise != 0 {
+      out = out + cliFmtConcise(d) + "\n"
+    } else {
+      out = out + cliFmtPretty(d) + "\n"
+    }
+  }
+  return out + cliFoundLine(order.length, 0, "", cliStageOf(rc), true)
+}
+
+let cliReportText = ""
+// `vl build` and `vl run`'s refusal: renders the compile the host staged, which returned `rc`,
+// into `diagReportLen`/`diagReportAt`; `concise` 1 is `--concise`, `color` 1 styles it.
+export function diagReportBuild(rc: i32, concise: i32, color: i32): i32 {
+  cliConcise = concise
+  cliColor = color
+  cliCurFile = entryPathText()
+  cliModKeys = []
+  cliModSrcs = []
+  let m = 0
+  while m < modKeyCount() {
+    cliModKeys.push(modKeyOf(m))
+    cliModSrcs.push(modSrcOf(m))
+    m = m + 1
+  }
+  cliModMode = if cliModKeys.length > 0 { 1 } else { 0 }
+  cliDiagLineCacheMod = -1
+  cliSrcLines = cliSplitLines(vcSource())
+  cliReportText = cliCompileReport(rc)
+  return 0
+}
+export function diagReportLen() { return cliReportText.length }
+export function diagReportAt(j: i32) { return cliReportText[j] }
 
 // ── `vl test` — the runner brain (docs/internals/vl-test-design.md) ──────────
 
@@ -2393,9 +2490,11 @@ function cliTestStart() {
 // compile them. Outcomes come back through `cliTestCompiledCommit`, in queue order.
 function cliTestEnqueueNext() {
   if cliTestEnqIdx >= cliFiles.length {
-    // The colour the caller resolved, which each pooled file's diagnostics take.
+    // The worker's flags, one per line, ending with the colour the caller resolved: each
+    // pooled file's diagnostics take the style this run's would.
     cliCmdData = "--color=never"
     if cliColor != 0 { cliCmdData = "--color=always" }
+    if cliConcise != 0 { cliCmdData = "--concise\n" + cliCmdData }
     cliState = ST_TEST_POOLED
     return CMD_TEST_COMPILE
   }
@@ -2849,35 +2948,7 @@ function cliTestFetchOrCompile() {
 // failure becomes this file's one report line.
 function cliTestCompileNow() {
   const rc = compileSrc()
-  if rc != 0 {
-    cliClearDiags()
-    const n = diagCount()
-    let i = 0
-    while i < n {
-      cliAddDiagSpan(
-        "error",
-        diagStage(i),
-        "",
-        diagLine(i),
-        diagCol(i),
-        diagEndLine(i),
-        diagEndCol(i),
-        vcDiagMsg(i),
-        diagModule(i),
-      )
-      i = i + 1
-    }
-    let stage = "emit"
-    if rc == 1 { stage = "parse" }
-    if rc == 2 { stage = "type" }
-    let msg = stage + " error"
-    let d = 0
-    while d < dgMsg.length {
-      msg = msg + "\n" + cliFmtConcise(d)
-      d = d + 1
-    }
-    return cliTestFileFailed(msg)
-  }
+  if rc != 0 { return cliTestFileFailed(cliCompileReport(rc)) }
   cliTestStash.push(cliCurFile)
   cliTestStashOf.push(cliFileIdx)
   cliCmdPath = cliCurFile

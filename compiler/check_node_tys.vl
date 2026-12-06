@@ -17,6 +17,7 @@ import {
   isNullTy,
   primNameOf,
   tyExcludesNull,
+  tyHasTyVar,
   tyIsIntMatchScrut,
   tyNulLitUnionMemberTexts,
 } from "./tyquery"
@@ -61,7 +62,52 @@ import {
   tyToEmitName,
   tyToStructStr,
 } from "./check_types"
-import { mkNum } from "./ast"
+import {
+  ArrayLit,
+  AsExpr,
+  BinExpr,
+  Block,
+  BoolLit,
+  BreakStmt,
+  Call,
+  CharLit,
+  ContinueStmt,
+  ErrExpr,
+  FieldDef,
+  FieldInit,
+  ForIn,
+  ForRange,
+  FuncDecl,
+  Ident,
+  IfStmt,
+  ImportDecl,
+  Index,
+  IsExpr,
+  LetDecl,
+  LoopVar,
+  MatchExpr,
+  Member,
+  NullLit,
+  NumLit,
+  ObjLit,
+  OptMember,
+  P,
+  Param,
+  Paren,
+  Program,
+  RetStmt,
+  Spread,
+  StrLit,
+  TypeDecl,
+  TypeRef,
+  Unary,
+  UnionDecl,
+  WhileStmt,
+  mkNum,
+  nodeAt,
+  unwrapParen,
+} from "./ast"
+import { identDeclOf } from "./symbols"
 
 // Typed-IR foundation: node index → resolved type-arena index, recorded for every node on the
 // real (non-quiet) check pass so the emitter consumes the checker's computed type instead of
@@ -120,8 +166,11 @@ let nodeTyInstAny = false
 // The frame whose body is being walked or emitted, or -1; `nodeTyIxOf` reads at it.
 let nodeTyInstKey = -1
 
-// The instance (elaboration key) the frame `nodeTyInstKey` reads at, -1 for none, and whether the
-// instance reader is answering a read already (its own reads take the frame's answer).
+// The instance (elaboration key) the frame `nodeTyInstKey` reads at, -1 for none, or
+// `NODE_TY_INST_UNDERIVED` (below every `elabKeyAt` answer) inside `nodeTyIxAtFrame` until a
+// reader asks (`nodeTyInstKeyNow`); and whether the instance reader is answering a read already
+// (its own reads take the frame's answer).
+const NODE_TY_INST_UNDERIVED = 0 - 5
 let nodeTyInstNow = -1
 let nodeTyInstReading = false
 
@@ -147,12 +196,26 @@ function nodeTyIsReadNone(_ix: i32, _k: i32, _fx: i32, col: i32): i32 {
 // The instance node types are read at when frame `fx` is the one being read, else -2: a reader
 // handed a frame takes the frame's explicit instance rather than deriving one.
 export function nodeTyInstOf(fx: i32): i32 {
-  return if fx >= 0 && fx == nodeTyInstKey { nodeTyInstNow } else { -2 }
+  return if fx >= 0 && fx == nodeTyInstKey { nodeTyInstKeyNow() } else { -2 }
+}
+
+// The current frame's instance, derived on first ask where `nodeTyIxAtFrame` left it underived.
+export function nodeTyInstKeyNow(): i32 {
+  if nodeTyInstNow == NODE_TY_INST_UNDERIVED {
+    nodeTyInstNow = nodeTyInstKeyFn(nodeTyInstKey)
+  }
+  return nodeTyInstNow
+}
+
+// Instance `k` handed to a reader for frame `fx`, derived where it is `NODE_TY_INST_UNDERIVED`.
+export function nodeTyInstResolve(k: i32, fx: i32): i32 {
+  if k != NODE_TY_INST_UNDERIVED { return k }
+  return if fx == nodeTyInstKey { nodeTyInstKeyNow() } else { nodeTyInstKeyFn(fx) }
 }
 
 // The `is` column's answer `col` for test `ix`, read under the current frame's instance.
 export function nodeTyIsAt(ix: i32, col: i32): i32 {
-  if nodeTyInstKey < 0 || nodeTyInstNow < 0 { return col }
+  if nodeTyInstKey < 0 || nodeTyInstKeyNow() < 0 { return col }
   return nodeTyIsReadFn(ix, nodeTyInstNow, nodeTyInstKey, col)
 }
 
@@ -382,6 +445,23 @@ export function nodeTyIxOf(ix: i32) {
   nodeTyInstReading = true
   const t = nodeTyInstReadFn(ix, nodeTyInstNow, nodeTyInstKey)
   nodeTyInstReading = false
+  return t
+}
+
+// Node `ix`'s type read at frame `fx` whatever frame is current; -1 reads at the current frame.
+// The reader is handed the frame's instance underived, and derives it where its answer needs it.
+export function nodeTyIxAtFrame(ix: i32, fx: i32): i32 {
+  if fx < 0 || fx == nodeTyInstKey { return nodeTyIxOf(ix) }
+  if nodeTyInstReading { return nodeTyFrameRead(ix, fx) }
+  const wasKey = nodeTyInstKey
+  const wasNow = nodeTyInstNow
+  nodeTyInstKey = fx
+  nodeTyInstNow = NODE_TY_INST_UNDERIVED
+  nodeTyInstReading = true
+  const t = nodeTyInstReadFn(ix, NODE_TY_INST_UNDERIVED, fx)
+  nodeTyInstReading = false
+  nodeTyInstKey = wasKey
+  nodeTyInstNow = wasNow
   return t
 }
 
@@ -1043,4 +1123,44 @@ export function nodeTyIntWidth(ix: i32) {
   if !tyIsIntMatchScrut(ty) { return 0 }
   if primNameOf(ty) == "i64" { return 2 }
   return 1
+}
+
+// Whether `ix` reads a `let` or parameter whose written type holds a type variable: the checker
+// types the read at the template's gradual view (`T | string` as `string`), which an instance
+// may make nullable, so only the instance's own type says whether a `??` over it is dead (D3421).
+export function readOfOpenBinding(ix: i32): boolean {
+  const u = unwrapParen(ix)
+  if u < 0 || !(nodeAt(u) is Ident) { return false }
+  const d = identDeclOf(u)
+  if d < 0 || d >= P.nodes.length { return false }
+  const dn = nodeAt(d)
+  match dn {
+    LetDecl => {
+      return dn.letType >= 0 && tyHasTyVar(nodeTyIxOf(dn.letType))
+    }
+    Param => {
+      return dn.parType >= 0 && tyHasTyVar(nodeTyIxOf(dn.parType))
+    }
+    // No other declaration is written with a type.
+    LoopVar | NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Member | OptMember | Paren | ErrExpr | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread => {}
+  }
+  return false
+}
+
+// Whether `??` `n` is its left operand: a left provably never null and closed (or a function),
+// read through its parens (D1371), or a `null` default. The rewrite folds it so, and the
+// checker delivers the left where the `??` is delivered.
+export function coalFoldsToLeft(n: BinExpr): boolean {
+  if n.binOp != "??" { return false }
+  const l = unwrapParen(n.binLeft)
+  const lt = nodeTyIxOf(l)
+  const lfn = lt >= 0 && tyAt(lt) is TyFunc
+  if (
+    nodeTyExcludesNull(l)
+    && !readOfOpenBinding(l)
+    && (lfn || !tyHasTyVar(lt))
+  ) {
+    return true
+  }
+  return nodeAt(unwrapParen(n.binRight)) is NullLit
 }

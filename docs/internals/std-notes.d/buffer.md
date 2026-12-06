@@ -104,3 +104,32 @@
   release can legitimately rewind below it.
 - Protocol and rationale: [`cli-design.md`](../cli-design.md#linking-units-to-one-memory-the-provider-recipe);
   layout: `buffer-design.md` §N.
+
+## `Buffer` names its refusal (#12110, 2026-12-06)
+
+- A negative length, the heap limit and a refused `memory.grow` each trap through
+  `__trap__(msg)`, which writes the message through the `__print_*` sinks before `unreachable`,
+  the path a failed `as!` takes. No `std:process` `panic` existed yet (D18528); when it lands,
+  these three calls move to it. The head is `std:buffer.Buffer: `, the shape every std trap
+  message has; the request's size rides in the reason.
+- The remedy names the flag that moves the limit: `--max-memory`, or `--shared-memory=<pages>`
+  for a shared memory, whose max that flag declares, or `--heap-limit` unless the limit is
+  already the highest `vl build` accepts (`HEAP_LIMIT_MAX`, the twin of `compiler/cli_args.vl`'s
+  `HEAP_LIMIT_DEFAULT`, which std cannot import: move both together). The memory's size is reported, not its max: a module has
+  no intrinsic that reads the declared maximum.
+- Cost: the message's `\{}` holes link `std:fmt`'s `toString`, so a module that calls `Buffer` and
+  formats nothing else grows by about 1.7 KB at `-O` (160 to 1841 bytes for the issue's repro).
+  The values are kept because the failure this explains is a long-running module that leaks scratch
+  across calls, where the bytes in use are the clue and appear nowhere in the program or its build
+  flags. The two cheaper spellings that keep them were declined: a private decimal renderer
+  duplicates `std:fmt`, and a `+` chain is a `prefer-interpolation` finding the interp ratchet
+  counts under `std/`.
+- Every refusal goes through one cold `refuse(byteLength)`, called from two sites so the optimizer
+  keeps it out of line (one caller is inlined whole), and it re-derives which limit refused and the
+  bytes in use from `bufferMark()`. Even so, the two calls make `Buffer` 65 by binaryen's measure
+  (60 without them), so `buffer-design.md` §M4's inline lever melts `axpy-view` at 70, not 60.
+  Under a shared memory the limit is re-derived after the fact, so a concurrent release can
+  misname it (a wrong remedy line, never a wrong value).
+- Running out of memory traps rather than returning `Buf | E`: an allocator whose every call the
+  caller must narrow is a tax on every use, and a program that has exhausted its memory has no
+  useful recovery at the call site.

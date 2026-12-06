@@ -48,12 +48,16 @@ import {
 } from "./check_types"
 import {
   eqArmKind,
-  eqArmsMeet,
+  eqListsMeet,
+  eqMembersMeet,
   eqRepClaimed,
   eqRepElem,
+  eqRepElemEmptyOnly,
   eqRepIsStr,
   eqRepKind,
   eqRepList,
+  eqRepNullBeside,
+  eqRepNullSentinel,
   eqRepNumKind,
   eqRepSlot,
   eqRepUnionClaimed,
@@ -931,6 +935,11 @@ function arr(heap: i32, nul: boolean): i32 { return repRawOf(heap, nul) }
 
 function eqz(x: Opnd): Opnd { return instr(BOOL(), 0x45, [x]) }
 
+// `a <u b`, `a >u b` and `a >=u b` over i32s.
+function ltU(a: Opnd, b: Opnd): Opnd { return instr(BOOL(), 0x49, [a, b]) }
+function gtU(a: Opnd, b: Opnd): Opnd { return instr(BOOL(), 0x4b, [a, b]) }
+function geU(a: Opnd, b: Opnd): Opnd { return instr(BOOL(), 0x4f, [a, b]) }
+
 function shl(x: Opnd, k: i32): Opnd { return op(I32(), "shl", x, i32(k)) }
 
 function alen(a: Opnd): Opnd { return raw(I32(), "array.len", aTy(), [a], 0) }
@@ -1537,6 +1546,68 @@ export function irListGrowFnCode(out: u8[], lTy: i32, bTy: i32): i32 {
   return finish("__grow__", out)
 }
 
+// `__list_copy_<row>__(dst, d, src, s, n, down) -> i32`, a copy loop's block copy (`irCopyFact`):
+// 0, copying nothing, unless the loop from first-trip indices `d` and `s`, counting down when
+// `down`, would write the same `n` elements without trapping. Unsigned tests catch a wrapped
+// start or count; over one backing, the order must be one `array.copy` reproduces.
+export function irListCopyFnCode(out: u8[], lTy: i32, bTy: i32): i32 {
+  begin(I32())
+  const dst = param(arr(lTy, true))
+  const d = param(I32())
+  const src = param(arr(lTy, true))
+  const s = param(I32())
+  const n = param(I32())
+  const down = param(I32())
+  const m = local(I32(), 6)
+  const bd = local(arr(bTy, true), 7)
+  const bs = local(arr(bTy, true), 8)
+  const zero = i32(0)
+  set(m, sub(n, i32(1)))
+  // Counting down, the loop reads `start - m .. start`: in range when `start < len` and `m <=
+  // start`, and its low end is then `start - m`. Counting up, `start .. start + n`.
+  open()
+  returnIf(geU(d, field(dst, lTy, 1, I32())), zero)
+  returnIf(gtU(m, d), zero)
+  returnIf(geU(s, field(src, lTy, 1, I32())), zero)
+  returnIf(gtU(m, s), zero)
+  set(d, sub(d, m))
+  set(s, sub(s, m))
+  const bw = close()
+  open()
+  returnIf(gtU(d, field(dst, lTy, 1, I32())), zero)
+  returnIf(gtU(n, sub(field(dst, lTy, 1, I32()), d)), zero)
+  returnIf(gtU(s, field(src, lTy, 1, I32())), zero)
+  returnIf(gtU(n, sub(field(src, lTy, 1, I32()), s)), zero)
+  const fw = close()
+  put(sIf(test("ne", down, zero), bw, fw, -1, false))
+  set(bd, field(dst, lTy, 0, arr(bTy, true)))
+  set(bs, field(src, lTy, 0, arr(bTy, true)))
+  // Over one backing, a loop counting up overwrites what it has yet to read when the
+  // destination starts inside the source past its start; counting down, before it.
+  const same = raw(BOOL(), "ref.eq", -1, [bd, bs], 0)
+  open()
+  returnIf(
+    test(
+      "and",
+      test("eq", down, zero),
+      test("and", test("gt", d, s), ltU(sub(d, s), n)),
+    ),
+    zero,
+  )
+  returnIf(
+    test(
+      "and",
+      test("ne", down, zero),
+      test("and", test("lt", d, s), ltU(sub(s, d), n)),
+    ),
+    zero,
+  )
+  when(same, close())
+  eff("array.copy", bTy, [bd, d, bs, s, n], bTy)
+  ret(i32(1))
+  return finish("__list_copy__", out)
+}
+
 // —— scalar and record list views ——
 
 // A view list: its wrapper and backing; the box struct a record element is boxed into, or the
@@ -2074,7 +2145,7 @@ function eqUnionFnCode(out: u8[], l: i32, r: i32): i32 {
     for y in eqUnionArms(r) {
       const kx = eqArmKind(x)
       const ky = eqArmKind(y)
-      if eqArmsMeet(kx, ky) {
+      if eqMembersMeet(x, y) {
         const c = eqArmBoth(
           eqArmHolds(sa, a, ta, l, x),
           eqArmHolds(sb, b, tb, r, y),
@@ -2084,9 +2155,26 @@ function eqUnionFnCode(out: u8[], l: i32, r: i32): i32 {
         } else {
           open()
           const w = eqArmWide(kx, ky)
-          const va = eqArmPayload(sa, a, kx, w)
-          const vb = eqArmPayload(sb, b, ky, w)
-          yieldIf(eqArmSame(va, vb, kx), 0, i32(1))
+          if kx == 7 && eqListsMeet(x, y) == 0 {
+            // Lists whose elements never meet are equal only when both are empty.
+            const na = field(
+              eqArmPayload(sa, a, x, w),
+              eqRepWrapIdx(x),
+              1,
+              I32(),
+            )
+            const nb = field(
+              eqArmPayload(sb, b, y, w),
+              eqRepWrapIdx(y),
+              1,
+              I32(),
+            )
+            yieldIf(test("eq", op(I32(), "or", na, nb), i32(0)), 0, i32(1))
+          } else {
+            const va = eqArmPayload(sa, a, x, w)
+            const vb = eqArmPayload(sb, b, y, w)
+            yieldIf(eqArmSame(va, vb, x, y), 0, i32(1))
+          }
           when(c, close())
         }
       }
@@ -2123,9 +2211,10 @@ function eqArmBoth(a: Opnd | null, b: Opnd | null): Opnd {
   return op(BOOL(), "and", a, b)
 }
 
-// The payload of member kind `k` held by side `s`'s value `v`, a number widened to kind `w`: a
-// box's, cast to its value box or string, a string niche's reference, else the value itself.
-function eqArmPayload(s: i32, v: Opnd, k: i32, w: i32): Opnd {
+// The payload of member `x` held by side `s`'s value `v`, a number widened to kind `w`: a box's,
+// cast to its value box, string or list wrapper, a niche's non-null reference, else the value.
+function eqArmPayload(s: i32, v: Opnd, x: i32, w: i32): Opnd {
+  const k = eqArmKind(x)
   if s == 1 {
     const p = field(
       raw(arr(uBoxPIdx, false), "ref.cast", uBoxPIdx, [v], 0),
@@ -2134,16 +2223,21 @@ function eqArmPayload(s: i32, v: Opnd, k: i32, w: i32): Opnd {
       arr(-18, true),
     )
     if k == 2 { return raw(str(), "ref.cast", sTy(), [p], 0) }
+    if k == 7 {
+      const lw = eqRepWrapIdx(x)
+      return raw(arr(lw, false), "ref.cast", lw, [p], 0)
+    }
     const vb = vbHeapIdxOfKind(k)
     const nk = eqArmNum(k)
-    const x = field(
+    const n = field(
       raw(arr(vb, false), "ref.cast", vb, [p], 0),
       vb,
       0,
       numRep(nk),
     )
-    return widenTo(x, nk, w)
+    return widenTo(n, nk, w)
   }
+  if k == 7 { return v }
   if s == 2 || s == 0 && k == 2 {
     return raw(str(), "ref.as_non_null", -1, [v], 0)
   }
@@ -2153,16 +2247,21 @@ function eqArmPayload(s: i32, v: Opnd, k: i32, w: i32): Opnd {
 // The number kind member kind `k` is read at: a boolean as its i32.
 function eqArmNum(k: i32): i32 { return if k == 1 { 0 } else { k } }
 
-// The kind two meeting member kinds compare at; a string pair's is the string kind.
+// The kind two meeting member kinds compare at; a string or list pair's is its own kind.
 function eqArmWide(ka: i32, kb: i32): i32 {
-  return if ka == 2 { 2 } else { eqWideKind(eqArmNum(ka), eqArmNum(kb)) }
+  return if ka == 2 || ka == 7 { ka } else { eqWideKind(eqArmNum(ka), eqArmNum(kb)) }
 }
 
-// Whether payloads `va` and `vb` of the meeting member kind `k`'s pair, read at one kind, are
-// equal: two strings by `__str_eq__`, else as numbers.
-function eqArmSame(va: Opnd, vb: Opnd, k: i32): Opnd {
+// Whether payloads `va` and `vb` of meeting members `x` and `y`, read at one kind, are equal: two
+// strings by `__str_eq__`, two lists by their pair's own `$eq`, else as numbers.
+function eqArmSame(va: Opnd, vb: Opnd, x: i32, y: i32): Opnd {
+  const k = eqArmKind(x)
   if k == 2 {
     return test("ne", raw(I32(), "call", -1, [va, vb], helpStrEqFn()), i32(0))
+  }
+  if k == 7 {
+    const fi = helpEqRepFn(eqRepList(x), eqRepList(y))
+    return test("ne", raw(I32(), "call", -1, [va, vb], fi), i32(0))
   }
   return test("eq", va, vb)
 }
@@ -2183,6 +2282,11 @@ function widenTo(x: Opnd, from: i32, to: i32): Opnd {
   return instr(F64(), 0xbb, [x])
 }
 
+// The rep an element of `null`-meeting rep `e` is read at: a nullable string reference, else its i32.
+function eqElemReadRep(e: i32): i32 {
+  return if eqRepIsStr(e) { repRawOf(sTy(), true) } else { I32() }
+}
+
 // Element `i` of backings `xa` and `xb`, of element reps `ea` and `eb`, leaving block 0 with 0 when
 // the pair differs: two numbers at the wider kind, two strings by `__str_eq__` (null equal only to
 // null), two lists by their own pair's `$eq`, which tests null itself.
@@ -2195,9 +2299,23 @@ function eqRepElemSame(
   xb: OVar,
   i: OVar,
 ) {
+  // `null` beside a nullable element: equal where that element is its null.
+  if eqRepNullBeside(ea, eb) || eqRepNullBeside(eb, ea) {
+    const onB = eqRepNullBeside(ea, eb)
+    const e = if onB { eb } else { ea }
+    const at = if onB { raw(eqElemReadRep(e), "array.get", bb, [xb, i], 0) } else { raw(eqElemReadRep(e), "array.get", ba, [xa, i], 0) }
+    if eqRepIsStr(e) {
+      yieldIf(eqz(isNull(at)), 0, i32(0))
+    } else {
+      yieldIf(test("ne", at, i32(eqRepNullSentinel(e))), 0, i32(0))
+    }
+    return 0
+  }
   const na = eqRepNumKind(ea)
   const nb = eqRepNumKind(eb)
   if na >= 0 && nb >= 0 {
+    // Two `null`s are equal whatever each stored as its sentinel.
+    if na == 6 { return 0 }
     const w = eqWideKind(na, nb)
     const va = widenTo(raw(numRep(na), "array.get", ba, [xa, i], 0), na, w)
     const vb = widenTo(raw(numRep(nb), "array.get", bb, [xb, i], 0), nb, w)
@@ -2222,6 +2340,25 @@ function eqRepElemSame(
   }
   const ia = eqRepList(ea)
   const ib = eqRepList(eb)
+  // Inner lists whose elements never meet are equal only when both are empty.
+  if eqRepElemEmptyOnly(ea, eb) {
+    const wa = eqRepWrapIdx(ia)
+    const wb = eqRepWrapIdx(ib)
+    const la = field(
+      raw(arr(wa, true), "array.get", ba, [xa, i], 0),
+      wa,
+      1,
+      I32(),
+    )
+    const lb = field(
+      raw(arr(wb, true), "array.get", bb, [xb, i], 0),
+      wb,
+      1,
+      I32(),
+    )
+    yieldIf(test("ne", op(I32(), "or", la, lb), i32(0)), 0, i32(0))
+    return 0
+  }
   const va = raw(arr(eqRepWrapIdx(ia), true), "array.get", ba, [xa, i], 0)
   const vb = raw(arr(eqRepWrapIdx(ib), true), "array.get", bb, [xb, i], 0)
   const child = helpEqRepFn(ia, ib)

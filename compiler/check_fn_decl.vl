@@ -1,6 +1,7 @@
 // A function declaration: its parameters and their defaults, the solve for un-annotated
 // parameters, its body and its return.
 
+import { selfDeclTy } from "./check_callee"
 import { recInferRetPend } from "./check_rec_rows"
 import {
   explainMismatch,
@@ -119,6 +120,12 @@ import {
 } from "./check_core_state"
 import { crRows } from "./check_capture_rows"
 import { crStmtEnter } from "./check_cr_walk"
+import {
+  neLeave,
+  nePushClear,
+  nePushStmt,
+  neWalkOpen,
+} from "./check_narrow_ends"
 import { noteRetCstr } from "./check_cstr_rows"
 import { pgrNoteBody } from "./check_poly_growth"
 import {
@@ -1017,6 +1024,7 @@ function fnDeclCheckSelfParam(
     const sp0 = nodeAt(params[0])
     if sp0 is Param {
       if sp0.parName == "self" && sp0.parType >= 0 {
+        selfDeclTy[fnIx] = paramTys[0]
         checkSelfFnReachable(demangleName(n.fnName), paramTys[0], fnIx)
       }
     }
@@ -1775,6 +1783,7 @@ function fnDeclCheckBody(
       const stmts = body.blkStmts
       nestedFnHoist(stmts)
       let restMark = -1
+      const neMark = neWalkOpen()
       let s = 0
       while s < stmts.length {
         // The LAST statement's value is the implicit return, unless a statement before it always
@@ -1809,6 +1818,7 @@ function fnDeclCheckBody(
           tpIfMarkOk(stmts[s])
         }
         crStmtEnter(stmts[s])
+        nePushClear()
         const savedSpine = spineAt
         spineAtSet(-1)
         if s == stmts.length - 1 { spineAtSet(stmts[s]) }
@@ -1817,6 +1827,7 @@ function fnDeclCheckBody(
         const stTy = checkNodeHook(stmts[s])
         spineAtSet(savedSpine)
         crStmtLeave()
+        nePushStmt(stmts[s], curFnDeclIx)
         restMark = elabDeadRestOpen(restMark)
         retTailPosSet(savedRTPbody)
         if ucVoided && tailIsReturn {
@@ -1851,6 +1862,7 @@ function fnDeclCheckBody(
         s = s + 1
       }
       elabDeadRestClose(restMark)
+      neLeave(neMark)
     }
   }
   chkStmtBlkSet(savedStmtBlk)
@@ -1910,7 +1922,7 @@ function fnDeclRefuseFallOff(
     if n.fnName != "" { who = "`" + n.fnName + "`" }
     tErr(
       who
-        + " is declared `never` but can return — end every path in a call that never returns, such as `__trap__()`",
+        + " is declared `never` but can return — end every path in a call that never returns, such as `panic(msg)` from \"std:panic\"",
       n.fnBody,
     )
   }

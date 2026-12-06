@@ -101,6 +101,9 @@ function len(s: string | null): i32 {
 print(len("abc")) // prints 3
 ```
 
+> Status: the failing side does not yet narrow to `null`; `x` reads at its declared type there
+> (D18722).
+
 <a id="n2-2"></a>**N2.2** `x is T` narrows `x` to the members of its type that fit `T` where the test holds,
 and to the members left over where it fails. `x !is T` is the same test reversed.
 
@@ -113,8 +116,8 @@ print(f("abc")) // prints 3
 
 `x is T` is true exactly when the value fits `T`, not when its declared type is `T`. A
 record value with the same field names as a record type fits it when each field's value
-fits that type's field. A record with more fields than the type fits it too (**[planned]**,
-[types.md §T3.4](types.md#t3-4), D18523).
+fits that type's field. A record with more fields than the type fits it too
+([types.md §T3.4](types.md#t3-4)).
 
 ```vl
 type A = { x: i32 }
@@ -184,7 +187,8 @@ answer it.
 > Status: over a union of map types, `is` reads the member the value was delivered as, so a value
 > that fits the narrower member answers `false` (D18613). `m is {[K]: V2}` where `V2` stores like
 > `V1` (`{[string]: K}` over `{[string]: i32}`) is refused, "`is` cannot tell … yet: they share
-> one representation" (D18614).
+> one representation" (D18614). Over a union of list types, `is K[]` on an empty list stored as another
+> list type reads the member and answers `false` (D18648).
 
 <a id="n2-3"></a>**N2.3** `x is L`, for a literal or a union of literals `L`, narrows a literal union the same
 way. A compare `x == L` against one literal narrows exactly as `x is L` does, and `x != L` as
@@ -203,7 +207,7 @@ print(f("c")) // prints c
 The narrowing covers the then-branch, the else-branch, the fall-through
 after an exiting guard, and `!=` reversed, and composes under `&&`, `||` and `!` wherever
 `is` does. As with `is`, a later compare or `match` arm naming a member narrowed away is
-refused (D4059).
+the `dead-test` warning ([expressions.md §E3.1](expressions.md#e3-1)).
 
 > Why: `x is L` reads as `x == L` with narrowing, and one spelling that narrows beside one that
 > does not would be a trap.
@@ -297,6 +301,19 @@ print(f({ kind: "c", z: 9 })) // prints 9
 ```
 
 ```vl
+// diverges: D18664
+function f(x: string | i32): i32 {
+  if x is string { return 1 }
+  if x is i32 { return 2 }
+  return x.length
+}
+print(f(2)) // prints 2
+```
+
+> Status: a guard whose test leaves the place no member does not make it `never` past the `if`,
+> so a read after it is checked at the facts before the guard and refused (D18664).
+
+```vl
 const xs: (i32 | null)[] = [1, null, 3]
 let t = 0
 for x in xs {
@@ -336,9 +353,16 @@ print(f({ kind: "a", n: 3 })) // prints 3
 
 > Status: the decided test is still emitted as a tag compare and branch (D18527).
 
-<a id="n3-5"></a>**N3.5** Inside `if k.length > 0` or `while k.length > 0` (also `!= 0`, `>= 1` and
-`0 < k.length`), the first `k.pop()` has the element type, not `T | null`. A second pop, or
-any call that may change `k`, ends that fact.
+<a id="n3-5"></a>**N3.5** A list place `k` is known non-empty inside `if k.length > 0` or `while k.length > 0`
+(also `!= 0`, `>= 1` and `0 < k.length`), and after a statement `k.push(…)` that pushes at least
+one value (an argument that is not a spread) for the rest of the block or function body it stands
+in. Where `k` is known non-empty, the first `k.pop()` has the element type, not `T | null`. A
+second pop, a write to `k`, or any call that may change `k` ends that fact. The fact ends with the
+block the push stands in, so a push in a branch, a loop body, a nested block or a function value
+proves nothing after that block. It holds only where the built-in `push` and `pop` take the calls:
+a `self`-function that shadows either ([expressions.md §E11.6](expressions.md#e11-6)) has its own
+result type. The door is one-way: `k.push(v); return k.pop() + 1` compiles, and would break if a
+push stopped proving the fact.
 
 ```vl
 function f(k: i32[]): i32 {
@@ -348,8 +372,33 @@ function f(k: i32[]): i32 {
 print(f([4])) // prints 5
 ```
 
-> Why: A pop on a list just tested non-empty cannot return `null`, so typing it `T | null` would
-> force a check that can never fail. Only the first pop is proven, since it may empty the list.
+```vl
+function g(k: i32[], v: i32): i32 {
+  k.push(v)
+  return k.pop() + 1
+}
+print(g([], 4)) // prints 5
+```
+
+```vl
+function h(k: i32[], v: i32): i32 {
+  if v > 0 { k.push(v) }
+  return k.pop() + 1 // refused: operator '+' is not defined for i32 | null and i32
+}
+```
+
+> Why: A pop on a list just tested non-empty, or just pushed to, cannot return `null`, so typing it
+> `T | null` would force a check that can never fail, or an `x!` that asserts nothing. A push is a
+> write that establishes the fact, as [N4.1](#n4-1) lets a write establish the type it stores;
+> owner ruling A on SP-008 ended the fact at a push though a push "cannot make the list empty", and
+> on that reason a push establishes it (coordinator ruling 2026-12-06, relaxing ruling A's push
+> clause; the owner may overrule). Only the
+> first pop is proven, since it may empty the list; facts are not counted, so two pushes still prove
+> one pop. The fact is consumed by a pop rather than joined, so it does not meet at joins as
+> [N4.2](#n4-2)'s types do.
+
+> Status: any call ends the fact today, including one that cannot change `k` (D18718), and a
+> push at a module's top level does not yet open it (D18717).
 
 ## <a id="n4"></a>N4. Writes
 
@@ -377,6 +426,8 @@ if x is i64 {
 > Why: An annotation bounds what may be written; it does not fix what a read sees. A read takes
 > the most recent write's type, not the join of all writes, so
 > `let x = null; const y: string | null = x; x = 5` delivers a `null` soundly.
+
+> Status: a write of `null` does not yet narrow the place to `null` (D18722).
 
 <a id="n4-2"></a>**N4.2** After an `if`, a place reads at the join of the types each path through the `if`
 left it at. A path that always exits contributes nothing. An `if` with no `else` has a path

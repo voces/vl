@@ -1,6 +1,6 @@
 # `std:json` v1 — the usability critique: what it is like to walk the tree
 
-> Status: CRITIQUE, 2026-09-01, of `docs/json-design.md` as of commit `e40ffbf8`
+> Status: CRITIQUE, 2026-09-01, of `docs/internals/json-design.md` as of commit `e40ffbf8`
 
 Four programs a real consumer writes, on the 2026-09-01 seed, from the worktree root with
 `VL_STD=$PWD/std`. The module is not built and `Json | JsonError` does not compile (D1021),
