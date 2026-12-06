@@ -8,8 +8,9 @@ reader is switched.
 **Invariant.** Every function-holding place, a place being per instance (per call signature for a
 hole or generic parameter, never per template), has one member set, `setOf`, decided at check once
 every move in the module is recorded: the members that flow into it along moves, never what only
-flows out of it. A container's storage slots (element, field, map value) and every alias of one
-container share one set, since a write through any alias is a write into each.
+flows out of it. A container, one per allocation site and instance, has one set per slot (element,
+field, map value), and a read through a place takes the union over the containers that reach it,
+so every alias of one container writes one set.
 
 ## Prevents by construction
 
@@ -23,14 +24,12 @@ producer, because a type-fitting set beside it for effects would be a second pro
 
 ## Interface
 
-- **Shared module** (`compiler/place_class.vl`): one union-find of places, generic over the member
-  kind, shared with [`list-elem-fact`](list-elem-fact.md) and [`fnrep`](../fnrep/README.md). Its
-  state is a value (`PlaceClasses`), so the check and emit instances coexist. Its union-find is
-  `pcNewPlace`, `pcKeyed`/`pcKeySet` (key interning), `compiler/place_class.vl:pcJoin` (which reports
-  each slot and pointee pair it merges, for the caller's edges) and `pcFind`; each analysis keeps its
-  own key tags. Its member tables (`PlaceMembers`: `memberAdd`, `freeze`, `members(root, kind)`) group
-  members by class only once every join is made; `membersByKind(kind)` arrives with its first
-  reader.
+- **Shared module** (`compiler/place_class.vl`): place interning, shared with
+  [`list-elem-fact`](list-elem-fact.md) and [`fnrep`](../fnrep/README.md). Its state is a value
+  (`PlaceClasses`), so the check and emit instances coexist; place-sig uses only `pcNew`,
+  `pcNewPlace` and `pcKeyed`/`pcKeySet`, with its own key tags. The union-find
+  (`compiler/place_class.vl:pcJoin`, `pcFind`) and the member tables (`PlaceMembers`) are FNREP's
+  and list-elem-fact's, which need classes, not sets.
 - **Producer:** the only one, `compiler/check_place_sig.vl:placeSigAfterCheck`, the check's last
   step. A walker over the checked program adds bindings, parameters, results and holder paths as
   places; every move as an edge (the rule is Orientation, below); declarations and lambdas as
@@ -63,7 +62,9 @@ producer, because a type-fitting set beside it for effects would be a second pro
   through a value is resolved the same way: each function reaching the callee moves the arguments
   into its parameters and its result into the call's value, so a result or parameter holds only
   what flows into it. A value handed to a callee the walk does not see escapes: each container it
-  holds may be written anything, and each function it holds may run with any arguments. A capture
+  holds may be written anything, and each function it holds may run with any arguments and its
+  result escapes; so does a value written into a container an unknown supplier provides, and what
+  an exported function returns. A capture
   is the captured binding's own place, not a move. The edges live in the check analysis;
   `compiler/place_class.vl` only interns places here, and stays a symmetric union-find for FNREP's
   storage and [`list-elem-fact`](list-elem-fact.md), which need classes, not sets.
@@ -77,11 +78,10 @@ producer, because a type-fitting set beside it for effects would be a second pro
 - **Readers:** call-result typing (the join of each member's result at the call's argument types),
   the slot, set, choice and `let` judges, write effects (`compiler/check_write_effects.vl:fnWriteEffects`),
   and the sharing check's freshness question, all through `setOf`.
-- **Order independence:** the walk records every join and edge before any read; an edge's endpoints
-  resolve through `pcFind` only after the last join, and the closure is a worklist fixpoint (a call
-  through a value adds its port edges as members reach its callee), so its result does not depend
-  on the order edges were recorded. A control permutes declaration order and must give the same
-  verdicts.
+- **Order independence:** the walk records every edge, member, call through a value and slot
+  access before the closure; the closure only adds, so its result does not depend on the order
+  they were recorded, and a call no function reaches is answered opaque on the drained state until
+  nothing grows. A control permutes declaration order and must give the same verdicts.
 - **Cost:** inclusion-based closure is cubic in the places in the worst case (Andersen); per module
   and per check it runs once, over function-holding places and container slots. Unifying storage
   or call ports instead (Das, "Unification-based pointer analysis with directional assignments",
@@ -111,7 +111,8 @@ producer, because a type-fitting set beside it for effects would be a second pro
      first reader switches.
 2. Built: the oriented moves, containers as members with their slots, and the closure above; it
    switches no reader. **Acceptance,** on the audit: at every audited call `setOf` is a subset of
-   what a symmetric join of the moves holds; `wider` is zero, except a call each of whose extra
+   what a symmetric join of the moves holds, the opaque supplier counted as a member, and a call
+   the join leaves opaque stays opaque unless no route by which unknown code reaches it survives; `wider` is zero, except a call each of whose extra
    members is written through what may alias one container (the set is flow-insensitive, so a
    field re-pointed after a write through it is still such an alias); `narrower` and `differ` do
    not rise, except an instance split the control shows; and no program changes outcome, since no

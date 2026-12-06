@@ -1,8 +1,9 @@
-// `check_place_sig.vl` — the check-time function place classes (`place-sig`): every move in the
-// program is an edge, closed before any read, and `setOf` is the member set that flows into a place,
-// which a held function value may run; a container's slots are unified across its aliases. A place is per instance (an instance key from `ikKeyIn`), never per
-// template. A move between two modules is cut: an imported binding or an exported function's
-// parameter is opaque. Built only when the host asks (`$VL_PLACE_SIG`); no reader yet.
+// `check_place_sig.vl` — the check-time function place sets (`place-sig`): every move in the
+// program is an edge, closed before any read, and `setOf` is the functions that flow into a place,
+// which a held function value may run. A container is a member with a place per slot, so its
+// aliases share its slots. A place is per instance (an instance key from `ikKeyIn`), never per
+// template. A move between two modules is cut: what crosses it is opaque or escapes. Built only
+// when the host asks (`$VL_PLACE_SIG`); no reader yet.
 // Design: docs/architecture/proposals/place-sig.md.
 
 import {
@@ -145,8 +146,8 @@ let psAccWrite: boolean[] = []
 let psSlots: {[string]: i32} = Map()
 let psObjSlots: {[i64]: i32[]} = Map()
 let psObjEscaped: {[i64]: boolean} = Map()
-// The closure, by class root: members as (declaration, instance) keys, and the reasons an opaque
-// supplier reaches the class for.
+// The closure, by place: members as (declaration, instance) keys, and the reasons an opaque
+// supplier reaches the place for.
 let psSet: {[i32]: i64[]} = Map()
 let psSetHas: {[i32]: {[i64]: boolean}} = Map()
 let psWhy: {[i32]: string[]} = Map()
@@ -354,8 +355,7 @@ function psDeclInst(decl: i32, inst: i32): i32 {
   return if owner < 0 || psInstOwns(inst, owner) { inst } else { psOwnerInst(inst, owner) }
 }
 
-// Member `m` (a function declaration or lambda, walked in instance `mi`) joins class `p`: its
-// parameters become the class's argument slots and its result the result slot.
+// Member `m` (a function declaration or lambda, walked in instance `mi`) is a value at `p`.
 function psMember(p: i32, m: i32, mi: i32) {
   if p < 0 { return 0 }
   psMemPlace.push(p)
@@ -384,6 +384,8 @@ function psWalkFn(d: i32, inst: i32) {
       psMove(bp, psVal(pn.parDefault, inst, d))
     }
   }
+  // What an exported function returns is handed to its importers.
+  if declExported(d) { psEscapeAt(psPlace(PS_RES, d, inst), "boundary") }
   if f.fnBody < 0 { return 0 }
   const tail = psStmts(f.fnBody, inst, d)
   psMove(psPlace(PS_RES, d, inst), tail)
@@ -1197,7 +1199,12 @@ function psDrain() {
 // opaque supplier's slot reads opaque.
 function psReach(a: i32, k: i64, ws: string[]) {
   if k == PS_OPAQUE_KEY {
-    if !psAccWrite[a] { psAdd(psAccAt[a], PS_OPAQUE_KEY, ws) }
+    // What is written into a container an unknown supplier provides is handed to unknown code.
+    if psAccWrite[a] {
+      psEscape(psAccAt[a], ws)
+    } else {
+      psAdd(psAccAt[a], PS_OPAQUE_KEY, ws)
+    }
     return 0
   }
   if psKeyIsFn(k) { return 0 }
@@ -1241,8 +1248,8 @@ function psEscape(p: i32, ws: string[]) {
   return 0
 }
 
-// Key `k` reached an unknown callee: a function's parameters are opaque, and a container's slots
-// are opaque and escape in turn.
+// Key `k` reached an unknown callee: a function's parameters are opaque and its result escapes,
+// and a container's slots are opaque and escape in turn.
 function psEscapeKey(k: i64, ws: string[]) {
   const m = psKeyDecl(k)
   const mi = psKeyInst(k)
@@ -1254,6 +1261,7 @@ function psEscapeKey(k: i64, ws: string[]) {
         psAdd(psPlace(PS_BIND, pp, mi), PS_OPAQUE_KEY, ws)
       }
     }
+    psEscape(psPlace(PS_RES, m, mi), ws)
     return 0
   }
   if psObjEscaped[k] ?? false { return 0 }
@@ -1365,8 +1373,7 @@ const PS_SPELLING: string[] = [
   "builtin-bare", "builtin-unsigned", "value-call-empty", "callee-not-fn",
 ]
 
-// Per class root, the reasons it is opaque: its own places' reasons, then whatever reaches it as
-// a slot of an opaque class or an argument handed to one, closed to a fixpoint.
+// By place, the reasons an opaque supplier reaches it, as the closure carried them.
 function psWhyByRoot(): {[i32]: string[]} { return psWhy }
 
 // Whether frame `fr` is a named function no call or value names, nor any importer.
