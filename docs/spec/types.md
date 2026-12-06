@@ -672,7 +672,10 @@ print(a.x) // prints 5
 ```
 
 <a id="t4-3"></a>**T4.3** `==` on records compares field values, recursively. Reference identity is a
-separate operator ([expressions.md](expressions.md)).
+separate operator ([expressions.md](expressions.md)). A record bound to a narrower record type
+keeps every field it was built with, and `==` compares the record underneath: two records are
+equal only when they have the same field names and every field is equal, whatever type either is
+read at.
 
 ```vl
 type P = { x: i32 }
@@ -681,8 +684,18 @@ const b: P = { x: 1 }
 print(a == b) // prints true
 ```
 
+```vl
+type P = { x: i32 }
+const w = { x: 7, z: 9 }
+const p: P = w
+const q: P = { x: 7 }
+print(p == q) // prints false
+```
+
 > Why: `==` compares values, as it does for numbers and strings; reference identity is a different
-> question with its own operator.
+> question with its own operator. Comparing only the narrower type's fields would make `==` depend
+> on the type a value is read at, which a binding that drops fields hides; Go compares interface
+> values the same way, by their dynamic type and then their value.
 
 <a id="t4-4"></a>**T4.4** An object literal must give every field whose type does not admit `null`. A field
 whose type admits `null` may be left out and reads `null`. A key may appear only once.
