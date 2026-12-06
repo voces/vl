@@ -47,7 +47,6 @@ const TABLE: Record<string, string> = {
   nodeIsBoxShaped: "whether a rep's tree node is the union box",
   holeBoxLeads: "whether a box plan arm's head is a tag written ahead of its value",
   repTyOf: "a rep's type",
-  vtKindOfParam: "the kind a function's declared parameter is held at, the call relation's comparand",
   paramStructIdxOf: "the row a function's declared parameter is held at, the call relation's comparand",
   cloRetValSlot: "the row a function's declared result is held at, the call relation's comparand",
   fnReturnsClosure: "whether a function returns a function value, which no row check compares",

@@ -22,6 +22,8 @@ import {
   pcPteeSet,
 } from "./place_class"
 import {
+  fnrepParamSet,
+  fnrepParamsClear,
   fnrepResultSet,
   fnrepResultTyOf,
   fnrepResultsClear,
@@ -242,7 +244,8 @@ import { emitFailAt } from "./emit_bytes"
 import { gckDrop } from "./emit_nullable_rets"
 import { structRowOfRecordTy } from "./emit_shape_rows"
 import { irTyOpen } from "./ir_verify"
-import { readRepMemoAdvance } from "./emit_classify"
+import { envSlotShift, readRepMemoAdvance } from "./emit_classify"
+import { bundleSigsOfParam } from "./emit_bundle"
 import {
   emitRootIx,
   fnStmts,
@@ -388,6 +391,8 @@ export let placeRep: i32[] = []
 export let placeTy: i32[] = []
 // The unit a variable, parameter or result place belongs to, else -2.
 export let placeUnit: i32[] = []
+// Each parameter place's wasm slot in its unit (past the environment: captures, then declared).
+let placeParSlot: {[i32]: i32} = Map()
 // Each unit's callers, by direct call or a value call's member: their builds name its wasm type.
 let ccCallee: i32[] = []
 let ccCaller: i32[] = []
@@ -488,6 +493,7 @@ export function irFnrepReset() {
   placeRep = []
   placeTy = []
   placeUnit = []
+  placeParSlot = Map()
   flipStarts = Map()
   flipStartsAll = false
   repFlags = []
@@ -585,6 +591,7 @@ export function irFnrepReset() {
   dcByCallee = Map()
   dcByCalleeBuilt = false
   fnrepResultsClear()
+  fnrepParamsClear()
   unitArity = Map()
   dvDecl = []
   dvPlace = []
@@ -2491,7 +2498,9 @@ export function irFnrepUnit(fnPos: i32, f: IrFn, declVar: {[i32]: i32}) {
   let k = 0
   while k < ps.length {
     const p = varPlace(fnPos, f, ps[k])
-    if p >= 0 { alias(p, placeOf(keyNN("p", fnPos, k))) }
+    const pk = placeOf(keyNN("p", fnPos, k))
+    placeParSlot[pk] = varSlot(f, ps[k])
+    if p >= 0 { alias(p, pk) }
     k = k + 1
   }
   const bodies: i32[][] = [f.irBody]
@@ -3088,6 +3097,7 @@ export function irFnrepCallers(): {[i32]: i32[]} { return callersByCallee() }
 export function irFnrepRetype(): i32 {
   flipUnits = []
   fnrepResultsClear()
+  fnrepParamsClear()
   decRetypedResult = 0
   decHeldResultMaker = 0
   decHeldResultDeclinedCaller = 0
@@ -3187,6 +3197,25 @@ export function irFnrepRetype(): i32 {
       j0 = j0 + 2
     }
   }
+  // A value call's arms are keyed by its source node (`flipCallKey`), so a unit's build and its
+  // rebuild from another copy of the template agree; two calls of one unit copied from one source
+  // share that key, so their classes are held unless one class calls at one signature.
+  const callAtKey: {[i64]: i32} = Map()
+  let v0 = 0
+  while v0 < vcPlace.length {
+    const k0 = flipCallKey(v0)
+    const w0 = callAtKey[k0] ?? -1
+    if (
+      w0 >= 0
+      && vcAt[w0] != vcAt[v0]
+      && (find(vcPlace[w0]) != find(vcPlace[v0]) || vcSig[w0] != vcSig[v0])
+    ) {
+      sharedNode[find(vcPlace[w0])] = true
+      sharedNode[find(vcPlace[v0])] = true
+    }
+    callAtKey[k0] = v0
+    v0 = v0 + 1
+  }
   // Each field place's container class and field name, and every class's places, for the
   // record re-type of a field class.
   const kidHome: {[i32]: i32} = Map()
@@ -3223,6 +3252,7 @@ export function irFnrepRetype(): i32 {
   const rtCalls: i32[][] = []
   const rtArms: i32[][][] = []
   const rtResU: i32[][] = []
+  const rtParQ: i32[][] = []
   let undone = 0
   for r, i in decRoot {
     const ps = placesOf[r] ?? []
@@ -3284,12 +3314,23 @@ export function irFnrepRetype(): i32 {
       continue
     }
     const nodes = retypeNodes(ps)
-    // A keyed instance's parameters and result take their reps from its key's signature, which no
-    // re-type reaches; such a class keeps today's storage.
+    // A keyed instance's nodes are its clone's, which no node re-type reaches: its parameters and
+    // result read the decided storage (`fnrepParamTyOf`, `fnrepResultTyOf`); a class with any
+    // other place in a keyed unit keeps today's storage.
     let keyed = false
+    let keyedLocal = false
     for q in ps {
       const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
-      if u >= 0 && elabKeyAtPos(u) >= 0 { keyed = true }
+      if u >= 0 && elabKeyAtPos(u) >= 0 {
+        keyed = true
+        if !keyedServed(ps, u, q) { keyedLocal = true }
+        // A caller legacy emits delivers an argument at the parameter's node, not the table.
+        if placeKind[q] == "p" {
+          for cu in callers[u] ?? [] {
+            if declinedUnit[cu] ?? false { keyedLocal = true }
+          }
+        }
+      }
     }
     // A keyed field class that is a tag id today and stays one keeps the key's reps: each call
     // dispatches over the class's members (`flipArms`) at its own signature, so a member written
@@ -3314,7 +3355,7 @@ export function irFnrepRetype(): i32 {
       }
       continue
     }
-    if keyed {
+    if keyedLocal {
       decHeldKeyed = decHeldKeyed + 1
       decWhy[r] = "held-keyed"
       continue
@@ -3616,6 +3657,23 @@ export function irFnrepRetype(): i32 {
       }
       r2 = r2 + 2
     }
+    // A keyed unit's parameter is typed by its key's signature, which no node re-type reaches: the
+    // builder reads the decided storage of its parameter place instead (`fnrepParamTyOf`).
+    const parQ: i32[] = []
+    for q in ps {
+      const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
+      const keyedU = u >= 0 && elabKeyAtPos(u) >= 0
+      const qt = if placeKind[q] == "p" && keyedU { keyedParTy(ps, u, q) } else { -1 }
+      if qt >= 0 {
+        parQ.push(q)
+        fnrepParamSet(
+          u,
+          (placeParSlot[q] ?? -1) - envSlotShift(fnStmts[u]),
+          if s >= 0 { elabFnSetTyMint(qt, sorted) } else { untaggedCopy(qt) },
+          if s >= 0 { 1 } else { 0 },
+        )
+      }
+    }
     let ru = 0
     while ru < resU.length {
       const qt = placeTy[resQ[ru]]
@@ -3656,6 +3714,14 @@ export function irFnrepRetype(): i32 {
     const readers = !rowless && readersAgree(nodes, s)
     if rowless || !readers || !resultsAgree(resU, s) {
       for u0 in resU { fnrepResultSet(u0, -1, -1) }
+      for q0 in parQ {
+        fnrepParamSet(
+          placeUnit[q0],
+          (placeParSlot[q0] ?? -1) - envSlotShift(fnStmts[placeUnit[q0]]),
+          -1,
+          -1,
+        )
+      }
       undoRetype(nodes, olds, recN, recOlds, s, leaves, prior)
       undone = undone + 1
       if rowless {
@@ -3685,6 +3751,7 @@ export function irFnrepRetype(): i32 {
     rtCalls.push(calls)
     rtArms.push(callArms)
     rtResU.push(resU)
+    rtParQ.push(parQ)
     decRetypedResult = decRetypedResult + resU.length
   }
   // A container some of whose field classes are held keeps today's record: every class with a
@@ -3727,6 +3794,14 @@ export function irFnrepRetype(): i32 {
       decRetyped = decRetyped - 1
       if rtRecN[k2].length > 0 { decRetypedRecord = decRetypedRecord - 1 }
       for u1 in rtResU[k2] { fnrepResultSet(u1, -1, -1) }
+      for q1 in rtParQ[k2] {
+        fnrepParamSet(
+          placeUnit[q1],
+          (placeParSlot[q1] ?? -1) - envSlotShift(fnStmts[placeUnit[q1]]),
+          -1,
+          -1,
+        )
+      }
       decRetypedResult = decRetypedResult - rtResU[k2].length
       decHeldContainer = decHeldContainer + 1
       decWhy[rtRoot[k2]] = "held-container"
@@ -3957,19 +4032,19 @@ function flipArmsOf(v: i32, crs: i32[]): i32[] {
 function flipCallKey(v: i32): i64 {
   const vp = vcPlace[v]
   const u = if vp >= 0 && vp < placeUnit.length { placeUnit[vp] } else { -2 }
-  return keyNN("x", u, vcAt[v])
+  return keyNN("x", u, srcNodeOf(vcAt[v]))
 }
 
 // The one unit value call `call` in unit `fnPos` reaches whatever its callee's storage, when its
 // class holds one declared function capturing nothing and nothing external; -1 otherwise.
 export function irFnrepSingletonUnit(fnPos: i32, call: i32): i32 {
-  return singleUnit[keyNN("x", fnPos, call)] ?? -1
+  return singleUnit[keyNN("x", fnPos, srcNodeOf(call))] ?? -1
 }
 
 // The arms the IR dispatches a flipped class's call `call` over, in unit `fnPos` (a start body at
 // its negative position): member and unit pairs, flattened; [] for any other call.
 export function irFnrepFlipArms(fnPos: i32, call: i32): i32[] {
-  return flipArms[keyNN("x", fnPos, call)] ?? []
+  return flipArms[keyNN("x", fnPos, srcNodeOf(call))] ?? []
 }
 
 // The members value call `v` dispatches over when its class is served (`served-field`), else [].
@@ -4259,6 +4334,59 @@ function unnamedPlace(ps: i32[]): boolean {
     const kd = placeKind[q]
     if kd == "p" || kd == "r" || kd == "t" || kd == "f" { continue }
     if placeNodeOf(q) < 0 { return true }
+  }
+  return false
+}
+
+// The function type the decided-parameter table records for parameter place `q` of keyed unit `u`
+// (`fnrepParamSet`, by its wasm slot), or -1 where the builder does not read the table there: a
+// capture, a bundle parameter, or a type that is not one closed function type.
+function keyedParTy(ps: i32[], u: i32, q: i32): i32 {
+  const fx = if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 }
+  const fd = if fx >= 0 { nodeAt(fx) } else { null }
+  const i = (placeParSlot[q] ?? -1) - envSlotShift(fx)
+  if !(fd is FuncDecl) || i < 0 || i >= fd.fnParams.length { return -1 }
+  if bundleSigsOfParam(fd.fnParams[i]).length > 0 { return -1 }
+  const pd = srcNodeOf(fd.fnParams[i])
+  let ty = if q < placeTy.length { placeTy[q] } else { -1 }
+  for v in ps {
+    if ty >= 0 { break }
+    if placeKind[v] != "v" || placeUnit[v] != u || v >= placeTy.length {
+      continue
+    }
+    const n = placeNodeOf(v)
+    if n >= 0 && srcNodeOf(n) == pd { ty = placeTy[v] }
+  }
+  if ty < 0 || ty >= T.tys.length || !(tyAt(ty) is TyFunc) || irTyOpen(ty) {
+    return -1
+  }
+  return ty
+}
+
+// Whether place `q` of keyed unit `u` is one the builder reads from the decided tables, not from a
+// node of the unit's build: a parameter `keyedParTy` types, that parameter's binding, or a result
+// the result table records.
+function keyedServed(ps: i32[], u: i32, q: i32): boolean {
+  const k = placeKind[q]
+  if k == "p" { return keyedParTy(ps, u, q) >= 0 }
+  if k == "r" {
+    const qt = if q < placeTy.length { placeTy[q] } else { -1 }
+    return resultUnitDirect(u)
+      && qt >= 0
+      && qt < T.tys.length
+      && tyAt(qt) is TyFunc
+  }
+  const n = placeNodeOf(q)
+  if k != "v" || n < 0 || u < 0 || u >= fnStmts.length { return false }
+  for p2 in ps {
+    if placeKind[p2] != "p" || placeUnit[p2] != u || keyedParTy(ps, u, p2) < 0 {
+      continue
+    }
+    const fd = nodeAt(fnStmts[u])
+    const i = (placeParSlot[p2] ?? -1) - envSlotShift(fnStmts[u])
+    if fd is FuncDecl && srcNodeOf(fd.fnParams[i]) == srcNodeOf(n) {
+      return true
+    }
   }
   return false
 }

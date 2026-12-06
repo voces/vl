@@ -10,7 +10,7 @@ import {
   injectRecPlan,
   unionBankRetagOf,
 } from "./ir_union"
-import { fnrepResultTyOf } from "./fnrep_state"
+import { fnrepParamTyOf, fnrepResultTyOf } from "./fnrep_state"
 import { fnPosHeader, fnPosHeaderOn, gInstShadow } from "./inst_src"
 import {
   instDeclSlotsMany,
@@ -177,7 +177,7 @@ import {
 import { irTyF64, irTyI64 } from "./ir_helper"
 import { fnSigIdxOfFn } from "./emit_closure_sites"
 import { numUnionMinted } from "./check_union_mint"
-import { i32ListHas, strListHas } from "./listutil"
+import { i32ListHas, i32ListIndexOf, strListHas } from "./listutil"
 import {
   ArrayLit,
   AsExpr,
@@ -8489,11 +8489,12 @@ function globalStoreTy(d: i32, rep: i32): i32 {
   }
   // A cell whose type has no rep (`openCellRep`) is stored at its rep's type.
   if globalTyRep(ht) < 0 && repTyOf(rep) >= 0 { return repTyOf(rep) }
-  const rt = rowlessStoredTy(ht, repNodeOfTy(ht), repTyOf(rep))
+  const hr = repNodeOfTy(ht)
+  const rt = if rowlessRecord(ht, hr) { rowlessStoredTy(ht, hr, repTyOf(rep)) } else { -1 }
   if rt >= 0 { return rt }
   // A rowless record held at a row whose type is open only where its rep closes it (a function
   // field held as its id) is stored at that row, as `globalCellRowReadTy` reads it.
-  const ct = repTyOf(rep)
+  const ct = if repNodeAt(rep) is RRecord { repTyOf(rep) } else { -1 }
   if (
     ct >= 0
     && rowlessRecord(ht, repNodeOfTy(ht))
@@ -23346,9 +23347,20 @@ function calleeParamTy(p: i32, fnIx: i32): i32 {
 let ibCalleeParamAt: {[i32]: i32} = Map()
 let ibCalleeParamFn: {[i32]: i32} = Map()
 
-// Parameter `p`'s type in `fnIx`: its scope's, else, in a clone whose nodes carry none (a baked
-// callback's), the annotation legacy's valtype reads (`annTyOf(parTyNode(p))`).
+// The storage FNREP decided for parameter `p` of `fnIx`'s slot, or -1.
+function paramDecidedTy(p: i32, fnIx: i32): i32 {
+  const fn = if fnIx >= 0 && fnIx < P.nodes.length { nodeAt(fnIx) } else { null }
+  if !(fn is FuncDecl) { return -1 }
+  const i = i32ListIndexOf(fn.fnParams, p)
+  if i < 0 { return -1 }
+  return fnrepParamTyOf(fnStmtsPosOf(fnIx), i)
+}
+
+// Parameter `p`'s type in `fnIx`: the storage FNREP decided for it, else its scope's, else, in a
+// clone whose nodes carry none (a baked callback's), the annotation legacy's valtype reads.
 function paramCheckedTy(p: i32, fnIx: i32): i32 {
+  const dec = paramDecidedTy(p, fnIx)
+  if dec >= 0 { return dec }
   const t = scopeTyAt(p, fnIx)
   return if t >= 0 { t } else { annTyOf(parTyNode(p)) }
 }
