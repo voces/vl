@@ -160,7 +160,9 @@ export type Ty =
   | { k: "null" }
   // T3.5: `A & B` (the interpreter reduces it) and `!T`, written only inside one.
   | { k: "inter"; arms: Ty[] }
-  | { k: "not"; t: Ty };
+  | { k: "not"; t: Ty }
+  // T11: `typeof x.f`, a binding's type, resolved where the annotation is read.
+  | { k: "typeof"; path: string[] };
 
 export type Param = { name: string; ty: Ty | null; def: Expr | null; opt: boolean; rest: boolean };
 // `col`: a lambda's first token's column, which keys the checker's fact about it (interp.ts `fnTys`).
@@ -547,6 +549,13 @@ export class Parser {
       }
       return { k: "rec", fields };
     }
+    // T11: `typeof` is contextual, a type operator only before a name.
+    if (this.at("typeof") && this.peek(1).k === "id") {
+      this.i++;
+      const path = [this.ident()];
+      while (this.at(".") && this.peek(1).k === "id") { this.i++; path.push(this.ident()); }
+      return { k: "typeof", path };
+    }
     const name = this.ident();
     if (name === "null") return { k: "null" };
     if (name === "true" || name === "false") return { k: "lit", v: name === "true" };
@@ -688,6 +697,12 @@ export class Parser {
       if (t.v === "++" || t.v === "--") {
         this.i++;
         e = { k: "incdec", op: t.v, prefix: false, target: e };
+        continue;
+      }
+      // E8.8: a postfix `!` is the non-null assertion; before `is` it is the negated test.
+      if (t.v === "!" && !this.at("is", 1)) {
+        this.i++;
+        e = { k: "un", op: "p!", e };
         continue;
       }
       if (t.v === "<" && e.k === "id" && this.looksLikeTypeArgs()) {

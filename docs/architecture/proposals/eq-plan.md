@@ -75,10 +75,14 @@ case is one `$eq` per interned rep pair over the two held operands.
   member's tag and payload rep (an atom member is asked as the string it rides as); the claim
   admits a box only when every member has one, and a list member only where the layout's wrapper
   for it is its own storage's.
-- **List members** (`compiler/ir_eq.vl:eqListsMeet`): two lists whose elements meet compare by
+- **List members** (`compiler/ir_eq.vl:eqListsMeet`), lists of lists judged by their element pair,
+  recursively, the list `$eq` comparing inner lists that are equal only when both are empty by
+  their lengths (`compiler/ir_eq.vl:eqRepElemEmptyOnly`); a member's tag is the one an `is` test
+  reads (`compiler/emit_obj_lit_fits.vl:isArmTagOfTy`), its payload checked against its own
+  wrapper. Two lists whose elements meet compare by
   their own pair's `$eq` (`eqRepClaimed`, which reads a boolean and an atom id as kinds of their
-  own); two whose scalar elements are of classes that never hold equal values are equal only when
-  both are empty; a number pair that cannot meet, and any other list pair, declines the claim.
+  own); two whose elements never hold equal values (scalars of two classes, or a list beside a
+  scalar, at any depth) are equal only when both are empty; a number pair that cannot meet, and any other list pair, declines the claim.
 - **Readers:** `compiler/ir_build.vl:unionValEq` builds `RValEq` from the operands' checked types,
   each operand built and held in written order; `compiler/ir_lower_ref.vl:lowerValEqWrite` calls
   the pair's `$eq`; `compiler/ir_helper.vl:eqUnionFnCode` writes one arm per meeting member pair,
@@ -86,7 +90,8 @@ case is one `$eq` per interned rep pair over the two held operands.
 - The compare's operand boxes are interned for every `==`/`!=` operand of a value union or
   numeric nullable type (`compiler/emit_collect.vl:collectU`), not only for two map reads.
 - Not yet claimed, so still on the legacy routes below: record, map and closure members; packed
-  (`u8[]` to `i16[]`) and `v128` lists; lists of lists, records or atoms; a niche-nullable record.
+  (`u8[]` to `i16[]`) and `v128` lists; lists of records or atoms, of nullable lists, of nullable
+  scalars (`(string | null)[]`) or of `null`; a niche-nullable record.
 
 ## Gaps
 
@@ -114,7 +119,9 @@ case is one `$eq` per interned rep pair over the two held operands.
   an internal fault (`unionValEq`).
 - `compiler/check_ty_relate.vl:eqRefusals` and `compiler/ir_eq.vl:eqRepUnionClaimed` decide union
   compares separately until `eqPlan` is the one walk: the claim declines a number pair that cannot
-  meet, which the checker already refuses.
+  meet, which the checker already refuses, and the checker's core-kind test refuses list pairs
+  across storages or depths that `eqRepClaimed` and `eqRepUnionClaimed` claim (`i32[][]` beside
+  `i32[]`, plain or nullable): the checker step removes it.
 - `compiler/check_ty_relate.vl:eqCmpKindOfArrayElem` still gates list equality on capability, so
   a list of nullable lists is refused: step 5.
 

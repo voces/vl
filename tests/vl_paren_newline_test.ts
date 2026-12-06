@@ -1,6 +1,6 @@
 // NATIVE parser: a newline may sit immediately after `(` and immediately before
 // `)`. The self-host parser (compiler/parser.vl) had dropped the `skipNewlines`
-// the TS host has around a parenthesized expression, so `vl fmt`'s forced-paren
+// the TS host has around a parenthesized expression, so `vl fmt`'s parenthesised
 // condition form —
 //   if (
 //     a &&
@@ -66,31 +66,32 @@ Deno.test({
 });
 
 Deno.test({
-  name: "vl-parse: `vl fmt`'s forced-paren condition output re-parses",
+  name: "vl-parse: `vl fmt`'s parenthesised broken condition re-parses",
   ignore: !ENABLED,
   fn: async () => {
     const dir = await Deno.makeTempDir({ prefix: "vl_paren_" });
     try {
-      // A condition too wide for one line → fmt wraps it in the forced-paren form.
+      // A parenthesised condition too wide for one line → fmt keeps the author's parens and
+      // breaks inside them; a condition with none breaks at its operators instead.
       const f = `${dir}/w.vl`;
       await Deno.writeTextFile(
         f,
         "function f(aaaaaaaa: i32, bbbbbbbb: i32, cccccccc: i32, dddddddd: i32, eeeeeeee: i32): i32 {\n" +
-          "  if aaaaaaaa == 1 && bbbbbbbb == 2 && cccccccc == 3 && dddddddd == 4 && eeeeeeee == 5 {\n" +
+          "  if (aaaaaaaa == 1 && bbbbbbbb == 2 && cccccccc == 3 && dddddddd == 4 && eeeeeeee == 5) {\n" +
           "    return 1\n" +
           "  }\n  return 0\n}\n",
       );
       const fmt = await runVL("fmt", f);
       if (fmt.code !== 0) throw new Error(`fmt failed: ${fmt.err}`);
       if (!fmt.out.includes("  if (\n")) {
-        throw new Error(`expected the forced-paren form, got:\n${fmt.out}`);
+        throw new Error(`expected the parenthesised form, got:\n${fmt.out}`);
       }
       // The formatted output must itself parse (the bug #448's idempotency missed).
       const g = `${dir}/w.formatted.vl`;
       await Deno.writeTextFile(g, fmt.out);
       const chk = await runVL("check", g);
       if (chk.code !== 0) {
-        throw new Error(`formatted forced-paren output did not re-parse, code ${chk.code}:\n${chk.err}`);
+        throw new Error(`formatted parenthesised output did not re-parse, code ${chk.code}:\n${chk.err}`);
       }
     } finally {
       await Deno.remove(dir, { recursive: true });

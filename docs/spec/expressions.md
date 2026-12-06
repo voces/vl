@@ -8,7 +8,7 @@ Tests that narrow a type (`is`, `!= null`) are in [narrowing.md](narrowing.md).
 
 <a id="e1-1"></a>**E1.1** Binary operators bind as follows, loosest first. Every level is left-associative.
 
-```
+```text
 ??  ||   <   &&   <   |   <   ^   <   &   <   ==  !=   <   <  <=  >  >=   <   <<  >>  >>>   <   +  -   <   *  /  %
 ```
 
@@ -35,7 +35,7 @@ print(x ?? 3 == 3 || c) // refused: unparenthesized `??` mixed with `||` — add
 
 <a id="e1-3"></a>**E1.3** The cast operators `as`, `as?`, `as!` and `as%` bind tighter than every binary
 operator. Every prefix operator (`-`, `!`, `~`, `++`, `--`) binds tighter than a cast.
-Postfix forms bind tightest: member access, indexing, calls and `x++`.
+Postfix forms bind tightest: member access, indexing, calls, `x++` and the assertion `x!`.
 
 ```vl
 const m: i32 = -2147483648
@@ -58,9 +58,9 @@ print(f(1)) // prints false
 print(f("a")) // prints true
 ```
 
-There is no postfix `!` ([E16.4](#e16-4)), so a `!` written against its operand and apart from a
-following `is` (`x! is O`, `xs[0]! is O`) is refused, with a message naming both spellings the
-writer may have meant. `x !is O`, `x!is O` and `x ! is O` are the negated test.
+A postfix `!` ([E8.8](#e8-8)) written against its operand and apart from a following `is`
+(`x! is O`, `xs[0]! is O`) is refused, with a message naming both spellings the writer may have
+meant. `x !is O`, `x!is O` and `x ! is O` are the negated test.
 
 ```vl
 type O = { a: i32 }
@@ -70,11 +70,11 @@ print(f(null)) // prints true
 
 ```vl
 type O = { a: i32 }
-function f(x: O | null): boolean { return x! is O } // refused: VL has no postfix `!` (non-null assertion), and `x! is O` is not `x !is O`
+function f(x: O | null): boolean { return x! is O } // refused: `x! is O` is not `x !is O`
 ```
 
-> Why: `x! is O` is TypeScript's non-null assertion followed by a type test, and read as `x !is O`
-> it would answer the opposite of what its writer meant.
+> Why: Read as `x !is O`, `x! is O` would answer the opposite of what its writer meant, and its
+> assertion only turns the test's `false` on `null` into a trap.
 
 <a id="e1-5"></a>**E1.5** Assignment binds loosest of all and is right-associative (E7).
 
@@ -279,8 +279,7 @@ Comparing maps and sets regardless of order fixes a meaning: it is one-way.
 >
 > Status: a union compare whose list members' elements pair `i32` with `f32` or `i64` with `f64`
 > passes `vl check` (D18645); `u8[]` beside `i32[]` members compare unequal (D18646); record
-> member pairs compare by member, not by value (D18647); a pair of lists-of-lists members is a
-> loud emit reject (D18649). The checker refuses compares of types that overlap only at some
+> member pairs compare by member, not by value (D18647). The checker refuses compares of types that overlap only at some
 > members or values: `i32 | string` with `string | boolean`, `i32[]` with `string[]`, records
 > whose fields overlap only at the empty list, `i32 | null` with `string | null` (D18650).
 
@@ -719,6 +718,92 @@ print(size(5)) // prints 5
 > cannot, the cast gives the answer it gives any value that does not fit, rather than a refusal the
 > body's author could not see.
 
+<a id="e8-8"></a>**E8.8** A postfix `x!` asserts that `x` is not `null`: it is `x as! T` where `T` is `x`'s
+type without `null` ([E8.6](#e8-6)), with its own trap message. It exists for the assertion whose
+type is only the operand's own type less `null`, which a cast would make the writer spell out.
+When `x` is `null` at run time it traps with `! at <line>:<col>: null`, naming the `!`. It is a
+postfix form ([E1.3](#e1-3)), so it chains: `a.b!.c`, `f()!`, `xs[0]!`, `xs![0]`, `m.get(k)!`, and
+`x! as! T` asserts and then casts.
+
+```vl
+type Cell = { next: Cell | null, v: i32 }
+function second(c: Cell): i32 { return c.next!.v }
+print(second({ next: { next: null, v: 2 }, v: 1 })) // prints 2
+```
+
+```vl
+function f(x: i32 | null): i32 { return x! + 1 }
+print(f(1))    // prints 2
+print(f(null)) // traps
+```
+
+A `!` after an operand is this assertion unless `is` follows it ([E1.4](#e1-4)), and `vl fmt` writes
+it against the operand. By the longest token ([lexical.md §L9.1](lexical.md#l9-1)), `x!=y` is
+`x != y` and `x!==y` is `x !== y`; write `x! == y` to compare the asserted value. After `?.`, the
+`!` asserts the whole guarded read: `a?.b!.c` traps when `a` is `null`, as when `a.b` is.
+
+```vl
+type B = { c: i32 }
+type A = { b: B | null }
+function f(a: A | null): i32 { return a?.b!.c }
+print(f({ b: { c: 4 } })) // prints 4
+print(f(null))            // traps
+```
+
+`x!` is a value, not a place. It does not narrow `x`, so a later read of `x` has `x`'s type again,
+and it cannot be assigned: `x! = v` is refused. Bind the result to keep it, `const y = x!`. A write
+through it, `a.b!.c = v`, writes the record `a.b` holds.
+
+```vl
+function f(x: i32 | null): i32 {
+  const y = x!
+  return x + y // refused: operator '+' is not defined for i32 | null and i32
+}
+```
+
+```vl
+function f(x: i32 | null) {
+  x! = 1 // refused: the left side of `=` must be a variable, a field or an element
+}
+```
+
+A `!` whose operand's type has no `null` member asserts nothing: it is the warning
+`dead-non-null-assertion`, which says whether the type never held `null` or a test narrowed it
+away, and the `!` is the operand itself. An operand whose type is only `null` is refused, as a cast
+that can never succeed is ([E8.2](#e8-2)). Inside a generic body the assertion is checked once
+against the type parameter, and at each instance it traps whenever the value is `null`
+([E8.7](#e8-7)). A bare type parameter may hold `null`, so a `!` on it is never dead.
+
+```vl
+function f(x: i32 | null): i32 {
+  if x != null { return x! } // warns: `x` is already narrowed to i32 here
+  return 0
+}
+```
+
+```vl
+function g(x: i32): i32 { return x! } // warns: `x` is i32, which has no `null` member
+```
+
+```vl
+print(null!) // refused: this value is always `null` here
+```
+
+The door is one-way: making `!` unchecked, or a dead `!` an error, would change or refuse the
+programs above.
+
+> Why: A failed assertion is a bug the program owns, so it traps as `as!` does ([E8.2](#e8-2)),
+> and the check is one compare against `null`. There is no unchecked form, as TypeScript's `x!` and
+> Zig's `.?` in a release build are: a wrong unchecked assertion surfaces far from where it was
+> made. After `?.`, `!` ends the guarded chain and asserts its result, as Kotlin's `!!` does;
+> TypeScript instead lets `!` vanish inside the chain, which would leave `a?.b!.c` nullable and
+> the assertion empty. `x!` does not narrow `x`, which leaves Kotlin's camp (`!!` smart-casts the variable):
+> narrowing comes only from tests ([narrowing.md §N2](narrowing.md#n2)), an assertion is a value
+> as `as!`'s is, and a later read that needs non-null says so again. Unlike Swift's, VL's `x!` is
+> not a place, since writing through an assertion would make it a second way to write `x`. A dead
+> `!` is a warning, not an error, because narrowing grows as inference improves, and an error
+> would refuse a program that was legal when it was written.
+
 ## <a id="e9"></a>E9. Constant expressions
 
 <a id="e9-1"></a>**E9.1** An expression built only from numeric literals, literal `const`s, parentheses,
@@ -908,8 +993,8 @@ print(j("x"))
 > would then need to know which arguments were omitted.
 
 <a id="e11-4"></a>**E11.4** `x.f(a)` calls a function `f` whose first parameter is named `self`, with `x` as
-that argument, after a built-in method and a field, which come first ([E11.6](#e11-6)). `f` is
-looked up in this order:
+that argument, in the order [E11.6](#e11-6) gives: a field comes first, and a function found by
+steps 1 and 2 comes before a built-in method. `f` is looked up in this order:
 
 1. The names in scope in the calling module.
 2. If `x`'s type is a named type, the exports of the module that declares that type.
@@ -918,12 +1003,14 @@ looked up in this order:
    its `self` parameter accepts `x`. A name in scope whose `self` is declared with a first-parameter
    class disjoint from `x`'s (O1: a number, a string, a list, …) does not stop the search: after
    `import { lastIndexOf } from "std:str"`, `xs.lastIndexOf(1)` on an `i32[]` reaches
-   `std:array`'s. An un-annotated or generic `self` keeps the call, as under D1984.
+   `std:array`'s. An un-annotated `self`, or one typed by a bare type parameter, keeps the call, as under D1984.
 
 A function whose first parameter has another name is not a method. Numbers, booleans, maps and
 sets have no home module, so their std methods are found only through names in scope. A free call
 `f(x)` always needs `f` in scope. The compiler itself provides the storage operations (`push`,
-`pop`, `length`, indexing, and the map and set operations).
+`pop`, `length`, indexing, and the map and set operations). A function found by step 1 or 2
+shadows the storage operation of its name on every receiver its `self` admits; one found by step
+3 never does.
 
 It exists so that a list's or a string's operations are at hand on the value, as a named type's
 are, while a free name stays imported. The door is one-way: dropping step 3 once built would
@@ -979,12 +1066,36 @@ print(c.r) // prints 18
 > Its body is checked to be loop-free, allocation-free and effect-free so a read stays as cheap as a
 > field read.
 
-<a id="e11-6"></a>**E11.6** `x.f(a)` resolves in one order: a built-in method of `x`'s type (a storage
-operation, [std.md §STD1.3](std.md#std1-3)), then a field `f` of `x`'s type, whose function value
-is called, then a `self`-function found as [E11.4](#e11-4) says. Inside a generic function, a call
-whose receiver is a type parameter is resolved per instance, in the same order, on the instance's
-receiver type; at an instance where a built-in method or a field takes the call, it must fit how
-the body used it (its arity, its argument types and, for a built-in, its result type).
+<a id="e11-6"></a>**E11.6** `x.f(a)` resolves in one order:
+
+1. a field `f` of `x`'s type, whose function value is called;
+2. a `self`-function `f` found by [E11.4](#e11-4)'s steps 1 and 2 (names in scope, then the named
+   type's home module) whose declared `self` admits `x`'s type;
+3. a built-in method of `x`'s type (a storage operation, [std.md §STD1.3](std.md#std1-3));
+4. **[planned]** a `self`-function found by [E11.4](#e11-4)'s step 3.
+
+No type has both a field and a built-in method, so rungs 1 and 3 never compete. A rung-2
+function takes the call unless its `self` is declared with a first-parameter class disjoint from
+`x`'s (O1: a number, a string, a list, a map, a set, a named record; [E11.4](#e11-4) step 3's test);
+an un-annotated `self` or one typed by a bare type parameter always takes it. The receiver alone
+decides, as an overload is chosen by its first parameter ([modules.md §M5.1](modules.md#m5-1)): a
+function that takes the call and whose `self` type or arity does not fit is refused, never passed
+over to the built-in. Inside a generic function, a call whose receiver's type mentions a type
+parameter is resolved per instance, in the same order, on the instance's receiver type; at an
+instance where a built-in method or a field takes the call, it must fit how the body used it (its
+arity, its argument types and, for a built-in, its result type). Every fact the language states
+about a built-in method (the element type of a first `pop()` under a length test,
+[narrowing.md §N3.5](narrowing.md#n3-5); what a `push` or `clear` leaves of a narrowing,
+[narrowing.md §N5.1](narrowing.md#n5-1)) holds only where rung 3 took the call. A method bound
+`<T: { f(): R }>` is satisfied by exactly what `x.f()` calls under this order, a built-in method
+included ([types.md §T9.2](types.md#t9-2)).
+
+> Status: a built-in method does not yet satisfy a method bound: `<T: { slice(i32, i32): string }>`
+> refuses a `string` (D18692).
+
+> Status: an un-annotated lambda parameter's member call is not yet resolved per instance as a
+> declared function's is: `const g = (x) => x.show()` refuses `g(q)` where `q`'s field takes the
+> call (D18693).
 
 ```vl
 function tag(self: i32): string { return "fn" }
@@ -997,23 +1108,60 @@ print(show(r)) // prints field
 
 ```vl
 function slice(self: string | boolean, a: i32, b: i32): i32 { return 0 }
+const s: string = "hello"
+const u: string | boolean = "hello"
+print(s.slice(0, 2)) // prints 0
+print(u.slice(0, 2)) // prints 0
 function f<T>(x: T): i32 { return x.slice(0, 2) + 1 }
-print(f("hello")) // refused: `.slice` on string is its built-in method, not the `slice` in scope
+print(f("hello"))    // prints 1
 ```
-
-The door is one-way: another order would change which `tag` `show(r)` calls.
-
-> Why: One order everywhere means a member call has one answer a reader can find, and a generic
-> body means at each instance what the same call means written at that instance's types.
-
-<a id="e11-7"></a>**E11.7** A `self`-function that `x.f(…)` can never reach is refused at its declaration:
-one whose declared `self` type admits only receivers that already have a built-in method or a
-field `f`. A `self` that some receiver without the member admits stays legal: a type parameter,
-a nullable type, or a union with a member that lacks it.
 
 ```vl
-function get(self: {[i32]: i32}, k: i32): i32 { return 0 } // refused: `get` is already a method of `{[i32]: i32}`, so `m.get(…)` would never call this function — rename it
+function slice<T>(self: T[], a: i32): i32 { return a + 100 }
+const xs = [1, 2, 3]
+print(xs.slice(1))         // prints 101
+print("hello".slice(1, 3)) // prints el
 ```
+
+```vl
+function push(self: i32[]): i32 { return 1 }
+const a: i32[] = []
+a.push(1) // refused: `push` expects 0 arguments after `self`, got 1
+```
+
+```vl
+function push(self: i32[], x: i32) { print("fn") }
+const s: string[] = []
+s.push("a") // refused: no method 'push' for string[] — the free function `push` takes `self: i32[]`, declared at 1:1; it shadows the built-in `push` of string[] here, so rename it to reach the built-in
+```
+
+In a module where a function shadows a built-in method, that built-in is not reachable by the
+member spelling on the receivers the function admits, its own body included: `self.push(x)` inside
+`push(self: i32[], x: i32)` calls itself. A wrapper over a built-in is declared under another name.
+The door is one-way: another order would change which `tag` `show(r)` calls, and which `slice`
+`s.slice(0, 2)` calls.
+
+> Why: One order everywhere means a member call has one answer a reader can find, and a generic
+> body means at each instance what the same call means written at that instance's types. A
+> function in reach of the calling module, by its scope or by a named type's home module, shadows
+> a built-in method as an inner binding shadows an outer one (the ambient names are the outermost
+> scope, [modules.md §M5.3](modules.md#m5-3)), so a value whose static type the function admits
+> gets the function under every narrower static type too: with the built-in first, `s.slice` and
+> `u.slice` above called different functions on the same string. One reached only through a std
+> home module never shadows one, so no function a file did not bring into reach, by an import or
+> a named type, changes a built-in. Admission is by declared class, never by assignability or the
+> body's demands, so an edit to a function's body never moves a call and deleting `<T>` never
+> changes one ([types.md §T9.5](types.md#t9-5)). Rust, Kotlin and Swift put a type's own methods
+> ahead of extensions; VL's built-in methods are ambient, not members a type declares, so a
+> function in reach shadows them, as Kotlin's local and imported extensions outrank its implicitly
+> imported ones. Fields are not shadowed: a field is part of the receiver's own type, and
+> [E11.7](#e11-7) refuses a function no call could reach past one.
+
+<a id="e11-7"></a>**E11.7** A `self`-function that `x.f(…)` can never reach is refused at its declaration:
+one whose declared `self` type admits only receivers that already have a field `f`. A `self` that
+some receiver without the field admits stays legal: a type parameter, a nullable type, or a union
+with a member that lacks it. A built-in method never makes a function unreachable, since the
+function comes first ([E11.6](#e11-6)).
 
 ```vl
 type P = { x: i32 }
@@ -1027,9 +1175,15 @@ const p: P | null = null
 print(p.x()) // prints 1
 ```
 
+```vl
+function get(self: {[i32]: i32}, k: i32): i32 { return 0 }
+const m: {[i32]: i32} = Map()
+print(m.get(5)) // prints 0
+```
+
 > Why: Such a function is not merely unused; the spelling its `self` parameter exists for can
-> never call it, and the intent it shows, to override or extend the member, is what the language
-> will not do. A warning would leave the silent half for anyone who does not read warnings.
+> never call it, and the intent it shows, to override a field, is what the language will not do.
+> A warning would leave the silent half for anyone who does not read warnings.
 
 ## <a id="e12"></a>E12. Indexing
 
@@ -1298,17 +1452,6 @@ const await = 1 // refused: `await` is a keyword and can't name a constant — r
 > Status: `await f()` is refused as a plain parse error, "expected an expression but found
 > AWAIT", which does not say that `await` is reserved.
 
-<a id="e16-4"></a>**E16.4** There is no postfix `!`. `x!` is refused; narrow with `if x != null`, give a
-default with `??`, or assert with `x as! T` ([E8.2](#e8-2)).
-
-```vl
-const x: i32 | null = 3
-print(x!) // refused: VL has no postfix `!` (non-null assertion)
-```
-
-> Why: VL's checked assertion is `x as! T`, which names the type it asserts. TypeScript's `x!` is
-> unchecked, and beside `is` it reads as `x !is` ([E1.4](#e1-4)).
-
 ## <a id="e17"></a>E17. Operator declarations
 
 <a id="e17-1"></a>**E17.1** A function named by a quoted operator declares that operator for its
@@ -1334,13 +1477,12 @@ It exists so that a type can carry its own arithmetic, comparison or indexing, s
 
 ```vl
 type V = new { x: i32 }
-function mk(x: i32): V { const v: V = { x: x }; return v }
-function "-"(self: V, o: V): V { return mk(self.x - o.x) }
+function "-"(self: V, o: V): V { return { x: self.x - o.x } }
 function "<="(self: V, o: V): boolean { return self.x <= o.x }
 function "[]"(self: V, i: i32): i32 { return self.x + i }
-const a = mk(5)
-print((a - mk(2)).x) // prints 3
-print(a <= mk(9)) // prints true
+const a: V = { x: 5 }
+print((a - { x: 2 }).x) // prints 3
+print(a <= { x: 9 }) // prints true
 print(a[10]) // prints 15
 ```
 
@@ -1414,9 +1556,8 @@ print(1 + 2)
 > each value.
 
 > Status: an un-annotated `self` is accepted and its receiver inferred from the calls (D18611).
-> A generic or un-annotated function's operator is chosen once for all the instances whose layouts
-> fold together, so two `new` types of one layout passed to one such function both run the first
-> one's (D18653).
+> In a lambda inside a generic body, or a generic that only calls the function holding the
+> operator, two `new` types of one layout run the first call's operator (D18659).
 > The refusals name dispatch ("can never dispatch", "is not defined for") rather than the
 > contract.
 

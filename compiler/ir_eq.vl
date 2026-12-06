@@ -2,7 +2,7 @@
 // the list storage each side is read at. The answer is a function of the two reps alone: a list
 // whose elements, at any depth, are numbers, strings or lists. A list of `u8` (a packed backing),
 // a record or a union box is not claimed yet and takes legacy's compare.
-import { listWrapHeapOfKind } from "./emit_plan_union"
+import { listArmHeapOf } from "./emit_plan_union"
 import { unionArmOf } from "./ir_union"
 import {
   RAtom,
@@ -17,7 +17,6 @@ import {
   RRecord,
   RUnsup,
   RpPrim,
-  boxTagOfTy,
   repNodeAt,
   repNodeOfNullUnit,
   repNodeOfTy,
@@ -31,11 +30,15 @@ import {
   LBK_I64_LIST,
   LBK_REF,
   LBK_STR_LIST,
+  LBK_U8_LIST,
+  LBK_V128_LIST,
+  pkRowOfPrim,
   rlElemTyIx,
   tailHelpPush,
 } from "./emit_state"
 import { eqListKindOfListRep } from "./emit_list_rep"
-import { catWrapIdxOf } from "./emit_bytes"
+import { tyPackedElem } from "./tyquery"
+import { catBackIdxOf, catWrapIdxOf } from "./emit_bytes"
 import {
   TY_F32,
   TY_F64,
@@ -192,12 +195,47 @@ export function eqRepClaimed(a: i32, b: i32): boolean {
   if ka != LBK_REF || kb != LBK_REF || eqRepSlot(la) < 0 || eqRepSlot(lb) < 0 {
     return false
   }
-  return eqRepClaimed(ea, eb)
+  // Inner lists whose elements never meet are equal only when both are empty
+  // (`eqRepElemEmptyOnly`); a nullable inner list is not read that way.
+  return eqRepClaimed(ea, eb) || eqRepElemEmptyOnly(ea, eb)
+}
+
+// Whether element reps `ea` and `eb` are two non-nullable lists that are equal only when both are
+// empty (`eqListsMeet` 0).
+export function eqRepElemEmptyOnly(ea: i32, eb: i32): boolean {
+  return eqRepList(ea) == ea && eqRepList(eb) == eb && eqListsMeet(ea, eb) == 0
 }
 
 // The wrapper heap type list rep `l` is stored at.
 export function eqRepWrapIdx(l: i32): i32 {
   return catWrapIdxOf(eqRepKind(l), eqRepSlot(l))
+}
+
+// The wrapper and backing heap types list rep `l` is stored at, as `[wrapper, backing]`, or empty
+// for a rep with no list storage the two tables name (a nullable list, or a ref list whose slot
+// is not filed). A `u8[]` is at its packed row.
+export function listRepHeaps(l: i32): i32[] {
+  const k = eqRepKind(l)
+  let slot = 0
+  if k == LBK_REF {
+    slot = eqRepSlot(l)
+    if slot < 0 { return [] }
+  } else if k == LBK_U8_LIST {
+    slot = pkRowOfPrim(tyPackedElem(repTyOf(l)))
+  } else if (
+    k != LBK_I32_LIST
+    && k != LBK_I64_LIST
+    && k != LBK_F32_LIST
+    && k != LBK_F64_LIST
+    && k != LBK_STR_LIST
+    && k != LBK_V128_LIST
+  ) {
+    return []
+  }
+  const w = catWrapIdxOf(k, slot)
+  const b = catBackIdxOf(k, slot)
+  if w < 0 || b < 0 { return [] }
+  return [w, b]
 }
 
 // The list rep a legacy list held at storage `(kind, slot)` has, when `$eq` claims it and reads
@@ -304,14 +342,21 @@ export function eqMembersMeet(x: i32, y: i32): boolean {
 }
 
 // How two list members compare ([E3.1]): 1 by their pair's `$eq` (`eqRepClaimed`, which reads a
-// boolean as its own kind), 0 equal only when both are empty (scalar elements of classes that
-// never hold equal values), -1 not read here.
+// boolean as its own kind), 0 equal only when both are empty (elements that never hold equal
+// values: scalars of two classes, or a list beside a scalar), -1 not read here.
 export function eqListsMeet(x: i32, y: i32): i32 {
-  const kx = eqArmKind(eqRepElem(eqRepList(x)))
-  const ky = eqArmKind(eqRepElem(eqRepList(y)))
-  if kx < 0 || kx > 5 || ky < 0 || ky > 5 { return -1 }
+  const ex = eqRepElem(eqRepList(x))
+  const ey = eqRepElem(eqRepList(y))
+  const kx = eqArmKind(ex)
+  const ky = eqArmKind(ey)
+  // Lists of lists: their elements share at least the empty list when the inner pair is read here.
+  if kx == 7 && ky == 7 {
+    return if eqListsMeet(ex, ey) >= 0 && eqRepClaimed(x, y) { 1 } else { -1 }
+  }
+  if kx < 0 || ky < 0 || kx == 6 || ky == 6 { return -1 }
   // Numbers that cannot meet refuse the operator (E2.2); they are not kinds that never hold equal values.
   if eqArmIsNum(kx) && eqArmIsNum(ky) && eqWideKind(kx, ky) < 0 { return -1 }
+  // Two classes, or a list beside a scalar: the two lists share only the empty list.
   if !eqArmsMeet(kx, ky) { return 0 }
   return if eqRepClaimed(x, y) { 1 } else { -1 }
 }
@@ -350,10 +395,7 @@ function eqArmsHeld(s: i32, r: i32): boolean {
   for x in eqUnionMembers(r) {
     if unionArmOf(r, x) == null { return false }
     // A list member's payload is read at the wrapper its own `$eq` takes.
-    if (
-      eqArmKind(x) == 7
-      && listWrapHeapOfKind(boxTagOfTy(repTyOf(x))) != eqRepWrapIdx(x)
-    ) {
+    if eqArmKind(x) == 7 && listArmHeapOf(repTyOf(x)) != eqRepWrapIdx(x) {
       return false
     }
   }

@@ -27,8 +27,11 @@ import {
   renderIndexHtml,
   SEED_FALLBACK,
   TEMPLATE,
+  writeRunWorkerModule,
   writeSeedModule,
 } from "./assets.ts";
+import { nodeRunWorker } from "./nodeRunWorker.ts";
+import { workerExecutor } from "./src/sandbox.ts";
 
 const HERE = new URL(".", import.meta.url);
 const ROOT = new URL("../", HERE);
@@ -270,6 +273,10 @@ const main = async (): Promise<void> => {
   // is on disk, so the assertions downstream check the true name.
   const seedNow = await hashedSeed(new URL("build/vl-compiler.wasm", ROOT));
   await writeSeedModule(seedNow?.name ?? SEED_FALLBACK);
+  // The run worker's script, exactly as the page inlines it; the Run checks below
+  // execute every module in it, on a worker thread behind a `self` shim.
+  const runWorkerJs = await writeRunWorkerModule();
+  const execute = workerExecutor(nodeRunWorker(runWorkerJs));
 
   console.error("bundling DOM-free core (browser settings)…");
   const code = await bundleCore("src/playground.ts");
@@ -291,12 +298,12 @@ const main = async (): Promise<void> => {
         "Run-path checks skipped",
     );
   } else {
-    // 1. A clean program compiles (seed codegen), runs (the pure `runWasm` host
-    // ABI), and logs; WAT is rendered by binaryen (lazily loaded in the bundle).
+    // 1. A clean program compiles (seed codegen), runs (the bundled run worker
+    // over the host ABI), and logs; WAT is rendered by binaryen (lazily loaded).
     const ok = await mod.runProgram(
       `print(42)\nlet s = 0\nwhile s < 10 { s = s + 1 }\nprint(s)`,
       runChecker,
-      { wat: true },
+      { execute, wat: true },
     );
     if (ok.diagnostics.some((d) => d.severity === "error")) {
       fail(`clean program produced errors: ${JSON.stringify(ok.diagnostics)}`);
@@ -319,7 +326,7 @@ const main = async (): Promise<void> => {
       const opt = await mod.runProgram(
         `print(42)\nlet s = 0\nwhile s < 10 { s = s + 1 }\nprint(s)`,
         runChecker,
-        { optimize: { release, freshSeed: () => new WebAssembly.Instance(seedModule, {}).exports } },
+        { execute, optimize: { release, freshSeed: () => new WebAssembly.Instance(seedModule, {}).exports } },
       );
       const flag = release ? "-O3" : "-O";
       if (opt.diagnostics.some((d) => d.severity === "error")) {
@@ -335,7 +342,7 @@ const main = async (): Promise<void> => {
     }
 
     // 2. A broken program yields an error diagnostic with a real position.
-    const bad = await mod.runProgram(`let n: i32 = "nope"`, runChecker);
+    const bad = await mod.runProgram(`let n: i32 = "nope"`, runChecker, { execute });
     const err = bad.diagnostics.find((d) => d.severity === "error");
     if (!err) fail("broken program produced no error diagnostic");
     if (bad.compiled) fail("broken program should not have compiled");
@@ -344,6 +351,21 @@ const main = async (): Promise<void> => {
         err!.range.start.character + 1
       } "${err!.message}"`,
     );
+  }
+
+  if (runChecker !== undefined) {
+    // 2b. A program that never ends is stopped at the budget, keeping what it printed,
+    // and the next run gets a fresh worker.
+    const stopAt = workerExecutor(nodeRunWorker(runWorkerJs), 300);
+    const spin = await mod.runProgram(`print(7)\nwhile true {}`, runChecker, { execute: stopAt });
+    if (spin.stoppedAfterMs !== 300 || spin.logs.join(",") !== "7") {
+      fail(`while true: want stopped after 300 ms with logs ["7"], got ${spin.stoppedAfterMs} ${JSON.stringify(spin.logs)}`);
+    }
+    const after = await mod.runProgram(`print(8)`, runChecker, { execute: stopAt });
+    if (after.stoppedAfterMs !== undefined || after.logs.join(",") !== "8") {
+      fail(`run after a stop: want logs ["8"], got ${JSON.stringify(after.logs)}`);
+    }
+    console.error("OK: while true -> stopped after 300 ms with its output; the next run is fresh");
   }
 
   // 3. The browser-side LSP adapter (pure, DOM-free) — bundle + evaluate it the

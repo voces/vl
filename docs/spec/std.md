@@ -70,7 +70,9 @@ maps and sets. The ruled set is storage operations only; today's built-in storag
 `push`, `pop`, `clear`, `length`, indexing, and the map and set operations. Every other
 operation on a built-in type is a std function. A free call needs its import. A method call on a
 list or a string finds the function in that type's std home module, `std:array` or `std:str`,
-with no import (**[planned]**, [expressions.md §E11.4](expressions.md#e11-4)).
+with no import (**[planned]**, [expressions.md §E11.4](expressions.md#e11-4)). A `self`-function in scope
+shadows a built-in method of its name; one found only in a std home module does not
+([expressions.md §E11.6](expressions.md#e11-6)).
 
 ```vl
 import { includes } from "std:array"
@@ -249,7 +251,8 @@ read and write the same bytes. A buffer holds bytes, not values: what a range of
 the program, which may describe it with a flat record ([types.md §T4.8](types.md#t4-8)). The offset
 accessors (`loadI32`, `storeI32` and the rest) do not check the offset: a read past the end reads
 whatever bytes are there. The views, `window`, `storeBytes` and `loadBytes` check the range and
-trap. `bufferRelease(mark)` invalidates every buffer made after `mark`.
+trap. `Buffer(n)` traps when `n` is negative or the memory cannot hold `n` more bytes.
+`bufferRelease(mark)` invalidates every buffer made after `mark`.
 
 ```vl
 import { Buffer, loadI32, storeI32 } from "std:buffer"
@@ -259,6 +262,19 @@ storeI32(b, 4, 42)
 print(loadI32(b, 4)) // prints 42
 print(b.length) // prints 8
 ```
+
+```vl
+import { Buffer } from "std:buffer"
+
+const n = 0 - 1
+print(Buffer(n).length) // traps
+```
+
+> Why: Running out of the memory a build allows is a bug, as Rust and Swift treat it, not a result
+> to narrow, as Zig's `error.OutOfMemory` is: a buffer is scratch that a correct program releases
+> with `bufferMark`/`bufferRelease`, and a fallible `Buffer` would make every caller handle a case
+> a correct program never reaches. The door is one-way: a fallible `Buffer` would break every
+> caller, though a fallible variant can be added beside it.
 
 <a id="std3-4"></a>**STD3.4** `std:test`'s `vlt*` exports are the `vl test` runner's protocol. A program may
 import them, but they are outside std's contract: they may change or go without the refusal

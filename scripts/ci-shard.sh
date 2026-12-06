@@ -66,7 +66,6 @@ vl_census_readers_test.ts 6
 vl_day_one_sampler_test.ts 6
 vl_inventory_ls_test.ts 6
 vl_memo_generation_test.ts 6
-vl_run_args_test.ts 5.9
 vl_std_json_test.ts 5.3
 vl_engine_test.ts 5.2
 vl_census_generators_test.ts 5
@@ -105,7 +104,6 @@ vl_shift_mask_fold_test.ts 2
 vl_widen_hint_test.ts 2
 vl_global_read_before_init_message_test.ts 1.9
 vl_lossless_recovery_test.ts 1.9
-vl_checker_state_ratchet_test.ts 1.7
 vl_wasm_runner_census_test.ts 1.7
 vl_compile_gc_test.ts 1.6
 vl_kind_ladder_test.ts 1.6
@@ -113,7 +111,6 @@ vl_run_cache_test.ts 1.6
 vl_std_args_test.ts 1.6
 vl_regress_seed_arg_test.ts 1.5
 vl_std_fs_into_test.ts 1.5
-vl_print_color_test.ts 1.3
 vl_import_memory_test.ts 1.2
 vl_seed_size_test.ts 1.2
 vl_check_json_test.ts 1.1
@@ -130,10 +127,8 @@ vl_std_int_text_test.ts 0.9
 selfhost_native_release_runonce_test.ts 0.8
 vl_memarg_const_fold_test.ts 0.8
 vl_list_walk_hoist_test.ts 0.7
-vl_alloc_census_sites_test.ts 0.6
 vl_extern_test.ts 0.6
 selfhost_native_release_test.ts 0.5
-vl_addr2line_test.ts 0.4
 '
 
 usage() { echo "usage: ci-shard.sh <native|release> <k> <n> | --check <native|release> <n>" >&2; exit 2; }

@@ -1,4 +1,4 @@
-# Cross-language critique of `docs/identity-design.md`
+# Cross-language critique of `docs/internals/identity-design.md`
 
 **Angle: how other languages spell reference identity, and what their experience predicts for
 VL.** One of several cross-examinations; this one says nothing about VL's rep layer or codegen

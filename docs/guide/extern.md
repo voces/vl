@@ -48,7 +48,7 @@ const each = (x: i32) => log(x)
 Leaving the return type off is an error, because an extern has no body for the compiler to
 infer a result from:
 
-```
+```text
 extern `log` has no return type — an extern has no body to infer one from; write `: void`
 for an extern that returns nothing
 ```

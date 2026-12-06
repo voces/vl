@@ -20,13 +20,15 @@ function messageOf(cell: string): string {
   let err = "";
   try { err = readFileSync(`${out}/${cell}.vl.err`, "utf8"); } catch { return ""; }
   const lines = err.split("\n").map((l) => l.trim());
-  const line = lines.find((l) => /\.vl:\d+:\d+: /.test(l)) ?? lines.find((l) => /^(emitProgram:|wasm trap:)/.test(l)) ?? lines[0];
-  return line.replace(/^.*?\.vl:\d+:\d+: /, "").replace(/inside `[^`]+`/, "inside _").slice(0, 160);
+  // A refusal is `vl check`'s report, whose first `[ERROR]: ` line carries the message.
+  const line = lines.find((l) => l.startsWith("[ERROR]: ")) ?? lines.find((l) => /\.vl:\d+:\d+: /.test(l)) ??
+    lines.find((l) => /^(emitProgram:|wasm trap:)/.test(l)) ?? lines[0];
+  return line.replace(/^\[ERROR\]: /, "").replace(/^.*?\.vl:\d+:\d+: /, "").replace(/inside `[^`]+`/, "inside _").slice(0, 160);
 }
 
-// Whether the compiled side refused the cell at parse (its `.vl.err` opens with `parse error`).
+// Whether the compiled side refused the cell at parse (its report's summary names `(parse error)`).
 function parsesNot(cell: string): boolean {
-  try { return readFileSync(`${out}/${cell}.vl.err`, "utf8").startsWith("parse error"); } catch { return false; }
+  try { return readFileSync(`${out}/${cell}.vl.err`, "utf8").includes("(parse error)"); } catch { return false; }
 }
 
 // The gate's class of a failing cell, from its verdict and the compiler's first message.
