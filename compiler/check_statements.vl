@@ -1470,6 +1470,13 @@ export function checkIfStmtNode(ix: i32) {
   const savedTails: boolean[] = []
   let cur = ix
   let elseRes = TY_VOID
+  // A link whose test is always true at the pin leaves every later link dead, and when it and
+  // every link before it exit, the rest of the block.
+  let chainDead = false
+  let chainOuter = false
+  let chainD0 = 0
+  let allExit = true
+  let restDead = false
   while cur >= 0 {
     const c = nodeAt(cur)
     const at = cur
@@ -1477,10 +1484,17 @@ export function checkIfStmtNode(ix: i32) {
     if c is IfStmt {
       const head = checkIfHead(c, at)
       frames.push(head)
+      allExit = allExit && head.thenExits
+      if head.elseDead && !chainDead && allExit { restDead = true }
       // A discarded chain discards every link and arm under it.
       if c.ifElse >= 0 && valDiscarded(at) { markValDiscard(c.ifElse) }
       if c.ifElse >= 0 {
         if nodeAt(c.ifElse) is IfStmt {
+          if head.elseDead && !chainDead {
+            chainDead = true
+            chainOuter = elabCapDeadEnter()
+            chainD0 = T.diags.length
+          }
           // A link of literals beside a literal-union then arm types as that union (D4037).
           seedJoinWant(c.ifElse, linkOwnLitUnion(at, head.thenTy, c.ifElse))
           // `checkNode`'s entry for the inner link; an `if` is a tail-spine node.
@@ -1501,6 +1515,7 @@ export function checkIfStmtNode(ix: i32) {
       }
     }
   }
+  if chainDead { elabCapDeadLeave(chainOuter, chainD0) }
   const savedOnTail = ifChainOnFnTail
   ifChainOnFnTailSet(ifChainSpine)
   const savedVloOn = vloMemoOn
@@ -1521,6 +1536,7 @@ export function checkIfStmtNode(ix: i32) {
   vloMemoSet(savedVlo)
   ifChainOnFnTailSet(savedOnTail)
   ifChainSpineSet(savedChainSpine)
+  if restDead { elabCapDeadRestSet(true) }
   return res
 }
 
@@ -1806,10 +1822,8 @@ function checkIfHead(n: IfStmt, ix: i32): IfChk {
   // marked (D1972): the post-guard leg and the `else if` hand-up ask the
   // same predicate.
   const thenExits = stmtAlwaysExits(n.ifThen)
-  // A test always true at the pin leaves its `else` arm dead, and when its arm always exits
-  // and it has none, the rest of the block.
+  // A test always true at the pin leaves its `else` arm dead (`checkIfStmtNode` decides the rest).
   const elseDead = if condNot { negElseDead } else { elabCapLive() && elabCapAlwaysTests > rwA0 }
-  if elseDead && thenExits && n.ifElse < 0 { elabCapDeadRestSet(true) }
   if guardedRet { guardAltStackPop() }
   retTailPosSet(false)
   const thenTy = blockTailTy

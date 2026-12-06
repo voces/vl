@@ -2,7 +2,8 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `thin-host`
 
-**Status:** planned
+**Status:** planned; step 2's refusal half is built; the invalid-module sentence, trap text and
+`display_col` remain in the host
 
 **Invariant.** Every decision of `vl` that no seed-free path also needs is made in the seed; the
 host answers each `CMD_*` with an effect or a fact and decides nothing.
@@ -10,8 +11,7 @@ host answers each `CMD_*` with an effect or a fact and decides nothing.
 ## Prevents by construction
 
 A behaviour implemented twice, once in Rust and once in VL, where one copy is fixed and the other
-is not. Today `build` and `run` render diagnostics in Rust while `check` renders them in
-`cli.vl`, and `display_col` exists to keep the two column shifts in step. The host's
+is not, as `display_col` must keep a column the host prints in step with `cli.vl`'s. The host's
 `stage_program` drives a module fetch beside the pump's VL-driven fetch. Four loops service seed
 requests by hand: `pump_session`, `compile_test_file_cold`, `CheckWorker`, and `opt_pipeline`'s
 `optPipeStart`/`optPipeResume` loop, whose request codes sit outside `CMD_*` and whose validation

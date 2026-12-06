@@ -625,8 +625,7 @@ export function formatProgram(progRoot: i32) {
     // hoists it into `progStmts` and it stays at its lexical position as well.
     topPrevLine = emitImports()
     fmtBrkVal = Map()
-    listTextMemo = Map()
-    listRendered = Map()
+    exprSeen = Map()
     fmtFoldBreaks(progRoot)
     const stmts: i32[] = []
     let fi = 0
@@ -1960,6 +1959,22 @@ function letInline(_ix: i32, node: LetDecl, indent: i32) {
 // Render expression node `ix`. `column` is the visual column the expression
 // starts at (for reflow). Returns possibly-multiline text.
 function expr(ix: i32, indent: i32, column: i32) {
+  if ix >= 0 && ix < P.nodes.length {
+    if exprSeen.has(ix) {
+      replayCommentsIn(nodePos(ix), nodeEndOf(ix))
+    } else {
+      exprSeen[ix] = true
+    }
+  }
+  return exprRender(ix, indent, column)
+}
+
+// Every node a printer has rendered. A printer renders a node again when it threw a trial
+// render away, and that render may have placed the comments in the node's span, so `expr`
+// replays them first: a discarded trial never takes a comment from the render that is kept.
+let exprSeen: {[i32]: boolean} = Map()
+
+function exprRender(ix: i32, indent: i32, column: i32) {
   if ix < 0 || ix >= P.nodes.length { return "" }
   const n = nodeAt(ix)
   // D1045 — demangled. This is one of three places the formatter prints a name the node
@@ -2379,9 +2394,8 @@ function emitFirstIndented(indent: i32, text: string) {
 }
 
 // Emit each top-level `&&`/`||` operand of a wrapped condition on its own line at
-// `indent`, every line but the first led by its operator. The condition sits inside the
-// forced `(`, so even a `-` link continues. A non-chain condition is emitted as a single
-// (possibly wrapped) operand.
+// `indent`, every line but the first led by its operator; a `-` link is written `- x`, so it
+// continues (L4.3). A non-chain condition is emitted as a single (possibly wrapped) operand.
 function emitCondOperands(ix: i32, indent: i32) {
   const n = nodeAt(ix)
   if n is BinExpr {
@@ -2404,8 +2418,8 @@ function emitCondOperands(ix: i32, indent: i32) {
   return 0
 }
 
-// Emit `<prefix><cond><suffix>` as a head line, switching to the forced-paren
-// multi-line form when the inline head would overflow the width.
+// Emit `<prefix><cond><suffix>` as a head line, breaking the condition at its operators when
+// the inline head would overflow the width.
 function emitCondHead(
   indent: i32,
   prefix: string,
@@ -2418,9 +2432,21 @@ function emitCondHead(
     emitLine(indent, head)
     return 0
   }
-  emitLine(indent, prefix + "(")
-  emitCondOperands(unwrapOuterParen(condIx), indent + 1)
-  emitLine(indent, ")" + suffix)
+  // The author's own parentheses keep the broken condition inside them; without them it
+  // breaks at its operators, each continuing line led by one (L4.2), and gains none.
+  const cn = nodeAt(condIx)
+  if cn is Paren {
+    emitLine(indent, prefix + "(")
+    emitCondOperands(unwrapOuterParen(condIx), indent + 1)
+    emitLine(indent, ")" + suffix)
+    return 0
+  }
+  const saved = outBuf
+  outBuf = []
+  emitCondOperands(condIx, indent + 1)
+  const body = rstripNl(joinOut())
+  outBuf = saved
+  emitLine(indent, prefix + trimWsStart(body) + suffix)
   return 0
 }
 
@@ -3421,15 +3447,7 @@ function commentedList(
   stop: i32,
   indent: i32,
 ): string {
-  // The key is unique while the indent is below 1024; a deeper list is not memoised.
-  const key = owner * 1024 + indent
-  if indent < 1024 {
-    const seen = listTextMemo.get(key)
-    if seen is string { return seen }
-  }
-  if listRendered.has(owner) { replayCommentsIn(openAt, stop) }
-  listRendered[owner] = true
-  const text = commentedListText(
+  return commentedListText(
     kind,
     owner,
     items,
@@ -3439,24 +3457,23 @@ function commentedList(
     stop,
     indent,
   )
-  if indent < 1024 { listTextMemo[key] = text }
-  return text
 }
 
-// A list renders once per indent: its items may consume comments through the cursor (a
-// lambda's statements), so a trial render repeated by the printer returns the first text, and
-// one repeated at another indent replays the comments of its own span first.
-let listTextMemo: {[i32]: string} = Map()
-let listRendered: {[i32]: boolean} = Map()
-
-// Make the comments in `[from, stop)` unplaced again, when nothing after `stop` has been placed
-// since: the cursor returns to the span's first comment, which nothing outside the span passed.
+// Make the comments from `from` up to the cursor's unplaced again: those in `[from, stop)` and
+// any after `stop` the cursor already passed, which only a discarded trial of an enclosing
+// node can have placed, since the cursor advances in source order.
 function replayCommentsIn(from: i32, stop: i32) {
+  if from < 0 || stop <= from { return 0 }
   const k0 = firstCommentAt(from)
-  const k1 = firstCommentAt(stop)
-  if cmtCursor > k1 { return 0 }
+  let kEnd = firstCommentAt(stop)
+  if cmtCursor > kEnd { kEnd = cmtCursor }
+  if k0 >= kEnd { return 0 }
+  let upTo = stop
+  if kEnd - 1 < cmtText.length && cmtStart[kEnd - 1] + 1 > upTo {
+    upTo = cmtStart[kEnd - 1] + 1
+  }
   let k = k0
-  while k < k1 {
+  while k < kEnd {
     cmtDone[k] = false
     k = k + 1
   }
@@ -3464,7 +3481,7 @@ function replayCommentsIn(from: i32, stop: i32) {
   const keepStop: i32[] = []
   let i = 0
   while i < vbStart.length {
-    if vbStart[i] < from || vbStart[i] >= stop {
+    if vbStart[i] < from || vbStart[i] >= upTo {
       keepStart.push(vbStart[i])
       keepStop.push(vbStop[i])
     }

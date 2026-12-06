@@ -1,22 +1,20 @@
 // Run a wasm module the seed emitted, capturing its `print`/`log` output — the
-// browser execution half of the playground's Run path. This is the pure
-// `WebAssembly.instantiate` over VL's host-import ABI, lifted from
-// `compiler/compile.ts`'s `runWasm` so the playground depends on NOTHING from the
-// TS compiler (it compiles on the self-hosted seed; see `wasmCheckerBrowser.ts`).
-// No binaryen, no front end — just the import object the emitted module expects.
+// execution half of the playground's Run path, which the page calls only inside its
+// run worker (`sandbox.ts`). This is the pure `WebAssembly.instantiate` over VL's
+// host-import ABI, so the playground depends on NOTHING from the TS compiler (it
+// compiles on the self-hosted seed; see `wasmCheckerBrowser.ts`). No binaryen, no
+// front end — just the import object the emitted module expects.
 //
-// The seed's emitted module is byte-ABI-identical to the TS compiler's (the
-// self-host fixpoint equivalence), so this import object — the SHARED
-// `vlHostImports` the Deno test host also provides — runs it unchanged. The
-// program runs as the module's START function, so a trap throws out of
-// `instantiate`; the caller (`finishRun`) catches it and surfaces a
-// runtime-error diagnostic.
+// The import object is the SHARED `vlHostImports` the Deno test host also provides.
+// The program runs as the module's START function, so a trap throws out of
+// `instantiate`, after every line it printed has reached the sink.
 
-import { vlHostImports } from "../../compiler/vlHostImports.ts";
+import { type LineSink, vlHostImports } from "../../compiler/vlHostImports.ts";
 
-/** Instantiate `wasm` and return the captured `print`/`log` lines. */
-export const runWasmBytes = async (wasm: Uint8Array): Promise<string[]> => {
-  const logs: string[] = [];
+export type { LineSink };
+
+/** Instantiate `wasm`, sending each printed line to `sink` as it prints; a trap rejects. */
+export const instantiateWithSink = async (wasm: Uint8Array, sink: LineSink): Promise<void> => {
   // Compile first so the module's OWN declared imports drive the host object: a
   // program with no `print` imports nothing under `imports`, so it instantiates
   // against an EMPTY sink object rather than seven stubs it never calls — the
@@ -30,7 +28,13 @@ export const runWasmBytes = async (wasm: Uint8Array): Promise<string[]> => {
   const declared = WebAssembly.Module.imports(module)
     .filter((i) => i.module === "imports")
     .map((i) => i.name);
-  const { extern, imports } = vlHostImports(logs, declared);
+  const { extern, imports } = vlHostImports(sink, declared);
   await WebAssembly.instantiate(module, { extern, imports });
+};
+
+/** Instantiate `wasm` and return the captured `print`/`log` lines; a trap rejects. */
+export const runWasmBytes = async (wasm: Uint8Array): Promise<string[]> => {
+  const logs: string[] = [];
+  await instantiateWithSink(wasm, logs);
   return logs;
 };

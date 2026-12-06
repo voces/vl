@@ -1477,13 +1477,12 @@ It exists so that a type can carry its own arithmetic, comparison or indexing, s
 
 ```vl
 type V = new { x: i32 }
-function mk(x: i32): V { const v: V = { x: x }; return v }
-function "-"(self: V, o: V): V { return mk(self.x - o.x) }
+function "-"(self: V, o: V): V { return { x: self.x - o.x } }
 function "<="(self: V, o: V): boolean { return self.x <= o.x }
 function "[]"(self: V, i: i32): i32 { return self.x + i }
-const a = mk(5)
-print((a - mk(2)).x) // prints 3
-print(a <= mk(9)) // prints true
+const a: V = { x: 5 }
+print((a - { x: 2 }).x) // prints 3
+print(a <= { x: 9 }) // prints true
 print(a[10]) // prints 15
 ```
 
@@ -1557,9 +1556,8 @@ print(1 + 2)
 > each value.
 
 > Status: an un-annotated `self` is accepted and its receiver inferred from the calls (D18611).
-> A generic or un-annotated function's operator is chosen once for all the instances whose layouts
-> fold together, so two `new` types of one layout passed to one such function both run the first
-> one's (D18653).
+> In a lambda inside a generic body, or a generic that only calls the function holding the
+> operator, two `new` types of one layout run the first call's operator (D18659).
 > The refusals name dispatch ("can never dispatch", "is not defined for") rather than the
 > contract.
 

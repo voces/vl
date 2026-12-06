@@ -30,6 +30,7 @@ import {
   renderIndexHtml,
   SEED_FALLBACK,
   TEMPLATE,
+  writeRunWorkerModule,
   writeSeedModule,
 } from "./assets.ts";
 
@@ -126,7 +127,9 @@ const writeIndexHtml = async (assets: { js: string; css: string }): Promise<void
 
 // Order matters: dist is emptied first so it stays a snapshot of THIS build
 // (hashed names would otherwise accumulate forever), and the seed is hashed
-// before bundling because esbuild inlines its name via the generated module.
+// before bundling because esbuild inlines its name via the generated module (the
+// run worker's script likewise).
 await cleanDist(DIST);
 await writeSeedModule(await emitSeed());
+await writeRunWorkerModule();
 await writeIndexHtml(await build());

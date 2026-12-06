@@ -71,9 +71,21 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
   and the IR builder builds from the clone (`compiler/emit_mono.vl:monomorphize`); removed by INST I2
   for declared generics and INST I3 for hole functions.
 - Legacy: which instance a column read answers depends on a frame its caller set in global state
-  (`compiler/check_node_tys.vl:nodeTyInstEnter`); removed by INST I1.
+  (`compiler/check_node_tys.vl:nodeTyInstEnter`); removed by INST I1. While it exists, a header
+  reads a callee's parameters in that callee's frame only where the callee is keyed apart from
+  the header (`compiler/inst_ty.vl:instKeyedApart`); a callee under the header's key, such as a
+  lambda in its template, reads at the header's frame, where the nodes they share are recorded. And
+  other reads of another slot's node from a header still follow the header's frame: the callee's
+  result (`resultTy`), a closure instance's rep (`instanceClosureRep`), a captured call
+  (`capturedCallRhs`) and a thunk's parameters (`paramFrameTy`). `compiler/emit_capture_frames.vl:scopeTyAt`
+  cannot simply read at the frame it is handed, because some readers hand it another node than
+  the frame they rely on.
 - The instance key carries storage and delivered-rep entries beside the solved types, so storage
-  can split or merge instances.
+  can split or merge instances. A union-member copy is keyed by a `$rep.<i>` entry at its member
+  (`compiler/emit_elab.vl:elabStorageEntries`, from `compiler/check_union_inst.vl:unionInstNote`'s
+  per-argument note); its re-check decides tests of that parameter as it does a type variable's.
+- Legacy: `compiler/check_union_inst.vl:unionPinReadTy` types the reads of a union-member copy
+  that has no key (one under a keyless walk); removed when those walks are keyed.
 - An unwritten empty list has no "none yet" element type, so a key cannot tell a defaulted type
   parameter from one bound by such a list, and `is K[]` on it is decided per instance.
 - The invariant (instance type equals substituted template type) is not checked mechanically; the

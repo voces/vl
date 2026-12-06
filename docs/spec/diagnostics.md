@@ -80,6 +80,25 @@ rule of the language: either the program is legal and must build, or it is illeg
 > Status: the compiler has known build-time refusals of check-clean programs, each filed
 > as an inventory row. `vl check --codegen` also runs the build and reports these.
 
+<a id="d2-5"></a>**D2.5** `vl build`, `vl run` and `vl test` report a refused program's errors in `vl check`'s
+form: each error as `vl check` prints it, naming its severity, file, line and column, in `vl check`'s
+order, then `Found N errors.` with the stage that failed, `(parse error)`, `(type error)`, or
+`(emit error)` for a refusal after `vl check` accepted the program ([D2.4](#d2-4)). They report no
+findings ([D4.3](#d4-3)). `--concise` gives each the one-line form it gives `vl check`. `vl test`
+prints the report indented under the file's compile failure. `vl fmt` is outside this rule: it
+reports that it declined to format a file, not the program's errors.
+
+```vl
+const a: i32 = "x" // refused: `a`: expected i32, got "x"
+print(a)
+```
+
+`vl build --concise`, `vl run --concise` and `vl check --concise` on this program each print the
+line `<file>: error [1:16]` with that message, then `Found 1 error. (type error)`, and exit 1.
+
+> Why: A script or reader that matches one command's report must match every command's, and a
+> second format is a second contract to keep in step. A script matches the `--concise` form.
+
 ## <a id="d3"></a>D3. Findings
 
 <a id="d3-1"></a>**D3.1** A warning, info or hint is a finding. Every finding carries a `code`: a stable
@@ -89,8 +108,10 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 
 | code | severity | reported for |
 | --- | --- | --- |
-| `unused-variable` | warning | a binding that is never read |
-| `unused-function` | warning | a function never called and not exported |
+| `unused-variable` | warning | a binding that is never read or named by `typeof` ([D3.5](#d3-5)) |
+| `unused-function` | warning | a function never called, referenced or named by `typeof` ([D3.5](#d3-5)), and not exported |
+| `unused-field` | warning | a record field never read or named by `typeof` ([D3.5](#d3-5)) |
+| `unused-container` | warning | a container written but never read or named by `typeof` ([D3.5](#d3-5)) |
 | `unused-import` | warning | an imported name never used |
 | `duplicate-import` | warning | a name imported twice from one module |
 | `statement-separator` | warning | a statement or declaration that starts on the line the previous one ends on, with no `;` between them ([lexical.md §L4.1](lexical.md#l4-1)) |
@@ -161,6 +182,27 @@ print(f() + g()) // prints 3
 <a id="d3-4"></a>**D3.4** A range with `step 0` is a check error, not a finding ([statements.md §S5.3](statements.md#s5-3)), and it
 is reported once, with code `range-never-runs`.
 
+<a id="d3-5"></a>**D3.5** `typeof x` and `typeof x.f` ([types.md §T11](types.md#t11)) are a read of
+`x` and of its field `f` for every finding that reports a binding, function, import, container or
+field unused, and a `typeof` annotation is never reported as `redundant-type`: it states that the
+annotated place shares `x`'s type, which the inferred type alone does not say. The binding is
+still evaluated; a `type` alias names a shape with no value.
+
+```vl
+const defaults = { size: 3 }
+const draft: typeof defaults = { size: 4 }
+print(draft.size) // prints 4
+```
+
+```vl
+const unused = { size: 3 } // warns: Unused variable `unused`
+print(1) // prints 1
+```
+
+> Why: An annotation that names another binding's type records a relation a later edit to that
+> binding must keep, so removing it as redundant would lose it, and a binding kept for its type
+> is used.
+
 ## <a id="d4"></a>D4. What `vl check` shows and when it fails
 
 <a id="d4-1"></a>**D4.1** `vl check` fails when the program has a diagnostic at or above its gate. The gate
@@ -186,7 +228,7 @@ imported by a prefixed specifier (`std:` today) is not linted, and the run says 
 "(std: modules not linted — --include-std lints them)". `--include-std` lints `std:`
 modules. An error inside any module is always shown.
 
-<a id="d4-3"></a>**D4.3** `vl run` reports errors and no findings.
+<a id="d4-3"></a>**D4.3** `vl build`, `vl run` and `vl test` report errors and no findings.
 
 <a id="d4-4"></a>**D4.4** `vl check --json` writes one record per diagnostic. Every record has `file`,
 `severity`, `stage`, `line`, `col`, `endCol` and `message`. Two keys are optional: `code`

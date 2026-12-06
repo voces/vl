@@ -48,7 +48,7 @@ const CELLS: Record<string, [string, string]> = {
   a000001: ["run-out: 42\ncached: 1\n", "42"],
   a000002: ["check-err: type mismatch: expected i32, found string", "s"],
   a000003: [
-    "run-rc: 1\nrun-err: Error: emit error\\nf.vl:1:1: emitProgram: a range step of i32's minimum has no negation\\n",
+    "run-rc: 1\nrun-err: [ERROR]: emitProgram: a range step of i32's minimum has no negation\\n  at f.vl:1:1\\nFound 1 error. (emit error)\\n",
     "10",
   ],
   a000004: ['run-out: it\'s "q" ü\\n', "x"],
@@ -76,7 +76,7 @@ const REPRESENTS = [60, 7, 1200, 3, 45, 5, 2];
 const BASELINE = [
   `{"cell": "a000001", "class": "runs", "msg": ""}`,
   `{"cell": "a000002", "class": "loud check reject", "msg": "[ERROR]: type mismatch: expected i32, found string"}`,
-  `{"cell": "a000003", "class": "loud emit reject", "msg": "Error: Error: emit error  emitProgram: a range step of i32's minimum has no negation"}`,
+  `{"cell": "a000003", "class": "loud emit reject", "msg": "[ERROR]: emitProgram: a range step of i32's minimum has no negation"}`,
   `{"cell": "a000004", "class": "runs but wrong value", "msg": "want 'x' got 'it\\\\'s \\"q\\" \\u00fc'"}`,
   `{"cell": "a000005", "class": "trap_loads", "msg": "error: wasm trap: out of bounds array access 0: 0xN - vl!inner"}`,
   `{"cell": "a000006", "class": "check-clean invalid wasm", "msg": "[wasm] Invalid input WebAssembly code at offset N: type mismatch"}`,
@@ -355,19 +355,12 @@ Deno.test({
         0,
         QUIET + "distilled: baseline is fresh for this seed ✅\n",
       );
-      // A per-cell grade keeps the run's own `Error: ` prefix, so the emit reject's message
-      // moves; the class does not.
+      // A per-cell grade reads the same report a batch run writes, so nothing moves.
       want(
         "a per-cell grade",
         await regress([seed], { GRADE_BATCH: "0" }),
         0,
-        SUMMARY +
-          "  module cache: reused 0 of 0 compiled cell modules\n" +
-          "  runs -> NOT-RUNS  (blocking)    0 classes  (     0 of 1325 census cells)\n" +
-          "  floor -> SILENT  (blocking)     0 classes  (     0 of 1325 census cells)\n" +
-          "  -> silent  (report)             0 classes  (     0 of 1325 census cells)\n" +
-          "  other movement                  1 classes  (  1200 of 1325 census cells)\n" +
-          "      a000003  loud emit reject -> loud emit reject   [1200 cells]\n\n" +
+        QUIET.replace("reused 2 of 8", "reused 0 of 0") +
           "distilled: no runs lost ✅\n",
       );
 
