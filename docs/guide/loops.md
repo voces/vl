@@ -40,7 +40,8 @@ const p = if flip { x: 1, y: 0 } else { x: 0, y: 1 }
 
 The spellings before the `@` ruling, `B: { … }`, `L: while`, `L: for`, `break :B` and
 `continue :L`, are refused with the one that replaces them
-(`` `B: { … }` is no longer a label; write `@B { … }` ``, `` `break :B` is now `break @B` ``).
+(`` `B: { … }` is not a label: a label `@name` stands before the loop or block — write `@B { … }` ``,
+`` `break :B` names no label: a jump names its label with `@` — write `break @B` ``).
 `scripts/codemods/label-at.vl` rewrites a file that still uses them.
 
 ## Labelled blocks
