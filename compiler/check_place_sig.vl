@@ -68,7 +68,17 @@ import {
 import { builtinSigOf } from "./check_builtin_methods"
 import { memberRungAt } from "./check_demands"
 import { crRows } from "./check_capture_rows"
-import { ikGeneric, ikKeyIn, ikSharesEncloser } from "./check_inst_keys"
+import {
+  ikClosed,
+  ikGeneric,
+  ikKeyAtArgs,
+  ikKeyIn,
+  ikSharesEncloser,
+  ikSlotArgs,
+} from "./check_inst_keys"
+import { nodeTyIxOf } from "./check_node_tys"
+import { substTyDeepUnbanked } from "./check_relate_core"
+import { parenPeelIx } from "./check_places"
 import {
   CW_FR_MOD,
   cwBuildFrames,
@@ -764,6 +774,45 @@ function psCalleeInst(e: i32, d: i32, inst: i32, parent: i32): i32 {
   return psOpenInst(d, parent)
 }
 
+// The instance member `m`, created in instance `parent`, takes at call `e` through a value made in
+// instance `inst`: bound at the parameter types the callee is typed at, an argument's type where
+// one stays open (`ikSlotArgs`), read in `inst` and then each enclosing instance until they close.
+function psArgInst(e: i32, m: i32, inst: i32, parent: i32): i32 {
+  if psTemplate { return PS_INST_PLAIN }
+  if !psPerBinding(m) { return parent }
+  const cn = nodeAt(e)
+  if !(cn is Call) { return psOpenInst(m, parent) }
+  const fnTy = nonNullTy(nodeTyIxOf(parenPeelIx(cn.callFn)))
+  const raw: i32[] = []
+  for a in cn.callArgs { raw.push(nodeTyIxOf(parenPeelIx(a))) }
+  const own = ikSlotArgs(fnTy, raw)
+  if ikClosed(own) { return psArgKey(m, own, -1, parent) }
+  let i = inst
+  while i >= PS_INST_PLAIN {
+    if !psIsOpen(i) {
+      const ns = psInstNames[i] ?? []
+      const ts = psInstTys[i] ?? []
+      const args: i32[] = []
+      for t in raw { args.push(substTyDeepUnbanked(t, ns, ts)) }
+      const at = ikSlotArgs(substTyDeepUnbanked(fnTy, ns, ts), args)
+      if ikClosed(at) { return psArgKey(m, at, psInstDepth[i] ?? 0, parent) }
+    }
+    i = if i <= PS_INST_CUT { -1 } else { psInstParent[i] ?? -1 }
+  }
+  return psOpenInst(m, parent)
+}
+
+// Member `m`'s instance at closed argument types `args`, read in an instance `depth` deep (-1:
+// none), created in `parent`.
+function psArgKey(m: i32, args: i32[], depth: i32, parent: i32): i32 {
+  const ns: string[] = []
+  const ts: i32[] = []
+  const od: i32[] = []
+  const k = ikKeyAtArgs(m, args, depth, ns, ts, od)
+  if k.length == 0 || k[0] == 63 { return psOpenInst(m, parent) }
+  return psInstOf(m, k, ns, ts, od[0], parent)
+}
+
 // The callee of call `e`: a function declaration, -1 for a value, -2 for a built-in. A name is read
 // by its declaration: the check's scope chain is gone by the time the walk runs. A method call,
 // `.` or `?.`, takes the rung the checker banked, else the checker's member order on the receiver.
@@ -1326,7 +1375,7 @@ function psResolve(c: i32, k: i64, ws: string[]) {
   // its parent, the instance walking its enclosing frame, is read from its member key.
   let mi = psKeyInst(k)
   if k != PS_OPAQUE_KEY && psIsOpen(mi) && psVcNode[c] >= 0 {
-    mi = psCalleeInst(psVcNode[c], m, psVcInst[c], psParentInst(mi, m))
+    mi = psArgInst(psVcNode[c], m, psVcInst[c], psParentInst(mi, m))
   }
   if k != PS_OPAQUE_KEY && f is FuncDecl && mi != PS_INST_CUT {
     psEnqueue(m, mi)
