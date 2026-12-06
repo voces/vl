@@ -360,7 +360,6 @@ import {
   isOperandAtStorage,
   narHoleListDeliveryNote,
   operandDeclaredTy,
-  operandDeclaredTy,
   pinOpenReadFromDest,
   popScope,
   retireNarrowingsForWrite,
@@ -510,7 +509,11 @@ import {
   widerNumeric,
 } from "./check_ty_relate"
 import { nomBaseTyIx, nomErasedTyIx } from "./check_ty_rep"
-import { eqListFieldPath, nomBinMixes } from "./check_type_shape"
+import {
+  eqListFieldPath,
+  nomBinMixes,
+  nonNullNarrowTy,
+} from "./check_type_shape"
 import {
   T,
   TDiag,
@@ -3288,29 +3291,26 @@ export function checkUnaryNode(n: Unary, ix: i32) {
 }
 
 // `x!` at `ix` over operand type `arg` (expressions.md E8.8), rewritten in place to `{ const $nn =
-// x; if $nn != null { $nn } else { __trap__("! at <line>:<col>: null") } }`; an operand that is
-// never null is rewritten to `(x)`, with the `dead-non-null-assertion` warning.
+// x; if $nn != null { $nn } else { __trap__("! at <line>:<col>: null") } }`, its type the one the
+// `!= null` narrowing gives. An operand the dead-`??` test proves non-null is also warned.
 function checkNonNullAssert(n: Unary, ix: i32, arg: i32): i32 {
   if arg >= 0 && tyAt(arg) is TyErr { return TY_ERR }
-  const mayNull = arg < 0
-    || isNullTy(arg)
-    || tyHasNullMember(arg)
-    || tyHasTyVar(arg)
-    || tyHasHole(arg)
-  if inferQuiet { return if mayNull { tyWithoutNull(arg) } else { arg } }
+  if inferQuiet { return if arg >= 0 { nonNullNarrowTy(arg) } else { arg } }
   const pos = n.pos
-  const bang = nodeLastTok(ix)
   // An operand only ever `null` fails on every run: refused, as a cast that cannot succeed is.
   if arg >= 0 && isNullTy(arg) && !elabCapLive() {
     tErr("this value is always `null` here, so `!` traps on every run", ix)
     return TY_ERR
   }
-  if !mayNull {
-    if !elabCapLive() {
-      recordDeadNonNull(ix, n.unArg, arg, operandDeclaredTy(n.unArg))
-    }
-    arenaSetNode(ix, { parInner: n.unArg, pos: pos })
-    return checkNodeHook(ix)
+  if (
+    arg >= 0
+    && tyProvesNonNull(arg)
+    && !tyHasTyVar(arg)
+    && !coalParkedHoleCast(n.unArg)
+    && !coalGradualRead(n.unArg)
+    && !elabCapLive()
+  ) {
+    recordDeadNonNull(ix, n.unArg, arg, operandDeclaredTy(n.unArg))
   }
   const ann = if arg >= 0 && luTs(arg) >= 0 { arg } else { -1 }
   const recv = luDecl("const", "$nn" + i32ToStr(ix), ann, n.unArg, ix, pos)
@@ -3326,7 +3326,9 @@ function checkNonNullAssert(n: Unary, ix: i32, arg: i32): i32 {
   const hit: i32[] = []
   hit.push(luRef(recv, ix, pos))
   const why: i32[] = []
-  why.push(luAt(mkStr("\"" + nonNullTrapReason(bang) + "\"", pos), ix))
+  why.push(
+    luAt(mkStr("\"" + nonNullTrapReason(nodeLastTok(ix)) + "\"", pos), ix),
+  )
   const miss: i32[] = []
   miss.push(luAt(mkCall(luTrap(ix, pos), why, pos), ix))
   const pick = luAt(
@@ -3344,17 +3346,6 @@ function checkNonNullAssert(n: Unary, ix: i32, arg: i32): i32 {
   stmts.push(pick)
   luValueAt(ix, stmts, pos)
   return checkNodeHook(ix)
-}
-
-// `ty` without its `null` member: `never` for `null` itself, and -1 or a type with no such member
-// as it is.
-function tyWithoutNull(ty: i32): i32 {
-  if ty < 0 { return ty }
-  if isNullTy(ty) { return TY_NEVER }
-  if tyAt(ty) is TyNullable { return nonNullTy(ty) }
-  if !tyHasNullMember(ty) { return ty }
-  const rest = subtractTy(ty, TY_NULL)
-  return if rest >= 0 { rest } else { ty }
 }
 
 // The reason `x!`'s trap prints for the `!` at token `tk`: `! at <file>:<line>:<col>: null`, the

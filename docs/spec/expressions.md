@@ -667,8 +667,18 @@ print(f(1))    // prints 2
 print(f(null)) // traps
 ```
 
-The `!` is written against its operand. By the longest token ([lexical.md §L9.1](lexical.md#l9-1)),
-`x!=y` is `x != y` and `x!==y` is `x !== y`; write `x! == y` to compare the asserted value.
+A `!` after an operand is this assertion unless `is` follows it ([E1.4](#e1-4)), and `vl fmt` writes
+it against the operand. By the longest token ([lexical.md §L9.1](lexical.md#l9-1)), `x!=y` is
+`x != y` and `x!==y` is `x !== y`; write `x! == y` to compare the asserted value. After `?.`, the
+`!` asserts the whole guarded read: `a?.b!.c` traps when `a` is `null`, as when `a.b` is.
+
+```vl
+type B = { c: i32 }
+type A = { b: B | null }
+function f(a: A | null): i32 { return a?.b!.c }
+print(f({ b: { c: 4 } })) // prints 4
+print(f(null))            // traps
+```
 
 `x!` is a value, not a place. It does not narrow `x`, so a later read of `x` has `x`'s type again,
 and it cannot be assigned: `x! = v` is refused. Bind the result to keep it, `const y = x!`. A write
