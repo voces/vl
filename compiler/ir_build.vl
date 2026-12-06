@@ -6,7 +6,7 @@ import {
   injectLitArm,
   injectRecArm,
   injectRecPlan,
-  unionRetagOf,
+  unionBankRetagOf,
 } from "./ir_union"
 import { fnrepResultTyOf } from "./fnrep_state"
 import { fnPosHeader, fnPosHeaderOn, gInstShadow } from "./inst_src"
@@ -293,7 +293,6 @@ import {
   heldAsBox,
   irBodyLeaves,
   irBoxRetagNote,
-  irBoxRetaggedAt,
   irCloFieldRetagNote,
   irCompact,
   irCompactNonLeaf,
@@ -328,6 +327,7 @@ import {
   refNullable,
   repNulTestArm,
   repNullRefFits,
+  retagSrcTy,
   sIf,
   strNullable,
 } from "./ir"
@@ -758,6 +758,7 @@ import {
 import {
   boxDstTyOf,
   boxOwedAt,
+  boxRecordTyAt,
   boxTyNameAt,
   coerceKindAt,
   exprRecordArmsTy,
@@ -12986,21 +12987,14 @@ function deliver(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
 }
 
 // Union box `v` of delivered node `at` at union type `dstTy`: retagged where its type's members sit
-// under other tags there (`unionRetagOf`), else `v` as it stands. The source is the node's checked
-// type, since union boxes share one rep; both types must be closed unions, else nothing is decided.
+// under other tags there, else `v` as it stands, decided at the checker's box stamp at `at`
+// (`unionBankRetagOf`) from `retagSrcTy`. Both types must be closed unions, else nothing is
+// decided.
 function unionRetagged(b: i32[], v: Opnd, dstTy: i32, at: i32): Opnd {
   if ibMiss != "" || dstTy < 0 || !(v is OVar) { return v }
   const r = irBOpRep(v)
-  if (
-    !heldAsBox(r)
-    || v.ov < 0
-    || v.ov >= ib.irVars.length
-    || irBoxRetaggedAt(ib, v.ov)
-  ) {
-    return v
-  }
-  const u = unwrapParen(at)
-  const st = if u >= 0 && u < P.nodes.length { nodeTyAt(u, ibFnIx) } else { -1 }
+  if !heldAsBox(r) || v.ov < 0 || v.ov >= ib.irVars.length { return v }
+  const st = retagSrcTy(ib, v.ov, at, ibFnIx)
   if (
     st < 0
     || st == dstTy
@@ -13011,7 +13005,22 @@ function unionRetagged(b: i32[], v: Opnd, dstTy: i32, at: i32): Opnd {
   }
   const f: i32[] = []
   const t: i32[] = []
-  if unionRetagOf(st, dstTy, f, t) < 0 {
+  const bank = boxRecordTyAt(at, ibFnIx)
+  const rr = unionBankRetagOf(st, bank, dstTy, f, t)
+  if rr == -4 {
+    emitFailAt(
+      "emitProgram: internal: a union box of "
+        + tyToStr(st)
+        + " is delivered at "
+        + tyToStr(dstTy)
+        + ", where the checker's box stamp at the node ("
+        + (if bank < 0 { "none" } else { tyToStr(bank) })
+        + ") decides another retag, so the delivery has no one destination",
+      at,
+    )
+    return v
+  }
+  if rr < 0 {
     emitFailAt(
       "emitProgram: a union box of "
         + tyToStr(st)
