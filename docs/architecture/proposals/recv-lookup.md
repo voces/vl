@@ -49,8 +49,9 @@ having different reach.
   anywhere, the pin decides.
 - **The per-instance pick.** Writers: `compiler/check_callee.vl:opPickFnNote` (the function holds
   one, `ovPickFns`) and `compiler/check_demands.vl:opPinBank` with the binary pin (the pick per
-  site and receiver, `ovInstNote`). Readers: `elabKeyOf` (instance keys), `ovInstPicksDiffer`
-  (the emitter's rewrite of a shared site) and `monoOpCall`.
+  site and receiver, `ovInstNote`). Readers: `elabKeyOf` (instance keys) and `ovInstPicksDiffer`
+  (the emitter's rewrite of a shared site). `monoOpCall` does not read the rows: it resolves
+  through `opDeclFor` at the pinned type, the lookup the pin asked.
 - **Readers.** Method calls: `compiler/check_member_call.vl:ufcsCalleeOf`, then
   `typeBoundNameIn` for the home rung. Operators: `opDeclFor`, read by the checker's sites and pins
   through `opSelfFnKeyFor` (which also settles an un-annotated return) and by the monomorphizer
@@ -88,9 +89,12 @@ operator half reach every position and makes method calls read the same producer
 - `opSiteDecls` (`compiler/check_callee.vl`) answers every declaration of the operator for a site
   that banked none. It is an over-approximation for effects, sound, and goes once every operator
   site banks its pick.
-- A compound or postfix index operator at a site whose instances picked differently is refused at
-  emit; a lambda body and a caller that only hands its type parameter on share one instance's
-  pick (step 1).
+- At a site whose instances picked differently, a compound or postfix index operator, an index read
+  inside a compound right-hand side (`s += v[i]`) and a receiver the monomorphizer cannot type (a
+  call result, `id(v)[i]`) are refused at emit; a lambda body and a caller that only hands its type
+  parameter on share one instance's pick (step 1).
+- `ovInstPicksDiffer` counts only instances that banked a row; an instance at a built-in indexable
+  receiver, or one pinned in a quiet probe, banks none, so the site's bank answers for it.
 - A question asked with no use node (`memCstrMsg` at -1) has no scope of its own (-2 in a merged
   program). It feeds only a refusal's sentence.
 - `binOpSymDeclared` (`compiler/check_callee.vl`), the pin-deferral gate, asks whether the operator
