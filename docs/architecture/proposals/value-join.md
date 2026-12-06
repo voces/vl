@@ -5,14 +5,18 @@
 **Status:** planned. Built in part: at a banked destination `??` and `if` share
 `compiler/check_fit_rules.vl:litJoinOf`, and `compiler/check_unconsumed.vl:joinLeavesOf` banks it on
 every `if`, `match`, loop and `??` a value reaches; `match` joins by `matchArmsJoin`, and with no
-destination `??` joins by `compiler/check_operators.vl:coalJoinTys`.
+destination `??` joins by `compiler/check_operators.vl:coalJoinTys`. A `??` whose left has an
+inference-hole member joins that member at its pin, through [hole-infer](../hole-infer/README.md)'s
+`HD_COAL` derivation, and its other members by `coalJoinTys` (`coalHoleFaceJoin`); those members
+skip the concrete `??` rule's `f32` adoption and literal-union fit.
 
 **Invariant.** `??`, the value `if` and `match` arms share one covariant join, and a literal checked
 against a union picks its arm by one contextual-typing rule.
 
 ## Prevents by construction
 
-Two branch constructs typing the same arms differently, or a literal widened into the wrong arm.
+Two branch constructs typing the same arms differently, a literal widened into the wrong arm, or a
+`??` result whose null the template decided before the pin.
 
 ## Interface
 
@@ -28,7 +32,8 @@ Two branch constructs typing the same arms differently, or a literal widened int
 ## How it would be built
 
 Parked against L2. It deletes the separate joins `compiler/check_match.vl:matchArmsJoin`,
-`compiler/check_operators.vl:coalJoinTys` and `compiler/check_fit_rules.vl:litJoinOf` (which `??`
+`compiler/check_operators.vl:coalJoinTys` (with the concrete half of `coalHoleFaceJoin`) and
+`compiler/check_fit_rules.vl:litJoinOf` (which `??`
 already shares with `if` at a destination, through `coalLitJoinOf`), and the arm
 choices that widen before testing the discriminant: `compiler/check_union_arm.vl:recArmOf` becomes
 the contextual rule, and `compiler/check_leaf_steps.vl:openFitArmOf` and
