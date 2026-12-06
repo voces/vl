@@ -26,14 +26,18 @@ these are legal, and both print `4` and then `true`:
 
 ```vl
 let x: i64 | boolean = 3
-if x is i64 { print(x + 1)      // reads as i64
-  x = true                      // checked against `i64 | boolean`
-  print(x) }                    // reads as boolean
+if x is i64 {
+  print(x + 1) // reads as i64
+  x = true // checked against `i64 | boolean`
+  print(x)
+} // reads as boolean
 
 let y: i64 | boolean = 3
-while y is i64 { print(y + 1)   // a loop head narrows its body, re-tested every iteration
-  y = true                      // the flip is how a loop over a union terminates
-  print(y) }
+while y is i64 {
+  print(y + 1) // a loop head narrows its body, re-tested every iteration
+  y = true // the flip is how a loop over a union terminates
+  print(y)
+}
 ```
 
 A write of a NON-member is still refused, and the diagnostic names the declared type:
@@ -48,8 +52,8 @@ instead, so the code below reads at the join of what the surviving arms left the
 function demo(c: boolean) {
   let x: i64 | boolean = 3
   if x is i64 {
-    if c { x = true } else { x = false }   // both arms wrote `boolean`
-    if x { print(1) }                      // …so `x` reads as boolean below
+    if c { x = true } else { x = false } // both arms wrote `boolean`
+    if x { print(1) } // …so `x` reads as boolean below
   }
 }
 ```
@@ -115,11 +119,11 @@ function fail(msg: string): never {
 
 function f(x: i64 | IoError): i64 {
   if x is IoError { fail("io") }
-  return x * 2                                      // x is i64 here
+  return x * 2 // x is i64 here
 }
 
 const ok = true
-const n = if ok { 10 } else { fail("no") }   // n: i32 — the `never` arm joins away
+const n = if ok { 10 } else { fail("no") } // n: i32 — the `never` arm joins away
 ```
 
 The one rule (`stmtAlwaysExits`) serves the post-guard narrowing, definite assignment

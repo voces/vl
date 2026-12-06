@@ -47,6 +47,75 @@ behaviour, and it lets `std:date` spell `t + d` and `b - a` and refuse `a + b`. 
 the interaction with compound assignment (`+=`) and with the numeric intrinsics (`abs`, `min`,
 `max`).
 
+### <a id="q19"></a>Q19. What crosses into a `new` type without `as`?
+
+Raised by [types.md §T10.2](types.md#t10-2).
+
+**Today.** A literal written at the delivery is admitted directly, and a record literal counts
+as one. Every other value needs `as`, including a `const` whose type is a literal type.
+The `u8` element rule reads a constant the other way: a constant holding a literal is checked
+as that literal at every read, so the two rules disagree on whether a `const` is its literal.
+
+```vl
+type Meters = new f64
+const m: Meters = 1.0   // a literal at the delivery
+print(m)                // prints 1
+```
+
+```vl
+type Meters = new f64
+const k = 1.0
+const m: Meters = k     // refused: `m`: expected Meters, got 1.0 — `Meters` is a newtype; convert into it with `x as Meters`
+```
+
+**Options.**
+(a) Today's behaviour: only a literal written at the delivery crosses. The meaning of the value
+is chosen where it is written, in view of the brand.
+(b) A value whose type is a literal type of the base, or a union of them, crosses; a record
+still crosses only as a fresh literal, since a shared record would hold two brands at once. This
+is Go's untyped-constant rule, and it carries Go's footgun: `const timeout = 30` meant as seconds
+reaches `sleep(ms: Millis)` with no diagnostic.
+(c) Stricter than today: a numeric literal also needs `as` into a brand, as F#'s units of measure
+need `30.0<ms>`. It catches `sleep(30)`, and makes every brand over a number noisier.
+
+**Recommendation: (a).** A name carries a meaning the checker cannot read, so a literal-typed
+`const` is not as meaning-free as the literal it holds, and branding the `const`
+(`const timeout: Seconds = 30`) puts the brand where the meaning is decided. (c) can be weighed
+with [Q17](#q17), since both decide how much a brand over a number inherits.
+
+### <a id="q20"></a>Q20. A range type, and what `u8` is
+
+Raised by [types.md §T1.3](types.md#t1-3).
+
+**Today.** No type spells a large closed set of numbers. A union of literals is checked but does
+not scale (`0 | 1 | … | 255`). `u8`, `i8`, `u16` and `i16` are storage types only: a literal stored
+to one must fit, `x as u8` is exact-or-fail as every numeric cast is, and an element reads back as
+`i32`. A computed value stored to one silently keeps its low bits, while an `i64` delivered to an
+`i32` is refused. The reason given for the difference is cost: a range check on every store.
+
+```vl
+function put(bs: u8[], v: i32) { bs[0] = v }
+const bs: u8[] = [0]
+put(bs, 300)
+print(bs[0]) // prints 44
+```
+
+**Options.**
+(a) A range type `type Byte = 0..255`: the union of the integer literals it spans, stored as its
+base. Arithmetic on it gives the base type. A value enters by a literal, by `as!`, `as?` or `as`,
+or by narrowing on comparisons (`if x >= 0 && x <= 255`). `u8` becomes the packed storage of
+`0..255`: an element reads back as `0..255`, a store of a value already in range needs no check,
+and any other store is spelled `as! u8` (checked) or `as% u8` (the wrap), as an `i64` into an `i32`
+is. `u8` could then also be a value type, since a value of it is an `i32` in range.
+(b) A range type as in (a), with `u8` unchanged: the storage type that wraps a computed store.
+(c) Today's behaviour: no range type.
+
+**Recommendation: (a), designed before it is built.** It removes the one implicit narrowing in
+the language, and range facts are what make most of the checks static, so a store pays a check
+only where nothing proved the range. The design owes: the narrowing facts (comparisons, `&` with a
+constant, `%` by a constant), the migration of existing computed stores, the cost on hot loops
+measured against today's wrap, and how a range interacts with [Q17](#q17) and [Q19](#q19).
+
 ## <a id="notes"></a>Notes
 
 ### <a id="q16"></a>Q16. Tuple types
@@ -92,3 +161,46 @@ parameter list, so a call's arguments can be stored and applied later; compare T
   (`docs/internals/collections-representation-design.md`, Q8 (b)).
 - List destructuring, which A-destructure (`docs/internals/open-rulings.md`) says the no-tuples
   ruling bounds. Object and parameter destructuring are a separate open question there.
+
+### <a id="q18"></a>Q18. Delivering a value narrowed by `is`
+
+Raised by [narrowing.md §N1.2](narrowing.md#n1-2).
+
+**Status: [on demand].** Not scheduled. This is an owner note, not a ruling and not a question
+put for one: [N1.2](narrowing.md#n1-2) stands, and nothing here changes a rule.
+
+**Today.** A record narrowed by `is` is read at the narrowed type and never delivered as it, so a
+caller spells the copy. The program below is refused at the push, though no write can reach the
+pushed record when `stash` is called with a fresh literal.
+
+```vl
+type A = { x: i32 }
+type B = { x: 1 | 2 }
+const keep: B[] = []
+function stash(a: A) { if a is B { keep.push(a) } } // refused: 'a' is narrowed by `is` only for reading its fields; it is still declared A and a later write may widen it, so it cannot be delivered as B
+```
+
+**The owner's note, 2026-12-06.** Consider accepting this, especially for the simple cases users
+meet first. One shape: infer from `stash`'s body what it needs from `a` ("an `A` that can be
+stored as a `B`"), so callers conform, with no new syntax where `a: A` or an unannotated `a`
+suffices. This likely belongs to a broader type feature beside `readonly`; Flow's `+`/`-`
+variance marks are prior art, with trade-offs not yet weighed.
+
+The soundness question is what other holders of the record do, not whether they exist: after
+the push, a holder at type `A` that writes `x = 7` breaks it, and a holder that only reads, or
+writes values that fit `B`, does not. A tree transform is the common case: a parent holds each
+child, never writes the child's fields, and drops it once every node is converted. So the fact to
+infer is "every write to `x` that can reach this record after the delivery fits `B`", not "nothing
+else holds it". The effects architecture page (`docs/architecture/effects.md`) states this intent, refusing only when a
+later write through the wider type can reach the delivered value, and lacks the write-reachability
+fact. Prior art for what is not wanted: Rust moves and Pony's `iso` demand that nothing else
+holds the value; Pony's `val` and an immutable record, a new spelling beside
+[T4.9](types.md#t4-9)'s `readonly` (not a freeze), demand that nothing writes it at all.
+
+**The owner's second note, 2026-12-06.** The same inference could apply to an annotated
+parameter: a `printAll(xs: string[])` whose body never writes `xs`, and never lets it reach a place
+that does, may accept an `("a" | "b")[]` as if `xs` were `readonly string[]`
+([T4.9](types.md#t4-9)), since nothing can then put a non-member into the caller's list. Both notes
+are one fact about a parameter, inferred from the callee's body: what it writes through the
+value, and where the value escapes to. A callee that later gains a write changes which arguments
+its callers may pass, so the refusal names that write, and hover shows the inferred fact.

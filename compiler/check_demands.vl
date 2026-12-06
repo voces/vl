@@ -27,7 +27,38 @@ import {
 import { openJoinTestNote } from "./check_open_join"
 import { OP_SHIFTFIT } from "./check_leaf_steps"
 import { OP_INTKIND, intKindNote, shiftCountMsg } from "./check_num_lits"
-import { shiftFitWidth, tplUnionRendersTy } from "./check_relate_core"
+import {
+  assignable,
+  binCstrPairRefusal,
+  binOpDefinedFor,
+  bindGenWalk,
+  cnhFill,
+  constrainEmpty,
+  eqLitMemberOk,
+  eqLitNonMember,
+  gnotDeadAtPin,
+  holeBindInstance,
+  holeCallResultAt,
+  holeSetCallRetOf,
+  joinAccNew,
+  joinTysInto,
+  luElemTy,
+  opSelfFnKeyFor,
+  ovPickAmong,
+  sharedUnionFieldTy,
+  shiftFitWidth,
+  substHoleTy,
+  substTyDeep,
+  subtractTy,
+  tErr,
+  tErrCodedData,
+  tErrUnsupported,
+  tplUnionRendersTy,
+  tyTestApart,
+  tyTestNamesMembers,
+  ufcsSelfAccepts,
+  widenLitTy,
+} from "./check_relate_core"
 import {
   BND_ARG,
   BND_BIN,
@@ -108,8 +139,6 @@ import {
   ovCandText,
   ovDeclPlain,
   ovDemangle,
-  ovFnHead,
-  ovHeadCovers,
   ovHeadsOverlap,
   ovInstChainAt,
   ovInstPick,
@@ -484,34 +513,6 @@ import { placeAt, placeIsPath } from "./check_place_ids"
 import { keyHasPrefix, parenPeelIx, placeKeyOf } from "./check_places"
 import { recLitOnlyDeclOf } from "./check_rec_fresh"
 import { recOwnPend, recPend } from "./check_rec_rows"
-import {
-  assignable,
-  binCstrPairRefusal,
-  binOpDefinedFor,
-  bindGenWalk,
-  cnhFill,
-  constrainEmpty,
-  eqLitMemberOk,
-  eqLitNonMember,
-  gnotDeadAtPin,
-  holeBindInstance,
-  holeCallResultAt,
-  holeSetCallRetOf,
-  joinAccNew,
-  joinTysInto,
-  luElemTy,
-  opSelfFnKeyFor,
-  sharedUnionFieldTy,
-  substHoleTy,
-  substTyDeep,
-  subtractTy,
-  tErr,
-  tErrCodedData,
-  tErrUnsupported,
-  tyTestApart,
-  tyTestNamesMembers,
-  widenLitTy,
-} from "./check_relate_core"
 import { QuietRun, RB_MONO, quietRunDrop, quietRunEnd } from "./check_rollback"
 import {
   identBoundFnDeclOf,
@@ -2486,13 +2487,13 @@ export function noteUfcsNotMethod(
 // `checkIndexNode`'s `cannot index non-array …`. The write-only operator case also answers
 // "" rather than borrow that arm's sentence — its diagnostic names a missing declaration,
 // not this receiver, and repeating it at a call site the reader never wrote it at would mislead.
-export function indexFloorMsg(arrTy0: i32) {
+export function indexFloorMsg(arrTy0: i32, site: i32) {
   const arrTy = strLitRecvTy(arrTy0)
   if arrTy < 0 { return "" }
   if admits(arrTy, "index") { return "" }
   if opIdxDeclared() {
-    if opSelfFnKeyFor(OP_INDEX_GET, arrTy) != "" { return "" }
-    if opSelfFnKeyFor(OP_INDEX_SET, arrTy) != "" { return "" }
+    if opSelfFnKeyFor(OP_INDEX_GET, arrTy, site) != "" { return "" }
+    if opSelfFnKeyFor(OP_INDEX_SET, arrTy, site) != "" { return "" }
   }
   const at = tyAt(arrTy)
   if at is TyObj {
@@ -2520,7 +2521,7 @@ export function memCstrMsg(recv: i32, prop: string, site: i32) {
     // A pin reads a union of lists' element as the direct spelling's rewrite does (D16897).
     const pm = luMembersAt(recv)
     if pm.length > 0 && !luPinDeclines(pm) && luElemTy(pm) >= 0 { return "" }
-    return indexFloorMsg(recv)
+    return indexFloorMsg(recv, site)
   }
   if prop == OP_CALL_PIN { return callFloorMsg(recv, site) }
   if prop == OP_CALL_GUARDED_PIN {
@@ -2540,7 +2541,7 @@ export function memCstrMsg(recv: i32, prop: string, site: i32) {
   if keyHasPrefix(prop, MC_NULL_READ_MARK) {
     if !tyAdmitsNull(recv) { return "" }
     const nrProp = prop.slice(MC_NULL_READ_MARK.length, prop.length)
-    if nrProp == OP_INDEX_GET { return indexFloorMsg(recv) }
+    if nrProp == OP_INDEX_GET { return indexFloorMsg(recv, site) }
     return memberFloorMsg(recv, nrProp)
   }
   if keyHasPrefix(prop, MC_METHOD_MARK) {
@@ -3325,14 +3326,14 @@ export function memRule(
       // index node, SET's the assignment node; each constraint carries the right `site`.
       if opIdxDeclared() && !admits(mr, "index") {
         if row.s == OP_INDEX_GET {
-          const gfn = opSelfFnKeyFor(OP_INDEX_GET, mr)
+          const gfn = opSelfFnKeyFor(OP_INDEX_GET, mr, row.site)
           if gfn != "" {
             opSiteBank(row.site, gfn)
           } else {
             // A SET-only receiver has no readable index: the inline arm refuses an annotated
             // one here, so the hole path must too — `indexFloorMsg` answers "" for it (it
             // sees the setter) and would fall silently to the emitter (D1932).
-            const sOnly = opSelfFnKeyFor(OP_INDEX_SET, mr)
+            const sOnly = opSelfFnKeyFor(OP_INDEX_SET, mr, row.site)
             if sOnly != "" {
               tErr(
                 "operator "
@@ -3346,10 +3347,10 @@ export function memRule(
             }
           }
         } else if row.s == OP_INDEX_SET {
-          const sfn = opSelfFnKeyFor(OP_INDEX_SET, mr)
+          const sfn = opSelfFnKeyFor(OP_INDEX_SET, mr, row.site)
           if sfn != "" {
             opSiteBank(row.site, sfn)
-          } else if opSelfFnKeyFor(OP_INDEX_GET, mr) != "" {
+          } else if opSelfFnKeyFor(OP_INDEX_GET, mr, row.site) != "" {
             // A GET operator with no SET: name the missing half, as the inline arm does.
             tErr(
               "no \""
@@ -3928,7 +3929,10 @@ export function binRule(
           }
         }
       } else if !binCstrEqRefused(ci, clt, crt, who, ix) {
-        if (!binOpDefinedFor(row.s, clt, crt) && !asPinMisses(ci, clt)) {
+        if (
+          !binOpDefinedFor(row.s, clt, crt, row.site)
+          && !asPinMisses(ci, clt)
+        ) {
           const refusal = binCstrRefusalText(ci, clt, crt)
           binCstrOpRefusal(ci, refusal, who, ix, hNames, hArgNo, hArgNode)
         } else {
@@ -4360,21 +4364,6 @@ function stdRecvLeafExact(sp: string, ty: i32): boolean {
   return lt >= 0 && assignable(lt, ty)
 }
 
-// Whether `name` is a `self`-function whose declared `self` type accepts `recvTy`, raising no
-// diagnostic — asked only of the type-bound candidate, once the scope's own has stepped aside.
-export function ufcsSelfAccepts(name: string, fnTy: i32, recvTy: i32): boolean {
-  if fnTy < 0 { return false }
-  const ft = tyAt(fnTy)
-  if ft is TyFunc {
-    if ft.fnParamTypes.length < 1 { return false }
-    if !declFirstParamIsSelf(name) { return false }
-    const p0 = ft.fnParamTypes[0]
-    if p0 < 0 { return false }
-    return assignable(recvTy, p0)
-  }
-  return false
-}
-
 // The member-call order on a receiver of `recvTy` at member call `site` (spec E11.6): its field
 // `name` (`MC_RUNG_FIELD`), then 0 when a `self`-function the call reaches admits the receiver,
 // then its built-in method (`MC_RUNG_BUILTIN`). The checker, each instance's pin and the
@@ -4450,29 +4439,7 @@ function selfCandAdmits(decl: i32, recvTy: i32): boolean {
 // candidate would. "" when none does, "*" when several do. One lookup, after the receiver is
 // typed, so the choice never feeds back into the receiver's inference.
 export function ovPickFor(row: i32, recvTy: i32): string {
-  const heads = ovRecvHeads(recvTy)
-  let found = ""
-  for c in ovSetCands[row] {
-    let hit = false
-    for h in heads {
-      if ovHeadCovers(ovFnHead[c] ?? "", h) { hit = true }
-    }
-    if declFirstParamIsSelf(c) && hit {
-      if found != "" { return "*" }
-      found = c
-    }
-  }
-  if found != "" || tyHasHole(recvTy) { return found }
-  for c in ovSetCands[row] {
-    if (
-      declFirstParamIsSelf(c)
-      && ufcsSelfAccepts(c, moduleNameTyOf(c), recvTy)
-    ) {
-      if found != "" { return "*" }
-      found = c
-    }
-  }
-  return found
+  return ovPickAmong(ovSetCands[row], recvTy)
 }
 
 // Records that member call `site` took `pick` at receiver `recvTy`, once per (site, receiver).

@@ -42,9 +42,8 @@ const libRead = (key: string): string | undefined =>
 const typesAt = async (
   src: string,
   r: (k: string) => string | undefined,
-  line: number,
 ): Promise<ExtTypeName[]> =>
-  await loadWasmChecker(SEED, () => {})!.typeNamesAt(src, "/tmp/main.vl", r, line, 0);
+  await loadWasmChecker(SEED, () => {})!.typeNamesAt(src, "/tmp/main.vl", r);
 
 const one = (ts: ExtTypeName[], name: string): ExtTypeName => {
   const t = ts.find((x) => x.name === name);
@@ -65,7 +64,7 @@ const LOCAL = [
 ].join("\n");
 
 test("type completion: a struct type and an alias are both offered, each with its own doc", { skip: ignore }, async () => {
-  const ts = await typesAt(LOCAL, noSiblings, 6);
+  const ts = await typesAt(LOCAL, noSiblings);
   const pt = one(ts, "Pt");
   if (pt.detail !== "{x: i32, y: i32}") throw new Error(`Pt detail: ${JSON.stringify(pt.detail)}`);
   if (pt.doc !== "A local point.") throw new Error(`Pt doc: ${JSON.stringify(pt.doc)}`);
@@ -88,7 +87,7 @@ test("type completion: an imported type carries its doc and no rendered body", {
     "print(q.lx)",
     "",
   ].join("\n");
-  const ts = await typesAt(src, libRead, 5);
+  const ts = await typesAt(src, libRead);
   const lib = one(ts, "LibPt");
   if (lib.doc !== "A point from the library.") throw new Error(`LibPt doc: ${JSON.stringify(lib.doc)}`);
   if (lib.detail !== "") throw new Error(`LibPt detail should be empty: ${JSON.stringify(lib.detail)}`);
@@ -110,7 +109,7 @@ test("type completion: a block-local type is not offered; its top-level sibling 
     "print(f())",
     "",
   ].join("\n");
-  const ts = await typesAt(src, noSiblings, 8);
+  const ts = await typesAt(src, noSiblings);
   if (ts.some((t) => t.name === "Inner")) throw new Error("a block-local type was offered");
   if (one(ts, "Outer").doc !== "Top level.") throw new Error("the top-level sibling was lost");
 });
@@ -128,10 +127,10 @@ test("type completion: an `import` does not silence the docs (D1863)", { skip: i
   ];
   const solo = ["", ...body].join("\n");
   const importing = ['import { mk } from "./lib"', ...body].join("\n");
-  const docOf = async (src: string, r: (k: string) => string | undefined, line: number) =>
-    one(await typesAt(src, r, line), "Pt").doc;
-  const a = await docOf(solo, noSiblings, 5);
-  const b = await docOf(importing, libRead, 5);
+  const docOf = async (src: string, r: (k: string) => string | undefined) =>
+    one(await typesAt(src, r), "Pt").doc;
+  const a = await docOf(solo, noSiblings);
+  const b = await docOf(importing, libRead);
   if (a !== "A local point.") throw new Error(`the single-module control: ${JSON.stringify(a)}`);
   if (b !== a) throw new Error(`with an import ${JSON.stringify(b)} != without ${JSON.stringify(a)}`);
 });
@@ -142,7 +141,7 @@ test("type completion: an `import` does not silence the docs (D1863)", { skip: i
 // not added beside it.
 test("type completion: a name that is both a value and a type yields ONE item", { skip: ignore }, async () => {
   const src = ["type Thing = { v: i32 }", "const Thing = 7", "print(Thing)", ""].join("\n");
-  const ts = await typesAt(src, noSiblings, 3);
+  const ts = await typesAt(src, noSiblings);
   if (!ts.some((t) => t.name === "Thing")) throw new Error("the query should still report it");
   // The host's rule: `taken` is the set of names a value already offered.
   const dropped = typeCompletionsFromWasm(ts, (n) => n === "Thing");

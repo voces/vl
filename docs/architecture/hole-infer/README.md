@@ -20,7 +20,11 @@ of its holes.
 2. **Body check, once.** Each operation on a hole appends a **bound** to its owner's interface
    instead of judging the hole: a row read or write, a call through it (an arrow bound per call
    shape), a container demand, an operator, a lower bound from a write, a narrowing, a deferred
-   member resolution, a nested generic instantiation. Bounds keep body order, which is the order
+   member resolution, a nested generic instantiation. A type parameter, written or a hole, handed to
+   a bounded parameter of another generic carries that bound the same way: the nested call is
+   re-checked at each instance (`compiler/check_calls.vl:checkBoundsAtCall`), and only a parameter
+   with a written bound of its own is judged against it at the declaration ([types.md
+   §T9.7](../../spec/types.md#t9-7)). Bounds keep body order, which is the order
    the solver replays them in. A derived hole (a field, element, return or operand read off another
    hole) records its derivation, so a later pin can re-base it on the hole it came from.
 3. **Return inference.** An un-annotated return is inferred from the body's returns once the body is
@@ -98,6 +102,9 @@ still answer part of a hole's type.
   itself); a hole should carry a type index (a `TyHole`).
 - Un-annotated locals, fields, module bindings and open `[]` or `Map()` elements are not in the
   scheme: the first destination wins and the answer can depend on declaration order.
+- A written generic taken as a function value, whose body hands its type parameter to another
+  generic, has that nested call checked at the unbound default `i32` rather than at the value's
+  delivered type.
 - Function-holding places (slots, fields, re-pointed bindings, captured cells) are judged
   position by position, with no check-time class joining them by moves.
 
