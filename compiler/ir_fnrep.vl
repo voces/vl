@@ -22,6 +22,8 @@ import {
   pcPteeSet,
 } from "./place_class"
 import {
+  fnrepLocalSet,
+  fnrepLocalsClear,
   fnrepParamSet,
   fnrepParamsClear,
   fnrepResultSet,
@@ -239,7 +241,7 @@ import { emitFailAt } from "./emit_bytes"
 import { gckDrop } from "./emit_nullable_rets"
 import { structRowOfRecordTy } from "./emit_shape_rows"
 import { irTyOpen } from "./ir_verify"
-import { envSlotShift, readRepMemoAdvance } from "./emit_classify"
+import { envSlotShift, localIndexOf, readRepMemoAdvance } from "./emit_classify"
 import { bundleSigsOfParam } from "./emit_bundle"
 import {
   emitRootIx,
@@ -587,6 +589,7 @@ export function irFnrepReset() {
   dcByCalleeBuilt = false
   fnrepResultsClear()
   fnrepParamsClear()
+  fnrepLocalsClear()
   unitArity = Map()
   dvDecl = []
   dvPlace = []
@@ -3094,6 +3097,7 @@ export function irFnrepRetype(): i32 {
   flipUnits = []
   fnrepResultsClear()
   fnrepParamsClear()
+  fnrepLocalsClear()
   decRetypedResult = 0
   decHeldResultMaker = 0
   decHeldResultDeclinedCaller = 0
@@ -3206,6 +3210,24 @@ export function irFnrepRetype(): i32 {
       nodeOwner[ns0[j0]] = r0
       j0 = j0 + 2
     }
+  }
+  // A decided-local entry is keyed by its unit and its node's source (`fnrepLocalSet`), so two
+  // copies of one source in one unit share it; their classes are held unless they are one.
+  const letKeyOwner: {[i64]: i32} = Map()
+  let lq = 0
+  while lq < placeKind.length {
+    const lu = if lq < placeUnit.length { placeUnit[lq] } else { -2 }
+    if lu >= 0 && elabKeyAtPos(lu) >= 0 && keyedLetNode(lq) {
+      const lk = keyNN("l", lu, srcNodeOf(placeNodeOf(lq)))
+      const lo = letKeyOwner[lk] ?? -1
+      const lr = find(lq)
+      if lo >= 0 && lo != lr {
+        sharedNode[lo] = true
+        sharedNode[lr] = true
+      }
+      letKeyOwner[lk] = lr
+    }
+    lq = lq + 1
   }
   // A value call's arms are keyed by its source node (`flipCallKey`), so a unit's build and its
   // rebuild from another copy of the template agree; two calls of one unit copied from one source
@@ -3334,6 +3356,9 @@ export function irFnrepRetype(): i32 {
       if u >= 0 && elabKeyAtPos(u) >= 0 {
         keyed = true
         if !keyedServed(ps, u, q) { keyedLocal = true }
+        // A field class's containers are re-typed through the template's nodes, which the
+        // decided-local table does not reach.
+        if keyedLetServed(ps, u, q) && fieldClass(ps) { keyedLocal = true }
         // A caller legacy emits delivers an argument at the parameter's node, not the table.
         if placeKind[q] == "p" {
           for cu in callers[u] ?? [] {
@@ -3691,6 +3716,17 @@ export function irFnrepRetype(): i32 {
           if s >= 0 { 1 } else { 0 },
         )
       }
+      // So is a `let`: the builder reads its decided storage by its source declaration.
+      const lt = if placeKind[q] == "v" && keyedU { keyedLetTy(q) } else { -1 }
+      if lt >= 0 {
+        parQ.push(q)
+        fnrepLocalSet(
+          u,
+          srcNodeOf(placeNodeOf(q)),
+          if s >= 0 { elabFnSetTyMint(lt, sorted) } else { untaggedCopy(lt) },
+          if s >= 0 { 1 } else { 0 },
+        )
+      }
     }
     let ru = 0
     while ru < resU.length {
@@ -3732,14 +3768,7 @@ export function irFnrepRetype(): i32 {
     const readers = !rowless && readersAgree(nodes, s)
     if rowless || !readers || !resultsAgree(resU, s) {
       for u0 in resU { fnrepResultSet(u0, -1, -1) }
-      for q0 in parQ {
-        fnrepParamSet(
-          placeUnit[q0],
-          (placeParSlot[q0] ?? -1) - envSlotShift(fnStmts[placeUnit[q0]]),
-          -1,
-          -1,
-        )
-      }
+      keyedTablesClear(parQ)
       undoRetype(nodes, olds, recN, recOlds, s, leaves, prior)
       undone = undone + 1
       if rowless {
@@ -3812,14 +3841,7 @@ export function irFnrepRetype(): i32 {
       decRetyped = decRetyped - 1
       if rtRecN[k2].length > 0 { decRetypedRecord = decRetypedRecord - 1 }
       for u1 in rtResU[k2] { fnrepResultSet(u1, -1, -1) }
-      for q1 in rtParQ[k2] {
-        fnrepParamSet(
-          placeUnit[q1],
-          (placeParSlot[q1] ?? -1) - envSlotShift(fnStmts[placeUnit[q1]]),
-          -1,
-          -1,
-        )
-      }
+      keyedTablesClear(rtParQ[k2])
       decRetypedResult = decRetypedResult - rtResU[k2].length
       decHeldContainer = decHeldContainer + 1
       decWhy[rtRoot[k2]] = "held-container"
@@ -4392,17 +4414,96 @@ function keyedServed(ps: i32[], u: i32, q: i32): boolean {
   }
   const n = placeNodeOf(q)
   if k != "v" || n < 0 || u < 0 || u >= fnStmts.length { return false }
+  if keyedLetServed(ps, u, q) { return true }
+  const rd = if nodeAt(n) is Ident { identDeclOf(n) } else { -1 }
   for p2 in ps {
     if placeKind[p2] != "p" || placeUnit[p2] != u || keyedParTy(ps, u, p2) < 0 {
       continue
     }
     const fd = nodeAt(fnStmts[u])
     const i = (placeParSlot[p2] ?? -1) - envSlotShift(fnStmts[u])
-    if fd is FuncDecl && srcNodeOf(fd.fnParams[i]) == srcNodeOf(n) {
+    if fd is FuncDecl
+      && (srcNodeOf(fd.fnParams[i]) == srcNodeOf(n)
+        || rd >= 0 && srcNodeOf(fd.fnParams[i]) == srcNodeOf(rd)) {
       return true
     }
   }
   return false
+}
+
+// Clears the decided-table entries places `qs` wrote: a parameter's (`fnrepParamSet`) or a `let`'s
+// (`fnrepLocalSet`).
+function keyedTablesClear(qs: i32[]) {
+  for q in qs {
+    const u = placeUnit[q]
+    if placeKind[q] == "p" {
+      fnrepParamSet(
+        u,
+        (placeParSlot[q] ?? -1) - envSlotShift(fnStmts[u]),
+        -1,
+        -1,
+      )
+    } else {
+      fnrepLocalSet(u, srcNodeOf(placeNodeOf(q)), -1, -1)
+    }
+  }
+  return 0
+}
+
+// Whether places `ps` hold a record field.
+function fieldClass(ps: i32[]): boolean {
+  for q in ps {
+    if placeKind[q] == "f" { return true }
+  }
+  return false
+}
+
+// Whether value place `q` of keyed unit `u` is a `let` the decided-local table records, or a read of
+// one: the builder types a read by the binding it reads.
+function keyedLetServed(ps: i32[], u: i32, q: i32): boolean {
+  if placeKind[q] != "v" { return false }
+  if keyedLetTy(q) >= 0 { return true }
+  const n = placeNodeOf(q)
+  const rd = if n >= 0 && nodeAt(n) is Ident { identDeclOf(n) } else { -1 }
+  return rd >= 0 && nodeAt(rd) is LetDecl && keyedLetPlaced(ps, u, rd)
+}
+
+// Whether `let` `d` of keyed unit `u` has a place among `ps` that the decided-local table records.
+function keyedLetPlaced(ps: i32[], u: i32, d: i32): boolean {
+  for q in ps {
+    if placeKind[q] == "v"
+      && placeUnit[q] == u
+      && srcNodeOf(placeNodeOf(q)) == srcNodeOf(d) {
+      if keyedLetTy(q) >= 0 { return true }
+    }
+  }
+  return false
+}
+
+// Whether value place `q`'s node is one the builder keys the decided-local table by: a `let`, a
+// lambda, or a named function read as a value (`ir_build.vl:decidedLetReadTy`).
+function keyedLetNode(q: i32): boolean {
+  const n = placeNodeOf(q)
+  const nd = if n >= 0 { nodeAt(n) } else { null }
+  const d = if nd is Ident { identDeclOf(n) } else { -1 }
+  return nd is LetDecl || nd is FuncDecl || d >= 0 && nodeAt(d) is FuncDecl
+}
+
+// The closed function type a keyed unit's value place `q` holds, which the decided-local table
+// records by its node's source (`fnrepLocalSet`), or -1: its node is a `let`, a lambda, or a named
+// function read as a value; any other node, or an open type, is not recorded.
+function keyedLetTy(q: i32): i32 {
+  if !keyedLetNode(q) { return -1 }
+  const n = placeNodeOf(q)
+  const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
+  const fx = if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 }
+  // A name its frame resolves to a local slot reads that local, whatever declaration it shadows.
+  if n >= 0 && nodeAt(n) is Ident && localIndexOf(fx, n) >= 0 { return -1 }
+  const t = if q < placeTy.length { placeTy[q] } else { -1 }
+  if t < 0 || t >= T.tys.length || !(tyAt(t) is TyFunc) || irTyOpen(t) {
+    return -1
+  }
+  return t
 }
 
 function retypeNodes(ps: i32[]): i32[] {
@@ -4413,6 +4514,8 @@ function retypeNodes(ps: i32[]): i32[] {
     const n = placeNodeOf(q)
     if n < 0 { return [] }
     const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
+    // A keyed `let` and its reads are typed at the decided-local table, not by a node.
+    if u >= 0 && elabKeyAtPos(u) >= 0 && keyedLetServed(ps, u, q) { continue }
     const fx = if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 }
     const mine: i32[] = [n]
     const nd = nodeAt(n)
