@@ -154,7 +154,11 @@ import {
 import { symMem } from "./check_sym_occ"
 import { tpBoundOfName } from "./check_tp_bound"
 import { mapKeyTySupported } from "./check_ty_rep"
-import { holeMemberTy, nonNullNarrowTy } from "./check_type_shape"
+import {
+  holeFieldReadTy,
+  holeMemberTy,
+  nonNullNarrowTy,
+} from "./check_type_shape"
 import {
   T,
   TY_ERR,
@@ -553,8 +557,7 @@ function checkMemberHoleTy(n: Member, ix: i32, ot0: TyVar, objTy0: i32): i32 {
       // `.length` is the i32 length an array/string/map exposes — treat it as that (not a
       // struct field), so a collection-shaped hole infers without growing a bogus `{length}` shape.
       const fTy = holeMemberTy(objTy, ot.tvName, n.memProp)
-      const rTy = narrowedReadTy(objTy0, objTy, n.memProp, fTy)
-      return symMem(ix, rTy)
+      return symMem(ix, narrowedReadTy(objTy0, ot0, objTy, n.memProp, fTy))
     }
   }
   // An unbounded `<T>` is an entirely open hole: the member read derives its type as the
@@ -562,17 +565,24 @@ function checkMemberHoleTy(n: Member, ix: i32, ot0: TyVar, objTy0: i32): i32 {
   if tpBoundOfName(ot.tvName) < 0 {
     noteMemCstr(objTy, n.memProp, ix, true)
     const tpFld = mkDerivedHole(HD_FLD, n.memProp, -1, -1, objTy)
-    if tpFld >= 0 { return symMem(ix, narrowedReadTy(objTy0, objTy, n.memProp, tpFld)) }
+    if tpFld >= 0 {
+      return symMem(ix, narrowedReadTy(objTy0, ot0, objTy, n.memProp, tpFld))
+    }
   }
   return -1
 }
 
-// The type of field `prop` read off hole `recv`, whose demand went to `base`: the field `fTy` of
-// `base`, or, where `recv` is an `is` remainder of it, the field of that remainder, so every pin
-// reads the field at the members its own test leaves.
-function narrowedReadTy(recv: i32, base: i32, prop: string, fTy: i32): i32 {
+// The type of field `prop` read off hole `recv`, whose demand went to `base` and typed `fTy`
+// there: the read's own type where `recv` is a record `is` remainder (`holeFieldReadTy`).
+function narrowedReadTy(
+  recv: i32,
+  rv: TyVar,
+  base: i32,
+  prop: string,
+  fTy: i32,
+): i32 {
   if recv == base || fTy < 0 || fTy == TY_ERR { return fTy }
-  const r = mkDerivedHole(HD_FLD, prop, -1, -1, recv)
+  const r = holeFieldReadTy(recv, rv, prop)
   return if r >= 0 { r } else { fTy }
 }
 // `?.prop` off an inference hole or an unbounded type parameter `baseTy`: the read is re-asked
