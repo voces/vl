@@ -123,10 +123,47 @@ Every `tests/*_test.ts` is `Deno.test`. A file goes where its subject is:
 
 ### J3 — build/dev scripts
 `gen-std` and `scripts/oracle/` are done (`scripts/gen-std.vl`; the oracle runs under Node 22's type
-stripping). `build-binary`, `smoke-binary`, `perf*` and `checker-parity-sweep` are gone, and
-`native-golden-check` was retired as redundant with the native fixpoint. What is left is the
-`scripts/**/*.ts` that a gate or test runs, and the dev-only ones nothing references, which are
-deleted when found: `scripts/deno-census.vl` counts the `.ts` that still call `Deno.`.
+stripping). What still runs on Deno, and where each goes (the DENO-RUNTIME lane's plan,
+2026-12-05, on the coordinator's brief: VL where VL can run it, else Node, else delete). A script is VL when it only reads files and spawns processes; it is Node
+when it must embed a wasm module and read its exports or globals, which std cannot (J2's named gap);
+it is deleted when nothing runs it and `vl` already does its job. Node means Node 24, the one
+version CI pins: on Node 22 (V8 12.4) the seed's output varied between identical runs under load,
+and both of V8's single tiers and Node 24 did not (#12050).
+
+| Script | Runs it | Destination |
+|---|---|---|
+| `bench/v8-run.ts` | `bench/run.sh` (V8←VL columns), `bench/frame-probe/run.sh` | delete: `vl run --engine=node`; `--no-liftoff` through a `$VL_NODE` wrapper |
+| `scripts/alloc-census.ts` program and `--wasm` modes | `bench-fuel.vl` (the `bench fuel` row) | VL: `alloc-census.vl` appends a print of the `__ac_*` counts to `_start`, and `vl run` runs the result |
+| `scripts/alloc-census.ts --self` | `self-compile-time.sh` (CI L2 tripwire) | Node (drives a seed, which has no print import, and reads its globals) |
+| `scripts/shared-instance-diff.ts` | `sweep.yml` | Node (one shared seed instance) |
+| `scripts/fn-coverage.ts` | by hand | Node (embeds a `--log-execution` seed) |
+| `scripts/pin-guard-census.ts`, `probe-rollback-census.ts` | by hand | Node (call the seed's `*Arm` exports) |
+| `bench/run.sh`'s JS column, `bench/vs-rust/bench.ts` | by hand | Node |
+| `scripts/perf/per-file-time.sh` | by hand, over `deno test` files | delete with the last native Deno suite |
+
+`scripts/kill-matrix/report.ts` already runs on Node; it reads `deno test` junit, so it learns `vl
+test`'s output when the gate's Deno rows go (below). A Node port is mechanical (`Deno.*` to `node:fs`
+and `node:child_process`) and keeps the script's output byte for byte; its PR says so.
+
+### Typecheck and lint
+`deno check` moves to `tsc --noEmit` (the pinned devDependency, J1's ruling) over two
+`tsconfig.json`s: the root (compiler leaves, `scripts/oracle`, the Node scripts, `tests/node`,
+playground, tools, bench) and `lsp/`, which differs in `lib` (`node`, `dom`, `es2022`, today in
+`lsp/deno.json`); both resolve packages from the root `node_modules`. The configs set
+`allowImportingTsExtensions` and `erasableSyntaxOnly` to match Node's type stripping, and
+`@types/node` moves to Node 24's. Replaced: the gate's `lsp typecheck` and `lsp lint` rows and CI's
+`deno check compiler/*.ts`, lsp check and lsp lint steps, by one `tsc` row and one CI step.
+
+This adds checking: today only `compiler/*.ts` and `lsp/` are type-checked (every suite runs
+`--no-check`), so the first `tsc` PR fixes or excludes, by name, what reds. Files that still call
+`Deno.` (the `tests/*_test.ts`, `tests/support/`, unported scripts) are excluded, and the root `deno
+lint` row stays over them until J6, so nothing stops being linted before its file leaves Deno.
+
+What stops being checked when `deno lint` goes: `noUnusedLocals`, `noUnusedParameters` and
+`noFallthroughCasesInSwitch` take over `no-unused-vars` and `no-fallthrough`; the rest of the
+recommended set (`no-empty`, `no-constant-condition`, `no-self-assign`, `no-unsafe-finally`,
+`ban-ts-comment`, `prefer-const`, `require-await`, `no-explicit-any`, …) is dropped; `no-import-prefix`
+and `no-unversioned-import` mean something only under Deno's resolver.
 
 ### J4 — bundling — DONE
 `npm run lsp:build` and `npm run playground:build` / `playground:verify` run esbuild on Node, pinned
@@ -137,33 +174,34 @@ The `deno compile` binary is retired. Distribution is the native Rust `vl` host 
 seed embedded (`scripts/build-binary.sh`), one self-contained file per target (`release.yml`).
 
 ### J6 — final teardown (last)
-Once J0–J5 land:
-- Delete `deno.json` + `deno.lock`.
-- `ci.yml` / `pages.yml` / the other workflows: drop `denoland/setup-deno` and the `~/.cache/deno`
-  cache steps; the brain runs under wasmtime (`ci-native` already provisions it), JS tooling under
-  Node.
-- Rewrite the AGENTS.md command list off `deno task *` (→ `vl test`, `npm run …`, native `vl`).
-- Drop the dual-runtime constraint in AGENTS.md ("no unguarded `Deno`/`process` globals").
+After PORT-TESTS empties `tests/*_test.ts` (J2), each gate row that runs `deno test` (`deno task
+test`, `ci-native`, `scaling shape`, `inventory refs`, `conflict markers`; CI's shards, `ci-engine`
+and `publish-seed`'s corpus step) is deleted with its last file: that file's `vl test` root already
+checks it. Then:
+- delete `deno.json`, `deno.lock`, `lsp/deno.json`, `lsp/deno.lock` and `.dvmrc`;
+- drop `denoland/setup-deno` and the `~/.cache/deno` steps from every workflow;
+- delete the root `deno lint` row, `ci-proof.sh`'s `"deno lint"` and `gate.sh`'s Deno cost
+  entries, and the docs-checks `deno test` step;
+- point the tools that copy, match or name Deno files (`registration-census.vl`,
+  `self-compile-time.sh`, `tool-index.vl`, `ci-needs.sh`, `kill-matrix/run.sh`'s `deno test` awk,
+  `tests/vl-scripts/ts-allowlist.txt`) at what replaced them, and delete `scripts/deno-census.vl`;
+- delete the stale `deno check` and `deno-lint-ignore` comments in `lsp/` and `playground/`;
+- rewrite AGENTS.md's command list and drop its dual-runtime constraint.
+`vl run --engine=deno` and the project-root rule's `deno.json` marker are the product's and stay.
 
 ---
 
 ## Sequence & dependencies
 
 ```
-J4 (bundling)            ── DONE ──────────────────────────────┐
-J0 (TS-oracle brain)     ── rides the TS-host kill ────────────┤
-J1 (V8 executor)         ── finishes with F-tiers ─────────────┤
-J2 behavioral corpus     ── needs `vl test` (ROADMAP Next) ────┤
-J3 load-bearing scripts  ── after the corpus moves ────────────┤
-J2 TS-infra tests        ── onto `node --test` ────────────────┤
-J5 distribution          ── folds into H-M2 (Track H) ─────────┤
-J6 teardown              ── delete deno.json, strip CI ────────┘  (last)
+J4 bundling, J5 distribution, J0, J1        ── DONE
+J3 scripts                                  ── unblocked: deletes, then VL, then Node ports
+typecheck and lint                          ── unblocked: tsc rows replace deno check/lint
+J2 tests                                    ── PORT-TESTS lane
+J6 teardown                                 ── after J2 and J3; deno.json goes last
 ```
 
-**Hard dependencies:** J2-behavioral ⟶ `vl test`; J5 ⟶ H-M2 (the WASI driver). Everything else is
-unblocked — J4 especially can land immediately.
+The order is one PR per group: the deletes; `render-parse-origins` to VL; `alloc-census` to Node;
+the other Node scripts; the `tsc` rows (with Deno files excluded); then J6.
 
-**Forcing functions already in place:** the NATIVE-ONLY standing policy (new features never grow a
-TS twin) keeps pushing weight onto the native/wasmtime path; `ci-native` already proves the brain
-runs deno-free. Track J is mostly *removal bookkeeping behind fronts already moving* plus the two
-genuinely new pieces: the `node --test` cutover (J2/J3) and the bundling swap (J4).
+**Hard dependency:** J6 waits on J2 (PORT-TESTS) and on every J3 row; everything else is unblocked.

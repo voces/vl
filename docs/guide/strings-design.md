@@ -473,11 +473,11 @@ lookup-table slice as a workaround for the one it could not find, so they are na
 beside the reading direction:
 
 ```vl
-print(fromCodePoint(72))        // "H"        — ONE code point
-print(fromCodePoint(0x1F600))   // "😀"
+print(fromCodePoint(72)) // "H"        — ONE code point
+print(fromCodePoint(0x1F600)) // "😀"
 const cps = [72, 105]
-print(fromCodePoints(cps))      // "Hi"       — a whole i32[], one bulk encode
-print(fromCodePoints([72, 105]))  // "Hi"     — any i32[] expression, not just a name
+print(fromCodePoints(cps)) // "Hi"       — a whole i32[], one bulk encode
+print(fromCodePoints([72, 105])) // "Hi"     — any i32[] expression, not just a name
 ```
 
 - **`fromCodePoint(cp)` is the single-code-point form**, and it takes an expression: a

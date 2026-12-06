@@ -22,8 +22,8 @@ print("end")
 token cannot continue the statement before it ([lexical.md §L4.1](lexical.md#l4-1)). Any expression may stand as a
 statement, and its value is discarded.
 
-```vl layout
-const a = 1; const b = 2; print(a + b)   // prints 3
+```vl
+const a = 1; const b = 2; print(a + b) // prints 3
 ```
 
 <a id="s1-3"></a>**S1.3** `return` is valid only inside a function. At the top level, directly or inside a
@@ -93,7 +93,7 @@ function g(xs: f64[]): i32 { return xs.length }
 function h(xs: i32[]): i32 { return xs.length }
 const xs = []
 print(g(xs))
-print(h(xs))   // refused: argument 1: expected i32[], got f64[]
+print(h(xs)) // refused: argument 1: expected i32[], got f64[]
 ```
 
 > Status: such a binding takes the type of its first write or delivery: `xs.push(1)` before
@@ -254,16 +254,18 @@ function outer(f: i32): i32 {
 `{}` as a statement is refused, since it does nothing. Where a value is expected, `{}` is
 an empty block, and the empty record is written `({})`.
 
-```vl layout
+```vl
 function f() {
-  { print(1) }
+  {
+    print(1)
+  }
 }
-f()   // prints 1
+f() // prints 1
 ```
 
 ```vl
 function f() {
-  {}   // refused: an empty block does nothing; remove it
+  {} // refused: an empty block does nothing; remove it
   print(1)
 }
 ```
@@ -288,9 +290,9 @@ first token is a name followed by `:` or `,` hold an object. In an `if` or `matc
 truthiness. Braces are required around every body. `else { … }` and `else if` follow the
 closing brace, on the same line or the next.
 
-```vl layout
+```vl
 const n = 2
-if n == 1 { print("a") } else if n == 2 { print("b") } else { print("c") }   // prints b
+if n == 1 { print("a") } else if n == 2 { print("b") } else { print("c") } // prints b
 ```
 
 ```vl
@@ -298,7 +300,7 @@ if 1 { print(1) } // refused: if-condition: expected boolean, got 1
 ```
 
 ```vl
-if false { print(1) } else print(2)   // refused: an `else` body requires braces: `else { … }`
+if false { print(1) } else print(2) // refused: an `else` body requires braces: `else { … }`
 ```
 
 > Why: Braces are the one body spelling, so the rule a reader learns from `if c print(1)` being
@@ -321,10 +323,10 @@ print(n) // prints 3
 before `b`. `step s` sets the increment, which may be negative. The bounds and the step
 are `i32`, and each is evaluated once, before the first iteration.
 
-```vl layout
-for i in 0 until 3 { print(i) }          // prints 0, 1, 2
-for i in 0 to 6 step 2 { print(i) }      // prints 0, 2, 4, 6
-for i in 3 to 0 step -1 { print(i) }     // prints 3, 2, 1, 0
+```vl
+for i in 0 until 3 { print(i) } // prints 0, 1, 2
+for i in 0 to 6 step 2 { print(i) } // prints 0, 2, 4, 6
+for i in 3 to 0 step -1 { print(i) } // prints 3, 2, 1, 0
 ```
 
 ```vl
@@ -383,8 +385,8 @@ for i in 0 to 5 {
 `for x, i in xs` also binds the element's index. `xs` is evaluated once. The length is
 read at every step, so an element pushed during the walk is visited.
 
-```vl layout
-for x, i in [10, 20] { print(x + i) }   // prints 10, 21
+```vl
+for x, i in [10, 20] { print(x + i) } // prints 10, 21
 ```
 
 The element variable may be assigned. The assignment does not write the list.
@@ -447,8 +449,8 @@ print(m.length) // prints 2
 <a id="s5-7"></a>**S5.7** `for c in s` over a `string` walks its code points, each an `i32`. `s.codePoints()`
 is the same walk kept as a list.
 
-```vl layout
-for c in "ab" { print(c) }   // prints 97, 98
+```vl
+for c in "ab" { print(c) } // prints 97, 98
 ```
 
 ```vl
@@ -495,7 +497,7 @@ while i < 6 {
 ```
 
 ```vl
-function f() { break }   // refused: `break` is not inside a loop or labelled block of this function
+function f() { break } // refused: `break` is not inside a loop or labelled block of this function
 ```
 
 <a id="s6-2"></a>**S6.2** A label `@name` stands before a `while`, a `for` or a `{` on the same line. The
@@ -531,7 +533,7 @@ print("c")
 ```vl
 for i in 0 to 3 {
   @B {
-    if i == 1 { break }   // refused: inside labelled block `@B`: write `break @B` to leave the block, or label the loop and write `break @L`
+    if i == 1 { break } // refused: inside labelled block `@B`: write `break @B` to leave the block, or label the loop and write `break @L`
   }
 }
 ```
@@ -598,14 +600,14 @@ print(v) // prints 5
 fallthrough. Arms are separated by a comma or a newline. An arm's body is an expression or
 a block. `s` is evaluated once.
 
-```vl layout
+```vl
 let n = 0
 function next(): i32 { n += 1; return n }
 match next() {
-  1 => print("one"),
-  _ => print("other"),
+  1 => print("one")
+  _ => print("other")
 }
-print(n)   // prints one, 1
+print(n) // prints one, 1
 ```
 
 <a id="s7-2"></a>**S7.2** The scrutinee is a union, an integer, a string or a `boolean` ([types.md §T3.2](types.md#t3-2)). A
@@ -613,15 +615,15 @@ float scrutinee is refused. Over an integer or a string the patterns are literal
 value (a string byte for byte), and a `_` arm is required: the set of values is open. A
 literal named twice is an error.
 
-```vl layout
+```vl
 function f(s: string): i32 {
   return match s {
-    "a" => 1,
-    "b" | "c" => 2,
-    _ => 0,
+    "a" => 1
+    "b" | "c" => 2
+    _ => 0
   }
 }
-print(f("c"))   // prints 2
+print(f("c")) // prints 2
 ```
 
 ```vl
@@ -643,21 +645,21 @@ function f(b: boolean): i32 {
     false => 0,
   }
 }
-print(f(true))   // prints 1
+print(f(true)) // prints 1
 ```
 
 <a id="s7-3"></a>**S7.3** Over a literal union the patterns are its literals. `p | q` matches either. A
 `match` over a closed set must cover every member, or have a `_` arm.
 
-```vl layout
+```vl
 type K = "a" | "b" | "c"
 function f(k: K): i32 {
   return match k {
-    "a" => 1,
-    "b" | "c" => 2,
+    "a" => 1
+    "b" | "c" => 2
   }
 }
-print(f("c"))   // prints 2
+print(f("c")) // prints 2
 ```
 
 ```vl
@@ -674,43 +676,43 @@ function f(k: K): i32 {
 scrutinee. In an arm, the scrutinee is narrowed to the arm's type. `T{a, b: c}` reads
 fields into arm-local constants: `a` binds field `a`, and `c` binds field `b`.
 
-```vl layout
+```vl
 type Move = { kind: "m", x: i32, y: i32 }
 type Quit = { kind: "q" }
 type Cmd = Move | Quit
 function f(c: Cmd): i32 {
   return match c {
-    Move{x, y: b} => x + b,
-    Quit => 0,
+    Move{x, y: b} => x + b
+    Quit => 0
   }
 }
-print(f({ kind: "m", x: 2, y: 5 }))   // prints 7
+print(f({ kind: "m", x: 2, y: 5 })) // prints 7
 ```
 
-```vl layout
+```vl
 function f(x: i32 | null): i32 {
   return match x {
-    null => 0,
-    i32 => x + 1,
+    null => 0
+    i32 => x + 1
   }
 }
-print(f(4))   // prints 5
+print(f(4)) // prints 5
 ```
 
 <a id="s7-5"></a>**S7.5** Over an `i32` or `i64` scrutinee the patterns are integer literals of its type,
 negative ones included, and the `_` arm is required. `0x10` and `16` are the same pattern.
 
-```vl layout
+```vl
 function f(n: i32): string {
   return match n {
-    0x10 => "sixteen",
-    1 | 2 => "small",
-    -1 => "neg",
-    _ => "other",
+    0x10 => "sixteen"
+    1 | 2 => "small"
+    -1 => "neg"
+    _ => "other"
   }
 }
-print(f(16))   // prints sixteen
-print(f(-1))   // prints neg
+print(f(16)) // prints sixteen
+print(f(-1)) // prints neg
 ```
 
 ```vl
@@ -728,17 +730,17 @@ function f(n: i32): i32 {
 <a id="s7-6"></a>**S7.6** A `const` whose initialiser is a literal is a pattern, and matches its value. Any
 other bare name that is not a type is refused.
 
-```vl layout
+```vl
 const MAGIC = 7
 const ROOT = 9
 function f(n: i32): string {
   return match n {
-    MAGIC => "magic",
-    ROOT => "root",
-    _ => "?",
+    MAGIC => "magic"
+    ROOT => "root"
+    _ => "?"
   }
 }
-print(f(9))   // prints root
+print(f(9)) // prints root
 ```
 
 ```vl
@@ -762,39 +764,39 @@ absorb a member added to the type later, which the exhaustiveness check would ot
 Accepting a dead arm is one-way: refusing it later would break a program such as the first
 example below.
 
-```vl layout
+```vl
 function f(n: i32): i32 {
   return match n {
-    16 => 1,
-    0x10 => 2,   // warns: redundant match arm: `0x10` is already covered
-    _ => 3,
+    16 => 1
+    0x10 => 2 // warns: redundant match arm: `0x10` is already covered
+    _ => 3
   }
 }
-print(f(16))   // prints 1
+print(f(16)) // prints 1
 ```
 
-```vl layout
+```vl
 function f(n: i32): i32 {
   return match n {
-    _ => 0,
+    _ => 0
     // diverges: D18491
-    1 => 1,   // warns: redundant match arm
+    1 => 1 // warns: redundant match arm
   }
 }
-print(f(1))   // prints 0
+print(f(1)) // prints 0
 ```
 
-```vl layout
+```vl
 type D = "a" | "b"
 function f(d: D): i32 {
   return match d {
-    "a" => 1,
-    "b" => 2,
+    "a" => 1
+    "b" => 2
     // diverges: D18509
-    _ => 3,   // warns: unreachable
+    _ => 3 // warns: unreachable
   }
 }
-print(f("a"))   // prints 1
+print(f("a")) // prints 1
 ```
 
 > Status: an arm after `_` is refused, "unreachable match arm — the `_` wildcard must be the last

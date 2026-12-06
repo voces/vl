@@ -2,7 +2,7 @@
 
 Add "is" operator, where right side is a type
 
-```vl
+```vl sketch
 function foo<I extends string | number>(I foo) {
     if foo is string return foo
     return number.format(foo, "#.##")
@@ -53,9 +53,9 @@ A braced block should be usable as an expression that evaluates to its last
 expression. Today the parser commits to an OBJECT LITERAL on `{`, so the block
 form is rejected:
 
-```vl
-const foo = { 1 }   // expected a field name but found `1`
-print(foo)          // want: 1
+```vl sketch
+const foo = { 1 } // expected a field name but found `1`
+print(foo) // want: 1
 ```
 
 Needs `{ … }` disambiguation in the parser (object literal vs block
@@ -82,7 +82,7 @@ An `if` used as an expression currently REQUIRES an `else` arm (otherwise there'
 no value when the condition is false):
 
 ```vl
-const foo = if true { 1 }   // rejected: if-expression requires an else arm
+const foo = if true { 1 } // rejected: if-expression requires an else arm
 ```
 
 Making the `else` optional needs a defined value for the missing arm — unit/void,
@@ -98,7 +98,7 @@ collision-prone:
 
 ```vl
 function foo() {
-  export const foo = 3   // should be an error
+  export const foo = 3 // should be an error
 }
 ```
 
