@@ -6,7 +6,8 @@
 
 **Invariant.** Every name use resolves to exactly one binding, decided once from the scope chain,
 the module's imports and the ambient set, with the ambient names outermost
-([M5.3](../../spec/modules.md#m5-3)); types and values are separate namespaces.
+([M5.3](../../spec/modules.md#m5-3)); types and values are separate namespaces, and a declaration
+binds its name in each namespace it is read in.
 
 ## Prevents by construction
 
@@ -21,7 +22,8 @@ declaration in scope, so a shadowing declaration is read as the ambient name.
   `compiler/driver.vl:ambientRenameSingle`, a co-producer. A body-scoped `type` is renamed by the
   parser (`compiler/parser.vl:btLookup`).
 - **Namespaces:** a `type` row answers type-position lookups; a value lookup of an ambient value's
-  name falls through a row only a `type` declared (`modAmbTyTargets`, `modAmbValTargets`).
+  name falls through a row whose declaration binds no value (`compiler/driver.vl:declBindsValue`:
+  a function, a binding or a `flat type` binds one), so the ambient value answers it.
 - **Readers:** `compiler/driver.vl:modRenamed` (value position), `modTyRenamedSeg` (type
   position), and `compiler/check_relate_core.vl:tsLeafTy`, whose primitive rungs answer only a
   spelling nothing in scope renamed. Which names are ambient types is

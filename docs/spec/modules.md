@@ -516,7 +516,8 @@ top level. A binding at any scope (a declaration, a parameter or an import), a m
 included, may shadow one in its own namespace, as it shadows any outer name
 ([statements.md §S3.3](statements.md#s3-3)) and with no diagnostic of its own; the shadowing findings of
 [diagnostics.md §D3.1](diagnostics.md#d3-1) apply by their own rules. A `type` shadows an ambient type, in
-annotations; a value shadows an ambient value, in expressions. After the scope ends the name means
+annotations; a value shadows an ambient value, in expressions. A `flat type` binds its name in both,
+since `T.size` reads it as a value ([types.md §T4.8](types.md#t4-8)). After the scope ends the name means
 the ambient one again. Inside a `type` declaration's own body its name is the type being declared
 ([types.md §T4.7](types.md#t4-7)). `null` is a keyword, not a name ([lexical.md §L3.2](lexical.md#l3-2)), and a name
 spelled `__name__` is a reserved spelling, not a scope: declaring one is refused. The door is
