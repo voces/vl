@@ -471,9 +471,8 @@ intent, which is why it was judged acceptable.
   — see §Trio.** `x as! T` narrows or **traps**. The "is it worth it over an
   explicit `if !(x is T) { __trap__(...) }`" question is answered by the
   no-caller case: `main` and top-level have nowhere to propagate, so without
-  `as!` every top-level cast is a hand-written trap ladder. A bare `x!`
-  shorthand for the `T | null` case (`x!` ≡ `x as! (T minus null)`) remains
-  **open sugar, not chartered**.
+  `as!` every top-level cast is a hand-written trap ladder. The `x!` shorthand
+  for the `T | null` case is chartered as spec E8.8.
 - **(b) User-defined cast functions — `as(self: A): B`.** A UFCS-style operator
   overload: defining `as(self: string): i32 | ParseError` makes `s as i32`
   resolve to it. The composition is the payoff: a user cast returning
@@ -563,8 +562,7 @@ intent, which is why it was judged acceptable.
     because doc-`as` propagated, so under a trapping bare `as` it would be a
     synonym. **That reasoning died with the O5 ruling**: `as` propagates, so the
     trap form is a distinct, needed behavior — and it is the only form usable in
-    `main`/top-level, where there is no caller. (A bare `x!` for `T | null`
-    remains separate, open sugar — not chartered.)
+    `main`/top-level, where there is no caller. (`x!` for `T | null` is spec E8.8.)
   - **(c) `is?` MOSTLY collapses** — owner: "`x is T` implies `x as T` would
     succeed already." True for *narrowing* casts. The one gap: `is` is a type
     TEST while `as` can **convert** — `x is f64` is false for an `i32`, yet
