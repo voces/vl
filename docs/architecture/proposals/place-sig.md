@@ -208,6 +208,42 @@ producer, because a type-fitting set beside it for effects would be a second pro
      `setOf` at that read is shown unreachable at run time; otherwise it keeps the refusal for
      that read and files the row against the set-half step, and each newly accepted program is
      added as a running probe.
+   **The call-result reader.** The judges' refusals are deleted only after this reader, since the
+   "must return one type" refusal exists because a call through a value is typed from one member.
+   A call through a value is typed as the join of the results of the members `setOf` gives its
+   callee, each at the call's argument types, read in the `judge` phase. Where the join differs
+   from the type the pass gave the call, the difference is a demand, written as a pin, and the
+   phase's restart re-checks (above). Numeric results join as T3.6 joins them, to the union of
+   their types; that rule lists the joins it covers, so the PR that builds this reader adds a call
+   through a value with several members to that list ([types.md §T3.6](../../spec/types.md#t3-6)),
+   with spec-reviewer. A member that returns nothing and one that returns a value do not join:
+   owner ruling B2 refuses that pair, and the judge phase keeps that refusal.
+   - The consulting sites, each checking a function value at parameter types while the pass types
+     a call, an argument or a delivery, stop judging in the pass and record the read for the
+     `judge` phase, which reads `setOf` at its place: `compiler/check_calls.vl:callFtyPinCstrs`
+     (a call's own parameter types), `judgeFnArgHoleCalls` (a hole argument's calls at each
+     instance), `checkCallNodeGo` (a call through a parameter or a slot read from it);
+     `compiler/check_member_call.vl:memberCallMapFilterTy` (a `map` or `filter` callback at the
+     element type); `compiler/check_relate_core.vl:holeFnArgRetAt` (a hole argument's result at a
+     generic parameter's types); `compiler/check_assignable.vl:genFnValueCstrsAt` (a delivery
+     into a function type) and `validateChoiceCstr` (a choice argument's bind row); and the
+     wrappers `holeLetWritesDisagree`, `holeLetWritesDisagreeCall` and
+     `holeLetWritesDisagreeAtCall` that route them, deleted with the judges.
+   - The call-scoped state the pass sets around a judge is replaced by what the phase reads: the
+     call a refusal belongs to (`holeSetCallAt`) is the read's own call node, recorded with it;
+     whether the judge runs for a call or a delivery (`holeJudgingCall`) is the recorded site's
+     kind; the pin the pass is holding (`holePinHeld`) is the phase's own round, so no judge
+     raises inside a held pin; and a refusal handed to the set decision (`fnTagCallRefusal`) is
+     raised by the phase itself, in its last round, since the set decision no longer judges.
+   - Acceptance: the programs the refusal rejects today whose members' results are values run,
+     typed at the join: `tests/cases/closures/error-hole-fn-records-*` and
+     `error-field-read-of-written-list-into-wider-annotation.vl`,
+     `error-written-let-of-hole-fns-handed-to-generic-param-misfit.vl`, and the distilled cells
+     of the same families (d15199, d15201), each becoming a running case. The void-against-value
+     program (`error-value-seeded-let-written-void-fn-called-at-two-types.vl`) keeps refusing.
+   - Order: this reader, with the restart, lands before any judge is deleted; then the slot, set,
+     choice and `let` judges move into the phase; then the set half of `fnTagDecide`. The two
+     `check_assignable.vl` sites are edited in the order agreed with the lane editing that file.
 5. Target: emit FNREP seeds its IR classes from the check's classes (the union-find with every
    edge taken as a join), by source place, never from `setOf`, so that a copy's storage is its
    source's and only per-instance refinement and storage remain emit work.
