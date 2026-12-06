@@ -51,6 +51,7 @@ export const trapReport = (
   const f = Object.fromEntries(names.map((n) => [n, fn(exp, n)]));
   if (names.some((n) => f[n] === undefined)) return undefined;
   const at = (n: string): Fn => f[n]!;
+  if (!((exp.ioMem ?? exp.memory) instanceof WebAssembly.Memory)) return undefined;
   at("trapReset")();
   stageBytes(exp, bytes, at("srcInReset"), at("srcInLoad"));
   at("trapRowsSet")(at("srcRowsLoad")() === 1 ? 1 : 0);

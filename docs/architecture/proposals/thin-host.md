@@ -11,7 +11,7 @@ re-run fact); `vl check --codegen` renders its own beside it (`cli.vl`, sharing
 seed's exports, and the host owns exit 70 and `claims_taken` and chooses which claim text a call
 site prints (`invalid_claims`' mode) until step 3 moves the build and run drivers; the hosts still
 read wasm frame offsets off a JavaScript engine's stack (`engine_shim.mjs`, `compiler/trapHost.ts`)
-until the seed reads the raw stack, and `trapHeadOf` copies wasmtime's trap text for the engines
+until step 2 stages the raw stack, and `trapHeadOf` copies wasmtime's trap text for the engines
 that have none
 
 **Invariant.** Every decision of `vl` that no seed-free path also needs is made in the seed; the
@@ -189,7 +189,8 @@ older host refuses by name.
 2. **One diagnostic renderer.** `build` and `run` render through `cli.vl`, with the
    invalid-module sentence and trap text built from the raw validator and trap strings.
    `display_col` goes. The test runner's one-line trap cause and the playground's frames block
-   move onto the same renderer.
+   move onto the same renderer, and a JavaScript engine's trap is staged as its raw stack and the
+   module-rewrite delta, the seed reading the frame offsets (`addr2line.vl:a2lLocation`).
 3. **`vl build` onto the pump**, with `CMD_WRITE_BYTES`, `CMD_MKDIRS`, `CMD_REMOVE` and
    `CMD_RUN_TOOL`: the build driver, binaryen orchestration (with the `-O` cache folded into the
    session's transcript), the source-map writer. The build path stops calling `stage_program`;
