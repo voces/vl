@@ -31,8 +31,9 @@ function keyOf(dir: string, cell: string, verdict: string): string | null {
   let e = "";
   try { e = readFileSync(`${dir}/out/${cell}.vl.err`, "utf8"); } catch { /* no stderr */ }
   const ls = e.split("\n").map((l) => l.trim());
-  let m = ls.find((l) => /\.vl:\d+:\d+: /.test(l)) ?? ls.find((l) => /^(emitProgram:|wasm trap:|failed to compile)/.test(l)) ?? ls[0] ?? "";
-  m = m.replace(/^.*?\.vl:\d+:\d+: /, "");
+  // A refusal is `vl check`'s report, whose first `[ERROR]: ` line carries the message.
+  let m = ls.find((l) => l.startsWith("[ERROR]: ")) ?? ls.find((l) => /^(wasm trap:|failed to compile)/.test(l)) ?? ls[0] ?? "";
+  m = m.replace(/^\[ERROR\]: /, "");
   if (m.startsWith("failed to compile")) m = "invalid module: " + (e.match(/Invalid input WebAssembly code at offset \d+: (.*)/)?.[1] ?? "");
   const pre = verdict === "REFUSED" || verdict === "ORACLE-RUNS-REJECTED" ? "CHECK " : "";
   return pre + m.replace(/`[^`]*`|'[^']*'/g, "_").replace(/\((in )?the call of [^)]*\)|\(written into [^)]*\)/g, "")

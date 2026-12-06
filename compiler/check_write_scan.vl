@@ -4,6 +4,7 @@
 // claimed by one. The checker resets the memo tables and asks the questions, and keeps the
 // halves that read the type arena; nothing here reads a type or the scope chain.
 // This module imports `./ast`, `./symbols`, `./listutil` and `./check_suggest`.
+import { methodReturnsCell, methodWrites } from "./write_sites"
 import { SparseTable, sparseGet, sparseNew, sparseSet } from "./sparse_table"
 import { recHoleIdentityArg } from "./check_hole_identity"
 import { nodeTyIxOf } from "./check_node_tys"
@@ -283,9 +284,8 @@ export let cwIxUpAux: i32[] = []
 // The note pass's own cursor: how many nodes it has read, so the walk is a grow loop over
 // columns phase one has already sized to the arena.
 let cwIxNotedN = 0
-// The writes whose receiver roots at no name (`m["k"][0] = v`, `f().push(…)`): the statement
-// node and the receiver expression, or -1 for an intrinsic's write (`intrinsicWrittenArg`),
-// filed with no receiver. Set-independent, so the write pass reads them rather than rescanning.
+// The writes whose list roots at no name (`m["k"][0] = v`, `f().push(…)`,
+// `__array_copy__(f(), …)`): the write node and the list expression (`cwWriteSiteList`). Set-independent, so the write pass reads them rather than rescanning.
 let cwIxWrNode: i32[] = []
 let cwIxWrRecv: i32[] = []
 // 1 where the program holds any list write at all — the gate that keeps the closure off a
@@ -535,46 +535,67 @@ function cwIxHold(p: i32) {
   return 0
 }
 
-// `xs[i] = v` at `at`, whose destination place is `l`. A receiver rooting at no name could
-// be any list, so the write pass reads it back rather than rescanning for it.
-function cwIxNoteIdxWrite(at: i32, l: i32) {
-  if l < 0 || l >= P.nodes.length { return 0 }
-  const ln = nodeAt(l)
-  if ln is Index {
-    cwIxAnyWrite = 1
-    if covarRootName(ln.idxArr) == "" {
-      cwIxWrNode.push(at)
-      cwIxWrRecv.push(unwrapParen(ln.idxArr))
+// The list the write node `w` stores into, parens peeled, or -1: the list of an index
+// assignment, the receiver of a writing method (`methodWrites`), the written argument of an
+// intrinsic (`intrinsicWrittenArg`). The one enumeration of list write sites the scan reads.
+export function cwWriteSiteList(w: i32): i32 {
+  if w < 0 || w >= P.nodes.length { return -1 }
+  const n = nodeAt(w)
+  match n {
+    BinExpr => {
+      if n.binOp == "=" { return cwIndexedList(unwrapParen(n.binLeft)) }
     }
+    Call => {
+      return cwCallWrittenList(n)
+    }
+    // no other node writes a list
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => {}
   }
-  return 0
+  return -1
 }
 
-// The write a call at `at` with callee `cf` performs: a mutating method on its receiver, or an
-// intrinsic's store into a list it is handed (`intrinsicWrittenArg`), whose destination this
-// walk does not read, so it is filed with no receiver and declines.
-function cwIxNoteCallWrite(at: i32, cf: i32) {
-  if cf < 0 || cf >= P.nodes.length { return 0 }
+// The list an assignment target `l` indexes, or -1 for a target that is not an index.
+function cwIndexedList(l: i32): i32 {
+  if l < 0 || l >= P.nodes.length { return -1 }
+  const ln = nodeAt(l)
+  match ln {
+    Index => {
+      return unwrapParen(ln.idxArr)
+    }
+    // a name or field target writes no list cell
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => {}
+  }
+  return -1
+}
+
+// The list call `n` writes: a writing method's receiver, or an intrinsic's written argument.
+function cwCallWrittenList(n: Call): i32 {
+  const cf = unwrapParen(n.callFn)
+  if cf < 0 || cf >= P.nodes.length { return -1 }
   const cn = nodeAt(cf)
   match cn {
     Member => {
-      if cwMutatesList(cn.memProp) {
-        cwIxAnyWrite = 1
-        if covarRootName(cn.memObj) == "" {
-          cwIxWrNode.push(at)
-          cwIxWrRecv.push(unwrapParen(cn.memObj))
-        }
-      }
+      if methodWrites(cn.memProp) { return unwrapParen(cn.memObj) }
     }
     Ident => {
-      if intrinsicWrittenArg(cn.identName) >= 0 {
-        cwIxAnyWrite = 1
-        cwIxWrNode.push(at)
-        cwIxWrRecv.push(-1)
-      }
+      const k = intrinsicWrittenArg(cn.identName)
+      if k >= 0 && k < n.callArgs.length { return unwrapParen(n.callArgs[k]) }
     }
-    // no other callee writes
+    // no other callee writes a list it is handed
     NumLit | StrLit | CharLit | BoolLit | NullLit | Unary | BinExpr | Call | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => {}
+  }
+  return -1
+}
+
+// File the list write at `at`, if it is one. One whose list roots at no name could be any list,
+// so the write pass reads it back rather than rescanning for it.
+function cwIxNoteWrite(at: i32) {
+  const o = cwWriteSiteList(at)
+  if o < 0 { return 0 }
+  cwIxAnyWrite = 1
+  if covarRootName(o) == "" {
+    cwIxWrNode.push(at)
+    cwIxWrRecv.push(o)
   }
   return 0
 }
@@ -601,7 +622,7 @@ function cwIxNote(at: i32) {
       if n.binOp == "=" {
         cwIxUpSet(n.binLeft, at, CW_UP_ASG_LHS, 0)
         cwIxUpSet(n.binRight, at, CW_UP_ASG_RHS, 0)
-        cwIxNoteIdxWrite(at, unwrapParen(n.binLeft))
+        cwIxNoteWrite(at)
         const lm = unwrapParen(n.binLeft)
         const lmn = if lm >= 0 && lm < P.nodes.length { nodeAt(lm) } else { n }
         if lmn is Member { cwIxFieldWrites[lmn.memProp] = true }
@@ -629,7 +650,7 @@ function cwIxNote(at: i32) {
         cwIxUpSet(n.callArgs[a], at, CW_UP_ARG, a)
         a = a + 1
       }
-      cwIxNoteCallWrite(at, unwrapParen(n.callFn))
+      cwIxNoteWrite(at)
       const cs = covarRootSid(n.callFn)
       if cs >= 0 { cwIxOcc(cs, at, CW_FR_UNKNOWN, CW_OCC_CALL) }
       const mcf = nodeAt(unwrapParen(n.callFn))
@@ -1219,40 +1240,6 @@ export function cwFrameOfDecl(ix: i32): i32 {
   return cwFrameOf[ix]
 }
 
-// The mutating list methods, `rlSlotWrittenScan`'s own set. `set`/`add`/`delete` are map
-// and Set operations; naming them costs a decline on a map sharing a member name and keeps
-// the list honest if a list ever grows one.
-export function cwMutatesList(p: string): boolean {
-  const k = collMethodKind(p)
-  return k == CM_STORES || k == CM_REMOVES_ONE || k == CM_REMOVES
-}
-
-// What a built-in collection method does to its receiver's element slots — the one table every
-// method question reads. STORES puts an argument in a slot; REMOVES_ONE takes one out and
-// hands it back; REMOVES hands nothing back; RETURNS hands a slot's value back; READS none.
-const CM_OTHER = 0
-export const CM_STORES = 1
-export const CM_REMOVES_ONE = 2
-export const CM_REMOVES = 3
-export const CM_RETURNS = 4
-export const CM_READS = 5
-export function collMethodKind(p: string): i32 {
-  if p == "push" || p == "set" || p == "add" { return CM_STORES }
-  if p == "pop" { return CM_REMOVES_ONE }
-  if p == "clear" || p == "delete" { return CM_REMOVES }
-  if p == "get" { return CM_RETURNS }
-  if (
-    p == "includes"
-    || p == "indexOf"
-    || p == "has"
-    || p == "join"
-    || p == "keys"
-  ) {
-    return CM_READS
-  }
-  return CM_OTHER
-}
-
 // Whether binding `d` is an annotated `let` or parameter, which fixes a value bound to it at its
 // annotation, as a store into an annotated holder does.
 export function cwDeclAnnotated(d: i32): boolean {
@@ -1271,9 +1258,9 @@ export function cwDeclAnnotated(d: i32): boolean {
 export function cwRecvUse(up: i32): i32 {
   const un = nodeAt(up)
   return match un {
-    Member => if cwMutatesList(un.memProp) { 1 } else { 0 }
+    Member => if methodWrites(un.memProp) { 1 } else { 0 }
     Index => if cwIxCovers(up) && cwIxUpKind[up] == CW_UP_ASG_LHS { 1 } else { 0 }
-    OptMember => if cwMutatesList(un.omProp) { 1 } else { 0 }
+    OptMember => if methodWrites(un.omProp) { 1 } else { 0 }
     // no other kind takes an object
     NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => 2
   }
@@ -3864,27 +3851,15 @@ export function cwWrites(set: i32[], owners: i32[], flds: string[]): i32 {
   return ans
 }
 
-// The statement node that writes through the occurrence `u`, or -1. An index assignment
-// through it, or a mutating method called on it — the two shapes a list is written by.
+// The write node that stores into the list carrier `u` carries, or -1: the node consuming
+// `u`, or consuming the projection `u` is the object of, whose write-site list is `u`.
 function cwWriteNodeOf(u: i32): i32 {
   if u < 0 || !cwIxCovers(u) { return -1 }
-  if cwIxUpKind[u] != CW_UP_OBJ { return -1 }
-  const p = cwIxUp[u]
-  if p < 0 || p >= P.nodes.length { return -1 }
-  const pn = nodeAt(p)
-  match pn {
-    Index => {
-      if cwIxUpKind[p] == CW_UP_ASG_LHS { return cwIxUp[p] }
-    }
-    Member => {
-      if cwMutatesList(pn.memProp) {
-        if cwIxUpKind[p] == CW_UP_CALLEE { return cwIxUp[p] }
-      }
-    }
-    // no other parent writes through the use
-    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => {}
-  }
-  return -1
+  const k = cwIxUpKind[u]
+  let w = cwIxUp[u]
+  if k == CW_UP_OBJ && w >= 0 && cwIxCovers(w) { w = cwIxUp[w] }
+  else if k != CW_UP_ARG { return -1 }
+  return if cwWriteSiteList(w) == u { w } else { -1 }
 }
 
 // Whether any of the carriers `uses` (`cwCarriers`) reads an element: iterated, indexed other
@@ -3904,7 +3879,7 @@ export function cwElemRead(uses: i32[]): boolean {
           if cwIxUpKind[p] != CW_UP_ASG_LHS { return true }
         }
         Member => {
-          if pn.memProp == "pop" || pn.memProp == "get" {
+          if methodReturnsCell(pn.memProp) {
             if cwIxUpKind[p] == CW_UP_CALLEE { return true }
           }
         }
@@ -3958,7 +3933,7 @@ export function cwUseStoreNode(u: i32): i32 {
     const pn = nodeAt(p)
     if pn is Member {
       if pk == CW_UP_CALLEE {
-        if cwMutatesList(pn.memProp) { return cwIxUp[p] }
+        if methodWrites(pn.memProp) { return cwIxUp[p] }
         return -1
       }
     }

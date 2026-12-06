@@ -1,6 +1,6 @@
 import { testFault } from "./test_fault"
 import { memberCallTakesBuiltin } from "./ir_member_rung"
-import { eqRepUnionClaimed } from "./ir_eq"
+import { eqRepUnionClaimed, listRepHeaps } from "./ir_eq"
 import { irVerifyFault } from "./ir_verify_fault"
 import { irDce } from "./ir_dce"
 import {
@@ -43,7 +43,8 @@ import {
   listElemDecide,
   startPosOf,
 } from "./ir_fnrep"
-import { UNROLL_COPIES, UnrollFact, irUnrollFact } from "./ir_unroll"
+import { UNROLL_COPIES, UnrollFact, irLoopShape } from "./ir_unroll"
+import { CopyFact } from "./ir_loop_copy"
 import { cgNoteLegacy, cgRecord, cgReset, cgSeal } from "./ir_callgraph"
 import {
   fnTagValueArmCalleeOf,
@@ -416,7 +417,6 @@ import {
   armIndexWriteArmsOf,
   armSiteAtLitSet,
   arrCopyCallNamed,
-  arrCopyPlanOf,
   arrLitElemIsConst,
   arrLitLongRouteOf,
   arrLitShortWhy,
@@ -843,6 +843,7 @@ import {
   repScanLim,
   repSigKindOfTy,
   repTyOf,
+  repTyOfSharedReads,
 } from "./emit_rep"
 import {
   captureLoopNodeOf,
@@ -1637,6 +1638,10 @@ function claimKept(fnIx: i32, fnPos: i32, kept: IrFn, out: u8[]): boolean {
   declinePending(fnIx, "", "this function")
   const why = irLowerClaim(ib, globalCtxOf(fnPos), fnPos, out)
   for r in irLowerRowFitsTake() { count(r) }
+  // A type read back off a rep node several types share (D18635): the instrument that reaches 0.
+  const shared = repTyOfSharedReads() - ibSharedBase
+  ibSharedBase = ibSharedBase + shared
+  if shared > 0 { countBy("repTyOf shared node", shared) }
   if !irSharedEmptiesHeld() {
     emitSoftFail = false
     emitFail(
@@ -1844,6 +1849,9 @@ function dceNoted(gone: i32) {
   return 0
 }
 
+// The shared `repTyOf` answers counted before this compile's report began.
+let ibSharedBase = 0
+
 // Starts a compile's report.
 export function irShadowBegin() {
   irLowerRowFitsTake()
@@ -1851,23 +1859,26 @@ export function irShadowBegin() {
   cgReset()
   ibRowKey = []
   ibRowN = []
+  ibSharedBase = repTyOfSharedReads()
   claimScopeOpen = false
   cellHeapMemo = Map()
   rowStoredMemo = Map()
   return 0
 }
 
-function count(key: string) {
+function count(key: string) { return countBy(key, 1) }
+
+function countBy(key: string, n: i32) {
   let i = 0
   while i < ibRowKey.length {
     if ibRowKey[i] == key {
-      ibRowN[i] = ibRowN[i] + 1
+      ibRowN[i] = ibRowN[i] + n
       return 0
     }
     i = i + 1
   }
   ibRowKey.push(key)
-  ibRowN.push(1)
+  ibRowN.push(n)
   return 0
 }
 
@@ -15603,11 +15614,10 @@ function truncSatRhs(b: i32[], c: Call, ix: i32): Rhs {
   return r
 }
 
-// `__array_copy__(dst, dstAt, src, srcAt, count)` as legacy's arm writes it (`arrCopyPlanOf`): the
-// five operands as they stand, two lists of one rep and three i32s. A refused site is a named miss.
+// `__array_copy__(dst, dstAt, src, srcAt, count)`: the five operands as they stand, two lists of
+// one rep stored where `listRepHeaps` names and three i32s. A refused site is a named miss.
 function listCopyStmt(b: i32[], n: Call, ix: i32): i32 {
   if n.callArgs.length != 5 { return skip("list copy arguments") }
-  if arrCopyPlanOf(ix, ibFnIx).acWhy != "" { return skip("list copy refused") }
   const args: Opnd[] = []
   const starts: i32[] = []
   for a in n.callArgs {
@@ -15624,6 +15634,7 @@ function listCopyStmt(b: i32[], n: Call, ix: i32): i32 {
   if !(repNodeAt(dl) is RList) || irBOpRep(args[2]) != dl {
     return skip("list copy list rep")
   }
+  if listRepHeaps(dl).length != 2 { return skip("list copy refused") }
   for k in [1, 3, 4] {
     if repPrim(irBOpRep(args[k])) != "i32" {
       return skip("list copy operand coercion")
@@ -21488,14 +21499,89 @@ function forRangeStmt(b: i32[], n: ForRange, ix: i32) {
   irBNode(loopBody, { asDst: v, asSrc: nv }, -1, ibNoValue, ix)
   irBNode(loopBody, { brLabel: top, brHas: false, brVal: c }, -1, ibNoValue, ix)
   const blockBody: i32[] = []
-  const fact = irUnrollFact(ib, loopBody, top)
-  if fact != null && fact.ufVar == v {
-    unrolledMain(b, blockBody, fact, ix, n.frBody, n.frLabel, brk, ix, -1)
+  const shape = irLoopShape(ib, loopBody, top)
+  if shape is CopyFact {
+    copyPrologue(blockBody, shape, ix)
+  } else if shape is UnrollFact && shape.ufVar == v {
+    unrolledMain(b, blockBody, shape, ix, n.frBody, n.frLabel, brk, ix, -1)
     if ibMiss != "" { return 0 }
   }
   irBNode(blockBody, { lpLabel: top, lpBody: loopBody }, -1, ibNoValue, ix)
   irBNode(b, { bkLabel: brk, bkBody: blockBody, bkOut: -1 }, -1, ibNoValue, ix)
   return 0
+}
+
+// A copy loop's prologue (`irCopyFact`) into `out`, before the rolled loop: when the loop would
+// run a trip, its `n` trips as one checked block copy, and when that copies, each stepped variable
+// advanced by `n`, so the rolled loop's first test leaves it.
+function copyPrologue(out: i32[], cf: CopyFact, ix: i32) {
+  const ri = repNodeOfTy(TY_I32)
+  const iv: Opnd = { ov: cf.cfIv }
+  const runs = irBLetTempTy(
+    out,
+    {
+      poOp: if cf.cfDown { "gt" } else { "lt" },
+      poArgs: [iv, cf.cfBound],
+    },
+    ix,
+    ibBool,
+    TY_BOOL,
+  )
+  const th: i32[] = []
+  // `bound - iv` counting up, `iv - bound` counting down: the trip count as an unsigned i32.
+  const nv = irVarNew(ib, ri, TY_I32, "local", -1)
+  const nt = irBLetTempTy(
+    th,
+    {
+      poOp: "sub",
+      poArgs: if cf.cfDown { [iv, cf.cfBound] } else { [cf.cfBound, iv] },
+    },
+    ix,
+    ri,
+    TY_I32,
+  )
+  irBNode(th, { asDst: nv, asSrc: nt }, -1, ibNoValue, ix)
+  const ds = copyStart(th, cf.cfDBase, cf.cfDK, ix)
+  const ss = copyStart(th, cf.cfSBase, cf.cfSK, ix)
+  const no: Opnd = { ov: nv }
+  const dst: Opnd = { ov: cf.cfDst }
+  const src: Opnd = { ov: cf.cfSrc }
+  const dir: Opnd = { oiRep: ri, oiBits: if cf.cfDown { 1 } else { 0 } }
+  const ok = irBLetTempTy(
+    th,
+    { lcArgs: [dst, ds, src, ss, no, dir], lcAt: -1 },
+    ix,
+    ibBool,
+    TY_BOOL,
+  )
+  const adv: i32[] = []
+  for x in cf.cfSteps {
+    const xo: Opnd = { ov: x }
+    const t = irBLetTempTy(
+      adv,
+      { poOp: if cf.cfDown { "sub" } else { "add" }, poArgs: [xo, no] },
+      ix,
+      ri,
+      TY_I32,
+    )
+    irBNode(adv, { asDst: x, asSrc: t }, -1, ibNoValue, ix)
+  }
+  irBNode(th, sIf(ok, adv, [], -1, false), -1, ibNoValue, ix)
+  irBNode(out, sIf(runs, th, [], -1, false), -1, ibNoValue, ix)
+  return 0
+}
+
+// The first trip's index `base + k`, held in a local of its own unless `k` is 0.
+function copyStart(out: i32[], base: i32, k: i64, ix: i32): Opnd {
+  const bo: Opnd = { ov: base }
+  if k == 0 { return bo }
+  const ri = repNodeOfTy(TY_I32)
+  const kv: Opnd = { oiRep: ri, oiBits: k }
+  const t = irBLetTempTy(out, { poOp: "add", poArgs: [bo, kv] }, ix, ri, TY_I32)
+  const lv = irVarNew(ib, ri, TY_I32, "local", -1)
+  irBNode(out, { asDst: lv, asSrc: t }, -1, ibNoValue, ix)
+  const lo: Opnd = { ov: lv }
+  return lo
 }
 
 // A partial unroll's main loop (`irUnrollFact`) into `out`, before the rolled loop: while
@@ -21944,9 +22030,15 @@ function whileStmt(b: i32[], n: WhileStmt, ix: i32) {
   // A `while` whose induction is proven unrolls as a range loop does (`irUnrollFact`); its copies
   // leave out the body's closing step.
   if lv < 0 && ibMiss == "" && wb is Block && wb.blkStmts.length > 0 {
-    const fact = irUnrollFact(ib, loopBody, cont)
+    const fact = irLoopShape(ib, loopBody, cont)
     const decl = whileVarDecl(n.whileCond)
-    if fact != null && decl >= 0 && (ibDeclVar[decl] ?? -1) == fact.ufVar {
+    if fact is CopyFact {
+      copyPrologue(blockBody, fact, ix)
+    } else if (
+      fact is UnrollFact
+      && decl >= 0
+      && (ibDeclVar[decl] ?? -1) == fact.ufVar
+    ) {
       const last = wb.blkStmts[wb.blkStmts.length - 1]
       unrolledMain(
         b,
