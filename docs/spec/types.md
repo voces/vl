@@ -1416,6 +1416,23 @@ function ff(x) { return x + 1 }
 const u: ((x: i32) => i32) | ((x: f64) => f64) = ff // refused: this function fits more than one member of the union
 ```
 
+A lambda written at the delivery is such a function too: with an un-annotated parameter, it is
+refused where more than one member takes its arity and its annotated parameters, in either
+member order.
+
+```vl
+const u: ((x: i32) => i32) | ((x: f64) => f64) = (x) => x + 1 // refused: this function fits more than one member of the union
+```
+
+```vl
+const u: ((x: f64) => f64) | ((x: i32) => i32) = (x) => x + 1 // refused: this function fits more than one member of the union
+```
+
+```vl
+const u: ((x: i32) => i32) | ((x: f64) => f64) = (x: i32) => x + 1
+print(u is (x: i32) => i32) // prints true
+```
+
 An un-annotated join of function values (the arms of an `if` or `match`, a block's tail, a
 function's returns) whose arms take the same parameter types is one function type: the
 parameters shared, the results joined. Each arm is delivered at that type, and an `is` naming
@@ -1433,7 +1450,9 @@ print(f(1)) // prints 2
 ```
 
 > Why: A union value holds one function, so choosing among several members it fits would be
-> arbitrary. A function value carries no tag, so a join is one signature; an annotated union of
+> arbitrary. Refusing every open spelling alike is the safe choice and can be opened later on
+> request (owner, 2026-12-06: "Refusal is probably the safest and we can open it up if requested,
+> with more thought"). A function value carries no tag, so a join is one signature; an annotated union of
 > function types keeps its members and tests them.
 
 <a id="t8-4"></a>**T8.4** `==` is not defined on functions. It is refused exactly when both operands can hold a

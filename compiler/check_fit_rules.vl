@@ -12217,8 +12217,11 @@ function fnArmsFitting(t: i32, src: i32): i32[] {
 // must be typed to choose one (coordinator ruling, D17889). 1 when refused.
 export function fnUnionArmAmbiguous(x: i32, dstTy: i32): i32 {
   const nx = parenPeelIx(x)
-  if nx < 0 || nx >= P.nodes.length || !(nodeAt(nx) is Ident) { return 0 }
-  const d = identDeclOf(nx)
+  if nx < 0 || nx >= P.nodes.length { return 0 }
+  const lit = nodeAt(nx)
+  const isLam = lit is FuncDecl && lit.fnName == ""
+  if !isLam && !(lit is Ident) { return 0 }
+  const d = if isLam { nx } else { identDeclOf(nx) }
   const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   if !(f is FuncDecl) { return 0 }
   let open = false
@@ -12227,7 +12230,7 @@ export function fnUnionArmAmbiguous(x: i32, dstTy: i32): i32 {
     if pn is Param && pn.parType < 0 { open = true }
   }
   if !open || fnArmOf(dstTy) >= 0 { return 0 }
-  const fits = fnArmsFitting(nonNullTy(dstTy), fnNameOwnTy(nx))
+  const fits = if isLam { lamArmsTaking(nonNullTy(dstTy), f) } else { fnArmsFitting(nonNullTy(dstTy), fnNameOwnTy(nx)) }
   if fits.length < 2 { return 0 }
   tErr(
     "this function fits more than one member of the union ("
@@ -12238,6 +12241,30 @@ export function fnUnionArmAmbiguous(x: i32, dstTy: i32): i32 {
     x,
   )
   return 1
+}
+
+// The function arms of union `t` a lambda literal `lam` could be built at, in member order: those
+// of its arity whose parameter types each annotated parameter takes. Its return is typed by the arm
+// it is built at, so the arms are not told apart by it.
+function lamArmsTaking(t: i32, lam: FuncDecl): i32[] {
+  const out: i32[] = []
+  const d = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  if !(d is TyUnion) { return out }
+  for m in d.uMembers {
+    const mf = if m >= 0 { tyAt(m) } else { null }
+    if mf is TyFunc && mf.fnParamTypes.length == lam.fnParams.length {
+      let takes = true
+      let i = 0
+      while i < lam.fnParams.length {
+        const pn = nodeAt(lam.fnParams[i])
+        const pt = if pn is Param && pn.parType >= 0 { nodeTyOf(lam.fnParams[i]) } else { -1 }
+        if pt >= 0 && !assignable(mf.fnParamTypes[i], pt) { takes = false }
+        i = i + 1
+      }
+      if takes { out.push(m) }
+    }
+  }
+  return out
 }
 
 // `t` itself when it is a function type, else the one function member of union `t`; -1 when
