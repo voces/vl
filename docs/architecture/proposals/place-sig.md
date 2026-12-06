@@ -147,10 +147,11 @@ producer, because a type-fitting set beside it for effects would be a second pro
    it, so a member is also closed at a call it never reaches at run time, and a reader types such
    an instance too. Left: a function-typed argument is still bound at the identity set its type
    carries (`elabFnSetOf`, the set half's table), so the closure is not yet its own fixpoint; it
-   closes when that binding is read from the argument place's `setOf`. And the check's set-call
-   rows (`compiler/check_arrow_facts.vl:arrowSetCallRows`), today from the set half of
-   `fnTagDecide`, are rebuilt from `setOf` through `ikKeyAtArgs`, and `arrowMemberBinding`, a
-   second copy of the binding rule, is deleted. The slot and `let` judges switch only after steps 2 and 3, since a judge
+   closes when that binding is read from the argument place's `setOf`. Built: the check's
+   set-call rows come from `setOf`: `compiler/check_place_sig.vl:placeSigSetCallRows` runs before
+   the set decision and notes one row per named member `setOf` gives a call through a set, over
+   every instance, bound by `ikMemberBinding`. The rows still cover only the calls and arguments
+   the set decision names; that enumeration goes with its set half. The slot and `let` judges switch only after steps 2 and 3, since a judge
    that requires one signature per written place refuses a program whose set is wider than what
    flows into the read. This deletes the co-producers and the
    arms that replace a set:
