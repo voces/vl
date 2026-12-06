@@ -390,7 +390,7 @@ literal default is checked against the destination, as a valued `if`'s literal a
 
 ```vl
 const n: null = null
-const r: "m" | "n" = n ?? "m"
+const r: "m" | "n" = n ?? "m" // warns: this `??` always takes its default
 print(r) // prints m
 ```
 
@@ -398,7 +398,7 @@ An un-annotated return still widens its literal, so a function returning `x ?? "
 `string`.
 
 ```vl
-function j(x: null) { return x ?? "m" }
+function j(x: null) { return x ?? "m" } // warns: this `??` always takes its default
 const r: "m" | "n" = j(null) // refused: `r`: expected "m" | "n"
 ```
 
@@ -773,6 +773,8 @@ away, and the `!` is the operand itself. An operand whose type is only `null` is
 that can never succeed is ([E8.2](#e8-2)). Inside a generic body the assertion is checked once
 against the type parameter, and at each instance it traps whenever the value is `null`
 ([E8.7](#e8-7)). A bare type parameter may hold `null`, so a `!` on it is never dead.
+
+> Status: an operand typed only `null` checks clean and traps (D18724).
 
 ```vl
 function f(x: i32 | null): i32 {

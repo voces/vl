@@ -126,6 +126,7 @@ import {
   elabTyClosed,
   fnLetReadTyOf,
   fnTagSetOfTy,
+  ownTextChecked,
 } from "./check_elab_cap"
 import {
   declareAmbient,
@@ -161,7 +162,6 @@ import {
   coalDefNote,
   coalGradualRead,
   coalHoleDeferOk,
-  coalNarrowedPlace,
   coalParkedHoleCast,
   coalPinTy,
   mkCoalHole,
@@ -491,6 +491,7 @@ import {
   recordDeadNullTest,
   recordDeadTest,
   recordDeepRecordEq,
+  recordNullCoalesceLeft,
   stubValueAt,
 } from "./check_side_rows"
 import { noteArrayWriteDemand } from "./check_subst"
@@ -1385,29 +1386,30 @@ function coalJoinTys(a: i32, b: i32): i32 {
 }
 
 function checkCoalesceBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
-  // A `??` whose left operand can never be null has a dead default — recorded (a lint), not
-  // rejected, since `emit_rewrite` folds it. A narrowed place is exempt: its storage still admits
-  // null. So is an open type, whose pin may hold one (D4170).
+  // A `??` whose left operand can never be null at this read, flow included, has a dead default:
+  // recorded (a lint), not rejected, since `emit_rewrite` folds it. An open type is exempt, as
+  // its pin may hold null (D4170).
   if tyExcludesNull(lt) && !tyHasTyVar(lt) {
     // A parked hole cast has no answer yet: `a as? i32` inside a hole's body types `i32`
     // until the call pins the operand, so a `??` over it looks dead here and is not (D1371).
-    if (
-      !coalNarrowedPlace(n.binLeft)
-      && !coalParkedHoleCast(n.binLeft)
-      && !coalGradualRead(n.binLeft)
-    ) {
+    if !coalParkedHoleCast(n.binLeft) && !coalGradualRead(n.binLeft) {
       recordDeadCoalesce(ix, lt)
     }
   }
-  // A left operand that is only ever `null` always takes the default (D2261).
-  if isNullTy(lt) { return rt }
+  // A left operand that is only ever `null` always takes the default (D2261): in the program's
+  // own text a warning, in an instance a generic or un-annotated body is checked at silent.
+  const asked = ownTextChecked()
+  if isNullTy(lt) {
+    if asked { recordNullCoalesceLeft(ix, n.binLeft) }
+    return rt
+  }
   const lt2 = tyAt(lt)
   if lt2 is TyNullable {
     // D1589 — an open hole has no non-null part yet, so `nonNullTy` hands back the nullable
     // and the default's type is the safe answer: `fillCoalHoleNodes` re-derives it once the fill arrives.
     if lt2.nInner < 0 {
       if coalHoleDeferOk(rt) {
-        noteCoalHole(ix, lt, rt)
+        noteCoalHole(ix, lt, rt, asked)
         return rt
       }
     }
