@@ -109,7 +109,7 @@ such as `panic(msg)` ([statements.md §S8.2](statements.md#s8-2)), or in a `whil
 contribute to the type of an `if` or `match`.
 
 ```vl
-import { panic } from "std:process"
+import { panic } from "std:panic"
 
 function fail(msg: string): never { panic(msg) }
 function f(c: boolean): i32 { return if c { 1 } else { fail("no") } }

@@ -74,9 +74,3 @@
     with `=` or a NUL cannot cross the block, so it is `EINVAL` ahead of the host.
 - **Not here, and why:** no shell (the block is an argv, so nothing expands or splits); no
   streaming, pipelines or background processes.
-- **Why `panic` lives here (D18528, coordinator ruling 2026-12-05).** It ends this program, as
-  `exit` does, but on a bug: it prints its message and traps through the `__trap__` intrinsic, so
-  the host reports the failure with its source frames and a non-zero status. It is the
-  reason-carrying partner of `x!` (`x ?? panic("why")`); both reach the one `__trap__(reason)`
-  path. `std:test`'s `fail` keeps its own trap: a test failure is reported by the runner, not as
-  a bug of the program under test.
