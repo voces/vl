@@ -8,7 +8,7 @@ mechanism per PR. The bin that waits on L2's literal type variable (C2,
 
 Measured at master `dee1951d3` (after D18641's header lift, #12197) over the 8,799 `@run`
 programs under `tests/cases`. The instrument is `scripts/inst-header-census.vl`, which reads the `inst decl` and `inst hole` rows that `$VL_IR_SHADOW`
-already prints. The `rewrite` rows now name the parent of the first node mono's clone respells.
+already prints.
 
 ## Declared generics
 
@@ -31,6 +31,9 @@ refuses with `parameter … names a type parameter no call binds` (`{[string]:V}
 checker rule the frame says should have refused the call, and it goes to the coordinator separately.
 
 ### `rewrite none -> type`, by parent
+
+Measured once, with a scratch probe that named the parent of the first node mono's clone respells
+(`instCloneShape`); the row does not carry it.
 
 | slots | programs | where mono adds the annotation |
 |--:|--:|---|
