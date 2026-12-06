@@ -1,5 +1,5 @@
 // Writes one WasmGC module for one lowering of a K-member record union, as WAT on stdout.
-//   deno run bench/tagged-variants/gen.ts <K> <variant> <dist> [<op> <n>]
+//   node bench/tagged-variants/gen.ts <K> <variant> <dist> [<op> <n>]
 // variant: q   today's box {i32 tag, anyref} around a per-member payload, tag if-chain + ref.cast
 //          s1  members are final subtypes of one empty base, a br_on_cast chain (no tag, no box)
 //          s2  members subtype a base holding an i32 tag, tag if-chain + ref.cast (no box)
@@ -9,10 +9,10 @@
 // dist:    hot0 every slot member 0 · hotL every slot member K-1 · mixed a hashed member per slot
 // Exports run(n) (dispatch over a 1024-slot ring) and build(n) (construction into the ring);
 // with <op> <n>, a start function prints op(n), which is how `vl run` (wasmtime) times it.
-const [k0, v, dist, op, n] = Deno.args;
+const [k0, v, dist, op, n] = process.argv.slice(2);
 const K = Number(k0);
 // The ring length; `size.mjs` raises it to retain a million values at once.
-const RING = Number(Deno.env.get("TV_RING") ?? "1024");
+const RING = Number(process.env.TV_RING ?? "1024");
 const MASK = RING - 1;
 const out: string[] = [];
 const w = (s: string) => out.push(s);

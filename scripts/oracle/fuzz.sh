@@ -13,7 +13,7 @@
 # scripts/oracle/typed-check.sh and gated by family in the nightly. Exit 1 on a new DISAGREE or UNSOUND verdict, a COMPILED-BAD
 # one (scripts/oracle/known/ lists the filed cells, and the filed refusals by row), or a
 # generator whose share of cases `vl check` refuses passes its ceiling; 2 on setup failure.
-# Requires a fresh seed (scripts/refresh-compiler.sh) and deno.
+# Requires a fresh seed (scripts/refresh-compiler.sh) and node.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -37,7 +37,7 @@ VL="${VL:-scripts/vl-host/target/release/vl}"
 SEED_WASM="${SEED_WASM:-build/vl-compiler.wasm}"
 [ -x "$VL" ] || { echo "oracle-fuzz: no vl at $VL"; exit 2; }
 [ -f "$SEED_WASM" ] || { echo "oracle-fuzz: no seed at $SEED_WASM (scripts/refresh-compiler.sh)"; exit 2; }
-command -v deno >/dev/null || { echo "oracle-fuzz: deno is required"; exit 2; }
+command -v node >/dev/null || { echo "oracle-fuzz: node is required"; exit 2; }
 
 WORK="${KEEP:-$(mktemp -d)}"
 [ -n "$KEEP" ] || trap 'rm -rf "$WORK"' EXIT
