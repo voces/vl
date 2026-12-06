@@ -152,10 +152,12 @@ types are its callers' ([types.md §T5.2](types.md#t5-2)).
 
 ```vl
 function f(n: i32 | null): i32 {
-  if n == null { return n ?? 1 } // warns: this `??` always takes its default
+  if n == null { return 1 }
   return n ?? 0 // warns: this `??` default is never used
 }
-print(f(null)) // prints 1
+const x = null
+const y = x ?? 2 // warns: this `??` always takes its default
+print(f(3) + y) // prints 5
 ```
 
 > Why: each is dead code, like `dead-test` and `constant-condition`: the operator does nothing

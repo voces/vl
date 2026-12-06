@@ -1047,7 +1047,8 @@ print(n(null)) // prints 0
 
 ```vl
 const x = null
-print(x?.n ?? 3) // prints 3
+const v = x?.n ?? 3 // warns: `?.n` here is always null
+print(v) // prints 3
 ```
 
 > Why: `?.` exists to absorb `null`, and generic code written for `R | null` must compose when

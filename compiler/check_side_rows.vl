@@ -14,6 +14,7 @@ import { fnDeclIx } from "./check_write_scan"
 import {
   BinExpr,
   Block,
+  Call,
   FuncDecl,
   IfStmt,
   LetDecl,
@@ -25,11 +26,9 @@ import {
 } from "./ast"
 import { rcoal } from "./check_state"
 import { i32ListHas } from "./listutil"
-import { coalNarrowedWhy } from "./check_coal"
 import {
   T,
   TY_I32,
-  TY_NULL,
   TyArray,
   TyFunc,
   TyNullable,
@@ -676,24 +675,38 @@ export function neverIsRefusedNow(ix: i32): boolean {
 // The hint that the `?.prop` read at `ix` is always null: its receiver is only ever `null`.
 export function optNullHint(ix: i32, prop: string) {
   const n = nodeAt(ix)
-  const why = if n is OptMember { coalNarrowedWhy(parenPeelIx(n.omObj), "only ever `null`", TY_NULL) } else { "" }
+  const subj = nullOnlySubj(
+    if n is OptMember { n.omObj } else { -1 },
+    "its receiver",
+  )
   return recordTestWarning(
     ix,
     "dead-optional-chain",
     "`?."
       + prop
       + "` here is always null: "
-      + (if why != "" { why } else { "its receiver is only ever `null`" }),
+      + subj
+      + " is only ever `null` here",
   )
+}
+
+// The operand `ix` a null-only finding names: the place it reads in backticks, else `dflt`.
+function nullOnlySubj(ix: i32, dflt: string): string {
+  const key = if ix >= 0 { demangleMsg(placeKeyOf(parenPeelIx(ix))) } else { "" }
+  return if key == "" { dflt } else { "`" + key + "`" }
 }
 
 // Record `??` node `ix` whose left operand is only ever `null` at this read: the default is
 // always taken.
 export function recordNullCoalesceLeft(ix: i32, left: i32) {
-  const why = coalNarrowedWhy(parenPeelIx(left), "only ever `null`", TY_NULL)
+  // A `?.` chain on the left draws its own warning, which says the result is `null`.
+  const ln = nodeAt(parenPeelIx(left))
+  if ln is OptMember { return 0 }
+  const cf = if ln is Call { ln.callFn } else { -1 }
+  if cf >= 0 && cf < P.nodes.length && nodeAt(cf) is OptMember { return 0 }
   const msg = "this `??` always takes its default: "
-    + (if why != "" { why } else { "its left operand is only ever `null`" })
-    + " — use the default directly"
+    + nullOnlySubj(left, "its left operand")
+    + " is only ever `null` here — use the default directly"
   return recordTestWarning(ix, "dead-coalesce-left", msg)
 }
 
