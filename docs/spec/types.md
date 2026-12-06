@@ -601,17 +601,26 @@ type N = !string // refused: `!string` is a NEGATION, which says what a value is
 > where it is subtracted from a known set; a slot holding many values would need a box with every
 > other representation as an arm.
 
-<a id="t3-6"></a>**T3.6** Two numeric values of different types that meet at a join (`if` arms, `match`
-arms, `??`, list literal elements) have the union of their types. A numeric literal joined
-with a typed numeric value adopts that value's type when it fits: an integer literal when
-the type holds it exactly, a float literal at `f32` or `f64` (at `f32` it rounds, as
-`let x: f32 = 0.1` does). A literal that does not fit keeps its default type ([T2.1](#t2-1), [T2.2](#t2-2))
-and joins as a member. The rule is the same in every join form. A numeric union is
-delivered to one numeric type only when the conversion is exact for every member.
-Arithmetic on a numeric union is specified in [expressions.md](expressions.md).
+<a id="t3-6"></a>**T3.6** Two numeric values of different types that meet at a join (`if` arms,
+`match` arms, `??`, list literal elements, `break` values
+([statements.md §S6.4](statements.md#s6-4)), the returns of a function with no written return type)
+have the union of their types. A numeric literal joined with a typed numeric value adopts that
+value's type when it fits: an integer literal when the type holds it exactly, a float literal at
+`f64`, and at `f32` when `f32` holds its nearest value ([T2.2](#t2-2)), rounding as
+`let x: f32 = 0.1` does. A literal that does not fit keeps its default type ([T2.1](#t2-1),
+[T2.2](#t2-2)), and the join widens to that type where [T2.6](#t2-6) converts the typed value's type
+to it: `i32` beside `2.5` is `f64`, and beside `3000000000` is `i64`. Where no such conversion
+exists, the two types are members of the join: `i64` beside `2.5` is `i64 | f64`. At a destination
+each arm is delivered to it ([expressions.md §E13.2](expressions.md#e13-2)), so these join types
+apply where there is none. The door is one-way: a member join would change what `k` below prints.
+The rule is the same in every join form. A numeric union is delivered to one numeric type only when
+the conversion is exact for every member. Arithmetic on a numeric union is specified in
+[expressions.md](expressions.md).
 
-> Status: a float literal joined with an `i32` value takes `f64` for the whole join, not
-> `i32 | f64`: `x ?? 2.5` with `x: i32 | null`, and the `if` with those arms, give `f64` (D18710).
+> Status: an `f32` beside a float literal `f32` cannot hold keeps `f32` as a member:
+> `if c { x } else { 1e40 }` with `x: f32` is `f32 | f64`, not `f64` (D18742). At a union
+> destination `??` widens before delivery where the `if` it spells delivers per arm:
+> `const v: i32 | f64 = x ?? 2.5` gives `v is i32` false for `x = 3` (D18743).
 
 ```vl
 function f(c: boolean, x: f32): f32 {
@@ -638,6 +647,14 @@ h(true, 1.5) // prints 9000000000
 ```
 
 ```vl
+function k(c: boolean, x: i32) {
+  const v = if c { x } else { 2.5 } // f64: 2.5 does not fit i32, and i32 converts to f64
+  print(v is f64)
+}
+k(true, 3) // prints true
+```
+
+```vl
 function f(c: boolean, a: i32, b: f64): f64 {
   const v = if c { a } else { b }
   return v + 1
@@ -653,11 +670,12 @@ function f(c: boolean, a: i64, b: f64): f64 {
 }
 ```
 
-> Why: No annotation should ever be required, and a join that silently widened `i32` into `f64`
-> would lose the one fact an annotation keeps: which type the value is. Operators compute at each
-> member's own type, as Julia dispatches, so `i64 | f64` stays exact and `is` still answers after
-> arithmetic. Every join form follows one rule, so rewriting `??` or a list literal as the `if` it
-> spells never changes what a program prints.
+> Why: No annotation should be required, and two typed values keep apart because each carries a type
+> an annotation chose; a literal that does not fit chose only its kind, so the join meets it where
+> [expressions.md §E2.2](expressions.md#e2-2) meets two operands, and `x ?? 0.5` divides as
+> `x + 0.5` does. Operators compute at each member's own type, as Julia dispatches, so `i64 | f64`
+> stays exact and `is` still answers after arithmetic. Every join form follows one rule, so
+> rewriting `??` or a list literal as the `if` it spells never changes what a program prints.
 
 > The acceptance grid is `scripts/oracle/join-grid.ts` (4 literals × 4 types × 4 join forms).
 
