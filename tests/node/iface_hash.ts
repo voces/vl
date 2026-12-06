@@ -422,12 +422,12 @@ const reexp = (name: string, want: Want, from: string, to: string): Case => ({
 const INF_LIB = `export let s = 0
 let hidden = { x: 1, y: 2 }
 type Box = { w: i32 }
-export function u(b: boolean) { if b { return 1 } return "x" }
+export function u(b: boolean) { if b { return 1 }; return "x" }
 export function k() { return 1 }
 export function mk() { return [] }
 export function rec() { return { x: 1 } }
 export function md() { return "a" }
-export function nul(b: boolean) { if b { return null } return 1 }
+export function nul(b: boolean) { if b { return null }; return 1 }
 export function gs() { return s }
 export function hid() { return hidden }
 export function bx() {
@@ -600,8 +600,8 @@ const CASES: Case[] = [
   inf(
     "inferred: union return order",
     "miss",
-    'if b { return 1 } return "x"',
-    'if !b { return "x" } return 1',
+    'if b { return 1 }; return "x"',
+    'if !b { return "x" }; return 1',
   ),
   // An empty body is a cut of no tokens; hashing one once looped forever.
   one(

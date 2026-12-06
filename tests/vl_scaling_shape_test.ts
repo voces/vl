@@ -98,7 +98,7 @@ const genFunctions = (nf: number, ns: number): string => {
 const genFamilyFunctions = (nf: number, ns: number): string =>
   [
     "type Pt = { x: i32 }",
-    "function src(k: i32): Pt | null { if k > 0 { return null } return { x: k } }",
+    "function src(k: i32): Pt | null { if k > 0 { return null }; return { x: k } }",
     "const fam = src(1) ?? { x: 2 }",
     genFunctions(nf, ns).replace("let acc = 0", "let acc = fam.x"),
   ].join("\n");
@@ -239,8 +239,8 @@ const genLitSets = (n: number, k: number): string => {
   for (let i = 0; i < n; i++) {
     const t = i % m;
     o.push(
-      `function f${i}(k: "a${t}" | "b${t}" | "c"): i32 { if k == "c" { return 1 } if k == "a${t}" { return 2 } return 3 }`,
-      `function g${i}(b: boolean): "a${t}" | "b${t}" | "c" { if b { return "c" } return "b${t}" }`,
+      `function f${i}(k: "a${t}" | "b${t}" | "c"): i32 { if k == "c" { return 1 }; if k == "a${t}" { return 2 }; return 3 }`,
+      `function g${i}(b: boolean): "a${t}" | "b${t}" | "c" { if b { return "c" }; return "b${t}" }`,
     );
   }
   o.push("let acc = 0");
@@ -2289,7 +2289,7 @@ const genOperatorChains = (n: number): string => {
   o.push(
     `function ceq(a: i32) { return ${c} == 0 }`,
     "print(ceq(1))",
-    `function cif(a: i32, limit: i32) { if ${c} > limit { return 1 } return 0 }`,
+    `function cif(a: i32, limit: i32) { if ${c} > limit { return 1 }; return 0 }`,
     "print(cif(1, 3))",
     `function cand(b: boolean, a: i32) { return b && ${c} > 3 }`,
     "print(cand(true, 1))",
