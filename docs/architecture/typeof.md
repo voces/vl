@@ -162,5 +162,5 @@ signature or alias, or a literal `let`, pays one re-check per round that pins, n
 - A cycle through a lambda initialiser is refused as "cannot infer a return type".
 - A binding whose type still holds an open element or hole is refused until `place-solve`.
 - Checker lookaheads (a sole read's destination resolved during the initialiser) answer `TY_ERR`
-  and re-read in place (D18688, witnessed by the distilled corpus's `typeof-sole-read` cells);
+  and re-read in place, witnessed by the distilled corpus's `typeof-sole-read` cells;
   removed when those lookaheads skip a `typeof` destination of the binding they deliver.
