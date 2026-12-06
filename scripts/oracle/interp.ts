@@ -3453,12 +3453,14 @@ export class Interp {
       // default is dead, so it widens nothing.
       if (e.l.k === "id") { const b = env.lookup(e.l.name); if (b?.neverNull && b.v !== null) return this.eval(e.l, env, null); }
       // T3.6: a numeric literal on the right adapts to the left's type; one that cannot (2.5
-      // against i32) makes the join the wider type, and a non-null left value widens to it.
+      // against i32) makes the join the wider type, and a non-null left value widens to it. A
+      // destination delivers the left by its own member instead, as the `if` it spells does.
       const litR = isNumLit(e.r);
       const l = this.eval(e.l, env, exp);
       if (l !== null) {
         const k = numKind(l);
         if (!litR || !k) return l;
+        if (exp && !(exp.k === "name" && exp.name === "any")) return l;
         const lit = this.eval(e.r, env, null) as Lit;
         if (joinFits(lit, k)) return l;
         const dk = numKind(litDefault(lit))!;
