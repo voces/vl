@@ -2,7 +2,7 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `arm-lead`
 
-**Status:** planned; steps 1, 2, 3 and 5 built
+**Status:** planned; steps 1 to 5 built
 
 **Invariant.** For every record arm a box of shape `S` is delivered at, `S`'s row is that arm's
 row or declares it on its supertype chain, or the box keeps `S`'s own tag and is read at that arm
@@ -73,9 +73,9 @@ The build, one step each:
    exits return a record-armed box unretagged and stay open, since every pinned program that
    reaches one runs and refusing them is a clause-2 regression with no clause-1 defect behind it:
    - an open or hole type, decided at the closed stamp by step 6's one enumerator of deliveries;
-   - no ruled arm, decided by step 4's width set (`is-width`);
-   - a ruled arm stored differently, step 5's fresh literal built at the destination's row, decided
-     by step 4.
+   - no ruled arm, decided by the width set (`is-width`);
+   - a ruled arm stored differently, step 5's fresh literal built at the destination's row, which
+     step 4's own tag does not take (it takes a shape holding its ruled arm's fields alike).
 2. **An order-free variant key (built).** `compiler/emit_variant_sig.vl:variantSig` is the row's
    field names in name order; `variantTagKey` is that signature and the first row equal to it field
    by field by name (storage
@@ -125,30 +125,36 @@ The build, one step each:
    routes through was not taken: every positional variant-field reader (the `struct.get` of a
    variant's heap in `wasmEmit.vl`, the per-field accessors in `emit_atom_kinds.vl`) would become
    a call through it. A `flat` arm keeps its declaration order.
-4. **No widest arm: own tag, read by width.** A shape whose arms no single row extends (`P1 = {k}`
-   and `P2 = {j}` both taking `R = {j, k}`) keeps its own tag in the destination box. A box read at
-   record arm `A` then accepts every module tag whose variant is assignable to `A`: the width set
-   of [`is-width`](is-width.md), which becomes keyed by the box's runtime tag. Its static
-   per-(operand, pattern) answer is that one set read at a statically known tag, so there is no
-   second enumeration of which shapes are `A`'s width (coordinator ruling, 2026-12-05). Its readers:
-   - `is A` and `match` coverage and dispatch;
-   - `as A`;
-   - a narrowed field read, dispatching on the tag as
-     `compiler/emit_variant_sig.vl:crossTagFitRows` already does for a shared field;
-   - box `==` (`compiler/emit_plan_union.vl:unionBoxEqColumns`);
-   - a further retag of the box (`unionRetagOf` reads the set, not only the static arms).
+4. **No widest arm: own tag, read by width (built).** A shape whose arms no single row extends
+   (`P1 = {k}` and `P2 = {j}` both taking `R = {j, k}`) keeps its own tag in the destination box.
+   `compiler/emit_arm_set.vl:armOwnBuild` decides it from the bank's (source, union) pairs: a shape
+   with no lead whose fields hold its ruled arm's alike is an own-tag arm of every union it is
+   delivered at, and of every union a box holding it is delivered at, to a fixed point. Tags are
+   keyed by field-name set and values (`assignTags`), so the shape has one tag in every union that
+   holds it. Its type joins the union row's members where the row is recorded
+   (`compiler/emit_rep.vl:recordUnMemTys`), so the one enumeration of a union's arm rows holds it
+   and no reader lists it again. A box read at record arm `A` then accepts every tag of the box's
+   union whose variant is in `A`'s set ([`is-width`](is-width.md)):
+   - `is A` and its narrowing: `compiler/emit_variant_sig.vl:crossTagFitRows` counts the own-tag
+     arms of the union a read is stored at (`recvStoreTy`) among the cross-tag fits;
+   - a narrowed field read and write: `compiler/emit_plan_union.vl:memReadsAcrossTags` routes the
+     read to the tag dispatch over the arms in the set (`ownTagHeldTys`), as an un-narrowed shared
+     read is (`compiler/ir_build_ref.vl:buildMember`, `compiler/wasmEmit.vl:fieldStoreArmOf`);
+   - box `==` compares per arm, so a shape and a narrower arm compare unequal, as at a prefix lead;
+   - a further retag keeps the tag: the shape is an arm of both unions, so `unionRetagOf` writes no
+     pair for it.
 
-   No conversion view of [`views`](views.md) is needed. Every union shares one box rep, so a view
-   chosen from a rep pair cannot tell `R`'s payload from `P1`'s, and the callee is compiled once.
-   The tag travels with the value and decides the read. The reserved-slot chain
-   (`armLeadChains`, `armLeadVia`, `armLeadResv`) settles a lift to a record, not a delivery into
-   a union, and is unchanged here.
-5. **Interim: loud, not silent (built).** Until step 4 lands, the retag refuses at the delivery a
-   box whose shape has no widest arm: `ruledArmOfRow` answers -3 (the ruled arm is among the arms
-   and the row extends none), the destination arm's fields are all in the source arm's row with
-   equal
-   storage (`fieldStorageEq`), and the source is an existing box. A storage difference or a fresh
-   literal built at its destination row keeps today's path, which runs.
+   A value no arm's record can stand for is refused where the record itself is owed: `as A`
+   (`asUnionTagPlanOfTys`) and a narrowed box delivered at a bare `A`, through the cross-tag
+   coerce refusal (`variantCoerceArmOf`'s `crossTag`). No conversion view of [`views`](views.md)
+   is needed. The reserved-slot chain (`armLeadChains`, `armLeadVia`, `armLeadResv`) settles a
+   lift to a record, not a delivery into a union, and is unchanged here.
+5. **Loud, not silent (built).** The retag refuses at the delivery a box whose shape has a lead
+   its row does not extend at the ruled arm (D18582, D18583; a shape with no lead is step 4's):
+   `ruledArmOfRow` answers -3 (the ruled arm is among the arms and the row extends none), the
+   destination arm's fields are all in the source arm's row with equal storage
+   (`fieldStorageEq`), and the source is an existing box. A storage difference or a fresh literal
+   built at its destination row keeps today's path, which runs.
 6. **One enumerator, and a stamp at every delivery (planned).** Each closes a co-producer or an
    open exit of step 1:
    - `elabBoxDeliveriesInto` also emits the template stamp closed at each instance key that banked
