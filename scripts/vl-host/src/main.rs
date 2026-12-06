@@ -2719,7 +2719,7 @@ fn read_utf8(path: &std::path::Path) -> Option<String> {
 /// One string-INPUT channel into the compiler module (`src`, `modKey`, `modSrc`,
 /// `cliResult`, …): the required per-code-point `<name>Push(cp)` export, plus two
 /// optional BATCHED variants probed from the instance — the same graceful-ABI-
-/// fallback idiom as `render_diags` and the module fetch loop. A seed exporting
+/// fallback idiom as the module fetch loop. A seed exporting
 /// them gets the batched path; a seed that predates them falls back to
 /// per-code-point pushes, byte-identical in behavior.
 ///
@@ -3509,6 +3509,11 @@ impl std::fmt::Debug for Refused {
 
 impl std::error::Error for Refused {}
 
+/// The refusal `e` is when nothing wraps it: printed as its report, stored by the compile cache.
+fn bare_refusal(e: &Error) -> Option<&Refused> {
+    (e.chain().count() == 1).then(|| e.downcast_ref::<Refused>()).flatten()
+}
+
 /// A compile's result as a compile-cache blob: `0` and the module when `valid` accepts it,
 /// or `1`, the notes and the text of a bare `Refused`. Anything else is `None`: a trap, an
 /// invalid module, a refusal with context around it, or one printed with a backtrace.
@@ -3516,10 +3521,10 @@ fn pack_compile<X>(r: &Result<(Vec<u8>, X)>, valid: impl Fn(&[u8]) -> bool) -> O
     match r {
         Ok((bytes, _)) => valid(bytes).then(|| [&[0u8][..], bytes].concat()),
         Err(e) => {
-            if compile_cache::backtraces_on() || e.chain().count() != 1 {
+            if compile_cache::backtraces_on() {
                 return None;
             }
-            let refused = e.downcast_ref::<Refused>()?;
+            let refused = bare_refusal(e)?;
             let mut v = vec![1u8];
             v.extend_from_slice(&(refused.notes.len() as u64).to_le_bytes());
             for s in refused.notes.iter().chain([&refused.text]) {
@@ -4740,7 +4745,7 @@ fn report_touch_set(inst: &Instance, store: &mut Store<()>, path: &str) {
 
 /// Stream the guest's rep-shadow report ($VL_REP_SHADOW mode) to stderr: one
 /// greppable `rep-shadow[path]` line per coverage tally / unsupported-reason
-/// bucket / flat-vs-tree disagreement (the `render_diags` accessor pattern —
+/// bucket / flat-vs-tree disagreement (the indexed accessor pattern —
 /// strings cross the no-import boundary one code point at a time). Tolerates a
 /// compiler module without the exports (a pre-harness seed): silent no-op.
 fn report_rep_shadow(inst: &Instance, store: &mut Store<()>, path: &str) -> Result<()> {
@@ -7206,9 +7211,9 @@ fn run_batch(cl: &CommandLine) -> Result<()> {
             }
             // What a failing `vl run` prints on stderr (`report`): a refusal's report, else
             // the whole context chain, so a classifier reads one text either way.
-            Err(e) => match (e.chain().count(), e.downcast_ref::<Refused>()) {
-                (1, Some(r)) => std::fs::write(&err_path, format!("{}\n", r.text))?,
-                _ => std::fs::write(&err_path, format!("{e:?}\n"))?,
+            Err(e) => match bare_refusal(&e) {
+                Some(r) => std::fs::write(&err_path, format!("{}\n", r.text))?,
+                None => std::fs::write(&err_path, format!("{e:?}\n"))?,
             },
         }
     }
@@ -8215,7 +8220,7 @@ fn trap_text(e: &Error) -> String {
 }
 
 /// Read a `<len>(i)` / `<at>(i, j)` indexed string off a test instance — the same
-/// per-code-point crossing the module fetch loop and `render_diags` use.
+/// per-code-point crossing the module fetch loop uses.
 fn read_test_str(
     store: &mut Store<()>,
     len: &TypedFunc<i32, i32>,
@@ -10570,7 +10575,7 @@ fn report(err: Error) -> ! {
         eprintln!();
     }
     // A refusal is the program's diagnostics, printed as `vl check` prints them.
-    if let (1, Some(r)) = (err.chain().count(), err.downcast_ref::<Refused>()) {
+    if let Some(r) = bare_refusal(&err) {
         eprintln!("{}", r.text);
         std::process::exit(1);
     }

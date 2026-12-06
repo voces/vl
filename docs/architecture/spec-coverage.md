@@ -73,7 +73,7 @@ under [Rules](#rules).
 | [`reach-writes`](proposals/reach-writes.md) | [N5.2](../spec/narrowing.md#n5-2) |
 | [`records`](records/README.md) | [T4.1](../spec/types.md#t4-1), [T4.2](../spec/types.md#t4-2), [T4.6](../spec/types.md#t4-6), [T4.8](../spec/types.md#t4-8) |
 | [`recv-lookup`](proposals/recv-lookup.md) | [E11.4](../spec/expressions.md#e11-4), [E17.1](../spec/expressions.md#e17-1), [E17.2](../spec/expressions.md#e17-2), [M5.4](../spec/modules.md#m5-4) |
-| [`refusals`](refusals.md) | [D2.1](../spec/diagnostics.md#d2-1), [D2.4](../spec/diagnostics.md#d2-4), [D3.4](../spec/diagnostics.md#d3-4) |
+| [`refusals`](refusals.md) | [D2.1](../spec/diagnostics.md#d2-1), [D2.4](../spec/diagnostics.md#d2-4), [D2.5](../spec/diagnostics.md#d2-5), [D3.4](../spec/diagnostics.md#d3-4) |
 | [`rep`](rep/README.md) | [T1.1](../spec/types.md#t1-1), [T1.4](../spec/types.md#t1-4), [T1.5](../spec/types.md#t1-5), [T4.7](../spec/types.md#t4-7) |
 | `scope` ([to propose](#to-propose)) | [E11.5](../spec/expressions.md#e11-5), [E11.6](../spec/expressions.md#e11-6), [E11.7](../spec/expressions.md#e11-7), [S1.3](../spec/statements.md#s1-3), [S2.1](../spec/statements.md#s2-1), [S3.1](../spec/statements.md#s3-1), [S3.2](../spec/statements.md#s3-2), [S3.3](../spec/statements.md#s3-3), [S3.4](../spec/statements.md#s3-4), [S9.1](../spec/statements.md#s9-1), [S9.2](../spec/statements.md#s9-2), [M5.1](../spec/modules.md#m5-1), [M5.2](../spec/modules.md#m5-2), [M5.3](../spec/modules.md#m5-3), [STD1.3](../spec/std.md#std1-3), [STD3.1](../spec/std.md#std3-1) |
 | [`stackify`](proposals/stackify.md) | [E4.2](../spec/expressions.md#e4-2), [E10.1](../spec/expressions.md#e10-1), [E10.2](../spec/expressions.md#e10-2) |
@@ -318,6 +318,7 @@ By rule, in spec order.
 | [D2.2](../spec/diagnostics.md#d2-2) | `syntax` ([to propose](#to-propose)) | unowned |
 | [D2.3](../spec/diagnostics.md#d2-3) | [`num-lits`](num-lits.md) | owned |
 | [D2.4](../spec/diagnostics.md#d2-4) | [`refusals`](refusals.md) | owned |
+| [D2.5](../spec/diagnostics.md#d2-5) | [`refusals`](refusals.md) | owned |
 | [D3.1](../spec/diagnostics.md#d3-1) | `findings` ([to propose](#to-propose)) | unowned |
 | [D3.2](../spec/diagnostics.md#d3-2) | `findings` ([to propose](#to-propose)) | unowned |
 | [D3.3](../spec/diagnostics.md#d3-3) | `findings` ([to propose](#to-propose)) | unowned |
