@@ -78,6 +78,10 @@ comments through the cursor (a lambda's statements), so a list renders once per 
 render at another indent replays its own span's comments first: a trial render the printer
 throws away loses nothing.
 
+**A broken condition.** An `if` or `while` condition too long for one line breaks at its
+operators, each continuing line led by one ([L4.2](../spec/lexical.md#l4-2)), and gains no
+parenthesis; the author's own parentheses keep it inside them (`emitCondHead`).
+
 **Source slices.** A construct the AST cannot print (a type declaration, an import with a
 comment inside its braces) is its source slice, which reproduces every comment inside its
 span; the span is marked (`markVerbatim`) so no printer places those comments again.
@@ -148,9 +152,6 @@ and a one-liner expanded, or a `;` run split, only because a comment followed it
   (`listTextMemo`), and a render at another indent first replays the comments of its own span
   (`replayCommentsIn`); other trial renders are not.
 - Property 5 is checked only by the pinned fixtures; nothing sweeps the width rule.
-- An `if` or `while` condition that breaks over lines is printed inside parentheses the printer
-  adds when the source has none (`emitCondHead`), against property 1's "adds no parenthesis";
-  the meaning is unchanged.
 - A statement with no span of its own (a synthesized one) takes its own-line comments by the
   offset its source line starts at (`lineStartOffset`), not by an anchor token; the step that
   removes it gives such a statement the span of the token it was synthesized from.
