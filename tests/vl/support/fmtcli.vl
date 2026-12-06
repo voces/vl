@@ -1,0 +1,71 @@
+// What a port of a `vl <subcommand>` Deno test needs: run the binary under test with a
+// deterministic environment and optional stdin, and small text predicates standing in for the
+// JavaScript string and regex calls those tests made.
+
+import { fail } from "std:test"
+import { EnvOverride, IoError, runProgramWith } from "std:process"
+import { indexOfFrom } from "std:str"
+import { decodeUtf8Lossy, encodeUtf8 } from "std:utf8"
+import { env } from "./harness"
+
+export type Ran = { code: i32, out: string, err: string, raw: u8[] }
+
+// `$VL_BIN <args> --compiler $VL_COMPILER_WASM` with `stdin` (null: none) and the environment
+// the Deno suites pinned (`NO_COLOR`, no compile cache, no backtrace), plus `extra` edits.
+export function vlRun(
+  args: string[],
+  stdin: u8[] | null,
+  extra: EnvOverride[],
+): Ran {
+  const argv = args.slice(0, args.length)
+  argv.push("--compiler")
+  argv.push(env("VL_COMPILER_WASM"))
+  const edits: EnvOverride[] = [
+    { name: "NO_COLOR", value: "1" },
+    { name: "RUST_BACKTRACE", value: "0" },
+    { name: "VL_NO_COMPILE_CACHE", value: "1" },
+  ]
+  for e in extra { edits.push(e) }
+  const r = runProgramWith(env("VL_BIN"), argv, {
+    cwd: null,
+    stdin: stdin,
+    env: edits,
+  })
+  if r is IoError { fail("could not start " + env("VL_BIN") + ": " + r.msg) }
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+    raw: r.stdout,
+  }
+}
+
+// `vl fmt <args>` with `stdin` text (null: none).
+export function fmt(args: string[], stdin: string | null): Ran {
+  const sub = ["fmt"]
+  for a in args { sub.push(a) }
+  if stdin is string { return vlRun(sub, encodeUtf8(stdin), []) }
+  return vlRun(sub, null, [])
+}
+
+// `vl fmt` over `src` on stdin.
+export function fmtText(src: string): Ran { return fmt([], src) }
+
+// Whether `s` holds `sub`.
+export function has(s: string, sub: string): boolean { return s.includes(sub) }
+
+// How many non-overlapping times `sub` occurs in `s` (`sub` non-empty).
+export function countOf(s: string, sub: string): i32 {
+  let n = 0
+  let i = s.indexOf(sub)
+  while i >= 0 {
+    n = n + 1
+    i = indexOfFrom(s, sub, i + sub.length)
+  }
+  return n
+}
+
+// Fail with `msg` unless `ok`.
+export function want(ok: boolean, msg: string) {
+  if !ok { fail(msg) }
+}
