@@ -1454,7 +1454,6 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
   hostAbi: "output",
   hostArg: "input",
   hostArgReset: "input",
-  hostEngineFailOffset: "output",
   identAuditArm: "uncached",
   identAuditDropSet: "uncached",
   identAuditRowAt: "uncached",
@@ -1534,6 +1533,11 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
   trapReportBuild: "uncached",
   trapCauseBuild: "uncached",
   trapReport: "uncached",
+  // A module the engine refused is never stored; an IR claim's note rides a stored refusal.
+  invalidSentenceOut: "uncached",
+  invalidReportOut: "uncached",
+  invalidClaimsOut: "output",
+  invalidOut: "output",
   // `vl build --dts` reads the declaration off the instance, so that build turns the cache off:
   // nothing is looked up or stored (`build_cache_action`'s `reads_session`), pinned below.
   dtsBuild: "uncached",
@@ -1646,6 +1650,8 @@ Deno.test("compile cache: every guest export and CMD code the host uses is class
       /(?:StrIn|StrOut|BytesOut)::probe\([^,]*,\s*[^,]*,\s*"(\w+)"/g,
     )
   ) used.add(m[1]);
+  // The invalid-module glue names its export as `invalid_out`'s third argument.
+  for (const m of src.matchAll(/invalid_out\([^,]*,[^,]*,\s*"(\w+)"/g)) used.add(m[1]);
   // The trap renderers name their build export as `trap_render`'s first argument.
   for (const m of src.matchAll(/trap_render\(\s*"(\w+)"/g)) used.add(m[1]);
   const cmds = new Set(
