@@ -75,8 +75,8 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
   positions). A node of a nested hole lambda read at its header's key is open under
   substitution: it is typed only at the lambda's own key. The re-check walks the body with the first check's
   statement steps (`compiler/check_narrow_flow.vl:bodyWalkOpen`) and keeps its own clobber ledger,
-  but its loop does not set the return-tail flags (`retTailPos`, `markValDiscard`, `spineAt`)
-  the first check's does.
+  but its loop does not set the statement block (`chkStmtBlk`) or the return-tail flags
+  (`retTailPos`, `markValDiscard`, `spineAt`) the first check's does.
 - Legacy: mono clones and re-checks each instance and re-runs collect passes over what it minted,
   and the IR builder builds from the clone (`compiler/emit_mono.vl:monomorphize`); removed by INST I2
   for declared generics and INST I3 for hole functions.
