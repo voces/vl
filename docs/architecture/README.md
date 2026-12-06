@@ -147,6 +147,7 @@ line says how much.
 | [`is-width`](proposals/is-width.md) | record `is` holds of every arm assignable to the pattern, one set every reader asks | planned |
 | [`value-join`](proposals/value-join.md) | one join for every joining construct; one contextual rule for a literal against a union | planned |
 | [`scope`](proposals/scope.md) | every name use resolves to one binding from the scope chain, the ambient names outermost | planned |
+| [`fn-param-key`](proposals/fn-param-key.md) | a key entry a function value binds is its solved type; its member set is one separate entry | planned |
 | [`recv-lookup`](proposals/recv-lookup.md) | a method call and an operator use find their declaration by one lookup: the use's scope, then the receiver type's module's exports | planned |
 | [`call-bind`](proposals/call-bind.md) | a call's binding of arguments to parameters is decided once at check; an omitted parameter is filled by the function the call reaches | planned |
 | [`thin-host`](proposals/thin-host.md) | every decision of `vl` no seed-free path needs is made in the seed; the host answers each `CMD_*` and decides nothing | planned |
