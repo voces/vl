@@ -103,8 +103,8 @@ producer, because a type-fitting set beside it for effects would be a second pro
    - a method call neither the banked rung nor the member order resolves (for example a
      type-parameter receiver) makes every method of that name take opaque parameters (`method-unresolved`);
    - a generic function or hole lambda reached as a value is walked at the instance each call
-     through it closes it to (step 3); a call whose key stays open runs it at the open
-     instance, its parameters opaque;
+     through it closes it to (step 3); a call whose key stays open runs it at its open
+     instance (per creating instance for a nested one), its parameters opaque;
    - a call relative to a lambda's own enclosing instance, inside a generic, stays open, as the
      instance-key shadow leaves it; step 3 closes it in the shadow, and so in `ikKeyIn`, before the
      first reader switches.
@@ -121,12 +121,16 @@ producer, because a type-fitting set beside it for effects would be a second pro
    through the value the instance that call's own row closes it to (`ikKeyIn`'s arrow rule), and
    is walked at the open instance only when no call closes it, its open value reaches unknown
    code (its result then escapes), or a direct or value call cannot close it; another module's
-   function is never re-keyed, and stays cut. Left: a direct call whose key stays open because an argument
+   function is never re-keyed, and stays cut. A nested declaration's open instance is per
+   instance that created it, and a lambda shares its frame's instance; a call through either takes
+   as its parent the instance walking its enclosing frame, read from its member key, so an open
+   walk writes its captures into its creator's frame. The deferred open walk is gated per
+   declaration: every route that runs it under another parent (a direct or value call, an escape,
+   a callback) queues that instance itself, so the gate costs only an uncalled function's walk.
+   Left: a direct call whose key stays open because an argument
    is itself an open arrow (a list of hole functions handed to a hole parameter), which closes
-   with the arrow facts the instance keys take from call sites; a call relative to a lambda's
-   enclosing instance inside a generic; and an open walk of a nested function, whose captured
-   writes land in a place no frame reads (a capture there should read the instance that created
-   the function, carried in its member key, which also gives a call through it the right parent).
+   with the arrow facts the instance keys take from call sites; and a call relative to a nested
+   declaration's enclosing instance inside a generic.
 4. Switch the readers. The instance a call through a value closes a member to is read from the
    check's set-call rows (`compiler/check_arrow_facts.vl:arrowSetCallRows`), which today come from
    the set half of `fnTagDecide`; this step makes `setOf` their source, closed to a fixpoint with
