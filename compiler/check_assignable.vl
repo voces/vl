@@ -133,7 +133,10 @@ import {
 import {
   IV_DECL,
   IV_FSB,
+  callBindNamesAt,
+  callBindRowOf,
   callBindTyOf,
+  callBindTysAt,
   fsbCallArgTys,
   fsbCallArgTysPush,
   fsbCallDecl,
@@ -5299,7 +5302,7 @@ function fvaHoleDeclOf(site: i32, depth: i32, bn: string[], bt: i32[]): i32 {
     return fvaHoleDeclOf(l.letInit, depth - 1, bn, bt)
   }
   // A returned hole lambda is the function the value holds.
-  if n is FuncDecl && n.fnName == "" && n.fnRet < 0 { return ix }
+  if n is FuncDecl && n.fnName == "" { return ix }
   if !(n is Call) { return -1 }
   const cd = cwCalleeDeclOf(n.callFn)
   if cd < 0 || cd >= P.nodes.length { return -1 }
@@ -5308,11 +5311,18 @@ function fvaHoleDeclOf(site: i32, depth: i32, bn: string[], bt: i32[]): i32 {
   // A call that hands a parameter back holds what its argument there holds (D17099).
   const hb = handBackArgOf(ix)
   if hb >= 0 { return fvaHoleDeclOf(hb, depth - 1, bn, bt) }
-  // The call binds the holes of the maker's parameters, which its returned lambda captures.
-  let pi = 0
-  while pi < f.fnParams.length && pi < n.callArgs.length {
-    bindGenWalk(nodeTyIxOf(f.fnParams[pi]), nodeTyIxOf(n.callArgs[pi]), bn, bt)
-    pi = pi + 1
+  // The call's binding (the solver's row) closes the maker's holes its returned lambda captures,
+  // each at the bindings an enclosing maker call already gave.
+  const br = callBindRowOf(ix)
+  if br >= 0 {
+    const names = callBindNamesAt(br)
+    const tys = callBindTysAt(br)
+    let bi = 0
+    while bi < names.length && bi < tys.length {
+      bn.push(names[bi])
+      bt.push(substTyDeep(tys[bi], bn, bt))
+      bi = bi + 1
+    }
   }
   const rv: i32[] = []
   collectRetValues(f.fnBody, rv)
@@ -5335,7 +5345,9 @@ function fvaHoleInstTy(site: i32, dt: i32): i32 {
   if decl < 0 || dt < 0 || dt >= T.tys.length { return -1 }
   const d = tyAt(dt)
   if !(d is TyFunc) { return -1 }
-  const r = holeLamRetAt(decl, dt, bn, bt)
+  // A lambda that declares its result returns it; an un-annotated one, its body's at `dt`.
+  const dn = nodeAt(decl)
+  const r = if dn is FuncDecl && dn.fnRet >= 0 { substTyDeep(nodeTyIxOf(dn.fnRet), bn, bt) } else { holeLamRetAt(decl, dt, bn, bt) }
   if r < 0 || tyHoldsHole(r) { return -1 }
   const inst = mkFuncTy(d.fnParamTypes, widenLitTy(r))
   if !fvaFnMayDiffer(inst, dt, 8) { return -1 }
