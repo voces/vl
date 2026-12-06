@@ -71,15 +71,11 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
   and the IR builder builds from the clone (`compiler/emit_mono.vl:monomorphize`); removed by INST I2
   for declared generics and INST I3 for hole functions.
 - Legacy: which instance a column read answers depends on a frame its caller set in global state
-  (`compiler/check_node_tys.vl:nodeTyInstEnter`); removed by INST I1. While it exists, a header
-  reads a callee's parameters in that callee's frame only where the callee is keyed apart from
-  the header (`compiler/inst_ty.vl:instKeyedApart`); a callee under the header's key, such as a
-  lambda in its template, reads at the header's frame, where the nodes they share are recorded. And
-  other reads of another slot's node from a header still follow the header's frame: the callee's
-  result (`resultTy`), a closure instance's rep (`instanceClosureRep`), a captured call
-  (`capturedCallRhs`) and a thunk's parameters (`paramFrameTy`). `compiler/emit_capture_frames.vl:scopeTyAt`
-  cannot simply read at the frame it is handed, because some readers hand it another node than
-  the frame they rely on.
+  (`compiler/check_node_tys.vl:nodeTyInstEnter`); removed by INST I1. A read handed a frame reads
+  at that frame, whatever frame is current (`compiler/check_node_tys.vl:nodeTyIxAtFrame`, through
+  `compiler/emit_capture_frames.vl:scopeTyAt`), so a header's read of a callee's node answers at
+  the callee's frame; it derives the frame's instance key only where the installed reader's
+  answer depends on it.
 - The instance key carries storage and delivered-rep entries beside the solved types, so storage
   can split or merge instances. A union-member copy is keyed by a `$rep.<i>` entry at its member
   (`compiler/emit_elab.vl:elabStorageEntries`, from `compiler/check_union_inst.vl:unionInstNote`'s
