@@ -135,7 +135,10 @@ producer, because a type-fitting set beside it for effects would be a second pro
    which are per instance of its frame while the elaboration instances it per call signature, so
    a lambda called or handed on at two signatures joins them where a named function splits. It
    needs a row per call through the lambda (the check records none) and closes before the
-   call-result reader switches (step 4).
+   call-result reader switches (step 4). Also left: a row naming both a nested function's own
+   holes and an encloser's stays open, since each enclosing instance is read alone; it closes by
+   substituting through the composed chain, the walking instance's binding and then each
+   parent's, with substitution deciding once, in the walk and the shadow alike.
 4. Switch the readers. The instance a call through a value closes a member to is read from the
    check's set-call rows (`compiler/check_arrow_facts.vl:arrowSetCallRows`), which today come from
    the set half of `fnTagDecide`; this step makes `setOf` their source, closed to a fixpoint with
