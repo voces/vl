@@ -823,16 +823,34 @@ function psArgKey(m: i32, args: i32[], depth: i32, parent: i32): i32 {
   return psInstOf(m, k, ns, ts, od[0], parent)
 }
 
+// Type `t` read in instance `inst`: substituted through its binding and then each enclosing
+// instance's; `t` itself in an open or plain instance.
+function psInstTy(t: i32, inst: i32): i32 {
+  let out = t
+  let i = inst
+  while i > PS_INST_CUT {
+    if !psIsOpen(i) {
+      out = substTyDeepUnbanked(out, psInstNames[i] ?? [], psInstTys[i] ?? [])
+    }
+    i = psInstParent[i] ?? -1
+  }
+  return out
+}
+
 // The callee of call `e`: a function declaration, -1 for a value, -2 for a built-in. A name is read
 // by its declaration: the check's scope chain is gone by the time the walk runs. A method call,
 // `.` or `?.`, takes the rung the checker banked, else the checker's member order on the receiver.
-function psCallee(e: i32, cn: Call): i32 {
+function psCallee(e: i32, cn: Call, inst: i32): i32 {
   const cf = if cn.callFn >= 0 { nodeAt(cn.callFn) } else { null }
   const recv = psRecv(cn.callFn)
   if recv >= 0 {
     const prop = psRecvProp(cn.callFn)
-    let rung = memberCallRungOf(e)
-    if rung == 0 { rung = memberRungAt(e, nonNullTy(recvTyOf(recv)), prop) }
+    // In an instance whose binding closes the receiver's type, the rung is read on that type:
+    // the one the checker banked at the call holds for every instance only where none does.
+    const raw = recvTyOf(recv)
+    const at = psInstTy(raw, inst)
+    let rung = if at != raw { memberRungAt(e, nonNullTy(at), prop) } else { memberCallRungOf(e) }
+    if rung == 0 { rung = memberRungAt(e, nonNullTy(raw), prop) }
     if rung == MC_RUNG_BUILTIN { return -2 }
     if rung == MC_RUNG_FIELD { return -1 }
     if rung == MC_RUNG_SELF_FN { return psSelfFnOf(e, prop) }
@@ -889,7 +907,7 @@ function psRecvProp(callee: i32): string {
 }
 
 function psCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
-  const d = psCallee(e, cn)
+  const d = psCallee(e, cn, inst)
   if d >= 0 && nodeAt(d) is FuncDecl {
     return psDirectCall(e, cn, d, inst, cur)
   }

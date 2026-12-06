@@ -45,9 +45,10 @@ producer, because a type-fitting set beside it for effects would be a second pro
   imported or exported binding, an exported function's parameter, and what an imported function is
   handed and returns are opaque (its body is not walked), and so is what an opaque class holds or an
   open instance is handed or returns. A value no move gives a place is opaque, never empty. A
-  method call, `.` or `?.`, takes its callee from the rung the checker banked at the call
-  (`compiler/ast.vl:memberCallRungOf`), else from the checker's member order on the receiver
-  (`compiler/check_builtin_methods.vl:memberRungOnTy`): a built-in, a call through the field's
+  method call, `.` or `?.`, takes its callee from the checker's member order on the receiver's
+  type as the walking instance's binding closes it (`compiler/check_demands.vl:memberRungAt`),
+  since the rung the checker banked at the call (`compiler/ast.vl:memberCallRungOf`) holds for
+  every instance only where no binding changes the receiver: a built-in, a call through the field's
   value, or the `self`-function the checker chose. A built-in moves values by its declared
   signature (`builtinSigOf`), and an argument or result that is not its element is opaque; a
   `map` or `filter` callback takes one element. A spread delivers its
