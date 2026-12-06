@@ -31,7 +31,10 @@ Each mechanism below holds part of that goal as an invariant. **Every defect is 
 mechanism's invariant; its inventory row names the primary one** (its `Mechanism:` line). A defect
 that fits no mechanism proposes one in [`proposals/`](proposals/README.md). The right behaviour
 comes from the language spec first: a defect the spec does not decide gets its rule there before
-the page is widened, and the fix follows the widened page, not the row.
+the page is widened, and the fix follows the page, not the row. A page is widened only where a
+plain reading of its invariant does not already cover the defect; a defect the invariant covers
+is cited, not written in. Why (owner, 2026-12-06): a page that grows a precise clause per defect
+stops being readable as the mechanism's contract.
 
 Memory safety comes from the target, not from the compiler. Heap values are WasmGC structs and
 arrays, so the engine's collector manages memory and the wasm validator proves memory safety. There
