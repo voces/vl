@@ -676,6 +676,12 @@ function f(c: boolean, a: i64, b: f64): f64 {
 > `x + 0.5` does. Operators compute at each member's own type, as Julia dispatches, so `i64 | f64`
 > stays exact and `is` still answers after arithmetic. Every join form follows one rule, so
 > rewriting `??` or a list literal as the `if` it spells never changes what a program prints.
+> Prior art: a literal adopting the other value's type is Go's untyped constants (with the same
+> representability test, though Go refuses a misfit) and Swift's literal typing; Rust adopts a float
+> literal but not an integer one. Widening two typed numbers at a join is Java's and C#'s numeric
+> promotion without its lossy pairs (`long` with `double`); Go, Swift, Rust and Kotlin refuse the mix.
+> A union where no exact conversion exists has no direct precedent; Julia comes nearest, since its
+> branches keep their own types and arithmetic dispatches on the member.
 
 > The acceptance grid is `scripts/oracle/join-grid.ts` (4 literals × 4 types × 4 join forms).
 
