@@ -1382,15 +1382,23 @@ print(g()) // prints 5
 > no program can tell apart, so only real sharing costs a cell.
 
 <a id="e14-3"></a>**E14.3** A lambda's parameter cannot have a default. A lambda is only ever called as a
-value, and a call through a value passes every argument ([E11.3](#e11-3)), so the default could
-never be used.
+value, and a call through a value passes every argument ([E11.1](#e11-1), [E11.3](#e11-3)), so the
+default could never be used. To give a parameter a default, declare the function with `function`.
+
+```vl
+function add(a: i32, b: i32 = 1): i32 { return a + b }
+const l = (a: i32): i32 => add(a)
+print(l(5)) // prints 6
+```
 
 ```vl
 const l = (a: i32, b: i32 = 1): i32 => a + b // refused: a lambda's parameter cannot have a default
 ```
 
-> Why: A default that no call can fill is dead code, and refusing it is the reversible choice: if a
-> call through a value ever fills defaults, the refusal can be lifted without breaking a program.
+> Why: A default belongs to a declaration ([E11.3](#e11-3)), and a default no call can fill is dead
+> code. Refusing it is the reversible choice: if a call through a value ever fills defaults, the
+> refusal can be lifted without breaking a program. Kotlin and Swift refuse it too; TypeScript and
+> OCaml allow it because their function types carry the optional parameter.
 
 ## <a id="e15"></a>E15. List spread
 
