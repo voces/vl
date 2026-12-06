@@ -1,0 +1,127 @@
+# Phase-scoped compiler state (`phase-life`)
+
+[Architecture](../README.md) › [Proposals](README.md) › `phase-life`
+
+**Status:** planned
+
+**Invariant.** Every module-level table of the compiler is released at the exit of the last
+phase of the running entry that reads it, through the one registry that resets it per compile,
+and a read of a released table traps in every build.
+
+## Prevents by construction
+
+A compile whose live set reaches the heap cap because a finished phase's tables are still
+reachable, and a reader that silently takes a released table's emptiness for "no fact".
+
+## How it works
+
+Today every table lives from its first write to the end of the compile: the driver resets all of
+them before a compile (`pipelineReset`, each owner's `*StateReset`), and nothing releases one
+earlier. So the live set is the sum of every phase's state, and every collection of the copying
+heap copies tables no remaining phase reads. Collection time tracks the bytes copied, so a
+release saves collector CPU as well as peak heap. The measurements, the expected and measured
+savings of both, and the arithmetic are
+[`arch-perf-2026-12.md`](../../internals/arch-perf-2026-12.md) §2, §3, §8 and §10.
+
+- **One registry.** The per-compile reset already enumerates the tables. Each table registers
+  its reset once, with its lifetime: the last phase that reads it, per entry. The per-compile
+  reset is the registry releasing every table at compile start; a phase exit releases the tables
+  whose lifetime ends there. There is no second list.
+- **Phases.** Each entry runs a sequence of phases: the front end (lex, parse, rename),
+  `checkProgram`, then for a build `elabPrepare`, `emitProgram`'s passes, `emitModule` and
+  `buildCodePayload`, or for `vl check` `lintGraph`. The last phase of every entry is its
+  **query surface**: the exports the host calls after the entry returns (`sym*`, `defAt`,
+  `docAt`, `diag*`, `emitFnSpan*`, trap-site and `.d.ts` builds, the row and touch dumps,
+  `expInf*`). A table the query surface reads lives to the end of the compile.
+- **Lifetimes are per entry.** `compileSrc`, its module pipeline `modCompile`, `checkSrc`,
+  `checkSrcSym` (the LSP's), `lintSrc` and `formatSrc` reach different readers, so a table's
+  lifetime is a row per entry, not one phase.
+- **Release poisons.** A released list keeps no element and no longer passes as an empty list:
+  its element read traps in every build. A bounded accessor that guards with the list's length
+  and returns its sentinel past it reads a released table as an error, never as the sentinel,
+  because the sentinel is exactly the silent wrong value (a single-file build's export scan in
+  `compileSrc` reads `P.toks` after `elabPrepare`; a runtime read-before-init message and a
+  frame's `@file:line` read token text in emit). A length read of a released table either traps or
+  returns the pre-release length, so a length guard cannot turn the release into a sentinel. How
+  a release poisons at no cost on the hot path (a header whose length stays and whose backing is
+  absent, for one) is the build step's choice; the requirement is that the read traps.
+- **Phases may re-enter.** A phase that runs again (a re-check inside `checkProgram`) sits inside
+  its phase; release happens at the phase's exit, never at an inner stage's.
+
+## Interface
+
+- **Producer:** the lifetime table, one row per (table, entry): the last phase whose static call
+  graph, from that entry, reaches a function that reads the table. It is generated at each
+  refresh, never hand-kept.
+- **Readers:** the driver, which calls the registry's release at each phase exit of the running
+  entry and its full reset at compile start; every build, where a released read traps, naming
+  the table.
+- **Inputs:** the static read sets: per function, the tables it reads (`global.get`, or the field
+  access for a struct of tables such as the parser's `P`), and the call graph, with every
+  address-taken function reachable from any indirect call. Over-approximation is the safe side:
+  a table lives at least as long as any phase that could read it.
+
+## Entry points
+
+- `compiler/driver.vl:pipelineReset`: the per-compile reset the registry becomes.
+- `compiler/check_state_reset.vl:checkStateReset`: the checker's per-table resets, registered
+  with their lifetimes.
+- `compiler/driver.vl:compileSrc`, `compiler/driver.vl:modCompile`, `compiler/driver.vl:checkSrc`,
+  `compiler/driver.vl:checkSrcSym`, `compiler/driver.vl:lintSrc`, `compiler/driver.vl:lintGraph`,
+  `compiler/driver.vl:formatSrc`: the entries whose phase exits release.
+- `compiler/check_pins.vl:checkProgram`, `compiler/emit_sections.vl:elabPrepare`,
+  `compiler/emit_sections.vl:buildCodePayload`: the phase boundaries.
+
+## How it is checked
+
+- **Static lifetimes.** The lifetime is the last phase whose static call graph reaches a reader,
+  so it is right for every input, not only the inputs a corpus covers; a refresh whose generated
+  table differs from the committed one fails, naming the table.
+- **Poisoning.** Released tables trap in every build, so a defect in the generator is loud,
+  never a sentinel read.
+- **The dynamic masks** (a seed rewrite recording, per table and per field, which phases of which
+  entry read it, over the corpus and each entry) only report the retention the static
+  over-approximation keeps.
+- **The measure.** The heap walk at forced collections at phase entries reports the live bytes
+  held by tables past their last phase. It is zero when the invariant holds.
+
+## How it would be built
+
+1. Generate the static lifetime table (per-function read sets and the call graph, from the
+   seed); port the dynamic mask instrument to VL under `scripts/perf/` to report the retention
+   the over-approximation keeps.
+2. Turn the per-compile reset into the registry: each `*StateReset` registers its tables with
+   their lifetime rows; `pipelineReset` calls the full release.
+3. Add the release at each phase exit of each entry, and the poisoning release.
+4. Re-measure the peak live set and the bytes the collector copies.
+
+The parser's token list is the largest single table whose release needs a reader change first:
+the export scan, the read-before-init message, the frame's `@file:line`, trap-site rows and
+lint read token text after the checker. Each reads a span, so a compact span table (start, end
+and line per node) produced at parse would replace those readers, and the token list would then
+end at `checkProgram` on a build.
+
+## Alternatives
+
+**An explicit hand-off record per phase**: each phase returns the state the next one may read,
+and anything not handed off is unreachable, so a later reader cannot name it at all. That is
+retention by construction without a registry, but emit reads the checker through most of its
+exported queries (report §5), so the hand-off would be the whole checker's query surface. The registry gets the
+same release with no reader change.
+
+## Collisions
+
+- [`place-solve`](place-solve.md) and [`built-ty`](built-ty.md) move facts from emit to the
+  checker, lengthening check-to-emit lifetimes; the generated lifetime table absorbs that.
+- README §4 "State is reset per compilation" becomes this page's invariant; §3's "bounded
+  accessors that return a declared sentinel past their length" gains the exception that a
+  released table traps.
+- The collector itself: [`memory-gc-design.md`](../../internals/memory-gc-design.md) and
+  [`native-backend-design.md`](../../internals/native-backend-design.md) (an arena with bulk free)
+  cover collector choice. This page reduces what any collector copies; it does not choose one.
+
+## Open questions
+
+- How much retention the static over-approximation keeps against the dynamic masks: if an
+  indirect call's every-address-taken rule keeps a large table to the end, whether to narrow
+  indirect targets by type.
