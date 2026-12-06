@@ -97,8 +97,6 @@ const TABLE: Record<string, string> = {
   coalNulRefArmOf: "the block a `??` over a nullable ref takes",
   coalValBoxArm: "the boxed-operand arm of a `??`",
   nullRetPlanOf: "which null a function's fall-through returns",
-  binNulNameTestOf: "the operand and direction of a `== null` test",
-  binNulTestOf: "the arm of a `== null` test",
   coalArmOf: "the arm a `??` takes",
   coalResultKindOf: "a `??`'s atom kind",
   coalesceNulStrStaysNullable: "whether a `??` over strings stays nullable",

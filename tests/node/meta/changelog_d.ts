@@ -1,8 +1,7 @@
-// CHANGELOG.md AND DECISIONS.md ARE WRITTEN ONLY BY THE FOLD — a PR adds a `changelog.d/` or
-// `decisions.d/` file instead.
+// CHANGELOG.md IS WRITTEN ONLY BY THE FOLD — a PR adds a `changelog.d/` file instead.
 //
 // Concurrent PRs each adding a line to a shared log conflicted on GitHub, whose mergeability check
-// ignores the `merge=union` driver, so a conflicted PR got no CI run. Each set's `FOLDED` pins its
+// ignores the `merge=union` driver, so a conflicted PR got no CI run. `changelog.d/FOLDED` pins the
 // log's byte count and FNV-1a hash as `scripts/changelog-fold.vl` last wrote it; a direct edit
 // moves the hash and fails here. Every entry file must also parse as the fold reads it.
 // No assertion library, per CLAUDE.md.
@@ -19,12 +18,6 @@ const SETS = [
     dir: "changelog.d",
     log: "CHANGELOG.md",
     oneBullet: true,
-  },
-  {
-    name: "decisions",
-    dir: "decisions.d",
-    log: "DECISIONS.md",
-    oneBullet: false,
   },
 ];
 
