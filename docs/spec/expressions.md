@@ -1387,6 +1387,8 @@ print(g()) // prints 5
 called as a value, and a call through a value passes every argument ([E11.1](#e11-1),
 [E11.3](#e11-3)), so the parameter could never be left out. To give a parameter a default,
 declare the function with `function`; for a parameter that may be `null`, write `b: T | null`.
+An object literal's method, `{ m(a: T) { … } }`, is a lambda here: it is called only through its
+field.
 
 ```vl
 function add(a: i32, b: i32 = 1): i32 { return a + b }
@@ -1400,6 +1402,10 @@ const l = (a: i32, b: i32 = 1): i32 => a + b // refused: a lambda's parameter ca
 
 ```vl
 const l = (a: i32, b?: i32): i32 => a // refused: a lambda's parameter cannot be optional or have a default
+```
+
+```vl
+const o = { add(a: i32, b: i32 = 1): i32 { return a + b } } // refused: a lambda's parameter cannot be optional or have a default
 ```
 
 > Why: A default belongs to a declaration ([E11.3](#e11-3)), and a default no call can fill is dead

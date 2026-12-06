@@ -1904,7 +1904,7 @@ function parseObjLit() {
         // return / body parse exactly as a lambda's (the host parses it via
         // `parseFunctionDeclaration` from the key token).
         const mtps: string[] = []
-        const mps = parseParamList(false)
+        const mps = parseParamList(true)
         let mret = -1
         if accept("COLON") { mret = parseType() }
         methodBodyBraceOnNextLine()
@@ -3242,16 +3242,23 @@ function parseOptionalParamType(name: string) {
 
 // `"..."? IDENT "?"? (":" type)? ("=" expr)?`. `a?: T` is sugar for `a: T | null = null`,
 // desugared here, so only `parOpt` records the form. `...xs: T[]` is the rest parameter, which
-// takes neither `?` nor a default; `parseParamList` places it. A `lambda`'s parameter takes
-// neither either (E14.3): it is refused and kept as plain `a: T`.
-function parseParam(lambda: boolean) {
+// takes neither `?` nor a default; `parseParamList` places it. Nor does a parameter of a
+// function value, called only through the value (`fnValue`; E14.3): it is refused, kept as `a: T`.
+function parseParam(fnValue: boolean) {
   const p0 = peekTok().start // the parameter's name token, or its `...`
   const rest = accept("ELLIPSIS")
   let name = ""
   const nameTok = bindNameTok("a parameter")
   if nameTok >= 0 { name = textAt(nameTok) }
-  const opt = accept("QUESTION")
-  if opt && lambda { lambdaDefaultRefusal() }
+  let opt = accept("QUESTION")
+  // A function value's `?` is refused once and then read as absent, so no follow-on advice
+  // suggests a spelling E14.3 also refuses.
+  let refused = false
+  if opt && fnValue {
+    fnValueDefaultRefusal(nameTok)
+    opt = false
+    refused = true
+  }
   if rest {
     if opt {
       P.diags.push(
@@ -3287,7 +3294,7 @@ function parseParam(lambda: boolean) {
   if accept("COLON") {
     if opt {
       ty = parseOptionalParamType(name)
-      if !lambda { dflt = mkNull("null", p0) }
+      dflt = mkNull("null", p0)
     } else {
       ty = parseType()
     }
@@ -3300,7 +3307,7 @@ function parseParam(lambda: boolean) {
     )
   }
   if accept("EQUAL") {
-    if lambda && !opt && !rest { lambdaDefaultRefusal() }
+    if fnValue && !opt && !rest && !refused { fnValueDefaultRefusal(nameTok) }
     const d = parseExpr()
     if opt {
       // `a?: T = e` spells the same thing twice and disagrees about the value.
@@ -3321,12 +3328,12 @@ function parseParam(lambda: boolean) {
           at: P.pos,
         },
       )
-    } else if !lambda {
+    } else if !fnValue {
       dflt = d
     }
   }
   let optMark = 0
-  if opt && !lambda { optMark = 1 }
+  if opt { optMark = 1 }
   let restMark = 0
   if rest { restMark = 1 }
   const ix = mkParam(name, ty, dflt, optMark, restMark, p0)
@@ -3334,22 +3341,23 @@ function parseParam(lambda: boolean) {
   return ix
 }
 
-// E14.3: a call through a value passes every argument, so a lambda's default is never filled.
-function lambdaDefaultRefusal() {
+// E14.3: a call through a value passes every argument, so a function value's default is never
+// filled. The caret is on the parameter's name token `at`.
+function fnValueDefaultRefusal(at: i32) {
   P.diags.push(
     {
       msg: "a lambda's parameter cannot be optional or have a default; a call through a value"
         + " passes every argument, so declare it with `function` to give it a default",
-      at: P.pos,
+      at: if at >= 0 { at } else { P.pos },
     },
   )
 }
 
 // `"(" params? ")"` — the parameter list of every function form, the cursor on the `(`, with
 // newlines skipped inside and a trailing comma allowed. A rest parameter's position is ruled on
-// here, where the whole list is in hand (`restPositionCheck`). `lambda` marks the arrow
-// lambda's list, whose parameters take no default (E14.3).
-function parseParamList(lambda: boolean) {
+// here, where the whole list is in hand (`restPositionCheck`). `fnValue` marks a nameless
+// function's list (a lambda, an object-literal method), whose parameters take no default (E14.3).
+function parseParamList(fnValue: boolean) {
   const kwMark = kwBoundNames.length
   expect("LPAREN")
   skipNewlines()
@@ -3357,7 +3365,7 @@ function parseParamList(lambda: boolean) {
   const nameToks: i32[] = [] // each parameter's name token, past a `...`
   if peekKind() != "RPAREN" {
     nameToks.push(paramNameTokAhead())
-    params.push(parseParam(lambda))
+    params.push(parseParam(fnValue))
     skipNewlines()
     // A parameter's element start is its name or its `...`, so `function f(a: i32 b: i32)`
     // is a missing separator; `takeSep` inserts it and consumes a real `,`.
@@ -3369,7 +3377,7 @@ function parseParamList(lambda: boolean) {
         more = false
       } else {
         nameToks.push(paramNameTokAhead())
-        params.push(parseParam(lambda))
+        params.push(parseParam(fnValue))
         skipNewlines()
         more = takeSep(peekKind() == "IDENT" || peekKind() == "ELLIPSIS")
       }
