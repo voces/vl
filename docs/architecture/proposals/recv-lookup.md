@@ -74,6 +74,8 @@ read the same producers:
 
 ## Status and gaps
 
+- A generic or un-annotated body's operator is resolved at the instance its layout folds into, so
+  two same-layout receivers both run the first call's declaration; step 1 removes it.
 - `opSiteDecls` (`compiler/check_callee.vl`) answers every declaration of the operator for a site
   that banked none. It is an over-approximation for effects, sound, and goes once every operator
   site banks its pick.

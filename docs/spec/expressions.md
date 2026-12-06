@@ -1262,8 +1262,9 @@ print(1 + 2)
 > each value.
 
 > Status: an un-annotated `self` is accepted and its receiver inferred from the calls (D18611).
-> A generic body's operator is chosen once for all the instances whose layouts fold together, so
-> two `new` types of one layout passed to one generic both run the first one's (D18653).
+> A generic or un-annotated function's operator is chosen once for all the instances whose layouts
+> fold together, so two `new` types of one layout passed to one such function both run the first
+> one's (D18653).
 > The refusals name dispatch ("can never dispatch", "is not defined for") rather than the
 > contract.
 
