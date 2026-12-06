@@ -1361,9 +1361,8 @@ returns several values as a record.
 
 <a id="t6-4"></a>**T6.4** There is no fixed-length array type. `i32[3]` is a parse error.
 
-> Status: the owner chose a fixed-length array type `T[N]` as a direction on 2026-10-04 and
-> ruled that it is an immutable value (owner ruling 2026-10-04, Q1 option a). It is not
-> built, and is held until a consumer needs it.
+> Status: a fixed-length array type `T[N]`, an immutable value, is the chosen direction. It is not
+> built, and is held until a consumer needs it (D3804).
 
 ## <a id="t7"></a>T7. Maps and sets
 

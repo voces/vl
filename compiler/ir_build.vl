@@ -1,7 +1,14 @@
 import { testFault } from "./test_fault"
 import { SOFT_REFUSAL_MARK } from "./claim_text"
 import { memberCallTakesBuiltin } from "./ir_member_rung"
-import { eqRepUnionClaimed, listRepHeaps } from "./ir_eq"
+import {
+  eqRecRow,
+  eqRecRowOfTy,
+  eqRepRec,
+  eqRepRecClaimed,
+  eqRepUnionClaimed,
+  listRepHeaps,
+} from "./ir_eq"
 import { irVerifyFault } from "./ir_verify_fault"
 import { irDce } from "./ir_dce"
 import {
@@ -14406,7 +14413,7 @@ function listCat(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
 
 // A union compare `$eq` claims ([E3.1]): each operand built and held in written order ([E10.1]),
 // then the one compare over the pair of reps they are built at.
-function unionValEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
+function heldValEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   const ls = b.length
   const l0 = irBExpr(b, n.binLeft)
   if ibMiss != "" { return l0 }
@@ -14419,6 +14426,37 @@ function unionValEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   // The claim reads the checked types; a built rep it declines breaks that contract.
   if !eqRepUnionClaimed(irBOpRep(l), irBOpRep(r)) { return eqBuiltRepFault() }
   return irBLetTemp(b, { veL: l, veR: r, veAt: ix }, ix, rep)
+}
+
+// A record compare `$eq` claims at the reps its operands are built at ([E3.1]), each operand built
+// and held in written order ([E10.1]); null, with the operands' nodes dropped, where the built
+// pair is not claimed (a value held at an adopted layout), so legacy's compare builds them.
+function recValEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd | null {
+  const ls = b.length
+  const l0 = irBExpr(b, n.binLeft)
+  if ibMiss != "" { return l0 }
+  const at = b.length
+  const r = irBExpr(b, n.binRight)
+  if ibMiss != "" { return r }
+  const lead = [l0]
+  if (!stageLeadBelow(b, ls, at, lead, n.binLeft)) { return r }
+  const l = lead[0]
+  if eqRepRecClaimed(irBOpRep(l), irBOpRep(r)) {
+    return irBLetTemp(b, { veL: l, veR: r, veAt: ix }, ix, rep)
+  }
+  while b.length > ls { b.pop() }
+  return null
+}
+
+// Whether record compare operand `x` is stored at the row its checked rep reads back at, under
+// the heap this function notes for that rep, if any.
+function recValEqAt(x: i32): boolean {
+  const r = eqRepRec(exprRepOf(x))
+  if r < 0 || eqRecRowOfTy(exprValueTyAt(x, ibFnIx)) != eqRecRow(r) {
+    return false
+  }
+  const h = irRecHeapOf(ib, r)
+  return h < 0 || h == recHeapOf(r)
 }
 
 function eqBuiltRepFault(): Opnd {
@@ -19088,7 +19126,18 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
         repNodeOfTy(exprTyOf(n.binRight)),
       )
     ) {
-      return unionValEq(b, n, ix, rep)
+      return heldValEq(b, n, ix, rep)
+    }
+    // Two records whose pair `$eq` claims, each operand read at the row its rep reads back at.
+    if (
+      (n.binOp == "==" || n.binOp == "!=")
+      && n.binIdent == 0
+      && recValEqAt(n.binLeft)
+      && recValEqAt(n.binRight)
+      && eqRepRecClaimed(exprRepOf(n.binLeft), exprRepOf(n.binRight))
+    ) {
+      const rv = recValEq(b, n, ix, rep)
+      if rv != null { return rv }
     }
     // A union box against a concrete operand is legacy's union compare, by legacy's own route.
     if (
