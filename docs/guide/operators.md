@@ -303,7 +303,7 @@ function demo(v: i32) {
 
 Storing into a `u8[]` **without** the cast still keeps the low byte and never complains
 (`bytes.push(300)` stores 44) — the cast is the check the store is not. See
-[`collections-design.md`](collections-design.md) §"What you write TODAY" for the store.
+[Lists, maps and sets](collections.md#bytes) covers the store.
 
 A **`boolean` converts to a number only through `as`**: `b as i32` is 1 for `true` and 0 for
 `false`, and so is `b as u8`, `b as i64`, `b as f32` or `b as f64`. The conversion is exact, so

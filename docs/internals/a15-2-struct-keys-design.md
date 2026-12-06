@@ -2,7 +2,7 @@
 
 ROADMAP Next item 7, Track A A15.2. This note asks for a ruling. **No code is written until one
 is given.** The questions come in two kinds. Q1–Q3 were ruled on 2026-09-01
-(`docs/identity-design.md` §0 decision 5), and the note asks only for those rulings to be
+(`docs/internals/identity-design.md` §0 decision 5), and the note asks only for those rulings to be
 reconfirmed. Q4–Q7 were never ruled. Each question lists its options and a recommendation.
 
 ## Today (measured on master `d30dbc538`)

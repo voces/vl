@@ -140,7 +140,8 @@ shared file.
 lines of `wasmEmit.vl` and every `emit_*.vl` but the ones the IR path owns (the `emit_plan_*`
 layer both emitters read, `emit_inst_key.vl`, `emit_dts.vl`, and `emit_rep.vl`, the type-to-rep
 reader, moved by a coordinator ruling on 2026-12-04 as a reclassification, not a deletion). New
-semantics belong in `ir_*.vl`. `ir-build-legacy-imports` counts only names from `wasmEmit.vl` and
+semantics belong in `ir_*.vl`. Import lines are not counted (coordinator ruling, 2026-12-06):
+wiring a legacy file to an `ir_*` predicate is the intended direction. `ir-build-legacy-imports` counts only names from `wasmEmit.vl` and
 the legacy `emit_*.vl`, so an import from an `IR_OWNED` file is not a legacy import.
 An entry for this row is refused. Both sets are explicit lists in the script
 (`LEGACY_EMIT`, `IR_OWNED`): a `compiler/emit_*.vl` in neither fails the run until it is
