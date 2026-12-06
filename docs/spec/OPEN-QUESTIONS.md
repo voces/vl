@@ -127,3 +127,11 @@ later write through the wider type can reach the delivered value, and lacks the 
 fact. Prior art for what is not wanted: Rust moves and Pony's `iso` demand that nothing else
 holds the value; Pony's `val` and an immutable record, a new spelling beside
 [T4.9](types.md#t4-9)'s `readonly` (not a freeze), demand that nothing writes it at all.
+
+**The owner's second note, 2026-12-06.** The same inference could apply to an annotated
+parameter: a `printAll(xs: string[])` whose body never writes `xs`, and never lets it reach a place
+that does, may accept an `("a" | "b")[]` as if `xs` were `readonly string[]`
+([T4.9](types.md#t4-9)), since nothing can then put a non-member into the caller's list. Both notes
+are one fact about a parameter, inferred from the callee's body: what it writes through the
+value, and where the value escapes to. A callee that later gains a write changes which arguments
+its callers may pass, so the refusal names that write, and hover shows the inferred fact.
