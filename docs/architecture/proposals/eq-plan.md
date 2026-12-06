@@ -83,10 +83,11 @@ case is one `$eq` per interned rep pair over the two held operands.
   their own pair's `$eq` (`eqRepClaimed`, which reads a boolean and an atom id as kinds of their
   own); two whose elements never hold equal values (scalars of two classes, or a list beside a
   scalar, at any depth) are equal only when both are empty; a number pair that cannot meet, and
-  any other list pair, declines the claim. A nullable, atom or union element is judged by its
-  members (`eqUnionArms`), `null` among them: a nullable boolean or atom reads as its inner kind,
-  its null a sentinel outside its values; a `null` element is never read, and beside a nullable
-  element the pair is equal where that element is its null (`eqRepNullBeside`). List members of
+  any other list pair, declines the claim. Whether two lists' elements can meet is judged by the
+  elements' members (`eqUnionArms`), `null` among them; how an element pair compares is judged by
+  its storage kind (`eqRepClaimed`): a nullable boolean or atom reads as its inner kind, its null
+  a sentinel outside its values; a `null` element is never read, and beside a nullable element
+  the pair is equal where that element is its null (`eqRepNullBeside`). List members of
   one side that share a tag are claimed only when they read their elements alike (`eqArmsHeld`).
 - **Readers:** `compiler/ir_build.vl:unionValEq` builds `RValEq` from the operands' checked types,
   each operand built and held in written order; `compiler/ir_lower_ref.vl:lowerValEqWrite` calls
@@ -97,7 +98,9 @@ case is one `$eq` per interned rep pair over the two held operands.
 - Not yet claimed, so still on the legacy routes below: record, map and closure members; packed
   (`u8[]` to `i16[]`) and `v128` lists; lists of records, of nullable lists, or of boxed
   nullable numbers (`(i32 | null)[]`); a box whose list members share a tag but read their
-  elements differently (`null[]` beside `boolean[]`); a niche-nullable record.
+  elements differently (`null[]` beside `boolean[]`); list members whose elements meet only at
+  `null` (`(string | null)[]` beside `(boolean | null)[]`) or pair an atom with a string; a
+  niche-nullable record.
 
 ## Gaps
 
@@ -127,9 +130,16 @@ case is one `$eq` per interned rep pair over the two held operands.
   compares separately until `eqPlan` is the one walk: the claim declines a number pair that cannot
   meet, which the checker already refuses, and the checker's core-kind test refuses list pairs
   across storages or depths that `eqRepClaimed` and `eqRepUnionClaimed` claim (`i32[][]` beside
-  `i32[]`, plain or nullable): the checker step removes it.
+  `i32[]`, plain or nullable, or `null[]` beside `(string | null)[]`): the checker step removes it.
 - `compiler/check_ty_relate.vl:eqCmpKindOfArrayElem` still gates list equality on capability, so
   a list of nullable lists is refused: step 5.
+
+- The element compare is per storage kind (`eqRepNumKind`, with `eqRepNullBeside` beside it),
+  not the member-pair rule `compiler/ir_helper.vl:eqUnionFnCode` applies to operands; the
+  member-pair rule per element pair replaces both.
+- `compiler/ir_eq.vl:eqRepNullSentinel` restates the boolean and atom niches' null values (2,
+  -1), as `eqArmHolds` and `compiler/ir_build.vl:nulSentinelStore` do; the rep layer declares
+  none.
 
 ## How it would be built
 

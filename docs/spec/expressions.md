@@ -280,7 +280,8 @@ Comparing maps and sets regardless of order fixes a meaning: it is one-way.
 > Status: a union compare whose list members' elements pair `i32` with `f32` or `i64` with `f64`
 > passes `vl check` (D18645); `u8[]` beside `i32[]` members compare unequal (D18646); record
 > member pairs compare by member, not by value (D18647); list members that share a box tag with
-> a `null[]` member compare by member (D18707). The checker refuses compares of types that overlap only at some
+> a `null[]` member compare by member (D18707); list members whose elements meet only at `null`,
+> or pair an atom with a string, compare unequal (D18708). The checker refuses compares of types that overlap only at some
 > members or values: `i32 | string` with `string | boolean`, `i32[]` with `string[]`, records
 > whose fields overlap only at the empty list, `i32 | null` with `string | null` (D18650).
 
