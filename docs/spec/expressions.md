@@ -1084,7 +1084,7 @@ over to the built-in. Inside a generic function, a call whose receiver's type me
 parameter is resolved per instance, in the same order, on the instance's receiver type; at an
 instance where a built-in method or a field takes the call, it must fit how the body used it (its
 arity, its argument types and, for a built-in, its result type). Every fact the language states
-about a built-in method (the element type of a first `pop()` under a length test,
+about a built-in method (the element type of a first `pop()` where its list is known non-empty,
 [narrowing.md §N3.5](narrowing.md#n3-5); what a `push` or `clear` leaves of a narrowing,
 [narrowing.md §N5.1](narrowing.md#n5-1)) holds only where rung 3 took the call. A method bound
 `<T: { f(): R }>` is satisfied by exactly what `x.f()` calls under this order, a built-in method
