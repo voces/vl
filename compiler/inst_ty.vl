@@ -6,6 +6,7 @@ import {
   nodeTyFrameRead,
   nodeTyInstKeyFn,
   nodeTyInstReadFn,
+  nodeTyInstResolve,
   nodeTyIsReadFn,
   tyCarrySrcOf,
 } from "./check_node_tys"
@@ -39,7 +40,7 @@ import {
   sidArrGet,
   sidLookup,
 } from "./symbols"
-import { optCallRetAtKey } from "./check_call_resolve"
+import { optCallRetAtKey, optCallRetKeyed } from "./check_call_resolve"
 import { genValueDstTy } from "./check_assignable"
 import { substTyDeep } from "./check_relate_core"
 import { recRepWidens } from "./check_bind_adopt"
@@ -133,20 +134,24 @@ export function tyAtArm(ix: i32, inst: i32): i32 {
   return TYAT_COLUMN
 }
 
-// Node `ix`'s type in mono frame `fx` of instance `inst`: an optional call's result banked at
-// `inst`, else the frame's read.
+// Node `ix`'s type in mono frame `fx` of instance `inst` (derived only for an optional call): an
+// optional call's result banked at `inst`, else the frame's read.
 export function tyAtIn(ix: i32, inst: i32, fx: i32): i32 {
-  const oc = instOptCallRet(ix, inst)
+  const oc = instOptCallRet(ix, inst, fx)
   return if oc >= 0 { oc } else { nodeTyFrameRead(ix, fx) }
 }
 
-// An optional call's guarded return at instance `inst`, as its re-check banked it at the call or
-// the template call a clone copies: the desugar restamps the template once, for every instance;
-// -1 for any other node, or a return still open.
-function instOptCallRet(ix: i32, inst: i32): i32 {
-  if inst < 0 || ix < 0 { return -1 }
+// An optional call's guarded return at instance `inst` of frame `fx`, as its re-check banked it at
+// the call or the template call a clone copies: the desugar restamps the template once, for every
+// instance; -1 for any other node, or a return still open.
+function instOptCallRet(ix: i32, inst0: i32, fx: i32): i32 {
+  if ix < 0 { return -1 }
+  const src = nodeSrcOf(ix)
+  if !optCallRetKeyed(ix) && !optCallRetKeyed(src) { return -1 }
+  const inst = nodeTyInstResolve(inst0, fx)
+  if inst < 0 { return -1 }
   let t = optCallRetAtKey(ix, inst)
-  if t < 0 { t = optCallRetAtKey(nodeSrcOf(ix), inst) }
+  if t < 0 { t = optCallRetAtKey(src, inst) }
   return if t >= 0 && !tyHasTyVar(t) { t } else { -1 }
 }
 
@@ -254,7 +259,9 @@ function tyAtElabRec(ix: i32, inst: i32): i32 {
 // INST (b)'s reader of node `ix` in frame `fx` of instance `inst`, which B0's shadow installs: in a
 // declared instance, the elaboration's closed record, else its derivation; a node neither closes
 // keeps the frame's read.
-export function instTyIn(ix: i32, inst: i32, fx: i32): i32 {
+export function instTyIn(ix: i32, inst0: i32, fx: i32): i32 {
+  const inst = nodeTyInstResolve(inst0, fx)
+  if inst < 0 { return nodeTyFrameRead(ix, fx) }
   const pin = instParamPinAt(ix, fx)
   if pin >= 0 { return pin }
   const v = tyAtValueDst(ix, inst)
@@ -918,12 +925,4 @@ function instSigSame(a: i32, b: i32): boolean {
     i = i + 1
   }
   return true
-}
-
-// Whether the header being built calls function `fnIx` at a key of its own, apart from the
-// header's: a callee nested under the header's key (a lambda in its template) is not.
-export function instKeyedApart(fnIx: i32): boolean {
-  if instHeaderKey < 0 { return false }
-  const k = elabKeyAt(fnIx)
-  return k >= 0 && k != instHeaderKey
 }
