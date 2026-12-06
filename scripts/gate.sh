@@ -67,6 +67,8 @@ trap '[ "$GATE_PASSED" = 1 ] && [ "${GATE_KEEP_LOGS:-0}" != 1 ] && rm -rf "$LOGS
 # (`seed size`, ported from Python); the paths are the ones every suite derives.
 VL="${VL:-$PWD/scripts/vl-host/target/release/vl}"
 SEED="${SEED:-$PWD/build/vl-compiler.wasm}"
+# A stale host fails rows on a missing import, which would read as the change's fault.
+scripts/host-fresh.sh "$VL" || exit 1
 # The suites' binaryen: the native release at package.json's version, which writes the same
 # bytes as npm's JS build at a fraction of the CPU (npm's was ~60% of ci-native's, 2026-10-17).
 # Where it cannot be fetched the suites fall back to npm's, slower and still correct.

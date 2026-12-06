@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Landing gate: prints LAND-OK <sha> only when the PR head is green, mergeable, and the tree
 # master+PR would produce typechecks and, where master's compiler/ moved since the PR's merge base,
-# builds and keeps every distilled cell running. Its last line is then the `READY #<pr> <sha>` a
+# builds and keeps every distilled cell running. A stale host or a distilled run that prints no
+# verdict is refused as such, never as the PR's fault. Its last line is then the `READY #<pr> <sha>` a
 # lane sends the coordinator, who merges. Usage: scripts/land-check.sh <pr-number>
 # Kind: ci
 set -euo pipefail
@@ -15,6 +16,8 @@ main=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
 pick() { for r in "$root" "$main"; do [ -e "$r/$1" ] && { echo "$r/$1"; return; }; done; }
 vl=$(pick scripts/vl-host/target/release/vl || true)
 [ -n "$vl" ] || { echo "LAND-NO: missing scripts/vl-host/target/release/vl (in $root or $main)"; exit 1; }
+# A host older than master's host sources fails on a missing import, which reads as the PR's fault.
+if ! why=$(bash "$here/host-fresh.sh" "$vl" 2>&1); then echo "LAND-NO: $why"; exit 1; fi
 seed="$root/build/vl-compiler.wasm"
 [ -e "$seed" ] || { echo "LAND-NO: no seed for this tree (run refresh-compiler.sh)"; exit 1; }
 # Run from copies taken now: a ready-check rebuilding the seed mid-run would otherwise be read
@@ -80,9 +83,18 @@ if printf '%s\n' "$out" | grep -q "Found 0 errors"; then
       echo "LAND-NO: the merged tree's compiler does not build:"; tail -5 "$d/build.log" | sed 's/^/  /'
       exit 1
     fi
-    if ! (cd "$t" && VL_STD="$t/std" timeout 900 scripts/vl-host/target/release/vl run \
+    rc=0
+    (cd "$t" && VL_STD="$t/std" timeout 900 scripts/vl-host/target/release/vl run \
         scripts/silent-sweep/distilled/regress.vl --compiler build/vl-compiler.wasm -- \
-        build/vl-compiler.wasm > "$d/distilled.log" 2>&1); then
+        build/vl-compiler.wasm > "$d/distilled.log" 2>&1) || rc=$?
+    # A run that printed no verdict (a timeout, a host crash) graded nothing: the instrument
+    # failed, which says nothing of the PR.
+    if [ "$rc" != 0 ] && ! grep -q 'runs -> NOT-RUNS' "$d/distilled.log"; then
+      echo "LAND-NO: INSTRUMENT failure, not a verdict on #$pr: the distilled run printed no verdict (rc $rc$([ "$rc" = 124 ] && echo ', timed out after 900 s'))"
+      excerpt 'Error|panicked|error' "$d/distilled.log"
+      exit 1
+    fi
+    if [ "$rc" != 0 ]; then
       echo "LAND-NO: the merged tree's compiler loses a distilled run:"
       excerpt 'REGRESSION|HOLDOUT|->' "$d/distilled.log"
       exit 1
