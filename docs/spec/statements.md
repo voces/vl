@@ -878,10 +878,14 @@ function g(x: i32 | null): i32 {
 print(g(3)) // prints 3
 ```
 
-```vl
-import { panic } from "std:panic"
+A wrapper that should name its own caller forwards the site.
 
-function fail(msg: string): never { panic(msg) }
+```vl
+import { PanicSite, panic } from "std:panic"
+
+function fail(msg: string, at: PanicSite = __callsite__): never {
+  panic(msg, at)
+}
 fail("stop") // traps
 ```
 

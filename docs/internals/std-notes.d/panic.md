@@ -18,3 +18,6 @@
   Moving it would change what a program that pins its output sees.
 - **Why `std:test`'s `fail` does not call it.** `fail` records its message for the runner and
   traps bare; `panic` would print it a second time.
+- **Why `PanicSite` repeats `std:test`'s `CallerLoc`.** Both are `{ file, line, col }` filled by
+  `__callsite__`, and either passes for the other. Sharing one would make a program link the
+  test runner to panic, so `std:panic` owns the shape; `std:test` may later alias it.
