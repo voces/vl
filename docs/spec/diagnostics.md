@@ -155,6 +155,21 @@ function g(): i32 { return 2 }
 print(f() + g()) // prints 3
 ```
 
+<a id="d3-5"></a>**D3.5** A `typeof x` annotation ([types.md §T11](types.md#t11)) is a use of `x` for
+`unused-variable`, `unused-function` and `unused-import`, and is never reported as
+`redundant-type`: it states that the annotated place shares `x`'s type, which the inferred type
+alone does not say.
+
+```vl
+const defaults = { size: 3 }
+let draft: typeof defaults = { size: 4 } // info: `draft` is never reassigned
+print(draft.size) // prints 4
+```
+
+> Why: An annotation that names another binding's type records a relation a later edit to that
+> binding must keep, so removing it as redundant would lose it, and a binding kept for its type
+> is used.
+
 <a id="d3-4"></a>**D3.4** A range with `step 0` is a check error, not a finding ([statements.md §S5.3](statements.md#s5-3)), and it
 is reported once, with code `range-never-runs`.
 

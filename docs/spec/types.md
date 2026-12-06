@@ -1894,3 +1894,151 @@ function f(h: Handle<string> | i32): boolean { return h is i32 }   // refused: u
 
 > Why: A handle to one kind of resource passed where another kind is expected is the mistake a
 > nominal type exists to catch, and a brand that cost a run-time tag would not be free.
+
+## <a id="t11"></a>T11. `typeof` in a type
+
+<a id="t11-1"></a>**T11.1** `typeof x`, written where a type is expected, is the type of the value
+binding `x`. Its operand is a name, optionally followed by field steps (`typeof cfg.theme`); a
+call, an index, a `?.` step or any other expression is a parse error. The name resolves as a read
+of it at that position would ([S1](statements.md)): a block binding is visible from its
+declaration on, a module binding and a function everywhere in its module, an imported binding in
+the importing module, and in a function signature each parameter is visible to the annotations
+after it and to the return type. A name that resolves to a type, or to nothing, is refused.
+
+```vl
+const defaults = { theme: "dark", size: 3 }
+function show(c: typeof defaults): string { return c.theme }
+let draft: typeof defaults = { theme: "light", size: 4 }
+print(show(draft)) // prints light
+```
+
+```vl
+type Point = { x: i32 }
+let p: typeof Point = { x: 1 } // refused: `typeof Point`: `Point` names a type, not a value
+```
+
+```vl
+let a: typeof missing = 1 // refused: `typeof missing`: cannot find name `missing`
+```
+
+`typeof` is a word only in this position: before a name where a type is expected
+([lexical.md §L3.3](lexical.md#l3-3)). There is no `typeof` value operator: an `is` test asks what
+a value holds ([T3](#t3)), so a second spelling of that question would not earn its place.
+
+> Why: Inference leaves types unwritten ([T2](#t2)), including record shapes and literal unions
+> nobody wants to spell out; `typeof` names one by the binding it came from, so a second place can
+> share it without copying the spelling. The operand is a name or a field path, as in TypeScript's
+> and Flow's type-position `typeof`; an arbitrary expression (C++'s `decltype`) would make a type
+> depend on overload and inference results of code that never runs, and indexing is a later,
+> additive widening. A value `typeof`, as JavaScript has, would be a second spelling of `is`.
+
+<a id="t11-2"></a>**T11.2** `typeof x` is `x`'s binding type: its annotation when it has one, and
+otherwise the type it is inferred to hold at every read ([statements.md §S2.2](statements.md#s2-2)),
+including a width its uses choose ([T2.5](#t2-5)). It is never a narrowing: a test or write that
+narrows `x` ([narrowing.md](narrowing.md)) does not change `typeof x`, wherever the `typeof`
+stands. An unannotated `const` of an exact constant ([T2.4](#t2-4)) is its value's literal type
+where [T3.2](#t3-2) has one (a string, an integer, `true`, `false`), and otherwise its default type
+([T2.2](#t2-2)). A field step `.f` is the type of field `f` of the record type before it; a step
+through a nullable, a union, a list, a map, a set or a method is refused, naming the step.
+`typeof x` does not read `x`'s value, so `x` need not be assigned where it stands
+([statements.md §S2.3](statements.md#s2-3)).
+
+```vl
+const mode = "dark"
+let m: typeof mode = "dark"
+print(m) // prints dark
+```
+
+```vl
+const mode = "dark"
+let m: typeof mode = "light" // refused: `m`: expected "dark", got "light"
+```
+
+```vl
+let v: i32 | null = 3
+if v != null {
+  let w: typeof v = null
+  print(w == null) // prints true
+}
+```
+
+```vl
+const cfg = { theme: "dark", size: 3 }
+function paint(t: typeof cfg.theme): string { return t }
+print(paint(cfg.theme)) // prints dark
+```
+
+```vl
+const c: { inner: { n: i32 } | null } = { inner: null }
+let n: typeof c.inner.n = 1 // refused: `typeof c.inner.n`: `c.inner` is { n: i32 } | null, which has no field step
+```
+
+> Why: A type does not depend on where in the flow it is written, so `typeof` reads the binding's
+> type, never the narrowed type of one read; TypeScript instead narrows at the `typeof`, which
+> makes moving an annotation change its meaning. A constant is its value written in place
+> ([T2.4](#t2-4)), so the type naming it is that value's literal type, as TypeScript gives `const`.
+
+<a id="t11-3"></a>**T11.3** `typeof f` of a named function is its function type
+([T8.1](#t8-1)), its return included when inferred. A function with a type parameter, or with an
+unannotated parameter ([T9.5](#t9-5)), has no one function type and is refused. Inside a
+function's body, `typeof p` of a parameter annotated `T` is `T`, a type parameter included.
+
+```vl
+function add(a: i32, b: i32) { return a + b }
+const op: typeof add = (a: i32, b: i32) => a * b
+print(op(3, 4)) // prints 12
+```
+
+```vl
+function id<T>(x: T): T { return x }
+const g: typeof id = id // refused: `typeof id`: `id` is generic, so it has no one function type
+```
+
+> Why: A type annotation names one type. A generic function stands for one type per
+> instantiation, and VL has no spelled generic function type for `typeof` to produce; widening this
+> to one is additive.
+
+<a id="t11-4"></a>**T11.4** A `typeof` whose resolution needs itself is refused, naming the
+cycle: a binding typed by `typeof` of itself, or two whose annotations reach each other through
+`typeof` or an alias.
+
+```vl
+const a: typeof b = 1
+const b: typeof a = 2 // refused: `typeof a`: the type of `a` depends on itself (a → b → a)
+```
+
+> Why: The type would be any solution of an equation the program never states; TypeScript refuses
+> the same cycle.
+
+<a id="t11-5"></a>**T11.5** `typeof x` is a type atom, so it composes with every type operator
+under the usual precedence: a `[]` suffix binds tighter than `typeof`'s operand ends, so
+`typeof xs[]` is `(typeof xs)[]`; `readonly typeof xs` marks the type `xs` has ([T4.9](#t4-9),
+[T6.2](#t6-2)); `&` and `|` bind looser (`typeof x | null`). It takes no type arguments. Across
+modules, `typeof` of an imported binding is the type its module gives it
+([modules.md §M7.1](modules.md#m7-1)). A `typeof` annotation is written in a type alias's body
+as anywhere else.
+
+```vl
+const xs = [1, 2]
+let grid: typeof xs[] = [xs, [3]]
+let maybe: typeof xs | null = null
+print(grid.length) // prints 2
+print(maybe == null) // prints true
+```
+
+```vl
+const ys: i32[] = [1, 2]
+function total(v: readonly typeof ys): i32 { return v.length }
+print(total(ys)) // prints 2
+```
+
+```vl
+const origin = { x: 0, y: 0 }
+type Point = typeof origin
+const p: Point = { x: 3, y: 4 }
+print(p.y) // prints 4
+```
+
+> Why: One atom under the existing precedence adds no grammar rule a reader must learn; the
+> suffix binding is TypeScript's. An export's type is already in its module's interface, so
+> `typeof` of an import reads it there and needs no annotation on the export.
