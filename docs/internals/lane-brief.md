@@ -9,8 +9,8 @@ and your brief's step; nothing else up front. The coordinator's side is
 - A lane is one cloud session that owns one #11060 step or one PR family. It ends when its step's
   box is ticked or after about eight merged PRs: post a handoff comment on #11060 (what landed,
   what is open, the next PR), send `DONE` to the coordinator, and stop.
-- Work goes spec, then architecture, then code (CLAUDE.md, "Direction"). Every PR body says
-  `Spec:` and `Architecture:`.
+- Work traces to the spec and the architecture (CLAUDE.md, "Direction"); one PR may carry the
+  rule, the page and the code. Every PR body says `Spec:` and `Architecture:`.
 - Generalize: take a single-defect fix only when it is clause 1 and blocks your step. A defect your
   step closes is cited in the step's PR, not filed as a row.
 - No standalone paperwork PRs: a row or page update rides in the PR whose
