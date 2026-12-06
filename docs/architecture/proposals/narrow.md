@@ -31,6 +31,15 @@ exemption that silences a dead operator or a finding that fires where the read i
   `compiler/check_narrow_flow.vl:letUnionWriteNarrows`). For a binding
   [`reach-writes`](reach-writes.md) re-points, the fact is that page's join of the reaching writes;
   `narrow` does not compute it.
+  The non-empty list fact ([narrowing.md §N3.5](../../spec/narrowing.md#n3-5)) has a write
+  producer too: a `k.push(…)` statement that pushes a value, noted by the built-in push's check
+  (`compiler/check_narrow_ends.vl:nePushSeen`) and opened by the statement walks of a block and a
+  function body (`compiler/check_narrow_ends.vl:nePushStmt`) once the push's own call has ended
+  the earlier facts. Each walk opens with `compiler/check_narrow_ends.vl:neWalkOpen` and releases
+  what it opened with `neLeave` at its end, so a push in a branch, a loop body or a function value
+  proves nothing after it, and no fact reaches a re-check of the same body. It is a second row
+  kind in the `.length` test's store (`neKeys`), not yet a row of the one fact store; the module's
+  own statement walk is not hooked, since it does not check statements in source order.
 - **Producer (region and join):** the check walk installs a side where it dominates
   (`compiler/check_statements.vl:checkIfHead`, `compiler/check_statements.vl:checkWhileStmtNode`,
   `compiler/check_operators.vl:checkLogicalBinNode`, and after an arm that ends its path,
@@ -47,7 +56,8 @@ exemption that silences a dead operator or a finding that fires where the read i
   (`compiler/check_match.vl:checkMatchTypeArms`, `compiler/check_match.vl:checkMatchLitUnionArms`,
   `compiler/check_match.vl:checkMatchIntArms`, `compiler/check_match.vl:checkMatchStrArms`);
   return totality (`compiler/check_node_rules.vl:checkTrailingChainTotal`); the first `pop()`
-  (`compiler/check_member_call.vl:memberCallArrayTy`). The emitter has one reader,
+  (`compiler/check_member_call.vl:memberCallArrayTy`); the dead-`??` reason
+  (`compiler/check_coal.vl:coalNonNullWhy`). The emitter has one reader,
   `compiler/emit_elab.vl:readNarrowedStoreAt` (wrapped by
   `compiler/emit_capture_frames.vl:readNarrowedTyAt`), and the proven last link of a chain
   (`compiler/wasmEmit.vl:ifLinkExhausts`). At an instance, a decided test is this page's fact under
@@ -76,7 +86,9 @@ side only today, becomes the hop rule every atom applies on both sides.
 the row overlay. The target moves a name's narrowed type into the row, so the store is one. Stores
 keyed by spelling are deleted for `placeOf`: the `.length` store
 (`compiler/check_narrow_ends.vl:neEnter`, `compiler/check_narrow_ends.vl:neKill`,
-`compiler/check_narrow_ends.vl:neAssigned`), whose facts become rows retired by
+`compiler/check_narrow_ends.vl:neAssigned`) and the push producer
+(`compiler/check_narrow_ends.vl:nePushSeen`, `compiler/check_narrow_ends.vl:nePushStmt`), whose
+facts become rows of the one store retired by
 `compiler/check_narrow_flow.vl:callMayWrite` like any fact, a `pop()` being a write; and the
 pre-subtraction bank below.
 

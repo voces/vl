@@ -306,7 +306,12 @@ import {
 // re-spelled: `modScan` below is a second scanner over the same statement, and
 // the two disagreeing about where an import ENDS is exactly the defect that made
 // a char-quoted specifier adopt the next string literal in the file.
-import { importSpecCharMsg, isStmtKeyword, parseProgram } from "./parser"
+import {
+  importSpecCharMsg,
+  isStmtKeyword,
+  parseProgram,
+  stmtSepDiagCount,
+} from "./parser"
 import { parseBankKeep, parseBankOpen, parseBankServe } from "./parse_bank"
 import {
   recDelivArm,
@@ -2243,17 +2248,19 @@ export function formatSrc(): i32 {
   }
   if P.diags.length > 0 { return -1 }
   const root = parseProgram()
-  // Not `vcParseBlocked`: the formatter is the one consumer that must keep the "any"
-  // reading. A lossless recovery preserves the program's meaning, which is all the
-  // checker needs, but the formatter writes its output back over the file (`vl fmt
-  // -w`), so printing the recovered AST would silently re-spell the user's mistake.
-  if P.diags.length > 0 { return -1 }
+  // Not `vcParseBlocked`: `vl fmt -w` writes the recovered AST back, which would re-spell the
+  // user's mistake, so any parse error stops it. A missing statement separator is the one
+  // exception: its re-spelling is the fix (lexical.md L4.1).
+  if P.diags.length > 0 && P.diags.length != stmtSepDiagCount() { return -1 }
   vcFmtOut = formatProgram(root)
   // ── round-trip safety gate ──────────────────────────────────────────────────
-  // Re-lexes and re-parses the output before handing it back: a printer bug that
-  // emits unparseable text must surface as a loud -2, never as data loss through
-  // `fmt -w`. An output equal to the input needs no gate, at zero extra cost.
-  if vcFmtOut == src { return vcFmtOut.length }
+  // Re-parses the output: a printer bug's unparseable text is a loud -2, never data loss
+  // through `fmt -w`. An output equal to the input needs no re-parse, unless the input missed a
+  // separator, which a printer that copies its source slice kept (the file stays unformatted).
+  if vcFmtOut == src {
+    if stmtSepDiagCount() > 0 { return -1 }
+    return vcFmtOut.length
+  }
   P.toks = []
   P.nodes = []
   sidReset()
@@ -3400,8 +3407,8 @@ export function emitFnSpanAt(off: i32): i32 {
 
 // What the body at row `i` is: 0 a user function, 1 a module-scope statement or global
 // initializer, 2 an export wrapper, 3 a shared runtime helper, 4 the start function outside
-// any statement, 5 a statement and 6 an element read inside a body, -1 for no row. Decoded
-// here and in the host's `SpanWhere::what`.
+// any statement, 5 a statement and 6 an element read inside a body, -1 for no row. Worded
+// by `emitFnSpanWhere`.
 export function emitFnSpanKindOf(i: i32): i32 {
   if i < 0 || i >= emitFnSpanKind.length { return -1 }
   return emitFnSpanKind[i]
@@ -3678,12 +3685,12 @@ export function emitTypeLabelAt(idx: i32, j: i32): i32 {
 }
 
 // The clause a diagnostic puts after "the emitted module failed to validate", for
-// the body at row `i` — "" when no row owns the offset. The host carries the same
-// ladder in Rust (`SpanWhere::what`), since `vl build`/`vl run` never enter the CLI
-// pump; the two channels move together, as `engineFailOffset` (engine_msg.vl) and its twin do.
-export function emitFnSpanWhere(i: i32): string {
+// the body at row `i` — "" when no row owns the offset. `entry` names the program a merged
+// graph's top-level body belongs to (`vl build` and `vl run`); "" keeps it the module's.
+export function emitFnSpanWhere(i: i32, entry: string): string {
   const k = emitFnSpanKindOf(i)
   if k < 0 { return "" }
+  if k == 4 && entry != "" { return " inside the top-level code of " + entry }
   if k == 1 || k == 4 { return " inside the module's top-level code" }
   if k == 2 {
     return " inside the export wrapper for `" + emitFnSpanShown(i) + "`"
@@ -3695,7 +3702,7 @@ export function emitFnSpanWhere(i: i32): string {
 }
 
 // `emitFnSpanName` as the source spells it: a module merge's `$m1` suffix is not.
-function emitFnSpanShown(i: i32): string {
+export function emitFnSpanShown(i: i32): string {
   return demangleSpelling(emitFnSpanName(i))
 }
 export function emitFnSpanNameLen(i: i32): i32 {

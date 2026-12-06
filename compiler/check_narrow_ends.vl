@@ -1,5 +1,6 @@
 // Non-empty list facts (D3558): a `.length` test over a list place proves it non-empty for the
-// arm it guards, so the first `.pop()` of that place yields the element rather than `T | null`.
+// arm it guards, and a `k.push(…)` statement for the rest of its block (D18674), so the first
+// `.pop()` of that place yields the element rather than `T | null`.
 // The checker opens a fact on entering an arm, ends the current function's facts on anything that
 // may shrink or rebind the list, and asks `nePopTakes` at each `.pop()`. The function a fact
 // belongs to is passed by the caller, so this module imports only `./ast` and `./check_places`.
@@ -63,6 +64,45 @@ export function neEnter(cond: i32, fn: i32): i32 {
     neUsedBy.push(-1)
   }
   return mark
+}
+
+// The last built-in `push` call checked and its list's key, cleared before each statement: the
+// block walk opens a fact only when the statement it just checked is that call itself.
+let nePushIx = -1
+let nePushKey = ""
+
+export function nePushSeen(callIx: i32, recvIx: i32) {
+  nePushIx = callIx
+  nePushKey = placeKeyOf(recvIx)
+}
+
+export function nePushClear() { nePushIx = -1 }
+
+// Per-compile reset, from `initChecker`.
+export function nePushReset() {
+  nePushIx = -1
+  nePushKey = ""
+}
+
+// Opens a statement walk (a block or a function body); `neLeave` of the mark it returns at the
+// walk's end releases every fact a push in it opened, so none outlives the walk or reaches a
+// re-check of the same body.
+export function neWalkOpen(): i32 {
+  nePushIx = -1
+  return neKeys.length
+}
+
+// After statement `stmt` of a block: a `k.push(…)` statement proves `k` non-empty for the rest of
+// the block, until a call or a write ends it as it ends a test's fact.
+export function nePushStmt(stmt: i32, fn: i32) {
+  if nePushIx < 0 || unwrapParen(stmt) != nePushIx { return 0 }
+  nePushIx = -1
+  if nePushKey == "" || nePushKey.indexOf("[") >= 0 { return 0 }
+  neKeys.push(nePushKey)
+  neFns.push(fn)
+  neLive.push(true)
+  neUsedBy.push(-1)
+  return 0
 }
 
 export function neLeave(mark: i32) {

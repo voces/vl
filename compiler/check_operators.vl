@@ -83,6 +83,7 @@ import {
   UnionDecl,
   WhileStmt,
   callHasTyArgs,
+  castSiteNote,
   hasNamedArgs,
   i32ToStr,
   mkBinary,
@@ -96,6 +97,7 @@ import {
   mkUnary,
   nodeAt,
   nodeChildren,
+  nodeToks,
   valueIfAdd,
 } from "./ast"
 import { nodeLastTok } from "./fmt_util"
@@ -3046,8 +3048,13 @@ function checkCastUnionArm(
     return TY_ERR
   }
   // `as!` traps on a miss, so nothing is propagated and the enclosing return is not
-  // consulted at all — that is the whole point of the form.
-  if n.asMode == "trap" { return target }
+  // consulted at all — that is the whole point of the form. It is lowered to its test, so the
+  // miss traps with its located reason.
+  if n.asMode == "trap" {
+    if tyHoldsCollection(target) { return target }
+    const lowered = castFitAt(n, ix, argU, target, target)
+    return if lowered != -1 { lowered } else { target }
+  }
   // `as?` coalesces to null, so the expression is `T | null` — again nothing propagates.
   // Whether `T | null` has a rep at all is the emitter's question, not this checker's.
   if n.asMode == "null" { return mkNullableTy(target) }
@@ -3113,6 +3120,7 @@ function castRecordFitAt(n: AsExpr, ix: i32, arg: i32, target: i32): i32 {
     const stmts: i32[] = []
     stmts.push(recv)
     stmts.push(luRef(recv, ix, n.pos))
+    castSiteNote(ix)
     luValueAt(ix, stmts, n.pos)
     return checkNodeHook(ix)
   }
@@ -3147,7 +3155,23 @@ function castFitAt(n: AsExpr, ix: i32, argU: i32, arm: i32, target: i32): i32 {
   const thenStmts: i32[] = []
   if !own { thenStmts.push(hit) }
   thenStmts.push(luRef(hit, ix, pos))
-  const miss = if n.asMode == "null" { mkNull("null", pos) } else { mkCall(luTrap(ix, pos), [], pos) }
+  const why: i32[] = []
+  why.push(
+    luAt(
+      mkStr(
+        "\""
+          + trapReasonAt(
+          "as! " + n.asTy,
+          if ix >= 0 && ix < nodeToks.length { nodeToks[ix] } else { -1 },
+          "not exact",
+        )
+          + "\"",
+        pos,
+      ),
+      ix,
+    ),
+  )
+  const miss = if n.asMode == "null" { mkNull("null", pos) } else { mkCall(luTrap(ix, pos), why, pos) }
   const elseStmts: i32[] = []
   elseStmts.push(luAt(miss, ix))
   const test = luTyTest(luRef(recv, ix, pos), target, ix, pos)
@@ -3159,6 +3183,7 @@ function castFitAt(n: AsExpr, ix: i32, argU: i32, arm: i32, target: i32): i32 {
   stmts.push(recv)
   if own { stmts.push(hit) }
   stmts.push(pick)
+  castSiteNote(ix)
   luValueAt(ix, stmts, pos)
   return checkNodeHook(ix)
 }
@@ -3351,7 +3376,7 @@ function checkNonNullAssert(n: Unary, ix: i32, arg: i32): i32 {
   hit.push(luRef(recv, ix, pos))
   const why: i32[] = []
   why.push(
-    luAt(mkStr("\"" + nonNullTrapReason(nodeLastTok(ix)) + "\"", pos), ix),
+    luAt(mkStr("\"" + trapReasonAt("!", nodeLastTok(ix), "null") + "\"", pos), ix),
   )
   const miss: i32[] = []
   miss.push(luAt(mkCall(luTrap(ix, pos), why, pos), ix))
@@ -3372,14 +3397,41 @@ function checkNonNullAssert(n: Unary, ix: i32, arg: i32): i32 {
   return checkNodeHook(ix)
 }
 
-// The reason `x!`'s trap prints for the `!` at token `tk`: `! at <file>:<line>:<col>: null`, the
-// place spelled as `as!`'s reason spells it, with no file in a program of one module.
-function nonNullTrapReason(tk: i32): string {
-  if tk < 0 || tk >= P.toks.length { return "! at ?: null" }
+// Whether `ty` is or has as a member a list, map or set, whose hit a lowered `as!` could not
+// deliver through a binding, since a narrowed collection is not delivered whole.
+function tyHoldsCollection(ty: i32): boolean {
+  if ty < 0 || ty >= T.tys.length { return false }
+  const t = tyAt(ty)
+  return match t {
+    TyArray | TyMap => true
+    TyNullable => tyHoldsCollection(t.nInner)
+    TyUnion => {
+      let any = false
+      for m in t.uMembers {
+        if tyHoldsCollection(m) { any = true }
+      }
+      any
+    }
+    TyPrim | TyErr | TyObj | TyVar | TyNeg | TyFunc | TyLit => false
+  }
+}
+
+// A located trap's reason, `<head> at <file>:<line>:<col>: <tail>`, for token `tk`: the place
+// spelled as `__as_fail__` spells it, with no file in a program of one module. `x!` and a union
+// `as!` read this one spelling.
+function trapReasonAt(head: string, tk: i32, tail: string): string {
+  if tk < 0 || tk >= P.toks.length { return head + ": " + tail }
   const t = P.toks[tk]
   const file = srcmapFileOfTok(tk)
   const at = if file != "" { file + ":" } else { "" }
-  return "! at " + at + i32ToStr(t.line) + ":" + i32ToStr(t.col + 1) + ": null"
+  return head
+    + " at "
+    + at
+    + i32ToStr(t.line)
+    + ":"
+    + i32ToStr(t.col + 1)
+    + ": "
+    + tail
 }
 
 // The type of unary `-`/`~` `n` (at `ix`) over operand type `arg`. Run at the check, and again

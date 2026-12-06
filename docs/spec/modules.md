@@ -473,8 +473,8 @@ supported way to reach what they do.
   intrinsic, by a renaming re-export ([M4](#m4)) or a one-line forwarding function.
 - The compiler intrinsics move to a reserved module, `vl:intrinsics`, with the same `__name__`
   spelling; it is the one home of every intrinsic, the numeric ones included. Any module may import
-  it, with no stability promise, until std offers trap or panic, raw memory and call-site
-  operations; then only std may. `__callsite__` stays ambient, as a language form, and declaring any
+  it, with no stability promise, until std offers raw memory and call-site operations (std's
+  trap is `panic`, [statements.md §S8.2](statements.md#s8-2)); then only std may. `__callsite__` stays ambient, as a language form, and declaring any
   `__name__` stays refused. `__name__` means compiler-provided, not expressible in VL, and not
   private: the ambient `__callsite__` is stable, and a name imported from `vl:intrinsics` is not.
 - `fromCodePoint` and `fromCodePoints` move to `std:str`. `Map` and `Set` stay, as type

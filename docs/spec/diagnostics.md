@@ -114,7 +114,6 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `unused-container` | warning | a container written but never read or named by `typeof` ([D3.5](#d3-5)) |
 | `unused-import` | warning | an imported name never used |
 | `duplicate-import` | warning | a name imported twice from one module |
-| `statement-separator` | warning | a statement or declaration that starts on the line the previous one ends on, with no `;` between them ([lexical.md §L4.1](lexical.md#l4-1)) |
 | `unreachable-code` | warning | a statement after `return`, `break` or a diverging branch |
 | `dead-test` | warning | an `is` test, `==` or `match` arm that flow alone makes impossible: an earlier test's or a write's narrowing, or an arm already covered |
 | `constant-condition` | warning | an `if` or `while` whose condition is a literal boolean that makes a branch dead |
@@ -277,7 +276,7 @@ edit that would stop the file building.
 | `vl run` | the program ran to its end | a compile error, a trap, or a file it cannot read | usage error | the code the program passed to `exit` |
 | `vl build` | wrote a valid module | a compile or optimise failure, or a file it cannot read | usage error | |
 | `vl test` | every selected test passed | some test failed | usage error | |
-| `vl fmt` | already formatted, or formatted | `--check` found a file to format | input that does not parse or cannot be read, or a usage error | 3: the formatter's own output failed to parse |
+| `vl fmt` | already formatted, or formatted | `--check` found a file to format | input with a parse error other than a missing statement separator ([lexical.md §L4.1](lexical.md#l4-1)), input that cannot be read, or a usage error | 3: the formatter's own output failed to parse |
 
 Every command exits 70 when the compiler itself trapped, emitted a module the engine
 refuses as invalid, or refused a program after `vl check` accepted it ([D2.4](#d2-4)). Each is a
@@ -341,7 +340,8 @@ failure with a reason returns a union of the result and the error. A trap is for
 | a list index out of range | [types.md §T6.1](types.md#t6-1), [expressions.md §E12.1](expressions.md#e12-1) |
 | `as!` on a value that does not fit | [expressions.md §E8](expressions.md#e8) |
 | a read of a module binding before its initializer ran (today; **[planned]** a check error once the init-order check lands) | [statements.md §S3.2](statements.md#s3-2) |
-| `__trap__(msg)`, or a call that returns `never` | [statements.md §S8.2](statements.md#s8-2) |
+| `x!` on `null` | [expressions.md §E8.8](expressions.md#e8-8) |
+| `panic(msg)`, `__trap__(msg)`, or a call that returns `never` | [statements.md §S8.2](statements.md#s8-2) |
 | a std function's checked precondition, such as `Buffer(n)` past the memory or `storeBytes` past a buffer's end | [std.md §STD2.4](std.md#std2-4), [std.md §STD3.3](std.md#std3-3) |
 
 <a id="d6-3"></a>**D6.3** Float division by zero does not trap. It gives the IEEE result ([expressions.md
