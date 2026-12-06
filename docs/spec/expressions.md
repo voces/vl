@@ -940,9 +940,13 @@ effects can both trap, either one may be the one that traps.
 ## <a id="e11"></a>E11. Calls
 
 <a id="e11-1"></a>**E11.1** `f(a, b)` calls a declared function or a function value. The number of arguments
-must match, except that a call to a declared function may leave out parameters that are optional or
-have defaults ([types.md §T8.2](types.md#t8-2), [E11.3](#e11-3)), and may pass any number of
-arguments to a rest parameter. Through a function value, a rest parameter is one list argument.
+must match, except that a call may leave out parameters that are optional or have defaults
+([types.md §T8.2](types.md#t8-2), [E11.3](#e11-3)), and a call to a declared function may pass any
+number of arguments to a rest parameter. Through a function value, a rest parameter is one list
+argument, which may be left out as an optional one is.
+
+> Status: not built. A call through a function value passes every argument today: it cannot leave
+> out an optional, defaulted or rest parameter (D18761).
 
 ```vl
 function sum(...xs: i32[]): i32 { return xs.length }
@@ -1002,36 +1006,41 @@ function j(a: string, b: string = a): string { return a + b } // refused: a defa
 print(j("x"))
 ```
 
-A function used as a value keeps every parameter, optional and defaulted ones included
-([E11.1](#e11-1)), so a call through the value passes them all; an optional one takes `null`. To
-get a value that takes fewer arguments, write a lambda.
+A function used as a value keeps its optional, defaulted and rest parameters: its type marks each
+one `b?: T` ([types.md §T8.1](types.md#t8-1)), and a call through the value may leave it out. The
+value's own function fills an omitted parameter with its default, so a default means the same
+through a value as in a direct call. A parameter whose default is `__callsite__` stays required in
+the value's type. A lambda may declare optional and defaulted parameters, as a declared function
+does.
+
+> Status: not built (D18761). A call through a function value passes every argument today, a
+> function type cannot mark a parameter `b?: T`, and a lambda's default is never used.
 
 ```vl
+// diverges: D18761
 function add(a: i32, b: i32 = 10): i32 { return a + b }
 const f = add
+print(f(1)) // prints 11
 print(f(1, 2)) // prints 3
-const g = (a: i32): i32 => add(a)
+const g: (a: i32) => i32 = add
 print(g(1)) // prints 11
+const h = (a: i32, b: i32 = 5): i32 => a + b
+print(h(1)) // prints 6
 ```
 
 ```vl
-function add(a: i32, b: i32 = 10): i32 { return a + b }
-const f = add
-print(f(1)) // refused: wrong number of arguments: expected 2, got 1
-```
-
-```vl
-function add(a: i32, b: i32 = 10): i32 { return a + b }
-const f: (a: i32) => i32 = add // refused: `f`: expected (a: i32) => i32, got (i32, i32) => i32
+// diverges: D18761
+function one(a: i32): i32 { return a }
+const f: (a: i32, b?: i32) => i32 = one // refused: `f`: expected (a: i32, b?: i32) => i32, got (i32) => i32
 ```
 
 > Why: Names resolve at the declaration so a library's default means the library's binding, not
-> whatever the caller happens to name. It is evaluated at the call so `__callsite__` can be the
-> call's position. Only literals, module-level `const`s and `__callsite__` are admitted because they
-> read the same at every call; anything else would have to be evaluated inside the callee, which
-> would then need to know which arguments were omitted. A default fills in a direct call only,
-> so each function has one arity and no call needs overload resolution. TypeScript instead makes a
-> defaulted parameter optional in the function's type, so `f(1)` above is legal there.
+> whatever the caller happens to name. It is evaluated at each call so `__callsite__` can be the
+> call's position, and only literals, module-level `const`s and `__callsite__` are admitted
+> because they read the same at every call, which is also why a default filled in the callee
+> through a value equals the one a direct call fills. TypeScript, the prior art, makes a defaulted
+> parameter optional in the function's type the same way; Kotlin and Swift drop defaults from a
+> function value, which the owner ruled out as a goal (2026-12-06).
 
 <a id="e11-4"></a>**E11.4** `x.f(a)` calls a function `f` whose first parameter is named `self`, with `x` as
 that argument, in the order [E11.6](#e11-6) gives: a field comes first, and a function found by

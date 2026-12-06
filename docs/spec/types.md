@@ -1493,7 +1493,20 @@ type D = (a: i32, a: i64) => i32 // refused: the parameter name `a` appears twic
 > only in a parameter's spelling could not be assigned to each other. Since a name is
 > documentation only, naming just the parameters worth naming loses nothing.
 
-<a id="t8-2"></a>**T8.2** A parameter can be optional, have a default, or collect the rest of the arguments.
+A parameter marked `b?: T` in a function type may be left out by a call through a value of that
+type; passed, it is a `T`. The marked parameters come last. A declared function's or a lambda's
+optional `b?: T`, default `b: T = e` and rest `...xs: T[]` appear in its type as `b?: T | null`,
+`b?: T` and `xs?: T[]` ([expressions.md §E11.3](expressions.md#e11-3)).
+
+> Status: not built (D18761). A function type cannot mark a parameter `b?: T` today.
+
+> Why: In a type, `?` says only that the argument may be left out, since the default lives with the
+> function the value holds; a declaration's `?` also supplies that default, `null`, which is why
+> it adds `| null`. This is TypeScript's reading of `?` in a function type.
+
+<a id="t8-2"></a>**T8.2** A parameter of a declared function or a lambda can be optional, have a default, or
+collect the rest of the arguments. A call may leave out an optional or defaulted parameter,
+directly or through a function value ([expressions.md §E11.1](expressions.md#e11-1)).
 
 ```vl
 function add(a: i32, b: i32 = 10): i32 { return a + b }
@@ -1504,7 +1517,7 @@ print(sum(1, 2, 3)) // prints 3
 print(sum(...[4, 5])) // prints 2
 ```
 
-An optional `b?: T` has type `T | null`. A default `b: T = e` is evaluated at each call
+An optional `b?: T` is `b: T | null = null`. A default `b: T = e` is evaluated at each call
 that leaves `b` out, with its names meaning what they mean where the function is declared. Only
 the last parameter can be a rest parameter `...xs: T[]`. `f(...list)` spreads a list into a rest
 parameter, and only into one.
