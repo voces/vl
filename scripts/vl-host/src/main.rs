@@ -10577,7 +10577,7 @@ fn report(err: Error) -> ! {
     // A refusal is the program's diagnostics, printed as `vl check` prints them.
     if let Some(r) = bare_refusal(&err) {
         eprintln!("{}", r.text);
-        std::process::exit(1);
+        std::process::exit(EXIT_FAILED);
     }
     eprintln!("Error: {err:?}");
     if let Some(frames) = source_frames(&err) {
