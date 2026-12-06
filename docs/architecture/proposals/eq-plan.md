@@ -44,10 +44,14 @@ operand is written before the other is held.
   pair two numbers that meet, two strings, two claimed lists or two records claimed in turn, and a
   recursive record type claimed where its own pair is.
 - **Concrete record** ([expressions.md §E3.1](../../spec/expressions.md#e3-1): two views of one
-  record type are equal only over one concrete record): a binding that drops fields delivers the wider record as it is, so a record read at a
-  heap with sub heaps (`compiler/emit_shape_intern.vl:armSubHeaps`) may be any of them. Two such
-  records are equal only at one concrete heap, compared at that heap's row by its own `$eq`
-  (`eqRecSubReps`); two records of different heaps with sub heaps decline.
+  record type are equal only over one concrete record): a record lifted wider reaches the compare
+  as the wider record where its row is a prefix sub row of the declared one, so a record read at a
+  heap with sub heaps (`compiler/ir_eq.vl:armSubHeaps`) may be any of them (`eqRecCands`). Each
+  side's concrete heap is found by `ref.test`; two concrete records of one field-name set compare
+  by their own pair's `$eq`, any other two are unequal.
+- **Legacy bridge:** `compiler/wasmEmit.vl:emitStructEqRec` sends a struct row `$eq` claims
+  (`compiler/ir_eq.vl:eqRepOfRow`) to that row's `$eq` over the two records it reads, so a list of
+  records, a nested record field and a union arm's sub heap compare there too.
 - **Readers:** `compiler/ir_build.vl:exprAtPre` sends a claimed pair whose operands are each stored
   at their rep's row (`recValEqAt`, which also declines a rep this function notes at another heap)
   to `heldValEq`; `compiler/ir_helper.vl:eqRecFnCode` writes the body: the same reference, the
@@ -110,7 +114,7 @@ case is one `$eq` per interned rep pair over the two held operands.
   numeric nullable type (`compiler/emit_collect.vl:collectU`), not only for two map reads.
 - Not yet claimed, so still on the legacy routes below: record, map and closure members; packed
   (`u8[]` to `i16[]`) and `v128` lists; lists of records or atoms, of nullable lists, of nullable
-  scalars (`(string | null)[]`) or of `null`; a niche-nullable record.
+  scalars (`(string | null)[]`) or of `null`; a record member of a union box.
 
 ## Gaps
 
@@ -143,12 +147,18 @@ case is one `$eq` per interned rep pair over the two held operands.
   `i32[]`, plain or nullable): the checker step removes it.
 - `compiler/check_ty_relate.vl:eqCmpKindOfArrayElem` still gates list equality on capability, so
   a list of nullable lists is refused: step 5.
-- Legacy's record compare (`RStructEq`, `compiler/wasmEmit.vl:emitStructEqRec` and its
-  `emitStructEq*` callers) still answers a record pair `eqRepRecClaimed` declines (a union-box,
-  map or closure field, a record of an open instance, a rep stored at two rows), a list of
-  records, and a union's record arm (`emitVariantFieldsEq`); it goes as those pairs are claimed
-  (step 3's record members, then lists of records). `eqRecRow` reads `rowRep` through an installed
-  function until the row's stored type has a home below the IR build.
+- Legacy's record compare (`RStructEq`, `compiler/wasmEmit.vl:emitStructEqRec`'s field walk, the
+  `__eq_<row>__` helpers of `eqHelpFnOf`) still answers a row `eqRepRecClaimed` declines (a
+  packed-list field, a record of an open instance, a rep stored at two rows) and a union's
+  variant row (`emitVariantFieldsEq`); `compiler/wasmEmit.vl:emitArmConcreteEq` restates the
+  concrete-record compare for union record arms. Each goes as its pairs are claimed (step 3's
+  record members). A record pair the claim declines compares by its declared fields there, with
+  no concrete-record check. `compiler/ir_build.vl:recValEqAt` reads an operand's row from its
+  checked type before it is built, and declines rather than faults.
+- `eqRecRow` reads `rowRep` through an installed function (`eqRowRepFn`) until the row's stored
+  type has a home below the IR build.
+- A fresh literal delivered to a narrower record type is built at the destination's row, so its
+  extra fields are gone before the compare (the records mechanism's delivery, not this plan's).
 
 ## How it would be built
 

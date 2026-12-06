@@ -38,6 +38,9 @@ import {
   LBK_V128_LIST,
   pkRowOfPrim,
   rlElemTyIx,
+  sFieldCount,
+  sFieldNames,
+  sFieldStart,
   sHeapIdx,
   sSuperAt,
   tailHelpPush,
@@ -275,22 +278,6 @@ export function rowDepthBelowHeap(r: i32, h: i32): i32 {
   return 0
 }
 
-// The record reps of the rows on heap `h`'s sub heaps, shallowest first (D18209: a record read
-// at `h` may be any of them); -1 at a sub heap with no row read back at its rep.
-export function eqRecSubReps(h: i32): i32[] {
-  const out: i32[] = []
-  for sh in armSubHeaps(h) {
-    let rep = -1
-    let row = 0
-    while row < sHeapIdx.length && rep < 0 {
-      if sHeapIdx[row] == sh { rep = eqRowRepFn(row) }
-      row = row + 1
-    }
-    out.push(rep)
-  }
-  return out
-}
-
 // Whether `==` on reps `a` and `b`, each a record or a niche-nullable record, lowers through the
 // record `$eq` ([E3.1]): one field-name set, each record at a row read back at its rep, each field
 // pair claimed, and a record that may be a sub heap's compared only against its own heap's.
@@ -314,13 +301,26 @@ function eqRecsClaimedAt(a: i32, b: i32, sl: i32[], sr: i32[]): boolean {
   sl.push(a)
   sr.push(b)
   if eqRecRow(a) < 0 || eqRecRow(b) < 0 { return false }
-  const ha = recHeapOf(a)
-  const subs = eqRecSubReps(ha)
-  if subs.length > 0 || eqRecSubReps(recHeapOf(b)).length > 0 {
-    if ha != recHeapOf(b) { return false }
-    for sub in subs {
-      if sub < 0 || !eqRecsClaimedAt(sub, sub, sl, sr) { return false }
+  // Each side may be its own heap's record or a sub heap's; two concrete records of one field-name
+  // set compare by their own pair, any other two are unequal.
+  const ca = eqRecCands(a)
+  const cb = eqRecCands(b)
+  let i = 0
+  while i < ca.length {
+    let j = 0
+    while j < cb.length {
+      const pa = ca[i]
+      const pb = cb[j]
+      if (i > 0 || j > 0) && eqNamesSame(pa.ecNames, pb.ecNames) {
+        const ok = pa.ecRep >= 0
+          && pb.ecRep >= 0
+          && (eqRecsDisjoint(pa.ecRep, pb.ecRep)
+          || eqRecsClaimedAt(pa.ecRep, pb.ecRep, sl, sr))
+        if !ok { return false }
+      }
+      j = j + 1
     }
+    i = i + 1
   }
   const na = repRecordFieldNames(a)
   const nb = repRecordFieldNames(b)
@@ -331,6 +331,95 @@ function eqRecsClaimedAt(a: i32, b: i32, sl: i32[], sr: i32[]): boolean {
     if fa < 0 || fb < 0 || !eqFieldsClaimed(fa, fb, sl, sr) { return false }
   }
   return true
+}
+
+// A concrete record a value of a record rep may be: its heap, the rep its row reads back at (-1
+// for a sub heap with none), and its field names.
+export type EqRecCand = { ecHeap: i32, ecRep: i32, ecNames: string[] }
+
+// The concrete records a value of record rep `r` may be: `r` itself, then one per sub heap of its
+// heap (`armSubHeaps`), shallowest first, each read at the first row on that heap.
+export function eqRecCands(r: i32): EqRecCand[] {
+  const own: EqRecCand = {
+    ecHeap: recHeapOf(r),
+    ecRep: r,
+    ecNames: repRecordFieldNames(r),
+  }
+  const out = [own]
+  for h in armSubHeaps(recHeapOf(r)) {
+    let row = 0
+    while row < sHeapIdx.length && sHeapIdx[row] != h { row = row + 1 }
+    const names: string[] = []
+    let k = 0
+    while row < sHeapIdx.length && k < sFieldCount[row] {
+      names.push(sFieldNames[sFieldStart[row] + k])
+      k = k + 1
+    }
+    const c: EqRecCand = {
+      ecHeap: h,
+      ecRep: if row < sHeapIdx.length { eqRowRepFn(row) } else { -1 },
+      ecNames: names,
+    }
+    out.push(c)
+  }
+  return out
+}
+
+// How concrete records `pa` and `pb` compare in the record `$eq`: 1 by their own pair's `$eq`, 0
+// never equal (another field-name set, or a field pair that shares no value).
+export function eqCandsCompare(pa: EqRecCand, pb: EqRecCand): i32 {
+  if !eqNamesSame(pa.ecNames, pb.ecNames) || pa.ecRep < 0 || pb.ecRep < 0 {
+    return 0
+  }
+  return if eqRecsDisjoint(pa.ecRep, pb.ecRep) { 0 } else { 1 }
+}
+
+// Whether record reps `a` and `b`, of one field-name set, share no value: some field pair is of
+// two classes (a number, a boolean, an atom, a string, a list, a record) or two numbers that do
+// not meet.
+function eqRecsDisjoint(a: i32, b: i32): boolean {
+  for nm in repRecordFieldNames(a) {
+    const ka = eqFieldClass(eqRecField(a, nm))
+    const kb = eqFieldClass(eqRecField(b, nm))
+    if ka != kb { return true }
+    const na = eqRepNumKind(eqRecField(a, nm))
+    const nb = eqRepNumKind(eqRecField(b, nm))
+    if ka == 0 && eqWideKind(na, nb) < 0 { return true }
+  }
+  return false
+}
+
+// The class of field rep `f`: 0 a number, 1 a boolean, 2 an atom, 3 a string, 4 a list, 5 a
+// record, -1 any other.
+function eqFieldClass(f: i32): i32 {
+  const n = eqRepNumKind(f)
+  if n == 1 || n == 2 { return n }
+  if n >= 0 { return 0 }
+  if eqRepIsStr(f) { return 3 }
+  if eqRepList(f) >= 0 { return 4 }
+  return if eqRepRec(f) >= 0 { 5 } else { -1 }
+}
+
+// Whether field-name lists `na` and `nb` name one set.
+export function eqNamesSame(na: string[], nb: string[]): boolean {
+  if na.length != nb.length { return false }
+  for nm in na {
+    let has = false
+    for m in nb {
+      if m == nm { has = true }
+    }
+    if !has { return false }
+  }
+  return true
+}
+
+// The record rep struct row `si` is stored at, when `$eq` claims its pair with itself; -1
+// otherwise, so a legacy caller keeps its own compare.
+export function eqRepOfRow(si: i32): i32 {
+  if si < 0 { return -1 }
+  const r = eqRowRepFn(si)
+  if r < 0 || eqRecRow(r) != si || !eqRepRecClaimed(r, r) { return -1 }
+  return r
 }
 
 // The rep record rep `r` keeps field `nm` at, or -1.

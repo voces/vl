@@ -50,12 +50,14 @@ import {
   TY_NEVER,
 } from "./check_types"
 import {
+  EqRecCand,
   eqArmKind,
+  eqCandsCompare,
   eqListsMeet,
   eqMembersMeet,
+  eqRecCands,
   eqRecField,
   eqRecRow,
-  eqRecSubReps,
   eqRepClaimed,
   eqRepElem,
   eqRepElemEmptyOnly,
@@ -2403,36 +2405,54 @@ function eqRecFnCode(out: u8[], l: i32, r: i32): i32 {
   open()
   yieldIf(raw(BOOL(), "ref.eq", -1, [a, b], 0), 0, i32(1))
   yieldIf(test("or", isNull(a), isNull(b)), 0, i32(0))
-  const subs = eqRecSubReps(ha)
-  if subs.length > 0 {
+  // The concrete record each side is (`eqRecCands`): a pair of one field-name set compares by its
+  // own `$eq`, any other pair is unequal; two of the declared heaps fall to the fields below.
+  const ka = eqRecCands(ra)
+  const kb = eqRecCands(rb)
+  if ka.length > 1 || kb.length > 1 {
     const ca = local(I32(), 4)
     const cb = local(I32(), 5)
     const sv = local(I32(), 6)
-    set(ca, eqConcreteIdx(a, subs))
-    set(cb, eqConcreteIdx(b, subs))
-    yieldIf(test("ne", ca, cb), 0, i32(0))
-    let k = 0
-    while k < subs.length {
-      const sh = recHeapOf(subs[k])
-      const c = test("eq", ca, i32(k + 1))
-      open()
-      set(
-        sv,
-        raw(
-          I32(),
-          "call",
-          -1,
-          [
-            raw(arr(sh, false), "ref.cast", sh, [a], 0),
-            raw(arr(sh, false), "ref.cast", sh, [b], 0),
-          ],
-          helpEqRepFn(subs[k], subs[k]),
-        ),
-      )
-      yieldIf(eqz(sv), 0, i32(0))
-      yieldIf(test("ne", sv, i32(0)), 0, i32(1))
-      when(c, close())
-      k = k + 1
+    set(ca, eqConcreteIdx(a, ka))
+    set(cb, eqConcreteIdx(b, kb))
+    let i = 0
+    while i < ka.length {
+      let j = 0
+      while j < kb.length {
+        if i > 0 || j > 0 {
+          const c = op(
+            BOOL(),
+            "and",
+            test("eq", ca, i32(i)),
+            test("eq", cb, i32(j)),
+          )
+          open()
+          if eqCandsCompare(ka[i], kb[j]) == 1 {
+            const hi = ka[i].ecHeap
+            const hj = kb[j].ecHeap
+            set(
+              sv,
+              raw(
+                I32(),
+                "call",
+                -1,
+                [
+                  raw(arr(hi, false), "ref.cast", hi, [a], 0),
+                  raw(arr(hj, false), "ref.cast", hj, [b], 0),
+                ],
+                helpEqRepFn(ka[i].ecRep, kb[j].ecRep),
+              ),
+            )
+            yieldIf(eqz(sv), 0, i32(0))
+            yieldIf(test("ne", sv, i32(0)), 0, i32(1))
+          } else {
+            yieldIf(test("eq", ca, i32(i)), 0, i32(0))
+          }
+          when(c, close())
+        }
+        j = j + 1
+      }
+      i = i + 1
     }
   }
   for nm in repRecordFieldNames(ra) {
@@ -2453,14 +2473,14 @@ function eqRecFnCode(out: u8[], l: i32, r: i32): i32 {
   return finish("$eq", out)
 }
 
-// The 1-based index into `subs` of the deepest sub heap record `v` is, or 0 for its own heap:
-// a `select` chain, the deepest test applied last.
-function eqConcreteIdx(v: OVar, subs: i32[]): Opnd {
+// The index into `cands` (`eqRecCands`) of the deepest heap record `v` is, 0 for the declared
+// heap: a `select` chain over the sub heaps, the deepest test applied last.
+function eqConcreteIdx(v: OVar, cands: EqRecCand[]): Opnd {
   let acc = i32(0)
-  let k = 0
-  while k < subs.length {
-    const t = raw(BOOL(), "ref.test", recHeapOf(subs[k]), [v], 0)
-    acc = raw(I32(), "select", -1, [i32(k + 1), acc, t], 0)
+  let k = 1
+  while k < cands.length {
+    const t = raw(BOOL(), "ref.test", cands[k].ecHeap, [v], 0)
+    acc = raw(I32(), "select", -1, [i32(k), acc, t], 0)
     k = k + 1
   }
   return acc
