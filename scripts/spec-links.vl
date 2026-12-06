@@ -26,7 +26,17 @@ import {
   toLowerAscii,
 } from "std:str"
 import { indexOf, sort } from "std:array"
-import { isWord, isWs } from "./lib/spec_scan"
+import {
+  anchorTagLen,
+  isDigit,
+  isLower,
+  isUpper,
+  isWord,
+  isWs,
+  keepLen,
+  mapProse,
+  slugs,
+} from "./lib/spec_scan"
 
 const SPEC = "docs/spec"
 const DECISIONS = "../../DECISIONS.md"
@@ -77,12 +87,6 @@ function specFiles(): Spec[] {
   return out
 }
 
-function isUpper(b: i32): boolean { return b >= 65 && b <= 90 }
-
-function isDigitB(b: i32): boolean { return b >= 48 && b <= 57 }
-
-function isLower(b: i32): boolean { return b >= 97 && b <= 122 }
-
 // The anchor of a rule or section id: `T4.8` is `t4-8`, `L7.3a` is `l7-3a`, `T2` is `t2`.
 function anchorOf(id: string): string {
   return replaceAll(toLowerAscii(id), ".", "-")
@@ -97,7 +101,7 @@ function secEnd(s: string, i: i32): i32 {
   const letters = k - i
   if letters < 1 || letters > 3 { return -1 }
   const d = k
-  while k < s.length && isDigitB(s[k]) { k = k + 1 }
+  while k < s.length && isDigit(s[k]) { k = k + 1 }
   if k == d { return -1 }
   return k
 }
@@ -108,7 +112,7 @@ function idEnd(s: string, i: i32): i32 {
   if k < 0 || k >= s.length || s[k] != 46 { return -1 }
   k = k + 1
   const d = k
-  while k < s.length && isDigitB(s[k]) { k = k + 1 }
+  while k < s.length && isDigit(s[k]) { k = k + 1 }
   if k == d { return -1 }
   if k < s.length && isLower(s[k]) { k = k + 1 }
   return k
@@ -131,14 +135,6 @@ function sectionSign(s: string, i: i32): boolean {
 
 // A rule line `[<a id=..></a>]**ID**` or a section line `## [<a id=..></a>]ID. `.
 type RuleLine = { anchor: string, id: string, section: boolean }
-
-// The length of an `<a id="..."></a>` at `i`, or 0.
-function anchorTagLen(s: string, i: i32): i32 {
-  if !startsWithAt(s, "<a id=\"", i) { return 0 }
-  const q = indexOfFrom(s, "\"", i + 7)
-  if q < 0 || !startsWithAt(s, "></a>", q + 1) { return 0 }
-  return q + 6 - i
-}
 
 function ruleLine(line: string): RuleLine | null {
   let i = 0
@@ -198,51 +194,6 @@ function has(ds: Defined[], id: string): boolean {
   return false
 }
 
-// The length of a link `[text](target)` (the text holding at most one level of brackets) or an
-// `<a id="..."></a>` at `i`, or 0.
-function linkLen(s: string, i: i32): i32 {
-  const t = anchorTagLen(s, i)
-  if t > 0 { return t }
-  if i >= s.length || s[i] != 91 { return 0 }
-  let k = i + 1
-  while k < s.length {
-    const b = s[k]
-    if b == 93 { break }
-    if b == 92 {
-      if k + 1 >= s.length || s[k + 1] == 10 { return 0 }
-      k = k + 2
-    } else if b == 91 {
-      k = k + 1
-      while k < s.length && s[k] != 91 && s[k] != 93 { k = k + 1 }
-      if k >= s.length || s[k] != 93 { return 0 }
-      k = k + 1
-    } else {
-      k = k + 1
-    }
-  }
-  if k + 1 >= s.length || s[k] != 93 || s[k + 1] != 40 { return 0 }
-  k = k + 2
-  while k < s.length && s[k] != 41 && !isWs(s[k]) { k = k + 1 }
-  if k >= s.length || s[k] != 41 { return 0 }
-  return k + 1 - i
-}
-
-// The length of a code span `...` on one line at `i`, or 0.
-function spanLen(s: string, i: i32): i32 {
-  if i >= s.length || s[i] != 96 { return 0 }
-  let k = i + 1
-  while k < s.length && s[k] != 96 && s[k] != 10 { k = k + 1 }
-  if k >= s.length || s[k] != 96 { return 0 }
-  return k + 1 - i
-}
-
-// What a link or code span at `i` takes up: the text a scan keeps as it is.
-function keepLen(s: string, i: i32): i32 {
-  const l = linkLen(s, i)
-  if l > 0 { return l }
-  return spanLen(s, i)
-}
-
 // A reference found at one position: where it ends, its pieces, and which alternative matched.
 type Ref = { end: i32, ch: string, chId: string, secId: string, bare: string }
 
@@ -258,7 +209,7 @@ function idOrSec(s: string, i: i32, secLookahead: boolean): i32 {
   if (
     b > 0
     && notWordAt(s, b)
-    && (!secLookahead || !(b < s.length && (s[b] == 46 || isDigitB(s[b]))))
+    && (!secLookahead || !(b < s.length && (s[b] == 46 || isDigit(s[b]))))
   ) {
     return b
   }
@@ -311,51 +262,6 @@ function idOrSecAfterChapter(s: string, i: i32): i32 {
 }
 
 // ── prose and code: only prose is rewritten ──────────────────────────────────────────────────
-
-// `text` split into fenced code (kept) and prose (rewritten by `f`). A fence is a line that starts
-// with ``` up to the next such line; an opener with no closer is prose.
-function mapProse(text: string, f: (string) => string): string {
-  const lines = split(text, "\n")
-  const out: string[] = []
-  let prose: string[] = []
-  let i = 0
-  while i < lines.length {
-    let close = -1
-    if startsWith(lines[i], "```") {
-      let j = i + 1
-      while j < lines.length {
-        if startsWith(lines[j], "```") {
-          close = j
-          break
-        }
-        j = j + 1
-      }
-    }
-    if close < 0 {
-      prose.push(lines[i])
-      i = i + 1
-    } else {
-      const proseText = join(prose, "\n")
-      prose = []
-      out.push(
-        f(proseText + (if proseText.length > 0 || i > 0 { "\n" } else { "" })),
-      )
-      const fence: string[] = []
-      let k = i
-      while k <= close {
-        fence.push(lines[k])
-        k = k + 1
-      }
-      out.push(
-        join(fence, "\n") + (if close + 1 < lines.length { "\n" } else { "" }),
-      )
-      i = close + 1
-    }
-  }
-  const tail = join(prose, "\n")
-  if prose.length > 0 { out.push(f(tail)) }
-  return join(out, "")
-}
 
 // `prose` with every cross-reference outside links and code spans turned into a link.
 function linkRefs(file: string, ds: Defined[], prose: string): string {
@@ -449,76 +355,6 @@ function rewrite(file: string, text: string, ds: Defined[]): string {
 }
 
 // ── GitHub heading slugs ─────────────────────────────────────────────────────────────────────
-
-// The heading text of `line` (`#`..`######`, a space, the text without trailing space or `#`s), or null.
-function headingText(line: string): string | null {
-  let k = 0
-  while k < line.length && line[k] == 35 { k = k + 1 }
-  if k < 1 || k > 6 || k >= line.length || line[k] != 32 { return null }
-  let e = line.length
-  while e > k + 1 && (isWs(line[e - 1]) || line[e - 1] == 35) { e = e - 1 }
-  return line.slice(k + 1, e)
-}
-
-// A heading's slug: lowercased, everything but letters, digits, `_`, `-` and spaces dropped, each space a
-// hyphen. Non-ASCII bytes are kept as letters except the common typographic punctuation.
-function slugBase(t: string): string {
-  let out = ""
-  let i = 0
-  while i < t.length {
-    const b = t[i]
-    if b < 128 {
-      const c = t.slice(i, i + 1)
-      if isUpper(b) { out = out + toLowerAscii(c) }
-      else if isLower(b) || isDigitB(b) || b == 95 || b == 45 { out = out + c }
-      else if b == 32 { out = out + "-" }
-      i = i + 1
-    } else {
-      let n = 1
-      if b >= 240 { n = 4 }
-      else if b >= 224 { n = 3 }
-      else if b >= 192 { n = 2 }
-      const piece = t.slice(i, i + n)
-      if !typographic(piece) { out = out + piece }
-      i = i + n
-    }
-  }
-  return out
-}
-
-function typographic(p: string): boolean {
-  for q in [
-    "§", "—", "–", "’", "‘", "“", "”", "…", "→", "←", "↔", "×", "÷", "·", "•",
-    "≤", "≥", "≠", "≈", "∈", "∉", "⊂", "⊆", "∪", "∩", "¬", "∧", "∨", "′", "″",
-    "′", "©", "°", "±", "«", "»", " ",
-  ] {
-    if p == q { return true }
-  }
-  return false
-}
-
-// The slugs of the headings of `text` outside fences; a repeat gets -1, -2.
-function slugs(text: string): string[] {
-  const seen: string[] = []
-  const out: string[] = []
-  let fence = false
-  for line in split(text, "\n") {
-    let k = 0
-    while k < line.length && isWs(line[k]) { k = k + 1 }
-    if startsWithAt(line, "```", k) { fence = !fence }
-    if fence { continue }
-    const h = headingText(line)
-    if h == null { continue }
-    const base = slugBase(h)
-    let n = 0
-    for s in seen {
-      if s == base { n = n + 1 }
-    }
-    seen.push(base)
-    out.push(if n > 0 { base + "-" + toString(n) } else { base })
-  }
-  return out
-}
 
 // ── the check ────────────────────────────────────────────────────────────────────────────────
 

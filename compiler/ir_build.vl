@@ -1,4 +1,5 @@
 import { testFault } from "./test_fault"
+import { eqRepUnionClaimed } from "./ir_eq"
 import { irVerifyFault } from "./ir_verify_fault"
 import { irDce } from "./ir_dce"
 import {
@@ -14301,6 +14302,30 @@ function listCat(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   return irBLetTemp(b, { ljL: l, ljR: r, ljAt: ix, ljWiden: ws }, ix, rep)
 }
 
+// A union compare `$eq` claims ([E3.1]): each operand built and held in written order ([E10.1]),
+// then the one compare over the pair of reps they are built at.
+function unionValEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
+  const ls = b.length
+  const l0 = irBExpr(b, n.binLeft)
+  if ibMiss != "" { return l0 }
+  const at = b.length
+  const r = irBExpr(b, n.binRight)
+  if ibMiss != "" { return r }
+  const lead = [l0]
+  if (!stageLeadBelow(b, ls, at, lead, n.binLeft)) { return r }
+  const l = lead[0]
+  // The claim reads the checked types; a built rep it declines breaks that contract.
+  if !eqRepUnionClaimed(irBOpRep(l), irBOpRep(r)) { return eqBuiltRepFault() }
+  return irBLetTemp(b, { veL: l, veR: r, veAt: ix }, ix, rep)
+}
+
+function eqBuiltRepFault(): Opnd {
+  emitSoftFail = false
+  const msg = "internal compiler error: a union compare operand built at a rep its claim declines"
+  if emitFail(msg) < 0 && ibMiss == "" { ibMiss = "union compare built rep" }
+  return missKept()
+}
+
 // Two union boxes, each built at its own box rep, compared by legacy's staged compare.
 function unionEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   const ls = b.length
@@ -18961,6 +18986,17 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
     // mono's copy desugars the compare at the instance (D16397).
     if (n.binOp == "==" || n.binOp == "!=") && instRecEqApart(n) {
       return structEqApartOp(b, n, ix, rep)
+    }
+    // A union beside a value whose member pairs `$eq` compares: both operands held, left first.
+    if (
+      (n.binOp == "==" || n.binOp == "!=")
+      && n.binIdent == 0
+      && eqRepUnionClaimed(
+        repNodeOfTy(exprTyOf(n.binLeft)),
+        repNodeOfTy(exprTyOf(n.binRight)),
+      )
+    ) {
+      return unionValEq(b, n, ix, rep)
     }
     // A union box against a concrete operand is legacy's union compare, by legacy's own route.
     if (

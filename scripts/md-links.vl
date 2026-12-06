@@ -1,0 +1,197 @@
+// Every relative link in every tracked markdown file resolves: the file or directory it names is in
+// the tree, and a `#anchor` on a markdown target is an explicit `<a id>` there or one of its headings'
+// GitHub slugs (lowercased, punctuation dropped but `-` and `_`, spaces to `-`, `-1`/`-2` on a repeat).
+// Links inside code fences and code spans are not links. There is no allowlist.
+//
+//     vl run scripts/md-links.vl            list the problems, exit 1 when there are any
+//
+// Run from the checkout root. tests/vl-scripts/md_links.test.vl runs it on the tree and on scratch repos.
+// Kind: harness
+// Siblings: scripts/vl-test.sh runs the .test.vl suites; this checks one property of every tracked .md
+// file (its links resolve) and runs no test. It shares its scanners with scripts/spec-links.vl.
+
+import { readTextFile } from "std:fs"
+import { ProcessOutput, exit, runProgram } from "std:process"
+import { indexOf } from "std:array"
+import { toString } from "std:fmt"
+import { decodeUtf8Lossy } from "std:utf8"
+import {
+  endsWith,
+  indexOfFrom,
+  join,
+  lastIndexOf,
+  split,
+  startsWith,
+} from "std:str"
+import { anchorNames, keepLen, linkTarget, mapProse } from "./lib/spec_scan"
+
+// File extensions a bare target (one with no `/`) may carry and still be read as a path.
+const EXTS = [
+  ".md", ".vl", ".ts", ".js", ".mjs", ".cjs", ".json", ".jsonl", ".txt", ".sh",
+  ".yml", ".yaml", ".tsv", ".patch", ".html", ".css", ".rs", ".toml", ".jq",
+  ".wasm", ".png", ".svg", ".lock",
+]
+
+function die(msg: string) {
+  print(msg)
+  exit(1)
+}
+
+function trackedFiles(): string[] {
+  const out: string[] = []
+  const r = runProgram("git", ["ls-files"])
+  if r is ProcessOutput {
+    if r.code != 0 { die("md-links: git ls-files failed") }
+    for l in split(decodeUtf8Lossy(r.stdout), "\n") {
+      if l != "" { out.push(l) }
+    }
+  } else {
+    die("md-links: cannot run git: " + r.msg)
+  }
+  return out
+}
+
+// Whether `target`'s path part is shaped like a path to a file or directory rather than prose that
+// happens to follow `]` (as `xs[0](3)` does).
+function pathShaped(path: string): boolean {
+  if path.length == 0 { return false }
+  if indexOfFrom(path, "/", 0) >= 0 { return true }
+  for e in EXTS {
+    if endsWith(path, e) { return true }
+  }
+  return false
+}
+
+// `dir/path` with `.` and `..` segments folded; null when it climbs out of the repository.
+function resolve(dir: string, path: string): string | null {
+  const parts: string[] = []
+  for seg in split(if dir == "" { path } else { dir + "/" + path }, "/") {
+    if seg == "" || seg == "." { continue }
+    if seg == ".." {
+      if parts.length == 0 { return null }
+      parts.pop()
+    } else {
+      parts.push(seg)
+    }
+  }
+  return join(parts, "/")
+}
+
+function dirOf(file: string): string {
+  const s = lastIndexOf(file, "/")
+  if s < 0 { return "" }
+  return file.slice(0, s)
+}
+
+type Tree = {
+  known: { [string]: boolean },
+  anchors: { [string]: string[] },
+  root: string,
+}
+
+function readOrEmpty(path: string): string {
+  const t = readTextFile(path)
+  if t is string { return t }
+  return ""
+}
+
+function anchorsOf(tree: Tree, file: string): string[] {
+  const have = tree.anchors[file]
+  if have != null { return have }
+  const names = anchorNames(readOrEmpty(tree.root + file))
+  tree.anchors[file] = names
+  return names
+}
+
+// The problem with the link `target` in `file`, or "" when it resolves.
+function judge(tree: Tree, file: string, target: string): string {
+  if (
+    startsWith(target, "http://")
+    || startsWith(target, "https://")
+    || startsWith(target, "mailto:")
+  ) {
+    return ""
+  }
+  if (
+    indexOfFrom(target, "$", 0) >= 0
+    || indexOfFrom(target, "{", 0) >= 0
+    || startsWith(target, "<")
+  ) {
+    return ""
+  }
+  const hash = indexOfFrom(target, "#", 0)
+  let path = if hash >= 0 { target.slice(0, hash) } else { target }
+  const frag = if hash >= 0 { target.slice(hash + 1, target.length) } else { "" }
+  const q = indexOfFrom(path, "?", 0)
+  if q >= 0 { path = path.slice(0, q) }
+  if path == "" && frag == "" { return "" }
+  if path != "" && !pathShaped(path) { return "" }
+  if startsWith(path, "/") { return "" }
+  const resolved = if path == "" { file } else { resolve(dirOf(file), path) }
+  if resolved == null {
+    return "link to " + target + ": climbs out of the repository"
+  }
+  const hit = tree.known[resolved]
+  if hit == null { return "link to " + target + ": no such file or directory" }
+  if frag != "" && endsWith(resolved, ".md") && hit {
+    const names = anchorsOf(tree, resolved)
+    if names.indexOf(frag) < 0 {
+      return "link to " + target + ": no such anchor"
+    }
+  }
+  return ""
+}
+
+// The links of `prose` (outside code spans), each target with its judgement.
+function scan(tree: Tree, file: string, prose: string, out: string[]) {
+  let i = 0
+  while i < prose.length {
+    const b = prose[i]
+    if b != 91 && b != 96 && b != 60 {
+      i = i + 1
+      continue
+    }
+    const keep = keepLen(prose, i)
+    if keep == 0 {
+      i = i + 1
+      continue
+    }
+    const t = linkTarget(prose, i)
+    if t is string {
+      const why = judge(tree, file, t)
+      if why != "" { out.push(file + ": " + why) }
+    }
+    i = i + keep
+  }
+}
+
+function main() {
+  const files = trackedFiles()
+  const known: { [string]: boolean } = Map()
+  for f in files {
+    known[f] = true
+    let d = dirOf(f)
+    while d != "" {
+      if known[d] == null { known[d] = false }
+      d = dirOf(d)
+    }
+  }
+  const anchors: { [string]: string[] } = Map()
+  const tree: Tree = { known: known, anchors: anchors, root: "" }
+  const out: string[] = []
+  let n = 0
+  for f in files {
+    if !endsWith(f, ".md") { continue }
+    n = n + 1
+    const text = readOrEmpty(f)
+    mapProse(text, (p: string) => {
+      scan(tree, f, p, out)
+      return p
+    })
+  }
+  for l in out { print(l) }
+  print("md-links: \{out.length} problem(s) over \{n} files")
+  exit(if out.length > 0 { 1 } else { 0 })
+}
+
+main()

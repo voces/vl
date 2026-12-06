@@ -159,12 +159,8 @@ print(f / 2.0) // prints 3.5
 
 ```vl
 let x = 0
-// diverges: D18493
-x = 2.5 // refused: `x` is an integer (from `0`); write `let x = 0.0` to make it a float
+x = 2.5 // refused: `x`: expected i32, got 2.5 — … — `x` is an integer (from `0`); write `let x = 0.0` to make it a float
 ```
-
-> Status: the compiler joins the store into the binding, so `let x = 0; x = 2.5` prints `2.5`
-> (D18493).
 
 > Why: Typing a literal binding from its uses lets `const N = 7` serve as an `f64` or an `i64`
 > without an annotation. Only the width follows the uses and the kind follows the spelling, because
