@@ -41,7 +41,8 @@ value the block cannot carry before the host sees it, so every host reads the sa
 `__print_bool__`, `__print_char__`, `__print_str_flush__`), then `__print_i64__`, `__print_f64__`
 and `__print_f32__` where a `print` needs that width, then `__print_err_flush__` where a trap
 writes a reason. Each later entry trails the earlier ones, so no import's index moves when a later
-one is added. The seed reserves none of them.
+one is added. `compiler/out_imports.vl` owns their names, their import and name-section entries and
+the error flush's state; the legacy emitter only calls it. The seed reserves none of them.
 
 **A reason is a stream and a flush.** A trap's reason streams its bytes through `__print_char__`
 as a string `print` does and ends in `__print_err_flush__`, which writes the line to the error
@@ -64,8 +65,8 @@ the JS test hosts share; a host with one stream passes its print sink as the err
   hand-listed, so a new row can miss one. A host test that runs every row's std export on each
   engine would close it.
 - Child CPU time is unmeasured on the JS engines (`__proc_cpu__` answers -1, std's `null`).
-- The output imports have no table like `FS_FLOOR`: each reader spells the names, and no drift
-  check compares them.
+- The output imports' names are one list in `out_imports.vl`, but each host spells them again and no
+  drift check compares the two, as `floor_drift` does for the floor.
 - The scan reserves the flush from its own predicate over the arena (a `__trap__` with one
   argument, an `as!` trap, a guarded global), separate from the lowering's; a reason source added
   after `scanPrintUse`, or a new reason helper, must extend both.
