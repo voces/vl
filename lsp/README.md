@@ -39,7 +39,7 @@ did.
 
 - `main` in [`package.json`](./package.json) is `dist/extension.js`, the client.
 - The client starts the server bundle, `dist/server.mjs`, over IPC.
-- [`scripts/build.ts`](./scripts/build.ts) builds both bundles with esbuild and
+- [`lsp/scripts/build.ts`](./scripts/build.ts) builds both bundles with esbuild and
   copies a seed beside them: the checkout's `build/vl-compiler.wasm`, else the
   output of `vl seed`. A missing seed does not fail the build.
 - `dist/` is git-ignored, so build before the extension can load.
