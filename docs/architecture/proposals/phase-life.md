@@ -41,22 +41,25 @@ savings of both, and the arithmetic are
   and returns its sentinel past it reads a released table as an error, never as the sentinel,
   because the sentinel is exactly the silent wrong value (a single-file build's export scan in
   `compileSrc` reads `P.toks` after `elabPrepare`; a runtime read-before-init message and a
-  frame's `@file:line` read token text in emit). How a release poisons at no cost on the hot path
-  (a header whose length stays and whose backing is absent, or a shared poisoned header) is the
-  build step's choice; the requirement is that the read traps.
+  frame's `@file:line` read token text in emit). A length read of a released table either traps or
+  returns the pre-release length, so a length guard cannot turn the release into a sentinel. How
+  a release poisons at no cost on the hot path (a header whose length stays and whose backing is
+  absent, for one) is the build step's choice; the requirement is that the read traps.
 - **Phases may re-enter.** A phase that runs again (a re-check inside `checkProgram`) sits inside
   its phase; release happens at the phase's exit, never at an inner stage's.
 
 ## Interface
 
-- **Producer:** the lifetime table, one row per (table, entry): the last phase that reads the
-  table on that entry. It is generated from the read-mask run of every entry and checked against
-  it at each refresh (below), never hand-kept.
+- **Producer:** the lifetime table, one row per (table, entry): the last phase whose static call
+  graph, from that entry, reaches a function that reads the table. It is generated at each
+  refresh, never hand-kept.
 - **Readers:** the driver, which calls the registry's release at each phase exit of the running
-  entry and its full reset at compile start; the trap build, which turns a released read into a
-  compiler trap naming the table.
-- **Inputs:** the read masks: per table, per entry, the phases whose code read it. A struct
-  global whose fields are tables (the parser's `P`) is masked per field.
+  entry and its full reset at compile start; every build, where a released read traps, naming
+  the table.
+- **Inputs:** the static read sets: per function, the tables it reads (`global.get`, or the field
+  access for a struct of tables such as the parser's `P`), and the call graph, with every
+  address-taken function reachable from any indirect call. Over-approximation is the safe side:
+  a table lives at least as long as any phase that could read it.
 
 ## Entry points
 
@@ -64,26 +67,29 @@ savings of both, and the arithmetic are
 - `compiler/check_state_reset.vl:checkStateReset`: the checker's per-table resets, registered
   with their lifetimes.
 - `compiler/driver.vl:compileSrc`, `compiler/driver.vl:modCompile`, `compiler/driver.vl:checkSrc`,
-  `compiler/driver.vl:checkSrcSym`, `compiler/driver.vl:lintGraph`: the entries whose phase exits
-  release.
+  `compiler/driver.vl:checkSrcSym`, `compiler/driver.vl:lintSrc`, `compiler/driver.vl:lintGraph`,
+  `compiler/driver.vl:formatSrc`: the entries whose phase exits release.
 - `compiler/check_pins.vl:checkProgram`, `compiler/emit_sections.vl:elabPrepare`,
   `compiler/emit_sections.vl:buildCodePayload`: the phase boundaries.
 
 ## How it is checked
 
-- **The mask run.** A seed rewrite records, per table and per field of a struct of tables, which
-  phases of which entry read it, over the corpus and one run of each entry (build, check, the LSP
-  session, `--trap-sites`, `.d.ts`). The lifetime table is generated from it; a refresh whose
-  masks disagree with the committed table fails, naming the table.
-- **The trap build.** Released tables poison in every build, so a lifetime too short for an
-  input the corpus does not cover is a loud compiler trap, never a sentinel read.
+- **Static lifetimes.** The lifetime is the last phase whose static call graph reaches a reader,
+  so it is right for every input, not only the inputs a corpus covers; a refresh whose generated
+  table differs from the committed one fails, naming the table.
+- **Poisoning.** Released tables trap in every build, so a defect in the generator is loud,
+  never a sentinel read.
+- **The dynamic masks** (a seed rewrite recording, per table and per field, which phases of which
+  entry read it, over the corpus and each entry) only report the retention the static
+  over-approximation keeps.
 - **The measure.** The heap walk at forced collections at phase entries reports the live bytes
   held by tables past their last phase. It is zero when the invariant holds.
 
 ## How it would be built
 
-1. Port the mask instrument to VL under `scripts/perf/`, with per-field masks and one run per
-   entry; generate the lifetime table.
+1. Generate the static lifetime table (per-function read sets and the call graph, from the
+   seed); port the dynamic mask instrument to VL under `scripts/perf/` to report the retention
+   the over-approximation keeps.
 2. Turn the per-compile reset into the registry: each `*StateReset` registers its tables with
    their lifetime rows; `pipelineReset` calls the full release.
 3. Add the release at each phase exit of each entry, and the poisoning release.
@@ -116,5 +122,6 @@ same release with no reader change.
 
 ## Open questions
 
-- The lifetime of a table read only by an error path the corpus never reaches: generated as
-  "query surface" (kept to the end) when no run reaches it, or a declared exception.
+- How much retention the static over-approximation keeps against the dynamic masks: if an
+  indirect call's every-address-taken rule keeps a large table to the end, whether to narrow
+  indirect targets by type.
