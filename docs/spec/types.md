@@ -271,7 +271,7 @@ default of [T2.1](#t2-1) or [T2.2](#t2-2). A use whose type cannot hold the exac
 keeps the kind of its spelling: one spelled as a float, or built by arithmetic with one, never
 reaches an integer type implicitly, even when its value is whole. Write the integer, or convert
 with `as`. The operators that build a constant are in [expressions.md](expressions.md) [§E9](expressions.md#e9).
-Named by `typeof`, an exact constant is its value's literal type ([T11.2](#t11-2)).
+For `typeof` of an exact constant, see [T11.2](#t11-2).
 
 ```vl
 const n = 1000
@@ -1902,7 +1902,7 @@ function f(h: Handle<string> | i32): boolean { return h is i32 }   // refused: u
 <a id="t11-1"></a>**T11.1** `typeof x`, written where a type is expected, is the type of the value
 binding `x`. It exists so a second place can share a type that inference left unwritten. Its
 operand is a name, optionally followed by field steps (`typeof cfg.theme`); a call, an index, a
-`?.` step or any other expression is a parse error. The name resolves as a read of it at that
+`?.` step or any other expression is a parse error, naming what an operand may be. The name resolves as a read of it at that
 position would ([S1](statements.md)): a block binding is visible from its declaration on, a module
 binding and a function everywhere in its module, an imported binding in the importing module, and
 in a function signature each parameter is visible to the annotations after it and to the return
@@ -1946,7 +1946,8 @@ narrowing: a test or write that narrows `x` ([narrowing.md](narrowing.md)) does 
 type before it, as that record's type holds it, inferred fields included ([T4](#t4)); a step
 through a nullable, a union, a list, a map, a set or a method is refused, naming the step. An
 unannotated `const` of an exact constant ([T2.4](#t2-4)) is its value's literal type where
-[T3.2](#t3-2) has one (a string or an integer), and otherwise its default type ([T2.2](#t2-2)).
+[T3.2](#t3-2) has one (a string, an integer, `true` or `false`), and otherwise its default type
+([T2.2](#t2-2)).
 `typeof x` does not read `x`'s value, so `x` need not be assigned where it stands
 ([statements.md §S2.3](statements.md#s2-3)).
 
@@ -1980,6 +1981,9 @@ const c: { inner: { n: i32 } | null } = { inner: null }
 let n: typeof c.inner.n = 1 // refused: `typeof c.inner.n`: `c.inner` is {n: i32} | null, which has no field `n`
 ```
 
+> Status: `typeof` of a negated integer or boolean constant is refused until [T3.2](#t3-2) builds those
+> literal types (D18502).
+
 > Status: `typeof` of a binding whose type comes from what is later written to it (an empty list,
 > `Map()`, `Set()`, `null` or no initialiser, [S2.2](statements.md#s2-2)) is refused, naming the
 > binding, until [S2.2](statements.md#s2-2)'s solve is built (unfiled: D18700).
@@ -1987,8 +1991,8 @@ let n: typeof c.inner.n = 1 // refused: `typeof c.inner.n`: `c.inner` is {n: i32
 > Why: A type does not depend on where in the flow it is written, so `typeof` reads the binding's
 > type, never the narrowed type of one read, as C++'s `decltype` of a name gives the entity's
 > declared type. A constant is its value written in place ([T2.4](#t2-4)), so the type naming it is
-> that value's literal type, as TypeScript gives a `const` of a literal; Flow gives the base type
-> instead. Both doors are one-way. Reading the narrowed type would refuse
+> that value's literal type, as TypeScript gives a `const` of a literal; Flow gives a `let` of a
+> literal its base type. Both doors are one-way. Reading the narrowed type would refuse
 > `if v != null { let w: typeof v = null }` above, and giving a constant its base type would refuse
 > `const mode = "dark"; let m: typeof mode = mode; function f(s: "dark" | "x"): string { return s }; print(f(m))`.
 
@@ -2009,7 +2013,13 @@ print(op(3, 4)) // prints 12
 ```vl
 function id<T>(x: T): T { return x }
 let g = id
-const h: typeof g = id // refused: `typeof g`: `g` is generic, so it names no one type here
+const h: typeof g = id // refused: `typeof g`: `g` holds a generic function, so it names no one type here
+```
+
+```vl
+function id<T>(x: T): T { return x }
+const r = { f: id }
+let h: typeof r.f = id // refused: `typeof r.f`: `r.f` holds a generic function
 ```
 
 ```vl
@@ -2022,7 +2032,9 @@ print(first("s")) // prints s
 ```
 
 > Status: in a signature, `typeof` of an unannotated parameter (`function g(a, b: typeof a)`) is
-> refused; write a type parameter (unfiled: D18701).
+> refused; write a type parameter (unfiled: D18701). A nested function's or lambda's signature
+> naming a type variable of the function around it (`function f(a) { const g = (x: typeof a) => x }`)
+> is refused too (unfiled: D18702).
 
 > Why: A type annotation names one type, and a generic function stands for one type per
 > instantiation; a generic type in an annotation exists in VL only as an inferred binding type
@@ -2035,7 +2047,8 @@ print(first("s")) // prints s
 write to it does not choose `x`'s type ([statements.md §S2.2](statements.md#s2-2),
 [T2.5](#t2-5)). A `typeof` whose resolution needs itself is refused, naming the cycle: a binding
 typed by `typeof` of itself, or bindings whose annotations or initialisers reach each other
-through `typeof`. `typeof f` inside the body of `f` is resolved as a recursive call to `f` is.
+through `typeof`, at any depth inside a type. Where annotations form the cycle, the refusal names
+its path; through an initialiser, it names the binding. `typeof f` inside the body of `f` is resolved as a recursive call to `f` is.
 
 ```vl
 let n = 1
@@ -2082,6 +2095,11 @@ const origin = { x: 0, y: 0 }
 type Point = typeof origin
 const p: Point = { x: 3, y: 4 }
 print(p.y) // prints 4
+```
+
+```vl
+const r = { a: 1 }
+let v: readonly typeof r = r // refused: `readonly typeof r`: `readonly` describes a list
 ```
 
 > Status: `readonly` over anything but a list is not built ([T4.9](#t4-9)), so `readonly typeof r`
