@@ -26,7 +26,7 @@ keeps a tag no arm of the destination reads, or is cast to a heap it is not.
   each row's instance key), closed at each instance as `compiler/emit_plan_coerce.vl:boxRecordTyAt`
   closes them (`instTyOrSelf`) and read through `holeBoxTyAt`. A bare record boxed into a union is
   a row whose source is the record. The bank is filled before any row is minted, and it is the one
-  producer of a delivery's destination.
+  producer of a delivery's destination, with two co-producers named in step 1.
 - **Producer of the layout:** `compiler/emit_arm_set.vl:armLeadBuild`, from the bank alone: each
   record arm of each source, at the arm the destination's rule assigns it
   (`compiler/check_union_arm.vl:recArmOf`). A shape's lead is the widest of its arms whose fields
@@ -34,8 +34,9 @@ keeps a tag no arm of the destination reads, or is cast to a heap it is not.
   order deliveries are met.
 - **Readers:** `compiler/emit_arm_lead.vl:rowFieldOrder` (field order, variant rows included),
   `compiler/emit_sections.vl:buildStructSupers` (the lead's row as supertype),
-  `compiler/ir_build.vl:unionRetagged`, which reads each delivery's destination from the bank at
-  its node and refuses where its own differs, and `compiler/ir_union.vl:unionRetagOf`'s record half
+  `compiler/ir_build.vl:unionRetagged`, which decides each delivery at the bank's destination at
+  its node through `compiler/ir_union.vl:unionBankRetagOf` and refuses where its own disagrees,
+  and `compiler/ir_union.vl:unionRetagOf`'s record half
   (`compiler/emit_plan_union.vl:ruledArmOfRow`), which then finds a supertype chain or reads the
   arm by width.
 
@@ -51,33 +52,56 @@ cause, field order is.
 
 The build, one step each:
 
-1. **One delivery bank.** The stamps are the one producer of a delivery's destination.
-   `armLeadBuild` reads them, a union source expanded into its record arms, and `unionRetagged`
-   reads its destination from them at its node, refusing where the IR's own destination differs.
-   A stamp that is stale today is fixed at the stamp producer, not refused at the delivery: a
-   generic call's argument is stamped with the instance's closed type, and a folded `??` with its
-   post-fold type (`recordJoinBoxTy`'s producer). Where the source has a record arm, each exit
-   that today returns the box unretagged refuses instead: an open or hole type, no ruled arm, a
-   ruled arm stored differently, and a value already retagged at another destination.
+1. **One delivery bank (built).** The stamps are the one producer of a delivery's destination.
+   `armLeadBuild` reads them, a union source expanded into its record arms, each (source, union)
+   pair decided once. `unionRetagged` decides at the stamp at its node through `unionBankRetagOf`
+   and refuses where the bank disagrees: where the stamp is missing, or decides another retag or
+   another ruled arm (`recArmOf`) for a record arm of the source than the IR's own destination.
+   The two agree when they decide the same retag and the same ruled arm for each record arm of
+   the source; `X` and `X | null`, an alias and its expansion, and member order are one box,
+   since `null` is untagged and a literal member retags under its base. A stamp that is stale is
+   fixed at the stamp producer, not refused at the delivery: a generic call's argument is boxed at
+   the instance's closed parameter (`adoptArgLits`), a `??` the rewrite folds boxes its left
+   operand where the `??` is delivered (`coalFoldsToLeft`, one test for both), and a null-hole
+   fill that re-banks a returned `if` re-boxes its leaves (`fillJoinRebank`). A value retagged
+   once is re-decided from its retagged type (`retagSrcTy`). Two co-producers decide at the IR's
+   destination: a union of bundle records the elaboration mints after the checker, until its
+   minting site stamps its delivery, and a stamp the checker types as no union box, where a row's
+   field is typed by an arm (D2174's `Node | null` field stored at the row's `Node | i32`).
+
+   **Ruling** (coordinator, 2026-12-06): the retag refuses only where the bank disagrees. Four
+   exits return a record-armed box unretagged and stay open, since every pinned program that
+   reaches one runs (13 at the time) and refusing them is a clause-2 regression with no clause-1
+   defect behind it:
+   - an open or hole type, decided at the closed stamp by step 3's one enumerator of deliveries;
+   - no ruled arm, decided by step 4's width set (`is-width`);
+   - a ruled arm stored differently, step 5's fresh literal built at the destination's row, decided
+     by step 4;
+   - a value already retagged at another destination, now re-decided from its retagged type
+     (built); a disagreement there refuses.
 2. **An order-free variant key, and one lead per shared heap or tag.**
-   `compiler/emit_variant_sig.vl:variantSig` builds the signature from the row's field order
-   today, and `variantTagKey`, `assignTags` and `buildVariantTwins` read it. It becomes the sorted
-   field names and their storage, so a variant's tag key is its field-name set and storage,
-   independent of the order `rowFieldOrder` picks. Every pair of variants that share a heap or a
-   tag shares one lead, chosen over the union of their arm sets: layout twins, tag-mates with one
-   field-name set in one union, and rolled and unrolled spellings of one type. The positional
-   comparators that join variants by signature then compare field `i` with field `i` of rows
-   laid out alike. Each is an acceptance item:
+   `compiler/emit_variant_sig.vl:variantSig` is the row's field names in name order;
+   `variantTagKey` is that signature and the first row equal to it field by field by name (storage
+   and type), so a variant's tag key is its field-name set and field values, independent of the
+   order `rowFieldOrder` picks. Storage stays out of `variantSig`, which the D1023 and D1050
+   rungs ask before they re-lay a literal field's storage. One predicate, `variantLaidOutAlike`
+   (one name set in one order), gates every comparator that compares field `i` with field `i`,
+   and each fails closed: a pair laid out in two orders counts as different. Each is an
+   acceptance item:
    - the literal-tag fold in `compiler/emit_union_atoms.vl:buildVariantTwins`, through
      `compiler/emit_shape_rows.vl:variantLitPairKind`;
    - `compiler/emit_shape_rows.vl:repVariantSlotsTwin`'s literal rung;
    - `compiler/emit_collect.vl:unifyMixedLitRepArms`;
    - `compiler/emit_union_atoms.vl:variantUnrolledTwin`, through `variantFieldLayoutEq`;
-   - `compiler/emit_map_twins.vl:variantDiscrimFieldNeeded`.
+   - `compiler/emit_map_twins.vl:variantDiscrimFieldNeeded`, which tests the field for a
+     tag-mate laid out in another order;
+   - `compiler/emit_collect.vl:variantFieldTysEq` (`assignTags`).
 
-   Where `buildVariantTwins` shares a heap, the pair's field names are asserted equal position
-   by position (`variantRowFieldsMatch` applied to twins).
-3. **An arm may lead.** The variant-row sites that lay out by name today (`emit_collect.vl`'s
+   `buildVariantTwins` asserts the converse: arms of one union under one tag share one heap.
+3. **An arm may lead.** Every pair of variants that share a heap or a tag shares one lead, chosen
+   over the union of their arm sets: layout twins, tag-mates with one field-name set in one union,
+   and rolled and unrolled spellings of one type. It is a precondition of permuting arm rows, and
+   has no effect before them, since an arm shape has no lead until this step. The variant-row sites that lay out by name today (`emit_collect.vl`'s
    arm rows) lay out by `rowFieldOrder`, so a shape that is itself an arm leads with its widest
    arm like any other shape. `buildStructSupers` already declares arm rows as supertypes
    (`armSuperOf`). The variant table is laid out in that same order, so a variant's table index
@@ -86,7 +110,7 @@ The build, one step each:
    - a struct row against a variant matches fields by name (`structIdxMatchesVariantIdx`,
      `structIdxConvertsToVariantIdx`), so field order does not enter;
    - two variants compared positionally share a heap or a tag, so they share one lead by step 2,
-     and their orders agree; `variantRowsTagEqual` matches by name.
+     and their orders agree by this step's first sentence; `variantRowsTagEqual` matches by name.
 
    This holds because a variant adopts its row's fields (`armAdopt` sets its field start to the
    row's, and `emit_collect.vl` asserts the row's fields match). A permutation every reader
@@ -132,7 +156,8 @@ seen through the other in every accepted spelling.
 ## How it is checked
 
 - `compiler/ir_verify.vl:irVerify` asserts two things:
-  - every IR union delivery at a node equals the bank's destination there;
+  - every `RBoxRetag`'s pairs are the ones the stamp at its node decides (rule 2, through
+    `unionBankRetagOf`, so it catches a builder that bypasses the bank, not a wrong decision);
   - every record pair an `RBoxRetag` carries has `ruledArmOfRow >= 0`, unless its shape keeps its
     own tag by step 4.
 - The acceptance cells below are pinned under `tests/cases/unions/`, with the positions the bank
@@ -198,3 +223,9 @@ s2(rr)                                   // 2
 
 - Whether this becomes a `records` level-2 page on acceptance, since `rowFieldOrder` is a
   `records` producer.
+- Step 3: one enumerator of deliveries for both readers. `armDeliveriesInto` reads a template
+  stamp unclosed for an instance that banked no row of its own, where `boxRecordTyAt` closes it;
+  `elabBoxDeliveriesInto` should also emit the template stamp closed at each such instance key.
+- Step 3: the rewrite moves a `??` node's stamp onto the child it returns, one rule for every fold
+  (left, `null ?? d`, a null-only `x?.f ?? d`), in place of `coalFoldsToLeft` asked at stamp time,
+  where a left operand re-typed after the stamp can decide apart from the rewrite.
