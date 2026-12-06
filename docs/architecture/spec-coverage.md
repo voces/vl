@@ -58,7 +58,7 @@ under [Rules](#rules).
 | `exit-codes` ([to propose](#to-propose)) | [D4.1](../spec/diagnostics.md#d4-1), [D5.1](../spec/diagnostics.md#d5-1), [D5.2](../spec/diagnostics.md#d5-2) |
 | `findings` ([to propose](#to-propose)) | [M3.6](../spec/modules.md#m3-6), [D1.1](../spec/diagnostics.md#d1-1), [D1.2](../spec/diagnostics.md#d1-2), [D1.3](../spec/diagnostics.md#d1-3), [D3.1](../spec/diagnostics.md#d3-1), [D3.2](../spec/diagnostics.md#d3-2), [D3.3](../spec/diagnostics.md#d3-3), [D4.2](../spec/diagnostics.md#d4-2), [D4.3](../spec/diagnostics.md#d4-3), [D4.4](../spec/diagnostics.md#d4-4), [D4.5](../spec/diagnostics.md#d4-5), [D7.1](../spec/diagnostics.md#d7-1), [STD2.6](../spec/std.md#std2-6) |
 | [`fnrep`](fnrep/README.md) | [E14.1](../spec/expressions.md#e14-1) |
-| [`hole-infer`](hole-infer/README.md) | [T9.5](../spec/types.md#t9-5) |
+| [`hole-infer`](hole-infer/README.md) | [T9.5](../spec/types.md#t9-5), [T9.6](../spec/types.md#t9-6), [T9.7](../spec/types.md#t9-7), [T9.8](../spec/types.md#t9-8), [T9.9](../spec/types.md#t9-9), [T9.10](../spec/types.md#t9-10) |
 | [`inst`](inst/README.md) | [T9.1](../spec/types.md#t9-1), [N2.7](../spec/narrowing.md#n2-7) |
 | [`ir-closed`](ir-closed/README.md) | [T1.2](../spec/types.md#t1-2), [E2.3](../spec/expressions.md#e2-3), [E2.4](../spec/expressions.md#e2-4), [E7.1](../spec/expressions.md#e7-1), [S4.1](../spec/statements.md#s4-1), [S5.1](../spec/statements.md#s5-1), [S5.2](../spec/statements.md#s5-2), [S6.1](../spec/statements.md#s6-1), [S6.2](../spec/statements.md#s6-2), [S6.3](../spec/statements.md#s6-3), [S7.1](../spec/statements.md#s7-1), [S8.1](../spec/statements.md#s8-1), [D6.1](../spec/diagnostics.md#d6-1), [D6.2](../spec/diagnostics.md#d6-2), [D6.3](../spec/diagnostics.md#d6-3) |
 | [`is-width`](proposals/is-width.md) | [S7.4](../spec/statements.md#s7-4), [N2.2](../spec/narrowing.md#n2-2), [N2.4](../spec/narrowing.md#n2-4) |
@@ -73,12 +73,12 @@ under [Rules](#rules).
 | [`records`](records/README.md) | [T4.1](../spec/types.md#t4-1), [T4.2](../spec/types.md#t4-2), [T4.6](../spec/types.md#t4-6), [T4.8](../spec/types.md#t4-8) |
 | [`refusals`](refusals.md) | [D2.1](../spec/diagnostics.md#d2-1), [D2.4](../spec/diagnostics.md#d2-4), [D3.4](../spec/diagnostics.md#d3-4) |
 | [`rep`](rep/README.md) | [T1.1](../spec/types.md#t1-1), [T1.4](../spec/types.md#t1-4), [T1.5](../spec/types.md#t1-5), [T4.7](../spec/types.md#t4-7) |
-| `scope` ([to propose](#to-propose)) | [E11.4](../spec/expressions.md#e11-4), [E11.5](../spec/expressions.md#e11-5), [S1.3](../spec/statements.md#s1-3), [S2.1](../spec/statements.md#s2-1), [S3.1](../spec/statements.md#s3-1), [S3.2](../spec/statements.md#s3-2), [S3.3](../spec/statements.md#s3-3), [S3.4](../spec/statements.md#s3-4), [S9.1](../spec/statements.md#s9-1), [S9.2](../spec/statements.md#s9-2), [M5.1](../spec/modules.md#m5-1), [M5.2](../spec/modules.md#m5-2), [M5.3](../spec/modules.md#m5-3), [M5.4](../spec/modules.md#m5-4), [STD1.3](../spec/std.md#std1-3), [STD3.1](../spec/std.md#std3-1) |
+| `scope` ([to propose](#to-propose)) | [E11.4](../spec/expressions.md#e11-4), [E11.5](../spec/expressions.md#e11-5), [E11.6](../spec/expressions.md#e11-6), [E11.7](../spec/expressions.md#e11-7), [E17.1](../spec/expressions.md#e17-1), [E17.2](../spec/expressions.md#e17-2), [S1.3](../spec/statements.md#s1-3), [S2.1](../spec/statements.md#s2-1), [S3.1](../spec/statements.md#s3-1), [S3.2](../spec/statements.md#s3-2), [S3.3](../spec/statements.md#s3-3), [S3.4](../spec/statements.md#s3-4), [S9.1](../spec/statements.md#s9-1), [S9.2](../spec/statements.md#s9-2), [M5.1](../spec/modules.md#m5-1), [M5.2](../spec/modules.md#m5-2), [M5.3](../spec/modules.md#m5-3), [M5.4](../spec/modules.md#m5-4), [STD1.3](../spec/std.md#std1-3), [STD3.1](../spec/std.md#std3-1) |
 | [`stackify`](proposals/stackify.md) | [E4.2](../spec/expressions.md#e4-2), [E10.1](../spec/expressions.md#e10-1), [E10.2](../spec/expressions.md#e10-2) |
 | [`std-resolve`](std-resolve.md) | [M3.3](../spec/modules.md#m3-3), [STD1.1](../spec/std.md#std1-1), [STD1.2](../spec/std.md#std1-2) |
 | [std review](../internals/std-api-review.md) | [STD2.1](../spec/std.md#std2-1), [STD2.2](../spec/std.md#std2-2), [STD2.3](../spec/std.md#std2-3), [STD2.4](../spec/std.md#std2-4), [STD2.5](../spec/std.md#std2-5), [STD3.3](../spec/std.md#std3-3), [STD3.4](../spec/std.md#std3-4) |
 | [`strings`](strings.md) | [L7.3](../spec/lexical.md#l7-3), [L7.3b](../spec/lexical.md#l7-3b), [T1.7](../spec/types.md#t1-7), [S5.7](../spec/statements.md#s5-7) |
-| `syntax` ([to propose](#to-propose)) | [L1.1](../spec/lexical.md#l1-1), [L1.2](../spec/lexical.md#l1-2), [L2.1](../spec/lexical.md#l2-1), [L2.2](../spec/lexical.md#l2-2), [L3.1](../spec/lexical.md#l3-1), [L3.2](../spec/lexical.md#l3-2), [L3.3](../spec/lexical.md#l3-3), [L4.1](../spec/lexical.md#l4-1), [L4.2](../spec/lexical.md#l4-2), [L4.3](../spec/lexical.md#l4-3), [L4.4](../spec/lexical.md#l4-4), [L5.1](../spec/lexical.md#l5-1), [L5.2](../spec/lexical.md#l5-2), [L5.3](../spec/lexical.md#l5-3), [L6.1](../spec/lexical.md#l6-1), [L7.1](../spec/lexical.md#l7-1), [L7.2](../spec/lexical.md#l7-2), [L7.4](../spec/lexical.md#l7-4), [L8.1](../spec/lexical.md#l8-1), [L9.1](../spec/lexical.md#l9-1), [T6.3](../spec/types.md#t6-3), [T6.4](../spec/types.md#t6-4), [E1.1](../spec/expressions.md#e1-1), [E1.2](../spec/expressions.md#e1-2), [E1.3](../spec/expressions.md#e1-3), [E1.4](../spec/expressions.md#e1-4), [E1.5](../spec/expressions.md#e1-5), [E16.1](../spec/expressions.md#e16-1), [E16.2](../spec/expressions.md#e16-2), [E16.3](../spec/expressions.md#e16-3), [S1.1](../spec/statements.md#s1-1), [S1.2](../spec/statements.md#s1-2), [S3.5](../spec/statements.md#s3-5), [D2.2](../spec/diagnostics.md#d2-2) |
+| `syntax` ([to propose](#to-propose)) | [L1.1](../spec/lexical.md#l1-1), [L1.2](../spec/lexical.md#l1-2), [L2.1](../spec/lexical.md#l2-1), [L2.2](../spec/lexical.md#l2-2), [L3.1](../spec/lexical.md#l3-1), [L3.2](../spec/lexical.md#l3-2), [L3.3](../spec/lexical.md#l3-3), [L4.1](../spec/lexical.md#l4-1), [L4.2](../spec/lexical.md#l4-2), [L4.3](../spec/lexical.md#l4-3), [L4.4](../spec/lexical.md#l4-4), [L5.1](../spec/lexical.md#l5-1), [L5.2](../spec/lexical.md#l5-2), [L5.3](../spec/lexical.md#l5-3), [L6.1](../spec/lexical.md#l6-1), [L7.1](../spec/lexical.md#l7-1), [L7.2](../spec/lexical.md#l7-2), [L7.4](../spec/lexical.md#l7-4), [L8.1](../spec/lexical.md#l8-1), [L9.1](../spec/lexical.md#l9-1), [T6.3](../spec/types.md#t6-3), [T6.4](../spec/types.md#t6-4), [E1.1](../spec/expressions.md#e1-1), [E1.2](../spec/expressions.md#e1-2), [E1.3](../spec/expressions.md#e1-3), [E1.4](../spec/expressions.md#e1-4), [E1.5](../spec/expressions.md#e1-5), [E16.1](../spec/expressions.md#e16-1), [E16.2](../spec/expressions.md#e16-2), [E16.3](../spec/expressions.md#e16-3), [E16.4](../spec/expressions.md#e16-4), [E17.3](../spec/expressions.md#e17-3), [S1.1](../spec/statements.md#s1-1), [S1.2](../spec/statements.md#s1-2), [S3.5](../spec/statements.md#s3-5), [D2.2](../spec/diagnostics.md#d2-2) |
 | [`ty-canon`](ty-canon.md) | [T3.5](../spec/types.md#t3-5), [T8.1](../spec/types.md#t8-1), [T9.4](../spec/types.md#t9-4), [T10.1](../spec/types.md#t10-1), [T10.2](../spec/types.md#t10-2) |
 | [`union-arms`](union-arms/README.md) | [T3.1](../spec/types.md#t3-1), [T3.2](../spec/types.md#t3-2), [T3.3](../spec/types.md#t3-3), [T3.4](../spec/types.md#t3-4), [T5.1](../spec/types.md#t5-1), [E8.6](../spec/expressions.md#e8-6) |
 | [`value-join`](proposals/value-join.md) | [T3.6](../spec/types.md#t3-6), [T5.2](../spec/types.md#t5-2), [E5.1](../spec/expressions.md#e5-1), [E13.1](../spec/expressions.md#e13-1), [E13.2](../spec/expressions.md#e13-2), [E13.3](../spec/expressions.md#e13-3), [E13.4](../spec/expressions.md#e13-4), [S6.4](../spec/statements.md#s6-4) |
@@ -163,6 +163,11 @@ By rule, in spec order.
 | [T9.3](../spec/types.md#t9-3) | [`place-sig`](proposals/place-sig.md) | planned |
 | [T9.4](../spec/types.md#t9-4) | [`ty-canon`](ty-canon.md) | unowned |
 | [T9.5](../spec/types.md#t9-5) | [`hole-infer`](hole-infer/README.md) | owned |
+| [T9.6](../spec/types.md#t9-6) | [`hole-infer`](hole-infer/README.md) | owned |
+| [T9.7](../spec/types.md#t9-7) | [`hole-infer`](hole-infer/README.md) | owned |
+| [T9.8](../spec/types.md#t9-8) | [`hole-infer`](hole-infer/README.md) | owned |
+| [T9.9](../spec/types.md#t9-9) | [`hole-infer`](hole-infer/README.md) | owned |
+| [T9.10](../spec/types.md#t9-10) | [`hole-infer`](hole-infer/README.md) | owned |
 | [T10.1](../spec/types.md#t10-1) | [`ty-canon`](ty-canon.md) | partial |
 | [T10.2](../spec/types.md#t10-2) | [`ty-canon`](ty-canon.md) | unowned |
 | [E1.1](../spec/expressions.md#e1-1) | `syntax` ([to propose](#to-propose)) | unowned |
@@ -204,6 +209,8 @@ By rule, in spec order.
 | [E11.3](../spec/expressions.md#e11-3) | `call-bind` ([to propose](#to-propose)) | unowned |
 | [E11.4](../spec/expressions.md#e11-4) | `scope` ([to propose](#to-propose)) | unowned |
 | [E11.5](../spec/expressions.md#e11-5) | `scope` ([to propose](#to-propose)) | unowned |
+| [E11.6](../spec/expressions.md#e11-6) | `scope` ([to propose](#to-propose)) | unowned |
+| [E11.7](../spec/expressions.md#e11-7) | `scope` ([to propose](#to-propose)) | unowned |
 | [E12.1](../spec/expressions.md#e12-1) | [`collections`](collections/README.md) | owned |
 | [E13.1](../spec/expressions.md#e13-1) | [`value-join`](proposals/value-join.md) | planned |
 | [E13.2](../spec/expressions.md#e13-2) | [`value-join`](proposals/value-join.md) | planned |
@@ -217,6 +224,10 @@ By rule, in spec order.
 | [E16.1](../spec/expressions.md#e16-1) | `syntax` ([to propose](#to-propose)) | unowned |
 | [E16.2](../spec/expressions.md#e16-2) | `syntax` ([to propose](#to-propose)) | unowned |
 | [E16.3](../spec/expressions.md#e16-3) | `syntax` ([to propose](#to-propose)) | unowned |
+| [E16.4](../spec/expressions.md#e16-4) | `syntax` ([to propose](#to-propose)) | unowned |
+| [E17.1](../spec/expressions.md#e17-1) | `scope` ([to propose](#to-propose)) | unowned |
+| [E17.2](../spec/expressions.md#e17-2) | `scope` ([to propose](#to-propose)) | unowned |
+| [E17.3](../spec/expressions.md#e17-3) | `syntax` ([to propose](#to-propose)) | unowned |
 | [S1.1](../spec/statements.md#s1-1) | `syntax` ([to propose](#to-propose)) | unowned |
 | [S1.2](../spec/statements.md#s1-2) | `syntax` ([to propose](#to-propose)) | unowned |
 | [S1.3](../spec/statements.md#s1-3) | `scope` ([to propose](#to-propose)) | unowned |
