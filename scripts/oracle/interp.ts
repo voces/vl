@@ -11,6 +11,7 @@
 // Kind: lib
 
 import { readFileSync } from "node:fs";
+import process from "node:process";
 import { type Expr, type FnDecl, lex, parse, Parser, type Stmt, type Ty, Unsupported } from "./syntax.ts";
 import { treeKind, type T25Resolver, useJoin } from "./t25.ts";
 
@@ -2736,6 +2737,12 @@ export class Interp {
     const d = fn.decl;
     const site = this.pendingSite;
     this.pendingSite = null;
+    // Probe (scratch): each call through a value, its site and the function it reaches.
+    if (viaValue && site && process.env.VL_ORACLE_VALTRACE === "1" && site.file === "entry") {
+      const lam = !d.name || d.name === "<lambda>" || d.name.startsWith("__lambda");
+      const id = lam ? "lam:" + (d.line % 1_000_000) + ":" + (d.col ?? 0) : "fn:" + d.name;
+      process.stderr.write("valtrace " + site.line + ":" + (site.col - 1) + " " + id + "\n");
+    }
     if (++this.depth > 400) throw new Unsupported("recursion depth (oracle)");
     try {
       const env = new Env(fn.env);

@@ -77,6 +77,8 @@ import {
 import { builtinSigOf } from "./check_builtin_methods"
 import { memberRungAt } from "./check_demands"
 import { crRows } from "./check_capture_rows"
+import { crSpans } from "./check_capture_loss"
+import { nodeLastTok, nodeStartTok } from "./fmt_util"
 import {
   ikClosed,
   ikGeneric,
@@ -219,6 +221,10 @@ let psBuiltin = 0
 let psWalks = 0
 let psRows: string[] = []
 let psArmed = false
+// Probe (scratch): each direct call's callee, by call node.
+let psProbeDirectAt: {[i32]: i32} = Map()
+let psProbeUnknown: i32[] = []
+let psProbeBuiltin: i32[] = []
 // The control: every function walked once, at one instance, so a member `setOf` lacks there is a
 // move the walk missed, never an instance split.
 let psTemplate = false
@@ -826,13 +832,15 @@ function psArgKey(m: i32, args: i32[], depth: i32, parent: i32): i32 {
 // The callee of call `e`: a function declaration, -1 for a value, -2 for a built-in. A name is read
 // by its declaration: the check's scope chain is gone by the time the walk runs. A method call,
 // `.` or `?.`, takes the rung the checker banked, else the checker's member order on the receiver.
-function psCallee(e: i32, cn: Call): i32 {
+function psCallee(e: i32, cn: Call, inst: i32): i32 {
   const cf = if cn.callFn >= 0 { nodeAt(cn.callFn) } else { null }
   const recv = psRecv(cn.callFn)
   if recv >= 0 {
     const prop = psRecvProp(cn.callFn)
-    let rung = memberCallRungOf(e)
-    if rung == 0 { rung = memberRungAt(e, nonNullTy(recvTyOf(recv)), prop) }
+    const raw = recvTyOf(recv)
+    const at = psInstTy(raw, inst)
+    let rung = if at != raw { memberRungAt(e, nonNullTy(at), prop) } else { memberCallRungOf(e) }
+    if rung == 0 { rung = memberRungAt(e, nonNullTy(raw), prop) }
     if rung == MC_RUNG_BUILTIN { return -2 }
     if rung == MC_RUNG_FIELD { return -1 }
     if rung == MC_RUNG_SELF_FN { return psSelfFnOf(e, prop) }
@@ -889,7 +897,7 @@ function psRecvProp(callee: i32): string {
 }
 
 function psCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
-  const d = psCallee(e, cn)
+  const d = psCallee(e, cn, inst)
   if d >= 0 && nodeAt(d) is FuncDecl {
     return psDirectCall(e, cn, d, inst, cur)
   }
@@ -922,6 +930,7 @@ function psValueCall(p: i32, args: i32[], res: i32, e: i32, inst: i32): i32 {
 // parameters are opaque (marked when its body is walked), and so are this call's arguments and
 // result.
 function psUnknownCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
+  psProbeUnknown.push(e)
   psUnknownNames[psRecvProp(cn.callFn)] = true
   psUnknownRows.push(
     "method-unresolved "
@@ -946,6 +955,7 @@ function psOpaqueVal(e: i32, inst: i32, why: string): i32 {
 // is not walked: what it is handed and what it returns are opaque.
 function psDirectCall(e: i32, cn: Call, d: i32, inst: i32, cur: i32): i32 {
   const f = nodeAt(d)
+  psProbeDirectAt[e] = d
   psDirect = psDirect + 1
   const cut = ufcsModOfNode(d) != ufcsModOfNode(e)
   const ci = if cut { PS_INST_OPEN } else { psCalleeInst(e, d, inst, psParentInst(inst, d)) }
@@ -978,6 +988,7 @@ function psDirectCall(e: i32, cn: Call, d: i32, inst: i32, cur: i32): i32 {
 // any other argument or result is opaque. A `map` or `filter` callback takes one element; a
 // built-in with no stated signature also makes the receiver's elements opaque.
 function psBuiltinCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
+  if psRecv(cn.callFn) >= 0 { psProbeBuiltin.push(e) }
   psBuiltin = psBuiltin + 1
   const vs: i32[] = []
   for a in cn.callArgs { vs.push(psVal(a, inst, cur)) }
@@ -1529,6 +1540,16 @@ function psSortedStrs(xs: string[]): string[] {
 }
 
 // The callee's spelling: a name, `o.f` or `o[]`; `_` for any other expression.
+function psInstTy(t: i32, inst: i32): i32 {
+  let out = t
+  let i = inst
+  while i > PS_INST_CUT {
+    if !psIsOpen(i) { out = substTyDeepUnbanked(out, psInstNames[i] ?? [], psInstTys[i] ?? []) }
+    i = psInstParent[i] ?? -1
+  }
+  return out
+}
+
 function psCalleeText(e: i32): string {
   if e < 0 { return "_" }
   const n = nodeAt(e)
@@ -1826,7 +1847,127 @@ function placeSigBuild(): i32 {
   psRows.push(why)
   for d in psSortedStrs(detail) { psRows.push(d) }
   for d in psSortedStrs(psUnknownRows) { psRows.push(d) }
+  for de in psProbeDirectAt.keys() {
+    const dn = nodeAt(de)
+    if dn is Call && dn.callFn >= 0 {
+      const dt = psProbeCallKey(de)
+      if dt >= 0 {
+        psRows.push("sitedump " + i32ToStr(P.toks[dt].line) + ":" + i32ToStr(P.toks[dt].col) + " " + psProbeId(psProbeDirectAt[de] ?? -1))
+      }
+    }
+  }
+  for ue in psProbeUnknown {
+    const un = nodeAt(ue)
+    if un is Call && un.callFn >= 0 {
+      const ut = psProbeCallKey(ue)
+      if ut >= 0 { psRows.push("sitedump " + i32ToStr(P.toks[ut].line) + ":" + i32ToStr(P.toks[ut].col) + " ?") }
+    }
+  }
+  psProbeUnknown = []
+  psProbeBuiltin = []
+  // Probe (scratch): each value call's site and the union of setOf over its instances.
+  const dumped: {[i32]: boolean} = Map()
+  let q = 0
+  while q < psCallIx.length {
+    const e = psCallIx[q]
+    const cn = nodeAt(e)
+    if !(dumped[e] ?? false) && cn is Call {
+      dumped[e] = true
+      const t = psProbeCallKey(e)
+      let ms = ""
+      let j = 0
+      while j < psCallIx.length {
+        if psCallIx[j] == e {
+          for m in setOf(psCallPlace[j]) {
+            ms = ms + psProbeMembers(m, 0)
+          }
+        }
+        j = j + 1
+      }
+      if t >= 0 {
+        psRows.push("sitedump " + i32ToStr(P.toks[t].line) + ":" + i32ToStr(P.toks[t].col) + ms)
+      }
+    }
+    q = q + 1
+  }
+  psProbeDirectAt = Map()
   return psRows.length
+}
+
+// A member's ids; an adapter the checker synthesized (a lambda whose first token is not `(`)
+// stands for the members of the value calls in its body.
+function psProbeMembers(m: i32, depth: i32): string {
+  if m < 0 { return " ?" }
+  const f = nodeAt(m)
+  const t = nodeStartTok(m)
+  const tx = if t >= 0 { P.toks[t].text } else { "(" }
+  const adapter = f is FuncDecl && tx != "(" && tx != "function" && tx != "export"
+  if !adapter || depth > 8 { return " " + psProbeId(m) }
+  let out = ""
+  for de in psProbeDirectAt.keys() {
+    if de != m && (crSpans(m, de) || psProbeAtTok(de, t)) {
+      out = out + " " + psProbeId(psProbeDirectAt[de] ?? -1)
+    }
+  }
+  let j = 0
+  while j < psCallIx.length {
+    if (
+      psCallIx[j] != m
+      && (cwEnclosingFnOf(psCallIx[j]) == m || crSpans(m, psCallIx[j]) || psProbeAtTok(psCallIx[j], t))
+    ) {
+      for x in setOf(psCallPlace[j]) { out = out + psProbeMembers(x, depth + 1) }
+    }
+    j = j + 1
+  }
+  // An adapter over a named function calls it directly: it stands for that function.
+  return if out == "" { " fn:" + P.toks[t].text } else { out }
+}
+
+// Whether call `e`'s callee ends at token `t`: an adapter's own call sits at its token.
+function psProbeAtTok(e: i32, t: i32): boolean {
+  const n = nodeAt(e)
+  return n is Call && n.callFn >= 0 && (nodeLastTok(n.callFn) == t || psProbeKey(n.callFn) == t)
+}
+
+// The token a call's callee is keyed at: a member's property, else the callee's last token.
+function psProbeKey(callFn: i32): i32 {
+  if callFn < 0 { return -1 }
+  const n = nodeAt(callFn)
+  const prop = if n is Member { n.memProp } else if n is OptMember { n.omProp } else { "" }
+  const last = nodeLastTok(callFn)
+  if prop == "" { return last }
+  let t = nodeStartTok(callFn)
+  let best = -1
+  while t >= 0 && t < P.toks.length && t <= last {
+    if P.toks[t].text == prop { best = t }
+    t = t + 1
+  }
+  return if best >= 0 { best } else { last }
+}
+
+// Call `e`'s key token: its callee's, else (a callee the checker rewrote, with no token) the
+// token before the call's first `(`.
+function psProbeCallKey(e: i32): i32 {
+  const n = nodeAt(e)
+  if !(n is Call) { return -1 }
+  const t = psProbeKey(n.callFn)
+  let u = nodeStartTok(e)
+  const last = nodeLastTok(e)
+  // A callee the checker rewrote may carry another expression's token.
+  if t >= 0 && (u < 0 || (t >= u && t <= last)) { return t }
+  while u > 0 && u <= last {
+    if P.toks[u].text == "(" { return u - 1 }
+    u = u + 1
+  }
+  return -1
+}
+
+function psProbeId(m: i32): string {
+  const f = nodeAt(m)
+  if f is FuncDecl && f.fnName != "" && !fnNameIsLambda(f.fnName) { return "fn:" + f.fnName }
+  const t = nodeStartTok(m)
+  if t < 0 { return "node:" + i32ToStr(m) }
+  return "lam:" + i32ToStr(P.toks[t].line) + ":" + i32ToStr(P.toks[t].col)
 }
 
 export function placeSigLen(i: i32): i32 {
