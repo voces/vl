@@ -2731,7 +2731,8 @@ export class Interp {
   }
 
   // ── calls ──
-  callFn(fn: Fn, args: { name: string | null; v: Val | null; e: Expr | null }[], callerEnv: Env | null, _line: number, bind: Map<string, Ty> | null = null): Val {
+  // `viaValue`: a call through a function value, where a rest parameter is one list argument (E11.1).
+  callFn(fn: Fn, args: { name: string | null; v: Val | null; e: Expr | null }[], callerEnv: Env | null, _line: number, bind: Map<string, Ty> | null = null, viaValue = false): Val {
     const d = fn.decl;
     const site = this.pendingSite;
     this.pendingSite = null;
@@ -2764,7 +2765,12 @@ export class Interp {
       const holeLits: [string, Lit][] = [];
       for (const p of d.params) {
         let v: Val;
-        if (p.rest) {
+        if (p.rest && viaValue) {
+          const a = pi < pos.length ? pos[pi++] : null;
+          if (!a) throw new TypeFault(`missing argument '${p.name}' to ${d.name}`);
+          if (a.e && a.e.k === "spread") throw new Unsupported("spread into a function value");
+          v = this.deliver(a.e ? this.eval(a.e, callerEnv!, argTy(p.ty)) : a.v, p.ty, env, `argument '${p.name}'`);
+        } else if (p.rest) {
           const rest: Val[] = [];
           while (pi < pos.length) {
             const a = pos[pi++];
@@ -2874,7 +2880,7 @@ export class Interp {
   }
 
   callValue(f: Val, args: { name: string | null; e: Expr }[], env: Env, line: number, bind: Map<string, Ty> | null = null): Val {
-    if (f instanceof Fn) return this.callFn(f, args.map((a) => ({ name: a.name, v: null, e: a.e })), env, line, bind);
+    if (f instanceof Fn) return this.callFn(f, args.map((a) => ({ name: a.name, v: null, e: a.e })), env, line, bind, true);
     if (f instanceof Bi) return f.call(this.evalArgs(args, env), this);
     throw new TypeFault("call of " + show(f));
   }
