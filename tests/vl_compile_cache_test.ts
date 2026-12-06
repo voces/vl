@@ -1532,6 +1532,7 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
   trapInCommit: "uncached",
   trapFrameAdd: "uncached",
   trapReportBuild: "uncached",
+  trapCauseBuild: "uncached",
   trapReport: "uncached",
   // `vl build --dts` reads the declaration off the instance, so that build turns the cache off:
   // nothing is looked up or stored (`build_cache_action`'s `reads_session`), pinned below.
@@ -1645,6 +1646,8 @@ Deno.test("compile cache: every guest export and CMD code the host uses is class
       /(?:StrIn|StrOut|BytesOut)::probe\([^,]*,\s*[^,]*,\s*"(\w+)"/g,
     )
   ) used.add(m[1]);
+  // The trap renderers name their build export as `trap_render`'s first argument.
+  for (const m of src.matchAll(/trap_render\(\s*"(\w+)"/g)) used.add(m[1]);
   const cmds = new Set(
     [...src.matchAll(/^const (CMD_\w+): i32/gm)].map((m) => m[1]),
   );

@@ -4908,8 +4908,8 @@ fn js_layout(neg: bool, sci: &str) -> String {
     }
 }
 
-/// Each trap kind as the engines' shims name it, beside wasmtime's `Trap`: the one table
-/// `trap_kind` and `js_engine::trap_of` read, and the key `compiler/trap_report.vl` explains by.
+/// Each wasmtime `Trap` by the kind name `compiler/trap_report.vl` explains it by (`trap_kind`);
+/// a JavaScript engine's kind the seed names from its message.
 const TRAP_KINDS: [(&str, Trap); 11] = [
     ("unreachable", Trap::UnreachableCodeReached),
     ("div0", Trap::IntegerDivisionByZero),
@@ -4929,12 +4929,13 @@ fn trap_kind(trap: Trap) -> &'static str {
     TRAP_KINDS.iter().find(|(_, t)| *t == trap).map_or("", |(k, _)| k)
 }
 
-/// A trapped program's report, rendered by the seed (`trapReportBuild`, compiler/trap_report.vl)
-/// from raw facts: `head` the engine's text, `kind` the trap's (`trap_kind`), `engine` and
+/// A trap's text, rendered by the seed's `build` export (compiler/trap_report.vl) from raw facts:
+/// `head` the engine's text, `kind` the trap's (`trap_kind`), `engine` and
 /// `message` a JavaScript engine's (empty for wasmtime), and `frames` each frame's module offset,
 /// located against `module`'s `vl-src` rows. `None` when the seed does not load; a seed that loads
 /// without the renderer is named on stderr first.
-fn trap_report(
+fn trap_render(
+    build: &str,
     module: Option<&[u8]>,
     head: &str,
     kind: &str,
@@ -4944,8 +4945,8 @@ fn trap_report(
 ) -> Option<String> {
     let seed_engine = copying_seed_engine().ok()?;
     let (mut store, inst) = load_compiler(&seed_engine, &resolve_compiler(None)).ok()?;
-    if inst.get_export(&mut store, "trapReportBuild").is_none() {
-        eprintln!("vl: the compiler seed has no `trapReportBuild` export, so this trap prints unrendered");
+    if inst.get_export(&mut store, build).is_none() {
+        eprintln!("vl: the compiler seed has no `{build}` export, so this trap prints unrendered");
         return None;
     }
     let f = |store: &mut Store<()>, name: &str| inst.get_typed_func::<i32, i32>(&mut *store, name);
@@ -4965,8 +4966,20 @@ fn trap_report(
     for off in frames {
         add.call(&mut store, *off as i32).ok()?;
     }
-    inst.get_typed_func::<(), i32>(&mut store, "trapReportBuild").ok()?.call(&mut store, ()).ok()?;
+    inst.get_typed_func::<(), i32>(&mut store, build).ok()?.call(&mut store, ()).ok()?;
     StrOut::probe(&mut store, &inst, "trapReport").ok()?.read(&mut store).ok()
+}
+
+/// A trapped program's report, rendered by the seed's `trapReportBuild` (`trap_render`).
+fn trap_report(
+    module: Option<&[u8]>,
+    head: &str,
+    kind: &str,
+    engine: &str,
+    message: &str,
+    frames: &[u32],
+) -> Option<String> {
+    trap_render("trapReportBuild", module, head, kind, engine, message, frames)
 }
 
 /// Instantiate an emitted VL program with the host print-import family and run it
@@ -8204,27 +8217,14 @@ fn parallel_map_stack<T: Send>(
         .collect()
 }
 
-/// The one-line form of an execution failure, for a test report. wasmtime renders a
-/// trap with a multi-line wasm backtrace naming mangled internal functions; the
-/// report wants the CAUSE, so a real `Trap` reports as itself and anything else
-/// reports as its first line.
+/// The one-line cause of an execution failure, for a test report, rendered by the seed
+/// (`trapCauseBuild`) from the error's facts: its text, its root cause's and a trap's kind.
 fn trap_text(e: &Error) -> String {
-    if let Some(trap) = e.downcast_ref::<Trap>() {
-        return trap.to_string();
-    }
-    // A host function's own error (an unprovided extern's stub) is the root of wasmtime's
-    // "error while executing" wrapper; the wrapper's line names nothing.
-    let top = format!("{e}");
-    let text = if top.starts_with("error while executing") {
-        e.chain().last().map_or(top.clone(), |c| c.to_string())
-    } else {
-        top
-    };
-    text.lines()
-        .next()
-        .unwrap_or("execution failed")
-        .trim()
-        .to_string()
+    let trap = e.downcast_ref::<Trap>();
+    let head = trap.map_or_else(|| format!("{e}"), Trap::to_string);
+    let root = e.chain().last().map_or_else(String::new, |c| c.to_string());
+    let kind = trap.map_or("", |t| trap_kind(*t));
+    trap_render("trapCauseBuild", None, &head, kind, "", &root, &[]).unwrap_or(head)
 }
 
 /// Read a `<len>(i)` / `<at>(i, j)` indexed string off a test instance — the same

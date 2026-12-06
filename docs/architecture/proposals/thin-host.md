@@ -2,10 +2,10 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `thin-host`
 
-**Status:** planned; step 2's refusal and trap-report halves are built; the invalid-module
-sentence, `display_col` and the test runner's one-line trap cause (`trap_text`) remain in the host,
-and the playground renders trap frames itself (`compiler/vlSrcSection.ts:sourceFrames`) until it
-calls the seed's renderer
+**Status:** planned; step 2's refusal and trap-report halves are built, the trap report for every
+host (the JS engines' kind named from their message, the test runner's one-line cause, and the
+playground through `compiler/trapHost.ts`); the invalid-module sentence and `display_col` remain
+in the host
 
 **Invariant.** Every decision of `vl` that no seed-free path also needs is made in the seed; the
 host answers each `CMD_*` with an effect or a fact and decides nothing.
@@ -141,7 +141,8 @@ handing it the raw frames, so trap text has one renderer and the success path pa
 - `scripts/vl-host/src/main.rs:check_cached`: the session-as-cache-action pattern a terminal command extends.
 - `scripts/vl-host/src/main.rs:read_module_key`: the replay reader, owned by `std-resolve`.
 - `compiler/cli.vl:cliNext`: the seed's next command.
-- `compiler/trap_report.vl:trapReportBuild`: the one renderer of a trapped program's report.
+- `compiler/trap_report.vl:trapReportBuild`: the one renderer of a trapped program's report, with
+  `trapCauseBuild` for the test runner's line; `compiler/trapHost.ts` hands it a JS engine's frames.
 - `compiler/opt_pipe.vl:optPipeStart`: the fourth request loop, folded into the command table.
 
 ## How it is checked

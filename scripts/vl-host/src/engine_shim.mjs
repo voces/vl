@@ -538,35 +538,17 @@ function compile(bytes, what) {
   }
 }
 
-// The trap kinds the host can explain (`trap_explanation`), from each engine's wording.
-const TRAP_KINDS = [
-  [/unreachable/i, "unreachable"],
-  [/divi(de|sion) by zero|remainder by zero/i, "div0"],
-  [/divide result unrepresentable|integer overflow/i, "overflow"],
-  [/float unrepresentable|out of bounds Truncation|truncat/i, "conversion"],
-  [
-    /array (element access|index)|out of bounds array|array.*out of bounds/i,
-    "array",
-  ],
-  [/memory access out of bounds|out of bounds memory/i, "memory"],
-  [/null|dereferenc/i, "null"],
-  [/cast/i, "cast"],
-  [/call stack|stack overflow/i, "stack"],
-  [/too large|out of memory|allocation/i, "alloc"],
-  [/table/i, "table"],
-];
 function reportTrap(e) {
   flushOut();
   const msg = String(e && e.message !== undefined ? e.message : e);
-  const kind = (TRAP_KINDS.find(([re]) => re.test(msg)) ?? [null, "other"])[1];
   const frames = [];
   for (const l of String(e && e.stack ? e.stack : "").split("\n")) {
     const m = /wasm-function\[(\d+)\]:0x([0-9a-f]+)/i.exec(l);
     if (m) frames.push({ func: Number(m[1]), offset: parseInt(m[2], 16) });
   }
-  // One line each: the kind, the engine's message, then `<module offset>` per wasm frame.
+  // One line each: the engine's message, then `<module offset>` per wasm frame; the seed names
+  // the kind from the message (compiler/trap_report.vl).
   const body = [
-    kind,
     msg.replace(/\s+/g, " "),
     ...frames.map((f) => String(f.offset)),
   ];
