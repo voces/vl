@@ -105,9 +105,6 @@ producer, because a type-fitting set beside it for effects would be a second pro
    - a generic function or hole lambda reached as a value is walked at the instance each call
      through it closes it to (step 3); a call whose key stays open runs it at its open
      instance (per creating instance for a nested one), its parameters opaque;
-   - a call relative to a lambda's own enclosing instance, inside a generic, stays open, as the
-     instance-key shadow leaves it; step 3 closes it in the shadow, and so in `ikKeyIn`, before the
-     first reader switches.
 2. Built: the oriented moves, containers as members with their slots, and the closure above; it
    switches no reader. **Acceptance,** on the audit: at every audited call `setOf` is a subset of
    what a symmetric join of the moves holds, the opaque supplier counted as a member, and a call
@@ -129,8 +126,11 @@ producer, because a type-fitting set beside it for effects would be a second pro
    a callback) queues that instance itself, so the gate costs only an uncalled function's walk.
    Left: a direct call whose key stays open because an argument
    is itself an open arrow (a list of hole functions handed to a hole parameter), which closes
-   with the arrow facts the instance keys take from call sites; and a call relative to a nested
-   declaration's enclosing instance inside a generic.
+   with the arrow facts the instance keys take from call sites. A lambda, and a nested function
+   with no open parameter of its own, share their encloser's instance
+   (`compiler/check_inst_keys.vl:ikSharesEncloser`): a row at a call inside one is read in the
+   enclosing generic's instance (`ikReadIn`), and the walk places and walks it once in that
+   instance.
 4. Switch the readers. The instance a call through a value closes a member to is read from the
    check's set-call rows (`compiler/check_arrow_facts.vl:arrowSetCallRows`), which today come from
    the set half of `fnTagDecide`; this step makes `setOf` their source, closed to a fixpoint with
