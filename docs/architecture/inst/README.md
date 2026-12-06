@@ -36,6 +36,9 @@ through one reader that applies it.
 - **Readers** (consume it):
   - `compiler/inst_ty.vl:tyAt` and `compiler/inst_ty.vl:tyAtIn`: the one reader, with and without
     a mono frame.
+  - `compiler/check_node_tys.vl:nodeTyIxAtFrame`: a node's type at a frame other than the current
+    one, through the installed reader, which derives the frame's instance only where its answer
+    depends on it.
   - `compiler/emit_elab.vl:elabKeyStrFor`: the key a declaration would be instanced at for a
     binding.
 
@@ -71,15 +74,14 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
   and the IR builder builds from the clone (`compiler/emit_mono.vl:monomorphize`); removed by INST I2
   for declared generics and INST I3 for hole functions.
 - Legacy: which instance a column read answers depends on a frame its caller set in global state
-  (`compiler/check_node_tys.vl:nodeTyInstEnter`); removed by INST I1. While it exists, a header
-  reads a callee's parameters in that callee's frame only where the callee is keyed apart from
-  the header (`compiler/inst_ty.vl:instKeyedApart`); a callee under the header's key, such as a
-  lambda in its template, reads at the header's frame, where the nodes they share are recorded. And
-  other reads of another slot's node from a header still follow the header's frame: the callee's
-  result (`resultTy`), a closure instance's rep (`instanceClosureRep`), a captured call
-  (`capturedCallRhs`) and a thunk's parameters (`paramFrameTy`). `compiler/emit_capture_frames.vl:scopeTyAt`
-  cannot simply read at the frame it is handed, because some readers hand it another node than
-  the frame they rely on.
+  (`compiler/check_node_tys.vl:nodeTyInstEnter`); removed by INST I1. A read handed a frame takes
+  its base type at that frame (`compiler/emit_capture_frames.vl:scopeTyAt`, the union pin
+  `compiler/check_union_inst.vl:unionPinReadTy`, an un-annotated lambda's result
+  `compiler/emit_fn_ret_kinds.vl:lambdaCheckedRetTy`). Two reads beside it still answer at the
+  current frame: a minted copy's fallback to its source (`compiler/emit_elab.vl:elabCheckedTyOf`),
+  because a lambda under its header's key leaves its records in the header's frame, not its own;
+  and a parameter's annotation fallback (`compiler/ir_build.vl:paramCheckedTy`), which reads as
+  legacy's valtype does. A frame of -1 means the current frame.
 - The instance key carries storage and delivered-rep entries beside the solved types, so storage
   can split or merge instances. A union-member copy is keyed by a `$rep.<i>` entry at its member
   (`compiler/emit_elab.vl:elabStorageEntries`, from `compiler/check_union_inst.vl:unionInstNote`'s
