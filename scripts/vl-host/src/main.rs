@@ -6749,7 +6749,7 @@ fn parse_global_value(name: &str, ty: &ValType, is_bool: bool, raw: &str) -> Res
 /// VL program's top level), which for a `*.test.vl` module is the registration pass.
 ///
 /// A trap's reason (`__print_err_flush__`) emits its LINE through `err_sink`, the program's
-/// error output (statements.md S8.2); a host with no second stream passes `sink` again.
+/// error output (diagnostics.md D6.1); a host with no second stream passes `sink` again.
 ///
 /// Every print import emits one LINE through `sink`; the sink is `Send + Sync +
 /// Clone + 'static` so a test worker can point it at that worker's own capture

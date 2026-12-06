@@ -100,13 +100,14 @@ export function half(x: i32 | null): i32 {
 ## Providing the imports from JavaScript
 
 A compiled module has two import namespaces. `extern` holds your externs. `imports` holds the
-`__print_*__` functions that `print` calls; the module declares only the ones it uses.
+`__print_*__` functions that `print` calls, and `__print_err_flush__` where the module can trap
+with a reason; the module declares only the ones it uses.
 `WebAssembly.Module.imports(module)` lists them all, and `vl build --dts app.d.ts` writes a
 TypeScript declaration of every import and export.
 
 ```js
 const { instance } = await WebAssembly.instantiate(bytes, {
-  imports: { /* the __print_*__ functions the module declares */ },
+  imports: { /* the __print_*__ functions the module declares, __print_err_flush__ included */ },
   extern: {
     nowMillis: () => BigInt(Date.now()), // an i64 is a BigInt in JS
     monotonicNanos: () => BigInt(Math.round(performance.now() * 1e6)), // std:time
@@ -117,9 +118,11 @@ const { instance } = await WebAssembly.instantiate(bytes, {
 });
 ```
 
-**Wire up the print functions to see why a module trapped.** A failed runtime check, such as
-a failed `as!` cast, writes its reason through the same `__print_*__` functions and then
-traps. If your host stubs them out, you see only the engine's `RuntimeError: unreachable`.
+**Wire up the error flush to see why a module trapped.** A failed runtime check, such as a
+failed `as!` cast, streams its reason's bytes through `__print_char__`, ends the line with
+`__print_err_flush__`, and then traps. Send that line to your error output (`console.error`); a
+host with one output stream sends it where `print` goes. If your host stubs it out, you see only
+the engine's `RuntimeError: unreachable`.
 
 A VL module's `export function f(a: i32): void` is a wasm function with no result. So a unit
 built separately can use it to satisfy its own `extern function f(a: i32): void`, either by

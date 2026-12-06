@@ -309,19 +309,23 @@ print(2)
 caught. Output printed before the trap is kept, `vl run` exits 1, and it writes to stderr
 the engine's reason, the VL source frames from innermost out, and a note in words. A trap a
 check raises on purpose (`as!`, `x!`, `__trap__(msg)`, `panic`, or a std function's checked
-precondition) first writes its reason, one line, to the program's error output: `vl run` shows it
-on stderr, after every line the program printed. What `print` writes stays on stdout, so a
-program's output read through a pipe never holds a failure message.
+precondition) first writes its reason, ending in a newline, to the program's error output:
+`vl run` shows it on stderr, after every line the program printed. What `print` writes stays on
+stdout, so a program's output read through a pipe never holds a failure message
+(`tests/vl/trap_reason_stderr.test.vl` pins the two streams apart).
 
-A module that writes a reason imports one more host function beside its print imports, the error
-flush; a module with no such trap does not import it. `vl run` writes it to stderr; a host with no
-error stream writes it where `print` goes.
+The reason's line ends in one more host function beside the print imports, the error flush. A
+module imports it only where its code, std and runtime helpers included, can write a reason, so
+whether it does is the compiler's business: every host provides the error flush wherever it
+provides the print imports. `vl run` writes it to stderr; a host with no error stream writes it
+where `print` goes.
 
 > Why: A failure message is not the program's output, and a reader of that output, a pipe or a
 > pinned test, would otherwise take it for data. Rust, Go, Python, Node and Java all write a
-> panic's or an uncaught exception's message to stderr (owner ruling, 2026-12-06). The import is
-> optional so a module that never traps with a reason, such as the compiler's own seed, which
-> loads with no host imports, carries none.
+> panic's or an uncaught exception's message to stderr. The import is optional so a module that
+> never traps with a reason, such as the compiler's own seed, which loads with no host imports,
+> carries none. The door is one-way: moving the reason back would put failure text into output a
+> pipe or a test reads, and a host that reads the error flush would lose it.
 
 > Status: most of `std:buffer`'s range checks (the views, `bufferRelease`) and two in `std:test`
 > still trap with no reason (D18727).

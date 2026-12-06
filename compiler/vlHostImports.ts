@@ -8,7 +8,7 @@
 // module imports the legacy `__log__`/`__log_string__` decoders or a host memory
 // (censused 0 of 1,149 building modules), so the EIGHT `__print_*__` sinks plus
 // `extern.nowMillis` are the whole shared ABI. `__print_err_flush__` ends a trap's reason and
-// goes to `errs`, the program's error output (statements.md S8.2). A host that needs more — the Deno
+// goes to `errs`, the program's error output (diagnostics.md D6.1). A host that needs more — the Deno
 // harness's throwing fs/proc stubs — MERGES them into the returned `imports`.
 //
 // Host-agnostic and free of dependencies outside `compiler/` on purpose, so it sits beside `trapHost.ts`

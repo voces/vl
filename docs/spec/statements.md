@@ -860,7 +860,7 @@ print(f()) // prints 1
 `never` is legal only as a result ([T1.5](types.md#t1-5)), and a `never` function must end every path in such
 a call or loop.
 
-A program stops on a bug with `panic(msg)` from `std:panic`. It prints
+A program stops on a bug with `panic(msg)` from `std:panic`. It writes
 `panic at <file>:<line>:<col>: <msg>` to the program's error output, stderr under `vl run`
 ([diagnostics.md §D6.1](diagnostics.md#d6-1)), naming its call site, then traps; its result is
 `never`. `<file>` is the module's path as `vl` was given it, and

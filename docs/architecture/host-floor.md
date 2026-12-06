@@ -7,8 +7,12 @@
 **Invariant.** Every host-floor import (the `__fs_*`, `__args_*`, `__env_*` and `__proc_*` rows
 beneath `std:fs`, `std:args`, `std:env` and `std:process`) is one row of `FS_FLOOR` in
 `compiler/check_intrinsics.vl`: a name and a signature. Each host provides exactly those names
-with those signatures, and nothing else. A module imports an output import only when one of its
-operations calls it, and every trap reason ends in the error flush, never in a print import.
+with those signatures, and nothing else. Every output import a module calls is one `scanPrintUse`
+reserved, at an index after every earlier one, and every trap reason ends in `__print_err_flush__`;
+a module may reserve an import it never calls.
+
+**Prevents by construction:** a trap's reason written into the program's output stream, and an
+output import called at an index the module did not reserve.
 
 ## How it works
 
@@ -44,7 +48,10 @@ as a string `print` does and ends in `__print_err_flush__`, which writes the lin
 output (diagnostics.md D6.1). Every reason source reserves the flush in the scan: `__trap__(msg)`
 (and so `panic`, `x!`, a union `as!` and a std precondition, which lower to it), a numeric `as!`
 (`__as_fail__`) and a guarded global read (`__init_fail__`). The lowering picks the flush per
-string print (`printFlushToErr`), from whether the print is a trap's reason.
+string print (`printFlushToErr`), from whether the print is a trap's reason, and reads the index
+through `errFlushIdx`, an emit failure where the scan reserved none. The map probe's
+internal-invariant trap writes its reason only where the module already reserves the error flush,
+so no module imports the flush for a trap that cannot fire.
 
 **The readers.** `instantiate_program` in `scripts/vl-host/src/main.rs` (stderr under `vl run`, the
 case's `.err` under `--batch`, the test's capture under `vl test`), `prints` in
@@ -59,3 +66,6 @@ the JS test hosts share; a host with one stream passes its print sink as the err
 - Child CPU time is unmeasured on the JS engines (`__proc_cpu__` answers -1, std's `null`).
 - The output imports have no table like `FS_FLOOR`: each reader spells the names, and no drift
   check compares them.
+- The scan reserves the flush from its own predicate over the arena (a `__trap__` with one
+  argument, an `as!` trap, a guarded global), separate from the lowering's; a reason source added
+  after `scanPrintUse`, or a new reason helper, must extend both.
