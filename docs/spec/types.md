@@ -438,7 +438,9 @@ print(y is i32) // prints true
 
 A value that fits more than one member of a union lands in the member its own type selects:
 its own type, else its nearest lossless widening ([T2.6](#t2-6)), `i64` before `f64`. A list
-lands where its element would. A value whose type selects none is refused: an empty list literal
+lands where its element would, and a function that fits several function members only through
+its `?` tail lands in the member of its full arity ([T8.3](#t8-3)). A value whose type selects
+none is refused: an empty list literal
 delivered to a union with more than one list member, at any delivery (a binding, a return, an
 argument, a store, a field, an element), and a function with an un-annotated parameter that fits
 more than one function member ([T8.3](#t8-3)). A union with one list member takes an empty list,
@@ -1506,8 +1508,9 @@ parameter is marked are different types.
 > Why: In a type, `?` says only that the argument may be left out; passed, it is a `T`, and the
 > function the value holds fills its own default, as OCaml's `?x:T` does. A declaration's `?` also
 > supplies that default, `null`, which is why it adds `| null`. TypeScript differs: its `?` also
-> admits an explicit `undefined` and lets optional and required parameters stand in for each other,
-> which VL refuses because a call could then leave out a parameter the function cannot fill.
+> admits an explicit `undefined`, lets optional and required parameters stand in for each other,
+> and lets a function that takes fewer parameters stand for a type with more; VL refuses both, so a
+> call never leaves out a parameter the function cannot fill or drops an argument it passes.
 
 <a id="t8-2"></a>**T8.2** A parameter of a declared function or a lambda can be optional, have a default, or
 collect the rest of the arguments. A call may leave out an optional or defaulted parameter,
@@ -1536,9 +1539,9 @@ exactly as a hand-written wrapper would. Each parameter of the type must be one 
 at that position, a parameter the type marks `?` one the function marks `?`, and each parameter the
 function takes beyond the type's one it marks `?`; a call that leaves a parameter out reaches the
 function with it left out, and the function fills its own default
-([expressions.md §E11.3](expressions.md#e11-3)). Used as a union of function types it fits
-through its `?` tail, a function takes the member of its full arity, if there is one. A closure
-sees later changes to the variables it captures.
+([expressions.md §E11.3](expressions.md#e11-3)). When a function fits several members of a union
+of function types only through its `?` tail, it takes the member of its full arity, and is refused
+if there is none ([T3.1](#t3-1)). A closure sees later changes to the variables it captures.
 
 ```vl
 function f(x: i32 | null): i32 { return 1 }
