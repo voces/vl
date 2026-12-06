@@ -144,8 +144,7 @@ lowering is exhaustive over ops only.
   its hash-consed rep node, which is any type of that layout, or none where an untyped mint came
   first (`compiler/emit_rep.vl:repAtomNode`, a literal-set field or nullable literal set's atom in
   `compiler/emit_rep.vl:rtOfUnion`); removed by typing every value from its operand, its node's
-  instance type or its destination's declared type, after which `repTyOf` answers only for a node
-  one type owns.
+  instance type or its destination's declared type, after which no IR reader calls `repTyOf`.
 - Legacy: a field store whose place answers `PLACE_REP_UNDECIDED` (its value can hold a function
   the FNREP decision does not serve yet) takes its value arm from
   `compiler/wasmEmit.vl:fieldStoreValueArmOf`; removed by FNREP R4.
