@@ -11930,11 +11930,15 @@ function pushRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   const atUse = (held || listOpRecvHeldPlan(pp.ppRecv, ibFnIx, ".push") >= 0)
     && !pushValueAssignsRecv(b, v, xAt)
   const held1: boolean[] = [false]
-  const recv: PushRecv = if atUse || !stage { v } else { pushStage(b, v, ix, at, xAt, clear, cbx, m.memObj, held1) }
+  // A receiver the lowering holds in its variable's local, whose value assigns that variable, is
+  // read first into a local of its own (E10.1), which the lowering appends through.
+  const kept = (held || listOpRecvHeldPlan(pp.ppRecv, ibFnIx, ".push") >= 0)
+    && !atUse
+  const recv: PushRecv = if kept { heldAtRepBefore(b, v, xAt, m.memObj) } else if atUse || !stage { v } else { pushStage(b, v, ix, at, xAt, clear, cbx, m.memObj, held1) }
   if ibMiss != "" { return missRhsKept() }
   // An unstaged receiver is written at its use, above any valued `if` the value builds; a receiver
   // holding its own branch, or staged as a temp, is written whole before the value.
-  const atRest = recv is PStaged || held1[0] || pushRecvHeldAtRest(pp.ppRecv)
+  const atRest = kept || recv is PStaged || held1[0] || pushRecvHeldAtRest(pp.ppRecv)
   const readLate = !atRest && pushRecvReadAtUse(b, v, xAt)
   if (
     !atRest
@@ -16263,6 +16267,14 @@ function coalValueAt(b: i32[], x: i32, rep: i32, ty: i32): Opnd {
 
 // `heldInLocal`, the local typed at its rep's own type: a call's or a read's type may name a row
 // its rep's description does not (a lambda's record result), which no local could declare.
+// `heldAtRep` with its assignment placed at position `at` of body `b`, ahead of the nodes after it.
+function heldAtRepBefore(b: i32[], l: Opnd, at: i32, ix: i32): Opnd {
+  const one: i32[] = []
+  const o = heldAtRep(one, l, ix)
+  for n in one { insertAt(b, at, n) }
+  return o
+}
+
 function heldAtRep(b: i32[], l: Opnd, ix: i32): Opnd {
   if !(l is OVar) || l.ov < 0 || l.ov >= ib.irVars.length { return l }
   const r = ib.irVars[l.ov].vRep
