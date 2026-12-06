@@ -87,6 +87,10 @@ first comment, so the render that is kept places every comment, whichever render
 operators, each continuing line led by one ([L4.2](../spec/lexical.md#l4-2)), and gains no
 parenthesis; the author's own parentheses keep it inside them (`emitCondHead`).
 
+**A broken condition.** An `if` or `while` condition too long for one line breaks at its
+operators, each continuing line led by one ([L4.2](../spec/lexical.md#l4-2)), and gains no
+parenthesis; the author's own parentheses keep it inside them (`emitCondHead`).
+
 **Source slices.** A construct the AST cannot print (a type declaration, an import with a
 comment inside its braces) is its source slice, which reproduces every comment inside its
 span; the span is marked (`markVerbatim`) so no printer places those comments again.

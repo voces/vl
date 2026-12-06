@@ -132,6 +132,7 @@ line says how much.
 | [`gen-erase`](gen-erase.md) | the typed generator erases an annotation only where inference yields the type it intended | partial |
 | [`built-ty`](proposals/built-ty.md) | every delivery's conversion is a function of the built type and the place type | planned |
 | [`stackify`](proposals/stackify.md) | evaluation order is the order of `let`s; lowering proves no order | planned |
+| [`strict-anf`](proposals/strict-anf.md) | every operand a reader reads is an immediate, a temp bound in operand order, or a variable no later operand writes | planned |
 | [`eq-plan`](proposals/eq-plan.md) | `==` is decided by one plan per type that checker and emitter both read | planned |
 | [`list-elem-fact`](proposals/list-elem-fact.md) | every class of list allocations is "none yet" or the join of its writes, decided once | planned |
 | [`op-admission`](proposals/op-admission.md) | an operation is admitted by one structural relation over a type's shape | planned |
@@ -147,6 +148,7 @@ line says how much.
 | [`recv-lookup`](proposals/recv-lookup.md) | a method call and an operator use find their declaration by one lookup: the use's scope, then the receiver type's module's exports | planned |
 | [`thin-host`](proposals/thin-host.md) | every decision of `vl` no seed-free path needs is made in the seed; the host answers each `CMD_*` and decides nothing | planned |
 | [`phase-life`](proposals/phase-life.md) | every compiler table is released at the exit of its last reading phase, through the per-compile reset's registry; a read after release traps | planned |
+| [`write-sites`](proposals/write-sites.md) | every write to a place reaches every analysis that reads writes, through one enumeration of write sites and carriers | planned |
 
 ## 6. Bootstrap and the seed
 
