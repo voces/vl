@@ -95,7 +95,14 @@ import {
   pgUpTys,
 } from "./check_core_state"
 import { noteNestCstr } from "./check_cstr_rows"
-import { oerDeclWaits, oerSourceRead } from "./check_asg_rows"
+import {
+  oerArmTail,
+  oerBank,
+  oerDeclWaits,
+  oerIfTails,
+  oerIsPending,
+  oerSourceRead,
+} from "./check_asg_rows"
 import { curFnDeclIx, inferQuiet, tpEnvNames } from "./check_cursor"
 import { boundObjRootOf } from "./check_decl_scan"
 import {
@@ -265,6 +272,7 @@ import {
   T,
   TY_ERR,
   TY_NEVER,
+  TY_OPEN,
   TY_VOID,
   TyArray,
   TyErr,
@@ -1646,6 +1654,14 @@ function checkIfTail(
     && f32JoinAdoptCount > 0
     && !valueIsLitOnly(n.ifThen)
     && !valueIsLitOnly(n.ifElse)
+  if (
+    daHasElse
+    && !bareArm
+    && !valDiscarded(ix)
+    && ifWaitsOnOpenElem(n, ix, thenTy, elseTy, thenExits, daElseDiverges)
+  ) {
+    return -1
+  }
   if daHasElse && ix >= 0 {
     ifTailBankValTy(n, f, el, f32Keep, f32Join, bareArm, isLink)
   }
@@ -1676,6 +1692,27 @@ function checkIfTail(
   // yields `null`. One rule asked once, replacing the old per-position gates (spec E13.2).
   if thenTy != TY_VOID && thenTy != TY_ERR { return mkNullableTy(thenTy) }
   return TY_VOID
+}
+
+// Whether the valued `if` at `ix` waits on an open element, as an operator over one does: an arm
+// that hands the join a value answered -1 for that reason. Banked, it answers -1 until the last pin.
+function ifWaitsOnOpenElem(
+  n: IfStmt,
+  ix: i32,
+  thenTy: i32,
+  elseTy: i32,
+  thenExits: boolean,
+  elseExits: boolean,
+): boolean {
+  const tt = if thenExits { -1 } else { oerArmTail(n.ifThen) }
+  const et = if elseExits { -1 } else { oerArmTail(n.ifElse) }
+  // A quiet check records no node types, so an open read is known there by its answer.
+  const tp = tt >= 0 && thenTy < 0 && (thenTy == TY_OPEN || oerIsPending(tt))
+  const ep = et >= 0 && elseTy < 0 && (elseTy == TY_OPEN || oerIsPending(et))
+  if !tp && !ep { return false }
+  if !inferQuiet { oerIfTails[ix] = [tt, et] }
+  oerBank(ix, true, inferQuiet)
+  return true
 }
 
 // The guard clause of `checkIfTail` at `if` node `ix`, whose then always exits: the false
@@ -1769,7 +1806,7 @@ function ifTailApplyGuards(
 // The join of `if` `ix`'s arm values `a` (arm `aArm`) and `b`: `joinArmLit`'s, except that an
 // instance re-checking an `if` its generic body kept apart (D2760) keeps two lists apart, as the
 // instance's own type of the `if` does, so each arm is built at its own list.
-function ifArmsJoin(ix: i32, a: i32, aArm: i32, b: i32, bArm: i32): i32 {
+export function ifArmsJoin(ix: i32, a: i32, aArm: i32, b: i32, bArm: i32): i32 {
   if elabCapLive() && tyJoinMark(nodeTyIxOf(ix)) > 0 && listsApart(a, b) {
     return joinVariantTys(a, b)
   }
