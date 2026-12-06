@@ -1,12 +1,12 @@
 # Identity proposal — critique synthesis
 
 **Status: RULED, 2026-09-01 — all ten §4 decisions taken one at a time; the rulings are
-`docs/identity-design.md` §0 and A15 ([spec E3.4](../spec/expressions.md#e3-4)), the build order `ROADMAP.md` A15.**
+`docs/internals/identity-design.md` §0 and A15 ([spec E3.4](../spec/expressions.md#e3-4)), the build order `ROADMAP.md` A15.**
 Where the owner overrode a recommendation here it is marked `Ruled:` under the item — the
 key-eligibility (5: `==`-comparable, not the Rust field set), the interface (6: the identity
 containers DO satisfy `{[K]: V}`), and functions (7: they compare only by `===`, `==` on
 them is now an error). Three cross-examinations of
-`docs/identity-design.md` (#2268), each from one angle, each by an agent that did not see
+`docs/internals/identity-design.md` (#2268), each from one angle, each by an agent that did not see
 the others' work:
 
 | angle | document | verdict |
@@ -267,7 +267,7 @@ later. VL is not shipped; the reversal column is what "not shipped" is worth her
 ## 5. What the ruling records
 
 (Written before the ruling; kept as the recommendation. Where it differs from what was
-ruled — key-eligibility, the interface, functions — `docs/identity-design.md` §0 wins.)
+ruled — key-eligibility, the interface, functions — `docs/internals/identity-design.md` §0 wins.)
 
 If the recommendations stand, the A15 remainder reads: identity is
 spelled `===`/`!==`, one `ref.eq`, over struct / list / map / nullable-of-those and the
@@ -275,7 +275,7 @@ payload of a union of struct arms — never a scalar, a string, a function value
 `Map`/`Set` struct keys are structural over the key-eligible subset (no `f64`, no function,
 no container) and share `==`'s lowering; `IdentityMap`/`IdentitySet` are separate types off
 the C2 interfaces, keyed by a lazy `i64` serial on a private heap type, bucket-resolved by
-`ref.eq`. OQ-11 in `docs/serde-design.md` closes on that sentence. `ROADMAP.md` A15 lists
+`ref.eq`. OQ-11 in `docs/internals/serde-design.md` closes on that sentence. `ROADMAP.md` A15 lists
 the build items in ship order: (1) the operator + checker rule + hint, with D1018 and the
 union payload rule on D989's now-built unboxing, accepted by a value table; (2) the key-eligibility predicate + struct-key
 lowering for `Map`/`Set`, on the `==` ladder, with D1017; (3) `Set<T>`; (4) the two

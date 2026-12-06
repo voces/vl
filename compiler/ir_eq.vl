@@ -1,8 +1,8 @@
 // `ir_eq.vl`: which interned rep pairs `RValEq` lowers through a minted `$eq` (`helpEqRepFn`), and
 // the list storage each side is read at. The answer is a function of the two reps alone: a list
-// whose elements, at any depth, are numbers, strings or lists. A list of `u8` (a packed backing),
-// a record or a union box is not claimed yet and takes legacy's compare.
-import { listWrapHeapOfKind } from "./emit_plan_union"
+// whose elements, at any depth, are numbers (a packed width read as its i32), strings or lists. A
+// record or a union box is not claimed yet and takes legacy's compare.
+import { listArmHeapOf } from "./emit_plan_union"
 import { unionArmOf } from "./ir_union"
 import {
   RAtom,
@@ -17,11 +17,11 @@ import {
   RRecord,
   RUnsup,
   RpPrim,
-  boxTagOfTy,
   repNodeAt,
   repNodeOfNullUnit,
   repNodeOfTy,
   repOfTy,
+  repPackedRow,
   repTyOf,
 } from "./emit_rep"
 import {
@@ -31,17 +31,29 @@ import {
   LBK_I64_LIST,
   LBK_REF,
   LBK_STR_LIST,
+  LBK_U8_LIST,
+  LBK_V128_LIST,
+  PK_I16,
+  PK_I8,
+  PK_U16,
+  PK_U8,
+  pkRowOfPrim,
   rlElemTyIx,
   tailHelpPush,
 } from "./emit_state"
 import { eqListKindOfListRep } from "./emit_list_rep"
-import { catWrapIdxOf } from "./emit_bytes"
+import { tyPackedElem } from "./tyquery"
+import { catBackIdxOf, catWrapIdxOf } from "./emit_bytes"
 import {
   TY_F32,
   TY_F64,
+  TY_I16,
   TY_I32,
   TY_I64,
+  TY_I8,
   TY_STR,
+  TY_U16,
+  TY_U8,
   mkArrayTy,
 } from "./check_types"
 import { rlSlotOfTyOrTwin } from "./emit_shape_rows"
@@ -101,16 +113,19 @@ export function eqRepElem(l: i32): i32 {
   return if n is RList { n.rlsElem } else { -1 }
 }
 
-// The kind element rep `e` compares at as an i32-backed or number value (0 i32, 1 boolean, 2 an
-// atom's interned id, 3 i64, 4 f64, 5 f32), or -1. A boolean and an atom ride the i32 list but meet
-// only their own kind, as union members do.
+// The kind element rep `e` compares at as an i32-backed or number value (0 i32 or a packed width,
+// 1 boolean, 2 an atom's interned id, 3 i64, 4 f64, 5 f32, 6 `null`, which is never read), or -1.
+// A boolean, an atom and `null` ride the i32 list but meet only their own kind, as union members
+// do; a nullable boolean or atom is its inner kind.
 export function eqRepNumKind(e: i32): i32 {
   const n = repNodeAt(e)
   if n == null { return -1 }
   return match n {
     RAtom => 2
     RPrim => eqPrimNumKind(n.rpK)
-    RList | RMap | RBox | RClosure | RRecord | RNullable | RUnsup | RNoValue | RRaw => -1
+    // A boolean's or atom's null is a sentinel outside its values (2, -1), so the i32 compares exactly.
+    RNullable => if n.rnDisc == 2 || n.rnDisc == 3 { eqRepNumKind(n.rnInner) } else { -1 }
+    RList | RMap | RBox | RClosure | RRecord | RUnsup | RNoValue | RRaw => -1
   }
 }
 
@@ -121,7 +136,9 @@ function eqPrimNumKind(k: RpPrim): i32 {
     "i64" => 3
     "f64" => 4
     "f32" => 5
-    "u8" | "str" | "null" | "v128" => -1
+    "null" => 6
+    "u8" => 0
+    "str" | "v128" => -1
   }
 }
 
@@ -134,8 +151,9 @@ export function eqWideKind(a: i32, b: i32): i32 {
   return -1
 }
 
-// The list kind a list of number kind `k` is stored at.
-function eqNumListKind(k: i32) {
+// The list kind a list of element rep `e`, of number kind `k`, is stored at.
+function eqNumListKind(e: i32, k: i32) {
+  if repPackedRow(e) >= 0 { return LBK_U8_LIST }
   if k == 3 { return LBK_I64_LIST }
   if k == 4 { return LBK_F64_LIST }
   if k == 5 { return LBK_F32_LIST }
@@ -160,11 +178,11 @@ export function eqRepKind(l: i32): i32 {
   return eqListKindOfListRep(d.rdKind)
 }
 
-// The ref-list slot list rep `l` is stored at (its wrapper row), or 0 for a list of another kind.
+// The slot list rep `l` is stored at: a ref list's wrapper row, a packed list's packed row, or 0
+// for a list of another kind.
 export function eqRepSlot(l: i32): i32 {
+  if eqRepKind(l) == LBK_U8_LIST { return repPackedRow(eqRepElem(l)) }
   if eqRepKind(l) != LBK_REF { return 0 }
-  const d = repOfTy(repTyOf(l))
-  if d.rdSlot >= 0 { return d.rdSlot }
   return rlSlotOfTyOrTwin(tyRefArrElemOf(repTyOf(l)))
 }
 
@@ -179,12 +197,16 @@ export function eqRepClaimed(a: i32, b: i32): boolean {
   if ka < 0 || kb < 0 { return false }
   const ea = eqRepElem(la)
   const eb = eqRepElem(lb)
+  // `null` beside a nullable element: the pair is equal where that element is its null.
+  if eqRepNullBeside(ea, eb) || eqRepNullBeside(eb, ea) {
+    return ka == eqRepNullListKind(ea) && kb == eqRepNullListKind(eb)
+  }
   const na = eqRepNumKind(ea)
   const nb = eqRepNumKind(eb)
   if na >= 0 && nb >= 0 {
     return eqWideKind(na, nb) >= 0
-      && ka == eqNumListKind(na)
-      && kb == eqNumListKind(nb)
+      && ka == eqNumListKind(ea, na)
+      && kb == eqNumListKind(eb, nb)
   }
   if eqRepIsStr(ea) && eqRepIsStr(eb) {
     return ka == LBK_STR_LIST && kb == LBK_STR_LIST
@@ -192,7 +214,34 @@ export function eqRepClaimed(a: i32, b: i32): boolean {
   if ka != LBK_REF || kb != LBK_REF || eqRepSlot(la) < 0 || eqRepSlot(lb) < 0 {
     return false
   }
-  return eqRepClaimed(ea, eb)
+  // Inner lists whose elements never meet are equal only when both are empty
+  // (`eqRepElemEmptyOnly`); a nullable inner list is not read that way.
+  return eqRepClaimed(ea, eb) || eqRepElemEmptyOnly(ea, eb)
+}
+
+// Whether element rep `n` is `null` and `e` a nullable boolean, atom or string, whose null it
+// meets.
+export function eqRepNullBeside(n: i32, e: i32): boolean {
+  if eqRepNumKind(n) != 6 { return false }
+  return eqRepNullSentinel(e) != 0 || repNodeAt(e) is RNullable && eqRepIsStr(e)
+}
+
+// The i32 a nullable boolean or atom element rep `e` stores for its null (2, -1), or 0.
+export function eqRepNullSentinel(e: i32): i32 {
+  const n = repNodeAt(e)
+  if !(n is RNullable) { return 0 }
+  return if n.rnDisc == 2 { 2 } else if n.rnDisc == 3 { -1 } else { 0 }
+}
+
+// The list kind a list of `null`, nullable boolean, atom or string element rep `e` is stored at.
+function eqRepNullListKind(e: i32): i32 {
+  return if eqRepIsStr(e) { LBK_STR_LIST } else { LBK_I32_LIST }
+}
+
+// Whether element reps `ea` and `eb` are two non-nullable lists that are equal only when both are
+// empty (`eqListsMeet` 0).
+export function eqRepElemEmptyOnly(ea: i32, eb: i32): boolean {
+  return eqRepList(ea) == ea && eqRepList(eb) == eb && eqListsMeet(ea, eb) == 0
 }
 
 // The wrapper heap type list rep `l` is stored at.
@@ -200,14 +249,49 @@ export function eqRepWrapIdx(l: i32): i32 {
   return catWrapIdxOf(eqRepKind(l), eqRepSlot(l))
 }
 
+// The wrapper and backing heap types list rep `l` is stored at, as `[wrapper, backing]`, or empty
+// for a rep with no list storage the two tables name (a nullable list, or a ref list whose slot
+// is not filed). A `u8[]` is at its packed row.
+export function listRepHeaps(l: i32): i32[] {
+  const k = eqRepKind(l)
+  let slot = 0
+  if k == LBK_REF {
+    slot = eqRepSlot(l)
+    if slot < 0 { return [] }
+  } else if k == LBK_U8_LIST {
+    slot = pkRowOfPrim(tyPackedElem(repTyOf(l)))
+  } else if (
+    k != LBK_I32_LIST
+    && k != LBK_I64_LIST
+    && k != LBK_F32_LIST
+    && k != LBK_F64_LIST
+    && k != LBK_STR_LIST
+    && k != LBK_V128_LIST
+  ) {
+    return []
+  }
+  const w = catWrapIdxOf(k, slot)
+  const b = catBackIdxOf(k, slot)
+  if w < 0 || b < 0 { return [] }
+  return [w, b]
+}
+
 // The list rep a legacy list held at storage `(kind, slot)` has, when `$eq` claims it and reads
 // that storage's own wrapper; -1 otherwise, so the caller keeps its own compare.
 export function eqRepOfStorage(kind: i32, slot: i32): i32 {
-  const el = if kind == LBK_I32_LIST { TY_I32 } else if kind == LBK_STR_LIST { TY_STR } else if kind == LBK_F64_LIST { TY_F64 } else if kind == LBK_I64_LIST { TY_I64 } else if kind == LBK_F32_LIST { TY_F32 } else if kind == LBK_REF && slot >= 0 && slot < rlElemTyIx.length { rlElemTyIx[slot] } else { -1 }
+  const el = if kind == LBK_U8_LIST { eqPackedTyOf(slot) } else if kind == LBK_I32_LIST { TY_I32 } else if kind == LBK_STR_LIST { TY_STR } else if kind == LBK_F64_LIST { TY_F64 } else if kind == LBK_I64_LIST { TY_I64 } else if kind == LBK_F32_LIST { TY_F32 } else if kind == LBK_REF && slot >= 0 && slot < rlElemTyIx.length { rlElemTyIx[slot] } else { -1 }
   if el < 0 { return -1 }
   const r = repNodeOfTy(mkArrayTy(el))
   if eqRepList(r) != r || !eqRepClaimed(r, r) { return -1 }
   return if eqRepWrapIdx(r) == catWrapIdxOf(kind, slot) { r } else { -1 }
+}
+
+// The element type packed row `row` stores, or -1.
+function eqPackedTyOf(row: i32): i32 {
+  if row == PK_U8 { return TY_U8 }
+  if row == PK_I8 { return TY_I8 }
+  if row == PK_U16 { return TY_U16 }
+  return if row == PK_I16 { TY_I16 } else { -1 }
 }
 
 // How a union compare operand of rep `r` holds its value: 0 a plain number, boolean or string,
@@ -268,7 +352,7 @@ export function eqReadRep(r: i32): i32 {
   return if repNodeAt(r) is RAtom { repNodeOfTy(TY_STR) } else { r }
 }
 
-// The atom kind of member rep `a` (0 i32, 1 boolean, 2 string, 3 i64, 4 f64, 5 f32, 6 null, 7 a list), or
+// The atom kind of member rep `a` (0 i32 or a packed list element's width, 1 boolean, 2 string, 3 i64, 4 f64, 5 f32, 6 null, 7 a list), or
 // -1 for a member a union compare does not read yet.
 export function eqArmKind(a: i32): i32 {
   const n = repNodeAt(a)
@@ -283,7 +367,8 @@ export function eqArmKind(a: i32): i32 {
     "f64" => 4
     "f32" => 5
     "null" => 6
-    "u8" | "v128" => -1
+    "u8" => 0
+    "v128" => -1
   }
 }
 
@@ -304,15 +389,34 @@ export function eqMembersMeet(x: i32, y: i32): boolean {
 }
 
 // How two list members compare ([E3.1]): 1 by their pair's `$eq` (`eqRepClaimed`, which reads a
-// boolean as its own kind), 0 equal only when both are empty (scalar elements of classes that
-// never hold equal values), -1 not read here.
+// boolean as its own kind), 0 equal only when both are empty (elements that never hold equal
+// values: scalars of two classes, or a list beside a scalar), -1 not read here.
 export function eqListsMeet(x: i32, y: i32): i32 {
-  const kx = eqArmKind(eqRepElem(eqRepList(x)))
-  const ky = eqArmKind(eqRepElem(eqRepList(y)))
-  if kx < 0 || kx > 5 || ky < 0 || ky > 5 { return -1 }
-  // Numbers that cannot meet refuse the operator (E2.2); they are not kinds that never hold equal values.
-  if eqArmIsNum(kx) && eqArmIsNum(ky) && eqWideKind(kx, ky) < 0 { return -1 }
-  if !eqArmsMeet(kx, ky) { return 0 }
+  const ex = eqRepElem(eqRepList(x))
+  const ey = eqRepElem(eqRepList(y))
+  const kx = eqArmKind(ex)
+  const ky = eqArmKind(ey)
+  // Lists of lists: their elements share at least the empty list when the inner pair is read here.
+  if kx == 7 && ky == 7 {
+    return if eqListsMeet(ex, ey) >= 0 && eqRepClaimed(x, y) { 1 } else { -1 }
+  }
+  // A nullable or union element is judged by its members, `null` among them.
+  let meet = false
+  for a in eqUnionArms(ex) {
+    for b in eqUnionArms(ey) {
+      const ka = eqArmKind(a)
+      const kb = eqArmKind(b)
+      if ka < 0 || kb < 0 || ka == 7 && kb == 7 { return -1 }
+      // Numbers that cannot meet refuse the operator (E2.2); they are not kinds that never hold equal values.
+      if eqArmIsNum(ka) && eqArmIsNum(kb) && eqWideKind(ka, kb) < 0 {
+        return -1
+      }
+      if eqArmsMeet(ka, kb) { meet = true }
+    }
+  }
+  // No member pair meets (two classes, a list beside a scalar, `null` beside a value): the two
+  // lists share only the empty list.
+  if !meet { return 0 }
   return if eqRepClaimed(x, y) { 1 } else { -1 }
 }
 
@@ -344,20 +448,41 @@ export function eqRepUnionClaimed(a: i32, b: i32): boolean {
   return true
 }
 
-// Whether every member of a box side (`s` 1) of rep `r` has its arm in the layout.
+// Whether every member of a box side (`s` 1) of rep `r` has its arm in the layout, and list
+// members that share a tag (`boolean[]` and `null[]` ride one) read their elements alike.
 function eqArmsHeld(s: i32, r: i32): boolean {
   if s != 1 { return true }
-  for x in eqUnionMembers(r) {
-    if unionArmOf(r, x) == null { return false }
+  const xs = eqUnionMembers(r)
+  for x in xs {
+    const ax = unionArmOf(r, x)
+    if ax == null { return false }
     // A list member's payload is read at the wrapper its own `$eq` takes.
-    if (
-      eqArmKind(x) == 7
-      && listWrapHeapOfKind(boxTagOfTy(repTyOf(x))) != eqRepWrapIdx(x)
-    ) {
+    if eqArmKind(x) == 7 && listArmHeapOf(repTyOf(x)) != eqRepWrapIdx(x) {
       return false
+    }
+    for y in xs {
+      const ay = unionArmOf(r, y)
+      if (
+        x != y
+        && eqArmKind(x) == 7
+        && eqArmKind(y) == 7
+        && ay != null
+        && ax.uaTag == ay.uaTag
+        && !eqElemsReadAlike(eqRepElem(x), eqRepElem(y))
+      ) {
+        return false
+      }
     }
   }
   return true
+}
+
+// Whether element reps `a` and `b` are read alike from one storage: one number kind other than
+// `null`'s, or two strings.
+function eqElemsReadAlike(a: i32, b: i32): boolean {
+  const k = eqRepNumKind(a)
+  if k >= 0 { return k != 6 && k == eqRepNumKind(b) }
+  return eqRepIsStr(a) && eqRepIsStr(b)
 }
 
 // Whether members `xs` are each of a kind a union compare reads.

@@ -54,10 +54,10 @@ on every master push, and the immutable `seed-v0` release anchors the lineage. T
 TypeScript path to a seed; the project keeps no second compiler. The full design is
 [`internals/genesis-design.md`](internals/genesis-design.md).
 
-## Release binaries
+## Self-contained binaries
 
-A self-contained release binary has the seed built in, so a shipped `vl` is one file that runs
-anywhere with nothing else to download:
+A self-contained binary has the seed built in, so `vl` is one file that runs anywhere with
+nothing else to download:
 
 ```sh
 scripts/fetch-seed.sh           # seed into build/

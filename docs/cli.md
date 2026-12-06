@@ -19,6 +19,9 @@ flags for one command. How the CLI is built is in
 | `vl std` | Report which std this run uses; `--list`, `--hash`, `--dump <dir>`. |
 | `vl help <command>` | One command's help, the same as `vl <command> --help`. |
 
+`vl build`, `vl run` and `vl test` print a refused program's errors as `vl check` does: the pretty
+report by default, one line each under `--concise`.
+
 `vl --version` names the host, the seed, the std, the digest of each, and where each came from.
 
 ## Optimizing: binaryen and `-O3`
@@ -81,7 +84,7 @@ override, and it is explicit and announced. The first hit wins:
 
 A development tree is a checkout holding `compiler/entry.vl` and a real `std/`, found by walking
 up from the binary's own location. A release binary (built with `--features embed-seed`, see
-[`building.md`](building.md#release-binaries)) takes neither development rung. It pairs only
+[`building.md`](building.md#self-contained-binaries)) takes neither development rung. It pairs only
 with the copies inside it, so the current directory never decides which compiler it is, and it
 prints one stderr line when `$VL_STD` or `$VL_COMPILER_WASM` overrides that. `vl std` says
 which std this run will use.

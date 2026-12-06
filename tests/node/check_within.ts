@@ -956,14 +956,17 @@ const CASES: Case[] = [
     want: "served",
   },
   {
-    name: "an adoption an outside error undoes is served: the re-check restores G's own facts",
+    // An outside error that undoes G's adoption leaves G at the unadopted type, which G's own
+    // check adopts: a served result would not equal the target's own check (S5), so it declines.
+    name: "an adoption an outside error undoes is declined: G's types are not its own",
     graph: {
       "main.vl": 'import { g } from "./mid"\nconst s: string = g()\nprint(s)\n',
       "mid.vl": "type B = { r: i32 | null }\nconst q = { r: 7 }\nconst d: B | string = q\n" +
         "export function g(): i32 { return q.r ?? 0 }\n",
     },
     target: "mid.vl",
-    want: "served",
+    want: "demand",
+    mask: NO_ADOPTED,
   },
   {
     name: "a deep-is site in a clean G beside an error outside it is served: the rewrite's pass adds nothing",

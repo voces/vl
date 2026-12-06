@@ -105,17 +105,18 @@ print(2.0 as! i32) // prints 2
 
 ## Quick start
 
-On linux-x86_64 the first script downloads a prebuilt `vl`. Elsewhere it builds one with cargo,
-which needs Rust 1.96 or newer.
+VL is built from source today. You need Rust 1.96 or newer:
 
 ```sh
-scripts/fetch-host.sh
+cargo build --release --manifest-path scripts/vl-host/Cargo.toml
 scripts/fetch-seed.sh
 export PATH="$PWD/scripts/vl-host/target/release:$PATH"
 
 echo 'print("hello, \{6 * 7}")' > hello.vl
 vl run hello.vl
 ```
+
+The first command builds the `vl` tool, and the second fetches the compiler it runs. [`docs/building.md`](docs/building.md) has the details.
 
 ## The `vl` tool
 
@@ -137,5 +138,5 @@ Every flag, exit code, cache and environment variable is in [`docs/cli.md`](docs
 - [`ROADMAP.md`](ROADMAP.md) is the plan.
 - [`playground/`](playground/README.md) runs VL in the browser.
 - [`lsp/`](lsp/README.md) is the VS Code extension and language server.
-- [`docs/building.md`](docs/building.md) covers building from source, release binaries and the
-  developer setup. Contributor rules are in [`CLAUDE.md`](CLAUDE.md) and [`docs/`](docs/README.md).
+- [`docs/building.md`](docs/building.md) covers building from source, self-contained binaries and
+  the developer setup. Contributor rules are in [`CLAUDE.md`](CLAUDE.md) and [`docs/`](docs/README.md).

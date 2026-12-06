@@ -94,7 +94,7 @@ call(() => print(5)) // prints 5
 
 ```vl
 function f() {}
-const v = f() // refused: cannot bind the void result of 'v'
+const v = f() // refused: `f(…)` returns no value (`void`), so it cannot initialize `v`
 ```
 
 > Why: `void` is a unit type rather than a missing type, so a type parameter can be `void` and
@@ -105,11 +105,13 @@ const v = f() // refused: cannot bind the void result of 'v'
 <a id="t1-5"></a>**T1.5** `never` has no values. It may be written only as a result: a function's or an
 `extern function`'s declared return type, or the result of a function type
 (`(string) => never`). A `never` function must end every path in another never-returning call,
-such as `__trap__(msg)`, or in a `while true` that no `break` leaves. A call to one ends the path it is on, so a branch that calls it does not
+such as `panic(msg)` ([statements.md §S8.2](statements.md#s8-2)), or in a `while true` that no `break` leaves. A call to one ends the path it is on, so a branch that calls it does not
 contribute to the type of an `if` or `match`.
 
 ```vl
-function fail(msg: string): never { __trap__(msg) }
+import { panic } from "std:panic"
+
+function fail(msg: string): never { panic(msg) }
 function f(c: boolean): i32 { return if c { 1 } else { fail("no") } }
 print(f(true)) // prints 1
 ```
@@ -198,8 +200,9 @@ print(big) // prints 3000000000
 print(9223372036854775808) // refused: integer literal … overflows i64
 ```
 
-> Why: An unannotated literal has its base type, not its literal type, so a literal type comes
-> only from an annotation such as `let x: 0 | 1`.
+> Why: An unannotated numeric literal has its base type, not its literal type, so a numeric
+> literal type comes only from an annotation such as `let x: 0 | 1`, or from `typeof` of an exact
+> constant ([T11.2](#t11-2)). A string literal is the other way round ([T2.7](#t2-7)).
 
 <a id="t2-2"></a>**T2.2** A literal with a fraction or an exponent is `f64` with no context. It is admitted
 in an `f32` context when `f32` holds the nearest representable value. An integer literal is
@@ -270,6 +273,7 @@ default of [T2.1](#t2-1) or [T2.2](#t2-2). A use whose type cannot hold the exac
 keeps the kind of its spelling: one spelled as a float, or built by arithmetic with one, never
 reaches an integer type implicitly, even when its value is whole. Write the integer, or convert
 with `as`. The operators that build a constant are in [expressions.md](expressions.md) [§E9](expressions.md#e9).
+For `typeof` of an exact constant, see [T11.2](#t11-2).
 
 ```vl
 const n = 1000
@@ -349,6 +353,70 @@ print(e) // prints 1.5
 const a: i64 = 5
 const b: f64 = a // refused: `b`: expected f64, got i64 — the conversion is lossy
 ```
+
+<a id="t2-7"></a>**T2.7** **[planned]** Inference never widens a string literal to `string`. A string
+literal keeps its literal type at every inferred position: an unannotated binding, an
+unannotated return, the arms of a join ([T3.6](#t3-6), [expressions.md §E13.2](expressions.md#e13-2)), and the
+elements of a list or record literal. A destination or a delivery decides: an annotation, a
+typed parameter, field or element, or a store into a typed place. An unannotated binding
+initialised by a string literal is typed as [statements.md §S2.2](statements.md#s2-2)'s given-type bindings are: the
+narrowest type every write fits and every delivery accepts, so `let s = "a"; s = "b"` is
+`"a" | "b"`. A literal type, though not a container of one, is delivered to `string` wherever
+one is asked for ([T3.2](#t3-2)); a list or record literal returned unannotated keeps its literal
+element and field types, so delivering it to `string[]` or to a written `{ kind: string }` is
+refused ([T6.2](#t6-2), [T4.5](#t4-5)) unless the return says `: string[]` or the record's type. Writing
+`: string` keeps a binding or a signature at `string`. So [T3.7](#t3-7)'s refusal of a compare with
+a literal the type cannot hold reaches every inferred string literal, not only a `const`. A
+string literal type has `string`'s representation: inferring one creates no instance or layout of
+its own. The door is one-way: widening again would refuse `const r: "m" | "n" = k()` below.
+
+```vl
+// diverges: D18711
+function k() { return "m" }
+const r: "m" | "n" = k()
+print(r) // prints m
+```
+
+```vl
+// diverges: D18711
+function mode() { return "debug" }
+if mode() == "relaese" { print(1) } // refused: cannot compare "debug" with "relaese"
+```
+
+```vl
+function mode(): string { return "debug" }
+if mode() == "release" { print(1) } else { print(2) } // prints 2
+```
+
+> Why: A literal widened to `string` accepts any string, so a typo that the literal type would
+> refuse goes through; a program's hard-coded strings lose little by keeping their literal types,
+> since a literal (not inside a container) is delivered to `string` wherever one is asked for, and a signature that must
+> stay `string` says so with `: string`. TypeScript and Flow widen at a `let`, a single-literal
+> return and inside containers; VL keeps the literal and lets the destination decide.
+
+> Status: a `const` bound to a string literal keeps it, and a `let` adopts its first delivery and
+> widens on a store. A binding of a join (`??`, `if`), an unannotated return, and a join with a
+> literal outside its union widen to `string` (D18711). Building this refuses programs accepted
+> today: a returned literal compared with one it cannot equal, and an unannotated returned list
+> or record of literals delivered to `string[]` or a `string` field; each takes a `string`
+> annotation (`: string`, `: string[]` or the record's type). An explicit literal type argument
+> mints its own instance today (`id<"a">`), and whether a type argument inferred from a literal
+> keeps it is not yet ruled. The change depends on place-solve ([statements.md §S2.2](statements.md#s2-2)).
+
+<a id="t2-8"></a>**T2.8** **[planned]** An inferred union of string literal types has at most a fixed
+number of members. One that would have more is refused, and the refusal offers two fixes, spell
+the union as a `type` or annotate `string`, and a third if a marker passes the cap. No
+reference language caps an inferred literal union; OCaml's open tag unions have none. Raising
+the cap later is a relaxation, and lowering it is not.
+
+Open question: the cap, and whether a marker passes it and its spelling
+([OPEN-QUESTIONS.md Q24](OPEN-QUESTIONS.md#q24)).
+
+> Why: An inferred union grows with every literal a program writes to a place, and past a point
+> it is neither readable in a message nor what the author meant; the cap turns that point into
+> a decision.
+
+> Status: no cap exists; an inferred position widens to `string` first (D18711).
 
 ## <a id="t3"></a>T3. Unions and literal types
 
@@ -541,6 +609,9 @@ the type holds it exactly, a float literal at `f32` or `f64` (at `f32` it rounds
 and joins as a member. The rule is the same in every join form. A numeric union is
 delivered to one numeric type only when the conversion is exact for every member.
 Arithmetic on a numeric union is specified in [expressions.md](expressions.md).
+
+> Status: a float literal joined with an `i32` value takes `f64` for the whole join, not
+> `i32 | f64`: `x ?? 2.5` with `x: i32 | null`, and the `if` with those arms, give `f64` (D18710).
 
 ```vl
 function f(c: boolean, x: f32): f32 {
@@ -985,7 +1056,8 @@ print(q.x + 1)
 
 <a id="t5-1"></a>**T5.1** `T | null` is the type of an optional `T`. Every operator, member access and call on
 a value whose type admits `null` is refused until a test removes `null` ([narrowing.md](narrowing.md)), except
-`==`, `!=`, `===`, `!==`, `??`, `?.`, `is`, and a cast ([expressions.md §E8.6](expressions.md#e8-6)).
+`==`, `!=`, `===`, `!==`, `??`, `?.`, `is`, a cast ([expressions.md §E8.6](expressions.md#e8-6)) and the
+non-null assertion `x!` ([expressions.md §E8.8](expressions.md#e8-8)).
 
 ```vl
 function len(s: string | null): i32 {
@@ -1010,12 +1082,25 @@ function len(s: string | null): i32 { return s.length } // refused: member acces
 > `??`) (D18545).
 
 <a id="t5-2"></a>**T5.2** `a?.f` is `null` when `a` is `null` and `a.f` otherwise. `a ?? b` is `a` when `a`
-is not `null` and `b` otherwise. `?.` guards `null` only, not other union members.
+is not `null` and `b` otherwise. `?.` guards `null` only, not other union members. The type of
+`a ?? b` is `a`'s type without `null`, joined with `b`'s type as the arms of a valued `if` are
+([T3.6](#t3-6), [expressions.md §E13.2](expressions.md#e13-2)). So for `x: null`, `x ?? "m"` is `"m"`; at a
+binding it is widened today ([T2.7](#t2-7)).
 
 ```vl
 type P = { name: string }
 function n(p: P | null): string { return p?.name ?? "none" }
 print(n(null)) // prints none
+```
+
+```vl
+function f(x: i32 | null): i32 | string { return x ?? "none" }
+print(f(null)) // prints none
+print(f(4)) // prints 4
+```
+
+```vl
+function g(x: i32 | null): i32 { return x ?? "none" } // refused: return: expected i32, got i32 | string
 ```
 
 ```vl
@@ -1027,16 +1112,25 @@ function n(p: P | i32): string { return p?.name ?? "none" } // refused: member a
 > member; a non-null member is told apart with `is`.
 
 `x?.f` is `null` whenever `x` is `null`, also when `x`'s type is only `null`: a binding of
-`null`, or a hole or type parameter handed `null`. Outside a generic body this draws an `info`
-note that the expression is always
-`null`. The door is one-way: refusing it would refuse `g(null)` below.
+`null`, or a hole or type parameter handed `null`. Outside a generic instance this is the
+`dead-optional-chain` warning ([diagnostics.md §D3.1](diagnostics.md#d3-1)): the expression is
+always `null`. The door is one-way: refusing it would refuse `n(null)` below.
 
 ```vl
 type P = { n: i32 }
+function first(xs: P[]): P | null {
+  return if xs.length > 0 { xs[0] } else { null }
+}
+function n<T>(v: T) { return v?.n ?? 0 }
+print(n(first([{ n: 4 }]))) // prints 4
+print(n(first([]))) // prints 0
+print(n(null)) // prints 0
+```
+
+```vl
 const x = null
-print(x?.n ?? 3) // prints 3
-function g<T>(v: T) { return v?.n ?? 0 }
-print(g(null)) // prints 0
+const v = x?.n ?? 3 // warns: `?.n` here is always null
+print(v) // prints 3
 ```
 
 > Why: `?.` exists to absorb `null`, and generic code written for `R | null` must compose when
@@ -1365,13 +1459,21 @@ f(n: 2) // refused: named arguments work only on declared functions, not on a fu
 > Why: Names as part of a function type's identity would put a name on every lambda and inferred
 > function type, and make two otherwise equal closures unassignable over a spelling.
 
-A function type names every parameter or none of them.
+A function type may name some of its parameters and not others. A keyword cannot be a name, and
+one list cannot name two parameters alike; `_` may repeat. Once used, the rule is one-way: a
+half-named type such as `(node: i32, i32) => boolean` compiles.
 
 ```vl
-type G = (fn: i32, i64) => i32 // refused: name every parameter of a function type, or none of them
+type Visit = (node: i32, i32) => boolean
+const v: Visit = (a: i32, b: i32) => a < b
+print(v(1, 2)) // prints true
 ```
 
-> Why: A half-named list reads as though the unnamed slots were a different kind of parameter.
+```vl
+type D = (a: i32, a: i64) => i32 // refused: the parameter name `a` appears twice in this function type
+```
+
+> Why: A name is documentation only, so naming just the slots worth naming loses nothing.
 
 <a id="t8-2"></a>**T8.2** A parameter may be optional (`b?: T`, type `T | null`) or have a default
 (`b: T = e`). A default is the declaration's expression, evaluated at each call that leaves
@@ -1415,6 +1517,35 @@ function ff(x) { return x + 1 }
 const u: ((x: i32) => i32) | ((x: f64) => f64) = ff // refused: this function fits more than one member of the union
 ```
 
+A lambda written at the delivery is such a function too. Its un-annotated body is typed by the
+member it is built at, so only its arity and its annotations select one: with an un-annotated
+parameter, it is refused where more than one member takes its arity, its annotated parameters and
+its annotated result, in either member order.
+
+```vl
+const u: ((x: i32) => i32) | ((x: f64) => f64) = (x) => x + 1 // refused: this function fits more than one member of the union
+```
+
+```vl
+const u: ((x: f64) => f64) | ((x: i32) => i32) = (x) => x + 1 // refused: this function fits more than one member of the union
+```
+
+```vl
+type F = ((a: i32) => string) | ((a: i32) => boolean)
+const k: F = (_a) => "s" // refused: this function fits more than one member of the union
+```
+
+```vl
+type F = ((a: i32) => string) | ((a: i32) => boolean)
+const k: F = (_a): string => "s"
+print(if k is (a: i32) => string { k(1) } else { "b" }) // prints s
+```
+
+```vl
+const u: ((x: i32) => i32) | ((x: f64) => f64) = (x: i32) => x + 1
+print(u is (x: i32) => i32) // prints true
+```
+
 An un-annotated join of function values (the arms of an `if` or `match`, a block's tail, a
 function's returns) whose arms take the same parameter types is one function type: the
 parameters shared, the results joined. Each arm is delivered at that type, and an `is` naming
@@ -1432,8 +1563,14 @@ print(f(1)) // prints 2
 ```
 
 > Why: A union value holds one function, so choosing among several members it fits would be
-> arbitrary. A function value carries no tag, so a join is one signature; an annotated union of
-> function types keeps its members and tests them.
+> arbitrary. Refusing every open spelling alike is the safe choice and can be opened later on
+> request; a lambda's body cannot select, since checking it at each member would make the choice
+> depend on which members its body happens to type at. A function value carries no tag, so a join
+> is one signature; an annotated union of function types keeps its members and tests them.
+
+> Status: a lambda in a record field or a list element takes the first member it fits (D18657),
+> and an annotated lambda is seeded from the first member of its arity, so `(x: i32) => x + 1` is
+> refused with its members swapped (D18658).
 
 <a id="t8-4"></a>**T8.4** `==` is not defined on functions. It is refused exactly when both operands can hold a
 function in the same position: the values themselves, a union arm, a nullable's inner type, a
@@ -1892,3 +2029,223 @@ function f(h: Handle<string> | i32): boolean { return h is i32 } // refused: uni
 
 > Why: A handle to one kind of resource passed where another kind is expected is the mistake a
 > nominal type exists to catch, and a brand that cost a run-time tag would not be free.
+
+## <a id="t11"></a>T11. `typeof` in a type
+
+<a id="t11-1"></a>**T11.1** `typeof x`, written where a type is expected, is the type of the value
+binding `x`. It exists so a second place can share a type that inference left unwritten. Its
+operand is a name, optionally followed by field steps (`typeof cfg.theme`); a call, an index, a
+`?.` step or any other expression is a parse error, naming what an operand may be. The name resolves as a read of it at that
+position would ([S1](statements.md)): a block binding is visible from its declaration on, a module
+binding and a function everywhere in its module, an imported binding in the importing module, and
+in a function signature each parameter is visible to the annotations after it and to the return
+type. A name that resolves to a type, or to nothing, is refused.
+
+```vl
+const defaults = { size: 3, scale: 1.5 }
+function area(c: typeof defaults): f64 { return c.scale * 2.0 }
+let draft: typeof defaults = { size: 4, scale: 2.5 }
+print(area(draft)) // prints 5
+print(draft.size) // prints 4
+```
+
+```vl
+type Point = { x: i32 }
+let p: typeof Point = { x: 1 } // refused: `typeof Point`: `Point` names a type, not a value
+```
+
+```vl
+let a: typeof missing = 1 // refused: `typeof missing`: cannot find name `missing`
+```
+
+`typeof` is a word only in this position: before a name where a type is expected
+([lexical.md §L3.3](lexical.md#l3-3)). There is no `typeof` value operator: an `is` test asks what
+a value holds ([T3](#t3)), so a second spelling of that question would not earn its place.
+
+> Why: Inference leaves types unwritten ([T2](#t2)), including record shapes nobody wants to spell
+> out; `typeof` names one by the binding it came from, so a second place shares it without copying
+> the spelling. The operand is a name or a field path, as in TypeScript's and Flow's type-position
+> `typeof`. An arbitrary expression, as C++'s `decltype` and Zig's `@TypeOf` take, would make a
+> type depend on inference over code that never runs. Indexing is a later, additive widening, and
+> it will index the type (`(typeof xs)[i]`, as TypeScript's indexed access does), never take the
+> type of the expression `xs[i]`. A value `typeof`, as JavaScript has, would be a second spelling
+> of `is`.
+
+<a id="t11-2"></a>**T11.2** `typeof x` is `x`'s binding type: its annotation when it has one, and
+otherwise the type it is inferred to hold at every read ([statements.md §S2.2](statements.md#s2-2)),
+including a width or a record storage its uses choose ([T2.5](#t2-5), [T4](#t4)). It is never a
+narrowing: a test or write that narrows `x` ([narrowing.md](narrowing.md)) does not change
+`typeof x`, wherever the `typeof` stands. A field step `.f` is the type of field `f` of the record
+type before it, as that record's type holds it, inferred fields included ([T4](#t4)); a step
+through a nullable, a union, a list, a map, a set or a method is refused, naming the step. An
+unannotated `const` of an exact constant ([T2.4](#t2-4)) is its value's literal type where
+[T3.2](#t3-2) has one (a string, an integer, `true` or `false`), and otherwise its default type
+([T2.2](#t2-2)).
+`typeof x` does not read `x`'s value, so `x` need not be assigned where it stands
+([statements.md §S2.3](statements.md#s2-3)).
+
+```vl
+const mode = "dark"
+let m: typeof mode = "dark"
+print(m) // prints dark
+```
+
+```vl
+const mode = "dark"
+let m: typeof mode = "light" // refused: `m`: expected "dark", got "light"
+```
+
+```vl
+let v: i32 | null = 3
+if v != null {
+  let w: typeof v = null
+  print(w == null) // prints true
+}
+```
+
+```vl
+const cfg = { theme: "dark", size: 3 }
+function paint(t: typeof cfg.size): i32 { return t * 2 }
+print(paint(cfg.size)) // prints 6
+```
+
+```vl
+const c: { inner: { n: i32 } | null } = { inner: null }
+let n: typeof c.inner.n = 1 // refused: `typeof c.inner.n`: `c.inner` is {n: i32} | null, which has no field `n`
+```
+
+> Status: `typeof` of a negated integer or boolean constant is refused until [T3.2](#t3-2) builds those
+> literal types (D18502).
+
+> Status: `typeof` of a binding whose type comes from what is later written to it (an empty list,
+> `Map()`, `Set()`, `null` or no initialiser, [S2.2](statements.md#s2-2)) is refused, naming the
+> binding, until [S2.2](statements.md#s2-2)'s solve is built (D18685).
+
+> Why: A type does not depend on where in the flow it is written, so `typeof` reads the binding's
+> type, never the narrowed type of one read, as C++'s `decltype` of a name gives the entity's
+> declared type. A constant is its value written in place ([T2.4](#t2-4)), so the type naming it is
+> that value's literal type, as TypeScript gives a `const` of a literal; Flow gives a `let` of a
+> literal its base type. Both doors are one-way. Reading the narrowed type would refuse
+> `if v != null { let w: typeof v = null }` above, and giving a constant its base type would refuse
+> `const mode = "dark"; let m: typeof mode = mode; function f(s: "dark" | "x"): string { return s }; print(f(m))`.
+
+<a id="t11-3"></a>**T11.3** A `typeof` whose type holds a type variable not bound where it stands
+is refused, whatever the operand: a generic function ([T9.1](#t9-1)), a binding that keeps one's
+generic type ([T9.3](#t9-3)), a function or lambda with an unannotated parameter
+([T9.5](#t9-5)), or a record field holding one. A named function otherwise gives its function type
+([T8.1](#t8-1)), its return included when inferred. Inside a function, `typeof p` of a parameter is
+its type there: its annotation, a type parameter included, or for an unannotated parameter its
+hole, so `function f(a) { let b: typeof a = a }` types `b` at each instance as `a` is.
+
+```vl
+function add(a: i32, b: i32) { return a + b }
+const op: typeof add = (a: i32, b: i32) => a * b
+print(op(3, 4)) // prints 12
+```
+
+```vl
+function id<T>(x: T): T { return x }
+let g = id
+const h: typeof g = id // refused: `typeof g`: `g` holds a generic function, so it names no one type here
+```
+
+```vl
+function id<T>(x: T): T { return x }
+const r = { f: id }
+let h: typeof r.f = id // refused: `typeof r.f`: `r.f` holds a generic function
+```
+
+```vl
+function first(a) {
+  let b: typeof a = a
+  return b
+}
+print(first(3)) // prints 3
+print(first("s")) // prints s
+```
+
+> Status: in a signature, `typeof` of an unannotated parameter (`function g(a, b: typeof a)`) is
+> refused; write a type parameter (D18684). A nested function's or lambda's signature naming,
+> through `typeof`, a binding whose type is a type variable of the function around it
+> (`function f(a) { const g = (x: typeof a) => x }`) is refused too (D18686); writing the type
+> parameter itself runs. Where the refusal is met while a return type is inferred, it surfaces as
+> "cannot infer a return type".
+
+> Why: A type annotation names one type, and a generic function stands for one type per
+> instantiation; a generic type in an annotation exists in VL only as an inferred binding type
+> ([T9.3](#t9-3)). The refusal reads the resolved type, so naming the same function through a
+> binding or a field cannot get past it. An instantiation form (`typeof id<i32>`) is the additive
+> widening. A parameter's hole is bound wherever the parameter is visible, so naming it is
+> deleting `<T>` from `function f<T>(a: T) { let b: T = a }`, which [T9.5](#t9-5) says changes nothing.
+
+<a id="t11-4"></a>**T11.4** A place typed with `typeof x` is not one of `x`'s uses: a delivery or a
+write to it does not choose `x`'s type ([statements.md §S2.2](statements.md#s2-2),
+[T2.5](#t2-5)). A `typeof` whose resolution needs itself is refused, naming the cycle: a binding
+typed by `typeof` of itself, or bindings whose annotations, initialisers or inferred returns
+reach each other through `typeof`, at any depth inside a type. Where annotations form the cycle, the refusal names
+its path; through an initialiser, it names the binding. `typeof f` inside the body of `f` is resolved as a recursive call to `f` is.
+
+```vl
+let n = 1
+let m: typeof n = n
+function g(x: i64): i64 { return x }
+print(g(n)) // prints 1
+const k: i64 = m
+print(k) // prints 1
+```
+
+```vl
+const a: typeof b = 1
+const b: typeof a = 2 // refused: `typeof a`: the type of `a` depends on itself (a → b → a)
+```
+
+> Status: a named nested function's signature naming, through `typeof`, a local its block
+> declares (`const c = 4; function inner(x: typeof c)`) is refused, since the function binds before
+> the local does (D18687). A cycle through a lambda initialiser (`const h = () => k;
+> const k: typeof h = h`) is refused as "cannot infer a return type", not naming the binding.
+
+> Why: The place takes `x`'s type, so a delivery to it would only restate that type; counting it as
+> a use would make `x`'s type an equation over itself. A cycle has every type as a solution, and
+> the program states none; TypeScript refuses the same cycle.
+
+<a id="t11-5"></a>**T11.5** `typeof x` is a type atom, so it composes with every type operator
+under the usual precedence. Its operand ends at its name path, so a following `[]` applies to the
+whole `typeof xs`: `typeof xs[]` is `(typeof xs)[]`. `readonly typeof xs` marks the type `xs` has
+([T4.9](#t4-9), [T6.2](#t6-2)); `&` and `|` bind looser (`typeof x | null`). It takes no type
+arguments. Across modules, `typeof` of an imported binding is the type its module gives it
+([modules.md §M7.1](modules.md#m7-1)). A `typeof` is written in a type alias's body as anywhere
+else.
+
+```vl
+const xs = [1, 2]
+let grid: typeof xs[] = [xs, [3]]
+let maybe: typeof xs | null = null
+print(grid.length) // prints 2
+print(maybe == null) // prints true
+```
+
+```vl
+const ys: i32[] = [1, 2]
+function total(v: readonly typeof ys): i32 { return v.length }
+print(total(ys)) // prints 2
+```
+
+```vl
+const origin = { x: 0, y: 0 }
+type Point = typeof origin
+const p: Point = { x: 3, y: 4 }
+print(p.y) // prints 4
+```
+
+```vl
+const r = { a: 1 }
+let v: readonly typeof r = r // refused: `readonly typeof r`: `readonly` describes a list
+```
+
+> Status: `readonly` over anything but a list is not built ([T4.9](#t4-9)), so `readonly typeof r`
+> of a record is refused.
+
+> Why: One atom under the existing precedence adds no grammar rule a reader must learn, and the
+> suffix binding is TypeScript's. It is one-way: once `typeof xs[]` means `(typeof xs)[]`, reading
+> it as the type of `xs[]` would change every such annotation. An export's type is already in its
+> module's interface, so `typeof` of an import reads it there and needs no annotation on the export.

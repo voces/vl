@@ -139,8 +139,13 @@ shared file.
 **`legacy-emit-lines` may only fall, with no ledger** (coordinator ruled, 2026-12-04): the code
 lines of `wasmEmit.vl` and every `emit_*.vl` but the ones the IR path owns (the `emit_plan_*`
 layer both emitters read, `emit_inst_key.vl`, `emit_dts.vl`, and `emit_rep.vl`, the type-to-rep
-reader, moved by a coordinator ruling on 2026-12-04 as a reclassification, not a deletion). New
-semantics belong in `ir_*.vl`. `ir-build-legacy-imports` counts only names from `wasmEmit.vl` and
+reader, moved by a coordinator ruling on 2026-12-04 as a reclassification, not a deletion; and
+`emit_plan_arm_lead.vl`, the arm-lead pick and own-tag arms that decide the members of `emit_rep`'s
+union rows, which `ir_union.vl` reads, moved there from `emit_arm_lead.vl` and `emit_arm_set.vl`
+(coordinator ruled, 2026-12-06): a pre-body producer of union-row members or row layout that the IR
+reads and that calls no legacy body emitter is IR-owned). New
+semantics belong in `ir_*.vl`. Import lines are not counted (coordinator ruling, 2026-12-06):
+wiring a legacy file to an `ir_*` predicate is the intended direction. `ir-build-legacy-imports` counts only names from `wasmEmit.vl` and
 the legacy `emit_*.vl`, so an import from an `IR_OWNED` file is not a legacy import.
 An entry for this row is refused. Both sets are explicit lists in the script
 (`LEGACY_EMIT`, `IR_OWNED`): a `compiler/emit_*.vl` in neither fails the run until it is
@@ -167,6 +172,9 @@ A per-PR L2 rise past +0.1% is accepted as source growth when the PR shows the s
 rest to source by phase (`self-compile-time.sh --phases`, head on head against base on base). A
 rise the pair does not show is generated-code cost and is graded as before (coordinator ruling,
 2026-11-22; #9441, D17046).
+
+plumb-shape drift refresh, coordinator ruled 2026-12-06, +4.78% main / +4.77% tail cumulative
+since 9f4fe0bfc, attribution in PR #12149.
 
 The coordinator rules on a refresh of `scripts/self-compile-baseline.json` that names no single
 mechanism. Its `scripts/self-compile-ledger.txt` line gives the PR range and the cumulative rise

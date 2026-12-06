@@ -68,6 +68,31 @@ export const loadLastSession = (): LastSession | null => {
   }
 };
 
+/** The buffers a page load opens, the sample they belong to, and whether the load runs them. */
+export type InitialLoad = { sampleIndex: number; files: SessionFile[]; runOnLoad: boolean };
+
+/**
+ * Resolve a page load by precedence: a shared link's source (`shared`, the decoded URL hash)
+ * as sample 0's `entry` file, run once on load; else the `last` session; else sample 0. A
+ * `last` whose sample no longer exists keeps its buffers under sample 0.
+ */
+export const initialLoad = (
+  shared: string | null,
+  last: LastSession | null,
+  samples: readonly { files: readonly SessionFile[] }[],
+  entry: string,
+): InitialLoad => {
+  if (shared === null && last !== null) {
+    const sampleIndex = samples[last.sampleIndex] ? last.sampleIndex : 0;
+    return { sampleIndex, files: cloneFiles(last.files), runOnLoad: false };
+  }
+  const files = samples[0]!.files.map((f) => ({
+    name: f.name,
+    source: shared !== null && f.name === entry ? shared : f.source,
+  }));
+  return { sampleIndex: 0, files, runOnLoad: shared !== null };
+};
+
 export const clearLastSession = (): void => {
   try {
     localStorage.removeItem(LAST_KEY);

@@ -80,6 +80,25 @@ rule of the language: either the program is legal and must build, or it is illeg
 > Status: the compiler has known build-time refusals of check-clean programs, each filed
 > as an inventory row. `vl check --codegen` also runs the build and reports these.
 
+<a id="d2-5"></a>**D2.5** `vl build`, `vl run` and `vl test` report a refused program's errors in `vl check`'s
+form: each error as `vl check` prints it, naming its severity, file, line and column, in `vl check`'s
+order, then `Found N errors.` with the stage that failed, `(parse error)`, `(type error)`, or
+`(emit error)` for a refusal after `vl check` accepted the program ([D2.4](#d2-4)). They report no
+findings ([D4.3](#d4-3)). `--concise` gives each the one-line form it gives `vl check`. `vl test`
+prints the report indented under the file's compile failure. `vl fmt` is outside this rule: it
+reports that it declined to format a file, not the program's errors.
+
+```vl
+const a: i32 = "x" // refused: `a`: expected i32, got "x"
+print(a)
+```
+
+`vl build --concise`, `vl run --concise` and `vl check --concise` on this program each print the
+line `<file>: error [1:16]` with that message, then `Found 1 error. (type error)`, and exit 1.
+
+> Why: A script or reader that matches one command's report must match every command's, and a
+> second format is a second contract to keep in step. A script matches the `--concise` form.
+
 ## <a id="d3"></a>D3. Findings
 
 <a id="d3-1"></a>**D3.1** A warning, info or hint is a finding. Every finding carries a `code`: a stable
@@ -89,11 +108,12 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 
 | code | severity | reported for |
 | --- | --- | --- |
-| `unused-variable` | warning | a binding that is never read |
-| `unused-function` | warning | a function never called and not exported |
+| `unused-variable` | warning | a binding that is never read or named by `typeof` ([D3.5](#d3-5)) |
+| `unused-function` | warning | a function never called, referenced or named by `typeof` ([D3.5](#d3-5)), and not exported |
+| `unused-field` | warning | a record field never read or named by `typeof` ([D3.5](#d3-5)) |
+| `unused-container` | warning | a container written but never read or named by `typeof` ([D3.5](#d3-5)) |
 | `unused-import` | warning | an imported name never used |
 | `duplicate-import` | warning | a name imported twice from one module |
-| `statement-separator` | warning | a statement or declaration that starts on the line the previous one ends on, with no `;` between them ([lexical.md §L4.1](lexical.md#l4-1)) |
 | `unreachable-code` | warning | a statement after `return`, `break` or a diverging branch |
 | `dead-test` | warning | an `is` test, `==` or `match` arm that flow alone makes impossible: an earlier test's or a write's narrowing, or an arm already covered |
 | `constant-condition` | warning | an `if` or `while` whose condition is a literal boolean that makes a branch dead |
@@ -105,8 +125,11 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `shadowed-local` | warning | a block-scoped binding hiding one of the same function |
 | `shadowed-function` | warning | a binding hiding a function the same function calls above it |
 | `byte-as-code-point` | warning | a string's byte `s[i]` passed where a code point is expected |
-| `dead-coalesce-default` | warning | `x ?? d` where `x` can never be null |
-| `dead-null-test` | warning | `x == null` or `x != null` where `x`'s type, declared or narrowed, cannot hold `null`; the compare answers its constant |
+| `dead-coalesce-default` | warning | `x ?? d` where `x` cannot hold `null`; the default is never used |
+| `dead-coalesce-left` | warning | `x ?? d` where `x` is only `null`; the result is always `d` |
+| `dead-optional-chain` | warning | `x?.f` or `x?.f(…)` where `x` is only `null`; the expression is always `null` |
+| `dead-non-null-assertion` | warning | `x!` where `x` cannot hold `null` ([expressions.md §E8.8](expressions.md#e8-8)) |
+| `dead-null-test` | warning | `x == null` or `x != null` where `x` cannot hold `null`; the compare answers its constant |
 | `prefer-const` | info | a `let` never reassigned |
 | `prefer-interpolation` | info | a string built with `+` from three or more pieces that are string literals |
 | `map-has-guard-reread` | info | a `has` test guarding a read of the same key, `m[k]` or `m[k] as!` |
@@ -120,6 +143,27 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 
 > Why: An `is` test that can never match is a warning, not an error, because element types are
 > inferred from writes anywhere, so an error at the test would surface far from its cause.
+
+The null-handling findings (`dead-coalesce-default`, `dead-coalesce-left`, `dead-optional-chain`,
+`dead-non-null-assertion`, `dead-null-test`) read the operand's type where it is read, narrowing
+included, as `dead-test` does. They are not reported at an instance of a generic or un-annotated
+body, where the operand's type comes from its caller ([types.md §T9.5](types.md#t9-5)).
+
+```vl
+function f(n: i32 | null): i32 {
+  if n == null { return 1 }
+  return n ?? 0 // warns: this `??` default is never used
+}
+const x = null
+const y = x ?? 2 // warns: this `??` always takes its default
+print(f(3) + y) // prints 5
+```
+
+> Why: each is dead code, like `dead-test` and `constant-condition`: the operator does nothing
+> at that read, and a reader would assume it does.
+
+> Status: a failed `x != null` test and a write of `null` do not yet narrow `x` to `null`, so
+> `dead-coalesce-left` and `dead-optional-chain` are silent there (D18722).
 
 The set of findings may grow. A new finding is never an error, so it never refuses a
 program that was legal.
@@ -160,6 +204,27 @@ print(f() + g()) // prints 3
 <a id="d3-4"></a>**D3.4** A range with `step 0` is a check error, not a finding ([statements.md §S5.3](statements.md#s5-3)), and it
 is reported once, with code `range-never-runs`.
 
+<a id="d3-5"></a>**D3.5** `typeof x` and `typeof x.f` ([types.md §T11](types.md#t11)) are a read of
+`x` and of its field `f` for every finding that reports a binding, function, import, container or
+field unused, and a `typeof` annotation is never reported as `redundant-type`: it states that the
+annotated place shares `x`'s type, which the inferred type alone does not say. The binding is
+still evaluated; a `type` alias names a shape with no value.
+
+```vl
+const defaults = { size: 3 }
+const draft: typeof defaults = { size: 4 }
+print(draft.size) // prints 4
+```
+
+```vl
+const unused = { size: 3 } // warns: Unused variable `unused`
+print(1) // prints 1
+```
+
+> Why: An annotation that names another binding's type records a relation a later edit to that
+> binding must keep, so removing it as redundant would lose it, and a binding kept for its type
+> is used.
+
 ## <a id="d4"></a>D4. What `vl check` shows and when it fails
 
 <a id="d4-1"></a>**D4.1** `vl check` fails when the program has a diagnostic at or above its gate. The gate
@@ -185,7 +250,7 @@ imported by a prefixed specifier (`std:` today) is not linted, and the run says 
 "(std: modules not linted — --include-std lints them)". `--include-std` lints `std:`
 modules. An error inside any module is always shown.
 
-<a id="d4-3"></a>**D4.3** `vl run` reports errors and no findings.
+<a id="d4-3"></a>**D4.3** `vl build`, `vl run` and `vl test` report errors and no findings.
 
 <a id="d4-4"></a>**D4.4** `vl check --json` writes one record per diagnostic. Every record has `file`,
 `severity`, `stage`, `line`, `col`, `endCol` and `message`. Two keys are optional: `code`
@@ -211,7 +276,7 @@ edit that would stop the file building.
 | `vl run` | the program ran to its end | a compile error, a trap, or a file it cannot read | usage error | the code the program passed to `exit` |
 | `vl build` | wrote a valid module | a compile or optimise failure, or a file it cannot read | usage error | |
 | `vl test` | every selected test passed | some test failed | usage error | |
-| `vl fmt` | already formatted, or formatted | `--check` found a file to format | input that does not parse or cannot be read, or a usage error | 3: the formatter's own output failed to parse |
+| `vl fmt` | already formatted, or formatted | `--check` found a file to format | input with a parse error other than a missing statement separator ([lexical.md §L4.1](lexical.md#l4-1)), input that cannot be read, or a usage error | 3: the formatter's own output failed to parse |
 
 Every command exits 70 when the compiler itself trapped, emitted a module the engine
 refuses as invalid, or refused a program after `vl check` accepted it ([D2.4](#d2-4)). Each is a
@@ -242,7 +307,17 @@ print(2)
 
 <a id="d6-1"></a>**D6.1** A trap ends the program at the operation that cannot complete. It cannot be
 caught. Output printed before the trap is kept, `vl run` exits 1, and it writes to stderr
-the engine's reason, the VL source frames from innermost out, and a note in words.
+the engine's reason, the VL source frames from innermost out, and a note in words. A trap a
+check raises on purpose (`as!`, `__trap__(msg)`, or a std function's checked precondition) first
+prints its reason, as `print` does: `vl run` shows it on stdout, and a host sees it only through
+the print imports it provides.
+
+> Why: A module's print imports are its only channel to its host, so a reason goes out the way
+> `print` does; a host that wants it apart from the program's output tells the two apart in its
+> print imports.
+
+> Status: most of `std:buffer`'s range checks (the views, `bufferRelease`) and two in `std:test`
+> still trap with no reason (D18727).
 
 ```vl
 function f(a: i32, b: i32): i32 { return a / b }
@@ -265,7 +340,9 @@ failure with a reason returns a union of the result and the error. A trap is for
 | a list index out of range | [types.md §T6.1](types.md#t6-1), [expressions.md §E12.1](expressions.md#e12-1) |
 | `as!` on a value that does not fit | [expressions.md §E8](expressions.md#e8) |
 | a read of a module binding before its initializer ran (today; **[planned]** a check error once the init-order check lands) | [statements.md §S3.2](statements.md#s3-2) |
-| `__trap__(msg)`, or a call that returns `never` | [statements.md §S8.2](statements.md#s8-2) |
+| `x!` on `null` | [expressions.md §E8.8](expressions.md#e8-8) |
+| `panic(msg)`, `__trap__(msg)`, or a call that returns `never` | [statements.md §S8.2](statements.md#s8-2) |
+| a std function's checked precondition, such as `Buffer(n)` past the memory or `storeBytes` past a buffer's end | [std.md §STD2.4](std.md#std2-4), [std.md §STD3.3](std.md#std3-3) |
 
 <a id="d6-3"></a>**D6.3** Float division by zero does not trap. It gives the IEEE result ([expressions.md
 §E2.4](expressions.md#e2-4)). A float `/` or `%` whose divisor is a zero literal (`0.0`, `-0.0`, a parenthesised

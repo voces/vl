@@ -16,7 +16,7 @@ import {
 } from "./emit_union_casts"
 import { instHeaderCalleeSlot, instHeaderOn } from "./inst_ty"
 import { recArmDeliveredTy } from "./check_union_arm"
-import { cloLiftCalleeOf } from "./ir_lift_scan"
+import { cloLiftCalleeOf, rootStmtSet } from "./ir_lift_scan"
 import { cloLiftWriteCount, cloLifted, cloLiftedFes } from "./ir_lift"
 import {
   asgNameWiderRow,
@@ -1383,6 +1383,7 @@ import {
 import { i32ListHas, strListHas, strListIndexOf } from "./listutil"
 
 import {
+  armOwnArmsOf,
   boxAtomKindOfMemberTy,
   boxTagOfPrim,
   boxTagOfTy,
@@ -1616,6 +1617,7 @@ import {
   isTestValuePrimName,
   isTestsStorage,
   isWholeOfOneListUnion,
+  listArmHeapOf,
   listIsAcrossRepsPlan,
   listIsArmTag,
   listLeafTyOf,
@@ -1667,18 +1669,18 @@ export function capCacheBuild() {
   capStartTbl = []
   capCountTbl = []
   capNamesFlat = []
+  // Only a nested function or a lambda can capture: a module's own `function` statements are
+  // never scanned, so the pass costs the functions that can capture, not the program.
+  const roots = rootStmtSet()
   let fe = 0
   while fe < fnStmts.length {
-    // Only a nested function or a lambda can capture, so with none every list is empty.
     let caps: string[] = []
-    if fnNestUsed { caps = capComputeNamesOf(fe) }
+    if fnNestUsed && !(roots[fnStmts[fe]] ?? false) {
+      caps = capComputeNamesOf(fe)
+    }
     capStartTbl.push(capNamesFlat.length)
     capCountTbl.push(caps.length)
-    let ci = 0
-    while ci < caps.length {
-      capNamesFlat.push(caps[ci])
-      ci = ci + 1
-    }
+    for c in caps { capNamesFlat.push(c) }
     fe = fe + 1
   }
   cloCellTarget = []
@@ -6618,8 +6620,10 @@ export function variantRowArmOf(
   vi: i32,
 ): VariantRowArm {
   if vi < 0 || vi >= uVarTyIx.length { return "lost" }
-  // A row holding several members answers from the value's fields after its tag (D5157).
+  // A row holding several members, or only partly in the pattern's set, answers from the
+  // value's fields after its tag (D5157, is-width).
   const shared = armRowSharedAtRecv(nd.isObj, vi)
+    || isArmSetKind(isVarTyIxOf(isIx), uVarTyIx[vi]) == 2
   const rvi = exprVariantIndex(nd.isObj, fnIx)
   if rvi >= 0 && !shared {
     // The static fold is only sound where the row is the answer (D1023).
@@ -6678,6 +6682,7 @@ export function variantRowChainTail(
     )
   }
   const shared = armRowSharedAtRecv(nd.isObj, vi)
+    || isArmSetKind(isVarTyIxOf(isIx), uVarTyIx[vi]) == 2
   if emitSharedFieldRecv(nd.isObj, fnIx, ctSlot) < 0 { return -1 }
   variantTagTail(vi)
   if emitVariantDiscrimTest(nd.isObj, vi, fnIx) < 0 { return -1 }
@@ -21554,6 +21559,21 @@ function asUnionTagPlanOfTys(
     )
     return null
   }
+  // A wider record the box holds under its own tag is no record of the arm.
+  for o in armOwnArmsOf(recvUt) {
+    for v in wantVis {
+      if v >= 0 && v < uVarTyIx.length && isArmSetKind(uVarTyIx[v], o) == 1 {
+        emitFail(
+          "emitProgram: `as "
+            + tgt
+            + "` cannot yield a record of it here: this value may be a wider record read at it by width; read its fields under `if x is "
+            + tgt
+            + "`",
+        )
+        return null
+      }
+    }
+  }
   const subUnion = wantTags.length > 1
   let armVi = -1
   let ak = 0
@@ -21882,18 +21902,6 @@ function emitAsListAcrossTail(
   )
   if r < 0 { return -1 }
   return emitAsUnionTail(e, false, -1, -1, heap, missTrap)
-}
-
-// The heap of list type `ty`'s wrapper in a union box, or -1 when it has none.
-function listArmHeapOf(ty: i32): i32 {
-  const k = boxTagOfTy(ty)
-  if k >= 0 {
-    const h = listWrapHeapOfKind(k)
-    return if h > 0 { h } else { -1 }
-  }
-  if !unMemIsRefElemArray(ty) { return -1 }
-  const rs = unMemRefArrArmSlot(ty)
-  return if rs >= 0 && rs < rlWrapIdx.length { rlWrapIdx[rs] } else { -1 }
 }
 
 // A union-operand cast after its arm test is on the stack: `as?`'s value or `null`, or `as`'s
@@ -33512,58 +33520,6 @@ export function arrCopyCallNamed(c: Call, fnIx: i32): boolean {
   const f = nodeAt(c.callFn)
   if !(f is Ident) || f.identName != "__array_copy__" { return false }
   return !identNameIsUserBound(c.callFn, fnIx)
-}
-
-// The wrapper and backing heap types `__array_copy__` call `callIx` copies between, or the
-// refusal `acWhy` legacy records: both lists share one kind and row (D3549).
-export type ArrCopyPlan = { acWrap: i32, acBack: i32, acWhy: string }
-
-function arrCopyRefused(why: string): ArrCopyPlan {
-  return { acWrap: -1, acBack: -1, acWhy: why }
-}
-
-export function arrCopyPlanOf(callIx: i32, fnIx: i32): ArrCopyPlan {
-  const c = nodeAt(callIx)
-  if !(c is Call) || c.callArgs.length != 5 {
-    return arrCopyRefused(
-      "emitProgram: emitArrayCopyIntr expected an __array_copy__ call",
-    )
-  }
-  const acKind = mfRecvKindOf(c.callArgs[0], fnIx)
-  const acSrcKind = mfRecvKindOf(c.callArgs[2], fnIx)
-  if acKind == null || acSrcKind == null {
-    return arrCopyRefused(
-      "emitProgram: __array_copy__ expects list (T[]) operands",
-    )
-  }
-  let acRow = 0
-  let acSrcRow = 0
-  if acKind == "reflist" {
-    acRow = refListSlotOfExpr(c.callArgs[0], fnIx)
-    acSrcRow = refListSlotOfExpr(c.callArgs[2], fnIx)
-  } else if acKind == "u8list" {
-    acRow = exprPackedRow(c.callArgs[0], fnIx)
-    acSrcRow = exprPackedRow(c.callArgs[2], fnIx)
-  }
-  if acKind != acSrcKind || acRow != acSrcRow {
-    return arrCopyRefused(
-      "emitProgram: __array_copy__ dst and src must share one element type",
-    )
-  }
-  const acWrap = spreadWrapIdx(acKind, acRow)
-  const acBack = spreadBackIdx(acKind, acRow)
-  if acWrap < 0 || acBack < 0 {
-    return arrCopyRefused("emitProgram: __array_copy__ list type not collected")
-  }
-  return { acWrap: acWrap, acBack: acBack, acWhy: "" }
-}
-
-// After a list operand of `__array_copy__`: its backing, read off the wrapper.
-export function arrCopyBacking(pl: ArrCopyPlan) { fbStructGet(pl.acWrap, 0) }
-
-// After the five operands: the copy between the two backings.
-export function arrCopyTail(pl: ArrCopyPlan) {
-  fbArrayCopy(pl.acBack, pl.acBack)
 }
 
 // The fused map/list/struct nullish-coalescing lowering (`emitBinExprNode`'s `??` arm).

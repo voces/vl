@@ -1,0 +1,1331 @@
+// The static lifetime table of `phase-life` (docs/architecture/proposals/phase-life.md): for each
+// compiler table, the last phase of each compile entry whose code can read it.
+// Kind: census
+// Run by hand: on a `--names` seed, before a lifetime ruling or to price a cut (docs/internals/arch-perf-2026-12.md §12).
+// Siblings: scripts/alloc-census.ts and scripts/fn-coverage.ts read a seed too, but count allocations and executed functions; this derives table lifetimes from the static call graph.
+//
+//     vl build compiler/entry.vl --names -o names.wasm --compiler build/vl-compiler.wasm
+//     vl run scripts/perf/phase-life.vl -- names.wasm [--tsv out.tsv] [--holds [--sizes s.tsv]]
+//
+// A table is a named user global or a field of the parser's `P`. A phase reads its whole closure
+// (to the per-compile reset); driver code is walked per path, charging a read at the level reached;
+// an indirect call reaches every address-taken function of its canonical type. It dies on what it
+// does not model (exception handlers, a supertype, a round cap), so no lifetime is too short.
+// `--holds` groups the tables the native path keeps to the payload phase or later by the first
+// call on the shortest path to a reader; `--sizes` (`name<TAB>bytes`, from a heap walk) sums them.
+
+import { IoError, readFile, writeTextFile } from "std:fs"
+import { programArgs } from "std:args"
+import { exit } from "std:process"
+import { Utf8Error, decodeUtf8Lossy } from "std:utf8"
+import { indexOf } from "std:array"
+import { parseI32, toString } from "std:fmt"
+import {
+  WasmCursor,
+  wcByte,
+  wcConstExpr,
+  wcLimits,
+  wcNew,
+  wcOp,
+  wcPreamble,
+  wcU32,
+  wcValIdx,
+  wcValType,
+} from "../../compiler/wasm_read"
+import { indexOfFrom, join, split, trim } from "std:str"
+import { sort } from "std:array"
+
+const USAGE = "usage: vl run scripts/perf/phase-life.vl -- <names.wasm> [--tsv <out.tsv>]"
+
+// The phases a build or check passes through, in order, each by its entry functions' names.
+const PHASES = [
+  "front", "check", "lint", "elab", "passes", "emitModule", "payload",
+]
+const PHASE_FNS: string[][] = [
+  [
+    "modScan", "modCommit", "modCommitStr", "modSrcLoad", "modKeyLoad",
+    "modVisit", "vcLoadToksMod", "vcLoadToksEntry", "vcLoadToks",
+    "parseProgram", "modCheckReservedDecls", "modCollectSelfFns",
+    "modBuildRename", "modBankUfcsScope", "ufcsModBoundAdd", "modRwStmt",
+    "modRwDeclBase", "modMergedTargetOf",
+  ],
+  [
+    "csPreMintLocs", "checkProgram", "checkProgramResumed",
+  ],
+  ["lintGraphRun"],
+  ["elabPrepare"],
+  ["runEmitPasses"],
+  [],
+  ["buildCodePayload"],
+]
+// A container: driver code the walk enters, raising the level to its own on entry.
+const CONTAINERS = ["emitProgram", "emitModule"]
+// The level a container raises the walk to on entry (-1: none of its own).
+const CONTAINER_LEVEL = [-1, 5]
+// The entries a host drives a whole compile through; every other export is the query surface.
+const ENTRIES = [
+  "compileSrc", "checkSrc", "checkSrcSym", "lintSrc", "formatSrc", "cliNext",
+]
+const END = 99
+// The struct of tables whose fields are tables of their own, and the file that declares it.
+const STRUCT_TABLE = "P"
+const STRUCT_TYPE = "Parser"
+const STRUCT_SRC = "compiler/ast.vl"
+
+let fnNames: string[] = []
+let glNames: string[] = []
+let nFnImports = 0
+let nGlImports = 0
+let globalHeap: i32[] = []
+const exportNames: string[] = []
+const exportFns: i32[] = []
+let addrTaken: boolean[] = []
+// Per defined-or-imported function: callees, read tables, and whether it calls indirectly.
+const callees: i32[][] = []
+const reads: i32[][] = []
+const indirect: boolean[] = []
+// Per function, the type of each indirect call it makes; per function, its own type.
+const indirectTypes: i32[][] = []
+const fnType: i32[] = []
+// Table ids: user globals first (by global index), then the struct's fields.
+let tableNames: string[] = []
+let fieldBase = 0
+let structTy = -1
+let whyOn = false
+let traceFn = ""
+let typeClass: i32[] = []
+const typeFieldCount: i32[] = []
+const funcHasSuper: boolean[] = []
+const typeSupers: i32[] = []
+// Per struct type, `r` or `s` per field: a reference or a scalar.
+const typeFieldKinds: string[] = []
+// What the walk does not model, if the seed contains it; the run refuses.
+let unmodelled = ""
+let holdsOn = false
+let sizesPath = ""
+// The entry whose holds `--holds` lists: the native CLI's.
+const HOLDS_ENTRY = "cliNext"
+const defFnTypes: i32[] = []
+// Body byte ranges by defined-function index.
+const bodyStart: i32[] = []
+const bodyEnd: i32[] = []
+// The positional walk's state, per entry.
+let phaseIdxOf: i32[] = []
+let phaseReadList: i32[][] = []
+let stopFn: boolean[] = []
+let resetStop: boolean[] = []
+let reachesPhase: boolean[] = []
+let takenReachList: i32[] = []
+let last: i32[] = []
+let pending: i32[][] = []
+let memoKey: i32[] = []
+let memoOut: i32[] = []
+let provisional: Map<i32, i32> = Map()
+let reentered: Map<i32, boolean> = Map()
+let pathTable = ""
+let pathEntry = "compileSrc"
+
+function die(msg: string): i32 {
+  print(msg)
+  exit(2)
+  return 0
+}
+
+function readName(c: WasmCursor): string {
+  const n = wcU32(c)
+  const out: u8[] = []
+  let i = 0
+  while i < n && !c.failed {
+    out.push(wcByte(c))
+    i = i + 1
+  }
+  return decodeUtf8Lossy(out)
+}
+
+// `name` without the `$mN` module suffix nor the `@file:line` location.
+function baseName(name: string): string {
+  let end = name.length
+  const at = name.indexOf("@")
+  if at >= 0 { end = at }
+  const d = name.indexOf("$m")
+  if d >= 0 && d < end { end = d }
+  return name.slice(0, end)
+}
+
+function readNameSection(c: WasmCursor, end: i32) {
+  while c.pos < end && !c.failed {
+    const sub = wcByte(c)
+    const sz = wcU32(c)
+    const stop = c.pos + sz
+    if sub == 1 || sub == 7 {
+      const n = wcU32(c)
+      let i = 0
+      while i < n && !c.failed {
+        const ix = wcU32(c)
+        const nm = readName(c)
+        if sub == 1 && ix < fnNames.length { fnNames[ix] = nm }
+        if sub == 7 && ix < glNames.length { glNames[ix] = nm }
+        i = i + 1
+      }
+    }
+    c.pos = stop
+  }
+}
+
+function readImports(c: WasmCursor) {
+  const n = wcU32(c)
+  let i = 0
+  while i < n && !c.failed {
+    readName(c)
+    readName(c)
+    const kd = wcByte(c)
+    if kd == 0 { wcU32(c); nFnImports = nFnImports + 1 }
+    if kd == 1 { wcValType(c); wcLimits(c) }
+    if kd == 2 { wcLimits(c) }
+    if kd == 3 {
+      globalHeap.push(wcValIdx(c)); wcByte(c); nGlImports = nGlImports + 1
+    }
+    if kd == 4 { wcByte(c); wcU32(c) }
+    i = i + 1
+  }
+}
+
+function markTaken(fs: i32[]) {
+  for f in fs {
+    if f >= 0 && f < addrTaken.length { addrTaken[f] = true }
+  }
+}
+
+function readGlobals(c: WasmCursor) {
+  const n = wcU32(c)
+  let i = 0
+  while i < n && !c.failed {
+    globalHeap.push(wcValIdx(c))
+    wcByte(c)
+    const fs: i32[] = []
+    wcConstExpr(c, fs)
+    markTaken(fs)
+    i = i + 1
+  }
+}
+
+function readExports(c: WasmCursor) {
+  const n = wcU32(c)
+  let i = 0
+  while i < n && !c.failed {
+    const nm = readName(c)
+    const kd = wcByte(c)
+    const ix = wcU32(c)
+    if kd == 0 {
+      exportNames.push(nm)
+      exportFns.push(ix)
+    }
+    i = i + 1
+  }
+}
+
+// Every element segment's functions are address-taken, in either encoding.
+function readElems(c: WasmCursor) {
+  const n = wcU32(c)
+  let i = 0
+  while i < n && !c.failed {
+    const flags = wcU32(c)
+    const fs: i32[] = []
+    if flags == 2 || flags == 6 { wcU32(c) }
+    if (flags & 1) == 0 { wcConstExpr(c, fs) }
+    if (flags & 4) == 0 {
+      if (flags & 3) != 0 { wcByte(c) }
+      const m = wcU32(c)
+      let j = 0
+      while j < m && !c.failed {
+        fs.push(wcU32(c))
+        j = j + 1
+      }
+    } else {
+      if (flags & 3) != 0 { wcValType(c) }
+      const m = wcU32(c)
+      let j = 0
+      while j < m && !c.failed {
+        wcConstExpr(c, fs)
+        j = j + 1
+      }
+    }
+    markTaken(fs)
+    i = i + 1
+  }
+}
+
+function addRead(f: i32, t: i32) {
+  if indexOf(reads[f], t) < 0 { reads[f].push(t) }
+}
+
+// One function body: its calls, its `ref.func`s, its reads of a table.
+function readBody(c: WasmCursor, f: i32, end: i32) {
+  const nLocalGroups = wcU32(c)
+  let i = 0
+  while i < nLocalGroups && !c.failed {
+    wcU32(c)
+    wcValType(c)
+    i = i + 1
+  }
+  while c.pos < end && !c.failed {
+    const at = c.pos
+    const op0 = c.b[at] as i32
+    if op0 >= 0x06 && op0 <= 0x0a || op0 == 0x18 || op0 == 0x19 || op0 == 0x1f {
+      unmodelled = "an exception handler or throw"
+    }
+    if op0 == 0x23 {
+      const p = wcNew(c.b, at + 1, end)
+      const g = wcU32(p)
+      if g < fieldBase { addRead(f, g) }
+    } else if op0 == 0xfb {
+      const p = wcNew(c.b, at + 1, end)
+      const sub = wcU32(p)
+      if sub >= 2 && sub <= 4 {
+        const ty = wcU32(p)
+        const fld = wcU32(p)
+        if structTy >= 0 && classOf(ty) == classOf(structTy) {
+          addRead(f, fieldBase + fld)
+        }
+      }
+    } else if op0 == 0x11 || op0 == 0x13 || op0 == 0x14 || op0 == 0x15 {
+      const p = wcNew(c.b, at + 1, end)
+      const ty = wcU32(p)
+      if indexOf(indirectTypes[f], ty) < 0 { indirectTypes[f].push(ty) }
+    }
+    const op = wcOp(c)
+    if op == 0x10 || op == 0x12 {
+      if indexOf(callees[f], c.imm) < 0 { callees[f].push(c.imm) }
+    } else if op == 0xd2 {
+      if c.imm >= 0 && c.imm < addrTaken.length { addrTaken[c.imm] = true }
+    } else if op == 0x11 || op == 0x13 || op == 0x14 || op == 0x15 {
+      indirect[f] = true
+    }
+  }
+  c.pos = end
+}
+
+// One storage type into `shape`, its referenced type index (if any) into `refs`.
+function readStorage(c: WasmCursor, shape: string[], refs: i32[]) {
+  const t = wcByte(c)
+  if t == 0x63 || t == 0x64 {
+    const first = c.b[c.pos] as i32
+    if first >= 0x40 && first < 0x80 {
+      c.pos = c.pos + 1
+      shape.push("a" + toString(t) + "." + toString(first))
+    } else {
+      refs.push(wcU32(c))
+      shape.push("r" + toString(t))
+    }
+  } else {
+    shape.push("s" + toString(t))
+  }
+}
+
+// The type section: per type, its field count and a canonical class refined over the classes it
+// references, so two indices of one canonical type share a class. A type in a rec group of several
+// or with a declared supertype keeps a class of its own: in one group, distinct indices are distinct
+// types.
+function readTypes(c: WasmCursor) {
+  const n = wcU32(c)
+  const shapes: string[] = []
+  const refsOf: i32[][] = []
+  const alone: boolean[] = []
+  let g = 0
+  while g < n && !c.failed {
+    let m = 1
+    if (c.b[c.pos] as i32) == 0x4e { wcByte(c); m = wcU32(c) }
+    let k = 0
+    while k < m && !c.failed {
+      let supers = 0
+      const b0 = c.b[c.pos] as i32
+      if b0 == 0x50 || b0 == 0x4f {
+        wcByte(c)
+        supers = wcU32(c)
+        let q = 0
+        while q < supers { wcU32(c); q = q + 1 }
+      }
+      const shape: string[] = []
+      const refs: i32[] = []
+      const form = wcByte(c)
+      shape.push("f" + toString(form))
+      let nf = 0
+      if form == 0x60 {
+        const np = wcU32(c)
+        let q = 0
+        while q < np { readStorage(c, shape, refs); q = q + 1 }
+        shape.push("->")
+        const nr = wcU32(c)
+        q = 0
+        while q < nr { readStorage(c, shape, refs); q = q + 1 }
+      } else {
+        nf = if form == 0x5f { wcU32(c) } else { 1 }
+        let q = 0
+        while q < nf {
+          readStorage(c, shape, refs)
+          shape.push("m" + toString(wcByte(c)))
+          q = q + 1
+        }
+      }
+      shapes.push(shape.join(","))
+      refsOf.push(refs)
+      alone.push(m == 1 && supers == 0)
+      typeSupers.push(supers)
+      typeFieldKinds.push(fieldKinds(form, shape))
+      funcHasSuper.push(form == 0x60 && supers > 0)
+      typeFieldCount.push(nf)
+      k = k + 1
+    }
+    g = g + 1
+  }
+  // Partition refinement: a class is the shape plus its referenced types' classes.
+  let cls: i32[] = []
+  let i = 0
+  while i < shapes.length {
+    cls.push(i)
+    i = i + 1
+  }
+  let nCls = -1
+  let rounds = 0
+  while rounds < 64 {
+    const ids: Map<string, i32> = Map()
+    const next: i32[] = []
+    i = 0
+    while i < shapes.length {
+      let key = shapes[i]
+      if !alone[i] { key = "#" + toString(i) }
+      for r in refsOf[i] {
+        key = key + ";" + toString(if r < cls.length { cls[r] } else { r })
+      }
+      const known = ids[key] ?? -1
+      if known >= 0 { next.push(known) } else { ids[key] = i; next.push(i) }
+      i = i + 1
+    }
+    let distinct = 0
+    i = 0
+    while i < next.length {
+      if next[i] == i { distinct = distinct + 1 }
+      i = i + 1
+    }
+    cls = next
+    if distinct == nCls { break }
+    nCls = distinct
+    rounds = rounds + 1
+  }
+  if rounds >= 64 {
+    unmodelled = "type classes that did not settle in 64 rounds"
+  }
+  i = 0
+  while i < shapes.length {
+    if alone[i] && indexOf(refsOf[i], i) >= 0 {
+      unmodelled = "a self-referencing type in a group of its own"
+    }
+    i = i + 1
+  }
+  typeClass = cls
+}
+
+// A struct's fields as `r`/`s` from its shape tokens (each field is a storage token then `m`).
+function fieldKinds(form: i32, shape: string[]): string {
+  if form != 0x5f { return "" }
+  let out = ""
+  let k = 1
+  while k < shape.length {
+    const tok = shape[k]
+    if tok.length > 0 && tok.slice(0, 1) != "m" {
+      out = out + (if tok.slice(0, 1) == "s" { "s" } else { "r" })
+    }
+    k = k + 1
+  }
+  return out
+}
+
+function takesType(sites: i32[], t: i32): boolean {
+  for x in sites {
+    if classOf(x) == classOf(t) { return true }
+  }
+  return false
+}
+
+function classOf(t: i32): i32 {
+  if t >= 0 && t < typeClass.length { return typeClass[t] }
+  return -1 - t
+}
+
+// The struct's field kinds in layout order: `s` for a declared `i32`, `r` for anything else.
+function structFieldKinds(): string {
+  const src = readFile(STRUCT_SRC)
+  if src is IoError { return "" }
+  const text = decodeUtf8Lossy(src)
+  const head = "export type " + STRUCT_TYPE + " = {"
+  const at = text.indexOf(head)
+  if at < 0 { return "" }
+  const body = text.slice(at + head.length, text.indexOfFrom("}", at))
+  const names: string[] = []
+  const kinds: string[] = []
+  for part in body.split(",") {
+    const colon = part.indexOf(":")
+    if colon < 0 { continue }
+    names.push(part.slice(0, colon).trim())
+    kinds.push(
+      if part.slice(colon + 1, part.length).trim() == "i32" { "s" } else { "r" },
+    )
+  }
+  let out = ""
+  for nm in structFieldNames() { out = out + kinds[indexOf(names, nm)] }
+  return out
+}
+
+// The struct's field names in the order its record lays them out: ascending by name.
+function structFieldNames(): string[] {
+  const src = readFile(STRUCT_SRC)
+  if src is IoError { return [] }
+  const text = decodeUtf8Lossy(src)
+  const head = "export type " + STRUCT_TYPE + " = {"
+  const at = text.indexOf(head)
+  if at < 0 { return [] }
+  const close = text.indexOfFrom("}", at)
+  const body = text.slice(at + head.length, close)
+  const out: string[] = []
+  for part in body.split(",") {
+    const colon = part.indexOf(":")
+    if colon < 0 { continue }
+    const nm = part.slice(0, colon).trim()
+    if nm.length > 0 { out.push(nm) }
+  }
+  out.sort((a, b) => a < b)
+  return out
+}
+
+function fnByBase(names: string[]): i32[] {
+  const out: i32[] = []
+  let f = 0
+  while f < fnNames.length {
+    if indexOf(names, baseName(fnNames[f])) >= 0 { out.push(f) }
+    f = f + 1
+  }
+  return out
+}
+
+// The functions reachable from `roots`, not entering any function `stop` marks (a root is
+// always entered). An indirect call reaches every address-taken function.
+function reach(roots: i32[], stop: boolean[]): boolean[] {
+  const seen = filledBool(fnNames.length)
+  const work: i32[] = []
+  for r in roots {
+    if !seen[r] { seen[r] = true; work.push(r) }
+  }
+  const taken: i32[] = []
+  let f = 0
+  while f < addrTaken.length {
+    if addrTaken[f] { taken.push(f) }
+    f = f + 1
+  }
+  while work.length > 0 {
+    const g = work.pop()
+    for h in callees[g] {
+      if !seen[h] && !stop[h] { seen[h] = true; work.push(h) }
+    }
+    if indirect[g] {
+      for h in taken {
+        if !seen[h] && !stop[h] && takesType(indirectTypes[g], fnType[h]) {
+          seen[h] = true
+          work.push(h)
+        }
+      }
+    }
+  }
+  return seen
+}
+
+function filledBool(n: i32): boolean[] {
+  const out: boolean[] = []
+  let i = 0
+  while i < n { out.push(false); i = i + 1 }
+  return out
+}
+
+function readSet(fs: boolean[]): boolean[] {
+  const out = filledBool(tableNames.length)
+  let f = 0
+  while f < fs.length {
+    if fs[f] {
+      for t in reads[f] { out[t] = true }
+    }
+    f = f + 1
+  }
+  return out
+}
+
+function main(argv: string[]): i32 {
+  if argv.length < 1 { return die(USAGE) }
+  let tsvOut = ""
+  let ai = 1
+  while ai < argv.length {
+    if argv[ai] == "--why" { whyOn = true }
+    if argv[ai] == "--holds" { holdsOn = true }
+    if argv[ai] == "--trace" && ai + 1 < argv.length {
+      traceFn = argv[ai + 1]
+      ai = ai + 1
+    }
+    if argv[ai] == "--sizes" && ai + 1 < argv.length {
+      sizesPath = argv[ai + 1]; ai = ai + 1
+    }
+    if argv[ai] == "--path" && ai + 2 < argv.length {
+      pathEntry = argv[ai + 1]; pathTable = argv[ai + 2]; ai = ai + 2
+    }
+    if argv[ai] == "--tsv" && ai + 1 < argv.length {
+      tsvOut = argv[ai + 1]; ai = ai + 1
+    }
+    ai = ai + 1
+  }
+  const bytes = readFile(argv[0])
+  if bytes is IoError { return die("cannot read " + argv[0]) }
+  const b = bytes
+  const c = wcNew(b, 0, b.length)
+  wcPreamble(c)
+  const ids: i32[] = []
+  const starts: i32[] = []
+  const ends: i32[] = []
+  while c.pos < b.length && !c.failed {
+    const id = wcByte(c)
+    const sz = wcU32(c)
+    ids.push(id)
+    starts.push(c.pos)
+    ends.push(c.pos + sz)
+    c.pos = c.pos + sz
+  }
+  if c.failed { return die("not a wasm module: " + argv[0]) }
+  let nDefFns = 0
+  let i = 0
+  while i < ids.length {
+    const s = wcNew(b, starts[i], ends[i])
+    if ids[i] == 1 { readTypes(s) }
+    if ids[i] == 2 { readImports(s) }
+    if ids[i] == 3 {
+      nDefFns = wcU32(s)
+      let j = 0
+      while j < nDefFns && !s.failed { defFnTypes.push(wcU32(s)); j = j + 1 }
+    }
+    if ids[i] == 6 { readGlobals(s) }
+    if ids[i] == 7 { readExports(s) }
+    i = i + 1
+  }
+  const nFns = nFnImports + nDefFns
+  fnNames = []
+  addrTaken = filledBool(nFns)
+  i = 0
+  while i < nFns {
+    fnNames.push("#" + toString(i))
+    callees.push([])
+    reads.push([])
+    indirect.push(false)
+    indirectTypes.push([])
+    fnType.push(
+      if i >= nFnImports && i - nFnImports < defFnTypes.length { defFnTypes[i - nFnImports] } else { -1 },
+    )
+    i = i + 1
+  }
+  glNames = []
+  i = 0
+  while i < globalHeap.length { glNames.push(""); i = i + 1 }
+  // Re-read globals and elements for address-taken functions now that the arrays exist.
+  i = 0
+  while i < ids.length {
+    const s = wcNew(b, starts[i], ends[i])
+    if ids[i] == 6 {
+      globalHeap = globalHeap.slice(0, nGlImports); readGlobals(s)
+    }
+    if ids[i] == 9 { readElems(s) }
+    if ids[i] == 0 {
+      const nm = readName(s)
+      if nm == "name" { readNameSection(s, ends[i]) }
+    }
+    i = i + 1
+  }
+  // Tables: every named user global, then the struct's fields.
+  tableNames = []
+  i = 0
+  while i < glNames.length {
+    tableNames.push(
+      if glNames[i].length > 0 { glNames[i] } else { "#g" + toString(i) },
+    )
+    i = i + 1
+  }
+  fieldBase = tableNames.length
+  i = 0
+  while i < glNames.length {
+    if baseName(glNames[i]) == STRUCT_TABLE { structTy = globalHeap[i] }
+    i = i + 1
+  }
+  for fld in structFieldNames() { tableNames.push(STRUCT_TABLE + "." + fld) }
+  i = 0
+  while i < ids.length {
+    if ids[i] == 10 {
+      const s = wcNew(b, starts[i], ends[i])
+      const n = wcU32(s)
+      let f = 0
+      while f < n && !s.failed {
+        const sz = wcU32(s)
+        const stop = s.pos + sz
+        bodyStart.push(s.pos)
+        bodyEnd.push(stop)
+        readBody(s, nFnImports + f, stop)
+        f = f + 1
+      }
+      if s.failed { return die("cannot decode the code section") }
+    }
+    i = i + 1
+  }
+  // Phase functions, and the stop set: no phase's closure runs through another phase's entry.
+  const phaseRoots: i32[][] = []
+  const isPhaseFn = filledBool(nFns)
+  for names in PHASE_FNS {
+    for nm in names {
+      if fnByBase([nm]).length == 0 {
+        return die("no function is named " + nm + ": update PHASE_FNS")
+      }
+    }
+    const fs = fnByBase(names)
+    phaseRoots.push(fs)
+    for f in fs { isPhaseFn[f] = true }
+  }
+  for nm in CONTAINERS {
+    if fnByBase([nm]).length == 0 {
+      return die("no function is named " + nm + ": update CONTAINERS")
+    }
+  }
+  const containerFns = fnByBase(CONTAINERS)
+  for f in containerFns { isPhaseFn[f] = true }
+  // The struct's fields as the seed lays them out, and the narrowing's premise: every type an
+  // indirect call names, and every address-taken function's, is its own canonical rec group.
+  if (
+    structTy < 0
+    || structTy >= typeFieldCount.length
+    || typeFieldCount[structTy] != tableNames.length - fieldBase
+  ) {
+    return die(
+      "the fields of \{STRUCT_TYPE} read from \{STRUCT_SRC} do not match its struct type",
+    )
+  }
+  if unmodelled.length > 0 {
+    return die(
+      "the seed contains " + unmodelled + ", which the walk does not model",
+    )
+  }
+  if typeSupers[structTy] > 0 {
+    return die("the struct type of " + STRUCT_TABLE + " declares a supertype")
+  }
+  // Each field's kind, scalar or reference, as declared and as laid out.
+  const declared = structFieldKinds()
+  if declared != typeFieldKinds[structTy] {
+    return die(
+      "the fields of \{STRUCT_TYPE} as declared (\{declared}) and as laid out (\{typeFieldKinds[structTy]}) differ",
+    )
+  }
+  // Narrowing an indirect call by class is exact only while no function type has a declared
+  // supertype: a call to a type also accepts its subtypes.
+  for hs in funcHasSuper {
+    if hs {
+      return die(
+        "a function type declares a supertype: narrow indirect calls by subtype too",
+      )
+    }
+  }
+  resetStop = filledBool(nFns)
+  // The per-compile reset is the release itself, so no closure enters it; a reset called
+  // anywhere else is an ordinary function and its reads are uses.
+  let nResets = 0
+  let rf = 0
+  while rf < nFns {
+    const bn = baseName(fnNames[rf])
+    if bn == "pipelineReset" {
+      isPhaseFn[rf] = true; resetStop[rf] = true; nResets = nResets + 1
+    }
+    rf = rf + 1
+  }
+  print("reset functions excluded: " + toString(nResets))
+  const phaseReads: boolean[][] = []
+  let p = 0
+  while p < PHASES.length {
+    phaseReads.push(readSet(reach(phaseRoots[p], resetStop)))
+    p = p + 1
+  }
+  // The query surface: every export that is not a compile entry.
+  const queryRoots: i32[] = []
+  i = 0
+  while i < exportNames.length {
+    if indexOf(ENTRIES, exportNames[i]) < 0 { queryRoots.push(exportFns[i]) }
+    i = i + 1
+  }
+  const queryReads = readSet(reach(queryRoots, resetStop))
+  print("query surface reads " + toString(countTrue(queryReads)) + " tables")
+  if whyOn {
+    let h = 0
+    while h < nFns {
+      if addrTaken[h] {
+        print(
+          "taken "
+            + fnNames[h]
+            + " reads "
+            + toString(countTrue(readSet(reach([h], resetStop)))),
+        )
+      }
+      if indirect[h] { print("indirect caller " + fnNames[h]) }
+      h = h + 1
+    }
+  }
+  if pathTable.length > 0 {
+    // Breadth-first from compileSrc, outside every phase, to the first reader of the table.
+    let tix = -1
+    let k = 0
+    while k < tableNames.length {
+      if baseName(tableNames[k]) == pathTable { tix = k }
+      k = k + 1
+    }
+    const parent: i32[] = []
+    k = 0
+    while k < nFns { parent.push(-2); k = k + 1 }
+    const q: i32[] = []
+    k = 0
+    while k < nFns {
+      if baseName(fnNames[k]) == pathEntry && q.length == 0 {
+        q.push(k); parent[k] = -1
+      }
+      k = k + 1
+    }
+    let head = 0
+    let found = -1
+    while head < q.length && found < 0 {
+      const g = q[head]
+      head = head + 1
+      if indexOf(reads[g], tix) >= 0 { found = g }
+      for h in callees[g] {
+        if parent[h] == -2 && !resetStop[h] { parent[h] = g; q.push(h) }
+      }
+    }
+    const chain: string[] = []
+    let x = found
+    while x >= 0 { chain.push(baseName(fnNames[x])); x = parent[x] }
+    print("path to " + pathTable + ": " + chain.join(" <- "))
+  }
+  if whyOn {
+    let k = 0
+    while k < exportNames.length {
+      const one = readSet(reach([exportFns[k]], resetStop))
+      print("export " + exportNames[k] + " reads " + toString(countTrue(one)))
+      k = k + 1
+    }
+  }
+  // Per entry, walked in instruction order: a read is charged to the last phase called before it.
+  phaseIdxOf = []
+  let k0 = 0
+  while k0 < nFns { phaseIdxOf.push(-1); k0 = k0 + 1 }
+  let pq = 0
+  while pq < PHASES.length {
+    for f in phaseRoots[pq] { phaseIdxOf[f] = pq }
+    pq = pq + 1
+  }
+  phaseReadList = []
+  pq = 0
+  while pq < PHASES.length {
+    const lst: i32[] = []
+    let t0 = 0
+    while t0 < tableNames.length {
+      if phaseReads[pq][t0] { lst.push(t0) }
+      t0 = t0 + 1
+    }
+    phaseReadList.push(lst)
+    pq = pq + 1
+  }
+  stopFn = resetStop
+  markReachesPhase(nFns)
+  if takenReachList.length > 0 {
+    return die(
+      "an address-taken function reaches a phase: walk indirect calls in driver code",
+    )
+  }
+  const header = ["table"]
+  for e in ENTRIES { header.push(e) }
+  header.push("query")
+  const lines = [header.join("\t")]
+  const perEntryLast: i32[][] = []
+  for e in ENTRIES {
+    last = []
+    let t1 = 0
+    while t1 < tableNames.length { last.push(-1); t1 = t1 + 1 }
+    pending = []
+    let lv = 0
+    while lv <= END { pending.push([]); lv = lv + 1 }
+    memoKey = []
+    memoOut = []
+    provisional = Map()
+    reentered = Map()
+    let k = 0
+    while k < exportNames.length {
+      if exportNames[k] == e { walkFn(b, exportFns[k], 0) }
+      k = k + 1
+    }
+    if whyOn && e == "compileSrc" {
+      let lvx = 0
+      while lvx <= END {
+        const seenNm: string[] = []
+        for g in pending[lvx] {
+          const nm = baseName(fnNames[g])
+          if indexOf(seenNm, nm) >= 0 { continue }
+          seenNm.push(nm)
+          const n = countTrue(readSet(reach([g], stopFn)))
+          if n > 500 {
+            print("pending@\{phaseName(lvx)} \{nm} reads \{toString(n)}")
+          }
+        }
+        lvx = lvx + 1
+      }
+    }
+    // Phase-free callees: their whole closure reads at the level they were called at.
+    lv = 0
+    while lv <= END {
+      if pending[lv].length > 0 {
+        const rs = readSet(reach(pending[lv], stopFn))
+        let t2 = 0
+        while t2 < tableNames.length {
+          if rs[t2] { rec(t2, lv) }
+          t2 = t2 + 1
+        }
+      }
+      lv = lv + 1
+    }
+    perEntryLast.push(last)
+  }
+  let t = 0
+  while t < tableNames.length {
+    const row = [tableNames[t]]
+    for l in perEntryLast { row.push(phaseName(l[t])) }
+    row.push(if queryReads[t] { "yes" } else { "" })
+    lines.push(row.join("\t"))
+    t = t + 1
+  }
+  // Summary: per entry, how many tables end at each phase.
+  print(
+    "tables \{toString(tableNames.length)}, functions \{toString(nFns)}, address-taken \{toString(countTrue(addrTaken))}, indirect callers \{toString(countTrue(indirect))}",
+  )
+  let e = 0
+  while e < ENTRIES.length {
+    const counts: string[] = []
+    let q = -1
+    while q < PHASES.length {
+      counts.push(phaseName(q) + " " + toString(countEq(perEntryLast[e], q)))
+      q = q + 1
+    }
+    counts.push("end " + toString(countEq(perEntryLast[e], END)))
+    print(ENTRIES[e] + ": " + counts.join(", "))
+    e = e + 1
+  }
+  if holdsOn {
+    printHolds(perEntryLast[indexOf(ENTRIES, HOLDS_ENTRY)], phaseRoots)
+  }
+  if tsvOut.length > 0 {
+    if writeTextFile(tsvOut, lines.join("\n") + "\n") is IoError {
+      return die("cannot write " + tsvOut)
+    }
+  }
+  return 0
+}
+
+function isContainer(f: i32): boolean {
+  return indexOf(CONTAINERS, baseName(fnNames[f])) >= 0
+}
+
+function rec(t: i32, cur: i32) {
+  if cur > last[t] { last[t] = cur }
+}
+
+// Whether a function's calls reach a phase entry, outside the stop set's resets.
+function markReachesPhase(nFns: i32) {
+  reachesPhase = filledBool(nFns)
+  takenReachList = []
+  let changed = true
+  while changed {
+    changed = false
+    let f = 0
+    while f < nFns {
+      if (
+        !reachesPhase[f]
+        && phaseIdxOf[f] < 0
+        && (!stopFn[f] || isContainer(f))
+      ) {
+        let r = false
+        for h0 in takenReachList {
+          if takesType(indirectTypes[f], fnType[h0]) { r = true }
+        }
+        for h in callees[f] {
+          if phaseIdxOf[h] >= 0 || reachesPhase[h] { r = true }
+        }
+        if r { reachesPhase[f] = true; changed = true }
+      }
+      f = f + 1
+    }
+    let g = 0
+    while g < nFns {
+      if (
+        addrTaken[g]
+        && (reachesPhase[g] || phaseIdxOf[g] >= 0)
+        && indexOf(takenReachList, g) < 0
+      ) {
+        takenReachList.push(g)
+      }
+      g = g + 1
+    }
+  }
+}
+
+// Walks `f` from phase level `cur`; returns the level it leaves at. A cycle back to the same
+// function and level is solved by repeating the walk until its exit level holds.
+function walkFn(b: u8[], f: i32, cur: i32): i32 {
+  const key = f * 128 + cur + 1
+  const mi = indexOf(memoKey, key)
+  if mi >= 0 { return memoOut[mi] }
+  const open = provisional[key] ?? NONE
+  if open != NONE {
+    // A cycle back to the same function at the same level: its provisional exit level, which the
+    // outer walk re-runs until it holds.
+    reentered[key] = true
+    return open
+  }
+  const d = f - nFnImports
+  let out = cur
+  provisional[key] = cur
+  let round = 0
+  const memoMark = memoKey.length
+  while round < 16 {
+    reentered[key] = false
+    if d >= 0 && d < bodyStart.length {
+      out = walkRange(b, f, bodyStart[d], bodyEnd[d], cur)
+    }
+    if !(reentered[key] ?? false) || out == provisional[key] { break }
+    // A higher provisional level invalidates what this round memoized beneath it.
+    provisional[key] = out
+    memoKey = memoKey.slice(0, memoMark)
+    memoOut = memoOut.slice(0, memoMark)
+    round = round + 1
+  }
+  if round >= 16 {
+    die(
+      "a recursive cycle at "
+        + baseName(fnNames[f])
+        + " did not settle in 16 rounds",
+    )
+  }
+  provisional[key] = NONE
+  memoKey.push(key)
+  memoOut.push(out)
+  return out
+}
+
+// The level a function body leaves at, walking its instructions once in order with a stack of
+// open constructs. Code after `return`, `unreachable` or an unconditional branch is dead until its
+// construct ends (validation makes it unreachable); a branch's level reaches every enclosing
+// construct; an `if`'s arms join at its end; a loop whose level rose is walked again from the
+// higher level. A `pipelineReset` call starts a fresh compile on the path that makes it.
+function walkRange(b: u8[], f: i32, start: i32, end: i32, cur0: i32): i32 {
+  const c = wcNew(b, start, end)
+  const nLocalGroups = wcU32(c)
+  let i = 0
+  while i < nLocalGroups && !c.failed {
+    wcU32(c)
+    wcValType(c)
+    i = i + 1
+  }
+  const kind: i32[] = [3]
+  const entry: i32[] = [cur0]
+  const out: i32[] = [NONE]
+  const bodyAt: i32[] = [c.pos]
+  const rewalked: boolean[] = [false]
+  const sawElse: boolean[] = [false]
+  const deadIn: boolean[] = [false]
+  let cur = cur0
+  let dead = false
+  while c.pos < end && !c.failed {
+    const at = c.pos
+    const op0 = b[at] as i32
+    if !dead { recReadAt(b, at, end, cur) }
+    if op0 == 0x02 || op0 == 0x03 || op0 == 0x04 || op0 == 0x06 || op0 == 0x1f {
+      wcOp(c)
+      kind.push(if op0 == 0x03 { 1 } else if op0 == 0x04 { 2 } else { 0 })
+      entry.push(cur)
+      out.push(NONE)
+      bodyAt.push(c.pos)
+      rewalked.push(false)
+      sawElse.push(false)
+      deadIn.push(dead)
+      continue
+    }
+    const top = kind.length - 1
+    if op0 == 0x05 || op0 == 0x07 || op0 == 0x19 {
+      // `else`, `catch`, `catch_all`: the next arm starts where the construct did, or for a
+      // handler at any level the body reached.
+      wcOp(c)
+      if !dead && cur > out[top] { out[top] = cur }
+      cur = if op0 == 0x05 { entry[top] } else { maxOf(entry[top], out[top]) }
+      dead = deadIn[top]
+      sawElse[top] = true
+      continue
+    }
+    if op0 == 0x0b {
+      wcOp(c)
+      let o = out[top]
+      if !dead && cur > o { o = cur }
+      if kind[top] == 2 && !sawElse[top] && !deadIn[top] && entry[top] > o {
+        o = entry[top]
+      }
+      if top == 0 { return if o == NONE { cur0 } else { o } }
+      if kind[top] == 1 && !rewalked[top] && o > entry[top] {
+        rewalked[top] = true
+        entry[top] = o
+        out[top] = NONE
+        cur = o
+        dead = deadIn[top]
+        c.pos = bodyAt[top]
+        continue
+      }
+      kind.pop()
+      entry.pop()
+      out.pop()
+      bodyAt.pop()
+      rewalked.pop()
+      sawElse.pop()
+      deadIn.pop()
+      if o == NONE { dead = true } else { cur = o; dead = false }
+      continue
+    }
+    const op = wcOp(c)
+    if dead { continue }
+    if (
+      op == 0x0c
+      || op == 0x0d
+      || op == 0x0e
+      || op == 0xd5
+      || op == 0xd6
+      || op == 0xfb0018
+      || op == 0xfb0019
+    ) {
+      // A branch: its target is some enclosing construct, so its level reaches each of them.
+      let k = 0
+      while k < out.length {
+        if cur > out[k] { out[k] = cur }
+        k = k + 1
+      }
+      if op == 0x0c || op == 0x0e { dead = true }
+      continue
+    }
+    if op == 0x10 || op == 0x12 {
+      const g = c.imm
+      if traceFn.length > 0 && baseName(fnNames[f]) == traceFn {
+        print(
+          "trace \{traceFn} level \{phaseName(cur)} calls \{baseName(fnNames[g])}",
+        )
+      }
+      if phaseIdxOf[g] >= 0 {
+        const lv = maxOf(cur, phaseIdxOf[g])
+        for t in phaseReadList[phaseIdxOf[g]] { rec(t, lv) }
+        cur = lv
+      } else if baseName(fnNames[g]) == "pipelineReset" {
+        // The full reset starts a fresh compile for the code after it on this path; a construct
+        // that resets on only one of its paths joins back to the higher level at its end.
+        cur = 0
+      } else if reachesPhase[g] {
+        const ci = indexOf(CONTAINERS, baseName(fnNames[g]))
+        if ci >= 0 && CONTAINER_LEVEL[ci] > cur { cur = CONTAINER_LEVEL[ci] }
+        cur = walkFn(b, g, cur)
+      } else {
+        pending[maxOf(cur, 0)].push(g)
+      }
+    } else if op == 0x11 || op == 0x13 || op == 0x14 || op == 0x15 {
+      const ity = wcU32(wcNew(b, at + 1, end))
+      let h = 0
+      while h < addrTaken.length {
+        if addrTaken[h] && classOf(fnType[h]) == classOf(ity) {
+          pending[maxOf(cur, 0)].push(h)
+        }
+        h = h + 1
+      }
+    }
+    if (
+      op == 0x0f
+      || op == 0x12
+      || op == 0x13
+      || op == 0x15
+      || op == 0x00
+      || op == 0x08
+      || op == 0x09
+      || op == 0x0a
+    ) {
+      // `return`, a tail call, `unreachable`, a throw: the body leaves here at this level.
+      if cur > out[0] { out[0] = cur }
+      dead = true
+    }
+  }
+  return cur
+}
+
+const NONE = -99
+
+function maxOf(a: i32, b: i32): i32 { return if a > b { a } else { b } }
+
+// The read at `at`, if it is one: a `global.get` of a table, or a `struct.get` of a field of `P`.
+function recReadAt(b: u8[], at: i32, end: i32, cur: i32) {
+  const op0 = b[at] as i32
+  if op0 == 0x23 {
+    const g = wcU32(wcNew(b, at + 1, end))
+    if g < fieldBase { rec(g, cur) }
+  } else if op0 == 0xfb {
+    const p = wcNew(b, at + 1, end)
+    const sub = wcU32(p)
+    if sub >= 2 && sub <= 4 {
+      const ty = wcU32(p)
+      const fld = wcU32(p)
+      if structTy >= 0 && classOf(ty) == classOf(structTy) {
+        rec(fieldBase + fld, cur)
+      }
+    }
+  }
+  return 0
+}
+
+// The shortest call path from a phase's entries to a function that reads table `t`, outside every
+// other phase, reader first; empty when only the driver code between phases reads it.
+function holdPath(roots: i32[], t: i32): i32[] {
+  const parent: i32[] = []
+  let k = 0
+  while k < fnNames.length { parent.push(-2); k = k + 1 }
+  const q: i32[] = []
+  for r in roots { q.push(r); parent[r] = -1 }
+  let head = 0
+  while head < q.length {
+    const g = q[head]
+    head = head + 1
+    if indexOf(reads[g], t) >= 0 {
+      const chain: i32[] = []
+      let x = g
+      while x >= 0 { chain.push(x); x = parent[x] }
+      return chain
+    }
+    for h in callees[g] {
+      if parent[h] == -2 && !stopFn[h] { parent[h] = g; q.push(h) }
+    }
+    if indirect[g] {
+      let h = 0
+      while h < addrTaken.length {
+        if (
+          addrTaken[h]
+          && parent[h] == -2
+          && !stopFn[h]
+          && takesType(indirectTypes[g], fnType[h])
+        ) {
+          parent[h] = g
+          q.push(h)
+        }
+        h = h + 1
+      }
+    }
+  }
+  return []
+}
+
+// `--holds`: each table the native path keeps to `buildCodePayload` or later, grouped by its cut,
+// the first call out of the holding phase on the shortest path to a reader; with `--sizes`
+// (a `name<TAB>bytes` file, from a heap walk), each cut's bytes, largest first.
+function printHolds(lastOf: i32[], phaseRoots: i32[][]) {
+  const sizeNames: string[] = []
+  const sizeBytes: i32[] = []
+  if sizesPath.length > 0 {
+    const raw = readFile(sizesPath)
+    if raw is IoError { print("cannot read " + sizesPath); return 0 }
+    for line in decodeUtf8Lossy(raw).split("\n") {
+      const tab = line.indexOf("\t")
+      if tab < 0 { continue }
+      sizeNames.push(line.slice(0, tab))
+      sizeBytes.push(parseI32(line.slice(tab + 1, line.length)) ?? 0)
+    }
+  }
+  const payload = indexOf(PHASES, "payload")
+  const cuts: string[] = []
+  const cutBytes: i32[] = []
+  const cutTables: i32[] = []
+  const cutTop: string[] = []
+  const cutTopBytes: i32[] = []
+  let t = 0
+  while t < tableNames.length {
+    if lastOf[t] >= payload {
+      const chain = holdPath(phaseRoots[payload], t)
+      const cut = if chain.length >= 2 { baseName(fnNames[chain[chain.length - 2]]) } else if chain.length == 1 { "(the phase entry itself)" } else { "(driver code)" }
+      const si = indexOf(sizeNames, tableNames[t])
+      const by = if si >= 0 { sizeBytes[si] } else { 0 }
+      let ci = indexOf(cuts, cut)
+      if ci < 0 {
+        cuts.push(cut)
+        cutBytes.push(0)
+        cutTables.push(0)
+        cutTop.push("")
+        cutTopBytes.push(-1)
+        ci = cuts.length - 1
+      }
+      if by >= 1048576 && cut == "(driver code)" {
+        print(
+          "held-by-driver \{baseName(tableNames[t])} \{toString(by / 1048576)} MiB",
+        )
+      }
+      cutBytes[ci] = cutBytes[ci] + by
+      cutTables[ci] = cutTables[ci] + 1
+      if by > cutTopBytes[ci] {
+        cutTopBytes[ci] = by
+        const names: string[] = []
+        for f in chain { names.push(baseName(fnNames[f])) }
+        cutTop[ci] = baseName(tableNames[t]) + ": " + names.join(" <- ")
+      }
+    }
+    t = t + 1
+  }
+  const order: i32[] = []
+  let i = 0
+  while i < cuts.length { order.push(i); i = i + 1 }
+  order.sort(
+    (a, b) => cutBytes[a] > cutBytes[b]
+      || cutBytes[a] == cutBytes[b] && cutTables[a] > cutTables[b],
+  )
+  for k in order {
+    print(
+      "hold \{cuts[k]}\t\{toString(cutTables[k])} tables\t\{toString(cutBytes[k] / 1048576)} MiB\tlargest \{cutTop[k]}",
+    )
+  }
+  return 0
+}
+
+function phaseName(l: i32): string {
+  if l == END { return "end" }
+  if l < 0 { return "unread" }
+  return PHASES[l]
+}
+
+function countTrue(xs: boolean[]): i32 {
+  let n = 0
+  for x in xs {
+    if x { n = n + 1 }
+  }
+  return n
+}
+
+function countEq(xs: i32[], v: i32): i32 {
+  let n = 0
+  for x in xs {
+    if x == v { n = n + 1 }
+  }
+  return n
+}
+
+const args = programArgs()
+if args is Utf8Error {
+  exit(die("argv is not UTF-8"))
+} else {
+  exit(main(args))
+}

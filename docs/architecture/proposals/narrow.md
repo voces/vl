@@ -14,7 +14,9 @@ no path.
 A narrowing and a coverage or reachability verdict that disagree about one place at one node: a
 `match` or `if` chain the facts leave at `never` refused as falling through, or passed as total
 while a member falls through; an arm the facts make unreachable left unwarned; a fact the emitter
-holds where the checker dropped it; a test spelling that narrows on one side or one place kind only.
+holds where the checker dropped it; a test spelling that narrows on one side or one place kind only;
+a null-handling finding that disagrees with the type the checker gives the same read, through an
+exemption that silences a dead operator or a finding that fires where the read is not dead.
 
 ## Interface
 
@@ -29,6 +31,15 @@ holds where the checker dropped it; a test spelling that narrows on one side or 
   `compiler/check_narrow_flow.vl:letUnionWriteNarrows`). For a binding
   [`reach-writes`](reach-writes.md) re-points, the fact is that page's join of the reaching writes;
   `narrow` does not compute it.
+  The non-empty list fact ([narrowing.md §N3.5](../../spec/narrowing.md#n3-5)) has a write
+  producer too: a `k.push(…)` statement that pushes a value, noted by the built-in push's check
+  (`compiler/check_narrow_ends.vl:nePushSeen`) and opened by the statement walks of a block and a
+  function body (`compiler/check_narrow_ends.vl:nePushStmt`) once the push's own call has ended
+  the earlier facts. Each walk opens with `compiler/check_narrow_ends.vl:neWalkOpen` and releases
+  what it opened with `neLeave` at its end, so a push in a branch, a loop body or a function value
+  proves nothing after it, and no fact reaches a re-check of the same body. It is a second row
+  kind in the `.length` test's store (`neKeys`), not yet a row of the one fact store; the module's
+  own statement walk is not hooked, since it does not check statements in source order.
 - **Producer (region and join):** the check walk installs a side where it dominates
   (`compiler/check_statements.vl:checkIfHead`, `compiler/check_statements.vl:checkWhileStmtNode`,
   `compiler/check_operators.vl:checkLogicalBinNode`, and after an arm that ends its path,
@@ -45,11 +56,21 @@ holds where the checker dropped it; a test spelling that narrows on one side or 
   (`compiler/check_match.vl:checkMatchTypeArms`, `compiler/check_match.vl:checkMatchLitUnionArms`,
   `compiler/check_match.vl:checkMatchIntArms`, `compiler/check_match.vl:checkMatchStrArms`);
   return totality (`compiler/check_node_rules.vl:checkTrailingChainTotal`); the first `pop()`
-  (`compiler/check_member_call.vl:memberCallArrayTy`). The emitter has one reader,
+  (`compiler/check_member_call.vl:memberCallArrayTy`); the dead-`??` reason
+  (`compiler/check_coal.vl:coalNonNullWhy`). The emitter has one reader,
   `compiler/emit_elab.vl:readNarrowedStoreAt` (wrapped by
   `compiler/emit_capture_frames.vl:readNarrowedTyAt`), and the proven last link of a chain
   (`compiler/wasmEmit.vl:ifLinkExhausts`). At an instance, a decided test is this page's fact under
   [`inst`](../inst/README.md)'s substitution.
+- **Readers (null-handling findings):** `dead-coalesce-default`, `dead-coalesce-left` and
+  `dead-optional-chain` read the operand's type at the read, narrowing included, and none exempts a
+  narrowed place (`compiler/check_operators.vl:checkCoalesceBinNode`,
+  `compiler/check_access.vl:optReadNullOnly`). The two null-only findings report only in the
+  program's own text (`compiler/check_elab_cap.vl:ownTextChecked`); `dead-coalesce-default` is
+  silenced in an instance by its open-type and gradual-read exemptions and by trial rollback. A
+  `??` or `?.` over a null hole nothing filled is judged at the program's end
+  (`compiler/check_relate_core.vl:judgeOptHoleHints`, over the `chPend*` and `opPend*` rows). A
+  `??` whose left is a `?.` chain that drew `dead-optional-chain` reports once.
 - Not here: the kill ([`effects`](../effects.md)), the reach of a write
   ([`reach-writes`](reach-writes.md)), the arms an `is` admits ([`is-width`](is-width.md)), the type
   operator of a join ([`value-join`](value-join.md)).
@@ -65,7 +86,9 @@ side only today, becomes the hop rule every atom applies on both sides.
 the row overlay. The target moves a name's narrowed type into the row, so the store is one. Stores
 keyed by spelling are deleted for `placeOf`: the `.length` store
 (`compiler/check_narrow_ends.vl:neEnter`, `compiler/check_narrow_ends.vl:neKill`,
-`compiler/check_narrow_ends.vl:neAssigned`), whose facts become rows retired by
+`compiler/check_narrow_ends.vl:neAssigned`) and the push producer
+(`compiler/check_narrow_ends.vl:nePushSeen`, `compiler/check_narrow_ends.vl:nePushStmt`), whose
+facts become rows of the one store retired by
 `compiler/check_narrow_flow.vl:callMayWrite` like any fact, a `pop()` being a write; and the
 pre-subtraction bank below.
 
@@ -114,6 +137,9 @@ checker of its own. Its acceptance set is the else-less chain spellings the resi
 [S7.2](../../spec/statements.md#s7-2), [S7.3](../../spec/statements.md#s7-3),
 [S7.5](../../spec/statements.md#s7-5), [S7.6](../../spec/statements.md#s7-6),
 [S7.7](../../spec/statements.md#s7-7), [S8.2](../../spec/statements.md#s8-2).
+
+Gap: the failing side of a null test does not narrow to `null`, so the null-only findings are
+silent there; the one test rule (side as a parameter) closes it.
 
 ## Open questions
 

@@ -15,7 +15,7 @@ surface (D5).
 ## Verified facts (the ground this stands on)
 
 **The two-primitive intrinsic floor is IMPLEMENTED (Slice 0 / B6b's
-"Prerequisite intrinsics" — landed).** `docs/guide/collections-design.md` §LS.2
+"Prerequisite intrinsics" — landed).** `docs/internals/collections-design.md` §LS.2
 derives it: a pure-VL `List` stands on exactly (1) dynamic-length array
 allocation (`__array_new__<T>(length, fill)` / `__array_new_default__<T>(length)`
 → `array.new`/`array.new_default`) and (2) bulk `__array_copy__` →
@@ -113,11 +113,12 @@ vs try/catch over the now-standardized wasm exception-handling proposal
 (`exnref`), and how any of them composes with the future async/await (B12)
 and streams — deserves its own deep-dive BEFORE std grows fallible APIs
 (`std:fs`, parsing). Now DRAFTED (pending owner review) in
-`docs/error-handling-design.md`: errors-as-values via unions (`T | null` /
+`docs/internals/error-handling-design.md`: errors-as-values via unions (`T | null` /
 `T | E` with a structural `IoError` alias), no catchable throw in v1, `exnref`
 reserved for a possible async era, Go multi-value returns ruled out, union-`as`
 propagation chartered as follow-up, and fallible std sequenced after the R3b/R7
-rep family. That doc also resolves OD2: `__trap__` grows an optional message\n(`__trap__(msg)`); no new `panic` name (intrinsics stay dunder-only).
+rep family. That doc also resolves OD2: `__trap__` grows an optional message\n(`__trap__(msg)`); no new intrinsic `panic` name (intrinsics stay dunder-only); the std
+wrapper over it is `std:panic`'s `panic(msg)` (D18528).
 Until it lands, std surfaces only total functions + `__trap__` aborts,
 so nothing here pre-commits the answer.
 
@@ -284,7 +285,7 @@ the rename walker is the riskiest code in the module bridge — land it alone.
    is the v1 spelling, kept because this list records what each slice shipped. ~~f64→string (shortest
    round-trip, Ryu-class) explicitly DEFERRED — `print` keeps covering floats.~~
    **THAT DEFERRAL IS SPENT (2026-09-01).** `toStr` has an f64 arm and `parseF64`
-   is beside it, landed as serde stage 0 (`docs/serde-design.md`
+   is beside it, landed as serde stage 0 (`docs/internals/serde-design.md`
    §Recommendation) — shortest round-trip in ECMA-262 `Number::toString` style,
    and correctly rounded coming back. Not Ryū: Burger–Dybvig over exact big
    integers, because a table-free correctness argument outweighs the speed for a
@@ -432,8 +433,8 @@ Dependencies: 0 and 1 independent; 2 independent of 3; 3 needs 1; 4 needs
   into the Rust host at release build. (Dev tree unaffected either way.)
 - **OD2 — `__trap__` now** vs waiting for a richer `panic(msg)`. RESOLVED
   (error-handling-design.md, 2026-07): `__trap__` stays and grows an optional
-  message arg (`__trap__(msg)`); no separate `panic` name — intrinsics stay
-  dunder-only. LANDED 2026-07: `__trap__("reason")` prints the message through
+  message arg (`__trap__(msg)`); no separate intrinsic `panic` name — intrinsics stay
+  dunder-only; `std:panic`'s `panic(msg)` (D18528) is the std wrapper over it. LANDED 2026-07: `__trap__("reason")` prints the message through
   the print-of-string path, then `unreachable`; bare `__trap__()` unchanged.
 - **OD3 — failure mode**: record-print-trap (one failure per TEST, jest
   semantics) is chosen; a collect-all-expectations mode is a v2 runner policy.

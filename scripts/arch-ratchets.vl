@@ -108,9 +108,9 @@ function identCount(text: string, prefix: string, whole: boolean): i32 {
 // list or in `IR_OWNED`, by hand; one in neither fails the run, and moving a file between the two
 // needs a coordinator ruling named in its PR (2026-12-04).
 const LEGACY_EMIT = [
-  "emit_anon_fields.vl",
   "emit_arm_lead.vl",
   "emit_arm_set.vl",
+  "emit_anon_fields.vl",
   "emit_atom_kinds.vl",
   "emit_base.vl",
   "emit_bignum.vl",
@@ -172,6 +172,7 @@ const LEGACY_EMIT = [
 const IR_OWNED = [
   "emit_dts.vl",
   "emit_inst_key.vl",
+  "emit_plan_arm_lead.vl",
   "emit_plan_coerce.vl",
   "emit_plan_if_join.vl",
   "emit_plan_list.vl",
@@ -191,8 +192,12 @@ function legacyEmitFiles(): string[] {
       )
     }
   }
+  // A name absent from the tree is a file a later change moved; the base reading still counts it.
+  const present = compilerFiles("emit_")
   const out = ["compiler/wasmEmit.vl"]
-  for name in LEGACY_EMIT { out.push("compiler/" + name) }
+  for name in LEGACY_EMIT {
+    if includes(present, "compiler/" + name) { out.push("compiler/" + name) }
+  }
   return out
 }
 
@@ -202,6 +207,24 @@ function codeLines(text: string): i32 {
   for ln in split(text, "\n") {
     const t = trim(ln)
     if t != "" && !startsWith(t, "//") { n = n + 1 }
+  }
+  return n
+}
+
+// `codeLines` without `import` lines, the legacy emitter's count: a legacy file wiring itself to an
+// `ir_*` predicate is the intended direction (coordinator ruling, 2026-12-06).
+function codeLinesNoImports(text: string): i32 {
+  let n = 0
+  let inImport = false
+  for ln in split(text, "\n") {
+    const t = trim(ln)
+    if inImport {
+      if startsWith(t, "}") { inImport = false }
+    } else if startsWith(t, "import ") {
+      inImport = endsWith(t, "{")
+    } else if t != "" && !startsWith(t, "//") {
+      n = n + 1
+    }
   }
   return n
 }
@@ -218,12 +241,14 @@ function lineCounts(): Count[] {
     },
   ]
   let legacy = 0
-  for f in legacyEmitFiles() { legacy = legacy + codeLines(readText(f)) }
+  for f in legacyEmitFiles() {
+    legacy = legacy + codeLinesNoImports(readText(f))
+  }
   out.push(
     {
       name: "legacy-emit-lines",
       n: legacy,
-      what: "code lines in wasmEmit.vl and the legacy emit_*.vl (may only fall; no ledger)",
+      what: "code lines, not imports, in wasmEmit.vl and the legacy emit_*.vl (may only fall; no ledger)",
     },
   )
   for f in LINED {

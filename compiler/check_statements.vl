@@ -265,7 +265,14 @@ import {
   monoRecheckDepth,
 } from "./check_list_union"
 import { ubNoteEscape } from "./check_mismatch_notes"
-import { neEnter, neKeys, neLeave } from "./check_narrow_ends"
+import {
+  neEnter,
+  neKeys,
+  neLeave,
+  nePushClear,
+  nePushStmt,
+  neWalkOpen,
+} from "./check_narrow_ends"
 import {
   applyNarrows,
   collectElseNarrows,
@@ -1230,6 +1237,20 @@ export function letDeclBoundRecord(ix: i32) {
   return 0
 }
 
+// What a `void` initializer is called in its refusal: the function or method it calls by name,
+// else "this initializer".
+function voidInitWhat(init: i32): string {
+  const e = nodeAt(parenPeelIx(init))
+  // A `??` over a `void` call is that call's value, its default never read.
+  if e is BinExpr && e.binOp == "??" { return voidInitWhat(e.binLeft) }
+  if e is Call && e.callFn >= 0 {
+    const f = nodeAt(e.callFn)
+    if f is Ident { return "`" + f.identName + "(…)`" }
+    if f is Member { return "`." + f.memProp + "(…)`" }
+  }
+  return "this initializer"
+}
+
 // The refusals `checkLetDeclNodeIn` asks of an initializer of type `initTy0`: a `void` or
 // `never` value, one that may be `void`, and a redundant annotation `annot`. Answers the
 // initializer's type, `TY_ERR` once refused.
@@ -1248,9 +1269,10 @@ function letDeclInitVerdicts(
   if n.letInit >= 0 && isVoidTy(initTy) && !symNameIsMinted(n.letName) {
     if !voidSlotExemptExpr(n.letInit) {
       voidValueErr(
-        "cannot bind the void result of '"
+        voidInitWhat(n.letInit)
+          + " returns no value (`void`), so it cannot initialize `"
           + n.letName
-          + "' — a void function returns no value",
+          + "`",
         n.letInit,
         ix,
       )
@@ -1470,6 +1492,13 @@ export function checkIfStmtNode(ix: i32) {
   const savedTails: boolean[] = []
   let cur = ix
   let elseRes = TY_VOID
+  // A link whose test is always true at the pin leaves every later link dead, and when it and
+  // every link before it exit, the rest of the block.
+  let chainDead = false
+  let chainOuter = false
+  let chainD0 = 0
+  let allExit = true
+  let restDead = false
   while cur >= 0 {
     const c = nodeAt(cur)
     const at = cur
@@ -1477,10 +1506,17 @@ export function checkIfStmtNode(ix: i32) {
     if c is IfStmt {
       const head = checkIfHead(c, at)
       frames.push(head)
+      allExit = allExit && head.thenExits
+      if head.elseDead && !chainDead && allExit { restDead = true }
       // A discarded chain discards every link and arm under it.
       if c.ifElse >= 0 && valDiscarded(at) { markValDiscard(c.ifElse) }
       if c.ifElse >= 0 {
         if nodeAt(c.ifElse) is IfStmt {
+          if head.elseDead && !chainDead {
+            chainDead = true
+            chainOuter = elabCapDeadEnter()
+            chainD0 = T.diags.length
+          }
           // A link of literals beside a literal-union then arm types as that union (D4037).
           seedJoinWant(c.ifElse, linkOwnLitUnion(at, head.thenTy, c.ifElse))
           // `checkNode`'s entry for the inner link; an `if` is a tail-spine node.
@@ -1501,6 +1537,7 @@ export function checkIfStmtNode(ix: i32) {
       }
     }
   }
+  if chainDead { elabCapDeadLeave(chainOuter, chainD0) }
   const savedOnTail = ifChainOnFnTail
   ifChainOnFnTailSet(ifChainSpine)
   const savedVloOn = vloMemoOn
@@ -1521,6 +1558,7 @@ export function checkIfStmtNode(ix: i32) {
   vloMemoSet(savedVlo)
   ifChainOnFnTailSet(savedOnTail)
   ifChainSpineSet(savedChainSpine)
+  if restDead { elabCapDeadRestSet(true) }
   return res
 }
 
@@ -1806,10 +1844,8 @@ function checkIfHead(n: IfStmt, ix: i32): IfChk {
   // marked (D1972): the post-guard leg and the `else if` hand-up ask the
   // same predicate.
   const thenExits = stmtAlwaysExits(n.ifThen)
-  // A test always true at the pin leaves its `else` arm dead, and when its arm always exits
-  // and it has none, the rest of the block.
+  // A test always true at the pin leaves its `else` arm dead (`checkIfStmtNode` decides the rest).
   const elseDead = if condNot { negElseDead } else { elabCapLive() && elabCapAlwaysTests > rwA0 }
-  if elseDead && thenExits && n.ifElse < 0 { elabCapDeadRestSet(true) }
   if guardedRet { guardAltStackPop() }
   retTailPosSet(false)
   const thenTy = blockTailTy
@@ -2556,7 +2592,7 @@ export function checkRetStmtNode(n: RetStmt, ix: i32) {
   if want == TY_NEVER && want >= 0 {
     if n.retArg < 0 || checkNodeHook(n.retArg) != TY_NEVER {
       tErr(
-        "a function declared `never` cannot return — end the path in a call that never returns, such as `__trap__()`",
+        "a function declared `never` cannot return — end the path in a call that never returns, such as `panic(msg)` from \"std:panic\"",
         ix,
       )
     }
@@ -2699,6 +2735,8 @@ export function checkBlockNode(n: Block, ix: i32) {
   // Asked once the predecessors are checked, since a `never` call is marked by its check.
   let tailDead = false
   let restMark = -1
+  // A push's non-empty fact lasts to the end of its block (narrowing.md N3.5).
+  const neMark = neWalkOpen()
   let i = 0
   while i < stmts.length {
     // Only the last statement is the block's value (and inherits tail position); the
@@ -2716,6 +2754,7 @@ export function checkBlockNode(n: Block, ix: i32) {
       markValDiscard(stmts[i])
     }
     crStmtEnter(stmts[i])
+    nePushClear()
     let sty = TY_VOID
     if blkOnSpine && i == stmts.length - 1 {
       spineAtSet(stmts[i])
@@ -2725,6 +2764,7 @@ export function checkBlockNode(n: Block, ix: i32) {
       sty = checkNodeHook(stmts[i])
     }
     crStmtLeave()
+    nePushStmt(stmts[i], curFnDeclIx)
     restMark = elabDeadRestOpen(restMark)
     if lpOn {
       brkPrevTySet(sty)
@@ -2767,6 +2807,7 @@ export function checkBlockNode(n: Block, ix: i32) {
     i = i + 1
   }
   elabDeadRestClose(restMark)
+  neLeave(neMark)
   retTailPosSet(savedRTP)
   popScope()
   chkStmtBlkSet(savedStmtBlk)

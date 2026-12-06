@@ -5,6 +5,7 @@
 // tables hold every declared index and binary operator and the one the checker resolved at each
 // site, which the emitter's dispatch rewrite reads back. The checker fills the operator tables
 // and pushes `weRoots`; `calleeReset` clears every table per program.
+import { curFnDeclIx } from "./check_cursor"
 import { declTyOf, identTyOf } from "./check_nar_store"
 import { identFnDeclOf } from "./check_scopes"
 import {
@@ -30,6 +31,7 @@ import {
   IsExpr,
   LetDecl,
   LoopVar,
+  MC_RUNG_SELF_FN,
   MatchExpr,
   Member,
   NullLit,
@@ -53,8 +55,10 @@ import {
   declExported,
   elseIfLink,
   isBinOpFuncName,
+  memberCallRungOf,
   nodeAt,
   nodeSpineChildren,
+  ovPickFns,
   ufcsAliasAtSite,
   ufcsModOfNode,
   ufcsModsMerged,
@@ -105,6 +109,12 @@ export let opIdxDecls: i32[] = []
 // the node it resolved it at: an `Index` for a read, the assignment `BinExpr` for an index
 // write, the `BinExpr` for a binary operator. Later passes read it rather than re-derive it.
 export let opSiteDecl: {[i32]: i32} = Map()
+// The declared `self` type of each `self`-function, by its function node: read after the
+// checker's scopes close, by the emitter's per-instance member-call order (`memberRungAt`).
+export let selfDeclTy: {[i32]: i32} = Map()
+// `memberRungAt`'s answers by site and receiver type, the first asker's (the checker's), so a
+// later reader whose scopes have closed takes the rung the checker took (D2476).
+export let rungAtBank: {[string]: i32} = Map()
 
 // The function bodies currently being summarised, innermost last. A call inside a callee body may
 // name a function declared in that body, or in a sibling frame of it, and a by-name lookup reads
@@ -242,8 +252,13 @@ export function callDeclFnIx(cn: Call, callIx: i32) {
       return -2 // an intrinsic named by a bare identifier
     }
     Member => {
-      // A built-in of the receiver's type runs whatever `self`-function shares its name.
-      if builtinMethodOn(recvTyOf(cf.memObj), cf.memProp) { return -2 }
+      // A built-in of the receiver's type, unless a `self`-function took the call (spec E11.6).
+      if (
+        builtinMethodOn(recvTyOf(cf.memObj), cf.memProp)
+        && memberCallRungOf(callIx) != MC_RUNG_SELF_FN
+      ) {
+        return -2
+      }
       // The declaration the binder recorded for the spelling; a `self` lambda is a value.
       const md = memberDeclOf(cn.callFn)
       if md >= 0 {
@@ -484,21 +499,6 @@ export function builtinMethodClaims(recvTy: i32, prop: string): boolean {
   return strListHas(builtinMethodNamesOf(recvTy), prop)
 }
 
-// What a built-in method does to the cells its receiver holds before the call — the effect
-// column every write question reads, the narrowing summaries and the getter effects alike. NONE
-// reads or builds; APPENDS adds a cell and leaves every held one untouched; CELLS may replace or
-// remove one.
-export const BME_NONE = 0
-const BME_APPENDS = 1
-export const BME_CELLS = 2
-export function builtinMethodEffect(p: string): i32 {
-  if p == "push" || p == "add" { return BME_APPENDS }
-  if p == "pop" || p == "clear" || p == "set" || p == "delete" {
-    return BME_CELLS
-  }
-  return BME_NONE
-}
-
 // Does the program declare ANY index operator? The single inertness gate: false
 // for every program that declares none, and then no index expression anywhere
 // does any extra work and nothing is banked.
@@ -556,11 +556,25 @@ export function opDeclsExportedBy(op: string, m: i32): string[] {
   return out
 }
 
+// Marks the function being checked as holding a per-instance pick (`ovPickFns`) when operator
+// `op`, which the program declares, is used on `lt`, a type parameter or hole: each instance then
+// takes the operator its own receiver type reaches (spec E17.1, T9.1), not a folded instance's.
+export function opPickFnNote(lt: i32, op: string) {
+  if curFnDeclIx < 0 || lt < 0 || lt >= T.tys.length || !(tyAt(lt) is TyVar) {
+    return 0
+  }
+  const declared = if op == OP_INDEX_GET || op == OP_INDEX_SET { opIdxDeclared() } else { binOpSymDeclared(op) }
+  if declared { ovPickFns[curFnDeclIx] = true }
+  return 0
+}
+
 export function calleeReset() {
   opIdxOps = []
   opIdxFns = []
   opIdxDecls = []
   opSiteDecl = Map()
+  selfDeclTy = Map()
+  rungAtBank = Map()
   weRoots = []
   weFnDeclSlot = Map()
   weFnDeclTabs = []

@@ -1,4 +1,5 @@
 import { heldListRetTy, rtpHeldUfcsNote, rtpHoldOpen } from "./check_rtp_hold"
+import { checkBoundsAtCall } from "./check_call_bounds"
 import {
   KIND_FUNCTION,
   KIND_LIST,
@@ -146,6 +147,7 @@ import {
   dstRetypeLitArgs,
   holeCastPinCheck,
   holeDemandOk,
+  memberRungAt,
   methodDidYouMean,
   noteUfcsNotMethod,
   orderNamedCallArgs,
@@ -227,7 +229,7 @@ import {
   BM_SETKEY,
   BM_SETVAL,
 } from "./check_messages"
-import { nePopTakes } from "./check_narrow_ends"
+import { nePopTakes, nePushSeen } from "./check_narrow_ends"
 import {
   calleeWritePrePin,
   cbElemNarrowFor,
@@ -688,6 +690,8 @@ function ufcsCallTy(plainName: string, recvTy: i32, n: Call, ix: i32) {
       elabCallDeclNote(ix, callee.top)
     }
     checkRetTyParamBoundAt(callee.top, plainName, ix, retTy, rtpBound, true)
+    // `x.f(a)` is `f(x, a)`: the callee's bounds are checked against what this call bound.
+    checkBoundsAtCall(plainName, callee.top, bNames, bTys, ix)
     // The UFCS half of the deferred-constraint re-validation, which lived in the direct-call
     // path alone: `xs.indexOf(nd)` and `indexOf(xs, nd)` are the same call and must answer the
     // same way, so the UFCS spelling needs its own re-validation of the callee's recorded
@@ -1090,8 +1094,12 @@ export function checkMemberCallNode(
     const lmc = lmCallAt(n, ix, recvIx, prop, recvTy)
     if lmc >= 0 { return lmc }
   }
-  // Banked for the emitter's rewrite, which must take the rung this call took (D2476).
+  // A `self`-function the call reaches that admits the receiver takes it over a built-in
+  // method (spec E11.6). Banked for the emitter, which must take the rung this call took (D2476).
   if builtinMethodClaims(recvTy, prop) {
+    if memberRungAt(ix, recvTy, prop) == 0 {
+      return memberCallSelfFnTy(n, ix, prop, recvTy)
+    }
     memberCallRungAdd(ix, MC_RUNG_BUILTIN)
   }
   if prop == "push" || prop == "unshift" || prop == "set" || prop == "add" {
@@ -1194,22 +1202,27 @@ export function checkMemberCallNode(
       return TY_ERR
     }
   }
-  if !ufcsHasField {
-    const uu = ufcsCallTy(prop, recvTy, n, ix)
-    if uu >= 0 {
-      memberCallRungAdd(ix, MC_RUNG_SELF_FN)
-      return uu
-    }
-    // The name is a self-function, just not one in scope (D1230) — asked here since only
-    // the call knows the argument count, banked on the callee member node where the sentence is raised (`memberFloorErr`).
-    noteUfcsMiss(
-      n.callFn,
-      ufcsMissingImportSpecs(prop, recvTy, n.callArgs.length, ix),
-    )
-    // When the name is already in scope, which gate declined (D1570) — banked beside
-    // D1230's answer and read after it, since `argc` is known here and raised there.
-    noteUfcsNotMethod(n.callFn, prop, ix, recvTy, n.callArgs.length)
+  if !ufcsHasField { return memberCallSelfFnTy(n, ix, prop, recvTy) }
+  return -1
+}
+
+// The `self`-function rung of member call `ix` on a receiver of `recvTy`: the call's type, or -1
+// with the reason no `self`-function took it banked for the callee's refusal.
+function memberCallSelfFnTy(n: Call, ix: i32, prop: string, recvTy: i32): i32 {
+  const uu = ufcsCallTy(prop, recvTy, n, ix)
+  if uu >= 0 {
+    memberCallRungAdd(ix, MC_RUNG_SELF_FN)
+    return uu
   }
+  // The name is a self-function, just not one in scope (D1230) — asked here since only
+  // the call knows the argument count, banked on the callee member node where the sentence is raised (`memberFloorErr`).
+  noteUfcsMiss(
+    n.callFn,
+    ufcsMissingImportSpecs(prop, recvTy, n.callArgs.length, ix),
+  )
+  // When the name is already in scope, which gate declined (D1570) — banked beside
+  // D1230's answer and read after it, since `argc` is known here and raised there.
+  noteUfcsNotMethod(n.callFn, prop, ix, recvTy, n.callArgs.length)
   return -1
 }
 
@@ -1602,6 +1615,14 @@ function memberCallMapFilterTy(
 // The array arm of `checkMemberCallNode`: a builtin list method over `rt`, the receiver's
 // own arena row (a first `.push` pins its element in place), else a `self`-function, else
 // the refusal. Always answers; `TY_ERR` after a reported error.
+// Whether a push with arguments `args` adds at least one value: some argument is not a spread.
+function pushAddsValue(args: i32[]): boolean {
+  for a in args {
+    if !(nodeAt(a) is Spread) { return true }
+  }
+  return false
+}
+
 function memberCallArrayTy(
   n: Call,
   ix: i32,
@@ -1625,6 +1646,8 @@ function memberCallArrayTy(
       tErr("push expects at least 1 argument, got 0", ix)
     } else {
       checkListPushArgs(margs, ix, recvIx, recvTy, rt)
+      // Only a push that adds a value proves its list non-empty; a spread may add none.
+      if pushAddsValue(margs) { nePushSeen(ix, recvIx) }
     }
     return TY_I32
   }
