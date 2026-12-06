@@ -136,6 +136,7 @@ line says how much.
 | [`arm-lead`](proposals/arm-lead.md) | a record's row leads with every arm it is delivered at, boxed or bare | planned |
 | [`is-width`](proposals/is-width.md) | record `is` holds of every arm assignable to the pattern, one set every reader asks | planned |
 | [`value-join`](proposals/value-join.md) | one join for every joining construct; one contextual rule for a literal against a union | planned |
+| [`recv-lookup`](proposals/recv-lookup.md) | a method call and an operator use find their declaration by one lookup: the use's scope, then the receiver type's module's exports | planned |
 
 ## 6. Bootstrap and the seed
 

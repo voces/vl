@@ -2173,7 +2173,7 @@ export class Interp {
       // A std name the table does not hold is read off the module's own source: its meaning is
       // its body, run by the same rules as the program's.
       const m = this.stdModule(s.from);
-      if (m) mergeOperators(m, env);
+      if (m) mergeGetters(m, env);
       // A name may be a type and a function at once (`Rng`): the import binds each it is.
       if (!m || !(m.fns.has(n.name) || m.vars.has(n.name) || m.types.has(n.name))) throw new Unsupported(`import ${n.name} from ${s.from}`);
       if (m.fns.has(n.name)) env.fns.set(n.as, [...(env.fns.get(n.as) ?? []), ...m.fns.get(n.name)!]);
@@ -2203,7 +2203,7 @@ export class Interp {
       this.execBlock(prog, m);
       this.fileMods.set(path, m);
     }
-    mergeOperators(m, env);
+    mergeGetters(m, env);
     for (const n of s.names) {
       if (!(m.fns.has(n.name) || m.vars.has(n.name) || m.types.has(n.name))) throw new Unsupported(`import ${n.name} from ${s.from}`);
       if (m.fns.has(n.name)) env.fns.set(n.as, [...(env.fns.get(n.as) ?? []), ...m.fns.get(n.name)!]);
@@ -2829,6 +2829,18 @@ export class Interp {
     throw new Unsupported("overload resolution");
   }
 
+  // E17.1: an operator use finds its declaration as a method call does (M5.4): the ones in scope
+  // when one takes the receiver, else the ones the module declaring its named type declares.
+  opFnsFor(op: string, v: Val, env: Env): Fn[] | null {
+    const fs = env.lookupFns(op);
+    const takes = (f: Fn) => {
+      const t = f.decl.params[0]?.ty;
+      return !t || f.decl.tparams.length > 0 || this.fits(v, t, f.env);
+    };
+    if (fs && fs.some(takes)) return fs;
+    return this.typeHomeFns(v, op);
+  }
+
   // ── expressions ──
   eval(e: Expr, env: Env, exp: Ty | null): Val {
     this.tick();
@@ -2973,7 +2985,7 @@ export class Interp {
         // A record carrying a `"[]"` field is indexed by calling it.
         if (o instanceof Rec && o.f.get("[]") instanceof Fn) return this.callValue(o.f.get("[]")!, [{ name: null, e: e.i }], env, 0);
         // A list, string or map index never consults a declared `"[]"` (D5590).
-        const opFns = builtinIndexable(o) ? null : env.lookupFns("[]");
+        const opFns = builtinIndexable(o) ? null : this.opFnsFor("[]", o, env);
         if (opFns) return this.callFn(this.pickOverload(opFns, o, env, e.e), [{ name: null, v: o, e: null }, { name: null, v: null, e: e.i }], env, 0);
         if (o instanceof VMap) {
           const k = this.eval(e.i, env, null);
@@ -3488,7 +3500,7 @@ export class Interp {
     // A record carrying an operator field (`{ "+": (o: f32) => … }`) applies it to the right operand.
     if (l instanceof Rec && l.f.get(op) instanceof Fn) return this.callFn(l.f.get(op) as Fn, [{ name: null, v: null, e: e.r }], env, 0);
     // An operator function (`function "+"(self: V, other: V)`) applies to its own types.
-    const opFns = env.lookupFns(op);
+    const opFns = this.opFnsFor(op, l, env);
     if (opFns && !(l instanceof Lit) && numKind(l) === null && typeof l !== "string" && typeof l !== "boolean" && l !== null) {
       const f = this.pickOverload(opFns, l, env);
       return this.callFn(f, [{ name: null, v: l, e: null }, { name: null, v: r, e: null }], env, 0);
@@ -3861,7 +3873,7 @@ export class Interp {
     if (t.k === "index") {
       const o = this.eval(t.e, env, null);
       if (o instanceof Rec && o.f.get("[]=") instanceof Fn) { this.apply(o.f.get("[]=")!, [this.eval(t.i, env, null), v]); return; }
-      const opFns = builtinIndexable(o) ? null : env.lookupFns("[]=");
+      const opFns = builtinIndexable(o) ? null : this.opFnsFor("[]=", o, env);
       if (opFns) { this.callFn(this.pickOverload(opFns, o, env, t.e), [{ name: null, v: o, e: null }, { name: null, v: null, e: t.i }, { name: null, v, e: null }], env, 0); return; }
       if (o instanceof VMap) {
         const k = this.eval(t.i, env, null);
@@ -4596,13 +4608,15 @@ export class Interp {
 
 // Operators and getters are not imported by name: they merge program-wide and dispatch on the
 // receiver's type, so a module's join its importer's.
-function mergeOperators(m: Env, env: Env) {
+// A module's getters reach its importer by name; its operators do not (E17.1, `opFnsFor`).
+function mergeGetters(m: Env, env: Env) {
   for (const [k, fs] of m.fns) {
-    if (/^[A-Za-z_]\w*$/.test(k)) continue;
+    if (/^[A-Za-z_]\w*$/.test(k) || OPERATOR_NAMES.has(k)) continue;
     const have = env.fns.get(k) ?? [];
     env.fns.set(k, [...have, ...fs.filter((f) => !have.includes(f))]);
   }
 }
+const OPERATOR_NAMES = new Set(["[]", "[]=", "+", "-", "*", "/", "%", "^", "<", "<=", ">", ">="]);
 
 // A parameter type spelled out in its module's scope, by module (see `argTy` in `callFn`).
 const closedArg = new WeakMap<Ty, Map<Env, Ty | null>>();

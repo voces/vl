@@ -239,6 +239,7 @@ import {
   getDeclReset,
   hasNamedArgs,
   i32ToStr,
+  isBinOpFuncName,
   isBodyTyDecl,
   markNeverCallsByDecl,
   mkFieldInit,
@@ -1135,7 +1136,7 @@ function progBindsAmbientName(): boolean {
 function ambientRenameSingle(root: i32): i32 {
   ambTopRenamed = []
   const ovSets = singleMintedSets(root)
-  if !progBindsAmbientName() && !ovSets { return 0 }
+  if !progBindsAmbientName() && !ovSets { return singleOpSetCheck(root) }
   modRenameClear()
   modSelfFnReset()
   const r = nodeAt(root)
@@ -1170,9 +1171,20 @@ function ambientRenameSingle(root: i32): i32 {
   modRwStmt(root)
   modRwMod = -1
   modSelfFnReset()
-  if !ovSets { return 0 }
+  if !ovSets { return singleOpSetCheck(root) }
   const before = P.diags.length
   const roots: i32[] = [root]
+  modCheckOverloads(roots)
+  modOvSingle = false
+  return P.diags.length - before
+}
+
+// The single-source program's operator sets judged alone (`modNoteOpSets`), when it mints no
+// named set: the diagnostics it adds.
+function singleOpSetCheck(root: i32): i32 {
+  const before = P.diags.length
+  const roots: i32[] = [root]
+  modOvSingle = true
   modCheckOverloads(roots)
   modOvSingle = false
   return P.diags.length - before
@@ -8699,7 +8711,8 @@ function modOvSiteTok(
 // the uses only a legal set reaches — a plain call with no local answer, a function value,
 // and a re-export — each naming the candidates.
 function modCheckOverloads(roots: i32[]): i32 {
-  if ovSetMod.length == 0 { return 0 }
+  const opGroups = modOpGroups(roots)
+  if ovSetMod.length == 0 && opGroups.length == 0 { return 0 }
   const tyDecls: {[string]: i32} = Map()
   const fnDecls: {[string]: i32} = Map()
   // Every top-level declaration under the target its own module's rename row gives it
@@ -8716,7 +8729,12 @@ function modCheckOverloads(roots: i32[]): i32 {
         const st = nodeAt(si)
         if st is FuncDecl {
           fnDecls[st.fnName] = si
-          if ovDeclPlain(st.fnName) != st.fnName { decls[st.fnName] = si }
+          if (
+            ovDeclPlain(st.fnName) != st.fnName
+            || opSetSymOf(st.fnName) != ""
+          ) {
+            decls[st.fnName] = si
+          }
         }
         if st is TypeDecl { tyDecls[modDeclBase(si, st.tdName)] = si }
         if st is UnionDecl { tyDecls[modDeclBase(si, st.udName)] = si }
@@ -8726,6 +8744,7 @@ function modCheckOverloads(roots: i32[]): i32 {
     }
     o = o + 1
   }
+  modNoteOpSets(opGroups, tyDecls, fnDecls)
   let row = 0
   while row < ovSetMod.length {
     modOvCheckSet(row, tyDecls, fnDecls, decls)
@@ -8784,6 +8803,72 @@ function modCheckOverloads(roots: i32[]): i32 {
   modOvUseRow = []
   modOvUseCall = []
   return 0
+}
+// One module's declarations of one operator, before their heads are read.
+type OpGroup = { m: i32, sym: string, cands: string[] }
+
+// Each module's operators declared more than once (expressions.md E17.1).
+function modOpGroups(roots: i32[]): OpGroup[] {
+  const out: OpGroup[] = []
+  let o = 0
+  while o < roots.length && (modOvSingle || o < modOrder.length) {
+    let m = 0
+    if !modOvSingle { m = modOrder[o] }
+    const syms: string[] = []
+    const by: {[string]: string[]} = Map()
+    const r = nodeAt(roots[o])
+    if r is Program {
+      for si in r.progStmts {
+        const st = nodeAt(si)
+        if st is FuncDecl {
+          const sym = opSetSymOf(st.fnName)
+          if sym != "" {
+            if !by.has(sym) { syms.push(sym) }
+            const have = by[sym] ?? []
+            have.push(st.fnName)
+            by[sym] = have
+          }
+        }
+      }
+    }
+    for sym in syms {
+      const cands = by[sym] ?? []
+      if cands.length > 1 { out.push({ m: m, sym: sym, cands: cands }) }
+    }
+    o = o + 1
+  }
+  return out
+}
+
+// Each group's declarations whose receiver an operator can dispatch on (a declared record or
+// `new` type, or an open `self`) form a receiver-overload set (modules.md M5.1), which
+// `modOvCheckSet` judges as it judges a named set. A built-in receiver is refused at its
+// declaration by the checker.
+function modNoteOpSets(
+  groups: OpGroup[],
+  tyDecls: {[string]: i32},
+  fnDecls: {[string]: i32},
+): i32 {
+  for g in groups {
+    const cands: string[] = []
+    const specs: string[] = []
+    for c in g.cands {
+      const h = modOvHeadOfFn(fnDecls[c] ?? -1, tyDecls)
+      if h == "any" || (h.length > 4 && h.slice(0, 4) == "rec:") {
+        cands.push(c)
+        specs.push("")
+      }
+    }
+    if cands.length > 1 { ovSetAdd(g.m, g.sym, cands, specs) }
+  }
+  return 0
+}
+// The operator a declaration name declares, keyed or bare (`+@V`, `+`, `[]@V`), else "".
+function opSetSymOf(name: string): string {
+  const k = opDeclOpOf(name)
+  if k != "" { return k }
+  if isBinOpFuncName(name) { return name }
+  return ""
 }
 // One set's verdict: heads recorded when it stands, the first overlapping pair reported
 // when it does not (`ovSetBad`).

@@ -253,8 +253,9 @@ const BUILT_LIB = (body: string) =>
   "  print(xj.f ?? 0)\n  print([kk][0].f)\n}\n";
 const BUILT_MAIN = 'import { jj } from "./lib"\ntype II = { f: i32 }\njj()\n';
 
-// The fresh guard and the asks guard have no mask witness: no graph found shows a served answer
-// that differs once they are dropped, so they are defensive.
+// The fresh guard, the asks guard and the ambient guard's operator half have no mask witness: no
+// graph found shows a served answer that differs once they are dropped, so they are defensive. An
+// operator reaches a use only from its module or the receiver type's (spec E17.1).
 // The ambient guard's arena half is witnessed only beside a dropped literal filter.
 // The twin, called-generic and narrowed ambient keys carry must-serve and must-decline controls.
 const CASES: Case[] = [
@@ -592,7 +593,7 @@ const CASES: Case[] = [
     want: "served",
   },
   {
-    name: "an operator outside G on a structural type can index G's own record",
+    name: "an operator outside G on a structural type declines G",
     graph: {
       "main.vl": 'import { g } from "./lib"\nimport { mk } from "./v"\nprint(mk() + g())\n',
       "v.vl": "export type V = { base: i32, length: i32 }\n" +
@@ -603,9 +604,6 @@ const CASES: Case[] = [
     },
     target: "lib.vl",
     want: "ambient",
-    // `g`'s summary also asks a write question of the operator outside G, which the asks guard
-    // declines; dropping both is what serves the outside operator unsoundly.
-    mask: NO_AMBIENT | NO_ASKS,
   },
   {
     name: "a push G makes on a list an outside body types declines its target on demand",
