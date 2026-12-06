@@ -1334,13 +1334,12 @@ It exists so that a type can carry its own arithmetic, comparison or indexing, s
 
 ```vl
 type V = new { x: i32 }
-function mk(x: i32): V { const v: V = { x: x }; return v }
-function "-"(self: V, o: V): V { return mk(self.x - o.x) }
+function "-"(self: V, o: V): V { return { x: self.x - o.x } }
 function "<="(self: V, o: V): boolean { return self.x <= o.x }
 function "[]"(self: V, i: i32): i32 { return self.x + i }
-const a = mk(5)
-print((a - mk(2)).x) // prints 3
-print(a <= mk(9)) // prints true
+const a: V = { x: 5 }
+print((a - { x: 2 }).x) // prints 3
+print(a <= { x: 9 }) // prints true
 print(a[10]) // prints 15
 ```
 

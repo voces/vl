@@ -1033,10 +1033,12 @@ note that the expression is always
 
 ```vl
 type P = { n: i32 }
-const x = null
-print(x?.n ?? 3) // prints 3
 function g<T>(v: T) { return v?.n ?? 0 }
 print(g(null)) // prints 0
+const p: P = { n: 4 }
+print(g(p)) // prints 4
+const x = null
+print(x?.n ?? 3) // prints 3, with the note
 ```
 
 > Why: `?.` exists to absorb `null`, and generic code written for `R | null` must compose when
