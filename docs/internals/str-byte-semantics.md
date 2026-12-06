@@ -412,7 +412,7 @@ comments eight columns apart while measuring, to the code, as aligned.
 --check`, which returns an exit code and never inspects the payload, and the
 tree's fmt fixtures were pure ASCII — where the byte count *is* the code-point
 count, exactly the blindness §Fixture describes for `str-*.vl`. Nothing in the
-tree could tell the two apart. `tests/vl_fmt_test.ts` now carries one that can (a
+tree could tell the two apart. `tests/vl/fmt_cli_*.test.vl` now carries one that can (a
 60-column/132-byte chain, a 53-column/117-byte call, a comment column measured in
 code points, and an over-80-**column** negative control so "never wrap" cannot
 pass it).

@@ -9,7 +9,7 @@ Diagnostics report a 1-based line and column.
 comments. Anywhere else, one is refused.
 
 ```vl
-const café = 1   // refused: Unexpected character 'é'
+const café = 1 // refused: Unexpected character 'é'
 ```
 
 ## 2. Comments
@@ -17,10 +17,10 @@ const café = 1   // refused: Unexpected character 'é'
 <a id="l2-1"></a>**L2.1** `//` starts a comment that runs to the end of the line. `///` starts a doc comment,
 which attaches to the declaration that follows it (`docs/guide/doc-comments.md`).
 
-```vl layout
+```vl
 /// adds one
-function inc(x: i32): i32 { return x + 1 }   // trailing comment
-print(inc(1))                         // prints 2
+function inc(x: i32): i32 { return x + 1 } // trailing comment
+print(inc(1)) // prints 2
 ```
 
 <a id="l2-2"></a>**L2.2** There are no block comments: VL has one comment form. `/*` is refused, with a message
@@ -30,7 +30,7 @@ saying to start each line with `//`.
 
 ```vl
 // diverges: D18504
-/* block */   // refused: VL has no block comments; start each line with `//`
+/* block */ // refused: VL has no block comments; start each line with `//`
 ```
 
 > Why: One comment form keeps `vl fmt`, `///` doc comments and the comment lints simple, and every
@@ -46,7 +46,7 @@ saying to start each line with `//`.
     import is let match null return true type while
 
 ```vl
-let match = 1   // refused: `match` is a keyword and can't name a variable — rename it
+let match = 1 // refused: `match` is a keyword and can't name a variable — rename it
 ```
 
 <a id="l3-3"></a>**L3.3** Some words have a meaning only in a particular position and are ordinary
@@ -83,9 +83,11 @@ continue it, so statements may abut on one line. Most languages need a `;` betwe
 on one line (Swift, Kotlin, JavaScript, Rust, Zig); VL does not. Allowing abutment is one-way:
 requiring a separator later would refuse `let a = 1 let b = 2`.
 
-```vl layout
-let a = 1; let b = 2; print(a + b)   // prints 3
+```vl
+let a = 1; let b = 2; print(a + b) // prints 3
 ```
+
+`vl fmt` rewrites this example: it separates the two statements with `;`.
 
 ```vl layout
 let a = 1 let b = 2
@@ -93,6 +95,8 @@ print(a + b) // prints 3
 ```
 
 A token that can continue the statement does: `-2` after `1` is a subtraction, not a new statement.
+
+`vl fmt` rewrites this example: it spaces the operator, `1 - 2`.
 
 ```vl layout
 const a = 1 -2
@@ -106,12 +110,24 @@ print(a) // prints -1
 cannot begin an expression: a binary operator other than `-`, `.`, or `?.`. The line
 continues the previous expression.
 
-```vl layout
-const a = 1
-  + 2
-const s = "abc"
-  .length
-print(a + s)   // prints 6
+```vl
+function doubled(self: i32): i32 { return self * 2 }
+function plusOne(self: i32): i32 { return self + 1 }
+const totalWidthOfEverything = 120
+const anotherQuiteLongMeasurement = 30
+const remaining = totalWidthOfEverything
+  + anotherQuiteLongMeasurement
+  + totalWidthOfEverything
+const startingValue = 3
+const chained = startingValue
+  .doubled()
+  .plusOne()
+  .doubled()
+  .plusOne()
+  .doubled()
+  .plusOne()
+print(remaining) // prints 270
+print(chained) // prints 31
 ```
 
 > Why: The continuing tokens are exactly those that can never begin an expression, so every line
@@ -122,13 +138,16 @@ print(a + s)   // prints 6
 <a id="l4-3"></a>**L4.3** A line beginning with `-` continues the previous expression only when whitespace
 follows the `-`. A `-` touching its operand starts a new statement.
 
-```vl layout
+```vl
 function f(): i32 {
-  const a = 10
-    - 2          // binary: a is 8
-  return -a             // a new statement, the block's value
+  const totalWidthOfEverything = 120
+  const anotherQuiteLongMeasurement = 30
+  const difference = totalWidthOfEverything
+    - anotherQuiteLongMeasurement
+    - totalWidthOfEverything // binary: difference is -30
+  return -difference // a new statement, the block's value
 }
-print(f())       // prints -8
+print(f()) // prints 30
 ```
 
 > Why: A `-x` line is a legal statement, and a block's last statement is its value, so continuing on
@@ -149,9 +168,9 @@ is whitespace.
 appear only between two digits. A leading `0` does not make a literal octal.
 
 ```vl
-print(1_000)   // prints 1000
-print(017)     // prints 17
-print(1__0)    // refused: `_` may only separate digits in a numeric literal
+print(1_000) // prints 1000
+print(017) // prints 17
+print(1__0) // refused: `_` may only separate digits in a numeric literal
 ```
 
 <a id="l5-2"></a>**L5.2** A radix literal is `0x`, `0b` or `0o` followed by digits of that base. The prefix
@@ -159,15 +178,15 @@ letter may be either case. Its type and value follow the bit-pattern rule ([type
 
 ```vl
 print(0x10 + 0b11 + 0o7) // prints 26
-print(0XFF)              // prints 255
+print(0XFF) // prints 255
 ```
 
 <a id="l5-3"></a>**L5.3** A float literal has a fraction (`1.5`), an exponent (`1e3`, `2.5E-1`), or both.
 The fraction needs a digit on each side of the `.`.
 
 ```vl
-print(1.5e2)   // prints 150
-print(.5)      // refused: expected an expression but found DOT
+print(1.5e2) // prints 150
+print(.5) // refused: expected an expression but found DOT
 ```
 
 <a id="l5-4"></a>**L5.4** A literal's type comes from its context ([types.md §T2](types.md#t2)).
@@ -179,10 +198,10 @@ the character's Unicode code point, as an `i32`. Char literals take the same esc
 strings.
 
 ```vl
-print('a')    // prints 97
-print('é')    // prints 233
-print('ab')   // refused: Char literal must contain exactly one character
-print('')     // refused: Empty char literal
+print('a') // prints 97
+print('é') // prints 233
+print('ab') // refused: Char literal must contain exactly one character
+print('') // refused: Empty char literal
 ```
 
 ## 7. String literals
@@ -204,7 +223,7 @@ print(t) // prints joined here
 (one to six hex digits, at most `0x10FFFF`). Any other character after `\` is refused.
 
 ```vl
-print("a\qb")   // refused: Unknown escape sequence
+print("a\qb") // refused: Unknown escape sequence
 ```
 
 <a id="l7-3"></a>**L7.3** `\{expr}` inside a string interpolates the value of `expr`. `${…}` has no meaning
@@ -212,7 +231,7 @@ and is ordinary text.
 
 ```vl
 const x = 3
-print("a\{x}b")        // prints a3b
+print("a\{x}b") // prints a3b
 print("${x} costs $5") // prints ${x} costs $5
 ```
 
@@ -294,7 +313,7 @@ with a space between is refused, as `= =` is.
 
 ```vl
 // diverges: D18503
-const f = (x: i32): i32 = > x + 1   // refused: expected an expression but found `>`
+const f = (x: i32): i32 => x + 1 // refused: expected an expression but found `>`
 ```
 
 > Why: Every other multi-character operator is one token, so `=>` is one too, and a space inside it

@@ -27,6 +27,11 @@ A change to a rule here is reviewed against the languages in
 [REFERENCE-LANGUAGES.md](REFERENCE-LANGUAGES.md) by the `spec-reviewer` agent
 (`.claude/agents/spec-reviewer.md`).
 
+## Design principles
+
+* **One spelling.** The language spells each thing one way. A second spelling is chosen, and
+  its rule says so, like `Map<K, V>` beside `{[K]: V}` ([types.md §T7.1](types.md#t7-1)).
+
 ## Conventions
 
 **Normative words.** *Must*, *is*, and *is refused* state the rule. A program that breaks a

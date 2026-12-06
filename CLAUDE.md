@@ -161,8 +161,8 @@ The parts:
    suites are `node --test` files under `tests/node/` (gate.sh's `node tests` row).
 3. `scripts/self-compile-pair.sh` (the fixpoint) and `scripts/lint-self.sh`, plus **`deno lint`** whenever a `.ts`
    file changes (`lint-self.sh` does not cover it; watch `no-import-prefix` and
-   `no-unversioned-import`), and `deno check compiler/*.ts` when a `compiler/*.ts` leaf changes
-   (CI's `ci` job runs it; `gate.sh` does not). **No test under `tests/` imports an assertion library**; failures
+   `no-unversioned-import`), and gate.sh's `tsc` row (`tsc --noEmit` over `tsconfig.json` and
+   `lsp/tsconfig.json`) when a `.ts` file changes. **No test under `tests/` imports an assertion library**; failures
    `throw new Error` with want/got.
 4. `scripts/rep-fuzz-check.sh` — **mandatory** for anything touching the rep layer or the interner.
 5. **`scripts/silent-sweep/distilled/regress.vl`**: `cells/` (derived, one per behavioural class)

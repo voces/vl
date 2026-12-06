@@ -3734,7 +3734,7 @@ export class Interp {
     return k ? { k: "list", el: { k: "name", name: k, args: [] } } : null;
   }
   // Binds each of `ps` that `pat` names at the matching position of `t` (lists, maps, records).
-  unifyTy(pat: Ty, t: Ty, ps: string[], m: Map<string, Ty>, env: Env, depth = 0) {
+  unifyTy(pat: Ty, t: Ty, ps: string[], m: Map<string, Ty>, env: Env, depth = 0): void {
     if (depth > 8) return;
     if (pat.k === "name" && !pat.args.length && ps.includes(pat.name)) { if (!m.has(pat.name)) m.set(pat.name, t); return; }
     let r: Ty;

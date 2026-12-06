@@ -16,7 +16,7 @@ function itemCheck(node) {
 }
 
 function main() {
-  const n = Number(Deno.args[0] ?? 20);
+  const n = Number(process.argv[2] ?? 20);
   const minDepth = 4;
   const maxDepth = Math.max(minDepth + 2, n);
   const stretchDepth = maxDepth + 1;

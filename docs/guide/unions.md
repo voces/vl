@@ -16,7 +16,7 @@ function describe(x: i32 | string): string {
   if x is i32 { return "number \{x + 1}" }
   return "text of length \{x.length}"
 }
-print(describe(41))   // prints number 42
+print(describe(41)) // prints number 42
 print(describe("hi")) // prints text of length 2
 ```
 
@@ -28,9 +28,9 @@ function f(x: i32 | string | null): string {
   if x is string { return x }
   return "\{x * 2}"
 }
-print(f(null))   // prints none
-print(f("s"))    // prints s
-print(f(4))      // prints 8
+print(f(null)) // prints none
+print(f("s")) // prints s
+print(f(4)) // prints 8
 ```
 
 ## A union is a set
@@ -41,7 +41,7 @@ Member order does not matter, and a member that another member contains adds not
 ```vl
 const a: i32 | string = "s"
 const b: string | i32 = a
-print(b is string)   // prints true
+print(b is string) // prints true
 ```
 
 ## Literal unions are enumerations
@@ -53,13 +53,13 @@ enumeration, and `match` over it must cover every member.
 type Dir = "north" | "south" | "east" | "west"
 function turn(d: Dir): Dir {
   return match d {
-    "north" => "east",
-    "east" => "south",
-    "south" => "west",
-    "west" => "north",
+    "north" => "east"
+    "east" => "south"
+    "south" => "west"
+    "west" => "north"
   }
 }
-print(turn("north"))   // prints east
+print(turn("north")) // prints east
 ```
 
 ## Unions of records
@@ -72,12 +72,12 @@ type Num = { n: i32 }
 type Add = { l: i32, r: i32 }
 function eval(e: Num | Add): i32 {
   return match e {
-    Num => e.n,
-    Add => e.l + e.r,
+    Num => e.n
+    Add => e.l + e.r
   }
 }
-print(eval({ n: 4 }))         // prints 4
-print(eval({ l: 1, r: 2 }))   // prints 3
+print(eval({ n: 4 })) // prints 4
+print(eval({ l: 1, r: 2 })) // prints 3
 ```
 
 ### A discriminant field
@@ -92,8 +92,8 @@ function area(s: Circle | Square): f64 {
   if s is Circle { return s.r * s.r * 3 }
   return s.r * s.r
 }
-print(area({ kind: "circle", r: 1.0 }))   // prints 3
-print(area({ kind: "square", r: 2.0 }))   // prints 4
+print(area({ kind: "circle", r: 1.0 })) // prints 3
+print(area({ kind: "square", r: 2.0 })) // prints 4
 ```
 
 The answer depends on the value only. A `{ kind: "circle", r: 1.0 }` is a `Circle`
@@ -113,14 +113,14 @@ function f(s: A | B): string {
   if s is A { return "A" }
   return "B"
 }
-print(f({ v: 3 }))      // prints A
-print(f({ v: true }))   // prints B
+print(f({ v: 3 })) // prints A
+print(f({ v: true })) // prints B
 
 type Wide = { v: i32 | string }
 type Text = { v: string }
 const w: Wide = { v: "hi" }
 const u: Wide | Text = w
-print(u is Text)   // prints true
+print(u is Text) // prints true
 ```
 
 Inside `if u is Text` over arms like these, `u` keeps the type `Wide | Text`: the value
@@ -139,7 +139,7 @@ function f(v: A | B): string {
   return "B"
 }
 const b: B = { x: 1 }
-print(f(b))   // prints A
+print(f(b)) // prints A
 ```
 
 > Owner ruling 2026-10-08 (C), D3870: records are structural, so same-shape records are
@@ -154,11 +154,14 @@ whose field happens to lie in `B`'s literal set is a `B`. The checker adds a hin
 ```vl
 type A = { x: i32 }
 type B = { x: 1 | 2 }
-function f(v: A | B): string { if v is B { return "B" } return "A" }
+function f(v: A | B): string {
+  if v is B { return "B" }
+  return "A"
+}
 const a: A = { x: 1 }
-print(f(a))   // prints B
+print(f(a)) // prints B
 const c: A = { x: 7 }
-print(f(c))   // prints A
+print(f(c)) // prints A
 // hint: `B` is contained in `A`, so `is B` tests the value
 ```
 
@@ -167,11 +170,14 @@ Overlapping literal sets are legal too. A value in both sets is a member of both
 ```vl
 type A = { k: "x" | "y" }
 type B = { k: "y" | "z" }
-function f(s: A | B): string { if s is A { return "A" } return "B" }
+function f(s: A | B): string {
+  if s is A { return "A" }
+  return "B"
+}
 const v: B = { k: "y" }
-print(f(v))   // prints A
+print(f(v)) // prints A
 const w: B = { k: "z" }
-print(f(w))   // prints B
+print(f(w)) // prints B
 ```
 
 > Owner ruling 2026-10-10 (A), D3885: `is` tests whether the value fits the type. It
@@ -188,7 +194,7 @@ the arms' field types.
 type Circle = { kind: "circle", r: f64 }
 type Square = { kind: "square", side: f64 }
 function k(s: Circle | Square): string { return s.kind }
-print(k({ kind: "square", side: 1.0 }))   // prints square
+print(k({ kind: "square", side: 1.0 })) // prints square
 ```
 
 ## Numbers of different types
