@@ -154,7 +154,11 @@ import {
 import { symMem } from "./check_sym_occ"
 import { tpBoundOfName } from "./check_tp_bound"
 import { mapKeyTySupported } from "./check_ty_rep"
-import { holeMemberTy, nonNullNarrowTy } from "./check_type_shape"
+import {
+  holeMemberTy,
+  holePlaceFieldTy,
+  nonNullNarrowTy,
+} from "./check_type_shape"
 import {
   T,
   TY_ERR,
@@ -552,7 +556,8 @@ function checkMemberHoleTy(n: Member, ix: i32, ot0: TyVar, objTy0: i32): i32 {
       }
       // `.length` is the i32 length an array/string/map exposes — treat it as that (not a
       // struct field), so a collection-shaped hole infers without growing a bogus `{length}` shape.
-      return symMem(ix, holeMemberTy(objTy, ot.tvName, n.memProp))
+      const fTy = holeMemberTy(objTy, ot.tvName, n.memProp)
+      return symMem(ix, narrowedReadTy(objTy0, ot0, objTy, n.memProp, fTy))
     }
   }
   // An unbounded `<T>` is an entirely open hole: the member read derives its type as the
@@ -560,9 +565,25 @@ function checkMemberHoleTy(n: Member, ix: i32, ot0: TyVar, objTy0: i32): i32 {
   if tpBoundOfName(ot.tvName) < 0 {
     noteMemCstr(objTy, n.memProp, ix, true)
     const tpFld = mkDerivedHole(HD_FLD, n.memProp, -1, -1, objTy)
-    if tpFld >= 0 { return symMem(ix, tpFld) }
+    if tpFld >= 0 {
+      return symMem(ix, narrowedReadTy(objTy0, ot0, objTy, n.memProp, tpFld))
+    }
   }
   return -1
+}
+
+// The type of field `prop` read off hole `recv`, whose demand went to `base` and typed `fTy`
+// there: the read's own type where `recv` is a record `is` remainder (`holePlaceFieldTy`).
+function narrowedReadTy(
+  recv: i32,
+  rv: TyVar,
+  base: i32,
+  prop: string,
+  fTy: i32,
+): i32 {
+  if recv == base || fTy < 0 || fTy == TY_ERR { return fTy }
+  const r = holePlaceFieldTy(recv, rv, prop)
+  return if r >= 0 { r } else { fTy }
 }
 // `?.prop` off an inference hole or an unbounded type parameter `baseTy`: the read is re-asked
 // at each pin (`HD_OFLD`), and the chain's guard is the field of the hole's non-null face, so a

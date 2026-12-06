@@ -26,7 +26,10 @@ of its holes.
    with a written bound of its own is judged against it at the declaration ([types.md
    §T9.7](../../spec/types.md#t9-7)). Bounds keep body order, which is the order
    the solver replays them in. A derived hole (a field, element, return or operand read off another
-   hole) records its derivation, so a later pin can re-base it on the hole it came from.
+   hole) records its derivation, so a later pin can re-base it on the hole it came from. A read
+   off a narrowed hole derives from the narrowed hole, so at each pin it reads the members that
+   pin's test leaves. The field demand of a read off a record `is` remainder goes to the hole
+   the remainder narrows, so the call's argument check sees it member by member.
 3. **Return inference.** An un-annotated return is inferred from the body's returns once the body is
    checked. A recursion group has no callee to check first, so its members settle by a fixpoint:
    each member settles, tentative answers a cycle break left are reset, and the group settles
