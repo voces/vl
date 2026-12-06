@@ -33,7 +33,7 @@ print(xs.includes(3)) // i32[] is built in: `includes` must be imported
 Without the import, the error names the module and the line to add, and `vl check --fix`
 adds it:
 
-```
+```text
 'includes' is not imported — a free `includes(self: …)` accepting i32[] is exported by
 "std:array"; a UFCS call resolves only names in scope, so import `includes` from there —
 add `import { includes } from "std:array"`
