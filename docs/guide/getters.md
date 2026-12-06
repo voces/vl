@@ -11,8 +11,8 @@ get r(self: Color): i32 { return ((self as! i32) >> 16) & 255 }
 get g(self: Color): i32 { return ((self as! i32) >> 8) & 255 }
 
 const c = 0x123456 as! Color
-print(c.r)   // 18
-print(c.g)   // 52
+print(c.r) // 18
+print(c.g) // 52
 ```
 
 The declaration spells like a `self`-function with `get` in place of `function`. `get` is a
@@ -66,7 +66,7 @@ A getter belongs to its **receiver type**, and it is found only through that typ
   type Rgb = new i32
   function r(self: Rgb): i32 { return ((self as! i32) >> 16) & 255 }
   function red<T: { r(): i32 }>(t: T): i32 { return t.r() }
-  print(red(0x123456 as! Rgb))   // 18
+  print(red(0x123456 as! Rgb)) // 18
   ```
 
   A type cannot have both a getter and a method named `x` (see above), so this is a choice made
@@ -114,6 +114,7 @@ a step bound: no loop and no recursion, through every function it calls in turn.
 each function; you write nothing.
 
 ```vl
+type Knob = new { raw: f64 }
 function clamp01(x: f64): f64 { return if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x } }
 get level(self: Knob): f64 { return clamp01(self.raw) }
 ```
@@ -177,11 +178,11 @@ field is the one `struct.get` the field read is (`tests/vl_getter_codegen_test.t
 The flat-row pattern (`docs/internals/flat-records-design.md` §9) reads a row's field through a
 getter over the row address, so the requirements' `stack[i].tt` works as written:
 
-```vl
+```vl sketch
 type RowAddr = new i32
 get tt(self: RowAddr): i32 { return __load_i32__((self as! i32) + TValue.tt) }
 
-print(st[3].tt)   // an add, then an i32.load
+print(st[3].tt) // an add, then an i32.load
 ```
 
 A getter read also keeps source evaluation order: an object literal holding one evaluates its

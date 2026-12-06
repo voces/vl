@@ -8,15 +8,16 @@ A `{` opens one of two things: an **object literal** (`{ name: value, … }`) or
 ```vl
 type Point = { x: i32, y: i32 }
 const p: Point = { x: 1, y: 2 }
-const q = { x: 3, y: 4 }          // an anonymous shape, inferred
-const s = { x, y: 0 }             // `x` is shorthand for `x: x`
+const q = { x: 3, y: 4 } // an anonymous shape, inferred
+const x = 5
+const s = { x, y: 0 } // `x` is shorthand for `x: x`
 ```
 
 A field whose declared type admits `null` may be left out of a literal; it holds `null`:
 
 ```vl
 type Opt = { id: i32, label: string | null }
-const o: Opt = { id: 1 }          // o.label is null
+const o: Opt = { id: 1 } // o.label is null
 ```
 
 ## `{}` is the literal with every field left out
@@ -27,11 +28,14 @@ expected type — a binding, an argument, a return, a field, a list element, the
 
 ```vl
 type Cfg = { verbose: boolean | null, out: string | null }
-const c: Cfg = {}                 // both fields null
+function run(c: Cfg) {}
+function withDefaults(f: () => Cfg) {}
+const loaded: Cfg | null = null
+const c: Cfg = {} // both fields null
 run({})
 function defaults(): Cfg { return {} }
-const cfg = loaded ?? {}          // `loaded: Cfg | null`
-withDefaults(() => ({}))          // a callback declared `() => Cfg`
+const cfg = loaded ?? {} // `loaded: Cfg | null`
+withDefaults(() => ({})) // a callback declared `() => Cfg`
 ```
 
 Into a union, `{}` is the first member, in declaration order, whose fields all admit `null`:
@@ -41,15 +45,13 @@ It is refused when the record has a field that may not be left out, and the mess
 
 ```vl
 type P = { a: i32, b: string | null }
-const x: P = {}   // error: `{}` leaves out `a`, a required field of P; only a field whose
-                  //        type admits `null` may be omitted
+const x: P = {} // refused: `{}` leaves out `a`, a required field of P; only a field whose type admits `null` may be omitted
 ```
 
 and when nothing says which record it is:
 
 ```vl
-const o = {}      // error: `{}` has no record type here to complete — give its destination
-                  //        a record type whose fields admit `null`, or write its fields
+const o = {} // refused: `{}` has no record type here to complete — give its destination a record type whose fields admit `null`, or write its fields
 ```
 
 A map starts empty with `Map()`, a set with `Set()`; `{}` is never a map. A map's type is
@@ -63,8 +65,9 @@ name its types itself — `Map<string, i32>()` is an empty map that needs no ann
 A `{}` standing on its own as a statement is refused:
 
 ```vl
+const ready = true
 if ready {
-  {}              // error: an empty block does nothing; remove it
+  {} // refused: an empty block does nothing; remove it
 }
 ```
 
@@ -75,14 +78,19 @@ mean the literal, as in `function pick(k: i32): Cfg | null { if k == 0 { ({}) } 
 The empty **body** of a construct is fine, and is how you write "do nothing":
 
 ```vl
-if ready {} else { retry() }
-while poll() {}
-for _x in xs {}
-function noop() {}
-each(xs, (_x) => {})              // an empty-bodied lambda, not an empty object
-match n {
-  0 => {}
-  _ => {}
+function retry() {}
+function poll(): boolean { return false }
+function each(xs: i32[], f: (i32) => void) {}
+function demo(ready: boolean, xs: i32[], n: i32) {
+  if ready {} else { retry() }
+  while poll() {}
+  for _x in xs {}
+  function noop() {}
+  each(xs, (_x) => {}) // an empty-bodied lambda, not an empty object
+  match n {
+    0 => {}
+    _ => {}
+  }
 }
 ```
 
