@@ -39,10 +39,16 @@ lands the value on another.
   never-filled `let x = null` lands on the value written.
   Whether a write keeps the narrowing in force is whether that member is within it
   (`compiler/check_narrow_flow.vl:writeLandsWithin`), asked alike by a straight-line write, an
-  arm, a guard and a loop's pre-retirement. A member it cannot name (a type variable that fits
-  several) keeps the narrowing gradually, and the instance decides. A list literal's member is the
-  arm it is built at (`compiler/check_fit_rules.vl:listLitUnionArm`), which the write reads as the
-  value written. The store re-derives the member by the same order (`numNearestOf`) in
+  arm, a guard and a loop's pre-retirement. A value it names no member for (a type variable, or
+  a value several members fit) keeps the narrowing gradually, and the instance decides. Three
+  readers still ask `assignable` instead and move onto `writeLandsWithin`: a guard's outer layers
+  (`compiler/check_narrow_flow.vl:narRetireLayers`), the kept write's end clamp in
+  `retireNameNarrowing`, and `writeRetiresOwn` for a target with no storage type. A nullable
+  declaration re-narrows by `writeReNarrowTy` to the declaration, the rep the emitter retires
+  to, which the type-parameter arm of `retireNameNarrowing` patches back to the member written.
+  A list literal's member is the arm it is built at
+  (`compiler/check_fit_rules.vl:listLitUnionArm`), which the write reads as the value written. The
+  store re-derives the member by the same order (`numNearestOf`) in
   `compiler/emit_rep.vl:boxWidenAtomFor` and `compiler/ir_build.vl:boxWidenPlanOfRep`, each with
   its own widening table; recording the member on the value removes them.
   The non-empty list fact ([narrowing.md §N3.5](../../spec/narrowing.md#n3-5)) has a write
