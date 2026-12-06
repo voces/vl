@@ -396,40 +396,49 @@ bytes copied stays report-only because it depends on wasmtime's trace-log text.
 compiler (master `285f3e5129` plus the global-name subsection, which leaves every default build
 byte-identical: the compiler itself and 42 other programs, compiled by this tree's seed and by the
 base's, `cmp` equal). For 14,767 tables (named user globals and `P`'s four fields) and 23,222
-functions it charges each read to the last phase called before it, walking the driver code in
-instruction order (a loop's body twice; a call to `pipelineReset` starts a fresh compile), and
-lets an indirect call reach every address-taken function of its signature (39 are address-taken,
-25 functions call indirectly). It runs in under a second.
+functions, it walks each entry's driver code in instruction order and charges a read to the
+current phase level: a phase's whole call graph (other phases' entries included, since `checkProgram`
+re-lexes and re-parses for deep-`is` walkers) reads at the higher of the current level and its own;
+code after `return`, `unreachable` or an unconditional branch is dead to the end of its construct;
+`if` arms join at their end and a branch's level reaches every enclosing construct; a loop whose
+level rose is walked again from it; `pipelineReset` starts a fresh compile on its path; a recursive
+cycle is iterated until its exit level holds. An indirect call reaches every address-taken function
+of its canonical type (the seed's types are one rec group and no function type declares a
+supertype, which the instrument checks). `P`'s field names come from `compiler/ast.vl` sorted by
+name, checked against its struct type's field count. It runs in about a second.
 
 **Sound, and small.** Against the dynamic masks of the same seed's self-compile (§3's instrument,
-rerun; byte-identical output), at each phase entry of the native path (`cliNext`) and of
-`compileSrc`, in MiB of the walked heap:
+rerun; byte-identical output), in MiB of the walked heap at each phase entry:
 
 | at entry of | dynamically dead | released statically, `cliNext` | released statically, `compileSrc` | released statically but read later |
 | --- | ---: | ---: | ---: | ---: |
-| `checkProgram` | 29 | 1 | 23 | 0 |
-| `elabPrepare` | 162 | 3 | 26 | 0 |
-| `runEmitPasses` | 274 | 19 | 41 | 0 |
-| `emitModule` | 401 | 31 | 53 | 0 |
-| `buildCodePayload` | 421 | 31 | 53 | 0 |
+| `checkProgram` | 29 | 0.4 | 4.9 | 0 |
+| `elabPrepare` | 162 | 2.6 | 31.1 | 0 |
+| `runEmitPasses` | 274 | 29.1 | 57.7 | 0 |
+| `emitModule` | 401 | 48.3 | 76.8 | 0 |
+| `buildCodePayload` | 421 | 55.6 | 84.2 | 0 |
 
-The static table never releases a table the run read later. It releases 31 MiB of the 421 MiB
-the self-compile leaves dead at the payload phase on the native path, against the 170 MiB of the
-dynamic prototype (§8), because the payload phase can statically reach readers of nearly every
-checker and elaboration table: those paths are data-dependent (generic aliases, uncalled value
-slots, self-dispatch operators), the self-compile never takes them, and another program can. A
-release from the dynamic masks would trap on such a program, which is why the lifetime is static.
+The static table never releases a table the run read later. On the native path (`cliNext`) it
+releases 55.6 MiB of the 421 MiB the self-compile leaves dead at the payload phase, against the
+170 MiB of the dynamic prototype (§8), because the payload phase can statically reach readers of
+nearly every checker and elaboration table: those paths are data-dependent (generic aliases,
+uncalled value slots, self-dispatch operators), the self-compile never takes them, and another
+program can. A release from the dynamic masks would trap on such a program, which is why the
+lifetime is static. The masks record `global.get` only, as the static walk does, so their agreement
+is not evidence about a table reference kept in a local or stored elsewhere across a phase; release
+therefore rebinds the table's global and never mutates the object (the proposal).
 
 **The cut list.** `--holds --sizes`, the sizes being the dynamically dead tables at the payload
 phase's entry: each table the native path keeps to the payload phase or later, grouped by the
 first call out of `buildCodePayload` on the shortest static path to a reader. A table also held by
-another path counts under its shortest, so a figure is what that cut releases at most.
+another path counts under its shortest, so a figure is what that cut releases at most. The groups
+sum to 362 MiB, the 421 MiB dead less the 55.6 MiB the static table already releases.
 
 | cut (first call from `buildCodePayload`) | tables | dead MiB | largest, and its path |
 | --- | ---: | ---: | --- |
 | `irFnrepDecideOnce` | 3,621 | 255 | `EPL`: `irFnrepRetype` → `monoGenericAliasFe` → `monoNamesUsedAsValue` → `elabValueSlotUncalled` → `elabSlotUncalledOmitting` → `eplSlotDelivered` |
-| driver code | 1,873 | 53 | `gInVal` (16 MiB), the lexer's intern table |
 | `renderGlobalEntries` | 521 | 32 | `cwIxUp`: `letCellSlot` → `letBindTy` → `letHeldTyOf` → `letNamedHeldTy` → `recLitOnlyDeclOf` → `recHeldDecl` → `recHeldRetDecl` → `rcwCallSites` |
+| driver code | 1,420 | 28 | `gInVal` (16 MiB), the lexer's intern table |
 | `prebuildAgain` | 671 | 18 | `ufcsSiteTo`: `fnFrameLayout` → `fnUnionRetSinkOk` → `retExitCount` → `stmtIsTailValue` → `ufcsAliasAtSite` → `ufcsSiteOf` |
 | `prebuildStarts` | 1,674 | 16 | `fnPosMo`: `nodeTyInstEnter` → `elabKeyAt` → `fnStmtsPosOf` → `fnStmtsIndexOf` |
 | `prebuildFns` | 164 | 8 | `elabGenTy`: `prebuildSlot` → (indirect) → `tyAtElabIn` → `elabNodeTy` → `elabTyIn` |
@@ -437,7 +446,5 @@ another path counts under its shortest, so a figure is what that cut releases at
 
 Two holds belong to no step yet. The lexer's intern table is read by `lexInternReset`, which
 clears it in place when the CLI re-tokenizes a sibling file after the compile; a reset that
-replaces the table instead of clearing it in place would not read it. `renderGlobalEntries`
-reaches the checker's held-record rows through a global cell's layout (`letCellSlot`). The rest of
-"driver code" (`rfSeen`, `mfrLitState`, 7 MiB each) is the walk's own over-approximation: a driver
-function the walk re-enters recursively is charged to the end of the compile.
+rebinds the table instead of clearing it in place would not read it. `renderGlobalEntries` reaches
+the checker's held-record rows through a global cell's layout (`letCellSlot`).

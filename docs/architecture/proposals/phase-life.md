@@ -40,6 +40,9 @@ savings of both, and the arithmetic are
 - **Lifetimes are per entry.** `compileSrc`, its module pipeline `modCompile`, `checkSrc`,
   `checkSrcSym` (the LSP's), `lintSrc` and `formatSrc` reach different readers, so a table's
   lifetime is a row per entry, not one phase.
+- **Release rebinds.** A release replaces the table's global with a poisoned table; it never
+  mutates the old object, so a reference a reader kept elsewhere stays valid and only keeps its
+  memory alive.
 - **Release poisons.** A released list keeps no element and no longer passes as an empty list:
   its element read traps in every build. A bounded accessor that guards with the list's length
   and returns its sentinel past it reads a released table as an error, never as the sentinel,
@@ -57,7 +60,7 @@ savings of both, and the arithmetic are
 - **Producer:** the lifetime table, one row per (table, entry): the last phase whose static call
   graph, from that entry, reaches a function that reads the table. It is generated at each
   refresh, never hand-kept.
-- **Readers:** the driver, which calls the registry's release at each phase exit of the running
+- **Readers:** the driver, which calls the registry's release at each phase entry of the running
   entry and its full reset at compile start; every build, where a released read traps, naming
   the table.
 - **Inputs:** the static read sets: per function, the tables it reads (`global.get`, or the field
@@ -74,7 +77,7 @@ savings of both, and the arithmetic are
   with their lifetimes.
 - `compiler/driver.vl:compileSrc`, `compiler/driver.vl:modCompile`, `compiler/driver.vl:checkSrc`,
   `compiler/driver.vl:checkSrcSym`, `compiler/driver.vl:lintSrc`, `compiler/driver.vl:lintGraph`,
-  `compiler/driver.vl:formatSrc`: the entries whose phase exits release.
+  `compiler/driver.vl:formatSrc`: the entries whose phase entries release.
 - `compiler/check_pins.vl:checkProgram`, `compiler/emit_sections.vl:elabPrepare`,
   `compiler/emit_sections.vl:buildCodePayload`: the phase boundaries.
 - `scripts/perf/phase-life.vl:main`: the lifetime generator, and with `--holds` the call path
@@ -84,8 +87,9 @@ savings of both, and the arithmetic are
 ## How it is checked
 
 - **Static lifetimes.** The lifetime is the last phase whose static call graph reaches a reader,
-  so it is right for every input, not only the inputs a corpus covers; a refresh whose generated
-  table differs from the committed one fails, naming the table.
+  so it is right for every input, not only the inputs a corpus covers. Once the registry commits
+  the table (step 2), a refresh whose generated table differs from the committed one fails, naming
+  the table; today the generator only reports.
 - **Poisoning.** Released tables trap in every build, so a defect in the generator is loud,
   never a sentinel read.
 - **The dynamic masks** (a seed rewrite recording, per table and per field, which phases of which
@@ -96,8 +100,8 @@ savings of both, and the arithmetic are
 
 ## Status and gaps
 
-The generator is built (step 1). Its lifetimes are sound against the dynamic masks of the
-self-compile, but they release little today: the payload phase can statically re-enter the
+The generator is built (step 1). Its lifetimes agree with the dynamic masks of the self-compile
+(nothing it releases is read later), and they release little today: the payload phase can statically re-enter the
 checker and elaboration (the function-rep decision, the prebuild of instances, a global cell's
 layout), so almost every checker and elaboration table can be read there on some input. The
 registry (steps 2 to 4) waits on those re-entries being deleted, which are steps of the
@@ -105,13 +109,21 @@ registry (steps 2 to 4) waits on those re-entries being deleted, which are steps
 deletion would release. The measurements and the cut list are
 [`arch-perf-2026-12.md`](../../internals/arch-perf-2026-12.md) §12.
 
+Gaps today: the generator emits one query column, the union of every non-entry export (setters
+the host calls before a compile included), not a row per (entry, declared queries); `lintGraph`
+is walked as a phase of `vl check` inside the native CLI and as part of that union for a host; the
+phase entry functions are a list in the generator, which refuses to run when a name in it matches
+no function, until step 3's release calls become the boundaries it reads; the field names of `P`
+come from its declaration, checked against the struct type's field count; and the dynamic mask
+instrument is not in the tree.
+
 ## How it would be built
 
 1. Generate the static lifetime table (per-function read sets and the call graph, from the
    seed). Built: `scripts/perf/phase-life.vl`.
 2. Turn the per-compile reset into the registry: each `*StateReset` registers its tables with
    their lifetime rows; `pipelineReset` calls the full release.
-3. Add the release at each phase exit of each entry, and the poisoning release.
+3. Add the release at each phase entry of each entry, and the poisoning release.
 4. Re-measure the peak live set and the bytes the collector copies.
 
 The parser's token list is the largest single table whose release needs a reader change first:
