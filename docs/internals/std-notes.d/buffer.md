@@ -128,6 +128,8 @@
   keeps it out of line (one caller is inlined whole), and it re-derives which limit refused and the
   bytes in use from `bufferMark()`. Even so, the two calls make `Buffer` 65 by binaryen's measure
   (60 without them), so `buffer-design.md` §M4's inline lever melts `axpy-view` at 70, not 60.
+  Under a shared memory the limit is re-derived after the fact, so a concurrent release can
+  misname it (a wrong remedy line, never a wrong value).
 - Running out of memory traps rather than returning `Buf | E`: an allocator whose every call the
   caller must narrow is a tax on every use, and a program that has exhausted its memory has no
   useful recovery at the call site.
