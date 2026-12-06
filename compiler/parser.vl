@@ -95,7 +95,6 @@ import {
   tsSetText,
   tsTop,
   tsWrap,
-  typeofOperands,
 } from "./ast"
 import {
   ARITH_CHAIN_MIN,
@@ -1428,7 +1427,7 @@ function parseTypeAtom() {
     name = "null"
     tsMk(TS_NULL, "null", tm)
   } else if peekKind() == "IDENT" && atTypeofAtom() {
-    name = parseTypeofAtom(tm)
+    name = parseTypeofAtom(inAs, tm)
   } else if peekKind() == "IDENT" {
     name = parseNamedTypeAtom(inAs, tm)
   } else {
@@ -1466,18 +1465,28 @@ function parseTypeAtom() {
   return name
 }
 
+// The refusal of a `typeof` operand that is no name path (spec T11.1).
+const TYPEOF_OPERAND_MSG = "`typeof` takes a name or a field path (`typeof cfg.theme`), with no type arguments, call, index or `?.`; to index the type, write `(typeof xs)[]`"
+
 // Whether the next tokens open a `typeof` atom: the contextual word `typeof` before a name, so
 // a declared type named `typeof` still resolves (spec L3.3).
 function atTypeofAtom(): boolean {
-  return peekTok().text == "typeof" && peek2Kind() == "IDENT"
+  if peekTok().text != "typeof" { return false }
+  const k = peek2Kind()
+  return k == "IDENT" || k == "LPAREN"
 }
 
 // `typeof x` or `typeof x.f.g`: the operand is minted as the expression it spells (an `Ident`,
 // with a `Member` per field step) for the binder to resolve where it stands; the atom's name is
 // `typeof#N`, `N` the operand's node. Returns the name; `tm` is the atom's spelling mark.
-function parseTypeofAtom(tm: i32): string {
+function parseTypeofAtom(inAs: boolean, tm: i32): string {
   advance() // "typeof"
   const p0 = peekTok().start
+  if peekKind() != "IDENT" {
+    P.diags.push({ msg: TYPEOF_OPERAND_MSG, at: P.pos })
+    tsMk(TS_ERR, "", tm)
+    return ""
+  }
   let op = mkIdent(btValueName(advance().text), p0)
   let more = peekKind() == "DOT" && peek2Kind() == "IDENT"
   while more {
@@ -1485,7 +1494,13 @@ function parseTypeofAtom(tm: i32): string {
     op = mkMember(op, advance().text, p0)
     more = peekKind() == "DOT" && peek2Kind() == "IDENT"
   }
-  typeofOperands.push(op)
+  // An operand ends at its name path; anything that would extend it is the refusal of T11.1.
+  const nk = peekKind()
+  if (nk == "LT" && !inAs) || nk == "QUESTION_DOT" || nk == "LPAREN" {
+    P.diags.push({ msg: TYPEOF_OPERAND_MSG, at: P.pos })
+  } else if nk == "LBRACK" && peek2Kind() != "RBRACK" {
+    P.diags.push({ msg: TYPEOF_OPERAND_MSG, at: P.pos })
+  }
   const name = "typeof#" + i32ToStr(op)
   tsMk(TS_TYPEOF, name, tm)
   return name

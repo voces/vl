@@ -48,6 +48,8 @@ import {
   WhileStmt,
   nodeAt,
   typeofOpText,
+  typeofSigFnOf,
+  unwrapParen,
 } from "./ast"
 import { IDENT_BUILTIN, identDeclOf } from "./symbols"
 import { identStoreTyOf } from "./check_scopes"
@@ -78,6 +80,10 @@ import {
 } from "./check_types"
 import { nameToTy, nameToTyAt, tErr, tsToTy } from "./check_relate_core"
 import { numLexIsFloat } from "./emit_bignum"
+import { lbiInitLit } from "./check_num_lit_state"
+import { tyHasTyVar } from "./tyquery"
+import { moduleDeclOf } from "./bind"
+import { emptyCtorInit } from "./check_redundant_annot"
 import { curFnDeclIx, tpEnvNames } from "./check_cursor"
 import { recEnclosingFn } from "./check_fit_rules"
 import { i32ListHas, strListHas } from "./listutil"
@@ -99,6 +105,8 @@ let toSiteSeen: i32[] = []
 let toLast: {[i32]: i32} = Map()
 // Operand nodes already refused this pass, so a cycle met from each of its members reports once.
 let toRefused: {[i32]: boolean} = Map()
+// The operands the last verify re-pinned.
+let toMoving: i32[] = []
 
 // Clears every pin: a new `checkProgram`.
 export function typeofReset() {
@@ -123,6 +131,24 @@ export function typeofPassReset() {
 export function typeofTy(op: i32, ro: boolean): i32 {
   if op < 0 || op >= P.nodes.length { return TY_ERR }
   let t = typeofOperandTy(op)
+  const rd = typeofRootDecl(op)
+  if t != TY_ERR && typeofOpenVar(t, rd, []) {
+    return typeofRefuse(op, typeofGenericMsg(op))
+  }
+  const sf = typeofSigFnOf(op)
+  if t != TY_ERR && sf >= 0 && tyHasTyVar(t) {
+    const sn = nodeAt(sf)
+    if !(sn is FuncDecl && i32ListHas(sn.fnParams, rd)) {
+      return typeofRefuse(
+        op,
+        "`typeof "
+          + typeofOpText(op)
+          + "`: a function signature cannot yet name a type "
+          + "variable of the function around it (unfiled: D18702); annotate the parameter or "
+          + "return, or name the type inside the body",
+      )
+    }
+  }
   if ro && t != TY_ERR && t >= 0 && t < T.tys.length {
     const at = tyAt(t)
     if !(at is TyArray) {
@@ -138,6 +164,29 @@ export function typeofTy(op: i32, ro: boolean): i32 {
   }
   toLast[op] = t
   return t
+}
+
+// The declaration operand `op`'s root name resolves to, or -1.
+function typeofRootDecl(op: i32): i32 {
+  let r = op
+  const seen: i32[] = []
+  while r >= 0 && r < P.nodes.length && !i32ListHas(seen, r) {
+    seen.push(r)
+    const n = nodeAt(r)
+    if n is Member { r = n.memObj } else { return identDeclOf(r) }
+  }
+  return -1
+}
+
+// The refusal of a `typeof` whose type holds a generic function or a per-call hole (spec T11.3).
+function typeofGenericMsg(op: i32): string {
+  const what = typeofOpText(op)
+  return "`typeof "
+    + what
+    + "`: `"
+    + what
+    + "` holds a generic function, so it names no one type here — annotate the place with "
+    + "the instance you mean"
 }
 
 // The operand's type: its root binding's, then each field step's.
@@ -215,14 +264,18 @@ function typeofRootTy(op: i32, name: string): i32 {
     )
   }
   if dn is FuncDecl && dn.fnTyParams.length > 0 {
+    return typeofRefuse(op, typeofGenericMsg(op))
+  }
+  if typeofConstNoLitTy(dn) {
     return typeofRefuse(
       op,
       "`typeof "
         + name
         + "`: `"
         + name
-        + "` is generic, so it names no one type here — "
-        + "annotate the place with the instance you mean",
+        + "` is a constant whose literal type is not built yet (D18502); annotate `"
+        + name
+        + "`",
     )
   }
   const pin = toPinTs[op] ?? -1
@@ -235,35 +288,15 @@ function typeofRootTy(op: i32, name: string): i32 {
     return TY_ERR
   }
   let t = typeofStoreTy(op, name, dn)
-  if t < 0 { t = toLast[op] ?? -1 }
-  if t < 0 && dn is Param {
-    return typeofRefuse(
-      op,
-      "`typeof "
-        + name
-        + "`: `"
-        + name
-        + "` has no annotation, so its type is named only "
-        + "inside the body; annotate `"
-        + name
-        + "` or write a type parameter",
-    )
+  if t < 0 {
+    // A read after the scope closed (canon, the emitter) takes the pass's answer, unless it
+    // holds a type variable, whose binding is the instance's and not one answer's.
+    const last = toLast[op] ?? -1
+    if last >= 0 && !tyHasTyVar(last) { t = last }
   }
   if t < 0 || t == TY_ERR {
     // Not bound yet in this pass: an earlier pass's pin, else a placeholder the verify re-pins.
     t = if pin >= 0 { tsToTy(pin) } else { TY_ERR }
-  }
-  // A parameter is visible only inside its function, where its own type variables are bound.
-  if t >= 0 && t != TY_ERR && !(dn is Param) && typeofOpenVar(t, []) {
-    return typeofRefuse(
-      op,
-      "`typeof "
-        + name
-        + "`: `"
-        + name
-        + "` is generic, so it names no one type here — "
-        + "annotate the place with the instance you mean",
-    )
   }
   toSiteOp.push(op)
   toSiteDecl.push(d)
@@ -306,54 +339,34 @@ function typeofAnnTy(op: i32, d: i32, name: string, ann: i32): i32 {
   return t
 }
 
-// Whether an unannotated binding's type is chosen by its uses: a `let` of a number, or a
-// binding of a record or list literal, built at what it is delivered to (spec T2.5, T4).
+// Whether an unannotated `let` is a literal binding whose width its uses choose (spec T2.5): the
+// literal solve's own test of its initialiser. Its `typeof` is answered once that solve has run.
 function typeofLate(dn: Node): boolean {
-  if !(dn is LetDecl) || dn.letType >= 0 || dn.letInit < 0 { return false }
-  if dn.letInit >= P.nodes.length { return false }
-  const i = nodeAt(dn.letInit)
-  match i {
-    ObjLit | ArrayLit => {
-      return true
-    }
-    NumLit => {
-      return dn.letKw == "let"
-    }
-    Unary => {
-      return dn.letKw == "let"
-        && i.unArg >= 0
-        && i.unArg < P.nodes.length
-        && nodeAt(i.unArg) is NumLit
-    }
-    // Every other initialiser's type is its own, not its uses'.
-    StrLit | CharLit | BoolLit | NullLit | Ident | BinExpr | Call | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => {}
-  }
-  return false
+  if !(dn is LetDecl) || dn.letType >= 0 || dn.letKw != "let" { return false }
+  if dn.letInit < 0 || dn.letInit >= P.nodes.length { return false }
+  return lbiInitLit(dn.letInit) >= 0
 }
 
 // Whether an unannotated `let` or `const` takes its type from later writes (spec S2.2): it has
-// no initialiser, or one that fixes no element or arm (`[]`, `Map()`, `Set()`, `null`).
+// no initialiser, or one that fixes no element or arm, as the redundant-annotation hint reads it.
 function typeofWriteTyped(n: LetDecl): boolean {
-  if n.letInit < 0 || n.letInit >= P.nodes.length { return n.letInit < 0 }
-  const i = nodeAt(n.letInit)
-  match i {
-    NullLit => {
-      return true
-    }
-    ArrayLit => {
-      return i.arrElems.length == 0
-    }
-    Call => {
-      if i.callArgs.length > 0 || i.callFn < 0 || i.callFn >= P.nodes.length {
-        return false
-      }
-      const f = nodeAt(i.callFn)
-      if f is Ident { return f.identName == "Map" || f.identName == "Set" }
-      return false
-    }
-    // Every other initialiser fixes the binding's type itself.
-    NumLit | StrLit | CharLit | BoolLit | Ident | Unary | BinExpr | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => {}
-  }
+  if n.letInit < 0 { return true }
+  if n.letInit >= P.nodes.length { return false }
+  const i = unwrapParen(n.letInit)
+  if i < 0 || i >= P.nodes.length { return false }
+  return nodeAt(i) is NullLit || emptyCtorInit(i)
+}
+
+// Whether `dn` is an unannotated `const` of a negated integer or a boolean, whose literal type
+// spec T3.2 names but the checker does not build yet (D18502).
+function typeofConstNoLitTy(dn: Node): boolean {
+  if !(dn is LetDecl) || dn.letKw != "const" || dn.letType >= 0 { return false }
+  if dn.letInit < 0 || dn.letInit >= P.nodes.length { return false }
+  const ix = unwrapParen(dn.letInit)
+  if ix < 0 || ix >= P.nodes.length { return false }
+  const i = nodeAt(ix)
+  if i is BoolLit { return true }
+  if i is Unary && i.unOp == "-" { return lbiInitLit(ix) >= 0 }
   return false
 }
 
@@ -362,12 +375,15 @@ function typeofWriteTyped(n: LetDecl): boolean {
 // type, or `f64` for a float (spec T11.2), and the widening form a `const` infers is that type.
 function typeofStoreTy(op: i32, name: string, dn: Node): i32 {
   const t = identStoreTyOf(op, name)
-  if t < 0 || t == TY_ERR { return t }
+  if t < 0 || t == TY_ERR || t >= T.tys.length { return t }
   if dn is LetDecl && dn.letKw == "const" && dn.letType < 0 && dn.letInit >= 0 {
-    const i = nodeAt(dn.letInit)
-    if i is NumLit {
-      if numLexIsFloat(i.numText) { return TY_F64 }
-      return mkLitTy("int", i.numText)
+    const lit = lbiInitLit(dn.letInit)
+    if lit >= 0 && lit < P.nodes.length {
+      const ln = nodeAt(lit)
+      if ln is NumLit {
+        if numLexIsFloat(ln.numText) { return TY_F64 }
+        return mkLitTy("int", ln.numText)
+      }
     }
   }
   const lt = tyAt(t)
@@ -375,51 +391,52 @@ function typeofStoreTy(op: i32, name: string, dn: Node): i32 {
   return t
 }
 
-// Whether `t` holds a type variable no function enclosing the `typeof` binds: a generic
-// function type (spec T9.3) or a per-call hole (spec T9.5), which name no one type here. `path`
+// Whether `t` holds a type variable not bound where binding `decl` is visible: a generic
+// function type (spec T9.3) or a per-call hole (spec T9.5), which name no one type there. `path`
 // holds the types being walked, so a recursive type ends where it meets itself.
-function typeofOpenVar(t: i32, path: i32[]): boolean {
+function typeofOpenVar(t: i32, decl: i32, path: i32[]): boolean {
   if t < 0 || t >= T.tys.length || i32ListHas(path, t) { return false }
   path.push(t)
-  const r = typeofOpenVarIn(tyAt(t), path)
+  const r = typeofOpenVarIn(tyAt(t), decl, path)
   path.pop()
   return r
 }
 
-function typeofOpenVarIn(x: Ty, path: i32[]): boolean {
+function typeofOpenVarIn(x: Ty, decl: i32, path: i32[]): boolean {
   match x {
     TyVar => {
-      return !typeofVarBound(x)
+      return !typeofVarBound(x, decl)
     }
     TyFunc => {
       for p in x.fnParamTypes {
-        if typeofOpenVar(p, path) { return true }
+        if typeofOpenVar(p, decl, path) { return true }
       }
-      return typeofOpenVar(x.fnRet, path)
+      return typeofOpenVar(x.fnRet, decl, path)
     }
     TyObj => {
       for f in x.objFieldTypes {
-        if typeofOpenVar(f, path) { return true }
+        if typeofOpenVar(f, decl, path) { return true }
       }
       return false
     }
     TyArray => {
-      return typeofOpenVar(x.aElem, path)
+      return typeofOpenVar(x.aElem, decl, path)
     }
     TyMap => {
-      return typeofOpenVar(x.mKey, path) || typeofOpenVar(x.mVal, path)
+      return typeofOpenVar(x.mKey, decl, path)
+        || typeofOpenVar(x.mVal, decl, path)
     }
     TyNullable => {
-      return typeofOpenVar(x.nInner, path)
+      return typeofOpenVar(x.nInner, decl, path)
     }
     TyUnion => {
       for m in x.uMembers {
-        if typeofOpenVar(m, path) { return true }
+        if typeofOpenVar(m, decl, path) { return true }
       }
       return false
     }
     TyNeg => {
-      return typeofOpenVar(x.negTy, path)
+      return typeofOpenVar(x.negTy, decl, path)
     }
     TyPrim | TyErr | TyLit => {
       return false
@@ -427,24 +444,83 @@ function typeofOpenVarIn(x: Ty, path: i32[]): boolean {
   }
 }
 
-// Whether type variable `v` is bound where the `typeof` stands: a live type parameter, or a
-// variable of the function being checked or one enclosing it.
-function typeofVarBound(v: TyVar): boolean {
+// Whether type variable `v` is bound wherever binding `decl` is visible: a live type parameter,
+// or a variable of a function whose body declares `decl` (its parameter or local).
+function typeofVarBound(v: TyVar, decl: i32): boolean {
   if strListHas(tpEnvNames, v.tvName) { return true }
-  let f = curFnDeclIx
+  const b = v.tvBinder
+  // A variable minted before its site named a binder is its function's own, and a binding
+  // inside a function is visible only there.
+  if b < 0 { return moduleDeclOf(typeofDeclName(decl)) != decl }
+  if b < P.nodes.length {
+    const bn = nodeAt(b)
+    if bn is FuncDecl && i32ListHas(bn.fnParams, decl) { return true }
+  }
+  return typeofFnChainHas(recEnclosingFn(decl), b)
+    || typeofFnChainHas(curFnDeclIx, b)
+}
+
+// Whether function `f`, or one enclosing it, is `b`.
+function typeofFnChainHas(f0: i32, b: i32): boolean {
+  let f = f0
   const seen: i32[] = []
   while f >= 0 && !i32ListHas(seen, f) {
-    if f == v.tvBinder { return true }
+    if f == b { return true }
     seen.push(f)
     f = recEnclosingFn(f)
   }
   return false
 }
 
+// Whether type `t` holds `TY_ERR` anywhere: an answer still waiting on itself.
+function typeofHasErr(t: i32, path: i32[]): boolean {
+  if t == TY_ERR { return true }
+  if t < 0 || t >= T.tys.length || i32ListHas(path, t) { return false }
+  path.push(t)
+  const x = tyAt(t)
+  let r = false
+  match x {
+    TyFunc => {
+      for p in x.fnParamTypes {
+        if typeofHasErr(p, path) { r = true }
+      }
+      if typeofHasErr(x.fnRet, path) { r = true }
+    }
+    TyObj => {
+      for f in x.objFieldTypes {
+        if typeofHasErr(f, path) { r = true }
+      }
+    }
+    TyArray => {
+      r = typeofHasErr(x.aElem, path)
+    }
+    TyMap => {
+      r = typeofHasErr(x.mKey, path) || typeofHasErr(x.mVal, path)
+    }
+    TyNullable => {
+      r = typeofHasErr(x.nInner, path)
+    }
+    TyUnion => {
+      for m in x.uMembers {
+        if typeofHasErr(m, path) { r = true }
+      }
+    }
+    TyNeg => {
+      r = typeofHasErr(x.negTy, path)
+    }
+    TyPrim | TyErr | TyLit | TyVar => {}
+  }
+  path.pop()
+  return r
+}
+
 // After a finished pass: pins each answer a module binding's store now disagrees with, and
-// refuses one still open; true when it pins, so another pass is owed.
+// refuses one that can never settle; true when it pins, so another pass is owed. A site whose
+// binding's scope has closed keeps the store it saw, which is final for a binding that is
+// neither use-chosen (answered late) nor write-typed (refused).
 export function typeofVerify(late: boolean): boolean {
   let wrote = false
+  toMoving = []
   let i = 0
   while i < toSiteOp.length {
     const op = toSiteOp[i]
@@ -458,27 +534,63 @@ export function typeofVerify(late: boolean): boolean {
     if n is Ident { nm = n.identName }
     let fin = typeofStoreTy(op, nm, nodeAt(d))
     if fin < 0 { fin = toSiteSeen[i] }
-    if fin >= 0 && fin != TY_ERR {
-      if toSiteTy[i] == TY_ERR || !tySame(fin, toSiteTy[i]) {
-        const ts = tyToTs(fin)
-        if ts >= 0 && (toPinTs[op] ?? -1) != ts {
-          toPinTs[op] = ts
-          wrote = true
-        }
-      }
-    } else if (
-      toSiteTy[i] == TY_ERR
-      && T.diags.length == 0
-      && !(toRefused[op] ?? false)
-    ) {
-      tErr(
-        "`typeof " + nm + "`: the type of `" + nm + "` depends on itself",
+    if (fin < 0 || fin == TY_ERR) && nodeAt(d) is Param {
+      typeofRefuse(
         op,
+        "`typeof "
+          + nm
+          + "`: `"
+          + nm
+          + "` has no annotation, so its type is named only "
+          + "inside the body; annotate `"
+          + nm
+          + "` or write a type parameter",
       )
+    } else if moduleDeclOf(typeofDeclName(d)) != d {
+      // A binding inside a function is read after its declaration, at its final store.
+    } else if fin < 0 || typeofHasErr(fin, []) {
+      // Still waiting on itself after the pass: a cycle through an initialiser.
+      if T.diags.length == 0 {
+        typeofRefuse(
+          op,
+          "`typeof " + nm + "`: the type of `" + nm + "` depends on itself",
+        )
+      }
+    } else if typeofOpenVar(fin, d, []) {
+      if toSiteTy[i] == TY_ERR { typeofRefuse(op, typeofGenericMsg(op)) }
+    } else if toSiteTy[i] == TY_ERR || !tySame(fin, toSiteTy[i]) {
+      const ts = tyToTs(fin)
+      if ts < 0 {
+        typeofRefuse(
+          op,
+          "`typeof " + nm + "`: the type of `" + nm + "` has no spelling",
+        )
+      } else if (toPinTs[op] ?? -1) != ts {
+        toPinTs[op] = ts
+        toMoving.push(op)
+        wrote = true
+      }
     }
     i = i + 1
   }
   return wrote
+}
+
+// Refuses each site the last verify still moved: its binding settles through more re-checks than
+// the checker runs.
+export function typeofUnsettled() {
+  for op in toMoving {
+    const nm = typeofOpText(op)
+    typeofRefuse(
+      op,
+      "`typeof "
+        + nm
+        + "`: the type of `"
+        + nm
+        + "` is settled through more re-checks than the checker runs; annotate it",
+    )
+  }
+  return 0
 }
 
 // Reports `msg` at operand `op` once per pass and answers `TY_ERR`.
