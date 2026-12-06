@@ -2767,9 +2767,10 @@ export class Interp {
         let v: Val;
         if (p.rest && viaValue) {
           const a = pi < pos.length ? pos[pi++] : null;
-          if (!a) throw new TypeFault(`missing argument '${p.name}' to ${d.name}`);
-          if (a.e && a.e.k === "spread") throw new Unsupported("spread into a function value");
-          v = this.deliver(a.e ? this.eval(a.e, callerEnv!, argTy(p.ty)) : a.v, p.ty, env, `argument '${p.name}'`);
+          if (a && a.e && a.e.k === "spread") throw new Unsupported("spread into a function value");
+          // Left out through a value, a rest parameter is the empty list (E11.1).
+          const got = !a ? [] : a.e ? this.eval(a.e, callerEnv!, argTy(p.ty)) : a.v;
+          v = this.deliver(got, p.ty, env, `argument '${p.name}'`);
         } else if (p.rest) {
           const rest: Val[] = [];
           while (pi < pos.length) {
@@ -3453,12 +3454,14 @@ export class Interp {
       // default is dead, so it widens nothing.
       if (e.l.k === "id") { const b = env.lookup(e.l.name); if (b?.neverNull && b.v !== null) return this.eval(e.l, env, null); }
       // T3.6: a numeric literal on the right adapts to the left's type; one that cannot (2.5
-      // against i32) makes the join the wider type, and a non-null left value widens to it.
+      // against i32) makes the join the wider type, and a non-null left value widens to it. A
+      // destination delivers the left by its own member instead, as the `if` it spells does.
       const litR = isNumLit(e.r);
       const l = this.eval(e.l, env, exp);
       if (l !== null) {
         const k = numKind(l);
         if (!litR || !k) return l;
+        if (exp && !(exp.k === "name" && exp.name === "any")) return l;
         const lit = this.eval(e.r, env, null) as Lit;
         if (joinFits(lit, k)) return l;
         const dk = numKind(litDefault(lit))!;

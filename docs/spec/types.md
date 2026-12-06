@@ -438,7 +438,9 @@ print(y is i32) // prints true
 
 A value that fits more than one member of a union lands in the member its own type selects:
 its own type, else its nearest lossless widening ([T2.6](#t2-6)), `i64` before `f64`. A list
-lands where its element would. A value whose type selects none is refused: an empty list literal
+lands where its element would, and a function that fits several function members only through
+its `?` tail lands in the member of its full arity ([T8.3](#t8-3)). A value whose type selects
+none is refused: an empty list literal
 delivered to a union with more than one list member, at any delivery (a binding, a return, an
 argument, a store, a field, an element), and a function with an un-annotated parameter that fits
 more than one function member ([T8.3](#t8-3)). A union with one list member takes an empty list,
@@ -618,9 +620,7 @@ the conversion is exact for every member. Arithmetic on a numeric union is speci
 [expressions.md](expressions.md).
 
 > Status: an `f32` beside a float literal `f32` cannot hold keeps `f32` as a member:
-> `if c { x } else { 1e40 }` with `x: f32` is `f32 | f64`, not `f64` (D18742). At a union
-> destination `??` widens before delivery where the `if` it spells delivers per arm:
-> `const v: i32 | f64 = x ?? 2.5` gives `v is i32` false for `x = 3` (D18743).
+> `if c { x } else { 1e40 }` with `x: f32` is `f32 | f64`, not `f64` (D18742).
 
 ```vl
 function f(c: boolean, x: f32): f32 {
@@ -759,7 +759,12 @@ print(a.x) // prints 5
 ```
 
 <a id="t4-3"></a>**T4.3** `==` on records compares field values, recursively. Reference identity is a
-separate operator ([expressions.md](expressions.md)).
+separate operator ([expressions.md](expressions.md)). A record read at a narrower record type
+([T4.6](#t4-6)) is compared as the record underneath: two records are equal only when they have
+the same field names and every field is equal, whatever type either is read at. A field the read
+type hides compares as [E3.1](expressions.md#e3-1) says; a hidden pair that
+[E3.1](expressions.md#e3-1) would refuse, or whose types share no value, makes the two records
+unequal.
 
 ```vl
 type P = { x: i32 }
@@ -768,8 +773,66 @@ const b: P = { x: 1 }
 print(a == b) // prints true
 ```
 
+```vl
+type P = { x: i32 }
+type W = { x: i32, z: i32 }
+const w: W = { x: 7, z: 9 }
+const p: P = w
+const q: P = { x: 7 }
+print(p == q) // prints false
+```
+
+Two flat twins ([T4.8](#t4-8)) read at one narrower type, and two records whose hidden fields
+differ only in a number's width, are equal, as they are at their own types:
+
+```vl
+flat type F = { x: i32, y: i32 }
+flat type G = { x: i32, y: i32 }
+type P = { x: i32 }
+const f: F = { x: 1, y: 2 }
+const g: G = { x: 1, y: 2 }
+const p: P = f
+const q: P = g
+print(p == q) // prints true
+```
+
+```vl
+type P = { x: i32 }
+type A = { x: i32, z: i32 }
+type B = { x: i32, z: i64 }
+const a: A = { x: 7, z: 9 }
+const b: B = { x: 7, z: 9 }
+const p: P = a
+const q: P = b
+print(p == q) // prints true
+```
+
+A hidden pair that [E3.1](expressions.md#e3-1) would refuse makes the records unequal:
+
+```vl
+type B = { x: i32, z: f32 }
+type A = { x: i32, z: i32 }
+type P = { x: i32 }
+const a: A = { x: 7, z: 9 }
+const b: B = { x: 7, z: 9.0 }
+const p: P = a
+const q: P = b
+print(p == q) // prints false
+```
+
 > Why: `==` compares values, as it does for numbers and strings; reference identity is a different
-> question with its own operator.
+> question with its own operator. Comparing only the narrower type's fields would make `==` depend
+> on the type a value is read at, which a delivery that drops fields hides. Go and Kotlin compare an
+> interface value or a data class by its runtime type and then its fields; VL, being structural
+> ([T4.1](#t4-1)), compares the field names and then the field values, so two records that are
+> equal at their own types are equal at a narrower one. Comparing the record underneath fixes a
+> meaning: it is one-way; reversing it would make `p == q` above print `true`. The declared type
+> of the record underneath does not enter: an `i32` 5 equals an `f64` 5, so records holding those
+> values are equal too, and the flat twins and the width pair above are equal at a narrower type
+> as they are at their own.
+
+Cost: `==` at a narrower record type compares every field of the record underneath, so its cost
+is that record's, not the read type's. No scaling-shape case holds it yet.
 
 <a id="t4-4"></a>**T4.4** An object literal must give every field whose type does not admit `null`. A field
 whose type admits `null` may be left out and reads `null`. A key may appear only once.
@@ -860,8 +923,8 @@ const w: W = b // refused: B is not W
 > whether their types differ, so same-storage deliveries stay shared.
 
 <a id="t4-6"></a>**T4.6** A record with more fields may be delivered where a record with a subset of its
-fields is expected (width subtyping). The value keeps its extra fields. They are not
-visible through the narrower type.
+fields is expected (width subtyping). The value keeps its extra fields. They are not readable
+through the narrower type, though `==` compares them ([T4.3](#t4-3)).
 
 ```vl
 type Animal = { name: string }
@@ -1492,7 +1555,26 @@ type D = (a: i32, a: i64) => i32 // refused: the parameter name `a` appears twic
 > only in a parameter's spelling could not be assigned to each other. Since a name is
 > documentation only, naming just the parameters worth naming loses nothing.
 
-<a id="t8-2"></a>**T8.2** A parameter can be optional, have a default, or collect the rest of the arguments.
+A parameter marked `b?: T` in a function type may be left out by a call through a value of that
+type; passed, it is a `T`. The marked parameters come last. A declared function's or a lambda's
+optional `b?: T`, default `b: T = e` and rest `...xs: T[]` appear in its type as `b?: T | null`,
+`b?: T` and `xs?: T[]` ([expressions.md §E11.3](expressions.md#e11-3)).
+
+An unnamed marked parameter is written `_?: T`. Two function types that differ only in whether a
+parameter is marked are different types.
+
+> Status: not built (D18761). A function type cannot mark a parameter `b?: T` today.
+
+> Why: In a type, `?` says only that the argument may be left out; passed, it is a `T`, and the
+> function the value holds fills its own default, as OCaml's `?x:T` does. A declaration's `?` also
+> supplies that default, `null`, which is why it adds `| null`. TypeScript differs: its `?` also
+> admits an explicit `undefined`, lets optional and required parameters stand in for each other,
+> and lets a function that takes fewer parameters stand for a type with more; VL refuses both, so a
+> call never leaves out a parameter the function cannot fill or drops an argument it passes.
+
+<a id="t8-2"></a>**T8.2** A parameter of a declared function or a lambda can be optional, have a default, or
+collect the rest of the arguments. A call may leave out an optional or defaulted parameter,
+directly or through a function value ([expressions.md §E11.1](expressions.md#e11-1)).
 
 ```vl
 function add(a: i32, b: i32 = 10): i32 { return a + b }
@@ -1503,7 +1585,7 @@ print(sum(1, 2, 3)) // prints 3
 print(sum(...[4, 5])) // prints 2
 ```
 
-An optional `b?: T` has type `T | null`. A default `b: T = e` is evaluated at each call
+An optional `b?: T` is `b: T | null = null`. A default `b: T = e` is evaluated at each call
 that leaves `b` out, with its names meaning what they mean where the function is declared. Only
 the last parameter can be a rest parameter `...xs: T[]`. `f(...list)` spreads a list into a rest
 parameter, and only into one.
@@ -1513,8 +1595,13 @@ parameter, and only into one.
 
 <a id="t8-3"></a>**T8.3** A function can be used as another function type when each argument of that type
 converts to the function's parameter, and the function's result converts to that type's result,
-exactly as a hand-written wrapper would. A closure sees later
-changes to the variables it captures.
+exactly as a hand-written wrapper would. Each parameter of the type must be one the function takes
+at that position, a parameter the type marks `?` one the function marks `?`, and each parameter the
+function takes beyond the type's one it marks `?`; a call that leaves a parameter out reaches the
+function with it left out, and the function fills its own default
+([expressions.md §E11.3](expressions.md#e11-3)). When a function fits several members of a union
+of function types only through its `?` tail, it takes the member of its full arity, and is refused
+if there is none ([T3.1](#t3-1)). A closure sees later changes to the variables it captures.
 
 ```vl
 function f(x: i32 | null): i32 { return 1 }

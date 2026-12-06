@@ -78,6 +78,10 @@ and read everywhere a value is built, moved or declared.
 - `compiler/ir_verify.vl:irVerify` (rules on closed reps, rep agreement and types against reps),
   run on every unit after its last IR pass; `compiler/ir_build.vl:verifyIce` turns a break into an
   internal error at the unit.
+- `compiler/emit_rep.vl:repRecordHeapCheck`, asked by every `compiler/ir.vl:recHeapOf`: two record
+  types that share a node and are stored on two heaps, outside the function-storage class, fail
+  the compile as an internal error. It fires only where a program shares such a node, not when a
+  heap-fact arm is added, and it does not look inside a record that holds a function.
 - `scripts/rep-fuzz-check.sh` (a gate row): rep-composition fuzz, with only loud refusals
   baselineable.
 
@@ -94,6 +98,11 @@ function-storage class below, a box rep does not, and several paths turn a value
 - Legacy: a reference rep's valtype comes from the `VKind` ladder with a slot, and readers that
   speak `VKind` read a projected descriptor (`compiler/ir_verify_facts.vl:refRepValtype`,
   `compiler/emit_bytes.vl:fbValtype`, `compiler/emit_rep.vl:repOfTy`); removed by B1b.
+- The heap facts (`compiler/emit_rep.vl:rtFieldHeapFacts`) are a second rendering of the canonical
+  identity's equivalence (`repIdGo`), kept alike by hand. A drift fails the compile only where a
+  program shares the node on two heaps outside the function-storage class
+  (`repRecordHeapCheck`), not when the arm is added; inside a record that holds a function, a drift
+  in a non-function field's literals or map key is not seen.
 - Legacy: the verifier compares valtypes only for the rep pairs the builder noted, not for every
   move (`compiler/ir_verify_facts.vl:irNoteVerifyFacts`); removed by B1b.
 - Legacy: a built-at type stamped beside a node's checked type is a second producer of the type a
@@ -106,9 +115,6 @@ function-storage class below, a box rep does not, and several paths turn a value
   its signature) share a node and can sit on two heaps; the row beside the value names the heap
   (`irVarRow`, `irVarHeapOf`), and a hole record is filled per unit
   (`compiler/ir.vl:irRecHeapNote`). Removed with R4's tag decision.
-- The heap facts are a second rendering of the canonical identity's equivalence
-  (`compiler/emit_rep.vl:rtFieldHeapFacts` beside `repIdGo`), kept alike by hand; nothing fails when
-  a canonical arm gains a fact the walk does not mirror.
 - A record with no row of its own that is stored at a declared record's struct row keeps a node of
   its own; its storage row is read beside it (`compiler/emit_rep.vl:askRecordRowTy`, and a map
   value's through `rtMapValTy`), because that row is not final when the node is minted and nothing

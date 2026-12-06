@@ -181,7 +181,9 @@ members, membership by the key relation ([types.md §T7.3](types.md#t7-3)). `===
 overlap, judged at their declared types: two types overlap when some value belongs to both, judged
 per member pair and recursively through list elements and record fields, as for a union's members
 below. A number pair overlaps where [E2.2](#e2-2) lets it meet, and two record types overlap only
-when they have the same field names and each field pair overlaps. A compare that only narrowing
+when they have the same field names and each field pair overlaps; that is a chosen refusal, since
+a narrower record type may hold a wider record ([types.md §T4.6](types.md#t4-6)), and it keeps a
+compare to the fields both types show. A compare that only narrowing
 makes impossible is the `dead-test` warning ([diagnostics.md §D3.1](diagnostics.md#d3-1)).
 `null` compares with any type: against a type that cannot hold `null`, read at its flow-narrowed
 type, the compare is the `dead-null-test` warning ([diagnostics.md §D3.1](diagnostics.md#d3-1))
@@ -194,8 +196,9 @@ pair that cannot meet refuses the operator, naming it ([§E3.3](#e3-3)). Over an
 compares per member pair: two values are equal when they are one value that fits both the left's
 member and the right's member. A number pair meets as [E2.2](#e2-2) says, and a number pair that
 cannot meet refuses the operator. List and record members are judged by their element and field
-pairs, recursively. In any compare, a number pair that cannot meet, at any depth, refuses the
-operator. Where a
+pairs, recursively. In any compare, a number pair the declared types show that cannot meet, at
+any depth, refuses the operator; a pair a narrower record type hides is judged as
+[types.md §T4.3](types.md#t4-3) says. Where a
 pair can share no value, only values without that component remain: the empty list, and no
 record. So two lists whose elements can share no value are equal only when both are empty.
 Comparing a union's values by value rather than by member fixes a meaning: it is one-way.
@@ -233,6 +236,17 @@ print(a == b) // prints true
 const a: i64 = 3
 const b: f64 = 3.0
 print(a == b) // refused: cannot compare i64 with f64
+```
+
+Two record types with different field names are refused, though a narrower one may hold a wider
+record:
+
+```vl
+type P = { x: i32 }
+type Q = { x: i32, y: i32 }
+const p: P = { x: 1 }
+const q: Q = { x: 1, y: 2 }
+print(p == q) // refused: `P` and `Q` have different fields (`y`); compare the fields you mean
 ```
 
 ```vl
@@ -940,9 +954,13 @@ effects can both trap, either one may be the one that traps.
 ## <a id="e11"></a>E11. Calls
 
 <a id="e11-1"></a>**E11.1** `f(a, b)` calls a declared function or a function value. The number of arguments
-must match, except that a call to a declared function may leave out parameters that are optional or
-have defaults ([types.md §T8.2](types.md#t8-2), [E11.3](#e11-3)), and may pass any number of
-arguments to a rest parameter. Through a function value, a rest parameter is one list argument.
+must match, except that a call may leave out parameters that are optional or have defaults
+([types.md §T8.2](types.md#t8-2), [E11.3](#e11-3)), and a call to a declared function may pass any
+number of arguments to a rest parameter. Through a function value, a rest parameter is one list
+argument, which may be left out, and is then the empty list.
+
+> Status: not built. A call through a function value passes every argument today: it cannot leave
+> out an optional, defaulted or rest parameter (D18761).
 
 ```vl
 function sum(...xs: i32[]): i32 { return xs.length }
@@ -1002,36 +1020,56 @@ function j(a: string, b: string = a): string { return a + b } // refused: a defa
 print(j("x"))
 ```
 
-A function used as a value keeps every parameter, optional and defaulted ones included
-([E11.1](#e11-1)), so a call through the value passes them all; an optional one takes `null`. To
-get a value that takes fewer arguments, write a lambda.
+A function used as a value keeps its optional, defaulted and rest parameters: its type marks each
+one `b?: T` ([types.md §T8.1](types.md#t8-1)), and a call through the value may leave it out. The
+value's own function fills an omitted parameter with its default, so a default means the same
+through a value as in a direct call. A parameter whose default is `__callsite__` stays required in
+the value's type, and so does every parameter before it; that can be relaxed later, since a value
+call that may leave it out accepts more programs. A lambda may declare optional and defaulted
+parameters, as a declared function does. The door is one-way: reverting would refuse `f(1)` and
+`const g: (a: i32) => i32 = add` below.
+
+> Status: not built (D18761). A call through a function value passes every argument today, a
+> function type cannot mark a parameter `b?: T`, and a lambda's default is never used.
 
 ```vl
+// diverges: D18761
 function add(a: i32, b: i32 = 10): i32 { return a + b }
 const f = add
+print(f(1)) // prints 11
 print(f(1, 2)) // prints 3
-const g = (a: i32): i32 => add(a)
+const g: (a: i32) => i32 = add
 print(g(1)) // prints 11
+const h = (a: i32, b: i32 = 5): i32 => a + b
+print(h(1)) // prints 6
 ```
 
 ```vl
-function add(a: i32, b: i32 = 10): i32 { return a + b }
-const f = add
-print(f(1)) // refused: wrong number of arguments: expected 2, got 1
+// diverges: D18761
+function sum(...xs: i32[]): i32 { return xs.length }
+const s = sum
+print(s()) // prints 0
 ```
 
 ```vl
-function add(a: i32, b: i32 = 10): i32 { return a + b }
-const f: (a: i32) => i32 = add // refused: `f`: expected (a: i32) => i32, got (i32, i32) => i32
+// diverges: D18761
+function one(a: i32): i32 { return a }
+const f: (a: i32, b?: i32) => i32 = one // refused: `f`: expected (a: i32, b?: i32) => i32, got (i32) => i32
+```
+
+```vl
+// diverges: D18761
+function two(a: i32, b: i32): i32 { return a + b }
+const f: (a: i32, b?: i32) => i32 = two // refused: `f`: expected (a: i32, b?: i32) => i32, got (i32, i32) => i32
 ```
 
 > Why: Names resolve at the declaration so a library's default means the library's binding, not
-> whatever the caller happens to name. It is evaluated at the call so `__callsite__` can be the
-> call's position. Only literals, module-level `const`s and `__callsite__` are admitted because they
-> read the same at every call; anything else would have to be evaluated inside the callee, which
-> would then need to know which arguments were omitted. A default fills in a direct call only,
-> so each function has one arity and no call needs overload resolution. TypeScript instead makes a
-> defaulted parameter optional in the function's type, so `f(1)` above is legal there.
+> whatever the caller happens to name. It is evaluated at each call so `__callsite__` can be the
+> call's position, and only literals, module-level `const`s and `__callsite__` are admitted
+> because they read the same at every call, which is also why a default filled in the callee
+> through a value equals the one a direct call fills. A function passed as a value keeps the
+> contract it has when called by name, as OCaml's optional arguments and Kotlin's adapted function
+> references do; Swift's function types carry no defaults.
 
 <a id="e11-4"></a>**E11.4** `x.f(a)` calls a function `f` whose first parameter is named `self`, with `x` as
 that argument, in the order [E11.6](#e11-6) gives: a field comes first, and a function found by

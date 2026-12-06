@@ -23,6 +23,7 @@ with status `planned`, saying what it would replace in "How it would be built", 
 | [`value-join`](value-join.md) | one covariant join for `??`, `if` and `match`; one rule for a literal against a union |
 | [`assign`](assign.md) | whether a value may be delivered to a place is one relation over the type pair and freshness |
 | [`narrow`](narrow.md) | every read of a place reads the one narrowing fact a test or a write produced |
+| [`call-bind`](call-bind.md) | a call's binding of arguments to parameters is decided once at check; an omitted parameter is filled by the function the call reaches |
 | [`is-width`](is-width.md) | record `is` holds of every arm assignable to the pattern, one set every reader asks |
 | [`arm-lead`](arm-lead.md) | a record's row leads with every arm it is delivered at, boxed or bare |
 | [`scope`](scope.md) | every name use resolves to one binding from the scope chain, the ambient names outermost |
