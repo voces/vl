@@ -1222,143 +1222,6 @@ fn run_collector() -> Result<Collector> {
     }
 }
 
-/// The driver's module-table keys - the paths the host itself committed, in table
-/// order. Read ONCE per consumer: strings cross the no-import boundary one byte at a
-/// time. `None` for a compiler module without the table (a pre-module-mode seed).
-///
-/// `EmitSpans` (D1578) labels the function whose body the engine refused with it.
-fn read_module_keys(store: &mut Store<()>, inst: &Instance) -> Option<Vec<String>> {
-    let count = inst
-        .get_typed_func::<(), i32>(&mut *store, "modKeyCount")
-        .ok()?;
-    let key_len = inst
-        .get_typed_func::<i32, i32>(&mut *store, "modKeyAtLen")
-        .ok()?;
-    let key_at = inst
-        .get_typed_func::<(i32, i32), i32>(&mut *store, "modKeyAtCharAt")
-        .ok()?;
-    let n = count.call(&mut *store, ()).ok()?;
-    let mut keys = Vec::with_capacity(n.max(0) as usize);
-    for m in 0..n {
-        let len = key_len.call(&mut *store, m).ok()?;
-        keys.push(read_guest_str(len, |j| Ok(key_at.call(&mut *store, (m, j))?)).ok()?);
-    }
-    Some(keys)
-}
-
-/// D1578 - WHERE the engine's byte offset came from, in the author's own file.
-///
-/// A module the engine refuses reports an offset into bytes nobody ever sees, and the
-/// first external consumer spent an hour bisecting a 480-line file for one. The emitter
-/// banks each user function body's module byte range (`emitFnSpan*`, compiler/driver.vl);
-/// this asks it which body owns the offset and reads that function's name and the
-/// `file:line:col` of its declaration.
-///
-/// Probed, never required: a compiler module without the exports answers `None` and the
-/// caller prints the engine's own text, exactly as it did before.
-struct EmitSpans {
-    at: TypedFunc<i32, i32>,
-    line: TypedFunc<i32, i32>,
-    col: TypedFunc<i32, i32>,
-    module_of: TypedFunc<i32, i32>,
-    name_len: TypedFunc<i32, i32>,
-    name_at: TypedFunc<(i32, i32), i32>,
-    /// D1594's kind column. OPTIONAL, so a seed that predates it still names the
-    /// user functions it always could rather than losing the position entirely.
-    kind: Option<TypedFunc<i32, i32>>,
-    keys: Vec<String>,
-}
-
-/// One located body: what KIND of body it is, its name, and the source position of its
-/// declaration when the emitter had one to give (a synthesized body has none, and says
-/// so by omitting it).
-struct SpanWhere {
-    kind: i32,
-    name: String,
-    at: Option<(String, i32, i32)>,
-}
-
-impl SpanWhere {
-    /// The clause that follows "the emitted module failed to validate".
-    ///
-    /// THE COMPILER CARRIES THE SAME LADDER IN VL (`emitFnSpanWhere`,
-    /// compiler/driver.vl): `vl check --codegen` renders its verdict inside the CLI
-    /// pump, which this code never enters, so each channel spells the clause for
-    /// itself. They move together, exactly as the offset parsers do.
-    ///
-    /// `entry` names the file for the one kind with no position of its own - the
-    /// synthetic start function outside any statement it recorded.
-    fn what(&self, entry: &str) -> String {
-        match self.kind {
-            1 => " inside the module's top-level code".to_string(),
-            2 => format!(" inside the export wrapper for `{}`", self.name),
-            3 => format!(" inside the shared runtime helper `{}`", self.name),
-            4 => format!(" inside the top-level code of {entry}"),
-            _ => format!(" inside `{}`", self.name),
-        }
-    }
-}
-
-impl EmitSpans {
-    fn probe(store: &mut Store<()>, inst: &Instance) -> Option<Self> {
-        Some(EmitSpans {
-            at: inst
-                .get_typed_func::<i32, i32>(&mut *store, "emitFnSpanAt")
-                .ok()?,
-            line: inst
-                .get_typed_func::<i32, i32>(&mut *store, "emitFnSpanLine")
-                .ok()?,
-            col: inst
-                .get_typed_func::<i32, i32>(&mut *store, "emitFnSpanCol")
-                .ok()?,
-            module_of: inst
-                .get_typed_func::<i32, i32>(&mut *store, "emitFnSpanModule")
-                .ok()?,
-            name_len: inst
-                .get_typed_func::<i32, i32>(&mut *store, "emitFnSpanNameLen")
-                .ok()?,
-            name_at: inst
-                .get_typed_func::<(i32, i32), i32>(&mut *store, "emitFnSpanNameAt")
-                .ok()?,
-            kind: inst
-                .get_typed_func::<i32, i32>(&mut *store, "emitFnSpanKindOf")
-                .ok(),
-            keys: read_module_keys(&mut *store, inst).unwrap_or_default(),
-        })
-    }
-
-    /// The body owning module byte `off`, or `None` when the offset lies in no recorded
-    /// body at all - a failure outside the code section. Every body the code section
-    /// writes has a row since D1594; before it, only the user functions did, and an
-    /// offset in the synthetic start function printed a bare number.
-    fn locate(&self, store: &mut Store<()>, off: i32, entry: &str) -> Option<SpanWhere> {
-        let i = self.at.call(&mut *store, off).ok()?;
-        if i < 0 {
-            return None;
-        }
-        let kind = match &self.kind {
-            Some(k) => k.call(&mut *store, i).ok()?,
-            None => 0,
-        };
-        let len = self.name_len.call(&mut *store, i).ok()?;
-        let name = read_guest_str(len, |j| Ok(self.name_at.call(&mut *store, (i, j))?)).ok()?;
-        let line = self.line.call(&mut *store, i).ok()?;
-        let at = if line > 0 {
-            let col = self.col.call(&mut *store, i).ok()?;
-            let m = self.module_of.call(&mut *store, i).ok()?;
-            let file = usize::try_from(m)
-                .ok()
-                .and_then(|m| self.keys.get(m))
-                .map(String::as_str)
-                .unwrap_or(entry);
-            Some((file.to_string(), line, col))
-        } else {
-            None
-        };
-        Some(SpanWhere { kind, name, at })
-    }
-}
-
 /// Read one guest string through the per-element `<name>Len(i)` / `<name>At(i, j)` ABI.
 ///
 /// STAGE 2c: the element is a UTF-8 **byte**, not a code point. Every one of the five
@@ -1378,18 +1241,6 @@ where
         bytes.push(at(j)? as u8);
     }
     Ok(String::from_utf8_lossy(&bytes).into_owned())
-}
-
-/// The guest's 0-based column as the 1-based one every channel prints.
-///
-/// The compiler carries columns 0-based internally (the lexer's convention, and the
-/// corpus `@error-at` directive's), and `cli-design.md` makes the OUTPUT 1-based:
-/// "`line` (1-based), `col` (1-based, inclusive)". The CLI pump shifts in VL
-/// (`cliFmtConcise`/`cliFmtJson`/`cliFmtPretty` each render `dgCol + 1`); this is the
-/// same shift for the two channels the pump never enters, so one diagnostic cannot
-/// reach two columns depending on whether it was reached by `check` or by `run`.
-fn display_col(guest_col: i32) -> i32 {
-    guest_col + 1
 }
 
 /// How a refused compile's diagnostics print: `vl check`'s pretty report, or `--concise`'s one
@@ -3596,7 +3447,8 @@ fn compile_vl_located(
     let soft = soft_refusals(&inst, &mut store);
     let bytes = match compiled {
         Err(refusal) => {
-            let notes: Vec<String> = soft.iter().map(|(name, msg)| soft_note(name, msg)).collect();
+            let notes: Vec<String> =
+                soft.iter().map(|(name, msg)| invalid_claim(&mut store, &inst, name, msg, 0)).collect();
             for note in &notes {
                 eprintln!("{note}");
             }
@@ -3609,13 +3461,13 @@ fn compile_vl_located(
     };
     // A declined claim fails the compile, so a recorded refusal beside a module is a compiler bug.
     if let Some((name, msg)) = soft.first() {
-        return Err(invalid_module_error(&soft_strict(name, msg)));
+        INVALID_MODULE.store(true, Ordering::Relaxed);
+        return Err(Error::msg(invalid_claim(&mut store, &inst, name, msg, 1)));
     }
     // A module the engine refuses is the compiler's bug: rc 70, naming the function and line.
     if claims_taken(&inst, &mut store) {
         if let Err(e) = by_module_size(bytes.len(), || Module::validate(engine, &bytes)) {
-            let headline = invalid_headline(&format!("{e:?}"), Some((store, inst)), source_path, Some(&bytes));
-            return Err(invalid_module_error(&headline));
+            return Err(invalid_module(&format!("{e:?}"), Some((store, inst)), source_path, Some(&bytes)));
         }
     }
     Ok((bytes, Some((store, inst))))
@@ -3654,24 +3506,6 @@ fn name_heap_types(
     })
 }
 
-/// The validator's own sentence, from the `Caused by:` chain: the LAST line naming an
-/// offset, with wasmtime's `N: ` cause numbering stripped.
-fn validator_sentence(text: &str) -> String {
-    for line in text.lines().rev() {
-        let l = line.trim();
-        if !l.contains("at offset") {
-            continue;
-        }
-        return match l.find(": ") {
-            Some(i) if !l[..i].is_empty() && l[..i].chars().all(|c| c.is_ascii_digit()) => {
-                l[i + 2..].to_string()
-            }
-            _ => l.to_string(),
-        };
-    }
-    text.lines().next().unwrap_or(text).trim().to_string()
-}
-
 /// D1578 - turn "the engine refused the module at offset 188" into a diagnostic that
 /// names the FUNCTION and the line of its declaration, and mark the failure a vl BUG so
 /// it exits 70. Any other error passes through untouched.
@@ -3689,7 +3523,7 @@ fn locate_invalid_module(
     if !is_invalid_module(&text) {
         return err;
     }
-    invalid_module_error(&invalid_headline(&text, session, entry, bytes))
+    invalid_module(&text, session, entry, bytes)
 }
 
 /// `--keep-invalid`'s path for this build: an engine-refused module's bytes are written there.
@@ -3706,54 +3540,56 @@ fn keep_invalid_module(bytes: Option<&[u8]>) {
     }
 }
 
-/// The invalid-module error over `headline`, marked a vl bug so the run exits 70.
-fn invalid_module_error(headline: &str) -> Error {
-    INVALID_MODULE.store(true, Ordering::Relaxed);
-    Error::msg(format!(
-        "invalid module\n{headline}\nthis is a bug in vl, not in your program; \
-         please report it with this file"
-    ))
-}
-
-/// The engine's refusal `text` as one line naming the function and source line that emitted
-/// the offending bytes (`session` the compiler instance that wrote `bytes`), as D1578 reads it.
-fn invalid_headline(
+/// The engine's refusal `text` of the module `bytes` (written by the compile `session`, for
+/// `entry`) as the vl bug it is, exiting 70. The seed renders it (`invalidReportOut`,
+/// compiler/invalid_report.vl) from the text, the entry and the sentence with its heap types named
+/// by the validator (`heap_names`); without a seed it is the engine's text.
+fn invalid_module(
     text: &str,
-    mut session: Option<(Store<()>, Instance)>,
+    session: Option<(Store<()>, Instance)>,
     entry: &str,
     bytes: Option<&[u8]>,
-) -> String {
+) -> Error {
     keep_invalid_module(bytes);
-    let mut sentence = validator_sentence(text);
-    if let Some(b) = bytes {
-        let named = match session.as_mut() {
-            Some((store, inst)) => name_heap_types(b, &sentence, store, inst),
-            None => heap_names::explain(b, &sentence, &mut |_| String::new()),
+    INVALID_MODULE.store(true, Ordering::Relaxed);
+    let report = (|| {
+        let (mut store, inst) = match session {
+            Some(s) => s,
+            None => load_compiler(&copying_seed_engine().ok()?, &resolve_compiler(None)).ok()?,
         };
-        if let Some(n) = named {
-            sentence = n;
-        }
-    }
-    let located = session.and_then(|(mut store, inst)| {
-        let spans = EmitSpans::probe(&mut store, &inst)?;
-        let off = guest_engine_fail_offset(&mut store, &inst, text)?;
-        spans.locate(&mut store, off, entry)
-    });
-    let headline = match &located {
-        Some(w) => match &w.at {
-            Some((file, line, col)) => format!(
-                "{file}:{line}:{}: the emitted module failed to validate{}: {sentence}",
-                display_col(*col),
-                w.what(entry)
-            ),
-            None => format!(
-                "the emitted module failed to validate{}: {sentence}",
-                w.what(entry)
-            ),
-        },
-        None => format!("the emitted module failed to validate: {sentence}"),
+        let sentence = invalid_out(&mut store, &inst, "invalidSentenceOut", text, None)?;
+        let named = bytes
+            .and_then(|b| name_heap_types(b, &sentence, &mut store, &inst))
+            .unwrap_or_default();
+        let arg = format!("{text}\0{named}\0{entry}");
+        invalid_out(&mut store, &inst, "invalidReportOut", &arg, None)
+    })();
+    Error::msg(report.unwrap_or_else(|| format!("invalid module\n{text}")))
+}
+
+/// Calls the seed's `export` (compiler/invalid_report.vl) over `arg`, with `strict` when it takes
+/// one, and reads `invalidOut`; `None` when the seed lacks it.
+fn invalid_out(
+    store: &mut Store<()>,
+    inst: &Instance,
+    export: &str,
+    arg: &str,
+    strict: Option<i32>,
+) -> Option<String> {
+    stage_host_arg(store, inst, arg).ok()?;
+    match strict {
+        Some(k) => inst.get_typed_func::<i32, i32>(&mut *store, export).ok()?.call(&mut *store, k).ok()?,
+        None => inst.get_typed_func::<(), i32>(&mut *store, export).ok()?.call(&mut *store, ()).ok()?,
     };
-    headline
+    StrOut::probe(store, inst, "invalidOut").ok()?.read(store).ok()
+}
+
+/// An IR claim's text over function `name` and its refusal `msg`, rendered by the seed
+/// (`invalidClaimOut`): `strict` 0 the note beside a refusal, 1 the vl bug when the compile wrote a
+/// module anyway, 2 that bug's sentence alone. Without the export, the two facts.
+fn invalid_claim(store: &mut Store<()>, inst: &Instance, name: &str, msg: &str, strict: i32) -> String {
+    invalid_out(store, inst, "invalidClaimOut", &format!("{name}\0{msg}"), Some(strict))
+        .unwrap_or_else(|| format!("{name}: {msg}"))
 }
 
 // ── the sampling guest profiler (`$VL_PROFILE_GUEST`) ────────────────────────
@@ -4445,16 +4281,6 @@ fn soft_refusals(inst: &Instance, store: &mut Store<()>) -> Vec<(String, String)
         }
     }
     out
-}
-
-/// The note beside the refusal when a claim declined on a refusal it recorded (the TS hosts' text too).
-fn soft_note(name: &str, msg: &str) -> String {
-    format!("vl: note: an IR claim refused inside `{name}` ({msg})")
-}
-
-/// The internal error when a claim recorded a refusal yet the compile wrote a module: rc 70.
-fn soft_strict(name: &str, msg: &str) -> String {
-    format!("inside `{name}`: {msg}\nan IR claim refused, yet the compile wrote a module")
 }
 
 /// Under `$VL_IR_SHADOW`, print one `[ir] <path>: <n>\t<row>` line to stderr per row the
@@ -7474,17 +7300,6 @@ fn stage_host_arg(store: &mut Store<()>, inst: &Instance, arg: &str) -> Result<(
     input.send(store, arg)
 }
 
-/// The byte offset the engine refusal `msg` names (`hostEngineFailOffset`), or `None` when
-/// it names none or the instance cannot answer.
-fn guest_engine_fail_offset(store: &mut Store<()>, inst: &Instance, msg: &str) -> Option<i32> {
-    stage_host_arg(store, inst, msg).ok()?;
-    let f = inst
-        .get_typed_func::<(), i32>(&mut *store, "hostEngineFailOffset")
-        .ok()?;
-    let off = f.call(&mut *store, ()).ok()?;
-    (off >= 0).then_some(off)
-}
-
 /// `$VL_INLINE_FAULT`: 1 faults the census (`optInline`), 2 the decision, 3 the rewrite
 /// (`optInlineRewrite`) and 4 the list-flattening step (`optInlineFlatStep`).
 fn inline_fault() -> u32 {
@@ -10195,7 +10010,7 @@ fn pump_session(
                 // As `vl build` refuses it: a claim that recorded a refusal beside a written module.
                 let soft = soft_refusals(&inst, &mut store);
                 let verdict = match soft.first() {
-                    Some((name, msg)) => Err(soft_strict(name, msg)),
+                    Some((name, msg)) => Err(invalid_claim(&mut store, &inst, name, msg, 2)),
                     None => by_module_size(bytes.len(), || Module::validate(&engine, &bytes))
                         .map_err(|e| format!("{e}")),
                 };

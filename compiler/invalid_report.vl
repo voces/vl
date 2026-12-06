@@ -1,0 +1,134 @@
+// The text of a module the engine refused, a vl bug that exits 70 (diagnostics.md D5.1): the
+// validator's own sentence, where the emitter wrote the offending bytes, and the IR claim notes
+// beside a refusal. The host stages its facts as `hostArg` fields separated by NUL and reads the
+// answer from `invalidOutLen`/`invalidOutAt`; the spans are the emitting compile's own, so the
+// report is asked of that instance.
+
+import { engineFailOffset } from "./engine_msg"
+import { hostArg } from "./host_arg"
+import { i32ToStr } from "./ast"
+import {
+  emitFnSpanAt,
+  emitFnSpanCol,
+  emitFnSpanKindOf,
+  emitFnSpanLine,
+  emitFnSpanModule,
+  emitFnSpanShown,
+  modKeyCount,
+  modKeyOf,
+} from "./driver"
+
+let ivOut = ""
+
+export function invalidOutLen(): i32 { return ivOut.length }
+export function invalidOutAt(j: i32): i32 { return ivOut[j] }
+
+// `hostArg`'s NUL-separated fields, `n` of them, missing ones empty.
+function ivFields(n: i32): string[] {
+  const arg = hostArg()
+  const out: string[] = []
+  let start = 0
+  let i = 0
+  while i <= arg.length && out.length < n {
+    if i == arg.length || arg[i] == 0 {
+      out.push(arg.slice(start, i))
+      start = i + 1
+    }
+    i = i + 1
+  }
+  while out.length < n { out.push("") }
+  return out
+}
+
+// The validator's own sentence in the engine's text: the last line naming an offset, without
+// wasmtime's `N: ` cause numbering, else the first line.
+function ivSentence(text: string): string {
+  const lines = text.split("\n")
+  let k = lines.length - 1
+  while k >= 0 {
+    const l = lines[k].trim()
+    if l.includes("at offset") {
+      const c = l.indexOf(": ")
+      if c > 0 && ivDigits(l.slice(0, c)) { return l.slice(c + 2, l.length) }
+      return l
+    }
+    k = k - 1
+  }
+  if lines.length == 0 { return text.trim() }
+  return lines[0].trim()
+}
+
+function ivDigits(s: string): boolean {
+  let i = 0
+  while i < s.length {
+    if s[i] < '0' || s[i] > '9' { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// Answers the validator sentence of the engine text staged as `hostArg`.
+export function invalidSentenceOut(): i32 {
+  ivOut = ivSentence(hostArg())
+  return 0
+}
+
+// What an emitted body of kind `k` (`emitFnSpanKindOf`) named `name` is, after "failed to
+// validate"; `entry` names the program for a top-level body of a merged graph.
+function ivWhat(k: i32, name: string, entry: string): string {
+  if k == 1 { return " inside the module's top-level code" }
+  if k == 2 { return " inside the export wrapper for `" + name + "`" }
+  if k == 3 { return " inside the shared runtime helper `" + name + "`" }
+  if k == 4 { return " inside the top-level code of " + entry }
+  return " inside `" + name + "`"
+}
+
+// The refusal as a vl bug: `headline` between the two lines every such report carries.
+function ivBug(headline: string): string {
+  return "invalid module\n"
+    + headline
+    + "\nthis is a bug in vl, not in your program; please report it with this file"
+}
+
+// Answers the report of a refused module. `hostArg` is the engine's text, the sentence with its
+// heap types named ("" when there was nothing to name) and the entry's path; the sentence is
+// placed at the declaration of the function whose bytes the engine named, when the emitter banked
+// one, its column 1-based.
+export function invalidReportOut(): i32 {
+  const f = ivFields(3)
+  const sentence = if f[1] != "" { f[1] } else { ivSentence(f[0]) }
+  const entry = f[2]
+  const off = engineFailOffset(f[0])
+  const i = if off >= 0 { emitFnSpanAt(off) } else { -1 }
+  const failed = "the emitted module failed to validate"
+  if i < 0 {
+    ivOut = ivBug(failed + ": " + sentence)
+    return 0
+  }
+  const what = ivWhat(emitFnSpanKindOf(i), emitFnSpanShown(i), entry)
+  const line = emitFnSpanLine(i)
+  if line <= 0 {
+    ivOut = ivBug(failed + what + ": " + sentence)
+    return 0
+  }
+  const m = emitFnSpanModule(i)
+  const file = if m >= 0 && m < modKeyCount() { modKeyOf(m) } else { entry }
+  const at = file + ":" + i32ToStr(line) + ":" + i32ToStr(emitFnSpanCol(i) + 1) + ": "
+  ivOut = ivBug(at + failed + what + ": " + sentence)
+  return 0
+}
+
+// Answers an IR claim's text: `hostArg` is the function's name and the refusal it recorded.
+// `strict` 0 is the note beside the compile's own refusal; 1 is the vl bug when the compile wrote
+// a module anyway.
+export function invalidClaimOut(strict: i32): i32 {
+  const f = ivFields(2)
+  if strict == 0 {
+    ivOut = "vl: note: an IR claim refused inside `" + f[0] + "` (" + f[1] + ")"
+  } else {
+    ivOut = ivBug(
+      "inside `" + f[0] + "`: " + f[1] + "\nan IR claim refused, yet the compile wrote a module",
+    )
+  }
+  return 0
+}
