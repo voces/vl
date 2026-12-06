@@ -34,8 +34,8 @@ producer, because a type-fitting set beside it for effects would be a second pro
   reader.
 - **Producer:** the only one, `compiler/check_place_sig.vl:placeSigAfterCheck`, the check's last
   step. A walker over the checked program adds bindings, parameters, results and holder paths as
-  places; initialiser, assignment, argument, return, field, element, map value and capture as
-  moves; declarations and lambdas as members. A place's instance is the key
+  places; every move as an edge (the rule is Orientation, below); declarations and lambdas as
+  members. A place's instance is the key
   `compiler/check_inst_keys.vl:ikKeyIn` closes its call to, read inside the walking instance when
   the call's row is relative to the declaration that instance instances: the shadow's own
   composition, enclosing-instance test and depth. A nested declaration's instance is per instance
