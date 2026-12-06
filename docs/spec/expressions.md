@@ -1456,9 +1456,10 @@ const o = { add(a: i32, b: i32 = 1): i32 { return a + b } } // refused: a lambda
 ```
 
 > Why: A default belongs to a declaration ([E11.3](#e11-3)), and a default no call can fill is dead
-> code. `b?: T` is shorthand for `b: T | null = null`, so it falls under the same reason. Refusing it is the reversible choice: if a call through a value ever fills defaults, the
-> refusal can be lifted without breaking a program. Kotlin and Swift refuse it too; TypeScript and
-> OCaml allow it because their function types carry the optional parameter.
+> code; `b?: T` is `b: T | null = null` ([types.md §T8.2](types.md#t8-2)). Refusing it is the
+> reversible choice, as in Kotlin and Swift: if a call through a value ever fills defaults, the
+> refusal lifts without breaking a program. TypeScript and OCaml allow it because their function
+> types carry the optional parameter.
 
 ## <a id="e15"></a>E15. List spread
 

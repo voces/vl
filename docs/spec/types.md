@@ -1393,10 +1393,11 @@ type D = (a: i32, a: i64) => i32 // refused: the parameter name `a` appears twic
 
 > Why: A name is documentation only, so naming just the slots worth naming loses nothing.
 
-<a id="t8-2"></a>**T8.2** A declared function's parameter may be optional (`b?: T`, type `T | null`) or
-have a default (`b: T = e`); a lambda's may not ([expressions.md §E14.3](expressions.md#e14-3)). A default is the declaration's expression, evaluated at each call that leaves
-the argument out. A last parameter `...xs: T[]` collects the remaining arguments, and
-`f(...list)` spreads a list into them.
+<a id="t8-2"></a>**T8.2** A declared function's parameter may be optional (`b?: T`, which is
+`b: T | null = null`) or have a default (`b: T = e`); a lambda's may not
+([expressions.md §E14.3](expressions.md#e14-3)). A default is the declaration's expression,
+evaluated at each call that leaves the argument out. A last parameter `...xs: T[]` collects the
+remaining arguments, and `f(...list)` spreads a list into them.
 
 ```vl
 function add(a: i32, b: i32 = 10): i32 { return a + b }
