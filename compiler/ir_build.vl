@@ -1,4 +1,5 @@
 import { testFault } from "./test_fault"
+import { eqRepUnionClaimed } from "./ir_eq"
 import { irVerifyFault } from "./ir_verify_fault"
 import { irDce } from "./ir_dce"
 import {
@@ -284,8 +285,12 @@ import {
   SpreadPairNote,
   StrOp,
   TRAP_BLOCK_CUT,
+  atomNullable,
   binPrimOp,
+  boolNullable,
+  boxedNullable,
   coalArmStagesLeads,
+  heldAsBox,
   irBodyLeaves,
   irBoxRetagNote,
   irBoxRetaggedAt,
@@ -317,9 +322,13 @@ import {
   irVarRowNote,
   mapKeyRep,
   mapWalkValRep,
+  nulTestArmFits,
   recValRetag,
+  refNullable,
+  repNulTestArm,
   repNullRefFits,
   sIf,
+  strNullable,
 } from "./ir"
 import {
   boxListRetag,
@@ -1029,6 +1038,7 @@ import {
   uVarTyIx,
 } from "./emit_state"
 import {
+  PLACE_REP_NONE,
   PLACE_REP_UNDECIDED,
   PlaceKind,
   elemOfIterableTyAt,
@@ -2692,10 +2702,10 @@ function isNulTest(b: i32[], n: IsExpr, ix: i32, rep: i32): Opnd {
   }
   const v = irBExpr(b, n.isObj)
   if ibMiss != "" { return v }
-  if !nulTestOperandOk(arm, irBOpRep(v)) { return irBMiss("null test operand") }
+  if !nulTestArmFits(arm, irBOpRep(v)) { return irBMiss("null test operand") }
   return irBLetTemp(
     b,
-    { ntV: v, ntInvert: invert, ntAt: ix, ntByRep: false },
+    { ntV: v, ntInvert: invert, ntAt: ix, ntArm: arm },
     ix,
     rep,
   )
@@ -3138,7 +3148,16 @@ function objLitAt(
       oi = oi + 1
       continue
     }
-    const why = fieldPlainWhy(arm, row, fi, valIx, ks[k])
+    // A struct field whose place `placeRepAt` decides takes its value at that rep alone; a field
+    // whose value can hold a function the FNREP decision does not serve yet keeps legacy's arm.
+    const dstP = if arm == "struct" { placeRepAt(
+      { plKind: "field", plRow: rep, plField: k, plNode: -1, plPath: [] },
+      ibFnIx,
+    ) } else { PLACE_REP_UNDECIDED }
+    if dstP == PLACE_REP_NONE { return irBMiss("object field kid") }
+    const decided = dstP != PLACE_REP_UNDECIDED
+    const dk = if decided { dstP } else { ks[k] }
+    const why = if decided { fieldAtPlaceWhy(row, fi, valIx, dk) } else { fieldPlainWhy(arm, row, fi, valIx, dk) }
     // A fresh `Map()` at another rep than its row's is legacy's own refusal, raised here alike.
     if why == "object field mapClash" && emitSoftFail {
       emitFailAt(
@@ -3149,59 +3168,64 @@ function objLitAt(
     if why != "" { return irBMiss(why) }
     const mark = b.length
     starts.push(mark)
-    const own = fieldExplicitNullOwn(arm, row, fi, valIx)
-    const typed = own < 0 && fieldExplicitNullTyped(arm, row, fi, valIx)
+    const own = if decided { -1 } else { fieldExplicitNullOwn(arm, row, fi, valIx) }
+    // A decided `null`-unit field holds its one value after the value is read for its effects.
+    const nulSlot = decided && repPrim(dk) == "null"
+    const typed = !decided
+      && own < 0
+      && fieldExplicitNullTyped(arm, row, fi, valIx)
     // A variant's omitted sentinel field is its field's own null, as legacy's `emitVariantStruct`
     // writes the minted `null` at the field.
-    const omitOwn = if given < 0 && own < 0 && arm == "variant" { nullOwnOfRep(ks[k]) } else { -1 }
-    const omitNul = omitOwn >= 0 && nullOwnRepFits(omitOwn, ks[k])
+    const omitOwn = if given < 0 && own < 0 && arm == "variant" { nullOwnOfRep(dk) } else { -1 }
+    const omitNul = omitOwn >= 0 && nullOwnRepFits(omitOwn, dk)
     // A function name typed at a tagged set's id, into a field the row stores as a closure, is the
     // function's closure: the row's storage decides, not the set's id (D17665).
-    const idAsClo = own < 0 && !typed && tagIdIntoClosure(valIx, ks[k])
+    const idAsClo = own < 0 && !typed && tagIdIntoClosure(valIx, dk)
     // A nested struct literal laid out at another row than the one this field targets is built at
     // the field's rep, by the targeted row's layout (D17666).
-    const tgtRow = if arm == "struct" && own < 0 && !typed && !idAsClo { freshRowAt(valIx, ks[k], storageOf({ spFieldRow: row, spFieldIx: fi }).stRow) } else { -1 }
+    const tgtRow = if arm == "struct" && own < 0 && !typed && !idAsClo { freshRowAt(valIx, dk, storageOf({ spFieldRow: row, spFieldIx: fi }).stRow) } else { -1 }
     const hold = arm == "struct"
+      && !decided
       && structFieldArmOf(row, fi, valIx, ibFnIx, false) == "holder"
-    const v0 = if hold { fieldHolderPick(b, valIx, ks[k]) } else if idAsClo { cloValue(b, unwrapParen(valIx), ks[k], fieldSiteTy(arm, row, fi)) } else if tgtRow >= 0 { objLitAt(
+    const v0 = if nulSlot { nulUnitSlotValue(b, valIx, dk) } else if hold { fieldHolderPick(b, valIx, dk) } else if idAsClo { cloValue(b, unwrapParen(valIx), dk, fieldSiteTy(arm, row, fi)) } else if tgtRow >= 0 { objLitAt(
       b,
       unwrapParen(valIx),
-      ks[k],
-      nestedLitTy(ks[k], fieldSiteTy(arm, row, fi)),
+      dk,
+      nestedLitTy(dk, fieldSiteTy(arm, row, fi)),
       tgtRow,
       false,
-    ) } else if omitNul { repTemp(b, { nuAt: valIx, nuOwn: omitOwn, nuRead: [] }, valIx, ks[k]) } else if own >= 0 { repTemp(b, { nuAt: valIx, nuOwn: own, nuRead: [] }, valIx, ks[k]) } else if typed { fieldNullTemp(b, row, fi, valIx, ks[k]) } else { deliver(b, valIx, ks[k], fieldSiteTy(arm, row, fi)) }
+    ) } else if omitNul { repTemp(b, { nuAt: valIx, nuOwn: omitOwn, nuRead: [] }, valIx, dk) } else if own >= 0 { repTemp(b, { nuAt: valIx, nuOwn: own, nuRead: [] }, valIx, dk) } else if typed { fieldNullTemp(b, row, fi, valIx, dk) } else { deliver(b, valIx, dk, fieldSiteTy(arm, row, fi)) }
     if ibMiss != "" { return v0 }
     // A value built at its own rep, into a field the row holds as that rep's nullable (a record
     // built at a wider row, D16957), is widened to it.
-    const v1 = if nullableOver(ks[k], irBOpRep(v0)) && heldAsBox(ks[k]) { boxTemp(b, v0, valIx, ks[k]) } else { v0 }
+    const v1 = if nullableOver(dk, irBOpRep(v0)) && heldAsBox(dk) { boxTemp(b, v0, valIx, dk) } else { v0 }
     if ibMiss != "" { return v1 }
     const vr = irBOpRep(v1)
     // A closure at a field legacy writes plainly whose kid names another signature: the row's heap
     // types its closure kid from another row, and the struct holds any closure.
-    const clo = vr != ks[k]
+    const clo = vr != dk
       && own < 0
       && !typed
       && repNodeAt(vr) is RClosure
-      && repNodeAt(ks[k]) is RClosure
-      && !holeRetagNoted(vr, ks[k], true)
+      && repNodeAt(dk) is RClosure
+      && !holeRetagNoted(vr, dk, true)
       && exprPrePathWhy(valIx, ibFnIx) == ""
       && recHeapNoted(rep)
     // A sub-word field (`repSubWord`) takes a plain i32, which the struct's field truncates.
-    const packed = repSubWord(ks[k]) && repPrim(vr) == "i32"
+    const packed = repSubWord(dk) && repPrim(vr) == "i32"
     // A niche closure field's retag reads the record's heap.
     if (
-      vr != ks[k]
+      vr != dk
       && !clo
       && !packed
       && own < 0
       && !typed
-      && cloNicheTakes(v1, ks[k], valIx)
+      && cloNicheTakes(v1, dk, valIx)
     ) {
       recHeapNoted(rep)
     }
     // Any other value goes in by the one delivery conversion.
-    const v = if vr == ks[k] || packed { v1 } else if clo { repTemp(b, { rgV: v1 }, valIx, ks[k]) } else { irConvertStored(b, v1, ks[k], fieldSiteTy(arm, row, fi), valIx) }
+    const v = if vr == dk || packed { v1 } else if clo { repTemp(b, { rgV: v1 }, valIx, dk) } else { irConvertStored(b, v1, dk, fieldSiteTy(arm, row, fi), valIx) }
     if ibMiss != "" { return v }
     if clo { irCloFieldRetagNote(ib, b[b.length - 1]) }
     layout[fi] = k
@@ -3517,6 +3541,26 @@ function fieldPlainWhy(
   return ""
 }
 
+// Why value `valIx` cannot go into struct field `fi` of row `row` at the rep `dst` its place decides
+// (`placeRepAt`), or "": the value is delivered at `dst`, and a miss there declines as at any site.
+function fieldAtPlaceWhy(row: i32, fi: i32, valIx: i32, dst: i32): string {
+  if placeBoxFromBox(valIx, dst, fieldSiteTy("struct", row, fi)) {
+    return "object field box from a box"
+  }
+  if nulNicheRecoverOwed(sFieldStoreKind(row, fi), valIx, ibFnIx) {
+    return "object field recovery"
+  }
+  return ""
+}
+
+// Whether union value `valIx`, into a place held at box rep `dst` (site type `siteTy`), is a box into
+// another union the deliver fence refuses: a recorded box goes in first, else legacy's plan.
+function placeBoxFromBox(valIx: i32, dst: i32, siteTy: i32): boolean {
+  return (repNodeAt(dst) is RBox || boxedNullable(dst))
+    && exprUnion(valIx, ibFnIx)
+    && boxIntoOtherUnion(valIx, dst, siteTy)
+}
+
 // The null struct field `fi` of row `row` takes for its explicit `null` value `valIx`, as
 // legacy's `emitOmittedFieldNull` writes it (`fieldNullOwnOf`), or -1 where the field takes a value.
 function fieldExplicitNullOwn(
@@ -3811,12 +3855,6 @@ function boxTestTagOf(
   return isArmTagOf(ix, n, ibFnIx)
 }
 
-// Whether rep `r` is a literal-union atom's `K | null` (discipline 3): the id, or a sentinel.
-function atomNullable(r: i32): boolean {
-  const n = repNodeAt(r)
-  return n is RNullable && n.rnDisc == 3
-}
-
 // Whether rep `r` holds a literal union's id, the `K | null` niche's bits: that niche, or `K` a
 // narrowing read past its `-1` null.
 function atomIdRep(r: i32): boolean {
@@ -3830,49 +3868,17 @@ function atomOfIdRep(r: i32): i32 {
   return if atomNullable(r) { repOfNulInner(r) } else { r }
 }
 
-// Whether rep `r` is `string | null` (discipline 1): the string's ref, or a null ref.
-function strNullable(r: i32): boolean {
-  const n = repNodeAt(r)
-  if !(n is RNullable) || n.rnDisc != 1 { return false }
-  const p = repPrim(n.rnInner)
-  return p != null && p == "str"
-}
-
-// Whether rep `r` is a record, list, map or closure or null (discipline 1): the reference, or a
-// null reference of its type.
-function refNullable(r: i32): boolean {
-  const n = repNodeAt(r)
-  if !(n is RNullable) || n.rnDisc != 1 { return false }
-  const i = repNodeAt(n.rnInner)
-  return i is RRecord || i is RList || i is RMap || i is RClosure
-}
-
-// Whether rep `r` is `boolean | null` (discipline 2): the i32 0 or 1, or the sentinel 2.
-function boolNullable(r: i32): boolean {
-  const n = repNodeAt(r)
-  return n is RNullable && n.rnDisc == 2 && repPrim(n.rnInner) == "bool"
-}
-
-// Whether rep `r` is a nullable boxed as a union is (discipline 4): `{tag, payload}`.
-export function boxedNullable(r: i32): boolean {
-  const n = repNodeAt(r)
-  return n is RNullable && n.rnDisc == 4
-}
-
-// Whether rep `r` is held as a union box: a box, or a boxed nullable.
 // Whether value `v` is null, a `bool` built from `v` alone by its rep's discipline: a ref's or
 // string's `ref.is_null`, a boolean's or atom's sentinel, a box's null tag. `at` is the node the
 // test stands for; a rep with no null misses.
 export function testNull(b: i32[], v: Opnd, at: i32): Opnd {
   if ibMiss != "" { return v }
   const r = irBOpRep(v)
-  const n = repNodeAt(r)
-  if !(n is RBox) && !(n is RNullable && n.rnDisc >= 1 && n.rnDisc <= 4) {
-    return irBMiss("null test of " + repWhat(r))
-  }
+  const arm = repNulTestArm(r)
+  if !nulTestArmFits(arm, r) { return irBMiss("null test of " + repWhat(r)) }
   return irBLetTempTy(
     b,
-    { ntV: v, ntInvert: false, ntAt: at, ntByRep: true },
+    { ntV: v, ntInvert: false, ntAt: at, ntArm: arm },
     at,
     ibBool,
     TY_BOOL,
@@ -3929,10 +3935,6 @@ function scalarAtomKindOfRep(r: i32): i32 {
     k = k + 1
   }
   return if repPrim(r) == "v128" { V128_ATOM_KIND } else { -1 }
-}
-
-export function heldAsBox(r: i32): boolean {
-  return repNodeAt(r) is RBox || boxedNullable(r)
 }
 
 function refRepNone(_r: i32, _ty: i32): boolean { return false }
@@ -11891,14 +11893,13 @@ function pushRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   const pp = pushPlanOf(ix, ibFnIx)
   if pp == null { return missRhs("push plan") }
   const why = pushPlainWhy(pp, ibFnIx)
-  // A late receiver held in its own local is read by index after the value either way.
   const late = why == "push late receiver"
   const held = pushRecvHeldAtRest(pp.ppRecv)
   // A nullable element slot's push is legacy's plain build of the value (`pushNestSlot`).
   const nest = why == "push nested list element"
   if why != "" && !late && !nest { return missRhs(why) }
-  // Any other late receiver is built after the value, as legacy stages it (D1280).
-  if late && !held { return pushLateRhs(b, c, m, ix) }
+  // A late receiver is read first and held in a local of its own (D1280, D18560).
+  if late { return pushLateRhs(b, c, m, ix) }
   const clear = !endsInTemp(b)
   const at = b.length
   const v = pushRecvExpr(b, m.memObj)
@@ -12019,26 +12020,28 @@ function pushValueAssignsRecv(b: i32[], v: Opnd, at: i32): boolean {
   return false
 }
 
-// A `.push` `ix` whose value stages a list receiver of its own: the value at the receiver's element
-// rep, then the receiver, so the value's list op cannot overwrite this push's staged receiver.
+// A `.push` `ix` whose value stages a list receiver of its own: the receiver first (E10.1), held
+// in a local of its own, so the value's list op cannot overwrite it; then the value at its element
+// rep. The lowering writes the value, then reads that local or the receiver variable's own.
 function pushLateRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   const ln = repNodeAt(exprRepOf(m.memObj))
   if !(ln is RList) { return missRhs("push operand coercion") }
   const er = if repSubWord(ln.rlsElem) { repNodeOfTy(TY_I32) } else { ln.rlsElem }
-  const x0 = deliver(b, c.callArgs[0], er, -1)
-  if ibMiss != "" { return missRhsKept() }
-  const x = if irBOpRep(x0) != er { irConvertStored(b, x0, er, repTyOf(er), c.callArgs[0]) } else { x0 }
-  if ibMiss != "" { return missRhs(ibMiss) }
-  if irBOpRep(x) != er { return missRhs("push operand coercion") }
   const at = b.length
-  const v = pushRecvExpr(b, m.memObj)
-  if ibMiss != "" || irBOpRep(v) != exprRepOf(m.memObj) {
+  const v0 = pushRecvExpr(b, m.memObj)
+  if ibMiss != "" || irBOpRep(v0) != exprRepOf(m.memObj) {
     return missRhs("push operand coercion")
   }
   if ifBelowLead(b, at, "push short-circuit operand") {
     return missRhs("push short-circuit operand")
   }
-  const r: Rhs = { lpV: v, lpX: x, lpAt: ix, lpRecvLast: true }
+  const v = heldAtRep(b, v0, m.memObj)
+  const x0 = deliver(b, c.callArgs[0], er, -1)
+  if ibMiss != "" { return missRhsKept() }
+  const x = if irBOpRep(x0) != er { irConvertStored(b, x0, er, repTyOf(er), c.callArgs[0]) } else { x0 }
+  if ibMiss != "" { return missRhs(ibMiss) }
+  if irBOpRep(x) != er { return missRhs("push operand coercion") }
+  const r: Rhs = { lpV: v, lpX: x, lpAt: ix, lpRecvLast: false }
   return r
 }
 
@@ -14266,6 +14269,30 @@ function listCat(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   return irBLetTemp(b, { ljL: l, ljR: r, ljAt: ix, ljWiden: ws }, ix, rep)
 }
 
+// A union compare `$eq` claims ([E3.1]): each operand built and held in written order ([E10.1]),
+// then the one compare over the pair of reps they are built at.
+function unionValEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
+  const ls = b.length
+  const l0 = irBExpr(b, n.binLeft)
+  if ibMiss != "" { return l0 }
+  const at = b.length
+  const r = irBExpr(b, n.binRight)
+  if ibMiss != "" { return r }
+  const lead = [l0]
+  if (!stageLeadBelow(b, ls, at, lead, n.binLeft)) { return r }
+  const l = lead[0]
+  // The claim reads the checked types; a built rep it declines breaks that contract.
+  if !eqRepUnionClaimed(irBOpRep(l), irBOpRep(r)) { return eqBuiltRepFault() }
+  return irBLetTemp(b, { veL: l, veR: r, veAt: ix }, ix, rep)
+}
+
+function eqBuiltRepFault(): Opnd {
+  emitSoftFail = false
+  const msg = "internal compiler error: a union compare operand built at a rep its claim declines"
+  if emitFail(msg) < 0 && ibMiss == "" { ibMiss = "union compare built rep" }
+  return missKept()
+}
+
 // Two union boxes, each built at its own box rep, compared by legacy's staged compare.
 function unionEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   const ls = b.length
@@ -15030,10 +15057,10 @@ function nulTest(
   }
   const v = nulTestOperand(b, arm, bt.bnRef)
   if ibMiss != "" { return v }
-  if !nulTestOperandOk(arm, irBOpRep(v)) { return irBMiss("null test operand") }
+  if !nulTestArmFits(arm, irBOpRep(v)) { return irBMiss("null test operand") }
   return irBLetTemp(
     b,
-    { ntV: v, ntInvert: bt.bnInvert, ntAt: ix, ntByRep: false },
+    { ntV: v, ntInvert: bt.bnInvert, ntAt: ix, ntArm: arm },
     ix,
     rep,
   )
@@ -15083,44 +15110,21 @@ function nulTestOperand(b: i32[], arm: NulTestArm, ref: i32): Opnd {
   return if arm == "boxTag" { exprAt(b, ref, true) } else { irBExpr(b, ref) }
 }
 
-// Whether operand rep `vr` is the one null-test arm `arm` reads; an arm `RNulTest` does not
-// build reads none.
-function nulTestOperandOk(arm: NulTestArm, vr: i32): boolean {
-  return match arm {
-    "atom" => atomNullable(vr)
-    "bool" => boolNullable(vr)
-    "nulStr" => strNullable(vr)
-    // A `const` holding a record of members reads as that record (`holderRecordSigs`).
-    "nullRef" => strNullable(vr) || refNullable(vr) || repNodeAt(vr) is RRecord
-    "boxTag" => heldAsBox(vr)
-    "nnfold" | "nulfold" | "nullty" | "optChain" | "mapHas" | "instMap" | "none" => false
-  }
-}
-
 // `x?.f == null`: the chain built once as its value, then that value's own null test by its rep
-// (`optChainNulTestOk`), where legacy writes the chain's test and its read apart.
+// (`nulTestArmFits`), where legacy writes the chain's test and its read apart.
 function nulTestOptChain(b: i32[], bt: BinNulTest, ix: i32, rep: i32): Opnd {
   const v = irBExpr(b, bt.bnRef)
   if ibMiss != "" { return v }
-  if !optChainNulTestOk(irBOpRep(v)) {
+  const arm = repNulTestArm(irBOpRep(v))
+  if !nulTestArmFits(arm, irBOpRep(v)) {
     return irBMiss("null test optChain rep")
   }
   return irBLetTemp(
     b,
-    { ntV: v, ntInvert: bt.bnInvert, ntAt: ix, ntByRep: false },
+    { ntV: v, ntInvert: bt.bnInvert, ntAt: ix, ntArm: arm },
     ix,
     rep,
   )
-}
-
-// Whether a nullable value at rep `vr` has a null test of its own: a niche of any discipline, or a
-// union box.
-function optChainNulTestOk(vr: i32): boolean {
-  return atomNullable(vr)
-    || boolNullable(vr)
-    || strNullable(vr)
-    || refNullable(vr)
-    || heldAsBox(vr)
 }
 
 // `m[k] == null` over a scalar map read, as legacy writes it: the map's has probe, then
@@ -18927,6 +18931,17 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
     if (n.binOp == "==" || n.binOp == "!=") && instRecEqApart(n) {
       return structEqApartOp(b, n, ix, rep)
     }
+    // A union beside a value whose member pairs `$eq` compares: both operands held, left first.
+    if (
+      (n.binOp == "==" || n.binOp == "!=")
+      && n.binIdent == 0
+      && eqRepUnionClaimed(
+        repNodeOfTy(exprTyOf(n.binLeft)),
+        repNodeOfTy(exprTyOf(n.binRight)),
+      )
+    ) {
+      return unionValEq(b, n, ix, rep)
+    }
     // A union box against a concrete operand is legacy's union compare, by legacy's own route.
     if (
       (n.binOp == "==" || n.binOp == "!=")
@@ -19901,10 +19916,14 @@ function optChainTest(b: i32[], n: IsExpr, ix: i32, rep: i32): Opnd | null {
   if kr < 0 || rep != ibBool || !nul && tag < 0 { return null }
   const v = irBExpr(b, n.isObj)
   if ibMiss != "" { return v }
+  const narm = repNulTestArm(irBOpRep(v))
+  if nul && !nulTestArmFits(narm, irBOpRep(v)) {
+    return irBMiss("null test of " + repWhat(irBOpRep(v)))
+  }
   if nul {
     return irBLetTemp(
       b,
-      { ntV: v, ntInvert: true, ntAt: ix, ntByRep: true },
+      { ntV: v, ntInvert: true, ntAt: ix, ntArm: narm },
       ix,
       rep,
     )
@@ -20860,12 +20879,7 @@ function fieldStoreAtPlace(
 ) {
   if dst < 0 { return skip("field store row rep") }
   const siteTy = if isStruct { structFieldBoxTy(sf[0], sf[1]) } else { variantFieldBoxTy(sf[0], sf[1]) }
-  // A box goes in as the deliver fence lets it: a recorded box first, else the box plan.
-  if (
-    (repNodeAt(dst) is RBox || boxedNullable(dst))
-    && exprUnion(n.binRight, ibFnIx)
-    && boxIntoOtherUnion(n.binRight, dst, siteTy)
-  ) {
+  if placeBoxFromBox(n.binRight, dst, siteTy) {
     return skip("field store box from a box")
   }
   const at = b.length
@@ -20885,8 +20899,14 @@ function fieldStoreAtPlace(
 }
 
 // A `null`-unit value `x` into a slot at the `null` unit `dst`: `x` read for its effects, then the
-// slot's one value, the bottom ref.
+// slot's one value, the bottom ref; a `null`-unit place read's null carries the read itself.
 function nulUnitSlotValue(b: i32[], x: i32, dst: i32): Opnd {
+  const u = unwrapParen(x)
+  if u >= 0 && nulUnitPlaceReadAt(u, ibFnIx) {
+    const v = exprAtPre(b, u, false, "")
+    if ibMiss != "" { return v }
+    return nullUnitTemp(b, u, dst, [v])
+  }
   const effs: Opnd[] = []
   const e = nulNoneEffect(b, x, x, effs)
   if ibMiss != "" { return e }

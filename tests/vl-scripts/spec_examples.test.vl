@@ -1,0 +1,952 @@
+// The spec is executed against the real compiler. Every ```vl (or ```vl layout) example in
+// docs/spec/*.md (OPEN-QUESTIONS.md aside: its examples are questions, not rules) that says what it
+// does is run through the native `vl`:
+//
+//   `// prints X`      the program checks clean and its whole output is X (one value per comment;
+//                      `// prints a, b (one per line)` is several lines);
+//   `// refused: M`    `vl check` refuses it with an error whose message contains M (`…` in M
+//                      stands for any text);
+//   `// traps`         it checks clean and traps when run, after printing any `// prints` lines;
+//   `// warns: M`      `vl check` reports a warning whose message contains M.
+//
+// A `// file: <path>` line starts a file of a multi-file example; the last file is the entry.
+// An example the compiler does not yet agree with carries a `// diverges: <row or ruling>` line,
+// beside a `Status:` line on its rule. A marked example that now agrees fails until its mark is
+// removed, and the number of marked examples may not rise over the change's base (markCap). The
+// independent oracle runs the same examples in tests/node/oracle_smoke.ts. Also here: every
+// `Cost:` path exists, every runnable example is `vl fmt`-stable, M5.3's ambient functions are the
+// compiler's, and scripts/spec-links.vl finds no anchor or link problem.
+
+import { fail, it } from "std:test"
+import {
+  IoError,
+  ensureDir,
+  listDir,
+  pathExists,
+  readTextFile,
+  writeTextFile,
+} from "std:fs"
+import { decodeUtf8Lossy } from "std:utf8"
+import { toString } from "std:fmt"
+import {
+  endsWith,
+  indexOfFrom,
+  join,
+  lastIndexOf,
+  split,
+  startsWith,
+  toLowerAscii,
+  trim,
+} from "std:str"
+import { indexOf, sort } from "std:array"
+import { Json, JsonError, parseJson } from "std:json"
+import {
+  Example,
+  examples,
+  fmtParseErrors,
+  says,
+  sketchCount,
+} from "../../scripts/lib/spec_scan"
+import { env, runIn, scratchDir, vl, vlIn } from "../vl/support/harness"
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+function lessStr(a: string, b: string): boolean { return a < b }
+
+function read(path: string): string {
+  const t = readTextFile(path)
+  if t is IoError { fail("cannot read " + path + ": " + t.msg) }
+  return t
+}
+
+// The spec chapters, sorted, as file names.
+function chapters(): string[] {
+  const l = listDir(root() + "/docs/spec")
+  if l is IoError { fail("cannot list docs/spec: " + l.msg) }
+  const out: string[] = []
+  for n in l {
+    if endsWith(n, ".md") { out.push(n) }
+  }
+  sort(out, lessStr)
+  return out
+}
+
+// The documents whose ```vl fences are graded, as repo-relative paths: the spec chapters (the open
+// questions aside: their examples are questions, not rules), the guide, and the front-page docs.
+function docFiles(): string[] {
+  const out: string[] = []
+  for c in chapters() {
+    if c != "OPEN-QUESTIONS.md" { out.push("docs/spec/" + c) }
+  }
+  const g = listDir(root() + "/docs/guide")
+  if g is IoError { fail("cannot list docs/guide: " + g.msg) }
+  const names: string[] = []
+  for n in g {
+    if endsWith(n, ".md") { names.push(n) }
+  }
+  sort(names, lessStr)
+  for n in names { out.push("docs/guide/" + n) }
+  out.push("README.md")
+  out.push("docs/README.md")
+  out.push("docs/webcraft-requirements.md")
+  return out
+}
+
+// Every graded example of the documents in `files`, each read by `textOf`.
+function examplesOf(
+  files: string[],
+  textOf: (string) => string | null,
+): Example[] {
+  const out: Example[] = []
+  for f in files {
+    const t = textOf(f)
+    if t is string {
+      for e in examples(f, t) { out.push(e) }
+    }
+  }
+  return out
+}
+
+function headExamples(): Example[] {
+  return examplesOf(docFiles(), (f: string) => read(root() + "/" + f))
+}
+
+// How many ```vl sketch fences the documents hold.
+function sketches(files: string[], textOf: (string) => string | null): i32 {
+  let n = 0
+  for f in files {
+    const t = textOf(f)
+    if t is string { n = n + sketchCount(t) }
+  }
+  return n
+}
+
+function marked(exs: Example[]): i32 {
+  let n = 0
+  for e in exs {
+    if e.diverges { n = n + 1 }
+  }
+  return n
+}
+
+// The decimal value of "+N", or -1 when `s` is not that shape.
+function plusInt(s: string): i32 {
+  if s.length < 2 || s[0] != 43 { return -1 }
+  let v = 0
+  let i = 1
+  while i < s.length {
+    if s[i] < 48 || s[i] > 57 { return -1 }
+    v = v * 10 + (s[i] - 48)
+    i = i + 1
+  }
+  return v
+}
+
+// Whether `head` marked examples exceed the base's `base` plus the `rise` a ledger entry names.
+function overCap(head: i32, base: i32, rise: i32): boolean {
+  return head > base + rise
+}
+
+// The number of marked examples and of sketch fences at the change's base, and the rises this
+// change's ledger entries name: `row<TAB>+delta<TAB>plan step<TAB>+A/-D<TAB>mechanism`, rows
+// `spec-diverges` and `spec-sketch`. Null when the tree has no base to measure from.
+type BaseMarks = { base: i32, rise: i32, sketchBase: i32, sketchRise: i32 }
+
+function baseMarks(): BaseMarks | null {
+  const r = runIn(root(), ["bash", "scripts/ci-merge-base.sh"])
+  const sha = trim(decodeUtf8Lossy(r.stdout))
+  if sha == "" { return null }
+  const texts = (f: string): string | null => {
+    const g = runIn(root(), ["git", "show", sha + ":" + f])
+    if g.code != 0 { return null }
+    return decodeUtf8Lossy(g.stdout)
+  }
+  const base = marked(examplesOf(docFiles(), texts))
+  const sketchBase = sketches(docFiles(), texts)
+  let rise = 0
+  let sketchRise = 0
+  const dir = root() + "/scripts/ratchet-ledger.d"
+  const l = listDir(dir)
+  if l is string[] {
+    for f in l {
+      if !endsWith(f, ".txt") { continue }
+      const at = runIn(
+        root(),
+        [
+          "git",
+          "cat-file",
+          "-e",
+          sha + ":scripts/ratchet-ledger.d/" + f,
+        ],
+      )
+      if at.code == 0 { continue }
+      for line in split(read(dir + "/" + f), "\n") {
+        const cols = split(line, "\t")
+        if cols.length >= 2 && cols[0] == "spec-diverges" {
+          const d = plusInt(cols[1])
+          if d > 0 { rise = rise + d }
+        }
+        if cols.length >= 2 && cols[0] == "spec-sketch" {
+          const d = plusInt(cols[1])
+          if d > 0 { sketchRise = sketchRise + d }
+        }
+      }
+    }
+  }
+  return {
+    base: base,
+    rise: rise,
+    sketchBase: sketchBase,
+    sketchRise: sketchRise,
+  }
+}
+
+type Check = { file: string, exit: i32, errors: string[], warnings: string[] }
+type Run = { out: string, trapped: boolean }
+
+function diagnostics(j: { [string]: Json }, severity: string): string[] {
+  const out: string[] = []
+  const d = j["diagnostics"]
+  if d is Json[] {
+    for x in d {
+      if x is { [string]: Json } {
+        const s = x["severity"]
+        const m = x["message"]
+        if s is string && m is string && s == severity { out.push(m) }
+      }
+    }
+  }
+  return out
+}
+
+// The records `vl check --batch --json` printed, one per input file.
+function parseChecks(out: string): Check[] {
+  const cs: Check[] = []
+  for l in split(out, "\n") {
+    if !startsWith(l, "{") { continue }
+    const j = parseJson(l)
+    if j is JsonError {
+      fail("vl check --batch --json printed a line that is not JSON: " + l)
+    }
+    if j is { [string]: Json } {
+      const f = j["file"]
+      const e = j["exit"]
+      if f is string && e is f64 {
+        cs.push(
+          {
+            file: f,
+            exit: e as! i32,
+            errors: diagnostics(j, "error"),
+            warnings: diagnostics(j, "warning"),
+          },
+        )
+      }
+    }
+  }
+  return cs
+}
+
+function checkOf(cs: Check[], file: string): Check | null {
+  for c in cs {
+    if c.file == file { return c }
+  }
+  return null
+}
+
+function put(dir: string, rel: string, text: string) {
+  const slash = lastIndexOf(rel, "/")
+  const sub = if slash > 0 { dir + "/" + rel.slice(0, slash) } else { dir }
+  if ensureDir(sub) is IoError { fail("could not make a directory for " + rel) }
+  if writeTextFile(dir + "/" + rel, text) is IoError {
+    fail("could not write " + rel)
+  }
+}
+
+function show(xs: string[]): string { return "[" + join(xs, ", ") + "]" }
+
+function baseName(path: string): string {
+  const s = lastIndexOf(path, "/")
+  return path.slice(s + 1, path.length)
+}
+
+function linesOf(out: string): string[] {
+  if out == "" { return [] }
+  const t = if endsWith(out, "\n") { out.slice(0, out.length - 1) } else { out }
+  return split(t, "\n")
+}
+
+function head(xs: string[], n: i32): string[] {
+  const out: string[] = []
+  let i = 0
+  while i < xs.length && i < n {
+    out.push(xs[i])
+    i = i + 1
+  }
+  return out
+}
+
+function anyMatch(ms: string[], want: string): boolean {
+  for m in ms {
+    if says(want, m) { return true }
+  }
+  return false
+}
+
+// Why `ex` does not do what it says, given its check `ck` and run `run`; "" when it does.
+function whyNot(ex: Example, ck: Check | null, run: Run | null): string {
+  if ck == null { return "vl check gave no answer" }
+  for w in ex.warns {
+    if w != "" && !anyMatch(ck.warnings, w) {
+      return "want a warning with " + w + ", got " + show(ck.warnings)
+    }
+  }
+  if ex.refused.length > 0 {
+    if ck.exit == 0 {
+      return "want refused (" + ex.refused[0] + "), got a clean check"
+    }
+    for r in ex.refused {
+      if r != "" && !anyMatch(ck.errors, r) {
+        return "want refused with " + r + ", got " + show(ck.errors)
+      }
+    }
+    return ""
+  }
+  if ck.exit != 0 { return "want a clean check, got " + show(ck.errors) }
+  if !ex.claimed { return "" }
+  if run == null { return "the program did not run" }
+  const lines = linesOf(run.out)
+  const want = ex.prints
+  const same = join(lines, "\n") == join(want, "\n")
+    || join(lines, ", ") == join(want, ", ")
+  if ex.traps {
+    if !run.trapped { return "want a trap, got output " + run.out }
+    if (
+      want.length > 0
+      && join(head(lines, want.length), "\n") != join(want, "\n")
+    ) {
+      return "want " + show(want) + " before the trap, got " + show(lines)
+    }
+    return ""
+  }
+  if run.trapped { return "want " + show(want) + ", got a trap" }
+  if !same { return "want " + show(want) + ", got " + show(lines) }
+  return ""
+}
+
+it("spec: every docs/spec example does what it says on the native vl", () => {
+  const exs = headExamples()
+  const tmp = scratchDir("spec-examples")
+  const entries: string[] = []
+  let i = 0
+  for ex in exs {
+    const base = tmp + "/e" + toString(i)
+    for f in ex.files { put(base, f.name, f.body) }
+    entries.push(base + "/" + ex.files[ex.files.length - 1].name)
+    i = i + 1
+  }
+  const seed = env("VL_COMPILER_WASM")
+  const ckArgs = ["check", "--batch", "--json", "--codegen"]
+  for e in entries { ckArgs.push(e) }
+  ckArgs.push("--compiler")
+  ckArgs.push(seed)
+  const checks = parseChecks(decodeUtf8Lossy(vl(ckArgs).stdout))
+  // One batch run of the clean single-file entries; a program that calls `exit` ends the batch, so
+  // whatever it left unrun, and every multi-file entry, runs alone.
+  const outDir = tmp + "/out"
+  if ensureDir(outDir) is IoError { fail("could not make " + outDir) }
+  const single: string[] = []
+  const runArgs = ["run", "--batch", "--out-dir", outDir]
+  i = 0
+  for e in entries {
+    const ck = checkOf(checks, e)
+    if (
+      ck != null
+      && ck.exit == 0
+      && exs[i].claimed
+      && exs[i].files.length == 1
+    ) {
+      single.push(e)
+      runArgs.push(e)
+    }
+    i = i + 1
+  }
+  runArgs.push("--compiler")
+  runArgs.push(seed)
+  vl(runArgs)
+  const bad: string[] = []
+  let marks = 0
+  i = 0
+  for ex in exs {
+    const e = entries[i]
+    const ck = checkOf(checks, e)
+    let run: Run | null = null
+    if ck != null && ck.exit == 0 && ex.claimed {
+      const b = baseName(e)
+      const o = readTextFile(outDir + "/" + b + ".out")
+      if o is string && single.indexOf(e) >= 0 {
+        const er = readTextFile(outDir + "/" + b + ".err")
+        run = {
+          out: o,
+          trapped: er is string && toLowerAscii(er).indexOf("trap") >= 0,
+        }
+      } else {
+        const r = vl(["run", e, "--compiler", seed])
+        run = {
+          out: decodeUtf8Lossy(r.stdout),
+          trapped: toLowerAscii(decodeUtf8Lossy(r.stderr)).indexOf("trap") >= 0,
+        }
+      }
+    }
+    const why = whyNot(ex, ck, run)
+    if ex.diverges {
+      marks = marks + 1
+      if why == "" {
+        bad.push(
+          ex.where
+            + ": agrees with the compiler now; remove its `// diverges:` mark and its Status line",
+        )
+      }
+    } else if why != "" {
+      bad.push(ex.where + ": " + why)
+    }
+    i = i + 1
+  }
+  const bm = baseMarks()
+  if bm == null {
+    print(
+      "spec: no merge-base with origin/master; the divergence-mark cap is not measured",
+    )
+  } else {
+    if overCap(marks, bm.base, bm.rise) {
+      const cap = bm.base + bm.rise
+      bad.push(
+        "want at most \{cap} marked `// diverges:` examples in the docs (their count at the base, plus a spec-diverges ledger entry), got \{marks}",
+      )
+    }
+    const sk = sketches(docFiles(), (f: string) => read(root() + "/" + f))
+    if overCap(sk, bm.sketchBase, bm.sketchRise) {
+      const cap = bm.sketchBase + bm.sketchRise
+      bad.push(
+        "want at most \{cap} ```vl sketch fences in the docs (their count at the base, plus a spec-sketch ledger entry), got \{sk}",
+      )
+    }
+  }
+  if exs.length < 400 {
+    bad.push(
+      "want at least 400 doc examples graded, got " + toString(exs.length),
+    )
+  }
+  if bad.length > 0 {
+    fail(
+      toString(bad.length)
+        + " of "
+        + toString(exs.length)
+        + " doc examples:\n"
+        + join(bad, "\n"),
+    )
+  }
+})
+
+it(
+  "spec: the divergence cap counts marked examples on both sides and refuses a +1",
+  () => {
+    const two = "```vl\n// diverges: D1\n// prints 1\nlet a = 1\n// diverges: D2\n```\n"
+    const one = examples("x.md", two)
+    if one.length != 1 || marked(one) != 1 {
+      fail(
+        "want one marked example from a fence with two diverges lines, got "
+          + toString(marked(one)),
+      )
+    }
+    if overCap(7, 7, 0) { fail("a head at the base's count was refused") }
+    if !overCap(8, 7, 0) {
+      fail("a head one over the base's count was not refused")
+    }
+    if overCap(8, 7, 1) { fail("a +1 the ledger names was refused") }
+    if !overCap(9, 7, 1) {
+      fail("a head two over a +1 ledger entry was not refused")
+    }
+  },
+)
+
+// A `Cost:` line names the test that holds it as a code span (coordinator ruling, 2026-12-05);
+// every path-shaped span in one must exist in the tree.
+it("spec: every path a Cost line names exists", () => {
+  const bad: string[] = []
+  for f in chapters() {
+    for line in costLines(read(root() + "/docs/spec/" + f)) {
+      for p in pathSpans(line) {
+        if pathExists(root() + "/" + p) != true {
+          bad.push(f + ": Cost line names " + p + ", which does not exist")
+        }
+      }
+    }
+  }
+  if bad.length > 0 {
+    fail("want every Cost-line path to exist, got:\n" + join(bad, "\n"))
+  }
+})
+
+// The lines of `text` outside every ``` fence that start with `Cost:`.
+function costLines(text: string): string[] {
+  const out: string[] = []
+  let inside = false
+  for l in split(text, "\n") {
+    if startsWith(l, "```") {
+      inside = !inside
+      continue
+    }
+    if !inside && startsWith(l, "Cost:") { out.push(l) }
+  }
+  return out
+}
+
+function isPathChar(b: i32, allowSlash: boolean): boolean {
+  return (b >= 48 && b <= 57)
+    || (b >= 65 && b <= 90)
+    || (b >= 97 && b <= 122)
+    || b == 95
+    || b == 46
+    || b == 45
+    || (allowSlash && b == 47)
+}
+
+// The code spans of `line` shaped like `dir/name.ext`.
+function pathSpans(line: string): string[] {
+  const out: string[] = []
+  let at = indexOfFrom(line, "`", 0)
+  while at >= 0 {
+    const e = indexOfFrom(line, "`", at + 1)
+    if e < 0 { break }
+    const s = line.slice(at + 1, e)
+    if isPathSpan(s) { out.push(s) }
+    at = indexOfFrom(line, "`", e + 1)
+  }
+  return out
+}
+
+function isPathSpan(s: string): boolean {
+  const slash = lastIndexOf(s, "/")
+  if slash < 1 { return false }
+  let i = 0
+  while i < s.length {
+    if !isPathChar(s[i], i < slash) { return false }
+    i = i + 1
+  }
+  const name = s.slice(slash + 1, s.length)
+  const dot = lastIndexOf(name, ".")
+  if dot < 1 || dot == name.length - 1 { return false }
+  let k = dot + 1
+  while k < name.length {
+    const b = name[k]
+    if (
+      !((b >= 48 && b <= 57)
+        || (b >= 65 && b <= 90)
+        || (b >= 97 && b <= 122)
+        || b == 95)
+    ) {
+      return false
+    }
+    k = k + 1
+  }
+  return true
+}
+
+// Every runnable single-file example is in `vl fmt`'s canonical form (coordinator ruling,
+// 2026-12-05). Refused examples are exempt, and so is a diverging example `vl fmt` cannot parse yet.
+// So is a ```vl layout example, whose line breaks, spacing or comments are what it shows; its
+// `// prints` claims still run above.
+it("spec: every runnable example is fmt-stable", () => {
+  const tmp = scratchDir("spec-fmt")
+  const exs: Example[] = []
+  for ex in headExamples() {
+    if (
+      ex.claimed
+      && startsWith(ex.where, "docs/spec/")
+      && ex.files.length == 1
+      && ex.refused.length == 0
+      && !ex.layout
+    ) {
+      exs.push(ex)
+    }
+  }
+  const names: string[] = []
+  const args = ["fmt", "-w"]
+  let i = 0
+  for ex in exs {
+    const name = tmp + "/f" + toString(i) + ".vl"
+    put(tmp, "f" + toString(i) + ".vl", ex.files[0].body)
+    names.push(name)
+    args.push(name)
+    i = i + 1
+  }
+  args.push("--compiler")
+  args.push(env("VL_COMPILER_WASM"))
+  const r = vl(args)
+  const unparsed = fmtParseErrors(
+    decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  )
+  const bad: string[] = []
+  i = 0
+  for ex in exs {
+    if unparsed.indexOf(names[i]) >= 0 {
+      if !ex.diverges {
+        bad.push(
+          ex.where
+            + ": vl fmt cannot parse it, and it carries no `// diverges:` mark",
+        )
+      }
+    } else if read(names[i]) != ex.files[0].body {
+      bad.push(
+        ex.where + ": not in vl fmt's form; run the example through `vl fmt`",
+      )
+    }
+    i = i + 1
+  }
+  if bad.length > 0 {
+    fail(
+      "want every runnable spec example fmt-stable, got "
+        + toString(bad.length)
+        + ":\n"
+        + join(bad, "\n"),
+    )
+  }
+})
+
+const KEYWORDS = [
+  "await", "break", "const", "continue", "else", "export", "extern", "false",
+  "for", "function", "if", "import", "is", "let", "match", "null", "return",
+  "true", "type", "while", "as", "in", "to", "until", "step", "from", "new",
+  "flat", "readonly",
+]
+
+function isIdentStart(b: i32): boolean {
+  return (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+function isIdentByte(b: i32): boolean {
+  return isIdentStart(b) || (b >= 48 && b <= 57) || b == 95
+}
+
+// The identifiers `text` compares a name against: each `== "name"`.
+function comparedNames(text: string): string[] {
+  const out: string[] = []
+  let at = indexOfFrom(text, "== \"", 0)
+  while at >= 0 {
+    const s = at + 4
+    let e = s
+    if s < text.length && isIdentStart(text[s]) {
+      while e < text.length && isIdentByte(text[e]) { e = e + 1 }
+      if e < text.length && text[e] == 34 { out.push(text.slice(s, e)) }
+    }
+    at = indexOfFrom(text, "== \"", s)
+  }
+  return out
+}
+
+// The identifiers in `text`'s code spans that start with a letter and run to the span's end.
+function spanIdents(text: string): string[] {
+  const out: string[] = []
+  let at = indexOfFrom(text, "`", 0)
+  while at >= 0 {
+    const e = indexOfFrom(text, "`", at + 1)
+    if e < 0 { break }
+    const s = text.slice(at + 1, e)
+    if s.length > 0 && isIdentStart(s[0]) {
+      let k = 1
+      while k < s.length && isIdentByte(s[k]) { k = k + 1 }
+      if k == s.length { out.push(s) }
+    }
+    at = indexOfFrom(text, "`", e + 1)
+  }
+  return out
+}
+
+function addUnique(xs: string[], x: string) {
+  if xs.indexOf(x) < 0 { xs.push(x) }
+}
+
+function anyHas(ms: string[], needles: string[]): boolean {
+  for m in ms {
+    for n in needles {
+      if indexOfFrom(m, n, 0) >= 0 { return true }
+    }
+  }
+  return false
+}
+
+// modules.md M5.3's ambient-function table matches the compiler. The candidates are every
+// identifier the compiler compares a name against (`== "name"`); one is ambient when calling it
+// with no import is not "undeclared identifier". Types and `__name__` intrinsics are not compared.
+it("spec: M5.3's ambient functions are the compiler's", () => {
+  const cands: string[] = []
+  const cdir = root() + "/compiler"
+  const l = listDir(cdir)
+  if l is IoError { fail("cannot list compiler/: " + l.msg) }
+  for n in l {
+    if !endsWith(n, ".vl") { continue }
+    for c in comparedNames(read(cdir + "/" + n)) {
+      if KEYWORDS.indexOf(c) < 0 { addUnique(cands, c) }
+    }
+  }
+  const tmp = scratchDir("spec-ambient")
+  const args = ["check", "--batch", "--json"]
+  for n in cands {
+    put(tmp, "p_" + n + ".vl", n + "()\n")
+    args.push(tmp + "/p_" + n + ".vl")
+  }
+  args.push("--compiler")
+  args.push(env("VL_COMPILER_WASM"))
+  const ambient: string[] = []
+  for c in parseChecks(decodeUtf8Lossy(vl(args).stdout)) {
+    const b = baseName(c.file)
+    const name = b.slice(2, b.length - 3)
+    if anyHas(c.errors, ["undeclared identifier '" + name + "'"]) { continue }
+    if (
+      anyHas(
+        c.errors,
+        ["expected", "found", "keyword", "unknown type", "is a type"],
+      )
+    ) {
+      continue
+    }
+    addUnique(ambient, name)
+  }
+  const spec = read(root() + "/docs/spec/modules.md")
+  const table = spec.slice(
+    indexOfFrom(spec, "<a id=\"m5-3\">", 0),
+    indexOfFrom(spec, "<a id=\"m5-4\">", 0),
+  )
+  const listed: string[] = []
+  for row in split(table, "\n") {
+    if (
+      !startsWith(row, "| ")
+      || startsWith(row, "| types")
+      || startsWith(row, "| kind")
+    ) {
+      continue
+    }
+    for s in spanIdents(row) { addUnique(listed, s) }
+  }
+  const missing: string[] = []
+  for a in ambient {
+    if listed.indexOf(a) < 0 { missing.push(a) }
+  }
+  const extra: string[] = []
+  for x in listed {
+    if ambient.indexOf(x) < 0 { extra.push(x) }
+  }
+  sort(missing, lessStr)
+  sort(extra, lessStr)
+  if missing.length > 0 || extra.length > 0 {
+    fail(
+      "want M5.3's ambient functions to match the compiler, got missing "
+        + show(missing)
+        + ", not ambient "
+        + show(extra),
+    )
+  }
+})
+
+type Run2 = { code: i32, out: string }
+
+// `scripts/spec-links.vl --check` from inside `dir`, whose docs/spec it reads.
+function linksIn(dir: string): Run2 {
+  const r = vlIn(
+    dir,
+    [
+      "run",
+      root() + "/scripts/spec-links.vl",
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+      "--",
+      "--check",
+    ],
+  )
+  return { code: r.code, out: decodeUtf8Lossy(r.stdout) }
+}
+
+function specDir(name: string, chapters: string[]): string {
+  const dir = scratchDir(name)
+  let k = 0
+  while k + 1 < chapters.length {
+    put(dir, "docs/spec/" + chapters[k], chapters[k + 1])
+    k = k + 2
+  }
+  return dir
+}
+
+function linksWant(r: Run2, code: i32, says: string) {
+  if r.code != code || r.out.indexOf(says) < 0 {
+    fail("want rc \{code} naming `\{says}`, got rc \{r.code}:\n\{r.out}")
+  }
+}
+
+const RULE_T1 = "<a id=\"t1-1\"></a>**T1.1** A rule.\n"
+
+it(
+  "spec: every rule has one anchor and every cross-reference is a link that resolves",
+  () => {
+    const r = linksIn(root())
+    if r.code != 0 {
+      fail("want no anchor or link problems in docs/spec, got:\n" + r.out)
+    }
+  },
+)
+
+it("spec links: a clean chapter pair passes", () => {
+  const dir = specDir(
+    "links-clean",
+    [
+      "types.md",
+      RULE_T1,
+      "expressions.md",
+      "See [T1.1](types.md#t1-1).\n",
+    ],
+  )
+  linksWant(linksIn(dir), 0, "0 problem(s)")
+})
+
+it("spec links: a rule reference left unlinked fails", () => {
+  const dir = specDir(
+    "links-unlinked",
+    ["types.md", RULE_T1, "expressions.md", "See T1.1.\n"],
+  )
+  linksWant(linksIn(dir), 1, "T1.1 is not linked")
+})
+
+it("spec links: a rule with no anchor fails", () => {
+  const dir = specDir("links-noanchor", ["types.md", "**T1.1** A rule.\n"])
+  const r = linksIn(dir)
+  linksWant(r, 1, "T1.1 has no anchor #t1-1")
+})
+
+it("spec links: a link to a rule that does not exist fails", () => {
+  const dir = specDir(
+    "links-deadrule",
+    [
+      "types.md",
+      RULE_T1,
+      "expressions.md",
+      "See [T1.1](types.md#t9-9).\n",
+    ],
+  )
+  linksWant(linksIn(dir), 1, "no such rule")
+})
+
+it("spec links: a duplicate anchor fails", () => {
+  const dir = specDir(
+    "links-dup",
+    ["types.md", RULE_T1 + "<a id=\"t1-1\"></a>\n"],
+  )
+  linksWant(linksIn(dir), 1, "anchor #t1-1 is defined twice")
+})
+
+it("spec links: a code span and a fenced example are left alone", () => {
+  const dir = specDir(
+    "links-code",
+    [
+      "types.md",
+      RULE_T1,
+      "expressions.md",
+      "`T1.1` and\n```\nT1.1\n```\n",
+    ],
+  )
+  linksWant(linksIn(dir), 0, "0 problem(s)")
+})
+
+function fence(info: string, body: string): string {
+  return "```" + info + "\n" + body + "```\n"
+}
+
+function oneExample(text: string): Example {
+  const exs = examples("docs/guide/x.md", text)
+  if exs.length != 1 { fail("want one example, got \{exs.length}") }
+  return exs[0]
+}
+
+it(
+  "doc examples: a block with no claim must check clean, and need not run",
+  () => {
+    const ex = oneExample(fence("vl", "const a = 1\n"))
+    if ex.claimed { fail("a block with no claim was read as claimed") }
+    const clean: Check = { file: "f", exit: 0, errors: [], warnings: [] }
+    if whyNot(ex, clean, null) != "" {
+      fail("a clean unclaimed block was refused")
+    }
+    const broken: Check = { file: "f", exit: 1, errors: ["boom"], warnings: [] }
+    if whyNot(ex, broken, null).indexOf("want a clean check") < 0 {
+      fail("an unclaimed block that does not check was not refused")
+    }
+  },
+)
+
+it("doc examples: a block whose only claim is warns is graded", () => {
+  const ex = oneExample(fence("vl", "const a = 1 // warns: unused\n"))
+  const none: Check = { file: "f", exit: 0, errors: [], warnings: [] }
+  if whyNot(ex, none, null).indexOf("want a warning with unused") < 0 {
+    fail("a warns-only block without its warning was not refused")
+  }
+  const some: Check = {
+    file: "f",
+    exit: 0,
+    errors: [],
+    warnings: ["unused value"],
+  }
+  if whyNot(ex, some, null) != "" {
+    fail("a warns-only block with its warning was refused")
+  }
+})
+
+it("doc examples: a ```vl sketch fence is exempt, and counted", () => {
+  const text = fence("vl sketch", "function f() { … }\n")
+    + fence("vl", "const a = 1\n")
+  if examples("docs/guide/x.md", text).length != 1 {
+    fail("a sketch fence was graded")
+  }
+  if sketchCount(text) != 1 {
+    fail("want one sketch fence, got \{sketchCount(text)}")
+  }
+  if !overCap(2, 1, 0) {
+    fail("a sketch count one over the base was not refused")
+  }
+  if overCap(2, 1, 1) { fail("a sketch rise the ledger names was refused") }
+})
+
+// The lines of `text` that open a provenance quote, `> Ruling:` or `> Source:`: the owner's rule is
+// that provenance lives in git and PR bodies, not in the spec.
+function provenanceLines(text: string): i32[] {
+  const out: i32[] = []
+  let n = 0
+  for l in split(text, "\n") {
+    n = n + 1
+    if startsWith(l, "> Ruling:") || startsWith(l, "> Source:") { out.push(n) }
+  }
+  return out
+}
+
+it("spec: no chapter carries a `> Ruling:` or `> Source:` line", () => {
+  const bad: string[] = []
+  for c in chapters() {
+    for n in provenanceLines(read(root() + "/docs/spec/" + c)) {
+      bad.push(
+        "docs/spec/\{c}:\{n}: provenance lives in git and the PR body, not in the spec",
+      )
+    }
+  }
+  if bad.length > 0 { fail(join(bad, "\n")) }
+})
+
+it(
+  "spec: a `> Ruling:` or `> Source:` line is found, other quotes are not",
+  () => {
+    const text = "> Status: planned\n> Ruling: owner 2026-10-12\ntext\n> Source: DECISIONS.md\n> A quote.\n"
+    const lines = provenanceLines(text)
+    if lines.length != 2 || lines[0] != 2 || lines[1] != 4 {
+      fail("want lines 2 and 4, got \{lines.length} lines")
+    }
+  },
+)

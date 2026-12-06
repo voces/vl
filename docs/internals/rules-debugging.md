@@ -10,6 +10,14 @@ each rule is in [`working-rules-evidence.md`](working-rules-evidence.md), under 
 `wasm-opt`, `wasm-as`, `wasm-merge`, `wasm2js`. `which wasm-dis` finding nothing is not evidence of
 absence. Disassembly is one of the four instruments a fix is graded on; do not substitute for it. Why: [evidence](working-rules-evidence.md#disassembly).
 
+## An invalid module is kept with `--keep-invalid <path>`
+
+The host validates a module inside the compile, so `--no-validate` does not get an engine-refused
+module out. **`vl build --keep-invalid <path>`** (or `vl run --keep-invalid <path>`) writes the
+refused module's bytes to `<path>` beside the usual error, for `wasm-dis` to read at the offset the
+error names. Why: an invalid module whose IR passed the verifier (D18642) has to be read to name
+the lowering op that wrote it, and nothing else gets the bytes out.
+
 ## AN `emitFail` PROBE IS SILENT ON A PROGRAM THAT COMPILES — validate against a FAILING control
 
 **Never trust a probe until a control you KNOW should trigger it does.** `emitFail` records and keeps

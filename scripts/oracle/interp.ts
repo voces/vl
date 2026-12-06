@@ -12,7 +12,7 @@
 
 import { readFileSync } from "node:fs";
 import { type Expr, type FnDecl, lex, parse, Parser, type Stmt, type Ty, Unsupported } from "./syntax.ts";
-import { type T25Resolver, useJoin } from "./t25.ts";
+import { treeKind, type T25Resolver, useJoin } from "./t25.ts";
 
 export class Trap extends Error {}
 export class TypeFault extends Error {}
@@ -357,7 +357,7 @@ class NullOut { v: Val; constructor(v: Val = null) { this.v = v; } }
 // its static type there or a union binding's it was handed on from (D17977).
 // `unset`: a `let` with no initialiser not yet assigned, whose read traps (D14360, D16023); a
 // module one is assigned only by a top-level statement (`modUnset`), not by a function it calls.
-type Box = { v: Val; ty: Ty | null; mut: boolean; tree?: Expr; init?: Expr; arm?: string; unset?: boolean; modUnset?: boolean; neverNull?: boolean };
+type Box = { v: Val; ty: Ty | null; mut: boolean; tree?: Expr; init?: Expr; arm?: string; unset?: boolean; modUnset?: boolean; neverNull?: boolean; intSpelled?: boolean };
 type TyDef = { params: string[]; ty: Ty; nominal?: boolean; bound?: boolean };
 
 // Whether a body holds a `return` with a value, outside the lambdas and functions it declares.
@@ -573,7 +573,8 @@ function f32Finite(f: number, r: number): number {
   if (Number.isFinite(f) && !Number.isFinite(r)) throw new LitFault(`literal typed from uses: constant ${f} overflows f32`);
   return r;
 }
-function litTo(l: Lit, k: string): Val {
+// `cast` marks an `as` conversion; anywhere else a float constant stays a float.
+function litTo(l: Lit, k: string, cast = false): Val {
   if (l.i !== null) {
     const x = l.i;
     switch (k) {
@@ -602,14 +603,18 @@ function litTo(l: Lit, k: string): Val {
         // as at f64, and the result rounds to f32.
         if (l.radix) return new Flt(Math.fround(Number(wrap64(v64(l)))), 32);
         return new Flt(intAtFloat(x, Math.fround(Number(x)), "f32"), 32);
-      case "u8": case "u16": case "u32": case "i8": case "i16": return litTo(l, "i32");
+      case "u8": case "u16": case "u32": case "i8": case "i16": return litTo(l, "i32", cast);
     }
   } else {
     const f = l.f!;
     switch (k) {
       case "f64": return new Flt(f, 64);
       case "f32": return new Flt(f32Finite(f, l.q && l.q[0] !== 0n ? ratToF32(l.q[0], l.q[1]) : Math.fround(f)), 32);
+      // T2.5 (D18493): a float constant is a float wherever it goes, so outside a cast it
+      // adopts no integer type (the checker refuses it at an integer slot; a comparison meets at the
+      // float).
       case "i32": case "i64":
+        if (!cast) return new Flt(f, 64);
         if (!Number.isInteger(f)) throw new LitFault(`literal typed from uses: constant ${f} is not a whole number`);
         return litTo(new Lit(BigInt(f), null, false), k);
     }
@@ -1081,7 +1086,9 @@ function equal(a: Val, b: Val): boolean {
   const na = a instanceof Lit || numKind(a), nb = b instanceof Lit || numKind(b);
   if (na && nb) {
     if (a instanceof Lit && b instanceof Lit) return equal(pairDefault(a, b), pairDefault(b, a));
-    const k = a instanceof Lit ? numKind(b)! : b instanceof Lit ? numKind(a)! : wider(numKind(a)!, numKind(b)!);
+    // A float constant beside an integer meets it at the float (T2.5): it adopts no integer type.
+    const floatLit = (l: Val, o: Val) => l instanceof Lit && l.i === null && (numKind(o) === "i32" || numKind(o) === "i64");
+    const k = floatLit(a, b) || floatLit(b, a) ? "f64" : a instanceof Lit ? numKind(b)! : b instanceof Lit ? numKind(a)! : wider(numKind(a)!, numKind(b)!);
     const p = toKind(a, k), q = toKind(b, k);
     return p instanceof Flt ? p.v === (q as Flt).v : p === q;
   }
@@ -2268,6 +2275,8 @@ export class Interp {
     switch (s.k) {
       case "let": {
         const adopted = !s.ty && s.e && (s.e.k === "obj" || s.e.k === "list") ? keptAdoptions.get(`${s.line}:${s.name}`) : undefined;
+        // T2.5: an unannotated `let` of an integer-spelled literal takes no float store.
+        const intSpelled = s.kind === "let" && !s.ty && !!s.e && treeKind(s.e) === "int";
         // T2.5: a literal `let` is typed by its deliveries and stores (t25.ts).
         const t25 = !s.ty ? t25Ty.get(s) : undefined;
         if (t25) s = { ...s, ty: { k: "name", name: t25, args: [] } };
@@ -2300,7 +2309,7 @@ export class Interp {
         if (Array.isArray(v) && s.e && s.e.k === "list" && undoneAdoptions.has(`${s.line}:${s.name}`)) for (const x of v) if (x instanceof Rec) held.add(x);
         if (Array.isArray(v)) boundList.add(v);
         const unset = !s.e && s.kind === "let";
-        env.vars.set(s.name, { v, ty: s.ty, mut: s.kind === "let", tree, init: s.ty || !s.e ? undefined : s.e, unset, modUnset: unset && this.depth === 0, arm: this.noteArm(v, this.entryArm(v, s.e, env, s.ty, env), s.ty, env) });
+        env.vars.set(s.name, { v, ty: s.ty, mut: s.kind === "let", tree, init: s.ty || !s.e ? undefined : s.e, intSpelled, unset, modUnset: unset && this.depth === 0, arm: this.noteArm(v, this.entryArm(v, s.e, env, s.ty, env), s.ty, env) });
         return;
       }
       case "fn": env.pendingFns.delete(s.fn.name); return;
@@ -3516,6 +3525,15 @@ export class Interp {
     return arith(op, l, r, expK);
   }
 
+  // T2.5: a float stored into an integer-spelled `let` is refused, whatever its width.
+  intSpelledStore(target: Expr, v: Val, env: Env): void {
+    if (target.k !== "id") return;
+    const b = env.lookup(target.name);
+    if (b?.intSpelled && (v instanceof Flt || (v instanceof Lit && v.i === null))) {
+      throw new TypeFault(`cannot store a float into the integer-spelled binding '${target.name}'`);
+    }
+  }
+
   assign(e: Extract<Expr, { k: "assign" }>, env: Env): Val {
     let v: Val;
     if (e.op === "=") {
@@ -3535,6 +3553,7 @@ export class Interp {
         return src;
       }
       v = this.eval(e.e, env, this.targetTy(target, env));
+      this.intSpelledStore(target, v, env);
       this.store(target, v, env);
       if (e.target.k === "id") {
         const b = env.lookup(e.target.name);
@@ -3559,6 +3578,7 @@ export class Interp {
       if (bop === "+" && typeof cur === "string" && typeof rhs === "string") v = cur + rhs;
       else if (bop === "+" && Array.isArray(cur) && Array.isArray(rhs)) v = this.concatLists(cur, rhs);
       else v = arith(bop, cur, rhs);
+      this.intSpelledStore(target, v, env);
       this.store(target, v, env);
       return v;
     }
@@ -4337,7 +4357,7 @@ export class Interp {
         if ((v as Lit).join) return this.castFail(e, "not exact");
         throw new TypeFault(`a constant cast that never succeeds: ${why}`);
       };
-      try { r = litTo(v, k === "u8" ? "i32" : k); } catch (x) { if (!(x instanceof LitFault)) throw x; return never(x.message); }
+      try { r = litTo(v, k === "u8" ? "i32" : k, true); } catch (x) { if (!(x instanceof LitFault)) throw x; return never(x.message); }
       // E8.3: `as u8` checks the 0..255 domain; a radix constant is its 32-bit pattern there.
       if (k === "u8" && ((r as number) < 0 || (r as number) > 255)) return never(`${String(r)} as u8`);
       return r;

@@ -15,11 +15,17 @@ no `impl` block. Which `f` the call finds depends on `v`'s type.
 So the import a call needs depends on whose method it is:
 
 ```vl
-import { rng } from "./rng"        // rng(): Rng; `range(self: Rng, …)` sits beside `type Rng`
+// file: rng.vl
+export type Rng = { state: i32 }
+export function rng(): Rng { return { state: 1 } }
+export function range(self: Rng, lo: i32, hi: i32): i32 { return lo }
+// file: main.vl
+import { rng } from "./rng"
+import { includes } from "std:array"
+
 const r = rng()
 print(r.range(1, 6))               // found through Rng's home module: no import of `range`
 
-import { includes } from "std:array"
 const xs: i32[] = [1, 2, 3]
 print(xs.includes(3))              // i32[] is built in: `includes` must be imported
 ```

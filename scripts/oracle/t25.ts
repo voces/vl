@@ -34,7 +34,7 @@ type Scope = Map<string, Cand | FnDecl | Ty | LitConst | ElemOf | "shadow">;
 const INT = ["i32", "i64"], FLOAT = ["f32", "f64"];
 const DEFAULT = { int: "i32", float: "f64" } as const;
 
-function treeKind(e: Expr): "int" | "float" | null {
+export function treeKind(e: Expr): "int" | "float" | null {
   switch (e.k) {
     case "int": return "int";
     case "float": return "float";
@@ -269,10 +269,10 @@ export function useJoin(body: Stmt[], r: T25Resolver): Map<Stmt, string> {
     while (todo.length) { const x = todo.pop()!; if (cls.has(x) || x.base !== c.base) continue; cls.set(x, group); group.push(x); todo.push(...x.ties); }
   }
   const ty = new Map<Cand, string | null>();
+  // A literal's kind is its spelling's (T2.5): an integer class stays one, and the interpreter
+  // refuses a float stored into it (`intSpelled`).
   for (const group of new Set(cls.values())) {
-    // An integer literal binding joins a float stored into it (D16293): the class is a float one.
-    const floatStore = group[0].base === "int" && group.some((x) => [...x.lo].some((k) => FLOAT.includes(k)));
-    const o = group[0].base === "int" && !floatStore ? INT : FLOAT;
+    const o = group[0].base === "int" ? INT : FLOAT;
     let lo = -1, hi = o.length;
     for (const x of group) {
       for (const k of x.lo) if (o.includes(k)) lo = Math.max(lo, o.indexOf(k));

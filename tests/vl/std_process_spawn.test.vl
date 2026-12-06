@@ -1,0 +1,88 @@
+// `runProgramWith`'s per-spawn options on the native host: stdin bytes reach the child, environment
+// edits set and remove variables for it alone, an unusable name is `EINVAL` before the spawn, and
+// the CPU time of a child that burned some is a positive figure.
+
+import { expect, fail, it } from "std:test"
+import { getEnv } from "std:env"
+import { EINVAL, IoError, ProcessOutput, runProgramWith } from "std:process"
+import { decodeUtf8Lossy, encodeUtf8 } from "std:utf8"
+
+function spawn(
+  cmd: string,
+  args: string[],
+  stdin: u8[] | null,
+  env: { name: string, value: string | null }[] | null,
+): ProcessOutput {
+  const r = runProgramWith(cmd, args, { cwd: null, stdin: stdin, env: env })
+  if r is IoError { fail(r.msg) }
+  return r
+}
+
+it("stdin bytes reach the child, even ones that are not UTF-8", () => {
+  const r = spawn("cat", [], [104, 255, 0, 105], null)
+  expect(r.code).toEqual(0)
+  expect(r.stdout.length).toEqual(4)
+  expect(r.stdout[1]).toEqual(255)
+  expect(r.stdout[2]).toEqual(0)
+})
+
+it("no stdin is an immediate end of file", () => {
+  const r = spawn("cat", [], null, null)
+  expect(r.code).toEqual(0)
+  expect(r.stdout.length).toEqual(0)
+})
+
+it(
+  "an environment entry sets, a null value removes, and later entries win",
+  () => {
+    const r = spawn(
+      "sh",
+      ["-c", "echo \"$VLP_A|$VLP_B|${VLP_C-unset}\""],
+      null,
+      [
+        { name: "VLP_A", value: "1" },
+        { name: "VLP_A", value: "2" },
+        { name: "VLP_B", value: "" },
+        { name: "VLP_C", value: "x" },
+        { name: "VLP_C", value: null },
+      ],
+    )
+    expect(decodeUtf8Lossy(r.stdout)).toEqual("2||unset\n")
+  },
+)
+
+it("an edit never changes this program's own environment", () => {
+  spawn("true", [], null, [{ name: "VLP_OWN", value: "1" }])
+  expect(getEnv("VLP_OWN") == null).toBeTrue()
+})
+
+it("a name that is empty or holds = is EINVAL, the spawn never happens", () => {
+  const a = runProgramWith(
+    "true",
+    [],
+    { cwd: null, stdin: null, env: [{ name: "A=B", value: "x" }] },
+  )
+  expect(a is IoError && a.code == EINVAL).toBeTrue()
+  const b = runProgramWith(
+    "true",
+    [],
+    { cwd: null, stdin: null, env: [{ name: "", value: "x" }] },
+  )
+  expect(b is IoError && b.code == EINVAL).toBeTrue()
+})
+
+it("a child that burns CPU reports a positive CPU time", () => {
+  const r = spawn(
+    "sh",
+    ["-c", "i=0; while [ $i -lt 200000 ]; do i=$((i+1)); done"],
+    null,
+    null,
+  )
+  const c = r.cpuMicros
+  expect(c != null && c > 0).toBeTrue()
+})
+
+it("text round-trips through stdin", () => {
+  const r = spawn("cat", [], encodeUtf8("héllo"), null)
+  expect(decodeUtf8Lossy(r.stdout)).toEqual("héllo")
+})

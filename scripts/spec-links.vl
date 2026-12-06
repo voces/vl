@@ -1,0 +1,572 @@
+// Gives every docs/spec rule a stable anchor and turns every cross-reference in the spec's prose
+// into a markdown link: rule ids (`T4.6`, `§T2`, `types.md §T2.3`) and chapter names
+// (`narrowing.md`, `§Q1` for OPEN-QUESTIONS). Code is left alone. The spec links only within
+// itself, never to docs/ outside it.
+//
+//     vl run scripts/spec-links.vl              rewrite docs/spec in place (idempotent)
+//     vl run scripts/spec-links.vl -- --check   list what is unlinked or does not resolve
+//
+// Run from the checkout root. tests/vl-scripts/spec_examples.test.vl runs the check.
+// Kind: codemod
+// Siblings: scripts/codemods/label-at.vl rewrites labels in VL source; this one rewrites markdown
+// cross-references in docs/spec, a different input with no shared code.
+
+import { IoError, listDir, readTextFile, writeTextFile } from "std:fs"
+import { programArgs } from "std:args"
+import { exit } from "std:process"
+import { toString } from "std:fmt"
+import {
+  endsWith,
+  indexOfFrom,
+  join,
+  replaceAll,
+  split,
+  startsWith,
+  startsWithAt,
+  toLowerAscii,
+} from "std:str"
+import { indexOf, sort } from "std:array"
+import {
+  anchorTagLen,
+  isDigit,
+  isLower,
+  isUpper,
+  isWord,
+  isWs,
+  keepLen,
+  mapProse,
+  slugs,
+} from "./lib/spec_scan"
+
+const SPEC = "docs/spec"
+
+type Chapter = { prefix: string, file: string }
+
+// A rule-id prefix names its chapter.
+const CHAPTERS: Chapter[] = [
+  { prefix: "D", file: "diagnostics.md" },
+  { prefix: "E", file: "expressions.md" },
+  { prefix: "L", file: "lexical.md" },
+  { prefix: "M", file: "modules.md" },
+  { prefix: "N", file: "narrowing.md" },
+  { prefix: "S", file: "statements.md" },
+  { prefix: "STD", file: "std.md" },
+  { prefix: "T", file: "types.md" },
+  { prefix: "Q", file: "OPEN-QUESTIONS.md" },
+]
+
+type Spec = { file: string, text: string }
+
+// The rule and section ids a chapter defines.
+type Defined = { file: string, ids: string[] }
+
+function die(msg: string) {
+  print(msg)
+  exit(1)
+}
+
+function lessStr(a: string, b: string): boolean { return a < b }
+
+function read(path: string): string {
+  const t = readTextFile(path)
+  if t is IoError { die("spec-links: cannot read " + path + ": " + t.msg) }
+  return t as! string
+}
+
+function specFiles(): Spec[] {
+  const l = listDir(SPEC)
+  if l is IoError { die("spec-links: cannot list " + SPEC + ": " + l.msg) }
+  const names: string[] = []
+  for n in l as! string[] {
+    if endsWith(n, ".md") { names.push(n) }
+  }
+  sort(names, lessStr)
+  const out: Spec[] = []
+  for n in names { out.push({ file: n, text: read(SPEC + "/" + n) }) }
+  return out
+}
+
+// The anchor of a rule or section id: `T4.8` is `t4-8`, `L7.3a` is `l7-3a`, `T2` is `t2`.
+function anchorOf(id: string): string {
+  return replaceAll(toLowerAscii(id), ".", "-")
+}
+
+// ── scanners: the shapes the spec's references take, matched at one position ──────────────────
+
+// The end of `[A-Z]{1,3}\d+` at `i`, or -1.
+function secEnd(s: string, i: i32): i32 {
+  let k = i
+  while k < s.length && isUpper(s[k]) { k = k + 1 }
+  const letters = k - i
+  if letters < 1 || letters > 3 { return -1 }
+  const d = k
+  while k < s.length && isDigit(s[k]) { k = k + 1 }
+  if k == d { return -1 }
+  return k
+}
+
+// The end of `[A-Z]{1,3}\d+\.\d+[a-z]?` at `i`, or -1.
+function idEnd(s: string, i: i32): i32 {
+  let k = secEnd(s, i)
+  if k < 0 || k >= s.length || s[k] != 46 { return -1 }
+  k = k + 1
+  const d = k
+  while k < s.length && isDigit(s[k]) { k = k + 1 }
+  if k == d { return -1 }
+  if k < s.length && isLower(s[k]) { k = k + 1 }
+  return k
+}
+
+function notWordAt(s: string, i: i32): boolean {
+  return i >= s.length || !isWord(s[i])
+}
+
+// The lookbehind `(?<![\w/.#-])`: the byte before `i` is none of those.
+function startOk(s: string, i: i32): boolean {
+  if i == 0 { return true }
+  const b = s[i - 1]
+  return !(isWord(b) || b == 47 || b == 46 || b == 35 || b == 45)
+}
+
+function sectionSign(s: string, i: i32): boolean {
+  return i + 1 < s.length && s[i] == 194 && s[i + 1] == 167
+}
+
+// A rule line `[<a id=..></a>]**ID**` or a section line `## [<a id=..></a>]ID. `.
+type RuleLine = { anchor: string, id: string, section: boolean }
+
+function ruleLine(line: string): RuleLine | null {
+  let i = 0
+  const tag = anchorTagLen(line, 0)
+  const anchor = line.slice(0, tag)
+  i = tag
+  if startsWithAt(line, "**", i) {
+    const e = idEnd(line, i + 2)
+    if e > 0 && startsWithAt(line, "**", e) {
+      return { anchor: anchor, id: line.slice(i + 2, e), section: false }
+    }
+  }
+  if startsWithAt(line, "## ", 0) {
+    const t = anchorTagLen(line, 3)
+    const s = 3 + t
+    const e = secEnd(line, s)
+    if e > 0 && startsWithAt(line, ". ", e) {
+      return {
+        anchor: line.slice(3, 3 + t),
+        id: line.slice(s, e),
+        section: true,
+      }
+    }
+  }
+  return null
+}
+
+function chapterOf(id: string): string | null {
+  let k = 0
+  while k < id.length && isUpper(id[k]) { k = k + 1 }
+  const p = id.slice(0, k)
+  for c in CHAPTERS {
+    if c.prefix == p { return c.file }
+  }
+  return null
+}
+
+function defined(specs: Spec[]): Defined[] {
+  const out: Defined[] = []
+  for s in specs {
+    const ids: string[] = []
+    for line in split(s.text, "\n") {
+      const r = ruleLine(line)
+      if r != null { ids.push(r.id) }
+    }
+    out.push({ file: s.file, ids: ids })
+  }
+  return out
+}
+
+function has(ds: Defined[], id: string): boolean {
+  const c = chapterOf(id)
+  if c == null { return false }
+  for d in ds {
+    if d.file == c { return d.ids.indexOf(id) >= 0 }
+  }
+  return false
+}
+
+// A reference found at one position: where it ends, its pieces, and which alternative matched.
+type Ref = { end: i32, ch: string, chId: string, secId: string, bare: string }
+
+function noRef(): Ref {
+  return { end: -1, ch: "", chId: "", secId: "", bare: "" }
+}
+
+// `ID` or `[A-Z]{1,3}\d+`, then the text must not continue as a word; tries ID first.
+function idOrSec(s: string, i: i32, secLookahead: boolean): i32 {
+  const a = idEnd(s, i)
+  if a > 0 && notWordAt(s, a) { return a }
+  const b = secEnd(s, i)
+  if (
+    b > 0
+    && notWordAt(s, b)
+    && (!secLookahead || !(b < s.length && (s[b] == 46 || isDigit(s[b]))))
+  ) {
+    return b
+  }
+  return -1
+}
+
+// The reference `(chapter name [§]id | chapter name | §id | id)` at `i`, if the lookbehind allows.
+function refAt(s: string, i: i32): Ref {
+  if !startOk(s, i) { return noRef() }
+  for c in CHAPTERS {
+    if startsWithAt(s, c.file, i) {
+      const j = i + c.file.length
+      let k = j
+      while k < s.length && isWs(s[k]) { k = k + 1 }
+      if k > j {
+        const q = if sectionSign(s, k) { k + 2 } else { k }
+        const e = idOrSecAfterChapter(s, q)
+        if e > 0 {
+          return {
+            end: e,
+            ch: c.file,
+            chId: s.slice(q, e),
+            secId: "",
+            bare: "",
+          }
+        }
+      }
+      if notWordAt(s, j) {
+        return { end: j, ch: c.file, chId: "", secId: "", bare: "" }
+      }
+    }
+  }
+  if sectionSign(s, i) {
+    const e = idOrSec(s, i + 2, false)
+    if e > 0 {
+      return { end: e, ch: "", chId: "", secId: s.slice(i + 2, e), bare: "" }
+    }
+    return noRef()
+  }
+  const e = idEnd(s, i)
+  if e > 0 && notWordAt(s, e) {
+    return { end: e, ch: "", chId: "", secId: "", bare: s.slice(i, e) }
+  }
+  return noRef()
+}
+
+// After a chapter name: `ID` or `[A-Z]{1,3}\d+(?![.\d])`, then not a word.
+function idOrSecAfterChapter(s: string, i: i32): i32 {
+  return idOrSec(s, i, true)
+}
+
+// ── prose and code: only prose is rewritten ──────────────────────────────────────────────────
+
+// `prose` with every cross-reference outside links and code spans turned into a link.
+function linkRefs(file: string, ds: Defined[], prose: string): string {
+  let out = ""
+  let i = 0
+  while i < prose.length {
+    const keep = keepLen(prose, i)
+    if keep > 0 {
+      out = out + prose.slice(i, i + keep)
+      i = i + keep
+      continue
+    }
+    const r = refAt(prose, i)
+    if r.end < 0 {
+      out = out + prose.slice(i, i + 1)
+      i = i + 1
+      continue
+    }
+    const m = prose.slice(i, r.end)
+    out = out + linked(file, ds, m, r)
+    i = r.end
+  }
+  return out
+}
+
+function targetOf(file: string, id: string): string {
+  const c = chapterOf(id) as! string
+  return (if c == file { "" } else { c }) + "#" + anchorOf(id)
+}
+
+function linked(file: string, ds: Defined[], m: string, r: Ref): string {
+  if r.ch != "" {
+    if r.chId != "" {
+      if chapterOf(r.chId) != r.ch || !has(ds, r.chId) { return m }
+      const base = if r.ch == file { "" } else { r.ch }
+      return "[\{m}](\{base}#\{anchorOf(r.chId)})"
+    }
+    if r.ch == file { return m }
+    return "[\{m}](\{r.ch})"
+  }
+  const id = if r.secId != "" { r.secId } else { r.bare }
+  if !has(ds, id) { return m }
+  return "[\{m}](\{targetOf(file, id)})"
+}
+
+// A bold rule id wrapped as a link, `**[T4.8](#t4-8)**`, back to `**T4.8**`.
+function unwrapBold(s: string): string {
+  let out = ""
+  let i = 0
+  while i < s.length {
+    if startsWithAt(s, "**[", i) {
+      const e = idEnd(s, i + 3)
+      if e > 0 && startsWithAt(s, "](#", e) {
+        const c = indexOfFrom(s, ")", e + 3)
+        const frag = if c >= 0 { s.slice(e + 3, c) } else { "" }
+        if (
+          c >= 0
+          && indexOfFrom(frag, ")", 0) < 0
+          && startsWithAt(s, "**", c + 1)
+        ) {
+          out = out + "**" + s.slice(i + 3, e) + "**"
+          i = c + 3
+          continue
+        }
+      }
+    }
+    out = out + s.slice(i, i + 1)
+    i = i + 1
+  }
+  return out
+}
+
+function rewrite(file: string, text: string, ds: Defined[]): string {
+  // Anchors.
+  const lines: string[] = []
+  for line in split(text, "\n") {
+    const r = ruleLine(line)
+    if r != null && r.anchor == "" {
+      const tag = "<a id=\"" + anchorOf(r.id) + "\"></a>"
+      if r.section {
+        lines.push("## " + tag + line.slice(3, line.length))
+      } else {
+        lines.push(tag + line)
+      }
+    } else {
+      lines.push(line)
+    }
+  }
+  const anchored = join(lines, "\n")
+  return unwrapBold(mapProse(anchored, (p: string) => linkRefs(file, ds, p)))
+}
+
+// ── GitHub heading slugs ─────────────────────────────────────────────────────────────────────
+
+// ── the check ────────────────────────────────────────────────────────────────────────────────
+
+type Anchors = { file: string, names: string[] }
+
+// The anchors a chapter defines: each `<a id>` (a duplicate is reported) and each heading's slug.
+function anchorsOf(file: string, text: string, out: string[]): string[] {
+  const seen: string[] = []
+  let at = indexOfFrom(text, "<a id=\"", 0)
+  let bare = ""
+  while at >= 0 {
+    const len = anchorTagLen(text, at)
+    if len > 0 {
+      const id = text.slice(at + 7, at + len - 6)
+      if seen.indexOf(id) >= 0 {
+        out.push(file + ": anchor #" + id + " is defined twice")
+      }
+      seen.push(id)
+    }
+    at = indexOfFrom(text, "<a id=\"", at + 1)
+  }
+  // A heading's own GitHub slug resolves too, read with the anchor tags removed.
+  let k = 0
+  while k < text.length {
+    const len = anchorTagLen(text, k)
+    if len > 0 {
+      k = k + len
+    } else {
+      bare = bare + text.slice(k, k + 1)
+      k = k + 1
+    }
+  }
+  for s in slugs(bare) { seen.push(s) }
+  return seen
+}
+
+// Every `](target)` of `prose`: its target text.
+function linkTargets(prose: string): string[] {
+  const out: string[] = []
+  let at = indexOfFrom(prose, "](", 0)
+  while at >= 0 {
+    let k = at + 2
+    while k < prose.length && prose[k] != 41 && !isWs(prose[k]) { k = k + 1 }
+    if k < prose.length && prose[k] == 41 { out.push(prose.slice(at + 2, k)) }
+    at = indexOfFrom(prose, "](", at + 1)
+  }
+  return out
+}
+
+// `prose` without its links, anchors and code spans, and without a line-leading bold rule id.
+function looseOf(prose: string): string {
+  let kept = ""
+  let i = 0
+  while i < prose.length {
+    const keep = keepLen(prose, i)
+    if keep > 0 {
+      i = i + keep
+    } else {
+      kept = kept + prose.slice(i, i + 1)
+      i = i + 1
+    }
+  }
+  const lines: string[] = []
+  for l in split(kept, "\n") {
+    if startsWithAt(l, "**", 0) {
+      const e = idEnd(l, 2)
+      if e > 0 && startsWithAt(l, "**", e) {
+        lines.push(l.slice(e + 2, l.length))
+        continue
+      }
+    }
+    lines.push(l)
+  }
+  return join(lines, "\n")
+}
+
+// What is wrong with the spec's anchors and links: duplicate anchors, a rule with no anchor, a
+// link that resolves to nothing, and a reference left unlinked.
+function problems(specs: Spec[]): string[] {
+  const ds = defined(specs)
+  const out: string[] = []
+  const anchors: Anchors[] = []
+  for s in specs {
+    anchors.push({ file: s.file, names: anchorsOf(s.file, s.text, out) })
+    let n = 0
+    for line in split(s.text, "\n") {
+      n = n + 1
+      const r = ruleLine(line)
+      if r != null && r.anchor != "<a id=\"" + anchorOf(r.id) + "\"></a>" {
+        out.push("\{s.file}:\{n}: \{r.id} has no anchor #\{anchorOf(r.id)}")
+      }
+    }
+  }
+  // The script is idempotent, and the spec is its fixed point: a second run changes nothing.
+  for s in specs {
+    const once = rewrite(s.file, s.text, ds)
+    if rewrite(s.file, once, ds) != once {
+      out.push(
+        s.file + ": a second run of the script changes it again (not idempotent)",
+      )
+    } else if once != s.text {
+      out.push(
+        s.file + ": is not the script's output; run vl run scripts/spec-links.vl",
+      )
+    }
+  }
+  for s in specs {
+    const proses: string[] = []
+    mapProse(s.text, (p: string) => {
+      proses.push(p)
+      return p
+    })
+    for prose in proses {
+      for t in linkTargets(prose) {
+        const hash = indexOfFrom(t, "#", 0)
+        const path = if hash >= 0 { t.slice(0, hash) } else { t }
+        let frag = if hash >= 0 { t.slice(hash + 1, t.length) } else { "" }
+        const h2 = indexOfFrom(frag, "#", 0)
+        if h2 >= 0 { frag = frag.slice(0, h2) }
+        if startsWith(path, "http://") || startsWith(path, "https://") {
+          continue
+        }
+        if startsWith(path, "..") {
+          out.push(
+            s.file
+              + ": links outside the spec ("
+              + t
+              + "); the spec links only within itself",
+          )
+        } else {
+          const f = if path == "" { s.file } else { path }
+          let names: string[] | null = null
+          for a in anchors {
+            if a.file == f { names = a.names }
+          }
+          if names == null {
+            out.push(s.file + ": link to " + t + ": no such chapter")
+          } else if frag != "" && names.indexOf(frag) < 0 {
+            out.push(s.file + ": link to " + t + ": no such rule")
+          }
+        }
+      }
+      if indexOfFrom(prose, ")](", 0) >= 0 {
+        out.push(s.file + ": a link nested inside another link's text")
+      }
+      const loose = looseOf(prose)
+      let i = 0
+      while i < loose.length {
+        const m = looseRef(loose, i)
+        if m.end < 0 {
+          i = i + 1
+          continue
+        }
+        const id = if m.signed { loose.slice(i + 2, m.end) } else { loose.slice(i, m.end) }
+        const shown = loose.slice(i, m.end)
+        i = m.end
+        if chapterOf(id) == null { continue }
+        const known = has(ds, id)
+        // A dotless `§D1832` cites another document's section, not a spec rule.
+        if !known && indexOfFrom(id, ".", 0) < 0 { continue }
+        out.push(
+          s.file
+            + ": "
+            + shown
+            + " "
+            + (if known { "is not linked (run vl run scripts/spec-links.vl)" } else { "names no rule" }),
+        )
+      }
+    }
+  }
+  return out
+}
+
+type Loose = { end: i32, signed: boolean }
+
+// `(§?ID | §SEC)` at `i`, not preceded by a path or word character and not followed by a word.
+function looseRef(s: string, i: i32): Loose {
+  if !startOk(s, i) { return { end: -1, signed: false } }
+  const signed = sectionSign(s, i)
+  const from = if signed { i + 2 } else { i }
+  const a = idEnd(s, from)
+  if a > 0 && notWordAt(s, a) { return { end: a, signed: signed } }
+  if signed {
+    const b = secEnd(s, from)
+    if b > 0 && notWordAt(s, b) { return { end: b, signed: true } }
+  }
+  return { end: -1, signed: false }
+}
+
+function main() {
+  const specs = specFiles()
+  let check = false
+  const args = programArgs()
+  if args is string[] {
+    for a in args {
+      if a == "--check" { check = true }
+    }
+  }
+  if check {
+    const p = problems(specs)
+    for l in p { print(l) }
+    print("spec-links: " + toString(p.length) + " problem(s)")
+    exit(if p.length > 0 { 1 } else { 0 })
+  }
+  const ds = defined(specs)
+  for s in specs {
+    const out = rewrite(s.file, s.text, ds)
+    if out != s.text {
+      if writeTextFile(SPEC + "/" + s.file, out) is IoError {
+        die("spec-links: cannot write " + s.file)
+      }
+    }
+  }
+}
+
+main()

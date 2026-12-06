@@ -10,7 +10,7 @@ a ninth review — it ranks what multiple lenses hit independently (convergence 
 a single review can't produce), separates real defects from tradeoffs VL already chose on
 purpose, records what the review already drove same-day, and files what's left. The eight
 full critiques are kept verbatim under
-[`docs/internals/design-review-2026-09/`](design-review-2026-09/) and are cited by finding
+`docs/internals/design-review-2026-09/` and are cited by finding
 below; nothing here restates their evidence in full.
 
 ## Convergence ranking
