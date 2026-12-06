@@ -714,10 +714,18 @@ export const TS_METHOD = 15
 // `N` the arena index of the operand expression (an `Ident`, or a `Member` chain over one) the
 // binder resolves; `readonly typeof#N` where a `readonly` marks the atom itself (spec T11).
 export const TS_TYPEOF = 16
+// Whether this arena holds any `typeof` atom: every walk that looks for one returns at once when it
+// does not, so a program without `typeof` pays nothing for it.
+export let tsTypeofAny = false
+export function tsTypeofAnySet() {
+  tsTypeofAny = true
+  return 0
+}
 // The `typeof` operands of this arena, read off the spelling arena, which a replayed parse
 // restores with its operand indices moved (`pbTypeofName`).
 export function typeofOperandsAll(): i32[] {
   const out: i32[] = []
+  if !tsTypeofAny { return out }
   let i = 0
   while i < tsKind.length {
     if tsKind[i] == TS_TYPEOF {
@@ -1743,6 +1751,7 @@ export function clearAnnTs(nodeIx: i32) {
 // `P.nodes = []` / `nodeToks = []` — a recorded root indexes this program's
 // arena and means nothing against the next one's.
 export function tsReset() {
+  tsTypeofAny = false
   typeofSigFn = Map()
   tsKind = []
   tsText = []
@@ -1907,7 +1916,7 @@ export function tsToName(ix: i32): string {
 // Pushes onto `out` the operand node of every `typeof` atom in the spelling tree at `ix`, in
 // source order: the expressions the binder resolves where the annotation stands.
 export function tsTypeofOps(ix: i32, out: i32[]) {
-  if ix < 0 || ix >= tsKind.length { return 0 }
+  if !tsTypeofAny || ix < 0 || ix >= tsKind.length { return 0 }
   if tsKind[ix] == TS_TYPEOF {
     out.push(typeofOpOfName(tsText[ix]))
     return 0
@@ -1969,10 +1978,12 @@ export function typeofOpText(op: i32): string {
 // The operand node a `typeof` atom's synthetic name `typeof#N` (or `readonly typeof#N`) names,
 // or -1 for any other name.
 export function typeofOpOfName(name: string): i32 {
+  if !tsTypeofAny || name.length < 8 { return -1 }
   let i = 0
-  if name.length > 9 && name.slice(0, 9) == "readonly " { i = 9 }
-  if name.length <= i + 7 || name.slice(i, i + 7) != "typeof#" { return -1 }
+  if name[0] == 'r' { i = 9 }
+  if !typeofKeyAt(name, i) { return -1 }
   i = i + 7
+  if i >= name.length { return -1 }
   let n = 0
   while i < name.length {
     const c = name[i]
@@ -1981,6 +1992,18 @@ export function typeofOpOfName(name: string): i32 {
     i = i + 1
   }
   return n
+}
+
+// Whether `name` holds `typeof#` at `i`, compared in place.
+function typeofKeyAt(name: string, i: i32): boolean {
+  const key = "typeof#"
+  if i < 0 || i + key.length > name.length { return false }
+  let k = 0
+  while k < key.length {
+    if name[i + k] != key[k] { return false }
+    k = k + 1
+  }
+  return true
 }
 
 // Does the spelling tree rooted at `ix` name any of `names`? It walks the structure
@@ -4675,6 +4698,7 @@ let pbBad = false
 // `name` with each `typeof#N` operand index moved by `pbMv`, so a banked spelling names the
 // operand its replay mints. A name with no `typeof` is returned as it is.
 export function pbTypeofName(name: string, lo: i32, hi: i32, d: i32): string {
+  if !tsTypeofAny { return name }
   const key = "typeof#"
   let out = ""
   let at = 0
@@ -4708,6 +4732,7 @@ export function pbTypeofNames(
   hi: i32,
   d: i32,
 ): string[] {
+  if !tsTypeofAny { return pbStrs(xs, from) }
   const out: string[] = []
   let i = from
   while i < xs.length {
@@ -5021,6 +5046,9 @@ export function pbSidePut(s: PbSide, nb: i32, nn: i32, tb: i32, nt: i32) {
   const kb = tsKids.length
   const ns = s.tsK.length
   const nk = s.tsKd.length
+  for k in s.tsK {
+    if k == TS_TYPEOF { tsTypeofAny = true }
+  }
   pbIntPush(tsKind, s.tsK)
   strListAppend(tsText, pbTypeofNames(s.tsT, 0, 0, nn, nb))
   pbMvPush(tsKidStart, s.tsS, 0, nk + 1, kb)
