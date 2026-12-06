@@ -48,7 +48,7 @@ function multiplyAtAv(n, v, out, tmp) {
 }
 
 function main() {
-  const n = Number(Deno.args[0] ?? 5500);
+  const n = Number(process.argv[2] ?? 5500);
   const u = new Float64Array(n).fill(1.0);
   const v = new Float64Array(n);
   const tmp = new Float64Array(n);

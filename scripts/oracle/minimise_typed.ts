@@ -84,7 +84,7 @@ function walk(root: Blk) {
   const blocks: Blk[] = [];
   const exprs: Ex[] = [];
   const stmts: St[] = [];
-  const visit = (n: Node) => {
+  const visit = (n: Node | St) => {
     if (typeof n === "string") return;
     if (n.kind === "b") { blocks.push(n); n.stmts.forEach(visit); return; }
     if (n.kind === "e") { if (n.leaf !== null) exprs.push(n); n.parts.forEach(visit); return; }

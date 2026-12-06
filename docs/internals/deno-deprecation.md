@@ -133,8 +133,7 @@ and both of V8's single tiers and Node 24 did not (#12050).
 | Script | Runs it | Destination |
 |---|---|---|
 | `bench/v8-run.ts` | `bench/run.sh` (V8←VL columns), `bench/frame-probe/run.sh` | delete: `vl run --engine=node`; `--no-liftoff` through a `$VL_NODE` wrapper |
-| `scripts/alloc-census.ts` program and `--wasm` modes | `bench-fuel.vl` (the `bench fuel` row) | VL: `alloc-census.vl` appends a print of the `__ac_*` counts to `_start`, and `vl run` runs the result |
-| `scripts/alloc-census.ts --self` | `self-compile-time.sh` (CI L2 tripwire) | Node (drives a seed, which has no print import, and reads its globals) |
+| `scripts/alloc-census.ts` | `self-compile-time.sh` (CI L2 tripwire), `bench-fuel.vl` (the `bench fuel` row) | Node, whole (coordinator ruling, 2026-12-06): `alloc-census.vl`'s rewrite adds no function, so its counters keep the input's function indices, and a print import to report them from `_start` would break that by construction; `gate.sh` needs Node already |
 | `scripts/shared-instance-diff.ts` | `sweep.yml` | Node (one shared seed instance) |
 | `scripts/fn-coverage.ts` | by hand | Node (embeds a `--log-execution` seed) |
 | `scripts/pin-guard-census.ts`, `probe-rollback-census.ts` | by hand | Node (call the seed's `*Arm` exports) |
@@ -205,3 +204,6 @@ The order is one PR per group: the deletes; `render-parse-origins` to VL; `alloc
 the other Node scripts; the `tsc` rows (with Deno files excluded); then J6.
 
 **Hard dependency:** J6 waits on J2 (PORT-TESTS) and on every J3 row; everything else is unblocked.
+J6 and `kill-matrix/report.ts`'s move off `deno test` junit belong to PORT-TESTS once it empties
+`tests/*_test.ts` (coordinator, 2026-12-06); if `report.ts` must change then, it is ported to VL
+rather than extended.

@@ -16,8 +16,8 @@ const sh = (cmd: string, args: string[], stdin?: string) =>
     const p = spawn(cmd, args, { stdio: [stdin ? "pipe" : "ignore", "pipe", "pipe"] });
     const out: Buffer[] = [];
     const err: Buffer[] = [];
-    p.stdout.on("data", (b: Buffer) => out.push(b));
-    p.stderr.on("data", (b: Buffer) => err.push(b));
+    p.stdout!.on("data", (b: Buffer) => out.push(b));
+    p.stderr!.on("data", (b: Buffer) => err.push(b));
     p.on("error", reject);
     p.on("close", (code) => {
       if (code !== 0) reject(new Error(`${cmd} ${args.join(" ")}: ${Buffer.concat(err)}`));
