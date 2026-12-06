@@ -360,6 +360,10 @@ Ranked by measured ceiling × reach ÷ cost. The units differ: the objective fir
 | 5 | function at a time | temporal locality | later phases run per function while its state is warm | part of §1's 12–14% L1d-miss stalls in the two big phases | very high; the checker cannot ([`place-solve`](../architecture/proposals/place-solve.md) solves every place from all writes before any reader) |
 | — | integer types through emit | | | under 0.2% of fuel (§7): dropped | |
 
+**Ruling (coordinator, 2026-12-06):** the ranking is accepted. `phase-life` goes first; interning
+stage (i) (3a) may run beside it as a separate PR, since it is low cost and changes no call site;
+options 2, 4 and 5 wait for the re-measure after `phase-life` lands.
+
 Outside the compiler, a generational or non-moving old space would stop re-copying the arena and
 tokens at every collection; collector choice is
 [`memory-gc-design.md`](memory-gc-design.md)'s and the native backend's arena with bulk free is
@@ -380,5 +384,8 @@ on when the engine's growth policy collects. The bytes the collector copies (det
 seed: 20,954,084,784 in both runs) is the closer measure of the collector's CPU, but it moves in
 steps of one collection's live set when the policy shifts, depends on wasmtime's trace-log text,
 and the existing `collections` leg would sit at its +2 edge under option 1 (21 → 23 in the
-prototype). Whether the collections leg is kept, widened or replaced by bytes copied is the
-coordinator's ruling.
+prototype). **Ruling (coordinator, 2026-12-06):** "bytes held past last reader" is accepted as a report-only
+line on the L2 row; no new gate. The collections leg stays as it is: 21 → 23 is at the +2 edge
+and passes. If `phase-life` reds it, that PR names the rise in `scripts/ratchet-ledger.d/` with
+the bytes-copied drop as its reason. No leg is widened or replaced ahead of a measured red, and
+bytes copied stays report-only because it depends on wasmtime's trace-log text.
