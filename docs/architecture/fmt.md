@@ -77,10 +77,11 @@ offset in the table (`gapTrailer`, `gapLeads`), and decides to take this layout 
 
 **Trial renders.** A printer may render an expression, throw the text away (it did not fit, or a
 one-line form was refused) and render it again. Every render goes through `expr`, which records
-each node rendered (`exprSeen`); a node rendered a second time first has the comments of its own
-span made unplaced again (`replayCommentsIn`: their placed marks cleared and the cursor returned
-to the span's first comment, provided nothing after the span was placed since). So the render
-that is kept places every comment in the span, whichever render that is.
+each node rendered (`exprSeen`); a node rendered a second time first has its comments made
+unplaced again (`replayCommentsIn`): those in its span, and any after it the cursor already
+passed, which only a discarded trial of an enclosing node can have placed, since the cursor
+advances in source order. Their placed marks are cleared and the cursor returns to the span's
+first comment, so the render that is kept places every comment, whichever render that is.
 
 **A broken condition.** An `if` or `while` condition too long for one line breaks at its
 operators, each continuing line led by one ([L4.2](../spec/lexical.md#l4-2)), and gains no
@@ -151,8 +152,7 @@ and a one-liner expanded, or a `;` run split, only because a comment followed it
   (`commentInOperatorGaps`), inside a parenthesised expression's parentheses, between an object
   field's key and its value (`commentInFieldKeyGaps`), and inside an `if` expression.
 - The trial-render replay is per expression node: a statement printer that renders a statement
-  twice outside `expr` is not covered, and a replay is skipped when a comment after the node's
-  span was placed between the two renders.
+  twice outside `expr` is not covered.
 - Property 5 is checked only by the pinned fixtures; nothing sweeps the width rule.
 - A statement with no span of its own (a synthesized one) takes its own-line comments by the
   offset its source line starts at (`lineStartOffset`), not by an anchor token; the step that
