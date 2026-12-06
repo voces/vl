@@ -2895,6 +2895,8 @@ export class Interp {
     // operator, and a structural receiver never takes a brand's.
     let st: Ty | null = null;
     try { st = !recv ? null : recv.k === "val" ? frozenTy.get(recv) ?? null : this.declTy(recv, env); } catch { st = null; }
+    // A receiver typed by a type parameter dispatches per instance: on the value's brand.
+    if (st && st.k === "name") { const d = env.lookupTy(st.name); if (d === "param" || (d && d.bound)) st = null; }
     let brand = st && st.k === "name" && this.nominalTy(st, env) ? st.name : null;
     // An undeclared receiver is the brand it was delivered at, as the checker infers it.
     if (!st && first instanceof Rec && brandOf.has(first)) brand = brandOf.get(first)!;
@@ -3021,6 +3023,8 @@ export class Interp {
       case "un": {
         const v = this.eval(e.e, env, exp);
         if (e.op === "!") return !this.asBool(v, "operand of !");
+        // E8.8: `x!` is its operand, or traps on `null`.
+        if (e.op === "p!") { if (v === null) throw new Trap("! on null"); return v; }
         if (e.op === "-") {
           if (v instanceof Lit && v.i !== null) { const n = new Lit(-v.i, null, v.radix); n.wideDec = e.e.k === "int" ? !v.radix && (-v.i < BigInt(I32_MIN) || -v.i > BigInt(I32_MAX)) : v.wideDec; n.join = v.join; n.w64 = v.w64 === null ? null : -v.w64; n.trap64 = v.trap64; return n; } // `-2147483648` is an i32 literal (T2.1), the minus folded in
           if (v instanceof Lit) { const n = new Lit(null, -v.f!, false, v.q ? [-v.q[0], v.q[1]] : null); n.join = v.join; return n; }

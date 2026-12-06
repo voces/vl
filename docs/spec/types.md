@@ -94,7 +94,7 @@ call(() => print(5)) // prints 5
 
 ```vl
 function f() {}
-const v = f() // refused: cannot bind the void result of 'v'
+const v = f() // refused: `f(…)` returns no value (`void`), so it cannot initialize `v`
 ```
 
 > Why: `void` is a unit type rather than a missing type, so a type parameter can be `void` and
@@ -987,7 +987,8 @@ print(q.x + 1)
 
 <a id="t5-1"></a>**T5.1** `T | null` is the type of an optional `T`. Every operator, member access and call on
 a value whose type admits `null` is refused until a test removes `null` ([narrowing.md](narrowing.md)), except
-`==`, `!=`, `===`, `!==`, `??`, `?.`, `is`, and a cast ([expressions.md §E8.6](expressions.md#e8-6)).
+`==`, `!=`, `===`, `!==`, `??`, `?.`, `is`, a cast ([expressions.md §E8.6](expressions.md#e8-6)) and the
+non-null assertion `x!` ([expressions.md §E8.8](expressions.md#e8-8)).
 
 ```vl
 function len(s: string | null): i32 {

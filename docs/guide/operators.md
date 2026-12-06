@@ -186,6 +186,7 @@ To store as `f32` and compute as `f64`, write `grid[k] as f64` at each read, or 
 | `&&` `\|\|` | two booleans | `boolean` | short-circuiting |
 | `!` | a boolean | `boolean` | |
 | `??` | a nullable and a fallback | the non-null type | `a ?? b` yields `b` only when `a` is `null` |
+| `x!` (postfix) | a nullable | the non-null type | traps with `! at <line>:<col>: null` when `x` is `null`; it does not narrow `x` ([spec E8.8](../spec/expressions.md#e8-8)) |
 
 There is no `in` operator: `in` is a keyword of the `for` head (`for x in xs`) and nothing else.
 `a in b` in an expression is refused with the membership test the receiver does have —
