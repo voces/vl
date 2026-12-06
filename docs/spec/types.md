@@ -694,13 +694,43 @@ const q: P = { x: 7 }
 print(p == q) // prints false
 ```
 
+Two flat twins ([T4.8](#t4-8)) read at one narrower type, and two records whose hidden fields
+differ only in a number's width, are equal, as they are at their own types:
+
+```vl
+flat type F = { x: i32, y: i32 }
+flat type G = { x: i32, y: i32 }
+type P = { x: i32 }
+const f: F = { x: 1, y: 2 }
+const g: G = { x: 1, y: 2 }
+const p: P = f
+const q: P = g
+print(p == q) // prints true
+```
+
+```vl
+type P = { x: i32 }
+type A = { x: i32, z: i32 }
+type B = { x: i32, z: i64 }
+const a: A = { x: 7, z: 9 }
+const b: B = { x: 7, z: 9 }
+const p: P = a
+const q: P = b
+print(p == q) // prints true
+```
+
 > Why: `==` compares values, as it does for numbers and strings; reference identity is a different
 > question with its own operator. Comparing only the narrower type's fields would make `==` depend
 > on the type a value is read at, which a delivery that drops fields hides. Go and Kotlin compare an
 > interface value or a data class by its runtime type and then its fields; VL, being structural
 > ([T4.1](#t4-1)), compares the field names and then the field values, so two records that are
 > equal at their own types are equal at a narrower one. Comparing the record underneath fixes a
-> meaning: it is one-way; reversing it would make `p == q` above print `true`.
+> meaning: it is one-way; reversing it would make `p == q` above print `true`. The owner ruled
+> (2026-11-12, #7649) that two views are equal when the same concrete record type is underneath and
+> every field of it is equal; read literally, that makes the flat twins and the width pair above
+> unequal, so narrowing would change the answer, which is what the owner's reason rules out. The
+> field-names reading is a coordinator ruling (2026-12-06) departing from the owner's 2026-11-12
+> wording on its own reason; the owner may overrule, which re-grades the two examples above.
 >
 > Cost: `==` at a narrower record type compares every field of the record underneath, so its cost
 > is that record's, not the read type's.
