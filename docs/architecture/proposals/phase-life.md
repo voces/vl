@@ -4,9 +4,9 @@
 
 **Status:** planned
 
-**Invariant.** Every module-level table of the compiler is released at the exit of the last
-phase of the running entry that reads it, through the one registry that resets it per compile,
-and a read of a released table traps in every build.
+**Invariant.** Every module-level table of the compiler is released at the entry of the first
+phase after the last phase of the running entry that can read it, through the one registry that
+resets it per compile, and a read of a released table traps in every build.
 
 ## Prevents by construction
 
@@ -25,14 +25,18 @@ savings of both, and the arithmetic are
 
 - **One registry.** The per-compile reset already enumerates the tables. Each table registers
   its reset once, with its lifetime: the last phase that reads it, per entry. The per-compile
-  reset is the registry releasing every table at compile start; a phase exit releases the tables
-  whose lifetime ends there. There is no second list.
+  reset is the registry releasing every table at compile start; a phase's entry releases the
+  tables whose lifetime ended before it. There is no second list. Release is at the next phase's
+  entry, not at the last phase's exit, because the driver code between two phases still reads at
+  the earlier phase's level.
 - **Phases.** Each entry runs a sequence of phases: the front end (lex, parse, rename),
   `checkProgram`, then for a build `elabPrepare`, `emitProgram`'s passes, `emitModule` and
   `buildCodePayload`, or for `vl check` `lintGraph`. The last phase of every entry is its
   **query surface**: the exports the host calls after the entry returns (`sym*`, `defAt`,
   `docAt`, `diag*`, `emitFnSpan*`, trap-site and `.d.ts` builds, the row and touch dumps,
-  `expInf*`). A table the query surface reads lives to the end of the compile.
+  `expInf*`). These queries reach most of the checker, so the caller declares, before the
+  compile, which of them will follow it; a table only an undeclared query reads is released with
+  the rest, and the lifetime row is per (entry, declared queries).
 - **Lifetimes are per entry.** `compileSrc`, its module pipeline `modCompile`, `checkSrc`,
   `checkSrcSym` (the LSP's), `lintSrc` and `formatSrc` reach different readers, so a table's
   lifetime is a row per entry, not one phase.
@@ -46,7 +50,7 @@ savings of both, and the arithmetic are
   a release poisons at no cost on the hot path (a header whose length stays and whose backing is
   absent, for one) is the build step's choice; the requirement is that the read traps.
 - **Phases may re-enter.** A phase that runs again (a re-check inside `checkProgram`) sits inside
-  its phase; release happens at the phase's exit, never at an inner stage's.
+  its phase; release happens at a phase's entry, never at an inner stage's.
 
 ## Interface
 
@@ -57,9 +61,11 @@ savings of both, and the arithmetic are
   entry and its full reset at compile start; every build, where a released read traps, naming
   the table.
 - **Inputs:** the static read sets: per function, the tables it reads (`global.get`, or the field
-  access for a struct of tables such as the parser's `P`), and the call graph, with every
-  address-taken function reachable from any indirect call. Over-approximation is the safe side:
-  a table lives at least as long as any phase that could read it.
+  access for a struct of tables such as the parser's `P`), and the call graph, an indirect call
+  reaching every address-taken function of its signature. Driver code is walked in instruction
+  order, a read charged to the last phase called before it and a loop's body walked twice.
+  Over-approximation is the safe side: a table lives at least as long as any phase that could
+  read it. Tables are named by the seed's global-name subsection, which `--names` builds carry.
 
 ## Entry points
 
@@ -71,6 +77,9 @@ savings of both, and the arithmetic are
   `compiler/driver.vl:formatSrc`: the entries whose phase exits release.
 - `compiler/check_pins.vl:checkProgram`, `compiler/emit_sections.vl:elabPrepare`,
   `compiler/emit_sections.vl:buildCodePayload`: the phase boundaries.
+- `scripts/perf/phase-life.vl:main`: the lifetime generator, and with `--holds` the call path
+  that holds each table to the payload phase or later.
+- `compiler/emit_sections.vl:nameUserGlobals`: the global-name subsection the generator reads.
 
 ## How it is checked
 
@@ -85,11 +94,21 @@ savings of both, and the arithmetic are
 - **The measure.** The heap walk at forced collections at phase entries reports the live bytes
   held by tables past their last phase. It is zero when the invariant holds.
 
+## Status and gaps
+
+The generator is built (step 1). Its lifetimes are sound against the dynamic masks of the
+self-compile, but they release little today: the payload phase can statically re-enter the
+checker and elaboration (the function-rep decision, the prebuild of instances, a global cell's
+layout), so almost every checker and elaboration table can be read there on some input. The
+registry (steps 2 to 4) waits on those re-entries being deleted, which are steps of the
+[`fnrep`](../fnrep/README.md) and [`inst`](../inst/README.md) mechanisms; `--holds` lists what each
+deletion would release. The measurements and the cut list are
+[`arch-perf-2026-12.md`](../../internals/arch-perf-2026-12.md) §12.
+
 ## How it would be built
 
 1. Generate the static lifetime table (per-function read sets and the call graph, from the
-   seed); port the dynamic mask instrument to VL under `scripts/perf/` to report the retention
-   the over-approximation keeps.
+   seed). Built: `scripts/perf/phase-life.vl`.
 2. Turn the per-compile reset into the registry: each `*StateReset` registers its tables with
    their lifetime rows; `pipelineReset` calls the full release.
 3. Add the release at each phase exit of each entry, and the poisoning release.
@@ -122,6 +141,6 @@ same release with no reader change.
 
 ## Open questions
 
-- How much retention the static over-approximation keeps against the dynamic masks: if an
-  indirect call's every-address-taken rule keeps a large table to the end, whether to narrow
-  indirect targets by type.
+- Which re-entries of the checker from emit are a real need and which re-derive a fact the checker
+  already produced: only the second kind can be deleted, and only deletion shortens a sound
+  lifetime.

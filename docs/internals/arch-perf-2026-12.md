@@ -389,3 +389,55 @@ line on the L2 row; no new gate. The collections leg stays as it is: 21 → 23 i
 and passes. If `phase-life` reds it, that PR names the rise in `scripts/ratchet-ledger.d/` with
 the bytes-copied drop as its reason. No leg is widened or replaced ahead of a measured red, and
 bytes copied stays report-only because it depends on wasmtime's trace-log text.
+
+## 12. `phase-life` step 1: static lifetimes, measured
+
+**Instrument.** `scripts/perf/phase-life.vl` over the `--names` seed built from this tree's
+compiler (master `285f3e5129` plus the global-name subsection, which leaves every default build
+byte-identical: the compiler itself and 42 other programs, compiled by this tree's seed and by the
+base's, `cmp` equal). For 14,767 tables (named user globals and `P`'s four fields) and 23,222
+functions it charges each read to the last phase called before it, walking the driver code in
+instruction order (a loop's body twice; a call to `pipelineReset` starts a fresh compile), and
+lets an indirect call reach every address-taken function of its signature (39 are address-taken,
+25 functions call indirectly). It runs in under a second.
+
+**Sound, and small.** Against the dynamic masks of the same seed's self-compile (§3's instrument,
+rerun; byte-identical output), at each phase entry of the native path (`cliNext`) and of
+`compileSrc`, in MiB of the walked heap:
+
+| at entry of | dynamically dead | released statically, `cliNext` | released statically, `compileSrc` | released statically but read later |
+| --- | ---: | ---: | ---: | ---: |
+| `checkProgram` | 29 | 1 | 23 | 0 |
+| `elabPrepare` | 162 | 3 | 26 | 0 |
+| `runEmitPasses` | 274 | 19 | 41 | 0 |
+| `emitModule` | 401 | 31 | 53 | 0 |
+| `buildCodePayload` | 421 | 31 | 53 | 0 |
+
+The static table never releases a table the run read later. It releases 31 MiB of the 421 MiB
+the self-compile leaves dead at the payload phase on the native path, against the 170 MiB of the
+dynamic prototype (§8), because the payload phase can statically reach readers of nearly every
+checker and elaboration table: those paths are data-dependent (generic aliases, uncalled value
+slots, self-dispatch operators), the self-compile never takes them, and another program can. A
+release from the dynamic masks would trap on such a program, which is why the lifetime is static.
+
+**The cut list.** `--holds --sizes`, the sizes being the dynamically dead tables at the payload
+phase's entry: each table the native path keeps to the payload phase or later, grouped by the
+first call out of `buildCodePayload` on the shortest static path to a reader. A table also held by
+another path counts under its shortest, so a figure is what that cut releases at most.
+
+| cut (first call from `buildCodePayload`) | tables | dead MiB | largest, and its path |
+| --- | ---: | ---: | --- |
+| `irFnrepDecideOnce` | 3,621 | 255 | `EPL`: `irFnrepRetype` → `monoGenericAliasFe` → `monoNamesUsedAsValue` → `elabValueSlotUncalled` → `elabSlotUncalledOmitting` → `eplSlotDelivered` |
+| driver code | 1,873 | 53 | `gInVal` (16 MiB), the lexer's intern table |
+| `renderGlobalEntries` | 521 | 32 | `cwIxUp`: `letCellSlot` → `letBindTy` → `letHeldTyOf` → `letNamedHeldTy` → `recLitOnlyDeclOf` → `recHeldDecl` → `recHeldRetDecl` → `rcwCallSites` |
+| `prebuildAgain` | 671 | 18 | `ufcsSiteTo`: `fnFrameLayout` → `fnUnionRetSinkOk` → `retExitCount` → `stmtIsTailValue` → `ufcsAliasAtSite` → `ufcsSiteOf` |
+| `prebuildStarts` | 1,674 | 16 | `fnPosMo`: `nodeTyInstEnter` → `elabKeyAt` → `fnStmtsPosOf` → `fnStmtsIndexOf` |
+| `prebuildFns` | 164 | 8 | `elabGenTy`: `prebuildSlot` → (indirect) → `tyAtElabIn` → `elabNodeTy` → `elabTyIn` |
+| `collectCloThunks` | 165 | 5 | `fnSlotCallArgs`: `fnSigIdxOfFn` → `cloSigKeyExt` → `fnSigKeyOf` → … → `elabHeldFnTyIn` → `fnSlotCallArgsAt` |
+
+Two holds belong to no step yet. The lexer's intern table is read by `lexInternReset`, which
+clears it in place when the CLI re-tokenizes a sibling file after the compile; a reset that
+replaces the table instead of clearing it in place would not read it. `renderGlobalEntries`
+reaches the checker's held-record rows through a global cell's layout (`letCellSlot`). The rest of
+"driver code" (`rfSeen`, `mfrLitState`, 7 MiB each) is the walk's own over-approximation: a driver
+function the walk re-enters recursively is charged to the end of the compile.

@@ -1,20 +1,21 @@
 // The static lifetime table of `phase-life` (docs/architecture/proposals/phase-life.md): for each
-// compiler table, the last phase of each compile entry whose call graph reaches a read of it.
-// Kind: census
+// compiler table, the last phase of each compile entry whose code can read it. Kind: census
 //
 //     vl build compiler/entry.vl --names -o names.wasm --compiler build/vl-compiler.wasm
-//     vl run scripts/perf/phase-life.vl -- names.wasm [--tsv out.tsv]
+//     vl run scripts/perf/phase-life.vl -- names.wasm [--tsv out.tsv] [--holds [--sizes s.tsv]]
 //
-// A table is a named user global (the seed's global-name subsection), or a field of the parser's
-// `P`. Reads are `global.get` and `struct.get` on `P`'s type; an indirect call reaches every
-// address-taken function, so the table over-approximates and never shortens a lifetime.
+// A table is a named user global or a field of the parser's `P`. The walk charges a read to the
+// last phase called before it in instruction order, runs a loop's body twice, and lets an indirect
+// call reach every address-taken function of its signature, so a lifetime is never too short.
+// `--holds` groups the tables the native path keeps to the payload phase or later by the first
+// call on the shortest path to a reader; `--sizes` (`name<TAB>bytes`, from a heap walk) sums them.
 
 import { IoError, readFile, writeTextFile } from "std:fs"
 import { programArgs } from "std:args"
 import { exit } from "std:process"
 import { Utf8Error, decodeUtf8Lossy } from "std:utf8"
 import { indexOf } from "std:array"
-import { toString } from "std:fmt"
+import { parseI32, toString } from "std:fmt"
 import {
   WasmCursor,
   wcByte,
@@ -27,13 +28,13 @@ import {
   wcValIdx,
   wcValType,
 } from "../../compiler/wasm_read"
-import { endsWith, indexOfFrom, join, split, trim } from "std:str"
+import { indexOfFrom, join, split, trim } from "std:str"
 import { sort } from "std:array"
 
 const USAGE = "usage: vl run scripts/perf/phase-life.vl -- <names.wasm> [--tsv <out.tsv>]"
 
 // The phases a build or check passes through, in order, each by its entry functions' names.
-const PHASES: string[] = [
+const PHASES = [
   "front", "check", "lint", "elab", "passes", "emitModule", "payload",
 ]
 const PHASE_FNS: string[][] = [
@@ -53,13 +54,12 @@ const PHASE_FNS: string[][] = [
   [],
   ["buildCodePayload"],
 ]
-// A container phase: its own code (outside the phases it calls) counts at its last subphase.
-const CONTAINERS: string[] = ["emitProgram", "emitModule"]
+// A container: driver code the walk enters, raising the level to its own on entry.
+const CONTAINERS = ["emitProgram", "emitModule"]
 // The level a container raises the walk to on entry (-1: none of its own).
-const CONTAINER_LEVEL: i32[] = [-1, 5]
-const CONTAINER_LAST = 6
+const CONTAINER_LEVEL = [-1, 5]
 // The entries a host drives a whole compile through; every other export is the query surface.
-const ENTRIES: string[] = [
+const ENTRIES = [
   "compileSrc", "checkSrc", "checkSrcSym", "lintSrc", "formatSrc", "cliNext",
 ]
 const END = 99
@@ -88,6 +88,10 @@ let tableNames: string[] = []
 let fieldBase = 0
 let structTy = -1
 let whyOn = false
+let holdsOn = false
+let sizesPath = ""
+// The entry whose holds `--holds` lists: the native CLI's.
+const HOLDS_ENTRY = "cliNext"
 const defFnTypes: i32[] = []
 // Body byte ranges by defined-function index.
 const bodyStart: i32[] = []
@@ -368,6 +372,10 @@ function main(argv: string[]): i32 {
   let ai = 1
   while ai < argv.length {
     if argv[ai] == "--why" { whyOn = true }
+    if argv[ai] == "--holds" { holdsOn = true }
+    if argv[ai] == "--sizes" && ai + 1 < argv.length {
+      sizesPath = argv[ai + 1]; ai = ai + 1
+    }
     if argv[ai] == "--path" && ai + 2 < argv.length {
       pathEntry = argv[ai + 1]; pathTable = argv[ai + 2]; ai = ai + 2
     }
@@ -499,7 +507,6 @@ function main(argv: string[]): i32 {
     phaseReads.push(readSet(reach(phaseRoots[p], isPhaseFn)))
     p = p + 1
   }
-  const containerReads = readSet(reach(containerFns, isPhaseFn))
   // The query surface: every export that is not a compile entry.
   const queryRoots: i32[] = []
   i = 0
@@ -553,7 +560,7 @@ function main(argv: string[]): i32 {
         if parent[h] == -2 && !isPhaseFn[h] { parent[h] = g; q.push(h) }
       }
     }
-    let chain: string[] = []
+    const chain: string[] = []
     let x = found
     while x >= 0 { chain.push(baseName(fnNames[x])); x = parent[x] }
     print("path to " + pathTable + ": " + chain.join(" <- "))
@@ -589,10 +596,10 @@ function main(argv: string[]): i32 {
   }
   stopFn = isPhaseFn
   markReachesPhase(nFns)
-  const header: string[] = ["table"]
+  const header = ["table"]
   for e in ENTRIES { header.push(e) }
   header.push("query")
-  const lines: string[] = [header.join("\t")]
+  const lines = [header.join("\t")]
   const perEntryLast: i32[][] = []
   for e in ENTRIES {
     last = []
@@ -644,7 +651,7 @@ function main(argv: string[]): i32 {
   }
   let t = 0
   while t < tableNames.length {
-    const row: string[] = [tableNames[t]]
+    const row = [tableNames[t]]
     for l in perEntryLast { row.push(phaseName(l[t])) }
     row.push(if queryReads[t] { "yes" } else { "" })
     lines.push(row.join("\t"))
@@ -672,6 +679,9 @@ function main(argv: string[]): i32 {
     counts.push("end " + toString(countEq(perEntryLast[e], END)))
     print(ENTRIES[e] + ": " + counts.join(", "))
     e = e + 1
+  }
+  if holdsOn {
+    printHolds(perEntryLast[indexOf(ENTRIES, HOLDS_ENTRY)], phaseRoots)
   }
   if tsvOut.length > 0 {
     if writeTextFile(tsvOut, lines.join("\n") + "\n") is IoError {
@@ -838,11 +848,124 @@ function matchingEnd(b: u8[], at: i32, end: i32): i32 {
   return end
 }
 
-function phaseReachedFrom(fs: i32[], reached: boolean[]): boolean {
-  for f in fs {
-    if reached[f] { return true }
+// The shortest call path from a phase's entries to a function that reads table `t`, outside every
+// other phase, reader first; empty when only the driver code between phases reads it.
+function holdPath(roots: i32[], t: i32): i32[] {
+  const parent: i32[] = []
+  let k = 0
+  while k < fnNames.length { parent.push(-2); k = k + 1 }
+  const q: i32[] = []
+  for r in roots { q.push(r); parent[r] = -1 }
+  let head = 0
+  while head < q.length {
+    const g = q[head]
+    head = head + 1
+    if indexOf(reads[g], t) >= 0 {
+      const chain: i32[] = []
+      let x = g
+      while x >= 0 { chain.push(x); x = parent[x] }
+      return chain
+    }
+    for h in callees[g] {
+      if parent[h] == -2 && !stopFn[h] { parent[h] = g; q.push(h) }
+    }
+    if indirect[g] {
+      let h = 0
+      while h < addrTaken.length {
+        if (
+          addrTaken[h]
+          && parent[h] == -2
+          && !stopFn[h]
+          && indexOf(indirectTypes[g], fnType[h]) >= 0
+        ) {
+          parent[h] = g
+          q.push(h)
+        }
+        h = h + 1
+      }
+    }
   }
-  return false
+  return []
+}
+
+// `--holds`: each table the native path keeps to `buildCodePayload` or later, grouped by its cut,
+// the first call out of the holding phase on the shortest path to a reader; with `--sizes`
+// (a `name<TAB>bytes` file, from a heap walk), each cut's bytes, largest first.
+function printHolds(lastOf: i32[], phaseRoots: i32[][]) {
+  const sizeNames: string[] = []
+  const sizeBytes: i32[] = []
+  if sizesPath.length > 0 {
+    const raw = readFile(sizesPath)
+    if raw is IoError { print("cannot read " + sizesPath); return 0 }
+    for line in decodeUtf8Lossy(raw).split("\n") {
+      const tab = line.indexOf("\t")
+      if tab < 0 { continue }
+      sizeNames.push(line.slice(0, tab))
+      sizeBytes.push(parseI32(line.slice(tab + 1, line.length)) ?? 0)
+    }
+  }
+  const payload = indexOf(PHASES, "payload")
+  const cuts: string[] = []
+  const cutBytes: i32[] = []
+  const cutTables: i32[] = []
+  const cutTop: string[] = []
+  const cutTopBytes: i32[] = []
+  let t = 0
+  while t < tableNames.length {
+    if lastOf[t] >= payload {
+      const chain = holdPath(phaseRoots[payload], t)
+      const cut = if chain.length >= 2 { baseName(fnNames[chain[chain.length - 2]]) } else if chain.length == 1 { "(the phase entry itself)" } else { "(driver code)" }
+      const si = indexOf(sizeNames, tableNames[t])
+      const by = if si >= 0 { sizeBytes[si] } else { 0 }
+      let ci = indexOf(cuts, cut)
+      if ci < 0 {
+        cuts.push(cut)
+        cutBytes.push(0)
+        cutTables.push(0)
+        cutTop.push("")
+        cutTopBytes.push(-1)
+        ci = cuts.length - 1
+      }
+      if by >= 1048576 && cut == "(driver code)" {
+        print(
+          "held-by-driver "
+            + baseName(tableNames[t])
+            + " "
+            + toString(by / 1048576)
+            + " MiB",
+        )
+      }
+      cutBytes[ci] = cutBytes[ci] + by
+      cutTables[ci] = cutTables[ci] + 1
+      if by > cutTopBytes[ci] {
+        cutTopBytes[ci] = by
+        const names: string[] = []
+        for f in chain { names.push(baseName(fnNames[f])) }
+        cutTop[ci] = baseName(tableNames[t]) + ": " + names.join(" <- ")
+      }
+    }
+    t = t + 1
+  }
+  const order: i32[] = []
+  let i = 0
+  while i < cuts.length { order.push(i); i = i + 1 }
+  order.sort(
+    (a, b) => cutBytes[a] > cutBytes[b]
+      || cutBytes[a] == cutBytes[b] && cutTables[a] > cutTables[b],
+  )
+  for k in order {
+    print(
+      "hold "
+        + cuts[k]
+        + "\t"
+        + toString(cutTables[k])
+        + " tables\t"
+        + toString(cutBytes[k] / 1048576)
+        + " MiB\tlargest "
+        + cutTop[k],
+    )
+  }
+  return 0
 }
 
 function phaseName(l: i32): string {
