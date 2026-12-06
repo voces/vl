@@ -24,6 +24,7 @@ with status `planned`, saying what it would replace in "How it would be built", 
 | [`narrow`](narrow.md) | every read of a place reads the one narrowing fact a test or a write produced |
 | [`is-width`](is-width.md) | record `is` holds of every arm assignable to the pattern, one set every reader asks |
 | [`arm-lead`](arm-lead.md) | a record's row leads with every arm it is delivered at, boxed or bare |
+| [`arch-perf`](arch-perf.md) | a stored fact lives no longer than its last reading phase, at its key space's density |
 | [`thin-host`](thin-host.md) | every decision of `vl` no seed-free path needs is made in the seed; the host performs `CMD_*` and decides nothing |
 
 ## Lifecycle
