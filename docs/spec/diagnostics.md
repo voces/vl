@@ -89,8 +89,10 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 
 | code | severity | reported for |
 | --- | --- | --- |
-| `unused-variable` | warning | a binding that is never read |
-| `unused-function` | warning | a function never called and not exported |
+| `unused-variable` | warning | a binding that is never read or named by `typeof` ([D3.5](#d3-5)) |
+| `unused-function` | warning | a function never called, referenced or named by `typeof` ([D3.5](#d3-5)), and not exported |
+| `unused-field` | warning | a record field never read or named by `typeof` ([D3.5](#d3-5)) |
+| `unused-container` | warning | a container written but never read or named by `typeof` ([D3.5](#d3-5)) |
 | `unused-import` | warning | an imported name never used |
 | `duplicate-import` | warning | a name imported twice from one module |
 | `statement-separator` | warning | a statement or declaration that starts on the line the previous one ends on, with no `;` between them ([lexical.md §L4.1](lexical.md#l4-1)) |
@@ -159,6 +161,27 @@ print(f() + g()) // prints 3
 
 <a id="d3-4"></a>**D3.4** A range with `step 0` is a check error, not a finding ([statements.md §S5.3](statements.md#s5-3)), and it
 is reported once, with code `range-never-runs`.
+
+<a id="d3-5"></a>**D3.5** `typeof x` and `typeof x.f` ([types.md §T11](types.md#t11)) are a read of
+`x` and of its field `f` for every finding that reports a binding, function, import, container or
+field unused, and a `typeof` annotation is never reported as `redundant-type`: it states that the
+annotated place shares `x`'s type, which the inferred type alone does not say. The binding is
+still evaluated; a `type` alias names a shape with no value.
+
+```vl
+const defaults = { size: 3 }
+const draft: typeof defaults = { size: 4 }
+print(draft.size) // prints 4
+```
+
+```vl
+const unused = { size: 3 } // warns: Unused variable `unused`
+print(1) // prints 1
+```
+
+> Why: An annotation that names another binding's type records a relation a later edit to that
+> binding must keep, so removing it as redundant would lose it, and a binding kept for its type
+> is used.
 
 ## <a id="d4"></a>D4. What `vl check` shows and when it fails
 

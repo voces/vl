@@ -729,6 +729,17 @@ test("wasm-symbols: referencesAt returns the decl + all uses", { skip: ignore },
   }
 });
 
+test("wasm-symbols: hoverTypeAt shows a typeof annotation and what it resolves to", { skip: ignore }, async () => {
+  const checker = loadWasmChecker(SEED, log)!;
+  const src = "const defaults = { size: 3 }\nconst draft: typeof defaults = { size: 4 }\nprint(draft.size)\n";
+  // The `draft` declaration on line 1: its name starts at column 6.
+  const got = await checker.hoverTypeAt(src, "/tmp/x.vl", noSiblings, 1, 6);
+  const want = "typeof defaults = {size: i32}";
+  if (got !== want) {
+    throw new Error(`want ${JSON.stringify(want)}, got ${JSON.stringify(got)}`);
+  }
+});
+
 test("wasm-symbols: hoverTypeAt renders a non-empty type", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, log)!;
   // The `total` use — its binding is `i32`.
