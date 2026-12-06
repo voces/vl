@@ -111,7 +111,7 @@ Owners and parkings are a coordinator ruling (2026-12-04).
 | `place-sig` | ruling pending a design note from FNREP-9 (check-time `placeSig` against emit-only FNREP) | Acceptance: D2101, D3470, D5018, D15197, D16095, D16453, D16836, D16860, D18300, D18328, D18353 |
 | `place-solve` | parked on L2 | Acceptance: D4150, D16650, D18167, D18477 |
 | `reach-writes` | parked against L2 | may merge with `effects` once it has a design. Acceptance: D16096, D16180, D16552 |
-| `value-join` | parked against L2 | Acceptance: D17032, D17912 |
+| `value-join` | parked against L2 | Acceptance: D17912 |
 | `num-lits` | parked against INST I3 for the instance face | an instance at another width reads the template's bit pattern ([num-lits](docs/architecture/num-lits.md)) |
 | `effects` | parked against FNREP R2 (place classes with `ir_effect`) | write-reachability for narrowed deliveries. Acceptance: D14827 |
 | `refusals`, `records`, `collections`, `strings`, `std-resolve`, `ty-canon` | the issues lanes, by row | no planned step; their open rows are fixed at the mechanism |
