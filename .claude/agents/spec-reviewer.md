@@ -21,8 +21,8 @@ review and expensive once programs depend on it.
 3. The chapter the rule is in, whole, and every chapter it links to.
 4. Who set the rule being changed: `git log -S '<rule text>' -- docs/spec/` and
    `git log -L '/<rule id>/,+20:docs/spec/<chapter>.md'`, then the PR bodies of those commits.
-   The DECISIONS-retirement PRs table every rule the owner set (rule id and the retired entry's
-   title).
+   The PRs that retired the decision log (#12008, #12035) table every rule the owner set (rule id
+   and the retired entry's title).
 
 ## Fact discipline
 
