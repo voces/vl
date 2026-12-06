@@ -39,7 +39,10 @@ export type Execute = (wasm: Uint8Array) => Promise<RunOutcome>;
 /** The part of a worker an executor drives: the page wraps a Web Worker, node a worker thread. */
 export type RunWorker = {
   post(request: RunRequest): void;
-  listen(onReply: (reply: RunReply) => void, onError: (message: string) => void): void;
+  listen(
+    onReply: (reply: RunReply) => void,
+    onError: (message: string) => void,
+  ): void;
   terminate(): void;
 };
 
@@ -72,13 +75,23 @@ export const serveRun = async (
   }
 };
 
+/** Arms a run's budget: calls `stop` once `ms` have passed, and returns what cancels it. */
+export type ArmStop = (ms: number, stop: () => void) => () => void;
+
+const armByClock: ArmStop = (ms, stop) => {
+  const timer = setTimeout(stop, ms);
+  return () => clearTimeout(timer);
+};
+
 /**
  * An `Execute` that runs each module in a fresh worker from `spawn`, terminated when the run
- * ends or once `budgetMs` has passed. A worker that fails to start or run rejects.
+ * ends or once `budgetMs` has passed (by `arm`, the clock unless a test drives it). A worker that
+ * fails to start or run rejects.
  */
 export const workerExecutor = (
   spawn: () => RunWorker,
   budgetMs: number = RUN_BUDGET_MS,
+  arm: ArmStop = armByClock,
 ): Execute =>
 (wasm) =>
   new Promise((resolve, reject) => {
@@ -86,26 +99,37 @@ export const workerExecutor = (
     const logs: string[] = [];
     let truncated = false;
     let settled = false;
+    let cancel = () => {};
     const end = (settle: () => void) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      cancel();
       worker.terminate();
       settle();
     };
-    const timer = setTimeout(
-      () => end(() => resolve({ logs, truncated, stoppedAfterMs: budgetMs })),
-      budgetMs,
-    );
+    cancel = arm(budgetMs, () =>
+      end(() => resolve({ logs, truncated, stoppedAfterMs: budgetMs })));
     worker.listen((reply) => {
-      if (reply.kind === "line") logs.push(reply.line);
-      else if (reply.kind === "truncated") truncated = true;
-      else if (reply.kind === "done") end(() => resolve({ logs, truncated }));
-      else {
+      if (reply.kind === "line") {
+        logs.push(reply.line);
+      } else if (reply.kind === "truncated") {
+        truncated = true;
+      } else if (reply.kind === "done") {
         end(() =>
-          resolve({ logs, truncated, trap: { message: reply.message, stack: reply.stack } })
+          resolve({ logs, truncated })
+        );
+      } else {
+        end(() =>
+          resolve({
+            logs,
+            truncated,
+            trap: { message: reply.message, stack: reply.stack },
+          })
         );
       }
-    }, (message) => end(() => reject(new Error(`the run worker failed: ${message}`))));
+    }, (message) =>
+      end(() =>
+        reject(new Error(`the run worker failed: ${message}`))
+      ));
     worker.post({ wasm });
   });
