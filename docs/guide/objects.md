@@ -8,16 +8,16 @@ A `{` opens one of two things: an **object literal** (`{ name: value, … }`) or
 ```vl
 type Point = { x: i32, y: i32 }
 const p: Point = { x: 1, y: 2 }
-const q = { x: 3, y: 4 }          // an anonymous shape, inferred
+const q = { x: 3, y: 4 } // an anonymous shape, inferred
 const x = 5
-const s = { x, y: 0 }             // `x` is shorthand for `x: x`
+const s = { x, y: 0 } // `x` is shorthand for `x: x`
 ```
 
 A field whose declared type admits `null` may be left out of a literal; it holds `null`:
 
 ```vl
 type Opt = { id: i32, label: string | null }
-const o: Opt = { id: 1 }          // o.label is null
+const o: Opt = { id: 1 } // o.label is null
 ```
 
 ## `{}` is the literal with every field left out
@@ -31,11 +31,11 @@ type Cfg = { verbose: boolean | null, out: string | null }
 function run(c: Cfg) {}
 function withDefaults(f: () => Cfg) {}
 const loaded: Cfg | null = null
-const c: Cfg = {}                 // both fields null
+const c: Cfg = {} // both fields null
 run({})
 function defaults(): Cfg { return {} }
-const cfg = loaded ?? {}          // `loaded: Cfg | null`
-withDefaults(() => ({}))          // a callback declared `() => Cfg`
+const cfg = loaded ?? {} // `loaded: Cfg | null`
+withDefaults(() => ({})) // a callback declared `() => Cfg`
 ```
 
 Into a union, `{}` is the first member, in declaration order, whose fields all admit `null`:
@@ -45,13 +45,13 @@ It is refused when the record has a field that may not be left out, and the mess
 
 ```vl
 type P = { a: i32, b: string | null }
-const x: P = {}   // refused: `{}` leaves out `a`, a required field of P; only a field whose type admits `null` may be omitted
+const x: P = {} // refused: `{}` leaves out `a`, a required field of P; only a field whose type admits `null` may be omitted
 ```
 
 and when nothing says which record it is:
 
 ```vl
-const o = {}      // refused: `{}` has no record type here to complete — give its destination a record type whose fields admit `null`, or write its fields
+const o = {} // refused: `{}` has no record type here to complete — give its destination a record type whose fields admit `null`, or write its fields
 ```
 
 A map starts empty with `Map()`, a set with `Set()`; `{}` is never a map. A map's type is
@@ -67,7 +67,7 @@ A `{}` standing on its own as a statement is refused:
 ```vl
 const ready = true
 if ready {
-  {}              // refused: an empty block does nothing; remove it
+  {} // refused: an empty block does nothing; remove it
 }
 ```
 
@@ -86,7 +86,7 @@ function demo(ready: boolean, xs: i32[], n: i32) {
   while poll() {}
   for _x in xs {}
   function noop() {}
-  each(xs, (_x) => {})              // an empty-bodied lambda, not an empty object
+  each(xs, (_x) => {}) // an empty-bodied lambda, not an empty object
   match n {
     0 => {}
     _ => {}
