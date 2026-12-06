@@ -174,7 +174,8 @@ Owners and parkings are a coordinator ruling (2026-12-04).
   and its checksums. Builds on C5.
 - **Optional and default parameters on lambdas** (owner ruling 2026-12-06). A lambda takes
   optional and default parameters as a named function does (spec T8.2, E11.3); today's refusal is
-  not the design. The spec rule, a proposal page and a capability row come first.
+  not the design. The spec rule and the `call-bind` proposal are written (#12200); D18761 is the
+  capability row.
 - **L2: exports frozen at the module boundary** (owner ruling 2026-11-15). An export's types and
   layouts are inferred from its own module alone, and an importer's call is checked against that
   signature; `vl` may print it, and no annotation is required. This is built with L2's inferred

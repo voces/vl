@@ -78,10 +78,10 @@ producer, because a type-fitting set beside it for effects would be a second pro
 - **Readers:** call-result typing (the join of each member's result at the call's argument types),
   the slot, set, choice and `let` judges, write effects (`compiler/check_write_effects.vl:fnWriteEffects`),
   and the sharing check's freshness question, all through `setOf`.
-- **Order independence:** the walk records every edge, member, call through a value and slot
-  access before the closure; the closure only adds, so its result does not depend on the order
-  they were recorded, and a call no function reaches is answered opaque on the drained state until
-  nothing grows. A control permutes declaration order and must give the same verdicts.
+- **Order independence:** walk and closure alternate until no closure queues a walk; each closure
+  only adds, and a deferred open walk is queued only when a round queues none, so the set of walks
+  and the sets they give are the same in every order; a call no function reaches is answered
+  opaque on the drained state until nothing grows. A control permutes declaration order and must give the same verdicts.
 - **Cost:** inclusion-based closure is cubic in the places in the worst case (Andersen); per module
   and per check it runs once, over function-holding places and container slots. Unifying storage
   or call ports instead (Das, "Unification-based pointer analysis with directional assignments",
@@ -102,10 +102,9 @@ producer, because a type-fitting set beside it for effects would be a second pro
      (`value-call-empty`);
    - a method call neither the banked rung nor the member order resolves (for example a
      type-parameter receiver) makes every method of that name take opaque parameters (`method-unresolved`);
-   - a generic function or hole lambda reached as a value (a generic named as a value, one held
-     in a list) is walked at an open instance, its parameters opaque, until each call through the
-     value closes its members at the call's argument types, as the instance-key arrow rule does;
-     step 3 closes it before the first reader switches;
+   - a generic function or hole lambda reached as a value is walked at the instance each call
+     through it closes it to (step 3); a call whose key stays open runs it at the open
+     instance, its parameters opaque;
    - a call relative to a lambda's own enclosing instance, inside a generic, stays open, as the
      instance-key shadow leaves it; step 3 closes it in the shadow, and so in `ikKeyIn`, before the
      first reader switches.
@@ -118,10 +117,20 @@ producer, because a type-fitting set beside it for effects would be a second pro
    not rise, except an instance split the control shows; and no program changes outcome, since no
    reader switches. `tests/vl/place_sig.test.vl` pins a copy's later writes, a record re-pointed at
    another list and another function's result as staying out of a set.
-3. Close the open-instance precision gap listed in step 1 (a generic or hole lambda reached as a
-   value, and a call relative to a lambda's own enclosing instance), so step 2's acceptance is
-   measured on one walk.
-4. Switch the readers. The slot and `let` judges switch only after steps 2 and 3, since a judge
+3. Built in part: a function with an instance per binding, reached as a value, takes at each call
+   through the value the instance that call's own row closes it to (`ikKeyIn`'s arrow rule), and
+   is walked at the open instance only when no call closes it, its open value reaches unknown
+   code (its result then escapes), or a direct or value call cannot close it; another module's
+   function is never re-keyed, and stays cut. Left: a direct call whose key stays open because an argument
+   is itself an open arrow (a list of hole functions handed to a hole parameter), which closes
+   with the arrow facts the instance keys take from call sites; a call relative to a lambda's
+   enclosing instance inside a generic; and an open walk of a nested function, whose captured
+   writes land in a place no frame reads (a capture there should read the instance that created
+   the function, carried in its member key, which also gives a call through it the right parent).
+4. Switch the readers. The instance a call through a value closes a member to is read from the
+   check's set-call rows (`compiler/check_arrow_facts.vl:arrowSetCallRows`), which today come from
+   the set half of `fnTagDecide`; this step makes `setOf` their source, closed to a fixpoint with
+   the rows it reads. The slot and `let` judges switch only after steps 2 and 3, since a judge
    that requires one signature per written place refuses a program whose set is wider than what
    flows into the read. This deletes the co-producers and the
    arms that replace a set:

@@ -59,6 +59,8 @@ from the folded literal's text, so no second rounding happens in codegen.
 - **Producers** (write the fact): `compiler/check_num_lit_state.vl:lbiSolveOne` and
   `compiler/check_num_lit_state.vl:lbiApplyPins` (a binding's type),
   `compiler/check_num_lit_state.vl:lbiApplyHolePin` (a hole-pinned binding's kind, `lbiHolePinInt`),
+  `compiler/check_num_adopt.vl:numLitWidthAtPin` (a literal's width at a pin, the rule the
+  concrete adoption applies),
   `compiler/check_fit_rules.vl:cexTryFold` (a tree's folded value),
   `compiler/check_fit_rules.vl:cexDeliver` (admission at a width).
 - **Readers** (consume it): the assignability and call checks through
