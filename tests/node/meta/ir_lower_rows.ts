@@ -93,7 +93,6 @@ const TABLE: Record<string, string> = {
   tagIsArmOf: "the box-tag arm an `is` takes",
   memRecvOwesNonNull: "whether a field read recovers its receiver non-null",
   memberBoxReadAt: "whether a member read is delivered as its field's box",
-  memberLengthArmOf: "the arm a `.length` read takes",
   eqOperandRecovers: "whether a compare's operand is recovered non-null",
   coalNulRefArmOf: "the block a `??` over a nullable ref takes",
   coalValBoxArm: "the boxed-operand arm of a `??`",

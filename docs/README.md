@@ -8,6 +8,8 @@ rule, in `spec/` or `architecture/`. Agent operating instructions are `AGENTS.md
 
 The language and CLI as a user mental model.
 
+- [`cli.md`](cli.md) — the `vl` command: every subcommand and flag, exit codes, where it finds std and its seed, its caches.
+- [`building.md`](building.md) — building from source, release binaries, binaryen, the deno/npm developer setup, Windows.
 - [`guide/soundness.md`](guide/soundness.md) — the type-safety guarantees.
 - [`guide/operators.md`](guide/operators.md) — what every operator means and on what operand types (`%` is the truncated remainder; `>>>` is the unsigned / logical shift right; the `as` / `as?` / `as!` / `as%` family).
 - [`guide/narrowing.md`](guide/narrowing.md) — flow narrowing (`is` / `?.` / null).

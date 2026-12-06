@@ -39,6 +39,32 @@ operand is written before the other is held.
   `compiler/emit_rep.vl:repPackedRow`), and the element's raw `array.get` extends by the backing
   it names (`compiler/emit_bytes.vl:fbArrayGet`).
 
+## Built (step 2, plain records)
+
+- **Producer:** `compiler/ir_eq.vl:eqRepRecClaimed`, a recursion on the two records' reps, a
+  niche-nullable record read as its record: one field-name set, each record at the struct row its
+  rep reads back at (`eqRecRow`, against `compiler/ir_build.vl:rowRep`, installed as
+  `eqRowRepFn` by `emitProgram` since the row's stored type is the IR build's answer), each field
+  pair two numbers that meet, two strings, two claimed lists or two records claimed in turn, and a
+  recursive record type claimed where its own pair is.
+- **Concrete record** ([expressions.md §E3.1](../../spec/expressions.md#e3-1): two views of one
+  record type are equal only over one concrete record): a record lifted wider reaches the compare
+  as the wider record where its row is a prefix sub row of the declared one, so a record read at a
+  heap with sub heaps (`compiler/ir_eq.vl:armSubHeaps`) may be any of them (`eqRecCands`). Each
+  side's concrete heap is found by `ref.test`; two concrete records of one field-name set compare
+  by their own pair's `$eq`, any other two are unequal.
+- **Legacy bridge:** `compiler/wasmEmit.vl:emitStructEqRec` sends a struct row `$eq` claims
+  (`compiler/ir_eq.vl:eqRepOfRow`) to that row's `$eq` over the two records it reads, so a list of
+  records, a nested record field and a union arm's sub heap compare there too.
+- **Readers:** `compiler/ir_build.vl:exprAtPre` sends a pair whose checked reps are claimed and
+  whose operands are each stored at their rep's row (`recValEqAt`, which also declines a rep this
+  function notes at another heap) to `recValEq`, which builds both operands and decides on the
+  reps they are built at: a built pair the claim declines (a value held at an adopted layout) drops
+  its nodes and goes on to legacy's compare. `compiler/ir_helper.vl:eqRecFnCode` writes the body:
+  the null tests, the concrete heap, then each field read by name (`sFieldIndex`), every pair
+  through `eqPairSame`, the one pair compare list elements also take. It takes no reference
+  shortcut: a record's identity stays unobservable, and a NaN field is unequal to itself.
+
 ## Union operands (target)
 
 Unions compare by value ([expressions.md §E3.1](../../spec/expressions.md#e3-1)). Over a union,
@@ -93,7 +119,7 @@ case is one `$eq` per interned rep pair over the two held operands.
   a sentinel outside its values; a `null` element is never read, and beside a nullable element
   the pair is equal where that element is its null (`eqRepNullBeside`). List members of
   one side that share a tag are claimed only when they read their elements alike (`eqArmsHeld`).
-- **Readers:** `compiler/ir_build.vl:unionValEq` builds `RValEq` from the operands' checked types,
+- **Readers:** `compiler/ir_build.vl:heldValEq` builds `RValEq` from the operands' checked types,
   each operand built and held in written order; `compiler/ir_lower_ref.vl:lowerValEqWrite` calls
   the pair's `$eq`; `compiler/ir_helper.vl:eqUnionFnCode` writes one arm per meeting member pair,
   each payload read inside its pair's tag test.
@@ -103,7 +129,7 @@ case is one `$eq` per interned rep pair over the two held operands.
   lists; lists of records, of nullable lists, or of boxed nullable numbers (`(i32 | null)[]`); a
   box whose list members share a tag but read their elements differently (`null[]` beside
   `boolean[]`); list members whose elements meet only at `null` (`(string | null)[]` beside
-  `(boolean | null)[]`) or pair an atom with a string; a niche-nullable record.
+  `(boolean | null)[]`) or pair an atom with a string; a record member of a union box.
 
 ## Gaps
 
@@ -128,7 +154,7 @@ case is one `$eq` per interned rep pair over the two held operands.
   "an atom rides a box as its string" until `unionArmOf` answers an atom member itself.
 - `compiler/ir_build.vl:exprAtPre` decides the union claim from the operands' checked types, which
   [`built-ty`](built-ty.md) makes the built types; until then a built rep the producer declines is
-  an internal fault (`unionValEq`).
+  an internal fault (`heldValEq`).
 - `compiler/check_ty_relate.vl:eqRefusals` and `compiler/ir_eq.vl:eqRepUnionClaimed` decide union
   compares separately until `eqPlan` is the one walk: the claim declines a number pair that cannot
   meet, which the checker already refuses, and the checker's core-kind test refuses list pairs
@@ -137,6 +163,20 @@ case is one `$eq` per interned rep pair over the two held operands.
   `(string | null)[]`): the checker step removes it.
 - `compiler/check_ty_relate.vl:eqCmpKindOfArrayElem` still gates list equality on capability, so
   a list of nullable lists is refused: step 5.
+- Legacy's record compare (`RStructEq`, `compiler/wasmEmit.vl:emitStructEqRec`'s field walk, the
+  `__eq_<row>__` helpers of `eqHelpFnOf`) still answers a row `eqRepRecClaimed` declines (a
+  packed-list field, a record of an open instance, a rep stored at two rows) and a union's
+  variant row (`emitVariantFieldsEq`); `compiler/wasmEmit.vl:emitArmConcreteEq` restates the
+  concrete-record compare for union record arms. Step 3's record-member cut deletes the field
+  walk with `emitVariantFieldsEq` and `emitArmConcreteEq`; until then the walk takes no new
+  caller, and the bridge sends every row `$eq` claims away from it. A record pair the claim
+  declines compares by its declared fields there, with no concrete-record check, and
+  `compiler/ir_build.vl:recValEq` builds a record pair's operands twice where the built pair is
+  declined (once for the claim, once for legacy), until built types are the checked ones.
+- `eqRecRow` reads `rowRep` through an installed function (`eqRowRepFn`) until the row's stored
+  type has a home below the IR build.
+- A fresh literal delivered to a narrower record type is built at the destination's row, so its
+  extra fields are gone before the compare (the records mechanism's delivery, not this plan's).
 
 - The element compare is per storage kind (`eqRepNumKind`, with `eqRepNullBeside` beside it),
   not the member-pair rule `compiler/ir_helper.vl:eqUnionFnCode` applies to operands; the

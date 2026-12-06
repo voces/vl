@@ -3,8 +3,8 @@ import { emitFail, fbRefNullValtype, wTarget } from "./emit_bytes"
 // `emit_union_casts.vl` — whether a module casts unions or numbers, the niche casts
 // it wires, and which functions use a map.
 
-import { AsExpr, FuncDecl, Param, TypeRef, nodeAt } from "./ast"
-import { nodeTyFrameRead, nodeTyIxOf, nodeTyReachesMap } from "./check_node_tys"
+import { AsExpr, nodeAt } from "./ast"
+import { nodeTyFrameRead, nodeTyIxOf } from "./check_node_tys"
 import { numCastCanFail } from "./check_num_lits"
 import { scalarStoreName } from "./check_ty_relate"
 import {
@@ -30,7 +30,6 @@ import {
   boxTagOfTy,
   msHasValKind,
   repTyIsVariant,
-  rlElemKindAt,
 } from "./emit_rep"
 import {
   ARRNEW_FRAME,
@@ -57,7 +56,6 @@ import {
   PUSH_FRAME,
   REBOX_FRAME,
   REFPUSH_FRAME,
-  RLK_MAP,
   STRPUSH_FRAME,
   STR_FRAME,
   V128PUSH_FRAME,
@@ -70,15 +68,12 @@ import {
   liOnceVts,
   liSlots,
   listIdxScratchBase,
-  localIsRef,
-  localStructIdx,
   mapScratchBase,
   mfDstKinds,
   mfDstSlots,
   mfSrcKinds,
   mfSrcSlots,
   monoGradualAsScalar,
-  rlElemTyIx,
 } from "./emit_state"
 import { msMemberTysOfSet, msSetOfTyAny } from "./emit_union_registry"
 import { isNullTy, primNameOf, tyPeelNul } from "./tyquery"
@@ -273,49 +268,6 @@ export function refPushScr(slot: i32): i32 {
 
 // The literal-union atom-narrow staging slot, on first use.
 export function atomStageScr(): i32 { return lazyFrameBase(ATOMSTAGE_FRAME, 1) }
-
-// True if function `fnIx` operates on a map — it has a map param, or `buildLocals`
-// flagged a map local (code 6). Drives the map scratch-frame reservation; must run
-// after `buildLocals`, so `localIsRef` is populated.
-export function fnHasMap(fnIx: i32) {
-  let i = 0
-  while i < localIsRef.length {
-    if localIsRef[i] == "map" { return true }
-    // A map-array local (`{[string]:i32}[]`, code 5 with element kind 3) lets map ops run
-    // on an indexed element, so the function needs the scratch frame even with no bare map local.
-    if localIsRef[i] == "reflist" {
-      const s = localStructIdx[i]
-      if s >= 0 {
-        if s < rlElemTyIx.length {
-          if rlElemKindAt(s) == RLK_MAP { return true }
-        }
-      }
-    }
-    i = i + 1
-  }
-  const fn = nodeAt(fnIx)
-  if fn is FuncDecl {
-    const params = fn.fnParams
-    let pj = 0
-    while pj < params.length {
-      const p = nodeAt(params[pj])
-      if p is Param {
-        if p.parType >= 0 {
-          const ty = nodeAt(p.parType)
-          if ty is TypeRef {
-            // The arena test must match the WIDTH of the name test it replaces
-            // (`nameIsMap` accepted a nullable- or union-wrapped map too, not just bare) —
-            // `nodeTyIsMap` alone would under-reserve for those. Over-answering is the safe
-            // direction for a reservation: an unused frame costs nothing, a missing one doesn't build.
-            if nodeTyReachesMap(p.parType) { return true }
-          }
-        }
-      }
-      pj = pj + 1
-    }
-  }
-  return false
-}
 
 // Whether the `AsExpr` at `ix` is the union-operand form. One home, read by the reservation
 // scan and by the lowering, so the two cannot disagree about which casts need the frame.

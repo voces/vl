@@ -1,7 +1,14 @@
 import { testFault } from "./test_fault"
 import { SOFT_REFUSAL_MARK } from "./claim_text"
 import { memberCallTakesBuiltin } from "./ir_member_rung"
-import { eqRepUnionClaimed, listRepHeaps } from "./ir_eq"
+import {
+  eqRecRow,
+  eqRecRowOfTy,
+  eqRepRec,
+  eqRepRecClaimed,
+  eqRepUnionClaimed,
+  listRepHeaps,
+} from "./ir_eq"
 import { irVerifyFault } from "./ir_verify_fault"
 import { irDce } from "./ir_dce"
 import {
@@ -8805,12 +8812,7 @@ function callRhs(b: i32[], c: Call, ix: i32): Rhs {
     return missRhs("call of a non-declaration")
   }
   // The function `emitCallCoreUserFn` calls, unless a binding of the name routes it to a closure.
-  // A header shares its template's call nodes, so a generic callee its key does not name has no
-  // target here: its name reaches the template's first instance.
-  const unkeyed = lf < 0
-    && ibHeaderKey >= 0
-    && d >= 0
-    && (monoIsGenericDecl(d) || instDeclSlotsMany(d))
+  const unkeyed = lf < 0 && headerUnkeyed(d)
   const pos = if lf >= 0 { lf } else if unkeyed { -1 } else { userFnCallTarget(c, cf, ibFnIx) }
   if lf < 0 && userFnCallRoutesRef(c, cf, ibFnIx, pos) {
     return missRhs("call routed through a closure")
@@ -8828,6 +8830,14 @@ function callRhs(b: i32[], c: Call, ix: i32): Rhs {
     return missRhs("binding call misfit")
   }
   return directCallAt(b, c, ix, pos, -1)
+}
+
+// Whether a call of declaration `d` the header's key names no slot for has no target: a header
+// shares its template's call nodes, so a generic callee's name reaches the first instance.
+function headerUnkeyed(d: i32): boolean {
+  return ibHeaderKey >= 0
+    && d >= 0
+    && (monoIsGenericDecl(d) || instDeclSlotsMany(d))
 }
 
 // The slot of the renderer render call `c`'s template hole picked at this instance, or -1.
@@ -14406,7 +14416,7 @@ function listCat(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
 
 // A union compare `$eq` claims ([E3.1]): each operand built and held in written order ([E10.1]),
 // then the one compare over the pair of reps they are built at.
-function unionValEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
+function heldValEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   const ls = b.length
   const l0 = irBExpr(b, n.binLeft)
   if ibMiss != "" { return l0 }
@@ -14419,6 +14429,37 @@ function unionValEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   // The claim reads the checked types; a built rep it declines breaks that contract.
   if !eqRepUnionClaimed(irBOpRep(l), irBOpRep(r)) { return eqBuiltRepFault() }
   return irBLetTemp(b, { veL: l, veR: r, veAt: ix }, ix, rep)
+}
+
+// A record compare `$eq` claims at the reps its operands are built at ([E3.1]), each operand built
+// and held in written order ([E10.1]); null, with the operands' nodes dropped, where the built
+// pair is not claimed (a value held at an adopted layout), so legacy's compare builds them.
+function recValEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd | null {
+  const ls = b.length
+  const l0 = irBExpr(b, n.binLeft)
+  if ibMiss != "" { return l0 }
+  const at = b.length
+  const r = irBExpr(b, n.binRight)
+  if ibMiss != "" { return r }
+  const lead = [l0]
+  if (!stageLeadBelow(b, ls, at, lead, n.binLeft)) { return r }
+  const l = lead[0]
+  if eqRepRecClaimed(irBOpRep(l), irBOpRep(r)) {
+    return irBLetTemp(b, { veL: l, veR: r, veAt: ix }, ix, rep)
+  }
+  while b.length > ls { b.pop() }
+  return null
+}
+
+// Whether record compare operand `x` is stored at the row its checked rep reads back at, under
+// the heap this function notes for that rep, if any.
+function recValEqAt(x: i32): boolean {
+  const r = eqRepRec(exprRepOf(x))
+  if r < 0 || eqRecRowOfTy(exprValueTyAt(x, ibFnIx)) != eqRecRow(r) {
+    return false
+  }
+  const h = irRecHeapOf(ib, r)
+  return h < 0 || h == recHeapOf(r)
 }
 
 function eqBuiltRepFault(): Opnd {
@@ -18301,7 +18342,6 @@ function tagBoxMember(b: i32[], m: i32, dst: i32): Opnd {
 // differs from its storage's, a module global that is no function value (`emitIdentNonLocalRead`)
 // or a capture of an unlifted closure (`emitCapturedRead`) is read as stored, the member id.
 function tagCallee(b: i32[], f: i32): Opnd {
-  if ibHeaderKey >= 0 { return irBMiss("tagged set call") }
   const n = nodeAt(f)
   if n is Ident && identReadArmOf(n, f, ibFnIx, false) == "nonlocal" {
     const d = identDeclOf(f)
@@ -18432,14 +18472,9 @@ function tagDispatchVoid(b: i32[], ix: i32): i32 {
 function tagArmStmt(b: i32[], a: i32): i32 {
   const ac = nodeAt(a)
   if !(ac is Call) { return skip("tag dispatch arm node") }
-  const fe = lambdaArmFe(a)
-  if fe >= 0 { return tagArmCall(b, directCallAt(b, ac, a, fe, -1), a) }
-  // A member's call reaches the function legacy's resolves at this instance.
-  const cf = if ac.callFn >= 0 { nodeAt(ac.callFn) } else { null }
-  if !(cf is Ident) { return skip("tag dispatch arm callee") }
-  const t = userFnCallTarget(ac, cf, ibFnIx)
-  if t < 0 || t >= fnStmts.length { return skip("tag dispatch arm target") }
-  return tagArmCall(b, directCallAt(b, ac, a, t, -1), a)
+  const fe = if lambdaArmFe(a) >= 0 { lambdaArmFe(a) } else { namedArmFe(a) }
+  if fe < 0 { return skip("tag dispatch arm target") }
+  return tagArmCall(b, directCallAt(b, ac, a, fe, -1), a)
 }
 
 // Arm call `r` as a statement of body `b`, at arm node `a`.
@@ -18524,6 +18559,10 @@ function namedArmFe(a: i32): i32 {
   if !(ac is Call) || ac.callFn < 0 { return -1 }
   const cf = nodeAt(ac.callFn)
   if !(cf is Ident) { return -1 }
+  // In a header, as every named call: the slot its key names, else none for a generic member.
+  const hs = headerCallSlot(a)
+  if hs >= 0 { return hs }
+  if headerUnkeyed(identDeclOf(ac.callFn)) { return -1 }
   const t = userFnCallTarget(ac, cf, ibFnIx)
   return if t >= 0 && t < fnStmts.length { t } else { -1 }
 }
@@ -19088,7 +19127,18 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
         repNodeOfTy(exprTyOf(n.binRight)),
       )
     ) {
-      return unionValEq(b, n, ix, rep)
+      return heldValEq(b, n, ix, rep)
+    }
+    // Two records whose pair `$eq` claims, each operand read at the row its rep reads back at.
+    if (
+      (n.binOp == "==" || n.binOp == "!=")
+      && n.binIdent == 0
+      && recValEqAt(n.binLeft)
+      && recValEqAt(n.binRight)
+      && eqRepRecClaimed(exprRepOf(n.binLeft), exprRepOf(n.binRight))
+    ) {
+      const rv = recValEq(b, n, ix, rep)
+      if rv != null { return rv }
     }
     // A union box against a concrete operand is legacy's union compare, by legacy's own route.
     if (
