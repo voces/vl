@@ -1469,12 +1469,12 @@ print(f(1)) // prints 2
 > Why: A union value holds one function, so choosing among several members it fits would be
 > arbitrary. Refusing every open spelling alike is the safe choice and can be opened later on
 > request; a lambda's body cannot select, since checking it at each member would make the choice
-> depend on which members its body happens to type at.
+> depend on which members its body happens to type at. A function value carries no tag, so a join
+> is one signature; an annotated union of function types keeps its members and tests them.
 
 > Status: a lambda in a record field or a list element takes the first member it fits (D18657),
-> and an annotated lambda is seeded from the first member of its arity, so the last example is
-> refused with its members swapped (D18658). A function value carries no tag, so a join is one signature; an annotated union of
-> function types keeps its members and tests them.
+> and an annotated lambda is seeded from the first member of its arity, so `(x: i32) => x + 1` is
+> refused with its members swapped (D18658).
 
 <a id="t8-4"></a>**T8.4** `==` is not defined on functions. It is refused exactly when both operands can hold a
 function in the same position: the values themselves, a union arm, a nullable's inner type, a
