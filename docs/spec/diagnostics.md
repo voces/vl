@@ -126,9 +126,11 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `shadowed-local` | warning | a block-scoped binding hiding one of the same function |
 | `shadowed-function` | warning | a binding hiding a function the same function calls above it |
 | `byte-as-code-point` | warning | a string's byte `s[i]` passed where a code point is expected |
-| `dead-coalesce-default` | warning | `x ?? d` where `x` can never be null |
-| `dead-non-null-assertion` | warning | `x!` where `x` can never be null ([expressions.md §E8.8](expressions.md#e8-8)) |
-| `dead-null-test` | warning | `x == null` or `x != null` where `x`'s type, declared or narrowed, cannot hold `null`; the compare answers its constant |
+| `dead-coalesce-default` | warning | `x ?? d` where `x` cannot hold `null`; the default is never used |
+| `dead-coalesce-left` | warning | `x ?? d` where `x` is only `null`; the result is always `d` |
+| `dead-optional-chain` | warning | `x?.f` or `x?.f(…)` where `x` is only `null`; the expression is always `null` |
+| `dead-non-null-assertion` | warning | `x!` where `x` cannot hold `null` ([expressions.md §E8.8](expressions.md#e8-8)) |
+| `dead-null-test` | warning | `x == null` or `x != null` where `x` cannot hold `null`; the compare answers its constant |
 | `prefer-const` | info | a `let` never reassigned |
 | `prefer-interpolation` | info | a string built with `+` from three or more pieces that are string literals |
 | `map-has-guard-reread` | info | a `has` test guarding a read of the same key, `m[k]` or `m[k] as!` |
@@ -142,6 +144,27 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 
 > Why: An `is` test that can never match is a warning, not an error, because element types are
 > inferred from writes anywhere, so an error at the test would surface far from its cause.
+
+The null-handling findings (`dead-coalesce-default`, `dead-coalesce-left`, `dead-optional-chain`,
+`dead-non-null-assertion`, `dead-null-test`) read the operand's type where it is read, narrowing
+included, as `dead-test` does. They are not reported at an instance of a generic or un-annotated
+body, where the operand's type comes from its caller ([types.md §T9.5](types.md#t9-5)).
+
+```vl
+function f(n: i32 | null): i32 {
+  if n == null { return 1 }
+  return n ?? 0 // warns: this `??` default is never used
+}
+const x = null
+const y = x ?? 2 // warns: this `??` always takes its default
+print(f(3) + y) // prints 5
+```
+
+> Why: each is dead code, like `dead-test` and `constant-condition`: the operator does nothing
+> at that read, and a reader would assume it does.
+
+> Status: a failed `x != null` test and a write of `null` do not yet narrow `x` to `null`, so
+> `dead-coalesce-left` and `dead-optional-chain` are silent there (D18722).
 
 The set of findings may grow. A new finding is never an error, so it never refuses a
 program that was legal.
