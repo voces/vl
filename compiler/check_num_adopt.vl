@@ -38,6 +38,7 @@ import {
   isF32AdoptingLitExpr,
   litTreeOps,
   litTreeWideTy,
+  numJoinPrim,
   numLitDstTy,
   numLitOwnTy,
   numUnionMembersOf,
@@ -54,12 +55,14 @@ import {
   nonNullTy,
   primNameOf,
   sameNumeric,
+  tyHasTyVar,
   tyHoldsNonI32Num,
 } from "./tyquery"
 import {
   T,
   TY_BOOL,
   TY_F64,
+  TY_I32,
   TY_I64,
   TyArray,
   TyLit,
@@ -67,6 +70,7 @@ import {
   TyObj,
   TyPrim,
   TyUnion,
+  TyVar,
   objFieldType,
   tyAt,
   tyElemOf,
@@ -648,6 +652,7 @@ export function numAdoptReset() { return litTreeTy = sparseNew(-1) }
 // non-quiet re-validation of a generic template (whose literals every instance shares), stamp nothing.
 export function numLitAdoptDst(ix: i32, dstTy: i32): i32 {
   if !stampsStand() || litPinN.length > 0 { return -1 }
+  if numLitHoleNote(ix, dstTy, "dst") { return -1 }
   const t = numLitDstTy(ix, dstTy)
   if t < 0 { return -1 }
   return numLitRetype(ix, t)
@@ -685,11 +690,7 @@ function numLitTailsAt(ix: i32, prim: i32, cast: boolean) {
   const spine: i32[] = []
   const leaves: i32[] = []
   valueTailSplit(lix, spine, leaves)
-  for lf in leaves {
-    let lt = numLitDstTy(lf, prim)
-    if lt < 0 && cast { lt = radixLitCastFloatTy(lf, prim) }
-    if lt < 0 { return }
-  }
+  if !numLitLeavesFit(leaves, prim, cast) { return }
   if !stampsStand() || litPinN.length > 0 { return }
   for lf in leaves {
     if cast { numLitAdoptCastDst(lf, prim) } else { numLitAdoptDst(lf, prim) }
@@ -702,15 +703,119 @@ function numLitTailsAt(ix: i32, prim: i32, cast: boolean) {
 
 // Types the parens and negations from `ix` down to its literal as `t`. Answers `t`.
 function numLitRetype(ix: i32, t: i32): i32 {
-  adoptTyNote(ix, t)
-  const e = nodeAt(ix)
-  if e is Paren { return numLitRetype(e.parInner, t) }
-  if e is Unary { return numLitRetype(e.unArg, t) }
-  return numLitRetypeLeaf(t)
+  for n in numLitChain(ix) { adoptTyNote(n, t) }
+  return t
 }
 
-// The literal itself, the one other node `numLitDstTy` admits, ends the walk.
-function numLitRetypeLeaf(t: i32): i32 { return t }
+// The parens and negations from `ix` down to its literal, which ends the walk: the one other node
+// `numLitDstTy` admits.
+function numLitChain(ix: i32): i32[] {
+  const out: i32[] = []
+  let at = ix
+  while at >= 0 && at < P.nodes.length {
+    out.push(at)
+    const e = nodeAt(at)
+    if e is Paren { at = e.parInner }
+    else if e is Unary { at = e.unArg }
+    else { at = -1 }
+  }
+  return out
+}
+
+// Whether every tail literal of a join holds its value at `prim` (`cast`: as a cast reads it).
+function numLitLeavesFit(leaves: i32[], prim: i32, cast: boolean): boolean {
+  for lf in leaves {
+    let lt = numLitDstTy(lf, prim)
+    if lt < 0 && cast { lt = radixLitCastFloatTy(lf, prim) }
+    if lt < 0 { return false }
+  }
+  return true
+}
+
+// The type every node of literal operand `root` takes at primitive `prim`: a lone literal's
+// `numLitDstTy`, a join's `prim` where each tail holds it; -1 where the operand keeps its own.
+function numLitTailsTy(root: i32, prim: i32): i32 {
+  const lix = valueJoinAt(root)
+  if lix < 0 { return numLitDstTy(root, prim) }
+  const spine: i32[] = []
+  const leaves: i32[] = []
+  valueTailSplit(lix, spine, leaves)
+  return if numLitLeavesFit(leaves, prim, false) { prim } else { -1 }
+}
+
+// The primitive a literal operand adopts beside peer type `peer`: its numeric join, unless that
+// is the `i32` the literal already has; -1 for none.
+function numLitPeerPrim(peer: i32): i32 {
+  const p = numJoinPrim(peer)
+  return if p >= 0 && p != TY_I32 { p } else { -1 }
+}
+
+// A literal operand `ix` (a literal, or a value join of literals) beside peer `peer` takes the
+// peer's width; beside a hole of its function (`holeInScope`) it holds the width the pin decides.
+export function numLitAdoptPeer(ix: i32, peer: i32, holeInScope: boolean) {
+  const p = numLitPeerPrim(peer)
+  if p >= 0 { numLitAdoptTails(ix, p) }
+  else if holeInScope { numLitHoleNote(ix, peer, "op") }
+  return 0
+}
+
+// The width literal operand `root` takes at pin `pin` under `rule` (`op` beside a peer, `dst` at
+// a destination): the rule the concrete adoption applies there; -1 where it keeps its own.
+export function numLitWidthAtPin(rule: string, root: i32, pin: i32): i32 {
+  if rule == "op" {
+    const p = numLitPeerPrim(pin)
+    return if p < 0 { -1 } else { numLitTailsTy(root, p) }
+  }
+  return numLitDstTy(root, pin)
+}
+
+// The checker core's slot (`checkerForceFn`'s kinds 6 and 7, which mint the hole), installed by
+// `checkProgramPass`: the derived-hole tables sit above this module.
+function numLitHoleMintNone(_k: i32, _a: i32, _b: i32, _c: i32): i32 {
+  return -1
+}
+export let numLitHoleMintFn: (k: i32, a: i32, b: i32, c: i32) => i32 = numLitHoleMintNone
+
+// Types each node literal operand `root` would adopt at hole `hole` as a derived hole of it
+// (`HD_LITW`), which a pin answers by `numLitWidthAtPin`: the template's column then substitutes
+// to the width each instance takes. Only the program's own check writes; answers whether it did.
+function numLitHoleNote(root: i32, hole: i32, rule: string): boolean {
+  if inferQuiet || root < 0 || hole < 0 || hole >= T.tys.length { return false }
+  if !(tyAt(hole) is TyVar) || !stampsStand() || litPinN.length > 0 {
+    return false
+  }
+  const nodes: i32[] = []
+  const lix = valueJoinAt(root)
+  if lix < 0 {
+    if numLitOwnTy(root) < 0 { return false }
+    for n in numLitChain(root) { nodes.push(n) }
+  } else {
+    const spine: i32[] = []
+    const leaves: i32[] = []
+    valueTailSplit(lix, spine, leaves)
+    for lf in leaves {
+      if numLitOwnTy(lf) < 0 { return false }
+      for n in numLitChain(lf) { nodes.push(n) }
+    }
+    for sp in spine { nodes.push(sp) }
+  }
+  for n in nodes {
+    const pre = if n < nodeTyIx.length { nodeTyIx[n] } else { -1 }
+    if pre < 0 || tyHasTyVar(pre) { return false }
+  }
+  for n in nodes {
+    const h = numLitHoleMintFn(
+      if rule == "op" { 6 } else { 7 },
+      nodeTyIx[n],
+      root,
+      hole,
+    )
+    if h < 0 { return false }
+    nodeTySet(n, h)
+  }
+  if lix >= 0 { tailParensSync(root) }
+  return true
+}
 
 // A literal a join widened past its own type (`-1` beside `3000000000`), delivered on its own
 // into a numeric destination it fits, takes that destination instead. Answers whether it did.
