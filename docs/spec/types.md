@@ -1031,14 +1031,22 @@ function n(p: P | i32): string { return p?.name ?? "none" } // refused: member a
 `x?.f` is `null` whenever `x` is `null`, also when `x`'s type is only `null`: a binding of
 `null`, or a hole or type parameter handed `null`. Outside a generic body this draws an `info`
 note that the expression is always
-`null`. The door is one-way: refusing it would refuse `g(null)` below.
+`null`. The door is one-way: refusing it would refuse `n(null)` below.
 
 ```vl
 type P = { n: i32 }
+function first(xs: P[]): P | null {
+  return if xs.length > 0 { xs[0] } else { null }
+}
+function n<T>(v: T) { return v?.n ?? 0 }
+print(n(first([{ n: 4 }]))) // prints 4
+print(n(first([]))) // prints 0
+print(n(null)) // prints 0
+```
+
+```vl
 const x = null
 print(x?.n ?? 3) // prints 3
-function g<T>(v: T) { return v?.n ?? 0 }
-print(g(null)) // prints 0
 ```
 
 > Why: `?.` exists to absorb `null`, and generic code written for `R | null` must compose when
