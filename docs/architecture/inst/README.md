@@ -72,7 +72,9 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
   for declared generics and INST I3 for hole functions.
 - Legacy: which instance a column read answers depends on a frame its caller set in global state
   (`compiler/check_node_tys.vl:nodeTyInstEnter`); removed by INST I1. While it exists, a header
-  reads a callee's parameters in that callee's frame (`compiler/ir_build.vl:calleeParamTy`), but
+  reads a callee's parameters in that callee's frame only where the callee is keyed apart from
+  the header (`compiler/inst_ty.vl:instKeyedApart`); a callee under the header's key, such as a
+  lambda in its template, reads at the header's frame, where the nodes they share are recorded. And
   other reads of another slot's node from a header still follow the header's frame: the callee's
   result (`resultTy`), a closure instance's rep (`instanceClosureRep`), a captured call
   (`capturedCallRhs`) and a thunk's parameters (`paramFrameTy`). `compiler/emit_capture_frames.vl:scopeTyAt`
