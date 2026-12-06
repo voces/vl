@@ -448,3 +448,38 @@ Two holds belong to no step yet. The lexer's intern table is read by `lexInternR
 clears it in place when the CLI re-tokenizes a sibling file after the compile; a reset that
 rebinds the table instead of clearing it in place would not read it. `renderGlobalEntries` reaches
 the checker's held-record rows through a global cell's layout (`letCellSlot`).
+
+## 13. The first closure switches on whole-program closure passes
+
+Reported by the coordinator: one capturing lambda passed to `map` in `compiler/emit_mono.vl`
+raises the L2 self-compile's fuel by about 3% while the generated code stays the same. Reproduced on
+`067a723b22` by compiling a copy of the tree with `monoPinCall`'s argument loop written as
+`n.callArgs.map((a) => monoPinBinOps(a, pNames, pTys))`, the same seed compiling both:
+
+| tree | fuel |
+| --- | ---: |
+| as is | 130,423,823,660 |
+| one capturing lambda (`emit_mono.vl`) | 134,373,817,694 (+3.95G, +3.03%) |
+| and a second one (`emit_ty_seal.vl`, `canonObj`) | 134,418,806,241 (+0.045G more) |
+
+So the cost is not per lambda: the first one switches on passes that the compiler, which today
+passes no capturing lambda to a callback, never runs. Fuel-weighted guest profiles of the first two
+trees (`--names` seed; the sample weights sum to each run's fuel exactly), the rise by pass:
+
+| pass | before (G) | after (G) | rise (G) |
+| --- | ---: | ---: | ---: |
+| `monomorphize` (`monoProgTopOf` 0.42, `monoPruneTemplates` 0.36, `monoPinLamAtDelivery` 0.32, `fnStmtsPosOf` 0.21, `fnTagValueArms` 0.18, self 0.20) | 0.17 | 2.71 | 2.54 |
+| `capCacheBuild` (capture analysis) | 0.001 | 0.54 | 0.54 |
+| `collectArrNewFrames` | 1.09 | 1.44 | 0.35 |
+| `cloLiftScan` | 0.001 | 0.24 | 0.24 |
+| `cloSigTwinsBuild` | 0 | 0.16 | 0.16 |
+| `collectCloSigs` | 0.60 | 0.73 | 0.13 |
+
+Each is a whole-program pass gated on "the program has a closure" or "the program has an
+instance", so its cost scales with the program once one closure exists, not with the closures it
+serves: a fixed price of about 3% of the self-compile that every program with a lambda pays, and
+that the compiler pays the day it holds one. Ranked beside §10: the ceiling is the same order as
+`phase-life`'s CPU ceiling (about 3% of fuel, against about 4.5% of CPU), its reach is every program
+with a closure, and its mechanism is demand: a closure or instance pass walks the closures and
+instances it serves, reached from the sites that need them, instead of the program. The passes
+are the monomorphizer's (the `inst` mechanism) and the function-storage ones (`fnrep`).
