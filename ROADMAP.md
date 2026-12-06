@@ -209,6 +209,8 @@ Each consumer keeps its own list. Re-run an ask before scheduling it.
   - `vl test` has no per-test time (an opt-in `--durations`).
 - **diderven** (chief user): `~/diderven/docs/vl-issues.md`. DV-1000 is B-range.
 - **eardstap:** `~/eardstap/docs/vl-issues.md`. **heregeat:** `~/heregeat/docs/vl-issues.md`.
+- **irrbahn:** a VL server inside a JS host. Its asks are issues: #11301 (compression, in progress
+  as `std:deflate`). It is the consumer that admits `std:deflate` under std-design.md clause (c).
 - **emoji-sheep-tag:** it has no doc of its own; its feedback is in
   [Track B](docs/roadmap/track-b-codegen.md).
 
