@@ -1184,6 +1184,6 @@ how far to push it over non-literal expressions is a tuning question.
 - Unicode: UAX #29 (grapheme cluster boundaries), UAX #15 (normalization).
 - WebAssembly: the GC proposal (packed `i8` array storage, `array.get_u`/`array.copy`);
   the SIMD proposal (`v128` over linear memory); the `wasm:js-string` builtins.
-- In-repo: `docs/guide/collections-design.md`, `docs/internals/memory-gc-design.md`
+- In-repo: `docs/internals/collections-design.md`, `docs/internals/memory-gc-design.md`
   (§2.2 word-at-a-time, §4.4 allocation), `docs/internals/modules-design.md`,
   `ROADMAP.md` B7 / B-mem / H-M2, [spec T1.7](../spec/types.md#t1-7).

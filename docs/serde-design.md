@@ -865,7 +865,7 @@ the cycle seen-set entirely, decided at compile time (§Cycles).
   round trip is exact even where today's print path is not (fact 6). (Whether *computed*
   NaNs should be canonicalized at encode for cross-run determinism is OQ-3.)
 - `string`: u32 byte length + UTF-8 bytes. VL strings *are* UTF-8 views
-  (`docs/guide/strings-design.md`), so encode is one bulk copy — zero transcode.
+  (`docs/internals/strings-design.md`), so encode is one bulk copy — zero transcode.
 - `T[]` and `u8[]`: u32 count + elements / raw bytes.
 - Structs: fields **positional, in sorted-name order** — well-defined across spellings
   because the emitter already sorts fields by name per shape (fact 3). No field names on
@@ -2802,7 +2802,7 @@ shape-generic rejection (`function getR<T>(x: T): f64 { return x.r }`), the recu
 
 Not run, sourced from docs or knowledge and marked as such in the text: the union rep
 encodings and field-name sorting (`docs/guide/unions.md`), string internals
-(`docs/guide/strings-design.md`), the concurrency ruling
+(`docs/internals/strings-design.md`), the concurrency ruling
 (`docs/internals/concurrency-design.md`), the `flat`/sub-byte rulings (`ROADMAP.md`),
 webcraft's snapshot placement (`docs/webcraft-requirements.md`), the canon
 spelling-dependence finding (B229, `docs/internals/destringify-types-program.md`), the

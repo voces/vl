@@ -8,7 +8,7 @@
 > (`as` propagates · `as?` coalesces to null · `as!` traps, §Trio) — but the
 > implementation is **sequenced** behind the Phase-2 rep rewrite (§Sequencing);
 > the spec rule lands with implementation, not before — the spirit of
-> `docs/guide/collections-design.md` and `docs/internals/modules-design.md`.
+> `docs/internals/collections-design.md` and `docs/internals/modules-design.md`.
 > Examples and a cross-language survey are below (§Examples, §Survey); the
 > owner's rulings are collected at the end (§Open).
 
@@ -34,7 +34,7 @@ exists, and what small sugar (the `as` trio, §Trio) to add later.
 ## Principles
 
 The foundation is **errors as values via unions**, already stated twice in
-`docs/guide/collections-design.md` (~:115–124, ~:1129–1142) as the owner's
+`docs/internals/collections-design.md` (~:115–124, ~:1129–1142) as the owner's
 favored direction and drawn along the _normal-state vs programmer-error_ line:
 
 1. **Expected absence → `T | null`.** A lookup that legitimately misses. Map

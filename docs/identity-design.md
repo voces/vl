@@ -101,7 +101,7 @@ Other measured ground truth **(RUN)**:
 * A struct-keyed map is refused at the checker: `A P-keyed Map isn't supported yet —
   `Map`/`Set` keys must be `string` or `i32``. Keying by anything but a string or an i32 is
   NEW ground either way this proposal goes.
-* `Set<T>` is designed and unbuilt (`docs/guide/collections-design.md` C2.2), and the design
+* `Set<T>` is designed and unbuilt (`docs/internals/collections-design.md` C2.2), and the design
   already says its membership is keyed by **element value**.
 * `==` between two VALUES of a scalar-carrying union refuses at emit: `type U = i32 | string`,
   `const a: U = 1; const b: U = 1; a == b` → `vl check` rc 0, then `emitProgram: union `==`

@@ -12,7 +12,7 @@ built-in methods are **storage operations only**. Everything VL can write itself
 and needs an explicit import. Auto-import, and method lookup into a type's std module, were
 declined: the owner prefers explicit imports. A prelude is an auto-import, so A′ also bears on
 the "configurable prelude" (`docs/internals/modules-design.md` §2, "No *default* prelude, but
-a *configurable* one", about line 319), which `docs/guide/strings-design.md` OQ-3 named as the
+a *configurable* one", about line 319), which `docs/internals/strings-design.md` OQ-3 named as the
 ergonomic follow-on for the string methods. Recording that supersession is owner question
 O7. The split today is historical: `.map`, `.filter`, `.slice` and `.push`
 were built in at #258, before generics, and `std:array` (#536) never absorbed them. Strings

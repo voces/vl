@@ -196,7 +196,7 @@ Genuine decisions, none of them urgent. Several will be forced by a later slice 
 ### strings-build-and-interpolation-surface
 
 **OQ-1 — the string-building surface: builder type, interpolation syntax, `std:fmt`, or which mix**  
-`docs/guide/strings-design.md:915 (section "## Open questions for the owner" :875)`
+`docs/internals/strings-design.md:915 (section "## Open questions for the owner" :875)`
 
 **UPDATE 2026-08 — two premises of this filing are now FALSE, measured.** (1) **The perf trap is NOT closed.** B7b's string-accumulation fusion shipped in `compiler/toWasm.ts` (PR #168) and was deleted with the TS core (PR #466); it was never ported, and `grep -rn "accumulat" compiler/*.vl` finds no recognizer. `s = s + "abcdefgh"` in a loop measures 313 / 1502 / 7614 ms at 20k / 40k / 80k appends — quintupling per doubling, i.e. quadratic. The `tests/cases/strings/accum-*.vl` fixtures still pass because they assert only the RESULT, which per-append concat also produces; they are blind to the cost class they were written to pin. So the "builder type for the accumulations fusion cannot prove" sub-question is now "a builder type, or re-port the fusion, for accumulations generally" — and it is the one part of this entry that is urgent rather than ergonomic. (2) **`trim`/`replace` now have a home.** `std:str` ships them (with `split`/`join`/`repeat` moved into it and re-exported from `std:fmt`, so there is one implementation), which settles 5 of 5 method placements at the `std` tier; what remains of that sub-question is only OQ-3's core-vs-`std` line. The remaining live halves of this entry are the builder type, interpolation, and `format(...)`.
 
@@ -214,14 +214,14 @@ Genuine decisions, none of them urgent. Several will be forced by a later slice 
 
 <details><summary>verification</summary>
 
-Open, and the filing's own OBE caveats check out. docs/guide/strings-design.md:915-937 carries the question with recommendations and no ruling. `grep -rn "StringBuilder\|interpolation"` over ROADMAP.md, CHANGELOG.md and the decision log → exactly one hit, in the decision log — 'A builder type + interpolation sugar remain OQ-A's open ergonomic halves. (B7b)' — which re-states the question as open rather than answering it. Perf half DONE, verified: the decision log records B7b, and `ls tests/cases/strings/ | grep accum` → 8 fixtures (accum-basic, accum-empty, accum-adv-reads-s, accum-adv-reset, accum-adv-other-read, accum-seed-chain, accum-serializer, accum-tostring). Method placement verified at the exact cited lines: `grep -n "export function" std/fmt.vl` → toStr:46, repeat:59, padLeft:72, join:86, split:101 — so split/join/repeat ARE placed; `grep -rn "trim\|replace" std/*.vl` → no trim/replace anywhere, and `slice`/`indexOf` are core builtins per the decision log. There is no `format(...)` in std/fmt.vl.
+Open, and the filing's own OBE caveats check out. docs/internals/strings-design.md:915-937 carries the question with recommendations and no ruling. `grep -rn "StringBuilder\|interpolation"` over ROADMAP.md, CHANGELOG.md and the decision log → exactly one hit, in the decision log — 'A builder type + interpolation sugar remain OQ-A's open ergonomic halves. (B7b)' — which re-states the question as open rather than answering it. Perf half DONE, verified: the decision log records B7b, and `ls tests/cases/strings/ | grep accum` → 8 fixtures (accum-basic, accum-empty, accum-adv-reads-s, accum-adv-reset, accum-adv-other-read, accum-seed-chain, accum-serializer, accum-tostring). Method placement verified at the exact cited lines: `grep -n "export function" std/fmt.vl` → toStr:46, repeat:59, padLeft:72, join:86, split:101 — so split/join/repeat ARE placed; `grep -rn "trim\|replace" std/*.vl` → no trim/replace anywhere, and `slice`/`indexOf` are core builtins per the decision log. There is no `format(...)` in std/fmt.vl.
 
 </details>
 
 ### strings-char-type
 
 **Strings OQ-B — is the `s[i]`-is-an-i32 papercut worth a dedicated `char` type?**  
-`/workspace/docs/guide/strings-design.md:941 (the decision sentence at :952)`
+`/workspace/docs/internals/strings-design.md:941 (the decision sentence at :952)`
 
 **The question.** Restated with the option costs corrected: the filing calls (b) "additive sugar and reversible", and it is not. There is no range/slice-index syntax in VL at all — `grep -rn 'RangeExpr|DotDot|\"\\.\\.\"' compiler/*.vl` finds only path-segment handling in driver.vl:1745 — so `s[0..1]` mints a new expression form, i.e. (b) is a GRAMMAR change just as (c) is a type change, and only (a) is free. And (a) is not merely "keep i32": the string→one-char route already exists as `s.slice(0,1)` ([spec T1.7](../spec/types.md#t1-7), typecheck.vl:12211), so the accurate question is whether the papercut justifies new SYNTAX (b) or a new PRIMITIVE (c) when a method spelling already covers it.
 
@@ -257,7 +257,7 @@ The premise holds in today's tree and no ruling exists. `sed -n '1,30p' tests/ca
 **Three `std:str` semantics the byte-indexed-UTF-8 migration cannot decide for itself — padding width, the empty-needle boundary, and trim's whitespace set**
 `docs/internals/str-byte-semantics.md` §R1/§R2/§R3 (the full audit; per-function table at §Table)
 
-**The question.** `docs/guide/strings-design.md` §API is DECIDED — `s[i]` becomes a byte, `.length` a byte count, `slice` byte offsets. An audit of all 15 `std/str.vl` exports against that target classifies 7 unchanged, 0 improved, 5 broken-as-shipped (repaired in the same PR, byte-identically on today's build) and **3 needing an owner ruling**:
+**The question.** `docs/internals/strings-design.md` §API is DECIDED — `s[i]` becomes a byte, `.length` a byte count, `slice` byte offsets. An audit of all 15 `std/str.vl` exports against that target classifies 7 unchanged, 0 improved, 5 broken-as-shipped (repaired in the same PR, byte-identically on today's build) and **3 needing an owner ruling**:
 
 - **R1 — `padStart`/`padEnd`'s `len`: bytes or code points?** `"héllo".padStart(8, " ")` prepends 3 spaces today and 2 after. `len` is the module's only WIDTH rather than an offset, so unlike every other number in the file it has no matching `slice` to cancel against and the unit is observable. **This one has a deadline**: unruled, the swap changes what a shipped function means, silently.
 - **R2 — what is a "boundary" for an EMPTY needle in `split`/`replaceAll`?** Byte boundaries or character boundaries. The byte reading makes `"é".split("")` two half-characters and `"é".replaceAll("", "-")` an invalid string. Already resolved CONSERVATIVELY in code (the loops iterate rather than index, so today's answer survives); reverting is two lines.
@@ -277,7 +277,7 @@ The premise holds in today's tree and no ruling exists. `sed -n '1,30p' tests/ca
 
 <details><summary>verification</summary>
 
-Open, and the underlying rep decision is real rather than aspirational. `docs/guide/strings-design.md` §API/§Storage are marked DECIDED with Step 2 in the migration list; `docs/internals/str-byte-semantics.md` is the audit filing these three and carries the per-function table, the differential property check (73,800 exhaustive + 200,000 randomized two-domain trials, zero disagreements) and the survey measurements. No ruling exists elsewhere: `grep -n "padStart\|padEnd"` over ROADMAP.md and the decision log finds no unit ruling, and OQ-3 in strings-design.md (RESOLVED — the 15 names stay in `std:str`) explicitly defers this, noting *"`padStart(s, 3)` must decide bytes-or-characters, and that ruling wants to be cheap."* Importer census re-derived: `grep -rl 'std:str' --include='*.vl' .` → `std/fmt.vl`, `std/str.vl`, and eight `tests/cases/std/str-*.vl` files, nothing else.
+Open, and the underlying rep decision is real rather than aspirational. `docs/internals/strings-design.md` §API/§Storage are marked DECIDED with Step 2 in the migration list; `docs/internals/str-byte-semantics.md` is the audit filing these three and carries the per-function table, the differential property check (73,800 exhaustive + 200,000 randomized two-domain trials, zero disagreements) and the survey measurements. No ruling exists elsewhere: `grep -n "padStart\|padEnd"` over ROADMAP.md and the decision log finds no unit ruling, and OQ-3 in strings-design.md (RESOLVED — the 15 names stay in `std:str`) explicitly defers this, noting *"`padStart(s, 3)` must decide bytes-or-characters, and that ruling wants to be cheap."* Importer census re-derived: `grep -rl 'std:str' --include='*.vl' .` → `std/fmt.vl`, `std/str.vl`, and eight `tests/cases/std/str-*.vl` files, nothing else.
 
 </details>
 
@@ -288,7 +288,7 @@ Full entry: [open-rulings.md at `0136e6f99b47`, line 322](https://github.com/voc
 ### collections-list-array-naming
 
 **Collection type NAMES (`List`/`Array`) and whether a representation-forcing annotation exists**  
-`/workspace/docs/guide/collections-design.md:1112,1118-1120 (also /workspace/ROADMAP.md:952-953)`
+`/workspace/docs/internals/collections-design.md:1112,1118-1120 (also /workspace/ROADMAP.md:952-953)`
 
 **The question.** Accurate as filed. Worth noting the surrounding decision is already made and recorded, which narrows this: §OQ.1's main question ("`[...]` is the collection literal and `T[]` the type") is marked "**DECIDED this review (no longer open)**" — so this is a genuinely residual sub-point, not an open surface design.
 
@@ -311,7 +311,7 @@ Genuinely unruled and the cost of option (b) is verifiable: `type List = { a: i3
 ### collections-value-vs-reference
 
 **Value vs reference semantics, language-wide (reference everywhere vs uniform COW)**  
-`/workspace/docs/guide/collections-design.md:1121-1128 (also /workspace/ROADMAP.md:954)`
+`/workspace/docs/internals/collections-design.md:1121-1128 (also /workspace/ROADMAP.md:954)`
 
 **The question.** Accurate as filed. The one thing worth sharpening: this is not really pending in the sense the others are — it is a committed v1 default (reference) with a documented alternative, not an unmade choice blocking work. The decision the owner would actually be making is whether to ever REOPEN it, and the doc's own framing ("decided once language-wide", "do not bolt COW onto `List` alone") already says the answer must be all-or-nothing.
 
@@ -953,7 +953,7 @@ Kept so the same 22 are not re-swept. `ALREADY-RULED` = the answer exists elsewh
 |---|---|---|
 | `strings-core-vs-std-line` | **STALE-PREMISE** | The doc's load-bearing claim — `split` "a very common operation with no home yet" (strings-design.md:938-941) — is false. `grep -rn "function split\|function join\|function repeat" std/*.vl` → `std/fmt.vl:101 export function split(s |
 | `std-OD1-release-packaging` | **SUPERSEDED** | Option (a) — a `std/` copied beside the binary — shipped and then FAILED in the field: it is how a released `vl` paired a master seed with a checkout 37 commits behind, silently (D1573). The ruling now is that std is BAKED IN and the sibling directory is ignored: [spec STD2.2](../spec/std.md#std2-2), `docs/internals/cli-design.md` §"Where a `vl` binary finds std and its seed" |
-| `param-skip-syntax` | **STALE-PREMISE** | Two load-bearing premises of the doc are measurably false at b232a357. (1) `docs/guide/lambda-param-skip-design.md:8` — "Status: **design only, not yet buildable**" — and :20-22 "Self-host lambdas / closures + HOFs don't exist yet |
+| `param-skip-syntax` | **STALE-PREMISE** | Two load-bearing premises of the doc are measurably false at b232a357. (1) `docs/internals/lambda-param-skip-design.md:8` — "Status: **design only, not yet buildable**" — and :20-22 "Self-host lambdas / closures + HOFs don't exist yet |
 | `collections-map-filter-return-type` | **STALE-PREMISE** | The surface answer already ships. Verified at b232a357: `const ys = xs.map((x: i32) => x * 2); ys.push(99); print(ys.length); print(ys[3])` → `4` then `99`, rc 0; and `const ys = xs.filter((x: i32) => x > 2); ys.push(99); print(ys |
 | `J2-js-side-test-runner` | **NOT-AN-OWNER-CALL** | The doc self-gates on a precondition that is measurably unmet, so nothing is decidable today either way: `docs/internals/deno-deprecation.md:79` — "Pick once `vl test` has absorbed the behavioral corpus and the residual TS test co |
 | `J3-scripts-vl-vs-node` | **NOT-AN-OWNER-CALL** | (Since ported to `scripts/gen-std.vl`, 2026-12-03.) Population verified: `ls scripts/*.ts` → exactly one file, `scripts/gen-std.ts` — the doc's "down to ONE file" is accurate. Option (a)'s blocker is real and verified: VL has no file I/O or host ABI for scripts — `grep -rn "readFil |
@@ -961,7 +961,7 @@ Kept so the same 22 are not re-swept. `ALREADY-RULED` = the answer exists elsewh
 | `N31-formatter-wrap-architecture` | **STALE-PREMISE** | Two of the three pieces of evidence the filing cites as "New evidence for the pile" fail to reproduce at b232a357, and the parking condition names something that does not exist. (1) "`fmt --check` on wasmEmit.vl OOMs a ~3 GB null- |
 | `O8-dead-string-intrinsic-declarations` | **SHIPPED** | (1) `grep -n 'declare("__store_string__"\\|declare("__log_string__"' compiler/typecheck.vl` → 2388, 2389: both still declared. (2) `sed -n '2555,2584p' compiler/typecheck.vl` → `nameIsUnimplementedIntrinsic` names exactly these two |
 | `O9-memory-min-pages-and-max` | **ALREADY-RULED** | (1) The ruling is further down the SAME file — `grep -n 'O9' docs/internals/buffer-design.md` → 562 (the filing) and 913: "Not needed: any host change for the export itself, and any change to the memory section's `min 1` (O9's pro |
-| `O-p12-utf8-string-rep` | **ALREADY-RULED** | (1) `sed -n '258,262p' docs/guide/strings-design.md` -> '### Storage: UTF-8 (`array i8`) — DECIDED direction / **Decision.** A VL string is stored as a packed WasmGC **`array i8` of UTF-8 bytes**, replacing the `array i32` of code |
+| `O-p12-utf8-string-rep` | **ALREADY-RULED** | (1) `sed -n '258,262p' docs/internals/strings-design.md` -> '### Storage: UTF-8 (`array i8`) — DECIDED direction / **Decision.** A VL string is stored as a packed WasmGC **`array i8` of UTF-8 bytes**, replacing the `array i32` of code |
 | `O-p13-linear-memory-scalar-arrays` | **ALREADY-RULED** | (1) The disposition is already stated in the SAME file, below the item row the filing cites: `sed -n '810,815p' docs/internals/perf-landscape.md` -> '### Not ours — track, do not chase inside `compiler/**` ... Until it lands, **~3 |
 | `O-union-box-per-rep-phase3` | **NOT-AN-OWNER-CALL** | (1) Not shipped, as filed: `grep -rc uBoxIdx compiler/*.vl` -> wasmEmit.vl 65, emit_bytes.vl 10, emit_state.vl 10, ... — one module-wide box. (2) But the doc's own gate on it is a MEASUREMENT, and it has not been taken: unboxed-un |
 | `litunion-ref-i31` | **ALREADY-RULED** | The filing's premise verifies: `grep -rn "i31" compiler/ > /tmp/i31.txt; echo rc=$?; wc -l < /tmp/i31.txt` → rc=1, 0 lines — the emitter still has zero i31. But the question was answered elsewhere, one day before this verification |

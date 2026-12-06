@@ -14,7 +14,7 @@
 >
 > **Original status: audit, complete. Three owner rulings open; nothing else in the module
 > is undecided.** This document is what the string representation migration
-> (`docs/guide/strings-design.md` §Storage / §API, "Step 2") implements against
+> (`docs/internals/strings-design.md` §Storage / §API, "Step 2") implements against
 > for `std/str.vl`. It classifies all 15 exports, states the property the search
 > family depends on and reports the test that verified it, records the one defect
 > the audit found in shipped code, and files the three questions the migration
@@ -26,7 +26,7 @@
 
 ## The question
 
-`docs/guide/strings-design.md` decides it: storage becomes UTF-8 `array i8`,
+`docs/internals/strings-design.md` decides it: storage becomes UTF-8 `array i8`,
 `s[i]` becomes a **byte**, `.length` becomes a **byte count**, `slice` takes
 **byte offsets** and returns a **view**, and code points come from `for cp in s`
 / `s.backwards()` / `s.cpAt(i)` / `s.cpLen()`.

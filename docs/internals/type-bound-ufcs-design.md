@@ -250,7 +250,7 @@ re-export of `F32x4` from some aggregator module does not make the aggregator a 
 
 This is a deliberately narrower answer than "extension methods anywhere" (Rust's coherence
 orphan rule, C#'s `this` extension methods) — it grants the privilege *only* to the module that
-already owns the type, never to a third party. `docs/guide/collections-design.md` §C2.8 flags
+already owns the type, never to a third party. `docs/internals/collections-design.md` §C2.8 flags
 almost this exact question for `List`/`Map`/`Set` ("two self-functions named `f` on different
 `self` types is itself something the binding model has to permit... flag, don't decide here")
 and leaves it open; this design is a proposed settlement of it, scoped to the

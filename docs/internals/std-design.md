@@ -15,7 +15,7 @@ surface (D5).
 ## Verified facts (the ground this stands on)
 
 **The two-primitive intrinsic floor is IMPLEMENTED (Slice 0 / B6b's
-"Prerequisite intrinsics" — landed).** `docs/guide/collections-design.md` §LS.2
+"Prerequisite intrinsics" — landed).** `docs/internals/collections-design.md` §LS.2
 derives it: a pure-VL `List` stands on exactly (1) dynamic-length array
 allocation (`__array_new__<T>(length, fill)` / `__array_new_default__<T>(length)`
 → `array.new`/`array.new_default`) and (2) bulk `__array_copy__` →
