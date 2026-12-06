@@ -272,8 +272,7 @@ what these rows guard, so the matrix neither keeps nor drops them. They stand.
 
 | row | guards |
 | --- | --- |
-| `lsp typecheck` | types in `lsp/src/*.ts`, which esbuild strips unchecked |
-| `lsp lint` | lint over `lsp/src/`, which the root `deno lint` config excludes |
+| `tsc` | types in the repo's TypeScript and `lsp/`, which Node and esbuild strip unchecked |
 | `deno lint` | the repo's TypeScript, including the import rules |
 | `no-python` | no tracked `.py` file and no python invocation in a script |
 | `conflict markers` | no merge-conflict marker left in a tracked file |
