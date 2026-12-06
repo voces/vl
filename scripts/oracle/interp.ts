@@ -389,6 +389,30 @@ function builtinMethod(o: Val, name: string): boolean {
   const k = Array.isArray(o) ? "list" : o instanceof VMap ? "map" : o instanceof VSet ? "set" : typeof o === "string" ? "string" : null;
   return k !== null && BUILTIN_METHODS[k].has(name);
 }
+// Whether `decl`'s `self` takes a receiver of `o`'s class (E11.4 step 3's O1 test): an un-annotated
+// `self`, or one typed by a bare type parameter, takes every receiver.
+function selfClassTakes(decl: FnDecl, o: Val): boolean {
+  const p0 = decl.params[0];
+  if (!p0 || p0.name !== "self") return false;
+  if (!p0.ty) return true;
+  const k = Array.isArray(o) ? "list" : o instanceof VMap ? "map" : o instanceof VSet ? "set" : typeof o === "string" ? "string" : null;
+  const cls = (t: Ty): string[] => {
+    switch (t.k) {
+      case "list": return ["list"];
+      case "map": return ["map"];
+      case "union": return t.arms.flatMap(cls);
+      case "lit": return typeof t.v === "string" ? ["string"] : [];
+      case "name":
+        if (t.args.length === 0 && decl.tparams.includes(t.name)) return ["any"];
+        if (t.name === "string") return ["string"];
+        if (t.name === "Set") return ["set"];
+        return [];
+      default: return [];
+    }
+  };
+  const cs = cls(p0.ty);
+  return cs.includes("any") || (k !== null && cs.includes(k));
+}
 // Whether a member, index or call chain holds a `?.` link.
 function optBelow(e: Expr): boolean {
   for (let x: Expr = e;;) {
@@ -547,6 +571,7 @@ function showTy(t: Ty): string {
     case "null": return "null";
     case "inter": return t.arms.map(showTy).join(" & ");
     case "not": return "!" + showTy(t.t);
+    case "typeof": return "typeof " + t.path.join(".");
   }
 }
 
@@ -1232,10 +1257,11 @@ export class Interp {
       if (!m) { m = this.meet(t, env); meetOf.set(t, m); }
       return this.resolve(m, env, seen + 1);
     }
+    if (t.k === "typeof") return this.resolve(this.typeofTy(t.path, env), env, seen + 1);
     if (t.k !== "name") return t;
-    if (BUILTIN_TY.has(t.name)) return t;
-    // A declared `type Set` names the declaration, not the builtin (D3605).
+    // M5.3: a declared `type` shadows a built-in type of its name; a type parameter does not yet (D18678).
     const d = env.lookupTy(t.name);
+    if (BUILTIN_TY.has(t.name) && (!d || d === "param")) return t;
     if (t.name === "Set" && !d) return t;
     if (d === "param") return ANY;
     if (!d) throw new Unsupported("unknown type " + t.name);
@@ -1279,8 +1305,8 @@ export class Interp {
   }
 
   // T3.4: whether the value fits the type. `memo` breaks cycles through recursive types.
-  // `exact` is the `is` test: a record's field set must be the type's (OPEN-QUESTIONS Q2, today's
-  // behaviour and its recommendation (b)); a delivery allows extra fields (T4.6).
+  // `exact` is the `is` test. A record with more fields than the type fits it there too (T3.4, the
+  // owner's OPEN-QUESTIONS Q2 (a)), as a delivery does (T4.6).
   fits(v: Val, t: Ty, env: Env, memo = new Set<unknown>(), exact = false): boolean {
     // A container's walk costs fuel, so a long chain re-checked at each delivery ends in the
     // step budget rather than hanging the run.
@@ -1310,6 +1336,7 @@ export class Interp {
       // `resolve` reduces an intersection, so only a bare negation reaches here.
       case "inter": return t.arms.every((a) => this.fits(v, a, env, memo, exact));
       case "not": return !this.fits(v, t.t, env, memo, exact);
+      case "typeof": return this.fits(v, this.typeofTy(t.path, env), env, memo, exact);
       case "lit":
         if (typeof t.v === "bigint") {
           if (((typeof v === "number" || typeof v === "bigint") && BigInt(v) === t.v) || (v instanceof Lit && v.i === t.v)) return true;
@@ -1354,10 +1381,10 @@ export class Interp {
         if (bt && (this.resolve(bt.t, bt.env) === t || this.canonTy(bt.t, bt.env) === this.canonTy(t, env))) return true;
         if ([...memo].some((m) => (m as unknown[])[0] === v && (m as unknown[])[1] === t)) return true;
         memo.add([v, t]);
-        // T4.6: extra fields are allowed (width subtyping); a nullable field may be absent (T4.4).
-        if (exact && [...v.f.keys()].some((k) => !t.fields.some((f) => f.name === k))) return false;
-        // An `is` asks the exact field set: completion fills an absent nullable field only at a
-        // record literal's delivery to a type naming it, never in a test (field-completion-coercion).
+        // T4.6, T3.4: extra fields are allowed (width subtyping); a nullable field may be absent (T4.4).
+        // Completion fills an absent nullable field only at a record literal's delivery to a type
+        // naming it, never in a test (field-completion-coercion): a test reads an absent field as
+        // filled only on a record that names no field the type lacks.
         const had = exact ? declaredFields.get(v) : undefined;
         // A held record keeps its own numbers, which a delivery converts at each read (`held`).
         const fitsField = (x: Val, ft: Ty): boolean => {
@@ -1365,7 +1392,7 @@ export class Interp {
           if (exact || !held.has(v) || !(typeof x === "number" || typeof x === "bigint" || x instanceof Flt)) return false;
           try { return this.fits(this.convert(x, ft, env), ft, env, memo, exact); } catch { return false; }
         };
-        return t.fields.every((f) => v.f.has(f.name) ? fitsField(v.f.get(f.name)!, f.ty) : (f.opt || ((!had || had.has(f.name)) && this.fits(null, f.ty, env, memo, exact))));
+        return t.fields.every((f) => v.f.has(f.name) ? fitsField(v.f.get(f.name)!, f.ty) : (f.opt || ((had ? had.has(f.name) : !exact || [...v.f.keys()].every((k) => t.fields.some((g) => g.name === k))) && this.fits(null, f.ty, env, memo, exact))));
       }
       case "fn": {
         if (v instanceof Bi) return true;
@@ -1412,6 +1439,26 @@ export class Interp {
     for (const t of d.tparams) { const b = bind?.get(t); if (b) { try { parts.push(`${t}=${this.canonTy(b, env)}`); } catch { parts.push(`${t}=?`); } } }
     for (const p of d.params) if (!p.ty) parts.push(`${p.name}=${this.valTyStr(env.vars.get(p.name)?.v ?? null)}`);
     return { decl: d, callee: `${d.name}@${d.line}`, key: parts.join(";") };
+  }
+  // T11: the binding type `typeof` names: an annotation where the binding has one (T2.5's chosen
+  // width included), a literal `const`'s literal type, a field's declared type, and otherwise
+  // `any`, which delivers the value as it is (the checker has already typed the place).
+  typeofTy(path: string[], env: Env): Ty {
+    const b = env.lookup(path[0]);
+    let t: Ty = ANY;
+    if (b?.ty) t = b.ty;
+    else if (b && b.init && !b.mut && (b.init.k === "str" || b.init.k === "int")) {
+      t = { k: "lit", v: b.init.v };
+    }
+    for (const f of path.slice(1)) {
+      if (t === ANY) return ANY;
+      const r = this.resolve(t, env);
+      if (r.k !== "rec") return ANY;
+      const fd = r.fields.find((x) => x.name === f);
+      if (!fd) return ANY;
+      t = fd.ty;
+    }
+    return t;
   }
   // A value's type as the table spells it: the type it was built or delivered at where it has one.
   valTyStr(v: Val): string {
@@ -1904,6 +1951,38 @@ export class Interp {
     }
     return v instanceof Lit ? litDefault(v) : v;
   }
+  // T3.1: of the list arms `arms` whose element every value of `vs` fits, the one whose element
+  // each has, else the nearest (a lossless widening before a further one, an integer before a
+  // float), a nested list by its elements; null when none fits or the values are not numbers.
+  listArmFor(arms: Extract<Ty, { k: "list" }>[], vs: Val[], env: Env): Extract<Ty, { k: "list" }> | null {
+    const nm = (t: Ty): Ty => { try { return this.resolve(t, env); } catch { return t; } };
+    const kindOf = (v: Val): string | null => v instanceof Lit ? (v.i !== null ? "int" : "float") : numKind(v);
+    const widens = (a: string, b: string) => (a === "i32" && (b === "i64" || b === "f64")) || (a === "f32" && b === "f64");
+    const isInt = (k: string) => k === "i32" || k === "i64";
+    const fitsEl = (v: Val, t: Ty, exact: boolean): boolean => {
+      const r = nm(t);
+      if (Array.isArray(v)) return r.k === "list" && v.every((x) => fitsEl(x, r.el, exact));
+      const k = kindOf(v);
+      if (!k || r.k !== "name") return false;
+      if (k === "int") return !exact && (isInt(r.name) || r.name === "f64" || r.name === "f32");
+      if (k === "float") return !exact && (r.name === "f64" || r.name === "f32");
+      return k === r.name || (!exact && widens(k, r.name));
+    };
+    const nearer = (a: Ty, b: Ty): boolean => {
+      const ra = nm(a), rb = nm(b);
+      if (ra.k === "list" && rb.k === "list") return nearer(ra.el, rb.el);
+      if (ra.k !== "name" || rb.k !== "name" || ra.name === rb.name) return false;
+      if (widens(ra.name, rb.name)) return true;
+      if (widens(rb.name, ra.name)) return false;
+      return isInt(ra.name) && (rb.name === "f64" || rb.name === "f32");
+    };
+    if (vs.length === 0 || vs.some((v) => !Array.isArray(v) && !kindOf(v))) return null;
+    const own = arms.filter((a) => vs.every((v) => fitsEl(v, a.el, true)));
+    if (own.length) return own[0];
+    const fits = arms.filter((a) => vs.every((v) => fitsEl(v, a.el, false)));
+    return fits.find((a) => !fits.some((b) => b !== a && nearer(b.el, a.el))) ?? null;
+  }
+
   convert(v: Val, t: Ty, env: Env, depth = 0): Val {
     if (depth > 40) return v;
     if (v instanceof Rec && t.k === "name" && !brandOf.has(v) && this.nominalTy(t, env)) brandOf.set(v, t.name);
@@ -2911,6 +2990,9 @@ export class Interp {
             out.push(el ? this.convert(v, el, env) : v);
           }
         }
+        // T3.1: at a union with several list arms, the literal lands in the one its elements select.
+        const arm = !el && la.length > 1 ? this.listArmFor(la as Extract<Ty, { k: "list" }>[], out, env) : null;
+        if (arm) for (let i = 0; i < out.length; i++) out[i] = this.convert(out[i], arm.el, env);
         // E15.2: no context, the elements join; a constant takes the join's numeric type.
         const lv = this.settleLits(out, e.items.some((x) => x.k === "spread"));
         if (e.items.length === 0 && Array.isArray(lv)) siteOf.set(lv, e);
@@ -2941,6 +3023,8 @@ export class Interp {
       case "un": {
         const v = this.eval(e.e, env, exp);
         if (e.op === "!") return !this.asBool(v, "operand of !");
+        // E8.8: `x!` is its operand, or traps on `null`.
+        if (e.op === "p!") { if (v === null) throw new Trap("! on null"); return v; }
         if (e.op === "-") {
           if (v instanceof Lit && v.i !== null) { const n = new Lit(-v.i, null, v.radix); n.wideDec = e.e.k === "int" ? !v.radix && (-v.i < BigInt(I32_MIN) || -v.i > BigInt(I32_MAX)) : v.wideDec; n.join = v.join; n.w64 = v.w64 === null ? null : -v.w64; n.trap64 = v.trap64; return n; } // `-2147483648` is an i32 literal (T2.1), the minus folded in
           if (v instanceof Lit) { const n = new Lit(null, -v.f!, false, v.q ? [-v.q[0], v.q[1]] : null); n.join = v.join; return n; }
@@ -3993,9 +4077,9 @@ export class Interp {
       // A `?.` anywhere below short-circuits the whole chain, a call through it included (D16809).
       if (recv === null && (e.f.opt || optBelow(recvE))) return null;
       if (recv instanceof Rec && recv.f.has(name)) return this.callValue(recv.f.get(name)!, e.args, env, e.line);
-      // E11.4: a function in scope whose first parameter is `self`, then the storage operations.
-      // D2476: a receiver whose type has a built-in method of that name calls the built-in.
-      if (builtinMethod(recv, name)) {
+      // E11.6: a `self`-function in scope whose declared class takes the receiver's comes before
+      // the receiver's built-in method of that name (the storage operations).
+      if (builtinMethod(recv, name) && !(env.lookupFns(name) ?? []).some((f) => selfClassTakes(f.decl, recv))) {
         // A pushed generic call delivers at the list's element type (D3539).
         const el = name === "push" && Array.isArray(recv) && e.args.some((a) => a.e.k === "call") ? this.slotTy(null, recv, env) : null;
         if (el && !e.args.some((a) => a.name || a.e.k === "spread")) return this.method(recv, name, e.args.map((a) => this.eval(a.e, env, el)));
@@ -4728,6 +4812,7 @@ function mentions(t: Ty, name: string): boolean {
     case "lit": case "null": return false;
     case "inter": return t.arms.some((a) => mentions(a, name));
     case "not": return mentions(t.t, name);
+    case "typeof": return false;
   }
 }
 

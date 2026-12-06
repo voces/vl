@@ -51,16 +51,16 @@ export function failureOf(src: string, dir: string): Failure | null | "oracle" {
     return out.join("\n") === o.out.join("\n") ? null : { cls: "MISMATCH", msg: "" };
   }
   if (/the compiler itself trapped/.test(err)) return { cls: "COMPILER-TRAP", msg: trapSite(file) };
-  const at = /\.vl:\d+:\d+: (.*)/.exec(err);
-  if (/type error|parse error/.test(err) && at) return { cls: "CHECK", msg: norm(at[1]) };
+  // A refusal is `vl check`'s report: its first `[ERROR]: ` line, and the stage in its summary.
+  const at = /^\[ERROR\]: (.*)$/m.exec(err);
+  if (/\((type|parse) error\)/.test(err) && at) return { cls: "CHECK", msg: norm(at[1]) };
   if (/failed to compile|failed to parse WebAssembly|translation error|Invalid input WebAssembly|failed to validate/.test(err)) {
     // The validator's complaint without its offsets and type indices.
     const v = /failed to validate inside [^:]*: ([^\n]*?)(\s*\(at offset|$)/m.exec(err)?.[1] ?? "";
     return { cls: "INVALID-WASM", msg: v.replace(/\$\w+/g, "$").trim() };
   }
   if (/emitProgram:|emit error|internal compiler error/.test(err)) {
-    const line = err.split("\n").find((l) => /emitProgram:|emit error|internal compiler error/.test(l)) ?? "";
-    return { cls: "REJECT", msg: norm(line.replace(/^.*?\.vl:\d+:\d+: /, "")) };
+    return { cls: "REJECT", msg: norm(at?.[1] ?? "") };
   }
   if (at) return { cls: "CHECK", msg: norm(at[1]) };
   return { cls: "TRAP", msg: /wasm trap: ([^\n]*)/.exec(err)?.[1]?.trim() ?? "" };

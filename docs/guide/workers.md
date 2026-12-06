@@ -33,7 +33,7 @@ mine = mine + 1
 
 Two instances, A then B, over one memory. The host writes a word between them:
 
-```
+```text
 after A instantiated: word64 = 1  A.startHits = 0  A.topBase = 1032  A.myGlobal = 1
 after B instantiated: word64 = 2  B.startHits = 1  B.topBase = 1048  B.myGlobal = 1  A.myGlobal = 1
 A's byte-1200 word survives B's instantiation: 5eed
@@ -60,7 +60,7 @@ that remains only records where this instance's own last run ended, so that `buf
 can tell its own allocations from another instance's. Two instances of one module over one
 fresh memory, alternating `Buffer(64)`, `Buffer(64)`, `Buffer(8)`, `Buffer(100)`, `Buffer(4)`:
 
-```
+```text
 P,Q,P,Q,P bases: 1032 1096 1160 1168 1272  header word @1024 = 248
 ```
 
@@ -72,7 +72,7 @@ overlap.
 
 ### 3. `--shared-memory` alone exports the memory; add `--import-memory` to share one
 
-```
+```text
 alloc-shared-imp.wasm imports: [{"module":"env","name":"memory","kind":"memory"}] exports: []
 alloc-shared-def.wasm imports: [] exports: [{"name":"memory","kind":"memory"}]
 defined: two instances get two memories: true  SharedArrayBuffer: true  first bases: 1032 1032

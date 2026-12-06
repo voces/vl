@@ -116,6 +116,79 @@ only where nothing proved the range. The design owes: the narrowing facts (compa
 constant, `%` by a constant), the migration of existing computed stores, the cost on hot loops
 measured against today's wrap, and how a range interacts with [Q17](#q17) and [Q19](#q19).
 
+### <a id="q21"></a>Q21. Giving an expression a type without converting it
+
+Raised by [types.md §T3.1](types.md#t3-1) and [expressions.md §E8.1](expressions.md#e8-1).
+
+**Today.** A value gets context only from where it is delivered: a binding's annotation, a
+parameter, a return type. Where that destination is a union the value cannot choose, such as an
+empty list into `i32[] | string[]` or a lambda into two function members, the only way out is a
+named binding. `as` does not help: it converts numbers, can fail, and gives its operand no context.
+
+```vl
+function u(k: i32): i32[] | string[] | string {
+  if k == 0 { const e: i32[] = []; return e }
+  if k == 1 { const e: string[] = []; return e }
+  return "s"
+}
+```
+
+**Options.**
+(a) An ascription expression that gives its operand context and never converts or fails, as in
+Scala and OCaml `(e : T)` or TypeScript's `e satisfies T`: `return [] satisfies i32[]`. It is
+refused where the operand does not fit `T`. The spelling is the open part: `(e: T)` reads like a
+lambda's parameter list, so a keyword (`satisfies`, `of`) may read better.
+(b) A typed empty literal only, such as `i32[]()`. It covers lists and not lambdas or records.
+(c) Today: a named binding, or a generic helper `function empty<T>(): T[] { return [] }` called
+as `empty<i32>()`.
+
+**Recommendation: (a), with a keyword spelling.** One construct covers every value a union
+cannot place, and it cannot fail, so unlike TypeScript's `as` it asserts nothing the checker
+does not prove.
+
+### <a id="q22"></a>Q22. A block as an expression
+
+Raised by [expressions.md §E13.2](expressions.md#e13-2).
+
+**Today.** `{` after `=` begins a record literal, so a block cannot give a value. A value computed
+from several statements needs a helper function or an `if`/`else` expression.
+
+```vl
+const foo = { 1 } // refused: expected a field name but found `1`
+```
+
+**Options.**
+(a) Today: no block expressions.
+(b) A keyword block, `const foo = do { const a = 2; a * 3 }`, whose value is its tail expression,
+as Rust's blocks and Kotlin's `run {}` give one. `{` alone stays a record literal.
+(c) Bare `{ … }` as a block where it cannot be a record. Refused: one token with two meanings
+decided by its contents is the ambiguity JavaScript has at statement start.
+
+**Recommendation: (a) until a program asks.** (b) is additive and can come later with no change to
+any program; (c) is refused either way.
+
+### <a id="q23"></a>Q23. Exact record types
+
+Raised by [types.md §T3.4](types.md#t3-4).
+
+**Today.** Record types are structural and open: a value with extra fields is accepted wherever
+fewer are asked for, and `x is A` holds of a record with extra fields. Only `readonly T[]` limits
+what a receiver may do with a value.
+
+```vl
+type P = { x: i32 }
+function f(p: P): i32 { return p.x }
+print(f({ x: 1, y: 2 })) // prints 1
+```
+
+**Options.**
+(a) Today: every record type is open.
+(b) An opt-in exact record type that refuses extra fields, as Flow's `{| |}` does, for a value that
+is serialized or compared whole.
+(c) Read and write variance on parameters (`Readable<T>` and `Writable<T>`), inferred from the body.
+
+**Recommendation: (a).** No program has asked for (b) or (c); each is additive and can come later.
+
 ## <a id="notes"></a>Notes
 
 ### <a id="q16"></a>Q16. Tuple types
@@ -155,7 +228,7 @@ parameter list, so a call's arguments can be stored and applied later; compare T
   and left the cost to the compiler, which at `-O` inlines a small record's producer and
   returns its fields as multi-value.
 - A spread into a fixed-arity call. It is refused because "VL has no tuple type, so a list's
-  length is never known at the call" (`docs/guide/collections-design.md`, "A spread only ever
+  length is never known at the call" (`docs/guide/collections.md`, "A spread only ever
   fills a rest parameter"). The owner's note is the same gap seen from the other side.
 - Composite map keys, where a tuple is one option beside a struct key
   (`docs/internals/collections-representation-design.md`, Q8 (b)).

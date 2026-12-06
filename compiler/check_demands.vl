@@ -139,6 +139,7 @@ import {
   ovCandText,
   ovDeclPlain,
   ovDemangle,
+  ovHeadsOverlap,
   ovInstChainAt,
   ovInstPick,
   ovInstPickDecl,
@@ -209,6 +210,8 @@ import {
   builtinMethodClaims,
   mapMethodNames,
   opIdxDeclared,
+  rungAtBank,
+  selfDeclTy,
 } from "./check_callee"
 import { crRows } from "./check_capture_rows"
 import { numCastDomainName } from "./check_cast_bound"
@@ -489,6 +492,7 @@ import {
   diagDataField,
   namedOrderFixData,
   ovKeyedSplit,
+  ovParamHead,
   ovRecvHeads,
   ovRefuseMsg,
   paramIndexOfName,
@@ -3031,9 +3035,9 @@ export function ufcsRule(
       }
     }
     if !tyHasHole(ur) {
-      // The member-call order at the pinned receiver (D2517): a built-in method or a field
-      // takes the call over the `self`-function, and must fit how the body used it.
-      const uRung = memberRungOnTy(ur, row.s)
+      // The member-call order at the pinned receiver (D2517): a field, or a built-in method no
+      // `self`-function the call reaches admits, takes the call and must fit the body's use.
+      const uRung = memberRungAt(row.site, ur, row.s)
       if uRung != 0 {
         memberPinFitsAt(
           row.site,
@@ -4374,6 +4378,76 @@ function stdRecvLeafExact(sp: string, ty: i32): boolean {
   if stdRecvIsList(sp) { return true }
   const lt = stdRecvLeafTy(sp)
   return lt >= 0 && assignable(lt, ty)
+}
+
+// The member-call order on a receiver of `recvTy` at member call `site` (spec E11.6): its field
+// `name` (`MC_RUNG_FIELD`), then 0 when a `self`-function the call reaches admits the receiver,
+// then its built-in method (`MC_RUNG_BUILTIN`). The checker, each instance's pin and the
+// emitter's per-instance rewrite read this one answer, so they cannot take different rungs.
+export function memberRungAt(site: i32, recvTy: i32, name: string): i32 {
+  const r = memberRungOnTy(recvTy, name)
+  if r != MC_RUNG_BUILTIN { return r }
+  const key = i32ToStr(ufcsSiteRoot(site)) + ":" + i32ToStr(recvTy)
+  const banked = rungAtBank[key] ?? -1
+  if banked >= 0 { return banked }
+  const out = if selfFnAdmitsAt(site, name, strLitRecvTy(recvTy)) { 0 } else { r }
+  rungAtBank[key] = out
+  return out
+}
+
+// Whether a `self`-function named `prop` that member call `site` reaches (an overload set's
+// candidate, the name in scope, or the receiver type's home module) declares a `self` that
+// admits `recvTy` (spec E11.6). One rule for every candidate (`selfCandAdmits`); asks no hole to pin.
+export function selfFnAdmitsAt(site: i32, prop: string, recvTy: i32): boolean {
+  if recvTy < 0 || recvTy >= T.tys.length || tyHasHole(recvTy) { return false }
+  const root = ufcsSiteRoot(site)
+  const ovRow = ovSiteSetOf(root)
+  if ovRow >= 0 {
+    for c in ovSetCands[ovRow] {
+      if selfCandAdmits(fnDeclIx[c] ?? -1, recvTy) { return true }
+    }
+  }
+  let d = memberDeclOf(site)
+  if d < 0 { d = memberDeclOf(root) }
+  if d >= 0 && selfCandAdmits(d, recvTy) { return true }
+  const hm = homeModuleOf(recvTy)
+  if hm < 0 { return false }
+  const tb = typeBoundNameIn(hm, prop, recvTy)
+  return tb != "" && selfCandAdmits(fnDeclIx[tb] ?? -1, recvTy)
+}
+
+// Whether the `self`-function declared at `decl` admits a receiver of `recvTy`: its `self`
+// is un-annotated, or declares a first-parameter class (O1) the receiver's class overlaps. The
+// class, never assignability or the body's demands, so editing a body never moves a call (D1984).
+function selfCandAdmits(decl: i32, recvTy: i32): boolean {
+  const f = methodFnOfDecl(decl)
+  if f < 0 { return false }
+  const ps = fnParamsOfDecl(f)
+  if ps.length == 0 { return false }
+  const p0n = nodeAt(ps[0])
+  if p0n is Param {
+    if p0n.parName != "self" { return false }
+    if p0n.parType < 0 { return true }
+  } else {
+    return false
+  }
+  let p0 = -1
+  const fnTy = declTyOf(decl)
+  if fnTy >= 0 && fnTy < T.tys.length {
+    const ft = tyAt(fnTy)
+    if ft is TyFunc {
+      if ft.fnParamTypes.length > 0 { p0 = ft.fnParamTypes[0] }
+    }
+  }
+  // After the checker's scopes close the declared type is the one banked at the declaration.
+  if p0 < 0 { p0 = selfDeclTy[f] ?? -1 }
+  if p0 < 0 { return false }
+  const head = ovParamHead(p0)
+  if head == "any" { return true }
+  for h in ovRecvHeads(recvTy) {
+    if ovHeadsOverlap(head, h) { return true }
+  }
+  return false
 }
 
 // The `self`-function of set `row` a receiver of `recvTy` selects: the one whose head is the

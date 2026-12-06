@@ -3,7 +3,7 @@
 - **The profile is I-JSON (RFC 7493) minus two clauses.** §2.1's NONCHARACTER half is not
   enforced — a noncharacter is an ordinary scalar a VL string already holds, where a lone
   surrogate has no UTF-8 encoding at all, and that half IS enforced — and §2.2's precision
-  half is the `f64` rounding rather than a refusal. `docs/json-design.md` is the spec.
+  half is the `f64` rounding rather than a refusal. `docs/internals/json-design.md` is the spec.
 - **The two string routes disagree on malformed UTF-8.** An escape-free literal is one
   byte-exact `slice`; one with any escape goes through `for cp in …`, which substitutes
   U+FFFD. That is the price of not carrying a second UTF-8 decoder, and it is why v1 takes

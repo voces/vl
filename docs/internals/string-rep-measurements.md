@@ -1,6 +1,6 @@
 # String representation — Step 0 measurements, and the Step 2 migration map
 
-> **What this is.** `docs/guide/strings-design.md` §Migration lists **Step 0 —
+> **What this is.** `docs/internals/strings-design.md` §Migration lists **Step 0 —
 > measure the header cost** as the gate on the whole representation change, and
 > **Step 2** as the storage+header swap itself. This document is Step 0's answer,
 > plus a pre-scoping map of Step 2's blast radius. It changes no compiler
@@ -92,7 +92,7 @@ Linux 6.18 (WSL2), wasmtime **47.0.2** (pinned in `scripts/vl-host/Cargo.lock`),
     check` is clean, and no fixture covers it. Step 2 forces exactly these two
     ladders further apart. (§2.7 L3.)
 
-11. **`docs/guide/strings-design.md`'s "blast radius is zero" does not hold.**
+11. **`docs/internals/strings-design.md`'s "blast radius is zero" does not hold.**
     Re-derived by running the compiler's own tokenizer over every `.vl` file:
     the corpus has **11** non-ASCII string/char literals in 5 files, not 0, and
     **two fixtures observe code-point `.length` on non-ASCII strings** and will
@@ -490,7 +490,7 @@ separate piece of work.**
 ## Part 2 — the Step 2 migration surface
 
 > Everything in this part is a **re-derivation at `adbd956d`**, not a re-quote.
-> Where a number here disagrees with `docs/guide/strings-design.md`, the
+> Where a number here disagrees with `docs/internals/strings-design.md`, the
 > disagreement is stated rather than smoothed over.
 
 > **STATUS — STAGE 2c HAS LANDED. THE UNIT MOVED.** `$sBackIdx` is `(array (mut i8))` of
@@ -551,7 +551,7 @@ separate piece of work.**
 > and no hash logic is wired (it must move atomically with byte-level equality).
 >
 > The corpus buckets are file-for-file identical to master, which is the whole verification
-> argument for a stage that changes no semantics — see `../guide/strings-design.md`
+> argument for a stage that changes no semantics — see `strings-design.md`
 > §Migration for why the step was split and where that argument is weaker than it looks.
 >
 > Line numbers below are pre-2b as well as pre-2a; read them as site names.

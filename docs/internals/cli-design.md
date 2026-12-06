@@ -311,7 +311,7 @@ An unrecognized value is exit 2 rather than a silent "never". The VL side is
 unchanged and still only ever sees `always` or `never`.
 
 The same flag reaches `vl run`, where it gates a running program's own `print`
-output — see docs/serde-design.md §"Print, templates, and color", Stage C0. That
+output — see docs/internals/serde-design.md §"Print, templates, and color", Stage C0. That
 is the one path where escapes are produced by the HOST rather than by VL: the
 per-type print imports know a value's type, which is what makes Node's split
 (`console.log(5)` colors, `console.log("s")` does not) expressible at all.
@@ -692,7 +692,7 @@ out, mirroring `vl build --no-validate`.
 Measured over `tests/cases` (2,075 files): **11 flagged, and all 11 are exactly the
 files the corpus already marks `@no-instantiate`** — no false positives, nothing
 missed. That set equality is a test
-(`tests/vl_check_codegen_test.ts`), so a fixed defect and a newly-introduced one
+(`tests/vl/check_codegen.test.vl`), so a fixed defect and a newly-introduced one
 both redden the suite.
 
 The commit is probed lazily, inside the arm, so a seed predating this command still
@@ -1085,7 +1085,7 @@ Where each side is marked:
 
 - **compiler** — `load_compiler`'s instantiate (the seed's own start function),
   every call in `compile_vl_instance` (`compileSrc`, the staging and readback
-  accessors, `render_diags`), `run_batch`'s per-case instantiate, and `cli_pump` as
+  accessors, `diag_report`), `run_batch`'s per-case instantiate, and `cli_pump` as
   a whole, since its user modules are loaded only inside the two `*_test_file`
   functions that swallow their own errors.
 - **user** — `run_program_with`'s `Module::new` and `instantiate_program`'s

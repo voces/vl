@@ -311,7 +311,7 @@ body. The caller has already consumed the member NAME and holds the spelling
 mark it was taken before; this consumes `( argument types ) : result`.
 
 The parameters listed are the CALL's arguments and the receiver is implicit —
-there is no `self` (ruled 2026-09-01; `docs/constraints-design.md` OQ-1). That
+there is no `self` (ruled 2026-09-01; `docs/internals/constraints-design.md` OQ-1). That
 is not a shorthand for a UFCS signature: a zero-ary closure FIELD satisfies
 `{ f(): string }` and takes no receiver at all, so writing the receiver into
 the bound would describe only one of the two witnesses.

@@ -51,7 +51,7 @@ with the extension.
   rather than the setup's. Failures that carry
   no location by construction — `fail(msg)`, a raw trap, a `<compile>` error —
   keep the `it`-line fallback. Graded end to end against the real runner's output
-  by [`tests/vl_test_runner_test.ts`](../tests/vl_test_runner_test.ts).
+  by [`tests/vl-instruments/test_runner.test.vl`](../tests/vl-instruments/test_runner.test.vl).
 - **Folding** ([`src/folding.ts`](./src/folding.ts)) and test discovery share ONE host-side
   tokenizer, [`src/vlLex.ts`](./src/vlLex.ts) — VL's real lexical grammar (`//` and `///`
   line comments, no block comment; `"…"`/`'…'` with the lexer's escape set). That lexical

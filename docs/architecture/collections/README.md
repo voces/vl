@@ -26,7 +26,8 @@ map-only rule beside a list rule would be two producers of one fact.
 1. A list is a struct `{backing, len, cap}`. The backing is a mutable array whose element type is
    the element's rep: `i32` (also `boolean` and literal-union atoms), a packed `i8` for `u8[]`,
    `i64`, `f32`, `f64`, `v128`, a string reference, or a nullable reference to the element's heap.
-   A nullable scalar element is a union box.
+   A nullable scalar element is a union box. Every slot below a list's length holds a value of its
+   element type; only the slots from the length to the capacity are default.
 2. Scalar and string lists have one fixed wrapper each (`lTy` and its siblings in
    `emit_state.vl`). A list of references takes a ref-list slot keyed by its element type
    (`rlSlotOfTyOrTwin`); slots whose element heaps share a layout share one backing and wrapper
@@ -37,7 +38,9 @@ map-only rule beside a list rule would be two producers of one fact.
    tests its count against the reserve and grows past it: the count comes from an AST walk, and a
    wrong walk should cost a growth, not a wrong list.
 4. A walk re-reads the length each step, so a write in the body is seen. Every element access is
-   bounds-checked (verifier rule 8) unless a pass proves it in range.
+   bounds-checked (verifier rule 8) unless a pass proves it in range. A copy loop's block copy
+   (`irListCopyFnCode`) checks its whole range against both lengths and, out of range, copies
+   nothing and answers 0, so the loop's own checks run.
 5. An empty literal that nothing ever writes is marked open by a negative capacity
    (`LIST_OPEN_CAP`, decided by `listLitIsOpen`), so a later `is K[]` can still accept it. A read of
    such a list narrowed to another element type is a fresh empty list of that type: nothing writes
@@ -86,7 +89,8 @@ map-only rule beside a list rule would be two producers of one fact.
   map).
 - **Readers** (consume it): the runtime helpers in `compiler/ir_helper.vl`
   (`compiler/ir_helper.vl:irMapGetFnCode`, `compiler/ir_helper.vl:irMapCompactFnCode`,
-  `compiler/ir_helper.vl:irMapResyncFnCode`, `compiler/ir_helper.vl:irListGrowFnCode`), and the
+  `compiler/ir_helper.vl:irMapResyncFnCode`, `compiler/ir_helper.vl:irListGrowFnCode`,
+  `compiler/ir_helper.vl:irListCopyFnCode`), and the
   IR lowering of the map walk.
 
 ## Entry points
@@ -95,6 +99,7 @@ map-only rule beside a list rule would be two producers of one fact.
 - `compiler/emit_state.vl:mapTy`: the string-keyed map struct, minted after the types it names.
 - `compiler/emit_shape_rows.vl:rlSlotOfTyOrTwin`: the ref-list slot of an element type.
 - `compiler/ir_helper.vl:irListGrowFnCode`: the grow helper a full `push` calls.
+- `compiler/ir_helper.vl:irListCopyFnCode`: the checked block copy a copy loop's prologue calls.
 - `compiler/emit_state.vl:mapDeleteMerge`: switches the delete family on for the whole program.
 - `compiler/emit_plan_map.vl:mapShapeAt`: the shape a map operation reads, by its operand's type.
 - `compiler/ir_helper.vl:irMapCompactFnCode`: insert-time compaction of dead entries.

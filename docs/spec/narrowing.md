@@ -113,8 +113,8 @@ print(f("abc")) // prints 3
 
 `x is T` is true exactly when the value fits `T`, not when its declared type is `T`. A
 record value with the same field names as a record type fits it when each field's value
-fits that type's field. A record with more fields than the type fits it too (**[planned]**,
-[types.md §T3.4](types.md#t3-4), D18523).
+fits that type's field. A record with more fields than the type fits it too
+([types.md §T3.4](types.md#t3-4)).
 
 ```vl
 type A = { x: i32 }
@@ -298,6 +298,19 @@ print(f({ kind: "c", z: 9 })) // prints 9
 ```
 
 ```vl
+// diverges: D18664
+function f(x: string | i32): i32 {
+  if x is string { return 1 }
+  if x is i32 { return 2 }
+  return x.length
+}
+print(f(2)) // prints 2
+```
+
+> Status: a guard whose test leaves the place no member does not make it `never` past the `if`,
+> so a read after it is checked at the facts before the guard and refused (D18664).
+
+```vl
 const xs: (i32 | null)[] = [1, null, 3]
 let t = 0
 for x in xs {
@@ -339,7 +352,9 @@ print(f({ kind: "a", n: 3 })) // prints 3
 
 <a id="n3-5"></a>**N3.5** Inside `if k.length > 0` or `while k.length > 0` (also `!= 0`, `>= 1` and
 `0 < k.length`), the first `k.pop()` has the element type, not `T | null`. A second pop, or
-any call that may change `k`, ends that fact.
+any call that may change `k`, ends that fact. It holds only where the built-in `pop` takes the
+call: a `self`-function `pop` that shadows it ([expressions.md §E11.6](expressions.md#e11-6)) has
+its own result type.
 
 ```vl
 function f(k: i32[]): i32 {

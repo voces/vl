@@ -92,6 +92,12 @@ arms are refused at check, never resolved by a pick.
   `compiler/ir_union.vl:unionArmOf` (one member's tag and payload rep, for a compare's `$eq`),
   `compiler/wasmEmit.vl:armSelfBoxed` (whether an arm is its own box),
   `compiler/ir.vl:RTest` (the IR's tag compare).
+- **Member choice** (which member a value lands in, spec T3.1): the checker's, recorded on the
+  value and read by the emitter's boxing. For a list literal it is
+  `compiler/check_fit_rules.vl:listLitNearestArm` (`listLitNearestMember` over a member list):
+  the member whose element each element has, else the nearest each fits, a lossless widening
+  before a further one and an integer before a float. `listLitUnionArm` and
+  `compiler/check_assignable.vl`'s `assignableArrLitUnion` and `listArmOfUnionFit` all read it.
 - **Retag producer**: `compiler/ir_union.vl:unionRetagOf`, the retag a box owes between two union
   types. Reader: `compiler/ir_build.vl:unionRetagged`, which builds `compiler/ir.vl:RBoxRetag`;
   writer: `compiler/wasmEmit.vl:boxRetagPairs`, shared with a `readonly` list's element retag.
@@ -140,7 +146,8 @@ the rep, and several conversions between disciplines are missing.
   removed by routing both through `unionRetagOf`.
 - The closure-argument delivery's destination is the parameter rep's own type
   (`compiler/ir_build.vl:directCallAt`'s closure path, `repTyOf`), not the parameter's declared
-  type; removed when the call key's parameter type is read there.
+  type, one reader of `repTyOf`'s first-minter type (`ir-closed`); removed when the call
+  key's parameter type is read there.
 - A record arm whose row holds its ruled arm's fields alike but does not begin with them is
   refused at the delivery (proposal [`arm-lead`](../proposals/arm-lead.md) step 5), until the arm's
   row leads with that arm; where storage differs the box keeps today's path.

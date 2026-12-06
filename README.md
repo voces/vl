@@ -43,7 +43,7 @@ vl run hello.vl
 
 ## The `vl` tool
 
-```
+```text
 usage: vl <build|check|run|fmt> <file.vl> [-o out.wasm] [-O|-O3] [-w|--check] [--compiler vl-compiler.wasm]
 ```
 
@@ -135,6 +135,9 @@ CPU, so a first run starts in well under a second instead of compiling the compi
 | `vl check <path>` | Type-check + lint (errors + warnings/hints) a file, or every `*.vl` under a directory (recursive; `vl check` ≡ `vl check .`; `--exclude <glob>` prunes paths). Pretty output (carets, TTY color) or `--concise`. `--severity <hint\|info\|warning\|error>` gates the exit code + display floor; `--codegen` also runs the emitter; `--fix` writes the safe lint fixes in place — `prefer-const` (`let`→`const`) and `redundant-type` (removes an explicit annotation the initializer already infers, e.g. `let x: i32 = 5` → `let x = 5`). |
 | `vl fmt <path>` | Format (AST-driven, via `format.vl`): stdout, `-w` write in place, `--check` CI gate, dirs recurse. |
 
+`vl build`, `vl run` and `vl test` print a refused program's errors in `vl check`'s form (no
+findings): the pretty report by default, one line each under `--concise`.
+
 `-O` / `-O3` (optimize) and `--wat` (text dump) shell out to **binaryen** (`wasm-opt` / `wasm-dis`) on the
 PATH — `brew install binaryen`, or the [prebuilt releases](https://github.com/WebAssembly/binaryen/releases)
 (or point `$VL_WASM_OPT` / `$VL_WASM_DIS` at them). Absent, each is a soft no-op with a note.
@@ -173,7 +176,7 @@ frames — indistinguishable from your own array index being out of range, and t
 external VL consumer lost a session to exactly that. Exit `70` and a banner now say so
 outright:
 
-```
+```text
 vl: the compiler itself trapped while compiling decode.vl. This is a bug in vl, not in your program.
     please report it with this file and the output below (vl 0.1.0, seed 1832652 bytes)
 ```

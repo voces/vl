@@ -44,11 +44,17 @@ import {
   Unary,
   UnionDecl,
   WhileStmt,
+  annTsWrittenOf,
   binderNameAt,
+  callTyArgsOf,
   isExprKid,
   matchPatValueName,
   nodeAt,
   nodeChildrenPush,
+  tsTypeofAny,
+  tsTypeofOps,
+  typeofSigFnSet,
+  udTsRootAt,
   ufcsSpellingAt,
 } from "./ast"
 import {
@@ -197,10 +203,23 @@ function bdWalk(ix: i32) {
       }
       return identSet(ix, d)
     }
-    NumLit | StrLit | TypeRef | CharLit | BoolLit | NullLit | ErrExpr | LoopVar => {
+    TypeRef => {
+      if !tsTypeofAny { return 0 }
+      return bdTypeof(annTsWrittenOf(ix))
+    }
+    NumLit | StrLit | CharLit | BoolLit | NullLit | ErrExpr | LoopVar => {
       return 0
     }
-    BreakStmt | ContinueStmt | UnionDecl | ImportDecl => {
+    UnionDecl => {
+      if !tsTypeofAny { return 0 }
+      let k = 0
+      while k < n.udVariants.length {
+        bdTypeof(udTsRootAt(ix, k))
+        k = k + 1
+      }
+      return 0
+    }
+    BreakStmt | ContinueStmt | ImportDecl => {
       return 0
     }
     BinExpr => {
@@ -210,6 +229,9 @@ function bdWalk(ix: i32) {
     Call => {
       bdWalk(n.callFn)
       bdMemberCallee(ix, n.callFn)
+      if tsTypeofAny {
+        for t in callTyArgsOf(ix) { bdWalk(t) }
+      }
       for a in n.callArgs { bdWalk(a) }
       return 0
     }
@@ -230,10 +252,14 @@ function bdWalk(ix: i32) {
       return bdWalk(n.unArg)
     }
     IsExpr => {
-      return bdWalk(isExprKid(n))
+      bdWalk(isExprKid(n))
+      if !tsTypeofAny { return 0 }
+      return bdTypeof(annTsWrittenOf(ix))
     }
     AsExpr => {
-      return bdWalk(n.asObj)
+      bdWalk(n.asObj)
+      if !tsTypeofAny { return 0 }
+      return bdTypeof(annTsWrittenOf(ix))
     }
     OptMember => {
       return bdWalk(n.omObj)
@@ -267,6 +293,7 @@ function bdWalk(ix: i32) {
     }
     LetDecl => {
       bdWalk(n.letInit)
+      if tsTypeofAny { bdWalk(n.letType) }
       return bdDeclare(ix)
     }
     FuncDecl => {
@@ -299,6 +326,28 @@ function bdWalk(ix: i32) {
       return bdKidsWalk(ix)
     }
   }
+}
+
+// Each `typeof` operand in the spelling tree at `root` resolves as a read standing at the
+// annotation would (spec T11.1).
+function bdTypeof(root: i32) { return bdTypeofIn(root, -1) }
+
+// `bdTypeof`, recording `f` as the function whose signature holds each operand, or -1 for none.
+function bdTypeofIn(root: i32, f: i32) {
+  if root < 0 { return 0 }
+  const ops: i32[] = []
+  tsTypeofOps(root, ops)
+  for op in ops {
+    if f >= 0 { typeofSigFnSet(op, f) }
+    bdWalk(op)
+  }
+  return 0
+}
+
+// Walks annotation node `ann` of function `f`'s signature.
+function bdSigWalk(ann: i32, f: i32) {
+  if !tsTypeofAny || ann < 0 || ann >= P.nodes.length { return 0 }
+  return bdTypeofIn(annTsWrittenOf(ann), f)
 }
 
 // A method call `r.f(…)` or `r?.f(…)` names, by `f`'s spelling at the call, the declaration
@@ -380,7 +429,8 @@ function bdFunc(n: FuncDecl, ix: i32) {
   const hoisted = sid >= 0 && i32ListAt(bdCur, sid) == ix
   if n.fnName != "" && !bdFnDropped(ix) && !hoisted { bdDeclare(ix) }
   const mark = bdLogSid.length
-  for p in n.fnParams { bdParam(p) }
+  for p in n.fnParams { bdParam(p, ix) }
+  bdSigWalk(n.fnRet, ix)
   bdFnDepth = bdFnDepth + 1
   bdWalk(n.fnBody)
   bdFnDepth = bdFnDepth - 1
@@ -388,7 +438,7 @@ function bdFunc(n: FuncDecl, ix: i32) {
 }
 
 // A parameter default is substituted at each call site and may name only a module binding.
-function bdParam(p: i32) {
+function bdParam(p: i32, f: i32) {
   if p < 0 || p >= P.nodes.length { return 0 }
   const pn = nodeAt(p)
   if pn is Param {
@@ -400,6 +450,7 @@ function bdParam(p: i32) {
         bdWalk(pn.parDefault)
       }
     }
+    bdSigWalk(pn.parType, f)
     if !bdDropping { bdDeclare(p) }
   }
   return 0

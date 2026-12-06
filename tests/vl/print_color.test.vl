@@ -1,0 +1,403 @@
+// COLORED `print`: ANSI never leaks. A pipe is escape-free, `--color=always` colors a pipe, and only
+// the VALUES (Node's yellow), a string is never colored, `std:fmt` output and `--batch` files and
+// the `vl test` relay stay plain, and a bad `--color` value is a usage error. Rows needing a real
+// terminal run under util-linux `script -qec` (a pty) and skip where it is absent.
+//
+// Environment: every spawn carries the Deno suite's `VL_STD`, `VL_COMPILER_WASM`, `RUST_BACKTRACE=0`
+// and REMOVES `NO_COLOR` (the Deno suite inherited it, so a parent with `NO_COLOR` set failed its
+// tty row; removing it is a stricter control). Rows pass `NO_COLOR`, `TERM` as `extra`.
+
+import { fail, it } from "std:test"
+import { IoError, readTextFile } from "std:fs"
+import { EnvOverride, runProgramWith } from "std:process"
+import { codePoints, indexOfFrom, replaceAll, split } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, scratchDir, writeIn } from "./support/harness"
+import { has, want } from "./support/fmtcli"
+
+const ESC = "\x1b"
+// Node's yellow, open and close: `util.inspect.colors.yellow === [33, 39]`.
+const YELLOW = "\x1b[33m"
+const YELLOW_OFF = "\x1b[39m"
+
+type Ran = { code: i32, out: string, err: string }
+
+// Every ESC in `s`. The whole policy is a statement about this number.
+function escapes(s: string): i32 { return split(s, ESC).length - 1 }
+
+// `s` with ESC, newline and CR spelled out, so a failure message shows the bytes.
+function show(s: string): string {
+  return "\""
+    + s
+    .replaceAll(ESC, "\\x1b")
+    .replaceAll("\n", "\\n")
+    .replaceAll("\r", "\\r")
+    + "\""
+}
+
+function eqStr(what: string, got: string, wanted: string) {
+  want(got == wanted, what + ": want " + show(wanted) + ", got " + show(got))
+}
+
+function eqInt(what: string, got: i32, wanted: i32) {
+  want(got == wanted, what + ": want \{wanted}, got \{got}")
+}
+
+// `$VL_BIN <args>` with stdin at EOF, `NO_COLOR` removed and `extra` edits applied.
+function run(args: string[], extra: EnvOverride[]): Ran {
+  const edits: EnvOverride[] = [
+    { name: "RUST_BACKTRACE", value: "0" },
+    {
+      name: "VL_COMPILER_WASM",
+      value: env("VL_COMPILER_WASM"),
+    },
+    { name: "VL_STD", value: env("VL_STD") },
+    { name: "NO_COLOR", value: null },
+  ]
+  for e in extra { edits.push(e) }
+  const r = runProgramWith(
+    env("VL_BIN"),
+    args,
+    { cwd: null, stdin: null, env: edits },
+  )
+  if r is IoError { fail("could not start " + env("VL_BIN") + ": " + r.msg) }
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+const NO_EXTRA: EnvOverride[] = []
+
+// Four printed VALUES and one printed STRING: the whole split in one program.
+const MIXED = "print(5)\nprint(1.5)\nprint(true)\nprint(false)\nprint(\"a bare string\")\n"
+// What every arm of the policy must produce once the escapes are stripped.
+const MIXED_PLAIN = "5\n1.5\ntrue\nfalse\na bare string\n"
+// Four values wrapped, the string bare: 4 x 2 escapes.
+const MIXED_COLORED = YELLOW
+  + "5"
+  + YELLOW_OFF
+  + "\n"
+  + YELLOW
+  + "1.5"
+  + YELLOW_OFF
+  + "\n"
+  + YELLOW
+  + "true"
+  + YELLOW_OFF
+  + "\n"
+  + YELLOW
+  + "false"
+  + YELLOW_OFF
+  + "\n"
+  + "a bare string\n"
+
+// JS `\s`: ASCII whitespace plus U+00A0, U+1680, U+2000..U+200A, U+2028, U+2029, U+202F, U+205F,
+// U+3000 and U+FEFF.
+function isJsSpace(c: i32): boolean {
+  if c >= 9 && c <= 13 { return true }
+  if c == 32 || c == 0xa0 || c == 0x1680 { return true }
+  if c >= 0x2000 && c <= 0x200a { return true }
+  return c == 0x2028
+    || c == 0x2029
+    || c == 0x202f
+    || c == 0x205f
+    || c == 0x3000
+    || c == 0xfeff
+}
+
+// JS multiline line terminators: LF, CR, U+2028, U+2029.
+function isLineTerm(c: i32): boolean {
+  return c == 10 || c == 13 || c == 0x2028 || c == 0x2029
+}
+
+// `/^\s+7$/m.test(s)`: a `7` that ends its line (end of input or a line terminator follows) and is
+// preceded by one or more `\s` characters, the run starting at a line start (`\s` spans lines).
+function hasIndentedSeven(s: string): boolean {
+  const cs = codePoints(s)
+  let k = 0
+  while k < cs.length {
+    if cs[k] == 55 && (k + 1 == cs.length || isLineTerm(cs[k + 1])) {
+      let p = k - 1
+      while p >= 0 && isJsSpace(cs[p]) {
+        if p == 0 || isLineTerm(cs[p - 1]) { return true }
+        p = p - 1
+      }
+    }
+    k = k + 1
+  }
+  return false
+}
+
+// `/(^|\r|\n)a bare string/.test(s)` (no `m` flag, so `^` is the start of the input): "a bare
+// string" at offset 0 or right after a CR or LF.
+function hasRawBareString(s: string): boolean {
+  const needle = "a bare string"
+  let from = 0
+  while true {
+    const k = indexOfFrom(s, needle, from)
+    if k < 0 { return false }
+    if k == 0 || s[k - 1] == 13 || s[k - 1] == 10 { return true }
+    from = k + 1
+  }
+}
+
+// ── the negative arm: a pipe, under every environment ────────────────────────
+
+it("print color: a pipe is escape-free", () => {
+  const dir = scratchDir("print_color_pipe")
+  const file = writeIn(dir, "m.vl", MIXED)
+  // Default, and with a color-capable TERM set: neither makes a pipe a tty.
+  const envs: EnvOverride[][] = [
+    [],
+    [{ name: "TERM", value: "xterm-256color" }],
+  ]
+  for extra in envs {
+    const r = run(["run", file], extra)
+    eqInt("exit code", r.code, 0)
+    eqInt("escapes with TERM override " + "\{extra.length}", escapes(r.out), 0)
+    eqStr("output", r.out, MIXED_PLAIN)
+  }
+})
+
+// ── the positive arm without a terminal: --color=always ──────────────────────
+
+it("print color: --color=always colors a pipe, and only the VALUES", () => {
+  const dir = scratchDir("print_color_always")
+  const file = writeIn(dir, "m.vl", MIXED)
+  const r = run(["run", file, "--color=always"], NO_EXTRA)
+  eqInt("exit code", r.code, 0)
+  // The exact bytes, not a count: this is Node's palette, pinned.
+  eqStr("output", r.out, MIXED_COLORED)
+  eqInt("escapes", escapes(r.out), 8)
+  // And the string line is byte-identical to the piped run's.
+  const plain = split(MIXED_PLAIN, "\n")
+  const got = split(r.out, "\n")
+  eqStr("the string line", got[got.length - 2], plain[plain.length - 2])
+})
+
+it("print color: --color=never suppresses, --color=auto is the default", () => {
+  const dir = scratchDir("print_color_never")
+  const file = writeIn(dir, "m.vl", MIXED)
+  for flag in ["--color=never", "--color=auto"] {
+    const r = run(["run", file, flag], NO_EXTRA)
+    eqInt("exit code (" + flag + ")", r.code, 0)
+    eqInt("escapes (" + flag + ")", escapes(r.out), 0)
+  }
+})
+
+it("print color: an explicit --color overrides NO_COLOR", () => {
+  // The flag is the override, the variable is the ambient default (the NO_COLOR spec honors the
+  // variable "when it is not overridden by a command-line option").
+  const dir = scratchDir("print_color_nocolor")
+  const file = writeIn(dir, "m.vl", MIXED)
+  const nc: EnvOverride[] = [{ name: "NO_COLOR", value: "1" }]
+  const forced = run(["run", file, "--color=always"], nc)
+  eqInt("escapes with NO_COLOR + --color=always", escapes(forced.out), 8)
+  const off = run(["run", file], nc)
+  eqInt("escapes with NO_COLOR alone", escapes(off.out), 0)
+})
+
+// ── the string layer stays pure ──────────────────────────────────────────────
+
+it("print color: a string is never colored, even under --color=always", () => {
+  // `print("42")` is the sharp case: the same characters a colored `print(42)` produces, arriving
+  // down the string channel rather than the value channel.
+  const src = "print(\"plain\")\nprint(\"42\")\nprint(\"true\")\n"
+  const dir = scratchDir("print_color_string")
+  const file = writeIn(dir, "s.vl", src)
+  const r = run(["run", file, "--color=always"], NO_EXTRA)
+  eqInt("exit code", r.code, 0)
+  eqStr("output", r.out, "plain\n42\ntrue\n")
+  eqInt("escapes", escapes(r.out), 0)
+})
+
+it("print color: std:fmt output carries no escape", () => {
+  // A rendered number is a STRING by the time print sees it, so no template hole, payload or log
+  // file can capture an escape.
+  const src = "import { toString } from \"std:fmt\"\nconst n = 7\n"
+    + "print(\"n = \" + toString(n))\nprint(toString(n))\n"
+  const dir = scratchDir("print_color_fmt")
+  const file = writeIn(dir, "f.vl", src)
+  const r = run(["run", file, "--color=always"], NO_EXTRA)
+  // Assert it RAN: a program that fails to compile prints nothing to stdout.
+  eqInt("exit code (stderr: " + r.err + ")", r.code, 0)
+  eqStr("output", r.out, "n = 7\n7\n")
+  eqInt("escapes", escapes(r.out), 0)
+})
+
+// ── machine artifacts and the test runner ────────────────────────────────────
+
+it("print color: --batch output is never colored", () => {
+  // A `.out` file is compared byte-for-byte by the distilled corpus, so `--color=always` must not
+  // reach it.
+  const dir = scratchDir("print_color_batch")
+  const file = writeIn(dir, "b.vl", MIXED)
+  const out = dir + "/out"
+  const r = run(
+    ["run", "--batch", "--out-dir", out, file, "--color=always"],
+    NO_EXTRA,
+  )
+  eqInt("exit code", r.code, 0)
+  const text = readTextFile(out + "/b.vl.out")
+  if text is IoError {
+    fail("could not read " + out + "/b.vl.out: " + text.msg)
+  }
+  eqStr("captured output", text, MIXED_PLAIN)
+  eqInt("escapes", escapes(text), 0)
+})
+
+it("print color: vl test relays program output plain", () => {
+  // A failing test's captured output is pushed into a VL string for the reporter: an escape there
+  // would be an escape inside a VL string value. The runner's own report may color; the program's
+  // output may not.
+  const src = "import { expect, it, toEqual } from \"std:test\"\n\n"
+    + "it(\"prints a number then fails\", () => {\n  print(7)\n  expect(1).toEqual(2)\n})\n"
+  const dir = scratchDir("print_color_vltest")
+  writeIn(dir, "c0.test.vl", src)
+  const r = run(["test", dir, "--color=always"], NO_EXTRA)
+  const report = r.out + r.err
+  // It must actually have RELAYED something, or the rest grades an empty string.
+  want(
+    has(report, "captured output"),
+    "no captured-output block in the report:\n" + report,
+  )
+  want(hasIndentedSeven(report), "the relayed line `7` is missing:\n" + report)
+  want(
+    !has(report, YELLOW + "7" + YELLOW_OFF),
+    "vl test double-wrapped program output:\n" + report,
+  )
+  // ...while the report around it IS colored, so this is a real split.
+  want(
+    escapes(report) != 0,
+    "the runner's own report lost its color:\n" + report,
+  )
+})
+
+// ── the flag itself ──────────────────────────────────────────────────────────
+
+it("print color: an unrecognized --color value is a usage error", () => {
+  // Not a silent fallback to "never". Exit 2 is this CLI's usage code.
+  const dir = scratchDir("print_color_usage")
+  const file = writeIn(dir, "m.vl", MIXED)
+  const r = run(["run", file, "--color=purple"], NO_EXTRA)
+  eqInt("run exit code", r.code, 2)
+  want(
+    has(r.err, "always, never, or auto"),
+    "expected the accepted values named, got: " + r.err,
+  )
+  // The same rejection on the pump-driven subcommands, which resolve the flag in the host.
+  const c = run(["check", dir, "--color=purple"], NO_EXTRA)
+  eqInt("check exit code", c.code, 2)
+  want(
+    has(c.err, "always, never, or auto"),
+    "expected the accepted values named, got: " + c.err,
+  )
+  const b = run(
+    ["run", "--batch", "--out-dir", dir + "/o", file, "--color=purple"],
+    NO_EXTRA,
+  )
+  want(b.code != 0, "--batch accepted --color=purple")
+})
+
+// ── the tty arm, where a pty is available ────────────────────────────────────
+
+// Whether util-linux `script` is installed.
+function hasScript(): boolean {
+  const r = runProgramWith(
+    "script",
+    ["--version"],
+    { cwd: null, stdin: null, env: null },
+  )
+  if r is IoError { return false }
+  return r.code == 0
+}
+
+// Run `cmd` under a pty (`script -qec CMD /dev/null`) and return its combined output.
+function onTty(cmd: string): string {
+  const r = runProgramWith(
+    "script",
+    ["-qec", cmd, "/dev/null"],
+    { cwd: null, stdin: null, env: [{ name: "NO_COLOR", value: null }] },
+  )
+  if r is IoError { fail("could not start script: " + r.msg) }
+  return decodeUtf8Lossy(r.stdout)
+}
+
+it(
+  "print color: a tty colors by default, NO_COLOR and TERM=dumb suppress",
+  () => {
+    if !hasScript() {
+      print("[vl-print-color] tty rows skipped: no util-linux `script`.")
+      return
+    }
+    const dir = scratchDir("print_color_tty")
+    const file = writeIn(dir, "m.vl", MIXED)
+    const base = "VL_COMPILER_WASM="
+      + env("VL_COMPILER_WASM")
+      + " VL_STD="
+      + env("VL_STD")
+    const vl = env("VL_BIN")
+    const colored = onTty("env TERM=xterm \{base} \{vl} run \{file}")
+    // The pty turns \n into \r\n, so compare on the escapes and the wrapping.
+    eqInt("escapes on a tty", escapes(colored), 8)
+    want(
+      has(colored, YELLOW + "5" + YELLOW_OFF),
+      "a number was not wrapped in yellow: " + show(colored),
+    )
+    want(
+      hasRawBareString(colored),
+      "the string line was not raw: " + show(colored),
+    )
+    for off in ["NO_COLOR=1", "TERM=dumb"] {
+      const suppressed = onTty(
+        "env TERM=xterm \{off} \{base} \{vl} run \{file}",
+      )
+      eqInt("escapes on a tty with " + off, escapes(suppressed), 0)
+    }
+    const never = onTty(
+      "env TERM=xterm \{base} \{vl} run \{file} --color=never",
+    )
+    eqInt("escapes on a tty with --color=never", escapes(never), 0)
+  },
+)
+
+// ── NEW controls: the hand-written predicates that replace the JS regexes ────
+
+it("print color: the `7` line predicate matches /^\\s+7$/m", () => {
+  // New control (the Deno file had no such row): pins accept and reject strings.
+  want(hasIndentedSeven("  7\n"), "accepts an indented 7 line")
+  want(hasIndentedSeven("x\n\t7"), "accepts an indented 7 at end of input")
+  want(hasIndentedSeven("a\r\n    7\r\nb"), "accepts a 7 line under CRLF")
+  want(
+    hasIndentedSeven("x\n\n7\n"),
+    "accepts: \\s+ spans the newline before a column-0 7",
+  )
+  want(!hasIndentedSeven("7\n"), "rejects an unindented 7 at input start")
+  want(!hasIndentedSeven("x\n7\n"), "rejects a 7 with no whitespace before it")
+  want(!hasIndentedSeven("  77\n"), "rejects 77")
+  want(!hasIndentedSeven("  7x\n"), "rejects 7 followed by text")
+  want(
+    !hasIndentedSeven("x 7\n"),
+    "rejects a 7 whose whitespace run starts mid-line",
+  )
+  want(!hasIndentedSeven(YELLOW + "7" + YELLOW_OFF), "rejects a colored 7")
+})
+
+it(
+  "print color: the bare-string predicate matches /(^|\\r|\\n)a bare string/",
+  () => {
+    // New control: pins accept and reject strings.
+    want(hasRawBareString("a bare string\r\n"), "accepts at input start")
+    want(hasRawBareString("x\r\na bare string"), "accepts after CR LF")
+    want(hasRawBareString("x\na bare string"), "accepts after LF")
+    want(
+      hasRawBareString("zz a bare string\na bare string"),
+      "accepts a later occurrence",
+    )
+    want(!hasRawBareString("x a bare string"), "rejects mid-line")
+    want(!hasRawBareString(YELLOW + "a bare string"), "rejects after an escape")
+    want(!hasRawBareString("a bare strin"), "rejects a truncated needle")
+  },
+)

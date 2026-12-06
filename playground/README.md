@@ -13,9 +13,14 @@ to the bundle by `build.ts` under a content-hashed name) and drives it through t
 environment-agnostic
 `createWasmChecker` core (`lsp/src/wasmChecker.ts`), exactly as the Node LSP does.
 The **Run** path compiles VL → wasm on the seed too (`createWasmChecker.compile`
-→ the driver's `compileSrc`) and executes the bytes with the pure `runWasm`
-(a `WebAssembly.instantiate` over the VL host-import ABI — `compiler/compile.ts`,
-no front end). `src/lspAdapter.ts` is the editor-feature bridge: a thin transport
+→ the driver's `compileSrc`) and executes the bytes in a **Web Worker** started
+for that run (`src/sandbox.ts`, `src/runWorker.ts`: a `WebAssembly.instantiate`
+over the VL host-import ABI, no front end), never on the page's thread. Printed
+lines stream back as they print, and a run still going after **5 s**
+(`RUN_BUDGET_MS`) is stopped by terminating its worker: the Output pane keeps what
+it printed and says `Stopped after 5 s`. The page runs a program on its own when a
+sample is picked or a shared link is opened; running on every edit stays opt-in
+behind the **auto-run** toggle. `src/lspAdapter.ts` is the editor-feature bridge: a thin transport
 over `lsp/src/features.ts`, the same feature functions the Node LSP's `server.ts`
 calls, and `src/main.ts` maps their results onto Monaco's provider APIs. It never
 imports the Node-bound `lsp/src/server.ts`.
@@ -174,8 +179,11 @@ works. It re-bundles the DOM-free modules (`src/playground.ts` and the pure
 `src/lspAdapter.ts`) with the identical esbuild settings, imports the artifacts,
 and asserts:
 
-- a clean program compiles (seed codegen), runs (the pure `runWasm` host ABI),
-  and produces the expected `log` output;
+- a clean program compiles (seed codegen), runs in the bundled run worker (the
+  same script the page inlines, on a Node worker thread behind a `self` shim), and
+  produces the expected `log` output;
+- a `while true {}` program is stopped at the budget with what it printed, and the
+  next run gets a fresh worker;
 - WAT is emitted on request (binaryen disassembling the seed's bytes);
 - a broken program yields an error diagnostic with a source position;
 - the LSP adapter produces: the B17 unused-var lint (tagged `unnecessary`), a
@@ -207,26 +215,35 @@ that branch is skipped.
    tokens) and faint **inlay hints** (`: i32`) after unannotated declarations.
 4. **Hover** an identifier — a tooltip shows its `name: type` (e.g. `x: i32`).
    **Ctrl/Cmd-click** (or F12) a use to jump to its declaration.
-5. Pick the **error** sample: a **red squiggle** appears under the mismatch and
-   the Diagnostics pane lists `error [3:14] Type error: …`. Add an unused
-   variable like `let _x = 1` — it greys out (the `unnecessary` lint tag).
-6. Click **Run** (or Ctrl/Cmd+Enter): the Output pane shows the program's
-   `log`/`print` lines (the **print** sample shows `42`, `30`, `3.5`, …).
+5. Pick the **error** sample: picking a sample runs it, so the Diagnostics tab
+   opens on `Cannot run — 1 error`, a **red squiggle** appears under the mismatch
+   and the pane lists `error [3:14] Type error: …`. Add an unused variable like
+   `let _x = 1` — it greys out (the `unnecessary` lint tag).
+6. Pick the **print** sample: it runs at once, and the Output pane shows its
+   `log`/`print` lines (`42`, `30`, `3.5`, …). After an edit, click **Run** (or
+   Ctrl/Cmd+Enter); edits run on their own only with the **auto-run** toggle on.
 7. Toggle **Show WAT** and Run a clean sample to see the emitted module text.
+8. Replace the source with `print(1)` and `while true {}` and click **Run**: the
+   page stays responsive, and after 5 s the Output pane shows `1` and
+   `Stopped after 5 s`.
+9. Click **Share**, open the copied link in a new tab: it runs once loaded.
 
 ## Layout
 
-```
+```text
 playground/
   index.html        single-page UI (Monaco host, Run, output panes) — the TEMPLATE;
                     {{JS}}/{{CSS}} are resolved into dist/index.html by build.ts
   src/
     main.ts         Monaco + LSP-provider wiring to the DOM (the bundle entry)
     lspAdapter.ts   pure browser "language server": transport over lsp/src/features.ts
-    playground.ts   DOM-free Run path: seed compile (compileSrc) -> runWasm -> WAT
+    playground.ts   DOM-free Run path: seed compile (compileSrc) -> run worker -> WAT
+    sandbox.ts      the run worker's protocol and wall-time budget (DOM-free)
+    runWorker.ts    the run worker's entry, bundled on its own by build.ts
     samples.ts      seed programs (from tests/cases/**)
-    generated/      seedName.ts — the seed's hashed name (written by build.ts,
-                    git-ignored; imported by wasmCheckerBrowser.ts)
+    generated/      seedName.ts — the seed's hashed name; runWorker.ts — the run
+                    worker's bundled script (written by build.ts, git-ignored;
+                    imported by main.ts)
   assets.ts         content hashing, cache-control policy, index.html templating
                     (shared by build.ts / serve.ts / verify.ts)
   build.ts          esbuild bundler (-> the self-contained dist/ below)
@@ -244,10 +261,6 @@ playground/
   is a no-op inline worker. A worker-isolated LSP, like the VS Code extension's,
   is a deferred follow-up (ROADMAP E3); it isn't needed for correctness here.
 - **Autocomplete (D3) is skipped** — not implemented in the compiler core.
-- **No Web Worker sandbox for user wasm yet** (ROADMAP E3): user wasm runs on the
-  main thread with a fresh `Memory` and a `log`-only import surface, but without
-  worker isolation or enforced limits. Fine for trusted local use; harden before
-  any public deployment.
 - **No shareable links** (ROADMAP E4).
 - **Bundle size** is large (~22 MB JS: binaryen's inlined wasm + Monaco, plus a
   ~265 KB CSS). It's cached after first load; future optimizations could load
