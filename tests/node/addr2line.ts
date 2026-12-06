@@ -7,7 +7,7 @@
 // back. Each case traps a module under Node's V8, takes the `wasm-function[i]:0xOFF` the engine
 // printed, and asks addr2line for the line, so what is pinned is the offset an engine really
 // reports, not one this test computed. The cases that need no trap (no map without the flag, an
-// offset in no function) are `tests/vl_addr2line_test.ts`.
+// offset in no function) are `tests/vl/addr2line.test.vl`.
 //
 // Cases: sunpa's witness at every rung, a trap in a multi-value twin, a 300-line function
 // trapping deep inside, a callee inlined at -O3 (binaryen keeps the CALLEE's line, the ideal), a
