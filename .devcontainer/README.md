@@ -51,7 +51,7 @@ devcontainer exec --workspace-folder . zsh
 
 ## First run inside the container
 
-Build the repo exactly as on the host (see the root [README](../README.md)):
+Build the repo exactly as on the host (see [`docs/building.md`](../docs/building.md)):
 
 ```sh
 deno task install            # npm ci — vscode-languageclient/server for the LSP
