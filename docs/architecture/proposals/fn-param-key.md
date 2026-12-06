@@ -1,4 +1,4 @@
-# A function-typed parameter's key entry is its type (`fn-param-key`)
+# A function value's key entry is its type (`fn-param-key`)
 
 [Architecture](../README.md) › [Proposals](README.md) › `fn-param-key`
 
@@ -33,8 +33,11 @@ once the entry is the type.
 - **Producer of the set entry:** `compiler/emit_elab.vl:elabEnqueueAt`, from the set source it
   already receives, so every keying path writes it: a root call, a call inside an instance, a hole
   row. The entry is `$fs.<i>` for parameter `<i>`, spelled by the set's function ids
-  (`elabFnIdsStr`), present exactly where `elabBindStr` spells ids today. `elabBindSetOf` reads it,
-  and `ekBindSetTy` is derived from it, so a key's member set has one record.
+  (`elabFnIdsStr`), present exactly where `elabBindStr` spells ids today. The entry's value is the
+  set source's type (its interned set id); `elabFnIdsStr` is only its spelling in the key string
+  and is never parsed back. `elabBindSetOf` reads it, and `ekBindSetTy` is derived from it:
+  `elabCallBindSets` and `elabKeySetsCopy` pass their set through the set source, or go, and
+  nothing else writes `ekBindSetTy`, so a key's member set has one record.
 - **Readers:** the instance's substitution binds the parameter at
   `compiler/check_elab_cap.vl:elabFnSetTyMint` of the type and the `$fs` set: closed, and carrying
   the set every legacy storage reader (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged` and its
@@ -51,8 +54,9 @@ once the entry is the type.
 2. `elabEnqueueAt` mints `$fs.<i>` from the set source; `elabBindSetOf` reads it; the paths that
    pass the bound types as their set source today pass the set.
 3. The substitution binds the parameter at `elabFnSetTyMint(type, set)`.
-4. A hole row whose call is -1 mints no key for a declaration a call bind row keys; an open-type
-   instance no call reaches after this is deleted, not kept.
+4. Expected, and measured first (the open question): a hole row whose call is -1 mints no key for
+   a declaration a call bind row keys; an open-type instance no call reaches after this is deleted,
+   not kept.
 5. A storage mismatch that remains once the key is closed, and is not clause 1, is filed under the
    function-storage family (F4c) against FNREP R4. A clause-1 one is fixed here, at the
    substitution, never by a reader's fallback.
