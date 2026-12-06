@@ -35,6 +35,8 @@ A reader missing a write another reader sees. Two cases:
   - The effect summaries behind the narrowing kill ([`effects`](../effects.md)): an
     intrinsic's write is `compiler/check_write_effects.vl:weIntrinsicShape`.
   - The getter contract: `compiler/check_getter_effects.vl`.
+  - The covariant scan's write index: `compiler/check_write_scan.vl:cwIxNoteCallWrite` files an
+    intrinsic's write with no receiver, which the write pass reads as "unknown".
   - The covariant write scan, all over the one carrier list: closure growth
     (`compiler/check_covar_write.vl:cwGrow`), container escapes
     (`compiler/check_covar_write.vl:cwEscapedFields`, to a fixpoint, since a carrier read out of
@@ -46,7 +48,8 @@ A reader missing a write another reader sees. Two cases:
 
 Built so far:
 
-- The intrinsic table, read by the effect summaries and the getter contract.
+- The intrinsic table, read by the effect summaries, the getter contract and the scan's write
+  index.
 - The carrier list, read by all five scan readers. It replaces the per-reader "an assignment
   yields its right side" step that only closure growth had.
 
@@ -54,8 +57,9 @@ Still to build: the write-site producer has more than one spelling.
 
 - `compiler/check_callee.vl:builtinMethodEffect` and `collMethodKind` answer the same method
   question.
-- `compiler/check_write_scan.vl:cwIxNoteCallWrite` and `cwIxNoteIdxWrite` file write sites by
-  spelling.
+- `compiler/check_write_scan.vl:cwIxNoteCallWrite` and `cwIxNoteIdxWrite` file method and index
+  write sites by spelling, and file an intrinsic's write program-wide instead of at its written
+  argument.
 - `compiler/check_write_effects.vl:weScanShapes` walks assignments by itself.
 
 These fold into one `writeSites(node)`: each written operand of a node, with its shape. Every
