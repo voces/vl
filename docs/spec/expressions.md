@@ -961,6 +961,11 @@ const s = sum
 print(s(1, 2, 3)) // refused: wrong number of arguments: expected 1, got 3
 ```
 
+> Why: A function type has no rest form, so a value's type names the list it receives, as it names
+> every defaulted parameter. This is Kotlin's choice, not Swift's, whose function types keep
+> `Int...`. It is one-way: a later rest form in function types must leave `const s = sum` typed as
+> taking a list, or `s([1, 2, 3])` above stops compiling.
+
 ```vl
 function f(a: i32): i32 { return a }
 print(f(1, 2)) // refused: wrong number of arguments: expected 1, got 2
