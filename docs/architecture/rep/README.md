@@ -28,8 +28,21 @@ and read everywhere a value is built, moved or declared.
    changes; a change of rep is an explicit `RCoerce` into a new variable. Function-value storage
    is decided by its own mechanism ([fnrep](../fnrep/README.md)) and enters here as the slot's rep.
 4. **Rep to valtype.** A record or box rep names the heap its value is held at, so rows on
-   different heaps have different reps. One exhaustive match over `RepNode` maps every rep to its
-   valtype, and the lowering declares every slot and temporary from that one answer.
+   different heaps have different reps. A record node's key holds its record type's canonical
+   identity (`compiler/emit_rep.vl:repCanonId`: fields by name, union members as a set, a literal
+   set as its count of base scalars, a map with its key), the identity the twin tables merge heaps
+   by: variant arms are twinned only at one canonical identity, and struct rows only at one heap
+   identity, which the canonical identity refines. Every other split (a field's storage, a variant
+   against a struct row) shows in the node's children or its variant flag. A record type with no
+   row of its own takes the node of the row it is stored at, as a union arm does. So two types with
+   one rep share one heap; two reps on one heap are allowed, and a delivery between them is a retag
+   that writes no bytes, admitted on that one heap. One exhaustive match over `RepNode` maps every
+   rep to its valtype, and the lowering declares every slot and temporary from that one answer.
+
+   > Why: the key is the type's own, computed when the node is minted, rather than a twin table's
+   > answer, which exists only after collect and, for a fold of one union's arms, depends on the
+   > union. A key coarser than the heap would let one node stand for two heaps, so a reader of the
+   > node would take whichever type minted it first.
 5. **The verifier.** `irVerify` checks closed reps, rep agreement on every definition, assignment
    and declared slot against that one answer (reference valtypes by `valtypeFits`, heap subtyping
    included), and types against reps. A unit that breaks a rule is an internal compiler error at
@@ -80,8 +93,12 @@ paths turn a value into a valtype.
 - Legacy: rep classifiers in `emit_*.vl` and `wasmEmit.vl` (`VKind` ladders, name- and frame-keyed
   predicates) answer for many sites and the IR builder asks them, measured by
   `scripts/rep-classifier-census.vl`; removed by the TOTAL ratchets.
-- A record or box rep does not name its heap; the struct row beside it does (`irVarRow`,
-  `irVarHeapOf`).
+- A record rep is keyed by its type's shape with every literal set as the one atom and a map
+  without its key, so record types the twin tables keep on two heaps can share a node; the struct
+  row beside the value names the heap (`irVarRow`, `irVarHeapOf`). Removed by the canonical key of
+  item 4. A function field's storage, which FNREP decides per place, and a hole record filled per
+  unit stay beside the node after it (`compiler/ir.vl:irRecHeapNote`).
+- A box rep does not name its heap; the union row beside it does.
 - The lowering chooses a valtype per temporary through several arms (`tempRepValtype` and
   siblings) rather than one function of the rep.
 - A declared slot's valtype is not compared with its variable's rep valtype; the lowering converts
