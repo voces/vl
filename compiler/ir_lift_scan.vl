@@ -57,10 +57,15 @@ import {
   lfCloneHead,
   lfOriginOf,
   monoGen,
+  monoInstFe,
+  monoInstOrig,
+  monoOrigNode,
 } from "./emit_state"
 import { elabInstSlotAt, elabKeyAtPos } from "./emit_elab"
 import { fnHasUnannotatedParam } from "./emit_atom_kinds"
 import { identDeclOf, nodeSrcOf } from "./symbols"
+import { letDeclFn } from "./check_decl_scan"
+import { monoLamTplOf } from "./emit_lam_tpl"
 import { fnStmtsPosOf } from "./emit_capture_frames"
 import {
   capCellTargetOf,
@@ -143,10 +148,20 @@ export function cloLiftScan() {
   cloLiftWrN = []
   cloLiftWrIdx = []
   cloLiftWrName = []
+  // A slot owns a `const f = <lambda>` only when it is a lifted lambda's parent, or when its
+  // template declares one (`letDeclFn`): an instance clone's lambdas carry no parent link.
+  const lamFns = if fnNestUsed { clLamLetFns() } else { Map() }
+  const tpls = if fnNestUsed { clSlotTemplates() } else { Map() }
+  const parents: {[i32]: boolean} = Map()
+  for pa in fnParent {
+    if pa >= 0 { parents[pa] = true }
+  }
   let pp = 0
   while fnNestUsed && pp < fnStmts.length {
     const d = nodeAt(fnStmts[pp])
-    if d is FuncDecl { clNoteWalk(d.fnBody, pp) }
+    if d is FuncDecl && (parents.has(pp) || clSlotMayOwn(pp, lamFns, tpls)) {
+      clNoteWalk(d.fnBody, pp)
+    }
     pp = pp + 1
   }
   let fe = 0
@@ -438,6 +453,65 @@ function clNoteWalk(ix: i32, pp: i32) {
     k = k + 1
   }
   return 0
+}
+
+// The functions declaring a `let` that a lambda initializes, by the checker's own record.
+function clLamLetFns(): {[i32]: boolean} {
+  const out: {[i32]: boolean} = Map()
+  for d, fx in letDeclFn {
+    const ln = nodeAt(d)
+    if ln is LetDecl
+      && ln.letInit >= 0
+      && nodeAt(unwrapParen(ln.letInit)) is FuncDecl {
+      out[fx] = true
+    }
+  }
+  return out
+}
+
+// Each instance slot's template declaration: mono overwrites a generic's own slot with its first
+// instance and keeps the original apart (`monoOrigNode`, `monoInstOrig`).
+function clSlotTemplates(): {[i32]: i32} {
+  const out: {[i32]: i32} = Map()
+  let p = 0
+  while p < monoOrigNode.length && p < fnStmts.length {
+    if monoOrigNode[p] >= 0 { out[p] = monoOrigNode[p] }
+    p = p + 1
+  }
+  let q = 0
+  while q < monoInstFe.length && q < monoInstOrig.length {
+    const o = monoInstOrig[q]
+    if o >= 0 && o < monoOrigNode.length && monoOrigNode[o] >= 0 {
+      out[monoInstFe[q]] = monoOrigNode[o]
+    }
+    q = q + 1
+  }
+  return out
+}
+
+// Whether slot `pp`'s declaration, or a template it copies, is in `fns`: through a node's source,
+// a lambda clone's template, an instance's template (`tpls`) or the origin slot it shares a body with.
+function clSlotMayOwn(
+  pp: i32,
+  fns: {[i32]: boolean},
+  tpls: {[i32]: i32},
+): boolean {
+  const seen: {[i32]: boolean} = Map()
+  const slots: {[i32]: boolean} = Map()
+  let pos = pp
+  while pos >= 0 && pos < fnStmts.length && !slots.has(pos) {
+    slots[pos] = true
+    for x0 in [fnStmts[pos], tpls[pos] ?? -1, monoLamTplOf(fnStmts[pos])] {
+      let x = x0
+      while x >= 0 && !seen.has(x) {
+        if fns.has(x) { return true }
+        seen[x] = true
+        x = nodeSrcOf(x)
+      }
+    }
+    pos = if pos < fnInstOrigin.length { fnInstOrigin[pos] } else { -1 }
+  }
+  return false
 }
 
 function clNoteOwner(ix: i32, pp: i32) {
