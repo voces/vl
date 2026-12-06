@@ -2816,6 +2816,8 @@ export class Interp {
     // operator, and a structural receiver never takes a brand's.
     let st: Ty | null = null;
     try { st = !recv ? null : recv.k === "val" ? frozenTy.get(recv) ?? null : this.declTy(recv, env); } catch { st = null; }
+    // A receiver typed by a type parameter dispatches per instance: on the value's brand.
+    if (st && st.k === "name") { const d = env.lookupTy(st.name); if (d === "param" || (d && d.bound)) st = null; }
     let brand = st && st.k === "name" && this.nominalTy(st, env) ? st.name : null;
     // An undeclared receiver is the brand it was delivered at, as the checker infers it.
     if (!st && first instanceof Rec && brandOf.has(first)) brand = brandOf.get(first)!;
