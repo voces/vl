@@ -2,7 +2,7 @@
 // the list storage each side is read at. The answer is a function of the two reps alone: a list
 // whose elements, at any depth, are numbers, strings or lists. A list of `u8` (a packed backing),
 // a record or a union box is not claimed yet and takes legacy's compare.
-import { listWrapHeapOfKind } from "./emit_plan_union"
+import { listArmHeapOf } from "./emit_plan_union"
 import { unionArmOf } from "./ir_union"
 import {
   RAtom,
@@ -17,7 +17,6 @@ import {
   RRecord,
   RUnsup,
   RpPrim,
-  boxTagOfTy,
   repNodeAt,
   repNodeOfNullUnit,
   repNodeOfTy,
@@ -192,7 +191,15 @@ export function eqRepClaimed(a: i32, b: i32): boolean {
   if ka != LBK_REF || kb != LBK_REF || eqRepSlot(la) < 0 || eqRepSlot(lb) < 0 {
     return false
   }
-  return eqRepClaimed(ea, eb)
+  // Inner lists whose scalar elements never meet are equal only when both are empty
+  // (`eqRepElemEmptyOnly`); a nullable inner list is not read that way.
+  return eqRepClaimed(ea, eb) || eqRepElemEmptyOnly(ea, eb)
+}
+
+// Whether element reps `ea` and `eb` are two non-nullable lists that are equal only when both are
+// empty (`eqListsMeet` 0).
+export function eqRepElemEmptyOnly(ea: i32, eb: i32): boolean {
+  return eqRepList(ea) == ea && eqRepList(eb) == eb && eqListsMeet(ea, eb) == 0
 }
 
 // The wrapper heap type list rep `l` is stored at.
@@ -307,8 +314,14 @@ export function eqMembersMeet(x: i32, y: i32): boolean {
 // boolean as its own kind), 0 equal only when both are empty (scalar elements of classes that
 // never hold equal values), -1 not read here.
 export function eqListsMeet(x: i32, y: i32): i32 {
-  const kx = eqArmKind(eqRepElem(eqRepList(x)))
-  const ky = eqArmKind(eqRepElem(eqRepList(y)))
+  const ex = eqRepElem(eqRepList(x))
+  const ey = eqRepElem(eqRepList(y))
+  const kx = eqArmKind(ex)
+  const ky = eqArmKind(ey)
+  // Lists of lists: their elements share at least the empty list when the inner pair is read here.
+  if kx == 7 && ky == 7 {
+    return if eqListsMeet(ex, ey) >= 0 && eqRepClaimed(x, y) { 1 } else { -1 }
+  }
   if kx < 0 || kx > 5 || ky < 0 || ky > 5 { return -1 }
   // Numbers that cannot meet refuse the operator (E2.2); they are not kinds that never hold equal values.
   if eqArmIsNum(kx) && eqArmIsNum(ky) && eqWideKind(kx, ky) < 0 { return -1 }
@@ -350,10 +363,7 @@ function eqArmsHeld(s: i32, r: i32): boolean {
   for x in eqUnionMembers(r) {
     if unionArmOf(r, x) == null { return false }
     // A list member's payload is read at the wrapper its own `$eq` takes.
-    if (
-      eqArmKind(x) == 7
-      && listWrapHeapOfKind(boxTagOfTy(repTyOf(x))) != eqRepWrapIdx(x)
-    ) {
+    if eqArmKind(x) == 7 && listArmHeapOf(repTyOf(x)) != eqRepWrapIdx(x) {
       return false
     }
   }

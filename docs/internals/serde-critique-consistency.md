@@ -1,7 +1,7 @@
 # Serde plan — a consistency critique from VL's own goals
 
 > **Angle: VL language consistency and alignment with the standing goal.** One of several
-> adversarial passes the owner asked for on `docs/serde-design.md`. This document attacks; it
+> adversarial passes the owner asked for on `docs/internals/serde-design.md`. This document attacks; it
 > does not demolish. §What the plan gets right is not a courtesy section — it names the parts a
 > later critic should leave alone.
 >

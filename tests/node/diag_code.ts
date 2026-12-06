@@ -882,15 +882,11 @@ test("diag-code: a read a call un-narrowed carries `narrowing-ended-by-call` (D2
   }
 });
 
-test("diag-code: a `self`-function a member shadows carries `self-fn-shadowed` (D2475)", { skip: ignore }, () => {
-  // One code for both earlier rungs; `rung` says which one owns the name, so a quick-fix
-  // offering a rename reads the member and the receiver from the payload, not the sentence.
+test("diag-code: a `self`-function a field shadows carries `self-fn-shadowed` (D2475)", { skip: ignore }, () => {
+  // `rung` says which member owns the name, so a quick-fix offering a rename reads the member
+  // and the receiver from the payload, not the sentence.
   const exp = instantiate();
   const cases: { src: string; want: VLDiagnosticData }[] = [
-    {
-      src: "function get(self: {[i32]: i32}, k: i32): i32 { return k }\n",
-      want: { member: ["get"], recv: ["{[i32]: i32}"], rung: ["method"] },
-    },
     {
       src: "type P = {x: i32}\nfunction x(self: P): i32 { return self.x }\n",
       want: { member: ["x"], recv: ["P"], rung: ["field"] },

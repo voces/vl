@@ -4,7 +4,7 @@
 `docs/internals/identity-critique-synthesis.md` §4 one at a time; **§0 below is the ruling**
 and supersedes the proposal where they differ (P2, P4 and P5 are amended in place). Written
 by the tooling track at the owner's request; this is the language question serde decision D
-split off (`docs/internals/serde-critique-synthesis.md`, OQ-11 in `docs/serde-design.md`),
+split off (`docs/internals/serde-critique-synthesis.md`, OQ-11 in `docs/internals/serde-design.md`),
 and it resolves the half of A15 that the earlier ruling left as "would be `===` or
 `identical(a, b)` — deferred". Every fact below marked **(RUN)** was measured on the live
 seed on 2026-09-01; the rest was examined by three critics and then ruled on.
@@ -17,7 +17,7 @@ that? Similar to JS? Or is that a footgun?"*
 
 Ten decisions, in the synthesis's order, each as the owner ruled it. Build order and
 acceptance are in `ROADMAP.md` A15; the rules are
-[spec T4.3](spec/types.md#t4-3), [E3.4](spec/expressions.md#e3-4) and [T7.3](spec/types.md#t7-3).
+[spec T4.3](../spec/types.md#t4-3), [E3.4](../spec/expressions.md#e3-4) and [T7.3](../spec/types.md#t7-3).
 
 1. **Spelling: `===` / `!==`.** Kotlin kept `===` with structural `==` and retrofitted
    diagnostics for the value-typed cases; Dart removed it. VL takes Kotlin's route knowing
@@ -101,7 +101,7 @@ Other measured ground truth **(RUN)**:
 * A struct-keyed map is refused at the checker: `A P-keyed Map isn't supported yet —
   `Map`/`Set` keys must be `string` or `i32``. Keying by anything but a string or an i32 is
   NEW ground either way this proposal goes.
-* `Set<T>` is designed and unbuilt (`docs/guide/collections-design.md` C2.2), and the design
+* `Set<T>` is designed and unbuilt (`docs/internals/collections-design.md` C2.2), and the design
   already says its membership is keyed by **element value**.
 * `==` between two VALUES of a scalar-carrying union refuses at emit: `type U = i32 | string`,
   `const a: U = 1; const b: U = 1; a == b` → `vl check` rc 0, then `emitProgram: union `==`
@@ -210,7 +210,7 @@ the error message pointing at `==`.
 The A15 remainder now reads: identity is spelled `===`/`!==`, reference
 reps only, functions included and `==` on them an error; `Map`/`Set` keys structural and
 `==`-comparable; `IdentityMap`/`IdentitySet` as concrete types satisfying `{[K]: V}`, flat
-scan first, serial when measured. OQ-11 in `docs/serde-design.md` is closed. `ROADMAP.md`
+scan first, serial when measured. OQ-11 in `docs/internals/serde-design.md` is closed. `ROADMAP.md`
 A15 lists five build items in ship order: the operator + checker arms (→ vl-de, value-table
 acceptance), the struct-key lowering, `Set<T>` + concrete type names + explicit type
 arguments, the two containers on the scan, and the deferred serial with its prerequisite.

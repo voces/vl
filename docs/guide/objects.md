@@ -58,7 +58,7 @@ A map starts empty with `Map()`, a set with `Set()`; `{}` is never a map. A map'
 spelled `Map<K, V>` or `{[K]: V}`, one type. A set's is `Set<T>`, its own type: it has `add`,
 `has`, `delete`, `clear()`, `keys()`, `values()` and `length`, and it is not a map, so `{[T]: boolean}`
 means a map of booleans (built with `Map()`) and a `Set()` does not fit it. A constructor can
-name its types itself — `Map<string, i32>()` is an empty map that needs no annotation. `docs/guide/collections-design.md` §"What you write TODAY" has the table.
+name its types itself — `Map<string, i32>()` is an empty map that needs no annotation. [Lists, maps and sets](collections.md) has the table.
 
 ## There is no empty nested block
 
