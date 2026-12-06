@@ -119,6 +119,13 @@ Partial: the order is decided once and banked, and the readers above follow it.
 - An un-annotated lambda parameter's member call is banked unpinnable (`ufcsSitePinnable` finds no
   constraint owner whose parameter it is), so it is not picked per instance as a declared
   function's is.
+- A built-in method's result has two producers: the checker's `memberCall{Array,Map,String}Ty`
+  arms at a concrete receiver, and `compiler/check_builtin_methods.vl:builtinSigOf` at a hole's pin
+  (`memberCallRetAt`) and a pin's fit check. They agree on every method a hole reaches, and nothing
+  checks it; removed by folding the arms' results into `builtinSigOf`, so the checker returns what
+  the pin reads.
+- A pin's refusal of a member-call callee that reaches no member is worded as a field read
+  ("no field"), where the body's own check says "no method".
 - The write-effect shape of a spelling (`builtinMethodShape`) is added for a member call even when
   a `self`-function took it: an over-approximation, sound, that may end a narrowing the function
   does not touch.
