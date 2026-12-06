@@ -49,7 +49,7 @@ under [Rules](#rules).
 |---|---|
 | [`assign`](proposals/assign.md) | [T4.4](../spec/types.md#t4-4), [T4.5](../spec/types.md#t4-5), [T4.9](../spec/types.md#t4-9), [T9.2](../spec/types.md#t9-2) |
 | [`built-ty`](proposals/built-ty.md) | [T8.3](../spec/types.md#t8-3) |
-| `call-bind` ([to propose](#to-propose)) | [T8.2](../spec/types.md#t8-2), [E11.1](../spec/expressions.md#e11-1), [E11.2](../spec/expressions.md#e11-2), [E11.3](../spec/expressions.md#e11-3), [E15.3](../spec/expressions.md#e15-3) |
+| `call-bind` ([to propose](#to-propose)) | [T8.2](../spec/types.md#t8-2), [E11.1](../spec/expressions.md#e11-1), [E11.2](../spec/expressions.md#e11-2), [E11.3](../spec/expressions.md#e11-3), [E14.3](../spec/expressions.md#e14-3), [E15.3](../spec/expressions.md#e15-3) |
 | `capture` ([to propose](#to-propose)) | [E14.2](../spec/expressions.md#e14-2), [S5.4](../spec/statements.md#s5-4), [S5.8](../spec/statements.md#s5-8) |
 | [`collections`](collections/README.md) | [T1.3](../spec/types.md#t1-3), [T6.1](../spec/types.md#t6-1), [T6.2](../spec/types.md#t6-2), [T7.1](../spec/types.md#t7-1), [T7.2](../spec/types.md#t7-2), [T7.4](../spec/types.md#t7-4), [E2.6](../spec/expressions.md#e2-6), [E12.1](../spec/expressions.md#e12-1), [E15.1](../spec/expressions.md#e15-1), [S5.5](../spec/statements.md#s5-5), [S5.6](../spec/statements.md#s5-6) |
 | [`effects`](effects.md) | [N5.1](../spec/narrowing.md#n5-1), [N5.3](../spec/narrowing.md#n5-3) |
@@ -226,6 +226,7 @@ By rule, in spec order.
 | [E13.4](../spec/expressions.md#e13-4) | [`value-join`](proposals/value-join.md) | planned |
 | [E14.1](../spec/expressions.md#e14-1) | [`fnrep`](fnrep/README.md) | owned |
 | [E14.2](../spec/expressions.md#e14-2) | `capture` ([to propose](#to-propose)) | unowned |
+| [E14.3](../spec/expressions.md#e14-3) | `call-bind` ([to propose](#to-propose)) | unowned |
 | [E15.1](../spec/expressions.md#e15-1) | [`collections`](collections/README.md) | owned |
 | [E15.2](../spec/expressions.md#e15-2) | [`list-elem-fact`](proposals/list-elem-fact.md) | planned |
 | [E15.3](../spec/expressions.md#e15-3) | `call-bind` ([to propose](#to-propose)) | unowned |
