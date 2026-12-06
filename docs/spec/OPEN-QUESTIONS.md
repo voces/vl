@@ -203,12 +203,15 @@ print(k(true)) // prints a
 
 **Options.**
 (a) A cap of 16 members, and a marker spelled as an annotation, `: infer`, at the binding or return.
+`infer` is not reserved today (`type infer = i32` compiles), so the marker makes it contextual.
 (b) A cap of 32, and the same marker.
 (c) A cap of 16, and a marker spelled `: "…"` (an ellipsis literal), which reads as "the literals
-written here".
+written here" and cannot be a type name.
+(d) A cap of 16 and no marker: the refusal offers two fixes, spell the union or annotate `string`.
 
-**Recommendation: (a).** 16 covers a hand-written enumeration with room, and `: infer` names what
-the author asks for without a new token.
+**Recommendation: (d).** 16 covers a hand-written enumeration with room, and with no marker the
+inferred union keeps one spelling, the `type` that names it; a marker can come later without
+changing any program. No reference language caps an inferred literal union, so the cap is VL's own.
 
 ## <a id="notes"></a>Notes
 

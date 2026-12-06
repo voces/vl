@@ -355,9 +355,17 @@ const b: f64 = a // refused: `b`: expected f64, got i64 — the conversion is lo
 literal keeps its literal type at every inferred position: an unannotated binding, an
 unannotated return, the arms of a join ([T3.6](#t3-6), [expressions.md §E13.2](expressions.md#e13-2)), and the
 elements of a list or record literal. A destination or a delivery decides: an annotation, a
-typed parameter, field or element, or a store into a typed place. A literal type is delivered
-to `string` wherever one is asked for ([T3.2](#t3-2)), and writing `: string` keeps a binding or a
-signature at `string`.
+typed parameter, field or element, or a store into a typed place. An unannotated binding
+initialised by a string literal is typed as [statements.md §S2.2](statements.md#s2-2)'s given-type bindings are: the
+narrowest type every write fits and every delivery accepts, so `let s = "a"; s = "b"` is
+`"a" | "b"`. A literal type, though not a container of one, is delivered to `string` wherever
+one is asked for ([T3.2](#t3-2)); a list or record literal returned unannotated keeps its literal
+element and field types, so delivering it to `string[]` or to a written `{ kind: string }` is
+refused ([T6.2](#t6-2), [T4.5](#t4-5)) unless the return says `: string[]` or the record's type. Writing
+`: string` keeps a binding or a signature at `string`. So [T3.7](#t3-7)'s refusal of a compare with
+a literal the type cannot hold reaches every inferred string literal, not only a `const`. A
+string literal type has `string`'s representation: inferring one creates no instance or layout of
+its own. The door is one-way: widening again would refuse `const r: "m" | "n" = k()` below.
 
 ```vl
 // diverges: D18711
@@ -366,21 +374,35 @@ const r: "m" | "n" = k()
 print(r) // prints m
 ```
 
-> Why: A literal widened to `string` accepts any string, so a typo that the literal type would
-> refuse goes through; a program's hard-coded strings lose nothing by keeping their literal
-> types, since a literal type is delivered to `string` wherever one is asked for. A signature that
-> must stay `string` says so with `: string`.
+```vl
+// diverges: D18711
+function mode() { return "debug" }
+if mode() == "relaese" { print(1) } // refused: cannot compare "debug" with "relaese"
+```
 
-> Status: an unannotated binding and an unannotated return widen a string literal to `string`
-> today (`function k() { return "m" }` returns `string`), and a join with a literal outside its
-> union widens to `string` ([expressions.md §E13.2](expressions.md#e13-2)) (D18711). The change depends on
-> place-solve ([statements.md §S2.2](statements.md#s2-2)): a binding takes the narrowest type every write fits
-> and every delivery accepts, so `let s = "a"; s = "b"` is `"a" | "b"` and a literal list
-> delivered to `string[]` is `string[]`.
+```vl
+function mode(): string { return "debug" }
+if mode() == "release" { print(1) } else { print(2) } // prints 2
+```
+
+> Why: A literal widened to `string` accepts any string, so a typo that the literal type would
+> refuse goes through; a program's hard-coded strings lose little by keeping their literal types,
+> since a literal is delivered to `string` wherever one is asked for, and a signature that must
+> stay `string` says so with `: string`. TypeScript and Flow widen at a `let`, a single-literal
+> return and inside containers; VL keeps the literal and lets the destination decide.
+
+> Status: a `const` bound to a string literal keeps it, and a `let` adopts its first delivery and
+> widens on a store. A binding of a join (`??`, `if`), an unannotated return, and a join with a
+> literal outside its union widen to `string` (D18711). Building this refuses programs accepted
+> today: a returned literal compared with one it cannot equal, and an unannotated returned list
+> or record of literals delivered to `string[]` or a `string` field; each takes `: string`. The
+> change depends on place-solve ([statements.md §S2.2](statements.md#s2-2)).
 
 <a id="t2-8"></a>**T2.8** **[planned]** An inferred union of string literal types has at most a fixed
 number of members. One that would have more is refused, and the refusal offers three fixes:
-spell the union as a `type`, annotate `string`, or mark the position to infer past the cap.
+spell the union as a `type`, annotate `string`, or mark the position to infer past the cap. No
+reference language caps an inferred literal union; OCaml's open tag unions have none. Raising
+the cap later is a relaxation, and lowering it is not.
 
 Open question: the cap, and the spelling of the marker
 ([OPEN-QUESTIONS.md Q24](OPEN-QUESTIONS.md#q24)).
@@ -389,7 +411,7 @@ Open question: the cap, and the spelling of the marker
 > it is neither readable in a message nor what the author meant; the cap turns that point into
 > a decision.
 
-> Status: not built (D18711).
+> Status: no cap exists; an inferred position widens to `string` first (D18711).
 
 ## <a id="t3"></a>T3. Unions and literal types
 
@@ -1056,7 +1078,8 @@ function len(s: string | null): i32 { return s.length } // refused: member acces
 <a id="t5-2"></a>**T5.2** `a?.f` is `null` when `a` is `null` and `a.f` otherwise. `a ?? b` is `a` when `a`
 is not `null` and `b` otherwise. `?.` guards `null` only, not other union members. The type of
 `a ?? b` is `a`'s type without `null`, joined with `b`'s type as the arms of a valued `if` are
-([T3.6](#t3-6), [expressions.md §E13.2](expressions.md#e13-2)). So for `x: null`, `x ?? "m"` is `"m"`.
+([T3.6](#t3-6), [expressions.md §E13.2](expressions.md#e13-2)). So for `x: null`, `x ?? "m"` is `"m"`; at a
+binding it is widened today ([T2.7](#t2-7)).
 
 ```vl
 type P = { name: string }

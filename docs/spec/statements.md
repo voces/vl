@@ -73,7 +73,7 @@ print(f(4)) // prints 8
 type. A `const` with neither is refused; a `let` with neither is typed by its assignments
 (**[planned]**, [S2.3](#s2-3)). An unannotated binding's type does not depend on the order of its
 declaration's uses: a binding whose type comes from what it is given (an empty list, a `Map()`, a
-`let` bound to `null`) takes the narrowest type that every write fits and every delivery accepts,
+`let` bound to `null`, and a binding initialised by a string literal, [types.md §T2.7](types.md#t2-7)) takes the narrowest type that every write fits and every delivery accepts,
 wherever they stand, and is refused when there is none (**[planned]**).
 
 ```vl
