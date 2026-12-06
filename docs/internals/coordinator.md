@@ -38,19 +38,19 @@ Read those two and this page, then the lane table (below), before acting.
   lane that starts shallow runs `git fetch --unshallow origin` first. Use Sonnet for mechanical
   lanes (cleanup, test dedup, splits) and the default model for compiler and design lanes.
 - **The brief** names the lane's step or family, the files it owns, its inventory id range, and
-  the first PR. It says: read `CLAUDE.md` and `lane-brief.md`; follow spec, then architecture,
-  then code; send `READY #<pr> <sha>` to session `<coordinator id>`. Briefs name files, not
+  the first PR. It says: read `CLAUDE.md` and `lane-brief.md`; trace the work to the spec
+  and the architecture; send `READY #<pr> <sha>` to session `<coordinator id>`. Briefs name files, not
   contents: the lane reads them itself.
 - **How many**: as many as there is independent work, up to the owner's cap (eight at the time of
   writing). Two lanes never own the same file. CI and process files (`.github/`, `ci-shard.sh`,
   `gate.sh`, `CLAUDE.md`, `lane-brief.md`, this page) have one owner at a time: the coordinator or
   the one lane it names.
 
-## Triage: every bug, row and feature goes spec, then architecture, then code
+## Triage: every bug, row and feature traces to the spec and the architecture
 
 Before a finding becomes work, answer the two questions in CLAUDE.md ("Direction"):
-1. **Spec**: which `docs/spec/` rule says what the right behaviour is? If none does, the first PR
-   adds the rule (with `spec-reviewer`).
+1. **Spec**: which `docs/spec/` rule says what the right behaviour is? If none does, the work
+   adds the rule (with `spec-reviewer`), in the same PR as the code unless it needs a ruling first.
 2. **Architecture**: which mechanism (`docs/architecture/README.md` §1) owns it? For a bug, either
    the code broke the page's invariant (the fix restores it) or the page has a hole (the page is
    widened to cover the class, then the code follows). For a feature, the page gains the case.
