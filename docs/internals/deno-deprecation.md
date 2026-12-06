@@ -133,7 +133,6 @@ and both of V8's single tiers and Node 24 did not (#12050).
 | Script | Runs it | Destination |
 |---|---|---|
 | `bench/v8-run.ts` | `bench/run.sh` (V8←VL columns), `bench/frame-probe/run.sh` | delete: `vl run --engine=node`; `--no-liftoff` through a `$VL_NODE` wrapper |
-| `scripts/render-parse-origins.ts` | by hand; writes `render-parse-origins.txt` | VL (spawns `vl`, reads files; its `--jobs` fan-out is `xargs -P`, as `registration-census.vl` does) |
 | `scripts/alloc-census.ts` program and `--wasm` modes | `bench-fuel.vl` (the `bench fuel` row) | VL: `alloc-census.vl` appends a print of the `__ac_*` counts to `_start`, and `vl run` runs the result |
 | `scripts/alloc-census.ts --self` | `self-compile-time.sh` (CI L2 tripwire) | Node (drives a seed, which has no print import, and reads its globals) |
 | `scripts/shared-instance-diff.ts` | `sweep.yml` | Node (one shared seed instance) |
