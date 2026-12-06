@@ -1131,22 +1131,11 @@ function progBindsAmbientName(): boolean {
   return false
 }
 
-// Whether declaration `ix` binds its name in value position: a function, a binding, or a `flat type`,
-// whose name answers `T.size` and `T.field`. Every other `type` binds a type only.
-function declBindsValue(ix: i32): boolean {
-  const st = nodeAt(ix)
-  if st is TypeDecl { return st.tdFlat == 1 }
-  if st is UnionDecl { return false }
-  return true
-}
-
-// Files the target of a top-level declaration named like an ambient function by namespace.
-function modAmbFile(ix: i32, to: string): i32 {
-  if declBindsValue(ix) {
-    modAmbValTargets.push(to)
-  } else {
-    modAmbTyTargets.push(to)
-  }
+// Files the target of a top-level declaration named like an ambient function by namespace: a
+// function, a binding or a `flat type` (whose name answers `T.size`) binds a value; any other
+// `type` binds a type only.
+function modAmbFile(bindsValue: boolean, to: string): i32 {
+  if bindsValue { modAmbValTargets.push(to) } else { modAmbTyTargets.push(to) }
   return 0
 }
 
@@ -1192,7 +1181,11 @@ function ambientRenameSingle(root: i32): i32 {
         modAmbValTargets.push(nm + modSuffixOf(0))
       }
       let tyNm = ""
-      if st is TypeDecl { tyNm = st.tdName }
+      let tyFlat = false
+      if st is TypeDecl {
+        tyNm = st.tdName
+        tyFlat = st.tdFlat == 1
+      }
       if st is UnionDecl { tyNm = st.udName }
       const tyTo = tyNm + modSuffixOf(0)
       if (
@@ -1202,7 +1195,7 @@ function ambientRenameSingle(root: i32): i32 {
       ) {
         modBuiltinTyTargets.push(tyTo)
         modRenamePush(tyNm, tyTo)
-        if isAmbientFnName(tyNm) { modAmbFile(sx, tyTo) }
+        if isAmbientFnName(tyNm) { modAmbFile(tyFlat, tyTo) }
       }
       if st is FuncDecl {
         if isAmbientFnName(st.fnName) && st.fnParams.length > 0 {
@@ -8276,17 +8269,24 @@ function modBuildRename(m: i32, root: i32): i32 {
     while si < ss.length {
       const st = nodeAt(ss[si])
       let nm = ""
+      let bindsValue = true
       if st is FuncDecl { nm = st.fnName }
       if st is LetDecl { nm = st.letName }
-      if st is TypeDecl { nm = st.tdName }
-      if st is UnionDecl { nm = st.udName }
+      if st is TypeDecl {
+        nm = st.tdName
+        bindsValue = st.tdFlat == 1
+      }
+      if st is UnionDecl {
+        nm = st.udName
+        bindsValue = false
+      }
       if nm != "" {
         // Declarations land ahead of the imports, so a value reference to a name both bind
         // takes the local one (`modRenamed` reads the first row); `modCheckOverloads` decides
         // whether the two may coexist at all.
         const base = modDeclBase(ss[si], nm)
         modRenamePush(base, base + suffix)
-        if isAmbientFnName(base) { modAmbFile(ss[si], base + suffix) }
+        if isAmbientFnName(base) { modAmbFile(bindsValue, base + suffix) }
         // A minted receiver overload also binds its plain name, so the set forms as an import's
         // does (`modNoteOverloads`).
         if st is FuncDecl && modMintKey(m, ovDeclPlain(base)) == "" {

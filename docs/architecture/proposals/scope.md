@@ -22,7 +22,7 @@ declaration in scope, so a shadowing declaration is read as the ambient name.
   `compiler/driver.vl:ambientRenameSingle`, a co-producer. A body-scoped `type` is renamed by the
   parser (`compiler/parser.vl:btLookup`).
 - **Namespaces:** a `type` row answers type-position lookups; a value lookup of an ambient value's
-  name falls through a row whose declaration binds no value (`compiler/driver.vl:declBindsValue`:
+  name falls through a row whose declaration binds no value (`compiler/driver.vl:modAmbFile`:
   a function, a binding or a `flat type` binds one), so the ambient value answers it.
 - **Readers:** `compiler/driver.vl:modRenamed` (value position), `modTyRenamedSeg` (type
   position), and `compiler/check_relate_core.vl:tsLeafTy`, whose primitive rungs answer only a
