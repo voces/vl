@@ -4,7 +4,7 @@
 
 import { isBlockBody } from "./block_body"
 import { arrowSetJoinSig, arrowSiteEntries } from "./arrow_sites"
-import { unionPinReadTy } from "./check_union_inst"
+import { unionInstArgMemberOf, unionPinReadTy } from "./check_union_inst"
 import {
   instReadFn,
   instReadOn,
@@ -265,6 +265,7 @@ import {
   elabCapDeadDiagsSet,
   elabCapDeadIx,
   elabCapEnd,
+  elabCapEntryParamsSwap,
   elabCapIsPat,
   elabCapIsTy,
   elabCapKey,
@@ -832,9 +833,9 @@ function elabCovParamTakes(decl: i32, i: i32, st: i32): boolean {
 // Enqueues the instance root call `c` at `ix` keys its callee at, where one of its arguments holds
 // a storage the check noted (`recCovArgOf`); none for any other call.
 function elabStorageRootAt(ix: i32, c: Call) {
-  if c.callFn < 0 { return 0 }
-  const d = identFnDeclOf(c.callFn)
-  if d < 0 || !elabBindsNothing(d) { return 0 }
+  // The callee the check resolved, nested or not: its scope is closed by now.
+  const d = if c.callFn >= 0 { identDeclOf(c.callFn) } else { -1 }
+  if d < 0 || !(nodeAt(d) is FuncDecl) || !elabBindsNothing(d) { return 0 }
   const names: string[] = []
   const tys: i32[] = []
   elabStorageEntries(ix, d, names, tys, -1)
@@ -858,8 +859,11 @@ function elabStorageEntries(
   let ai = 0
   while ai < cn.callArgs.length {
     const nm = "$rep." + i32ToStr(ai)
-    const sr = elabArgStorageTy(parenPeelIx(cn.callArgs[ai]), from)
-    if sr >= 0 && elabCovParamTakes(decl, ai, sr) && !strListHas(names, nm) {
+    const x = parenPeelIx(cn.callArgs[ai])
+    const st = elabArgStorageTy(x, from)
+    const cov = st >= 0 && elabCovParamTakes(decl, ai, st)
+    const sr = if cov { st } else { unionInstArgMemberOf(decl, ai, x) }
+    if sr >= 0 && !strListHas(names, nm) {
       names.push(nm)
       tys.push(sr)
     }
@@ -4650,10 +4654,14 @@ function elabOneAt(k: i32) {
     pTys.push(pt)
   }
   // A storage entry types its parameter at the storage the instance is keyed by.
+  const entryParams: i32[] = []
   let ri = 0
   while ri < names.length && ri < tys.length {
     const rp = elabRepEntryParam(names[ri])
-    if rp >= 0 && rp < pTys.length { pTys[rp] = tys[ri] }
+    if rp >= 0 && rp < pTys.length {
+      pTys[rp] = tys[ri]
+      entryParams.push(dn.fnParams[rp])
+    }
     ri = ri + 1
   }
   let ret = TY_ERR
@@ -4689,6 +4697,7 @@ function elabOneAt(k: i32) {
   // The instance builds its body's allocations at the copies the check read its call at (D16976).
   const savedFresh = instFreshSwap(elabKeyCalls[k] ?? [], Map())
   elabCapKeySet(k)
+  const savedEntries = elabCapEntryParamsSwap(entryParams)
   elabCapBegin(quietDepth + 1)
   const cbm = cbExpMark()
   const em = checkMark()
@@ -4735,6 +4744,7 @@ function elabOneAt(k: i32) {
   checkRollback(em, RB_ALL)
   cbExpTruncate(cbm)
   elabCapKeySet(savedKey)
+  elabCapEntryParamsSwap(savedEntries)
   if snap >= 0 { popScope() }
   cstrOwnerStack.pop()
   curFnDeclIx = savedFn
@@ -23630,20 +23640,6 @@ export function elabNodeNumPairAt(ix: i32, fnIx: i32): i32 {
   return elabPairIn(elabNodeNumPairs, ix, elabKeyAt(fnIx))
 }
 
-// Checks a union-member copy's pin `up` for read `ix` in frame `fnIx`: the pin answers where no
-// instance key does (D17931), and where an instance's re-check also types the read, a disagreement
-// on `never` is the compiler's error, never a silent pick.
-export function unionPinAgreesAt(ix: i32, fnIx: i32, up: i32) {
-  if elabKeyAt(fnIx) < 0 { return 0 }
-  if (up == TY_NEVER) != (elabNodeTyAt(ix, fnIx) == TY_NEVER) {
-    emitFailAt(
-      "a union-member copy's pin and its instance disagree on a never read",
-      ix,
-    )
-  }
-  return 0
-}
-
 // The storage type the read `ix` is narrowed out of in emitted function `fnIx`'s instance, -1 where
 // that instance reads it unnarrowed, or -2 where no instance re-checked the read.
 export function elabNarrowedFromAt(ix: i32, fnIx: i32): i32 {
@@ -23662,8 +23658,8 @@ export function elabNarrowedFromAt(ix: i32, fnIx: i32): i32 {
 export function readNarrowedStoreAt(ix: i32, fnIx: i32): i32 {
   if ix < 0 { return -1 }
   const r = parenPeelIx(ix)
-  // A union-instanced parameter's copy holds it at its member, so a read of that member is no
-  // narrowing.
+  // A union-instanced parameter's copy holds it at its member, keyed or not, so no read of it is
+  // a narrowing of its storage.
   if unionPinReadTy(r, -1, fnIx) >= 0 { return -1 }
   const el = elabNarrowedFromAt(r, fnIx)
   if el != -2 { return el }

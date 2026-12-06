@@ -1085,7 +1085,7 @@ Where each side is marked:
 
 - **compiler** — `load_compiler`'s instantiate (the seed's own start function),
   every call in `compile_vl_instance` (`compileSrc`, the staging and readback
-  accessors, `render_diags`), `run_batch`'s per-case instantiate, and `cli_pump` as
+  accessors, `diag_report`), `run_batch`'s per-case instantiate, and `cli_pump` as
   a whole, since its user modules are loaded only inside the two `*_test_file`
   functions that swallow their own errors.
 - **user** — `run_program_with`'s `Module::new` and `instantiate_program`'s

@@ -571,6 +571,7 @@ function showTy(t: Ty): string {
     case "null": return "null";
     case "inter": return t.arms.map(showTy).join(" & ");
     case "not": return "!" + showTy(t.t);
+    case "typeof": return "typeof " + t.path.join(".");
   }
 }
 
@@ -1256,10 +1257,11 @@ export class Interp {
       if (!m) { m = this.meet(t, env); meetOf.set(t, m); }
       return this.resolve(m, env, seen + 1);
     }
+    if (t.k === "typeof") return this.resolve(this.typeofTy(t.path, env), env, seen + 1);
     if (t.k !== "name") return t;
-    if (BUILTIN_TY.has(t.name)) return t;
-    // A declared `type Set` names the declaration, not the builtin (D3605).
+    // M5.3: a declared `type` shadows a built-in type of its name; a type parameter does not yet (D18678).
     const d = env.lookupTy(t.name);
+    if (BUILTIN_TY.has(t.name) && (!d || d === "param")) return t;
     if (t.name === "Set" && !d) return t;
     if (d === "param") return ANY;
     if (!d) throw new Unsupported("unknown type " + t.name);
@@ -1334,6 +1336,7 @@ export class Interp {
       // `resolve` reduces an intersection, so only a bare negation reaches here.
       case "inter": return t.arms.every((a) => this.fits(v, a, env, memo, exact));
       case "not": return !this.fits(v, t.t, env, memo, exact);
+      case "typeof": return this.fits(v, this.typeofTy(t.path, env), env, memo, exact);
       case "lit":
         if (typeof t.v === "bigint") {
           if (((typeof v === "number" || typeof v === "bigint") && BigInt(v) === t.v) || (v instanceof Lit && v.i === t.v)) return true;
@@ -1436,6 +1439,26 @@ export class Interp {
     for (const t of d.tparams) { const b = bind?.get(t); if (b) { try { parts.push(`${t}=${this.canonTy(b, env)}`); } catch { parts.push(`${t}=?`); } } }
     for (const p of d.params) if (!p.ty) parts.push(`${p.name}=${this.valTyStr(env.vars.get(p.name)?.v ?? null)}`);
     return { decl: d, callee: `${d.name}@${d.line}`, key: parts.join(";") };
+  }
+  // T11: the binding type `typeof` names: an annotation where the binding has one (T2.5's chosen
+  // width included), a literal `const`'s literal type, a field's declared type, and otherwise
+  // `any`, which delivers the value as it is (the checker has already typed the place).
+  typeofTy(path: string[], env: Env): Ty {
+    const b = env.lookup(path[0]);
+    let t: Ty = ANY;
+    if (b?.ty) t = b.ty;
+    else if (b && b.init && !b.mut && (b.init.k === "str" || b.init.k === "int")) {
+      t = { k: "lit", v: b.init.v };
+    }
+    for (const f of path.slice(1)) {
+      if (t === ANY) return ANY;
+      const r = this.resolve(t, env);
+      if (r.k !== "rec") return ANY;
+      const fd = r.fields.find((x) => x.name === f);
+      if (!fd) return ANY;
+      t = fd.ty;
+    }
+    return t;
   }
   // A value's type as the table spells it: the type it was built or delivered at where it has one.
   valTyStr(v: Val): string {
@@ -2998,6 +3021,8 @@ export class Interp {
       case "un": {
         const v = this.eval(e.e, env, exp);
         if (e.op === "!") return !this.asBool(v, "operand of !");
+        // E8.8: `x!` is its operand, or traps on `null`.
+        if (e.op === "p!") { if (v === null) throw new Trap("! on null"); return v; }
         if (e.op === "-") {
           if (v instanceof Lit && v.i !== null) { const n = new Lit(-v.i, null, v.radix); n.wideDec = e.e.k === "int" ? !v.radix && (-v.i < BigInt(I32_MIN) || -v.i > BigInt(I32_MAX)) : v.wideDec; n.join = v.join; n.w64 = v.w64 === null ? null : -v.w64; n.trap64 = v.trap64; return n; } // `-2147483648` is an i32 literal (T2.1), the minus folded in
           if (v instanceof Lit) { const n = new Lit(null, -v.f!, false, v.q ? [-v.q[0], v.q[1]] : null); n.join = v.join; return n; }
@@ -4785,6 +4810,7 @@ function mentions(t: Ty, name: string): boolean {
     case "lit": case "null": return false;
     case "inter": return t.arms.some((a) => mentions(a, name));
     case "not": return mentions(t.t, name);
+    case "typeof": return false;
   }
 }
 

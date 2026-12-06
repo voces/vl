@@ -22,7 +22,7 @@ of its holes.
    shape), a container demand, an operator, a lower bound from a write, a narrowing, a deferred
    member resolution, a nested generic instantiation. A type parameter, written or a hole, handed to
    a bounded parameter of another generic carries that bound the same way: the nested call is
-   re-checked at each instance (`compiler/check_calls.vl:checkBoundsAtCall`), and only a parameter
+   re-checked at each instance (`compiler/check_call_bounds.vl:checkBoundsAtCall`), and only a parameter
    with a written bound of its own is judged against it at the declaration ([types.md
    §T9.7](../../spec/types.md#t9-7)). Bounds keep body order, which is the order
    the solver replays them in. A derived hole (a field, element, return or operand read off another
