@@ -43,7 +43,8 @@ loads them (coordinator process ruling, 2026-12-04):
   costs an agent run, not CI time, and scoping it to additions keeps deletions fast.
 * **Every behaviour change goes spec, then architecture, then code** (owner's process): a bug fix,
   a new row, a feature, a construct, a std export. (1) **Spec**: the `docs/spec/` rule that says
-  what the behaviour is; if none does, the change adds it first (spec-reviewer applies). (2)
+  what the behaviour is; if a plain reading of one already decides it, cite it and add nothing;
+  if none does, the change adds it first (spec-reviewer applies). (2)
   **Architecture**: the mechanism that owns it (`docs/architecture/README.md` §1). For a bug, the
   code broke the page's invariant, or the page has a hole. Most bugs are the first: the PR cites
   the invariant and leaves the page alone, because a page states invariants a plain reading
