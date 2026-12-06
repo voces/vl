@@ -177,8 +177,10 @@ print(max(a, b)) // prints 9
 <a id="e3-1"></a>**E3.1** `==` and `!=` compare two values of compatible types and give `boolean`. Lists and
 records compare by value, recursively ([types.md §T4.3](types.md#t4-3)), and so do unions of records. Maps
 compare as sets of key-value pairs, whatever their insertion order, and sets as sets of
-members, membership by the key relation ([types.md §T7.3](types.md#t7-3)). `===` is reference identity ([E3.4](#e3-4)). Values of unrelated types cannot
-be compared. Two numbers of different types compare only where [E2.2](#e2-2) lets them meet: `i32`
+members, membership by the key relation ([types.md §T7.3](types.md#t7-3)). `===` is reference identity ([E3.4](#e3-4)). Two types are comparable when they
+overlap: some value belongs to both, judged per member pair and recursively through list elements
+and record fields, as for a union's members below. Values of types that do not overlap are
+unrelated and cannot be compared. Two numbers of different types compare only where [E2.2](#e2-2) lets them meet: `i32`
 with `i64`, `i32` with `f64`, and `f32` with `f64` compare by value at the wider type.
 `i32` with `f32` and `i64` with `f64` are refused, for `==` and `!=` as for `<` and the
 other orderings. Over a numeric union, `==` compares per member pair at that pair's types, and a
@@ -200,6 +202,15 @@ print(a == b) // prints true
 
 ```vl
 print(1 == "1") // refused: cannot compare i32 with string
+```
+
+An `i32[]` and a `string[]` overlap at the empty list, so they compare:
+
+```vl
+// diverges: D18650
+const a: i32[] = []
+const b: string[] = []
+print(a == b) // prints true
 ```
 
 ```vl
@@ -249,7 +260,9 @@ Comparing maps and sets regardless of order fixes a meaning: it is one-way.
 > Status: a union compare whose list members' elements pair `i32` with `f32` or `i64` with `f64`
 > passes `vl check` (D18645); `u8[]` beside `i32[]` members compare unequal (D18646); record
 > member pairs compare by member, not by value (D18647); a pair of lists-of-lists members is a
-> loud emit reject (D18649).
+> loud emit reject (D18649). The checker refuses compares of types that overlap only at some
+> members or values: `i32 | string` with `string | boolean`, `i32[]` with `string[]`, records
+> whose fields overlap only at the empty list, `i32 | null` with `string | null` (D18650).
 
 <a id="e3-2"></a>**E3.2** A float compare follows IEEE 754. NaN is not equal to itself, and `-0.0 == 0.0`.
 
