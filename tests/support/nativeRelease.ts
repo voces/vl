@@ -606,12 +606,18 @@ export const SHAPE_TABLE: Array<{ bench: string; axis: string; O: ShapePins; O3:
     // 8333 -> 2428 bytes, fns 16 -> 6, allocs 71 -> 17. `-O3` already dropped that code.
     // 2026-11-30: `for v in m.values()` walks its copied list (S5.5), one allocation more at
     // both rungs: allocs 17 -> 18 and 16 -> 17, bytes 2428 -> 2569 and 2262 -> 2394.
-    O: { bytes: 2569, fns: 6, allocs: 18, indirect: 0, refEq: 1 },
+    // std intrinsic wrappers (#12169): `std:fmt`'s two scratch buffers come from `std:bytes`'
+    // `zeroBytes`, called twice at module start, so `-O` keeps it as a function and its
+    // negative-length trap message is a global: fns 6 -> 7, allocs 18 -> 20, 2569 -> 2856 bytes.
+    // All at start-up; the loops are unchanged.
+    O: { bytes: 2856, fns: 7, allocs: 20, indirect: 0, refEq: 1 },
     // At `-O3` the copy's dead arms take their boxes with them: allocs 20 -> 16, 2292 -> 2262.
     // 2026-12-05, `-O3` flexible inline size 40 (docs/internals/opt-profile-design.md): one helper is inlined into its
     // two callers, so fns 6 -> 5 and its two allocation SITES are copied, allocs 17 -> 19. The
     // dynamic allocations are unchanged (1,200,096 objects, 20,044,004 bytes) and fuel falls 0.41%.
-    O3: { bytes: 2394, fns: 5, allocs: 19, indirect: 0, refEq: 1 },
+    // std intrinsic wrappers (#12169): `-O3` keeps `zeroBytes` too, called only from
+    // `__start__`: fns 5 -> 6, allocs 19 -> 20, 2394 -> 2661 bytes.
+    O3: { bytes: 2661, fns: 6, allocs: 20, indirect: 0, refEq: 1 },
   },
   // MAP PROBE WITHOUT THE STRING COST. i32 keys, so this isolates the bucket walk and the
   // `?? -1` sentinel path from hashing and content compare — the two rows differ by exactly
@@ -697,10 +703,14 @@ export const SHAPE_TABLE: Array<{ bench: string; axis: string; O: ShapePins; O3:
     // 9356 -> 9270 and 3554 -> 3452. Timed interleaved: -O 0.726 -> 0.701 s, -O3 0.716 -> 0.720 s (medians).
     // Union-member instancing, as `collections/map-string` above: `-O` 9270 -> 3588 bytes,
     // fns 17 -> 6, allocs 82 -> 30.
-    O: { bytes: 3588, fns: 6, allocs: 30, indirect: 0, refEq: 1 },
+    // std intrinsic wrappers, as `collections/map-string` above: fns 6 -> 7, allocs 30 -> 32,
+    // 3588 -> 3926 bytes, all at start-up.
+    O: { bytes: 3926, fns: 7, allocs: 32, indirect: 0, refEq: 1 },
     // At `-O3`: allocs 30 -> 28, 3452 -> 3434 bytes, and fns 5 -> 6, the `toString` copy
     // binaryen keeps as a function. Timed at `-O3`, min of 7: 835/885 -> 866/888 ms, noise.
-    O3: { bytes: 3434, fns: 6, allocs: 28, indirect: 0, refEq: 1 },
+    // std intrinsic wrappers: `zeroBytes` kept, from `__start__` only: fns 6 -> 7, allocs
+    // 28 -> 29, 3434 -> 3706 bytes.
+    O3: { bytes: 3706, fns: 7, allocs: 29, indirect: 0, refEq: 1 },
   },
   // ARRAY ELEMENT WRITE + READ, 400M of each, with the allocation hoisted out of the steady
   // state by construction. `fns: 1` is the load-bearing pin: every element accessor has been
