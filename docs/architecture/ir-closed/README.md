@@ -28,9 +28,25 @@ constant cell, a runtime helper) it reads:
 **Pipeline.** `compiler/emit_sections.vl:buildCodePayload` drives every unit through the same
 order:
 1. **Build** (`compiler/emit_sections.vl:prebuildFns` → `compiler/ir_build.vl:irPrebuildFn`):
-   the checked AST of one unit becomes an `IrFn`. Partial unrolling is decided here
-   (`compiler/ir_unroll.vl:irUnrollFact`). A construct the builder has no case for is a named
-   miss for that unit (`compiler/ir_build.vl:irBMiss`); legacy lowering never takes it over.
+   the checked AST of one unit becomes an `IrFn`. A loop's shape is decided here, once, by
+   `compiler/ir_unroll.vl:irLoopShape`, which both loop builders read: a block copy
+   (`compiler/ir_loop_copy.vl:irCopyFact`), else a partial unroll
+   (`compiler/ir_unroll.vl:irUnrollFact`), else rolled. A construct the builder has no case for
+   is a named miss for that unit (`compiler/ir_build.vl:irBMiss`); legacy lowering never takes it
+   over.
+
+   A loop whose every trip moves one element of a list into a list of the same rep, at indices
+   that step by one with its induction, is a block copy. Before the rolled loop the builder writes
+   one checked `RListCopy`, whose list-shape helper (`compiler/ir_helper.vl:irListCopyFnCode`)
+   copies only when the loop would write the same elements without trapping: both ranges in
+   bounds by an unsigned test, so a wrapped count or start fails it, and over one backing an order
+   a forward `array.copy` reproduces. When it copies, each stepped variable jumps by the trip count
+   and the loop's first test leaves it; when it does not, the loop runs unchanged and traps where
+   it would have. The copy is exact because a list read and store at the element's own rep move
+   the stored bits and every slot below a list's length holds a value
+   ([`collections`](../collections/README.md)). A copy loop is not unrolled, since after the copy
+   it runs no trip. A copy loop that appears only after inlining is not seen: the shape is decided
+   at build.
 
    Partial unroll is decided by the induction the IR proves, not by the loop's spelling, so a
    `while` with the same induction unrolls alike and a loop no copy would prove stays rolled. A

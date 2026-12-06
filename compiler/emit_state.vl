@@ -1513,18 +1513,22 @@ export const HELP_BOX_PAYLOAD = 524284
 export const HELP_BOX_NEW = 524283
 // The f64-keyed map probe; map compaction rows stay below it.
 export const HELP_MAP_PROBE_F64 = 524282
-// A list grow helper `HELP_LIST_GROW + <grow row>`.
+// A list grow helper `HELP_LIST_GROW + <list shape row>`.
 export const HELP_LIST_GROW = 524288
+// A checked block copy helper `HELP_LIST_COPY + <list shape row>`; grow rows stay below it.
+export const HELP_LIST_COPY = 655360
 // A mono-valued map get helper `HELP_MAP_GET + <get row>`; grow rows stay below it.
 export const HELP_MAP_GET = 786432
 // A record arm's box builder `HELP_BOX_ARM + <variant>` (`boxArmSubTags`); map get rows stay below it.
 export const HELP_BOX_ARM = 1048576
 
-// The list shapes a `push` grows out of line, one row per (wrapper, backing) pair in the order
-// a site first asked, and each row's function index (`helpListGrowFn`).
+// The list shapes a helper serves, one row per (wrapper, backing) pair in the order a site first
+// asked, and each row's grow (`helpListGrowFn`) and block copy (`helpListCopyFn`) function index,
+// -1 until asked.
 export let gGrowLTy: i32[] = []
 export let gGrowATy: i32[] = []
 let gGrowFn: i32[] = []
+let gCopyFn: i32[] = []
 
 // The mono-valued map gets read out of line, one row per (map shape, miss value) in the order a
 // site first asked, and each row's function index (`helpMapGetFn`).
@@ -1538,6 +1542,7 @@ export function growRowsReset() {
   gGrowLTy = []
   gGrowATy = []
   gGrowFn = []
+  gCopyFn = []
   gMapGetShape = []
   gMapGetMiss = []
   gMapGetStrKey = []
@@ -1567,16 +1572,31 @@ export function helpMapGetFn(shape: i32, miss: i32, strKey: boolean): i32 {
 // The function index of the grow helper for list wrapper `lTy` over backing `aTy`, minted on
 // first ask: `__grow_<row>__(L)` doubles `L`'s backing (4 when under 2) and copies it over.
 export function helpListGrowFn(lTy: i32, aTy: i32): i32 {
+  const r = listShapeRow(lTy, aTy)
+  if gGrowFn[r] < 0 { gGrowFn[r] = tailHelpPush(HELP_LIST_GROW + r) }
+  return gGrowFn[r]
+}
+
+// The function index of the block copy helper for list wrapper `lTy` over backing `aTy`, minted
+// on first ask: `__list_copy_<row>__(dst, d, src, s, n, down) -> i32` (`irListCopyFnCode`).
+export function helpListCopyFn(lTy: i32, aTy: i32): i32 {
+  const r = listShapeRow(lTy, aTy)
+  if gCopyFn[r] < 0 { gCopyFn[r] = tailHelpPush(HELP_LIST_COPY + r) }
+  return gCopyFn[r]
+}
+
+// The row of list shape (`lTy`, `aTy`), added with no helper minted when new.
+function listShapeRow(lTy: i32, aTy: i32): i32 {
   let r = 0
   while r < gGrowLTy.length {
-    if gGrowLTy[r] == lTy && gGrowATy[r] == aTy { return gGrowFn[r] }
+    if gGrowLTy[r] == lTy && gGrowATy[r] == aTy { return r }
     r = r + 1
   }
   gGrowLTy.push(lTy)
   gGrowATy.push(aTy)
-  const fi = tailHelpPush(HELP_LIST_GROW + gGrowFn.length)
-  gGrowFn.push(fi)
-  return fi
+  gGrowFn.push(-1)
+  gCopyFn.push(-1)
+  return r
 }
 
 // The function index of shared helper `kind`'s tail row, appended now if it has none.

@@ -42,7 +42,8 @@ import {
   listElemDecide,
   startPosOf,
 } from "./ir_fnrep"
-import { UNROLL_COPIES, UnrollFact, irUnrollFact } from "./ir_unroll"
+import { UNROLL_COPIES, UnrollFact, irLoopShape } from "./ir_unroll"
+import { CopyFact } from "./ir_loop_copy"
 import { cgNoteLegacy, cgRecord, cgReset, cgSeal } from "./ir_callgraph"
 import {
   fnTagValueArmCalleeOf,
@@ -21450,14 +21451,89 @@ function forRangeStmt(b: i32[], n: ForRange, ix: i32) {
   irBNode(loopBody, { asDst: v, asSrc: nv }, -1, ibNoValue, ix)
   irBNode(loopBody, { brLabel: top, brHas: false, brVal: c }, -1, ibNoValue, ix)
   const blockBody: i32[] = []
-  const fact = irUnrollFact(ib, loopBody, top)
-  if fact != null && fact.ufVar == v {
-    unrolledMain(b, blockBody, fact, ix, n.frBody, n.frLabel, brk, ix, -1)
+  const shape = irLoopShape(ib, loopBody, top)
+  if shape is CopyFact {
+    copyPrologue(blockBody, shape, ix)
+  } else if shape is UnrollFact && shape.ufVar == v {
+    unrolledMain(b, blockBody, shape, ix, n.frBody, n.frLabel, brk, ix, -1)
     if ibMiss != "" { return 0 }
   }
   irBNode(blockBody, { lpLabel: top, lpBody: loopBody }, -1, ibNoValue, ix)
   irBNode(b, { bkLabel: brk, bkBody: blockBody, bkOut: -1 }, -1, ibNoValue, ix)
   return 0
+}
+
+// A copy loop's prologue (`irCopyFact`) into `out`, before the rolled loop: when the loop would
+// run a trip, its `n` trips as one checked block copy, and when that copies, each stepped variable
+// advanced by `n`, so the rolled loop's first test leaves it.
+function copyPrologue(out: i32[], cf: CopyFact, ix: i32) {
+  const ri = repNodeOfTy(TY_I32)
+  const iv: Opnd = { ov: cf.cfIv }
+  const runs = irBLetTempTy(
+    out,
+    {
+      poOp: if cf.cfDown { "gt" } else { "lt" },
+      poArgs: [iv, cf.cfBound],
+    },
+    ix,
+    ibBool,
+    TY_BOOL,
+  )
+  const th: i32[] = []
+  // `bound - iv` counting up, `iv - bound` counting down: the trip count as an unsigned i32.
+  const nv = irVarNew(ib, ri, TY_I32, "local", -1)
+  const nt = irBLetTempTy(
+    th,
+    {
+      poOp: "sub",
+      poArgs: if cf.cfDown { [iv, cf.cfBound] } else { [cf.cfBound, iv] },
+    },
+    ix,
+    ri,
+    TY_I32,
+  )
+  irBNode(th, { asDst: nv, asSrc: nt }, -1, ibNoValue, ix)
+  const ds = copyStart(th, cf.cfDBase, cf.cfDK, ix)
+  const ss = copyStart(th, cf.cfSBase, cf.cfSK, ix)
+  const no: Opnd = { ov: nv }
+  const dst: Opnd = { ov: cf.cfDst }
+  const src: Opnd = { ov: cf.cfSrc }
+  const dir: Opnd = { oiRep: ri, oiBits: if cf.cfDown { 1 } else { 0 } }
+  const ok = irBLetTempTy(
+    th,
+    { lcArgs: [dst, ds, src, ss, no, dir], lcAt: -1 },
+    ix,
+    ibBool,
+    TY_BOOL,
+  )
+  const adv: i32[] = []
+  for x in cf.cfSteps {
+    const xo: Opnd = { ov: x }
+    const t = irBLetTempTy(
+      adv,
+      { poOp: if cf.cfDown { "sub" } else { "add" }, poArgs: [xo, no] },
+      ix,
+      ri,
+      TY_I32,
+    )
+    irBNode(adv, { asDst: x, asSrc: t }, -1, ibNoValue, ix)
+  }
+  irBNode(th, sIf(ok, adv, [], -1, false), -1, ibNoValue, ix)
+  irBNode(out, sIf(runs, th, [], -1, false), -1, ibNoValue, ix)
+  return 0
+}
+
+// The first trip's index `base + k`, held in a local of its own unless `k` is 0.
+function copyStart(out: i32[], base: i32, k: i64, ix: i32): Opnd {
+  const bo: Opnd = { ov: base }
+  if k == 0 { return bo }
+  const ri = repNodeOfTy(TY_I32)
+  const kv: Opnd = { oiRep: ri, oiBits: k }
+  const t = irBLetTempTy(out, { poOp: "add", poArgs: [bo, kv] }, ix, ri, TY_I32)
+  const lv = irVarNew(ib, ri, TY_I32, "local", -1)
+  irBNode(out, { asDst: lv, asSrc: t }, -1, ibNoValue, ix)
+  const lo: Opnd = { ov: lv }
+  return lo
 }
 
 // A partial unroll's main loop (`irUnrollFact`) into `out`, before the rolled loop: while
@@ -21906,9 +21982,15 @@ function whileStmt(b: i32[], n: WhileStmt, ix: i32) {
   // A `while` whose induction is proven unrolls as a range loop does (`irUnrollFact`); its copies
   // leave out the body's closing step.
   if lv < 0 && ibMiss == "" && wb is Block && wb.blkStmts.length > 0 {
-    const fact = irUnrollFact(ib, loopBody, cont)
+    const fact = irLoopShape(ib, loopBody, cont)
     const decl = whileVarDecl(n.whileCond)
-    if fact != null && decl >= 0 && (ibDeclVar[decl] ?? -1) == fact.ufVar {
+    if fact is CopyFact {
+      copyPrologue(blockBody, fact, ix)
+    } else if (
+      fact is UnrollFact
+      && decl >= 0
+      && (ibDeclVar[decl] ?? -1) == fact.ufVar
+    ) {
       const last = wb.blkStmts[wb.blkStmts.length - 1]
       unrolledMain(
         b,
