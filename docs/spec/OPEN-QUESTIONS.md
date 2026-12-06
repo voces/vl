@@ -47,6 +47,40 @@ behaviour, and it lets `std:date` spell `t + d` and `b - a` and refuse `a + b`. 
 the interaction with compound assignment (`+=`) and with the numeric intrinsics (`abs`, `min`,
 `max`).
 
+### <a id="q19"></a>Q19. What crosses into a `new` type without `as`?
+
+Raised by [types.md §T10.2](types.md#t10-2).
+
+**Today.** A literal written at the delivery is admitted directly, and a record literal counts
+as one. Every other value needs `as`, including a `const` whose type is a literal type.
+
+```vl
+type Meters = new f64
+const m: Meters = 1.0   // a literal at the delivery
+print(m)                // prints 1
+```
+
+```vl
+type Meters = new f64
+const k = 1.0
+const m: Meters = k     // refused: `m`: expected Meters, got 1.0 — `Meters` is a newtype; convert into it with `x as Meters`
+```
+
+**Options.**
+(a) Today's behaviour: only a literal written at the delivery crosses. The meaning of the value
+is chosen where it is written, in view of the brand.
+(b) A value whose type is a literal type of the base, or a union of them, crosses; a record
+still crosses only as a fresh literal, since a shared record would hold two brands at once. This
+is Go's untyped-constant rule, and it carries Go's footgun: `const timeout = 30` meant as seconds
+reaches `sleep(ms: Millis)` with no diagnostic.
+(c) Stricter than today: a numeric literal also needs `as` into a brand, as F#'s units of measure
+need `30.0<ms>`. It catches `sleep(30)`, and makes every brand over a number noisier.
+
+**Recommendation: (a).** A name carries a meaning the checker cannot read, so a literal-typed
+`const` is not as meaning-free as the literal it holds, and branding the `const`
+(`const timeout: Seconds = 30`) puts the brand where the meaning is decided. (c) can be weighed
+with [Q17](#q17), since both decide how much a brand over a number inherits.
+
 ## <a id="notes"></a>Notes
 
 ### <a id="q16"></a>Q16. Tuple types
