@@ -1017,7 +1017,7 @@ a.push(1) // refused: `push` expects 0 arguments after `self`, got 1
 ```vl
 function push(self: i32[], x: i32) { print("fn") }
 const s: string[] = []
-s.push("a") // refused: no method 'push' for string[] — the free function `push` takes `self: i32[]`; it shadows the built-in `push` of string[] here, so rename it to reach the built-in
+s.push("a") // refused: no method 'push' for string[] — the free function `push` takes `self: i32[]`, declared at 1:1; it shadows the built-in `push` of string[] here, so rename it to reach the built-in
 ```
 
 In a module where a function shadows a built-in method, that built-in is not reachable by the

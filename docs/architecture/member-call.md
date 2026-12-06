@@ -108,8 +108,9 @@ Partial: the order is decided once and banked, and the readers above follow it.
 - An un-annotated `self` takes every receiver, so its body's demands are checked against a
   receiver it was never meant for: `xs.pop()` with `function pop(self) { return self.x }` in scope
   is refused.
-- A bound on the `self`-function's type parameters is not part of admission; a receiver the bound
-  excludes still reaches the function.
+- A bound on the `self`-function's type parameters is not part of admission, and the member
+  spelling never checks it (`ufcsCallTy` asks no `checkBoundsAtCall`, which the direct spelling's
+  path asks), so a receiver the bound excludes reaches the function and runs.
 - A method bound's satisfaction asks a field or a `self`-function in scope, never this order's
   built-in rung, so a receiver's own built-in method does not meet a bound its call would.
 - An un-annotated lambda parameter's member call is banked unpinnable (`ufcsSitePinnable` finds no
@@ -121,4 +122,11 @@ Partial: the order is decided once and banked, and the readers above follow it.
 
 ## Detail
 
-None yet.
+A function that takes a call and does not fit is refused, never handed back to the built-in, and
+the refusal names it, where it is declared, and the built-in it shadows:
+
+```vl
+function push(self: i32[], x: i32) { print("fn") }
+const s: string[] = []
+s.push("a") // refused: no method 'push' for string[] — the free function `push` takes `self: i32[]`, declared at 1:1; it shadows the built-in `push` of string[] here, so rename it to reach the built-in
+```
