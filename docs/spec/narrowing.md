@@ -364,6 +364,10 @@ a `self`-function that shadows either ([expressions.md §E11.6](expressions.md#e
 result type. The door is one-way: `k.push(v); return k.pop() + 1` compiles, and would break if a
 push stopped proving the fact.
 
+A set is known non-empty the same way: after a statement `s.add(…)` on a set place `s`
+([types.md §T7.2](types.md#t7-2)), for the rest of the block or function body it stands in, ended
+by a write to `s` or any call that may change it.
+
 ```vl
 function f(k: i32[]): i32 {
   if k.length > 0 { return k.pop() + 1 }
@@ -390,14 +394,15 @@ function h(k: i32[], v: i32): i32 {
 > Why: A pop on a list just tested non-empty, or just pushed to, cannot return `null`, so typing it
 > `T | null` would force a check that can never fail, or an `x!` that asserts nothing. A push is a
 > write that establishes the fact, as [N4.1](#n4-1) lets a write establish the type it stores;
-> "an array that you push to is not empty" (owner ruling, 2026-12-06, replacing ruling A on
-> SP-008's clause that a push ends the fact). Only the
+> "an array that you push to is not empty. Same as a set." (owner ruling, 2026-12-06, replacing
+> ruling A on SP-008's clause that a push ends the fact). Only the
 > first pop is proven, since it may empty the list; facts are not counted, so two pushes still prove
 > one pop. The fact is consumed by a pop rather than joined, so it does not meet at joins as
 > [N4.2](#n4-2)'s types do.
 
 > Status: any call ends the fact today, including one that cannot change `k` (D18718), and a
-> push at a module's top level does not yet open it (D18717).
+> push at a module's top level does not yet open it (D18717). No read consumes a set's non-empty
+> fact yet: a set has no read typed `T | null` for it to make non-null.
 
 ## <a id="n4"></a>N4. Writes
 
