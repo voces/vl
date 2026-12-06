@@ -79,12 +79,17 @@ and its rebuild: the class's `u@s` is the conversion.
 Left until FNREP R4, which deletes them with the last hold: the check still writes the adapter for
 every delivery, since it runs before the decision; `compiler/check_core_state.vl:fvaAdaptedFrom`
 and its reader `compiler/emit_elab.vl:eplBoundOf`, which the elaboration reads before the decision
-exists; and the check's own readers of the rewrite (`fvaBuilt`, the eta notes).
+exists; and the check's own readers of the rewrite (`fvaBuilt`, the eta notes). When R4 deletes
+them, the slot walk's bound (`eplBoundOf`) still needs the type a value enters its conversion at:
+it then reads `u@s`'s source type through one reader, or a hole maker's lambda delivered at a
+wider result loses its own result and traps.
 
 Acceptance: once steps 1 to 5 land, the class's neighbours run with the decision on: a generic
 member at a wider result, a parameter-only widening, a Tag class of two members, a result
 position and an alias inside the generic. A container place stays held. The A/B over every `@run`
-program is unchanged except named improvements.
+program is unchanged except named improvements. The pins of the adapter's bound,
+`tests/cases/generics/generic-maker-lambda-delivered-at-wider-numeric-result.vl` and
+`tests/cases/closures/hole-maker-value-used-at-two-results.vl`, keep running at every step.
 
 ## Open questions
 
