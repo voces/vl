@@ -159,7 +159,7 @@ export const wasmFrames = (
 
 /**
  * The `at <file>:<line>:<col>  in \`fn\`` lines for a trap, innermost first — byte-for-byte
- * what the native host's `source_frames` prints, so one expected block grades both hosts.
+ * what the seed's trap report prints (`compiler/trap_report.vl`), so one expected block grades both hosts.
  * Empty when the module carries no section or no frame resolves.
  */
 export const sourceFrames = (
