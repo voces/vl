@@ -57,7 +57,10 @@ the intrinsic `-2`), and the emitter through `memberCallTakesBuiltin(callIx, fnI
 - **Readers** (consume it): `compiler/check_demands.vl:ufcsRule` (each pin's fit check),
   `compiler/check_place_sig.vl:psCall`, `compiler/check_callee.vl:callDeclFnIx`,
   `compiler/emit_mono.vl:monoPinMemberCall` (the per-instance rewrite, and its union-of-maps `get`
-  read), and `compiler/check_overload.vl:ufcsNotMethodMsg` (a refusal names the shadowed built-in).
+  read), `compiler/check_overload.vl:ufcsNotMethodMsg` (a refusal names the shadowed built-in),
+  `compiler/check_demands.vl:memberCallRetAt` (a member call's result at a hole's pin, read through
+  `substHoleTyReal`, banked as the rung is) and `compiler/check_demands.vl:memberCallTakes` (a pin's
+  demand on a member-call callee: only the field rung is judged as a field read).
 - **Gated sites** (each asks `memberCallTakesBuiltin` before lowering a spelling as its built-in,
   so the predicate is the one place an emit-side reader learns the rung):
   `compiler/ir_build.vl:methodRhs`, `compiler/ir_build.vl:stmtNode` (the statement-position `pop`,

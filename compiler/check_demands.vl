@@ -209,6 +209,7 @@ import {
 import {
   builtinMethodClaims,
   mapMethodNames,
+  memberRetBank,
   opIdxDeclared,
   rungAtBank,
   selfDeclTy,
@@ -2568,10 +2569,22 @@ export function memCstrMsg(recv: i32, prop: string, site: i32) {
     return ""
   }
   const fm = memberFloorMsg(recv, prop)
-  if fm != "" && memCalleeIs(site) && typeBoundSelfFnOf(recv, prop) != "" {
+  if fm != ""
+    && memCalleeIs(site)
+    && memberCallTakes(calleeCallOf(site), recv, prop) {
     return ""
   }
   return fm
+}
+
+// Whether member call `c` of `prop` reaches a member of a receiver of `recv` by the member-call
+// order (spec E11.6): its built-in method, or a `self`-function that admits it.
+function memberCallTakes(c: i32, recv: i32, prop: string): boolean {
+  if typeBoundSelfFnOf(recv, prop) != "" { return true }
+  if c < 0 || recv < 0 || tyHasHole(recv) { return false }
+  const rung = memberRungAt(c, recv, prop)
+  if rung == MC_RUNG_BUILTIN { return true }
+  return rung == 0 && selfFnAdmitsAt(c, prop, strLitRecvTy(recv))
 }
 
 // The merged `self`-function module `hm` exports as `prop` for a receiver of `recv`, or "": a
@@ -4408,15 +4421,26 @@ export function memberCallRetAt(c: i32, recv: i32, prop: string): i32 {
   if c < 0 || c >= P.nodes.length { return -1 }
   const cn = nodeAt(c)
   if !(cn is Call) { return -1 }
+  const key = i32ToStr(ufcsSiteRoot(c)) + ":" + i32ToStr(recv) + ":" + prop
+  if memberRetBank.has(key) { return memberRetBank[key] ?? -1 }
+  const out = memberCallRetOf(c, cn.callArgs.length, recv, prop)
+  memberRetBank[key] = out
+  return out
+}
+
+// `memberCallRetAt` unbanked: the result at call `c` of `argc` arguments.
+function memberCallRetOf(c: i32, argc: i32, recv: i32, prop: string): i32 {
   const rung = memberRungAt(c, recv, prop)
   if rung == MC_RUNG_BUILTIN {
     const ps: i32[] = []
-    return builtinSigOf(recv, prop, cn.callArgs.length, ps)
+    return builtinSigOf(recv, prop, argc, ps)
   }
   if rung != 0 { return -1 }
   let ret = -1
   for d in selfFnDeclsAt(c, prop, strLitRecvTy(recv), false) {
-    const ft = tyAt(declTyOf(d))
+    const dt = declTyOf(d)
+    if dt < 0 { return -1 }
+    const ft = tyAt(dt)
     if !(ft is TyFunc)
       || ft.fnRet < 0
       || tyHasHole(ft.fnRet)
