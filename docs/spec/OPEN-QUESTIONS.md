@@ -122,7 +122,7 @@ the push, a holder at type `A` that writes `x = 7` breaks it, and a holder that 
 writes values that fit `B`, does not. A tree transform is the common case: a parent holds each
 child, never writes the child's fields, and drops it once every node is converted. So the fact to
 infer is "every write to `x` that can reach this record after the delivery fits `B`", not "nothing
-else holds it". [effects](../architecture/effects.md) states this intent, refusing only when a
+else holds it". The effects architecture page (`docs/architecture/effects.md`) states this intent, refusing only when a
 later write through the wider type can reach the delivered value, and lacks the write-reachability
 fact. Prior art for what is not wanted: Rust moves and Pony's `iso` demand that nothing else
 holds the value; Pony's `val` and an immutable record, a new spelling beside
