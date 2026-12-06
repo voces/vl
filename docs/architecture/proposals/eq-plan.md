@@ -35,6 +35,25 @@ operand is written before the other is held.
   `compiler/ir_helper.vl:irEqRepFnCode` writes each `$eq` body by recursion on the element reps.
 - Legacy's list storage compares reach the same `$eq` through `compiler/ir_eq.vl:eqRepOfStorage`.
 
+## Built (step 2, plain records)
+
+- **Producer:** `compiler/ir_eq.vl:eqRepRecClaimed`, a recursion on the two records' reps, a
+  niche-nullable record read as its record: one field-name set, each record at the struct row its
+  rep reads back at (`eqRecRow`, against `compiler/ir_build.vl:rowRep`, installed as
+  `eqRowRepFn` by `emitProgram` since the row's stored type is the IR build's answer), each field
+  pair two numbers that meet, two strings, two claimed lists or two records claimed in turn, and a
+  recursive record type claimed where its own pair is.
+- **Concrete record** ([expressions.md §E3.1](../../spec/expressions.md#e3-1): two views of one
+  record type are equal only over one concrete record): a binding that drops fields delivers the wider record as it is, so a record read at a
+  heap with sub heaps (`compiler/emit_shape_intern.vl:armSubHeaps`) may be any of them. Two such
+  records are equal only at one concrete heap, compared at that heap's row by its own `$eq`
+  (`eqRecSubReps`); two records of different heaps with sub heaps decline.
+- **Readers:** `compiler/ir_build.vl:exprAtPre` sends a claimed pair whose operands are each stored
+  at their rep's row (`recValEqAt`, which also declines a rep this function notes at another heap)
+  to `heldValEq`; `compiler/ir_helper.vl:eqRecFnCode` writes the body: the same reference, the
+  null tests, the concrete heap, then each field read by name (`sFieldIndex`), every pair through
+  `eqPairSame`, the one pair compare list elements also take.
+
 ## Union operands (target)
 
 Unions compare by value ([expressions.md §E3.1](../../spec/expressions.md#e3-1)). Over a union,
@@ -83,7 +102,7 @@ case is one `$eq` per interned rep pair over the two held operands.
   their own pair's `$eq` (`eqRepClaimed`, which reads a boolean and an atom id as kinds of their
   own); two whose elements never hold equal values (scalars of two classes, or a list beside a
   scalar, at any depth) are equal only when both are empty; a number pair that cannot meet, and any other list pair, declines the claim.
-- **Readers:** `compiler/ir_build.vl:unionValEq` builds `RValEq` from the operands' checked types,
+- **Readers:** `compiler/ir_build.vl:heldValEq` builds `RValEq` from the operands' checked types,
   each operand built and held in written order; `compiler/ir_lower_ref.vl:lowerValEqWrite` calls
   the pair's `$eq`; `compiler/ir_helper.vl:eqUnionFnCode` writes one arm per meeting member pair,
   each payload read inside its pair's tag test.
@@ -116,7 +135,7 @@ case is one `$eq` per interned rep pair over the two held operands.
   "an atom rides a box as its string" until `unionArmOf` answers an atom member itself.
 - `compiler/ir_build.vl:exprAtPre` decides the union claim from the operands' checked types, which
   [`built-ty`](built-ty.md) makes the built types; until then a built rep the producer declines is
-  an internal fault (`unionValEq`).
+  an internal fault (`heldValEq`).
 - `compiler/check_ty_relate.vl:eqRefusals` and `compiler/ir_eq.vl:eqRepUnionClaimed` decide union
   compares separately until `eqPlan` is the one walk: the claim declines a number pair that cannot
   meet, which the checker already refuses, and the checker's core-kind test refuses list pairs
@@ -124,6 +143,12 @@ case is one `$eq` per interned rep pair over the two held operands.
   `i32[]`, plain or nullable): the checker step removes it.
 - `compiler/check_ty_relate.vl:eqCmpKindOfArrayElem` still gates list equality on capability, so
   a list of nullable lists is refused: step 5.
+- Legacy's record compare (`RStructEq`, `compiler/wasmEmit.vl:emitStructEqRec` and its
+  `emitStructEq*` callers) still answers a record pair `eqRepRecClaimed` declines (a union-box,
+  map or closure field, a record of an open instance, a rep stored at two rows), a list of
+  records, and a union's record arm (`emitVariantFieldsEq`); it goes as those pairs are claimed
+  (step 3's record members, then lists of records). `eqRecRow` reads `rowRep` through an installed
+  function until the row's stored type has a home below the IR build.
 
 ## How it would be built
 
