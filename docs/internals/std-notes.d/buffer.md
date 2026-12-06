@@ -118,12 +118,16 @@
   `HEAP_LIMIT_DEFAULT`, which std cannot import: move both together). The memory's size is reported, not its max: a module has
   no intrinsic that reads the declared maximum.
 - Cost: the message's `\{}` holes link `std:fmt`'s `toString`, so a module that calls `Buffer` and
-  formats nothing else grows by about 1.7 KB at `-O` (160 to 1890 bytes for the issue's repro).
+  formats nothing else grows by about 1.7 KB at `-O` (160 to 1841 bytes for the issue's repro).
   The values are kept because the failure this explains is a long-running module that leaks scratch
   across calls, where the bytes in use are the clue and appear nowhere in the program or its build
   flags. The two cheaper spellings that keep them were declined: a private decimal renderer
   duplicates `std:fmt`, and a `+` chain is a `prefer-interpolation` finding the interp ratchet
   counts under `std/`.
+- Every refusal goes through one cold `refuse(byteLength)`, called from two sites so the optimizer
+  keeps it out of line (one caller is inlined whole), and it re-derives which limit refused and the
+  bytes in use from `bufferMark()`. Even so, the two calls make `Buffer` 65 by binaryen's measure
+  (60 without them), so `buffer-design.md` §M4's inline lever melts `axpy-view` at 70, not 60.
 - Running out of memory traps rather than returning `Buf | E`: an allocator whose every call the
   caller must narrow is a tax on every use, and a program that has exhausted its memory has no
   useful recovery at the call site.

@@ -40,50 +40,44 @@ function alignUp(n: i32): i32 {
   return n + (ALIGN - slack)
 }
 
-// Grow the memory until byte `end` is addressable, in pages (bytes overflow at 2 GiB); false if not.
-function ensureCapacity(end: i32): boolean {
+// Grow the memory until byte `end` is addressable, in pages (bytes overflow at 2 GiB); a refused
+// growth refuses `Buffer(byteLength)`.
+function ensureCapacity(end: i32, byteLength: i32) {
   let needPages = end >> PAGE_SHIFT
   if (end & PAGE_MASK) != 0 { needPages = needPages + 1 }
   const havePages = __memory_size__()
   if needPages > havePages {
-    return __memory_grow__(needPages - havePages) >= 0
+    if __memory_grow__(needPages - havePages) < 0 { refuse(byteLength) }
   }
-  return true
 }
 
 // The highest heap limit `vl build` accepts, which no flag can raise.
 const HEAP_LIMIT_MAX = 2147483640
 
-// Trap naming the request, the `limit` that refused it, and `remedy`.
-function outOfMemory(
-  byteLength: i32,
-  limit: string,
-  inUse: i32,
-  remedy: string,
-): never {
+// Trap naming `Buffer(byteLength)` and the limit that refused it, found again here. Called from
+// more than one site, so the optimizer keeps its message code out of `Buffer`.
+function refuse(byteLength: i32): never {
+  if byteLength < 0 {
+    __trap__("std:buffer.Buffer: a length cannot be negative (\{byteLength})")
+  }
+  // A shared memory's pointer sits in the heap's first 8 bytes, so its `Buf`s start past them.
+  const base = bufferMark()
+  let inUse = base - __heap_base__()
+  if __memory_shared__() { inUse = inUse - 8 }
+  let limit = ""
+  let remedy = ""
+  if byteLength > __heap_limit__() - base {
+    const end = __heap_limit__()
+    limit = "the heap ends at byte \{end}"
+    if end < HEAP_LIMIT_MAX { remedy = ", or raise --heap-limit" }
+  } else {
+    const size = (__memory_size__() as i64) << PAGE_SHIFT
+    limit = "the memory (\{size} bytes) cannot grow to hold them"
+    remedy = ", or raise --max-memory"
+    if __memory_shared__() { remedy = ", or raise --shared-memory=<pages>" }
+  }
   __trap__(
     "std:buffer.Buffer: cannot allocate \{byteLength} bytes (\{inUse} in use): \{limit}; release scratch with bufferMark/bufferRelease\{remedy}",
-  )
-}
-
-// The refusal when the memory cannot grow to hold `byteLength` more bytes; `flag` sets its max.
-function cannotGrow(byteLength: i32, inUse: i32, flag: string): never {
-  outOfMemory(
-    byteLength,
-    "the memory (\{(__memory_size__() as i64) << PAGE_SHIFT} bytes) cannot grow to hold them",
-    inUse,
-    ", or raise \{flag}",
-  )
-}
-
-// The refusal when `byteLength` more bytes would end past the heap limit.
-function pastHeapLimit(byteLength: i32, inUse: i32): never {
-  const limit = __heap_limit__()
-  outOfMemory(
-    byteLength,
-    "the heap ends at byte \{limit}",
-    inUse,
-    if limit >= HEAP_LIMIT_MAX { "" } else { ", or raise --heap-limit" },
   )
 }
 
@@ -92,9 +86,6 @@ function pastHeapLimit(byteLength: i32, inUse: i32): never {
 // or past the heap limit or the memory's max. Growing the memory detaches (unshared) or outgrows (shared) a host's
 // views of it — re-take them.
 export function Buffer(byteLength: i32): Buf {
-  if byteLength < 0 {
-    __trap__("std:buffer.Buffer: a length cannot be negative (\{byteLength})")
-  }
   const heap = __heap_base__()
   if __memory_shared__() {
     // The heap's first 8 bytes: bytes handed out (low word), and where the top run of
@@ -102,8 +93,6 @@ export function Buffer(byteLength: i32): Buf {
     const first = heap + 8
     // Grow before claiming, so a refused growth leaves the shared pointer where it was.
     let want = first
-    // Bytes handed out as of the last read of the pointer, for a refusal's message.
-    let seen = 0
     while true {
       let need = want >> PAGE_SHIFT
       if (want & PAGE_MASK) != 0 { need = need + 1 }
@@ -114,17 +103,16 @@ export function Buffer(byteLength: i32): Buf {
         if need > have {
           // Refused with the size unchanged is the max refusing; otherwise look again.
           if __memory_grow__(need - have) < 0 {
-            if __memory_grow__(0) == have {
-              cannotGrow(byteLength, seen, "--shared-memory=<pages>")
-            }
+            if __memory_grow__(0) == have { refuse(byteLength) }
           }
         }
       }
       const word = __atomic_load_i64__(heap)
       const top = word as% i32
-      seen = top
       const base = first + top
-      if byteLength > __heap_limit__() - base { pastHeapLimit(byteLength, top) }
+      if byteLength < 0 || byteLength > __heap_limit__() - base {
+        refuse(byteLength)
+      }
       const next = base + alignUp(byteLength)
       if ((next - 1) >> PAGE_SHIFT) >= have {
         want = next
@@ -143,9 +131,11 @@ export function Buffer(byteLength: i32): Buf {
   const base = heap + bumpOff
   // The window's ends are multiples of 8, so a length that fits still fits once
   // rounded up — and the comparison cannot overflow, unlike `base + length`.
-  if byteLength > __heap_limit__() - base { pastHeapLimit(byteLength, bumpOff) }
+  if byteLength < 0 || byteLength > __heap_limit__() - base {
+    refuse(byteLength)
+  }
   const next = base + alignUp(byteLength)
-  if !ensureCapacity(next) { cannotGrow(byteLength, bumpOff, "--max-memory") }
+  ensureCapacity(next, byteLength)
   bumpOff = next - heap
   return { base: base, length: byteLength }
 }

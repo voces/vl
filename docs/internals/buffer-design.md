@@ -2174,10 +2174,11 @@ AST-level pass could reach, in the emitted module, is worth **2.9%** (1.780 -> 1
 seven reads costing ~0.17 ns each and scaling linearly with how many are left).
 
 The lever that DOES work is binaryen's inline threshold, and it is priced rather than taken:
-`--always-inline-max-function-size=60` (the smallest multiple of ten that melts this kernel) takes
-`axpy-view` at `-O3` to **0 `struct.new` and 0 per-element reads**, 1.736 -> 0.636 ns/element, in a
-module that is also 113 bytes SMALLER. On the 1.16 MB compiler module the same flag costs **+82% of
-module size** (955,265 -> 1,740,871 B) and **+127% of `wasm-opt` wall time** (22s -> 50s), so it is
+`--always-inline-max-function-size=70` (the smallest multiple of ten that melts this kernel, since
+`Buffer` carries a call to its refusal message) takes `axpy-view` at `-O3` to **0 `struct.new` and 0
+per-element reads**, 1.736 -> 0.636 ns/element, in a module that is also 113 bytes SMALLER. On the
+1.16 MB compiler module a threshold of 60 already costs **+82% of module size** (955,265 -> 1,740,871
+B) and **+127% of `wasm-opt` wall time** (22s -> 50s), and a higher one inlines no less, so it is
 not a candidate for `RELEASE_PASSES`. `--flexible-inline-max-function-size=60` is the cheaper half —
 5 of 14 reads left, 1.199 ns/element, +28% compiler size — and buys 1.45x for a size tax that P1.3
 would still have to rule on.
@@ -2393,7 +2394,7 @@ Pinned by `soa-view` / `soa-at` / `axpy-at` in `tests/vl_buffer_view_bounds_shap
   inert); `scale-view` vs `scale-seedtwice` (0 in-loop reads and 1 `struct.new` against 5 and 2,
   from a source difference that is one repeated call to an idempotent helper — both 5 and 2 since
   M9, which pins them agreeing); and the priced route
-  around (`--always-inline-max-function-size=60` takes `axpy-view` from 7 reads / 2 allocations to
+  around (`--always-inline-max-function-size=70` takes `axpy-view` from 7 reads / 2 allocations to
   0 / 0). Sabotage-verified all three ways: top-levelling the probe's nested reads, deleting
   `scale-seedtwice`'s second seed call, and lowering the threshold to 20 each redden exactly their
   own assertion.
@@ -2434,7 +2435,7 @@ wasmtime gives back the melt on the four one-view kernels that collapsed (`scale
 `reduce-view`, `rows-view`: 1.4–1.7x) while gaining on the ones that never melted
 (`scale-seedtwice`, `axpy-view`, `soa-view`: 1.8–2x). The four that lost the melt still run
 2.7–4x faster under wasmtime than their own unoptimized build. The M4 lever
-(`--always-inline-max-function-size=60`) and M8's hoisted accessors are unaffected; what M4 attributes to a second call site is now what every kernel
+(`--always-inline-max-function-size=70`) and M8's hoisted accessors are unaffected; what M4 attributes to a second call site is now what every kernel
 behind a run-once driver pays under wasmtime, which is where L4 (emit-time scalar replacement of
 a descriptor) would pay off.
 
