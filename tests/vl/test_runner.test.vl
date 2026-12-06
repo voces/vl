@@ -1,0 +1,1738 @@
+// The `vl test` runner itself, graded by spawning it on the fixtures under tests/fixtures/vl-test*
+// and on sources written to scratch directories: discovery, recorded failure messages, trap
+// isolation, compile failures, exit codes, parallel scheduling and compiling (read off
+// `$VL_TEST_TRACE` stamps), track-caller anchors, `--json` and `--no-capture`. The JavaScript
+// regexes and the extension's report parser the Deno original used are hand-written below.
+
+import { fail, it } from "std:test"
+import { sort } from "std:array"
+import { EnvOverride, IoError, runProgram, runProgramWith } from "std:process"
+import { ensureDir, readTextFile } from "std:fs"
+import { Json, JsonError, parseJson, toJson } from "std:json"
+import {
+  endsWith,
+  join,
+  lastIndexOf,
+  repeat,
+  split,
+  startsWith,
+  startsWithAt,
+  trim,
+  trimEnd,
+} from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, scratchDir, writeIn } from "./support/harness"
+import { Ran, want } from "./support/fmtcli"
+
+// ── running the runner ──────────────────────────────────────────────────────────────────────
+
+// The checkout root: `$VL_STD` is `<root>/std`.
+function root(): string {
+  const std = env("VL_STD")
+  want(endsWith(std, "/std"), "$VL_STD should end in /std, got " + std)
+  return std.slice(0, std.length - 4)
+}
+
+function fixtures(): string { return root() + "/tests/fixtures/vl-test" }
+function slowDir(): string {
+  return root() + "/tests/fixtures/vl-test-parallel"
+}
+function sharedDir(): string {
+  return root() + "/tests/fixtures/vl-test-shared"
+}
+
+function setEnv(name: string, value: string): EnvOverride {
+  return { name: name, value: value }
+}
+
+// `vl test <target> --compiler <seed> <extraArgs>` with the environment the Deno original gave
+// it. `VL_STD` pins std to THIS tree, and `extraEnv` is applied on top of the parent environment.
+function runTest(
+  target: string,
+  extraArgs: string[],
+  extraEnv: EnvOverride[],
+): Ran {
+  const argv = ["test", target, "--compiler", env("VL_COMPILER_WASM")]
+  for a in extraArgs { argv.push(a) }
+  const edits: EnvOverride[] = [
+    setEnv("RUST_BACKTRACE", "0"),
+    setEnv("NO_COLOR", "1"),
+    setEnv("VL_STD", root() + "/std"),
+  ]
+  for e in extraEnv { edits.push(e) }
+  const r = runProgramWith(
+    env("VL_BIN"),
+    argv,
+    { cwd: null, stdin: null, env: edits },
+  )
+  if r is IoError { fail("could not start " + env("VL_BIN") + ": " + r.msg) }
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+    raw: r.stdout,
+  }
+}
+
+function noArgs(): string[] { return [] }
+function noEnv(): EnvOverride[] { return [] }
+
+// Every report line, right-trimmed, without the empty ones.
+function lines(s: string): string[] {
+  const out: string[] = []
+  for l in split(s, "\n") {
+    const t = trimEnd(l)
+    if t.length > 0 { out.push(t) }
+  }
+  return out
+}
+
+function has(report: string, needle: string): boolean {
+  for l in lines(report) {
+    if l.includes(needle) { return true }
+  }
+  return false
+}
+
+function expectHas(report: string, needle: string) {
+  if !has(report, needle) {
+    fail("report is missing \"" + needle + "\":\n" + report)
+  }
+}
+
+function sub(s: string, a: i32, b: i32): string {
+  let hi = b
+  if hi > s.length { hi = s.length }
+  if a >= hi { return "" }
+  return s.slice(a, hi)
+}
+
+function readText(path: string): string {
+  const t = readTextFile(path)
+  if t is IoError { fail("could not read " + path + ": " + t.msg) }
+  return t
+}
+
+function basename(path: string): string {
+  const i = lastIndexOf(path, "/")
+  if i < 0 { return path }
+  return path.slice(i + 1, path.length)
+}
+
+function joinLines(xs: string[]): string { return join(xs, "\n") }
+
+// ── the regexes of the Deno original, as predicates ─────────────────────────────────────────
+
+function isDigit(c: i32): boolean { return c >= 48 && c <= 57 }
+function isAlpha(c: i32): boolean {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+// `\w`.
+function isWord(c: i32): boolean { return isDigit(c) || isAlpha(c) || c == 95 }
+// `\s` for the ASCII range (JS also counts a few non-ASCII spaces; no report line holds one).
+function isSpace(c: i32): boolean { return c == 32 || (c >= 9 && c <= 13) }
+
+function digitsEnd(s: string, from: i32): i32 {
+  let i = from
+  while i < s.length && isDigit(s[i]) { i = i + 1 }
+  return i
+}
+
+function wordEnd(s: string, from: i32): i32 {
+  let i = from
+  while i < s.length && isWord(s[i]) { i = i + 1 }
+  return i
+}
+
+// The index after `l` at `at`, or -1 when `l` is not there (or `at` is already -1).
+function lit(s: string, at: i32, l: string): i32 {
+  if at >= 0 && startsWithAt(s, l, at) { return at + l.length }
+  return -1
+}
+
+function toInt(s: string): i32 {
+  let n = 0
+  for c in s { n = n * 10 + (c - 48) }
+  return n
+}
+
+function toInt64(s: string): i64 {
+  let n: i64 = 0
+  for c in s {
+    const d: i64 = c - 48
+    n = n * 10 + d
+  }
+  return n
+}
+
+// `/^[A-Za-z]:\//.test(s)`.
+function hasDrive(s: string): boolean {
+  return s.length >= 3 && isAlpha(s[0]) && s[1] == 58 && s[2] == 47
+}
+
+// The resolver `failureAnchor` takes: an absolute `rel` (leading `/` or a drive) as is, else
+// `base/rel`.
+function resolve(base: string, rel: string): string {
+  if startsWith(rel, "/") || hasDrive(rel) { return rel }
+  return base + "/" + rel
+}
+
+// A location parsed off a line's tail.
+type Loc = { file: string, line: i32, col: i32 }
+
+function noBreak(s: string): boolean {
+  for c in s {
+    if c == 10 || c == 13 { return false }
+  }
+  return true
+}
+
+// `^(.+):(\d+):(\d+)$` over `s` (one line): the greedy `.+` is everything before the final
+// two digit groups, so each group is the maximal digit run at its end.
+function splitLoc(s: string): Loc | null {
+  let j = s.length
+  while j > 0 && isDigit(s[j - 1]) { j = j - 1 }
+  if j == s.length || j == 0 || s[j - 1] != 58 { return null }
+  const k = j - 1
+  let m = k
+  while m > 0 && isDigit(s[m - 1]) { m = m - 1 }
+  if m == k || m == 0 || s[m - 1] != 58 { return null }
+  const file = s.slice(0, m - 1)
+  if file.length == 0 || !noBreak(file) { return null }
+  return {
+    file: file,
+    line: toInt(s.slice(m, k)),
+    col: toInt(s.slice(j, s.length)),
+  }
+}
+
+// `/^ {2}at (.+):(\d+):(\d+)$/`: the location line `std:test` appends to an `expect` failure.
+function atLine(line: string): Loc | null {
+  if !startsWith(line, "  at ") { return null }
+  return splitLoc(line.slice(5, line.length))
+}
+
+// `/^at .+:\d+:\d+$/` over a trimmed line: the shape the location line must have as the LAST
+// line of a failure.
+function isLastLoc(s: string): boolean {
+  if !startsWith(s, "at ") { return false }
+  return splitLoc(s.slice(3, s.length)) is Loc
+}
+
+// What one `vl-test-trace` stamp carried.
+type Stamp = { phase: string, start: i64, end: i64 }
+
+// `/^vl-test-trace (\w+) file=(\d+) start_us=(\d+) end_us=(\d+)$/`.
+function parseStamp(line: string): Stamp | null {
+  const i = lit(line, 0, "vl-test-trace ")
+  if i < 0 { return null }
+  const w = wordEnd(line, i)
+  if w == i { return null }
+  const phase = line.slice(i, w)
+  const a = lit(line, w, " file=")
+  if a < 0 { return null }
+  const aEnd = digitsEnd(line, a)
+  if aEnd == a { return null }
+  const b = lit(line, aEnd, " start_us=")
+  if b < 0 { return null }
+  const bEnd = digitsEnd(line, b)
+  if bEnd == b { return null }
+  const c = lit(line, bEnd, " end_us=")
+  if c < 0 { return null }
+  const cEnd = digitsEnd(line, c)
+  if cEnd == c || cEnd != line.length { return null }
+  return {
+    phase: phase,
+    start: toInt64(line.slice(b, bEnd)),
+    end: toInt64(line.slice(c, cEnd)),
+  }
+}
+
+// What one `vl-test-trace workers` line carried.
+type Workers = { phase: string, n: i32 }
+
+// `/^vl-test-trace workers phase=(\w+) n=(\d+)$/`.
+function parseWorkers(line: string): Workers | null {
+  const i = lit(line, 0, "vl-test-trace workers phase=")
+  if i < 0 { return null }
+  const w = wordEnd(line, i)
+  if w == i { return null }
+  const a = lit(line, w, " n=")
+  if a < 0 { return null }
+  const aEnd = digitsEnd(line, a)
+  if aEnd == a || aEnd != line.length { return null }
+  return { phase: line.slice(i, w), n: toInt(line.slice(a, aEnd)) }
+}
+
+// `/^(\d+) files? · (\d+) passed · (\d+) failed(?: · (\d+) skipped)?$/`.
+function isSummary(line: string): boolean {
+  const d1 = digitsEnd(line, 0)
+  if d1 == 0 { return false }
+  let i = lit(line, d1, " file")
+  if i < 0 { return false }
+  if startsWithAt(line, "s", i) { i = i + 1 }
+  i = lit(line, i, " · ")
+  if i < 0 { return false }
+  let d = digitsEnd(line, i)
+  if d == i { return false }
+  i = lit(line, d, " passed · ")
+  if i < 0 { return false }
+  d = digitsEnd(line, i)
+  if d == i { return false }
+  i = lit(line, d, " failed")
+  if i < 0 { return false }
+  if i == line.length { return true }
+  i = lit(line, i, " · ")
+  if i < 0 { return false }
+  d = digitsEnd(line, i)
+  if d == i { return false }
+  i = lit(line, d, " skipped")
+  return i == line.length
+}
+
+// `s.replace(new RegExp("\u001b\\[[0-9;]*m", "g"), "")`.
+function stripAnsi(s: string): string {
+  let out = ""
+  let i = 0
+  let from = 0
+  while i < s.length {
+    if s[i] == 27 && i + 1 < s.length && s[i + 1] == 91 {
+      let j = i + 2
+      while j < s.length && (isDigit(s[j]) || s[j] == 59) { j = j + 1 }
+      if j < s.length && s[j] == 109 {
+        out = out + s.slice(from, i)
+        i = j + 1
+        from = i
+        continue
+      }
+    }
+    i = i + 1
+  }
+  return out + s.slice(from, s.length)
+}
+
+// `l.replace(/\S*\/(\w+\.test\.vl)/, "$1")`: the leftmost match, `\S*` greedy, so the run
+// before the last `/` that is followed by a test file name goes.
+function stripDir(l: string): string {
+  let p = 0
+  while p < l.length {
+    let q = p
+    while q < l.length && !isSpace(l[q]) { q = q + 1 }
+    let k = q - 1
+    while k >= p {
+      if l[k] == 47 {
+        const w = wordEnd(l, k + 1)
+        if w > k + 1 && startsWithAt(l, ".test.vl", w) {
+          return l.slice(0, p)
+            + l.slice(k + 1, w + 8)
+            + l.slice(w + 8, l.length)
+        }
+      }
+      k = k - 1
+    }
+    p = p + 1
+  }
+  return l
+}
+
+// ── the extension's report parser, the part this file reads ─────────────────────────────────
+
+type Res = {
+  file: string | null,
+  path: string,
+  outcome: string,
+  message: string,
+  location: Loc | null,
+}
+type TopOut = { file: string | null, output: string }
+type Parsed = { results: Res[], topLevel: TopOut[], unmatched: string[] }
+
+const CAPTURED = "--- captured output ---"
+
+// The LAST `at` line before the captured-output sentinel, or null.
+function failureLocation(message: string): Loc | null {
+  let found: Loc | null = null
+  for line in split(message, "\n") {
+    if line == CAPTURED { break }
+    const m = atLine(line)
+    if m is Loc { found = m }
+  }
+  return found
+}
+
+function statusOf(cell: string): string {
+  if cell == "ok  " { return "passed" }
+  if cell == "FAIL" { return "failed" }
+  if cell == "skip" { return "skipped" }
+  return ""
+}
+
+// A port of `parseTestReport` (lsp/src/testDiscovery.ts) down to what these cases read: the
+// results with their locations, the top-level output blocks and the unclassified lines. File
+// errors and `no tests` lines are classified but not carried.
+function parseReport(text: string): Parsed {
+  const results: Res[] = []
+  const topLevel: TopOut[] = []
+  const unmatched: string[] = []
+  let file: string | null = null
+  // The open indented block: 0 none, 1 a failing test's message, 2 a file error's, 3 a
+  // top-level output; `idx` is its record in `results` / `topLevel`.
+  let kind = 0
+  let idx = 0
+  let block: string[] = []
+  for raw in split(stripAnsi(text), "\n") {
+    let line = raw
+    if endsWith(raw, "\r") { line = raw.slice(0, raw.length - 1) }
+    if kind != 0 && startsWith(line, "       ") {
+      block.push(line.slice(7, line.length))
+      continue
+    }
+    if kind != 0 {
+      const joined = joinLines(block)
+      if kind == 1 {
+        results[idx].message = joined
+        results[idx].location = failureLocation(joined)
+      }
+      if kind == 3 { topLevel[idx].output = joined }
+      kind = 0
+      block = []
+    }
+    if line.length == 0 { continue }
+    if line == "       --- top-level output ---" {
+      topLevel.push({ file: file, output: "" })
+      idx = topLevel.length - 1
+      kind = 3
+      continue
+    }
+    if startsWith(line, "  ") && (line.length == 2 || line[2] != 32) {
+      const body = line.slice(2, line.length)
+      const outcome = statusOf(sub(body, 0, 4))
+      if outcome != "" && body.length > 4 && body[4] == 32 {
+        const name = body.slice(5, body.length)
+        if (
+          outcome == "failed"
+          && (name == "<compile>" || name == "<file top level>")
+        ) {
+          kind = 2
+          continue
+        }
+        results.push(
+          {
+            file: file,
+            path: name,
+            outcome: outcome,
+            message: "",
+            location: null,
+          },
+        )
+        if outcome == "failed" {
+          idx = results.length - 1
+          kind = 1
+        }
+        continue
+      }
+      if body == "no tests" { continue }
+    }
+    if isSummary(line) { continue }
+    if !startsWith(line, " ") { file = line } else { unmatched.push(line) }
+  }
+  if kind == 1 {
+    const joined = joinLines(block)
+    results[idx].message = joined
+    results[idx].location = failureLocation(joined)
+  }
+  if kind == 3 { topLevel[idx].output = joinLines(block) }
+  return { results: results, topLevel: topLevel, unmatched: unmatched }
+}
+
+function findResult(p: Parsed, path: string): Res | null {
+  for r in p.results {
+    if r.path == path { return r }
+  }
+  return null
+}
+
+function renderLoc(l: Loc | null): string {
+  if l is Loc { return "{file:\{l.file},line:\{l.line},col:\{l.col}}" }
+  return "undefined"
+}
+
+type Anchor = { file: string, isTarget: boolean, line: i32, col: i32 }
+
+// `failureAnchor` with no `read` callback: the 1-based position in editor coordinates, the file
+// resolved against `cwd`, and whether it is the run's target.
+function failureAnchor(loc: Loc, cwd: string, target: string): Anchor {
+  const file = resolve(cwd, loc.file)
+  let line = loc.line - 1
+  if line < 0 { line = 0 }
+  let col = loc.col - 1
+  if col < 0 { col = 0 }
+  return {
+    file: file,
+    isTarget: file == resolve(cwd, target),
+    line: line,
+    col: col,
+  }
+}
+
+// ── trace stamps ────────────────────────────────────────────────────────────────────────────
+
+type Iv = { start: i64, end: i64 }
+type Ev = { t: i64, d: i32 }
+
+// The `[start_us, end_us]` stamp each file's `phase` carried under `$VL_TEST_TRACE=1`.
+function traceIntervals(stderr: string, phase: string): Iv[] {
+  const out: Iv[] = []
+  for line in split(stderr, "\n") {
+    const m = parseStamp(line)
+    if m is Stamp && m.phase == phase {
+      out.push({ start: m.start, end: m.end })
+    }
+  }
+  return out
+}
+
+// The most files in flight at once. An END sorts BEFORE a START at an equal stamp: the
+// intervals are half-open, so a file that finishes as the next begins is serial.
+function peakConcurrency(intervals: Iv[]): i32 {
+  const events: Ev[] = []
+  for iv in intervals {
+    events.push({ t: iv.start, d: 1 })
+    events.push({ t: iv.end, d: -1 })
+  }
+  sort(events, (a: Ev, b: Ev) => a.t < b.t || (a.t == b.t && a.d < b.d))
+  let live = 0
+  let peak = 0
+  for e in events {
+    live = live + e.d
+    if live > peak { peak = live }
+  }
+  return peak
+}
+
+// A report with the scheduling trace taken out — what a user reads.
+function reportOnly(stderr: string): string {
+  const out: string[] = []
+  for l in split(stderr, "\n") {
+    if !startsWith(l, "vl-test-trace ") { out.push(l) }
+  }
+  return joinLines(out)
+}
+
+// Each pool phase's worker count, from the `vl-test-trace workers` lines; -1 for a phase with
+// none.
+function workersOf(stderr: string, phase: string): i32 {
+  let n = -1
+  for line in split(stderr, "\n") {
+    const m = parseWorkers(line)
+    if m is Workers && m.phase == phase { n = m.n }
+  }
+  return n
+}
+
+type SlowRuns = { par: Ran, ser: Ran }
+let slowRuns: SlowRuns | null = null
+
+// One traced `--jobs 4` run and one `--jobs 1` run of the slow fixtures, made once: the
+// run-phase and compile-phase cases read different stamps from the same two reports.
+function tracedSlow(): SlowRuns {
+  const have = slowRuns
+  if have is SlowRuns { return have }
+  const trace = [setEnv("VL_TEST_TRACE", "1")]
+  const par = runTest(slowDir(), ["--jobs", "4"], trace)
+  const ser = runTest(slowDir(), ["--jobs", "1"], trace)
+  const made: SlowRuns = { par: par, ser: ser }
+  slowRuns = made
+  return made
+}
+
+// ── the cases ───────────────────────────────────────────────────────────────────────────────
+
+it(
+  "vl-test: green file — every test passes, skips are reported, exit 0",
+  () => {
+    const r = runTest(fixtures() + "/pass.test.vl", noArgs(), noEnv())
+    want(
+      r.code == 0,
+      "expected exit 0 on an all-green file, got \{r.code}:\n" + r.err,
+    )
+    expectHas(r.err, "ok   adds")
+    // A nested `describe` contributes its scope to the reported path.
+    expectHas(r.err, "ok   strings > nested > reports its full path")
+    expectHas(r.err, "ok   negates")
+    // `itSkip` is collected and reported, never run — if it RAN it would fail.
+    expectHas(r.err, "skip is skipped and never runs")
+    expectHas(r.err, "ok   interpolates a template")
+    expectHas(r.err, "1 file · 7 passed · 0 failed · 1 skipped")
+  },
+)
+
+it(
+  "vl-test: a failed expectation reports std:test's recorded message + captured output",
+  () => {
+    const r = runTest(fixtures() + "/fail.test.vl", noArgs(), noEnv())
+    want(
+      r.code == 1,
+      "expected exit 1 when a test fails, got \{r.code}:\n" + r.err,
+    )
+    // The message is the matcher's, read back off the instance AFTER the trap.
+    expectHas(r.err, "expected 7 to equal 8")
+    // Strings render quoted so `"4"` and `4` are distinguishable.
+    expectHas(r.err, "expected \"left\" to equal \"right\"")
+    // The renderer-agreement pin: std:test's private i64 renderer agrees with std:fmt's at i64 min.
+    expectHas(r.err, "expected -9223372036854775808 to equal 1")
+    // `fail(msg)` is the no-matcher escape hatch.
+    expectHas(r.err, "no branch reached")
+    // A failing test's own output is captured and shown beneath it.
+    expectHas(r.err, "--- captured output ---")
+    expectHas(r.err, "about to fail")
+    // The tests either side of a failure still ran.
+    expectHas(r.err, "ok   passes before the failure")
+    expectHas(r.err, "ok   passes after the failure")
+    // TRACK-CALLER: each assertion sentence is followed by the position it was written at;
+    // `fail(msg)` carries no location and must not grow a forged one.
+    expectHas(r.err, "at " + fixtures() + "/fail.test.vl:")
+    const ls = lines(r.err)
+    let failLine = -1
+    let i = 0
+    while i < ls.length && failLine < 0 {
+      if ls[i].includes("no branch reached") { failLine = i }
+      i = i + 1
+    }
+    want(
+      failLine >= 0 && !startsWith(ls[failLine + 1], "at "),
+      "fail(msg) must carry no location:\n" + r.err,
+    )
+  },
+)
+
+// The 1-based line of the first line of `src` holding `needle`; fails when none does.
+function lineOf(src: string[], needle: string, why: string): i32 {
+  let i = 0
+  while i < src.length {
+    if src[i].includes(needle) { return i + 1 }
+    i = i + 1
+  }
+  fail(
+    why
+      + " no longer contains \""
+      + needle
+      + "\" — this test reads its expected position out of the fixture",
+  )
+}
+
+it(
+  "vl-test: a failure ANCHORS at its MATCHER token, not at the it line",
+  () => {
+    // THE EDITOR PAYOFF, end to end: run the real runner, parse the real report, and check the
+    // position against the fixture's own source. Line numbers are READ OUT of the fixture.
+    const target = fixtures() + "/fail.test.vl"
+    const srcLines = split(readText(target), "\n")
+    const itLine = lineOf(srcLines, "it(\"fails an assertion\"", "fail.test.vl")
+    const assertLine = lineOf(srcLines, "expect(7).toEqual(8)", "fail.test.vl")
+    const assertCol = srcLines[assertLine - 1].indexOf("toEqual") + 1
+    const expectCol = srcLines[assertLine - 1].indexOf("expect(") + 1
+    want(
+      itLine != assertLine,
+      "the fixture must keep the `it` and its assertion on different lines — otherwise this test cannot tell the anchor from the fallback",
+    )
+    want(
+      assertCol != expectCol,
+      "the fixture must keep `expect` and `toEqual` at different columns — otherwise this test cannot tell the matcher anchor from the old one",
+    )
+
+    const r = runTest(target, noArgs(), noEnv())
+    const parsed = parseReport(r.err)
+    const result = findResult(parsed, "fails an assertion")
+    if result is null {
+      fail("no result for \"fails an assertion\":\n" + r.err)
+    }
+    const got = renderLoc(result.location)
+    const wantLoc = renderLoc(
+      { file: target, line: assertLine, col: assertCol },
+    )
+    want(
+      got == wantLoc,
+      "the failure anchored in the wrong place\n  want \{wantLoc}\n  got  \{got}\n"
+        + r.err,
+    )
+
+    // The claim spelled out: the message lands on the assertion, not the `it` line.
+    const loc = result.location
+    if loc is null { fail("no location") }
+    const at = failureAnchor(loc, root(), target)
+    want(at.isTarget, "the anchor left the file under test: " + at.file)
+    want(
+      at.line == assertLine - 1 && at.line != itLine - 1,
+      "the editor anchor is line \{at.line} (0-based); want \{assertLine - 1}, and NOT the it line \{itLine - 1}",
+    )
+
+    // `fail(msg)` has no MATCHER behind it, so the extension keeps the it-line fallback.
+    const outright = findResult(parsed, "fails outright")
+    if outright is Res {
+      want(
+        outright.location is null,
+        "fail(msg) must carry no location, got " + renderLoc(outright.location),
+      )
+    }
+
+    // The WRITING-end pin for the invariant std/test.vl owns: for an expect failure, the
+    // location line is the LAST line of the failure text (before any captured-output block).
+    let anchoredBlock = ""
+    let found = false
+    for b in split(r.err, "\n\n") {
+      if !found && b.includes("renders i64 min") {
+        anchoredBlock = b
+        found = true
+      }
+    }
+    want(found, "the i64-min failure block is missing from the report")
+    const failBody = split(anchoredBlock, CAPTURED)[0]
+    const tail: string[] = []
+    for l in split(failBody, "\n") {
+      const t = trim(l)
+      if t.length > 0 { tail.push(t) }
+    }
+    const last = tail[tail.length - 1]
+    want(
+      isLastLoc(last),
+      "the location line must be LAST in a failure; got tail: \"" + last + "\"",
+    )
+  },
+)
+
+const HELPER_SRC = [
+  "import { CallerLoc, expect, toBeTrue, toEqual } from \"std:test\"",
+  "",
+  "export function forwards(v: i32, caller: CallerLoc = __callsite__) {",
+  "  expect(v).toEqual(1, caller)",
+  "}",
+  "",
+  "export function forwardsTrue(b: boolean, caller: CallerLoc = __callsite__) {",
+  "  expect(b).toBeTrue(caller)",
+  "}",
+  "",
+  "export function keepsItself(v: i32) {",
+  "  expect(v).toEqual(1)",
+  "}",
+]
+
+// The SPELLING grid. Every one must report the MATCHER token; `not()` decides nothing, so a
+// negated chain reports the FINAL matcher; with the matcher on its own line the LINE moves too.
+const HOP_SRC = [
+  "import { expect, it, not, toBeFalse, toBeTrue, toEqual } from \"std:test\"",
+  "import { forwards, forwardsTrue, keepsItself } from \"./helper\"",
+  "",
+  "it(\"forwarded\", () => {",
+  "  forwards(2)",
+  "})",
+  "",
+  "it(\"forwarded-bool\", () => {",
+  "  forwardsTrue(false)",
+  "})",
+  "",
+  "it(\"kept\", () => {",
+  "  keepsItself(2)",
+  "})",
+  "",
+  "it(\"negated\", () => {",
+  "  expect(1).not().toEqual(1)",
+  "})",
+  "",
+  "it(\"non-ufcs\", () => {",
+  "  toEqual(expect(3), 4)",
+  "})",
+  "",
+  "it(\"multiline\", () => {",
+  "  expect(build(5))",
+  "    .toEqual(6)",
+  "})",
+  "",
+  "it(\"true-inline\", () => {",
+  "  expect(false).toBeTrue()",
+  "})",
+  "",
+  "it(\"false-inline\", () => {",
+  "  expect(true).toBeFalse()",
+  "})",
+  "",
+  "it(\"true-multiline\", () => {",
+  "  expect(false)",
+  "    .toBeTrue()",
+  "})",
+  "",
+  "it(\"false-multiline\", () => {",
+  "  expect(true)",
+  "    .toBeFalse()",
+  "})",
+  "",
+  "it(\"passes\", () => {",
+  "  expect(1).toEqual(1)",
+  "  expect(true).toBeTrue()",
+  "  expect(1).not().toEqual(2)",
+  "})",
+  "",
+  "function build(n: i32): i32 { return n }",
+]
+
+type Pos = { line: i32, col: i32 }
+
+// The 1-based line/col of `token` on the first line of `src` holding `needle`.
+function posOf(src: string[], needle: string, token: string): Pos {
+  let i = 0
+  while i < src.length {
+    if src[i].includes(needle) {
+      return { line: i + 1, col: src[i].indexOf(token) + 1 }
+    }
+    i = i + 1
+  }
+  fail("no line holding \"" + needle + "\"")
+}
+
+function wantAt(
+  file: string,
+  src: string[],
+  needle: string,
+  token: string,
+): string {
+  const p = posOf(src, needle, token)
+  return renderLoc({ file: file, line: p.line, col: p.col })
+}
+
+it(
+  "vl-test: ONE HOP, and every spelling anchors at the MATCHER that failed",
+  () => {
+    // A scratch dir rather than a fixture: the fixtures' aggregate count is shared, and this
+    // claim needs a helper module beside the test. Expected positions are DERIVED from the
+    // source line arrays, never counted by hand.
+    const dir = scratchDir("test_runner_hop")
+    writeIn(dir, "helper.vl", joinLines(HELPER_SRC) + "\n")
+    writeIn(dir, "hop.test.vl", joinLines(HOP_SRC) + "\n")
+    const test = dir + "/hop.test.vl"
+    const helper = dir + "/helper.vl"
+    const r = runTest(test, noArgs(), noEnv())
+    const parsed = parseReport(r.err)
+    function at(path: string): string {
+      const x = findResult(parsed, path)
+      if x is Res { return renderLoc(x.location) }
+      return "undefined"
+    }
+    function check(path: string, wanted: string, why: string) {
+      want(
+        at(path) == wanted,
+        why + "\n  want \{wanted}\n  got  \{at(path)}\n" + r.err,
+      )
+    }
+    check(
+      "forwarded",
+      wantAt(test, HOP_SRC, "forwards(2)", "forwards"),
+      "a forwarded caller must name the HELPER'S CALLER",
+    )
+    check(
+      "forwarded-bool",
+      wantAt(test, HOP_SRC, "forwardsTrue(false)", "forwardsTrue"),
+      "toBeTrue's forwarded caller must name the HELPER'S CALLER too",
+    )
+    check(
+      "kept",
+      wantAt(helper, HELPER_SRC, "expect(v).toEqual(1)", "toEqual"),
+      "an unforwarded caller must name the helper's own matcher, in ITS file",
+    )
+    check(
+      "negated",
+      wantAt(test, HOP_SRC, "expect(1).not().toEqual(1)", "toEqual"),
+      "the not() chain must anchor at the FINAL matcher, not the expect or .not()",
+    )
+    check(
+      "non-ufcs",
+      wantAt(test, HOP_SRC, "toEqual(expect(3), 4)", "toEqual"),
+      "the non-UFCS spelling must anchor at its own toEqual, not the nested expect",
+    )
+    // The line-moving case, stated as its own claim.
+    check(
+      "multiline",
+      wantAt(test, HOP_SRC, "    .toEqual(6)", "toEqual"),
+      "a matcher on its own line must anchor THERE, not on the expect line",
+    )
+    const setupLine = posOf(HOP_SRC, "expect(build(5))", "expect").line
+    const matcherLine = posOf(HOP_SRC, "    .toEqual(6)", "toEqual").line
+    want(
+      setupLine != matcherLine,
+      "the multiline fixture collapsed onto one line — it can no longer tell a matcher anchor from an expect anchor",
+    )
+    check(
+      "true-inline",
+      wantAt(test, HOP_SRC, "expect(false).toBeTrue()", "toBeTrue"),
+      "toBeTrue must anchor at its own token",
+    )
+    check(
+      "false-inline",
+      wantAt(test, HOP_SRC, "expect(true).toBeFalse()", "toBeFalse"),
+      "toBeFalse must anchor at its own token",
+    )
+    check(
+      "true-multiline",
+      wantAt(test, HOP_SRC, "    .toBeTrue()", "toBeTrue"),
+      "toBeTrue on its own line must anchor THERE",
+    )
+    check(
+      "false-multiline",
+      wantAt(test, HOP_SRC, "    .toBeFalse()", "toBeFalse"),
+      "toBeFalse on its own line must anchor THERE",
+    )
+    // A PASSING assertion renders no location: `caller` is read on the failure path alone.
+    const passed = findResult(parsed, "passes")
+    if passed is null {
+      fail("the passing case must pass, got undefined\n" + r.err)
+    }
+    want(
+      passed.outcome == "passed",
+      "the passing case must pass, got outcome " + passed.outcome + "\n" + r.err,
+    )
+    want(
+      passed.location is null,
+      "a passing assertion must render no location, got "
+        + renderLoc(passed.location),
+    )
+
+    // And the editor resolves the helper's one into the helper FILE, not the test file.
+    const kept = findResult(parsed, "kept")
+    if kept is null { fail("no result for \"kept\"") }
+    const keptLoc = kept.location
+    if keptLoc is null { fail("no location for \"kept\"") }
+    const anchor = failureAnchor(keptLoc, dir, test)
+    want(
+      !anchor.isTarget && anchor.file == dir + "/helper.vl",
+      "the helper's failure must anchor in helper.vl, got file \{anchor.file} isTarget \{anchor.isTarget}",
+    )
+  },
+)
+
+it(
+  "vl-test: the GENERIC surface — structs and arrays assert, non-atoms render the sentinel",
+  () => {
+    const r = runTest(fixtures() + "/generic.test.vl", noArgs(), noEnv())
+    want(
+      r.code == 1,
+      "expected exit 1 (the fixture has failing tests), got \{r.code}:\n" + r.err,
+    )
+    // The generic surface: one expect/toEqual over structs, arrays, negation.
+    expectHas(r.err, "ok   compares structs")
+    expectHas(r.err, "ok   compares arrays by element")
+    expectHas(r.err, "ok   negates a struct comparison")
+    // A failing non-atom operand renders as the `<value>` sentinel.
+    expectHas(r.err, "expected <value> to equal <value>")
+    // Atom rendering through the generic path is still exact.
+    expectHas(r.err, "expected 5000000000 to equal 3000000000")
+    expectHas(r.err, "1 file · 3 passed · 3 failed")
+  },
+)
+
+it(
+  "vl-test: a UNION-TYPED receiver asserts, and a failure renders the held arm exactly",
+  () => {
+    const r = runTest(fixtures() + "/union.test.vl", noArgs(), noEnv())
+    want(
+      r.code == 1,
+      "expected exit 1 (the fixture has failing tests), got \{r.code}:\n" + r.err,
+    )
+    // The F1 shape: T inferred as `i32 | string` from a union-typed return.
+    expectHas(r.err, "ok   asserts through a union-typed receiver")
+    // A failing union receiver renders the arm it HOLDS, not the `<value>` sentinel.
+    expectHas(r.err, "expected 4 to equal 5")
+    expectHas(r.err, "expected \"x\" to equal \"y\"")
+    expectHas(r.err, "1 file · 1 passed · 2 failed")
+  },
+)
+
+it(
+  "vl-test: a TRAP fails only its own test — the file keeps running (isolation)",
+  () => {
+    const r = runTest(fixtures() + "/trap.test.vl", noArgs(), noEnv())
+    want(
+      r.code == 1,
+      "expected exit 1 when a test traps, got \{r.code}:\n" + r.err,
+    )
+    // Two DIFFERENT traps, neither carrying a recorded message: the engine's own trap text.
+    expectHas(r.err, "out of bounds array access")
+    expectHas(r.err, "unreachable")
+    // THE ISOLATION PROOF: the test declared after two traps still ran and passed.
+    expectHas(r.err, "ok   still runs after two traps")
+    expectHas(r.err, "ok   runs before the trap")
+  },
+)
+
+it(
+  "vl-test: a test file that does not compile is one failure, and the run continues",
+  () => {
+    const r = runTest(fixtures(), noArgs(), noEnv())
+    want(
+      r.code == 1,
+      "expected exit 1 over the mixed fixture set, got \{r.code}:\n" + r.err,
+    )
+    expectHas(r.err, "FAIL <compile>")
+    // The compiler's own diagnostic, positioned in the user's file.
+    expectHas(r.err, "undeclared identifier 'noSuchName'")
+    expectHas(r.err, "broken.test.vl: error [9:10]")
+    // Every other file still ran.
+    expectHas(r.err, "ok   adds")
+    expectHas(r.err, "ok   still runs after two traps")
+    expectHas(r.err, "6 files · 15 passed · 12 failed · 1 skipped")
+  },
+)
+
+it("vl-test: -t selects by the scope-qualified name", () => {
+  const r = runTest(fixtures(), ["-t", "nested"], noEnv())
+  expectHas(r.err, "ok   strings > nested > reports its full path")
+  // Everything else was filtered out — files with no surviving test say so.
+  expectHas(r.err, "no tests")
+  want(
+    !has(r.err, "ok   adds"),
+    "-t nested should not have run \"adds\":\n" + r.err,
+  )
+})
+
+it(
+  "vl-test: discovery finds only *.test.vl, and an empty tree is not a failure",
+  () => {
+    const dir = scratchDir("test_runner_discovery")
+    // A plain `.vl` that would FAIL to compile: a green exit is the evidence it was skipped.
+    writeIn(dir, "helper.vl", "let q: string = 5\n")
+    writeIn(dir, "notes.txt", "ignore me\n")
+    // `test.vl` alone is NOT a test file — the predicate is the `.test.vl` suffix.
+    writeIn(dir, "test.vl", "let q: string = 5\n")
+    const empty = runTest(dir, noArgs(), noEnv())
+    want(
+      empty.code == 0,
+      "a tree with no *.test.vl should exit 0, got \{empty.code}:\n" + empty.err,
+    )
+    expectHas(empty.err, "no *.test.vl files found")
+
+    // A SKIP_DIRS subtree is not walked, even holding a real test file.
+    const made = ensureDir(dir + "/node_modules")
+    if made is IoError { fail("could not make node_modules: " + made.msg) }
+    writeIn(
+      dir + "/node_modules",
+      "skipped.test.vl",
+      "import { expect, it, toEqual } from \"std:test\"\nit(\"x\", () => { expect(1).toEqual(2) })\n",
+    )
+    writeIn(
+      dir,
+      "real.test.vl",
+      "import { expect, it, toEqual } from \"std:test\"\nit(\"x\", () => { expect(1).toEqual(1) })\n",
+    )
+    const r = runTest(dir, noArgs(), noEnv())
+    want(
+      r.code == 0,
+      "node_modules must not be walked; got \{r.code}:\n" + r.err,
+    )
+    expectHas(r.err, "1 file · 1 passed · 0 failed")
+  },
+)
+
+it("vl-test: usage errors exit 2 without running anything", () => {
+  const bad = runTest(fixtures(), ["--nonsense"], noEnv())
+  want(
+    bad.code == 2,
+    "an unknown flag should exit 2, got \{bad.code}:\n" + bad.err,
+  )
+  expectHas(bad.err, "unknown flag")
+
+  const jobs = runTest(fixtures(), ["--jobs", "0"], noEnv())
+  want(jobs.code == 2, "--jobs 0 should exit 2, got \{jobs.code}:\n" + jobs.err)
+
+  const missing = runTest(
+    fixtures() + "/does-not-exist.test.vl",
+    noArgs(),
+    noEnv(),
+  )
+  want(
+    missing.code == 2,
+    "a missing named target should exit 2, got \{missing.code}:\n" + missing.err,
+  )
+  expectHas(missing.err, "cannot read")
+})
+
+it(
+  "vl-test: files run in PARALLEL — the schedule itself, not a wall-clock proxy",
+  () => {
+    // Four files, one ~80 ms test each, stamped per file under `$VL_TEST_TRACE=1`. The
+    // assertion reads the SCHEDULE, not a wall-clock ratio: contention widens overlap rather
+    // than hiding it. `--jobs 4` must run all four concurrently, `--jobs 1` one at a time.
+    const both = tracedSlow()
+    const par = both.par
+    const ser = both.ser
+    want(
+      par.code == 0 && ser.code == 0,
+      "the slow fixtures must all pass:\n" + par.err + "\n" + ser.err,
+    )
+    expectHas(par.err, "4 files · 4 passed · 0 failed")
+
+    const parIntervals = traceIntervals(par.err, "run")
+    const serIntervals = traceIntervals(ser.err, "run")
+    want(
+      parIntervals.length == 4,
+      "--jobs 4 stamped \{parIntervals.length} run intervals, want 4 — is $VL_TEST_TRACE still wired?",
+    )
+    want(
+      serIntervals.length == 4,
+      "--jobs 1 stamped \{serIntervals.length} run intervals, want 4 — is $VL_TEST_TRACE still wired?",
+    )
+
+    const parPeak = peakConcurrency(parIntervals)
+    want(
+      parPeak == 4,
+      "--jobs 4 ran at most \{parPeak} file(s) at once, want 4 — the runner is not scheduling files concurrently:\n"
+        + par.err,
+    )
+
+    // The other side of the claim: `--jobs 1` is honoured rather than ignored.
+    const serPeak = peakConcurrency(serIntervals)
+    want(
+      serPeak == 1,
+      "--jobs 1 ran \{serPeak} files at once, want 1 — serial scheduling is not honoured:\n"
+        + ser.err,
+    )
+  },
+)
+
+it(
+  "vl-test: files COMPILE in parallel — each in its own compiler, stamped per file",
+  () => {
+    // SP-041: the pool gives each file a fresh compiler instance, and `--jobs 1` is a pool of
+    // one. Read off the schedule, as the run-phase case does.
+    const both = tracedSlow()
+    const par = both.par
+    const ser = both.ser
+    want(
+      par.code == 0 && ser.code == 0,
+      "the slow fixtures must all pass:\n" + par.err + "\n" + ser.err,
+    )
+    const parCompiles = traceIntervals(par.err, "compile")
+    want(
+      parCompiles.length == 4,
+      "--jobs 4 stamped \{parCompiles.length} compile intervals, want 4 — did the brain stop handing files to the compile pool?\n"
+        + par.err,
+    )
+    // At least two at once, not four: the host also caps the pool by available memory.
+    const peak = peakConcurrency(parCompiles)
+    want(
+      peak >= 2,
+      "--jobs 4 compiled at most \{peak} file(s) at once — the compiles are serial:\n"
+        + par.err,
+    )
+    // `--jobs 1` is a pool of one worker: every file stamped, one at a time.
+    const serCompiles = traceIntervals(ser.err, "compile")
+    want(
+      serCompiles.length == 4 && peakConcurrency(serCompiles) == 1,
+      "--jobs 1 stamped \{serCompiles.length} compile intervals, at most \{peakConcurrency(serCompiles)} at once; want 4, one at a time:\n"
+        + ser.err,
+    )
+    want(
+      reportOnly(par.err) == reportOnly(ser.err),
+      "the pooled and serial reports differ:\n--- jobs 4\n\{par.err}\n--- jobs 1\n\{ser.err}",
+    )
+  },
+)
+
+it(
+  "vl-test: a pooled compile reports EXACTLY what the serial compile does — order, failures, exit",
+  () => {
+    // The mixed set: a file that does not compile, a failing one, a trapping one, skips. Every
+    // line of the report must not depend on which path compiled the files. `$VL_FUEL` turns
+    // the pool off (one instance compiles every file), and `--jobs 1` is a pool of one.
+    const trace = setEnv("VL_TEST_TRACE", "1")
+    const par = runTest(fixtures(), ["--jobs", "4"], [trace])
+    const ser = runTest(
+      fixtures(),
+      ["--jobs", "1"],
+      [setEnv("VL_FUEL", "1"), trace],
+    )
+    const one = runTest(fixtures(), ["--jobs", "1"], [trace])
+    want(
+      traceIntervals(ser.err, "compile").length == 0,
+      "under $VL_FUEL the files must compile in one instance:\n" + ser.err,
+    )
+    want(
+      reportOnly(one.err) == reportOnly(ser.err) && one.code == ser.code,
+      "the pool of one and the serial reports differ:\n--- jobs 1\n\{one.err}\n--- serial\n\{ser.err}",
+    )
+    want(
+      par.code == 1 && ser.code == 1,
+      "want exit 1 from both, got \{par.code} and \{ser.code}",
+    )
+    want(
+      traceIntervals(par.err, "compile").length == 6,
+      "--jobs 4 did not pool all six files:\n" + par.err,
+    )
+    want(
+      reportOnly(par.err) == reportOnly(ser.err),
+      "the pooled and serial reports differ:\n--- jobs 4\n\{par.err}\n--- jobs 1\n\{ser.err}",
+    )
+    // The order itself, pinned: files sorted, the compile failure in its place.
+    const files: string[] = []
+    for l in lines(reportOnly(ser.err)) {
+      if endsWith(l, ".test.vl") { files.push(l) }
+    }
+    const wanted: string[] = []
+    for n in ["broken", "fail", "generic", "pass", "trap", "union"] {
+      wanted.push(fixtures() + "/" + n + ".test.vl")
+    }
+    want(
+      joinLines(files) == joinLines(wanted),
+      "file order: want \{join(wanted, ", ")}\ngot \{join(files, ", ")}",
+    )
+  },
+)
+
+function head(s: string): string { return split(s, "\n")[0] }
+
+it(
+  "vl-test: a pooled compile runs on the seed's stack — deep nesting compiles, and overflows like the serial path",
+  () => {
+    // A pool worker runs the compiler seed, whose engine sizes its wasm stack for the thread
+    // `main` runs on. On the normal stack 8,000 nested blocks compile in a worker; under
+    // `VL_SEED_STACK=default` (the small-stack fallback) pooled and serial both trap into the
+    // same banner.
+    const dir = scratchDir("test_runner_deep")
+    const n = 8000
+    writeIn(
+      dir,
+      "deep.test.vl",
+      "import { expect, it, toEqual } from \"std:test\"\n"
+        + "function f(): i32 {\n  let acc = 0\n  "
+        + repeat("{ acc = acc + 1 ", n)
+        + repeat("} ", n)
+        + "\n  return acc\n}\nconst x = f() - \{n - 1}\n"
+        + "it(\"deep\", () => { expect(x).toEqual(1) })\n",
+    )
+    writeIn(
+      dir,
+      "ok.test.vl",
+      "import { expect, it, toEqual } from \"std:test\"\n"
+        + "it(\"ok\", () => { expect(1).toEqual(1) })\n",
+    )
+    const big = runTest(dir, ["--jobs", "2"], [setEnv("VL_TEST_TRACE", "1")])
+    want(
+      big.code == 0 && traceIntervals(big.err, "compile").length == 2,
+      "the deep file should compile in a pool worker, got \{big.code}:\n"
+        + big.err,
+    )
+    const small = [setEnv("VL_SEED_STACK", "default")]
+    const par = runTest(dir, ["--jobs", "2"], small)
+    const ser = runTest(dir, ["--jobs", "1"], small)
+    want(
+      par.code == 70 && head(par.err).includes("deep.test.vl"),
+      "--jobs 2: want exit 70 and a banner naming deep.test.vl, got \{par.code}:\n"
+        + par.err,
+    )
+    want(
+      ser.code == 70 && head(ser.err).includes("deep.test.vl"),
+      "--jobs 1: want exit 70 and a banner naming deep.test.vl, got \{ser.code}:\n"
+        + ser.err,
+    )
+    want(
+      head(par.err) == head(ser.err),
+      "pooled and serial banners differ:\n" + head(par.err) + "\n" + head(ser.err),
+    )
+  },
+)
+
+it(
+  "vl-test: two files importing one stateful module each see it FRESH, pooled or serial",
+  () => {
+    // Per-file isolation of a SHARED module's top-level state: each test file is its own
+    // program, so `counter.vl`'s `count` starts at 0 for each.
+    for jobs in ["4", "1"] {
+      const r = runTest(sharedDir(), ["--jobs", jobs], noEnv())
+      want(r.code == 0, "--jobs \{jobs}: want exit 0, got \{r.code}:\n" + r.err)
+      const got: string[] = []
+      for l in lines(r.err) { got.push(trim(l)) }
+      const wanted = [
+        sharedDir() + "/a.test.vl",
+        "ok   a sees the shared module fresh",
+        "ok   a keeps its own state across its tests",
+        sharedDir() + "/b.test.vl",
+        "ok   b sees the shared module fresh",
+        "ok   b keeps its own state across its tests",
+        "2 files · 4 passed · 0 failed",
+      ]
+      want(
+        joinLines(got) == joinLines(wanted),
+        "--jobs \{jobs}: want\n" + joinLines(wanted) + "\ngot\n" + joinLines(got),
+      )
+    }
+  },
+)
+
+it(
+  "vl-test: $VL_JOBS sets the worker count when --jobs is absent, and --jobs wins",
+  () => {
+    const trace = setEnv("VL_TEST_TRACE", "1")
+    const one = runTest(sharedDir(), noArgs(), [trace, setEnv("VL_JOBS", "1")])
+    want(
+      one.code == 0
+        && workersOf(one.err, "collect") == 1
+        && workersOf(one.err, "run") == 1
+        && workersOf(one.err, "compile") == 1,
+      "VL_JOBS=1: want 1 worker per phase, got collect \{workersOf(one.err, "collect")} run \{workersOf(one.err, "run")} compile \{workersOf(one.err, "compile")}\n"
+        + one.err,
+    )
+    want(
+      peakConcurrency(traceIntervals(one.err, "run")) == 1,
+      "VL_JOBS=1: want disjoint run intervals\n" + one.err,
+    )
+    const flag = runTest(
+      sharedDir(),
+      ["--jobs", "2"],
+      [trace, setEnv("VL_JOBS", "1")],
+    )
+    want(
+      workersOf(flag.err, "run") == 2 && workersOf(flag.err, "collect") == 2,
+      "--jobs 2 over VL_JOBS=1: want 2, got run \{workersOf(flag.err, "run")} collect \{workersOf(flag.err, "collect")}",
+    )
+    // An invalid value warns once and falls back to the default (one per core).
+    for bad in ["0", "-3", "four"] {
+      const r = runTest(sharedDir(), noArgs(), [trace, setEnv("VL_JOBS", bad)])
+      let warns = 0
+      for l in split(r.err, "\n") {
+        if startsWith(l, "vl: ignoring VL_JOBS=") { warns = warns + 1 }
+      }
+      want(
+        r.code == 0 && warns == 1,
+        "VL_JOBS=\{bad}: want one warning and a passing run, got:\n" + r.err,
+      )
+      want(
+        workersOf(r.err, "run") >= 1,
+        "VL_JOBS=\{bad}: want a worker count, got:\n" + r.err,
+      )
+    }
+  },
+)
+
+it(
+  "vl-test: toBeCloseTo is jest's tolerance over every numeric receiver",
+  () => {
+    const r = runTest(
+      root() + "/tests/fixtures/vl-test-close",
+      noArgs(),
+      noEnv(),
+    )
+    want(
+      r.code == 1,
+      "want the two failing cases red, got \{r.code}:\n" + r.err,
+    )
+    expectHas(r.err, "1 file · 8 passed · 2 failed")
+    expectHas(r.err, "expected 1.001 to be close to 1 to 3 digits")
+    expectHas(r.err, "expected \"1\" to be close to 1 to 2 digits")
+  },
+)
+
+it(
+  "vl-test: toBeNear takes an absolute tolerance, inclusive at the bound",
+  () => {
+    const r = runTest(
+      root() + "/tests/fixtures/vl-test-near",
+      noArgs(),
+      noEnv(),
+    )
+    want(
+      r.code == 1,
+      "want the two failing cases red, got \{r.code}:\n" + r.err,
+    )
+    expectHas(r.err, "1 file · 8 passed · 2 failed")
+    expectHas(
+      r.err,
+      "expected 1.004 to be near 1 within 0.001 (differs by 0.00",
+    )
+    expectHas(r.err, "expected \"1\" to be near 1 within 0.5")
+  },
+)
+
+it(
+  "vl-test: an f64 renders in its message; --show-output shows a passing test's output",
+  () => {
+    // diderven DV-902 and DV-903, over one fixture with a printing pass and an f64 failure.
+    const fixture = root() + "/tests/fixtures/vl-test-output"
+    const quiet = runTest(fixture, noArgs(), noEnv())
+    const shown = runTest(fixture, ["--show-output"], noEnv())
+    for r in [quiet, shown] {
+      want(r.code == 1, "want the f64 case red, got \{r.code}:\n" + r.err)
+      expectHas(r.err, "expected 0.5 to equal 1.25")
+    }
+    // A passing test's output is hidden by default.
+    want(
+      !quiet.err.includes("--- captured output ---"),
+      "want no captured-output block without the flag:\n" + quiet.err,
+    )
+    const ls = lines(shown.err)
+    let at = -1
+    let i = 0
+    while i < ls.length && at < 0 {
+      if ls[i].includes("ok   prints along the way") { at = i }
+      i = i + 1
+    }
+    want(
+      at >= 0
+        && at + 2 < ls.length
+        && ls[at + 1].includes("--- captured output ---")
+        && ls[at + 2].includes("printed by a passing test"),
+      "want the output block under its ok line:\n" + shown.err,
+    )
+  },
+)
+
+it(
+  "vl-test: a file's top level runs once — the run reuses collection's instance",
+  () => {
+    // heregeat: collection instantiated each file and the run instantiated it again, so
+    // top-level setup was paid twice. The fixture's top level appends one line to a log per run,
+    // and `-t` selecting none of its tests must not add a second.
+    const once = root() + "/tests/fixtures/vl-test-once"
+    const dir = scratchDir("test_runner_once")
+    const log = dir + "/log"
+    const r = runTest(once, noArgs(), [setEnv("VL_TOP_LOG", log)])
+    want(r.code == 0, "want both tests green, got \{r.code}:\n" + r.err)
+    expectHas(r.err, "1 file · 2 passed · 0 failed")
+    const got = readText(log)
+    want(got == "top\n", "want the top level run once, got the log \"\{got}\"")
+    // std has no single-file remove; `rm` is the one-file `Deno.remove`.
+    const gone = runProgram("rm", [log])
+    if gone is IoError { fail("could not run rm: " + gone.msg) }
+    want(gone.code == 0, "rm \{log} exited \{gone.code}")
+    const none = runTest(
+      once,
+      ["-t", "no such test"],
+      [setEnv("VL_TOP_LOG", log)],
+    )
+    const ran = readText(log)
+    want(
+      ran == "top\n",
+      "-t selecting nothing: want one top-level run, got \"\{ran}\"\n" + none.err,
+    )
+  },
+)
+
+it(
+  "vl-test: a top level's output is the file's own block, shown as a test's would be",
+  () => {
+    // #1346: collection ran the top level with the sink closed, so what it printed was lost.
+    const top = root() + "/tests/fixtures/vl-test-toplevel"
+    const quiet = runTest(top, noArgs(), noEnv())
+    want(
+      quiet.code == 1,
+      "want the failing file red, got \{quiet.code}:\n" + quiet.err,
+    )
+    const ls = lines(quiet.err)
+    let at = -1
+    let i = 0
+    while i < ls.length && at < 0 {
+      if endsWith(ls[i], "fails.test.vl") { at = i }
+      i = i + 1
+    }
+    want(
+      at >= 0
+        && at + 3 < ls.length
+        && ls[at + 1].includes("--- top-level output ---")
+        && ls[at + 2].includes("top level of fails")
+        && ls[at + 3].includes("ok   passes and prints"),
+      "want the block under the failing file's header:\n" + quiet.err,
+    )
+    // A file with no failure keeps its top level quiet, as a passing test does.
+    want(
+      !quiet.err.includes("top level of passes"),
+      "want no block for the passing file without --show-output:\n" + quiet.err,
+    )
+    const shown = runTest(top, ["--show-output"], noEnv())
+    expectHas(shown.err, "top level of passes")
+    const parsed = parseReport(shown.err)
+    const files: string[] = []
+    for t in parsed.topLevel {
+      const f = t.file
+      if f is string {
+        files.push(basename(f) + "|" + t.output)
+      } else {
+        files.push("undefined|" + t.output)
+      }
+    }
+    want(
+      joinLines(files)
+        == "fails.test.vl|top level of fails\npasses.test.vl|top level of passes",
+      "want both blocks parsed to their files, got " + joinLines(files),
+    )
+    // A passing test's `--show-output` block is unclassified already; the top-level lines are not.
+    for l in parsed.unmatched {
+      want(
+        !l.includes("top level of"),
+        "want the top-level lines classified, got " + joinLines(parsed.unmatched),
+      )
+    }
+  },
+)
+
+function member(j: Json, key: string): Json {
+  if j is { [string]: Json } {
+    const v = j.get(key)
+    if v is null { return null }
+    return v
+  }
+  fail("want an object holding \"" + key + "\"")
+}
+
+function elements(j: Json): Json[] {
+  if j is Json[] { return j }
+  fail("want an array")
+}
+
+it(
+  "vl-test: --json writes one document to stdout, every test's output included",
+  () => {
+    // #1347 item 3.
+    const r = runTest(
+      root() + "/tests/fixtures/vl-test-toplevel",
+      ["--json"],
+      noEnv(),
+    )
+    want(
+      r.code == 1,
+      "want exit 1 for the failing test, got \{r.code}:\n" + r.err,
+    )
+    want(trim(r.err) == "", "want no text report on stderr, got:\n" + r.err)
+    const doc = parseJson(r.out)
+    if doc is JsonError {
+      fail("--json is not JSON: " + doc.msg + "\n" + r.out)
+    }
+    const files: Json[] = []
+    for f in elements(member(doc, "files")) {
+      const tests: Json[] = []
+      for t in elements(member(f, "tests")) {
+        const row: Json[] = [
+          member(t, "name"),
+          member(t, "status"),
+          member(t, "output"),
+        ]
+        tests.push(row)
+      }
+      const path = member(f, "path")
+      let base: Json = null
+      if path is string { base = basename(path) }
+      const row: Json[] = [base, member(f, "error"), member(f, "output"), tests]
+      files.push(row)
+    }
+    const all: Json[] = [
+      member(doc, "passed"),
+      member(doc, "failed"),
+      member(doc, "skipped"),
+      files,
+    ]
+    const got = toJson(all)
+    if got is JsonError { fail("could not render: " + got.msg) }
+    const wanted = "[2,1,0,[[\"fails.test.vl\",null,\"top level of fails\\n\",[[\"passes and prints\",\"passed\",\"from the passing test\\n\"],[\"fails and prints\",\"failed\",\"from the failing test\\n\"]]],[\"passes.test.vl\",null,\"top level of passes\\n\",[[\"only passes\",\"passed\",\"\"]]]]]"
+    want(got == wanted, "want \{wanted}\ngot  \{got}")
+    const failing = elements(member(elements(member(doc, "files"))[0], "tests"))[1]
+    const message = member(failing, "message")
+    want(
+      message is string && message.includes("expected 1 to equal 2"),
+      "want the failure message, got " + toJsonText(failing),
+    )
+  },
+)
+
+function toJsonText(j: Json): string {
+  const t = toJson(j)
+  if t is string { return t }
+  return "<unrenderable>"
+}
+
+it(
+  "vl-test: --no-capture streams output under === RUN lines, one test at a time",
+  () => {
+    // #1347 item 2. Collection runs every top level before the first test, and a trap in a
+    // file's last test re-instantiates nothing.
+    const top = root() + "/tests/fixtures/vl-test-toplevel"
+    const r = runTest(top, ["--no-capture"], noEnv())
+    want(
+      r.code == 1,
+      "want exit 1 for the failing test, got \{r.code}:\n" + r.err,
+    )
+    const got: string[] = []
+    for l in lines(r.out) { got.push(stripDir(l)) }
+    const wanted = [
+      "=== RUN  fails.test.vl (top level)",
+      "top level of fails",
+      "=== RUN  passes.test.vl (top level)",
+      "top level of passes",
+      "=== RUN  fails.test.vl: passes and prints",
+      "from the passing test",
+      "=== RUN  fails.test.vl: fails and prints",
+      "from the failing test",
+      "=== RUN  passes.test.vl: only passes",
+    ]
+    want(
+      joinLines(got) == joinLines(wanted),
+      "want\n" + joinLines(wanted) + "\ngot\n" + joinLines(got),
+    )
+    // The report still lands on stderr, and its captured blocks are empty: nothing was kept.
+    expectHas(r.err, "2 files · 2 passed · 1 failed")
+    want(
+      !r.err.includes("--- captured output ---"),
+      "want no captured block under --no-capture:\n" + r.err,
+    )
+    const badArgs = [["--jobs", "2"], ["--json"]]
+    const needles = [
+      "it takes no --jobs above 1", "which --json writes its report to",
+    ]
+    let k = 0
+    while k < badArgs.length {
+      const args = ["--no-capture"]
+      for a in badArgs[k] { args.push(a) }
+      const bad = runTest(top, args, noEnv())
+      want(
+        bad.code == 2,
+        "want a usage error for \{join(badArgs[k], ",")}, got \{bad.code}",
+      )
+      expectHas(bad.err, needles[k])
+      k = k + 1
+    }
+  },
+)
+
+// ── controls for the hand-written predicates (new; the Deno original had no such cases) ────
+
+it(
+  "vl-test: the report-line predicates accept and reject what their regexes did",
+  () => {
+    // resolve: `/^[A-Za-z]:\//` and a leading slash are absolute.
+    want(resolve("/b", "/x/y") == "/x/y", "a rooted path is kept")
+    want(resolve("/b", "C:/x") == "C:/x", "a drive path is kept")
+    want(resolve("/b", "x/y") == "/b/x/y", "a relative path joins")
+    want(
+      resolve("/b", "C:x") == "/b/C:x",
+      "a drive without a slash is relative",
+    )
+    want(resolve("/b", "1:/x") == "/b/1:/x", "a digit is no drive letter")
+    // `^ {2}at (.+):(\d+):(\d+)$`.
+    const ok = atLine("  at /a/b.vl:12:34")
+    want(
+      ok is Loc && ok.file == "/a/b.vl" && ok.line == 12 && ok.col == 34,
+      "an at line parses",
+    )
+    const greedy = atLine("  at /a:1:2:3")
+    want(
+      greedy is Loc
+        && greedy.file == "/a:1"
+        && greedy.line == 2
+        && greedy.col == 3,
+      "the file is greedy",
+    )
+    want(atLine("   at /a:1:2") is null, "three spaces are not two")
+    want(atLine(" at /a:1:2") is null, "one space is not two")
+    want(atLine("  at /a:1:") is null, "a missing column")
+    want(atLine("  at :1:2") is null, "an empty file")
+    want(atLine("  at /a:1:2x") is null, "trailing text")
+    want(atLine("  at /a:x:2") is null, "a non-numeric line")
+    // `^at .+:\d+:\d+$`.
+    want(isLastLoc("at /a/b.vl:3:4"), "a trimmed location line")
+    want(!isLastLoc("  at /a/b.vl:3:4"), "leading space")
+    want(!isLastLoc("at /a/b.vl:3"), "one number")
+    want(!isLastLoc("at :3:4"), "an empty file")
+    want(!isLastLoc("expected 1 to equal 2"), "a sentence")
+  },
+)
+
+it(
+  "vl-test: the trace-line predicates accept and reject what their regexes did",
+  () => {
+    const s = parseStamp("vl-test-trace run file=3 start_us=100 end_us=250")
+    want(
+      s is Stamp && s.phase == "run" && s.start == 100 && s.end == 250,
+      "a stamp parses",
+    )
+    want(
+      parseStamp("vl-test-trace compile file=0 start_us=1 end_us=2") is Stamp,
+      "another phase",
+    )
+    want(
+      parseStamp("vl-test-trace run file=3 start_us=100 end_us=250 ") is null,
+      "trailing space",
+    )
+    want(
+      parseStamp(" vl-test-trace run file=3 start_us=100 end_us=250") is null,
+      "leading space",
+    )
+    want(
+      parseStamp("vl-test-trace run file= start_us=1 end_us=2") is null,
+      "empty digits",
+    )
+    want(
+      parseStamp("vl-test-trace run file=3 start_us=1") is null,
+      "missing end",
+    )
+    want(
+      parseStamp("vl-test-trace  file=3 start_us=1 end_us=2") is null,
+      "empty phase",
+    )
+    want(
+      parseStamp("vl-test-trace workers phase=run n=2") is null,
+      "a workers line is no stamp",
+    )
+    const w = parseWorkers("vl-test-trace workers phase=run n=12")
+    want(w is Workers && w.phase == "run" && w.n == 12, "a workers line parses")
+    want(
+      parseWorkers("vl-test-trace workers phase=run n=") is null,
+      "empty count",
+    )
+    want(
+      parseWorkers("vl-test-trace workers phase=run n=2x") is null,
+      "trailing text",
+    )
+    want(
+      parseWorkers("vl-test-trace workers phase= n=2") is null,
+      "empty phase",
+    )
+    want(
+      isSummary("1 file · 7 passed · 0 failed · 1 skipped"),
+      "a full summary",
+    )
+    want(isSummary("12 files · 4 passed · 0 failed"), "a summary without skips")
+    want(!isSummary("1 filess · 7 passed · 0 failed"), "a second s")
+    want(
+      !isSummary("1 file · 7 passed · 0 failed · skipped"),
+      "skips without a count",
+    )
+    want(!isSummary(" 1 file · 7 passed · 0 failed"), "leading space")
+    want(
+      !isSummary("1 file · 7 passed · 0 failed · 1 skipped!"),
+      "trailing text",
+    )
+  },
+)
+
+it(
+  "vl-test: stripAnsi and stripDir do what their regex replacements did",
+  () => {
+    want(stripAnsi("a\u{1b}[31mred\u{1b}[0m b") == "ared b", "colour codes go")
+    want(stripAnsi("\u{1b}[1;32mx") == "x", "a multi-part code")
+    want(stripAnsi("\u{1b}[31x") == "\u{1b}[31x", "an unterminated code stays")
+    want(stripAnsi("plain") == "plain", "plain text stays")
+    want(
+      stripDir("=== RUN  /a/b/fails.test.vl (top level)")
+        == "=== RUN  fails.test.vl (top level)",
+      "a directory goes",
+    )
+    want(
+      stripDir("=== RUN  /a/fails.test.vl: passes and prints")
+        == "=== RUN  fails.test.vl: passes and prints",
+      "the rest stays",
+    )
+    want(
+      stripDir("=== RUN  fails.test.vl: x") == "=== RUN  fails.test.vl: x",
+      "no slash, no change",
+    )
+    want(
+      stripDir("top level of fails") == "top level of fails",
+      "no file, no change",
+    )
+    want(stripDir("/a/b/x.vl") == "/a/b/x.vl", "not a test file")
+  },
+)
