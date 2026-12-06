@@ -3,7 +3,7 @@
 // whose elements, at any depth, are numbers, strings or lists. A list of `u8` (a packed backing),
 // a record or a union box is not claimed yet and takes legacy's compare.
 import { listArmHeapOf } from "./emit_plan_union"
-import { armSubHeaps } from "./emit_shape_intern"
+import { i32ListHas } from "./listutil"
 import { recHeapOf } from "./ir"
 import { unionArmOf } from "./ir_union"
 import {
@@ -39,6 +39,7 @@ import {
   pkRowOfPrim,
   rlElemTyIx,
   sHeapIdx,
+  sSuperAt,
   tailHelpPush,
 } from "./emit_state"
 import { eqListKindOfListRep } from "./emit_list_rep"
@@ -234,6 +235,46 @@ export function eqRecRowOfTy(ty: i32): i32 {
   return repStructRowOfTy(nonNullTy(ty))
 }
 
+// The heaps of the rows that subtype heap `h`, shallowest first: a record read as arm `h` may be
+// any of them, and the arm's own tag does not tell which (D18209).
+export function armSubHeaps(h: i32): i32[] {
+  const heaps: i32[] = []
+  const depths: i32[] = []
+  let maxD = 0
+  let r = 0
+  while r < sHeapIdx.length {
+    const d = rowDepthBelowHeap(r, h)
+    depths.push(d)
+    if d > maxD { maxD = d }
+    r = r + 1
+  }
+  let d = 1
+  while d <= maxD {
+    r = 0
+    while r < sHeapIdx.length {
+      if depths[r] == d && !i32ListHas(heaps, sHeapIdx[r]) {
+        heaps.push(sHeapIdx[r])
+      }
+      r = r + 1
+    }
+    d = d + 1
+  }
+  return heaps
+}
+// The hops from row `r` up its declared supertypes to a row on heap `h`, or 0 where it never
+// reaches one (or sits on `h` itself).
+export function rowDepthBelowHeap(r: i32, h: i32): i32 {
+  if r < 0 || r >= sHeapIdx.length || sHeapIdx[r] == h { return 0 }
+  let s = sSuperAt(r)
+  let hops = 1
+  while s >= 0 && s < sHeapIdx.length && hops <= sHeapIdx.length {
+    if sHeapIdx[s] == h { return hops }
+    s = sSuperAt(s)
+    hops = hops + 1
+  }
+  return 0
+}
+
 // The record reps of the rows on heap `h`'s sub heaps, shallowest first (D18209: a record read
 // at `h` may be any of them); -1 at a sub heap with no row read back at its rep.
 export function eqRecSubReps(h: i32): i32[] {
@@ -306,7 +347,9 @@ function eqFieldsClaimed(fa: i32, fb: i32, sl: i32[], sr: i32[]): boolean {
   const na = eqRepNumKind(fa)
   const nb = eqRepNumKind(fb)
   if na >= 0 || nb >= 0 { return na >= 0 && nb >= 0 && eqWideKind(na, nb) >= 0 }
-  if eqRepIsStr(fa) || eqRepIsStr(fb) { return eqRepIsStr(fa) && eqRepIsStr(fb) }
+  if eqRepIsStr(fa) || eqRepIsStr(fb) {
+    return eqRepIsStr(fa) && eqRepIsStr(fb)
+  }
   const la = eqRepList(fa)
   const lb = eqRepList(fb)
   if la >= 0 || lb >= 0 { return la >= 0 && lb >= 0 && eqRepClaimed(la, lb) }
