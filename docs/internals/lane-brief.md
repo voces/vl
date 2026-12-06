@@ -90,7 +90,7 @@ it also checks the Q58 armed position sweep. It notes whether `changelog.d/<bran
    the need).
 4. A refactor note and a `changelog.d/` entry are optional; a refactor note goes in the PR body.
    Never edit `CHANGELOG.md` or `ROADMAP.md`. A design ruling's reason goes in the spec rule or
-   architecture page it justifies, never in `DECISIONS.md` or `decisions.d/` (CLAUDE.md, top).
+   architecture page it justifies (CLAUDE.md, top).
 5. Grade the inventory rows you file or close with `VL_IR_STRICT=1`, as CI does:
    `VL_IR_STRICT=1 vl run scripts/check-filed-witnesses.vl -- --strict <dirs>` (coordinator, 2026-11-25).
 
