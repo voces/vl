@@ -15,3 +15,10 @@ host_stamp_mismatch() {
   [ -n "$want" ] && [ "$have" != "$want" ] || return 1
   echo "${have:0:12} ${want:0:12}"
 }
+
+# Prints the first line of `<log>` that says the host itself could not load or run a module (an
+# `Error:` line, an unknown or unsupported import): the cause of a run that has only a backtrace to
+# show. Returns 1 when there is none.
+host_load_error() {
+  grep -m1 -E '^Error: |unknown import|unsupported import|undefined import' "$1"
+}

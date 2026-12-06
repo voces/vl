@@ -84,12 +84,20 @@ if printf '%s\n' "$out" | grep -q "Found 0 errors"; then
         echo "LAND-NO: the seed builds neither master nor the merged tree (stale seed: run refresh-compiler.sh)"
         exit 1
       fi
+      if he=$(host_load_error "$d/build.log"); then
+        echo "LAND-NO: the host could not build the merged tree's compiler (a host older than this tree's? run scripts/fetch-host.sh): $he"
+        exit 1
+      fi
       echo "LAND-NO: the merged tree's compiler does not build:"; tail -5 "$d/build.log" | sed 's/^/  /'
       exit 1
     fi
     if ! (cd "$t" && VL_STD="$t/std" timeout 900 scripts/vl-host/target/release/vl run \
         scripts/silent-sweep/distilled/regress.vl --compiler build/vl-compiler.wasm -- \
         build/vl-compiler.wasm > "$d/distilled.log" 2>&1); then
+      if he=$(host_load_error "$d/distilled.log"); then
+        echo "LAND-NO: the host could not run the merged tree's compiler (a host older than this tree's? run scripts/fetch-host.sh): $he"
+        exit 1
+      fi
       echo "LAND-NO: the merged tree's compiler loses a distilled run:"
       excerpt 'REGRESSION|HOLDOUT|->' "$d/distilled.log"
       exit 1
