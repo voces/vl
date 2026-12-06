@@ -132,7 +132,6 @@ and both of V8's single tiers and Node 24 did not (#12050).
 
 | Script | Runs it | Destination |
 |---|---|---|
-| `scripts/std-math/run-v8.ts` | `math-check.sh`, `trig-check.sh` | delete: `vl run --engine=node <module.wasm>` |
 | `bench/v8-run.ts` | `bench/run.sh` (V8←VL columns), `bench/frame-probe/run.sh` | delete: `vl run --engine=node`; `--no-liftoff` through a `$VL_NODE` wrapper |
 | `scripts/render-parse-origins.ts` | by hand; writes `render-parse-origins.txt` | VL (spawns `vl`, reads files; its `--jobs` fan-out is `xargs -P`, as `registration-census.vl` does) |
 | `scripts/alloc-census.ts` program and `--wasm` modes | `bench-fuel.vl` (the `bench fuel` row) | VL: `alloc-census.vl` appends a print of the `__ac_*` counts to `_start`, and `vl run` runs the result |
@@ -141,9 +140,6 @@ and both of V8's single tiers and Node 24 did not (#12050).
 | `scripts/fn-coverage.ts` | by hand | Node (embeds a `--log-execution` seed) |
 | `scripts/pin-guard-census.ts`, `probe-rollback-census.ts` | by hand | Node (call the seed's `*Arm` exports) |
 | `bench/run.sh`'s JS column, `bench/vs-rust/bench.ts` | by hand | Node |
-| `bench/tagged-variants/{gen,run}.ts` | its study's re-run commands | Node |
-| `scripts/compat/node` (runs `node-shim.cjs` under Deno) | nothing once Node is required | delete |
-| `scripts/oracle/fuzz.sh`'s `deno` precondition | nightly fuzz | delete the line: the oracle is Node |
 | `scripts/perf/per-file-time.sh` | by hand, over `deno test` files | delete with the last native Deno suite |
 
 `scripts/kill-matrix/report.ts` already runs on Node; it reads `deno test` junit, so it learns `vl
