@@ -88,6 +88,7 @@ import {
   LBI_UP,
   LBI_WIDE_ANY,
   LBI_WIDE_I64,
+  cexCountBelow,
   cexFitsAt,
   cexKeepLeaf,
   cexLeafNotConst,
@@ -153,6 +154,7 @@ import {
   cexAdd,
   cexAtF32,
   cexBitwise,
+  cexDecText,
   cexDiv,
   cexFitsSigned,
   cexIsAtF32,
@@ -355,6 +357,7 @@ export function lbiArenaReset() {
   lbiInlinedDecl = Map()
   cexFolded = Map()
   cexFoldedText = Map()
+  cexFoldedShift = Map()
   cexF32Lex = Map()
   cexNotTree = Map()
   shruCarrier32 = Map()
@@ -536,6 +539,10 @@ export function lbiPopTo(depth: i32) {
 export let cexFolded: {[i32]: boolean} = Map()
 // Each rewritten root's source spelling, rebuilt from its nodes, for a refusal to name.
 let cexFoldedText: {[i32]: string} = Map()
+// A shift a folded tree held and the constant count it shifted by: the largest, or a negative one.
+export type CexShift = { op: string, lex: string, neg: boolean }
+// Each rewritten root's shift, judged against the width its delivery gives it (spec E6.2).
+let cexFoldedShift: {[i32]: CexShift} = Map()
 // Each folded float literal's magnitude computed in `f32` arithmetic, read where it is used at
 // `f32` (E9.1).
 let cexF32Lex: {[i32]: string} = Map()
@@ -2370,6 +2377,7 @@ export function lbiSymRead(ix: i32) {
 export function cexRewrite(ix: i32, v: Cex) {
   if symEnabled != 0 { cexNoteNames(ix, 0) }
   const text = cexTreeText(ix, 0)
+  const sh = cexShiftIn(ix, null)
   const pos = nodePosOf(ix)
   const lex = cexLexeme(v)
   const lex32 = cexF32LexAt(ix, v)
@@ -2379,6 +2387,7 @@ export function cexRewrite(ix: i32, v: Cex) {
     while nodeTyIx.length <= lit { nodeTyIx.push(-1) }
     cexFolded[lit] = true
     cexFoldedText[lit] = text
+    if sh != null { cexFoldedShift[lit] = sh }
     arenaSetNode(ix, { unOp: "-", unArg: lit, pos: pos })
   } else {
     arenaSetNode(ix, { numText: lex, pos: pos })
@@ -2386,7 +2395,45 @@ export function cexRewrite(ix: i32, v: Cex) {
   if lex32 != "" { cexF32Lex[lit] = lex32 }
   cexFolded[ix] = true
   cexFoldedText[ix] = text
+  if sh != null { cexFoldedShift[ix] = sh }
   return 0
+}
+
+// The shift with the farthest constant count in the tree at `ix`, a negative count first, or
+// `best` when it holds none further.
+function cexShiftIn(ix: i32, best: CexShift | null): CexShift | null {
+  if ix < 0 || ix >= P.nodes.length { return best }
+  const e = nodeAt(ix)
+  if e is Paren { return cexShiftIn(e.parInner, best) }
+  if e is Unary { return cexShiftIn(e.unArg, best) }
+  if !(e is BinExpr) { return best }
+  let out = cexShiftIn(e.binRight, cexShiftIn(e.binLeft, best))
+  if e.binOp == "<<" || e.binOp == ">>" || e.binOp == ">>>" {
+    const c = cexEvalAt(e.binRight, 0)
+    if cexOk(c) && !c.cxFloat {
+      const lex = cexDecText(c)
+      const farther = out == null
+        || (c.cxNeg && !out.neg)
+        || (!out.neg
+        && !c.cxNeg
+        && cexCountBelow(out.lex, cexLexWidthOf(lex)))
+      if farther { out = { op: e.binOp, lex: lex, neg: c.cxNeg } }
+    }
+  }
+  return out
+}
+
+// A width a count of `lex` reaches: one past it when it fits an i32, else past every width.
+function cexLexWidthOf(lex: string): i32 {
+  if !numLexFitsI32(lex) { return 2147483647 }
+  return parseI32(lex) + 1
+}
+
+// The shift folded into the literal at `ix`, or null.
+export function cexFoldedShiftOf(ix: i32): CexShift | null {
+  const p = parenPeelIx(ix)
+  if p < 0 { return null }
+  return cexFoldedShift[p] ?? null
 }
 
 // The magnitude of float tree `ix`, of double value `v`, computed in `f32` arithmetic, or "" where

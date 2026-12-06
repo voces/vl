@@ -61,7 +61,7 @@ import {
   fnTagTyIsTagged,
 } from "./check_elab_cap"
 import { declTyOf, identTyOf } from "./check_nar_store"
-import { identDepthOf, identFnDeclOf } from "./check_scopes"
+import { identDepthOf, identFnDeclOf, moduleNameTyOf } from "./check_scopes"
 import {
   ArrayLit,
   BinExpr,
@@ -117,6 +117,8 @@ import {
   nodeAt,
   nodeChildren,
   nodeChildrenPush,
+  ovFnHead,
+  ovHeadCovers,
   stmtAlwaysExits,
   tailPushBlockTail,
   tailPushIfArms,
@@ -196,7 +198,6 @@ import {
   numLitFnNoteQueue,
 } from "./check_bind_rows"
 import { crMisuseNote } from "./check_call_retire"
-import { opIdxDecls, opIdxFns, opIdxOps } from "./check_callee"
 import { crLostAny, crLostNote } from "./check_capture_loss"
 import { crRows } from "./check_capture_rows"
 import {
@@ -297,6 +298,8 @@ import {
   hdInner,
   hdKind,
   hdRowOf,
+  hdSiteNote,
+  hdSiteOf,
   holeBaseTy,
   holePinHeld,
   holePinHeldSet,
@@ -404,7 +407,12 @@ import {
   numUnionOp,
   numUnionPinOk,
 } from "./check_num_lits"
-import { diagDataField, tplInstHomeOf, tplMemberName } from "./check_overload"
+import {
+  diagDataField,
+  ovRecvHeads,
+  tplInstHomeOf,
+  tplMemberName,
+} from "./check_overload"
 import { parenPeelIx } from "./check_places"
 import { isBlockBody, stmtStartTok } from "./block_body"
 import { srcmapModOfTok } from "./srcmap"
@@ -678,6 +686,7 @@ import {
   cwSlotWrittenValues,
   cwSoleBinderAt,
   cwUfcsDeclOf,
+  declFirstParamIsSelf,
   fnDeclIx,
 } from "./check_write_scan"
 import { cexNeg, cexNotConst, cexOfLexeme, cexOk } from "./const_exact"
@@ -697,6 +706,8 @@ import {
   mimpSpecsFor,
 } from "./missing_import"
 import { identDeclOf } from "./symbols"
+import { homeModuleOf } from "./check_getter_effects"
+import { opDeclsExportedBy, opDeclsIn, opUseMod } from "./check_callee"
 import {
   annGenAppSpanEnds,
   arrElemNameRaw,
@@ -3449,7 +3460,16 @@ function binCstrsHold(bNames: string[], bTys: i32[], calleeFn: i32) {
         if !tyHasHole(crt) {
           if eqLitNonMember(clt, crt) { return false }
           if !eqLitMemberOk(clt, crt) && !eqLitMemberOk(crt, clt) {
-            if !binOpDefinedFor(bndAt(BND_BIN, ci).s, clt, crt) { return false }
+            if (
+              !binOpDefinedFor(
+                bndAt(BND_BIN, ci).s,
+                clt,
+                crt,
+                bndAt(BND_BIN, ci).site,
+              )
+            ) {
+              return false
+            }
             if binCstrPairRefusal(ci, clt, crt) != "" { return false }
           }
         }
@@ -4534,10 +4554,15 @@ function tyTestMemberFitGo(m: i32, chk: i32): i32 {
     }
     return best
   }
-  if tyTestIsMember(m, chk) || recContainedIn(m, chk) { return TT_COVERED }
+  if tyTestIsMember(m, chk) { return TT_COVERED }
+  if tyAt(m) is TyObj && tyAt(chk) is TyObj {
+    const f = isArmSetFit(chk, m)
+    // A `chk` wider than `m` is a downward test: the stored tag decides it until the emitter reads
+    // the arm set (is-width step 2), since a flow type may name a narrower arm than the box holds.
+    if f == TT_NONE && isArmSetFit(m, chk) == TT_COVERED { return TT_PARTLY }
+    return f
+  }
   if tyAt(m) is TyVar { return TT_PARTLY }
-  // A record whose fields share values with `chk`'s: some of its values fit (D4056, D17074).
-  if recArmFitKind(chk, m) == 2 { return TT_PARTLY }
   if (
     assignable(chk, m)
     && !isWidenNotVariant(chk, m)
@@ -4547,6 +4572,33 @@ function tyTestMemberFitGo(m: i32, chk: i32): i32 {
     return TT_PARTLY
   }
   return TT_NONE
+}
+
+// Where record arm `m` sits in `is chk`'s arm set (is-width): covered when `m` is assignable to
+// `chk`, extra fields included; partly when each field of `chk` is one of `m`'s and some only
+// meets it, so a field test answers; else none. `tyTestMemberFit` caches it per pair.
+export function isArmSetFit(chk: i32, m: i32): i32 {
+  const ct = tyAt(chk)
+  const mt = tyAt(m)
+  if !(ct is TyObj) || !(mt is TyObj) { return TT_NONE }
+  let all = true
+  let i = 0
+  while i < ct.objFieldNames.length {
+    const fm = objFieldType(mt, ct.objFieldNames[i])
+    if fm < 0 { return TT_NONE }
+    const k = tyFitKind(fm, ct.objFieldTypes[i])
+    if k == 0 { return TT_NONE }
+    if k == 2 { all = false }
+    i = i + 1
+  }
+  if !all { return TT_PARTLY }
+  return if assignable(m, chk) { TT_COVERED } else { TT_NONE }
+}
+
+// `isArmSetFit` as the emitter's field-fit kind: 0 out, 1 covered, 2 by its fields' values.
+export function isArmSetKind(chk: i32, m: i32): i32 {
+  const f = isArmSetFit(chk, m)
+  return if f == TT_NONE { 0 } else if f == TT_COVERED { 1 } else { 2 }
 }
 
 // Whether lists `m` and `chk` store elements no value of which fits the other's: a list's
@@ -4610,20 +4662,6 @@ export function tyTestNamesMembers(obj: i32, chk: i32): boolean {
     if !hit { return false }
   }
   return true
-}
-
-// Whether every value of record `a` fits record `b` and not the reverse, the two declaring the
-// same field names. A record with fields the other lacks is no containment D3885 settles.
-export function recContainedIn(a: i32, b: i32): boolean {
-  if a < 0 || b < 0 { return false }
-  const at = tyAt(a)
-  const bt = tyAt(b)
-  if !(at is TyObj) || !(bt is TyObj) { return false }
-  if at.objFieldNames.length != bt.objFieldNames.length { return false }
-  for f in at.objFieldNames {
-    if strListIndexOf(bt.objFieldNames, f) < 0 { return false }
-  }
-  return assignable(a, b) && !assignable(b, a)
 }
 
 // —— the annotation union's member list, shared by both annotation routes ——
@@ -5133,25 +5171,11 @@ function nameObjTy(name: string): i32 {
   return mkObjTy(fnames, ftys)
 }
 
-// How a value of record arm `y` fits record arm `x` when both carry the same field names: 0
-// when some field's types share no value, 1 when every field of `y` is assignable to `x`'s,
-// 2 when a field overlaps without containment, so only the stored value can answer (D4056).
-export function recArmFitKind(x: i32, y: i32): i32 {
-  if x < 0 || y < 0 { return 0 }
-  const tx = tyAt(x)
-  const ty = tyAt(y)
-  if !(tx is TyObj) || !(ty is TyObj) { return 0 }
-  if !objSigSame(tx, ty) || !objSigSame(ty, tx) { return 0 }
-  let all = true
-  let i = 0
-  while i < ty.objFieldNames.length {
-    const fy = ty.objFieldTypes[i]
-    const k = tyFitKind(fy, objFieldType(tx, ty.objFieldNames[i]))
-    if k == 0 { return 0 }
-    if k == 2 { all = false }
-    i = i + 1
-  }
-  return if all { 1 } else { 2 }
+// Whether `a` and `b` are records declaring one set of field names.
+function recSameNames(a: i32, b: i32): boolean {
+  const at = tyAt(a)
+  const bt = tyAt(b)
+  return at is TyObj && bt is TyObj && objSigSame(at, bt)
 }
 
 // How a value of type `src` fits `dst`: 1 always (assignable), 0 never (no shared value), 2
@@ -5163,7 +5187,7 @@ export function tyFitKind(src: i32, dst: i32): i32 {
 }
 
 // Can one value inhabit both `a` and `b`? Member-wise: a pair where either side is assignable to
-// the other, or two same-shape records whose arms fit (`recArmFitKind`).
+// the other, or two records of one field-name set, one in the other's arm set (`isArmSetFit`).
 function tysShareValue(a: i32, b: i32): boolean {
   if a < 0 || b < 0 { return false }
   const ams: i32[] = []
@@ -5174,7 +5198,9 @@ function tysShareValue(a: i32, b: i32): boolean {
     for mb in bms {
       if ma >= 0 && mb >= 0 && !numericRepsApart(ma, mb) {
         if assignable(ma, mb) || assignable(mb, ma) { return true }
-        if recArmFitKind(ma, mb) != 0 { return true }
+        if recSameNames(ma, mb) && isArmSetFit(ma, mb) != TT_NONE {
+          return true
+        }
       }
     }
   }
@@ -5692,34 +5718,34 @@ function eqLitOutside(lit: i32, other: i32): boolean {
 // named for the operator, or an operator field), asked from types alone since `opSelfFnTy`
 // needs the right operand's node and can report diagnostics. Deliberately the weaker
 // question: a false true costs nothing extra, a false false rejects a program that runs.
-function objOpDispatchTy(op: string, lt: i32) {
+function objOpDispatchTy(op: string, lt: i32, site: i32) {
   const ot = tyAt(lt)
   if ot is TyObj {
     if objFieldType(ot, op) >= 0 { return true }
   } else {
     return false
   }
-  return objOpSelfFnRetTy(op, lt) >= 0
+  return objOpSelfFnRetTy(op, lt, site) >= 0
 }
 
 // `checkBinary`'s dispatch arm as a type question: does `lt op …` resolve to a free
 // `self`-function overload, and to what result type (-1 = no dispatch)? The `is TyObj` gate
 // is load-bearing since a non-object receiver takes the language's own lowering and consults
 // no declaration. Shared by `binOpDefinedFor`'s pin gate and `substHoleTy`'s `HD_BINOP` result, which must agree.
-function objOpSelfDispatchTy(op: string, lt: i32) {
+function objOpSelfDispatchTy(op: string, lt: i32, site: i32) {
   const ot = tyAt(lt)
   if !(ot is TyObj) { return -1 }
-  return objOpSelfFnRetTy(op, lt)
+  return objOpSelfFnRetTy(op, lt, site)
 }
 
 // The self-function half of `objOpDispatchTy`, answering with the overload's return type
 // (-1 = no dispatch) instead of a boolean. `objOpDispatchTy` also admits the operator-field
 // route since a false true there is free; this one must not, because `monoPinBinOps` only
 // rewrites through `drwSelfFnOf(op, 2)` and has no struct-table row for a field closure.
-function objOpSelfFnRetTy(op: string, lt: i32) {
+function objOpSelfFnRetTy(op: string, lt: i32, site: i32) {
   // Receiver-directed, the same scan `opSelfFnTy` uses: the declaration whose `self` accepts
   // `lt`, keyed on `(symbol, receiver)` so each receiver type's operator resolves on its own.
-  const opKey = opSelfFnKeyFor(op, lt)
+  const opKey = opSelfFnKeyFor(op, lt, site)
   if opKey == "" { return -1 }
   const fnTy = declTyOf(fnDeclIx[opKey] ?? -1)
   if fnTy < 0 { return -1 }
@@ -5760,7 +5786,7 @@ export function eqNonNullMutual(lt: i32, rt: i32): boolean {
 // criterion a generic call site checks after substituting a hole to its argument type. A
 // still-unresolved operand defers (true — the outer call validates it). Mirrors
 // `checkBinary`'s accepted forms and its arm order; operators not modelled here return true.
-export function binOpDefinedFor(op: string, lt0: i32, rt0: i32) {
+export function binOpDefinedFor(op: string, lt0: i32, rt0: i32, site: i32) {
   // Arithmetic and ordering soften a two-width literal set to `i64` as the direct spelling does;
   // the pin types the result at that base too (`binArithPinTy`), so it is no `T` (D9523).
   let lt = softenLitTy(lt0)
@@ -5825,7 +5851,7 @@ export function binOpDefinedFor(op: string, lt0: i32, rt0: i32) {
   }
   // The object-dispatch gate, positioned exactly where `checkBinary`'s own arm order
   // puts it — self-function overloads only; the operator-field route is `objOpDispatchTy`'s.
-  if objOpSelfDispatchTy(op, lt0) >= 0 { return true }
+  if objOpSelfDispatchTy(op, lt0, site) >= 0 { return true }
   if op == "+" {
     // The unsoftened pair on purpose: `checkBinary`'s `+` arm concatenates strings and lists
     // before the arithmetic tail softens, and mirroring that order matters for what it accepts.
@@ -5860,13 +5886,13 @@ export function binOpDefinedFor(op: string, lt0: i32, rt0: i32) {
   if op == "%" {
     // `%` shares the arithmetic rule rather than the integer-only one below so it still
     // reaches the operator-field dispatch route `checkBinary` checks before any numeric rule.
-    if objOpDispatchTy(op, lt) { return true }
+    if objOpDispatchTy(op, lt, site) { return true }
     return isNumeric(lt) && isNumeric(rt)
   }
   if binIntOnlyOp(op) {
     // Mirrors `checkBinary`'s arm order, not just its predicates: the object-dispatch defer
     // above must run first, or an object receiver with a real dispatch is falsely rejected here.
-    if objOpDispatchTy(op, lt) { return true }
+    if objOpDispatchTy(op, lt, site) { return true }
     if !isNumeric(lt) || !isNumeric(rt) { return false }
     return !binFloatOperandPair(lt, rt)
   }
@@ -10083,7 +10109,7 @@ export function judgeHoleCallOps(
         if l0 >= 0 && r0 >= 0 && (tyHasTyVar(l0) || tyHasTyVar(r0)) {
           const lt = holeCallNodeTy(n.binLeft, vNames, vTys, calleeFn, 0)
           const rt = holeCallNodeTy(n.binRight, vNames, vTys, calleeFn, 0)
-          if lt >= 0 && rt >= 0 && !binOpDefinedFor(n.binOp, lt, rt) {
+          if lt >= 0 && rt >= 0 && !binOpDefinedFor(n.binOp, lt, rt, ix) {
             tErr(
               "operator '"
                 + n.binOp
@@ -10908,10 +10934,13 @@ function rebaseHoleUnder(
   bTys: i32[],
 ): i32 {
   const i = hdInner[row]
-  if hdKind[row] == HD_PARAM || i < 0 || !tyHasTyVar(i) {
-    return rebaseDerivedHole(row, base, i)
+  let inner = i
+  if hdKind[row] != HD_PARAM && i >= 0 && tyHasTyVar(i) {
+    inner = substTyDeep(i, bNames, bTys)
   }
-  return rebaseDerivedHole(row, base, substTyDeep(i, bNames, bTys))
+  const out = rebaseDerivedHole(row, base, inner)
+  hdSiteNote(out, hdSiteOf(row))
+  return out
 }
 
 // Whether `ty` reads, directly or through field reads and operator results off it, the remainder
@@ -11283,17 +11312,27 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
       }
       let rInner = hdInner[row]
       if rInner == hdBase[row] { rInner = innerB }
-      return mkBinOpHole(hdField[row], rInner, bAlt, hdAltAdopts[row], innerB)
+      const re = mkBinOpHole(
+        hdField[row],
+        rInner,
+        bAlt,
+        hdAltAdopts[row],
+        innerB,
+      )
+      hdSiteNote(re, hdSiteOf(row))
+      return re
     }
     // The other operand still open: the answer is its pin beside this one's.
     if tyIsHole(bAlt) && hdInner[row] == hdBase[row] {
       if innerB == TY_I32 || innerB == TY_I64 || innerB == TY_F64 {
         let w = innerB
         if w == TY_I32 { w = -1 }
-        return mkBinOpHole(hdField[row], bAlt, w, hdAltAdopts[row], bAlt)
+        const rw = mkBinOpHole(hdField[row], bAlt, w, hdAltAdopts[row], bAlt)
+        hdSiteNote(rw, hdSiteOf(row))
+        return rw
       }
     }
-    const dTy = objOpSelfDispatchTy(hdField[row], innerB)
+    const dTy = objOpSelfDispatchTy(hdField[row], innerB, hdSiteOf(row))
     if dTy >= 0 { return dTy }
     // A pinned operand that concatenates as a string makes `+` a concat, whose result is
     // `string` and not the operand — the same answer `checkBinary`'s own arm reaches once the
@@ -12873,41 +12912,106 @@ function substUnionRebuild(ms: i32[], out3: i32[]): i32 {
 
 // ── free index-operator resolution (B14) ─────────────────────────────────────
 
-// The declaration in the operator registry (`opIdxFns`) for operator `op` whose `self` parameter
-// accepts `lt`, or "" when none does: an index operator's receiver or a binary operator's left
-// operand. First-declared wins, which matters only when one value fits two declared receivers
-// (one structurally assignable to the other); a nominal newtype never does.
-export function opSelfFnKeyFor(op: string, lt: i32): string {
+// The declaration operator `op` dispatches to at use `site` for a left operand or receiver of
+// type `lt` (`opDeclFor`), its un-annotated return forced so a use ahead of the declaration reads
+// a real type; "" when none fits or two do.
+export function opSelfFnKeyFor(op: string, lt: i32, site: i32): string {
+  const nm = opDeclFor(op, lt, site)
+  if nm == "" { return "" }
+  const fnTy = declTyOf(fnDeclIx[nm] ?? -1)
+  if fnTy < 0 { return "" }
+  const preFt = tyAt(fnTy)
+  if preFt is TyFunc {
+    if preFt.fnRet == -2 && !onInferStack(nm) {
+      const dIx = fnDeclIx[nm] ?? -1
+      if dIx >= 0 { checkerForceFn(0, dIx, -1, -1) }
+    }
+  }
+  return nm
+}
+
+// The declaration operator `op` reaches at use `site` when its left operand, or an index's
+// receiver, is of type `lt` (expressions.md E17.1): one the use's module declares, else one the
+// module declaring `lt`'s named type exports (modules.md M5.4). "" when none fits or two do.
+export function opDeclFor(op: string, lt: i32, site: i32): string {
   if lt < 0 { return "" }
+  const m = opUseMod(site)
+  const local = opDeclsIn(op, m)
+  const at = ovPickIndexAmong(local, lt)
+  if at >= 0 { return local[at] }
+  if at == OV_PICK_AMBIGUOUS || m == -1 { return "" }
+  const hm = homeModuleOf(lt)
+  if hm < 0 || hm == m { return "" }
+  const exp = opDeclsExportedBy(op, hm)
+  const ht = ovPickIndexAmong(exp, lt)
+  if ht >= 0 { return exp[ht] }
+  return ""
+}
+
+// `ovPickFor` over the candidate list `cands` rather than a set's row.
+export function ovPickAmong(cands: string[], recvTy: i32): string {
+  const at = ovPickIndexAmong(cands, recvTy)
+  if at == OV_PICK_AMBIGUOUS { return "*" }
+  if at < 0 { return "" }
+  return cands[at]
+}
+
+// What `ovPickIndexAmong` answers when two candidates take the receiver; -1 is none.
+const OV_PICK_AMBIGUOUS = -2
+
+// The index in `cands` of the candidate a receiver of `recvTy` selects: the one whose head is the
+// receiver's, else the one whose first parameter accepts it (a wider record). -1 when none does,
+// `OV_PICK_AMBIGUOUS` when two do; an index, since a bare operator's name `*` is a candidate.
+function ovPickIndexAmong(cands: string[], recvTy: i32): i32 {
+  const heads = ovRecvHeads(recvTy)
+  let found = -1
   let i = 0
-  while i < opIdxFns.length {
-    if opIdxOps[i] == op {
-      const nm = opIdxFns[i]
-      const fnTy = declTyOf(opIdxDecls[i])
-      if fnTy >= 0 {
-        // Force an un-annotated return past its pending sentinel, as the UFCS and bare
-        // `a op b` resolutions do, so a call ahead of the declaration reads a real type.
-        const preFt = tyAt(fnTy)
-        if preFt is TyFunc {
-          if preFt.fnRet == -2 {
-            if !onInferStack(nm) {
-              const dIx = fnDeclIx[nm] ?? -1
-              if dIx >= 0 { checkerForceFn(0, dIx, -1, -1) }
-            }
-          }
-        }
-        const ft = tyAt(fnTy)
-        if ft is TyFunc {
-          const ps = ft.fnParamTypes
-          if ps.length > 0 {
-            if assignable(lt, ps[0]) { return nm }
-          }
-        }
-      }
+  while i < cands.length {
+    const c = cands[i]
+    let hit = false
+    for h in heads {
+      if ovHeadCovers(ovFnHead[c] ?? "", h) { hit = true }
+    }
+    if declFirstParamIsSelf(c) && hit {
+      if found >= 0 { return OV_PICK_AMBIGUOUS }
+      found = i
     }
     i = i + 1
   }
-  return ""
+  if found >= 0 || tyHasHole(recvTy) { return found }
+  i = 0
+  while i < cands.length {
+    const c = cands[i]
+    if declFirstParamIsSelf(c) && ufcsSelfAccepts(c, candSelfFnTy(c), recvTy) {
+      if found >= 0 { return OV_PICK_AMBIGUOUS }
+      found = i
+    }
+    i = i + 1
+  }
+  return found
+}
+
+// The type of candidate `c`: its module binding's, else its hoisted declaration's (an operator's
+// keyed name is no module binding).
+function candSelfFnTy(c: string): i32 {
+  const t = moduleNameTyOf(c)
+  if t >= 0 { return t }
+  return declTyOf(fnDeclIx[c] ?? -1)
+}
+
+// Whether `name` is a `self`-function whose declared `self` type accepts `recvTy`, raising no
+// diagnostic — asked only of the type-bound candidate, once the scope's own has stepped aside.
+export function ufcsSelfAccepts(name: string, fnTy: i32, recvTy: i32): boolean {
+  if fnTy < 0 { return false }
+  const ft = tyAt(fnTy)
+  if ft is TyFunc {
+    if ft.fnParamTypes.length < 1 { return false }
+    if !declFirstParamIsSelf(name) { return false }
+    const p0 = ft.fnParamTypes[0]
+    if p0 < 0 { return false }
+    return assignable(recvTy, p0)
+  }
+  return false
 }
 
 // The type of `self` under the call's bindings. `substTyDeep` rebuilds a list as a mutable

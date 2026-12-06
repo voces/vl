@@ -189,6 +189,7 @@ import {
   mapKeyRep,
   mapNicheReadsAt,
   mapWalkValRep,
+  nulTestArmFits,
   repHeldAsI32,
   repNullRefFits,
   retagSrcTy,
@@ -963,6 +964,15 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       if !(repNodeAt(opRep(r.rcV)) is RNullable) {
         return fail(2, at, "a recovered read's operand is nullable")
       }
+      // The lowering writes the operand and `ref.as_non_null` per recovery, with no unbox and no
+      // retag; checked on the reference/scalar axis only (a heap-type mismatch passes).
+      if !recoverFits(opRep(r.rcV), dst, r.rcNn) {
+        return fail(
+          2,
+          at,
+          "a recovered read lands a reference in a scalar or recovers a sentinel",
+        )
+      }
       0
     }
     RRecordFitIs => {
@@ -1463,19 +1473,15 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
     RIdentityEq => identityEqCheck(r, dst, at)
     RNulTest => {
       use(r.ntV, at)
-      const d = repNodeAt(opRep(r.ntV))
-      // A union box (discipline 4 included) answers by its null tag.
-      const box = nodeIsBoxShaped(d)
-      // A record reference's `ref.is_null` answers too, for a holder read as its record.
-      if (
-        !box
-        && !(d is RRecord)
-        && (!(d is RNullable) || !nicheRetag(d.rnDisc, d.rnInner))
-      ) {
+      // The test the lowering writes is the node's arm, which must fit the operand's rep.
+      if !nulTestArmFits(r.ntArm, opRep(r.ntV)) {
         return fail(
           2,
           at,
-          "a null test of neither a K | null, a nullable reference nor a box",
+          "a null test's "
+            + r.ntArm
+            + " arm does not fit its operand's "
+            + repWhat(opRep(r.ntV)),
         )
       }
       0
@@ -3935,6 +3941,18 @@ function vfNicheTakes(r: i32, v: i32): boolean {
   return n is RNullable
     && n.rnDisc == 1
     && (n.rnInner == v || vfStoresAs(n.rnInner, v))
+}
+
+// Whether rep `dst` takes nullable operand rep `src` read and made non-null `nn` times
+// (`RRecover`'s lowering): a reference nullable stays a reference, so it lands in no scalar, and a
+// scalar sentinel has no `ref.as_non_null`.
+function recoverFits(src: i32, dst: i32, nn: i32): boolean {
+  const n = repNodeAt(src)
+  if !(n is RNullable) { return false }
+  const isRef = n.rnDisc == 1 || n.rnDisc == 4
+  const p = repPrim(dst)
+  const dstScalar = p != null && p != "str"
+  return if isRef { !dstScalar } else { nn == 0 }
 }
 
 // Whether a value of rep `src` stands where rep `dst` is asked, by the valtypes the builder noted

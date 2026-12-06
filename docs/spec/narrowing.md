@@ -70,13 +70,15 @@ print(keep.length) // prints 1
 type A = { x: i32 }
 type B = { x: 1 | 2 }
 const keep: B[] = []
-function stash(a: A) { if a is B { keep.push(a) } }   // refused: 'a' is narrowed by `is` only for reading its fields; it is still declared A and a later write may widen it, so it cannot be delivered as B
+function stash(a: A) {
+  if a is B { keep.push(a) }
+} // refused: 'a' is narrowed by `is` only for reading its fields; it is still declared A and a later write may widen it, so it cannot be delivered as B
 ```
 
 ```vl
 type K = 1 | 2
 function f(xs: i32[]): K[] {
-  if xs is K[] { return xs }   // refused: 'xs' is narrowed by `is` only for reading its elements
+  if xs is K[] { return xs } // refused: 'xs' is narrowed by `is` only for reading its elements
   return []
 }
 ```
@@ -111,8 +113,8 @@ print(f("abc")) // prints 3
 
 `x is T` is true exactly when the value fits `T`, not when its declared type is `T`. A
 record value with the same field names as a record type fits it when each field's value
-fits that type's field. A record with more fields than the type fits it too (**[planned]**,
-[types.md §T3.4](types.md#t3-4), D18523).
+fits that type's field. A record with more fields than the type fits it too
+([types.md §T3.4](types.md#t3-4)).
 
 ```vl
 type A = { x: i32 }
@@ -165,7 +167,7 @@ type K = 1 | 2
 function f(xs: i32[]): i32 {
   if xs is K[] {
     xs.push(5)
-    const j: K = xs[0]   // refused: `j`: expected K (1 | 2), got i32 — 'xs' is no longer narrowed to K[]
+    const j: K = xs[0] // refused: `j`: expected K (1 | 2), got i32 — 'xs' is no longer narrowed to K[]
     return j
   }
   return 0
@@ -182,7 +184,8 @@ answer it.
 > Status: over a union of map types, `is` reads the member the value was delivered as, so a value
 > that fits the narrower member answers `false` (D18613). `m is {[K]: V2}` where `V2` stores like
 > `V1` (`{[string]: K}` over `{[string]: i32}`) is refused, "`is` cannot tell … yet: they share
-> one representation" (D18614).
+> one representation" (D18614). Over a union of list types, `is K[]` on an empty list stored as another
+> list type reads the member and answers `false` (D18648).
 
 <a id="n2-3"></a>**N2.3** `x is L`, for a literal or a union of literals `L`, narrows a literal union the same
 way. A compare `x == L` against one literal narrows exactly as `x is L` does, and `x != L` as
@@ -269,7 +272,7 @@ function pick<T>(x: T, y: T | null): T {
   return x
 }
 print(pick(1, null)) // prints 1
-print(pick(1, 5))    // prints 5
+print(pick(1, 5)) // prints 5
 ```
 
 ## <a id="n3"></a>N3. Where a fact holds
@@ -293,6 +296,19 @@ function f(u: A | B | C): i32 {
 }
 print(f({ kind: "c", z: 9 })) // prints 9
 ```
+
+```vl
+// diverges: D18664
+function f(x: string | i32): i32 {
+  if x is string { return 1 }
+  if x is i32 { return 2 }
+  return x.length
+}
+print(f(2)) // prints 2
+```
+
+> Status: a guard whose test leaves the place no member does not make it `never` past the `if`,
+> so a read after it is checked at the facts before the guard and refused (D18664).
 
 ```vl
 const xs: (i32 | null)[] = [1, null, 3]

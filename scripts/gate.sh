@@ -67,6 +67,12 @@ trap '[ "$GATE_PASSED" = 1 ] && [ "${GATE_KEEP_LOGS:-0}" != 1 ] && rm -rf "$LOGS
 # (`seed size`, ported from Python); the paths are the ones every suite derives.
 VL="${VL:-$PWD/scripts/vl-host/target/release/vl}"
 SEED="${SEED:-$PWD/build/vl-compiler.wasm}"
+# A stale host fails rows on a missing import, which would read as the change's fault.
+. scripts/lib/host-stamp.sh
+if stamps=$(host_stamp_mismatch "$VL" "$PWD"); then
+  echo "gate.sh: stale host: $VL was built from host sources ${stamps% *}, this tree's are ${stamps#* }; run scripts/fetch-host.sh" >&2
+  exit 1
+fi
 # The suites' binaryen: the native release at package.json's version, which writes the same
 # bytes as npm's JS build at a fraction of the CPU (npm's was ~60% of ci-native's, 2026-10-17).
 # Where it cannot be fetched the suites fall back to npm's, slower and still correct.
@@ -172,7 +178,7 @@ row_mem() {
     "dead-export budget"|"render-parse budget") echo 600 ;;
     "late demands"|"arch ratchets") echo 500 ;;
     "row fit") echo 1500 ;;
-    "lsp typecheck"|"inventory refs") echo 400 ;;
+    "tsc"|"inventory refs") echo 400 ;;
     *) echo 200 ;;
   esac
 }
@@ -228,7 +234,7 @@ cpusec() { local tot=0 p m x
 # grade a CPU RATIO, and measured concurrently with itself that grades the box (its compile
 # pairs grade guest fuel, which load cannot move). The other two are pure
 # file scans — no seed, no SELFHOST_NATIVE_ALIGN — so they run identically wherever they land.
-OWN_ROW=$'tests/vl_scaling_shape_test.ts\ntests/vl_inventory_refs_test.ts\ntests/vl_no_conflict_markers_test.ts'
+OWN_ROW=$'tests/vl_scaling_shape_test.ts\ntests/vl_no_conflict_markers_test.ts'
 # Filtered in bash, not with `--ignore`: `--ignore` next to an explicit multi-glob file
 # LIST is order-sensitive (measured: the same flag, same files, excluded the file with one
 # argument order and not another).
@@ -255,20 +261,9 @@ ORACLE=$(ls tests/cases_wasm_*_test.ts | paste -sd, -)
 run "deno task test"           deno test --preload tests/support/signal_guard.ts -A --no-check --parallel --ignore="$ROW1_IGNORE" tests/
 # shellcheck disable=SC2086
 run "ci-native"                env SELFHOST_NATIVE_ALIGN=1 deno test --preload tests/support/signal_guard.ts -A --no-check --parallel $CI_NATIVE
-# Root deno.json excludes lsp/ and every suite runs --no-check, so a type error
-# in lsp/src/*.ts is invisible to all the other gates (esbuild strips types
-# without checking). Mirrors ci.yml's "Type-check (lsp)" step.
-# --node-modules-dir=none: resolve the mapped npm deps from deno's own cache,
-# never from node_modules — the check then grades identically in CI (npm ci
-# layout), the main checkout, and agent worktrees (node_modules symlinked or
-# absent). Measured 2026-09-01: byonm graded three different answers across
-# those three layouts under deno 2.9.6's nearest-manifest rule.
-run "lsp typecheck"            deno check --node-modules-dir=none --config lsp/deno.json lsp/src/*.ts
-# Same hole, for lint: root deno.json's top-level `exclude` drops lsp/ from the
-# "deno lint" row below too, silently — even a path passed explicitly on the
-# CLI is skipped. lsp/deno.json carries no exclude, so linting through it sees
-# lsp/src/ and lsp/scripts/. Mirrors ci.yml's "Lint (lsp)" step.
-run "lsp lint"                 deno lint --config lsp/deno.json lsp/src/ lsp/scripts/
+# tsc --noEmit over the root tree and lsp/ (deno-deprecation.md, "Typecheck and lint"). The
+# suites run with types stripped and esbuild does not check, so a type error is caught only here.
+run "tsc"                      bash -c 'node_modules/.bin/tsc -p tsconfig.json && node_modules/.bin/tsc -p lsp/tsconfig.json'
 # THE SELF-COMPILE PAIR: the native fixpoint, the L2 fuel and heap tripwire, and the survey's
 # share rows, read off ONE pair of self-compiles — the seed's `--names` build, then that build
 # compiling the compiler under fuel, GC stats and the guest profiler. Each verdict is still its
@@ -429,12 +424,6 @@ fi
 # seen to fire on specimens before the rows are graded by them. The grader is the VL port;
 # tests/vl-instruments/check_filed_witnesses.test.vl pins its report.
 run "filed witnesses"          bash -c "\"$VL\" run scripts/check-filed-witnesses.vl --compiler \"$SEED\" -- --self-test >/dev/null && \"$VL\" run scripts/check-filed-witnesses.vl --compiler \"$SEED\" -- --strict --gate docs/internals/inventory docs/internals/inventory-2"
-# THE OTHER HALF: a row that stopped EXISTING. #2405 resolved a conflict in the inventory's
-# tail and deleted a ROW, with its citations left standing, and every gate was green —
-# the instruments above all read the rows that are there. ~0.2s, and it also runs inside
-# `deno task test` and the ci-native `vl_*_test.ts` glob; its own row here so the table
-# names it rather than burying it in a suite of hundreds.
-run "inventory refs"           deno test --preload tests/support/signal_guard.ts -A --no-check tests/vl_inventory_refs_test.ts
 # THE PROBES' BEHAVIOURAL HALF. `tests/vl-scripts/live_sites.test.vl` checks the list's STRUCTURE
 # and says the compiling half is `capability-probes.vl --live-sites`, which no gate ran: on 2026-09-24 four
 # of its rows had moved (one a compiler trap, one invalid wasm) and nothing was red (D2301).

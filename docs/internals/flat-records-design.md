@@ -486,7 +486,7 @@ Building the compiler with the one-line `pos` fix reverted (§1) and re-running 
 the four-position fixture: **all four `flat` markers deleted, plus the `export` on the second
 one** — `exportPrefix` reads the token immediately before `pos`, which had become `flat`
 rather than `export`. Exit code 0, no diagnostic: a checked layout silently downgraded to a
-plain record. Pinned by `tests/vl_fmt_test.ts` (it cannot live in `tests/cases` — that tree
+plain record. Pinned by `tests/vl/fmt_cli_*.test.vl` (it cannot live in `tests/cases` — that tree
 is excluded from the `vl fmt --check` gate and the case runner has no `@fmt` directive).
 
 ### 7.6 No regression

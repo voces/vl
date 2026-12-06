@@ -1,0 +1,566 @@
+// `vl fmt` layout through the binary: match payload clauses, `-w`, type-decl and object wrapping,
+// trailing-comment alignment, list-literal fill and intent rules, and comment placement. Every
+// case also re-formats its output (idempotence); the ones that emit a new spelling re-check or
+// re-run it, since `vl fmt` returns unparseable input verbatim.
+
+import { fail, it } from "std:test"
+import { IoError, readTextFile } from "std:fs"
+import { repeat, replaceAll, split, trimEnd } from "std:str"
+import { scratchDir, writeIn } from "./support/harness"
+import { countOf, fmt, fmtText, has, vlRun, want } from "./support/fmtcli"
+
+function readOr(path: string): string {
+  const t = readTextFile(path)
+  if t is IoError { fail("could not read " + path + ": " + t.msg) }
+  return t
+}
+
+// `vl <sub> <file>`; the result.
+function runOn(sub: string, file: string) {
+  return vlRun([sub, file], null, [])
+}
+
+// Fail unless formatting `out` again changes nothing.
+function wantIdempotent(out: string, what: string) {
+  const again = fmtText(out)
+  want(again.out == out, what + " not idempotent:\n" + again.out)
+}
+
+// Fail unless `vl fmt <file>` over `out` (written under `dir`) reproduces `out`.
+function wantIdempotentFile(dir: string, name: string, out: string) {
+  const f2 = writeIn(dir, name, out)
+  const twice = fmt([f2], null)
+  want(
+    twice.out == out,
+    "fmt not idempotent:\n--- once ---\n" + out + "\n--- twice ---\n" + twice.out,
+  )
+}
+
+// `line` with a trailing `//` comment (from the first `//`) and the whitespace before it removed.
+function codeOf(line: string): string {
+  const i = line.indexOf("//")
+  if i < 0 { return line }
+  return trimEnd(line.slice(0, i))
+}
+
+it(
+  "vl-fmt: a `match` arm's payload clause round-trips and canonicalizes its spacing",
+  () => {
+    // The clause is not part of the pattern's source span, so a formatter rendering the pattern
+    // from its verbatim slice deletes every binding: assert it survives before the spacing.
+    const src = "type Move = { x: i32, y: i32 }\n"
+      + "type Attack = { target: string }\n"
+      + "type Cmd = Move | Attack\n"
+      + "function f(c: Cmd) {\n"
+      + "  return match c {\n"
+      + "    Move{x,y} => x + y\n"
+      + "    Attack{ target , } => target.length\n"
+      + "  }\n"
+      + "}\n"
+      + "print(f({ x: 1, y: 2 }))\n"
+    const r = fmtText(src)
+    want(r.code == 0, "fmt failed: " + r.err)
+    want(
+      has(r.out, "    Move{x, y} => x + y\n"),
+      "payload clause dropped or not canonicalized:\n" + r.out,
+    )
+    want(
+      has(r.out, "    Attack{target} => target.length\n"),
+      "trailing-comma payload clause not canonicalized:\n" + r.out,
+    )
+    wantIdempotent(r.out, "payload clause formatting")
+    // Re-checking catches a clause that round-tripped as text but lost a binding.
+    const dir = scratchDir("fmt_cli_2_bind")
+    const f = writeIn(dir, "a.vl", r.out)
+    const chk = runOn("check", f)
+    want(chk.code == 0, "formatted output no longer checks:\n" + chk.out)
+  },
+)
+
+it("vl-fmt: -w rewrites a drifted file in place (idempotent)", () => {
+  const dir = scratchDir("fmt_cli_2_write")
+  const f = writeIn(dir, "a.vl", "const   x=1\nprint( x )\n")
+  const r = fmt(["-w", f], null)
+  want(r.code == 0, "-w exited \{r.code}:\n" + r.err)
+  want(
+    readOr(f) == "const x = 1\nprint(x)\n",
+    "file should be formatted in place after -w",
+  )
+  const chk = fmt(["--check", f], null)
+  want(
+    chk.code == 0,
+    "expected clean --check after -w, got \{chk.code}:\n" + chk.err,
+  )
+})
+
+it(
+  "vl-fmt: preserves `export` on type decls + doesn't duplicate field comments (idempotent)",
+  () => {
+    const dir = scratchDir("fmt_cli_2_export")
+    // A trailing comment on the opening line plus a field comment: the formatter used to drop
+    // the `export` and re-emit the inline comments as own-line copies each pass.
+    const src = "export type T = {                 // a T\n  a: i32, // first\n  b: i32,\n}\nprint(0)\n"
+    const f = writeIn(dir, "t.vl", src)
+    const once = fmt([f], null)
+    want(once.code == 0, "fmt failed: " + once.err)
+    want(
+      has(once.out, "export type T"),
+      "export dropped from type decl:\n" + once.out,
+    )
+    const comments = countOf(once.out, "//")
+    want(
+      comments == 2,
+      "expected exactly 2 comments (no duplication), got \{comments}:\n"
+        + once.out,
+    )
+    wantIdempotentFile(dir, "t2.vl", once.out)
+  },
+)
+
+it(
+  "vl-fmt: an over-width union/struct type decl wraps one member/field per line (comments stay long; idempotent)",
+  () => {
+    // A union over 80 columns of code wraps with the first member on the `=` line; a struct wraps
+    // one field per line with the decl's comment on the `}`; a decl long only through a trailing
+    // comment stays on one line.
+    const src = ""
+      + "export type K = \"aa\" | \"bb\" | \"cc\" | \"dd\" | \"ee\" | \"ff\" | \"gg\" | \"hh\" | \"ii\" | \"jj\" | \"kk\" | \"ll\"\n"
+      + "export type R = { aaaaaaaa: i32, bbbbbbbb: string, cccccccc: i32, dddddddd: string, ee: i32 } // a record\n"
+      + "type Short = { a: i32, b: i32 } // this short decl is only long because of THIS trailing comment xxxxxx\n"
+      + "print(0)\n"
+    const r = fmtText(src)
+    want(r.code == 0, "fmt failed: " + r.err)
+    want(
+      has(r.out, "export type K = \"aa\"\n  | \"bb\"\n  | \"cc\"\n"),
+      "union not wrapped one-member-per-line:\n" + r.out,
+    )
+    want(
+      has(r.out, "export type R = {\n  aaaaaaaa: i32,\n"),
+      "struct not wrapped one-field-per-line:\n" + r.out,
+    )
+    want(
+      has(r.out, "  ee: i32,\n} // a record\n"),
+      "struct close/comment not on the } line:\n" + r.out,
+    )
+    want(
+      has(r.out, "type Short = { a: i32, b: i32 } // this short decl"),
+      "comment-only-over-width decl should NOT wrap:\n" + r.out,
+    )
+    for line in split(r.out, "\n") {
+      want(codeOf(line).length <= 80, "over-width code line remains: " + line)
+    }
+    wantIdempotent(r.out, "type-decl wrapping")
+  },
+)
+
+it(
+  "vl-fmt: a wrapped object literal indents fields/`}` to its own depth (no over- or under-indent)",
+  () => {
+    const dir = scratchDir("fmt_cli_2_objindent")
+    // Wide enough to force the wrapped form, one indent deep (a function body) and one object
+    // deep: the indent used to be double-counted (fields at col 6) or never deepened (col 2/0).
+    const src = "function f(): void {\n"
+      + "  const body = { onefield: 1, twofield: 2, threefield: 3, fourfield: 4, fivefield: 5, sixfield: 6 }\n"
+      + "  const wrap = { outerkey: { alphaval: 1, betaval: 2, gammaval: 3, deltaval: 4, epsival: 5, zeta: 6 } }\n"
+      + "}\n"
+    const f = writeIn(dir, "w.vl", src)
+    const once = fmt([f], null)
+    want(once.code == 0, "fmt failed: " + once.err)
+    want(
+      has(once.out, "\n    onefield: 1,\n") && has(once.out, "\n  }\n"),
+      "expected fields at col 4, `}` at col 2, got:\n" + once.out,
+    )
+    want(
+      !has(once.out, "\n      onefield: 1,"),
+      "over-indented fields (col 6):\n" + once.out,
+    )
+    want(
+      has(once.out, "\n    outerkey: {\n")
+        && has(once.out, "\n      alphaval: 1,\n")
+        && has(once.out, "\n    },\n"),
+      "nested object did not deepen correctly:\n" + once.out,
+    )
+    wantIdempotentFile(dir, "w2.vl", once.out)
+  },
+)
+
+it(
+  "vl-fmt: aligns a trailing-comment run only when the author signals intent (≥2 spaces)",
+  () => {
+    const dir = scratchDir("fmt_cli_2_align")
+    // Run 1: a line with ≥2 spaces before `//` signals intent, so the run aligns to the widest
+    // fitting code + 1; a comment-less line is tolerated and a line over the 80-col budget keeps
+    // one space. Run 2 (blank-separated): one space everywhere, so it is left as written.
+    const wide = "const " + repeat("x", 72) + " = 0"
+    const src = "const aaa = 1  // first\n"
+      + "const noComment = 5\n"
+      + "const c = 3  // third\n"
+      + wide
+      + " // outlier\n"
+      + "print(0)\n"
+      + "\n"
+      + "const dd = 1 // x\n"
+      + "const eeeee = 22 // y\n"
+    const f = writeIn(dir, "c.vl", src)
+    const r = fmt([f], null)
+    want(r.code == 0, "fmt failed: " + r.err)
+    want(
+      has(r.out, "const aaa = 1 // first\n")
+        && has(r.out, "const c = 3   // third\n"),
+      "intent run not aligned to column 14:\n" + r.out,
+    )
+    want(
+      has(r.out, "const noComment = 5\n"),
+      "comment-less line altered:\n" + r.out,
+    )
+    want(
+      has(r.out, wide + " // outlier\n"),
+      "outlier line should keep a single space:\n" + r.out,
+    )
+    want(
+      has(r.out, "const dd = 1 // x\n") && has(r.out, "const eeeee = 22 // y\n"),
+      "one-space run should be left as written:\n" + r.out,
+    )
+    wantIdempotentFile(dir, "c2.vl", r.out)
+  },
+)
+
+it(
+  "vl-fmt: an over-wide list of scalar literals fills, and the filled text still runs",
+  () => {
+    const src = ""
+      + "const xs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]\n"
+      + "print(xs.length)\n"
+      + "print(xs[24])\n"
+    const r = fmtText(src)
+    want(r.code == 0, "fmt failed: " + r.err)
+    want(
+      has(
+        r.out,
+        "const xs = [\n  1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,\n  23, 24, 25,\n]\n",
+      ),
+      "scalar list did not fill:\n" + r.out,
+    )
+    wantIdempotent(r.out, "fill")
+    // Text equality cannot tell a filled list from a re-spelled one: run it.
+    const dir = scratchDir("fmt_cli_2_fill")
+    const f = writeIn(dir, "a.vl", r.out)
+    const ran = runOn("run", f)
+    want(ran.code == 0, "filled list does not run: " + ran.err)
+    want(ran.out == "25\n25\n", "filled list changed the answers: " + ran.out)
+  },
+)
+
+it(
+  "vl-fmt: uniform author rows are kept exactly, even when the list would fit one line",
+  () => {
+    // A 4x4 identity matrix as a 1-D list fits one line; the row width is read before the
+    // one-line form is tried.
+    const src = "const eye = [\n"
+      + "  1, 0, 0, 0,\n"
+      + "  0, 1, 0, 0,\n"
+      + "  0, 0, 1, 0,\n"
+      + "  0, 0, 0, 1,\n"
+      + "]\n"
+      + "print(eye[5])\n"
+    const r = fmtText(src)
+    want(r.code == 0, "fmt failed: " + r.err)
+    want(
+      has(
+        r.out,
+        "const eye = [\n  1, 0, 0, 0,\n  0, 1, 0, 0,\n  0, 0, 1, 0,\n  0, 0, 0, 1,\n]\n",
+      ),
+      "uniform rows were not kept:\n" + r.out,
+    )
+    wantIdempotent(r.out, "kept rows")
+  },
+)
+
+it(
+  "vl-fmt: a list and an or-pattern arm written one member per line stay one per line",
+  () => {
+    const src = "type A = { a: i32 }\n"
+      + "type B = { b: i32 }\n"
+      + "type C = { c: i32 }\n"
+      + "type U = A\n  | B\n  | C\n"
+      + "const ks = [\n  \"A\",\n  \"B\",\n  \"C\",\n]\n"
+      + "function f(u: U): i32 {\n  return match u {\n    A |\n    B => 1\n    C => 2\n  }\n}\n"
+      + "function g(u: U): i32 {\n  return match u {\n    A | B => 1\n    C => 2\n  }\n}\n"
+      + "print(ks.length + f({ c: 0 }) + g({ a: 0 }))\n"
+    const r = fmtText(src)
+    want(r.code == 0, "fmt failed: " + r.err)
+    want(
+      has(r.out, "const ks = [\n  \"A\",\n  \"B\",\n  \"C\",\n]\n"),
+      "one-per-line list was refilled:\n" + r.out,
+    )
+    want(
+      has(r.out, "    A |\n      B => 1\n"),
+      "one-per-line or-patterns were joined:\n" + r.out,
+    )
+    want(
+      has(r.out, "    A | B => 1\n"),
+      "one-line or-patterns were split:\n" + r.out,
+    )
+    want(
+      has(r.out, "type U = A\n  | B\n  | C\n"),
+      "one-per-line type union was reflowed:\n" + r.out,
+    )
+    wantIdempotent(r.out, "one-per-line")
+  },
+)
+
+it(
+  "vl-fmt: the price — a list wrapped one per line for wide items keeps that layout once they shrink",
+  () => {
+    // Wide items fill one per line; shortening them leaves a one-per-line list, which the
+    // width-one rule keeps rather than refilling onto one line.
+    const wide = repeat("x", 50)
+    const src = "const ws = [\""
+      + wide
+      + "a\", \""
+      + wide
+      + "b\", \""
+      + wide
+      + "c\"]\nprint(ws.length)\n"
+    const r = fmtText(src)
+    want(r.code == 0, "fmt failed: " + r.err)
+    want(
+      has(
+        r.out,
+        "const ws = [\n  \""
+          + wide
+          + "a\",\n  \""
+          + wide
+          + "b\",\n  \""
+          + wide
+          + "c\",\n]\n",
+      ),
+      "wide list did not wrap one per line:\n" + r.out,
+    )
+    const shrunk = r.out.replaceAll(wide, "")
+    const r2 = fmtText(shrunk)
+    want(r2.code == 0, "fmt failed: " + r2.err)
+    want(r2.out == shrunk, "shrunk one-per-line list was refilled:\n" + r2.out)
+  },
+)
+
+it(
+  "vl-fmt: rows of unequal width are not an intent signal — the list fills",
+  () => {
+    const src = "const r = [\n  1, 2, 3,\n  4, 5,\n  6, 7, 8, 9,\n]\nprint(r.length)\n"
+    const r = fmtText(src)
+    want(r.code == 0, "fmt failed: " + r.err)
+    want(
+      has(r.out, "const r = [1, 2, 3, 4, 5, 6, 7, 8, 9]\n"),
+      "ragged rows were kept:\n" + r.out,
+    )
+    wantIdempotent(r.out, "ragged fill")
+  },
+)
+
+it(
+  "vl-fmt: a list holding a struct, a nested list or a name stays one per line",
+  () => {
+    const src = ""
+      + "const objs = [{ a: 1, b: 2 }, { a: 3, b: 4 }, { a: 5, b: 6 }, { a: 7, b: 8 }, { a: 9, b: 10 }]\n"
+      + "const nest = [[1, 2, 3, 4, 5], [6, 7, 8, 9, 10], [11, 12, 13, 14, 15], [16, 17, 18]]\n"
+      + "const one = 1\n"
+      + "const refs = [one, one, one, one, one, one, one, one, one, one, one, one, one, one]\n"
+      + "print(objs.length + nest.length + refs.length)\n"
+    const r = fmtText(src)
+    want(r.code == 0, "fmt failed: " + r.err)
+    want(
+      has(r.out, "const objs = [\n  { a: 1, b: 2 },\n  { a: 3, b: 4 },\n"),
+      "struct elements were filled:\n" + r.out,
+    )
+    want(
+      has(r.out, "const nest = [\n  [1, 2, 3, 4, 5],\n  [6, 7, 8, 9, 10],\n"),
+      "nested-list elements were filled:\n" + r.out,
+    )
+    want(
+      has(r.out, "const refs = [\n  one,\n  one,\n"),
+      "identifier elements were filled:\n" + r.out,
+    )
+    wantIdempotent(r.out, "one-per-line")
+  },
+)
+
+it("vl-fmt: a list that fits one line is left on one line", () => {
+  const src = "const s = [1, 2, 3]\nconst t = [\"a\", \"b\"]\nprint(s.length + t.length)\n"
+  const r = fmtText(src)
+  want(r.code == 0, "fmt failed: " + r.err)
+  want(r.out == src, "a fitting list was reflowed:\n" + r.out)
+})
+
+it("vl-fmt: a comment inside a list literal pins its row (D1776)", () => {
+  // An expression-interior comment cannot be placed by a reflow, and used to be emitted after
+  // the whole declaration; a literal carrying one is reproduced from source instead.
+  const src = "const c = [\n"
+    + "  111111111, 222222222,\n"
+    + "  // the second row\n"
+    + "  333333333, 444444444,\n"
+    + "  555555555, 666666666,\n"
+    + "  777777777, 888888888,\n"
+    + "]\n"
+    + "function f(): i32 {\n"
+    + "  const inner = [\n"
+    + "    10,\n"
+    + "    // a note\n"
+    + "    20,\n"
+    + "  ]\n"
+    + "  return inner[0] + inner[1]\n"
+    + "}\n"
+    + "const t = [1, 2] // after the list\n"
+    + "print(c.length + f() + t.length)\n"
+  const r = fmtText(src)
+  want(r.code == 0, "fmt failed: " + r.err)
+  want(r.out == src, "a commented list moved:\n" + r.out)
+  wantIdempotent(r.out, "commented list")
+  // The pinned spelling still runs, and prints what the unformatted one did.
+  const dir = scratchDir("fmt_cli_2_cmtlist")
+  const f = writeIn(dir, "c.vl", r.out)
+  const ran = runOn("run", f)
+  want(ran.code == 0, "pinned list does not run: " + ran.err)
+  want(ran.out == "40\n", "pinned list changed the answers: " + ran.out)
+})
+
+it(
+  "vl-fmt: a comment inside an object literal or a call's argument list pins its row (D1777)",
+  () => {
+    // The list defect at the other two brackets: a comment on its own line inside an object
+    // literal or a call's argument list, and one trailing an element of each.
+    const src = "function g(x: i32, y: i32): i32 { return x + y }\n"
+      + "const o = {\n"
+      + "  a: 1,\n"
+      + "  // the b field\n"
+      + "  b: 2,\n"
+      + "}\n"
+      + "const t = {\n"
+      + "  a: 3, // the a field\n"
+      + "  b: 4,\n"
+      + "}\n"
+      + "const s = g(\n"
+      + "  1,\n"
+      + "  // the second argument\n"
+      + "  2,\n"
+      + ")\n"
+      + "const u = g(\n"
+      + "  5, // the first argument\n"
+      + "  6,\n"
+      + ")\n"
+      + "print(o.a + o.b + t.a + t.b + s + u)\n"
+    const r = fmtText(src)
+    want(r.code == 0, "fmt failed: " + r.err)
+    want(r.out == src, "a comment moved out of its construct:\n" + r.out)
+    wantIdempotent(r.out, "pinned comments")
+    const dir = scratchDir("fmt_cli_2_cmtgap")
+    const f = writeIn(dir, "g.vl", r.out)
+    const ran = runOn("run", f)
+    want(ran.code == 0, "pinned construct does not run: " + ran.err)
+    want(ran.out == "24\n", "pinned construct changed the answers: " + ran.out)
+  },
+)
+
+it(
+  "vl-fmt: a comment INSIDE an element is that element's, and does not freeze the list (D1787)",
+  () => {
+    // The anchor reads the gaps between items, not the whole span: a lambda body renders itself
+    // and hosts its own comments, so a badly laid out one is still reformatted.
+    const src = "function apply1(f: (i32) => i32) { return f(1) }\n"
+      + "const zs = [\n"
+      + "  (v: i32) => {\n"
+      + "        // tripling\n"
+      + "        const   w=v*3\n"
+      + "        w\n"
+      + "  },\n"
+      + "]\n"
+      + "const ws = apply1((v: i32) => {\n"
+      + "      // doubling\n"
+      + "      const   u=v*2\n"
+      + "      u\n"
+      + "})\n"
+      + "print(zs[0](1) + ws)\n"
+    const r = fmtText(src)
+    want(r.code == 0, "fmt failed: " + r.err)
+    want(
+      has(r.out, "    // tripling\n    const w = v * 3\n"),
+      "a list element's own body was frozen verbatim:\n" + r.out,
+    )
+    want(
+      has(r.out, "  // doubling\n  const u = v * 2\n"),
+      "a call argument's own body was frozen verbatim:\n" + r.out,
+    )
+    wantIdempotent(r.out, "element-comment layout")
+  },
+)
+
+it(
+  "vl-fmt: a lone wide comment's spacing does not force-align the narrower lines",
+  () => {
+    const dir = scratchDir("fmt_cli_2_lone")
+    // Only the widest line carries ≥2 spaces; you align by padding the shorter lines, so that is
+    // not a signal and both lines end at one space.
+    const f = writeIn(
+      dir,
+      "r.vl",
+      "const short = 1 // a\nconst longername = 2  // b\n",
+    )
+    const r = fmt([f], null)
+    want(r.code == 0, "fmt failed: " + r.err)
+    want(
+      has(r.out, "const short = 1 // a\n")
+        && has(r.out, "const longername = 2 // b\n"),
+      "widest line's spacing should not force alignment:\n" + r.out,
+    )
+    wantIdempotentFile(dir, "r2.vl", r.out)
+  },
+)
+
+it("vl-fmt: a single-statement while/for body stays inline", () => {
+  const dir = scratchDir("fmt_cli_2_inline")
+  const src = "function f(): void {\n"
+    + "  while nx < slots.length && slots[nx] >= 0 { nx = nx + 1 }\n"
+    + "  for i in 0 to n { sum = sum + i }\n"
+    + "}\n"
+  const f = writeIn(dir, "l.vl", src)
+  const r = fmt([f], null)
+  want(r.code == 0, "fmt failed: " + r.err)
+  want(
+    has(r.out, "  while nx < slots.length && slots[nx] >= 0 { nx = nx + 1 }\n"),
+    "while one-liner was expanded:\n" + r.out,
+  )
+  want(
+    has(r.out, "  for i in 0 to n { sum = sum + i }\n"),
+    "for one-liner was expanded:\n" + r.out,
+  )
+  wantIdempotentFile(dir, "l2.vl", r.out)
+})
+
+it(
+  "vl-fmt: a comment inside a block stays in that block (no leak into the next branch)",
+  () => {
+    const dir = scratchDir("fmt_cli_2_leak")
+    // The then-branch holds only a comment; it used to leak out of the empty branch and bind to
+    // the next emitted statement inside the `else if` branch.
+    const src = "function classify(seg: string): i32 {\n"
+      + "  if seg == \"\" {\n"
+      + "    // skip\n"
+      + "  } else if seg == \"..\" {\n"
+      + "    pop()\n"
+      + "  }\n"
+      + "  0\n"
+      + "}\n"
+    const f = writeIn(dir, "c.vl", src)
+    const r = fmt([f], null)
+    want(r.code == 0, "fmt failed: " + r.err)
+    want(
+      has(r.out, "if seg == \"\" {\n    // skip\n  } else if"),
+      "comment not kept in the then-branch:\n" + r.out,
+    )
+    want(
+      !has(r.out, "// skip\n    pop()"),
+      "comment leaked into the else-if branch:\n" + r.out,
+    )
+    wantIdempotentFile(dir, "c2.vl", r.out)
+  },
+)

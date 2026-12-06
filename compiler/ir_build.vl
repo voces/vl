@@ -285,8 +285,12 @@ import {
   SpreadPairNote,
   StrOp,
   TRAP_BLOCK_CUT,
+  atomNullable,
   binPrimOp,
+  boolNullable,
+  boxedNullable,
   coalArmStagesLeads,
+  heldAsBox,
   irBodyLeaves,
   irBoxRetagNote,
   irCloFieldRetagNote,
@@ -317,10 +321,14 @@ import {
   irVarRowNote,
   mapKeyRep,
   mapWalkValRep,
+  nulTestArmFits,
   recValRetag,
+  refNullable,
+  repNulTestArm,
   repNullRefFits,
   retagSrcTy,
   sIf,
+  strNullable,
 } from "./ir"
 import {
   boxListRetag,
@@ -1068,7 +1076,6 @@ import {
   isRecvStagedNonNull,
   isTestsNull,
   monoIsGenericDecl,
-  objFieldSrcOrder,
   objFieldSrcPairs,
   objFieldVal,
   quoteLex,
@@ -2695,10 +2702,10 @@ function isNulTest(b: i32[], n: IsExpr, ix: i32, rep: i32): Opnd {
   }
   const v = irBExpr(b, n.isObj)
   if ibMiss != "" { return v }
-  if !nulTestOperandOk(arm, irBOpRep(v)) { return irBMiss("null test operand") }
+  if !nulTestArmFits(arm, irBOpRep(v)) { return irBMiss("null test operand") }
   return irBLetTemp(
     b,
-    { ntV: v, ntInvert: invert, ntAt: ix, ntByRep: false },
+    { ntV: v, ntInvert: invert, ntAt: ix, ntArm: arm },
     ix,
     rep,
   )
@@ -3075,13 +3082,20 @@ function objLitAt(
   // A struct literal whose row drops a field takes legacy's stash too: each initialiser in source
   // order, a dropped one evaluated for its effect alone (D1696).
   const dropRow = dropStashRowOf(ix, at, arm, plainRow >= 0 || stashRow0 >= 0)
-  const stashRow = if stashRow0 >= 0 { stashRow0 } else { dropRow }
-  // A struct literal that omits fields is built at its row with each omitted field's null, as
-  // `emitObj` builds it, where no field's source order is observable.
-  const omitRow = if plainRow >= 0 || stashRow >= 0 { -1 } else if arm == "struct" { objLitOmitRow(ix, at) } else { objLitVariantOmitAt(
+  // A literal that omits fields is built at its row, each omitted field its null. Where its source
+  // order is observable or it drops a field, the given and dropped initialisers run in source order
+  // through the stash, then the omitted fields' nulls, which have no effect to order.
+  const omitRow = if plainRow >= 0 || stashRow0 >= 0 || dropRow >= 0 { -1 } else if arm == "struct" { objLitOmitRow(ix, at) } else { objLitVariantOmitAt(
     ix,
     if at >= 0 { at } else { objLitBuildVariantRow(ix, ibFnIx) },
   ) }
+  const omitStash = omitRow >= 0
+    && objLitStashes(
+    ix,
+    if arm == "struct" { sFieldStart[omitRow] } else { uFieldStart[omitRow] },
+    if arm == "struct" { sFieldCount[omitRow] } else { uFieldCount[omitRow] },
+  )
+  const stashRow = if stashRow0 >= 0 { stashRow0 } else if dropRow >= 0 { dropRow } else if omitStash { omitRow } else { -1 }
   const row = if plainRow >= 0 { plainRow } else if stashRow >= 0 { stashRow } else { omitRow }
   if row < 0 { return irBMiss("object layout") }
   const start = if arm == "struct" { sFieldStart[row] } else { uFieldStart[row] }
@@ -3099,8 +3113,11 @@ function objLitAt(
     fields.push(none)
     layout.push(-1)
   }
-  const pairs = if dropRow >= 0 { objFieldSrcPairs(ix, sFieldNames, start, cnt) } else { [] }
-  const order = if dropRow >= 0 { pairSlots(pairs) } else if stashRow >= 0 { objFieldSrcOrder(ix, sFieldNames, start, cnt) } else { iotaOf(cnt) }
+  // A stashed literal walks its initialisers as written, a dropped one in place, then each omitted
+  // field; any other literal is built in layout order.
+  const paired = stashRow >= 0
+  const pairs = if paired { objFieldSrcPairs(ix, sFieldNames, start, cnt) } else { [] }
+  const order = if paired { omittedLast(pairSlots(pairs), cnt) } else { iotaOf(cnt) }
   if order.length != cnt { return stagePlanFault("object stash order") }
   let pp = 0
   // Each field built so far: its value, layout position, kid, node and where its build ended.
@@ -3111,10 +3128,10 @@ function objLitAt(
   const ends: i32[] = []
   const starts: i32[] = []
   // Under the drop stash every field is set into its slot as built, around the dropped ones.
-  let set = dropRow >= 0
+  let set = paired && pairsDrop(pairs)
   let oi = 0
   while oi < cnt {
-    if dropRow >= 0 {
+    if paired {
       pp = droppedInits(b, pairs, pp)
       if ibMiss != "" { return irBMiss(ibMiss) }
       pp = pp + 2
@@ -3127,30 +3144,47 @@ function objLitAt(
     // A variant's omitted field is the `null` its check minted, built as written (`emitVariantStruct`).
     const given = objFieldVal(ix, name)
     const valIx = if given < 0 && omitRow >= 0 && arm == "variant" { omittedFieldNullNode(ix, name) } else { given }
-    if valIx < 0 && omitRow >= 0 && arm == "struct" {
-      const nul = irBLetTempTy(
-        b,
-        { fnRow: row, fnFi: fi },
-        ix,
-        ks[k],
-        fieldSiteTy(arm, row, fi),
-      )
+    // A field whose place `placeRepAt` decides takes its value at that rep alone; a field whose value
+    // can hold a function the FNREP decision does not serve yet keeps legacy's arm.
+    const pk: PlaceKind = if arm == "struct" { "field" } else { "variantField" }
+    const dstP = placeRepAt(
+      { plKind: pk, plRow: rep, plField: k, plNode: -1, plPath: [] },
+      ibFnIx,
+    )
+    if dstP == PLACE_REP_NONE { return irBMiss("object field kid") }
+    if (
+      given < 0
+      && omitRow >= 0
+      && (arm == "struct" || dstP != PLACE_REP_UNDECIDED)
+    ) {
+      // An omitted field whose place `placeRepAt` decides holds that rep's null; one whose value can hold
+      // a function the FNREP decision does not serve yet takes legacy's typed null by row.
+      const oown = if dstP == PLACE_REP_UNDECIDED { -1 } else { placeNullOwn(dstP) }
+      if dstP != PLACE_REP_UNDECIDED && oown < 0 {
+        return irBMiss("object rep")
+      }
+      const nul = if oown >= 0 { repTemp(b, { nuAt: -1, nuOwn: oown, nuRead: [] }, ix, dstP) } else { irBLetTempTy(b, { fnRow: row, fnFi: fi }, ix, ks[k], fieldSiteTy(arm, row, fi)) }
       if ibMiss != "" { return nul }
-      fields[k] = nul
+      // Under the stash the null is set into its slot like any field written after a set.
+      if set {
+        irBNode(
+          b,
+          { efRhs: stashSetOf(nul, ix, row, arm, fi, k) },
+          -1,
+          ibNoValue,
+          ix,
+        )
+      } else {
+        fields[k] = nul
+      }
       layout[fi] = k
+      if stashRow >= 0 { src.push(k) }
       oi = oi + 1
       continue
     }
-    // A struct field whose place `placeRepAt` decides takes its value at that rep alone; a field
-    // whose value can hold a function the FNREP decision does not serve yet keeps legacy's arm.
-    const dstP = if arm == "struct" { placeRepAt(
-      { plKind: "field", plRow: rep, plField: k, plNode: -1, plPath: [] },
-      ibFnIx,
-    ) } else { PLACE_REP_UNDECIDED }
-    if dstP == PLACE_REP_NONE { return irBMiss("object field kid") }
     const decided = dstP != PLACE_REP_UNDECIDED
     const dk = if decided { dstP } else { ks[k] }
-    const why = if decided { fieldAtPlaceWhy(row, fi, valIx, dk) } else { fieldPlainWhy(arm, row, fi, valIx, dk) }
+    const why = if decided { fieldAtPlaceWhy(arm, row, fi, valIx, dk) } else { fieldPlainWhy(arm, row, fi, valIx, dk) }
     // A fresh `Map()` at another rep than its row's is legacy's own refusal, raised here alike.
     if why == "object field mapClash" && emitSoftFail {
       emitFailAt(
@@ -3167,8 +3201,8 @@ function objLitAt(
     const typed = !decided
       && own < 0
       && fieldExplicitNullTyped(arm, row, fi, valIx)
-    // A variant's omitted sentinel field is its field's own null, as legacy's `emitVariantStruct`
-    // writes the minted `null` at the field.
+    // An undecided variant's omitted sentinel field is its own null, as legacy's `emitVariantStruct`
+    // writes the minted `null`; a decided omitted field took its rep's null above.
     const omitOwn = if given < 0 && own < 0 && arm == "variant" { nullOwnOfRep(dk) } else { -1 }
     const omitNul = omitOwn >= 0 && nullOwnRepFits(omitOwn, dk)
     // A function name typed at a tagged set's id, into a field the row stores as a closure, is the
@@ -3237,7 +3271,7 @@ function objLitAt(
         const one: i32[] = []
         irBNode(
           one,
-          { efRhs: stashSetOf(vals[j], ix, at, arm, fis[j], kids[j]) },
+          { efRhs: stashSetOf(vals[j], ix, row, arm, fis[j], kids[j]) },
           -1,
           ibNoValue,
           valIxs[j],
@@ -3249,7 +3283,7 @@ function objLitAt(
     if set {
       irBNode(
         b,
-        { efRhs: stashSetOf(v, ix, at, arm, fi, k) },
+        { efRhs: stashSetOf(v, ix, row, arm, fi, k) },
         -1,
         ibNoValue,
         valIx,
@@ -3291,7 +3325,7 @@ function objLitAt(
     ends.push(b.length)
     oi = oi + 1
   }
-  if dropRow >= 0 {
+  if paired {
     droppedInits(b, pairs, pp)
     if ibMiss != "" { return irBMiss(ibMiss) }
   }
@@ -3392,19 +3426,45 @@ function droppedInits(b: i32[], pairs: i32[], from: i32): i32 {
   return pp
 }
 
-// The struct row a literal omitting fields is built at (its destination's row `at`, else its own),
-// or -1: one with every given field a field of the row and no source order observable.
+// The struct row a literal omitting fields is built at (its destination's row `at`, else its own), or
+// -1: the row `objLit` and `objLitAt` both build it at, its order stashed where observable.
 function objLitOmitRow(ix: i32, at: i32): i32 {
   const si = if at >= 0 { at } else { structIndexOfObjCtx(ix, ibFnIx) }
-  if si < 0 || si >= sFieldCount.length || objLitStashes(ix, si) { return -1 }
-  return si
+  return if si < 0 || si >= sFieldCount.length { -1 } else { si }
 }
 
-// Field `fi` (kid `k`) of the order-stashed literal at `ix`, built at row `at`, set from `v`.
+// Whether `objFieldSrcPairs`'s `pairs` hold an initialiser the row drops.
+function pairsDrop(pairs: i32[]): boolean {
+  let i = 0
+  while i + 1 < pairs.length {
+    if pairs[i] < 0 { return true }
+    i = i + 2
+  }
+  return false
+}
+
+// The given slots `given` in source order, then every other slot below `cnt` in layout order.
+function omittedLast(given: i32[], cnt: i32): i32[] {
+  const out: i32[] = []
+  const seen: boolean[] = []
+  for _i in iotaOf(cnt) { seen.push(false) }
+  for s in given {
+    out.push(s)
+    if s >= 0 && s < cnt { seen[s] = true }
+  }
+  let fi = 0
+  while fi < cnt {
+    if !seen[fi] { out.push(fi) }
+    fi = fi + 1
+  }
+  return out
+}
+
+// Field `fi` (kid `k`) of the order-stashed literal at `ix`, built at row `built`, set from `v`.
 function stashSetOf(
   v: Opnd,
   ix: i32,
-  at: i32,
+  built: i32,
   arm: ObjLitArm,
   fi: i32,
   k: i32,
@@ -3412,7 +3472,7 @@ function stashSetOf(
   const r: Rhs = {
     ssV: v,
     ssAt: ix,
-    ssRow: at,
+    ssBuiltRow: built,
     ssVariant: arm == "variant",
     ssFi: fi,
     ssK: k,
@@ -3534,13 +3594,22 @@ function fieldPlainWhy(
   return ""
 }
 
-// Why value `valIx` cannot go into struct field `fi` of row `row` at the rep `dst` its place decides
-// (`placeRepAt`), or "": the value is delivered at `dst`, and a miss there declines as at any site.
-function fieldAtPlaceWhy(row: i32, fi: i32, valIx: i32, dst: i32): string {
-  if placeBoxFromBox(valIx, dst, fieldSiteTy("struct", row, fi)) {
+// Why value `valIx` cannot go into field `fi` of struct or variant row `row` (`arm`) at the rep `dst` its
+// place decides (`placeRepAt`), or "": the value is delivered at `dst`, and a miss there declines as at any site.
+function fieldAtPlaceWhy(
+  arm: ObjLitArm,
+  row: i32,
+  fi: i32,
+  valIx: i32,
+  dst: i32,
+): string {
+  if placeBoxFromBox(valIx, dst, fieldSiteTy(arm, row, fi)) {
     return "object field box from a box"
   }
-  if nulNicheRecoverOwed(sFieldStoreKind(row, fi), valIx, ibFnIx) {
+  if (
+    arm == "struct"
+    && nulNicheRecoverOwed(sFieldStoreKind(row, fi), valIx, ibFnIx)
+  ) {
     return "object field recovery"
   }
   return ""
@@ -3619,15 +3688,22 @@ function nullOwnOfRep(dst: i32): i32 {
   return -1
 }
 
+// The null a place held at rep `dst` takes when nothing is written to it: a sentinel's (`nullOwnOfRep`), a
+// nullable string's, a union box's, or the bottom ref of a nullable reference or the `null` unit; -1 for a rep
+// with no null.
+function placeNullOwn(dst: i32): i32 {
+  const s = nullOwnOfRep(dst)
+  if s >= 0 { return s }
+  if strNullable(dst) { return NULL_OWN_STR }
+  if repNodeAt(dst) is RBox || boxedNullable(dst) { return NULL_OWN_BOX }
+  return if refNullable(dst) || repPrim(dst) == "null" { NULL_OWN_NONE } else { -1 }
+}
+
 // Whether rep `dst` holds the null `own` (`NULL_OWN_*`) names, as the verifier's `RNullOf` rule
 // reads it: a union box, a `K | null`, a `boolean | null`, a `string | null`, a nullable ref, or
 // the `null` unit, whose one value is the bottom ref.
 function nullOwnRepFits(own: i32, dst: i32): boolean {
-  if own == NULL_OWN_BOX { return repNodeAt(dst) is RBox || boxedNullable(dst) }
-  if own == NULL_OWN_ATOM { return atomNullable(dst) }
-  if own == NULL_OWN_BOOL { return boolNullable(dst) }
-  if own == NULL_OWN_STR { return strNullable(dst) }
-  return own == NULL_OWN_NONE && (refNullable(dst) || repPrim(dst) == "null")
+  return own >= 0 && placeNullOwn(dst) == own
 }
 
 // A narrowed receiver's test at its storage (D2447), as legacy's `emitIs` decides it in storage
@@ -3848,12 +3924,6 @@ function boxTestTagOf(
   return isArmTagOf(ix, n, ibFnIx)
 }
 
-// Whether rep `r` is a literal-union atom's `K | null` (discipline 3): the id, or a sentinel.
-function atomNullable(r: i32): boolean {
-  const n = repNodeAt(r)
-  return n is RNullable && n.rnDisc == 3
-}
-
 // Whether rep `r` holds a literal union's id, the `K | null` niche's bits: that niche, or `K` a
 // narrowing read past its `-1` null.
 function atomIdRep(r: i32): boolean {
@@ -3867,49 +3937,17 @@ function atomOfIdRep(r: i32): i32 {
   return if atomNullable(r) { repOfNulInner(r) } else { r }
 }
 
-// Whether rep `r` is `string | null` (discipline 1): the string's ref, or a null ref.
-function strNullable(r: i32): boolean {
-  const n = repNodeAt(r)
-  if !(n is RNullable) || n.rnDisc != 1 { return false }
-  const p = repPrim(n.rnInner)
-  return p != null && p == "str"
-}
-
-// Whether rep `r` is a record, list, map or closure or null (discipline 1): the reference, or a
-// null reference of its type.
-function refNullable(r: i32): boolean {
-  const n = repNodeAt(r)
-  if !(n is RNullable) || n.rnDisc != 1 { return false }
-  const i = repNodeAt(n.rnInner)
-  return i is RRecord || i is RList || i is RMap || i is RClosure
-}
-
-// Whether rep `r` is `boolean | null` (discipline 2): the i32 0 or 1, or the sentinel 2.
-function boolNullable(r: i32): boolean {
-  const n = repNodeAt(r)
-  return n is RNullable && n.rnDisc == 2 && repPrim(n.rnInner) == "bool"
-}
-
-// Whether rep `r` is a nullable boxed as a union is (discipline 4): `{tag, payload}`.
-export function boxedNullable(r: i32): boolean {
-  const n = repNodeAt(r)
-  return n is RNullable && n.rnDisc == 4
-}
-
-// Whether rep `r` is held as a union box: a box, or a boxed nullable.
 // Whether value `v` is null, a `bool` built from `v` alone by its rep's discipline: a ref's or
 // string's `ref.is_null`, a boolean's or atom's sentinel, a box's null tag. `at` is the node the
 // test stands for; a rep with no null misses.
 export function testNull(b: i32[], v: Opnd, at: i32): Opnd {
   if ibMiss != "" { return v }
   const r = irBOpRep(v)
-  const n = repNodeAt(r)
-  if !(n is RBox) && !(n is RNullable && n.rnDisc >= 1 && n.rnDisc <= 4) {
-    return irBMiss("null test of " + repWhat(r))
-  }
+  const arm = repNulTestArm(r)
+  if !nulTestArmFits(arm, r) { return irBMiss("null test of " + repWhat(r)) }
   return irBLetTempTy(
     b,
-    { ntV: v, ntInvert: false, ntAt: at, ntByRep: true },
+    { ntV: v, ntInvert: false, ntAt: at, ntArm: arm },
     at,
     ibBool,
     TY_BOOL,
@@ -3966,10 +4004,6 @@ function scalarAtomKindOfRep(r: i32): i32 {
     k = k + 1
   }
   return if repPrim(r) == "v128" { V128_ATOM_KIND } else { -1 }
-}
-
-export function heldAsBox(r: i32): boolean {
-  return repNodeAt(r) is RBox || boxedNullable(r)
 }
 
 function refRepNone(_r: i32, _ty: i32): boolean { return false }
@@ -11928,14 +11962,13 @@ function pushRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   const pp = pushPlanOf(ix, ibFnIx)
   if pp == null { return missRhs("push plan") }
   const why = pushPlainWhy(pp, ibFnIx)
-  // A late receiver held in its own local is read by index after the value either way.
   const late = why == "push late receiver"
   const held = pushRecvHeldAtRest(pp.ppRecv)
   // A nullable element slot's push is legacy's plain build of the value (`pushNestSlot`).
   const nest = why == "push nested list element"
   if why != "" && !late && !nest { return missRhs(why) }
-  // Any other late receiver is built after the value, as legacy stages it (D1280).
-  if late && !held { return pushLateRhs(b, c, m, ix) }
+  // A late receiver is read first and held in a local of its own (D1280, D18560).
+  if late { return pushLateRhs(b, c, m, ix) }
   const clear = !endsInTemp(b)
   const at = b.length
   const v = pushRecvExpr(b, m.memObj)
@@ -11962,15 +11995,22 @@ function pushRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   const stage = stagedBelowFrom(b, xAt) && !listStageFrom(b, xAt)
   const cbx = stage && !valuedIfFrom(b, xAt)
   // A receiver the lowering holds in a local (`listOpRecvHeld`, a narrowed one included) is read
-  // there after the value, so it is never staged, unless the value assigns that local.
-  const atUse = (held || listOpRecvHeldPlan(pp.ppRecv, ibFnIx, ".push") >= 0)
-    && !pushValueAssignsRecv(b, v, xAt)
+  // there after the value, so it is never staged; one whose value assigns that local is held.
+  const inLocal = held || listOpRecvHeldPlan(pp.ppRecv, ibFnIx, ".push") >= 0
+  const atUse = inLocal && !pushValueAssignsRecv(b, v, xAt)
   const held1: boolean[] = [false]
-  const recv: PushRecv = if atUse || !stage { v } else { pushStage(b, v, ix, at, xAt, clear, cbx, m.memObj, held1) }
+  // A receiver the lowering holds in its variable's local, whose value assigns that variable, is
+  // read first into a local of its own (E10.1), which the lowering appends through.
+  const kept = (held || listOpRecvHeldPlan(pp.ppRecv, ibFnIx, ".push") >= 0)
+    && !atUse
+  const recv: PushRecv = if kept { heldAtRepBefore(b, v, xAt, m.memObj) } else if atUse || !stage { v } else { pushStage(b, v, ix, at, xAt, clear, cbx, m.memObj, held1) }
   if ibMiss != "" { return missRhsKept() }
   // An unstaged receiver is written at its use, above any valued `if` the value builds; a receiver
   // holding its own branch, or staged as a temp, is written whole before the value.
-  const atRest = recv is PStaged || held1[0] || pushRecvHeldAtRest(pp.ppRecv)
+  const atRest = kept
+    || recv is PStaged
+    || held1[0]
+    || pushRecvHeldAtRest(pp.ppRecv)
   const readLate = !atRest && pushRecvReadAtUse(b, v, xAt)
   if (
     !atRest
@@ -11985,6 +12025,7 @@ function pushRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
     lpX: x,
     lpAt: ix,
     lpRecvLast: readLate && opndsAreTemps([v]),
+    lpRecvHeld: kept,
   }
   return r
 }
@@ -12056,26 +12097,34 @@ function pushValueAssignsRecv(b: i32[], v: Opnd, at: i32): boolean {
   return false
 }
 
-// A `.push` `ix` whose value stages a list receiver of its own: the value at the receiver's element
-// rep, then the receiver, so the value's list op cannot overwrite this push's staged receiver.
+// A `.push` `ix` whose value stages a list receiver of its own: the receiver first (E10.1), held
+// in a local of its own, so the value's list op cannot overwrite it; then the value at its element
+// rep. The lowering writes the value, then reads that local or the receiver variable's own.
 function pushLateRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   const ln = repNodeAt(exprRepOf(m.memObj))
   if !(ln is RList) { return missRhs("push operand coercion") }
   const er = if repSubWord(ln.rlsElem) { repNodeOfTy(TY_I32) } else { ln.rlsElem }
-  const x0 = deliver(b, c.callArgs[0], er, -1)
-  if ibMiss != "" { return missRhsKept() }
-  const x = if irBOpRep(x0) != er { irConvertStored(b, x0, er, repTyOf(er), c.callArgs[0]) } else { x0 }
-  if ibMiss != "" { return missRhs(ibMiss) }
-  if irBOpRep(x) != er { return missRhs("push operand coercion") }
   const at = b.length
-  const v = pushRecvExpr(b, m.memObj)
-  if ibMiss != "" || irBOpRep(v) != exprRepOf(m.memObj) {
+  const v0 = pushRecvExpr(b, m.memObj)
+  if ibMiss != "" || irBOpRep(v0) != exprRepOf(m.memObj) {
     return missRhs("push operand coercion")
   }
   if ifBelowLead(b, at, "push short-circuit operand") {
     return missRhs("push short-circuit operand")
   }
-  const r: Rhs = { lpV: v, lpX: x, lpAt: ix, lpRecvLast: true }
+  const v = heldAtRep(b, v0, m.memObj)
+  const x0 = deliver(b, c.callArgs[0], er, -1)
+  if ibMiss != "" { return missRhsKept() }
+  const x = if irBOpRep(x0) != er { irConvertStored(b, x0, er, repTyOf(er), c.callArgs[0]) } else { x0 }
+  if ibMiss != "" { return missRhs(ibMiss) }
+  if irBOpRep(x) != er { return missRhs("push operand coercion") }
+  const r: Rhs = {
+    lpV: v,
+    lpX: x,
+    lpAt: ix,
+    lpRecvLast: false,
+    lpRecvHeld: true,
+  }
   return r
 }
 
@@ -13157,8 +13206,8 @@ function deliverAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
     const bool = boolNullable(dst)
     const lit = unwrapParen(ix)
     const own = if atom || ref || bool || strNullable(dst) { nullOwnAt(lit, ibFnIx) } else { -1 }
-    const want = if atom { NULL_OWN_ATOM } else if ref { NULL_OWN_NONE } else if bool { NULL_OWN_BOOL } else { NULL_OWN_STR }
-    if own == want {
+    const want = placeNullOwn(dst)
+    if own >= 0 && own == want {
       return repTemp(b, { nuAt: lit, nuOwn: own, nuRead: [] }, ix, dst)
     }
     // A `null` naming no null of its own is the bottom ref, which a nullable string also holds
@@ -15099,10 +15148,10 @@ function nulTest(
   }
   const v = nulTestOperand(b, arm, bt.bnRef)
   if ibMiss != "" { return v }
-  if !nulTestOperandOk(arm, irBOpRep(v)) { return irBMiss("null test operand") }
+  if !nulTestArmFits(arm, irBOpRep(v)) { return irBMiss("null test operand") }
   return irBLetTemp(
     b,
-    { ntV: v, ntInvert: bt.bnInvert, ntAt: ix, ntByRep: false },
+    { ntV: v, ntInvert: bt.bnInvert, ntAt: ix, ntArm: arm },
     ix,
     rep,
   )
@@ -15152,44 +15201,21 @@ function nulTestOperand(b: i32[], arm: NulTestArm, ref: i32): Opnd {
   return if arm == "boxTag" { exprAt(b, ref, true) } else { irBExpr(b, ref) }
 }
 
-// Whether operand rep `vr` is the one null-test arm `arm` reads; an arm `RNulTest` does not
-// build reads none.
-function nulTestOperandOk(arm: NulTestArm, vr: i32): boolean {
-  return match arm {
-    "atom" => atomNullable(vr)
-    "bool" => boolNullable(vr)
-    "nulStr" => strNullable(vr)
-    // A `const` holding a record of members reads as that record (`holderRecordSigs`).
-    "nullRef" => strNullable(vr) || refNullable(vr) || repNodeAt(vr) is RRecord
-    "boxTag" => heldAsBox(vr)
-    "nnfold" | "nulfold" | "nullty" | "optChain" | "mapHas" | "instMap" | "none" => false
-  }
-}
-
 // `x?.f == null`: the chain built once as its value, then that value's own null test by its rep
-// (`optChainNulTestOk`), where legacy writes the chain's test and its read apart.
+// (`nulTestArmFits`), where legacy writes the chain's test and its read apart.
 function nulTestOptChain(b: i32[], bt: BinNulTest, ix: i32, rep: i32): Opnd {
   const v = irBExpr(b, bt.bnRef)
   if ibMiss != "" { return v }
-  if !optChainNulTestOk(irBOpRep(v)) {
+  const arm = repNulTestArm(irBOpRep(v))
+  if !nulTestArmFits(arm, irBOpRep(v)) {
     return irBMiss("null test optChain rep")
   }
   return irBLetTemp(
     b,
-    { ntV: v, ntInvert: bt.bnInvert, ntAt: ix, ntByRep: false },
+    { ntV: v, ntInvert: bt.bnInvert, ntAt: ix, ntArm: arm },
     ix,
     rep,
   )
-}
-
-// Whether a nullable value at rep `vr` has a null test of its own: a niche of any discipline, or a
-// union box.
-function optChainNulTestOk(vr: i32): boolean {
-  return atomNullable(vr)
-    || boolNullable(vr)
-    || strNullable(vr)
-    || refNullable(vr)
-    || heldAsBox(vr)
 }
 
 // `m[k] == null` over a scalar map read, as legacy writes it: the map's has probe, then
@@ -16324,6 +16350,18 @@ function coalValueAt(b: i32[], x: i32, rep: i32, ty: i32): Opnd {
   if ibMiss != "" { return d }
   if irBOpRep(d) != rep { return irBMiss("coalesce default rep") }
   return d
+}
+
+// `heldAtRep` with its assignment placed at position `at` of body `b`, ahead of the nodes after it.
+function heldAtRepBefore(b: i32[], l: Opnd, at: i32, ix: i32): Opnd {
+  const one: i32[] = []
+  const o = heldAtRep(one, l, ix)
+  let k = 0
+  for n in one {
+    insertAt(b, at + k, n)
+    k = k + 1
+  }
+  return o
 }
 
 // `heldInLocal`, the local typed at its rep's own type: a call's or a read's type may name a row
@@ -19981,10 +20019,14 @@ function optChainTest(b: i32[], n: IsExpr, ix: i32, rep: i32): Opnd | null {
   if kr < 0 || rep != ibBool || !nul && tag < 0 { return null }
   const v = irBExpr(b, n.isObj)
   if ibMiss != "" { return v }
+  const narm = repNulTestArm(irBOpRep(v))
+  if nul && !nulTestArmFits(narm, irBOpRep(v)) {
+    return irBMiss("null test of " + repWhat(irBOpRep(v)))
+  }
   if nul {
     return irBLetTemp(
       b,
-      { ntV: v, ntInvert: true, ntAt: ix, ntByRep: true },
+      { ntV: v, ntInvert: true, ntAt: ix, ntArm: narm },
       ix,
       rep,
     )

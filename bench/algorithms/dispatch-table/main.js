@@ -13,7 +13,7 @@ function op2(x) { return (x * 3) & 15; }
 function op3(x) { return (x ^ 5) & 15; }
 
 function main() {
-  const n = Number(Deno.args[0] ?? 50000000);
+  const n = Number(process.argv[2] ?? 50000000);
   const mask = 1048575;
 
   // phase 1 — an if/else chain, direct calls

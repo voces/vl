@@ -20,7 +20,7 @@ range.
 | #2498 | `T.tys[lt]` again | check | `__array_new_default__`'s open element |
 
 (The fourth is referenced by its PR because its row is not on master yet — a row id cited
-before it is filed is what `tests/vl_inventory_refs_test.ts` exists to catch.)
+before it is filed is what `tests/vl-scripts/inventory_refs.test.vl` exists to catch.)
 
 D1500's own row states the family-wide guard and says what was missing: *"a table read whose
 index came from a reader with an in-band 'no answer' value must be bound-tested or must take

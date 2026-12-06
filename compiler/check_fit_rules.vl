@@ -302,6 +302,7 @@ import {
 import {
   cexEvalAt,
   cexFoldedFrom,
+  cexFoldedShiftOf,
   cexIsDerived,
   cexKeepWhole,
   cexNotTree,
@@ -312,6 +313,7 @@ import {
   readsLitConst,
 } from "./check_num_lit_state"
 import {
+  cexCountBelow,
   cexFitsAt,
   cexLitPeel,
   cexMisfitMsg,
@@ -323,6 +325,7 @@ import {
   litTreeOps,
   numLitOwnTy,
   radixLeafAmong,
+  shiftCountMsg,
 } from "./check_num_lits"
 import {
   objFieldWidthPair,
@@ -414,6 +417,7 @@ import {
   bindGenWalk,
   constrainEmpty,
   constrainEmptyAmb,
+  isArmSetFit,
   joinArmFits,
   joinArmLit,
   joinArmTail,
@@ -421,8 +425,6 @@ import {
   joinRetTys,
   joinTys,
   keepListStorage,
-  recArmFitKind,
-  recContainedIn,
   sameVariantTy,
   substTyDeep,
   tErr,
@@ -522,7 +524,6 @@ import {
   recFnValueLeaves,
   recFnValueOrigins,
   recHasLitLeaf,
-  recNeverFits,
   shapeAdaptDstTy,
   shapeAdaptDstTySet,
   shapeAdaptElemPair,
@@ -663,7 +664,7 @@ import {
   cwSoleReadInit,
 } from "./check_write_scan"
 import { Cex, cexLexeme, cexNeg, cexOfLexeme, cexOk } from "./const_exact"
-import { numLexRadixBits } from "./emit_bignum"
+import { numLexFitsI32, numLexRadixBits } from "./emit_bignum"
 import { nodeLastTok } from "./fmt_util"
 import { i32ListHas, strListHas, strListIndexOf } from "./listutil"
 import { recHoleIdentityArg } from "./check_hole_identity"
@@ -996,6 +997,17 @@ export function cexDeliver(srcExpr: i32, dstTy: i32): boolean {
   if lit < 0 { return false }
   const l = nodeAt(lit)
   if !(l is NumLit) { return false }
+  if cexDeliverValue(srcExpr, lit, l, dstTy) { return true }
+  return cexShiftDeliver(lit, srcExpr, dstTy)
+}
+
+// `cexDeliver`'s value half: the constant literal `l` at `lit` that `dstTy` does not hold.
+function cexDeliverValue(
+  srcExpr: i32,
+  lit: i32,
+  l: NumLit,
+  dstTy: i32,
+): boolean {
   const lt = nodeTyOf(lit)
   const isF = lt == TY_F64 || lt == TY_F32
   // Seven characters hold an integer every number type holds exactly, whatever the radix.
@@ -1020,6 +1032,21 @@ export function cexDeliver(srcExpr: i32, dstTy: i32): boolean {
   }
   cexReported[lit] = true
   tErr(cexMisfitMsg(v, tyToStr(dstTy), kind == 2, cexFoldedFrom(lit)), srcExpr)
+  return true
+}
+
+// A folded tree delivered at `i32` or `i64` is refused when a shift in it counted past that width
+// (spec E6.2), as the same shift over a typed operand is.
+function cexShiftDeliver(lit: i32, srcExpr: i32, dstTy: i32): boolean {
+  const w = if dstTy == TY_I32 { 32 } else if dstTy == TY_I64 { 64 } else { -1 }
+  if w < 0 || (cexReported[lit] ?? false) { return false }
+  const sh = cexFoldedShiftOf(lit)
+  if sh == null { return false }
+  if !sh.neg && numLexFitsI32(sh.lex) && cexCountBelow(sh.lex, w) {
+    return false
+  }
+  cexReported[lit] = true
+  tErr(shiftCountMsg(sh.op, sh.lex, sh.neg, w), srcExpr)
   return true
 }
 
@@ -1500,16 +1527,10 @@ function inferRegisterNominalTwins(ty: i32) {
   return 0
 }
 
-// Whether record arm `x` holds every value of arm `y` but not the reverse: field by field for
-// arms of one field-name set, where a narrower number is not contained in a wider one, else by
-// assignability.
+// Whether record arm `x` holds every value of arm `y` but not the reverse: `y` is in `x`'s arm
+// set and `x` is not in `y`'s (`isArmSetFit`).
 function recArmContains(x: i32, y: i32): boolean {
-  const tx = tyAt(x)
-  const ty = tyAt(y)
-  if tx is TyObj && ty is TyObj && objSigSame(tx, ty) && objSigSame(ty, tx) {
-    return recArmFitKind(x, y) == 1 && recArmFitKind(y, x) != 1
-  }
-  return assignable(y, x) && !assignable(x, y)
+  return isArmSetFit(x, y) == TT_COVERED && isArmSetFit(y, x) != TT_COVERED
 }
 
 // Whether list arm `a` is a record list stored apart from record list `chk` whose records may
@@ -1553,11 +1574,24 @@ export function recIsFitsAcrossTags(cur: i32, chk: i32): boolean {
   if records < 2 { return false }
   const self = recArmOfChk(ms, chk)
   for m in ms {
-    if m >= 0 && m != self && !tySame(m, chk) {
-      if recArmsTagApart(chk, m) && recArmFitKind(chk, m) != 0 { return true }
+    if (
+      m >= 0
+      && m != self
+      && !tySame(m, chk)
+      && isArmSetFit(chk, m) != TT_NONE
+    ) {
+      if recArmsTagApart(chk, m) && recSameFieldNames(chk, m) { return true }
     }
   }
   return false
+}
+
+// Whether records `a` and `b` declare one set of field names: the reach of the field test the
+// emitter lowers today (is-width step 2 widens it).
+function recSameFieldNames(a: i32, b: i32): boolean {
+  const at = tyAt(a)
+  const bt = tyAt(b)
+  return at is TyObj && bt is TyObj && objSigSame(at, bt)
 }
 
 // The arm of `ms` that is the tested record `chk`: `chk` itself or one `tySame` to it, else the one
@@ -11918,22 +11952,31 @@ export function litPrimMeetTy(obj: i32, chk: i32): i32 {
   return mkUnionTy(keep)
 }
 
-// What a test of record `chk` over `obj` tests where `chk` is no member but contains some and
-// no other can fit: those members, so `b is A` over `B | D` with every `B` and `D` an `A` tests
-// `B | D` (D4062, D4085). -1 otherwise.
+// What a test of record `chk` over `obj` tests where every member is in or out of `chk`'s arm set
+// (`isArmSetFit`): the members in it, so `b is A` over `A | B | D` with every `B` an `A` tests
+// `A | B` (D4062, D4085, D18523). -1 where some member only partly fits, or `chk` alone is in.
 export function tyTestMeet(obj: i32, chk: i32): i32 {
-  const ct = if chk >= 0 { tyAt(chk) } else { null }
-  if !(ct is TyObj) { return -1 }
+  if chk < 0 || !(tyAt(chk) is TyObj) { return -1 }
   const keep: i32[] = []
+  let self = false
+  // An instance's test is emitted by the pattern's tag until is-width step 2, so its re-check
+  // keeps a wider arm of another field-name set out of the tested members.
+  const width = !elabCapLive()
   for m in tyTestMembers(obj) {
-    const f = tyTestMemberFit(m, chk)
-    if f == TT_PARTLY || tyTestIsMember(m, chk) || tySame(m, chk) { return -1 }
-    // A record answered none must be one no value of which fits, not one wider in fields.
-    const mo = tyAt(m)
-    if f == TT_NONE && mo is TyObj && !recNeverFits(m, ct) { return -1 }
+    let f = tyTestMemberFit(m, chk)
+    if f == TT_COVERED && !width && !recSameFieldNames(m, chk) { f = TT_NONE }
+    if f == TT_PARTLY { return -1 }
     if f == TT_COVERED { keep.push(m) }
+    // A member each of whose values is a `chk` and the reverse is `chk` itself to the test.
+    if (
+      tyTestIsMember(m, chk)
+      || tySame(m, chk)
+      || f == TT_COVERED && assignable(chk, m)
+    ) {
+      self = true
+    }
   }
-  if keep.length == 0 { return -1 }
+  if keep.length == 0 || (self && keep.length == 1) { return -1 }
   if keep.length == 1 { return keep[0] }
   return mkUnionTy(keep)
 }
@@ -11971,7 +12014,11 @@ export function recFitNarrowedFields(
   if ot is TyNullable { base = ot.nInner }
   if base < 0 { return -1 }
   const bt = tyAt(base)
-  if !(bt is TyObj) || !recContainedIn(chk, base) { return -1 }
+  // The field test is lowered over one field-name set, for a `chk` contained in the record;
+  // a wider record is is-width step 2's.
+  if !(bt is TyObj) || !objSigSame(ct, bt) || !recArmContains(base, chk) {
+    return -1
+  }
   let shape = 1
   let i = 0
   while i < ct.objFieldNames.length {
