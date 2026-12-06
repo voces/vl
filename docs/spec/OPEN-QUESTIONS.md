@@ -228,7 +228,7 @@ parameter list, so a call's arguments can be stored and applied later; compare T
   and left the cost to the compiler, which at `-O` inlines a small record's producer and
   returns its fields as multi-value.
 - A spread into a fixed-arity call. It is refused because "VL has no tuple type, so a list's
-  length is never known at the call" (`docs/guide/collections-design.md`, "A spread only ever
+  length is never known at the call" (`docs/guide/collections.md`, "A spread only ever
   fills a rest parameter"). The owner's note is the same gap seen from the other side.
 - Composite map keys, where a tuple is one option beside a struct key
   (`docs/internals/collections-representation-design.md`, Q8 (b)).
