@@ -88,7 +88,8 @@ makes, and names the step that deletes it.
 - **The helper `br_if` shape.** `compiler/ir_stackify.vl:skNode` copies the lowering's
   `if c { br L }` peephole for helper bodies. Deleted by strict ANF.
 - **Builder staging.** The builder still stages leads per construct (`compiler/ir_build.vl:irBStageLeads`,
-  `compiler/ir_build.vl:ifBelowLead`). Deleted by strict ANF.
+  `compiler/ir_build.vl:ifBelowLead`), inserting each staged lead after the statement among its own
+  nodes that defines it (`compiler/ir_build.vl:leadDefinedAt`). Deleted by strict ANF.
 
 ## Open questions
 
