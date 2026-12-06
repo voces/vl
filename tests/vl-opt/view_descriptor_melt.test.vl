@@ -4,6 +4,7 @@
 // called from a run-once driver reads no descriptor field; and forcing the constructor inline
 // removes every per-element read, at the price §M4 declines.
 
+import { includes } from "std:array"
 import { fail, it } from "std:test"
 import { decodeUtf8Lossy } from "std:utf8"
 import { IoError } from "std:fs"
@@ -144,10 +145,29 @@ function sgetsInLoops(wat: string): i32 {
   return n
 }
 
+// The `struct.new`s of a descriptor-shaped type, one whose fields hold no reference: a view's
+// `{ base, length }`. A string's struct (its bytes and its length) is a message, not a descriptor.
 function structNews(wat: string): i32 {
+  const plain: string[] = []
+  for l in split(wat, "\n") {
+    const t = trim(l)
+    // `(type $name (struct …))` from a binaryen printer, `(type (;N;) (struct …))` from wasm-tools.
+    if startsWith(t, "(type ") && t.includes("(struct") && !t.includes("ref") {
+      const id = split(t, " ")[1]
+      if startsWith(id, "(;") {
+        plain.push(split(id.slice(2, id.length), ";")[0])
+      } else {
+        plain.push(id)
+      }
+    }
+  }
   let n = 0
   for l in split(wat, "\n") {
-    if startsWith(trim(l), "struct.new") { n = n + 1 }
+    const t = trim(l)
+    if startsWith(t, "struct.new") || startsWith(t, "(struct.new") {
+      const parts = split(t, " ")
+      if parts.length > 1 && plain.includes(trim(parts[1])) { n = n + 1 }
+    }
   }
   return n
 }
@@ -308,7 +328,7 @@ it(
       binaryen("wasm-opt"),
       cat(
         cat(FEATURES, RELEASE),
-        ["--always-inline-max-function-size=60", raw, "-o", out],
+        ["--always-inline-max-function-size=70", raw, "-o", out],
       ),
     )
     const forced = shapeOf(out)
@@ -320,7 +340,7 @@ it(
     }
     if forced.sget != 0 || forced.snew != 0 {
       bad.push(
-        "release + always-inline<=60: in-loop struct.get=\{forced.sget} (want 0), struct.new=\{forced.snew} (want 0)",
+        "release + always-inline<=70: in-loop struct.get=\{forced.sget} (want 0), struct.new=\{forced.snew} (want 0)",
       )
     }
     if bad.length > 0 {

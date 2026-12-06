@@ -30,6 +30,8 @@ import {
 } from "./check_emit_queries"
 import { nodeTyIxOf } from "./check_node_tys"
 import { nodeTyAt } from "./emit_capture_frames"
+import { readNarrowedStoreAt } from "./emit_elab"
+import { isArmSetKind } from "./check_relate_core"
 import { i32ToStr } from "./ast"
 import { unRowOfTyKey } from "./emit_union_tykey_text"
 import { emitFail } from "./emit_bytes"
@@ -198,17 +200,20 @@ import {
   tyHasInferHole,
   tyIsLitUnion,
   tyIsNullableLitUnion,
+  tyIsRecord,
   tyIxIsVariantMember,
   tyKeyOf,
   tyPathCycles,
   tyPathWith,
   tyPrimNameIs,
+  tySame,
   tyToStrUser,
   tyValOf,
 } from "./check_types"
 import { sidOf } from "./symbols"
 import {
   isNullTy,
+  nonNullTy,
   primIsSubWord,
   primNameOf,
   tyEmitElemNulPrimOf,
@@ -2747,6 +2752,12 @@ export function recordUnMemTys(set: string) {
       if tys[j] < 0 { tys[j] = TY_NULL }
       j = j + 1
     }
+    // A record held under its own tag is a member of the row.
+    for st in armOwnArmsOf(rowTy) {
+      if !boxRowMembersInto(st, tys, atoms, lits) {
+        emitFail("emitProgram: union row has a member with no render: " + set)
+      }
+    }
   } else if tyHasTyVar(rowTy) {
     // A generic body's row over an unsolved type parameter: each instance mints its own row,
     // so this one has no members.
@@ -2767,6 +2778,78 @@ export function recordUnMemTys(set: string) {
     i = i + 1
   }
   return 0
+}
+
+// Each union type a record shape with no lead arm is delivered at, index-parallel to the record
+// types it holds under their own tag.
+let armOwnU: i32[] = []
+let armOwnSts: i32[][] = []
+
+export function armOwnReset() {
+  armOwnU = []
+  armOwnSts = []
+  return 0
+}
+
+// The record types union `u` holds under their own tag.
+export function armOwnArmsOf(u0: i32): i32[] {
+  // Keyed by the box: `U` and `U | null`, an alias and its expansion, and member order are one.
+  const u = nonNullTy(u0)
+  let i = 0
+  while i < armOwnU.length {
+    if armOwnU[i] == u || tySame(armOwnU[i], u) { return armOwnSts[i] }
+    i = i + 1
+  }
+  return []
+}
+
+// The record types the union a read at `recvIx` is stored at holds under their own tag: a
+// narrowed read's is the union it is narrowed out of.
+export function armOwnAtRecv(recvIx: i32, fnIx: i32): i32[] {
+  if recvIx < 0 { return [] }
+  const st = readNarrowedStoreAt(recvIx, fnIx)
+  return armOwnArmsOf(if st >= 0 { st } else { nodeTyAt(recvIx, fnIx) })
+}
+
+// Whether a read at `recvIx` may hold, under its own tag, a record that record type `ty` takes by
+// width, so the read is no `ty` record.
+export function ownTagFitsAt(ty: i32, recvIx: i32, fnIx: i32): boolean {
+  if ty < 0 || !tyIsRecord(ty) { return false }
+  for o in armOwnAtRecv(recvIx, fnIx) {
+    if isArmSetKind(ty, o) == 1 { return true }
+  }
+  return false
+}
+
+// Appends to `tys`, the members a read at `recvIx` holds, each own-tag record one of them takes.
+export function ownTagHeldTys(recvIx: i32, fnIx: i32, tys: i32[]) {
+  const n = tys.length
+  for o in armOwnAtRecv(recvIx, fnIx) {
+    let i = 0
+    while i < n {
+      if tys[i] >= 0 && tyIsRecord(tys[i]) && isArmSetKind(tys[i], o) == 1 {
+        tys.push(o)
+        i = n
+      }
+      i = i + 1
+    }
+  }
+  return 0
+}
+
+// Adds record type `st` to union `u`'s own-tag arms; true when `st` is new to them.
+export function armOwnAdd(u: i32, st: i32): boolean {
+  const sts = armOwnArmsOf(u)
+  for t in sts {
+    if t == st || tySame(t, st) { return false }
+  }
+  if sts.length == 0 {
+    armOwnU.push(nonNullTy(u))
+    armOwnSts.push([st])
+  } else {
+    sts.push(st)
+  }
+  return true
 }
 
 // The record type struct row `si` stores, or -1 when neither the mint sidecar nor the row's
@@ -4936,6 +5019,12 @@ export type RpPrim = "i32"
 // `rrVariant` marks a union-variant member; a closure's result is `rcRet`, its declared `void`
 // `rcVoid`; a nullable's `rnDisc` is `rdNul`'s discipline (1 niche, 2 i32, 3 atom, 4 boxed).
 export type RPrim = { rpK: RpPrim, rpPacked: i32 }
+
+// The packed row storage-width rep `r` is held at (`u8` to `i16`), or -1 for any other rep.
+export function repPackedRow(r: i32): i32 {
+  const n = repNodeAt(r)
+  return if n is RPrim && n.rpK == "u8" { n.rpPacked } else { -1 }
+}
 export type RAtom = { raAtom: i32 }
 export type RList = { rlsElem: i32 }
 export type RMap = { rmVal: i32 }
@@ -5369,8 +5458,8 @@ function rtOfPrim(pn: PrimName, ty: i32): i32 {
   if pn == "f32" { return rtPrimLeaf("f32", ty) }
   if pn == "string" { return rtPrimLeaf("str", ty) }
   // A storage width — a STORAGE leaf, not a value leaf, its packed row in `disc`. It reaches
-  // here as a list element or a `flat` field, and `rtListVKind` is the only reader that
-  // answers for it; in any other tree position it has no rep and correctly finds none.
+  // here as a list element or a `flat` field (`repPackedRow`); in any other tree position it
+  // has no rep and correctly finds none.
   if primIsSubWord(pn) {
     return rtLeafOf({ rpK: "u8", rpPacked: pkRowOfPrim(pn) }, ty)
   }

@@ -2665,6 +2665,22 @@ export function ovInstPickAt(site: i32, recvTy: i32): string {
   return ""
 }
 
+// Whether the instances of the template holding use `site` banked different picks there, so the
+// shared node names no one declaration and each instance resolves its own.
+export function ovInstPicksDiffer(site: i32): boolean {
+  const at = ufcsSiteRoot(site)
+  let first = ""
+  let k = 0
+  while k < ovInstSite.length {
+    if ovInstSite[k] == at {
+      if first == "" { first = ovInstPick[k] }
+      else if ovInstPick[k] != first { return true }
+    }
+    k = k + 1
+  }
+  return false
+}
+
 export function ovSetAdd(
   m: i32,
   name: string,
@@ -3128,6 +3144,21 @@ export function valueIfAdd(ix: i32) {
   return ix
 }
 
+// The cast sites the checker rewrote in place to their test (`castFitAt`), which stay casts to
+// every reader that asks `castSiteAt`; the tail walk stops at one.
+let castSites: Map<i32, boolean> = Map()
+
+export function castSiteNote(ix: i32) {
+  castSites.set(ix, true)
+  return ix
+}
+
+// Whether node `ix` is a cast: an `as` node, or one the checker rewrote to its test.
+export function castSiteAt(ix: i32): boolean {
+  if ix < 0 || ix >= P.nodes.length { return false }
+  return nodeAt(ix) is AsExpr || (castSites.get(ix) ?? false)
+}
+
 // Take back the record of an expression statement that is itself the `if` or `match`: it
 // stands in a statement list, where the statement walk reaches it.
 export function valueIfDrop(ix: i32) {
@@ -3143,6 +3174,7 @@ export function getDeclReset() {
   exportDeclNodes = Map()
   exportDeclOrder = []
   valueIfNodes = []
+  castSites = Map()
   brkValSeen = false
   lblBlkSeen = false
   return 0
@@ -5261,14 +5293,24 @@ export function tailPushBlockTail(p: i32, todo: i32[]): boolean {
 // down nested ones and an arm's block tail, else `ix` itself. A worklist, so a long `else if`
 // chain costs no stack. A block whose tail follows an exit yields nothing (D2234).
 export function tailValueLeaves(ix: i32, out: i32[]) {
+  return tailLeavesWalk(ix, out, false)
+}
+
+// `tailValueLeaves`, except that a cast the checker rewrote to its test is one leaf (`castSiteAt`).
+export function castTailLeaves(ix: i32, out: i32[]) {
+  return tailLeavesWalk(ix, out, true)
+}
+
+function tailLeavesWalk(ix: i32, out: i32[], stopAtCasts: boolean) {
   const todo: i32[] = [ix]
   while todo.length > 0 {
     const at = unwrapParen(todo.pop() ?? -1)
     if at >= 0 && at < P.nodes.length {
       if (
-        !tailPushIfArms(at, todo)
-        && !tailPushMatchArms(at, todo)
-        && !tailPushBlockTail(at, todo)
+        (stopAtCasts && (castSites.get(at) ?? false))
+        || !tailPushIfArms(at, todo)
+          && !tailPushMatchArms(at, todo)
+          && !tailPushBlockTail(at, todo)
       ) {
         out.push(at)
       }

@@ -26,7 +26,7 @@ A delivery that copies a stored value and loses a later write through the origin
 ## How it would be built
 
 It is built after union unboxing's arm views. It deletes the reserved-slot chain
-(`compiler/emit_arm_lead.vl:armLeadChains`, `compiler/emit_bytes.vl:vidResvSet`) and its refusal
+(`compiler/emit_plan_arm_lead.vl:armLeadChains`, `compiler/emit_bytes.vl:vidResvSet`) and its refusal
 conditions, `compiler/check_program.vl:rcwErr`'s function-literal refusal and
 `compiler/check_fit_rules.vl:recCbTakesBuild`, and generalizes
 `compiler/check_narrow_flow.vl:pushArmElemReadFact` past its numeric-only restriction. The verifier

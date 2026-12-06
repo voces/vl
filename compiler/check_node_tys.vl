@@ -166,8 +166,11 @@ let nodeTyInstAny = false
 // The frame whose body is being walked or emitted, or -1; `nodeTyIxOf` reads at it.
 let nodeTyInstKey = -1
 
-// The instance (elaboration key) the frame `nodeTyInstKey` reads at, -1 for none, and whether the
-// instance reader is answering a read already (its own reads take the frame's answer).
+// The instance (elaboration key) the frame `nodeTyInstKey` reads at, -1 for none, or
+// `NODE_TY_INST_UNDERIVED` (below every `elabKeyAt` answer) inside `nodeTyIxAtFrame` until a
+// reader asks (`nodeTyInstKeyNow`); and whether the instance reader is answering a read already
+// (its own reads take the frame's answer).
+const NODE_TY_INST_UNDERIVED = 0 - 5
 let nodeTyInstNow = -1
 let nodeTyInstReading = false
 
@@ -193,12 +196,26 @@ function nodeTyIsReadNone(_ix: i32, _k: i32, _fx: i32, col: i32): i32 {
 // The instance node types are read at when frame `fx` is the one being read, else -2: a reader
 // handed a frame takes the frame's explicit instance rather than deriving one.
 export function nodeTyInstOf(fx: i32): i32 {
-  return if fx >= 0 && fx == nodeTyInstKey { nodeTyInstNow } else { -2 }
+  return if fx >= 0 && fx == nodeTyInstKey { nodeTyInstKeyNow() } else { -2 }
+}
+
+// The current frame's instance, derived on first ask where `nodeTyIxAtFrame` left it underived.
+export function nodeTyInstKeyNow(): i32 {
+  if nodeTyInstNow == NODE_TY_INST_UNDERIVED {
+    nodeTyInstNow = nodeTyInstKeyFn(nodeTyInstKey)
+  }
+  return nodeTyInstNow
+}
+
+// Instance `k` handed to a reader for frame `fx`, derived where it is `NODE_TY_INST_UNDERIVED`.
+export function nodeTyInstResolve(k: i32, fx: i32): i32 {
+  if k != NODE_TY_INST_UNDERIVED { return k }
+  return if fx == nodeTyInstKey { nodeTyInstKeyNow() } else { nodeTyInstKeyFn(fx) }
 }
 
 // The `is` column's answer `col` for test `ix`, read under the current frame's instance.
 export function nodeTyIsAt(ix: i32, col: i32): i32 {
-  if nodeTyInstKey < 0 || nodeTyInstNow < 0 { return col }
+  if nodeTyInstKey < 0 || nodeTyInstKeyNow() < 0 { return col }
   return nodeTyIsReadFn(ix, nodeTyInstNow, nodeTyInstKey, col)
 }
 
@@ -428,6 +445,23 @@ export function nodeTyIxOf(ix: i32) {
   nodeTyInstReading = true
   const t = nodeTyInstReadFn(ix, nodeTyInstNow, nodeTyInstKey)
   nodeTyInstReading = false
+  return t
+}
+
+// Node `ix`'s type read at frame `fx` whatever frame is current; -1 reads at the current frame.
+// The reader is handed the frame's instance underived, and derives it where its answer needs it.
+export function nodeTyIxAtFrame(ix: i32, fx: i32): i32 {
+  if fx < 0 || fx == nodeTyInstKey { return nodeTyIxOf(ix) }
+  if nodeTyInstReading { return nodeTyFrameRead(ix, fx) }
+  const wasKey = nodeTyInstKey
+  const wasNow = nodeTyInstNow
+  nodeTyInstKey = fx
+  nodeTyInstNow = NODE_TY_INST_UNDERIVED
+  nodeTyInstReading = true
+  const t = nodeTyInstReadFn(ix, NODE_TY_INST_UNDERIVED, fx)
+  nodeTyInstReading = false
+  nodeTyInstKey = wasKey
+  nodeTyInstNow = wasNow
   return t
 }
 

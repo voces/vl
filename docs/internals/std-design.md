@@ -117,7 +117,8 @@ and streams — deserves its own deep-dive BEFORE std grows fallible APIs
 `T | E` with a structural `IoError` alias), no catchable throw in v1, `exnref`
 reserved for a possible async era, Go multi-value returns ruled out, union-`as`
 propagation chartered as follow-up, and fallible std sequenced after the R3b/R7
-rep family. That doc also resolves OD2: `__trap__` grows an optional message\n(`__trap__(msg)`); no new `panic` name (intrinsics stay dunder-only).
+rep family. That doc also resolves OD2: `__trap__` grows an optional message\n(`__trap__(msg)`); no new intrinsic `panic` name (intrinsics stay dunder-only); the std
+wrapper over it is `std:panic`'s `panic(msg)` (D18528).
 Until it lands, std surfaces only total functions + `__trap__` aborts,
 so nothing here pre-commits the answer.
 
@@ -432,8 +433,8 @@ Dependencies: 0 and 1 independent; 2 independent of 3; 3 needs 1; 4 needs
   into the Rust host at release build. (Dev tree unaffected either way.)
 - **OD2 — `__trap__` now** vs waiting for a richer `panic(msg)`. RESOLVED
   (error-handling-design.md, 2026-07): `__trap__` stays and grows an optional
-  message arg (`__trap__(msg)`); no separate `panic` name — intrinsics stay
-  dunder-only. LANDED 2026-07: `__trap__("reason")` prints the message through
+  message arg (`__trap__(msg)`); no separate intrinsic `panic` name — intrinsics stay
+  dunder-only; `std:panic`'s `panic(msg)` (D18528) is the std wrapper over it. LANDED 2026-07: `__trap__("reason")` prints the message through
   the print-of-string path, then `unreachable`; bare `__trap__()` unchanged.
 - **OD3 — failure mode**: record-print-trap (one failure per TEST, jest
   semantics) is chosen; a collect-all-expectations mode is a v2 runner policy.

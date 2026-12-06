@@ -132,10 +132,10 @@ export const locate = (
 };
 
 /**
- * The column a diagnostic prints for a guest column — the native host's `display_col`, which
- * is an unconditional `+ 1` because the guest counts from 0 and a reader counts from 1. Any
- * cleverness here (a 0 left alone as "no column", say) is a drift between the two hosts that
- * one expected block would catch, which is why this is spelled the same way twice.
+ * The column a diagnostic prints for a guest column — the seed renderers' column, which is an
+ * unconditional `+ 1` because the guest counts from 0 and a reader counts from 1. Any
+ * cleverness here (a 0 left alone as "no column", say) is a drift from the native `vl` output
+ * that one expected block would catch.
  */
 export const displayCol = (col: number): number => col + 1;
 
@@ -159,7 +159,7 @@ export const wasmFrames = (
 
 /**
  * The `at <file>:<line>:<col>  in \`fn\`` lines for a trap, innermost first — byte-for-byte
- * what the native host's `source_frames` prints, so one expected block grades both hosts.
+ * what the seed's trap report prints (`compiler/trap_report.vl`), so one expected block grades both hosts.
  * Empty when the module carries no section or no frame resolves.
  */
 export const sourceFrames = (

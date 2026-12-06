@@ -15,6 +15,7 @@
 // `P`, and the arena `mk*` constructors. The parser's own `advance`/`peekTok`
 // cursor primitives stay private to this module.
 import { TokKind, keywordKind, tplPartStrLex } from "./lexer"
+import { vcDgFind, vcDgLine } from "./tok_load"
 import { strListHas } from "./listutil"
 import {
   ForIn,
@@ -213,6 +214,51 @@ function skipNewlines() {
     P.pos = P.pos + 1
     going = peekKind() == "NEWLINE" || peekKind() == "SEMI"
   }
+  return 0
+}
+
+// Two statements on one line need a `;` or a newline between them (lexical.md L4.1). The
+// refusal consumes nothing, so the recovery is lossless and the formatter, which inserts the
+// separator, still prints the file. It is not raised where the parser is already out of sync:
+// the statement raised its own error, or another error lies on the refusal token's line.
+let stmtSepIdx: i32[] = []
+export function stmtSepDiagCount(): i32 { return stmtSepIdx.length }
+
+function expectStmtSep(d0: i32) {
+  const k = peekKind()
+  if k == "NEWLINE" || k == "SEMI" || k == "RBRACE" || k == "EOF" { return 0 }
+  // A declaration that looked past its line for a continuation (`|`, `[]`) consumed the
+  // separator already.
+  const pk = if P.pos > 0 { kindAt(P.pos - 1) } else { "EOF" }
+  if pk == "NEWLINE" || pk == "SEMI" { return 0 }
+  if P.pos < 0 || P.pos >= P.toks.length { return 0 }
+  const line = P.toks[P.pos].line
+  // `stmtSepIdx` is ascending, so one cursor walks it beside the diagnostics.
+  let s = 0
+  let i = 0
+  while i < P.diags.length {
+    while s < stmtSepIdx.length && stmtSepIdx[s] < i { s = s + 1 }
+    const isSep = s < stmtSepIdx.length && stmtSepIdx[s] == i
+    if !isSep && (i >= d0 || parseDiagLine(i) == line) { return 0 }
+    i = i + 1
+  }
+  stmtSepIdx.push(P.diags.length)
+  dgMarkLossless(P.diags.length)
+  P.diags.push(
+    {
+      msg: "expected `;` or a newline between two statements on one line — `vl fmt` inserts it",
+      at: P.pos,
+    },
+  )
+  return 0
+}
+
+// The 1-based line of parse-stage diagnostic `i`: a lex diagnostic's own, else its token's.
+function parseDiagLine(i: i32): i32 {
+  const k = vcDgFind(i)
+  if k >= 0 { return vcDgLine[k] }
+  const at = P.diags[i].at
+  if at >= 0 && at < P.toks.length { return P.toks[at].line }
   return 0
 }
 
@@ -4545,14 +4591,14 @@ function oldLabelAt(i: i32): i32 {
   let shape = "{ … }"
   if k == "WHILE" { shape = "while …" }
   if k == "FOR" { shape = "for …" }
-  // pre-v1 migration: `name: { … }` as a label
+  // `name: { … }` is the pre-colon spelling of a label; the refusal states the rule (S6.2).
   P.diags.push(
     {
       msg: "`"
         + label
         + ": "
         + shape
-        + "` is no longer a label; write `@"
+        + "` is not a label: a label `@name` stands before the loop or block — write `@"
         + label
         + " "
         + shape
@@ -4840,7 +4886,15 @@ function parseJumpLabel(kw: string): string {
     // pre-v1 migration: `break :label` and `continue :label`
     P.diags.push(
       {
-        msg: "`" + kw + " :" + name + "` is now `" + kw + " @" + name + "`",
+        msg: "`"
+          + kw
+          + " :"
+          + name
+          + "` names no label: a jump names its label with `@` — write `"
+          + kw
+          + " @"
+          + name
+          + "`",
         at: lt,
       },
     )
@@ -4906,7 +4960,9 @@ function parseBlock() {
       }
       // every other token opens a statement
       "" | "IDENT" | "LABEL" | "NUMBER" | "STRING" | "CHAR" | "TEMPLATE" | "TEMPLATE_HEAD" | "TEMPLATE_MID" | "TEMPLATE_TAIL" | "ERROR" | "IF" | "IS" | "IMPORT" | "FUNCTION" | "FOR" | "FALSE" | "CONST" | "CONTINUE" | "ELSE" | "EXPORT" | "EXTERN" | "TYPE" | "TRUE" | "RETURN" | "LET" | "WHILE" | "AWAIT" | "BREAK" | "MATCH" | "NULL" | "LPAREN" | "RPAREN" | "LBRACE" | "LBRACK" | "RBRACK" | "COMMA" | "DOT" | "COLON" | "QUESTION" | "TILDE" | "PLUS" | "MINUS" | "STAR" | "SLASH" | "PERCENT" | "CARET" | "EQUAL" | "BANG" | "GT" | "LT" | "PIPE" | "AMPERSAND" | "PLUSPLUS" | "MINUSMINUS" | "PLUSEQ" | "MINUSEQ" | "STAREQ" | "SLASHEQ" | "PERCENTEQ" | "AMPEQ" | "PIPEEQ" | "CARETEQ" | "SHLEQ" | "SHREQ" | "USHREQ" | "SHL" | "AND" | "OR" | "QUESTION_DOT" | "QUESTION_QUESTION" | "EQ" | "NE" | "GE" | "LE" | "SHR" | "USHR" | "ELLIPSIS" => {
+        const d0 = P.diags.length
         stmts.push(parseStmt())
+        expectStmtSep(d0)
       }
     }
   }
@@ -5595,6 +5651,7 @@ export function parseProgram() {
   // malformed) run: a banked `>` credit would silently close some later
   // unrelated generic.
   pendingGt = 0
+  stmtSepIdx = []
   // D1581: bracket depth is per program too. An unclosed `(` in an earlier
   // (malformed) parse would otherwise leave it raised and make every later
   // statement break newline-terminate at a leading operator.
@@ -5628,19 +5685,29 @@ export function parseProgram() {
     } else if k == "NEWLINE" || k == "SEMI" {
       advance()
     } else if kwUseAt(P.pos) {
+      const d0 = P.diags.length
       stmts.push(parseStmt())
+      expectStmtSep(d0)
     } else if k == "IMPORT" {
+      const d0 = P.diags.length
       stmts.push(parseImport())
+      expectStmtSep(d0)
     } else if k == "EXPORT" && kindAt(P.pos + 1) == "LBRACE" {
+      const d0 = P.diags.length
       skipReexport()
+      expectStmtSep(d0)
     } else if (
       k == "EXTERN"
       || (k == "EXPORT" && kindAt(P.pos + 1) == "EXTERN")
     ) {
+      const d0 = P.diags.length
       const xg = parseExtern()
       if xg >= 0 { stmts.push(xg) }
+      expectStmtSep(d0)
     } else {
+      const d0 = P.diags.length
       stmts.push(parseStmt())
+      expectStmtSep(d0)
     }
   }
   ovMintLocalSets(stmts)
