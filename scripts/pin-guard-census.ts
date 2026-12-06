@@ -6,13 +6,14 @@
 // the hook fires.
 // Kind: census
 //
-//   deno run -A scripts/pin-guard-census.ts [--control] [--seed S] [--shard k/n] [--json] ROOT...
+//   node scripts/pin-guard-census.ts [--control] [--seed S] [--shard k/n] [--json] ROOT...
 
+import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { needsModules } from "../compiler/moduleGate.ts";
 
 type Exports = Record<string, (...args: number[]) => number>;
 
-const args = [...Deno.args];
+const args = process.argv.slice(2);
 const flag = (name: string) => {
   const i = args.indexOf(name);
   if (i < 0) return undefined;
@@ -30,22 +31,22 @@ const control = flag("--control") ?? false;
 const asJson = flag("--json") ?? false;
 const seed = opt("--seed") ?? "build/vl-compiler.wasm";
 const [shardK, shardN] = (opt("--shard") ?? "0/1").split("/").map(Number);
-const stdDir = `${Deno.cwd()}/std/`;
+const stdDir = `${process.cwd()}/std/`;
 
 const walk = (p: string, out: string[]) => {
-  const st = Deno.statSync(p);
-  if (st.isFile) {
+  const st = statSync(p);
+  if (st.isFile()) {
     if (p.endsWith(".vl")) out.push(p);
     return;
   }
-  const names = [...Deno.readDirSync(p)].map((e) => e.name).sort();
+  const names = readdirSync(p).sort();
   for (const n of names) walk(`${p}/${n}`, out);
 };
 const files: string[] = [];
-for (const r of args) walk(Deno.realPathSync(r), files);
+for (const r of args) walk(realpathSync(r), files);
 const mine = files.filter((_, i) => i % shardN === shardK);
 
-const compiled = new WebAssembly.Module(Deno.readFileSync(seed));
+const compiled = new WebAssembly.Module(readFileSync(seed));
 const push = (f: (cp: number) => number, s: string) => {
   for (const ch of s) f(ch.codePointAt(0)!);
 };
@@ -56,8 +57,9 @@ const readStr = (len: number, at: (j: number) => number) => {
 };
 const readModule = (key: string): string | undefined => {
   try {
-    return Deno.readTextFileSync(
+    return readFileSync(
       key.startsWith("std:") ? `${stdDir}${key.slice(4)}.vl` : key,
+      "utf8",
     );
   } catch {
     return undefined;
@@ -69,7 +71,7 @@ const compile = (path: string, armed: boolean) => {
   const exp = new WebAssembly.Instance(compiled, {})
     .exports as unknown as Exports;
   if (armed) exp.pinGuardArm(1, control ? 1 : 0);
-  const src = Deno.readTextFileSync(path);
+  const src = readFileSync(path, "utf8");
   exp.modReset();
   if (needsModules(src)) {
     const commit = (key: string, s: string | undefined) => {
@@ -108,7 +110,7 @@ for (const f of mine) {
   for (let i = 0; i < exp.pinGuardRowCount(); i++) {
     const key = readStr(exp.pinGuardRowLen(i), (j) => exp.pinGuardRowAt(i, j));
     const r = rows.get(key) ??
-      { runs: 0, programs: 0, example: f.replace(`${Deno.cwd()}/`, "") };
+      { runs: 0, programs: 0, example: f.replace(`${process.cwd()}/`, "") };
     r.runs += exp.pinGuardRowN(i);
     r.programs += 1;
     rows.set(key, r);
