@@ -58,7 +58,7 @@ opt-out is an exact-string match, so a misspelled flag still validates.
 A wasm trap looks the same whichever module raised it, so a crash inside the compiler could
 look like your own out-of-range index. Exit `70` and a banner say which it is:
 
-```
+```text
 vl: the compiler itself trapped while compiling decode.vl. This is a bug in vl, not in your program.
     please report it with this file and the output below (vl 0.1.0, seed 1832652 bytes)
 ```
