@@ -114,10 +114,11 @@
   message has; the request's size rides in the reason.
 - The remedy names the flag that moves the limit: `--max-memory`, or `--shared-memory=<pages>`
   for a shared memory, whose max that flag declares, or `--heap-limit` unless the limit is
-  already the highest `vl build` accepts. The memory's size is reported, not its max: a module has
+  already the highest `vl build` accepts (`HEAP_LIMIT_MAX`, the twin of `compiler/cli_args.vl`'s
+  `HEAP_LIMIT_DEFAULT`, which std cannot import: move both together). The memory's size is reported, not its max: a module has
   no intrinsic that reads the declared maximum.
 - Cost: the message's `\{}` holes link `std:fmt`'s `toString`, so a module that calls `Buffer` and
-  formats nothing else grows by about 1.7 KB at `-O` (160 to 1871 bytes for the issue's repro).
+  formats nothing else grows by about 1.7 KB at `-O` (160 to 1890 bytes for the issue's repro).
   The values are kept because the failure this explains is a long-running module that leaks scratch
   across calls, where the bytes in use are the clue and appear nowhere in the program or its build
   flags. The two cheaper spellings that keep them were declined: a private decimal renderer

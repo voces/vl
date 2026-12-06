@@ -242,7 +242,10 @@ print(2)
 
 <a id="d6-1"></a>**D6.1** A trap ends the program at the operation that cannot complete. It cannot be
 caught. Output printed before the trap is kept, `vl run` exits 1, and it writes to stderr
-the engine's reason, the VL source frames from innermost out, and a note in words.
+the engine's reason, the VL source frames from innermost out, and a note in words. A trap a
+check raises on purpose (`as!`, `__trap__(msg)`, or a std function's checked precondition) first
+prints its reason, as `print` does: `vl run` shows it on stdout, and a host sees it only through
+the print imports it provides.
 
 ```vl
 function f(a: i32, b: i32): i32 { return a / b }
@@ -266,6 +269,7 @@ failure with a reason returns a union of the result and the error. A trap is for
 | `as!` on a value that does not fit | [expressions.md §E8](expressions.md#e8) |
 | a read of a module binding before its initializer ran (today; **[planned]** a check error once the init-order check lands) | [statements.md §S3.2](statements.md#s3-2) |
 | `__trap__(msg)`, or a call that returns `never` | [statements.md §S8.2](statements.md#s8-2) |
+| a std function's checked precondition, such as `Buffer(n)` past the memory or `storeBytes` past a buffer's end | [std.md §STD2.4](std.md#std2-4), [std.md §STD3.3](std.md#std3-3) |
 
 <a id="d6-3"></a>**D6.3** Float division by zero does not trap. It gives the IEEE result ([expressions.md
 §E2.4](expressions.md#e2-4)). A float `/` or `%` whose divisor is a zero literal (`0.0`, `-0.0`, a parenthesised
