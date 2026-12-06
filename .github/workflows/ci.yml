@@ -1,10 +1,12 @@
 name: CI
 
 on:
-  # A push run is master's alone: the merge queue's `vl-queue/**` pushes retired with it (O2).
-  push:
-    branches: [master]
   pull_request:
+  # Master is graded about hourly, not per push: master-grade.yml dispatches this workflow with
+  # `grade` (titled `CI master grade`) on master's then-current sha, never cancelled, skipped when
+  # that sha already has a green run; ci-bisect.yml names the culprit of a red grade. master-fast.yml
+  # proves every push with the cheap rows (coordinator ruling, 2026-12-05: 26 of 44 push runs were
+  # cancelled waiting, so the batch was already there).
   # Nightly: a full run, `ci-cost` included, on a tree nobody pushed.
   schedule:
     - cron: "17 3 * * *"
@@ -39,9 +41,15 @@ on:
         description: the red master push this run bisects (set by ci-bisect.yml)
         required: false
         default: ""
+      grade:
+        description: the master grade (set by master-grade.yml)
+        type: boolean
+        required: false
+        default: false
 
-# A bisect run's title names its commit and its red push; ci-bisect.yml reads it back.
-run-name: ${{ inputs.sha && format('CI bisect {0} for {1}', inputs.sha, inputs.bisect) || '' }}
+# A bisect run's title names its commit and its red push; ci-bisect.yml reads it back. An hourly
+# master grade is titled `CI master grade`, which publish-seed.yml reads.
+run-name: ${{ inputs.sha && format('CI bisect {0} for {1}', inputs.sha, inputs.bisect) || inputs.grade && 'CI master grade' || '' }}
 
 # Compile the seed for a FIXED x86 feature level, not the runner's CPU: a `.cwasm` sidecar's
 # tag then names the level, so one cached on any runner loads on every other instead of each
@@ -54,14 +62,13 @@ env:
   VL_IR_STRICT: "1"
 
 # A new push to a pull request cancels that PR's older run, which only proves a superseded head.
-# Master pushes share one group that never cancels: at most one master run runs and one waits,
-# and a newer push replaces the waiting one, so a run covers every merge since the last and the
-# revert-on-red backstop bisects within that batch (coordinator ruling, 2026-11-25, after a full
-# run per merge left 60 runs queued). Nightly and manual runs get a group of their own (the run
-# id), never cancelled or displaced. A cancelled previous head reads `cancelled` to
-# scripts/ci-verdict.sh, so the new run takes `full`, never `inherit`.
+# The hourly master grades share one group that never cancels: one grades and the next waits, so
+# a run covers every merge since the last green one and the revert-on-red backstop bisects within
+# that batch. Nightly and manual runs get a group of their own (the run id), never cancelled or
+# displaced. A cancelled previous head reads `cancelled` to scripts/ci-verdict.sh, so the new run
+# takes `full`, never `inherit`.
 concurrency:
-  group: ci-${{ inputs.fast && format('fast-{0}', github.run_id) || github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && github.ref == 'refs/heads/master') && 'master' || format('run-{0}', github.run_id) }}
+  group: ci-${{ inputs.fast && format('fast-{0}', github.run_id) || github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || inputs.grade && 'master' || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -111,11 +118,11 @@ jobs:
 
       # Every *.md is read by one of these (vl_doc_script_paths walks them all), so a
       # docs-only change is not unchecked; none of them needs the seed.
-      # The list's tests/node/ files run under node --test, which strips types from Node 22.18.
+      # The list's tests/node/ files run under node --test, which strips types (Node 24).
       - uses: actions/setup-node@v5
         if: steps.docs_check.outputs.docs_only == 'true'
         with:
-          node-version: 22
+          node-version: 24
       # The list's `*.test.vl` files need the native host and a seed: the published ones
       # (`seed-latest`, scripts/fetch-host.sh and fetch-seed.sh) download in seconds, and a
       # docs-only change moves neither the compiler nor the host.
@@ -127,8 +134,11 @@ jobs:
           vl=$(grep -v '^#' .github/docs-checks.txt | grep '\.test\.vl$' || true)
           if [ -n "$vl" ]; then
             scripts/fetch-host.sh && scripts/fetch-seed.sh
+            # The suites' own contract (scripts/vl-test.sh): VL_BIN, VL_COMPILER_WASM, VL_TEST_TMP.
+            export VL_BIN="$PWD/scripts/vl-host/target/release/vl" VL_COMPILER_WASM="$PWD/build/vl-compiler.wasm"
+            VL_TEST_TMP="$(mktemp -d)/scratch"; mkdir -p "$VL_TEST_TMP"; export VL_TEST_TMP
             # shellcheck disable=SC2086  # one argument per file
-            VL_STD="$PWD/std" scripts/vl-host/target/release/vl test $vl --compiler build/vl-compiler.wasm
+            VL_STD="$PWD/std" "$VL_BIN" test $vl --compiler "$VL_COMPILER_WASM"
           fi
         env:
           GH_TOKEN: ${{ github.token }}
@@ -138,7 +148,7 @@ jobs:
       - uses: actions/setup-node@v5
         if: steps.verdict.outputs.heavy == 'true'
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
 
       # Deno's module cache — keyed on the lockfile so it's reused until a
@@ -245,6 +255,8 @@ jobs:
     outputs:
       heavy: ${{ steps.verdict.outputs.heavy }}
       tree: ${{ steps.verdict.outputs.tree }}
+      # The commit a master run measures from (the last green master grade), for the ratchets.
+      base: ${{ steps.docs_check.outputs.base }}
       seed_key: ${{ steps.keys.outputs.seed }}
       bin_key: ${{ steps.keys.outputs.bin }}
       rustc: ${{ steps.keys.outputs.rustc }}
@@ -466,7 +478,7 @@ jobs:
       # publish its full path, never the proof.
       - name: Pack the proven seed for publish-seed
         id: packpub
-        if: steps.verdict.outputs.heavy == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/master' && inputs.fast != true
+        if: steps.verdict.outputs.heavy == 'true' && inputs.grade
         run: ./scripts/ci-published-seed.sh pack
 
       - name: Upload the proven seed for publish-seed
@@ -619,10 +631,10 @@ jobs:
       # github.com release downloads 504 intermittently; npm carries the same pinned build.
       - if: steps.setup-deno-3.outcome == 'failure'
         run: npm i -g deno@$(tr -d ' \r\nv' < .dvmrc) && deno --version
-      # The oracle (scripts/oracle/) runs under Node, which strips types from 22.18.
+      # The oracle (scripts/oracle/) runs under Node, which strips types (Node 24).
       - uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: 24
 
       - name: Cache Deno modules
         uses: actions/cache@v5
@@ -777,14 +789,14 @@ jobs:
       # The architecture RATCHETS (review P2) and the phase-state census (L5): counts of code the
       # lanes retire, against the same counts at the base; a rise fails unless an entry the change
       # adds under scripts/ratchet-ledger.d/ names it. A pull request's base is its merge-base with
-      # its own base branch (a stacked PR's parent); a push grades its own first parent, so a rise
-      # two merged PRs make together reds the commit that made it.
+      # its own base branch (a stacked PR's parent); the hourly master grade grades the batch since
+      # the last green master run, and ci-bisect.yml names the commit that made a rise.
       - name: Architecture ratchets
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
           RATCHET_BASE_REF: ${{ github.base_ref || 'master' }}
         run: |
-          if [ "${{ github.event_name }}" != pull_request ]; then export RATCHET_BASE=HEAD^1; fi
+          if [ "${{ github.event_name }}" != pull_request ]; then export RATCHET_BASE="${{ needs.seed.outputs.base || 'HEAD^1' }}"; fi
           scripts/arch-ratchets-check.sh --compiler build/vl-compiler.wasm
 
       # No Python: a tracked .py file or a python invocation in a script fails.
@@ -1055,7 +1067,7 @@ jobs:
 
       - uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
 
       - name: Cache Deno modules
@@ -1163,7 +1175,7 @@ jobs:
             tests/vl_closure_lift_shape_test.ts
 
       # The JS-side tests (`tests/node/`), which run under `node --test` (deno-deprecation.md J2).
-      # They are seed-backed, and this job has the binary, the seed and Node 22 together.
+      # They are seed-backed, and this job has the binary, the seed and Node 24 together.
       - name: JS-side tests (node --test)
         run: npm run test:node
         env:
@@ -1316,7 +1328,7 @@ jobs:
           SELF_COMPILE_BASE_TRUST_CACHE: "1"
 
       - name: Save this commit's L2 readings for the pull requests based on it
-        if: env.RUN == 'true' && (matrix.part == '2') && github.event_name == 'push' && github.ref == 'refs/heads/master'
+        if: env.RUN == 'true' && (matrix.part == '2') && inputs.grade
         uses: actions/cache/save@v5
         with:
           path: ~/.cache/vl/base-fuel-seed
@@ -1407,7 +1419,7 @@ jobs:
       - uses: actions/setup-node@v5
         if: env.RUN == 'true'
         with:
-          node-version: 22
+          node-version: 24
 
       - uses: oven-sh/setup-bun@v2
         if: env.RUN == 'true'
@@ -1585,14 +1597,15 @@ jobs:
           modes: inherit tree
 
       # The distribution mechanism is the host's (build.rs staging, the embedded fallback), so a
-      # pull request or push that touches none of scripts/vl-host/, fetch-seed.sh or this file
-      # skips the build and stays green; the nightly and manual runs always build it.
+      # pull request or hourly master grade that touches none of scripts/vl-host/, fetch-seed.sh or
+      # this file skips the build and stays green; the nightly and manual runs always build it.
       - name: Does this change reach the distribution build
         id: host
         run: |
-          case "${{ github.event_name }}" in
+          ev="${{ github.event_name }}"; [ "${{ inputs.grade }}" = true ] && ev=grade
+          case "$ev" in
             pull_request) range="${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" ;;
-            push) range="${{ steps.docs_check.outputs.base }}..${{ github.event.after }}"
+            grade) range="${{ steps.docs_check.outputs.base }}..HEAD"
               git cat-file -e "${{ steps.docs_check.outputs.base }}^{commit}" 2>/dev/null || range="HEAD~1..HEAD" ;;
             *) echo "run=true" >> "$GITHUB_OUTPUT"; exit 0 ;;
           esac
@@ -1601,15 +1614,16 @@ jobs:
           else echo "run=false" >> "$GITHUB_OUTPUT"; echo "distribution build: no host change"; fi
 
       # The release link's glibc floor (#11491): build-binary.sh links the linux-gnu binaries with
-      # `cargo zigbuild` against glibc 2.17. A pull request or push reaches it only through the
-      # build script, release.yml or the host's manifest and lock; the nightly and a manual run
+      # `cargo zigbuild` against glibc 2.17. A pull request or master grade reaches it only through
+      # the build script, release.yml or the host's manifest and lock; the nightly and a manual run
       # always build it.
       - name: Does this change reach the release link
         id: floor
         run: |
-          case "${{ github.event_name }}" in
+          ev="${{ github.event_name }}"; [ "${{ inputs.grade }}" = true ] && ev=grade
+          case "$ev" in
             pull_request) range="${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" ;;
-            push) range="${{ steps.docs_check.outputs.base }}..${{ github.event.after }}"
+            grade) range="${{ steps.docs_check.outputs.base }}..HEAD"
               git cat-file -e "${{ steps.docs_check.outputs.base }}^{commit}" 2>/dev/null || range="HEAD~1..HEAD" ;;
             *) echo "run=true" >> "$GITHUB_OUTPUT"; exit 0 ;;
           esac

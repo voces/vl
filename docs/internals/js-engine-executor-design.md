@@ -58,7 +58,7 @@ The shim ships inside the `vl` binary, as the seed does, and is written to the c
 | `__env_get__` | `std::env::var` | `process.env` | Deno needs `--allow-env` |
 | `__fs_read__`, `__fs_write__`, `__fs_list__`, `__fs_stat__`, `__fs_size__`, `__fs_read_range__`, `__fs_write_at__`, `__fs_errno__` | `std::fs` | `node:fs` sync calls; `errno` from the thrown error's `code` mapped to the host's numbers | Deno needs `--allow-read`/`--allow-write`; the `u8[]` arguments and results |
 | `__fs_read_into__`, `__fs_write_from__` (the `memory` rows) | `std::fs` into the module's memory | `node:fs` `readSync`/`writeSync` into `new Uint8Array(memory.buffer, addr, len)` | none: memory is a JS-visible buffer |
-| `__proc_run__`, `__proc_out__`, `__proc_err__` | `std::process::Command` | `node:child_process` `spawnSync`, the NUL-separated block split as the host splits it | Deno needs `--allow-run`; the `u8[]` arguments and results |
+| `__proc_spawn__`, `__proc_out__`, `__proc_err__` | `std::process::Command` | `node:child_process` `spawnSync`, the NUL-separated block split as the host splits it | Deno needs `--allow-run`; the `u8[]` arguments and results |
 | `__proc_exit__` | `std::process::exit` | `process.exit(code)` after flushing | none |
 | `--extern` globals | written into the module's globals | the same, by `WebAssembly.Global` before instantiation | none for scalar globals |
 
@@ -104,7 +104,7 @@ copy through the module's memory, which the two memory rows already use. Not bef
 `vl run` on wasmtime grants the program the whole floor. On Deno the host passes the permissions the
 floor's rows need, derived from the module's imports: `--allow-read` for any `__fs_read*`,
 `__fs_list__`, `__fs_stat__` or `__fs_size__`; `--allow-write` for any `__fs_write*`;
-`--allow-env` for `__env_get__`; `--allow-run` for `__proc_run__`. A module that imports none of them
+`--allow-env` for `__env_get__`; `--allow-run` for `__proc_spawn__`. A module that imports none of them
 runs with no permission at all. `$VL_DENO_FLAGS` replaces the derived set for a user who wants less.
 If Deno then refuses a call, the shim does not stub it. It exits 1 naming the row and the
 permission: `vl run --engine=deno: \`__proc_run__\` needs --allow-run, which $VL_DENO_FLAGS

@@ -661,10 +661,11 @@ let expDeclCol: i32[] = []
 // for the "redundant export keyword" hint (an export imported by no other module).
 let expKwLine: i32[] = []
 let expKwCol: i32[] = []
-// The modules each name is exported from, by `expName` row and by `reExpPublic` row: an index
-// over the two tables' rows `[0, *Read)`, extended on each read and dropped by `modReset`.
+// The modules each name is exported from by `expName` row, and each public name's `reExp*` rows,
+// ascending: indexes over the two tables' rows `[0, *Read)`, extended on each read and dropped by
+// `modReset`.
 let expOwnBy: {[string]: i32[]} = Map()
-let expReBy: {[string]: i32[]} = Map()
+let expReRowsBy: {[string]: i32[]} = Map()
 let expOwnRead = 0
 let expReRead = 0
 // Resolved keys imported by committed modules that are neither committed nor
@@ -3759,7 +3760,7 @@ export function modReset(): i32 {
   reExpName = []
   reExpTarget = []
   expOwnBy = Map()
-  expReBy = Map()
+  expReRowsBy = Map()
   expOwnRead = 0
   expReRead = 0
   modPending = []
@@ -4836,7 +4837,11 @@ function modExportListNoFromMsg(m: i32, name: string, pub: string): string {
 function modExportsHas(m: i32, name: string): boolean {
   // A re-export publishes its PUBLIC name (`reExpPublic` — the `as` alias, else the
   // source name), so `export { a as b } from "dep"` surfaces `b` and NOT `a`.
-  return modDeclExports(m, name) || i32ListHas(expReByNow()[name] ?? [], m)
+  if modDeclExports(m, name) { return true }
+  for r in expReRowsOf(name) {
+    if reExpMod[r] == m { return true }
+  }
+  return false
 }
 // Whether module `m` declares `name` with the `export` keyword (an `expName` row).
 function modDeclExports(m: i32, name: string) {
@@ -4846,13 +4851,13 @@ function modDeclExports(m: i32, name: string) {
   }
   return i32ListHas(expOwnBy[name] ?? [], m)
 }
-// `expReBy` brought up to every `reExpPublic` row.
-function expReByNow(): {[string]: i32[]} {
+// The `reExp*` rows publishing `name`, ascending, with `expReRowsBy` brought up to every row.
+function expReRowsOf(name: string): i32[] {
   while expReRead < reExpMod.length {
-    strMapListPush(expReBy, reExpPublic[expReRead], reExpMod[expReRead])
+    strMapListPush(expReRowsBy, reExpPublic[expReRead], expReRead)
     expReRead = expReRead + 1
   }
-  return expReBy
+  return expReRowsBy[name] ?? []
 }
 // The merged (mangled) name of the declaration that module `m`'s public `name`
 // ultimately denotes. When `m` re-exports rather than declares it, follows the
@@ -5017,9 +5022,11 @@ function modExportOrigin(m: i32, name: string): ModOrigin {
   while hops < MOD_DEPTH_MAX {
     let nextMod = -1
     let nextName = ""
-    let r = 0
-    while r < reExpMod.length && nextMod < 0 {
-      if reExpMod[r] == cm && reExpPublic[r] == cn {
+    const rows = expReRowsOf(cn)
+    let k = 0
+    while k < rows.length && nextMod < 0 {
+      const r = rows[k]
+      if reExpMod[r] == cm {
         let ii = 0
         while ii < impMod.length && nextMod < 0 {
           if (
@@ -5036,7 +5043,7 @@ function modExportOrigin(m: i32, name: string): ModOrigin {
           ii = ii + 1
         }
       }
-      r = r + 1
+      k = k + 1
     }
     if nextMod < 0 { return { oMod: cm, oName: cn } }
     cm = nextMod

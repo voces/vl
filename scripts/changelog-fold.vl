@@ -1,16 +1,14 @@
-// Fold every pending entry file of a set into its log, then delete the folded files.
+// Fold every pending `changelog.d/` entry into CHANGELOG.md, then delete the folded files.
 // Kind: ci
 //
-//     vl run scripts/changelog-fold.vl [-- --set decisions]  fold, rewrite the pin, delete the entries
-//     ... -- [--set decisions] --check                        parse the entries and check the pin
-//     ... -- [--set decisions] --repin                        accept the log as it stands and re-pin it
+//     vl run scripts/changelog-fold.vl              fold, rewrite the pin, delete the entries
+//     ... -- --check                                parse the entries and check the pin
+//     ... -- --repin                                accept the log as it stands and re-pin it
 //
-// Run from the checkout root. Set `changelog` (the default): `changelog.d/` into CHANGELOG.md, each
-// entry one `- ` bullet of at most `MAX_ENTRY` characters, at the head of its section. Set `decisions`:
-// `decisions.d/` into DECISIONS.md, any length, at the end of its section. An entry's first line is
-// a `## ` heading of the log, copied exactly. Entries fold in file-name order. The set's `FOLDED`
-// pins the log's size and FNV-1a hash as the fold wrote it, so a direct edit fails
-// `tests/node/meta/changelog_d.ts`; `--repin` is the orchestrator's recovery.
+// Run from the checkout root. Each entry is one `- ` bullet of at most `MAX_ENTRY` characters under
+// a `## ` heading of the log, copied exactly; it goes at the head of that section. Entries fold in
+// file-name order. `changelog.d/FOLDED` pins the log's size and FNV-1a hash as the fold wrote it,
+// so a direct edit fails `tests/node/meta/changelog_d.ts`; `--repin` is the coordinator's recovery.
 
 import { IoError, listDir, readFile, readTextFile, writeTextFile } from "std:fs"
 import { runProgram } from "std:process"
@@ -23,36 +21,10 @@ import { sortStrings } from "./lib/corpus"
 // A changelog entry is one bullet line of at most this many characters; detail goes in the PR body.
 const MAX_ENTRY = 300
 
-// A set of entries and the log they fold into. `atHead`: entries go first in their section, not last.
-type FoldSet = {
-  dir: string,
-  log: string,
-  pin: string,
-  oneBullet: boolean,
-  atHead: boolean,
-}
-
-function setNamed(name: string): FoldSet {
-  if name == "decisions" {
-    return {
-      dir: "decisions.d",
-      log: "DECISIONS.md",
-      pin: "decisions.d/FOLDED",
-      oneBullet: false,
-      atHead: false,
-    }
-  }
-  if name != "changelog" {
-    die("changelog-fold: no set `\{name}` (changelog, decisions)", 2)
-  }
-  return {
-    dir: "changelog.d",
-    log: "CHANGELOG.md",
-    pin: "changelog.d/FOLDED",
-    oneBullet: true,
-    atHead: true,
-  }
-}
+// The entry directory, the log it folds into, and the pin file.
+const DIR = "changelog.d"
+const LOG = "CHANGELOG.md"
+const PIN = "changelog.d/FOLDED"
 
 // One parsed entry file: the section heading it names and its text, blank edges trimmed.
 type Entry = { path: string, heading: string, body: string[] }
@@ -78,28 +50,28 @@ function pinOf(path: string): string {
   return "bytes \{toString(b.length)} fnv1a32 \{toString(h)}"
 }
 
-// The entry files, in name order: every `*.md` under the set's directory but its README.
-function entryPaths(fs: FoldSet): string[] {
-  const names = listDir(fs.dir)
+// The entry files, in name order: every `*.md` under `changelog.d/` but its README.
+function entryPaths(): string[] {
+  const names = listDir(DIR)
   if names is IoError {
-    die("changelog-fold: cannot list \{fs.dir} (\{names.msg})", 1)
+    die("changelog-fold: cannot list \{DIR} (\{names.msg})", 1)
     return []
   }
   const out: string[] = []
   for n in sortStrings(names) {
-    if endsWith(n, ".md") && n != "README.md" { out.push("\{fs.dir}/\{n}") }
+    if endsWith(n, ".md") && n != "README.md" { out.push("\{DIR}/\{n}") }
   }
   return out
 }
 
 // `path` parsed against the section headings `heads`; dies naming the file on a bad entry.
-function parseEntry(fs: FoldSet, path: string, heads: string[]): Entry {
+function parseEntry(path: string, heads: string[]): Entry {
   const lines = splitLines(readText(path))
   let i = 0
   while i < lines.length && stripWs(lines[i]) == "" { i = i + 1 }
   if i >= lines.length || !startsWith(lines[i], "## ") {
     die(
-      "changelog-fold: \{path}: the first line must be a \{fs.log} `## ` section heading",
+      "changelog-fold: \{path}: the first line must be a \{LOG} `## ` section heading",
       1,
     )
   }
@@ -109,10 +81,7 @@ function parseEntry(fs: FoldSet, path: string, heads: string[]): Entry {
     if h == heading { known = true }
   }
   if !known {
-    die(
-      "changelog-fold: \{path}: no \{fs.log} section is headed `\{heading}`",
-      1,
-    )
+    die("changelog-fold: \{path}: no \{LOG} section is headed `\{heading}`", 1)
   }
   let lo = i + 1
   let hi = lines.length
@@ -121,7 +90,6 @@ function parseEntry(fs: FoldSet, path: string, heads: string[]): Entry {
   if lo >= hi {
     die("changelog-fold: \{path}: the entry has no text under its heading", 1)
   }
-  if !fs.oneBullet { return { path, heading, body: lines.slice(lo, hi) } }
   if !startsWith(lines[lo], "- ") {
     die(
       "changelog-fold: \{path}: the text under the heading must start with a `- ` bullet",
@@ -144,27 +112,6 @@ function parseEntry(fs: FoldSet, path: string, heads: string[]): Entry {
   return { path, heading, body: lines.slice(lo, hi) }
 }
 
-// Appends the entries headed `heading` to `res`, each after a blank line, keeping the blank lines
-// that ended the section after them.
-function flushTail(res: string[], entries: Entry[], heading: string) {
-  if heading == "" { return }
-  let blanks = 0
-  while res.length > 0 && stripWs(res[res.length - 1]) == "" {
-    res.pop()
-    blanks = blanks + 1
-  }
-  for e in entries {
-    if e.heading == heading {
-      res.push("")
-      for b in e.body { res.push(b) }
-    }
-  }
-  while blanks > 0 {
-    res.push("")
-    blanks = blanks - 1
-  }
-}
-
 function main() {
   const args = programArgs()
   if args is Utf8Error {
@@ -173,7 +120,6 @@ function main() {
   }
   let check = false
   let repin = false
-  let setName = "changelog"
   let i = 0
   while i < args.length {
     const a = args[i]
@@ -181,20 +127,13 @@ function main() {
       check = true
     } else if a == "--repin" {
       repin = true
-    } else if a == "--set" && i + 1 < args.length {
-      setName = args[i + 1]
-      i = i + 1
     } else {
-      die(
-        "usage: vl run scripts/changelog-fold.vl [-- [--set changelog|decisions] [--check | --repin]]",
-        2,
-      )
+      die("usage: vl run scripts/changelog-fold.vl [-- --check | --repin]", 2)
     }
     i = i + 1
   }
-  const fs = setNamed(setName)
-  const logPath = fs.log
-  const pinPath = fs.pin
+  const logPath = LOG
+  const pinPath = PIN
   if repin {
     const w = writeTextFile(pinPath, pinOf(logPath) + "\n")
     if w is IoError {
@@ -209,12 +148,12 @@ function main() {
     if startsWith(l, "## ") { heads.push(l) }
   }
   const entries: Entry[] = []
-  for p in entryPaths(fs) { entries.push(parseEntry(fs, p, heads)) }
+  for p in entryPaths() { entries.push(parseEntry(p, heads)) }
   const want = stripWs(readText(pinPath))
   const got = pinOf(logPath)
   if want != got {
     die(
-      "changelog-fold: \{logPath} was edited outside the fold (pin `\{want}`, file `\{got}`): restore it from master and put the entry in \{fs.dir}/<branch>.md",
+      "changelog-fold: \{logPath} was edited outside the fold (pin `\{want}`, file `\{got}`): restore it from master and put the entry in \{DIR}/<branch>.md",
       1,
     )
   }
@@ -224,32 +163,25 @@ function main() {
     )
     return
   }
-  // Each section's entries go after its heading and the blank line under it (`atHead`), or
-  // after its last non-blank line, before the next `## ` heading.
+  // Each section's entries go after its heading and the blank line under it.
   const res: string[] = []
-  let cur = ""
   let k = 0
   while k < log.length {
     const l = log[k]
-    if !fs.atHead && startsWith(l, "## ") { flushTail(res, entries, cur) }
     res.push(l)
     if startsWith(l, "## ") {
-      cur = l
-      if fs.atHead {
-        if k + 1 < log.length && stripWs(log[k + 1]) == "" {
-          res.push(log[k + 1])
-          k = k + 1
-        }
-        for e in entries {
-          if e.heading == l {
-            for b in e.body { res.push(b) }
-          }
+      if k + 1 < log.length && stripWs(log[k + 1]) == "" {
+        res.push(log[k + 1])
+        k = k + 1
+      }
+      for e in entries {
+        if e.heading == l {
+          for b in e.body { res.push(b) }
         }
       }
     }
     k = k + 1
   }
-  if !fs.atHead { flushTail(res, entries, cur) }
   const w = writeTextFile(logPath, join(res, "\n") + "\n")
   if w is IoError {
     die("changelog-fold: cannot write \{logPath} (\{w.msg})", 1)
@@ -267,11 +199,6 @@ function main() {
   print(
     "changelog-fold: folded \{toString(entries.length)} entries into \{logPath}",
   )
-  if setName == "decisions" {
-    print(
-      "changelog-fold: now run `node scripts/spec-links.ts`: a folded heading may be one the spec cites",
-    )
-  }
 }
 
 main()

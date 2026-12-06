@@ -49,9 +49,32 @@ env:
   PUBLISH_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
 
 jobs:
+  # A green hourly master grade (`CI master grade`) only: a nightly or bisect dispatch run on master
+  # proves nothing new. A grade that found its sha already green (nothing to grade) published that
+  # sha before, which seed-latest's fingerprint names.
+  fresh:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.display_title == 'CI master grade' && github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      go: ${{ steps.fp.outputs.go }}
+    steps:
+      - id: fp
+        run: |
+          have=$(gh release download seed-latest -R "$REPO" -p seed-fingerprint.txt -O - 2>/dev/null | sed -n 's/^commit: *//p')
+          if [ "$EVENT" != workflow_dispatch ] && [ "$have" = "$PUBLISH_SHA" ]; then
+            echo "seed-latest already publishes $PUBLISH_SHA"; echo "go=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "seed-latest publishes ${have:-nothing}; publishing $PUBLISH_SHA"; echo "go=true" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+
   publish-seed:
-    # A master push's green run only: a nightly or bisect dispatch run on master proves nothing new.
-    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success')
+    needs: fresh
+    if: needs.fresh.outputs.go == 'true'
     # One publish at a time, and of the ones waiting only the newest: GitHub cancels a pending job
     # when a newer one joins the group. On the job, not the workflow: every CI completion (a
     # superseded, red or bisect run too) starts this workflow, and at workflow level such a run,
@@ -247,7 +270,7 @@ jobs:
       # optimize-seed.sh's fallback wasm-opt when the native binaryen fetch fails.
       - uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
 
       - name: Install node deps

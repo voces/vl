@@ -1,0 +1,489 @@
+// Scanners the spec harness shares: the ```vl fences of a markdown file, the claims an example makes
+// in its `//` comments, and `fmt` diagnostics. Byte-level over UTF-8, no regex (VL has none).
+// Import with a relative path, e.g. `from "../../scripts/lib/spec_scan"`.
+// Kind: lib
+// Siblings: scripts/lib/common.vl and corpus.vl read Python-compatible text and corpus files; this reads
+// markdown fences and the claims in an example's comments, a different input with no shared code.
+
+import { toString } from "std:fmt"
+import {
+  endsWith,
+  indexOfFrom,
+  join,
+  split,
+  startsWith,
+  startsWithAt,
+  toLowerAscii,
+  trim,
+} from "std:str"
+
+// One ```vl or ```vl layout fence: its text, and the 1-based line its first code line sits on.
+export type Fence = { layout: boolean, body: string, line: i32 }
+
+// One graded example: a file name and its text, per file of a multi-file example.
+export type ExFile = { name: string, body: string }
+
+export type Example = {
+  where: string,
+  files: ExFile[],
+  prints: string[],
+  refused: string[],
+  warns: string[],
+  traps: boolean,
+  diverges: boolean,
+  layout: boolean,
+}
+
+export function isWs(b: i32): boolean { return b == 32 || (b >= 9 && b <= 13) }
+
+export function isWord(b: i32): boolean {
+  return (b >= 48 && b <= 57)
+    || (b >= 65 && b <= 90)
+    || (b >= 97 && b <= 122)
+    || b == 95
+}
+
+function skipWs(s: string, from: i32): i32 {
+  let i = from
+  while i < s.length && isWs(s[i]) { i = i + 1 }
+  return i
+}
+
+// The fences of `text` whose opener is ```vl or ```vl layout, in order. A fence ends at the next
+// ``` anywhere after its opener; an opener with no closer ends the scan.
+export function fences(text: string): Fence[] {
+  const out: Fence[] = []
+  let pos = 0
+  let counted = 0
+  let newlines = 0
+  while true {
+    const p = indexOfFrom(text, "```vl", pos)
+    if p < 0 { break }
+    let bodyAt = -1
+    let layout = false
+    if startsWithAt(text, "```vl\n", p) {
+      bodyAt = p + 6
+    } else if startsWithAt(text, "```vl layout\n", p) {
+      bodyAt = p + 13
+      layout = true
+    }
+    if bodyAt < 0 {
+      pos = p + 1
+      continue
+    }
+    const end = indexOfFrom(text, "```", bodyAt)
+    if end < 0 { break }
+    while counted < p {
+      if text[counted] == 10 { newlines = newlines + 1 }
+      counted = counted + 1
+    }
+    out.push(
+      { layout: layout, body: text.slice(bodyAt, end), line: newlines + 2 },
+    )
+    pos = end + 3
+  }
+  return out
+}
+
+// What follows the first `//`, optional whitespace, `word` (then `:` when `colon` is 1 required or
+// 2 optional) on `line`, with at least one whitespace after when `needWs`; null when none does.
+function after(
+  line: string,
+  word: string,
+  colon: i32,
+  needWs: boolean,
+): string | null {
+  let at = indexOfFrom(line, "//", 0)
+  while at >= 0 {
+    let j = skipWs(line, at + 2)
+    if startsWithAt(line, word, j) {
+      j = j + word.length
+      let ok = true
+      if colon > 0 {
+        if j < line.length && line[j] == 58 { j = j + 1 }
+        else if colon == 1 { ok = false }
+      }
+      if ok && needWs && !(j < line.length && isWs(line[j])) { ok = false }
+      if ok { return line.slice(j, line.length) }
+    }
+    at = indexOfFrom(line, "//", at + 1)
+  }
+  return null
+}
+
+// Whether `line` has a `//` and, later, the word `traps` on word boundaries.
+function trapsIn(line: string): boolean {
+  const at = indexOfFrom(line, "//", 0)
+  if at < 0 { return false }
+  let k = indexOfFrom(line, "traps", at + 2)
+  while k >= 0 {
+    const before = k == 0 || !isWord(line[k - 1])
+    const e = k + 5
+    const afterOk = e >= line.length || !isWord(line[e])
+    if before && afterOk { return true }
+    k = indexOfFrom(line, "traps", k + 1)
+  }
+  return false
+}
+
+function divergesIn(line: string): boolean {
+  const i = skipWs(line, 0)
+  if !startsWithAt(line, "//", i) { return false }
+  return startsWithAt(line, "diverges:", skipWs(line, i + 2))
+}
+
+// Splits at ", " and at ", then " (the spec writes both for one-per-line output).
+function splitCommas(s: string): string[] {
+  const out: string[] = []
+  let start = 0
+  let i = 0
+  while i < s.length {
+    if s[i] == 44 && i + 1 < s.length && s[i + 1] == 32 {
+      out.push(s.slice(start, i))
+      i = i + 2
+      if startsWithAt(s, "then ", i) { i = i + 5 }
+      start = i
+    } else {
+      i = i + 1
+    }
+  }
+  out.push(s.slice(start, s.length))
+  return out
+}
+
+const ONE_PER_LINE = " (one per line)"
+
+// The lines a `// prints` comment claims.
+function printsOf(rest: string): string[] {
+  const v = trim(rest)
+  if endsWith(v, ONE_PER_LINE) {
+    return splitCommas(v.slice(0, v.length - ONE_PER_LINE.length))
+  }
+  const out: string[] = []
+  for piece in split(v, ", then ") {
+    for l in split(piece, "\n") { out.push(l) }
+  }
+  return out
+}
+
+// The examples of one markdown file named `file` (its text `text`) that say what they do: a
+// `// prints`, a `// refused` or a `// traps`. A `// file: <path>` line starts a file of a
+// multi-file example (the last is the entry).
+export function examples(file: string, text: string): Example[] {
+  const out: Example[] = []
+  for f in fences(text) {
+    const prints: string[] = []
+    const refused: string[] = []
+    const warns: string[] = []
+    let traps = false
+    let diverges = false
+    for l in split(f.body, "\n") {
+      const p = after(l, "prints", 0, true)
+      if p is string {
+        for x in printsOf(p) { prints.push(x) }
+      }
+      const r = after(l, "refused", 2, false)
+      if r is string { refused.push(trim(r)) }
+      const w = after(l, "warns", 1, false)
+      if w is string { warns.push(trim(w)) }
+      if trapsIn(l) { traps = true }
+      if divergesIn(l) { diverges = true }
+    }
+    if prints.length == 0 && refused.length == 0 && !traps { continue }
+    const files = splitFiles(f.body)
+    if files.length == 0 {
+      const stem = file.slice(0, file.length - 3)
+      files.push({ name: stem + "_" + toString(f.line) + ".vl", body: f.body })
+    }
+    out.push(
+      {
+        where: file + ":" + toString(f.line),
+        files: files,
+        prints: prints,
+        refused: refused,
+        warns: warns,
+        traps: traps,
+        diverges: diverges,
+        layout: f.layout,
+      },
+    )
+  }
+  return out
+}
+
+// The `// file: <name>` sections of `src`; empty when it has none. A marker is a whole line, its
+// name a run of non-space characters.
+function splitFiles(src: string): ExFile[] {
+  const out: ExFile[] = []
+  const marker = "// file: "
+  let name = ""
+  let bodyStart = 0
+  let lineStart = 0
+  while lineStart <= src.length {
+    let nl = indexOfFrom(src, "\n", lineStart)
+    const last = nl < 0
+    if last { nl = src.length }
+    if startsWithAt(src, marker, lineStart) && !last {
+      const n = src.slice(lineStart + marker.length, nl)
+      if (
+        n.length > 0
+        && indexOfFrom(n, " ", 0) < 0
+        && indexOfFrom(n, "\t", 0) < 0
+      ) {
+        if name != "" {
+          out.push({ name: name, body: src.slice(bodyStart, lineStart) })
+        }
+        name = n
+        bodyStart = nl + 1
+      }
+    }
+    if last { break }
+    lineStart = nl + 1
+  }
+  if name != "" {
+    out.push({ name: name, body: src.slice(bodyStart, src.length) })
+  }
+  return out
+}
+
+// Whether `got` holds each `…`-separated piece of `want`, in order (a trailing `.` of `want` is
+// ignored).
+export function says(want: string, got: string): boolean {
+  let w = want
+  if endsWith(w, ".") { w = w.slice(0, w.length - 1) }
+  let at = 0
+  for raw in split(w, "…") {
+    const piece = trim(raw)
+    if piece.length == 0 { continue }
+    const k = indexOfFrom(got, piece, at)
+    if k < 0 { return false }
+    at = k + piece.length
+  }
+  return true
+}
+
+// The paths `vl fmt` reported it could not parse: `fmt: <path>.vl: parse error` lines of `text`.
+export function fmtParseErrors(text: string): string[] {
+  const out: string[] = []
+  for l in split(text, "\n") {
+    const at = indexOfFrom(l, "fmt: ", 0)
+    if at < 0 { continue }
+    const rest = l.slice(at + 5, l.length)
+    const e = indexOfFrom(rest, ".vl: parse error", 0)
+    if e >= 0 { out.push(rest.slice(0, e + 3)) }
+  }
+  return out
+}
+
+// ── links, anchors and heading slugs (shared with scripts/spec-links.vl, scripts/md-links.vl) ─────
+
+export function isUpper(b: i32): boolean { return b >= 65 && b <= 90 }
+
+export function isDigit(b: i32): boolean { return b >= 48 && b <= 57 }
+
+export function isLower(b: i32): boolean { return b >= 97 && b <= 122 }
+
+// The length of an `<a id="..."></a>` at `i`, or 0.
+export function anchorTagLen(s: string, i: i32): i32 {
+  if !startsWithAt(s, "<a id=\"", i) { return 0 }
+  const q = indexOfFrom(s, "\"", i + 7)
+  if q < 0 || !startsWithAt(s, "></a>", q + 1) { return 0 }
+  return q + 6 - i
+}
+
+// The length of a link `[text](target)` (the text holding at most one level of brackets) or an
+// `<a id="..."></a>` at `i`, or 0.
+export function linkLen(s: string, i: i32): i32 {
+  const t = anchorTagLen(s, i)
+  if t > 0 { return t }
+  if i >= s.length || s[i] != 91 { return 0 }
+  let k = i + 1
+  while k < s.length {
+    const b = s[k]
+    if b == 93 { break }
+    if b == 92 {
+      if k + 1 >= s.length || s[k + 1] == 10 { return 0 }
+      k = k + 2
+    } else if b == 91 {
+      k = k + 1
+      while k < s.length && s[k] != 91 && s[k] != 93 { k = k + 1 }
+      if k >= s.length || s[k] != 93 { return 0 }
+      k = k + 1
+    } else {
+      k = k + 1
+    }
+  }
+  if k + 1 >= s.length || s[k] != 93 || s[k + 1] != 40 { return 0 }
+  k = k + 2
+  while k < s.length && s[k] != 41 && !isWs(s[k]) { k = k + 1 }
+  if k >= s.length || s[k] != 41 { return 0 }
+  return k + 1 - i
+}
+
+// The length of a code span `...` on one line at `i`, or 0.
+export function spanLen(s: string, i: i32): i32 {
+  if i >= s.length || s[i] != 96 { return 0 }
+  let k = i + 1
+  while k < s.length && s[k] != 96 && s[k] != 10 { k = k + 1 }
+  if k >= s.length || s[k] != 96 { return 0 }
+  return k + 1 - i
+}
+
+// What a link or code span at `i` takes up: the text a scan keeps as it is.
+export function keepLen(s: string, i: i32): i32 {
+  const l = linkLen(s, i)
+  if l > 0 { return l }
+  return spanLen(s, i)
+}
+
+// The heading text of `line` (`#`..`######`, a space, the text without trailing space or `#`s), or null.
+export function headingText(line: string): string | null {
+  let k = 0
+  while k < line.length && line[k] == 35 { k = k + 1 }
+  if k < 1 || k > 6 || k >= line.length || line[k] != 32 { return null }
+  let e = line.length
+  while e > k + 1 && (isWs(line[e - 1]) || line[e - 1] == 35) { e = e - 1 }
+  return line.slice(k + 1, e)
+}
+
+// A heading's slug: lowercased, everything but letters, digits, `_`, `-` and spaces dropped, each space a
+// hyphen. Non-ASCII bytes are kept as letters except the common typographic punctuation.
+export function slugBase(t: string): string {
+  let out = ""
+  let i = 0
+  while i < t.length {
+    const b = t[i]
+    if b < 128 {
+      const c = t.slice(i, i + 1)
+      if isUpper(b) { out = out + toLowerAscii(c) }
+      else if isLower(b) || isDigit(b) || b == 95 || b == 45 { out = out + c }
+      else if b == 32 { out = out + "-" }
+      i = i + 1
+    } else {
+      let n = 1
+      if b >= 240 { n = 4 }
+      else if b >= 224 { n = 3 }
+      else if b >= 192 { n = 2 }
+      const piece = t.slice(i, i + n)
+      if !typographic(piece) { out = out + piece }
+      i = i + n
+    }
+  }
+  return out
+}
+
+export function typographic(p: string): boolean {
+  for q in [
+    "§", "—", "–", "’", "‘", "“", "”", "…", "→", "←", "↔", "×", "÷", "·", "•",
+    "≤", "≥", "≠", "≈", "∈", "∉", "⊂", "⊆", "∪", "∩", "¬", "∧", "∨", "′", "″",
+    "′", "©", "°", "±", "«", "»", " ",
+  ] {
+    if p == q { return true }
+  }
+  return false
+}
+
+// The slugs of the headings of `text` outside fences; a repeat gets -1, -2.
+export function slugs(text: string): string[] {
+  const seen: string[] = []
+  const out: string[] = []
+  let fence = false
+  for line in split(text, "\n") {
+    let k = 0
+    while k < line.length && isWs(line[k]) { k = k + 1 }
+    if startsWithAt(line, "```", k) { fence = !fence }
+    if fence { continue }
+    const h = headingText(line)
+    if h == null { continue }
+    const base = slugBase(h)
+    let n = 0
+    for s in seen {
+      if s == base { n = n + 1 }
+    }
+    seen.push(base)
+    out.push(if n > 0 { base + "-" + toString(n) } else { base })
+  }
+  return out
+}
+
+// The target of the link `[text](target)` at `i`, or null when `i` starts none (an `<a id>` tag
+// is not a link).
+export function linkTarget(s: string, i: i32): string | null {
+  if i >= s.length || s[i] != 91 { return null }
+  const n = linkLen(s, i)
+  if n == 0 { return null }
+  const close = i + n - 1
+  let k = close - 1
+  while k > i && s[k] != 40 { k = k - 1 }
+  return s.slice(k + 1, close)
+}
+
+// `text` split into fenced code (kept) and prose (rewritten by `f`). A fence is a line that starts
+// with ``` up to the next such line; an opener with no closer is prose.
+export function mapProse(text: string, f: (string) => string): string {
+  const lines = split(text, "\n")
+  const out: string[] = []
+  let prose: string[] = []
+  let i = 0
+  while i < lines.length {
+    let close = -1
+    if startsWith(lines[i], "```") {
+      let j = i + 1
+      while j < lines.length {
+        if startsWith(lines[j], "```") {
+          close = j
+          break
+        }
+        j = j + 1
+      }
+    }
+    if close < 0 {
+      prose.push(lines[i])
+      i = i + 1
+    } else {
+      const proseText = join(prose, "\n")
+      prose = []
+      out.push(
+        f(proseText + (if proseText.length > 0 || i > 0 { "\n" } else { "" })),
+      )
+      const fence: string[] = []
+      let k = i
+      while k <= close {
+        fence.push(lines[k])
+        k = k + 1
+      }
+      out.push(
+        join(fence, "\n") + (if close + 1 < lines.length { "\n" } else { "" }),
+      )
+      i = close + 1
+    }
+  }
+  const tail = join(prose, "\n")
+  if prose.length > 0 { out.push(f(tail)) }
+  return join(out, "")
+}
+
+// The anchors a markdown file defines: each `<a id="...">` and each heading's GitHub slug (read
+// with the `<a id>` tags removed, so a heading that carries one keeps its text's slug too).
+export function anchorNames(text: string): string[] {
+  const out: string[] = []
+  let at = indexOfFrom(text, "<a id=\"", 0)
+  while at >= 0 {
+    const q = indexOfFrom(text, "\"", at + 7)
+    if q > 0 { out.push(text.slice(at + 7, q)) }
+    at = indexOfFrom(text, "<a id=\"", at + 1)
+  }
+  let bare = ""
+  let k = 0
+  while k < text.length {
+    const len = anchorTagLen(text, k)
+    if len > 0 {
+      k = k + len
+    } else {
+      bare = bare + text.slice(k, k + 1)
+      k = k + 1
+    }
+  }
+  for s in slugs(bare) { out.push(s) }
+  return out
+}

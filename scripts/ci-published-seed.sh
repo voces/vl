@@ -68,13 +68,13 @@ fetch() { # <run id> <artifact name>
   [[ "$run" =~ ^[0-9]+$ ]] || refuse "no CI run id (a dispatch publishes through the full path)"
   : "${REPO:=${GITHUB_REPOSITORY:?fetch needs GITHUB_REPOSITORY}}"
   : "${PUBLISH_SHA:?fetch needs PUBLISH_SHA}"
-  # The run must be the green master push of this very commit: the workflow_run event names it,
-  # and this re-reads it rather than trusting the payload.
+  # The run must be the green master grade (a push before) of this very commit: the
+  # workflow_run event names it, and this re-reads it rather than trusting the payload.
   info=$(gh api "repos/$REPO/actions/runs/$run" \
     --jq '"\(.path) \(.event) \(.head_branch) \(.head_sha) \(.conclusion)"') || refuse "run $run unreadable"
   read -r path event branch sha concl <<< "$info"
   [ "$path" = .github/workflows/ci.yml ] || refuse "run $run is $path"
-  [ "$event" = push ] && [ "$branch" = master ] || refuse "run $run is a $event on $branch"
+  { [ "$event" = push ] || [ "$event" = workflow_dispatch ]; } && [ "$branch" = master ] || refuse "run $run is a $event on $branch"
   [ "$sha" = "$PUBLISH_SHA" ] || refuse "run $run tested $sha, not $PUBLISH_SHA"
   [ "$concl" = success ] || refuse "run $run concluded $concl"
   tmpdir D

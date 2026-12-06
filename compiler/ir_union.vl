@@ -2,11 +2,14 @@
 // boxed under, and the retag a union value owes delivered at another union type. Imported by the
 // IR builder; it reads reps, types and the union registry, never an AST node, so one answer serves
 // every delivery position.
-import { recHeapOf } from "./ir"
+import { recHeapOf, repPrim } from "./ir"
 import {
+  RBox,
+  RNullable,
   RRecord,
   boxAtomKindOfMemberTy,
   boxTagOfTy,
+  nullBoxTag,
   repNodeAt,
   repTyOf,
   scalarTagOfKind,
@@ -229,7 +232,7 @@ function sameFieldNames(a: i32, b: i32): boolean {
 // The box retag a value of union type `src` owes delivered at union type `dst`, as tag pairs onto
 // `fromTags` and `toTags`: each scalar member `dst` holds only widened or narrowed, each map member
 // it holds only as another map, and each record arm it holds only under the rule's wider arm.
-// Decided by the two types alone, since one box rep serves every union.
+// Decided by the two types alone. -1 where a record arm's row cannot be read at its ruled arm.
 export function unionRetagOf(
   src: i32,
   dst: i32,
@@ -238,24 +241,24 @@ export function unionRetagOf(
 ) {
   if src < 0 || dst < 0 || src == dst { return 0 }
   const row = retagMemo[src] ?? Map()
-  const got = row[dst] ?? []
   if !row.has(dst) {
     const f: i32[] = []
     const t: i32[] = []
-    unionRetagCompute(src, dst, f, t)
-    for x in t { f.push(x) }
-    row[dst] = f
+    const memo: i32[] = [unionRetagCompute(src, dst, f, t)]
+    for x in f { memo.push(x) }
+    for x in t { memo.push(x) }
+    row[dst] = memo
     retagMemo[src] = row
-    return unionRetagOf(src, dst, fromTags, toTags)
   }
-  const half = got.length / 2
+  const got = row[dst] ?? [0]
+  const half = (got.length - 1) / 2
   let i = 0
   while i < half {
-    fromTags.push(got[i])
-    toTags.push(got[half + i])
+    fromTags.push(got[1 + i])
+    toTags.push(got[1 + half + i])
     i = i + 1
   }
-  return 0
+  return got[0]
 }
 
 // `unionRetagOf` computed, before the memo keeps it.
@@ -324,13 +327,13 @@ function unionRetagCompute(src: i32, dst: i32, fromTags: i32[], toTags: i32[]) {
   }
   const rf: i32[] = []
   const rt: i32[] = []
-  wideRetagPairsOfTy(src, dst, rf, rt)
+  const refused = wideRetagPairsOfTy(src, dst, rf, rt)
   i = 0
   while i < rf.length {
     retagPairPush(rf[i], rt[i], fromTags, toTags)
     i = i + 1
   }
-  return 0
+  return refused
 }
 
 // Pushes the pair `f` to `t` unless it is already there or moves no tag.
@@ -344,4 +347,32 @@ function retagPairPush(f: i32, t: i32, fromTags: i32[], toTags: i32[]) {
   fromTags.push(f)
   toTags.push(t)
   return 0
+}
+
+// One arm of a union box: the tag it carries, whether it is its own box (a record arm by heap
+// prefix), and the rep its payload is read at.
+export type UnionArm = { uaTag: i32, uaSelf: boolean, uaPayloadRep: i32 }
+
+// The arm member rep `memberRep` of box rep `boxRep` is held under, from the layout's own tag
+// facts (`boxTagOfTy`, `scalarTagOfKind`); null for a member not held as a scalar, string or
+// `null` payload; a record, list, map or closure arm is not answered yet.
+export function unionArmOf(boxRep: i32, memberRep: i32): UnionArm | null {
+  if !(repNodeAt(boxRep) is RBox || repNodeAt(boxRep) is RNullable) {
+    return null
+  }
+  const p = repPrim(memberRep)
+  if p == null { return null }
+  if p == "null" {
+    const n: UnionArm = { uaTag: nullBoxTag(), uaSelf: false, uaPayloadRep: -1 }
+    return n
+  }
+  if p == "u8" || p == "v128" { return null }
+  const k = boxTagOfTy(repTyOf(memberRep))
+  if k < 0 || k > 5 { return null }
+  const a: UnionArm = {
+    uaTag: scalarTagOfKind(k),
+    uaSelf: false,
+    uaPayloadRep: memberRep,
+  }
+  return a
 }
