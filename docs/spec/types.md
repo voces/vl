@@ -1030,9 +1030,9 @@ function n(p: P | i32): string { return p?.name ?? "none" } // refused: member a
 > member; a non-null member is told apart with `is`.
 
 `x?.f` is `null` whenever `x` is `null`, also when `x`'s type is only `null`: a binding of
-`null`, or a hole or type parameter handed `null`. Outside a generic body this draws an `info`
-note that the expression is always
-`null`. The door is one-way: refusing it would refuse `n(null)` below.
+`null`, or a hole or type parameter handed `null`. Outside a generic instance this is the
+`dead-optional-chain` warning ([diagnostics.md §D3.1](diagnostics.md#d3-1)): the expression is
+always `null`. The door is one-way: refusing it would refuse `n(null)` below.
 
 ```vl
 type P = { n: i32 }
@@ -1047,7 +1047,8 @@ print(n(null)) // prints 0
 
 ```vl
 const x = null
-print(x?.n ?? 3) // prints 3
+const v = x?.n ?? 3 // warns: `?.n` here is always null
+print(v) // prints 3
 ```
 
 > Why: `?.` exists to absorb `null`, and generic code written for `R | null` must compose when
