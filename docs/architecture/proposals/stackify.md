@@ -47,7 +47,7 @@ Operands evaluated in a different order from the source, or a lowering that cann
 
 ## How it would be built
 
-Strict ANF in the builder completes it: once every operand is a variable or an immediate, the write order of each reader is the order of its `let`s, the
+Strict ANF in the builder ([`strict-anf`](strict-anf.md), step S3) completes it: once every operand is a variable or an immediate, the write order of each reader is the order of its `let`s, the
 per-construct staging in the builder (`compiler/ir_build.vl:irBStageLeads`,
 `compiler/ir_build.vl:ifBelowLead`, `compiler/ir.vl:PStaged`) and lowering's reordering
 (`compiler/ir_lower.vl:takeThenSpill`) are deleted, and `compiler/ir_verify.vl:irVerify` gains the

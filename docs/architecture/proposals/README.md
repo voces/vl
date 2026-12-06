@@ -11,6 +11,7 @@ with status `planned`, saying what it would replace in "How it would be built", 
 | id | the one fact |
 |---|---|
 | [`stackify`](stackify.md) | evaluation order is the order of `let`s; lowering reads a stack-carried mark |
+| [`strict-anf`](strict-anf.md) | every operand a reader reads is a variable or an immediate bound before it, in source order |
 | [`built-ty`](built-ty.md) | a delivery converts between the built type's rep and the place type's rep |
 | [`eq-plan`](eq-plan.md) | `==` is decided by one memoized plan the checker and the emitter both read |
 | [`list-elem-fact`](list-elem-fact.md) | each list-allocation class is "none yet" or the join of its writes |
