@@ -332,7 +332,7 @@ one class, so it has nothing to adapt. Deleted at R2d, with the last `RTagClo`.
 | R2c | `recFreshConvert*`'s element arms, `elabSlotBundleFacts`, the map bundle union | — |
 | R2d | `tagCrossOf` / `tagCrossTakes` and the TAGCLO/CLOTAG convert kinds, the `fva*` adapters, `bundleRecordTyOf`, `fnTagBind`'s cell half, `monoCell*`'s storage arms | — |
 | R3 | `fnTagRedecide`, the 16-round loop, the 17 `elabMint*`, the 13 `mint*Note`, `late-tags-baseline.txt` | — |
-| R4 | `fnTagDecide`'s storage half, `fnTagged` and `fnTagMark`, the response re-typing, `ftLeafTys`, `ikStorageRows`, the key's `$fs.<i>` entry and the set the substitution binds a function-typed parameter with (`elabFsEntries`, `elabSetBindSolved`) | — |
+| R4 | `fnTagDecide`'s storage half, `fnTagged` and `fnTagMark`, the response re-typing, `ftLeafTys`, `ikStorageRows`, the key's `$fs.<i>` entry and the set the substitution binds a function-typed parameter with (`elabFsEntries`, `elabCallSetSolved`) | — |
 
 **Hold count** (FNREP batch 1, coordinator ruling 2026-12-03): the classes the decision keeps at
 today's storage, summed over the `held-*` reasons of `fnrep-shadow.vl --holds` (the closures

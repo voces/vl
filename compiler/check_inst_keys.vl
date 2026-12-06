@@ -54,12 +54,12 @@ import {
   ekDecl,
   ekNames,
   ekTys,
+  elabCallSetSolved,
   elabKeyGap,
   elabKeyStrFor,
   elabKeyStrs,
   elabNodeSet,
   elabNodeTys,
-  elabSetBindSolved,
 } from "./emit_elab"
 import { MONO_NEST_MAX } from "./emit_mono"
 import { parenPeelIx } from "./check_places"
@@ -139,7 +139,7 @@ export function instKeysBuild(): i32 {
             } else {
               const ns: string[] = []
               const ts: i32[] = []
-              const k = ikKeyFor(m, bn, bt, [], [], ns, ts, -1)
+              const k = ikKeyFor(m, bn, bt, [], [], ns, ts)
               if k == "" {
                 openCanon = openCanon + 1
               } else if ikBindsNothing(m, k) {
@@ -493,7 +493,7 @@ function ikStorageRows(inElab: {[string]: boolean}) {
   while k < ekDecl.length {
     const d = ekDecl[k]
     const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-    const key = if f is FuncDecl { elabKeyStrFor(d, ekNames[k], ekTys[k], -1) } else { "" }
+    const key = if f is FuncDecl { elabKeyStrFor(d, ekNames[k], ekTys[k]) } else { "" }
     if f is FuncDecl && key != "" {
       for b in f.fnParams {
         const t = substTyDeepUnbanked(nodeTyIxOf(b), ekNames[k], ekTys[k])
@@ -598,7 +598,7 @@ function ikStorageRows(inElab: {[string]: boolean}) {
 }
 
 // The key call row `r` (`cn`, to `f` at `d`) closes to (`arrowRowBinding`), each tagged set at the
-// type the row solves for it as the elaboration keys it (`elabSetBindSolved`); "" when open.
+// type the row solves for it as the elaboration keys it (`elabCallSetSolved`); "" when open.
 function ikStorageKey(
   r: i32,
   d: i32,
@@ -609,8 +609,14 @@ function ikStorageKey(
 ): string {
   const tys: i32[] = []
   if !arrowRowBinding(r, d, f, cn, tys) { return "" }
-  const st = elabSetBindSolved(ikRowTys(r), tys)
-  return ikKeyFor(d, instVecNamesAt(r), st, [], [], ns, ts, instVecIxAt(r))
+  const st = elabCallSetSolved(
+    instVecIxAt(r),
+    ikRootFrom(r),
+    d,
+    instVecNamesAt(r),
+    tys,
+  )
+  return ikKeyFor(d, instVecNamesAt(r), st, [], [], ns, ts)
 }
 
 // The set-call rows (STORE B2c) against the elaboration: a row is expected when an instance of its
@@ -812,8 +818,7 @@ export function instKeysAt(i: i32, j: i32): i32 {
 // The key callee `d` takes at binding `names`/`tys`, made inside an instance of the enclosing
 // declaration bound at `encNames`/`encTys`. A name the check padded with `never` takes the
 // enclosing binding of that name, else is left to the elaboration's default (`elabCanon`). The
-// binding used is left in `ns`/`ts`, which the key's own body calls substitute with. Call `call`
-// (-1: none) names the function sets its arguments hand, for the key's `$fs` entries.
+// binding used is left in `ns`/`ts`, which the key's own body calls substitute with.
 function ikKeyFor(
   d: i32,
   names: string[],
@@ -822,7 +827,6 @@ function ikKeyFor(
   encTys: i32[],
   ns: string[],
   ts: i32[],
-  call: i32,
 ): string {
   let i = 0
   while i < names.length && i < tys.length {
@@ -840,7 +844,7 @@ function ikKeyFor(
     }
     i = i + 1
   }
-  return elabKeyStrFor(d, ns, ts, call)
+  return elabKeyStrFor(d, ns, ts)
 }
 
 // Whether row `r` is read inside an instance of `encFn`: its binding is relative to that
@@ -866,7 +870,7 @@ export function ikKeyIn(
   const d = instVecCalleeAt(r)
   if d < 0 || !ikGeneric(d) { return "" }
   if ikUnbound(r) { return "?unbound" }
-  let tys = ikRowTys(r)
+  let tys = ikRootSolved(r, d, ikRowTys(r))
   let en: string[] = []
   let et: i32[] = []
   let at = 0
@@ -881,11 +885,40 @@ export function ikKeyIn(
     et = encTys
     at = depth + 1
   }
-  const k = ikKeyFor(d, instVecNamesAt(r), tys, en, et, ns, ts, instVecIxAt(r))
+  const k = ikKeyFor(d, instVecNamesAt(r), tys, en, et, ns, ts)
   if k == "" { return "?canon" }
   if ikBindsNothing(d, k) { return "?unbound" }
   outDepth.push(at)
   return k
+}
+
+// The instance `elabCallSetSolved` reads row `r` under: -1 for a root row, else any instance, as a
+// row inside one is relative to its template.
+function ikRootFrom(r: i32): i32 { return if ikRelative(r) { 0 } else { -1 } }
+
+// Row `r`'s types `tys`, each tagged set its root call hands at the type the row solves, as the
+// elaboration keys the call (`elabCallSetSolved`): its argument's type carrying the set.
+function ikRootSolved(r: i32, d: i32, tys: i32[]): i32[] {
+  const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  const cx = instVecIxAt(r)
+  const cn = if cx >= 0 && cx < P.nodes.length { nodeAt(cx) } else { null }
+  const args: i32[] = []
+  if (
+    !(f is FuncDecl)
+    || !(cn is Call)
+    || ikRelative(r)
+    || !arrowRowBinding(r, d, f, cn, args)
+  ) {
+    return tys
+  }
+  const sol = elabCallSetSolved(cx, -1, d, instVecNamesAt(r), args)
+  const out = tys.slice(0, tys.length)
+  let j = 0
+  while j < out.length && j < sol.length && j < args.length {
+    if sol[j] != args[j] { out[j] = sol[j] }
+    j = j + 1
+  }
+  return out
 }
 
 // Whether row `r` left one of its callee's names unbound: the check padded it with `never`, or
