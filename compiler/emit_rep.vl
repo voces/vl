@@ -5458,35 +5458,43 @@ function rtRecHeapKey(ty: i32): i32 {
   const t = tyAt(ty)
   if !(t is TyObj) { return -1 }
   let k = ""
-  for ft in t.objFieldTypes { k = k + rtFieldHeapFacts(ft, 0) + ";" }
+  for ft in t.objFieldTypes { k = k + rtFieldHeapFacts(ft, 0, []) + ";" }
   return rtStrId(k)
 }
 
 // The heap facts field type `ft` holds that the field's node does not: a string literal set's
 // member count and a map's key kind, through list, nullable, map-value and union layers. A nested
 // record stops the walk, since its own node holds its facts.
-function rtFieldHeapFacts(ft: i32, depth: i32): string {
-  if ft < 0 || ft >= T.tys.length || depth > 16 { return "" }
+function rtFieldHeapFacts(ft: i32, depth: i32, seen: i32[]): string {
+  if ft < 0 || ft >= T.tys.length { return "" }
+  // A type met again on this walk is a cycle, which the canonical identity folds the same way.
+  if i32ListHas(seen, ft) { return "R" }
+  seen.push(ft)
   const t = tyAt(ft)
-  return match t {
+  const out = match t {
     TyLit => if t.litKind == "str" { "L1" } else { "" }
-    TyUnion => rtMembersHeapFacts(t.uMembers, depth)
-    TyArray => "A" + rtFieldHeapFacts(tyElemOf(t), depth + 1)
-    TyNullable => "N" + rtFieldHeapFacts(t.nInner, depth + 1)
+    TyUnion => rtMembersHeapFacts(t.uMembers, depth, seen)
+    TyArray => "A" + rtFieldHeapFacts(tyElemOf(t), depth + 1, seen)
+    TyNullable => "N" + rtFieldHeapFacts(t.nInner, depth + 1, seen)
     TyMap => "M"
       + i32ToStr(mapKeyKindOfTy(tyMapKeyOf(ft)))
-      + rtFieldHeapFacts(tyMapValOf(ft), depth + 1)
+      + "k"
+      + rtFieldHeapFacts(tyMapKeyOf(ft), depth + 1, seen)
+      + "v"
+      + rtFieldHeapFacts(tyMapValOf(ft), depth + 1, seen)
     TyObj | TyFunc | TyPrim | TyErr | TyVar | TyNeg => ""
   }
+  seen.pop()
+  return out
 }
 
 // A union's: its string literal members' count and its other members' facts, or "" for neither.
-function rtMembersHeapFacts(ms: i32[], depth: i32): string {
+function rtMembersHeapFacts(ms: i32[], depth: i32, seen: i32[]): string {
   let k = ""
   for m in ms {
     const t = tyAt(m)
     if !(t is TyLit) {
-      const f = rtFieldHeapFacts(m, depth + 1)
+      const f = rtFieldHeapFacts(m, depth + 1, seen)
       if f != "" { k = k + f + "," }
     }
   }

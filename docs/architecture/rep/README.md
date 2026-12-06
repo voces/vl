@@ -31,9 +31,9 @@ and read everywhere a value is built, moved or declared.
    different heaps have different reps. A record node's key holds, beside its field nodes, the
    facts of its own field types that those nodes do not show and that the canonical identity the
    twin tables merge heaps by keeps (`compiler/emit_rep.vl:rtRecHeapKey`): a literal set's member
-   count (a numeric set at the field itself folds to its base) and a map's key kind, through list,
-   nullable, map-value and union layers. A nested record's own node holds its facts, so the key and
-   the field nodes together refine every heap the twin tables assign and never split one: struct
+   count (a numeric set at the field itself folds to its base) and a map's key type, through list,
+   nullable, map-key, map-value and union layers. A nested record's own node holds its facts, so the
+   key and the field nodes together refine every heap the twin tables assign: struct
    rows share a heap only at one heap identity, and variant arms at one canonical identity and one
    field layout, while one union's tag-mates and a rolled and an unrolled spelling of one arm share
    a heap at two identities. A record with no row of its own that is narrower than one union arm
@@ -88,9 +88,8 @@ module or a silent re-read on the way. A reader of a hash-consed record node ans
 
 ## Status and gaps
 
-Partial: the rep tree is the one producer for the IR, but a record rep names its heap only outside
-the class below whose function storage differs, a box rep does not, and several paths turn a value
-into a valtype.
+Partial: the rep tree is the one producer for the IR, but a record rep names its heap except in the
+function-storage class below, a box rep does not, and several paths turn a value into a valtype.
 
 - Legacy: a reference rep's valtype comes from the `VKind` ladder with a slot, and readers that
   speak `VKind` read a projected descriptor (`compiler/ir_verify_facts.vl:refRepValtype`,
@@ -102,10 +101,14 @@ into a valtype.
 - Legacy: rep classifiers in `emit_*.vl` and `wasmEmit.vl` (`VKind` ladders, name- and frame-keyed
   predicates) answer for many sites and the IR builder asks them, measured by
   `scripts/rep-classifier-census.vl`; removed by the TOTAL ratchets.
-- Record types apart only in how a function is stored (a function type beside the `i32` id the
-  check-time tag decision writes for a tagged set, FNREP R4's legacy) share a node and can sit on
-  two heaps; the row beside the value names the heap (`irVarRow`, `irVarHeapOf`), and a hole record
-  is filled per unit (`compiler/ir.vl:irRecHeapNote`). Removed with R4's tag decision.
+- Record types apart only inside a function-typed field (how it is stored, the `i32` id the
+  check-time tag decision writes for a tagged set, FNREP R4's legacy, or a literal set or map key in
+  its signature) share a node and can sit on two heaps; the row beside the value names the heap
+  (`irVarRow`, `irVarHeapOf`), and a hole record is filled per unit
+  (`compiler/ir.vl:irRecHeapNote`). Removed with R4's tag decision.
+- The heap facts are a second rendering of the canonical identity's equivalence
+  (`compiler/emit_rep.vl:rtFieldHeapFacts` beside `repIdGo`), kept alike by hand; nothing fails when
+  a canonical arm gains a fact the walk does not mirror.
 - A record with no row of its own that is stored at a declared record's struct row keeps a node of
   its own; its storage row is read beside it (`compiler/emit_rep.vl:askRecordRowTy`, and a map
   value's through `rtMapValTy`), because that row is not final when the node is minted and nothing
