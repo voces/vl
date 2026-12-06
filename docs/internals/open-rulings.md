@@ -504,7 +504,7 @@ Full entry: [open-rulings.md at `0136e6f99b47`, line 773](https://github.com/voc
 
 Full entry: [open-rulings.md at `0136e6f99b47`, line 796](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L796).
 
-### width-view-equality — what does `==` mean on two views? — RULED (owner) 2026-11-12: same concrete type, then every field; read as the same field names by coordinator ruling 2026-12-06 (the owner may overrule)
+### width-view-equality — what does `==` mean on two views? — RULED (owner) 2026-11-12, refined by the owner 2026-12-06: by value, recursively; narrowing never changes it, and the concrete type underneath does not enter
 
 The rule is [types.md §T4.3](../spec/types.md#t4-3). Full entry: [open-rulings.md at `0136e6f99b47`, line 803](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L803).
 

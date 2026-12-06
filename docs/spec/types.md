@@ -738,10 +738,10 @@ print(p == q) // prints false
 > interface value or a data class by its runtime type and then its fields; VL, being structural
 > ([T4.1](#t4-1)), compares the field names and then the field values, so two records that are
 > equal at their own types are equal at a narrower one. Comparing the record underneath fixes a
-> meaning: it is one-way; reversing it would make `p == q` above print `true`. Reading "the
-> record underneath" as the same field names, not the same declared type, keeps narrowing from
-> changing the answer: the flat twins and the width pair above are equal at their own types, so
-> they are equal at a narrower one.
+> meaning: it is one-way; reversing it would make `p == q` above print `true`. The declared type
+> of the record underneath does not enter: an `i32` 5 equals an `f64` 5, so records holding those
+> values are equal too, and the flat twins and the width pair above are equal at a narrower type
+> as they are at their own.
 
 Cost: `==` at a narrower record type compares every field of the record underneath, so its cost
 is that record's, not the read type's. No scaling-shape case holds it yet.
