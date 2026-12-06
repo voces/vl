@@ -87,6 +87,7 @@ import {
   armStageElemTyIx,
   emitPhase,
   emitPhaseReached,
+  emitSoftFail,
   msFreeByTy,
   msFreeChain,
   msFreeCount,
@@ -5185,6 +5186,9 @@ function rtSync() {
   rtNode = []
   rtTy = []
   rtShared = []
+  rtRecTys = Map()
+  rtRecPend = Map()
+  rtRecHeap = Map()
   rtByTy = []
   rtNulByInner = []
   rncMemo = []
@@ -5227,8 +5231,65 @@ function rtByTyPut(ty: i32, ix: i32) {
     const own = rtTy[ix]
     if own != ty && !tySameSealed(own, ty) { rtShared[ix] = true }
   }
+  if ix >= 0
+    && ix < rtNode.length
+    && ty >= 0
+    && rtNode[ix] is RRecord
+    && rtTy[ix] != ty {
+    const ts = rtRecTys[ix] ?? []
+    if !i32ListHas(ts, ty) {
+      ts.push(ty)
+      rtRecTys[ix] = ts
+      // Each joining type is compared once its heap resolves; the builder joins with the first.
+      const ps = rtRecPend[ix] ?? []
+      if ts.length == 1 { ps.push(rtTy[ix]) }
+      ps.push(ty)
+      rtRecPend[ix] = ps
+    }
+  }
   while rtByTy.length <= ty { rtByTy.push(-1) }
   rtByTy[ty] = ix
+  return 0
+}
+
+// Per record node: the types other than its builder that map to it, those not yet compared, and
+// the heap they share (-2 for the function-storage class, which is not compared).
+let rtRecTys: {[i32]: i32[]} = Map()
+let rtRecPend: {[i32]: i32[]} = Map()
+let rtRecHeap: {[i32]: i32} = Map()
+
+// Fails the compile when two record types that share node `r` are stored on two heaps, outside
+// the class whose function storage differs (`repRowHoldsFn`): the node's key then missed a heap
+// fact the twin tables keep (`rtFieldHeapFacts` drifting from the canonical identity).
+export function repRecordHeapCheck(r: i32) {
+  if r < 0 || r >= rtTy.length { return 0 }
+  const ps = rtRecPend[r] ?? []
+  if ps.length == 0 { return 0 }
+  let h = rtRecHeap[r] ?? -1
+  if h == -2 { return 0 }
+  const keep: i32[] = []
+  for t in ps {
+    if t < 0 || repRowHoldsFn(t) {
+      rtRecHeap[r] = -2
+      rtRecPend[r] = []
+      return 0
+    }
+    const ht = recordHeapAllFn(t)
+    if ht < 0 {
+      // A type with no heap yet (a late row) is compared at a later ask.
+      keep.push(t)
+    } else if h >= 0 && ht != h {
+      // Hard, not an open claim's soft refusal, which a header switch would take for a fallback.
+      emitSoftFail = false
+      return emitFail(
+        "internal: two record types on two heaps share one rep node (the rep key missed a heap fact)",
+      )
+    } else {
+      h = ht
+    }
+  }
+  rtRecHeap[r] = h
+  rtRecPend[r] = keep
   return 0
 }
 
