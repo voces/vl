@@ -1693,8 +1693,11 @@ that leaves `b` out, with its names meaning what they mean where the function is
 the last parameter can be a rest parameter `...xs: T[]`. `f(...list)` spreads a list into a rest
 parameter, and only into one.
 
-> Why: A list spreads only into a rest parameter because VL has no tuple type, and a list's length
-> is not known when the program is checked.
+> Why: A rest parameter fixes the argument count at every direct call, which a list parameter
+> does not, so a call can be compiled for its count (as C++'s variadic templates and Julia's
+> specialization do) and the function always receives a list it alone holds. A list spreads only
+> into a rest parameter because VL has no tuple type, and a list's length is not known when the
+> program is checked.
 
 <a id="t8-3"></a>**T8.3** A function can be used as another function type when each argument of that type
 converts to the function's parameter, and the function's result converts to that type's result,
