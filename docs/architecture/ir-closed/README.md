@@ -36,7 +36,8 @@ order:
    over.
 
    A loop whose every trip moves one element of a list into a list of the same rep, at indices
-   that step by one with its induction, is a block copy. Before the rolled loop the builder writes
+   that step by one with its induction under a `<` or `>` test against a bound held in a variable
+   or constant, is a block copy. Before the rolled loop the builder writes
    one checked `RListCopy`, whose list-shape helper (`compiler/ir_helper.vl:irListCopyFnCode`)
    copies only when the loop would write the same elements without trapping: both ranges in
    bounds by an unsigned test, so a wrapped count or start fails it, and over one backing an order
@@ -45,8 +46,7 @@ order:
    it would have. The copy is exact because a list read and store at the element's own rep move
    the stored bits and every slot below a list's length holds a value
    ([`collections`](../collections/README.md)). A copy loop is not unrolled, since after the copy
-   it runs no trip. A copy loop that appears only after inlining is not seen: the shape is decided
-   at build.
+   it runs no trip; one whose copy declines at run time runs rolled.
 
    Partial unroll is decided by the induction the IR proves, not by the loop's spelling, so a
    `while` with the same induction unrolls alike and a loop no copy would prove stays rolled. A
@@ -124,12 +124,20 @@ over the rep kind in the same form, so a new rep breaks the self-compile the sam
 
 A combination of op and rep that nobody enumerated compiling silently to the answer of a
 different case, or surfacing as a capability refusal after `vl check` accepted the program, or a
-value's type read back from its rep, which names whichever type laid out alike first.
+value's type read back from its rep, which names whichever type laid out alike first. A block
+copy that writes other elements than its loop, or skips a trap its loop would hit: the copy runs
+only when one checked helper proves the loop's ranges and order, and otherwise the loop runs as
+written.
 
 ## Status and gaps
 
 Partial: every unit goes through the IR, but the builder is not yet a closed language and the
 lowering is exhaustive over ops only.
+- Copy loops not matched yet, each left rolled: a bound re-read each test (`i < xs.length`),
+  inclusive tests, a list read through a field, an element bound to a name, packed lists, a body
+  with `continue`, and loops that appear only after inlining; removed by deciding the loop shape
+  after the optimise passes.
+- The checked block copy is `RListCopy` with the sentinel `lcAt` -1, not an op of its own.
 - Legacy: the builder imports rep classifiers and planners from `wasmEmit.vl` and `emit_*.vl`;
   removed by the TOTAL ratchets.
 - Legacy: the builder types a value by `compiler/emit_rep.vl:repTyOf`, the type that first minted
