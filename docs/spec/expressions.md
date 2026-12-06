@@ -376,8 +376,7 @@ print(t("c") || t("d"))
 
 ## <a id="e5"></a>E5. Null operators
 
-<a id="e5-1"></a>**E5.1** `a?.f` and `a ?? b` are defined in [types.md §T5.2](types.md#t5-2). When `a ?? b` has two runtime
-numbers of different types, they join as a union, the same as an `if` would ([types.md §T3.6](types.md#t3-6)).
+<a id="e5-1"></a>**E5.1** `a?.f` and `a ?? b`, and the type of `a ?? b`, are defined in [types.md §T5.2](types.md#t5-2).
 `??` binds at the loosest binary level ([E1.2](#e1-2)).
 
 ```vl
@@ -396,17 +395,10 @@ const r: "m" | "n" = n ?? "m" // warns: this `??` always takes its default
 print(r) // prints m
 ```
 
-An un-annotated return still widens its literal, so a function returning `x ?? "m"` returns
-`string`.
-
-```vl
-function j(x: null) { return x ?? "m" } // warns: this `??` always takes its default
-const r: "m" | "n" = j(null) // refused: `r`: expected "m" | "n"
-```
+With no destination, the literal type of a `??` result is kept ([types.md §T2.7](types.md#t2-7)).
 
 > Why: A `??` is a join of its two sides, and the destination already decides a valued `if`'s
-> literal arms. Widening at an un-annotated return keeps a function's inferred signature
-> independent of its callers.
+> literal arms.
 
 ## <a id="e6"></a>E6. Bitwise operators and shifts
 
@@ -1334,8 +1326,9 @@ print(f(false)) // prints b
 ```
 
 With no destination, a join whose arms are a value of a string-literal union `U` and string
-literals that are all members of `U` has type `U`; a `null` arm makes it `U | null`. A literal
-outside `U` makes the join `string`. The same holds for `match` arms, `else if` chains and `??`
+literals that are all members of `U` has type `U`; a `null` arm makes it `U | null`.
+**[planned]** A literal outside `U` joins as a member ([types.md §T2.7](types.md#t2-7)); today it makes the join
+`string` (D18711). The same holds for `match` arms, `else if` chains and `??`
 ([E5.1](#e5-1)); a list literal's elements are not arms ([E15.2](#e15-2)). The door is one-way:
 widening to `string` again would refuse `pick`'s `return look` below.
 
@@ -1349,12 +1342,14 @@ print(pick(false, "knife")) // prints none
 ```
 
 ```vl
+// diverges: D18711
 type Look = "knife" | "none"
 function pick(ok: boolean, l: Look): string {
   let s = if ok { l } else { "none" }
-  s = "other" // refused: `s`: expected Look ("knife" | "none"), got "other"
+  s = "other"
   return s
 }
+print(pick(false, "knife")) // prints other
 ```
 
 A binding that must hold a wider string is annotated: `let s: string = …`.

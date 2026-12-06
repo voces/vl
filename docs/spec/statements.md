@@ -18,9 +18,8 @@ print("end")
 // prints 7, end
 ```
 
-<a id="s1-2"></a>**S1.2** Statements are separated by a newline or a `;` ([lexical.md §L4.1](lexical.md#l4-1)). Two
-statements or declarations on one line with neither between them are accepted and warned
-(`statement-separator`). Any expression may stand as a statement, and its value is discarded.
+<a id="s1-2"></a>**S1.2** Statements are separated by a newline or a `;` ([lexical.md §L4.1](lexical.md#l4-1)). Any expression may
+stand as a statement, and its value is discarded.
 
 ```vl
 const a = 1; const b = 2; print(a + b) // prints 3
@@ -73,7 +72,7 @@ print(f(4)) // prints 8
 type. A `const` with neither is refused; a `let` with neither is typed by its assignments
 (**[planned]**, [S2.3](#s2-3)). An unannotated binding's type does not depend on the order of its
 declaration's uses: a binding whose type comes from what it is given (an empty list, a `Map()`, a
-`let` bound to `null`) takes the narrowest type that every write fits and every delivery accepts,
+`let` bound to `null`, and a binding initialised by a string literal, [types.md §T2.7](types.md#t2-7)) takes the narrowest type that every write fits and every delivery accepts,
 wherever they stand, and is refused when there is none (**[planned]**).
 
 ```vl
