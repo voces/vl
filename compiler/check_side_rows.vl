@@ -17,6 +17,7 @@ import {
   FuncDecl,
   IfStmt,
   LetDecl,
+  OptMember,
   P,
   i32ToStr,
   nodeAt,
@@ -24,6 +25,7 @@ import {
 } from "./ast"
 import { rcoal } from "./check_state"
 import { i32ListHas } from "./listutil"
+import { optPendingAt } from "./check_coal"
 import {
   T,
   TY_I32,
@@ -672,13 +674,51 @@ export function neverIsRefusedNow(ix: i32): boolean {
 
 // The hint that the `?.prop` read at `ix` is always null: its receiver is only ever `null`.
 export function optNullHint(ix: i32, prop: string) {
+  const n = nodeAt(ix)
+  const subj = nullOnlySubj(
+    if n is OptMember { n.omObj } else { -1 },
+    "its receiver",
+  )
   return recordTestWarning(
     ix,
-    "always-null-optional",
+    "dead-optional-chain",
     "`?."
       + prop
-      + "` here is always null: its receiver is only ever `null`",
+      + "` here is always null: "
+      + subj
+      + " is only ever `null` here",
   )
+}
+
+// The operand `ix` a null-only finding names: the place it reads in backticks, else `dflt`.
+function nullOnlySubj(ix: i32, dflt: string): string {
+  const key = if ix >= 0 { demangleMsg(placeKeyOf(parenPeelIx(ix))) } else { "" }
+  return if key == "" || key.includes("$") { dflt } else { "`" + key + "`" }
+}
+
+// Record `??` node `ix` whose left operand is only ever `null` at this read: the default is
+// always taken.
+export function recordNullCoalesceLeft(ix: i32, left: i32) {
+  // A `?.` chain on the left that drew, or is pending, its own warning says the result is `null`.
+  const lp = parenPeelIx(left)
+  if findingAt(findingStartTok(left), "dead-optional-chain")
+    || optPendingAt(lp) {
+    return 0
+  }
+  const msg = "this `??` always takes its default: "
+    + nullOnlySubj(left, "its left operand")
+    + " is only ever `null` here — use the default directly"
+  return recordTestWarning(ix, "dead-coalesce-left", msg)
+}
+
+// Whether a finding of code `code` is recorded at token `tk`.
+function findingAt(tk: i32, code: string): boolean {
+  let i = 0
+  while i < rcoal.tok.length {
+    if rcoal.tok[i] == tk && rcoal.code[i] == code { return true }
+    i = i + 1
+  }
+  return false
 }
 
 // Records a warning of lint code `code` at node `ix`, once per token and code: a dead test,
@@ -687,12 +727,7 @@ export function optNullHint(ix: i32, prop: string) {
 export function recordTestWarning(ix: i32, code: string, msg: string) {
   const tk = findingStartTok(ix)
   if tk < 0 { return 0 }
-  if jwTokIsGenerated(tk) { return 0 }
-  let i = 0
-  while i < rcoal.tok.length {
-    if rcoal.tok[i] == tk && rcoal.code[i] == code { return 0 }
-    i = i + 1
-  }
+  if jwTokIsGenerated(tk) || findingAt(tk, code) { return 0 }
   const t = P.toks[tk]
   rcoal.line.push(t.line)
   rcoal.col.push(t.col)

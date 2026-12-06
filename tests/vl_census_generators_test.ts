@@ -9,6 +9,7 @@
 //
 // `fixtures/census-generators/expected.json` holds, per run, the Python's stdout, its file
 // count and a tree hash: sha256 over the lines `<sha256 of file>  <name>\n`, names sorted.
+// Block B's hash is the port's, since `gencensus` writes the `;` lexical.md L4.1 requires.
 //
 // @test-timing native
 

@@ -5,11 +5,12 @@
 **Status:** planned; step 2's refusal and trap-report halves are built, and the invalid-module
 report renders in `compiler/invalid_report.vl` for `build` and `run` (the host keeps
 `heap_names.rs`, a validator re-run fact); `vl check --codegen` renders its own beside it
-(`cli.vl`, sharing `emitFnSpanWhere`), the TS hosts carry a copy (`lsp/src/claimFallback.ts`) until
-they call the seed's exports, the host owns exit 70 and `claims_taken`, and chooses which claim text a call site prints
-(`invalid_claims`' mode), until step 3 moves the build and run drivers, the test
-runner's one-line trap cause (`trap_text`) remains in the host, and the playground renders trap
-frames itself (`compiler/vlSrcSection.ts:sourceFrames`) until it calls the seed's renderer
+(`cli.vl`, sharing `emitFnSpanWhere`), the TS hosts carry a copy (`lsp/src/claimFallback.ts`)
+until they call the seed's exports, and the host owns exit 70 and `claims_taken` and chooses which
+claim text a call site prints (`invalid_claims`' mode) until step 3 moves the build and run
+drivers; the test runner's one-line trap cause (`trap_text`) remains in the host, and the
+playground renders trap frames itself (`compiler/vlSrcSection.ts:sourceFrames`) until it calls
+the seed's renderer
 
 **Invariant.** Every decision of `vl` that no seed-free path also needs is made in the seed; the
 host answers each `CMD_*` with an effect or a fact and decides nothing.

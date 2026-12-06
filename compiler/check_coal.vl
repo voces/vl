@@ -56,14 +56,16 @@ import {
   TyNullable,
   TyUnion,
   TyVar,
+  demangleMsg,
   primNameStr,
   tyAt,
   tyHasHole,
   tyIsHole,
   tyToStrUser,
 } from "./check_types"
-import { parenPeelIx } from "./check_places"
+import { parenPeelIx, placeKeyOf } from "./check_places"
 import { nePopKeyOf } from "./check_narrow_ends"
+import { i32ListHas } from "./listutil"
 import { numCastCanFail } from "./check_num_lits"
 import { isNullTy, primNameOf, tyHasTyVar } from "./tyquery"
 import {
@@ -158,6 +160,10 @@ export let chPendTys: i32[] = []
 
 export let chPendGiven: i32[] = []
 
+// Whether each row's `??` is the program's own text, whose left operand nothing filled draws the
+// always-null warning at the program's end.
+export let chPendHint: boolean[] = []
+
 // The value `if` joining an open hole with a settled arm is the same promise: the `if` node, the
 // hole, the other arm's type, the typed join and the destination it is delivered to (-1 for
 // none). `fillIfHoleNodes` re-asks each at the fill.
@@ -201,6 +207,13 @@ export function noteOptHole(
   return opPendHint.push(hint)
 }
 
+// Whether `ix`, or the callee of call `ix`, is a pending `?.` read off an open null hole.
+export function optPendingAt(ix: i32): boolean {
+  const n = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { nodeAt(0) }
+  const at = if n is Call { n.callFn } else { ix }
+  return ix >= 0 && i32ListHas(opPendNodes, at)
+}
+
 // Whether `ix` is a pending `?.` read, which a call then takes as its callee: the call skips
 // the `null` it reads, so the read is never filled and stays `null`.
 export function optHoleCalled(ix: i32): boolean {
@@ -241,10 +254,9 @@ export function ihPendTruncate(n: i32) {
   return 0
 }
 
-// True when `ix` names a place whose current non-nullable type came from a narrowing rather than
-// from its declaration — the exemption the dead-`??` finding needs, so a defensive `??` inside a
-// guard is never reported. A bare name answers from the narrowing bank (either kind); a member or
-// index place answers true unconditionally, over-exempting being the safe direction here.
+// True when `ix` names a place whose type here may come from a narrowing rather than its
+// declaration, so a null-handling finding names the place. A bare name answers from the
+// narrowing bank; a member or index place answers true.
 export function coalNarrowedPlace(ix: i32) {
   if ix < 0 { return false }
   const n = nodeAt(ix)
@@ -305,11 +317,11 @@ export function coalHoleDeferOk(rt: i32) {
 
 // Record a `??` whose left operand is still an open A-infer-null hole at typing time, with
 // the answer it received (D1589).
-export function noteCoalHole(at: i32, ty: i32, given: i32) {
+export function noteCoalHole(at: i32, ty: i32, given: i32, hint: boolean) {
   chPendNodes.push(at)
   chPendTys.push(ty)
   chPendGiven.push(given)
-  return 0
+  return chPendHint.push(hint)
 }
 
 export function rcoalReset() {
@@ -377,24 +389,42 @@ export function recordDeadCoalesce(ix: i32, lt: i32) {
   // User-facing (the finding's message quotes it) — the user render, not the raw one.
   rcoal.ty.push(tyToStrUser(lt))
   rcoal.msg.push(coalBareCastMsg(ix))
-  rcoal.why.push(coalNonNullWhy(ix))
+  rcoal.why.push(coalNonNullWhy(ix, lt))
   rcoal.code.push("dead-coalesce-default")
   return 0
 }
 
 // The narrowing fact that makes `??` node `ix`'s left operand non-null, as a clause, or "" when
 // its declared type does: a first `.pop()` under a non-empty `.length` test (D3558).
-function coalNonNullWhy(ix: i32): string {
+function coalNonNullWhy(ix: i32, lt: i32): string {
   const n = nodeAt(ix)
   if !(n is BinExpr) { return "" }
   const left = unwrapParen(n.binLeft)
   const key = nePopKeyOf(left)
-  if key == "" { return "" }
+  if key == "" { return coalNarrowedWhy(left, "never null", lt) }
   return "the `"
     + key
     + ".length` test guarantees this first `"
     + key
     + ".pop()` returns a value"
+}
+
+// A clause naming place `left` and its type at this read, and the narrowing for a name the
+// narrowing bank holds; "" when `left` is no place that may be narrowed.
+function coalNarrowedWhy(left: i32, what: string, ty: i32): string {
+  if !coalNarrowedPlace(left) { return "" }
+  const subj = demangleMsg(placeKeyOf(left))
+  if subj == "" || subj.includes("$") { return "" }
+  const how = if nodeAt(left) is Ident { "where flow narrows it to" } else { "where it is" }
+  return "`"
+    + subj
+    + "` is "
+    + what
+    + " here, "
+    + how
+    + " `"
+    + tyToStrUser(ty)
+    + "`"
 }
 
 // The type a destination's deferred constraint records for source `ix` typed `ty`: a `??` whose
@@ -646,6 +676,7 @@ export function coalReset() {
   chPendNodes = []
   chPendTys = []
   chPendGiven = []
+  chPendHint = []
   ihPendNodes = []
   ihPendHoles = []
   ihPendOthers = []

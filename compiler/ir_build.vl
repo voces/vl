@@ -1,4 +1,3 @@
-import { nodeTyInstEnter } from "./check_node_tys"
 import { testFault } from "./test_fault"
 import { SOFT_REFUSAL_MARK } from "./claim_text"
 import { memberCallTakesBuiltin } from "./ir_member_rung"
@@ -11,7 +10,7 @@ import {
   injectRecPlan,
   unionBankRetagOf,
 } from "./ir_union"
-import { fnrepResultTyOf } from "./fnrep_state"
+import { fnrepParamTyOf, fnrepResultTyOf } from "./fnrep_state"
 import { fnPosHeader, fnPosHeaderOn, gInstShadow } from "./inst_src"
 import {
   instDeclSlotsMany,
@@ -19,7 +18,6 @@ import {
   instHeaderMemberSlot,
   instHeaderOn,
   instHeaderValueSlot,
-  instKeyedApart,
   instSlotAtSig,
   luAlikeMemberTyAt,
 } from "./inst_ty"
@@ -178,7 +176,7 @@ import {
 import { irTyF64, irTyI64 } from "./ir_helper"
 import { fnSigIdxOfFn } from "./emit_closure_sites"
 import { numUnionMinted } from "./check_union_mint"
-import { i32ListHas, strListHas } from "./listutil"
+import { i32ListHas, i32ListIndexOf, strListHas } from "./listutil"
 import {
   ArrayLit,
   AsExpr,
@@ -8487,11 +8485,12 @@ function globalStoreTy(d: i32, rep: i32): i32 {
   }
   // A cell whose type has no rep (`openCellRep`) is stored at its rep's type.
   if globalTyRep(ht) < 0 && repTyOf(rep) >= 0 { return repTyOf(rep) }
-  const rt = rowlessStoredTy(ht, repNodeOfTy(ht), repTyOf(rep))
+  const hr = repNodeOfTy(ht)
+  const rt = if rowlessRecord(ht, hr) { rowlessStoredTy(ht, hr, repTyOf(rep)) } else { -1 }
   if rt >= 0 { return rt }
   // A rowless record held at a row whose type is open only where its rep closes it (a function
   // field held as its id) is stored at that row, as `globalCellRowReadTy` reads it.
-  const ct = repTyOf(rep)
+  const ct = if repNodeAt(rep) is RRecord { repTyOf(rep) } else { -1 }
   if (
     ct >= 0
     && rowlessRecord(ht, repNodeOfTy(ht))
@@ -8632,7 +8631,7 @@ function calleeSig(pos: i32): boolean {
   if !(fn is FuncDecl) { return false }
   const ps: i32[] = []
   for p in fn.fnParams {
-    const pt = calleeParamTy(p, d)
+    const pt = calleeParamTy(p, d, pos)
     const r = repNodeOfTy(pt)
     if !valueRep(r, pt) { return false }
     ps.push(r)
@@ -9216,7 +9215,7 @@ function directCallAt(b: i32[], c: Call, ix: i32, pos: i32, recv: i32): Rhs {
         if barm == "member" { return missRhs("bundle argument member") }
       }
       // An argument is delivered at its parameter's rep in the callee's signature (`calleeSig`).
-      const pt = calleeParamTy(callee.fnParams[i], inst)
+      const pt = calleeParamTy(callee.fnParams[i], inst, pos)
       const pr = repNodeOfTy(pt)
       // A bundle read handed to a parameter of one closure is the member legacy picks off its record
       // (`bundleArgArmOf`'s member arm, `bundleHandMemberAt`); none picked is legacy's refusal.
@@ -20457,7 +20456,8 @@ function repDeclaresLocal(r: i32): boolean {
     RPrim => true
     RAtom | RMap | RBox | RClosure => true
     RNullable => repDeclaresLocal(n.rnInner)
-    RRecord => repOfTy(repTyOf(r)).rdSlot >= 0
+    // `repOfTy` names no row, so no record rep declares a local here.
+    RRecord => false
     RList => refRepValtype(r).length > 0
       || repPrim(n.rlsElem) != null && !repSubWord(n.rlsElem)
     RUnsup | RNoValue | RRaw => false
@@ -23310,8 +23310,8 @@ function ibReset(fnIx: i32, name: string, fnPos: i32) {
 // Parameter `p`'s type as legacy holds it: a bundle parameter's open type is the record of one
 // closure per signature it is called at (`bundleRecordTyOf`), else its checker type, closed at the
 // instance the checker recorded.
-function paramHeldTy(p: i32, fnIx: i32): i32 {
-  const ty = bundleHeldTy(p, heldTy(paramCheckedTy(p, fnIx)))
+function paramHeldTy(p: i32, fnIx: i32, pos: i32): i32 {
+  const ty = bundleHeldTy(p, heldTy(paramCheckedTy(p, fnIx, pos)))
   if bundleSigsOfParam(p).length > 0 { return ty }
   if vtKindOfParam(p) != "struct" || paramStructIdxOf(p) < 0 { return ty }
   if repRowOfTyStruct(ty, repScanLim()) == paramStructIdxOf(p) { return ty }
@@ -23323,11 +23323,8 @@ function paramHeldTy(p: i32, fnIx: i32): i32 {
 
 // The type a call to `fnIx` delivers parameter `p` at, which its signature notes: a struct
 // parameter at legacy's declared row where its checked type's row is another (`paramHeldTy`).
-function calleeParamTy(p: i32, fnIx: i32): i32 {
-  // A header shares its template's nodes with its callees, so one keyed apart is read in its frame.
-  const was = if instKeyedApart(fnIx) { nodeTyInstEnter(fnIx) } else { -2 }
-  const ty = bundleHeldTy(p, paramCheckedTy(p, fnIx))
-  if was != -2 { nodeTyInstEnter(was) }
+function calleeParamTy(p: i32, fnIx: i32, pos: i32): i32 {
+  const ty = bundleHeldTy(p, paramCheckedTy(p, fnIx, pos))
   if !tyIsRecord(ty) || irTyOpen(ty) { return ty }
   const k = ibCalleeParamAt[p] ?? -1
   if k >= 0 && (ibCalleeParamFn[p] ?? -1) == fnIx { return k }
@@ -23344,9 +23341,20 @@ function calleeParamTy(p: i32, fnIx: i32): i32 {
 let ibCalleeParamAt: {[i32]: i32} = Map()
 let ibCalleeParamFn: {[i32]: i32} = Map()
 
-// Parameter `p`'s type in `fnIx`: its scope's, else, in a clone whose nodes carry none (a baked
-// callback's), the annotation legacy's valtype reads (`annTyOf(parTyNode(p))`).
-function paramCheckedTy(p: i32, fnIx: i32): i32 {
+// The storage FNREP decided for parameter `p` of `fnIx` at `fnStmts` slot `pos`, or -1.
+function paramDecidedTy(p: i32, fnIx: i32, pos: i32): i32 {
+  const fn = if fnIx >= 0 && fnIx < P.nodes.length { nodeAt(fnIx) } else { null }
+  if !(fn is FuncDecl) { return -1 }
+  const i = i32ListIndexOf(fn.fnParams, p)
+  if i < 0 { return -1 }
+  return fnrepParamTyOf(pos, i)
+}
+
+// Parameter `p`'s type in `fnIx` at `fnStmts` slot `pos`: the storage FNREP decided for it, else its
+// scope's, else, in a clone whose nodes carry none, the annotation legacy's valtype reads.
+function paramCheckedTy(p: i32, fnIx: i32, pos: i32): i32 {
+  const dec = paramDecidedTy(p, fnIx, pos)
+  if dec >= 0 { return dec }
   const t = scopeTyAt(p, fnIx)
   return if t >= 0 { t } else { annTyOf(parTyNode(p)) }
 }
@@ -23525,8 +23533,8 @@ function bundleHeldTy(p: i32, ty: i32): i32 {
 // The type parameter `p` of `fnIx` is held at: its own (`paramHeldTy`), or, where that has no value
 // rep or is open, the closed closure type every caller binds a hole parameter to (`parTyNode`), else
 // the one legacy's declared descriptor for it names alone (`repDescTy`).
-function paramFrameTy(p: i32, fnIx: i32): i32 {
-  const ty = paramHeldTy(p, fnIx)
+function paramFrameTy(p: i32, fnIx: i32, pos: i32): i32 {
+  const ty = paramHeldTy(p, fnIx, pos)
   const r = repNodeOfTy(ty)
   if (
     !isVoidTy(ty)
@@ -23553,7 +23561,7 @@ function paramFrameTy(p: i32, fnIx: i32): i32 {
 function fnBuiltOnce(fn: FuncDecl, fnIx: i32): boolean {
   if fn.fnTyParams.length > 0 || envSlotShift(fnIx) > 0 { return false }
   for p in fn.fnParams {
-    if irTyOpen(paramHeldTy(p, fnIx)) { return false }
+    if irTyOpen(paramHeldTy(p, fnIx, ibFnPos)) { return false }
   }
   return true
 }
@@ -23565,7 +23573,7 @@ function buildParams(fn: FuncDecl, fnIx: i32, whole: boolean): string {
   let i = 0
   while i < fn.fnParams.length {
     const p = fn.fnParams[i]
-    const ty = paramFrameTy(p, fnIx)
+    const ty = paramFrameTy(p, fnIx, ibFnPos)
     const r = repNodeOfTy(ty)
     const pp = paramPlace(p, fnIx)
     if (
@@ -23779,7 +23787,7 @@ function buildThunk(fe: i32): string {
   const ps: i32[] = []
   const args: Opnd[] = []
   for p in fn.fnParams {
-    const pt = paramFrameTy(p, d)
+    const pt = paramFrameTy(p, d, fe)
     const r = repNodeOfTy(pt)
     if placeHeldOpen(paramPlace(p, d), pt, r) {
       return "thunk open parameter type"
