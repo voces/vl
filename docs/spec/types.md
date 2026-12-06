@@ -1498,11 +1498,16 @@ type; passed, it is a `T`. The marked parameters come last. A declared function'
 optional `b?: T`, default `b: T = e` and rest `...xs: T[]` appear in its type as `b?: T | null`,
 `b?: T` and `xs?: T[]` ([expressions.md §E11.3](expressions.md#e11-3)).
 
+An unnamed marked parameter is written `_?: T`. Two function types that differ only in whether a
+parameter is marked are different types.
+
 > Status: not built (D18761). A function type cannot mark a parameter `b?: T` today.
 
-> Why: In a type, `?` says only that the argument may be left out, since the default lives with the
-> function the value holds; a declaration's `?` also supplies that default, `null`, which is why
-> it adds `| null`. This is TypeScript's reading of `?` in a function type.
+> Why: In a type, `?` says only that the argument may be left out; passed, it is a `T`, and the
+> function the value holds fills its own default, as OCaml's `?x:T` does. A declaration's `?` also
+> supplies that default, `null`, which is why it adds `| null`. TypeScript differs: its `?` also
+> admits an explicit `undefined` and lets optional and required parameters stand in for each other,
+> which VL refuses because a call could then leave out a parameter the function cannot fill.
 
 <a id="t8-2"></a>**T8.2** A parameter of a declared function or a lambda can be optional, have a default, or
 collect the rest of the arguments. A call may leave out an optional or defaulted parameter,
@@ -1527,8 +1532,13 @@ parameter, and only into one.
 
 <a id="t8-3"></a>**T8.3** A function can be used as another function type when each argument of that type
 converts to the function's parameter, and the function's result converts to that type's result,
-exactly as a hand-written wrapper would. A closure sees later
-changes to the variables it captures.
+exactly as a hand-written wrapper would. Each parameter of the type must be one the function takes
+at that position, a parameter the type marks `?` one the function marks `?`, and each parameter the
+function takes beyond the type's one it marks `?`; a call that leaves a parameter out reaches the
+function with it left out, and the function fills its own default
+([expressions.md §E11.3](expressions.md#e11-3)). Used as a union of function types it fits
+through its `?` tail, a function takes the member of its full arity, if there is one. A closure
+sees later changes to the variables it captures.
 
 ```vl
 function f(x: i32 | null): i32 { return 1 }

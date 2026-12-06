@@ -943,7 +943,7 @@ effects can both trap, either one may be the one that traps.
 must match, except that a call may leave out parameters that are optional or have defaults
 ([types.md §T8.2](types.md#t8-2), [E11.3](#e11-3)), and a call to a declared function may pass any
 number of arguments to a rest parameter. Through a function value, a rest parameter is one list
-argument, which may be left out as an optional one is.
+argument, which may be left out, and is then the empty list.
 
 > Status: not built. A call through a function value passes every argument today: it cannot leave
 > out an optional, defaulted or rest parameter (D18761).
@@ -1010,8 +1010,10 @@ A function used as a value keeps its optional, defaulted and rest parameters: it
 one `b?: T` ([types.md §T8.1](types.md#t8-1)), and a call through the value may leave it out. The
 value's own function fills an omitted parameter with its default, so a default means the same
 through a value as in a direct call. A parameter whose default is `__callsite__` stays required in
-the value's type, and so does every parameter before it. A lambda may declare optional and
-defaulted parameters, as a declared function does.
+the value's type, and so does every parameter before it; that can be relaxed later, since a value
+call that may leave it out accepts more programs. A lambda may declare optional and defaulted
+parameters, as a declared function does. The door is one-way: reverting would refuse `f(1)` and
+`const g: (a: i32) => i32 = add` below.
 
 > Status: not built (D18761). A call through a function value passes every argument today, a
 > function type cannot mark a parameter `b?: T`, and a lambda's default is never used.
@@ -1030,17 +1032,30 @@ print(h(1)) // prints 6
 
 ```vl
 // diverges: D18761
+function sum(...xs: i32[]): i32 { return xs.length }
+const s = sum
+print(s()) // prints 0
+```
+
+```vl
+// diverges: D18761
 function one(a: i32): i32 { return a }
 const f: (a: i32, b?: i32) => i32 = one // refused: `f`: expected (a: i32, b?: i32) => i32, got (i32) => i32
+```
+
+```vl
+// diverges: D18761
+function two(a: i32, b: i32): i32 { return a + b }
+const f: (a: i32, b?: i32) => i32 = two // refused: `f`: expected (a: i32, b?: i32) => i32, got (i32, i32) => i32
 ```
 
 > Why: Names resolve at the declaration so a library's default means the library's binding, not
 > whatever the caller happens to name. It is evaluated at each call so `__callsite__` can be the
 > call's position, and only literals, module-level `const`s and `__callsite__` are admitted
 > because they read the same at every call, which is also why a default filled in the callee
-> through a value equals the one a direct call fills. TypeScript, the prior art, makes a defaulted
-> parameter optional in the function's type the same way; Kotlin and Swift drop defaults from a
-> function value, which the owner ruled out as a goal (2026-12-06).
+> through a value equals the one a direct call fills. A function passed as a value keeps the
+> contract it has when called by name, as OCaml's optional arguments and Kotlin's adapted function
+> references do; Swift's function types carry no defaults.
 
 <a id="e11-4"></a>**E11.4** `x.f(a)` calls a function `f` whose first parameter is named `self`, with `x` as
 that argument, in the order [E11.6](#e11-6) gives: a field comes first, and a function found by
