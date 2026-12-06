@@ -81,7 +81,8 @@ import {
   cwEscapeByLit,
   cwEscapeByStore,
   cwEscapeKey,
-  cwEscapedHandleNodes,
+  cwCarrierClimb,
+  cwCarriers,
   cwFieldNameOf,
   cwFileEscape,
   cwFrameOfDecl,
@@ -166,25 +167,27 @@ function cwRecvIsMap(ix: i32): boolean {
   return false
 }
 
-// —— the container escape edge (D852, widened to arrays, maps and stores by D1628) ——
-// Where a member of `set` goes INSIDE something — `{ xs: b }`, `[b]`, `w.f = b`, `m[k] = b`,
-// `xs.push(b)` — and comes back out under a name the closure never saw. Keyed by the
-// container's binding key plus a field name, or `CW_ELEM_FLD` for an element.
+// —— the container escape edge (D852) ——
+// Where a carrier of `set` goes inside something (`{ xs: b }`, `[b]`, `w.f = b`, `xs.push(b)`)
+// to come back out under no name, keyed by container and field (`CW_ELEM_FLD` an element). A
+// handle read out of one container can be stored into another, so the pairs grow to a fixpoint.
 function cwEscapedFields(set: i32[], owners: i32[], flds: string[]) {
-  const uses: i32[] = []
-  cwSetOccs(set, CW_OCC_USE, uses)
-  let i = 0
-  while i < uses.length {
-    const u = uses[i]
-    const k = cwIxUpKind[u]
-    const up = cwIxUp[u]
-    if k == CW_UP_FIELD {
-      cwEscapeByLit(up, cwFieldNameOf(cwIxUpAux[u]), owners, flds)
+  // Terminates: pairs are only added, and each spells a container and a path in the source.
+  let filed = -1
+  while filed != owners.length {
+    filed = owners.length
+    const uses: i32[] = []
+    cwCarriers(set, owners, flds, uses)
+    for u in uses {
+      const k = cwIxUpKind[u]
+      const up = cwIxUp[u]
+      if k == CW_UP_FIELD {
+        cwEscapeByLit(up, cwFieldNameOf(cwIxUpAux[u]), owners, flds)
+      }
+      if k == CW_UP_ELEM { cwEscapeByLit(up, CW_ELEM_FLD, owners, flds) }
+      if k == CW_UP_ASG_RHS { cwEscapeByStore(up, owners, flds) }
+      if k == CW_UP_ARG { cwEscapeByPush(up, owners, flds) }
     }
-    if k == CW_UP_ELEM { cwEscapeByLit(up, CW_ELEM_FLD, owners, flds) }
-    if k == CW_UP_ASG_RHS { cwEscapeByStore(up, owners, flds) }
-    if k == CW_UP_ARG { cwEscapeByPush(up, owners, flds) }
-    i = i + 1
   }
   return 0
 }
@@ -215,7 +218,7 @@ function cwGrow(set: i32[]): i32 {
     const flds: string[] = []
     cwEscapedFields(set, fowners, flds)
     const retFrames: i32[] = []
-    cwRetFrames(set, retFrames)
+    cwRetFrames(set, fowners, flds, retFrames)
     // The set grows by at least one name per round or the loop ends, so the bound is the
     // number of names in the program — cheaper than proving it, and turns any surprise into
     // a decline rather than a hang.
@@ -224,8 +227,7 @@ function cwGrow(set: i32[]): i32 {
     // the set escaped into. A name added below is picked up by the next round, so the
     // fixpoint is the one the whole-arena walk reached.
     const carriers: i32[] = []
-    cwSetOccs(set, CW_OCC_USE, carriers)
-    cwEscapedHandleNodes(fowners, flds, carriers)
+    cwCarriers(set, fowners, flds, carriers)
     let c = 0
     while c < carriers.length {
       const st = cwGrowAt(carriers[c], set, fowners, flds)
@@ -237,6 +239,7 @@ function cwGrow(set: i32[]): i32 {
     // binding, an assignment, or the PARAMETER a call it is handed to declares (D1658).
     const results: i32[] = []
     cwCallResultNodes(retFrames, results)
+    cwCarrierClimb(results, 0)
     let d = 0
     while d < results.length {
       const rk = cwIxUpKind[results[d]]
@@ -278,13 +281,6 @@ function cwGrowAt(x: i32, set: i32[], fowners: i32[], flds: string[]): i32 {
         if cwEscapeKey(cwPeel(n.binLeft)) == -1 { return 2 }
       } else if cwAdd(set, lk) {
         st = 1
-      }
-      // The assignment yields its right side, so what consumes the assignment is one more
-      // edge the value crosses (D2411).
-      const vk = cwIxUpKind[up]
-      if vk == CW_UP_LETINIT || vk == CW_UP_ASG_RHS || vk == CW_UP_ARG {
-        const st2 = cwGrowAt(up, set, fowners, flds)
-        if st2 != 0 { return st2 }
       }
       return st
     }
@@ -512,7 +508,7 @@ function covarSetWriteState(set: i32[], wAt: i32[]): i32 {
     wAt[0] = cwLastWriteAt
   }
   if ans == 0 {
-    if !cwClaimed(set) { ans = 2 }
+    if !cwClaimed(set, wowners, wflds) { ans = 2 }
   }
   return ans
 }

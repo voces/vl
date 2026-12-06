@@ -146,6 +146,7 @@ line says how much.
 | [`recv-lookup`](proposals/recv-lookup.md) | a method call and an operator use find their declaration by one lookup: the use's scope, then the receiver type's module's exports | planned |
 | [`thin-host`](proposals/thin-host.md) | every decision of `vl` no seed-free path needs is made in the seed; the host answers each `CMD_*` and decides nothing | planned |
 | [`phase-life`](proposals/phase-life.md) | every compiler table is released at the exit of its last reading phase, through the per-compile reset's registry; a read after release traps | planned |
+| [`write-sites`](proposals/write-sites.md) | every write to a place reaches every analysis that reads writes, through one enumeration of write sites and carriers | planned |
 
 ## 6. Bootstrap and the seed
 

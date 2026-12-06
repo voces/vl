@@ -3559,9 +3559,14 @@ export function cwFnTailStmt(fnIx: i32): i32 {
 // The `FuncDecl` indices whose return hands a member of `set` back to the caller — the
 // frames whose call result the closure must root at. Costs the set's own occurrences rather
 // than the program's nodes, once per closure round (D1090).
-export function cwRetFrames(set: i32[], frames: i32[]) {
+export function cwRetFrames(
+  set: i32[],
+  owners: i32[],
+  flds: string[],
+  frames: i32[],
+) {
   const uses: i32[] = []
-  cwSetOccs(set, CW_OCC_USE, uses)
+  cwCarriers(set, owners, flds, uses)
   let i = 0
   while i < uses.length {
     const u = uses[i]
@@ -3570,6 +3575,33 @@ export function cwRetFrames(set: i32[], frames: i32[]) {
     if cwIxUpKind[u] == CW_UP_TAIL { owner = cwIxUp[u] }
     if owner >= 0 {
       if !i32ListHas(frames, owner) { frames.push(owner) }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// The expressions that carry the value of `set`: each use of a member, each read back out of a
+// container the set escaped into (`owners`, `flds`), and each assignment one of those is the
+// right side of, since an assignment yields its right side. Every reader of the closure (growth,
+// escapes, writes, returns, claims) walks this one list, so no consumer of the value is missed.
+export function cwCarriers(set: i32[], owners: i32[], flds: string[], out: i32[]) {
+  const from = out.length
+  cwSetOccs(set, CW_OCC_USE, out)
+  cwEscapedHandleNodes(owners, flds, out)
+  cwCarrierClimb(out, from)
+  return 0
+}
+
+// Append to `out` the assignment each carrier at or after `from` is the right side of, and those
+// assignments' own, so a value passed on by `(y = x)` reaches whatever consumes the assignment.
+export function cwCarrierClimb(out: i32[], from: i32) {
+  let i = from
+  while i < out.length {
+    const c = out[i]
+    if cwIxReadCovered(c) && cwIxUpKind[c] == CW_UP_ASG_RHS {
+      const up = cwIxUp[c]
+      if cwAsgRight(up) >= 0 && cwIxReadCovered(up) { out.push(up) }
     }
     i = i + 1
   }
@@ -3710,13 +3742,13 @@ function cwReturnConsumed(fnIx: i32): boolean {
 // this test, since a form nobody thought of reads as safe under the other one. The single
 // home of "is this delivery claimed", for every delivery: a second predicate answering the
 // same question is what would let them disagree. Unclaimed is the `2` answer. D852, D1628.
-export function cwClaimed(set: i32[]): boolean {
+export function cwClaimed(set: i32[], owners: i32[], flds: string[]): boolean {
   const idents: i32[] = []
-  cwSetOccs(set, CW_OCC_USE, idents)
+  cwCarriers(set, owners, flds, idents)
   // The frames whose return the closure rooted a call result at AND every call of which
   // delivers into such a destination: those returns are the fourth claimed delivery.
   const retFrames: i32[] = []
-  cwRetFrames(set, retFrames)
+  cwRetFrames(set, owners, flds, retFrames)
   const retOk: i32[] = []
   let rf = 0
   while rf < retFrames.length {
@@ -3797,7 +3829,7 @@ export function cwWrites(set: i32[], owners: i32[], flds: string[]): i32 {
   let at = -1
   let ans = 0
   const uses: i32[] = []
-  cwSetOccs(set, CW_OCC_USE, uses)
+  cwCarriers(set, owners, flds, uses)
   let i = 0
   while i < uses.length {
     const w = cwWriteNodeOf(uses[i])
