@@ -117,6 +117,8 @@ const PS_CB = 4
 // open, whose parameters are opaque.
 const PS_INST_PLAIN = 0
 const PS_INST_OPEN = 1
+// The instance of a function of another module named as a value: a member whose body is not walked.
+const PS_INST_CUT = 2
 // A method call whose callee the binder did not record and the walk will not guess.
 const PS_CALLEE_UNKNOWN = -3
 
@@ -136,6 +138,10 @@ let psMemInst: i32[] = []
 let psVcCallee: i32[] = []
 let psVcArgs: i32[][] = []
 let psVcRes: i32[] = []
+// Each value call's node and the instance it is walked in (-1 for a built-in's callback), which
+// key an open member it runs.
+let psVcNode: i32[] = []
+let psVcInst: i32[] = []
 // Each read or write of a container's slot: the container's place, the slot, and the place read
 // into or written from.
 let psAccPlace: i32[] = []
@@ -160,7 +166,7 @@ let psReached: {[i32]: boolean} = Map()
 let psUnknownNames: {[string]: boolean} = Map()
 let psUnknownRows: string[] = []
 let psInstIx: {[string]: i32} = Map()
-let psInstCount = 2
+let psInstCount = 3
 // Per instance id: the declaration it instances, the binding its key closed to, its depth, and
 // the instance its declaration's enclosing frame lives in.
 let psInstFn: {[i32]: i32} = Map()
@@ -170,6 +176,10 @@ let psInstTys: {[i32]: i32[]} = Map()
 let psInstDepth: {[i32]: i32} = Map()
 let psWalked: {[string]: boolean} = Map()
 let psWorkFn: i32[] = []
+// Functions with an instance per binding whose open walk waits on the closure; and the functions
+// walked at any instance.
+let psDeferred: i32[] = []
+let psWalkedFn: {[i32]: boolean} = Map()
 let psWorkInst: i32[] = []
 // Per call node, the check's instance rows at it.
 let psRowsAt: {[i32]: i32[]} = Map()
@@ -336,6 +346,13 @@ function psInstOwns(i: i32, f: i32): boolean {
   return false
 }
 
+// Function `d` has an instance per binding: it is walked at the open instance only if no call
+// closes it, or its open value reaches unknown code or a call it cannot be closed at.
+function psDeferOpen(d: i32) {
+  psDeferred.push(d)
+  return 0
+}
+
 function psEnqueue(d: i32, inst: i32) {
   const s = i32ToStr(d) + ":" + i32ToStr(inst)
   if psWalked[s] ?? false { return 0 }
@@ -373,6 +390,7 @@ function psValueInst(d: i32): i32 {
 // Walks function `d`'s body in instance `inst`.
 function psWalkFn(d: i32, inst: i32) {
   psWalks = psWalks + 1
+  psWalkedFn[d] = true
   const f = nodeAt(d)
   if !(f is FuncDecl) { return 0 }
   for pp in f.fnParams {
@@ -485,7 +503,7 @@ function psStmt(s: i32, inst: i32, cur: i32): i32 {
     // is walked per instance, as a top-level one is; any other shares the instance walking it.
     if ikGeneric(s) {
       psMember(psPlace(PS_BIND, s, inst), s, PS_INST_OPEN)
-      psEnqueue(s, PS_INST_OPEN)
+      psDeferOpen(s)
     } else {
       psMember(psPlace(PS_BIND, s, inst), s, inst)
       psWalkFn(s, inst)
@@ -645,7 +663,7 @@ function psIdent(e: i32, inst: i32): i32 {
     const p = psPlace(PS_VAL, e, inst)
     psReached[d] = true
     const cut = ufcsModOfNode(d) != ufcsModOfNode(e)
-    const mi = if cut { PS_INST_OPEN } else { psValueInst(d) }
+    const mi = if cut { PS_INST_CUT } else { psValueInst(d) }
     psMember(p, d, mi)
     if mi == PS_INST_PLAIN { psEnqueue(d, mi) }
     return p
@@ -771,15 +789,17 @@ function psCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
   psCallPlace.push(p)
   psCallInst.push(inst)
   if inst != PS_INST_OPEN { psCallClosed[e] = true }
-  return psValueCall(p, args, psPlace(PS_VAL, e, inst))
+  return psValueCall(p, args, psPlace(PS_VAL, e, inst), e, inst)
 }
 
 // Records a call through the value at `p` with argument places `args`, returning into `res`.
-function psValueCall(p: i32, args: i32[], res: i32): i32 {
+function psValueCall(p: i32, args: i32[], res: i32, e: i32, inst: i32): i32 {
   if p < 0 { return res }
   psVcCallee.push(p)
   psVcArgs.push(args)
   psVcRes.push(res)
+  psVcNode.push(e)
+  psVcInst.push(inst)
   return res
 }
 
@@ -831,6 +851,8 @@ function psDirectCall(e: i32, cn: Call, d: i32, inst: i32, cur: i32): i32 {
     i = i + 1
   }
   psReached[d] = true
+  // A call this module cannot close runs the open walk.
+  if ci == PS_INST_OPEN && !cut { psEnqueue(d, PS_INST_OPEN) }
   if ci == PS_INST_OPEN { return psOpaqueVal(e, inst, cutWhy) }
   psEnqueue(d, ci)
   return psPlace(PS_RES, d, ci)
@@ -864,7 +886,7 @@ function psBuiltinCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
   if builtinMethodRunsArgs(prop) && vs.length == 1 && elTy >= 0 {
     const out = psPlace(PS_VAL, e, inst)
     psObj(out, e, inst)
-    const cb = psValueCall(vs[0], [el], psPlace(PS_CB, e, inst))
+    const cb = psValueCall(vs[0], [el], psPlace(PS_CB, e, inst), -1, inst)
     psMove(psSlot(e, inst, "[]"), if prop == "map" { cb } else { el })
     return out
   }
@@ -947,6 +969,8 @@ function psBuild() {
   psVcCallee = []
   psVcArgs = []
   psVcRes = []
+  psVcNode = []
+  psVcInst = []
   psAccPlace = []
   psAccName = []
   psAccAt = []
@@ -960,7 +984,7 @@ function psBuild() {
   psUnknownNames = Map()
   psUnknownRows = []
   psInstIx = Map()
-  psInstCount = 2
+  psInstCount = 3
   psInstFn = Map()
   psInstParent = Map()
   psInstNames = Map()
@@ -968,6 +992,8 @@ function psBuild() {
   psInstDepth = Map()
   psWalked = Map()
   psWorkFn = []
+  psDeferred = []
+  psWalkedFn = Map()
   psWorkInst = []
   psRowsAt = Map()
   psCallIx = []
@@ -993,33 +1019,46 @@ function psBuild() {
     for s in rn.progStmts {
       const sn = nodeAt(s)
       if sn is FuncDecl && sn.fnName != "" {
-        psEnqueue(s, psValueInst(s))
+        const vi = psValueInst(s)
+        if vi == PS_INST_OPEN { psDeferOpen(s) } else { psEnqueue(s, vi) }
       } else {
         psStmt(s, PS_INST_PLAIN, -1)
       }
     }
   }
+  // A closure that runs an open member at a call's instance queues its walk; walk it and close
+  // again until no call queues one.
   let w = 0
-  while w < psWorkFn.length {
-    psWalkFn(psWorkFn[w], psWorkInst[w])
-    w = w + 1
-  }
-  // A method some unnamed call may run takes anything as its parameters.
   let u = 0
-  while u < psWorkFn.length {
-    const uf = nodeAt(psWorkFn[u])
-    if (
-      uf is FuncDecl
-      && (psUnknownNames[uf.fnName] ?? false)
-      && methodFnOfDecl(psWorkFn[u]) == psWorkFn[u]
-    ) {
-      for pp in uf.fnParams {
-        psOpaqueAt(psPlace(PS_BIND, pp, psWorkInst[u]), "method-unresolved")
+  let more = true
+  while more {
+    while w < psWorkFn.length {
+      psWalkFn(psWorkFn[w], psWorkInst[w])
+      w = w + 1
+    }
+    // A method some unnamed call may run takes anything as its parameters.
+    while u < psWorkFn.length {
+      const uf = nodeAt(psWorkFn[u])
+      if (
+        uf is FuncDecl
+        && (psUnknownNames[uf.fnName] ?? false)
+        && methodFnOfDecl(psWorkFn[u]) == psWorkFn[u]
+      ) {
+        for pp in uf.fnParams {
+          psOpaqueAt(psPlace(PS_BIND, pp, psWorkInst[u]), "method-unresolved")
+        }
+      }
+      u = u + 1
+    }
+    psClose()
+    // A deferred function no call closed and nothing else walked runs its open walk.
+    if w >= psWorkFn.length {
+      for d in psDeferred {
+        if !(psWalkedFn[d] ?? false) { psEnqueue(d, PS_INST_OPEN) }
       }
     }
-    u = u + 1
+    more = w < psWorkFn.length
   }
-  psClose()
   return 0
 }
 
@@ -1220,9 +1259,21 @@ function psResolve(c: i32, k: i64, ws: string[]) {
   const args = psVcArgs[c]
   if k != PS_OPAQUE_KEY && !psKeyIsFn(k) { return 0 }
   const m = psKeyDecl(k)
-  const mi = psKeyInst(k)
   const f = if k != PS_OPAQUE_KEY && m >= 0 && m < P.nodes.length { nodeAt(m) } else { null }
-  if k == PS_OPAQUE_KEY || mi == PS_INST_OPEN || !(f is FuncDecl) {
+  // An open member takes the instance the call's own row closes it to, walked after this closure.
+  let mi = psKeyInst(k)
+  if k != PS_OPAQUE_KEY && mi == PS_INST_OPEN && psVcNode[c] >= 0 {
+    mi = psCalleeInst(psVcNode[c], m, psVcInst[c])
+  }
+  if k != PS_OPAQUE_KEY && f is FuncDecl && mi != PS_INST_CUT {
+    psEnqueue(m, mi)
+  }
+  if (
+    k == PS_OPAQUE_KEY
+    || mi == PS_INST_OPEN
+    || mi == PS_INST_CUT
+    || !(f is FuncDecl)
+  ) {
     const why = if k == PS_OPAQUE_KEY { ws } else { ["open-member"] }
     psAdd(psVcRes[c], PS_OPAQUE_KEY, why)
     for a in args { psEscape(a, why) }
@@ -1254,7 +1305,15 @@ function psEscapeKey(k: i64, ws: string[]) {
   const m = psKeyDecl(k)
   const mi = psKeyInst(k)
   if psKeyIsFn(k) {
-    if mi == PS_INST_OPEN || m < 0 || m >= P.nodes.length { return 0 }
+    if m < 0 || m >= P.nodes.length { return 0 }
+    // An open value reaching unknown code runs its open walk, and what it returns escapes; another
+    // module's function is cut, its body not walked.
+    if mi == PS_INST_CUT { return 0 }
+    if mi == PS_INST_OPEN {
+      psEnqueue(m, mi)
+      psEscape(psPlace(PS_RES, m, mi), ws)
+      return 0
+    }
     const f = nodeAt(m)
     if f is FuncDecl {
       for pp in f.fnParams {
@@ -1575,7 +1634,7 @@ function placeSigBuild(): i32 {
       + " open-instance-calls="
       + i32ToStr(psOpenCalls)
       + " instances="
-      + i32ToStr(psInstCount - 2)
+      + i32ToStr(psInstCount - PS_INST_CUT - 1)
       + " direct="
       + i32ToStr(psDirect)
       + " builtin="
