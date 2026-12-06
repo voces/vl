@@ -1358,7 +1358,6 @@ import { qb } from "./b"
 
 print(pa() + pa()) // prints 1
 print(qb() + qb()) // prints 2
-// diverges: D18615
 ```
 
 ```vl
@@ -1366,7 +1365,6 @@ type P = { x: i32 }
 type Q = { x: i32 }
 function "+"(self: P, o: P): i32 { return 1 }
 function "+"(self: Q, o: Q): i32 { return 2 } // refused: redeclared
-// diverges: D18615
 ```
 
 ```vl
@@ -1385,11 +1383,12 @@ print(1 + 2)
 > order. A declared operator is a direct call, not an indirect call through a function stored in
 > each value.
 
-> Status: a declared operator is visible to the whole program whether or not it is exported or
-> in scope, and two declarations for one record shape are chosen by declaration order, so the
-> D18615 examples above print 1 and run (D18615). An un-annotated `self` is accepted and its
-> receiver inferred from the calls (D18611). The refusals name dispatch ("can never dispatch")
-> rather than the contract.
+> Status: an un-annotated `self` is accepted and its receiver inferred from the calls (D18611).
+> A generic or un-annotated function's operator is chosen once for all the instances whose layouts
+> fold together, so two `new` types of one layout passed to one such function both run the first
+> one's (D18653).
+> The refusals name dispatch ("can never dispatch", "is not defined for") rather than the
+> contract.
 
 Open question: whether a `new` type over a number keeps its base's arithmetic
 ([OPEN-QUESTIONS.md Q17](OPEN-QUESTIONS.md#q17)). Today it does, within the brand, and an operator
