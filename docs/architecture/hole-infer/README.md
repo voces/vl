@@ -108,7 +108,8 @@ still answer part of a hole's type.
   [the L2 design](../../internals/l2-inferred-interfaces-design.md) §3.3, not a derived hole.
 - An operator's result over a literal operand is decided at the pin by its own derivation
   (`HD_BINOP`, `HD_COAL`) beside the literal's, from the literal's default type; the two agree on
-  every width today, and folding the result onto the literal's derivation is the next step.
+  every width a corpus program reaches; removed by L2 C2b, which reads the result off the literal's
+derivation.
 - Legacy: an instance's re-check solves what the template left open again at its own bindings;
   removed by INST I3.
 - The invariant is not checked mechanically.
