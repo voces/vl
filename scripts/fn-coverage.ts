@@ -5,7 +5,7 @@
 // Run by hand: to find compiler code a corpus never reaches, and (`--per-program`) as the test-redundancy scan's pre-filter.
 //
 //   vl build compiler/entry.vl --names -o /tmp/names.wasm
-//   deno run -A scripts/fn-coverage.ts --names /tmp/names.wasm [--list <file>] [--matrix]
+//   node scripts/fn-coverage.ts --names /tmp/names.wasm [--list <file>] [--matrix]
 //     [--jobs 4] [--out <never.json>] [--per-program <out.jsonl>]
 //
 // The default population is every `.vl` under tests/, std/, scripts/ and bench/, plus
@@ -18,19 +18,35 @@
 // `{"path": ..., "sites": <base64 bitset of the ids it fired>}`, sorted by path; `<out>.sites.json`
 // names the function each id sits in. Ids are per instrumented seed, so compare lines of one run only.
 
-const ROOT = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
+import { spawn } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ARGV = process.argv.slice(2);
+const ROOT = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
 const BIN = `${ROOT}/node_modules/.bin`;
 
 type Exports = Record<string, (...a: number[]) => number>;
 
 const arg = (name: string): string | undefined => {
-  const i = Deno.args.indexOf(name);
-  return i >= 0 ? Deno.args[i + 1] : undefined;
+  const i = ARGV.indexOf(name);
+  return i >= 0 ? ARGV[i + 1] : undefined;
 };
 
+// `cmd` to completion, its stderr passed through and `quiet` dropping its stdout; its exit code.
+const exec = (cmd: string, args: string[], opts: { cwd?: string; quiet?: boolean } = {}) =>
+  new Promise<number>((resolve, reject) => {
+    const p = spawn(cmd, args, {
+      cwd: opts.cwd,
+      stdio: ["ignore", opts.quiet ? "ignore" : "inherit", opts.quiet ? "ignore" : "inherit"],
+    });
+    p.on("error", reject);
+    p.on("close", (code) => resolve(code ?? 1));
+  });
 const run = async (cmd: string, args: string[]) => {
-  const r = await new Deno.Command(cmd, { args, stderr: "inherit" }).output();
-  if (!r.success) throw new Error(`${cmd} ${args.join(" ")} failed`);
+  if (await exec(cmd, args) !== 0) throw new Error(`${cmd} ${args.join(" ")} failed`);
 };
 
 const push = (fn: (c: number) => number, t: string) => {
@@ -46,7 +62,7 @@ const readStr = (len: number, at: (j: number) => number) => {
 const readOr = (paths: string[]): string => {
   for (const p of paths) {
     try {
-      return Deno.readTextFileSync(p);
+      return readFileSync(p, "utf8");
     } catch {
       // Try the next spelling of the key.
     }
@@ -80,7 +96,7 @@ const worker = (
   out: string,
   per: boolean,
 ) => {
-  const mod = new WebAssembly.Module(Deno.readFileSync(wasm));
+  const mod = new WebAssembly.Module(readFileSync(wasm));
   const hit = new Uint8Array(1 << 20);
   const cur = new Uint8Array(1 << 20);
   const lines: string[] = [];
@@ -92,7 +108,7 @@ const worker = (
       },
     },
   };
-  const files = Deno.readTextFileSync(list).split("\n").filter((x, i) =>
+  const files = readFileSync(list, "utf8").split("\n").filter((x, i) =>
     x !== "" && i % n === shard
   );
   let threw = 0;
@@ -106,7 +122,7 @@ const worker = (
         push(exp.modSrcPush, src);
         exp.modCommit(1);
       };
-      const src = Deno.readTextFileSync(f);
+      const src = readFileSync(f, "utf8");
       const dir = f.slice(0, f.lastIndexOf("/"));
       commit(f, src);
       for (let round = 0; round < 64 && exp.modPendingCount() > 0; round++) {
@@ -135,12 +151,12 @@ const worker = (
   }
   const ids: number[] = [];
   for (let i = 0; i < hit.length; i++) if (hit[i]) ids.push(i);
-  Deno.writeTextFileSync(
+  writeFileSync(
     out,
     JSON.stringify({ files: files.length, threw, ids }),
   );
   if (per) {
-    Deno.writeTextFileSync(
+    writeFileSync(
       `${out}.per`,
       lines.map((l) => l + "\n").join(""),
     );
@@ -172,9 +188,9 @@ const idMap = (wat: string): { byId: Map<number, string>; fns: string[] } => {
 const listCorpus = (): string[] => {
   const out: string[] = [];
   const walk = (d: string) => {
-    for (const e of Deno.readDirSync(d)) {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
       const p = `${d}/${e.name}`;
-      if (e.isDirectory) walk(p);
+      if (e.isDirectory()) walk(p);
       else if (e.name.endsWith(".vl")) out.push(p);
     }
   };
@@ -187,8 +203,7 @@ const listCorpus = (): string[] => {
 // time; a template that fails to generate is counted, not fatal.
 const matrixPrograms = async (dir: string, jobs: number): Promise<string[]> => {
   const tdir = `${ROOT}/scripts/capability-probes/matrix`;
-  const tpls = [...Deno.readDirSync(tdir)]
-    .map((e) => e.name)
+  const tpls = readdirSync(tdir)
     .filter((n) => n.endsWith(".matrix.vl"))
     .sort();
   const vl = `${ROOT}/scripts/vl-host/target/release/vl`;
@@ -197,8 +212,7 @@ const matrixPrograms = async (dir: string, jobs: number): Promise<string[]> => {
   const one = async () => {
     while (next < tpls.length) {
       const i = next++;
-      const r = await new Deno.Command(vl, {
-        args: [
+      const code = await exec(vl, [
           "run",
           `${ROOT}/scripts/capability-matrix.vl`,
           "--",
@@ -206,20 +220,16 @@ const matrixPrograms = async (dir: string, jobs: number): Promise<string[]> => {
           "--generate",
           "--out-dir",
           `${dir}/${i}`,
-        ],
-        cwd: ROOT,
-        stdout: "null",
-        stderr: "null",
-      }).output();
-      if (!r.success) failed++;
+      ], { cwd: ROOT, quiet: true });
+      if (code !== 0) failed++;
     }
   };
   await Promise.all([...Array(jobs).keys()].map(one));
   const out: string[] = [];
   for (let i = 0; i < tpls.length; i++) {
     try {
-      for (const e of Deno.readDirSync(`${dir}/${i}`)) {
-        if (e.name.endsWith(".vl")) out.push(`${dir}/${i}/${e.name}`);
+      for (const name of readdirSync(`${dir}/${i}`)) {
+        if (name.endsWith(".vl")) out.push(`${dir}/${i}/${name}`);
       }
     } catch {
       // A template that wrote nothing.
@@ -241,7 +251,7 @@ const main = async () => {
       i,
       n,
       arg("--out")!,
-      Deno.args.includes("--per"),
+      ARGV.includes("--per"),
     );
     return;
   }
@@ -250,7 +260,7 @@ const main = async () => {
     throw new Error("usage: --names <seed built with --names>");
   }
   const jobs = Number(arg("--jobs") ?? "4");
-  const tmp = await Deno.makeTempDir();
+  const tmp = mkdtempSync(join(tmpdir(), "vl-fncov-"));
   try {
     const logged = `${tmp}/logged.wasm`;
     // Custom descriptors off: V8 does not load the exact heap types binaryen writes with them.
@@ -264,22 +274,21 @@ const main = async () => {
       logged,
     ]);
     await run(`${BIN}/wasm-dis`, [logged, "-o", `${tmp}/logged.wat`]);
-    const { byId, fns } = idMap(Deno.readTextFileSync(`${tmp}/logged.wat`));
-    await Deno.remove(`${tmp}/logged.wat`);
+    const { byId, fns } = idMap(readFileSync(`${tmp}/logged.wat`, "utf8"));
+    rmSync(`${tmp}/logged.wat`);
     const list = arg("--list") ?? `${tmp}/list.txt`;
     if (arg("--list") === undefined) {
       const progs = listCorpus();
-      if (Deno.args.includes("--matrix")) {
+      if (ARGV.includes("--matrix")) {
         progs.push(...await matrixPrograms(`${tmp}/matrix`, jobs));
       }
-      Deno.writeTextFileSync(list, progs.join("\n") + "\n");
+      writeFileSync(list, progs.join("\n") + "\n");
     }
     const perOut = arg("--per-program");
-    const self = new URL(import.meta.url).pathname;
+    const self = fileURLToPath(import.meta.url);
     await Promise.all([...Array(jobs).keys()].map((i) =>
-      run(Deno.execPath(), [
-        "run",
-        "-A",
+      run(process.execPath, [
+        ...process.execArgv,
         self,
         "--shard",
         `${i}/${jobs}`,
@@ -296,16 +305,16 @@ const main = async () => {
       const lines: string[] = [];
       for (let i = 0; i < jobs; i++) {
         lines.push(
-          ...Deno.readTextFileSync(`${tmp}/ids-${i}.json.per`).split("\n")
+          ...readFileSync(`${tmp}/ids-${i}.json.per`, "utf8").split("\n")
             .filter((l) => l !== ""),
         );
       }
       const keyed = lines.map((l) => [JSON.parse(l).path as string, l]);
       keyed.sort((a, b) => a[0] < b[0] ? -1 : 1);
-      Deno.writeTextFileSync(perOut, keyed.map((k) => k[1] + "\n").join(""));
+      writeFileSync(perOut, keyed.map((k) => k[1] + "\n").join(""));
       const sites: (string | null)[] = [];
       for (const [id, f] of byId) sites[id] = f;
-      Deno.writeTextFileSync(
+      writeFileSync(
         `${perOut}.sites.json`,
         JSON.stringify(sites) + "\n",
       );
@@ -314,7 +323,7 @@ const main = async () => {
     let files = 0;
     let threw = 0;
     for (let i = 0; i < jobs; i++) {
-      const r = JSON.parse(Deno.readTextFileSync(`${tmp}/ids-${i}.json`));
+      const r = JSON.parse(readFileSync(`${tmp}/ids-${i}.json`, "utf8"));
       files += r.files;
       threw += r.threw;
       for (const id of r.ids) {
@@ -337,10 +346,10 @@ const main = async () => {
     }
     const out = arg("--out");
     if (out !== undefined) {
-      Deno.writeTextFileSync(out, JSON.stringify(never, null, 1) + "\n");
+      writeFileSync(out, JSON.stringify(never, null, 1) + "\n");
     }
   } finally {
-    await Deno.remove(tmp, { recursive: true });
+    rmSync(tmp, { recursive: true, force: true });
   }
 };
 

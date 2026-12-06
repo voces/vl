@@ -4,7 +4,8 @@
 # red on master (sweep.yml); this run is where that shows. CI (ci.yml) proves the rest of the ladder
 # in its own hourly master grade.
 #
-# It runs on a fixed hourly schedule against the then-current master sha and is never cancelled; a
+# It runs about hourly against the then-current master sha and is never cancelled: master-grade.yml
+# dispatches it with `grade` (titled `CI master grade`), since GitHub fires this cron rarely; a
 # master push does not start it (coordinator ruling, 2026-12-05: on push it was cancelled 70 of 77
 # times in 24 h with 2 successes). A red run covers every commit since the last green one, and
 # ci-bisect.yml bisects it by dispatching this workflow (`sha`, `bisect`) on the commits between.
@@ -24,9 +25,15 @@ on:
         description: the red master push this run bisects (set by ci-bisect.yml)
         required: false
         default: ""
+      grade:
+        description: the hourly master grade (set by master-grade.yml)
+        type: boolean
+        required: false
+        default: false
 
-# A bisect run's title names its commit and its red push; ci-bisect.sh reads it back.
-run-name: ${{ inputs.sha && format('CI bisect {0} for {1}', inputs.sha, inputs.bisect) || '' }}
+# A bisect run's title names its commit and its red push; ci-bisect.sh reads it back. A master grade
+# is titled `CI master grade`, as ci.yml's is.
+run-name: ${{ inputs.sha && format('CI bisect {0} for {1}', inputs.sha, inputs.bisect) || inputs.grade && 'CI master grade' || '' }}
 
 # `actions: read` finds the last green run of this workflow (`plan`) and the last nightly sweep.
 permissions:
@@ -36,7 +43,7 @@ permissions:
 # Scheduled runs share one group that never cancels: one grades and the next hour's waits. A
 # dispatch (a bisect step, or by hand) gets a group of its own.
 concurrency:
-  group: master-gates-${{ github.event_name == 'schedule' && 'master' || github.run_id }}
+  group: master-gates-${{ (github.event_name == 'schedule' || inputs.grade) && 'master' || github.run_id }}
   cancel-in-progress: false
 
 # The same pinned feature level as ci.yml and sweep.yml, so a seed sidecar cached there loads here.
@@ -73,7 +80,7 @@ jobs:
           if [ "$EVENT" = schedule ]; then
             master_runs() { # <jq select>: this workflow's master push and scheduled runs, newest first
               gh api "repos/$REPO/actions/workflows/master-gates.yml/runs?branch=master&per_page=30" \
-                --jq "[.workflow_runs[] | select(.id != $RUN and (.event == \"push\" or .event == \"schedule\")) | $1]" 2>/dev/null || echo "[]"
+                --jq "[.workflow_runs[] | select(.id != $RUN and (.event == \"push\" or .event == \"schedule\" or .display_title == \"CI master grade\")) | $1]" 2>/dev/null || echo "[]"
             }
             # A scheduled run on a head a green run already graded has nothing new.
             last=$(master_runs 'select(.conclusion == "success") | .head_sha' | jq -r 'first // empty')
@@ -96,7 +103,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          EVENT: ${{ github.event_name }}
+          EVENT: ${{ inputs.grade && 'schedule' || github.event_name }}
           RUN: ${{ github.run_id }}
 
   # The toolchain, as sweep.yml's `seed` job builds a side: host binary, proven fixpoint seed with
@@ -320,7 +327,7 @@ jobs:
   # `schedule` run of sweep.yml at all, and fired ci.yml's and fuzz-nightly.yml's 9 to 20 hours
   # late or not at all, so the cron alone is no backstop.
   nightly-sweep:
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' || inputs.grade
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
