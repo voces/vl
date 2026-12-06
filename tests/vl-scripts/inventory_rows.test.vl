@@ -1,0 +1,1860 @@
+// The row discipline, enforced: every filed defect row carries a witness `check-filed-witnesses.vl`
+// can RUN. Structural only (no program is run), so it is cheap; the behavioural half stays in
+// `check-filed-witnesses.vl --strict`.
+//
+// The status vocabulary, the family list and the settled words are READ out of
+// `scripts/lib/inventory.vl` and `scripts/inventory/ls.vl`, so this test and the grader cannot
+// drift. Std has no regex: each JS regex of the original is a hand-written line predicate below,
+// and `it("pins ...")` tests are NEW controls that pin each predicate on accepted and rejected
+// specimens. The predicates are ASCII-only where `\s` was Unicode-wide, and byte-indexed.
+//
+// Paths are relative to the checkout root, the working directory of the gate.
+
+import { fail, it } from "std:test"
+import { IoError, listDir, pathKind, readTextFile } from "std:fs"
+import {
+  endsWith,
+  indexOfFrom,
+  isAsciiAlnum,
+  isAsciiAlpha,
+  isAsciiDigit,
+  isAsciiSpace,
+  join,
+  lastIndexOf,
+  replaceAll,
+  split,
+  startsWith,
+  startsWithAt,
+  toLowerAscii,
+  trim,
+  trimEnd,
+} from "std:str"
+import { sorted } from "std:array"
+
+// Two directories: the inventories number independently, so D1..D14 exist in both and the
+// duplicate-id check is per directory.
+const DIRS = ["docs/internals/inventory", "docs/internals/inventory-2"]
+const CHECKER = "scripts/lib/inventory.vl"
+const LS = "scripts/inventory/ls.vl"
+const ARCH = "docs/architecture"
+const WANT_BASELINE = "scripts/inventory/want-baseline.txt"
+const MECHANISM_CUTOFF = 18500
+const SCAN = 6 // the grader's `block_at` window, in lines past the lead-in
+
+// ── line predicates: the original's regexes ─────────────────────────────────
+
+function isWs(c: i32): boolean { return isAsciiSpace(c) }
+
+function isWordCh(c: i32): boolean { return isAsciiAlnum(c) || c == '_' }
+
+function skipWs(s: string, from: i32): i32 {
+  let i = from
+  while i < s.length && isWs(s[i]) { i = i + 1 }
+  return i
+}
+
+function hashRun(ln: string): i32 {
+  let h = 0
+  while h < ln.length && ln[h] == '#' { h = h + 1 }
+  return h
+}
+
+// `^#{lo,hi}\s`: a run of lo..hi hashes, then a whitespace character.
+function headOf(ln: string, lo: i32, hi: i32): boolean {
+  const h = hashRun(ln)
+  return h >= lo && h <= hi && h < ln.length && isWs(ln[h])
+}
+
+// ANYHEAD `^#{1,6}\s`.
+function isAnyHead(ln: string): boolean { return headOf(ln, 1, 6) }
+
+// ROWHEAD `^#{2,4}\s+D\d`.
+function isRowHead(ln: string): boolean {
+  if !headOf(ln, 2, 4) { return false }
+  const a = skipWs(ln, hashRun(ln))
+  return a + 1 < ln.length && ln[a] == 'D' && isAsciiDigit(ln[a + 1])
+}
+
+type Sec = { ok: boolean, id: string, title: string }
+
+// SEC `^#{2,4}\s+(D\d+(?:-?[A-Za-z][A-Za-z0-9]*)?|[A-Z]\d+)\s+[—-]\s+(.*)$`: the id is a `D`
+// number with an optional letter suffix (`D661A`, `D1009-N`) or any capital with a number
+// (`A1`); `.` excludes `\r`, so a `\r` after the separator's whitespace is no match.
+function matchSec(ln: string): Sec {
+  const none: Sec = { ok: false, id: "", title: "" }
+  if !headOf(ln, 2, 4) { return none }
+  const a = skipWs(ln, hashRun(ln))
+  if a >= ln.length || ln[a] < 'A' || ln[a] > 'Z' { return none }
+  let i = a + 1
+  while i < ln.length && isAsciiDigit(ln[i]) { i = i + 1 }
+  if i == a + 1 { return none }
+  if ln[a] == 'D' {
+    let j = i
+    if j < ln.length && ln[j] == '-' { j = j + 1 }
+    if j < ln.length && isAsciiAlpha(ln[j]) {
+      j = j + 1
+      while j < ln.length && isAsciiAlnum(ln[j]) { j = j + 1 }
+      i = j
+    }
+  }
+  let k = skipWs(ln, i)
+  if k == i { return none }
+  if startsWithAt(ln, "—", k) { k = k + 3 }
+  else if k < ln.length && ln[k] == '-' { k = k + 1 }
+  else { return none }
+  const t = skipWs(ln, k)
+  if t == k { return none }
+  const rest = ln.slice(t, ln.length)
+  if rest.indexOf("\r") >= 0 { return none }
+  return { ok: true, id: ln.slice(a, i), title: trim(rest) }
+}
+
+function isSec(ln: string): boolean { return matchSec(ln).ok }
+
+// REPRO `^Repro\b` and WANT `^Want\b`: the word at the line start, not a longer word.
+function leadWord(ln: string, w: string): boolean {
+  if !startsWith(ln, w) { return false }
+  return ln.length == w.length || !isWordCh(ln[w.length])
+}
+
+// SOURCE_MARK `^<!--\s*inventory-split:\s*source\s+(\S+)\s*-->\s*$` over one line: the path
+// it names, or "" when the line is not the marker.
+function sourceMarkOf(ln: string): string {
+  if !startsWith(ln, "<!--") { return "" }
+  let p = skipWs(ln, 4)
+  if !startsWithAt(ln, "inventory-split:", p) { return "" }
+  p = skipWs(ln, p + 16)
+  if !startsWithAt(ln, "source", p) { return "" }
+  const q = skipWs(ln, p + 6)
+  if q == p + 6 { return "" }
+  const body = trimEnd(ln.slice(q, ln.length))
+  if !endsWith(body, "-->") { return "" }
+  const path = trimEnd(body.slice(0, body.length - 3))
+  if path.length == 0 { return "" }
+  let i = 0
+  while i < path.length {
+    if isWs(path[i]) { return "" }
+    i = i + 1
+  }
+  return path
+}
+
+// The first line of `text` that is the marker, as `^...$` under the `m` flag reads it.
+function sourceMark(text: string): string {
+  for ln in split(text, "\n") {
+    const p = sourceMarkOf(ln)
+    if p != "" { return p }
+  }
+  return ""
+}
+
+// `/^D\d.*\.md$/`: a row file name in an inventory directory.
+function isRowFile(name: string): boolean {
+  return name.length >= 5
+    && name[0] == 'D'
+    && isAsciiDigit(name[1])
+    && endsWith(name, ".md")
+}
+
+// `/^D(\d+)[A-Za-z0-9-]*\.md$/`: the number of a filed row's file name, or -1.
+function filedNumber(name: string): i32 {
+  if name.length < 5 || name[0] != 'D' || !endsWith(name, ".md") { return -1 }
+  let i = 1
+  while i < name.length && isAsciiDigit(name[i]) { i = i + 1 }
+  if i == 1 { return -1 }
+  const end = name.length - 3
+  let j = i
+  while j < end {
+    if !(isAsciiAlnum(name[j]) || name[j] == '-') { return -1 }
+    j = j + 1
+  }
+  if end < i { return -1 }
+  return numOf(name, 1, i)
+}
+
+// `/D(\d+)/` sort key of a path: the digits after the first `D` that is followed by one.
+function sortKey(path: string): i32 {
+  let i = 0
+  while i + 1 < path.length {
+    if path[i] == 'D' && isAsciiDigit(path[i + 1]) {
+      let j = i + 1
+      while j < path.length && isAsciiDigit(path[j]) { j = j + 1 }
+      return numOf(path, i + 1, j)
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// The decimal digits of `s[a..b]`, saturating at 2,000,000,000.
+function numOf(s: string, a: i32, b: i32): i32 {
+  let v = 0
+  let i = a
+  while i < b {
+    if v < 200000000 { v = v * 10 + (s[i] - '0') } else { v = 2000000000 }
+    i = i + 1
+  }
+  return v
+}
+
+type Range = {
+  ok: boolean,
+  lo: i32,
+  hi: i32,
+  holder: string,
+  date: string,
+}
+
+function isDateAt(s: string, p: i32): boolean {
+  if p + 10 > s.length { return false }
+  let i = 0
+  while i < 10 {
+    const c = s[p + i]
+    if i == 4 || i == 7 {
+      if c != '-' { return false }
+    } else if !isAsciiDigit(c) {
+      return false
+    }
+    i = i + 1
+  }
+  return true
+}
+
+// RANGE `^D(\d+)-D(\d+)\s+(.+?)\s+(\d{4}-\d{2}-\d{2})\s*(.*)$`: `D<lo>-D<hi>`, then a holder that
+// may hold spaces (non-greedy, up to the first whitespace run that precedes a date), the date,
+// and a note. The search follows the regex's backtracking order, so a holder-less line parses
+// as the regex parses it; `.` excludes `\r` in the holder and the note.
+function parseRange(ln: string): Range {
+  const none: Range = { ok: false, lo: 0, hi: 0, holder: "", date: "" }
+  if !startsWith(ln, "D") { return none }
+  let i = 1
+  while i < ln.length && isAsciiDigit(ln[i]) { i = i + 1 }
+  if i == 1 || !startsWithAt(ln, "-D", i) { return none }
+  const lo = numOf(ln, 1, i)
+  const h0 = i + 2
+  let h = h0
+  while h < ln.length && isAsciiDigit(ln[h]) { h = h + 1 }
+  if h == h0 { return none }
+  const hi = numOf(ln, h0, h)
+  const wsEnd = skipWs(ln, h)
+  if wsEnd == h { return none }
+  // `\s+` takes the whole run, then gives characters back one at a time.
+  let s = wsEnd
+  while s > h {
+    let e = s + 1
+    while e <= ln.length {
+      const f = skipWs(ln, e)
+      if f > e && isDateAt(ln, f) {
+        const holder = ln.slice(s, e)
+        const rest = ln.slice(skipWs(ln, f + 10), ln.length)
+        if holder.indexOf("\r") < 0 && rest.indexOf("\r") < 0 {
+          return {
+            ok: true,
+            lo: lo,
+            hi: hi,
+            holder: holder,
+            date: ln.slice(f, f + 10),
+          }
+        }
+      }
+      e = e + 1
+    }
+    s = s - 1
+  }
+  return none
+}
+
+// `(^|[^a-z0-9_-])w($|[^a-z0-9_-])` (dash true) or `\bw\b` (dash false) found anywhere in `low`.
+function inClass(c: i32, dash: boolean): boolean {
+  if dash {
+    return (c >= 'a' && c <= 'z') || isAsciiDigit(c) || c == '_' || c == '-'
+  }
+  return isWordCh(c)
+}
+
+function hasBounded(low: string, w: string, dash: boolean): boolean {
+  let from = 0
+  while from <= low.length {
+    const p = indexOfFrom(low, w, from)
+    if p < 0 { return false }
+    const e = p + w.length
+    const before = p == 0 || !inClass(low[p - 1], dash)
+    const after = e == low.length || !inClass(low[e], dash)
+    if before && after { return true }
+    from = p + 1
+  }
+  return false
+}
+
+// `^\s*\**\s*w($|[^a-z0-9_-])`: a clause that BEGINS with the word, past whitespace and `*`.
+function clauseStartsWith(c: string, w: string): boolean {
+  let p = skipWs(c, 0)
+  while p < c.length && c[p] == '*' { p = p + 1 }
+  p = skipWs(c, p)
+  if !startsWithAt(c, w, p) { return false }
+  const e = p + w.length
+  return e == c.length || !inClass(c[e], true)
+}
+
+// ── the original's helpers ──────────────────────────────────────────────────
+
+// What ENDS a wrapped status line's join: a blank line or the next heading. The grader's
+// `status_join_continues` is this function.
+function statusJoinContinues(line: string): boolean {
+  if trim(line) == "" { return false }
+  return !(isSec(line) || isAnyHead(line))
+}
+
+// The text after the first `marker`, up to a second one; `found` false when there is none.
+type Seg = { found: boolean, text: string }
+
+function segmentAfter(src: string, marker: string): Seg {
+  const i = src.indexOf(marker)
+  if i < 0 { return { found: false, text: "" } }
+  let rest = src.slice(i + marker.length, src.length)
+  const j = rest.indexOf(marker)
+  if j >= 0 { rest = rest.slice(0, j) }
+  return { found: true, text: rest }
+}
+
+function before(s: string, sep: string): string {
+  const i = s.indexOf(sep)
+  if i < 0 { return s }
+  return s.slice(0, i)
+}
+
+// `/"([^"]+)"/g` (or `[^"]*` when `allowEmpty`): every double-quoted string in `block`.
+function quoted(block: string, allowEmpty: boolean): string[] {
+  const out: string[] = []
+  let i = indexOfFrom(block, "\"", 0)
+  while i >= 0 {
+    const j = indexOfFrom(block, "\"", i + 1)
+    if j < 0 { return out }
+    if j == i + 1 && !allowEmpty {
+      i = j
+    } else {
+      out.push(block.slice(i + 1, j))
+      i = indexOfFrom(block, "\"", j + 1)
+    }
+  }
+  return out
+}
+
+function readText(path: string): string {
+  const t = readTextFile(path)
+  if t is IoError { fail(path + ": cannot read: " + t.msg) }
+  return t
+}
+
+// The families a `Family:` line may name, read from `ls.vl`.
+function familyList(src: string): string[] {
+  const seg = segmentAfter(src, "const FAMILIES = [")
+  if !seg.found {
+    fail(
+      LS
+        + ": no `const FAMILIES = [` list found; this test reads the families from there",
+    )
+  }
+  return quoted(before(seg.text, "]"), false)
+}
+
+// The declared-status vocabulary, read from the grader.
+function vocabulary(src: string): string[] {
+  const seg = segmentAfter(src, "export const DECLARED_NEEDLE = [")
+  if !seg.found {
+    fail(
+      CHECKER
+        + ": no `export const DECLARED_NEEDLE = [` list found; the status vocabulary moved, and this test reads it from there so the two cannot drift. Update the parse.",
+    )
+  }
+  const phrases = quoted(before(seg.text, "\n]"), false)
+  if phrases.length == 0 {
+    fail(CHECKER + ": parsed `DECLARED_NEEDLE` but found no phrases in it")
+  }
+  return phrases
+}
+
+// `ls.vl`'s `SETTLED_WORDS`, parsed.
+function settledWords(src: string): string[] {
+  const seg = segmentAfter(src, "const SETTLED_WORDS = [")
+  if !seg.found || seg.text.indexOf("]") < 0 {
+    fail(LS + ": no `const SETTLED_WORDS = [` list found; update this parse")
+  }
+  return quoted(before(seg.text, "]"), false)
+}
+
+// A `const NAME = [ "...", ... ]` string list of the grader's library, parsed.
+function stringList(src: string, name: string): string[] {
+  const seg = segmentAfter(src, "const " + name + " = [")
+  if !seg.found {
+    fail(
+      CHECKER
+        + ": no `const "
+        + name
+        + " = [` list found; the parse here moved with it",
+    )
+  }
+  return quoted(before(seg.text, "]"), true)
+}
+
+function has(xs: string[], x: string): boolean {
+  for y in xs {
+    if y == x { return true }
+  }
+  return false
+}
+
+// `JSON.stringify` of a string.
+function jsonQuote(s: string): string {
+  let t = replaceAll(s, "\\", "\\\\")
+  t = replaceAll(t, "\"", "\\\"")
+  t = replaceAll(t, "\n", "\\n")
+  t = replaceAll(t, "\r", "\\r")
+  t = replaceAll(t, "\t", "\\t")
+  return "\"" + t + "\""
+}
+
+// `s.slice(0, n)` that never cuts a character.
+function clip(s: string, n: i32): string {
+  if s.length <= n { return s }
+  let e = n
+  while e > 0 && !s.isCharBoundary(e) { e = e - 1 }
+  return s.slice(0, e)
+}
+
+function lessStr(a: string, b: string): boolean { return a < b }
+
+// `block_at` mirrored: does the `Repro` lead-in at `at` introduce a non-empty program? The
+// lead-in may WRAP onto prose before its block, so the scan is bounded, not immediate.
+function blockFollows(lines: string[], at: i32): boolean {
+  let j = at + 1
+  let n = 0
+  while (
+    j < lines.length
+    && n < SCAN
+    && !startsWith(lines[j], "    ")
+    && !headOf(lines[j], 2, 4)
+  ) {
+    j = j + 1
+    n = n + 1
+  }
+  while (
+    j < lines.length
+    && (startsWith(lines[j], "    ") || trim(lines[j]) == "")
+  ) {
+    if trim(lines[j]) != "" { return true }
+    j = j + 1
+  }
+  return false
+}
+
+// `want_block` mirrored: an indented block follows the label after blank lines ONLY.
+function wantBlockFollows(lines: string[], at: i32): boolean {
+  let j = at + 1
+  while j < lines.length && trim(lines[j]) == "" { j = j + 1 }
+  return j < lines.length && startsWith(lines[j], "    ")
+}
+
+type Row = {
+  id: string,
+  title: string,
+  line: i32,
+  hasStatus: boolean,
+  status: string,
+  sawReproLabel: boolean,
+  hasRepro: boolean,
+  wantLabels: i32,
+  hasWant: boolean,
+  wantBeforeRepro: boolean,
+  families: string[],
+  mechanisms: string[],
+}
+
+function newRow(id: string, title: string, line: i32): Row {
+  return {
+    id: id,
+    title: title,
+    line: line,
+    hasStatus: false,
+    status: "",
+    sawReproLabel: false,
+    hasRepro: false,
+    wantLabels: 0,
+    hasWant: false,
+    wantBeforeRepro: false,
+    families: [],
+    mechanisms: [],
+  }
+}
+
+// Rows and the properties that make one gradeable: the grader's own rules.
+function parseLines(lines: string[]): Row[] {
+  const rows: Row[] = []
+  let cur = newRow("", "", 0)
+  let open = false
+  let i = 0
+  while i < lines.length {
+    const ln = lines[i]
+    const m = matchSec(ln)
+    if m.ok {
+      if open { rows.push(cur) }
+      cur = newRow(m.id, m.title, i + 1)
+      open = true
+    } else if isAnyHead(ln) {
+      if open { rows.push(cur) }
+      open = false
+    } else if open {
+      // A status line may WRAP; the grader joins it, bounded by the paragraph and the next
+      // heading, so this does too.
+      if !cur.hasStatus && startsWith(ln, "**") {
+        const te = trimEnd(ln)
+        if endsWith(te, "**") && te.length > 2 {
+          cur.status = trim(replaceAll(ln, "*", ""))
+          cur.hasStatus = true
+        } else {
+          const parts = [ln]
+          let k = i + 1
+          while k < lines.length {
+            if !statusJoinContinues(lines[k]) { break }
+            parts.push(lines[k])
+            if endsWith(trimEnd(lines[k]), "**") {
+              cur.status = trim(replaceAll(join(parts, " "), "*", ""))
+              cur.hasStatus = true
+              break
+            }
+            k = k + 1
+          }
+        }
+      }
+      if startsWith(ln, "Family:") {
+        cur.families.push(trim(ln.slice(7, ln.length)))
+      }
+      if startsWith(ln, "Mechanism:") {
+        cur.mechanisms.push(trim(ln.slice(10, ln.length)))
+      }
+      if leadWord(ln, "Want") {
+        cur.wantLabels = cur.wantLabels + 1
+        if cur.wantLabels == 1 {
+          cur.hasWant = wantBlockFollows(lines, i)
+          cur.wantBeforeRepro = !cur.hasRepro
+        }
+      } else if !cur.hasRepro && leadWord(ln, "Repro") {
+        // The label is not the witness: the grader accepts a lead-in only when a non-empty
+        // indented block follows it within its scan window.
+        cur.sawReproLabel = true
+        cur.hasRepro = blockFollows(lines, i)
+      }
+    }
+    i = i + 1
+  }
+  if open { rows.push(cur) }
+  return rows
+}
+
+function parseRows(text: string): Row[] { return parseLines(split(text, "\n")) }
+
+function statusOf(r: Row): string { return r.status }
+
+// ── the corpus: every row of both inventories, parsed once ──────────────────
+
+type Doc = { dir: string, path: string, rows: Row[], strays: string[] }
+
+type Keyed = { key: i32, path: string }
+type Reserved = { lo: i32, hi: i32, name: string }
+
+function keyedLess(a: Keyed, b: Keyed): boolean {
+  return a.key < b.key || (a.key == b.key && a.path < b.path)
+}
+
+function rangeLess(a: Reserved, b: Reserved): boolean {
+  return a.lo < b.lo || (a.lo == b.lo && a.hi < b.hi)
+}
+
+// The docs a directory stands for: its `D*.md` rows, or the monolith its README names.
+function docsOf(dir: string): string[] {
+  const names = listDir(dir)
+  if names is IoError {
+    fail(dir + ": not readable; the inventory directory must exist")
+  }
+  const keyed: Keyed[] = []
+  for n in names {
+    if isRowFile(n) && pathKind(dir + "/" + n) == "file" {
+      keyed.push({ key: sortKey(dir + "/" + n), path: dir + "/" + n })
+    }
+  }
+  if keyed.length > 0 {
+    const order = sorted(keyed, keyedLess)
+    const out: string[] = []
+    for k in order { out.push(k.path) }
+    return out
+  }
+  const mark = sourceMark(readText(dir + "/README.md"))
+  if mark == "" {
+    fail(
+      dir
+        + ": holds no D*.md rows and "
+        + dir
+        + "/README.md carries no `<!-- inventory-split: source ... -->` line to fall back to",
+    )
+  }
+  return [mark]
+}
+
+let corpusDocs: Doc[] = []
+let corpusReady = false
+
+function corpus(): Doc[] {
+  if corpusReady { return corpusDocs }
+  const out: Doc[] = []
+  for dir in DIRS {
+    for path in docsOf(dir) {
+      const lines = split(readText(path), "\n")
+      // The POPULATION of row-shaped headings, against what `matchSec` parsed: a row this
+      // cannot see is in no check.
+      const strays: string[] = []
+      let n = 0
+      while n < lines.length {
+        const ln = lines[n]
+        if isRowHead(ln) && !isSec(ln) {
+          strays.push(
+            path
+              + ":"
+              + "\{n + 1}"
+              + "  — row heading this parser did NOT recognise, so the row is in no check above\n      want: `SEC` to match every `### D…` heading\n      got:  "
+              + jsonQuote(clip(trim(ln), 90))
+              + ". Widen `SEC`'s id pattern to admit the suffix (and `scripts/lib/inventory.vl`'s), or rename the row.",
+          )
+        }
+        n = n + 1
+      }
+      out.push(
+        { dir: dir, path: path, rows: parseLines(lines), strays: strays },
+      )
+    }
+  }
+  corpusDocs = out
+  corpusReady = true
+  return out
+}
+
+// ── mechanism checks ────────────────────────────────────────────────────────
+
+// Mechanism ids: the level-1 pages and folders under docs/architecture, and its proposals.
+function mechanismIds(): string[] {
+  const ids: string[] = []
+  const names = listDir(ARCH)
+  if names is IoError { fail(ARCH + ": cannot list: " + names.msg) }
+  for n in names {
+    const kind = pathKind(ARCH + "/" + n)
+    if kind == "file" && endsWith(n, ".md") && n != "README.md" {
+      const id = n.slice(0, n.length - 3)
+      if !has(ids, id) { ids.push(id) }
+    }
+    if kind == "dir" && n != "proposals" {
+      // A folder with no spec page names no mechanism.
+      if pathKind(ARCH + "/" + n + "/README.md") == "file" && !has(ids, n) {
+        ids.push(n)
+      }
+    }
+  }
+  const props = listDir(ARCH + "/proposals")
+  if props is IoError { fail(ARCH + "/proposals: cannot list: " + props.msg) }
+  for n in props {
+    if (
+      pathKind(ARCH + "/proposals/" + n) == "file"
+      && endsWith(n, ".md")
+      && n != "README.md"
+    ) {
+      const id = n.slice(0, n.length - 3)
+      if !has(ids, id) { ids.push(id) }
+    }
+  }
+  return ids
+}
+
+// `/^none → (docs\/architecture\/proposals\/[A-Za-z0-9-]+\.md)(?:\s|$)/`: the proposal path, or "".
+function noneProposal(m: string): string {
+  const lead = "none → "
+  const dir = "docs/architecture/proposals/"
+  if !startsWith(m, lead) || !startsWithAt(m, dir, lead.length) { return "" }
+  const a = lead.length + dir.length
+  let i = a
+  while i < m.length && (isAsciiAlnum(m[i]) || m[i] == '-') { i = i + 1 }
+  if i == a || !startsWithAt(m, ".md", i) { return "" }
+  const e = i + 3
+  if e < m.length && !isWs(m[e]) { return "" }
+  return m.slice(lead.length, e)
+}
+
+// `/^([a-z0-9-]+)(?:\s|$)/`: the mechanism id a line opens with, or "".
+function mechIdOf(m: string): string {
+  let i = 0
+  while (
+    i < m.length
+    && ((m[i] >= 'a' && m[i] <= 'z') || isAsciiDigit(m[i]) || m[i] == '-')
+  ) {
+    i = i + 1
+  }
+  if i == 0 { return "" }
+  if i < m.length && !isWs(m[i]) { return "" }
+  return m.slice(0, i)
+}
+
+// `/^D(\d+)/` of a row id, or 0.
+function idNumber(id: string): i32 {
+  if id.length < 2 || id[0] != 'D' || !isAsciiDigit(id[1]) { return 0 }
+  let j = 1
+  while j < id.length && isAsciiDigit(id[j]) { j = j + 1 }
+  return numOf(id, 1, j)
+}
+
+// The complaint about a row's `Mechanism:` lines, or "".
+function mechanismFault(r: Row, ids: string[]): string {
+  if r.mechanisms.length == 0 {
+    if idNumber(r.id) >= MECHANISM_CUTOFF {
+      return "no `Mechanism:` line\n      want: `Mechanism: <id> (gap: …)`, `Mechanism: none → docs/architecture/proposals/<name>.md`, or `Mechanism: n/a (tooling)`\n      got:  none, on a row filed from the cutoff on"
+    }
+    return ""
+  }
+  if r.mechanisms.length > 1 {
+    return "\{r.mechanisms.length} `Mechanism:` lines\n      want: one, naming the primary mechanism\n      got:  \{join(r.mechanisms, " | ")}"
+  }
+  const m = r.mechanisms[0]
+  if m == "n/a (tooling)" { return "" }
+  const proposal = noneProposal(m)
+  if proposal != "" {
+    if pathKind(proposal) is IoError {
+      return "`Mechanism:` proposes a page that does not exist\n      want: an existing \{ARCH}/proposals/<name>.md\n      got:  \{proposal}"
+    }
+    return ""
+  }
+  const id = mechIdOf(m)
+  if id != "" && has(ids, id) { return "" }
+  return "`Mechanism:` names no mechanism page\n      want: one of [\{join(sorted(ids, lessStr), ", ")}], `none → <proposal>` or `n/a (tooling)`\n      got:  \{m}"
+}
+
+// ── status predicates ───────────────────────────────────────────────────────
+
+// Whether a status's first clause (up to ` · `) names a settled word, as `rowSettled` reads.
+function firstClauseSettled(status: string, words: string[]): boolean {
+  const low = split(toLowerAscii(status), " · ")[0]
+  for w in words {
+    if hasBounded(low, w, true) { return true }
+  }
+  return false
+}
+
+// Whether a status's first clause reads open while a later ` · ` clause starts with a settled word.
+function laterClauseSettles(status: string, words: string[]): boolean {
+  if firstClauseSettled(status, words) { return false }
+  const cs = split(toLowerAscii(status), " · ")
+  let i = 1
+  while i < cs.length {
+    for w in words {
+      if clauseStartsWith(cs[i], w) { return true }
+    }
+    i = i + 1
+  }
+  return false
+}
+
+// Whether a status records a moved outcome or a design verdict and says neither closed nor open.
+function movedUnsaid(status: string, words: string[]): boolean {
+  const all = toLowerAscii(status)
+  let a = 0
+  while a < all.length && (all[a] == '*' || isWs(all[a])) { a = a + 1 }
+  const low = all.slice(a, all.length)
+  if !startsWith(low, "now ") && !hasBounded(low, "by design", false) {
+    return false
+  }
+  if firstClauseSettled(low, words) { return false }
+  return !hasBounded(low, "open", true)
+}
+
+// `declaredOutcome` mirrored from the grader's library, over its own lists.
+type Declared = {
+  needles: string[],
+  outcomes: string[],
+  negations: string[],
+  seps: string[],
+}
+
+function declaredOf(src: string): Declared {
+  const needles = stringList(src, "DECLARED_NEEDLE")
+  const outcomes = stringList(src, "DECLARED_OUTCOME")
+  if needles.length != outcomes.length {
+    fail(
+      CHECKER
+        + ": DECLARED_NEEDLE has \{needles.length} phrases, DECLARED_OUTCOME \{outcomes.length}",
+    )
+  }
+  return {
+    needles: needles,
+    outcomes: outcomes,
+    negations: stringList(src, "NEGATIONS"),
+    seps: stringList(src, "CLAUSE_SEPS"),
+  }
+}
+
+function declaredWithin(d: Declared, status: string): string {
+  const low = toLowerAscii(status)
+  let k = 0
+  while k < d.needles.length {
+    const pos = low.indexOf(d.needles[k])
+    if pos >= 0 {
+      let w = low.slice(0, pos)
+      for s in d.seps {
+        const cut = lastIndexOf(w, s)
+        if cut != -1 { w = w.slice(cut + s.length, w.length) }
+      }
+      w = " " + w + " "
+      for n in d.negations {
+        if w.includes(n) { return "" }
+      }
+      return d.outcomes[k]
+    }
+    k = k + 1
+  }
+  return ""
+}
+
+function declaredOutcome(d: Declared, status: string): string {
+  const fields = split(status, "·")
+  if fields.length > 1 {
+    const first = declaredWithin(d, fields[0])
+    if first != "" && first != "runs" { return first }
+  }
+  return declaredWithin(d, status)
+}
+
+// ── specimens ───────────────────────────────────────────────────────────────
+
+type Shape = { name: string, want: boolean, body: string }
+
+const SHAPE_SPECIMENS: Shape[] = [
+  { name: "a plain VL witness", want: true, body: "Repro:\n\n    print(6 * 7)\n" },
+  {
+    name: "prose alone",
+    want: false,
+    body: "  1. **Why.** `i32[]`,\n     `boolean[]` share one kind, and\n",
+  },
+  {
+    name: "prose ABOVE a real block",
+    want: true,
+    body: "  1. **Why.** `i32[]`,\n     `boolean[]` share it\n\nRepro:\n\n    print(6 * 7)\n",
+  },
+  {
+    name: "a `// directive` first line",
+    want: true,
+    body: "Repro:\n\n    // @hint x\n    print(1)\n",
+  },
+  // The retired fallback, pinned: a good program with no label is not a witness.
+  { name: "an unlabelled program block", want: false, body: "\n    print(6 * 7)\n" },
+  // The label alone is not one either, which makes the rule about the BLOCK.
+  {
+    name: "a `Repro:` label with no block",
+    want: false,
+    body: "Repro (prints 42):\n\nand then prose.\n",
+  },
+  {
+    name: "a parenthesised lead-in",
+    want: true,
+    body: "Repro (now runs, printing `42`):\n\n    print(6 * 7)\n",
+  },
+]
+
+type WantShape = { name: string, want: boolean, labels: i32, body: string }
+
+const WANT_SPECIMENS: WantShape[] = [
+  { name: "one line", want: true, labels: 1, body: "Want:\n\n    4\n" },
+  { name: "several lines", want: true, labels: 1, body: "Want:\n\n    4\n    x\n" },
+  {
+    name: "a pinned-from-master label",
+    want: true,
+    labels: 1,
+    body: "Want (pinned from master 379a43721359):\n\n    4\n",
+  },
+  { name: "a label with no block", want: false, labels: 1, body: "Want:\n\nprose\n" },
+  // `Repro`'s lead-in may wrap onto prose; `Want`'s may not.
+  {
+    name: "prose between label and block",
+    want: false,
+    labels: 1,
+    body: "Want:\nprose\n\n    4\n",
+  },
+  { name: "two blocks", want: true, labels: 2, body: "Want:\n\n    4\n\nWant:\n\n    5\n" },
+  { name: "no label", want: false, labels: 0, body: "" },
+]
+
+type Spec = { status: string, want: boolean, why: string }
+
+const LATER_SETTLED_SPECIMENS: Spec[] = [
+  {
+    status: "now a loud check reject · closed 2026-09-05 · was loud emit reject",
+    want: true,
+    why: "closed in the second clause",
+  },
+  {
+    status: "loud check reject · ruled close (owner): build the interval type",
+    want: true,
+    why: "a ruling, second clause",
+  },
+  {
+    status: "now a loud check reject · fixed with D2977",
+    want: true,
+    why: "fixed in the second clause",
+  },
+  {
+    status: "closed 2026-09-05 · now a loud check reject",
+    want: false,
+    why: "settled first clause",
+  },
+  {
+    status: "loud check reject · not closed: the residue is open",
+    want: false,
+    why: "a negated later clause",
+  },
+  {
+    status: "open · half closed 2026-10-24 by lane L3",
+    want: false,
+    why: "a part closed, not the row",
+  },
+  {
+    status: "loud check reject · the price was closed elsewhere",
+    want: false,
+    why: "the word mid-clause",
+  },
+]
+
+const MOVED_SPECIMENS: Spec[] = [
+  {
+    status: "now a loud check reject · filed 2026-09-06",
+    want: true,
+    why: "a move that says nothing",
+  },
+  {
+    status: "loud check reject · by design (the getter contract)",
+    want: true,
+    why: "a verdict that says nothing",
+  },
+  {
+    status: "closed 2026-09-06 · now a loud check reject",
+    want: false,
+    why: "closed first",
+  },
+  {
+    status: "now a loud check reject (fixed) — the program stays illegal",
+    want: false,
+    why: "fixed first clause",
+  },
+  {
+    status: "open · now a loud emit reject · clause 2",
+    want: false,
+    why: "open first",
+  },
+  {
+    status: "now a loud emit reject · clause 2 · open · silently wrong before",
+    want: false,
+    why: "open later",
+  },
+  {
+    status: "loud check reject · clause 2 · filed 2026-10-01",
+    want: false,
+    why: "no move, no verdict",
+  },
+]
+
+// The status join: bounded by the PARAGRAPH, not by a line count.
+const STATUS_SPECIMENS: Shape[] = [
+  {
+    name: "a one-line status",
+    want: true,
+    body: "**closed 2026-09-07 — the witness prints `2`**",
+  },
+  {
+    name: "a two-line wrap",
+    want: true,
+    body: "**closed 2026-09-07 — the witness\nprints `2`**",
+  },
+  // Eight lines, which the old six-line cap refused.
+  {
+    name: "an eight-line wrap",
+    want: true,
+    body: "**closed 2026-09-07 — the witness prints `2` · was a loud emit reject,\n`monomorphize: unsupported argument type` · clause 2 · 2 of the 64 cells\nof the `pop-union-box-element` matrix (`argument` and `early_return_guard`,\nun-annotated) · filed 2026-09-07 against master `8bdd886af` grading\nD1881's close; resolved against `1a67d7811` · fixtures\n`tests/cases/unions/pop-union-box-generic-pin.vl` and its `-annotated`\ntwin, both of which run · byte identity over `tests/cases` 0 differing\nfiles, seed +130 bytes**",
+  },
+  // The two stops: an opener that never closes must not swallow the prose below it, nor the row
+  // below that.
+  {
+    name: "an opener closed by a blank line",
+    want: false,
+    body: "**closed 2026-09-07 — never closed\n\nprose",
+  },
+  {
+    name: "an opener closed by the next heading",
+    want: false,
+    body: "**closed — never closed\n#### Mechanism",
+  },
+]
+
+type Outcome = { status: string, want: string, why: string }
+
+const FIRST_FIELD_SPECIMENS: Outcome[] = [
+  {
+    status: "loud emit reject · clause 2 · parked on a step whose reader lets closed values win",
+    want: "emit_reject",
+    why: "a later clause saying `closed` in passing (D18078)",
+  },
+  {
+    status: "closed 2026-09-06 · now a loud check reject",
+    want: "check_reject",
+    why: "closed first, then how",
+  },
+  {
+    status: "open · loud check reject · clause 2",
+    want: "check_reject",
+    why: "an open first field names nothing",
+  },
+  {
+    status: "runs, prints `4` — CLOSED 2026-11-28 by a lane",
+    want: "runs",
+    why: "closed mid-field",
+  },
+  {
+    status: "loud check reject",
+    want: "check_reject",
+    why: "one field",
+  },
+]
+
+// ── tests: the original's ten ───────────────────────────────────────────────
+
+it("every filed inventory row carries a witness the checker can run", () => {
+  const phrases = vocabulary(readText(CHECKER))
+  const families = familyList(readText(LS))
+  const mechIds = mechanismIds()
+  const bad: string[] = []
+  let total = 0
+  const seen: Map<string, string> = Map()
+  for doc in corpus() {
+    // One file per row: the file name is part of the row, and everything that cites a row by
+    // id resolves it as `<dir>/D<id>.md`.
+    const slash = lastIndexOf(doc.path, "/")
+    const base = doc.path.slice(slash + 1, doc.path.length)
+    let stem = ""
+    if isRowFile(base) { stem = base.slice(0, base.length - 3) }
+    for s in doc.strays { bad.push(s) }
+    for r in doc.rows {
+      total = total + 1
+      const where = doc.path + ":\{r.line}"
+      if stem != "" && stem != r.id {
+        bad.push(
+          where
+            + "  "
+            + r.id
+            + " — file name and row id disagree\n      want: the heading id to equal the file stem\n      got:  heading "
+            + r.id
+            + ", file "
+            + stem
+            + ".md",
+        )
+      }
+      const status = toLowerAscii(statusOf(r))
+      let named = false
+      for p in phrases {
+        if status.includes(p) { named = true }
+      }
+      if !named {
+        let got = "(no **bold** status line at all)"
+        if r.hasStatus { got = r.status }
+        bad.push(
+          where
+            + "  "
+            + r.id
+            + " — status line names no known outcome\n      want: a status containing one of ["
+            + join(phrases, ", ")
+            + "]\n      got:  "
+            + got,
+        )
+      }
+      let unknownFamily = false
+      for f in r.families {
+        if !has(families, f) { unknownFamily = true }
+      }
+      if r.families.length > 1 || unknownFamily {
+        const quotedFams: string[] = []
+        for f in r.families { quotedFams.push(jsonQuote(f)) }
+        bad.push(
+          where
+            + "  "
+            + r.id
+            + " — `Family:` names no one known family\n      want: one `Family:` line naming one of ["
+            + join(families, ", ")
+            + "]\n      got:  "
+            + join(quotedFams, ", "),
+        )
+      }
+      const mech = mechanismFault(r, mechIds)
+      if mech != "" { bad.push(where + "  " + r.id + " — " + mech) }
+      if r.wantLabels > 1 {
+        bad.push(
+          where
+            + "  "
+            + r.id
+            + " — \{r.wantLabels} `Want:` blocks\n      want: at most one, the whole of the program's correct stdout\n      got:  \{r.wantLabels}. The grader refuses to pick one.",
+        )
+      }
+      if r.wantLabels > 0 && !r.hasWant {
+        bad.push(
+          where
+            + "  "
+            + r.id
+            + " — a `Want:` label with no block under it\n      want: the correct stdout, indented four spaces, after blank lines only\n      got:  prose or nothing between the label and any indented block",
+        )
+      }
+      if r.hasWant && r.wantBeforeRepro {
+        bad.push(
+          where
+            + "  "
+            + r.id
+            + " — `Want:` precedes `Repro:`\n      want: the `Want:` block beside and AFTER the program it grades\n      got:  a `Want:` above the row's `Repro:`",
+        )
+      }
+      if !r.hasRepro {
+        let got = "no `Repro:` label. An indented block alone is NOT a witness: that fallback was retired, because prose is indented too and D957 graded on an English paragraph for weeks."
+        if r.sawReproLabel {
+          got = "a `Repro:` label with no indented block under it. The label is not the witness — the grader reports the row as `no Repro block`."
+        }
+        bad.push(
+          where
+            + "  "
+            + r.id
+            + " — no repro block\n      want: a `Repro:` line with an indented program under it\n      got:  "
+            + got,
+        )
+      }
+      // A duplicate id is invisible to every other instrument. PER INVENTORY DIRECTORY, not
+      // across both (they number independently), and not per file (one file per row would make
+      // every id trivially unique).
+      const key = doc.dir + "|" + r.id
+      const prior = seen.get(key)
+      if prior is string {
+        bad.push(
+          where
+            + "  "
+            + r.id
+            + " — DUPLICATE row id, already filed at "
+            + prior
+            + "\n      want: every `### <ID>` unique across both inventories\n      got:  "
+            + r.id
+            + " twice. Renumber the later one; do NOT renumber the earlier, other files cite it.",
+        )
+      } else {
+        seen.set(key, where)
+      }
+    }
+  }
+  if total == 0 {
+    fail(
+      "parsed 0 rows from "
+        + join(DIRS, ", ")
+        + " — the heading shape moved and this test would now pass vacuously. want: > 0 rows, got: 0",
+    )
+  }
+  if bad.length > 0 {
+    fail(
+      "\{bad.length} filed row(s) cannot be graded by \{CHECKER}, so they are prose rather than witnesses:\n  "
+        + join(bad, "\n  ")
+        + "\n\nA defect reachable only under a change that was REFUSED is a refutation pin: file the program that must keep RUNNING, with the status `runs today and must keep running`.",
+    )
+  }
+})
+
+it(
+  "a row titled `[CLOSED …]` has a status line `ls.vl` counts as settled",
+  () => {
+    const words = settledWords(readText(LS))
+    const bad: string[] = []
+    for doc in corpus() {
+      for r in doc.rows {
+        if !r.title.includes("[CLOSED") { continue }
+        if !firstClauseSettled(statusOf(r), words) {
+          let got = "(no status line)"
+          if r.hasStatus { got = clip(r.status, 120) }
+          bad.push(
+            doc.path
+              + ":"
+              + "\{r.line}"
+              + "  "
+              + r.id
+              + " — titled closed, but `ls.vl --status open` lists it\n      want: the status line's first clause to say "
+              + join(words, " / ")
+              + " (prefix `closed <date> · `)\n      got:  "
+              + got,
+          )
+        }
+      }
+    }
+    if bad.length > 0 {
+      fail("\{bad.length} closed row(s) list as open:\n" + join(bad, "\n"))
+    }
+  },
+)
+
+it(
+  "a status's first clause carries the row's state, not a later clause",
+  () => {
+    const words = settledWords(readText(LS))
+    for s in LATER_SETTLED_SPECIMENS {
+      const got = laterClauseSettles(s.status, words)
+      if got != s.want {
+        fail(
+          "specimen (\{s.why}): want \{s.want}, got \{got} for "
+            + jsonQuote(s.status),
+        )
+      }
+    }
+    const bad: string[] = []
+    for doc in corpus() {
+      for r in doc.rows {
+        if !laterClauseSettles(statusOf(r), words) { continue }
+        bad.push(
+          doc.path
+            + ":"
+            + "\{r.line}"
+            + "  "
+            + r.id
+            + " — a later clause says "
+            + join(words, " / ")
+            + ", but `ls.vl` reads only the first\n      want: the first clause to say the row's state (`closed <date> · ` when it is, what is still open when it is not)\n      got:  "
+            + clip(statusOf(r), 120),
+        )
+      }
+    }
+    if bad.length > 0 {
+      fail(
+        "\{bad.length} row(s) settle in a later clause only:\n" + join(bad, "\n"),
+      )
+    }
+  },
+)
+
+it("a status that records a moved outcome says whether the row closed", () => {
+  const words = settledWords(readText(LS))
+  for s in MOVED_SPECIMENS {
+    const got = movedUnsaid(s.status, words)
+    if got != s.want {
+      fail(
+        "specimen (\{s.why}): want \{s.want}, got \{got} for "
+          + jsonQuote(s.status),
+      )
+    }
+  }
+  const bad: string[] = []
+  for doc in corpus() {
+    for r in doc.rows {
+      if !movedUnsaid(statusOf(r), words) { continue }
+      bad.push(
+        doc.path
+          + ":"
+          + "\{r.line}"
+          + "  "
+          + r.id
+          + " — a moved outcome that says neither closed nor open\n      want: `closed <date> · ` when the refusal is the design's, `open · ` when it is the price of an open row\n      got:  "
+          + clip(statusOf(r), 120),
+      )
+    }
+  }
+  if bad.length > 0 {
+    fail("\{bad.length} row(s) leave their state unsaid:\n" + join(bad, "\n"))
+  }
+})
+
+it("a `Want:` block is an indented block directly under its label", () => {
+  const bad: string[] = []
+  for s in WANT_SPECIMENS {
+    const text = "### D1 — specimen\n**closed**\n\nRepro:\n\n    print(4)\n\n"
+      + s.body
+    const rows = parseRows(text)
+    if rows.length != 1 {
+      bad.push(s.name + ": want 1 parsed row, got \{rows.length}")
+      continue
+    }
+    if rows[0].hasWant != s.want || rows[0].wantLabels != s.labels {
+      bad.push(
+        s.name
+          + ": want hasWant \{s.want} / \{s.labels} labels, got \{rows[0].hasWant} / \{rows[0].wantLabels}",
+      )
+    }
+    if !rows[0].hasRepro {
+      bad.push(s.name + ": the Want: block cost the row its repro")
+    }
+  }
+  const above = parseRows(
+    "### D1 — s\n**closed**\n\nWant:\n\n    4\n\nRepro:\n\n    print(4)\n",
+  )
+  if above.length == 0 || !above[0].wantBeforeRepro {
+    bad.push("a Want: above the Repro: was not flagged")
+  }
+  if bad.length > 0 {
+    fail("the Want: rule misroutes:\n  " + join(bad, "\n  "))
+  }
+})
+
+it("only a labelled indented block counts as a repro", () => {
+  const bad: string[] = []
+  for s in SHAPE_SPECIMENS {
+    const rows = parseRows("### D1 — specimen\n**closed**\n\n" + s.body)
+    if rows.length != 1 {
+      bad.push(s.name + ": want 1 parsed row, got \{rows.length}")
+      continue
+    }
+    if rows[0].hasRepro != s.want {
+      bad.push(s.name + ": want hasRepro \{s.want}, got \{rows[0].hasRepro}")
+    }
+  }
+  if bad.length > 0 {
+    fail("the repro-shape rule misroutes:\n  " + join(bad, "\n  "))
+  }
+})
+
+it("a wrapped status line joins to its paragraph, whatever its length", () => {
+  const bad: string[] = []
+  for s in STATUS_SPECIMENS {
+    const rows = parseRows(
+      "### D1 — specimen\n"
+        + s.body
+        + "\n\nRepro:\n\n    print(6 * 7)\n",
+    )
+    if rows.length < 1 {
+      bad.push(s.name + ": want a parsed row, got \{rows.length}")
+      continue
+    }
+    const got = rows[0].hasStatus
+      && toLowerAscii(rows[0].status).includes("closed")
+    if got != s.want {
+      let shown = "(none)"
+      if rows[0].hasStatus { shown = rows[0].status }
+      bad.push(
+        s.name
+          + ": want a graded status \{s.want}, got \{got} (status: "
+          + shown
+          + ")",
+      )
+    }
+  }
+  // An opener that runs into the next heading must leave that row alone as well: a join that
+  // ate the row below would still pass the check above while deleting a row from every count.
+  const two = parseRows(
+    "### D1 — first\n**closed — never closed\n### D2 — second\n**closed**\n\nRepro:\n\n    print(1)\n",
+  )
+  if two.length != 2 {
+    bad.push(
+      "an opener running into the next row: want 2 parsed rows, got \{two.length}",
+    )
+  }
+  if bad.length > 0 {
+    fail("the status-line join misroutes:\n  " + join(bad, "\n  "))
+  }
+})
+
+// A reserved range whose work has landed must go back; overlapping or misnamed ranges merge
+// without a conflict, so they are checked here on the merged tree.
+it("no reserved inventory range is stale, overlapping, or misnamed", () => {
+  const dir = "docs/internals/inventory/reserved"
+  const entries = listDir(dir)
+  // No reservations directory is a valid state: nothing is reserved.
+  if entries is IoError { return }
+  const files: string[] = []
+  for n in entries {
+    if (
+      endsWith(n, ".md")
+      && n != "README.md"
+      && pathKind(dir + "/" + n) == "file"
+    ) {
+      files.push(n)
+    }
+  }
+  const filed: Set<i32> = Set()
+  for d in DIRS {
+    const names = listDir(d)
+    if names is IoError { fail(d + ": cannot list: " + names.msg) }
+    for n in names {
+      const num = filedNumber(n)
+      if num >= 0 { filed.add(num) }
+    }
+  }
+  const bad: string[] = []
+  const stale: string[] = []
+  const ranges: Reserved[] = []
+  for name in sorted(files, lessStr) {
+    const lines: string[] = []
+    for l in split(readText(dir + "/" + name), "\n") {
+      if trim(l) != "" { lines.push(trim(l)) }
+    }
+    let m: Range = { ok: false, lo: 0, hi: 0, holder: "", date: "" }
+    if lines.length == 1 { m = parseRange(lines[0]) }
+    // A line ls.vl cannot parse is a range it does not skip, so the file must be exactly one.
+    if !m.ok {
+      bad.push(
+        name + ": want exactly one `D<lo>-D<hi>  <holder>  <date>  <note>` line",
+      )
+      continue
+    }
+    if name != "D\{m.lo}-D\{m.hi}.md" {
+      bad.push(name + ": holds D\{m.lo}-D\{m.hi}")
+    }
+    if m.lo > m.hi { bad.push(name + ": runs backwards") }
+    ranges.push({ lo: m.lo, hi: m.hi, name: name })
+    let all = true
+    let n = m.lo
+    while n <= m.hi && all {
+      if !filed.has(n) { all = false }
+      n = n + 1
+    }
+    if all {
+      stale.push(
+        "D\{m.lo}-D\{m.hi} (\{m.holder}, \{m.date}) — every id filed; release it with vl run scripts/inventory/ls.vl -- --release D\{m.lo}-D\{m.hi}",
+      )
+    }
+  }
+  const order = sorted(ranges, rangeLess)
+  let i = 1
+  while i < order.length {
+    const p = order[i - 1]
+    const q = order[i]
+    if q.lo <= p.hi {
+      bad.push(q.name + " overlaps " + p.name + ": release one and re-reserve")
+    }
+    i = i + 1
+  }
+  if files.length > 0 && ranges.length == 0 {
+    fail(
+      dir + ": \{files.length} files but none parsed — every check is vacuous",
+    )
+  }
+  if bad.length > 0 { fail("malformed reservations:\n  " + join(bad, "\n  ")) }
+  if stale.length > 0 {
+    fail("stale reserved ranges:\n  " + join(stale, "\n  "))
+  }
+})
+
+it(
+  "a status's first field, where it names a refusal, is the row's outcome",
+  () => {
+    const src = readText(CHECKER)
+    const d = declaredOf(src)
+    for s in FIRST_FIELD_SPECIMENS {
+      const got = declaredOutcome(d, s.status)
+      if got != s.want {
+        fail(
+          "specimen (\{s.why}): want \{s.want}, got \{got} for "
+            + jsonQuote(s.status),
+        )
+      }
+    }
+    if !src.includes("const first = declaredOutcomeIn(fields[0])") {
+      fail(
+        CHECKER
+          + ": want declaredOutcome to grade a first field that names a refusal, as this test's mirror does; got no such line",
+      )
+    }
+  },
+)
+
+// A running row states its stdout in a `Want:` block, the only output the grader reads on such
+// a row. Rows that predate the rule are on the baseline, which may only shrink.
+it(
+  "a running row declares its output in a `Want:` block, or is on the baseline",
+  () => {
+    const d = declaredOf(readText(CHECKER))
+    const baseline: Set<string> = Set()
+    const baseKeys: string[] = []
+    for l in split(readText(WANT_BASELINE), "\n") {
+      const t = trim(l)
+      if t != "" && !startsWith(t, "#") && !baseline.has(t) {
+        baseline.add(t)
+        baseKeys.push(t)
+      }
+    }
+    const bad: string[] = []
+    const seen: Set<string> = Set()
+    for doc in corpus() {
+      const tag = doc.dir.slice(lastIndexOf(doc.dir, "/") + 1, doc.dir.length)
+      for r in doc.rows {
+        const key = tag + "/" + r.id
+        if declaredOutcome(d, statusOf(r)) == "runs" && !r.hasWant {
+          seen.add(key)
+          if !baseline.has(key) {
+            bad.push(
+              doc.path
+                + ":"
+                + "\{r.line}"
+                + "  "
+                + r.id
+                + " — a running row with no `Want:` block\n      want: the program's correct stdout as a `Want:` block under its repro\n      got:  none. A `// PRINTS` line is not graded on a running row.",
+            )
+          }
+        }
+      }
+    }
+    for key in baseKeys {
+      if !seen.has(key) {
+        bad.push(
+          WANT_BASELINE
+            + ": "
+            + key
+            + " — on the baseline but no longer a running row without `Want:`\n      want: the entry removed, so the list only shrinks\n      got:  the row now has a `Want:` block, is not running, or does not exist",
+        )
+      }
+    }
+    if bad.length > 0 { fail("\{bad.length} row(s):\n\n" + join(bad, "\n\n")) }
+  },
+)
+
+// ── NEW controls: each hand-written predicate pinned on accepted and rejected strings ───────
+
+type Case = { s: string, want: boolean }
+
+function pin(name: string, cases: Case[], f: (string) => boolean) {
+  const bad: string[] = []
+  for c in cases {
+    const got = f(c.s)
+    if got != c.want {
+      bad.push("want \{c.want}, got \{got} for " + jsonQuote(c.s))
+    }
+  }
+  if bad.length > 0 { fail(name + " misroutes:\n  " + join(bad, "\n  ")) }
+}
+
+it(
+  "pins SEC: row headings accepted and rejected by the hand-written matcher",
+  () => {
+    pin(
+      "SEC",
+      [
+        { s: "### D12 — title", want: true },
+        { s: "## A1 - title", want: true },
+        { s: "#### D661A — x", want: true },
+        { s: "### D804b - x", want: true },
+        { s: "### D1009-N — x", want: true },
+        { s: "###  D1 \t— \t x ", want: true },
+        { s: "### D1 —  ", want: true },
+        { s: "# D12 — title", want: false },
+        { s: "##### D12 — title", want: false },
+        { s: "###D12 — title", want: false },
+        { s: "### Root A — analysis", want: false },
+        { s: "### D12 title", want: false },
+        { s: "### D12 —title", want: false },
+        { s: "### D12— title", want: false },
+        { s: "### D12-- title", want: false },
+        { s: "### D12- — title", want: false },
+        { s: "### D12ab-c — title", want: false },
+        { s: "### Ab1 — title", want: false },
+        { s: "### A1b — title", want: false },
+        { s: "### D — title", want: false },
+        { s: "### D12 — a\rb", want: false },
+        { s: "", want: false },
+      ],
+      isSec,
+    )
+    const m = matchSec("### D1009-N —   the  title  ")
+    if !m.ok || m.id != "D1009-N" || m.title != "the  title" {
+      fail(
+        "SEC fields: want id D1009-N and title `the  title`, got "
+          + m.id
+          + " / "
+          + m.title,
+      )
+    }
+    const a = matchSec("## A1 - t")
+    if a.id != "A1" || a.title != "t" {
+      fail("SEC fields: want A1 / t, got " + a.id + " / " + a.title)
+    }
+  },
+)
+
+it("pins ROWHEAD and ANYHEAD and the `#{2,4}\\s` block-end test", () => {
+  pin(
+    "ROWHEAD",
+    [
+      { s: "### D1", want: true },
+      { s: "## D12x garbage", want: true },
+      { s: "#### D1009-N", want: true },
+      { s: "# D1", want: false },
+      { s: "##### D1", want: false },
+      { s: "### Dx", want: false },
+      { s: "### d1", want: false },
+      { s: "###D1", want: false },
+      { s: "### D", want: false },
+    ],
+    isRowHead,
+  )
+  pin(
+    "ANYHEAD",
+    [
+      { s: "# x", want: true },
+      { s: "###### x", want: true },
+      { s: "## ", want: true },
+      { s: "####### x", want: false },
+      { s: "#x", want: false },
+      { s: "#", want: false },
+      { s: " # x", want: false },
+      { s: "", want: false },
+    ],
+    isAnyHead,
+  )
+  pin(
+    "#{2,4}\\s",
+    [
+      { s: "## x", want: true },
+      { s: "#### x", want: true },
+      { s: "# x", want: false },
+      { s: "##### x", want: false },
+      { s: "##x", want: false },
+    ],
+    (s: string) => headOf(s, 2, 4),
+  )
+})
+
+it("pins REPRO and WANT: the lead word, not a longer word", () => {
+  pin(
+    "REPRO",
+    [
+      { s: "Repro:", want: true },
+      { s: "Repro (prints 42):", want: true },
+      { s: "Repro", want: true },
+      { s: "Repro-ducible", want: true },
+      { s: "Reproduce it", want: false },
+      { s: "Repro_x", want: false },
+      { s: "repro:", want: false },
+      { s: " Repro:", want: false },
+    ],
+    (s: string) => leadWord(s, "Repro"),
+  )
+  pin(
+    "WANT",
+    [
+      { s: "Want:", want: true },
+      { s: "Want (pinned from master 379a43721359):", want: true },
+      { s: "Want", want: true },
+      { s: "Wanted", want: false },
+      { s: "Want9", want: false },
+      { s: "want:", want: false },
+    ],
+    (s: string) => leadWord(s, "Want"),
+  )
+})
+
+it("pins SOURCE_MARK, the row file names and the reserved RANGE", () => {
+  pin(
+    "SOURCE_MARK",
+    [
+      { s: "<!-- inventory-split: source docs/internals/x.md -->", want: true },
+      { s: "<!--inventory-split:source  a.md-->", want: true },
+      { s: "<!-- inventory-split: source a.md -->  ", want: true },
+      { s: "<!-- inventory-split: source a.md --> x", want: false },
+      { s: "<!-- inventory-split: source -->", want: false },
+      { s: "<!-- inventory-split: source a b -->", want: false },
+      { s: "<!-- inventory-split: relocated prose follows -->", want: false },
+      { s: " <!-- inventory-split: source a.md -->", want: false },
+      { s: "<!-- inventory-split: sourcea.md -->", want: false },
+    ],
+    (s: string) => sourceMarkOf(s) != "",
+  )
+  if (
+    sourceMark("x\n<!-- inventory-split: source docs/a.md -->\ny")
+    != "docs/a.md"
+  ) {
+    fail("SOURCE_MARK: want docs/a.md from the second line")
+  }
+  if sourceMarkOf("<!-- inventory-split: source a.md-->") != "a.md" {
+    fail("SOURCE_MARK: want a path attached to `-->` to lose it")
+  }
+  pin(
+    "/^D\\d.*\\.md$/",
+    [
+      { s: "D1.md", want: true },
+      { s: "D1042.md", want: true },
+      { s: "D10-x.md", want: true },
+      { s: "D1.md.md", want: true },
+      { s: "README.md", want: false },
+      { s: "D.md", want: false },
+      { s: "Dx1.md", want: false },
+      { s: "D1.txt", want: false },
+      { s: "D1md", want: false },
+      { s: "D1", want: false },
+    ],
+    isRowFile,
+  )
+  const filedCases: { s: string, n: i32 }[] = [
+    { s: "D12.md", n: 12 },
+    { s: "D661A.md", n: 661 },
+    { s: "D1009-N.md", n: 1009 },
+    { s: "D12.txt", n: -1 },
+    { s: "D.md", n: -1 },
+    { s: "D12_x.md", n: -1 },
+    { s: "D12.x.md", n: -1 },
+    { s: "README.md", n: -1 },
+    { s: "reserved", n: -1 },
+  ]
+  for c in filedCases {
+    if filedNumber(c.s) != c.n {
+      fail(
+        "filed-row name "
+          + jsonQuote(c.s)
+          + ": want \{c.n}, got \{filedNumber(c.s)}",
+      )
+    }
+  }
+  pin(
+    "RANGE",
+    [
+      { s: "D3-D9  lane-D9862  2026-10-22  closing D9862", want: true },
+      { s: "D1-D2 a b c 2026-01-01", want: true },
+      { s: "D1-D2 holder 2026-01-01", want: true },
+      { s: "D1-D2   2026-01-01", want: true },
+      { s: "D1-D2 holder 2026-01-01x", want: true },
+      { s: "D1-D2 holder 2026-1-01", want: false },
+      { s: "D1-D2 2026-01-01", want: false },
+      { s: "D1-D2 holder", want: false },
+      { s: "D1-2 holder 2026-01-01", want: false },
+      { s: "D1D2 holder 2026-01-01", want: false },
+      { s: "D-D2 holder 2026-01-01", want: false },
+      { s: "x D1-D2 holder 2026-01-01", want: false },
+    ],
+    (s: string) => parseRange(s).ok,
+  )
+  const r = parseRange("D10-D19  lane D1 / x  2026-10-22  note 2026-01-01")
+  if (
+    !r.ok
+    || r.lo != 10
+    || r.hi != 19
+    || r.holder != "lane D1 / x"
+    || r.date != "2026-10-22"
+  ) {
+    fail(
+      "RANGE fields: want 10 19 `lane D1 / x` 2026-10-22, got \{r.lo} \{r.hi} `\{r.holder}` \{r.date}",
+    )
+  }
+})
+
+it("pins the word-boundary matchers behind the settled-status checks", () => {
+  pin(
+    "(^|[^a-z0-9_-])closed($|[^a-z0-9_-])",
+    [
+      { s: "closed", want: true },
+      { s: "now closed 2026", want: true },
+      { s: "(closed)", want: true },
+      { s: "unclosed", want: false },
+      { s: "closed-form", want: false },
+      { s: "pre-closed", want: false },
+      { s: "closed_x", want: false },
+      { s: "closedx closed", want: true },
+      { s: "x1closed", want: false },
+    ],
+    (s: string) => hasBounded(s, "closed", true),
+  )
+  pin(
+    "\\bby design\\b",
+    [
+      { s: "by design", want: true },
+      { s: "loud (by design)", want: true },
+      { s: "standby design", want: false },
+      { s: "by designs", want: false },
+      { s: "by-design", want: false },
+    ],
+    (s: string) => hasBounded(s, "by design", false),
+  )
+  pin(
+    "^\\s*\\**\\s*closed($|[^a-z0-9_-])",
+    [
+      { s: "closed 2026", want: true },
+      { s: "  ** closed", want: true },
+      { s: "*closed*", want: true },
+      { s: "closed-form", want: false },
+      { s: "half closed", want: false },
+      { s: "not closed", want: false },
+      { s: "", want: false },
+    ],
+    (s: string) => clauseStartsWith(s, "closed"),
+  )
+})
+
+it("pins the mechanism line shapes and the quoted-list parse", () => {
+  pin(
+    "none → proposal",
+    [
+      { s: "none → docs/architecture/proposals/x-y.md", want: true },
+      { s: "none → docs/architecture/proposals/x.md (gap)", want: true },
+      { s: "none → docs/architecture/proposals/x.mdx", want: false },
+      { s: "none → docs/architecture/proposals/.md", want: false },
+      { s: "none → docs/architecture/x.md", want: false },
+      { s: "none docs/architecture/proposals/x.md", want: false },
+      { s: "none → docs/architecture/proposals/a.b.md", want: false },
+    ],
+    (s: string) => noneProposal(s) != "",
+  )
+  if (
+    noneProposal("none → docs/architecture/proposals/x.md (y)")
+    != "docs/architecture/proposals/x.md"
+  ) {
+    fail("none → proposal: want the path without its tail")
+  }
+  pin(
+    "mechanism id",
+    [
+      { s: "strings (gap: x)", want: true },
+      { s: "ty-canon", want: true },
+      { s: "Strings", want: false },
+      { s: "strings,", want: false },
+      { s: "(gap)", want: false },
+      { s: "", want: false },
+    ],
+    (s: string) => mechIdOf(s) != "",
+  )
+  const q = quoted("\"a\", \"\", \"b\"", false)
+  if join(q, "|") != "a|, " {
+    fail(
+      "quoted (non-empty form): want the regex's pairing `a|, `, got "
+        + join(q, "|"),
+    )
+  }
+  const e = quoted("\"a\", \"\", \"b\"", true)
+  if join(e, "|") != "a||b" {
+    fail("quoted (empty form): want `a||b`, got " + join(e, "|"))
+  }
+  if idNumber("D18500x") != 18500 || idNumber("A1") != 0 || idNumber("D") != 0 {
+    fail("row id number: want D18500x 18500, A1 0, D 0")
+  }
+  if sortKey("docs/internals/inventory/D1042.md") != 1042 {
+    fail("sort key: want 1042 for D1042.md")
+  }
+})
+
+it(
+  "pins the corpus parse: both inventories hold rows and the vocabulary parses",
+  () => {
+    const docs = corpus()
+    if docs.length == 0 { fail("want inventory documents, got none") }
+    const phrases = vocabulary(readText(CHECKER))
+    if !has(phrases, "closed") || !has(phrases, "loud check reject") {
+      fail(
+        "vocabulary: want `closed` and `loud check reject`, got "
+          + join(phrases, ", "),
+      )
+    }
+    if !has(familyList(readText(LS)), "F1a") {
+      fail("families: want F1a in ls.vl's list")
+    }
+    if !has(settledWords(readText(LS)), "closed") {
+      fail("settled words: want `closed`")
+    }
+    for dir in DIRS {
+      let n = 0
+      for doc in docs {
+        if doc.dir == dir { n = n + doc.rows.length }
+      }
+      if n == 0 { fail(dir + ": want parsed rows, got none") }
+    }
+  },
+)

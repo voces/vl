@@ -146,6 +146,49 @@ as `empty<i32>()`.
 cannot place, and it cannot fail, so unlike TypeScript's `as` it asserts nothing the checker
 does not prove.
 
+### <a id="q22"></a>Q22. A block as an expression
+
+Raised by [expressions.md §E13.2](expressions.md#e13-2).
+
+**Today.** `{` after `=` begins a record literal, so a block cannot give a value. A value computed
+from several statements needs a helper function or an `if`/`else` expression.
+
+```vl
+const foo = { 1 } // refused: expected a field name but found `1`
+```
+
+**Options.**
+(a) Today: no block expressions.
+(b) A keyword block, `const foo = do { const a = 2; a * 3 }`, whose value is its tail expression,
+as Rust's blocks and Kotlin's `run {}` give one. `{` alone stays a record literal.
+(c) Bare `{ … }` as a block where it cannot be a record. Refused: one token with two meanings
+decided by its contents is the ambiguity JavaScript has at statement start.
+
+**Recommendation: (a) until a program asks.** (b) is additive and can come later with no change to
+any program; (c) is refused either way.
+
+### <a id="q23"></a>Q23. Exact record types
+
+Raised by [types.md §T3.4](types.md#t3-4).
+
+**Today.** Record types are structural and open: a value with extra fields is accepted wherever
+fewer are asked for, and `x is A` holds of a record with extra fields. Only `readonly T[]` limits
+what a receiver may do with a value.
+
+```vl
+type P = { x: i32 }
+function f(p: P): i32 { return p.x }
+print(f({ x: 1, y: 2 })) // prints 1
+```
+
+**Options.**
+(a) Today: every record type is open.
+(b) An opt-in exact record type that refuses extra fields, as Flow's `{| |}` does, for a value that
+is serialized or compared whole.
+(c) Read and write variance on parameters (`Readable<T>` and `Writable<T>`), inferred from the body.
+
+**Recommendation: (a).** No program has asked for (b) or (c); each is additive and can come later.
+
 ## <a id="notes"></a>Notes
 
 ### <a id="q16"></a>Q16. Tuple types

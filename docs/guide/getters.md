@@ -125,7 +125,7 @@ A generic function is judged at the types the call uses: `same(self.n, 3)` over
 `function same<T>(a: T, b: T): boolean { a == b }` is fine at `i32` and refused at `string`,
 where `==` walks the characters. A refusal names the fact and the path to it:
 
-```
+```text
 the getter `g2` on V calls `viaBump`, which writes the module `let` `count` (viaBump() →
 bump()), and a getter must not have side effects — make it a method: …
 ```
@@ -141,7 +141,7 @@ that getter's own cost; comparing with a string literal costs the literal's leng
 reads, conversions and intrinsics cost nothing; calling a function costs 1 plus that function's
 own cost. The refusal names the path that made the total:
 
-```
+```text
 the getter `a4` on C costs 340 steps (a4 → a3 (4×) → a2 (4×) → a1 (4×) → a0 (4×)), and a getter
 must cost at most 16 steps — make it a method: `function a4(self: C): i32`, called as `.a4()`
 ```
@@ -159,7 +159,7 @@ getter cannot return a nullable number, but nullable strings, structs and boolea
 breaks and the fix, which is always available: the same declaration with `function` in place
 of `get`, read with `()`. A method has no body contract.
 
-```
+```text
 the getter `full` on Name concatenates strings, and a getter must not allocate — make it a
 method: `function full(self: Name): string`, called as `.full()`
 ```
