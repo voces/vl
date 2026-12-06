@@ -118,10 +118,10 @@ lowering is exhaustive over ops only.
 - Legacy: a field store whose place answers `PLACE_REP_UNDECIDED` (its value can hold a function
   the FNREP decision does not serve yet) takes its value arm from
   `compiler/wasmEmit.vl:fieldStoreValueArmOf`; removed by FNREP R4.
-- Legacy: an object-literal struct field whose place answers `PLACE_REP_UNDECIDED`, and every
-  variant field, take their arm from `compiler/wasmEmit.vl:structFieldArmOf` or
-  `compiler/wasmEmit.vl:variantFieldArmOf` (the null owner, the holder pick); removed by FNREP R4
-  and the variant place step of TOTAL. A decided struct field the literal gives is delivered at `placeRepAt`'s rep.
+- Legacy: an object-literal field whose place answers `PLACE_REP_UNDECIDED` takes its arm from
+  `compiler/wasmEmit.vl:structFieldArmOf` or `compiler/wasmEmit.vl:variantFieldArmOf` (the null owner,
+  the holder pick); removed by FNREP R4. A decided field the literal gives, struct or variant, is
+  delivered at `placeRepAt`'s rep.
 - Legacy: a decided object-literal field still asks `compiler/emit_value_sites.vl:nulNicheRecoverOwed`
   of its row's store kind; removed by the TOTAL ratchets.
 - Legacy: an object-literal struct field the literal omits, where its place answers
