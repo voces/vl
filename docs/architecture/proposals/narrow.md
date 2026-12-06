@@ -36,7 +36,7 @@ lands the value on another.
   The member a write lands on is `compiler/check_relate_core.vl:writeMemberTy`, in
   [types.md T3.1](../../spec/types.md#t3-1)'s order: the member the value is, else its nearest
   lossless widening (`compiler/check_ty_relate.vl:numNearer`), else the sole member it fits; a
-  list lands where its element would, and a never-filled `let x = null` on the value written.
+  never-filled `let x = null` lands on the value written.
   Whether a write keeps the narrowing in force is whether that member is within it
   (`compiler/check_narrow_flow.vl:writeLandsWithin`), asked alike by a straight-line write, an
   arm, a guard and a loop's pre-retirement. A member it cannot name (a type variable that fits
