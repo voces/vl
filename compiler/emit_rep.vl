@@ -85,7 +85,6 @@ import {
   armStageElemTyIx,
   emitPhase,
   emitPhaseReached,
-  fnrepIsMinted,
   msFreeByTy,
   msFreeChain,
   msFreeCount,
@@ -1497,12 +1496,7 @@ const HC_FIELDSET = 17 // a shape row's (field name sid, field code) multiset, n
 // Reset the identity table. Called where `sidReset` is called and for the same reason:
 // `HC_PRIM` and `HC_OBJ` carry `sidOf` ids for the primitive keyword and the field names,
 // so an id minted against one program's symbol space means nothing against the next one's.
-// How many times the hc id space has been restarted; a rep tree built under another is stale.
-let hcGen = 0
-let rtHcGen = 0
-
 export function hcReset() {
-  hcGen = hcGen + 1
   // Everything keyed on an hc id dies with the id space, not merely as a per-program
   // courtesy: `sidKeyedTablesReset` runs inside the module-parse loop, so the space
   // restarts mid-compile. The two ty->id memos hold ids as values and the slot cache
@@ -3620,7 +3614,8 @@ function structHeapKeyDeclined(a: i32, b: i32) {
   if repRowsFnFieldDiffer(a, b) { return 0 }
   const ta = if a >= 0 && a < sTyIx.length { sTyIx[a] } else { -1 }
   const tb = if b >= 0 && b < sTyIx.length { sTyIx[b] } else { -1 }
-  if repHeapKeyKept(ta) || repHeapKeyKept(tb) { return 0 }
+  if repRowAtTyVar(ta) || repRowAtTyVar(tb) { return 0 }
+  if repRowHoldsFn(ta) || repRowHoldsFn(tb) { return 0 }
   return emitFail(
     "emitProgram: two struct rows of one heap key store different layouts outside the kept classes",
   )
@@ -4952,8 +4947,8 @@ export type RList = { rlsElem: i32 }
 export type RMap = { rmVal: i32 }
 export type RBox = { rbArms: i32[] }
 export type RClosure = { rcParams: i32[], rcRet: i32, rcVoid: boolean }
-// `rrHeapKey` is the record type's canonical identity (`repCanonId`), which refines the heap the
-// twin tables give it, so two types on two heaps never share a node.
+// `rrHeapKey` holds what decides the record's heap that its field nodes do not (`rtRecHeapKey`),
+// so two types the twin tables put on two heaps never share a node.
 export type RRecord = { rrFields: i32[], rrVariant: boolean, rrHeapKey: i32 }
 export type RNullable = { rnInner: i32, rnDisc: i32 }
 export type RUnsup = { ruReason: string }
@@ -5098,17 +5093,10 @@ function rtSync() {
   // `registerReachRows` interleave with rep reads, so a row added since gives a type a rep the
   // node would miss (D16953). After the step no row is added (`unTyKeyPushRow`).
   const unMoved = rtUnRows != unMemTyStart.length
-  // A record node's key holds a canonical id, which an `hcReset` reissues.
-  if (
-    rtEpoch == tyEmitEpoch
-    && rtUserVer == cUserTypesVer
-    && !unMoved
-    && rtHcGen == hcGen
-  ) {
+  if (rtEpoch == tyEmitEpoch && rtUserVer == cUserTypesVer && !unMoved) {
     return 0
   }
   rtUnRows = unMemTyStart.length
-  rtHcGen = hcGen
   if repShadowOn { rtRebuildNote() }
   canonRepDirty()
   rtNode = []
@@ -5462,31 +5450,68 @@ export function repRecordFieldNames(r: i32): string[] {
   return if t is TyObj { t.objFieldNames } else { [] }
 }
 
-// Whether a node reachable from `rs` (not through `seen`) is a record keyed by no heap, so a record
-// holding it is stored as FNREP decides too.
-function rtKidsHideHeap(rs: i32[], seen: i32[]): boolean {
-  for r in rs {
-    if r < 0 || i32ListHas(seen, r) { continue }
-    seen.push(r)
-    const n = repNodeAt(r)
-    if n is RRecord && n.rrHeapKey < 0 { return true }
-    if rtKidsHideHeap(repNodeKids(r), seen) { return true }
-  }
-  return false
-}
-
-// Record type `ty`'s heap key: its canonical identity, or -1 for a record whose storage FNREP
-// decides per place (one that may hold a function, or one it minted), whose row beside the value
-// names the heap.
+// Record type `ty`'s heap key: the facts of its own fields that their nodes do not show and that
+// the canonical identity the twin tables merge by keeps (`rtFieldHeapFacts`). A nested record's
+// node holds its own, so the key and the field nodes together refine the heap.
 function rtRecHeapKey(ty: i32): i32 {
-  return if repHeapKeyKept(ty) { -1 } else { repCanonId(ty) }
+  if ty < 0 || ty >= T.tys.length { return -1 }
+  const t = tyAt(ty)
+  if !(t is TyObj) { return -1 }
+  let k = ""
+  for ft in t.objFieldTypes { k = k + rtFieldHeapFacts(ft, 0) + ";" }
+  return rtStrId(k)
 }
 
-// Whether record type `ty` is stored as FNREP or an instance decides per place, so its node keys
-// no heap: it may hold a function (`fcMayHoldFn`, which also answers yes for any record reaching a
-// recursive type), FNREP minted it, or it is at a type variable.
-export function repHeapKeyKept(ty: i32): boolean {
-  return repRowHoldsFn(ty) || fnrepIsMinted(ty) || repRowAtTyVar(ty)
+// The heap facts field type `ft` holds that the field's node does not: a string literal set's
+// member count and a map's key kind, through list, nullable, map-value and union layers. A nested
+// record stops the walk, since its own node holds its facts.
+function rtFieldHeapFacts(ft: i32, depth: i32): string {
+  if ft < 0 || ft >= T.tys.length || depth > 16 { return "" }
+  const t = tyAt(ft)
+  return match t {
+    TyLit => if t.litKind == "str" { "L1" } else { "" }
+    TyUnion => rtMembersHeapFacts(t.uMembers, depth)
+    TyArray => "A" + rtFieldHeapFacts(tyElemOf(t), depth + 1)
+    TyNullable => "N" + rtFieldHeapFacts(t.nInner, depth + 1)
+    TyMap => "M"
+      + i32ToStr(mapKeyKindOfTy(tyMapKeyOf(ft)))
+      + rtFieldHeapFacts(tyMapValOf(ft), depth + 1)
+    TyObj | TyFunc | TyPrim | TyErr | TyVar | TyNeg => ""
+  }
+}
+
+// A union's: its string literal members' count and its other members' facts, or "" for neither.
+function rtMembersHeapFacts(ms: i32[], depth: i32): string {
+  let k = ""
+  for m in ms {
+    const t = tyAt(m)
+    if !(t is TyLit) {
+      const f = rtFieldHeapFacts(m, depth + 1)
+      if f != "" { k = k + f + "," }
+    }
+  }
+  const n = rtLitCount(ms, depth == 0)
+  if n == 0 && k == "" { return "" }
+  return "U" + i32ToStr(n) + ":" + k
+}
+
+// How many of union members `ms` are literals, as the canonical identity keeps them: every
+// literal, unless all are numeric and the union is the field's own type (`fold`), which folds to
+// its base.
+function rtLitCount(ms: i32[], fold: boolean): i32 {
+  let n = 0
+  let str = false
+  let other = false
+  for m in ms {
+    const t = tyAt(m)
+    if t is TyLit {
+      n = n + 1
+      if t.litKind == "str" { str = true }
+    } else {
+      other = true
+    }
+  }
+  return if str || other || !fold { n } else { 0 }
 }
 
 // The struct-node builder, split from `rtOfObj` so a single-member union can
@@ -5518,7 +5543,6 @@ function rtOfObjAs(
     k = k + 1
   }
   rn.rrFields = fs
-  if rn.rrHeapKey >= 0 && rtKidsHideHeap(fs, [ix]) { rn.rrHeapKey = -1 }
   return rtComplete(ix, memoTy)
 }
 

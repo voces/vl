@@ -28,26 +28,29 @@ and read everywhere a value is built, moved or declared.
    changes; a change of rep is an explicit `RCoerce` into a new variable. Function-value storage
    is decided by its own mechanism ([fnrep](../fnrep/README.md)) and enters here as the slot's rep.
 4. **Rep to valtype.** A record or box rep names the heap its value is held at, so rows on
-   different heaps have different reps. A record node's key holds its record type's canonical
-   identity (`compiler/emit_rep.vl:repCanonId`: fields by name, union members as a set, a string
-   literal set as its count of strings, a numeric one at a field as its base, a map with its key),
-   which refines every heap the twin tables assign and never splits one: struct rows share a heap
-   only at one heap identity, which the canonical identity refines, and variant arms at one
-   canonical identity and one field layout share a heap, while one union's tag-mates and a rolled
-   and an unrolled spelling of one arm share a heap at two identities. A field's storage and a
-   variant against a struct row show in the node's children and its variant flag. A record with
-   no row of its own that is narrower than one union arm takes that arm's node
-   (`compiler/emit_rep.vl:repNarrowArmOf`). So, outside the kept classes the gaps name, two types
-   with one rep share one heap. Two reps on one heap are allowed, and a delivery between them is a
-   retag that writes no bytes, admitted on that heap by one check (`compiler/ir.vl:recordRetag`):
-   plain pairs whose fields lower alike by name, and variant pairs with the same field names and
-   nodes, a `null` unit standing over its nullable. One exhaustive match over `RepNode` maps every
-   rep to its valtype, and the lowering declares every slot and temporary from that one answer.
+   different heaps have different reps. A record node's key holds, beside its field nodes, the
+   facts of its own field types that those nodes do not show and that the canonical identity the
+   twin tables merge heaps by keeps (`compiler/emit_rep.vl:rtRecHeapKey`): a literal set's member
+   count (a numeric set at the field itself folds to its base) and a map's key kind, through list,
+   nullable, map-value and union layers. A nested record's own node holds its facts, so the key and
+   the field nodes together refine every heap the twin tables assign and never split one: struct
+   rows share a heap only at one heap identity, and variant arms at one canonical identity and one
+   field layout, while one union's tag-mates and a rolled and an unrolled spelling of one arm share
+   a heap at two identities. A record with no row of its own that is narrower than one union arm
+   takes that arm's node (`compiler/emit_rep.vl:repNarrowArmOf`). So, outside the class the gaps
+   name, two types with one rep share one heap. Two reps on one heap are allowed, and a delivery
+   between them is a retag that writes no bytes, admitted on that heap by one check
+   (`compiler/ir.vl:recordRetag`): plain pairs whose fields lower alike by name, and variant pairs
+   with the same field names and nodes, a `null` unit standing over its nullable. One exhaustive
+   match over `RepNode` maps every rep to its valtype, and the lowering declares every slot and
+   temporary from that one answer.
 
    > Why: the key is the type's own, computed when the node is minted, rather than a twin table's
    > answer, which exists only after collect and, for a fold of one union's arms, depends on the
    > union. A key coarser than the heap would let one node stand for two heaps, so a reader of the
-   > node would take whichever type minted it first.
+   > node would take whichever type minted it first. It keys only the facts the field nodes lack,
+   > not the whole canonical identity, because that identity also tells a function type from the
+   > id a tagged set is stored as, which the field nodes already say alike.
 5. **The verifier.** `irVerify` checks closed reps, rep agreement on every definition, assignment
    and declared slot against that one answer (reference valtypes by `valtypeFits`, heap subtyping
    included), and types against reps. A unit that breaks a rule is an internal compiler error at
@@ -86,7 +89,8 @@ module or a silent re-read on the way. A reader of a hash-consed record node ans
 ## Status and gaps
 
 Partial: the rep tree is the one producer for the IR, but a record rep names its heap only outside
-the kept classes below, a box rep does not, and several paths turn a value into a valtype.
+the class below whose function storage differs, a box rep does not, and several paths turn a value
+into a valtype.
 
 - Legacy: a reference rep's valtype comes from the `VKind` ladder with a slot, and readers that
   speak `VKind` read a projected descriptor (`compiler/ir_verify_facts.vl:refRepValtype`,
@@ -98,13 +102,10 @@ the kept classes below, a box rep does not, and several paths turn a value into 
 - Legacy: rep classifiers in `emit_*.vl` and `wasmEmit.vl` (`VKind` ladders, name- and frame-keyed
   predicates) answer for many sites and the IR builder asks them, measured by
   `scripts/rep-classifier-census.vl`; removed by the TOTAL ratchets.
-- A record whose type may hold a function (`compiler/emit_rep.vl:fcMayHoldFn`, which also answers
-  yes for any record reaching a recursive type), one FNREP minted, one at a type variable, or one
-  holding such a record keys no heap (`compiler/emit_rep.vl:repHeapKeyKept`, read by the node and by
-  the twin check) and keeps the shared node, so two types on two heaps can share it and
-  `compiler/ir.vl:recHeapOf` answers by the type that minted it; the row beside the value names the
-  heap (`irVarRow`, `irVarHeapOf`), and a hole record is filled per unit
-  (`compiler/ir.vl:irRecHeapNote`). A cycle-aware walk for the key removes the recursive part.
+- Record types apart only in how a function is stored (a function type beside the `i32` id the
+  check-time tag decision writes for a tagged set, FNREP R4's legacy) share a node and can sit on
+  two heaps; the row beside the value names the heap (`irVarRow`, `irVarHeapOf`), and a hole record
+  is filled per unit (`compiler/ir.vl:irRecHeapNote`). Removed with R4's tag decision.
 - A record with no row of its own that is stored at a declared record's struct row keeps a node of
   its own; its storage row is read beside it (`compiler/emit_rep.vl:askRecordRowTy`, and a map
   value's through `rtMapValTy`), because that row is not final when the node is minted and nothing
