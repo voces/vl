@@ -810,10 +810,9 @@ print(p == q) // prints true
 A hidden pair that [E3.1](expressions.md#e3-1) would refuse makes the records unequal:
 
 ```vl
-// diverges: D18739
-type P = { x: i32 }
-type A = { x: i32, z: i32 }
 type B = { x: i32, z: f32 }
+type A = { x: i32, z: i32 }
+type P = { x: i32 }
 const a: A = { x: 7, z: 9 }
 const b: B = { x: 7, z: 9.0 }
 const p: P = a
