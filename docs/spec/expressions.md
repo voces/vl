@@ -186,7 +186,7 @@ makes impossible is the `dead-test` warning ([diagnostics.md §D3.1](diagnostics
 `null` compares with any type: against a type that cannot hold `null`, read at its flow-narrowed
 type, the compare is the `dead-null-test` warning ([diagnostics.md §D3.1](diagnostics.md#d3-1))
 and answers its constant, and in a generic instance it
-is silent. Admitting types that overlap only at the empty list fixes a meaning: it is one-way. Two numbers of different types compare only where [E2.2](#e2-2) lets them meet: `i32`
+is silent. Admitting types that overlap only at the empty list, map or set fixes a meaning: it is one-way. Two numbers of different types compare only where [E2.2](#e2-2) lets them meet: `i32`
 with `i64`, `i32` with `f64`, and `f32` with `f64` compare by value at the wider type.
 `i32` with `f32` and `i64` with `f64` are refused, for `==` and `!=` as for `<` and the
 other orderings. Over a numeric union, `==` compares per member pair at that pair's types, and a
@@ -196,7 +196,7 @@ member and the right's member. A number pair meets as [E2.2](#e2-2) says, and a 
 cannot meet refuses the operator. List and record members are judged by their element and field
 pairs, recursively. In any compare, a number pair that cannot meet, at any depth, refuses the
 operator. Where a
-pair can share no value, only values without that component remain: the empty list, and no
+pair can share no value, only values without that component remain: the empty list, map or set, and no
 record. So two lists whose elements can share no value are equal only when both are empty, and
 so are two maps whose keys or values can share no value, and two sets whose members can share
 none.
@@ -240,6 +240,12 @@ const n: {[string]: string} = Map()
 print(m == n) // prints true
 n["a"] = "x"
 print(m == n) // prints false
+```
+
+```vl
+const s = Set<i32>()
+const m: {[i32]: i32} = Map()
+print(s == m) // refused: cannot compare Set<i32> with {[i32]: i32}
 ```
 
 ```vl
