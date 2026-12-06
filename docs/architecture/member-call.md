@@ -15,9 +15,12 @@ checker's answer and never re-derives it from the spelling `f`.
 returns `MC_RUNG_FIELD` when the receiver's type has a field `name`, 0 when a `self`-function the
 site reaches admits the receiver, else `MC_RUNG_BUILTIN` when the type has a built-in method of
 that name. No type has both a field and a built-in method (`memberRungOnTy` answers those two from
-the type alone), so the only decision it adds is between a `self`-function and a built-in.
+the type alone), so the only decision it adds is between a `self`-function and a built-in. Its 0 means a
+`self`-function only where a built-in rung exists; at a receiver with no built-in rung (a union of
+maps) a reader that must tell the two apart asks `selfFnAdmitsAt` itself.
 
-**Admission.** `selfFnAdmitsAt` asks the candidates [expressions.md §E11.4](../spec/expressions.md#e11-4)
+**Admission.** Which candidates a call reaches is [`recv-lookup`](proposals/recv-lookup.md)'s
+fact; this page adds the order among them and the built-in. `selfFnAdmitsAt` asks the candidates [expressions.md §E11.4](../spec/expressions.md#e11-4)
 steps 1 and 2 name, in order: an overload set's candidates at the site, the declaration the binder
 recorded for the spelling (`memberDeclOf`), and the receiver type's home module
 (`typeBoundNameIn`). Each candidate is asked one question, `selfCandAdmits`: an un-annotated
@@ -53,11 +56,14 @@ the intrinsic `-2`), and the emitter through `memberCallTakesBuiltin(callIx, fnI
   `compiler/check_member_call.vl:checkMemberCallNode` (the concrete site's rung, `memberCallRungAdd`).
 - **Readers** (consume it): `compiler/check_demands.vl:ufcsRule` (each pin's fit check),
   `compiler/check_place_sig.vl:psCall`, `compiler/check_callee.vl:callDeclFnIx`,
-  `compiler/emit_mono.vl:monoPinMemberCall` (the per-instance rewrite),
-  `compiler/ir_build.vl:methodRhs` and `compiler/ir_build.vl:stmtNode` (the statement-position
-  `pop`, `clear` and map-store arms), `compiler/emit_mono.vl:monoPinMemberCall`'s union-of-maps
-  `get` read, and the spelling-keyed classifiers `exprIsStrMethod`,
-  `callIsArrSlice`, `exprIsStrIndexOf` and `popRecvOf` through `memberCallTakesBuiltin`.
+  `compiler/emit_mono.vl:monoPinMemberCall` (the per-instance rewrite, and its union-of-maps `get`
+  read), and `compiler/check_overload.vl:ufcsNotMethodMsg` (a refusal names the shadowed built-in).
+- **Gated sites** (each asks `memberCallTakesBuiltin` before lowering a spelling as its built-in,
+  so the predicate is the one place an emit-side reader learns the rung):
+  `compiler/ir_build.vl:methodRhs`, `compiler/ir_build.vl:stmtNode` (the statement-position `pop`,
+  `clear` and map-store arms), `compiler/emit_classify.vl:exprIsStrMethod`,
+  `compiler/emit_classify.vl:callIsArrSlice`, `compiler/emit_fn_scans.vl:exprIsStrIndexOf` and
+  `compiler/emit_list_rep.vl:popRecvOf`.
 
 ## Entry points
 
@@ -104,6 +110,11 @@ Partial: the order is decided once and banked, and the readers above follow it.
   is refused.
 - A bound on the `self`-function's type parameters is not part of admission; a receiver the bound
   excludes still reaches the function.
+- A method bound's satisfaction asks a field or a `self`-function in scope, never this order's
+  built-in rung, so a receiver's own built-in method does not meet a bound its call would.
+- An un-annotated lambda parameter's member call is banked unpinnable (`ufcsSitePinnable` finds no
+  constraint owner whose parameter it is), so it is not picked per instance as a declared
+  function's is.
 - The write-effect shape of a spelling (`builtinMethodShape`) is added for a member call even when
   a `self`-function took it: an over-approximation, sound, that may end a narrowing the function
   does not touch.

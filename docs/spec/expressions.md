@@ -888,7 +888,7 @@ steps 1 and 2 comes before a built-in method. `f` is looked up in this order:
    its `self` parameter accepts `x`. A name in scope whose `self` is declared with a first-parameter
    class disjoint from `x`'s (O1: a number, a string, a list, …) does not stop the search: after
    `import { lastIndexOf } from "std:str"`, `xs.lastIndexOf(1)` on an `i32[]` reaches
-   `std:array`'s. An un-annotated or generic `self` keeps the call, as under D1984.
+   `std:array`'s. An un-annotated `self`, or one typed by a bare type parameter, keeps the call, as under D1984.
 
 A function whose first parameter has another name is not a method. Numbers, booleans, maps and
 sets have no home module, so their std methods are found only through names in scope. A free call
@@ -971,7 +971,16 @@ instance where a built-in method or a field takes the call, it must fit how the 
 arity, its argument types and, for a built-in, its result type). Every fact the language states
 about a built-in method (the element type of a first `pop()` under a length test,
 [narrowing.md §N3.5](narrowing.md#n3-5); what a `push` or `clear` leaves of a narrowing,
-[narrowing.md §N3](narrowing.md#n3)) holds only where rung 3 took the call.
+[narrowing.md §N5.1](narrowing.md#n5-1)) holds only where rung 3 took the call. A method bound
+`<T: { f(): R }>` is satisfied by exactly what `x.f()` calls under this order, a built-in method
+included ([types.md §T9.2](types.md#t9-2)).
+
+> Status: a built-in method does not yet satisfy a method bound: `<T: { slice(i32, i32): string }>`
+> refuses a `string` (D18692).
+
+> Status: an un-annotated lambda parameter's member call is not yet resolved per instance as a
+> declared function's is: `const g = (x) => x.show()` refuses `g(q)` where `q`'s field takes the
+> call (D18693).
 
 ```vl
 function tag(self: i32): string { return "fn" }
@@ -1003,6 +1012,12 @@ print("hello".slice(1, 3)) // prints el
 function push(self: i32[]): i32 { return 1 }
 const a: i32[] = []
 a.push(1) // refused: `push` expects 0 arguments after `self`, got 1
+```
+
+```vl
+function push(self: i32[], x: i32) { print("fn") }
+const s: string[] = []
+s.push("a") // refused: no method 'push' for string[] — the free function `push` takes `self: i32[]`; it shadows the built-in `push` of string[] here, so rename it to reach the built-in
 ```
 
 In a module where a function shadows a built-in method, that built-in is not reachable by the
