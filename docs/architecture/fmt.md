@@ -73,10 +73,14 @@ a comment between items, after the opener or before the closer are laid out one 
 (`commentedList`): a row is the items the author wrote on one source line with no comment
 between them, and a source blank line between rows is kept. The list finds its gap comments by
 offset in the table (`gapTrailer`, `gapLeads`), and decides to take this layout by offset
-(`commentInGap`), never through the cursor, and marks each one placed. An item may still consume
-comments through the cursor (a lambda's statements), so a list renders once per indent and a
-render at another indent replays its own span's comments first: a trial render the printer
-throws away loses nothing.
+(`commentInGap`), never through the cursor, and marks each one placed.
+
+**Trial renders.** A printer may render an expression, throw the text away (it did not fit, or a
+one-line form was refused) and render it again. Every render goes through `expr`, which records
+each node rendered (`exprSeen`); a node rendered a second time first has the comments of its own
+span made unplaced again (`replayCommentsIn`: their placed marks cleared and the cursor returned
+to the span's first comment, provided nothing after the span was placed since). So the render
+that is kept places every comment in the span, whichever render that is.
 
 **A broken condition.** An `if` or `while` condition too long for one line breaks at its
 operators, each continuing line led by one ([L4.2](../spec/lexical.md#l4-2)), and gains no
@@ -146,11 +150,9 @@ and a one-liner expanded, or a `;` run split, only because a comment followed it
   laying out around the anchor: a comment between a binary operator and its operand
   (`commentInOperatorGaps`), inside a parenthesised expression's parentheses, between an object
   field's key and its value (`commentInFieldKeyGaps`), and inside an `if` expression.
-- A trailing comment placed by `attachHeld` or `trailerFor`, and an own-line comment placed
-  through the cursor, is consumed; a string-built printer that renders twice for a fit test and
-  keeps the second render loses it. A commented list is protected: it renders once per indent
-  (`listTextMemo`), and a render at another indent first replays the comments of its own span
-  (`replayCommentsIn`); other trial renders are not.
+- The trial-render replay is per expression node: a statement printer that renders a statement
+  twice outside `expr` is not covered, and a replay is skipped when a comment after the node's
+  span was placed between the two renders.
 - Property 5 is checked only by the pinned fixtures; nothing sweeps the width rule.
 - A statement with no span of its own (a synthesized one) takes its own-line comments by the
   offset its source line starts at (`lineStartOffset`), not by an anchor token; the step that
