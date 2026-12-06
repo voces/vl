@@ -387,7 +387,7 @@ if mode() == "release" { print(1) } else { print(2) } // prints 2
 
 > Why: A literal widened to `string` accepts any string, so a typo that the literal type would
 > refuse goes through; a program's hard-coded strings lose little by keeping their literal types,
-> since a literal is delivered to `string` wherever one is asked for, and a signature that must
+> since a literal (not inside a container) is delivered to `string` wherever one is asked for, and a signature that must
 > stay `string` says so with `: string`. TypeScript and Flow widen at a `let`, a single-literal
 > return and inside containers; VL keeps the literal and lets the destination decide.
 
@@ -395,16 +395,19 @@ if mode() == "release" { print(1) } else { print(2) } // prints 2
 > widens on a store. A binding of a join (`??`, `if`), an unannotated return, and a join with a
 > literal outside its union widen to `string` (D18711). Building this refuses programs accepted
 > today: a returned literal compared with one it cannot equal, and an unannotated returned list
-> or record of literals delivered to `string[]` or a `string` field; each takes `: string`. The
+> or record of literals delivered to `string[]` or a `string` field; each takes a `string`
+annotation (`: string`, `: string[]` or the record's type). An explicit literal type argument
+mints its own instance today (`id<"a">`), and whether a type argument inferred from a literal
+keeps it is not yet ruled. The
 > change depends on place-solve ([statements.md §S2.2](statements.md#s2-2)).
 
 <a id="t2-8"></a>**T2.8** **[planned]** An inferred union of string literal types has at most a fixed
-number of members. One that would have more is refused, and the refusal offers three fixes:
-spell the union as a `type`, annotate `string`, or mark the position to infer past the cap. No
+number of members. One that would have more is refused, and the refusal offers two fixes, spell
+the union as a `type` or annotate `string`, and a third if a marker passes the cap. No
 reference language caps an inferred literal union; OCaml's open tag unions have none. Raising
 the cap later is a relaxation, and lowering it is not.
 
-Open question: the cap, and the spelling of the marker
+Open question: the cap, and whether a marker passes it and its spelling
 ([OPEN-QUESTIONS.md Q24](OPEN-QUESTIONS.md#q24)).
 
 > Why: An inferred union grows with every literal a program writes to a place, and past a point
