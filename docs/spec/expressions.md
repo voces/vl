@@ -182,7 +182,14 @@ be compared. Two numbers of different types compare only where [E2.2](#e2-2) let
 with `i64`, `i32` with `f64`, and `f32` with `f64` compare by value at the wider type.
 `i32` with `f32` and `i64` with `f64` are refused, for `==` and `!=` as for `<` and the
 other orderings. Over a numeric union, `==` compares per member pair at that pair's types, and a
-pair that cannot meet refuses the operator, naming it ([§E3.3](#e3-3)).
+pair that cannot meet refuses the operator, naming it ([§E3.3](#e3-3)). Over any union, `==`
+compares per member pair: two values are equal when they are one value that fits both the left's
+member and the right's member. A number pair meets as [E2.2](#e2-2) says, and a number pair that
+cannot meet refuses the operator. List and record members are judged by their element and field
+pairs, recursively: a number pair that cannot meet, at any depth, refuses the operator. Where a
+pair can share no value, only values without that component remain: the empty list, and no
+record. So two lists whose elements can share no value are equal only when both are empty.
+Comparing a union's values by value rather than by member fixes a meaning: it is one-way.
 
 ```vl
 print([1, 2] == [1, 2]) // prints true
@@ -201,14 +208,48 @@ const b: f64 = 3.0
 print(a == b) // refused: cannot compare i64 with f64
 ```
 
+```vl
+function u(k: i32): i32[] | string[] | string {
+  if k == 0 { const e: i32[] = []; return e }
+  if k == 1 { const e: string[] = []; return e }
+  return "s"
+}
+print(u(0) == u(1)) // prints true
+const x: i32[] | string[] | string = [1]
+const y: i32[] | string[] | string = ["1"]
+print(x == y)       // prints false
+print(u(0) == u(2)) // prints false
+```
+
+Both lists in the first compare are empty, an `i32` never equals a string, and a list never
+equals a string.
+
+```vl
+// diverges: D18645
+function w(k: i32): i32[] | f32[] {
+  if k == 0 { return [1] }
+  const f: f32 = 1.0
+  return [f]
+}
+print(w(0) == w(1)) // refused: operator '==' over i32[] | f32[]
+```
+
 Comparing maps and sets regardless of order fixes a meaning: it is one-way.
 
 > Why: `==` compares by value, and a map is a set of key-value pairs and a set a set of members, so
 > insertion order does not matter. Wrapping a number in a union never changes whether or how it
-> compares: only a pair that meets without loss compares, by value at the wider type.
+> compares: only a pair that meets without loss compares, by value at the wider type. A union is a
+> set of values ([T3.1](types.md#t3-1)), so `==` asks whether two values are one value, not which
+> member carried them; the empty list is a value of every list type, as `is` treats it. Rust, OCaml
+> and Swift compare a variant's tag first; VL follows the set-theoretic reading Elixir takes.
 
 > Status: `==` on two maps or two sets is refused today (D18495); for a set the message calls it
 > a map.
+>
+> Status: a union compare whose list members' elements pair `i32` with `f32` or `i64` with `f64`
+> passes `vl check` (D18645); `u8[]` beside `i32[]` members compare unequal (D18646); record
+> member pairs compare by member, not by value (D18647); a pair of lists-of-lists members is a
+> loud emit reject (D18649).
 
 <a id="e3-2"></a>**E3.2** A float compare follows IEEE 754. NaN is not equal to itself, and `-0.0 == 0.0`.
 
