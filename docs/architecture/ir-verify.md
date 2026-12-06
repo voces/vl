@@ -49,7 +49,8 @@ the rep ([`rep`](rep/README.md)), so the verifier asks the emitter nothing.
   operand's rep under the builder's own relation: a null test's arm (`RNulTest.ntArm`) by
   `compiler/ir.vl:nulTestArmFits`. A recovered read (`RRecover`), which the lowering writes as its
   operand and `ref.as_non_null`, lands a reference nullable in no scalar and recovers no scalar
-  sentinel. The lowering reads such a decision off the node and never derives it again from the
+  sentinel (the reference/scalar axis only; a heap-type mismatch between reference reps
+  passes). The lowering reads such a decision off the node and never derives it again from the
   AST, because at its own function index (an instance header, an inlined copy) the AST can answer
   differently from the builder that built and checked the node.
 
@@ -68,7 +69,9 @@ declared at one valtype and written at another is a broken rule at the unit.
   the unit's refusal; the claim and keep paths read that refusal.
 - **Node decisions:** the builder's null-test sites write `ntArm` once
   (`compiler/ir_build.vl:nulTest`, `isNulTest`, `testNull`); `compiler/ir_lower.vl:nulTestOp`
-  writes the tail `ntArm` names and re-reads nothing.
+  writes the tail `ntArm` names and re-reads nothing. The builder's `RRecover` constructions
+  (`compiler/ir_build.vl`, `compiler/ir_build_ref.vl`) write `rcNn` and the destination rep;
+  `compiler/ir_lower.vl:recoverRead` reads them.
 
 ## Entry points
 
@@ -79,6 +82,7 @@ declared at one valtype and written at another is a broken rule at the unit.
 - `compiler/ir_build.vl:verifyIce`: verdict to internal error at the unit.
 - `compiler/ir.vl:nulTestArmFits` and `compiler/ir.vl:repNulTestArm`: the null test's arm
   against its operand's rep.
+- `compiler/ir_verify.vl:recoverFits`: a recovered read's destination against its operand.
 
 ## How it is checked
 
@@ -115,7 +119,9 @@ Partial: the rules above run on every unit, but which moves they check is a subs
 - Most decisions a node implies are not carried on it: the lowering asks an AST-keyed planner
   again at its own function index (`lw.irAt`), so in an instance header or an inlined copy it can
   answer differently from the builder, and no rule sees it. Carried and checked today: the null
-  test's arm. Removed by carrying each such decision on its node.
+  test's arm, and the recovered read's destination on the reference/scalar axis only (a
+  heap-type mismatch between reference reps passes). `ir_lower.vl:recoverRead` itself still asks
+  `identListOverrideOf` at `lw.irAt`. Removed by carrying each such decision on its node.
 
 ## Detail
 
