@@ -101,6 +101,9 @@ function len(s: string | null): i32 {
 print(len("abc")) // prints 3
 ```
 
+> Status: the failing side does not yet narrow to `null`; `x` reads at its declared type there
+> (D18722).
+
 <a id="n2-2"></a>**N2.2** `x is T` narrows `x` to the members of its type that fit `T` where the test holds,
 and to the members left over where it fails. `x !is T` is the same test reversed.
 
@@ -393,6 +396,8 @@ if x is i64 {
 > Why: An annotation bounds what may be written; it does not fix what a read sees. A read takes
 > the most recent write's type, not the join of all writes, so
 > `let x = null; const y: string | null = x; x = 5` delivers a `null` soundly.
+
+> Status: a write of `null` does not yet narrow the place to `null` (D18722).
 
 <a id="n4-2"></a>**N4.2** After an `if`, a place reads at the join of the types each path through the `if`
 left it at. A path that always exits contributes nothing. An `if` with no `else` has a path

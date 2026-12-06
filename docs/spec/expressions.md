@@ -774,6 +774,8 @@ that can never succeed is ([E8.2](#e8-2)). Inside a generic body the assertion i
 against the type parameter, and at each instance it traps whenever the value is `null`
 ([E8.7](#e8-7)). A bare type parameter may hold `null`, so a `!` on it is never dead.
 
+> Status: an operand typed only `null` checks clean and traps (D18724).
+
 ```vl
 function f(x: i32 | null): i32 {
   if x != null { return x! } // warns: `x` is already narrowed to i32 here

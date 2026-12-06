@@ -164,8 +164,7 @@ print(f(3) + y) // prints 5
 > at that read, and a reader would assume it does.
 
 > Status: a failed `x != null` test and a write of `null` do not yet narrow `x` to `null`, so
-> `dead-coalesce-left` and `dead-optional-chain` are silent there (D18722). A `?.` whose receiver
-> cannot hold `null` is not reported (D18723).
+> `dead-coalesce-left` and `dead-optional-chain` are silent there (D18722).
 
 The set of findings may grow. A new finding is never an error, so it never refuses a
 program that was legal.
