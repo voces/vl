@@ -152,7 +152,8 @@ and a one-liner expanded, or a `;` run split, only because a comment followed it
   (`commentInOperatorGaps`), inside a parenthesised expression's parentheses, between an object
   field's key and its value (`commentInFieldKeyGaps`), and inside an `if` expression.
 - The trial-render replay is per expression node: a statement printer that renders a statement
-  twice outside `expr` is not covered.
+  twice outside `expr` is not covered, nor is a trailing comment a discarded trial placed by its
+  anchor (`trailerAt`) beyond the cursor's position.
 - Property 5 is checked only by the pinned fixtures; nothing sweeps the width rule.
 - A statement with no span of its own (a synthesized one) takes its own-line comments by the
   offset its source line starts at (`lineStartOffset`), not by an anchor token; the step that
