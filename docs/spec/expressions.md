@@ -702,7 +702,7 @@ A `!` whose operand's type has no `null` member asserts nothing: it is the warni
 away, and the `!` is the operand itself. An operand whose type is only `null` is refused, as a cast
 that can never succeed is ([E8.2](#e8-2)). Inside a generic body the assertion is checked once
 against the type parameter, and at each instance it traps whenever the value is `null`
-([E8.7](#e8-7)).
+([E8.7](#e8-7)). A bare type parameter may hold `null`, so a `!` on it is never dead.
 
 ```vl
 function f(x: i32 | null): i32 {
@@ -715,13 +715,19 @@ function f(x: i32 | null): i32 {
 function g(x: i32): i32 { return x! } // warns: `x` is i32, which has no `null` member
 ```
 
+```vl
+print(null!) // refused: this value is always `null` here
+```
+
 The door is one-way: making `!` unchecked, or a dead `!` an error, would change or refuse the
 programs above.
 
 > Why: A failed assertion is a bug the program owns, so it traps as `as!` does ([E8.2](#e8-2)),
 > and the check is one compare against `null`. There is no unchecked form, as TypeScript's `x!` and
 > Zig's `.?` in a release build are: a wrong unchecked assertion surfaces far from where it was
-> made. `x!` does not narrow `x`, which leaves Kotlin's camp (`!!` smart-casts the variable):
+> made. After `?.`, `!` ends the guarded chain and asserts its result, as Kotlin's `!!` does;
+> TypeScript instead lets `!` vanish inside the chain, which would leave `a?.b!.c` nullable and
+> the assertion empty. `x!` does not narrow `x`, which leaves Kotlin's camp (`!!` smart-casts the variable):
 > narrowing comes only from tests ([narrowing.md §N2](narrowing.md#n2)), an assertion is a value
 > as `as!`'s is, and a later read that needs non-null says so again. Unlike Swift's, VL's `x!` is
 > not a place, since writing through an assertion would make it a second way to write `x`. A dead
