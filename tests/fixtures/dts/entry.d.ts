@@ -10,6 +10,7 @@ export interface VlImports {
     __print_i64__(value: bigint): void;
     __print_f64__(value: number): void;
     __print_f32__(value: number): void;
+    __print_err_flush__(): void;
   };
   /** Every `extern` the program declares, under its link name. */
   extern: {

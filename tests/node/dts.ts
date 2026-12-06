@@ -102,6 +102,7 @@ const imports: VlImports = {
     __print_i64__: (_v: bigint) => {},
     __print_f64__: (_v: number) => {},
     __print_f32__: (_v: number) => {},
+    __print_err_flush__: () => {},
   },
   extern: {
     nowMillis: () => ${nowMillis},

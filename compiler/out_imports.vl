@@ -1,0 +1,126 @@
+// The output imports (docs/architecture/host-floor.md): the print family, its wide entries and the
+// error flush every trap reason ends in, in index order. `scanPrintUse` reserves them; this module
+// owns their names, their section entries and the error flush's state.
+
+import { emitFail, wName, wU8, wULEB } from "./emit_bytes"
+import {
+  gF32PrintIdx,
+  gF64PrintIdx,
+  gImports,
+  gNeedsF32Print,
+  gNeedsF64Print,
+  gNeedsI64Print,
+} from "./emit_state"
+
+// Whether the module writes a trap reason; the error flush's import index, -1 where unreserved.
+export let gNeedsErrFlush = false
+export let gErrFlushIdx = -1
+// The import a streamed string's flush calls: `__print_str_flush__`, or the error flush while a
+// trap's reason is written (`printFlushToErr`).
+export let printFlushImp = 3
+
+// Back to a module with no reason source.
+export function errFlushReset() {
+  gNeedsErrFlush = false
+  gErrFlushIdx = -1
+  printFlushImp = 3
+  return 0
+}
+
+// A reason source: reserves the print family its bytes stream through and the error flush.
+export function noteErrFlush() {
+  gImports = 4
+  gNeedsErrFlush = true
+  return 0
+}
+
+// Assigns the error flush the next import index, after the wide prints, where a reason needs it.
+export function errFlushAssign() {
+  if gNeedsErrFlush {
+    gErrFlushIdx = gImports
+    gImports = gImports + 1
+  }
+  return 0
+}
+
+// The error flush's import index; a reason with no flush reserved is an emit failure, answered
+// with `__print_str_flush__`'s index.
+export function errFlushIdx(): i32 {
+  if !gNeedsErrFlush || gErrFlushIdx < 4 {
+    emitFail(
+      "emitProgram: a trap reason with no `__print_err_flush__` reserved",
+    )
+    return 3
+  }
+  return gErrFlushIdx
+}
+
+// Routes the string flushes written until the next call to the error flush (`on`), else back to
+// `print`'s.
+export function printFlushToErr(on: boolean) {
+  printFlushImp = if on { errFlushIdx() } else { 3 }
+  return 0
+}
+
+// The output imports' names and import indices, in index order.
+function outNames(): string[] {
+  const out = [
+    "__print_i32__", "__print_bool__", "__print_char__", "__print_str_flush__",
+  ]
+  if gNeedsI64Print { out.push("__print_i64__") }
+  if gNeedsF64Print { out.push("__print_f64__") }
+  if gNeedsF32Print { out.push("__print_f32__") }
+  if gNeedsErrFlush { out.push("__print_err_flush__") }
+  return out
+}
+
+function outIdxs(): i32[] {
+  const out = [0, 1, 2, 3]
+  if gNeedsI64Print { out.push(4) }
+  if gNeedsF64Print { out.push(gF64PrintIdx) }
+  if gNeedsF32Print { out.push(gF32PrintIdx) }
+  if gNeedsErrFlush { out.push(gErrFlushIdx) }
+  return out
+}
+
+// How many output imports the module declares.
+export function outImportCount(): i32 { return outNames().length }
+
+// The import section's output entries, each under `"imports"` with its functype index: `(i32)->()`
+// for the fixed three, `()->()` for the two flushes, the width's own for a wide print.
+export function wOutImportEntries(
+  ftI32: i32,
+  ftVoid: i32,
+  ftI64: i32,
+  ftF64: i32,
+  ftF32: i32,
+) {
+  const tys = [ftI32, ftI32, ftI32, ftVoid]
+  if gNeedsI64Print { tys.push(ftI64) }
+  if gNeedsF64Print { tys.push(ftF64) }
+  if gNeedsF32Print { tys.push(ftF32) }
+  if gNeedsErrFlush { tys.push(ftVoid) }
+  const names = outNames()
+  let k = 0
+  while k < names.length {
+    wName("imports")
+    wName(names[k])
+    wU8(0) // import kind: func
+    wULEB(tys[k])
+    k = k + 1
+  }
+  return 0
+}
+
+// The name section's output entries, at their import indices.
+export function nameOutImports() {
+  const names = outNames()
+  const idxs = outIdxs()
+  let k = 0
+  while k < names.length {
+    wULEB(idxs[k])
+    wName(names[k])
+    k = k + 1
+  }
+  return 0
+}
