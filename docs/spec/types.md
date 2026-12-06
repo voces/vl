@@ -1363,7 +1363,9 @@ f(n: 2) // refused: named arguments work only on declared functions, not on a fu
 > Why: Names as part of a function type's identity would put a name on every lambda and inferred
 > function type, and make two otherwise equal closures unassignable over a spelling.
 
-A function type may name some of its parameters and not others.
+A function type may name some of its parameters and not others. A keyword cannot be a name, and
+one list cannot name two parameters alike; `_` may repeat. Once used, the rule is one-way: a
+half-named type such as `(node: i32, i32) => boolean` compiles.
 
 ```vl
 type Visit = (node: i32, i32) => boolean
@@ -1371,8 +1373,11 @@ const v: Visit = (a: i32, b: i32) => a < b
 print(v(1, 2)) // prints true
 ```
 
-> Why: A name is documentation only, so naming just the slots worth naming loses nothing (owner,
-> 2026-12-06: "it's fine to not keep the rule for partial naming of params").
+```vl
+type D = (a: i32, a: i64) => i32 // refused: the parameter name `a` appears twice in this function type
+```
+
+> Why: A name is documentation only, so naming just the slots worth naming loses nothing.
 
 <a id="t8-2"></a>**T8.2** A parameter may be optional (`b?: T`, type `T | null`) or have a default
 (`b: T = e`). A default is the declaration's expression, evaluated at each call that leaves
@@ -1416,9 +1421,10 @@ function ff(x) { return x + 1 }
 const u: ((x: i32) => i32) | ((x: f64) => f64) = ff // refused: this function fits more than one member of the union
 ```
 
-A lambda written at the delivery is such a function too: with an un-annotated parameter, it is
-refused where more than one member takes its arity and its annotated parameters, in either
-member order.
+A lambda written at the delivery is such a function too. Its un-annotated body is typed by the
+member it is built at, so only its arity and its annotations select one: with an un-annotated
+parameter, it is refused where more than one member takes its arity, its annotated parameters and
+its annotated result, in either member order.
 
 ```vl
 const u: ((x: i32) => i32) | ((x: f64) => f64) = (x) => x + 1 // refused: this function fits more than one member of the union
@@ -1426,6 +1432,17 @@ const u: ((x: i32) => i32) | ((x: f64) => f64) = (x) => x + 1 // refused: this f
 
 ```vl
 const u: ((x: f64) => f64) | ((x: i32) => i32) = (x) => x + 1 // refused: this function fits more than one member of the union
+```
+
+```vl
+type F = ((a: i32) => string) | ((a: i32) => boolean)
+const k: F = (_a) => "s" // refused: this function fits more than one member of the union
+```
+
+```vl
+type F = ((a: i32) => string) | ((a: i32) => boolean)
+const k: F = (_a): string => "s"
+print(if k is (a: i32) => string { k(1) } else { "b" }) // prints s
 ```
 
 ```vl
@@ -1451,8 +1468,12 @@ print(f(1)) // prints 2
 
 > Why: A union value holds one function, so choosing among several members it fits would be
 > arbitrary. Refusing every open spelling alike is the safe choice and can be opened later on
-> request (owner, 2026-12-06: "Refusal is probably the safest and we can open it up if requested,
-> with more thought"). A function value carries no tag, so a join is one signature; an annotated union of
+> request; a lambda's body cannot select, since checking it at each member would make the choice
+> depend on which members its body happens to type at.
+
+> Status: a lambda in a record field or a list element takes the first member it fits (D18657),
+> and an annotated lambda is seeded from the first member of its arity, so the last example is
+> refused with its members swapped (D18658). A function value carries no tag, so a join is one signature; an annotated union of
 > function types keeps its members and tests them.
 
 <a id="t8-4"></a>**T8.4** `==` is not defined on functions. It is refused exactly when both operands can hold a
