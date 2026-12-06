@@ -1386,14 +1386,11 @@ value, and a call through a value passes every argument ([E11.3](#e11-3)), so th
 never be used.
 
 ```vl
-// diverges: D0
 const l = (a: i32, b: i32 = 1): i32 => a + b // refused: a lambda's parameter cannot have a default
 ```
 
 > Why: A default that no call can fill is dead code, and refusing it is the reversible choice: if a
 > call through a value ever fills defaults, the refusal can be lifted without breaking a program.
-
-> Status: accepted today, and the default is never used (D0).
 
 ## <a id="e15"></a>E15. List spread
 
