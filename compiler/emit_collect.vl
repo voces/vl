@@ -39,6 +39,7 @@ import { recordRowClassOf } from "./record_rows"
 import { fusedMapReadRecvIx } from "./check_leaf_steps"
 import { chainHasPrelude } from "./emit_if_arm_values"
 import { arrNewAtTop, arrNewInFn } from "./check_decl_scan"
+import { frameOwnSlot, frameParents, rootStmtSet } from "./ir_lift_scan"
 import {
   elabHoleListAtI32,
   elabHolePinLetTyAt,
@@ -1601,40 +1602,38 @@ export function collectCloSigs() {
   // same-length coincidence.
   cloSigTwin = []
   if !fnValUsed { return 0 }
-  // With no nested frame, 1 or 0 per `fnStmts` slot: whether its own `$fnsig` is interned. A
-  // declared top-level function named nowhere but a call's callee is 0; empty means every slot.
+  // 1 or 0 per `fnStmts` slot: whether its own `$fnsig` is interned. A declared top-level function
+  // named nowhere but a call's callee is 0; a nested, lifted or instance slot is 1.
   const valSlots: i32[] = []
-  if !fnNestUsed {
-    const callees: {[i32]: i32} = Map()
-    const idents: i32[] = []
-    let ci = 0
-    while ci < P.nodes.length {
-      if reachFirstDeadAt(ci) {
-        ci = ci + 1
-        continue
-      }
-      const cn = nodeAt(ci)
-      if cn is Call { callees[cn.callFn] = 1 }
-      if cn is Ident { idents.push(ci) }
+  const callees: {[i32]: i32} = Map()
+  const idents: i32[] = []
+  let ci = 0
+  while ci < P.nodes.length {
+    if reachFirstDeadAt(ci) {
       ci = ci + 1
+      continue
     }
-    const named: {[string]: i32} = Map()
-    for id in idents {
-      const nn = nodeAt(id)
-      if nn is Ident {
-        if !callees.has(id) { named[nn.identName] = 1 }
-      }
+    const cn = nodeAt(ci)
+    if cn is Call { callees[cn.callFn] = 1 }
+    if cn is Ident { idents.push(ci) }
+    ci = ci + 1
+  }
+  const named: {[string]: i32} = Map()
+  for id in idents {
+    const nn = nodeAt(id)
+    if nn is Ident {
+      if !callees.has(id) { named[nn.identName] = 1 }
     }
-    const declared: {[i32]: i32} = Map()
-    for tn in topFnNodes { declared[tn] = 1 }
-    for sx in fnStmts {
-      let v = 1
-      const fn = nodeAt(sx)
-      if declared.has(sx) && fn is FuncDecl {
-        if !named.has(fn.fnName) { v = 0 }
-      }
-      valSlots.push(v)
+  }
+  const declared: {[i32]: i32} = Map()
+  for tn in topFnNodes { declared[tn] = 1 }
+  for sx in fnStmts {
+    let v = 1
+    const fn = nodeAt(sx)
+    if declared.has(sx) && fn is FuncDecl {
+      if !named.has(fn.fnName) { v = 0 }
     }
+    valSlots.push(v)
   }
   // Closure-arm union signatures: a union with a function-type arm whose program has no
   // concrete closure of that arm's type still needs the arm's `$fnsig` interned, since the
@@ -4479,13 +4478,14 @@ function arrNewCallInFn(i: i32): boolean {
 // no frame, so an instance's PARAMETER names neither (D1669, D1740). A pass, and after
 // `monomorphize`, because `fnStmts` holds another program's indices until `collectFns` refills it.
 export function collectArrNewFrames() {
+  const roots = rootStmtSet()
+  const parents = frameParents()
   let fe = 0
   while fe < fnStmts.length {
     const fnIx = fnStmts[fe]
-    if fnIx >= 0 && fnIx < P.nodes.length {
-      const fn = nodeAt(fnIx)
-      if fn is FuncDecl { arrNewFrameWalk(fn.fnBody, fnIx) }
-    }
+    const fn = if fnIx >= 0 && fnIx < P.nodes.length { nodeAt(fnIx) } else { null }
+    const pins = fn is FuncDecl && frameOwnSlot(fe, roots, parents)
+    if fn is FuncDecl { arrNewFrameWalk(fn.fnBody, fnIx, pins) }
     fe = fe + 1
   }
   return 0
@@ -4562,7 +4562,7 @@ function collectFrameRefRow(listTy: i32) {
 
 // Every frame-sensitive collection site lexically inside one body, not descending into a
 // nested `FuncDecl` — that has its own `fnStmts` row and is walked as its own body.
-function arrNewFrameWalk(ix: i32, fnIx: i32) {
+function arrNewFrameWalk(ix: i32, fnIx: i32, pins: boolean) {
   if ix < 0 || ix >= P.nodes.length { return 0 }
   const n = nodeAt(ix)
   if n is FuncDecl { return 0 }
@@ -4573,7 +4573,9 @@ function arrNewFrameWalk(ix: i32, fnIx: i32) {
   if n is LetDecl && n.letType < 0 {
     collectFrameEmptyList(unwrapParen(n.letInit), fnIx)
   }
-  if n is ArrayLit {
+  // Only a frame that pins a parameter or calls a local closure (`pins`) can answer these unlike
+  // the frameless walk.
+  if n is ArrayLit && pins {
     // A list literal over a parameter pinned to the softened `string` builds a string list, and
     // only the frame can see that pin: `collectA` asks this frameless, reserves the i32 pair and
     // leaves `emitArrLit` refusing a rep it can name. Monotone, so a spare pair is inert (D1740).
@@ -4612,7 +4614,7 @@ function arrNewFrameWalk(ix: i32, fnIx: i32) {
     const kids = nodeSpineChildren(cur)
     let k = 0
     while k < kids.length {
-      arrNewFrameWalk(kids[k], fnIx)
+      arrNewFrameWalk(kids[k], fnIx, pins)
       k = k + 1
     }
     cur = elseIfLink(cur)
