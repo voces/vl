@@ -1496,7 +1496,12 @@ const HC_FIELDSET = 17 // a shape row's (field name sid, field code) multiset, n
 // Reset the identity table. Called where `sidReset` is called and for the same reason:
 // `HC_PRIM` and `HC_OBJ` carry `sidOf` ids for the primitive keyword and the field names,
 // so an id minted against one program's symbol space means nothing against the next one's.
+// How many times the hc id space has been restarted; a rep tree built under another is stale.
+let hcGen = 0
+let rtHcGen = 0
+
 export function hcReset() {
+  hcGen = hcGen + 1
   // Everything keyed on an hc id dies with the id space, not merely as a per-program
   // courtesy: `sidKeyedTablesReset` runs inside the module-parse loop, so the space
   // restarts mid-compile. The two ty->id memos hold ids as values and the slot cache
@@ -4941,7 +4946,9 @@ export type RList = { rlsElem: i32 }
 export type RMap = { rmVal: i32 }
 export type RBox = { rbArms: i32[] }
 export type RClosure = { rcParams: i32[], rcRet: i32, rcVoid: boolean }
-export type RRecord = { rrFields: i32[], rrVariant: boolean }
+// `rrHeapKey` is the record type's canonical identity (`repCanonId`), which refines the heap the
+// twin tables give it, so two types on two heaps never share a node.
+export type RRecord = { rrFields: i32[], rrVariant: boolean, rrHeapKey: i32 }
 export type RNullable = { rnInner: i32, rnDisc: i32 }
 export type RUnsup = { ruReason: string }
 // `never`: a type no value has. A result of it returns nothing; elsewhere it has no flat kind.
@@ -5085,10 +5092,17 @@ function rtSync() {
   // `registerReachRows` interleave with rep reads, so a row added since gives a type a rep the
   // node would miss (D16953). After the step no row is added (`unTyKeyPushRow`).
   const unMoved = rtUnRows != unMemTyStart.length
-  if (rtEpoch == tyEmitEpoch && rtUserVer == cUserTypesVer && !unMoved) {
+  // A record node's key holds a canonical id, which an `hcReset` reissues.
+  if (
+    rtEpoch == tyEmitEpoch
+    && rtUserVer == cUserTypesVer
+    && !unMoved
+    && rtHcGen == hcGen
+  ) {
     return 0
   }
   rtUnRows = unMemTyStart.length
+  rtHcGen = hcGen
   if repShadowOn { rtRebuildNote() }
   canonRepDirty()
   rtNode = []
@@ -5186,6 +5200,7 @@ function rtKeyOf(n: RepNode, ty: i32): i32 {
     }
     RRecord => {
       args.push(if n.rrVariant { 1 } else { 0 })
+      args.push(n.rrHeapKey)
       for a in n.rrFields { args.push(a) }
       const t = tyAt(ty)
       if t is TyObj {
@@ -5451,7 +5466,11 @@ function rtOfObjAs(
   variant: boolean,
   fieldTys: i32[],
 ): i32 {
-  const rn: RRecord = { rrFields: [], rrVariant: variant }
+  const rn: RRecord = {
+    rrFields: [],
+    rrVariant: variant,
+    rrHeapKey: repCanonId(objTy),
+  }
   const ix = rtAlloc(rn, objTy)
   rtByTyPut(memoTy, ix)
   const fs: i32[] = []

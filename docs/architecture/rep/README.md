@@ -39,7 +39,8 @@ and read everywhere a value is built, moved or declared.
    with no row of its own takes the node of the row it is stored at, one function answering that
    row (its narrow union arm, else the declared record it is narrower than). So two types with one
    rep share one heap; two reps on one heap are allowed, and a delivery between them is a retag that
-   writes no bytes, admitted on that one heap where their fields lower alike. One exhaustive match
+   writes no bytes, admitted on that one heap where their fields lower alike
+   (`compiler/ir.vl:recordRetag`, the one check for every pair of record reps). One exhaustive match
    over `RepNode` maps every rep to its valtype, and the lowering declares every slot and temporary
    from that one answer.
 
@@ -107,9 +108,6 @@ paths turn a value into a valtype.
   heap.
 - A union arm folded onto a tag-mate's heap whose record type also has a struct row on another
   heap is one type on two heaps; the row beside the value names the heap.
-- A retag between two record reps on one heap is admitted only variant to plain
-  (`compiler/ir.vl:recRetag`) or plain to plain (`compiler/ir.vl:recRowRetag`), and inside a list
-  only the former.
 - A box rep does not name its heap; the union row beside it does.
 - The lowering chooses a valtype per temporary through several arms (`tempRepValtype` and
   siblings) rather than one function of the rep.
