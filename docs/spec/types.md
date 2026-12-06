@@ -490,7 +490,7 @@ print(f("ab")) // prints 2
 > For the same reason record arms that share a field name still form a legal union, and a tag test
 > may serve only as a fast path where it gives the structural answer.
 
-**[planned]** `x is A` holds of any record value assignable to `A`, extra fields included. Narrowing
+`x is A` holds of any record value assignable to `A`, extra fields included. Narrowing
 removes every arm assignable to `A`, so a union of `{ x }` and `{ x, y }` is told apart by testing
 the record with more fields first. An arm an earlier test already covers is never reached, and draws
 the `dead-test` warning ([diagnostics.md §D3.1](diagnostics.md#d3-1)). It exists so that every value
@@ -498,20 +498,21 @@ entering a union answers at least one test. The door is one-way: reversing it wo
 `g(a1)` returns.
 
 ```vl
-// diverges: D18523
 type A = { x: i32 }
 type B = { x: i32, y: i32 }
 function g(v: A | B): i32 {
-  if v is A { return 1 }
-  return v.y
+  if v is A { return 1 } else { return v.y } // warns: this `else` can never run
 }
 const b: B = { x: 1, y: 2 }
 const a1: A = b
 print(g(a1)) // prints 1
 ```
 
-> Status: not built (D18523). `is` answers by the arm a value entered at, so `g(a1)` prints `2`
-> today: `a1` is `b`, which entered at the `B` arm.
+> Why: with exact field sets, a `{ x, z }` delivered to `A` would fit no arm of `A | B`, and the
+> fall-through would read a field the value lacks.
+
+> Status: `is` reads the arm a value is stored at, so a record that fits `B` but is held at a
+> narrower record `A` answers `false`: `const a1: A = b; print(a1 is B)` prints `false` (D18663).
 
 <a id="t3-5"></a>**T3.5** `A & B` is the type of a value that is both. `!T` is a negation type and may be
 written only as the right-hand side of `!is`, or inside an intersection that narrows a

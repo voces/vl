@@ -265,6 +265,7 @@ import {
   radixLitAdoptDst,
   radixLitAdoptPeer64,
   recContainerReadFresh,
+  recFitNarrowedFields,
   recJoinFixed,
   recordBoxTy,
   recordContainedIsAt,
@@ -433,6 +434,8 @@ import { roWriteMsg } from "./check_overload"
 import { parenPeelIx, placeKeyOf } from "./check_places"
 import {
   TT_COVERED,
+  TT_NONE,
+  TT_PARTLY,
   assignable,
   bindGenWalk,
   cnhFill,
@@ -441,6 +444,7 @@ import {
   eqNonNullMutual,
   fnJoinSetsOnlySet,
   fnSlotRetWidens,
+  isArmSetFit,
   joinArmFits,
   joinArmLit,
   joinArmTys,
@@ -453,7 +457,6 @@ import {
   numScalarMixMsg,
   numUnionBinTy,
   opSelfFnKeyFor,
-  recContainedIn,
   sameTypeTestNote,
   substTyDeep,
   subtractTy,
@@ -463,7 +466,6 @@ import {
   tyProvesNonNull,
   tyTestApart,
   tyTestMayFit,
-  tyTestMemberFit,
   tyTestMembers,
   tyTestNamesMembers,
   unknownTyErr,
@@ -3062,8 +3064,8 @@ function castLitSetArm(arg: i32, target: i32): i32 {
   return if lits > 0 && tyTestMayFit(arg, target) { target } else { -1 }
 }
 
-// A record `x` cast to record `target` it is contained in or may be by its fields' values
-// (`tyTestMemberFit`), as `castPartFitAt` rewrites one arm: a test of `x` itself (D16322).
+// A record `x` cast to record `target` whose arm set holds it or may by its fields' values
+// (`isArmSetFit`), as `castPartFitAt` rewrites one arm: a test of `x` itself (D16322).
 function castRecordFitAt(n: AsExpr, ix: i32, arg: i32, target: i32): i32 {
   if (
     arg < 0
@@ -3074,8 +3076,12 @@ function castRecordFitAt(n: AsExpr, ix: i32, arg: i32, target: i32): i32 {
     return -1
   }
   if tyHasTyVar(arg) || tyHasTyVar(target) { return -1 }
-  const f = tyTestMemberFit(arg, target)
-  if f != TT_COVERED && !recContainedIn(target, arg) { return -1 }
+  const f = isArmSetFit(target, arg)
+  if f == TT_NONE { return -1 }
+  // A value fit is admitted only where its field test is lowered (`recFitNarrowedFields`).
+  if f == TT_PARTLY && recFitNarrowedFields(arg, target, [], []) < 0 {
+    return -1
+  }
   // A contained record always fits: the cast hands the operand back as it is.
   if f == TT_COVERED && (n.asMode == "null" || n.asMode == "trap") {
     if inferQuiet {
