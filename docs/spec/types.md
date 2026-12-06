@@ -744,8 +744,9 @@ print(a.x) // prints 5
 separate operator ([expressions.md](expressions.md)). A record read at a narrower record type
 ([T4.6](#t4-6)) is compared as the record underneath: two records are equal only when they have
 the same field names and every field is equal, whatever type either is read at. A field the read
-type hides compares as [E3.1](expressions.md#e3-1) says; a hidden pair that E3.1 would refuse, or
-whose types share no value, makes the two records unequal.
+type hides compares as [E3.1](expressions.md#e3-1) says; a hidden pair that
+[E3.1](expressions.md#e3-1) would refuse, or whose types share no value, makes the two records
+unequal.
 
 ```vl
 type P = { x: i32 }
@@ -788,7 +789,7 @@ const q: P = b
 print(p == q) // prints true
 ```
 
-A hidden pair that E3.1 would refuse makes the records unequal:
+A hidden pair that [E3.1](expressions.md#e3-1) would refuse makes the records unequal:
 
 ```vl
 // diverges: D18739
