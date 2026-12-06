@@ -215,11 +215,14 @@ producer, because a type-fitting set beside it for effects would be a second pro
    members `setOf` gives the callee. It is the call's type as the returns of one function with no
    written return type would be ([types.md §T3.6](../../spec/types.md#t3-6) for numbers,
    [expressions.md §E13.2](../../spec/expressions.md#e13-2) for the rest); a function-valued
-   result is the set `setOf` gives the call's value place, so the set `joinRetTys` mints from
-   types (`compiler/check_elab_cap.vl:elabFnJoinTy`) is a co-producer to delete. The spec PR that
-   lands it states the rule beside the function-value rules, with spec-reviewer, and checks it
-   against S2.3's choice to refuse a join across kinds. This prevents a call typed at fewer
-   members, or other members, than may run at it.
+   result is the set `setOf` gives the call's value place, so the set `holeSetCallRetOf` takes
+   from `joinRetTys` (minted by `compiler/check_elab_cap.vl:elabFnJoinDeepTy` and
+   `elabFnJoinMapTy`) is a co-producer, deleted at this read; the arm, literal-element and
+   generic-binding joins (`compiler/check_relate_core.vl:joinArmTys`, the container literals, the
+   generic-argument rebind) keep minting until their own places read `setOf`. The spec PR that lands it states the rule beside the function-value rules, with
+   spec-reviewer, and checks it against S2.3's [planned] refusal of two typed values of different
+   types at one un-annotated `let`. This prevents a call typed at fewer members, or other
+   members, than may run at it.
    - The refusal is not the typing's: `fnTagDecide` raises "every function a call through it may
      run must return one type" only where the call's set stays a closure
      (`compiler/check_elab_cap.vl:fnTagCallRefusal`), because a closure has one signature and
@@ -249,7 +252,8 @@ producer, because a type-fitting set beside it for effects would be a second pro
      whether a split call defers to the set decision (`holeSetCallAt`) and whether a delivery
      handed on defers to it (`holeJudgingCall`) become the phase's question to that decision,
      which runs after the phase, so these refusals stay the decision's until the lowering above.
-   - A demand from the join is written on the binding or parameter the call's value flows into;
+   - A demand from the join is written on the place the call's value flows into (a binding, a
+     parameter, a return of an un-annotated function, a field or element of a literal);
      the restart's measure extends to the calls through a value whose type is not yet the join,
      which only widens over a finite set of result types per instance, nesting being capped; the
      phase refuses at its budget, naming the call.
