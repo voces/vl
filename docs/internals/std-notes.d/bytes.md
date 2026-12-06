@@ -82,3 +82,9 @@
   and a byte list are also different questions.
 * **Lowercase out, either case in**: the spelling `sha256sum` and every digest tool writes,
   and the one a caller pasting upper-case text expects to be read.
+* **`decodeUtf8Unchecked` lives here, not in std:utf8** (coordinator ruling, 2026-12-06). std:fmt,
+  std:str and std:json build strings from bytes their own code makes well-formed, and may not call
+  the intrinsic themselves (std-api-review.md §1). std:utf8 imports std:fmt for `toString`, so
+  std:fmt importing std:utf8 would be an import cycle (spec M6.2, only planned), and a private
+  decimal renderer in std:utf8 is refused (`utf8.md`). std:bytes imports nothing, so all three
+  reach it with no cycle. Moving it into std:utf8 recreates the cycle.

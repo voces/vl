@@ -101,7 +101,7 @@ Owners and parkings are a coordinator ruling (2026-12-04).
 | `ir-closed` | DENO-7 (the TOTAL lane) | the TOTAL ratchets: refusal templates, legacy names `ir_build.vl` imports |
 | `stackify` | STACK-1 | K1 strict ANF behind a flag, K2 the stackify pass |
 | `oracle` | ORACLE-1 | the function-value and instance generator in a gate |
-| `list-elem-fact` | ISSUES-7, with FNREP-9 | built as the second client of FNREP's class analysis. Acceptance: D18040, D18396, D18423, D18425, D18428, D18434, D18447, D18451, D18452 |
+| `list-elem-fact` | ISSUES-7, with FNREP-9 | built as the second client of FNREP's class analysis. Acceptance: D18040, D18396, D18423, D18425, D18428, D18434, D18451, D18452 |
 | `op-admission` | ISSUES-9 | the string-literal-union Rule A is its first row; ISSUES-8's `isEquatable` and UNION-1's U7b consume it. Acceptance: D18054, D18147, D18179, D18214, D18484, D18486 |
 | `eq-plan` | ISSUES-8 | the equality plan as ruled (`docs/architecture/proposals/eq-plan.md`). Acceptance: D18436, D18461, D18480, D18481, D18482 |
 | `views` | UNION-1, after U7 | Acceptance: D12454, D16331, D16706, D16786, D17003, D17004, D18106 |
@@ -165,8 +165,13 @@ Owners and parkings are a coordinator ruling (2026-12-04).
   names itself at a larger argument stay check errors. When this is built, the checker's
   growth test picks those generics out and they compile once with their type parameter boxed, beside
   the monomorphized ones. Spec T9.1.
-- **Homebrew formula, once a release process exists** (owner ruling 2026-11-14). The draft
-  `Formula/vl.rb` was deleted; a formula is written against a real tag and its checksums.
+- **A formal release cycle** (owner, 2026-12-06; Homebrew part owner ruling 2026-11-14). Tagged
+  GitHub releases with builds for the common platforms, linked from the README, and a one-command
+  install (Homebrew, or a `curl`/`wget` script). A Homebrew formula is written against a real tag
+  and its checksums. Builds on C5.
+- **Optional and default parameters on lambdas** (owner ruling 2026-12-06). A lambda takes
+  optional and default parameters as a named function does (spec T8.2, E11.3); today's refusal is
+  not the design. The spec rule, a proposal page and a capability row come first.
 - **L2: exports frozen at the module boundary** (owner ruling 2026-11-15). An export's types and
   layouts are inferred from its own module alone, and an importer's call is checked against that
   signature; `vl` may print it, and no annotation is required. This is built with L2's inferred
@@ -206,7 +211,7 @@ Each consumer keeps its own list. Re-run an ask before scheduling it.
 ### Track C — CLI
 
 - **C5, distribution.** `release.yml` is a draft that builds and checksums each target. The publish
-  job and a release tag remain, and the coordinator decides when; the Homebrew formula is backlogged.
+  job and a release tag remain, and the coordinator decides when; the release cycle is backlogged.
 - **C-incremental**, in [`incremental-compilation-design.md`](docs/internals/incremental-compilation-design.md):
   - S5 is in progress, S3 `--watch` and S6 are not started, and S4 is ongoing;
   - Q2 and Q3 wait on a coordinator ruling;

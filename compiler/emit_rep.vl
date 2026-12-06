@@ -5030,7 +5030,9 @@ export type RList = { rlsElem: i32 }
 export type RMap = { rmVal: i32 }
 export type RBox = { rbArms: i32[] }
 export type RClosure = { rcParams: i32[], rcRet: i32, rcVoid: boolean }
-export type RRecord = { rrFields: i32[], rrVariant: boolean }
+// `rrHeapKey` holds what decides the record's heap that its field nodes do not (`rtRecHeapKey`),
+// so two types the twin tables put on two heaps never share a node.
+export type RRecord = { rrFields: i32[], rrVariant: boolean, rrHeapKey: i32 }
 export type RNullable = { rnInner: i32, rnDisc: i32 }
 export type RUnsup = { ruReason: string }
 // `never`: a type no value has. A result of it returns nothing; elsewhere it has no flat kind.
@@ -5275,6 +5277,7 @@ function rtKeyOf(n: RepNode, ty: i32): i32 {
     }
     RRecord => {
       args.push(if n.rrVariant { 1 } else { 0 })
+      args.push(n.rrHeapKey)
       for a in n.rrFields { args.push(a) }
       const t = tyAt(ty)
       if t is TyObj {
@@ -5530,6 +5533,78 @@ export function repRecordFieldNames(r: i32): string[] {
   return if t is TyObj { t.objFieldNames } else { [] }
 }
 
+// Record type `ty`'s heap key: the facts of its own fields that their nodes do not show and that
+// the canonical identity the twin tables merge by keeps (`rtFieldHeapFacts`). A nested record's
+// node holds its own, so the key and the field nodes together refine the heap.
+function rtRecHeapKey(ty: i32): i32 {
+  if ty < 0 || ty >= T.tys.length { return -1 }
+  const t = tyAt(ty)
+  if !(t is TyObj) { return -1 }
+  let k = ""
+  for ft in t.objFieldTypes { k = k + rtFieldHeapFacts(ft, 0, []) + ";" }
+  return rtStrId(k)
+}
+
+// The heap facts field type `ft` holds that the field's node does not: a string literal set's
+// member count and a map's key kind, through list, nullable, map-value and union layers. A nested
+// record stops the walk, since its own node holds its facts.
+function rtFieldHeapFacts(ft: i32, depth: i32, seen: i32[]): string {
+  if ft < 0 || ft >= T.tys.length { return "" }
+  // A type met again on this walk is a cycle, which the canonical identity folds the same way.
+  if i32ListHas(seen, ft) { return "R" }
+  seen.push(ft)
+  const t = tyAt(ft)
+  const out = match t {
+    TyLit => if t.litKind == "str" { "L1" } else { "" }
+    TyUnion => rtMembersHeapFacts(t.uMembers, depth, seen)
+    TyArray => "A" + rtFieldHeapFacts(tyElemOf(t), depth + 1, seen)
+    TyNullable => "N" + rtFieldHeapFacts(t.nInner, depth + 1, seen)
+    TyMap => "M"
+      + i32ToStr(mapKeyKindOfTy(tyMapKeyOf(ft)))
+      + "k"
+      + rtFieldHeapFacts(tyMapKeyOf(ft), depth + 1, seen)
+      + "v"
+      + rtFieldHeapFacts(tyMapValOf(ft), depth + 1, seen)
+    TyObj | TyFunc | TyPrim | TyErr | TyVar | TyNeg => ""
+  }
+  seen.pop()
+  return out
+}
+
+// A union's: its string literal members' count and its other members' facts, or "" for neither.
+function rtMembersHeapFacts(ms: i32[], depth: i32, seen: i32[]): string {
+  let k = ""
+  for m in ms {
+    const t = tyAt(m)
+    if !(t is TyLit) {
+      const f = rtFieldHeapFacts(m, depth + 1, seen)
+      if f != "" { k = k + f + "," }
+    }
+  }
+  const n = rtLitCount(ms, depth == 0)
+  if n == 0 && k == "" { return "" }
+  return "U" + i32ToStr(n) + ":" + k
+}
+
+// How many of union members `ms` are literals, as the canonical identity keeps them: every
+// literal, unless all are numeric and the union is the field's own type (`fold`), which folds to
+// its base.
+function rtLitCount(ms: i32[], fold: boolean): i32 {
+  let n = 0
+  let str = false
+  let other = false
+  for m in ms {
+    const t = tyAt(m)
+    if t is TyLit {
+      n = n + 1
+      if t.litKind == "str" { str = true }
+    } else {
+      other = true
+    }
+  }
+  return if str || other || !fold { n } else { 0 }
+}
+
 // The struct-node builder, split from `rtOfObj` so a single-member union can
 // build its member's shape under the union's memo index with variant-ness forced
 // off. `memoTy` keys `rtByTy` (the cycle breaker, so a self-reference through the
@@ -5540,7 +5615,11 @@ function rtOfObjAs(
   variant: boolean,
   fieldTys: i32[],
 ): i32 {
-  const rn: RRecord = { rrFields: [], rrVariant: variant }
+  const rn: RRecord = {
+    rrFields: [],
+    rrVariant: variant,
+    rrHeapKey: rtRecHeapKey(objTy),
+  }
   const ix = rtAlloc(rn, objTy)
   rtByTyPut(memoTy, ix)
   const fs: i32[] = []

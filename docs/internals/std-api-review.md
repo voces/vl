@@ -50,6 +50,20 @@ import is load-bearing here — do not "simplify" it away.
 field, a flat-row column); anything else is a method.** Owner ruling, 2026-09-22
 (`design-review-getters-effects-2026-09.md` §5 D-Q7).
 
+**std code calls an intrinsic only inside the export that formalizes it.** Owner direction,
+2026-12-06: std calls intrinsics only in thin wrappers, and a copy loop is the compiler's job.
+Floor and library lists ruled by the coordinator. A floor module (`args`, `atomic`, `buffer`,
+`bytes`, `env`, `fs`, `process`, `random`, `simd`, `time`, `utf8`), or a single floor function in
+a library module (`array:filled`), wraps an intrinsic in an export that adds a contract; every
+other std module is library code, written in plain VL, reaching an intrinsic only through those
+exports (`filled`, `zeroBytes`, `decodeUtf8Unchecked`); a block copy is a plain loop the compiler
+lowers. A module or function joins the floor list only by a ruling, and only once it wraps an
+intrinsic. `__trap__` is exempt: std's precondition traps stay `__trap__(msg)`, because `panic`
+would report std's own line rather than the caller's (the std-api review of #12164, coordinator
+ruling 2026-12-06). `std-intrinsic-wrapper`
+(`compiler/lint.vl`) enforces it with no baseline. Why: a std algorithm reads as VL, and what a
+primitive promises is stated once.
+
 ---
 
 ## 2. Patterns to be critical of

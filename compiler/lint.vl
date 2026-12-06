@@ -1083,7 +1083,8 @@ const lintRankPreferInterp = 8
 const lintRankCompilerNoInterp = 9
 const lintRankByteAsCp = 10
 const lintRankArenaSlotWrite = 11
-const lintRankCount = 12
+const lintRankStdIntrinsic = 12
+const lintRankCount = 13
 
 // Offer `ix` to the structural rules that can fire on its kind. Each visitor still opens
 // with its own `is` test; this only skips the ones whose test would fail. A new rule is
@@ -1098,6 +1099,7 @@ function lintVisitAll(ix: i32) {
     arenaSlotWriteVisit(ix)
   } else if n is Call {
     byteAsCpVisit(ix)
+    stdIntrinsicVisit(ix)
   } else if n is Block {
     unreachableVisit(ix)
     unusedPureExprVisit(ix)
@@ -1125,11 +1127,25 @@ function lintVisitAll(ix: i32) {
 // visit only appends. Reset when each walk starts.
 let lintKids: i32[] = []
 
+// The functions the walk is inside, innermost last, by declared name.
+const lintFnNames: string[] = []
+
 // Visit `ix`, then recurse into its children (pre-order: a rule sees a node before any
 // of its descendants). `-1` child slots (absent) and any out-of-range index are skipped
 // by the bounds check, so the walk never traps.
 function lintWalk(ix: i32) {
   if ix < 0 || ix >= P.nodes.length { return 0 }
+  const fd = nodeAt(ix)
+  if fd is FuncDecl {
+    lintFnNames.push(fd.fnName)
+    lintWalkIn(ix)
+    lintFnNames.pop()
+    return 0
+  }
+  return lintWalkIn(ix)
+}
+
+function lintWalkIn(ix: i32) {
   lintVisitAll(ix)
   if !(nodeAt(ix) is IfStmt) { return lintWalkKids(ix) }
   // An `else if` chain is walked along its spine, so its depth costs no stack (D1990).
@@ -1171,6 +1187,7 @@ function lintRankOfCode(code: string) {
   if code == "compiler-no-interpolation" { return lintRankCompilerNoInterp }
   if code == "byte-as-code-point" { return lintRankByteAsCp }
   if code == "arena-slot-write" { return lintRankArenaSlotWrite }
+  if code == "std-intrinsic-wrapper" { return lintRankStdIntrinsic }
   return lintRankCount
 }
 
@@ -2559,6 +2576,84 @@ function compilerNoInterpVisit(ix: i32) {
       )
     }
   }
+  return 0
+}
+
+// ── 4g. a library std module calls no intrinsic (std-intrinsic-wrapper) ──────
+
+// The std modules that formalize intrinsics, and the single functions (`module:function`) that
+// do in a module that is otherwise library code; each wraps an intrinsic in an export adding a
+// contract. Every other std call site reaches an intrinsic only through them; `__trap__` is
+// exempt. Rule and list: docs/internals/std-api-review.md.
+const stdFloor = [
+  "args",
+  "array:filled",
+  "atomic",
+  "buffer",
+  "bytes",
+  "env",
+  "fs",
+  "process",
+  "random",
+  "simd",
+  "time",
+  "utf8",
+]
+
+// The std module scope key `p` names (`std/x.vl` or `std:x` gives `x`), or "".
+function stdModuleOf(p: string): string {
+  if !scaIsStd(p) { return "" }
+  let m = p.slice(4, p.length)
+  if m.length > 3 && txAt(m, m.length - 3, m.length, ".vl") {
+    m = m.slice(0, m.length - 3)
+  }
+  return m
+}
+
+// The declared name of the function the walk is inside, without a module-scoped `$` suffix, or
+// "" at module level.
+function stdFnName(): string {
+  if lintFnNames.length == 0 { return "" }
+  const nm = lintFnNames[lintFnNames.length - 1]
+  let e = 0
+  while e < nm.length && nm[e] != '$' { e = e + 1 }
+  return nm.slice(0, e)
+}
+
+function stdIntrinsicVisit(ix: i32) {
+  const m = stdModuleOf(scaRunPath)
+  if m == "" { return 0 }
+  for f in stdFloor {
+    if f == m { return 0 }
+  }
+  const n = nodeAt(ix)
+  if !(n is Call) { return 0 }
+  const c = nodeAt(unwrapParen(n.callFn))
+  if !(c is Ident) { return 0 }
+  const nm = c.identName
+  if nm == "__trap__" || nm.length < 5 { return 0 }
+  if !txAt(nm, 0, 2, "__") || !txAt(nm, nm.length - 2, nm.length, "__") {
+    return 0
+  }
+  const first = nodeStartTok(ix)
+  if first < 0 { return 0 }
+  const host = m + ":" + stdFnName()
+  for f in stdFloor {
+    if f == host { return 0 }
+  }
+  lintEmitAtSpan(
+    "std-intrinsic-wrapper",
+    "std:"
+      + m
+      + " is a library module and calls no intrinsic: call the floor module's "
+      + "export that wraps `"
+      + nm
+      + "`, or write it in VL",
+    "warning",
+    P.toks[first].line,
+    P.toks[first].col,
+    tokFirstLineEndCol(nodeSpanEndTok(ix)),
+  )
   return 0
 }
 
