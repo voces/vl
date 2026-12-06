@@ -134,7 +134,7 @@ precedent, filed not fixed).
 This section used to say top-level only, because the declaration pass then walked only the
 top-level statements. Declarations in a function body now register, and a `flat type` there is
 measured like one at the top (sizes, offsets and nested inlining checked 2026-12-05; spec
-types.md T4.8).
+records.md T4.8).
 
 ### `flat` requires a record body
 
@@ -294,7 +294,7 @@ This is the ruling that made the feature small, so it is worth stating as one:
 constants; it SUBTRACTS nothing.** A flat type is not
 barred from being a value, a field, an array element, a return type. (Since 2026-12-05 it is
 also identified by its declaration: a permuted twin or a plain record is not delivered to it;
-spec types.md T4.8.)
+spec records.md T4.8.)
 
 The alternative — **`flat` marks a layout descriptor that cannot be a value** — is the
 purist reading and was rejected. It would mean a new kind of declaration that four dispatch

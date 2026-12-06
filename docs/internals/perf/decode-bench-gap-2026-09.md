@@ -144,7 +144,7 @@ violation by construction). A statement-position `{}` inside an `if` arm parses 
 literal, the checker types it as the empty record `{}`, and the emitter has no zero-field shape
 to build it with. The owner's ruling closed it: a `{}` standing as a statement is refused as an
 empty block, and a `{}` value completes a record whose fields all admit `null`, refused only
-where no such record is expected ([spec T4.4](../../spec/types.md#t4-4)):
+where no such record is expected ([spec T4.4](../../spec/records.md#t4-4)):
 
 ```vl
 type Insn = { len: i32 }

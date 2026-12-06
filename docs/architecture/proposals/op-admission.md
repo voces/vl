@@ -18,10 +18,10 @@ asked for (`x!`, `as!`) that traps without its located reason, or prints its pla
 ## Rulings
 
 The operator cells follow types.md T3.7 (a literal at its base), lexical.md L7.3a (every numeric
-primitive renders), expressions.md E3.3 (ordering) and types.md T5.1, T7.2, T7.3. Each cell
+primitive renders), expressions.md E3.3 (ordering) and records.md T5.1, T7.2, T7.3. Each cell
 follows an existing rule rather than a new one: a literal type has its base's operators, and
 ordering and `==` over a numeric union dispatch per member pair. Equality stays with
-[`eq-plan`](eq-plan.md). Key admission is structural ([types.md §T7.3](../../spec/types.md#t7-3)):
+[`eq-plan`](eq-plan.md). Key admission is structural ([records.md §T7.3](../../spec/records.md#t7-3)):
 a key is a type `==` accepts whose every part is itself a key type, and a storage type is never
 one, so key equality is one compositional relation and a record holding NaN is found.
 

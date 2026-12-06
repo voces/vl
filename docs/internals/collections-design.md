@@ -98,7 +98,7 @@ Recommendation in one screen:
    B13 `"[]"`/`"[]="` index traps (assumed to land in parallel) — though a
    **type-level native-indexing flag** (§VL.6) lets `List`'s `[]`/`[]=`/`.length`
    lower straight to `array.get`/`array.set`/`array.len`, bypassing the dispatch.
-   `.length` is the O(1) uniform-access property (read-only, [spec T7.4](../spec/types.md#t7-4));
+   `.length` is the O(1) uniform-access property (read-only, [spec T7.4](../spec/records.md#t7-4));
    `.capacity` is the sibling O(1) property. **Indexing traps on out-of-bounds**:
    `l[i]` yields **`T`** and **traps** when `i` is out of range — an out-of-bounds
    index is an unrecoverable *bug*, surfaced loudly (this is what `a[i]` already
@@ -231,7 +231,7 @@ is opt-in (`shrink_to_fit`, `trimToSize`). The sane default is **grow-only**.
   (`first<T>(xs: T[])` pins `T` from the element type).
 - **Dispatch hooks (B13/B14).** `"[]"`/`"[]="` index traps and `self`-method
   UFCS are typed-method contracts resolved statically — no runtime proxy.
-- **Size members ([spec T7.4](../spec/types.md#t7-4)).** `length` is a contract member via property
+- **Size members ([spec T7.4](../spec/records.md#t7-4)).** `length` is a contract member via property
   syntax dispatched to a native lowering, O(1), read-only. Property syntax (no
   parens) is reserved for O(1) members (`length`/`count`/`capacity`); computing
   ops are methods (parens).
@@ -483,20 +483,20 @@ thing `[...]` ever means. (Reminder per the naming caveat: `List`/`Array` below 
   elides the redundant bounds check, recovering a bare `array.get` — but this is now
   a pure optimization, because the trapping `l[i]` is *already* a bare `array.get`
   on the happy path (no `T | null` to unwrap, no tag).
-- **Size members** (O(1), property syntax, read-only — [spec T7.4](../spec/types.md#t7-4)):
+- **Size members** (O(1), property syntax, read-only — [spec T7.4](../spec/records.md#t7-4)):
   - `l.length` → `struct.get $len` (O(1), the logical size; mirrors arrays'
     `.length` but reads the field instead of `array.len`).
   - `l.capacity` → `struct.get $cap` (O(1), the allocated slots; the sibling
-    O(1) property [spec T7.4](../spec/types.md#t7-4) reserves property syntax for).
+    O(1) property [spec T7.4](../spec/records.md#t7-4) reserves property syntax for).
 
 This ties into every existing feature (B13 index traps, B14 self-methods,
-uniform-access size members ([spec T7.4](../spec/types.md#t7-4)), A10 monomorphization) without adding a
+uniform-access size members ([spec T7.4](../spec/records.md#t7-4)), A10 monomorphization) without adding a
 new dispatch mechanism; `[...]` is now the collection literal (type `T[]`), so there
 is no fixed-array literal to fight.
 
 ### VL.5 — Interaction with `length` and the index traps
 
-- `length` keeps its [spec T7.4](../spec/types.md#t7-4) contract: O(1), read-only, property syntax. For
+- `length` keeps its [spec T7.4](../spec/records.md#t7-4) contract: O(1), read-only, property syntax. For
   the growable-`List` representation it lowers to `struct.get $len`; for the
   inferred fixed-array representation (and the raw-array substrate) it lowers to
   `array.len`. Same surface, two native lowerings — the uniform-access principle the
@@ -508,7 +508,7 @@ is no fixed-array literal to fight.
   Go/Rust *bound* (you index `len`, capacity is invisible to `[]`) *and* the Rust
   trap-on-OOB behavior (`Vec[i]` panics); the safe `.get(i): T | null` is the form
   that returns the missing case as a value.
-- `length`/`count`/`capacity` stay distinct per [spec T7.4](../spec/types.md#t7-4): a dense list uses
+- `length`/`count`/`capacity` stay distinct per [spec T7.4](../spec/records.md#t7-4): a dense list uses
   `length` (= live element count = `len`) and `capacity` (= `cap`). A future
   sparse collection would use `count`/`extent`; a list never overloads `length`
   to mean capacity.
@@ -807,7 +807,7 @@ inference (or even single-representation-first) and tighten later.
 > fixes (ruling Q2, built). "Any mapping" is a bound. The rationale is
 > `docs/internals/collections-representation-design.md` §5 and §11 (branch
 > `design-collections-representation`), and the rule is
-> [spec T7.1](../spec/types.md#t7-1). The section below is kept as the decision history; C2.2 (`Set<T>`) and
+> [spec T7.1](../spec/records.md#t7-1). The section below is kept as the decision history; C2.2 (`Set<T>`) and
 > C2.3/C2.4 still describe the shipped surface.
 
 > Status (original): **design / research only.** This records a decision the owner made this
@@ -945,7 +945,7 @@ membership as a map-to-bool, and it should never have been observable.
 or string is refused with a redirect to `.length` (see the guide).
 
 **Decision.** Drop `.size` for `Map`/`Set`; use **`.length`** uniformly across
-`List`, `Map`, and `Set`. This is the **[spec T7.4](../spec/types.md#t7-4)** member: O(1), read-only,
+`List`, `Map`, and `Set`. This is the **[spec T7.4](../spec/records.md#t7-4)** member: O(1), read-only,
 property syntax (no parens), uniform-access. It is precisely the "align the method
 names with arrays/lists" the reviewer asked for — and it is *what enables a single
 `Iterable`/`Sequence` surface* (C2.5): if `List`/`Map`/`Set` all expose `.length`

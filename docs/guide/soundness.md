@@ -273,7 +273,7 @@ A must-error pin is named `*-reject.vl`, whatever it took to get it there.
 There are currently **no** `xfail-unsound-*` files. Container element variance, once
 the live unsound corner, is now graded both ways: a `Cat[]` read through an
 `Animal[]` parameter runs (the parameter is instantiated per concrete record, as width
-subtyping does at any depth, [spec T4.6](../spec/types.md#t4-6)), and
+subtyping does at any depth, [spec T4.6](../spec/records.md#t4-6)), and
 a write that would store an `Animal` into that `Cat[]` is refused loudly:
 
 ```vl

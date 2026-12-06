@@ -183,7 +183,7 @@ litunion compact rep are two of those changes). §C3 turns on this.
 
 - `concurrency-design.md` §4 rules an inferred effect analysis with three jobs (the
   serialization lint, mechanism selection, and eliding the machinery). None of it is built.
-- [spec T7.4](../spec/types.md#t7-4): "property syntax (no parens) is reserved for O(1) members". Today only the
+- [spec T7.4](../spec/records.md#t7-4): "property syntax (no parens) is reserved for O(1) members". Today only the
   compiler declares such members (`length`), and nothing checks the rule.
 - `std-api-review.md` §2 is critical of "a name that promises more than it delivers". A getter
   that loops is that criticism applied to a member.

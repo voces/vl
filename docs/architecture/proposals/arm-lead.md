@@ -10,7 +10,7 @@ by width.
 
 **Spec:** decided by the **[planned]** width rules of [T3.4](../../spec/types.md#t3-4) and
 [N2.2](../../spec/narrowing.md#n2-2) (a record with more fields fits a narrower pattern) and
-[T4.6](../../spec/types.md#t4-6)'s two-layout slot; no new rule. `R` fits both `P1` and `P2`.
+[T4.6](../../spec/records.md#t4-6)'s two-layout slot; no new rule. `R` fits both `P1` and `P2`.
 Moving those rules to built is the spec change [`is-width`](is-width.md) owes, with its spec
 review.
 

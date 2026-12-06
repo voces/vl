@@ -49,7 +49,7 @@ write it; `m[k]` on a map follows the same rule.
 accepts: a write is checked against the declared type ([N4.1](#n4-1)).
 
 A record, list or map narrowed by `is` to a type narrower than its declared type, whether or
-not the two store alike ([types.md §T4.5](types.md#t4-5)), is read at the narrowed type, and is never delivered as it: not bound, passed,
+not the two store alike ([records.md §T4.5](records.md#t4-5)), is read at the narrowed type, and is never delivered as it: not bound, passed,
 pushed, assigned, returned, or placed in a literal at the narrowed type. The refusal names a
 copy, which is delivered instead. An un-annotated binding of the narrowed place takes the
 declared type.
