@@ -106,16 +106,14 @@ unknown, so the join declines rather than handing the fact back.
 
 ## Calls that never return
 
-A call whose type is `never` ends its path, exactly as `return` does. `__trap__()` and
-`__trap__("reason")` have that type, and so does any function that DECLARES it:
+A call whose type is `never` ends its path, exactly as `return` does. `std:process`'s
+`panic("reason")` and `exit(code)` have that type, and so does any function that DECLARES it:
 
 ```vl
 import { IoError } from "std:fs"
+import { panic } from "std:process"
 
-function fail(msg: string): never {
-  print(msg)
-  __trap__()
-}
+function fail(msg: string): never { panic(msg) }
 
 function f(x: i64 | IoError): i64 {
   if x is IoError { fail("io") }

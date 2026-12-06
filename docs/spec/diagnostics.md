@@ -265,7 +265,7 @@ failure with a reason returns a union of the result and the error. A trap is for
 | a list index out of range | [types.md §T6.1](types.md#t6-1), [expressions.md §E12.1](expressions.md#e12-1) |
 | `as!` on a value that does not fit | [expressions.md §E8](expressions.md#e8) |
 | a read of a module binding before its initializer ran (today; **[planned]** a check error once the init-order check lands) | [statements.md §S3.2](statements.md#s3-2) |
-| `__trap__(msg)`, or a call that returns `never` | [statements.md §S8.2](statements.md#s8-2) |
+| `panic(msg)`, `__trap__(msg)`, or a call that returns `never` | [statements.md §S8.2](statements.md#s8-2) |
 
 <a id="d6-3"></a>**D6.3** Float division by zero does not trap. It gives the IEEE result ([expressions.md
 §E2.4](expressions.md#e2-4)). A float `/` or `%` whose divisor is a zero literal (`0.0`, `-0.0`, a parenthesised

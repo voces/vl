@@ -105,11 +105,13 @@ const v = f() // refused: cannot bind the void result of 'v'
 <a id="t1-5"></a>**T1.5** `never` has no values. It may be written only as a result: a function's or an
 `extern function`'s declared return type, or the result of a function type
 (`(string) => never`). A `never` function must end every path in another never-returning call,
-such as `__trap__(msg)`, or in a `while true` that no `break` leaves. A call to one ends the path it is on, so a branch that calls it does not
+such as `panic(msg)` ([statements.md §S8.2](statements.md#s8-2)), or in a `while true` that no `break` leaves. A call to one ends the path it is on, so a branch that calls it does not
 contribute to the type of an `if` or `match`.
 
 ```vl
-function fail(msg: string): never { __trap__(msg) }
+import { panic } from "std:process"
+
+function fail(msg: string): never { panic(msg) }
 function f(c: boolean): i32 { return if c { 1 } else { fail("no") } }
 print(f(true)) // prints 1
 ```
