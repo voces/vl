@@ -18,6 +18,10 @@ define an instance.
   the types enters the key. A template holding a per-instance pick keys instances by its pins'
   checker types, because two same-shape records from different modules can carry different
   type-bound members.
+- **A copy that binds nothing.** A declaration with no type parameter and every parameter
+  annotated, up its enclosing chain, has one typing: its root instance, the empty binding. Mono
+  copies it only at another storage of an argument, which the slot reads per copy, so every copy
+  is keyed at that root instance (`compiler/emit_elab.vl:elabRootPlain`).
 - **The node types.** The template is checked once. Every node's type at an instance is its
   template type under the key's substitution. Nothing re-checks the body per instance, so a reader
   that asks the template and a reader that asks an instance cannot disagree, and narrowing in an
@@ -33,6 +37,8 @@ through one reader that applies it.
 - **Producers** (write the fact):
   - `compiler/check_node_tys.vl:nodeTyIxOf`: the template column.
   - `compiler/emit_elab.vl:elabRun`: enumerates instance keys.
+  - `compiler/emit_elab.vl:elabRootPlain`: the root instance a copy that binds nothing is keyed
+    at, enqueued where no root walk keyed a call to it.
 - **Readers** (consume it):
   - `compiler/inst_ty.vl:tyAt` and `compiler/inst_ty.vl:tyAtIn`: the one reader, with and without
     a mono frame.
@@ -78,6 +84,9 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
   per-argument note); its re-check decides tests of that parameter as it does a type variable's.
 - Legacy: `compiler/check_union_inst.vl:unionPinReadTy` types the reads of a union-member copy
   that has no key (one under a keyless walk); removed when those walks are keyed.
+- A copy of a declaration that binds nothing but has a parameter typed from context (a lambda
+  typed at its call) has no key, because its root typing is not its one typing; its slot builds
+  the clone.
 - An unwritten empty list has no "none yet" element type, so a key cannot tell a defaulted type
   parameter from one bound by such a list, and `is K[]` on it is decided per instance.
 - The invariant (instance type equals substituted template type) is not checked mechanically; the
