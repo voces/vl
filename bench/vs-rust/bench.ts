@@ -1,20 +1,24 @@
 // bench/vs-rust/bench.ts — the standing "match Rust" scoreboard: six kernels (k.vl / k.rs,
 // written by plumb as PL-037 and shared with this project for exactly this purpose), built with
-// the CURRENT `vl` and with Rust, run in the same V8 (Deno) process, best of N, and reported as
+// the CURRENT `vl` and with Rust, run in the same V8 (Node) process, best of N, and reported as
 // ns/unit and the ratio VL/Rust. See README.md for the methodology and how to read `--check`.
 //
 // Usage (from the repo root):
-//   deno run --allow-read --allow-run --allow-write --allow-env bench/vs-rust/bench.ts
-//   deno run -A bench/vs-rust/bench.ts --json
-//   deno run -A bench/vs-rust/bench.ts --check
-//   deno run -A bench/vs-rust/bench.ts --reps 9 --vl /path/to/vl
+//   node bench/vs-rust/bench.ts
+//   node bench/vs-rust/bench.ts --json
+//   node bench/vs-rust/bench.ts --check
+//   node bench/vs-rust/bench.ts --reps 9 --vl /path/to/vl
 //
 // Rust: if `rustc` has the `wasm32-wasip1` target, it is rebuilt fresh into a temp file (so a
 // local toolchain change is reflected); otherwise the COMMITTED bench/vs-rust/k-rs.wasm is used,
 // and its provenance (rustc version, build date, exact command) is read from
 // k-rs.build-info.json rather than assumed. `--no-rustc` forces the committed path even when a
 // toolchain is present, for testing that path or for a stable A/B against `vl` changes alone.
-import { filePath } from "../../tests/support/filePath.ts";
+import { spawn } from "node:child_process";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { vlHostImports } from "../../compiler/vlHostImports.ts";
 
 const DIR = new URL(".", import.meta.url);
@@ -85,15 +89,15 @@ const parseArgs = (argv: string[]): Opts => {
  * `dist/vl`, else whatever `vl` resolves to on PATH. */
 const findVl = async (explicit?: string): Promise<string> => {
   if (explicit) return explicit;
-  const envVl = Deno.env.get("VL");
+  const envVl = process.env.VL;
   if (envVl) return envVl;
   const candidates = [
-    filePath(new URL("../../scripts/vl-host/target/release/vl", DIR)),
-    filePath(new URL("../../dist/vl", DIR)),
+    fileURLToPath(new URL("../../scripts/vl-host/target/release/vl", DIR)),
+    fileURLToPath(new URL("../../dist/vl", DIR)),
   ];
   for (const c of candidates) {
     try {
-      await Deno.stat(c);
+      await stat(c);
       return c;
     } catch {
       // not there — try the next candidate
@@ -106,18 +110,17 @@ const runCmd = async (
   cmd: string,
   args: string[],
 ): Promise<{ code: number; stdout: string; stderr: string }> => {
-  const command = new Deno.Command(cmd, { args, stdout: "piped", stderr: "piped" });
-  let output: Deno.CommandOutput;
-  try {
-    output = await command.output();
-  } catch (e) {
-    return { code: -1, stdout: "", stderr: `failed to spawn ${cmd}: ${e instanceof Error ? e.message : String(e)}` };
-  }
-  return {
-    code: output.code,
-    stdout: new TextDecoder().decode(output.stdout),
-    stderr: new TextDecoder().decode(output.stderr),
-  };
+  return await new Promise((resolve) => {
+    const p = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    p.stdout.on("data", (b: Buffer) => out.push(b));
+    p.stderr.on("data", (b: Buffer) => err.push(b));
+    p.on("error", (e) => resolve({ code: -1, stdout: "", stderr: `failed to spawn ${cmd}: ${e.message}` }));
+    p.on("close", (code) =>
+      resolve({ code: code ?? -1, stdout: Buffer.concat(out).toString(), stderr: Buffer.concat(err).toString() })
+    );
+  });
 };
 
 /** True when `rustc` exists and its target list carries `wasm32-wasip1` — the same check the
@@ -137,7 +140,7 @@ const rustcVersionOf = async (rustc: string): Promise<string> => {
  * data address — none of the kernels call `Buffer()`, so heap-base/limit are inert here, kept
  * only so the build command matches the filed repro exactly. */
 const buildVl = async (vl: string, out: string): Promise<void> => {
-  const src = filePath(new URL("k.vl", DIR));
+  const src = fileURLToPath(new URL("k.vl", DIR));
   const { code, stderr } = await runCmd(vl, [
     "build",
     src,
@@ -157,7 +160,7 @@ const buildVl = async (vl: string, out: string): Promise<void> => {
  * (verified: identical results and ns/op to an unstripped build), only the size of what wasip1
  * pulls in around them (1.8 MB unstripped → 38 KB). Keep this in sync with that file's `command`. */
 const buildRust = async (rustc: string, out: string): Promise<void> => {
-  const src = filePath(new URL("k.rs", DIR));
+  const src = fileURLToPath(new URL("k.rs", DIR));
   const { code, stderr } = await runCmd(rustc, [
     "--edition",
     "2021",
@@ -196,9 +199,9 @@ const resolveRust = async (opts: Opts, workDir: string): Promise<RustSource> => 
     const version = await rustcVersionOf(opts.rustc);
     return { path: out, describe: `built fresh with ${version}` };
   }
-  const path = filePath(new URL("k-rs.wasm", DIR));
-  const infoPath = filePath(new URL("k-rs.build-info.json", DIR));
-  const info = JSON.parse(await Deno.readTextFile(infoPath)) as {
+  const path = fileURLToPath(new URL("k-rs.wasm", DIR));
+  const infoPath = fileURLToPath(new URL("k-rs.build-info.json", DIR));
+  const info = JSON.parse(await readFile(infoPath, "utf8")) as {
     rustcVersion: string;
     date: string;
   };
@@ -212,7 +215,7 @@ type VlExports = Record<KernelName, (...a: number[]) => number>;
 
 const loadVlModule = async (path: string): Promise<VlExports> => {
   const memory = new WebAssembly.Memory({ initial: 0x1000, maximum: 65536 });
-  const bytes = await Deno.readFile(path);
+  const bytes = await readFile(path);
   const { instance } = await WebAssembly.instantiate(bytes, {
     env: { memory },
     imports: vlHostImports([]).imports,
@@ -223,7 +226,7 @@ const loadVlModule = async (path: string): Promise<VlExports> => {
 const loadRustModule = async (path: string): Promise<VlExports> => {
   // k.rs's exports never call back into the host: `preview1` needs no real implementation.
   const stub = new Proxy({}, { get: () => () => 0 });
-  const bytes = await Deno.readFile(path);
+  const bytes = await readFile(path);
   const { instance } = await WebAssembly.instantiate(bytes, { wasi_snapshot_preview1: stub });
   return instance.exports as unknown as VlExports;
 };
@@ -293,7 +296,7 @@ const printCheck = (rows: Row[], baseline: Baseline): void => {
 };
 
 const writeBaseline = async (rows: Row[]): Promise<void> => {
-  const path = filePath(new URL("baseline.json", DIR));
+  const path = fileURLToPath(new URL("baseline.json", DIR));
   const { code, stdout } = await runCmd("git", ["rev-parse", "--short=9", "HEAD"]);
   const commit = code === 0 ? stdout.trim() : "(unknown)";
   const baseline: Baseline & { _comment: string } = {
@@ -303,14 +306,14 @@ const writeBaseline = async (rows: Row[]): Promise<void> => {
     date: new Date().toISOString().slice(0, 10),
     ratios: Object.fromEntries(rows.map((r) => [r.name, Number(r.ratio.toFixed(2))])),
   };
-  await Deno.writeTextFile(path, JSON.stringify(baseline, null, 2) + "\n");
+  await writeFile(path, JSON.stringify(baseline, null, 2) + "\n");
   console.log(`wrote ${path}`);
 };
 
 const main = async (): Promise<void> => {
-  const opts = parseArgs(Deno.args);
+  const opts = parseArgs(process.argv.slice(2));
   const vl = await findVl(opts.vl);
-  const workDir = await Deno.makeTempDir({ prefix: "vl-vs-rust-" });
+  const workDir = await mkdtemp(join(tmpdir(), "vl-vs-rust-"));
   try {
     const vlWasmPath = `${workDir}/k-vl.wasm`;
     await buildVl(vl, vlWasmPath);
@@ -338,8 +341,8 @@ const main = async (): Promise<void> => {
     }
 
     if (opts.check) {
-      const baselinePath = filePath(new URL("baseline.json", DIR));
-      const baseline = JSON.parse(await Deno.readTextFile(baselinePath)) as Baseline;
+      const baselinePath = fileURLToPath(new URL("baseline.json", DIR));
+      const baseline = JSON.parse(await readFile(baselinePath, "utf8")) as Baseline;
       printCheck(rows, baseline);
     }
 
@@ -350,10 +353,10 @@ const main = async (): Promise<void> => {
     if (anyMismatch) {
       console.error("");
       console.error("MISMATCH: VL and Rust disagree on at least one kernel's result (see above) — this is a correctness bug, not noise.");
-      Deno.exit(1);
+      process.exit(1);
     }
   } finally {
-    await Deno.remove(workDir, { recursive: true }).catch(() => {});
+    await rm(workDir, { recursive: true, force: true }).catch(() => {});
   }
 };
 

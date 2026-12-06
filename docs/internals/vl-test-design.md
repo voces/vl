@@ -290,7 +290,7 @@ argument 1: expected () -> void, got () -> i32
 
    The fixtures under `tests/fixtures/vl-test*/` are therefore now `vl fmt`-clean
    AS WRITTEN — the readable form IS the canonical form — and
-   `tests/vl_fmt_test.ts` pins that, so a regression in the rule reddens there
+   `tests/vl/fmt_cli_*.test.vl` pins that, so a regression in the rule reddens there
    rather than silently disfiguring every test file again.
 1. **Void-return covariance on function values.** The wart above. The fix is not
    a relaxed check: the array's element type IS the interned `$fnsig`, so a
