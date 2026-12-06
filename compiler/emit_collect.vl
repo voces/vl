@@ -520,8 +520,6 @@ import {
   sShapeRow,
   sTwin,
   sTyIx,
-  scopeFrames,
-  scopeNames,
   startStmtOrd,
   startStmts,
   storeTyPut,
@@ -2968,8 +2966,8 @@ function collectIfExprLocals(exprIx: i32, fnIx: i32) {
 
 // Push a frame binding each arm's top-level locals of a binding's bare if-expression
 // initializer, ahead of the binding's own classification: 1 when it did (the caller pops it),
-// 0 when it declares nothing, -1 on failure, 2 when the statement frame `stmtArmScopeOpen`
-// opens for an `if` nested in the initializer declines (D5333).
+// 0 when it declares nothing, -1 on failure, 2 when the arm frame an `if` nested in the
+// initializer needs is declined (`armScopeOpenOver`, D5333).
 function letInitArmsFirst(initIx: i32, stmtIx: i32, fnIx: i32): i32 {
   if !exprArmLocalsAny || initIx < 0 { return 0 }
   const bare = unwrapParen(initIx)
@@ -3066,49 +3064,7 @@ function armPreludeBind(blockIx: i32) {
   return 0
 }
 
-// Opens one frame binding the arm-prelude locals of every value `if` in the statement at
-// `stmtIx` (an expression, `return`, `let` initializer, or `if`/`while` condition), so a
-// classifier asked outside the arm reads an arm tail at its locals (D5333). Returns the
-// frame's local count, or -1 with no frame pushed; `stmtArmScopeClose` closes it.
-export function stmtArmScopeOpen(stmtIx: i32): i32 {
-  const root = stmtArmRoot(stmtIx)
-  if root < 0 { return -1 }
-  if !armScopeOpenOver(root, stmtIx) { return -1 }
-  return scopeNames.length - scopeFrames[scopeFrames.length - 1]
-}
-
-// The expression of the statement at `stmtIx` that `stmtArmScopeOpen` scopes, or -1 for a
-// statement it leaves alone.
-export function stmtArmRoot(stmtIx: i32): i32 {
-  if !exprArmLocalsAny || stmtIx < 0 || stmtIx >= P.nodes.length { return -1 }
-  const s = nodeAt(stmtIx)
-  if s is RetStmt { return s.retArg }
-  if s is IfStmt { return s.ifCond }
-  if s is WhileStmt { return s.whileCond }
-  if s is LetDecl { return letArmRoot(s.letInit) }
-  if stmtIsScopedExpr(stmtIx) { return stmtIx }
-  return -1
-}
-
-// Whether the expression statement at `stmtIx` is one whose arm preludes a statement frame
-// scopes.
-function stmtIsScopedExpr(stmtIx: i32): boolean {
-  if stmtIx < 0 || stmtIx >= P.nodes.length { return false }
-  const s = nodeAt(stmtIx)
-  return s is Call || s is BinExpr || s is Paren || s is Unary
-}
-
-// A `let` initializer as `stmtArmRoot`'s root, or -1 for a bare `if`, which has its own
-// frame (`letInitArmsFirst`, `emitIfExpr`).
-function letArmRoot(init: i32): i32 {
-  if init < 0 { return -1 }
-  const b = unwrapParen(init)
-  if b < 0 || b >= P.nodes.length { return -1 }
-  if nodeAt(b) is IfStmt { return -1 }
-  return init
-}
-
-// `stmtArmScopeOpen` over the expression at `root`, inside node `whole`: declines when two
+// Whether an arm frame opens over the expression at `root`, inside node `whole`: declines when two
 // preludes share a name, or `whole` reads one outside the arm statements after its declaration.
 export function armScopeOpenOver(root: i32, whole: i32): boolean {
   if !exprArmLocalsAny { return false }
@@ -7190,13 +7146,9 @@ function unifyMixedLitRepPass(): i32 {
         ) {
           let fi = 0
           while fi < uFieldCount[va] {
-            if variantFieldLitRepMixed(va, vb, fi) {
-              if litPairMeet(va, fi, vb, fi) < 0 { return -1 }
-            } else if variantFieldLitRepStrMixed(va, vb, fi) {
-              // The demotion is a sink (the base arm is already a string), so a three-arm mix of an
-              // alias, an inline set and the base converges on the string rep regardless of visit order.
-              if demoteLitFieldToString(va, fi) < 0 { return -1 }
-              if demoteLitFieldToString(vb, fi) < 0 { return -1 }
+            const base = variantFieldLitRepStrMixed(va, vb, fi)
+            if base || variantFieldLitRepMixed(va, vb, fi) {
+              if litPairMeet(va, fi, vb, fi, base) < 0 { return -1 }
             }
             fi = fi + 1
           }
@@ -7222,7 +7174,7 @@ function reLayLitFieldsByName(va: i32, vb: i32): i32 {
       const ca = fieldCodeIn(armStageStoreTy, ra, "reLayLit")
       if ca != fieldCodeIn(armStageStoreTy, rb, "reLayLit") {
         if litFieldRowIsAtomisable(ra) && litFieldRowIsAtomisable(rb) {
-          if litPairMeet(va, fi, vb, fj) < 0 { return -1 }
+          if litPairMeet(va, fi, vb, fj, false) < 0 { return -1 }
         }
       }
     }
@@ -7245,15 +7197,12 @@ function litSetAtomNameOfTy(lty: i32): string {
   return "\"" + texts[0] + "\""
 }
 
-// Lays field `fi` of `va` and `fj` of `vb`, two literal sets, under one rep: the atom, unless
-// either arm's family stores the field at the string, a sink the other arm then joins.
-function litPairMeet(va: i32, fi: i32, vb: i32, fj: i32): i32 {
-  if familyAtString(va, fi) || familyAtString(vb, fj) {
-    if demoteLitFieldToString(va, fi) < 0 { return -1 }
-    return demoteLitFieldToString(vb, fj)
-  }
-  if promoteLitFieldToAtom(va, fi) < 0 { return -1 }
-  return promoteLitFieldToAtom(vb, fj)
+// Lays field `fi` of `va` and `fj` of `vb` under one rep: the atom, unless one is a literal set's
+// base (`base`) or either arm's family stores the field at the string, a sink the other joins.
+function litPairMeet(va: i32, fi: i32, vb: i32, fj: i32, base: boolean): i32 {
+  const str = base || familyAtString(va, fi) || familyAtString(vb, fj)
+  if litFieldReLay(va, fi, str) < 0 { return -1 }
+  return litFieldReLay(vb, fj, str)
 }
 
 // Whether variant `vi`'s family stores its field `fi` at the string.
@@ -7264,46 +7213,21 @@ function familyAtString(vi: i32, fi: i32): boolean {
   return famRelayHas(uVarTyIx[vi], armStageNames[uFieldStart[vi] + fi])
 }
 
-// Re-lays field `fi` of variant `vi` as an atom, on every arm of `vi`'s layout family, whose
-// rows store the field alike in every union; a field the family stores at the string stays.
-function promoteLitFieldToAtom(vi: i32, fi: i32): i32 {
-  for vj in familyArmsOf(vi) {
-    const fj = familyArmFieldIx(vi, fi, vj)
-    if fj >= 0 && promoteLitFieldAt(vj, fj) < 0 { return -1 }
+// Re-lays field `fi` of variant `vi` at the string (`str`) or the atom on every arm of `vi`'s
+// layout family (`famRelayField`'s key), whose rows every union reads, matched by field name.
+function litFieldReLay(vi: i32, fi: i32, str: boolean): i32 {
+  if vi < 0 || vi >= uVarTyIx.length || vi >= uFieldStart.length { return 0 }
+  const c = repCanonId(uVarTyIx[vi])
+  const nm = armStageNames[uFieldStart[vi] + fi]
+  let vj = 0
+  while vj < uVarTyIx.length {
+    const kin = vj != vi && uVarTyIx[vj] >= 0 && repCanonId(uVarTyIx[vj]) == c
+    const fj = if vj == vi { fi } else if kin { variantFieldIndex(vj, nm) } else { -1 }
+    if fj >= 0 && str && demoteLitFieldAt(vj, fj) < 0 { return -1 }
+    if fj >= 0 && !str && promoteLitFieldAt(vj, fj) < 0 { return -1 }
+    vj = vj + 1
   }
   return 0
-}
-
-// `promoteLitFieldToAtom`'s string twin: the field goes to the string rep on every arm.
-function demoteLitFieldToString(vi: i32, fi: i32): i32 {
-  for vj in familyArmsOf(vi) {
-    const fj = familyArmFieldIx(vi, fi, vj)
-    if fj >= 0 && demoteLitFieldAt(vj, fj) < 0 { return -1 }
-  }
-  return 0
-}
-
-// Variant `vi` and every other arm of its layout family (`famRelayField`'s key), in any union.
-function familyArmsOf(vi: i32): i32[] {
-  const out: i32[] = [vi]
-  const t = if vi < uVarTyIx.length { uVarTyIx[vi] } else { -1 }
-  if t < 0 { return out }
-  const c = repCanonId(t)
-  let j = 0
-  while j < uVarTyIx.length {
-    if j != vi && uVarTyIx[j] >= 0 && repCanonId(uVarTyIx[j]) == c {
-      out.push(j)
-    }
-    j = j + 1
-  }
-  return out
-}
-
-// Arm `vj`'s index of variant `vi`'s field `fi`, by name; -1 when `vj` has no such field.
-function familyArmFieldIx(vi: i32, fi: i32, vj: i32): i32 {
-  if vj == vi { return fi }
-  if vi < 0 || vi >= uFieldStart.length { return -1 }
-  return variantFieldIndex(vj, armStageNames[uFieldStart[vi] + fi])
 }
 
 // The count of re-lays that moved an arm row's field code, so the pairwise pass runs until none
