@@ -160,7 +160,7 @@ backings by allocating function.
 both from the module's name section. A grow helper allocates a list's first backing at 4 elements
 and doubles the capacity after that, so its allocations under 8 elements are its first backings
 and the rest are growth copies. Control: `tests/fixtures/alloc-census/grow.vl` (9 backings, 8,176
-B, one first backing, 9 calls from `build`), pinned by `tests/vl_alloc_census_sites_test.ts`.
+B, one first backing, 9 calls from `build`), pinned by `tests/vl-scripts/alloc_census_sites.test.vl`.
 
 The self-compile, the master fixpoint seed (`--names` build) compiling `compiler/entry.vl`, read the
 same with its `-O` form (`--no-inline=* -O`, as `optimize-seed.sh` writes it, plus `-g` for names;
