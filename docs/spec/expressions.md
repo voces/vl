@@ -390,7 +390,7 @@ literal default is checked against the destination, as a valued `if`'s literal a
 
 ```vl
 const n: null = null
-const r: "m" | "n" = n ?? "m"
+const r: "m" | "n" = n ?? "m" // warns: this `??` always takes its default
 print(r) // prints m
 ```
 
@@ -398,7 +398,7 @@ An un-annotated return still widens its literal, so a function returning `x ?? "
 `string`.
 
 ```vl
-function j(x: null) { return x ?? "m" }
+function j(x: null) { return x ?? "m" } // warns: this `??` always takes its default
 const r: "m" | "n" = j(null) // refused: `r`: expected "m" | "n"
 ```
 

@@ -14,7 +14,9 @@ no path.
 A narrowing and a coverage or reachability verdict that disagree about one place at one node: a
 `match` or `if` chain the facts leave at `never` refused as falling through, or passed as total
 while a member falls through; an arm the facts make unreachable left unwarned; a fact the emitter
-holds where the checker dropped it; a test spelling that narrows on one side or one place kind only.
+holds where the checker dropped it; a test spelling that narrows on one side or one place kind only;
+a null-handling finding that disagrees with the type the checker gives the same read, through an
+exemption that silences a dead operator or a finding that fires where the read is not dead.
 
 ## Interface
 
@@ -50,6 +52,16 @@ holds where the checker dropped it; a test spelling that narrows on one side or 
   `compiler/emit_capture_frames.vl:readNarrowedTyAt`), and the proven last link of a chain
   (`compiler/wasmEmit.vl:ifLinkExhausts`). At an instance, a decided test is this page's fact under
   [`inst`](../inst/README.md)'s substitution.
+- **Readers (null-handling findings):** `dead-coalesce-default`, `dead-coalesce-left` and
+  `dead-optional-chain` read the operand's type at the read, narrowing included, and none keeps an
+  exemption of its own (`compiler/check_operators.vl:checkCoalesceBinNode`,
+  `compiler/check_access.vl:optReadNullOnly`). The two null-only findings report only in the
+  program's own text (`compiler/check_elab_cap.vl:ownTextChecked`); `dead-coalesce-default` is
+  silenced in an instance by its open-type and gradual-read exemptions and by trial rollback. A
+  `??` or `?.` over a null hole nothing filled is judged at the program's end
+  (`compiler/check_relate_core.vl:judgeOptHoleHints`, over the `chPend*` and `opPend*` rows). A
+  `??` whose left is a `?.` chain that drew `dead-optional-chain` reports once. Gap: a failed null
+  test does not narrow to `null` (D18722).
 - Not here: the kill ([`effects`](../effects.md)), the reach of a write
   ([`reach-writes`](reach-writes.md)), the arms an `is` admits ([`is-width`](is-width.md)), the type
   operator of a join ([`value-join`](value-join.md)).
