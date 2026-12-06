@@ -278,7 +278,7 @@ Comparing maps and sets regardless of order fixes a meaning: it is one-way.
 > a map.
 >
 > Status: a union compare whose list members' elements pair `i32` with `f32` or `i64` with `f64`
-> passes `vl check` (D18645); `u8[]` beside `i32[]` members compare unequal (D18646); record
+> passes `vl check` (D18645); record
 > member pairs compare by member, not by value (D18647). The checker refuses compares of types that overlap only at some
 > members or values: `i32 | string` with `string | boolean`, `i32[]` with `string[]`, records
 > whose fields overlap only at the empty list, `i32 | null` with `string | null` (D18650).
@@ -1558,9 +1558,8 @@ print(1 + 2)
 > each value.
 
 > Status: an un-annotated `self` is accepted and its receiver inferred from the calls (D18611).
-> A generic or un-annotated function's operator is chosen once for all the instances whose layouts
-> fold together, so two `new` types of one layout passed to one such function both run the first
-> one's (D18653).
+> In a lambda inside a generic body, or a generic that only calls the function holding the
+> operator, two `new` types of one layout run the first call's operator (D18659).
 > The refusals name dispatch ("can never dispatch", "is not defined for") rather than the
 > contract.
 

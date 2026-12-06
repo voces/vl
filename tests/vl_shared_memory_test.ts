@@ -380,7 +380,17 @@ Deno.test({
       await Deno.writeTextFile(`${tmp}/a.vl`, ALLOC);
       const small = await vl(["run", "--compiler", COMPILER, "--shared-memory=3", `${tmp}/a.vl`]);
       eq(small.code, 1, `a Buffer past the max traps: ${small.err}`);
-      eq(small.out.trim().split("\n"), ["7", "2"], "output before the trap");
+      // The output before the trap, then the reason `Buffer` prints (std.md STD3.3, diagnostics.md D6.1).
+      eq(
+        small.out.trim().split("\n"),
+        [
+          "7",
+          "2",
+          "std:buffer.Buffer: cannot allocate 200000 bytes (100000 in use): the memory (131072 bytes) " +
+          "cannot grow to hold them; release scratch with bufferMark/bufferRelease, or raise --shared-memory=<pages>",
+        ],
+        "output before the trap",
+      );
       if (!/unreachable/.test(small.err)) throw new Error(`not a clean trap: ${small.err}`);
       const big = await vl(["run", "--compiler", COMPILER, "--shared-memory=8", `${tmp}/a.vl`]);
       eq(big.code, 0, `under a larger max it runs: ${big.err}`);

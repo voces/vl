@@ -95,12 +95,12 @@ const DIAGS: [string, string, string[]][] = [
   [
     "an unrelated error after an object branch is only that error",
     "function k() {}\nfunction m(c: boolean) {\n  if c { a: { c } }\n  const x: i32 = k()\n  print(x)\n}",
-    ["cannot bind the void result of 'x' — a void function returns no value"],
+    ["`k(…)` returns no value (`void`), so it cannot initialize `x`"],
   ],
   [
     "an empty branch is never recorded",
     "function k() {}\nfunction m(c: boolean) {\n  if c {}\n  const x: i32 = k()\n  print(x)\n}",
-    ["cannot bind the void result of 'x' — a void function returns no value"],
+    ["`k(…)` returns no value (`void`), so it cannot initialize `x`"],
   ],
   [
     "`a:` then a loop on the next line is an object field holding the loop",

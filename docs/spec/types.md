@@ -94,7 +94,7 @@ call(() => print(5)) // prints 5
 
 ```vl
 function f() {}
-const v = f() // refused: cannot bind the void result of 'v'
+const v = f() // refused: `f(…)` returns no value (`void`), so it cannot initialize `v`
 ```
 
 > Why: `void` is a unit type rather than a missing type, so a type parameter can be `void` and
