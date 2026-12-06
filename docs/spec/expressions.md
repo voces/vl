@@ -174,13 +174,16 @@ print(max(a, b)) // prints 9
 
 ## <a id="e3"></a>E3. Comparison
 
-<a id="e3-1"></a>**E3.1** `==` and `!=` compare two values of compatible types and give `boolean`. Lists and
+<a id="e3-1"></a>**E3.1** `==` and `!=` compare two values of overlapping types and give `boolean`. Lists and
 records compare by value, recursively ([types.md §T4.3](types.md#t4-3)), and so do unions of records. Maps
 compare as sets of key-value pairs, whatever their insertion order, and sets as sets of
-members, membership by the key relation ([types.md §T7.3](types.md#t7-3)). `===` is reference identity ([E3.4](#e3-4)). Two types are comparable when they
-overlap: some value belongs to both, judged per member pair and recursively through list elements
-and record fields, as for a union's members below. Values of types that do not overlap are
-unrelated and cannot be compared. Two numbers of different types compare only where [E2.2](#e2-2) lets them meet: `i32`
+members, membership by the key relation ([types.md §T7.3](types.md#t7-3)). `===` is reference identity ([E3.4](#e3-4)). `==` refuses two types that do not
+overlap, judged at their declared types: two types overlap when some value belongs to both, judged
+per member pair and recursively through list elements and record fields, as for a union's members
+below. A number pair overlaps where [E2.2](#e2-2) lets it meet, and two record types overlap only
+when they have the same field names and each field pair overlaps. A compare that only narrowing
+makes impossible is the `dead-test` warning ([diagnostics.md §D3.1](diagnostics.md#d3-1)).
+Admitting types that overlap only at the empty list fixes a meaning: it is one-way. Two numbers of different types compare only where [E2.2](#e2-2) lets them meet: `i32`
 with `i64`, `i32` with `f64`, and `f32` with `f64` compare by value at the wider type.
 `i32` with `f32` and `i64` with `f64` are refused, for `==` and `!=` as for `<` and the
 other orderings. Over a numeric union, `==` compares per member pair at that pair's types, and a
@@ -252,7 +255,10 @@ Comparing maps and sets regardless of order fixes a meaning: it is one-way.
 > compares: only a pair that meets without loss compares, by value at the wider type. A union is a
 > set of values ([T3.1](types.md#t3-1)), so `==` asks whether two values are one value, not which
 > member carried them; the empty list is a value of every list type, as `is` treats it. Rust, OCaml
-> and Swift compare a variant's tag first; VL follows the set-theoretic reading Elixir takes.
+> and Swift compare a variant's tag first; VL follows the set-theoretic reading Elixir takes. A
+> compare of types that share no value is always false, so it is refused, as TypeScript's TS2367
+> is; VL judges overlap by value, so `i32[]` and `string[]` compare, equal only when both are
+> empty, where TypeScript refuses them, and the plain and union spellings agree.
 
 > Status: `==` on two maps or two sets is refused today (D18495); for a set the message calls it
 > a map.
