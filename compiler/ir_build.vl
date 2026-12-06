@@ -8808,12 +8808,7 @@ function callRhs(b: i32[], c: Call, ix: i32): Rhs {
     return missRhs("call of a non-declaration")
   }
   // The function `emitCallCoreUserFn` calls, unless a binding of the name routes it to a closure.
-  // A header shares its template's call nodes, so a generic callee its key does not name has no
-  // target here: its name reaches the template's first instance.
-  const unkeyed = lf < 0
-    && ibHeaderKey >= 0
-    && d >= 0
-    && (monoIsGenericDecl(d) || instDeclSlotsMany(d))
+  const unkeyed = lf < 0 && headerUnkeyed(d)
   const pos = if lf >= 0 { lf } else if unkeyed { -1 } else { userFnCallTarget(c, cf, ibFnIx) }
   if lf < 0 && userFnCallRoutesRef(c, cf, ibFnIx, pos) {
     return missRhs("call routed through a closure")
@@ -8831,6 +8826,14 @@ function callRhs(b: i32[], c: Call, ix: i32): Rhs {
     return missRhs("binding call misfit")
   }
   return directCallAt(b, c, ix, pos, -1)
+}
+
+// Whether a call of declaration `d` the header's key names no slot for has no target: a header
+// shares its template's call nodes, so a generic callee's name reaches the first instance.
+function headerUnkeyed(d: i32): boolean {
+  return ibHeaderKey >= 0
+    && d >= 0
+    && (monoIsGenericDecl(d) || instDeclSlotsMany(d))
 }
 
 // The slot of the renderer render call `c`'s template hole picked at this instance, or -1.
@@ -18303,7 +18306,6 @@ function tagBoxMember(b: i32[], m: i32, dst: i32): Opnd {
 // differs from its storage's, a module global that is no function value (`emitIdentNonLocalRead`)
 // or a capture of an unlifted closure (`emitCapturedRead`) is read as stored, the member id.
 function tagCallee(b: i32[], f: i32): Opnd {
-  if ibHeaderKey >= 0 { return irBMiss("tagged set call") }
   const n = nodeAt(f)
   if n is Ident && identReadArmOf(n, f, ibFnIx, false) == "nonlocal" {
     const d = identDeclOf(f)
@@ -18434,14 +18436,9 @@ function tagDispatchVoid(b: i32[], ix: i32): i32 {
 function tagArmStmt(b: i32[], a: i32): i32 {
   const ac = nodeAt(a)
   if !(ac is Call) { return skip("tag dispatch arm node") }
-  const fe = lambdaArmFe(a)
-  if fe >= 0 { return tagArmCall(b, directCallAt(b, ac, a, fe, -1), a) }
-  // A member's call reaches the function legacy's resolves at this instance.
-  const cf = if ac.callFn >= 0 { nodeAt(ac.callFn) } else { null }
-  if !(cf is Ident) { return skip("tag dispatch arm callee") }
-  const t = userFnCallTarget(ac, cf, ibFnIx)
-  if t < 0 || t >= fnStmts.length { return skip("tag dispatch arm target") }
-  return tagArmCall(b, directCallAt(b, ac, a, t, -1), a)
+  const fe = if lambdaArmFe(a) >= 0 { lambdaArmFe(a) } else { namedArmFe(a) }
+  if fe < 0 { return skip("tag dispatch arm target") }
+  return tagArmCall(b, directCallAt(b, ac, a, fe, -1), a)
 }
 
 // Arm call `r` as a statement of body `b`, at arm node `a`.
@@ -18526,6 +18523,10 @@ function namedArmFe(a: i32): i32 {
   if !(ac is Call) || ac.callFn < 0 { return -1 }
   const cf = nodeAt(ac.callFn)
   if !(cf is Ident) { return -1 }
+  // In a header, as every named call: the slot its key names, else none for a generic member.
+  const hs = headerCallSlot(a)
+  if hs >= 0 { return hs }
+  if headerUnkeyed(identDeclOf(ac.callFn)) { return -1 }
   const t = userFnCallTarget(ac, cf, ibFnIx)
   return if t >= 0 && t < fnStmts.length { t } else { -1 }
 }
