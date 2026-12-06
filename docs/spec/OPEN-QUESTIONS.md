@@ -116,6 +116,36 @@ only where nothing proved the range. The design owes: the narrowing facts (compa
 constant, `%` by a constant), the migration of existing computed stores, the cost on hot loops
 measured against today's wrap, and how a range interacts with [Q17](#q17) and [Q19](#q19).
 
+### <a id="q21"></a>Q21. Giving an expression a type without converting it
+
+Raised by [types.md §T3.1](types.md#t3-1) and [expressions.md §E8.1](expressions.md#e8-1).
+
+**Today.** A value gets context only from where it is delivered: a binding's annotation, a
+parameter, a return type. Where that destination is a union the value cannot choose, such as an
+empty list into `i32[] | string[]` or a lambda into two function members, the only way out is a
+named binding. `as` does not help: it converts numbers, can fail, and gives its operand no context.
+
+```vl
+function u(k: i32): i32[] | string[] | string {
+  if k == 0 { const e: i32[] = []; return e }
+  if k == 1 { const e: string[] = []; return e }
+  return "s"
+}
+```
+
+**Options.**
+(a) An ascription expression that gives its operand context and never converts or fails, as in
+Scala and OCaml `(e : T)` or TypeScript's `e satisfies T`: `return [] satisfies i32[]`. It is
+refused where the operand does not fit `T`. The spelling is the open part: `(e: T)` reads like a
+lambda's parameter list, so a keyword (`satisfies`, `of`) may read better.
+(b) A typed empty literal only, such as `i32[]()`. It covers lists and not lambdas or records.
+(c) Today: a named binding, or a generic helper `function empty<T>(): T[] { return [] }` called
+as `empty<i32>()`.
+
+**Recommendation: (a), with a keyword spelling.** One construct covers every value a union
+cannot place, and it cannot fail, so unlike TypeScript's `as` it asserts nothing the checker
+does not prove.
+
 ## <a id="notes"></a>Notes
 
 ### <a id="q16"></a>Q16. Tuple types
