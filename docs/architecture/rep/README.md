@@ -80,8 +80,8 @@ and read everywhere a value is built, moved or declared.
   internal error at the unit.
 - `compiler/emit_rep.vl:repRecordHeapCheck`, asked by every `compiler/ir.vl:recHeapOf`: two record
   types that share a node and are stored on two heaps, outside the function-storage class, fail
-  the compile as an internal error, so the heap facts cannot drift from the canonical identity's
-  equivalence unseen.
+  the compile as an internal error. It fires only where a program shares such a node, not when a
+  heap-fact arm is added, and it does not look inside a record that holds a function.
 - `scripts/rep-fuzz-check.sh` (a gate row): rep-composition fuzz, with only loud refusals
   baselineable.
 
@@ -98,6 +98,11 @@ function-storage class below, a box rep does not, and several paths turn a value
 - Legacy: a reference rep's valtype comes from the `VKind` ladder with a slot, and readers that
   speak `VKind` read a projected descriptor (`compiler/ir_verify_facts.vl:refRepValtype`,
   `compiler/emit_bytes.vl:fbValtype`, `compiler/emit_rep.vl:repOfTy`); removed by B1b.
+- The heap facts (`compiler/emit_rep.vl:rtFieldHeapFacts`) are a second rendering of the canonical
+  identity's equivalence (`repIdGo`), kept alike by hand. A drift fails the compile only where a
+  program shares the node on two heaps outside the function-storage class
+  (`repRecordHeapCheck`), not when the arm is added; inside a record that holds a function, a drift
+  in a non-function field's literals or map key is not seen.
 - Legacy: the verifier compares valtypes only for the rep pairs the builder noted, not for every
   move (`compiler/ir_verify_facts.vl:irNoteVerifyFacts`); removed by B1b.
 - Legacy: a built-at type stamped beside a node's checked type is a second producer of the type a
