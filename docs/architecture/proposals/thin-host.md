@@ -2,8 +2,11 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `thin-host`
 
-**Status:** planned; step 2's refusal, trap-report and invalid-module halves are built
-(`compiler/invalid_report.vl`; the host keeps `heap_names.rs`, a validator re-run fact); the test
+**Status:** planned; step 2's refusal and trap-report halves are built, and the invalid-module
+report renders in `compiler/invalid_report.vl` for `build` and `run` (the host keeps
+`heap_names.rs`, a validator re-run fact); `vl check --codegen` renders its own beside it
+(`cli.vl`, sharing `emitFnSpanWhere`), the TS hosts carry a copy (`lsp/src/claimFallback.ts`) until
+they call the seed's exports, the host owns exit 70 and `claims_taken` until step 3, the test
 runner's one-line trap cause (`trap_text`) remains in the host, and the playground renders trap
 frames itself (`compiler/vlSrcSection.ts:sourceFrames`) until it calls the seed's renderer
 
@@ -142,6 +145,8 @@ handing it the raw frames, so trap text has one renderer and the success path pa
 - `scripts/vl-host/src/main.rs:read_module_key`: the replay reader, owned by `std-resolve`.
 - `compiler/cli.vl:cliNext`: the seed's next command.
 - `compiler/trap_report.vl:trapReportBuild`: the one renderer of a trapped program's report.
+- `compiler/invalid_report.vl:invalidReportOut`: the renderer of an engine-refused module for
+  `build` and `run`, with `invalidClaimsOut` for a declined IR claim.
 - `compiler/opt_pipe.vl:optPipeStart`: the fourth request loop, folded into the command table.
 
 ## How it is checked

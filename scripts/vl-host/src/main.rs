@@ -1281,6 +1281,7 @@ fn diag_report(inst: &Instance, store: &mut Store<()>, rc: i32) -> Result<String
 /// cached via a `.cwasm` sidecar) or bytes baked into THIS binary at build time (a
 /// release build with `--features embed-seed`, so the shipped `vl` is a single
 /// self-contained file with no out-of-band asset).
+#[derive(Clone)]
 enum CompilerSource {
     Path(String),
     Embedded(&'static [u8]),
@@ -1664,6 +1665,9 @@ impl SeedOrigin {
 /// the loader emits its build-the-seed hint.
 fn resolve_compiler(explicit: Option<String>) -> CompilerSource {
     let (source, _) = resolve_compiler_with_origin(explicit);
+    if let Ok(mut g) = RESOLVED_SEED.lock() {
+        *g = Some(source.clone());
+    }
     // Sized HERE, on the one path every subcommand takes, so a compiler-trap
     // banner names the seed that crashed whichever command was running.
     note_seed_size(match &source {
@@ -1671,6 +1675,15 @@ fn resolve_compiler(explicit: Option<String>) -> CompilerSource {
         CompilerSource::Embedded(b) => b.len(),
     });
     source
+}
+
+/// The seed this command resolved last, so a report rendered after the compile (a trap, an
+/// engine-refused module) asks the seed that compiled, `--compiler` included.
+static RESOLVED_SEED: Mutex<Option<CompilerSource>> = Mutex::new(None);
+
+/// The seed a report renders with: the one this command resolved, else the default.
+fn report_seed() -> CompilerSource {
+    RESOLVED_SEED.lock().ok().and_then(|g| g.clone()).unwrap_or_else(|| resolve_compiler(None))
 }
 
 fn resolve_compiler_with_origin(explicit: Option<String>) -> (CompilerSource, SeedOrigin) {
@@ -3444,11 +3457,11 @@ fn compile_vl_located(
     );
     // A claim whose build or lowering met a refusal declined, so the compile refused: the note
     // names the claim beside the refusal.
-    let soft = soft_refusals(&inst, &mut store);
     let bytes = match compiled {
         Err(refusal) => {
-            let notes: Vec<String> =
-                soft.iter().map(|(name, msg)| invalid_claim(&mut store, &inst, name, msg, 0)).collect();
+            let notes: Vec<String> = invalid_claims(&mut store, &inst, 0)
+                .map(|t| t.lines().map(str::to_string).collect())
+                .unwrap_or_default();
             for note in &notes {
                 eprintln!("{note}");
             }
@@ -3460,14 +3473,14 @@ fn compile_vl_located(
         Ok(b) => b,
     };
     // A declined claim fails the compile, so a recorded refusal beside a module is a compiler bug.
-    if let Some((name, msg)) = soft.first() {
+    if let Some(bug) = invalid_claims(&mut store, &inst, 1) {
         INVALID_MODULE.store(true, Ordering::Relaxed);
-        return Err(Error::msg(invalid_claim(&mut store, &inst, name, msg, 1)));
+        return Err(Error::msg(bug));
     }
     // A module the engine refuses is the compiler's bug: rc 70, naming the function and line.
     if claims_taken(&inst, &mut store) {
         if let Err(e) = by_module_size(bytes.len(), || Module::validate(engine, &bytes)) {
-            return Err(invalid_module(&format!("{e:?}"), Some((store, inst)), source_path, Some(&bytes)));
+            return Err(invalid_module(&format!("{e:?}"), Some((store, inst)), source_path, Some(&bytes), true));
         }
     }
     Ok((bytes, Some((store, inst))))
@@ -3518,12 +3531,13 @@ fn locate_invalid_module(
     session: Option<(Store<()>, Instance)>,
     entry: &str,
     bytes: Option<&[u8]>,
+    emitted: bool,
 ) -> Error {
     let text = format!("{err:?}");
     if !is_invalid_module(&text) {
         return err;
     }
-    invalid_module(&text, session, entry, bytes)
+    invalid_module(&text, session, entry, bytes, emitted)
 }
 
 /// `--keep-invalid`'s path for this build: an engine-refused module's bytes are written there.
@@ -3541,30 +3555,35 @@ fn keep_invalid_module(bytes: Option<&[u8]>) {
 }
 
 /// The engine's refusal `text` of the module `bytes` (written by the compile `session`, for
-/// `entry`) as the vl bug it is, exiting 70. The seed renders it (`invalidReportOut`,
-/// compiler/invalid_report.vl) from the text, the entry and the sentence with its heap types named
-/// by the validator (`heap_names`); without a seed it is the engine's text.
+/// `entry`; `emitted` when the bytes are the emitter's, not binaryen's) as the vl bug it is,
+/// exiting 70. The seed renders it (`invalidReportOut`, compiler/invalid_report.vl) from the text,
+/// the entry and the sentence with its heap types named by the validator (`heap_names`).
 fn invalid_module(
     text: &str,
     session: Option<(Store<()>, Instance)>,
     entry: &str,
     bytes: Option<&[u8]>,
+    emitted: bool,
 ) -> Error {
     keep_invalid_module(bytes);
     INVALID_MODULE.store(true, Ordering::Relaxed);
     let report = (|| {
         let (mut store, inst) = match session {
             Some(s) => s,
-            None => load_compiler(&copying_seed_engine().ok()?, &resolve_compiler(None)).ok()?,
+            None => load_compiler(&copying_seed_engine().ok()?, &report_seed()).ok()?,
         };
         let sentence = invalid_out(&mut store, &inst, "invalidSentenceOut", text, None)?;
         let named = bytes
             .and_then(|b| name_heap_types(b, &sentence, &mut store, &inst))
             .unwrap_or_default();
-        let arg = format!("{text}\0{named}\0{entry}");
+        let optimized = if emitted { "" } else { "binaryen" };
+        let arg = format!("{text}\0{named}\0{entry}\0{optimized}");
         invalid_out(&mut store, &inst, "invalidReportOut", &arg, None)
     })();
-    Error::msg(report.unwrap_or_else(|| format!("invalid module\n{text}")))
+    Error::msg(report.unwrap_or_else(|| {
+        eprintln!("vl: the compiler seed has no `invalidReportOut` export, so this refusal prints unrendered");
+        text.to_string()
+    }))
 }
 
 /// Calls the seed's `export` (compiler/invalid_report.vl) over `arg`, with `strict` when it takes
@@ -3584,12 +3603,14 @@ fn invalid_out(
     StrOut::probe(store, inst, "invalidOut").ok()?.read(store).ok()
 }
 
-/// An IR claim's text over function `name` and its refusal `msg`, rendered by the seed
-/// (`invalidClaimOut`): `strict` 0 the note beside a refusal, 1 the vl bug when the compile wrote a
-/// module anyway, 2 that bug's sentence alone. Without the export, the two facts.
-fn invalid_claim(store: &mut Store<()>, inst: &Instance, name: &str, msg: &str, strict: i32) -> String {
-    invalid_out(store, inst, "invalidClaimOut", &format!("{name}\0{msg}"), Some(strict))
-        .unwrap_or_else(|| format!("{name}: {msg}"))
+/// The IR claim refusals of the compile that just ran on `inst`, rendered by the seed
+/// (`invalidClaimsOut`); `None` when there were none. `mode` 0 is the notes beside a refusal, a
+/// line each; 1 the vl bug when the compile wrote a module anyway; 2 that bug's sentence alone.
+fn invalid_claims(store: &mut Store<()>, inst: &Instance, mode: i32) -> Option<String> {
+    if inst.get_export(&mut *store, "invalidClaimsOut").is_none() {
+        return None;
+    }
+    invalid_out(store, inst, "invalidClaimsOut", "", Some(mode)).filter(|s| !s.is_empty())
 }
 
 // ── the sampling guest profiler (`$VL_PROFILE_GUEST`) ────────────────────────
@@ -4257,32 +4278,6 @@ fn claims_taken(inst: &Instance, store: &mut Store<()>) -> bool {
     })
 }
 
-/// Each claimed unit whose build or lowering met a shared legacy helper's refusal, and so declined:
-/// `(name, message)` from the guest's `… a legacy helper refused in `name`: message` rows.
-fn soft_refusals(inst: &Instance, store: &mut Store<()>) -> Vec<(String, String)> {
-    let (Ok(count), Ok(len), Ok(at)) = (
-        inst.get_typed_func::<(), i32>(&mut *store, "irShadowRowCount"),
-        inst.get_typed_func::<i32, i32>(&mut *store, "irShadowRowLen"),
-        inst.get_typed_func::<(i32, i32), i32>(&mut *store, "irShadowRowAt"),
-    ) else {
-        return Vec::new();
-    };
-    const MARK: &str = "a legacy helper refused in `";
-    let mut out = Vec::new();
-    for i in 0..count.call(&mut *store, ()).unwrap_or(0) {
-        let l = len.call(&mut *store, i).unwrap_or(0);
-        let row: String = (0..l)
-            .map(|j| char::from_u32(at.call(&mut *store, (i, j)).unwrap_or(63) as u32).unwrap_or('?'))
-            .collect();
-        let Some(k) = row.find(MARK) else { continue };
-        let rest = &row[k + MARK.len()..];
-        if let Some((name, msg)) = rest.split_once("`: ") {
-            out.push((name.to_string(), msg.lines().next().unwrap_or(msg).to_string()));
-        }
-    }
-    out
-}
-
 /// Under `$VL_IR_SHADOW`, print one `[ir] <path>: <n>\t<row>` line to stderr per row the
 /// shadow counted (a verifier failure's row carries the function's printed IR after it).
 fn report_ir_shadow(inst: &Instance, store: &mut Store<()>, path: &str) {
@@ -4769,7 +4764,7 @@ fn trap_report(
     frames: &[u32],
 ) -> Option<String> {
     let seed_engine = copying_seed_engine().ok()?;
-    let (mut store, inst) = load_compiler(&seed_engine, &resolve_compiler(None)).ok()?;
+    let (mut store, inst) = load_compiler(&seed_engine, &report_seed()).ok()?;
     if inst.get_export(&mut store, "trapReportBuild").is_none() {
         eprintln!("vl: the compiler seed has no `trapReportBuild` export, so this trap prints unrendered");
         return None;
@@ -7672,7 +7667,7 @@ fn compile_and_run(
     }
     let module = compiled.into_inner();
     match run_compiled(run_engine, &bytes, module, |line| println!("{line}"), palette) {
-        Err(e) => Err(locate_invalid_module(e, session, source_path, Some(&bytes))),
+        Err(e) => Err(locate_invalid_module(e, session, source_path, Some(&bytes), true)),
         ok => ok,
     }
 }
@@ -10008,9 +10003,8 @@ fn pump_session(
                     inject_fault(f, &mut bytes)?;
                 }
                 // As `vl build` refuses it: a claim that recorded a refusal beside a written module.
-                let soft = soft_refusals(&inst, &mut store);
-                let verdict = match soft.first() {
-                    Some((name, msg)) => Err(invalid_claim(&mut store, &inst, name, msg, 2)),
+                let verdict = match invalid_claims(&mut store, &inst, 2) {
+                    Some(bug) => Err(bug),
                     None => by_module_size(bytes.len(), || Module::validate(&engine, &bytes))
                         .map_err(|e| format!("{e}")),
                 };
@@ -11052,14 +11046,8 @@ fn build_cmd(o: &BuildOpts) -> Result<()> {
             validate_written_module(&compile_engine, final_bytes, out_label)
         ) {
             // An OPTIMIZED artifact is binaryen's bytes, not the emitter's, so the
-            // emitter's byte ranges do not describe it — keep the engine's own text
-            // rather than naming a function off an offset that means something else.
-            return Err(locate_invalid_module(
-                e,
-                if optimizing { None } else { session },
-                input,
-                Some(final_bytes),
-            ));
+            // emitter's byte ranges do not describe it: the seed is told so.
+            return Err(locate_invalid_module(e, session, input, Some(final_bytes), !optimizing));
         }
     }
     Ok(())

@@ -1535,7 +1535,7 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
   // A module the engine refused is never stored; an IR claim's note rides a stored refusal.
   invalidSentenceOut: "uncached",
   invalidReportOut: "uncached",
-  invalidClaimOut: "output",
+  invalidClaimsOut: "output",
   invalidOut: "output",
   // `vl build --dts` reads the declaration off the instance, so that build turns the cache off:
   // nothing is looked up or stored (`build_cache_action`'s `reads_session`), pinned below.
@@ -1649,6 +1649,8 @@ Deno.test("compile cache: every guest export and CMD code the host uses is class
       /(?:StrIn|StrOut|BytesOut)::probe\([^,]*,\s*[^,]*,\s*"(\w+)"/g,
     )
   ) used.add(m[1]);
+  // The invalid-module glue names its export as `invalid_out`'s third argument.
+  for (const m of src.matchAll(/invalid_out\([^,]*,[^,]*,\s*"(\w+)"/g)) used.add(m[1]);
   const cmds = new Set(
     [...src.matchAll(/^const (CMD_\w+): i32/gm)].map((m) => m[1]),
   );

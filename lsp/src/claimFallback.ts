@@ -86,7 +86,7 @@ export const invalidHeadline = (exp: SpanExports, msg: string, entryKey: string)
   if (i < 0) return plain;
   const name = guestStr(nlen(i), (j) => nat(i, j));
   const kind = exp.emitFnSpanKindOf?.(i) ?? 0;
-  // The native `SpanWhere::what` ladder, kind by kind.
+  // The seed's `emitFnSpanWhere` ladder (compiler/driver.vl), kind by kind.
   const what = kind === 1
     ? " inside the module's top-level code"
     : kind === 2

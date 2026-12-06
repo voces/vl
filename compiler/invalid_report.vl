@@ -6,14 +6,15 @@
 
 import { engineFailOffset } from "./engine_msg"
 import { hostArg } from "./host_arg"
+import { claimText, vlBugReport } from "./claim_text"
 import { i32ToStr } from "./ast"
+import { irShadowRowCount, irShadowRowText } from "./ir_build"
 import {
   emitFnSpanAt,
   emitFnSpanCol,
-  emitFnSpanKindOf,
   emitFnSpanLine,
   emitFnSpanModule,
-  emitFnSpanShown,
+  emitFnSpanWhere,
   modKeyCount,
   modKeyOf,
 } from "./driver"
@@ -88,42 +89,25 @@ export function invalidSentenceOut(): i32 {
   return 0
 }
 
-// What an emitted body of kind `k` (`emitFnSpanKindOf`) named `name` is, after "failed to
-// validate"; `entry` names the program for a top-level body of a merged graph.
-function ivWhat(k: i32, name: string, entry: string): string {
-  if k == 1 { return " inside the module's top-level code" }
-  if k == 2 { return " inside the export wrapper for `" + name + "`" }
-  if k == 3 { return " inside the shared runtime helper `" + name + "`" }
-  if k == 4 { return " inside the top-level code of " + entry }
-  return " inside `" + name + "`"
-}
-
-// The refusal as a vl bug: `headline` between the two lines every such report carries.
-function ivBug(headline: string): string {
-  return "invalid module\n"
-    + headline
-    + "\nthis is a bug in vl, not in your program; please report it with this file"
-}
-
 // Answers the report of a refused module. `hostArg` is the engine's text, the sentence with its
-// heap types named ("" when there was nothing to name) and the entry's path; the sentence is
-// placed at the declaration of the function whose bytes the engine named, when the emitter banked
-// one, its column 1-based.
+// heap types named ("" when there was nothing to name), the entry's path, and "" when the bytes
+// are the emitter's; the sentence is placed at the declaration of the function whose bytes the
+// engine named, when the emitter banked one, its column 1-based.
 export function invalidReportOut(): i32 {
-  const f = ivFields(3)
+  const f = ivFields(4)
   const sentence = if f[1] != "" { f[1] } else { ivSentence(f[0]) }
   const entry = f[2]
   const off = engineFailOffset(f[0])
-  const i = if off >= 0 { emitFnSpanAt(off) } else { -1 }
+  const i = if off >= 0 && f[3] == "" { emitFnSpanAt(off) } else { -1 }
   const failed = "the emitted module failed to validate"
   if i < 0 {
-    ivOut = ivBug(failed + ": " + sentence)
+    ivOut = vlBugReport(failed + ": " + sentence)
     return 0
   }
-  const what = ivWhat(emitFnSpanKindOf(i), emitFnSpanShown(i), entry)
+  const what = emitFnSpanWhere(i, entry)
   const line = emitFnSpanLine(i)
   if line <= 0 {
-    ivOut = ivBug(failed + what + ": " + sentence)
+    ivOut = vlBugReport(failed + what + ": " + sentence)
     return 0
   }
   const m = emitFnSpanModule(i)
@@ -134,25 +118,19 @@ export function invalidReportOut(): i32 {
     + ":"
     + i32ToStr(emitFnSpanCol(i) + 1)
     + ": "
-  ivOut = ivBug(at + failed + what + ": " + sentence)
+  ivOut = vlBugReport(at + failed + what + ": " + sentence)
   return 0
 }
 
-// Answers an IR claim's text: `hostArg` is the function's name and the refusal it recorded.
-// `strict` 0 is the note beside the compile's own refusal; 1 is the vl bug when the compile wrote
-// a module anyway.
-export function invalidClaimOut(strict: i32): i32 {
-  const f = ivFields(2)
-  if strict == 0 {
-    ivOut = "vl: note: an IR claim refused inside `" + f[0] + "` (" + f[1] + ")"
-  } else {
-    ivOut = ivBug(
-      "inside `"
-        + f[0]
-        + "`: "
-        + f[1]
-        + "\nan IR claim refused, yet the compile wrote a module",
-    )
+// Answers the claim refusals of the compile that just ran (`claimText`, claim_text.vl), "" when
+// there were none; `mode` is `claimText`'s.
+export function invalidClaimsOut(mode: i32): i32 {
+  const rows: string[] = []
+  let r = 0
+  while r < irShadowRowCount() {
+    rows.push(irShadowRowText(r))
+    r = r + 1
   }
+  ivOut = claimText(rows, mode)
   return 0
 }
