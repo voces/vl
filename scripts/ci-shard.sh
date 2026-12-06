@@ -105,7 +105,6 @@ vl_shift_mask_fold_test.ts 2
 vl_widen_hint_test.ts 2
 vl_global_read_before_init_message_test.ts 1.9
 vl_lossless_recovery_test.ts 1.9
-vl_checker_state_ratchet_test.ts 1.7
 vl_wasm_runner_census_test.ts 1.7
 vl_compile_gc_test.ts 1.6
 vl_kind_ladder_test.ts 1.6

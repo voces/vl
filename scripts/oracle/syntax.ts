@@ -690,6 +690,12 @@ export class Parser {
         e = { k: "incdec", op: t.v, prefix: false, target: e };
         continue;
       }
+      // E8.8: a postfix `!` is the non-null assertion; before `is` it is the negated test.
+      if (t.v === "!" && !this.at("is", 1)) {
+        this.i++;
+        e = { k: "un", op: "p!", e };
+        continue;
+      }
       if (t.v === "<" && e.k === "id" && this.looksLikeTypeArgs()) {
         // explicit type arguments on a call: f<i32>(x), kept on the callee's name
         this.i++;
