@@ -16,7 +16,9 @@ A narrowing and a coverage or reachability verdict that disagree about one place
 while a member falls through; an arm the facts make unreachable left unwarned; a fact the emitter
 holds where the checker dropped it; a test spelling that narrows on one side or one place kind only;
 a null-handling finding that disagrees with the type the checker gives the same read, through an
-exemption that silences a dead operator or a finding that fires where the read is not dead.
+exemption that silences a dead operator or a finding that fires where the read is not dead; a
+write after which the checker keeps a narrowing, or re-narrows to one member, while the store
+lands the value on another.
 
 ## Interface
 
@@ -38,8 +40,11 @@ exemption that silences a dead operator or a finding that fires where the read i
   Whether a write keeps the narrowing in force is whether that member is within it
   (`compiler/check_narrow_flow.vl:writeLandsWithin`), asked alike by a straight-line write, an
   arm, a guard and a loop's pre-retirement. A member it cannot name (a type variable that fits
-  several) keeps the narrowing gradually, and the instance decides. The store boxes at the same
-  member (`compiler/emit_rep.vl:boxWidenAtomFor`, `compiler/ir_build.vl:boxWidenPlanOfRep`).
+  several) keeps the narrowing gradually, and the instance decides. A list literal's member is the
+  arm it is built at (`compiler/check_fit_rules.vl:listLitUnionArm`), which the write reads as the
+  value written. The store re-derives the member by the same order (`numNearestOf`) in
+  `compiler/emit_rep.vl:boxWidenAtomFor` and `compiler/ir_build.vl:boxWidenPlanOfRep`, each with
+  its own widening table; recording the member on the value removes them.
   The non-empty list fact ([narrowing.md §N3.5](../../spec/narrowing.md#n3-5)) has a write
   producer too: a `k.push(…)` statement that pushes a value, noted by the built-in push's check
   (`compiler/check_narrow_ends.vl:nePushSeen`) and opened by the statement walks of a block and a
