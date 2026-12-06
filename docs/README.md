@@ -1,8 +1,8 @@
 # VL docs
 
 Two tiers by audience. `README.md` (repo root) is the entry point; `ROADMAP.md`
-(forward plan), `DECISIONS.md` (why), and `CHANGELOG.md` (shipped log) live at the
-root. Agent operating instructions are `AGENTS.md` / `CLAUDE.md` at the root.
+(forward plan) and `CHANGELOG.md` (shipped log) live at the root; a rule's reason lives with the
+rule, in `spec/` or `architecture/`. Agent operating instructions are `AGENTS.md` / `CLAUDE.md` at the root.
 
 ## High-level — using VL (`guide/`)
 

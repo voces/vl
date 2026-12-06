@@ -865,44 +865,6 @@ the set's members before the call is typed.
 the source order of a program the design permits does not decide whether it compiles. (a) is a
 capability refusal by CLAUDE.md's standing bar.
 
-### newtype-operators — a newtype cannot restrict or redirect its base type's operators — raised 2026-12-03
-
-**A design question, filed by the coordinator** while ruling on `std:date` (#11548). A brand
-`type T = new i64` inherits every arithmetic operator of its base, only within the same brand.
-A newtype whose base operators are wrong for it cannot say so, and cannot say what `+` should mean
-across two brands. `std:date` pays for it in its header: "The brand refuses `Instant + Duration`
-but not `Instant + Instant`, so step with `plus`/`minus` and measure with `since`".
-
-**Witness** (`vl run`, seed at `origin/master` 2026-12-03):
-
-```vl
-type Instant = new i64
-type Duration = new i64
-const a = 1000 as Instant
-const b = 2000 as Instant
-print(((a + b) as i64))   // 3000: two instants add, which means nothing
-print(((a * b) as i64))   // 2000000: so do they multiply
-const e = 9223372036854775807 as Duration
-print(((e + (5 as Duration)) as i64))   // -9223372036854775804: a brand's + wraps like i64's
-// while `(1000 as Instant) + (5 as Duration)` is refused: "operator '+' mixes Instant and Duration"
-```
-
-**Options.**
-(a) **A brand inherits no operators.** Every arithmetic use goes through a function or an
-explicit `as` to the base. This is the safest choice, but it breaks every existing brand that
-adds (index and handle brands).
-(b) **Opt-in operator declarations on a brand**, as `export function "[]"` already dispatches
-indexing: `function "+"(self: Instant, d: Duration): Instant`. A declared operator replaces the
-inherited one for that pair, and an `Instant + Instant` with no declaration is refused once the
-brand declares any `"+"`.
-(c) **Status quo**, with the gap documented per module (today's `std:date` header).
-
-**Recommendation: (b).** It reuses the `"[]"` dispatch, so no new syntax is needed. It is
-additive, because a brand that declares nothing keeps today's behaviour. It lets `std:date`
-spell `t + d` and `b - a` and refuse `a + b`. A design doc owes the interaction with compound
-assignment (`+=`), with the generic numeric intrinsics (`abs`, `min`, `max`), and with how a
-cross-brand operator is found when neither operand's module is imported.
-
 ## E. Pending asks with no section above — one line each
 
 These were listed in `ROADMAP.md` with no section here. Each line states the question it owes and
@@ -965,10 +927,8 @@ a recommendation. The spec's own questions are in `docs/spec/OPEN-QUESTIONS.md`.
   std-api-reviewer. Brief: `docs/internals/utf8-byte-ready.md`.
 - **Concurrent children.** `runProgram` waits for its child. Does `std:process` grow a
   spawn-and-wait pair, or a batch `runPrograms(cmds, jobs)`, or does `xargs -P` stay the idiom?
-- **A child's env and cwd.** Does `runProgram` take an options record (`env`, `cwd`), or does
-  spawning `env` stay the idiom?
-- **A child's resource use.** Does the result grow CPU and peak-RSS fields from `wait4`, or does a
-  separate measured-run call exist?
+- **A child's peak memory.** `ProcessOutput` carries `cpuMicros`; does it also grow a peak-RSS
+  field from `wait4`?
 - **A digest in std.** Does `std:hash` grow `sha256(bytes)`, or does spawning `sha256sum` stay?
 - **A wall clock in std.** Does a `std:time` module arrive with a wall-clock read and a date
   formatter, or does spawning `date` stay?
