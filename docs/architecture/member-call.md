@@ -108,9 +108,9 @@ Partial: the order is decided once and banked, and the readers above follow it.
 - An un-annotated `self` takes every receiver, so its body's demands are checked against a
   receiver it was never meant for: `xs.pop()` with `function pop(self) { return self.x }` in scope
   is refused.
-- A bound on the `self`-function's type parameters is not part of admission, and the member
-  spelling never checks it (`ufcsCallTy` asks no `checkBoundsAtCall`, which the direct spelling's
-  path asks), so a receiver the bound excludes reaches the function and runs.
+- A bound on the `self`-function's type parameters is not part of admission: a receiver the bound
+  excludes still reaches the function, and the call is then refused by the bound check both
+  spellings ask (`compiler/check_call_bounds.vl:checkBoundsAtCall`).
 - A method bound's satisfaction asks a field or a `self`-function in scope, never this order's
   built-in rung, so a receiver's own built-in method does not meet a bound its call would.
 - An un-annotated lambda parameter's member call is banked unpinnable (`ufcsSitePinnable` finds no

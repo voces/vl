@@ -103,6 +103,7 @@ import {
   TS_NULL,
   TS_OBJ,
   TS_PAREN,
+  TS_TYPEOF,
   TS_UNION,
   TypeDecl,
   TypeRef,
@@ -130,6 +131,7 @@ import {
   tsKind,
   tsText,
   tsToName,
+  typeofOpOfName,
   udTsRootAt,
   ufcsModOfNode,
 } from "./ast"
@@ -257,6 +259,7 @@ import {
   ctnCutArm,
   ctnCutClear,
   ctnCutKills,
+  primTyIxOfName,
   primTyOfName,
 } from "./check_decl_scan"
 import {
@@ -463,7 +466,7 @@ import {
   tyIsHoleGenericSig,
 } from "./check_subst"
 import { nullableFlatInner, substUnionNullFolded } from "./check_subst_fold"
-import { demangleName, isBuiltinTyName } from "./check_suggest"
+import { demangleName } from "./check_suggest"
 import {
   holeNameIsParamOf,
   joinTyParamNull,
@@ -2245,21 +2248,6 @@ export function tErrPushTok(
   data: string,
 ) {
   return tErrPush(msg, at, P.toks[tk].line, P.toks[tk].col, tk, code, data)
-}
-
-// D1585 — the reserved-name refusal, raised from one place by both faces: a single file's
-// declaration and a module's (`driver.modCheckReservedDecls`, the only reader that still sees the
-// pre-merge name). Message, channel and anchor are shared, so the two faces cannot drift in
-// wording. Anchored at the declaration's name token, the `nodeToks` anchor being a closing brace.
-export function tErrBuiltinTyDecl(name: string, at: i32): i32 {
-  const msg = "a `type` declaration may not take the built-in type name `"
-    + name
-    + "` — every annotation resolves that name to the primitive, so the declaration "
-    + "can never be referred to; rename it"
-  const tk = declNameTokOf(at)
-  if tk >= 0 && tk < P.toks.length { return tErrPushTok(msg, at, tk, "", "") }
-  tErr(msg, at)
-  return 0
 }
 
 export function tErrPush(
@@ -4177,6 +4165,14 @@ function declaredTyOfName(name: string) {
   return -1
 }
 
+// Whether `name` is an ambient type: one `tsLeafTy`'s primitive rungs answer with no declaration
+// in sight. Read by the rename that gives a `type` of that name its own spelling (modules.md M5.3).
+export function isAmbientTyName(name: string): boolean {
+  return subWordTyOfName(name) >= 0
+    || primTyIxOfName(name) >= 0
+    || spellsNever(name)
+}
+
 // The leaf a spelling node with nothing to decompose resolves to: `TS_NAME`'s identifier,
 // `TS_MAP`'s key token, and `TS_ERR`'s `""`. All three are single tokens the lexer produced, so the
 // composition arms `nameToTy` runs between the primitive check and the type-param check provably
@@ -4243,7 +4239,7 @@ function builtinCollAppTy(head: string, inner: string, appIx: i32) {
 export function unknownTyErr(name: string, tail: string, at: i32) {
   let part = unkTyPart
   if part.length == 0 { part = name }
-  if unkTyClash.length == 0 && nameIsBareIdent(part) && !isBuiltinTyName(part) {
+  if unkTyClash.length == 0 && nameIsBareIdent(part) && !isAmbientTyName(part) {
     const from = ufcsModOfNode(at)
     const specs = mimpSpecsFor(part, from, -1)
     if !mimpAnyProgramSpec(specs) { mimpNoteMiss(part) }
@@ -4789,6 +4785,7 @@ function annUnionTy(members: i32[], hasNull: boolean): i32 {
 function tsToTyReal(ix: i32) {
   if ix < 0 { return -1 }
   const k = tsKind[ix]
+  if k == TS_TYPEOF { return nameToTyReal(tsText[ix]) }
   const start = tsKidStart[ix]
   const cnt = tsKidCount[ix]
   // An inline union `A | B | null`: a `null` member makes the result nullable, duplicate
@@ -4952,6 +4949,12 @@ function tsToTyReal(ix: i32) {
 }
 
 function nameToTyReal(name: string) {
+  // `typeof x` (spec T11): the parser's `typeof#N` names the operand node the checker reads.
+  const tOp = typeofOpOfName(name)
+  if tOp >= 0 {
+    const ro = if name[0] == 'r' { 1 } else { 0 }
+    return checkerForceFn(5, tOp, ro, -1)
+  }
   // An inline union `A | B | null` — the parser joins members with `|` into one synthetic
   // name. Split on top-level `|`s (depth-aware), resolve each member, and build the union
   // (a `null` member makes it nullable). Checked first so a member's `[]`/map shape isn't
@@ -5251,10 +5254,10 @@ export function fnSlotAssignable(src: i32, dst: i32) {
 }
 
 // Whether a function value's parameter `s` takes the destination's parameter `d`: as a slot does,
-// or `d` is one member of a union or `T | null` `s`, which `fvaAdapt`'s adapter delivers
-// unconverted. A number widened into `s` is no member, so it stays refused.
+// `d` is one member of a union or `T | null` `s`, or `d` widens losslessly to `s` (spec T8.3, T2.6),
+// each delivered by `fvaAdapt`'s adapter as a wrapper lambda's argument would be.
 function fnParamSlotAssignable(d: i32, s: i32): boolean {
-  return fnSlotAssignable(d, s) || fnParamMemberOf(d, s)
+  return fnSlotAssignable(d, s) || fnParamMemberOf(d, s) || numWidens(d, s)
 }
 
 // Whether `d` is `s` itself or one member of it, through `| null` and nested unions.
