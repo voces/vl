@@ -12903,7 +12903,7 @@ function substUnionRebuild(ms: i32[], out3: i32[]): i32 {
 // a real type; "" when none fits or two do.
 export function opSelfFnKeyFor(op: string, lt: i32, site: i32): string {
   const nm = opDeclFor(op, lt, site)
-  if nm == "" || nm == "*" { return "" }
+  if nm == "" { return "" }
   const fnTy = declTyOf(fnDeclIx[nm] ?? -1)
   if fnTy < 0 { return "" }
   const preFt = tyAt(fnTy)
@@ -12918,42 +12918,71 @@ export function opSelfFnKeyFor(op: string, lt: i32, site: i32): string {
 
 // The declaration operator `op` reaches at use `site` when its left operand, or an index's
 // receiver, is of type `lt` (expressions.md E17.1): one the use's module declares, else one the
-// module declaring `lt`'s named type exports (modules.md M5.4). "" when none fits, "*" when two do.
+// module declaring `lt`'s named type exports (modules.md M5.4). "" when none fits or two do.
 export function opDeclFor(op: string, lt: i32, site: i32): string {
   if lt < 0 { return "" }
   const m = opUseMod(site)
-  const pick = ovPickAmong(opDeclsIn(op, m), lt)
-  if pick != "" || m == -1 { return pick }
+  const local = opDeclsIn(op, m)
+  const at = ovPickIndexAmong(local, lt)
+  if at >= 0 { return local[at] }
+  if at == OV_PICK_AMBIGUOUS || m == -1 { return "" }
   const hm = homeModuleOf(lt)
   if hm < 0 || hm == m { return "" }
-  return ovPickAmong(opDeclsExportedBy(op, hm), lt)
+  const exp = opDeclsExportedBy(op, hm)
+  const ht = ovPickIndexAmong(exp, lt)
+  if ht >= 0 { return exp[ht] }
+  return ""
 }
 
 // `ovPickFor` over the candidate list `cands` rather than a set's row.
 export function ovPickAmong(cands: string[], recvTy: i32): string {
+  const at = ovPickIndexAmong(cands, recvTy)
+  if at == OV_PICK_AMBIGUOUS { return "*" }
+  if at < 0 { return "" }
+  return cands[at]
+}
+
+// What `ovPickIndexAmong` answers when two candidates take the receiver; -1 is none.
+const OV_PICK_AMBIGUOUS = -2
+
+// The index in `cands` of the candidate a receiver of `recvTy` selects: the one whose head is the
+// receiver's, else the one whose first parameter accepts it (a wider record). -1 when none does,
+// `OV_PICK_AMBIGUOUS` when two do; an index, since a bare operator's name `*` is a candidate.
+function ovPickIndexAmong(cands: string[], recvTy: i32): i32 {
   const heads = ovRecvHeads(recvTy)
-  let found = ""
-  for c in cands {
+  let found = -1
+  let i = 0
+  while i < cands.length {
+    const c = cands[i]
     let hit = false
     for h in heads {
       if ovHeadCovers(ovFnHead[c] ?? "", h) { hit = true }
     }
     if declFirstParamIsSelf(c) && hit {
-      if found != "" { return "*" }
-      found = c
+      if found >= 0 { return OV_PICK_AMBIGUOUS }
+      found = i
     }
+    i = i + 1
   }
-  if found != "" || tyHasHole(recvTy) { return found }
-  for c in cands {
-    if (
-      declFirstParamIsSelf(c)
-      && ufcsSelfAccepts(c, moduleNameTyOf(c), recvTy)
-    ) {
-      if found != "" { return "*" }
-      found = c
+  if found >= 0 || tyHasHole(recvTy) { return found }
+  i = 0
+  while i < cands.length {
+    const c = cands[i]
+    if declFirstParamIsSelf(c) && ufcsSelfAccepts(c, candSelfFnTy(c), recvTy) {
+      if found >= 0 { return OV_PICK_AMBIGUOUS }
+      found = i
     }
+    i = i + 1
   }
   return found
+}
+
+// The type of candidate `c`: its module binding's, else its hoisted declaration's (an operator's
+// keyed name is no module binding).
+function candSelfFnTy(c: string): i32 {
+  const t = moduleNameTyOf(c)
+  if t >= 0 { return t }
+  return declTyOf(fnDeclIx[c] ?? -1)
 }
 
 // Whether `name` is a `self`-function whose declared `self` type accepts `recvTy`, raising no
