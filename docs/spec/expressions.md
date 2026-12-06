@@ -184,7 +184,8 @@ below. A number pair overlaps where [E2.2](#e2-2) lets it meet, and two record t
 when they have the same field names and each field pair overlaps. A compare that only narrowing
 makes impossible is the `dead-test` warning ([diagnostics.md §D3.1](diagnostics.md#d3-1)).
 `null` compares with any type: against a type that cannot hold `null`, read at its flow-narrowed
-type, the compare is the `dead-test` warning and answers its constant, and in a generic instance it
+type, the compare is the `dead-null-test` warning ([diagnostics.md §D3.1](diagnostics.md#d3-1))
+and answers its constant, and in a generic instance it
 is silent. Admitting types that overlap only at the empty list fixes a meaning: it is one-way. Two numbers of different types compare only where [E2.2](#e2-2) lets them meet: `i32`
 with `i64`, `i32` with `f64`, and `f32` with `f64` compare by value at the wider type.
 `i32` with `f32` and `i64` with `f64` are refused, for `==` and `!=` as for `<` and the
@@ -193,7 +194,8 @@ pair that cannot meet refuses the operator, naming it ([§E3.3](#e3-3)). Over an
 compares per member pair: two values are equal when they are one value that fits both the left's
 member and the right's member. A number pair meets as [E2.2](#e2-2) says, and a number pair that
 cannot meet refuses the operator. List and record members are judged by their element and field
-pairs, recursively: a number pair that cannot meet, at any depth, refuses the operator. Where a
+pairs, recursively. In any compare, a number pair that cannot meet, at any depth, refuses the
+operator. Where a
 pair can share no value, only values without that component remain: the empty list, and no
 record. So two lists whose elements can share no value are equal only when both are empty.
 Comparing a union's values by value rather than by member fixes a meaning: it is one-way.
@@ -209,7 +211,7 @@ print(a == b) // prints true
 print(1 == "1") // refused: cannot compare i32 with string
 ```
 
-An `i32[]` and a `string[]` overlap at the empty list, so they compare:
+A null test of a type that cannot hold `null` warns:
 
 ```vl
 function f(x: i32) {
@@ -217,6 +219,8 @@ function f(x: i32) {
 }
 f(3)
 ```
+
+An `i32[]` and a `string[]` overlap at the empty list, so they compare:
 
 ```vl
 // diverges: D18650
@@ -268,8 +272,7 @@ Comparing maps and sets regardless of order fixes a meaning: it is one-way.
 > compare of types that share no value is always false, so it is refused, as TypeScript's TS2367
 > is; VL judges overlap by value, so `i32[]` and `string[]` compare, equal only when both are
 > empty, where TypeScript refuses them, and the plain and union spellings agree. A null test whose
-> answer is already known is dead code, warned and never refused (owner ruling, 2026-09-26, as for
-> a dead `??` default; applied to `==` by the coordinator, 2026-12-06).
+> answer is already known is dead code, warned and never refused, as a dead `??` default is.
 
 > Status: `==` on two maps or two sets is refused today (D18495); for a set the message calls it
 > a map.
