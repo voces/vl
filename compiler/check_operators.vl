@@ -1096,7 +1096,16 @@ function asgPinOpenListElem(tgt: i32, place: i32, rt: i32) {
 // Refuses any other target (a literal, a call, an object or array pattern) and answers false;
 // an `ErrExpr` target carries its own diagnostic and answers false silently.
 function asgTargetIsPlace(n: BinExpr): boolean {
-  const place = nodeAt(parenPeelIx(n.binLeft))
+  const pix = parenPeelIx(n.binLeft)
+  // A `?.` chain is no place (types.md T5.2a), whatever its last link.
+  if optChainLinkSyntaxAt(pix) {
+    tErr(
+      "a `?.` chain is not a place, so it cannot be written through; test the receiver first, e.g. `if p != null { p.x = v }`",
+      n.binLeft,
+    )
+    return false
+  }
+  const place = nodeAt(pix)
   if place is Ident || place is Index || place is Member { return true }
   if place is ErrExpr { return false }
   if n.binCompound == "++" || n.binCompound == "--" {
@@ -1118,27 +1127,10 @@ function asgTargetIsPlace(n: BinExpr): boolean {
   return false
 }
 
-// Whether assignment `n` writes through a `?.` chain, which is no place (types.md T5.2a): refuses
-// it naming the chain and the fix, and answers true.
-function asgThroughChain(n: BinExpr): boolean {
-  const t = nodeAt(parenPeelIx(n.binLeft))
-  let through = t is OptMember
-  if t is Index { through = optChainLinkSyntaxAt(t.idxArr) }
-  if !through { return false }
-  tErr(
-    "a `?.` chain is not a place, so it cannot be written through; test the receiver first, e.g. `if p != null { p.x = v }`",
-    n.binLeft,
-  )
-  // A compound write's right side reads the same chain; only a plain `=` has one of its own.
-  if n.binCompound == "" { checkNodeHook(n.binRight) }
-  return true
-}
-
 // Assignment `n` with left type `lt` and right type `rt`: a `const` or early top-level write,
 // an index store's pin and its write operator, then `checkAssignStore`. Answers the
-// expression's type, `TY_ERR` after an index-write refusal or a target that is not a place.
+// expression's type, `TY_ERR` after an index-write refusal.
 function checkAssignBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
-  if !asgTargetIsPlace(n) { return TY_ERR }
   // A `const` name cannot be rebound (`x = ...`, and the `x++`/`x += ...`
   // desugarings). Data behind it stays mutable (a Member/Index target).
   const tgt = nodeAt(n.binLeft)
@@ -2605,7 +2597,12 @@ function checkBinExprNodeReal(n: BinExpr, ix: i32, ltOut: i32[]) {
   const op = n.binOp
   if op == "in" { return checkInOpNode(n, ix) }
   if op == "&&" || op == "||" { return checkLogicalBinNode(n, ix) }
-  if op == "=" && asgThroughChain(n) { return TY_ERR }
+  // A target that is no place is refused before it is read as one; a plain `=`'s right side
+  // is still checked, a compound's reads the target.
+  if op == "=" && !asgTargetIsPlace(n) {
+    if n.binCompound == "" { checkNodeHook(n.binRight) }
+    return TY_ERR
+  }
   const savedLbiTgt = lbiWriteTgt
   const lt = binCheckLeftOperand(n, op)
   // `x === null` asks what `x == null` asks, so only a non-null identity compare differs.
