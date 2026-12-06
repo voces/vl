@@ -118,9 +118,13 @@ producer, because a type-fitting set beside it for effects would be a second pro
    not rise, except an instance split the control shows; and no program changes outcome, since no
    reader switches. `tests/vl/place_sig.test.vl` pins a copy's later writes, a record re-pointed at
    another list and another function's result as staying out of a set.
-3. Close the open-instance precision gap listed in step 1 (a generic or hole lambda reached as a
-   value, and a call relative to a lambda's own enclosing instance), so step 2's acceptance is
-   measured on one walk.
+3. Built in part: a function with an instance per binding, reached as a value, takes at each call
+   through the value the instance that call's own row closes it to (`ikKeyIn`'s arrow rule), and
+   is walked at the open instance only when no call closes it, its open value reaches unknown
+   code, or a call cannot close it. Left: a direct call whose key stays open because an argument
+   is itself an open arrow (a list of hole functions handed to a hole parameter), which closes
+   with the arrow facts the instance keys take from call sites; and a call relative to a lambda's
+   enclosing instance inside a generic.
 4. Switch the readers. The slot and `let` judges switch only after steps 2 and 3, since a judge
    that requires one signature per written place refuses a program whose set is wider than what
    flows into the read. This deletes the co-producers and the
