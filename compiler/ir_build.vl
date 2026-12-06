@@ -3144,14 +3144,19 @@ function objLitAt(
     // A variant's omitted field is the `null` its check minted, built as written (`emitVariantStruct`).
     const given = objFieldVal(ix, name)
     const valIx = if given < 0 && omitRow >= 0 && arm == "variant" { omittedFieldNullNode(ix, name) } else { given }
-    // A struct field whose place `placeRepAt` decides takes its value at that rep alone; a field
-    // whose value can hold a function the FNREP decision does not serve yet keeps legacy's arm.
-    const dstP = if arm == "struct" { placeRepAt(
-      { plKind: "field", plRow: rep, plField: k, plNode: -1, plPath: [] },
+    // A field whose place `placeRepAt` decides takes its value at that rep alone; a field whose value
+    // can hold a function the FNREP decision does not serve yet keeps legacy's arm.
+    const pk: PlaceKind = if arm == "struct" { "field" } else { "variantField" }
+    const dstP = placeRepAt(
+      { plKind: pk, plRow: rep, plField: k, plNode: -1, plPath: [] },
       ibFnIx,
-    ) } else { PLACE_REP_UNDECIDED }
+    )
     if dstP == PLACE_REP_NONE { return irBMiss("object field kid") }
-    if valIx < 0 && omitRow >= 0 && arm == "struct" {
+    if (
+      given < 0
+      && omitRow >= 0
+      && (arm == "struct" || dstP != PLACE_REP_UNDECIDED)
+    ) {
       // An omitted field whose place `placeRepAt` decides holds that rep's null; one whose value can hold
       // a function the FNREP decision does not serve yet takes legacy's typed null by row.
       const oown = if dstP == PLACE_REP_UNDECIDED { -1 } else { placeNullOwn(dstP) }
@@ -3179,7 +3184,7 @@ function objLitAt(
     }
     const decided = dstP != PLACE_REP_UNDECIDED
     const dk = if decided { dstP } else { ks[k] }
-    const why = if decided { fieldAtPlaceWhy(row, fi, valIx, dk) } else { fieldPlainWhy(arm, row, fi, valIx, dk) }
+    const why = if decided { fieldAtPlaceWhy(arm, row, fi, valIx, dk) } else { fieldPlainWhy(arm, row, fi, valIx, dk) }
     // A fresh `Map()` at another rep than its row's is legacy's own refusal, raised here alike.
     if why == "object field mapClash" && emitSoftFail {
       emitFailAt(
@@ -3196,8 +3201,8 @@ function objLitAt(
     const typed = !decided
       && own < 0
       && fieldExplicitNullTyped(arm, row, fi, valIx)
-    // A variant's omitted sentinel field is its field's own null, as legacy's `emitVariantStruct`
-    // writes the minted `null` at the field.
+    // An undecided variant's omitted sentinel field is its own null, as legacy's `emitVariantStruct`
+    // writes the minted `null`; a decided omitted field took its rep's null above.
     const omitOwn = if given < 0 && own < 0 && arm == "variant" { nullOwnOfRep(dk) } else { -1 }
     const omitNul = omitOwn >= 0 && nullOwnRepFits(omitOwn, dk)
     // A function name typed at a tagged set's id, into a field the row stores as a closure, is the
@@ -3589,13 +3594,22 @@ function fieldPlainWhy(
   return ""
 }
 
-// Why value `valIx` cannot go into struct field `fi` of row `row` at the rep `dst` its place decides
-// (`placeRepAt`), or "": the value is delivered at `dst`, and a miss there declines as at any site.
-function fieldAtPlaceWhy(row: i32, fi: i32, valIx: i32, dst: i32): string {
-  if placeBoxFromBox(valIx, dst, fieldSiteTy("struct", row, fi)) {
+// Why value `valIx` cannot go into field `fi` of struct or variant row `row` (`arm`) at the rep `dst` its
+// place decides (`placeRepAt`), or "": the value is delivered at `dst`, and a miss there declines as at any site.
+function fieldAtPlaceWhy(
+  arm: ObjLitArm,
+  row: i32,
+  fi: i32,
+  valIx: i32,
+  dst: i32,
+): string {
+  if placeBoxFromBox(valIx, dst, fieldSiteTy(arm, row, fi)) {
     return "object field box from a box"
   }
-  if nulNicheRecoverOwed(sFieldStoreKind(row, fi), valIx, ibFnIx) {
+  if (
+    arm == "struct"
+    && nulNicheRecoverOwed(sFieldStoreKind(row, fi), valIx, ibFnIx)
+  ) {
     return "object field recovery"
   }
   return ""

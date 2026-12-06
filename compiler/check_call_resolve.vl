@@ -20,6 +20,7 @@ import {
   Param,
   i32ToStr,
   nodeAt,
+  ufcsModOfNode,
   unwrapParen,
 } from "./ast"
 import { i32ListHas, strListHas } from "./listutil"
@@ -40,7 +41,12 @@ import { identDeclOf } from "./symbols"
 import { ufcsRecvExpr } from "./check_overload"
 import { nodeTyIxOf } from "./check_node_tys"
 import { inferQuiet } from "./check_cursor"
-import { opIdxDecls, opIdxFns, opIdxOps, opSiteDecl } from "./check_callee"
+import {
+  opDeclsExportedBy,
+  opDeclsIn,
+  opSiteDecl,
+  opUseMod,
+} from "./check_callee"
 
 // The member calls of those rows the emitter cannot re-dispatch per instance: inside a closure
 // or a nested function, or on a receiver that is not the generic's own parameter (D2520).
@@ -243,31 +249,25 @@ export function opIdxRetTy(fn: string) {
   return TY_ERR
 }
 
-// The one registered declaration name for `op` when the receiver is not yet known (a hole on
-// the LEFT), or "" when none or more than one exists. A single declaration per symbol is the
-// only case where seeding a hole from it is unambiguous, which is every program that compiles.
-function opSelfFnKeyOnly(op: string): string {
-  let found = ""
-  let n = 0
-  let i = 0
-  while i < opIdxFns.length {
-    if opIdxOps[i] == op {
-      if declTyOf(opIdxDecls[i]) >= 0 {
-        found = opIdxFns[i]
-        n = n + 1
-      }
-    }
-    i = i + 1
+// The program's one declaration of `op`, when the use at `site` can reach it, for a receiver not
+// yet known (a hole on the LEFT); "" otherwise. A second declaration anywhere may be the one a
+// pin's receiver reaches through its type's module, so only a lone one seeds the hole.
+function opSelfFnKeyOnly(op: string, site: i32): string {
+  const ds = opDeclsIn(op, -1)
+  if ds.length != 1 { return "" }
+  const m = opUseMod(site)
+  if m == -1 || opDeclsIn(op, m).length == 1 { return ds[0] }
+  if opDeclsExportedBy(op, ufcsModOfNode(fnDeclIx[ds[0]] ?? -1)).length == 1 {
+    return ds[0]
   }
-  if n == 1 { return found }
   return ""
 }
 
 // The `self` parameter's type for `op`'s declaration, or -1 when the operator names no
 // two-parameter `self`-function. The receiver half of `opSelfFnTy`'s own resolution, split out
 // so a hole on the LEFT can be seeded from the same declaration.
-export function opSelfParamTy(op: string) {
-  const opKey = opSelfFnKeyOnly(op)
+export function opSelfParamTy(op: string, site: i32) {
+  const opKey = opSelfFnKeyOnly(op, site)
   if opKey == "" { return -1 }
   const fnTy = declTyOf(fnDeclIx[opKey] ?? -1)
   if fnTy < 0 { return -1 }
