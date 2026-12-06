@@ -278,8 +278,10 @@ Comparing maps and sets regardless of order fixes a meaning: it is one-way.
 > a map.
 >
 > Status: a union compare whose list members' elements pair `i32` with `f32` or `i64` with `f64`
-> passes `vl check` (D18645); record
-> member pairs compare by member, not by value (D18647). The checker refuses compares of types that overlap only at some
+> passes `vl check` (D18645); record member pairs compare by member, not by value (D18647); list
+> members that share a box tag with a `null[]` member compare by member (D18707); list members
+> whose elements meet only at `null`, or pair an atom with a string, compare unequal (D18708). The
+> checker refuses compares of types that overlap only at some
 > members or values: `i32 | string` with `string | boolean`, `i32[]` with `string[]`, records
 > whose fields overlap only at the empty list, `i32 | null` with `string | null` (D18650).
 
@@ -946,7 +948,27 @@ effects can both trap, either one may be the one that traps.
 ## <a id="e11"></a>E11. Calls
 
 <a id="e11-1"></a>**E11.1** `f(a, b)` calls a declared function or a function value. The number of arguments
-must match, except for parameters that are optional or have defaults ([types.md §T8.2](types.md#t8-2)).
+must match, except that a call to a declared function may leave out parameters that are optional or
+have defaults ([types.md §T8.2](types.md#t8-2), [E11.3](#e11-3)), and may pass any number of
+arguments to a rest parameter. Through a function value, a rest parameter is one list argument.
+
+```vl
+function sum(...xs: i32[]): i32 { return xs.length }
+const s = sum
+print(sum(1, 2, 3)) // prints 3
+print(s([1, 2, 3])) // prints 3
+```
+
+```vl
+function sum(...xs: i32[]): i32 { return xs.length }
+const s = sum
+print(s(1, 2, 3)) // refused: wrong number of arguments: expected 1, got 3
+```
+
+> Why: A function type has no rest form, so a value's type names the list it receives, as it names
+> every defaulted parameter. This is Kotlin's choice, not Swift's, whose function types keep
+> `Int...`. It is one-way: a later rest form in function types must leave `const s = sum` typed as
+> taking a list, or `s([1, 2, 3])` above stops compiling.
 
 ```vl
 function f(a: i32): i32 { return a }
@@ -988,11 +1010,36 @@ function j(a: string, b: string = a): string { return a + b } // refused: a defa
 print(j("x"))
 ```
 
+A function used as a value keeps every parameter, optional and defaulted ones included
+([E11.1](#e11-1)), so a call through the value passes them all; an optional one takes `null`. To
+get a value that takes fewer arguments, write a lambda.
+
+```vl
+function add(a: i32, b: i32 = 10): i32 { return a + b }
+const f = add
+print(f(1, 2)) // prints 3
+const g = (a: i32): i32 => add(a)
+print(g(1)) // prints 11
+```
+
+```vl
+function add(a: i32, b: i32 = 10): i32 { return a + b }
+const f = add
+print(f(1)) // refused: wrong number of arguments: expected 2, got 1
+```
+
+```vl
+function add(a: i32, b: i32 = 10): i32 { return a + b }
+const f: (a: i32) => i32 = add // refused: `f`: expected (a: i32) => i32, got (i32, i32) => i32
+```
+
 > Why: Names resolve at the declaration so a library's default means the library's binding, not
 > whatever the caller happens to name. It is evaluated at the call so `__callsite__` can be the
 > call's position. Only literals, module-level `const`s and `__callsite__` are admitted because they
 > read the same at every call; anything else would have to be evaluated inside the callee, which
-> would then need to know which arguments were omitted.
+> would then need to know which arguments were omitted. A default fills in a direct call only,
+> so each function has one arity and no call needs overload resolution. TypeScript instead makes a
+> defaulted parameter optional in the function's type, so `f(1)` above is legal there.
 
 <a id="e11-4"></a>**E11.4** `x.f(a)` calls a function `f` whose first parameter is named `self`, with `x` as
 that argument, in the order [E11.6](#e11-6) gives: a field comes first, and a function found by
