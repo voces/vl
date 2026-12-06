@@ -122,12 +122,15 @@ lowering is exhaustive over ops only.
   `compiler/wasmEmit.vl:structFieldArmOf` or `compiler/wasmEmit.vl:variantFieldArmOf` (the null owner,
   the holder pick); removed by FNREP R4. A decided field the literal gives, struct or variant, is
   delivered at `placeRepAt`'s rep.
-- Legacy: a decided object-literal field still asks `compiler/emit_value_sites.vl:nulNicheRecoverOwed`
-  of its row's store kind; removed by the TOTAL ratchets.
+- Legacy: a decided object-literal struct field still asks
+  `compiler/emit_value_sites.vl:nulNicheRecoverOwed` of its row's store kind; a variant field asks
+  nothing, its delivery recovering a narrowed nullable record; removed by the TOTAL ratchets.
 - Legacy: an object-literal struct field the literal omits, where its place answers
   `PLACE_REP_UNDECIDED`, takes its null from `compiler/wasmEmit.vl:emitOmittedFieldNull` by row
-  (`RFieldNull`); removed by FNREP R4. A decided one holds its rep's null from
-  `compiler/ir_build.vl:placeNullOwn`, the one rep-to-null table `nullOwnRepFits` and `deliver` read.
+  (`RFieldNull`), and an undecided variant field takes `compiler/ir_build.vl:nullOwnOfRep` or its
+  check-minted `null` as written; removed by FNREP R4. A decided omitted field, struct or variant,
+  holds its rep's null from `compiler/ir_build.vl:placeNullOwn`, the one rep-to-null table
+  `nullOwnRepFits` and `deliver` read.
 - Legacy: the row an object literal is built at and the order its initialisers run in are picked
   by legacy predicates over its spelling (`compiler/wasmEmit.vl:objLitLayoutRowOf`,
   `compiler/wasmEmit.vl:objLitStashRowOf`, `compiler/wasmEmit.vl:objLitDropStashRowAt`,
