@@ -194,7 +194,7 @@ its `%` turns a wrap into an exact-or-fail propagation.
 
 The mode rides the node (`asMode`, set by the parser from the token it consumed), so
 like `asTy` it needs no source recovery — the bug was simply never asking. Pinned by
-`tests/vl_fmt_test.ts`, which round-trips all four beside a `%` remainder.
+`tests/vl/fmt_cli_*.test.vl`, which round-trips all four beside a `%` remainder.
 ```
 
 ## member / call CHAIN layout — the threshold and the flat fit
@@ -388,7 +388,7 @@ the arrow since #531 retired the `function(…)` expression form.
 shorthand loses it the first time anyone formats the file, silently: #531 ran `vl fmt` over
 the corpus and `tests/cases/objects/method-shorthand.vl` and `-equiv.vl` have carried the
 arrow spelling — with comments still describing a shorthand — ever since. So the shorthand is
-pinned where a formatter cannot reach it: `tests/vl_fmt_test.ts` reads its text, asserts the
+pinned where a formatter cannot reach it: `tests/vl/fmt_cli_*.test.vl` reads its text, asserts the
 canonicalisation, and proves the two spellings agree on output and on bytes.
 
 ## object FIELD shorthand is kept as written (D3478)
@@ -407,7 +407,7 @@ long form and moves text under the author's next scripted edit. An object litera
 `wrapList` layout every bracketed list takes (one line when it fits, else one field per line),
 since keeping the author's breaks would make objects the one list whose layout is the author's. The
 round trip (shorthand in a body position, nested, beside a comment, with a trailing comma) is
-pinned in `tests/vl_fmt_test.ts` and `tests/cases/objects/field-shorthand-kept.vl`.
+pinned in `tests/vl/fmt_cli_*.test.vl` and `tests/cases/objects/field-shorthand-kept.vl`.
 
 ## a `match` arm's or-patterns written one per line stay one per line
 

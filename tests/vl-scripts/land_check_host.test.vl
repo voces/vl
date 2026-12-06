@@ -1,0 +1,100 @@
+// `scripts/land-check.sh` refuses a host whose source stamp is not this tree's, naming the fix,
+// instead of letting the stale host surface later as a bare backtrace on a distilled run.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { startsWith } from "std:str"
+import { env, runIn, scratchDir } from "../vl/support/harness"
+
+// A git repo with a stub host stamped `$1`, a seed, and a fetch-host.sh that prints hash `tree`.
+function setup(stamp: string): string {
+  return "set -e\ngit init -q\necho x > README\ngit add README\ngit -c user.name=t -c user.email=t@t commit -qm x\n"
+    + "mkdir -p scripts/vl-host/target/release build\nprintf '#!/bin/sh\\nexit 0\\n' > scripts/vl-host/target/release/vl\n"
+    + "chmod 755 scripts/vl-host/target/release/vl\necho "
+    + stamp
+    + " > scripts/vl-host/target/release/vl.src-sha256\n"
+    + ": > build/vl-compiler.wasm\nprintf '#!/bin/sh\\necho masterhash\\n' > scripts/fetch-host.sh\nchmod 755 scripts/fetch-host.sh\n"
+    + "git add scripts/fetch-host.sh\ngit -c user.name=t -c user.email=t@t commit -qm host\ngit update-ref refs/remotes/origin/master HEAD\n"
+    + "printf '#!/bin/sh\\necho treehash\\n' > scripts/fetch-host.sh\n"
+    + "mkdir -p lib\ncp \"$1\" land-check.sh\ncp \"$(dirname \"$1\")/lib/host-stamp.sh\" lib/\n"
+}
+
+function landCheck(name: string, stamp: string): string {
+  const s = env("VL_STD")
+  const script = s.slice(0, s.length - 4) + "/scripts/land-check.sh"
+  const dir = scratchDir("land-check-host-" + name)
+  const r = runIn(dir, ["sh", "-c", setup(stamp), "setup", script])
+  if r.code != 0 { fail("fixture setup failed:\n" + decodeUtf8Lossy(r.stderr)) }
+  const out = runIn(dir, ["bash", dir + "/land-check.sh", "1"])
+  return "rc \{out.code}: " + decodeUtf8Lossy(out.stdout)
+}
+
+it(
+  "land-check: a host stamped with another source hash is refused, naming scripts/fetch-host.sh",
+  () => {
+    const got = landCheck("stale", "oldhash")
+    if (
+      !got.startsWith("rc 1:")
+      || !got.includes("built from other host sources")
+      || !got.includes("run scripts/fetch-host.sh")
+    ) {
+      fail("want a stale-host refusal naming scripts/fetch-host.sh, got " + got)
+    }
+  },
+)
+
+it(
+  "land-check: a host stamped with this tree's hash is not refused as stale",
+  () => {
+    const got = landCheck("fresh", "treehash")
+    if got.includes("built from other host sources") {
+      fail("a host with this tree's stamp was called stale: " + got)
+    }
+  },
+)
+
+// `host_load_error` over a log: its first host-error line, or rc 1 when the log has none.
+function loadError(log: string): string {
+  const s = env("VL_STD")
+  const lib = s.slice(0, s.length - 4) + "/scripts/lib/host-stamp.sh"
+  const dir = scratchDir("land-check-load-error")
+  const r = runIn(
+    dir,
+    [
+      "bash",
+      "-c",
+      ". \"$1\"; printf '%s' \"$2\" > log; host_load_error log; echo rc=$?",
+      "x",
+      lib,
+      log,
+    ],
+  )
+  return decodeUtf8Lossy(r.stdout)
+}
+
+it("land-check: a host load error is named, ahead of the backtrace", () => {
+  const got = loadError(
+    "Error: unknown import __proc_spawn__\nStack backtrace:\n   0: capture\n",
+  )
+  if (
+    !got.startsWith("Error: unknown import __proc_spawn__")
+    || !got.includes("rc=0")
+  ) {
+    fail("want the Error line first, got " + got)
+  }
+})
+
+it("land-check: a log with no host error yields none", () => {
+  const got = loadError("REGRESSION d1\n  3: frame\n")
+  if got != "rc=1\n" { fail("want rc=1 and nothing printed, got " + got) }
+})
+
+it(
+  "land-check: a host stamped with origin/master's hash, not the checkout's, is not refused as stale",
+  () => {
+    const got = landCheck("master", "masterhash")
+    if got.includes("built from other host sources") {
+      fail("a host built from master's sources was called stale: " + got)
+    }
+  },
+)

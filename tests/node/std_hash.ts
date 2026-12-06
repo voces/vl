@@ -166,9 +166,9 @@ const rng = (seed: number) => {
   };
 };
 
-const randomInputs = (): Uint8Array[] => {
+const randomInputs = (): Uint8Array<ArrayBuffer>[] => {
   const next = rng(0x9e3779b9);
-  const out: Uint8Array[] = [];
+  const out: Uint8Array<ArrayBuffer>[] = [];
   const lens: number[] = [];
   for (let n = 0; n <= 140; n++) lens.push(n);
   lens.push(191, 192, 193, 255, 256, 257, 1000, 4097);

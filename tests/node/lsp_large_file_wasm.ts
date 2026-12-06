@@ -16,7 +16,7 @@ const SEED = COMPILER;
 const seedExists = !SEED_SKIP;
 
 test("wasm formatSrc: an MB-scale file round-trips (no fromCodePoint stack overflow)", { skip: !seedExists }, () => {
-    const checker = loadWasmChecker(SEED, () => undefined, () => {});
+    const checker = loadWasmChecker(SEED, () => undefined, () => undefined)!;
     // Already-formatted lines, so the formatter's output length matches the
     // input — ~2.2 MB, comfortably past the argument-count RangeError point.
     const line = "print(1234567890)\n";
@@ -33,7 +33,7 @@ test("wasm formatSrc: an MB-scale file round-trips (no fromCodePoint stack overf
 });
 
 test("wasm formatSrc: non-ASCII content survives the chunked decode", { skip: !seedExists }, () => {
-    const checker = loadWasmChecker(SEED, () => undefined, () => {});
+    const checker = loadWasmChecker(SEED, () => undefined, () => undefined)!;
     // Astral + multi-byte code points across chunk boundaries: readString
     // operates on CODE POINTS, so no chunk may ever split a surrogate pair.
     const line = 'print("héllo 😀 wörld")\n';

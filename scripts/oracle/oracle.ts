@@ -25,7 +25,7 @@ export type Outcome = { kind: "ok" | "trap" | "fault" | "unsupported"; out: stri
 
 // `emulate` names filed rows whose compiled reading the run reproduces (`interp.ts` `emulating`).
 // The interpreter of the last run `interpret` finished cleanly (`instances` reads its table).
-let lastInterp: Interp | null = null;
+let lastInterp = null as Interp | null;
 export function interpret(src: string, fuel = 2_000_000, emulate: string[] = [], dir: string | null = null): Outcome {
   lastInterp = null;
   let it = new Interp(fuel);

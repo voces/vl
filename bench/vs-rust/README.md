@@ -2,7 +2,7 @@
 
 The owner's stated perf target for VL is to **match Rust compiled to wasm**. This directory is
 the permanent, reproducible instrument for that target: six kernels, written once in VL and once
-in Rust, built with each language's own toolchain, and run side by side in the same V8 (Deno)
+in Rust, built with each language's own toolchain, and run side by side in the same V8 (Node)
 process so the only variable is the code the two compilers produced.
 
 **Provenance.** The kernels (`k.vl`, `k.rs`) were written by **plumb** (a VL consumer
@@ -43,13 +43,13 @@ kernel returns an accumulator so nothing folds away as dead code.
 
 ```sh
 # from the repo root
-deno run --allow-read --allow-run --allow-write --allow-env bench/vs-rust/bench.ts
-deno run -A bench/vs-rust/bench.ts --json                 # machine-readable
-deno run -A bench/vs-rust/bench.ts --check                # diff against baseline.json
-deno run -A bench/vs-rust/bench.ts --reps 15               # more reps, tighter min-of-N
-deno run -A bench/vs-rust/bench.ts --vl /path/to/vl        # a specific vl binary
-deno run -A bench/vs-rust/bench.ts --no-rustc              # force the committed k-rs.wasm
-deno run -A bench/vs-rust/bench.ts --write-baseline        # overwrite baseline.json
+node bench/vs-rust/bench.ts
+node bench/vs-rust/bench.ts --json                 # machine-readable
+node bench/vs-rust/bench.ts --check                # diff against baseline.json
+node bench/vs-rust/bench.ts --reps 15               # more reps, tighter min-of-N
+node bench/vs-rust/bench.ts --vl /path/to/vl        # a specific vl binary
+node bench/vs-rust/bench.ts --no-rustc              # force the committed k-rs.wasm
+node bench/vs-rust/bench.ts --write-baseline        # overwrite baseline.json
 ```
 
 | flag | default | meaning |
@@ -107,7 +107,7 @@ provenance file is a diff someone has to write, not a silent drift.
 
 ## Methodology
 
-- Both modules are instantiated in the **same Deno (V8) process** — `bench.ts` uses the shared
+- Both modules are instantiated in the **same Node (V8) process** — `bench.ts` uses the shared
   host-import ABI (`compiler/vlHostImports.ts`) for the VL side and a no-op WASI preview1 stub
   for the Rust side (none of these kernels call back into the host).
 - Each kernel is timed **best-of-N** (`performance.now()` around the call), never the mean — a
