@@ -98,6 +98,7 @@ import {
   nodeAt,
   nodeChildren,
   nodeToks,
+  optChainLinkSyntaxAt,
   valueIfAdd,
 } from "./ast"
 import { nodeLastTok } from "./fmt_util"
@@ -1115,6 +1116,22 @@ function asgTargetIsPlace(n: BinExpr): boolean {
   }
   tErr(what, n.binLeft)
   return false
+}
+
+// Whether assignment `n` writes through a `?.` chain, which is no place (types.md T5.2a): refuses
+// it naming the chain and the fix, and answers true.
+function asgThroughChain(n: BinExpr): boolean {
+  const t = nodeAt(parenPeelIx(n.binLeft))
+  let through = t is OptMember
+  if t is Index { through = optChainLinkSyntaxAt(t.idxArr) }
+  if !through { return false }
+  tErr(
+    "a `?.` chain is not a place, so it cannot be written through; test the receiver first, e.g. `if p != null { p.x = v }`",
+    n.binLeft,
+  )
+  // A compound write's right side reads the same chain; only a plain `=` has one of its own.
+  if n.binCompound == "" { checkNodeHook(n.binRight) }
+  return true
 }
 
 // Assignment `n` with left type `lt` and right type `rt`: a `const` or early top-level write,
@@ -2588,6 +2605,7 @@ function checkBinExprNodeReal(n: BinExpr, ix: i32, ltOut: i32[]) {
   const op = n.binOp
   if op == "in" { return checkInOpNode(n, ix) }
   if op == "&&" || op == "||" { return checkLogicalBinNode(n, ix) }
+  if op == "=" && asgThroughChain(n) { return TY_ERR }
   const savedLbiTgt = lbiWriteTgt
   const lt = binCheckLeftOperand(n, op)
   // `x === null` asks what `x == null` asks, so only a non-null identity compare differs.

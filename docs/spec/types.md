@@ -1288,7 +1288,7 @@ function g(p: P | null): i32 | null { return (p?.xs).length } // refused: member
 
 ```vl
 type P = { xs: i32[] }
-function f(p: P | null) { p?.xs[0] = 1 } // refused: cannot index non-array i32[] | null
+function f(p: P | null) { p?.xs[0] = 1 } // refused: a `?.` chain is not a place
 ```
 
 ```vl
@@ -1299,8 +1299,8 @@ print(g({ xs: [4, 5, 6] })) // prints 3
 ```
 
 > Status: a chain whose first receiver is only ever `null` at a generic instance is refused at its
-> second step (D18799); the write refusal names neither the chain nor the fix (D18800); in an
-> un-annotated function a step's own `null` is read as the chain's (D18801).
+> second step (D18799); in an un-annotated function a step's own `null` is read as the chain's
+> (D18801).
 
 The door is one-way: guarding only the next step would refuse `p?.xs.length` above, and would
 evaluate `arg()` in `run(null)`.
