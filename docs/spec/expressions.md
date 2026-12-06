@@ -987,8 +987,9 @@ function j(a: string, b: string = a): string { return a + b } // refused: a defa
 print(j("x"))
 ```
 
-A function used as a value keeps every parameter, defaulted ones included, so a call through
-the value passes them all. To get a value that takes fewer arguments, write a lambda.
+A function used as a value keeps every parameter, optional and defaulted ones included
+([E11.1](#e11-1)), so a call through the value passes them all; an optional one takes `null`. To
+get a value that takes fewer arguments, write a lambda.
 
 ```vl
 function add(a: i32, b: i32 = 10): i32 { return a + b }
@@ -1004,12 +1005,18 @@ const f = add
 print(f(1)) // refused: wrong number of arguments: expected 2, got 1
 ```
 
+```vl
+function add(a: i32, b: i32 = 10): i32 { return a + b }
+const f: (a: i32) => i32 = add // refused: `f`: expected (a: i32) => i32, got (i32, i32) => i32
+```
+
 > Why: Names resolve at the declaration so a library's default means the library's binding, not
 > whatever the caller happens to name. It is evaluated at the call so `__callsite__` can be the
 > call's position. Only literals, module-level `const`s and `__callsite__` are admitted because they
 > read the same at every call; anything else would have to be evaluated inside the callee, which
 > would then need to know which arguments were omitted. A default fills in a direct call only,
-> so each function has one arity and no call needs overload resolution.
+> so each function has one arity and no call needs overload resolution. TypeScript instead makes a
+> defaulted parameter optional in the function's type, so `f(1)` above is legal there.
 
 <a id="e11-4"></a>**E11.4** `x.f(a)` calls a function `f` whose first parameter is named `self`, with `x` as
 that argument, in the order [E11.6](#e11-6) gives: a field comes first, and a function found by
