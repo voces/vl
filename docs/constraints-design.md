@@ -42,7 +42,7 @@ function dbl2(a) { return a + a }             // unannotated parameter (inferred
 Both check and RUN at `i32` (`6`), `f64` (`3`), and `string` (`"abab"`), and both refuse a
 boolean argument **at the call site**:
 
-```
+```text
 operator '+' is not defined for boolean and boolean (the call's argument types)
 ```
 
@@ -67,7 +67,7 @@ parses and checks (function types take unnamed parameters — `(self: i32)` insi
 a parse error at the `:`). But it means a real closure **field**. With a free
 `toString(self: Circle)` in scope, `render(c)` refuses:
 
-```
+```text
 argument 1: expected {toString: (Circle) => string}, got Circle
 ```
 
