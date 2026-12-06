@@ -26,7 +26,9 @@ of its holes.
    with a written bound of its own is judged against it at the declaration ([types.md
    §T9.7](../../spec/types.md#t9-7)). Bounds keep body order, which is the order
    the solver replays them in. A derived hole (a field, element, return or operand read off another
-   hole) records its derivation, so a later pin can re-base it on the hole it came from.
+   hole, or the width a literal takes beside one) records its derivation, so a later pin can
+   re-base it on the hole it came from, and the template's column holds it where the type depends
+   on the hole.
 3. **Return inference.** An un-annotated return is inferred from the body's returns once the body is
    checked. A recursion group has no callee to check first, so its members settle by a fixpoint:
    each member settles, tentative answers a cycle break left are reset, and the group settles
@@ -48,6 +50,8 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
 
 - **Producers** (write the fact):
   - `compiler/check_iface.vl:bndPush`: records one deferred demand on its owner's interface.
+  - `compiler/check_coal.vl:mkDerivedHole`: a derived hole and its derivation, answered at a pin
+    by `compiler/check_relate_core.vl:substHoleTyReal`.
   - `compiler/check_hole_rows.vl:holeDemandTy`: a hole's demanded shape from its body's uses.
   - `compiler/check_inferred_return.vl:finishInferredReturn`: an un-annotated function's return.
   - `compiler/elab_stub.vl:elabStubArgsPrime`: the stub key of an argument of uncalled hole
@@ -92,6 +96,22 @@ still answer part of a hole's type.
   that meets a hole, beside the scheme; removed by L2 S5.
 - Legacy: a quiet body probe solves a top-level hole from its first concrete destination
   (`compiler/check_fn_decl.vl:solveUnannotParams`); removed by L2 S7.
+- A literal's width is a derived hole only where the shared adoption writer
+  (`compiler/check_num_adopt.vl:numLitAdoptDst`, `numLitAdoptPeer`) meets a hole that derives from
+  a parameter of the body being checked (`compiler/check_program.vl:litHoleKeyed`): an operator
+  operand, a match pattern and a delivery that reaches the writer. These still record the default,
+  and the instance's re-check decides them: a literal argument to a hole callee, a list element, a
+  method argument, a match arm or bound `if` beside a hole arm, an intrinsic's argument
+  (`max(x, 1)`), a return delivered through `adoptRetLits`, a radix tree past `i32`, and every
+  literal over a lambda's own hole, which no key binds while the lambda is uncalled, and a literal
+  beside a hole call's result or anything derived from it, whose width the arrow facts decide
+  (L2's arrow bound). A literal
+  binding (`let t = 0`) is the literal variable of
+  [the L2 design](../../internals/l2-inferred-interfaces-design.md) §3.3, not a derived hole.
+- An operator's result over a literal operand is decided at the pin by its own derivation
+  (`HD_BINOP`, `HD_COAL`) beside the literal's, from the literal's default type; the two agree on
+  every width a corpus program reaches; removed by L2 C2b, which reads the result off the literal's
+derivation.
 - Legacy: an instance's re-check solves what the template left open again at its own bindings;
   removed by INST I3.
 - The invariant is not checked mechanically.

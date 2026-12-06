@@ -62,14 +62,18 @@ through one reader that applies it.
 ## Prevents by construction
 
 A reader of a node's type at an instance getting the template's open type, another instance's
-type, or a join over every instance.
+type, or a join over every instance; and a template node whose type a parameter decides recorded
+at a default that substitution cannot correct, such as a literal operand's width.
 
 ## Status and gaps
 
 Partial: one reader exists, but it does not yet answer from substitution alone.
 - Legacy: the elaboration re-checks each instance's body and the reader prefers its record
   (`compiler/emit_elab.vl:elabNodeTyAt`, `compiler/emit_elab.vl:elabNodeTy`, picked by
-  `compiler/inst_src.vl:instSrcOf`); removed by INST I3.
+  `compiler/inst_src.vl:instSrcOf`); removed by INST I3. It still decides a literal's width
+  where the template records the default ([`hole-infer`](../hole-infer/README.md) names those
+  positions). A node of a nested hole lambda read at its header's key is open under
+  substitution: it is typed only at the lambda's own key.
 - Legacy: mono clones and re-checks each instance and re-runs collect passes over what it minted,
   and the IR builder builds from the clone (`compiler/emit_mono.vl:monomorphize`); removed by INST I2
   for declared generics and INST I3 for hole functions.
