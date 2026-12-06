@@ -7,7 +7,7 @@
 // step, so plain Numbers are exact.
 
 function main() {
-  const n = Number(Deno.args[0] ?? 8000);
+  const n = Number(process.argv[2] ?? 8000);
   const w = n;
   const h = n;
   const iter = 50;

@@ -6,15 +6,22 @@
 // how many were under 8 elements (a grow helper's first backing), and the functions that call the
 // `__grow_*` helpers, by calls: which push spellings grow. Names come from the module's name
 // section (build it with `--names`; an unnamed function prints `#<index>`).
-//   deno run -A scripts/alloc-census.ts [--json] [--sites] <program.vl>...      (from the checkout root)
-//   deno run -A scripts/alloc-census.ts [--json] [--sites] --self <seed.wasm> <entry.vl> [--by-fn]
+//   node scripts/alloc-census.ts [--json] [--sites] <program.vl>...      (from the checkout root)
+//   node scripts/alloc-census.ts [--json] [--sites] --self <seed.wasm> <entry.vl> [--by-fn]
 // `--by-fn` also prints, per function the seed's names section names, its list headers and
 // backings and their difference, the functions with the most headers first.
 // `--wasm` takes already-built modules in place of programs. `--no-same-output` skips the
 // uninstrumented reference run and reports `sameOutput: null`: the gates use it where another
 // run already proves the output. `$VL` names the host binary.
 // Kind: census
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { vlHostImports } from "../compiler/vlHostImports.ts";
+
+const ARGV = process.argv.slice(2);
 
 /** Instantiate `wasm` over the shared JS imports: its printed lines, and its exports, which carry
  * the census's `__ac_*` counter globals. */
@@ -37,14 +44,14 @@ const KINDS = [
   "record",
   "other",
 ];
-const json = Deno.args.includes("--json");
-const sites = Deno.args.includes("--sites");
-const byFn = Deno.args.includes("--by-fn");
-const noSame = Deno.args.includes("--no-same-output");
-const prebuilt = Deno.args.includes("--wasm");
-const selfAt = Deno.args.indexOf("--self");
+const json = ARGV.includes("--json");
+const sites = ARGV.includes("--sites");
+const byFn = ARGV.includes("--by-fn");
+const noSame = ARGV.includes("--no-same-output");
+const prebuilt = ARGV.includes("--wasm");
+const selfAt = ARGV.indexOf("--self");
 const FLAGS = ["--json", "--sites", "--by-fn", "--no-same-output", "--wasm"];
-const files = selfAt >= 0 ? [] : Deno.args.filter((a) => !FLAGS.includes(a));
+const files = selfAt >= 0 ? [] : ARGV.filter((a) => !FLAGS.includes(a));
 const censusArgs = (names: Map<number, string>) =>
   sites ? ["--sites", "--calls-to", growIndices(names).join(",") || "-1"] : [];
 
@@ -185,21 +192,13 @@ const printSites = (
     );
   }
 };
-const vl = Deno.env.get("VL") ?? "./scripts/vl-host/target/release/vl";
-const censusVl = new URL("./alloc-census.vl", import.meta.url).pathname;
-const sh = async (args: string[]) => {
-  const o = await new Deno.Command(vl, {
-    args,
-    stdout: "piped",
-    stderr: "piped",
-  }).output();
-  if (!o.success) {
-    throw new Error(
-      `vl ${args.join(" ")}: ${new TextDecoder().decode(o.stderr)}`,
-    );
-  }
+const vl = process.env.VL ?? "./scripts/vl-host/target/release/vl";
+const censusVl = fileURLToPath(new URL("./alloc-census.vl", import.meta.url));
+const sh = (args: string[]) => {
+  const o = spawnSync(vl, args, { encoding: "utf8", maxBuffer: 1 << 30 });
+  if (o.status !== 0) throw new Error(`vl ${args.join(" ")}: ${o.stderr ?? o.error}`);
 };
-const tmp = await Deno.makeTempDir({ prefix: "vl-alloc-" });
+const tmp = mkdtempSync(join(tmpdir(), "vl-alloc-"));
 
 type Exp = Record<string, (...a: number[]) => number>;
 // Compiles `entry` with one seed instance, staging every module it imports, as the corpus oracle
@@ -211,7 +210,7 @@ const compileWith = (exp: Exp, entry: string): Uint8Array => {
   const read = (key: string) => {
     const std = key.startsWith("std:") ? `std/${key.slice(4)}.vl` : key;
     try {
-      return Deno.readTextFileSync(std);
+      return readFileSync(std, "utf8");
     } catch {
       return undefined;
     }
@@ -222,7 +221,7 @@ const compileWith = (exp: Exp, entry: string): Uint8Array => {
     if (src !== undefined) push(exp.modSrcPush, src);
     exp.modCommit(src !== undefined ? 1 : 0);
   };
-  const src = Deno.readTextFileSync(entry);
+  const src = readFileSync(entry, "utf8");
   commit(entry, src);
   for (;;) {
     const n = exp.modPendingCount();
@@ -284,18 +283,18 @@ const reportByFn = (
   const th = rows.reduce((a, r) => a + r.h, 0);
   const tk = rows.reduce((a, r) => a + r.k, 0);
   console.log(`by function: headers ${th}, backings ${tk}, surplus ${th - tk}`);
-  for (const r of (Deno.env.get("AC_ALL") ? rows : rows.slice(0, 60))) {
+  for (const r of (process.env.AC_ALL ? rows : rows.slice(0, 60))) {
     const nm = names.get(r.f) ?? `#${r.f}`;
     console.log(`${r.h}\t${r.k}\t${r.h - r.k}\t${nm}`);
   }
 };
 try {
   if (selfAt >= 0) {
-    const seed = Deno.args[selfAt + 1];
-    const entry = Deno.args[selfAt + 2];
+    const seed = ARGV[selfAt + 1];
+    const entry = ARGV[selfAt + 2];
     const inst = `${tmp}/seed.wasm`;
     const seedNames = funcNames(
-      new WebAssembly.Module(await Deno.readFile(seed)),
+      new WebAssembly.Module(readFileSync(seed)),
     );
     await sh([
       "run",
@@ -307,11 +306,11 @@ try {
       inst,
     ]);
     const plain = noSame ? null : new WebAssembly.Instance(
-      new WebAssembly.Module(await Deno.readFile(seed)),
+      new WebAssembly.Module(readFileSync(seed)),
       {},
     );
     const ins = new WebAssembly.Instance(
-      new WebAssembly.Module(await Deno.readFile(inst)),
+      new WebAssembly.Module(readFileSync(inst)),
       {},
     );
     const b = compileWith(ins.exports as unknown as Exp, entry);
@@ -344,7 +343,7 @@ try {
       await sh(["build", f, "-o", plain, ...(sites ? ["--names"] : [])]);
     }
     const plainNames = funcNames(
-      new WebAssembly.Module(await Deno.readFile(plain)),
+      new WebAssembly.Module(readFileSync(plain)),
     );
     await sh([
       "run",
@@ -354,8 +353,8 @@ try {
       plain,
       inst,
     ]);
-    const b = await runWasm(await Deno.readFile(inst));
-    const a = noSame ? null : await runWasm(await Deno.readFile(plain));
+    const b = await runWasm(readFileSync(inst));
+    const a = noSame ? null : await runWasm(readFileSync(plain));
     const same = a === null ? null : a.logs.join("\n") === b.logs.join("\n");
     const ex = b.exports as Record<string, WebAssembly.Global>;
     const row: Record<string, unknown> = { program: f, sameOutput: same };
@@ -390,5 +389,5 @@ try {
     if (sites) printSites(f, siteRows(ex, plainNames), ex, plainNames);
   }
 } finally {
-  await Deno.remove(tmp, { recursive: true });
+  rmSync(tmp, { recursive: true, force: true });
 }

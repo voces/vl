@@ -21,7 +21,7 @@ byte-indexed; code points come from iteration, as the strings design fixes.
 **Runtime helpers.** Hashing, equality, two-part concat, the byte view and its inverse, and the
 literal fill are shared helpers written once as IR in `ir_helper.vl` and lowered by
 `irLowerHelper` into the code section's helper slots. Hash is FNV-1a over the view's bytes,
-memoised in the header; equality compares length first, then bytes. The literal pool
+memoised in the header; equality tests identity, then length, then the bytes. The literal pool
 (`collectStrPool`) gives every fitting literal its own exact-fit `array.new_fixed`, so a literal
 never has slack.
 
@@ -97,6 +97,30 @@ Built: the representation and all three lowerings hold today.
 
 - A template-spelled self-append (`` s = `${s}x` ``) is not recognised as an append, so it takes
   the copying lowering: a cost gap, not a wrong value.
+
+## Open questions
+
+String identity for equality, measured by a census of every `__str_eq__` call in the self-compile
+(64.9M calls) and the benches (ruled by the coordinator, 2026-12-06). Of the self-compile's calls, 26.4%
+are identical references, 52.3% differ in length, 6.8% are equal but not identical and 14.6% are
+equal-length and unequal. None of the candidates below is built:
+
+- *A cached-hash test* before the byte walk (both hashes set and different answers 0) was built
+  and measured. 93% of the equal-length unequal calls take it, yet it saves only 0.04% of the
+  self-compile's fuel, since an unequal walk usually stops in its first eight bytes. Every equal
+  compare pays the extra test, which costs the map benchmarks' probes 2.7% to 4.5% of their fuel
+  (`word-freq` +4.5%, `set-ops` +3.2%, `map-string` +2.7%) and `str-eq` 2.0%.
+- *Canonicalising* a string to the pooled literal it just matched reaches 4.3% of calls (a later
+  compare of the same string with the same literal).
+- *Atoms* (pooled literals compared by identity alone) reach 2.1% (two unequal literals of one
+  length).
+- *A static table of the program's literals*, probed on a string's first compare, reaches the 7.5M
+  literal-against-runtime compares, of which 2.4M are against a string equal to no literal.
+- *Full runtime interning* is parked. Why: WasmGC has no weak references, so an intern table keeps
+  every string alive, and evicting one breaks the atom invariant (two equal strings, two atoms).
+  It is also the only candidate that reaches the benches' losses: their compares are map probes
+  after a hash match (`word-freq`, `map-string`, `set-ops`: all equal but not identical, run-time
+  strings), which no literal scheme touches.
 
 ## Detail
 

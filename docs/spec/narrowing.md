@@ -70,13 +70,15 @@ print(keep.length) // prints 1
 type A = { x: i32 }
 type B = { x: 1 | 2 }
 const keep: B[] = []
-function stash(a: A) { if a is B { keep.push(a) } }   // refused: 'a' is narrowed by `is` only for reading its fields; it is still declared A and a later write may widen it, so it cannot be delivered as B
+function stash(a: A) {
+  if a is B { keep.push(a) }
+} // refused: 'a' is narrowed by `is` only for reading its fields; it is still declared A and a later write may widen it, so it cannot be delivered as B
 ```
 
 ```vl
 type K = 1 | 2
 function f(xs: i32[]): K[] {
-  if xs is K[] { return xs }   // refused: 'xs' is narrowed by `is` only for reading its elements
+  if xs is K[] { return xs } // refused: 'xs' is narrowed by `is` only for reading its elements
   return []
 }
 ```
@@ -165,7 +167,7 @@ type K = 1 | 2
 function f(xs: i32[]): i32 {
   if xs is K[] {
     xs.push(5)
-    const j: K = xs[0]   // refused: `j`: expected K (1 | 2), got i32 — 'xs' is no longer narrowed to K[]
+    const j: K = xs[0] // refused: `j`: expected K (1 | 2), got i32 — 'xs' is no longer narrowed to K[]
     return j
   }
   return 0
@@ -182,7 +184,8 @@ answer it.
 > Status: over a union of map types, `is` reads the member the value was delivered as, so a value
 > that fits the narrower member answers `false` (D18613). `m is {[K]: V2}` where `V2` stores like
 > `V1` (`{[string]: K}` over `{[string]: i32}`) is refused, "`is` cannot tell … yet: they share
-> one representation" (D18614).
+> one representation" (D18614). Over a union of list types, `is K[]` on an empty list stored as another
+> list type reads the member and answers `false` (D18648).
 
 <a id="n2-3"></a>**N2.3** `x is L`, for a literal or a union of literals `L`, narrows a literal union the same
 way. A compare `x == L` against one literal narrows exactly as `x is L` does, and `x != L` as
@@ -269,7 +272,7 @@ function pick<T>(x: T, y: T | null): T {
   return x
 }
 print(pick(1, null)) // prints 1
-print(pick(1, 5))    // prints 5
+print(pick(1, 5)) // prints 5
 ```
 
 ## <a id="n3"></a>N3. Where a fact holds

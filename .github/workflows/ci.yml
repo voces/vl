@@ -123,9 +123,10 @@ jobs:
         if: steps.docs_check.outputs.docs_only == 'true'
         with:
           node-version: 24
-      # The list's `*.test.vl` files need the native host and a seed: the published ones
-      # (`seed-latest`, scripts/fetch-host.sh and fetch-seed.sh) download in seconds, and a
-      # docs-only change moves neither the compiler nor the host.
+      # The list's `*.test.vl` files need the native host, a seed and std/ that agree: the published
+      # seed-latest host and seed (seconds to download) with std/ from the commit they were built
+      # from (its seed-fingerprint.txt). HEAD's std/ can import an intrinsic or host call a seed
+      # published before it lacks (#12048, 3a02a9b1c8), and a docs-only change moves none of them.
       - name: Doc checks (docs-only change)
         if: steps.docs_check.outputs.docs_only == 'true'
         run: |
@@ -133,7 +134,16 @@ jobs:
           node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test $(grep '^tests/node/' .github/docs-checks.txt)
           vl=$(grep -v '^#' .github/docs-checks.txt | grep '\.test\.vl$' || true)
           if [ -n "$vl" ]; then
-            scripts/fetch-host.sh && scripts/fetch-seed.sh
+            scripts/fetch-seed.sh
+            gh release download seed-latest -R "$GITHUB_REPOSITORY" -p seed-fingerprint.txt -p vl-host-linux-x86_64 -p vl-host-manifest.txt -D "$RUNNER_TEMP/pub" --clobber
+            at=$(sed -n 's/^commit: *//p' "$RUNNER_TEMP/pub/seed-fingerprint.txt")
+            [ "$(sed -n 's/^commit: *//p' "$RUNNER_TEMP/pub/vl-host-manifest.txt")" = "$at" ] || { echo "seed-latest's host and seed name different commits"; exit 1; }
+            [ "$(sha256sum < "$RUNNER_TEMP/pub/vl-host-linux-x86_64" | cut -d' ' -f1)" = "$(sed -n 's/^bin-sha256: *//p' "$RUNNER_TEMP/pub/vl-host-manifest.txt")" ] || { echo "host checksum mismatch"; exit 1; }
+            mkdir -p scripts/vl-host/target/release
+            install -m 755 "$RUNNER_TEMP/pub/vl-host-linux-x86_64" scripts/vl-host/target/release/vl
+            # In place: the suites find the checkout from $VL_STD, and a docs-only change has no std/.
+            find std -mindepth 1 -delete && git archive "$at" std | tar -x
+            echo "doc checks: host, seed and std/ of ${at:0:9}"
             # The suites' own contract (scripts/vl-test.sh): VL_BIN, VL_COMPILER_WASM, VL_TEST_TMP.
             export VL_BIN="$PWD/scripts/vl-host/target/release/vl" VL_COMPILER_WASM="$PWD/build/vl-compiler.wasm"
             VL_TEST_TMP="$(mktemp -d)/scratch"; mkdir -p "$VL_TEST_TMP"; export VL_TEST_TMP
@@ -169,37 +179,15 @@ jobs:
         if: steps.verdict.outputs.heavy == 'true'
         run: npm ci
 
-      # `deno check` now covers only the surviving type leaves (coreTypes.ts,
-      # diagnostics.ts) — the TS compiler core is deleted; the `.vl` compiler is
-      # type-checked by the native checker (lint-self.sh in the `checks` job).
-      - name: Type-check (compiler)
+      # tsc --noEmit over the root tree and lsp/ (deno-deprecation.md, "Typecheck and lint"): the
+      # suites run with types stripped and esbuild does not check, so a type error is caught only here.
+      - name: Type-check (tsc)
         if: ${{ !cancelled() && steps.verdict.outputs.heavy == 'true' && steps.deps.outcome == 'success' }}
-        run: deno check compiler/*.ts
-
-      # The root deno.json EXCLUDES lsp/ and the test suites run --no-check, so
-      # without this step a type error in lsp/src/*.ts passes every gate and all
-      # of CI, surfacing only at runtime in the editor (measured 2026-09-01 —
-      # the bundler is esbuild, which strips types without checking them).
-      # --node-modules-dir=none resolves the npm deps mapped in lsp/deno.json
-      # from deno's own cache, never node_modules — so this grades identically
-      # here and in every local layout (main checkout, agent worktrees with a
-      # symlinked or absent node_modules). Without it, deno ≥2.9.6's byonm
-      # nearest-manifest rule graded three different answers across those
-      # layouts (measured 2026-09-01).
-      - name: Type-check (lsp)
-        if: ${{ !cancelled() && steps.verdict.outputs.heavy == 'true' && steps.deps.outcome == 'success' }}
-        run: deno check --node-modules-dir=none --config lsp/deno.json lsp/src/*.ts
+        run: node_modules/.bin/tsc -p tsconfig.json && node_modules/.bin/tsc -p lsp/tsconfig.json
 
       - name: Lint
         if: ${{ !cancelled() && steps.verdict.outputs.heavy == 'true' && steps.deps.outcome == 'success' }}
         run: deno lint
-
-      # The root deno.json EXCLUDES lsp/ from the step above — even a path passed
-      # explicitly on its CLI is skipped — so lsp/ is linted by nothing without
-      # this. lsp/deno.json carries no exclude of its own.
-      - name: Lint (lsp)
-        if: ${{ !cancelled() && steps.verdict.outputs.heavy == 'true' && steps.deps.outcome == 'success' }}
-        run: deno lint --config lsp/deno.json lsp/src/ lsp/scripts/
 
       - name: Test (.vl corpus)
         if: ${{ !cancelled() && steps.verdict.outputs.heavy == 'true' && steps.deps.outcome == 'success' }}
@@ -255,8 +243,6 @@ jobs:
     outputs:
       heavy: ${{ steps.verdict.outputs.heavy }}
       tree: ${{ steps.verdict.outputs.tree }}
-      # The commit a master run measures from (the last green master grade), for the ratchets.
-      base: ${{ steps.docs_check.outputs.base }}
       seed_key: ${{ steps.keys.outputs.seed }}
       bin_key: ${{ steps.keys.outputs.bin }}
       rustc: ${{ steps.keys.outputs.rustc }}
@@ -789,14 +775,14 @@ jobs:
       # The architecture RATCHETS (review P2) and the phase-state census (L5): counts of code the
       # lanes retire, against the same counts at the base; a rise fails unless an entry the change
       # adds under scripts/ratchet-ledger.d/ names it. A pull request's base is its merge-base with
-      # its own base branch (a stacked PR's parent); the hourly master grade grades the batch since
-      # the last green master run, and ci-bisect.yml names the commit that made a rise.
+      # its own base branch (a stacked PR's parent); a master run grades its own first parent, since
+      # each ledger entry names one change's exact rise (master-fast runs this on every push).
       - name: Architecture ratchets
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
           RATCHET_BASE_REF: ${{ github.base_ref || 'master' }}
         run: |
-          if [ "${{ github.event_name }}" != pull_request ]; then export RATCHET_BASE="${{ needs.seed.outputs.base || 'HEAD^1' }}"; fi
+          if [ "${{ github.event_name }}" != pull_request ]; then export RATCHET_BASE=HEAD^1; fi
           scripts/arch-ratchets-check.sh --compiler build/vl-compiler.wasm
 
       # No Python: a tracked .py file or a python invocation in a script fails.
@@ -1232,6 +1218,12 @@ jobs:
       # github.com release downloads 504 intermittently; npm carries the same pinned build.
       - if: env.RUN == 'true' && steps.setup-deno-6.outcome == 'failure'
         run: npm i -g deno@$(tr -d ' \r\nv' < .dvmrc) && deno --version
+
+      # The L2 tripwire's allocation census (scripts/alloc-census.ts) runs under Node.
+      - if: env.RUN == 'true'
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
 
       - name: Cache Deno modules
         if: env.RUN == 'true'

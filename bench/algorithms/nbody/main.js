@@ -127,7 +127,7 @@ function advance(bodies, dt) {
 }
 
 function main() {
-  const n = Number(Deno.args[0] ?? 50000000);
+  const n = Number(process.argv[2] ?? 50000000);
   const bodies = makeBodies();
   offsetMomentum(bodies);
   console.log(fmt9(energy(bodies)));

@@ -53,7 +53,7 @@ requirements list from webcraft's side — what "done" needs to mean.
 
 ### P0.1 `Buffer`: allocation + full-width load/store  ✅ SHIPPED
 
-```vl
+```vl sketch
 const buf = Buffer(byteLength)      // zero-filled; grows the one linear memory
 buf.length: i32
 // the full width matrix, both directions (today: 4 store widths, 1 load width):
@@ -70,7 +70,7 @@ buf.loadF64(off): f64   buf.storeF64(off, v)
 > code block above is the API, spelled `store8`/`store16` rather than
 > `storeU8`/`storeI8` (see below), and it lives in `std:buffer`:
 >
-> ```vl
+> ```vl sketch
 > import { Buffer, bufferMark, bufferRelease } from "std:buffer"
 >
 > const buf = Buffer(byteLength)        // zero-filled; grows the one linear memory
@@ -86,7 +86,7 @@ buf.loadF64(off): f64   buf.storeF64(off, v)
 > arithmetic. Underneath is a raw intrinsic floor a program may use directly —
 > eight loads, six stores, the two size ops and the two bulk ops, twenty in all:
 >
-> ```vl
+> ```vl sketch
 > __load_i8__(a): i32     // i32.load8_s   — sign-extends
 > __load_u8__(a): i32     // i32.load8_u   — zero-extends
 > __load_i16__(a): i32    // i32.load16_s
@@ -216,7 +216,7 @@ export with `(offset, len)`.
 
 ### P0.3 Reinterpret casts (bitcasts)  ✅ SHIPPED
 
-```vl
+```vl sketch
 f32bits(x: f32): i32     // i32.reinterpret_f32
 f32fromBits(b: i32): f32 // f32.reinterpret_i32
 f64bits(x: f64): i64
@@ -279,7 +279,7 @@ unsigned variants `divU`, `remU`, `ltU/leU/gtU/geU` (`>>>` already exists).
 
 ### P1.1 Typed views over Buffer  ✅ SHIPPED, bracket included — and ask A1 (the descriptor reload) is CLOSED
 
-```vl
+```vl sketch
 const x  = buf.f32view(offset, count)   // F32View
 const id = buf.i32view(offset, count)
 x[i]        // f32.load at offset + i*4, index-bounds = count
@@ -350,7 +350,7 @@ ring and for the differential harness to diff columns.
 > both ways and compared), and two `@trap` files.
 > `docs/internals/buffer-design.md` §M8.
 >
-> ```vl
+> ```vl sketch
 > const x = buf.f32view(off, count)     // F32View
 > x[i] = v ; const a = x[i] ; x.length  // the spec's spelling
 > x.setF32(i, v) ; const b = x.getF32(i)  // the accessor spelling, still there
@@ -411,7 +411,7 @@ ring and for the differential harness to diff columns.
 
 ### P1.2 Flat record layouts (AoS tier — the Lua VM's requirement)  ✅ SHIPPED, `rows<T>` and the bracket included — as a CONTAINER, never as a method
 
-```vl
+```vl sketch
 flat type TValue = { value: i64, tt: i32, pad: i32 }   // explicit order, fixed size 16
 const stack = buf.rows<TValue>(offset, count)
 stack[i].tt          // i32.load at offset + i*16 + 8
@@ -435,7 +435,7 @@ stack[i].tt          // i32.load at offset + i*16 + 8
 > design rather than by phase (last bullet).
 > `docs/internals/flat-records-design.md` is the design record.
 >
-> ```vl
+> ```vl sketch
 > flat type TValue = { value: i64, tt: i32, pad: i32 }
 >
 > const row = base + i * TValue.size    // 16
@@ -482,7 +482,7 @@ stack[i].tt          // i32.load at offset + i*16 + 8
 >   resolves them by name at the instance — so §3's reject stands and costs this
 >   nothing (`flat-records-design.md` §11.4). §10's shape, whole:
 >
->   ```vl
+>   ```vl sketch
 >   type Rows<R, A> = { base: i32, count: i32, brand: A }
 >   function "[]"<R, A>(self: Rows<R, A>, i: i32): A { return self.base + i * R.size }
 >
@@ -757,7 +757,7 @@ eliminate some checks; "some" isn't a contract.)
 >    speed before trading the call away.
 > 2. **The fast pattern is the hoisted base**, and it is FREE — identical to the
 >    hand-written raw kernel at every optimization level:
->    ```vl
+>    ```vl sketch
 >    const xb = x.byteAddrF32(0)
 >    const n = x.length
 >    let i = 0
@@ -840,7 +840,7 @@ eliminate some checks; "some" isn't a contract.)
 > API and the same win is reachable by hand today.
 >
 > **3. The fast pattern, restated, and the rung it needs: NONE.**
-> ```vl
+> ```vl sketch
 > const a = x.byteAddrF32(0)     // base, once
 > const n = x.length             // extent, once
 > let i = 0
@@ -909,7 +909,7 @@ i32` or similar) closes it. Cheap, high-value for engine code.
 > Maintainer's note (vl side): **SHIPPED, both customers, and the views hack is
 > deleted.** `docs/internals/newtype-design.md` is the design record.
 >
-> ```vl
+> ```vl sketch
 > type EntityId = new i32                       // and PlayerSlot, AbilityHandle
 > type F32View  = new { base: i32, length: i32 } // std:buffer, back to `base`
 > ```
@@ -1129,37 +1129,6 @@ and needs nothing from vl beyond scalar exports.
   > (a multi-pattern arm gets no then-narrowing, so `scrut.x` cannot type), a
   > duplicate binding, a body declaration shadowing a binding, and an unknown field.
   > `docs/internals/match-design.md` is the design record.
-- **A MAP MISS NARROWS AS PRESENT for a numeric value type — filed 2026-08-25, NOT an
-  ask, found while working A3 and reported because it is on your path.** wc3's
-  fourCC rule tables are `{[i32]: i32}`, and this is what reading one back does:
-
-  ```vl
-  const m: {[string]: i32} = Map()
-  m["a"] = 7
-  const v: i32 | null = m["nope"]
-  if v is i32 { print("PRESENT") } else { print("absent") }   // prints PRESENT
-  ```
-
-  > A silent wrong answer, `vl check`-clean, in the spelling the compiler's own
-  > diagnostic recommends (*"narrow it first, e.g. `if v is i32 { print(v) }`"*).
-  >
-  > **`.has(k)` and `m[k] ?? d` are both CORRECT** — they probe the entry table — and a
-  > HIT is correct. Only the narrowing spelling lies, so **the workaround is to use
-  > `?? default` or `.has` and not `is`** on a numeric-valued map until this is fixed.
-  >
-  > **It follows the rep split**, which bounds it: `boolean` (an i32 sentinel), `string`
-  > and a STRUCT value (both refs) all carry a representable absent and answer
-  > correctly. `i32`/`i64`/`f64`/`f32` are the box widths, and for them there is no box
-  > at all — `emitMapGet`'s own comment says a miss yields "the rep's empty value: 0.0
-  > for an f64 map, 0 for an i64 map", so the `| null` in the type has no runtime
-  > representation and `is V` is trivially true.
-  >
-  > **Not scheduled, because the fix is a ruling rather than a patch:** making it
-  > correct means routing a scalar-valued map read through the union-box path whenever
-  > it is consumed as a nullable, which ALLOCATES on every such read — on the hot path
-  > of the exact rule-table code the map tier exists for. Correctness versus cost, and
-  > it wants a decision before code. Pinned as a running witness by
-  > `tests/cases/soundness/xfail-miscompile-map-scalar-miss-narrows-present.vl`.
 - **Literal-union compact representation** (A16 remaining): order/state enums
   stored as i32 tags rather than softened values — mostly a memory nicety
   since authoritative enums live in Buffers anyway.
@@ -1225,7 +1194,7 @@ and needs nothing from vl beyond scalar exports.
   > **The pattern, verified end to end.** Brand the same shape twice and hand systems
   > the read brand:
   >
-  > ```vl
+  > ```vl sketch
   > type ReadHp  = new { base: i32, length: i32 }
   > type WriteHp = new { base: i32, length: i32 }
   >

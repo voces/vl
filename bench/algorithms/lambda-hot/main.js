@@ -15,7 +15,7 @@ function bump(x) {
 }
 
 function main() {
-  const n = Number(Deno.args[0] ?? 100000000);
+  const n = Number(process.argv[2] ?? 100000000);
   const mask = 1048575;
 
   // phase 1 — no call

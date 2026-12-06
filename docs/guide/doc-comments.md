@@ -30,7 +30,7 @@ const other = 7
 function ordinary(n: i32): i32 { return n }
 
 const x = 1 /// NOT documentation: a `///` after code comments that line and documents
-            /// nothing.
+/// nothing.
 ```
 
 The rule is the one the formatter already uses to decide a comment belongs to what follows it,
