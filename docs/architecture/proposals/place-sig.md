@@ -168,6 +168,29 @@ producer, because a type-fitting set beside it for effects would be a second pro
    - the `holeSlot*` lifts and judges, `compiler/check_relate_core.vl:holeLetJudge`'s capture
      deferral, and `compiler/check_write_scan.vl:cwFvAddValue`'s value-shape whitelist;
    - the "must return one type" refusal (`compiler/check_relate_core.vl:holeLetDisagreeMsg`).
+
+   **Judges read `setOf`: the late judge and its restart.** The slot, set, choice and `let`
+   judges run as one pin phase after the check pass (`compiler/check_pins.vl:pinRun`), once the
+   sets are built, not inside the pass that types the program: `setOf` needs that pass's types,
+   so a judge in the pass would read a set the pass has not decided.
+   - What a judge reads: only the members `setOf` gives the read's place, over every instance it
+     is walked in. The duplicate computation of which functions reach a read
+     (`compiler/check_relate_core.vl:holeLetReadsOf`, the `holeSlot*` lifts and paths) is deleted
+     with the judge that read it, not kept beside it.
+   - What a judge writes: a refusal the design owes, raised at the late step; or a demand, a
+     member's parameter checked at a call's argument types, noted as the phase's write.
+   - Why the restart ends: the demands are kept across rounds and only added to, out of a finite
+     set (each member's parameters, at the calls that reach it, at the types the program names),
+     and a round re-checks only when it adds a new one. The measure that falls is the number of
+     demands not yet noted, so the rounds are at most that number. The phase's budget
+     (`pinBudget`) is a guard: a spent budget with a demand pending refuses (`pinUnsettled`), as
+     every pin phase does, rather than dropping the demand.
+   - Cost: a program with no read a judge reads builds no sets and restarts nothing. A slice that
+     moves a judge reports the restart count on the self-compile and its guest fuel against its
+     base (the L2 fuel comparison).
+   - Order: the refusal-only judges move first and need no restart; the judges that note demands
+     move with the restart; the set half of `fnTagDecide` goes last, once nothing reads
+     `fnTagMembers`.
 5. Target: emit FNREP seeds its IR classes from the check's classes (the union-find with every
    edge taken as a join), by source place, never from `setOf`, so that a copy's storage is its
    source's and only per-instance refinement and storage remain emit work.
