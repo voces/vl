@@ -113,8 +113,8 @@ const PS_RES = 2
 const PS_VAL = 3
 // A built-in's callback result, by its call.
 const PS_CB = 4
-// Instance 0 is module scope and every function with one instance; 1 is an instance the check left
-// open, whose parameters are opaque.
+// Instance 0 is module scope and every function with one instance; 1 is a top-level function's
+// instance the check left open, whose parameters are opaque (a nested one's is minted per parent).
 const PS_INST_PLAIN = 0
 const PS_INST_OPEN = 1
 // The instance of a function of another module named as a value: a member whose body is not walked.
@@ -174,11 +174,15 @@ let psInstParent: {[i32]: i32} = Map()
 let psInstNames: {[i32]: string[]} = Map()
 let psInstTys: {[i32]: i32[]} = Map()
 let psInstDepth: {[i32]: i32} = Map()
+// The open instances minted per parent, and how many.
+let psInstOpen: {[i32]: boolean} = Map()
+let psOpenInsts = 0
 let psWalked: {[string]: boolean} = Map()
 let psWorkFn: i32[] = []
 // Functions with an instance per binding whose open walk waits on the closure; and the functions
 // walked at any instance.
 let psDeferred: i32[] = []
+let psDeferredInst: i32[] = []
 let psWalkedFn: {[i32]: boolean} = Map()
 let psWorkInst: i32[] = []
 // Per call node, the check's instance rows at it.
@@ -307,7 +311,7 @@ function psInstOf(
   parent: i32,
 ): i32 {
   if key == "" || psTemplate { return PS_INST_PLAIN }
-  if key[0] == 63 { return PS_INST_OPEN }
+  if key[0] == 63 { return psOpenInst(d, parent) }
   const nested = cwEnclosingFnOf(d) >= 0
   const s = i32ToStr(d)
     + ":"
@@ -323,6 +327,28 @@ function psInstOf(
   psInstParent[psInstCount] = if nested { parent } else { PS_INST_PLAIN }
   psInstCount = psInstCount + 1
   return psInstCount - 1
+}
+
+// The open instance of declaration `d` created in instance `parent`: one open instance for a
+// top-level declaration, and one per parent for a nested one, so a capture its open walk writes
+// lands in the frame that created it.
+function psOpenInst(d: i32, parent: i32): i32 {
+  if cwEnclosingFnOf(d) < 0 { return PS_INST_OPEN }
+  const s = i32ToStr(d) + ":?@" + i32ToStr(parent)
+  const got = psInstIx[s] ?? -1
+  if got >= 0 { return got }
+  psInstIx[s] = psInstCount
+  psInstFn[psInstCount] = d
+  psInstParent[psInstCount] = parent
+  psInstOpen[psInstCount] = true
+  psOpenInsts = psOpenInsts + 1
+  psInstCount = psInstCount + 1
+  return psInstCount - 1
+}
+
+// Whether instance `i` is one the check left open: its parameters are opaque.
+function psIsOpen(i: i32): boolean {
+  return i == PS_INST_OPEN || (psInstOpen[i] ?? false)
 }
 
 // The instance, from `inst` up its enclosing frames, that walks function `f`'s frame: the first
@@ -348,8 +374,9 @@ function psInstOwns(i: i32, f: i32): boolean {
 
 // Function `d` has an instance per binding: it is walked at the open instance only if no call
 // closes it, or its open value reaches unknown code or a call it cannot be closed at.
-function psDeferOpen(d: i32) {
+function psDeferOpen(d: i32, oi: i32) {
   psDeferred.push(d)
+  psDeferredInst.push(oi)
   return 0
 }
 
@@ -381,10 +408,12 @@ function psMember(p: i32, m: i32, mi: i32) {
   return 0
 }
 
-// The instance a member named as a value is walked in: one instance, or open for a declaration
-// with an instance per binding, whose binding a value position does not give.
-function psValueInst(d: i32): i32 {
-  return if ikGeneric(d) && !psTemplate { PS_INST_OPEN } else { PS_INST_PLAIN }
+// The instance a member named as a value in instance `inst` is walked in: open for a declaration
+// with an instance per binding, whose binding a value position does not give; else its one
+// instance, which for a nested function is the instance walking its enclosing frame.
+function psValueInst(d: i32, inst: i32): i32 {
+  const parent = if cwEnclosingFnOf(d) < 0 || psTemplate { PS_INST_PLAIN } else { psOwnerInst(inst, cwEnclosingFnOf(d)) }
+  return if ikGeneric(d) && !psTemplate { psOpenInst(d, parent) } else { parent }
 }
 
 // Walks function `d`'s body in instance `inst`.
@@ -396,7 +425,7 @@ function psWalkFn(d: i32, inst: i32) {
   for pp in f.fnParams {
     const bp = psPlace(PS_BIND, pp, inst)
     if declExported(d) { psOpaqueAt(bp, "boundary") }
-    else if inst == PS_INST_OPEN { psOpaqueAt(bp, "open-instance") }
+    else if psIsOpen(inst) { psOpaqueAt(bp, "open-instance") }
     const pn = nodeAt(pp)
     if pn is Param && pn.parDefault >= 0 {
       psMove(bp, psVal(pn.parDefault, inst, d))
@@ -502,8 +531,9 @@ function psStmt(s: i32, inst: i32, cur: i32): i32 {
     // A nested named function is a member of its own binding. One with an instance per binding
     // is walked per instance, as a top-level one is; any other shares the instance walking it.
     if ikGeneric(s) {
-      psMember(psPlace(PS_BIND, s, inst), s, PS_INST_OPEN)
-      psDeferOpen(s)
+      const oi = psValueInst(s, inst)
+      psMember(psPlace(PS_BIND, s, inst), s, oi)
+      psDeferOpen(s, oi)
     } else {
       psMember(psPlace(PS_BIND, s, inst), s, inst)
       psWalkFn(s, inst)
@@ -663,9 +693,10 @@ function psIdent(e: i32, inst: i32): i32 {
     const p = psPlace(PS_VAL, e, inst)
     psReached[d] = true
     const cut = ufcsModOfNode(d) != ufcsModOfNode(e)
-    const mi = if cut { PS_INST_CUT } else { psValueInst(d) }
+    const mi = if cut { PS_INST_CUT } else { psValueInst(d, inst) }
     psMember(p, d, mi)
-    if mi == PS_INST_PLAIN { psEnqueue(d, mi) }
+    // A nested function with one instance is walked with its enclosing frame.
+    if mi == PS_INST_PLAIN && cwEnclosingFnOf(d) < 0 { psEnqueue(d, mi) }
     return p
   }
   const p = psPlace(PS_BIND, d, psDeclInst(d, inst))
@@ -673,9 +704,10 @@ function psIdent(e: i32, inst: i32): i32 {
   return p
 }
 
-// The instance callee `d` takes at call `e` made in instance `inst`: the key its row closes to,
-// read inside `inst` when the row is relative to the declaration `inst` instances, or open.
-function psCalleeInst(e: i32, d: i32, inst: i32): i32 {
+// The instance callee `d`, created in instance `parent`, takes at call `e` made in instance
+// `inst`: the key its row closes to, read inside `inst` when the row is relative to the
+// declaration `inst` instances, or open.
+function psCalleeInst(e: i32, d: i32, inst: i32, parent: i32): i32 {
   if !ikGeneric(d) || psTemplate { return PS_INST_PLAIN }
   for r in psRowsAt[e] ?? [] {
     if instVecCalleeAt(r) == d {
@@ -684,7 +716,7 @@ function psCalleeInst(e: i32, d: i32, inst: i32): i32 {
       const od: i32[] = []
       const k = ikKeyIn(
         r,
-        psInstFn[inst] ?? -1,
+        if psIsOpen(inst) { -1 } else { psInstFn[inst] ?? -1 },
         psInstNames[inst] ?? [],
         psInstTys[inst] ?? [],
         psInstDepth[inst] ?? 0,
@@ -694,18 +726,11 @@ function psCalleeInst(e: i32, d: i32, inst: i32): i32 {
       )
       if k.length == 0 || k[0] != 63 {
         const depth = if od.length > 0 { od[0] } else { 0 }
-        return psInstOf(
-          d,
-          k,
-          ns,
-          ts,
-          depth,
-          psOwnerInst(inst, cwEnclosingFnOf(d)),
-        )
+        return psInstOf(d, k, ns, ts, depth, parent)
       }
     }
   }
-  return PS_INST_OPEN
+  return psOpenInst(d, parent)
 }
 
 // The callee of call `e`: a function declaration, -1 for a value, -2 for a built-in. A name is read
@@ -788,7 +813,7 @@ function psCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
   psCallIx.push(e)
   psCallPlace.push(p)
   psCallInst.push(inst)
-  if inst != PS_INST_OPEN { psCallClosed[e] = true }
+  if !psIsOpen(inst) { psCallClosed[e] = true }
   return psValueCall(p, args, psPlace(PS_VAL, e, inst), e, inst)
 }
 
@@ -833,8 +858,8 @@ function psDirectCall(e: i32, cn: Call, d: i32, inst: i32, cur: i32): i32 {
   const f = nodeAt(d)
   psDirect = psDirect + 1
   const cut = ufcsModOfNode(d) != ufcsModOfNode(e)
-  const ci = if cut { PS_INST_OPEN } else { psCalleeInst(e, d, inst) }
-  if ci == PS_INST_OPEN && !cut { psOpenCalls = psOpenCalls + 1 }
+  const ci = if cut { PS_INST_OPEN } else { psCalleeInst(e, d, inst, psOwnerInst(inst, cwEnclosingFnOf(d))) }
+  if psIsOpen(ci) && !cut { psOpenCalls = psOpenCalls + 1 }
   const cutWhy = if cut { "boundary" } else { "open-instance" }
   const args: i32[] = []
   if psRecv(cn.callFn) >= 0 { args.push(psRecv(cn.callFn)) }
@@ -843,7 +868,7 @@ function psDirectCall(e: i32, cn: Call, d: i32, inst: i32, cur: i32): i32 {
   let i = 0
   while i < args.length {
     const v = psVal(args[i], inst, cur)
-    if ci == PS_INST_OPEN {
+    if psIsOpen(ci) {
       psEscapeAt(v, cutWhy)
     } else if i < f.fnParams.length {
       psMove(psPlace(PS_BIND, f.fnParams[i], ci), v)
@@ -852,8 +877,8 @@ function psDirectCall(e: i32, cn: Call, d: i32, inst: i32, cur: i32): i32 {
   }
   psReached[d] = true
   // A call this module cannot close runs the open walk.
-  if ci == PS_INST_OPEN && !cut { psEnqueue(d, PS_INST_OPEN) }
-  if ci == PS_INST_OPEN { return psOpaqueVal(e, inst, cutWhy) }
+  if psIsOpen(ci) && !cut { psEnqueue(d, ci) }
+  if psIsOpen(ci) { return psOpaqueVal(e, inst, cutWhy) }
   psEnqueue(d, ci)
   return psPlace(PS_RES, d, ci)
 }
@@ -990,9 +1015,12 @@ function psBuild() {
   psInstNames = Map()
   psInstTys = Map()
   psInstDepth = Map()
+  psInstOpen = Map()
+  psOpenInsts = 0
   psWalked = Map()
   psWorkFn = []
   psDeferred = []
+  psDeferredInst = []
   psWalkedFn = Map()
   psWorkInst = []
   psRowsAt = Map()
@@ -1019,8 +1047,8 @@ function psBuild() {
     for s in rn.progStmts {
       const sn = nodeAt(s)
       if sn is FuncDecl && sn.fnName != "" {
-        const vi = psValueInst(s)
-        if vi == PS_INST_OPEN { psDeferOpen(s) } else { psEnqueue(s, vi) }
+        const vi = psValueInst(s, PS_INST_PLAIN)
+        if psIsOpen(vi) { psDeferOpen(s, vi) } else { psEnqueue(s, vi) }
       } else {
         psStmt(s, PS_INST_PLAIN, -1)
       }
@@ -1053,8 +1081,11 @@ function psBuild() {
     psClose()
     // A deferred function no call closed and nothing else walked runs its open walk.
     if w >= psWorkFn.length {
-      for d in psDeferred {
-        if !(psWalkedFn[d] ?? false) { psEnqueue(d, PS_INST_OPEN) }
+      let j = 0
+      while j < psDeferred.length {
+        const d = psDeferred[j]
+        if !(psWalkedFn[d] ?? false) { psEnqueue(d, psDeferredInst[j]) }
+        j = j + 1
       }
     }
     more = w < psWorkFn.length
@@ -1260,17 +1291,23 @@ function psResolve(c: i32, k: i64, ws: string[]) {
   if k != PS_OPAQUE_KEY && !psKeyIsFn(k) { return 0 }
   const m = psKeyDecl(k)
   const f = if k != PS_OPAQUE_KEY && m >= 0 && m < P.nodes.length { nodeAt(m) } else { null }
-  // An open member takes the instance the call's own row closes it to, walked after this closure.
+  // An open member with an instance per binding takes the instance the call's own row closes it
+  // to, walked after this closure; one open only because its frame is stays open.
   let mi = psKeyInst(k)
-  if k != PS_OPAQUE_KEY && mi == PS_INST_OPEN && psVcNode[c] >= 0 {
-    mi = psCalleeInst(psVcNode[c], m, psVcInst[c])
+  if k != PS_OPAQUE_KEY && psIsOpen(mi) && ikGeneric(m) && psVcNode[c] >= 0 {
+    mi = psCalleeInst(
+      psVcNode[c],
+      m,
+      psVcInst[c],
+      psInstParent[mi] ?? PS_INST_PLAIN,
+    )
   }
   if k != PS_OPAQUE_KEY && f is FuncDecl && mi != PS_INST_CUT {
     psEnqueue(m, mi)
   }
   if (
     k == PS_OPAQUE_KEY
-    || mi == PS_INST_OPEN
+    || psIsOpen(mi)
     || mi == PS_INST_CUT
     || !(f is FuncDecl)
   ) {
@@ -1309,7 +1346,7 @@ function psEscapeKey(k: i64, ws: string[]) {
     // An open value reaching unknown code runs its open walk, and what it returns escapes; another
     // module's function is cut, its body not walked.
     if mi == PS_INST_CUT { return 0 }
-    if mi == PS_INST_OPEN {
+    if psIsOpen(mi) {
       psEnqueue(m, mi)
       psEscape(psPlace(PS_RES, m, mi), ws)
       return 0
@@ -1522,7 +1559,7 @@ function placeSigBuild(): i32 {
   while i < psCallIx.length {
     const e = psCallIx[i]
     const cn = nodeAt(e)
-    const shadowed = psCallInst[i] == PS_INST_OPEN && (psCallClosed[e] ?? false)
+    const shadowed = psIsOpen(psCallInst[i]) && (psCallClosed[e] ?? false)
     if shadowed {
       skipped = skipped + 1
     } else if cn is Call {
@@ -1634,7 +1671,7 @@ function placeSigBuild(): i32 {
       + " open-instance-calls="
       + i32ToStr(psOpenCalls)
       + " instances="
-      + i32ToStr(psInstCount - PS_INST_CUT - 1)
+      + i32ToStr(psInstCount - PS_INST_CUT - 1 - psOpenInsts)
       + " direct="
       + i32ToStr(psDirect)
       + " builtin="

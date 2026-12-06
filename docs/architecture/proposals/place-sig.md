@@ -121,12 +121,13 @@ producer, because a type-fitting set beside it for effects would be a second pro
    through the value the instance that call's own row closes it to (`ikKeyIn`'s arrow rule), and
    is walked at the open instance only when no call closes it, its open value reaches unknown
    code (its result then escapes), or a direct or value call cannot close it; another module's
-   function is never re-keyed, and stays cut. Left: a direct call whose key stays open because an argument
+   function is never re-keyed, and stays cut. A nested function's open instance is per instance
+   that created it, carried in its member key, so its open walk writes its captures into its
+   creator's frame and a call through it takes its parent from the creator, not the caller. Left:
+   a direct call whose key stays open because an argument
    is itself an open arrow (a list of hole functions handed to a hole parameter), which closes
-   with the arrow facts the instance keys take from call sites; a call relative to a lambda's
-   enclosing instance inside a generic; and an open walk of a nested function, whose captured
-   writes land in a place no frame reads (a capture there should read the instance that created
-   the function, carried in its member key, which also gives a call through it the right parent).
+   with the arrow facts the instance keys take from call sites; and a call relative to a lambda's
+   enclosing instance inside a generic.
 4. Switch the readers. The instance a call through a value closes a member to is read from the
    check's set-call rows (`compiler/check_arrow_facts.vl:arrowSetCallRows`), which today come from
    the set half of `fnTagDecide`; this step makes `setOf` their source, closed to a fixpoint with
