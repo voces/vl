@@ -514,7 +514,8 @@ Replies received 2026-11-15:
     different storage for a function-typed parameter (`RClosure`, `RSetId` or `RDirect`).
     - The scheme is storage-free: a `BK_ARROW` bound solves to types only.
     - The instance key carries the storage decision of each function-typed parameter, from whoever
-      decides it.
+      decides it: the member set legacy storage is decided from is the key's `$fs.<i>` entry beside
+      the parameter's type ([`fn-param-key`](../architecture/proposals/fn-param-key.md)).
     - Storage has one decider: the tag-decision layer (`fnTagDecide`, `check_fn_tag.vl`). Its re-run
       after the elaboration (`fnTagRedecide`, `emit_sections.vl`) is a second decision. The goal is
       that it goes before L2 S3, so S3 never decides storage. Owner: lane G. `fnTagRedecide` is

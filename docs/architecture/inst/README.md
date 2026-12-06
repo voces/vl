@@ -93,6 +93,11 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
   can split or merge instances. A union-member copy is keyed by a `$rep.<i>` entry at its member
   (`compiler/emit_elab.vl:elabStorageEntries`, from `compiler/check_union_inst.vl:unionInstNote`'s
   per-argument note); its re-check decides tests of that parameter as it does a type variable's.
+- Legacy: a parameter a root call hands a tagged function set keys at the closed arrow the call's
+  bind row solves, and the set legacy storage is decided from is a `$fs.<i>` entry beside it
+  ([`fn-param-key`](../proposals/fn-param-key.md), `compiler/fn_param_key.vl:elabFsEntries`); removed
+  by FNREP R4. An untagged set, a call inside an instance and an arrow holding a function still key
+  at the argument's own open type.
 - A copy of a declaration that binds nothing has no key where no root walk keyed a call to it,
   and its slot builds mono's clone. Keying it waits on lifting mono's copy decision
   (`compiler/emit_mono.vl:monoMakeInstanceGo`, which reads pins under the instance being walked)

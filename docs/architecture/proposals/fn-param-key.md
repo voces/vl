@@ -2,7 +2,11 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `fn-param-key`
 
-**Status:** planned
+**Status:** partial. A tagged set a root call hands keys at the bind row's closed arrow beside its
+`$fs.<i>` entry. An untagged set, a call inside an instance and an arrow taking a function still
+key at the argument's own type. A call can also key at the closed signature with no `$fs` entry:
+the hole row whose call is -1 (step 4). The set has three records today: the type's set
+(`elabFnSetTy`), `$fs`, and `ekBindSetTy`.
 
 **Spec:** [T9](../../spec/types.md#t9) (a generic body's node types are its template's under the
 instance's binding) and [T8](../../spec/types.md#t8) (a function value's type is its signature);
@@ -27,17 +31,15 @@ once the entry is the type.
   `compiler/check_demands.vl:instGenFnHolePins` for a named one, both recorded by
   `compiler/check_bind_rows.vl:callBindNote`). For a called parameter it is the closed arrow; a
   parameter the body never calls, or hands back, takes the type its row or its destination gives.
-  `compiler/emit_elab.vl:elabSetArgBind` keys the call from that row and, in one rewrite at its
-  exit, puts the row's type in place of every set-typed binding its branches chose, handing the set
-  on as the key's set source.
-- **Producer of the set entry:** `compiler/emit_elab.vl:elabEnqueueAt`, from the set source it
-  already receives, so every keying path writes it: a root call, a call inside an instance, a hole
-  row. The entry is `$fs.<i>` for parameter `<i>`, spelled by the set's function ids
-  (`elabFnIdsStr`), present exactly where `elabBindStr` spells ids today. The entry's value is the
-  set source's type (its interned set id); `elabFnIdsStr` is only its spelling in the key string
-  and is never parsed back. `elabBindSetOf` reads it, and `ekBindSetTy` is derived from it:
-  `elabCallBindSets` and `elabKeySetsCopy` pass their set through the set source, or go, and
-  nothing else writes `ekBindSetTy`, so a key's member set has one record.
+  `compiler/fn_param_key.vl:elabCallSetSolved` puts that row's type (`elabRowTys`), carrying the set,
+  in place of a set-typed binding. Every root keying path calls it (`elabSetArgBind`'s exit,
+  `elabDrainHoleRows`, `elabDemandFrom`), and so does the check's shadow key.
+- **Producer of the set entry:** `compiler/fn_param_key.vl:elabFsEntries`, under `elabEnqueueAt`,
+  reading the set the type entry carries, or the re-keyed instance's own entry. The entry is
+  `$fs.<i>` for parameter `<i>`, spelled by the set's function ids (`elabFnIdsStr`), never parsed
+  back; a parameter with a `$fs` entry is spelled by its type alone (`elabFsBound`). The target is
+  one record of a key's member set: `elabBindSetOf` reads `$fs`, and `ekBindSetTy` is derived
+  from it (an open question).
 - **Readers:** the instance's substitution binds the parameter at
   `compiler/check_elab_cap.vl:elabFnSetTyMint` of the type and the `$fs` set: closed, and carrying
   the set every legacy storage reader (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged` and its
@@ -48,11 +50,22 @@ once the entry is the type.
 
 ## How it would be built
 
-1. `elabSetArgBind`'s exit rewrites each set-typed binding to the bind row's type and passes the
-   set on; no branch is edited alone and no arm is added, in `emit_elab.vl` or in mono's frame
-   choice or any storage reader.
-2. `elabEnqueueAt` mints `$fs.<i>` from the set source; `elabBindSetOf` reads it; the paths that
-   pass the bound types as their set source today pass the set.
+1. One function, `compiler/fn_param_key.vl:elabCallSetSolved`, rewrites each binding of a root call
+   that holds a tagged set to the type the call's bind row solves (`elabRowTys`), carrying the
+   set. `elabSetArgBind`'s exit, the root hole row pinned at the call (`elabDrainHoleRows`) and
+   mono's demand at it (`elabDemandFrom`) all call it, as does the check's shadow key, so a call
+   has one key. No branch is edited alone and no arm is added, in `emit_elab.vl` or in mono's
+   frame choice or any storage reader. Three bindings keep the argument's own type until FNREP
+   R4, each because a closed type would move storage the key cannot yet record:
+   - an untagged set, whose storage is a closure at a signature its binding decides (closing it
+     refuses a generic function handed at two types through one type parameter);
+   - a call inside an instance, whose row's types are relative to the template, so it hands on
+     its caller's binding, closed there or not;
+   - an arrow taking or returning a function, whose inner positions have no set entry.
+2. `elabEnqueueAt` mints `$fs.<i>` (`elabFsEntries`) for a parameter bound to a closed function
+   type, from that type's set, or from the binding's own entry when an instance is re-keyed; an
+   open binding spells its set's ids itself. A parameter with a `$fs` entry is spelled by its
+   type alone (`elabFsBound`), so the set appears once in a key.
 3. The substitution binds the parameter at `elabFnSetTyMint(type, set)`.
 4. Expected, and measured first (the open question): a hole row whose call is -1 mints no key for
    a declaration a call bind row keys; an open-type instance no call reaches after this is deleted,
@@ -79,6 +92,10 @@ Acceptance: the I3 census's open-key pairs for this fact read the closed type at
 the handed function's nodes; no program's printed output moves.
 
 ## Open questions
+
+- `ekBindSetTy` stays the record `elabBindSetOf` reads: it also holds sets nested in a list or a
+  record and the ambiguous -2, which `$fs` (a top-level set's key spelling) does not. Whether it
+  is derived from `$fs` before R4 deletes both.
 
 - A hole row whose call is -1 joins the set over every call that binds the declaration, and is
   ambiguous where two calls disagree: whether such a row keys at all once every call key carries
