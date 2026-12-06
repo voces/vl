@@ -2,9 +2,9 @@
 // (`arm-lead`), decided from every delivery of a record into a union before any row is minted. A
 // row of a shape lays its lead arm's fields out first and takes that arm's row as its supertype,
 // so the arm a record is boxed under is the arm the union's rule assigns. A shape with no widest
-// arm keeps its own tag: it is a member of each union row it is delivered at (`armOwnBuild`),
-// which the IR reads through those rows. It writes no bytes and imports nothing from `wasmEmit.vl`
-// or `ir_*.vl`.
+// arm leads through a reserved-slot chain where one lays it out, else keeps its own tag: it is a
+// member of each union row it is delivered at (`armOwnBuild`), which the IR reads through those
+// rows. It writes no bytes and imports nothing from `wasmEmit.vl` or `ir_*.vl`.
 import { P, i32ToStr } from "./ast"
 import { nodeBoxTyIxOf } from "./check_core_state"
 import {
@@ -50,10 +50,10 @@ export function armLeadReset() {
 
 // The lifts with no conversion, as (source type, record type) pairs, settled after every note.
 let armLeadLifts: i32[] = []
-// A shape lifted to an arm while it leads with another: that arm's type. Its rows lead with its
-// lead arm's fields, then the lifted-to arm's, so they extend both.
+// A shape lifted or delivered to an arm while it leads with another: that arm's type. Its rows lead
+// with its lead arm's fields, then that arm's, so they extend both.
 let armLeadVia: {[i32]: i32} = Map()
-// An arm a shape is lifted to, to the lead arm whose fields its rows reserve ahead of its own.
+// An arm a shape is chained through, to the lead arm whose fields its rows reserve ahead of its own.
 let armLeadResv: {[i32]: i32} = Map()
 
 // Shape to the distinct arm types it is delivered at, one per row (`repRowId`).
@@ -233,9 +233,9 @@ export function armLeadArmNote(m: i32) {
   return 0
 }
 
-// Picks each shape's lead (`armLeadPick`), then settles the lifts: a lifted shape keeps its lead
-// only where the arm it is lifted to can reserve the lead's fields (`armLeadChains`); otherwise
-// it has no lead.
+// Picks each shape's lead (`armLeadPick`), then settles the lifts (a lifted shape keeps its lead only
+// where the arm it is lifted to can reserve the lead's fields, `armLeadChains`) and chains each
+// two-arm shape with no widest arm (`armLeadPairChain`).
 export function armLeadSettle() {
   armLeadPick()
   let i = 0
@@ -267,12 +267,14 @@ function armLeadLiftSettle(src: i32, dst: i32) {
 
 // A shape with two arms neither of which holds the other leads with one through the other when the
 // other can reserve its fields (`armLeadChains`), so its row extends both and it keeps no own tag.
+// The arm of the lesser row id is tried as the lead first, so the chain is its arm set's alone.
 function armLeadPairChain(key: i32) {
   const arms = armLeadArms[key] ?? []
   if arms.length != 2 || armLeadWidest(arms) >= 0 || armLeadVia.has(key) {
     return 0
   }
-  for j in [0, 1] {
+  const lo = if repRowId(arms[0]) < repRowId(arms[1]) { 0 } else { 1 }
+  for j in [lo, 1 - lo] {
     const t = arms[j]
     const r = arms[1 - j]
     if armLeadChains(key, r, r, t) {
@@ -299,7 +301,7 @@ function armLeadLiftDecline(key: i32) {
   return 0
 }
 
-// Whether shape `key`, lifted to arm `dst`, can extend both chain arms by `r` reserving `t`'s
+// Whether shape `key`, lifted or delivered to arm `dst`, can extend both chain arms by `r` reserving `t`'s
 // fields (`dst` and the lead, either way round): `dst` is an arm, no other shape leads with `r`,
 // `r` reserves only `t`, `t` reserves nothing and is no arm's target, the arms share no field
 // name, and each of `t`'s fields has a default.
@@ -368,12 +370,12 @@ function armLeadChainsCheck() {
   return 0
 }
 
-// Whether a field of type `t` has a default a reserved slot can hold: its rep a number, a
-// boolean, or nullable.
+// Whether a field of type `t` has a default a reserved slot can hold (`fbResvDefault`): its rep
+// a number, a boolean, or a nullable stored as a nullable reference or a sentinel, not boxed.
 function armLeadReservable(t: i32): boolean {
   if t < 0 || t >= T.tys.length { return false }
   const n = repNodeAt(repNodeOfTy(t))
-  if n is RNullable { return true }
+  if n is RNullable { return n.rnDisc != 4 }
   if !(n is RPrim) { return false }
   const k = n.rpK
   return k == "i32" || k == "bool" || k == "i64" || k == "f32" || k == "f64"
