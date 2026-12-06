@@ -1381,13 +1381,15 @@ print(sum(...[4, 5])) // prints 2
 
 Details. An optional `b?: T` has type `T | null`. A default `b: T = e` is evaluated at each call
 that leaves `b` out, with its names meaning what they mean where the function is declared. Only
-the last parameter can be a rest parameter `...xs: T[]`, and `f(...list)` spreads a list into it.
+the last parameter can be a rest parameter `...xs: T[]`. `f(...list)` spreads a list into a rest
+parameter, and only into one.
 
 > Why: A list spreads only into a rest parameter because VL has no tuple type, and a list's length
 > is not known when the program is checked.
 
-<a id="t8-3"></a>**T8.3** A function can be used as another function type when its parameter and result
-types convert to that type's, exactly as a hand-written wrapper would. A closure sees later
+<a id="t8-3"></a>**T8.3** A function can be used as another function type when each argument of that type
+converts to the function's parameter, and the function's result converts to that type's result,
+exactly as a hand-written wrapper would. A closure sees later
 changes to the variables it captures.
 
 ```vl
