@@ -1,0 +1,648 @@
+// The compiler's module-level mutable state that the per-compile reset surface does not reach.
+// Kind: ci
+//
+//     import { unreset } from "../../scripts/checker-state"
+//     vl run scripts/checker-state.vl -- --write-baseline     rewrite both baselines
+//
+// `unreset` lists every `let`, and every `const` array or map, in `compiler/check_*.vl` that no
+// surface function assigns, empties or sets through its `<name>Set` setter; `keyedUnreset` lists
+// the node- or type-keyed tables in any `compiler/*.vl` that are written and never cleared by one.
+// The surface is `initChecker` and the reset-named functions reached from it, or from
+// `compileSrc`/`checkSrc`/`checkSrcSym`, through reset-named calls only. Every scanner is byte-level
+// over the source text, a port of the regexes it replaces. Paths take the checkout root; the CLI
+// runs from it. Importing this module runs nothing: `main` acts only on `--write-baseline`.
+
+import { IoError, listDir, readTextFile, writeTextFile } from "std:fs"
+import { Utf8Error, programArgs } from "std:args"
+import { toString } from "std:fmt"
+import {
+  endsWith,
+  indexOfFrom,
+  join,
+  split,
+  startsWith,
+  startsWithAt,
+  trim,
+} from "std:str"
+import { die, hasFlag } from "./lib/common"
+import { sortStrings } from "./lib/corpus"
+import { isWord, isWs } from "./lib/spec_scan"
+
+export const BASELINE = "scripts/checker-state-baseline.txt"
+export const OPTOUT = "scripts/checker-state-optout.txt"
+export const KEYED_BASELINE = "scripts/keyed-state-baseline.txt"
+
+// The functions of `compiler/*.vl`: `fileOf[i]` indexes `files`, `bodies[i]` is the text between
+// the braces of function `names[i]`, and `byName` maps a name to every index that defines it.
+export type Fns = {
+  files: string[],
+  texts: string[],
+  fileOf: i32[],
+  names: string[],
+  bodies: string[],
+  byName: { [string]: i32[] },
+}
+
+// One module-level declaration, and whether it is `export`ed.
+export type Decl = { name: string, exported: boolean }
+
+// A function header read at a line start: the name, and the index just past its `)`; `after` is -1
+// when the line starts no header.
+export type Head = { name: string, after: i32 }
+
+// One occurrence of a global's name in a function body, and what follows it.
+type Hit = { fn: i32, clear: boolean, resize: boolean, write: boolean }
+
+const NO_DECL: Decl = { name: "", exported: false }
+const NO_HEAD: Head = { name: "", after: -1 }
+
+function wordAt(s: string, i: i32): string {
+  let j = i
+  while j < s.length && isWord(s[j]) { j = j + 1 }
+  return s.slice(i, j)
+}
+
+function skipWs(s: string, i: i32): i32 {
+  let j = i
+  while j < s.length && isWs(s[j]) { j = j + 1 }
+  return j
+}
+
+// The start of the line after the one holding `i`, or the text length when it is the last.
+function nextLine(s: string, i: i32): i32 {
+  const nl = indexOfFrom(s, "\n", i)
+  if nl < 0 { return s.length }
+  return nl + 1
+}
+
+// `^(?:export )?function (\w+)\s*\([^)]*\)` at line start `p`.
+export function headAt(s: string, p: i32): Head {
+  let i = p
+  if startsWithAt(s, "export ", i) { i = i + 7 }
+  if !startsWithAt(s, "function ", i) { return NO_HEAD }
+  i = i + 9
+  const name = wordAt(s, i)
+  if name == "" { return NO_HEAD }
+  i = skipWs(s, i + name.length)
+  if i >= s.length || s[i] != 40 { return NO_HEAD }
+  const close = indexOfFrom(s, ")", i + 1)
+  if close < 0 { return NO_HEAD }
+  return { name: name, after: close + 1 }
+}
+
+// The index of the first `{` after `from` on its line, or -1 when the line ends first.
+function braceOnLine(s: string, from: i32): i32 {
+  let j = from
+  while j < s.length && s[j] != 123 && s[j] != 10 { j = j + 1 }
+  if j < s.length && s[j] == 123 { return j }
+  return -1
+}
+
+// The block bodies of `s`: a header whose first `{` ends its line, up to the first later line that
+// starts with `}`. Matches do not overlap; each is `[start of body, end of body)`.
+export function blockFns(s: string): Fn[] {
+  const out: Fn[] = []
+  let p = 0
+  while p < s.length {
+    let next = nextLine(s, p)
+    const h = headAt(s, p)
+    if h.after >= 0 {
+      const b = braceOnLine(s, h.after)
+      if b >= 0 && b + 1 < s.length && s[b + 1] == 10 {
+        const lo = b + 2
+        let q = lo
+        let found = -1
+        while q < s.length {
+          if s[q] == 125 {
+            found = q
+            break
+          }
+          q = nextLine(s, q)
+        }
+        if found >= 0 {
+          out.push({ name: h.name, body: s.slice(lo, found) })
+          next = nextLine(s, found)
+        }
+      }
+    }
+    p = next
+  }
+  return out
+}
+
+// The one-line bodies of `s`: a header whose first `{` and last `}` share a line, with only
+// whitespace after the `}`. The body is what lies between them.
+export function oneLineFns(s: string): Fn[] {
+  const out: Fn[] = []
+  let p = 0
+  while p < s.length {
+    let next = nextLine(s, p)
+    const h = headAt(s, p)
+    if h.after >= 0 {
+      const b = braceOnLine(s, h.after)
+      if b >= 0 {
+        let eol = indexOfFrom(s, "\n", b)
+        if eol < 0 { eol = s.length }
+        let k = eol - 1
+        while k > b && s[k] != 125 { k = k - 1 }
+        if k > b && skipWs(s, k + 1) >= eol {
+          out.push({ name: h.name, body: s.slice(b + 1, k) })
+          next = nextLine(s, k)
+        }
+      }
+    }
+    p = next
+  }
+  return out
+}
+
+// One function found in a file's text.
+export type Fn = { name: string, body: string }
+
+// Whether `n` names a function that may reset checker state.
+export function isReset(n: string): boolean {
+  if (
+    endsWith(n, "Reset")
+    || startsWith(n, "reset")
+    || n == "initChecker"
+    || startsWith(n, "checkerReset")
+  ) {
+    return true
+  }
+  let k = indexOfFrom(n, "Reset", 0)
+  while k >= 0 {
+    const c = k + 5
+    if c < n.length && n[c] >= 65 && n[c] <= 90 { return true }
+    k = indexOfFrom(n, "Reset", k + 1)
+  }
+  return false
+}
+
+// Every identifier in `body` followed by optional whitespace and `(`, in order. A word that starts
+// with a digit is no identifier.
+export function callsIn(body: string): string[] {
+  const out: string[] = []
+  const n = body.length
+  let i = 0
+  while i < n {
+    if isWord(body[i]) {
+      let j = i
+      while j < n && isWord(body[j]) { j = j + 1 }
+      if !(body[i] >= 48 && body[i] <= 57) {
+        const k = skipWs(body, j)
+        if k < n && body[k] == 40 {
+          out.push(body.slice(i, j))
+          j = k + 1
+        }
+      }
+      i = j
+    } else {
+      i = i + 1
+    }
+  }
+  return out
+}
+
+// The compiler's functions, read from `<root>/compiler/*.vl`.
+export function loadFns(root: string): Fns {
+  const dir = root + "/compiler"
+  const listed = listDir(dir)
+  if listed is IoError {
+    die("checker-state: cannot list \{dir} (\{listed.msg})", 1)
+  }
+  const fns: Fns = {
+    files: [],
+    texts: [],
+    fileOf: [],
+    names: [],
+    bodies: [],
+    byName: Map(),
+  }
+  for n in sortStrings(listed) {
+    if !endsWith(n, ".vl") { continue }
+    const t = readTextFile(dir + "/" + n)
+    if t is IoError { die("checker-state: cannot read \{n} (\{t.msg})", 1) }
+    const fi = fns.files.length
+    fns.files.push(n)
+    fns.texts.push(t)
+    for f in blockFns(t) { addFn(fns, fi, f) }
+    for f in oneLineFns(t) { addFn(fns, fi, f) }
+  }
+  return fns
+}
+
+function addFn(fns: Fns, fi: i32, f: Fn) {
+  const i = fns.names.length
+  fns.fileOf.push(fi)
+  fns.names.push(f.name)
+  fns.bodies.push(f.body)
+  const cur = fns.byName.get(f.name)
+  if cur is null { fns.byName[f.name] = [i] } else { cur.push(i) }
+}
+
+// The reset surface: `initChecker`, `emitProgramReset`, and every reset-named function reached
+// from them or from the reset-named calls of `compileSrc`/`checkSrc`/`checkSrcSym`.
+export function surfaceOf(fns: Fns): Set<string> {
+  const seen = Set<string>()
+  const work: string[] = ["initChecker", "emitProgramReset"]
+  for e in ["compileSrc", "checkSrc", "checkSrcSym"] {
+    const defs = fns.byName.get(e) ?? []
+    for i in defs {
+      for c in callsIn(fns.bodies[i]) {
+        if isReset(c) { work.push(c) }
+      }
+    }
+  }
+  while work.length > 0 {
+    const n = work.pop()
+    if seen.has(n) { continue }
+    const defs = fns.byName.get(n)
+    if defs is null { continue }
+    seen.add(n)
+    for i in defs {
+      for c in callsIn(fns.bodies[i]) {
+        if isReset(c) && !seen.has(c) { work.push(c) }
+      }
+    }
+  }
+  return seen
+}
+
+// The surface's names, sorted.
+export function surfaceNames(root: string): string[] {
+  const fns = loadFns(root)
+  const surf = surfaceOf(fns)
+  const out: string[] = []
+  for n, defs in fns.byName {
+    if surf.has(n) && defs.length > 0 { out.push(n) }
+  }
+  return sortStrings(out)
+}
+
+// `^(export )?let (\w+)` at line start `p`.
+export function letAt(s: string, p: i32): Decl {
+  let i = p
+  let ex = false
+  if startsWithAt(s, "export ", i) {
+    ex = true
+    i = i + 7
+  }
+  if !startsWithAt(s, "let ", i) { return NO_DECL }
+  const name = wordAt(s, i + 4)
+  if name == "" { return NO_DECL }
+  return { name: name, exported: ex }
+}
+
+// `^(export )?const (\w+)\s*(?::\s*(?:\{\[|[\w<>]*\[\]|Map<)[^=]*)?=\s*(?:Map\(\)|\[\])` at `p`: a
+// `const` initialised to an empty map or list whose annotation, if any, names a map or a list.
+export function constAt(s: string, p: i32): Decl {
+  let i = p
+  let ex = false
+  if startsWithAt(s, "export ", i) {
+    ex = true
+    i = i + 7
+  }
+  if !startsWithAt(s, "const ", i) { return NO_DECL }
+  const name = wordAt(s, i + 6)
+  if name == "" { return NO_DECL }
+  i = skipWs(s, i + 6 + name.length)
+  if i < s.length && s[i] == 58 {
+    const j = skipWs(s, i + 1)
+    let ok = startsWithAt(s, "{[", j) || startsWithAt(s, "Map<", j)
+    if !ok {
+      let k = j
+      while k < s.length && (isWord(s[k]) || s[k] == 60 || s[k] == 62) {
+        k = k + 1
+      }
+      ok = startsWithAt(s, "[]", k)
+    }
+    if !ok { return NO_DECL }
+    i = indexOfFrom(s, "=", j)
+    if i < 0 { return NO_DECL }
+  }
+  if i >= s.length || s[i] != 61 { return NO_DECL }
+  const v = skipWs(s, i + 1)
+  if startsWithAt(s, "Map()", v) || startsWithAt(s, "[]", v) {
+    return { name: name, exported: ex }
+  }
+  return NO_DECL
+}
+
+// `^(export )?(?:let|const) (\w+)\s*:\s*(?:Map<i32,|\{\[i32\]:)` at line start `p`.
+export function keyedAt(s: string, p: i32): Decl {
+  let i = p
+  let ex = false
+  if startsWithAt(s, "export ", i) {
+    ex = true
+    i = i + 7
+  }
+  if startsWithAt(s, "let ", i) { i = i + 4 }
+  else if startsWithAt(s, "const ", i) { i = i + 6 }
+  else { return NO_DECL }
+  const name = wordAt(s, i)
+  if name == "" { return NO_DECL }
+  i = skipWs(s, i + name.length)
+  if i >= s.length || s[i] != 58 { return NO_DECL }
+  i = skipWs(s, i + 1)
+  if startsWithAt(s, "Map<i32,", i) || startsWithAt(s, "{[i32]:", i) {
+    return { name: name, exported: ex }
+  }
+  return NO_DECL
+}
+
+// Whether `s` at `q`, just after a global's name, assigns it or empties it: `\s*=` not followed
+// by `=`, or `.clear()`.
+export function clearAt(s: string, q: i32): boolean {
+  const n = s.length
+  const k = skipWs(s, q)
+  if k < n && s[k] == 61 && !(k + 1 < n && s[k + 1] == 61) { return true }
+  return startsWithAt(s, ".clear()", q)
+}
+
+// Whether `s` at `q`, just after a global's name, is `.length\s*=`, whatever follows the `=`.
+export function resizeAt(s: string, q: i32): boolean {
+  if !startsWithAt(s, ".length", q) { return false }
+  const e = skipWs(s, q + 7)
+  return e < s.length && s[e] == 61
+}
+
+// Whether `s` at `q`, just after a global's name, writes through it: `[..]\s*=` not followed by
+// `=`, `.set(`, or `.delete(`.
+export function writeAt(s: string, q: i32): boolean {
+  const n = s.length
+  if startsWithAt(s, ".set(", q) || startsWithAt(s, ".delete(", q) {
+    return true
+  }
+  if q < n && s[q] == 91 {
+    const c = indexOfFrom(s, "]", q + 1)
+    if c >= 0 {
+      const k = skipWs(s, c + 1)
+      if k < n && s[k] == 61 && !(k + 1 < n && s[k + 1] == 61) { return true }
+    }
+  }
+  return false
+}
+
+function addHit(hits: { [string]: Hit[] }, name: string, h: Hit) {
+  const cur = hits.get(name)
+  if cur is null { hits[name] = [h] } else { cur.push(h) }
+}
+
+// Every place a name in `targets` is cleared or written in a function body. A name counts where it
+// starts a word not preceded by `.`; `<name>Set(` counts as a clear.
+function hitsOf(fns: Fns, targets: Set<string>): { [string]: Hit[] } {
+  const hits: { [string]: Hit[] } = Map()
+  let f = 0
+  while f < fns.bodies.length {
+    const s = fns.bodies[f]
+    const n = s.length
+    let i = 0
+    while i < n {
+      if !isWord(s[i]) {
+        i = i + 1
+        continue
+      }
+      let j = i
+      while j < n && isWord(s[j]) { j = j + 1 }
+      if i == 0 || s[i - 1] != 46 {
+        const w = s.slice(i, j)
+        if targets.has(w) {
+          const c = clearAt(s, j)
+          const rs = resizeAt(s, j)
+          const wr = writeAt(s, j)
+          if c || rs || wr {
+            addHit(hits, w, { fn: f, clear: c, resize: rs, write: wr })
+          }
+        }
+        if j < n && s[j] == 40 && w.length > 3 && endsWith(w, "Set") {
+          const t = w.slice(0, w.length - 3)
+          if targets.has(t) {
+            addHit(hits, t, { fn: f, clear: true, resize: false, write: false })
+          }
+        }
+      }
+      i = j
+    }
+    f = f + 1
+  }
+  return hits
+}
+
+// Each `file name` of a checker global no surface function assigns or empties, sorted.
+export function unreset(root: string): string[] {
+  const fns = loadFns(root)
+  const surf = surfaceOf(fns)
+  const decls: string[] = []
+  const ex: boolean[] = []
+  const targets = Set<string>()
+  let fi = 0
+  while fi < fns.files.length {
+    const fname = fns.files[fi]
+    if (
+      startsWith(fname, "check_")
+      && endsWith(fname, ".vl")
+      && fname.length >= 9
+    ) {
+      const s = fns.texts[fi]
+      const lets: Decl[] = []
+      const consts: Decl[] = []
+      let p = 0
+      while p < s.length {
+        const l = letAt(s, p)
+        if l.name != "" { lets.push(l) }
+        const c = constAt(s, p)
+        if c.name != "" { consts.push(c) }
+        p = nextLine(s, p)
+      }
+      for d in lets {
+        decls.push(fname + " " + d.name)
+        ex.push(d.exported)
+        targets.add(d.name)
+      }
+      for d in consts {
+        decls.push(fname + " " + d.name)
+        ex.push(d.exported)
+        targets.add(d.name)
+      }
+    }
+    fi = fi + 1
+  }
+  const hits = hitsOf(fns, targets)
+  const out: string[] = []
+  let k = 0
+  while k < decls.length {
+    const sp = indexOfFrom(decls[k], " ", 0)
+    const file = decls[k].slice(0, sp)
+    const name = decls[k].slice(sp + 1, decls[k].length)
+    let reset = false
+    for h in hits.get(name) ?? [] {
+      if (
+        (h.clear || h.resize)
+        && surf.has(fns.names[h.fn])
+        && (ex[k] || fns.files[fns.fileOf[h.fn]] == file)
+      ) {
+        reset = true
+        break
+      }
+    }
+    if !reset { out.push(decls[k]) }
+    k = k + 1
+  }
+  return sortStrings(out)
+}
+
+// Each `file name` of a compiler global keyed by node or type index (`Map<i32, ..>`,
+// `{[i32]: ..}`), in any `compiler/*.vl`, that is written and that no surface function clears.
+export function keyedUnreset(root: string): string[] {
+  const fns = loadFns(root)
+  const surf = surfaceOf(fns)
+  const decls: string[] = []
+  const ex: boolean[] = []
+  const targets = Set<string>()
+  let fi = 0
+  while fi < fns.files.length {
+    const s = fns.texts[fi]
+    let p = 0
+    while p < s.length {
+      const d = keyedAt(s, p)
+      if d.name != "" {
+        decls.push(fns.files[fi] + " " + d.name)
+        ex.push(d.exported)
+        targets.add(d.name)
+      }
+      p = nextLine(s, p)
+    }
+    fi = fi + 1
+  }
+  const hits = hitsOf(fns, targets)
+  const out: string[] = []
+  let k = 0
+  while k < decls.length {
+    const sp = indexOfFrom(decls[k], " ", 0)
+    const file = decls[k].slice(0, sp)
+    const name = decls[k].slice(sp + 1, decls[k].length)
+    let touched = false
+    let cleared = false
+    for h in hits.get(name) ?? [] {
+      if (
+        (h.clear || h.write)
+        && (ex[k] || fns.files[fns.fileOf[h.fn]] == file)
+      ) {
+        touched = true
+        if h.clear && surf.has(fns.names[h.fn]) { cleared = true }
+      }
+    }
+    if touched && !cleared { out.push(decls[k]) }
+    k = k + 1
+  }
+  return sortStrings(out)
+}
+
+// One opt-out line parsed: `file name` and its reason, or `err` when the line is refused.
+export type OptRow = { key: string, why: string, err: string }
+
+function badRow(line: string, m: string): OptRow {
+  return { key: "", why: "", err: m + ": " + line }
+}
+
+// `^(\S+) (\S+)\s{2,}(.+)$`, the three allowed reasons, and (for "rebuilt by <fn>") `fnNames`.
+export function parseOptLine(line: string, fnNames: Set<string>): OptRow {
+  const n = line.length
+  let i = 0
+  while i < n && !isWs(line[i]) { i = i + 1 }
+  if i == 0 || i >= n || line[i] != 32 {
+    return badRow(line, "opt-out line is not `file name  reason`")
+  }
+  const a = line.slice(0, i)
+  const b0 = i + 1
+  let j = b0
+  while j < n && !isWs(line[j]) { j = j + 1 }
+  if j == b0 { return badRow(line, "opt-out line is not `file name  reason`") }
+  const b = line.slice(b0, j)
+  const wsEnd = skipWs(line, j)
+  let reasonAt = wsEnd
+  if wsEnd >= n { reasonAt = n - 1 }
+  if (
+    reasonAt - j < 2
+    || reasonAt >= n
+    || indexOfFrom(line, "\r", reasonAt) >= 0
+  ) {
+    return badRow(line, "opt-out line is not `file name  reason`")
+  }
+  const why = line.slice(reasonAt, n)
+  let known = why == "content-keyed cache" || why == "constant after init"
+  const pre = "rebuilt by "
+  const post = " at pass start"
+  if (
+    startsWith(why, pre)
+    && endsWith(why, post)
+    && why.length > pre.length + post.length
+  ) {
+    const fnName = why.slice(pre.length, why.length - post.length)
+    if wordAt(fnName, 0).length == fnName.length {
+      if !fnNames.has(fnName) { return badRow(line, "no function " + fnName) }
+      known = true
+    }
+  }
+  if !known {
+    return badRow(line, "opt-out reason is not one of the allowed three")
+  }
+  return { key: a + " " + b, why: why, err: "" }
+}
+
+// The opt-out file's entries, `file name` to reason; dies on a line with no allowed reason.
+export function optOuts(root: string): { [string]: string } {
+  const out: { [string]: string } = Map()
+  const t = readTextFile(root + "/" + OPTOUT)
+  if t is IoError { return out }
+  const fns = loadFns(root)
+  const names = Set<string>()
+  for n, _d in fns.byName { names.add(n) }
+  for line in split(t, "\n") {
+    if trim(line) == "" || startsWith(line, "#") { continue }
+    const r = parseOptLine(line, names)
+    if r.err != "" { die(r.err, 1) }
+    out[r.key] = r.why
+  }
+  return out
+}
+
+// The opt-outs a keyed global may use: a content-keyed cache is still keyed by another program.
+export function keyedOptOuts(root: string): { [string]: string } {
+  const out: { [string]: string } = Map()
+  for k, why in optOuts(root) {
+    if why != "content-keyed cache" { out[k] = why }
+  }
+  return out
+}
+
+function writeRows(path: string, rows: string[]) {
+  const r = writeTextFile(path, join(rows, "\n") + "\n")
+  if r is IoError { die("checker-state: cannot write \{path} (\{r.msg})", 1) }
+}
+
+function main() {
+  const args = programArgs()
+  if args is Utf8Error { die("checker-state: an argument is not UTF-8", 1) }
+  if !hasFlag(args, "--write-baseline") { return }
+  const opt = optOuts(".")
+  const rows: string[] = []
+  for r in unreset(".") {
+    if !opt.has(r) { rows.push(r) }
+  }
+  writeRows(BASELINE, rows)
+  print(
+    "checker-state: wrote \{toString(rows.length)} unreset globals to \{BASELINE}",
+  )
+  const kopt = keyedOptOuts(".")
+  const keyed: string[] = []
+  for r in keyedUnreset(".") {
+    if !kopt.has(r) { keyed.push(r) }
+  }
+  writeRows(KEYED_BASELINE, keyed)
+  print(
+    "checker-state: wrote \{toString(keyed.length)} keyed globals no reset clears to \{KEYED_BASELINE}",
+  )
+}
+
+main()
