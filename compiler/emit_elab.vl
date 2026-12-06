@@ -2418,8 +2418,9 @@ function elabEnqueueOne(
 }
 
 // Appends to canonical binding `names`/`tys` of `decl` the set entry `$fs.<i>` of each parameter `i`
-// bound to a function type, where that type or the set source `setSrc` (parallel to `names0`)
-// carries a function set: the set legacy storage is decided from, keyed apart from the type.
+// bound to a closed function type, where that type or the set source `setSrc` (parallel to
+// `names0`) carries a function set: the set legacy storage is decided from, keyed apart from the
+// type. An open binding spells its set's ids itself (`elabBindStr`).
 function elabFsEntries(
   decl: i32,
   names0: string[],
@@ -2436,7 +2437,7 @@ function elabFsEntries(
     let j = 0
     while nm != "" && j < n && names[j] != nm { j = j + 1 }
     const t = if nm != "" && j < n && j < tys.length { tys[j] } else { -1 }
-    if t >= 0 && t < T.tys.length && tyAt(t) is TyFunc {
+    if t >= 0 && t < T.tys.length && tyAt(t) is TyFunc && !tyHasTyVar(t) {
       let ms = elabFnSetOf(t)
       let q = 0
       while ms.length == 0 && q < names0.length && q < setSrc.length {
@@ -3443,7 +3444,7 @@ function elabDemandFrom(
           let j = 0
           while j < an.length && j < atys.length {
             const w = strListIndexOf(names, an[j])
-            const sv = elabSetBindSolvedTy(elabCallSolvedTyOf(call, ck, decl, an[j]), atys[j])
+            const sv = elabSetBindSolvedTy(elabCallSolvedTyOf(call, from, ck, decl, an[j]), atys[j])
             if w >= 0 {
               tys[w] = sv
             } else {
@@ -18346,12 +18347,14 @@ function elabSetArgBind(ix: i32, names: string[], tys: i32[], k: i32): i32[] {
       q = q + 1
     }
   }
-  return elabSetBindSolved(tys, elabHoleIdentityBind(ix, d, f, names, out))
+  const bound = elabHoleIdentityBind(ix, d, f, names, out)
+  return if k < 0 { elabSetBindSolved(tys, bound) } else { bound }
 }
 
 // `out`, with each binding a branch above set to a function set's type in place of the closed
-// function type the call's row solved (`tys`) at that type, carrying the set: the key's entry is
-// the solved type, and its `$fs` entry (`elabFsEntries`) the set.
+// function type the root call's row solved (`tys`) at that type, carrying the set: the key's entry
+// is the solved type, and its `$fs` entry (`elabFsEntries`) the set. A call inside an instance
+// hands on its caller's binding, closed there or not.
 function elabSetBindSolved(tys: i32[], out: i32[]): i32[] {
   let res = out
   let copied = false
@@ -18370,26 +18373,41 @@ function elabSetBindSolved(tys: i32[], out: i32[]): i32[] {
   return res
 }
 
-// Binding `t`, a function set's type, at the closed function type `rt` a call's row solved for
-// it, carrying the set; else `t`.
+// Binding `t`, a tagged function set's type, at the closed function type `rt` a call's row solved
+// for it, carrying the set; else `t`. A tagged set's storage is its tag, decided by the set alone;
+// an untagged one's is a closure at a signature its binding decides until FNREP R4. An arrow
+// holding a function below its top keeps `t`: the key has no set entry for those positions.
 function elabSetBindSolvedTy(rt: i32, t: i32): i32 {
   const ms = elabFnSetOf(t)
   if (
     ms.length == 0
+    || !fnTagTyIsTagged(t)
     || t == rt
     || rt < 0
     || rt >= T.tys.length
     || !(tyAt(rt) is TyFunc)
     || !elabTyClosed(rt)
+    || elabArrowHoldsFn(rt)
   ) {
     return t
   }
   return elabFnSetTyMint(rt, ms)
 }
 
-// The type call `call` of `decl` binds `name` at: its instance `ck`'s binding, else its bind row's;
-// -1 for none.
-function elabCallSolvedTyOf(call: i32, ck: i32, decl: i32, name: string): i32 {
+// Whether function type `t` holds a function type in a parameter or its result.
+function elabArrowHoldsFn(t: i32): boolean {
+  const f = tyAt(t)
+  if !(f is TyFunc) { return false }
+  for p in f.fnParamTypes {
+    if elabTyHoldsFn(p, []) { return true }
+  }
+  return elabTyHoldsFn(f.fnRet, [])
+}
+
+// The type root call `call` of `decl` binds `name` at: its instance `ck`'s binding, else its bind
+// row's; -1 for none, or for a call under instance `from`, which hands on its caller's binding.
+function elabCallSolvedTyOf(call: i32, from: i32, ck: i32, decl: i32, name: string): i32 {
+  if from >= 0 { return -1 }
   if ck >= 0 && ck < ekDecl.length && ekDecl[ck] == decl {
     const w = strListIndexOf(ekNames[ck], name)
     return if w >= 0 && w < ekTys[ck].length { ekTys[ck][w] } else { -1 }
