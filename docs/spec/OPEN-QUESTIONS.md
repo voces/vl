@@ -53,6 +53,8 @@ Raised by [types.md §T10.2](types.md#t10-2).
 
 **Today.** A literal written at the delivery is admitted directly, and a record literal counts
 as one. Every other value needs `as`, including a `const` whose type is a literal type.
+The `u8` element rule reads a constant the other way: a constant holding a literal is checked
+as that literal at every read, so the two rules disagree on whether a `const` is its literal.
 
 ```vl
 type Meters = new f64
