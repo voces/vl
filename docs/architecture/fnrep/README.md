@@ -142,6 +142,15 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`compiler/ir_fnrep.vl:irFnrepRetype`), and the closure-signature, captured-call and bundle
   argument readers read the node in every unit; consistent through `held-value-fn` and the
   declined holds; removed by FNREP R4.
+- Legacy: a generic instance's decided `let`, its reads and its creations are typed at the
+  decided-local table, but the call-route classifiers (`compiler/wasmEmit.vl:callRefPlainKey`,
+  `compiler/emit_classify.vl:exprIsClosure`), `compiler/wasmEmit.vl:eqRouteOf` and the assignment
+  re-read (`compiler/emit_classify.vl:asgReReadTy`) read the template node; consistent only while
+  the decision equals the check-time tag decision for those classes, which `readersAgree` does not
+  check for them; removed by FNREP R4.
+- A unit the rebuild declines after the decision is emitted by legacy at its nodes' storage, while
+  its locals layout and its function type read the decided tables (`fnOwnLetKind`,
+  `fnOwnParamKind`); nothing refuses that pairing yet.
 - Two value calls of one unit copied from one source share a dispatch key; their classes are held
   (`held-shared-node`) unless one class calls at one signature.
 - A class with a member that has no instance at one of its call signatures is held, because
