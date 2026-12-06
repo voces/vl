@@ -21,6 +21,8 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createWasmChecker, type Exports, type WasmChecker } from "../../lsp/src/wasmChecker.ts";
 import { runProgram } from "../../playground/src/playground.ts";
+import { sourceRunWorker } from "../../playground/nodeRunWorker.ts";
+import { workerExecutor } from "../../playground/src/sandbox.ts";
 import { COMPILER, SKIP } from "./support/vl.ts";
 
 const assertEquals = <T>(actual: T, expected: T, msg?: string): void => {
@@ -58,7 +60,7 @@ const TRAP_SRC = [
 ].join("\n");
 
 test("playground-trap: a trap resolves to the instruction's source frames", { skip: SKIP }, async () => {
-    const result = await runProgram(TRAP_SRC, seedChecker());
+    const result = await runProgram(TRAP_SRC, seedChecker(), { execute: workerExecutor(sourceRunWorker) });
     // The run trapped, so it is surfaced as an error diagnostic (positionless) plus the
     // resolved frames — the same block `vl run` prints for this program.
     if (!result.diagnostics.some((d) => d.severity === "error")) {
@@ -72,7 +74,7 @@ test("playground-trap: a trap resolves to the instruction's source frames", { sk
 });
 
 test("playground-trap: a clean run carries no source frames", { skip: SKIP }, async () => {
-    const result = await runProgram("print(1 + 2)\n", seedChecker());
+    const result = await runProgram("print(1 + 2)\n", seedChecker(), { execute: workerExecutor(sourceRunWorker) });
     if (result.diagnostics.some((d) => d.severity === "error")) {
       throw new Error(`unexpected errors: ${JSON.stringify(result.diagnostics)}`);
     }
@@ -85,7 +87,7 @@ test("playground-trap: a clean run carries no source frames", { skip: SKIP }, as
 test("playground-trap: a module-scope trap names its own line", { skip: SKIP }, async () => {
     // Depth 1 — the out-of-bounds read is at module scope, on line 3.
     const src = ["// line 1", "// line 2", "const xs = [1, 2]", "print(xs[9])", ""].join("\n");
-    const result = await runProgram(src, seedChecker());
+    const result = await runProgram(src, seedChecker(), { execute: workerExecutor(sourceRunWorker) });
     if (!result.diagnostics.some((d) => d.severity === "error")) {
       throw new Error(`expected a runtime-error diagnostic, got ${JSON.stringify(result.diagnostics)}`);
     }
