@@ -2,6 +2,16 @@
 // declaration and its closed type arguments, checked once, with each body node's type at the
 // instance. Roots are the generic pass's closed calls; an instance's own closed calls enqueue.
 
+import {
+  elabCallSetSolved,
+  elabFsBound,
+  elabFsEntries,
+  elabIsFsEntry,
+  elabParamTyVarName,
+  elabRowTys,
+  elabTyHoldsFn,
+  fsKeyServes,
+} from "./fn_param_key"
 import { isBlockBody } from "./block_body"
 import { arrowSetJoinSig, arrowSiteEntries } from "./arrow_sites"
 import { unionInstArgMemberOf, unionPinReadTy } from "./check_union_inst"
@@ -620,6 +630,7 @@ export function elabKeyStrFor(
   const names: string[] = []
   const tys: i32[] = []
   if !elabCanon(decl, names0, tys0, names, tys) { return "" }
+  elabFsEntries(decl, names0, tys0, names, tys)
   return elabKeyOf(decl, names, tys)
 }
 
@@ -638,10 +649,11 @@ function elabKeyOf(decl: i32, names: string[], tys: i32[]): string {
   // testing a type parameter spells each binding exactly, a set apart from its map (D2684).
   const exact = elabTestsTyVar(decl)
   const pick = ovPickFns[decl] ?? false
+  const sigOnly = elabFsBound(decl, names)
   let k = ""
   for o in elabNameOrder(names) {
     if o < tys.length {
-      const v = if elabIsRowEntry(names[o]) { elabDeliveredRowClassFn(tys[o]) } else { elabBindStr(tys[o], exact) }
+      const v = if elabIsRowEntry(names[o]) { elabDeliveredRowClassFn(tys[o]) } else if elabIsFsEntry(names[o]) { elabFnIdsStr(elabFnSetOf(tys[o])) } else if strListHas(sigOnly, names[o]) { elabCanonStr(tys[o], []) } else { elabBindStr(tys[o], exact) }
       // A body holding a per-instance pick keeps two declared types of one shape apart, by the
       // checker's type (D18356).
       const declared = structNameOfTy(tys[o])
@@ -682,12 +694,6 @@ function elabSharedStampGuard(ix: i32, fnIx: i32, k: i32, stamp: i32) {
     "an instance keyed at a delivered rep would build this literal at the record the program's other instances share, not its own type",
     ix,
   )
-}
-
-// The types call bind row `r` instances its call at: its rep row (`callBindRepTysAt`) where the
-// checker keys the instance there (`callBindRepKeyedAt`); else its own.
-function elabRowTys(r: i32): i32[] {
-  return if callBindRepKeyedAt(r) { callBindRepTysAt(r) } else { callBindTysAt(r) }
 }
 
 // The record-row class of a delivered record (`recordRowClassOf`), installed by the emitter before
@@ -1475,10 +1481,31 @@ export function elabHoleRowShortCount(): i32 {
   let i = 0
   while i < elabShortRows.length {
     const key = elabHoleRowBindKey(elabShortRows[i], elabShortFrom[i])
-    if key != "" && (ekIndex[key] ?? -1) < 0 { n = n + 1 }
+    if key != ""
+      && (ekIndex[key] ?? -1) < 0
+      && !elabRowServedSolved(elabShortRows[i]) {
+      n = n + 1
+    }
     i = i + 1
   }
   return n
+}
+
+// Whether an instance of row `r`'s declaration binds its completed binding, each tagged set at a
+// type carrying that set (`fsKeyServes`), as a forwarded solved type keys it.
+function elabRowServedSolved(r: i32): boolean {
+  const n0: string[] = []
+  const t0: i32[] = []
+  const names: string[] = []
+  const tys: i32[] = []
+  const d = elabHoleRowDecl[r]
+  if !elabHoleRowCompleted(r, n0, t0) || !elabCanon(d, n0, t0, names, tys) {
+    return false
+  }
+  for k in ekByDecl[d] ?? [] {
+    if fsKeyServes(names, tys, ekNames[k], ekTys[k]) { return true }
+  }
+  return false
 }
 
 // Row `r`'s binding into `outN`/`outT` with each name of its declaration its call's binding holds
@@ -1522,9 +1549,12 @@ function elabHoleRowBindKey(r: i32, from: i32): string {
   if !elabHoleRowCompleted(r, n0, t0) { return "" }
   const d = elabHoleRowDecl[r]
   if d < 0 || !(nodeAt(d) is FuncDecl) { return "" }
+  const pc = if r < elabHoleRowCall.length { elabHoleRowCall[r] } else { -1 }
+  const t1 = elabCallSetSolved(pc, from, d, n0, t0)
   const names: string[] = []
   const tys: i32[] = []
-  if !elabCanon(d, n0, t0, names, tys) { return "" }
+  if !elabCanon(d, n0, t1, names, tys) { return "" }
+  elabFsEntries(d, n0, t1, names, tys)
   const parent = elabParentFor(d, from)
   if parent == 0 - 2 { return "" }
   const fn: string[] = names.slice(0, names.length)
@@ -1585,10 +1615,11 @@ function elabDrainHoleRows() {
         // An instance only a D4551 default asks for is a guess, as the default instance is.
         elabGuessing = from < 0 && elabDefaultRowHas(d, elabHoleRowT[r])
         // The row's closed types are a member's signature; the calls handing `d` its values name the set.
+        const joinT = elabHoleRowJoinTys(d, elabHoleRowN[r], elabHoleRowT[r])
         let k0 = elabEnqueueAt(
           d,
           elabHoleRowN[r],
-          elabHoleRowJoinTys(d, elabHoleRowN[r], elabHoleRowT[r]),
+          elabCallSetSolved(pc, from, d, elabHoleRowN[r], joinT),
           from,
           elabHoleRowSetSrc(pc, d, elabHoleRowN[r], from),
           elabHoleRowSite(r),
@@ -2333,6 +2364,7 @@ function elabEnqueueOne(
   const names: string[] = []
   const tys: i32[] = []
   if !elabCanon(decl, names0, tys0, names, tys) { return -1 }
+  elabFsEntries(decl, names0, tys0, names, tys)
   const closed = elabLamHoleTysClose(tys)
   const parent = elabParentFor(decl, from)
   if parent == 0 - 2 { return -1 }
@@ -2698,40 +2730,6 @@ export function elabKeyGap(k: i32): boolean {
     i = i + 1
   }
   return false
-}
-
-// Whether type `t` holds a function type: itself, or past a null, a list's element, a union's
-// member or a record's field; `seen` guards a recursive type.
-function elabTyHoldsFn(t: i32, seen: i32[]): boolean {
-  if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return false }
-  seen.push(t)
-  const a = tyAt(t)
-  match a {
-    TyFunc => {
-      return true
-    }
-    TyNullable => {
-      return elabTyHoldsFn(a.nInner, seen)
-    }
-    TyArray => {
-      return elabTyHoldsFn(tyElemOf(a), seen)
-    }
-    TyUnion => {
-      for m in a.uMembers {
-        if elabTyHoldsFn(m, seen) { return true }
-      }
-      return false
-    }
-    TyObj => {
-      for f in a.objFieldTypes {
-        if elabTyHoldsFn(f, seen) { return true }
-      }
-      return false
-    }
-    TyPrim | TyLit | TyErr | TyVar | TyNeg | TyMap => {
-      return false
-    }
-  }
 }
 
 // The function set whose value node `ix` holds in instance `k`, or -1: the set its type names
@@ -3409,6 +3407,15 @@ function elabDemandFrom(
         }
         p = p + 1
       }
+    }
+  }
+  // A tagged set's binding is the type the root call's row solves, as the call keys it.
+  if tagged {
+    const sol = elabCallSetSolved(call, from, decl, names, tys)
+    let q = 0
+    while q < tys.length && q < sol.length {
+      tys[q] = sol[q]
+      q = q + 1
     }
   }
   elabStorageEntries(call, decl, names, tys, from)
@@ -18295,7 +18302,8 @@ function elabSetArgBind(ix: i32, names: string[], tys: i32[], k: i32): i32[] {
       q = q + 1
     }
   }
-  return elabHoleIdentityBind(ix, d, f, names, out)
+  const bound = elabHoleIdentityBind(ix, d, f, names, out)
+  return elabCallSetSolved(ix, k, d, names, bound)
 }
 
 // Whether `f`'s body reads parameter `p`, or an un-annotated alias of it, through `?.` and never
@@ -18496,18 +18504,6 @@ function elabCallSiteFnTy(c: i32): i32 {
   const ft = mkFuncTy(ps, nodeTyIxOf(c))
   if ft < 0 || !elabTyClosed(ft) { return -1 }
   return ft
-}
-
-// The type variable parameter `i` of `f` is typed by: its own type parameter, or its hole's.
-function elabParamTyVarName(f: FuncDecl, i: i32): string {
-  const pn = nodeAt(f.fnParams[i])
-  if !(pn is Param) { return "" }
-  if pn.parType >= 0 {
-    const tn = nodeAt(pn.parType)
-    if tn is TypeRef && strListHas(f.fnTyParams, tn.tyName) { return tn.tyName }
-    return ""
-  }
-  return elabHoleRootName(nodeTyIxOf(f.fnParams[i]))
 }
 
 // Checks each instance from key `k0` on, and those the hole-pin rows record enqueue: the rows
