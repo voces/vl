@@ -113,13 +113,16 @@ Partial. Co-producers the mechanism has not yet absorbed, each with the step tha
 - `exprStrOperand` and the other `exprIsLitAtom` callers outside `strPartAt` decide the atom's
   read from its rep: removed as each moves onto `readContainerTyAt`.
 - Render, order, equality and key admission have their own predicates: removed as each joins `SOp`.
-- A guarded step has two stagings: the per-link `?.` read and emit plan of a struct-field `.`
+- A guarded step has three stagings: the per-link `?.` read and emit plan of a struct-field `.`
   or method link (`checkOptMemberRead`, `checkOptCallNodeGo`), kept for N2.6's narrowing of
-  `x?.y`, and `optStepLower`. Removed when every chain is lowered from its `?.` head and N2.6
-  reads `x?.y` as the place `x.y` off the head's binding. Until then a first-link `?.` off a hole is
-  read through the hole demand rather than lowered, a chain off a receiver only ever `null` at an
-  instance is refused past its first link, and `optStepLower` refuses at an instance's re-check
-  rather than rewrite the shared body.
+  `x?.y`; the `$oc` binding of a method's own receiver (`checkOptCallNode`), which decides the
+  value when the method is the chain's last step; and `optStepLower`. The
+  `$oc` staging is removed when a method step is lowered by `optStepLower` from the chain's head,
+  and the per-link read when N2.6 reads `x?.y` as the place `x.y` off the head's binding. Until
+  then such a method step in an inferred body is refused at a nullable instance, a first-link
+  `?.` off a hole is read through the hole demand rather than lowered, a chain off a receiver
+  only ever `null` at an instance is refused past its first link, and `optStepLower` refuses at
+  an instance's re-check rather than rewrite the shared body.
 - `x!` admits by `checkNonNullAssert`'s own `null`-only test: removed when it joins `SOp` as
   `"nonnull"` over `tyProvesNonNull`.
 - The located trap place has two producers: `compiler/check_operators.vl:trapReasonAt`, which

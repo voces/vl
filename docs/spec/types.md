@@ -1299,7 +1299,8 @@ print(g({ xs: [4, 5, 6] })) // prints 3
 ```
 
 > Status: a chain whose first receiver is only ever `null` at a generic instance is refused at its
-> second step (D18799), and the write refusal names neither the chain nor the fix (D18800).
+> second step (D18799); the write refusal names neither the chain nor the fix (D18800); a method
+> step in an un-annotated or generic body is refused at a nullable instance (D18802).
 
 The door is one-way: guarding only the next step would refuse `p?.xs.length` above, and would
 evaluate `arg()` in `run(null)`.
