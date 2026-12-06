@@ -170,27 +170,38 @@ producer, because a type-fitting set beside it for effects would be a second pro
    - the "must return one type" refusal (`compiler/check_relate_core.vl:holeLetDisagreeMsg`).
 
    **Judges read `setOf`: the late judge and its restart.** The slot, set, choice and `let`
-   judges run as one pin phase after the check pass (`compiler/check_pins.vl:pinRun`), once the
-   sets are built, not inside the pass that types the program: `setOf` needs that pass's types,
-   so a judge in the pass would read a set the pass has not decided.
+   judges run as one pin phase, `judge` (`compiler/check_pins.vl:pinRun`), after the late
+   `typeof` run and before the set decision, not inside the pass that types the program: `setOf`
+   needs that pass's types, so a judge in the pass would read a set the pass has not decided.
+   Each round builds the sets (`psBuild`) after its re-check, and a round that writes re-runs the
+   `literal` and `typeof` phases. The post-pass replay of the slot judge
+   (`compiler/check_relate_core.vl:holeSlotLateRun`) folds into this phase and is deleted.
    - What a judge reads: only the members `setOf` gives the read's place, over every instance it
-     is walked in. The duplicate computation of which functions reach a read
-     (`compiler/check_relate_core.vl:holeLetReadsOf`, the `holeSlot*` lifts and paths) is deleted
-     with the judge that read it, not kept beside it.
-   - What a judge writes: a refusal the design owes, raised at the late step; or a demand, a
-     member's parameter checked at a call's argument types, noted as the phase's write.
-   - Why the restart ends: the demands are kept across rounds and only added to, out of a finite
-     set (each member's parameters, at the calls that reach it, at the types the program names),
-     and a round re-checks only when it adds a new one. The measure that falls is the number of
-     demands not yet noted, so the rounds are at most that number. The phase's budget
-     (`pinBudget`) is a guard: a spent budget with a demand pending refuses (`pinUnsettled`), as
-     every pin phase does, rather than dropping the demand.
-   - Cost: a program with no read a judge reads builds no sets and restarts nothing. A slice that
-     moves a judge reports the restart count on the self-compile and its guest fuel against its
-     base (the L2 fuel comparison).
+     is walked in; a capped instance (`compiler/emit_mono.vl:MONO_NEST_MAX`) reads opaque
+     and is neither demanded nor refused. The duplicate computation of which functions reach a
+     read (`holeLetReadsOf`, the `holeSlot*` lifts and paths) is deleted with the judge that read
+     it, not kept beside it.
+   - What a judge writes: a refusal the design owes, raised only in the round after which no
+     re-check runs (`pinLate`'s rule); or a demand, a member's parameter checked at a call's
+     argument types, which the round recomputes from that round's `setOf` and writes as a pin
+     into the tree, as every pin phase's write persists. A written pin is never removed; no
+     demand table survives a restart (`pinsRestart` empties the arena).
+   - Why the restart ends: each round that re-checks writes at least one pin, and the measure that
+     falls is the number of unpinned hole positions over the program's instances, which is finite
+     because instance nesting is capped. The phase's budget is a guard: the `judge` arm of
+     `pinUnsettled` refuses at the first pending demand, naming the read. (That several existing
+     phases drop at a spent budget is a gap of the pin driver, not of this mechanism.)
+   - Cost: the phase runs only where some read a judge reads exists, gated as
+     `placeSigSetCallRows` is, so a program with none builds no sets and restarts nothing. A
+     slice that moves a judge reports the `pin:judge` pass causes (`ckPassCause`) on the
+     self-compile and its guest fuel against its base (the L2 fuel comparison).
    - Order: the refusal-only judges move first and need no restart; the judges that note demands
-     move with the restart; the set half of `fnTagDecide` goes last, once nothing reads
-     `fnTagMembers`.
+     move with it; the set half of `fnTagDecide` goes last, once nothing reads `fnTagMembers`.
+     Until then the elaboration instances every member `fnTagMembers` lists, so a judge slice that
+     turns a refusal into an acceptance lands only where every member `fnTagMembers` adds beyond
+     `setOf` at that read is shown unreachable at run time; otherwise it keeps the refusal for
+     that read and files the row against the set-half step, and each newly accepted program is
+     added as a running probe.
 5. Target: emit FNREP seeds its IR classes from the check's classes (the union-find with every
    edge taken as a join), by source place, never from `setOf`, so that a copy's storage is its
    source's and only per-instance refinement and storage remain emit work.
