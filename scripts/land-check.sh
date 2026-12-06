@@ -17,6 +17,16 @@ vl=$(pick scripts/vl-host/target/release/vl || true)
 [ -n "$vl" ] || { echo "LAND-NO: missing scripts/vl-host/target/release/vl (in $root or $main)"; exit 1; }
 seed="$root/build/vl-compiler.wasm"
 [ -e "$seed" ] || { echo "LAND-NO: no seed for this tree (run refresh-compiler.sh)"; exit 1; }
+# A host built from other host sources than this tree's reads as a compiler regression further down (a
+# bare backtrace on a distilled run), so name it first. Its stamp is the source hash fetch-host.sh wrote.
+if [ -x scripts/fetch-host.sh ] && [ -e "$vl.src-sha256" ]; then
+  want=$(bash scripts/fetch-host.sh --hash 2>/dev/null || true)
+  have=$(tr -d '[:space:]' < "$vl.src-sha256")
+  if [ -n "$want" ] && [ "$have" != "$want" ]; then
+    echo "LAND-NO: the host $vl was built from other host sources than this tree's (stamp ${have:0:12}, tree ${want:0:12}); run scripts/fetch-host.sh, then land-check again"
+    exit 1
+  fi
+fi
 # Run from copies taken now: a ready-check rebuilding the seed mid-run would otherwise be read
 # half-written. The verdict waits on the originals still matching them.
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
