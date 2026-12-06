@@ -82,7 +82,12 @@ case is one `$eq` per interned rep pair over the two held operands.
   wrapper. Two lists whose elements meet compare by
   their own pair's `$eq` (`eqRepClaimed`, which reads a boolean and an atom id as kinds of their
   own); two whose elements never hold equal values (scalars of two classes, or a list beside a
-  scalar, at any depth) are equal only when both are empty; a number pair that cannot meet, and any other list pair, declines the claim.
+  scalar, at any depth) are equal only when both are empty; a number pair that cannot meet, and
+  any other list pair, declines the claim. A nullable, atom or union element is judged by its
+  members (`eqUnionArms`), `null` among them: a nullable boolean or atom reads as its inner kind,
+  its null a sentinel outside its values; a `null` element is never read, and beside a nullable
+  element the pair is equal where that element is its null (`eqRepNullBeside`). List members of
+  one side that share a tag are claimed only when they read their elements alike (`eqArmsHeld`).
 - **Readers:** `compiler/ir_build.vl:unionValEq` builds `RValEq` from the operands' checked types,
   each operand built and held in written order; `compiler/ir_lower_ref.vl:lowerValEqWrite` calls
   the pair's `$eq`; `compiler/ir_helper.vl:eqUnionFnCode` writes one arm per meeting member pair,
@@ -90,8 +95,9 @@ case is one `$eq` per interned rep pair over the two held operands.
 - The compare's operand boxes are interned for every `==`/`!=` operand of a value union or
   numeric nullable type (`compiler/emit_collect.vl:collectU`), not only for two map reads.
 - Not yet claimed, so still on the legacy routes below: record, map and closure members; packed
-  (`u8[]` to `i16[]`) and `v128` lists; lists of records or atoms, of nullable lists, of nullable
-  scalars (`(string | null)[]`) or of `null`; a niche-nullable record.
+  (`u8[]` to `i16[]`) and `v128` lists; lists of records, of nullable lists, or of boxed
+  nullable numbers (`(i32 | null)[]`); a box whose list members share a tag but read their
+  elements differently (`null[]` beside `boolean[]`); a niche-nullable record.
 
 ## Gaps
 
