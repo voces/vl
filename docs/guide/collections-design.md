@@ -116,7 +116,7 @@ before as two comparisons and is now refused with a hint; parenthesise a compari
 **Iterating a collection — reach for the element, not the index.** The first spelling to
 try binds the elements directly; it needs no bound and cannot run off the end:
 
-```vl
+```vl sketch
 for x in xs { … }        // each element, in order
 for x, i in xs { … }     // element FIRST, then its index (0, 1, 2, …)
 for k in m { … }         // a map's keys, in insertion order
@@ -136,7 +136,7 @@ header once before the loop; the answer is the same either way.
 When you genuinely need a numeric range rather than a collection's elements, there are two
 forms, and the keyword says which interval:
 
-```vl
+```vl sketch
 for i in 0 until n { … }   // half-open [0, n): binds 0 … n-1, exactly n trips — the INDEX range
 for i in a to b { … }      // inclusive [a, b]: binds a … b — a closed span you named on purpose
 ```
@@ -162,9 +162,12 @@ It narrows a number into 0..255 exactly-or-fails, under the same trio as `big as
 the value it produces is an `i32` in that range:
 
 ```vl
-const bytes: u8[] = []
-bytes.push(v as! u8)          // traps: `as! u8 at L:C: not exact`, if v is not a byte
-const b = v as? u8            // `i32 | null` — null when v is not a byte
+function demo(v: i32): i32 | null {
+  const bytes: u8[] = []
+  bytes.push(v as! u8)          // a trap, `as! u8 at L:C: not exact`, if v is not a byte
+  const b = v as? u8            // `i32 | null` — null when v is not a byte
+  return b
+}
 function byteOf(v: i32): i32 | null { return v as u8 }   // bare `as` propagates the null
 ```
 

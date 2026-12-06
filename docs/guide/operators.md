@@ -144,13 +144,16 @@ literal's kind — an integer becomes at most an `i64`, a float `f32` or `f64` �
 literal's type when nothing typed reaches it:
 
 ```vl
-let s = 0
-for x in xs { s += x }     // xs: i64[] → s is an i64
-let n = 0
-n = 5                      // only literals: n stays an i32
-let b = 7
-takeF64(b)                 // an f64 destination widens b there; b stays an i32
-print(b / 2)               // 3 — integer division
+function takeF64(x: f64) {}
+function demo(xs: i64[]) {
+  let s = 0
+  for x in xs { s += x }     // xs: i64[] → s is an i64
+  let n = 0
+  n = 5                      // only literals: n stays an i32
+  let b = 7
+  takeF64(b)                 // an f64 destination widens b there; b stays an i32
+  print(b / 2)               // 3 — integer division
+}
 ```
 
 What it is stored into is any typed place: a parameter, a binding, a return, a field or element
@@ -291,9 +294,11 @@ is no `u8` local, parameter, return or field). Every numeric source can fail it,
 included, because 300 is a perfectly good `i32` and not a byte:
 
 ```vl
-const bytes: u8[] = []
-bytes.push(v as! u8)               // traps unless v is already in 0..255
-const b = v as? u8                 // `i32 | null`
+function demo(v: i32) {
+  const bytes: u8[] = []
+  bytes.push(v as! u8)               // a trap unless v is already in 0..255
+  const b = v as? u8                 // `i32 | null`
+}
 ```
 
 Storing into a `u8[]` **without** the cast still keeps the low byte and never complains
@@ -308,8 +313,10 @@ field, a list element, a push, a map value); the error names the cast to write. 
 usual use:
 
 ```vl
-let n = 0
-for ok in results { n = n + ok as i32 }
+function demo(results: boolean[]) {
+  let n = 0
+  for ok in results { n = n + ok as i32 }
+}
 ```
 
 The reverse has no cast — write the comparison you mean (`n != 0`). `as%` refuses a `boolean`,
@@ -332,10 +339,13 @@ no trap, nothing to propagate. It is how a bit pattern is written down.
 | `i32 as% i32`, `i64 as% i64` | identity |
 
 ```vl
-print(0xb81a1aaa as% i32)          // -1206248790 — a hex literal is typed i64, this is its i32 bits
-print(300 as% u8)                  // 44
-print(-1 as% u8)                   // 255 — the constant -1 (prefix `-` binds tighter than `as`)
-bytes.push((v >>> 24) as% u8)      // the top byte of any word, sign bit included
+function demo(v: i32) {
+  const bytes: u8[] = []
+  print(0xb81a1aaa as% i32)          // -1206248790 — a hex literal is typed i64, this is its i32 bits
+  print(300 as% u8)                  // 44
+  print(-1 as% u8)                   // 255 — the constant -1 (prefix `-` binds tighter than `as`)
+  bytes.push((v >>> 24) as% u8)      // the top byte of any word, sign bit included
+}
 ```
 
 Integers only: a float on either side is a compile error naming `as!` and `as?`, which are the
@@ -355,6 +365,8 @@ continues the previous one. Both spellings of a break are therefore available, a
 what the one-line form means:
 
 ```vl
+const a = 1
+const b = 2
 const ok = a == 1 ||
   b == 2                   // the operator at the end of the line
 
@@ -373,10 +385,13 @@ from the line above; `-x`, with the minus touching its operand, is a statement o
 because `-x` is a legal statement and a block's last statement is its value:
 
 ```vl
+const a = 1.0
+const b = 2.0
 const w = a * 3.0
   - b * 3.5                // one expression: a * 3.0 - b * 3.5
 
-function f(): i32 {
+function work() {}
+function f(x: i32): i32 {
   work()
   return -x                       // the block's value is `-x`; NOT `work() - x`
 }
@@ -391,10 +406,16 @@ newline could end, so `-` continues there with or without the space.
 line, one operand per line, and always with a space after the operator:
 
 ```vl
+const prefix = "n"
+const value = 1
+function describe(v: i32): string { return "d" }
 const label = prefix
   + ": "
   + describe(value)
 
+const end = 10
+const start = 2
+const padding = 1
 const span = end
   - start
   + padding

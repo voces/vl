@@ -152,8 +152,8 @@ Exact, not sampled. It instruments a `--names` seed with binaryen's `--log-execu
 logged id fired in, by module:
 
     vl build compiler/entry.vl --names -o /tmp/names.wasm
-    deno run -A scripts/fn-coverage.ts --names /tmp/names.wasm --jobs 4 --out /tmp/never.json
-    deno run -A scripts/fn-coverage.ts --names /tmp/names.wasm --matrix --jobs 4
+    node scripts/fn-coverage.ts --names /tmp/names.wasm --jobs 4 --out /tmp/never.json
+    node scripts/fn-coverage.ts --names /tmp/names.wasm --matrix --jobs 4
 
 `--matrix` adds the capability-matrix templates' cell programs, generated with
 `capability-matrix.vl --generate` (written, not graded); the tree holds those only as templates.
