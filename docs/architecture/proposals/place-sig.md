@@ -238,7 +238,12 @@ producer, because a type-fitting set beside it for effects would be a second pro
      that consult the judges in the pass today (`compiler/check_calls.vl:callFtyPinCstrs`,
      `judgeFnArgHoleCalls`, `checkCallNodeGo`; `compiler/check_member_call.vl:memberCallMapFilterTy`;
      `compiler/check_relate_core.vl:holeFnArgRetAt`; `compiler/check_assignable.vl:genFnValueCstrsAt`,
-     `validateChoiceCstr`), which only delete their judge calls.
+     `validateChoiceCstr`), which only delete their judge calls. The delivery site
+     (`genFnValueCstrsAt`) runs after a delivered hole function's instance is resolved: removing
+     its judge call keeps that resolution's record (`compiler/check_core_state.vl:fvaAdaptedFrom`)
+     written before the emitter's slot walk (`compiler/emit_elab.vl:eplBoundOf`) reads it;
+     `tests/cases/generics/generic-maker-lambda-delivered-at-wider-numeric-result.vl` and
+     `tests/cases/closures/hole-maker-value-used-at-two-results.vl` pin that order.
    - Call-scoped state: a read made under a quiet or held probe (`holePinHeld`, a destination
      probe whose tables do not stand) is not judged, and the flag stays for its other note sites;
      whether a split call defers to the set decision (`holeSetCallAt`) and whether a delivery
