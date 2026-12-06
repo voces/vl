@@ -43,7 +43,7 @@ const RESULT_MAGIC: &[u8; 8] = b"VLCR0001";
 
 /// Invisible to every output: the cache's own controls, the Cranelift module cache's, and
 /// `VL_JOBS`, which sizes a pool whose report is byte-identical to one instance's
-/// (tests/vl_check_dir_test.ts, tests/vl_test_runner_test.ts).
+/// (tests/vl_check_dir_test.ts, tests/vl-instruments/test_runner.test.vl).
 const INERT: &[&str] = &[
     "VL_CACHE_DIR",
     "VL_CACHE_MAX_MB",

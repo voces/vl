@@ -1279,8 +1279,8 @@ export class Interp {
   }
 
   // T3.4: whether the value fits the type. `memo` breaks cycles through recursive types.
-  // `exact` is the `is` test: a record's field set must be the type's (OPEN-QUESTIONS Q2, today's
-  // behaviour and its recommendation (b)); a delivery allows extra fields (T4.6).
+  // `exact` is the `is` test. A record with more fields than the type fits it there too (T3.4, the
+  // owner's OPEN-QUESTIONS Q2 (a)), as a delivery does (T4.6).
   fits(v: Val, t: Ty, env: Env, memo = new Set<unknown>(), exact = false): boolean {
     // A container's walk costs fuel, so a long chain re-checked at each delivery ends in the
     // step budget rather than hanging the run.
@@ -1354,10 +1354,10 @@ export class Interp {
         if (bt && (this.resolve(bt.t, bt.env) === t || this.canonTy(bt.t, bt.env) === this.canonTy(t, env))) return true;
         if ([...memo].some((m) => (m as unknown[])[0] === v && (m as unknown[])[1] === t)) return true;
         memo.add([v, t]);
-        // T4.6: extra fields are allowed (width subtyping); a nullable field may be absent (T4.4).
-        if (exact && [...v.f.keys()].some((k) => !t.fields.some((f) => f.name === k))) return false;
-        // An `is` asks the exact field set: completion fills an absent nullable field only at a
-        // record literal's delivery to a type naming it, never in a test (field-completion-coercion).
+        // T4.6, T3.4: extra fields are allowed (width subtyping); a nullable field may be absent (T4.4).
+        // Completion fills an absent nullable field only at a record literal's delivery to a type
+        // naming it, never in a test (field-completion-coercion): a test reads an absent field as
+        // filled only on a record that names no field the type lacks.
         const had = exact ? declaredFields.get(v) : undefined;
         // A held record keeps its own numbers, which a delivery converts at each read (`held`).
         const fitsField = (x: Val, ft: Ty): boolean => {
@@ -1365,7 +1365,7 @@ export class Interp {
           if (exact || !held.has(v) || !(typeof x === "number" || typeof x === "bigint" || x instanceof Flt)) return false;
           try { return this.fits(this.convert(x, ft, env), ft, env, memo, exact); } catch { return false; }
         };
-        return t.fields.every((f) => v.f.has(f.name) ? fitsField(v.f.get(f.name)!, f.ty) : (f.opt || ((!had || had.has(f.name)) && this.fits(null, f.ty, env, memo, exact))));
+        return t.fields.every((f) => v.f.has(f.name) ? fitsField(v.f.get(f.name)!, f.ty) : (f.opt || ((had ? had.has(f.name) : !exact || [...v.f.keys()].every((k) => t.fields.some((g) => g.name === k))) && this.fits(null, f.ty, env, memo, exact))));
       }
       case "fn": {
         if (v instanceof Bi) return true;
@@ -1904,6 +1904,38 @@ export class Interp {
     }
     return v instanceof Lit ? litDefault(v) : v;
   }
+  // T3.1: of the list arms `arms` whose element every value of `vs` fits, the one whose element
+  // each has, else the nearest (a lossless widening before a further one, an integer before a
+  // float), a nested list by its elements; null when none fits or the values are not numbers.
+  listArmFor(arms: Extract<Ty, { k: "list" }>[], vs: Val[], env: Env): Extract<Ty, { k: "list" }> | null {
+    const nm = (t: Ty): Ty => { try { return this.resolve(t, env); } catch { return t; } };
+    const kindOf = (v: Val): string | null => v instanceof Lit ? (v.i !== null ? "int" : "float") : numKind(v);
+    const widens = (a: string, b: string) => (a === "i32" && (b === "i64" || b === "f64")) || (a === "f32" && b === "f64");
+    const isInt = (k: string) => k === "i32" || k === "i64";
+    const fitsEl = (v: Val, t: Ty, exact: boolean): boolean => {
+      const r = nm(t);
+      if (Array.isArray(v)) return r.k === "list" && v.every((x) => fitsEl(x, r.el, exact));
+      const k = kindOf(v);
+      if (!k || r.k !== "name") return false;
+      if (k === "int") return !exact && (isInt(r.name) || r.name === "f64" || r.name === "f32");
+      if (k === "float") return !exact && (r.name === "f64" || r.name === "f32");
+      return k === r.name || (!exact && widens(k, r.name));
+    };
+    const nearer = (a: Ty, b: Ty): boolean => {
+      const ra = nm(a), rb = nm(b);
+      if (ra.k === "list" && rb.k === "list") return nearer(ra.el, rb.el);
+      if (ra.k !== "name" || rb.k !== "name" || ra.name === rb.name) return false;
+      if (widens(ra.name, rb.name)) return true;
+      if (widens(rb.name, ra.name)) return false;
+      return isInt(ra.name) && (rb.name === "f64" || rb.name === "f32");
+    };
+    if (vs.length === 0 || vs.some((v) => !Array.isArray(v) && !kindOf(v))) return null;
+    const own = arms.filter((a) => vs.every((v) => fitsEl(v, a.el, true)));
+    if (own.length) return own[0];
+    const fits = arms.filter((a) => vs.every((v) => fitsEl(v, a.el, false)));
+    return fits.find((a) => !fits.some((b) => b !== a && nearer(b.el, a.el))) ?? null;
+  }
+
   convert(v: Val, t: Ty, env: Env, depth = 0): Val {
     if (depth > 40) return v;
     if (v instanceof Rec && t.k === "name" && !brandOf.has(v) && this.nominalTy(t, env)) brandOf.set(v, t.name);
@@ -2909,6 +2941,9 @@ export class Interp {
             out.push(el ? this.convert(v, el, env) : v);
           }
         }
+        // T3.1: at a union with several list arms, the literal lands in the one its elements select.
+        const arm = !el && la.length > 1 ? this.listArmFor(la as Extract<Ty, { k: "list" }>[], out, env) : null;
+        if (arm) for (let i = 0; i < out.length; i++) out[i] = this.convert(out[i], arm.el, env);
         // E15.2: no context, the elements join; a constant takes the join's numeric type.
         const lv = this.settleLits(out, e.items.some((x) => x.k === "spread"));
         if (e.items.length === 0 && Array.isArray(lv)) siteOf.set(lv, e);
