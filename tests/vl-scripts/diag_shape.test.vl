@@ -1,0 +1,104 @@
+// `vl build`, `vl run` and `vl test` report a refused program's errors as `vl check` reports them,
+// pretty by default and one line each under `--concise` (diagnostics.md D2.5). Each command's
+// stderr is compared with `vl check`'s on the same file, so a second renderer cannot drift.
+
+import { fail, it } from "std:test"
+import { toString } from "std:fmt"
+import { decodeUtf8Lossy } from "std:utf8"
+import { join, split } from "std:str"
+import { env, runIn, scratchDir, writeIn } from "../vl/support/harness"
+
+type Run = { code: i32, out: string, err: string }
+
+function vlx(dir: string, args: string[]): Run {
+  const argv = [env("VL_BIN")]
+  for a in args { argv.push(a) }
+  const r = runIn(dir, argv)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+// The program the issue reported: two parse errors on one line.
+const PARSE = "export function f(): i32 {\n  let x = (1 +\n  return x\n}\n"
+// A type error inside an imported module, which every command must label with that module.
+const DEP = "export function g(): i32 { return \"s\" }\n"
+const MAIN = "import { g } from \"./dep\"\nprint(g())\n"
+
+function same(dir: string, file: string, style: string[]) {
+  const checkArgs = ["check", file]
+  for s in style { checkArgs.push(s) }
+  const want = vlx(dir, checkArgs)
+  if want.code != 1 {
+    fail("vl check " + file + ": want exit 1, got " + want.err)
+  }
+  const cmds = [["build", file, "-o", "a.wasm"], ["run", file]]
+  for c in cmds {
+    for s in style { c.push(s) }
+    const got = vlx(dir, c)
+    if got.code != 1 || got.err != want.err {
+      fail(
+        "vl "
+          + join(c, " ")
+          + ": want exit 1 and check's report\n"
+          + want.err
+          + "got exit "
+          + toString(got.code)
+          + "\n"
+          + got.err,
+      )
+    }
+  }
+}
+
+it(
+  "build and run print check's pretty report, a module's error labelled with its file",
+  () => {
+    const dir = scratchDir("diag-shape-pretty")
+    writeIn(dir, "parse.vl", PARSE)
+    writeIn(dir, "dep.vl", DEP)
+    writeIn(dir, "main.vl", MAIN)
+    same(dir, "parse.vl", [])
+    same(dir, "main.vl", [])
+  },
+)
+
+it("build and run print check's one-line report under --concise", () => {
+  const dir = scratchDir("diag-shape-concise")
+  writeIn(dir, "parse.vl", PARSE)
+  writeIn(dir, "dep.vl", DEP)
+  writeIn(dir, "main.vl", MAIN)
+  same(dir, "parse.vl", ["--concise"])
+  same(dir, "main.vl", ["--concise"])
+})
+
+it(
+  "test prints check's report under its file's compile failure, either style",
+  () => {
+    for style in [[], ["--concise"]] {
+      const dir = scratchDir("diag-shape-test")
+      writeIn(dir, "a.test.vl", PARSE)
+      const checkArgs = ["check", "a.test.vl"]
+      for s in style { checkArgs.push(s) }
+      const want = vlx(dir, checkArgs).err
+      const testArgs = ["test", "a.test.vl"]
+      for s in style { testArgs.push(s) }
+      const got = vlx(dir, testArgs)
+      const out = got.out + got.err
+      for line in split(want, "\n") {
+        if line != "" && !out.includes("       " + line) {
+          fail(
+            "vl "
+              + join(testArgs, " ")
+              + ": want check's line `"
+              + line
+              + "`, got\n"
+              + out,
+          )
+        }
+      }
+    }
+  },
+)

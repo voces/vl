@@ -80,6 +80,13 @@ rule of the language: either the program is legal and must build, or it is illeg
 > Status: the compiler has known build-time refusals of check-clean programs, each filed
 > as an inventory row. `vl check --codegen` also runs the build and reports these.
 
+<a id="d2-5"></a>**D2.5** `vl build`, `vl run` and `vl test` report a refused program's errors as `vl check`
+reports them: the same lines, each naming its severity, file, line and column, then the same
+summary, and the one-line form under `--concise`.
+
+> Why: A script or reader that matches one command's report must match every command's, and a
+> second format is a second contract to keep in step.
+
 ## <a id="d3"></a>D3. Findings
 
 <a id="d3-1"></a>**D3.1** A warning, info or hint is a finding. Every finding carries a `code`: a stable
