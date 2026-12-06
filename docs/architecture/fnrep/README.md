@@ -120,10 +120,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - A class with a place in a generic instance other than a closed function-typed parameter, its
   binding or the result is held (`held-keyed`): the instance builds from mono's clone, whose nodes
   no re-type reaches.
-- A Tag class holding both a generic instance's parameter and another unit's is held
-  (`held-keyed-plain`): the re-type writes each parameter declaration's column, which an
-  instance's re-check of a call unifies its argument against, so the instance's type parameters
-  would read unbound.
+- A Tag class with a move out of a generic instance into another unit's place or a global is held
+  (`held-keyed-plain`): the instance's re-check unifies the value against the column the re-type
+  writes at that place, and the instance's type parameters would read unbound; removed with the
+  column write by FNREP R4.
 - A legacy-emitted caller of a generic instance delivers at the parameter's node, not the decided
   storage. The decision holds such a class only when the walk saw that caller, and a declined unit
   is never walked.
