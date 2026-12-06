@@ -1459,27 +1459,25 @@ print(s.length) // prints 1
 
 ## <a id="t8"></a>T8. Functions
 
-<a id="t8-1"></a>**T8.1** `(a: A, b: B) => R` is a function type. Parameter names in a function type are
-documentation only. Two function types that differ only in their parameter names are the
-same type. Named arguments work only in a call to a declared function, not through a
-function value.
+<a id="t8-1"></a>**T8.1** `(a: A, b: B) => R` is the type of a function that takes an `A` and a `B` and returns an `R`.
 
 ```vl
 function twice(f: (n: i32) => i32, x: i32): i32 { return f(f(x)) }
 print(twice((k: i32) => k + 1, 1)) // prints 3
 ```
 
+Parameter names in a function type are documentation only: two function types that
+differ only in their names are the same type. So named arguments work only in a call to a
+declared function.
+
 ```vl
 const f = (n: i32) => n
 f(n: 2) // refused: named arguments work only on declared functions, not on a function value
 ```
 
-> Why: Names as part of a function type's identity would put a name on every lambda and inferred
-> function type, and make two otherwise equal closures unassignable over a spelling.
-
 A function type may name some of its parameters and not others. A keyword cannot be a name, and
-one list cannot name two parameters alike; `_` may repeat. Once used, the rule is one-way: a
-half-named type such as `(node: i32, i32) => boolean` compiles.
+one list cannot name the same parameter twice; `_` may repeat. A half-named type such as
+`(node: i32, i32) => boolean` compiles, and once programs use one this cannot be taken back.
 
 ```vl
 type Visit = (node: i32, i32) => boolean
@@ -1491,12 +1489,11 @@ print(v(1, 2)) // prints true
 type D = (a: i32, a: i64) => i32 // refused: the parameter name `a` appears twice in this function type
 ```
 
-> Why: A name is documentation only, so naming just the slots worth naming loses nothing.
+> Why: If names were part of the type, every lambda would need them, and two closures that differ
+> only in a parameter's spelling could not be assigned to each other. Since a name is
+> documentation only, naming just the parameters worth naming loses nothing.
 
-<a id="t8-2"></a>**T8.2** A parameter may be optional (`b?: T`, type `T | null`) or have a default
-(`b: T = e`). A default is the declaration's expression, evaluated at each call that leaves
-the argument out. A last parameter `...xs: T[]` collects the remaining arguments, and
-`f(...list)` spreads a list into them.
+<a id="t8-2"></a>**T8.2** A parameter can be optional, have a default, or collect the rest of the arguments.
 
 ```vl
 function add(a: i32, b: i32 = 10): i32 { return a + b }
@@ -1507,21 +1504,32 @@ print(sum(1, 2, 3)) // prints 3
 print(sum(...[4, 5])) // prints 2
 ```
 
-> Why: A default's names resolve at the declaration, so a library's default means what its author
-> wrote, and it is evaluated at each call, so a default can depend on the call. A list unpacks
-> into arguments only through a rest parameter, since VL has no tuple type and a list's length is
-> not known statically.
+An optional `b?: T` has type `T | null`. A default `b: T = e` is evaluated at each call
+that leaves `b` out, with its names meaning what they mean where the function is declared. Only
+the last parameter can be a rest parameter `...xs: T[]`. `f(...list)` spreads a list into a rest
+parameter, and only into one.
 
-<a id="t8-3"></a>**T8.3** A function value is delivered to another function type when its parameters and
-result convert. A closure captures its enclosing bindings by reference.
+> Why: A list spreads only into a rest parameter because VL has no tuple type, and a list's length
+> is not known when the program is checked.
 
-> Why: The delivery is adapted as a lambda calling the value at the destination's type would be,
-> so each argument and the result convert through deliveries that already exist, and a conversion
-> the language refuses is refused as a hand-written wrapper would be.
+<a id="t8-3"></a>**T8.3** A function can be used as another function type when each argument of that type
+converts to the function's parameter, and the function's result converts to that type's result,
+exactly as a hand-written wrapper would. A closure sees later
+changes to the variables it captures.
 
-A function with an un-annotated parameter delivered to a union of function types is built at
-the one member it fits. One that fits more than one member is refused ([T3.1](#t3-1)); one that
-fits none is refused as any delivery is.
+```vl
+function f(x: i32 | null): i32 { return 1 }
+const g: (x: i32) => i32 | null = f // as if `(x: i32) => f(x)`
+print(g(3)) // prints 1
+let n = 1
+const get = () => n
+n = 2
+print(get()) // prints 2
+```
+
+A function with an un-annotated parameter, used as a union of function types, takes the
+one member it fits. If it fits several it is refused ([T3.1](#t3-1)); if it fits none, as any
+mismatch is.
 
 ```vl
 function str(_a) { return "s" }
@@ -1535,10 +1543,10 @@ function ff(x) { return x + 1 }
 const u: ((x: i32) => i32) | ((x: f64) => f64) = ff // refused: this function fits more than one member of the union
 ```
 
-A lambda written at the delivery is such a function too. Its un-annotated body is typed by the
-member it is built at, so only its arity and its annotations select one: with an un-annotated
-parameter, it is refused where more than one member takes its arity, its annotated parameters and
-its annotated result, in either member order.
+A lambda written where such a union is expected follows the same rule. Its un-annotated body is
+typed by whichever member it is built at, so only its number of parameters and its annotations
+pick a member. With an un-annotated parameter it is refused when more than one member matches its
+parameter count, its annotated parameters and its annotated result, whatever the member order.
 
 ```vl
 const u: ((x: i32) => i32) | ((x: f64) => f64) = (x) => x + 1 // refused: this function fits more than one member of the union
@@ -1564,49 +1572,31 @@ const u: ((x: i32) => i32) | ((x: f64) => f64) = (x: i32) => x + 1
 print(u is (x: i32) => i32) // prints true
 ```
 
-An un-annotated join of function values (the arms of an `if` or `match`, a block's tail, a
-function's returns) whose arms take the same parameter types is one function type: the
-parameters shared, the results joined. Each arm is delivered at that type, and an `is` naming
-one arm's own signature cannot hold, and warns. Arms whose parameter types differ join as the
-union of their function types, which a call does not take: test a member with `is` first. This
-part is provisional: a function value carries no tag today, and if it gains one the `is` answer
-changes.
+When an `if`, a `match`, a block or a function's returns can produce different functions and no
+type is written, functions with the same parameter types combine into one function type whose
+result is the union of theirs; an `is` test for one branch's own signature can then never be
+true, and warns. Functions with different parameter types combine into a union of function
+types, which cannot be called until an `is` test picks a member. This is provisional: a function
+carries no runtime tag today, and if it gains one the `is` answer changes.
 
 ```vl
 function inc(x: i32): i32 { return x + 1 }
 function name(x: i32): string { return "n" }
 function pick(c: boolean) { return if c { inc } else { name } }
-const f = pick(true)
-print(f(1)) // prints 2
+print(pick(true)(1)) // prints 2
 ```
 
-> Why: A union value holds one function, so choosing among several members it fits would be
-> arbitrary. Refusing every open spelling alike is the safe choice and can be opened later on
-> request; a lambda's body cannot select, since checking it at each member would make the choice
-> depend on which members its body happens to type at. A function value carries no tag, so a join
-> is one signature; an annotated union of function types keeps its members and tests them.
+> Why: A union value holds one function, so picking among several members it fits would be
+> arbitrary. Refusing every such spelling alike is the safe choice and can be relaxed later on
+> request. A lambda's body cannot pick the member, because checking it at each member would make
+> the choice depend on which members its body happens to type-check at.
 
 > Status: a lambda in a record field or a list element takes the first member it fits (D18657),
-> and an annotated lambda is seeded from the first member of its arity, so `(x: i32) => x + 1` is
-> refused with its members swapped (D18658).
+> and an annotated lambda is checked against the first member with its parameter count, so
+> `(x: i32) => x + 1` is refused when the members are swapped (D18658).
 
-<a id="t8-4"></a>**T8.4** `==` is not defined on functions. It is refused exactly when both operands can hold a
-function in the same position: the values themselves, a union arm, a nullable's inner type, a
-record field, a list element or a map's value. The message points at `===`. `u == 5` and `cb == null` stay legal.
-
-```vl
-const f = (x: i32): i32 => x + 1
-const g = (x: i32): i32 => x + 2
-print(f == g) // refused: `==` compares values, and a function has none
-```
-
-```vl
-const f = (x: i32): i32 => x + 1
-const g = (x: i32): i32 => x + 2
-const xs = [f]
-const ys = [g]
-print(xs == ys) // refused: `==` compares values, and a list of functions has none
-```
+<a id="t8-4"></a>**T8.4** Functions cannot be compared with `==`; `===` tests whether two values are the
+same function.
 
 ```vl
 const f = (x: i32): i32 => x + 1
@@ -1615,9 +1605,22 @@ print(a == null) // prints false
 print(f === f) // prints true
 ```
 
-> Why: `==` compares values, and a function has none to compare: equality of behaviour is
-> undecidable, and comparing captures would be a third relation. So any position where both sides
-> may hold a function is refused, and the message points at `===`.
+```vl
+const f = (x: i32): i32 => x + 1
+print(f == f) // refused: `==` compares values, and a function has none
+```
+
+`==` is refused whenever both sides can hold a function in the same place: the values
+themselves, a union member, the inside of a nullable, a record field, a list element or a map
+value. The error points at `===`. `u == 5` and `cb == null` stay legal.
+
+```vl
+const xs = [(x: i32): i32 => x + 1]
+print(xs == xs) // refused: `==` compares values, and a list of functions has none
+```
+
+> Why: Whether two functions behave the same cannot be decided, and comparing what they capture
+> would be a third kind of equality.
 
 ## <a id="t9"></a>T9. Generics
 
