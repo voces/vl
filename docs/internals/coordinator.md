@@ -101,7 +101,7 @@ procedure edits them in place and deletes what it replaces (no tombstones); the 
   cron is its backstop). It is never cancelled, and skips when that sha already has a green run.
   A red names the span of squashes since the last green grade, and `ci-bisect`
   cuts that span to one squash and its PR. Dispatch master-grade.yml by hand for an off-hour grade.
-  Master gates, hourly on its own schedule and never cancelled, grades the matrix and the census.
+  Master gates, started the same way and never cancelled, grades the matrix and the census.
 - **`master-fast` proves each master push quickly** (`.github/workflows/master-fast.yml`): ci.yml
   with `fast` (the seed, the `ci` job and the cheap `checks` rows: tests/vl, tests/vl-scripts,
   architecture ratchets, no-python, self-lint and fmt), posting a `master-fast` status on the commit,
