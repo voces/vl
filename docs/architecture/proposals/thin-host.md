@@ -2,10 +2,15 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `thin-host`
 
-**Status:** planned; step 2's refusal and trap-report halves are built; the invalid-module
-sentence, `display_col` and the test runner's one-line trap cause (`trap_text`) remain in the host,
-and the playground renders trap frames itself (`compiler/vlSrcSection.ts:sourceFrames`) until it
-calls the seed's renderer
+**Status:** planned; step 2's refusal and trap-report halves are built, and the invalid-module
+report renders in `compiler/invalid_report.vl` for `build` and `run` (the host keeps
+`heap_names.rs`, a validator re-run fact); `vl check --codegen` renders its own beside it
+(`cli.vl`, sharing `emitFnSpanWhere`), the TS hosts carry a copy (`lsp/src/claimFallback.ts`)
+until they call the seed's exports, and the host owns exit 70 and `claims_taken` and chooses which
+claim text a call site prints (`invalid_claims`' mode) until step 3 moves the build and run
+drivers; the test runner's one-line trap cause (`trap_text`) remains in the host, and the
+playground renders trap frames itself (`compiler/vlSrcSection.ts:sourceFrames`) until it calls
+the seed's renderer
 
 **Invariant.** Every decision of `vl` that no seed-free path also needs is made in the seed; the
 host answers each `CMD_*` with an effect or a fact and decides nothing.
@@ -13,7 +18,7 @@ host answers each `CMD_*` with an effect or a fact and decides nothing.
 ## Prevents by construction
 
 A behaviour implemented twice, once in Rust and once in VL, where one copy is fixed and the other
-is not, as `display_col` must keep a column the host prints in step with `cli.vl`'s. The host's
+is not, as a source column the host printed had to stay in step with `cli.vl`'s. The host's
 `stage_program` drives a module fetch beside the pump's VL-driven fetch. Four loops service seed
 requests by hand: `pump_session`, `compile_test_file_cold`, `CheckWorker`, and `opt_pipeline`'s
 `optPipeStart`/`optPipeResume` loop, whose request codes sit outside `CMD_*` and whose validation
@@ -142,6 +147,8 @@ handing it the raw frames, so trap text has one renderer and the success path pa
 - `scripts/vl-host/src/main.rs:read_module_key`: the replay reader, owned by `std-resolve`.
 - `compiler/cli.vl:cliNext`: the seed's next command.
 - `compiler/trap_report.vl:trapReportBuild`: the one renderer of a trapped program's report.
+- `compiler/invalid_report.vl:invalidReportOut`: the renderer of an engine-refused module for
+  `build` and `run`, with `invalidClaimsOut` for a declined IR claim.
 - `compiler/opt_pipe.vl:optPipeStart`: the fourth request loop, folded into the command table.
 
 ## How it is checked
