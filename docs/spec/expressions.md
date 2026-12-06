@@ -183,7 +183,9 @@ per member pair and recursively through list elements and record fields, as for 
 below. A number pair overlaps where [E2.2](#e2-2) lets it meet, and two record types overlap only
 when they have the same field names and each field pair overlaps. A compare that only narrowing
 makes impossible is the `dead-test` warning ([diagnostics.md §D3.1](diagnostics.md#d3-1)).
-Admitting types that overlap only at the empty list fixes a meaning: it is one-way. Two numbers of different types compare only where [E2.2](#e2-2) lets them meet: `i32`
+`null` compares with any type: against a type that cannot hold `null`, read at its flow-narrowed
+type, the compare is the `dead-test` warning and answers its constant, and in a generic instance it
+is silent. Admitting types that overlap only at the empty list fixes a meaning: it is one-way. Two numbers of different types compare only where [E2.2](#e2-2) lets them meet: `i32`
 with `i64`, `i32` with `f64`, and `f32` with `f64` compare by value at the wider type.
 `i32` with `f32` and `i64` with `f64` are refused, for `==` and `!=` as for `<` and the
 other orderings. Over a numeric union, `==` compares per member pair at that pair's types, and a
@@ -208,6 +210,13 @@ print(1 == "1") // refused: cannot compare i32 with string
 ```
 
 An `i32[]` and a `string[]` overlap at the empty list, so they compare:
+
+```vl
+function f(x: i32) {
+  print(x == null) // warns: `x == null` is always false here (x is i32)
+}
+f(3)
+```
 
 ```vl
 // diverges: D18650
@@ -258,7 +267,9 @@ Comparing maps and sets regardless of order fixes a meaning: it is one-way.
 > and Swift compare a variant's tag first; VL follows the set-theoretic reading Elixir takes. A
 > compare of types that share no value is always false, so it is refused, as TypeScript's TS2367
 > is; VL judges overlap by value, so `i32[]` and `string[]` compare, equal only when both are
-> empty, where TypeScript refuses them, and the plain and union spellings agree.
+> empty, where TypeScript refuses them, and the plain and union spellings agree. A null test whose
+> answer is already known is dead code, warned and never refused (owner ruling, 2026-09-26, as for
+> a dead `??` default; applied to `==` by the coordinator, 2026-12-06).
 
 > Status: `==` on two maps or two sets is refused today (D18495); for a set the message calls it
 > a map.
