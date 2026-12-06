@@ -3,8 +3,9 @@
 // the module's bytes, the engine's name and message, and each wasm frame's module offset read
 // off the engine's stack. No report wording lives here, so a playground trap reads as `vl run`'s.
 
-/** The seed's raw exports: its functions plus the staging memory (`ioMem`, else `memory`). */
-export type SeedExports = Record<string, unknown>;
+import { type SeedExports, stageBytes } from "./optHost.ts";
+
+export type { SeedExports };
 
 type Fn = (...args: number[]) => number;
 
@@ -21,20 +22,6 @@ export const wasmFrameOffsets = (stack: string | undefined): number[] => {
     if (m) out.push(parseInt(m[1], 16));
   }
   return out;
-};
-
-// Stages `bytes` as the seed's `srcIn`, through linear memory in chunks.
-const stageModule = (exp: SeedExports, bytes: Uint8Array, load: Fn, reset: Fn): boolean => {
-  const mem = exp.ioMem ?? exp.memory;
-  if (!(mem instanceof WebAssembly.Memory)) return false;
-  reset();
-  const cap = Math.max(mem.buffer.byteLength, 1);
-  for (let off = 0; off < bytes.length; off += cap) {
-    const chunk = bytes.subarray(off, Math.min(off + cap, bytes.length));
-    new Uint8Array(mem.buffer).set(chunk, 0);
-    load(chunk.length);
-  }
-  return true;
 };
 
 /**
@@ -65,9 +52,9 @@ export const trapReport = (
   if (names.some((n) => f[n] === undefined)) return undefined;
   const at = (n: string): Fn => f[n]!;
   at("trapReset")();
-  const staged = stageModule(exp, bytes, at("srcInLoad"), at("srcInReset"));
-  at("trapRowsSet")(staged && at("srcRowsLoad")() === 1 ? 1 : 0);
-  for (const [field, text] of [[2, engine], [3, message.replace(/\s+/g, " ")]] as const) {
+  stageBytes(exp, bytes, at("srcInReset"), at("srcInLoad"));
+  at("trapRowsSet")(at("srcRowsLoad")() === 1 ? 1 : 0);
+  for (const [field, text] of [[2, engine], [3, message]] as const) {
     for (const ch of text) at("trapInPush")(ch.codePointAt(0)!);
     at("trapInCommit")(field);
   }

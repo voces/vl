@@ -1,7 +1,8 @@
 // The report `vl run` prints when the program traps, built here so a wasmtime trap and a trap on
 // a JavaScript engine read alike (diagnostics.md D6.1). The host stages raw facts through
-// `trapInPush`/`trapInLoad` and `trapInCommit`: the engine's own error text, the trap's kind, the
-// engine's name and message, and each frame's module offset. `trapReportBuild` writes the report
+// `trapInPush`/`trapInLoad` and `trapInCommit`: the engine's own error text, the engine's name, the
+// trap's one-line message (wasmtime's `Trap` text, or a JavaScript engine's), and each frame's module
+// offset; the trap's kind is named from the message. `trapReportBuild` writes the report
 // to `trapReportLen`/`trapReportAt`. The module's `vl-src` rows are loaded beforehand through
 // `srcRowsLoad`; a frame they do not cover is left out, and a frame's name is its function's.
 
@@ -17,10 +18,11 @@ import { srcFunctionNameOut, srcLocateOut, srcOutText } from "./src_rows"
 const trAcc = cpAccNew()
 // The engine's whole error text (wasmtime), or its one-line trap text (a JavaScript engine).
 let trHead = ""
-// The trap's kind (`div0`, `array`, …): wasmtime's, from the host; a JavaScript engine's, named
-// from its message; "" for none.
+// The trap's kind (`div0`, `array`, …), named from its message; "other" for none.
 let trKind = ""
-// A JavaScript engine's name and message; empty for wasmtime.
+// The error's root cause, as the engine wrote it.
+let trRoot = ""
+// A JavaScript engine's name, empty for wasmtime, and the trap's message on one line.
 let trEngine = ""
 let trMessage = ""
 // The frames' module byte offsets, innermost first.
@@ -34,6 +36,7 @@ export function trapReset(): i32 {
   cpAccReset(trAcc)
   trHead = ""
   trKind = ""
+  trRoot = ""
   trEngine = ""
   trMessage = ""
   trOff = []
@@ -52,14 +55,39 @@ export function trapInLoad(count: i32): i32 {
   return 0
 }
 
-// Takes the staged string as fact `field`: 0 the head, 1 the kind, 2 the engine, 3 its message.
+// Takes the staged string as fact `field`: 0 the head, 1 the error's root cause, 2 the engine, 3
+// the trap's message, its whitespace runs one space each.
 export function trapInCommit(field: i32): i32 {
   const s = cpAccTake(trAcc)
   if field == 0 { trHead = s }
-  if field == 1 { trKind = s }
+  if field == 1 { trRoot = s }
   if field == 2 { trEngine = s }
-  if field == 3 { trMessage = s }
+  if field == 3 { trMessage = trapOneLine(s) }
   return 0
+}
+
+// `s` with each run of spaces, tabs, carriage returns and newlines one space, trimmed.
+function trapOneLine(s: string): string {
+  let out = ""
+  let gap = false
+  let i = 0
+  let from = 0
+  while i < s.length {
+    const c = s[i]
+    if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+      if !gap {
+        out = out + s.slice(from, i)
+        gap = true
+      }
+    } else if gap {
+      if out != "" { out = out + " " }
+      from = i
+      gap = false
+    }
+    i = i + 1
+  }
+  if !gap { out = out + s.slice(from, s.length) }
+  return out
 }
 
 // Adds a frame at module byte offset `off`.
@@ -153,7 +181,7 @@ function trapHas(m: string, words: string[]): boolean {
   return false
 }
 
-// The kind a JavaScript engine's trap message `m` names, by each engine's wording, first match
+// The kind a trap message `m` names, by wasmtime's and the JavaScript engines' wording, first match
 // wins; "other" for none.
 function trapKindOf(m: string): string {
   if trapHas(m, ["unreachable"]) { return "unreachable" }
@@ -163,7 +191,9 @@ function trapKindOf(m: string): string {
   if trapHas(m, ["divide result unrepresentable", "integer overflow"]) {
     return "overflow"
   }
-  if trapHas(m, ["float unrepresentable", "truncat"]) { return "conversion" }
+  if trapHas(m, ["float unrepresentable", "truncat", "conversion to integer"]) {
+    return "conversion"
+  }
   const a = trapFind(m, "array", 0)
   if trapHas(m, ["array element access", "array index", "out of bounds array"])
     || (a >= 0 && trapFind(m, "out of bounds", a) >= 0) {
@@ -204,7 +234,7 @@ function trapFrames(): string {
 // Builds the report into `trapReportLen`/`trapReportAt`.
 export function trapReportBuild(): i32 {
   let out = ""
-  if trEngine != "" && trKind == "" { trKind = trapKindOf(trMessage) }
+  trKind = trapKindOf(trMessage)
   if trEngine == "" {
     out = "Error: " + trHead + "\n"
   } else {
@@ -229,17 +259,11 @@ export function trapReportBuild(): i32 {
 }
 
 // Builds the one-line cause `vl test` prints for a failure that stopped a test, into
-// `trapReportLen`/`trapReportAt`: a trap's engine text by its kind, else the first line of the error
-// (the head), or of its root cause (the message) when the head is the engine's wrapper that names
-// nothing.
+// `trapReportLen`/`trapReportAt`: the first line of the error (the head), or of its root cause (the
+// root cause) when the head is the engine's wrapper that names nothing.
 export function trapCauseBuild(): i32 {
-  const known = trapHeadOf(trKind)
-  if known != "" {
-    trOut = known
-    return 0
-  }
   const wrapped = trHead.indexOf("error while executing") == 0
-  const text = if wrapped { trMessage } else { trHead }
+  const text = if wrapped { trRoot } else { trHead }
   let end = text.indexOf("\n")
   if end < 0 { end = text.length }
   let a = 0

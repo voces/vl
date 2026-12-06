@@ -687,6 +687,6 @@ fn render_trap(engine: &str, bytes: &[u8], text: &str, delta: i64) -> String {
         .filter(|off| *off >= 0)
         .map(|off| off as u32)
         .collect();
-    crate::trap_report(Some(bytes), "", "", engine, message, &frames)
+    crate::trap_report(Some(bytes), "", engine, message, &frames)
         .unwrap_or_else(|| format!("Error: {engine}: {message}\n"))
 }

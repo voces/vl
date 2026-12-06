@@ -4730,37 +4730,16 @@ fn js_layout(neg: bool, sci: &str) -> String {
     }
 }
 
-/// Each wasmtime `Trap` by the kind name `compiler/trap_report.vl` explains it by (`trap_kind`);
-/// a JavaScript engine's kind the seed names from its message.
-const TRAP_KINDS: [(&str, Trap); 11] = [
-    ("unreachable", Trap::UnreachableCodeReached),
-    ("div0", Trap::IntegerDivisionByZero),
-    ("overflow", Trap::IntegerOverflow),
-    ("conversion", Trap::BadConversionToInteger),
-    ("array", Trap::ArrayOutOfBounds),
-    ("memory", Trap::MemoryOutOfBounds),
-    ("null", Trap::NullReference),
-    ("cast", Trap::CastFailure),
-    ("stack", Trap::StackOverflow),
-    ("alloc", Trap::AllocationTooLarge),
-    ("table", Trap::TableOutOfBounds),
-];
-
-/// `trap`'s shim name (`TRAP_KINDS`), or `""` for a kind the table does not name.
-fn trap_kind(trap: Trap) -> &'static str {
-    TRAP_KINDS.iter().find(|(_, t)| *t == trap).map_or("", |(k, _)| k)
-}
-
 /// A trap's text, rendered by the seed's `build` export (compiler/trap_report.vl) from raw facts:
-/// `head` the engine's text, `kind` the trap's (`trap_kind`), `engine` and
-/// `message` a JavaScript engine's (empty for wasmtime), and `frames` each frame's module offset,
+/// `head` the engine's text, `root` the error's root cause, `engine` a JavaScript engine's name
+/// (empty for wasmtime), `message` the trap's own text, and `frames` each frame's module offset,
 /// located against `module`'s `vl-src` rows. `None` when the seed does not load; a seed that loads
 /// without the renderer is named on stderr first.
 fn trap_render(
     build: &str,
     module: Option<&[u8]>,
     head: &str,
-    kind: &str,
+    root: &str,
     engine: &str,
     message: &str,
     frames: &[u32],
@@ -4768,7 +4747,7 @@ fn trap_render(
     let seed_engine = copying_seed_engine().ok()?;
     let (mut store, inst) = load_compiler(&seed_engine, &report_seed()).ok()?;
     if inst.get_export(&mut store, build).is_none() {
-        eprintln!("vl: the compiler seed has no `{build}` export, so this trap prints unrendered");
+        eprintln!("vl: the compiler seed has no `{build}` export, so this failure prints unrendered");
         return None;
     }
     let f = |store: &mut Store<()>, name: &str| inst.get_typed_func::<i32, i32>(&mut *store, name);
@@ -4781,7 +4760,7 @@ fn trap_render(
     let input = StrIn::probe(&mut store, &inst, "trapIn").ok()?;
     let commit = f(&mut store, "trapInCommit").ok()?;
     let add = f(&mut store, "trapFrameAdd").ok()?;
-    for (field, text) in [(0, head), (1, kind), (2, engine), (3, message)] {
+    for (field, text) in [(0, head), (1, root), (2, engine), (3, message)] {
         input.send(&mut store, text).ok()?;
         commit.call(&mut store, field).ok()?;
     }
@@ -4796,12 +4775,11 @@ fn trap_render(
 fn trap_report(
     module: Option<&[u8]>,
     head: &str,
-    kind: &str,
     engine: &str,
     message: &str,
     frames: &[u32],
 ) -> Option<String> {
-    trap_render("trapReportBuild", module, head, kind, engine, message, frames)
+    trap_render("trapReportBuild", module, head, "", engine, message, frames)
 }
 
 /// Instantiate an emitted VL program with the host print-import family and run it
@@ -8034,8 +8012,7 @@ fn trap_text(e: &Error) -> String {
     let trap = e.downcast_ref::<Trap>();
     let head = trap.map_or_else(|| format!("{e}"), Trap::to_string);
     let root = e.chain().last().map_or_else(String::new, |c| c.to_string());
-    let kind = trap.map_or("", |t| trap_kind(*t));
-    trap_render("trapCauseBuild", None, &head, kind, "", &root, &[]).unwrap_or(head)
+    trap_render("trapCauseBuild", None, &head, &root, "", "", &[]).unwrap_or(head)
 }
 
 /// Read a `<len>(i)` / `<at>(i, j)` indexed string off a test instance — the same
@@ -10323,8 +10300,8 @@ fn report(err: Error) -> ! {
     // The seed renders the report; a seed that does not load leaves the engine's own text.
     let frames = wasm_frames(&err);
     let module = SRC_MODULE.lock().ok().and_then(|m| m.clone());
-    let kind = trap.map(trap_kind).unwrap_or("");
-    match trap_report(module.as_deref(), &format!("{err:?}"), kind, "", "", &frames) {
+    let message = trap.map(|t| t.to_string()).unwrap_or_default();
+    match trap_report(module.as_deref(), &format!("{err:?}"), "", &message, &frames) {
         Some(text) => eprint!("{text}"),
         None => eprintln!("Error: {err:?}"),
     }

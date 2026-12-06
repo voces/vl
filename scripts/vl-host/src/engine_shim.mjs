@@ -546,8 +546,8 @@ function reportTrap(e) {
     const m = /wasm-function\[(\d+)\]:0x([0-9a-f]+)/i.exec(l);
     if (m) frames.push({ func: Number(m[1]), offset: parseInt(m[2], 16) });
   }
-  // One line each: the engine's message, then `<module offset>` per wasm frame; the seed names
-  // the kind from the message (compiler/trap_report.vl).
+  // One line each: the engine's message (on one line to keep the file framed; the seed reads it
+  // the same way either way), then `<module offset>` per wasm frame. The seed names the kind.
   const body = [
     msg.replace(/\s+/g, " "),
     ...frames.map((f) => String(f.offset)),
