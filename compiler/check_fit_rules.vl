@@ -301,6 +301,7 @@ import {
 import {
   cexEvalAt,
   cexFoldedFrom,
+  cexFoldedShiftOf,
   cexIsDerived,
   cexKeepWhole,
   cexNotTree,
@@ -311,6 +312,7 @@ import {
   readsLitConst,
 } from "./check_num_lit_state"
 import {
+  cexCountBelow,
   cexFitsAt,
   cexLitPeel,
   cexMisfitMsg,
@@ -322,6 +324,7 @@ import {
   litTreeOps,
   numLitOwnTy,
   radixLeafAmong,
+  shiftCountMsg,
 } from "./check_num_lits"
 import {
   objFieldWidthPair,
@@ -662,7 +665,7 @@ import {
   cwSoleReadInit,
 } from "./check_write_scan"
 import { Cex, cexLexeme, cexNeg, cexOfLexeme, cexOk } from "./const_exact"
-import { numLexRadixBits } from "./emit_bignum"
+import { numLexFitsI32, numLexRadixBits } from "./emit_bignum"
 import { nodeLastTok } from "./fmt_util"
 import { i32ListHas, strListHas, strListIndexOf } from "./listutil"
 import { recHoleIdentityArg } from "./check_hole_identity"
@@ -995,6 +998,17 @@ export function cexDeliver(srcExpr: i32, dstTy: i32): boolean {
   if lit < 0 { return false }
   const l = nodeAt(lit)
   if !(l is NumLit) { return false }
+  if cexDeliverValue(srcExpr, lit, l, dstTy) { return true }
+  return cexShiftDeliver(lit, srcExpr, dstTy)
+}
+
+// `cexDeliver`'s value half: the constant literal `l` at `lit` that `dstTy` does not hold.
+function cexDeliverValue(
+  srcExpr: i32,
+  lit: i32,
+  l: NumLit,
+  dstTy: i32,
+): boolean {
   const lt = nodeTyOf(lit)
   const isF = lt == TY_F64 || lt == TY_F32
   // Seven characters hold an integer every number type holds exactly, whatever the radix.
@@ -1019,6 +1033,21 @@ export function cexDeliver(srcExpr: i32, dstTy: i32): boolean {
   }
   cexReported[lit] = true
   tErr(cexMisfitMsg(v, tyToStr(dstTy), kind == 2, cexFoldedFrom(lit)), srcExpr)
+  return true
+}
+
+// A folded tree delivered at `i32` or `i64` is refused when a shift in it counted past that width
+// (spec E6.2), as the same shift over a typed operand is.
+function cexShiftDeliver(lit: i32, srcExpr: i32, dstTy: i32): boolean {
+  const w = if dstTy == TY_I32 { 32 } else if dstTy == TY_I64 { 64 } else { -1 }
+  if w < 0 || (cexReported[lit] ?? false) { return false }
+  const sh = cexFoldedShiftOf(lit)
+  if sh == null { return false }
+  if !sh.neg && numLexFitsI32(sh.lex) && cexCountBelow(sh.lex, w) {
+    return false
+  }
+  cexReported[lit] = true
+  tErr(shiftCountMsg(sh.op, sh.lex, sh.neg, w), srcExpr)
   return true
 }
 

@@ -422,7 +422,7 @@ test("seed: applying the completion's import edit makes the file check CLEAN", {
   const src = 'import { join } from "std:str"\n\nprint("  x  ".trim())\n';
   const before = await checker.check(src, "/proj/main.vl", read);
   assert(
-    before.some((d) => (d.code ?? "").startsWith("ufcs-not-imported")),
+    before.some((d) => typeof d.code === "string" && d.code.startsWith("ufcs-not-imported")),
     `the D1230 diagnostic must be present; got ${JSON.stringify(before.map((d) => d.message))}`,
   );
   const edit = importInsertionEdit(

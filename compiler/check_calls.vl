@@ -1,4 +1,5 @@
 import { demangleName } from "./check_suggest"
+import { tpBoundOfName } from "./check_tp_bound"
 import {
   KIND_LIST,
   argMismatchErr,
@@ -499,12 +500,12 @@ import {
   recLitOnlyDeclOf,
 } from "./check_rec_fresh"
 import {
+  fnStorageParametric,
   recAdDeclineSettled,
   recAdPushSettled,
   recAdPushSettledLit,
   recAdSetGroup,
   recPend,
-  recRepFnHas,
 } from "./check_rec_rows"
 import { pgrNoteCall } from "./check_poly_growth"
 import {
@@ -787,16 +788,17 @@ function checkBoundsAtCall(
         if bNames[bi] == tpName { conc = bTys[bi] }
         bi = bi + 1
       }
-      // Chaining through another generic's own type parameter has no instantiation type to
-      // resolve a witness against, so it is decided by subsumption instead — statically,
-      // which lands the error on the declaration that is wrong rather than a distant caller.
-      // Bounds are free at emit once substitution has run; the check is what needs this, since a bounded generic relayed through an unbounded one has no pin left to ask (`vl check`-clean and invalid).
+      // Handed another generic's type parameter, the bound becomes that parameter's requirement
+      // (spec T9.7) and is asked at each of its instances; a written bound of its own must grant
+      // it here, at the declaration.
       if conc >= 0 {
         const ct0 = tyAt(conc)
         if ct0 is TyVar {
           if ct0.tvName.length > 0 {
             if ct0.tvName[0] != '?' {
-              checkBoundSubsumes(ct0.tvName, tpName, bAnn, who, ix)
+              if tpBoundOfName(ct0.tvName) >= 0 {
+                checkBoundSubsumes(ct0.tvName, tpName, bAnn, who, ix)
+              }
               k = k + 1
               continue
             }
@@ -1740,9 +1742,13 @@ function checkCallOnFuncTy(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
 // Always answers; the caller's remaining arms cover an error or still-unsolved callee.
 function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
   let args = n.callArgs
-  // An instance's re-check notes a call of a function instanced by its arguments' storage (its
-  // declaration's, D17816, or a union member's, D17931), so the elaboration keys it there.
-  if (elabCapOn && elabCapLive() && recRepFnHas(identFnDeclOf(n.callFn))) {
+  // An instance's re-check notes a call of a function its declaration makes storage-parametric,
+  // so the elaboration can instance it at the storage its arguments hold (D17816).
+  if (
+    elabCapOn
+    && elabCapLive()
+    && fnStorageParametric(identFnDeclOf(n.callFn))
+  ) {
     elabCallDeclNote(ix, identFnDeclOf(n.callFn))
     const none: string[] = []
     const noTys: i32[] = []

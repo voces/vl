@@ -167,7 +167,7 @@ const st = (...parts: Node[]): St => ({ kind: "s", parts });
 // A return is never deleted: a body without one is a different program, not a smaller one.
 const ret = (e: Ex): St => ({ kind: "s", parts: ["return ", e], tag: "return" });
 
-export function render(n: Node, ind = ""): string {
+export function render(n: Node | St, ind = ""): string {
   if (typeof n === "string") return n;
   if (n.kind === "e") return n.parts.map((p) => render(p, ind)).join("");
   if (n.kind === "s") return (n.useAlt && n.alt ? n.alt : n.parts).map((p) => render(p, ind)).join("");
@@ -503,7 +503,7 @@ export class Gen {
   path(sc: Scope, t: Ty, fuel: number, sub = false): Ex {
     // `sub`: the slot states its type, so a wider record of it may fill it.
     const fits = (u: Ty) => tyEq(u, t) || (sub && wider(u, t));
-    type P = { parts: Node[]; ty: Ty; pure: boolean; steps: string[]; mut: boolean; hole?: boolean; bare?: boolean[] };
+    type P = { parts: Node[]; ty: Ty; pure: boolean; steps: string[]; mut?: boolean; hole?: boolean; bare?: boolean[]; src?: P };
     let frontier: P[] = sc.vars.map((v) => ({ parts: [v.name], ty: v.ty, pure: true, steps: [], mut: v.mut }));
     for (const f of this.callable(sc)) if (f.vars.length === 0) frontier.push({ parts: [f.name], ty: { k: "fn", ps: f.ps, r: f.r }, pure: true, steps: ["named"], mut: false, hole: f.hole, bare: f.bare });
     const hits: P[] = frontier.filter((p) => fits(p.ty) && p.parts.length === 1 && !p.steps.length);

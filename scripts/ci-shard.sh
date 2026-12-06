@@ -62,7 +62,6 @@ vl_test_runner_test.ts 11.9
 vl_plumb_shape_port_test.ts 10
 vl_inventory_rows_test.ts 9.5
 vl_std_math_grade_test.ts 9
-vl_fmt_test.ts 8.6
 vl_check_codegen_test.ts 6.9
 vl_check_fix_test.ts 6.6
 vl_memarg_offset_test.ts 6.3

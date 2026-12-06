@@ -217,7 +217,7 @@ disjoint. A program may import both, and a method call picks by the receiver.
 import { lastIndexOf } from "std:str"
 import { lastIndexOf } from "std:array"
 
-print("abcb".lastIndexOf("b"))  // prints 3
+print("abcb".lastIndexOf("b")) // prints 3
 print([1, 2, 1].lastIndexOf(1)) // prints 2
 ```
 
@@ -257,7 +257,7 @@ import { Buffer, loadI32, storeI32 } from "std:buffer"
 const b = Buffer(8)
 storeI32(b, 4, 42)
 print(loadI32(b, 4)) // prints 42
-print(b.length)      // prints 8
+print(b.length) // prints 8
 ```
 
 <a id="std3-4"></a>**STD3.4** `std:test`'s `vlt*` exports are the `vl test` runner's protocol. A program may

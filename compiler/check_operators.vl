@@ -110,7 +110,6 @@ import {
   elabCapAlwaysTestNote,
   elabCapAtDefault,
   elabCapDeadTestNote,
-  elabCapEntryParamIs,
   elabCapIsNote,
   elabCapKey,
   elabCapLive,
@@ -650,7 +649,7 @@ function opSelfFnTy(op: string, lt: i32, rt: i32, rightIx: i32, ix: i32) {
   // operator registry keyed on `(symbol, receiver)` (B14 generalized from `[]`/`[]=`). Several
   // receiver types may each declare `op`; the left operand picks which. One declaration
   // resolves to the same target the module binding `op` would, so single-receiver bytes are unchanged.
-  const opKey = opSelfFnKeyFor(op, lt)
+  const opKey = opSelfFnKeyFor(op, lt, ix)
   if opKey == "" { return -1 }
   const fnTy = declTyOf(fnDeclIx[opKey] ?? -1)
   if fnTy < 0 { return -1 }
@@ -747,7 +746,14 @@ function binRetTy(n: BinExpr, ix: i32, bTy: i32, ltOut: i32[]) {
   if n.binOp == "+" && !inferQuiet { plusLinkRecord(ix, ltOut[0]) }
   let wide = -1
   if ltOut.length > 1 { wide = ltOut[1] }
-  return mkBinOpRetTy(n, bTy, ltOut[0], wide, ltOut.length > 2 && ltOut[2] == 1)
+  return mkBinOpRetTy(
+    n,
+    ix,
+    bTy,
+    ltOut[0],
+    wide,
+    ltOut.length > 2 && ltOut[2] == 1,
+  )
 }
 
 // `a in b` outside a `for` head: refused, with the membership test the receiver `b` does have.
@@ -1220,7 +1226,7 @@ function checkAssignBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
     // the target keeps its read resolution, which `x[i] += v` needs (its desugaring re-reads it).
     if opIdxDeclared() {
       if !admits(arrTy0, "index") {
-        const wfn = opSelfFnKeyFor(OP_INDEX_SET, arrTy0)
+        const wfn = opSelfFnKeyFor(OP_INDEX_SET, arrTy0, ix)
         if wfn != "" {
           const wbNames: string[] = []
           const wbTys: i32[] = []
@@ -1248,7 +1254,7 @@ function checkAssignBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
         }
         // A read operator with no write one: name the missing half, exactly as
         // the closure-field trap does below.
-        const rOnly = opSelfFnKeyFor(OP_INDEX_GET, arrTy0)
+        const rOnly = opSelfFnKeyFor(OP_INDEX_GET, arrTy0, ix)
         if rOnly != "" {
           tErr(
             "no \""
@@ -2039,7 +2045,7 @@ function checkBinArithTail(n: BinExpr, ix: i32, lt0: i32, rt0: i32): i32 {
       // on the left operand ALREADY being an object, and it is `opSelfFnTy`'s own trailing
       // `assignableExpr` that seeds a hole on the RIGHT. Record the mirror flow so the
       // parameter solve binds it too — inert outside the solve, as `noteHoleFlow` is (D1891).
-      if tyIsHole(lt) { noteHoleFlow(lt, opSelfParamTy(op), -1) }
+      if tyIsHole(lt) { noteHoleFlow(lt, opSelfParamTy(op, ix), -1) }
       // The site's own decision, recorded (D491): a non-object left operand takes the
       // language's own lowering with no declaration consulted — recorded for the declaration side.
       opBinSiteTook(op, false)
@@ -3340,7 +3346,8 @@ function unTyOfArg(n: Unary, ix: i32, arg: i32) {
 // always holds, so the test cannot fail there.
 function isAlwaysAtPin(obj: i32, cur: i32, chk: i32): boolean {
   if !elabCapLive() || cur < 0 || chk < 0 { return false }
-  if !tyHasHole(nodeTyIxOf(obj)) && !isObjReadsTyVar(obj) { return false }
+  const tt = nodeTyIxOf(obj)
+  if !tyHasTyVar(tt) && !tyHasHole(tt) { return false }
   if tyHasHole(cur) || tyHasTyVar(cur) || tyAdmitsNull(cur) { return false }
   return !(tyAt(cur) is TyUnion) && assignable(cur, chk)
 }
@@ -4303,15 +4310,13 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
 }
 
 // Whether the `is` operand `ix`, or a receiver its field or element reads go through, is typed at
-// a type variable or is a parameter the instance's key binds by a storage entry: a bounded
-// parameter's field is typed by the bound, but the pin decides it (D15608).
+// a type variable: a bounded parameter's field is typed by the bound, but the pin decides it (D15608).
 function isObjReadsTyVar(ix: i32): boolean {
   let c = ix
   let steps = 0
   while c >= 0 && c < P.nodes.length && steps < 64 {
     if tyHasTyVar(nodeTyIxOf(c)) { return true }
     const nd = nodeAt(c)
-    if nd is Ident && elabCapEntryParamIs(identDeclOf(c)) { return true }
     c = match nd {
       Member => nd.memObj
       Index => nd.idxArr

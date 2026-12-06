@@ -25,6 +25,7 @@ with status `planned`, saying what it would replace in "How it would be built", 
 | [`is-width`](is-width.md) | record `is` holds of every arm assignable to the pattern, one set every reader asks |
 | [`arm-lead`](arm-lead.md) | a record's row leads with every arm it is delivered at, boxed or bare |
 | [`phase-life`](phase-life.md) | every compiler table is released at the exit of its last reading phase; a read after release traps |
+| [`recv-lookup`](recv-lookup.md) | a method call and an operator use find their declaration by one lookup |
 | [`thin-host`](thin-host.md) | every decision of `vl` no seed-free path needs is made in the seed; the host performs `CMD_*` and decides nothing |
 
 ## Lifecycle

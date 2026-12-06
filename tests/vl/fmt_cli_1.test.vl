@@ -1,0 +1,243 @@
+// `vl fmt` over a file and over stdin: stdout vs file policy, non-UTF-8 input, import lists,
+// instanced calls, compound assignments, empty lambdas, `;` runs and `match` arms. Each case
+// pins the formatted text and that formatting it again changes nothing.
+
+import { fail, it } from "std:test"
+import { IoError, readTextFile } from "std:fs"
+import { encodeUtf8 } from "std:utf8"
+import { scratchDir, writeIn } from "./support/harness"
+import { Ran, fmtText, has, vlRun, want } from "./support/fmtcli"
+
+const UNFORMATTED = "const   x=1\nprint( x )\n"
+const FORMATTED = "const x = 1\nprint(x)\n"
+
+function shown(r: Ran): string { return "code \{r.code}):\n" + r.out + r.err }
+
+it("vl-fmt: a file prints its formatted source to stdout (byte-exact)", () => {
+  const dir = scratchDir("fmt_cli_1_file")
+  const f = writeIn(dir, "a.vl", UNFORMATTED)
+  const r = vlRun(["fmt", f], null, [])
+  want(
+    r.code == 0 && r.out == FORMATTED,
+    "expected formatted stdout, got code \{r.code}, out=" + r.out,
+  )
+  const disk = readTextFile(f)
+  if disk is IoError { fail("could not read " + f) }
+  want(disk == UNFORMATTED, "stdout mode must not modify the file")
+})
+
+it(
+  "vl-fmt: stdin that is not UTF-8 fails naming the byte, and prints nothing",
+  () => {
+    const bytes = encodeUtf8("const x = \"")
+    bytes.push(0xff)
+    bytes.push(0x22)
+    bytes.push(0x0a)
+    const r = vlRun(["fmt"], bytes, [])
+    want(
+      r.code == 1
+        && r.raw.length == 0
+        && has(r.err, "not UTF-8")
+        && has(r.err, "offset 11"),
+      "vl fmt: want rc 1, no stdout and not UTF-8 ... offset 11; got rc \{r.code}, stdout \{r.raw.length} bytes, stderr "
+        + r.err,
+    )
+  },
+)
+
+it("vl-fmt: stdin formats to stdout", () => {
+  const r = fmtText(UNFORMATTED)
+  want(
+    r.code == 0 && r.out == FORMATTED,
+    "expected stdin to stdout format, got code \{r.code}, out=" + r.out,
+  )
+})
+
+it(
+  "vl-fmt: import name lists sort, and wrap one-per-line when over 80 cols",
+  () => {
+    const long = "import { mike, alpha, charlie } from \"./x\"\n"
+      + "import { delta, bravo, echo, foxtrot, golf, hotel, india, juliet, kilo, lima, alpha, charlie } from \"./long\"\n"
+      + "print(1)\n"
+    const r = fmtText(long)
+    want(r.code == 0, "fmt failed: " + r.err)
+    want(
+      has(r.out, "import { alpha, charlie, mike } from \"./x\""),
+      "short import not sorted/one-line:\n" + r.out,
+    )
+    // The Deno regexes were unanchored literals, so a substring test is the same property.
+    want(
+      has(r.out, "import {\n  alpha,\n  bravo,\n"),
+      "long import not wrapped + sorted one-per-line:\n" + r.out,
+    )
+    want(
+      has(r.out, "\n} from \"./long\""),
+      "wrapped import missing the closing tail:\n" + r.out,
+    )
+    const r2 = fmtText(r.out)
+    want(r2.out == r.out, "import formatting not idempotent:\n" + r2.out)
+  },
+)
+
+it(
+  "vl-fmt: an instanced call nested in an instanced call keeps each call's type arguments",
+  () => {
+    const src = "function a<T>(x: T): T { return x }\n"
+      + "function b<T>(x: T): T { return x }\n"
+      + "print(a<i32>( b<i32>(3)))\n"
+      + "print(a<string>(b<string>(a<string>(\"s\"))))\n"
+    const expected = "function a<T>(x: T): T { return x }\n"
+      + "function b<T>(x: T): T { return x }\n"
+      + "print(a<i32>(b<i32>(3)))\n"
+      + "print(a<string>(b<string>(a<string>(\"s\"))))\n"
+    const r = fmtText(src)
+    want(
+      r.code == 0 && r.out == expected,
+      "want:\n" + expected + "\ngot (" + shown(r),
+    )
+  },
+)
+
+it(
+  "vl-fmt: every compound assignment reprints its own operator, and a fused generic close re-spaces",
+  () => {
+    const ops = ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>"]
+    let src = "type Box<T> = { v: T }\n"
+      + "const a: Box<i32>= { v: 1 }\n"
+      + "const b: Box<Box<i32>>= { v: { v: 2 } }\n"
+      + "const c: Box<Box<Box<i32>>>= { v: { v: { v: 3 } } }\n"
+      + "const d = a is Box<i32>== true\n"
+      + "const e = b is Box<Box<i32>>== true\n"
+      + "let x = 1\n"
+    let expected = "type Box<T> = { v: T }\n"
+      + "const a: Box<i32> = { v: 1 }\n"
+      + "const b: Box<Box<i32>> = { v: { v: 2 } }\n"
+      + "const c: Box<Box<Box<i32>>> = { v: { v: { v: 3 } } }\n"
+      + "const d = a is Box<i32> == true\n"
+      + "const e = b is Box<Box<i32>> == true\n"
+      + "let x = 1\n"
+    for op in ops {
+      src = src + "x" + op + "=a.v+1\n"
+      expected = expected + "x " + op + "= a.v + 1\n"
+    }
+    const r = fmtText(src)
+    want(
+      r.code == 0 && r.out == expected,
+      "want:\n" + expected + "\ngot (" + shown(r),
+    )
+    const r2 = fmtText(r.out)
+    want(r2.out == r.out, "compound formatting not idempotent:\n" + r2.out)
+  },
+)
+
+it(
+  "vl-fmt: an empty lambda body stays `() => {}`, bound and passed as a callback",
+  () => {
+    const src = "const g = () => {}\n"
+      + "function each(xs: i32[], cb: (i32) => void) { for x in xs { cb(x) } }\n"
+      + "each([1], (_x) => {})\n"
+      + "each([2], (_x) => {\n  // nothing\n})\n"
+    const r = fmtText(src)
+    want(r.code == 0, "fmt failed: " + r.err)
+    for w in ["const g = () => {}\n", "each([1], (_x) => {})\n", "  // nothing\n"] {
+      want(has(r.out, w), "want " + w + " in:\n" + r.out)
+    }
+    const r2 = fmtText(r.out)
+    want(r2.out == r.out, "empty-lambda formatting not idempotent:\n" + r2.out)
+  },
+)
+
+it(
+  "vl-fmt: a `;`-joined one-liner is preserved when it fits, expanded when it overflows",
+  () => {
+    const src = "function f(x: i32): i32 {\n"
+      + "  if x > 0 { print(\"p\"); return 1 }\n"
+      + "  return 0\n"
+      + "}\n"
+      + "const a = 1; const b = 2\n"
+      + "print(aaaaaaaaaaaaaaaaaaaa); print(bbbbbbbbbbbbbbbbbbbb); print(cccccccccccccccccccc); print(d)\n"
+    const r = fmtText(src)
+    want(r.code == 0, "fmt failed: " + r.err)
+    want(
+      has(r.out, "if x > 0 { print(\"p\"); return 1 }"),
+      "short guard one-liner not preserved:\n" + r.out,
+    )
+    want(
+      has(r.out, "const a = 1; const b = 2"),
+      "short top-level ;-run not preserved:\n" + r.out,
+    )
+    want(
+      !has(r.out, "print(bbbbbbbbbbbbbbbbbbbb); print("),
+      "over-width ;-run was not fully expanded:\n" + r.out,
+    )
+    want(
+      has(r.out, "print(aaaaaaaaaaaaaaaaaaaa)\n"),
+      "over-width ;-run did not expand to one per line:\n" + r.out,
+    )
+    const r2 = fmtText(r.out)
+    want(r2.out == r.out, "; formatting not idempotent:\n" + r2.out)
+  },
+)
+
+it(
+  "vl-fmt: a `match` renders one arm per line (or-patterns, wildcard), idempotent",
+  () => {
+    const src = "type K = \"a\" | \"b\" | \"c\"\n"
+      + "function rank(k: K): i32 {\n"
+      + "  match k { \"a\" => 1\n"
+      + "    \"b\" | \"c\" => 2 }\n"
+      + "}\n"
+      + "function tag(k: K): i32 {\n"
+      + "  match k { \"a\" => 1 _ => 9 }\n"
+      + "}\n"
+    const r = fmtText(src)
+    want(r.code == 0, "fmt failed: " + r.err)
+    want(
+      has(r.out, "match k {\n    \"a\" => 1\n    \"b\" | \"c\" => 2\n  }"),
+      "match not formatted one-arm-per-line with or-pattern:\n" + r.out,
+    )
+    want(
+      has(r.out, "function tag(k: K): i32 { match k { \"a\" => 1, _ => 9 } }\n"),
+      "one-line match with its wildcard arm not kept on one line:\n" + r.out,
+    )
+    const r2 = fmtText(r.out)
+    want(r2.out == r.out, "match formatting not idempotent:\n" + r2.out)
+  },
+)
+
+it(
+  "vl-fmt: integer `match` arms keep their lexeme, sign and or-group (D1572)",
+  () => {
+    const src = "function len(id: i32): i32 {\n"
+      + "  return match id { 0x10 => 14\n"
+      + "    0x12 | 0x13 => 30\n"
+      + "    -1 => 99 _ => 0 }\n"
+      + "}\n"
+      + "print(len(0x10))\n"
+      + "print(len(0x13))\n"
+      + "print(len(-1))\n"
+      + "print(len(7))\n"
+    const r = fmtText(src)
+    want(r.code == 0, "fmt failed: " + r.err)
+    want(
+      has(r.out, "    0x10 => 14\n"),
+      "hex arm lexeme not preserved:\n" + r.out,
+    )
+    want(
+      has(r.out, "    0x12 | 0x13 => 30\n"),
+      "integer or-group arm not preserved:\n" + r.out,
+    )
+    want(has(r.out, "    -1 => 99\n"), "negative arm lost its sign:\n" + r.out)
+    want(has(r.out, "    _ => 0\n"), "wildcard arm not preserved:\n" + r.out)
+    const r2 = fmtText(r.out)
+    want(r2.out == r.out, "integer match formatting not idempotent:\n" + r2.out)
+    const dir = scratchDir("fmt_cli_1_intmatch")
+    const f = writeIn(dir, "a.vl", r.out)
+    const ran = vlRun(["run", f], null, [])
+    want(ran.code == 0, "formatted integer match does not run: " + ran.err)
+    want(
+      ran.out == "14\n30\n99\n0\n",
+      "formatted integer match changed the answers: " + ran.out,
+    )
+  },
+)

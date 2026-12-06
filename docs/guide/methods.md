@@ -24,10 +24,10 @@ import { rng } from "./rng"
 import { includes } from "std:array"
 
 const r = rng()
-print(r.range(1, 6))               // found through Rng's home module: no import of `range`
+print(r.range(1, 6)) // found through Rng's home module: no import of `range`
 
 const xs: i32[] = [1, 2, 3]
-print(xs.includes(3))              // i32[] is built in: `includes` must be imported
+print(xs.includes(3)) // i32[] is built in: `includes` must be imported
 ```
 
 Without the import, the error names the module and the line to add, and `vl check --fix`

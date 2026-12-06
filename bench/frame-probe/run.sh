@@ -16,8 +16,8 @@ for p in probe probe-static; do
     echo "== $p, wasmtime, VL_GC=$gc"
     VL_GC="$gc" "$VL" run "$WORK/$p.wasm"
   done
-  if command -v deno > /dev/null 2>&1; then
-    echo "== $p, V8 (deno)"
-    deno run --quiet --allow-read "$ROOT/bench/v8-run.ts" "$WORK/$p.wasm"
+  if command -v node > /dev/null 2>&1; then
+    echo "== $p, V8 (node)"
+    "$VL" run --engine=node "$WORK/$p.wasm"
   fi
 done
