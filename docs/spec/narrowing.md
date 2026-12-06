@@ -295,6 +295,19 @@ print(f({ kind: "c", z: 9 })) // prints 9
 ```
 
 ```vl
+// diverges: D18664
+function f(x: string | i32): i32 {
+  if x is string { return 1 }
+  if x is i32 { return 2 }
+  return x.length
+}
+print(f(2)) // prints 2
+```
+
+> Status: a guard whose test leaves the place no member does not make it `never` past the `if`,
+> so a read after it is checked at the facts before the guard and refused (D18664).
+
+```vl
 const xs: (i32 | null)[] = [1, null, 3]
 let t = 0
 for x in xs {

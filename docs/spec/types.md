@@ -450,6 +450,9 @@ const a1: A = b
 print(g(a1)) // prints 1
 ```
 
+> Status: `is` reads the arm a value is stored at, so a record that fits `B` but is held at a
+> narrower record `A` answers `false`: `const a1: A = b; print(a1 is B)` prints `false` (D18663).
+
 <a id="t3-5"></a>**T3.5** `A & B` is the type of a value that is both. `!T` is a negation type and may be
 written only as the right-hand side of `!is`, or inside an intersection that narrows a
 literal union. A negation type in any other annotation is refused.

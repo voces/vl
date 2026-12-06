@@ -1272,8 +1272,8 @@ export class Interp {
   }
 
   // T3.4: whether the value fits the type. `memo` breaks cycles through recursive types.
-  // `exact` is the `is` test: a record's field set must be the type's (OPEN-QUESTIONS Q2, today's
-  // behaviour and its recommendation (b)); a delivery allows extra fields (T4.6).
+  // `exact` is the `is` test. A record with more fields than the type fits it there too (T3.4, the
+  // owner's OPEN-QUESTIONS Q2 (a)), as a delivery does (T4.6).
   fits(v: Val, t: Ty, env: Env, memo = new Set<unknown>(), exact = false): boolean {
     // A container's walk costs fuel, so a long chain re-checked at each delivery ends in the
     // step budget rather than hanging the run.
@@ -1347,10 +1347,10 @@ export class Interp {
         if (bt && (this.resolve(bt.t, bt.env) === t || this.canonTy(bt.t, bt.env) === this.canonTy(t, env))) return true;
         if ([...memo].some((m) => (m as unknown[])[0] === v && (m as unknown[])[1] === t)) return true;
         memo.add([v, t]);
-        // T4.6: extra fields are allowed (width subtyping); a nullable field may be absent (T4.4).
-        if (exact && [...v.f.keys()].some((k) => !t.fields.some((f) => f.name === k))) return false;
-        // An `is` asks the exact field set: completion fills an absent nullable field only at a
-        // record literal's delivery to a type naming it, never in a test (field-completion-coercion).
+        // T4.6, T3.4: extra fields are allowed (width subtyping); a nullable field may be absent (T4.4).
+        // Completion fills an absent nullable field only at a record literal's delivery to a type
+        // naming it, never in a test (field-completion-coercion): a test reads an absent field as
+        // filled only on a record that names no field the type lacks.
         const had = exact ? declaredFields.get(v) : undefined;
         // A held record keeps its own numbers, which a delivery converts at each read (`held`).
         const fitsField = (x: Val, ft: Ty): boolean => {
@@ -1358,7 +1358,7 @@ export class Interp {
           if (exact || !held.has(v) || !(typeof x === "number" || typeof x === "bigint" || x instanceof Flt)) return false;
           try { return this.fits(this.convert(x, ft, env), ft, env, memo, exact); } catch { return false; }
         };
-        return t.fields.every((f) => v.f.has(f.name) ? fitsField(v.f.get(f.name)!, f.ty) : (f.opt || ((!had || had.has(f.name)) && this.fits(null, f.ty, env, memo, exact))));
+        return t.fields.every((f) => v.f.has(f.name) ? fitsField(v.f.get(f.name)!, f.ty) : (f.opt || ((had ? had.has(f.name) : !exact || [...v.f.keys()].every((k) => t.fields.some((g) => g.name === k))) && this.fits(null, f.ty, env, memo, exact))));
       }
       case "fn": {
         if (v instanceof Bi) return true;
