@@ -9,7 +9,7 @@
 // are exact.
 
 function main() {
-  const n = Number(Deno.args[0] ?? 20000000);
+  const n = Number(process.argv[2] ?? 20000000);
 
   const xs = [];
   let i = 0;
