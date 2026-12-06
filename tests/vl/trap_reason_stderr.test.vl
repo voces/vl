@@ -1,0 +1,77 @@
+// A deliberate trap's reason goes to stderr and the program's `print` output to stdout
+// (diagnostics.md D6.1, statements.md S8.2), so piping a program's output never carries its
+// failure message. Each case runs natively and under `--engine=node`, and pins each stream apart.
+
+import { fail, it } from "std:test"
+import { startsWith } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, scratchDir, vl, writeIn } from "./support/harness"
+
+type Case = { name: string, src: string, out: string, err: string }
+
+const CASES: Case[] = [
+  {
+    name: "panic",
+    src: "import { panic } from \"std:panic\"\nprint(\"before\")\npanic(\"boom\")\nprint(\"after\")\n",
+    out: "before\n",
+    err: "panic at panic.vl:3:1: boom\n",
+  },
+  {
+    name: "trap",
+    src: "print(1)\n__trap__(\"stop here\")\n",
+    out: "1\n",
+    err: "stop here\n",
+  },
+  {
+    name: "bang",
+    src: "function g(x: i32 | null): i32 { return x! }\nprint(2)\nprint(g(null))\n",
+    out: "2\n",
+    err: "! at 1:42: null\n",
+  },
+  {
+    name: "as",
+    src: "function h(x: f64): i32 { return x as! i32 }\nprint(h(4.0))\nprint(h(3.5))\n",
+    out: "4\n",
+    err: "as! i32 at 1:35: not exact\n",
+  },
+  {
+    name: "std",
+    src: "import { filled } from \"std:array\"\nprint(\"x\")\nprint(filled(-1, 0).length)\n",
+    out: "x\n",
+    err: "std:array.filled: a length cannot be negative\n",
+  },
+]
+
+// `vl run` of `file` with `extra` flags: it must trap, print `out` exactly and start stderr with `err`.
+function expectSplit(c: Case, file: string, extra: string[]) {
+  const args = ["run", file, "--compiler", env("VL_COMPILER_WASM")]
+  for e in extra { args.push(e) }
+  const r = vl(args)
+  const out = decodeUtf8Lossy(r.stdout)
+  const err = decodeUtf8Lossy(r.stderr)
+  if r.code == 0 { fail(c.name + ": want a trap, got exit 0") }
+  if out != c.out || !startsWith(err, c.err) {
+    fail(
+      c.name
+        + " "
+        + extra.length.toString()
+        + "\n  want stdout: "
+        + c.out
+        + "  want stderr to start: "
+        + c.err
+        + "  got stdout: "
+        + out
+        + "\n  got stderr: "
+        + err,
+    )
+  }
+}
+
+for c in CASES {
+  it("a trap's reason goes to stderr, print to stdout: \{c.name}", () => {
+    const dir = scratchDir("trap-reason-stderr")
+    const file = writeIn(dir, c.name + ".vl", c.src)
+    expectSplit(c, file, [])
+    expectSplit(c, file, ["--engine=node"])
+  })
+}

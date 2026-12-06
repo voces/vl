@@ -2,35 +2,41 @@
 // and on a JavaScript engine the seed supplies it (`trapHeadOf`, compiler/trap_report.vl) from the
 // kind it names in the engine's message. Each case traps natively and under `--engine=node`, and
 // the head node prints must be text wasmtime printed, so a reworded wasmtime trap fails here. The
-// cases are the kinds a VL program reaches without a fault injected.
+// cases are the kinds a VL program reaches without a fault injected. A trap with a reason writes
+// the reason first, on both engines (diagnostics.md D6.1), and the report follows it.
 
 import { fail, it } from "std:test"
 import { split, startsWith } from "std:str"
 import { decodeUtf8Lossy } from "std:utf8"
 import { env, scratchDir, vl, writeIn } from "./support/harness"
 
-type Case = { name: string, src: string }
+type Case = { name: string, src: string, reason: string }
 
 const CASES: Case[] = [
   {
     name: "div0",
     src: "function f(a: i32, b: i32): i32 { return a / b }\nprint(f(1, 0))\n",
+    reason: "",
   },
   {
     name: "overflow",
     src: "function f(a: i32, b: i32): i32 { return a / b }\nprint(f(-2147483647 - 1, -1))\n",
+    reason: "",
   },
   {
     name: "array",
     src: "const xs = [1, 2]\nfunction g(i: i32): i32 { return xs[i] }\nprint(g(9))\n",
+    reason: "",
   },
   {
     name: "stack",
     src: "function r(n: i32): i32 { return r(n + 1) + 1 }\nprint(r(0))\n",
+    reason: "",
   },
   {
     name: "unreachable",
     src: "function f(x: f64): i32 { return x as! i32 }\nprint(f(2.5))\n",
+    reason: "as! i32 at 1:40: not exact",
   },
 ]
 
@@ -52,7 +58,12 @@ it("every engine heads a trap with the text wasmtime gives it", () => {
     const file = writeIn(dir, c.name + ".vl", c.src)
     const native = trapped(file, [])
     const node = trapped(file, ["--engine=node"])
-    const first = split(node, "\n")[0]
+    const lines = split(node, "\n")
+    const at = if c.reason == "" { 0 } else { 1 }
+    if at == 1 && (lines[0] != c.reason || !startsWith(native, c.reason + "\n")) {
+      fail(c.name + ": want the reason `" + c.reason + "` first on stderr\nnode:\n" + node + "\nnative:\n" + native)
+    }
+    const first = lines[at]
     if !startsWith(first, "Error: wasm trap: ") {
       fail(c.name + ": --engine=node heads with `" + first + "`\n" + node)
     }

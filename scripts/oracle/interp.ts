@@ -4959,7 +4959,8 @@ function installBuiltins(env: Env) {
     c.out.push(c.render(a[0]));
     return VOID;
   });
-  def("__trap__", () => { throw new Trap("__trap__"); });
+  // A trap's reason is its error output (D6.1), never `out`: it rides on the `Trap`.
+  def("__trap__", (a, c) => { throw new Trap(a.length === 1 ? c.render(a[0]) : "__trap__"); });
   def("__array_new__", (a, c) => {
     const n = c.asI32(a[0], "__array_new__ count");
     if (n < 0) throw new Trap("__array_new__: negative count");

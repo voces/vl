@@ -165,11 +165,13 @@ for (const [name, want] of CASES) {
             `  stdout: ${JSON.stringify(out)}`,
         );
       }
-      if (out !== want) {
+      // The reason is the trap's, so it heads stderr and stdout holds nothing (D6.1).
+      if (out !== "" || !err.startsWith(want)) {
         throw new Error(
-          `${name} trapped without its exact message.\n` +
-            `  want stdout: ${JSON.stringify(want)}\n` +
-            `  got:         ${JSON.stringify(out)}`,
+          `${name} trapped without its exact message on stderr.\n` +
+            `  want stdout: "" and stderr starting ${JSON.stringify(want)}\n` +
+            `  got stdout:  ${JSON.stringify(out)}\n` +
+            `  got stderr:  ${JSON.stringify(err.slice(0, 200))}`,
         );
       }
     },

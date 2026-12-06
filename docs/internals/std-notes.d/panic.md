@@ -7,15 +7,15 @@
 - **Why its own module, not `std:process`.** The std-api review measured it: importing `panic`
   from `std:process` linked every fs and process host import (24 imports, 1.8 KB for a two-line
   program), so a program using it stopped linking in the playground, which has no fs floor. A
-  module of its own links where `print` does.
+  module of its own needs only the output imports, the print family and the error flush.
 - **Why it takes its call site.** `x!` traps with `! at <line>:<col>: null`, so `panic` traps with
   `panic at <file>:<line>:<col>: <msg>`, one shape for both. The site is a defaulted
   `__callsite__` parameter, which cannot be added later without breaking a
   `(string) => never` use of `panic`; the cost, chosen now, is that `panic` is not such a value
   (wrap it in a lambda). The file is `__callsite__`'s spelling, which is the path the compiler
   was given, where `x!` spells it relative to the entry module.
-- **Why the message goes to standard output.** It is `__trap__(msg)`'s stream, which is `print`'s.
-  Moving it would change what a program that pins its output sees.
+- **Why the message goes to the error output.** It is a trap's reason (diagnostics.md D6.1, owner
+  ruling 2026-12-06), so a program's piped output never holds it.
 - **Why `std:test`'s `fail` does not call it.** `fail` records its message for the runner and
   traps bare; `panic` would print it a second time.
 - **Why `PanicSite` repeats `std:test`'s `CallerLoc`.** Both are `{ file, line, col }` filled by
