@@ -232,10 +232,10 @@ print(f()) // prints 3
 
 ```vl
 // file: c.vl
-export function f(): i32 { return 3 }
 // diverges: D18529
 import { f } from "./c" // refused: imports run before the module's code: move this import above the first statement
 
+export function f(): i32 { return 3 }
 // file: main.vl
 print(f())
 ```
@@ -410,7 +410,7 @@ print((3).show()) // prints nb
 
 ```vl
 function show(self: f64): string { return "f" }
-function show(self: i32 | boolean): string { return "nb" }   // refused: redeclared show
+function show(self: i32 | boolean): string { return "nb" } // refused: redeclared show
 ```
 
 ```vl
@@ -529,7 +529,7 @@ is refused (D1585); a value named like one, `const i32 = 3`, is accepted. The sh
 covers values; a built-in type name is never shadowed as a type.
 
 ```vl
-type f64 = { x: i32 }   // refused: a `type` declaration may not take the built-in type name `f64`
+type f64 = { x: i32 } // refused: a `type` declaration may not take the built-in type name `f64`
 ```
 
 ```vl

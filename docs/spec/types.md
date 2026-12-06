@@ -389,7 +389,7 @@ print(v is i32[]) // prints true
 ```
 
 ```vl
-const v: i32[] | string[] = []   // refused: an empty list delivered to `i32[] | string[]` has no type, since the union has more than one list member
+const v: i32[] | string[] = [] // refused: an empty list delivered to `i32[] | string[]` has no type, since the union has more than one list member
 ```
 
 > Why: A union is a set, so its declaration order may not pick a member; the value's own type
@@ -638,7 +638,7 @@ member the test cannot tell from another.
 ```vl
 type NotFound = { msg: string }
 type Denied = { msg: string }
-type E = NotFound | Denied   // warns: `Denied` is the same type as `NotFound` ({msg: string}); this union has one member
+type E = NotFound | Denied // warns: `Denied` is the same type as `NotFound` ({msg: string}); this union has one member
 ```
 
 ```vl
@@ -1410,7 +1410,7 @@ print(if k is (a: i32) => string { k(1) } else { "b" }) // prints s
 
 ```vl
 function ff(x) { return x + 1 }
-const u: ((x: i32) => i32) | ((x: f64) => f64) = ff   // refused: this function fits more than one member of the union
+const u: ((x: i32) => i32) | ((x: f64) => f64) = ff // refused: this function fits more than one member of the union
 ```
 
 An un-annotated join of function values (the arms of an `if` or `match`, a block's tail, a
@@ -1525,7 +1525,7 @@ type P = { m: i32 }
 function n(self: P): i32 { return 3 }
 function get<T: { n: i32 }>(x: T): i32 { return x.n }
 const p: P = { m: 1 }
-print(get(p))   // refused: P does not satisfy `{n:i32}`: no field `n: i32`
+print(get(p)) // refused: P does not satisfy `{n:i32}`: no field `n: i32`
 ```
 
 A bound with a method member is not a type: it constrains a type parameter and has no values.
@@ -1534,7 +1534,7 @@ requirement ([T9.7](#t9-7)).
 
 ```vl
 type Showable = { show(): string }
-const s: Showable = { show: () => "x" }   // refused: `Showable` is a BOUND, not a type
+const s: Showable = { show: () => "x" } // refused: `Showable` is a BOUND, not a type
 ```
 
 > Why: A method bound means `x.m(a)` type-checks, so satisfaction is the existing call resolution
@@ -1656,7 +1656,7 @@ print(G(5)) // prints 5
 ```vl
 function f<T>(x: T, y: T) { return y }
 const a: i64 = 2
-print(f(a, 1.5))   // refused: argument 2: expected i64, got 1.5
+print(f(a, 1.5)) // refused: argument 2: expected i64, got 1.5
 ```
 
 A parameter no argument binds is bound by the call's destination. Failing that, a parameter
@@ -1681,7 +1681,7 @@ print(p.length) // prints 1
 function mkId<A>(): (x: A) => A { return (x: A) => x }
 const f = mkId()
 print(f("s"))
-print(f(1))   // refused: argument 1: expected string, got 1
+print(f(1)) // refused: argument 1: expected string, got 1
 ```
 
 > Status: the conflict's refusal is the plain argument mismatch; it does not name the use that
@@ -1693,7 +1693,7 @@ that becomes `never` drops, and in the check of the body's return.
 
 ```vl
 function G<A>(v: A | i32): A { return v }
-const y: boolean = G(5)   // refused: return: expected never, got i32
+const y: boolean = G(5) // refused: return: expected never, got i32
 ```
 
 An un-annotated function returning a fresh list is the same case: each call's list takes its
@@ -1751,14 +1751,14 @@ print(twice(p)) // prints P
 and a generic alias that names itself at a larger argument, are refused.
 
 ```vl
-function f<T>(u: T | null, n: i32) {   // refused: binds `T` to a type built from itself
+function f<T>(u: T | null, n: i32) { // refused: binds `T` to a type built from itself
   if n > 0 { f<T[]>(null, n - 1) }
 }
 f<i32>(null, 2)
 ```
 
 ```vl
-type L<T> = { v: T, next: L<L<T>> | null }   // refused: the generic type `L` uses itself at a larger type argument
+type L<T> = { v: T, next: L<L<T>> | null } // refused: the generic type `L` uses itself at a larger type argument
 const x: L<i32> = { v: 1, next: null }
 ```
 
@@ -1808,7 +1808,7 @@ function mid<F>(a1: F, call: (f: F) => i32): i32 {
   return call(b)
 }
 function cI32(x: i32): i32 { return x }
-print(mid(cI32, (f) => f("s")))   // refused: argument 1: expected i32, got "s"
+print(mid(cI32, (f) => f("s"))) // refused: argument 1: expected i32, got "s"
 ```
 
 > Status: the refusal does not name `F`, as "`cI32` is passed as `F`, but `mid` calls `F` with
@@ -1884,12 +1884,12 @@ type Texture = { t: i32 }
 type Mesh = { m: i32 }
 type Handle<T> = new i32
 const h: Handle<Texture> = 1
-const m: Handle<Mesh> = h   // refused: `m`: expected Handle<Mesh>, got Handle<Texture>
+const m: Handle<Mesh> = h // refused: `m`: expected Handle<Mesh>, got Handle<Texture>
 ```
 
 ```vl
 type Handle<T> = new i32
-function f(h: Handle<string> | i32): boolean { return h is i32 }   // refused: union members 'Handle<string>' and 'i32' have the same runtime representation
+function f(h: Handle<string> | i32): boolean { return h is i32 } // refused: union members 'Handle<string>' and 'i32' have the same runtime representation
 ```
 
 > Why: A handle to one kind of resource passed where another kind is expected is the mistake a

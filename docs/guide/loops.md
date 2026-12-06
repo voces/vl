@@ -74,13 +74,13 @@ jump to an enclosing loop names that loop (`@outer for … { @B { … continue @
 function demo(xs: i32[], n: i32) {
   const found = for x in xs {
     if x > 10 { break x }
-  }                            // i32 | null
+  }  // i32 | null
 
   const kind = @B {
     if n < 0 { break @B "negative" }
     if n == 0 { break @B "zero" }
-    "positive"                 // the tail is the value when nothing breaks
-  }                            // string
+    "positive" // the tail is the value when nothing breaks
+  }  // string
   print(found)
   print(kind)
 }

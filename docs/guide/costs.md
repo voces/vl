@@ -123,7 +123,7 @@ function total(xs: readonly i32[]): i32 {
 const a = [1, 2]
 const v: readonly i32[] = a
 a.push(3)
-print(total(v))        // 6: the view sees the push made through `a`
+print(total(v)) // 6: the view sees the push made through `a`
 ```
 
 So `readonly` is not immutability, and it is not a snapshot. For a copy you can rely on, build
@@ -174,9 +174,9 @@ function store(id: i32, v: Obj | null) {
 }
 
 store(3, { a: 1, b: 2 })
-print(lookup(3)?.a ?? 0)   // prints 1
-store(3, null)             // delete: the slot stays
-print(lookup(3) == null)   // prints true
+print(lookup(3)?.a ?? 0) // prints 1
+store(3, null)           // delete: the slot stays
+print(lookup(3) == null) // prints true
 ```
 
 | operation | complexity |

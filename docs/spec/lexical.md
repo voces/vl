@@ -19,8 +19,8 @@ which attaches to the declaration that follows it (`docs/guide/doc-comments.md`)
 
 ```vl layout
 /// adds one
-function inc(x: i32): i32 { return x + 1 }   // trailing comment
-print(inc(1))                         // prints 2
+function inc(x: i32): i32 { return x + 1 } // trailing comment
+print(inc(1)) // prints 2
 ```
 
 <a id="l2-2"></a>**L2.2** There are no block comments: VL has one comment form. `/*` is refused, with a message
@@ -84,7 +84,7 @@ on one line (Swift, Kotlin, JavaScript, Rust, Zig); VL does not. Allowing abutme
 requiring a separator later would refuse `let a = 1 let b = 2`.
 
 ```vl layout
-let a = 1; let b = 2; print(a + b)   // prints 3
+let a = 1; let b = 2; print(a + b) // prints 3
 ```
 
 ```vl layout
@@ -111,7 +111,7 @@ const a = 1
   + 2
 const s = "abc"
   .length
-print(a + s)   // prints 6
+print(a + s) // prints 6
 ```
 
 > Why: The continuing tokens are exactly those that can never begin an expression, so every line
@@ -125,10 +125,10 @@ follows the `-`. A `-` touching its operand starts a new statement.
 ```vl layout
 function f(): i32 {
   const a = 10
-    - 2          // binary: a is 8
-  return -a             // a new statement, the block's value
+    - 2 // binary: a is 8
+  return -a // a new statement, the block's value
 }
-print(f())       // prints -8
+print(f()) // prints -8
 ```
 
 > Why: A `-x` line is a legal statement, and a block's last statement is its value, so continuing on
@@ -294,7 +294,7 @@ with a space between is refused, as `= =` is.
 
 ```vl
 // diverges: D18503
-const f = (x: i32): i32 = > x + 1   // refused: expected an expression but found `>`
+const f = (x: i32): i32 => x + 1 // refused: expected an expression but found `>`
 ```
 
 > Why: Every other multi-character operator is one token, so `=>` is one too, and a space inside it

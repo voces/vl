@@ -23,7 +23,7 @@ token cannot continue the statement before it ([lexical.md §L4.1](lexical.md#l4
 statement, and its value is discarded.
 
 ```vl layout
-const a = 1; const b = 2; print(a + b)   // prints 3
+const a = 1; const b = 2; print(a + b) // prints 3
 ```
 
 <a id="s1-3"></a>**S1.3** `return` is valid only inside a function. At the top level, directly or inside a
@@ -93,7 +93,7 @@ function g(xs: f64[]): i32 { return xs.length }
 function h(xs: i32[]): i32 { return xs.length }
 const xs = []
 print(g(xs))
-print(h(xs))   // refused: argument 1: expected i32[], got f64[]
+print(h(xs)) // refused: argument 1: expected i32[], got f64[]
 ```
 
 > Status: such a binding takes the type of its first write or delivery: `xs.push(1)` before
@@ -258,7 +258,7 @@ an empty block, and the empty record is written `({})`.
 function f() {
   { print(1) }
 }
-f()   // prints 1
+f() // prints 1
 ```
 
 ```vl
@@ -290,7 +290,7 @@ closing brace, on the same line or the next.
 
 ```vl layout
 const n = 2
-if n == 1 { print("a") } else if n == 2 { print("b") } else { print("c") }   // prints b
+if n == 1 { print("a") } else if n == 2 { print("b") } else { print("c") } // prints b
 ```
 
 ```vl
@@ -322,9 +322,9 @@ before `b`. `step s` sets the increment, which may be negative. The bounds and t
 are `i32`, and each is evaluated once, before the first iteration.
 
 ```vl layout
-for i in 0 until 3 { print(i) }          // prints 0, 1, 2
-for i in 0 to 6 step 2 { print(i) }      // prints 0, 2, 4, 6
-for i in 3 to 0 step -1 { print(i) }     // prints 3, 2, 1, 0
+for i in 0 until 3 { print(i) } // prints 0, 1, 2
+for i in 0 to 6 step 2 { print(i) } // prints 0, 2, 4, 6
+for i in 3 to 0 step -1 { print(i) } // prints 3, 2, 1, 0
 ```
 
 ```vl
@@ -384,7 +384,7 @@ for i in 0 to 5 {
 read at every step, so an element pushed during the walk is visited.
 
 ```vl layout
-for x, i in [10, 20] { print(x + i) }   // prints 10, 21
+for x, i in [10, 20] { print(x + i) } // prints 10, 21
 ```
 
 The element variable may be assigned. The assignment does not write the list.
@@ -448,7 +448,7 @@ print(m.length) // prints 2
 is the same walk kept as a list.
 
 ```vl layout
-for c in "ab" { print(c) }   // prints 97, 98
+for c in "ab" { print(c) } // prints 97, 98
 ```
 
 ```vl
@@ -605,7 +605,7 @@ match next() {
   1 => print("one"),
   _ => print("other"),
 }
-print(n)   // prints one, 1
+print(n) // prints one, 1
 ```
 
 <a id="s7-2"></a>**S7.2** The scrutinee is a union, an integer, a string or a `boolean` ([types.md §T3.2](types.md#t3-2)). A
@@ -621,7 +621,7 @@ function f(s: string): i32 {
     _ => 0,
   }
 }
-print(f("c"))   // prints 2
+print(f("c")) // prints 2
 ```
 
 ```vl
@@ -657,7 +657,7 @@ function f(k: K): i32 {
     "b" | "c" => 2,
   }
 }
-print(f("c"))   // prints 2
+print(f("c")) // prints 2
 ```
 
 ```vl
@@ -684,7 +684,7 @@ function f(c: Cmd): i32 {
     Quit => 0,
   }
 }
-print(f({ kind: "m", x: 2, y: 5 }))   // prints 7
+print(f({ kind: "m", x: 2, y: 5 })) // prints 7
 ```
 
 ```vl layout
@@ -694,7 +694,7 @@ function f(x: i32 | null): i32 {
     i32 => x + 1,
   }
 }
-print(f(4))   // prints 5
+print(f(4)) // prints 5
 ```
 
 <a id="s7-5"></a>**S7.5** Over an `i32` or `i64` scrutinee the patterns are integer literals of its type,
@@ -709,8 +709,8 @@ function f(n: i32): string {
     _ => "other",
   }
 }
-print(f(16))   // prints sixteen
-print(f(-1))   // prints neg
+print(f(16)) // prints sixteen
+print(f(-1)) // prints neg
 ```
 
 ```vl
@@ -738,7 +738,7 @@ function f(n: i32): string {
     _ => "?",
   }
 }
-print(f(9))   // prints root
+print(f(9)) // prints root
 ```
 
 ```vl
@@ -766,11 +766,11 @@ example below.
 function f(n: i32): i32 {
   return match n {
     16 => 1,
-    0x10 => 2,   // warns: redundant match arm: `0x10` is already covered
+    0x10 => 2, // warns: redundant match arm: `0x10` is already covered
     _ => 3,
   }
 }
-print(f(16))   // prints 1
+print(f(16)) // prints 1
 ```
 
 ```vl layout
@@ -778,10 +778,10 @@ function f(n: i32): i32 {
   return match n {
     _ => 0,
     // diverges: D18491
-    1 => 1,   // warns: redundant match arm
+    1 => 1, // warns: redundant match arm
   }
 }
-print(f(1))   // prints 0
+print(f(1)) // prints 0
 ```
 
 ```vl layout
@@ -791,10 +791,10 @@ function f(d: D): i32 {
     "a" => 1,
     "b" => 2,
     // diverges: D18509
-    _ => 3,   // warns: unreachable
+    _ => 3, // warns: unreachable
   }
 }
-print(f("a"))   // prints 1
+print(f("a")) // prints 1
 ```
 
 > Status: an arm after `_` is refused, "unreachable match arm — the `_` wildcard must be the last

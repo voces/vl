@@ -82,7 +82,7 @@ An `if` used as an expression currently REQUIRES an `else` arm (otherwise there'
 no value when the condition is false):
 
 ```vl
-const foo = if true { 1 }   // rejected: if-expression requires an else arm
+const foo = if true { 1 } // rejected: if-expression requires an else arm
 ```
 
 Making the `else` optional needs a defined value for the missing arm — unit/void,
@@ -98,7 +98,7 @@ collision-prone:
 
 ```vl
 function foo() {
-  export const foo = 3   // should be an error
+  export const foo = 3 // should be an error
 }
 ```
 

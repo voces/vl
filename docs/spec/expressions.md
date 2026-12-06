@@ -54,8 +54,8 @@ the whole test: `!x is T` is `!(x is T)`, and `x as T is U` is `(x as T) is U`.
 
 ```vl layout
 function f(x: i32 | string): boolean { return !x is i32 }
-print(f(1))     // prints false
-print(f("a"))   // prints true
+print(f(1)) // prints false
+print(f("a")) // prints true
 ```
 
 There is no postfix `!` ([E16.4](#e16-4)), so a `!` written against its operand and apart from a
@@ -326,7 +326,7 @@ An un-annotated return still widens its literal, so a function returning `x ?? "
 
 ```vl
 function j(x: null) { return x ?? "m" }
-const r: "m" | "n" = j(null)   // refused: `r`: expected "m" | "n"
+const r: "m" | "n" = j(null) // refused: `r`: expected "m" | "n"
 ```
 
 > Why: A `??` is a join of its two sides, and the destination already decides a valued `if`'s
@@ -374,7 +374,7 @@ print(1 << 40) // prints 1099511627776
 ```
 
 ```vl
-print(1 << 64)   // refused: shift count 64 is out of range for an i64 operand (0 to 63)
+print(1 << 64) // refused: shift count 64 is out of range for an i64 operand (0 to 63)
 ```
 
 > Why: Wasm takes a shift count modulo the operand's width, so a constant count at or above it
@@ -927,7 +927,7 @@ print(show(r)) // prints field
 ```vl
 function slice(self: string | boolean, a: i32, b: i32): i32 { return 0 }
 function f<T>(x: T): i32 { return x.slice(0, 2) + 1 }
-print(f("hello"))   // refused: `.slice` on string is its built-in method, not the `slice` in scope
+print(f("hello")) // refused: `.slice` on string is its built-in method, not the `slice` in scope
 ```
 
 The door is one-way: another order would change which `tag` `show(r)` calls.
@@ -941,12 +941,12 @@ field `f`. A `self` that some receiver without the member admits stays legal: a 
 a nullable type, or a union with a member that lacks it.
 
 ```vl
-function get(self: {[i32]: i32}, k: i32): i32 { return 0 }   // refused: `get` is already a method of `{[i32]: i32}`, so `m.get(…)` would never call this function — rename it
+function get(self: {[i32]: i32}, k: i32): i32 { return 0 } // refused: `get` is already a method of `{[i32]: i32}`, so `m.get(…)` would never call this function — rename it
 ```
 
 ```vl
 type P = { x: i32 }
-function x(self: P): i32 { return 1 }   // refused: `x` is already a field of `P`, so `p.x(…)` would never call this function — rename it
+function x(self: P): i32 { return 1 } // refused: `x` is already a field of `P`, so `p.x(…)` would never call this function — rename it
 ```
 
 ```vl
@@ -984,7 +984,7 @@ print(e.pop())         // prints null
 
 ```vl
 const xs = [1, 2]
-const n: i32 = xs.get(0)   // refused: `n`: expected i32, got i32 | null
+const n: i32 = xs.get(0) // refused: `n`: expected i32, got i32 | null
 ```
 
 The door is one-way: a trapping `get` would turn `?? -1` above into a trap.
@@ -1078,7 +1078,7 @@ print(pick(false, "knife")) // prints none
 type Look = "knife" | "none"
 function pick(ok: boolean, l: Look): string {
   let s = if ok { l } else { "none" }
-  s = "other"   // refused: `s`: expected Look ("knife" | "none"), got "other"
+  s = "other" // refused: `s`: expected Look ("knife" | "none"), got "other"
   return s
 }
 ```
@@ -1283,10 +1283,15 @@ print(r + r) // prints 10
 ```vl
 // file: money.vl
 export type Money = new { cents: i32 }
-export function mkMoney(c: i32): Money { const m: Money = { cents: c }; return m }
-export function "+"(self: Money, other: Money): Money { return mkMoney(self.cents + other.cents) }
+export function mkMoney(c: i32): Money {
+  const m: Money = { cents: c }; return m
+}
+export function "+"(self: Money, other: Money): Money {
+  return mkMoney(self.cents + other.cents)
+}
 // file: main.vl
 import { mkMoney } from "./money"
+
 print((mkMoney(10) + mkMoney(20)).cents) // prints 30
 ```
 
@@ -1309,6 +1314,7 @@ export function qb(): Q { return { x: 1 } }
 // file: main.vl
 import { pa } from "./a"
 import { qb } from "./b"
+
 print(pa() + pa()) // prints 1
 print(qb() + qb()) // prints 2
 // diverges: D18615
@@ -1318,7 +1324,7 @@ print(qb() + qb()) // prints 2
 type P = { x: i32 }
 type Q = { x: i32 }
 function "+"(self: P, o: P): i32 { return 1 }
-function "+"(self: Q, o: Q): i32 { return 2 }   // refused: redeclared
+function "+"(self: Q, o: Q): i32 { return 2 } // refused: redeclared
 // diverges: D18615
 ```
 
@@ -1328,7 +1334,7 @@ function "&"(self: V, o: V): V { return o }   // refused: a quoted function name
 ```
 
 ```vl
-function "+"(self: i32, o: i32): i32 { return 0 }   // refused: operator `+` can never dispatch
+function "+"(self: i32, o: i32): i32 { return 0 } // refused: operator `+` can never dispatch
 print(1 + 2)
 ```
 

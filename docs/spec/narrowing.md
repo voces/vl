@@ -70,13 +70,15 @@ print(keep.length) // prints 1
 type A = { x: i32 }
 type B = { x: 1 | 2 }
 const keep: B[] = []
-function stash(a: A) { if a is B { keep.push(a) } }   // refused: 'a' is narrowed by `is` only for reading its fields; it is still declared A and a later write may widen it, so it cannot be delivered as B
+function stash(a: A) {
+  if a is B { keep.push(a) }
+}  // refused: 'a' is narrowed by `is` only for reading its fields; it is still declared A and a later write may widen it, so it cannot be delivered as B
 ```
 
 ```vl
 type K = 1 | 2
 function f(xs: i32[]): K[] {
-  if xs is K[] { return xs }   // refused: 'xs' is narrowed by `is` only for reading its elements
+  if xs is K[] { return xs } // refused: 'xs' is narrowed by `is` only for reading its elements
   return []
 }
 ```
@@ -165,7 +167,7 @@ type K = 1 | 2
 function f(xs: i32[]): i32 {
   if xs is K[] {
     xs.push(5)
-    const j: K = xs[0]   // refused: `j`: expected K (1 | 2), got i32 — 'xs' is no longer narrowed to K[]
+    const j: K = xs[0] // refused: `j`: expected K (1 | 2), got i32 — 'xs' is no longer narrowed to K[]
     return j
   }
   return 0
