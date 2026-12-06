@@ -672,10 +672,11 @@ print(a.x) // prints 5
 ```
 
 <a id="t4-3"></a>**T4.3** `==` on records compares field values, recursively. Reference identity is a
-separate operator ([expressions.md](expressions.md)). A record bound to a narrower record type
-keeps every field it was built with, and `==` compares the record underneath: two records are
-equal only when they have the same field names and every field is equal, whatever type either is
-read at.
+separate operator ([expressions.md](expressions.md)). A record read at a narrower record type
+([T4.6](#t4-6)) is compared as the record underneath: two records are equal only when they have
+the same field names and every field is equal, whatever type either is read at. A field the read
+type hides compares as [E3.1](expressions.md#e3-1) says; a hidden pair that could not be compared
+makes the two records unequal.
 
 ```vl
 type P = { x: i32 }
@@ -686,7 +687,8 @@ print(a == b) // prints true
 
 ```vl
 type P = { x: i32 }
-const w = { x: 7, z: 9 }
+type W = { x: i32, z: i32 }
+const w: W = { x: 7, z: 9 }
 const p: P = w
 const q: P = { x: 7 }
 print(p == q) // prints false
@@ -694,8 +696,14 @@ print(p == q) // prints false
 
 > Why: `==` compares values, as it does for numbers and strings; reference identity is a different
 > question with its own operator. Comparing only the narrower type's fields would make `==` depend
-> on the type a value is read at, which a binding that drops fields hides; Go compares interface
-> values the same way, by their dynamic type and then their value.
+> on the type a value is read at, which a delivery that drops fields hides. Go and Kotlin compare an
+> interface value or a data class by its runtime type and then its fields; VL, being structural
+> ([T4.1](#t4-1)), compares the field names and then the field values, so two records that are
+> equal at their own types are equal at a narrower one. Comparing the record underneath fixes a
+> meaning: it is one-way; reversing it would make `p == q` above print `true`.
+>
+> Cost: `==` at a narrower record type compares every field of the record underneath, so its cost
+> is that record's, not the read type's.
 
 <a id="t4-4"></a>**T4.4** An object literal must give every field whose type does not admit `null`. A field
 whose type admits `null` may be left out and reads `null`. A key may appear only once.
@@ -786,8 +794,8 @@ const w: W = b // refused: B is not W
 > whether their types differ, so same-storage deliveries stay shared.
 
 <a id="t4-6"></a>**T4.6** A record with more fields may be delivered where a record with a subset of its
-fields is expected (width subtyping). The value keeps its extra fields. They are not
-visible through the narrower type.
+fields is expected (width subtyping). The value keeps its extra fields. They are not readable
+through the narrower type, though `==` compares them ([T4.3](#t4-3)).
 
 ```vl
 type Animal = { name: string }
