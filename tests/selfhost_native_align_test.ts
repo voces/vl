@@ -237,7 +237,7 @@ const tiersOf = (s: string): Tier[] => {
   // The accept tier checks WITHOUT `--codegen` (see `checkCleanDivergence`), which is what keeps
   // this tier correct now that `--codegen` validates its own output and reports these as
   // `invalid-module`. That second gate is asserted over the same files, as a set-equality
-  // tripwire, in tests/vl_check_codegen_test.ts — deliberately there and not here, so this
+  // tripwire, in tests/vl/check_codegen.test.vl — deliberately there and not here, so this
   // suite keeps asserting front-end alignment and nothing else.
   //
   // Pushed BEFORE the run tier and with no `t.length` guard, so a file carrying BOTH

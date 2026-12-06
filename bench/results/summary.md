@@ -1,15 +1,15 @@
 # VL cross-runtime benchmark results (PRELIMINARY)
 
-Generated 2026-11-29T04:55:53 by `bench/run.sh`. **PRELIMINARY** — other work may have been on the
+Generated 2026-12-06T00:30:09 by `bench/run.sh`. **PRELIMINARY** — other work may have been on the
 machine during this sweep. Re-run `bench/run.sh` on an idle box for authoritative numbers.
 
 | | |
 |---|---|
 | reps per configuration | 5 (median reported; min/max in results.json) |
-| cpu pinning | `taskset -c none` |
+| cpu pinning | `taskset -c 2-5` |
 | rustc | rustc 1.97.0 (2d8144b78 2026-07-07) |
 | deno | deno 2.9.6 (stable, release, x86_64-unknown-linux-gnu) |
-| vl repo commit | eebe27fc8 |
+| vl repo commit | 407fc91bb2 |
 | VL execution | prebuilt `.wasm` (`vl run x.wasm`); compile time is a separate column |
 | ratios | computed on **startup-subtracted** times |
 
@@ -17,10 +17,10 @@ machine during this sweep. Re-run `bench/run.sh` on an idle box for authoritativ
 
 | runtime | median ms |
 |---|---|
-| rust | 3.77 |
-| vl | 5.02 |
-| vl-run-src | 28.04 |
-| deno | 17.73 |
+| rust | 3.84 |
+| vl | 5.15 |
+| vl-run-src | 5.11 |
+| deno | 15.40 |
 
 `vl-run-src` is compile+run of an empty program in one process; `vl` is a prebuilt module.
 
@@ -28,69 +28,78 @@ machine during this sweep. Re-run `bench/run.sh` on an idle box for authoritativ
 
 | runtime | bench | first median ms | repeat median ms | spread |
 |---|---|---|---|---|
-| vl | arith/i32-accum | 816.58 | 821.70 | 0.6% |
-| rust | arith/i32-accum | 91.42 | 90.14 | 1.4% |
-| deno | arith/i32-accum | 539.68 | 521.31 | 3.4% |
+| vl | arith/i32-accum | 290.68 | 266.62 | 8.3% |
+| rust | arith/i32-accum | 80.95 | 77.41 | 4.4% |
+| deno | arith/i32-accum | 484.24 | 476.75 | 1.5% |
 
-Within-configuration (max-min)/median across every measured run: p50 7.2%, p90 18.9%, p99 48.5%.
+Within-configuration (max-min)/median across every measured run: p50 9.2%, p90 35.4%, p99 88.0%.
 
-Outliers (a single sample >1.5x its own configuration's median): **5 of 1550 samples**, affecting 4 of 310 configurations. Almost every affected configuration has exactly ONE such sample, i.e. this is isolated interference from unrelated work on the box rather than broad noise — which is why the median of 5 absorbs it and why the `vl/deno(min)` column below should agree with `vl/deno`. Where they disagree, believe neither and re-run.
+Outliers (a single sample >1.5x its own configuration's median): **23 of 2060 samples**, affecting 22 of 412 configurations. Almost every affected configuration has exactly ONE such sample, i.e. this is isolated interference from unrelated work on the box rather than broad noise — which is why the median of 5 absorbs it and why the `vl/deno(min)` column below should agree with `vl/deno`. Where they disagree, believe neither and re-run.
 
-**Noise floor taken as 7.2%.** Differences smaller than this are not differences.
+**Noise floor taken as 9.2%.** Differences smaller than this are not differences.
 
 ## Results
 
 Times are medians in **ms**, startup-subtracted. `vl/rust` is HEADROOM, not a loss.
 
-| benchmark | rust | vl | vl -O | vl -O3 | deno | V8←VL | vl/rust | vl/deno | vl/deno(min) | V8←VL/deno | verdict | flags |
-|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|---|
-| strings/str-eq | 73.8 | 1445.6 | 1568.2 | 1381.2 | 216.7 | 772.0 | 19.60 | 6.67 | 6.42 | 3.56 | PRIORITY-LOSS | RUST-GAP-20x, O-WORSE-THAN-O3-1.14x |
-| strings/substr-search | 58.2 | 798.3 | 955.3 | 880.9 | 204.7 | 844.1 | 13.73 | 3.90 | 3.93 | 4.12 | PRIORITY-LOSS | RUST-GAP-14x, OPT-LOSES-1.10x |
-| arrays/reverse-inplace | 237.7 | 2698.9 | 2674.0 | 2622.1 | 740.0 | 2428.2 | 11.35 | 3.65 | 3.70 | 3.28 | PRIORITY-LOSS | RUST-GAP-11x |
-| arrays/matmul | 182.3 | 2340.2 | 2297.8 | 2338.3 | 873.9 | 1771.4 | 12.84 | 2.68 | 2.68 | 2.03 | PRIORITY-LOSS | RUST-GAP-13x |
-| arrays/struct-soa | 155.1 | 1575.6 | 1620.7 | 1577.7 | 687.7 | 1002.0 | 10.16 | 2.29 | 2.36 | 1.46 | PRIORITY-LOSS | RUST-GAP-10x |
-| collections/live-set-churn | 62.7 | 550.7 | 191.5 | 198.2 | 240.9 | 179.8 | 8.78 | 2.29 | 2.26 | 0.75 | PRIORITY-LOSS | O3-GAP-2.78x |
-| arrays/fill-sum | 140.0 | 1432.0 | 1557.0 | 1534.5 | 635.5 | 1230.6 | 10.23 | 2.25 | 2.22 | 1.94 | PRIORITY-LOSS | RUST-GAP-10x, OPT-LOSES-1.07x |
-| arrays/push-known-size | 69.3 | 339.2 | 343.1 | 343.5 | 210.6 | 189.0 | 4.89 | 1.61 | 1.71 | 0.90 | LOSS |  |
-| collections/set-ops | 536.5 | 877.9 | 868.8 | 843.9 | 554.0 | 460.3 | 1.64 | 1.58 | 1.57 | 0.83 | LOSS |  |
-| arith/i32-accum | 87.6 | 811.6 | 440.4 | 401.4 | 522.0 | 864.2 | 9.26 | 1.55 | 1.53 | 1.66 | LOSS | IDIOM-GAP-3.65x(opt), O3-GAP-2.02x |
-| recursion/treewalk | 546.2 | 1294.2 | 2610.8 | 2869.5 | 859.2 | 1029.0 | 2.37 | 1.51 | 1.23 | 1.20 | LOSS | O3-REGRESSION-2.22x, OPT-LOSES-2.02x |
-| algorithms/lambda-hot | 184.4 | 459.3 | 322.8 | 326.0 | 309.4 | 399.4 | 2.49 | 1.48 | 1.50 | 1.29 | LOSS | O3-GAP-1.41x |
-| algorithms/spectralnorm | 1528.3 | 3668.8 | 3961.5 | 3286.9 | 2522.4 | 2767.6 | 2.40 | 1.45 | 1.50 | 1.10 | LOSS | O-WORSE-THAN-O3-1.21x |
-| strings/int-format | 648.7 | 1640.7 | 1680.1 | 1597.8 | 1144.7 | 1501.9 | 2.53 | 1.43 | 1.43 | 1.31 | LOSS |  |
-| arith/convert | 471.7 | 900.4 | 961.9 | 929.2 | 638.8 | 4226.3 | 1.91 | 1.41 | 1.44 | 6.62 | LOSS |  |
-| arrays/sort-heap | 492.7 | 1121.2 | 797.5 | 758.7 | 809.3 | 537.5 | 2.28 | 1.39 | 1.38 | 0.66 | LOSS | O3-GAP-1.48x |
-| collections/map-string | 723.3 | 1320.7 | 1312.3 | 1187.3 | 1013.9 | 717.7 | 1.83 | 1.30 | 1.21 | 0.71 | LOSS | O-WORSE-THAN-O3-1.11x |
-| recursion/flatcall | 1517.0 | 2303.1 | 2204.5 | 2215.6 | 1838.6 | 2284.2 | 1.52 | 1.25 | 1.22 | 1.24 | LOSS |  |
-| recursion/flatcall-inlined | 1533.7 | 2233.4 | 2232.9 | 2240.8 | 1850.4 | 2259.5 | 1.46 | 1.21 | 1.22 | 1.22 | PAR |  |
-| recursion/mutual | 880.4 | 1241.1 | 1243.6 | 1241.4 | 1036.0 | 1066.6 | 1.41 | 1.20 | 1.20 | 1.03 | PAR |  |
-| collections/struct-alloc | 1084.2 | 747.5 | 705.6 | 733.2 | 624.8 | 425.4 | 0.69 | 1.20 | 1.21 | 0.68 | PAR |  |
-| algorithms/nbody | 2155.6 | 4530.5 | 4630.8 | 4407.5 | 3849.8 | 3088.3 | 2.10 | 1.18 | 1.20 | 0.80 | PAR |  |
-| algorithms/dispatch-table | 252.2 | 617.7 | 459.6 | 452.2 | 559.2 | 983.4 | 2.45 | 1.10 | 1.11 | 1.76 | PAR | O3-GAP-1.37x |
-| collections/struct-field | 708.6 | 1524.4 | 642.8 | 638.0 | 1413.5 | 797.5 | 2.15 | 1.08 | 1.07 | 0.56 | PAR | O3-GAP-2.39x |
-| collections/word-freq | 338.4 | 1170.4 | 1150.2 | 1074.5 | 1088.5 | 668.9 | 3.46 | 1.08 | 0.99 | 0.61 | PAR | IDIOM-GAP-1.42x(opt) |
-| arith/floatops | 754.4 | 571.1 | 577.4 | 570.1 | 534.8 | 769.6 | 0.76 | 1.07 | 1.09 | 1.44 | PAR |  |
-| arith/intdivmod | 365.3 | 723.4 | 718.1 | 712.7 | 691.4 | 701.4 | 1.98 | 1.05 | 1.04 | 1.01 | PAR | IDIOM-GAP-2.00x(opt) |
-| algorithms/mandelbrot | 4136.2 | 4743.1 | 4960.1 | 4262.5 | 4540.0 | 7513.3 | 1.15 | 1.04 | 1.07 | 1.65 | PAR | O-WORSE-THAN-O3-1.16x |
-| arrays/struct-aos | 341.0 | 1186.5 | 1349.6 | 1317.8 | 1185.8 | 1149.6 | 3.48 | 1.00 | 1.03 | 0.97 | PAR | OPT-LOSES-1.11x |
-| arith/bitops | 453.0 | 482.1 | 482.4 | 474.8 | 494.7 | 673.8 | 1.06 | 0.97 | 1.00 | 1.36 | PAR |  |
-| arith/f64-accum | 842.3 | 828.3 | 824.1 | 832.2 | 851.5 | 1308.1 | 0.98 | 0.97 | 0.98 | 1.54 | PAR |  |
-| arith/i64-accum | 177.7 | 842.0 | 390.1 | 467.4 | 899.7 | 1204.8 | 4.74 | 0.94 | 0.91 | 1.34 | PAR | O3-GAP-1.80x, O3-WORSE-THAN-O-1.20x |
-| strings/char-scan | 440.4 | 2468.0 | 1824.4 | 1799.9 | 2700.5 | 2123.4 | 5.60 | 0.91 | 0.90 | 0.79 | PAR | IDIOM-GAP-1.18x(globals), O3-GAP-1.37x |
-| strings/slice-extract | 479.4 | 1778.5 | 1955.6 | 1932.1 | 1946.7 | 2748.6 | 3.71 | 0.91 | 0.94 | 1.41 | PAR | OPT-LOSES-1.09x |
-| algorithms/binarytrees | 6312.7 | 6193.3 | 6251.5 | 6233.4 | 6836.0 | 4130.1 | 0.98 | 0.91 | 1.15 | 0.60 | PAR |  |
-| arrays/binsearch | 1381.3 | 1726.6 | 1844.5 | 1814.0 | 2112.1 | 1543.9 | 1.25 | 0.82 | 0.81 | 0.73 | PAR | OPT-LOSES-1.05x |
-| arith/mixed-width | 280.2 | 321.1 | 722.8 | 754.5 | 398.5 | 763.5 | 1.15 | 0.81 | 0.81 | 1.92 | PAR | O3-REGRESSION-2.35x, OPT-LOSES-2.25x |
-| recursion/ackermann | 2703.9 | 3761.2 | 3742.2 | 3874.7 | 5267.6 | 1271.9 | 1.39 | 0.71 | 0.72 | 0.24 | WIN |  |
-| recursion/deeprec | 5750.2 | 6867.6 | 6684.5 | 6692.3 | 9853.2 | 1723.1 | 1.19 | 0.70 | 0.69 | 0.17 | WIN |  |
-| algorithms/map-filter-reduce | 197.6 | 921.8 | 794.1 | 805.6 | 1388.6 | 690.5 | 4.67 | 0.66 | 0.62 | 0.50 | WIN |  |
-| recursion/fib | 968.1 | 1552.6 | 1560.3 | 1517.1 | 2383.8 | 966.9 | 1.60 | 0.65 | 0.65 | 0.41 | WIN |  |
-| arrays/push-growth | 173.6 | 834.1 | 793.6 | 785.1 | 1295.7 | 609.4 | 4.81 | 0.64 | 0.65 | 0.47 | WIN |  |
-| strings/token-count | 473.4 | 2213.4 | 2114.4 | 2427.3 | 3717.3 | 2216.1 | 4.68 | 0.60 | 0.60 | 0.60 | WIN | O3-WORSE-THAN-O-1.15x |
-| arith/bitcount | 348.1 | 240.9 | 287.6 | 270.3 | 491.7 | 293.0 | 0.69 | 0.49 | 0.50 | 0.60 | WIN | OPT-LOSES-1.12x |
-| collections/struct-array-scan | 180.1 | 515.3 | 722.0 | 723.2 | 1124.7 | 641.3 | 2.86 | 0.46 | 0.53 | 0.57 | WIN | O3-REGRESSION-1.40x, OPT-LOSES-1.40x |
-| collections/map-i32 | 543.5 | 618.7 | 691.9 | 702.1 | 1430.1 | 467.3 | 1.14 | 0.43 | 0.42 | 0.33 | WIN | OPT-LOSES-1.12x |
-| recursion/tailcall | 185.6 | 935.2 | 937.2 | 951.2 | 9300.5 | 745.6 | 5.04 | 0.10 | 0.10 | 0.08 | WIN |  |
+| benchmark | rust | vl | vl -O | vl -O3 | deno | V8←VL | V8 TF←VL | vl/rust | vl/deno | vl/deno(min) | V8←VL/deno | V8 TF←VL/deno | verdict | flags |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|---|
+| strings/str-eq | 73.7 | 1127.9 | 1146.0 | 1054.5 | 167.7 | 642.1 | 616.2 | 15.30 | 6.73 | 6.76 | 3.83 | 3.67 | PRIORITY-LOSS | RUST-GAP-15x |
+| strings/json-render | - | 192.2 | 197.5 | 221.0 | 43.4 | 103.3 | 129.1 | - | 4.43 | 4.51 | 2.38 | 2.98 | PRIORITY-LOSS | O3-REGRESSION-1.15x, O3-WORSE-THAN-O-1.12x, STARTUP>26%(deno) |
+| strings/substr-search | 50.2 | 649.1 | 669.3 | 657.5 | 173.3 | 618.6 | 286.9 | 12.92 | 3.75 | 4.00 | 3.57 | 1.66 | PRIORITY-LOSS | RUST-GAP-13x |
+| strings/json-parse | - | 103.4 | 99.9 | 97.3 | 33.0 | 52.5 | 124.3 | - | 3.13 | 2.98 | 1.59 | 3.76 | PRIORITY-LOSS | STARTUP>31%(deno) |
+| arrays/reverse-inplace | 232.1 | 1964.7 | 1958.5 | 2009.6 | 644.0 | 1695.0 | 525.4 | 8.47 | 3.05 | 2.99 | 2.63 | 0.82 | PRIORITY-LOSS |  |
+| arrays/matmul | 176.4 | 1950.5 | 1937.0 | 1923.8 | 725.4 | 1549.6 | 621.6 | 11.06 | 2.69 | 2.69 | 2.14 | 0.86 | PRIORITY-LOSS | RUST-GAP-11x |
+| strings/f64-format | - | 281.9 | 274.3 | 276.2 | 131.9 | 192.9 | 176.6 | - | 2.14 | 2.13 | 1.46 | 1.34 | PRIORITY-LOSS | STARTUP>10%(deno) |
+| collections/set-ops | 580.7 | 976.3 | 774.3 | 710.5 | 485.2 | 450.4 | 375.1 | 1.68 | 2.01 | 1.62 | 0.93 | 0.77 | PRIORITY-LOSS | O3-GAP-1.37x |
+| arrays/struct-soa | 252.5 | 1210.4 | 1236.0 | 1292.0 | 737.0 | 778.2 | 412.7 | 4.79 | 1.64 | 1.63 | 1.06 | 0.56 | LOSS |  |
+| arrays/push-known-size | 69.2 | 296.8 | 309.3 | 306.7 | 181.9 | 163.8 | 168.5 | 4.29 | 1.63 | 1.66 | 0.90 | 0.93 | LOSS |  |
+| strings/int-format | 526.6 | 1438.1 | 1373.5 | 1397.7 | 903.1 | 1246.4 | 691.5 | 2.73 | 1.59 | 1.51 | 1.38 | 0.77 | LOSS |  |
+| arrays/fill-sum | 251.9 | 1089.3 | 1186.2 | 1208.6 | 688.1 | 827.3 | 639.5 | 4.32 | 1.58 | 1.62 | 1.20 | 0.93 | LOSS | OPT-LOSES-1.09x |
+| collections/struct-alloc | 1048.6 | 810.1 | 663.9 | 662.4 | 546.0 | 395.7 | 405.9 | 0.77 | 1.48 | 1.26 | 0.72 | 0.74 | LOSS | O3-GAP-1.22x |
+| arith/convert | 418.1 | 748.9 | 734.6 | 747.9 | 570.7 | 3572.1 | 949.9 | 1.79 | 1.31 | 1.33 | 6.26 | 1.66 | LOSS |  |
+| arrays/sort-heap | 419.8 | 960.6 | 761.3 | 766.1 | 746.0 | 473.2 | 471.1 | 2.29 | 1.29 | 1.30 | 0.63 | 0.63 | LOSS | O3-GAP-1.25x |
+| algorithms/nbody | 1740.5 | 3882.8 | 3979.1 | 3630.2 | 3111.9 | 2573.6 | 2558.5 | 2.23 | 1.25 | 1.23 | 0.83 | 0.82 | PAR |  |
+| recursion/flatcall-inlined | 1244.6 | 1852.9 | 1842.1 | 1865.2 | 1511.6 | 1906.2 | 1580.5 | 1.49 | 1.23 | 1.22 | 1.26 | 1.05 | PAR |  |
+| recursion/mutual | 734.4 | 1049.7 | 1073.9 | 1046.6 | 865.8 | 918.5 | 889.2 | 1.43 | 1.21 | 1.22 | 1.06 | 1.03 | PAR |  |
+| algorithms/spectralnorm | 1280.6 | 2506.7 | 3278.2 | 2654.4 | 2130.1 | 2303.5 | 1650.9 | 1.96 | 1.18 | 1.15 | 1.08 | 0.78 | PAR | OPT-LOSES-1.06x, O-WORSE-THAN-O3-1.23x |
+| recursion/treewalk | 650.9 | 953.4 | 1006.4 | 812.8 | 821.2 | 1085.7 | 895.2 | 1.46 | 1.16 | 1.07 | 1.32 | 1.09 | PAR | O3-GAP-1.17x, O-WORSE-THAN-O3-1.24x |
+| recursion/flatcall | 1259.6 | 1829.6 | 1840.6 | 1864.4 | 1578.7 | 1865.6 | 1539.6 | 1.45 | 1.16 | 1.20 | 1.18 | 0.98 | PAR |  |
+| algorithms/binarytrees | 5397.8 | 7267.0 | 7324.7 | 7235.5 | 6762.5 | 4705.5 | 5143.3 | 1.35 | 1.07 | 1.06 | 0.70 | 0.76 | PAR |  |
+| strings/utf8-decode | - | 387.7 | 392.4 | 347.1 | 363.8 | 308.2 | 286.6 | - | 1.07 | 1.08 | 0.85 | 0.79 | PAR | O-WORSE-THAN-O3-1.13x |
+| arith/floatops | 614.8 | 504.6 | 503.9 | 498.2 | 478.2 | 659.3 | 552.7 | 0.82 | 1.06 | 1.12 | 1.38 | 1.16 | PAR |  |
+| algorithms/lambda-hot | 148.6 | 297.6 | 256.3 | 260.8 | 283.7 | 295.2 | 211.8 | 2.00 | 1.05 | 1.11 | 1.04 | 0.75 | PAR | IDIOM-GAP-1.40x(opt) |
+| collections/word-freq | 273.0 | 848.1 | 922.5 | 872.7 | 835.2 | 501.7 | 430.2 | 3.11 | 1.02 | 1.02 | 0.60 | 0.52 | PAR | IDIOM-GAP-1.28x(opt) |
+| algorithms/mandelbrot | 3223.7 | 3527.7 | 3386.6 | 3504.9 | 3474.4 | 4306.1 | 3544.6 | 1.09 | 1.02 | 1.01 | 1.24 | 1.02 | PAR |  |
+| collections/map-string | 862.2 | 1416.0 | 1401.2 | 1042.7 | 1402.5 | 856.9 | 715.4 | 1.64 | 1.01 | 1.18 | 0.61 | 0.51 | PAR | O3-GAP-1.36x, O-WORSE-THAN-O3-1.34x |
+| arith/bitops | 390.6 | 414.6 | 413.1 | 409.5 | 414.6 | 595.8 | 419.4 | 1.06 | 1.00 | 1.02 | 1.44 | 1.01 | PAR |  |
+| arith/intdivmod | 316.3 | 619.5 | 643.6 | 614.5 | 629.2 | 766.2 | 626.0 | 1.96 | 0.98 | 1.00 | 1.22 | 0.99 | PAR | IDIOM-GAP-1.87x(opt) |
+| arith/f64-accum | 574.1 | 558.3 | 551.5 | 548.1 | 574.7 | 659.3 | 564.2 | 0.97 | 0.97 | 0.98 | 1.15 | 0.98 | PAR |  |
+| algorithms/dispatch-table | 195.2 | 435.9 | 371.9 | 370.7 | 468.0 | 678.7 | 268.8 | 2.23 | 0.93 | 0.98 | 1.45 | 0.57 | PAR | O3-GAP-1.18x |
+| strings/char-scan | 317.4 | 1796.4 | 1454.4 | 1452.5 | 2050.3 | 1759.8 | 1170.7 | 5.66 | 0.88 | 0.89 | 0.86 | 0.57 | PAR | O3-GAP-1.24x |
+| strings/slice-extract | 385.3 | 1457.8 | 1780.8 | 1821.5 | 1728.8 | 2242.6 | 1092.7 | 3.78 | 0.84 | 0.87 | 1.30 | 0.63 | PAR | O3-REGRESSION-1.25x, OPT-LOSES-1.22x |
+| collections/live-set-churn | 56.0 | 214.9 | 178.9 | 202.4 | 268.8 | 169.6 | 120.9 | 3.84 | 0.80 | 0.96 | 0.63 | 0.45 | WIN | O3-WORSE-THAN-O-1.13x |
+| arith/i64-accum | 151.7 | 551.8 | 300.1 | 453.4 | 746.8 | 901.3 | 279.4 | 3.64 | 0.74 | 0.71 | 1.21 | 0.37 | WIN | O3-GAP-1.22x, O3-WORSE-THAN-O-1.51x |
+| arrays/binsearch | 1283.5 | 1962.9 | 1661.7 | 2529.8 | 2920.7 | 1818.1 | 1708.4 | 1.53 | 0.67 | 0.62 | 0.62 | 0.58 | WIN | O3-REGRESSION-1.29x, O3-WORSE-THAN-O-1.52x |
+| arith/mixed-width | 221.7 | 211.0 | 337.8 | 288.1 | 323.0 | 300.3 | 231.2 | 0.95 | 0.65 | 0.65 | 0.93 | 0.72 | WIN | O3-REGRESSION-1.37x, OPT-LOSES-1.37x, O-WORSE-THAN-O3-1.17x |
+| arrays/struct-aos | 312.2 | 1015.0 | 1335.7 | 1655.2 | 1586.6 | 1739.1 | 903.9 | 3.25 | 0.64 | 0.64 | 1.10 | 0.57 | WIN | O3-REGRESSION-1.63x, OPT-LOSES-1.32x, O3-WORSE-THAN-O-1.24x |
+| arrays/push-growth | 137.4 | 785.8 | 799.8 | 711.7 | 1254.7 | 539.6 | 414.6 | 5.72 | 0.63 | 0.64 | 0.43 | 0.33 | WIN | O-WORSE-THAN-O3-1.12x |
+| arith/i32-accum | 77.1 | 285.5 | 256.5 | 257.7 | 468.8 | 314.9 | 262.4 | 3.70 | 0.61 | 0.58 | 0.67 | 0.56 | WIN | IDIOM-GAP-1.46x(opt) |
+| strings/token-count | 543.7 | 1802.2 | 1901.2 | 2021.7 | 2996.7 | 2113.1 | 861.4 | 3.31 | 0.60 | 0.62 | 0.71 | 0.29 | WIN | OPT-LOSES-1.05x |
+| recursion/fib | 716.2 | 1115.1 | 1152.0 | 1164.0 | 1884.2 | 677.0 | 887.7 | 1.56 | 0.59 | 0.58 | 0.36 | 0.47 | WIN |  |
+| collections/struct-array-scan | 148.4 | 758.6 | 765.4 | 634.5 | 1338.2 | 593.2 | 395.9 | 5.11 | 0.57 | 0.50 | 0.44 | 0.30 | WIN | O3-GAP-1.20x, O-WORSE-THAN-O3-1.21x |
+| unions/arm-read-wide | - | 26.8 | 16.9 | 20.6 | 47.7 | 23.9 | 23.2 | - | 0.56 | 0.55 | 0.50 | 0.49 | WIN | O3-GAP-1.30x, O3-WORSE-THAN-O-1.22x, STARTUP>24%(deno), STARTUP>16%(vl) |
+| arith/bitcount | 282.7 | 228.3 | 229.4 | 247.2 | 407.6 | 268.3 | 234.1 | 0.81 | 0.56 | 0.53 | 0.66 | 0.57 | WIN |  |
+| strings/str-build | - | 40.9 | 42.3 | 39.1 | 80.7 | 31.9 | 45.6 | - | 0.51 | 0.50 | 0.40 | 0.57 | WIN | STARTUP>16%(deno), STARTUP>11%(vl) |
+| algorithms/value-call | 258.5 | 470.0 | 394.6 | 255.9 | 936.5 | 754.2 | 305.7 | 1.82 | 0.50 | 0.48 | 0.81 | 0.33 | WIN | O3-GAP-1.84x, O-WORSE-THAN-O3-1.54x |
+| algorithms/map-filter-reduce | 237.5 | 858.0 | 867.0 | 958.6 | 1791.3 | 695.5 | 657.1 | 3.61 | 0.48 | 0.51 | 0.39 | 0.37 | WIN | O3-WORSE-THAN-O-1.11x |
+| recursion/deeprec | 945.1 | 1639.7 | 1675.5 | 1703.3 | 3725.4 | 826.0 | 813.1 | 1.73 | 0.44 | 0.45 | 0.22 | 0.22 | WIN |  |
+| recursion/ackermann | 408.3 | 840.8 | 840.3 | 839.0 | 1946.9 | 383.4 | 630.8 | 2.06 | 0.43 | 0.44 | 0.20 | 0.32 | WIN |  |
+| collections/struct-field | 597.2 | 430.8 | 558.9 | 546.2 | 1144.8 | 538.3 | 411.4 | 0.72 | 0.38 | 0.37 | 0.47 | 0.36 | WIN | O3-REGRESSION-1.27x, OPT-LOSES-1.27x |
+| collections/map-i32 | 594.9 | 561.8 | 894.4 | 890.0 | 1640.5 | 558.6 | 406.5 | 0.94 | 0.34 | 0.40 | 0.34 | 0.25 | WIN | O3-REGRESSION-1.58x, OPT-LOSES-1.58x |
+| unions/arm-read-bound | - | 17.2 | 13.2 | 18.5 | 54.6 | 27.9 | 28.5 | - | 0.31 | 0.32 | 0.51 | 0.52 | WIN | O3-WORSE-THAN-O-1.40x, STARTUP>22%(deno), STARTUP>23%(vl) |
+| unions/arm-read | - | 14.0 | 12.6 | 16.9 | 57.4 | 24.0 | 28.1 | - | 0.24 | 0.20 | 0.42 | 0.49 | WIN | O3-REGRESSION-1.20x, O3-WORSE-THAN-O-1.33x, STARTUP>21%(deno), STARTUP>26%(vl) |
+| recursion/tailcall | 159.0 | 802.2 | 760.1 | 788.4 | 3847.6 | 612.8 | 624.0 | 5.05 | 0.21 | 0.20 | 0.16 | 0.16 | WIN |  |
 
 ## Extra VL spellings (opt.vl / toplevel.vl / globals.vl / ...)
 
@@ -98,86 +107,103 @@ A gap between `main.vl` and a hand-spelled variant is a **defect to file**, neve
 
 | benchmark | vl (idiomatic) | variant | variant ms | idiomatic/variant |
 |---|--:|---|--:|--:|
-| algorithms/lambda-hot | 459.3 | opt | 434.7 | 1.06 |
-| arith/f64-accum | 828.3 | main_global | 818.7 | 1.01 |
-| arith/i32-accum | 811.6 | opt | 222.2 | 3.65 |
-| arith/i64-accum | 842.0 | main_global | 841.7 | 1.00 |
-| arith/intdivmod | 723.4 | opt | 361.1 | 2.00 |
-| arrays/fill-sum | 1432.0 | toplevel | 1437.3 | 1.00 |
-| arrays/matmul | 2340.2 | opt | 2260.9 | 1.04 |
-| arrays/push-known-size | 339.2 | opt | 328.3 | 1.03 |
-| arrays/reverse-inplace | 2698.9 | toplevel | 2817.2 | 0.96 |
-| arrays/sort-heap | 1121.2 | opt | 1098.0 | 1.02 |
-| collections/map-i32 | 618.7 | toplevel | 607.7 | 1.02 |
-| collections/struct-array-scan | 515.3 | opt | 782.1 | 0.66 |
-| collections/struct-field | 1524.4 | toplevel | 1628.0 | 0.94 |
-| collections/word-freq | 1170.4 | opt | 826.5 | 1.42 |
-| recursion/deeprec | 6867.6 | opt | 6772.5 | 1.01 |
-| recursion/flatcall | 2303.1 | opt | 2259.8 | 1.02 |
-| recursion/tailcall | 935.2 | opt | 926.8 | 1.01 |
-| strings/char-scan | 2468.0 | globals | 2096.1 | 1.18 |
-| strings/slice-extract | 1778.5 | opt | 1558.7 | 1.14 |
-| strings/str-eq | 1445.6 | opt | 2948.3 | 0.49 |
-| strings/token-count | 2213.4 | globals | 2009.9 | 1.10 |
+| algorithms/lambda-hot | 297.6 | opt | 213.2 | 1.40 |
+| arith/f64-accum | 558.3 | main_global | 557.1 | 1.00 |
+| arith/i32-accum | 285.5 | opt | 195.2 | 1.46 |
+| arith/i64-accum | 551.8 | main_global | 594.8 | 0.93 |
+| arith/intdivmod | 619.5 | opt | 331.9 | 1.87 |
+| arrays/fill-sum | 1089.3 | toplevel | 1321.3 | 0.82 |
+| arrays/matmul | 1950.5 | opt | 2067.4 | 0.94 |
+| arrays/push-known-size | 296.8 | opt | 284.1 | 1.04 |
+| arrays/reverse-inplace | 1964.7 | toplevel | 2161.9 | 0.91 |
+| arrays/sort-heap | 960.6 | opt | 958.7 | 1.00 |
+| collections/map-i32 | 561.8 | toplevel | 854.4 | 0.66 |
+| collections/struct-array-scan | 758.6 | opt | 674.8 | 1.12 |
+| collections/struct-field | 430.8 | toplevel | 1306.4 | 0.33 |
+| collections/word-freq | 848.1 | opt | 661.7 | 1.28 |
+| recursion/deeprec | 1639.7 | opt | 2001.8 | 0.82 |
+| recursion/flatcall | 1829.6 | opt | 1902.4 | 0.96 |
+| recursion/tailcall | 802.2 | opt | 801.2 | 1.00 |
+| strings/char-scan | 1796.4 | globals | 1618.1 | 1.11 |
+| strings/slice-extract | 1457.8 | opt | 1335.7 | 1.09 |
+| strings/str-eq | 1127.9 | opt | 2202.5 | 0.51 |
+| strings/token-count | 1802.2 | globals | 1832.7 | 0.98 |
 
 ## Compile time (never inside an execution number)
 
 | benchmark | vl build | vl build -O3 | rustc -O |
 |---|--:|--:|--:|
-| algorithms/binarytrees | 80.1 | 730.8 | 148.1 |
-| algorithms/dispatch-table | 27.1 | 445.5 | 155.7 |
-| algorithms/lambda-hot | 25.7 | 437.1 | 148.7 |
-| algorithms/mandelbrot | 25.8 | 488.7 | 169.4 |
-| algorithms/map-filter-reduce | 39.9 | 475.6 | 238.1 |
-| algorithms/nbody | 35.3 | 521.9 | 202.4 |
-| algorithms/spectralnorm | 30.2 | 496.0 | 183.7 |
-| arith/bitcount | 22.0 | 385.4 | 96.2 |
-| arith/bitops | 23.4 | 385.4 | 97.5 |
-| arith/convert | 23.3 | 381.5 | 102.0 |
-| arith/f64-accum | 26.7 | 358.4 | 89.5 |
-| arith/floatops | 22.8 | 386.3 | 109.6 |
-| arith/i32-accum | 22.3 | 376.3 | 101.2 |
-| arith/i64-accum | 23.2 | 358.7 | 97.3 |
-| arith/intdivmod | 22.3 | 359.7 | 107.4 |
-| arith/mixed-width | 21.1 | 363.7 | 93.3 |
-| arrays/binsearch | 25.4 | 434.0 | 117.5 |
-| arrays/fill-sum | 24.6 | 426.1 | 112.8 |
-| arrays/matmul | 24.9 | 456.0 | 151.1 |
-| arrays/push-growth | 24.2 | 427.3 | 116.5 |
-| arrays/push-known-size | 25.7 | 482.6 | 107.9 |
-| arrays/reverse-inplace | 24.8 | 439.8 | 122.2 |
-| arrays/sort-heap | 27.2 | 450.7 | 151.4 |
-| arrays/struct-aos | 25.2 | 419.0 | 124.4 |
-| arrays/struct-soa | 24.3 | 451.1 | 134.6 |
-| collections/live-set-churn | 74.4 | 673.4 | 116.8 |
-| collections/map-i32 | 24.4 | 432.5 | 254.0 |
-| collections/map-string | 76.2 | 701.2 | 266.4 |
-| collections/set-ops | 73.2 | 751.3 | 313.4 |
-| collections/struct-alloc | 26.2 | 382.3 | 101.8 |
-| collections/struct-array-scan | 26.0 | 397.9 | 128.5 |
-| collections/struct-field | 27.4 | 453.9 | 110.3 |
-| collections/word-freq | 85.0 | 849.2 | 351.1 |
-| recursion/ackermann | 24.6 | 407.2 | 105.3 |
-| recursion/deeprec | 28.6 | 377.6 | 99.6 |
-| recursion/fib | 25.1 | 418.0 | 102.7 |
-| recursion/flatcall | 29.2 | 397.0 | 107.8 |
-| recursion/flatcall-inlined | 26.0 | 400.3 | 128.4 |
-| recursion/mutual | 33.8 | 405.6 | 103.7 |
-| recursion/tailcall | 25.5 | 415.4 | 112.8 |
-| recursion/treewalk | 30.5 | 486.3 | 125.1 |
-| strings/char-scan | 32.2 | 460.3 | 151.2 |
-| strings/int-format | 88.0 | 730.0 | 143.2 |
-| strings/slice-extract | 37.6 | 465.7 | 168.1 |
-| strings/str-eq | 27.4 | 545.0 | 186.7 |
-| strings/substr-search | 27.6 | 508.9 | 202.3 |
-| strings/token-count | 37.9 | 476.6 | 152.2 |
+| algorithms/binarytrees | 17.8 | 189.9 | 163.0 |
+| algorithms/dispatch-table | 6.4 | 213.3 | 178.0 |
+| algorithms/lambda-hot | 5.8 | 523.8 | 147.5 |
+| algorithms/mandelbrot | 22.8 | 616.8 | 176.3 |
+| algorithms/map-filter-reduce | 6.2 | 231.9 | 185.1 |
+| algorithms/nbody | 8.1 | 184.5 | 209.6 |
+| algorithms/spectralnorm | 5.9 | 210.4 | 186.9 |
+| algorithms/value-call | 35.7 | 249.5 | 102.9 |
+| arith/bitcount | 6.0 | 527.3 | 100.7 |
+| arith/bitops | 18.7 | 200.8 | 109.9 |
+| arith/convert | 6.5 | 501.5 | 109.2 |
+| arith/f64-accum | 5.6 | 187.6 | 124.5 |
+| arith/floatops | 21.4 | 200.2 | 96.9 |
+| arith/i32-accum | 5.5 | 473.2 | 107.2 |
+| arith/i64-accum | 20.0 | 178.0 | 104.3 |
+| arith/intdivmod | 5.5 | 166.5 | 95.2 |
+| arith/mixed-width | 5.7 | 209.4 | 100.0 |
+| arrays/binsearch | 22.5 | 198.9 | 109.2 |
+| arrays/fill-sum | 6.5 | 168.0 | 128.2 |
+| arrays/matmul | 5.1 | 184.4 | 142.0 |
+| arrays/push-growth | 5.7 | 222.0 | 112.0 |
+| arrays/push-known-size | 5.3 | 218.6 | 106.0 |
+| arrays/reverse-inplace | 21.7 | 228.5 | 119.1 |
+| arrays/sort-heap | 5.7 | 204.6 | 129.7 |
+| arrays/struct-aos | 5.5 | 217.1 | 119.9 |
+| arrays/struct-soa | 23.8 | 178.0 | 127.8 |
+| collections/live-set-churn | 60.5 | 197.3 | 122.3 |
+| collections/map-i32 | 6.7 | 559.5 | 240.2 |
+| collections/map-string | 6.5 | 197.9 | 293.7 |
+| collections/set-ops | 6.9 | 165.0 | 307.6 |
+| collections/struct-alloc | 22.3 | 494.9 | 108.5 |
+| collections/struct-array-scan | 16.8 | 165.1 | 107.7 |
+| collections/struct-field | 21.1 | 163.2 | 99.9 |
+| collections/word-freq | 5.9 | 172.0 | 282.8 |
+| recursion/ackermann | 5.0 | 176.8 | 95.3 |
+| recursion/deeprec | 19.2 | 218.5 | 102.9 |
+| recursion/fib | 6.0 | 193.3 | 90.2 |
+| recursion/flatcall | 21.1 | 513.0 | 114.5 |
+| recursion/flatcall-inlined | 5.0 | 538.6 | 97.7 |
+| recursion/mutual | 6.2 | 550.3 | 111.6 |
+| recursion/tailcall | 19.4 | 191.5 | 105.3 |
+| recursion/treewalk | 5.9 | 615.3 | 132.3 |
+| strings/char-scan | 5.7 | 610.7 | 132.5 |
+| strings/f64-format | 6.6 | 235.8 | - |
+| strings/int-format | 7.3 | 197.8 | 132.8 |
+| strings/json-parse | 7.3 | 181.1 | - |
+| strings/json-render | 6.5 | 272.8 | - |
+| strings/slice-extract | 21.4 | 217.4 | 141.6 |
+| strings/str-build | 39.5 | 207.4 | - |
+| strings/str-eq | 7.7 | 204.7 | 202.7 |
+| strings/substr-search | 5.2 | 198.0 | 183.8 |
+| strings/token-count | 5.3 | 201.9 | 247.9 |
+| strings/utf8-decode | 16.1 | 256.5 | - |
+| unions/arm-read | 5.6 | 232.2 | - |
+| unions/arm-read-bound | 5.8 | 208.2 | - |
+| unions/arm-read-wide | 5.1 | 205.7 | - |
 
 ## Failures
 
-None — every benchmark built and ran in every language.
+| benchmark | what | status | error |
+|---|---|---|---|
+| strings/f64-format | rust | ABSENT | `` |
+| strings/json-parse | rust | ABSENT | `` |
+| strings/json-render | rust | ABSENT | `` |
+| strings/str-build | rust | ABSENT | `` |
+| strings/utf8-decode | rust | ABSENT | `` |
+| unions/arm-read | rust | ABSENT | `` |
+| unions/arm-read-bound | rust | ABSENT | `` |
+| unions/arm-read-wide | rust | ABSENT | `` |
 
 ## VOID benchmarks (excluded)
 
-- **collections/id-table** — VL-only A/B with no Rust/JS/Python counterparts; run the three .vl files by hand as described in notes.
-- **strings/concat-build** — ADVERSARIAL AUDIT: cross-language ratio is unusable. The Rust column measures NOTHING — min-of-7 pinned wall time is 4.6ms, BELOW the 6.8ms empty-Rust-program startup baseline. deno reads 56.0ms (34% launcher) and python3 71.5ms (17% launcher); VL reads 1730ms. No REPS value fixes this: work is linear in REPS for Rust/JS/Py but VL is O(n^2) in N and linear in REPS, so REPS x20 puts Rust at ~92ms (still under the 200ms floor) and VL at ~34s. The VL-INTERNAL finding survives and should still be reported: doubling N multiplies VL by ~3.5x (O(n^2)) while Rust/JS/Python stay ~1.6-1.9x (O(n)) — VL's
+- **collections/id-table** — VL-only A/B with no Rust/JS/Python counterparts; run the two .vl files by hand as described in notes.
 

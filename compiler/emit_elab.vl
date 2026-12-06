@@ -4,7 +4,7 @@
 
 import { isBlockBody } from "./block_body"
 import { arrowSetJoinSig, arrowSiteEntries } from "./arrow_sites"
-import { unionInstArgMemberOf, unionPinReadTy } from "./check_union_inst"
+import { unionPinReadTy } from "./check_union_inst"
 import {
   instReadFn,
   instReadOn,
@@ -265,7 +265,6 @@ import {
   elabCapDeadDiagsSet,
   elabCapDeadIx,
   elabCapEnd,
-  elabCapEntryParamsSwap,
   elabCapIsPat,
   elabCapIsTy,
   elabCapKey,
@@ -833,9 +832,9 @@ function elabCovParamTakes(decl: i32, i: i32, st: i32): boolean {
 // Enqueues the instance root call `c` at `ix` keys its callee at, where one of its arguments holds
 // a storage the check noted (`recCovArgOf`); none for any other call.
 function elabStorageRootAt(ix: i32, c: Call) {
-  // The callee the check resolved, nested or not: its scope is closed by now.
-  const d = if c.callFn >= 0 { identDeclOf(c.callFn) } else { -1 }
-  if d < 0 || !(nodeAt(d) is FuncDecl) || !elabBindsNothing(d) { return 0 }
+  if c.callFn < 0 { return 0 }
+  const d = identFnDeclOf(c.callFn)
+  if d < 0 || !elabBindsNothing(d) { return 0 }
   const names: string[] = []
   const tys: i32[] = []
   elabStorageEntries(ix, d, names, tys, -1)
@@ -859,11 +858,8 @@ function elabStorageEntries(
   let ai = 0
   while ai < cn.callArgs.length {
     const nm = "$rep." + i32ToStr(ai)
-    const x = parenPeelIx(cn.callArgs[ai])
-    const st = elabArgStorageTy(x, from)
-    const cov = st >= 0 && elabCovParamTakes(decl, ai, st)
-    const sr = if cov { st } else { unionInstArgMemberOf(decl, ai, x) }
-    if sr >= 0 && !strListHas(names, nm) {
+    const sr = elabArgStorageTy(parenPeelIx(cn.callArgs[ai]), from)
+    if sr >= 0 && elabCovParamTakes(decl, ai, sr) && !strListHas(names, nm) {
       names.push(nm)
       tys.push(sr)
     }
@@ -4654,14 +4650,10 @@ function elabOneAt(k: i32) {
     pTys.push(pt)
   }
   // A storage entry types its parameter at the storage the instance is keyed by.
-  const entryParams: i32[] = []
   let ri = 0
   while ri < names.length && ri < tys.length {
     const rp = elabRepEntryParam(names[ri])
-    if rp >= 0 && rp < pTys.length {
-      pTys[rp] = tys[ri]
-      entryParams.push(dn.fnParams[rp])
-    }
+    if rp >= 0 && rp < pTys.length { pTys[rp] = tys[ri] }
     ri = ri + 1
   }
   let ret = TY_ERR
@@ -4697,7 +4689,6 @@ function elabOneAt(k: i32) {
   // The instance builds its body's allocations at the copies the check read its call at (D16976).
   const savedFresh = instFreshSwap(elabKeyCalls[k] ?? [], Map())
   elabCapKeySet(k)
-  const savedEntries = elabCapEntryParamsSwap(entryParams)
   elabCapBegin(quietDepth + 1)
   const cbm = cbExpMark()
   const em = checkMark()
@@ -4744,7 +4735,6 @@ function elabOneAt(k: i32) {
   checkRollback(em, RB_ALL)
   cbExpTruncate(cbm)
   elabCapKeySet(savedKey)
-  elabCapEntryParamsSwap(savedEntries)
   if snap >= 0 { popScope() }
   cstrOwnerStack.pop()
   curFnDeclIx = savedFn
@@ -21244,16 +21234,18 @@ export function elabNodeCtxAt(ix: i32, fnIx: i32): i32 {
   return elabPairIn(elabNodeCtxs, ix, elabKeyAt(fnIx))
 }
 
-// The union node `ix` is delivered into in emitted function `fnIx`'s instance, or -1.
-// Every instance's box delivery as triples onto `out`: the node, the union it is boxed into, and
-// the node's own type in that instance (-1 where the instance banked none).
+// Every instance's box delivery as triples onto `out`: the node, the union it is boxed into
+// closed at that instance's key where it names the instance's type parameters (as
+// `boxRecordTyAt` reads it), and the node's own type in that instance (-1 where it banks none).
 export function elabBoxDeliveriesInto(out: i32[]) {
   for ix in elabNodeBoxs.keys() {
     const bs = elabNodeBoxs[ix] ?? []
     let i = 0
     while i + 1 < bs.length {
+      const u = bs[i + 1]
+      const c = if tyHasTyVar(u) { elabSubstClosed(u, bs[i]) } else { u }
       out.push(ix)
-      out.push(bs[i + 1])
+      out.push(if c >= 0 { c } else { u })
       out.push(elabPairIn(elabNodeTys, ix, bs[i]))
       i = i + 2
     }
@@ -21261,6 +21253,7 @@ export function elabBoxDeliveriesInto(out: i32[]) {
   return 0
 }
 
+// The union node `ix` is delivered into in emitted function `fnIx`'s instance, or -1.
 export function elabNodeBoxAt(ix: i32, fnIx: i32): i32 {
   if ix < 0 || !elabBankHolds(elabNodeBoxs, ix) { return -1 }
   return elabPairIn(elabNodeBoxs, ix, elabKeyAt(fnIx))
@@ -23637,6 +23630,20 @@ export function elabNodeNumPairAt(ix: i32, fnIx: i32): i32 {
   return elabPairIn(elabNodeNumPairs, ix, elabKeyAt(fnIx))
 }
 
+// Checks a union-member copy's pin `up` for read `ix` in frame `fnIx`: the pin answers where no
+// instance key does (D17931), and where an instance's re-check also types the read, a disagreement
+// on `never` is the compiler's error, never a silent pick.
+export function unionPinAgreesAt(ix: i32, fnIx: i32, up: i32) {
+  if elabKeyAt(fnIx) < 0 { return 0 }
+  if (up == TY_NEVER) != (elabNodeTyAt(ix, fnIx) == TY_NEVER) {
+    emitFailAt(
+      "a union-member copy's pin and its instance disagree on a never read",
+      ix,
+    )
+  }
+  return 0
+}
+
 // The storage type the read `ix` is narrowed out of in emitted function `fnIx`'s instance, -1 where
 // that instance reads it unnarrowed, or -2 where no instance re-checked the read.
 export function elabNarrowedFromAt(ix: i32, fnIx: i32): i32 {
@@ -23655,8 +23662,8 @@ export function elabNarrowedFromAt(ix: i32, fnIx: i32): i32 {
 export function readNarrowedStoreAt(ix: i32, fnIx: i32): i32 {
   if ix < 0 { return -1 }
   const r = parenPeelIx(ix)
-  // A union-instanced parameter's copy holds it at its member, keyed or not, so no read of it is
-  // a narrowing of its storage.
+  // A union-instanced parameter's copy holds it at its member, so a read of that member is no
+  // narrowing.
   if unionPinReadTy(r, -1, fnIx) >= 0 { return -1 }
   const el = elabNarrowedFromAt(r, fnIx)
   if el != -2 { return el }

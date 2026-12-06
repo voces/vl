@@ -89,7 +89,7 @@ export const hostWasmDis = (): string => {
  * `clearEnv`, `env` is the whole environment instead of merged over this process's. */
 export const commandAsync = (
   cmd: string,
-  o: { args: string[]; cwd?: string; env?: Record<string, string>; clearEnv?: boolean },
+  o: { args: string[]; cwd?: string | URL; env?: Record<string, string>; clearEnv?: boolean },
 ): Promise<Output> =>
   new Promise((resolve, reject) => {
     const p = spawn(cmd, o.args, { cwd: o.cwd, env: o.clearEnv ? o.env : { ...process.env, ...o.env } });

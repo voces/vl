@@ -3741,6 +3741,20 @@ fn locate_invalid_module(
     invalid_module_error(&invalid_headline(&text, session, entry, bytes))
 }
 
+/// `--keep-invalid`'s path for this build: an engine-refused module's bytes are written there.
+static KEEP_INVALID: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Writes `bytes`, a module the engine refused, to `--keep-invalid`'s path when one was given.
+fn keep_invalid_module(bytes: Option<&[u8]>) {
+    let path = KEEP_INVALID.lock().ok().and_then(|g| g.clone());
+    if let (Some(p), Some(b)) = (path, bytes) {
+        match std::fs::write(&p, b) {
+            Ok(()) => eprintln!("vl: kept the invalid module at {p}"),
+            Err(e) => eprintln!("vl: could not keep the invalid module at {p}: {e}"),
+        }
+    }
+}
+
 /// The invalid-module error over `headline`, marked a vl bug so the run exits 70.
 fn invalid_module_error(headline: &str) -> Error {
     INVALID_MODULE.store(true, Ordering::Relaxed);
@@ -3758,6 +3772,7 @@ fn invalid_headline(
     entry: &str,
     bytes: Option<&[u8]>,
 ) -> String {
+    keep_invalid_module(bytes);
     let mut sentence = validator_sentence(text);
     if let Some(b) = bytes {
         let named = match session.as_mut() {
@@ -7961,6 +7976,7 @@ fn run_built(file: &str, cl: &CommandLine) -> Result<Vec<u8>> {
         names: builds.contains(&"--names"),
         wat: false,
         no_validate: builds.contains(&"--no-validate"),
+        keep_invalid: cl.owned("keep-invalid"),
         source_map: false,
         stable_layout: false,
         opt,
@@ -9277,7 +9293,7 @@ const CMD_DEFINE: i32 = 19;
 // and cli.vl really renders and really exits non-zero. Only the REASON the bytes
 // are bad is synthetic. A test that called the renderer with a canned string, or a
 // host that validated a hand-authored `.wasm` handed to it directly, would prove
-// none of that wiring — see the design note in tests/vl_check_codegen_test.ts.
+// none of that wiring — see the design note in tests/vl/check_codegen.test.vl.
 //
 // It cannot be reached by accident: an unmistakable variable name AND a named
 // value, neither of which any normal invocation sets. With the variable unset —
@@ -10951,6 +10967,8 @@ struct BuildOpts {
     names: bool,
     wat: bool,
     no_validate: bool,
+    /// `--keep-invalid <path>`: where an engine-refused module's bytes are written.
+    keep_invalid: Option<String>,
     source_map: bool,
     stable_layout: bool,
     /// `-O` or `-O3`.
@@ -10969,6 +10987,7 @@ impl BuildOpts {
             names: cl.has("names"),
             wat: cl.has("wat"),
             no_validate: cl.has("no-validate"),
+            keep_invalid: cl.owned("keep-invalid"),
             source_map: cl.has("source-map"),
             stable_layout: cl.has("stable-layout"),
             opt: match cl.get("opt") {
@@ -10985,6 +11004,9 @@ impl BuildOpts {
 /// `vl build` — see the header comment and `vl help build`. The seed refused every flag
 /// combination it could judge from the command line alone.
 fn build_cmd(o: &BuildOpts) -> Result<()> {
+    if let Ok(mut g) = KEEP_INVALID.lock() {
+        *g = o.keep_invalid.clone();
+    }
     let input = o.input.as_str();
     let compiler = resolve_compiler(o.compiler.clone());
 

@@ -10,6 +10,7 @@ import {
   endsWith,
   indexOfFrom,
   join,
+  replaceAll,
   split,
   startsWith,
   startsWithAt,
@@ -18,7 +19,12 @@ import {
 } from "std:str"
 
 // One ```vl or ```vl layout fence: its text, and the 1-based line its first code line sits on.
-export type Fence = { layout: boolean, body: string, line: i32 }
+export type Fence = {
+  layout: boolean,
+  sketch: boolean,
+  body: string,
+  line: i32,
+}
 
 // One graded example: a file name and its text, per file of a multi-file example.
 export type ExFile = { name: string, body: string }
@@ -32,6 +38,7 @@ export type Example = {
   traps: boolean,
   diverges: boolean,
   layout: boolean,
+  claimed: boolean,
 }
 
 export function isWs(b: i32): boolean { return b == 32 || (b >= 9 && b <= 13) }
@@ -61,11 +68,15 @@ export function fences(text: string): Fence[] {
     if p < 0 { break }
     let bodyAt = -1
     let layout = false
+    let sketch = false
     if startsWithAt(text, "```vl\n", p) {
       bodyAt = p + 6
     } else if startsWithAt(text, "```vl layout\n", p) {
       bodyAt = p + 13
       layout = true
+    } else if startsWithAt(text, "```vl sketch\n", p) {
+      bodyAt = p + 13
+      sketch = true
     }
     if bodyAt < 0 {
       pos = p + 1
@@ -78,7 +89,12 @@ export function fences(text: string): Fence[] {
       counted = counted + 1
     }
     out.push(
-      { layout: layout, body: text.slice(bodyAt, end), line: newlines + 2 },
+      {
+        layout: layout,
+        sketch: sketch,
+        body: text.slice(bodyAt, end),
+        line: newlines + 2,
+      },
     )
     pos = end + 3
   }
@@ -166,12 +182,14 @@ function printsOf(rest: string): string[] {
   return out
 }
 
-// The examples of one markdown file named `file` (its text `text`) that say what they do: a
-// `// prints`, a `// refused` or a `// traps`. A `// file: <path>` line starts a file of a
-// multi-file example (the last is the entry).
+// The graded examples of one markdown file named `file` (its text `text`): every ```vl fence but a
+// ```vl sketch one. An example that says what it does (a `// prints`, a `// refused` or a
+// `// traps`) is `claimed`; one that does not must `vl check` clean. A `// file: <path>` line
+// starts a file of a multi-file example (the last is the entry).
 export function examples(file: string, text: string): Example[] {
   const out: Example[] = []
   for f in fences(text) {
+    if f.sketch { continue }
     const prints: string[] = []
     const refused: string[] = []
     const warns: string[] = []
@@ -189,10 +207,10 @@ export function examples(file: string, text: string): Example[] {
       if trapsIn(l) { traps = true }
       if divergesIn(l) { diverges = true }
     }
-    if prints.length == 0 && refused.length == 0 && !traps { continue }
+    const claimed = prints.length > 0 || refused.length > 0 || traps
     const files = splitFiles(f.body)
     if files.length == 0 {
-      const stem = file.slice(0, file.length - 3)
+      const stem = replaceAll(file.slice(0, file.length - 3), "/", "_")
       files.push({ name: stem + "_" + toString(f.line) + ".vl", body: f.body })
     }
     out.push(
@@ -205,8 +223,54 @@ export function examples(file: string, text: string): Example[] {
         traps: traps,
         diverges: diverges,
         layout: f.layout,
+        claimed: claimed,
       },
     )
+  }
+  return out
+}
+
+// How many ```vl sketch fences `text` holds: the real fragments (an elided body, syntax the
+// language does not have) that are exempt from grading.
+export function sketchCount(text: string): i32 {
+  let n = 0
+  for f in fences(text) {
+    if f.sketch { n = n + 1 }
+  }
+  return n
+}
+
+// What is wrong with the fence openers of `text`, one `N: …` each (N the line): an opener must name a
+// language, and one that names vl must be ```vl, ```vl layout or ```vl sketch, so that no VL block
+// escapes grading. A line whose first non-blank text is ``` opens a fence or closes the open one.
+export function fenceTagProblems(text: string): string[] {
+  const out: string[] = []
+  let open = false
+  let n = 0
+  for raw in split(text, "\n") {
+    n = n + 1
+    const l = trim(raw)
+    if !startsWith(l, "```") { continue }
+    if open {
+      open = false
+      continue
+    }
+    open = true
+    const info = trim(l.slice(3, l.length))
+    if info == "" {
+      out.push(
+        "\{n}: a fence names no language; write ```vl for VL, or ```text, ```sh, … for anything else",
+      )
+      continue
+    }
+    const lower = toLowerAscii(info)
+    const vlWord = startsWith(lower, "vl")
+      && (lower.length == 2 || !isWord(lower[2]))
+    if (vlWord && info != "vl" && info != "vl layout" && info != "vl sketch") {
+      out.push(
+        "\{n}: ```\{info} is not a graded fence; write ```vl, ```vl layout or ```vl sketch",
+      )
+    }
   }
   return out
 }
@@ -485,5 +549,56 @@ export function anchorNames(text: string): string[] {
     }
   }
   for s in slugs(bare) { out.push(s) }
+  return out
+}
+
+// What is wrong with the spacing of a ```vl layout example `body`, whose line breaks are its point
+// but whose spacing is not: trailing whitespace, a trailing `//` not set off by exactly one space,
+// and a run of spaces outside a string, the leading indentation and the comment text.
+export function spacingProblems(body: string): string[] {
+  const out: string[] = []
+  let n = 0
+  for line in split(body, "\n") {
+    n = n + 1
+    if line.length > 0 && isWs(line[line.length - 1]) {
+      out.push("line \{n}: trailing whitespace")
+    }
+    let i = 0
+    while i < line.length && line[i] == 32 { i = i + 1 }
+    const indent = i
+    let inStr = false
+    while i < line.length {
+      const b = line[i]
+      if inStr {
+        if b == 92 {
+          i = i + 2
+          continue
+        }
+        if b == 34 { inStr = false }
+        i = i + 1
+        continue
+      }
+      if b == 34 {
+        inStr = true
+      } else if b == 47 && i + 1 < line.length && line[i + 1] == 47 {
+        if (
+          i > indent
+          && !(line[i - 1] == 32 && i - 2 >= indent && line[i - 2] != 32)
+        ) {
+          out.push("line \{n}: want exactly one space before a trailing //")
+        }
+        break
+      } else if b == 32 && i + 1 < line.length && line[i + 1] == 32 {
+        const at = i
+        while i < line.length && line[i] == 32 { i = i + 1 }
+        // A run that ends at a trailing `//` is the comment's fault, reported there.
+        if !startsWithAt(line, "//", i) {
+          out.push("line \{n}: a run of spaces at column \{at + 1}")
+        }
+        continue
+      }
+      i = i + 1
+    }
+  }
   return out
 }

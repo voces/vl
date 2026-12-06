@@ -11,7 +11,7 @@ It goes before a `while`, a `for` or a `{`, on the same line:
 ```vl
 @outer for i in 0 until 10 {
   for j in 0 until 10 {
-    if j == 3 { continue @outer }   // next i
+    if j == 3 { continue @outer } // next i
     if i * j == 12 { break @outer } // leave both loops
   }
 }
@@ -33,6 +33,7 @@ Because a label is its own token, `{ name: … }` is always an object literal �
 body, a lambda body, an `if` or `else` branch, or a `match` arm:
 
 ```vl
+const flip = true
 function origin() { return { x: 0, y: 0 } }
 const p = if flip { x: 1, y: 0 } else { x: 0, y: 1 }
 ```
@@ -48,13 +49,18 @@ The spellings before the `@` ruling, `B: { … }`, `L: while`, `L: for`, `break 
 This is how a forward jump is written:
 
 ```vl
-@B {
-  if header.bad { break @B }
-  parse(header)
-  if !ok { break @B }
-  commit()
+type Header = { bad: boolean }
+function parse(h: Header) {}
+function commit() {}
+function load(header: Header, ok: boolean) {
+  @B {
+    if header.bad { break @B }
+    parse(header)
+    if !ok { break @B }
+    commit()
+  }
+  // both breaks land here
 }
-// both breaks land here
 ```
 
 `continue @B` on a labelled block is an error: there is nothing to continue. Inside a block, a
@@ -65,15 +71,19 @@ jump to an enclosing loop names that loop (`@outer for … { @B { … continue @
 `break v` exits with a value, and the loop or block is then an expression:
 
 ```vl
-const found = for x in xs {
-  if x > 10 { break x }
-}                            // i32 | null
+function demo(xs: i32[], n: i32) {
+  const found = for x in xs {
+    if x > 10 { break x }
+  } // i32 | null
 
-const kind = @B {
-  if n < 0 { break @B "negative" }
-  if n == 0 { break @B "zero" }
-  "positive"                 // the tail is the value when nothing breaks
-}                            // string
+  const kind = @B {
+    if n < 0 { break @B "negative" }
+    if n == 0 { break @B "zero" }
+    "positive" // the tail is the value when nothing breaks
+  } // string
+  print(found)
+  print(kind)
+}
 ```
 
 The type is the join of every `break` value that leaves it, and for a block its tail value too:

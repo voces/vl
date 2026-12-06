@@ -30,7 +30,7 @@ const other = 7
 function ordinary(n: i32): i32 { return n }
 
 const x = 1 /// NOT documentation: a `///` after code comments that line and documents
-            /// nothing.
+/// nothing.
 ```
 
 The rule is the one the formatter already uses to decide a comment belongs to what follows it,
@@ -50,7 +50,7 @@ Write what a caller needs and cannot read off the signature: what it does, what 
 mean, what it returns, and the edge case that will surprise them. The type is already shown
 beside your prose; repeating it spends the reader's attention twice.
 
-```vl
+```vl sketch
 /// Splits `s` on every run of whitespace.
 ///
 /// Leading and trailing whitespace produce no empty pieces, so `"  a b "` gives

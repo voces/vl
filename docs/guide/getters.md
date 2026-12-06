@@ -11,8 +11,8 @@ get r(self: Color): i32 { return ((self as! i32) >> 16) & 255 }
 get g(self: Color): i32 { return ((self as! i32) >> 8) & 255 }
 
 const c = 0x123456 as! Color
-print(c.r)   // 18
-print(c.g)   // 52
+print(c.r) // 18
+print(c.g) // 52
 ```
 
 The declaration spells like a `self`-function with `get` in place of `function`. `get` is a
@@ -63,11 +63,11 @@ A getter belongs to its **receiver type**, and it is found only through that typ
   `{ x(): f32 }`:
 
   ```vl
-  type Rgb = new i32
-  function r(self: Rgb): i32 { return ((self as! i32) >> 16) & 255 }
-  function red<T: { r(): i32 }>(t: T): i32 { return t.r() }
-  print(red(0x123456 as! Rgb))   // 18
-  ```
+type Rgb = new i32
+function r(self: Rgb): i32 { return ((self as! i32) >> 16) & 255 }
+function red<T: { r(): i32 }>(t: T): i32 { return t.r() }
+print(red(0x123456 as! Rgb)) // 18
+```
 
   A type cannot have both a getter and a method named `x` (see above), so this is a choice made
   once per property. Read-only structural bounds (`{ readonly x: f32 }`) are future work.
@@ -114,7 +114,10 @@ a step bound: no loop and no recursion, through every function it calls in turn.
 each function; you write nothing.
 
 ```vl
-function clamp01(x: f64): f64 { return if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x } }
+type Knob = new { raw: f64 }
+function clamp01(x: f64): f64 {
+  return if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
+}
 get level(self: Knob): f64 { return clamp01(self.raw) }
 ```
 
@@ -122,7 +125,7 @@ A generic function is judged at the types the call uses: `same(self.n, 3)` over
 `function same<T>(a: T, b: T): boolean { a == b }` is fine at `i32` and refused at `string`,
 where `==` walks the characters. A refusal names the fact and the path to it:
 
-```
+```text
 the getter `g2` on V calls `viaBump`, which writes the module `let` `count` (viaBump() →
 bump()), and a getter must not have side effects — make it a method: …
 ```
@@ -138,7 +141,7 @@ that getter's own cost; comparing with a string literal costs the literal's leng
 reads, conversions and intrinsics cost nothing; calling a function costs 1 plus that function's
 own cost. The refusal names the path that made the total:
 
-```
+```text
 the getter `a4` on C costs 340 steps (a4 → a3 (4×) → a2 (4×) → a1 (4×) → a0 (4×)), and a getter
 must cost at most 16 steps — make it a method: `function a4(self: C): i32`, called as `.a4()`
 ```
@@ -156,7 +159,7 @@ getter cannot return a nullable number, but nullable strings, structs and boolea
 breaks and the fix, which is always available: the same declaration with `function` in place
 of `get`, read with `()`. A method has no body contract.
 
-```
+```text
 the getter `full` on Name concatenates strings, and a getter must not allocate — make it a
 method: `function full(self: Name): string`, called as `.full()`
 ```
@@ -177,11 +180,11 @@ field is the one `struct.get` the field read is (`tests/vl_getter_codegen_test.t
 The flat-row pattern (`docs/internals/flat-records-design.md` §9) reads a row's field through a
 getter over the row address, so the requirements' `stack[i].tt` works as written:
 
-```vl
+```vl sketch
 type RowAddr = new i32
 get tt(self: RowAddr): i32 { return __load_i32__((self as! i32) + TValue.tt) }
 
-print(st[3].tt)   // an add, then an i32.load
+print(st[3].tt) // an add, then an i32.load
 ```
 
 A getter read also keeps source evaluation order: an object literal holding one evaluates its

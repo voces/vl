@@ -197,7 +197,7 @@ sidecar load), and drives each through this state machine in COMPILE-ONE mode
 with either `CMD_TEST_STASH` (exit 0) or its file's report entry in `cliCmdData`
 (exit 1). The host stashes the modules and commits the outcomes in queue order, so
 stash order, registry attribution and the report are exactly the serial path's —
-`tests/vl_test_runner_test.ts` asserts the report is byte-identical to the
+`tests/vl-instruments/test_runner.test.vl` asserts the report is byte-identical to the
 one-instance compile's (under `$VL_FUEL`) and to `--jobs 1`'s over the mixed fixture set, and that a module two test files import is FRESH in
 each. A compiler failure (a trap inside a worker) fails the run as the serial
 compile would, naming the first such file in queue order.
@@ -290,7 +290,7 @@ argument 1: expected () -> void, got () -> i32
 
    The fixtures under `tests/fixtures/vl-test*/` are therefore now `vl fmt`-clean
    AS WRITTEN — the readable form IS the canonical form — and
-   `tests/vl_fmt_test.ts` pins that, so a regression in the rule reddens there
+   `tests/vl/fmt_cli_*.test.vl` pins that, so a regression in the rule reddens there
    rather than silently disfiguring every test file again.
 1. **Void-return covariance on function values.** The wart above. The fix is not
    a relaxed check: the array's element type IS the interned `$fnsig`, so a
@@ -343,7 +343,7 @@ argument 1: expected () -> void, got () -> i32
 
 ## Measurement
 
-`tests/vl_test_runner_test.ts` drives the real binary over
+`tests/vl-instruments/test_runner.test.vl` drives the real binary over
 `tests/fixtures/vl-test/` (green, failing, trapping, non-compiling) and
 `tests/fixtures/vl-test-parallel/` (four ~80 ms tests), asserting the report
 text, all three exit codes, isolation-after-trap, `-t`, discovery (including that

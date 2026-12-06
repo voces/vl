@@ -1575,7 +1575,7 @@ test("a second edit on top of a served check is served from the refreshed bank",
     // every step is compared with the whole check's rows and with its hashes.
     const uses = "function get(self: {[i32]: i32}, k: i32): i32 { return k }\n";
     const [g0, g1] = graphs({ ...CASES[0], uses }, true);
-    const g2 = {
+    const g2: Graph = {
       ...g1,
       "lib.vl": g1["lib.vl"].replace("print(3)", "print(5)"),
     };

@@ -25,7 +25,7 @@ function putF32le(out: u8[], x: f64) { put32le(out, f32bits(x as f32)) }
 
 const verts: u8[] = []
 for p in [0.0, 1.5, -2.25] { putF32le(verts, p) }
-print(verts.length)    // 12
+print(verts.length) // 12
 ```
 
 `f32bits` and `f64bits` (no import) give a float's bit pattern as an `i32` / `i64`;
@@ -120,7 +120,7 @@ chunk(png, "IHDR", ihdr)
 chunk(png, "IDAT", zlibStored(raw))
 chunk(png, "IEND", [])
 const err = writeFile("out.png", png)
-if err is IoError { print(err.msg) } else { print(png.length) }    // 82
+if err is IoError { print(err.msg) } else { print(png.length) } // 82
 ```
 
 `vl run png.vl` prints `82` and leaves an 82-byte `out.png` that image viewers open. A
@@ -137,8 +137,8 @@ a byte offset. A `Buf` can also go straight to `writeFile`.
 ```vl
 import { Buf, Buffer, storeBytes } from "std:buffer"
 
+const verts: u8[] = [1, 2, 3, 4]
 let out = Buffer(16)
-// `verts` is the `u8[]` built above.
 export function build(): i32 {
   out = Buffer(verts.length)
   storeBytes(out, 0, verts)

@@ -16,6 +16,10 @@
 // independent oracle runs the same examples in tests/node/oracle_smoke.ts. Also here: every
 // `Cost:` path exists, every runnable example is `vl fmt`-stable, M5.3's ambient functions are the
 // compiler's, and scripts/spec-links.vl finds no anchor or link problem.
+//
+// An example edited in a PR is held to the same bar as a new one: every example `vl fmt` can parse
+// is in its form (a refused one too), a ```vl layout example keeps its line breaks but not its
+// spacing, and no example is excused by a list.
 
 import { fail, it } from "std:test"
 import {
@@ -43,8 +47,11 @@ import { Json, JsonError, parseJson } from "std:json"
 import {
   Example,
   examples,
+  fenceTagProblems,
   fmtParseErrors,
   says,
+  sketchCount,
+  spacingProblems,
 } from "../../scripts/lib/spec_scan"
 import { env, runIn, scratchDir, vl, vlIn } from "../vl/support/harness"
 
@@ -73,14 +80,54 @@ function chapters(): string[] {
   return out
 }
 
-// Every graded example of the spec chapters in `files`, each read by `textOf`.
+// The documents whose ```vl fences are graded, as repo-relative paths: the spec chapters (the open
+// questions aside: their examples are questions, not rules), the guide, and the user-facing pages
+// (the front page, docs/README.md and ARCHITECTURE.md, the playground, editor and container READMEs).
+function docFiles(): string[] {
+  const out: string[] = []
+  for c in chapters() {
+    if c != "OPEN-QUESTIONS.md" { out.push("docs/spec/" + c) }
+  }
+  const g = listDir(root() + "/docs/guide")
+  if g is IoError { fail("cannot list docs/guide: " + g.msg) }
+  const names: string[] = []
+  for n in g {
+    if endsWith(n, ".md") { names.push(n) }
+  }
+  sort(names, lessStr)
+  for n in names { out.push("docs/guide/" + n) }
+  out.push("README.md")
+  out.push("docs/README.md")
+  out.push("docs/ARCHITECTURE.md")
+  out.push("docs/webcraft-requirements.md")
+  out.push("playground/README.md")
+  out.push("lsp/README.md")
+  out.push(".devcontainer/README.md")
+  return out
+}
+
+// The documents whose fences must name a language: the graded ones and the docs/*-design.md pages,
+// whose ```vl fences are proposals and not yet graded.
+function taggedFiles(): string[] {
+  const out = docFiles()
+  const top = listDir(root() + "/docs")
+  if top is IoError { fail("cannot list docs: " + top.msg) }
+  const designs: string[] = []
+  for n in top {
+    if endsWith(n, "-design.md") { designs.push(n) }
+  }
+  sort(designs, lessStr)
+  for n in designs { out.push("docs/" + n) }
+  return out
+}
+
+// Every graded example of the documents in `files`, each read by `textOf`.
 function examplesOf(
   files: string[],
   textOf: (string) => string | null,
 ): Example[] {
   const out: Example[] = []
   for f in files {
-    if f == "OPEN-QUESTIONS.md" { continue }
     const t = textOf(f)
     if t is string {
       for e in examples(f, t) { out.push(e) }
@@ -90,7 +137,17 @@ function examplesOf(
 }
 
 function headExamples(): Example[] {
-  return examplesOf(chapters(), (f: string) => read(root() + "/docs/spec/" + f))
+  return examplesOf(docFiles(), (f: string) => read(root() + "/" + f))
+}
+
+// How many ```vl sketch fences the documents hold.
+function sketches(files: string[], textOf: (string) => string | null): i32 {
+  let n = 0
+  for f in files {
+    const t = textOf(f)
+    if t is string { n = n + sketchCount(t) }
+  }
+  return n
 }
 
 function marked(exs: Example[]): i32 {
@@ -119,22 +176,24 @@ function overCap(head: i32, base: i32, rise: i32): boolean {
   return head > base + rise
 }
 
-// The number of marked examples at the change's base and the rise this change's ledger entries
-// name: `row<TAB>+delta<TAB>plan step<TAB>+A/-D<TAB>mechanism`, row `spec-diverges`. Null when the
-// tree has no base to measure from.
-type BaseMarks = { base: i32, rise: i32 }
+// The number of marked examples and of sketch fences at the change's base, and the rises this
+// change's ledger entries name: `row<TAB>+delta<TAB>plan step<TAB>+A/-D<TAB>mechanism`, rows
+// `spec-diverges` and `spec-sketch`. Null when the tree has no base to measure from.
+type BaseMarks = { base: i32, rise: i32, sketchBase: i32, sketchRise: i32 }
 
 function baseMarks(): BaseMarks | null {
   const r = runIn(root(), ["bash", "scripts/ci-merge-base.sh"])
   const sha = trim(decodeUtf8Lossy(r.stdout))
   if sha == "" { return null }
   const texts = (f: string): string | null => {
-    const g = runIn(root(), ["git", "show", sha + ":docs/spec/" + f])
+    const g = runIn(root(), ["git", "show", sha + ":" + f])
     if g.code != 0 { return null }
     return decodeUtf8Lossy(g.stdout)
   }
-  const base = marked(examplesOf(chapters(), texts))
+  const base = marked(examplesOf(docFiles(), texts))
+  const sketchBase = sketches(docFiles(), texts)
   let rise = 0
+  let sketchRise = 0
   const dir = root() + "/scripts/ratchet-ledger.d"
   const l = listDir(dir)
   if l is string[] {
@@ -156,10 +215,19 @@ function baseMarks(): BaseMarks | null {
           const d = plusInt(cols[1])
           if d > 0 { rise = rise + d }
         }
+        if cols.length >= 2 && cols[0] == "spec-sketch" {
+          const d = plusInt(cols[1])
+          if d > 0 { sketchRise = sketchRise + d }
+        }
       }
     }
   }
-  return { base: base, rise: rise }
+  return {
+    base: base,
+    rise: rise,
+    sketchBase: sketchBase,
+    sketchRise: sketchRise,
+  }
 }
 
 type Check = { file: string, exit: i32, errors: string[], warnings: string[] }
@@ -273,6 +341,7 @@ function whyNot(ex: Example, ck: Check | null, run: Run | null): string {
     return ""
   }
   if ck.exit != 0 { return "want a clean check, got " + show(ck.errors) }
+  if !ex.claimed { return "" }
   if run == null { return "the program did not run" }
   const lines = linesOf(run.out)
   const want = ex.prints
@@ -319,7 +388,12 @@ it("spec: every docs/spec example does what it says on the native vl", () => {
   i = 0
   for e in entries {
     const ck = checkOf(checks, e)
-    if ck != null && ck.exit == 0 && exs[i].files.length == 1 {
+    if (
+      ck != null
+      && ck.exit == 0
+      && exs[i].claimed
+      && exs[i].files.length == 1
+    ) {
       single.push(e)
       runArgs.push(e)
     }
@@ -335,7 +409,7 @@ it("spec: every docs/spec example does what it says on the native vl", () => {
     const e = entries[i]
     const ck = checkOf(checks, e)
     let run: Run | null = null
-    if ck != null && ck.exit == 0 {
+    if ck != null && ck.exit == 0 && ex.claimed {
       const b = baseName(e)
       const o = readTextFile(outDir + "/" + b + ".out")
       if o is string && single.indexOf(e) >= 0 {
@@ -371,15 +445,24 @@ it("spec: every docs/spec example does what it says on the native vl", () => {
     print(
       "spec: no merge-base with origin/master; the divergence-mark cap is not measured",
     )
-  } else if overCap(marks, bm.base, bm.rise) {
-    const cap = bm.base + bm.rise
-    bad.push(
-      "want at most \{cap} marked `// diverges:` examples in docs/spec (their count at the base, plus a spec-diverges ledger entry), got \{marks}",
-    )
+  } else {
+    if overCap(marks, bm.base, bm.rise) {
+      const cap = bm.base + bm.rise
+      bad.push(
+        "want at most \{cap} marked `// diverges:` examples in the docs (their count at the base, plus a spec-diverges ledger entry), got \{marks}",
+      )
+    }
+    const sk = sketches(docFiles(), (f: string) => read(root() + "/" + f))
+    if overCap(sk, bm.sketchBase, bm.sketchRise) {
+      const cap = bm.sketchBase + bm.sketchRise
+      bad.push(
+        "want at most \{cap} ```vl sketch fences in the docs (their count at the base, plus a spec-sketch ledger entry), got \{sk}",
+      )
+    }
   }
-  if exs.length < 300 {
+  if exs.length < 400 {
     bad.push(
-      "want at least 300 spec examples graded, got " + toString(exs.length),
+      "want at least 400 doc examples graded, got " + toString(exs.length),
     )
   }
   if bad.length > 0 {
@@ -387,7 +470,7 @@ it("spec: every docs/spec example does what it says on the native vl", () => {
       toString(bad.length)
         + " of "
         + toString(exs.length)
-        + " spec examples:\n"
+        + " doc examples:\n"
         + join(bad, "\n"),
     )
   }
@@ -498,27 +581,32 @@ function isPathSpan(s: string): boolean {
   return true
 }
 
-// Every runnable single-file example is in `vl fmt`'s canonical form (coordinator ruling,
-// 2026-12-05). Refused examples are exempt, and so is a diverging example `vl fmt` cannot parse yet.
-// So is a ```vl layout example, whose line breaks, spacing or comments are what it shows; its
-// `// prints` claims still run above.
-it("spec: every runnable example is fmt-stable", () => {
-  const tmp = scratchDir("spec-fmt")
-  const exs: Example[] = []
-  for ex in headExamples() {
-    if ex.files.length == 1 && ex.refused.length == 0 && !ex.layout {
-      exs.push(ex)
-    }
-  }
+// Every example `vl fmt` can parse is in its canonical form, refused ones included: a refusal
+// happens at check time, so the example still has a parse and fmt still applies. Exempt only an
+// example that is itself a parse error (a `// refused:` claim), or one carrying a `// diverges:`
+// mark `vl fmt` cannot parse yet. A ```vl layout example keeps its line breaks, but its spacing is
+// held to spacingProblems. An example edited in a PR is held to the same bar as a new one: there
+// is no list of examples excused from this.
+// What is wrong, per example in `exs`, with its being in `vl fmt`'s form, run in the scratch
+// directory `dir`.
+function fmtFaults(exs: Example[], dir: string): string[] {
+  const tmp = scratchDir(dir)
+  const owner: Example[] = []
   const names: string[] = []
+  const bodies: string[] = []
   const args = ["fmt", "-w"]
   let i = 0
   for ex in exs {
-    const name = tmp + "/f" + toString(i) + ".vl"
-    put(tmp, "f" + toString(i) + ".vl", ex.files[0].body)
-    names.push(name)
-    args.push(name)
-    i = i + 1
+    if ex.layout { continue }
+    for f in ex.files {
+      const name = tmp + "/f" + toString(i) + ".vl"
+      put(tmp, "f" + toString(i) + ".vl", f.body)
+      owner.push(ex)
+      names.push(name)
+      bodies.push(f.body)
+      args.push(name)
+      i = i + 1
+    }
   }
   args.push("--compiler")
   args.push(env("VL_COMPILER_WASM"))
@@ -528,30 +616,112 @@ it("spec: every runnable example is fmt-stable", () => {
   )
   const bad: string[] = []
   i = 0
-  for ex in exs {
-    if unparsed.indexOf(names[i]) >= 0 {
-      if !ex.diverges {
+  for name in names {
+    const ex = owner[i]
+    if unparsed.indexOf(name) >= 0 {
+      if !ex.diverges && ex.refused.length == 0 {
         bad.push(
           ex.where
-            + ": vl fmt cannot parse it, and it carries no `// diverges:` mark",
+            + ": vl fmt cannot parse it, and it is neither refused nor marked `// diverges:`",
         )
       }
-    } else if read(names[i]) != ex.files[0].body {
+    } else if read(name) != bodies[i] {
       bad.push(
         ex.where + ": not in vl fmt's form; run the example through `vl fmt`",
       )
     }
     i = i + 1
   }
+  return bad
+}
+
+it("doc examples: every example vl fmt can parse is fmt-stable", () => {
+  const bad = fmtFaults(headExamples(), "spec-fmt")
   if bad.length > 0 {
     fail(
-      "want every runnable spec example fmt-stable, got "
+      "want every parseable doc example fmt-stable, got "
         + toString(bad.length)
         + ":\n"
         + join(bad, "\n"),
     )
   }
 })
+
+function fenceOf(body: string): Example[] {
+  return examples("docs/guide/x.md", "```vl\n" + body + "```\n")
+}
+
+it(
+  "doc examples: a refused example that parses is fmt-checked, one that does not parse is exempt",
+  () => {
+    const spaced = fmtFaults(
+      fenceOf("const   a: i32 = \"s\" // refused: x\n"),
+      "fmt-control-refused",
+    )
+    if spaced.length != 1 {
+      fail("a refused example with bad spacing was not caught")
+    }
+    const parse = fmtFaults(
+      fenceOf("const = // refused: expected\n"),
+      "fmt-control-parse",
+    )
+    if parse.length != 0 { fail("a refused parse error was not exempt") }
+    const clean = fmtFaults(
+      fenceOf("const a: i32 = \"s\" // refused: x\n"),
+      "fmt-control-clean",
+    )
+    if clean.length != 0 {
+      fail("a clean refused example was refused: " + join(clean, "|"))
+    }
+    const unmarked = fmtFaults(fenceOf("const = 1\n"), "fmt-control-unmarked")
+    if unmarked.length != 1 {
+      fail("an unparseable, unrefused, unmarked example was not caught")
+    }
+  },
+)
+
+it(
+  "doc examples: a layout example's spacing is held, its line breaks are not",
+  () => {
+    const bad: string[] = []
+    for ex in headExamples() {
+      if !ex.layout { continue }
+      for f in ex.files {
+        for p in spacingProblems(f.body) { bad.push(ex.where + ": " + p) }
+      }
+    }
+    if bad.length > 0 { fail(join(bad, "\n")) }
+  },
+)
+
+it(
+  "doc examples: spacingProblems finds each spacing fault and leaves breaks and strings alone",
+  () => {
+    if (
+      spacingProblems(
+        "let a = 1 // one space\nlet b = \"x  y\"\n    let c = 2\n",
+      ).length
+      != 0
+    ) {
+      fail("a clean layout body was refused")
+    }
+    if spacingProblems("let a = 1  // two spaces\n").length != 1 {
+      fail("two spaces before // were not refused")
+    }
+    if spacingProblems("let a = 1// none\n").length != 1 {
+      fail("no space before // was not refused")
+    }
+    if spacingProblems("let a = 1 \n").length != 1 {
+      fail("trailing whitespace was not refused")
+    }
+    if spacingProblems("let a  = 1\n").length != 1 {
+      fail("a run of spaces was not refused")
+    }
+    if spacingProblems("// a comment  with  runs\n").length != 0 {
+      fail("comment text was held to the run rule")
+    }
+  },
+)
 
 const KEYWORDS = [
   "await", "break", "const", "continue", "else", "export", "extern", "false",
@@ -794,3 +964,127 @@ it("spec links: a code span and a fenced example are left alone", () => {
   )
   linksWant(linksIn(dir), 0, "0 problem(s)")
 })
+
+function fence(info: string, body: string): string {
+  return "```" + info + "\n" + body + "```\n"
+}
+
+function oneExample(text: string): Example {
+  const exs = examples("docs/guide/x.md", text)
+  if exs.length != 1 { fail("want one example, got \{exs.length}") }
+  return exs[0]
+}
+
+it(
+  "doc examples: a block with no claim must check clean, and need not run",
+  () => {
+    const ex = oneExample(fence("vl", "const a = 1\n"))
+    if ex.claimed { fail("a block with no claim was read as claimed") }
+    const clean: Check = { file: "f", exit: 0, errors: [], warnings: [] }
+    if whyNot(ex, clean, null) != "" {
+      fail("a clean unclaimed block was refused")
+    }
+    const broken: Check = { file: "f", exit: 1, errors: ["boom"], warnings: [] }
+    if whyNot(ex, broken, null).indexOf("want a clean check") < 0 {
+      fail("an unclaimed block that does not check was not refused")
+    }
+  },
+)
+
+it("doc examples: a block whose only claim is warns is graded", () => {
+  const ex = oneExample(fence("vl", "const a = 1 // warns: unused\n"))
+  const none: Check = { file: "f", exit: 0, errors: [], warnings: [] }
+  if whyNot(ex, none, null).indexOf("want a warning with unused") < 0 {
+    fail("a warns-only block without its warning was not refused")
+  }
+  const some: Check = {
+    file: "f",
+    exit: 0,
+    errors: [],
+    warnings: ["unused value"],
+  }
+  if whyNot(ex, some, null) != "" {
+    fail("a warns-only block with its warning was refused")
+  }
+})
+
+it("doc examples: a ```vl sketch fence is exempt, and counted", () => {
+  const text = fence("vl sketch", "function f() { … }\n")
+    + fence("vl", "const a = 1\n")
+  if examples("docs/guide/x.md", text).length != 1 {
+    fail("a sketch fence was graded")
+  }
+  if sketchCount(text) != 1 {
+    fail("want one sketch fence, got \{sketchCount(text)}")
+  }
+  if !overCap(2, 1, 0) {
+    fail("a sketch count one over the base was not refused")
+  }
+  if overCap(2, 1, 1) { fail("a sketch rise the ledger names was refused") }
+})
+
+it("doc examples: every fence in the graded docs names its language", () => {
+  const bad: string[] = []
+  for f in taggedFiles() {
+    for p in fenceTagProblems(read(root() + "/" + f)) { bad.push(f + ":" + p) }
+  }
+  if bad.length > 0 { fail(join(bad, "\n")) }
+})
+
+it(
+  "doc examples: a bare fence and an unknown vl fence are refused, others pass",
+  () => {
+    const text = fence("", "x\n")
+      + fence("vl", "const a = 1\n")
+      + "  "
+      + fence("vl sketch", "…\n")
+      + fence("text", "out\n")
+      + fence("vl skecth", "…\n")
+      + fence("VL", "…\n")
+      + fence("vlang", "…\n")
+    const ps = fenceTagProblems(text)
+    if (
+      ps.length != 3
+      || !startsWith(ps[0], "1:")
+      || !startsWith(ps[1], "13:")
+      || !startsWith(ps[2], "16:")
+    ) {
+      fail("want problems on lines 1, 13 and 16, got:\n" + join(ps, "\n"))
+    }
+  },
+)
+
+// The lines of `text` that open a provenance quote, `> Ruling:` or `> Source:`: the owner's rule is
+// that provenance lives in git and PR bodies, not in the spec.
+function provenanceLines(text: string): i32[] {
+  const out: i32[] = []
+  let n = 0
+  for l in split(text, "\n") {
+    n = n + 1
+    if startsWith(l, "> Ruling:") || startsWith(l, "> Source:") { out.push(n) }
+  }
+  return out
+}
+
+it("spec: no chapter carries a `> Ruling:` or `> Source:` line", () => {
+  const bad: string[] = []
+  for c in chapters() {
+    for n in provenanceLines(read(root() + "/docs/spec/" + c)) {
+      bad.push(
+        "docs/spec/\{c}:\{n}: provenance lives in git and the PR body, not in the spec",
+      )
+    }
+  }
+  if bad.length > 0 { fail(join(bad, "\n")) }
+})
+
+it(
+  "spec: a `> Ruling:` or `> Source:` line is found, other quotes are not",
+  () => {
+    const text = "> Status: planned\n> Ruling: owner 2026-10-12\ntext\n> Source: DECISIONS.md\n> A quote.\n"
+    const lines = provenanceLines(text)
+    if lines.length != 2 || lines[0] != 2 || lines[1] != 4 {
+      fail("want lines 2 and 4, got \{lines.length} lines")
+    }
+  },
+)

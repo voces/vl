@@ -134,7 +134,7 @@ COLL=$(sed -n 's/.*compile gc collections: \([0-9][0-9]*\),.*/\1/p' "$WORK/t")
 # std/): "<count> <bytes>". The fuel run proves the output, so the census skips its reference run.
 # $ALLOC_CENSUS names the census command (a test's stand-in prints a canned row).
 ROOT=$(pwd)
-ALLOC_CENSUS="${ALLOC_CENSUS:-deno run -A --no-check $ROOT/scripts/alloc-census.ts}"
+ALLOC_CENSUS="${ALLOC_CENSUS:-node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON $ROOT/scripts/alloc-census.ts}"
 alloc_of() {
   local seed="$1" dir="$2" vl row n b
   vl=$(realpath "$VL")

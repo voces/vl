@@ -176,7 +176,7 @@ Read from each test's code. Causes as briefed: (a) spawns the native binary per 
 | `vl_comment_budget_test.ts` | 7.2 s | (g) | re-runs a ratchet CI runs as its own step |
 | `vl_kind_ladder_test.ts` | 5.0 s | (g) | same |
 | `vl_sentinel_index_test.ts` | 5.0 s | (g) | same |
-| `vl_fmt_test.ts` | 3.2 s | (a) | 21 tests, one `vl fmt` spawn each |
+| `tests/vl/fmt_cli_*.test.vl` | 3.2 s | (a) | 21 tests, one `vl fmt` spawn each |
 | `vl_print_color_test.ts` | 1.5 s | (a) | each tty row spawns `script -qec` + `vl` |
 | `vl_std_fs_*_test.ts` | 5.3 s | (c) | 4 MiB fixture is only 11 ms; the rest is the compile |
 | the `-O3` suites | 0 s on CI | (a) | see §4a — they do not run there |

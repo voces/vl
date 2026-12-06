@@ -1,0 +1,768 @@
+// A cited row must exist: every `D<id>` the tree cites resolves to a row heading, an
+// `unfiled: D<id>` marker in the citing file, or a named exemption. A row deleted by a
+// conflict resolution is invisible to every gate that reads the rows that ARE there; this asks
+// which cited id has no row. Each JS regex of the Deno test this replaces is a byte scanner
+// below, pinned on accept/reject strings by controls that are new in this port.
+
+import { fail, it } from "std:test"
+import { IoError, listDir, pathKind, readFile } from "std:fs"
+import { decodeUtf8Lossy } from "std:utf8"
+import { sorted } from "std:array"
+import { endsWith, join, replaceAll, split, startsWith } from "std:str"
+import { env, runIn } from "../vl/support/harness"
+
+const INVENTORIES = ["docs/internals/inventory", "docs/internals/inventory-2"]
+const ROOT_FILES = ["ROADMAP.md", "CLAUDE.md", "CHANGELOG.md"]
+const ROOT_DIRS = ["docs", "std", "compiler", "tests", "scripts"]
+// `scripts/inventory/` mints specimen ids it never files, and `reserved/` is a ledger of
+// ranges claimed ahead of their rows; both are exempt by path.
+const SKIP_PREFIX = ["scripts/inventory/", "docs/internals/inventory/reserved/"]
+const SCAN_EXT = [".md", ".vl", ".ts", ".py", ".sh", ".rs", ".yml"]
+
+// Not row ids: the only reason an entry may be here. An entry that starts resolving fails.
+const KNOWN_UNFILED_IDS = ["D800", "D1000", "D174"]
+const KNOWN_UNFILED_WHY = [
+  "x5 — the UTF-16 surrogate range D800–DFFF / the code point U+D800: "
+    + "strings-design.md, emit_base.vl, emit_sections.vl, two string fixtures",
+  "x2 — the CLOSING endpoint of the reservation range `D981–D1000` in "
+    + "inventory/README.md. The opening endpoint D981 is a real row and resolves",
+  "x1 — the CLOSING endpoint of `D171–D174` in silent-sweep/d156/README.md. "
+    + "D171 is a real row and resolves",
+]
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+// ── byte classes ─────────────────────────────────────────────────────────────
+
+function isDigit(c: i32): boolean { return c >= 48 && c <= 57 }
+function isAlpha(c: i32): boolean {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+function isAlnum(c: i32): boolean { return isDigit(c) || isAlpha(c) }
+// JS `\w` without flags: ASCII word characters.
+function isWord(c: i32): boolean { return isAlnum(c) || c == 95 }
+
+function at(b: u8[], i: i32, len: i32): i32 {
+  if i < 0 || i >= len { return -1 }
+  return b[i]
+}
+
+// Bytes of the JS `\s` character at `i` (0 when none): ASCII 09-0D and 20, and the Unicode
+// spaces U+00A0, U+1680, U+2000-200A, U+2028, U+2029, U+202F, U+205F, U+3000, U+FEFF.
+function wsLen(b: u8[], i: i32, len: i32): i32 {
+  const c = at(b, i, len)
+  if c == 32 || (c >= 9 && c <= 13) { return 1 }
+  if c < 0xC2 { return 0 }
+  const c1 = at(b, i + 1, len)
+  const c2 = at(b, i + 2, len)
+  if c == 0xC2 {
+    if c1 == 0xA0 { return 2 }
+    return 0
+  }
+  if c == 0xE1 {
+    if c1 == 0x9A && c2 == 0x80 { return 3 }
+    return 0
+  }
+  if c == 0xE2 {
+    if c1 == 0x80 {
+      if (c2 >= 0x80 && c2 <= 0x8A) || c2 == 0xA8 || c2 == 0xA9 || c2 == 0xAF {
+        return 3
+      }
+      return 0
+    }
+    if c1 == 0x81 && c2 == 0x9F { return 3 }
+    return 0
+  }
+  if c == 0xE3 {
+    if c1 == 0x80 && c2 == 0x80 { return 3 }
+    return 0
+  }
+  if c == 0xEF {
+    if c1 == 0xBB && c2 == 0xBF { return 3 }
+    return 0
+  }
+  return 0
+}
+
+// The index after the `\s*` run starting at `i`.
+function skipWs(b: u8[], i: i32, len: i32): i32 {
+  let k = i
+  while true {
+    const w = wsLen(b, k, len)
+    if w == 0 { return k }
+    k = k + w
+  }
+  return k
+}
+
+function litAt(b: u8[], i: i32, len: i32, lit: string): boolean {
+  if i < 0 || i + lit.length > len { return false }
+  let k = 0
+  while k < lit.length {
+    if b[i + k] != lit[k] { return false }
+    k = k + 1
+  }
+  return true
+}
+
+function text(b: u8[], from: i32, to: i32): string {
+  return decodeUtf8Lossy(b.slice(from, to))
+}
+
+// ── the regexes, as scanners ─────────────────────────────────────────────────
+
+// `D\d+(?:-?[A-Za-z][A-Za-z0-9]*)?\b` from the `D` at `p`: the end of the id, or -1. The
+// suffix is part of the id (`D<n>-N`); a `_` after it, or a letter after bare digits, voids it.
+function idEnd(b: u8[], p: i32, len: i32): i32 {
+  if at(b, p, len) != 68 { return -1 }
+  let d = p + 1
+  while isDigit(at(b, d, len)) { d = d + 1 }
+  if d == p + 1 { return -1 }
+  let q = d
+  if at(b, d, len) == 45 { q = d + 1 }
+  if isAlpha(at(b, q, len)) {
+    let e = q + 1
+    while isAlnum(at(b, e, len)) { e = e + 1 }
+    if at(b, e, len) != 95 { return e }
+  }
+  if isWord(at(b, d, len)) { return -1 }
+  return d
+}
+
+// HEAD = /^#{2,4}\s+(D\d+(?:-?[A-Za-z][A-Za-z0-9]*)?)\b/ on the line starting at `ls`: the
+// index of the id's `D`, or -1. The `\s+` stops at the line's `\n`, as the line has none.
+function headAt(b: u8[], ls: i32, len: i32): i32 {
+  let i = ls
+  while at(b, i, len) == 35 { i = i + 1 }
+  const hashes = i - ls
+  if hashes < 2 || hashes > 4 { return -1 }
+  const first = i
+  while at(b, i, len) != 10 {
+    const w = wsLen(b, i, len)
+    if w == 0 { break }
+    i = i + w
+  }
+  if i == first { return -1 }
+  if idEnd(b, i, len) < 0 { return -1 }
+  return i
+}
+
+// CITE = /(?<![A-Za-z0-9_])D(\d+)(?![0-9A-Za-z_])/g at the `D` at `p`: the end of the digits,
+// or -1.
+function citeEnd(b: u8[], p: i32, len: i32): i32 {
+  if at(b, p, len) != 68 { return -1 }
+  if isWord(at(b, p - 1, len)) { return -1 }
+  let d = p + 1
+  while isDigit(at(b, d, len)) { d = d + 1 }
+  if d == p + 1 { return -1 }
+  if isWord(at(b, d, len)) { return -1 }
+  return d
+}
+
+// UNFILED_MARK = /unfiled:\s*(D\d+)/g at the `u` at `p` (the `\s*` crosses lines): the end of
+// the id, or -1.
+function unfiledEnd(b: u8[], p: i32, len: i32): i32 {
+  if !litAt(b, p, len, "unfiled:") { return -1 }
+  const q = skipWs(b, p + 8, len)
+  if at(b, q, len) != 68 { return -1 }
+  let d = q + 1
+  while isDigit(at(b, d, len)) { d = d + 1 }
+  if d == q + 1 { return -1 }
+  return d
+}
+
+// `bare`: /-[A-Za-z][A-Za-z0-9]*$/ stripped. An id holds at most one `-`.
+function bare(id: string): string {
+  const h = id.indexOf("-")
+  if h < 0 { return id }
+  if h + 1 >= id.length { return id }
+  if !isAlpha(id[h + 1]) { return id }
+  let k = h + 2
+  while k < id.length {
+    if !isAlnum(id[k]) { return id }
+    k = k + 1
+  }
+  return id.slice(0, h)
+}
+
+// /^D\d.*\.md$/ on a file name (`.` excludes line terminators).
+function rowName(name: string): boolean {
+  if name.length < 5 { return false }
+  if name[0] != 68 || !isDigit(name[1]) { return false }
+  if !endsWith(name, ".md") { return false }
+  let k = 0
+  while k < name.length {
+    if name[k] == 10 || name[k] == 13 { return false }
+    k = k + 1
+  }
+  return !name.includes("\u{2028}") && !name.includes("\u{2029}")
+}
+
+function scanExt(name: string): boolean {
+  for e in SCAN_EXT {
+    if endsWith(name, e) { return true }
+  }
+  return false
+}
+
+function isLineTerm(b: u8[], k: i32, len: i32): boolean {
+  const c = at(b, k, len)
+  if c == 10 || c == 13 { return true }
+  return c == 0xE2
+    && at(b, k + 1, len) == 0x80
+    && (at(b, k + 2, len) == 0xA8 || at(b, k + 2, len) == 0xA9)
+}
+
+// Whether a multiline `^` holds at `k`.
+function lineStartAt(b: u8[], k: i32, len: i32): boolean {
+  if k == 0 { return true }
+  const c = at(b, k - 1, len)
+  if c == 10 || c == 13 { return true }
+  return (c == 0xA8 || c == 0xA9)
+    && at(b, k - 2, len) == 0x80
+    && at(b, k - 3, len) == 0xE2
+}
+
+// Whether `\s*$` (multiline) holds from `k`: some position of the whitespace run, or its end,
+// is a line end.
+function lineEndAfter(b: u8[], k: i32, len: i32): boolean {
+  let i = k
+  while true {
+    if i >= len || isLineTerm(b, i, len) { return true }
+    const w = wsLen(b, i, len)
+    if w == 0 { return false }
+    i = i + w
+  }
+  return false
+}
+
+// SOURCE_MARK = /^<!--\s*inventory-split:\s*source\s+(\S+)\s*-->\s*$/m: the captured path of the
+// first matching line, or null. `\S+` backtracks, so `a.md-->` captures `a.md`.
+function sourceMark(b: u8[]): string | null {
+  const len = b.length
+  let p = 0
+  while p < len {
+    if lineStartAt(b, p, len) && litAt(b, p, len, "<!--") {
+      let i = skipWs(b, p + 4, len)
+      if litAt(b, i, len, "inventory-split:") {
+        i = skipWs(b, i + 16, len)
+        if litAt(b, i, len, "source") {
+          const t0 = i + 6
+          const t = skipWs(b, t0, len)
+          if t > t0 {
+            let mx = t
+            while mx < len && wsLen(b, mx, len) == 0 { mx = mx + 1 }
+            let e = mx
+            while e > t {
+              let a = e
+              if e == mx { a = skipWs(b, e, len) }
+              if litAt(b, a, len, "-->") && lineEndAfter(b, a + 3, len) {
+                return text(b, t, e)
+              }
+              e = e - 1
+            }
+          }
+        }
+      }
+    }
+    p = p + 1
+  }
+  return null
+}
+
+// ── scan ─────────────────────────────────────────────────────────────────────
+
+type Cite = { id: string, file: string, line: i32 }
+
+// What one file contributes: its heading ids, their lines, its citations (a heading line is
+// not a citation) and its `unfiled:` ids.
+type Facts = {
+  heads: string[],
+  headLines: i32[],
+  cites: Cite[],
+  marks: string[],
+}
+
+function bomLen(b: u8[]): i32 {
+  if b.length >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF { return 3 }
+  return 0
+}
+
+// One linear pass over `b`; `file` names the citations.
+function scan(b: u8[], file: string): Facts {
+  const len = b.length
+  const f: Facts = { heads: [], headLines: [], cites: [], marks: [] }
+  let i = bomLen(b)
+  let line = 1
+  let head = headAt(b, i, len)
+  if head >= 0 {
+    f.heads.push(text(b, head, idEnd(b, head, len)))
+    f.headLines.push(line)
+  }
+  while i < len {
+    const c = b[i]
+    if c == 10 {
+      line = line + 1
+      i = i + 1
+      head = headAt(b, i, len)
+      if head >= 0 {
+        f.heads.push(text(b, head, idEnd(b, head, len)))
+        f.headLines.push(line)
+      }
+      continue
+    }
+    if c == 68 {
+      if head < 0 {
+        const e = citeEnd(b, i, len)
+        if e >= 0 {
+          f.cites.push({ id: text(b, i, e), file: file, line: line })
+          i = e
+          continue
+        }
+      }
+    } else if c == 117 {
+      const e = unfiledEnd(b, i, len)
+      if e >= 0 { f.marks.push(text(b, skipWs(b, i + 8, len), e)) }
+    }
+    i = i + 1
+  }
+  return f
+}
+
+function readBytes(rel: string): u8[] | IoError {
+  return readFile(root() + "/" + rel)
+}
+
+function mustRead(rel: string): u8[] {
+  const b = readBytes(rel)
+  if b is IoError { fail("could not read " + rel + ": " + b.msg) }
+  return b
+}
+
+function skipped(p: string): boolean {
+  for s in SKIP_PREFIX {
+    if startsWith(p, s) { return true }
+  }
+  return false
+}
+
+function walk(dir: string, out: string[], links: Set<string>) {
+  const names = listDir(root() + "/" + dir)
+  if names is IoError { fail("could not list " + dir + ": " + names.msg) }
+  for n in names {
+    const p = dir + "/" + n
+    if skipped(p) || links.has(p) { continue }
+    const k = pathKind(root() + "/" + p)
+    if k is IoError { continue }
+    if k == "dir" { walk(p, out, links) }
+    else if k == "file" && scanExt(n) { out.push(p) }
+  }
+}
+
+// Every file a citation may live in, as repo-relative paths. A symlink is neither walked nor
+// scanned, as Deno's `isFile` and `isDirectory` say; one `find` call names them, because `std:fs`
+// cannot tell a symlink from its target (`pathKind` follows links, D18683). Goes when std:fs gains
+// a kind query that does not follow them.
+function scanFiles(): string[] {
+  const out: string[] = []
+  for f in ROOT_FILES { out.push(f) }
+  const links: Set<string> = Set()
+  const args = ["find"]
+  for d in ROOT_DIRS { args.push(d) }
+  args.push("-type")
+  args.push("l")
+  const r = runIn(root(), args)
+  if r.code != 0 { fail("find -type l failed: rc \{r.code}") }
+  for l in split(decodeUtf8Lossy(r.stdout), "\n") {
+    if l != "" { links.add(l) }
+  }
+  for d in ROOT_DIRS { walk(d, out, links) }
+  return out
+}
+
+// The docs one inventory stands for: its `D*.md` rows, or the monolith it came from.
+function docsOf(dir: string): string[] {
+  const rows: string[] = []
+  const names = listDir(root() + "/" + dir)
+  if names is IoError { fail("could not list " + dir + ": " + names.msg) }
+  for n in names {
+    if rowName(n) && pathKind(root() + "/" + dir + "/" + n) == "file" {
+      rows.push(dir + "/" + n)
+    }
+  }
+  if rows.length > 0 { return rows }
+  const m = sourceMark(mustRead(dir + "/README.md"))
+  if m is string { return [m] }
+  fail(
+    dir
+      + ": holds no D*.md rows and "
+      + dir
+      + "/README.md carries no `<!-- inventory-split: source ... -->` line to fall back to",
+  )
+}
+
+function has(xs: string[], x: string): boolean {
+  for y in xs {
+    if y == x { return true }
+  }
+  return false
+}
+
+function less(a: string, b: string): boolean { return a < b }
+
+// ── the verdict ──────────────────────────────────────────────────────────────
+
+// The fault messages for `cites` against `headings`: an id with no heading, no `unfiled:`
+// marker in its citing file and no named exemption; a marker naming an id that exists; an
+// exemption naming an id that exists.
+function verdict(
+  headings: Set<string>,
+  cites: Cite[],
+  unfiled: Map<string, string[]>,
+  known: string[],
+  knownWhy: string[],
+): string[] {
+  const bad: string[] = []
+  const missing: Map<string, string[]> = Map()
+  const order: string[] = []
+  for c in cites {
+    if headings.has(c.id) || has(known, c.id) { continue }
+    if has(unfiled.get(c.file) ?? [], c.id) { continue }
+    const w = missing.get(c.id)
+    if w is string[] {
+      w.push("\{c.file}:\{c.line}")
+    } else {
+      missing.set(c.id, ["\{c.file}:\{c.line}"])
+      order.push(c.id)
+    }
+  }
+  for id in sorted(order, less) {
+    const where = missing.get(id) ?? []
+    const shown = where.slice(0, 8)
+    let tail = ""
+    if where.length > 8 { tail = ", +\{where.length - 8} more" }
+    bad.push(
+      "\{id} — CITED \{where.length}x, but NO ROW has this id\n"
+        + "      want: `### \{id} — …` in an inventory, or `docs/internals/inventory/\{id}.md`\n"
+        + "      got:  nothing. Cited at: "
+        + join(shown, ", ")
+        + tail,
+    )
+  }
+  // A marker naming an existing row is stale, and so is an exemption that started resolving.
+  for f in sorted(unfiled.keys(), less) {
+    for id in unfiled.get(f) ?? [] {
+      if headings.has(id) {
+        bad.push(
+          "\{f}  \{id} — `unfiled: \{id}` marker names a row that EXISTS\n"
+            + "      want: the marker removed now the row has landed\n      got:  still there",
+        )
+      }
+    }
+  }
+  let k = 0
+  while k < known.length {
+    if headings.has(known[k]) {
+      bad.push(
+        "\{known[k]} — listed in KNOWN_UNFILED (\"\{knownWhy[k]}\") but a row now EXISTS\n"
+          + "      want: the entry deleted from tests/vl-scripts/inventory_refs.test.vl\n"
+          + "      got:  still listed",
+      )
+    }
+    k = k + 1
+  }
+  return bad
+}
+
+it("every cited inventory row id has a row", () => {
+  const files = scanFiles()
+
+  // 1. The rows that exist, with a per-inventory duplicate check: the two number
+  // independently and the low ids exist in each.
+  const rows: Set<string> = Set()
+  const dupes: string[] = []
+  for dir in INVENTORIES {
+    const seen: Map<string, string> = Map()
+    for doc in docsOf(dir) {
+      const f = scan(mustRead(doc), doc)
+      let k = 0
+      while k < f.heads.length {
+        const id = f.heads[k]
+        const ln = f.headLines[k]
+        rows.add(id)
+        rows.add(bare(id))
+        const prior = seen.get(id)
+        if prior is string {
+          dupes.push(
+            "\{doc}:\{ln}  \{id} — DUPLICATE row id, already filed at \{prior}\n"
+              + "      want: one row per id within \{dir}\n      got:  \{id} twice",
+          )
+        }
+        seen.set(id, "\{doc}:\{ln}")
+        k = k + 1
+      }
+    }
+  }
+  if rows.length == 0 {
+    fail(
+      "no rows found under "
+        + join(INVENTORIES, ", ")
+        + " — the heading shape moved and this test would now fail every citation. "
+        + "want: > 0 rows, got: 0",
+    )
+  }
+
+  // 2 and 3. Every heading in the tree (a doc with its own D-namespace resolves), and every
+  // citation; a row's own heading line is not a citation to itself.
+  const headings: Set<string> = Set()
+  for r in rows.values() { headings.add(r) }
+  const cites: Cite[] = []
+  const unfiled: Map<string, string[]> = Map()
+  for p in files {
+    const b = readBytes(p)
+    if b is IoError { continue }
+    const f = scan(b, p)
+    if endsWith(p, ".md") {
+      for h in f.heads {
+        headings.add(h)
+        headings.add(bare(h))
+      }
+    }
+    for c in f.cites { cites.push(c) }
+    if f.marks.length > 0 { unfiled.set(p, f.marks) }
+  }
+
+  // 4. The verdict.
+  const bad: string[] = []
+  for d in dupes { bad.push(d) }
+  for v in verdict(headings, cites, unfiled, KNOWN_UNFILED_IDS, KNOWN_UNFILED_WHY) {
+    bad.push(v)
+  }
+  if bad.length > 0 {
+    fail(
+      "\{bad.length} inventory reference fault(s) over \{cites.length} citations in "
+        + "\{files.length} files:\n  "
+        + join(bad, "\n  ")
+        + "\n\nA row deleted by a conflict resolution is invisible to every other gate — that is "
+        + "what this test is for. If the id is planned but not yet filed, put an "
+        + "`unfiled: D<id>` marker in the citing file and remove it when the row lands.",
+    )
+  }
+})
+
+// ── controls (new in this port) ──────────────────────────────────────────────
+
+// Specimens spell `D` as `§`, so this file holds no citation of its own: the tree scan reads it.
+function sp(s: string): string { return replaceAll(s, "§", "D") }
+
+function scanText(s: string): Facts { return scan(sp(s).bytes(), "x") }
+
+function citedIn(s: string): string {
+  const ids: string[] = []
+  for c in scanText(s).cites { ids.push(c.id) }
+  return join(ids, ",")
+}
+
+// Each case is an input then its want; `run` maps an input to what the scanner read.
+function pins(name: string, cases: string[], run: (string) => string) {
+  let k = 0
+  while k + 1 < cases.length {
+    const got = run(cases[k])
+    if got != sp(cases[k + 1]) {
+      fail(
+        name
+          + " on `"
+          + cases[k]
+          + "`: want `"
+          + cases[k + 1]
+          + "`, got `"
+          + got
+          + "`",
+      )
+    }
+    k = k + 2
+  }
+}
+
+it("control: CITE takes D<digits> at word boundaries, any digit count", () => {
+  const got = citedIn(
+    "§1 §12345 (§42) x §7. §8, §9-N A§10 §1042x §1_ _§5 D D- 1§5 §99999999 §0",
+  )
+  const want = sp("§1,§12345,§42,§7,§8,§9,§99999999,§0")
+  if got != want { fail("CITE: want " + want + ", got " + got) }
+})
+
+it("control: HEAD takes ##..#### headings and keeps the suffix", () => {
+  pins(
+    "HEAD",
+    [
+      "## §12 — x",
+      "§12",
+      "### §1009-N rest",
+      "§1009-N",
+      "#### §5",
+      "§5",
+      "# §5",
+      "",
+      "##### §5",
+      "",
+      "##§5",
+      "",
+      "##\t§7 x",
+      "§7",
+      "## §661A",
+      "§661A",
+      "## §12_x",
+      "",
+      "## §12-",
+      "§12",
+      "## §12-_",
+      "§12",
+      "## §3-x_y",
+      "§3",
+      "## §3 \n## §4",
+      "§3,§4",
+      " ## §5",
+      "",
+      "## \n§5",
+      "",
+    ],
+    (s: string): string => join(scanText(s).heads, ","),
+  )
+})
+
+it("control: a heading line is not a citation, other lines are", () => {
+  const src = "## §12 — also §13\nsee §14\n"
+  const f = scanText(src)
+  if f.cites.length != 1 || f.cites[0].id != sp("§14") || f.cites[0].line != 2 {
+    fail("want only §14 at line 2, got " + citedIn(src))
+  }
+})
+
+it("control: UNFILED_MARK reads unfiled:\\s*D<digits>, across lines", () => {
+  pins(
+    "UNFILED",
+    [
+      "unfiled: §12",
+      "§12",
+      "unfiled:§12",
+      "§12",
+      "unfiled:\n  §13",
+      "§13",
+      "unfiled: §1 and unfiled: §2",
+      "§1,§2",
+      "unfiled: d12",
+      "",
+      "unfiled §12",
+      "",
+      "unfiled: X12",
+      "",
+      "unfiled: D",
+      "",
+      "unfiled: §12x",
+      "§12",
+    ],
+    (s: string): string => join(scanText(s).marks, ","),
+  )
+})
+
+it("control: bare strips a letter suffix after the hyphen only", () => {
+  if (
+    bare(sp("§1009-N")) != sp("§1009")
+    || bare(sp("§1009")) != sp("§1009")
+    || bare(sp("§661A")) != sp("§661A")
+  ) {
+    fail("bare: want §1009, §1009, §661A")
+  }
+})
+
+it("control: row names and scanned extensions", () => {
+  if (
+    !rowName(sp("§1.md"))
+    || !rowName(sp("§1234-N.md"))
+    || !rowName(sp("§1x.md"))
+  ) {
+    fail("rowName refused a row file")
+  }
+  if (
+    rowName("README.md")
+    || rowName("D.md")
+    || rowName(sp("DX1.md"))
+    || rowName(sp("§1.txt"))
+  ) {
+    fail("rowName accepted a non-row file")
+  }
+  if (
+    !scanExt("a.md")
+    || !scanExt("a.yml")
+    || !scanExt("x.rs")
+    || scanExt("a.json")
+  ) {
+    fail("scanExt: want .md/.yml/.rs scanned, .json not")
+  }
+  if scanExt("a.mdx") || scanExt("md") {
+    fail("scanExt: want an exact suffix match")
+  }
+})
+
+it("control: SOURCE_MARK finds the monolith named by the marker", () => {
+  const m = sourceMark(
+    "# x\n<!-- inventory-split:  source  docs/old.md  -->  \nmore".bytes(),
+  )
+  if m != "docs/old.md" {
+    fail("SOURCE_MARK: want docs/old.md, got \{m ?? "null"}")
+  }
+  const glued = sourceMark("<!--inventory-split:source a.md-->".bytes())
+  if glued != "a.md" { fail("SOURCE_MARK: want a.md, got \{glued ?? "null"}") }
+  if (
+    sourceMark("<!-- inventory-split: source a.md --> tail".bytes()) is string
+  ) {
+    fail("SOURCE_MARK: trailing text must refuse")
+  }
+  if sourceMark("  <!-- inventory-split: source a.md -->".bytes()) is string {
+    fail("SOURCE_MARK: a marker not at a line start must refuse")
+  }
+  if sourceMark("<!-- inventory-split: sources a.md -->".bytes()) is string {
+    fail("SOURCE_MARK: `sources` is not `source`")
+  }
+})
+
+it(
+  "control: the verdict refuses a missing id, honours a marker, flags a stale one",
+  () => {
+    const heads: Set<string> = Set()
+    heads.add(sp("§1"))
+    const none: Map<string, string[]> = Map()
+    const one: Cite[] = [{ id: sp("§99999"), file: "a.md", line: 3 }]
+    const miss = verdict(heads, one, none, [], [])
+    if (
+      miss.length != 1
+      || miss[0].indexOf(sp("§99999")) < 0
+      || miss[0].indexOf("a.md:3") < 0
+    ) {
+      fail("want one fault naming §99999 at a.md:3, got " + join(miss, "|"))
+    }
+    const marked: Map<string, string[]> = Map()
+    marked.set("a.md", [sp("§99999")])
+    if verdict(heads, one, marked, [], []).length != 0 {
+      fail("an `unfiled:` marker in the citing file must excuse the citation")
+    }
+    const elsewhere: Cite[] = [{ id: sp("§99999"), file: "b.md", line: 1 }]
+    if verdict(heads, elsewhere, marked, [], []).length != 1 {
+      fail("a marker in another file must not excuse the citation")
+    }
+    const stale: Map<string, string[]> = Map()
+    stale.set("a.md", [sp("§1")])
+    const s = verdict(heads, [], stale, [sp("§1")], ["why"])
+    if (
+      s.length != 2
+      || s[0].indexOf("marker names a row") < 0
+      || s[1].indexOf("KNOWN_UNFILED") < 0
+    ) {
+      fail("want a stale marker and a stale exemption, got " + join(s, "|"))
+    }
+  },
+)

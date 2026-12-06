@@ -1,0 +1,681 @@
+// Narrowing-demand census: sites where code works around a value it may know is non-null.
+// Kind: census
+// Siblings: scripts/sentinel-census.vl finds table reads at an index that may be `-1`; this groups `??` defaults, `as!` and null guards by the narrowing fact that would remove them.
+// Run by hand: before a ruling on non-null assertion or narrowing, as docs/internals/narrow-demand-2026-12.md was.
+//     vl run scripts/narrow-demand.vl -- [PATH...] [--tsv FILE]
+// PATH defaults to the code roots (*.vl, and the ```vl blocks of docs/ *.md), lexed with the
+// compiler's lexer. Sites: `?? <literal>`, `x as! T` over a non-numeric T, `if x == null { <fail> }`,
+// and a `const t = <operand>` the next line tests. Each is grouped by the fact earlier in its
+// function that would make it unnecessary (a `has`, a store, a `.length` test, a null test) or by
+// how its default is used; `--tsv` writes one row per site for hand classification.
+
+import { IoError, listDir, pathKind, readTextFile, writeTextFile } from "std:fs"
+import { programArgs } from "std:args"
+import { Utf8Error } from "std:utf8"
+import {
+  endsWith,
+  join,
+  padEnd,
+  padStart,
+  replaceAll,
+  startsWith,
+  toLowerAscii,
+} from "std:str"
+import { tokenize } from "../compiler/lexer"
+import { die, splitLines, stripWs } from "./lib/common"
+import { sortStrings } from "./lib/corpus"
+import { pathJoin } from "./lib/census-read"
+
+const USAGE = "usage: vl run scripts/narrow-demand.vl -- [PATH...] [--tsv FILE]"
+const ROOTS = [
+  "compiler", "std", "scripts", "tests", "lsp", "bench", "docs/spec",
+  "docs/guide",
+]
+const SKIP_DIRS = [
+  ".git", "node_modules", "dist", "build", "target", ".cache", ".deno",
+]
+const NUMERIC = [
+  "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "v128",
+]
+const FAIL_NAMES = [
+  "fail", "die", "abort", "trap", "panic", "unreachable", "bug", "exit",
+]
+
+// One file's tokens; NEWLINE tokens are dropped and `line` kept.
+let kinds: string[] = []
+let texts: string[] = []
+let lines: i32[] = []
+// The top-level unit (a function, or 0 for module code) each token belongs to.
+let unitOf: i32[] = []
+let srcLines: string[] = []
+let curPath = ""
+let curPop = ""
+
+const counts: Map<string, i32> = Map()
+const pops: Map<string, boolean> = Map()
+const groupsSeen: Map<string, boolean> = Map()
+const rows: string[] = []
+
+function isSkipped(n: string): boolean {
+  for s in SKIP_DIRS {
+    if n == s { return true }
+  }
+  return false
+}
+
+function collect(path: string, out: string[]) {
+  const k = pathKind(path)
+  if k is IoError {
+    die("narrow-demand: cannot stat \{path} (\{k.msg})", 2); return
+  }
+  if k == "file" { out.push(path); return }
+  const names = listDir(path)
+  if names is IoError {
+    die("narrow-demand: cannot list \{path} (\{names.msg})", 2); return
+  }
+  for n in sortStrings(names) {
+    const p = pathJoin(path, n)
+    const pk = pathKind(p)
+    if pk is IoError { continue }
+    if pk == "dir" {
+      if !isSkipped(n) { collect(p, out) }
+    } else if (
+      endsWith(n, ".vl")
+      || (endsWith(n, ".md") && startsWith(p, "docs/"))
+    ) {
+      out.push(p)
+    }
+  }
+}
+
+// The population a path is counted in: the hand-written code roots, or a corpus.
+function popOf(p: string): string {
+  if startsWith(p, "scripts/silent-sweep/") { return "corpus:census" }
+  if startsWith(p, "scripts/capability-probes/") { return "corpus:probes" }
+  if startsWith(p, "tests/cases/") { return "corpus:cases" }
+  if startsWith(p, "docs/") { return "docs" }
+  const slash = indexOfStr(p, "/")
+  if slash < 0 { return "other" }
+  return p.slice(0, slash)
+}
+
+function indexOfStr(s: string, needle: string): i32 {
+  let i = 0
+  while i + needle.length <= s.length {
+    if s.slice(i, i + needle.length) == needle { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+// Only the ```vl blocks of a markdown file, other lines blanked so line numbers hold.
+function mdCode(src: string): string {
+  const out: string[] = []
+  let inVl = false
+  for l in splitLines(src) {
+    const t = stripWs(l)
+    if inVl {
+      if startsWith(t, "```") {
+        inVl = false; out.push("")
+      } else {
+        out.push(l)
+      }
+    } else {
+      inVl = t == "```vl"
+      out.push("")
+    }
+  }
+  return join(out, "\n")
+}
+
+function load(src: string) {
+  kinds = []
+  texts = []
+  lines = []
+  unitOf = []
+  srcLines = splitLines(src)
+  const toks = tokenize(src).tokens
+  let depth = 0
+  let unit = 0
+  let nUnits = 0
+  let inFn = false
+  let pendingFn = false
+  for t in toks {
+    const k = "\{t.kind}"
+    if k == "NEWLINE" || k == "EOF" { continue }
+    if k == "FUNCTION" && depth == 0 { pendingFn = true }
+    if k == "LBRACE" || k == "LPAREN" || k == "LBRACK" {
+      if k == "LBRACE" && pendingFn && depth == 0 {
+        nUnits = nUnits + 1
+        unit = nUnits
+        inFn = true
+        pendingFn = false
+      }
+      depth = depth + 1
+    }
+    kinds.push(k)
+    texts.push(t.text)
+    lines.push(t.line)
+    unitOf.push(if inFn { unit } else { 0 })
+    if k == "RBRACE" || k == "RPAREN" || k == "RBRACK" {
+      depth = depth - 1
+      if depth == 0 && k == "RBRACE" && inFn { inFn = false; unit = 0 }
+    }
+  }
+}
+
+function toksRange(a: i32, e: i32): string[] {
+  const out: string[] = []
+  let i = a
+  while i < e { out.push(texts[i]); i = i + 1 }
+  return out
+}
+
+function cat(a: string[], b: string[]): string[] {
+  const out: string[] = []
+  for x in a { out.push(x) }
+  for x in b { out.push(x) }
+  return out
+}
+
+// The index of the bracket that opens the one closing at `j`, or -1.
+function openOf(j: i32): i32 {
+  let d = 0
+  let i = j
+  while i >= 0 {
+    const k = kinds[i]
+    if k == "RPAREN" || k == "RBRACK" || k == "RBRACE" { d = d + 1 }
+    if k == "LPAREN" || k == "LBRACK" || k == "LBRACE" {
+      d = d - 1
+      if d == 0 { return i }
+    }
+    i = i - 1
+  }
+  return -1
+}
+
+function closeOf(j: i32): i32 {
+  let d = 0
+  let i = j
+  while i < kinds.length {
+    const k = kinds[i]
+    if k == "LPAREN" || k == "LBRACK" || k == "LBRACE" { d = d + 1 }
+    if k == "RPAREN" || k == "RBRACK" || k == "RBRACE" {
+      d = d - 1
+      if d == 0 { return i }
+    }
+    i = i + 1
+  }
+  return kinds.length - 1
+}
+
+function isAtom(k: string): boolean {
+  return k == "IDENT"
+    || k == "NUMBER"
+    || k == "STRING"
+    || k == "NULL"
+    || k == "TRUE"
+    || k == "FALSE"
+    || k == "CHAR"
+}
+
+// The first token of the postfix operand that ends just before `e`.
+function operandStart(e: i32): i32 {
+  let j = e - 1
+  while j >= 0 {
+    const k = kinds[j]
+    let s = j
+    if k == "RPAREN" || k == "RBRACK" {
+      s = openOf(j)
+      if s < 0 { return e }
+      if (
+        s > 0
+        && (kinds[s - 1] == "IDENT"
+          || kinds[s - 1] == "RPAREN"
+          || kinds[s - 1] == "RBRACK")
+      ) {
+        if lines[s - 1] == lines[s] { j = s - 1; continue }
+      }
+      if s > 0 && kinds[s - 1] == "QUESTION_DOT" { j = s - 2; continue }
+      return s
+    }
+    if !isAtom(k) { return j + 1 }
+    if s > 0 && (kinds[s - 1] == "DOT" || kinds[s - 1] == "QUESTION_DOT") {
+      j = s - 2; continue
+    }
+    return s
+  }
+  return 0
+}
+
+// The shape of operand [a, e): NAME, FIELD, INDEX, POP, GET, CALL or OTHER.
+type Shape = { kind: string, recvA: i32, recvE: i32, keyA: i32, keyE: i32 }
+
+function shapeOf(a: i32, e: i32): Shape {
+  const last = kinds[e - 1]
+  if e - a == 1 && last == "IDENT" {
+    return { kind: "NAME", recvA: a, recvE: e, keyA: a, keyE: a }
+  }
+  if last == "RPAREN" {
+    const o = openOf(e - 1)
+    if o <= a { return { kind: "OTHER", recvA: a, recvE: e, keyA: a, keyE: a } }
+    if o - 2 >= a && kinds[o - 2] == "DOT" && texts[o - 1] == "pop" {
+      return { kind: "POP", recvA: a, recvE: o - 2, keyA: o, keyE: o }
+    }
+    if o - 2 >= a && kinds[o - 2] == "DOT" && texts[o - 1] == "get" {
+      return { kind: "GET", recvA: a, recvE: o - 2, keyA: o + 1, keyE: e - 1 }
+    }
+    return { kind: "CALL", recvA: a, recvE: e, keyA: a, keyE: a }
+  }
+  if last == "RBRACK" {
+    const o = openOf(e - 1)
+    if o <= a { return { kind: "OTHER", recvA: a, recvE: e, keyA: a, keyE: a } }
+    return { kind: "INDEX", recvA: a, recvE: o, keyA: o + 1, keyE: e - 1 }
+  }
+  let i = a
+  while i < e {
+    if kinds[i] != "IDENT" && kinds[i] != "DOT" {
+      return { kind: "OTHER", recvA: a, recvE: e, keyA: a, keyE: a }
+    }
+    i = i + 1
+  }
+  return { kind: "FIELD", recvA: a, recvE: e, keyA: a, keyE: a }
+}
+
+// Whether token texts `pat` occur contiguously in `at`'s unit, within [lo, hi).
+function seqIn(at: i32, lo: i32, hi: i32, pat: string[]): boolean {
+  if pat.length == 0 { return false }
+  const u = unitOf[at]
+  let i = lo
+  while i + pat.length <= hi {
+    if unitOf[i] == u && texts[i] == pat[0] {
+      let ok = true
+      let j = 1
+      while j < pat.length {
+        if texts[i + j] != pat[j] { ok = false; break }
+        j = j + 1
+      }
+      if ok { return true }
+    }
+    i = i + 1
+  }
+  return false
+}
+
+function unitLo(at: i32): i32 {
+  const u = unitOf[at]
+  if u == 0 { return 0 }
+  let i = at
+  while i > 0 && unitOf[i - 1] == u { i = i - 1 }
+  return i
+}
+
+function unitHi(at: i32): i32 {
+  const u = unitOf[at]
+  if u == 0 { return kinds.length }
+  let i = at
+  while i < kinds.length && unitOf[i] == u { i = i + 1 }
+  return i
+}
+
+function isRel(t: string): boolean {
+  return t == "<"
+    || t == "<="
+    || t == ">"
+    || t == ">="
+    || t == "=="
+    || t == "!="
+}
+
+function isLitStart(i: i32): boolean {
+  if i >= kinds.length { return false }
+  const k = kinds[i]
+  if (
+    k == "NUMBER"
+    || k == "STRING"
+    || k == "FALSE"
+    || k == "TRUE"
+    || k == "NULL"
+  ) {
+    return true
+  }
+  if k == "MINUS" && i + 1 < kinds.length && kinds[i + 1] == "NUMBER" {
+    return true
+  }
+  if k == "LBRACK" && i + 1 < kinds.length && kinds[i + 1] == "RBRACK" {
+    return true
+  }
+  return false
+}
+
+// The binding `const v = <operand at a>`, or "".
+function boundName(a: i32): string {
+  let i = a - 1
+  if i < 1 || texts[i] != "=" { return "" }
+  i = i - 1
+  while i >= 0 && lines[i] == lines[a] {
+    if (kinds[i] == "CONST" || kinds[i] == "LET") && kinds[i + 1] == "IDENT" {
+      return texts[i + 1]
+    }
+    i = i - 1
+  }
+  return ""
+}
+
+// Whether binding `v` is compared against a literal in [from, hi).
+function sentinelTested(v: string, from: i32, hi: i32): boolean {
+  let i = from
+  while i < hi {
+    if texts[i] == v && kinds[i] == "IDENT" {
+      if i + 2 < hi && isRel(texts[i + 1]) && isLitStart(i + 2) { return true }
+      if i >= 2 && isRel(texts[i - 1]) && isLitStart(i - 2) { return true }
+      if (
+        i + 3 < hi
+        && texts[i + 1] == "."
+        && texts[i + 2] == "length"
+        && isRel(texts[i + 3])
+      ) {
+        return true
+      }
+    }
+    i = i + 1
+  }
+  return false
+}
+
+function lineText(l: i32): string {
+  if l < 1 || l > srcLines.length { return "" }
+  let s = stripWs(srcLines[l - 1])
+  // A tab would break the TSV's one row per site.
+  let out = replaceAll(s, "\t", " ")
+  if out.length > 160 { out = out.slice(0, 160) + "…" }
+  return out
+}
+
+function note(site: string, group: string, at: i32) {
+  pops[curPop] = true
+  groupsSeen[site + "\t" + group] = true
+  const key = curPop + "\t" + site + "\t" + group
+  counts[key] = (counts[key] ?? 0) + 1
+  rows.push(
+    "\{curPop}\t\{curPath}:\{lines[at]}\t\{site}\t\{group}\t\{lineText(lines[at])}",
+  )
+}
+
+// Groups a read of a nullable operand [a, e) by the fact before it in its unit.
+function groupRead(a: i32, e: i32, endAt: i32): string {
+  const sh = shapeOf(a, e)
+  const lo = unitLo(a)
+  const hi = unitHi(a)
+  const recv = toksRange(sh.recvA, sh.recvE)
+  const key = toksRange(sh.keyA, sh.keyE)
+  const whole = toksRange(a, e)
+  if sh.kind == "POP" {
+    if (
+      seqIn(a, lo, a, cat(recv, [".", "length", ">", "0"]))
+      || seqIn(a, lo, a, cat(recv, [".", "length", "!=", "0"]))
+      || seqIn(a, lo, a, cat(recv, [".", "length", ">=", "1"]))
+      || seqIn(a, lo, a, cat(["0", "<"], cat(recv, [".", "length"])))
+    ) {
+      return "pop/after-length-test"
+    }
+  }
+  if sh.kind == "INDEX" || sh.kind == "GET" {
+    const idx = cat(recv, cat(["["], cat(key, ["]"])))
+    if seqIn(a, lo, a, cat(recv, cat([".", "has", "("], cat(key, [")"])))) {
+      return "map/after-has"
+    }
+    if (
+      seqIn(a, lo, a, cat(idx, ["="]))
+      || seqIn(a, lo, a, cat(recv, cat([".", "set", "("], key)))
+    ) {
+      // `m[k] = (m[k] ?? 0) + 1` defaults a miss on purpose.
+      if (
+        seqIn(a, if a - 12 < lo { lo } else { a - 12 }, a, cat(idx, ["="]))
+        && lines[a] == lines[a - 1]
+      ) {
+        return "default/accumulate"
+      }
+      return "map/after-set"
+    }
+    if (
+      seqIn(a, lo, a, cat(idx, ["!=", "null"]))
+      || seqIn(a, lo, a, cat(idx, ["==", "null"]))
+    ) {
+      return "map/after-test"
+    }
+    if key.length == 1 && seqIn(a, lo, a, cat(["for", key[0], "in"], recv)) {
+      return "map/key-from-iteration"
+    }
+  }
+  if sh.kind == "NAME" || sh.kind == "FIELD" {
+    if (
+      seqIn(a, lo, a, cat(whole, ["!=", "null"]))
+      || seqIn(a, lo, a, cat(whole, ["==", "null"]))
+      || seqIn(a, lo, a, cat(whole, ["is"]))
+    ) {
+      return "place/after-test"
+    }
+  }
+  // How the default is used decides whether it is a sentinel or an assumed-present value.
+  const v = boundName(a)
+  if v != "" && sentinelTested(v, endAt, hi) {
+    return "default/sentinel-tested"
+  }
+  if endAt < kinds.length && isRel(texts[endAt]) {
+    return "default/sentinel-tested"
+  }
+  if (
+    endAt + 1 < kinds.length
+    && kinds[endAt] == "RPAREN"
+    && isRel(texts[endAt + 1])
+  ) {
+    return "default/sentinel-tested"
+  }
+  if (
+    (sh.kind == "INDEX" || sh.kind == "GET")
+    && seqIn(a, endAt, hi, cat(recv, cat(["["], cat(key, ["]", "="]))))
+  ) {
+    return "default/then-stored"
+  }
+  if (
+    lines[a] == lines[a - 1]
+    && a >= 2
+    && (texts[a - 1] == "=" || texts[a - 2] == "=")
+  ) {
+    if seqIn(a, if a - 12 < lo { lo } else { a - 12 }, a, cat(whole, ["="])) {
+      return "default/accumulate"
+    }
+  }
+  return "unproven/" + sh.kind.toLowerAscii()
+}
+
+function scanCoalesce(i: i32) {
+  if !isLitStart(i + 1) { return }
+  const a = operandStart(i)
+  if a >= i { return }
+  let endAt = i + 2
+  if kinds[i + 1] == "MINUS" || kinds[i + 1] == "LBRACK" { endAt = i + 3 }
+  const k = kinds[i + 1]
+  if k == "NULL" { return }
+  let cls = "num"
+  if k == "STRING" { cls = "str" }
+  if k == "TRUE" || k == "FALSE" { cls = "bool" }
+  if k == "LBRACK" { cls = "[]" }
+  note("?? " + cls, groupRead(a, i, endAt), i)
+}
+
+function scanAssert(i: i32) {
+  // `as` `!` T: a numeric T is a conversion, not a presence assertion.
+  if i + 2 >= kinds.length || kinds[i + 1] != "BANG" { return }
+  const t = texts[i + 2]
+  for n in NUMERIC {
+    if t == n { return }
+  }
+  const a = operandStart(i)
+  if a >= i { return }
+  note("as!", groupRead(a, i, i + 3), i)
+}
+
+function isFailTok(i: i32): boolean {
+  if kinds[i] != "IDENT" { return false }
+  const t = texts[i]
+  for n in FAIL_NAMES {
+    if t == n { return true }
+  }
+  return endsWith(t, "Fail") || endsWith(t, "Refused") || endsWith(t, "Bug")
+}
+
+// `if X == null { ... }` whose block reaches a failure: a guard its author expects not to fire.
+function scanGuard(i: i32) {
+  let j = i + 1
+  while j < kinds.length && kinds[j] != "LBRACE" {
+    if kinds[j] == "LPAREN" || kinds[j] == "LBRACK" { j = closeOf(j) }
+    j = j + 1
+  }
+  if j >= kinds.length { return }
+  // Only a plain `X == null` condition, so the guard is about X alone.
+  if j < 4 || texts[j - 1] != "null" || texts[j - 2] != "==" { return }
+  const a = operandStart(j - 2)
+  if a != i + 1 { return }
+  const close = closeOf(j)
+  let k = j + 1
+  let fails = false
+  while k < close {
+    if isFailTok(k) { fails = true; break }
+    k = k + 1
+  }
+  if !fails { return }
+  const sh = shapeOf(a, j - 2)
+  let origin = sh.kind
+  if sh.kind == "NAME" {
+    // A name bound from an operand on an earlier line: classify by what it was bound from.
+    const lo = unitLo(i)
+    let b = i - 1
+    origin = "NAME"
+    while b > lo {
+      if (
+        kinds[b] == "IDENT"
+        && texts[b] == texts[a]
+        && kinds[b - 1] == "CONST"
+        && texts[b + 1] == "="
+      ) {
+        let eol = b + 2
+        while eol + 1 < kinds.length && lines[eol + 1] == lines[b + 2] {
+          eol = eol + 1
+        }
+        const oa = operandStart(eol + 1)
+        origin = if oa == b + 2 { "bound-" + shapeOf(oa, eol + 1).kind } else { "bound-OTHER" }
+        break
+      }
+      b = b - 1
+    }
+  }
+  note("fail-guard", "guard/" + origin.toLowerAscii(), i)
+}
+
+// `const t = <operand>` whose next line tests t: a temporary that carries a narrowing.
+function scanTemp(i: i32) {
+  if kinds[i + 1] != "IDENT" || i + 3 >= kinds.length || texts[i + 2] != "=" {
+    return
+  }
+  const l = lines[i]
+  let eol = i + 3
+  while eol + 1 < kinds.length && lines[eol + 1] == l { eol = eol + 1 }
+  if operandStart(eol + 1) != i + 3 { return }
+  const n = eol + 1
+  if n + 3 >= kinds.length || kinds[n] != "IF" || texts[n + 1] != texts[i + 1] {
+    return
+  }
+  const op = texts[n + 2]
+  if !((op == "==" || op == "!=") && texts[n + 3] == "null") && op != "is" {
+    return
+  }
+  const sh = shapeOf(i + 3, eol + 1)
+  if sh.kind == "NAME" { return }
+  note("temp", "temp/" + sh.kind.toLowerAscii(), i)
+}
+
+function scanFile() {
+  let i = 0
+  while i < kinds.length {
+    const k = kinds[i]
+    if k == "QUESTION_QUESTION" { scanCoalesce(i) }
+    if k == "IDENT" && texts[i] == "as" { scanAssert(i) }
+    if k == "IF" { scanGuard(i) }
+    if k == "CONST" { scanTemp(i) }
+    i = i + 1
+  }
+}
+
+function main() {
+  const got = programArgs()
+  if got is Utf8Error {
+    die("narrow-demand: arguments are not UTF-8", 2); return
+  }
+  const paths: string[] = []
+  let tsv = ""
+  let i = 0
+  while i < got.length {
+    const a = got[i]
+    if a == "--tsv" && i + 1 < got.length {
+      tsv = got[i + 1]
+      i = i + 1
+    } else if a == "-h" || a == "--help" {
+      print(USAGE)
+      return
+    } else if a.length > 1 && a[0] == '-' {
+      die("narrow-demand: unknown flag \{a}\n\{USAGE}", 2)
+    } else {
+      paths.push(a)
+    }
+    i = i + 1
+  }
+  if paths.length == 0 {
+    for r in ROOTS { paths.push(r) }
+  }
+  const files: string[] = []
+  for p in paths { collect(p, files) }
+  for p in files {
+    if p == "scripts/narrow-demand.vl" { continue }
+    const src = readTextFile(p)
+    if src is IoError {
+      die("narrow-demand: cannot read \{p} (\{src.msg})", 2); return
+    }
+    curPath = p
+    curPop = popOf(p)
+    load(if endsWith(p, ".md") { mdCode(src) } else { src })
+    scanFile()
+  }
+  const ps = sortStrings(pops.keys())
+  print("narrow-demand: \{files.length} files, \{rows.length} sites")
+  print(
+    padEnd("site", 17, " ")
+      + padEnd("group", 30, " ")
+      + join(ps.map((p: string): string => padStart(p, 15, " ")), "")
+      + padStart("total", 8, " "),
+  )
+  for g in sortStrings(groupsSeen.keys()) {
+    const tab = indexOfStr(g, "\t")
+    let line = padEnd(g.slice(0, tab), 17, " ")
+      + padEnd(g.slice(tab + 1, g.length), 30, " ")
+    let tot = 0
+    for p in ps {
+      const n = counts[p + "\t" + g] ?? 0
+      tot = tot + n
+      line = line + padStart("\{n}", 15, " ")
+    }
+    print(line + padStart("\{tot}", 8, " "))
+  }
+  if tsv != "" {
+    const r = writeTextFile(
+      tsv,
+      "population\tsite_at\tsite\tgroup\tline\n"
+        + join(rows, "\n")
+        + "\n",
+    )
+    if r is IoError { die("narrow-demand: cannot write \{tsv} (\{r.msg})", 2) }
+  }
+}
+
+main()

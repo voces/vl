@@ -58,12 +58,8 @@ vl_ratchet_hold_test.ts 15.1
 vl_compile_cache_test.ts 13.6
 vl_std_fs_write_test.ts 12.8
 selfhost_native_release_multivalue_test.ts 12.6
-vl_test_runner_test.ts 11.9
 vl_plumb_shape_port_test.ts 10
-vl_inventory_rows_test.ts 9.5
 vl_std_math_grade_test.ts 9
-vl_fmt_test.ts 8.6
-vl_check_codegen_test.ts 6.9
 vl_check_fix_test.ts 6.6
 vl_memarg_offset_test.ts 6.3
 vl_census_readers_test.ts 6
@@ -102,7 +98,6 @@ vl_seed_provenance_test.ts 2.1
 vl_std_float_text_test.ts 2.1
 vl_check_dir_test.ts 2
 vl_dup_census_test.ts 2
-vl_inventory_refs_test.ts 2
 vl_match_br_table_test.ts 2
 vl_no_conflict_markers_test.ts 2
 vl_seed_memo_test.ts 2

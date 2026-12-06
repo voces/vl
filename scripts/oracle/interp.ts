@@ -1279,8 +1279,8 @@ export class Interp {
   }
 
   // T3.4: whether the value fits the type. `memo` breaks cycles through recursive types.
-  // `exact` is the `is` test: a record's field set must be the type's (OPEN-QUESTIONS Q2, today's
-  // behaviour and its recommendation (b)); a delivery allows extra fields (T4.6).
+  // `exact` is the `is` test. A record with more fields than the type fits it there too (T3.4, the
+  // owner's OPEN-QUESTIONS Q2 (a)), as a delivery does (T4.6).
   fits(v: Val, t: Ty, env: Env, memo = new Set<unknown>(), exact = false): boolean {
     // A container's walk costs fuel, so a long chain re-checked at each delivery ends in the
     // step budget rather than hanging the run.
@@ -1354,10 +1354,10 @@ export class Interp {
         if (bt && (this.resolve(bt.t, bt.env) === t || this.canonTy(bt.t, bt.env) === this.canonTy(t, env))) return true;
         if ([...memo].some((m) => (m as unknown[])[0] === v && (m as unknown[])[1] === t)) return true;
         memo.add([v, t]);
-        // T4.6: extra fields are allowed (width subtyping); a nullable field may be absent (T4.4).
-        if (exact && [...v.f.keys()].some((k) => !t.fields.some((f) => f.name === k))) return false;
-        // An `is` asks the exact field set: completion fills an absent nullable field only at a
-        // record literal's delivery to a type naming it, never in a test (field-completion-coercion).
+        // T4.6, T3.4: extra fields are allowed (width subtyping); a nullable field may be absent (T4.4).
+        // Completion fills an absent nullable field only at a record literal's delivery to a type
+        // naming it, never in a test (field-completion-coercion): a test reads an absent field as
+        // filled only on a record that names no field the type lacks.
         const had = exact ? declaredFields.get(v) : undefined;
         // A held record keeps its own numbers, which a delivery converts at each read (`held`).
         const fitsField = (x: Val, ft: Ty): boolean => {
@@ -1365,7 +1365,7 @@ export class Interp {
           if (exact || !held.has(v) || !(typeof x === "number" || typeof x === "bigint" || x instanceof Flt)) return false;
           try { return this.fits(this.convert(x, ft, env), ft, env, memo, exact); } catch { return false; }
         };
-        return t.fields.every((f) => v.f.has(f.name) ? fitsField(v.f.get(f.name)!, f.ty) : (f.opt || ((!had || had.has(f.name)) && this.fits(null, f.ty, env, memo, exact))));
+        return t.fields.every((f) => v.f.has(f.name) ? fitsField(v.f.get(f.name)!, f.ty) : (f.opt || ((had ? had.has(f.name) : !exact || [...v.f.keys()].every((k) => t.fields.some((g) => g.name === k))) && this.fits(null, f.ty, env, memo, exact))));
       }
       case "fn": {
         if (v instanceof Bi) return true;
@@ -1904,6 +1904,38 @@ export class Interp {
     }
     return v instanceof Lit ? litDefault(v) : v;
   }
+  // T3.1: of the list arms `arms` whose element every value of `vs` fits, the one whose element
+  // each has, else the nearest (a lossless widening before a further one, an integer before a
+  // float), a nested list by its elements; null when none fits or the values are not numbers.
+  listArmFor(arms: Extract<Ty, { k: "list" }>[], vs: Val[], env: Env): Extract<Ty, { k: "list" }> | null {
+    const nm = (t: Ty): Ty => { try { return this.resolve(t, env); } catch { return t; } };
+    const kindOf = (v: Val): string | null => v instanceof Lit ? (v.i !== null ? "int" : "float") : numKind(v);
+    const widens = (a: string, b: string) => (a === "i32" && (b === "i64" || b === "f64")) || (a === "f32" && b === "f64");
+    const isInt = (k: string) => k === "i32" || k === "i64";
+    const fitsEl = (v: Val, t: Ty, exact: boolean): boolean => {
+      const r = nm(t);
+      if (Array.isArray(v)) return r.k === "list" && v.every((x) => fitsEl(x, r.el, exact));
+      const k = kindOf(v);
+      if (!k || r.k !== "name") return false;
+      if (k === "int") return !exact && (isInt(r.name) || r.name === "f64" || r.name === "f32");
+      if (k === "float") return !exact && (r.name === "f64" || r.name === "f32");
+      return k === r.name || (!exact && widens(k, r.name));
+    };
+    const nearer = (a: Ty, b: Ty): boolean => {
+      const ra = nm(a), rb = nm(b);
+      if (ra.k === "list" && rb.k === "list") return nearer(ra.el, rb.el);
+      if (ra.k !== "name" || rb.k !== "name" || ra.name === rb.name) return false;
+      if (widens(ra.name, rb.name)) return true;
+      if (widens(rb.name, ra.name)) return false;
+      return isInt(ra.name) && (rb.name === "f64" || rb.name === "f32");
+    };
+    if (vs.length === 0 || vs.some((v) => !Array.isArray(v) && !kindOf(v))) return null;
+    const own = arms.filter((a) => vs.every((v) => fitsEl(v, a.el, true)));
+    if (own.length) return own[0];
+    const fits = arms.filter((a) => vs.every((v) => fitsEl(v, a.el, false)));
+    return fits.find((a) => !fits.some((b) => b !== a && nearer(b.el, a.el))) ?? null;
+  }
+
   convert(v: Val, t: Ty, env: Env, depth = 0): Val {
     if (depth > 40) return v;
     if (v instanceof Rec && t.k === "name" && !brandOf.has(v) && this.nominalTy(t, env)) brandOf.set(v, t.name);
@@ -2180,7 +2212,7 @@ export class Interp {
       // A std name the table does not hold is read off the module's own source: its meaning is
       // its body, run by the same rules as the program's.
       const m = this.stdModule(s.from);
-      if (m) mergeOperators(m, env);
+      if (m) mergeGetters(m, env);
       // A name may be a type and a function at once (`Rng`): the import binds each it is.
       if (!m || !(m.fns.has(n.name) || m.vars.has(n.name) || m.types.has(n.name))) throw new Unsupported(`import ${n.name} from ${s.from}`);
       if (m.fns.has(n.name)) env.fns.set(n.as, [...(env.fns.get(n.as) ?? []), ...m.fns.get(n.name)!]);
@@ -2210,7 +2242,7 @@ export class Interp {
       this.execBlock(prog, m);
       this.fileMods.set(path, m);
     }
-    mergeOperators(m, env);
+    mergeGetters(m, env);
     for (const n of s.names) {
       if (!(m.fns.has(n.name) || m.vars.has(n.name) || m.types.has(n.name))) throw new Unsupported(`import ${n.name} from ${s.from}`);
       if (m.fns.has(n.name)) env.fns.set(n.as, [...(env.fns.get(n.as) ?? []), ...m.fns.get(n.name)!]);
@@ -2838,6 +2870,18 @@ export class Interp {
     throw new Unsupported("overload resolution");
   }
 
+  // E17.1: an operator use finds its declaration as a method call does (M5.4): the ones in scope
+  // when one takes the receiver, else the ones the module declaring its named type declares.
+  opFnsFor(op: string, v: Val, env: Env): Fn[] | null {
+    const fs = env.lookupFns(op);
+    const takes = (f: Fn) => {
+      const t = f.decl.params[0]?.ty;
+      return !t || f.decl.tparams.length > 0 || this.fits(v, t, f.env);
+    };
+    if (fs && fs.some(takes)) return fs;
+    return this.typeHomeFns(v, op);
+  }
+
   // ── expressions ──
   eval(e: Expr, env: Env, exp: Ty | null): Val {
     this.tick();
@@ -2897,6 +2941,9 @@ export class Interp {
             out.push(el ? this.convert(v, el, env) : v);
           }
         }
+        // T3.1: at a union with several list arms, the literal lands in the one its elements select.
+        const arm = !el && la.length > 1 ? this.listArmFor(la as Extract<Ty, { k: "list" }>[], out, env) : null;
+        if (arm) for (let i = 0; i < out.length; i++) out[i] = this.convert(out[i], arm.el, env);
         // E15.2: no context, the elements join; a constant takes the join's numeric type.
         const lv = this.settleLits(out, e.items.some((x) => x.k === "spread"));
         if (e.items.length === 0 && Array.isArray(lv)) siteOf.set(lv, e);
@@ -2982,7 +3029,7 @@ export class Interp {
         // A record carrying a `"[]"` field is indexed by calling it.
         if (o instanceof Rec && o.f.get("[]") instanceof Fn) return this.callValue(o.f.get("[]")!, [{ name: null, e: e.i }], env, 0);
         // A list, string or map index never consults a declared `"[]"` (D5590).
-        const opFns = builtinIndexable(o) ? null : env.lookupFns("[]");
+        const opFns = builtinIndexable(o) ? null : this.opFnsFor("[]", o, env);
         if (opFns) return this.callFn(this.pickOverload(opFns, o, env, e.e), [{ name: null, v: o, e: null }, { name: null, v: null, e: e.i }], env, 0);
         if (o instanceof VMap) {
           const k = this.eval(e.i, env, null);
@@ -3497,7 +3544,7 @@ export class Interp {
     // A record carrying an operator field (`{ "+": (o: f32) => … }`) applies it to the right operand.
     if (l instanceof Rec && l.f.get(op) instanceof Fn) return this.callFn(l.f.get(op) as Fn, [{ name: null, v: null, e: e.r }], env, 0);
     // An operator function (`function "+"(self: V, other: V)`) applies to its own types.
-    const opFns = env.lookupFns(op);
+    const opFns = this.opFnsFor(op, l, env);
     if (opFns && !(l instanceof Lit) && numKind(l) === null && typeof l !== "string" && typeof l !== "boolean" && l !== null) {
       const f = this.pickOverload(opFns, l, env);
       return this.callFn(f, [{ name: null, v: l, e: null }, { name: null, v: r, e: null }], env, 0);
@@ -3734,7 +3781,7 @@ export class Interp {
     return k ? { k: "list", el: { k: "name", name: k, args: [] } } : null;
   }
   // Binds each of `ps` that `pat` names at the matching position of `t` (lists, maps, records).
-  unifyTy(pat: Ty, t: Ty, ps: string[], m: Map<string, Ty>, env: Env, depth = 0) {
+  unifyTy(pat: Ty, t: Ty, ps: string[], m: Map<string, Ty>, env: Env, depth = 0): void {
     if (depth > 8) return;
     if (pat.k === "name" && !pat.args.length && ps.includes(pat.name)) { if (!m.has(pat.name)) m.set(pat.name, t); return; }
     let r: Ty;
@@ -3881,7 +3928,7 @@ export class Interp {
     if (t.k === "index") {
       const o = this.eval(t.e, env, null);
       if (o instanceof Rec && o.f.get("[]=") instanceof Fn) { this.apply(o.f.get("[]=")!, [this.eval(t.i, env, null), v]); return; }
-      const opFns = builtinIndexable(o) ? null : env.lookupFns("[]=");
+      const opFns = builtinIndexable(o) ? null : this.opFnsFor("[]=", o, env);
       if (opFns) { this.callFn(this.pickOverload(opFns, o, env, t.e), [{ name: null, v: o, e: null }, { name: null, v: null, e: t.i }, { name: null, v, e: null }], env, 0); return; }
       if (o instanceof VMap) {
         const k = this.eval(t.i, env, null);
@@ -4616,13 +4663,15 @@ export class Interp {
 
 // Operators and getters are not imported by name: they merge program-wide and dispatch on the
 // receiver's type, so a module's join its importer's.
-function mergeOperators(m: Env, env: Env) {
+// A module's getters reach its importer by name; its operators do not (E17.1, `opFnsFor`).
+function mergeGetters(m: Env, env: Env) {
   for (const [k, fs] of m.fns) {
-    if (/^[A-Za-z_]\w*$/.test(k)) continue;
+    if (/^[A-Za-z_]\w*$/.test(k) || OPERATOR_NAMES.has(k)) continue;
     const have = env.fns.get(k) ?? [];
     env.fns.set(k, [...have, ...fs.filter((f) => !have.includes(f))]);
   }
 }
+const OPERATOR_NAMES = new Set(["[]", "[]=", "+", "-", "*", "/", "%", "^", "<", "<=", ">", ">="]);
 
 // A parameter type spelled out in its module's scope, by module (see `argTy` in `callFn`).
 const closedArg = new WeakMap<Ty, Map<Env, Ty | null>>();

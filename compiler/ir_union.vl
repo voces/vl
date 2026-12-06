@@ -5,12 +5,14 @@
 import { recHeapOf, repPrim } from "./ir"
 import {
   RBox,
+  RList,
   RNullable,
   RRecord,
   boxAtomKindOfMemberTy,
   boxTagOfTy,
   nullBoxTag,
   repNodeAt,
+  repNodeOfTy,
   repTyOf,
   scalarTagOfKind,
 } from "./emit_rep"
@@ -19,6 +21,7 @@ import {
   HoleBox,
   boxAtomRetagKind,
   deepestArmOfRow,
+  listWrapHeapOfKind,
   misarmedBoxFail,
   ruledArmOfRow,
   unionArmRowsOfTy,
@@ -35,7 +38,7 @@ import {
   variantHeap,
   variantRowOf,
 } from "./emit_state"
-import { recArmDeliveredTy, recArmOf } from "./check_union_arm"
+import { recArmDeliveredTy, recArmMembers, recArmOf } from "./check_union_arm"
 import { unwrapParen } from "./emit_base"
 import {
   TyLit,
@@ -44,6 +47,7 @@ import {
   litBaseTy,
   tyAmong,
   tyAt,
+  tyIsRecord,
   tySame,
 } from "./check_types"
 import { recAdLanding, widenMemberPairs } from "./check_ty_relate"
@@ -53,6 +57,8 @@ import {
   structIdxMatchesVariantIdx,
 } from "./emit_obj_lit_fits"
 import { unRowOfTyKey } from "./emit_union_tykey_text"
+import { elabIsBundleTy } from "./emit_elab"
+import { i32ListEq } from "./listutil"
 
 // The arm of `uTy` a record of rep `r` at static type `st` is boxed under as itself: its own
 // heap's, its type's, its built row's (`builtRow`, -1 unless built here), else the union's rule.
@@ -229,6 +235,66 @@ function sameFieldNames(a: i32, b: i32): boolean {
   return true
 }
 
+// `unionRetagOf` of a box of `st` delivered at `dst`, decided at the destination `bank` the checker
+// stamped (`boxRecordTyAt`): -4 where the stamp is missing, or decides another retag or ruled arm
+// than `dst`. A source of `dst`'s own type and a union of bundle records the elaboration mints need
+// none; a stamp the checker types as no box (a row's field typed by an arm) leaves `dst` deciding.
+export function unionBankRetagOf(
+  st: i32,
+  bank: i32,
+  dst: i32,
+  fromTags: i32[],
+  toTags: i32[],
+): i32 {
+  if bank == dst { return unionRetagOf(st, dst, fromTags, toTags) }
+  if bank < 0 || !tyHeldAsBox(bank) {
+    if bank < 0 && !tySame(st, dst) && !unionOfBundles(dst) { return -4 }
+    return unionRetagOf(st, dst, fromTags, toTags)
+  }
+  const r = unionRetagOf(st, bank, fromTags, toTags)
+  const f: i32[] = []
+  const t: i32[] = []
+  if (
+    unionRetagOf(st, dst, f, t) != r
+    || !i32ListEq(f, fromTags)
+    || !i32ListEq(t, toTags)
+    || !recArmsAgree(st, bank, dst)
+  ) {
+    return -4
+  }
+  return r
+}
+
+// Whether unions `a` and `b` assign each record arm of `st` (or `st` itself, a record) the same
+// ruled arm (`recArmOf`): the arm the layout reads, which tag pairs alone can leave unwritten.
+function recArmsAgree(st: i32, a: i32, b: i32): boolean {
+  const ms: i32[] = []
+  recArmMembers(st, ms)
+  if ms.length == 0 && tyIsRecord(st) { ms.push(st) }
+  for m in ms {
+    const x = recArmOf(m, a)
+    const y = recArmOf(m, b)
+    if x != y && (x < 0 || y < 0 || !tySame(x, y)) { return false }
+  }
+  return true
+}
+
+// Whether type `t` is held as a union box: a box, or a boxed nullable.
+function tyHeldAsBox(t: i32): boolean {
+  const n = repNodeAt(repNodeOfTy(t))
+  return n is RBox || n is RNullable && n.rnDisc == 4
+}
+
+// Whether union `u`'s members are all bundle records (`elabIsBundleTy`).
+function unionOfBundles(u: i32): boolean {
+  const ms: i32[] = []
+  if !unionTyMemberTys(u, ms) || ms.length == 0 { return false }
+  for m in ms {
+    if !elabIsBundleTy(m) { return false }
+  }
+  return true
+}
+
 // The box retag a value of union type `src` owes delivered at union type `dst`, as tag pairs onto
 // `fromTags` and `toTags`: each scalar member `dst` holds only widened or narrowed, each map member
 // it holds only as another map, and each record arm it holds only under the rule's wider arm.
@@ -354,21 +420,22 @@ function retagPairPush(f: i32, t: i32, fromTags: i32[], toTags: i32[]) {
 export type UnionArm = { uaTag: i32, uaSelf: boolean, uaPayloadRep: i32 }
 
 // The arm member rep `memberRep` of box rep `boxRep` is held under, from the layout's own tag
-// facts (`boxTagOfTy`, `scalarTagOfKind`); null for a member not held as a scalar, string or
-// `null` payload; a record, list, map or closure arm is not answered yet.
+// facts (`boxTagOfTy`, `scalarTagOfKind`); null for a member not held as a scalar, string,
+// `null` or a list whose box kind has a wrapper; a record, map or closure arm is not answered yet.
 export function unionArmOf(boxRep: i32, memberRep: i32): UnionArm | null {
   if !(repNodeAt(boxRep) is RBox || repNodeAt(boxRep) is RNullable) {
     return null
   }
   const p = repPrim(memberRep)
-  if p == null { return null }
+  if p == null && !(repNodeAt(memberRep) is RList) { return null }
   if p == "null" {
     const n: UnionArm = { uaTag: nullBoxTag(), uaSelf: false, uaPayloadRep: -1 }
     return n
   }
   if p == "u8" || p == "v128" { return null }
   const k = boxTagOfTy(repTyOf(memberRep))
-  if k < 0 || k > 5 { return null }
+  // A scalar, or a list whose box kind has a wrapper (`listWrapHeapOfKind`); none other yet.
+  if k < 0 || k > 5 && listWrapHeapOfKind(k) < 0 { return null }
   const a: UnionArm = {
     uaTag: scalarTagOfKind(k),
     uaSelf: false,

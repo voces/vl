@@ -27,6 +27,11 @@ A change to a rule here is reviewed against the languages in
 [REFERENCE-LANGUAGES.md](REFERENCE-LANGUAGES.md) by the `spec-reviewer` agent
 (`.claude/agents/spec-reviewer.md`).
 
+## Design principles
+
+* **One spelling.** The language spells each thing one way. A second spelling is chosen, and
+  its rule says so, like `Map<K, V>` beside `{[K]: V}` ([types.md §T7.1](types.md#t7-1)).
+
 ## Conventions
 
 **Normative words.** *Must*, *is*, and *is refused* state the rule. A program that breaks a
@@ -37,6 +42,12 @@ rule is refused by `vl check` with an error, unless the rule says it traps at ru
 start of the check error. A runnable example is in `vl fmt`'s form, except one fenced
 ` ```vl layout `: its line breaks, spacing or comments are what it shows, so the formatter would
 erase its point. Its `// prints` claims still run.
+
+Every `vl` code fence in `docs/spec/`, `docs/guide/`, `README.md` and `docs/README.md` is graded, not only
+the ones that say what they print: a fence with no claim must `vl check` clean (and `// warns:` alone
+is graded too). A real fragment, an elided `{ … }` body or syntax the language does not have, takes the
+fence info `vl sketch` and is exempt; the number of sketches may not rise over the change's base. A
+free-variable fragment is written as a complete program instead.
 
 ```vl
 const x = 0x10 + 1
@@ -84,5 +95,8 @@ reference left unlinked.
 3. The compiler's observed behaviour.
 
 Behaviour that contradicts a rule is a defect, and is filed as an inventory row.
+A defect whose right behaviour a plain reading of an existing rule already decides cites that rule
+and adds no text to it; a rule is written for the class, not grown a clause or example per defect.
+Why (owner, 2026-12-06): a rule that collects every case found stops being readable as the rule.
 Behaviour that no rule or document covers is described as it is, and is marked as an
 open question if it matters.

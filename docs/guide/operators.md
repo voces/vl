@@ -5,7 +5,7 @@ run against the shipped compiler; where an answer is surprising the reason is st
 than left to be re-derived. The precedence ladder is the parser's own
 (`compiler/parser.vl` §`binPrec`), looser to tighter:
 
-```
+```text
 ??  ||   <   &&   <   |   <   ^   <   &   <   ==  !=   <   <  <=  >  >=   <   <<  >>  >>>   <   +  -   <   *  /  %
 ```
 
@@ -15,7 +15,7 @@ loosest of all and is right-associative. `as` / `as?` / `as!` / `as%` bind tight
 tighter still, as in Rust, so `-x as T` is `(-x) as T` and `-x as T + y` is `((-x) as T) + y`;
 postfix operators (`.f`, `[i]`, calls, `x++`) bind tightest. Continuing the ladder above:
 
-```
+```text
 …   <   *  /  %   <   as  as?  as!  as%   <   -x  !x  ~x  ++x  --x   <   x.f  x[i]  x(…)  x++
 ```
 
@@ -54,11 +54,11 @@ every numeric-adjacent language VL has looked to. Verified:
 
 ```vl
 function addI32(a: i32, b: i32): i32 { return a + b }
-print(addI32(2147483647, 1))    // -2147483648  — INT32_MAX + 1 wraps to INT32_MIN
-print(addI32(-2147483648, -1))  // 2147483647   — wraps the other way
+print(addI32(2147483647, 1)) // -2147483648  — INT32_MAX + 1 wraps to INT32_MIN
+print(addI32(-2147483648, -1)) // 2147483647   — wraps the other way
 
 const a: i64 = 9223372036854775807
-print(a + 1)                    // -9223372036854775808 — i64 wraps the same way
+print(a + 1) // -9223372036854775808 — i64 wraps the same way
 ```
 
 Nothing here checks for it: `2147483647 + 1` does not trap, does not become `i64`, and does
@@ -75,7 +75,7 @@ fit back in the source width, `i32.MIN / -1` and `i64.MIN / -1`:
 
 ```vl
 function divI32(a: i32, b: i32): i32 { return a / b }
-divI32(-2147483648, -1)   // wasm trap: integer overflow — 2147483648 does not fit in i32
+divI32(-2147483648, -1) // wasm trap: integer overflow — 2147483648 does not fit in i32
 ```
 
 This is `i32.div_s`/`i64.div_s`'s own trap; wasm has no wrapping division instruction, so a
@@ -90,10 +90,10 @@ for a negative `x`: the one input with no positive counterpart comes back unchan
 
 ```vl
 const n: i32 = -5
-print(abs(n) / 2)           // 2 — an i32, so `/` is integer division
+print(abs(n) / 2) // 2 — an i32, so `/` is integer division
 const m: i32 = -2147483648
-print(abs(m))               // -2147483648 — INT32_MIN wraps, as `0 - m` does
-print(abs(-2.5))            // 2.5
+print(abs(m)) // -2147483648 — INT32_MIN wraps, as `0 - m` does
+print(abs(-2.5)) // 2.5
 ```
 
 ### `%` is the truncated remainder — the same one Rust, JavaScript and C compute
@@ -101,10 +101,10 @@ print(abs(-2.5))            // 2.5
 `a % b` has the value of `a - b * trunc(a / b)` and **takes the sign of the DIVIDEND**:
 
 ```vl
-print(7 % 2)          // 1
-print(-7 % 2)         // -1     — the dividend's sign, not the divisor's
-print(7.5 % 2.0)      // 1.5
-print(-7.5 % 2.0)     // -1.5
+print(7 % 2) // 1
+print(-7 % 2) // -1     — the dividend's sign, not the divisor's
+print(7.5 % 2.0) // 1.5
+print(-7.5 % 2.0) // -1.5
 ```
 
 It is **not** the mathematical modulus. If you want a non-negative answer for a negative
@@ -127,11 +127,11 @@ would take, so one `const` can be an `f32` in one place and an `i64` in another:
 
 ```vl
 const h = 0.5
-function lerp(a: f32): f32 { return a * h + 7.0 }   // h is the f32 0.5 here
+function lerp(a: f32): f32 { return a * h + 7.0 } // h is the f32 0.5 here
 const K = 7
 function take64(x: i64): i64 { return x }
-print(take64(K) * 1000000000)                 // 7000000000 — K is an i64 7 here
-print(K * 1000000000)                         // 7000000000 — a tree of constants is computed exactly
+print(take64(K) * 1000000000) // 7000000000 — K is an i64 7 here
+print(K * 1000000000) // 7000000000 — a tree of constants is computed exactly
 ```
 
 A read the literal does not fit is the literal's own error there (`const B = 3000000000` read as
@@ -144,13 +144,16 @@ literal's kind — an integer becomes at most an `i64`, a float `f32` or `f64` �
 literal's type when nothing typed reaches it:
 
 ```vl
-let s = 0
-for x in xs { s += x }     // xs: i64[] → s is an i64
-let n = 0
-n = 5                      // only literals: n stays an i32
-let b = 7
-takeF64(b)                 // an f64 destination widens b there; b stays an i32
-print(b / 2)               // 3 — integer division
+function takeF64(x: f64) {}
+function demo(xs: i64[]) {
+  let s = 0
+  for x in xs { s += x } // xs: i64[] → s is an i64
+  let n = 0
+  n = 5 // only literals: n stays an i32
+  let b = 7
+  takeF64(b) // an f64 destination widens b there; b stays an i32
+  print(b / 2) // 3 — integer division
+}
 ```
 
 What it is stored into is any typed place: a parameter, a binding, a return, a field or element
@@ -167,8 +170,8 @@ operation runs in `f32` (this is deliberate: `x * 0.5` in `f32` code stays `f32`
 
 ```vl
 const a: f32[] = [0.1]
-print(a[0] + 1e-3)          // 0.10100000351667404 — the sum is f32
-print(a[0] as f64 + 1e-3)   // 0.10100000149011612 — what JS/TS computes
+print(a[0] + 1e-3) // 0.10100000351667404 — the sum is f32
+print(a[0] as f64 + 1e-3) // 0.10100000149011612 — what JS/TS computes
 ```
 
 To store as `f32` and compute as `f64`, write `grid[k] as f64` at each read, or keep the grid an
@@ -208,11 +211,11 @@ operand's own width, and has a compound form `>>>=`.
 
 ```vl
 const h = -123456789
-print(h >> 13)              // -15071      the sign is copied in
-print(h >>> 13)             // 509217      zeros are shifted in
-print((h >> 13) & 0x7ffff)  // 509217      the same bits, written by hand
+print(h >> 13) // -15071      the sign is copied in
+print(h >>> 13) // 509217      zeros are shifted in
+print((h >> 13) & 0x7ffff) // 509217      the same bits, written by hand
 const big: i64 = -1
-print(big >>> 60)           // 15
+print(big >>> 60) // 15
 ```
 
 Masking an arithmetic shift down to its low `32 - k` bits (`64 - k` for an `i64`) is
@@ -244,12 +247,12 @@ itself or a read inside the receiver (`g[1][0] += 5` calls `g`'s `"[]"` once).
 
 ```vl
 let flags = 0
-flags |= 4          // 4
-flags ^= 5          // 1
+flags |= 4 // 4
+flags ^= 5 // 1
 let h: i64 = 1
-h <<= 40            // 1099511627776 — an i32 count shifting an i64
+h <<= 40 // 1099511627776 — an i32 count shifting an i64
 const xs = [8, 16]
-xs[flags] >>>= 1    // xs[1] is 8
+xs[flags] >>>= 1 // xs[1] is 8
 ```
 
 There is no `&&=`, `||=` or `??=`.
@@ -269,9 +272,9 @@ fourth, `as%`, cannot fail at all and has its own section below:
 
 ```vl
 function toI32(d: f64): i32 | null { return d as? i32 }
-print(toI32(3.9))                  // null — 3.9 is not an integer
-print(toI32(3.0))                  // 3
-print(toI32(5000000000.0))         // null — out of i32's range
+print(toI32(3.9)) // null — 3.9 is not an integer
+print(toI32(3.0)) // 3
+print(toI32(5000000000.0)) // null — out of i32's range
 ```
 
 A cast of a constant that can never succeed is refused when the program is checked:
@@ -291,9 +294,11 @@ is no `u8` local, parameter, return or field). Every numeric source can fail it,
 included, because 300 is a perfectly good `i32` and not a byte:
 
 ```vl
-const bytes: u8[] = []
-bytes.push(v as! u8)               // traps unless v is already in 0..255
-const b = v as? u8                 // `i32 | null`
+function demo(v: i32) {
+  const bytes: u8[] = []
+  bytes.push(v as! u8) // a trap unless v is already in 0..255
+  const b = v as? u8 // `i32 | null`
+}
 ```
 
 Storing into a `u8[]` **without** the cast still keeps the low byte and never complains
@@ -308,8 +313,10 @@ field, a list element, a push, a map value); the error names the cast to write. 
 usual use:
 
 ```vl
-let n = 0
-for ok in results { n = n + ok as i32 }
+function demo(results: boolean[]) {
+  let n = 0
+  for ok in results { n = n + ok as i32 }
+}
 ```
 
 The reverse has no cast — write the comparison you mean (`n != 0`). `as%` refuses a `boolean`,
@@ -332,10 +339,13 @@ no trap, nothing to propagate. It is how a bit pattern is written down.
 | `i32 as% i32`, `i64 as% i64` | identity |
 
 ```vl
-print(0xb81a1aaa as% i32)          // -1206248790 — a hex literal is typed i64, this is its i32 bits
-print(300 as% u8)                  // 44
-print(-1 as% u8)                   // 255 — the constant -1 (prefix `-` binds tighter than `as`)
-bytes.push((v >>> 24) as% u8)      // the top byte of any word, sign bit included
+function demo(v: i32) {
+  const bytes: u8[] = []
+  print(0xb81a1aaa as% i32) // -1206248790 — a hex literal is typed i64, this is its i32 bits
+  print(300 as% u8) // 44
+  print(-1 as% u8) // 255 — the constant -1 (prefix `-` binds tighter than `as`)
+  bytes.push((v >>> 24) as% u8) // the top byte of any word, sign bit included
+}
 ```
 
 Integers only: a float on either side is a compile error naming `as!` and `as?`, which are the
@@ -355,11 +365,11 @@ continues the previous one. Both spellings of a break are therefore available, a
 what the one-line form means:
 
 ```vl
-const ok = a == 1 ||
-  b == 2                   // the operator at the end of the line
+const a = 1
+const b = 2
+const ok = a == 1 || b == 2 // the operator at the end of the line
 
-const ok2 = a == 1
-  || b == 2                // the operator at the start of the next line
+const ok2 = a == 1 || b == 2 // the operator at the start of the next line
 ```
 
 Everything in the precedence ladder above continues a line — `|| && ?? == != < <= > >= + * / %`,
@@ -373,12 +383,14 @@ from the line above; `-x`, with the minus touching its operand, is a statement o
 because `-x` is a legal statement and a block's last statement is its value:
 
 ```vl
-const w = a * 3.0
-  - b * 3.5                // one expression: a * 3.0 - b * 3.5
+const a = 1.0
+const b = 2.0
+const w = a * 3.0 - b * 3.5 // one expression: a * 3.0 - b * 3.5
 
-function f(): i32 {
+function work() {}
+function f(x: i32): i32 {
   work()
-  return -x                       // the block's value is `-x`; NOT `work() - x`
+  return -x // the block's value is `-x`; NOT `work() - x`
 }
 ```
 
@@ -391,11 +403,13 @@ newline could end, so `-` continues there with or without the space.
 line, one operand per line, and always with a space after the operator:
 
 ```vl
-const label = prefix
-  + ": "
-  + describe(value)
+const prefix = "n"
+const value = 1
+function describe(v: i32): string { return "d" }
+const label = prefix + ": " + describe(value)
 
-const span = end
-  - start
-  + padding
+const end = 10
+const start = 2
+const padding = 1
+const span = end - start + padding
 ```
