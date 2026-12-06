@@ -791,6 +791,7 @@ print(p == q) // prints true
 A hidden pair that E3.1 would refuse makes the records unequal:
 
 ```vl
+// diverges: D18739
 type P = { x: i32 }
 type A = { x: i32, z: i32 }
 type B = { x: i32, z: f32 }
