@@ -44,6 +44,7 @@ const TABLE: Record<string, string> = {
   repOfTy: "a type's rep descriptor, the destination's declared valtype",
   repNodeOfTy: "a type's rep tree node",
   repNodeAt: "a rep's tree node",
+  repPackedRow: "a storage width's packed row, read off its rep node",
   nodeIsBoxShaped: "whether a rep's tree node is the union box",
   holeBoxLeads: "whether a box plan arm's head is a tag written ahead of its value",
   repTyOf: "a rep's type",

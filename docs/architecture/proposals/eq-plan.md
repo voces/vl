@@ -29,11 +29,15 @@ operand is written before the other is held.
 
 - **Producer:** `compiler/ir_eq.vl:eqRepClaimed`, a pure recursion on the two operands' `RepNode`s
   (two lists whose element pair is numbers at one kind or a lossless widening, strings, or lists
-  whose own pair is claimed), and `compiler/ir_eq.vl:helpEqRepFn`, one `$eq` per interned rep pair,
+  whose own pair is claimed; a packed width (`u8` to `i16`) is a number read as its `i32`,
+  [types.md §T1.3](../../spec/types.md#t1-3)), and `compiler/ir_eq.vl:helpEqRepFn`, one `$eq` per interned rep pair,
   reserved before its body.
 - **Readers:** `compiler/ir_lower_ref.vl:lowerValEqWrite` lowers `RValEq`;
   `compiler/ir_helper.vl:irEqRepFnCode` writes each `$eq` body by recursion on the element reps.
 - Legacy's list storage compares reach the same `$eq` through `compiler/ir_eq.vl:eqRepOfStorage`.
+- A packed list's wrapper and backing are its packed row's (`compiler/ir_eq.vl:eqRepSlot`, from
+  `compiler/emit_rep.vl:repPackedRow`), and the element's raw `array.get` extends by the backing
+  it names (`compiler/emit_bytes.vl:fbArrayGet`).
 
 ## Union operands (target)
 
@@ -89,10 +93,6 @@ case is one `$eq` per interned rep pair over the two held operands.
   each payload read inside its pair's tag test.
 - The compare's operand boxes are interned for every `==`/`!=` operand of a value union or
   numeric nullable type (`compiler/emit_collect.vl:collectU`), not only for two map reads.
-- A packed list (`u8[]` to `i16[]`) is claimed as a list of `i32`s
-  ([types.md §T1.3](../../spec/types.md#t1-3)): its wrapper and backing are its packed row's
-  (`compiler/ir_eq.vl:eqRepSlot`), and the element's raw `array.get` extends by the backing it
-  names (`compiler/emit_bytes.vl:fbArrayGet`).
 - Not yet claimed, so still on the legacy routes below: record, map and closure members; `v128`
   lists; lists of records or atoms, and of nullable lists; a list of lists beside a list of
   scalars (mixed depth); a niche-nullable record.
@@ -123,7 +123,8 @@ case is one `$eq` per interned rep pair over the two held operands.
   an internal fault (`unionValEq`).
 - `compiler/check_ty_relate.vl:eqRefusals` and `compiler/ir_eq.vl:eqRepUnionClaimed` decide union
   compares separately until `eqPlan` is the one walk: the claim declines a number pair that cannot
-  meet, which the checker already refuses.
+  meet, which the checker already refuses, and the checker refuses list pairs across storages
+  that `eqRepClaimed` claims, such as a packed list beside another number list.
 - `compiler/check_ty_relate.vl:eqCmpKindOfArrayElem` still gates list equality on capability, so
   a list of nullable lists is refused: step 5.
 
