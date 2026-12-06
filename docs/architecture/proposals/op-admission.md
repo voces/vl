@@ -114,9 +114,9 @@ Partial. Co-producers the mechanism has not yet absorbed, each with the step tha
   `x?.y`; the `$oc` staging of a method off a chained receiver (`checkOptCallNode`); and
   `optStepLower`. Removed when a chain is lowered once from its `?.` head and N2.6 reads `x?.y`
   as the place `x.y` off the head's binding. Until then a step off a hole lowered at the template
-  reads the chain's joined value at the instance (D18801), a first-link `?.` off a hole is read
+  reads the chain's joined value at the instance, a first-link `?.` off a hole is read
   through the hole demand rather than lowered, a chain off a receiver only ever `null` at an
-  instance is refused past its first link (D18799), and `optStepLower` refuses at an instance's
+  instance is refused past its first link, and `optStepLower` refuses at an instance's
   re-check rather than rewrite the shared body.
 - `x!` admits by `checkNonNullAssert`'s own `null`-only test: removed when it joins `SOp` as
   `"nonnull"` over `tyProvesNonNull`.
