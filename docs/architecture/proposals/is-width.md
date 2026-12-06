@@ -2,7 +2,8 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `is-width`
 
-**Status:** planned
+**Status:** building. Step 1, the producer and the checker readers, is built; step 2 moves the
+emitter readers off same-field-name peers onto the set.
 
 **Invariant.** `x is A` over records answers from one set per pattern `A`, keyed by runtime tag:
 every module variant assignable to `A` (width included), plus each whose fields only meet `A`'s
@@ -16,9 +17,9 @@ An `is`, an `as`, a narrowing and a `match` that disagree about which arms are `
 
 ## Interface
 
-- **Producer:** `isArmSet(A)`, a tag set cached per pattern:
-  `compiler/check_relate_core.vl:tyTestMemberFit`'s record rung rebuilt on assignability. The
-  static per-operand answer is a reader of it, the set read at each of the operand's statically
+- **Producer:** `isArmSet(A)`, read as its membership `compiler/check_relate_core.vl:isArmSetFit(A, m)`
+  (covered, by a field test, or out), `tyTestMemberFit`'s record rung, cached per (pattern, arm)
+  pair in `tyTestMemberFit`'s memo, never per operand. The static per-operand answer is a reader of it, the set read at each of the operand's statically
   known arms. A lone record operand is a one-arm union. The stored
   arm it is read against comes from `compiler/check_union_arm.vl:recArmOf`, the delivered-at arm
   choice, which is unchanged.
@@ -39,10 +40,9 @@ An `is`, an `as`, a narrowing and a `match` that disagree about which arms are `
 
 ## How it would be built
 
-Today two functions hold the exact-field rule, and every reader above reaches it through them:
-`compiler/check_relate_core.vl:recContainedIn` requires the same field names, and
-`compiler/check_relate_core.vl:recArmFitKind` gates on the field signature both ways. Changing the
-`is` answer alone therefore moves no program. The change rebuilds `tyTestMemberFit`'s record rung
+Two functions held the exact-field rule, and every reader above reached it through them: one
+required the same field names, the other gated on the field signature both ways. Changing the
+`is` answer alone therefore moved no program. The change rebuilds `tyTestMemberFit`'s record rung
 on assignability as `isArmSet`, deletes those two gates, and makes `tyTestMemberFit` and
 `isTestMemberAnswer` both views of the set, so neither keeps a record branch of its own and no
 third producer appears. Each reader then asks the set. The delivered-at arm choice still decides
@@ -51,6 +51,10 @@ membership in the set.
 
 The contained-arm hint changes meaning. Where every arm of the operand is in the set, `is A` is
 always true and the hint says so. Where only some are, it names the arms the test admits.
+
+A test whose members are each in or out of the set (`compiler/check_fit_rules.vl:tyTestMeet`)
+tests the members in it, in the then arm and the else arm alike, so the else of `is A` over
+`A | B` holds neither arm.
 
 **A downward test** (static record `A`, tested against a wider `B`) is statically never on a lone
 record operand. `is` reads the box's tag, never the heap row; where the stored arm is statically

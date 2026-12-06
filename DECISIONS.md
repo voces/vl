@@ -15093,8 +15093,6 @@ Why (the recommendation the owner took): every value that enters `A | B` then an
 one test, so the fall-through is sound. Under (b), exact field sets, a `C = { x, z }` delivered to
 `A` fits no arm and the fall-through reads a field the value lacks.
 
-Not built: today `is` answers by the arm a value entered at (D18523).
-
 ## The intrinsic surface (coordinator rulings, 2026-12-05; one owner direction)
 
 **Ruled by the coordinator 2026-12-05**, not the owner, except where marked. The reasoning is the
