@@ -105,11 +105,13 @@ const v = f() // refused: `f(…)` returns no value (`void`), so it cannot initi
 <a id="t1-5"></a>**T1.5** `never` has no values. It may be written only as a result: a function's or an
 `extern function`'s declared return type, or the result of a function type
 (`(string) => never`). A `never` function must end every path in another never-returning call,
-such as `__trap__(msg)`, or in a `while true` that no `break` leaves. A call to one ends the path it is on, so a branch that calls it does not
+such as `panic(msg)` ([statements.md §S8.2](statements.md#s8-2)), or in a `while true` that no `break` leaves. A call to one ends the path it is on, so a branch that calls it does not
 contribute to the type of an `if` or `match`.
 
 ```vl
-function fail(msg: string): never { __trap__(msg) }
+import { panic } from "std:panic"
+
+function fail(msg: string): never { panic(msg) }
 function f(c: boolean): i32 { return if c { 1 } else { fail("no") } }
 print(f(true)) // prints 1
 ```
@@ -198,9 +200,9 @@ print(big) // prints 3000000000
 print(9223372036854775808) // refused: integer literal … overflows i64
 ```
 
-> Why: An unannotated literal has its base type, not its literal type, so a literal type comes
-> only from an annotation such as `let x: 0 | 1`, or from `typeof` of an exact constant
-> ([T11.2](#t11-2)).
+> Why: An unannotated numeric literal has its base type, not its literal type, so a numeric
+> literal type comes only from an annotation such as `let x: 0 | 1`, or from `typeof` of an exact
+> constant ([T11.2](#t11-2)). A string literal is the other way round ([T2.7](#t2-7)).
 
 <a id="t2-2"></a>**T2.2** A literal with a fraction or an exponent is `f64` with no context. It is admitted
 in an `f32` context when `f32` holds the nearest representable value. An integer literal is
@@ -351,6 +353,70 @@ print(e) // prints 1.5
 const a: i64 = 5
 const b: f64 = a // refused: `b`: expected f64, got i64 — the conversion is lossy
 ```
+
+<a id="t2-7"></a>**T2.7** **[planned]** Inference never widens a string literal to `string`. A string
+literal keeps its literal type at every inferred position: an unannotated binding, an
+unannotated return, the arms of a join ([T3.6](#t3-6), [expressions.md §E13.2](expressions.md#e13-2)), and the
+elements of a list or record literal. A destination or a delivery decides: an annotation, a
+typed parameter, field or element, or a store into a typed place. An unannotated binding
+initialised by a string literal is typed as [statements.md §S2.2](statements.md#s2-2)'s given-type bindings are: the
+narrowest type every write fits and every delivery accepts, so `let s = "a"; s = "b"` is
+`"a" | "b"`. A literal type, though not a container of one, is delivered to `string` wherever
+one is asked for ([T3.2](#t3-2)); a list or record literal returned unannotated keeps its literal
+element and field types, so delivering it to `string[]` or to a written `{ kind: string }` is
+refused ([T6.2](#t6-2), [T4.5](#t4-5)) unless the return says `: string[]` or the record's type. Writing
+`: string` keeps a binding or a signature at `string`. So [T3.7](#t3-7)'s refusal of a compare with
+a literal the type cannot hold reaches every inferred string literal, not only a `const`. A
+string literal type has `string`'s representation: inferring one creates no instance or layout of
+its own. The door is one-way: widening again would refuse `const r: "m" | "n" = k()` below.
+
+```vl
+// diverges: D18711
+function k() { return "m" }
+const r: "m" | "n" = k()
+print(r) // prints m
+```
+
+```vl
+// diverges: D18711
+function mode() { return "debug" }
+if mode() == "relaese" { print(1) } // refused: cannot compare "debug" with "relaese"
+```
+
+```vl
+function mode(): string { return "debug" }
+if mode() == "release" { print(1) } else { print(2) } // prints 2
+```
+
+> Why: A literal widened to `string` accepts any string, so a typo that the literal type would
+> refuse goes through; a program's hard-coded strings lose little by keeping their literal types,
+> since a literal (not inside a container) is delivered to `string` wherever one is asked for, and a signature that must
+> stay `string` says so with `: string`. TypeScript and Flow widen at a `let`, a single-literal
+> return and inside containers; VL keeps the literal and lets the destination decide.
+
+> Status: a `const` bound to a string literal keeps it, and a `let` adopts its first delivery and
+> widens on a store. A binding of a join (`??`, `if`), an unannotated return, and a join with a
+> literal outside its union widen to `string` (D18711). Building this refuses programs accepted
+> today: a returned literal compared with one it cannot equal, and an unannotated returned list
+> or record of literals delivered to `string[]` or a `string` field; each takes a `string`
+> annotation (`: string`, `: string[]` or the record's type). An explicit literal type argument
+> mints its own instance today (`id<"a">`), and whether a type argument inferred from a literal
+> keeps it is not yet ruled. The change depends on place-solve ([statements.md §S2.2](statements.md#s2-2)).
+
+<a id="t2-8"></a>**T2.8** **[planned]** An inferred union of string literal types has at most a fixed
+number of members. One that would have more is refused, and the refusal offers two fixes, spell
+the union as a `type` or annotate `string`, and a third if a marker passes the cap. No
+reference language caps an inferred literal union; OCaml's open tag unions have none. Raising
+the cap later is a relaxation, and lowering it is not.
+
+Open question: the cap, and whether a marker passes it and its spelling
+([OPEN-QUESTIONS.md Q24](OPEN-QUESTIONS.md#q24)).
+
+> Why: An inferred union grows with every literal a program writes to a place, and past a point
+> it is neither readable in a message nor what the author meant; the cap turns that point into
+> a decision.
+
+> Status: no cap exists; an inferred position widens to `string` first (D18711).
 
 ## <a id="t3"></a>T3. Unions and literal types
 
@@ -543,6 +609,9 @@ the type holds it exactly, a float literal at `f32` or `f64` (at `f32` it rounds
 and joins as a member. The rule is the same in every join form. A numeric union is
 delivered to one numeric type only when the conversion is exact for every member.
 Arithmetic on a numeric union is specified in [expressions.md](expressions.md).
+
+> Status: a float literal joined with an `i32` value takes `f64` for the whole join, not
+> `i32 | f64`: `x ?? 2.5` with `x: i32 | null`, and the `if` with those arms, give `f64` (D18710).
 
 ```vl
 function f(c: boolean, x: f32): f32 {
@@ -1013,12 +1082,25 @@ function len(s: string | null): i32 { return s.length } // refused: member acces
 > `??`) (D18545).
 
 <a id="t5-2"></a>**T5.2** `a?.f` is `null` when `a` is `null` and `a.f` otherwise. `a ?? b` is `a` when `a`
-is not `null` and `b` otherwise. `?.` guards `null` only, not other union members.
+is not `null` and `b` otherwise. `?.` guards `null` only, not other union members. The type of
+`a ?? b` is `a`'s type without `null`, joined with `b`'s type as the arms of a valued `if` are
+([T3.6](#t3-6), [expressions.md §E13.2](expressions.md#e13-2)). So for `x: null`, `x ?? "m"` is `"m"`; at a
+binding it is widened today ([T2.7](#t2-7)).
 
 ```vl
 type P = { name: string }
 function n(p: P | null): string { return p?.name ?? "none" }
 print(n(null)) // prints none
+```
+
+```vl
+function f(x: i32 | null): i32 | string { return x ?? "none" }
+print(f(null)) // prints none
+print(f(4)) // prints 4
+```
+
+```vl
+function g(x: i32 | null): i32 { return x ?? "none" } // refused: return: expected i32, got i32 | string
 ```
 
 ```vl

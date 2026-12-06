@@ -20,7 +20,8 @@ host answers each `CMD_*` with an effect or a fact and decides nothing.
 ## Prevents by construction
 
 A behaviour implemented twice, once in a host (the Rust host, the engine shim or a TS host) and once
-in VL, where one copy is fixed and the other is not, as a source column the host printed had to stay in step with `cli.vl`'s. The host's
+in VL, where one copy is fixed and the other is not, as a source column the host printed had to
+stay in step with `cli.vl`'s. The host's
 `stage_program` drives a module fetch beside the pump's VL-driven fetch. Four loops service seed
 requests by hand: `pump_session`, `compile_test_file_cold`, `CheckWorker`, and `opt_pipeline`'s
 `optPipeStart`/`optPipeResume` loop, whose request codes sit outside `CMD_*` and whose validation
