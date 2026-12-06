@@ -53,6 +53,7 @@ one, so key equality is one compositional relation and a record holding NaN is f
 | `.length`, string methods | the receiver funnel | a literal union is its string | built |
 | render | `tplUnionRendersTy` | every member renders | left: a mixed union's render is per-arm dispatch, [`union-arms`](../union-arms/README.md) |
 | `as%` | per member | every integer member wraps | built; joins `admits` with its next consumer |
+| a step after `?.` | the same step at the guarded receiver's type | types.md T5.2a; a struct-field link keeps its per-link read | built |
 | `x!` | every operand but `null` alone | the type without `null`; an operand `tyProvesNonNull` holds of is `dead-non-null-assertion`, still lowered | partial: `checkNonNullAssert` decides it outside `admits` |
 | order | E3.3 | per member pair | left, with its consumer |
 | `==` | `isEquatable` | eq-plan | left, with [`eq-plan`](eq-plan.md) |
@@ -68,6 +69,18 @@ quiet pass and through the `!= null` test alike. The warning reads `tyProvesNonN
 test's predicate, and so decides a diagnostic only, never whether the check runs. The trap reason
 is a per-site string, not an `__as_fail__` row: the rewrite runs before monomorphization, and
 `__as_fail__` is keyed on the emitter's `AsExpr`.
+
+A step after `?.` ([types.md §T5.2a](../../spec/types.md#t5-2a)) is admitted where the same step
+without the guard is admitted at the receiver's type without `null`, and lowered in one place,
+`compiler/check_opt_chain.vl:optStepLower`, to the same value form: `{ const $oq = <receiver>; if
+$oq == null { null } else { $oq<step> } }`, re-checked at once. A step is a guarded link when its
+receiver is one with no parenthesis or `!` between (`optChainLinkAt`); the index, call and member
+arms of the checker hand every such step to it, except a `.` or method link off a struct field,
+which keeps its per-link read (`checkOptMemberRead`, `checkOptCallNodeGo`) and with it `N2.6`'s
+narrowing through `x?.y`. A step off a lowered one is lowered too. The rewrite runs at the template
+only: a guarded `.` off a hole is lowered there, since an instance's re-check shares the body and
+does not rewrite it. The next link reads the step's own type (`omGuardSet`), so a step nullable in
+its own right is refused as at the first link.
 
 A union `as!` ([expressions.md §E8.2](../../spec/expressions.md#e8-2)) is rewritten by the same
 `castFitAt` value form, `{ const $rc = x; if $rc is T { const $rh: T = $rc; $rh } else {

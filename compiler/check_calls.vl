@@ -1,4 +1,10 @@
 import { demangleName } from "./check_suggest"
+import {
+  optChainLinkAt,
+  optLoweredAt,
+  optStepGuards,
+  optStepLower,
+} from "./check_opt_chain"
 import { checkBoundsAtCall } from "./check_call_bounds"
 import {
   KIND_LIST,
@@ -99,6 +105,7 @@ import {
   nodeIsTplHole,
   restParamIndex,
   tsMentionsAnyName,
+  ufcsSiteCarry,
   unwrapParen,
   valueIfAdd,
 } from "./ast"
@@ -5407,7 +5414,10 @@ function checkOptCallNode(n: Call, ix: i32, cfn: OptMember): i32 {
     mkOptMember(luRef(d, ix, pos), cfn.omProp, false, pos),
     ix,
   )
-  const call = luAt(mkCallN(callee, n.callArgs, n.callArgNames, pos), ix)
+  const call = ufcsSiteCarry(
+    luAt(mkCallN(callee, n.callArgs, n.callArgNames, pos), ix),
+    ix,
+  )
   const stmts: i32[] = []
   stmts.push(d)
   stmts.push(call)
@@ -5431,6 +5441,7 @@ function checkOptCallNodeGo(n: Call, ix: i32, cfn: OptMember): i32 {
       return TY_ERR
     }
   }
+  if optLoweredAt(cfn.omObj) { return optStepLower(ix, cfn.omObj, recv) }
   const rcv = tyAt(recv)
   let wasNullable = false
   if writeLandAdmitsNull(recv) { optCallLandWrapNote(ix) }
@@ -6035,6 +6046,10 @@ function checkCallNodeGo(n: Call, ix: i32) {
   ckCalleeIxSet(n.callFn)
   const fnTy = checkNodeHook(n.callFn)
   ckCalleeIxSet(savedCallee)
+  // A call of a value off a guarded chain is skipped with it (types.md T5.2a).
+  if !(cfn is OptMember) && optChainLinkAt(n.callFn) && optStepGuards(fnTy) {
+    return optStepLower(ix, n.callFn, fnTy)
+  }
   if fnTy >= 0 && fnTy < T.tys.length {
     const ft = tyAt(fnTy)
     if ft is TyFunc {

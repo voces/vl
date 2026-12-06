@@ -1,0 +1,121 @@
+// The guarded chain (types.md T5.2a): once `?.` meets `null`, every later postfix step of the same
+// chain is skipped. A `.` link off a struct field keeps its per-link reading (`checkOptMemberRead`);
+// every other guarded step is lowered here, at check, to
+// `{ const $oq<site> = <receiver>; if $oq<site> == null { null } else { $oq<site><step> } }`,
+// so the step is an ordinary read of a narrowed name that check and emit both already take.
+import {
+  Block,
+  Call,
+  IfStmt,
+  Index,
+  LetDecl,
+  OptMember,
+  i32ToStr,
+  mkBinary,
+  mkBlock,
+  mkCallN,
+  mkIf,
+  mkIndex,
+  mkMember,
+  mkNull,
+  nodeAt,
+  ufcsSiteCarry,
+  valueIfAdd,
+} from "./ast"
+import { luDecl } from "./check_annot_resolve"
+import { checkNodeHook } from "./check_core_state"
+import { omGuardSet } from "./check_leaf_steps"
+import { luAt, luRef, luValueAt, monoRecheckDepth } from "./check_list_union"
+import { nodeTyIxOf } from "./check_node_tys"
+import { TY_ERR, TyNullable, tyAt, tyIsHole } from "./check_types"
+import { elabCapLive } from "./check_elab_cap"
+import { tErr } from "./check_relate_core"
+import { isNullTy } from "./tyquery"
+
+// Whether node `x` is a link of a guarded chain: a `?.` or guarded `.` read, a lowered step, or
+// an index or call whose receiver is one. A parenthesis or `!` between them ends the chain.
+export function optChainLinkAt(x: i32): boolean {
+  if x < 0 { return false }
+  const n = nodeAt(x)
+  if n is OptMember { return true }
+  if n is Index { return optChainLinkAt(n.idxArr) }
+  if n is Call { return optChainLinkAt(n.callFn) }
+  return optLoweredAt(x)
+}
+
+// Whether `x` is a step `optStepLower` rewrote: its value block opens with its own `$oq<x>`.
+export function optLoweredAt(x: i32): boolean {
+  if x < 0 { return false }
+  const n = nodeAt(x)
+  if !(n is IfStmt) { return false }
+  const b = nodeAt(n.ifThen)
+  if !(b is Block) || b.blkStmts.length == 0 { return false }
+  const d = nodeAt(b.blkStmts[0])
+  return d is LetDecl && d.letName == "$oq" + i32ToStr(x)
+}
+
+// Whether a step off chain receiver type `recvTy` is lowered: the receiver may be `null`, or
+// is a hole an instance may fill with a nullable type.
+export function optStepGuards(recvTy: i32): boolean {
+  if recvTy < 0 { return false }
+  const t = tyAt(recvTy)
+  if t is TyNullable { return !isNullTy(recvTy) }
+  return tyIsHole(recvTy)
+}
+
+// Rewrites guarded step `site` over chain receiver `recv` (of type `recvTy`) as the header says,
+// then checks it. A method call's receiver is its callee's; its arguments run only when it is not null.
+export function optStepLower(site: i32, recv: i32, recvTy: i32): i32 {
+  const n = nodeAt(site)
+  const pos = n.pos
+  // An instance's re-check shares the body with every other instance, so it does not rewrite
+  // it; the template lowers each step a hole could fill (`optStepGuards`).
+  if monoRecheckDepth > 0 || elabCapLive() {
+    tErr(
+      "this step of a `?.` chain is read at a type the generic body did not know; annotate the receiver's parameter",
+      site,
+    )
+    return TY_ERR
+  }
+  const decl = luDecl("const", "$oq" + i32ToStr(site), -1, recv, site, pos)
+  const ref = luRef(decl, site, pos)
+  let step = -1
+  if n is OptMember {
+    step = luAt(mkMember(ref, n.omProp, pos), site)
+  } else if n is Index {
+    step = luAt(mkIndex(ref, n.idxIndex, pos), site)
+  } else if n is Call {
+    const cf = nodeAt(n.callFn)
+    let callee = ref
+    if cf is OptMember && n.callFn != recv {
+      callee = luAt(mkMember(ref, cf.omProp, pos), site)
+    }
+    step = ufcsSiteCarry(
+      luAt(mkCallN(callee, n.callArgs, n.callArgNames, pos), site),
+      site,
+    )
+  }
+  if step < 0 { return -1 }
+  const stmts: i32[] = [decl]
+  if optStepGuards(recvTy) {
+    const test = luAt(
+      mkBinary(
+        "==",
+        luRef(decl, site, pos),
+        mkNull("null", pos),
+        pos,
+      ),
+      site,
+    )
+    const nullB = luAt(mkBlock([luAt(mkNull("null", pos), site)], pos), site)
+    const stepB = luAt(mkBlock([step], pos), site)
+    stmts.push(valueIfAdd(luAt(mkIf(test, nullB, stepB, pos), site)))
+  } else {
+    stmts.push(step)
+  }
+  luValueAt(site, stmts, pos)
+  const t = checkNodeHook(site)
+  // The next link reads the step's own type, so a step nullable in its own right needs its own `?.`.
+  omGuardSet(site, nodeTyIxOf(step))
+  return t
+}

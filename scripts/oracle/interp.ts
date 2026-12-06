@@ -3084,6 +3084,8 @@ export class Interp {
       case "index": {
         if (activePlaces > 0) { const pk = placeKey(e); const pv = pk === null ? undefined : env.lookupPlace(pk); if (pv !== undefined) return pv; }
         const o = activePlaces > 0 ? this.placeRead(e.e, env) : this.eval(e.e, env, null);
+        // An index off a guarded chain is skipped with it, its subscript unevaluated (T5.2a).
+        if (o === null && optBelow(e.e)) return null;
         // A record carrying a `"[]"` field is indexed by calling it.
         if (o instanceof Rec && o.f.get("[]") instanceof Fn) return this.callValue(o.f.get("[]")!, [{ name: null, e: e.i }], env, 0);
         // A list, string or map index never consults a declared `"[]"` (D5590).
@@ -4143,6 +4145,8 @@ export class Interp {
       }
     }
     const f = this.eval(e.f, env, null);
+    // A call of a value off a guarded chain is skipped with it, its arguments unevaluated (T5.2a).
+    if (f === null && optBelow(e.f)) return null;
     if (f instanceof Fn) this.unboundTyParam(f.decl, e.args, exp, e.f);
     const bind = f instanceof Fn ? this.callBind(f.decl, e, exp, env) : null;
     // std:array's `filled<T>(n, v): T[]` takes `T` from a list destination when `v` is a constant
