@@ -79,7 +79,7 @@ function that returns `i32`:
 ```vl
 extern function log(code: i32): void
 
-const x = log(1) // refused: cannot bind the void result
+const x = log(1) // refused: returns no value (`void`), so it cannot initialize `x`
 ```
 
 A parameter cannot be `void`. The full rule is [T1.4](../spec/types.md#t1-4).

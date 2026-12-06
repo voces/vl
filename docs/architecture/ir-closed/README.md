@@ -28,9 +28,26 @@ constant cell, a runtime helper) it reads:
 **Pipeline.** `compiler/emit_sections.vl:buildCodePayload` drives every unit through the same
 order:
 1. **Build** (`compiler/emit_sections.vl:prebuildFns` → `compiler/ir_build.vl:irPrebuildFn`):
-   the checked AST of one unit becomes an `IrFn`. Partial unrolling is decided here
-   (`compiler/ir_unroll.vl:irUnrollFact`). A construct the builder has no case for is a named
-   miss for that unit (`compiler/ir_build.vl:irBMiss`); legacy lowering never takes it over.
+   the checked AST of one unit becomes an `IrFn`. A loop's shape is decided here, once, by
+   `compiler/ir_unroll.vl:irLoopShape`, which both loop builders read: a block copy
+   (`compiler/ir_loop_copy.vl:irCopyFact`), else a partial unroll
+   (`compiler/ir_unroll.vl:irUnrollFact`), else rolled. A construct the builder has no case for
+   is a named miss for that unit (`compiler/ir_build.vl:irBMiss`); legacy lowering never takes it
+   over.
+
+   A loop whose every trip moves one element of a list into a list of the same rep, at indices
+   that step by one with its induction under a `<` or `>` test against a bound held in a variable
+   or constant, is a block copy. Before the rolled loop the builder writes
+   one checked `RListCopy`, whose list-shape helper (`compiler/ir_helper.vl:irListCopyFnCode`)
+   copies only when the loop would write the same elements without trapping: both ranges in
+   bounds by an unsigned test, so a wrapped count or start fails it, and over one backing an order
+   a forward `array.copy` reproduces. When it copies, each stepped variable jumps by the trip count
+   and the loop's first test leaves it; when it does not, the loop runs unchanged and traps where
+   it would have. The copy is exact because a list read and store at the rep the element is read
+   at move the stored bits (its own rep, or an i32 for a sub-word element, extended on read and
+   truncated on store, which keeps the low bits) and every slot below a list's length holds a
+   value ([`collections`](../collections/README.md)). A copy loop is not unrolled, since after the copy
+   it runs no trip; one whose copy declines at run time runs rolled.
 
    Partial unroll is decided by the induction the IR proves, not by the loop's spelling, so a
    `while` with the same induction unrolls alike and a loop no copy would prove stays rolled. A
@@ -107,14 +124,28 @@ over the rep kind in the same form, so a new rep breaks the self-compile the sam
 ## Prevents by construction
 
 A combination of op and rep that nobody enumerated compiling silently to the answer of a
-different case, or surfacing as a capability refusal after `vl check` accepted the program.
+different case, or surfacing as a capability refusal after `vl check` accepted the program, or a
+value's type read back from its rep, which names whichever type laid out alike first. A block
+copy that writes other elements than its loop, or skips a trap its loop would hit: the copy runs
+only when one checked helper proves the loop's ranges and order, and otherwise the loop runs as
+written.
 
 ## Status and gaps
 
 Partial: every unit goes through the IR, but the builder is not yet a closed language and the
 lowering is exhaustive over ops only.
+- Copy loops not matched yet, each left rolled: a bound re-read each test (`i < xs.length`),
+  inclusive tests, a list read through a field, an element bound to a name, a body with
+  `continue`, and loops that appear only after inlining; removed by deciding the loop shape after
+  the optimise passes.
+- The checked block copy is `RListCopy` with the sentinel `lcAt` -1, not an op of its own.
 - Legacy: the builder imports rep classifiers and planners from `wasmEmit.vl` and `emit_*.vl`;
   removed by the TOTAL ratchets.
+- Legacy: the builder types a value by `compiler/emit_rep.vl:repTyOf`, the type that first minted
+  its hash-consed rep node, which is any type of that layout, or none where an untyped mint came
+  first (`compiler/emit_rep.vl:repAtomNode`, a literal-set field or nullable literal set's atom in
+  `compiler/emit_rep.vl:rtOfUnion`); removed by typing every value from its operand, its node's
+  instance type or its destination's declared type, after which no IR reader calls `repTyOf`.
 - Legacy: a field store whose place answers `PLACE_REP_UNDECIDED` (its value can hold a function
   the FNREP decision does not serve yet) takes its value arm from
   `compiler/wasmEmit.vl:fieldStoreValueArmOf`; removed by FNREP R4.

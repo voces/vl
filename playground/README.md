@@ -17,13 +17,13 @@ The deployed copy is built and published to GitHub Pages by
 - **Tabs**: Output, WAT and Diagnostics share one panel.
 - **Multi-file projects**: one editor tab per file, a **+** button for a new
   file, and `import`/`export` between them. Run compiles the whole graph.
-- **Samples**: a picker of built-in programs (`src/samples.ts`).
+- **Samples**: a picker of built-in programs (`src/samples.ts`). Picking one runs it.
 - **Auto-run**: a toggle that re-runs the program as you type. Diagnostics
   refresh on every edit whether it is on or off.
 - **-O**: a toggle that builds the module as `vl build -O` does.
 - **Format**: reformats the active file with the VL formatter.
 - **Share**: puts the entry file's source in the URL hash (`#v1:…`,
-  deflate-compressed) and copies the link.
+  deflate-compressed) and copies the link. Opening a shared link runs it once.
 - **Last session**: the open sample and its edited files are kept in
   `localStorage` and restored on reload.
 - **Theme**: a light/dark toggle.
@@ -41,10 +41,14 @@ is the same seed the VS Code extension and `vl check`/`vl build` use.
   `lsp/src/server.ts` calls. `src/main.ts` maps the results onto Monaco
   providers. The adapter never imports the Node-bound `server.ts`.
 - `src/playground.ts` is the DOM-free Run path: compile on the seed, run the
-  bytes with `runWasmBytes` (`src/runtime.ts`), and render WAT with
-  `watFromBytes` (`src/wat.ts`).
-- `runWasmBytes` instantiates the module against VL's host imports
-  (`compiler/vlHostImports.ts`), providing only the imports the module declares.
+  bytes in a worker, and render WAT with `watFromBytes` (`src/wat.ts`).
+- Each Run gets a fresh Web Worker (`src/runWorker.ts`, driven by the protocol in
+  `src/sandbox.ts`), so a program never runs on the page's thread. The worker
+  instantiates the module against VL's host imports (`src/runtime.ts` over
+  `compiler/vlHostImports.ts`) and posts each printed line back as it prints.
+- A run still going after 5 s (`RUN_BUDGET_MS`) is stopped by terminating its
+  worker. The Output tab keeps what it printed and says `Stopped after 5 s`. A run
+  keeps at most 10,000 lines (`MAX_LINES`).
 - WAT and `-O` use binaryen.js, loaded with a dynamic `import()`.
 
 If the seed cannot be fetched or instantiated (for example, a browser without
@@ -168,8 +172,9 @@ The seed-backed checks skip when `build/vl-compiler.wasm` is absent.
 
 The Node suites under `tests/node/` cover the rest: `playground_completion.ts`,
 `playground_import_actions.ts`, `playground_lsp_parity.ts`,
-`playground_lsp_wasm.ts`, `playground_runtime.ts`, `playground_samples.ts`, `playground_theme.ts`,
-`playground_trap_frames.ts` and `playground_claim_invalid_module.ts`. Run one with:
+`playground_lsp_wasm.ts`, `playground_run_on_load.ts`, `playground_runtime.ts`,
+`playground_samples.ts`, `playground_theme.ts`, `playground_trap_frames.ts`,
+`playground_worker.ts` and `playground_claim_invalid_module.ts`. Run one with:
 
 ```sh
 node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test tests/node/playground_runtime.ts
@@ -193,6 +198,10 @@ node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test tests/node/playground
    After an edit, click **Run** (or Ctrl/Cmd+Enter); edits run on their own only
    with **auto-run** on.
 7. Open the WAT tab to see the module text.
+8. Replace the source with `print(1)` and `while true {}` and click **Run**: the
+   page stays responsive, and after 5 s the Output tab shows `1` and
+   `Stopped after 5 s`.
+9. Click **Share** and open the copied link in a new tab: it runs once loaded.
 
 ## Layout
 
@@ -209,19 +218,20 @@ playground/
     lspAdapter.ts       browser transport over lsp/src/features.ts
     wasmCheckerBrowser.ts  fetches and instantiates the seed
     playground.ts       DOM-free Run path: compile, run, WAT, -O
-    runtime.ts          runWasmBytes: instantiate and capture output
+    runtime.ts          instantiate a module and capture its output
+    sandbox.ts          the run worker's protocol and time budget (DOM-free)
+    runWorker.ts        the run worker's entry, bundled on its own by build.ts
     wat.ts              binaryen loader and WAT disassembly
     samples.ts          built-in sample projects
     share.ts            share-link encode/decode
     projects.ts         last-session persistence
-    generated/          seedName.ts, written by build.ts (git-ignored)
+    generated/          seedName.ts and the bundled run worker, written by build.ts
+                        (git-ignored)
   dist/                 build output (git-ignored)
 ```
 
 ## Limitations
 
-- User wasm runs on the main thread with no time limit. An infinite loop hangs
-  the tab, which is why auto-run is off by default.
 - Monaco and every VL provider run on the main thread.
 - A share link carries only the entry file (`main.vl`), not other project files.
 - Only one session is remembered; picking another sample replaces it.

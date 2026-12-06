@@ -183,6 +183,7 @@ compute in `f64`, write `a[k] as f64` at each read, or keep the list an `f64[]`.
 | `&&` `\|\|` | two booleans | `boolean` | the right side runs only when needed |
 | `!` | a boolean | `boolean` | |
 | `??` | a nullable and a fallback | the non-null type | `a ?? b` is `b` only when `a` is `null` |
+| `x!` (postfix) | a nullable | the non-null type | traps when `x` is `null`; it does not narrow `x` ([spec E8.8](../spec/expressions.md#e8-8)) |
 
 Two numbers of different types compare where arithmetic would let them meet, so an `i32` and an
 `i64` compare by value. A compare that can never be true, such as `1 == "1"`, is refused. A

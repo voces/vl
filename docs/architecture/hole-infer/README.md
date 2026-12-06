@@ -22,7 +22,7 @@ of its holes.
    shape), a container demand, an operator, a lower bound from a write, a narrowing, a deferred
    member resolution, a nested generic instantiation. A type parameter, written or a hole, handed to
    a bounded parameter of another generic carries that bound the same way: the nested call is
-   re-checked at each instance (`compiler/check_calls.vl:checkBoundsAtCall`), and only a parameter
+   re-checked at each instance (`compiler/check_call_bounds.vl:checkBoundsAtCall`), and only a parameter
    with a written bound of its own is judged against it at the declaration ([types.md
    §T9.7](../../spec/types.md#t9-7)). Bounds keep body order, which is the order
    the solver replays them in. A derived hole (a field, element, return or operand read off another
@@ -58,6 +58,10 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
   - `compiler/check_calls.vl:callFtyPinCstrs`: validates a call's pins against the callee's
     bounds and answers the substituted return.
   - The [`inst`](../inst/README.md) mechanism, which keys instances by the solved instantiation.
+  - The pending null-hole rows: a `?.` read (`opPend*`) or a `??` left operand (`chPend*`) typed
+    against a null hole is re-derived at the hole's fill, and one nothing filled is judged always
+    `null` at the program's end (`compiler/check_relate_core.vl:judgeOptHoleHints`), for the
+    findings [`narrow`](../proposals/narrow.md) names.
 
 ## Entry points
 

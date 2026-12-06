@@ -1226,9 +1226,7 @@ fn run_collector() -> Result<Collector> {
 /// order. Read ONCE per consumer: strings cross the no-import boundary one byte at a
 /// time. `None` for a compiler module without the table (a pre-module-mode seed).
 ///
-/// TWO consumers, which is why it is not inlined in either: `DiagPaths` labels a
-/// diagnostic with its owning file, and `EmitSpans` (D1578) labels the function whose
-/// body the engine refused. Both need the same index -> path map.
+/// `EmitSpans` (D1578) labels the function whose body the engine refused with it.
 fn read_module_keys(store: &mut Store<()>, inst: &Instance) -> Option<Vec<String>> {
     let count = inst
         .get_typed_func::<(), i32>(&mut *store, "modKeyCount")
@@ -1246,44 +1244,6 @@ fn read_module_keys(store: &mut Store<()>, inst: &Instance) -> Option<Vec<String
         keys.push(read_guest_str(len, |j| Ok(key_at.call(&mut *store, (m, j))?)).ok()?);
     }
     Some(keys)
-}
-
-/// Which FILE each diagnostic belongs to, for a multi-module compile. A
-/// positioned diagnostic carries a line and column that are the OWNING module's,
-/// so labelling every one with the entry path prints a real location against the
-/// wrong file — `vl run`/`vl build` said `entry.vl:2:20` for an error inside
-/// `dep.vl`, while `vl check` (which resolves the owner in `compiler/cli.vl`) said
-/// `dep.vl:2:21`. This is the same mapping `cli.vl` uses: `diagModule(i)` is the
-/// driver's module-table index, and `modKeyCount`/`modKeyAtLen`/`modKeyAtCharAt`
-/// read that table's keys — which the host itself committed, so they are exactly
-/// the paths it was asked to read.
-///
-/// `None` (a compiler module without `diagModule`, or a single-file compile whose
-/// module table was never filled) means "label with the entry path", byte-identical
-/// to before. The key table is read ONCE — strings cross the no-import boundary one
-/// code point at a time, and a diagnostic burst would otherwise re-read it per line.
-struct DiagPaths {
-    module_of: TypedFunc<i32, i32>,
-    keys: Vec<String>,
-}
-
-impl DiagPaths {
-    fn probe(store: &mut Store<()>, inst: &Instance) -> Option<Self> {
-        let module_of = inst
-            .get_typed_func::<i32, i32>(&mut *store, "diagModule")
-            .ok()?;
-        Some(DiagPaths {
-            module_of,
-            keys: read_module_keys(&mut *store, inst)?,
-        })
-    }
-
-    /// The owning module's key for diagnostic `i`, or `None` when the anchor
-    /// resolved to no module in range (the entry path is the caller's fallback).
-    fn path_for(&self, store: &mut Store<()>, i: i32) -> Option<&str> {
-        let m = self.module_of.call(&mut *store, i).ok()?;
-        self.keys.get(usize::try_from(m).ok()?).map(String::as_str)
-    }
 }
 
 /// D1578 - WHERE the engine's byte offset came from, in the author's own file.
@@ -1420,19 +1380,6 @@ where
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// Render the compiler's accumulated diagnostics, one per line. A compiler
-/// module with the structured per-diagnostic exports (`diagCount` /
-/// `diagMsgLen` / `diagMsgAt` / `diagLine` / `diagCol`) renders a positioned
-/// diagnostic as `path:line:col: message` — 1-based line and column, through
-/// `display_col` — while
-/// `diagLine(i) == 0` means "no position" and the message prints bare. An older
-/// module without those exports degrades to the legacy newline-joined
-/// `diagLen`/`diagAt` text (bare messages), byte-identical to before.
-///
-/// `path` is the ENTRY's path and is only the FALLBACK label: a multi-module
-/// compile asks `DiagPaths` which file each diagnostic actually belongs to. The
-/// entry's own diagnostics resolve to module 0, whose key IS `path`, so a
-/// single-file program's output is unchanged to the byte.
 /// The guest's 0-based column as the 1-based one every channel prints.
 ///
 /// The compiler carries columns 0-based internally (the lexer's convention, and the
@@ -1445,39 +1392,38 @@ fn display_col(guest_col: i32) -> i32 {
     guest_col + 1
 }
 
-fn render_diags(inst: &Instance, store: &mut Store<()>, path: &str) -> Result<String> {
-    if let (Ok(count), Ok(mlen), Ok(mat), Ok(dline), Ok(dcol)) = (
-        inst.get_typed_func::<(), i32>(&mut *store, "diagCount"),
-        inst.get_typed_func::<i32, i32>(&mut *store, "diagMsgLen"),
-        inst.get_typed_func::<(i32, i32), i32>(&mut *store, "diagMsgAt"),
-        inst.get_typed_func::<i32, i32>(&mut *store, "diagLine"),
-        inst.get_typed_func::<i32, i32>(&mut *store, "diagCol"),
-    ) {
-        let owners = DiagPaths::probe(&mut *store, inst);
-        let n = count.call(&mut *store, ())?;
-        let mut out = String::new();
-        for i in 0..n {
-            let len = mlen.call(&mut *store, i)?;
-            let msg = read_guest_str(len, |j| Ok(mat.call(&mut *store, (i, j))?))?;
-            let line = dline.call(&mut *store, i)?;
-            if line > 0 {
-                let col = display_col(dcol.call(&mut *store, i)?);
-                let file = owners
-                    .as_ref()
-                    .and_then(|o| o.path_for(&mut *store, i))
-                    .unwrap_or(path);
-                out.push_str(&format!("{file}:{line}:{col}: {msg}\n"));
-            } else {
-                out.push_str(&msg);
-                out.push('\n');
-            }
-        }
-        return Ok(out);
+/// How a refused compile's diagnostics print: `vl check`'s pretty report, or `--concise`'s one
+/// line each, styled when the stream takes colour. Set once from the command line; a compile
+/// that stores its refusal keys it (`DiagStyle::key`).
+#[derive(Clone, Copy)]
+struct DiagStyle {
+    concise: bool,
+    color: bool,
+}
+
+static DIAG_STYLE: Mutex<DiagStyle> = Mutex::new(DiagStyle { concise: false, color: false });
+
+impl DiagStyle {
+    fn get() -> DiagStyle {
+        DIAG_STYLE.lock().map(|s| *s).unwrap_or(DiagStyle { concise: false, color: false })
     }
-    let dlen = inst.get_typed_func::<(), i32>(&mut *store, "diagLen")?;
-    let dat = inst.get_typed_func::<i32, i32>(&mut *store, "diagAt")?;
-    let n = dlen.call(&mut *store, ())?;
-    read_guest_str(n, |i| Ok(dat.call(&mut *store, i)?))
+    fn set(style: DiagStyle) {
+        if let Ok(mut s) = DIAG_STYLE.lock() {
+            *s = style;
+        }
+    }
+    fn key(self) -> String {
+        format!("{}{}", if self.concise { "concise" } else { "pretty" }, if self.color { "+color" } else { "" })
+    }
+}
+
+/// A refused compile's report, rendered by the compiler's own `vl check` renderer
+/// (`diagReportBuild`, compiler/cli.vl) so every command prints one shape.
+fn diag_report(inst: &Instance, store: &mut Store<()>, rc: i32) -> Result<String> {
+    let style = DiagStyle::get();
+    let build = inst.get_typed_func::<(i32, i32, i32), i32>(&mut *store, "diagReportBuild")?;
+    build.call(&mut *store, (rc, i32::from(style.concise), i32::from(style.color)))?;
+    StrOut::probe(store, inst, "diagReport")?.read(store)
 }
 
 /// Where the compiler seed bytes come from: a path on disk (the dev/CI default,
@@ -2083,7 +2029,7 @@ fn std_cmd(cl: &CommandLine) -> Result<()> {
 /// (`compileSrc` for the full pipeline, `checkSrc` for parse + typecheck only),
 /// optionally enabling the `name` custom section (`emit_names`), and return the
 /// emitted wasm bytes (empty for a check), or the compiler's own diagnostics as
-/// the error (positioned `source_path:line:col: message` lines where known).
+/// the error (`vl check`'s report, `diag_report`).
 /// Load + instantiate the self-hosted compiler module, reusing a `.cwasm` SIDECAR
 /// that caches the Cranelift compilation (the dominant fixed cost of every
 /// invocation), keyed by the seed's CONTENT and by engine configuration (a separate
@@ -2773,7 +2719,7 @@ fn read_utf8(path: &std::path::Path) -> Option<String> {
 /// One string-INPUT channel into the compiler module (`src`, `modKey`, `modSrc`,
 /// `cliResult`, …): the required per-code-point `<name>Push(cp)` export, plus two
 /// optional BATCHED variants probed from the instance — the same graceful-ABI-
-/// fallback idiom as `render_diags` and the module fetch loop. A seed exporting
+/// fallback idiom as the module fetch loop. A seed exporting
 /// them gets the batched path; a seed that predates them falls back to
 /// per-code-point pushes, byte-identical in behavior.
 ///
@@ -3563,6 +3509,11 @@ impl std::fmt::Debug for Refused {
 
 impl std::error::Error for Refused {}
 
+/// The refusal `e` is when nothing wraps it: printed as its report, stored by the compile cache.
+fn bare_refusal(e: &Error) -> Option<&Refused> {
+    (e.chain().count() == 1).then(|| e.downcast_ref::<Refused>()).flatten()
+}
+
 /// A compile's result as a compile-cache blob: `0` and the module when `valid` accepts it,
 /// or `1`, the notes and the text of a bare `Refused`. Anything else is `None`: a trap, an
 /// invalid module, a refusal with context around it, or one printed with a backtrace.
@@ -3570,10 +3521,10 @@ fn pack_compile<X>(r: &Result<(Vec<u8>, X)>, valid: impl Fn(&[u8]) -> bool) -> O
     match r {
         Ok((bytes, _)) => valid(bytes).then(|| [&[0u8][..], bytes].concat()),
         Err(e) => {
-            if compile_cache::backtraces_on() || e.chain().count() != 1 {
+            if compile_cache::backtraces_on() {
                 return None;
             }
-            let refused = e.downcast_ref::<Refused>()?;
+            let refused = bare_refusal(e)?;
             let mut v = vec![1u8];
             v.extend_from_slice(&(refused.notes.len() as u64).to_le_bytes());
             for s in refused.notes.iter().chain([&refused.text]) {
@@ -4405,16 +4356,8 @@ fn compile_vl_instance(
         report_id_shadow(inst, store, source_path);
     }
     if rc != 0 {
-        let stage = match rc {
-            1 => "parse",
-            2 => "type",
-            _ => "emit",
-        };
-        let diags = from_compiler(render_diags(inst, store, source_path))?;
-        return Err(Error::new(Refused {
-            text: format!("{stage} error\n{}", diags.trim_end()),
-            notes: Vec::new(),
-        }));
+        let text = from_compiler(diag_report(inst, store, rc))?;
+        return Err(Error::new(Refused { text: text.trim_end().to_string(), notes: Vec::new() }));
     }
     let bytes = from_compiler(phase!("readback", result.read(&mut store)))?;
     if rep_shadow {
@@ -4802,7 +4745,7 @@ fn report_touch_set(inst: &Instance, store: &mut Store<()>, path: &str) {
 
 /// Stream the guest's rep-shadow report ($VL_REP_SHADOW mode) to stderr: one
 /// greppable `rep-shadow[path]` line per coverage tally / unsupported-reason
-/// bucket / flat-vs-tree disagreement (the `render_diags` accessor pattern —
+/// bucket / flat-vs-tree disagreement (the indexed accessor pattern —
 /// strings cross the no-import boundary one code point at a time). Tolerates a
 /// compiler module without the exports (a pre-harness seed): silent no-op.
 fn report_rep_shadow(inst: &Instance, store: &mut Store<()>, path: &str) -> Result<()> {
@@ -4965,57 +4908,65 @@ fn js_layout(neg: bool, sci: &str) -> String {
     }
 }
 
-/// A VL-level explanation for a wasm trap, or `None` when the trap carries no VL
-/// meaning worth restating.
-///
-/// A trap escapes as `wasm trap: integer overflow` over an address backtrace: that
-/// names the OPCODE that refused, which is the one thing a VL author cannot act on.
-/// Every arm below maps a trap code back to the VL SOURCE CONSTRUCT that emits it.
-///
-/// These are the deliberate stops of the language, not accidents: VL's numeric
-/// conversions trap instead of manufacturing a value out of one they cannot
-/// represent (docs/internals/numeric-conversion-ruling.md). Where several
-/// constructs share a trap code the text lists them — the host cannot tell them
-/// apart, and guessing one would send the reader to the wrong line.
-fn trap_explanation(trap: Trap) -> Option<&'static str> {
-    Some(match trap {
-        // `i32.trunc_f64_s` and friends. VL's `as` traps rather than saturating
-        // (Rust) or wrapping (JS) — the ruling and its alternatives are written up
-        // in docs/internals/numeric-conversion-ruling.md.
-        Trap::IntegerOverflow => {
-            "a float→integer conversion (`as i32` / `as i64`) whose value lies outside \
-             the target integer's range, or `i32.MIN / -1`.\n      \
-             VL truncates toward zero and TRAPS out of range — it does not saturate \
-             (as Rust does) or wrap (as JS does).\n      \
-             Guard the range before converting."
-        }
-        Trap::BadConversionToInteger => {
-            "a float→integer conversion (`as i32` / `as i64`) whose value is NaN or \
-             infinite.\n      \
-             No integer represents these, so VL stops rather than inventing 0."
-        }
-        Trap::IntegerDivisionByZero => "an integer division or remainder by zero.",
-        Trap::ArrayOutOfBounds | Trap::TableOutOfBounds => {
-            "an index outside the bounds of an array."
-        }
-        Trap::MemoryOutOfBounds => "a load or store outside the bounds of memory.",
-        Trap::NullReference => "a null value was used where a non-null one was required.",
-        Trap::CastFailure => "a value was not an instance of the type it was narrowed to.",
-        Trap::StackOverflow => "the call stack was exhausted — most often unbounded recursion.",
-        // The failure mode a long `vl check`/`vl fmt` directory walk hits: the pump's
-        // GC heap could not satisfy a request. `cli_pump` uses a COLLECTING collector
-        // for exactly this reason, so reaching here means a genuinely oversized
-        // allocation rather than accumulated garbage.
-        Trap::AllocationTooLarge => "an allocation larger than the GC heap can ever hold.",
-        // An optimizer that proves a trap always fires may fold it into `unreachable`, so an
-        // `-O`/`-O3` build reports that trap's cause here too (D3723).
-        Trap::UnreachableCodeReached => {
-            "an `unreachable` instruction — a compiler-emitted trap.\n      \
-             An -O/-O3 build also stops this way where the optimizer proved another trap \
-             always fires, such as an out-of-range index or a failed `as`."
-        }
-        _ => return None,
-    })
+/// Each trap kind as the engines' shims name it, beside wasmtime's `Trap`: the one table
+/// `trap_kind` and `js_engine::trap_of` read, and the key `compiler/trap_report.vl` explains by.
+const TRAP_KINDS: [(&str, Trap); 11] = [
+    ("unreachable", Trap::UnreachableCodeReached),
+    ("div0", Trap::IntegerDivisionByZero),
+    ("overflow", Trap::IntegerOverflow),
+    ("conversion", Trap::BadConversionToInteger),
+    ("array", Trap::ArrayOutOfBounds),
+    ("memory", Trap::MemoryOutOfBounds),
+    ("null", Trap::NullReference),
+    ("cast", Trap::CastFailure),
+    ("stack", Trap::StackOverflow),
+    ("alloc", Trap::AllocationTooLarge),
+    ("table", Trap::TableOutOfBounds),
+];
+
+/// `trap`'s shim name (`TRAP_KINDS`), or `""` for a kind the table does not name.
+fn trap_kind(trap: Trap) -> &'static str {
+    TRAP_KINDS.iter().find(|(_, t)| *t == trap).map_or("", |(k, _)| k)
+}
+
+/// A trapped program's report, rendered by the seed (`trapReportBuild`, compiler/trap_report.vl)
+/// from raw facts: `head` the engine's text, `kind` the trap's (`trap_kind`), `engine` and
+/// `message` a JavaScript engine's (empty for wasmtime), and `frames` each frame's module offset,
+/// located against `module`'s `vl-src` rows. `None` when the seed does not load; a seed that loads
+/// without the renderer is named on stderr first.
+fn trap_report(
+    module: Option<&[u8]>,
+    head: &str,
+    kind: &str,
+    engine: &str,
+    message: &str,
+    frames: &[u32],
+) -> Option<String> {
+    let seed_engine = copying_seed_engine().ok()?;
+    let (mut store, inst) = load_compiler(&seed_engine, &resolve_compiler(None)).ok()?;
+    if inst.get_export(&mut store, "trapReportBuild").is_none() {
+        eprintln!("vl: the compiler seed has no `trapReportBuild` export, so this trap prints unrendered");
+        return None;
+    }
+    let f = |store: &mut Store<()>, name: &str| inst.get_typed_func::<i32, i32>(&mut *store, name);
+    inst.get_typed_func::<(), i32>(&mut store, "trapReset").ok()?.call(&mut store, ()).ok()?;
+    let rows = match module {
+        Some(b) => src_rows_load(&mut store, &inst, b).unwrap_or(false),
+        None => false,
+    };
+    f(&mut store, "trapRowsSet").ok()?.call(&mut store, i32::from(rows)).ok()?;
+    let input = StrIn::probe(&mut store, &inst, "trapIn").ok()?;
+    let commit = f(&mut store, "trapInCommit").ok()?;
+    let add = f(&mut store, "trapFrameAdd").ok()?;
+    for (field, text) in [(0, head), (1, kind), (2, engine), (3, message)] {
+        input.send(&mut store, text).ok()?;
+        commit.call(&mut store, field).ok()?;
+    }
+    for off in frames {
+        add.call(&mut store, *off as i32).ok()?;
+    }
+    inst.get_typed_func::<(), i32>(&mut store, "trapReportBuild").ok()?.call(&mut store, ()).ok()?;
+    StrOut::probe(&mut store, &inst, "trapReport").ok()?.read(&mut store).ok()
 }
 
 /// Instantiate an emitted VL program with the host print-import family and run it
@@ -7266,10 +7217,12 @@ fn run_batch(cl: &CommandLine) -> Result<()> {
             Ok(()) => {
                 let _ = std::fs::remove_file(&err_path);
             }
-            // `{e:?}` renders the same context chain a failing `vl run` prints via
-            // `Error: {e:?}` on stderr, so downstream classification (grep for
-            // "parse error" / "failed to parse WebAssembly" / trap text) is stable.
-            Err(e) => std::fs::write(&err_path, format!("{e:?}\n"))?,
+            // What a failing `vl run` prints on stderr (`report`): a refusal's report, else
+            // the whole context chain, so a classifier reads one text either way.
+            Err(e) => match bare_refusal(&e) {
+                Some(r) => std::fs::write(&err_path, format!("{}\n", r.text))?,
+                None => std::fs::write(&err_path, format!("{e:?}\n"))?,
+            },
         }
     }
     if let Some(msg) = unused_defines_error() {
@@ -7929,6 +7882,7 @@ fn run_cache_action(
             compiler_hash(compiler)?.to_vec(),
             staged.into_bytes(),
             color.as_bytes().to_vec(),
+            DiagStyle::get().key().into_bytes(),
             root.into_bytes(),
             cwd.into_bytes(),
             sha256(source.as_bytes()).to_vec(),
@@ -8274,7 +8228,7 @@ fn trap_text(e: &Error) -> String {
 }
 
 /// Read a `<len>(i)` / `<at>(i, j)` indexed string off a test instance — the same
-/// per-code-point crossing the module fetch loop and `render_diags` use.
+/// per-code-point crossing the module fetch loop uses.
 fn read_test_str(
     store: &mut Store<()>,
     len: &TypedFunc<i32, i32>,
@@ -8838,7 +8792,8 @@ fn compile_test_file_cold(
     let arg_push = inst.get_typed_func::<i32, i32>(&mut store, "cliArgPush")?;
     let arg_commit = inst.get_typed_func::<(), i32>(&mut store, "cliArgCommit")?;
     arg_reset.call(&mut store, ())?;
-    for a in ["test", path, color_arg] {
+    // `color_arg` is the brain's worker flags, one per line, the colour last.
+    for a in ["test", path].into_iter().chain(color_arg.split('\n')) {
         for ch in a.chars() {
             arg_push.call(&mut store, ch as i32)?;
         }
@@ -9978,9 +9933,11 @@ fn pump_session(
                 let trace = test_trace_on();
                 let epoch = std::time::Instant::now();
                 let queue = std::mem::take(&mut test_queue);
-                // The seed names the colour it resolved; an older seed leaves it to the host's.
+                // The seed names the worker's flags, the colour it resolved last; an older seed
+                // leaves the colour to the host's.
                 let resolved = cmd_data.read(&mut store)?;
-                let color_arg = if resolved.starts_with("--color=") { &resolved } else { color_arg };
+                let last = resolved.rsplit('\n').next().unwrap_or_default();
+                let color_arg = if last.starts_with("--color=") { &resolved } else { color_arg };
                 let outcomes =
                     parallel_map_stack(queue.len(), workers, Some(MAIN_THREAD_STACK), |i| {
                         let start_us = epoch.elapsed().as_micros();
@@ -10309,94 +10266,17 @@ fn note_src_map(bytes: &[u8]) {
     }
 }
 
-/// The `at <file>:<line>:<col>` block under a trap, one line per wasm frame that resolves.
-/// Printed BESIDE wasmtime's own backtrace rather than replacing it: the offsets and the
-/// function names are what a bug report quotes, and this adds the position they lacked.
-/// The rows are read by the compiler seed (`srcLocateOut`); a seed that does not load leaves
-/// the trap's own report as it is.
-fn source_frames(err: &Error) -> Option<String> {
+/// The module offsets of a trap's wasm frames, innermost first, for `trap_report`.
+fn wasm_frames(err: &Error) -> Vec<u32> {
     // anyhow's own downcast, not the `chain()` one: wasmtime attaches the backtrace as a
-    // CONTEXT value and `WasmBacktrace` does not implement `std::error::Error`, so the
-    // `&dyn Error` chain never yields it.
-    let bt = err.downcast_ref::<WasmBacktrace>()?;
-    if bt.frames().iter().all(|f| f.module_offset().is_none()) {
-        return None;
-    }
-    let bytes = SRC_MODULE.lock().ok()?.clone()?;
-    let mut rows = SrcLocator::new(&bytes)?;
-    let mut out = String::new();
-    for frame in bt.frames() {
-        let Some(where_) = frame.module_offset().and_then(|o| rows.at(o as u32)) else {
-            continue;
-        };
-        let name = frame.func_name().unwrap_or("");
-        // The name section's own `@file:line` suffix is the DECLARATION's, and this
-        // line is the instruction's — printing both would read as a contradiction.
-        let name = name.split('@').next().unwrap_or(name);
-        if name.is_empty() {
-            out.push_str(&format!("    at {where_}\n"));
-        } else {
-            out.push_str(&format!("    at {where_}  in `{name}`\n"));
-        }
-    }
-    if out.is_empty() {
-        None
-    } else {
-        Some(out)
-    }
-}
-
-/// A module's `vl-src` rows on a compiler instance of their own, for a trap's source frames.
-struct SrcLocator {
-    store: Store<()>,
-    inst: Instance,
-    locate: TypedFunc<i32, i32>,
-}
-
-impl SrcLocator {
-    /// `None` when `bytes` has no rows, or the compiler seed does not load or predates them.
-    fn new(bytes: &[u8]) -> Option<Self> {
-        let engine = copying_seed_engine().ok()?;
-        let (mut store, inst) = load_compiler(&engine, &resolve_compiler(None)).ok()?;
-        if !src_rows_load(&mut store, &inst, bytes).ok()? {
-            return None;
-        }
-        let locate = inst
-            .get_typed_func::<i32, i32>(&mut store, "srcLocateOut")
-            .ok()?;
-        Some(SrcLocator {
-            store,
-            inst,
-            locate,
-        })
-    }
-
-    /// The name of the function whose body holds `off` (`srcFunctionNameOut`), or `None` when
-    /// that function has no name or no body holds it.
-    fn function_name(&mut self, off: u32) -> Option<String> {
-        let name = self
-            .inst
-            .get_typed_func::<i32, i32>(&mut self.store, "srcFunctionNameOut")
-            .ok()?;
-        if name.call(&mut self.store, off as i32).ok()? != 1 {
-            return None;
-        }
-        let text = BytesOut::probe(&mut self.store, &self.inst, "srcOut")
-            .and_then(|o| o.read(&mut self.store))
-            .ok()?;
-        Some(String::from_utf8_lossy(&text).into_owned())
-    }
-
-    /// `file:line:col` (display column) of the narrowest row holding `off`, or `None`.
-    fn at(&mut self, off: u32) -> Option<String> {
-        if self.locate.call(&mut self.store, off as i32).ok()? != 1 {
-            return None;
-        }
-        let text = BytesOut::probe(&mut self.store, &self.inst, "srcOut")
-            .and_then(|o| o.read(&mut self.store))
-            .ok()?;
-        Some(String::from_utf8_lossy(&text).into_owned())
-    }
+    // CONTEXT value and `WasmBacktrace` does not implement `std::error::Error`.
+    let Some(bt) = err.downcast_ref::<WasmBacktrace>() else {
+        return Vec::new();
+    };
+    bt.frames()
+        .iter()
+        .filter_map(|f| Some(f.module_offset()? as u32))
+        .collect()
 }
 
 /// Reads `bytes`' `vl-src` rows into the compiler's `src_rows.vl`; false when it has none.
@@ -10625,13 +10505,18 @@ fn report(err: Error) -> ! {
         );
         eprintln!();
     }
-    eprintln!("Error: {err:?}");
-    if let Some(frames) = source_frames(&err) {
-        eprintln!("\nvl source frames (innermost first):");
-        eprint!("{frames}");
+    // A refusal is the program's diagnostics, printed as `vl check` prints them.
+    if let Some(r) = bare_refusal(&err) {
+        eprintln!("{}", r.text);
+        std::process::exit(EXIT_FAILED);
     }
-    if let Some(note) = trap.and_then(trap_explanation) {
-        eprintln!("\nnote: {note}");
+    // The seed renders the report; a seed that does not load leaves the engine's own text.
+    let frames = wasm_frames(&err);
+    let module = SRC_MODULE.lock().ok().and_then(|m| m.clone());
+    let kind = trap.map(trap_kind).unwrap_or("");
+    match trap_report(module.as_deref(), &format!("{err:?}"), kind, "", "", &frames) {
+        Some(text) => eprint!("{text}"),
+        None => eprintln!("Error: {err:?}"),
     }
     // No automatic retry under copying: docs/internals/profiling-the-compiler.md says why.
     // The escape is named instead.
@@ -10734,6 +10619,12 @@ fn real_main() -> Result<()> {
         // and every usage error itself.
         _ => {
             let cl = parse_command_line(&args[1..]);
+            {
+                use std::io::IsTerminal;
+                // A batch writes each refusal to a file, which takes no colour.
+                let color = !cl.has("batch") && color_ok(std::io::stderr().is_terminal());
+                DiagStyle::set(DiagStyle { concise: cl.has("concise"), color });
+            }
             match cl.get("cmd").unwrap_or_default() {
                 "run" => run_cmd(&cl),
                 "build" => build_cmd(&BuildOpts::of(&cl)),
@@ -10854,6 +10745,7 @@ fn build_cache_action(
             compiler_hash(compiler)?.to_vec(),
             staged.as_bytes().to_vec(),
             color.as_bytes().to_vec(),
+            DiagStyle::get().key().into_bytes(),
             root.into_bytes(),
             cwd.into_bytes(),
             sha256(source.as_bytes()).to_vec(),

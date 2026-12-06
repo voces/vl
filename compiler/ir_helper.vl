@@ -56,6 +56,8 @@ import {
   eqRepIsStr,
   eqRepKind,
   eqRepList,
+  eqRepNullBeside,
+  eqRepNullSentinel,
   eqRepNumKind,
   eqRepSlot,
   eqRepUnionClaimed,
@@ -933,6 +935,11 @@ function arr(heap: i32, nul: boolean): i32 { return repRawOf(heap, nul) }
 
 function eqz(x: Opnd): Opnd { return instr(BOOL(), 0x45, [x]) }
 
+// `a <u b`, `a >u b` and `a >=u b` over i32s.
+function ltU(a: Opnd, b: Opnd): Opnd { return instr(BOOL(), 0x49, [a, b]) }
+function gtU(a: Opnd, b: Opnd): Opnd { return instr(BOOL(), 0x4b, [a, b]) }
+function geU(a: Opnd, b: Opnd): Opnd { return instr(BOOL(), 0x4f, [a, b]) }
+
 function shl(x: Opnd, k: i32): Opnd { return op(I32(), "shl", x, i32(k)) }
 
 function alen(a: Opnd): Opnd { return raw(I32(), "array.len", aTy(), [a], 0) }
@@ -1537,6 +1544,68 @@ export function irListGrowFnCode(out: u8[], lTy: i32, bTy: i32): i32 {
   eff("struct.set", lTy, [l, bk], 0)
   eff("struct.set", lTy, [l, cap], 2)
   return finish("__grow__", out)
+}
+
+// `__list_copy_<row>__(dst, d, src, s, n, down) -> i32`, a copy loop's block copy (`irCopyFact`):
+// 0, copying nothing, unless the loop from first-trip indices `d` and `s`, counting down when
+// `down`, would write the same `n` elements without trapping. Unsigned tests catch a wrapped
+// start or count; over one backing, the order must be one `array.copy` reproduces.
+export function irListCopyFnCode(out: u8[], lTy: i32, bTy: i32): i32 {
+  begin(I32())
+  const dst = param(arr(lTy, true))
+  const d = param(I32())
+  const src = param(arr(lTy, true))
+  const s = param(I32())
+  const n = param(I32())
+  const down = param(I32())
+  const m = local(I32(), 6)
+  const bd = local(arr(bTy, true), 7)
+  const bs = local(arr(bTy, true), 8)
+  const zero = i32(0)
+  set(m, sub(n, i32(1)))
+  // Counting down, the loop reads `start - m .. start`: in range when `start < len` and `m <=
+  // start`, and its low end is then `start - m`. Counting up, `start .. start + n`.
+  open()
+  returnIf(geU(d, field(dst, lTy, 1, I32())), zero)
+  returnIf(gtU(m, d), zero)
+  returnIf(geU(s, field(src, lTy, 1, I32())), zero)
+  returnIf(gtU(m, s), zero)
+  set(d, sub(d, m))
+  set(s, sub(s, m))
+  const bw = close()
+  open()
+  returnIf(gtU(d, field(dst, lTy, 1, I32())), zero)
+  returnIf(gtU(n, sub(field(dst, lTy, 1, I32()), d)), zero)
+  returnIf(gtU(s, field(src, lTy, 1, I32())), zero)
+  returnIf(gtU(n, sub(field(src, lTy, 1, I32()), s)), zero)
+  const fw = close()
+  put(sIf(test("ne", down, zero), bw, fw, -1, false))
+  set(bd, field(dst, lTy, 0, arr(bTy, true)))
+  set(bs, field(src, lTy, 0, arr(bTy, true)))
+  // Over one backing, a loop counting up overwrites what it has yet to read when the
+  // destination starts inside the source past its start; counting down, before it.
+  const same = raw(BOOL(), "ref.eq", -1, [bd, bs], 0)
+  open()
+  returnIf(
+    test(
+      "and",
+      test("eq", down, zero),
+      test("and", test("gt", d, s), ltU(sub(d, s), n)),
+    ),
+    zero,
+  )
+  returnIf(
+    test(
+      "and",
+      test("ne", down, zero),
+      test("and", test("lt", d, s), ltU(sub(s, d), n)),
+    ),
+    zero,
+  )
+  when(same, close())
+  eff("array.copy", bTy, [bd, d, bs, s, n], bTy)
+  ret(i32(1))
+  return finish("__list_copy__", out)
 }
 
 // —— scalar and record list views ——
@@ -2213,6 +2282,11 @@ function widenTo(x: Opnd, from: i32, to: i32): Opnd {
   return instr(F64(), 0xbb, [x])
 }
 
+// The rep an element of `null`-meeting rep `e` is read at: a nullable string reference, else its i32.
+function eqElemReadRep(e: i32): i32 {
+  return if eqRepIsStr(e) { repRawOf(sTy(), true) } else { I32() }
+}
+
 // Element `i` of backings `xa` and `xb`, of element reps `ea` and `eb`, leaving block 0 with 0 when
 // the pair differs: two numbers at the wider kind, two strings by `__str_eq__` (null equal only to
 // null), two lists by their own pair's `$eq`, which tests null itself.
@@ -2225,9 +2299,23 @@ function eqRepElemSame(
   xb: OVar,
   i: OVar,
 ) {
+  // `null` beside a nullable element: equal where that element is its null.
+  if eqRepNullBeside(ea, eb) || eqRepNullBeside(eb, ea) {
+    const onB = eqRepNullBeside(ea, eb)
+    const e = if onB { eb } else { ea }
+    const at = if onB { raw(eqElemReadRep(e), "array.get", bb, [xb, i], 0) } else { raw(eqElemReadRep(e), "array.get", ba, [xa, i], 0) }
+    if eqRepIsStr(e) {
+      yieldIf(eqz(isNull(at)), 0, i32(0))
+    } else {
+      yieldIf(test("ne", at, i32(eqRepNullSentinel(e))), 0, i32(0))
+    }
+    return 0
+  }
   const na = eqRepNumKind(ea)
   const nb = eqRepNumKind(eb)
   if na >= 0 && nb >= 0 {
+    // Two `null`s are equal whatever each stored as its sentinel.
+    if na == 6 { return 0 }
     const w = eqWideKind(na, nb)
     const va = widenTo(raw(numRep(na), "array.get", ba, [xa, i], 0), na, w)
     const vb = widenTo(raw(numRep(nb), "array.get", bb, [xb, i], 0), nb, w)

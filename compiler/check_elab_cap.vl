@@ -96,6 +96,7 @@ import {
   tyElemOpen,
   tyFieldTyOf,
   tyHasHole,
+  tyIsPrimUnion,
   tyKeyOf,
   tyMutEpoch,
   tyPathCycles,
@@ -142,6 +143,7 @@ import {
   unwrapParen,
 } from "./ast"
 import { curFnDeclIx, inferQuiet, quietDepth } from "./check_cursor"
+import { monoRecheckDepth } from "./check_list_union"
 import { litPinN } from "./check_literals"
 import {
   identBoundFnDeclOf,
@@ -263,6 +265,12 @@ export let elabCapDeadTests = 0
 // statement just checked leaves the rest of its block dead there.
 export let elabCapAlwaysTests = 0
 export let elabCapDeadRest = false
+
+// Whether what is checked now is the program's own text, not an instance a generic or
+// un-annotated body is checked at: the null-handling findings are reported only there.
+export function ownTextChecked(): boolean {
+  return monoRecheckDepth == 0 && !elabCapLive() && !inferQuiet
+}
 
 // Whether a record made now belongs to the elaboration in progress.
 export function elabCapLive(): boolean {
@@ -673,6 +681,18 @@ export function coerceRecordOpen(): boolean {
 export function elabCapKeySet(k: i32) {
   elabCapKey = k
   return 0
+}
+
+// The parameters the re-checked instance's key binds by a storage entry (`$rep.<i>`): a test of
+// one, like a test of a type variable, is decided by the key.
+let elabCapEntryParams: i32[] = []
+export function elabCapEntryParamsSwap(ps: i32[]): i32[] {
+  const was = elabCapEntryParams
+  elabCapEntryParams = ps
+  return was
+}
+export function elabCapEntryParamIs(d: i32): boolean {
+  return d >= 0 && i32ListHas(elabCapEntryParams, d)
 }
 
 // Per elaboration key, the positions of the un-annotated parameters its calls hand a collection the
@@ -1153,6 +1173,8 @@ export function elabNestNote(
   let open = nTyParams > 0
   for p in paramTys {
     if p >= 0 && p < T.tys.length && tyHasTyVar(p) { open = true }
+    // A parameter union-member instancing may copy at a member is re-checked at that member.
+    if tyIsPrimUnion(p) { open = true }
   }
   // A closed declaration in an open encloser reads the encloser's open captures (D4046), and so
   // does one whose encloser is closed but nested in an open one.
@@ -7124,6 +7146,7 @@ export function checkElabCapStateReset() {
   elabCapDeadDiags = 0
   elabCapDeadIx = Map()
   elabCapDeadRest = false
+  elabCapEntryParams = []
   elabCapDeadTests = 0
   elabCapIsPat = Map()
   elabCapIsTy = Map()

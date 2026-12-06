@@ -1,0 +1,418 @@
+// Native `vl run` argument routing: which tokens belong to the host and which to the program.
+// `--` ends host parsing, an unknown dash-led token before it is a usage error (exit 2) naming
+// the token and the remedy, and the spellings that worked before still do. The probe reads argv
+// through `__args_count__` / `__args_get__`, which are native-only.
+
+import { fail, it } from "std:test"
+import { EnvOverride, IoError, runProgramWith } from "std:process"
+import { pathExists, readTextFile } from "std:fs"
+import { endsWith, split, trim } from "std:str"
+import { toString } from "std:fmt"
+import { decodeUtf8Lossy } from "std:utf8"
+import { binaryen, env, scratchDir, writeIn } from "./support/harness"
+import { has, want } from "./support/fmtcli"
+
+// An optimizer flag builds through `wasm-opt`; on a host without it `vl run -O` refuses exactly
+// as `vl build -O` does, which the build-flag cases pin instead of argv.
+const WASM_OPT = binaryen("wasm-opt")
+const HAVE_OPT = pathExists(WASM_OPT) == true
+const NO_OPT_SAID = "requires `wasm-opt`"
+
+// Echoes argv: the count, then one line per argument.
+const PROBE = "import { decodeUtf8Lossy } from \"std:utf8\"\n"
+  + "const n = __args_count__()\n"
+  + "print(n)\n"
+  + "let i = 0\n"
+  + "while i < n {\n"
+  + "  print(decodeUtf8Lossy(__args_get__(i)))\n"
+  + "  i = i + 1\n"
+  + "}\n"
+
+type Ran = { code: i32, out: string, err: string }
+
+// What `nativeEnv(OPT_ENV)` gave the Deno spawns: the tree's std and seed, a cold compile, no
+// backtrace, no colour, and `wasm-opt` when this host has one.
+function nativeEnv(): EnvOverride[] {
+  const edits: EnvOverride[] = [
+    { name: "NO_COLOR", value: "1" },
+    { name: "RUST_BACKTRACE", value: "0" },
+    { name: "VL_NO_COMPILE_CACHE", value: "1" },
+    { name: "VL_STD", value: env("VL_STD") },
+    {
+      name: "VL_COMPILER_WASM",
+      value: env("VL_COMPILER_WASM"),
+    },
+  ]
+  if HAVE_OPT { edits.push({ name: "VL_WASM_OPT", value: WASM_OPT }) }
+  return edits
+}
+
+function spawn(sub: string, args: string[], cwd: string | null): Ran {
+  const argv = [sub]
+  for a in args { argv.push(a) }
+  // stdin is an empty pipe, never inherited: a `vl run` that resolves NO source file falls
+  // through to the stdin read, and an open stdin would block it forever; an empty one shows
+  // the old hang as a wrong MESSAGE, which is asserted.
+  const r = runProgramWith(
+    env("VL_BIN"),
+    argv,
+    { cwd: cwd, stdin: [], env: nativeEnv() },
+  )
+  if r is IoError { fail("could not start " + env("VL_BIN") + ": " + r.msg) }
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+// `vl run <args>` with `VL_COMPILER_WASM` rather than `--compiler`, because the point here is
+// argument handling: an extra flag would change what `vl run` is parsing.
+function run(args: string[], cwd: string | null): Ran {
+  return spawn("run", args, cwd)
+}
+
+function build(args: string[]): Ran { return spawn("build", args, null) }
+
+// stdout as lines, with the trailing blank from the final newline dropped
+// (JS `s.replace(/\n$/, "").split("\n")`).
+function lines(s: string): string[] {
+  if endsWith(s, "\n") { return split(s.slice(0, s.length - 1), "\n") }
+  return split(s, "\n")
+}
+
+function quoted(xs: string[]): string {
+  let t = "["
+  let i = 0
+  while i < xs.length {
+    if i > 0 { t = t + "," }
+    t = t + "\"" + xs[i] + "\""
+    i = i + 1
+  }
+  return t + "]"
+}
+
+function sameList(a: string[], b: string[]): boolean {
+  if a.length != b.length { return false }
+  let i = 0
+  while i < a.length {
+    if a[i] != b[i] { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// Assert the program ran and saw exactly `args` as its argument list.
+function expectArgs(r: Ran, args: string[], what: string) {
+  if r.code != 0 {
+    fail(what + ": expected exit 0, got \{r.code}: " + r.err.trim())
+  }
+  const got = lines(r.out)
+  const expected = [args.length.toString()]
+  for a in args { expected.push(a) }
+  want(
+    sameList(got, expected),
+    what + ": expected argv " + quoted(expected) + ", got " + quoted(got),
+  )
+}
+
+// NEW control (the Deno test had none): `lines` drops exactly one trailing newline, as the
+// JavaScript regex `/\n$/` did, and `sameList` is an exact comparison.
+it(
+  "run-args: the `lines` and `sameList` predicates accept and reject as the regex did",
+  () => {
+    want(
+      sameList(lines("a\nb\n"), ["a", "b"]),
+      "one trailing newline is dropped",
+    )
+    want(sameList(lines("a\nb"), ["a", "b"]), "no trailing newline: unchanged")
+    want(
+      sameList(lines("a\n\n"), ["a", ""]),
+      "only ONE trailing newline is dropped",
+    )
+    want(sameList(lines("0\n"), ["0"]), "single line")
+    want(!sameList(["a"], ["a", "b"]), "length differs")
+    want(!sameList(["a", "b"], ["a", "c"]), "element differs")
+  },
+)
+
+// ── The bug: a flag-shaped PROGRAM argument must reach the guest ──────────────
+
+it("run: a flag-shaped program argument arrives after `--`", () => {
+  const dir = scratchDir("run_args_1")
+  const file = writeIn(dir, "probe.vl", PROBE)
+  // The headline case. On 26fa381c this printed `1` / `x`.
+  expectArgs(run([file, "--", "-v", "x"], null), ["-v", "x"], "-- -v x")
+  // Long flags, a flag with an `=` value, and a bare `-` all pass verbatim.
+  expectArgs(
+    run([file, "--", "--verbose", "--out=x", "-"], null),
+    ["--verbose", "--out=x", "-"],
+    "long/=/bare-dash",
+  )
+  // A token that collides with one of the HOST's own flags is still the
+  // program's once it is past the separator.
+  expectArgs(
+    run([file, "--", "--compiler", "-O", "--batch"], null),
+    ["--compiler", "-O", "--batch"],
+    "host-flag spellings past `--`",
+  )
+  // A SECOND `--` is data, not a second separator.
+  expectArgs(run([file, "--", "--", "-v"], null), ["--", "-v"], "double --")
+  // Positionals before the separator keep their place ahead of the tail.
+  expectArgs(run([file, "a", "--", "-b"], null), ["a", "-b"], "a -- -b")
+  // `--` with nothing after it is an empty argument list, not an error.
+  expectArgs(run([file, "--"], null), [], "trailing --")
+})
+
+it("run: `--batch` after `--` is the program's, not the host's", () => {
+  const dir = scratchDir("run_args_2")
+  const file = writeIn(dir, "probe.vl", PROBE)
+  // The batch probe used to scan the whole command line, so this dispatched
+  // into `run_batch` and died with "vl run --batch: unknown flag `--`" (rc 1).
+  const r = run([file, "--", "--batch", "x"], null)
+  expectArgs(r, ["--batch", "x"], "-- --batch x")
+})
+
+// ── The rejection: loud, exit 2, names the token and the remedy ───────────────
+
+it(
+  "run: an unknown dash-led token before `--` is a usage error naming it",
+  () => {
+    const dir = scratchDir("run_args_3")
+    const file = writeIn(dir, "probe.vl", PROBE)
+    const r = run([file, "-v", "x"], null)
+    // 2 is this CLI's usage-error code (`usage()` here, `cliUsageErr` in
+    // compiler/cli.vl); 1 means the program or its compilation failed.
+    if r.code != 2 { fail("expected exit 2, got \{r.code}: " + r.err.trim()) }
+    want(
+      has(r.err, "unknown flag `-v`"),
+      "the error must NAME the token, got: " + r.err,
+    )
+    want(
+      has(r.err, "after `--`"),
+      "the error must name `--` as the remedy, got: " + r.err,
+    )
+    // ...and it must name the token IN the remedy, so the note is a runnable line.
+    want(
+      has(r.err, "vl run <file.vl> -- -v"),
+      "the remedy must echo the token, got: " + r.err,
+    )
+    // The rejection replaces the run — the program must not have executed.
+    want(r.out == "", "the program ran anyway, stdout: " + r.out)
+  },
+)
+
+it(
+  "run: `-o <path>` no longer eats the flag and injects its value into argv",
+  () => {
+    const dir = scratchDir("run_args_4")
+    const file = writeIn(dir, "probe.vl", PROBE)
+    // `-o` is a `vl build` flag and has never meant anything to `run`. It used to
+    // be swallowed while `out.wasm` became the program's ONLY argument.
+    const r = run([file, "-o", dir + "/out.wasm"], null)
+    if r.code != 2 { fail("expected exit 2, got \{r.code}: " + r.err.trim()) }
+    want(
+      has(r.err, "unknown flag `-o`"),
+      "the error must name `-o`, got: " + r.err,
+    )
+  },
+)
+
+it(
+  "run: a dash-led FILE argument errors with the `./` remedy, never hangs",
+  () => {
+    const dir = scratchDir("run_args_5")
+    writeIn(dir, "probe.vl", PROBE)
+    writeIn(dir, "-weird.vl", PROBE)
+    // Bare `-weird.vl` is indistinguishable from a flag. It used to set no file
+    // and fall into the stdin read; now it names the token AND, because the token
+    // also names an existing path, the `./` spelling that fixes it. The child runs
+    // IN `dir` (its own cwd), not the suite's.
+    const bad = run(["-weird.vl", "a"], dir)
+    if bad.code != 2 {
+      fail("expected exit 2, got \{bad.code}: " + bad.err.trim())
+    }
+    want(
+      has(bad.err, "unknown flag `-weird.vl`"),
+      "the error must name the token, got: " + bad.err,
+    )
+    want(
+      has(bad.err, "./-weird.vl"),
+      "an existing dash-led path must get the ./ remedy, got: " + bad.err,
+    )
+    // And the remedy it names actually works.
+    expectArgs(run(["./-weird.vl", "a"], dir), ["a"], "./-weird.vl a")
+  },
+)
+
+it(
+  "run: a value-taking flag with no value is a usage error, not a silent default",
+  () => {
+    const dir = scratchDir("run_args_6")
+    const file = writeIn(dir, "probe.vl", PROBE)
+    // Used to leave `compiler` unset and resolve the DEFAULT seed, so a truncated
+    // command line silently ran against a compiler the caller never named.
+    const r = run([file, "--compiler"], null)
+    if r.code != 2 { fail("expected exit 2, got \{r.code}: " + r.err.trim()) }
+    want(
+      has(r.err, "`--compiler` requires a value"),
+      "expected a missing-value usage error, got: " + r.err,
+    )
+  },
+)
+
+// ── The spellings that worked before must still work ──────────────────────────
+
+it("run: today's working spellings are unchanged (no separator needed)", () => {
+  const dir = scratchDir("run_args_7")
+  const file = writeIn(dir, "probe.vl", PROBE)
+  // No arguments at all — the list is empty, not absent.
+  expectArgs(run([file], null), [], "vl run p.vl")
+  // Plain positionals, with NO `--`: the separator is permitted, not required.
+  expectArgs(run([file, "a", "b"], null), ["a", "b"], "vl run p.vl a b")
+  expectArgs(
+    run([file, "hello", "world", "42"], null),
+    ["hello", "world", "42"],
+    "three positionals",
+  )
+  // An EMPTY argument is a real argument and survives (`""` is not dash-led).
+  expectArgs(run([file, "", "x"], null), ["", "x"], "empty arg preserved")
+  // A build flag shapes the module that runs (`vl build` with it), and never enters argv.
+  if HAVE_OPT {
+    expectArgs(run(["-O", file, "a"], null), ["a"], "vl run -O p.vl a")
+  } else {
+    const r = run(["-O", file, "a"], null)
+    if r.code == 0 || !has(r.err, NO_OPT_SAID) {
+      fail(
+        "vl run -O p.vl a with no wasm-opt: want vl build's refusal, got rc \{r.code}: "
+          + r.err,
+      )
+    }
+  }
+  // The run must match `vl build -O3`'s module exactly (D18014 was an `-O3`-only argument
+  // read), and the flag must not enter argv.
+  const o3 = file + ".o3.wasm"
+  const b3 = build([file, "-O3", "-o", o3])
+  const got3 = run(["-O3", file, "a"], null)
+  // With no module written (no wasm-opt here), the run refuses as the build did.
+  let want3: Ran = { code: b3.code, out: "", err: b3.err }
+  if b3.code == 0 { want3 = run([o3, "a"], null) }
+  if b3.code != 0 && !has(got3.err, NO_OPT_SAID) {
+    fail(
+      "vl run -O3 p.vl a: want vl build -O3's refusal ("
+        + want3.err.trim()
+        + "), got "
+        + got3.err,
+    )
+  }
+  want(
+    (got3.code == 0) == (want3.code == 0) && got3.out == want3.out,
+    "vl run -O3 p.vl a: want vl build -O3's module (rc \{want3.code}, \""
+      + want3.out
+      + "\"), got rc \{got3.code}, \""
+      + got3.out
+      + "\"",
+  )
+  expectArgs(run(["--names", file, "a"], null), ["a"], "vl run --names p.vl a")
+  // `--wat` writes beside a built module, and `vl run` writes none: refused.
+  const wat = run([file, "--wat", "a"], null)
+  if wat.code == 0 || !has(wat.err, "vl build <file.vl> --wat") {
+    fail(
+      "vl run p.vl --wat: want a refusal naming `vl build --wat`, got rc \{wat.code}: "
+        + wat.err,
+    )
+  }
+  expectArgs(
+    run([file, "--no-validate", "a"], null),
+    ["a"],
+    "vl run p.vl --no-validate a",
+  )
+  // `--compiler X` AFTER the file — the spelling tests/vl/union_return_sink.test.vl
+  // and tests/vl_diag_pos use. Neither the flag nor its value reaches argv.
+  const compiler = env("VL_COMPILER_WASM")
+  expectArgs(
+    run([file, "--compiler", compiler, "a"], null),
+    ["a"],
+    "vl run p.vl --compiler X a",
+  )
+  // ...and before the file, too.
+  expectArgs(
+    run(["--compiler", compiler, file, "a"], null),
+    ["a"],
+    "vl run --compiler X p.vl a",
+  )
+})
+
+it("run: `-e` keeps every positional as a program argument", () => {
+  // With `-e` there is no source file, so no positional is one. The first used to
+  // be assigned to `file` — which the `-e` path never reads — and disappear.
+  const src = "print(__args_count__())"
+  const r = run(["-e", src, "a", "b"], null)
+  if r.code != 0 { fail("expected exit 0, got \{r.code}: " + r.err.trim()) }
+  want(
+    lines(r.out)[0] == "2",
+    "expected 2 args on the -e path, got: " + r.out.trim(),
+  )
+  // `-e` with no positionals is still an empty list.
+  const none = run(["-e", src], null)
+  want(lines(none.out)[0] == "0", "expected 0 args, got: " + none.out.trim())
+})
+
+it("run: --batch and the stdin path are untouched", () => {
+  const dir = scratchDir("run_args_8")
+  const file = writeIn(dir, "probe.vl", PROBE)
+  // `--batch` before any separator still dispatches to the batch runner, which
+  // writes one `.out` per case. Program arguments are empty under `--batch` (one
+  // process, many programs), which is what the probe reports.
+  const out = dir + "/bout"
+  const r = run(["--batch", "--out-dir", out, file], null)
+  if r.code != 0 { fail("--batch exited \{r.code}: " + r.err.trim()) }
+  const got = readTextFile(out + "/probe.vl.out")
+  if got is IoError { fail("could not read " + out + "/probe.vl.out") }
+  want(
+    lines(got)[0] == "0",
+    "expected 0 args under --batch, got: " + got.trim(),
+  )
+})
+
+it("run: `-O` runs the module `vl build -O` writes (D17995)", () => {
+  // D17994's witness: its `-O` build differs from its plain one, so a `vl run -O` that
+  // built plain would print where `vl build -O` does not.
+  const dir = scratchDir("run_args_9")
+  const file = writeIn(
+    dir,
+    "w.vl",
+    "import { toString } from \"std:fmt\"\n"
+      + "function inc(a) { return a + 1 }\n"
+      + "function boxed(h) { return { v: h(5) } }\n"
+      + "const r: { h: (n: i32) => i32 } = { h: inc }\n"
+      + "print(\"s\" + toString(r.h(8)))\n"
+      + "print(boxed(inc).v)\n",
+  )
+  for rung in ["-O", "-O3"] {
+    const b = build([file, rung, "-o", dir + "/w.wasm"])
+    let wantOut: string | null = null
+    if b.code == 0 { wantOut = run([dir + "/w.wasm"], null).out }
+    const got = run([rung, file], null)
+    let bad = false
+    if wantOut is string {
+      bad = got.code != 0 || got.out != wantOut
+    } else {
+      bad = got.code == 0
+    }
+    if bad {
+      let wanted = "the refusal vl build " + rung + " gives"
+      if wantOut is string { wanted = "\"" + wantOut + "\"" }
+      fail(
+        "vl run "
+          + rung
+          + ": want "
+          + wanted
+          + ", got rc \{got.code}: \""
+          + got.out
+          + "\" "
+          + got.err,
+      )
+    }
+  }
+})

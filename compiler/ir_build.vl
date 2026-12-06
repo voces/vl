@@ -1,6 +1,6 @@
 import { testFault } from "./test_fault"
 import { memberCallTakesBuiltin } from "./ir_member_rung"
-import { eqRepUnionClaimed } from "./ir_eq"
+import { eqRepUnionClaimed, listRepHeaps } from "./ir_eq"
 import { irVerifyFault } from "./ir_verify_fault"
 import { irDce } from "./ir_dce"
 import {
@@ -9,7 +9,7 @@ import {
   injectRecPlan,
   unionBankRetagOf,
 } from "./ir_union"
-import { fnrepResultTyOf } from "./fnrep_state"
+import { fnrepParamTyOf, fnrepResultTyOf } from "./fnrep_state"
 import { fnPosHeader, fnPosHeaderOn, gInstShadow } from "./inst_src"
 import {
   instDeclSlotsMany,
@@ -43,7 +43,8 @@ import {
   listElemDecide,
   startPosOf,
 } from "./ir_fnrep"
-import { UNROLL_COPIES, UnrollFact, irUnrollFact } from "./ir_unroll"
+import { UNROLL_COPIES, UnrollFact, irLoopShape } from "./ir_unroll"
+import { CopyFact } from "./ir_loop_copy"
 import { cgNoteLegacy, cgRecord, cgReset, cgSeal } from "./ir_callgraph"
 import {
   fnTagValueArmCalleeOf,
@@ -174,7 +175,7 @@ import {
 import { irTyF64, irTyI64 } from "./ir_helper"
 import { fnSigIdxOfFn } from "./emit_closure_sites"
 import { numUnionMinted } from "./check_union_mint"
-import { i32ListHas, strListHas } from "./listutil"
+import { i32ListHas, i32ListIndexOf, strListHas } from "./listutil"
 import {
   ArrayLit,
   AsExpr,
@@ -416,7 +417,6 @@ import {
   armIndexWriteArmsOf,
   armSiteAtLitSet,
   arrCopyCallNamed,
-  arrCopyPlanOf,
   arrLitElemIsConst,
   arrLitLongRouteOf,
   arrLitShortWhy,
@@ -843,6 +843,7 @@ import {
   repScanLim,
   repSigKindOfTy,
   repTyOf,
+  repTyOfSharedReads,
 } from "./emit_rep"
 import {
   captureLoopNodeOf,
@@ -1131,6 +1132,7 @@ import {
   TY_I32,
   TY_I64,
   TY_NEVER,
+  TY_NULL,
   TY_NUL_STR,
   TY_STR,
   TyObj,
@@ -1636,6 +1638,10 @@ function claimKept(fnIx: i32, fnPos: i32, kept: IrFn, out: u8[]): boolean {
   declinePending(fnIx, "", "this function")
   const why = irLowerClaim(ib, globalCtxOf(fnPos), fnPos, out)
   for r in irLowerRowFitsTake() { count(r) }
+  // A type read back off a rep node several types share (D18635): the instrument that reaches 0.
+  const shared = repTyOfSharedReads() - ibSharedBase
+  ibSharedBase = ibSharedBase + shared
+  if shared > 0 { countBy("repTyOf shared node", shared) }
   if !irSharedEmptiesHeld() {
     emitSoftFail = false
     emitFail(
@@ -1843,6 +1849,9 @@ function dceNoted(gone: i32) {
   return 0
 }
 
+// The shared `repTyOf` answers counted before this compile's report began.
+let ibSharedBase = 0
+
 // Starts a compile's report.
 export function irShadowBegin() {
   irLowerRowFitsTake()
@@ -1850,23 +1859,26 @@ export function irShadowBegin() {
   cgReset()
   ibRowKey = []
   ibRowN = []
+  ibSharedBase = repTyOfSharedReads()
   claimScopeOpen = false
   cellHeapMemo = Map()
   rowStoredMemo = Map()
   return 0
 }
 
-function count(key: string) {
+function count(key: string) { return countBy(key, 1) }
+
+function countBy(key: string, n: i32) {
   let i = 0
   while i < ibRowKey.length {
     if ibRowKey[i] == key {
-      ibRowN[i] = ibRowN[i] + 1
+      ibRowN[i] = ibRowN[i] + n
       return 0
     }
     i = i + 1
   }
   ibRowKey.push(key)
-  ibRowN.push(1)
+  ibRowN.push(n)
   return 0
 }
 
@@ -3964,14 +3976,12 @@ export function readNonNull(b: i32[], v: Opnd, at: i32): Opnd {
   const n = repNodeAt(r)
   if n is RBox { return v }
   if !(n is RNullable) { return irBMiss("read non-null of " + repWhat(r)) }
+  // Typed as the operand past its null, not by the inner rep's first minter: a hash-consed node
+  // (the atom every literal set shares) names any type that minted it, or none.
+  const vt = if v is OVar && v.ov >= 0 && v.ov < ib.irVars.length { subtractTy(ib.irVars[v.ov].vTy, TY_NULL) } else { -1 }
+  const it = if vt >= 0 && repNodeOfTy(vt) == n.rnInner { vt } else { repTyOf(n.rnInner) }
   if n.rnDisc == 1 {
-    return irBLetTempTy(
-      b,
-      { rcV: v, rcAt: at, rcNn: 1 },
-      at,
-      n.rnInner,
-      repTyOf(n.rnInner),
-    )
+    return irBLetTempTy(b, { rcV: v, rcAt: at, rcNn: 1 }, at, n.rnInner, it)
   }
   if n.rnDisc == 4 && !heldAsBox(n.rnInner) {
     // The one arm left is a scalar atom: the box's payload, unboxed at that atom's kind.
@@ -3982,19 +3992,13 @@ export function readNonNull(b: i32[], v: Opnd, at: i32): Opnd {
       { bnV: v, bnAt: at, bnRep: n.rnInner, bnAtom: ak, bnCon: -1 },
       at,
       n.rnInner,
-      repTyOf(n.rnInner),
+      it,
     )
   }
   if n.rnDisc == 4 {
-    return irBLetTempTy(
-      b,
-      { rcV: v, rcAt: at, rcNn: 1 },
-      at,
-      n.rnInner,
-      repTyOf(n.rnInner),
-    )
+    return irBLetTempTy(b, { rcV: v, rcAt: at, rcNn: 1 }, at, n.rnInner, it)
   }
-  return repTemp(b, { rgV: v }, at, n.rnInner)
+  return repTempTy(b, { rgV: v }, at, n.rnInner, it)
 }
 
 // The scalar atom kind (0 `i32` to 5 `f32`, or the vector's) whose payload rep `r` is, or -1.
@@ -4792,11 +4796,17 @@ export function irBLetTempTy(
     || p == "f32"
     || p == "f64"
     || p == "bool"
-  const ty2 = if scalar && placeHeldOpen(exprPlace(ix), ty1, rep) && repTyOf(rep) >= 0 { repTyOf(rep) } else { ty1 }
+  const held = scalar && placeHeldOpen(exprPlace(ix), ty1, rep)
+  const pt = if held { repElemTyOfName(
+    if p == "bool" { "boolean" } else if p == null { "" } else { p },
+  ) } else { -1 }
+  const st = if !held { -1 } else if pt >= 0 && repNodeOfTy(pt) == rep { pt } else { repTyOf(rep) }
+  const ty2 = if st >= 0 { st } else { ty1 }
   // A closure held at an open type's uniform closure rep is typed at that rep's own type, which
   // rule 1 takes as held (`closureHeld`), so its type and rep agree for rule 3.
-  const crt = repTyOf(rep)
-  const cloHeld = repNodeAt(rep) is RClosure
+  const isClo = repNodeAt(rep) is RClosure
+  const crt = if isClo { repTyOf(rep) } else { -1 }
+  const cloHeld = isClo
     && repNodeOfTy(ty2) != rep
     && crt >= 0
     && repNodeOfTy(crt) == rep
@@ -8477,11 +8487,12 @@ function globalStoreTy(d: i32, rep: i32): i32 {
   }
   // A cell whose type has no rep (`openCellRep`) is stored at its rep's type.
   if globalTyRep(ht) < 0 && repTyOf(rep) >= 0 { return repTyOf(rep) }
-  const rt = rowlessStoredTy(ht, repNodeOfTy(ht), repTyOf(rep))
+  const hr = repNodeOfTy(ht)
+  const rt = if rowlessRecord(ht, hr) { rowlessStoredTy(ht, hr, repTyOf(rep)) } else { -1 }
   if rt >= 0 { return rt }
   // A rowless record held at a row whose type is open only where its rep closes it (a function
   // field held as its id) is stored at that row, as `globalCellRowReadTy` reads it.
-  const ct = repTyOf(rep)
+  const ct = if repNodeAt(rep) is RRecord { repTyOf(rep) } else { -1 }
   if (
     ct >= 0
     && rowlessRecord(ht, repNodeOfTy(ht))
@@ -8622,7 +8633,7 @@ function calleeSig(pos: i32): boolean {
   if !(fn is FuncDecl) { return false }
   const ps: i32[] = []
   for p in fn.fnParams {
-    const pt = calleeParamTy(p, d)
+    const pt = calleeParamTy(p, d, pos)
     const r = repNodeOfTy(pt)
     if !valueRep(r, pt) { return false }
     ps.push(r)
@@ -9206,7 +9217,7 @@ function directCallAt(b: i32[], c: Call, ix: i32, pos: i32, recv: i32): Rhs {
         if barm == "member" { return missRhs("bundle argument member") }
       }
       // An argument is delivered at its parameter's rep in the callee's signature (`calleeSig`).
-      const pt = calleeParamTy(callee.fnParams[i], inst)
+      const pt = calleeParamTy(callee.fnParams[i], inst, pos)
       const pr = repNodeOfTy(pt)
       // A bundle read handed to a parameter of one closure is the member legacy picks off its record
       // (`bundleArgArmOf`'s member arm, `bundleHandMemberAt`); none picked is legacy's refusal.
@@ -13062,7 +13073,7 @@ function retagTyClosed(ty: i32, arm: boolean): boolean {
 // `deliver`'s value, before its union retag.
 function deliverAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
   // A tagged set's value delivered into a union of function types is boxed per member (D17864).
-  const boxTy = if dstTy >= 0 { dstTy } else if dst >= 0 { repTyOf(dst) } else { -1 }
+  const boxTy = if dstTy >= 0 { dstTy } else if dst >= 0 && repNodeAt(dst) is RBox { repTyOf(dst) } else { -1 }
   if tagBoxReady(ix, dst, boxTy) { return tagBoxDispatch(b, ix, dst, boxTy) }
   // A reference an assignment used as a value stores is captured at the rep its store holds it.
   if (ibAsgCapWant[ix] ?? false) && !asgCapBeforeStore(ix) {
@@ -15610,11 +15621,10 @@ function truncSatRhs(b: i32[], c: Call, ix: i32): Rhs {
   return r
 }
 
-// `__array_copy__(dst, dstAt, src, srcAt, count)` as legacy's arm writes it (`arrCopyPlanOf`): the
-// five operands as they stand, two lists of one rep and three i32s. A refused site is a named miss.
+// `__array_copy__(dst, dstAt, src, srcAt, count)`: the five operands as they stand, two lists of
+// one rep stored where `listRepHeaps` names and three i32s. A refused site is a named miss.
 function listCopyStmt(b: i32[], n: Call, ix: i32): i32 {
   if n.callArgs.length != 5 { return skip("list copy arguments") }
-  if arrCopyPlanOf(ix, ibFnIx).acWhy != "" { return skip("list copy refused") }
   const args: Opnd[] = []
   const starts: i32[] = []
   for a in n.callArgs {
@@ -15631,6 +15641,7 @@ function listCopyStmt(b: i32[], n: Call, ix: i32): i32 {
   if !(repNodeAt(dl) is RList) || irBOpRep(args[2]) != dl {
     return skip("list copy list rep")
   }
+  if listRepHeaps(dl).length != 2 { return skip("list copy refused") }
   for k in [1, 3, 4] {
     if repPrim(irBOpRep(args[k])) != "i32" {
       return skip("list copy operand coercion")
@@ -20447,7 +20458,8 @@ function repDeclaresLocal(r: i32): boolean {
     RPrim => true
     RAtom | RMap | RBox | RClosure => true
     RNullable => repDeclaresLocal(n.rnInner)
-    RRecord => repOfTy(repTyOf(r)).rdSlot >= 0
+    // `repOfTy` names no row, so no record rep declares a local here.
+    RRecord => false
     RList => refRepValtype(r).length > 0
       || repPrim(n.rlsElem) != null && !repSubWord(n.rlsElem)
     RUnsup | RNoValue | RRaw => false
@@ -21495,14 +21507,89 @@ function forRangeStmt(b: i32[], n: ForRange, ix: i32) {
   irBNode(loopBody, { asDst: v, asSrc: nv }, -1, ibNoValue, ix)
   irBNode(loopBody, { brLabel: top, brHas: false, brVal: c }, -1, ibNoValue, ix)
   const blockBody: i32[] = []
-  const fact = irUnrollFact(ib, loopBody, top)
-  if fact != null && fact.ufVar == v {
-    unrolledMain(b, blockBody, fact, ix, n.frBody, n.frLabel, brk, ix, -1)
+  const shape = irLoopShape(ib, loopBody, top)
+  if shape is CopyFact {
+    copyPrologue(blockBody, shape, ix)
+  } else if shape is UnrollFact && shape.ufVar == v {
+    unrolledMain(b, blockBody, shape, ix, n.frBody, n.frLabel, brk, ix, -1)
     if ibMiss != "" { return 0 }
   }
   irBNode(blockBody, { lpLabel: top, lpBody: loopBody }, -1, ibNoValue, ix)
   irBNode(b, { bkLabel: brk, bkBody: blockBody, bkOut: -1 }, -1, ibNoValue, ix)
   return 0
+}
+
+// A copy loop's prologue (`irCopyFact`) into `out`, before the rolled loop: when the loop would
+// run a trip, its `n` trips as one checked block copy, and when that copies, each stepped variable
+// advanced by `n`, so the rolled loop's first test leaves it.
+function copyPrologue(out: i32[], cf: CopyFact, ix: i32) {
+  const ri = repNodeOfTy(TY_I32)
+  const iv: Opnd = { ov: cf.cfIv }
+  const runs = irBLetTempTy(
+    out,
+    {
+      poOp: if cf.cfDown { "gt" } else { "lt" },
+      poArgs: [iv, cf.cfBound],
+    },
+    ix,
+    ibBool,
+    TY_BOOL,
+  )
+  const th: i32[] = []
+  // `bound - iv` counting up, `iv - bound` counting down: the trip count as an unsigned i32.
+  const nv = irVarNew(ib, ri, TY_I32, "local", -1)
+  const nt = irBLetTempTy(
+    th,
+    {
+      poOp: "sub",
+      poArgs: if cf.cfDown { [iv, cf.cfBound] } else { [cf.cfBound, iv] },
+    },
+    ix,
+    ri,
+    TY_I32,
+  )
+  irBNode(th, { asDst: nv, asSrc: nt }, -1, ibNoValue, ix)
+  const ds = copyStart(th, cf.cfDBase, cf.cfDK, ix)
+  const ss = copyStart(th, cf.cfSBase, cf.cfSK, ix)
+  const no: Opnd = { ov: nv }
+  const dst: Opnd = { ov: cf.cfDst }
+  const src: Opnd = { ov: cf.cfSrc }
+  const dir: Opnd = { oiRep: ri, oiBits: if cf.cfDown { 1 } else { 0 } }
+  const ok = irBLetTempTy(
+    th,
+    { lcArgs: [dst, ds, src, ss, no, dir], lcAt: -1 },
+    ix,
+    ibBool,
+    TY_BOOL,
+  )
+  const adv: i32[] = []
+  for x in cf.cfSteps {
+    const xo: Opnd = { ov: x }
+    const t = irBLetTempTy(
+      adv,
+      { poOp: if cf.cfDown { "sub" } else { "add" }, poArgs: [xo, no] },
+      ix,
+      ri,
+      TY_I32,
+    )
+    irBNode(adv, { asDst: x, asSrc: t }, -1, ibNoValue, ix)
+  }
+  irBNode(th, sIf(ok, adv, [], -1, false), -1, ibNoValue, ix)
+  irBNode(out, sIf(runs, th, [], -1, false), -1, ibNoValue, ix)
+  return 0
+}
+
+// The first trip's index `base + k`, held in a local of its own unless `k` is 0.
+function copyStart(out: i32[], base: i32, k: i64, ix: i32): Opnd {
+  const bo: Opnd = { ov: base }
+  if k == 0 { return bo }
+  const ri = repNodeOfTy(TY_I32)
+  const kv: Opnd = { oiRep: ri, oiBits: k }
+  const t = irBLetTempTy(out, { poOp: "add", poArgs: [bo, kv] }, ix, ri, TY_I32)
+  const lv = irVarNew(ib, ri, TY_I32, "local", -1)
+  irBNode(out, { asDst: lv, asSrc: t }, -1, ibNoValue, ix)
+  const lo: Opnd = { ov: lv }
+  return lo
 }
 
 // A partial unroll's main loop (`irUnrollFact`) into `out`, before the rolled loop: while
@@ -21951,9 +22038,15 @@ function whileStmt(b: i32[], n: WhileStmt, ix: i32) {
   // A `while` whose induction is proven unrolls as a range loop does (`irUnrollFact`); its copies
   // leave out the body's closing step.
   if lv < 0 && ibMiss == "" && wb is Block && wb.blkStmts.length > 0 {
-    const fact = irUnrollFact(ib, loopBody, cont)
+    const fact = irLoopShape(ib, loopBody, cont)
     const decl = whileVarDecl(n.whileCond)
-    if fact != null && decl >= 0 && (ibDeclVar[decl] ?? -1) == fact.ufVar {
+    if fact is CopyFact {
+      copyPrologue(blockBody, fact, ix)
+    } else if (
+      fact is UnrollFact
+      && decl >= 0
+      && (ibDeclVar[decl] ?? -1) == fact.ufVar
+    ) {
       const last = wb.blkStmts[wb.blkStmts.length - 1]
       unrolledMain(
         b,
@@ -23219,8 +23312,8 @@ function ibReset(fnIx: i32, name: string, fnPos: i32) {
 // Parameter `p`'s type as legacy holds it: a bundle parameter's open type is the record of one
 // closure per signature it is called at (`bundleRecordTyOf`), else its checker type, closed at the
 // instance the checker recorded.
-function paramHeldTy(p: i32, fnIx: i32): i32 {
-  const ty = bundleHeldTy(p, heldTy(paramCheckedTy(p, fnIx)))
+function paramHeldTy(p: i32, fnIx: i32, pos: i32): i32 {
+  const ty = bundleHeldTy(p, heldTy(paramCheckedTy(p, fnIx, pos)))
   if bundleSigsOfParam(p).length > 0 { return ty }
   if vtKindOfParam(p) != "struct" || paramStructIdxOf(p) < 0 { return ty }
   if repRowOfTyStruct(ty, repScanLim()) == paramStructIdxOf(p) { return ty }
@@ -23232,8 +23325,8 @@ function paramHeldTy(p: i32, fnIx: i32): i32 {
 
 // The type a call to `fnIx` delivers parameter `p` at, which its signature notes: a struct
 // parameter at legacy's declared row where its checked type's row is another (`paramHeldTy`).
-function calleeParamTy(p: i32, fnIx: i32): i32 {
-  const ty = bundleHeldTy(p, paramCheckedTy(p, fnIx))
+function calleeParamTy(p: i32, fnIx: i32, pos: i32): i32 {
+  const ty = bundleHeldTy(p, paramCheckedTy(p, fnIx, pos))
   if !tyIsRecord(ty) || irTyOpen(ty) { return ty }
   const k = ibCalleeParamAt[p] ?? -1
   if k >= 0 && (ibCalleeParamFn[p] ?? -1) == fnIx { return k }
@@ -23250,9 +23343,20 @@ function calleeParamTy(p: i32, fnIx: i32): i32 {
 let ibCalleeParamAt: {[i32]: i32} = Map()
 let ibCalleeParamFn: {[i32]: i32} = Map()
 
-// Parameter `p`'s type in `fnIx`: its scope's, else, in a clone whose nodes carry none (a baked
-// callback's), the annotation legacy's valtype reads (`annTyOf(parTyNode(p))`).
-function paramCheckedTy(p: i32, fnIx: i32): i32 {
+// The storage FNREP decided for parameter `p` of `fnIx` at `fnStmts` slot `pos`, or -1.
+function paramDecidedTy(p: i32, fnIx: i32, pos: i32): i32 {
+  const fn = if fnIx >= 0 && fnIx < P.nodes.length { nodeAt(fnIx) } else { null }
+  if !(fn is FuncDecl) { return -1 }
+  const i = i32ListIndexOf(fn.fnParams, p)
+  if i < 0 { return -1 }
+  return fnrepParamTyOf(pos, i)
+}
+
+// Parameter `p`'s type in `fnIx` at `fnStmts` slot `pos`: the storage FNREP decided for it, else its
+// scope's, else, in a clone whose nodes carry none, the annotation legacy's valtype reads.
+function paramCheckedTy(p: i32, fnIx: i32, pos: i32): i32 {
+  const dec = paramDecidedTy(p, fnIx, pos)
+  if dec >= 0 { return dec }
   const t = scopeTyAt(p, fnIx)
   return if t >= 0 { t } else { annTyOf(parTyNode(p)) }
 }
@@ -23431,8 +23535,8 @@ function bundleHeldTy(p: i32, ty: i32): i32 {
 // The type parameter `p` of `fnIx` is held at: its own (`paramHeldTy`), or, where that has no value
 // rep or is open, the closed closure type every caller binds a hole parameter to (`parTyNode`), else
 // the one legacy's declared descriptor for it names alone (`repDescTy`).
-function paramFrameTy(p: i32, fnIx: i32): i32 {
-  const ty = paramHeldTy(p, fnIx)
+function paramFrameTy(p: i32, fnIx: i32, pos: i32): i32 {
+  const ty = paramHeldTy(p, fnIx, pos)
   const r = repNodeOfTy(ty)
   if (
     !isVoidTy(ty)
@@ -23459,7 +23563,7 @@ function paramFrameTy(p: i32, fnIx: i32): i32 {
 function fnBuiltOnce(fn: FuncDecl, fnIx: i32): boolean {
   if fn.fnTyParams.length > 0 || envSlotShift(fnIx) > 0 { return false }
   for p in fn.fnParams {
-    if irTyOpen(paramHeldTy(p, fnIx)) { return false }
+    if irTyOpen(paramHeldTy(p, fnIx, ibFnPos)) { return false }
   }
   return true
 }
@@ -23471,7 +23575,7 @@ function buildParams(fn: FuncDecl, fnIx: i32, whole: boolean): string {
   let i = 0
   while i < fn.fnParams.length {
     const p = fn.fnParams[i]
-    const ty = paramFrameTy(p, fnIx)
+    const ty = paramFrameTy(p, fnIx, ibFnPos)
     const r = repNodeOfTy(ty)
     const pp = paramPlace(p, fnIx)
     if (
@@ -23685,7 +23789,7 @@ function buildThunk(fe: i32): string {
   const ps: i32[] = []
   const args: Opnd[] = []
   for p in fn.fnParams {
-    const pt = paramFrameTy(p, d)
+    const pt = paramFrameTy(p, d, fe)
     const r = repNodeOfTy(pt)
     if placeHeldOpen(paramPlace(p, d), pt, r) {
       return "thunk open parameter type"

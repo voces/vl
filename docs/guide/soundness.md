@@ -130,8 +130,10 @@ const MODE: "debug" | "release" = "debug"
 if MODE == "release" { print("release") } else { print("debug") } // prints debug
 ```
 
-Declaring it `const MODE: string = "debug"` also works. A `let` or a value typed `string` is
-never affected.
+Declaring it `const MODE: string = "debug"` also works. A value typed `string` is never
+affected. Today a `let` initialised by a string literal is a `string`, so the check does not
+reach it; [spec T3.7](../spec/types.md#t3-7) states the rule, and
+[T2.7](../spec/types.md#t2-7), planned, extends literal types to every inferred string.
 
 ## Equality needs comparable types
 

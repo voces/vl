@@ -214,7 +214,11 @@ export const RUNGS: Array<{ name: keyof Row; flag: string | null }> = [
   { name: "O3", flag: "-O3" },
 ];
 
-/** Instructions inside at least one `loop`, over a flat `wasm-tools print` dump. */
+/**
+ * Instructions inside at least one `loop`, over a flat `wasm-tools print` dump of a `--names`
+ * build, outside std's and the runtime's functions: their loops, such as `std:fmt`'s digit loops
+ * behind a std trap message, are no kernel's.
+ */
 export const countInLoops = (wat: string): Counts => {
   const OPENERS = new Set(["block", "loop", "if", "try", "try_table"]);
   const stack: string[] = [];
@@ -222,13 +226,18 @@ export const countInLoops = (wat: string): Counts => {
   let trap = 0;
   let call = 0;
   let sget = 0;
+  let own = false;
   for (const raw of wat.split("\n")) {
     const line = raw.trim();
     if (line.startsWith("(func")) {
       stack.length = 0;
       loops = 0;
+      // std's functions (`$name@std:<module>:<line>`) and the runtime's (`$__name__`), but not the
+      // start function an optimized driver is inlined into.
+      own = !/^\(func \$\S*@std:/.test(line) && !/^\(func \$__(?!start__)/.test(line);
       continue;
     }
+    if (!own) continue;
     const tok = line.split(/[\s(]/)[0];
     if (OPENERS.has(tok)) {
       stack.push(tok);
@@ -248,7 +257,8 @@ const buildShape = async (fixture: string, flag: string | null): Promise<Counts>
   const dir = await Deno.makeTempDir({ prefix: "vl-viewbounds-" });
   try {
     const out = `${dir}/m.wasm`;
-    const args = ["build", `${SRC}/${fixture}.vl`, "--compiler", COMPILER, "-o", out];
+    // `--names` lets the counter tell the program's functions from std's.
+    const args = ["build", `${SRC}/${fixture}.vl`, "--compiler", COMPILER, "--names", "-o", out];
     if (flag) args.push(flag);
     const b = await new Deno.Command(VL, {
       args,
