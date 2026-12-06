@@ -32,7 +32,19 @@ What stays native is what cannot run in the seed or must run without it:
 - **Before or without a seed:** seed resolution and its `.cwasm` cache; std resolution, which
   [`std-resolve`](../std-resolve.md) owns as one producer and which the compile cache's replay
   and `vl --version` read with no seed loaded; the compile cache itself, whose purpose is to skip
-  loading the seed; `--version`; the crash banner for a trap inside the seed.
+  loading the seed; the crash banner for a trap inside the seed, which must work when the guest
+  is what died (coordinator ruling); and choosing how the seed itself runs, which happens before
+  any guest exists. `--version` stays native so it can report a seed that will not load, and it
+  reads the seed's provenance rather than its bytes (coordinator ruling): it prints one seed
+  identity, the SHA-256 that `seed_identity` produces and memoizes in `<seed>.key`, which
+  `build.rs` computes the same way for an embedded seed and `CMD_HOST_FACT seed:hash` also
+  answers. It hashes the bytes only when no sidecar matches, and says so on the line. Why: it
+  need not re-read a seed the cache already identified.
+- **`--engine`:** finding an engine binary (the `PATH` and `$VL_*` search) is a native fact the
+  host answers. Which engine to use, its refusals (no engine found, `--shared-memory` off
+  wasmtime) and the Deno permission flags are policy after the seed loads, so they are VL
+  (coordinator ruling) and reach the host as `CMD_RUN_MODULE`'s *engine* argument; that also
+  ends today's two producers of the `--shared-memory` refusal (`cli_args.vl` and `js_engine.rs`).
 - **The wasmtime embedding:** engine and GC configuration, the seed's stack thread, the guest
   profiler, fuel, epochs and signals, module caches, and the guest string transport.
 - **The user program's import surface:** the host floor (`std:fs`, `std:args`, `std:process`,
@@ -60,7 +72,26 @@ set is the stated set. Every OS effect is a command the seed issues and the host
 to, so the seed loads unchanged in wasmtime, Deno, the playground and the LSP. When the WASI
 transport of [cli-design](../../internals/cli-design.md) replaces the pump, the commands map to
 WASI p1 functions one to one; the command table is the interface under either transport, and no
-port adds anything else. `HOST_ABI` (`check_seed_abi`) versions the table.
+port adds anything else.
+
+**The host advertises its commands and imports; nothing is versioned in lockstep** (coordinator
+ruling). The host publishes the commands it serves and the import surface it offers user
+programs: it stages the list into the seed when a session starts, and `vl --version` prints it
+for tools. The list is derived from `serve_command`'s command enumeration and the floor linker's
+definitions, never kept beside them, so the advertisement and what is served are one fact. The
+seed checks each command it needs against the list before issuing it, and a tool such as
+land-check checks the imports and commands it needs; either refuses by naming the missing item.
+A host that stages no list predates the advertisement, and the seed refuses it as such: absent
+is a mismatch, not a pass. In the other direction the host probes each seed export it calls by
+name and refuses by name. Why: a std that called a floor import the host lacked failed as an
+unrelated compile error, and no number covered it; a named refusal is correct by construction,
+and a host and seed no longer have to land together.
+
+**The transport keeps one generation number.** The string element unit and the staging-window
+packing cannot be advertised: a disagreement there decodes the advertisement itself wrongly and
+produces wrong output at exit 0. They keep a single transport generation, checked before
+anything is staged and refused on mismatch, as `check_seed_abi` does today. Only the command
+table and the import surface leave `HOST_ABI`.
 
 **Producer:** the seed's session (`cliNext`) issues commands. **Reader:** one host function,
 `serve_command`, performs each. Commands, present and new:
@@ -102,7 +133,9 @@ handing it the raw frames, so trap text has one renderer and the success path pa
 ## Entry points
 
 - `scripts/vl-host/src/main.rs:pump_session`: the host's session loop, which `serve_command` replaces.
-- `scripts/vl-host/src/main.rs:check_seed_abi`: the `HOST_ABI` check.
+- `scripts/vl-host/src/main.rs:check_seed_abi`: today's `HOST_ABI` check; it narrows to the
+  transport generation, and its command-table half becomes the advertisement.
+- `compiler/driver.vl:hostAbi`: the seed's side of that number.
 - `scripts/vl-host/src/main.rs:check_cached`: the session-as-cache-action pattern a terminal command extends.
 - `scripts/vl-host/src/main.rs:read_module_key`: the replay reader, owned by `std-resolve`.
 - `compiler/cli.vl:cliNext`: the seed's next command.
@@ -110,11 +143,15 @@ handing it the raw frames, so trap text has one renderer and the success path pa
 
 ## How it is checked
 
-Port 0 adds the first and third checks; the others exist. Neither is a new gate: both go in as rows
-of `scripts/arch-ratchets-check.sh`, with a `scripts/ratchet-ledger.d/` entry.
+Port 0 adds the import-count and `std::env::var` rows to `scripts/arch-ratchets-check.sh` (with a
+`scripts/ratchet-ledger.d/` entry), not a new gate. Port 1 adds the refusal test with the
+advertisement. The transport check and the cache verify mode exist.
 
 - The seed's import count is zero, asserted on the built seed.
-- `HOST_ABI` refuses a seed and host that disagree on the table.
+- A host advertising one command fewer makes the seed refuse, naming the command; a host
+  staging no list is refused as predating the advertisement; land-check refuses a missing floor
+  import by name.
+- A seed and host on different transport generations refuse before anything is staged.
 - The count of `std::env::var` reads in `main.rs` outside a named allowlist of pre-load knobs does
   not rise; a knob the seed can read arrives as `env:` instead.
 - The compile cache's verify mode (`VL_COMPILE_CACHE_VERIFY=1`) compares a hit with a cold run, so
@@ -122,16 +159,17 @@ of `scripts/arch-ratchets-check.sh`, with a `scripts/ratchet-ledger.d/` entry.
 
 ## How it would be built
 
-One PR per port, smallest risk first. A port deletes the Rust it replaces in the same PR. Each
-port that adds a command bumps `HOST_ABI` and lands a host rebuild and a seed refresh together
-(open question 1).
+One PR per port, smallest risk first. A port deletes the Rust it replaces in the same PR. The
+advertisement lands with port 1, which adds `CMD_HOST_FACT` for `env:` facts; later ports add
+their commands (and port 4 the `seed:` and `std:` facts) to the advertised list, and a seed on an
+older host refuses by name.
 
 0. **One command loop**, a merge of arms into one enumeration with no new behaviour:
    `serve_command` absorbs `pump_session`'s, `compile_test_file_cold`'s and `CheckWorker`'s
    arms and `opt_pipeline`'s request codes. `opt_pipeline` keeps its own `wasmparser` validator,
    which overlaps its steps on a thread; that second validator is a known gap of this mechanism,
    closed by its own step after port 3 once its timing is measured.
-1. **Dev-instrument reports and `$VL_INLAY_PROBE`.** The seed prints its own `$VL_*` reports
+1. **The advertisement, dev-instrument reports and `$VL_INLAY_PROBE`.** The seed prints its own `$VL_*` reports
    through `CMD_PRINT_ERR` at the end of a compile, reading each knob as `env:`, and the inlay
    probe becomes a pump session, so it no longer calls `stage_program`. Developer instruments
    only; each has a gate reader pinning its output.
@@ -142,7 +180,7 @@ port that adds a command bumps `HOST_ABI` and lands a host rebuild and a seed re
    `CMD_RUN_TOOL`: the build driver, binaryen orchestration (with the `-O` cache folded into the
    session's transcript), the source-map writer. The build path stops calling `stage_program`;
    the function stays for `run`. Windows path slashing covers `-o` and the entry.
-4. **`vl seed` and `vl std` reports**, with `CMD_HOST_FACT` and `CMD_WRITE_SEED`: the flag
+4. **`vl seed` and `vl std` reports**, with the `seed:` and `std:` facts and `CMD_WRITE_SEED`: the flag
    dispatch and report text move; the precompile, cache-file and dump writes stay as handlers.
 5. **`vl run` onto the pump**, with `CMD_RUN_MODULE`: the run driver, the `--batch` loop,
    `--extern` parsing. This deletes `stage_program`, `has_template_hole`, `LinkOpts` and
@@ -154,14 +192,4 @@ question for the emitter, which could produce that variant itself; it is not in 
 
 ## Open questions
 
-1. **Lockstep or negotiation.** Each new command bumps `HOST_ABI`, so each port needs a new host
-   and seed together, and the shared host is rebuilt only after merge
-   ([rules-host](../../internals/rules-host.md)). The alternative is a host that advertises its
-   command set and a seed that refuses a missing command by name: one export, no lockstep.
-2. **The crash banner.** A trap inside the seed cannot be rendered by the seed. Does only the
-   non-crash text move, leaving the banner native whole?
-3. **`--version` hashing.** It stays native to diagnose a seed that will not load. Should it hash
-   the whole seed on every call or read the `<seed>.key` memo the cache already writes?
-4. **`--engine=node|bun|deno`.** The launch inherits stdio and stays native. Do its discovery and
-   Deno permission policy move with port 5 through a "spawn with inherited stdio" command, or
-   stay with the launch?
+None.
