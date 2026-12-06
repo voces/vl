@@ -1384,6 +1384,8 @@ print(1 + 2)
 > each value.
 
 > Status: an un-annotated `self` is accepted and its receiver inferred from the calls (D18611).
+> In a lambda inside a generic body, or a generic that only calls the function holding the
+> operator, two `new` types of one layout run the first call's operator (D18659).
 > The refusals name dispatch ("can never dispatch", "is not defined for") rather than the
 > contract.
 

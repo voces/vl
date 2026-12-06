@@ -17,7 +17,8 @@ the candidate sets follow [M5.1](../../spec/modules.md#m5-1)'s receiver overload
 
 ## Prevents by construction
 
-Two modules' declarations for one record shape competing by declaration or import order; a use reaching a declaration its module neither declares nor can reach through the
+Two modules' declarations for one record shape competing by declaration or import order; a use in
+one instance dispatching to the declaration another instance of the same layout selected; a use reaching a declaration its module neither declares nor can reach through the
 receiver's named type (an orphan method or operator); a method and an operator of one receiver
 having different reach.
 
@@ -46,6 +47,10 @@ having different reach.
 - **The hole seed.** `compiler/check_call_resolve.vl:opSelfFnKeyOnly` seeds an operand hole from
   the program's one declaration of the operator, and only when the use can reach it; with two
   anywhere, the pin decides.
+- **The per-instance pick.** Writers: `compiler/check_callee.vl:opPickFnNote` (the function holds
+  one, `ovPickFns`) and `compiler/check_demands.vl:opPinBank` with the binary pin (the pick per
+  site and receiver, `ovInstNote`). Readers: `elabKeyOf` (instance keys), `ovInstPicksDiffer`
+  (the emitter's rewrite of a shared site) and `monoOpCall`.
 - **Readers.** Method calls: `compiler/check_member_call.vl:ufcsCalleeOf`, then
   `typeBoundNameIn` for the home rung. Operators: `opDeclFor`, read by the checker's sites and pins
   through `opSelfFnKeyFor` (which also settles an un-annotated return) and by the monomorphizer
@@ -54,22 +59,28 @@ having different reach.
 ## How it would be built
 
 An operator use reads `opDeclFor`, and no reader scans every declaration of the operator to
-choose one. A generic or un-annotated body is resolved per instance: an operator use on a type
-parameter or hole marks its function as holding a per-instance pick (`opPickFnNote`, the
-`ovPickFns` bank member calls use), so instances of one layout and two declared types are kept
-apart, and the monomorphizer resolves each use at the instance's pinned receiver
-(`compiler/emit_mono.vl:monoOpCall`, for `a op b`, `a[i]` and `a[i] = v`). What is left makes
-method calls read the same producers:
+choose one. In a generic or un-annotated body each instance takes its own: an operator use on a
+type parameter or hole marks its function as holding a per-instance pick (`opPickFnNote` writes
+`ovPickFns`, as member calls do), so instances of one layout and two declared types stay apart; a
+pin banks the pick it resolves per (site, receiver) (`opPinBank`, `ovInstNote`); a shared site whose
+instances banked different picks names no one declaration (`ovInstPicksDiffer`, read by the
+emitter's rewrite), and the monomorphizer resolves each instance's use at its pinned receiver
+(`compiler/emit_mono.vl:monoOpCall`, for `a op b`, `a[i]` and `a[i] = v`). What is left makes the
+operator half reach every position and makes method calls read the same producers:
 
-1. Method calls take their scope from the binder's per-spelling resolution and operators from the
+1. A lambda in a generic body and a generic that only calls the function holding the operator
+   share one instance's pick, and a compound or postfix index operator at a site with several
+   picks is refused at emit. The marker propagates to a caller that hands its type parameter on,
+   and the IR builder's index dispatch reads the bank per instance (`ovInstPickAt`).
+2. Method calls take their scope from the binder's per-spelling resolution and operators from the
    use's module, two readers of one fact. Quoted names join the binder's module scope, and both
    read it.
-2. The method call's home rung reads exports by spelling (`ufcsExportedScopeIn`), the operator's
+3. The method call's home rung reads exports by spelling (`ufcsExportedScopeIn`), the operator's
    by declaration (`declExported`); one export fact per declaration serves both.
-3. A method call's home rung is skipped when its scope binds the spelling to a `self`-function
+4. A method call's home rung is skipped when its scope binds the spelling to a `self`-function
    that does not take the receiver (`ufcsScopeStepsAside` steps aside only for a newtype), where
    an operator use goes on to the receiver type's module. Both take M5.4's rung.
-4. A getter (`get x(self: T)`, [E11.5](../../spec/expressions.md#e11-5)) has its own registry
+5. A getter (`get x(self: T)`, [E11.5](../../spec/expressions.md#e11-5)) has its own registry
    (`getFns`) and joins the lookup as a third reader.
 
 ## Status and gaps
@@ -77,6 +88,9 @@ method calls read the same producers:
 - `opSiteDecls` (`compiler/check_callee.vl`) answers every declaration of the operator for a site
   that banked none. It is an over-approximation for effects, sound, and goes once every operator
   site banks its pick.
+- A compound or postfix index operator at a site whose instances picked differently is refused at
+  emit; a lambda body and a caller that only hands its type parameter on share one instance's
+  pick (step 1).
 - A question asked with no use node (`memCstrMsg` at -1) has no scope of its own (-2 in a merged
   program). It feeds only a refusal's sentence.
 - `binOpSymDeclared` (`compiler/check_callee.vl`), the pin-deferral gate, asks whether the operator

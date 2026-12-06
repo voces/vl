@@ -198,6 +198,7 @@ import {
   memberRungOnTy,
 } from "./check_builtin_methods"
 import {
+  opSiteBank,
   ufcsMissSpecsAt,
   ufcsUnpinnedSites,
   ufcsWhyData,
@@ -3315,12 +3316,15 @@ export function memRule(
     }
     if !tyHasHole(mr) {
       let skip = false
-      // An index operator at a pin is resolved per instance by the monomorphizer, at the pinned
-      // receiver's type (spec E17.1, T9.1); here only a receiver with one half is refused.
+      // A resolved index operator is banked on its site for the emitter's dispatch rewrite, or
+      // the read reaches the emitter as a raw Index (D1892), and per (site, receiver) for the
+      // instance that pinned it (spec E17.1, T9.1).
       if opIdxDeclared() && !admits(mr, "index") {
         if row.s == OP_INDEX_GET {
           const gfn = opSelfFnKeyFor(OP_INDEX_GET, mr, row.site)
-          if gfn == "" {
+          if gfn != "" {
+            opPinBank(row.site, mr, gfn)
+          } else {
             // A SET-only receiver has no readable index: the inline arm refuses an annotated
             // one here, so the hole path must too — `indexFloorMsg` answers "" for it (it
             // sees the setter) and would fall silently to the emitter (D1932).
@@ -3339,7 +3343,9 @@ export function memRule(
           }
         } else if row.s == OP_INDEX_SET {
           const sfn = opSelfFnKeyFor(OP_INDEX_SET, mr, row.site)
-          if sfn == "" && opSelfFnKeyFor(OP_INDEX_GET, mr, row.site) != "" {
+          if sfn != "" {
+            opPinBank(row.site, mr, sfn)
+          } else if opSelfFnKeyFor(OP_INDEX_GET, mr, row.site) != "" {
             // A GET operator with no SET: name the missing half, as the inline arm does.
             tErr(
               "no \""
@@ -3929,6 +3935,11 @@ export function binRule(
           if pair != "" {
             binCstrOpRefusal(ci, pair, who, ix, hNames, hArgNo, hArgNode)
           }
+          // The operator this instance's left operand reaches, banked for the instance alone.
+          const bf = if !inferQuiet && tyAt(clt) is TyObj { opSelfFnKeyFor(row.s, clt, row.site) } else { "" }
+          if bf != "" {
+            ovInstNote(row.site, clt, tyToStrUser(clt), bf, fnDeclIx[bf] ?? -1)
+          }
         }
       }
     }
@@ -3979,6 +3990,14 @@ export function noteRetJoinValues(ret: i32, body: i32) {
   }
   if !retValuesCover(inner, tys) { return 0 }
   return noteRetJoin(ret, tys, fixed)
+}
+
+// Banks operator declaration `fn`, resolved at a pin for receiver `recv`, on use `site` for the
+// emitter's rewrite of the shared node, and per (site, receiver) for the instance that pinned it.
+export function opPinBank(site: i32, recv: i32, fn: string) {
+  opSiteBank(site, fn)
+  if inferQuiet || tyHasTyVar(recv) || tyHasHole(recv) { return 0 }
+  return ovInstNote(site, recv, tyToStrUser(recv), fn, fnDeclIx[fn] ?? -1)
 }
 
 // Binds the index operator's declared type parameters from the receiver and key types, the

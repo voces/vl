@@ -7145,14 +7145,9 @@ function monoPinBin(ix: i32, n: BinExpr, pNames: string[], pTys: i32[]): i32 {
   // `monoFoldTyParamLayout` leaves it.
   if n.binCompound != "" { return ix }
   const tg = nodeAt(n.binLeft)
-  const sp = if tg is Index { monoPinnedOperandTy(tg.idxArr, pNames, pTys) } else { -1 }
-  if n.binOp == "=" && tg is Index && opDeclFor("[]=", sp, ix) != "" {
-    const wa: i32[] = []
-    for x in [tg.idxArr, tg.idxIndex, n.binRight] {
-      wa.push(monoPinBinOps(x, pNames, pTys))
-    }
-    return monoOpCall("[]=", sp, ix, wa)
-  }
+  const ws: i32[] = if tg is Index && n.binOp == "=" { [tg.idxArr, tg.idxIndex, n.binRight] } else { [] }
+  const sc = if ws.length > 0 { monoOpCall("[]=", ws, pNames, pTys) } else { -1 }
+  if sc >= 0 { return sc }
   const bl = monoPinBinOps(n.binLeft, pNames, pTys)
   const br = monoPinBinOps(n.binRight, pNames, pTys)
   const plt = monoPinnedOperandTy(n.binLeft, pNames, pTys)
@@ -7205,7 +7200,8 @@ function monoPinBin(ix: i32, n: BinExpr, pNames: string[], pTys: i32[]): i32 {
     }
   }
   // An object pin's operator is the declaration its own type reaches (spec E17.1).
-  const oc = if drwDispatchOp(n.binOp) { monoOpCall(n.binOp, plt, ix, [bl, br]) } else { -1 }
+  const ob = [n.binLeft, n.binRight]
+  const oc = if drwDispatchOp(n.binOp) { monoOpCall(n.binOp, ob, pNames, pTys) } else { -1 }
   if oc >= 0 { return oc }
   if bl == n.binLeft && br == n.binRight { return ix }
   // The copy keeps the operator, so it answers the checked type of the node it re-makes.
@@ -7215,14 +7211,16 @@ function monoPinBin(ix: i32, n: BinExpr, pNames: string[], pTys: i32[]): i32 {
   return nb
 }
 
-// A call of the operator `op` a receiver pinned at `prt` reaches at use `ix` (spec E17.1), over
-// `args`; -1 when it reaches none.
-function monoOpCall(op: string, prt: i32, ix: i32, args: i32[]): i32 {
-  const fn = if prt >= 0 && tyAt(prt) is TyObj { opDeclFor(op, prt, ix) } else { "" }
+// A call of the operator `op` the receiver `raw[0]` reaches in its module under the pins, a pinned
+// parameter or a field or element read of one (spec E17.1), over `raw` walked; -1 for none.
+function monoOpCall(op: string, raw: i32[], ps: string[], pt: i32[]): i32 {
+  const t0 = monoPinnedOperandTy(raw[0], ps, pt)
+  const t = if t0 >= 0 { t0 } else { monoPinnedReadTy(raw[0], ps, pt, 8) }
+  const fn = if t >= 0 && tyAt(t) is TyObj { opDeclFor(op, t, raw[0]) } else { "" }
   if fn == "" { return -1 }
   const callee = mkIdent(fn, -1)
   identFromDecl(callee, monoFnDeclNamed(fn))
-  return mkCall(callee, args, -1)
+  return mkCall(callee, raw.map((a) => monoPinBinOps(a, ps, pt)), -1)
 }
 
 // The type read `x` has under the pins: a pinned parameter, a field of a record or an element of
@@ -7566,11 +7564,10 @@ function monoPinBinOpsRaw(ix: i32, pNames: string[], pTys: i32[]) {
       return mkOptMember(oo, n.omProp, n.omDot, n.pos)
     }
     Index => {
+      const rc = monoOpCall("[]", [n.idxArr, n.idxIndex], pNames, pTys)
+      if rc >= 0 { return rc }
       const ia = monoPinBinOps(n.idxArr, pNames, pTys)
       const ii = monoPinBinOps(n.idxIndex, pNames, pTys)
-      const prt = monoPinnedOperandTy(n.idxArr, pNames, pTys)
-      const rc = monoOpCall("[]", prt, ix, [ia, ii])
-      if rc >= 0 { return rc }
       if ia == n.idxArr && ii == n.idxIndex { return ix }
       return mkIndex(ia, ii, n.pos)
     }
