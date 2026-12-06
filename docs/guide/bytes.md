@@ -97,7 +97,7 @@ the type the same 32 or 64 bits are read at.
 Nothing here bounds-checks. An offset that runs off either end — past the last byte, or
 negative — trips **the list's own** bounds check and traps:
 
-```
+```text
 wasm trap: out of bounds array access
 ```
 

@@ -13,7 +13,7 @@
   own width). `renderF32` shares the exact Burger–Dybvig core `shortestDigitsOf` with the f64
   arm through `shortestDigits32`, which reads the f32's significand and exponent off its exact
   f64 widening, so the boundaries are f32's; an exact tie takes the even digit, as the hosts'
-  `__print_f32__` do. Parsing an `f32` stays `docs/serde-design.md` stage 0's.
+  `__print_f32__` do. Parsing an `f32` stays `docs/internals/serde-design.md` stage 0's.
 - **The string surface moved to `std:str` for a correctness reason, not tidiness.** VL has
   no namespace import, so two modules each carrying a `split` would let a file import
   `toString` and `split`, or `trim` and `split`, but never all three — and whichever the

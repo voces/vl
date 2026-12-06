@@ -1,6 +1,6 @@
-# A cross-language critique of `docs/serde-design.md` — read through other ecosystems' REGRETS
+# A cross-language critique of `docs/internals/serde-design.md` — read through other ecosystems' REGRETS
 
-> **Role.** This is an adversarial second pass over `docs/serde-design.md`, taken from one
+> **Role.** This is an adversarial second pass over `docs/internals/serde-design.md`, taken from one
 > angle only: **what other languages' serialization stories got wrong, and where the plan is
 > standing in the same place.** It is not a summary of that document and does not repeat its
 > survey. Where the survey is right, this document says so once and moves on; the credit

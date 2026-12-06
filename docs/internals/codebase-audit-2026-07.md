@@ -238,7 +238,7 @@ consistent with a long tail, not convergence.
   destructuring, classes, async.
 - **Two deferred decisions are now on the critical path**: (a) explicit numeric conversions —
   the lossless-only rule shipped with **no cast syntax**, so `i32→f32` and all narrowings are
-  currently inexpressible; (b) error handling — `docs/error-handling-design.md` is chartered in
+  currently inexpressible; (b) error handling — `docs/internals/error-handling-design.md` is chartered in
   two places and **does not exist** while `std/` ships and `std:fs` is named next.
 - **No spec.** `grammar/` is deleted (ROADMAP still cites it); "native is the spec" + "the corpus
   goldens are the spec" is circular for a self-hosted language: the fixpoint proves *stability*,

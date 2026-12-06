@@ -72,7 +72,7 @@ papercut cheaply, and is independent of whichever of A/C/D is chosen.
 ## Related: array destructuring + multiple returns
 The skip question recurs in **destructuring patterns**, and the cleanest answer
 there ties back to A:
-```
+```text
 const [, foo] = pair()      // leading-comma skip — same rule as a param list
 ```
 But note: **returning an array to destructure is the wrong primitive** for
