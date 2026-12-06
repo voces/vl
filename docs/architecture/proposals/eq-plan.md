@@ -41,9 +41,8 @@ Unions compare by value ([expressions.md §E3.1](../../spec/expressions.md#e3-1)
 `==` compares per member pair at that pair's types: two values are equal when some member pair
 (a, b) that meets under [E2.2](../../spec/expressions.md#e2-2) has the left holding a and the
 right holding b, compared at the pair's wider type. A numeric member pair that cannot meet under
-E2.2 refuses the operator (the checker); members of different non-numeric kinds never hold equal
-values. List and record member pairs are judged by their element and field pairs, recursively,
-as E3.1 states. The pair set is a function of the two operand types (`eqPlan` over both), and each
+E2.2 refuses the operator (the checker). List and record member pairs are judged by their
+element and field pairs, recursively, as E3.1 states. The pair set is a function of the two operand types (`eqPlan` over both), and each
 operand's member, tag and payload read come from the union-arms layout, never re-derived here:
 
 - **box beside a non-union value**: the value's type is one side of each pair; `(i32|string) == 3 as i64`

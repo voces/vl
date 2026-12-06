@@ -231,7 +231,7 @@ function w(k: i32): i32[] | f32[] {
   const f: f32 = 1.0
   return [f]
 }
-print(w(0) == w(1)) // refused: cannot compare
+print(w(0) == w(1)) // refused: operator '==' over i32[] | f32[]
 ```
 
 Comparing maps and sets regardless of order fixes a meaning: it is one-way.
