@@ -58,7 +58,16 @@ import {
   ufcsAliasAtSite,
   ufcsModOfNode,
 } from "./ast"
-import { instVecCalleeAt, instVecCount, instVecIxAt } from "./check_bind_rows"
+import {
+  IV_SET_CALL,
+  instVecCalleeAt,
+  instVecCount,
+  instVecIxAt,
+  instVecNote,
+  instVecPathAt,
+} from "./check_bind_rows"
+import { arrowHandsSet } from "./check_arrow_facts"
+import { fnTagCallSetOf, fnTagCalls } from "./check_elab_cap"
 import {
   builtinMethodRunsArgs,
   callDeclFnIx,
@@ -73,6 +82,7 @@ import {
   ikGeneric,
   ikKeyAtArgs,
   ikKeyIn,
+  ikMemberBinding,
   ikSharesEncloser,
   ikSlotArgs,
 } from "./check_inst_keys"
@@ -1113,11 +1123,12 @@ function psBuild() {
   psBuiltin = 0
   psWalks = 0
   cwBuildFrames()
+  // The set-call rows are this producer's own output, never its input.
   let r = 0
   while r < instVecCount() {
     const ix = instVecIxAt(r)
     const rs = psRowsAt[ix] ?? []
-    rs.push(r)
+    if instVecPathAt(r) != IV_SET_CALL { rs.push(r) }
     psRowsAt[ix] = rs
     r = r + 1
   }
@@ -1592,6 +1603,60 @@ function psSubset(a: i32[], b: i32[]): boolean {
 export function setPlaceSig(v: i32): i32 {
   psArmed = v == 1
   return 0
+}
+
+// Before the set decision: builds the sets, then notes a set-call row at each call through a set
+// that hands an argument a set, one per named member `setOf` gives there over every instance,
+// its holes and type parameters bound at the argument nodes' types, which keep a set's identity.
+export function placeSigSetCallRows() {
+  const calls: i32[] = []
+  for c in fnTagCalls() {
+    const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
+    if cn is Call && fnTagCallSetOf(c) >= 0 && arrowHandsSet(cn) {
+      calls.push(c)
+    }
+  }
+  // The sets are built only when some call reads them.
+  if calls.length == 0 { return 0 }
+  psTemplate = false
+  psBuild()
+  for c in calls {
+    const cn = nodeAt(c)
+    if cn is Call {
+      const args: i32[] = []
+      for a in cn.callArgs { args.push(nodeTyIxOf(parenPeelIx(a))) }
+      for m in psCallMembers(c) {
+        const f = nodeAt(m)
+        const names: string[] = []
+        const tys: i32[] = []
+        if (
+          f is FuncDecl
+          && f.fnName != ""
+          && !fnNameIsLambda(f.fnName)
+          && ikMemberBinding(m, args, names, tys)
+          && names.length > 0
+        ) {
+          instVecNote(c, IV_SET_CALL, m, m, names, tys)
+        }
+      }
+    }
+  }
+  return 0
+}
+
+// The functions `setOf` gives the callee of value call `e`, over every instance it is walked in.
+function psCallMembers(e: i32): i32[] {
+  const out: i32[] = []
+  let i = 0
+  while i < psCallIx.length {
+    if psCallIx[i] == e {
+      for m in setOf(psCallPlace[i]) {
+        if m >= 0 && !psHasI(out, m) { out.push(m) }
+      }
+    }
+    i = i + 1
+  }
+  return psSorted(out)
 }
 
 // The check's last step: builds the audit when armed, while the check's callee facts still stand.
