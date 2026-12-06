@@ -73,8 +73,10 @@ A union `as!` ([expressions.md §E8.2](../../spec/expressions.md#e8-2)) is rewri
 `castFitAt` value form, `{ const $rc = x; if $rc is T { const $rh: T = $rc; $rh } else {
 __trap__("as! T at <line>:<col>: not exact") } }`, so its hit is delivered at `T` and its miss
 traps with the reason `x!`'s does, both spelled by `trapReasonAt`. A target holding a list or map is
-left to the emitter, since a narrowed collection is not delivered whole through a binding; the
-redundant-annotation rule reads a rewritten site as the cast it was (`luCastSites`).
+left to the emitter, since a narrowed collection is not delivered whole through a binding. That a
+rewritten site is still a cast is one fact: `castFitAt` notes it as it rewrites
+(`compiler/ast.vl:castSiteNote`), and readers ask `compiler/ast.vl:castSiteAt`, which also answers
+for an `as` node; the redundant-annotation rule's tail walk (`castTailLeaves`) stops there.
 
 `lowered` is false for a mixed union (`string | i32[]`): per-arm dispatch
 ([`union-arms`](../union-arms/README.md)) flips its cells as it lowers each operation, and each cell
