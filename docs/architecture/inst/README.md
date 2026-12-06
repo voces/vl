@@ -86,6 +86,11 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
   can split or merge instances. A union-member copy is keyed by a `$rep.<i>` entry at its member
   (`compiler/emit_elab.vl:elabStorageEntries`, from `compiler/check_union_inst.vl:unionInstNote`'s
   per-argument note); its re-check decides tests of that parameter as it does a type variable's.
+- A copy of a declaration that binds nothing has no key where no root walk keyed a call to it,
+  and its slot builds mono's clone. Keying it waits on lifting mono's copy decision
+  (`compiler/emit_mono.vl:monoMakeInstanceGo`, which reads pins under the instance being walked)
+  into one predicate `elabRun` also reads; minting it at the demand instead is refused for its
+  late demands.
 - Legacy: `compiler/check_union_inst.vl:unionPinReadTy` types the reads of a union-member copy
   that has no key (one under a keyless walk); removed when those walks are keyed.
 - An unwritten empty list has no "none yet" element type, so a key cannot tell a defaulted type
