@@ -67,11 +67,15 @@ one tag comparison per tag in the set the box can hold.
 **Step 2.** Until the emitter's tag test reads the set, step 1 keeps these where they are, each
 bounded to one field-name set so the checker never claims an arm the run-time test does not admit:
 - the run-time test admits a wider covered arm only through the tested members `tyTestMeet` banks,
-  and `isTestMemberAnswer` answers across field-name sets by the tag: a downward test is not yet
-  never, since a flow join may name a narrower arm than the box holds;
+  and `isTestMemberAnswer` answers "no" across field-name sets, as the tag does: a downward test
+  is not yet never, since a flow join may name a narrower arm than the box holds;
 - the field test (`recFitNarrowedFields`, `recPartFitArm`, `recIsFitsAcrossTags`, `tysShareValue`)
   is built over one field-name set, so a wider record in by a field test answers by its tag, and
   `as` refuses it there;
+- an instance's re-check (`elabCapLive`) keeps a covered arm of another field-name set out of the
+  tested members (`compiler/check_fit_rules.vl:tyTestMeet`), because the instance's emitted test
+  admits only the pattern's tag; so a hole or generic instance, and a lone record, answer a wider
+  record by its tag;
 - a union holding a covered arm beside a partly-fitting one has no tested-members answer
   (`tyTestMeet` and `recPartFitArm` both decline the mix).
 
