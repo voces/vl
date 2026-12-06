@@ -36,7 +36,11 @@ import {
 } from "./check_hand_back"
 import { tyEqSealed, tySameSealed } from "./emit_ty_seal"
 import { primTyOfName, unboundDefaultTy } from "./check_decl_scan"
-import { cwIxCoveredLen, cwIxReadCovered } from "./check_write_scan"
+import {
+  cwEnclosingFnOf,
+  cwIxCoveredLen,
+  cwIxReadCovered,
+} from "./check_write_scan"
 import { i32ListEq } from "./listutil"
 import { recFieldTyOf } from "./emit_rec_field_codes"
 import {
@@ -19109,14 +19113,34 @@ export function elabTwinLamSig(lam: i32, captures: boolean): i32 {
 // The numeric result lambda `lam` is called at (`elabLamDeliveredRet`, `own` as there), where its
 // body's closed result `body` widens to it: its instance returns the type it is called at, as a
 // lambda delivered there directly does (D16711). A narrower one is a sibling instance's (D16817).
+// A result a type parameter fixes is the key's, which the caller converts from (D18747).
 export function elabLamDeliveredNumRet(lam: i32, body: i32, own: i32): i32 {
   if !elabIsNumPrim(body) || lam < 0 || lam >= P.nodes.length { return -1 }
   const a = nodeAt(lam)
-  if !(a is FuncDecl) { return -1 }
+  if !(a is FuncDecl) || elabLamRetFixed(lam) { return -1 }
   const dr = elabLamDeliveredRet(lam, a.fnParams.length, own)
   if dr < 0 || !elabIsNumPrim(dr) || tySameSealed(dr, body) { return -1 }
   if !assignable(body, dr) { return -1 }
   return dr
+}
+
+// Whether lambda `lam`'s checked result names a type parameter an enclosing declared generic owns,
+// which the instance's key closes.
+function elabLamRetFixed(lam: i32): boolean {
+  const t = nodeTyIxOf(lam)
+  const f = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  if !(f is TyFunc) { return false }
+  let e = cwEnclosingFnOf(lam)
+  while e >= 0 {
+    const en = nodeAt(e)
+    if en is FuncDecl {
+      for tp in en.fnTyParams {
+        if tyMentionsTyVarNamed(f.fnRet, tp) { return true }
+      }
+    }
+    e = cwEnclosingFnOf(e)
+  }
+  return false
 }
 
 // Whether `t` is one of the four numeric primitives.
