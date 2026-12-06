@@ -63,7 +63,7 @@ through one reader that applies it.
 
 A reader of a node's type at an instance getting the template's open type, another instance's
 type, or a join over every instance; and a template node whose type a parameter decides recorded
-at a default that substitution cannot correct, such as a literal operand's width.
+at a default that substitution cannot correct, such as a literal operand's width; and a node the instance never reaches graded or typed as a live failure there.
 
 ## Status and gaps
 
@@ -77,6 +77,11 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
   statement steps (`compiler/check_narrow_flow.vl:bodyWalkOpen`) and keeps its own clobber ledger,
   but its loop does not set the statement block (`chkStmtBlk`) or the return-tail flags
   (`retTailPos`, `markValDiscard`, `spineAt`) the first check's does.
+- Legacy: the elaboration marks the arms of a test its instance decides as dead
+  (`compiler/emit_elab.vl:elabDeadAt`), fed by `is` and null tests in the re-check and composed
+  through `&&`, `||` and `!` (`compiler/check_elab_cap.vl:elabCapVerdictSince`); a value `if` or a
+  function body in a condition decides none of it. The instance-error count and the return join
+  read it. Removed by INST I3, where an arm's deadness is its substituted test's.
 - Legacy: mono clones and re-checks each instance and re-runs collect passes over what it minted,
   and the IR builder builds from the clone (`compiler/emit_mono.vl:monomorphize`); removed by INST I2
   for declared generics and INST I3 for hole functions.

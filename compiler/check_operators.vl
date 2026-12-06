@@ -122,6 +122,9 @@ import {
   elabCapLive,
   elabCapNullTestNote,
   elabCapParamOpen,
+  elabCapTestMark,
+  elabCapVerdictSet,
+  elabCapVerdictSince,
   elabFnListWidened,
   elabFnRecJoin,
   elabLiveTyOf,
@@ -800,7 +803,11 @@ function checkInOpNode(n: BinExpr, ix: i32) {
 // narrows on true, `||` on false — the right is reached only in that branch). Answers boolean.
 function checkLogicalBinNode(n: BinExpr, ix: i32): i32 {
   const op = n.binOp
+  const live = elabCapLive()
+  const m0 = elabCapTestMark()
   const clt = checkNodeHook(n.binLeft)
+  const lv = logicalOperandVerdict(n.binLeft, m0)
+  const m1 = elabCapTestMark()
   const cnames: i32[] = []
   const ctys: i32[] = []
   if op == "&&" {
@@ -816,6 +823,16 @@ function checkLogicalBinNode(n: BinExpr, ix: i32): i32 {
   scWrEnter(ix)
   const crt = checkNodeHook(n.binRight)
   scWrLeave()
+  // An instance decides `&&` and `||` from their operands' verdicts, not from any test under them.
+  if live {
+    const rv = logicalOperandVerdict(n.binRight, m1)
+    const v = if op == "&&" {
+      if lv == 1 || rv == 1 { 1 } else if lv == 2 && rv == 2 { 2 } else { 0 }
+    } else {
+      if lv == 2 || rv == 2 { 2 } else if lv == 1 && rv == 1 { 1 } else { 0 }
+    }
+    elabCapVerdictSet(m0, v)
+  }
   if cnames.length > 0 {
     crNoteRhsRetired(ix, n.binRight, cnames, ctys, npBase)
   }
@@ -834,6 +851,17 @@ function checkLogicalBinNode(n: BinExpr, ix: i32): i32 {
     if vOp >= 0 { voidValueErr(lgMsg, vOp, ix) } else { tErr(lgMsg, ix) }
   }
   return TY_BOOL
+}
+
+// Operand `x`'s verdict at an instance since mark `m`, through the `!`s that lead it.
+function logicalOperandVerdict(x: i32, m: i32[]): i32 {
+  let v = elabCapVerdictSince(m)
+  let e = nodeAt(parenPeelIx(x))
+  while e is Unary && e.unOp == "!" {
+    v = if v == 1 { 2 } else if v == 2 { 1 } else { 0 }
+    e = nodeAt(parenPeelIx(e.unArg))
+  }
+  return v
 }
 
 // The value slot `V` a map index store at place `tgt` lands in — what `.set(k, v)` checks
@@ -1661,7 +1689,8 @@ function checkEqualityBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
   // A null test asks about the storage, not the flow-narrowed type — a narrowing does not
   // change storage, so `isAsgNarrowedName` exempts exactly the bindings an assignment narrowed.
   if isNullTy(lt) || isNullTy(rt) {
-    // Both sides `null` at an instance decide the test there, as a value proved non-null does.
+    // Both sides `null` at an instance decide the test there, as a value proved non-null does;
+    // an assignment's narrowing to `null` is a fact of that instance's run, so it decides too.
     if tyIsNullUnit(lt) && tyIsNullUnit(rt) { elabCapNullTestNote(op, true) }
     if isAsgNarrowedName(n.binLeft) || isAsgNarrowedName(n.binRight) {
       return TY_BOOL
