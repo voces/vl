@@ -70,6 +70,10 @@ Lanes do not merge; the coordinator does.
 3. Merge with
    `gh api -X PUT repos/voces/vl/pulls/<n>/merge -f merge_method=squash -f sha=<sha>`.
 4. Update the lane table. If a waiting lane depends on the merged PR, tell that lane.
+5. If the PR changes a `docs/spec/` rule (meaning, a construct, a diagnostic, a refusal, a planned
+   rule), add one comment to the spec digest, issue #12234: the rule ids, what changed in plain
+   words, a short example, the PR. Mechanical edits (Status lines, re-grades, `Why:` moves, links,
+   formatting) get no entry. Why: the owner follows interface changes there without reading diffs.
 
 A docs-only or scripts-only PR merges on green CI with no READY. **A squash that reds master is
 reverted at once**; the lane re-lands. Fix forward only when the fix is one obvious line. A READY PR
