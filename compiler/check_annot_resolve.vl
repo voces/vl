@@ -120,6 +120,7 @@ import {
 } from "./check_messages"
 import {
   TT_COVERED,
+  TT_NONE,
   TT_PARTLY,
   annotResolve,
   assignable,
@@ -886,7 +887,7 @@ export function recPartFitBuild(
   thenStmts.push(isChk)
   const elseStmts: i32[] = []
   elseStmts.push(luAt(mkBool(0, pos), site))
-  let pick = luAt(
+  const pick = luAt(
     mkIf(
       isArm,
       luAt(mkBlock(thenStmts, pos), site),
@@ -895,28 +896,6 @@ export function recPartFitBuild(
     ),
     site,
   )
-  // The members in `chkTy`'s set by their tag alone pass first, so the arm's own test reads the
-  // remainder and never admits a wider covered member.
-  const covered = recPartFitCovered(objTy, chkTy)
-  if covered >= 0 {
-    for c in tyTestMembers(covered) {
-      if luTs(c) < 0 { return -1 }
-      valueIfAdd(pick)
-      const yes: i32[] = []
-      yes.push(luAt(mkBool(1, pos), site))
-      const rest: i32[] = []
-      rest.push(pick)
-      pick = luAt(
-        mkIf(
-          luTyTest(luRef(recv, site, pos), c, site, pos),
-          luAt(mkBlock(yes, pos), site),
-          luAt(mkBlock(rest, pos), site),
-          pos,
-        ),
-        site,
-      )
-    }
-  }
   valueIfAdd(pick)
   const stmts: i32[] = []
   stmts.push(recv)
@@ -925,8 +904,7 @@ export function recPartFitBuild(
 }
 
 // The one record member of union `objTy` record `chk` partly fits, by its fields' values,
-// where every other member is `null`, a record that never fits, or one in `chk`'s set by its tag
-// (`recPartFitCovered`); else -1.
+// where every other member is `null` or a record that never fits; else -1.
 export function recPartFitArm(objTy: i32, chkTy: i32): i32 {
   if objTy < 0 || chkTy < 0 || tyHasTyVar(objTy) || tyHasTyVar(chkTy) {
     return -1
@@ -942,36 +920,24 @@ export function recPartFitArm(objTy: i32, chkTy: i32): i32 {
     if m == TY_NULL { continue }
     if !(tyAt(m) is TyObj) { return -1 }
     const f = tyTestMemberFit(m, chkTy)
+    // An arm of another field-name set is field-tested by the emitter's set test instead.
+    const mo = tyAt(m)
+    if (
+      f == TT_PARTLY
+      && isArmSetFit(chkTy, m) == TT_PARTLY
+      && mo is TyObj
+      && !objSigSame(mo, ct)
+    ) {
+      return -1
+    }
     if f == TT_PARTLY && isArmSetFit(chkTy, m) == TT_PARTLY {
       if arm >= 0 { return -1 }
       arm = m
-    } else if f == TT_PARTLY || f == TT_COVERED && !recWidthCovered(m, chkTy) {
+    } else if f != TT_NONE {
       return -1
     }
   }
   return arm
-}
-
-// Whether record `m` is in `chk`'s set by its tag alone with fields `chk` lacks, so its tag is
-// not `chk`'s own.
-function recWidthCovered(m: i32, chk: i32): boolean {
-  const mt = tyAt(m)
-  const ct = tyAt(chk)
-  return mt is TyObj
-    && ct is TyObj
-    && !objSigSame(mt, ct)
-    && tyTestMemberFit(m, chk) == TT_COVERED
-}
-
-// The members of union `objTy` in record `chk`'s arm set by their tag alone with fields `chk`
-// lacks, beside the one `recPartFitArm` tests by its fields, as one type; -1 when there are none.
-export function recPartFitCovered(objTy: i32, chkTy: i32): i32 {
-  const keep: i32[] = []
-  for m in tyTestMembers(objTy) {
-    if m != TY_NULL && recWidthCovered(m, chkTy) { keep.push(m) }
-  }
-  if keep.length == 0 { return -1 }
-  return if keep.length == 1 { keep[0] } else { mkUnionTy(keep) }
 }
 
 // The minted check for `x is chk` over a record `objTy` of `chk`'s fields that `chk` narrows:

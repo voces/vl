@@ -2,8 +2,9 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `is-width`
 
-**Status:** building. Built: the producer, and over a box every reader, the run-time tag test
-included. Step 3, below, is a record read outside a box: a lone record, an instance, a list.
+**Status:** building. Built: the producer, the checker's readers, and over a box the run-time tag
+test. Step 3, below, lists what stays bounded: a record read outside a box, and `match` and `as`
+over a union mixing covered arms with the one a field test admits.
 
 **Invariant.** `x is A` over records answers from one set per pattern `A`, keyed by runtime tag:
 every module variant assignable to `A` (width included), plus each whose fields only meet `A`'s
@@ -38,7 +39,6 @@ An `is`, an `as`, a narrowing and a `match` that disagree about which arms are `
   - `match` coverage (`compiler/check_match.vl:matchPatCover`);
   - the contained-arm hint (`compiler/check_fit_rules.vl:recArmContains`);
   - a field's values meeting a record field (`compiler/check_relate_core.vl:tyFitKind`);
-  - the covered arms minted beside a field test (`compiler/check_annot_resolve.vl:recPartFitCovered`);
   - the emitter's rung and arm tests (`compiler/emit_plan_union.vl:isArmOf`,
     `compiler/wasmEmit.vl:variantRowArmOf`, `compiler/emit_variant_sig.vl:crossTagFitRows`,
     `compiler/emit_variant_sig.vl:recvCanHold`, `compiler/wasmEmit.vl:recNeverFitsArm`).
@@ -66,22 +66,25 @@ one tag comparison per tag in the set the box can hold.
 
 **Over a box, the tag test reads the set.** `compiler/emit_variant_sig.vl:crossTagFitRows` takes
 every row in the pattern's set under a tag other than its own, covered (its tag alone) or in by a
-field test, so a wider arm passes by its tag; the checker's mirror,
-`compiler/check_fit_rules.vl:recIsFitsAcrossTags`, keeps the operand's type in the then arm for the
-same rows. A union holding the one arm a field test admits beside covered arms of another
-field-name set mints their tags first and the arm's field test after
-(`compiler/check_annot_resolve.vl:recPartFitBuild`, `recPartFitCovered`), so the arm's own test
-reads what remains and never admits a wider covered arm.
+field test, and the tested row itself is field-tested when it is only partly in the set
+(`compiler/wasmEmit.vl:variantRowArmOf`, `variantRowChainTail`,
+`compiler/emit_plan_union.vl:isVariantTagPlain`, each asking `isArmSetKind`). The checker's mirror,
+`compiler/check_fit_rules.vl:recIsFitsAcrossTags`, keeps the operand's type in the then arm for
+the same rows. A template and each instance over a box answer alike.
 
-**Step 3.** These stay bounded to one field-name set, each with the run-time test it waits on:
+**Step 3.** These stay bounded, each with the run-time test it waits on:
 - `isTestMemberAnswer` answers "no" across field-name sets, as an unboxed record's row does: a
   downward test is not yet never, since a flow join may name a narrower arm than the box holds;
 - the field test on a lone record or a list of records (`recFitNarrowedFields`, `tysShareValue`)
   is built over one field-name set, so a wider record in by a field test answers by its row, and
   `as` refuses it there;
-- an instance's re-check (`elabCapLive`) keeps a covered arm of another field-name set out of the
-  tested members (`compiler/check_fit_rules.vl:tyTestMeet`), because an instance's test over an
-  unboxed record reads its row.
+- an instance's re-check over an unboxed record (`elabCapLive`, fewer than two record members)
+  keeps a covered arm of another field-name set out of the tested members
+  (`compiler/check_fit_rules.vl:tyTestMeet`), because that test reads its row;
+- a union holding the one arm a field test admits beside covered arms has no tested-members
+  answer (`tyTestMeet` and `recPartFitArm` decline the mix), so `match A` over it is refused at
+  check, `as A` is refused, and a hole instance reading one of `A`'s fields there is refused at
+  emit; its `is A` runs by the tag test above.
 
 **Spec rules it changes:** T3.4 (`is` on records; its open question on wider records is
 answered), N2.2 (narrowing by a record pattern), S7.4 (a type pattern narrows to every arm in its
