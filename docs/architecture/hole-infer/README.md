@@ -87,8 +87,6 @@ each may only fall against the change's measured base (`scripts/arch-ratchets-ch
 
 A hole parameter whose type depends on which reader asked, in what order, or under which quiet
 re-check.
-A template node whose type a hole decides recorded at a default that substitution cannot correct,
-such as a literal operand's width beside a hole.
 
 ## Status and gaps
 
@@ -99,11 +97,18 @@ still answer part of a hole's type.
 - Legacy: a quiet body probe solves a top-level hole from its first concrete destination
   (`compiler/check_fn_decl.vl:solveUnannotParams`); removed by L2 S7.
 - A literal's width is a derived hole only where the shared adoption writer
-  (`compiler/check_num_adopt.vl:numLitAdoptDst`, `numLitAdoptPeer`) meets the hole: an operator
-  operand and a delivery that reaches it. A literal argument to a hole callee, a list element, a
-  method argument, a literal tree's operator result, a radix tree and a return delivered through
-  `adoptRetLits` still record the default; the instance's re-check decides them. A literal binding
-  (`let t = 0`) is the literal variable of the L2 design (§3.3), not a derived hole.
+  (`compiler/check_num_adopt.vl:numLitAdoptDst`, `numLitAdoptPeer`) meets a hole that derives from
+  a parameter of the body being checked (`compiler/check_program.vl:litHoleKeyed`): an operator
+  operand, a match pattern and a delivery that reaches the writer. These still record the default,
+  and the instance's re-check decides them: a literal argument to a hole callee, a list element, a
+  method argument, a match arm or bound `if` beside a hole arm, an intrinsic's argument
+  (`max(x, 1)`), a return delivered through `adoptRetLits`, a radix tree past `i32`, and every
+  literal over a lambda's own hole, which no key binds while the lambda is uncalled. A literal
+  binding (`let t = 0`) is the literal variable of
+  [the L2 design](../../internals/l2-inferred-interfaces-design.md) §3.3, not a derived hole.
+- An operator's result over a literal operand is decided at the pin by its own derivation
+  (`HD_BINOP`, `HD_COAL`) beside the literal's, from the literal's default type; the two agree on
+  every width today, and folding the result onto the literal's derivation is the next step.
 - Legacy: an instance's re-check solves what the template left open again at its own bindings;
   removed by INST I3.
 - The invariant is not checked mechanically.

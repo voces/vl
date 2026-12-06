@@ -2,7 +2,7 @@ import { methodReadsOnly, methodReturnsCell, methodStores } from "./write_sites"
 import { typeofPassReset, typeofTy } from "./check_typeof"
 import { ckPassNote } from "./check_stats"
 import { mkDerivedHole } from "./check_coal"
-import { HD_LITW } from "./check_hole_pins"
+import { HD_LITW, hdBase, hdRowOf } from "./check_hole_pins"
 import { numLitHoleMintFn } from "./check_num_adopt"
 // One whole-program check: `checkProgramPass` arms the tables, walks the program with
 // `checkNode`, then runs the passes that need every node typed. Those are the extern and
@@ -589,7 +589,7 @@ import {
   nestedUnannotTys,
   pgVoidSet,
 } from "./check_side_rows"
-import { tyIsDeferredJoin } from "./check_tp_join"
+import { gradualParamOfOpenBody, tyIsDeferredJoin } from "./check_tp_join"
 import {
   REC_STORE_DEPTH,
   fieldStorageEq,
@@ -6600,9 +6600,10 @@ function voidRetRewrite() {
   return 0
 }
 
-// What `checkerForceFn` runs once installed: kind 0 is `checkNode(a)`, kind 1 is
-// `assignableExpr(a, b, c)` as 1 or 0, kind 2 adapts a join or list literal (`fvaAdaptJoin`),
-// kind 4 is `fitsExpr(a, b, c)` as 1 or 0, kind 5 the type `typeof` operand `a` names.
+// What `checkerForceFn` runs once installed: 0 `checkNode(a)`; 1 `assignableExpr(a, b, c)` and 4
+// `fitsExpr(a, b, c)` as 1 or 0; 2 adapts a join or list literal (`fvaAdaptJoin`); 3 `callBuiltTy`;
+// 5 the type `typeof` operand `a` names; 6 and 7 a literal's width hole (`HD_LITW`, rule `op`,
+// `dst`) of pre-type a, root b, hole c, or -1 where no key of the body binds c.
 function checkerForce(k: i32, a: i32, b: i32, c: i32): i32 {
   if k == 0 { return checkNode(a) }
   if k == 5 { return typeofTy(a, b == 1) }
@@ -6611,8 +6612,10 @@ function checkerForce(k: i32, a: i32, b: i32, c: i32): i32 {
     return 0
   }
   if k == 3 { return callBuiltTy(a, b) }
-  if k == 6 { return mkDerivedHole(HD_LITW, "op", a, b, c) }
-  if k == 7 { return mkDerivedHole(HD_LITW, "dst", a, b, c) }
+  if k == 6 || k == 7 {
+    if !litHoleKeyed(c) { return -1 }
+    return mkDerivedHole(HD_LITW, if k == 6 { "op" } else { "dst" }, a, b, c)
+  }
   if k == 5 { return recordBoxTy(a, b) }
   if k == 4 {
     if fitsExpr(a, b, c) { return 1 }
@@ -6620,6 +6623,19 @@ function checkerForce(k: i32, a: i32, b: i32, c: i32): i32 {
   }
   if assignableExpr(a, b, c) { return 1 }
   return 0
+}
+
+// Whether hole `h` derives from a parameter of a body being checked, which that declaration's
+// instance keys bind: a callee's own parameter seen at a call, or a lambda's (no key binds an
+// uncalled one), would leave the literal's column open where it is lowered.
+function litHoleKeyed(h: i32): boolean {
+  let root = h
+  let row = hdRowOf(root)
+  while row >= 0 {
+    root = hdBase[row]
+    row = hdRowOf(root)
+  }
+  return gradualParamOfOpenBody(root)
 }
 
 // Whether `ty` is one string literal type.
