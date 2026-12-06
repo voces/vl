@@ -283,8 +283,8 @@ export let cwIxUpAux: i32[] = []
 // columns phase one has already sized to the arena.
 let cwIxNotedN = 0
 // The writes whose receiver roots at no name (`m["k"][0] = v`, `f().push(…)`): the statement
-// node and the receiver expression (an `__array_copy__`'s destination, -1 when it has no
-// arguments). Set-independent, so the write pass reads them rather than rescanning.
+// node and the receiver expression, or -1 for `__array_copy__`, which names no receiver at
+// all. Set-independent, so the write pass reads them rather than rescanning.
 let cwIxWrNode: i32[] = []
 let cwIxWrRecv: i32[] = []
 // 1 where the program holds any list write at all — the gate that keeps the closure off a
@@ -550,8 +550,8 @@ function cwIxNoteIdxWrite(at: i32, l: i32) {
 }
 
 // The write a call at `at` with callee `cf` performs: a mutating method on its receiver, or
-// `__array_copy__` on its destination, argument 0. A destination that is a bare name is found
-// through its uses (`cwWriteNodeOf`), as `xs[i] = v` is; any other is filed for the write pass.
+// `__array_copy__`, whose destination this walk does not read at all — so it is filed with
+// no receiver and declines rather than being reasoned about.
 function cwIxNoteCallWrite(at: i32, cf: i32) {
   if cf < 0 || cf >= P.nodes.length { return 0 }
   const cn = nodeAt(cf)
@@ -566,13 +566,10 @@ function cwIxNoteCallWrite(at: i32, cf: i32) {
       }
     }
     Ident => {
-      if cwIsArrayCopyCall(at) {
+      if cn.identName == "__array_copy__" {
         cwIxAnyWrite = 1
-        const dst = cwArrayCopyDst(at)
-        if dst < 0 || !(nodeAt(dst) is Ident) {
-          cwIxWrNode.push(at)
-          cwIxWrRecv.push(dst)
-        }
+        cwIxWrNode.push(at)
+        cwIxWrRecv.push(-1)
       }
     }
     // no other callee writes
@@ -3829,38 +3826,10 @@ export function cwWrites(set: i32[], owners: i32[], flds: string[]): i32 {
   return ans
 }
 
-// Whether node `at` is a call of `__array_copy__`, the one body-less callee that writes an
-// argument.
-function cwIsArrayCopyCall(at: i32): boolean {
-  if at < 0 || at >= P.nodes.length { return false }
-  const c = nodeAt(at)
-  if c is Call {
-    const f = nodeAt(unwrapParen(c.callFn))
-    return f is Ident && f.identName == "__array_copy__"
-  }
-  return false
-}
-
-// The destination argument of the `__array_copy__` call at `at`, parentheses peeled, or -1
-// when the call has no arguments.
-function cwArrayCopyDst(at: i32): i32 {
-  const c = nodeAt(at)
-  if c is Call {
-    if c.callArgs.length > 0 { return unwrapParen(c.callArgs[0]) }
-  }
-  return -1
-}
-
 // The statement node that writes through the occurrence `u`, or -1. An index assignment
-// through it, a mutating method called on it, or an `__array_copy__` into it — the shapes a
-// list is written by.
+// through it, or a mutating method called on it — the two shapes a list is written by.
 function cwWriteNodeOf(u: i32): i32 {
   if u < 0 || !cwIxCovers(u) { return -1 }
-  if cwIxUpKind[u] == CW_UP_ARG {
-    const c = cwIxUp[u]
-    if cwIsArrayCopyCall(c) && cwArrayCopyDst(c) == u { return c }
-    return -1
-  }
   if cwIxUpKind[u] != CW_UP_OBJ { return -1 }
   const p = cwIxUp[u]
   if p < 0 || p >= P.nodes.length { return -1 }
