@@ -69,6 +69,7 @@ import {
   nodeSpineChildrenPush,
   nodeToks,
   stmtAlwaysExits,
+  typeofOperandsAll,
 } from "./ast"
 // The free index-operator declaration-name encoding.
 import {
@@ -3245,6 +3246,43 @@ function lateReadsMark() {
   return 0
 }
 
+// Marks each `typeof` operand's binding used and read, and its field steps read (spec D3.5): the
+// declaration the binder resolved its root name to, and the name itself for a function or an
+// import.
+function typeofReadsMark() {
+  const ops = typeofOperandsAll()
+  for op in ops {
+    let r = op
+    while r >= 0 && r < P.nodes.length && nodeAt(r) is Member {
+      const m = nodeAt(r)
+      if m is Member {
+        nuRead[m.memProp] = true
+        r = m.memObj
+      } else {
+        r = -1
+      }
+    }
+    if r < 0 || r >= P.nodes.length { continue }
+    const rn = nodeAt(r)
+    if rn is Ident {
+      refNamesAdd(rn.identName)
+      // The name as written: the merge may have renamed the node to its module's spelling.
+      const tk = if r < nodeToks.length { nodeToks[r] } else { -1 }
+      const written = if tk >= 0 && tk < P.toks.length { P.toks[tk].text } else { rn.identName }
+      typeNamesAddSegments(written)
+      refNamesAdd(written)
+      bindMark(written, 0)
+      const d = identDeclOf(r)
+      const id = if d >= 0 { declIdOfNode[d] ?? -1 } else { -1 }
+      if id >= 0 {
+        declUsed[id] = 1
+        declRead[id] = 1
+      }
+    }
+  }
+  return 0
+}
+
 // Record the node-local names — the callee `Ident` of a `Call`, any bare `Ident` value
 // reference, and operator-method dispatch — into the name map, and resolve `Ident`
 // occurrences to their binding.
@@ -3855,6 +3893,7 @@ function collectBindingsAndRefs(progRoot: i32) {
   lintTyCapableCollect(progRoot)
   bindScan(progRoot)
   lateReadsMark()
+  typeofReadsMark()
   collectTypeNameRefs()
   return 0
 }
@@ -5587,7 +5626,9 @@ const klCliImportScope = ["linted", "std", "prefixed", "skipped"]
 // `PlTable` — compiler/driver.vl
 const klPlTable = ["plus", "strIdx", "scalar"]
 // `PinPhase` — compiler/check_pins.vl
-const klPinPhase = ["tyArg", "lamRet", "expParam", "width", "slot", "literal"]
+const klPinPhase = [
+  "typeof", "tyArg", "lamRet", "expParam", "width", "slot", "literal",
+]
 // `PinSolver` — compiler/check_pin_refusals.vl
 const klPinSolver = ["lbi", "recAd", "expParam"]
 // `EqgElemClass` — compiler/emit_eq_rows.vl
@@ -6655,11 +6696,10 @@ const klSets: KlSet[] = [
 // The refusal channels a default may speak through. A ladder whose tail reaches one
 // of these has named what it excludes, whatever it says. A fixed-sentence `tErr`
 // variant belongs here for the same reason `tErrUnsupported` does: extracting a
-// raise's message into one home must not make the raise invisible here (D1585).
+// raise's message into one home must not make the raise invisible here.
 const klNamingCalls = [
-  "emitFail", "emitFailAt", "tErr", "tErrAt", "tErrBuiltinTyDecl",
-  "tErrUnsupported", "pErr", "lintEmit", "panic", "unreachable", "diagPush",
-  "cliFail",
+  "emitFail", "emitFailAt", "tErr", "tErrAt", "tErrUnsupported", "pErr",
+  "lintEmit", "panic", "unreachable", "diagPush", "cliFail",
 ]
 
 // ── the line index ───────────────────────────────────────────────────────────

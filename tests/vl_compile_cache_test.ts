@@ -559,7 +559,7 @@ test("a refused compile hits with the cold run's text and exit code: build, a te
     }
     const GONE_BUILD = ["build", "gone.vl", "-o", "gone.wasm"];
     const bad = await vl(GONE_BUILD, p);
-    if (bad.code !== 1 || !bad.err.includes("Error: ")) {
+    if (bad.code !== 1 || !bad.err.includes("[ERROR]: ")) {
       throw new Error(`the refusal should exit 1 with its error\n${bad.err}`);
     }
     await Deno.writeTextFile(`${p}/missing.vl`, "export const gone = 7\n");
@@ -1436,14 +1436,8 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
   cliArgsParses: "uncached",
   cwdCommit: "input",
   cwdPush: "input",
-  diagAt: "output",
-  diagCol: "output",
-  diagCount: "output",
-  diagLen: "output",
-  diagLine: "output",
-  diagModule: "output",
-  diagMsgAt: "output",
-  diagMsgLen: "output",
+  diagReport: "output",
+  diagReportBuild: "input",
   elabLateAt: "uncached",
   elabLateCount: "uncached",
   elabLateLen: "uncached",
