@@ -271,8 +271,9 @@ Deno.test({
   name: "vl-fmt: a `match` renders one arm per line (or-patterns, wildcard), idempotent",
   ignore: !ENABLED,
   fn: async () => {
-    // A `match` crammed onto fewer lines normalizes to one arm per line; or-patterns keep ` | `,
-    // the `_` wildcard is preserved, and re-formatting is a no-op.
+    // A `match` written across lines normalizes to one arm per line; one written on one line
+    // stays there when it fits (docs/architecture/fmt.md, the width rule). Or-patterns keep
+    // ` | `, the `_` wildcard is preserved, and re-formatting is a no-op.
     const src =
       "type K = \"a\" | \"b\" | \"c\"\n" +
       "function rank(k: K): i32 {\n" +
@@ -287,8 +288,8 @@ Deno.test({
     if (!/match k \{\n {4}"a" => 1\n {4}"b" \| "c" => 2\n {2}\}/.test(r.out)) {
       throw new Error(`match not formatted one-arm-per-line with or-pattern:\n${r.out}`);
     }
-    if (!/ {4}_ => 9\n/.test(r.out)) {
-      throw new Error(`wildcard arm not preserved:\n${r.out}`);
+    if (!r.out.includes('function tag(k: K): i32 { match k { "a" => 1, _ => 9 } }\n')) {
+      throw new Error(`one-line match with its wildcard arm not kept on one line:\n${r.out}`);
     }
     const r2 = await run([], r.out);
     if (r2.out !== r.out) throw new Error(`match formatting not idempotent:\n${r2.out}`);
@@ -3762,7 +3763,7 @@ Deno.test({
           "const p = if 2 > 1 { x: 1, y: 2 } else { x: 3, y: 4 }\n" +
           "print(g(false).a + m(1).a + p.y)\n",
         want: "function g(c: boolean) { return if c { a: 1 } else { a: 2 } }\n" +
-          "const m = (k: i32) => match k {\n  1 => { a: 7 }\n  _ => { a: 8 }\n}\n" +
+          "const m = (k: i32) => match k { 1 => { a: 7 }, _ => { a: 8 } }\n" +
           "const p = if 2 > 1 { x: 1, y: 2 } else { x: 3, y: 4 }\n" +
           "print(g(false).a + m(1).a + p.y)\n",
         prints: "11\n",
