@@ -72,7 +72,7 @@ print(f(4)) // prints 8
 type. A `const` with neither is refused; a `let` with neither is typed by its assignments
 (**[planned]**, [S2.3](#s2-3)). An unannotated binding's type does not depend on the order of its
 declaration's uses: a binding whose type comes from what it is given (an empty list, a `Map()`, a
-`let` bound to `null`) takes the narrowest type that every write fits and every delivery accepts,
+`let` bound to `null`, and a binding initialised by a string literal, [types.md §T2.7](types.md#t2-7)) takes the narrowest type that every write fits and every delivery accepts,
 wherever they stand, and is refused when there is none (**[planned]**).
 
 ```vl
@@ -860,18 +860,42 @@ print(f()) // prints 1
 `never` is legal only as a result ([T1.5](types.md#t1-5)), and a `never` function must end every path in such
 a call or loop.
 
-**[planned]** A program stops on a bug through a std function, `panic(msg: string): never` (proposed
-for `std:process`). `__trap__` stays the primitive in `vl:intrinsics`, which any module may import
-until std offers trap or panic, raw memory and call-site operations. The examples here move to it
-when it lands.
+A program stops on a bug with `panic(msg)` from `std:panic`. It prints
+`panic at <file>:<line>:<col>: <msg>` to standard output, as `print` does, naming its call site,
+then traps; its result is `never`. `<file>` is the module's path as `vl` was given it, and
+`<line>:<col>` are 1-based. `__trap__` is the compiler intrinsic under it
+([modules.md §M5.3](modules.md#m5-3)). `panic` takes its call site as a defaulted parameter
+([expressions.md §E11.3](expressions.md#e11-3)), so it is not a `(string) => never` value; a
+lambda, `(m: string) => panic(m)`, is one.
 
 ```vl
-function fail(msg: string): never { __trap__(msg) }
+import { panic } from "std:panic"
+
+function orElse(x: i32 | null, die: (m: string) => never): i32 {
+  return x ?? die("none")
+}
+print(orElse(5, (m: string) => panic(m))) // prints 5
+```
+
+```vl
+import { panic } from "std:panic"
+
 function g(x: i32 | null): i32 {
-  if x == null { fail("no") }
+  if x == null { panic("no") }
   return x
 }
 print(g(3)) // prints 3
+```
+
+A wrapper that should name its own caller forwards the site.
+
+```vl
+import { PanicSite, panic } from "std:panic"
+
+function fail(msg: string, at: PanicSite = __callsite__): never {
+  panic(msg, at)
+}
+fail("stop") // traps
 ```
 
 ```vl
@@ -880,9 +904,13 @@ function fail(): never { print("x") } // refused: `fail` is declared `never` but
 
 > Why: Only a declared `never` ends a path. Inferring it would change the type of an existing
 > function whose body happens to trap, and an exported function's return type is API surface;
-> TypeScript draws the same line for function declarations.
-
-> Status: std has no `panic` yet (D18528); `import { panic } from "std:process"` is refused.
+> TypeScript draws the same line for function declarations. A bug stops through a std name rather
+> than the `__trap__` intrinsic so a program needs no compiler-internal import to fail loudly; Zig
+> layers `std.debug.panic` over its `@panic` builtin the same way. The message names its call site
+> as `x!`'s does ([expressions.md §E8.8](expressions.md#e8-8)), because a bug report without a
+> place sends the reader to the frames, which a host may not print. It goes to standard output
+> because `__trap__(msg)` prints there; the door is one-way, since moving it would change what a
+> program that pins its output sees.
 
 ## <a id="s9"></a>S9. Declarations in a body
 

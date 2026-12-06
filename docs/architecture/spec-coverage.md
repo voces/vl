@@ -68,7 +68,7 @@ under [Rules](#rules).
 | [`num-lits`](num-lits.md) | [L5.4](../spec/lexical.md#l5-4), [T2.1](../spec/types.md#t2-1), [T2.2](../spec/types.md#t2-2), [T2.3](../spec/types.md#t2-3), [T2.4](../spec/types.md#t2-4), [T2.5](../spec/types.md#t2-5), [T2.6](../spec/types.md#t2-6), [E2.2](../spec/expressions.md#e2-2), [E6.2](../spec/expressions.md#e6-2), [E9.1](../spec/expressions.md#e9-1), [S2.4](../spec/statements.md#s2-4), [S5.3](../spec/statements.md#s5-3), [D2.3](../spec/diagnostics.md#d2-3), [D6.4](../spec/diagnostics.md#d6-4) |
 | [`op-admission`](proposals/op-admission.md) | [L7.3a](../spec/lexical.md#l7-3a), [T1.6](../spec/types.md#t1-6), [T3.7](../spec/types.md#t3-7), [E2.1](../spec/expressions.md#e2-1), [E2.5](../spec/expressions.md#e2-5), [E2.7](../spec/expressions.md#e2-7), [E3.2](../spec/expressions.md#e3-2), [E3.3](../spec/expressions.md#e3-3), [E4.1](../spec/expressions.md#e4-1), [E6.1](../spec/expressions.md#e6-1), [E7.2](../spec/expressions.md#e7-2), [E7.3](../spec/expressions.md#e7-3), [E8.1](../spec/expressions.md#e8-1), [E8.2](../spec/expressions.md#e8-2), [E8.3](../spec/expressions.md#e8-3), [E8.4](../spec/expressions.md#e8-4), [E8.5](../spec/expressions.md#e8-5), [E8.7](../spec/expressions.md#e8-7), [E8.8](../spec/expressions.md#e8-8) |
 | [`place-sig`](proposals/place-sig.md) | [T9.3](../spec/types.md#t9-3), [S2.5](../spec/statements.md#s2-5) |
-| [`place-solve`](proposals/place-solve.md) | [T5.3](../spec/types.md#t5-3), [S2.2](../spec/statements.md#s2-2), [S2.3](../spec/statements.md#s2-3) |
+| [`place-solve`](proposals/place-solve.md) | [T2.7](../spec/types.md#t2-7), [T2.8](../spec/types.md#t2-8), [T5.3](../spec/types.md#t5-3), [S2.2](../spec/statements.md#s2-2), [S2.3](../spec/statements.md#s2-3) |
 | [`reach-writes`](proposals/reach-writes.md) | [N5.2](../spec/narrowing.md#n5-2) |
 | [`records`](records/README.md) | [T4.1](../spec/types.md#t4-1), [T4.2](../spec/types.md#t4-2), [T4.6](../spec/types.md#t4-6), [T4.8](../spec/types.md#t4-8) |
 | [`recv-lookup`](proposals/recv-lookup.md) | [E11.4](../spec/expressions.md#e11-4), [E17.1](../spec/expressions.md#e17-1), [E17.2](../spec/expressions.md#e17-2), [M5.4](../spec/modules.md#m5-4) |
@@ -129,6 +129,8 @@ By rule, in spec order.
 | [T2.4](../spec/types.md#t2-4) | [`num-lits`](num-lits.md) | owned |
 | [T2.5](../spec/types.md#t2-5) | [`num-lits`](num-lits.md) | owned |
 | [T2.6](../spec/types.md#t2-6) | [`num-lits`](num-lits.md) | owned |
+| [T2.7](../spec/types.md#t2-7) | [`place-solve`](proposals/place-solve.md) | planned |
+| [T2.8](../spec/types.md#t2-8) | [`place-solve`](proposals/place-solve.md) | planned |
 | [T3.1](../spec/types.md#t3-1) | [`union-arms`](union-arms/README.md) | owned |
 | [T3.2](../spec/types.md#t3-2) | [`union-arms`](union-arms/README.md) | owned |
 | [T3.3](../spec/types.md#t3-3) | [`union-arms`](union-arms/README.md) | partial |
