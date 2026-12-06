@@ -17,7 +17,7 @@ import {
   injectRecPlan,
   unionBankRetagOf,
 } from "./ir_union"
-import { fnrepParamTyOf, fnrepResultTyOf } from "./fnrep_state"
+import { fnrepLocalTyOf, fnrepParamTyOf, fnrepResultTyOf } from "./fnrep_state"
 import { fnPosHeader, fnPosHeaderOn, gInstShadow } from "./inst_src"
 import {
   instDeclSlotsMany,
@@ -49,6 +49,7 @@ import {
   irFnrepUnit,
   irTyCount,
   listElemDecide,
+  srcNodeOf,
   startPosOf,
 } from "./ir_fnrep"
 import { UNROLL_COPIES, UnrollFact, irLoopShape } from "./ir_unroll"
@@ -4437,6 +4438,21 @@ function globalCellRecordTy(ix: i32): i32 {
   return if ct >= 0 && !irTyOpen(ct) { ct } else { -1 }
 }
 
+// The storage FNREP decided for read `ix` in the unit being built (`fnrepLocalTyOf`): a `let`'s read
+// by its source declaration, a lambda or a named function read as a value by its own source; or -1.
+// Every copy of a keyed instance's template reads one entry.
+function decidedLetReadTy(ix: i32): i32 {
+  if ix < 0 || ix >= P.nodes.length { return -1 }
+  const n = nodeAt(ix)
+  if n is FuncDecl { return fnrepLocalTyOf(ibFnPos, srcNodeOf(ix)) }
+  if !(n is Ident) { return -1 }
+  const d = identDeclOf(ix)
+  if d < 0 { return -1 }
+  if nodeAt(d) is LetDecl { return fnrepLocalTyOf(ibFnPos, srcNodeOf(d)) }
+  // A named function read as a value is created at the storage decided for that read.
+  return if nodeAt(d) is FuncDecl { fnrepLocalTyOf(ibFnPos, srcNodeOf(ix)) } else { -1 }
+}
+
 // `ix`'s type: its callee's result for an untyped call of a declaration (an operator a generic
 // instance rewrote to its overload), else its recorded type.
 export function exprTyOf(ix: i32): i32 {
@@ -4459,6 +4475,9 @@ export function exprTyOf(ix: i32): i32 {
   if ht >= 0 { return ht }
   const rbt = recBuiltReadTy(ix)
   if rbt >= 0 { return rbt }
+  // A read of a keyed instance's `let` whose storage FNREP decided is of that storage.
+  const dl = decidedLetReadTy(ix)
+  if dl >= 0 { return dl }
   // A read of a parameter held at the row legacy declares it at reads that row.
   const pv = declRowParamVarOf(ix)
   if pv >= 0 { return ib.irVars[pv].vTy }
@@ -4896,6 +4915,9 @@ function cellTakesClosure(d: i32, v: i32, src: Opnd): boolean {
 export function irBDeclVar(d: i32): i32 {
   const known = ibDeclVar[d] ?? -1
   if known >= 0 { return known }
+  // A keyed instance's `let` whose storage FNREP decided holds that storage.
+  const dt = if nodeAt(d) is LetDecl { fnrepLocalTyOf(ibFnPos, srcNodeOf(d)) } else { -1 }
+  if dt >= 0 { return declVarAt(d, repNodeOfTy(dt), dt) }
   const st = bindingStorage(d, ibFnIx, false)
   if st.stMiss != "" {
     irBMiss(st.stMiss)
