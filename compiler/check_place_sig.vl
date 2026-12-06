@@ -346,6 +346,13 @@ function psOpenInst(d: i32, parent: i32): i32 {
   return psInstCount - 1
 }
 
+// The instance, seen from `inst`, that walks declaration `d`'s enclosing frame: module scope for a
+// top-level `d`, else the first up `inst`'s parents that walks it.
+function psParentInst(inst: i32, d: i32): i32 {
+  const e = cwEnclosingFnOf(d)
+  return if e < 0 { PS_INST_PLAIN } else { psOwnerInst(inst, e) }
+}
+
 // Whether instance `i` is one the check left open: its parameters are opaque.
 function psIsOpen(i: i32): boolean {
   return i == PS_INST_OPEN || (psInstOpen[i] ?? false)
@@ -412,7 +419,7 @@ function psMember(p: i32, m: i32, mi: i32) {
 // with an instance per binding, whose binding a value position does not give; else its one
 // instance, which for a nested function is the instance walking its enclosing frame.
 function psValueInst(d: i32, inst: i32): i32 {
-  const parent = if cwEnclosingFnOf(d) < 0 || psTemplate { PS_INST_PLAIN } else { psOwnerInst(inst, cwEnclosingFnOf(d)) }
+  const parent = if psTemplate { PS_INST_PLAIN } else { psParentInst(inst, d) }
   return if ikGeneric(d) && !psTemplate { psOpenInst(d, parent) } else { parent }
 }
 
@@ -708,7 +715,8 @@ function psIdent(e: i32, inst: i32): i32 {
 // `inst`: the key its row closes to, read inside `inst` when the row is relative to the
 // declaration `inst` instances, or open.
 function psCalleeInst(e: i32, d: i32, inst: i32, parent: i32): i32 {
-  if !ikGeneric(d) || psTemplate { return PS_INST_PLAIN }
+  if psTemplate { return PS_INST_PLAIN }
+  if !ikGeneric(d) { return parent }
   for r in psRowsAt[e] ?? [] {
     if instVecCalleeAt(r) == d {
       const ns: string[] = []
@@ -858,7 +866,7 @@ function psDirectCall(e: i32, cn: Call, d: i32, inst: i32, cur: i32): i32 {
   const f = nodeAt(d)
   psDirect = psDirect + 1
   const cut = ufcsModOfNode(d) != ufcsModOfNode(e)
-  const ci = if cut { PS_INST_OPEN } else { psCalleeInst(e, d, inst, psOwnerInst(inst, cwEnclosingFnOf(d))) }
+  const ci = if cut { PS_INST_OPEN } else { psCalleeInst(e, d, inst, psParentInst(inst, d)) }
   if psIsOpen(ci) && !cut { psOpenCalls = psOpenCalls + 1 }
   const cutWhy = if cut { "boundary" } else { "open-instance" }
   const args: i32[] = []
@@ -1291,16 +1299,11 @@ function psResolve(c: i32, k: i64, ws: string[]) {
   if k != PS_OPAQUE_KEY && !psKeyIsFn(k) { return 0 }
   const m = psKeyDecl(k)
   const f = if k != PS_OPAQUE_KEY && m >= 0 && m < P.nodes.length { nodeAt(m) } else { null }
-  // An open member with an instance per binding takes the instance the call's own row closes it
-  // to, walked after this closure; one open only because its frame is stays open.
+  // An open member takes the instance the call's own row closes it to, walked after this closure;
+  // its parent, the instance walking its enclosing frame, is read from its member key.
   let mi = psKeyInst(k)
-  if k != PS_OPAQUE_KEY && psIsOpen(mi) && ikGeneric(m) && psVcNode[c] >= 0 {
-    mi = psCalleeInst(
-      psVcNode[c],
-      m,
-      psVcInst[c],
-      psInstParent[mi] ?? PS_INST_PLAIN,
-    )
+  if k != PS_OPAQUE_KEY && psIsOpen(mi) && psVcNode[c] >= 0 {
+    mi = psCalleeInst(psVcNode[c], m, psVcInst[c], psParentInst(mi, m))
   }
   if k != PS_OPAQUE_KEY && f is FuncDecl && mi != PS_INST_CUT {
     psEnqueue(m, mi)
