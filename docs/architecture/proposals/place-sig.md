@@ -28,8 +28,8 @@ producer, because a type-fitting set beside it for effects would be a second pro
   [`list-elem-fact`](list-elem-fact.md) and [`fnrep`](../fnrep/README.md). Its state is a value
   (`PlaceClasses`), so the check and emit instances coexist; place-sig uses only `pcNew`,
   `pcNewPlace` and `pcKeyed`/`pcKeySet`, with its own key tags. The union-find
-  (`compiler/place_class.vl:pcJoin`, `pcFind`) and the member tables (`PlaceMembers`) are FNREP's
-  and list-elem-fact's, which need classes, not sets.
+  (`compiler/place_class.vl:pcJoin`, `pcFind`) is FNREP's and list-elem-fact's, which need
+  classes, not sets.
 - **Producer:** the only one, `compiler/check_place_sig.vl:placeSigAfterCheck`, the check's last
   step. A walker over the checked program adds bindings, parameters, results and holder paths as
   places; every move as an edge (the rule is Orientation, below); declarations and lambdas as
