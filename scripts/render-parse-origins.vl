@@ -1,0 +1,1690 @@
+// Grades each type-string parse site the render-parse census counts by where its input spelling
+// came from, and writes scripts/render-parse-origins.txt, which the census reads.
+// Kind: census
+//
+//     vl run scripts/render-parse-origins.vl -- [--seed S] [--jobs N] [--report FILE] [--check]
+//
+// It builds a probe compiler from a scratch copy of compiler/: the first argument of every site
+// `render-parse-census.vl -- --sites --all-files` lists is wrapped so the probe records each
+// distinct string the site receives while `emitProgram` runs, and every `mkTypeRef` the parser
+// makes records its spelling as source text. The probe checks the sweep's population
+// (`sweep.vl -- list`) in batches of 400, `--jobs` at a time, and each string is graded:
+//   synthesized  holds `#`, `$` or `@` (an anonymous row handle, a signature key, a mangled name);
+//   source       is a parser spelling, or with whitespace ignored a substring of the program's
+//                own text, of std, or of a parser spelling;
+//   bare         a bare identifier (`i32`, `T`), which no text test can place;
+//   render       anything else: no source holds it, so a render or a substitution made it.
+// A string that lies strictly inside one a site of the same function received as a render is a
+// piece split out of that render, and is graded render whatever text it matches.
+// A site that ever receives a render or a synthesized string is `render`; one that receives only
+// source strings is `source`; the rest (bare names only, or unreached) stay unclassified.
+// The origins file grades the census's own (emitter) sites. The report, by default
+// docs/internals/render-parse-sites.md, has one row per reached site of any compiler file: its
+// origin, the expression that produced its argument, the program count and a witness program.
+// `--check` exits 1 when a live site's grade differs from the committed file's; a committed row
+// whose site no longer exists is ignored. Text windows and cuts count UTF-16 units, so the
+// report's columns stay those of the text tests they were first written against.
+
+import {
+  IoError,
+  ensureDir,
+  listDir,
+  pathKind,
+  readFile,
+  removeTree,
+  writeFile,
+  writeTextFile,
+} from "std:fs"
+import { Utf8Error, programArgs } from "std:args"
+import { exit, runProgram } from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import { parseI32, toString } from "std:fmt"
+import {
+  endsWith,
+  indexOfFrom,
+  join,
+  lastIndexOf,
+  replace,
+  replaceAll,
+  split,
+  startsWith,
+  startsWithAt,
+} from "std:str"
+import { sort } from "std:array"
+import { sha256 } from "std:hash"
+import { encodeHex } from "std:bytes"
+import { Json, JsonError, parseJson } from "std:json"
+import { now } from "std:time"
+import { toIsoUtc } from "std:date"
+import { JsonMap, mktempDirArgs } from "./lib/common"
+
+const ORIGINS = "scripts/render-parse-origins.txt"
+const BATCH = 400
+// The grade classes, in the order a report's witness is picked from.
+const RENDER = 0
+const SYNTH = 1
+const SOURCE = 2
+const BARE = 3
+const EMPTY = 4
+
+// Parsers that take a type and parse a render of it inside (`canonUnionMembersInto` renders each
+// leaf with `tyToNominalName` and canons the text): their reach is graded render unread.
+const RENDERS_INSIDE = ["canonUnionMembersInto"]
+
+let TMP = ""
+let VL = ""
+let STD_DIR = ""
+
+function die(msg: string): never {
+  if TMP != "" { removeTree(TMP) }
+  print("render-parse-origins: " + msg)
+  exit(2)
+}
+
+type Out = { code: i32, out: string, err: string }
+
+// Runs `cmd args` with `VL_STD` naming this checkout's std; dies only when it cannot start.
+function run(cmd: string, args: string[]): Out {
+  const argv = ["VL_STD=" + STD_DIR, cmd]
+  for a in args { argv.push(a) }
+  const r = runProgram("env", argv)
+  if r is IoError { return die("cannot run " + cmd + ": " + r.msg) }
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function readText(path: string): string | IoError {
+  const b = readFile(path)
+  if b is IoError { return b }
+  return decodeUtf8Lossy(b)
+}
+
+function readOrDie(path: string): string {
+  const t = readText(path)
+  if t is IoError { return die("cannot read \{path} (\{t.msg})") }
+  return t
+}
+
+function writeOrDie(path: string, text: string) {
+  const w = writeTextFile(path, text)
+  if w is IoError { die("cannot write \{path} (\{w.msg})") }
+}
+
+function listOrDie(dir: string): string[] {
+  const names = listDir(dir)
+  if names is IoError { return die("cannot list \{dir} (\{names.msg})") }
+  return names
+}
+
+// ── text classes ────────────────────────────────────────────────────────────
+
+function isWord(c: i32): boolean {
+  return (c >= '0' && c <= '9')
+    || (c >= 'A' && c <= 'Z')
+    || (c >= 'a' && c <= 'z')
+    || c == '_'
+}
+
+function isIdStart(c: i32): boolean {
+  return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'
+}
+
+function isIdent(s: string): boolean {
+  if s.length == 0 || !isIdStart(s[0]) { return false }
+  let i = 1
+  while i < s.length {
+    if !isWord(s[i]) { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// The byte length of the ECMAScript whitespace or line terminator at byte `i`, or 0.
+function wsAt(s: string, i: i32): i32 {
+  if i < 0 || i >= s.length { return 0 }
+  const b = s[i]
+  if b == 32 || (b >= 9 && b <= 13) { return 1 }
+  if b == 0xC2 {
+    if i + 1 < s.length && s[i + 1] == 0xA0 { return 2 }
+    return 0
+  }
+  if i + 2 >= s.length { return 0 }
+  const c = s[i + 1]
+  const d = s[i + 2]
+  if b == 0xE1 && c == 0x9A && d == 0x80 { return 3 }
+  if b == 0xE2 && c == 0x80 {
+    if (d >= 0x80 && d <= 0x8A) || d == 0xA8 || d == 0xA9 || d == 0xAF {
+      return 3
+    }
+  }
+  if b == 0xE2 && c == 0x81 && d == 0x9F { return 3 }
+  if b == 0xE3 && c == 0x80 && d == 0x80 { return 3 }
+  if b == 0xEF && c == 0xBB && d == 0xBF { return 3 }
+  return 0
+}
+
+function wsBefore(s: string, end: i32): i32 {
+  let k = 1
+  while k <= 3 {
+    if end - k >= 0 && wsAt(s, end - k) == k { return k }
+    k = k + 1
+  }
+  return 0
+}
+
+function skipWs(s: string, i: i32): i32 {
+  let j = i
+  let n = wsAt(s, j)
+  while n > 0 {
+    j = j + n
+    n = wsAt(s, j)
+  }
+  return j
+}
+
+function trimEndWs(s: string): string {
+  let e = s.length
+  let n = wsBefore(s, e)
+  while n > 0 {
+    e = e - n
+    n = wsBefore(s, e)
+  }
+  return s.slice(0, e)
+}
+
+function trimStartWs(s: string): string {
+  return s.slice(skipWs(s, 0), s.length)
+}
+
+function trimWs(s: string): string { return trimStartWs(trimEndWs(s)) }
+
+// `s` with each whitespace run made one space, then trimmed.
+function collapseWs(s: string): string {
+  let out = ""
+  let i = 0
+  let start = 0
+  while i < s.length {
+    const n = wsAt(s, i)
+    if n > 0 {
+      out = out + s.slice(start, i) + " "
+      i = skipWs(s, i)
+      start = i
+    } else {
+      i = i + 1
+    }
+  }
+  return trimWs(out + s.slice(start, s.length))
+}
+
+// `s` with every whitespace character removed.
+function nos(s: string): string {
+  const parts: string[] = []
+  let i = 0
+  let start = 0
+  while i < s.length {
+    const n = wsAt(s, i)
+    if n > 0 {
+      if i > start { parts.push(s.slice(start, i)) }
+      i = i + n
+      start = i
+    } else {
+      i = i + 1
+    }
+  }
+  if start < s.length { parts.push(s.slice(start, s.length)) }
+  return join(parts, "")
+}
+
+// ── UTF-16 positions over UTF-8 text ───────────────────────────────────────
+
+function leadLen(b: i32): i32 {
+  if b < 0xC0 { return 1 }
+  if b < 0xE0 { return 2 }
+  if b < 0xF0 { return 3 }
+  return 4
+}
+
+// The byte offset `n` UTF-16 units before byte `at`, never splitting a character, or 0.
+function backUnits(s: string, at: i32, n: i32): i32 {
+  let p = at
+  let u = 0
+  while p > 0 {
+    let q = p - 1
+    while q > 0 && s[q] >= 0x80 && s[q] < 0xC0 { q = q - 1 }
+    const w = if s[q] >= 0xF0 { 2 } else { 1 }
+    if u + w > n { return p }
+    u = u + w
+    p = q
+  }
+  return p
+}
+
+// The byte offset `n` UTF-16 units after byte `at`, never splitting a character, or the end.
+function fwdUnits(s: string, at: i32, n: i32): i32 {
+  let p = at
+  let u = 0
+  while p < s.length {
+    const l = leadLen(s[p])
+    const w = if l == 4 { 2 } else { 1 }
+    if u + w > n { return p }
+    u = u + w
+    p = p + l
+  }
+  if p > s.length { return s.length }
+  return p
+}
+
+// The first `n` UTF-16 units of `s`; a cut through a surrogate pair leaves U+FFFD.
+function prefixUnits(s: string, n: i32): string {
+  const q = fwdUnits(s, 0, n)
+  if q >= s.length { return s }
+  let u = 0
+  let p = 0
+  while p < q {
+    u = u + if leadLen(s[p]) == 4 { 2 } else { 1 }
+    p = p + leadLen(s[p])
+  }
+  if u < n { return s.slice(0, q) + "\u{FFFD}" }
+  return s.slice(0, q)
+}
+
+function firstLine(t: string): string {
+  const nl = t.indexOf("\n")
+  const l = if nl < 0 { t } else { t.slice(0, nl) }
+  return prefixUnits(trimWs(l), 60)
+}
+
+// ── sites ───────────────────────────────────────────────────────────────────
+
+type Site = { key: string, file: string, line: i32, col: i32, inScope: boolean }
+
+// Whether `f` is an emitter file the census counts: compiler/emit_*.vl, wasmEmit.vl or
+// check_emit_queries.vl.
+function inScope(f: string): boolean {
+  if !startsWith(f, "compiler/") || !endsWith(f, ".vl") { return false }
+  const mid = f.slice(9, f.length - 3)
+  if mid == "wasmEmit" || mid == "check_emit_queries" { return true }
+  return startsWith(mid, "emit_") && !mid.includes("/")
+}
+
+// The census's sites for `flags`, keyed as the census keys them.
+function censusSites(flags: string[], scoped: boolean): Site[] {
+  const argv = ["run", "scripts/render-parse-census.vl", "--"]
+  for f in flags { argv.push(f) }
+  const r = run(VL, argv)
+  if r.code != 0 { return die("census " + flags[0] + " failed: " + r.err) }
+  const out: Site[] = []
+  for l in split(r.out, "\n") {
+    if l == "" { continue }
+    const f = split(l, "\t")
+    const line = parseI32(f[4])
+    const col = parseI32(f[5])
+    if !(line is i32) || !(col is i32) { return die("bad census line: " + l) }
+    out.push(
+      {
+        key: join(f.slice(0, 4), "\t"),
+        file: f[0],
+        line: line,
+        col: col,
+        inScope: if scoped { inScope(f[0]) } else { true },
+      },
+    )
+  }
+  return out
+}
+
+function keyField(s: Site, i: i32): string { return split(s.key, "\t")[i] }
+
+// ── call shapes ─────────────────────────────────────────────────────────────
+
+// The byte offset of the `)` closing the call whose `(` is at `open`; with `firstOnly`, of the
+// `,` or `)` ending its first argument.
+function argEnd(b: string, open: i32, firstOnly: boolean): i32 {
+  let depth = 0
+  let i = open + 1
+  while i < b.length {
+    const c = b[i]
+    if c == '"' || c == '\'' {
+      i = i + 1
+      while i < b.length && b[i] != c {
+        i = i + if b[i] == '\\' { 2 } else { 1 }
+      }
+    } else if c == '(' || c == '[' || c == '{' {
+      depth = depth + 1
+    } else if c == ')' || c == ']' || c == '}' {
+      if depth == 0 { return i }
+      depth = depth - 1
+    } else if firstOnly && c == ',' && depth == 0 {
+      return i
+    }
+    i = i + 1
+  }
+  return die("unbalanced call")
+}
+
+// One text insertion. At one offset a higher `order` lands first, and among equal orders the
+// later-pushed one does.
+type Ins = { at: i32, text: string, order: i32, seq: i32 }
+
+function insLess(x: Ins, y: Ins): boolean {
+  if x.at != y.at { return x.at < y.at }
+  if x.order != y.order { return x.order > y.order }
+  return x.seq > y.seq
+}
+
+function applyInserts(b: string, ins: Ins[]): string {
+  sort(ins, insLess)
+  const parts: string[] = []
+  let p = 0
+  for x in ins {
+    parts.push(b.slice(p, x.at))
+    parts.push(x.text)
+    p = x.at
+  }
+  parts.push(b.slice(p, b.length))
+  return join(parts, "")
+}
+
+function pushIns(ins: Ins[], at: i32, text: string, order: i32) {
+  ins.push({ at: at, text: text, order: order, seq: ins.length })
+}
+
+// Wraps the first argument of `call(` at byte `at` (the callee's first byte) in `pre` … `)`.
+// Returns the argument's source text, whitespace collapsed.
+function wrapFirstArg(b: string, at: i32, pre: string, ins: Ins[]): string {
+  let open = at
+  while open < b.length && b[open] != '(' { open = open + 1 }
+  const end = argEnd(b, open, true)
+  pushIns(ins, open + 1, pre, 2)
+  pushIns(ins, end, ")", 0)
+  return collapseWs(b.slice(open + 1, end))
+}
+
+// ── reading the source around a value ──────────────────────────────────────
+
+// The trimmed initializer of the last `const|let <arg> [: T] = <rest of line>` in `body`, or "".
+function lastInitOf(body: string, arg: string): string {
+  let last = ""
+  let p = 0
+  while p < body.length {
+    let kw = 0
+    if startsWithAt(body, "const", p) { kw = 5 }
+    else if startsWithAt(body, "let", p) { kw = 3 }
+    if kw == 0 {
+      p = p + 1
+      continue
+    }
+    const q = p + kw
+    const w = skipWs(body, q)
+    if w == q || !startsWithAt(body, arg, w) {
+      p = p + 1
+      continue
+    }
+    const w2 = skipWs(body, w + arg.length)
+    let eqEnd = -1
+    if w2 < body.length && body[w2] == ':' {
+      let r = w2 + 1
+      while r < body.length && body[r] != '=' && body[r] != '\n' { r = r + 1 }
+      if r > w2 + 1 && r < body.length && body[r] == '=' { eqEnd = r + 1 }
+    } else if w2 < body.length && body[w2] == '=' {
+      eqEnd = w2 + 1
+    }
+    if eqEnd < 0 {
+      p = p + 1
+      continue
+    }
+    const j = skipWs(body, eqEnd)
+    if j < body.length {
+      let e = indexOfFrom(body, "\n", j)
+      if e < 0 { e = body.length }
+      last = trimWs(body.slice(j, e))
+      p = e
+    } else {
+      // Only whitespace follows: the match takes one of its non-newline characters.
+      let t = eqEnd
+      while t < body.length && body[t] == '\n' { t = t + 1 }
+      if t >= body.length {
+        p = p + 1
+        continue
+      }
+      last = ""
+      p = body.length
+    }
+  }
+  return last
+}
+
+// The producer of a site's argument: the expression itself, or for a bare name the
+// initializer of its nearest `const`/`let` above the call, else that it is a parameter.
+function producerOf(text: string, callAt: i32, arg: string): string {
+  if !isIdent(arg) { return arg }
+  const before = text.slice(0, callAt)
+  const a = lastIndexOf(before, "\nfunction ")
+  const b = lastIndexOf(before, "\nexport function ")
+  const fnAt = if a >= 0 || b >= 0 { if a > b { a } else { b } } else { 0 }
+  const last = lastInitOf(before.slice(fnAt, before.length), arg)
+  if last != "" { return arg + " = " + last }
+  return arg + " (a parameter)"
+}
+
+// The name bound by a `const|let <name> [: T] =` that ends `before`, or "".
+function bindAtEnd(before: string): string {
+  const n = before.length
+  let p = 0
+  while p < n {
+    let kw = 0
+    if startsWithAt(before, "const", p) { kw = 5 }
+    else if startsWithAt(before, "let", p) { kw = 3 }
+    if kw > 0 {
+      const q = p + kw
+      const w = skipWs(before, q)
+      if w > q && w < n && isIdStart(before[w]) {
+        let e = w + 1
+        while e < n && isWord(before[e]) { e = e + 1 }
+        const w2 = skipWs(before, e)
+        if w2 == n - 1 && before[w2] == '=' { return before.slice(w, e) }
+        if w2 < n - 2 && before[w2] == ':' && before[n - 1] == '=' {
+          if indexOfFrom(before.slice(0, n - 1), "=", w2 + 1) < 0 {
+            return before.slice(w, e)
+          }
+        }
+      }
+    }
+    p = p + 1
+  }
+  return ""
+}
+
+// The place, `name` or `name[…]`, a `place =` that ends `before` stores into, or "".
+function storeAtEnd(before: string): string {
+  const n = before.length
+  let p = 0
+  while p < n {
+    if isIdStart(before[p]) {
+      let e = p + 1
+      while e < n && (isWord(before[e]) || before[e] == '.') { e = e + 1 }
+      let e2 = e
+      let ok = true
+      if e < n && before[e] == '[' {
+        const r = indexOfFrom(before, "]", e + 1)
+        if r < 0 { ok = false } else { e2 = r + 1 }
+      }
+      if ok {
+        const w = skipWs(before, e2)
+        if w == n - 1 && before[w] == '=' { return before.slice(p, e2) }
+      }
+    }
+    p = p + 1
+  }
+  return ""
+}
+
+// The callee spelled just before byte `i`, within the 80 units before it, or "".
+function calleeBefore(text: string, i: i32): string {
+  const lo = backUnits(text, i, 80)
+  let e = i
+  let n = wsBefore(text, e)
+  while n > 0 && e - n >= lo {
+    e = e - n
+    n = wsBefore(text, e)
+  }
+  let s = e
+  while s > lo && (isWord(text[s - 1]) || text[s - 1] == '.') { s = s - 1 }
+  while s < e && !isIdStart(text[s]) { s = s + 1 }
+  return text.slice(s, e)
+}
+
+// What the value spanning text[from, to) flows into, one hop: `kind: detail`. Kinds: key (an index
+// or a get/set/has/delete argument), push, compare, scan (the string itself indexed or measured),
+// arg, return (a return or a block's tail value), discarded, concat, store, bind, other.
+function contextOf(text: string, from: i32, to: i32): string {
+  const lo = backUnits(text, from, 160)
+  const before = trimEndWs(text.slice(lo, from))
+  const after = trimStartWs(text.slice(to, fwdUnits(text, to, 160)))
+  const bl = before.length
+  if (
+    startsWith(after, "==")
+    || startsWith(after, "!=")
+    || endsWith(before, "==")
+    || endsWith(before, "!=")
+  ) {
+    let a = after
+    if startsWith(after, "==") || startsWith(after, "!=") {
+      a = trimStartWs(after.slice(2, after.length))
+    }
+    const l = firstLine(a)
+    return "compare: " + if l == "" { "…" } else { l }
+  }
+  if (
+    (after.length > 0
+      && after[0] == '+'
+      && !(after.length > 1 && after[1] == '='))
+    || (bl >= 2 && before[bl - 1] == '+' && before[bl - 2] != '+')
+  ) {
+    return "concat"
+  }
+  if (
+    startsWith(after, "[")
+    || (startsWith(after, ".length") && !(after.length > 7 && isWord(after[7])))
+    || startsWith(after, ".slice(")
+    || startsWith(after, ".indexOf(")
+    || startsWith(after, ".startsWith(")
+    || startsWith(after, ".endsWith(")
+  ) {
+    return "scan: " + firstLine(after)
+  }
+  if endsWith(before, "return") && (bl == 6 || !isWord(before[bl - 7])) {
+    return "return"
+  }
+  const bound = bindAtEnd(before)
+  if bound != "" { return "bind: " + bound }
+  const store = storeAtEnd(before)
+  if store != "" {
+    const p = if bl >= 2 { before[bl - 2] } else { 0 }
+    if (
+      !(bl >= 2
+        && before[bl - 1] == '='
+        && (p == '=' || p == '!' || p == '<' || p == '>'))
+    ) {
+      return "store: " + store
+    }
+  }
+  // The innermost unclosed `(` or `[` before the value.
+  let depth = 0
+  const low = backUnits(text, from, 4000)
+  let i = from - 1
+  while i >= low {
+    const c = text[i]
+    if c == ')' || c == ']' || c == '}' {
+      depth = depth + 1
+    } else if c == '(' || c == '[' || c == '{' {
+      if depth > 0 {
+        depth = depth - 1
+      } else {
+        if c == '{' { break }
+        const callee = calleeBefore(text, i)
+        if c == '[' { return "key: " + callee + "[…]" }
+        if (
+          endsWith(callee, ".get")
+          || endsWith(callee, ".set")
+          || endsWith(callee, ".has")
+          || endsWith(callee, ".delete")
+        ) {
+          return "key: " + callee + "(…)"
+        }
+        if (
+          callee == "push"
+          || endsWith(callee, ".push")
+          || endsWith(callee, "Push")
+        ) {
+          return "push: " + callee + "(…)"
+        }
+        // The argument's position: depth-0 commas between the `(` and the value.
+        let pos = 0
+        let d2 = 0
+        let j = i + 1
+        while j < from {
+          const cj = text[j]
+          if cj == '(' || cj == '[' || cj == '{' { d2 = d2 + 1 }
+          else if cj == ')' || cj == ']' || cj == '}' { d2 = d2 - 1 }
+          else if cj == ',' && d2 == 0 { pos = pos + 1 }
+          j = j + 1
+        }
+        return "arg: "
+          + (if callee == "" { "(group)" } else { callee })
+          + "(…)#"
+          + toString(pos)
+      }
+    }
+    i = i - 1
+  }
+  // A value that starts its own statement: the block's tail value when the block ends next, else
+  // a value nothing reads.
+  let k = from
+  while k > lo && (text[k - 1] == ' ' || text[k - 1] == '\t') { k = k - 1 }
+  const stmtStart = bl == 0
+    || before[bl - 1] == '{'
+    || before[bl - 1] == '}'
+    || before[bl - 1] == ';'
+    || endsWith(before, "=>")
+    || (k > lo && text[k - 1] == '\n')
+  if stmtStart {
+    if tailAhead(after) { return "return" }
+    return "discarded"
+  }
+  const nl = lastIndexOf(before, "\n")
+  return "other: " + firstLine(before.slice(nl + 1, before.length))
+}
+
+// Whether `after` opens with `}` or with a lambda head `name [| …] =>`.
+function tailAhead(after: string): boolean {
+  if after.length == 0 { return false }
+  if after[0] == '}' { return true }
+  if !isIdStart(after[0]) { return false }
+  let e = 1
+  while e < after.length && isWord(after[e]) { e = e + 1 }
+  const w = skipWs(after, e)
+  if w < after.length && after[w] == '|' {
+    const q = indexOfFrom(after, "=", w + 1)
+    return q >= 0 && startsWithAt(after, "=>", q)
+  }
+  return startsWithAt(after, "=>", w)
+}
+
+// The offsets of `name` in `s` with no `[A-Za-z0-9_.]` before it and no word character after.
+function wordHits(s: string, name: string): i32[] {
+  const out: i32[] = []
+  let p = indexOfFrom(s, name, 0)
+  while p >= 0 {
+    const e = p + name.length
+    const okBefore = p == 0 || !(isWord(s[p - 1]) || s[p - 1] == '.')
+    const okAfter = e >= s.length || !isWord(s[e])
+    if okBefore && okAfter {
+      out.push(p)
+      p = indexOfFrom(s, name, e)
+    } else {
+      p = indexOfFrom(s, name, p + 1)
+    }
+  }
+  return out
+}
+
+// ── the keyed-through-a-callee test ────────────────────────────────────────
+
+// Every compiler function's parameter names and body, by name; a later file's same-named
+// function replaces an earlier one.
+const FN_IX: {[string]: i32} = Map()
+const FN_PARAMS: string[][] = []
+const FN_BODY: string[] = []
+
+function loadFns() {
+  for name in listOrDie("compiler") {
+    if !endsWith(name, ".vl") { continue }
+    const t = readOrDie("compiler/" + name)
+    const at: i32[] = []
+    const names: string[] = []
+    const params: string[][] = []
+    let pos = 0
+    let nl = indexOfFrom(t, "\n", 0)
+    while nl >= 0 {
+      let j = nl + 1
+      if startsWithAt(t, "export ", j) && startsWithAt(t, "function ", j + 7) {
+        j = j + 7
+      }
+      let next = nl + 1
+      if (
+        startsWithAt(t, "function ", j)
+        && j + 9 < t.length
+        && isIdStart(t[j + 9])
+      ) {
+        const s = j + 9
+        let e = s + 1
+        while e < t.length && isWord(t[e]) { e = e + 1 }
+        if e < t.length && t[e] == '(' {
+          const close = indexOfFrom(t, ")", e + 1)
+          if close >= 0 {
+            at.push(nl)
+            names.push(t.slice(s, e))
+            const ps: string[] = []
+            for x in split(t.slice(e + 1, close), ",") {
+              const colon = x.indexOf(":")
+              const p = trimWs(if colon < 0 { x } else { x.slice(0, colon) })
+              if p != "" { ps.push(p) }
+            }
+            params.push(ps)
+            next = close + 1
+          }
+        }
+      }
+      pos = next
+      nl = indexOfFrom(t, "\n", pos)
+    }
+    let k = 0
+    while k < at.length {
+      const end = if k + 1 < at.length { at[k + 1] } else { t.length }
+      const ix = FN_IX[names[k]] ?? -1
+      if ix >= 0 {
+        FN_PARAMS[ix] = params[k]
+        FN_BODY[ix] = t.slice(at[k], end)
+      } else {
+        FN_IX[names[k]] = FN_BODY.length
+        FN_PARAMS.push(params[k])
+        FN_BODY.push(t.slice(at[k], end))
+      }
+      k = k + 1
+    }
+  }
+}
+
+function lastSegment(s: string): string {
+  const d = lastIndexOf(s, ".")
+  return s.slice(d + 1, s.length)
+}
+
+// Whether parameter text `p`, read as a pattern, is the literal it spells. `[]` is the one
+// pattern a parameter's type spells, and as an empty class it matches nothing.
+function literalParam(p: string): boolean {
+  let i = 0
+  while i < p.length {
+    const c = p[i]
+    if !(isWord(c) || c == '<' || c == '>' || c == ' ') {
+      if c == '[' && i + 1 < p.length && p[i + 1] == ']' { return false }
+      die("parameter `" + p + "` is not a literal name")
+    }
+    i = i + 1
+  }
+  return true
+}
+
+// `arg: <callee>(…)#<pos>` split into the callee and position, or a null callee.
+type ArgCtx = { callee: string, pos: i32 }
+
+function argCtx(c: string): ArgCtx | null {
+  if !startsWith(c, "arg: ") { return null }
+  const m = lastIndexOf(c, "(…)#")
+  if m < 5 { return null }
+  const callee = c.slice(5, m)
+  if callee.length == 0 || !isIdStart(callee[0]) { return null }
+  let i = 1
+  while i < callee.length {
+    if !(isWord(callee[i]) || callee[i] == '.') { return null }
+    i = i + 1
+  }
+  const ds = c.slice(m + "(…)#".length, c.length)
+  if ds.length == 0 { return null }
+  for d in ds.bytes() {
+    if d < '0' || d > '9' { return null }
+  }
+  const n = parseI32(ds)
+  if !(n is i32) { return null }
+  return { callee: callee, pos: n }
+}
+
+// Whether the callee keys a table with parameter `pos` (an index, or a get/set/has/delete argument)
+// or pushes it into a column, following the parameter into the callees it is passed to, four deep.
+function keyedVia(callee: string, pos: i32, depth: i32): string {
+  const ix = FN_IX[lastSegment(callee)] ?? -1
+  if ix < 0 || pos >= FN_PARAMS[ix].length || depth <= 0 { return "" }
+  const p = FN_PARAMS[ix][pos]
+  const body = FN_BODY[ix]
+  if !literalParam(p) { return "" }
+  const brace = body.indexOf("{")
+  let found = ""
+  for at in wordHits(body, p) {
+    if at < brace { continue }
+    const c = contextOf(body, at, at + p.length)
+    if startsWith(c, "key: ") { return "key" }
+    if startsWith(c, "push: ") { found = "push" }
+    const a = argCtx(c)
+    if a is ArgCtx && a.callee != callee {
+      const v = keyedVia(a.callee, a.pos, depth - 1)
+      if v == "key" { return "key" }
+      if v == "push" { found = "push" }
+    }
+  }
+  return found
+}
+
+// A render's consumer: its context, or for a value bound to a name, each use's context in the
+// rest of the function (up to three distinct).
+function consumerOf(text: string, from: i32, to: i32): string {
+  const c = contextOf(text, from, to)
+  if !startsWith(c, "bind: ") { return c }
+  const name = c.slice(6, c.length)
+  const rest = text.slice(to, text.length)
+  const a = rest.indexOf("\nfunction ")
+  const b = rest.indexOf("\nexport function ")
+  let fnEnd = a
+  if b >= 0 && (fnEnd < 0 || b < fnEnd) { fnEnd = b }
+  const body = if fnEnd >= 0 { rest.slice(0, fnEnd) } else { rest }
+  const uses: string[] = []
+  for m in wordHits(body, name) {
+    const at = to + m
+    // A reassignment of the name is not a read of the render.
+    const e = at + name.length
+    const win = text.slice(e, fwdUnits(text, e, 4))
+    const w = skipWs(win, 0)
+    if (
+      w < win.length
+      && win[w] == '='
+      && !(w + 1 < win.length && win[w + 1] == '=')
+    ) {
+      continue
+    }
+    const u = contextOf(text, at, e)
+    let dup = false
+    for x in uses {
+      if x == u { dup = true }
+    }
+    if !dup { uses.push(u) }
+    if uses.length >= 3 { break }
+  }
+  return name
+    + " → "
+    + if uses.length == 0 { "unused" } else { join(uses, "; ") }
+}
+
+function lineStarts(b: string): i32[] {
+  const s: i32[] = [0]
+  let i = 0
+  while i < b.length {
+    if b[i] == '\n' { s.push(i + 1) }
+    i = i + 1
+  }
+  return s
+}
+
+// ── the probe ───────────────────────────────────────────────────────────────
+
+const PROBE_LINES = [
+  "import { i32ToStr } from \"./ast\"",
+  "",
+  "let hpOn = false",
+  "let hpSrc: {[string]: i32} = Map()",
+  "let hpNew: string[] = []",
+  "let hpSeen: {[string]: i32} = Map()",
+  "let hpOut: string[] = []",
+  "",
+  "export function hpSrcNote(s: string): string {",
+  "  if (hpSrc[s] ?? 0) == 0 { hpNew.push(s) }",
+  "  // Reset per program at hpEnd: a program's own parser spellings, never a neighbour's.",
+  "  hpSrc[s] = 1",
+  "  return s",
+  "}",
+  "",
+  "export function hpS(k: i32, v: string): string {",
+  "  if hpOn {",
+  "    const key = i32ToStr(k) + \"\\u{1}\" + v",
+  "    if (hpSeen[key] ?? 0) == 0 {",
+  "      hpSeen[key] = 1",
+  "      const ex = if (hpSrc[v] ?? 0) == 1 { \"1\" } else { \"0\" }",
+  "      if hpOut.length < 4000 {",
+  "        hpOut.push(i32ToStr(k) + \"\\u{2}\" + ex + \"\\u{2}\" + (if v.length > 200 { v.slice(0, 200) } else { v }))",
+  "      }",
+  "    }",
+  "  }",
+  "  return v",
+  "}",
+  "",
+  "export function hpN(k: i32, v: i32): i32 {",
+  "  if hpOn {",
+  "    const key = i32ToStr(k) + \"\\u{1}#\"",
+  "    if (hpSeen[key] ?? 0) == 0 {",
+  "      hpSeen[key] = 1",
+  "      if hpOut.length < 4000 { hpOut.push(i32ToStr(k) + \"\\u{2}R\\u{2}(a type, rendered inside)\") }",
+  "    }",
+  "  }",
+  "  return v",
+  "}",
+  "",
+  "let hpRSeen: {[string]: i32} = Map()",
+  "let hpROut: string[] = []",
+  "",
+  "export function hpR(k: i32, v: string): string {",
+  "  if hpOn {",
+  "    const key = i32ToStr(k)",
+  "    if (hpRSeen[key] ?? 0) == 0 {",
+  "      hpRSeen[key] = 1",
+  "      hpROut.push(key + \"\\u{2}\" + (if v.length > 120 { v.slice(0, 120) } else { v }))",
+  "    }",
+  "  }",
+  "  return v",
+  "}",
+  "",
+  "export function hpBegin(): i32 {",
+  "  hpOn = true",
+  "  hpSeen = Map()",
+  "  hpOut = []",
+  "  hpRSeen = Map()",
+  "  hpROut = []",
+  "  return 0",
+  "}",
+  "",
+  "export function hpEnd(): string {",
+  "  hpOn = false",
+  "  let m = \"\"",
+  "  for x in hpOut { m = m + \"\\u{3}\" + x }",
+  "  for x in hpROut { m = m + \"\\u{5}\" + x }",
+  "  for x in hpNew { m = m + \"\\u{4}\" + x }",
+  "  hpNew = []",
+  "  hpSrc = Map()",
+  "  return m",
+  "}",
+  "",
+]
+
+const EMIT_HOOK_OLD = "  const d0 = T.diags.length\n  const rc = emitProgramRun(rootIx)\n"
+const EMIT_HOOK_NEW = join(
+  [
+    "  const d0 = T.diags.length",
+    "  hpBegin()",
+    "  const rc0 = emitProgramRun(rootIx)",
+    "  const hm = hpEnd()",
+    "  let rc = rc0",
+    "  if hm != \"\" {",
+    "    // A refusal has already latched the first failure; the probe's report replaces it, so a",
+    "    // site reached only by a refusing program still counts.",
+    "    emitFailed = false",
+    "    emitFail(\"HPROBE\" + hm)",
+    "    rc = -1",
+    "  }",
+    "",
+  ],
+  "\n",
+)
+
+// A scratch compiler/ under `dir` with every site's first argument and every parser `mkTypeRef`
+// recorded; fills each site's producer and each render site's consumer. Returns the probe seed.
+function buildProbe(
+  seed: string,
+  sites: Site[],
+  producers: string[],
+  rsites: Site[],
+  consumers: string[],
+  dir: string,
+): string {
+  const mk = ensureDir(dir + "/compiler")
+  if mk is IoError { return die("cannot make " + dir + "/compiler") }
+  for name in listOrDie("compiler") {
+    const rel = "compiler/" + name
+    const kind = pathKind(rel)
+    if kind is IoError || kind != "file" { continue }
+    const raw = readFile(rel)
+    if raw is IoError { return die("cannot read " + rel) }
+    const b = decodeUtf8Lossy(raw)
+    const ins: Ins[] = []
+    let ls: i32[] = []
+    let k = 0
+    while k < sites.length {
+      if sites[k].file == rel {
+        if ls.length == 0 { ls = lineStarts(b) }
+        const at = ls[sites[k].line - 1] + sites[k].col - 1
+        let inside = false
+        for r in RENDERS_INSIDE {
+          if r == keyField(sites[k], 2) { inside = true }
+        }
+        const pre = if inside { "hpN(" } else { "hpS(" }
+        const arg = wrapFirstArg(b, at, pre + toString(k) + ", ", ins)
+        producers[k] = producerOf(b, at, arg)
+      }
+      k = k + 1
+    }
+    k = 0
+    while k < rsites.length {
+      if rsites[k].file == rel {
+        if ls.length == 0 { ls = lineStarts(b) }
+        const at = ls[rsites[k].line - 1] + rsites[k].col - 1
+        let open = at
+        while open < b.length && b[open] != '(' { open = open + 1 }
+        const end = argEnd(b, open, false)
+        // Inside a parse site's wrap at the same byte: opens after `hpS(`, closes before its `)`.
+        pushIns(ins, at, "hpR(" + toString(k) + ", ", 1)
+        pushIns(ins, end + 1, ")", 1)
+        consumers[k] = consumerOf(b, at, end + 1)
+      }
+      k = k + 1
+    }
+    if name == "parser.vl" {
+      for m in wordHits(b, "mkTypeRef") {
+        if m + 9 < b.length && b[m + 9] == '(' {
+          wrapFirstArg(b, m, "hpSrcNote(", ins)
+        }
+      }
+    }
+    let out = if ins.length > 0 { applyInserts(b, ins) } else { b }
+    if ins.length > 0 {
+      out = "import { hpN, hpR, hpS, hpSrcNote } from \"./hprobe\"\n" + out
+    }
+    if name == "emit_sections.vl" {
+      if !out.includes(EMIT_HOOK_OLD) {
+        die("emitProgram's hook point moved; update EMIT_HOOK_OLD")
+      }
+      out = "import { hpBegin, hpEnd } from \"./hprobe\"\n"
+        + replace(out, EMIT_HOOK_OLD, EMIT_HOOK_NEW)
+    }
+    if ins.length > 0 || name == "emit_sections.vl" {
+      writeOrDie(dir + "/" + rel, out)
+    } else {
+      const w = writeFile(dir + "/" + rel, raw)
+      if w is IoError { die("cannot write " + dir + "/" + rel) }
+    }
+  }
+  writeOrDie(dir + "/compiler/hprobe.vl", join(PROBE_LINES, "\n"))
+  const wasm = dir + "/probe.wasm"
+  const r = run(
+    VL,
+    [
+      "build",
+      dir + "/compiler/entry.vl",
+      "--compiler",
+      seed,
+      "-o",
+      wasm,
+    ],
+  )
+  if r.code != 0 { return die("probe build failed:\n" + r.out + r.err) }
+  return wasm
+}
+
+// ── grading ─────────────────────────────────────────────────────────────────
+
+// A program's own text with every module it imports by a relative path, whitespace removed.
+function programText(file: string): string {
+  const seen: {[string]: boolean} = Map()
+  const todo: string[] = [file]
+  const out: string[] = []
+  while todo.length > 0 {
+    const f = todo.pop()
+    if seen[f] ?? false { continue }
+    seen[f] = true
+    const t = readText(f)
+    if t is IoError { continue }
+    out.push("\u{0}" + nos(t))
+    const slash = lastIndexOf(f, "/")
+    const dir = if slash >= 0 { f.slice(0, slash) } else { "." }
+    let p = indexOfFrom(t, "from", 0)
+    while p >= 0 {
+      const q = skipWs(t, p + 4)
+      let dots = 0
+      if q > p + 4 && q < t.length && t[q] == '"' {
+        if startsWithAt(t, "../", q + 1) { dots = 2 }
+        else if startsWithAt(t, "./", q + 1) { dots = 1 }
+      }
+      const close = if dots > 0 { indexOfFrom(t, "\"", q + 2 + dots) } else { -1 }
+      if close <= q + 2 + dots {
+        p = indexOfFrom(t, "from", p + 1)
+        continue
+      }
+      const spec = t.slice(q + 1, close)
+      const rel = if endsWith(spec, ".vl") { spec } else { spec + ".vl" }
+      const norm: string[] = []
+      for x in split(dir + "/" + rel, "/") {
+        if x == ".." {
+          if norm.length > 0 { norm.pop() }
+        } else if x != "." {
+          norm.push(x)
+        }
+      }
+      todo.push(join(norm, "/"))
+      p = indexOfFrom(t, "from", close + 1)
+    }
+  }
+  return join(out, "")
+}
+
+// Per site and class: the program count, the first witness program and up to three examples.
+type Tally = {
+  per: i32[],
+  witness: string[],
+  ex: string[][],
+  rProgs: i32[],
+  rWitness: string[],
+  rExample: string[],
+}
+
+let STD_TEXT = ""
+const STD_HIT: {[string]: boolean} = Map()
+
+function inStd(n: string): boolean {
+  const h = STD_HIT[n]
+  if h is boolean { return h }
+  const v = STD_TEXT.includes(n)
+  STD_HIT[n] = v
+  return v
+}
+
+function fnOf(s: Site): string { return s.file + "\t" + keyField(s, 1) }
+
+// Grades one `HPROBE` report of program `file` into `t`.
+function gradeReport(t: Tally, sites: Site[], file: string, msg: string) {
+  const byNews = split(msg, "\u{4}")
+  const both = split(byNews[0], "\u{5}")
+  let r = 1
+  while r < both.length {
+    const f = split(both[r], "\u{2}")
+    const k = parseI32(f[0]) ?? 0
+    t.rProgs[k] = t.rProgs[k] + 1
+    if t.rWitness[k] == "" {
+      t.rWitness[k] = file
+      t.rExample[k] = if f.length > 1 { f[1] } else { "" }
+    }
+    r = r + 1
+  }
+  const news: string[] = []
+  let j = 1
+  while j < byNews.length {
+    news.push(nos(byNews[j]))
+    j = j + 1
+  }
+  const parsed = join(news, "\u{0}")
+  const src = programText(file)
+  const ks: i32[] = []
+  const vs: string[] = []
+  const cs: i32[] = []
+  const items = split(both[0], "\u{3}")
+  let i = 1
+  while i < items.length {
+    const f = split(items[i], "\u{2}")
+    const exact = f[1]
+    const v = f[2]
+    let c = RENDER
+    if exact == "R" {
+      c = RENDER
+    } else if v == "" {
+      c = EMPTY
+    } else if v.includes("#") || v.includes("$") || v.includes("@") {
+      c = SYNTH
+    } else if isIdent(v) {
+      c = BARE
+    } else {
+      const n = nos(v)
+      if exact == "1" || src.includes(n) || inStd(n) || parsed.includes(n) {
+        c = SOURCE
+      }
+    }
+    ks.push(parseI32(f[0]) ?? 0)
+    vs.push(v)
+    cs.push(c)
+    i = i + 1
+  }
+  // A piece split out of a render is a render: a string graded source by a text match is
+  // regraded when it lies strictly inside one a site of the same function received as a
+  // render or synthesized in this program (`tyTopLevelSplit`'s parts at `fieldNameOf`).
+  const rFn: string[] = []
+  const rText: string[] = []
+  i = 0
+  while i < ks.length {
+    if cs[i] == RENDER || cs[i] == SYNTH {
+      rFn.push(fnOf(sites[ks[i]]))
+      rText.push(nos(vs[i]))
+    }
+    i = i + 1
+  }
+  i = 0
+  while i < ks.length {
+    if cs[i] == SOURCE {
+      const n = nos(vs[i])
+      const f = fnOf(sites[ks[i]])
+      let q = 0
+      while q < rFn.length {
+        if rFn[q] == f && rText[q] != n && rText[q].includes(n) {
+          cs[i] = RENDER
+          break
+        }
+        q = q + 1
+      }
+    }
+    i = i + 1
+  }
+  const seen: {[i32]: boolean} = Map()
+  const seenAt: i32[] = []
+  i = 0
+  while i < ks.length {
+    const slot = ks[i] * 5 + cs[i]
+    if !(seen[slot] ?? false) {
+      seen[slot] = true
+      seenAt.push(slot)
+    }
+    if t.witness[slot] == "" { t.witness[slot] = file }
+    if t.ex[slot].length < 3 {
+      let has = false
+      for x in t.ex[slot] {
+        if x == vs[i] { has = true }
+      }
+      if !has { t.ex[slot].push(vs[i]) }
+    }
+    i = i + 1
+  }
+  for slot in seenAt { t.per[slot] = t.per[slot] + 1 }
+}
+
+// The bash one batch runs: its arguments are the host, std, the probe seed and the batch list.
+const ONE_SH = "mapfile -t fs < \"$4\"\nVL_STD=\"$2\" \"$1\" check --batch --json --codegen --compiler \"$3\" \"${fs[@]}\" > \"$4.out\" 2> /dev/null\nexit 0\n"
+
+// Checks `files` with the probe in batches of `BATCH`, `jobs` at a time, and grades every
+// report in file order, so the witnesses do not depend on `jobs`.
+function probeAll(
+  t: Tally,
+  sites: Site[],
+  wasm: string,
+  files: string[],
+  jobs: i32,
+) {
+  const names: string[] = []
+  let b = 0
+  while b * BATCH < files.length {
+    const end = if (b + 1) * BATCH < files.length { (b + 1) * BATCH } else { files.length }
+    const path = TMP + "/batch-" + toString(b) + ".txt"
+    writeOrDie(path, join(files.slice(b * BATCH, end), "\n") + "\n")
+    names.push(path)
+    b = b + 1
+  }
+  writeOrDie(TMP + "/batches.txt", join(names, "\n") + "\n")
+  writeOrDie(TMP + "/one.sh", ONE_SH)
+  const r = runProgram(
+    "xargs",
+    [
+      "-a",
+      TMP + "/batches.txt",
+      "-d",
+      "\n",
+      "-P",
+      toString(jobs),
+      "-n",
+      "1",
+      "bash",
+      TMP + "/one.sh",
+      VL,
+      STD_DIR,
+      wasm,
+    ],
+  )
+  if r is IoError { return die("cannot run xargs: " + r.msg) }
+  if r.code != 0 {
+    die("the probe batches failed: " + decodeUtf8Lossy(r.stderr))
+  }
+  for path in names {
+    const text = readText(path + ".out")
+    if text is IoError { continue }
+    for line in split(text, "\n") {
+      if !startsWith(line, "{") || !line.includes("HPROBE") { continue }
+      const rec = parseJson(line)
+      if rec is JsonError || !(rec is JsonMap) { continue }
+      const file = rec["file"]
+      const diags = rec["diagnostics"]
+      if !(file is string) || !(diags is Json[]) { continue }
+      for d in diags {
+        if !(d is JsonMap) { continue }
+        const m = d["message"]
+        if m is string && startsWith(m, "HPROBE") {
+          gradeReport(t, sites, file, m)
+        }
+      }
+    }
+  }
+}
+
+// ── the report ──────────────────────────────────────────────────────────────
+
+function cell(s: string): string {
+  return replaceAll(replaceAll(s, "|", "\\|"), "`", "'")
+}
+
+function shortFile(s: Site): string { return replace(s.file, "compiler/", "") }
+
+function count(t: Tally, k: i32, c: i32): i32 { return t.per[k * 5 + c] }
+
+function reached(t: Tally, k: i32): boolean {
+  let c = 0
+  while c < 5 {
+    if count(t, k, c) > 0 { return true }
+    c = c + 1
+  }
+  return false
+}
+
+function grade(t: Tally, k: i32): string {
+  if count(t, k, RENDER) > 0 || count(t, k, SYNTH) > 0 { return "render" }
+  if count(t, k, SOURCE) > 0 { return "source" }
+  return ""
+}
+
+function originOf(t: Tally, k: i32): string {
+  const r = count(t, k, RENDER)
+  const s = count(t, k, SYNTH)
+  if r > 0 || s > 0 {
+    if s > 0 && r == 0 { return "(b) synthesized" }
+    if s > 0 { return "(a)+(b) render and synthesized" }
+    return "(a) render"
+  }
+  if count(t, k, SOURCE) > 0 { return "(c) source" }
+  if count(t, k, BARE) > 0 { return "unclassified: bare names" }
+  return "unclassified: empty only"
+}
+
+function siteRow(t: Tally, s: Site, k: i32, producer: string): string {
+  let w = ""
+  let e = ""
+  let c = 0
+  while c < 5 {
+    if t.witness[k * 5 + c] != "" {
+      w = t.witness[k * 5 + c]
+      e = if t.ex[k * 5 + c].length > 0 { t.ex[k * 5 + c][0] } else { "" }
+      break
+    }
+    c = c + 1
+  }
+  const o = originOf(t, k)
+  const progs = if startsWith(o, "(a)+(b)") { "\{toString(count(t, k, RENDER))} render, \{toString(count(t, k, SYNTH))} synthesized" } else if startsWith(o, "(a)") { toString(count(t, k, RENDER)) } else if startsWith(o, "(b)") { toString(count(t, k, SYNTH)) } else if startsWith(o, "(c)") { toString(count(t, k, SOURCE)) } else if count(t, k, BARE) > 0 { toString(count(t, k, BARE)) } else { toString(count(t, k, EMPTY)) }
+  const where = "\{shortFile(s)}:\{toString(s.line)}"
+  const prod = prefixUnits(cell(producer), 80)
+  const ex = prefixUnits(cell(e), 60)
+  return "| \{where} | \{keyField(s, 1)} | \{keyField(s, 2)} | \{o} | `\{prod}` | \{progs} | \{w} | `\{ex}` |"
+}
+
+// `c` with every `#` followed by digits removed.
+function dropPositions(c: string): string {
+  const parts: string[] = []
+  let start = 0
+  let i = 0
+  while i < c.length {
+    if c[i] == '#' && i + 1 < c.length && c[i + 1] >= '0' && c[i + 1] <= '9' {
+      parts.push(c.slice(start, i))
+      i = i + 1
+      while i < c.length && c[i] >= '0' && c[i] <= '9' { i = i + 1 }
+      start = i
+    } else {
+      i = i + 1
+    }
+  }
+  parts.push(c.slice(start, c.length))
+  return join(parts, "")
+}
+
+// Every `arg: <callee>(…)#<pos>` in a consumer, with what the callee does with that argument.
+function keyedColumn(c: string): string {
+  const viaKey: string[] = []
+  let viaAny = false
+  let p = indexOfFrom(c, "arg: ", 0)
+  while p >= 0 {
+    const s = p + 5
+    let e = s
+    if e < c.length && isIdStart(c[e]) {
+      e = e + 1
+      while e < c.length && (isWord(c[e]) || c[e] == '.') { e = e + 1 }
+    }
+    let d = e + "(…)#".length
+    let next = p + 1
+    if (
+      e > s
+      && startsWithAt(c, "(…)#", e)
+      && d < c.length
+      && c[d] >= '0'
+      && c[d] <= '9'
+    ) {
+      while d < c.length && c[d] >= '0' && c[d] <= '9' { d = d + 1 }
+      const callee = c.slice(s, e)
+      const pos = parseI32(c.slice(e + "(…)#".length, d)) ?? 0
+      const v = keyedVia(callee, pos, 4)
+      if v != "" { viaAny = true }
+      if v == "key" { viaKey.push(callee) }
+      next = d
+    }
+    p = indexOfFrom(c, "arg: ", next)
+  }
+  if c.includes("key: ") { return "yes" }
+  if viaKey.length > 0 { return "yes, via " + join(viaKey, ", ") }
+  if c.includes("push: ") || viaAny { return "push" }
+  if c.includes("compare: ") { return "compare" }
+  return "no"
+}
+
+function report(
+  t: Tally,
+  sites: Site[],
+  producers: string[],
+  rsites: Site[],
+  consumers: string[],
+  stamp: string,
+): string {
+  const head = "| site | function | parser | origin | producer of the argument | programs | witness | example |\n"
+    + "| --- | --- | --- | --- | --- | --- | --- | --- |"
+  const inRows: string[] = []
+  const outRows: string[] = []
+  const unreached: string[] = []
+  let k = 0
+  while k < sites.length {
+    const s = sites[k]
+    if reached(t, k) {
+      if s.inScope {
+        inRows.push(siteRow(t, s, k, producers[k]))
+      } else {
+        outRows.push(siteRow(t, s, k, producers[k]))
+      }
+    } else if s.inScope {
+      unreached.push(
+        "- \{shortFile(s)}:\{toString(s.line)} \{keyField(s, 1)} → \{keyField(s, 2)}",
+      )
+    }
+    k = k + 1
+  }
+  const rRows: string[] = []
+  k = 0
+  while k < rsites.length {
+    const s = rsites[k]
+    const c = consumers[k]
+    const where = "\{shortFile(s)}:\{toString(s.line)}"
+    const cons = prefixUnits(cell(dropPositions(c)), 110)
+    const ex = prefixUnits(cell(t.rExample[k]), 50)
+    rRows.push(
+      "| \{where} | \{keyField(s, 1)} | \{keyField(s, 2)} | `\{cons}` | \{keyedColumn(c)} | \{toString(t.rProgs[k])} | \{t.rWitness[k]} | `\{ex}` |",
+    )
+    k = k + 1
+  }
+  const rHead = "| site | function | renderer | consumer | keyed | programs | witness | example |\n"
+    + "| --- | --- | --- | --- | --- | --- | --- | --- |"
+  return join(
+    [
+      "# Render-parse sites by input origin",
+      "",
+      "Generated by `scripts/render-parse-origins.vl` (\{stamp}).",
+      "One row per type-string parse site reached during emit. `programs` counts the programs in which",
+      "the site received a string of its origin class; the witness and example are one of them. The producer is the call's",
+      "argument, or a bare name's nearest initializer above the call, found by text.",
+      "",
+      "## The census's sites (emitter files)",
+      "",
+      head,
+      join(inRows, "\n"),
+      "",
+      "## Checker-file sites reached during emit",
+      "",
+      head,
+      join(outRows, "\n"),
+      "",
+      "## Renders a later decision reads (`ty-render`), by consumer",
+      "",
+      "One row per render call. The consumer is what the rendered string flows into, one hop, read",
+      "from the source: an index or `get`/`set`/`has` argument (key), a column push, a comparison, a",
+      "call argument, a return, a concatenation or a store; a string bound to a name lists that name's",
+      "uses. `keyed` is yes for a key, push for a column push, compare for a comparison. `programs`",
+      "counts the programs that reached the call during emit.",
+      "",
+      rHead,
+      join(rRows, "\n"),
+      "",
+      "## The census's sites no program reaches",
+      "",
+      join(unreached, "\n"),
+      "",
+    ],
+    "\n",
+  )
+}
+
+function strLess(a: string, b: string): boolean {
+  let i = 0
+  while i < a.length && i < b.length {
+    if a[i] != b[i] { return a[i] < b[i] }
+    i = i + 1
+  }
+  return a.length < b.length
+}
+
+// The graded rows of an origins text whose site is still live, sorted and joined.
+function liveRows(text: string, live: {[string]: boolean}): string {
+  const rows: string[] = []
+  for l in split(text, "\n") {
+    if l == "" || startsWith(l, "#") { continue }
+    const tab = l.indexOf("\t")
+    const key = if tab < 0 { "" } else { l.slice(tab + 1, l.length) }
+    if live[key] ?? false { rows.push(l) }
+  }
+  sort(rows, strLess)
+  return join(rows, "\n")
+}
+
+function main(): i32 {
+  const argv = programArgs()
+  if argv is Utf8Error { return die("the arguments are not valid text") }
+  let seed = "build/vl-compiler.wasm"
+  let jobs = 4
+  let reportPath = "docs/internals/render-parse-sites.md"
+  let check = false
+  let i = 0
+  while i < argv.length {
+    const a = argv[i]
+    if a == "--check" {
+      check = true
+    } else if a == "--seed" || a == "--jobs" || a == "--report" {
+      if i + 1 >= argv.length { return die(a + " needs a value") }
+      const v = argv[i + 1]
+      if a == "--seed" {
+        seed = v
+      } else if a == "--report" {
+        reportPath = v
+      } else {
+        const n = parseI32(v)
+        if !(n is i32) || n < 1 { return die("--jobs needs a positive count") }
+        jobs = n
+      }
+      i = i + 1
+    } else {
+      return die("unknown argument " + a)
+    }
+    i = i + 1
+  }
+  const pwd = runProgram("pwd", [])
+  if pwd is IoError { return die("cannot run pwd") }
+  const cwd = trimWs(decodeUtf8Lossy(pwd.stdout))
+  VL = cwd + "/scripts/vl-host/target/release/vl"
+  STD_DIR = cwd + "/std"
+
+  const sites = censusSites(["--sites", "--all-files"], true)
+  const rsites = censusSites(["--render-sites"], false)
+  loadFns()
+  const mt = runProgram("mktemp", mktempDirArgs("vl_rp_origins_"))
+  if mt is IoError || mt.code != 0 { return die("cannot make a temp dir") }
+  TMP = trimWs(decodeUtf8Lossy(mt.stdout))
+  const producers: string[] = []
+  for s in sites { producers.push("") }
+  const consumers: string[] = []
+  for s in rsites { consumers.push("") }
+  const wasm = buildProbe(seed, sites, producers, rsites, consumers, TMP)
+  const listed = run(VL, ["run", "scripts/sweep.vl", "--", "list"])
+  if listed.code != 0 { return die("sweep list failed: " + listed.err) }
+  const files: string[] = []
+  for l in split(listed.out, "\n") {
+    if l == "" { continue }
+    const f = split(l, "\t")
+    if f.length < 2 { return die("bad sweep list line: " + l) }
+    files.push(f[1])
+  }
+  const stdParts: string[] = []
+  for name in listOrDie("std") {
+    if endsWith(name, ".vl") { stdParts.push(readOrDie("std/" + name)) }
+  }
+  STD_TEXT = nos(join(stdParts, ""))
+
+  const t: Tally = {
+    per: [],
+    witness: [],
+    ex: [],
+    rProgs: [],
+    rWitness: [],
+    rExample: [],
+  }
+  for s in sites {
+    let c = 0
+    while c < 5 {
+      t.per.push(0)
+      t.witness.push("")
+      t.ex.push([])
+      c = c + 1
+    }
+  }
+  for s in rsites {
+    t.rProgs.push(0)
+    t.rWitness.push("")
+    t.rExample.push("")
+  }
+  probeAll(t, sites, wasm, files, jobs)
+
+  const lines: string[] = []
+  const live: {[string]: boolean} = Map()
+  const tallyNames: string[] = []
+  const tallyCounts: i32[] = []
+  let scoped = 0
+  let k = 0
+  while k < sites.length {
+    const s = sites[k]
+    if s.inScope {
+      live[s.key] = true
+      const g = grade(t, k)
+      if g != "" { lines.push(g + "\t" + s.key) }
+      const name = if g == "" { "unclassified" } else { g }
+      let j = 0
+      while j < tallyNames.length && tallyNames[j] != name { j = j + 1 }
+      if j == tallyNames.length {
+        tallyNames.push(name)
+        tallyCounts.push(0)
+      }
+      tallyCounts[j] = tallyCounts[j] + 1
+      scoped = scoped + 1
+    }
+    k = k + 1
+  }
+  sort(lines, strLess)
+  const seedBytes = readFile(seed)
+  if seedBytes is IoError { return die("cannot read " + seed) }
+  const seedHash = encodeHex(sha256(seedBytes)).slice(0, 16)
+  const today = toIsoUtc(now()).slice(0, 10)
+  const n = toString(files.length)
+  const text = join(
+    [
+      "# Generated by scripts/render-parse-origins.vl; read by scripts/render-parse-census.vl.",
+      "# Probed \{today} on seed \{seedHash} over \{n} programs (sweep.vl -- list).",
+      "# <origin>\\t<file>\\t<fn>\\t<callee>\\t<ordinal>; an ungraded site is absent.",
+      join(lines, "\n"),
+      "",
+    ],
+    "\n",
+  )
+  const tally: string[] = []
+  k = 0
+  while k < tallyNames.length {
+    tally.push(toString(tallyCounts[k]) + " " + tallyNames[k])
+    k = k + 1
+  }
+  print(
+    "render-parse-origins: \{toString(scoped)} census sites — \{join(tally, ", ")}",
+  )
+  if reportPath != "" && !check {
+    const stamp = "\{today}, seed \{seedHash}, \{n} programs"
+    writeOrDie(
+      reportPath,
+      report(t, sites, producers, rsites, consumers, stamp),
+    )
+  }
+  removeTree(TMP)
+  TMP = ""
+  if check {
+    // A committed row whose site no longer exists is a deleted parse: a fall, never a failure.
+    const old = readText(ORIGINS)
+    const oldText = if old is IoError { "" } else { old }
+    if liveRows(oldText, live) != liveRows(text, live) {
+      print(
+        "render-parse-origins: " + ORIGINS + " is stale; rerun without --check",
+      )
+      exit(1)
+    }
+  } else {
+    writeOrDie(ORIGINS, text)
+  }
+  return 0
+}
+
+main()
