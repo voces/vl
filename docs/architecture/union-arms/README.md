@@ -73,8 +73,10 @@ The rung an `is`, a boxing site or a narrowed read takes is a function of the un
 A union row's identity is its literal-preserving type key, not its rep canon id, because literals
 decide dispatch: a union whose arms differ only in literal-set fields needs `is` to tell them apart,
 while the canon id folds a literal to its base scalar and would merge it with a different union.
-Records of one canonical shape with literals folded are one layout family, and a literal-set field
-is stored at the join of the twins' field types so the family has one layout. Converting at the
+Records of one canonical shape (`repCanonId`: a one-literal field keyed as its base, a literal set
+kept) are one layout family; a literal-set field is stored at the join of its twins' field types,
+the family's and its same-tag union partners', so a family has one layout and partners meet on one
+rep. Converting at the
 narrowing would miss writes through aliases, since a record is shared, not copied; dispatching at
 every narrowed consumer would multiply the positions to wire. A record literal
 written into an un-annotated map and read into a union-typed place is built at that union's arm, as
@@ -87,7 +89,11 @@ arms are refused at check, never resolved by a pick.
   `compiler/emit_rep.vl:rtOfUnion` (the rep node), `compiler/emit_rep.vl:nulDisciplineOfTy`
   (niches), `compiler/emit_lit_atoms.vl:internAtom` (atom ids),
   `compiler/emit_collect.vl:assignTags` (variant tags), `compiler/emit_rep.vl:scalarTagOfKind`
-  (atom tags), `compiler/emit_union_atoms.vl:buildVariantTwins` (same-layout arms onto one heap).
+  (atom tags), `compiler/emit_union_atoms.vl:buildVariantTwins` (same-layout arms onto one heap),
+  `compiler/emit_collect.vl:unifyMixedLitRepArms` (a literal-set field's storage, atom or string,
+  on every arm of its layout family and its same-tag union partners) and
+  `compiler/emit_shape_rows.vl:famRelayField` (the family's string sink, read back by
+  `compiler/emit_shape_rows.vl:famRelayHas`).
 - **Readers** (consume it): `compiler/emit_rep.vl:boxTagOfTy` (the tag a value boxes under),
   `compiler/ir_union.vl:unionArmOf` (one member's tag and payload rep, for a compare's `$eq`),
   `compiler/wasmEmit.vl:armSelfBoxed` (whether an arm is its own box),
@@ -158,6 +164,10 @@ the rep, and several conversions between disciplines are missing.
   that holds a string).
 - A temporary narrowed out of a box payload can lack the shape row its type names.
 - A wider record joined beside another arm's literal can name a heap type no row interned.
+- A member read or compare of a literal-set field takes its rep from the field's type, not from its
+  family's storage (`compiler/ir_build.vl:atomToStr`, and the string-operand coercion), so a
+  narrowed read of a field its family stores at the string is refused; removed by reading the
+  field's storage from its row.
 
 ## Detail
 
