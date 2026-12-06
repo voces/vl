@@ -3554,9 +3554,8 @@ function parseFuncTail(
   } else if isBinOpFuncName(name) {
     // A binary operator is receiver-keyed the same way an index operator is, so `+` for two
     // different receiver types can coexist (one per type, B14 generalized). The receiver is
-    // `self`'s annotation; when it has none the arity/`self`-name gates below reject the
-    // declaration anyway, so leaving `dname` bare there loses nothing.
-    dname = binOpDeclName(name, params)
+    // `self`'s annotation.
+    dname = binOpDeclName(name, params, nameTok)
   }
   // D444 — the arity of a non-index operator declaration. Operator dispatch is binary and
   // only binary: `checkBinary`'s `opSelfFnTy` returns -1 unless the declaration is exactly
@@ -3667,54 +3666,57 @@ function selfAnnName(params: i32[]): string {
   return ""
 }
 
-// The minted name for a binary-operator function — the operator plus `self`'s annotation
-// spelling (`+@Vec3`), or the bare operator when `self` has no TypeRef. It raises no
-// diagnostic: a missing/misnamed `self` is caught by `parseFuncTail`'s arity/`self`-name
-// gates, and a bare name there is inert.
-function binOpDeclName(op: string, params: i32[]): string {
-  if params.length > 0 {
-    const p0 = nodeAt(params[0])
-    if p0 is Param {
-      if p0.parName == "self" {
-        if p0.parType >= 0 {
-          const tr = nodeAt(p0.parType)
-          if tr is TypeRef { return opDeclName(op, tr.tyName) }
-        }
-      }
-    }
-  }
-  return op
+// The minted name for a binary-operator function: the operator plus `self`'s annotation spelling
+// (`+@Vec3`), or the bare operator when that spelling is no name (`self: V[]`, refused at check).
+function binOpDeclName(op: string, params: i32[], nameTok: i32): string {
+  const recv = opSelfRecv(op, params, nameTok, "a binary operator")
+  return if recv == "" { op } else { opDeclName(op, recv) }
 }
 
-// The minted declaration name for an index-operator function — the operator plus the `self`
-// parameter's annotation spelling. The annotation is required: the operator dispatches on the
-// receiver's type, and an un-annotated `self` is an inference hole that would accept every
-// receiver, which is both an unmintable name and a dispatch nobody could predict.
+// The minted declaration name for an index-operator function: the operator plus `self`'s
+// annotation spelling, which must be a type name.
 function indexOpDeclName(op: string, params: i32[], nameTok: i32) {
-  let recv = ""
-  if params.length > 0 {
-    const p0 = nodeAt(params[0])
-    if p0 is Param {
-      if p0.parName == "self" {
-        if p0.parType >= 0 {
-          const tr = nodeAt(p0.parType)
-          if tr is TypeRef { recv = tr.tyName }
-        }
-      }
-    }
-  }
+  const recv = opSelfRecv(op, params, nameTok, "an index operator")
   if recv == "" {
-    P.diags.push(
-      {
-        msg: "an index operator needs an annotated `self` parameter — write `function \""
-          + op
-          + "\"(self: T, …)` (the receiver TYPE is what it dispatches on)",
-        at: nameTok,
-      },
-    )
+    if !opSelfBare(params) { opSelfMissingDiag(op, nameTok, "an index operator") }
     return op
   }
   return opDeclName(op, recv)
+}
+
+// The type name `self` is annotated with in an operator declaration's `params`, or "". An operator
+// dispatches on its receiver's type (E17.1), so an un-annotated `self`, an inference hole that
+// would take every receiver, is refused at `nameTok`.
+function opSelfRecv(op: string, params: i32[], nameTok: i32, what: string): string {
+  if params.length == 0 { return "" }
+  const p0 = nodeAt(params[0])
+  if !(p0 is Param) || p0.parName != "self" { return "" }
+  if p0.parType < 0 {
+    opSelfMissingDiag(op, nameTok, what)
+    return ""
+  }
+  const tr = nodeAt(p0.parType)
+  return if tr is TypeRef { tr.tyName } else { "" }
+}
+
+// Whether an operator declaration's first parameter is an un-annotated `self`, which
+// `opSelfRecv` has refused.
+function opSelfBare(params: i32[]): boolean {
+  if params.length == 0 { return false }
+  const p0 = nodeAt(params[0])
+  return p0 is Param && p0.parName == "self" && p0.parType < 0
+}
+
+function opSelfMissingDiag(op: string, nameTok: i32, what: string) {
+  P.diags.push(
+    {
+      msg: what
+        + " needs an annotated `self` parameter — write `function \""
+        + op
+        + "\"(self: T, …)` (the receiver TYPE is what it dispatches on)",
+      at: nameTok,
+    },
+  )
 }
 
 // Lookahead from a `(` in expression position: is this an arrow-lambda parameter list rather
