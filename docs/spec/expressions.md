@@ -35,7 +35,7 @@ print(x ?? 3 == 3 || c) // refused: unparenthesized `??` mixed with `||` — add
 
 <a id="e1-3"></a>**E1.3** The cast operators `as`, `as?`, `as!` and `as%` bind tighter than every binary
 operator. Every prefix operator (`-`, `!`, `~`, `++`, `--`) binds tighter than a cast.
-Postfix forms bind tightest: member access, indexing, calls and `x++`.
+Postfix forms bind tightest: member access, indexing, calls, `x++` and the assertion `x!`.
 
 ```vl
 const m: i32 = -2147483648
@@ -58,9 +58,9 @@ print(f(1)) // prints false
 print(f("a")) // prints true
 ```
 
-There is no postfix `!` ([E16.4](#e16-4)), so a `!` written against its operand and apart from a
-following `is` (`x! is O`, `xs[0]! is O`) is refused, with a message naming both spellings the
-writer may have meant. `x !is O`, `x!is O` and `x ! is O` are the negated test.
+A postfix `!` ([E8.8](#e8-8)) written against its operand and apart from a following `is`
+(`x! is O`, `xs[0]! is O`) is refused, with a message naming both spellings the writer may have
+meant. `x !is O`, `x!is O` and `x ! is O` are the negated test.
 
 ```vl
 type O = { a: i32 }
@@ -70,11 +70,11 @@ print(f(null)) // prints true
 
 ```vl
 type O = { a: i32 }
-function f(x: O | null): boolean { return x! is O } // refused: VL has no postfix `!` (non-null assertion), and `x! is O` is not `x !is O`
+function f(x: O | null): boolean { return x! is O } // refused: `x! is O` is not `x !is O`
 ```
 
-> Why: `x! is O` is TypeScript's non-null assertion followed by a type test, and read as `x !is O`
-> it would answer the opposite of what its writer meant.
+> Why: Read as `x !is O`, `x! is O` would answer the opposite of what its writer meant, and its
+> assertion only turns the test's `false` on `null` into a trap.
 
 <a id="e1-5"></a>**E1.5** Assignment binds loosest of all and is right-associative (E7).
 
@@ -278,7 +278,7 @@ Comparing maps and sets regardless of order fixes a meaning: it is one-way.
 > a map.
 >
 > Status: a union compare whose list members' elements pair `i32` with `f32` or `i64` with `f64`
-> passes `vl check` (D18645); `u8[]` beside `i32[]` members compare unequal (D18646); record
+> passes `vl check` (D18645); record
 > member pairs compare by member, not by value (D18647). The checker refuses compares of types that overlap only at some
 > members or values: `i32 | string` with `string | boolean`, `i32[]` with `string[]`, records
 > whose fields overlap only at the empty list, `i32 | null` with `string | null` (D18650).
@@ -390,7 +390,7 @@ literal default is checked against the destination, as a valued `if`'s literal a
 
 ```vl
 const n: null = null
-const r: "m" | "n" = n ?? "m"
+const r: "m" | "n" = n ?? "m" // warns: this `??` always takes its default
 print(r) // prints m
 ```
 
@@ -398,7 +398,7 @@ An un-annotated return still widens its literal, so a function returning `x ?? "
 `string`.
 
 ```vl
-function j(x: null) { return x ?? "m" }
+function j(x: null) { return x ?? "m" } // warns: this `??` always takes its default
 const r: "m" | "n" = j(null) // refused: `r`: expected "m" | "n"
 ```
 
@@ -717,6 +717,94 @@ print(size(5)) // prints 5
 > Why: The body is checked once against `T`, where the cast can succeed; at an instance where it
 > cannot, the cast gives the answer it gives any value that does not fit, rather than a refusal the
 > body's author could not see.
+
+<a id="e8-8"></a>**E8.8** A postfix `x!` asserts that `x` is not `null`: it is `x as! T` where `T` is `x`'s
+type without `null` ([E8.6](#e8-6)), with its own trap message. It exists for the assertion whose
+type is only the operand's own type less `null`, which a cast would make the writer spell out.
+When `x` is `null` at run time it traps with `! at <line>:<col>: null`, naming the `!`. It is a
+postfix form ([E1.3](#e1-3)), so it chains: `a.b!.c`, `f()!`, `xs[0]!`, `xs![0]`, `m.get(k)!`, and
+`x! as! T` asserts and then casts.
+
+```vl
+type Cell = { next: Cell | null, v: i32 }
+function second(c: Cell): i32 { return c.next!.v }
+print(second({ next: { next: null, v: 2 }, v: 1 })) // prints 2
+```
+
+```vl
+function f(x: i32 | null): i32 { return x! + 1 }
+print(f(1))    // prints 2
+print(f(null)) // traps
+```
+
+A `!` after an operand is this assertion unless `is` follows it ([E1.4](#e1-4)), and `vl fmt` writes
+it against the operand. By the longest token ([lexical.md §L9.1](lexical.md#l9-1)), `x!=y` is
+`x != y` and `x!==y` is `x !== y`; write `x! == y` to compare the asserted value. After `?.`, the
+`!` asserts the whole guarded read: `a?.b!.c` traps when `a` is `null`, as when `a.b` is.
+
+```vl
+type B = { c: i32 }
+type A = { b: B | null }
+function f(a: A | null): i32 { return a?.b!.c }
+print(f({ b: { c: 4 } })) // prints 4
+print(f(null))            // traps
+```
+
+`x!` is a value, not a place. It does not narrow `x`, so a later read of `x` has `x`'s type again,
+and it cannot be assigned: `x! = v` is refused. Bind the result to keep it, `const y = x!`. A write
+through it, `a.b!.c = v`, writes the record `a.b` holds.
+
+```vl
+function f(x: i32 | null): i32 {
+  const y = x!
+  return x + y // refused: operator '+' is not defined for i32 | null and i32
+}
+```
+
+```vl
+function f(x: i32 | null) {
+  x! = 1 // refused: the left side of `=` must be a variable, a field or an element
+}
+```
+
+A `!` whose operand's type has no `null` member asserts nothing: it is the warning
+`dead-non-null-assertion`, which says whether the type never held `null` or a test narrowed it
+away, and the `!` is the operand itself. An operand whose type is only `null` is refused, as a cast
+that can never succeed is ([E8.2](#e8-2)). Inside a generic body the assertion is checked once
+against the type parameter, and at each instance it traps whenever the value is `null`
+([E8.7](#e8-7)). A bare type parameter may hold `null`, so a `!` on it is never dead.
+
+> Status: an operand typed only `null` checks clean and traps (D18724).
+
+```vl
+function f(x: i32 | null): i32 {
+  if x != null { return x! } // warns: `x` is already narrowed to i32 here
+  return 0
+}
+```
+
+```vl
+function g(x: i32): i32 { return x! } // warns: `x` is i32, which has no `null` member
+```
+
+```vl
+print(null!) // refused: this value is always `null` here
+```
+
+The door is one-way: making `!` unchecked, or a dead `!` an error, would change or refuse the
+programs above.
+
+> Why: A failed assertion is a bug the program owns, so it traps as `as!` does ([E8.2](#e8-2)),
+> and the check is one compare against `null`. There is no unchecked form, as TypeScript's `x!` and
+> Zig's `.?` in a release build are: a wrong unchecked assertion surfaces far from where it was
+> made. After `?.`, `!` ends the guarded chain and asserts its result, as Kotlin's `!!` does;
+> TypeScript instead lets `!` vanish inside the chain, which would leave `a?.b!.c` nullable and
+> the assertion empty. `x!` does not narrow `x`, which leaves Kotlin's camp (`!!` smart-casts the variable):
+> narrowing comes only from tests ([narrowing.md §N2](narrowing.md#n2)), an assertion is a value
+> as `as!`'s is, and a later read that needs non-null says so again. Unlike Swift's, VL's `x!` is
+> not a place, since writing through an assertion would make it a second way to write `x`. A dead
+> `!` is a warning, not an error, because narrowing grows as inference improves, and an error
+> would refuse a program that was legal when it was written.
 
 ## <a id="e9"></a>E9. Constant expressions
 
@@ -1366,17 +1454,6 @@ const await = 1 // refused: `await` is a keyword and can't name a constant — r
 > Status: `await f()` is refused as a plain parse error, "expected an expression but found
 > AWAIT", which does not say that `await` is reserved.
 
-<a id="e16-4"></a>**E16.4** There is no postfix `!`. `x!` is refused; narrow with `if x != null`, give a
-default with `??`, or assert with `x as! T` ([E8.2](#e8-2)).
-
-```vl
-const x: i32 | null = 3
-print(x!) // refused: VL has no postfix `!` (non-null assertion)
-```
-
-> Why: VL's checked assertion is `x as! T`, which names the type it asserts. TypeScript's `x!` is
-> unchecked, and beside `is` it reads as `x !is` ([E1.4](#e1-4)).
-
 ## <a id="e17"></a>E17. Operator declarations
 
 <a id="e17-1"></a>**E17.1** A function named by a quoted operator declares that operator for its
@@ -1402,13 +1479,12 @@ It exists so that a type can carry its own arithmetic, comparison or indexing, s
 
 ```vl
 type V = new { x: i32 }
-function mk(x: i32): V { const v: V = { x: x }; return v }
-function "-"(self: V, o: V): V { return mk(self.x - o.x) }
+function "-"(self: V, o: V): V { return { x: self.x - o.x } }
 function "<="(self: V, o: V): boolean { return self.x <= o.x }
 function "[]"(self: V, i: i32): i32 { return self.x + i }
-const a = mk(5)
-print((a - mk(2)).x) // prints 3
-print(a <= mk(9)) // prints true
+const a: V = { x: 5 }
+print((a - { x: 2 }).x) // prints 3
+print(a <= { x: 9 }) // prints true
 print(a[10]) // prints 15
 ```
 
@@ -1482,9 +1558,8 @@ print(1 + 2)
 > each value.
 
 > Status: an un-annotated `self` is accepted and its receiver inferred from the calls (D18611).
-> A generic or un-annotated function's operator is chosen once for all the instances whose layouts
-> fold together, so two `new` types of one layout passed to one such function both run the first
-> one's (D18653).
+> In a lambda inside a generic body, or a generic that only calls the function holding the
+> operator, two `new` types of one layout run the first call's operator (D18659).
 > The refusals name dispatch ("can never dispatch", "is not defined for") rather than the
 > contract.
 

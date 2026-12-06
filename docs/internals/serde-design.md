@@ -1371,7 +1371,7 @@ split):
   print imports know each primitive's type, so the escape is applied there — the last
   point before stdout that still knows a value's type, and the only place a program's
   output can acquire one. Measured behaviour, one row per clause of the policy, pinned by
-  `tests/vl_print_color_test.ts`:
+  `tests/vl/print_color.test.vl`:
 
   | invocation | escapes |
   | --- | --- |

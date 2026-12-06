@@ -173,6 +173,9 @@ rest to source by phase (`self-compile-time.sh --phases`, head on head against b
 rise the pair does not show is generated-code cost and is graded as before (coordinator ruling,
 2026-11-22; #9441, D17046).
 
+plumb-shape drift refresh, coordinator ruled 2026-12-06, +4.78% main / +4.77% tail cumulative
+since 9f4fe0bfc, attribution in PR #12149.
+
 The coordinator rules on a refresh of `scripts/self-compile-baseline.json` that names no single
 mechanism. Its `scripts/self-compile-ledger.txt` line gives the PR range and the cumulative rise
 since the last attributed baseline. Under +3% cumulative the refresh is routine. Past +3% it first

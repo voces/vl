@@ -17,6 +17,7 @@ import {
   FuncDecl,
   IfStmt,
   LetDecl,
+  OptMember,
   P,
   i32ToStr,
   nodeAt,
@@ -24,6 +25,7 @@ import {
 } from "./ast"
 import { rcoal } from "./check_state"
 import { i32ListHas } from "./listutil"
+import { optPendingAt } from "./check_coal"
 import {
   T,
   TY_I32,
@@ -41,7 +43,12 @@ import {
 } from "./check_types"
 import { parenPeelIx, placeKeyOf } from "./check_places"
 import { crRows } from "./check_capture_rows"
-import { nhOpen, nullableInnerOrNone, tyHasTyVar } from "./tyquery"
+import {
+  nhOpen,
+  nullableInnerOrNone,
+  tyHasNullMember,
+  tyHasTyVar,
+} from "./tyquery"
 import {
   ESC_F32,
   ESC_F64,
@@ -461,6 +468,49 @@ export function jwReset() {
   return 0
 }
 
+// Record `x!` at `ix` over operand `subjIx` typed `subjTy`, which has no `null` member: the
+// assertion is dead. `declared` is the type a narrowing read it from (-1: none), which the
+// message names as the reason when it held `null`.
+export function recordDeadNonNull(
+  ix: i32,
+  subjIx: i32,
+  subjTy: i32,
+  declared: i32,
+) {
+  const tk = findingStartTok(ix)
+  if tk < 0 { return 0 }
+  if jwTokIsGenerated(tk) { return 0 }
+  for seen in rcoal.tok {
+    if seen == tk { return 0 }
+  }
+  const t = P.toks[tk]
+  let subj = demangleMsg(placeKeyOf(subjIx))
+  const ty = tyToStrUser(subjTy)
+  let msg = ""
+  if subj != "" && declared >= 0 && tyHasNullMember(declared) {
+    msg = "`"
+      + subj
+      + "` is already narrowed to "
+      + ty
+      + " here, so `!` asserts nothing — drop it"
+  } else {
+    if subj == "" { subj = "the operand" } else { subj = "`" + subj + "`" }
+    msg = subj
+      + " is "
+      + ty
+      + ", which has no `null` member, so `!` asserts nothing — drop it"
+  }
+  rcoal.line.push(t.line)
+  rcoal.col.push(t.col)
+  rcoal.end.push(findingEndCol(ix, tk))
+  rcoal.tok.push(tk)
+  rcoal.ty.push(ty)
+  rcoal.code.push("dead-non-null-assertion")
+  rcoal.msg.push(msg)
+  rcoal.why.push("")
+  return 0
+}
+
 // Record `x == null` / `x != null` over a value the checker proved non-null: the test is dead,
 // always false or always true, and the emitter folds it.
 export function recordDeadNullTest(
@@ -624,13 +674,51 @@ export function neverIsRefusedNow(ix: i32): boolean {
 
 // The hint that the `?.prop` read at `ix` is always null: its receiver is only ever `null`.
 export function optNullHint(ix: i32, prop: string) {
+  const n = nodeAt(ix)
+  const subj = nullOnlySubj(
+    if n is OptMember { n.omObj } else { -1 },
+    "its receiver",
+  )
   return recordTestWarning(
     ix,
-    "always-null-optional",
+    "dead-optional-chain",
     "`?."
       + prop
-      + "` here is always null: its receiver is only ever `null`",
+      + "` here is always null: "
+      + subj
+      + " is only ever `null` here",
   )
+}
+
+// The operand `ix` a null-only finding names: the place it reads in backticks, else `dflt`.
+function nullOnlySubj(ix: i32, dflt: string): string {
+  const key = if ix >= 0 { demangleMsg(placeKeyOf(parenPeelIx(ix))) } else { "" }
+  return if key == "" || key.includes("$") { dflt } else { "`" + key + "`" }
+}
+
+// Record `??` node `ix` whose left operand is only ever `null` at this read: the default is
+// always taken.
+export function recordNullCoalesceLeft(ix: i32, left: i32) {
+  // A `?.` chain on the left that drew, or is pending, its own warning says the result is `null`.
+  const lp = parenPeelIx(left)
+  if findingAt(findingStartTok(left), "dead-optional-chain")
+    || optPendingAt(lp) {
+    return 0
+  }
+  const msg = "this `??` always takes its default: "
+    + nullOnlySubj(left, "its left operand")
+    + " is only ever `null` here — use the default directly"
+  return recordTestWarning(ix, "dead-coalesce-left", msg)
+}
+
+// Whether a finding of code `code` is recorded at token `tk`.
+function findingAt(tk: i32, code: string): boolean {
+  let i = 0
+  while i < rcoal.tok.length {
+    if rcoal.tok[i] == tk && rcoal.code[i] == code { return true }
+    i = i + 1
+  }
+  return false
 }
 
 // Records a warning of lint code `code` at node `ix`, once per token and code: a dead test,
@@ -639,12 +727,7 @@ export function optNullHint(ix: i32, prop: string) {
 export function recordTestWarning(ix: i32, code: string, msg: string) {
   const tk = findingStartTok(ix)
   if tk < 0 { return 0 }
-  if jwTokIsGenerated(tk) { return 0 }
-  let i = 0
-  while i < rcoal.tok.length {
-    if rcoal.tok[i] == tk && rcoal.code[i] == code { return 0 }
-    i = i + 1
-  }
+  if jwTokIsGenerated(tk) || findingAt(tk, code) { return 0 }
   const t = P.toks[tk]
   rcoal.line.push(t.line)
   rcoal.col.push(t.col)

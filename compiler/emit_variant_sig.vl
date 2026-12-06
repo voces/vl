@@ -52,7 +52,7 @@ import {
 import { uFieldElemKeyKindAt } from "./emit_struct_order"
 import { strListHas } from "./listutil"
 import { memoKeyClear, memoKeyNew, memoMoved3, uFieldReLays } from "./memo"
-import { isArmSetKind, tyFitKind } from "./check_relate_core"
+import { armSetRowsOf, isArmSetKind, tyFitKind } from "./check_relate_core"
 import { fieldStorageEq } from "./check_ty_relate"
 import { flattenVariantsInto, litSetBaseTy, tyHasTyVar } from "./tyquery"
 
@@ -148,7 +148,6 @@ export function variantTagKey(vi: i32): string {
   ) {
     uTagKeyMemo = []
     uTagKeyGroups = Map()
-    uTagKeyGroupOf = []
   }
   if vi < 0 || vi >= uFieldStart.length || vi >= uFieldCount.length {
     return variantSig(vi)
@@ -166,28 +165,15 @@ export function variantTagKey(vi: i32): string {
       if rep == r && variantRowsTagEqual(q, r) { rep = q }
     }
     peers.push(r)
-    uTagKeyGroupOf.push(peers)
     uTagKeyMemo.push(sig + "#" + i32ToStr(rep))
   }
   return uTagKeyMemo[vi]
-}
-
-// The rows sharing row `vi`'s field-name set, `vi` among them; empty for a row outside the
-// span tables.
-function variantSigPeers(vi: i32): i32[] {
-  if vi < 0 || vi >= uFieldStart.length || vi >= uFieldCount.length {
-    return []
-  }
-  variantTagKey(uFieldStart.length - 1)
-  if vi >= uTagKeyGroupOf.length { return [] }
-  return uTagKeyGroupOf[vi]
 }
 
 // `variantTagKey`'s rows, filled in row order, with the rows met so far per signature; refilled
 // when a span table grows.
 let uTagKeyMemo: string[] = []
 let uTagKeyGroups: {[string]: i32[]} = Map()
-let uTagKeyGroupOf: i32[][] = []
 const uTagKeyGenKey = memoKeyNew(3)
 
 // Whether rows `a` and `b`, which share a field-name set, hold the same values in every field.
@@ -320,17 +306,19 @@ export function crossTagFitRows(
   kinds: i32[],
   fnIx: i32,
 ) {
-  if vi < 0 || xTy < 0 || vi >= uVarTyIx.length { return 0 }
+  if vi < 0 || xTy < 0 || vi >= uVarTyIx.length || !tyIsRecord(xTy) { return 0 }
   const own = armOwnAtRecv(recvIx, fnIx)
-  const peers = ownTagPeers(vi, own)
-  if peers.length < 2 || !tyIsRecord(xTy) { return 0 }
   const keys: string[] = [variantTagKey(vi)]
   let holds: i32[] = []
   let holdsRead = false
-  for j in peers {
-    const yTy = if j < uVarTyIx.length { uVarTyIx[j] } else { -1 }
+  const inSet = armSetRowsOf(xTy, uVarTyIx, uFieldStart.length)
+  let c = 0
+  while c + 1 < inSet.length {
+    const j = inSet[c]
+    const yTy = uVarTyIx[j]
     const k = if j != vi { variantTagKey(j) } else { keys[0] }
-    const kind = if yTy >= 0 && !strListHas(keys, k) && tyIsRecord(yTy) { isArmSetKind(xTy, yTy) } else { 0 }
+    const kind = if strListHas(keys, k) { 0 } else { inSet[c + 1] }
+    c = c + 2
     if kind != 0 {
       if !holdsRead {
         holds = recvRecordMembers(recvIx, fnIx)
@@ -344,20 +332,6 @@ export function crossTagFitRows(
     }
   }
   return 0
-}
-
-// `variantSigPeers` of row `vi`, and each row of a record in `own`, the records the receiver's
-// union holds under their own tag (`arm-lead` step 4).
-function ownTagPeers(vi: i32, own: i32[]): i32[] {
-  const peers: i32[] = []
-  for j in variantSigPeers(vi) { peers.push(j) }
-  if own.length == 0 { return peers }
-  let j = 0
-  while j < uVarTyIx.length {
-    if i32In(own, uVarTyIx[j]) && !i32In(peers, j) { peers.push(j) }
-    j = j + 1
-  }
-  return peers
 }
 
 function i32In(xs: i32[], x: i32): boolean {

@@ -16,6 +16,8 @@ import { test } from "node:test";
 import { createWasmChecker, type Exports, type WasmChecker } from "../../lsp/src/wasmChecker.ts";
 import * as lsp from "../../playground/src/lspAdapter.ts";
 import { runProgram } from "../../playground/src/playground.ts";
+import { sourceRunWorker } from "../../playground/nodeRunWorker.ts";
+import { workerExecutor } from "../../playground/src/sandbox.ts";
 import { vlHostImports } from "../../compiler/vlHostImports.ts";
 import { COMPILER, SKIP } from "./support/vl.ts";
 
@@ -107,7 +109,7 @@ test("playground-run: an EMIT-stage failure yields a POSITIONED error diagnostic
 });
 
 test("playground-run: runProgram compiles + runs + captures print output", { skip: SKIP }, async () => {
-  const result = await runProgram("print(42)\nlet s = 0\nwhile s < 10 { s = s + 1 }\nprint(s)\n", seedChecker());
+  const result = await runProgram("print(42)\nlet s = 0\nwhile s < 10 { s = s + 1 }\nprint(s)\n", seedChecker(), { execute: workerExecutor(sourceRunWorker) });
   if (result.diagnostics.some((d) => d.severity === "error")) {
     throw new Error(`unexpected errors: ${JSON.stringify(result.diagnostics)}`);
   }
@@ -145,7 +147,7 @@ test("host-imports: a print-free program declares no sinks and still runs", { sk
 
   // And the Run path instantiates it against that empty sink object — no error,
   // no output.
-  const result = await runProgram("const x = 1\n", checker);
+  const result = await runProgram("const x = 1\n", checker, { execute: workerExecutor(sourceRunWorker) });
   if (result.diagnostics.some((d) => d.severity === "error")) {
     throw new Error(`unexpected errors: ${JSON.stringify(result.diagnostics)}`);
   }
