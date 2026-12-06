@@ -74,8 +74,8 @@ import {
   ikKeyAtArgs,
   ikKeyIn,
   ikSharesEncloser,
+  ikSlotArgs,
 } from "./check_inst_keys"
-import { MONO_NEST_MAX } from "./emit_mono"
 import { nodeTyIxOf } from "./check_node_tys"
 import { substTyDeepUnbanked } from "./check_relate_core"
 import { parenPeelIx } from "./check_places"
@@ -775,41 +775,42 @@ function psCalleeInst(e: i32, d: i32, inst: i32, parent: i32): i32 {
 }
 
 // The instance member `m`, created in instance `parent`, takes at call `e` through a value made in
-// instance `inst`: bound at the call's argument types (`ikKeyAtArgs`), read in `inst` and then in
-// each instance enclosing it until they close; open if none does.
+// instance `inst`: bound at the parameter types the callee is typed at, an argument's type where
+// one stays open (`ikSlotArgs`), read in `inst` and then each enclosing instance until they close.
 function psArgInst(e: i32, m: i32, inst: i32, parent: i32): i32 {
   if psTemplate { return PS_INST_PLAIN }
   if !psPerBinding(m) { return parent }
   const cn = nodeAt(e)
   if !(cn is Call) { return psOpenInst(m, parent) }
+  const fnTy = nonNullTy(nodeTyIxOf(parenPeelIx(cn.callFn)))
   const raw: i32[] = []
   for a in cn.callArgs { raw.push(nodeTyIxOf(parenPeelIx(a))) }
+  const own = ikSlotArgs(fnTy, raw)
+  if ikClosed(own) { return psArgKey(m, own, 0, parent) }
   let i = inst
   while i >= PS_INST_PLAIN {
-    const names = if psIsOpen(i) { [] } else { psInstNames[i] ?? [] }
-    const args: i32[] = []
-    for t in raw {
-      args.push(
-        substTyDeepUnbanked(
-          t,
-          names,
-          if psIsOpen(i) { [] } else { psInstTys[i] ?? [] },
-        ),
-      )
-    }
-    if ikClosed(args) {
-      const depth = if names.length == 0 { 0 } else { (psInstDepth[i] ?? 0) + 1 }
-      const ns: string[] = []
-      const ts: i32[] = []
-      const k = ikKeyAtArgs(m, args, ns, ts)
-      if depth >= MONO_NEST_MAX || k.length == 0 || k[0] == 63 {
-        return psOpenInst(m, parent)
+    if !psIsOpen(i) {
+      const ns = psInstNames[i] ?? []
+      const ts = psInstTys[i] ?? []
+      const args: i32[] = []
+      for t in raw { args.push(substTyDeepUnbanked(t, ns, ts)) }
+      const at = ikSlotArgs(substTyDeepUnbanked(fnTy, ns, ts), args)
+      if ikClosed(at) {
+        return psArgKey(m, at, (psInstDepth[i] ?? 0) + 1, parent)
       }
-      return psInstOf(m, k, ns, ts, depth, parent)
     }
     i = if i <= PS_INST_CUT { -1 } else { psInstParent[i] ?? -1 }
   }
   return psOpenInst(m, parent)
+}
+
+// Member `m`'s instance at closed argument types `args`, `depth` deep, created in `parent`.
+function psArgKey(m: i32, args: i32[], depth: i32, parent: i32): i32 {
+  const ns: string[] = []
+  const ts: i32[] = []
+  const k = ikKeyAtArgs(m, args, depth, ns, ts)
+  if k.length == 0 || k[0] == 63 { return psOpenInst(m, parent) }
+  return psInstOf(m, k, ns, ts, depth, parent)
 }
 
 // The callee of call `e`: a function declaration, -1 for a value, -2 for a built-in. A name is read
