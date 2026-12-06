@@ -31,8 +31,9 @@ the invariant, and each is checked over every case and spec example (below).
    a leaf (no block of its own), stays joined by `; ` when it fits the width, and is split one
    statement per line, at every `;`, when it does not. A run that holds a non-leaf statement is
    always split at every `;`. A trailing comment does not affect either choice. Input whose only
-   parse errors are missing statement separators (lexical.md L4.1) is formatted, with the `;` in
-   place; any other parse error leaves the file unformatted.
+   parse errors are missing statement separators (lexical.md L4.1) is formatted with the `;` in
+   place, or left unformatted with the parse error when a construct prints its source slice; any
+   other parse error leaves the file unformatted.
 5. **The width rule.** A construct that fits in 80 columns at its indent is laid out on one line
    when the author wrote it on one line or it has a one-line form that never needs the author's
    consent (a one-statement block); one that does not fit breaks at its outermost break point
@@ -108,6 +109,8 @@ construct starts at (`fitsAt`), not from its indent.
 
 ## Interface
 
+- **The parse gate:** `compiler/parser.vl:stmtSepDiagCount`, the missing separators the formatter
+  may print through; `compiler/driver.vl:formatSrc` refuses an unchanged output that had one.
 - **Producers:** `compiler/format.vl:trailerAt` (the comment anchored at a token's end offset);
   `compiler/format.vl:commentInNodes` (whether a construct holds a comment and must stay
   multi-line); `compiler/format.vl:writtenOnOneLine` (whether the author wrote it on one line).
@@ -156,7 +159,11 @@ and a one-liner expanded, or a `;` run split, only because a comment followed it
 - Four constructs still reproduce their source slice when a comment sits inside them, rather than
   laying out around the anchor: a comment between a binary operator and its operand
   (`commentInOperatorGaps`), inside a parenthesised expression's parentheses, between an object
-  field's key and its value (`commentInFieldKeyGaps`), and inside an `if` expression.
+  field's key and its value (`commentInFieldKeyGaps`), and inside an `if` expression. Each also
+  keeps a missing statement separator its slice holds, so such a file is left unformatted; and
+  `compiler/format.vl:collectExterns` ends an `extern` only at a newline, `;` or the end, where the
+  parser ends it at the declaration. The step that removes both prints from the AST, the externs
+  by where the parser ended each declaration.
 - The trial-render replay is per expression node: a statement printer that renders a statement
   twice outside `expr` is not covered, nor is a trailing comment a discarded trial placed by its
   anchor (`trailerAt`) beyond the cursor's position.

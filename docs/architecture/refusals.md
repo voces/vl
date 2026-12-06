@@ -83,7 +83,9 @@ the contract (annotate the binding).
 - **Producers** (decide a refusal): the checker's rule sites through
   `compiler/check_relate_core.vl:tErr` and its coded forms; the IR's decline channels
   `compiler/ir_build.vl:irBMiss` and `compiler/ir_lower.vl:irLMiss`; the emitter floor
-  `compiler/emit_bytes.vl:emitFailAt`.
+  `compiler/emit_bytes.vl:emitFailAt`; the parser's token-stream rules, such as
+  `compiler/parser.vl:expectStmtSep`, lossless through `compiler/ast.vl:dgMarkLossless`, so the
+  checker still runs (`compiler/tok_load.vl:vcParseBlocked`).
 - **The mismatch sentence**: `compiler/check_mismatch.vl:explainMismatch` and
   `compiler/check_mismatch.vl:explainKind` with their position forms, the only builders of a
   type-mismatch sentence at a value position; its payload is `mismatchData`.
@@ -119,7 +121,8 @@ the contract (annotate the binding).
 
 A check-clean program refused later for a reason the design does not give, and one mistake
 reported several times in different words. One position wording a type mismatch differently from another,
-or a difference or remedy reaching one position but not its neighbour.
+or a difference or remedy reaching one position but not its neighbour. A statement boundary decided
+twice, by the parser and by a later pass, with the two disagreeing.
 
 ## Status and gaps
 
