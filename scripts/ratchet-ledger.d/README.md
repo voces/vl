@@ -21,4 +21,5 @@ one line (coordinator ruling, 2026-12-05). The orchestrator folds merged entries
 
 `tests/vl-scripts/spec_examples.test.vl` grades the count of marked examples (`// diverges:`) in
 `docs/spec` the same way, as the row `spec-diverges`, in the same five columns: a mark may be added
-only for a rule that has a Status line and a filed row. A fall needs nothing.
+only for a rule that has a Status line and a filed row. A fall needs nothing. The row `spec-sketch` caps the same test's
+`vl sketch` fences (exempt fragments) the same way.

@@ -2,7 +2,7 @@
 
 Add "is" operator, where right side is a type
 
-```vl
+```vl sketch
 function foo<I extends string | number>(I foo) {
     if foo is string return foo
     return number.format(foo, "#.##")
@@ -53,7 +53,7 @@ A braced block should be usable as an expression that evaluates to its last
 expression. Today the parser commits to an OBJECT LITERAL on `{`, so the block
 form is rejected:
 
-```vl
+```vl sketch
 const foo = { 1 }   // expected a field name but found `1`
 print(foo)          // want: 1
 ```

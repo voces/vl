@@ -45,6 +45,7 @@ import {
   examples,
   fmtParseErrors,
   says,
+  sketchCount,
 } from "../../scripts/lib/spec_scan"
 import { env, runIn, scratchDir, vl, vlIn } from "../vl/support/harness"
 
@@ -73,14 +74,33 @@ function chapters(): string[] {
   return out
 }
 
-// Every graded example of the spec chapters in `files`, each read by `textOf`.
+// The documents whose ```vl fences are graded, as repo-relative paths: the spec chapters (the open
+// questions aside: their examples are questions, not rules), the guide, and the front-page docs.
+function docFiles(): string[] {
+  const out: string[] = []
+  for c in chapters() {
+    if c != "OPEN-QUESTIONS.md" { out.push("docs/spec/" + c) }
+  }
+  const g = listDir(root() + "/docs/guide")
+  if g is IoError { fail("cannot list docs/guide: " + g.msg) }
+  const names: string[] = []
+  for n in g {
+    if endsWith(n, ".md") { names.push(n) }
+  }
+  sort(names, lessStr)
+  for n in names { out.push("docs/guide/" + n) }
+  out.push("README.md")
+  out.push("docs/README.md")
+  return out
+}
+
+// Every graded example of the documents in `files`, each read by `textOf`.
 function examplesOf(
   files: string[],
   textOf: (string) => string | null,
 ): Example[] {
   const out: Example[] = []
   for f in files {
-    if f == "OPEN-QUESTIONS.md" { continue }
     const t = textOf(f)
     if t is string {
       for e in examples(f, t) { out.push(e) }
@@ -90,7 +110,17 @@ function examplesOf(
 }
 
 function headExamples(): Example[] {
-  return examplesOf(chapters(), (f: string) => read(root() + "/docs/spec/" + f))
+  return examplesOf(docFiles(), (f: string) => read(root() + "/" + f))
+}
+
+// How many ```vl sketch fences the documents hold.
+function sketches(files: string[], textOf: (string) => string | null): i32 {
+  let n = 0
+  for f in files {
+    const t = textOf(f)
+    if t is string { n = n + sketchCount(t) }
+  }
+  return n
 }
 
 function marked(exs: Example[]): i32 {
@@ -119,22 +149,24 @@ function overCap(head: i32, base: i32, rise: i32): boolean {
   return head > base + rise
 }
 
-// The number of marked examples at the change's base and the rise this change's ledger entries
-// name: `row<TAB>+delta<TAB>plan step<TAB>+A/-D<TAB>mechanism`, row `spec-diverges`. Null when the
-// tree has no base to measure from.
-type BaseMarks = { base: i32, rise: i32 }
+// The number of marked examples and of sketch fences at the change's base, and the rises this
+// change's ledger entries name: `row<TAB>+delta<TAB>plan step<TAB>+A/-D<TAB>mechanism`, rows
+// `spec-diverges` and `spec-sketch`. Null when the tree has no base to measure from.
+type BaseMarks = { base: i32, rise: i32, sketchBase: i32, sketchRise: i32 }
 
 function baseMarks(): BaseMarks | null {
   const r = runIn(root(), ["bash", "scripts/ci-merge-base.sh"])
   const sha = trim(decodeUtf8Lossy(r.stdout))
   if sha == "" { return null }
   const texts = (f: string): string | null => {
-    const g = runIn(root(), ["git", "show", sha + ":docs/spec/" + f])
+    const g = runIn(root(), ["git", "show", sha + ":" + f])
     if g.code != 0 { return null }
     return decodeUtf8Lossy(g.stdout)
   }
-  const base = marked(examplesOf(chapters(), texts))
+  const base = marked(examplesOf(docFiles(), texts))
+  const sketchBase = sketches(docFiles(), texts)
   let rise = 0
+  let sketchRise = 0
   const dir = root() + "/scripts/ratchet-ledger.d"
   const l = listDir(dir)
   if l is string[] {
@@ -156,10 +188,19 @@ function baseMarks(): BaseMarks | null {
           const d = plusInt(cols[1])
           if d > 0 { rise = rise + d }
         }
+        if cols.length >= 2 && cols[0] == "spec-sketch" {
+          const d = plusInt(cols[1])
+          if d > 0 { sketchRise = sketchRise + d }
+        }
       }
     }
   }
-  return { base: base, rise: rise }
+  return {
+    base: base,
+    rise: rise,
+    sketchBase: sketchBase,
+    sketchRise: sketchRise,
+  }
 }
 
 type Check = { file: string, exit: i32, errors: string[], warnings: string[] }
@@ -273,6 +314,7 @@ function whyNot(ex: Example, ck: Check | null, run: Run | null): string {
     return ""
   }
   if ck.exit != 0 { return "want a clean check, got " + show(ck.errors) }
+  if !ex.claimed { return "" }
   if run == null { return "the program did not run" }
   const lines = linesOf(run.out)
   const want = ex.prints
@@ -319,7 +361,12 @@ it("spec: every docs/spec example does what it says on the native vl", () => {
   i = 0
   for e in entries {
     const ck = checkOf(checks, e)
-    if ck != null && ck.exit == 0 && exs[i].files.length == 1 {
+    if (
+      ck != null
+      && ck.exit == 0
+      && exs[i].claimed
+      && exs[i].files.length == 1
+    ) {
       single.push(e)
       runArgs.push(e)
     }
@@ -335,7 +382,7 @@ it("spec: every docs/spec example does what it says on the native vl", () => {
     const e = entries[i]
     const ck = checkOf(checks, e)
     let run: Run | null = null
-    if ck != null && ck.exit == 0 {
+    if ck != null && ck.exit == 0 && ex.claimed {
       const b = baseName(e)
       const o = readTextFile(outDir + "/" + b + ".out")
       if o is string && single.indexOf(e) >= 0 {
@@ -371,15 +418,24 @@ it("spec: every docs/spec example does what it says on the native vl", () => {
     print(
       "spec: no merge-base with origin/master; the divergence-mark cap is not measured",
     )
-  } else if overCap(marks, bm.base, bm.rise) {
-    const cap = bm.base + bm.rise
-    bad.push(
-      "want at most \{cap} marked `// diverges:` examples in docs/spec (their count at the base, plus a spec-diverges ledger entry), got \{marks}",
-    )
+  } else {
+    if overCap(marks, bm.base, bm.rise) {
+      const cap = bm.base + bm.rise
+      bad.push(
+        "want at most \{cap} marked `// diverges:` examples in the docs (their count at the base, plus a spec-diverges ledger entry), got \{marks}",
+      )
+    }
+    const sk = sketches(docFiles(), (f: string) => read(root() + "/" + f))
+    if overCap(sk, bm.sketchBase, bm.sketchRise) {
+      const cap = bm.sketchBase + bm.sketchRise
+      bad.push(
+        "want at most \{cap} ```vl sketch fences in the docs (their count at the base, plus a spec-sketch ledger entry), got \{sk}",
+      )
+    }
   }
-  if exs.length < 300 {
+  if exs.length < 400 {
     bad.push(
-      "want at least 300 spec examples graded, got " + toString(exs.length),
+      "want at least 400 doc examples graded, got " + toString(exs.length),
     )
   }
   if bad.length > 0 {
@@ -387,7 +443,7 @@ it("spec: every docs/spec example does what it says on the native vl", () => {
       toString(bad.length)
         + " of "
         + toString(exs.length)
-        + " spec examples:\n"
+        + " doc examples:\n"
         + join(bad, "\n"),
     )
   }
@@ -506,7 +562,13 @@ it("spec: every runnable example is fmt-stable", () => {
   const tmp = scratchDir("spec-fmt")
   const exs: Example[] = []
   for ex in headExamples() {
-    if ex.files.length == 1 && ex.refused.length == 0 && !ex.layout {
+    if (
+      ex.claimed
+      && startsWith(ex.where, "docs/spec/")
+      && ex.files.length == 1
+      && ex.refused.length == 0
+      && !ex.layout
+    ) {
       exs.push(ex)
     }
   }
@@ -793,4 +855,62 @@ it("spec links: a code span and a fenced example are left alone", () => {
     ],
   )
   linksWant(linksIn(dir), 0, "0 problem(s)")
+})
+
+function fence(info: string, body: string): string {
+  return "```" + info + "\n" + body + "```\n"
+}
+
+function oneExample(text: string): Example {
+  const exs = examples("docs/guide/x.md", text)
+  if exs.length != 1 { fail("want one example, got \{exs.length}") }
+  return exs[0]
+}
+
+it(
+  "doc examples: a block with no claim must check clean, and need not run",
+  () => {
+    const ex = oneExample(fence("vl", "const a = 1\n"))
+    if ex.claimed { fail("a block with no claim was read as claimed") }
+    const clean: Check = { file: "f", exit: 0, errors: [], warnings: [] }
+    if whyNot(ex, clean, null) != "" {
+      fail("a clean unclaimed block was refused")
+    }
+    const broken: Check = { file: "f", exit: 1, errors: ["boom"], warnings: [] }
+    if whyNot(ex, broken, null).indexOf("want a clean check") < 0 {
+      fail("an unclaimed block that does not check was not refused")
+    }
+  },
+)
+
+it("doc examples: a block whose only claim is warns is graded", () => {
+  const ex = oneExample(fence("vl", "const a = 1 // warns: unused\n"))
+  const none: Check = { file: "f", exit: 0, errors: [], warnings: [] }
+  if whyNot(ex, none, null).indexOf("want a warning with unused") < 0 {
+    fail("a warns-only block without its warning was not refused")
+  }
+  const some: Check = {
+    file: "f",
+    exit: 0,
+    errors: [],
+    warnings: ["unused value"],
+  }
+  if whyNot(ex, some, null) != "" {
+    fail("a warns-only block with its warning was refused")
+  }
+})
+
+it("doc examples: a ```vl sketch fence is exempt, and counted", () => {
+  const text = fence("vl sketch", "function f() { … }\n")
+    + fence("vl", "const a = 1\n")
+  if examples("docs/guide/x.md", text).length != 1 {
+    fail("a sketch fence was graded")
+  }
+  if sketchCount(text) != 1 {
+    fail("want one sketch fence, got \{sketchCount(text)}")
+  }
+  if !overCap(2, 1, 0) {
+    fail("a sketch count one over the base was not refused")
+  }
+  if overCap(2, 1, 1) { fail("a sketch rise the ledger names was refused") }
 })
