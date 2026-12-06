@@ -252,7 +252,7 @@ I8 draft retires the instruments that compare against legacy: the IR shadow, box
 shadow, claims-off fallback and door-guard tests, `self-ir-misses`, and the full-gate shadow and
 parity rows.
 
-`ci-ir-identity` is behaviour parity now, not at I8 (coordinator ruling, 2026-11-25; DECISIONS.md).
+`ci-ir-identity` is behaviour parity now, not at I8 (coordinator ruling, 2026-11-25).
 A differing exit code or refusal reds; a program both sides build to other bytes is counted as
 informational and run on both (`ir-parity.vl --behaviour-only`), which reds when its exit, trap or
 output differs, or when a `legacy-wrong:` program's IR-on run misses its `@log`/Want. At I8 the
@@ -263,7 +263,7 @@ graded by exit code and validity: 316 of the 26,238 programs the job covers.
 ## 8. The I8 PR's checklist
 
 **Status: carried out by the I8 PR**, which cut over before 100% coverage (owner ruling,
-2026-11-26, DECISIONS.md): the programs still unclaimed are the holdouts,
+2026-11-26): the programs still unclaimed are the holdouts,
 `scripts/ir-i8-census/holdouts/` (one file per program), and step 1's "newly failing programs at zero" became "every
 newly failing program is a holdout". The coordinator ruled on 2026-11-25 that this checklist be kept as a plan. The I8 PR carries it out
 in one pass, in this order. Each step is one commit, and each commit is one mechanism.
