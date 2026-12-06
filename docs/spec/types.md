@@ -397,10 +397,9 @@ if mode() == "release" { print(1) } else { print(2) } // prints 2
 > literal outside its union widen to `string` (D18711). Building this refuses programs accepted
 > today: a returned literal compared with one it cannot equal, and an unannotated returned list
 > or record of literals delivered to `string[]` or a `string` field; each takes a `string`
-annotation (`: string`, `: string[]` or the record's type). An explicit literal type argument
-mints its own instance today (`id<"a">`), and whether a type argument inferred from a literal
-keeps it is not yet ruled. The
-> change depends on place-solve ([statements.md §S2.2](statements.md#s2-2)).
+> annotation (`: string`, `: string[]` or the record's type). An explicit literal type argument
+> mints its own instance today (`id<"a">`), and whether a type argument inferred from a literal
+> keeps it is not yet ruled. The change depends on place-solve ([statements.md §S2.2](statements.md#s2-2)).
 
 <a id="t2-8"></a>**T2.8** **[planned]** An inferred union of string literal types has at most a fixed
 number of members. One that would have more is refused, and the refusal offers two fixes, spell
