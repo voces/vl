@@ -64,6 +64,8 @@ import {
   eqRepIsStr,
   eqRepKind,
   eqRepList,
+  eqRepNullBeside,
+  eqRepNullSentinel,
   eqRepNumKind,
   eqRepRec,
   eqRepRecClaimed,
@@ -2294,6 +2296,11 @@ function widenTo(x: Opnd, from: i32, to: i32): Opnd {
   return instr(F64(), 0xbb, [x])
 }
 
+// The rep an element of `null`-meeting rep `e` is read at: a nullable string reference, else its i32.
+function eqElemReadRep(e: i32): i32 {
+  return if eqRepIsStr(e) { repRawOf(sTy(), true) } else { I32() }
+}
+
 // Element `i` of backings `xa` and `xb`, of element reps `ea` and `eb`, leaving block 0 with 0 when
 // the pair differs (`eqPairSame`).
 function eqRepElemSame(
@@ -2305,6 +2312,18 @@ function eqRepElemSame(
   xb: OVar,
   i: OVar,
 ) {
+  // `null` beside a nullable element: equal where that element is its null.
+  if eqRepNullBeside(ea, eb) || eqRepNullBeside(eb, ea) {
+    const onB = eqRepNullBeside(ea, eb)
+    const e = if onB { eb } else { ea }
+    const at = if onB { raw(eqElemReadRep(e), "array.get", bb, [xb, i], 0) } else { raw(eqElemReadRep(e), "array.get", ba, [xa, i], 0) }
+    if eqRepIsStr(e) {
+      yieldIf(eqz(isNull(at)), 0, i32(0))
+    } else {
+      yieldIf(test("ne", at, i32(eqRepNullSentinel(e))), 0, i32(0))
+    }
+    return 0
+  }
   const sn = repRawOf(sTy(), true)
   return eqPairSame(
     ea,
@@ -2354,6 +2373,8 @@ function eqPairSame(
   const na = eqRepNumKind(ea)
   const nb = eqRepNumKind(eb)
   if na >= 0 && nb >= 0 {
+    // Two `null`s are equal whatever each stored as its sentinel.
+    if na == 6 { return 0 }
     const w = eqWideKind(na, nb)
     const va = widenTo(eqReadAt(ra, ea), na, w)
     const vb = widenTo(eqReadAt(rb, eb), nb, w)
