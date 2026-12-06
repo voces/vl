@@ -20,10 +20,17 @@ seed="$root/build/vl-compiler.wasm"
 # A host built from other host sources than this tree's reads as a compiler regression further down (a
 # bare backtrace on a distilled run), so name it first.
 . "$here/lib/host-stamp.sh"
-if stamps=$(host_stamp_mismatch "$vl" "$root"); then
-  echo "LAND-NO: the host $vl was built from other host sources than this tree's (stamp ${stamps% *}, tree ${stamps#* }); run scripts/fetch-host.sh, then land-check again"
+# The host is fresh when built from this checkout's host sources or from origin/master's.
+hm=$(mktemp -d)
+hostfiles=$(git ls-tree -r --name-only origin/master -- scripts/vl-host scripts/fetch-host.sh compiler/check_intrinsics.vl 2>/dev/null || true)
+# shellcheck disable=SC2086
+[ -z "$hostfiles" ] || git archive origin/master -- $hostfiles 2>/dev/null | tar -x -C "$hm" 2>/dev/null || true
+if stamps=$(host_stamp_mismatch "$vl" "$root" "$hm"); then
+  rm -rf "$hm"
+  echo "LAND-NO: the host $vl was built from other host sources than this tree's or master's (stamp ${stamps% *}, tree ${stamps#* }); run scripts/fetch-host.sh, then land-check again"
   exit 1
 fi
+rm -rf "$hm"
 # Run from copies taken now: a ready-check rebuilding the seed mid-run would otherwise be read
 # half-written. The verdict waits on the originals still matching them.
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
