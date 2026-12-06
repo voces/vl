@@ -96,7 +96,7 @@ source ─► lexer ─► parser ─► node arena ─► checker ────�
 - **A refusal is decided once, by the phase that owns its rule.** See [`refusals`](refusals.md).
 - **State lives from the phase that produces it to the last phase that reads it.** The driver
   releases it through one registry, the per-compile reset, so no fact survives from one
-  compilation to the next. Releasing at the last reader's exit is
+  compilation to the next. Releasing at the entry of the phase after the last reader is
   [`phase-life`](proposals/phase-life.md) (planned).
 - **Sentinels are declared.** Every column accessor states its sentinel; a sentinel is never a
   valid index of the thing it stands for.
@@ -149,7 +149,7 @@ line says how much.
 | [`scope`](proposals/scope.md) | every name use resolves to one binding from the scope chain, the ambient names outermost | planned |
 | [`recv-lookup`](proposals/recv-lookup.md) | a method call and an operator use find their declaration by one lookup: the use's scope, then the receiver type's module's exports | planned |
 | [`thin-host`](proposals/thin-host.md) | every decision of `vl` no seed-free path needs is made in the seed; the host answers each `CMD_*` and decides nothing | planned |
-| [`phase-life`](proposals/phase-life.md) | every compiler table is released at the exit of its last reading phase, through the per-compile reset's registry; a read after release traps | planned |
+| [`phase-life`](proposals/phase-life.md) | every compiler table is released at the entry of the phase after its last reading phase, through the per-compile reset's registry; a read after release traps | planned |
 | [`write-sites`](proposals/write-sites.md) | every write to a place reaches every analysis that reads writes, through one enumeration of write sites and carriers | planned |
 
 ## 6. Bootstrap and the seed
