@@ -15,13 +15,15 @@ export type LoadOptions<X = Record<string, ExternValue>> = {
   stdout?: (line: string) => void;
   /** Each line of a trap's or panic's reason. Default `console.error`. */
   stderr?: (line: string) => void;
+  /** The memory a module built with `--import-memory` imports as `env.memory`. */
+  memory?: WebAssembly.Memory;
 };
 
 export type Loaded<E = WebAssembly.Exports> = {
   module: WebAssembly.Module;
   instance: WebAssembly.Instance;
   exports: E;
-  /** The exported linear memory, or `undefined` for a module with none. */
+  /** The imported or exported linear memory, or `undefined` for a module with none. */
   memory: WebAssembly.Memory | undefined;
   /** Views of the whole memory, rebuilt on read when the memory has grown. */
   readonly u8: Uint8Array;
@@ -99,16 +101,18 @@ export const instantiate = async <E = WebAssembly.Exports, X = Record<string, Ex
       ? sinks[name]
       : ns === "extern"
       ? (Object.hasOwn(user, name) ? user[name] : stdExterns[name])
+      : ns === "env" && name === "memory"
+      ? options.memory
       : undefined;
     if (value === undefined) missing.push(`${ns}.${name}`);
-    else (provided[ns] ??= {})[name] = value;
+    else (provided[ns] ??= {})[name] = value as ExternValue;
   }
   if (missing.length > 0) {
     throw new WebAssembly.LinkError(`the module imports what was not provided: ${missing.join(", ")}`);
   }
   const instance = await WebAssembly.instantiate(module, provided as WebAssembly.Imports);
   const exp = instance.exports;
-  const memory = exp.memory instanceof WebAssembly.Memory ? exp.memory : undefined;
+  const memory = exp.memory instanceof WebAssembly.Memory ? exp.memory : options.memory;
 
   let buf: ArrayBuffer | undefined;
   let u8 = new Uint8Array(0), i32 = new Int32Array(0), f64 = new Float64Array(0);

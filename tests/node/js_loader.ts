@@ -134,3 +134,22 @@ export function go(): f64 { mark(true); return add(2, 40) + ((nowMillis() > 0) a
   if (!(err instanceof WebAssembly.LinkError)) throw new Error(`want a LinkError, got ${err}`);
   assertEq(err.message, "the module imports what was not provided: extern.mark, extern.other", "missing");
 });
+
+test("loader: a module built with --import-memory reads the memory it is given", { skip: SKIP }, async () => {
+  const src = `import { Buffer, Buf, store8 } from "std:buffer"
+const b: Buf = Buffer(4)
+store8(b, 0, 77)
+export function at(): i32 { return b.base }
+`;
+  const bytes = build(src, ["--import-memory", "--heap-base=4096"]);
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 16 });
+  const vm = await instantiate<{ at(): number }>(bytes, { ...quiet, memory });
+  assertEq([vm.memory === memory, vm.u8[vm.exports.at()]], [true, 77], "the imported memory");
+  let err = "";
+  try {
+    await instantiate(bytes, quiet);
+  } catch (e) {
+    err = String(e);
+  }
+  assertEq(err, "LinkError: the module imports what was not provided: env.memory", "no memory given");
+});

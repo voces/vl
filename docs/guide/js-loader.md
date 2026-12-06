@@ -35,11 +35,14 @@ prints reaches `stdout` before the promise settles, and a trap there rejects it.
 * `stderr`: receives each line of a trap's or panic's reason, written through
   `__print_err_flush__`. Default `console.error`. A module built without that import writes the
   reason through `stdout`, before it traps.
+* `memory`: for a module built with `vl build --import-memory`, the `WebAssembly.Memory` it
+  imports as `env.memory`. The views below then read it.
 
 ## The loaded module
 
 * `exports`: the module's exports, as `WebAssembly.Instance.exports`.
-* `memory`: the exported `WebAssembly.Memory`, or `undefined` for a module with no linear memory.
+* `memory`: the module's `WebAssembly.Memory`, exported or imported, or `undefined` for a module
+  with no linear memory.
 * `u8`, `i32`, `f64`, `view` (a `DataView`): views of the whole memory. Each read of the property
   gives a view of the current buffer. Growing memory detaches the old buffer and every array on
   it, so keep the loaded module and read `vm.u8` again after any call into the module, including
