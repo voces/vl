@@ -87,7 +87,7 @@ savings of both, and the arithmetic are
   `compiler/emit_sections.vl:buildCodePayload`: the phase boundaries.
 - `scripts/perf/phase-life.vl:main`: the lifetime generator, and with `--holds` the call path
   that holds each table to the payload phase or later.
-- `compiler/emit_sections.vl:nameUserGlobals`: the global-name subsection the generator reads.
+- `compiler/name_section.vl:nameUserGlobals`: the global-name subsection the generator reads.
 
 ## How it is checked
 
