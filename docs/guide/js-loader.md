@@ -56,15 +56,15 @@ Strings and lists do not cross an extern or an export, so text goes through a `B
 owns: export its `base`, write at it, pass the length.
 
 ```vl
-import { Buffer, Buf } from "std:buffer"
-import { decodeUtf8, Utf8Error } from "std:utf8"
+import { Buf, Buffer } from "std:buffer"
+import { Utf8Error, decodeUtf8 } from "std:utf8"
 
 const io: Buf = Buffer(65536)
 export function base(): i32 { return io.base }
 export function shout(n: i32): i32 {
   const s = decodeUtf8(io.loadBytes(0, n))
   if s is Utf8Error { return -1 }
-  const b = "\{s}!".bytes()
+  const b = ("\{s}!").bytes()
   io.storeBytes(0, b)
   return b.length
 }
