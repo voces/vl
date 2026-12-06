@@ -41,6 +41,9 @@ that owns each one. The detail lives in that doc, and each fact has one home.
 
 ## Next, in order
 
+0. **Close [#11060](https://github.com/voces/vl/issues/11060)**, the soundness architecture review's steps
+   (owner, 2026-12-06: the primary effort; compiler lanes work these first). Its body holds the
+   checklist and the critical path.
 1. **The architecture migration**, in [target §3](docs/internals/architecture-target-2026-10.md)
    order. Per-step status is the target's status section; the dated measurements are in
    [`refactor-notes/`](docs/internals/refactor-notes/README.md), and the forward items after the first
