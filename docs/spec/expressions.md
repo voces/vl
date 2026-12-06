@@ -1381,6 +1381,20 @@ print(g()) // prints 5
 > whether some other closure writes it. A binding nothing reassigns after capture is copied, which
 > no program can tell apart, so only real sharing costs a cell.
 
+<a id="e14-3"></a>**E14.3** A lambda's parameter cannot have a default. A lambda is only ever called as a
+value, and a call through a value passes every argument ([E11.3](#e11-3)), so the default could
+never be used.
+
+```vl
+// diverges: D0
+const l = (a: i32, b: i32 = 1): i32 => a + b // refused: a lambda's parameter cannot have a default
+```
+
+> Why: A default that no call can fill is dead code, and refusing it is the reversible choice: if a
+> call through a value ever fills defaults, the refusal can be lifted without breaking a program.
+
+> Status: accepted today, and the default is never used (D0).
+
 ## <a id="e15"></a>E15. List spread
 
 <a id="e15-1"></a>**E15.1** `...xs` in a list literal inserts every element of the list `xs`, in order. The
