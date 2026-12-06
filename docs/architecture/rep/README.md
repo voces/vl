@@ -35,15 +35,14 @@ and read everywhere a value is built, moved or declared.
    only at one heap identity, which the canonical identity refines, and variant arms at one
    canonical identity and one field layout share a heap, while one union's tag-mates and a rolled
    and an unrolled spelling of one arm share a heap at two identities. A field's storage and a
-   variant against a struct row show in the node's children and its variant flag. A record type
-   with no row of its own takes the node of the row it is stored at, one function answering that
-   row: a record narrower than one union arm takes that arm's node
-   (`compiler/emit_rep.vl:repNarrowArmOf`). So two types with one
-   rep share one heap; two reps on one heap are allowed, and a delivery between them is a retag that
-   writes no bytes, admitted on that one heap where their fields lower alike
-   (`compiler/ir.vl:recordRetag`, the one check for every pair of record reps). One exhaustive match
-   over `RepNode` maps every rep to its valtype, and the lowering declares every slot and temporary
-   from that one answer.
+   variant against a struct row show in the node's children and its variant flag. A record with
+   no row of its own that is narrower than one union arm takes that arm's node
+   (`compiler/emit_rep.vl:repNarrowArmOf`). So, outside the kept classes the gaps name, two types
+   with one rep share one heap. Two reps on one heap are allowed, and a delivery between them is a
+   retag that writes no bytes, admitted on that heap by one check (`compiler/ir.vl:recordRetag`):
+   plain pairs whose fields lower alike by name, and variant pairs with the same field names and
+   nodes, a `null` unit standing over its nullable. One exhaustive match over `RepNode` maps every
+   rep to its valtype, and the lowering declares every slot and temporary from that one answer.
 
    > Why: the key is the type's own, computed when the node is minted, rather than a twin table's
    > answer, which exists only after collect and, for a fold of one union's arms, depends on the
@@ -86,8 +85,8 @@ module or a silent re-read on the way. A reader of a hash-consed record node ans
 
 ## Status and gaps
 
-Partial: the rep tree is the one producer for the IR, but a rep does not name its heap and several
-paths turn a value into a valtype.
+Partial: the rep tree is the one producer for the IR, but a record rep names its heap only outside
+the kept classes below, a box rep does not, and several paths turn a value into a valtype.
 
 - Legacy: a reference rep's valtype comes from the `VKind` ladder with a slot, and readers that
   speak `VKind` read a projected descriptor (`compiler/ir_verify_facts.vl:refRepValtype`,
@@ -99,14 +98,13 @@ paths turn a value into a valtype.
 - Legacy: rep classifiers in `emit_*.vl` and `wasmEmit.vl` (`VKind` ladders, name- and frame-keyed
   predicates) answer for many sites and the IR builder asks them, measured by
   `scripts/rep-classifier-census.vl`; removed by the TOTAL ratchets.
-- A record rep is keyed by its type's shape with every literal set as the one atom and a map
-  without its key, so record types the twin tables keep on two heaps can share a node, and
-  `compiler/ir.vl:recHeapOf` answers by the type that minted it; the struct row beside the value
-  names the heap (`irVarRow`, `irVarHeapOf`). Removed by the canonical key of item 4.
-- A record that holds a function at any depth, or a record at a type variable, can be stored on two
-  heaps under one node (`compiler/emit_rep.vl:structHeapKeyDeclined`'s kept classes), and a hole
-  record is filled per unit (`compiler/ir.vl:irRecHeapNote`); the row beside the value names the
-  heap.
+- A record whose type may hold a function (`compiler/emit_rep.vl:fcMayHoldFn`, which also answers
+  yes for any record reaching a recursive type), one FNREP minted, one at a type variable, or one
+  holding such a record keys no heap (`compiler/emit_rep.vl:repHeapKeyKept`, read by the node and by
+  the twin check) and keeps the shared node, so two types on two heaps can share it and
+  `compiler/ir.vl:recHeapOf` answers by the type that minted it; the row beside the value names the
+  heap (`irVarRow`, `irVarHeapOf`), and a hole record is filled per unit
+  (`compiler/ir.vl:irRecHeapNote`). A cycle-aware walk for the key removes the recursive part.
 - A record with no row of its own that is stored at a declared record's struct row keeps a node of
   its own; its storage row is read beside it (`compiler/emit_rep.vl:askRecordRowTy`, and a map
   value's through `rtMapValTy`), because that row is not final when the node is minted and nothing
