@@ -57,10 +57,9 @@ const CI_RUNS: Record<string, string[]> = {
     "bash scripts/ci-shard.sh native ${{ matrix.shard }} 2",
     "bash scripts/ci-shard.sh release ${{ matrix.shard }} 1",
   ],
-  "lsp typecheck": [
-    "run: deno check --node-modules-dir=none --config lsp/deno.json lsp/src/*.ts",
+  "tsc": [
+    "run: node_modules/.bin/tsc -p tsconfig.json && node_modules/.bin/tsc -p lsp/tsconfig.json",
   ],
-  "lsp lint": ["run: deno lint --config lsp/deno.json lsp/src/"],
   "lint-self + fmt": ["./scripts/lint-self.sh"],
   "seed size": [
     "vl run scripts/seed-size.vl --compiler build/vl-compiler.wasm -- --check",

@@ -28,7 +28,7 @@ const REDUNDANT = ["unused-import", "duplicate-import"];
 const organize = (src: string, codes: string[]) => {
   const checker = loadWasmChecker(SEED, () => {})!;
   const ranges = checker.lint(src)
-    .filter((d) => codes.includes(d.code ?? ""))
+    .filter((d) => typeof d.code === "string" && codes.includes(d.code))
     .map((d) => d.range);
   return organizeImportEdits(src, ranges, (stmt) => checker.formatSrc?.(stmt));
 };
@@ -103,7 +103,7 @@ test("organize imports: a statement that loses every specifier loses its line", 
 test("organize imports: both codes on one token drop one specifier per pass", { skip: ignore }, () => {
   const src = ['import { trim, trim } from "std:str"', "print(1)", ""].join("\n");
   const checker = loadWasmChecker(SEED, () => {})!;
-  const hits = checker.lint(src).filter((d) => REDUNDANT.includes(d.code ?? ""));
+  const hits = checker.lint(src).filter((d) => typeof d.code === "string" && REDUNDANT.includes(d.code));
   const codes = hits.map((d) => d.code).sort();
   if (JSON.stringify(codes) !== JSON.stringify(["duplicate-import", "unused-import"])) {
     throw new Error(`want both redundant lints, got ${JSON.stringify(codes)}`);

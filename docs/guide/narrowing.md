@@ -26,14 +26,18 @@ these are legal, and both print `4` and then `true`:
 
 ```vl
 let x: i64 | boolean = 3
-if x is i64 { print(x + 1) // reads as i64
+if x is i64 {
+  print(x + 1) // reads as i64
   x = true // checked against `i64 | boolean`
-  print(x) } // reads as boolean
+  print(x)
+} // reads as boolean
 
 let y: i64 | boolean = 3
-while y is i64 { print(y + 1) // a loop head narrows its body, re-tested every iteration
+while y is i64 {
+  print(y + 1) // a loop head narrows its body, re-tested every iteration
   y = true // the flip is how a loop over a union terminates
-  print(y) }
+  print(y)
+}
 ```
 
 A write of a NON-member is still refused, and the diagnostic names the declared type:

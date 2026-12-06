@@ -9,6 +9,7 @@
 
 import { test } from "node:test";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
+import type { ModuleReader } from "../../compiler/coreTypes.ts";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 import {
   exactConstHover,
@@ -21,7 +22,7 @@ import {
 const SEED = COMPILER;
 const seedExists = !SEED_SKIP;
 const ignore = !seedExists;
-const noSiblings = () => undefined;
+const noSiblings: ModuleReader = () => undefined;
 
 const SRC = [
   /*  0 */ "export const SIZE = 192",
@@ -271,7 +272,7 @@ test("exact-const completion: the row shows the value", { skip: ignore }, async 
     throw new Error(`SIZE completion: got ${JSON.stringify(size)}`);
   }
   const x = by("X");
-  if (x?.labelDetail !== undefined || x.detail !== "i64") {
+  if (x?.labelDetail !== undefined || x!.detail !== "i64") {
     throw new Error(`annotated X completion keeps its type: got ${JSON.stringify(x)}`);
   }
 });

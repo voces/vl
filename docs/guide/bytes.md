@@ -44,7 +44,7 @@ reads negative, which is the same rule as a hex literal being a bit pattern of i
 destination's width.
 
 ```vl
-import { i32le, u16le, i16le } from "std:bytes"
+import { i16le, i32le, u16le } from "std:bytes"
 
 const b: u8[] = [0xFF, 0xFF, 0xFF, 0xFF]
 print(b.u16le(0)) // 65535
@@ -82,7 +82,9 @@ these:
 ```vl
 import { i32le, i64le } from "std:bytes"
 
-const b: u8[] = [0x00, 0x00, 0x80, 0x3F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x3F]
+const b: u8[] = [
+  0x00, 0x00, 0x80, 0x3F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x3F,
+]
 print(f32fromBits(b.i32le(0))) // 1
 print(f64fromBits(b.i64le(4))) // 1
 ```

@@ -39,7 +39,7 @@ const seedExists = !SEED_SKIP;
 const ignore = !seedExists;
 const checker = ignore ? undefined : loadWasmChecker(SEED, () => {});
 
-const assert = (cond: boolean, msg: string): void => {
+const assert: (cond: boolean, msg: string) => asserts cond = (cond, msg) => {
   if (!cond) throw new Error(msg);
 };
 
@@ -133,7 +133,6 @@ test("rename: the seed-backed path refuses `match` and still accepts a plain nam
     invalidNewNameReason("match") !== undefined,
     "the rename request must refuse `match` before any edit is computed",
   );
-  if (plan!.kind === "refused") return;
   // The same plan with a legal name still produces a file that checks clean —
   // the floor that keeps the refusal from being "rename is broken".
   const result = await renameEdits(
