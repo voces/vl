@@ -3,12 +3,14 @@
 [Architecture](../README.md) › [Proposals](README.md) › `place-solve`
 
 **Status:** planned. Today an open list element is decided in check order, by the open-read
-protocol (`compiler/check_asg_rows.vl`, `oerBank`): a read the check meets before the write that
+protocol (`compiler/check_asg_rows.vl:oerBank`): a read the check meets before the write that
 pins its element answers pending and is banked; an operator, a valued `if` or a store whose place
-has no type waits with it; a declaration typed from it is refused
+has no type waits with it (the store graded at its place once that pins); a declaration typed from it is refused
 (`compiler/check_node_rules.vl:refuseOpenElemDecl`); and `compiler/check_operators.vl:resolveOpenElemReads`
 types the rest after the last pin, refusing an `if` whose join the pin widened. Known gaps: those
-refusals are of programs a whole-module solve types, and a `match` arm join does not wait.
+refusals are of programs a whole-module solve types; a `match` arm join does not wait; a waiting `if`
+is typed at the resolve without banking its value type for emit, and refuses a literal arm a
+normal join would adopt; and an `if` handed to an unannotated parameter is refused naming `_`.
 
 **Invariant.** Every un-annotated place (local, field, module binding, open container element) has
 its type solved from all of its writes and deliveries before any reader is judged.

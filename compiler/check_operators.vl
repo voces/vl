@@ -2639,14 +2639,35 @@ function binAsgPendingRt(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
 }
 
 // Whether store `n` (at `ix`) waits: its value waits on an open element and its place has no type
-// to grade it at, so neither decides the other. Banked; nothing is pinned or graded.
+// to grade it at, so neither decides the other. Banked, and graded at the place's type once both
+// are pinned; a place an earlier error typed is not graded again.
 function binAsgWaits(n: BinExpr, ix: i32, lt: i32, rt: i32): boolean {
   if rt >= 0 || !oerIsPending(n.binRight) { return false }
   const dst = writeStorageTy(n.binLeft)
   if dst >= 0 && dst != TY_ERR { return false }
   if dst < 0 && lt >= 0 && lt != TY_ERR { return false }
+  if dst == TY_ERR || lt == TY_ERR { return true }
+  oerAsgDst[ix] = OER_DST_LATE
   oerBank(ix, false, inferQuiet)
   return true
+}
+
+// `oerAsgDst`'s mark for a store whose place type is read once the pins are done.
+const OER_DST_LATE = -2
+
+// The storage type store place `p` grades a value at after the last pin: an index place's list
+// element, else the place's storage or read type; -1 while it is still open.
+function oerPlaceTy(p: i32): i32 {
+  const l = nodeAt(parenPeelIx(p))
+  if l is Index {
+    const row = nodeTyIxOf(l.idxArr)
+    if row < 0 || row >= T.tys.length { return -1 }
+    const t = tyAt(row)
+    if t is TyArray && !tyElemOpen(t) { return tyElemOf(t) }
+    return -1
+  }
+  const w = writeStorageTy(p)
+  return if w >= 0 { w } else { nodeTyIxOf(p) }
 }
 
 // The type of `n` (at `ix`) over operand types `lt`/`rt`: the operator rules after both operands
@@ -4452,7 +4473,8 @@ export function resolveOpenElemReads() {
         }
       }
     } else if e is BinExpr && e.binOp == "=" {
-      const dst = oerAsgDst[ix] ?? -1
+      const d0 = oerAsgDst[ix] ?? -1
+      const dst = if d0 == OER_DST_LATE { oerPlaceTy(e.binLeft) } else { d0 }
       const rt = oerOperandTy(e.binRight)
       if dst >= 0 && rt >= 0 && !assignable(rt, dst) {
         mismatchErrAt(
