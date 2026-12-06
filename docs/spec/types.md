@@ -1986,7 +1986,7 @@ let n: typeof c.inner.n = 1 // refused: `typeof c.inner.n`: `c.inner` is {n: i32
 
 > Status: `typeof` of a binding whose type comes from what is later written to it (an empty list,
 > `Map()`, `Set()`, `null` or no initialiser, [S2.2](statements.md#s2-2)) is refused, naming the
-> binding, until [S2.2](statements.md#s2-2)'s solve is built (unfiled: D18700).
+> binding, until [S2.2](statements.md#s2-2)'s solve is built (D18685).
 
 > Why: A type does not depend on where in the flow it is written, so `typeof` reads the binding's
 > type, never the narrowed type of one read, as C++'s `decltype` of a name gives the entity's
@@ -2032,9 +2032,9 @@ print(first("s")) // prints s
 ```
 
 > Status: in a signature, `typeof` of an unannotated parameter (`function g(a, b: typeof a)`) is
-> refused; write a type parameter (unfiled: D18701). A nested function's or lambda's signature
+> refused; write a type parameter (D18684). A nested function's or lambda's signature
 > naming a type variable of the function around it (`function f(a) { const g = (x: typeof a) => x }`)
-> is refused too (unfiled: D18702).
+> is refused too (D18686).
 
 > Why: A type annotation names one type, and a generic function stands for one type per
 > instantiation; a generic type in an annotation exists in VL only as an inferred binding type
