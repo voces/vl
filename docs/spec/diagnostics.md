@@ -247,6 +247,13 @@ check raises on purpose (`as!`, `__trap__(msg)`, or a std function's checked pre
 prints its reason, as `print` does: `vl run` shows it on stdout, and a host sees it only through
 the print imports it provides.
 
+> Why: A module's print imports are its only channel to its host, so a reason goes out the way
+> `print` does; a host that wants it apart from the program's output tells the two apart in its
+> print imports.
+
+> Status: most of `std:buffer`'s range checks (the views, `bufferRelease`) and two in `std:test`
+> still trap with no reason (D18695).
+
 ```vl
 function f(a: i32, b: i32): i32 { return a / b }
 print(1) // prints 1
