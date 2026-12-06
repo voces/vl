@@ -592,7 +592,8 @@ function f(c: boolean, a: i64, b: f64): f64 {
 
 <a id="t3-7"></a>**T3.7** A literal type, and a literal union of one base, admits exactly its base's
 operators, and the result has the base type. The exception is `==` and `!=` against a literal
-the type cannot hold, which is refused, since the answer is known.
+the type cannot hold, which is refused, since the answer is known: the two types do not overlap
+([expressions.md §E3.1](expressions.md#e3-1)).
 
 ```vl
 type K = "a" | "b"

@@ -9293,7 +9293,7 @@ const CMD_DEFINE: i32 = 19;
 // and cli.vl really renders and really exits non-zero. Only the REASON the bytes
 // are bad is synthetic. A test that called the renderer with a canned string, or a
 // host that validated a hand-authored `.wasm` handed to it directly, would prove
-// none of that wiring — see the design note in tests/vl_check_codegen_test.ts.
+// none of that wiring — see the design note in tests/vl/check_codegen.test.vl.
 //
 // It cannot be reached by accident: an unmistakable variable name AND a named
 // value, neither of which any normal invocation sets. With the variable unset —

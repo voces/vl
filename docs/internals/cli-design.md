@@ -692,7 +692,7 @@ out, mirroring `vl build --no-validate`.
 Measured over `tests/cases` (2,075 files): **11 flagged, and all 11 are exactly the
 files the corpus already marks `@no-instantiate`** — no false positives, nothing
 missed. That set equality is a test
-(`tests/vl_check_codegen_test.ts`), so a fixed defect and a newly-introduced one
+(`tests/vl/check_codegen.test.vl`), so a fixed defect and a newly-introduced one
 both redden the suite.
 
 The commit is probed lazily, inside the arm, so a seed predating this command still
