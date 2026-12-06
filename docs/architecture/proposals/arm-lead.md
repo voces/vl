@@ -138,18 +138,21 @@ The build, one step each:
    Readers that must tell an own-tag member apart read `compiler/emit_rep.vl:armOwnAtRecv` at the
    union a read is stored at.
 
-   The fact that a narrowed read is a record of its arm has three producers, and each answers no
-   for a read whose stored union holds an own-tag record its arm takes by width
-   (`compiler/emit_rep.vl:ownTagFitsAt`): `compiler/emit_local_scope.vl:narrowedStructArmVi`,
-   `narrowedArmTyAt`, and `compiler/emit_classify.vl:exprVariantIndex`'s read. So:
+   Own-tag arms are keyed by the union's box, so a box read at the union, at `U | null`, or at an
+   alias or reordering of it holds the same own-tag arms. Whether a narrowed read is a record of
+   its arm is decided once, by `compiler/emit_rep.vl:ownTagFitsAt`: no, where the union the read
+   is stored at holds an own-tag record its arm takes by width. Its consulters are
+   `compiler/emit_local_scope.vl:narrowedStructArmVi` and `narrowedArmTyAt`,
+   `compiler/emit_classify.vl:exprVariantIndex`'s read, and `compiler/ir_build_ref.vl:builtRecvTy`,
+   which reads such a receiver at its stored union. So:
    - `is A` admits the tag: `compiler/emit_variant_sig.vl:crossTagFitRows` counts the own-tag arms
      among the cross-tag fits;
-   - a narrowed field read and write take the tag dispatch over the arms in `A`'s set, as an
-     un-narrowed shared read does (`ownTagHeldTys`; the IR reads the receiver at its stored union,
-     `compiler/ir_build_ref.vl:builtRecvTy`);
+   - a narrowed read of a binding, and a write through it, take the tag dispatch over the arms in
+     `A`'s set, as an un-narrowed shared read does (`ownTagHeldTys`); a narrowed field path
+     (`h.p.k` under `h.p is A`) is refused;
    - box `==` compares per arm, so a shape and a narrower arm compare unequal, as at a prefix lead;
    - a delivery of the narrowed box where `A`'s record is owed (an argument, a binding, an element,
-     a return, `as A`) finds no record and is refused, never cast.
+     a field or map value, a join, a return, `as A`) finds no record and is refused, never cast.
 
    That refusal is clause 2: the capability owed is a record that reads `A`'s fields off a wider
    record, which no prefix layout gives. No conversion view of [`views`](views.md) gives it either,
