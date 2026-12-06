@@ -43,10 +43,10 @@ order:
    bounds by an unsigned test, so a wrapped count or start fails it, and over one backing an order
    a forward `array.copy` reproduces. When it copies, each stepped variable jumps by the trip count
    and the loop's first test leaves it; when it does not, the loop runs unchanged and traps where
-   it would have. The copy is exact because a list read and store at the element's own rep move
-   the stored bits (a sub-word element is read extended into an i32 and stored back truncated) and
-   every slot below a list's length holds a value
-   ([`collections`](../collections/README.md)). A copy loop is not unrolled, since after the copy
+   it would have. The copy is exact because a list read and store at the rep the element is read
+   at move the stored bits (its own rep, or an i32 for a sub-word element, extended on read and
+   truncated on store, which keeps the low bits) and every slot below a list's length holds a
+   value ([`collections`](../collections/README.md)). A copy loop is not unrolled, since after the copy
    it runs no trip; one whose copy declines at run time runs rolled.
 
    Partial unroll is decided by the induction the IR proves, not by the loop's spelling, so a
