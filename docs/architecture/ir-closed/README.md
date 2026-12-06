@@ -126,8 +126,8 @@ lowering is exhaustive over ops only.
   of its row's store kind; removed by the TOTAL ratchets.
 - Legacy: an object-literal struct field the literal omits, where its place answers
   `PLACE_REP_UNDECIDED`, takes its null from `compiler/wasmEmit.vl:emitOmittedFieldNull` by row
-  (`RFieldNull`); a decided one holds its rep's null (`compiler/ir_build.vl:placeNullOwn`); removed
-  by FNREP R4.
+  (`RFieldNull`); removed by FNREP R4. A decided one holds its rep's null from
+  `compiler/ir_build.vl:placeNullOwn`, the one rep-to-null table `nullOwnRepFits` and `deliver` read.
 - Legacy: the row an object literal is built at and the order its initialisers run in are picked
   by legacy predicates over its spelling (`compiler/wasmEmit.vl:objLitLayoutRowOf`,
   `compiler/wasmEmit.vl:objLitStashRowOf`, `compiler/wasmEmit.vl:objLitDropStashRowAt`,
