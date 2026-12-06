@@ -31,15 +31,15 @@ exemption that silences a dead operator or a finding that fires where the read i
   `compiler/check_narrow_flow.vl:letUnionWriteNarrows`). For a binding
   [`reach-writes`](reach-writes.md) re-points, the fact is that page's join of the reaching writes;
   `narrow` does not compute it.
-  The member a write lands on has two producers today: `compiler/check_narrow_flow.vl:writeReNarrowTy`
-  (asked first by the name arm and the path join row) and `compiler/check_relate_core.vl:writeMemberTy`
-  (every other reader, and the name arm's fallback when the first names none). They merge into
-  `writeMemberTy`: a value lands on the member it is before one it is assignable to, whatever its
-  type, a type variable written or a hole included. Whether a write keeps the narrowing in force
-  is whether that member is within it; `compiler/check_narrow_flow.vl:writeLandsWithin` (a loop's
-  pre-retirement, a guard's write) and `compiler/check_narrow_flow.vl:writeRetiresOwn` (a
-  straight-line write) answer it today and merge into that test, a hole's landing being decided
-  at the instance.
+  The member a write lands on is `compiler/check_relate_core.vl:writeMemberTy`, in
+  [types.md T3.1](../../spec/types.md#t3-1)'s order: the member the value is, else its nearest
+  lossless widening (`compiler/check_ty_relate.vl:numNearer`), else the sole member it fits; a
+  list lands where its element would, and a never-filled `let x = null` on the value written.
+  Whether a write keeps the narrowing in force is whether that member is within it
+  (`compiler/check_narrow_flow.vl:writeLandsWithin`), asked alike by a straight-line write, an
+  arm, a guard and a loop's pre-retirement. A member it cannot name (a type variable that fits
+  several) keeps the narrowing gradually, and the instance decides. The store boxes at the same
+  member (`compiler/emit_rep.vl:boxWidenAtomFor`, `compiler/ir_build.vl:boxWidenPlanOfRep`).
   The non-empty list fact ([narrowing.md §N3.5](../../spec/narrowing.md#n3-5)) has a write
   producer too: a `k.push(…)` statement that pushes a value, noted by the built-in push's check
   (`compiler/check_narrow_ends.vl:nePushSeen`) and opened by the statement walks of a block and a
