@@ -29,15 +29,19 @@ and read everywhere a value is built, moved or declared.
    is decided by its own mechanism ([fnrep](../fnrep/README.md)) and enters here as the slot's rep.
 4. **Rep to valtype.** A record or box rep names the heap its value is held at, so rows on
    different heaps have different reps. A record node's key holds its record type's canonical
-   identity (`compiler/emit_rep.vl:repCanonId`: fields by name, union members as a set, a literal
-   set as its count of base scalars, a map with its key), the identity the twin tables merge heaps
-   by: variant arms are twinned only at one canonical identity, and struct rows only at one heap
-   identity, which the canonical identity refines. Every other split (a field's storage, a variant
-   against a struct row) shows in the node's children or its variant flag. A record type with no
-   row of its own takes the node of the row it is stored at, as a union arm does. So two types with
-   one rep share one heap; two reps on one heap are allowed, and a delivery between them is a retag
-   that writes no bytes, admitted on that one heap. One exhaustive match over `RepNode` maps every
-   rep to its valtype, and the lowering declares every slot and temporary from that one answer.
+   identity (`compiler/emit_rep.vl:repCanonId`: fields by name, union members as a set, a string
+   literal set as its count of strings, a numeric one at a field as its base, a map with its key),
+   which refines every heap the twin tables assign and never splits one: struct rows share a heap
+   only at one heap identity, which the canonical identity refines, and variant arms at one
+   canonical identity and one field layout share a heap, while one union's tag-mates and a rolled
+   and an unrolled spelling of one arm share a heap at two identities. A field's storage and a
+   variant against a struct row show in the node's children and its variant flag. A record type
+   with no row of its own takes the node of the row it is stored at, one function answering that
+   row (its narrow union arm, else the declared record it is narrower than). So two types with one
+   rep share one heap; two reps on one heap are allowed, and a delivery between them is a retag that
+   writes no bytes, admitted on that one heap where their fields lower alike. One exhaustive match
+   over `RepNode` maps every rep to its valtype, and the lowering declares every slot and temporary
+   from that one answer.
 
    > Why: the key is the type's own, computed when the node is minted, rather than a twin table's
    > answer, which exists only after collect and, for a fold of one union's arms, depends on the
@@ -76,7 +80,7 @@ and read everywhere a value is built, moved or declared.
 ## Prevents by construction
 
 A value written at one valtype and declared or read at another, which surfaces as an invalid
-module or a silent re-read on the way.
+module or a silent re-read on the way. A reader of a hash-consed record node answering another type's heap.
 
 ## Status and gaps
 
@@ -94,10 +98,18 @@ paths turn a value into a valtype.
   predicates) answer for many sites and the IR builder asks them, measured by
   `scripts/rep-classifier-census.vl`; removed by the TOTAL ratchets.
 - A record rep is keyed by its type's shape with every literal set as the one atom and a map
-  without its key, so record types the twin tables keep on two heaps can share a node; the struct
-  row beside the value names the heap (`irVarRow`, `irVarHeapOf`). Removed by the canonical key of
-  item 4. A function field's storage, which FNREP decides per place, and a hole record filled per
-  unit stay beside the node after it (`compiler/ir.vl:irRecHeapNote`).
+  without its key, so record types the twin tables keep on two heaps can share a node, and
+  `compiler/ir.vl:recHeapOf` answers by the type that minted it; the struct row beside the value
+  names the heap (`irVarRow`, `irVarHeapOf`). Removed by the canonical key of item 4.
+- A record that holds a function at any depth, or a record at a type variable, can be stored on two
+  heaps under one node (`compiler/emit_rep.vl:structHeapKeyDeclined`'s kept classes), and a hole
+  record is filled per unit (`compiler/ir.vl:irRecHeapNote`); the row beside the value names the
+  heap.
+- A union arm folded onto a tag-mate's heap whose record type also has a struct row on another
+  heap is one type on two heaps; the row beside the value names the heap.
+- A retag between two record reps on one heap is admitted only variant to plain
+  (`compiler/ir.vl:recRetag`) or plain to plain (`compiler/ir.vl:recRowRetag`), and inside a list
+  only the former.
 - A box rep does not name its heap; the union row beside it does.
 - The lowering chooses a valtype per temporary through several arms (`tempRepValtype` and
   siblings) rather than one function of the rep.
