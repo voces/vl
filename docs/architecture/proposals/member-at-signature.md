@@ -41,6 +41,10 @@ an arm of a union) gets none, and the call meets the member's own signature.
   `compiler/emit_bundle.vl:bundleFieldOfCall` (the legacy bundle record) serve held classes and are
   not changed; the decision does not decide Bundle, so a decided Closure class called at several
   signatures stays held until FNREP R2's bundle step.
+- **The adapted value (step 6):** the check writes, at each site its adapter rewrites
+  (`fvaAdapt`, `fvaAdaptNullable`, `fvaAdaptCovRead`), the value node the adapter delivers; the
+  walk reads it to record a move, and the builder reads it to build the value for a decided class.
+  It is deleted with the adapter at FNREP R4.
 - **Checked by:** verifier rule 11 (`compiler/ir_verify.vl:irVerifyFlips`) gains a check that does
   not read the producer: each arm's callee unit's sealed signature equals the call's signature, and
   so does the unit a Closure creation stores. A unit at another signature is refused at build.
