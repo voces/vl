@@ -1,10 +1,11 @@
 // A bulk `std:buffer` read or write past the buffer's end traps naming itself
 // (`std:buffer.storeBytes: [off, off + src.length) is not inside the buffer`), on
-// stdout, rather than with the engine's bare out-of-bounds message.
+// stdout, rather than with the engine's bare out-of-bounds message. So does a `Buffer(n)`
+// the memory cannot hold, or a negative `n` (std.md STD3.3): `vl run` wires the print sinks.
 
 import { fail, it } from "std:test"
 import { decodeUtf8Lossy } from "std:utf8"
-import { env, vl } from "./support/harness"
+import { build, env, scratchDir, vl, writeIn } from "./support/harness"
 
 type Case = { name: string, want: string }
 
@@ -47,6 +48,49 @@ for c in CASES {
     if !out.includes(c.want) {
       fail(
         "\{c.name} trapped without its message.\n  want stdout to contain: \{c.want}\n  got: "
+          + out,
+      )
+    }
+  })
+}
+
+type Refusal = { name: string, src: string, buildFlags: string[], want: string }
+
+// Each program's refusal: the request, what refused it and the flag that moves that limit.
+const REFUSALS: Refusal[] = [
+  {
+    name: "negative",
+    src: "import { Buffer } from \"std:buffer\"\nconst n = 0 - 1\nprint(Buffer(n).length)\n",
+    buildFlags: [],
+    want: "std:buffer.Buffer(-1): a negative length",
+  },
+  {
+    name: "max-memory",
+    src: "import { Buffer } from \"std:buffer\"\nwhile true { Buffer(1048576) }\n",
+    buildFlags: ["--max-memory=4MiB"],
+    want: "std:buffer.Buffer(1048576): out of linear memory (3145728 bytes in use): the memory cannot grow from 3136 KiB to hold it; release scratch with bufferMark/bufferRelease, or raise --max-memory",
+  },
+  {
+    name: "heap-limit",
+    src: "import { Buffer } from \"std:buffer\"\nprint(Buffer(100).length)\nprint(Buffer(5000).length)\n",
+    buildFlags: ["--heap-limit=4096"],
+    want: "std:buffer.Buffer(5000): out of linear memory (104 bytes in use): the heap limit is 4096; release scratch with bufferMark/bufferRelease, or raise --heap-limit",
+  },
+]
+
+for c in REFUSALS {
+  it("Buffer names why it cannot allocate: \{c.name}", () => {
+    const dir = scratchDir("buffer-refusal-" + c.name)
+    const src = writeIn(dir, "p.vl", c.src)
+    const wasm = build(src, dir + "/p.wasm", c.buildFlags)
+    const r = vl(["run", wasm])
+    const out = decodeUtf8Lossy(r.stdout)
+    if r.code == 0 {
+      fail("\{c.name} exited 0 — Buffer did not refuse.\n  stdout: " + out)
+    }
+    if !out.includes(c.want) {
+      fail(
+        "\{c.name} trapped without its reason.\n  want stdout to contain: \{c.want}\n  got: "
           + out,
       )
     }

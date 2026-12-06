@@ -104,3 +104,16 @@
   release can legitimately rewind below it.
 - Protocol and rationale: [`cli-design.md`](../cli-design.md#linking-units-to-one-memory-the-provider-recipe);
   layout: `buffer-design.md` §N.
+
+## `Buffer` names its refusal (#12110, 2026-12-06)
+
+- A negative length, the heap limit and a refused `memory.grow` each trap through
+  `__trap__(msg)`, which writes the message through the `__print_*` sinks before `unreachable`,
+  the path a failed `as!` takes. No `std:process` `panic` existed yet (D18528); when it lands,
+  these three calls move to it.
+- The message reports the size the memory could not grow from, not its max: a module has no
+  intrinsic that reads the memory's declared maximum.
+- Cost: the message's `\{}` holes link `std:fmt`'s `toString`, so a module that calls `Buffer` and
+  formats nothing else grows by about 1.7 KB at `-O` (160 to 1871 bytes for the issue's repro).
+  The two cheaper spellings were declined: a private decimal renderer duplicates `std:fmt`, and a
+  `+` chain is a `prefer-interpolation` finding the interp ratchet counts under `std/`.

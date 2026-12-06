@@ -40,25 +40,57 @@ function alignUp(n: i32): i32 {
   return n + (ALIGN - slack)
 }
 
-// Grow the memory until byte `end` (exclusive) is addressable. Page arithmetic
-// throughout, because a byte count would overflow an i32 at 2 GiB.
-function ensureCapacity(end: i32) {
+// Grow the memory until byte `end` is addressable, in pages (bytes overflow at 2 GiB); false if not.
+function ensureCapacity(end: i32): boolean {
   let needPages = end >> PAGE_SHIFT
   if (end & PAGE_MASK) != 0 { needPages = needPages + 1 }
   const havePages = __memory_size__()
   if needPages > havePages {
-    // A refused growth cannot be papered over: the caller is about to write through
-    // a `Buf` with no memory behind it.
-    if __memory_grow__(needPages - havePages) < 0 { __trap__() }
+    return __memory_grow__(needPages - havePages) >= 0
   }
+  return true
 }
 
-// Reserve `n` zero-filled bytes and describe them; a byte reclaimed by `bufferRelease`
-// holds what was written there. Traps on a negative length, or past the heap limit or the
-// memory's max. Growing the memory detaches (unshared) or outgrows (shared) a host's views of
-// it — re-take them.
+// Trap naming `Buffer(byteLength)`, the `limit` that refused it, and the `flag` that moves it.
+function outOfMemory(
+  byteLength: i32,
+  limit: string,
+  inUse: i32,
+  flag: string,
+): never {
+  __trap__(
+    "std:buffer.Buffer(\{byteLength}): out of linear memory (\{inUse} bytes in use): \{limit}; release scratch with bufferMark/bufferRelease, or raise \{flag}",
+  )
+}
+
+// The refusal when the memory cannot grow to hold `Buffer(byteLength)`.
+function cannotGrow(byteLength: i32, inUse: i32): never {
+  outOfMemory(
+    byteLength,
+    "the memory cannot grow from \{__memory_size__() * 64} KiB to hold it",
+    inUse,
+    "--max-memory",
+  )
+}
+
+// The refusal when `Buffer(byteLength)` would end past the heap limit.
+function pastHeapLimit(byteLength: i32, inUse: i32): never {
+  outOfMemory(
+    byteLength,
+    "the heap limit is \{__heap_limit__()}",
+    inUse,
+    "--heap-limit",
+  )
+}
+
+// Reserve `n` zero-filled bytes and describe them; a byte reclaimed by `bufferRelease` holds what
+// was written there. On a negative length, or past the heap limit or the memory's max, it writes
+// why through the print sinks and traps. Growing the memory detaches (unshared) or outgrows
+// (shared) a host's views of it — re-take them.
 export function Buffer(byteLength: i32): Buf {
-  if byteLength < 0 { __trap__() }
+  if byteLength < 0 {
+    __trap__("std:buffer.Buffer(\{byteLength}): a negative length")
+  }
   const heap = __heap_base__()
   if __memory_shared__() {
     // The heap's first 8 bytes: bytes handed out (low word), and where the top run of
@@ -66,6 +98,8 @@ export function Buffer(byteLength: i32): Buf {
     const first = heap + 8
     // Grow before claiming, so a refused growth leaves the shared pointer where it was.
     let want = first
+    // Bytes handed out as of the last read of the pointer, for a refusal's message.
+    let seen = 0
     while true {
       let need = want >> PAGE_SHIFT
       if (want & PAGE_MASK) != 0 { need = need + 1 }
@@ -76,14 +110,15 @@ export function Buffer(byteLength: i32): Buf {
         if need > have {
           // Refused with the size unchanged is the max refusing; otherwise look again.
           if __memory_grow__(need - have) < 0 {
-            if __memory_grow__(0) == have { __trap__() }
+            if __memory_grow__(0) == have { cannotGrow(byteLength, seen) }
           }
         }
       }
       const word = __atomic_load_i64__(heap)
       const top = word as% i32
+      seen = top
       const base = first + top
-      if byteLength > __heap_limit__() - base { __trap__() }
+      if byteLength > __heap_limit__() - base { pastHeapLimit(byteLength, top) }
       const next = base + alignUp(byteLength)
       if ((next - 1) >> PAGE_SHIFT) >= have {
         want = next
@@ -102,9 +137,9 @@ export function Buffer(byteLength: i32): Buf {
   const base = heap + bumpOff
   // The window's ends are multiples of 8, so a length that fits still fits once
   // rounded up — and the comparison cannot overflow, unlike `base + length`.
-  if byteLength > __heap_limit__() - base { __trap__() }
+  if byteLength > __heap_limit__() - base { pastHeapLimit(byteLength, bumpOff) }
   const next = base + alignUp(byteLength)
-  ensureCapacity(next)
+  if !ensureCapacity(next) { cannotGrow(byteLength, bumpOff) }
   bumpOff = next - heap
   return { base: base, length: byteLength }
 }
