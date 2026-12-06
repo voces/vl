@@ -200,7 +200,7 @@ print(f(w)) // prints B
 ### A record with more fields
 
 A record with extra fields fits a record type with fewer
-([spec T4.6](../spec/types.md#t4-6)). So over a union of `{ x }` and `{ x, y }`, test the arm
+([spec T4.6](../spec/records.md#t4-6)). So over a union of `{ x }` and `{ x, y }`, test the arm
 with more fields first. A `{ x, y }` value also answers `true` to `is A`:
 
 ```vl

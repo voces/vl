@@ -108,7 +108,7 @@ None. It serves soundness clause 1 for two rules owned elsewhere:
 - [N5.1](../../spec/narrowing.md#n5-1) and the list paragraph of
   [N2.2](../../spec/narrowing.md#n2-2): a narrowing ends at a write that may store outside it,
   a call that may write the place included.
-- [T6.2](../../spec/types.md#t6-2): a list is a shared reference, so a `readonly` view of it sees
+- [T6.2](../../spec/records.md#t6-2): a list is a shared reference, so a `readonly` view of it sees
   every later write. A converting copy may stand in for the view only when no write reaches the
   list.
 

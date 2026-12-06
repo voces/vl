@@ -175,14 +175,14 @@ print(max(a, b)) // prints 9
 ## <a id="e3"></a>E3. Comparison
 
 <a id="e3-1"></a>**E3.1** `==` and `!=` compare two values of overlapping types and give `boolean`. Lists and
-records compare by value, recursively ([types.md §T4.3](types.md#t4-3)), and so do unions of records. Maps
+records compare by value, recursively ([records.md §T4.3](records.md#t4-3)), and so do unions of records. Maps
 compare as sets of key-value pairs, whatever their insertion order, and sets as sets of
-members, membership by the key relation ([types.md §T7.3](types.md#t7-3)). `===` is reference identity ([E3.4](#e3-4)). `==` refuses two types that do not
+members, membership by the key relation ([records.md §T7.3](records.md#t7-3)). `===` is reference identity ([E3.4](#e3-4)). `==` refuses two types that do not
 overlap, judged at their declared types: two types overlap when some value belongs to both, judged
 per member pair and recursively through list elements and record fields, as for a union's members
 below. A number pair overlaps where [E2.2](#e2-2) lets it meet, and two record types overlap only
 when they have the same field names and each field pair overlaps; that is a chosen refusal, since
-a narrower record type may hold a wider record ([types.md §T4.6](types.md#t4-6)), and it keeps a
+a narrower record type may hold a wider record ([records.md §T4.6](records.md#t4-6)), and it keeps a
 compare to the fields both types show. A compare that only narrowing
 makes impossible is the `dead-test` warning ([diagnostics.md §D3.1](diagnostics.md#d3-1)).
 `null` compares with any type: against a type that cannot hold `null`, read at its flow-narrowed
@@ -198,7 +198,7 @@ member and the right's member. A number pair meets as [E2.2](#e2-2) says, and a 
 cannot meet refuses the operator. List and record members are judged by their element and field
 pairs, recursively. In any compare, a number pair the declared types show that cannot meet, at
 any depth, refuses the operator; a pair a narrower record type hides is judged as
-[types.md §T4.3](types.md#t4-3) says. Where a
+[records.md §T4.3](records.md#t4-3) says. Where a
 pair can share no value, only values without that component remain: the empty list, and no
 record. So two lists whose elements can share no value are equal only when both are empty.
 Comparing a union's values by value rather than by member fixes a meaning: it is one-way.
@@ -358,7 +358,7 @@ print(f(true) < f(false)) // refused: operator '<' over i64 | f64 and i64 | f64 
 <a id="e3-4"></a>**E3.4** `===` and `!==` compare reference identity (one `ref.eq`). They take a record, a list, a
 map, a function value, or a nullable of one; on a scalar or a `string` they are a check error
 pointing at `==`. `==` on two function
-values is refused, pointing at `===` ([types.md §T8.4](types.md#t8-4)).
+values is refused, pointing at `===` ([functions.md §T8.4](functions.md#t8-4)).
 
 > Why: Identity is its own operator so `==` can stay value equality. A `string` has no identity a
 > program can rely on, because sharing literals and concatenation results is the compiler's choice,
@@ -390,7 +390,7 @@ print(t("c") || t("d"))
 
 ## <a id="e5"></a>E5. Null operators
 
-<a id="e5-1"></a>**E5.1** `a?.f` and `a ?? b`, and the type of `a ?? b`, are defined in [types.md §T5.2](types.md#t5-2).
+<a id="e5-1"></a>**E5.1** `a?.f` and `a ?? b`, and the type of `a ?? b`, are defined in [records.md §T5.2](records.md#t5-2).
 `??` binds at the loosest binary level ([E1.2](#e1-2)).
 
 ```vl
@@ -955,7 +955,7 @@ effects can both trap, either one may be the one that traps.
 
 <a id="e11-1"></a>**E11.1** `f(a, b)` calls a declared function or a function value. The number of arguments
 must match, except that a call may leave out parameters that are optional or have defaults
-([types.md §T8.2](types.md#t8-2), [E11.3](#e11-3)), and a call to a declared function may pass any
+([functions.md §T8.2](functions.md#t8-2), [E11.3](#e11-3)), and a call to a declared function may pass any
 number of arguments to a rest parameter. Through a function value, a rest parameter is one list
 argument, which may be left out, and is then the empty list.
 
@@ -1021,7 +1021,7 @@ print(j("x"))
 ```
 
 A function used as a value keeps its optional, defaulted and rest parameters: its type marks each
-one `b?: T` ([types.md §T8.1](types.md#t8-1)), and a call through the value may leave it out. The
+one `b?: T` ([functions.md §T8.1](functions.md#t8-1)), and a call through the value may leave it out. The
 value's own function fills an omitted parameter with its default, so a default means the same
 through a value as in a direct call. A parameter whose default is `__callsite__` stays required in
 the value's type, and so does every parameter before it; that can be relaxed later, since a value
@@ -1130,7 +1130,7 @@ print(xs.includes(2)) // prints true
 ```
 
 <a id="e11-5"></a>**E11.5** A getter is read as `v.x` with no parentheses. It is declared
-`get x(self: T): R` beside a nominal type `T` ([types.md §T10.2](types.md#t10-2)), and it is read-only.
+`get x(self: T): R` beside a nominal type `T` ([functions.md §T10.2](functions.md#t10-2)), and it is read-only.
 
 ```vl
 type Color = new i32
@@ -1167,7 +1167,7 @@ about a built-in method (the element type of a first `pop()` where its list is k
 [narrowing.md §N3.5](narrowing.md#n3-5); what a `push` or `clear` leaves of a narrowing,
 [narrowing.md §N5.1](narrowing.md#n5-1)) holds only where rung 3 took the call. A method bound
 `<T: { f(): R }>` is satisfied by exactly what `x.f()` calls under this order, a built-in method
-included ([types.md §T9.2](types.md#t9-2)).
+included ([functions.md §T9.2](functions.md#t9-2)).
 
 > Status: a built-in method does not yet satisfy a method bound: `<T: { slice(i32, i32): string }>`
 > refuses a `string` (D18692).
@@ -1230,7 +1230,7 @@ The door is one-way: another order would change which `tag` `show(r)` calls, and
 > home module never shadows one, so no function a file did not bring into reach, by an import or
 > a named type, changes a built-in. Admission is by declared class, never by assignability or the
 > body's demands, so an edit to a function's body never moves a call and deleting `<T>` never
-> changes one ([types.md §T9.5](types.md#t9-5)). Rust, Kotlin and Swift put a type's own methods
+> changes one ([functions.md §T9.5](functions.md#t9-5)). Rust, Kotlin and Swift put a type's own methods
 > ahead of extensions; VL's built-in methods are ambient, not members a type declares, so a
 > function in reach shadows them, as Kotlin's local and imported extensions outrank its implicitly
 > imported ones. Fields are not shadowed: a field is part of the receiver's own type, and
@@ -1429,7 +1429,7 @@ print(v) // prints 1
 
 <a id="e14-1"></a>**E14.1** `(a: A, b: B): R => body` is a function value. The return type may be left out, and so
 may any parameter's type. An unannotated parameter takes its type from the function type the
-lambda is delivered to; otherwise it is an open hole ([types.md §T9.5](types.md#t9-5)).
+lambda is delivered to; otherwise it is an open hole ([functions.md §T9.5](functions.md#t9-5)).
 
 It exists so that a short lambda needs no annotation. The door is one-way: making an undelivered
 parameter an error later would refuse `const g = (x) => x + 1` called at two types.
@@ -1488,7 +1488,7 @@ print(c[1]) // prints a
 ```
 
 <a id="e15-3"></a>**E15.3** `...` spreads only a list. A string is refused. In a call, a spread fills only a
-rest parameter ([types.md §T8.2](types.md#t8-2)). `push` takes any number of arguments, so `xs.push(...ys)`
+rest parameter ([functions.md §T8.2](functions.md#t8-2)). `push` takes any number of arguments, so `xs.push(...ys)`
 appends each element of `ys`.
 
 ```vl
@@ -1548,10 +1548,10 @@ declarations of one operator in one module follow receiver overloading
 A use `a + b`, `a[i]` or `a[i] = v` finds its declaration the way the method call `a.f(…)`
 finds `f` ([modules.md §M5.4](modules.md#m5-4)): among the declarations in scope, or those
 exported by the module that declares the named type `a`'s type was written through
-([types.md §T10.1](types.md#t10-1)). A value typed only structurally finds only the declarations
+([functions.md §T10.1](functions.md#t10-1)). A value typed only structurally finds only the declarations
 in scope. Inside a
 generic body, an operator on a type parameter is checked at each call's own type
-([types.md §T9.1](types.md#t9-1)). The door is one-way: withdrawing a declared operator would
+([functions.md §T9.1](functions.md#t9-1)). The door is one-way: withdrawing a declared operator would
 refuse every use of it.
 
 It exists so that a type can carry its own arithmetic, comparison or indexing, such as a vector's

@@ -517,9 +517,9 @@ included, may shadow one in its own namespace, as it shadows any outer name
 ([statements.md §S3.3](statements.md#s3-3)) and with no diagnostic of its own; the shadowing findings of
 [diagnostics.md §D3.1](diagnostics.md#d3-1) apply by their own rules. A `type` shadows an ambient type, in
 annotations; a value shadows an ambient value, in expressions. A `flat type` binds its name in both,
-since `T.size` reads it as a value ([types.md §T4.8](types.md#t4-8)). After the scope ends the name means
+since `T.size` reads it as a value ([records.md §T4.8](records.md#t4-8)). After the scope ends the name means
 the ambient one again. Inside a `type` declaration's own body its name is the type being declared
-([types.md §T4.7](types.md#t4-7)). `null` is a keyword, not a name ([lexical.md §L3.2](lexical.md#l3-2)), and a name
+([records.md §T4.7](records.md#t4-7)). `null` is a keyword, not a name ([lexical.md §L3.2](lexical.md#l3-2)), and a name
 spelled `__name__` is a reserved spelling, not a scope: declaring one is refused. The door is
 one-way: refusing the shadowing again would refuse `type f64` below. A `self`-function shadows a
 built-in method of its name in its scope too, though only on the receivers its `self` admits
@@ -565,7 +565,7 @@ function that admits `x` takes the call over `x`'s built-in method of that name.
 other function the module has not imported: not one a third module declares for the type (an
 orphan method). A named type is one `x`'s type was written with, through a `type` declaration's
 name; a structurally equal value typed without that name is not named, and finds only what is in
-scope ([types.md §T10.1](types.md#t10-1)). A built-in type has no declaring module. A list
+scope ([functions.md §T10.1](functions.md#t10-1)). A built-in type has no declaring module. A list
 and a string have a std home module instead, searched the same way (**[planned]**,
 [expressions.md §E11.4](expressions.md#e11-4)); numbers, booleans, maps and sets have none, so
 their std methods need their import.

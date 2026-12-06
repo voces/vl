@@ -4,7 +4,7 @@
 
 **Status:** planned
 
-**Spec:** types.md T8.2; expressions.md E11.1, E11.2, E11.3, E15.3.
+**Spec:** functions.md T8.2; expressions.md E11.1, E11.2, E11.3, E15.3.
 
 **Invariant.** A call's binding of arguments to parameters (count, positional, named, default,
 rest) is decided once at check and read by every later pass, and every parameter it leaves out is
@@ -24,7 +24,7 @@ two passes that bind one call's arguments differently.
   "omitted" and the function's value-call entry fills it. Two fill sites are sound only because a
   default is a literal, a module-level `const` or `__callsite__`, which read the same everywhere
   (E11.3).
-- **Reader of** the function type's `b?: T` marks (types.md T8.1), which
+- **Reader of** the function type's `b?: T` marks (functions.md T8.1), which
   [`ty-canon`](../ty-canon.md) interns: the accepted arity range of every call, overload choice and
   instance key is read from those marks, not recomputed from a declaration.
 - **Readers:** the arity and argument checks, the function-type relation (T8.3), the

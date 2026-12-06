@@ -170,7 +170,7 @@ reproduced here. Parked; the comparator-inlining note (−O3 at 1.2×) stays in 
   but ranks low: it matters only to programs looping over large maps.
 - **`f64` keys (#11302)** are a capability refusal, not a cost. Ruled (coordinator, 2026-12-01; the
   owner may overrule): keys compare by SameValueZero, as JS `Map` does — every NaN is one key and −0
-  is the key +0. Recorded in [spec T7.3](../spec/types.md#t7-3) with the implementing PR.
+  is the key +0. Recorded in [spec T7.3](../spec/records.md#t7-3) with the implementing PR.
 - The bench sweep (11-29) has `map-string` at 1.30× and `set-ops` at 1.58× deno; the census shows
   each `map-string` round allocates its keys as fresh strings (60k of 180k allocations), so (e)
   and (d) reach it.
