@@ -51,45 +51,49 @@ function ensureCapacity(end: i32): boolean {
   return true
 }
 
-// Trap naming `Buffer(byteLength)`, the `limit` that refused it, and the `flag` that moves it.
+// The highest heap limit `vl build` accepts, which no flag can raise.
+const HEAP_LIMIT_MAX = 2147483640
+
+// Trap naming the request, the `limit` that refused it, and `remedy`.
 function outOfMemory(
   byteLength: i32,
   limit: string,
   inUse: i32,
-  flag: string,
+  remedy: string,
 ): never {
   __trap__(
-    "std:buffer.Buffer(\{byteLength}): out of linear memory (\{inUse} bytes in use): \{limit}; release scratch with bufferMark/bufferRelease, or raise \{flag}",
+    "std:buffer.Buffer: cannot allocate \{byteLength} bytes (\{inUse} in use): \{limit}; release scratch with bufferMark/bufferRelease\{remedy}",
   )
 }
 
-// The refusal when the memory cannot grow to hold `Buffer(byteLength)`.
-function cannotGrow(byteLength: i32, inUse: i32): never {
+// The refusal when the memory cannot grow to hold `byteLength` more bytes; `flag` sets its max.
+function cannotGrow(byteLength: i32, inUse: i32, flag: string): never {
   outOfMemory(
     byteLength,
-    "the memory cannot grow from \{__memory_size__() * 64} KiB to hold it",
+    "the memory (\{(__memory_size__() as i64) << PAGE_SHIFT} bytes) cannot grow to hold them",
     inUse,
-    "--max-memory",
+    ", or raise \{flag}",
   )
 }
 
-// The refusal when `Buffer(byteLength)` would end past the heap limit.
+// The refusal when `byteLength` more bytes would end past the heap limit.
 function pastHeapLimit(byteLength: i32, inUse: i32): never {
+  const limit = __heap_limit__()
   outOfMemory(
     byteLength,
-    "the heap limit is \{__heap_limit__()}",
+    "the heap ends at byte \{limit}",
     inUse,
-    "--heap-limit",
+    if limit >= HEAP_LIMIT_MAX { "" } else { ", or raise --heap-limit" },
   )
 }
 
 // Reserve `n` zero-filled bytes and describe them; a byte reclaimed by `bufferRelease` holds what
-// was written there. On a negative length, or past the heap limit or the memory's max, it writes
-// why through the print sinks and traps. Growing the memory detaches (unshared) or outgrows
-// (shared) a host's views of it — re-take them.
+// was written there. Traps naming the length and the limit on a negative length, or past the heap
+// limit or the memory's max. Growing the memory detaches (unshared) or outgrows (shared) a host's
+// views of it — re-take them.
 export function Buffer(byteLength: i32): Buf {
   if byteLength < 0 {
-    __trap__("std:buffer.Buffer(\{byteLength}): a negative length")
+    __trap__("std:buffer.Buffer: a length cannot be negative (\{byteLength})")
   }
   const heap = __heap_base__()
   if __memory_shared__() {
@@ -110,7 +114,9 @@ export function Buffer(byteLength: i32): Buf {
         if need > have {
           // Refused with the size unchanged is the max refusing; otherwise look again.
           if __memory_grow__(need - have) < 0 {
-            if __memory_grow__(0) == have { cannotGrow(byteLength, seen) }
+            if __memory_grow__(0) == have {
+              cannotGrow(byteLength, seen, "--shared-memory=<pages>")
+            }
           }
         }
       }
@@ -139,7 +145,7 @@ export function Buffer(byteLength: i32): Buf {
   // rounded up — and the comparison cannot overflow, unlike `base + length`.
   if byteLength > __heap_limit__() - base { pastHeapLimit(byteLength, bumpOff) }
   const next = base + alignUp(byteLength)
-  if !ensureCapacity(next) { cannotGrow(byteLength, bumpOff) }
+  if !ensureCapacity(next) { cannotGrow(byteLength, bumpOff, "--max-memory") }
   bumpOff = next - heap
   return { base: base, length: byteLength }
 }

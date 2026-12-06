@@ -250,7 +250,7 @@ the program, which may describe it with a flat record ([types.md §T4.8](types.m
 accessors (`loadI32`, `storeI32` and the rest) do not check the offset: a read past the end reads
 whatever bytes are there. The views, `window`, `storeBytes` and `loadBytes` check the range and
 trap. `Buffer(n)` traps when `n` is negative or the memory cannot hold `n` more bytes, with a
-message naming `n` and the limit that refused it, as `as!` names its failure ([expressions.md
+message naming `n` and, when a limit refused it, that limit, as `as!` names its failure ([expressions.md
 §E8.2](expressions.md#e8-2)). `bufferRelease(mark)` invalidates every buffer made after `mark`.
 
 ```vl

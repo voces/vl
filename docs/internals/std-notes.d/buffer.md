@@ -110,10 +110,19 @@
 - A negative length, the heap limit and a refused `memory.grow` each trap through
   `__trap__(msg)`, which writes the message through the `__print_*` sinks before `unreachable`,
   the path a failed `as!` takes. No `std:process` `panic` existed yet (D18528); when it lands,
-  these three calls move to it.
-- The message reports the size the memory could not grow from, not its max: a module has no
-  intrinsic that reads the memory's declared maximum.
+  these three calls move to it. The head is `std:buffer.Buffer: `, the shape every std trap
+  message has; the request's size rides in the reason.
+- The remedy names the flag that moves the limit: `--max-memory`, or `--shared-memory=<pages>`
+  for a shared memory, whose max that flag declares, or `--heap-limit` unless the limit is
+  already the highest `vl build` accepts. The memory's size is reported, not its max: a module has
+  no intrinsic that reads the declared maximum.
 - Cost: the message's `\{}` holes link `std:fmt`'s `toString`, so a module that calls `Buffer` and
   formats nothing else grows by about 1.7 KB at `-O` (160 to 1871 bytes for the issue's repro).
-  The two cheaper spellings were declined: a private decimal renderer duplicates `std:fmt`, and a
-  `+` chain is a `prefer-interpolation` finding the interp ratchet counts under `std/`.
+  The values are kept because the failure this explains is a long-running module that leaks scratch
+  across calls, where the bytes in use are the clue and appear nowhere in the program or its build
+  flags. The two cheaper spellings that keep them were declined: a private decimal renderer
+  duplicates `std:fmt`, and a `+` chain is a `prefer-interpolation` finding the interp ratchet
+  counts under `std/`.
+- Running out of memory traps rather than returning `Buf | E`: an allocator whose every call the
+  caller must narrow is a tax on every use, and a program that has exhausted its memory has no
+  useful recovery at the call site.
