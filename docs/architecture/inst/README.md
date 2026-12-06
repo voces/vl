@@ -83,8 +83,10 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
   instance (`compiler/check_elab_cap.vl:adoptTyNote`), a built literal
   (`compiler/check_fit_rules.vl:builtTyStamp`), and the column alone for a float or radix literal
   join (`compiler/check_relate_core.vl:joinFloatLitTails`, `compiler/check_fit_rules.vl:radixLitAdoptWidth`)
-  and a function-value join or fresh lambda (`compiler/check_assignable.vl:fvaAdaptJoin`,
-  `fvaLamFreshAt`); removed by INST I3.
+  and a `??` filling a hole (`compiler/check_relate_core.vl:fillCoalHoleNodes`,
+  `compiler/check_relate_core.vl:fillJoinRebank`), and a function-value join, `??` or fresh lambda
+  (`compiler/check_assignable.vl:fvaAdaptJoin`, `compiler/check_assignable.vl:fvaAdaptCoalesce`,
+  `compiler/check_assignable.vl:fvaLamFreshAt`); removed by INST I3.
 - Legacy: mono clones and re-checks each instance and re-runs collect passes over what it minted,
   and the IR builder builds from the clone (`compiler/emit_mono.vl:monomorphize`); removed by INST I2
   for declared generics and INST I3 for hole functions.
