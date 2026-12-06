@@ -28,6 +28,7 @@ with status `planned`, saying what it would replace in "How it would be built", 
 | [`phase-life`](phase-life.md) | every compiler table is released at the exit of its last reading phase; a read after release traps |
 | [`recv-lookup`](recv-lookup.md) | a method call and an operator use find their declaration by one lookup |
 | [`thin-host`](thin-host.md) | every decision of `vl` no seed-free path needs is made in the seed; the host performs `CMD_*` and decides nothing |
+| [`write-sites`](write-sites.md) | every write to a place reaches every analysis that reads writes, through one enumeration of write sites and of the expressions that carry a value to them |
 
 ## Lifecycle
 

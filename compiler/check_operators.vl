@@ -110,6 +110,7 @@ import {
   elabCapAlwaysTestNote,
   elabCapAtDefault,
   elabCapDeadTestNote,
+  elabCapEntryParamIs,
   elabCapIsNote,
   elabCapKey,
   elabCapLive,
@@ -456,6 +457,7 @@ import {
   njFixSet,
   numScalarMixMsg,
   numUnionBinTy,
+  opDeclFor,
   opSelfFnKeyFor,
   sameTypeTestNote,
   substTyDeep,
@@ -2689,7 +2691,12 @@ function binTyOfSides(n: BinExpr, ix: i32, lt0: i32, rt0: i32, ltOut: i32[]) {
   // Nominal newtype (P1.5): every non-assignment binary operator's operands must carry the
   // same brand — structural rules can't see it (`sameNumeric` compares `primName`, ordering skips `assignable`).
   if op != "=" && op != "&&" && op != "||" && op != "??" {
-    if nomBinMixes(lt, rt, n.binLeft, n.binRight) {
+    // A declared operator takes its right operand as its function's argument (spec E17.1), so
+    // the brand pair is the argument check's to judge, not this one's.
+    if (
+      nomBinMixes(lt, rt, n.binLeft, n.binRight)
+      && opDeclFor(op, lt, ix) == ""
+    ) {
       return binNomMixRefusal(n, ix, op, lt, rt)
     }
   }
@@ -3352,8 +3359,7 @@ function unTyOfArg(n: Unary, ix: i32, arg: i32) {
 // always holds, so the test cannot fail there.
 function isAlwaysAtPin(obj: i32, cur: i32, chk: i32): boolean {
   if !elabCapLive() || cur < 0 || chk < 0 { return false }
-  const tt = nodeTyIxOf(obj)
-  if !tyHasTyVar(tt) && !tyHasHole(tt) { return false }
+  if !tyHasHole(nodeTyIxOf(obj)) && !isObjReadsTyVar(obj) { return false }
   if tyHasHole(cur) || tyHasTyVar(cur) || tyAdmitsNull(cur) { return false }
   return !(tyAt(cur) is TyUnion) && assignable(cur, chk)
 }
@@ -4316,13 +4322,15 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
 }
 
 // Whether the `is` operand `ix`, or a receiver its field or element reads go through, is typed at
-// a type variable: a bounded parameter's field is typed by the bound, but the pin decides it (D15608).
+// a type variable or is a parameter the instance's key binds by a storage entry: a bounded
+// parameter's field is typed by the bound, but the pin decides it (D15608).
 function isObjReadsTyVar(ix: i32): boolean {
   let c = ix
   let steps = 0
   while c >= 0 && c < P.nodes.length && steps < 64 {
     if tyHasTyVar(nodeTyIxOf(c)) { return true }
     const nd = nodeAt(c)
+    if nd is Ident && elabCapEntryParamIs(identDeclOf(c)) { return true }
     c = match nd {
       Member => nd.memObj
       Index => nd.idxArr
