@@ -3306,6 +3306,39 @@ function fnSymName(fi: i32): string {
   return "#" + i32ToStr(fi)
 }
 
+// The global namemap: every user cell this module defines (not an imported `extern` one), by its
+// binding's name and location, in index order; empty when there is none.
+function nameUserGlobals(): u8[] {
+  const idx: i32[] = []
+  const gis: i32[] = []
+  let gi = 0
+  while gi < globalStmts.length {
+    if gCellIdx[gi] >= 0 && externGlobalLinkOfNode(globalStmts[gi]) < 0 {
+      // Cells take indices in declaration order, so this list is already increasing.
+      idx.push(userGlobalIdx(gi))
+      gis.push(gi)
+    }
+    gi = gi + 1
+  }
+  const out: u8[] = []
+  if idx.length == 0 { return out }
+  const prev = wTarget(out)
+  wULEB(idx.length)
+  let k = 0
+  while k < idx.length {
+    const g = nodeAt(globalStmts[gis[k]])
+    wULEB(idx[k])
+    if g is LetDecl {
+      wName(g.letName + fnLocSuffix(globalStmts[gis[k]], false))
+    } else {
+      wName("#" + i32ToStr(gis[k]))
+    }
+    k = k + 1
+  }
+  wTarget(prev)
+  return out
+}
+
 // The namemap entries of the shared runtime helpers, at their module-tail indices.
 function nameHelpers() {
   if gHelpF64Rem >= 0 {
@@ -3508,6 +3541,13 @@ function emitNameSection(n: i32) {
   wU8(1) // subsection id 1: function names
   wULEB(fnameMap.length)
   wBytes(fnameMap)
+  // global-name subsection (id 7): each user cell by its binding, so an instrument names a table.
+  const gnameMap = nameUserGlobals()
+  if gnameMap.length > 0 {
+    wU8(7)
+    wULEB(gnameMap.length)
+    wBytes(gnameMap)
+  }
   wTarget(npPrev)
 
   wSection(0, namePayload) // custom section id 0
