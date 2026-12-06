@@ -286,12 +286,14 @@ export function crossTagFitRows(
   const keys: string[] = [variantTagKey(vi)]
   let holds: i32[] = []
   let holdsRead = false
-  let j = -1
-  while j + 1 < uVarTyIx.length {
-    j = j + 1
-    const yTy = if j < uVarTyIx.length { uVarTyIx[j] } else { -1 }
+  const inSet = armSetRows(xTy)
+  let c = 0
+  while c + 1 < inSet.length {
+    const j = inSet[c]
+    const yTy = uVarTyIx[j]
     const k = if j != vi { variantTagKey(j) } else { keys[0] }
-    const kind = if yTy >= 0 && !strListHas(keys, k) && tyIsRecord(yTy) { isArmSetKind(xTy, yTy) } else { 0 }
+    const kind = if strListHas(keys, k) { 0 } else { inSet[c + 1] }
+    c = c + 2
     if kind != 0 {
       if !holdsRead {
         holds = recvRecordMembers(recvIx, fnIx)
@@ -306,6 +308,65 @@ export function crossTagFitRows(
   }
   return 0
 }
+
+// The variant rows in record `xTy`'s arm set, flattened as (row, kind) pairs, once per pattern
+// while the row tables stand still.
+function armSetRows(xTy: i32): i32[] {
+  if (
+    memoMoved3(armSetGenKey, uFieldStart.length, uVarTyIx.length, uFieldReLays)
+  ) {
+    armSetMemo = Map()
+  }
+  const hit = armSetMemo.get(xTy)
+  if hit != null { return hit }
+  const out: i32[] = []
+  for j in armSetCandidates(xTy) {
+    const yTy = uVarTyIx[j]
+    const kind = if yTy >= 0 && tyIsRecord(yTy) { isArmSetKind(xTy, yTy) } else { 0 }
+    if kind != 0 {
+      out.push(j)
+      out.push(kind)
+    }
+  }
+  armSetMemo.set(xTy, out)
+  return out
+}
+let armSetMemo: {[i32]: i32[]} = Map()
+
+// The rows that may be in record `xTy`'s set: each holds every field of `xTy`, so the rows
+// declaring its first field; every row for a record of no fields.
+function armSetCandidates(xTy: i32): i32[] {
+  const xt = tyAt(xTy)
+  if !(xt is TyObj) || xt.objFieldNames.length == 0 {
+    const all: i32[] = []
+    let j = 0
+    while j < uVarTyIx.length {
+      all.push(j)
+      j = j + 1
+    }
+    return all
+  }
+  if armSetByFieldLen != uVarTyIx.length {
+    armSetByField = Map()
+    let j = 0
+    while j < uVarTyIx.length {
+      const yTy = uVarTyIx[j]
+      const yt = if yTy >= 0 { tyAt(yTy) } else { null }
+      if yt is TyObj {
+        for f in yt.objFieldNames {
+          const at = armSetByField.get(f)
+          if at == null { armSetByField.set(f, [j]) } else { at.push(j) }
+        }
+      }
+      j = j + 1
+    }
+    armSetByFieldLen = uVarTyIx.length
+  }
+  return armSetByField.get(xt.objFieldNames[0]) ?? []
+}
+let armSetByField: {[string]: i32[]} = Map()
+let armSetByFieldLen = -1
+const armSetGenKey = memoKeyNew(3)
 
 // Whether an `is` of variant row `vi` (tested type `ity`) answers from the value because
 // another tag's row may fit it, so its then arm cannot treat the receiver as that row.
