@@ -79,7 +79,15 @@ producer, because a type-fitting set beside it for effects would be a second pro
    - a call relative to a lambda's own enclosing instance, inside a generic, stays open, as the
      instance-key shadow leaves it; step 2 closes it in the shadow, and so in `ikKeyIn`, before the
      first reader switches.
-2. Switch the readers. This deletes the co-producers and the arms that replace a set:
+2. Switch the readers. Precondition for the slot and `let` judges: a class's set is no wider than
+   the directional set a judged read sees today. Today a class joins its moves in both directions,
+   so `setOf` can hold a member no write reaches the read from: the audit over `tests/cases`
+   closures, functions, lists and records (3,559 programs, 13,908 calls through a value) finds 217
+   calls in 95 programs where `setOf` is wider, e.g. `d2: today={c} setOf={c,g}` in
+   `tests/cases/closures/binding-copied-from-uncalled-alias.vl`, which runs. A judge that requires
+   one signature per written place would refuse such a program, so those readers switch only once
+   classes are directional (coordinator ruling, 2026-12-06). This deletes the co-producers and the
+   arms that replace a set:
    - the co-producers `compiler/check_callee.vl:callFnValueDecls` and its target walks, the set
      half of `compiler/check_fn_tag.vl:fnTagDecide`, and `compiler/check_elab_cap.vl:elabFnSetOf`
      and its readers in the emitter and instance keys;
