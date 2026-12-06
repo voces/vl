@@ -56,13 +56,14 @@ import {
   TyNullable,
   TyUnion,
   TyVar,
+  demangleMsg,
   primNameStr,
   tyAt,
   tyHasHole,
   tyIsHole,
   tyToStrUser,
 } from "./check_types"
-import { parenPeelIx } from "./check_places"
+import { parenPeelIx, placeKeyOf } from "./check_places"
 import { nePopKeyOf } from "./check_narrow_ends"
 import { numCastCanFail } from "./check_num_lits"
 import { isNullTy, primNameOf, tyHasTyVar } from "./tyquery"
@@ -377,25 +378,35 @@ export function recordDeadCoalesce(ix: i32, lt: i32) {
   // User-facing (the finding's message quotes it) — the user render, not the raw one.
   rcoal.ty.push(tyToStrUser(lt))
   rcoal.msg.push(coalBareCastMsg(ix))
-  rcoal.why.push(coalNonNullWhy(ix))
+  rcoal.why.push(coalNonNullWhy(ix, lt))
   rcoal.code.push("dead-coalesce-default")
   return 0
 }
 
 // The narrowing fact that makes `??` node `ix`'s left operand non-null, as a clause, or "" when
 // its declared type does: a first `.pop()` under a non-empty `.length` test (D3558).
-function coalNonNullWhy(ix: i32): string {
+function coalNonNullWhy(ix: i32, lt: i32): string {
   const n = nodeAt(ix)
   if !(n is BinExpr) { return "" }
   const left = unwrapParen(n.binLeft)
   const key = nePopKeyOf(left)
-  if key == "" { return "" }
+  if key == "" { return coalNarrowedWhy(left, "never null", lt) }
   return "the `"
     + key
     + ".length` test guarantees this first `"
     + key
     + ".pop()` returns a value"
 }
+
+// A clause naming the narrowing that makes place `left` `what` here: its type at this read, or
+// "" when `left` is no narrowed place and its declared type says so.
+export function coalNarrowedWhy(left: i32, what: string, ty: i32): string {
+  if !coalNarrowedPlace(left) { return "" }
+  const subj = demangleMsg(placeKeyOf(left))
+  if subj == "" { return "" }
+  return "`" + subj + "` is " + what + " here, where flow narrows it to `" + tyToStrUser(ty) + "`"
+}
+
 
 // The type a destination's deferred constraint records for source `ix` typed `ty`: a `??` whose
 // default is a hole types as its left's face in the body, and the pin re-asks it as the concrete

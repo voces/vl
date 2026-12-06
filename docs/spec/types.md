@@ -1027,9 +1027,9 @@ function n(p: P | i32): string { return p?.name ?? "none" } // refused: member a
 > member; a non-null member is told apart with `is`.
 
 `x?.f` is `null` whenever `x` is `null`, also when `x`'s type is only `null`: a binding of
-`null`, or a hole or type parameter handed `null`. Outside a generic body this draws an `info`
-note that the expression is always
-`null`. The door is one-way: refusing it would refuse `g(null)` below.
+`null`, or a hole or type parameter handed `null`. Outside a generic body this is the
+`dead-optional-chain` warning ([diagnostics.md §D3.1](diagnostics.md#d3-1)): the expression is
+always `null`. The door is one-way: refusing it would refuse `g(null)` below.
 
 ```vl
 type P = { n: i32 }

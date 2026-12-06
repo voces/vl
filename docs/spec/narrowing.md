@@ -204,7 +204,7 @@ print(f("c")) // prints c
 The narrowing covers the then-branch, the else-branch, the fall-through
 after an exiting guard, and `!=` reversed, and composes under `&&`, `||` and `!` wherever
 `is` does. As with `is`, a later compare or `match` arm naming a member narrowed away is
-refused (D4059).
+the `dead-test` warning ([expressions.md §E3.1](expressions.md#e3-1)).
 
 > Why: `x is L` reads as `x == L` with narrowing, and one spelling that narrows beside one that
 > does not would be a trap.
