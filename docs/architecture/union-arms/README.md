@@ -89,6 +89,7 @@ arms are refused at check, never resolved by a pick.
   `compiler/emit_collect.vl:assignTags` (variant tags), `compiler/emit_rep.vl:scalarTagOfKind`
   (atom tags), `compiler/emit_union_atoms.vl:buildVariantTwins` (same-layout arms onto one heap).
 - **Readers** (consume it): `compiler/emit_rep.vl:boxTagOfTy` (the tag a value boxes under),
+  `compiler/ir_union.vl:unionArmOf` (one member's tag and payload rep, for a compare's `$eq`),
   `compiler/wasmEmit.vl:armSelfBoxed` (whether an arm is its own box),
   `compiler/ir.vl:RTest` (the IR's tag compare).
 - **Retag producer**: `compiler/ir_union.vl:unionRetagOf`, the retag a box owes between two union

@@ -1006,14 +1006,14 @@ call answers empty or `-errno` and `__fs_errno__()` carries the positive WASI er
 
 | import | signature | answers |
 | --- | --- | --- |
-| `__proc_run__` | `(u8[]) -> i32` | the child's exit code, or `-errno` if it never started |
+| `__proc_spawn__` | `(u8[], u8[], u8[], u8[]) -> i32` | the child's exit code, or `-errno` if it never started |
 | `__proc_out__` | `() -> u8[]` | the last run's captured stdout |
 | `__proc_err__` | `() -> u8[]` | the last run's captured stderr |
 | `__proc_exit__` | `(i32) -> ()` | nothing — it never returns |
 | `__env_get__` | `(u8[]) -> u8[]` | the variable's value, EMPTY with `errno` set otherwise |
 
 **`runProgram` is three imports because a wasm import answers ONE value** and a finished
-child has three: a code and two streams. `__proc_run__` performs the spawn and the two
+child has three: a code and two streams. `__proc_spawn__` performs the spawn and the two
 fetches read what it captured, out of a per-instance cell cleared at the start of every
 run — the same ambient shape `__fs_errno__` already is, and invisible above the floor
 because `std:process.runProgram` makes all three calls itself, in that order.

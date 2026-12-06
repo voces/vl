@@ -195,7 +195,7 @@ Emit WASI p1 imports (`fd_write`, `path_open`, `args_get`, `proc_exit`, …) in 
   launcher.
 - **Keeps:** wasmtime, Cranelift and the Rust toolchain as dependencies we do not write. The
   release still ships a Rust binary; it is just not ours.
-- **Costs:** WASI p1 has no `fork`/`exec`, so `std:process` (`__proc_run__`) has no WASI p1
+- **Costs:** WASI p1 has no `fork`/`exec`, so `std:process` (`__proc_spawn__`) has no WASI p1
   answer. There is no ambient filesystem: preopens make `vl` sandboxed, which changes the "NO
   SANDBOX" contract stated in `main.rs`. Every string at the boundary is copied. **[read]**
 - **Needs from the compiler:** a WASI-shaped host floor in the emitter and std. No #11060 step.

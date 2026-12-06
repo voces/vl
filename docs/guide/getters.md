@@ -114,6 +114,7 @@ a step bound: no loop and no recursion, through every function it calls in turn.
 each function; you write nothing.
 
 ```vl
+type Knob = new { raw: f64 }
 function clamp01(x: f64): f64 { return if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x } }
 get level(self: Knob): f64 { return clamp01(self.raw) }
 ```
@@ -177,7 +178,7 @@ field is the one `struct.get` the field read is (`tests/vl_getter_codegen_test.t
 The flat-row pattern (`docs/internals/flat-records-design.md` §9) reads a row's field through a
 getter over the row address, so the requirements' `stack[i].tt` works as written:
 
-```vl
+```vl sketch
 type RowAddr = new i32
 get tt(self: RowAddr): i32 { return __load_i32__((self as! i32) + TValue.tt) }
 

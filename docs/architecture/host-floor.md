@@ -1,0 +1,37 @@
+# The host floor (`host-floor`)
+
+[Architecture](README.md) › `host-floor`
+
+**Status:** partial
+
+**Invariant.** Every host-floor import (the `__fs_*`, `__args_*`, `__env_*` and `__proc_*` rows
+beneath `std:fs`, `std:args`, `std:env` and `std:process`) is one row of `FS_FLOOR` in
+`compiler/check_intrinsics.vl`: a name and a signature. Each host provides exactly those names
+with those signatures, and nothing else.
+
+## How it works
+
+**One producer.** `FS_FLOOR` is the table. The checker and emitter read it through the
+`fsIntrinsic*` predicates; import indices are assigned over the slots a compile uses, so a row's
+position in the table is not part of any emitted module. `build.rs` reads the same table into
+`FLOOR_SIGS` for the native host.
+
+**The readers.** `HOST_FLOOR` in `scripts/vl-host/src/main.rs` (name, handler), the shim's
+`floor` object and `NEEDS` in `scripts/vl-host/src/engine_shim.mjs`, and `deno_permissions` in
+`js_engine.rs`. `floor_drift` and the engine test refuse a name only one side holds.
+
+**One errno, one capture.** `__fs_errno__` reads the last failure. A wasm import answers one
+value, so a call with several results answers one and leaves the rest in a per-instance cell read
+by a second row (`__proc_out__`, `__proc_err__`, `__proc_cpu__`), cleared at the start of each
+spawn.
+
+**Encoded blocks.** A spawn's argv is NUL-separated; its environment edits are NUL-separated
+entries, `NAME=VALUE` to set and a bare `NAME` to remove; an empty block is "none". std refuses a
+value the block cannot carry before the host sees it, so every host reads the same grammar.
+
+## Gaps
+
+- `floor_drift` checks names only; a row's permission entry in `NEEDS` and `deno_permissions` is
+  hand-listed, so a new row can miss one. A host test that runs every row's std export on each
+  engine would close it.
+- Child CPU time is unmeasured on the JS engines (`__proc_cpu__` answers -1, std's `null`).

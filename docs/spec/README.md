@@ -38,6 +38,12 @@ start of the check error. A runnable example is in `vl fmt`'s form, except one f
 ` ```vl layout `: its line breaks, spacing or comments are what it shows, so the formatter would
 erase its point. Its `// prints` claims still run.
 
+Every `vl` code fence in `docs/spec/`, `docs/guide/`, `README.md` and `docs/README.md` is graded, not only
+the ones that say what they print: a fence with no claim must `vl check` clean (and `// warns:` alone
+is graded too). A real fragment, an elided `{ … }` body or syntax the language does not have, takes the
+fence info `vl sketch` and is exempt; the number of sketches may not rise over the change's base. A
+free-variable fragment is written as a complete program instead.
+
 ```vl
 const x = 0x10 + 1
 print(x) // prints 17
