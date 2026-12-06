@@ -2767,9 +2767,10 @@ export class Interp {
         let v: Val;
         if (p.rest && viaValue) {
           const a = pi < pos.length ? pos[pi++] : null;
-          if (!a) throw new TypeFault(`missing argument '${p.name}' to ${d.name}`);
-          if (a.e && a.e.k === "spread") throw new Unsupported("spread into a function value");
-          v = this.deliver(a.e ? this.eval(a.e, callerEnv!, argTy(p.ty)) : a.v, p.ty, env, `argument '${p.name}'`);
+          if (a && a.e && a.e.k === "spread") throw new Unsupported("spread into a function value");
+          // Left out through a value, a rest parameter is the empty list (E11.1).
+          const got = !a ? [] : a.e ? this.eval(a.e, callerEnv!, argTy(p.ty)) : a.v;
+          v = this.deliver(got, p.ty, env, `argument '${p.name}'`);
         } else if (p.rest) {
           const rest: Val[] = [];
           while (pi < pos.length) {

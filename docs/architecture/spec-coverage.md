@@ -36,7 +36,6 @@ list in the same change.
 | `syntax` | every token sequence is lexed and parsed by one lexer and one parser, and a program the grammar refuses is refused there with a parse error naming the rule |
 | `capture` | a binding a closure captures is one cell that every reader and writer shares, and a binding declared in a loop body gets a fresh cell per iteration |
 | `modules` | each exported name has one binding, owned by its declaring module, and every import, re-export and std alias reads that binding |
-| `call-bind` | a call's binding of arguments to parameters (count, positional, named, default, rest) is decided once at check, and the emitter reads it |
 | `findings` | every warning, info and hint is produced by one findings pass, and taking its advice never changes what a program means |
 | `exit-codes` | a command's exit code is a function of its diagnostics, its gate and the program's own `exit`, decided in one place |
 
@@ -49,7 +48,7 @@ under [Rules](#rules).
 |---|---|
 | [`assign`](proposals/assign.md) | [T4.4](../spec/types.md#t4-4), [T4.5](../spec/types.md#t4-5), [T4.9](../spec/types.md#t4-9), [T9.2](../spec/types.md#t9-2) |
 | [`built-ty`](proposals/built-ty.md) | [T8.3](../spec/types.md#t8-3) |
-| `call-bind` ([to propose](#to-propose)) | [T8.2](../spec/types.md#t8-2), [E11.1](../spec/expressions.md#e11-1), [E11.2](../spec/expressions.md#e11-2), [E11.3](../spec/expressions.md#e11-3), [E15.3](../spec/expressions.md#e15-3) |
+| [`call-bind`](proposals/call-bind.md) | [T8.2](../spec/types.md#t8-2), [E11.1](../spec/expressions.md#e11-1), [E11.2](../spec/expressions.md#e11-2), [E11.3](../spec/expressions.md#e11-3), [E15.3](../spec/expressions.md#e15-3) |
 | `capture` ([to propose](#to-propose)) | [E14.2](../spec/expressions.md#e14-2), [S5.4](../spec/statements.md#s5-4), [S5.8](../spec/statements.md#s5-8) |
 | [`collections`](collections/README.md) | [T1.3](../spec/types.md#t1-3), [T6.1](../spec/types.md#t6-1), [T6.2](../spec/types.md#t6-2), [T7.1](../spec/types.md#t7-1), [T7.2](../spec/types.md#t7-2), [T7.4](../spec/types.md#t7-4), [E2.6](../spec/expressions.md#e2-6), [E12.1](../spec/expressions.md#e12-1), [E15.1](../spec/expressions.md#e15-1), [S5.5](../spec/statements.md#s5-5), [S5.6](../spec/statements.md#s5-6) |
 | [`effects`](effects.md) | [N5.1](../spec/narrowing.md#n5-1), [N5.3](../spec/narrowing.md#n5-3) |
@@ -159,7 +158,7 @@ By rule, in spec order.
 | [T7.3](../spec/types.md#t7-3) | [`eq-plan`](proposals/eq-plan.md) | planned |
 | [T7.4](../spec/types.md#t7-4) | [`collections`](collections/README.md) | owned |
 | [T8.1](../spec/types.md#t8-1) | [`ty-canon`](ty-canon.md) | partial |
-| [T8.2](../spec/types.md#t8-2) | `call-bind` ([to propose](#to-propose)) | unowned |
+| [T8.2](../spec/types.md#t8-2) | [`call-bind`](proposals/call-bind.md) | planned |
 | [T8.3](../spec/types.md#t8-3) | [`built-ty`](proposals/built-ty.md) | planned |
 | [T8.4](../spec/types.md#t8-4) | [`eq-plan`](proposals/eq-plan.md) | planned |
 | [T9.1](../spec/types.md#t9-1) | [`inst`](inst/README.md) | owned |
@@ -214,9 +213,9 @@ By rule, in spec order.
 | [E9.1](../spec/expressions.md#e9-1) | [`num-lits`](num-lits.md) | owned |
 | [E10.1](../spec/expressions.md#e10-1) | [`stackify`](proposals/stackify.md) | planned |
 | [E10.2](../spec/expressions.md#e10-2) | [`stackify`](proposals/stackify.md) | planned |
-| [E11.1](../spec/expressions.md#e11-1) | `call-bind` ([to propose](#to-propose)) | unowned |
-| [E11.2](../spec/expressions.md#e11-2) | `call-bind` ([to propose](#to-propose)) | unowned |
-| [E11.3](../spec/expressions.md#e11-3) | `call-bind` ([to propose](#to-propose)) | unowned |
+| [E11.1](../spec/expressions.md#e11-1) | [`call-bind`](proposals/call-bind.md) | planned |
+| [E11.2](../spec/expressions.md#e11-2) | [`call-bind`](proposals/call-bind.md) | planned |
+| [E11.3](../spec/expressions.md#e11-3) | [`call-bind`](proposals/call-bind.md) | planned |
 | [E11.4](../spec/expressions.md#e11-4) | [`recv-lookup`](proposals/recv-lookup.md) | planned |
 | [E11.5](../spec/expressions.md#e11-5) | [`scope`](proposals/scope.md) | planned |
 | [E11.6](../spec/expressions.md#e11-6) | [`scope`](proposals/scope.md) | planned |
@@ -230,7 +229,7 @@ By rule, in spec order.
 | [E14.2](../spec/expressions.md#e14-2) | `capture` ([to propose](#to-propose)) | unowned |
 | [E15.1](../spec/expressions.md#e15-1) | [`collections`](collections/README.md) | owned |
 | [E15.2](../spec/expressions.md#e15-2) | [`list-elem-fact`](proposals/list-elem-fact.md) | planned |
-| [E15.3](../spec/expressions.md#e15-3) | `call-bind` ([to propose](#to-propose)) | unowned |
+| [E15.3](../spec/expressions.md#e15-3) | [`call-bind`](proposals/call-bind.md) | planned |
 | [E16.1](../spec/expressions.md#e16-1) | `syntax` ([to propose](#to-propose)) | unowned |
 | [E16.2](../spec/expressions.md#e16-2) | `syntax` ([to propose](#to-propose)) | unowned |
 | [E16.3](../spec/expressions.md#e16-3) | `syntax` ([to propose](#to-propose)) | unowned |
