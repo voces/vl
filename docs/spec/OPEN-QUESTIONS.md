@@ -117,9 +117,13 @@ stored as a `B`"), so callers conform, with no new syntax where `a: A` or an una
 suffices. This likely belongs to a broader type feature beside `readonly`; Flow's `+`/`-`
 variance marks are prior art, with trade-offs not yet weighed.
 
-The soundness question is aliasing, not variance: after the push, any other holder of the record
-at type `A` may write `x = 7`. Shapes that answer it: a callee-side inferred requirement that the
-argument is unaliased (a fresh literal satisfies it, as a move or Pony's `iso` would); a
-whole-program fact that no write to the field reaches the record
-([effects](../architecture/effects.md) states this intent and lacks the fact); or an immutable
-record type, a new spelling beside [T4.9](types.md#t4-9)'s `readonly`, which is not a freeze.
+The soundness question is what other holders of the record do, not whether they exist: after
+the push, a holder at type `A` that writes `x = 7` breaks it, and a holder that only reads, or
+writes values that fit `B`, does not. A tree transform is the common case: a parent holds each
+child, never writes the child's fields, and drops it once every node is converted. So the fact to
+infer is "every write to `x` that can reach this record after the delivery fits `B`", not "nothing
+else holds it". [effects](../architecture/effects.md) states this intent, refusing only when a
+later write through the wider type can reach the delivered value, and lacks the write-reachability
+fact. Prior art for what is not wanted: Rust moves and Pony's `iso` demand that nothing else
+holds the value; Pony's `val` and an immutable record, a new spelling beside
+[T4.9](types.md#t4-9)'s `readonly` (not a freeze), demand that nothing writes it at all.
