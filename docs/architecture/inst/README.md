@@ -101,9 +101,10 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
   (`compiler/emit_capture_frames.vl:scopeTyAt`), so an annotation naming a type parameter bound to
   a generic function stays open; `compiler/emit_classify.vl:letBindTy` holds such a binding at its
   own type. Removed by INST I3's substitution.
-- A lambda delivered at a wider numeric result (`compiler/emit_elab.vl:elabLamDeliveredNumRet`, read
-  only by `compiler/emit_mono.vl:monoLamPinRetAnn`) takes a result its substituted template type does
-  not give; removed when the elaboration records it on the lambda's type.
+- A hole lambda delivered at a wider numeric result takes it from the delivery's destination
+  (`compiler/emit_elab.vl:elabLamDeliveredNumRet`, its slot-delivery fallback beside the wide twin),
+  not from its substituted template type, unless the checker's adapter converts the value
+  (`compiler/check_core_state.vl:fvaAdaptedFrom`); the fallback is I3's to delete.
 - An unwritten empty list has no "none yet" element type, so a key cannot tell a defaulted type
   parameter from one bound by such a list, and `is K[]` on it is decided per instance.
 - The invariant (instance type equals substituted template type) is not checked mechanically; the
