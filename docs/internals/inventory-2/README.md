@@ -5,7 +5,7 @@
 The coverage gaps of inventory #1, measured. Its rows split into their OWN directory rather
 than joining `docs/internals/inventory/`, because **the two inventories number
 independently and D1..D14 exist in both**: one flat directory would silently overwrite
-fourteen rows with fourteen others. `tests/vl_inventory_rows_test.ts` has checked row-id
+fourteen rows with fourteen others. `tests/vl-scripts/inventory_rows.test.vl` has checked row-id
 uniqueness per document, not across both, for the same reason.
 
 Filing rules are the ones in [`../inventory/README.md`](../inventory/README.md); the
@@ -120,7 +120,7 @@ table of measurements, and it was indistinguishable from one.
   wrong VALUE is invisible on the three channels it reads). D3's repro now carries the line —
   recording `false`, the value it produces TODAY — and the row is closed, so the grader wants
   `runs` and gets it.
-* **This file is now in `DOCS` in `tests/vl_inventory_rows_test.ts`**, which enforces the
+* **This file is now in `DOCS` in `tests/vl-scripts/inventory_rows.test.vl`**, which enforces the
   structural half of the row discipline on every PR. It was scoped to inventory #1 precisely so
   that this file's pre-existing debt did not red the tree for an author who is not editing it;
   closing the debt is what lets it in.

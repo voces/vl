@@ -215,7 +215,6 @@ test("ci-proof: each covered row's command is one ci.yml runs on the restored se
   }
   for (
     const f of [
-      "tests/vl_inventory_refs_test.ts",
       "tests/vl_no_conflict_markers_test.ts",
     ]
   ) {
