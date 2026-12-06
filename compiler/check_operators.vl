@@ -1382,32 +1382,36 @@ function coalJoinTys(a: i32, b: i32): i32 {
   return j
 }
 
-// Whether non-null face `face` is an inference hole or a union holding one as a member, whose
-// non-null part only its pin knows.
-function faceHasHoleMember(face: i32): boolean {
-  const fv = tyAt(face)
-  if fv is TyUnion {
-    for m in fv.uMembers {
-      if tyIsParamHole(m) { return true }
+// The `??` result over left `lt` and default `rt` when a member of `lt` is an inference hole,
+// else -1: each hole member defers to its pin (`HD_COAL`), which strips its null there; the other
+// non-null members join the default as the tail below does (types.md T5.2).
+function coalHoleFaceJoin(n: BinExpr, lt: i32, rt: i32): i32 {
+  const ms: i32[] = []
+  flattenVariantsInto(lt, ms)
+  const out: i32[] = []
+  const rest: i32[] = []
+  for m in ms {
+    if tyIsParamHole(m) {
+      const cd = coalPinHole(n, rt, m)
+      noteCoalResultHole(cd)
+      out.push(cd)
+    } else if !isNullTy(m) {
+      rest.push(m)
     }
-    return false
   }
-  return tyIsParamHole(face)
+  if out.length == 0 { return -1 }
+  if rest.length > 0 { out.push(coalJoinTys(tyOfMembers(rest), rt)) }
+  return tyOfMembers(out)
 }
 
-// The `??` result over hole face `face` and default `rt`: the face's members and the default's
-// widened type, as a union the pin closes, with no fit decided against a hole (types.md T5.2).
-function coalHoleFaceJoin(face: i32, rt: i32): i32 {
-  const ms: i32[] = []
-  const fv = tyAt(face)
-  if fv is TyUnion {
-    for m in fv.uMembers { ms.push(m) }
-  } else {
-    ms.push(face)
-  }
-  const d = widenLitTy(rt)
-  if d >= 0 && !i32ListHas(ms, d) { ms.push(d) }
-  return tyOfMembers(ms)
+// The `HD_COAL` derivation of `??` `n` over hole `base` with default `rt`. The default is kept
+// unwidened, so a pin whose non-null face is a literal union holding it answers that union.
+function coalPinHole(n: BinExpr, rt: i32, base: i32): i32 {
+  let cdDft = litTyOfExpr(n.binRight)
+  if cdDft < 0 { cdDft = rt }
+  const cdFix = (if recJoinFixed(n.binLeft) { "l" } else { "" })
+    + (if recJoinFixed(n.binRight) { "r" } else { "" })
+  return mkCoalHole(cdDft, isF32AdoptingLitExpr(n.binRight), cdFix, base)
 }
 
 function checkCoalesceBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
@@ -1444,9 +1448,8 @@ function checkCoalesceBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
       }
     }
     const innerFull = face
-    // A face holding an inference hole is decided at the pin: the face joined with the default,
-    // as types.md T5.2 states it, with no fit decided against a hole here.
-    if faceHasHoleMember(innerFull) { return coalHoleFaceJoin(innerFull, rt) }
+    const hj = coalHoleFaceJoin(n, lt, rt)
+    if hj >= 0 { return hj }
     // A literal default re-encodes at f32, so keep the result f32 — else `joinTys` widens
     // `f32 + f64`/`f32 + i32` and a downstream f32 slot rejects the demote.
     if primNameOf(innerFull) == "f32" && isF32AdoptingLitExpr(n.binRight) {
@@ -1510,13 +1513,8 @@ function checkCoalesceBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
     return jt
   }
   // A hole left operand defers the whole tail above to the pin (`HD_COAL`): answering `lt` kept
-  // the null `??` removed (D1693). The default is kept unwidened, so a pin whose non-null face
-  // is a literal union holding it answers that union rather than `string`.
-  let cdDft = litTyOfExpr(n.binRight)
-  if cdDft < 0 { cdDft = rt }
-  const cdFix = (if recJoinFixed(n.binLeft) { "l" } else { "" })
-    + (if recJoinFixed(n.binRight) { "r" } else { "" })
-  const cd = mkCoalHole(cdDft, isF32AdoptingLitExpr(n.binRight), cdFix, lt)
+  // the null `??` removed (D1693).
+  const cd = coalPinHole(n, rt, lt)
   if cd >= 0 {
     if monoRecheckDepth == 0 { coalNodeHole[ix] = cd }
     noteCoalResultHole(cd)
