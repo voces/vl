@@ -601,6 +601,7 @@ import {
   recordSTyIx,
   recordUFieldElemRowTy,
   recordUnMemTys,
+  repCanonId,
   repDeclRowsPending,
   repOfTy,
   repRowId,
@@ -774,6 +775,7 @@ import {
   checkArrTy,
   elemTyIsNominal,
   famRelayField,
+  famRelayHas,
   famRelayReset,
   famRelayStructRow,
   fieldRefElemName,
@@ -7153,11 +7155,10 @@ function variantFieldTysEq(a: i32, b: i32) {
 
 // D1050 — lays a mixed-spelling discriminated pair out under one rep: two sets meet on the atom,
 // a set beside its base on the string (an arbitrary string has no interned id). A field moves on
-// every arm of its record type, whose one row every union reads, so the union pairs are re-read
+// every arm of its layout family, whose rows every union reads, so the union pairs are re-read
 // until no row moves.
 function unifyMixedLitRepArms(): i32 {
   if !uDeclared { return 0 }
-  litDemotedRows = []
   let seen = -1
   while seen != litFieldReLaid {
     seen = litFieldReLaid
@@ -7190,8 +7191,7 @@ function unifyMixedLitRepPass(): i32 {
           let fi = 0
           while fi < uFieldCount[va] {
             if variantFieldLitRepMixed(va, vb, fi) {
-              if promoteLitFieldToAtom(va, fi) < 0 { return -1 }
-              if promoteLitFieldToAtom(vb, fi) < 0 { return -1 }
+              if litPairMeet(va, fi, vb, fi) < 0 { return -1 }
             } else if variantFieldLitRepStrMixed(va, vb, fi) {
               // The demotion is a sink (the base arm is already a string), so a three-arm mix of an
               // alias, an inline set and the base converges on the string rep regardless of visit order.
@@ -7222,8 +7222,7 @@ function reLayLitFieldsByName(va: i32, vb: i32): i32 {
       const ca = fieldCodeIn(armStageStoreTy, ra, "reLayLit")
       if ca != fieldCodeIn(armStageStoreTy, rb, "reLayLit") {
         if litFieldRowIsAtomisable(ra) && litFieldRowIsAtomisable(rb) {
-          if promoteLitFieldToAtom(va, fi) < 0 { return -1 }
-          if promoteLitFieldToAtom(vb, fj) < 0 { return -1 }
+          if litPairMeet(va, fi, vb, fj) < 0 { return -1 }
         }
       }
     }
@@ -7246,11 +7245,28 @@ function litSetAtomNameOfTy(lty: i32): string {
   return "\"" + texts[0] + "\""
 }
 
-// Re-lays field `fi` of variant `vi` as an atom, on every arm of `vi`'s record type: a record
-// type has one row, so its arms in every union store the field alike.
+// Lays field `fi` of `va` and `fj` of `vb`, two literal sets, under one rep: the atom, unless
+// either arm's family stores the field at the string, a sink the other arm then joins.
+function litPairMeet(va: i32, fi: i32, vb: i32, fj: i32): i32 {
+  if familyAtString(va, fi) || familyAtString(vb, fj) {
+    if demoteLitFieldToString(va, fi) < 0 { return -1 }
+    return demoteLitFieldToString(vb, fj)
+  }
+  if promoteLitFieldToAtom(va, fi) < 0 { return -1 }
+  return promoteLitFieldToAtom(vb, fj)
+}
+
+// Whether variant `vi`'s family stores its field `fi` at the string.
+function familyAtString(vi: i32, fi: i32): boolean {
+  if vi < 0 || vi >= uVarTyIx.length { return false }
+  return famRelayHas(uVarTyIx[vi], armStageNames[uFieldStart[vi] + fi])
+}
+
+// Re-lays field `fi` of variant `vi` as an atom, on every arm of `vi`'s layout family, whose
+// rows store the field alike in every union; a field the family stores at the string stays.
 function promoteLitFieldToAtom(vi: i32, fi: i32): i32 {
-  for vj in recordArmsOf(vi) {
-    const fj = recordArmFieldIx(vi, fi, vj)
+  for vj in familyArmsOf(vi) {
+    const fj = familyArmFieldIx(vi, fi, vj)
     if fj >= 0 && promoteLitFieldAt(vj, fj) < 0 { return -1 }
   }
   return 0
@@ -7258,21 +7274,22 @@ function promoteLitFieldToAtom(vi: i32, fi: i32): i32 {
 
 // `promoteLitFieldToAtom`'s string twin: the field goes to the string rep on every arm.
 function demoteLitFieldToString(vi: i32, fi: i32): i32 {
-  for vj in recordArmsOf(vi) {
-    const fj = recordArmFieldIx(vi, fi, vj)
+  for vj in familyArmsOf(vi) {
+    const fj = familyArmFieldIx(vi, fi, vj)
     if fj >= 0 && demoteLitFieldAt(vj, fj) < 0 { return -1 }
   }
   return 0
 }
 
-// Variant `vi` and every other arm of its record type, in any union.
-function recordArmsOf(vi: i32): i32[] {
+// Variant `vi` and every other arm of its layout family (`famRelayField`'s key), in any union.
+function familyArmsOf(vi: i32): i32[] {
   const out: i32[] = [vi]
   const t = if vi < uVarTyIx.length { uVarTyIx[vi] } else { -1 }
   if t < 0 { return out }
+  const c = repCanonId(t)
   let j = 0
   while j < uVarTyIx.length {
-    if j != vi && uVarTyIx[j] >= 0 && tySameSealed(uVarTyIx[j], t) {
+    if j != vi && uVarTyIx[j] >= 0 && repCanonId(uVarTyIx[j]) == c {
       out.push(j)
     }
     j = j + 1
@@ -7281,16 +7298,14 @@ function recordArmsOf(vi: i32): i32[] {
 }
 
 // Arm `vj`'s index of variant `vi`'s field `fi`, by name; -1 when `vj` has no such field.
-function recordArmFieldIx(vi: i32, fi: i32, vj: i32): i32 {
+function familyArmFieldIx(vi: i32, fi: i32, vj: i32): i32 {
   if vj == vi { return fi }
   return variantFieldIndex(vj, armStageNames[uFieldStart[vi] + fi])
 }
 
-// The count of field re-lays that changed a row, so the pairwise pass runs until none does.
+// The count of re-lays that moved an arm row's field code, so the pairwise pass runs until none
+// does: a row moves to the atom once and to the string once, and `famRelayHas` keeps it there.
 let litFieldReLaid = 0
-// The arm field rows a demotion reached; the string rep is a sink, so no promotion moves them back
-// and the passes end.
-let litDemotedRows: i32[] = []
 
 // Re-lays variant `vi`'s field `fi` — a string literal set — under the interned-atom rep, in
 // both tables; a row already at code 0 (the alias arm) is untouched, so the pass is idempotent.
@@ -7307,12 +7322,15 @@ function promoteLitFieldAt(vi: i32, fi: i32): i32 {
   if lty < 0 { return 0 }
   const nm = litSetAtomNameOfTy(lty)
   if nm == "" { return 0 }
-  if i32ListHas(litDemotedRows, r) { return 0 }
-  if fieldCodeIn(armStageStoreTy, r, "promote") != FC_I32 {
-    litFieldReLaid = litFieldReLaid + 1
+  if familyAtString(vi, fi) { return 0 }
+  const c0 = fieldCodeIn(armStageStoreTy, r, "promote")
+  if c0 != FC_I32 {
     armStageElemName[r] = nm
     uFieldReLayNote()
     setUFieldElemRowTy(r, lty)
+    if fieldCodeIn(armStageStoreTy, r, "promote") != c0 {
+      litFieldReLaid = litFieldReLaid + 1
+    }
   }
   // The struct row sharing the arm's heap type, whose layout must move with the arm's.
   const si = variantStructHeapTwinAt(vi)
@@ -7341,7 +7359,6 @@ function demoteLitFieldAt(vi: i32, fi: i32): i32 {
   )
   if lty < 0 { return 0 }
   const nm = litUnionInlineNameOfTy(lty)
-  if !i32ListHas(litDemotedRows, r) { litDemotedRows.push(r) }
   if fieldCodeIn(armStageStoreTy, r, "demote") != FC_STR {
     litFieldReLaid = litFieldReLaid + 1
     armStageElemName[r] = nm
