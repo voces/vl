@@ -123,10 +123,15 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - A legacy-emitted caller of a generic instance delivers at the parameter's node, not the decided
   storage. The decision holds such a class only when the walk saw that caller, and a declined unit
   is never walked.
-- Legacy: outside generic instances a parameter's storage is its node's re-type
-  (`compiler/ir_fnrep.vl:irFnrepRetype`), and the closure-signature, captured-call and bundle
-  argument readers read the node in every unit; consistent through `held-value-fn` and the
-  declined holds; removed by FNREP R4.
+- Legacy: outside generic instances a parameter's storage is its node's re-type in its unit's
+  frame (`compiler/ir_fnrep.vl:irFnrepRetype`); the column keeps the checker's type, because an
+  instance's re-check unifies its arguments against it. The builder reads the frame
+  (`paramCheckedTy` → `scopeTyAt`), the reader `readersAgree` checks; the closure-signature,
+  captured-call and bundle argument readers read the node in every unit; consistent through
+  `held-value-fn` and the declined holds; removed by FNREP R4.
+- A class holding a keyed instance's parameter that the instance passes to another function's
+  parameter is held (`held-reader`): the instance's re-check types it at the callee's declared
+  parameter, which no re-type reaches.
 - Two value calls of one unit copied from one source share a dispatch key; their classes are held
   (`held-shared-node`) unless one class calls at one signature.
 - A class with a member that has no instance at one of its call signatures is held, because
