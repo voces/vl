@@ -2,7 +2,7 @@
 # ---------------------------------------------------------------------------
 # bench/run.sh — VL cross-runtime benchmark harness
 #
-#   Runs every bench/<category>/<name>/ across three runtimes (VL, Rust, deno),
+#   Runs every bench/<category>/<name>/ across three runtimes (VL, Rust, node),
 #   verifies stdout against meta.json's `expect`, and emits
 #   bench/results/results.json + bench/results/summary.md.
 #
@@ -66,7 +66,7 @@ fi
 # --- pinning -----------------------------------------------------------------
 # The box is a 24-thread i9-12900KF. Pinning to a small set of sibling threads
 # (default 2 physical cores / 4 hw threads) cuts scheduler migration noise while
-# still leaving room for deno's background JIT/GC threads and wasmtime's helper
+# still leaving room for node's background JIT/GC threads and wasmtime's helper
 # threads — pinning to a SINGLE cpu would systematically penalise the runtimes
 # that use background threads and make the comparison unfair.
 PINCMD=()
@@ -77,13 +77,13 @@ PIN_RECORDED="$PIN"
 [ ${#PINCMD[@]} -eq 0 ] && PIN_RECORDED="none"
 
 # --- tool preflight ----------------------------------------------------------
-have_rustc=1; have_deno=1; have_vl=1
+have_rustc=1; have_node=1; have_vl=1
 command -v rustc   >/dev/null 2>&1 || have_rustc=0
-command -v deno    >/dev/null 2>&1 || have_deno=0
+command -v node    >/dev/null 2>&1 || have_node=0
 [ -x "$VL" ] || have_vl=0
 
 RUSTC_V="$(rustc --version 2>/dev/null | head -1)"
-DENO_V="$(deno --version 2>/dev/null | head -1)"
+NODE_V="$(node --version 2>/dev/null | head -1)"
 VL_V="$(cd "$ROOT" && git rev-parse --short HEAD 2>/dev/null)"
 # bench/meta.vl and bench/report.vl run on the vl binary, so it is not optional.
 [ "$have_vl" = "1" ] || { echo "no vl binary at $VL (bench/meta.vl and bench/report.vl run on it)" >&2; exit 1; }
@@ -94,7 +94,7 @@ echo "   reps      $REPS   pin: $PIN_RECORDED   timeout: ${TIMEOUT}s"
 echo "   work      $WORK"
 echo "   out       $OUT"
 echo "   rustc     $RUSTC_V"
-echo "   deno      $DENO_V"
+echo "   node      $NODE_V"
 echo "   vl        $VL (repo $VL_V)"
 echo
 
@@ -215,6 +215,8 @@ else
 echo "-- startup baselines (empty program, $REPS reps) --"
 SB="$WORK/startup"; mkdir -p "$SB"
 : > "$SB/empty.js"
+# The `V8 TF←VL` column's engine: node with TurboFan from the first call.
+NODE_TF="$SB/node-tf"; printf '#!/bin/sh\nexec node --no-liftoff "$@"\n' > "$NODE_TF"; chmod +x "$NODE_TF"
 printf 'fn main() {}\n' > "$SB/empty.rs"
 printf 'function main() {}\nmain()\n' > "$SB/empty.vl"
 : > "$SB/empty.expect"
@@ -234,7 +236,7 @@ if [ "$have_vl" = "1" ]; then
     measure "_startup" "_startup" "empty" "vl-run-src" "vl" "$SB/empty.expect" "$VL" run "$SB/empty.vl"
   fi
 fi
-[ "$have_deno" = "1" ] && measure "_startup" "_startup" "empty" "deno" "js" "$SB/empty.expect" deno run --quiet "$SB/empty.js"
+[ "$have_node" = "1" ] && measure "_startup" "_startup" "empty" "node" "js" "$SB/empty.expect" node "$SB/empty.js"
 echo
 
 # =============================================================================
@@ -301,15 +303,15 @@ for meta in $metas; do
         echo "      (note: -O module is byte-identical to -O0)"
       fi
       measure "$bench" "$cat_" "$nm" "vl-O" "vl" "$EX.main.expect" "$VL" run "$W/main.O.wasm"
-      # The same -O module under V8 (`V8←VL`): beside the deno column it says whether a gap to
-      # JavaScript is the compiler's code or the engine's (bench/v8-run.ts).
-      [ "$have_deno" = "1" ] && measure "$bench" "$cat_" "$nm" "v8-vl" "js" "$EX.main.expect" \
-        deno run --quiet --allow-read "$ROOT/bench/v8-run.ts" "$W/main.O.wasm"
+      # The same -O module under V8 (`V8←VL`): beside the node column it says whether a gap to
+      # JavaScript is the compiler's code or the engine's (`vl run --engine=node`).
+      [ "$have_node" = "1" ] && measure "$bench" "$cat_" "$nm" "v8-vl" "js" "$EX.main.expect" \
+        "$VL" run --engine=node "$W/main.O.wasm"
       # The same module with TurboFan from the first call (`V8 TF←VL`): V8 tiers a wasm function
       # up only on its next call, so a hot loop in a function called once stays in Liftoff, the
       # baseline tier, for the whole run. This column is what a long-running program reaches.
-      [ "$have_deno" = "1" ] && measure "$bench" "$cat_" "$nm" "v8-tf" "js" "$EX.main.expect" \
-        deno run --quiet --allow-read --v8-flags=--no-liftoff "$ROOT/bench/v8-run.ts" "$W/main.O.wasm"
+      [ "$have_node" = "1" ] && measure "$bench" "$cat_" "$nm" "v8-tf" "js" "$EX.main.expect" \
+        env VL_NODE="$NODE_TF" "$VL" run --engine=node "$W/main.O.wasm"
     fi
     if build_step "$bench" "$cat_" "$nm" "vl-build-O3" "vl" \
          "$VL" build "$d/main.vl" -O3 -o "$W/main.O3.wasm"; then
@@ -331,9 +333,9 @@ for meta in $metas; do
     done
   fi
 
-  # ---- deno ----------------------------------------------------------------
-  if [ "$have_deno" = "1" ] && [ -f "$d/main.js" ]; then
-    measure "$bench" "$cat_" "$nm" "deno" "js" "$EX.main.expect" deno run --quiet "$d/main.js"
+  # ---- node ----------------------------------------------------------------
+  if [ "$have_node" = "1" ] && [ -f "$d/main.js" ]; then
+    measure "$bench" "$cat_" "$nm" "node" "js" "$EX.main.expect" node "$d/main.js"
   fi
 
   nrun=$((nrun+1))
@@ -351,7 +353,7 @@ nb_EX="$WORK/exp/${nb_cat}_${nb_nm}.main.expect"
 if [ -d "$nb_d" ] && [ -f "$nb_W/main.wasm" ]; then
   measure "_noise" "_noise" "$nb_nm" "vl-repeat" "vl" "$nb_EX" "$VL" run "$nb_W/main.wasm"
   [ -f "$nb_W/main.bin" ] && measure "_noise" "_noise" "$nb_nm" "rust-repeat" "rust" "$nb_EX" "$nb_W/main.bin"
-  [ "$have_deno" = "1" ] && measure "_noise" "_noise" "$nb_nm" "deno-repeat" "js" "$nb_EX" deno run --quiet "$nb_d/main.js"
+  [ "$have_node" = "1" ] && measure "_noise" "_noise" "$nb_nm" "node-repeat" "js" "$nb_EX" node "$nb_d/main.js"
 else
   echo "   (noise bench not built in this sweep; skipping)"
 fi
@@ -364,7 +366,7 @@ echo
 echo "-- writing report --"
 "$VL" run bench/report.vl -- --raw "$NDJSON" --out "$OUT" --reps "$REPS" \
   --pin "$PIN_RECORDED" --quick "${BENCH_QUICK:-0}" --noise "$NOISE_BENCH" \
-  --rustc "$RUSTC_V" --deno "$DENO_V" --commit "$VL_V" \
+  --rustc "$RUSTC_V" --node "$NODE_V" --commit "$VL_V" \
   --generated "$(date +%Y-%m-%dT%H:%M:%S)"
 rc=$?
 echo "done (rc=$rc): $OUT/results.json  $OUT/summary.md"

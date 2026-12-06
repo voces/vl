@@ -28,14 +28,14 @@ these are legal, and both print `4` and then `true`:
 let x: i64 | boolean = 3
 if x is i64 {
   print(x + 1) // reads as i64
-  x = true     // checked against `i64 | boolean`
+  x = true // checked against `i64 | boolean`
   print(x)
-}  // reads as boolean
+} // reads as boolean
 
 let y: i64 | boolean = 3
 while y is i64 {
   print(y + 1) // a loop head narrows its body, re-tested every iteration
-  y = true     // the flip is how a loop over a union terminates
+  y = true // the flip is how a loop over a union terminates
   print(y)
 }
 ```
@@ -53,7 +53,7 @@ function demo(c: boolean) {
   let x: i64 | boolean = 3
   if x is i64 {
     if c { x = true } else { x = false } // both arms wrote `boolean`
-    if x { print(1) }                    // …so `x` reads as boolean below
+    if x { print(1) } // …so `x` reads as boolean below
   }
 }
 ```

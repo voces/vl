@@ -11,7 +11,7 @@ It goes before a `while`, a `for` or a `{`, on the same line:
 ```vl
 @outer for i in 0 until 10 {
   for j in 0 until 10 {
-    if j == 3 { continue @outer }   // next i
+    if j == 3 { continue @outer } // next i
     if i * j == 12 { break @outer } // leave both loops
   }
 }
@@ -74,13 +74,13 @@ jump to an enclosing loop names that loop (`@outer for … { @B { … continue @
 function demo(xs: i32[], n: i32) {
   const found = for x in xs {
     if x > 10 { break x }
-  }  // i32 | null
+  } // i32 | null
 
   const kind = @B {
     if n < 0 { break @B "negative" }
     if n == 0 { break @B "zero" }
     "positive" // the tail is the value when nothing breaks
-  }  // string
+  } // string
   print(found)
   print(kind)
 }

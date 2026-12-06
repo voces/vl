@@ -45,7 +45,7 @@ export function first<T>(xs: T[]): T { return xs[0] }
 import { Pt, first, sum } from "./geo"
 
 const p: Pt = { x: 3, y: 4 }
-print(sum(p))            // prints 7
+print(sum(p)) // prints 7
 print(first(["a", "b"])) // prints a
 ```
 
@@ -152,14 +152,14 @@ import { hidden } from "./geo" // refused: "hidden" is not exported by "./geo"
 // file: c.vl
 export function f(): i32 { return 3 }
 // file: main.vl
-import * as c from "./c"   // refused: namespace imports
+import * as c from "./c" // refused: namespace imports
 ```
 
 ```vl
 // file: c.vl
 export function f(): i32 { return 3 }
 // file: main.vl
-import c from "./c"   // refused: default imports are not supported — a VL module has only named exports
+import c from "./c" // refused: default imports are not supported — a VL module has only named exports
 ```
 
 <a id="m3-2"></a>**M3.2** `import { a as b }` binds the export `a` under the name `b` in the importing
@@ -231,10 +231,10 @@ print(f()) // prints 3
 ```
 
 ```vl
-// file: c.vl
 // diverges: D18529
 import { f } from "./c" // refused: imports run before the module's code: move this import above the first statement
 
+// file: c.vl
 export function f(): i32 { return 3 }
 // file: main.vl
 print(f())
@@ -242,7 +242,7 @@ print(f())
 
 ```vl
 function g() {
-  import { f } from "./c"   // refused: expected an expression but found IMPORT
+  import { f } from "./c" // refused: expected an expression but found IMPORT
 }
 ```
 
@@ -323,7 +323,7 @@ passed on by `export { x } from "spec"`.
 export function f(): i32 { return 3 }
 // file: main.vl
 import { f } from "./m2"
-export { f }   // refused: `export { f }` names an imported binding; re-export it with `export { f } from "./m2"`
+export { f } // refused: `export { f }` names an imported binding; re-export it with `export { f } from "./m2"`
 ```
 
 > Why: Passing an import on then has one spelling, `export { x } from "m"`, and exporting a local
@@ -404,7 +404,7 @@ type P = { n: i32 }
 function show(self: P): string { return "P" }
 function show(self: i32 | boolean): string { return "nb" }
 const p: P = { n: 1 }
-print(p.show())   // prints P
+print(p.show()) // prints P
 print((3).show()) // prints nb
 ```
 
@@ -422,7 +422,7 @@ export function size(self: i32[]): i32 { return self.length * 100 }
 import { size } from "./s"
 import { size } from "./l"
 
-print("abc".size())  // prints 3
+print("abc".size()) // prints 3
 print([1, 2].size()) // prints 200
 ```
 
@@ -486,8 +486,8 @@ Each move refuses a program that calls the name without the new import, so each 
 refusal naming the import to add.
 
 ```vl
-print(sqrt(9.0))   // prints 3
-print(popcnt(7))   // prints 3
+print(sqrt(9.0)) // prints 3
+print(popcnt(7)) // prints 3
 print(divU(-2, 2)) // prints 2147483647
 ```
 

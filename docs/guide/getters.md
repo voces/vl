@@ -184,7 +184,7 @@ getter over the row address, so the requirements' `stack[i].tt` works as written
 type RowAddr = new i32
 get tt(self: RowAddr): i32 { return __load_i32__((self as! i32) + TValue.tt) }
 
-print(st[3].tt)   // an add, then an i32.load
+print(st[3].tt) // an add, then an i32.load
 ```
 
 A getter read also keeps source evaluation order: an object literal holding one evaluates its

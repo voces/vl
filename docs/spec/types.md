@@ -161,10 +161,10 @@ bytes. `s.cpLen()` is its length in code points; `std:str`'s `codePoints` lists 
 
 ```vl
 const s = "héllo"
-print(s.length)      // prints 6
-print(s[1])          // prints 195
+print(s.length) // prints 6
+print(s[1]) // prints 195
 print(s.slice(0, 1)) // prints h
-print(s.cpLen())     // prints 5
+print(s.cpLen()) // prints 5
 ```
 
 ```vl
@@ -235,15 +235,15 @@ radix constant tree read at an `f64` computes at 64 bits, with integer division,
 converts.
 
 ```vl
-print(0xFFFFFFFF)        // prints -1
+print(0xFFFFFFFF) // prints -1
 const m: i64 = 0xFFFFFFFF
-print(m)                 // prints 4294967295
-print(0x1_0000_0000)     // prints 4294967296
-print(0xFF as f32)       // prints 255
-print(1.5 + 0xFFFFFFFF)  // prints 4294967296.5
+print(m) // prints 4294967295
+print(0x1_0000_0000) // prints 4294967296
+print(0xFF as f32) // prints 255
+print(1.5 + 0xFFFFFFFF) // prints 4294967296.5
 print(0xFFFFFFFF as f32) // prints 4294967300
 const y: f64 = 0xFFFFFFFF / 2
-print(y)                 // prints 2147483647
+print(y) // prints 2147483647
 ```
 
 ```vl
@@ -426,8 +426,8 @@ type Ok = { ok: true, v: i32 }
 type Err = { ok: false, e: string }
 function f(r: Ok | Err): i32 { return if r.ok { r.v } else { -1 } }
 const s: Sign = -1
-print(s)                       // prints -1
-print(f({ ok: true, v: 3 }))   // prints 3
+print(s) // prints -1
+print(f({ ok: true, v: 3 })) // prints 3
 ```
 
 > Why: `{ ok: true, … } | { ok: false, … }` is the common shape of a result record and needs a
@@ -481,7 +481,7 @@ function f(x: i32 | string): i32 {
   if x is i32 { return x + 1 }
   return x.length
 }
-print(f(1))    // prints 2
+print(f(1)) // prints 2
 print(f("ab")) // prints 2
 ```
 
@@ -570,7 +570,7 @@ function f(c: boolean, a: i32, b: f64): f64 {
   const v = if c { a } else { b }
   return v + 1
 }
-print(f(true, 1, 2.5))  // prints 2
+print(f(true, 1, 2.5)) // prints 2
 print(f(false, 1, 2.5)) // prints 3.5
 ```
 
@@ -599,7 +599,7 @@ const k: K = "a"
 print(k + "x") // prints ax
 type N = 1 | 2
 const n: N = 2
-print(n * 3)   // prints 6
+print(n * 3) // prints 6
 ```
 
 ```vl
@@ -841,9 +841,9 @@ size in bytes and `P.f` is field `f`'s offset, both `i32`.
 flat type TValue = { value: i64, tt: i32, pad: i32 }
 flat type Odd = { a: i32, b: i64, c: u8 }
 print(TValue.size) // prints 16
-print(TValue.tt)   // prints 8
-print(Odd.b)       // prints 4
-print(Odd.size)    // prints 13
+print(TValue.tt) // prints 8
+print(Odd.b) // prints 4
+print(Odd.size) // prints 13
 ```
 
 A buffer row is read and written field by field at those offsets. No operation moves a whole flat
@@ -878,7 +878,7 @@ flat type P = { x: i32, y: i32 }
 const p: P = { x: 1, y: 2 }
 function first(v: P): i32 { return v.x }
 print(first(p)) // prints 1
-print(P.y)      // prints 4
+print(P.y) // prints 4
 ```
 
 > Status: two flat types that differ only in field order are merged into one type, so a twin is
@@ -938,26 +938,26 @@ type R = { readonly foo: i32 | string }
 type S = { foo: string }
 function show(r: R) { print(r.foo) }
 const s: S = { foo: "ok" }
-show(s)   // prints ok
+show(s) // prints ok
 ```
 
 ```vl
 // diverges: D2101
 type R = { readonly foo: i32 }
-function f(r: R) { r.foo = 2 }   // refused: `foo` is read-only in R, so this function may not write it
+function f(r: R) { r.foo = 2 } // refused: `foo` is read-only in R, so this function may not write it
 ```
 
 ```vl
 // diverges: D2101
 type R = { foo: i32 }
 function f(r: readonly R) { print(r.foo) }
-f({ foo: 1 })   // prints 1
+f({ foo: 1 }) // prints 1
 ```
 
 ```vl
 // diverges: D2101
 type W = { foo: i32 }
-function g(r: { readonly foo: i32 }) { const w: W = r }   // refused: a read-only `foo` cannot be delivered where `foo` is writable
+function g(r: { readonly foo: i32 }) { const w: W = r } // refused: a read-only `foo` cannot be delivered where `foo` is writable
 ```
 
 > The last example's refusal reads today "it reaches the call to `ks[…]`, a function value this
@@ -996,7 +996,7 @@ print(len("abc")) // prints 3
 ```vl
 type P = { x: i32 }
 function f(p: P | null): i32 { return p?.x ?? 0 }
-print(f(null))     // prints 0
+print(f(null)) // prints 0
 print(f({ x: 3 })) // prints 3
 ```
 
@@ -1034,7 +1034,7 @@ type P = { n: i32 }
 const x = null
 print(x?.n ?? 3) // prints 3
 function g<T>(v: T) { return v?.n ?? 0 }
-print(g(null))   // prints 0
+print(g(null)) // prints 0
 ```
 
 > Why: `?.` exists to absorb `null`, and generic code written for `R | null` must compose when
@@ -1178,7 +1178,7 @@ xs[0].push(2) // refused: `.push()` writes the list, and readonly i32[] is a rea
 ```
 
 ```vl
-const xs: (readonly i32)[] = [1]   // refused: `readonly` describes a list — write `readonly T[]`
+const xs: (readonly i32)[] = [1] // refused: `readonly` describes a list — write `readonly T[]`
 ```
 
 > Status: `readonly` before an alias of a list type is refused (D18512).
@@ -1187,7 +1187,7 @@ const xs: (readonly i32)[] = [1]   // refused: `readonly` describes a list — w
 // diverges: D18512
 type L = i32[]
 function f(xs: readonly L): i32 { return xs[0] }
-print(f([1]))   // prints 1
+print(f([1])) // prints 1
 ```
 
 > Why: Lists alias, so an implicit converting copy would silently cut a callee's writes off from
@@ -1366,7 +1366,7 @@ f(n: 2) // refused: named arguments work only on declared functions, not on a fu
 A function type names every parameter or none of them.
 
 ```vl
-type G = (fn: i32, i64) => i32   // refused: name every parameter of a function type, or none of them
+type G = (fn: i32, i64) => i32 // refused: name every parameter of a function type, or none of them
 ```
 
 > Why: A half-named list reads as though the unnamed slots were a different kind of parameter.
@@ -1378,10 +1378,10 @@ the argument out. A last parameter `...xs: T[]` collects the remaining arguments
 
 ```vl
 function add(a: i32, b: i32 = 10): i32 { return a + b }
-print(add(1))         // prints 11
-print(add(1, b: 2))   // prints 3
+print(add(1)) // prints 11
+print(add(1, b: 2)) // prints 3
 function sum(...xs: i32[]): i32 { return xs.length }
-print(sum(1, 2, 3))   // prints 3
+print(sum(1, 2, 3)) // prints 3
 print(sum(...[4, 5])) // prints 2
 ```
 
@@ -1455,7 +1455,7 @@ print(xs == ys) // refused: `==` compares values, and a list of functions has no
 const f = (x: i32): i32 => x + 1
 const a: ((x: i32) => i32) | null = f
 print(a == null) // prints false
-print(f === f)   // prints true
+print(f === f) // prints true
 ```
 
 > Why: `==` compares values, and a function has none to compare: equality of behaviour is
@@ -1470,8 +1470,8 @@ arguments, and a body that is invalid at those arguments is refused at that call
 
 ```vl
 function id<T>(x: T): T { return x }
-print(id(3))      // prints 3
-print(id("s"))    // prints s
+print(id(3)) // prints 3
+print(id("s")) // prints s
 print(id<f64>(3)) // prints 3
 ```
 
@@ -1563,7 +1563,7 @@ inside that callee.
 function a<T>(x: T): T { return x }
 function pass<F>(f: F): F { return f }
 const p = pass(a)
-print(p(3))   // prints 3
+print(p(3)) // prints 3
 print(p("s")) // prints s
 ```
 
@@ -1575,7 +1575,7 @@ print(p("s")) // prints s
 function a<T>(x: T): T { return x }
 function wrap<F>(f: F) { return () => f }
 const w = wrap(a)
-print(w()(3))   // prints 3
+print(w()(3)) // prints 3
 print(w()("s")) // prints s
 // diverges: D16934
 ```
@@ -1598,16 +1598,16 @@ parameters take the default the hole would take at check (`i32` when unconstrain
 
 ```vl
 function inc(a) { return a + 1 }
-print(inc(2))   // prints 3
+print(inc(2)) // prints 3
 print(inc(2.5)) // prints 3.5
 const r = { f: inc }
-print(r.f(4))   // prints 5
+print(r.f(4)) // prints 5
 ```
 
 ```vl
 function tag(a) { return a + "!" }
 const fs = { t: tag } // stored, never called: tag gets no instance; its body does not check at the i32 default (D16927), and the program still builds
-print("built")        // prints built
+print("built") // prints built
 ```
 
 ```vl
@@ -1833,7 +1833,7 @@ print(b) // prints 3
 ```
 
 ```vl
-type Point   // refused: A type alias requires a body
+type Point // refused: A type alias requires a body
 ```
 
 > Why: An alias is another name for its type, so the two are interchangeable everywhere, and a
@@ -1850,7 +1850,7 @@ not a meaning, such as an id and a count, at no run-time cost. A literal is admi
 type Meters = new f64
 const m: Meters = 1.0
 const n: Meters = 2.0
-print(m + n)          // prints 3
+print(m + n) // prints 3
 print((m as f64) / 2) // prints 0.5
 ```
 

@@ -175,7 +175,7 @@ function store(id: i32, v: Obj | null) {
 
 store(3, { a: 1, b: 2 })
 print(lookup(3)?.a ?? 0) // prints 1
-store(3, null)           // delete: the slot stays
+store(3, null) // delete: the slot stays
 print(lookup(3) == null) // prints true
 ```
 

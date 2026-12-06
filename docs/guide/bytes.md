@@ -47,9 +47,9 @@ destination's width.
 import { i16le, i32le, u16le } from "std:bytes"
 
 const b: u8[] = [0xFF, 0xFF, 0xFF, 0xFF]
-print(b.u16le(0))                       // 65535
-print(b.i16le(0))                       // -1
-print(b.i32le(0))                       // -1          — the same four bytes
+print(b.u16le(0)) // 65535
+print(b.i16le(0)) // -1
+print(b.i32le(0)) // -1          — the same four bytes
 print((b.i32le(0) as i64) & 0xffffffff) // 4294967295  — as a NUMBER
 ```
 
@@ -61,7 +61,7 @@ FIRST, then mask.** The order matters and getting it wrong is silent:
 import { i32le } from "std:bytes"
 
 const b: u8[] = [0xFF, 0xFF, 0xFF, 0xFF]
-print(b.i32le(0) & 0xffffffff)          // -1          — the mask did NOTHING
+print(b.i32le(0) & 0xffffffff) // -1          — the mask did NOTHING
 print((b.i32le(0) as i64) & 0xffffffff) // 4294967295  — the widen is what works
 ```
 
@@ -112,7 +112,7 @@ zero-extended, so the unsigned byte needs no function, and the signed one is a s
 
 ```vl
 const b: u8[] = [0xFF, 0x80, 0x7F]
-print(b[0])               // 255
+print(b[0]) // 255
 print((b[0] << 24) >> 24) // -1
 print((b[1] << 24) >> 24) // -128
 ```

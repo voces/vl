@@ -70,7 +70,7 @@ the first use and the constructor that holds both; an annotation inference alrea
 
 ```vl
 const m = Map()
-m["a"] = 1   // fixes {[string]: i32}
+m["a"] = 1 // fixes {[string]: i32}
 m["b"] = "x" // refused: …inferred as i32 from its first use, at 2:1;
 // to hold both, write `Map<string, i32 | string>()`
 ```
@@ -117,10 +117,10 @@ before as two comparisons and is now refused with a hint; parenthesise a compari
 try binds the elements directly; it needs no bound and cannot run off the end:
 
 ```vl sketch
-for x in xs { … }        // each element, in order
-for x, i in xs { … }     // element FIRST, then its index (0, 1, 2, …)
-for k in m { … }         // a map's keys, in insertion order
-for k, v in m { … }      // a map's key, then the value at it
+for x in xs { … } // each element, in order
+for x, i in xs { … } // element FIRST, then its index (0, 1, 2, …)
+for k in m { … } // a map's keys, in insertion order
+for k, v in m { … } // a map's key, then the value at it
 ```
 
 The two-variable *list* form binds the **value first and the index second** — `for x, i in
@@ -137,8 +137,8 @@ When you genuinely need a numeric range rather than a collection's elements, the
 forms, and the keyword says which interval:
 
 ```vl sketch
-for i in 0 until n { … }   // half-open [0, n): binds 0 … n-1, exactly n trips — the INDEX range
-for i in a to b { … }      // inclusive [a, b]: binds a … b — a closed span you named on purpose
+for i in 0 until n { … } // half-open [0, n): binds 0 … n-1, exactly n trips — the INDEX range
+for i in a to b { … } // inclusive [a, b]: binds a … b — a closed span you named on purpose
 ```
 
 `until` stops **before** its bound; `to` **includes** it. So `for i in 0 until xs.length`
@@ -165,7 +165,7 @@ the value it produces is an `i32` in that range:
 function demo(v: i32): i32 | null {
   const bytes: u8[] = []
   bytes.push(v as! u8) // a trap, `as! u8 at L:C: not exact`, if v is not a byte
-  const b = v as? u8   // `i32 | null` — null when v is not a byte
+  const b = v as? u8 // `i32 | null` — null when v is not a byte
   return b
 }
 function byteOf(v: i32): i32 | null { return v as u8 } // bare `as` propagates the null
@@ -188,7 +188,7 @@ type Circle = { r: i32 }
 type Shape = Circle | { s: i32 }
 function total(xs: readonly Shape[]): i32 { return xs.length } // never writes its argument
 const circles: Circle[] = [{ r: 7 }]
-print(total(circles))                                          // covariant: a Circle[] passes
+print(total(circles)) // covariant: a Circle[] passes
 ```
 
 Two rules, and they are the whole feature:
@@ -222,9 +222,9 @@ the wide type from the start:
 
 ```vl
 const counts: i32[] = [1, 2]
-const scaled: f64[] = counts.map((x) => x as f64)              // an explicit copy
+const scaled: f64[] = counts.map((x) => x as f64) // an explicit copy
 const maybe: (i32 | null)[] = counts.map((x): i32 | null => x) // the same, for a union
-const wide: f64[] = [1, 2]                                     // or build it wide
+const wide: f64[] = [1, 2] // or build it wide
 ```
 
 **Only a `readonly` list is covariant** (owner ruling 2026-09-23). A mutable wider list is
@@ -237,7 +237,7 @@ type C = { n: i32 }
 function count(xs: readonly (C | null)[]): i32 { return xs.length } // only reads: a view
 const cs: C[] = [{ n: 1 }]
 print(count(cs))
-const grown: (C | null)[] = cs.map((x): C | null => x)              // will be written: a copy
+const grown: (C | null)[] = cs.map((x): C | null => x) // will be written: a copy
 grown.push(null)
 ```
 

@@ -54,8 +54,8 @@ expression. Today the parser commits to an OBJECT LITERAL on `{`, so the block
 form is rejected:
 
 ```vl sketch
-const foo = { 1 }   // expected a field name but found `1`
-print(foo)          // want: 1
+const foo = { 1 } // expected a field name but found `1`
+print(foo) // want: 1
 ```
 
 Needs `{ … }` disambiguation in the parser (object literal vs block

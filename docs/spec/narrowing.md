@@ -72,7 +72,7 @@ type B = { x: 1 | 2 }
 const keep: B[] = []
 function stash(a: A) {
   if a is B { keep.push(a) }
-}  // refused: 'a' is narrowed by `is` only for reading its fields; it is still declared A and a later write may widen it, so it cannot be delivered as B
+} // refused: 'a' is narrowed by `is` only for reading its fields; it is still declared A and a later write may widen it, so it cannot be delivered as B
 ```
 
 ```vl
@@ -271,7 +271,7 @@ function pick<T>(x: T, y: T | null): T {
   return x
 }
 print(pick(1, null)) // prints 1
-print(pick(1, 5))    // prints 5
+print(pick(1, 5)) // prints 5
 ```
 
 ## <a id="n3"></a>N3. Where a fact holds

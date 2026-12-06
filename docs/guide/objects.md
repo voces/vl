@@ -10,7 +10,7 @@ type Point = { x: i32, y: i32 }
 const p: Point = { x: 1, y: 2 }
 const q = { x: 3, y: 4 } // an anonymous shape, inferred
 const x = 5
-const s = { x, y: 0 }    // `x` is shorthand for `x: x`
+const s = { x, y: 0 } // `x` is shorthand for `x: x`
 ```
 
 A field whose declared type admits `null` may be left out of a literal; it holds `null`:
@@ -31,7 +31,7 @@ type Cfg = { verbose: boolean | null, out: string | null }
 function run(c: Cfg) {}
 function withDefaults(f: () => Cfg) {}
 const loaded: Cfg | null = null
-const c: Cfg = {}        // both fields null
+const c: Cfg = {} // both fields null
 run({})
 function defaults(): Cfg { return {} }
 const cfg = loaded ?? {} // `loaded: Cfg | null`

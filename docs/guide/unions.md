@@ -16,7 +16,7 @@ function describe(x: i32 | string): string {
   if x is i32 { return "number \{x + 1}" }
   return "text of length \{x.length}"
 }
-print(describe(41))   // prints number 42
+print(describe(41)) // prints number 42
 print(describe("hi")) // prints text of length 2
 ```
 
@@ -29,8 +29,8 @@ function f(x: i32 | string | null): string {
   return "\{x * 2}"
 }
 print(f(null)) // prints none
-print(f("s"))  // prints s
-print(f(4))    // prints 8
+print(f("s")) // prints s
+print(f(4)) // prints 8
 ```
 
 ## A union is a set
@@ -76,7 +76,7 @@ function eval(e: Num | Add): i32 {
     Add => e.l + e.r
   }
 }
-print(eval({ n: 4 }))       // prints 4
+print(eval({ n: 4 })) // prints 4
 print(eval({ l: 1, r: 2 })) // prints 3
 ```
 
@@ -113,7 +113,7 @@ function f(s: A | B): string {
   if s is A { return "A" }
   return "B"
 }
-print(f({ v: 3 }))    // prints A
+print(f({ v: 3 })) // prints A
 print(f({ v: true })) // prints B
 
 type Wide = { v: i32 | string }
