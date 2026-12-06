@@ -1,8 +1,9 @@
 # `extern function` — calling the host
 
-An `extern function` declares a function the **host** provides: whoever instantiates the
-compiled module (a browser page, a Deno or Node script, the native `vl` runner) must supply it,
-or the module fails to load naming what is missing. The declaration has no body.
+An `extern function` declares a function the **host** provides. The host is whatever loads
+the compiled module: a browser page, a Deno or Node script, or the `vl` runner. The
+declaration has no body. If the host does not supply the function, the module fails to load
+and the error names what is missing.
 
 ```vl
 extern function nowMillis(): i64
@@ -12,82 +13,122 @@ drawRect(0, 0, 10, 10)
 print(nowMillis() > 0)
 ```
 
-It may sit in any module and needs no flag or manifest file: the compiler collects every
-declaration into the wasm import section, under the module name `extern`, and that section is
-the manifest. Declaring one name in two modules is one import, provided the two signatures
-agree. `export extern function …` lets one module own the host boundary while the rest import
-the names like any other binding.
+You need no flag and no manifest file. An extern may sit in any module. The compiler puts
+every extern into the wasm import section, under the import module name `extern`. If two
+modules declare the same name, that is one import, and the two signatures must agree.
 
-For the clock itself, use `std:time`: `import { nowMillis, monotonicNanos } from "std:time"`.
-Its `nowMillis` is this same extern, so the declaration above and the import are one import,
-but importing anything from `std:time` declares both clocks, so an embedder that runs it
-supplies `monotonicNanos` too. `vl`'s hosts provide both.
+To keep the host boundary in one place, declare the externs in one module with `export
+extern function` and import them like any other function:
+
+```vl
+// file: host.vl
+export extern function log(code: i32): void
+// file: main.vl
+import { log } from "./host"
+
+log(1)
+```
+
+`vl run` provides three externs: `nowMillis`, `monotonicNanos` and `entropyU64`. Do not
+declare them yourself; import the std module that wraps them:
+
+```vl
+import { monotonicNanos, nowMillis } from "std:time"
+
+print(nowMillis() > 0) // prints true
+```
+
+Importing anything from `std:time` declares both clocks, so a JS host that runs the module
+must supply both. `std:random` declares `entropyU64`.
 
 ## Types that cross
 
-Parameters and results are `i32`, `i64`, `f32`, `f64` or `boolean` (a `boolean` is an `i32`
-holding 0 or 1 at the boundary). A string, list or struct does not cross, because a browser host
-can neither read nor build one; pass bytes as a `Buf`'s `base` and `length` and read them
+Parameters and results may be `i32`, `i64`, `f32`, `f64` or `boolean`. A `boolean` crosses as
+an `i32` holding 0 or 1. A string, list or record does not cross, because a host cannot read
+or build one:
+
+```vl
+extern function show(s: string): void // refused: cannot cross a host boundary
+```
+
+To pass bytes, pass a `Buf`'s `base` and `length` as two `i32`s. The host reads the bytes
 through the module's exported `memory`.
 
-## The return type is required — write `: void` for "nothing"
+## The return type is required
 
-An extern **always states its result**. A function that returns nothing is declared `: void`,
-which compiles to an import with an empty result list:
+An extern has no body, so the compiler cannot infer its result. Always write it. A function
+that returns nothing is `: void`:
+
+```vl
+extern function log(code: i32) // refused: has no return type
+```
+
+A call to a `: void` extern is a statement. You can call it anywhere a statement goes,
+including as a function's last statement or as an arrow function's body:
 
 ```vl
 extern function log(code: i32): void
 
-log(1) // a statement
-function report(x: i32) {
-  log(x) // also fine as a function's last statement
+export function report(x: i32) { log(x) }
+export const each = (x: i32) => log(x)
+```
+
+Its result is not a value, so you cannot bind it, print it, compare it or return it from a
+function that returns `i32`:
+
+```vl
+extern function log(code: i32): void
+
+const x = log(1) // refused: returns no value (`void`), so it cannot initialize `x`
+```
+
+A parameter cannot be `void`. The full rule is [T1.4](../spec/types.md#t1-4).
+
+An extern may also return `never`, for a host function that does not come back, such as one
+that exits the process. A call to it ends its path, like `panic` from `std:panic`
+([T1.5](../spec/types.md#t1-5)):
+
+```vl
+extern function exit(code: i32): never
+
+export function half(x: i32 | null): i32 {
+  if x == null { exit(2) }
+  return x / 2
 }
-const each = (x: i32) => log(x)
 ```
-
-Leaving the return type off is an error, because an extern has no body for the compiler to
-infer a result from:
-
-```text
-extern `log` has no return type — an extern has no body to infer one from; write `: void`
-for an extern that returns nothing
-```
-
-A `: void` extern's call is a statement. Using it where a value is needed is refused the same
-way a `void` function's result is — `const x = log(1)`, `print(log(1))`, `return log(1)` from a
-function declared to return `i32`, `log(1) == log(2)`, or passing it to a generic `id(log(1))`. `void` is a return type only; a parameter cannot be `void`.
 
 ## Providing the imports from JavaScript
 
+A compiled module has two import namespaces. `extern` holds your externs. `imports` holds the
+`__print_*__` functions that `print` calls; the module declares only the ones it uses.
+`WebAssembly.Module.imports(module)` lists them all, and `vl build --dts app.d.ts` writes a
+TypeScript declaration of every import and export.
+
 ```js
 const { instance } = await WebAssembly.instantiate(bytes, {
-  imports: { /* the print sinks the module declares */ },
+  imports: { /* the __print_*__ functions the module declares */ },
   extern: {
-    nowMillis: () => BigInt(Date.now()), // an i64 result is a BigInt
-    // A program importing `std:random` declares this one: 64 bits of OS entropy.
-    entropyU64: () => crypto.getRandomValues(new BigInt64Array(1))[0],
-    // And `std:time` declares this one beside `nowMillis`.
-    monotonicNanos: () => BigInt(Math.round(performance.now() * 1e6)),
+    nowMillis: () => BigInt(Date.now()), // an i64 is a BigInt in JS
+    monotonicNanos: () => BigInt(Math.round(performance.now() * 1e6)), // std:time
+    entropyU64: () => crypto.getRandomValues(new BigInt64Array(1))[0], // std:random
     drawRect: (x, y, w, h) => ctx.fillRect(x, y, w, h),
-    log: (code) => console.log(code), // `: void`, so its return value is ignored
+    log: (code) => console.log(code), // `: void`, so the return value is ignored
   },
 });
 ```
 
-A VL module's `export function f(a: i32): void` is a wasm function with no result, so a unit
-built separately can take it as the provider of its `extern function f(a: i32): void` —
-through `wasm-merge`, or by handing one instance's exports to the other's `extern` imports.
+**Wire up the print functions to see why a module trapped.** A failed runtime check, such as
+a failed `as!` cast, writes its reason through the same `__print_*__` functions and then
+traps. If your host stubs them out, you see only the engine's `RuntimeError: unreachable`.
 
-**Wire the print sinks to see why a module trapped.** A failed check that aborts — a failed
-`as!` such as `as! i32 at lib.vl:1:58: not exact`, or a read of a global before its
-initialiser ran — writes its reason through the same `imports.__print_*` functions `print`
-uses, and then traps. An embedding whose sinks are stubs, or that drops their output, sees only
-the engine's `RuntimeError: unreachable`; route them to a log to keep the reason.
+A VL module's `export function f(a: i32): void` is a wasm function with no result. So a unit
+built separately can use it to satisfy its own `extern function f(a: i32): void`, either by
+passing one instance's exports as the other's `extern` imports, or with `wasm-merge` (below).
 
 ## `extern let` and `extern const` — globals the host owns
 
-A module can also import a wasm **global**: `extern let` for a mutable one, `extern const` for an
-immutable one. It has a type and no initializer — whoever provides it sets its value.
+A module can also import a wasm **global**: `extern let` for a mutable one, `extern const` for
+an immutable one. It has a type and no initializer; whoever provides it sets its value.
 
 ```vl
 extern let rax: i64 // read and written by this module and by its owner
@@ -98,41 +139,39 @@ step()
 print(rax)
 ```
 
-Every read is a `global.get` and every write a `global.set` on the import itself, so a value the
-host or another unit writes between two reads is what the second read sees — in a function, at
-top level, or inside a closure. The types are the ones that cross for an `extern function`:
-`i32`, `i64`, `f32`, `f64` and `boolean`. Globals live in the same `extern` namespace as extern
-functions, so one name cannot be both. Declaring one global in two modules is one import, and the
-two declarations must agree on the type and on `let` versus `const`.
+Every read and write goes straight to the imported global. If the host or another unit
+changes it between two reads, the second read sees the new value. The types that cross are
+the same as for an `extern function`. Functions and globals share the `extern` namespace, so
+one name cannot be both. If two modules declare the same global, they must agree on the type
+and on `let` versus `const`.
 
 From JavaScript, pass a `WebAssembly.Global` (an `i64` one holds a `BigInt`):
 
 ```js
 const rax = new WebAssembly.Global({ value: "i64", mutable: true }, 0n);
 const width = new WebAssembly.Global({ value: "i32", mutable: false }, 8);
-await WebAssembly.instantiate(bytes, { imports: { /* print sinks */ }, extern: { rax, width } });
+await WebAssembly.instantiate(bytes, { imports: { /* print functions */ }, extern: { rax, width } });
 console.log(rax.value); // what the program last wrote
 ```
 
-`vl run` gives an extern global the value you pass with `--extern NAME=VALUE`, once per global:
-an integer for `i32` and `i64` (decimal, or hex with `0x`), `true`, `false`, `1` or `0` for
-`boolean`, and a number for `f32` and `f64` (one too large for the type is refused; `inf`,
-`-inf`, `nan` and `-0.0` are taken as written). Without one it refuses the program, even when
-nothing reads the global. `vl test` and `vl run --batch` take the same flag for every module
-they run:
+With `vl run`, give each extern global a value with `--extern NAME=VALUE`:
 
 ```sh
-vl run test.vl --extern CTXB=0 --extern scale=2.5
+vl run step.vl --extern rax=5 --extern width=3
 vl test tools/ --extern CTXB=0
 ```
 
-To run against a real value another unit owns, build it with `vl build` and run it from a host,
-or link it to the unit that exports the global.
+The value is an integer for `i32` and `i64` (decimal, or hex with `0x`); `true`, `false`, `1`
+or `0` for `boolean`; and a number for `f32` and `f64` (`inf`, `-inf`, `nan` and `-0.0` work,
+a value too large for the type is refused). Every extern global needs a value, even one
+nothing reads, and every `NAME` must be one the program declares. `vl test` and `vl run
+--batch` take the same flag.
 
 ## `export let` — a global another unit imports
 
-In the module you build (the entry module), `export let` and `export const` of one of those
-scalar types become wasm global exports, the way `export function` becomes a function export:
+In the module you build (the entry module), an `export let` or `export const` of one of those
+scalar types becomes a wasm global export, the way an `export function` becomes a function
+export ([M2.5](../spec/modules.md#m2-5)):
 
 ```vl
 export let rax: i64 = 0 // a mutable global
@@ -141,49 +180,52 @@ export const width = 8 // an immutable global
 export function incr(): void { rax = rax + 1 }
 ```
 
-A separately built unit declaring `extern let rax: i64`, `extern const width: i32` and
-`extern function incr(): void` links to these — by handing one instance's exports to the other's
-`extern` imports, or through `wasm-merge` — and both units then read and write one global.
+A unit built separately that declares `extern let rax: i64`, `extern const width: i32` and
+`extern function incr(): void` links to these, and both units then share one global.
 
-With `wasm-merge`, whatever satisfies an `extern` import must be the input named `extern`. For
-two units, name the exporting one `extern`. For more, generate a small facade module that
-imports each name from the unit that defines it and re-exports it, and merge it as `extern`:
+Watch the mutability:
+
+* An `export const` with a constant initializer (`export const width = 8`) is exported
+  immutable. Import it with `extern const`; `extern let` fails to link.
+* An `export const` whose initializer is computed (`export const seed = hash(1)`) is exported
+  **mutable**, because the module writes it when it starts. Import it with `extern let`;
+  `extern const` fails with a `LinkError`.
+
+An `export let` of any other type (a string, a list, a record) is not exported to the host. An
+`export let` in an imported module, not the entry module, stays an ordinary VL export. A
+binding named `memory` is not exported when the module uses linear memory, because the memory
+takes that name.
+
+### Linking units with `wasm-merge`
+
+`wasm-merge` resolves `extern` imports against the input named `extern`. For two units, name
+the exporting one `extern`. For more, write a small facade module that imports each name from
+the unit that defines it and re-exports it, then merge the facade as `extern`:
 
 ```sh
+# facade.wat: one import/export pair per extern name
+# (module
+#   (import "ua" "rax" (global $rax (mut i64)))  (export "rax" (global $rax))
+#   (import "ua" "incr" (func $incr))            (export "incr" (func $incr)))
+wasm-as facade.wat -o facade.wasm
 wasm-merge facade.wasm extern ua.wasm ua ub.wasm ub -o linked.wasm --rename-export-conflicts \
   --enable-gc --enable-reference-types --enable-bulk-memory --enable-tail-call
 ```
 
-After the merge every call is direct and every global access reads or writes the defining unit's
-global; no `extern` import is left. The facade's exact shape is in
-`docs/internals/cli-design.md`, "the facade recipe".
-
-An `export const` with a constant initializer (`export const width = 8`) is published immutable,
-so the importer must declare it `extern const`; an `extern let` of it fails to link. An `export
-const` whose initializer is not constant (`export const seed = hash(1)`) is published MUTABLE:
-its value is written by the module's start function, and wasm cannot initialise an immutable
-global that way. Import that one with `extern let` — an `extern const` of it fails with a
-`LinkError`. A binding named `memory` is not published in a module that uses linear memory,
-because the memory export takes that name.
-
-An `export let` in a
-module you import rather than build stays an ordinary VL export, and one of any other type (a
-string, a list, a struct) is not published to the host at all.
-
-The design and its rationale: `docs/internals/extern-design.md` (§3 for globals crossing the
-wasm boundary).
+After the merge every call is direct and every global access uses the defining unit's global.
+No `extern` import is left.
 
 ## Exported records and `--stable-layout`
 
 An entry-module `export function` may take or return a record, a list or a union. A JS host
-receives each as an opaque object: it can keep it, compare it with `===` and hand it back, but it
-cannot read its fields. So `-O` and `-O3` keep the memory layout and the identity of every record
-type an export's or import's signature names directly (`export function origin(): V3`, or `P |
-null`), and may store a record nested inside one (a field of an exported record, an element of
-an exported list, a union member's payload) inline in its parent, which changes its parent's
-layout. An exported list of such records may likewise hold its elements' fields side by side.
+gets each one as an opaque object: it can keep it, compare it with `===` and pass it back, but
+it cannot read its fields.
 
-A unit that another wasm module links against and reads field by field needs every reachable
-layout to stay as declared. Build it with `vl build -O --stable-layout` (or `-O3`): then no
-record any export or import can reach, through fields, list elements and union boxes, changes its
-layout. The flag needs `-O` or `-O3`, and a build without either changes no layout anyway.
+`-O` and `-O3` keep the memory layout of every record type an export's or import's signature
+names directly. A record nested inside one (a field, a list element, a union member) may be
+stored inline in its parent, which changes the parent's layout.
+
+If another wasm module links against your unit and reads records field by field, build with
+`vl build -O --stable-layout` (or `-O3 --stable-layout`). Then no record any export or import
+can reach changes its layout. The flag only matters with `-O` or `-O3`; without them no layout
+changes.
