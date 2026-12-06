@@ -66,6 +66,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 VL="${VL:-scripts/vl-host/target/release/vl}"
+# A host older than this tree's host sources fails the ladder or the provenance step on a missing
+# import, which would read as the seed's fault (scripts/lib/host-stamp.sh).
+. scripts/lib/host-stamp.sh
+if stamps=$(host_stamp_mismatch "$VL" .); then
+  echo "refresh-compiler: stale host: $VL was built from host sources ${stamps% *}, this tree's are ${stamps#* }; run scripts/fetch-host.sh" >&2
+  exit 1
+fi
 # The self-compile's collector is a CHOICE, not the default's accident: copying from a 2 GiB
 # first heap, owned by scripts/self-compile-gc.sh (docs/internals/profiling-the-compiler.md).
 . scripts/self-compile-gc.sh

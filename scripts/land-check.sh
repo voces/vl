@@ -87,9 +87,18 @@ if printf '%s\n' "$out" | grep -q "Found 0 errors"; then
       echo "LAND-NO: the merged tree's compiler does not build:"; tail -5 "$d/build.log" | sed 's/^/  /'
       exit 1
     fi
-    if ! (cd "$t" && VL_STD="$t/std" timeout 900 scripts/vl-host/target/release/vl run \
+    rc=0
+    (cd "$t" && VL_STD="$t/std" timeout 900 scripts/vl-host/target/release/vl run \
         scripts/silent-sweep/distilled/regress.vl --compiler build/vl-compiler.wasm -- \
-        build/vl-compiler.wasm > "$d/distilled.log" 2>&1); then
+        build/vl-compiler.wasm > "$d/distilled.log" 2>&1) || rc=$?
+    # A run that printed no summary table (a timeout, a host crash) graded nothing: the
+    # instrument failed, which says nothing of the PR.
+    if [ "$rc" != 0 ] && ! grep -q 'runs -> NOT-RUNS' "$d/distilled.log"; then
+      echo "LAND-NO: INSTRUMENT failure, not a verdict on #$pr: the distilled run printed no verdict (rc $rc$([ "$rc" = 124 ] && echo ', timed out after 900 s'))"
+      excerpt 'Error|panicked|error' "$d/distilled.log"
+      exit 1
+    fi
+    if [ "$rc" != 0 ]; then
       echo "LAND-NO: the merged tree's compiler loses a distilled run:"
       excerpt 'REGRESSION|HOLDOUT|->' "$d/distilled.log"
       exit 1
