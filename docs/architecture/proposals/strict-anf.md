@@ -8,8 +8,8 @@ operand as a variable, an immediate or a temp, but stages earlier operands per c
 lowering keep rules that restate the orders this staging produces.
 
 **Invariant.** Every operand a reader reads is an immediate, a temp defined once by its own `let`
-or a valued statement's out (`compiler/ir.vl:irOutVarOf`), or a variable that no statement between
-the reader's first operand and the reader writes; the temps' definitions are in operand order.
+or a valued statement's out (`compiler/ir.vl:irOutVarOf`), or a variable that no statement of a
+later operand of the same reader writes; the temps' definitions are in operand order.
 
 ## Prevents by construction
 
