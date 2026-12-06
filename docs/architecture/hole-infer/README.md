@@ -26,7 +26,9 @@ of its holes.
    with a written bound of its own is judged against it at the declaration ([types.md
    §T9.7](../../spec/types.md#t9-7)). Bounds keep body order, which is the order
    the solver replays them in. A derived hole (a field, element, return or operand read off another
-   hole) records its derivation, so a later pin can re-base it on the hole it came from.
+   hole, or the width a literal takes beside one) records its derivation, so a later pin can
+   re-base it on the hole it came from, and the template's column holds it where the type depends
+   on the hole.
 3. **Return inference.** An un-annotated return is inferred from the body's returns once the body is
    checked. A recursion group has no callee to check first, so its members settle by a fixpoint:
    each member settles, tentative answers a cycle break left are reset, and the group settles
