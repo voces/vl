@@ -447,6 +447,8 @@ export let dcArity: i32[] = []
 let dcAtIx: i32[] = []
 let dcFrom: i32[] = []
 export let unitArity: {[i32]: i32} = Map()
+// Each walked unit's parameter types in wasm order, then its result type (`sigMismatchRows`).
+let unitSigTy: {[i32]: i32[]} = Map()
 export let dvDecl: i32[] = []
 // Each devirtualized call's binding place, its one callee slot and its source call node: `lost`
 // reads what reaches the binding against that callee.
@@ -591,6 +593,7 @@ export function irFnrepReset() {
   fnrepParamsClear()
   fnrepLocalsClear()
   unitArity = Map()
+  unitSigTy = Map()
   dvDecl = []
   dvPlace = []
   dvCallee = []
@@ -2492,6 +2495,10 @@ export function irFnrepUnit(fnPos: i32, f: IrFn, declVar: {[i32]: i32}) {
     i = i + 1
   }
   unitArity[fnPos] = ps.length
+  const st: i32[] = []
+  for pv in ps { st.push(f.irVars[pv].vTy) }
+  st.push(f.irRetTy)
+  unitSigTy[fnPos] = st
   unitParams = ps
   let k = 0
   while k < ps.length {
@@ -5436,4 +5443,56 @@ export function fieldPlaceKeys(): i32[] {
     }
   }
   return out
+}
+
+// Under the shadow: each value call through a decided class and each member whose unit at the
+// call's signature has another sealed signature, with the class's kind and outcome.
+export function sigMismatchRows(): string[] {
+  const rows: string[] = []
+  const crOf: {[i32]: i32[]} = Map()
+  let c = 0
+  while c < crPlace.length {
+    const r = find(crPlace[c])
+    const cs = crOf[r] ?? []
+    cs.push(c)
+    crOf[r] = cs
+    c = c + 1
+  }
+  let v = 0
+  while v < vcPlace.length {
+    const r = find(vcPlace[v])
+    const i = decRoot[r] ?? -1
+    const sg = vcSig[v]
+    if i >= 0 && sg >= 0 && sg < sigTys.length {
+      const want = sigTys[sg]
+      for c2 in crOf[r] ?? [] {
+        const u = creationUnitAt(c2, sg)
+        const have = if u >= 0 { unitSigTy[u] ?? [] } else { [] }
+        if have.length < want.length { continue }
+        let off = false
+        const sh = have.length - want.length
+        let k = 0
+        while k < want.length {
+          if !tySameSealed(widenLitTy(have[sh + k]), want[k]) { off = true }
+          k = k + 1
+        }
+        if off {
+          rows.push(
+            "fnrep sig-mismatch kind="
+              + decKind[i]
+              + " why="
+              + (decWhy[r] ?? "flipped")
+              + " member="
+              + declName(crDecl[c2])
+              + " call="
+              + i32ToStr(vcAt[v])
+              + " builtin="
+              + (if builtinCallOf(vcAt[v]) { "1" } else { "0" }),
+          )
+        }
+      }
+    }
+    v = v + 1
+  }
+  return rows
 }
