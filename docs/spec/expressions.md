@@ -424,9 +424,6 @@ print(1 << 64) // refused: shift count 64 is out of range for an i64 operand (0 
 > with no destination a count of 32 to 63 can mean only a 64-bit shift: Go's exact constants,
 > bounded at 64 bits.
 
-> Status: a literal tree at an `i32` destination is folded exactly and only its value is
-> checked, so `const a: i32 = 0 << 40` is accepted (D18616).
-
 ## <a id="e7"></a>E7. Assignment
 
 <a id="e7-1"></a>**E7.1** `x = e` stores `e` and is itself an expression whose value is `e`. It is
