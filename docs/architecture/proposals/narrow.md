@@ -75,9 +75,9 @@ side only today, becomes the hop rule every atom applies on both sides.
 the row overlay. The target moves a name's narrowed type into the row, so the store is one. Stores
 keyed by spelling are deleted for `placeOf`: the `.length` store
 (`compiler/check_narrow_ends.vl:neEnter`, `compiler/check_narrow_ends.vl:neKill`,
-`compiler/check_narrow_ends.vl:neAssigned`, and the push producer
-`compiler/check_narrow_ends.vl:nePushSeen`, `compiler/check_narrow_ends.vl:nePushStmt`, whose facts
-become write-producer rows of the one store), whose facts become rows retired by
+`compiler/check_narrow_ends.vl:neAssigned`) and the push producer
+(`compiler/check_narrow_ends.vl:nePushSeen`, `compiler/check_narrow_ends.vl:nePushStmt`), whose
+facts become rows of the one store retired by
 `compiler/check_narrow_flow.vl:callMayWrite` like any fact, a `pop()` being a write; and the
 pre-subtraction bank below.
 

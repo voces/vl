@@ -386,7 +386,10 @@ function h(k: i32[], v: i32): i32 {
 
 > Why: A pop on a list just tested non-empty, or just pushed to, cannot return `null`, so typing it
 > `T | null` would force a check that can never fail, or an `x!` that asserts nothing. A push is a
-> write that establishes the fact, as [N4.1](#n4-1) lets a write establish the type it stores. Only the
+> write that establishes the fact, as [N4.1](#n4-1) lets a write establish the type it stores;
+> owner ruling A on SP-008 ended the fact at a push though a push "cannot make the list empty", and
+> on that reason a push establishes it (coordinator ruling 2026-12-06, relaxing ruling A's push
+> clause; the owner may overrule). Only the
 > first pop is proven, since it may empty the list; facts are not counted, so two pushes still prove
 > one pop. The fact is consumed by a pop rather than joined, so it does not meet at joins as
 > [N4.2](#n4-2)'s types do.
