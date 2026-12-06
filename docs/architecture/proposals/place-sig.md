@@ -9,10 +9,12 @@ Its moves still join both places into one class, so a set can hold what only flo
 **Invariant.** Every function-holding place, a place being per instance (per call signature for a
 hole or generic parameter, never per template), has one member set, `setOf`, decided at check once
 every move in the module is recorded: the members that flow into it along moves, never what only
-flows out of it. A container's slots, a cell's pointee and every alias of one container share one
-set, since a write through any alias is a write into each.
+flows out of it. A container's storage slots (element, field, map value) and every alias of one
+container share one set, since a write through any alias is a write into each.
 
 ## Prevents by construction
+
+A judge refusing, or a call typed by, a member that never reaches the read.
 
 A held function's result type, write effect or freshness known at one holder kind and unknown at
 another. A call's result type is part of the program's static meaning, so the set is decided at
@@ -50,14 +52,20 @@ producer, because a type-fitting set beside it for effects would be a second pro
   signature (`builtinSigOf`), and an argument or result that is not its element is opaque; a
   `map` or `filter` callback takes one element. A spread delivers its
   argument's elements; a rest argument reaches the walk packed as a list literal. No reader falls back to a type-fitting set.
-- **Orientation** (one-level flow, after Das 2000, "Unification-based pointer analysis with
-  directional assignments"): a move between two top-level places (initialiser, assignment,
-  argument, return, capture) is an edge from the source to the destination, and `setOf(p)` is
-  every member whose place reaches `p` along edges. One level down the classes stay unified: a
-  move of a container unifies the two containers' slots and pointees (`compiler/place_class.vl:pcJoin`),
-  because the destination aliases the source's slots, and a write through either reaches both. So
-  a binding copied from another reads the source's members, and the source never reads the copy's
-  later writes; two names of one list read every element written through either.
+- **Orientation** (inclusion-based for values, unified for storage): every move (initialiser,
+  assignment, argument, return, field, element and map-value store, `for` binding, a valued `if`,
+  `match`, `??` or `||` arm, a block or loop value, a default, a spread, a built-in's copied
+  element) is an edge from its source to its destination, and `setOf(p)` is every member whose
+  place reaches `p` along edges. A move of a container unifies the two containers' storage slots
+  (`compiler/place_class.vl:pcJoin`), because the destination aliases the source: a write through
+  either reaches both. A copy that makes a new container (a spread, `slice`, `map`, `filter`, a
+  literal) moves its elements into the new container's slot as edges and unifies nothing. A
+  function class's call ports are values, not storage: an argument port is an edge from the
+  destination's port to the source's, a result port an edge from the source's to the
+  destination's, and each member's parameters and result meet its class's ports the same way. A
+  capture is the captured binding's own place, not a move. The edges live in the check analysis,
+  beside its classes; `compiler/place_class.vl` stays symmetric, since FNREP's storage and
+  [`list-elem-fact`](list-elem-fact.md) need classes, not sets.
 - **Audit:** `$VL_PLACE_SIG=1` prints `setOf` against today's per-binding sets at every call
   through a value, beside a control that walks every function at one instance. The control
   separates an instance split from a missed move only where today's answer is known. A move both
@@ -68,8 +76,16 @@ producer, because a type-fitting set beside it for effects would be a second pro
 - **Readers:** call-result typing (the join of each member's result at the call's argument types),
   the slot, set, choice and `let` judges, write effects (`compiler/check_write_effects.vl:fnWriteEffects`),
   and the sharing check's freshness question, all through `setOf`.
-- **Order independence:** every move is joined before any read. A control permutes declaration
-  order and must give the same verdicts.
+- **Order independence:** the walk records every join and edge before any read; an edge's endpoints
+  resolve through `pcFind` only after the last join, and the closure is a worklist fixpoint (a call
+  through a value adds its port edges as members reach its callee), so its result does not depend
+  on the order edges were recorded. A control permutes declaration order and must give the same
+  verdicts.
+- **Cost:** inclusion-based closure is cubic in the places in the worst case (Andersen); per module
+  and per check it runs once, over function-holding places only. Unifying ports instead (Das,
+  "Unification-based pointer analysis with directional assignments", PLDI 2000) is near-linear,
+  but VL closures pass functions through function results and parameters, where a unified port
+  holds a member only another member's call returns.
 
 ## How it would be built
 
@@ -91,22 +107,21 @@ producer, because a type-fitting set beside it for effects would be a second pro
    - a call relative to a lambda's own enclosing instance, inside a generic, stays open, as the
      instance-key shadow leaves it; step 3 closes it in the shadow, and so in `ikKeyIn`, before the
      first reader switches.
-2. Orient the moves (the producer's invariant above). Today every move joins its two places
-   into one class, so `setOf` holds a member that only flows out of a place: the audit over
-   `tests/cases` closures, functions, lists and records (3,559 programs, 13,908 calls through a
-   value, 2026-12-06) finds `setOf` wider than today's directional per-binding set at 217 calls in
-   95 programs, 149 at a binding and 68 at a slot or field, e.g. `d2: today={c} setOf={c,g}` in
-   `tests/cases/closures/binding-copied-from-uncalled-alias.vl`, which runs. The step keeps the
-   union-find for slots and pointees and adds the top-level edges and their closure; it switches no
-   reader. **Acceptance:** that audit reports `wider=0`, or each remaining wider call is a slot two
-   aliases of one container write (today's per-binding set misses the alias, and the step names
-   the row it files); `agree` does not fall; no program changes outcome, since no reader switches.
+2. Orient the moves: the edges, the port orientation and the closure above. Today every move
+   joins its two places, so `setOf` holds a member that only flows out of a place: the audit's
+   `wider` calls, e.g. a binding copied from another
+   (`tests/cases/closures/binding-copied-from-uncalled-alias.vl`, which runs). It switches no
+   reader. **Acceptance,** on the audit: at every audited call the new `setOf` is a subset of the
+   unified one; `wider` is zero, except a call each of whose extra members is written through an
+   alias of one container, shown so and filed; `narrower` and `differ` do not rise, except an
+   instance split the control shows; and the audit counts the calls today's answer leaves open
+   whose set has more than one member. No program changes outcome, since no reader switches.
 3. Close the open-instance precision gap listed in step 1 (a generic or hole lambda reached as a
-   value, and a call relative to a lambda's own enclosing instance): 1,103 of the audit's opaque
-   reasons on 2026-12-06. A step of its own, so step 2's acceptance is measured on the same walk.
+   value, and a call relative to a lambda's own enclosing instance), so step 2's acceptance is
+   measured on one walk.
 4. Switch the readers. The slot and `let` judges switch only after steps 2 and 3, since a judge
    that requires one signature per written place refuses a program whose set is wider than what
-   flows into the read (coordinator ruling, 2026-12-06). This deletes the co-producers and the
+   flows into the read. This deletes the co-producers and the
    arms that replace a set:
    - the co-producers `compiler/check_callee.vl:callFnValueDecls` and its target walks, the set
      half of `compiler/check_fn_tag.vl:fnTagDecide`, and `compiler/check_elab_cap.vl:elabFnSetOf`
@@ -114,8 +129,9 @@ producer, because a type-fitting set beside it for effects would be a second pro
    - the `holeSlot*` lifts and judges, `compiler/check_relate_core.vl:holeLetJudge`'s capture
      deferral, and `compiler/check_write_scan.vl:cwFvAddValue`'s value-shape whitelist;
    - the "must return one type" refusal (`compiler/check_relate_core.vl:holeLetDisagreeMsg`).
-5. Target: emit FNREP seeds its IR classes from the check's, by source place, so that only
-   per-instance refinement and storage remain emit work.
+5. Target: emit FNREP seeds its IR classes from the check's classes (the union-find with every
+   edge taken as a join), by source place, never from `setOf`, so that a copy's storage is its
+   source's and only per-instance refinement and storage remain emit work.
 
 **Acceptance:** the `tests/cases/closures/place-sig-*.vl` programs keep running with their output
 (per-instance places at a hole parameter, a field holder, a map value, an `if` result, a
