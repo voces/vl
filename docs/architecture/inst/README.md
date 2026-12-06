@@ -76,6 +76,8 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
   can split or merge instances. A union-member copy is keyed by a `$rep.<i>` entry at its member
   (`compiler/emit_elab.vl:elabStorageEntries`, from `compiler/check_union_inst.vl:unionInstNote`'s
   per-argument note); its re-check decides tests of that parameter as it does a type variable's.
+  A header shares its template's nodes with the slots it calls, so it reads a callee's signature in
+  that callee's frame (`compiler/ir_build.vl:calleeParamTy`), never at its own key.
 - Legacy: `compiler/check_union_inst.vl:unionPinReadTy` types the reads of a union-member copy
   that has no key (one under a keyless walk); removed when those walks are keyed.
 - An unwritten empty list has no "none yet" element type, so a key cannot tell a defaulted type
