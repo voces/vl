@@ -2,9 +2,8 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `place-sig`
 
-**Status:** partial: the producer is built and armed only by the audit; no reader is switched.
-Its moves still join both places into one class, so a set can hold what only flows out of a place
-(step 2).
+**Status:** partial: the producer is built, with its moves oriented, and armed only by the audit; no
+reader is switched.
 
 **Invariant.** Every function-holding place, a place being per instance (per call signature for a
 hole or generic parameter, never per template), has one member set, `setOf`, decided at check once
@@ -52,20 +51,22 @@ producer, because a type-fitting set beside it for effects would be a second pro
   signature (`builtinSigOf`), and an argument or result that is not its element is opaque; a
   `map` or `filter` callback takes one element. A spread delivers its
   argument's elements; a rest argument reaches the walk packed as a list literal. No reader falls back to a type-fitting set.
-- **Orientation** (inclusion-based for values, unified for storage): every move (initialiser,
+- **Orientation** (inclusion-based, field-sensitive, after Andersen): every move (initialiser,
   assignment, argument, return, field, element and map-value store, `for` binding, a valued `if`,
   `match`, `??` or `||` arm, a block or loop value, a default, a spread, a built-in's copied
-  element) is an edge from its source to its destination, and `setOf(p)` is every member whose
-  place reaches `p` along edges. A move of a container unifies the two containers' storage slots
-  (`compiler/place_class.vl:pcJoin`), because the destination aliases the source: a write through
-  either reaches both. A copy that makes a new container (a spread, `slice`, `map`, `filter`, a
-  literal) moves its elements into the new container's slot as edges and unifies nothing. A
-  function class's call ports are values, not storage: an argument port is an edge from the
-  destination's port to the source's, a result port an edge from the source's to the
-  destination's, and each member's parameters and result meet its class's ports the same way. A
-  capture is the captured binding's own place, not a move. The edges live in the check analysis,
-  beside its classes; `compiler/place_class.vl` stays symmetric, since FNREP's storage and
-  [`list-elem-fact`](list-elem-fact.md) need classes, not sets.
+  element) is an edge from its source to its destination, and `setOf(p)` is every function whose
+  place reaches `p` along edges. A container (a literal, or a container a built-in makes) is a
+  member as a function is, one per instance its node is walked in, and owns a place per slot: a
+  read of a slot moves each slot of every container reaching the read's receiver into the read, and
+  a write moves into each, so two aliases of one container write one slot, and a binding re-pointed
+  from one container to another reads only the slots of the containers that reach it. A call
+  through a value is resolved the same way: each function reaching the callee moves the arguments
+  into its parameters and its result into the call's value, so a result or parameter holds only
+  what flows into it. A value handed to a callee the walk does not see escapes: each container it
+  holds may be written anything, and each function it holds may run with any arguments. A capture
+  is the captured binding's own place, not a move. The edges live in the check analysis;
+  `compiler/place_class.vl` only interns places here, and stays a symmetric union-find for FNREP's
+  storage and [`list-elem-fact`](list-elem-fact.md), which need classes, not sets.
 - **Audit:** `$VL_PLACE_SIG=1` prints `setOf` against today's per-binding sets at every call
   through a value, beside a control that walks every function at one instance. The control
   separates an instance split from a missed move only where today's answer is known. A move both
@@ -82,10 +83,11 @@ producer, because a type-fitting set beside it for effects would be a second pro
   on the order edges were recorded. A control permutes declaration order and must give the same
   verdicts.
 - **Cost:** inclusion-based closure is cubic in the places in the worst case (Andersen); per module
-  and per check it runs once, over function-holding places only. Unifying ports instead (Das,
-  "Unification-based pointer analysis with directional assignments", PLDI 2000) is near-linear,
-  but VL closures pass functions through function results and parameters, where a unified port
-  holds a member only another member's call returns.
+  and per check it runs once, over function-holding places and container slots. Unifying storage
+  or call ports instead (Das, "Unification-based pointer analysis with directional assignments",
+  PLDI 2000) is near-linear, but conflates two containers that flow into one place, and VL
+  closures pass functions through function results and parameters, where a unified port holds a
+  member only another member's call returns.
 
 ## How it would be built
 
@@ -107,15 +109,14 @@ producer, because a type-fitting set beside it for effects would be a second pro
    - a call relative to a lambda's own enclosing instance, inside a generic, stays open, as the
      instance-key shadow leaves it; step 3 closes it in the shadow, and so in `ikKeyIn`, before the
      first reader switches.
-2. Orient the moves: the edges, the port orientation and the closure above. Today every move
-   joins its two places, so `setOf` holds a member that only flows out of a place: the audit's
-   `wider` calls, e.g. a binding copied from another
-   (`tests/cases/closures/binding-copied-from-uncalled-alias.vl`, which runs). It switches no
-   reader. **Acceptance,** on the audit: at every audited call the new `setOf` is a subset of the
-   unified one; `wider` is zero, except a call each of whose extra members is written through an
-   alias of one container, shown so and filed; `narrower` and `differ` do not rise, except an
-   instance split the control shows; and the audit counts the calls today's answer leaves open
-   whose set has more than one member. No program changes outcome, since no reader switches.
+2. Built: the oriented moves, containers as members with their slots, and the closure above; it
+   switches no reader. **Acceptance,** on the audit: at every audited call `setOf` is a subset of
+   what a symmetric join of the moves holds; `wider` is zero, except a call each of whose extra
+   members is written through what may alias one container (the set is flow-insensitive, so a
+   field re-pointed after a write through it is still such an alias); `narrower` and `differ` do
+   not rise, except an instance split the control shows; and no program changes outcome, since no
+   reader switches. `tests/vl/place_sig.test.vl` pins a copy's later writes, a record re-pointed at
+   another list and another function's result as staying out of a set.
 3. Close the open-instance precision gap listed in step 1 (a generic or hole lambda reached as a
    value, and a call relative to a lambda's own enclosing instance), so step 2's acceptance is
    measured on one walk.
