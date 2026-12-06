@@ -2176,9 +2176,10 @@ seven reads costing ~0.17 ns each and scaling linearly with how many are left).
 The lever that DOES work is binaryen's inline threshold, and it is priced rather than taken:
 `--always-inline-max-function-size=70` (the smallest multiple of ten that melts this kernel, since
 `Buffer` carries a call to its refusal message) takes `axpy-view` at `-O3` to **0 `struct.new` and 0
-per-element reads**, 1.736 -> 0.636 ns/element, in a module that is also 113 bytes SMALLER. On the
-1.16 MB compiler module a threshold of 60 already costs **+82% of module size** (955,265 -> 1,740,871
-B) and **+127% of `wasm-opt` wall time** (22s -> 50s), and a higher one inlines no less, so it is
+per-element reads**. Measured at a threshold of 60, before that call, the melted kernel ran 1.736 ->
+0.636 ns/element in a module 113 bytes SMALLER. On the 6.45 MB release compiler module the threshold
+of 70 costs **+453% of module size** (6,454,280 -> 35,708,304 B) and **+369% of `wasm-opt` wall
+time** (115s -> 539s), so it is
 not a candidate for `RELEASE_PASSES`. `--flexible-inline-max-function-size=60` is the cheaper half —
 5 of 14 reads left, 1.199 ns/element, +28% compiler size — and buys 1.45x for a size tax that P1.3
 would still have to rule on.
