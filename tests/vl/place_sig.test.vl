@@ -245,3 +245,63 @@ it(
     }
   },
 )
+
+// A place's set is what flows into it: a copy's later writes, a record re-pointed at another
+// list, and another function's result reaching the same callee each stay out of it.
+const FLOW_CASES: string[][] = [
+  [
+    "function c(a: i32) { return a + a }\nfunction g(a: i32) { return a }\nlet d1 = c\nlet d2 = d1\nd2 = g\nprint(d1(2))\nprint(d2(3))\n",
+    "wider=0",
+  ],
+  [
+    "function c(a) { return a + a }\nfunction g(a) { return a }\nconst xs = [c]\nlet r = { f: xs }\nr = { f: [g] }\nprint(r.f[0](2))\nprint(xs[0](3))\n",
+    "wider=0",
+  ],
+  [
+    "function h1() { return 1 }\nfunction h2() { return 2 }\nfunction c() { return h1 }\nfunction g() { return h2 }\nconst k = c\nconst r = k()\nprint(r())\nlet d2 = c\nd2 = g\nprint(d2()())\n",
+    "r: today={} setOf={h1}",
+  ],
+]
+
+it(
+  "place sig: a set holds what flows into its place, never what only flows out",
+  () => {
+    for c in FLOW_CASES {
+      const rows = rowsOf(checkCodegen(c[0], ["VL_PLACE_SIG=1"]).err)
+      let seen = false
+      for r in rows {
+        if r.includes(c[1]) { seen = true }
+      }
+      if !seen {
+        fail("want a row with `" + c[1] + "`, got:\n" + join(rows, "\n"))
+      }
+    }
+  },
+)
+
+// What unknown code can reach stays opaque: a function written into a container an importer
+// supplies may run with any arguments, and a list a returned exported function hands out may be
+// written anything.
+const ESCAPE_CASES: string[][] = [
+  [
+    "function h(a: i32) { return a + 1 }\nfunction w(cb: (a: i32) => i32) { return cb(1) }\nexport function reg(r: { k: (cb: (a: i32) => i32) => i32 }) { r.k = w; return 0 }\nprint(w(h))\n",
+    "both-opaque=1",
+  ],
+  [
+    "function f(a: i32) { return a + 1 }\nconst hs = [f]\nfunction mk() { return hs }\nexport const k = mk\nprint(hs[0](1))\n",
+    "hs[]: today={f} setOf={?,f}",
+  ],
+]
+
+it("place sig: a value unknown code can reach stays opaque", () => {
+  for c in ESCAPE_CASES {
+    const rows = rowsOf(checkCodegen(c[0], ["VL_PLACE_SIG=1"]).err)
+    let seen = false
+    for r in rows {
+      if r.includes(c[1]) { seen = true }
+    }
+    if !seen {
+      fail("want a row with `" + c[1] + "`, got:\n" + join(rows, "\n"))
+    }
+  }
+})
