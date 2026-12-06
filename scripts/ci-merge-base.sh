@@ -8,11 +8,23 @@
 # In a shallow checkout it first fetches the ref and deepens HEAD's own history, narrowly: a bare
 # `git fetch --deepen` fetches every branch (83 s against 2.5 s, #11851). Locally a stale
 # origin/<ref> is still a valid base, only an older one: `git fetch origin <ref>` first for today's.
+# A fetch is retried once; a failure prints the command and git's stderr, so an empty base is explained.
 # Kind: ci
 set -uo pipefail
 REF="${1:-master}"
+fetch() {
+  local err
+  err=$(git fetch "$@" 2>&1 >/dev/null) && return 0
+  sleep 2
+  err=$(git fetch "$@" 2>&1 >/dev/null) && return 0
+  printf 'ci-merge-base: `git fetch %s` failed twice: %s\n' "$*" "$err" >&2
+}
 if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
-  git fetch --no-tags --depth=100 origin "+$REF:refs/remotes/origin/$REF" >/dev/null 2>&1 || true
-  git fetch --no-tags --deepen=100 origin "+$(git rev-parse HEAD):refs/remotes/ci/head" >/dev/null 2>&1 || true
+  fetch --no-tags --depth=100 origin "+$REF:refs/remotes/origin/$REF"
+  fetch --no-tags --deepen=100 origin "+$(git rev-parse HEAD):refs/remotes/ci/head"
 fi
-git merge-base HEAD "origin/$REF" 2>/dev/null || true
+if ! out=$(git merge-base HEAD "origin/$REF" 2>&1); then
+  [ -z "$out" ] || printf 'ci-merge-base: `git merge-base HEAD origin/%s` failed: %s\n' "$REF" "$out" >&2
+  exit 0
+fi
+printf '%s\n' "$out"

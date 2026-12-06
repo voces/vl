@@ -41,15 +41,16 @@ loads them (coordinator process ruling, 2026-12-04):
   merge-of-arms PRs, docs or scripts. A PER-ROW verdict does not block: it needs the coordinator's
   ruling, with the reviewer's "smallest change" quoted. Why: soundness by construction; the check
   costs an agent run, not CI time, and scoping it to additions keeps deletions fast.
-* **Every behaviour change goes spec, then architecture, then code** (owner's process): a bug fix,
-  a new row, a feature, a construct, a std export. (1) **Spec**: the `docs/spec/` rule that says
-  what the behaviour is; if a plain reading of one already decides it, cite it and add nothing;
-  if none does, the change adds it first (spec-reviewer applies). (2)
+* **Every behaviour change traces to the spec and the architecture** (owner's process): a bug fix,
+  a new row, a feature, a construct, a std export. The code answers to the page and the page to
+  the spec; one PR may carry all three (owner, 2026-12-06). (1) **Spec**: the `docs/spec/` rule
+  that says what the behaviour is; if a plain reading of one already decides it, cite it and add
+  nothing; if none does, the change adds it (spec-reviewer applies). (2)
   **Architecture**: the mechanism that owns it (`docs/architecture/README.md` §1). For a bug, the
   code broke the page's invariant, or the page has a hole. Most bugs are the first: the PR cites
   the invariant and leaves the page alone, because a page states invariants a plain reading
   already covers, not each case found (owner, 2026-12-06). Only a real hole, or a feature the
-  page does not cover, widens it to the class, in the same PR or a proposal first. (3)
+  page does not cover, widens it to the class. (3)
   **Code** follows the page. The PR body says `Spec:` and `Architecture:`. A bug or feature
   request found outside your lane goes to the coordinator with (1) and (2) answered.
 

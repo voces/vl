@@ -70,6 +70,7 @@ BEFORE column is `origin/master` at 9f11c9c9f; CORRECT SCOPE is what this change
 | `prefer-interpolation` | LANGUAGE (decided) | see below; `vl check --budget scripts/interp-budget-baseline.json` holds the repo's own debt | not under `compiler/` | everywhere except `compiler/` (unchanged) |
 | `compiler-no-interpolation` | INTERNAL | the seed must load with no host imports (CLAUDE.md "After editing compiler/*.vl") | `compiler/` only | `compiler/` only (unchanged) |
 | `std-comment-audience` | INTERNAL | `docs/internals/std-api-review.md` §4; no baseline, gated at zero by `lint-self.sh` | `std/` / `std:` only | `std/` / `std:` only (unchanged) |
+| `std-intrinsic-wrapper` | INTERNAL | `docs/internals/std-api-review.md` (intrinsics); a library std module calls no intrinsic but `__trap__`; no baseline, it landed at zero | n/a (new) | `std/` / `std:` library modules only |
 | `comment-block-too-long` | INTERNAL | `docs/internals/comment-style.md` rule 2; `scripts/comment-budget-baseline.json` (targets: `compiler`) | not `std/` — **fired on consumer files** | `compiler/` only |
 | `comment-measurement-uncited` | INTERNAL | `comment-style.md` rule 1; `comment-budget-baseline.json` | not `std/` — **fired on consumer files** | `compiler/` only |
 | `comment-shouting` | INTERNAL | `comment-style.md` rule 5; `comment-budget-baseline.json` | not `std/` — **fired on consumer files** | `compiler/` only |

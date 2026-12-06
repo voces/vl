@@ -7,6 +7,10 @@ maps the rest.
 
 - [`guide/`](guide/README.md): the guides, in reading order. Start here.
 - [`spec/`](spec/README.md): the language specification, one chapter per area.
+- [`cli.md`](cli.md): the `vl` command: every subcommand and flag, exit codes, and where it finds
+  std and its compiler seed.
+- [`building.md`](building.md): building from source, self-contained binaries, binaryen and the
+  developer setup.
 - [`webcraft-requirements.md`](webcraft-requirements.md): what one consumer of VL needs from it.
 
 ## Developing VL

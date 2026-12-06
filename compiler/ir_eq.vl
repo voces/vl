@@ -3,6 +3,8 @@
 // whose elements, at any depth, are numbers (a packed width read as its i32), strings or lists. A
 // record or a union box is not claimed yet and takes legacy's compare.
 import { listArmHeapOf } from "./emit_plan_union"
+import { i32ListHas } from "./listutil"
+import { recHeapOf } from "./ir"
 import { unionArmOf } from "./ir_union"
 import {
   RAtom,
@@ -22,6 +24,8 @@ import {
   repNodeOfTy,
   repOfTy,
   repPackedRow,
+  repRecordFieldNames,
+  repRecordKidOf,
   repTyOf,
 } from "./emit_rep"
 import {
@@ -39,10 +43,15 @@ import {
   PK_U8,
   pkRowOfPrim,
   rlElemTyIx,
+  sFieldCount,
+  sFieldNames,
+  sFieldStart,
+  sHeapIdx,
+  sSuperAt,
   tailHelpPush,
 } from "./emit_state"
 import { eqListKindOfListRep } from "./emit_list_rep"
-import { tyPackedElem } from "./tyquery"
+import { nonNullTy, tyPackedElem } from "./tyquery"
 import { catBackIdxOf, catWrapIdxOf } from "./emit_bytes"
 import {
   TY_F32,
@@ -56,7 +65,7 @@ import {
   TY_U8,
   mkArrayTy,
 } from "./check_types"
-import { rlSlotOfTyOrTwin } from "./emit_shape_rows"
+import { repStructRowOfTy, rlSlotOfTyOrTwin } from "./emit_shape_rows"
 import { tyRefArrElemOf } from "./emit_map_value_slots"
 
 // A rep pair compare's tail row, `EQ_REP_BASE + <row>`, above every legacy helper kind.
@@ -217,6 +226,244 @@ export function eqRepClaimed(a: i32, b: i32): boolean {
   // Inner lists whose elements never meet are equal only when both are empty
   // (`eqRepElemEmptyOnly`); a nullable inner list is not read that way.
   return eqRepClaimed(ea, eb) || eqRepElemEmptyOnly(ea, eb)
+}
+
+// The record rep `r` is, or the record a niche-nullable `r` holds; -1 for any other rep.
+export function eqRepRec(r: i32): i32 {
+  const n = repNodeAt(r)
+  if n == null { return -1 }
+  return match n {
+    RRecord => if n.rrVariant { -1 } else { r }
+    RNullable => if n.rnDisc == 1 && eqRepRec(n.rnInner) == n.rnInner { n.rnInner } else { -1 }
+    RPrim | RAtom | RList | RMap | RBox | RClosure | RUnsup | RNoValue | RRaw => -1
+  }
+}
+
+// The record rep struct row `si` is stored and read at (`ir_build.vl:rowRep`), or -1. Installed by
+// `emitProgram`, since the row's stored type is the IR build's answer.
+function eqRowRepUnset(_si: i32): i32 { return -1 }
+export let eqRowRepFn: (si: i32) => i32 = eqRowRepUnset
+
+// The struct row record rep `r` is stored at, where that row reads back at `r` and its heap; -1
+// otherwise. Rows that share one struct may name other fields, so the row is never found by heap.
+export function eqRecRow(r: i32): i32 {
+  const row = repStructRowOfTy(repTyOf(r))
+  if row < 0 || row >= sHeapIdx.length || eqRowRepFn(row) != r { return -1 }
+  return if sHeapIdx[row] == recHeapOf(r) { row } else { -1 }
+}
+
+// The struct row a value of record type `ty`, `null` peeled, is stored at, or -1.
+export function eqRecRowOfTy(ty: i32): i32 {
+  return repStructRowOfTy(nonNullTy(ty))
+}
+
+// The heaps of the rows that subtype heap `h`, shallowest first: a record read as arm `h` may be
+// any of them, and the arm's own tag does not tell which (D18209).
+export function armSubHeaps(h: i32): i32[] {
+  const heaps: i32[] = []
+  const depths: i32[] = []
+  let maxD = 0
+  let r = 0
+  while r < sHeapIdx.length {
+    const d = rowDepthBelowHeap(r, h)
+    depths.push(d)
+    if d > maxD { maxD = d }
+    r = r + 1
+  }
+  let d = 1
+  while d <= maxD {
+    r = 0
+    while r < sHeapIdx.length {
+      if depths[r] == d && !i32ListHas(heaps, sHeapIdx[r]) {
+        heaps.push(sHeapIdx[r])
+      }
+      r = r + 1
+    }
+    d = d + 1
+  }
+  return heaps
+}
+// The hops from row `r` up its declared supertypes to a row on heap `h`, or 0 where it never
+// reaches one (or sits on `h` itself).
+export function rowDepthBelowHeap(r: i32, h: i32): i32 {
+  if r < 0 || r >= sHeapIdx.length || sHeapIdx[r] == h { return 0 }
+  let s = sSuperAt(r)
+  let hops = 1
+  while s >= 0 && s < sHeapIdx.length && hops <= sHeapIdx.length {
+    if sHeapIdx[s] == h { return hops }
+    s = sSuperAt(s)
+    hops = hops + 1
+  }
+  return 0
+}
+
+// Whether `==` on reps `a` and `b`, each a record or a niche-nullable record, lowers through the
+// record `$eq` ([E3.1]): one field-name set, each record at a row read back at its rep, each field
+// pair claimed, and a record that may be a sub heap's compared only against its own heap's.
+export function eqRepRecClaimed(a: i32, b: i32): boolean {
+  const ra = eqRepRec(a)
+  const rb = eqRepRec(b)
+  if ra < 0 || rb < 0 { return false }
+  const sl: i32[] = []
+  const sr: i32[] = []
+  return eqRecsClaimedAt(ra, rb, sl, sr)
+}
+
+// `eqRepRecClaimed` over two record reps, `sl`/`sr` the pairs already being judged (a recursive
+// record type is claimed where its own pair is).
+function eqRecsClaimedAt(a: i32, b: i32, sl: i32[], sr: i32[]): boolean {
+  let k = 0
+  while k < sl.length {
+    if sl[k] == a && sr[k] == b { return true }
+    k = k + 1
+  }
+  sl.push(a)
+  sr.push(b)
+  if eqRecRow(a) < 0 || eqRecRow(b) < 0 { return false }
+  // Each side may be its own heap's record or a sub heap's; two concrete records of one field-name
+  // set compare by their own pair, any other two are unequal.
+  const ca = eqRecCands(a)
+  const cb = eqRecCands(b)
+  let i = 0
+  while i < ca.length {
+    let j = 0
+    while j < cb.length {
+      const pa = ca[i]
+      const pb = cb[j]
+      if (i > 0 || j > 0) && eqNamesSame(pa.ecNames, pb.ecNames) {
+        const ok = pa.ecRep >= 0
+          && pb.ecRep >= 0
+          && (eqRecsDisjoint(pa.ecRep, pb.ecRep)
+          || eqRecsClaimedAt(pa.ecRep, pb.ecRep, sl, sr))
+        if !ok { return false }
+      }
+      j = j + 1
+    }
+    i = i + 1
+  }
+  const na = repRecordFieldNames(a)
+  const nb = repRecordFieldNames(b)
+  if na.length != nb.length { return false }
+  for nm in na {
+    const fa = eqRecField(a, nm)
+    const fb = eqRecField(b, nm)
+    if fa < 0 || fb < 0 || !eqFieldsClaimed(fa, fb, sl, sr) { return false }
+  }
+  return true
+}
+
+// A concrete record a value of a record rep may be: its heap, the rep its row reads back at (-1
+// for a sub heap with none), and its field names.
+export type EqRecCand = { ecHeap: i32, ecRep: i32, ecNames: string[] }
+
+// The concrete records a value of record rep `r` may be: `r` itself, then one per sub heap of its
+// heap (`armSubHeaps`), shallowest first, each read at the first row on that heap.
+export function eqRecCands(r: i32): EqRecCand[] {
+  const own: EqRecCand = {
+    ecHeap: recHeapOf(r),
+    ecRep: r,
+    ecNames: repRecordFieldNames(r),
+  }
+  const out = [own]
+  for h in armSubHeaps(recHeapOf(r)) {
+    let row = 0
+    while row < sHeapIdx.length && sHeapIdx[row] != h { row = row + 1 }
+    const names: string[] = []
+    let k = 0
+    while row < sHeapIdx.length && k < sFieldCount[row] {
+      names.push(sFieldNames[sFieldStart[row] + k])
+      k = k + 1
+    }
+    const c: EqRecCand = {
+      ecHeap: h,
+      ecRep: if row < sHeapIdx.length { eqRowRepFn(row) } else { -1 },
+      ecNames: names,
+    }
+    out.push(c)
+  }
+  return out
+}
+
+// How concrete records `pa` and `pb` compare in the record `$eq`: 1 by their own pair's `$eq`, 0
+// never equal (another field-name set, or a field pair that shares no value).
+export function eqCandsCompare(pa: EqRecCand, pb: EqRecCand): i32 {
+  if !eqNamesSame(pa.ecNames, pb.ecNames) || pa.ecRep < 0 || pb.ecRep < 0 {
+    return 0
+  }
+  return if eqRecsDisjoint(pa.ecRep, pb.ecRep) { 0 } else { 1 }
+}
+
+// Whether record reps `a` and `b`, of one field-name set, share no value: some field pair is of
+// two classes (a number, a boolean, an atom, a string, a list, a record) or two numbers that do
+// not meet.
+function eqRecsDisjoint(a: i32, b: i32): boolean {
+  for nm in repRecordFieldNames(a) {
+    const ka = eqFieldClass(eqRecField(a, nm))
+    const kb = eqFieldClass(eqRecField(b, nm))
+    if ka != kb { return true }
+    const na = eqRepNumKind(eqRecField(a, nm))
+    const nb = eqRepNumKind(eqRecField(b, nm))
+    if ka == 0 && eqWideKind(na, nb) < 0 { return true }
+  }
+  return false
+}
+
+// The class of field rep `f`: 0 a number, 1 a boolean, 2 an atom, 3 a string, 4 a list, 5 a
+// record, -1 any other.
+function eqFieldClass(f: i32): i32 {
+  const n = eqRepNumKind(f)
+  if n == 1 || n == 2 { return n }
+  if n >= 0 { return 0 }
+  if eqRepIsStr(f) { return 3 }
+  if eqRepList(f) >= 0 { return 4 }
+  return if eqRepRec(f) >= 0 { 5 } else { -1 }
+}
+
+// Whether field-name lists `na` and `nb` name one set.
+export function eqNamesSame(na: string[], nb: string[]): boolean {
+  if na.length != nb.length { return false }
+  for nm in na {
+    let has = false
+    for m in nb {
+      if m == nm { has = true }
+    }
+    if !has { return false }
+  }
+  return true
+}
+
+// The record rep struct row `si` is stored at, when `$eq` claims its pair with itself; -1
+// otherwise, so a legacy caller keeps its own compare.
+export function eqRepOfRow(si: i32): i32 {
+  if si < 0 { return -1 }
+  const r = eqRowRepFn(si)
+  if r < 0 || eqRecRow(r) != si || !eqRepRecClaimed(r, r) { return -1 }
+  return r
+}
+
+// The rep record rep `r` keeps field `nm` at, or -1.
+export function eqRecField(r: i32, nm: string): i32 {
+  const n = repNodeAt(r)
+  if !(n is RRecord) { return -1 }
+  const k = repRecordKidOf(r, repTyOf(r), nm)
+  return if k >= 0 && k < n.rrFields.length { n.rrFields[k] } else { -1 }
+}
+
+// Whether field reps `fa` and `fb` compare in the record `$eq`: two numbers that meet, two
+// strings, two claimed lists, or two records claimed in turn.
+function eqFieldsClaimed(fa: i32, fb: i32, sl: i32[], sr: i32[]): boolean {
+  const na = eqRepNumKind(fa)
+  const nb = eqRepNumKind(fb)
+  if na >= 0 || nb >= 0 { return na >= 0 && nb >= 0 && eqWideKind(na, nb) >= 0 }
+  if eqRepIsStr(fa) || eqRepIsStr(fb) {
+    return eqRepIsStr(fa) && eqRepIsStr(fb)
+  }
+  const la = eqRepList(fa)
+  const lb = eqRepList(fb)
+  if la >= 0 || lb >= 0 { return la >= 0 && lb >= 0 && eqRepClaimed(la, lb) }
+  const ra = eqRepRec(fa)
+  const rb = eqRepRec(fb)
+  return ra >= 0 && rb >= 0 && eqRecsClaimedAt(ra, rb, sl, sr)
 }
 
 // Whether element rep `n` is `null` and `e` a nullable boolean, atom or string, whose null it
