@@ -40,6 +40,10 @@ lowered:
    keyed by member index, Closure a load of the table index and `call_indirect` at the call's
    signature (the closure struct is signature-free), Bundle a pick of the component whose sealed
    parameters equal the call's.
+   A unit's parameters and result read the decided storage by its slot and position, never through a
+   node's type, and a value call's dispatch is keyed by the call's source node. So a generic
+   instance built again from another copy of its template reads the same decision as the build the
+   walk saw.
 
 A move between two places of one class is the identity by construction: no id-to-closure
 conversion, no per-position delivery arm. The two conversions that remain are at a class
@@ -59,8 +63,13 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
 - **Producers** (write the fact):
   - `compiler/ir_fnrep.vl:irFnrepDecide`: the class decision, over the walk's union-find.
   - `compiler/fnrep_state.vl:fnrepResultSet`: the decided storage of a function's result.
+  - `compiler/fnrep_state.vl:fnrepParamSet`: the decided storage of a function's parameter.
 - **Readers** (consume it):
   - `compiler/fnrep_state.vl:fnrepResultTyOf`: the IR builder's result chain.
+  - `compiler/fnrep_state.vl:fnrepParamTyOf`: the IR builder's parameter type
+    (`compiler/ir_build.vl:paramCheckedTy`), on the callee's side and at each caller.
+  - `compiler/fnrep_state.vl:fnrepParamTagged`: a function's wasm type
+    (`compiler/emit_sections.vl:fnOwnParamKind`).
   - `compiler/wasmEmit.vl:tagDispatchArms` and `compiler/emit_bundle.vl:bundleFieldOfCall`: Tag
     dispatch and Bundle component choice at a call.
   - `compiler/ir_fnrep.vl:irFnrepPlaceStorage`: a place's storage answer, read by
@@ -108,6 +117,9 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - Legacy: mono's callback bake and the builder's constant-lambda call path choose Direct from the
   AST; removed by FNREP R2a.
 - A class with any place in a list element, map value or captured cell is held.
+- A class with a place in a generic instance other than a parameter, its binding or the result is
+  held (`held-keyed`): the instance builds from mono's clone, whose nodes no re-type reaches
+  ([D18306](../../internals/inventory/D18306.md)).
 - A class with a member that has no instance at one of its call signatures is held, because
   instances are not yet demanded for the class's signatures.
 - No trap stub exists for a member and signature pair the checker never validated.
