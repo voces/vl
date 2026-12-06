@@ -128,6 +128,9 @@ twice, by the parser and by a later pass, with the two disagreeing.
 
 Partial: checker and emitter refusals are separated, but the wording, origin and reason are not
 carried as data.
+- The statement-separator refusal is withheld where another error lies on its line, and compares
+  that error's line without its module, so in a module graph an error in another module on the
+  same line number withholds it; the program is refused by that error all the same.
 - Shared mismatch helpers render a sentence without the call node or the contract, so a refusal
   names the types, not the rule.
 - Each site chooses its raise: a site that calls `tErr` with a rendered sentence drops

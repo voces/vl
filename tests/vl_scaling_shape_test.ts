@@ -1268,7 +1268,7 @@ const genConstChain = (depth: number): string => {
     }
   }
   o.push(
-    `function g() { print(A${depth}) print(F${depth}) print(L${depth}) }`,
+    `function g() { print(A${depth}); print(F${depth}); print(L${depth}) }`,
     "g()",
   );
   return o.join("\n") + "\n";
@@ -2179,7 +2179,7 @@ const genNesting = (n: number, nested: boolean): string => {
         ? `@L${k} while true { acc = acc + 1; `
         : "if a > 0 { acc = acc + 1; ",
     );
-    close.push(kind === 1 ? `acc = acc + 1; break @L${k} } ` : "} ");
+    close.push(kind === 1 ? `acc = acc + 1; break @L${k} }; ` : "}; ");
   }
   const body = nested
     ? open.join("") + [...close].reverse().join("")
