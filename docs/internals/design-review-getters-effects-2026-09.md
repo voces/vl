@@ -8,7 +8,7 @@ engineer, a game/performance programmer, a beginner, a type theorist and a minim
 asked for a verdict on six open questions (Q1–Q6) and for its own ranked findings, and each ran
 small probes against `dist/vl` at master `31ea77721`. This page is the synthesis, not a tenth
 review. The nine reviews are kept verbatim under
-[`design-review-getters-effects-2026-09/`](design-review-getters-effects-2026-09/). Their probe
+`design-review-getters-effects-2026-09/`. Their probe
 files lived in a session scratchpad and are not committed; every probe a claim below depends on
 is either reproduced as an inventory row (D2060–D2067) or marked **re-verified** where the
 synthesis re-ran it on `dist/vl`.
