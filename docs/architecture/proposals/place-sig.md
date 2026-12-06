@@ -2,11 +2,15 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `place-sig`
 
-**Status:** partial: the producer is built and armed only by the audit; no reader is switched
+**Status:** partial: the producer is built and armed only by the audit; no reader is switched.
+Its moves still join both places into one class, so a set can hold what only flows out of a place
+(step 2).
 
-**Invariant.** Every class of function-holding places, a place being per instance (per call
-signature for a hole or generic parameter, never per template), has one member set, `setOf`,
-decided at check once every move in the module is joined.
+**Invariant.** Every function-holding place, a place being per instance (per call signature for a
+hole or generic parameter, never per template), has one member set, `setOf`, decided at check once
+every move in the module is recorded: the members that flow into it along moves, never what only
+flows out of it. A container's slots, a cell's pointee and every alias of one container share one
+set, since a write through any alias is a write into each.
 
 ## Prevents by construction
 
@@ -46,6 +50,14 @@ producer, because a type-fitting set beside it for effects would be a second pro
   signature (`builtinSigOf`), and an argument or result that is not its element is opaque; a
   `map` or `filter` callback takes one element. A spread delivers its
   argument's elements; a rest argument reaches the walk packed as a list literal. No reader falls back to a type-fitting set.
+- **Orientation** (one-level flow, after Das 2000, "Unification-based pointer analysis with
+  directional assignments"): a move between two top-level places (initialiser, assignment,
+  argument, return, capture) is an edge from the source to the destination, and `setOf(p)` is
+  every member whose place reaches `p` along edges. One level down the classes stay unified: a
+  move of a container unifies the two containers' slots and pointees (`compiler/place_class.vl:pcJoin`),
+  because the destination aliases the source's slots, and a write through either reaches both. So
+  a binding copied from another reads the source's members, and the source never reads the copy's
+  later writes; two names of one list read every element written through either.
 - **Audit:** `$VL_PLACE_SIG=1` prints `setOf` against today's per-binding sets at every call
   through a value, beside a control that walks every function at one instance. The control
   separates an instance split from a missed move only where today's answer is known. A move both
@@ -62,8 +74,8 @@ producer, because a type-fitting set beside it for effects would be a second pro
 ## How it would be built
 
 1. Built: the check walker, its member tables, `setOf`, the boundary cut and the order control.
-   Left for step 2, each costing precision only (the audit counts them as opaque by spelling, and
-   step 2 explains each before a reader switches):
+   Left for steps 3 and 4, each costing precision only (the audit counts them as opaque by
+   spelling, and each is explained before a reader switches):
    - a built-in's argument or result that is not the receiver's element (up to `| null`) or a
      list of it is opaque, and a built-in with no stated signature also makes the receiver's
      elements opaque (`builtin-unsigned`); so is what a bare built-in is handed or returns
@@ -75,18 +87,26 @@ producer, because a type-fitting set beside it for effects would be a second pro
    - a generic function or hole lambda reached as a value (a generic named as a value, one held
      in a list) is walked at an open instance, its parameters opaque, until each call through the
      value closes its members at the call's argument types, as the instance-key arrow rule does;
-     step 2 closes it before the first reader switches;
+     step 3 closes it before the first reader switches;
    - a call relative to a lambda's own enclosing instance, inside a generic, stays open, as the
-     instance-key shadow leaves it; step 2 closes it in the shadow, and so in `ikKeyIn`, before the
+     instance-key shadow leaves it; step 3 closes it in the shadow, and so in `ikKeyIn`, before the
      first reader switches.
-2. Switch the readers. Precondition for the slot and `let` judges: a class's set is no wider than
-   the directional set a judged read sees today. Today a class joins its moves in both directions,
-   so `setOf` can hold a member no write reaches the read from: the audit over `tests/cases`
-   closures, functions, lists and records (3,559 programs, 13,908 calls through a value) finds 217
-   calls in 95 programs where `setOf` is wider, e.g. `d2: today={c} setOf={c,g}` in
-   `tests/cases/closures/binding-copied-from-uncalled-alias.vl`, which runs. A judge that requires
-   one signature per written place would refuse such a program, so those readers switch only once
-   classes are directional (coordinator ruling, 2026-12-06). This deletes the co-producers and the
+2. Orient the moves (the producer's invariant above). Today every move joins its two places
+   into one class, so `setOf` holds a member that only flows out of a place: the audit over
+   `tests/cases` closures, functions, lists and records (3,559 programs, 13,908 calls through a
+   value, 2026-12-06) finds `setOf` wider than today's directional per-binding set at 217 calls in
+   95 programs, 149 at a binding and 68 at a slot or field, e.g. `d2: today={c} setOf={c,g}` in
+   `tests/cases/closures/binding-copied-from-uncalled-alias.vl`, which runs. The step keeps the
+   union-find for slots and pointees and adds the top-level edges and their closure; it switches no
+   reader. **Acceptance:** that audit reports `wider=0`, or each remaining wider call is a slot two
+   aliases of one container write (today's per-binding set misses the alias, and the step names
+   the row it files); `agree` does not fall; no program changes outcome, since no reader switches.
+3. Close the open-instance precision gap listed in step 1 (a generic or hole lambda reached as a
+   value, and a call relative to a lambda's own enclosing instance): 1,103 of the audit's opaque
+   reasons on 2026-12-06. A step of its own, so step 2's acceptance is measured on the same walk.
+4. Switch the readers. The slot and `let` judges switch only after steps 2 and 3, since a judge
+   that requires one signature per written place refuses a program whose set is wider than what
+   flows into the read (coordinator ruling, 2026-12-06). This deletes the co-producers and the
    arms that replace a set:
    - the co-producers `compiler/check_callee.vl:callFnValueDecls` and its target walks, the set
      half of `compiler/check_fn_tag.vl:fnTagDecide`, and `compiler/check_elab_cap.vl:elabFnSetOf`
@@ -94,7 +114,7 @@ producer, because a type-fitting set beside it for effects would be a second pro
    - the `holeSlot*` lifts and judges, `compiler/check_relate_core.vl:holeLetJudge`'s capture
      deferral, and `compiler/check_write_scan.vl:cwFvAddValue`'s value-shape whitelist;
    - the "must return one type" refusal (`compiler/check_relate_core.vl:holeLetDisagreeMsg`).
-3. Target: emit FNREP seeds its IR classes from the check's, by source place, so that only
+5. Target: emit FNREP seeds its IR classes from the check's, by source place, so that only
    per-instance refinement and storage remain emit work.
 
 **Acceptance:** the `tests/cases/closures/place-sig-*.vl` programs keep running with their output
