@@ -105,6 +105,7 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `shadowed-function` | warning | a binding hiding a function the same function calls above it |
 | `byte-as-code-point` | warning | a string's byte `s[i]` passed where a code point is expected |
 | `dead-coalesce-default` | warning | `x ?? d` where `x` can never be null |
+| `dead-non-null-assertion` | warning | `x!` where `x` can never be null ([expressions.md §E8.8](expressions.md#e8-8)) |
 | `prefer-const` | info | a `let` never reassigned |
 | `prefer-interpolation` | info | a string built with `+` from three or more pieces that are string literals |
 | `map-has-guard-reread` | info | a `has` test guarding a read of the same key, `m[k]` or `m[k] as!` |

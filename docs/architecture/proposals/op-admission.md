@@ -52,9 +52,17 @@ one, so key equality is one compositional relation and a record holding NaN is f
 | `.length`, string methods | the receiver funnel | a literal union is its string | built |
 | render | `tplUnionRendersTy` | every member renders | left: a mixed union's render is per-arm dispatch, [`union-arms`](../union-arms/README.md) |
 | `as%` | per member | every integer member wraps | built; joins `admits` with its next consumer |
+| `x!` | the operand admits `null` | the type without `null`; a type with no `null` member is `dead-non-null-assertion` and the operand itself; `null` alone is refused | built: `checkNonNullAssert` |
 | order | E3.3 | per member pair | left, with its consumer |
 | `==` | `isEquatable` | eq-plan | left, with [`eq-plan`](eq-plan.md) |
 | key | `mapKeyTySupported` | T7.3 | left, with the maps owner |
+
+`x!` ([expressions.md §E8.8](../../spec/expressions.md#e8-8)) is decided and lowered in one place,
+`compiler/check_operators.vl:checkNonNullAssert`: it rewrites the node in place to the value form
+`as!`'s record cast takes (`castFitAt`, through `luValueAt`), `{ const $nn = x; if $nn != null {
+$nn } else { __trap__("! at <line>:<col>: null") } }`, so the emitter and the IR see only a null
+test and the existing `__trap__` reason path, and the result's type is the narrowing `!= null`
+already produces. No emitter or IR reader knows the operator.
 
 `lowered` is false for a mixed union (`string | i32[]`): per-arm dispatch
 ([`union-arms`](../union-arms/README.md)) flips its cells as it lowers each operation, and each cell
