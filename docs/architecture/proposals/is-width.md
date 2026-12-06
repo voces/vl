@@ -21,7 +21,9 @@ An `is`, an `as`, a narrowing and a `match` that disagree about which arms are `
 - **Producer:** `isArmSet(A)`, read as its membership `compiler/check_relate_core.vl:isArmSetFit(A, m)`
   (covered, by a field test, or out). It is `tyTestMemberFit`'s record rung, and the readers that
   can go through `tyTestMemberFit` do, so its pair memo caches it per (arm, pattern), never per
-  operand. The static per-operand answer is a reader of it, the set read at each of the operand's
+  operand. The emitter's set test reads each pattern's rows through the bank
+  `compiler/check_relate_core.vl:armSetRowsOf`, keyed per pattern and indexed by the pattern's first
+  field, since a row in the set declares every field of the pattern. The static per-operand answer is a reader of it, the set read at each of the operand's
   statically known arms. A lone record operand is a one-arm union. The stored arm it is read
   against comes from `compiler/check_union_arm.vl:recArmOf`, the delivered-at arm choice, which is
   unchanged.
