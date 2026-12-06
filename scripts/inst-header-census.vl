@@ -1,0 +1,167 @@
+// INST I2's census: builds programs with `$VL_IR_SHADOW=1` and bins each instance slot by whether it
+// builds from its header (`emit_sections.vl:instHeaderSwitch`) and, where it does not, why.
+// Kind: harness
+//
+//     vl run scripts/inst-header-census.vl -- [--hole] [paths…]   the bins over the `@run` files
+//                                                                under `paths` (default tests/cases)
+//     vl run scripts/inst-header-census.vl -- --list <why> [--hole] [paths…]
+//                                                                the programs a bin holds
+//
+// Declared generics (`inst decl`) by default; `--hole` reads hole functions (`inst hole`). A slot
+// is one `switched` row, or one decline: a `rewrite` or key decline before the header is built, or
+// a `fallback` after. Run from the checkout root; `$JOBS` builds at once (default 3).
+
+import { IoError, writeTextFile } from "std:fs"
+import { programArgs } from "std:args"
+import { getEnv } from "std:env"
+import { runProgram } from "std:process"
+import { Utf8Error, decodeUtf8Lossy } from "std:utf8"
+import { parseI32, toString } from "std:fmt"
+import { join, split, startsWith, trim } from "std:str"
+import { concat, sorted } from "std:array"
+import { die, fanOutArgv, mktempDirArgs } from "./lib/common"
+
+function vlBin(): string {
+  const v = getEnv("VL_BIN")
+  return if v is string && v != "" { v } else { "./scripts/vl-host/target/release/vl" }
+}
+
+const VL = vlBin()
+
+function jobs(): string {
+  const j = getEnv("JOBS")
+  return if j is string && j != "" { j } else { "3" }
+}
+
+function sh(args: string[]): string {
+  const r = runProgram(args[0], args.slice(1, args.length))
+  if r is IoError {
+    die("inst-header-census: cannot run " + args[0] + ": " + r.msg, 2)
+  }
+  return decodeUtf8Lossy(r.stdout)
+}
+
+// The `@run` programs under `path`: the file itself, or those a directory holds.
+function programsUnder(path: string): string[] {
+  if path.length > 3 && path.slice(path.length - 3, path.length) == ".vl" {
+    return [path]
+  }
+  const out: string[] = []
+  for l in split(sh(["grep", "-rl", "--include=*.vl", "^// @run", path]), "\n") {
+    if l != "" { out.push(l) }
+  }
+  return out
+}
+
+// Each build's `inst` shadow rows, as `<file>\t<count>\t<row>`.
+function rowsOf(files: string[]): string[] {
+  const tmp = trim(sh(["mktemp"].concat(mktempDirArgs("inst-census."))))
+  const list = tmp + "/list"
+  const w = writeTextFile(list, join(files, "\n") + "\n")
+  if w is IoError { die("inst-header-census: cannot write " + list, 2) }
+  // Each build's rows go to a file of their own, so workers never interleave a row.
+  const worker = "f=$1; VL_STD=\"$PWD/std\" VL_IR_SHADOW=1 \{VL} build \"$f\" -o /dev/null 2>&1"
+    + " | grep '^\\[ir\\] .*\tinst ' | sed \"s|^\\[ir\\] [^\t]*: \\([0-9]*\\)\t|$f\t\\1\t|\""
+    + " > \"$(mktemp \{tmp}/rows.XXXXXXXX)\""
+  const r = runProgram(
+    "sh",
+    fanOutArgv(list, jobs(), ["sh", "-c", worker, "worker"]),
+  )
+  const all = if r is IoError { "" } else { sh(["sh", "-c", "cat \"$1\"/rows.* 2>/dev/null; true", "cat", tmp]) }
+  sh(["rm", "-r", tmp])
+  if r is IoError {
+    die("inst-header-census: cannot run the builds: " + r.msg, 2)
+  }
+  const out: string[] = []
+  for l in split(all, "\n") {
+    if l != "" { out.push(l) }
+  }
+  return out
+}
+
+// The bin of shadow row `row` (after its `inst decl ` or `inst hole ` prefix), or "" for a row
+// that repeats a slot another row counts: the `switched in` and `fallback in` copies.
+function binOf(row: string): string {
+  if startsWith(row, "switched in ") || startsWith(row, "fallback in ") {
+    return ""
+  }
+  if row == "switched" { return "switched" }
+  if startsWith(row, "fallback: declined: built ") {
+    return "built: " + row.slice(26, row.length)
+  }
+  if startsWith(row, "fallback: declined: ") {
+    return "built: " + row.slice(20, row.length)
+  }
+  if startsWith(row, "fallback: ") { return row.slice(10, row.length) }
+  return row
+}
+
+// Bins over `rows` for prefix `pfx`: each bin's slot count and its programs.
+function census(rows: string[], pfx: string, want: string) {
+  const slots: Map<string, i32> = Map()
+  const progs: Map<string, string[]> = Map()
+  for l in rows {
+    const p = split(l, "\t")
+    if p.length < 3 || !startsWith(p[2], pfx) { continue }
+    const bin = binOf(p[2].slice(pfx.length, p[2].length))
+    if bin == "" { continue }
+    const n = parseI32(p[1])
+    slots[bin] = (slots[bin] ?? 0) + (if n is i32 { n } else { 1 })
+    const ps = progs[bin] ?? []
+    if ps.length == 0 || ps[ps.length - 1] != p[0] { ps.push(p[0]) }
+    progs[bin] = ps
+  }
+  if want != "" {
+    for b in slots.keys() {
+      if startsWith(b, want) {
+        for f in progs[b] ?? [] { print(f) }
+      }
+    }
+    return 0
+  }
+  const bins = sorted(
+    slots.keys(),
+    (a: string, b: string) => (slots[a] ?? 0) > (slots[b] ?? 0),
+  )
+  let total = 0
+  for b in bins { total = total + (slots[b] ?? 0) }
+  print("slots\tprograms\tbin")
+  for b in bins {
+    print(
+      toString(slots[b] ?? 0)
+        + "\t"
+        + toString((progs[b] ?? []).length)
+        + "\t"
+        + b,
+    )
+  }
+  print(toString(total) + "\t\ttotal")
+  return 0
+}
+
+function main() {
+  const got = programArgs()
+  if got is Utf8Error { die("inst-header-census: arguments are not UTF-8", 2) }
+  const args: string[] = if got is Utf8Error { [] } else { got }
+  let pfx = "inst decl "
+  let want = ""
+  const paths: string[] = []
+  let i = 0
+  while i < args.length {
+    if args[i] == "--hole" {
+      pfx = "inst hole "
+    } else if args[i] == "--list" && i + 1 < args.length {
+      want = args[i + 1]
+      i = i + 1
+    } else {
+      paths.push(args[i])
+    }
+    i = i + 1
+  }
+  if paths.length == 0 { paths.push("tests/cases") }
+  let files: string[] = []
+  for p in paths { files = files.concat(programsUnder(p)) }
+  return census(rowsOf(files), pfx, want)
+}
+
+main()
