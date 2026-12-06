@@ -676,6 +676,12 @@ function f(c: boolean, a: i64, b: f64): f64 {
 > `x + 0.5` does. Operators compute at each member's own type, as Julia dispatches, so `i64 | f64`
 > stays exact and `is` still answers after arithmetic. Every join form follows one rule, so
 > rewriting `??` or a list literal as the `if` it spells never changes what a program prints.
+> Prior art: a literal adopting the other value's type is Go's untyped constants (with the same
+> representability test, though Go refuses a misfit) and Swift's literal typing; Rust adopts a float
+> literal but not an integer one. Widening two typed numbers at a join is Java's and C#'s numeric
+> promotion without its lossy pairs (`long` with `double`); Go, Swift, Rust and Kotlin refuse the mix.
+> A union where no exact conversion exists has no direct precedent; Julia comes nearest, since its
+> branches keep their own types and arithmetic dispatches on the member.
 
 > The acceptance grid is `scripts/oracle/join-grid.ts` (4 literals × 4 types × 4 join forms).
 
@@ -1687,8 +1693,11 @@ that leaves `b` out, with its names meaning what they mean where the function is
 the last parameter can be a rest parameter `...xs: T[]`. `f(...list)` spreads a list into a rest
 parameter, and only into one.
 
-> Why: A list spreads only into a rest parameter because VL has no tuple type, and a list's length
-> is not known when the program is checked.
+> Why: A rest parameter fixes the argument count at every direct call, which a list parameter
+> does not, so a call can be compiled for its count (as C++'s variadic templates and Julia's
+> specialization do) and the function always receives a list it alone holds. A list spreads only
+> into a rest parameter because VL has no tuple type, and a list's length is not known when the
+> program is checked.
 
 <a id="t8-3"></a>**T8.3** A function can be used as another function type when each argument of that type
 converts to the function's parameter, and the function's result converts to that type's result,

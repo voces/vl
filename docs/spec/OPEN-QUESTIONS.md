@@ -213,6 +213,31 @@ written here" and cannot be a type name.
 inferred union keeps one spelling, the `type` that names it; a marker can come later without
 changing any program. No reference language caps an inferred literal union, so the cap is VL's own.
 
+### <a id="q25"></a>Q25. Type-level helpers
+
+Raised by [types.md §T11](types.md#t11), which names a binding's type but computes no new one.
+
+**Today.** No type operator computes a type from another. Narrowing and `x!` remove `null`,
+structural records let a narrower record type stand for a wider record, and `typeof x` names a
+type inference left unwritten.
+
+```vl
+type User = { name: string, age: i32 }
+type Named = { name: string }
+const u: User = { name: "a", age: 3 }
+const n: Named = u
+print(n.name) // prints a
+```
+
+**Options.**
+(a) Today: no computed types.
+(b) A few named helpers, first an "every field optional" type for update records (TypeScript's
+`Partial<T>`).
+(c) A type-level language: conditional types, mapped types, `keyof` and `infer`, as TypeScript has.
+
+**Recommendation: (a), with (b)'s `Partial` first if a program asks.** (c) makes checking slower and
+its errors harder to read, and inference already writes most of the types it would compute.
+
 ## <a id="notes"></a>Notes
 
 ### <a id="q16"></a>Q16. Tuple types
