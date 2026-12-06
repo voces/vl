@@ -1363,13 +1363,16 @@ f(n: 2) // refused: named arguments work only on declared functions, not on a fu
 > Why: Names as part of a function type's identity would put a name on every lambda and inferred
 > function type, and make two otherwise equal closures unassignable over a spelling.
 
-A function type names every parameter or none of them.
+A function type may name some of its parameters and not others.
 
 ```vl
-type G = (fn: i32, i64) => i32 // refused: name every parameter of a function type, or none of them
+type Visit = (node: i32, i32) => boolean
+const v: Visit = (a: i32, b: i32) => a < b
+print(v(1, 2)) // prints true
 ```
 
-> Why: A half-named list reads as though the unnamed slots were a different kind of parameter.
+> Why: A name is documentation only, so naming just the slots worth naming loses nothing (owner,
+> 2026-12-06: "it's fine to not keep the rule for partial naming of params").
 
 <a id="t8-2"></a>**T8.2** A parameter may be optional (`b?: T`, type `T | null`) or have a default
 (`b: T = e`). A default is the declaration's expression, evaluated at each call that leaves
