@@ -44,7 +44,8 @@ order:
    a forward `array.copy` reproduces. When it copies, each stepped variable jumps by the trip count
    and the loop's first test leaves it; when it does not, the loop runs unchanged and traps where
    it would have. The copy is exact because a list read and store at the element's own rep move
-   the stored bits and every slot below a list's length holds a value
+   the stored bits (a sub-word element is read extended into an i32 and stored back truncated) and
+   every slot below a list's length holds a value
    ([`collections`](../collections/README.md)). A copy loop is not unrolled, since after the copy
    it runs no trip; one whose copy declines at run time runs rolled.
 
@@ -134,9 +135,9 @@ written.
 Partial: every unit goes through the IR, but the builder is not yet a closed language and the
 lowering is exhaustive over ops only.
 - Copy loops not matched yet, each left rolled: a bound re-read each test (`i < xs.length`),
-  inclusive tests, a list read through a field, an element bound to a name, packed lists, a body
-  with `continue`, and loops that appear only after inlining; removed by deciding the loop shape
-  after the optimise passes.
+  inclusive tests, a list read through a field, an element bound to a name, a body with
+  `continue`, and loops that appear only after inlining; removed by deciding the loop shape after
+  the optimise passes.
 - The checked block copy is `RListCopy` with the sentinel `lcAt` -1, not an op of its own.
 - Legacy: the builder imports rep classifiers and planners from `wasmEmit.vl` and `emit_*.vl`;
   removed by the TOTAL ratchets.
