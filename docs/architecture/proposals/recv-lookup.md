@@ -54,28 +54,26 @@ having different reach.
 ## How it would be built
 
 An operator use reads `opDeclFor`, and no reader scans every declaration of the operator to
-choose one. What is left makes the operator half hold in generic bodies and makes method calls
-read the same producers:
+choose one. A generic or un-annotated body is resolved per instance: an operator use on a type
+parameter or hole marks its function as holding a per-instance pick (`opPickFnNote`, the
+`ovPickFns` bank member calls use), so instances of one layout and two declared types are kept
+apart, and the monomorphizer resolves each use at the instance's pinned receiver
+(`compiler/emit_mono.vl:monoOpCall`, for `a op b`, `a[i]` and `a[i] = v`). What is left makes
+method calls read the same producers:
 
-1. A generic body's operator is resolved at the instance its layout folds into, so two
-   same-layout receivers share the first instance's pick. Operator picks join the per-(site,
-   receiver) bank method calls keep (`ovInstNote`, read through `ovInstPickAt` and
-   `instHeaderMemberSlot`), and the monomorphizer reads it.
-2. Method calls take their scope from the binder's per-spelling resolution and operators from the
+1. Method calls take their scope from the binder's per-spelling resolution and operators from the
    use's module, two readers of one fact. Quoted names join the binder's module scope, and both
    read it.
-3. The method call's home rung reads exports by spelling (`ufcsExportedScopeIn`), the operator's
+2. The method call's home rung reads exports by spelling (`ufcsExportedScopeIn`), the operator's
    by declaration (`declExported`); one export fact per declaration serves both.
-4. A method call's home rung is skipped when its scope binds the spelling to a `self`-function
+3. A method call's home rung is skipped when its scope binds the spelling to a `self`-function
    that does not take the receiver (`ufcsScopeStepsAside` steps aside only for a newtype), where
    an operator use goes on to the receiver type's module. Both take M5.4's rung.
-5. A getter (`get x(self: T)`, [E11.5](../../spec/expressions.md#e11-5)) has its own registry
+4. A getter (`get x(self: T)`, [E11.5](../../spec/expressions.md#e11-5)) has its own registry
    (`getFns`) and joins the lookup as a third reader.
 
 ## Status and gaps
 
-- A generic or un-annotated body's operator is resolved at the instance its layout folds into, so
-  two same-layout receivers both run the first call's declaration; step 1 removes it.
 - `opSiteDecls` (`compiler/check_callee.vl`) answers every declaration of the operator for a site
   that banked none. It is an over-approximation for effects, sound, and goes once every operator
   site banks its pick.
