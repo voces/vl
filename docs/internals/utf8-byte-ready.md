@@ -525,7 +525,7 @@ For whoever executes Step 2, in order. Items 1–2 are already done in this chan
   passed slice; `from_utf8_lossy`; Go's `string(b)` vs `strings.ToValidUTF8`:
   language documentation, not run here (neither toolchain is installed in this
   environment).
-- In-repo: `docs/guide/strings-design.md` §Storage / §API / §Codepoints /
+- In-repo: `docs/internals/strings-design.md` §Storage / §API / §Codepoints /
   §Validity / §Byte view / §Equality; `docs/internals/str-byte-semantics.md`
   §Builders / §Migration checklist item 6, which asked for this audit;
   `docs/internals/string-rep-measurements.md` §2.0 (the fixture blast-radius

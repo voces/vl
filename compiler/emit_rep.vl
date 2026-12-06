@@ -4972,6 +4972,11 @@ let rtNode: RepNode[] = []
 // hash-cons merge keeps the first builder's).
 let rtTy: i32[] = []
 let rtByTy: i32[] = [] // Ty index → node index (-1 unfilled); the cycle breaker
+// Whether the node has no type of its own (minted untyped) or another type maps to it, judged by
+// `tySameSealed`: brand-blind, since a brand has no rep. Its `rtTy` then names no one value's type.
+let rtShared: boolean[] = []
+// The `repTyOf` answers given for a shared node (`repTyOfSharedReads`).
+let rtSharedReads = 0
 // Inner Ty index → the nullable node over it (-1 unfilled). Two nullable types over one inner
 // are one node, so a recursive record's self fields share the node its cycle reaches (D17075).
 let rtNulByInner: i32[] = []
@@ -5094,6 +5099,7 @@ function rtSync() {
   canonRepDirty()
   rtNode = []
   rtTy = []
+  rtShared = []
   rtByTy = []
   rtNulByInner = []
   rncMemo = []
@@ -5127,10 +5133,15 @@ function rtAlloc(n: RepNode, ty: i32): i32 {
   if repShadowOn { rtNodesCur = rtNodesCur + 1 }
   rtNode.push(n)
   rtTy.push(ty)
+  rtShared.push(ty < 0)
   return ix
 }
 
 function rtByTyPut(ty: i32, ix: i32) {
+  if ix >= 0 && ix < rtTy.length && !rtShared[ix] {
+    const own = rtTy[ix]
+    if own != ty && !tySameSealed(own, ty) { rtShared[ix] = true }
+  }
   while rtByTy.length <= ty { rtByTy.push(-1) }
   rtByTy[ty] = ix
   return 0
@@ -6035,8 +6046,14 @@ function rtNulVKind(ix: i32): VKind | null {
 // Whether the tree has type `ty` as a type no value has, so a result of it returns nothing.
 // The type that first built rep node `r`, whose rep is `r`; -1 outside the tree.
 export function repTyOf(r: i32): i32 {
-  return if r >= 0 && r < rtTy.length { rtTy[r] } else { -1 }
+  if r < 0 || r >= rtTy.length { return -1 }
+  if rtShared[r] { rtSharedReads = rtSharedReads + 1 }
+  return rtTy[r]
 }
+
+// How many times `repTyOf` has answered for a node several types share: the answer is then a
+// type of that layout, not the reader's, and the end state gives none such (D18635).
+export function repTyOfSharedReads(): i32 { return rtSharedReads }
 
 // The type `repNodeOfDesc`'s node is of, or -1.
 export function repDescTy(d: RepDesc): i32 {

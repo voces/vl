@@ -933,6 +933,11 @@ function arr(heap: i32, nul: boolean): i32 { return repRawOf(heap, nul) }
 
 function eqz(x: Opnd): Opnd { return instr(BOOL(), 0x45, [x]) }
 
+// `a <u b`, `a >u b` and `a >=u b` over i32s.
+function ltU(a: Opnd, b: Opnd): Opnd { return instr(BOOL(), 0x49, [a, b]) }
+function gtU(a: Opnd, b: Opnd): Opnd { return instr(BOOL(), 0x4b, [a, b]) }
+function geU(a: Opnd, b: Opnd): Opnd { return instr(BOOL(), 0x4f, [a, b]) }
+
 function shl(x: Opnd, k: i32): Opnd { return op(I32(), "shl", x, i32(k)) }
 
 function alen(a: Opnd): Opnd { return raw(I32(), "array.len", aTy(), [a], 0) }
@@ -1537,6 +1542,68 @@ export function irListGrowFnCode(out: u8[], lTy: i32, bTy: i32): i32 {
   eff("struct.set", lTy, [l, bk], 0)
   eff("struct.set", lTy, [l, cap], 2)
   return finish("__grow__", out)
+}
+
+// `__list_copy_<row>__(dst, d, src, s, n, down) -> i32`, a copy loop's block copy (`irCopyFact`):
+// 0, copying nothing, unless the loop from first-trip indices `d` and `s`, counting down when
+// `down`, would write the same `n` elements without trapping. Unsigned tests catch a wrapped
+// start or count; over one backing, the order must be one `array.copy` reproduces.
+export function irListCopyFnCode(out: u8[], lTy: i32, bTy: i32): i32 {
+  begin(I32())
+  const dst = param(arr(lTy, true))
+  const d = param(I32())
+  const src = param(arr(lTy, true))
+  const s = param(I32())
+  const n = param(I32())
+  const down = param(I32())
+  const m = local(I32(), 6)
+  const bd = local(arr(bTy, true), 7)
+  const bs = local(arr(bTy, true), 8)
+  const zero = i32(0)
+  set(m, sub(n, i32(1)))
+  // Counting down, the loop reads `start - m .. start`: in range when `start < len` and `m <=
+  // start`, and its low end is then `start - m`. Counting up, `start .. start + n`.
+  open()
+  returnIf(geU(d, field(dst, lTy, 1, I32())), zero)
+  returnIf(gtU(m, d), zero)
+  returnIf(geU(s, field(src, lTy, 1, I32())), zero)
+  returnIf(gtU(m, s), zero)
+  set(d, sub(d, m))
+  set(s, sub(s, m))
+  const bw = close()
+  open()
+  returnIf(gtU(d, field(dst, lTy, 1, I32())), zero)
+  returnIf(gtU(n, sub(field(dst, lTy, 1, I32()), d)), zero)
+  returnIf(gtU(s, field(src, lTy, 1, I32())), zero)
+  returnIf(gtU(n, sub(field(src, lTy, 1, I32()), s)), zero)
+  const fw = close()
+  put(sIf(test("ne", down, zero), bw, fw, -1, false))
+  set(bd, field(dst, lTy, 0, arr(bTy, true)))
+  set(bs, field(src, lTy, 0, arr(bTy, true)))
+  // Over one backing, a loop counting up overwrites what it has yet to read when the
+  // destination starts inside the source past its start; counting down, before it.
+  const same = raw(BOOL(), "ref.eq", -1, [bd, bs], 0)
+  open()
+  returnIf(
+    test(
+      "and",
+      test("eq", down, zero),
+      test("and", test("gt", d, s), ltU(sub(d, s), n)),
+    ),
+    zero,
+  )
+  returnIf(
+    test(
+      "and",
+      test("ne", down, zero),
+      test("and", test("lt", d, s), ltU(sub(s, d), n)),
+    ),
+    zero,
+  )
+  when(same, close())
+  eff("array.copy", bTy, [bd, d, bs, s, n], bTy)
+  ret(i32(1))
+  return finish("__list_copy__", out)
 }
 
 // —— scalar and record list views ——

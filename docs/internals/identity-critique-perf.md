@@ -1,6 +1,6 @@
 # Identity proposal — performance critique
 
-**Cross-examination of `docs/identity-design.md` from ONE angle: performance and
+**Cross-examination of `docs/internals/identity-design.md` from ONE angle: performance and
 implementation cost on WasmGC.** Measured 2026-09-01 against the live seed (self-compiled
 from this worktree's `compiler/*.vl`; `refresh-compiler.sh` rc 0), binaryen 130
 (`node_modules/.bin/`), the `vl` host (wasmtime 47), and Deno/V8 for in-process timing.

@@ -1,6 +1,6 @@
 ## `std:utf8`
 
-- **A VL `string` IS its UTF-8 bytes** (`docs/guide/strings-design.md` §Storage/§API), so
+- **A VL `string` IS its UTF-8 bytes** (`docs/internals/strings-design.md` §Storage/§API), so
   `utf8Length` collapses to `self.length` and `encodeUtf8` to `self.bytes()`. The collapse is
   sound only because §Wrap ruled `encodeUtf8` RAW: a string holding malformed bytes keeps
   them through the encoder, so `.length` counts exactly what it emits. Decoding to code

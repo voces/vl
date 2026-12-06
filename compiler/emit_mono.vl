@@ -8,6 +8,7 @@ import {
 } from "./emit_lam_tpl"
 import { wsSlotTestOf } from "./check_width"
 import { asgStartsRegion } from "./binding_regions"
+import { opIdxDeclared } from "./check_callee"
 import {
   assignable,
   bindGenWalk,
@@ -224,7 +225,7 @@ import {
 import { flatConstOfTyProp } from "./check_annot_resolve"
 import { inferRetTyIxOf } from "./check_infer_ret"
 import { litTyOfExpr } from "./check_match_desugar"
-import { memberRungOnTy } from "./check_builtin_methods"
+import { memberRungAt, selfFnAdmitsAt } from "./check_demands"
 import {
   numUnionResultTy,
   valueJoinAt,
@@ -322,6 +323,7 @@ import {
   IsExpr,
   LetDecl,
   LoopVar,
+  MC_RUNG_BUILTIN,
   MatchExpr,
   Member,
   Node,
@@ -330,6 +332,9 @@ import {
   ObjLit,
   OptMember,
   P,
+  PIN_ANON,
+  PIN_NONE,
+  PIN_SIGKEY,
   Param,
   Paren,
   Program,
@@ -351,6 +356,8 @@ import {
   binderNameAt,
   callIsNever,
   callMarksCarry,
+  callTyArgEndsOf,
+  callTyArgsOf,
   declNameTokOf,
   elseIfLink,
   fnNameIsLambda,
@@ -401,20 +408,12 @@ import {
   ovInstChainAt,
   ovInstPickAt,
   ovInstPickDeclAt,
+  setCallTyArgs,
+  spreadArgOf,
   tailValueLeaves,
   tsMentionsAnyName,
   ufcsAliasAtSite,
   ufcsSiteCarry,
-} from "./ast"
-import {
-  MC_RUNG_BUILTIN,
-  PIN_ANON,
-  PIN_NONE,
-  PIN_SIGKEY,
-  callTyArgEndsOf,
-  callTyArgsOf,
-  setCallTyArgs,
-  spreadArgOf,
 } from "./ast"
 // Monomorphization rewrites a call's callee name on a node the arena already holds;
 // `compiler/symbols.vl` is the discipline that in-place write follows.
@@ -7146,6 +7145,10 @@ function monoPinBin(ix: i32, n: BinExpr, pNames: string[], pTys: i32[]): i32 {
   // limbs cannot be rebuilt independently — left whole, exactly as
   // `monoFoldTyParamLayout` leaves it.
   if n.binCompound != "" { return ix }
+  const tg = nodeAt(n.binLeft)
+  // An index store's or an object pin's operator is the declaration its own type reaches (E17.1).
+  const sc = if tg is Index && n.binOp == "=" { monoOpCall("[]=", [tg.idxArr, tg.idxIndex, n.binRight], pNames, pTys) } else if drwDispatchOp(n.binOp) { monoOpCall(n.binOp, [n.binLeft, n.binRight], pNames, pTys) } else { -1 }
+  if sc >= 0 { return sc }
   const bl = monoPinBinOps(n.binLeft, pNames, pTys)
   const br = monoPinBinOps(n.binRight, pNames, pTys)
   const plt = monoPinnedOperandTy(n.binLeft, pNames, pTys)
@@ -7197,31 +7200,26 @@ function monoPinBin(ix: i32, n: BinExpr, pNames: string[], pTys: i32[]): i32 {
       }
     }
   }
-  if plt >= 0 {
-    // D511: an object pin with a free `self`-function named for the operator. The name is
-    // receiver-keyed (`+@Vec3`), so a generic body's `a + b` at a concrete object pin
-    // resolves from the pinned left type to that type's own operator (B14 generalized).
-    if drwDispatchOp(n.binOp) {
-      const pot = tyAt(plt)
-      if pot is TyObj {
-        const opFn = opDeclFor(n.binOp, plt, ix)
-        if opFn != "" {
-          const oargs: i32[] = []
-          oargs.push(bl)
-          oargs.push(br)
-          const opCallee = mkIdent(opFn, -1)
-          identFromDecl(opCallee, monoFnDeclNamed(opFn))
-          return mkCall(opCallee, oargs, -1)
-        }
-      }
-    }
-  }
   if bl == n.binLeft && br == n.binRight { return ix }
   // The copy keeps the operator, so it answers the checked type of the node it re-makes.
   const nb = mkBinary(n.binOp, bl, br, n.pos)
   nodeSrcNote(nb, ix)
   nodeTyCarry(nb, ix)
   return nb
+}
+
+// A call of the operator `op` the receiver `raw[0]` reaches in its module under the pins, a pinned
+// parameter or a field or element read of one (spec E17.1), over `raw` walked; -1 for none.
+function monoOpCall(op: string, raw: i32[], ps: string[], pt: i32[]): i32 {
+  // A program that declares no operator skips the pinned-type walks.
+  const t = if !opIdxDeclared() { -1 } else if monoPinnedOperandTy(raw[0], ps, pt) >= 0 { monoPinnedOperandTy(raw[0], ps, pt) } else { monoPinnedReadTy(raw[0], ps, pt, 8) }
+  const fn = if t >= 0 && tyAt(t) is TyObj { opDeclFor(op, t, raw[0]) } else { "" }
+  if fn == "" { return -1 }
+  const callee = mkIdent(fn, -1)
+  identFromDecl(callee, monoFnDeclNamed(fn))
+  const args: i32[] = []
+  for a in raw { args.push(monoPinBinOps(a, ps, pt)) }
+  return mkCall(callee, args, -1)
 }
 
 // The type read `x` has under the pins: a pinned parameter, a field of a record or an element of
@@ -7291,8 +7289,8 @@ function monoPinBlock(ix: i32, n: Block, pNames: string[], pTys: i32[]): i32 {
 }
 
 // `drwWalk`'s member-call arm for a receiver typed by a type parameter, which it
-// leaves to each instance: built-in, then field, then the `self`-function, asked of the
-// argument's own type (`memberRungOnTy`, D2517) — a `Set`'s pin name spells its map rep.
+// leaves to each instance: the rung the checker's order gives the argument's own type
+// (`memberRungAt`, D2517) — a `Set`'s pin name spells its map rep.
 // An unpinned deferred call takes the function. Returns -1 when no rung rewrites the call.
 function monoPinMemberCall(
   ix: i32,
@@ -7309,7 +7307,7 @@ function monoPinMemberCall(
     if pat >= 0 && !tyHasTyVar(pat) { precvArgTy = pat }
   }
   let prung = MC_RUNG_BUILTIN
-  if precvArgTy >= 0 { prung = memberRungOnTy(precvArgTy, pcallee.memProp) }
+  if precvArgTy >= 0 { prung = memberRungAt(ix, precvArgTy, pcallee.memProp) }
   else if drwMemberDeferred(ix) { prung = 0 }
   // A map's `get` is the read `m[k]`, as `drwWalk` spells it on a concrete map (D1522),
   // over a receiver node that carries the pinned map type the read lowers by.
@@ -7345,8 +7343,10 @@ function monoPinMemberCall(
     )
     if (
       prung == MC_RUNG_BUILTIN && tyIsMap(elabWalkTy(pcallee.memObj))
-      || ga.length > 0 && tyIsMap(ga[0])
+      || ga.length > 0 && tyIsMap(ga[0]) && !selfFnAdmitsAt(ix, "get", precvArgTy)
     ) {
+      // A union of maps has no built-in rung: its `get` is the read unless a `self`-function admits it.
+
       const pmg2 = mkIndex(pcallee.memObj, nargs[0], n.pos)
       nodeTyCarry(pmg2, ix)
       // A per-arm read's value is the call's at this instance, not the template's open type.
@@ -7565,6 +7565,8 @@ function monoPinBinOpsRaw(ix: i32, pNames: string[], pTys: i32[]) {
       return mkOptMember(oo, n.omProp, n.omDot, n.pos)
     }
     Index => {
+      const rc = monoOpCall("[]", [n.idxArr, n.idxIndex], pNames, pTys)
+      if rc >= 0 { return rc }
       const ia = monoPinBinOps(n.idxArr, pNames, pTys)
       const ii = monoPinBinOps(n.idxIndex, pNames, pTys)
       if ia == n.idxArr && ii == n.idxIndex { return ix }
