@@ -184,6 +184,10 @@ Owners and parkings are a coordinator ruling (2026-12-04).
 - **A union-of-lists generic call resolved at compile time** (owner ruling (a), 2026-11-18).
   Where a union argument's member is statically known at the call, the run-time tag dispatch the
   ruling builds resolves to the one instance, as an optimisation. Spec T9.1.
+- **Rest calls compiled for their argument count** (owner kept rest parameters, 2026-12-06). A
+  direct call with a known count below a cutoff gets its own copy of the function: the rest list
+  is replaced by the arguments, its length is a constant, and loops over it unroll, so
+  `min(a, b)` builds no list. Measure the per-call cost of a 2- or 3-element rest call first. Spec T8.2.
 
 ## Consumers
 
