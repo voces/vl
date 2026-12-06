@@ -879,11 +879,11 @@ file it as a REFUTATION PIN: the witness is the program that must keep RUNNING, 
 status `runs today and must keep running`, so it flips the day someone lands the refused
 change. D171/D172/D173 are that shape.
 
-`tests/vl_inventory_rows_test.ts` enforces the structural half of this on every PR (a
+`tests/vl-scripts/inventory_rows.test.vl` enforces the structural half of this on every PR (a
 known-outcome status line, and a `Repro:` label with a real BLOCK under it — neither half
 alone) in ~15ms, without running any program.
 
-**And `tests/vl_inventory_refs_test.ts` asks the question none of the above can**: of every
+**And `tests/vl-scripts/inventory_refs.test.vl` asks the question none of the above can**: of every
 `D<id>` the tree CITES, which one has NO row? #2405 resolved a conflict in the inventory's
 tail and deleted a row, leaving ten citations standing in the decision log, `ROADMAP.md`,
 `compiler/check_state.vl` and a test — and every gate was green, because every instrument

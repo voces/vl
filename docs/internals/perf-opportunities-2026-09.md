@@ -991,7 +991,7 @@ pieces; rungs 2k–16k at load 20 → 13, rungs 32k–64k at load 15.6 → 13.5.
 A re-run of the whole ladder at load **243** gave ×4.26 and ×5.30 on the top two rungs
 while `join` stayed flat at 0.03–0.04 s across every N — the absolute times move with the
 box, the shape does not, which is the whole argument.
-`docs/guide/strings-design.md:797-816` measures the same shape independently (20,000
+`docs/internals/strings-design.md:797-816` measures the same shape independently (20,000
 appends 0.31 s, 40,000 1.44 s, 80,000 9.47 s) and records the history that matters: **the
 fix once existed.** "B7b string-accumulation fusion … shipped in `compiler/toWasm.ts` and
 **died with the TS core — it was never ported to `compiler/*.vl`**." Nothing caught it

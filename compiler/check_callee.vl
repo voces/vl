@@ -30,6 +30,7 @@ import {
   IsExpr,
   LetDecl,
   LoopVar,
+  MC_RUNG_SELF_FN,
   MatchExpr,
   Member,
   NullLit,
@@ -53,6 +54,7 @@ import {
   declExported,
   elseIfLink,
   isBinOpFuncName,
+  memberCallRungOf,
   nodeAt,
   nodeSpineChildren,
   ufcsAliasAtSite,
@@ -105,6 +107,12 @@ export let opIdxDecls: i32[] = []
 // the node it resolved it at: an `Index` for a read, the assignment `BinExpr` for an index
 // write, the `BinExpr` for a binary operator. Later passes read it rather than re-derive it.
 export let opSiteDecl: {[i32]: i32} = Map()
+// The declared `self` type of each `self`-function, by its function node: read after the
+// checker's scopes close, by the emitter's per-instance member-call order (`memberRungAt`).
+export let selfDeclTy: {[i32]: i32} = Map()
+// `memberRungAt`'s answers by site and receiver type, the first asker's (the checker's), so a
+// later reader whose scopes have closed takes the rung the checker took (D2476).
+export let rungAtBank: {[string]: i32} = Map()
 
 // The function bodies currently being summarised, innermost last. A call inside a callee body may
 // name a function declared in that body, or in a sibling frame of it, and a by-name lookup reads
@@ -242,8 +250,13 @@ export function callDeclFnIx(cn: Call, callIx: i32) {
       return -2 // an intrinsic named by a bare identifier
     }
     Member => {
-      // A built-in of the receiver's type runs whatever `self`-function shares its name.
-      if builtinMethodOn(recvTyOf(cf.memObj), cf.memProp) { return -2 }
+      // A built-in of the receiver's type, unless a `self`-function took the call (spec E11.6).
+      if (
+        builtinMethodOn(recvTyOf(cf.memObj), cf.memProp)
+        && memberCallRungOf(callIx) != MC_RUNG_SELF_FN
+      ) {
+        return -2
+      }
       // The declaration the binder recorded for the spelling; a `self` lambda is a value.
       const md = memberDeclOf(cn.callFn)
       if md >= 0 {
@@ -561,6 +574,8 @@ export function calleeReset() {
   opIdxFns = []
   opIdxDecls = []
   opSiteDecl = Map()
+  selfDeclTy = Map()
+  rungAtBank = Map()
   weRoots = []
   weFnDeclSlot = Map()
   weFnDeclTabs = []

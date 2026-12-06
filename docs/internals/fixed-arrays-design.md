@@ -110,7 +110,7 @@ Each is **[measured]** (a program was run on today's master seed, `0502ce8f0`), 
   body writes the loop variable, holds a function, makes a call that is not an inline memory
   intrinsic, or a step would wrap ([`ir-closed`](../architecture/ir-closed/README.md#how-it-works)).
 * **A4 [read]. Records, lists and maps stay reference types.** Nothing here changes them.
-* **A5 [read]. This overrides two sections of `docs/guide/collections-design.md`.** §VL.6 and
+* **A5 [read]. This overrides two sections of `docs/internals/collections-design.md`.** §VL.6 and
   §OQ.2 hold that value-versus-reference is a language-wide call. Q1 makes `T[N]` the
   exception: a numeric aggregate, not a collection. §VL.7's "one user-facing collection" is
   overridden too; its inferred header-less representation of `T[]` stays a separate,

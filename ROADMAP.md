@@ -216,7 +216,7 @@ Each consumer keeps its own list. Re-run an ask before scheduling it.
   module declares and nothing reads. The goal is to refuse only a global that reachable code reads or
   writes.
 - **C-ci-compile.** The cross-program checked-form cache (perf-opportunities-2026-09.md §B1) would
-  remove the per-file std re-check that dominates `vl_check_codegen_test.ts`. Re-measure first.
+  remove the per-file std re-check that dominates `tests/vl/check_codegen.test.vl`. Re-measure first.
 - **`vl test` follow-ups:**
   - f64 failure rendering;
   - per-test timings and timeouts;

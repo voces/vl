@@ -12,7 +12,7 @@ const ROOT = new URL("../../..", import.meta.url).pathname;
 const INVENTORIES = ["docs/internals/inventory", "docs/internals/inventory-2"];
 const TRACK_DIR = "docs/roadmap";
 
-// A row heading, as tests/vl_inventory_refs_test.ts reads it, widened to five digits.
+// A row heading, as tests/vl-scripts/inventory_refs.test.vl reads it, widened to five digits.
 const HEAD = /^#{2,4}\s+(D\d{1,5}(?:-?[A-Za-z][A-Za-z0-9]*)?)\b/;
 const ANY_HEAD = /^#{1,6}\s/;
 const CITE = /(?<![A-Za-z0-9_])D(\d{1,5})(?![0-9A-Za-z_])/g;
