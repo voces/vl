@@ -55,6 +55,7 @@ import {
   i32ToStr,
   memberCallRungOf,
   nodeAt,
+  ovInstPickDeclAt,
   ufcsAliasAtSite,
   ufcsModOfNode,
 } from "./ast"
@@ -845,11 +846,18 @@ function psCallee(e: i32, cn: Call, inst: i32): i32 {
   const recv = psRecv(cn.callFn)
   if recv >= 0 {
     const prop = psRecvProp(cn.callFn)
-    // In an instance whose binding closes the receiver's type, the rung is read on that type:
-    // the one the checker banked at the call holds for every instance only where none does.
+    // In an instance whose binding changes the receiver's type, the rung is read on that type
+    // and is final: the one the checker banked at the call holds for every instance only where
+    // no binding changes the receiver.
     const raw = recvTyOf(recv)
     const at = psInstTy(raw, inst)
-    let rung = if at != raw { memberRungAt(e, nonNullTy(at), prop) } else { memberCallRungOf(e) }
+    if at != raw {
+      const ir = memberRungAt(e, nonNullTy(at), prop)
+      if ir == MC_RUNG_BUILTIN { return -2 }
+      if ir == MC_RUNG_FIELD { return -1 }
+      return psSelfFnAt(e, prop, nonNullTy(at))
+    }
+    let rung = memberCallRungOf(e)
     if rung == 0 { rung = memberRungAt(e, nonNullTy(raw), prop) }
     if rung == MC_RUNG_BUILTIN { return -2 }
     if rung == MC_RUNG_FIELD { return -1 }
@@ -870,6 +878,14 @@ function psSelfFnOf(e: i32, prop: string): i32 {
   const ad = fnDeclIx[ufcsAliasAtSite(e, prop)] ?? -1
   if ad >= 0 && methodFnOfDecl(ad) == ad { return ad }
   return PS_CALLEE_UNKNOWN
+}
+
+// The `self`-function an instance whose receiver is typed `at` takes at method call `e`: the
+// candidate that instance picked, else the one the site names.
+function psSelfFnAt(e: i32, prop: string, at: i32): i32 {
+  const pd = ovInstPickDeclAt(e, at)
+  if pd >= 0 && pd < P.nodes.length && methodFnOfDecl(pd) == pd { return pd }
+  return psSelfFnOf(e, prop)
 }
 
 // The receiver of a method call spelled `x.m(a)` or `x?.m(a)`, or -1 for any other callee.
@@ -1011,7 +1027,9 @@ function psBuiltinCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
   }
   const prop = psRecvProp(cn.callFn)
   const rty = nomErasedTyIx(
-    strLitRecvTy(nonNullTy(recvTyOf(psRecv(cn.callFn)))),
+    strLitRecvTy(
+      nonNullTy(psInstTy(recvTyOf(psRecv(cn.callFn)), inst)),
+    ),
   )
   const recv = psVal(psRecv(cn.callFn), inst, cur)
   const el = psKidOf(recv, "[]")

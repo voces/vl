@@ -47,9 +47,10 @@ producer, because a type-fitting set beside it for effects would be a second pro
   open instance is handed or returns. A value no move gives a place is opaque, never empty. A
   method call, `.` or `?.`, takes its callee from the checker's member order on the receiver's
   type as the walking instance's binding closes it (`compiler/check_demands.vl:memberRungAt`),
-  since the rung the checker banked at the call (`compiler/ast.vl:memberCallRungOf`) holds for
-  every instance only where no binding changes the receiver: a built-in, a call through the field's
-  value, or the `self`-function the checker chose. A built-in moves values by its declared
+  whose `self`-function rung takes the candidate that instance picked
+  (`compiler/ast.vl:ovInstPickDeclAt`), else the site's; the rung the checker banked at the call
+  (`compiler/ast.vl:memberCallRungOf`) is read only where no binding changes the receiver. A
+  built-in's signature is read on the same instance type. A built-in moves values by its declared
   signature (`builtinSigOf`), and an argument or result that is not its element is opaque; a
   `map` or `filter` callback takes one element. A spread delivers its
   argument's elements; a rest argument reaches the walk packed as a list literal. No reader falls back to a type-fitting set.
@@ -141,7 +142,9 @@ producer, because a type-fitting set beside it for effects would be a second pro
    call-result reader switches (step 4). Also left: a row naming both a nested function's own
    holes and an encloser's stays open, since each enclosing instance is read alone; it closes by
    substituting through the composed chain, the walking instance's binding and then each
-   parent's, with substitution deciding once, in the walk and the shadow alike.
+   parent's, with substitution deciding once, in the walk and the shadow alike; a member call's
+   receiver type already reads the composed chain (`psInstTy`), and the key reads become that one
+   reader.
 4. Switch the readers. Built: a call through a value binds each open member that reaches it at the
    parameter types of the function type the call's callee is typed at, closed by substitution; an
    argument type stands in only for a parameter that type leaves open
