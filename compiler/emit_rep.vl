@@ -85,6 +85,7 @@ import {
   armStageElemTyIx,
   emitPhase,
   emitPhaseReached,
+  fnrepIsMinted,
   msFreeByTy,
   msFreeChain,
   msFreeCount,
@@ -5456,6 +5457,27 @@ export function repRecordFieldNames(r: i32): string[] {
   return if t is TyObj { t.objFieldNames } else { [] }
 }
 
+// Whether a node reachable from `rs` (not through `seen`) is a record keyed by no heap, so a record
+// holding it is stored as FNREP decides too.
+function rtKidsHideHeap(rs: i32[], seen: i32[]): boolean {
+  for r in rs {
+    if r < 0 || i32ListHas(seen, r) { continue }
+    seen.push(r)
+    const n = repNodeAt(r)
+    if n is RRecord && n.rrHeapKey < 0 { return true }
+    if rtKidsHideHeap(repNodeKids(r), seen) { return true }
+  }
+  return false
+}
+
+// Record type `ty`'s heap key: its canonical identity, or -1 for a record whose storage FNREP
+// decides per place (one that may hold a function, or one it minted), whose row beside the value
+// names the heap.
+function rtRecHeapKey(ty: i32): i32 {
+  if repRowHoldsFn(ty) || fnrepIsMinted(ty) { return -1 }
+  return repCanonId(ty)
+}
+
 // The struct-node builder, split from `rtOfObj` so a single-member union can
 // build its member's shape under the union's memo index with variant-ness forced
 // off. `memoTy` keys `rtByTy` (the cycle breaker, so a self-reference through the
@@ -5469,7 +5491,7 @@ function rtOfObjAs(
   const rn: RRecord = {
     rrFields: [],
     rrVariant: variant,
-    rrHeapKey: repCanonId(objTy),
+    rrHeapKey: rtRecHeapKey(objTy),
   }
   const ix = rtAlloc(rn, objTy)
   rtByTyPut(memoTy, ix)
@@ -5485,6 +5507,7 @@ function rtOfObjAs(
     k = k + 1
   }
   rn.rrFields = fs
+  if rn.rrHeapKey >= 0 && rtKidsHideHeap(fs, [ix]) { rn.rrHeapKey = -1 }
   return rtComplete(ix, memoTy)
 }
 
