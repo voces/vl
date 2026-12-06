@@ -390,7 +390,8 @@ print(t("c") || t("d"))
 
 ## <a id="e5"></a>E5. Null operators
 
-<a id="e5-1"></a>**E5.1** `a?.f` and `a ?? b`, and the type of `a ?? b`, are defined in [types.md §T5.2](types.md#t5-2).
+<a id="e5-1"></a>**E5.1** `a?.f` and `a ?? b`, and the type of `a ?? b`, are defined in [types.md §T5.2](types.md#t5-2), and
+how far `?.` guards its chain in [§T5.2a](types.md#t5-2a).
 `??` binds at the loosest binary level ([E1.2](#e1-2)).
 
 ```vl

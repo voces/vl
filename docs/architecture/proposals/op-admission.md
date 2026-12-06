@@ -11,8 +11,9 @@ base — and `lowered(ty, op)`; no site or emitter reader keeps its own kind tab
 ## Prevents by construction
 
 One admission site accepting a shape another refuses, or a union refused that every member supports.
-A check-clean program the emitter cannot lower: where a shape is supported but not lowered, the
-refusal names a capability gap ("not yet lowered: …"), never a rule. A runtime check the program
+A step after `?.` refused though the plain step is admitted at the guarded type, or one that
+absorbs a `null` other than the one its `?.` met. A check-clean program the emitter cannot lower:
+where a shape is supported but not lowered, the refusal names a capability gap ("not yet lowered: …"), never a rule. A runtime check the program
 asked for (`x!`, `as!`) that traps without its located reason, or prints its place two ways.
 
 ## Rulings
@@ -53,6 +54,7 @@ one, so key equality is one compositional relation and a record holding NaN is f
 | `.length`, string methods | the receiver funnel | a literal union is its string | built |
 | render | `tplUnionRendersTy` | every member renders | left: a mixed union's render is per-arm dispatch, [`union-arms`](../union-arms/README.md) |
 | `as%` | per member | every integer member wraps | built; joins `admits` with its next consumer |
+| a step after `?.` | the same step at the guarded receiver's type | types.md T5.2a; a struct-field link keeps its per-link read | partial |
 | `x!` | every operand but `null` alone | the type without `null`; an operand `tyProvesNonNull` holds of is `dead-non-null-assertion`, still lowered | partial: `checkNonNullAssert` decides it outside `admits` |
 | order | E3.3 | per member pair | left, with its consumer |
 | `==` | `isEquatable` | eq-plan | left, with [`eq-plan`](eq-plan.md) |
@@ -68,6 +70,18 @@ quiet pass and through the `!= null` test alike. The warning reads `tyProvesNonN
 test's predicate, and so decides a diagnostic only, never whether the check runs. The trap reason
 is a per-site string, not an `__as_fail__` row: the rewrite runs before monomorphization, and
 `__as_fail__` is keyed on the emitter's `AsExpr`.
+
+A step after `?.` ([types.md §T5.2a](../../spec/types.md#t5-2a)) is admitted where the same step
+without the guard is admitted at the receiver's guarded type, the value its link reached before the
+chain's `null` (`omGuardTyAt`), and lowered in one place, `compiler/check_opt_chain.vl:optStepLower`,
+to the same value form: `{ const $oq = <receiver>; if $oq == null { null } else { $oq<step> } }`,
+re-checked at once. A step is a guarded link when its receiver is one with no parenthesis or `!`
+between (`optChainLinkAt`). The member, index and call arms hand it every such step except a `.` or
+method link off a struct field, which keeps its per-link read. A guarded type that is nullable in
+its own right is refused before lowering: by the member arm's own-null floor, and by
+`optStepOwes` for an index or a call. A lowered step records its own type as the next link's
+guarded type, and a step off it is lowered too. The rewrite runs at the template only: a guarded
+`.` off a hole is lowered there, since an instance's re-check shares the body and does not rewrite it.
 
 A union `as!` ([expressions.md §E8.2](../../spec/expressions.md#e8-2)) is rewritten by the same
 `castFitAt` value form, `{ const $rc = x; if $rc is T { const $rh: T = $rc; $rh } else {
@@ -95,6 +109,15 @@ Partial. Co-producers the mechanism has not yet absorbed, each with the step tha
 - `exprStrOperand` and the other `exprIsLitAtom` callers outside `strPartAt` decide the atom's
   read from its rep: removed as each moves onto `readContainerTyAt`.
 - Render, order, equality and key admission have their own predicates: removed as each joins `SOp`.
+- A guarded step has three stagings: the per-link `?.` read and emit plan of a struct-field `.`
+  or method link (`checkOptMemberRead`, `checkOptCallNodeGo`), kept for N2.6's narrowing of
+  `x?.y`; the `$oc` staging of a method off a chained receiver (`checkOptCallNode`); and
+  `optStepLower`. Removed when a chain is lowered once from its `?.` head and N2.6 reads `x?.y`
+  as the place `x.y` off the head's binding. Until then a step off a hole lowered at the template
+  reads the chain's joined value at the instance, a first-link `?.` off a hole is read
+  through the hole demand rather than lowered, a chain off a receiver only ever `null` at an
+  instance is refused past its first link, and `optStepLower` refuses at an instance's
+  re-check rather than rewrite the shared body.
 - `x!` admits by `checkNonNullAssert`'s own `null`-only test: removed when it joins `SOp` as
   `"nonnull"` over `tyProvesNonNull`.
 - The located trap place has two producers: `compiler/check_operators.vl:trapReasonAt`, which
