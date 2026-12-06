@@ -2,12 +2,12 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `recv-lookup`
 
-**Status:** planned; the operator half is built.
+**Status:** planned; the operator half is partial.
 
 **Invariant.** A use that reaches a function through its receiver (a method call `x.f(…)`, an
 operator use `a + b`, `a[i]` or `a[i] = v`) finds its declaration by one lookup: the candidates
 the use's module binds, else those the module declaring the receiver's named type exports, with one
-selection among them by the receiver's head class. Two candidates the receiver selects are
+selection among them by the receiver's head class, in which two candidates the receiver selects are
 ambiguous, never ordered.
 
 **Spec:** [M5.4](../../spec/modules.md#m5-4) (the lookup), [E11.4](../../spec/expressions.md#e11-4)
@@ -27,7 +27,10 @@ having different reach.
   per-module scope rows (`compiler/ast.vl:ufcsScopeAdd`, banked by `compiler/driver.vl:
   modBankUfcsScope`). An operator names nothing to bind, so its scope is the module of its node:
   `compiler/check_callee.vl:opUseMod`, through the copies the node descends from (`idCanon`,
-  `ufcsSiteRoot`); -1 for a one-module program, where every declaration is in scope.
+  `ufcsSiteRoot`); -1 for a one-module program, where every declaration is in scope, and -2 for a
+  merged program's site that maps to no module, which reaches only through the receiver's type.
+  A deferred operator result (`HD_BINOP`) carries its use (`hdSiteNote`, `hdSiteOf`), so a pin
+  asks from the body's module.
 - **The candidates.** Methods: the scope rows. Operators: the hoisted declaration list
   (`opIdxOps`, `opIdxFns`, `opIdxDecls`, filled by `compiler/check_top_level.vl:progRegisterOpDecl`)
   filtered to a module (`opDeclsIn`) or to its exports (`opDeclsExportedBy`, by
@@ -40,6 +43,9 @@ having different reach.
   included) and records each head (`ovFnHead`).
 - **The selection.** `compiler/check_relate_core.vl:ovPickAmong`: the candidate whose head is the
   receiver's, else the one whose `self` accepts it; "*" when two do. `ovPickFor` is it over a set row.
+- **The hole seed.** `compiler/check_call_resolve.vl:opSelfFnKeyOnly` seeds an operand hole from
+  the program's one declaration of the operator, and only when the use can reach it; with two
+  anywhere, the pin decides.
 - **Readers.** Method calls: `compiler/check_member_call.vl:ufcsCalleeOf`, then
   `typeBoundNameIn` for the home rung. Operators: `opDeclFor`, read by the checker's sites and pins
   through `opSelfFnKeyFor` (which also settles an un-annotated return) and by the monomorphizer
@@ -47,16 +53,23 @@ having different reach.
 
 ## How it would be built
 
-The operator half is built: an operator use reads `opDeclFor`, and no reader scans every
-declaration of the operator to choose one. What is left makes method calls read the same
-producers:
+An operator use reads `opDeclFor`, and no reader scans every declaration of the operator to
+choose one. What is left makes the operator half hold in generic bodies and makes method calls
+read the same producers:
 
-1. Method calls take their scope from the binder's per-spelling resolution and operators from the
+1. A generic body's operator is resolved at the instance its layout folds into, so two
+   same-layout receivers share the first instance's pick. Operator picks join the per-(site,
+   receiver) bank method calls keep (`ovInstNote`, read through `ovInstPickAt` and
+   `instHeaderMemberSlot`), and the monomorphizer reads it.
+2. Method calls take their scope from the binder's per-spelling resolution and operators from the
    use's module, two readers of one fact. Quoted names join the binder's module scope, and both
    read it.
-2. The method call's home rung reads exports by spelling (`ufcsExportedScopeIn`), the operator's
+3. The method call's home rung reads exports by spelling (`ufcsExportedScopeIn`), the operator's
    by declaration (`declExported`); one export fact per declaration serves both.
-3. A getter (`get x(self: T)`, [E11.5](../../spec/expressions.md#e11-5)) has its own registry
+4. A method call's home rung is skipped when its scope binds the spelling to a `self`-function
+   that does not take the receiver (`ufcsScopeStepsAside` steps aside only for a newtype), where
+   an operator use goes on to the receiver type's module. Both take M5.4's rung.
+5. A getter (`get x(self: T)`, [E11.5](../../spec/expressions.md#e11-5)) has its own registry
    (`getFns`) and joins the lookup as a third reader.
 
 ## Status and gaps
@@ -64,7 +77,10 @@ producers:
 - `opSiteDecls` (`compiler/check_callee.vl`) answers every declaration of the operator for a site
   that banked none. It is an over-approximation for effects, sound, and goes once every operator
   site banks its pick.
-- A question asked with no use node (`memCstrMsg` at -1) reads every declaration, as a one-module
-  program does. It feeds only a refusal's sentence.
+- A question asked with no use node (`memCstrMsg` at -1) has no scope of its own (-2 in a merged
+  program). It feeds only a refusal's sentence.
+- `binOpSymDeclared` (`compiler/check_callee.vl`), the pin-deferral gate, asks whether the operator
+  is declared anywhere, not whether the use can reach a declaration. It over-defers, which is
+  sound.
 - An ambiguous operator use ("*") is refused as not defined, without naming the two candidates;
   same-module ambiguity is refused first at the declarations.

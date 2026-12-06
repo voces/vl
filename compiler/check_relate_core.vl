@@ -298,6 +298,8 @@ import {
   hdInner,
   hdKind,
   hdRowOf,
+  hdSiteNote,
+  hdSiteOf,
   holeBaseTy,
   holePinHeld,
   holePinHeldSet,
@@ -626,7 +628,6 @@ import {
   tyToStructStrUser,
   tyValOf,
   tyValOpen,
-  tyVarOwnerOf,
   tyVarRenames,
   wideLitMinted,
 } from "./check_types"
@@ -10916,10 +10917,13 @@ function rebaseHoleUnder(
   bTys: i32[],
 ): i32 {
   const i = hdInner[row]
-  if hdKind[row] == HD_PARAM || i < 0 || !tyHasTyVar(i) {
-    return rebaseDerivedHole(row, base, i)
+  let inner = i
+  if hdKind[row] != HD_PARAM && i >= 0 && tyHasTyVar(i) {
+    inner = substTyDeep(i, bNames, bTys)
   }
-  return rebaseDerivedHole(row, base, substTyDeep(i, bNames, bTys))
+  const out = rebaseDerivedHole(row, base, inner)
+  if hdKind[row] == HD_BINOP { hdSiteNote(out, hdSiteOf(row)) }
+  return out
 }
 
 // Whether `ty` reads, directly or through field reads and operator results off it, the remainder
@@ -11291,21 +11295,27 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
       }
       let rInner = hdInner[row]
       if rInner == hdBase[row] { rInner = innerB }
-      return mkBinOpHole(hdField[row], rInner, bAlt, hdAltAdopts[row], innerB)
+      const re = mkBinOpHole(
+        hdField[row],
+        rInner,
+        bAlt,
+        hdAltAdopts[row],
+        innerB,
+      )
+      hdSiteNote(re, hdSiteOf(row))
+      return re
     }
     // The other operand still open: the answer is its pin beside this one's.
     if tyIsHole(bAlt) && hdInner[row] == hdBase[row] {
       if innerB == TY_I32 || innerB == TY_I64 || innerB == TY_F64 {
         let w = innerB
         if w == TY_I32 { w = -1 }
-        return mkBinOpHole(hdField[row], bAlt, w, hdAltAdopts[row], bAlt)
+        const rw = mkBinOpHole(hdField[row], bAlt, w, hdAltAdopts[row], bAlt)
+        hdSiteNote(rw, hdSiteOf(row))
+        return rw
       }
     }
-    const dTy = objOpSelfDispatchTy(
-      hdField[row],
-      innerB,
-      fnDeclIx[tyVarOwnerOf(hdBase[row])] ?? -1,
-    )
+    const dTy = objOpSelfDispatchTy(hdField[row], innerB, hdSiteOf(row))
     if dTy >= 0 { return dTy }
     // A pinned operand that concatenates as a string makes `+` a concat, whose result is
     // `string` and not the operand — the same answer `checkBinary`'s own arm reaches once the
@@ -12910,7 +12920,7 @@ export function opDeclFor(op: string, lt: i32, site: i32): string {
   if lt < 0 { return "" }
   const m = opUseMod(site)
   const pick = ovPickAmong(opDeclsIn(op, m), lt)
-  if pick != "" || m < 0 { return pick }
+  if pick != "" || m == -1 { return pick }
   const hm = homeModuleOf(lt)
   if hm < 0 || hm == m { return "" }
   return ovPickAmong(opDeclsExportedBy(op, hm), lt)
