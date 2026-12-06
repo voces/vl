@@ -118,4 +118,8 @@ write to a widened field), [T4.9](../../spec/types.md#t4-9) (read-only fields),
   the covariant write scan, which overlap.
 - How the width rewrites (`compiler/check_width.vl:wsStep`, `compiler/check_width_slot.vl:slotApply`)
   and the adoption pin (`recAdPinLet`), which decide by re-checking a rewritten program, read a
-  verdict the rewrite itself changes.
+  verdict the rewrite itself changes. The width slot's held test (`slotHeld`) keeps a dropped
+  annotation only when the re-check types every node the pass before typed exactly as before,
+  outside the slot's value and the reads it reaches through a field, an element, an assignment, an
+  argument or an un-annotated binding. It prevents a rewrite whose acceptance depends on a
+  declaration unrelated to the slot.
