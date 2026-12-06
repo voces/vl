@@ -28,7 +28,9 @@ of its holes.
    the solver replays them in. A derived hole (a field, element, return or operand read off another
    hole, or the width a literal takes beside one) records its derivation, so a later pin can
    re-base it on the hole it came from, and the template's column holds it where the type depends
-   on the hole.
+   on the hole. A read off a narrowed hole derives from the narrowed hole, so at each pin it reads
+   the members that pin's test leaves. The field demand of a read off a record `is` remainder goes
+   to the hole the remainder narrows, so the call's argument check sees it member by member.
 3. **Return inference.** An un-annotated return is inferred from the body's returns once the body is
    checked. A recursion group has no callee to check first, so its members settle by a fixpoint:
    each member settles, tentative answers a cycle break left are reset, and the group settles
