@@ -89,6 +89,7 @@ arms are refused at check, never resolved by a pick.
   `compiler/emit_collect.vl:assignTags` (variant tags), `compiler/emit_rep.vl:scalarTagOfKind`
   (atom tags), `compiler/emit_union_atoms.vl:buildVariantTwins` (same-layout arms onto one heap).
 - **Readers** (consume it): `compiler/emit_rep.vl:boxTagOfTy` (the tag a value boxes under),
+  `compiler/ir_union.vl:unionArmOf` (one member's tag and payload rep, for a compare's `$eq`),
   `compiler/wasmEmit.vl:armSelfBoxed` (whether an arm is its own box),
   `compiler/ir.vl:RTest` (the IR's tag compare).
 - **Retag producer**: `compiler/ir_union.vl:unionRetagOf`, the retag a box owes between two union
@@ -140,8 +141,9 @@ the rep, and several conversions between disciplines are missing.
 - The closure-argument delivery's destination is the parameter rep's own type
   (`compiler/ir_build.vl:directCallAt`'s closure path, `repTyOf`), not the parameter's declared
   type; removed when the call key's parameter type is read there.
-- A record arm whose row does not extend the destination's ruled arm writes no retag pair, so the
-  box keeps a tag the destination does not read (proposal [`arm-lead`](../proposals/arm-lead.md)).
+- A record arm whose row holds its ruled arm's fields alike but does not begin with them is
+  refused at the delivery (proposal [`arm-lead`](../proposals/arm-lead.md) step 5), until the arm's
+  row leads with that arm; where storage differs the box keeps today's path.
 - Arms whose value sets overlap need a payload membership test, which each rung must carry for
   itself.
 - Distinct arm types that resolve to one heap type collide inside one box.

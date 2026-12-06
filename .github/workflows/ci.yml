@@ -1,12 +1,14 @@
 name: CI
 
 on:
-  # A push run is master's alone: the merge queue's `vl-queue/**` pushes retired with it (O2).
-  push:
-    branches: [master]
   pull_request:
-  # Nightly: a full run, `ci-cost` included, on a tree nobody pushed.
+  # Master is graded hourly ("23 * * * *", the master grade), not per push: on the then-current
+  # sha, never cancelled, skipped when that sha already has a green run; ci-bisect.yml names the
+  # culprit of a red hour. master-fast.yml proves every push with the cheap rows (coordinator
+  # ruling, 2026-12-05: 26 of 44 push runs were cancelled waiting, so the batch was already there).
+  # Nightly ("17 3 * * *"): a full run, `ci-cost` included, on a tree nobody pushed.
   schedule:
+    - cron: "23 * * * *"
     - cron: "17 3 * * *"
   # A manual run, or ci-bisect.yml's: `sha` runs this workflow on that master commit instead of
   # master's head (every checkout takes it), and `bisect` names the red master push it bisects.
@@ -40,8 +42,9 @@ on:
         required: false
         default: ""
 
-# A bisect run's title names its commit and its red push; ci-bisect.yml reads it back.
-run-name: ${{ inputs.sha && format('CI bisect {0} for {1}', inputs.sha, inputs.bisect) || '' }}
+# A bisect run's title names its commit and its red push; ci-bisect.yml reads it back. An hourly
+# master grade is titled `CI master grade`, which publish-seed.yml reads.
+run-name: ${{ inputs.sha && format('CI bisect {0} for {1}', inputs.sha, inputs.bisect) || github.event.schedule == '23 * * * *' && 'CI master grade' || '' }}
 
 # Compile the seed for a FIXED x86 feature level, not the runner's CPU: a `.cwasm` sidecar's
 # tag then names the level, so one cached on any runner loads on every other instead of each
@@ -54,14 +57,13 @@ env:
   VL_IR_STRICT: "1"
 
 # A new push to a pull request cancels that PR's older run, which only proves a superseded head.
-# Master pushes share one group that never cancels: at most one master run runs and one waits,
-# and a newer push replaces the waiting one, so a run covers every merge since the last and the
-# revert-on-red backstop bisects within that batch (coordinator ruling, 2026-11-25, after a full
-# run per merge left 60 runs queued). Nightly and manual runs get a group of their own (the run
-# id), never cancelled or displaced. A cancelled previous head reads `cancelled` to
-# scripts/ci-verdict.sh, so the new run takes `full`, never `inherit`.
+# The hourly master grades share one group that never cancels: one grades and the next waits, so
+# a run covers every merge since the last green one and the revert-on-red backstop bisects within
+# that batch. Nightly and manual runs get a group of their own (the run id), never cancelled or
+# displaced. A cancelled previous head reads `cancelled` to scripts/ci-verdict.sh, so the new run
+# takes `full`, never `inherit`.
 concurrency:
-  group: ci-${{ inputs.fast && format('fast-{0}', github.run_id) || github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && github.ref == 'refs/heads/master') && 'master' || format('run-{0}', github.run_id) }}
+  group: ci-${{ inputs.fast && format('fast-{0}', github.run_id) || github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event.schedule == '23 * * * *' && 'master' || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -127,8 +129,11 @@ jobs:
           vl=$(grep -v '^#' .github/docs-checks.txt | grep '\.test\.vl$' || true)
           if [ -n "$vl" ]; then
             scripts/fetch-host.sh && scripts/fetch-seed.sh
+            # The suites' own contract (scripts/vl-test.sh): VL_BIN, VL_COMPILER_WASM, VL_TEST_TMP.
+            export VL_BIN="$PWD/scripts/vl-host/target/release/vl" VL_COMPILER_WASM="$PWD/build/vl-compiler.wasm"
+            VL_TEST_TMP="$(mktemp -d)/scratch"; mkdir -p "$VL_TEST_TMP"; export VL_TEST_TMP
             # shellcheck disable=SC2086  # one argument per file
-            VL_STD="$PWD/std" scripts/vl-host/target/release/vl test $vl --compiler build/vl-compiler.wasm
+            VL_STD="$PWD/std" "$VL_BIN" test $vl --compiler "$VL_COMPILER_WASM"
           fi
         env:
           GH_TOKEN: ${{ github.token }}
@@ -245,6 +250,8 @@ jobs:
     outputs:
       heavy: ${{ steps.verdict.outputs.heavy }}
       tree: ${{ steps.verdict.outputs.tree }}
+      # The commit a master run measures from (the last green master grade), for the ratchets.
+      base: ${{ steps.docs_check.outputs.base }}
       seed_key: ${{ steps.keys.outputs.seed }}
       bin_key: ${{ steps.keys.outputs.bin }}
       rustc: ${{ steps.keys.outputs.rustc }}
@@ -466,7 +473,7 @@ jobs:
       # publish its full path, never the proof.
       - name: Pack the proven seed for publish-seed
         id: packpub
-        if: steps.verdict.outputs.heavy == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/master' && inputs.fast != true
+        if: steps.verdict.outputs.heavy == 'true' && github.event_name == 'schedule' && inputs.fast != true
         run: ./scripts/ci-published-seed.sh pack
 
       - name: Upload the proven seed for publish-seed
@@ -777,14 +784,14 @@ jobs:
       # The architecture RATCHETS (review P2) and the phase-state census (L5): counts of code the
       # lanes retire, against the same counts at the base; a rise fails unless an entry the change
       # adds under scripts/ratchet-ledger.d/ names it. A pull request's base is its merge-base with
-      # its own base branch (a stacked PR's parent); a push grades its own first parent, so a rise
-      # two merged PRs make together reds the commit that made it.
+      # its own base branch (a stacked PR's parent); the hourly master grade grades the batch since
+      # the last green master run, and ci-bisect.yml names the commit that made a rise.
       - name: Architecture ratchets
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
           RATCHET_BASE_REF: ${{ github.base_ref || 'master' }}
         run: |
-          if [ "${{ github.event_name }}" != pull_request ]; then export RATCHET_BASE=HEAD^1; fi
+          if [ "${{ github.event_name }}" != pull_request ]; then export RATCHET_BASE="${{ needs.seed.outputs.base || 'HEAD^1' }}"; fi
           scripts/arch-ratchets-check.sh --compiler build/vl-compiler.wasm
 
       # No Python: a tracked .py file or a python invocation in a script fails.
@@ -1316,7 +1323,7 @@ jobs:
           SELF_COMPILE_BASE_TRUST_CACHE: "1"
 
       - name: Save this commit's L2 readings for the pull requests based on it
-        if: env.RUN == 'true' && (matrix.part == '2') && github.event_name == 'push' && github.ref == 'refs/heads/master'
+        if: env.RUN == 'true' && (matrix.part == '2') && github.event.schedule == '23 * * * *'
         uses: actions/cache/save@v5
         with:
           path: ~/.cache/vl/base-fuel-seed
@@ -1585,14 +1592,15 @@ jobs:
           modes: inherit tree
 
       # The distribution mechanism is the host's (build.rs staging, the embedded fallback), so a
-      # pull request or push that touches none of scripts/vl-host/, fetch-seed.sh or this file
-      # skips the build and stays green; the nightly and manual runs always build it.
+      # pull request or hourly master grade that touches none of scripts/vl-host/, fetch-seed.sh or
+      # this file skips the build and stays green; the nightly and manual runs always build it.
       - name: Does this change reach the distribution build
         id: host
         run: |
-          case "${{ github.event_name }}" in
+          ev="${{ github.event_name }}"; [ "${{ github.event.schedule }}" = "23 * * * *" ] && ev=grade
+          case "$ev" in
             pull_request) range="${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" ;;
-            push) range="${{ steps.docs_check.outputs.base }}..${{ github.event.after }}"
+            grade) range="${{ steps.docs_check.outputs.base }}..HEAD"
               git cat-file -e "${{ steps.docs_check.outputs.base }}^{commit}" 2>/dev/null || range="HEAD~1..HEAD" ;;
             *) echo "run=true" >> "$GITHUB_OUTPUT"; exit 0 ;;
           esac
@@ -1601,15 +1609,16 @@ jobs:
           else echo "run=false" >> "$GITHUB_OUTPUT"; echo "distribution build: no host change"; fi
 
       # The release link's glibc floor (#11491): build-binary.sh links the linux-gnu binaries with
-      # `cargo zigbuild` against glibc 2.17. A pull request or push reaches it only through the
-      # build script, release.yml or the host's manifest and lock; the nightly and a manual run
+      # `cargo zigbuild` against glibc 2.17. A pull request or master grade reaches it only through
+      # the build script, release.yml or the host's manifest and lock; the nightly and a manual run
       # always build it.
       - name: Does this change reach the release link
         id: floor
         run: |
-          case "${{ github.event_name }}" in
+          ev="${{ github.event_name }}"; [ "${{ github.event.schedule }}" = "23 * * * *" ] && ev=grade
+          case "$ev" in
             pull_request) range="${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" ;;
-            push) range="${{ steps.docs_check.outputs.base }}..${{ github.event.after }}"
+            grade) range="${{ steps.docs_check.outputs.base }}..HEAD"
               git cat-file -e "${{ steps.docs_check.outputs.base }}^{commit}" 2>/dev/null || range="HEAD~1..HEAD" ;;
             *) echo "run=true" >> "$GITHUB_OUTPUT"; exit 0 ;;
           esac

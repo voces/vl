@@ -1698,6 +1698,7 @@ export function collectCloSigs() {
   // safe root set rather than a blind `P.nodes` scan) and intern each reachable `TyFunc`'s
   // `$fnsig`. Idempotent and order-stable via `cloSigPosOfKey`; unreachable without `fnValUsed`.
   let ri = 0
+  ctwSeenGen = Map()
   while ri < cloSigWalkRoots.length {
     if collectTyReachCloSigs(cloSigWalkRoots[ri]) < 0 { return -1 }
     ri = ri + 1
@@ -7518,12 +7519,6 @@ function registerInlineUnionGo(
   return mintInlineUnion(stmts, name, ty)
 }
 
-// Whether both operands of `e` are bare reads of scalar-valued maps.
-function scalarMapReadPair(e: BinExpr): boolean {
-  return initNullableIsBoxScalar(e.binLeft)
-    && initNullableIsBoxScalar(e.binRight)
-}
-
 // Registers the `<scalar> | null` box a nullable of type `ty` reads as, as A/B site `site`: from
 // the type where its inner is a primitive, else under `name`, its rep's spelling. A non-primitive
 // inner is a function-value set's id, and a function-value-set row has no element type: it is
@@ -8276,14 +8271,13 @@ function funcRetUnrepresentable(retIx: i32): boolean {
 // and interns every reachable `TyFunc`'s `$fnsig`. Render discipline mirrors the registration
 // walk, so keys agree; idempotent and order-stable, called last so an existing sig keeps its slot.
 function collectTyReachCloSigs(tyIx: i32) {
-  ctwSeenGen = Map()
   return collectTyReachCloSigsGo(tyIx)
 }
 
-// The registry generation of each node's visit in this root's walk: a revisit in the same
-// generation interns only keys its first visit interned, so it is skipped, and a type nesting one
-// record twice per level is walked once per node rather than once per path. `ctwOpen` holds the
-// nodes the walk is inside, so a cycle ends whatever the generation.
+// The registry generation of each node's visit, reset by `collectCloSigs`, the walk's one caller: a
+// revisit in that generation, from any root, interns only keys its first visit interned, so it is
+// skipped and a type is walked once per node rather than once per path. `ctwOpen` holds the nodes
+// the walk is inside, so a cycle ends whatever the generation.
 let ctwSeenGen: {[i32]: i32} = Map()
 const ctwOpen: i32[] = []
 
@@ -8920,17 +8914,14 @@ export function collectU(stmts: i32[]) {
         if oun != "" { registerNulScalarBox(59, oun, ounTy) }
       }
     }
-    // Two scalar map reads compared (`m[a] == m[b]`) are each the read's `V | null` box, which
-    // a compare of one read against a scalar spells nowhere.
-    if (
-      pn is BinExpr
-      && (pn.binOp == "==" || pn.binOp == "!=")
-      && scalarMapReadPair(pn)
-    ) {
+    // A compare reads a `V | null` or value union operand as its box (`$eq`), which an operand
+    // such as a scalar map read spells nowhere.
+    if pn is BinExpr && (pn.binOp == "==" || pn.binOp == "!=") {
       for side in [pn.binLeft, pn.binRight] {
         const sty = nodeTyIxOf(unwrapParen(side))
         const sun = nulNumScalarUnionName(sty)
         if sun != "" { registerNulScalarBox(59, sun, sty) }
+        mintValueUnionRowOfTy(sty)
       }
     }
     ipu = ipu + 1
