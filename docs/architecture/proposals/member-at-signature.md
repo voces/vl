@@ -81,7 +81,8 @@ wider result loses its own result and traps.
 
 Acceptance: a call through a one-function-arm union whose class is decided runs (step 2); a
 capturing closure delivered through a generic's function parameter or result and called at a
-wider result, a wider parameter or a numeric widening runs (step 3); the A/B over every `@run` program is unchanged except named improvements. The pins of the adapter's
+wider result, a wider parameter or a numeric widening runs (step 3); the A/B over every `@run`
+program is unchanged except named improvements. The pins of the adapter's
 bound, `tests/cases/generics/generic-maker-lambda-delivered-at-wider-numeric-result.vl` and
 `tests/cases/closures/hole-maker-value-used-at-two-results.vl`, keep running at every step.
 
