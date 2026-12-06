@@ -34,7 +34,7 @@ list in the same change.
 | id | invariant |
 |---|---|
 | `syntax` | every token sequence is lexed and parsed by one lexer and one parser, and a program the grammar refuses is refused there with a parse error naming the rule |
-| `scope` | every name use resolves to exactly one binding, decided once by the resolver from the scope chain, the module's imports and the ambient set; method and getter lookup are that resolution |
+| `scope` | every name use resolves to exactly one binding, decided once by the resolver from the scope chain, the module's imports and the ambient set; method and operator lookup read it through [`recv-lookup`](proposals/recv-lookup.md) |
 | `capture` | a binding a closure captures is one cell that every reader and writer shares, and a binding declared in a loop body gets a fresh cell per iteration |
 | `modules` | each exported name has one binding, owned by its declaring module, and every import, re-export and std alias reads that binding |
 | `call-bind` | a call's binding of arguments to parameters (count, positional, named, default, rest) is decided once at check, and the emitter reads it |
@@ -72,9 +72,10 @@ under [Rules](#rules).
 | [`place-solve`](proposals/place-solve.md) | [T5.3](../spec/types.md#t5-3), [S2.2](../spec/statements.md#s2-2), [S2.3](../spec/statements.md#s2-3) |
 | [`reach-writes`](proposals/reach-writes.md) | [N5.2](../spec/narrowing.md#n5-2) |
 | [`records`](records/README.md) | [T4.1](../spec/types.md#t4-1), [T4.2](../spec/types.md#t4-2), [T4.6](../spec/types.md#t4-6), [T4.8](../spec/types.md#t4-8) |
+| [`recv-lookup`](proposals/recv-lookup.md) | [E11.4](../spec/expressions.md#e11-4), [E17.1](../spec/expressions.md#e17-1), [E17.2](../spec/expressions.md#e17-2), [M5.4](../spec/modules.md#m5-4) |
 | [`refusals`](refusals.md) | [D2.1](../spec/diagnostics.md#d2-1), [D2.4](../spec/diagnostics.md#d2-4), [D3.4](../spec/diagnostics.md#d3-4) |
 | [`rep`](rep/README.md) | [T1.1](../spec/types.md#t1-1), [T1.4](../spec/types.md#t1-4), [T1.5](../spec/types.md#t1-5), [T4.7](../spec/types.md#t4-7) |
-| `scope` ([to propose](#to-propose)) | [E11.4](../spec/expressions.md#e11-4), [E11.5](../spec/expressions.md#e11-5), [E11.6](../spec/expressions.md#e11-6), [E11.7](../spec/expressions.md#e11-7), [E17.1](../spec/expressions.md#e17-1), [E17.2](../spec/expressions.md#e17-2), [S1.3](../spec/statements.md#s1-3), [S2.1](../spec/statements.md#s2-1), [S3.1](../spec/statements.md#s3-1), [S3.2](../spec/statements.md#s3-2), [S3.3](../spec/statements.md#s3-3), [S3.4](../spec/statements.md#s3-4), [S9.1](../spec/statements.md#s9-1), [S9.2](../spec/statements.md#s9-2), [M5.1](../spec/modules.md#m5-1), [M5.2](../spec/modules.md#m5-2), [M5.3](../spec/modules.md#m5-3), [M5.4](../spec/modules.md#m5-4), [STD1.3](../spec/std.md#std1-3), [STD3.1](../spec/std.md#std3-1) |
+| `scope` ([to propose](#to-propose)) | [E11.5](../spec/expressions.md#e11-5), [E11.6](../spec/expressions.md#e11-6), [E11.7](../spec/expressions.md#e11-7), [S1.3](../spec/statements.md#s1-3), [S2.1](../spec/statements.md#s2-1), [S3.1](../spec/statements.md#s3-1), [S3.2](../spec/statements.md#s3-2), [S3.3](../spec/statements.md#s3-3), [S3.4](../spec/statements.md#s3-4), [S9.1](../spec/statements.md#s9-1), [S9.2](../spec/statements.md#s9-2), [M5.1](../spec/modules.md#m5-1), [M5.2](../spec/modules.md#m5-2), [M5.3](../spec/modules.md#m5-3), [STD1.3](../spec/std.md#std1-3), [STD3.1](../spec/std.md#std3-1) |
 | [`stackify`](proposals/stackify.md) | [E4.2](../spec/expressions.md#e4-2), [E10.1](../spec/expressions.md#e10-1), [E10.2](../spec/expressions.md#e10-2) |
 | [`std-resolve`](std-resolve.md) | [M3.3](../spec/modules.md#m3-3), [STD1.1](../spec/std.md#std1-1), [STD1.2](../spec/std.md#std1-2) |
 | [std review](../internals/std-api-review.md) | [STD2.1](../spec/std.md#std2-1), [STD2.2](../spec/std.md#std2-2), [STD2.3](../spec/std.md#std2-3), [STD2.4](../spec/std.md#std2-4), [STD2.5](../spec/std.md#std2-5), [STD3.3](../spec/std.md#std3-3), [STD3.4](../spec/std.md#std3-4) |
@@ -208,7 +209,7 @@ By rule, in spec order.
 | [E11.1](../spec/expressions.md#e11-1) | `call-bind` ([to propose](#to-propose)) | unowned |
 | [E11.2](../spec/expressions.md#e11-2) | `call-bind` ([to propose](#to-propose)) | unowned |
 | [E11.3](../spec/expressions.md#e11-3) | `call-bind` ([to propose](#to-propose)) | unowned |
-| [E11.4](../spec/expressions.md#e11-4) | `scope` ([to propose](#to-propose)) | unowned |
+| [E11.4](../spec/expressions.md#e11-4) | [`recv-lookup`](proposals/recv-lookup.md) | planned |
 | [E11.5](../spec/expressions.md#e11-5) | `scope` ([to propose](#to-propose)) | unowned |
 | [E11.6](../spec/expressions.md#e11-6) | `scope` ([to propose](#to-propose)) | unowned |
 | [E11.7](../spec/expressions.md#e11-7) | `scope` ([to propose](#to-propose)) | unowned |
@@ -226,8 +227,8 @@ By rule, in spec order.
 | [E16.2](../spec/expressions.md#e16-2) | `syntax` ([to propose](#to-propose)) | unowned |
 | [E16.3](../spec/expressions.md#e16-3) | `syntax` ([to propose](#to-propose)) | unowned |
 | [E16.4](../spec/expressions.md#e16-4) | `syntax` ([to propose](#to-propose)) | unowned |
-| [E17.1](../spec/expressions.md#e17-1) | `scope` ([to propose](#to-propose)) | unowned |
-| [E17.2](../spec/expressions.md#e17-2) | `scope` ([to propose](#to-propose)) | unowned |
+| [E17.1](../spec/expressions.md#e17-1) | [`recv-lookup`](proposals/recv-lookup.md) | planned |
+| [E17.2](../spec/expressions.md#e17-2) | [`recv-lookup`](proposals/recv-lookup.md) | planned |
 | [E17.3](../spec/expressions.md#e17-3) | `syntax` ([to propose](#to-propose)) | unowned |
 | [S1.1](../spec/statements.md#s1-1) | `syntax` ([to propose](#to-propose)) | unowned |
 | [S1.2](../spec/statements.md#s1-2) | `syntax` ([to propose](#to-propose)) | unowned |
@@ -306,7 +307,7 @@ By rule, in spec order.
 | [M5.1](../spec/modules.md#m5-1) | `scope` ([to propose](#to-propose)) | unowned |
 | [M5.2](../spec/modules.md#m5-2) | `scope` ([to propose](#to-propose)) | unowned |
 | [M5.3](../spec/modules.md#m5-3) | `scope` ([to propose](#to-propose)) | unowned |
-| [M5.4](../spec/modules.md#m5-4) | `scope` ([to propose](#to-propose)) | unowned |
+| [M5.4](../spec/modules.md#m5-4) | [`recv-lookup`](proposals/recv-lookup.md) | planned |
 | [M6.1](../spec/modules.md#m6-1) | `modules` ([to propose](#to-propose)) | unowned |
 | [M6.2](../spec/modules.md#m6-2) | `modules` ([to propose](#to-propose)) | unowned |
 | [M7.1](../spec/modules.md#m7-1) | `modules` ([to propose](#to-propose)) | unowned |

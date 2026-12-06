@@ -367,11 +367,9 @@ what the one-line form means:
 ```vl
 const a = 1
 const b = 2
-const ok = a == 1 ||
-  b == 2 // the operator at the end of the line
+const ok = a == 1 || b == 2 // the operator at the end of the line
 
-const ok2 = a == 1
-  || b == 2 // the operator at the start of the next line
+const ok2 = a == 1 || b == 2 // the operator at the start of the next line
 ```
 
 Everything in the precedence ladder above continues a line — `|| && ?? == != < <= > >= + * / %`,
@@ -387,8 +385,7 @@ because `-x` is a legal statement and a block's last statement is its value:
 ```vl
 const a = 1.0
 const b = 2.0
-const w = a * 3.0
-  - b * 3.5 // one expression: a * 3.0 - b * 3.5
+const w = a * 3.0 - b * 3.5 // one expression: a * 3.0 - b * 3.5
 
 function work() {}
 function f(x: i32): i32 {
@@ -409,14 +406,10 @@ line, one operand per line, and always with a space after the operator:
 const prefix = "n"
 const value = 1
 function describe(v: i32): string { return "d" }
-const label = prefix
-  + ": "
-  + describe(value)
+const label = prefix + ": " + describe(value)
 
 const end = 10
 const start = 2
 const padding = 1
-const span = end
-  - start
-  + padding
+const span = end - start + padding
 ```

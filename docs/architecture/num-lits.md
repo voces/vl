@@ -35,8 +35,10 @@ an integer). A tree the fold cannot decide without a width (radix bit patterns, 
 width-dependent shift, a float past the double range) is kept whole (`cexKeepWhole`) and computed
 at the width it is read at.
 
-**3. Admission at the destination.** `cexDeliver` asks whether the destination type holds the
-constant exactly: an integer that does not fit, or a float constant at an integer, is refused
+**3. Admission at the destination.** A folded tree keeps the farthest constant shift count it held
+(`cexFoldedShift`), and `cexDeliver` refuses it at an `i32` or `i64` destination whose width the
+count reaches, as the same shift over a typed operand is refused. `cexDeliver` then asks whether
+the destination type holds the constant exactly: an integer that does not fit, or a float constant at an integer, is refused
 naming the value, whole or not; only a cast crosses kinds. For
 `f32`, a decimal-point literal is typed `f32` from birth and rounded once at 24 bits; an integer
 literal is admitted only when `f32` holds it exactly (`isF32AdoptingLitExpr`,

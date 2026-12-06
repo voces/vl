@@ -115,6 +115,13 @@ fix, rather than a mechanism ("not supported by codegen").
 Name the program that pays the cost, and run it where the cost is observable (a later write
 that a copy does not see, or a size that scales).
 
+**(h) One spelling.** Check whether the rule adds, or keeps, a second spelling for something the
+language already spells.
+- If it does, the second spelling must be chosen and stated in the rule or its `Why:` line, or it
+  FAILs. The known chosen exception: `Map<K, V>` beside `{[K]: V}` ([types.md T7.1](../../docs/spec/types.md#t7-1), ROADMAP A15).
+- When the rule restates an earlier ruling, check whether a later change removed that ruling's
+  premise (as #706's `;` did for G8's "statements abut freely"), and flag it for the coordinator.
+
 ## What you are NOT
 
 You are not a gate, and not a style checker. You do not decide the language's design.
@@ -136,7 +143,7 @@ You are not a gate, and not a style checker. You do not decide the language's de
 
 ## Your output
 
-For each rule, a table of items (a) to (g) with PASS, FAIL or N/A and one line of evidence.
+For each rule, a table of items (a) to (h) with PASS, FAIL or N/A and one line of evidence.
 Then findings, most severe first. Each finding:
 - names the item;
 - quotes the evidence (the spec line, the probe and its output, the cited page);
@@ -148,7 +155,7 @@ unverified").
 End with exactly one verdict:
 - **SOUND**: every item passes.
 - **SOUND WITH NOTED DEVIATIONS**: items (a) and (b) pass, and the only failures are in (c) to
-  (g). List each failure with the text owed.
+  (h). List each failure with the text owed.
 - **UNSOUND**: (a) or (b) fails. The rule contradicts the spec or special-cases a spelling.
   Name the smallest change that fixes it.
 

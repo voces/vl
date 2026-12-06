@@ -118,15 +118,19 @@ lowering is exhaustive over ops only.
 - Legacy: a field store whose place answers `PLACE_REP_UNDECIDED` (its value can hold a function
   the FNREP decision does not serve yet) takes its value arm from
   `compiler/wasmEmit.vl:fieldStoreValueArmOf`; removed by FNREP R4.
-- Legacy: an object-literal struct field whose place answers `PLACE_REP_UNDECIDED`, and every
-  variant field, take their arm from `compiler/wasmEmit.vl:structFieldArmOf` or
-  `compiler/wasmEmit.vl:variantFieldArmOf` (the null owner, the holder pick); removed by FNREP R4
-  and the variant place step of TOTAL. A decided struct field the literal gives is delivered at `placeRepAt`'s rep.
-- Legacy: a decided object-literal field still asks `compiler/emit_value_sites.vl:nulNicheRecoverOwed`
-  of its row's store kind; removed by the TOTAL ratchets.
-- Legacy: an object-literal struct field the literal omits takes its null from
-  `compiler/wasmEmit.vl:emitOmittedFieldNull` by row (`RFieldNull`), not from `deliver` at
-  `placeRepAt`'s rep; removed by the omitted-field step of TOTAL.
+- Legacy: an object-literal field whose place answers `PLACE_REP_UNDECIDED` takes its arm from
+  `compiler/wasmEmit.vl:structFieldArmOf` or `compiler/wasmEmit.vl:variantFieldArmOf` (the null owner,
+  the holder pick); removed by FNREP R4. A decided field the literal gives, struct or variant, is
+  delivered at `placeRepAt`'s rep.
+- Legacy: a decided object-literal struct field still asks
+  `compiler/emit_value_sites.vl:nulNicheRecoverOwed` of its row's store kind; a variant field asks
+  nothing, its delivery recovering a narrowed nullable record; removed by the TOTAL ratchets.
+- Legacy: an object-literal struct field the literal omits, where its place answers
+  `PLACE_REP_UNDECIDED`, takes its null from `compiler/wasmEmit.vl:emitOmittedFieldNull` by row
+  (`RFieldNull`), and an undecided variant field takes `compiler/ir_build.vl:nullOwnOfRep` or its
+  check-minted `null` as written; removed by FNREP R4. A decided omitted field, struct or variant,
+  holds its rep's null from `compiler/ir_build.vl:placeNullOwn`, the one rep-to-null table
+  `nullOwnRepFits` and `deliver` read.
 - Legacy: the row an object literal is built at and the order its initialisers run in are picked
   by legacy predicates over its spelling (`compiler/wasmEmit.vl:objLitLayoutRowOf`,
   `compiler/wasmEmit.vl:objLitStashRowOf`, `compiler/wasmEmit.vl:objLitDropStashRowAt`,

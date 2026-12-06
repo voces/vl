@@ -72,7 +72,7 @@ the first use and the constructor that holds both; an annotation inference alrea
 const m = Map()
 m["a"] = 1 // fixes {[string]: i32}
 m["b"] = "x" // refused: …inferred as i32 from its first use, at 2:1;
-                     // to hold both, write `Map<string, i32 | string>()`
+// to hold both, write `Map<string, i32 | string>()`
 ```
 
 **Every collection counts with `.length`, and other languages' spellings are refused with

@@ -1,0 +1,863 @@
+// `vl fmt` over the surface forms that reach a second subcommand: extern declarations, object
+// method and field shorthand, a call followed by a brace-led statement, import hoisting, labels,
+// multi-line `if` arms and comments inside a `.` chain. Each output is a fixed point and the
+// formatted text still checks, runs and prints what the source printed.
+
+import { fail, it } from "std:test"
+import { IoError, readFile } from "std:fs"
+import { join } from "std:str"
+import { build, scratchDir, writeIn } from "./support/harness"
+import { Ran, fmtText, has, vlRun, want } from "./support/fmtcli"
+
+// `vl <sub> <file>`.
+function runOn(sub: string, file: string): Ran {
+  return vlRun([sub, file], null, [])
+}
+
+// `lines` joined by newlines (a final "" gives the trailing newline).
+function text(lines: string[]): string { return join(lines, "\n") }
+
+function appendAll(dst: string[], more: string[]) {
+  for x in more { dst.push(x) }
+}
+
+// `s` with the first `a` replaced by `b` (unchanged when `a` is absent).
+function replaceFirst(s: string, a: string, b: string): string {
+  const i = s.indexOf(a)
+  if i < 0 { return s }
+  return s.slice(0, i) + b + s.slice(i + a.length, s.length)
+}
+
+// `vl fmt` over `src`, which must exit 0.
+function fmtOk(src: string, what: string): Ran {
+  const r = fmtText(src)
+  want(r.code == 0, "vl fmt rejected " + what + " (rc \{r.code}):\n" + r.err)
+  return r
+}
+
+// `vl fmt` over `out` returns `out` unchanged with exit 0.
+function wantFixedPoint(out: string) {
+  const again = fmtText(out)
+  want(
+    again.code == 0 && again.out == out,
+    "not idempotent (rc \{again.code}):\n" + again.out,
+  )
+}
+
+// The bytes of the wasm `vl build` makes of `file`.
+function bytesOf(file: string): u8[] {
+  const out = build(file, file + ".wasm", [])
+  const b = readFile(out)
+  if b is IoError { fail("could not read " + out + ": " + b.msg) }
+  return b
+}
+
+function sameBytes(a: u8[], b: u8[]): boolean {
+  if a.length != b.length { return false }
+  let i = 0
+  while i < a.length {
+    if a[i] != b[i] { return false }
+    i = i + 1
+  }
+  return true
+}
+
+it(
+  "vl-fmt: an `extern function` declaration survives, where it was written",
+  () => {
+    const src = text(
+      [
+        "// A header.",
+        "import { pi } from \"./lib\"",
+        "",
+        "extern function nowMillis(): i64 // the host clock",
+        "",
+        "print(pi)",
+        "",
+        "// Declared after a statement, with its own comment.",
+        "export extern function hostEcho(x: i32): i32",
+        "",
+        "print(hostEcho(3))",
+        "",
+        "extern function wrapped(",
+        "  a: i32,",
+        "  b: i32,",
+        "): i32",
+        "",
+        "print(wrapped(1, 2))",
+        "",
+      ],
+    )
+    const r = fmtOk(src, "the source")
+    for decl in [
+      "extern function nowMillis(): i64",
+      "export extern function hostEcho(x: i32): i32",
+      "extern function wrapped(a: i32, b: i32): i32",
+    ] {
+      want(
+        has(r.out, decl),
+        "fmt dropped or re-spelled `" + decl + "`:\n" + r.out,
+      )
+    }
+    // POSITION, not just survival: a printer that hoisted every extern to the import block
+    // would still pass the check above.
+    want(
+      !(r.out.indexOf("hostEcho") < r.out.indexOf("print(pi)")),
+      "the extern was hoisted out of its place:\n" + r.out,
+    )
+    want(
+      has(r.out, "extern function nowMillis(): i64 // the host clock"),
+      "the extern's trailing comment was lost:\n" + r.out,
+    )
+    wantFixedPoint(r.out)
+    // The formatted program is still the same program: it re-parses and type-checks with
+    // every extern in scope.
+    const dir = scratchDir("fmt_cli_5_extern")
+    writeIn(dir, "lib.vl", "export const pi = 3\n")
+    const main = writeIn(dir, "main.vl", r.out)
+    const checked = runOn("check", main)
+    want(
+      checked.code == 0,
+      "the formatted program no longer checks (rc \{checked.code}):\n"
+        + checked.out
+        + checked.err,
+    )
+    // A comment INSIDE the declaration takes the verbatim path.
+    const withComment = text(
+      [
+        "extern function commented(",
+        "  // the first one",
+        "  a: i32,",
+        "  b: i32,",
+        "): i32",
+        "",
+        "print(commented(1, 2))",
+        "",
+      ],
+    )
+    const c = fmtText(withComment)
+    want(
+      c.code == 0,
+      "vl fmt rejected the comment form (rc \{c.code}):\n" + c.err,
+    )
+    want(
+      has(c.out, "// the first one") && has(c.out, "): i32"),
+      "the comment inside the parameter list was lost:\n" + c.out,
+    )
+    const c2 = fmtText(c.out)
+    want(c2.out == c.out, "the comment form is not idempotent:\n" + c2.out)
+  },
+)
+
+it(
+  "vl-fmt: an `extern let` / `extern const` survives once, in place and canonical",
+  () => {
+    const src = text(
+      [
+        "export   extern let  rax :  i64 // the accumulator",
+        "print(rax)",
+        "// Declared after a statement.",
+        "extern const width: i32",
+        "print(width)",
+        "",
+      ],
+    )
+    const r = fmtText(src)
+    const expected = text(
+      [
+        "export extern let rax: i64 // the accumulator",
+        "print(rax)",
+        "// Declared after a statement.",
+        "extern const width: i32",
+        "print(width)",
+        "",
+      ],
+    )
+    want(
+      r.code == 0 && r.out == expected,
+      "want (rc 0):\n" + expected + "\ngot (rc \{r.code}):\n" + r.out + r.err,
+    )
+    wantFixedPoint(r.out)
+  },
+)
+
+it(
+  "vl-fmt: object method shorthand canonicalises to an arrow field, and the two agree",
+  () => {
+    const shorthand = text(
+      [
+        "const o = {",
+        "  base: 7,",
+        "  f() {",
+        "    return \"ok\"",
+        "  },",
+        "  triple(x: i32) x + x + x,",
+        "  add(a: i32, b: i32): i32 {",
+        "    return a + b",
+        "  },",
+        "}",
+        "print(o.f())",
+        "print(o.triple(10))",
+        "print(o.add(1, 2))",
+        "print(o.base)",
+        "",
+      ],
+    )
+    const r = fmtOk(shorthand, "the shorthand")
+    for arrow in [
+      "f: () => {",
+      "triple: (x: i32) => x + x + x,",
+      "add: (a: i32, b: i32): i32 => {",
+    ] {
+      want(
+        has(r.out, arrow),
+        "the shorthand did not canonicalise to `" + arrow + "`:\n" + r.out,
+      )
+    }
+    const again = fmtText(r.out)
+    want(
+      again.out == r.out,
+      "the arrow form is not a fixed point:\n" + again.out,
+    )
+    // THE SPELLINGS AGREE: the same printed output, and the same wasm byte for byte.
+    const dir = scratchDir("fmt_cli_5_shorthand")
+    const a = writeIn(dir, "a.vl", shorthand)
+    const b = writeIn(dir, "b.vl", r.out)
+    const ra = runOn("run", a)
+    const rb = runOn("run", b)
+    want(
+      ra.code == 0 && rb.code == 0,
+      "a spelling did not run (\{ra.code}/\{rb.code}):\n" + ra.err + rb.err,
+    )
+    want(
+      ra.out == rb.out,
+      "the two spellings printed differently:\n" + ra.out + "\n---\n" + rb.out,
+    )
+    const wa = bytesOf(a)
+    const wb = bytesOf(b)
+    want(
+      sameBytes(wa, wb),
+      "the two spellings emitted different wasm (\{wa.length} vs \{wb.length} bytes)",
+    )
+  },
+)
+
+it(
+  "vl-fmt: a field written as shorthand stays shorthand, and the two spellings agree (D3478)",
+  () => {
+    const head = [
+      "type Intent = { seq: i32, moveX: i32, moveY: i32, aimX: i32, attack: boolean }",
+      "type P = { id: i32 }",
+      "type Q = { p: P, n: i32 }",
+      "type R = { id: i32, n: i32 }",
+      "function intents(seq: i32, moveX: i32, moveY: i32, aimX: i32) {",
+      "  const attack = true",
+      "  const pending: Intent[] = []",
+      "  const i: Intent = { seq, moveX, moveY, aimX, attack }",
+      "  pending.push({ seq, moveX, moveY, aimX, attack })",
+    ]
+    const tail = [
+      "  pending.push(",
+      "    {",
+      "    seq, // the sequence number",
+      "    moveX,",
+      "    moveY,",
+      "    aimX,",
+      "    attack,",
+      "  },",
+      "  )",
+      "  return i.seq + pending[1].moveX + pending[2].moveY + pending.length",
+      "}",
+      "function nested(id: i32, n: i32): Q { return ({ p: { id }, n }) }",
+      "function wrapped(id: i32): P { return ({ id }) }",
+      "function returned(id: i32): P { return { id } }",
+      "const lambda = (id: i32): P => ({ id })",
+      "function block(id: i32): i32 { return id }",
+      "function pair(id: i32, n: i32): Q { return { p: { id }, n } }",
+      "function bare(id: i32, n: i32): R { return { id, n } }",
+      "function lone(id: i32): P { return { id, } }",
+      "function arm(k: i32, id: i32, n: i32): R {",
+      "  return match k {",
+      "    0 => { id, n }",
+      "    _ => { id: n, n }",
+      "  }",
+      "}",
+      "print(intents(1, 2, 3, 4))",
+      "const q = nested(6, 7)",
+      "print(q.p.id + q.n + wrapped(8).id + returned(9).id + lambda(10).id + block(11))",
+      "print(pair(1, 2).n + bare(3, 4).id + arm(0, 5, 6).id + arm(1, 7, 8).id)",
+      "print(lone(9).id)",
+      "",
+    ]
+    const inLines: string[] = []
+    appendAll(inLines, head)
+    appendAll(
+      inLines,
+      [
+        "  pending.push({",
+        "    seq: seq,",
+        "    moveX,",
+        "    moveY: 3,",
+        "    aimX,",
+        "    attack,",
+        "  })",
+        "  pending.push({ seq, moveX, moveY, aimX, attack, })",
+        "  pending.push({",
+        "    seq, // the sequence number",
+        "    moveX,",
+        "    moveY,",
+        "    aimX,",
+        "    attack,",
+        "  })",
+      ],
+    )
+    appendAll(inLines, tail.slice(9, tail.length))
+    const input = text(inLines)
+    const wantLines: string[] = []
+    appendAll(wantLines, head)
+    appendAll(
+      wantLines,
+      [
+        "  pending.push({ seq: seq, moveX, moveY: 3, aimX, attack })",
+        "  pending.push({ seq, moveX, moveY, aimX, attack })",
+      ],
+    )
+    appendAll(wantLines, tail)
+    const expected = text(wantLines)
+    const r = fmtOk(input, "the input")
+    want(r.out == expected, "want:\n" + expected + "\n--- got:\n" + r.out)
+    const again = fmtText(r.out)
+    want(again.out == r.out, "not a fixed point:\n" + again.out)
+    const dir = scratchDir("fmt_cli_5_field_shorthand")
+    const a = writeIn(dir, "a.vl", input)
+    const b = writeIn(dir, "b.vl", r.out)
+    const ra = runOn("run", a)
+    const rb = runOn("run", b)
+    want(
+      ra.code == 0
+        && rb.code == 0
+        && ra.out == "10\n51\n18\n9\n"
+        && rb.out == ra.out,
+      "want 10, 51, 18 and 9 from both, got rc \{ra.code}/\{rb.code}:\n"
+        + ra.out
+        + ra.err
+        + "---\n"
+        + rb.out
+        + rb.err,
+    )
+    const wa = bytesOf(a)
+    const wb = bytesOf(b)
+    want(
+      sameBytes(wa, wb),
+      "input and output emitted different wasm (\{wa.length} vs \{wb.length} bytes)",
+    )
+  },
+)
+
+it(
+  "vl-fmt: a same-line method shorthand as a returned object's sole member is an object",
+  () => {
+    const src = text(
+      [
+        "function mk1() {",
+        "  return { greet() { return \"hi\" } }",
+        "}",
+        "print(mk1().greet())",
+        "",
+        "function mk2() {",
+        "  return { double(n: i32) { return n * 2 } }",
+        "}",
+        "print(mk2().double(4))",
+        "",
+      ],
+    )
+    const r = fmtOk(src, "the shorthand")
+    for arrow in ["greet: () => {", "double: (n: i32) => {"] {
+      want(
+        has(r.out, arrow),
+        "the shorthand did not canonicalise to `" + arrow + "`:\n" + r.out,
+      )
+    }
+    const again = fmtText(r.out)
+    want(
+      again.out == r.out,
+      "the arrow form is not a fixed point:\n" + again.out,
+    )
+    const dir = scratchDir("fmt_cli_5_shorthand_body")
+    const ra = runOn("run", writeIn(dir, "a.vl", src))
+    const rb = runOn("run", writeIn(dir, "b.vl", r.out))
+    want(
+      ra.code == 0 && rb.code == 0,
+      "a spelling did not run (\{ra.code}/\{rb.code}):\n" + ra.err + rb.err,
+    )
+    want(
+      ra.out == rb.out,
+      "the two spellings printed differently:\n" + ra.out + "\n---\n" + rb.out,
+    )
+    // Both run as an object with a method, never as a block of unrelated statements.
+    want(ra.out == "hi\n8\n", "expected `hi\\n8\\n`, got \"" + ra.out + "\"")
+  },
+)
+
+type CallCase = { src: string, want: string }
+
+it(
+  "vl-fmt: a call followed by a newline then a brace-led statement is a block, never a method",
+  () => {
+    const cases: CallCase[] = [
+      {
+        src: text(
+          [
+            "type Q = { x: i32 }",
+            "function mk(n: i32): Q {",
+            "  print(\"mk\")",
+            "  {",
+            "    print(\"in\")",
+            "  }",
+            "  return { x: n }",
+            "}",
+            "print(mk(3).x)",
+            "",
+          ],
+        ),
+        want: "mk\nin\n3\n",
+      },
+      {
+        src: text(
+          [
+            "type Q = { x: i32 }",
+            "function foo() { print(\"foo\") }",
+            "function mk(n: i32): Q {",
+            "  foo()",
+            "  {",
+            "    print(\"in\")",
+            "  }",
+            "  return { x: n }",
+            "}",
+            "print(mk(3).x)",
+            "",
+          ],
+        ),
+        want: "foo\nin\n3\n",
+      },
+      {
+        src: text(
+          [
+            "type Q = { x: i32 }",
+            "function mk(n: i32): Q {",
+            "  print(n)",
+            "  {",
+            "    print(\"in\")",
+            "  }",
+            "  return { x: n }",
+            "}",
+            "print(mk(3).x)",
+            "",
+          ],
+        ),
+        want: "3\nin\n3\n",
+      },
+    ]
+    const dir = scratchDir("fmt_cli_5_call_then_brace")
+    let i = 0
+    while i < cases.length {
+      const c = cases[i]
+      const r = fmtText(c.src)
+      want(
+        r.code == 0,
+        "case \{i}: vl fmt rejected a plain call-then-brace block (rc \{r.code}):\n"
+          + r.err,
+      )
+      // Not shorthand, so formatting is a no-op.
+      want(
+        r.out == c.src,
+        "case \{i}: vl fmt changed a call-then-brace block:\n" + r.out,
+      )
+      const rr = runOn("run", writeIn(dir, "case\{i}.vl", c.src))
+      want(rr.code == 0, "case \{i}: did not run (rc \{rr.code}):\n" + rr.err)
+      want(
+        rr.out == c.want,
+        "case \{i}: expected \"" + c.want + "\", got \"" + rr.out + "\"",
+      )
+      i = i + 1
+    }
+  },
+)
+
+it(
+  "vl-fmt: a mid-file import is hoisted without the comments above it (D1880)",
+  () => {
+    const src = text(
+      [
+        "const a = 1",
+        "",
+        "// this comment belongs to `b`",
+        "const b = 2",
+        "",
+        "// the string renderer",
+        "// on two lines",
+        "import { toString } from \"std:fmt\"",
+        "",
+        "print(toString(a + b))",
+        "",
+      ],
+    )
+    const expected = text(
+      [
+        "// the string renderer",
+        "// on two lines",
+        "import { toString } from \"std:fmt\"",
+        "",
+        "const a = 1",
+        "",
+        "// this comment belongs to `b`",
+        "const b = 2",
+        "",
+        "print(toString(a + b))",
+        "",
+      ],
+    )
+    const r = fmtOk(src, "valid source")
+    want(r.out == expected, "want:\n" + expected + "\n---\ngot:\n" + r.out)
+    wantFixedPoint(r.out)
+    const dir = scratchDir("fmt_cli_5_import_cmt")
+    const ran = runOn("run", writeIn(dir, "main.vl", r.out))
+    want(
+      ran.code == 0 && ran.out == "3\n",
+      "formatted output did not run (rc \{ran.code}): \""
+        + ran.out
+        + "\"\n"
+        + ran.err,
+    )
+  },
+)
+
+it(
+  "vl-fmt: a file-header comment stays above top-of-file imports (D1880)",
+  () => {
+    const src = text(
+      [
+        "// A file header comment, separated from the imports by a blank line.",
+        "",
+        "import { toString } from \"std:fmt\"",
+        "",
+        "// a lead on the first declaration",
+        "const a = 1",
+        "",
+        "print(toString(a))",
+        "",
+      ],
+    )
+    const r = fmtOk(src, "valid source")
+    want(r.out == src, "the header or the lead moved:\n" + r.out)
+    wantFixedPoint(r.out)
+  },
+)
+
+type FmtCase = { src: string, want: string, prints: string }
+
+// Each case formats to `want`, which is a fixed point and prints `prints` when run.
+function checkFmtCases(cases: FmtCase[], dirName: string) {
+  const dir = scratchDir(dirName)
+  for c in cases {
+    const r = fmtText(c.src)
+    want(
+      r.code == 0 && r.out == c.want,
+      "want:\n" + c.want + "\n---\ngot (rc \{r.code}):\n" + r.out + r.err,
+    )
+    wantFixedPoint(r.out)
+    const ran = runOn("run", writeIn(dir, "main.vl", r.out))
+    want(
+      ran.code == 0 && ran.out == c.prints,
+      "formatted output ran wrong (rc \{ran.code}): want \""
+        + c.prints
+        + "\", got \""
+        + ran.out
+        + "\"\n"
+        + ran.err,
+    )
+  }
+}
+
+it(
+  "vl-fmt: a labelled loop first in a block, and multi-line if-expression arms (D1998)",
+  () => {
+    const witness = text(
+      [
+        "function f(c: boolean): i32 {",
+        "  let n = 0",
+        "  if c {",
+        "    n = 1",
+        "  } else {",
+        "    @B while true {",
+        "      n = 2",
+        "      break @B",
+        "    }",
+        "  }",
+        "  return n",
+        "}",
+        "print(f(false))",
+        "",
+      ],
+    )
+    const w = fmtText(witness)
+    want(
+      w.code == 0 && w.out == witness,
+      "the labelled-loop witness did not round-trip (rc \{w.code}):\n"
+        + w.out
+        + w.err,
+    )
+    const cases: FmtCase[] = [
+      {
+        src: text([
+          "function k(a: boolean, b: boolean): i32 {",
+          "  let q = 0",
+          "  const r = if a { 1 } else if b {",
+          "    q = 5",
+          "    q + 1",
+          "  } else { 3 }",
+          "  return r",
+          "}",
+          "print(k(false, true))",
+          "",
+        ]),
+        want: text([
+          "function k(a: boolean, b: boolean): i32 {",
+          "  let q = 0",
+          "  const r = if a {",
+          "    1",
+          "  } else if b {",
+          "    q = 5",
+          "    q + 1",
+          "  } else {",
+          "    3",
+          "  }",
+          "  return r",
+          "}",
+          "print(k(false, true))",
+          "",
+        ]),
+        prints: "6\n",
+      },
+      {
+        src: text([
+          "function k(a: boolean): i32 {",
+          "  const r = if a {",
+          "    const t = 4",
+          "    [t][0]",
+          "  } else { 3 }",
+          "  return r",
+          "}",
+          "print(k(true))",
+          "",
+        ]),
+        want: text([
+          "function k(a: boolean): i32 {",
+          "  const r = if a {",
+          "    const t = 4",
+          "    [t][0]",
+          "  } else {",
+          "    3",
+          "  }",
+          "  return r",
+          "}",
+          "print(k(true))",
+          "",
+        ]),
+        prints: "4\n",
+      },
+      // an arrow body
+      {
+        src: text([
+          "function k(a: boolean): i32 {",
+          "  const f = () => if a {",
+          "    const t = 4",
+          "    [t][0]",
+          "  } else { 3 }",
+          "  return f()",
+          "}",
+          "print(k(true))",
+          "",
+        ]),
+        want: text([
+          "function k(a: boolean): i32 {",
+          "  const f = () => if a {",
+          "    const t = 4",
+          "    [t][0]",
+          "  } else {",
+          "    3",
+          "  }",
+          "  return f()",
+          "}",
+          "print(k(true))",
+          "",
+        ]),
+        prints: "4\n",
+      },
+      // an arrow body with an `else if` arm
+      {
+        src: text([
+          "function k(a: boolean): i32 {",
+          "  let q = 0",
+          "  const f = (x: i32) => if a {",
+          "    q = x",
+          "    q",
+          "  } else if !a {",
+          "    q = 5",
+          "    -q",
+          "  } else { 3 }",
+          "  return f(2)",
+          "}",
+          "print(k(false))",
+          "",
+        ]),
+        want: text([
+          "function k(a: boolean): i32 {",
+          "  let q = 0",
+          "  const f = (x: i32) => if a {",
+          "    q = x",
+          "    q",
+          "  } else if !a {",
+          "    q = 5",
+          "    -q",
+          "  } else {",
+          "    3",
+          "  }",
+          "  return f(2)",
+          "}",
+          "print(k(false))",
+          "",
+        ]),
+        prints: "-5\n",
+      },
+      // a lambda passed as a call argument
+      {
+        src: text([
+          "function k(xs: i32[]): i32[] {",
+          "  return xs.map((x: i32) => if x > 1 {",
+          "    const t = x * 2",
+          "    [t][0]",
+          "  } else { x })",
+          "}",
+          "print(k([1, 2])[1])",
+          "",
+        ]),
+        want: text([
+          "function k(xs: i32[]): i32[] {",
+          "  return xs.map(",
+          "    (x: i32) => if x > 1 {",
+          "      const t = x * 2",
+          "      [t][0]",
+          "    } else {",
+          "      x",
+          "    },",
+          "  )",
+          "}",
+          "print(k([1, 2])[1])",
+          "",
+        ]),
+        prints: "4\n",
+      },
+    ]
+    checkFmtCases(cases, "fmt_cli_5_d1998")
+  },
+)
+
+it(
+  "vl-fmt: labels print as `@B`, and an object arm prints as the object (D3374)",
+  () => {
+    const cases: FmtCase[] = [
+      {
+        src: "@outer  while true {\nfor x in [1, 0] { if x == 0 { break  @outer } }\n}\n"
+          + "const v = @B { if 2 > 1 { break @B 3 }\n 4 }\n@L for i in 0 until 2 { continue  @L }\nprint(v)\n",
+        want: "@outer while true {\n  for x in [1, 0] {\n    if x == 0 { break @outer }\n  }\n}\n"
+          + "const v = @B {\n  if 2 > 1 { break @B 3 }\n  4\n}\n@L for i in 0 until 2 { continue @L }\nprint(v)\n",
+        prints: "3\n",
+      },
+      {
+        src: "function g(c: boolean) { return if c { a: 1 } else { a: 2 } }\n"
+          + "const m = (k: i32) => match k { 1 => { a: 7 }, _ => { a: 8 } }\n"
+          + "const p = if 2 > 1 { x: 1, y: 2 } else { x: 3, y: 4 }\n"
+          + "print(g(false).a + m(1).a + p.y)\n",
+        want: "function g(c: boolean) { return if c { a: 1 } else { a: 2 } }\n"
+          + "const m = (k: i32) => match k { 1 => { a: 7 }, _ => { a: 8 } }\n"
+          + "const p = if 2 > 1 { x: 1, y: 2 } else { x: 3, y: 4 }\n"
+          + "print(g(false).a + m(1).a + p.y)\n",
+        prints: "11\n",
+      },
+    ]
+    checkFmtCases(cases, "fmt_cli_5_label")
+  },
+)
+
+it("vl-fmt: a comment between chain links keeps its place (D11800)", () => {
+  const src = text(
+    [
+      "type Inner = { n: i32 }",
+      "type Box = { inner: Inner | null }",
+      "const xs = [1, 2, 3]",
+      "const c1 = xs",
+      "  .map((v) => v * 2)",
+      "  // the length of the doubled list",
+      "  .length",
+      "const c2 = xs.map((v) => v * 3) // trailing on the map line",
+      "  .length",
+      "const hit: Box = { inner: { n: 7 } }",
+      "const o1 = hit",
+      "  .inner",
+      "  // the null-safe link follows a comment",
+      "  ?.n",
+      "type Held = { inner: Inner }",
+      "function none(): Held | null { return null }",
+      "const o2 = none()",
+      "  ?.inner",
+      "  /// still guarded by the `?.` above",
+      "  .n",
+      "function f() {",
+      "  return xs",
+      "    .map((v) => v * 4)",
+      "    // a blank line after this comment is dropped",
+      "",
+      "    .filter((v) => v > 4)",
+      "    .length",
+      "}",
+      "print(c1)",
+      "print(c2)",
+      "print(o1)",
+      "print(o2)",
+      "print(f())",
+      "",
+    ],
+  )
+  let expected = replaceFirst(
+    src,
+    "const c2 = xs.map((v) => v * 3) // trailing on the map line\n",
+    "const c2 = xs\n  .map((v) => v * 3) // trailing on the map line\n",
+  )
+  expected = replaceFirst(
+    expected,
+    "const o1 = hit\n  .inner\n",
+    "const o1 = hit.inner\n",
+  )
+  expected = replaceFirst(
+    expected,
+    "const o2 = none()\n  ?.inner\n",
+    "const o2 = none()?.inner\n",
+  )
+  expected = replaceFirst(expected, "is dropped\n\n", "is dropped\n")
+  const r = fmtOk(src, "valid source")
+  want(r.out == expected, "want:\n" + expected + "\n---\ngot:\n" + r.out)
+  wantFixedPoint(r.out)
+  const dir = scratchDir("fmt_cli_5_link_cmt")
+  const names = ["before.vl", "after.vl"]
+  const texts = [src, r.out]
+  let i = 0
+  while i < names.length {
+    const ran = runOn("run", writeIn(dir, names[i], texts[i]))
+    want(
+      ran.code == 0 && ran.out == "3\n3\n7\nnull\n2\n",
+      names[i] + " ran wrong (rc \{ran.code}):\n" + ran.out + ran.err,
+    )
+    i = i + 1
+  }
+})

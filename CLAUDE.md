@@ -43,10 +43,13 @@ loads them (coordinator process ruling, 2026-12-04):
   costs an agent run, not CI time, and scoping it to additions keeps deletions fast.
 * **Every behaviour change goes spec, then architecture, then code** (owner's process): a bug fix,
   a new row, a feature, a construct, a std export. (1) **Spec**: the `docs/spec/` rule that says
-  what the behaviour is; if none does, the change adds it first (spec-reviewer applies). (2)
+  what the behaviour is; if a plain reading of one already decides it, cite it and add nothing;
+  if none does, the change adds it first (spec-reviewer applies). (2)
   **Architecture**: the mechanism that owns it (`docs/architecture/README.md` §1). For a bug, the
-  code broke the page's invariant, or the page has a hole. For a feature, the page gains the case.
-  Either way the page is widened to cover the class, in the same PR or a proposal first. (3)
+  code broke the page's invariant, or the page has a hole. Most bugs are the first: the PR cites
+  the invariant and leaves the page alone, because a page states invariants a plain reading
+  already covers, not each case found (owner, 2026-12-06). Only a real hole, or a feature the
+  page does not cover, widens it to the class, in the same PR or a proposal first. (3)
   **Code** follows the page. The PR body says `Spec:` and `Architecture:`. A bug or feature
   request found outside your lane goes to the coordinator with (1) and (2) answered.
 
@@ -161,8 +164,8 @@ The parts:
    suites are `node --test` files under `tests/node/` (gate.sh's `node tests` row).
 3. `scripts/self-compile-pair.sh` (the fixpoint) and `scripts/lint-self.sh`, plus **`deno lint`** whenever a `.ts`
    file changes (`lint-self.sh` does not cover it; watch `no-import-prefix` and
-   `no-unversioned-import`), and `deno check compiler/*.ts` when a `compiler/*.ts` leaf changes
-   (CI's `ci` job runs it; `gate.sh` does not). **No test under `tests/` imports an assertion library**; failures
+   `no-unversioned-import`), and gate.sh's `tsc` row (`tsc --noEmit` over `tsconfig.json` and
+   `lsp/tsconfig.json`) when a `.ts` file changes. **No test under `tests/` imports an assertion library**; failures
    `throw new Error` with want/got.
 4. `scripts/rep-fuzz-check.sh` — **mandatory** for anything touching the rep layer or the interner.
 5. **`scripts/silent-sweep/distilled/regress.vl`**: `cells/` (derived, one per behavioural class)

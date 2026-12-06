@@ -93,9 +93,7 @@ immutable one. It has a type and no initializer — whoever provides it sets its
 extern let rax: i64 // read and written by this module and by its owner
 extern const width: i32 // read only
 
-function step(): void {
-  rax = rax + (width as i64)
-}
+function step(): void { rax = rax + (width as i64) }
 step()
 print(rax)
 ```
@@ -140,9 +138,7 @@ scalar types become wasm global exports, the way `export function` becomes a fun
 export let rax: i64 = 0 // a mutable global
 export const width = 8 // an immutable global
 
-export function incr(): void {
-  rax = rax + 1
-}
+export function incr(): void { rax = rax + 1 }
 ```
 
 A separately built unit declaring `extern let rax: i64`, `extern const width: i32` and

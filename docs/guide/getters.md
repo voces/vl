@@ -63,11 +63,11 @@ A getter belongs to its **receiver type**, and it is found only through that typ
   `{ x(): f32 }`:
 
   ```vl
-  type Rgb = new i32
-  function r(self: Rgb): i32 { return ((self as! i32) >> 16) & 255 }
-  function red<T: { r(): i32 }>(t: T): i32 { return t.r() }
-  print(red(0x123456 as! Rgb)) // 18
-  ```
+type Rgb = new i32
+function r(self: Rgb): i32 { return ((self as! i32) >> 16) & 255 }
+function red<T: { r(): i32 }>(t: T): i32 { return t.r() }
+print(red(0x123456 as! Rgb)) // 18
+```
 
   A type cannot have both a getter and a method named `x` (see above), so this is a choice made
   once per property. Read-only structural bounds (`{ readonly x: f32 }`) are future work.
@@ -115,7 +115,9 @@ each function; you write nothing.
 
 ```vl
 type Knob = new { raw: f64 }
-function clamp01(x: f64): f64 { return if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x } }
+function clamp01(x: f64): f64 {
+  return if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
+}
 get level(self: Knob): f64 { return clamp01(self.raw) }
 ```
 

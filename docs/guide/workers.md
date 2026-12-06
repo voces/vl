@@ -24,6 +24,7 @@ shared word and allocates:
 
 ```vl
 import { Buffer } from "std:buffer"
+
 const hits = __atomic_rmw_add_i32__(64, 1)
 const top = Buffer(16)
 let mine = 0

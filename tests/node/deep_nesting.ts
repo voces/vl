@@ -58,7 +58,7 @@ const gen = (ls: Level[]): string => {
       close.push("} ");
     } else if (l === "loop") {
       open.push(`@L${k} while true { acc = acc + 1; `);
-      close.push(`acc = acc + 1; break @L${k} } `);
+      close.push(`; acc = acc + 1; break @L${k} } `);
     } else {
       open.push("if a != 0 { acc = acc + 1; ");
       close.push("} ");

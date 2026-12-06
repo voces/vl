@@ -1,0 +1,844 @@
+// `vl fmt` through the binary, part 3: the width rules (overflowing conditions, headers, calls and
+// chains), comment placement, the parse-error and round-trip gates, the type-decl and `flat`
+// pins, and the trailing-lambda hug. Each case formats a source and checks the printed text, then
+// formats that text again and expects it unchanged.
+
+import { fail, it } from "std:test"
+import { IoError, ensureDir, readTextFile } from "std:fs"
+import {
+  indexOfFrom,
+  join,
+  repeat,
+  replace,
+  split,
+  startsWith,
+  trimEnd,
+} from "std:str"
+import { scratchDir, writeIn } from "./support/harness"
+import { Ran, countOf, fmt, fmtText, has, vlRun, want } from "./support/fmtcli"
+
+const UNFORMATTED = "const   x=1\nprint( x )\n"
+const FORMATTED = "const x = 1\nprint(x)\n"
+
+// `vl fmt <path>`: the formatted text goes to stdout.
+function fmtFile(path: string): Ran { return fmt([path], null) }
+
+// Fail unless formatting `out` (from stdin) gives `out` again.
+function idem(out: string) {
+  const r2 = fmtText(out)
+  want(
+    r2.out == out,
+    "not idempotent:\n--- once ---\n" + out + "\n--- twice ---\n" + r2.out,
+  )
+}
+
+// As `idem`, also requiring exit 0 on the second run.
+function idemOk(out: string) {
+  const r2 = fmtText(out)
+  want(
+    r2.code == 0 && r2.out == out,
+    "not idempotent (rc \{r2.code}):\n--- once ---\n"
+      + out
+      + "\n--- twice ---\n"
+      + r2.out,
+  )
+}
+
+// As `idem`, through a file `<dir>/<name>` holding `out`.
+function idemFile(dir: string, name: string, out: string) {
+  const twice = fmtFile(writeIn(dir, name, out))
+  want(
+    twice.out == out,
+    "fmt not idempotent:\n--- once ---\n" + out + "\n--- twice ---\n" + twice.out,
+  )
+}
+
+// `vl fmt` over `src` on stdin, failing the test unless it exits 0.
+function fmtOk(src: string): Ran {
+  const r = fmtText(src)
+  want(r.code == 0, "fmt failed: " + r.err)
+  return r
+}
+
+// `vl fmt <path>` failing the test unless it exits 0.
+function fmtFileOk(path: string): Ran {
+  const r = fmtFile(path)
+  want(r.code == 0, "fmt failed: " + r.err)
+  return r
+}
+
+function isWs(c: i32): boolean {
+  return c == 32 || c == 9 || c == 10 || c == 13
+}
+
+// Whether some occurrence of `head` in `s` is followed by any whitespace (newlines included)
+// and then `tail`: the regex `head\s*tail`.
+function headWsTail(s: string, head: string, tail: string): boolean {
+  let from = 0
+  while true {
+    const k = indexOfFrom(s, head, from)
+    if k < 0 { return false }
+    let i = k + head.length
+    while i < s.length && isWs(s[i]) { i = i + 1 }
+    if startsWith(s.slice(i, s.length), tail) { return true }
+    from = k + 1
+  }
+}
+
+// Whether one line of `s` holds `a` and, later on that same line, `b`: the regex `a.*b`.
+function lineHasInOrder(s: string, a: string, b: string): boolean {
+  for line in split(s, "\n") {
+    const k = line.indexOf(a)
+    if k >= 0 && indexOfFrom(line, b, k + a.length) >= 0 { return true }
+  }
+  return false
+}
+
+// Whether `s` holds `a` and, anywhere after it (lines included), `b`: the regex `a[\s\S]*b`.
+function hasAfter(s: string, a: string, b: string): boolean {
+  const k = s.indexOf(a)
+  return k >= 0 && indexOfFrom(s, b, k + a.length) >= 0
+}
+
+// `s` with every run of whitespace replaced by one space.
+function collapseWs(s: string): string {
+  const buf: string[] = []
+  let inWs = false
+  let i = 0
+  while i < s.length {
+    if isWs(s[i]) {
+      if !inWs { buf.push(" ") }
+      inWs = true
+    } else {
+      buf.push(s.slice(i, i + 1))
+      inWs = false
+    }
+    i = i + 1
+  }
+  return join(buf, "")
+}
+
+// `line` without its trailing `//` comment and the blanks before it.
+function codeOf(line: string) {
+  const k = line.indexOf("//")
+  if k < 0 { return line }
+  return trimEnd(line.slice(0, k))
+}
+
+// How many lines of `s` start with `p1` or `p2`: the regex count of `^(p1|p2)` per line.
+function countLinesStarting(s: string, p1: string, p2: string): i32 {
+  let n = 0
+  for line in split(s, "\n") {
+    if startsWith(line, p1) || startsWith(line, p2) { n = n + 1 }
+  }
+  return n
+}
+
+// The first differing line of two texts, for a legible failure.
+function diffFirstLine(a: string, b: string): string {
+  const la = split(a, "\n")
+  const lb = split(b, "\n")
+  const n = if la.length > lb.length { la.length } else { lb.length }
+  let i = 0
+  while i < n {
+    const x = if i < la.length { la[i] } else { "<none>" }
+    const y = if i < lb.length { lb[i] } else { "<none>" }
+    if x != y {
+      return "line \{i + 1}:\n  on disk: \""
+        + x
+        + "\"\n  fmt out: \""
+        + y
+        + "\""
+    }
+    i = i + 1
+  }
+  return "(texts differ only in length)"
+}
+
+function lines(xs: string[]): string { return join(xs, "\n") }
+
+it(
+  "vl-fmt: an overflowing if/while condition wraps in forced parens (idempotent)",
+  () => {
+    const dir = scratchDir("fmt_cli_3_paren")
+    const src = lines(
+      [
+        "function f(): void {",
+        "  if aaaaaaaaaa && bbbbbbbbbb && cccccccccc && dddddddddd && eeeeeeeeee && ffffffffff {",
+        "    step()",
+        "  }",
+        "  if short {",
+        "    g()",
+        "  }",
+        "}",
+        "",
+      ],
+    )
+    const once = fmtFileOk(writeIn(dir, "c.vl", src))
+    want(
+      has(once.out, "  if (\n")
+        && has(once.out, "\n    aaaaaaaaaa\n")
+        && has(once.out, "\n    && bbbbbbbbbb\n")
+        && has(once.out, "\n    && ffffffffff\n")
+        && has(once.out, "\n  ) {\n"),
+      "condition did not wrap in forced parens:\n" + once.out,
+    )
+    want(
+      has(once.out, "if short {"),
+      "short condition should stay inline:\n" + once.out,
+    )
+    idemFile(dir, "c2.vl", once.out)
+  },
+)
+
+it(
+  "vl-fmt: a single-statement function body stays inline; a compound one expands",
+  () => {
+    const dir = scratchDir("fmt_cli_3_inline")
+    const src = "export function rbyteLen(): i32 { return W.bytes.length }\n"
+      + "function big(): i32 {\n  const x = 1\n  return x\n}\n"
+    const r = fmtFileOk(writeIn(dir, "f.vl", src))
+    want(
+      has(r.out, "export function rbyteLen(): i32 { return W.bytes.length }\n"),
+      "inline body was expanded:\n" + r.out,
+    )
+    want(
+      has(r.out, "function big(): i32 {\n  const x = 1\n"),
+      "compound body should stay multi-line:\n" + r.out,
+    )
+    idemFile(dir, "f2.vl", r.out)
+  },
+)
+
+it(
+  "vl-fmt: keeps a single blank line between/around comments (idempotent)",
+  () => {
+    const dir = scratchDir("fmt_cli_3_blank")
+    const src = "// section header\n\n// detail comment\nconst a = 1\n\n// group one\n// group two\nconst b = 2\n"
+    const r = fmtFileOk(writeIn(dir, "b.vl", src))
+    want(
+      has(r.out, "// section header\n\n// detail comment\n"),
+      "blank between comments dropped:\n" + r.out,
+    )
+    want(
+      has(r.out, "// group one\n// group two\n"),
+      "grouped comments wrongly separated:\n" + r.out,
+    )
+    idemFile(dir, "b2.vl", r.out)
+  },
+)
+
+it(
+  "vl-fmt: a function header wraps its params when the whole line overflows",
+  () => {
+    const dir = scratchDir("fmt_cli_3_header")
+    const src = "export function mkLet(kw: string, name: string, ty: i32, init: i32, pos: i32): i32 {\n"
+      + "  addNode(n)\n"
+      + "}\n"
+      + "function short(a: i32, b: i32): i32 { return a + b }\n"
+    const r = fmtFileOk(writeIn(dir, "f.vl", src))
+    const wrapped = "export function mkLet(\n"
+      + "  kw: string,\n  name: string,\n  ty: i32,\n  init: i32,\n  pos: i32,\n"
+      + "): i32 {\n"
+    want(has(r.out, wrapped), "params did not wrap one-per-line:\n" + r.out)
+    want(
+      has(r.out, "function short(a: i32, b: i32): i32 { return a + b }\n"),
+      "short header should stay inline:\n" + r.out,
+    )
+    idemFile(dir, "f2.vl", r.out)
+  },
+)
+
+it(
+  "vl-fmt: an else-if chain of single-statement clauses keeps one line when written on one, else one clause per line",
+  () => {
+    const dir = scratchDir("fmt_cli_3_elseif")
+    const chain = "  if rc == 1 { s = 1 } else if rc == 2 { s = 2 } else { s = 3 }\n"
+    const r1 = fmtFileOk(
+      writeIn(
+        dir,
+        "one.vl",
+        "function f(rc: i32): i32 {\n  let s = 0\n" + chain + "  s\n}\n",
+      ),
+    )
+    want(
+      has(r1.out, chain),
+      "a one-line chain that fits did not stay one line:\n" + r1.out,
+    )
+    const src = "function f(rc: i32): i32 {\n"
+      + "  let s = 0\n"
+      + "  if rc == 1 { s = 1 } else if rc == 2 {\n    s = 2\n  } else { s = 3 }\n"
+      + "  s\n"
+      + "}\n"
+    const r = fmtFileOk(writeIn(dir, "c.vl", src))
+    want(
+      has(
+        r.out,
+        "  if rc == 1 { s = 1 }\n  else if rc == 2 { s = 2 }\n  else { s = 3 }\n",
+      ),
+      "chain did not render per-clause:\n" + r.out,
+    )
+    const gsrc = "function g(rc: i32): i32 {\n"
+      + "  let s = 0\n"
+      + "  if rc == 1 { s = 1 } else if rc == 2 { s = 2\n    s = s + 1 }\n"
+      + "  s\n"
+      + "}\n"
+    const rg = fmtFileOk(writeIn(dir, "g.vl", gsrc))
+    want(
+      has(rg.out, "  if rc == 1 {\n    s = 1\n  } else if rc == 2 {\n"),
+      "compound clause should use block form:\n" + rg.out,
+    )
+    idemFile(dir, "c2.vl", r.out)
+  },
+)
+
+it(
+  "vl-fmt: --check over a directory flags drift on stderr and exits nonzero",
+  () => {
+    const dir = scratchDir("fmt_cli_3_check_dir")
+    writeIn(dir, "ok.vl", FORMATTED)
+    if ensureDir(dir + "/sub") is IoError {
+      fail("could not make " + dir + "/sub")
+    }
+    writeIn(dir + "/sub", "bad.vl", UNFORMATTED)
+    const r = fmt(["--check", dir], null)
+    want(r.code == 1, "expected exit 1, got \{r.code}:\n" + r.err)
+    want(
+      has(r.err, dir + "/sub/bad.vl: not formatted"),
+      "expected drift line for sub/bad.vl, got:\n" + r.err,
+    )
+    want(
+      !has(r.err, dir + "/ok.vl"),
+      "the already-formatted file must not be flagged:\n" + r.err,
+    )
+  },
+)
+
+it(
+  "vl-fmt: an over-width call / `+`-chain wraps at its indent (one arg / operand per line, idempotent)",
+  () => {
+    const dir = scratchDir("fmt_cli_3_wrap")
+    const src = "function emitMapSet(a: i32, b: i32, c: i32, d: i32, e: i32): i32 { return a }\n"
+      + "function foo(targetLonger: i32, fnIxLonger: i32): i32 {\n"
+      + "  if targetLonger > 0 {\n"
+      + "    return emitMapSet(targetLonger, targetLonger, targetLonger, targetLonger, fnIxLonger)\n"
+      + "  }\n"
+      + "  0\n"
+      + "}\n"
+      + "function g(): string {\n"
+      + "  let resultValue = \"alpha\" + \"beta\" + \"gamma\" + \"delta\" + \"epsilon\" + \"zeta\" + \"eta\"\n"
+      + "  resultValue\n"
+      + "}\n"
+      + "function h(alphaLonger: i32, betaLonger: i32, gammaLonger: i32): i32 {\n"
+      + "  const differenceValue = alphaLonger + betaLonger - gammaLonger + alphaLonger - betaLonger\n"
+      + "  differenceValue\n"
+      + "}\n"
+    const once = fmtFileOk(writeIn(dir, "w.vl", src))
+    want(
+      has(once.out, "    return emitMapSet(\n")
+        && has(once.out, "\n      targetLonger,\n")
+        && has(once.out, "\n      fnIxLonger,\n")
+        && has(once.out, "\n    )\n"),
+      "over-width call did not wrap one-arg-per-line:\n" + once.out,
+    )
+    want(
+      has(once.out, "  let resultValue = \"alpha\"\n")
+        && has(once.out, "\n    + \"beta\"\n")
+        && has(once.out, "\n    + \"eta\"\n"),
+      "over-width `+`-chain did not wrap at operators:\n" + once.out,
+    )
+    want(
+      has(once.out, "  const differenceValue = alphaLonger\n")
+        && has(once.out, "\n    - gammaLonger\n")
+        && has(once.out, "\n    + alphaLonger\n")
+        && has(once.out, "\n    - betaLonger\n"),
+      "a `-` chain did not lead with its operators:\n" + once.out,
+    )
+    for line in split(once.out, "\n") {
+      const code = codeOf(line)
+      want(
+        !(code.length > 80 && !has(code, "\"")),
+        "line over 80 cols after wrap:\n" + line,
+      )
+    }
+    idemFile(dir, "w2.vl", once.out)
+  },
+)
+
+it(
+  "vl-fmt: a comment in a non-collapsible if-expression branch keeps its line structure (no corruption, idempotent)",
+  () => {
+    const src = "function pick(c: boolean): i32 {\n"
+      + "  const x = if c {\n"
+      + "    // pick one\n"
+      + "    log(1)\n"
+      + "    1\n"
+      + "  } else {\n"
+      + "    2\n"
+      + "  }\n"
+      + "  return x\n"
+      + "}\n"
+      + "function log(n: i32) { print(n) }\n"
+      + "print(pick(true))\n"
+    const r = fmtOk(src)
+    want(
+      !lineHasInOrder(r.out, "// pick one ", "log(1)"),
+      "comment swallowed the branch body:\n" + r.out,
+    )
+    want(
+      headWsTail(r.out, "// pick one\n", "log(1)\n"),
+      "comment/body line structure not preserved:\n" + r.out,
+    )
+    const copies = countOf(r.out, "// pick one")
+    want(
+      copies == 1,
+      "expected exactly 1 comment copy, got \{copies}:\n" + r.out,
+    )
+    idem(r.out)
+  },
+)
+
+it(
+  "vl-fmt: a comment in a collapsible if-expression branch stays anchored (no relocation below the statement)",
+  () => {
+    const src = "function pick(c: boolean): i32 {\n"
+      + "  const x = if c {\n"
+      + "    // pick one\n"
+      + "    1\n"
+      + "  } else {\n"
+      + "    2\n"
+      + "  }\n"
+      + "  return x\n"
+      + "}\n"
+      + "print(pick(true))\n"
+    const r = fmtOk(src)
+    want(
+      headWsTail(r.out, "// pick one\n", "1\n"),
+      "comment not anchored above its branch value:\n" + r.out,
+    )
+    want(
+      !hasAfter(r.out, "return x\n", "// pick one"),
+      "comment relocated below the statement:\n" + r.out,
+    )
+    const copies = countOf(r.out, "// pick one")
+    want(
+      copies == 1,
+      "expected exactly 1 comment copy, got \{copies}:\n" + r.out,
+    )
+    idem(r.out)
+  },
+)
+
+it(
+  "vl-fmt: a comment in a statement-position if branch is unchanged (regression guard)",
+  () => {
+    const src = "const c = true\n"
+      + "if c {\n"
+      + "  // only\n"
+      + "  print(1)\n"
+      + "}\n"
+    const r = fmtOk(src)
+    want(
+      headWsTail(r.out, "// only\n", "print(1)\n"),
+      "statement-position comment misplaced:\n" + r.out,
+    )
+    idem(r.out)
+  },
+)
+
+it(
+  "vl-fmt: unparseable input gets a diagnostic + exit 2 and is never touched",
+  () => {
+    const dir = scratchDir("fmt_cli_3_unparseable")
+    const bad = "const x =\n"
+    const f = writeIn(dir, "bad.vl", bad)
+    // Plain stdout mode: nothing printed, a stderr note, exit 2.
+    const plain = fmtFile(f)
+    want(plain.code == 2, "expected exit 2, got \{plain.code}:\n" + plain.err)
+    want(
+      plain.out == "",
+      "expected no stdout for a parse-error file:\n" + plain.out,
+    )
+    want(
+      has(plain.err, "parse error") && has(plain.err, "not formatted"),
+      "expected a parse-error note on stderr:\n" + plain.err,
+    )
+    // -w: exit 2, the file is untouched.
+    const w = fmt(["-w", f], null)
+    want(w.code == 2, "expected -w exit 2, got \{w.code}:\n" + w.err)
+    const after = readTextFile(f)
+    want(
+      after is string && after == bad,
+      "-w must not touch a parse-error file",
+    )
+    // --check over a dir with one bad + one drifted file: the parse error outranks drift (exit
+    // 2) and BOTH notes surface.
+    writeIn(dir, "drift.vl", UNFORMATTED)
+    const chk = fmt(["--check", dir], null)
+    want(chk.code == 2, "expected --check exit 2, got \{chk.code}:\n" + chk.err)
+    want(
+      has(chk.err, "bad.vl: parse error")
+        && has(chk.err, "drift.vl: not formatted"),
+      "expected both the parse-error and drift notes:\n" + chk.err,
+    )
+    // stdin: the input passes through, with the note + exit 2 carrying the failure.
+    const sin = fmtText(bad)
+    want(sin.code == 2, "expected stdin exit 2, got \{sin.code}:\n" + sin.err)
+    want(
+      sin.out == bad,
+      "stdin must pass unparseable input through:\n" + sin.out,
+    )
+    want(
+      lineHasInOrder(sin.err, "<stdin>", "parse error"),
+      "expected a <stdin> parse-error note:\n" + sin.err,
+    )
+  },
+)
+
+it(
+  "vl-fmt: the round-trip gate — `fmt -w` never leaves a valid program broken",
+  () => {
+    const dir = scratchDir("fmt_cli_3_gate")
+    const src = "function pick(c: boolean): i32 {\n"
+      + "  const x = if c {\n"
+      + "    // pick one\n"
+      + "    log(1)\n"
+      + "    1\n"
+      + "  } else {\n"
+      + "    2\n"
+      + "  }\n"
+      + "  return x\n"
+      + "}\n"
+      + "function log(n: i32) { print(n) }\n"
+      + "print(pick(true))\n"
+    const f = writeIn(dir, "gate.vl", src)
+    const pre = vlRun(["check", f], null, [])
+    want(pre.code == 0, "fixture must check clean before fmt:\n" + pre.err)
+    const w = fmt(["-w", f], null)
+    want(
+      w.code == 0 || w.code == 3,
+      "expected exit 0 (formatted) or 3 (gate), got \{w.code}:\n" + w.err,
+    )
+    const read = readTextFile(f)
+    if read is IoError { fail("could not read " + f) }
+    const after: string = read
+    if w.code == 3 {
+      want(after == src, "gate exit 3 must leave the file byte-identical")
+      want(
+        has(w.err, "formatter produced invalid output — file left unchanged"),
+        "expected the loud gate note:\n" + w.err,
+      )
+    }
+    const post = vlRun(["check", f], null, [])
+    want(
+      post.code == 0,
+      "fmt -w broke a valid program (gate failed):\n" + after + "\n" + post.err,
+    )
+  },
+)
+
+it(
+  "vl-fmt: a comment after the last statement of a body stays inside the closing brace",
+  () => {
+    const src = "function f() {\n"
+      + "  print(1)\n"
+      + "  // done here\n"
+      + "}\n"
+      + "const g = (n: i32) => {\n"
+      + "  print(n)\n"
+      + "  // tail\n"
+      + "}\n"
+      + "type K = \"a\" | \"b\"\n"
+      + "function h(k: K): i32 {\n"
+      + "  match k {\n"
+      + "    \"a\" => {\n"
+      + "      print(1)\n"
+      + "      // chose a\n"
+      + "      1\n"
+      + "    }\n"
+      + "    _ => 2\n"
+      + "  }\n"
+      + "}\n"
+      + "f()\n"
+    const r = fmtOk(src)
+    want(
+      has(r.out, "  // done here\n}"),
+      "function-final comment leaked past its }:\n" + r.out,
+    )
+    want(
+      has(r.out, "  // tail\n}"),
+      "lambda-final comment leaked past its }:\n" + r.out,
+    )
+    want(
+      has(r.out, "      // chose a\n      1\n    }"),
+      "match-arm block comment misplaced:\n" + r.out,
+    )
+    idem(r.out)
+  },
+)
+
+it(
+  "vl-fmt: a comment inside an import name list keeps the import verbatim (no corruption, no duplication)",
+  () => {
+    const src = "import {\n"
+      + "  alpha, // the first\n"
+      + "  beta,\n"
+      + "} from \"./x\"\n"
+      + "print(alpha + beta)\n"
+    const r = fmtOk(src)
+    want(
+      has(r.out, "import {\n  alpha, // the first\n  beta,\n} from \"./x\""),
+      "comment-bearing import not kept verbatim:\n" + r.out,
+    )
+    const copies = countOf(r.out, "// the first")
+    want(
+      copies == 1,
+      "expected exactly 1 comment copy, got \{copies}:\n" + r.out,
+    )
+    idem(r.out)
+  },
+)
+
+it(
+  "vl-fmt: an over-width brace-leading union/intersection type decl formats (does not corrupt)",
+  () => {
+    const decl = "type Shape = { kind: string, width: i32, height: i32 } | { kind: string, radius: i32, colour: string }"
+    want(
+      decl.length > 80,
+      "the fixture is \{decl.length} cols — under fmtWidth, so wrapTypeDecl is never reached and this pin is inert",
+    )
+    const srcs = [
+      decl + "\nprint(\"ok\")\n",
+      replace(decl, " | ", " & ") + "\nprint(\"ok\")\n",
+    ]
+    for src in srcs {
+      const r = fmtText(src)
+      want(
+        r.code == 0,
+        "vl fmt rejected valid source (rc \{r.code}) — the brace-leading decl was corrupted:\n"
+          + r.err,
+      )
+      const flat = collapseWs(r.out)
+      for needle in ["type Shape =", "kind: string", "colour: string"] {
+        want(
+          has(flat, needle),
+          "fmt lost `" + needle + "` from the decl:\n" + r.out,
+        )
+      }
+      idemOk(r.out)
+    }
+  },
+)
+
+it(
+  "vl-fmt: the `flat` type modifier survives formatting (all four positions)",
+  () => {
+    const wide = "flat type VeryWideFlatRecordNameForcingTheWrap = { alpha: i64, beta: i64, gamma: i64, delta: i64 }"
+    want(
+      wide.length > 80,
+      "the over-width fixture is \{wide.length} cols — under fmtWidth, so wrapTypeDecl is never reached and that cell is inert",
+    )
+    const src = lines(
+      [
+        "flat type TValue = { value: i64, tt: i32, pad: i32 }",
+        "export flat type Node = { key: i32, next: i32 }",
+        wide,
+        "flat type Multi = {",
+        "  a: i32,",
+        "  b: i64,",
+        "}",
+        "print(TValue.size + Node.size + VeryWideFlatRecordNameForcingTheWrap.size + Multi.size)",
+        "",
+      ],
+    )
+    const r = fmtText(src)
+    want(r.code == 0, "vl fmt rejected valid source (rc \{r.code}):\n" + r.err)
+    const flatCount = countLinesStarting(
+      r.out,
+      "export flat type ",
+      "flat type ",
+    )
+    want(
+      flatCount == 4,
+      "fmt kept \{flatCount} of 4 `flat` modifiers — a dropped one silently downgrades a checked layout to a plain record:\n"
+        + r.out,
+    )
+    let exportKept = false
+    for line in split(r.out, "\n") {
+      if startsWith(line, "export flat type Node ") { exportKept = true }
+    }
+    want(
+      exportKept,
+      "fmt lost the `export` or reordered it against `flat`:\n" + r.out,
+    )
+    idemOk(r.out)
+  },
+)
+
+it(
+  "vl-fmt: a trailing block-bodied lambda hugs the call at ANY width (A)",
+  () => {
+    const src = lines(
+      [
+        "function it(name: string, body: () => void) { body() }",
+        "function describe(name: string, body: () => void) { body() }",
+        "",
+        "it(\"adds\", () => {",
+        "  print(1 + 1)",
+        "})",
+        "",
+        "describe(\"strings\", () => {",
+        "  it(\"nests\", () => {",
+        "    print(2)",
+        "  })",
+        "})",
+        "",
+        "const doubled = [1, 2, 3].map((v) => v + 1)",
+        "print(doubled.length)",
+        "",
+      ],
+    )
+    const r = fmtText(src)
+    want(r.code == 0, "vl fmt rejected valid source: " + r.err)
+    want(
+      !(has(r.out, "it(\n") || has(r.out, "\n  \"adds\",\n")),
+      "a 18-column call still exploded into a vertical argument list:\n" + r.out,
+    )
+    const wants = [
+      "it(\"adds\", () => {\n",
+      "\n})\n",
+      "  it(\"nests\", () => {\n",
+      "\n  })\n",
+    ]
+    for needle in wants {
+      want(has(r.out, needle), "missing \"" + needle + "\" in:\n" + r.out)
+    }
+    want(
+      has(r.out, "const doubled = [1, 2, 3].map((v) => v + 1)\n"),
+      "an expression-bodied lambda changed:\n" + r.out,
+    )
+    idemOk(r.out)
+  },
+)
+
+it(
+  "vl-fmt: the hug is LAST-ARGUMENT-ONLY — two lambdas / lambda-then-arg break the call (B)",
+  () => {
+    const src = lines(
+      [
+        "function two(a: () => void, b: () => void) {",
+        "  a()",
+        "  b()",
+        "}",
+        "function firstLam(f: (i32) => i32, k: i32): i32 { return f(k) }",
+        "",
+        "two(() => {",
+        "  print(1)",
+        "}, () => {",
+        "  print(2)",
+        "})",
+        "",
+        "print(firstLam((v) => {",
+        "  return v + 1",
+        "}, 7))",
+        "",
+      ],
+    )
+    const r = fmtText(src)
+    want(r.code == 0, "vl fmt rejected valid source: " + r.err)
+    want(
+      has(r.out, "two(\n  () => {\n") && has(r.out, "\n  () => {\n    print(2)"),
+      "the two-lambda call did not break vertically:\n" + r.out,
+    )
+    want(
+      !(has(r.out, "two(() => {") || has(r.out, "}, () => {")),
+      "the two-lambda call hugged (hug-everything):\n" + r.out,
+    )
+    want(
+      has(r.out, "firstLam(\n    (v) => {\n") && has(r.out, "\n    7,\n"),
+      "a non-trailing lambda hugged or mis-wrapped:\n" + r.out,
+    )
+    want(
+      !has(r.out, "firstLam((v) => {"),
+      "a lambda followed by an argument hugged:\n" + r.out,
+    )
+    idemOk(r.out)
+  },
+)
+
+it(
+  "vl-fmt: a hugged lambda keeps every comment; an over-width head declines the hug (C)",
+  () => {
+    const filler = repeat("x", 69)
+    const wideHead = "tag(1, \"" + filler + "\", () => {"
+    want(
+      wideHead.length > 80,
+      "the over-width fixture head is \{wideHead.length} cols — under fmtWidth, so the decline branch is never reached and that half is inert",
+    )
+    const src = lines(
+      [
+        "function it(name: string, body: () => void) { body() }",
+        "function tag(a: i32, b: string, body: () => void) { body() }",
+        "",
+        "it(\"keeps comments\", () => {",
+        "  // leading own-line comment",
+        "  print(1) // trailing comment",
+        "  // comment after the last statement",
+        "})",
+        "",
+        wideHead,
+        "  print(2)",
+        "})",
+        "",
+      ],
+    )
+    const r = fmtText(src)
+    want(r.code == 0, "vl fmt rejected valid source: " + r.err)
+    for needle in [
+      "// leading own-line comment",
+      "// trailing comment",
+      "// comment after the last statement",
+    ] {
+      const hits = countOf(r.out, needle)
+      want(
+        hits == 1,
+        "comment \"" + needle + "\" appears \{hits}x (want 1):\n" + r.out,
+      )
+    }
+    want(
+      has(r.out, "it(\"keeps comments\", () => {\n"),
+      "the commented lambda did not hug:\n" + r.out,
+    )
+    want(
+      has(r.out, "tag(\n  1,\n") && !has(r.out, wideHead),
+      "an over-width head still hugged:\n" + r.out,
+    )
+    idemOk(r.out)
+  },
+)
+
+it(
+  "vl-fmt: a real `vl test` file is fmt-clean AS WRITTEN (the shape the rule exists for)",
+  () => {
+    const rels = [
+      "tests/fixtures/vl-test/pass.test.vl",
+      "tests/fixtures/vl-test/fail.test.vl",
+      "tests/fixtures/vl-test/trap.test.vl",
+      "tests/fixtures/vl-test/broken.test.vl",
+      "tests/fixtures/vl-test-parallel/slow_a.test.vl",
+    ]
+    for rel in rels {
+      const read = readTextFile(rel)
+      if read is IoError { fail("could not read " + rel + ": " + read.msg) }
+      const onDisk: string = read
+      const r = fmtFile(rel)
+      want(r.code == 0, "vl fmt failed on " + rel + ": " + r.err)
+      want(
+        r.out == onDisk,
+        rel
+          + " is not fmt-clean as written — the trailing-lambda rule regressed:\n"
+          + diffFirstLine(onDisk, r.out),
+      )
+    }
+  },
+)
