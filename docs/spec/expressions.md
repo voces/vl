@@ -944,7 +944,8 @@ effects can both trap, either one may be the one that traps.
 ## <a id="e11"></a>E11. Calls
 
 <a id="e11-1"></a>**E11.1** `f(a, b)` calls a declared function or a function value. The number of arguments
-must match, except for parameters that are optional or have defaults ([types.md §T8.2](types.md#t8-2)).
+must match, except that a call to a declared function may leave out parameters that are optional or
+have defaults ([types.md §T8.2](types.md#t8-2), [E11.3](#e11-3)).
 
 ```vl
 function f(a: i32): i32 { return a }
@@ -986,11 +987,29 @@ function j(a: string, b: string = a): string { return a + b } // refused: a defa
 print(j("x"))
 ```
 
+A function used as a value keeps every parameter, defaulted ones included, so a call through
+the value passes them all. To get a value that takes fewer arguments, write a lambda.
+
+```vl
+function add(a: i32, b: i32 = 10): i32 { return a + b }
+const f = add
+print(f(1, 2)) // prints 3
+const g = (a: i32): i32 => add(a)
+print(g(1)) // prints 11
+```
+
+```vl
+function add(a: i32, b: i32 = 10): i32 { return a + b }
+const f = add
+print(f(1)) // refused: wrong number of arguments: expected 2, got 1
+```
+
 > Why: Names resolve at the declaration so a library's default means the library's binding, not
 > whatever the caller happens to name. It is evaluated at the call so `__callsite__` can be the
 > call's position. Only literals, module-level `const`s and `__callsite__` are admitted because they
 > read the same at every call; anything else would have to be evaluated inside the callee, which
-> would then need to know which arguments were omitted.
+> would then need to know which arguments were omitted. A default fills in a direct call only,
+> so each function has one arity and no call needs overload resolution.
 
 <a id="e11-4"></a>**E11.4** `x.f(a)` calls a function `f` whose first parameter is named `self`, with `x` as
 that argument, in the order [E11.6](#e11-6) gives: a field comes first, and a function found by
