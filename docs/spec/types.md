@@ -277,24 +277,18 @@ const k: i32 = n
 print(k) // prints 1000
 ```
 
-> Status: a whole-number float constant read through a `const`, or built by arithmetic, is
-> accepted at an integer type (D18499). `const k: i32 = 1e3` written in place is refused.
-
 ```vl
-// diverges: D18499
 const c = 1e3
-const k: i32 = c // refused: `c` is a float
+const k: i32 = c // refused: constant 1000.0 is a float, so i32 cannot hold it
 ```
 
 ```vl
-// diverges: D18499
-const d: i32 = 1e3 * 1 // refused: f64
+const d: i32 = 1e3 * 1 // refused: is a float, so i32 cannot hold it
 ```
 
 ```vl
-// diverges: D18499
 const c = 2.5
-const k: i32 = c // refused: `c` is a float
+const k: i32 = c // refused: constant 2.5 is a float, so i32 cannot hold it
 ```
 
 > Why: A constant is its literal written in place at every read, so it takes whatever type the use
@@ -316,8 +310,7 @@ print(g(n)) // prints 0.5
 
 ```vl
 let n = 1
-// diverges: D18493
-n = 2.5 // refused: `n` is an integer (from `1`); write `let n = 1.0` to make it a float
+n = 2.5 // refused: `n`: expected i32, got 2.5 — … — `n` is an integer (from `1`); write `let n = 1.0` to make it a float
 ```
 
 In a generic body too, a call's pin may widen such a binding within its kind but not change it.
@@ -329,12 +322,8 @@ function sum(xs) {
   return t
 }
 print(sum([1, 2])) // prints 3
-// diverges: D18493
-print(sum([1.5, 2.5])) // refused: `t` is an integer (from `0`); write `let t = 0.0`, or declare `sum<T>(xs: T[])` and write `let t: T = 0` to follow the element type
+print(sum([1.5, 2.5])) // refused: an integer-spelled binding cannot take f64 — `t` is an integer (from `0`)
 ```
-
-> Status: the compiler joins a float store into the binding: `let n = 1; n = 2.5` prints `2.5`,
-> and `sum([1.5, 2.5])` prints `4` (D18493).
 
 > Why: Only deliveries and stores choose a literal binding's type, never operands, because an
 > operand retyping its binding gives surprises such as `b / 3` turning into float division. Kind

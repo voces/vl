@@ -1,0 +1,44 @@
+# Starts the master grades of ci.yml and master-gates.yml (`grade`, titled `CI master grade`) on
+# master's head, each when none of its own began in the last GAP_MIN minutes. GitHub delays or drops this repository's crons under load (Master
+# gates' hourly schedule fired twice in the 12 h to 23:40Z on 2026-12-05), so the tick also wakes
+# on every Master fast completion, as sweep-train.yml does; the cron is the backstop for a quiet
+# master. The grade itself skips a sha that already has a green run (.github/actions/docs-only).
+name: Master grade
+
+on:
+  workflow_run:
+    workflows: [Master fast]
+    types: [completed]
+    branches: [master]
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+concurrency:
+  group: master-grade
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Dispatch each grade whose last began GAP_MIN ago
+        run: |
+          for wf in ci.yml master-gates.yml; do
+            last=$(gh api "repos/$REPO/actions/workflows/$wf/runs?per_page=50" \
+              --jq '[.workflow_runs[] | select(.display_title == "CI master grade" or (.event == "schedule" and .path == ".github/workflows/master-gates.yml"))][0].created_at // empty')
+            if [ -n "$last" ] && [ $(( $(date +%s) - $(date -d "$last" +%s) )) -lt $((GAP_MIN * 60)) ]; then
+              echo "master-grade: $wf's last grade began at $last; the next waits $GAP_MIN minutes"
+              continue
+            fi
+            gh api -X POST "repos/$REPO/actions/workflows/$wf/dispatches" -f ref=master -f 'inputs[grade]=true'
+            echo "master-grade: dispatched $wf's grade on master (last began ${last:-never})"
+          done
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          GAP_MIN: "55"

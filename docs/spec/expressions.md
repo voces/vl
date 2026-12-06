@@ -656,7 +656,7 @@ is chosen where it is used, and an annotated `const` uses its annotation as that
 destination. Integer arithmetic is exact, without wrapping, and a use that cannot hold the
 exact value is refused. Once a float operand enters, the operation is IEEE-754 and rounds
 as it would at run time; a float result never reaches an integer destination implicitly
-([types.md §T2.4](types.md#t2-4); today a whole one is accepted, D18499).
+([types.md §T2.4](types.md#t2-4)).
 
 ```vl
 const K = 2147483647 + 1
@@ -691,7 +691,17 @@ annotated `const` is one value of its annotation.
 
 <a id="e10-1"></a>**E10.1** Operands, arguments, list elements, map entries and object-literal fields are
 evaluated left to right, in the order they are written. This holds whatever order the
-values are stored in.
+values are stored in. A target is an operand too, evaluated before what follows it:
+
+- a method call's receiver: in `x.f(a)`, `x` before `a`, for the storage operations the compiler
+  provides ([E11.4](#e11-4)) as for a declared method;
+- a call's callee expression: in `h.f(a)` or `pick()(a)`, the function value is read before `a`;
+- an assignment's place: in `xs[i] = e`, `m[k] = e` or `r.f = e`, every operand of the place, at
+  any depth (`r.xs[i]` reads `r.xs` and `i`), is evaluated before `e`; the store itself, and its
+  range check, happen after `e` ([E7.1](#e7-1); [E7.2](#e7-2) for the compound forms).
+
+So an operand that writes a target's variable or place (`x = …`, `r.xs = …`, `rows[i] = …`) does
+not change which value the call or the store acts on.
 
 ```vl
 function t(s: string): i32 { print(s); return 1 }
@@ -701,11 +711,81 @@ print(t("x") + t("y") * t("w") + r.a)
 // prints z, a, x, y, w, 3 (one per line)
 ```
 
-> Why: Order is guaranteed rather than unspecified, as in JavaScript, Python, Rust, Go and Swift, so
+```vl
+type P = { v: i32 }
+function show(self: P, n: i32): i32 { return self.v * 10 + n }
+let xs: i32[] = [1]
+const old = xs
+let p: P = { v: 1 }
+function f(): i32 {
+  xs = [7]
+  return 2
+}
+function g(): i32 {
+  p = { v: 5 }
+  return 3
+}
+xs.push(f())
+print(old.length)  // prints 2
+print(xs.length)   // prints 1
+print(p.show(g())) // prints 13
+```
+
+```vl
+type H = { f: (n: i32) => i32 }
+let h: H = { f: (n: i32): i32 => 100 + n }
+function g(): i32 {
+  h = { f: (n: i32): i32 => 200 + n }
+  return 5
+}
+print(h.f(g())) // prints 105
+let ys: i32[] = [4]
+const old = ys
+function k(): i32 {
+  ys = [9]
+  return 5
+}
+ys[0] = k()
+print(old[0]) // prints 5
+print(ys[0])  // prints 9
+```
+
+> Status: a list push whose argument holds a `.pop` reads its receiver after the argument, so an
+> argument that writes the receiver's variable or field changes the list it pushes to, and a
+> narrowed receiver the argument sets to `null` traps (D18560).
+
+```vl
+let xs: i32[] = [1]
+const old = xs
+let ys: i32[] = [4, 5]
+function h(n: i32): i32 {
+  xs = [7]
+  return n
+}
+xs.push(h(ys.pop() ?? 0))
+print(old.length) // prints 2
+print(xs.length)  // prints 1
+// diverges: D18560
+```
+
+> Why: Order is guaranteed rather than unspecified, as in JavaScript, Python, Rust and Kotlin, so
 > `{ a: c.readU8(), b: c.readU8() }` reads as written. It is stated for every expression list,
 > because any lowering that sorts or fuses operands could break it; such a lowering evaluates into
 > scratch locals first. A trap is not an effect here, since an order for trap messages would force
 > every literal through scratch locals.
+
+> Why: [E7.2](#e7-2) already reads the place first, and D3756, D18088 and D18090 took receiver-first as
+> their target, so one rule states the order for every target. Narrowing relies on it:
+> [N5.1](narrowing.md#n5-1) ends a fact only for reads after a call, so a narrowed `x.push(f())` or
+> `x[0] = f()` acts on the receiver as it stood before `f` ran. Rust, Kotlin, JavaScript and Python
+> read the receiver and callee first; Go leaves a variable read unordered against calls and OCaml
+> leaves application order unspecified; Swift's mutating method takes `self` after the arguments.
+> For the place, JavaScript and Kotlin evaluate it first (Go orders the place's calls before the
+> value's), while Rust and Python evaluate the assigned value first. VL reads every target first,
+> as JavaScript and Kotlin do, because its lists and records are references: a call or store acts
+> on the value the target denoted when it was read, and a place read late would let `xs[0] = f()`
+> write a list `f` stored. The door is one-way: reading a target after the operands that follow it
+> would change what `xs.push(f())` or `xs[0] = f()` acts on when `f` writes `xs`.
 
 <a id="e10-2"></a>**E10.2** A trap is not an observable effect for this rule. When two operands without side
 effects can both trap, either one may be the one that traps.

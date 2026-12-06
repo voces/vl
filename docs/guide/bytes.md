@@ -58,6 +58,9 @@ you are going to compare or add — a file offset, a size, a virtual address. **
 FIRST, then mask.** The order matters and getting it wrong is silent:
 
 ```vl
+import { i32le } from "std:bytes"
+
+const b: u8[] = [0xFF, 0xFF, 0xFF, 0xFF]
 print(b.i32le(0) & 0xffffffff)            // -1          — the mask did NOTHING
 print((b.i32le(0) as i64) & 0xffffffff)   // 4294967295  — the widen is what works
 ```

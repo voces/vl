@@ -3741,6 +3741,20 @@ fn locate_invalid_module(
     invalid_module_error(&invalid_headline(&text, session, entry, bytes))
 }
 
+/// `--keep-invalid`'s path for this build: an engine-refused module's bytes are written there.
+static KEEP_INVALID: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Writes `bytes`, a module the engine refused, to `--keep-invalid`'s path when one was given.
+fn keep_invalid_module(bytes: Option<&[u8]>) {
+    let path = KEEP_INVALID.lock().ok().and_then(|g| g.clone());
+    if let (Some(p), Some(b)) = (path, bytes) {
+        match std::fs::write(&p, b) {
+            Ok(()) => eprintln!("vl: kept the invalid module at {p}"),
+            Err(e) => eprintln!("vl: could not keep the invalid module at {p}: {e}"),
+        }
+    }
+}
+
 /// The invalid-module error over `headline`, marked a vl bug so the run exits 70.
 fn invalid_module_error(headline: &str) -> Error {
     INVALID_MODULE.store(true, Ordering::Relaxed);
@@ -3758,6 +3772,7 @@ fn invalid_headline(
     entry: &str,
     bytes: Option<&[u8]>,
 ) -> String {
+    keep_invalid_module(bytes);
     let mut sentence = validator_sentence(text);
     if let Some(b) = bytes {
         let named = match session.as_mut() {
@@ -5431,7 +5446,7 @@ fn os_string(bytes: &[u8]) -> Result<std::ffi::OsString, i32> {
     }
 }
 
-/// The command and its arguments, out of `__proc_run__`'s one NUL-SEPARATED block.
+/// The command and its arguments, out of `__proc_spawn__`'s one NUL-SEPARATED block.
 /// NUL SEPARATES, it does not terminate: `cmd` alone is a command with no arguments and
 /// `cmd\0` is a command with one EMPTY argument. An empty argv element is legal and a NUL
 /// inside one is not, which is what makes this encoding lossless.
@@ -5439,7 +5454,7 @@ fn split_argv(block: &[u8]) -> Vec<Vec<u8>> {
     block.split(|b| *b == 0).map(<[u8]>::to_vec).collect()
 }
 
-/// The exit code `__proc_run__` answers for a finished child. A child KILLED BY A SIGNAL has
+/// The exit code `__proc_spawn__` answers for a finished child. A child KILLED BY A SIGNAL has
 /// no exit code at all, and `128 + signal` is the shell's own answer for it — a number the
 /// caller can act on rather than an error, because the process did run.
 fn child_code(status: std::process::ExitStatus) -> i32 {
@@ -5507,7 +5522,7 @@ fn fs_write_mode(p: &std::path::Path, off: i64, data: &[u8], mode: i32) -> i32 {
 /// (`__args_count__`, `__proc_out__`, `__proc_err__`) leave it alone, so `lastErrno()` stays
 /// meaningful right after an unrelated failed call.
 ///
-/// `proc_io` holds the last `__proc_run__`'s captured streams, for the two slots that fetch
+/// `proc_io` holds the last `__proc_spawn__`'s captured streams, for the two slots that fetch
 /// them: a wasm import returns ONE value, and stdout, stderr and the exit code are three.
 /// Per instance, so a `--batch` case cannot read another's; cleared at the START of each run,
 /// so a failed spawn answers empty.
@@ -5518,6 +5533,8 @@ fn fs_write_mode(p: &std::path::Path, off: i64, data: &[u8], mode: i32) -> i32 {
 struct Floor {
     errno: Arc<Mutex<i32>>,
     proc_io: Arc<Mutex<(Vec<u8>, Vec<u8>)>>,
+    /// The last spawn's child CPU time in microseconds, or -1 when it was not measured.
+    proc_cpu: Arc<Mutex<i64>>,
     list: Option<(StructType, ArrayType)>,
 }
 
@@ -5558,8 +5575,8 @@ const HOST_FLOOR: &[(&str, FloorFn)] = &[
     ("__fs_read_into__", floor_fs_read_into),
     ("__fs_list__", floor_fs_list),
     ("__args_get__", floor_args_get),
-    ("__proc_run__", floor_proc_run),
-    ("__proc_run_in__", floor_proc_run_in),
+    ("__proc_spawn__", floor_proc_spawn),
+    ("__proc_cpu__", floor_proc_cpu),
     ("__fs_mkdirs__", floor_fs_mkdirs),
     ("__fs_rmtree__", floor_fs_rmtree),
     ("__proc_out__", floor_proc_out),
@@ -5664,6 +5681,7 @@ fn register_fs_imports(
     let floor = Floor {
         errno: errno.clone(),
         proc_io: Arc::new(Mutex::new((Vec::new(), Vec::new()))),
+        proc_cpu: Arc::new(Mutex::new(-1)),
         list: u8_list_types(module),
     };
     for &(name, handler) in HOST_FLOOR {
@@ -6196,26 +6214,13 @@ fn floor_args_get(
     Ok(())
 }
 
-/// `__proc_run__(argv)` — run a program to completion and answer its exit code, or a
-/// negative `-errno` when it could not be started. NO SHELL, NO STDIN: the block is an
-/// argv and not a command line, so nothing here expands a glob or splits on a space, and
-/// the child's stdin is `/dev/null`. `errno` is 0 whenever the child ran, non-zero only
-/// when it did not — the exit code itself is an ANSWER, never a failure.
-fn floor_proc_run(
-    f: &Floor,
-    c: &mut Caller<'_, ()>,
-    args: &[Val],
-    results: &mut [Val],
-) -> Result<()> {
-    let block = read_u8_list(c, &args[0])?;
-    proc_run(f, &block, None, results);
-    Ok(())
-}
-
-/// `__proc_run_in__(dir, argv)` — `__proc_run__` with the child started in `dir`, so a
-/// relative command or argument resolves from there. A `dir` that is missing or not a
-/// directory fails the spawn (`-ENOENT`/`-ENOTDIR`): the child never ran.
-fn floor_proc_run_in(
+/// `__proc_spawn__(cwd, argv, env, stdin)` — run a program to completion and answer its exit code,
+/// or a negative `-errno` when it could not be started (the exit code itself is an answer, never
+/// a failure; there is no shell). `cwd` is empty for this program's own; `env` is NUL-separated `NAME=VALUE` entries to set and
+/// bare `NAME` entries to remove, applied in order to a copy of the environment (empty block:
+/// none); `stdin` is the child's whole input (empty: an immediate end of file). The child's CPU
+/// time is left for `__proc_cpu__`.
+fn floor_proc_spawn(
     f: &Floor,
     c: &mut Caller<'_, ()>,
     args: &[Val],
@@ -6223,54 +6228,61 @@ fn floor_proc_run_in(
 ) -> Result<()> {
     let dir = read_u8_list(c, &args[0])?;
     let block = read_u8_list(c, &args[1])?;
-    match os_path(&dir) {
-        Ok(d) => proc_run(f, &block, Some(d), results),
-        Err(code) => {
-            *f.proc_io.lock().unwrap() = (Vec::new(), Vec::new());
-            f.set_errno(code);
-            results[0] = Val::I32(-code);
-        }
-    }
-    Ok(())
-}
-
-/// The spawn both process rows share: the argv block, run in `dir` when one is given.
-fn proc_run(f: &Floor, block: &[u8], dir: Option<std::path::PathBuf>, results: &mut [Val]) {
-    let mut parts = split_argv(block);
-    // Cleared before the spawn, so a failed one leaves the previous run's output
-    // unreadable rather than answering it a second time.
+    let envb = read_u8_list(c, &args[2])?;
+    let input = read_u8_list(c, &args[3])?;
     *f.proc_io.lock().unwrap() = (Vec::new(), Vec::new());
+    *f.proc_cpu.lock().unwrap() = -1;
     let mut code = 0i32;
     let mut rc = 0i32;
+    let mut parts = split_argv(&block);
     if parts.is_empty() || parts[0].is_empty() {
-        code = wasi::EINVAL; // the block names no command
+        code = wasi::EINVAL;
     } else {
         let prog = parts.remove(0);
         match os_string(&prog) {
             Err(bad) => code = bad,
             Ok(p) => {
                 let mut cmd = std::process::Command::new(&p);
-                cmd.stdin(std::process::Stdio::null());
-                if let Some(d) = &dir {
-                    cmd.current_dir(d);
+                if !dir.is_empty() {
+                    match os_path(&dir) {
+                        Ok(d) => {
+                            cmd.current_dir(d);
+                        }
+                        Err(bad) => code = bad,
+                    }
                 }
                 for a in &parts {
                     match os_string(a) {
-                        Err(bad) => {
-                            code = bad;
-                            break;
-                        }
+                        Err(bad) => code = bad,
                         Ok(s) => {
                             cmd.arg(s);
                         }
                     }
                 }
+                if !envb.is_empty() {
+                    for entry in split_argv(&envb) {
+                        let (name, value) = match entry.iter().position(|b| *b == b'=') {
+                            Some(i) => (&entry[..i], Some(&entry[i + 1..])),
+                            None => (&entry[..], None),
+                        };
+                        match (os_string(name), value.map(os_string)) {
+                            (Ok(n), None) => {
+                                cmd.env_remove(n);
+                            }
+                            (Ok(n), Some(Ok(v))) => {
+                                cmd.env(n, v);
+                            }
+                            (Err(bad), _) | (_, Some(Err(bad))) => code = bad,
+                        }
+                    }
+                }
                 if code == 0 {
-                    match cmd.output() {
+                    match spawn_measured(&mut cmd, &input) {
                         Err(err) => code = wasi_errno(&err),
-                        Ok(out) => {
-                            rc = child_code(out.status);
-                            *f.proc_io.lock().unwrap() = (out.stdout, out.stderr);
+                        Ok((status, out, err, cpu)) => {
+                            rc = child_code(status);
+                            *f.proc_io.lock().unwrap() = (out, err);
+                            *f.proc_cpu.lock().unwrap() = cpu;
                         }
                     }
                 }
@@ -6279,6 +6291,81 @@ fn proc_run(f: &Floor, block: &[u8], dir: Option<std::path::PathBuf>, results: &
     }
     f.set_errno(code);
     results[0] = Val::I32(if code != 0 { -code } else { rc });
+    Ok(())
+}
+
+/// `__proc_cpu__()` — the last `__proc_spawn__` child's user plus system CPU time in
+/// microseconds, or -1 when it did not run or the host cannot measure it.
+fn floor_proc_cpu(
+    f: &Floor,
+    _c: &mut Caller<'_, ()>,
+    _a: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    results[0] = Val::I64(*f.proc_cpu.lock().unwrap());
+    Ok(())
+}
+
+/// Run `cmd` with `input` on its stdin, capture both streams, and wait for it: its status,
+/// stdout, stderr and CPU microseconds (-1 off unix). Unix waits with `wait4` so the child's own
+/// resource usage is read, not the whole host's.
+fn spawn_measured(
+    cmd: &mut std::process::Command,
+    input: &[u8],
+) -> std::io::Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>, i64)> {
+    use std::io::{Read, Write};
+    cmd.stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn()?;
+    let mut sin = child.stdin.take();
+    let mut sout = child.stdout.take().expect("piped");
+    let mut serr = child.stderr.take().expect("piped");
+    let feed = input.to_vec();
+    let w = std::thread::spawn(move || {
+        if let Some(s) = sin.as_mut() {
+            // A child that exits without reading closes the pipe; that is its answer, not ours.
+            let _ = s.write_all(&feed);
+        }
+    });
+    let o = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let _ = sout.read_to_end(&mut v);
+        v
+    });
+    let e = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let _ = serr.read_to_end(&mut v);
+        v
+    });
+    let _ = w.join();
+    let out = o.join().unwrap_or_default();
+    let err = e.join().unwrap_or_default();
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        let pid = child.id() as libc::pid_t;
+        let mut st: libc::c_int = 0;
+        let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
+        loop {
+            let r = unsafe { libc::wait4(pid, &mut st, 0, &mut ru) };
+            if r == pid {
+                break;
+            }
+            let en = std::io::Error::last_os_error();
+            if en.kind() != std::io::ErrorKind::Interrupted {
+                return Err(en);
+            }
+        }
+        let us = |t: libc::timeval| i64::from(t.tv_sec) * 1_000_000 + i64::from(t.tv_usec);
+        let cpu = us(ru.ru_utime) + us(ru.ru_stime);
+        Ok((std::process::ExitStatus::from_raw(st), out, err, cpu))
+    }
+    #[cfg(not(unix))]
+    {
+        let status = child.wait()?;
+        Ok((status, out, err, -1))
+    }
 }
 
 /// `__fs_mkdirs__(path)` — make `path` a directory, creating any missing parents: 0, or
@@ -6491,7 +6578,7 @@ mod rmtree_root_tests {
     }
 }
 
-/// `__proc_out__()` — the last `__proc_run__`'s captured stdout, EMPTY before the first run
+/// `__proc_out__()` — the last `__proc_spawn__`'s captured stdout, EMPTY before the first run
 /// and after a failed one. Cannot fail, so like `__args_count__` it leaves `errno` alone:
 /// the reason the spawn failed stays readable after the caller has asked for the output.
 fn floor_proc_out(
@@ -6505,7 +6592,7 @@ fn floor_proc_out(
     Ok(())
 }
 
-/// `__proc_err__()` — the last `__proc_run__`'s captured stderr, as `__proc_out__`.
+/// `__proc_err__()` — the last `__proc_spawn__`'s captured stderr, as `__proc_out__`.
 fn floor_proc_err(
     f: &Floor,
     c: &mut Caller<'_, ()>,
@@ -7889,6 +7976,7 @@ fn run_built(file: &str, cl: &CommandLine) -> Result<Vec<u8>> {
         names: builds.contains(&"--names"),
         wat: false,
         no_validate: builds.contains(&"--no-validate"),
+        keep_invalid: cl.owned("keep-invalid"),
         source_map: false,
         stable_layout: false,
         opt,
@@ -10879,6 +10967,8 @@ struct BuildOpts {
     names: bool,
     wat: bool,
     no_validate: bool,
+    /// `--keep-invalid <path>`: where an engine-refused module's bytes are written.
+    keep_invalid: Option<String>,
     source_map: bool,
     stable_layout: bool,
     /// `-O` or `-O3`.
@@ -10897,6 +10987,7 @@ impl BuildOpts {
             names: cl.has("names"),
             wat: cl.has("wat"),
             no_validate: cl.has("no-validate"),
+            keep_invalid: cl.owned("keep-invalid"),
             source_map: cl.has("source-map"),
             stable_layout: cl.has("stable-layout"),
             opt: match cl.get("opt") {
@@ -10913,6 +11004,9 @@ impl BuildOpts {
 /// `vl build` — see the header comment and `vl help build`. The seed refused every flag
 /// combination it could judge from the command line alone.
 fn build_cmd(o: &BuildOpts) -> Result<()> {
+    if let Ok(mut g) = KEEP_INVALID.lock() {
+        *g = o.keep_invalid.clone();
+    }
     let input = o.input.as_str();
     let compiler = resolve_compiler(o.compiler.clone());
 

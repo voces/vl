@@ -45,9 +45,12 @@ A write inside a NESTED block does not re-narrow across that block; the arms of 
 instead, so the code below reads at the join of what the surviving arms left the name at:
 
 ```vl
-if x is i64 {
-  if c { x = true } else { x = false }   // both arms wrote `boolean`
-  if x { … }                             // …so `x` reads as boolean below
+function demo(c: boolean) {
+  let x: i64 | boolean = 3
+  if x is i64 {
+    if c { x = true } else { x = false }   // both arms wrote `boolean`
+    if x { print(1) }                      // …so `x` reads as boolean below
+  }
 }
 ```
 
@@ -103,6 +106,8 @@ A call whose type is `never` ends its path, exactly as `return` does. `__trap__(
 `__trap__("reason")` have that type, and so does any function that DECLARES it:
 
 ```vl
+import { IoError } from "std:fs"
+
 function fail(msg: string): never {
   print(msg)
   __trap__()
@@ -113,6 +118,7 @@ function f(x: i64 | IoError): i64 {
   return x * 2                                      // x is i64 here
 }
 
+const ok = true
 const n = if ok { 10 } else { fail("no") }   // n: i32 — the `never` arm joins away
 ```
 

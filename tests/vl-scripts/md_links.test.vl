@@ -1,0 +1,111 @@
+// `scripts/md-links.vl`: every relative link in every tracked markdown file resolves, a `#anchor`
+// on a markdown target is an explicit `<a id>` or a heading slug, and links in code are not links.
+// The tree itself must pass; each control is a scratch git repo that breaks or keeps one rule.
+
+import { fail, it } from "std:test"
+import { IoError, ensureDir, writeTextFile } from "std:fs"
+import { decodeUtf8Lossy } from "std:utf8"
+import { toString } from "std:fmt"
+import { lastIndexOf } from "std:str"
+import { env, runIn, scratchDir, vlIn } from "../vl/support/harness"
+
+type Run = { code: i32, out: string }
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+function check(dir: string): Run {
+  const r = vlIn(
+    dir,
+    [
+      "run",
+      root() + "/scripts/md-links.vl",
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ],
+  )
+  return { code: r.code, out: decodeUtf8Lossy(r.stdout) }
+}
+
+function put(dir: string, rel: string, text: string) {
+  const slash = lastIndexOf(rel, "/")
+  const sub = if slash > 0 { dir + "/" + rel.slice(0, slash) } else { dir }
+  if ensureDir(sub) is IoError { fail("could not make a directory for " + rel) }
+  if writeTextFile(dir + "/" + rel, text) is IoError {
+    fail("could not write " + rel)
+  }
+}
+
+// A scratch git repo holding `files` (path, text, path, text, ...), all tracked.
+function repo(name: string, files: string[]): string {
+  const dir = scratchDir("md-links-" + name)
+  let k = 0
+  while k + 1 < files.length {
+    put(dir, files[k], files[k + 1])
+    k = k + 2
+  }
+  if runIn(dir, ["git", "init", "-q"]).code != 0 { fail("git init failed") }
+  if runIn(dir, ["git", "add", "-A"]).code != 0 { fail("git add failed") }
+  return dir
+}
+
+function want(name: string, r: Run, code: i32, says: string) {
+  if r.code != code || r.out.indexOf(says) < 0 {
+    fail(
+      "\{name}: want rc \{code} naming `\{says}`, got rc \{r.code}:\n\{r.out}",
+    )
+  }
+}
+
+it(
+  "md links: every relative link and anchor in the tree's markdown resolves",
+  () => {
+    const r = check(root())
+    if r.code != 0 { fail("want no dead links, got rc \{r.code}:\n\{r.out}") }
+  },
+)
+
+it(
+  "md links: files, directories, heading slugs and explicit ids resolve",
+  () => {
+    const dir = repo(
+      "clean",
+      [
+        "a.md",
+        "[b](b.md) [dir](docs/) [slug](b.md#the-heading) [rep](b.md#the-heading-1) [id](b.md#x1) [self](#top)\n# Top\n",
+        "b.md",
+        "# The heading\n\n## The heading\n\n<a id=\"x1\"></a>\n",
+        "docs/c.md",
+        "[up](../a.md#top)\n",
+      ],
+    )
+    want("clean", check(dir), 0, "0 problem(s)")
+  },
+)
+
+it("md links: a link to a file that is not tracked fails", () => {
+  const dir = repo("nofile", ["a.md", "[b](gone.md)\n"])
+  want("nofile", check(dir), 1, "link to gone.md: no such file or directory")
+})
+
+it("md links: an anchor that no heading or id gives fails", () => {
+  const dir = repo("noanchor", ["a.md", "[b](b.md#nope)\n", "b.md", "# Real\n"])
+  want("noanchor", check(dir), 1, "link to b.md#nope: no such anchor")
+})
+
+it("md links: a same-file anchor that is missing fails", () => {
+  const dir = repo("noself", ["a.md", "[x](#d123)\n# Top\n"])
+  want("noself", check(dir), 1, "link to #d123: no such anchor")
+})
+
+it("md links: a link in a code fence or a code span is not a link", () => {
+  const dir = repo("code", ["a.md", "`[x](gone.md)`\n```\n[y](gone.md)\n```\n"])
+  want("code", check(dir), 0, "0 problem(s)")
+})
+
+it("md links: a link that climbs out of the repository fails", () => {
+  const dir = repo("climb", ["a.md", "[x](../../etc/passwd.md)\n"])
+  want("climb", check(dir), 1, "climbs out of the repository")
+})
