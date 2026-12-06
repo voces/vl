@@ -34,9 +34,9 @@ producer, because a type-fitting set beside it for effects would be a second pro
   step. A walker over the checked program adds bindings, parameters, results and holder paths as
   places; every move as an edge (the rule is Orientation, below); declarations and lambdas as
   members. A place's instance is the key
-  `compiler/check_inst_keys.vl:ikKeyIn` closes its call to, read inside the walking instance when
-  the call's row is relative to the declaration that instance instances: the shadow's own
-  composition, enclosing-instance test and depth. A nested declaration's instance is per instance
+  `compiler/check_inst_keys.vl:ikKeyIn` closes its call to, read inside the walking instance or
+  an instance enclosing it when the call's row is relative to a frame that instance walks, where
+  substitution closes the row: the shadow's own composition, enclosing-instance test and depth. A nested declaration's instance is per instance
   of its enclosing frame, so a capture reads the frame that declares it; that refines INST's key
   by the enclosing instance, and a reader keyed by INST joins a nested declaration's sets over its
   parents. A move between modules is cut: an
@@ -102,12 +102,10 @@ producer, because a type-fitting set beside it for effects would be a second pro
      (`value-call-empty`);
    - a method call neither the banked rung nor the member order resolves (for example a
      type-parameter receiver) makes every method of that name take opaque parameters (`method-unresolved`);
-   - a generic function or hole lambda reached as a value is walked at the instance each call
-     through it closes it to (step 3); a call whose key stays open runs it at the open
-     instance, its parameters opaque;
-   - a call relative to a lambda's own enclosing instance, inside a generic, stays open, as the
-     instance-key shadow leaves it; step 3 closes it in the shadow, and so in `ikKeyIn`, before the
-     first reader switches.
+   - a generic function reached as a value is walked at the instance each call through it
+     closes it to (step 3); a call whose key stays open runs it at its open instance (per
+     creating instance for a nested one), its parameters opaque; a lambda is walked with its
+     frame (below);
 2. Built: the oriented moves, containers as members with their slots, and the closure above; it
    switches no reader. **Acceptance,** on the audit: at every audited call `setOf` is a subset of
    what a symmetric join of the moves holds, the opaque supplier counted as a member, and a call
@@ -121,16 +119,38 @@ producer, because a type-fitting set beside it for effects would be a second pro
    through the value the instance that call's own row closes it to (`ikKeyIn`'s arrow rule), and
    is walked at the open instance only when no call closes it, its open value reaches unknown
    code (its result then escapes), or a direct or value call cannot close it; another module's
-   function is never re-keyed, and stays cut. Left: a direct call whose key stays open because an argument
+   function is never re-keyed, and stays cut. A nested declaration's open instance is per
+   instance that created it. A lambda, and a nested function with no open parameter of its own,
+   share their encloser's instance (`compiler/check_inst_keys.vl:ikSharesEncloser`): the walk
+   places and walks one once in that instance. A call inside any nested frame is read in each
+   enclosing instance up the walking one's parents (`ikReadIn`), and substitution decides which
+   closes it, so a row naming the frame's own holes stays open. A call through a nested member takes
+   as its parent the instance walking its enclosing frame, read from its member key, so an open
+   walk writes its captures into its creator's frame. The deferred open walk is gated per
+   declaration: every route that runs it under another parent (a direct or value call, an escape,
+   a callback) queues that instance itself, so the gate costs only an uncalled function's walk.
+   Left: a direct call whose key stays open because an argument
    is itself an open arrow (a list of hole functions handed to a hole parameter), which closes
-   with the arrow facts the instance keys take from call sites; a call relative to a lambda's
-   enclosing instance inside a generic; and an open walk of a nested function, whose captured
-   writes land in a place no frame reads (a capture there should read the instance that created
-   the function, carried in its member key, which also gives a call through it the right parent).
-4. Switch the readers. The instance a call through a value closes a member to is read from the
-   check's set-call rows (`compiler/check_arrow_facts.vl:arrowSetCallRows`), which today come from
-   the set half of `fnTagDecide`; this step makes `setOf` their source, closed to a fixpoint with
-   the rows it reads. The slot and `let` judges switch only after steps 2 and 3, since a judge
+   with the arrow facts the instance keys take from call sites; and a hole lambda's parameters,
+   which are per instance of its frame while the elaboration instances it per call signature, so
+   a lambda called or handed on at two signatures joins them where a named function splits. It
+   needs a row per call through the lambda (the check records none) and closes before the
+   call-result reader switches (step 4). Also left: a row naming both a nested function's own
+   holes and an encloser's stays open, since each enclosing instance is read alone; it closes by
+   substituting through the composed chain, the walking instance's binding and then each
+   parent's, with substitution deciding once, in the walk and the shadow alike.
+4. Switch the readers. Built: a call through a value binds each open member that reaches it at the
+   parameter types of the function type the call's callee is typed at, closed by substitution; an
+   argument type stands in only for a parameter that type leaves open
+   (`compiler/check_inst_keys.vl:ikSlotArgs`, `ikKeyAtArgs`), read in the walking instance and each
+   one enclosing it, so `setOf` reads no set-call row. A slot's set is the union of what flows into
+   it, so a member is also closed at a call it never reaches at run time, and a reader types such
+   an instance too. Left: a function-typed argument is still bound at the identity set its type
+   carries (`elabFnSetOf`, the set half's table), so the closure is not yet its own fixpoint; it
+   closes when that binding is read from the argument place's `setOf`. And the check's set-call
+   rows (`compiler/check_arrow_facts.vl:arrowSetCallRows`), today from the set half of
+   `fnTagDecide`, are rebuilt from `setOf` through `ikKeyAtArgs`, and `arrowMemberBinding`, a
+   second copy of the binding rule, is deleted. The slot and `let` judges switch only after steps 2 and 3, since a judge
    that requires one signature per written place refuses a program whose set is wider than what
    flows into the read. This deletes the co-producers and the
    arms that replace a set:

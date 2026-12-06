@@ -128,30 +128,26 @@ export function instKeysBuild(): i32 {
     } else {
       for st in arrowSetsOf(a) {
         for m in fnTagMembers(st) {
-          if !ikGeneric(m) {
+          const ns: string[] = []
+          const ts: i32[] = []
+          const k = ikKeyAtArgs(m, args, -1, ns, ts, [])
+          if k == "" {
             plain = plain + 1
-          } else {
-            const bn: string[] = []
-            const bt: i32[] = []
-            if !ikMemberBinding(m, args, bn, bt) {
-              openArrowShape = openArrowShape + 1
-            } else {
-              const ns: string[] = []
-              const ts: i32[] = []
-              const k = ikKeyFor(m, bn, bt, [], [], ns, ts)
-              if k == "" {
-                openCanon = openCanon + 1
-              } else if ikBindsNothing(m, k) {
-                openUnbound = openUnbound + 1
-              } else if !(seen[k] ?? false) {
-                seen[k] = true
-                checkKeys.push(k)
-                arrowKeys = arrowKeys + 1
-                ikKeyAdd(keyNames, keyTys, m, ns, ts)
-                work.push(m)
-                workDepth.push(0)
-              }
-            }
+          } else if k == "?shape" {
+            openArrowShape = openArrowShape + 1
+          } else if k == "?canon" {
+            openCanon = openCanon + 1
+          } else if k == "?unbound" {
+            openUnbound = openUnbound + 1
+          } else if k == "?capped" {
+            capped = capped + 1
+          } else if !(seen[k] ?? false) {
+            seen[k] = true
+            checkKeys.push(k)
+            arrowKeys = arrowKeys + 1
+            ikKeyAdd(keyNames, keyTys, m, ns, ts)
+            work.push(m)
+            workDepth.push(0)
           }
         }
       }
@@ -160,6 +156,9 @@ export function instKeysBuild(): i32 {
   }
   // Each new instance of a declaration closes the open rows its body makes, by substitution.
   const done: {[string]: boolean} = Map()
+  // Per row, whether some instance closed it, and whether some instance left it open.
+  const closedRow: {[i32]: boolean} = Map()
+  const holeRow: {[i32]: boolean} = Map()
   let w = 0
   while w < work.length {
     const e = work[w]
@@ -181,19 +180,22 @@ export function instKeysBuild(): i32 {
             const od: i32[] = []
             const k = ikKeyIn(q, e, ens[ki], ets[ki], depth, ns, ts, od)
             if k == "?hole" {
-              openHole = openHole + 1
+              holeRow[q] = true
             } else if k == "?capped" {
               capped = capped + 1
             } else if k == "?canon" {
               openCanon = openCanon + 1
             } else if k == "?unbound" {
               openUnbound = openUnbound + 1
-            } else if !(seen[k] ?? false) {
-              seen[k] = true
-              checkKeys.push(k)
-              ikKeyAdd(keyNames, keyTys, d, ns, ts)
-              work.push(d)
-              workDepth.push(od[0])
+            } else {
+              closedRow[q] = true
+              if !(seen[k] ?? false) {
+                seen[k] = true
+                checkKeys.push(k)
+                ikKeyAdd(keyNames, keyTys, d, ns, ts)
+                work.push(d)
+                workDepth.push(od[0])
+              }
             }
           }
           q = q + 1
@@ -202,13 +204,20 @@ export function instKeysBuild(): i32 {
       ki = ki + 1
     }
   }
-  // Rows whose binding stays open with no enclosing instance to close it.
+  // Rows whose binding no enclosing instance closes, each counted once.
   let q = 0
   while q < instVecCount() {
     const d = instVecCalleeAt(q)
-    if d >= 0 && ikGeneric(d) && !ikUnbound(q) && ikRelative(q) {
-      const e = cwEnclosingFnOf(instVecIxAt(q))
-      if e < 0 || (keyNames[e] ?? []).length == 0 { openHole = openHole + 1 }
+    if (
+      d >= 0
+      && ikGeneric(d)
+      && !ikUnbound(q)
+      && ikRelative(q)
+      && !(closedRow[q] ?? false)
+    ) {
+      let e = cwEnclosingFnOf(instVecIxAt(q))
+      while e >= 0 && (keyNames[e] ?? []).length == 0 { e = cwEnclosingFnOf(e) }
+      if e < 0 || (holeRow[q] ?? false) { openHole = openHole + 1 }
     }
     q = q + 1
   }
@@ -838,10 +847,21 @@ function ikKeyFor(
   return elabKeyStrFor(d, ns, ts)
 }
 
-// Whether row `r` is read inside an instance of `encFn`: its binding is relative to that
-// declaration, the one nearest above the call.
+// Whether row `r` is read inside an instance of `encFn`: its binding is relative and `encFn` is a
+// frame enclosing the call; substitution then decides whether that instance closes it.
 export function ikReadIn(r: i32, encFn: i32): boolean {
-  return encFn >= 0 && ikRelative(r) && cwEnclosingFnOf(instVecIxAt(r)) == encFn
+  if encFn < 0 || !ikRelative(r) { return false }
+  let g = cwEnclosingFnOf(instVecIxAt(r))
+  while g >= 0 && g != encFn { g = cwEnclosingFnOf(g) }
+  return g == encFn
+}
+
+// Whether nested declaration `d` is instanced with its enclosing frame: a lambda, or a function
+// with no type parameter or un-annotated parameter of its own.
+export function ikSharesEncloser(d: i32): boolean {
+  if cwEnclosingFnOf(d) < 0 { return false }
+  const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  return f is FuncDecl && (fnNameIsLambda(f.fnName) || !fnDeclIsOpenAt(d))
 }
 
 // The key row `r` closes to, read inside the instance of `encFn` bound at `encNames`/`encTys`
@@ -928,6 +948,43 @@ function ikRelative(r: i32): boolean {
   return false
 }
 
+// The key member `m` takes at closed argument types `args`, read in an instance `depth` deep (-1:
+// none), its binding in `ns`/`ts` and its depth on `outDepth`: "" for no per-binding instance,
+// else the key or why it stays open (`?shape`, `?canon`, `?unbound`, `?capped` as `ikKeyIn`).
+export function ikKeyAtArgs(
+  m: i32,
+  args: i32[],
+  depth: i32,
+  ns: string[],
+  ts: i32[],
+  outDepth: i32[],
+): string {
+  if !ikGeneric(m) { return "" }
+  if depth >= 0 && depth + 1 >= MONO_NEST_MAX { return "?capped" }
+  outDepth.push(depth + 1)
+  const bn: string[] = []
+  const bt: i32[] = []
+  if !ikMemberBinding(m, args, bn, bt) { return "?shape" }
+  const k = ikKeyFor(m, bn, bt, [], [], ns, ts)
+  if k == "" { return "?canon" }
+  if ikBindsNothing(m, k) { return "?unbound" }
+  return k
+}
+
+// The types a call through a value of type `fnTy` binds its member's parameters at, from its
+// argument types `args`: each parameter type `fnTy` closes, else that argument's type.
+export function ikSlotArgs(fnTy: i32, args: i32[]): i32[] {
+  const f = if fnTy >= 0 && fnTy < T.tys.length { tyAt(fnTy) } else { null }
+  const out: i32[] = []
+  let i = 0
+  while i < args.length {
+    const p = if f is TyFunc && i < f.fnParamTypes.length { f.fnParamTypes[i] } else { -1 }
+    out.push(if p >= 0 && ikClosed([p]) { p } else { args[i] })
+    i = i + 1
+  }
+  return out
+}
+
 // Member `m`'s binding at argument types `args`: a parameter with no annotation binds its hole,
 // one annotated with a type parameter of `m` binds that name. False when an annotation reads a
 // type parameter in a shape this does not solve, or the arity differs.
@@ -975,10 +1032,9 @@ function ikReadsTyParam(f: FuncDecl, p: i32): boolean {
   return ty < 0 || tyHasTyVar(ty)
 }
 
-// Whether every type in `tys` is closed.
 // Whether each of `tys` is closed, or a function type carrying its identity set, which the
 // elaboration keys by that set (`Fn#d`) however open its signature.
-function ikClosed(tys: i32[]): boolean {
+export function ikClosed(tys: i32[]): boolean {
   for t in tys {
     if t < 0 || tyHasTyVar(t) && elabFnSetOf(t).length == 0 { return false }
   }
