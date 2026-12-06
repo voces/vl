@@ -40,7 +40,8 @@ lowered:
    keyed by member index, Closure a load of the table index and `call_indirect` at the call's
    signature (the closure struct is signature-free), Bundle a pick of the component whose sealed
    parameters equal the call's.
-   A generic instance's parameters and result read the decided storage by its slot and position,
+   A generic instance's parameters, `let` bindings, their reads, the functions it creates and its
+   result read the decided storage by its slot and the parameter's position or the node's source,
    not through a node's type, and a value call's dispatch is keyed by the call's source node. So an
    instance built again from another copy of its template reads the same decision as the build the
    walk saw.
@@ -64,10 +65,16 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/ir_fnrep.vl:irFnrepDecide`: the class decision, over the walk's union-find.
   - `compiler/fnrep_state.vl:fnrepResultSet`: the decided storage of a function's result.
   - `compiler/fnrep_state.vl:fnrepParamSet`: the decided storage of a function's parameter.
+  - `compiler/fnrep_state.vl:fnrepLocalSet`: the decided storage of a generic instance's `let`, and
+    of a lambda or named function it creates, by the node's source.
 - **Readers** (consume it):
   - `compiler/fnrep_state.vl:fnrepResultTyOf`: the IR builder's result chain.
   - `compiler/fnrep_state.vl:fnrepParamTyOf`: the IR builder's parameter type
     (`compiler/ir_build.vl:paramCheckedTy`), on the callee's side and at each caller.
+  - `compiler/fnrep_state.vl:fnrepLocalTyOf`: the IR builder's `let` binding and the type of its
+    reads and of a creation (`compiler/ir_build.vl:irBDeclVar`, `decidedLetReadTy`).
+  - `compiler/fnrep_state.vl:fnrepLocalTagged`: a decided `let`'s kind in the locals layout
+    (`compiler/fnrep_param_kind.vl:fnOwnLetKind`, read by `emit_classify.vl:letCellKind`).
   - `compiler/fnrep_state.vl:fnrepParamTagged`: a function's declared parameter kind
     (`compiler/fnrep_param_kind.vl:fnOwnParamKind`), read by its wasm type and by lowering.
   - `compiler/wasmEmit.vl:tagDispatchArms` and `compiler/emit_bundle.vl:bundleFieldOfCall`: Tag
@@ -117,9 +124,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - Legacy: mono's callback bake and the builder's constant-lambda call path choose Direct from the
   AST; removed by FNREP R2a.
 - A class with any place in a list element, map value or captured cell is held.
-- A class with a place in a generic instance other than a closed function-typed parameter, its
-  binding or the result is held (`held-keyed`): the instance builds from mono's clone, whose nodes
-  no re-type reaches.
+- A class with a place in a generic instance other than a closed function-typed parameter, a `let`
+  of one closed function type, their reads, a lambda or named function the instance creates, or
+  the result is held (`held-keyed`): the instance builds from mono's clone, whose nodes no re-type
+  reaches, and the tables serve only those places. Two copies of one source in one unit share a
+  decided-local entry; their classes are held (`held-shared-node`) unless they are one.
 - A Tag class with a move from a generic instance's frame place to any place outside that frame
   (another unit's, a global, a container slot or a cell) is held (`held-keyed-plain`): the
   instance's re-check unifies the value against the column the re-type writes there, and the
