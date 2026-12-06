@@ -60,7 +60,6 @@ vl_std_fs_write_test.ts 12.8
 selfhost_native_release_multivalue_test.ts 12.6
 vl_plumb_shape_port_test.ts 10
 vl_std_math_grade_test.ts 9
-vl_check_codegen_test.ts 6.9
 vl_check_fix_test.ts 6.6
 vl_memarg_offset_test.ts 6.3
 vl_census_readers_test.ts 6

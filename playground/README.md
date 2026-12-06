@@ -168,7 +168,7 @@ The seed-backed checks skip when `build/vl-compiler.wasm` is absent.
 
 The Node suites under `tests/node/` cover the rest: `playground_completion.ts`,
 `playground_import_actions.ts`, `playground_lsp_parity.ts`,
-`playground_lsp_wasm.ts`, `playground_runtime.ts`, `playground_theme.ts`,
+`playground_lsp_wasm.ts`, `playground_runtime.ts`, `playground_samples.ts`, `playground_theme.ts`,
 `playground_trap_frames.ts` and `playground_claim_invalid_module.ts`. Run one with:
 
 ```sh
@@ -186,9 +186,12 @@ node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test tests/node/playground
    unannotated declarations.
 4. Hover an identifier to see its type. Ctrl/Cmd-click a use to jump to its
    declaration.
-5. Pick the **error** sample: a red squiggle appears and the Diagnostics tab
-   lists the type error. Add `let x = 1` without using `x`; it is greyed out.
-6. Click **Run**: the Output tab shows the program's lines.
+5. Pick the **error** sample. Picking a sample runs it, so the Diagnostics tab
+   opens on `Cannot run — 1 error`, and a red squiggle marks the mismatch. Add
+   `let x = 1` without using `x`; it is greyed out.
+6. Pick the **print** sample: it runs at once and the Output tab shows its lines.
+   After an edit, click **Run** (or Ctrl/Cmd+Enter); edits run on their own only
+   with **auto-run** on.
 7. Open the WAT tab to see the module text.
 
 ## Layout

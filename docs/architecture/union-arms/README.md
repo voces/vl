@@ -92,6 +92,12 @@ arms are refused at check, never resolved by a pick.
   `compiler/ir_union.vl:unionArmOf` (one member's tag and payload rep, for a compare's `$eq`),
   `compiler/wasmEmit.vl:armSelfBoxed` (whether an arm is its own box),
   `compiler/ir.vl:RTest` (the IR's tag compare).
+- **Member choice** (which member a value lands in, spec T3.1): the checker's, recorded on the
+  value and read by the emitter's boxing. For a list literal it is
+  `compiler/check_fit_rules.vl:listLitNearestArm` (`listLitNearestMember` over a member list):
+  the member whose element each element has, else the nearest each fits, a lossless widening
+  before a further one and an integer before a float. `listLitUnionArm` and
+  `compiler/check_assignable.vl`'s `assignableArrLitUnion` and `listArmOfUnionFit` all read it.
 - **Retag producer**: `compiler/ir_union.vl:unionRetagOf`, the retag a box owes between two union
   types. Reader: `compiler/ir_build.vl:unionRetagged`, which builds `compiler/ir.vl:RBoxRetag`;
   writer: `compiler/wasmEmit.vl:boxRetagPairs`, shared with a `readonly` list's element retag.
