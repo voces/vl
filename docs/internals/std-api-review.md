@@ -51,14 +51,16 @@ field, a flat-row column); anything else is a method.** Owner ruling, 2026-09-22
 (`design-review-getters-effects-2026-09.md` §5 D-Q7).
 
 **std code calls an intrinsic only inside the export that formalizes it.** Owner direction,
-2026-12-06 (lists ruled by the coordinator). A floor module (`args`, `atomic`, `buffer`,
-`bytes`, `env`, `fs`, `math` for its 1:1 numeric wrappers, `process`, `random`, `simd`,
-`time`, `utf8`) wraps an intrinsic in an export that adds a contract; every other std module
-is library code, written in plain VL, and reaches an intrinsic only through those exports
-(`filled`, `zeroBytes`, `decodeUtf8Unchecked`); a block copy is a plain loop the compiler
-lowers. `__trap__` is exempt until std panic lands. A new module is library unless a ruling
-adds it to the floor list. `std-intrinsic-wrapper` (`compiler/lint.vl`) enforces it with no
-baseline. Why: a std algorithm reads as VL, and what a primitive promises is stated once.
+2026-12-06: std calls intrinsics only in thin wrappers, and a copy loop is the compiler's job.
+Floor and library lists ruled by the coordinator. A floor module (`args`, `atomic`, `buffer`,
+`bytes`, `env`, `fs`, `process`, `random`, `simd`, `time`, `utf8`), or a single floor function in
+a library module (`array:filled`), wraps an intrinsic in an export that adds a contract; every
+other std module is library code, written in plain VL, reaching an intrinsic only through those
+exports (`filled`, `zeroBytes`, `decodeUtf8Unchecked`); a block copy is a plain loop the compiler
+lowers. A module or function joins the floor list only by a ruling, and only once it wraps an
+intrinsic. `__trap__` is exempt until std panic lands. `std-intrinsic-wrapper`
+(`compiler/lint.vl`) enforces it with no baseline. Why: a std algorithm reads as VL, and what a
+primitive promises is stated once.
 
 ---
 

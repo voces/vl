@@ -1134,8 +1134,22 @@ let lintKids: i32[] = []
 // Visit `ix`, then recurse into its children (pre-order: a rule sees a node before any
 // of its descendants). `-1` child slots (absent) and any out-of-range index are skipped
 // by the bounds check, so the walk never traps.
+// The functions the walk is inside, innermost last, by declared name.
+let lintFnNames: string[] = []
+
 function lintWalk(ix: i32) {
   if ix < 0 || ix >= P.nodes.length { return 0 }
+  const fd = nodeAt(ix)
+  if fd is FuncDecl {
+    lintFnNames.push(fd.fnName)
+    lintWalkIn(ix)
+    lintFnNames.pop()
+    return 0
+  }
+  return lintWalkIn(ix)
+}
+
+function lintWalkIn(ix: i32) {
   lintVisitAll(ix)
   if !(nodeAt(ix) is IfStmt) { return lintWalkKids(ix) }
   // An `else if` chain is walked along its spine, so its depth costs no stack (D1990).
@@ -2572,17 +2586,18 @@ function compilerNoInterpVisit(ix: i32) {
 
 // ── 4g. a library std module calls no intrinsic (std-intrinsic-wrapper) ──────
 
-// The std modules that formalize intrinsics, each export a thin wrapper adding a contract; every
-// other std module is library code and reaches an intrinsic only through one of their exports.
-// `__trap__` is exempt. Rule and list: docs/internals/std-api-review.md.
-const stdFloorModules = [
+// The std modules that formalize intrinsics, and the single functions (`module:function`) that
+// do in a module that is otherwise library code; each wraps an intrinsic in an export adding a
+// contract. Every other std call site reaches an intrinsic only through them; `__trap__` is
+// exempt. Rule and list: docs/internals/std-api-review.md.
+const stdFloor = [
   "args",
+  "array:filled",
   "atomic",
   "buffer",
   "bytes",
   "env",
   "fs",
-  "math",
   "process",
   "random",
   "simd",
@@ -2600,10 +2615,20 @@ function stdModuleOf(p: string): string {
   return m
 }
 
+// The declared name of the function the walk is inside, without a module-scoped `$` suffix, or
+// "" at module level.
+function stdFnName(): string {
+  if lintFnNames.length == 0 { return "" }
+  const nm = lintFnNames[lintFnNames.length - 1]
+  let e = 0
+  while e < nm.length && nm[e] != '$' { e = e + 1 }
+  return nm.slice(0, e)
+}
+
 function stdIntrinsicVisit(ix: i32) {
   const m = stdModuleOf(scaRunPath)
   if m == "" { return 0 }
-  for f in stdFloorModules {
+  for f in stdFloor {
     if f == m { return 0 }
   }
   const n = nodeAt(ix)
@@ -2617,10 +2642,18 @@ function stdIntrinsicVisit(ix: i32) {
   }
   const first = nodeStartTok(ix)
   if first < 0 { return 0 }
+  const host = m + ":" + stdFnName()
+  for f in stdFloor {
+    if f == host { return 0 }
+  }
   lintEmitAtSpan(
     "std-intrinsic-wrapper",
-    "std:" + m + " is a library module and calls no intrinsic: call the floor module's "
-      + "export that wraps `" + nm + "`, or write it in VL",
+    "std:"
+      + m
+      + " is a library module and calls no intrinsic: call the floor module's "
+      + "export that wraps `"
+      + nm
+      + "`, or write it in VL",
     "warning",
     P.toks[first].line,
     P.toks[first].col,
