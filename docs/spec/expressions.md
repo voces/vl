@@ -1010,8 +1010,8 @@ A function used as a value keeps its optional, defaulted and rest parameters: it
 one `b?: T` ([types.md §T8.1](types.md#t8-1)), and a call through the value may leave it out. The
 value's own function fills an omitted parameter with its default, so a default means the same
 through a value as in a direct call. A parameter whose default is `__callsite__` stays required in
-the value's type. A lambda may declare optional and defaulted parameters, as a declared function
-does.
+the value's type, and so does every parameter before it. A lambda may declare optional and
+defaulted parameters, as a declared function does.
 
 > Status: not built (D18761). A call through a function value passes every argument today, a
 > function type cannot mark a parameter `b?: T`, and a lambda's default is never used.

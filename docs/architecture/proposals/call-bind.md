@@ -4,40 +4,56 @@
 
 **Status:** planned
 
+**Spec:** types.md T8.2; expressions.md E11.1, E11.2, E11.3, E15.3.
+
 **Invariant.** A call's binding of arguments to parameters (count, positional, named, default,
-rest) is decided once at check, and the emitter reads it. Every parameter a call leaves out is
-filled by the function the call reaches, from that function's own declaration, whether the call
-names the function or goes through a value.
+rest) is decided once at check and read by every later pass, and every parameter it leaves out is
+filled from the declaration of the function the call reaches, whether named or through a value.
 
 ## Prevents by construction
 
 A default filled differently through a value than in a direct call, a function value whose type
-admits an arity its function cannot take, and an omitted argument that reaches a body unfilled.
+admits an arity its function cannot take, an omitted argument that reaches a body unfilled, and
+two passes that bind one call's arguments differently.
 
 ## Interface
 
-- **Producer:** the binding of one call: for each parameter, the argument that fills it, a packed
-  rest list, or "omitted". A direct call fills an omitted parameter's default at the call
-  (`compiler/ast.vl:fillArgDefaults`); a call through a value passes "omitted" and the function's
-  value-call entry fills it.
-- **Producer:** a function's type: a declared function's or a lambda's optional, defaulted and rest
-  parameters are marked `b?: T` in it (types.md T8.1), except a `__callsite__` default, which stays
-  required.
-- **Readers:** the arity and argument checks of `compiler/check_calls.vl:callFtyNormArgs`, the
-  function-type relation (types.md T8.3, a value used as a shorter type is the wrapper that leaves
-  the tail out), and the emitter's call lowering, direct and through a value.
+- **Producer:** the binding of one call, recorded once at check in a column every later pass
+  reads: for each parameter, the argument that fills it, a packed rest list, or "omitted". A
+  direct call fills an omitted parameter's default at the call; a call through a value passes
+  "omitted" and the function's value-call entry fills it. Two fill sites are sound only because a
+  default is a literal, a module-level `const` or `__callsite__`, which read the same everywhere
+  (E11.3).
+- **Reader of** the function type's `b?: T` marks (types.md T8.1), which
+  [`ty-canon`](../ty-canon.md) interns: the accepted arity range of every call, overload choice and
+  instance key is read from those marks, not recomputed from a declaration.
+- **Readers:** the arity and argument checks, the function-type relation (T8.3), the
+  emitter's call lowering, direct and through a value, and the UFCS call after
+  [`member-call`](../member-call.md) and [`recv-lookup`](recv-lookup.md) choose the callee.
+- **How it is checked:** the capability row's grading-list programs as probes, and a property
+  that every arity reader agrees with the type's marks.
 
 ## How it would be built
 
-The arity and default handling in `callFtyNormArgs` (`fnRequiredArity`, `restCallPack`,
-`fillArgDefaults`) becomes the one binding producer, and the "a value passes every argument"
-branch is deleted. A function that has an omittable parameter and is used as a value gets a
-value-call entry that fills its omitted parameters, so the closure calling convention carries
-which arguments were left out, not the defaults themselves.
+Today the checker's binding is a throwaway copy and later passes re-derive it. The one producer
+replaces: the arity and default handling of `compiler/check_calls.vl:callFtyNormArgs`
+(`fnRequiredArity`, `compiler/check_demands.vl:restCallPack`, `compiler/ast.vl:fillArgDefaults`);
+the UFCS copy of it in `compiler/check_member_call.vl`; `compiler/emit_rewrite.vl:drwFillDefaults`
+and its per-instance calls in `emit_mono.vl`; `compiler/wasmEmit.vl:orderedDirectArgs`;
+`compiler/emit_mono.vl:monoArgsInParamOrder`; and the named-argument reorder in
+`compiler/check_pins.vl`. `restCallPack`, which already rewrites the arena once, is the model.
+The arity readers in `emit_rewrite.vl`, `inst_ty.vl`, `check_overload.vl`, `check_demands.vl`,
+`check_member_call.vl`, `check_leaf_steps.vl` and `std_exports.vl` move onto the type's marks.
+A function that has an omittable parameter and is used as a value gets a value-call entry that
+fills its omitted parameters.
 
 ## Open questions
 
-- How the value-call entry learns which arguments were left out: a presence mask beside the
-  arguments, or one entry per accepted arity.
-- Whether a `__callsite__` default may be omitted through a value, which needs the call's
-  position passed to the entry.
+- Which page owns the value-call entry's presence information, a part of the closure calling
+  convention ([`fnrep`](../fnrep/README.md)), and the wrapper that delivers `(a, b?) => R` as
+  `(a) => R` ([`built-ty`](built-ty.md), which owns T8.3); and how one fnrep class joins a value
+  with an omittable tail and a plain lambda.
+- Whether a direct call should also leave the fill to the callee, giving one fill site instead of
+  two.
+- Whether the value-call entry is one per instance ([`inst`](../inst/README.md)) or one per
+  function, for a generic function or an overload set used as a value.
