@@ -17,6 +17,7 @@ import {
   readNarrowedStoreAt,
 } from "./emit_elab"
 import {
+  coalFoldsToLeft,
   mkNumTyped,
   narrowedFromTyCarry,
   narrowedFromTyCopy,
@@ -264,7 +265,7 @@ import {
 } from "./emit_state"
 import { capMemoNoteEdit, nodeTyAt } from "./emit_capture_frames"
 import { fnLetReadTyOf, fnTagTyIsTagged } from "./check_elab_cap"
-import { exprIsClosure, fnIndexOf, readOfOpenBinding } from "./emit_classify"
+import { exprIsClosure, fnIndexOf } from "./emit_classify"
 import { tyIsListUnion } from "./emit_join_records"
 import { asgValueNode } from "./emit_local_scope"
 import { repTyHasArmShape, slotRowTyOf } from "./emit_rep"
@@ -2304,31 +2305,15 @@ function drwWalkBin(ix: i32, n: BinExpr, ctx: i32): i32 {
   // selected, so the coalesce folds away here rather than in `emitCoalesce` — every
   // consumer classifier dispatches on the `??` node and only handles a nullable left
   // operand, so lowering the identity there keeps the wrong type on a non-nullable lhs.
+  // `x ?? null` is `x` for every `x`, so the read lowers at its own nullable rep (D2247). The
+  // checker delivers the left operand where the `??` is delivered by the same test.
   if n.binOp == "??" {
-    // Peeled because parens must not change `??` semantics: a `Paren` banks a copy of
-    // its inner's checked type, but a type the checker re-records later (`as?`'s pin)
-    // lands on the inner node only. D1371 — without peeling, `(a as? i32) ?? 0` read the
-    // stale parenthesized type while the un-parenthesised spelling ran correctly.
+    if coalFoldsToLeft(n) {
+      capMemoNoteEdit()
+      return n.binLeft
+    }
     const coalLhs = unwrapParen(n.binLeft)
-    // An operand whose type is open is left to the instance, whose pin may hold `null` (D4170);
-    // a function's open parameters leave the function itself non-null.
     const coalTy = nodeTyIxOf(coalLhs)
-    const coalFn = coalTy >= 0 && tyAt(coalTy) is TyFunc
-    if (
-      nodeTyExcludesNull(coalLhs)
-      && !readOfOpenBinding(coalLhs)
-      && (coalFn || !tyHasTyVar(coalTy))
-    ) {
-      capMemoNoteEdit()
-      return n.binLeft
-    }
-    // `x ?? null` is `x` for every `x`: a null left selects a null default. Folded so the
-    // read lowers at its own nullable rep instead of through a coalesce whose arms assume
-    // the default is the non-null half (D2247).
-    if nodeAt(unwrapParen(n.binRight)) is NullLit {
-      capMemoNoteEdit()
-      return n.binLeft
-    }
     // `null ?? d` is `d`, the type the checker gave it (D2261).
     if coalLhs >= 0 && nodeAt(coalLhs) is NullLit {
       capMemoNoteEdit()
