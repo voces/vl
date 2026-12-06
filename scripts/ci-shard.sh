@@ -58,7 +58,6 @@ vl_ratchet_hold_test.ts 15.1
 vl_compile_cache_test.ts 13.6
 vl_std_fs_write_test.ts 12.8
 selfhost_native_release_multivalue_test.ts 12.6
-vl_test_runner_test.ts 11.9
 vl_plumb_shape_port_test.ts 10
 vl_inventory_rows_test.ts 9.5
 vl_std_math_grade_test.ts 9
