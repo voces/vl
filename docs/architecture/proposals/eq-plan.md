@@ -89,15 +89,19 @@ case is one `$eq` per interned rep pair over the two held operands.
   each payload read inside its pair's tag test.
 - The compare's operand boxes are interned for every `==`/`!=` operand of a value union or
   numeric nullable type (`compiler/emit_collect.vl:collectU`), not only for two map reads.
-- Not yet claimed, so still on the legacy routes below: record, map and closure members; packed
-  (`u8[]` to `i16[]`) and `v128` lists; lists of records or atoms, and of nullable lists; a list
-  of lists beside a list of scalars (mixed depth); a niche-nullable record.
+- A packed list (`u8[]` to `i16[]`) is claimed as a list of `i32`s
+  ([types.md §T1.3](../../spec/types.md#t1-3)): its wrapper and backing are its packed row's
+  (`compiler/ir_eq.vl:eqRepSlot`), and the element's raw `array.get` extends by the backing it
+  names (`compiler/emit_bytes.vl:fbArrayGet`).
+- Not yet claimed, so still on the legacy routes below: record, map and closure members; `v128`
+  lists; lists of records or atoms, and of nullable lists; a list of lists beside a list of
+  scalars (mixed depth); a niche-nullable record.
 
 ## Gaps
 
 - `compiler/wasmEmit.vl:emitListEqGCore`, `compiler/wasmEmit.vl:listEqTail` and
-  `compiler/wasmEmit.vl:listEqXTail` still compare the pairs `$eq` does not claim (lists of records,
-  union boxes or `u8`): steps 2 and 3 delete them.
+  `compiler/wasmEmit.vl:listEqXTail` still compare the pairs `$eq` does not claim (lists of records
+  or union boxes): steps 2 and 3 delete them.
 - `compiler/ir_eq.vl:eqRepOfStorage` re-derives a rep from legacy storage `(kind, slot)`, reading
   an atom list as the `i32[]` it is stored as. It goes when legacy's compare callers do (steps 2
   and 3).
