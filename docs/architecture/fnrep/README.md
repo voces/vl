@@ -123,8 +123,6 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - A legacy-emitted caller of a generic instance delivers at the parameter's node, not the decided
   storage. The decision holds such a class only when the walk saw that caller, and a declined unit
   is never walked.
-- The parameter table's caller-side reader works out the callee's slot from its node
-  (`fnStmtsPosOf`), not from the call; removed when the caller passes its slot.
 - Legacy: outside generic instances a parameter's storage is its node's re-type
   (`compiler/ir_fnrep.vl:irFnrepRetype`), and the closure-signature, captured-call and bundle
   argument readers read the node in every unit; consistent through `held-value-fn` and the
