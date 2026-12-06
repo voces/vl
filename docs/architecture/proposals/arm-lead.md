@@ -64,7 +64,7 @@ The build, one step each:
    operand where the `??` is delivered (`coalFoldsToLeft`, one test for both), and a null-hole
    fill that re-banks a returned `if` re-boxes its leaves (`fillJoinRebank`). A value retagged
    once is re-decided from its retagged type (`retagSrcTy`) and refuses where the bank disagrees.
-   Two co-producers decide at the IR's destination, each an open question: a union of bundle
+   Two co-producers decide at the IR's destination, each removed by step 6: a union of bundle
    records the elaboration mints after the checker, and a stamp whose type is not held as a union
    box (a recursive record's `Node | null` field stored at the
    row's `Node | i32` once `Node` is an arm).
@@ -72,8 +72,7 @@ The build, one step each:
    **Ruling** (coordinator, 2026-12-06): the retag refuses only where the bank disagrees. Three
    exits return a record-armed box unretagged and stay open, since every pinned program that
    reaches one runs and refusing them is a clause-2 regression with no clause-1 defect behind it:
-   - an open or hole type, decided at the closed stamp by the one enumerator of deliveries (Open
-     questions);
+   - an open or hole type, decided at the closed stamp by step 6's one enumerator of deliveries;
    - no ruled arm, decided by step 4's width set (`is-width`);
    - a ruled arm stored differently, step 5's fresh literal built at the destination's row, decided
      by step 4.
@@ -98,11 +97,18 @@ The build, one step each:
 
    `buildVariantTwins` asserts the converse: arms of one union under one tag share one heap.
 3. **An arm may lead (built).** A shape's lead is the arm, among every arm its deliveries reach,
-   whose fields hold every other arm's with equal storage (`armLeadPick`, `recFieldsHeldAlike`);
-   no such arm leaves the shape to step 4. Every pair of variants that share a heap or a tag
+   whose fields hold every other arm's with equal storage (`armLeadPick`, `recFieldsHeldAlike`),
+   the least row id among arms that hold each other; no such arm leaves the shape to step 4. The
+   lead is then delivered at the arms it holds, to a fixed point, so its own row extends them and
+   the chain from the shape to each arm holds by construction. Every pair of variants that share a
+   heap or a tag
    shares one lead, chosen over the union of their arm sets (`armLeadMatesNote`): layout twins
    share a lead key (`repRowId` is coarser than `repCanonId`), and tag-mates with one field-name
-   set in one union, rolled and unrolled spellings of one type among them, pool their arms. The
+   set in one union (a superset of tag-mates, since tags are assigned after layout), rolled and
+   unrolled spellings of one type among them, pool their arms in one shared set, merged
+   transitively across unions, and a declined lift declines the group. Where pooling misses a
+   heap or tag pair, step 2's `variantLaidOutAlike` keeps the pair apart (no fold, no shared tag),
+   and `buildVariantTwins`' converse assertion makes a miss in one union loud. The
    variant-row sites (`emit_collect.vl:collectShapeVariantFields` and the declared arm rows) lay
    out by `rowFieldOrder`, so a shape that is itself an arm leads with its widest arm like any
    other shape. `buildStructSupers` already declares arm rows as supertypes
@@ -139,10 +145,21 @@ The build, one step each:
    a union, and is unchanged here.
 5. **Interim: loud, not silent (built).** Until step 4 lands, the retag refuses at the delivery a
    box whose shape has no widest arm: `ruledArmOfRow` answers -3 (the ruled arm is among the arms
-   and
-   the row extends none), the destination arm's fields are all in the source arm's row with equal
+   and the row extends none), the destination arm's fields are all in the source arm's row with
+   equal
    storage (`fieldStorageEq`), and the source is an existing box. A storage difference or a fresh
    literal built at its destination row keeps today's path, which runs.
+6. **One enumerator, and a stamp at every delivery (planned).** Each closes a co-producer or an
+   open exit of step 1:
+   - `elabBoxDeliveriesInto` also emits the template stamp closed at each instance key that banked
+     no row of its own, so `armDeliveriesInto` and `boxRecordTyAt` read one closed destination;
+   - the rewrite moves a `??` node's stamp onto the child it returns, one rule for every fold
+     (left, `null ?? d`, a null-only `x?.f ?? d`), in place of `coalFoldsToLeft` asked at stamp
+     time;
+   - a delivery into a field, element or value typed by an arm is stamped at the arm's union, so
+     no stamp at a union delivery has a type not held as a box;
+   - the site that mints a bundle record stamps its delivery, so a union of bundle records is
+     decided at the bank like any other.
 
 A copy on delivery is not an option, and is not what `injectRecCopyArm` does. The checker
 refuses delivering an existing record where a copy would be owed, and copies only a fresh literal
@@ -220,17 +237,9 @@ s2(rr)                                   // 2
 
 - Whether this becomes a `records` level-2 page on acceptance, since `rowFieldOrder` is a
   `records` producer.
-- Open after step 3: one enumerator of deliveries for both readers. `armDeliveriesInto` reads a
-template
-  stamp unclosed for an instance that banked no row of its own, where `boxRecordTyAt` closes it;
-  `elabBoxDeliveriesInto` should also emit the template stamp closed at each such instance key.
-- Open after step 3: the rewrite moves a `??` node's stamp onto the child it returns, one rule for
-every fold
-  (left, `null ?? d`, a null-only `x?.f ?? d`), in place of `coalFoldsToLeft` asked at stamp time,
-  where a left operand re-typed after the stamp can decide apart from the rewrite.
-- Open after step 3: a delivery into a field, element or value typed by an arm is stamped at the
-arm's union,
-  so no stamp at a union delivery has a type not held as a box, and that co-producer goes.
-- Open after step 3: the site that mints a bundle record stamps its delivery, so a union of bundle
-records is
-  decided at the bank like any other.
+
+- How a `flat` arm leads: it keeps its declaration order, while `rowFieldOrderAt` lays a shape
+  out with its lead's fields in the lead's own row order, so a shape led by a `flat` arm, or a
+  box delivered at one, finds no supertype chain.
+- How two arms that hold each other on separate rows share a lead: they need one row, as layout
+  twins share one, or the shape is step 4's.
