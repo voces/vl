@@ -90,8 +90,8 @@ case is one `$eq` per interned rep pair over the two held operands.
 - The compare's operand boxes are interned for every `==`/`!=` operand of a value union or
   numeric nullable type (`compiler/emit_collect.vl:collectU`), not only for two map reads.
 - Not yet claimed, so still on the legacy routes below: record, map and closure members; packed
-  (`u8[]` to `i16[]`) and `v128` lists; lists of records or atoms, and of nullable lists; a
-  niche-nullable record.
+  (`u8[]` to `i16[]`) and `v128` lists; lists of records or atoms, and of nullable lists; a list
+  of lists beside a list of scalars (mixed depth); a niche-nullable record.
 
 ## Gaps
 
