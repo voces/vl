@@ -1,0 +1,155 @@
+// The report `vl run` prints when the program traps, built here so a wasmtime trap and a trap on
+// a JavaScript engine read alike (diagnostics.md D6.1). The host stages raw facts through
+// `trapInPush`/`trapInLoad` and `trapInCommit`: the engine's own error text, the trap's kind, the
+// engine's name and message, and each frame's module offset. `trapReportBuild` writes the report
+// to `trapReportLen`/`trapReportAt`. The module's `vl-src` rows are loaded beforehand through
+// `srcRowsLoad`; a frame they do not cover is left out, and a frame's name is its function's.
+
+import {
+  cpAccLoad,
+  cpAccNew,
+  cpAccPush,
+  cpAccReset,
+  cpAccTake,
+} from "./strutil"
+import { srcFunctionNameOut, srcLocateOut, srcOutText } from "./src_rows"
+
+const trAcc = cpAccNew()
+// The engine's whole error text (wasmtime), or its one-line trap text (a JavaScript engine).
+let trHead = ""
+// The trap's kind as the engines' shims name it (`div0`, `array`, …), or "" for none.
+let trKind = ""
+// A JavaScript engine's name and message; empty for wasmtime.
+let trEngine = ""
+let trMessage = ""
+// The frames' module byte offsets, innermost first.
+let trOff: i32[] = []
+// Whether the module has `vl-src` rows to locate frames against.
+let trRows = false
+let trOut = ""
+
+// Clears every staged fact.
+export function trapReset(): i32 {
+  cpAccReset(trAcc)
+  trHead = ""
+  trKind = ""
+  trEngine = ""
+  trMessage = ""
+  trOff = []
+  trRows = false
+  trOut = ""
+  return 0
+}
+
+export function trapInPush(c: i32): i32 {
+  cpAccPush(trAcc, c)
+  return 0
+}
+
+export function trapInLoad(count: i32): i32 {
+  cpAccLoad(trAcc, count)
+  return 0
+}
+
+// Takes the staged string as fact `field`: 0 the head, 1 the kind, 2 the engine, 3 its message.
+export function trapInCommit(field: i32): i32 {
+  const s = cpAccTake(trAcc)
+  if field == 0 { trHead = s }
+  if field == 1 { trKind = s }
+  if field == 2 { trEngine = s }
+  if field == 3 { trMessage = s }
+  return 0
+}
+
+// Adds a frame at module byte offset `off`.
+export function trapFrameAdd(off: i32): i32 {
+  trOff.push(off)
+  return 0
+}
+
+// Records whether `srcRowsLoad` found rows for the frames.
+export function trapRowsSet(loaded: i32): i32 {
+  trRows = loaded != 0
+  return 0
+}
+
+// What stops at a trap of kind `kind`, in VL's words, or "" when the kind has no note. Where
+// several constructs share one, the note lists them: the engine cannot tell them apart.
+function trapNote(kind: string): string {
+  if kind == "overflow" {
+    return "a float→integer conversion (`as i32` / `as i64`) whose value lies outside the target integer's range, or `i32.MIN / -1`.\n      VL truncates toward zero and TRAPS out of range — it does not saturate (as Rust does) or wrap (as JS does).\n      Guard the range before converting."
+  }
+  if kind == "conversion" {
+    return "a float→integer conversion (`as i32` / `as i64`) whose value is NaN or infinite.\n      No integer represents these, so VL stops rather than inventing 0."
+  }
+  if kind == "div0" { return "an integer division or remainder by zero." }
+  if kind == "array" || kind == "table" {
+    return "an index outside the bounds of an array."
+  }
+  if kind == "memory" { return "a load or store outside the bounds of memory." }
+  if kind == "null" {
+    return "a null value was used where a non-null one was required."
+  }
+  if kind == "cast" {
+    return "a value was not an instance of the type it was narrowed to."
+  }
+  if kind == "stack" {
+    return "the call stack was exhausted — most often unbounded recursion."
+  }
+  if kind == "alloc" {
+    return "an allocation larger than the GC heap can ever hold."
+  }
+  if kind == "unreachable" {
+    return "an `unreachable` instruction — a compiler-emitted trap.\n      An -O/-O3 build also stops this way where the optimizer proved another trap always fires, such as an out-of-range index or a failed `as`."
+  }
+  return ""
+}
+
+// The `    at <file>:<line>:<col>  in \`<name>\`` lines of the frames the rows cover.
+function trapFrames(): string {
+  let out = ""
+  if !trRows { return out }
+  let i = 0
+  while i < trOff.length {
+    const off = trOff[i]
+    if srcLocateOut(off) == 1 {
+      const at = srcOutText()
+      const name = if srcFunctionNameOut(off) == 1 { srcOutText() } else { "" }
+      if name == "" {
+        out = out + "    at " + at + "\n"
+      } else {
+        out = out + "    at " + at + "  in `" + name + "`\n"
+      }
+    }
+    i = i + 1
+  }
+  return out
+}
+
+// Builds the report into `trapReportLen`/`trapReportAt`.
+export function trapReportBuild(): i32 {
+  let out = ""
+  if trEngine == "" {
+    out = "Error: " + trHead + "\n"
+  } else {
+    const head = if trHead == "" { "the program trapped" } else { trHead }
+    out = "Error: " + head + "\n    (" + trEngine + ": " + trMessage + ")\n"
+  }
+  const frames = trapFrames()
+  if frames != "" {
+    out = out + "\nvl source frames (innermost first):\n" + frames
+  } else if trEngine != "" && trRows {
+    // JavaScriptCore (Bun) names every wasm frame `unknown`, with no offset to map.
+    out = out
+      + "\nnote: "
+      + trEngine
+      + " reports no wasm frame offsets, so no source line is shown\n"
+  }
+  const note = trapNote(trKind)
+  if note != "" { out = out + "\nnote: " + note + "\n" }
+  trOut = out
+  return 0
+}
+
+export function trapReportLen(): i32 { return trOut.length }
+export function trapReportAt(j: i32): i32 { return trOut[j] }
