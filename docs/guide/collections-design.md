@@ -519,7 +519,7 @@ reclaims it.
 
 **Decision.** A WasmGC struct, monomorphized per element type `T`:
 
-```
+```text
 List<T>  ≅  (struct
                (field $backing (mut (ref (array mut T))))   ;; the slots
                (field $len     (mut i32))                   ;; logical size
@@ -1624,7 +1624,7 @@ expose both as **low-level intrinsics in the same class as `__store_i32__` /
 
 Proposed shapes (a sketch for the follow-up PR, not committed signatures):
 
-```
+```text
 // (1) allocate a backing array of `length` slots, each set to `fill`
 __array_new__<T>(length: i32, fill: T): T[]          // → array.new
 // (1) allocate `length` zero/default-initialized slots

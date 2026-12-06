@@ -216,7 +216,7 @@ that branch is skipped.
 
 ## Layout
 
-```
+```text
 playground/
   index.html        single-page UI (Monaco host, Run, output panes) — the TEMPLATE;
                     {{JS}}/{{CSS}} are resolved into dist/index.html by build.ts
