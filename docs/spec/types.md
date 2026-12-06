@@ -2032,9 +2032,11 @@ print(first("s")) // prints s
 ```
 
 > Status: in a signature, `typeof` of an unannotated parameter (`function g(a, b: typeof a)`) is
-> refused; write a type parameter (D18684). A nested function's or lambda's signature
-> naming a type variable of the function around it (`function f(a) { const g = (x: typeof a) => x }`)
-> is refused too (D18686).
+> refused; write a type parameter (D18684). A nested function's or lambda's signature naming,
+> through `typeof`, a binding whose type is a type variable of the function around it
+> (`function f(a) { const g = (x: typeof a) => x }`) is refused too (D18686); writing the type
+> parameter itself runs. Where the refusal is met while a return type is inferred, it surfaces as
+> "cannot infer a return type".
 
 > Why: A type annotation names one type, and a generic function stands for one type per
 > instantiation; a generic type in an annotation exists in VL only as an inferred binding type
@@ -2046,8 +2048,8 @@ print(first("s")) // prints s
 <a id="t11-4"></a>**T11.4** A place typed with `typeof x` is not one of `x`'s uses: a delivery or a
 write to it does not choose `x`'s type ([statements.md §S2.2](statements.md#s2-2),
 [T2.5](#t2-5)). A `typeof` whose resolution needs itself is refused, naming the cycle: a binding
-typed by `typeof` of itself, or bindings whose annotations or initialisers reach each other
-through `typeof`, at any depth inside a type. Where annotations form the cycle, the refusal names
+typed by `typeof` of itself, or bindings whose annotations, initialisers or inferred returns
+reach each other through `typeof`, at any depth inside a type. Where annotations form the cycle, the refusal names
 its path; through an initialiser, it names the binding. `typeof f` inside the body of `f` is resolved as a recursive call to `f` is.
 
 ```vl
@@ -2063,6 +2065,11 @@ print(k) // prints 1
 const a: typeof b = 1
 const b: typeof a = 2 // refused: `typeof a`: the type of `a` depends on itself (a → b → a)
 ```
+
+> Status: a named nested function's signature naming, through `typeof`, a local its block
+> declares (`const c = 4; function inner(x: typeof c)`) is refused, since the function binds before
+> the local does (D18687). A cycle through a lambda initialiser (`const h = () => k;
+> const k: typeof h = h`) is refused as "cannot infer a return type", not naming the binding.
 
 > Why: The place takes `x`'s type, so a delivery to it would only restate that type; counting it as
 > a use would make `x`'s type an equation over itself. A cycle has every type as a solution, and

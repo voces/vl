@@ -91,6 +91,8 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | --- | --- | --- |
 | `unused-variable` | warning | a binding that is never read or named by `typeof` ([D3.5](#d3-5)) |
 | `unused-function` | warning | a function never called, referenced or named by `typeof` ([D3.5](#d3-5)), and not exported |
+| `unused-field` | warning | a record field never read or named by `typeof` ([D3.5](#d3-5)) |
+| `unused-container` | warning | a container written but never read or named by `typeof` ([D3.5](#d3-5)) |
 | `unused-import` | warning | an imported name never used |
 | `duplicate-import` | warning | a name imported twice from one module |
 | `unreachable-code` | warning | a statement after `return`, `break` or a diverging branch |

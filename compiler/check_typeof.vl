@@ -74,9 +74,13 @@ import {
   objFieldIndexOf,
   tyAt,
   tyElemOf,
+  tyHasHole,
+  tyKeyOf,
   tySame,
   tyToStr,
   tyToTs,
+  tyValOf,
+  tyVarOwnerOf,
 } from "./check_types"
 import { nameToTy, nameToTyAt, tErr, tsToTy } from "./check_relate_core"
 import { numLexIsFloat } from "./emit_bignum"
@@ -85,6 +89,7 @@ import { tyHasTyVar } from "./tyquery"
 import { moduleDeclOf } from "./bind"
 import { emptyCtorInit } from "./check_redundant_annot"
 import { curFnDeclIx, tpEnvNames } from "./check_cursor"
+import { fnOwnerKey } from "./check_subst"
 import { recEnclosingFn } from "./check_fit_rules"
 import { i32ListHas, strListHas } from "./listutil"
 
@@ -132,7 +137,7 @@ export function typeofTy(op: i32, ro: boolean): i32 {
   if op < 0 || op >= P.nodes.length { return TY_ERR }
   let t = typeofOperandTy(op)
   const rd = typeofRootDecl(op)
-  if t != TY_ERR && typeofOpenVar(t, rd, []) {
+  if t != TY_ERR && typeofOpenVar(t, rd, [], false) {
     return typeofRefuse(op, typeofGenericMsg(op))
   }
   const sf = typeofSigFnOf(op)
@@ -143,9 +148,9 @@ export function typeofTy(op: i32, ro: boolean): i32 {
         op,
         "`typeof "
           + typeofOpText(op)
-          + "`: a function signature cannot yet name a type "
-          + "variable of the function around it (D18686); annotate the parameter or "
-          + "return, or name the type inside the body",
+          + "` in a nested signature: its type holds a type variable of the function "
+          + "around it, which a nested signature names through `typeof` only later (D18686); "
+          + "write the type parameter, or annotate",
       )
     }
   }
@@ -288,11 +293,39 @@ function typeofRootTy(op: i32, name: string): i32 {
     return TY_ERR
   }
   let t = typeofStoreTy(op, name, dn)
+  // A function whose return is inferred is answered by a copy of its spelled type, never its
+  // own row: sharing it would let that return fill with this very place (spec T11.4).
+  if t >= 0 && t != TY_ERR && dn is FuncDecl && dn.fnRet < 0 {
+    if tyHasHole(t) {
+      t = TY_ERR
+    } else {
+      const copy = tyToTs(t)
+      t = if copy >= 0 { tsToTy(copy) } else { TY_ERR }
+    }
+  }
   if t < 0 {
     // A read after the scope closed (canon, the emitter) takes the pass's answer, unless it
     // holds a type variable, whose binding is the instance's and not one answer's.
     const last = toLast[op] ?? -1
     if last >= 0 && !tyHasTyVar(last) { t = last }
+  }
+  if (
+    (t < 0 || t == TY_ERR)
+    && pin < 0
+    && !(dn is Param)
+    && moduleDeclOf(name) != d
+  ) {
+    // A binding inside a function is bound by its declaration's statement; a read with none
+    // is a hoisted nested function's signature standing before it (D18687).
+    return typeofRefuse(
+      op,
+      "`typeof "
+        + name
+        + "`: `"
+        + name
+        + "` is read before its declaration gives it a type; "
+        + "declare it above the function that names it, or annotate the parameter",
+    )
   }
   if t < 0 || t == TY_ERR {
     // Not bound yet in this pass: an earlier pass's pin, else a placeholder the verify re-pins.
@@ -402,49 +435,55 @@ function typeofStoreTy(op: i32, name: string, dn: Node): i32 {
 // Whether `t` holds a type variable not bound where binding `decl` is visible: a generic
 // function type (spec T9.3) or a per-call hole (spec T9.5), which name no one type there. `path`
 // holds the types being walked, so a recursive type ends where it meets itself.
-function typeofOpenVar(t: i32, decl: i32, path: i32[]): boolean {
+function typeofOpenVar(t: i32, decl: i32, path: i32[], inFn: boolean): boolean {
   if t < 0 || t >= T.tys.length || i32ListHas(path, t) { return false }
   path.push(t)
-  const r = typeofOpenVarIn(tyAt(t), decl, path)
+  const r = typeofOpenVarIn(tyAt(t), t, decl, path, inFn)
   path.pop()
   return r
 }
 
-function typeofOpenVarIn(x: Ty, decl: i32, path: i32[]): boolean {
+function typeofOpenVarIn(
+  x: Ty,
+  ix: i32,
+  decl: i32,
+  path: i32[],
+  inFn: boolean,
+): boolean {
   match x {
     TyVar => {
-      return !typeofVarBound(x, decl)
+      return !typeofVarBound(x, ix, decl, inFn)
     }
     TyFunc => {
       for p in x.fnParamTypes {
-        if typeofOpenVar(p, decl, path) { return true }
+        if typeofOpenVar(p, decl, path, true) { return true }
       }
-      return typeofOpenVar(x.fnRet, decl, path)
+      return typeofOpenVar(x.fnRet, decl, path, true)
     }
     TyObj => {
       for f in x.objFieldTypes {
-        if typeofOpenVar(f, decl, path) { return true }
+        if typeofOpenVar(f, decl, path, inFn) { return true }
       }
       return false
     }
     TyArray => {
-      return typeofOpenVar(x.aElem, decl, path)
+      return typeofOpenVar(tyElemOf(x), decl, path, inFn)
     }
     TyMap => {
-      return typeofOpenVar(x.mKey, decl, path)
-        || typeofOpenVar(x.mVal, decl, path)
+      return typeofOpenVar(tyKeyOf(x), decl, path, inFn)
+        || typeofOpenVar(tyValOf(x), decl, path, inFn)
     }
     TyNullable => {
-      return typeofOpenVar(x.nInner, decl, path)
+      return typeofOpenVar(x.nInner, decl, path, inFn)
     }
     TyUnion => {
       for m in x.uMembers {
-        if typeofOpenVar(m, decl, path) { return true }
+        if typeofOpenVar(m, decl, path, inFn) { return true }
       }
       return false
     }
     TyNeg => {
-      return typeofOpenVar(x.negTy, decl, path)
+      return typeofOpenVar(x.negTy, decl, path, inFn)
     }
     TyPrim | TyErr | TyLit => {
       return false
@@ -452,20 +491,45 @@ function typeofOpenVarIn(x: Ty, decl: i32, path: i32[]): boolean {
   }
 }
 
-// Whether type variable `v` is bound wherever binding `decl` is visible: a live type parameter,
-// or a variable of a function whose body declares `decl` (its parameter or local).
-function typeofVarBound(v: TyVar, decl: i32): boolean {
+// Whether type variable `v` (row `ix`) is bound wherever binding `decl` is visible: a live type
+// parameter, a variable of a function whose body declares `decl` (by its binder slot, or by the
+// owner a binder-less variable records), anything a parameter holds, or a hole a local holds
+// outside a function type. `inFn`: the variable stands inside a function type.
+function typeofVarBound(v: TyVar, ix: i32, decl: i32, inFn: boolean): boolean {
   if strListHas(tpEnvNames, v.tvName) { return true }
+  if decl < 0 || decl >= P.nodes.length { return false }
+  // A parameter is visible only inside its function, where its own variables are bound; a
+  // hole a local holds outside any function type is its enclosing function's, bound there.
+  if nodeAt(decl) is Param { return true }
+  if v.tvKind == "hole" && !inFn && moduleDeclOf(typeofDeclName(decl)) != decl {
+    return true
+  }
   const b = v.tvBinder
-  // A variable minted before its site named a binder is its function's own, and a binding
-  // inside a function is visible only there.
-  if b < 0 { return moduleDeclOf(typeofDeclName(decl)) != decl }
-  if b < P.nodes.length {
+  if b >= 0 && b < P.nodes.length {
     const bn = nodeAt(b)
     if bn is FuncDecl && i32ListHas(bn.fnParams, decl) { return true }
+    return typeofFnChainHas(recEnclosingFn(decl), b)
+      || typeofFnChainHas(curFnDeclIx, b)
   }
-  return typeofFnChainHas(recEnclosingFn(decl), b)
-    || typeofFnChainHas(curFnDeclIx, b)
+  const owner = tyVarOwnerOf(ix)
+  if owner == "" { return false }
+  return typeofOwnerChainHas(recEnclosingFn(decl), owner)
+    || typeofOwnerChainHas(curFnDeclIx, owner)
+}
+
+// Whether a named function from `f0` outwards records `owner` as its variables' owner.
+function typeofOwnerChainHas(f0: i32, owner: string): boolean {
+  let f = f0
+  const seen: i32[] = []
+  while f >= 0 && f < P.nodes.length && !i32ListHas(seen, f) {
+    const fn = nodeAt(f)
+    if fn is FuncDecl && fn.fnName != "" && fnOwnerKey(fn.fnName, f) == owner {
+      return true
+    }
+    seen.push(f)
+    f = recEnclosingFn(f)
+  }
+  return false
 }
 
 // Whether function `f`, or one enclosing it, is `b`.
@@ -500,10 +564,10 @@ function typeofHasErr(t: i32, path: i32[]): boolean {
       }
     }
     TyArray => {
-      r = typeofHasErr(x.aElem, path)
+      r = typeofHasErr(tyElemOf(x), path)
     }
     TyMap => {
-      r = typeofHasErr(x.mKey, path) || typeofHasErr(x.mVal, path)
+      r = typeofHasErr(tyKeyOf(x), path) || typeofHasErr(tyValOf(x), path)
     }
     TyNullable => {
       r = typeofHasErr(x.nInner, path)
@@ -564,14 +628,14 @@ export function typeofVerify(late: boolean): boolean {
           "`typeof " + nm + "`: the type of `" + nm + "` depends on itself",
         )
       }
-    } else if typeofOpenVar(fin, d, []) {
+    } else if typeofOpenVar(fin, d, [], false) {
       if toSiteTy[i] == TY_ERR { typeofRefuse(op, typeofGenericMsg(op)) }
     } else if toSiteTy[i] == TY_ERR || !tySame(fin, toSiteTy[i]) {
       const ts = tyToTs(fin)
       if ts < 0 {
         typeofRefuse(
           op,
-          "`typeof " + nm + "`: the type of `" + nm + "` has no spelling",
+          "`typeof " + nm + "`: the type of `" + nm + "` depends on itself",
         )
       } else if (toPinTs[op] ?? -1) != ts {
         toPinTs[op] = ts
