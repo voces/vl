@@ -27,12 +27,12 @@ keeps a tag no arm of the destination reads, or is cast to a heap it is not.
   closes them (`instTyOrSelf`) and read through `holeBoxTyAt`. A bare record boxed into a union is
   a row whose source is the record. The bank is filled before any row is minted, and it is the one
   producer of a delivery's destination, with two co-producers named in step 1.
-- **Producer of the layout:** `compiler/emit_arm_set.vl:armLeadBuild`, from the bank alone: each
+- **Producer of the layout:** `compiler/emit_plan_arm_lead.vl:armLeadBuild`, from the bank alone: each
   record arm of each source, at the arm the destination's rule assigns it
   (`compiler/check_union_arm.vl:recArmOf`). A shape's lead is the widest of its arms whose fields
   include every other arm's fields with equal storage, a function of the arm set, not of the
   order deliveries are met.
-- **Readers:** `compiler/emit_arm_lead.vl:rowFieldOrder` (field order, variant rows included),
+- **Readers:** `compiler/emit_plan_arm_lead.vl:rowFieldOrder` (field order, variant rows included),
   `compiler/emit_sections.vl:buildStructSupers` (the lead's row as supertype),
   `compiler/ir_build.vl:unionRetagged`, which decides each delivery at the bank's destination at
   its node through `compiler/ir_union.vl:unionBankRetagOf` and refuses where its own disagrees,
@@ -127,30 +127,37 @@ The build, one step each:
    a call through it. A `flat` arm keeps its declaration order.
 4. **No widest arm: own tag, read by width (built).** A shape whose arms no single row extends
    (`P1 = {k}` and `P2 = {j}` both taking `R = {j, k}`) keeps its own tag in the destination box.
-   `compiler/emit_arm_set.vl:armOwnBuild` decides it from the bank's (source, union) pairs: a shape
-   with no lead whose fields hold its ruled arm's alike is an own-tag arm of every union it is
-   delivered at, and of every union a box holding it is delivered at, to a fixed point. Tags are
-   keyed by field-name set and values (`assignTags`), so the shape has one tag in every union that
-   holds it. Its type joins the union row's members where the row is recorded
-   (`compiler/emit_rep.vl:recordUnMemTys`), so the one enumeration of a union's arm rows holds it
-   and no reader lists it again. A box read at record arm `A` then accepts every tag of the box's
-   union whose variant is in `A`'s set ([`is-width`](is-width.md)):
-   - `is A` and its narrowing: `compiler/emit_variant_sig.vl:crossTagFitRows` counts the own-tag
-     arms of the union a read is stored at (`recvStoreTy`) among the cross-tag fits;
-   - a narrowed field read and write: `compiler/emit_plan_union.vl:memReadsAcrossTags` routes the
-     read to the tag dispatch over the arms in the set (`ownTagHeldTys`), as an un-narrowed shared
-     read is (`compiler/ir_build_ref.vl:buildMember`, `compiler/wasmEmit.vl:fieldStoreArmOf`);
-   - box `==` compares per arm, so a shape and a narrower arm compare unequal, as at a prefix lead;
-   - a further retag keeps the tag: the shape is an arm of both unions, so `unionRetagOf` writes no
-     pair for it.
+   `compiler/emit_plan_arm_lead.vl:armOwnBuild` decides it from the bank's (source, union) pairs: a
+   shape with no widest arm (`armLeadNoWidest`) that a union row can hold as a member and whose
+   fields hold its ruled arm's alike is an own-tag arm of every union it is delivered at, and of
+   every union a box holding it is delivered at, to a fixed point. Tags are keyed by field-name set
+   and values (`assignTags`), so the shape has one tag in every union that holds it. Its type joins
+   the union row's members where the row is recorded (`compiler/emit_rep.vl:recordUnMemTys`), so
+   the enumeration of a union's arm rows holds it: `compiler/ir_union.vl` reads it there for an
+   injected record's arm and a retag, which keeps the tag, since the shape is an arm of both unions.
+   Readers that must tell an own-tag member apart read `compiler/emit_rep.vl:armOwnAtRecv` at the
+   union a read is stored at.
 
-   A value no arm's record can stand for is refused where the record itself is owed: `as A`
-   (`asUnionTagPlanOfTys`) and a narrowed box delivered at a bare `A`, through the cross-tag
-   coerce refusal (`variantCoerceArmOf`'s `crossTag`). No conversion view of [`views`](views.md)
-   is needed. The reserved-slot chain (`armLeadChains`, `armLeadVia`, `armLeadResv`) settles a
-   lift to a record, not a delivery into a union, and is unchanged here.
+   The fact that a narrowed read is a record of its arm has three producers, and each answers no
+   for a read whose stored union holds an own-tag record its arm takes by width
+   (`compiler/emit_rep.vl:ownTagFitsAt`): `compiler/emit_local_scope.vl:narrowedStructArmVi`,
+   `narrowedArmTyAt`, and `compiler/emit_classify.vl:exprVariantIndex`'s read. So:
+   - `is A` admits the tag: `compiler/emit_variant_sig.vl:crossTagFitRows` counts the own-tag arms
+     among the cross-tag fits;
+   - a narrowed field read and write take the tag dispatch over the arms in `A`'s set, as an
+     un-narrowed shared read does (`ownTagHeldTys`; the IR reads the receiver at its stored union,
+     `compiler/ir_build_ref.vl:builtRecvTy`);
+   - box `==` compares per arm, so a shape and a narrower arm compare unequal, as at a prefix lead;
+   - a delivery of the narrowed box where `A`'s record is owed (an argument, a binding, an element,
+     a return, `as A`) finds no record and is refused, never cast.
+
+   That refusal is clause 2: the capability owed is a record that reads `A`'s fields off a wider
+   record, which no prefix layout gives. No conversion view of [`views`](views.md) gives it either,
+   since every union shares one box rep. The reserved-slot chain (`armLeadChains`, `armLeadVia`,
+   `armLeadResv`) settles a lift to a record, not a delivery into a union, and is unchanged here.
 5. **Loud, not silent (built).** The retag refuses at the delivery a box whose shape has a lead
-   its row does not extend at the ruled arm (D18582, D18583; a shape with no lead is step 4's):
+   its row does not extend at the ruled arm (two arms that hold each other on separate rows, and a
+   `flat` arm; a shape with no widest arm is step 4's):
    `ruledArmOfRow` answers -3 (the ruled arm is among the arms and the row extends none), the
    destination arm's fields are all in the source arm's row with equal storage
    (`fieldStorageEq`), and the source is an existing box. A storage difference or a fresh literal

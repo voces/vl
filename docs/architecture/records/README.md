@@ -74,7 +74,7 @@ emission.
 
 - **Producers** (write the fact): `compiler/emit_collect.vl:collectS` (the struct table),
   `compiler/emit_shape_intern.vl:internShapeDeepTy` (rows for inline and nested records),
-  `compiler/emit_arm_lead.vl:rowFieldOrder` (field order),
+  `compiler/emit_plan_arm_lead.vl:rowFieldOrder` (field order),
   `compiler/emit_sections.vl:buildStructSupers` (prefix supertypes); for a fresh copy,
   `compiler/check_fit_rules.vl:recSitesLandAt` and `compiler/check_fn_tag.vl:ftValueConvertKind`.
 - **Readers** (consume it): `compiler/emit_atom_kinds.vl:structIndexOfTy` (a type's row),
@@ -88,7 +88,7 @@ emission.
 ## Entry points
 
 - `compiler/emit_collect.vl:collectS`: collects the struct rows and runs the shape passes.
-- `compiler/emit_arm_lead.vl:rowFieldOrder`: the layout order of a row's fields.
+- `compiler/emit_plan_arm_lead.vl:rowFieldOrder`: the layout order of a row's fields.
 - `compiler/emit_atom_kinds.vl:structIndexOfTy`: finds a record type's row.
 - `compiler/emit_sections.vl:buildStructSupers`: declares each row's longest prefix row its supertype.
 - `compiler/emit_shape_intern.vl:recordHeapSubOf`: whether one record's heap is a declared supertype of another's.
