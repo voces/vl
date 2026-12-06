@@ -620,9 +620,7 @@ the conversion is exact for every member. Arithmetic on a numeric union is speci
 [expressions.md](expressions.md).
 
 > Status: an `f32` beside a float literal `f32` cannot hold keeps `f32` as a member:
-> `if c { x } else { 1e40 }` with `x: f32` is `f32 | f64`, not `f64` (D18742). At a union
-> destination `??` widens before delivery where the `if` it spells delivers per arm:
-> `const v: i32 | f64 = x ?? 2.5` gives `v is i32` false for `x = 3` (D18743).
+> `if c { x } else { 1e40 }` with `x: f32` is `f32 | f64`, not `f64` (D18742).
 
 ```vl
 function f(c: boolean, x: f32): f32 {
