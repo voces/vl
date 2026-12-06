@@ -48,11 +48,21 @@ once the entry is the type.
 
 ## How it would be built
 
-1. `elabSetArgBind`'s exit rewrites each set-typed binding to the bind row's type and passes the
-   set on; no branch is edited alone and no arm is added, in `emit_elab.vl` or in mono's frame
-   choice or any storage reader.
-2. `elabEnqueueAt` mints `$fs.<i>` from the set source; `elabBindSetOf` reads it; the paths that
-   pass the bound types as their set source today pass the set.
+1. `elabSetArgBind`'s exit (`elabSetBindSolved`), for a root call, rewrites each binding holding a
+   tagged set to the bind row's type carrying the set; no branch is edited alone and no arm is
+   added, in `emit_elab.vl` or in mono's frame choice or any storage reader. The root hole row
+   pinned at that call (`elabHoleRowSolved`) and mono's demand at it (`elabDemandFrom`'s tagged
+   binding) take the same type, so the call has one key. Three bindings keep the argument's own
+   type until FNREP R4, each because a closed type would move storage the key cannot yet record:
+   an untagged set, whose storage is a closure at a signature its binding decides (closing it
+   refuses `same<T>` handed at two types, `lt_r2a_*`); a call inside an instance, which hands on
+   its caller's binding, open there or not (a forwarded hole function instanced at two types,
+   `d15068_mix_*`, builds invalid wasm otherwise); and an arrow holding a function below its top,
+   whose inner positions have no set entry (`a3_f2_fn_arg`).
+2. `elabEnqueueAt` mints `$fs.<i>` (`elabFsEntries`) for a parameter bound to a closed function
+   type, from that type's set, the set source, or the binding's own entry when an instance is
+   re-keyed; an open binding spells its set's ids itself. The check's shadow key
+   (`ikKeyFor`, `ikStorageKey`) mints it from the call's arguments.
 3. The substitution binds the parameter at `elabFnSetTyMint(type, set)`.
 4. Expected, and measured first (the open question): a hole row whose call is -1 mints no key for
    a declaration a call bind row keys; an open-type instance no call reaches after this is deleted,
@@ -79,6 +89,10 @@ Acceptance: the I3 census's open-key pairs for this fact read the closed type at
 the handed function's nodes; no program's printed output moves.
 
 ## Open questions
+
+- `ekBindSetTy` stays the record `elabBindSetOf` reads: it also holds sets nested in a list or a
+  record and the ambiguous -2, which `$fs` (a top-level set's key spelling) does not. Whether it
+  is derived from `$fs` before R4 deletes both.
 
 - A hole row whose call is -1 joins the set over every call that binds the declaration, and is
   ambiguous where two calls disagree: whether such a row keys at all once every call key carries

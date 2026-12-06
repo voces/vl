@@ -353,13 +353,13 @@ import {
 } from "./check_elab_cap"
 import {
   callBindCount,
+  callBindHas,
   callBindIxAt,
   callBindNamesAt,
   callBindRepDeliveredAt,
   callBindRepKeyedAt,
   callBindRepMixedAt,
   callBindRepTysAt,
-  callBindHas,
   callBindRowOf,
   callBindTyOf,
   callBindTysAt,
@@ -2337,7 +2337,7 @@ function elabEnqueueOne(
   const names: string[] = []
   const tys: i32[] = []
   if !elabCanon(decl, names0, tys0, names, tys) { return -1 }
-  elabFsEntries(decl, names0, tys0, setSrc, names, tys)
+  elabFsEntries(decl, names0, tys0, ELAB_NO_SETS, names, tys)
   const closed = elabLamHoleTysClose(tys)
   const parent = elabParentFor(decl, from)
   if parent == 0 - 2 { return -1 }
@@ -2421,9 +2421,9 @@ function elabEnqueueOne(
 }
 
 // Appends to canonical binding `names`/`tys` of `decl` the set entry `$fs.<i>` of each parameter `i`
-// bound to a closed function type, where that type, the set source `setSrc` (parallel to
-// `names0`) or `names0`/`tys0`'s own set entry carries a function set: the set legacy storage is decided from, keyed apart from the
-// type. An open binding spells its set's ids itself (`elabBindStr`).
+// bound to a closed function type: the set legacy storage is decided from, read off that type, else
+// a tagged set source `setSrc` (parallel to `names0`) or `names0`/`tys0`'s own entry. An open
+// binding spells its set's ids itself (`elabBindStr`).
 function elabFsEntries(
   decl: i32,
   names0: string[],
@@ -2447,14 +2447,16 @@ function elabFsEntries(
       while ms.length == 0 && q < names0.length && q < setSrc.length {
         const al = names0[q]
         const an = if (elabAliasDecl.get(al) ?? -1) == decl { elabAliasOf[al] ?? al } else { al }
-        if an == nm && setSrc[q] >= 0 && setSrc[q] < T.tys.length {
+        if an == nm && fnTagTyIsTagged(setSrc[q]) {
           ms = elabFnSetOf(setSrc[q])
         }
         q = q + 1
       }
       // A binding re-keyed from an instance's own carries its set entry.
       const own = strListIndexOf(names0, elabFsEntryName(i))
-      if ms.length == 0 && own >= 0 && own < tys0.length { ms = elabFnSetOf(tys0[own]) }
+      if ms.length == 0 && own >= 0 && own < tys0.length {
+        ms = elabFnSetOf(tys0[own])
+      }
       if ms.length > 0 {
         names.push(elabFsEntryName(i))
         tys.push(elabFnSetTyMint(t, ms))
@@ -3451,7 +3453,10 @@ function elabDemandFrom(
           let j = 0
           while j < an.length && j < atys.length {
             const w = strListIndexOf(names, an[j])
-            const sv = elabSetBindSolvedTy(elabCallSolvedTyOf(call, from, ck, decl, an[j]), atys[j])
+            const sv = elabSetBindSolvedTy(
+              elabCallSolvedTyOf(call, from, ck, decl, an[j]),
+              atys[j],
+            )
             if w >= 0 {
               tys[w] = sv
             } else {
@@ -18413,13 +18418,21 @@ function elabArrowHoldsFn(t: i32): boolean {
 
 // The type root call `call` of `decl` binds `name` at: its instance `ck`'s binding, else its bind
 // row's; -1 for none, or for a call under instance `from`, which hands on its caller's binding.
-function elabCallSolvedTyOf(call: i32, from: i32, ck: i32, decl: i32, name: string): i32 {
+function elabCallSolvedTyOf(
+  call: i32,
+  from: i32,
+  ck: i32,
+  decl: i32,
+  name: string,
+): i32 {
   if from >= 0 { return -1 }
   if ck >= 0 && ck < ekDecl.length && ekDecl[ck] == decl {
     const w = strListIndexOf(ekNames[ck], name)
     return if w >= 0 && w < ekTys[ck].length { ekTys[ck][w] } else { -1 }
   }
-  if call < 0 || !callBindHas(call) || elabCallDeclOf(call) != decl { return -1 }
+  if call < 0 || !callBindHas(call) || elabCallDeclOf(call) != decl {
+    return -1
+  }
   const row = callBindRowOf(call)
   const w = strListIndexOf(callBindNamesAt(row), name)
   const rt = elabRowTys(row)
@@ -18428,7 +18441,12 @@ function elabCallSolvedTyOf(call: i32, from: i32, ck: i32, decl: i32, name: stri
 
 // Root hole row `names`/`tys` of `d` pinned at call `pc` of `d`, each binding at the type the
 // call's bind row solves for it (`elabSetBindSolvedTy`), so the row keys as the call does.
-function elabHoleRowSolved(pc: i32, d: i32, names: string[], tys: i32[]): i32[] {
+function elabHoleRowSolved(
+  pc: i32,
+  d: i32,
+  names: string[],
+  tys: i32[],
+): i32[] {
   if pc < 0 || !callBindHas(pc) || elabCallDeclOf(pc) != d { return tys }
   const row = callBindRowOf(pc)
   const rn = callBindNamesAt(row)
