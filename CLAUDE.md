@@ -43,10 +43,13 @@ loads them (coordinator process ruling, 2026-12-04):
   costs an agent run, not CI time, and scoping it to additions keeps deletions fast.
 * **Every behaviour change goes spec, then architecture, then code** (owner's process): a bug fix,
   a new row, a feature, a construct, a std export. (1) **Spec**: the `docs/spec/` rule that says
-  what the behaviour is; if none does, the change adds it first (spec-reviewer applies). (2)
+  what the behaviour is; if a plain reading of one already decides it, cite it and add nothing;
+  if none does, the change adds it first (spec-reviewer applies). (2)
   **Architecture**: the mechanism that owns it (`docs/architecture/README.md` §1). For a bug, the
-  code broke the page's invariant, or the page has a hole. For a feature, the page gains the case.
-  Either way the page is widened to cover the class, in the same PR or a proposal first. (3)
+  code broke the page's invariant, or the page has a hole. Most bugs are the first: the PR cites
+  the invariant and leaves the page alone, because a page states invariants a plain reading
+  already covers, not each case found (owner, 2026-12-06). Only a real hole, or a feature the
+  page does not cover, widens it to the class, in the same PR or a proposal first. (3)
   **Code** follows the page. The PR body says `Spec:` and `Architecture:`. A bug or feature
   request found outside your lane goes to the coordinator with (1) and (2) answered.
 
@@ -259,14 +262,14 @@ Why: [evidence](docs/internals/working-rules-evidence.md#comments).
   `vl run scripts/inventory/ls.vl -- --status open` is the queue, `--next` the next free id (skips
   every `inventory/reserved/D<lo>-D<hi>.md`, one file per range); new rows start from
   `TEMPLATE.md`. A row needs a known-outcome status line and a `Repro:` label with a block under
-  it (`tests/vl_inventory_rows_test.ts`); a parse-stage outcome says `parse error`.
+  it (`tests/vl-scripts/inventory_rows.test.vl`); a parse-stage outcome says `parse error`.
 * **A reservation exists once it is pushed.** `--next` and `--reserve` also skip every row or
   range a fetched `origin/*` branch adds (naming the branch) and every row filed, reservation or
   not; an unpushed one is invisible. So `git fetch`, `--reserve`, then commit and push the file
   before filing any id from it.
 * A defect reachable only under a REFUSED change is filed as a refutation pin, status `runs today
   and must keep running`.
-* Every cited `D<id>` must have a row (`tests/vl_inventory_refs_test.ts`); an id cited before its row
+* Every cited `D<id>` must have a row (`tests/vl-scripts/inventory_refs.test.vl`); an id cited before its row
   exists carries an `unfiled: D<id>` marker, deleted the day the row lands.
 
 Why: [evidence](docs/internals/working-rules-evidence.md#claims).

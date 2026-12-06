@@ -45,7 +45,7 @@ only off pull requests in `ci-cost`.
 | `vl_inventory_*`, `vl_survey_*` | Filed-witness rows and survey measurements (see below) |
 | `vl_capability_*` | Capability probes and the matrix generator (see below) |
 | `vl_seed_*`, `vl_compile*_*` | Seed size, compile cost and compile output |
-| `vl_scaling_shape_test.ts`, `vl_no_conflict_markers_test.ts`, `vl_inventory_refs_test.ts` | Pure file scans or measurements with their own `gate.sh` row |
+| `vl_scaling_shape_test.ts`, `vl_no_conflict_markers_test.ts` | Pure file scans or measurements with their own `gate.sh` row |
 
 ## Fixtures and support
 

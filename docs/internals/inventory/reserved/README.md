@@ -7,7 +7,7 @@ One file per range, named `D<lo>-D<hi>.md`, holding one line in the form:
 `vl run scripts/inventory/ls.vl -- --next` SKIPS every id in a live range and prints which
 ranges it skipped and who holds them, so the reservation is what the tool enforces rather than
 what two people remember. `--reserve` creates a range's file and `--release` deletes it;
-`tests/vl_inventory_rows_test.ts` fails when a range is stale (every id in it filed), when two
+`tests/vl-scripts/inventory_rows.test.vl` fails when a range is stale (every id in it filed), when two
 ranges overlap, or when a file's name and its line disagree.
 
 **ONE FILE PER RANGE, NOT ONE SHARED LIST.** This used to be a single `RESERVED.md` that every

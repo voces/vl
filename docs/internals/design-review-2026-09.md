@@ -9,9 +9,7 @@ model, and the type system's soundness contract. This page is the cross-panel sy
 a ninth review — it ranks what multiple lenses hit independently (convergence is the signal
 a single review can't produce), separates real defects from tradeoffs VL already chose on
 purpose, records what the review already drove same-day, and files what's left. The eight
-full critiques are kept verbatim under
-`docs/internals/design-review-2026-09/` and are cited by finding
-below; nothing here restates their evidence in full.
+full critiques are in git history; each finding below names the lens that raised it.
 
 ## Convergence ranking
 

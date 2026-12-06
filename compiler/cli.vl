@@ -1160,6 +1160,27 @@ function cliTrimEndCol(raw: string) {
   }
   return e
 }
+// A source line wider than `CLI_EXCERPT_BYTES` is shown as the window around the anchor, so
+// one report's size is bounded whatever the line's length. Both ends sit on a UTF-8 boundary.
+const CLI_EXCERPT_BYTES = 200
+const CLI_EXCERPT_LEAD = 80
+
+function cliExcerptLo(line: string, col: i32): i32 {
+  if line.length <= CLI_EXCERPT_BYTES { return 0 }
+  let lo = col - CLI_EXCERPT_LEAD
+  if lo < 0 { lo = 0 }
+  if lo > line.length { lo = line.length }
+  while lo > 0 && lo < line.length && (line[lo] & 0xC0) == 0x80 { lo = lo - 1 }
+  return lo
+}
+
+function cliExcerptHi(line: string, lo: i32): i32 {
+  let hi = lo + CLI_EXCERPT_BYTES
+  if hi >= line.length { return line.length }
+  while hi > lo && (line[hi] & 0xC0) == 0x80 { hi = hi - 1 }
+  return hi
+}
+
 // Pretty rustc/Deno-style block: `[SEVERITY]: msg` / source line / caret /
 // `at file:line:col`. A positionless diagnostic drops the source+caret block.
 function cliFmtPretty(d: i32) {
@@ -1176,15 +1197,23 @@ function cliFmtPretty(d: i32) {
   if dgLine[d] > 0 {
     const idx = dgLine[d] - 1
     if idx >= 0 && idx < dgSrcLines.length {
-      const raw = dgSrcLines[idx]
+      const line = dgSrcLines[idx]
+      const lo = cliExcerptLo(line, col)
+      const hi = cliExcerptHi(line, lo)
+      let lead = ""
+      if lo > 0 { lead = "..." }
+      let tail = ""
+      if hi < line.length { tail = "..." }
+      const raw = lead + line.slice(lo, hi) + tail
+      const at = col - lo + lead.length
       const shown = cliDetab(raw)
       out = out + "\n  " + shown
-      const start = cliVisualWidth(raw, col)
-      let endc = dgEnd[d]
+      const start = cliVisualWidth(raw, at)
+      let endc = dgEnd[d] - lo + lead.length
       // A span ending on a later line draws the first line's slice: the caret runs from the
       // anchor to the end of the text on this line, which the `remaining` clamp below caps.
       if dgEndLine[d] > dgLine[d] { endc = cliTrimEndCol(raw) }
-      if endc < col + 1 { endc = col + 1 }
+      if endc < at + 1 { endc = at + 1 }
       const end = cliVisualWidth(raw, endc)
       let remaining = shown.length - start
       if remaining < 1 { remaining = 1 }
