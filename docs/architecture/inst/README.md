@@ -104,9 +104,10 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
 - A hole lambda delivered at a wider numeric result takes that result from the bounds its slot walk
   reaches (`compiler/emit_elab.vl:elabLamDeliveredNumRet`, the slot fallback beside the wide twins);
   a delivery site the checker's adapter rewrote is bounded at the type its value enters the adapter
-  at (`compiler/check_core_state.vl:fvaAdaptedFrom`). One instance delivered at two results still
-  shares one closure: the delivered result belongs in the key, I3's substitution, which deletes the
-  fallback and the twins.
+  at (`compiler/check_core_state.vl:fvaAdaptedFrom`); a recorded type still holding a hole or a type
+  variable leaves the site unbounded. One instance delivered at two results still shares one
+  closure: the delivered result belongs in the key, I3's substitution, which deletes the fallback,
+  the twins and the slot walk's read of `fvaAdaptedFrom`.
 - An unwritten empty list has no "none yet" element type, so a key cannot tell a defaulted type
   parameter from one bound by such a list, and `is K[]` on it is decided per instance.
 - The invariant (instance type equals substituted template type) is not checked mechanically; the
