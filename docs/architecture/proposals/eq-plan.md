@@ -9,7 +9,11 @@
 
 ## Prevents by construction
 
-The checker and the emitter disagreeing on whether, or how, two values compare.
+The checker and the emitter disagreeing on whether, or how, two values compare. And a comparison
+reading an operand out of its evaluation order
+([expressions.md §E10.1](../../spec/expressions.md#e10-1)): `RValEq`'s operands are `Opnd`s, held
+left to right, so nothing is lowered between them and no guard, tag test or null test of one
+operand is written before the other is held.
 
 ## Interface
 
@@ -31,6 +35,51 @@ The checker and the emitter disagreeing on whether, or how, two values compare.
   `compiler/ir_helper.vl:irEqRepFnCode` writes each `$eq` body by recursion on the element reps.
 - Legacy's list storage compares reach the same `$eq` through `compiler/ir_eq.vl:eqRepOfStorage`.
 
+## Union operands (target)
+
+Unions compare by value ([expressions.md §E3.1](../../spec/expressions.md#e3-1)). Over a union,
+`==` compares per member pair at that pair's types: two values are equal when some member pair
+(a, b) that meets under [E2.2](../../spec/expressions.md#e2-2) has the left holding a and the
+right holding b, compared at the pair's wider type. A numeric member pair that cannot meet under
+E2.2 refuses the operator (the checker); members of different non-numeric kinds never hold equal
+values. The pair set is a function of the two operand types (`eqPlan` over both), and each
+operand's member, tag and payload read come from the union-arms layout, never re-derived here:
+
+- **box beside a non-union value**: the value's type is one side of each pair; `(i32|string) == 3 as i64`
+  compares the `i32` arm at `i64`.
+- **box beside a box**: each meeting member pair is one arm of the `$eq` body. Each side's member is
+  read under its own tag (tags are module-wide), so a box of another union type owes no retag: a
+  compare delivers neither operand anywhere. Why: a retag belongs to a delivery, and routing a
+  compare through `unionRetagOf` would decide a second time a fact the layout already holds.
+- **atom union** (a string-literal union's i32 id) beside `string` or a box: the atom rides under the
+  string tag; a literal set beside `string` compares by membership on the payload.
+- **nullable beside its own `T`, or beside a union**: a null equals only a null; otherwise the inner
+  value compares as above.
+- **nullable beside nullable**, under each discipline: the i32 sentinel (`boolean`), the atom
+  sentinel, the niche reference and the numeric box (`(i32|null) == (i64|null)`).
+- **closure arms** compare by identity; **map arms** wait on the map compare (Open questions).
+
+The tag and payload read of one arm: `compiler/ir_union.vl:unionArmOf(boxRep, memberRep, uTy)`
+(agreed with union-arms' owner), composing the layout's own tag and self-boxed-arm facts. Every
+case is one `$eq` per interned rep pair over the two held operands.
+
+## Built (step 3, scalar members)
+
+- **Producer:** `compiler/ir_eq.vl:eqRepUnionClaimed`, on the two operands' `RepNode`s: a side is a
+  plain number, boolean or string, a box (a `T | null` box included), a string niche or the
+  boolean niche (`eqUnionSide`); its members (`eqUnionArms`) are numbers, booleans, strings and
+  `null`, of distinct kinds; two number members that do not meet at a lossless kind
+  (`eqArmsMeet`) decline the pair. `compiler/ir_union.vl:unionArmOf` answers a scalar, string or
+  `null` member's tag and payload rep; the claim admits a box only when every member has one.
+- **Readers:** `compiler/ir_build.vl:unionValEq` builds `RValEq` from the operands' checked types,
+  each operand built and held in written order; `compiler/ir_lower_ref.vl:lowerValEqWrite` calls
+  the pair's `$eq`; `compiler/ir_helper.vl:eqUnionFnCode` writes one arm per meeting member pair,
+  each payload read inside its pair's tag test.
+- The compare's operand boxes are interned for every `==`/`!=` operand of a value union or
+  numeric nullable type (`compiler/emit_collect.vl:collectU`), not only for two map reads.
+- Not yet claimed, so still on the legacy routes below: atom members and atom unions, record,
+  list, map and closure members, and a niche-nullable record or list.
+
 ## Gaps
 
 - `compiler/wasmEmit.vl:emitListEqGCore`, `compiler/wasmEmit.vl:listEqTail` and
@@ -39,6 +88,18 @@ The checker and the emitter disagreeing on whether, or how, two values compare.
 - `compiler/ir_eq.vl:eqRepOfStorage` re-derives a rep from legacy storage `(kind, slot)`, reading
   an atom list as the `i32[]` it is stored as. It goes when legacy's compare callers do (steps 2
   and 3).
+- The union compare ops, each with its legacy tail: `RUnionEq` (`compiler/wasmEmit.vl:unionUnionBoxesTail`),
+  `RUnionStagedEq` and its `RUnionStage` park ops (which write a side before the other is held),
+  `RUnionNumCrossEq`, `RUnionVariantEq` and `RNulNicheEq` (`compiler/ir_lower.vl:nulNicheEq`,
+  `nulNicheEqHead`). They now take only the pairs `eqRepUnionClaimed` declines. Step 3's later
+  cuts claim atom members and atom unions (delivered as their string), then record, list and
+  closure members, and delete these ops with their tails.
+- `compiler/ir_build.vl:exprAtPre` decides the union claim from the operands' checked types, which
+  [`built-ty`](built-ty.md) makes the built types; until then a built rep the producer declines is
+  an internal fault (`unionValEq`).
+- `compiler/check_ty_relate.vl:eqRefusals` and `compiler/ir_eq.vl:eqRepUnionClaimed` decide union
+  compares separately until `eqPlan` is the one walk: the claim declines a number pair that cannot
+  meet, which the checker already refuses.
 - `compiler/check_ty_relate.vl:eqCmpKindOfArrayElem` still gates list equality on capability, so
   a list of nullable lists is refused: step 5.
 
@@ -55,5 +116,5 @@ Any depth-bounded walk answering an equality question goes.
 
 ## Open questions
 
-- Whether a map compare and a union-of-records compare land with the generator or wait.
+- Whether a map compare lands with the generator or waits.
 - Whether the plan's memo is per compilation or per instance key.
