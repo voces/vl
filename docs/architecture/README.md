@@ -72,7 +72,8 @@ source ─► lexer ─► parser ─► node arena ─► checker ────�
 
 - **Node arena and columns.** `P.nodes` (`compiler/ast.vl`) is the arena. Facts about nodes live
   in parallel arrays indexed by node, owned by the phase that produces the fact, read through
-  bounded accessors that return a declared sentinel past their length.
+  bounded accessors that return a declared sentinel past their length; a table released at its
+  last phase ([`phase-life`](proposals/phase-life.md)) traps instead.
 - **Type arena.** The checker's `T.tys` holds every type it builds as a `Ty` element; a node's
   type is `nodeTyIx[node]`. Structural identity and canonical spelling are
   [`ty-canon`](ty-canon.md).
@@ -90,8 +91,10 @@ source ─► lexer ─► parser ─► node arena ─► checker ────�
   string back is a second producer by construction. Most mechanisms below exist to make some fact
   single-producer.
 - **A refusal is decided once, by the phase that owns its rule.** See [`refusals`](refusals.md).
-- **State is reset per compilation.** Module state is reset by the driver before each compile;
-  no fact survives from one compilation to the next.
+- **State lives from the phase that produces it to the last phase that reads it.** The driver
+  releases it through one registry, the per-compile reset, so no fact survives from one
+  compilation to the next. Releasing at the last reader's exit is
+  [`phase-life`](proposals/phase-life.md) (planned).
 - **Sentinels are declared.** Every column accessor states its sentinel; a sentinel is never a
   valid index of the thing it stands for.
 
@@ -138,6 +141,7 @@ line says how much.
 | [`is-width`](proposals/is-width.md) | record `is` holds of every arm assignable to the pattern, one set every reader asks | planned |
 | [`value-join`](proposals/value-join.md) | one join for every joining construct; one contextual rule for a literal against a union | planned |
 | [`thin-host`](proposals/thin-host.md) | every decision of `vl` no seed-free path needs is made in the seed; the host answers each `CMD_*` and decides nothing | planned |
+| [`phase-life`](proposals/phase-life.md) | every compiler table is released at the exit of its last reading phase, through the per-compile reset's registry; a read after release traps | planned |
 
 ## 6. Bootstrap and the seed
 

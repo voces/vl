@@ -3,8 +3,9 @@
 What makes the compiler scale badly at the level of representation and layout, measured on the
 self-compile (`vl build compiler/entry.vl`, the 2 GiB copying heap of `scripts/self-compile-gc.sh`).
 Site-level hotspots are PERF's ([`perf-review-2026-12.md`](perf-review-2026-12.md)); this page
-counts what the whole pipeline holds and how the machine runs it. The ranking it feeds is
-[`proposals/arch-perf.md`](../architecture/proposals/arch-perf.md).
+counts what the whole pipeline holds and how the machine runs it, and ranks the structural
+options (§10). The first option's mechanism page is
+[`proposals/phase-life.md`](../architecture/proposals/phase-life.md).
 
 **Commit.** Every number is master `62e018ac1c`, unless the row says otherwise. The cloud box is a
 4-vCPU Xeon at 2.1 GHz (no hardware counters). Hardware counters come from a GitHub-hosted runner
@@ -17,10 +18,10 @@ Of 22 runners tried, the 3 that exposed one were all this model; the Azure AMD E
 | # | hypothesis | verdict | the measurement |
 | --- | --- | --- | --- |
 | 1 | the node arena's object-per-node layout is costly | **partly**: real in fuel, small in stalls and bytes | `nodeAt` is 6.5% of fuel; the arena is 1.87M nodes in 2.96M objects, about 125 MB, a ninth of the live set (§4) |
-| 2 | identifiers and types travel as strings | **mostly refuted** on this head | `__str_eq__` + `__str_hash__` are 2.5% of fuel; type-text parse and print are under 0.2% (§7). Interning already shipped (`compiler/symbols.vl`, perf-program §9) |
+| 2 | identifiers and types travel as strings | **small, CPU only** | `__str_eq__` + `__str_hash__` are 2.5% of fuel; 7.1% of `__str_eq__` calls are equal by content under distinct refs; interning every live string would save about 4 MB of a 1.24 GiB live set; type-text parse and print are under 0.2% (§7) |
 | 3 | node-indexed side tables, not co-located | **confirmed in bytes** | 71 arrays of 500k+ `i32` slots hold 110.2M slots (about 440 MB, 3× the arena); 29.9% of the slots hold a value (§5) |
 | 4 | whole-program phases defeat temporal locality | **minor** | IPC 3.35; cycles stalled on an outstanding L2 miss are 9.9%, on an L1d miss 11.7%, the collector's included; that is the most any layout change could buy (§1) |
-| 5 | every phase's state lives to the end; retention hits the heap cap first | **confirmed** | the live set only grows (316 → 1,120 MiB walked); at payload entry 43% of it is in globals no later phase reads; a no-compiler-change prototype cuts the peak 24% (§3, §8) |
+| 5 | every phase's state lives to the end; retention hits the heap cap first | **confirmed** | the live set only grows (316 → 1,120 MiB walked); at payload entry 43% of it is in globals no later phase reads; a no-compiler-change prototype cuts the peak 11.5% by releasing dead lists, 24.0% with the token list too (§3, §8) |
 | 6 | fuel cannot see memory cost | **confirmed, and the cost is mostly the collector** | the collector is about 20% of CPU (10.8 and 11.5 s of about 55 s); CPU per fuel unit rises 37% from a 2G-fuel compile to the self-compile (§2) |
 
 ## 1. Stalls: hardware counters
@@ -147,6 +148,20 @@ least once; bytes are each global's size at the end):
 | `emitModule` | 618 | 487 |
 | `buildCodePayload` | 1,337 | 699 |
 
+**What copying only the still-read state would save.** Weighting each collection's live bytes by
+the share of the walked heap no later phase reads at its phase's entry (collections assigned to
+phases in order from the timeline above; the 22nd, the host's forced collection, left out):
+
+| phase | collections | bytes copied | not read later | bytes that need not be copied |
+| --- | ---: | ---: | ---: | ---: |
+| `checkProgram` | 12 | 7.70 GB | 9% | 0.69 GB |
+| `elabPrepare` | 3 | 2.61 GB | 26% | 0.68 GB |
+| emit passes and `emitModule` | 2 | 2.36 GB | 35% | 0.83 GB |
+| `buildCodePayload` | 5 | 7.05 GB | 43% | 3.03 GB |
+| total | 22 | 19.71 GB | | 5.23 GB (27%) |
+
+It is an upper bound: a mask is per global, so a global read once later keeps all its bytes.
+
 1,304 globals holding 804 MiB are read in two or more phases. Of the 816 checker-owned globals
 (owner: the file whose functions `global.set` it) the self-compile reads, 229 holding 175 MiB are
 read again in elaboration or emit; 114 MiB of checker state is never read after `checkProgram`.
@@ -193,7 +208,31 @@ At the end of the self-compile, the arrays of 500k or more `i32` slots:
 | slots holding neither 0 nor −1 | | 32,950,143 (29.9%) | |
 
 Occupancy: 25 tables are 50% full or more, 18 between 10% and 50%, 22 between 1% and 10%, and 6
-under 1% (four hold no value but 0 and −1 at all). Their sizes cluster at the arena's: 30 lists
+under 1% (two hold no value but 0 and −1 at all).
+
+| occupancy (slots neither 0 nor −1) | tables | dense size | those slots |
+| --- | ---: | ---: | ---: |
+| under 1% | 6 | 47 MiB | 0.1 MiB |
+| 1–10% | 22 | 170 MiB | 6.8 MiB |
+| 10–50% | 18 | 81 MiB | 25.2 MiB |
+| 50% or more | 25 | 122 MiB | 93.7 MiB |
+
+**The 28 tables under 10%, as sparse tables.** A table is sparse against one default, and many
+of these mix 0 and −1: a typical one holds 1.83M slots of −1, 37k values and 231k zeros, of which
+227k are the backing's capacity past the list's length. Counting, per table, every slot that
+differs from its majority default, with the capacity slack taken out: **3,064,676 entries**. At
+16 B an entry (an `i32` key and value at a 50% load factor) that is about 47 MiB against 217 MiB
+dense; at `buildCodePayload`'s entry these tables hold 193 MiB (13% of the peak). Weighted by the
+collections that copy them (their size at each phase entry times that phase's collections), they
+are about 1.47 GB of the bytes copied: about 0.7 s at §2's 0.48 s per GB.
+
+Reads (a counter per table, instrumented seed, byte-identical output): 177,069,321 reads of the 28
+tables in one self-compile, very unevenly: one table under 1% full is read 72,799,594 times and
+another 24,679,188 times, while eight are read under 250k times each. A keyed read is a probe of
+some 20 to 30 instructions where a dense read is a bounds check and a load, so a table read tens
+of millions of times stays dense (or becomes a bitset plus a keyed table) and the rarely read ones
+are the cheap cut. Two groups of four tables (`global` 11115–11118 and 12171–12174) have identical
+occupancy: facts written together, which one table of rows would hold. Their sizes cluster at the arena's: 30 lists
 at a 2,097,152-slot backing (the arena's capacity) and 15 at 1,853,463 to 1,865,135 slots. **The
 side tables weigh about 3× the node arena they index.** Flat lists (header plus one backing) of
 4 MiB or more: 52, holding 385 MiB.
@@ -217,6 +256,35 @@ Fuel-weighted guest profile (`VL_PROFILE_GUEST_FUEL=1`, `scripts/profile-rank.vl
 | `unwrapParen`, `nodeKidsOf`, `nodeChildren` | 3.25 | generic child walks |
 | `tyToStr*` and the parser's type parsing | under 0.2 inclusive | type text |
 
+**Interning, measured.** A wrapper around `__str_eq__` in an instrumented seed (byte-identical
+output) classifies every call of one self-compile. An operand is a *source slice* when its bytes
+array is over 4 KiB (a lexeme sliced from a file) and *own* otherwise (a literal or built text):
+
+| outcome | calls | share | bytes compared |
+| --- | ---: | ---: | ---: |
+| same ref (`ref.eq` fast path) | 17,195,736 | 27.8% | 0 |
+| different length | 31,011,780 | 50.2% | 0 |
+| equal content, distinct refs: slice–slice / slice–own / own–own | 46,288 / 2,879,447 / 1,471,603 | 7.1% | 34,816,382 |
+| unequal, same length: slice–slice / slice–own / own–own | 4,946,618 / 1,876,765 / 2,344,192 | 14.8% | at most 47,269,738 |
+| total | 61,771,429 | | |
+
+Stage (i), canonical refs (the lexer interns each identifier and type-name lexeme into a table
+seeded with the literal pool), turns at most the 4.40M equal-content calls into `ref.eq` hits;
+the own–own ones count only where both sides are literals or lexemes, not built text. Stage (ii),
+`i32` symbol ids in node fields and side tables, removes every compare between two symbols,
+unequal ones included, and the hash for symbol-keyed maps. `__str_eq__` is 2.10% of fuel and
+`__str_hash__` 0.42%, so 2.5% is stage (ii)'s ceiling and stage (i)'s is the byte loop of 7.1% of
+the calls.
+
+Memory: at the end of the compile, 368,935 string headers are reachable from globals: 84,198 of
+them source slices, 269,252 distinct contents, 28.2 MB of content against 26.9 MB distinct. The
+most repeated are type texts (`"i32[]"` 12,794 times, `"f.push"` 7,528, `"i32"` 3,539). Tokens
+hold no string objects. Interning every live string would save about 100k headers and 1.25 MB
+of bytes, about 4 MB of a 1.24 GiB live set: **interning is a CPU option, not a memory one.** An
+intern table that a long-lived instance keeps (the LSP's, if it reuses one across edits) grows
+with every distinct name seen, bounded by the workspace; it needs the same per-compile reset
+point as every other table ([`phase-life`](../architecture/proposals/phase-life.md)).
+
 Time against fuel, per phase, two time-weighted profiles against one fuel-weighted profile:
 `checkProgram` 36.1–38.7% of time and 36.5% of fuel; `buildCodePayload` 33.2–35.7% against
 34.9%; `elabPrepare` 6.7–7.4% against 7.7%; the emit passes 9.3–10.2% against 8.6%. Per function
@@ -234,13 +302,24 @@ mutable top-level list global whose read mask has no bit for this phase or a lat
 1,506 globals at the front end (never read at all in this compile) and 2,264 in total by
 `buildCodePayload`.
 
-| arm | collections | peak live after a collection (KiB) | live at compile end (KiB) | output |
-| --- | ---: | ---: | ---: | --- |
-| keep | 21 | 1,486,779 | 1,212,917 | identical |
-| free dead lists | 20 | 1,316,189 (−11.5%) | 1,042,652 | identical |
-| drop `P.toks` at `elabPrepare` | 21 | 1,310,453 (−11.9%) | 1,036,639 | identical |
-| drop `P.toks` at `checkProgram` | 19 | 1,284,546 | 1,033,115 | **differs** |
-| both (dead lists, and `P.toks` at `elabPrepare`) | 23 | 1,129,543 (−24.0%) | 866,342 (−28.6%) | identical |
+| arm | collections | peak live after a collection (KiB) | live at compile end (KiB) | bytes copied | collector ms (two runs) | output |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| keep | 21 | 1,486,779 | 1,212,917 | 19.71 GB | 10,876; 11,037 | identical |
+| free dead lists | 20 | 1,316,189 (−11.5%) | 1,042,652 | — | — | identical |
+| drop `P.toks` at `elabPrepare` | 21 | 1,310,453 (−11.9%) | 1,036,639 | — | — | identical |
+| drop `P.toks` at `checkProgram` | 19 | 1,284,546 | 1,033,115 | — | — | **differs** |
+| both (dead lists, and `P.toks` at `elabPrepare`) | 23 | 1,129,543 (−24.0%) | 866,342 (−28.6%) | 16.99 GB (−13.8%) | 10,196; 10,058 (−8%) | identical |
+
+The bytes-copied and collector columns come from the timed host (§2), on the instrumented seed,
+two interleaved rounds; "—" is not measured. The heap policy grows the heap less for a smaller
+live set, so the "both" arm collects 23 times against 21, and its collector time falls less than
+its bytes copied.
+
+**The token half does not carry over to every entry.** The self-compile takes the module
+pipeline. Other entries read `P.toks` after the checker: `compileSrc`'s single-file export scan
+after `elabPrepare`, the read-before-init message and a frame's `@file:line` in emit, trap-site
+rows, and lint. So the dead-list arm (−11.5%) is what a release could ship now; the token half
+needs those readers moved to a span table first.
 
 The peak falls from 70.9% to 53.9% of the 2 GiB the L2 gate allows (it fails past 75%). User CPU
 across two interleaved rounds: keep 57.7 and 61.5 s, both 56.6 and 58.1 s, inside this box's
@@ -249,14 +328,54 @@ lists: maps, records, the immutable `let`s and the lists inside `P` stay.
 
 ## 9. Reproducing
 
-The instruments are scratch builds, not in the tree:
+The instruments are scratch builds, not in the tree (porting the mask run to VL is the first
+build step of [`phase-life`](../architecture/proposals/phase-life.md)):
 
 - the read-mask rewrite (`wasm-dis -all`, a text rewrite of each `global.get $g` in a function
   body into a block that ORs the phase register into `$__r_g` and reads `$g`, a
   `global.set $__ph` at each phase function's entry, exports of `$g` and `$__r_g`, then
   `wasm-as -all --disable-custom-descriptors -g`);
-- a `scripts/vl-host` build with three additions to `arm_seed_store`'s epoch callback: the heap
-  walk at each phase-register change, `perf_event_open` counters read at the same points (one
-  4-event group per run, so nothing multiplexes), and the two prototype arms.
+- a `scripts/vl-host` build with additions to `arm_seed_store`'s epoch callback: the heap walk at
+  each phase-register change (with the string census and the occupancy count of large `i32`
+  arrays), `perf_event_open` counters read at the same points (one 4-event group per run), the
+  two prototype arms, and a timer around each collection in the trace-log reader;
+- a classifying wrapper around `__str_eq__` and per-table read counters, both `i64` globals the
+  host reads after the compile.
 
-Landing the heap walk behind an environment flag is part of the gate proposal on the proposal page.
+## 10. Ranking
+
+Ranked by measured ceiling × reach ÷ cost. The units differ: the objective first is heap headroom
+(the L2 row fails past 75% of 2 GiB; the self-compile sits at 70.9%), then CPU.
+
+| # | option | family | one mechanism | measured ceiling | cost |
+| --- | --- | --- | --- | --- | --- |
+| 1 | [`phase-life`](../architecture/proposals/phase-life.md) | retention | each table released at its last reading phase's exit through the per-compile reset's registry; a released read traps | −11.5% peak now (dead lists); −24.0% with tokens behind a span table (§8); at most 27% of bytes copied (§3), about 5% of CPU | low to medium; no reader change for the dead-list half |
+| 2 | sparse tables | side-table layout | one column type whose storage (dense, keyed, or dense over a smaller id space) is chosen from the table's occupancy and read count, behind one accessor | about 170 MiB of the 193 MiB the under-10% tables hold at payload entry; about 0.7 s of collector time (§5) | medium, per table; a keyed read costs fuel, so the hot sparse tables stay dense. It would edit the architecture README §3 ("parallel arrays indexed by node") |
+| 3 | interning, stage (ii) | string identity | `i32` symbol ids in node fields and tables | 2.5% of fuel (§7); about 4 MB of live set | high: every name field and its readers |
+| 3a | interning, stage (i) | string identity | the lexer interns lexemes into a table seeded with the literal pool | the byte loop of 7.1% of `__str_eq__` calls, a fraction of 2.1% of fuel (§7) | low; no call-site change |
+| 4 | structure-of-arrays arena | arena access | parallel columns and one flat child array in place of a GC object per node | `nodeAt` 6.5% and the child walks 3.3% of fuel, of which a column read saves the variant test; 125 MB of live set; the cache side bounded by §1's 11.7% | very high: every `nodeAt` site and variant match; contradicts README §3's arena |
+| 5 | function at a time | temporal locality | later phases run per function while its state is warm | part of §1's 12–14% L1d-miss stalls in the two big phases | very high; the checker cannot ([`place-solve`](../architecture/proposals/place-solve.md) solves every place from all writes before any reader) |
+| — | integer types through emit | | | under 0.2% of fuel (§7): dropped | |
+
+Outside the compiler, a generational or non-moving old space would stop re-copying the arena and
+tokens at every collection; collector choice is
+[`memory-gc-design.md`](memory-gc-design.md)'s and the native backend's arena with bulk free is
+[`native-backend-design.md`](native-backend-design.md)'s. Options 2 to 5 are re-measured after
+option 1 lands.
+
+## 11. A gate measure beside fuel
+
+Fuel counts guest instructions and misses the collector (about 20% of CPU, §2) and stalls (§1).
+The L2 row (`scripts/self-compile-time.sh`) already reports memory beside fuel: the collection
+count at the pinned heap (it fails past the base's + 2), the peak live set (+3%), and the
+allocation count and bytes (+1%). Stalls cannot be gated: 3 of the 22 runners tried expose a PMU.
+
+Proposed, **report-only, no new gate**: the live bytes held by tables past their last reading
+phase, from the heap walk at forced collections at phase entries (§3), printed on the L2 row. It
+measures `phase-life`'s invariant directly, is zero when the invariant holds, and does not depend
+on when the engine's growth policy collects. The bytes the collector copies (deterministic per
+seed: 20,954,084,784 in both runs) is the closer measure of the collector's CPU, but it moves in
+steps of one collection's live set when the policy shifts, depends on wasmtime's trace-log text,
+and the existing `collections` leg would sit at its +2 edge under option 1 (21 → 23 in the
+prototype). Whether the collections leg is kept, widened or replaced by bytes copied is the
+coordinator's ruling.
