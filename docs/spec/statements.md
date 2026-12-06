@@ -19,7 +19,7 @@ print("end")
 ```
 
 <a id="s1-2"></a>**S1.2** Statements are separated by a newline or a `;` ([lexical.md §L4.1](lexical.md#l4-1)). Two
-statements on one line with neither between them are accepted and warned
+statements or declarations on one line with neither between them are accepted and warned
 (`statement-separator`). Any expression may stand as a statement, and its value is discarded.
 
 ```vl

@@ -78,17 +78,17 @@ print(r.readonly) // prints 3
 ## 4. Statement separation
 
 <a id="l4-1"></a>**L4.1** A statement ends at a `;` or at a newline, unless the next line continues it
-([L4.2](#l4-2), [L4.3](#l4-3)). Two statements on one line with neither between them are accepted,
-since the first ends where the next token cannot continue it, and warned (`statement-separator`,
-[diagnostics.md §D3.1](diagnostics.md#d3-1)). The canonical spelling of two statements on one line is
-`;`.
+([L4.2](#l4-2), [L4.3](#l4-3)). Two statements or declarations on one line with neither between them
+are accepted, since the first ends where the next token cannot continue it, and warned
+(`statement-separator`, [diagnostics.md §D3.1](diagnostics.md#d3-1)). The canonical spelling of two statements on one
+line is `;`. Refusing the abutting spelling later would refuse only programs this rule warns.
 
 ```vl
 const a = 1; const b = 2; print(a + b) // prints 3
 ```
 
 ```vl layout
-const a = 1 const b = 2 // warns: This statement starts on the line the previous one ends on
+const a = 1 const b = 2 // warns: This starts on the line the previous statement or declaration ends on
 print(a + b) // prints 3
 ```
 
@@ -99,9 +99,9 @@ const a = 1 -2
 print(a) // prints -1
 ```
 
-> Why: a newline separates statements across lines and `;` within one, and nothing at all would be a
-> second spelling of `;` that reads as one statement. It is a warning because it is also what a
-> dropped operator looks like (`total = price tax`), and it stays legal because the parse is unambiguous.
+> Why: a newline separates statements across lines and `;` within one, so nothing at all is a second
+> spelling of `;`, and it is what a dropped operator looks like (`total = price tax()`). Swift, Kotlin,
+> JavaScript, Rust and Zig refuse it; VL warns, so the rule refuses no program it accepted before.
 
 <a id="l4-2"></a>**L4.2** A newline does not end an expression when the next line begins with a token that
 cannot begin an expression: a binary operator other than `-`, `.`, or `?.`. The line
