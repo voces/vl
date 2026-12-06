@@ -125,8 +125,14 @@ The build, one step each:
    routes through was not taken: every positional variant-field reader (the `struct.get` of a
    variant's heap in `wasmEmit.vl`, the per-field accessors in `emit_atom_kinds.vl`) would become
    a call through it. A `flat` arm keeps its declaration order.
-4. **No widest arm: own tag, read by width (built).** A shape whose arms no single row extends
-   (`P1 = {k}` and `P2 = {j}` both taking `R = {j, k}`) keeps its own tag in the destination box.
+4. **No widest arm: a pair chain, else own tag, read by width (built).** A shape with two arms
+   neither of which holds the other (`P1 = {k}` and `P2 = {j}` both taking `R = {j, k}`) leads
+   with one through the other where the other can reserve its fields, as a lift does
+   (`compiler/emit_plan_arm_lead.vl:armLeadPairChain`, under `armLeadChains`' terms: the arms share
+   no field name, each reserved field has a default, and no other reservation or lead conflicts).
+   `P2`'s row reserves `P1`'s fields ahead of its own, so `P1 ← P2 ← R` is a supertype chain,
+   `R`'s row extends both arms, and a box of `R` narrowed to either arm is that arm's record.
+   A shape whose arms no row can extend, even by a chain, keeps its own tag in the destination box.
    `compiler/emit_plan_arm_lead.vl:armOwnBuild` decides it from the bank's (source, union) pairs: a
    shape with no widest arm (`armLeadNoWidest`) that a union row can hold as a member and whose
    fields hold its ruled arm's alike is an own-tag arm of every union it is delivered at, and of
@@ -155,9 +161,9 @@ The build, one step each:
      a field or map value, a join, a return, `as A`) finds no record and is refused, never cast.
 
    That refusal is clause 2: the capability owed is a record that reads `A`'s fields off a wider
-   record, which no prefix layout gives. No conversion view of [`views`](views.md) gives it either,
-   since every union shares one box rep. The reserved-slot chain (`armLeadChains`, `armLeadVia`,
-   `armLeadResv`) settles a lift to a record, not a delivery into a union, and is unchanged here.
+   record, which no prefix layout gives, even by a chain (three or more arms, or a reserved field
+   with no default). No conversion view of [`views`](views.md) gives it either, since every union
+   shares one box rep.
 5. **Loud, not silent (built).** The retag refuses at the delivery a box whose shape has a lead
    its row does not extend at the ruled arm (two arms that hold each other on separate rows, and a
    `flat` arm; a shape with no widest arm is step 4's):
