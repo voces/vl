@@ -84,7 +84,13 @@ the same rows. A template and each instance over a box answer alike.
 - a union holding the one arm a field test admits beside covered arms has no tested-members
   answer (`tyTestMeet` and `recPartFitArm` decline the mix), so `match A` over it is refused at
   check, `as A` is refused, and a hole instance reading one of `A`'s fields there is refused at
-  emit; its `is A` runs by the tag test above.
+  emit; its `is A` runs by the tag test above;
+- the minted field test (`recPartFitBuild`, and `as`'s `castPartFitAt`) takes only an arm of
+  `A`'s own field-name set: over an arm of another one, `is A` runs by the emitter's set test
+  where `A` has a row in the module and is refused at emit where it has none, and `match A` and
+  `as A` are refused;
+- a hole instance whose union's one partly-fitting arm shares `A`'s tag reads that tag with no
+  field test, since the template minted none.
 
 **Spec rules it changes:** T3.4 (`is` on records; its open question on wider records is
 answered), N2.2 (narrowing by a record pattern), S7.4 (a type pattern narrows to every arm in its
