@@ -4,10 +4,46 @@
 // `{ const $oq<site> = <head receiver>; if $oq<site> == null { null } else { $oq<site><links><step> } }`,
 // so every link after the `?.` head is a plain read of a narrowed name that check and emit take.
 import {
+  ArrayLit,
+  AsExpr,
+  BinExpr,
+  Block,
+  BoolLit,
+  BreakStmt,
   Call,
+  CharLit,
+  ContinueStmt,
+  ErrExpr,
+  FieldDef,
+  FieldInit,
+  ForIn,
+  ForRange,
+  FuncDecl,
+  Ident,
+  IfStmt,
+  ImportDecl,
   Index,
+  IsExpr,
+  LetDecl,
+  LoopVar,
+  MatchExpr,
+  Member,
+  NullLit,
+  NumLit,
+  ObjLit,
   OptMember,
   P,
+  Param,
+  Paren,
+  Program,
+  RetStmt,
+  Spread,
+  StrLit,
+  TypeDecl,
+  TypeRef,
+  Unary,
+  UnionDecl,
+  WhileStmt,
   i32ToStr,
   mkBinary,
   mkBlock,
@@ -95,6 +131,25 @@ function optChainBaseAt(x: i32): i32 {
   return -1
 }
 
+// Whether step `site` is a `?.` of its own, a member read or a method call: it guards its own
+// receiver, which starts a chain of its own.
+function optStepGuardsOwn(site: i32): boolean {
+  const n = nodeAt(site)
+  match n {
+    OptMember => {
+      return !n.omDot
+    }
+    Call => {
+      if n.callFn < 0 || n.callFn >= P.nodes.length { return false }
+      const cf = nodeAt(n.callFn)
+      return cf is OptMember && !cf.omDot
+    }
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Member | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => {
+      return false
+    }
+  }
+}
+
 // The step lowered site `x` replaced, or `x` itself.
 function optStepOrig(x: i32): i32 {
   const o = optLowOrigOf(x)
@@ -105,43 +160,55 @@ function optStepOrig(x: i32): i32 {
 function optPlainFrom(x: i32, ref: i32, site: i32): i32 {
   if x < 0 || x >= P.nodes.length { return ref }
   const n = nodeAt(optStepOrig(x))
-  if n is OptMember {
-    const below = if n.omDot { optPlainFrom(n.omObj, ref, site) } else { ref }
-    return luAt(mkMember(below, n.omProp, n.pos), site)
-  }
-  if n is Index {
-    const arr = optPlainFrom(n.idxArr, ref, site)
-    return luAt(mkIndex(arr, n.idxIndex, n.pos), site)
-  }
-  if n is Call {
-    let callee = ref
-    if n.callFn >= 0 && n.callFn < P.nodes.length {
-      const cf = nodeAt(n.callFn)
-      if cf is OptMember {
-        const below = if cf.omDot { optPlainFrom(cf.omObj, ref, site) } else { ref }
-        callee = luAt(mkMember(below, cf.omProp, cf.pos), site)
-      } else {
-        callee = optPlainFrom(n.callFn, ref, site)
-      }
+  match n {
+    OptMember => {
+      const below = if n.omDot { optPlainFrom(n.omObj, ref, site) } else { ref }
+      return luAt(mkMember(below, n.omProp, n.pos), site)
     }
-    const c = luAt(mkCallN(callee, n.callArgs, n.callArgNames, n.pos), site)
-    return ufcsSiteCarry(c, optStepOrig(x))
+    Index => {
+      const arr = optPlainFrom(n.idxArr, ref, site)
+      return luAt(mkIndex(arr, n.idxIndex, n.pos), site)
+    }
+    Call => {
+      let callee = ref
+      if n.callFn >= 0 && n.callFn < P.nodes.length {
+        const cf = nodeAt(n.callFn)
+        if cf is OptMember {
+          const below = if cf.omDot { optPlainFrom(cf.omObj, ref, site) } else { ref }
+          callee = luAt(mkMember(below, cf.omProp, cf.pos), site)
+        } else {
+          callee = optPlainFrom(n.callFn, ref, site)
+        }
+      }
+      const c = luAt(mkCallN(callee, n.callArgs, n.callArgNames, n.pos), site)
+      return ufcsSiteCarry(c, optStepOrig(x))
+    }
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Member | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => {
+      return ref
+    }
   }
-  return ref
 }
 
 // A copy of step `site` as written, kept for the steps after it to read the chain through.
 function optStepCopy(site: i32): i32 {
   const n = nodeAt(site)
-  if n is OptMember { return mkOptMember(n.omObj, n.omProp, n.omDot, n.pos) }
-  if n is Index { return mkIndex(n.idxArr, n.idxIndex, n.pos) }
-  if n is Call {
-    return ufcsSiteCarry(
-      mkCallN(n.callFn, n.callArgs, n.callArgNames, n.pos),
-      site,
-    )
+  match n {
+    OptMember => {
+      return mkOptMember(n.omObj, n.omProp, n.omDot, n.pos)
+    }
+    Index => {
+      return mkIndex(n.idxArr, n.idxIndex, n.pos)
+    }
+    Call => {
+      return ufcsSiteCarry(
+        mkCallN(n.callFn, n.callArgs, n.callArgNames, n.pos),
+        site,
+      )
+    }
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Member | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => {
+      return -1
+    }
   }
-  return -1
 }
 
 // Whether a step off chain receiver type `recvTy` is lowered: the receiver may be `null`, or
@@ -175,7 +242,7 @@ export function optStepLower(site: i32, recv: i32, recvTy: i32): i32 {
   }
   // Off a chain link the binding is the nearest `?.`'s receiver and every link after it a plain
   // read, so a link's own `null` is refused at the template and every instance alike.
-  const b = if optChainLinkAt(recv) { optChainBaseAt(recv) } else { -1 }
+  const b = if optChainLinkAt(recv) && !optStepGuardsOwn(site) { optChainBaseAt(recv) } else { -1 }
   const base = if b >= 0 { b } else { recv }
   const baseTy = if b >= 0 { nodeTyIxOf(base) } else { recvTy }
   const orig = optStepCopy(site)
