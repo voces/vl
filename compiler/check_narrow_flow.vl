@@ -1,4 +1,8 @@
-import { MW_APPENDS, methodWriteKind, methodWritesHeldCell } from "./write_sites"
+import {
+  MW_APPENDS,
+  methodWriteKind,
+  methodWritesHeldCell,
+} from "./write_sites"
 import { explainMismatch, mismatchErrAt } from "./check_mismatch"
 import {
   deadElseVac,
@@ -132,6 +136,7 @@ import {
   crParamOnlyCalled,
 } from "./check_call_retire"
 import {
+  builtinMethodOn,
   callArgPlaces,
   callDeclFnIx,
   callFnValueDecls,
@@ -140,6 +145,7 @@ import {
   crIsDispatchSite,
   opSiteArgs,
   opSiteDecls,
+  recvTyOf,
 } from "./check_callee"
 import { crLostPush, nodeLineOf } from "./check_capture_loss"
 import {
@@ -690,6 +696,7 @@ import {
   declOutermostOf,
   declShadowOf,
   identDeclOf,
+  memberDeclOf,
   sidArrPut,
   sidOf,
 } from "./symbols"
@@ -4565,19 +4572,24 @@ function elemOnlyStoreKeeps(
   return vt >= 0 && !tyIsHole(vt) && !tyHasTyVar(vt) && assignable(vt, leaf)
 }
 
-// Whether the call `cn` is a `push` of values the element-only entry of place `p` admits onto a
-// list at its depth (`elemOnlyStoreKeeps`), which keeps the entry.
+// Whether member callee `cf`, at node `cfIx`, is a built-in append (`MW_APPENDS`). The table
+// answers by spelling; the resolution says no `self`-function of that name runs: the receiver's
+// type has the built-in, or, before the receiver is typed, the binder recorded no declaration.
+function builtinAppendCallee(cf: Member, cfIx: i32): boolean {
+  if methodWriteKind(cf.memProp) != MW_APPENDS { return false }
+  const rt = recvTyOf(cf.memObj)
+  if rt >= 0 { return builtinMethodOn(rt, cf.memProp) }
+  return memberDeclOf(cfIx) < 0
+}
+
+// Whether the call `cn` is a built-in append of values the element-only entry of place `p`
+// admits onto a list at its depth (`elemOnlyStoreKeeps`), which keeps the entry.
 function pushKeepsElemOnly(cn: Call, p: i32): boolean {
   const key = placeText(p)
   if cn.callFn < 0 { return false }
   const cf = nodeAt(cn.callFn)
-  if (
-    !(cf is Member)
-    || cn.callArgs.length == 0
-    || methodWriteKind(cf.memProp) != MW_APPENDS
-  ) {
-    return false
-  }
+  if !(cf is Member) || cn.callArgs.length == 0 { return false }
+  if !builtinAppendCallee(cf, cn.callFn) { return false }
   const slot = narrowedPathIx(p)
   const depth = elemDepthOf(cf.memObj)
   if slot < 0 || depth < 0 { return false }
@@ -4601,7 +4613,7 @@ function crFirstElemWritingCall(ix: i32, p: i32): i32 {
     if cf is Member {
       const ro = nodeAt(unwrapParen(cf.memObj))
       if ro is Ident {
-        own = (cf.memProp == "push"
+        own = (builtinAppendCallee(cf, n.callFn)
           && key == ro.identName + LIST_EVERY_STEP
           && elemKeyStoresChecked(p))
       }

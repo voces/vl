@@ -2,9 +2,9 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `write-sites`
 
-**Status:** planned. Built: the intrinsic table, the method table, the scan's list write sites and
-its carrier list. Not folded: the effect summaries' own walk of assignments, the shape column, and
-the carrier co-producers listed under "How it would be built".
+**Status:** planned. Built: the intrinsic table; the method table, read by the write scan, the
+effect summaries, the getter contract and emit's slot-write scan; the scan's list write sites; its
+carrier list. The producers listed under "How it would be built" are not folded.
 
 **Invariant.** Whether a write may reach a value is decided only from one enumeration of write
 sites (each written operand of a node) and one enumeration of the expressions that carry the
@@ -25,7 +25,10 @@ consumer it does not account for answers "unknown", never "no write".
     cells it stores into.
   - A built-in method's effect on the cells its receiver holds:
     `compiler/write_sites.vl:methodWriteKind`, one table with a predicate per question (writes,
-    stores, may change a held cell, returns a cell, reads only).
+    stores, may change a held cell, returns a cell, reads only). It answers by spelling, so a
+    reader that keeps a fact on its answer first asks the resolution whether the call is the
+    built-in: a `self`-function of the same name runs its own body
+    (`compiler/check_narrow_flow.vl:builtinAppendCallee`, `compiler/check_callee.vl:callDeclFnIx`).
   - The list a node stores into, for the covariant scan: `compiler/check_write_scan.vl:cwWriteSiteList`
     (an index assignment's list, a writing method's receiver, an intrinsic's written argument),
     read by the index filing and by `cwWriteNodeOf`.
@@ -65,7 +68,18 @@ The write-site producer still has two halves:
 - The intrinsic table gives the written operand only; the shape (an index write of any cell) is
   fixed by each reader. The shape column belongs to `writeSites`.
 - `compiler/check_write_scan.vl:cwRecvUse` asks what a projection does to its object by its own
-  match; it is `cwWriteSiteList` read one node up.
+  match; it is `cwWriteSiteList` read one node up. `cwRecvUse` counts an optional-chain call
+  (`xs?.push(v)`) as a write and `cwWriteSiteList` does not; the fold gives both one case.
+- A carrier handed to an intrinsic ends the closure as unknown:
+  `compiler/check_covar_write.vl:cwGrowCall` finds no parameter to bind. `cwWriteNodeOf`'s
+  argument case decides only once `cwGrowCall` reads `intrinsicWrittenArg`'s operand as a write
+  site rather than a binding.
+- Method spellings outside the table, each to fold or to be shown not a write question:
+  `compiler/check_tp_arm_writes.vl` (`push`/`add`/`set`), `compiler/check_decl_scan.vl:ctnWriteProp`,
+  `compiler/check_top_level.vl:addsTo`, `compiler/check_empty_pin.vl:siteIsStore` (also an index
+  assignment enumeration), `compiler/check_getter_effects.vl:esMethodBuilds`; and emit's
+  `compiler/emit_ref_list_kinds.vl:rlSlotWrittenScan`, which reads the method table but blocks
+  every slot on `__array_copy__` instead of reading `intrinsicWrittenArg`.
 
 The IR's per-op class (`compiler/ir_effect.vl:irRhsEffect`) treats every call as
 a write. That is sound and stays coarser.
