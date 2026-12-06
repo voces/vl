@@ -945,7 +945,21 @@ effects can both trap, either one may be the one that traps.
 
 <a id="e11-1"></a>**E11.1** `f(a, b)` calls a declared function or a function value. The number of arguments
 must match, except that a call to a declared function may leave out parameters that are optional or
-have defaults ([types.md §T8.2](types.md#t8-2), [E11.3](#e11-3)).
+have defaults ([types.md §T8.2](types.md#t8-2), [E11.3](#e11-3)), and may pass any number of
+arguments to a rest parameter. Through a function value, a rest parameter is one list argument.
+
+```vl
+function sum(...xs: i32[]): i32 { return xs.length }
+const s = sum
+print(sum(1, 2, 3)) // prints 3
+print(s([1, 2, 3])) // prints 3
+```
+
+```vl
+function sum(...xs: i32[]): i32 { return xs.length }
+const s = sum
+print(s(1, 2, 3)) // refused: wrong number of arguments: expected 1, got 3
+```
 
 ```vl
 function f(a: i32): i32 { return a }
