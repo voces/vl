@@ -69,8 +69,9 @@ makes, and names the step that deletes it.
 - **A push decides its receiver's local from the source.** `compiler/ir_lower_ref.vl:lowerPush`
   picks the variable's own local (`listOpRecvHeld`) or a late push (`exprPopBits`) from the
   argument rather than the plan; a receiver the builder holds in a local of its own, ahead of a
-  value that assigns the variable (`compiler/ir_build.vl:pushRhs`), overrides the first. Deleted
-  when `lowerPush` reads `lpV` in every branch.
+  value that assigns the variable (`lpRecvHeld`), overrides the first, and
+  `compiler/ir_build.vl:pushRhs` predicts that pick (`listOpRecvHeldPlan`) to decide whether to hold
+  the receiver. Both are deleted when `lowerPush` reads `lpV` in every branch.
 - **A list push stages its receiver at the stack top.** `compiler/ir_stackify.vl:skPushReads`
   restates that a push sets the receiver it takes from the stack into its stage slot at once
   (`compiler/wasmEmit.vl:stageListRecvTail`), so the valued statements' outs pending above a

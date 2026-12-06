@@ -11926,9 +11926,9 @@ function pushRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   const stage = stagedBelowFrom(b, xAt) && !listStageFrom(b, xAt)
   const cbx = stage && !valuedIfFrom(b, xAt)
   // A receiver the lowering holds in a local (`listOpRecvHeld`, a narrowed one included) is read
-  // there after the value, so it is never staged, unless the value assigns that local.
-  const atUse = (held || listOpRecvHeldPlan(pp.ppRecv, ibFnIx, ".push") >= 0)
-    && !pushValueAssignsRecv(b, v, xAt)
+  // there after the value, so it is never staged; one whose value assigns that local is held.
+  const inLocal = held || listOpRecvHeldPlan(pp.ppRecv, ibFnIx, ".push") >= 0
+  const atUse = inLocal && !pushValueAssignsRecv(b, v, xAt)
   const held1: boolean[] = [false]
   // A receiver the lowering holds in its variable's local, whose value assigns that variable, is
   // read first into a local of its own (E10.1), which the lowering appends through.
@@ -11956,6 +11956,7 @@ function pushRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
     lpX: x,
     lpAt: ix,
     lpRecvLast: readLate && opndsAreTemps([v]),
+    lpRecvHeld: kept,
   }
   return r
 }
@@ -12048,7 +12049,13 @@ function pushLateRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   const x = if irBOpRep(x0) != er { irConvertStored(b, x0, er, repTyOf(er), c.callArgs[0]) } else { x0 }
   if ibMiss != "" { return missRhs(ibMiss) }
   if irBOpRep(x) != er { return missRhs("push operand coercion") }
-  const r: Rhs = { lpV: v, lpX: x, lpAt: ix, lpRecvLast: false }
+  const r: Rhs = {
+    lpV: v,
+    lpX: x,
+    lpAt: ix,
+    lpRecvLast: false,
+    lpRecvHeld: true,
+  }
   return r
 }
 
@@ -16268,16 +16275,20 @@ function coalValueAt(b: i32[], x: i32, rep: i32, ty: i32): Opnd {
   return d
 }
 
-// `heldInLocal`, the local typed at its rep's own type: a call's or a read's type may name a row
-// its rep's description does not (a lambda's record result), which no local could declare.
 // `heldAtRep` with its assignment placed at position `at` of body `b`, ahead of the nodes after it.
 function heldAtRepBefore(b: i32[], l: Opnd, at: i32, ix: i32): Opnd {
   const one: i32[] = []
   const o = heldAtRep(one, l, ix)
-  for n in one { insertAt(b, at, n) }
+  let k = 0
+  for n in one {
+    insertAt(b, at + k, n)
+    k = k + 1
+  }
   return o
 }
 
+// `heldInLocal`, the local typed at its rep's own type: a call's or a read's type may name a row
+// its rep's description does not (a lambda's record result), which no local could declare.
 function heldAtRep(b: i32[], l: Opnd, ix: i32): Opnd {
   if !(l is OVar) || l.ov < 0 || l.ov >= ib.irVars.length { return l }
   const r = ib.irVars[l.ov].vRep
