@@ -550,8 +550,8 @@ function cwIxNoteIdxWrite(at: i32, l: i32) {
 }
 
 // The write a call at `at` with callee `cf` performs: a mutating method on its receiver, or
-// `__array_copy__`, whose destination this walk does not read at all — so it is filed with
-// no receiver and declines rather than being reasoned about.
+// `__array_copy__` on its destination, argument 0. A destination that is a bare name is found
+// through its uses (`cwWriteNodeOf`), as `xs[i] = v` is; any other is filed for the write pass.
 function cwIxNoteCallWrite(at: i32, cf: i32) {
   if cf < 0 || cf >= P.nodes.length { return 0 }
   const cn = nodeAt(cf)
@@ -568,8 +568,11 @@ function cwIxNoteCallWrite(at: i32, cf: i32) {
     Ident => {
       if cn.identName == "__array_copy__" {
         cwIxAnyWrite = 1
-        cwIxWrNode.push(at)
-        cwIxWrRecv.push(-1)
+        const dst = cwArrayCopyDst(at)
+        if dst < 0 || !(nodeAt(dst) is Ident) {
+          cwIxWrNode.push(at)
+          cwIxWrRecv.push(dst)
+        }
       }
     }
     // no other callee writes
@@ -3826,10 +3829,32 @@ export function cwWrites(set: i32[], owners: i32[], flds: string[]): i32 {
   return ans
 }
 
+// The destination argument of the `__array_copy__` call at `at`, parentheses peeled, or -1
+// when the call has no arguments.
+function cwArrayCopyDst(at: i32): i32 {
+  const c = nodeAt(at)
+  if c is Call {
+    if c.callArgs.length > 0 { return unwrapParen(c.callArgs[0]) }
+  }
+  return -1
+}
+
 // The statement node that writes through the occurrence `u`, or -1. An index assignment
-// through it, or a mutating method called on it — the two shapes a list is written by.
+// through it, a mutating method called on it, or an `__array_copy__` into it — the shapes a
+// list is written by.
 function cwWriteNodeOf(u: i32): i32 {
   if u < 0 || !cwIxCovers(u) { return -1 }
+  if cwIxUpKind[u] == CW_UP_ARG && cwIxUpAux[u] == 0 {
+    const c = cwIxUp[u]
+    if c >= 0 && c < P.nodes.length {
+      const cn = nodeAt(c)
+      if cn is Call {
+        const f = nodeAt(unwrapParen(cn.callFn))
+        if f is Ident && f.identName == "__array_copy__" { return c }
+      }
+    }
+    return -1
+  }
   if cwIxUpKind[u] != CW_UP_OBJ { return -1 }
   const p = cwIxUp[u]
   if p < 0 || p >= P.nodes.length { return -1 }
