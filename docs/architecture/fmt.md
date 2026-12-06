@@ -72,9 +72,11 @@ as a statement printer does.
 a comment between items, after the opener or before the closer are laid out one row per line
 (`commentedList`): a row is the items the author wrote on one source line with no comment
 between them, and a source blank line between rows is kept. The list finds its gap comments by
-offset in the table (`gapTrailer`, `gapLeads`), never through the cursor, and marks each one
-placed. That makes the list's text a pure function of its span, as a source slice is, so a trial
-render the printer throws away loses nothing.
+offset in the table (`gapTrailer`, `gapLeads`), and decides to take this layout by offset
+(`commentInGap`), never through the cursor, and marks each one placed. An item may still consume
+comments through the cursor (a lambda's statements), so a list renders once per indent and a
+render at another indent replays its own span's comments first: a trial render the printer
+throws away loses nothing.
 
 **Source slices.** A construct the AST cannot print (a type declaration, an import with a
 comment inside its braces) is its source slice, which reproduces every comment inside its
@@ -142,10 +144,16 @@ and a one-liner expanded, or a `;` run split, only because a comment followed it
   field's key and its value (`commentInFieldKeyGaps`), and inside an `if` expression.
 - A trailing comment placed by `attachHeld` or `trailerFor`, and an own-line comment placed
   through the cursor, is consumed; a string-built printer that renders twice for a fit test and
-  keeps the second render loses it. Only a list's gap comments are a pure function of the span.
+  keeps the second render loses it. A commented list is protected: it renders once per indent
+  (`listTextMemo`), and a render at another indent first replays the comments of its own span
+  (`replayCommentsIn`); other trial renders are not.
 - Property 5 is checked only by the pinned fixtures; nothing sweeps the width rule.
-- A `while` condition that breaks over lines is printed inside added parentheses
-  (`emitCondHead`), against property 1's "adds no parenthesis"; the meaning is unchanged.
+- An `if` or `while` condition that breaks over lines is printed inside parentheses the printer
+  adds when the source has none (`emitCondHead`), against property 1's "adds no parenthesis";
+  the meaning is unchanged.
+- A statement with no span of its own (a synthesized one) takes its own-line comments by the
+  offset its source line starts at (`lineStartOffset`), not by an anchor token; the step that
+  removes it gives such a statement the span of the token it was synthesized from.
 - A block arm of a `match` (`1 => { n = 2; 5 }`) renders through the block-expression printer,
   which expands it even when the `match` was written on one line; the block-expression printer
   does not yet read `writtenOnOneLine`.

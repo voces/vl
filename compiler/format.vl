@@ -376,10 +376,9 @@ function skipCovered() {
   return 0
 }
 
-// Whether a pending comment sits in the PUNCTUATION of a bracketed list — before the first
-// item, between two items, or after the last — rather than inside an item, which renders
-// itself and hosts its own comments. Only a gap has no printer to take the comment, so only
-// a gap forces the verbatim anchor; an item with no span answers no (D1777).
+// Whether a comment sits in the punctuation of a bracketed list — before the first item,
+// between two, or after the last — rather than inside an item, which hosts its own. Such a
+// list is laid out around it (`commentedList`); an item with no span answers no (D1777).
 function commentInListGaps(from: i32, stop: i32, items: i32[]) {
   if from < 0 || stop < from { return false }
   let lo = from
@@ -388,11 +387,19 @@ function commentInListGaps(from: i32, stop: i32, items: i32[]) {
     const a = nodePos(items[i])
     const b = nodeEndOf(items[i])
     if a < lo || b < a || b > stop { return false }
-    if commentInCharSpan(lo, a) { return true }
+    if commentInGap(lo, a) { return true }
     lo = b
     i = i + 1
   }
-  return commentInCharSpan(lo, stop)
+  return commentInGap(lo, stop)
+}
+
+// Whether any comment, placed or not, starts in `[start, stop)`. A list decides its layout by
+// this, as it finds its gap comments, by offset alone, so every render decides the same.
+function commentInGap(start: i32, stop: i32) {
+  if start < 0 || stop <= start { return false }
+  const k = firstCommentAt(start)
+  return k < cmtText.length && cmtStart[k] < stop
 }
 
 // Whether any pending comment starts inside the char span `[start, stop)`.
@@ -618,6 +625,8 @@ export function formatProgram(progRoot: i32) {
     // hoists it into `progStmts` and it stays at its lexical position as well.
     topPrevLine = emitImports()
     fmtBrkVal = Map()
+    listTextMemo = Map()
+    listRendered = Map()
     fmtFoldBreaks(progRoot)
     const stmts: i32[] = []
     let fi = 0
@@ -2966,9 +2975,8 @@ function hugTrailingLambda(
 
 function objectLiteral(ix: i32, node: ObjLit, indent: i32, column: i32) {
   if node.objFields.length == 0 { return "{}" }
-  // A comment between the fields is the list literal's case at the other bracket: it falls
-  // through to the statement printer, one construct later than the row it annotates (D1777).
-  // A comment between a key and its value has no printer either, so it anchors the same way (D3492).
+  // A comment between a key and its value has no line to ride, so the object is its source
+  // slice (D3492); one between fields is laid out around (`commentedList`).
   if commentInFieldKeyGaps(node.objFields) { return sliceFallback(ix) }
   if commentInListGaps(nodePos(ix), nodeEndOf(ix), node.objFields) {
     return commentedList(
@@ -3422,6 +3430,68 @@ function commentedList(
   stop: i32,
   indent: i32,
 ): string {
+  const key = owner * 64 + indent
+  const seen = listTextMemo.get(key)
+  if seen is string { return seen }
+  if listRendered.has(owner) { replayCommentsIn(openAt, stop) }
+  listRendered[owner] = true
+  const text = commentedListText(
+    kind,
+    owner,
+    items,
+    openTok,
+    openAt,
+    closeTok,
+    stop,
+    indent,
+  )
+  listTextMemo[key] = text
+  return text
+}
+
+// A list renders once per indent: its items may consume comments through the cursor (a
+// lambda's statements), so a trial render repeated by the printer returns the first text, and
+// one repeated at another indent replays the comments of its own span first.
+let listTextMemo: {[i32]: string} = Map()
+let listRendered: {[i32]: boolean} = Map()
+
+// Make the comments in `[from, stop)` unplaced again, when nothing after `stop` has been placed
+// since: the cursor returns to the span's first comment, which nothing outside the span passed.
+function replayCommentsIn(from: i32, stop: i32) {
+  const k0 = firstCommentAt(from)
+  const k1 = firstCommentAt(stop)
+  if cmtCursor > k1 { return 0 }
+  let k = k0
+  while k < k1 {
+    cmtDone[k] = false
+    k = k + 1
+  }
+  const keepStart: i32[] = []
+  const keepStop: i32[] = []
+  let i = 0
+  while i < vbStart.length {
+    if vbStart[i] < from || vbStart[i] >= stop {
+      keepStart.push(vbStart[i])
+      keepStop.push(vbStop[i])
+    }
+    i = i + 1
+  }
+  vbStart = keepStart
+  vbStop = keepStop
+  if cmtCursor > k0 { cmtCursor = k0 }
+  return 0
+}
+
+function commentedListText(
+  kind: i32,
+  owner: i32,
+  items: i32[],
+  openTok: string,
+  openAt: i32,
+  closeTok: string,
+  stop: i32,
+  indent: i32,
+): string {
   const col = (indent + 1) * 2
   let out = openTok + gapTrailer(openAt + 1)
   let prevLine = lineOf(openAt)
@@ -3432,7 +3502,7 @@ function commentedList(
     while (
       j < items.length
       && startLineOf(items[j]) == stopLineOf(items[j - 1])
-      && !commentInCharSpan(nodeEndOf(items[j - 1]), nodePos(items[j]))
+      && !commentInGap(nodeEndOf(items[j - 1]), nodePos(items[j]))
     ) {
       j = j + 1
     }
