@@ -283,8 +283,8 @@ export let cwIxUpAux: i32[] = []
 // columns phase one has already sized to the arena.
 let cwIxNotedN = 0
 // The writes whose receiver roots at no name (`m["k"][0] = v`, `f().push(…)`): the statement
-// node and the receiver expression, or -1 for `__array_copy__`, which names no receiver at
-// all. Set-independent, so the write pass reads them rather than rescanning.
+// node and the receiver expression (an `__array_copy__`'s destination, -1 when it has no
+// arguments). Set-independent, so the write pass reads them rather than rescanning.
 let cwIxWrNode: i32[] = []
 let cwIxWrRecv: i32[] = []
 // 1 where the program holds any list write at all — the gate that keeps the closure off a
@@ -566,7 +566,7 @@ function cwIxNoteCallWrite(at: i32, cf: i32) {
       }
     }
     Ident => {
-      if cn.identName == "__array_copy__" {
+      if cwIsArrayCopyCall(at) {
         cwIxAnyWrite = 1
         const dst = cwArrayCopyDst(at)
         if dst < 0 || !(nodeAt(dst) is Ident) {
@@ -3829,6 +3829,18 @@ export function cwWrites(set: i32[], owners: i32[], flds: string[]): i32 {
   return ans
 }
 
+// Whether node `at` is a call of `__array_copy__`, the one body-less callee that writes an
+// argument.
+function cwIsArrayCopyCall(at: i32): boolean {
+  if at < 0 || at >= P.nodes.length { return false }
+  const c = nodeAt(at)
+  if c is Call {
+    const f = nodeAt(unwrapParen(c.callFn))
+    return f is Ident && f.identName == "__array_copy__"
+  }
+  return false
+}
+
 // The destination argument of the `__array_copy__` call at `at`, parentheses peeled, or -1
 // when the call has no arguments.
 function cwArrayCopyDst(at: i32): i32 {
@@ -3844,15 +3856,9 @@ function cwArrayCopyDst(at: i32): i32 {
 // list is written by.
 function cwWriteNodeOf(u: i32): i32 {
   if u < 0 || !cwIxCovers(u) { return -1 }
-  if cwIxUpKind[u] == CW_UP_ARG && cwIxUpAux[u] == 0 {
+  if cwIxUpKind[u] == CW_UP_ARG {
     const c = cwIxUp[u]
-    if c >= 0 && c < P.nodes.length {
-      const cn = nodeAt(c)
-      if cn is Call {
-        const f = nodeAt(unwrapParen(cn.callFn))
-        if f is Ident && f.identName == "__array_copy__" { return c }
-      }
-    }
+    if cwIsArrayCopyCall(c) && cwArrayCopyDst(c) == u { return c }
     return -1
   }
   if cwIxUpKind[u] != CW_UP_OBJ { return -1 }
