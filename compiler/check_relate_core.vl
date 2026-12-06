@@ -501,6 +501,7 @@ import {
   joinWidensMap,
   listJoinStorageDiffers,
   litNumUnionConverts,
+  numNearestOf,
   numWidens,
   numWidensName,
   objNumWidens,
@@ -608,6 +609,7 @@ import {
   tyIsHole,
   tyIsLitUnion,
   tyIsNulValueUnionBox,
+  tyIsParamHole,
   tyJoinMark,
   tyJoinMarked,
   tyJoinMinted,
@@ -760,6 +762,7 @@ import {
   isNumericPrimTy,
   isStringTy,
   isVoidTy,
+  litPeekBaseTy,
   nhOpen,
   nonNullTy,
   nulFoldMemberTy,
@@ -1466,9 +1469,10 @@ export function tvWriteLandTy(dcl: i32, pin: i32): i32 {
   return m
 }
 
-// The member of the declaration `dcl` a write of a value typed `rt` under a narrowing lands on,
-// or `dcl` when it names none: as `writeReNarrowTy`, but a value lands on the member it IS before
-// one it widens to, and a nullable declaration re-narrows its inner type too (D2609).
+// The member of the declaration `dcl` a write of a value typed `rt` lands on, or `dcl` when it
+// names none (types.md T3): the member it is, else its nearest lossless widening, else the sole
+// member it fits, else the one it is the same variant as. A nullable declaration re-narrows its
+// inner type, and one no write has filled yet lands on the value written (D2609).
 export function writeMemberTy(dcl: i32, rt: i32) {
   if rt < 0 || dcl < 0 { return dcl }
   if isNullTy(rt) { return dcl }
@@ -1484,17 +1488,17 @@ export function writeMemberTy(dcl: i32, rt: i32) {
 function nullableMemberOfWrite(dcl: i32, rt: i32): i32 {
   const d = tyAt(dcl)
   if d is TyNullable {
-    if d.nInner < 0 { return dcl }
+    if d.nInner < 0 { return rt }
     const inT = tyAt(d.nInner)
     if inT is TyUnion { return unionMemberOfWrite(dcl, inT.uMembers, rt) }
     if assignable(rt, d.nInner) { return d.nInner }
   }
+  if tyIsDeclaredParam(rt) || tyIsParamHole(rt) { return rt }
   return dcl
 }
 
-// The member of `ms` a written value typed `rt` lands on: the one it IS, else the sole one it is
-// assignable to (an `i32` into `i32 | f64` is the `i32` member, not a widened `f64`); `dcl` when
-// neither names one.
+// The member of `ms` a written value typed `rt` lands on, in `writeMemberTy`'s order (an `i32`
+// into `i32 | f64` is the `i32` member, into `i64 | f64` the `i64`); `dcl` when none names one.
 function unionMemberOfWrite(dcl: i32, ms: i32[], rt: i32): i32 {
   // A union-typed value lands on one member only when every member of it does.
   const rT = tyAt(rt)
@@ -1516,6 +1520,13 @@ function unionMemberOfWrite(dcl: i32, ms: i32[], rt: i32): i32 {
     if !isNullTy(ms[i]) && tySame(w, ms[i]) { return ms[i] }
     i = i + 1
   }
+  const nb = litPeekBaseTy(w)
+  const cs: i32[] = []
+  for m in ms {
+    if numWidens(nb, m) { cs.push(m) }
+  }
+  const near = numNearestOf(cs)
+  if near >= 0 { return near }
   let hit = -1
   let n = 0
   i = 0
@@ -1527,6 +1538,21 @@ function unionMemberOfWrite(dcl: i32, ms: i32[], rt: i32): i32 {
     i = i + 1
   }
   if n == 1 { return hit }
+  // A value several members admit lands on the one it is the same variant as (`{ v: 2 }` into
+  // `Box<i32> | Box<f64>` is the `Box<i32>`).
+  if n > 1 {
+    let same = -1
+    let k = 0
+    for m in ms {
+      if sameVariantTy(w, m) {
+        same = m
+        k = k + 1
+      }
+    }
+    if k == 1 { return same }
+  }
+  // A value typed at a type parameter no member names lands on itself; its instance decides.
+  if tyIsDeclaredParam(rt) || tyIsParamHole(rt) { return rt }
   return dcl
 }
 
