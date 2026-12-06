@@ -58,7 +58,9 @@ a library module (`array:filled`), wraps an intrinsic in an export that adds a c
 other std module is library code, written in plain VL, reaching an intrinsic only through those
 exports (`filled`, `zeroBytes`, `decodeUtf8Unchecked`); a block copy is a plain loop the compiler
 lowers. A module or function joins the floor list only by a ruling, and only once it wraps an
-intrinsic. `__trap__` is exempt until std panic lands. `std-intrinsic-wrapper`
+intrinsic. `__trap__` is exempt: std's precondition traps stay `__trap__(msg)`, because `panic`
+would report std's own line rather than the caller's (the std-api review of #12164, coordinator
+ruling 2026-12-06). `std-intrinsic-wrapper`
 (`compiler/lint.vl`) enforces it with no baseline. Why: a std algorithm reads as VL, and what a
 primitive promises is stated once.
 
