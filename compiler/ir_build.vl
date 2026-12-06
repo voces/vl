@@ -10051,9 +10051,10 @@ function opndsAreTemps(os: Opnd[]): boolean {
 }
 
 // For an argument built into `b` from `at` on that holds a valued `if`: makes each earlier
-// argument in `args` that is a variable or immediate a staged temp at its own start (`starts`),
-// so the lowering writes them all below the `if` in order. False, with the temp's miss, when one
-// cannot be built; a lead with no stage at all is the compiler's fault (`leadBelowFault`).
+// argument in `args` that is a variable or immediate a staged temp at its own start (`starts`), or
+// after the statement among its own nodes that defines it, so the lowering writes them all below
+// the `if` in order. False, with the temp's miss, when one cannot be built; a lead with no stage at all
+// is the compiler's fault (`leadBelowFault`).
 export function irBStageLeads(
   b: i32[],
   at: i32,
@@ -10090,7 +10091,7 @@ export function irBStageLeads(
       const t = irBLetTempTy(one, { sgV: a }, argIxs[j], irBOpRep(a), ty)
       if ibMiss != "" { return false }
       if one.length != 1 { return leadBelowFault("staged lead temp") }
-      insertAt(b, starts[j], one[0])
+      insertAt(b, leadDefinedAt(b, a, starts[j], if j + 1 < starts.length { starts[j + 1] } else { at }), one[0])
       let k = j + 1
       while k < starts.length {
         starts[k] = starts[k] + 1
@@ -10101,6 +10102,28 @@ export function irBStageLeads(
     j = j + 1
   }
   return true
+}
+
+// The position in `b` just after the last node from `from` up to `to` that writes lead `a` (an
+// assignment, or a valued statement's out), else `from`: a lead is staged after its definition.
+function leadDefinedAt(b: i32[], a: Opnd, from: i32, to: i32): i32 {
+  if !(a is OVar) { return from }
+  let at = from
+  let i = from
+  while i < to && i < b.length {
+    const n = ib.irNodes[b[i]]
+    const w = match n {
+      SAssign => n.asDst == a.ov
+      SIf => n.siOut == a.ov
+      SCoalBox => n.cbOut == a.ov
+      SArmSite => n.saOut == a.ov
+      SIntSwitch => n.isOut == a.ov
+      _ => false
+    }
+    if w { at = i + 1 }
+    i = i + 1
+  }
+  return at
 }
 
 // For leads `args` built into `b` before `at` that no stage can hold below the statements built
