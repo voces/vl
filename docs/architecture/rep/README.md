@@ -78,6 +78,10 @@ and read everywhere a value is built, moved or declared.
 - `compiler/ir_verify.vl:irVerify` (rules on closed reps, rep agreement and types against reps),
   run on every unit after its last IR pass; `compiler/ir_build.vl:verifyIce` turns a break into an
   internal error at the unit.
+- `compiler/emit_rep.vl:repRecordHeapCheck`, asked by every `compiler/ir.vl:recHeapOf`: two record
+  types that share a node and are stored on two heaps, outside the function-storage class, fail
+  the compile as an internal error, so the heap facts cannot drift from the canonical identity's
+  equivalence unseen.
 - `scripts/rep-fuzz-check.sh` (a gate row): rep-composition fuzz, with only loud refusals
   baselineable.
 
@@ -106,9 +110,6 @@ function-storage class below, a box rep does not, and several paths turn a value
   its signature) share a node and can sit on two heaps; the row beside the value names the heap
   (`irVarRow`, `irVarHeapOf`), and a hole record is filled per unit
   (`compiler/ir.vl:irRecHeapNote`). Removed with R4's tag decision.
-- The heap facts are a second rendering of the canonical identity's equivalence
-  (`compiler/emit_rep.vl:rtFieldHeapFacts` beside `repIdGo`), kept alike by hand; nothing fails when
-  a canonical arm gains a fact the walk does not mirror.
 - A record with no row of its own that is stored at a declared record's struct row keeps a node of
   its own; its storage row is read beside it (`compiler/emit_rep.vl:askRecordRowTy`, and a map
   value's through `rtMapValTy`), because that row is not final when the node is minted and nothing
