@@ -18,9 +18,9 @@ print("end")
 // prints 7, end
 ```
 
-<a id="s1-2"></a>**S1.2** Statements are separated by a newline or a `;`, or abut on one line where the next
-token cannot continue the statement before it ([lexical.md §L4.1](lexical.md#l4-1)). Any expression may stand as a
-statement, and its value is discarded.
+<a id="s1-2"></a>**S1.2** Statements are separated by a newline or a `;` ([lexical.md §L4.1](lexical.md#l4-1)). Two
+statements or declarations on one line with neither between them are accepted and warned
+(`statement-separator`). Any expression may stand as a statement, and its value is discarded.
 
 ```vl
 const a = 1; const b = 2; print(a + b) // prints 3
@@ -673,7 +673,8 @@ function f(k: K): i32 {
 ```
 
 <a id="s7-4"></a>**S7.4** Over a union of types the patterns are type names, and `null` for a nullable
-scrutinee. In an arm, the scrutinee is narrowed to the arm's type. `T{a, b: c}` reads
+scrutinee. In an arm, the scrutinee is narrowed as `x is T` narrows it, to the members that fit
+the arm's type ([narrowing.md §N2.2](narrowing.md#n2-2)). `T{a, b: c}` reads
 fields into arm-local constants: `a` binds field `a`, and `c` binds field `b`.
 
 ```vl
@@ -756,8 +757,9 @@ function f(n: i32): string {
 > constant. Refusing any other name closes Rust's hazard where renaming a constant silently turns
 > its arm into a catch-all binding.
 
-<a id="s7-7"></a>**S7.7** An arm that earlier arms already cover (a type arm by its type, a literal arm by its value,
-so `0x10` after `16`) warns, and so does an
+<a id="s7-7"></a>**S7.7** An arm that earlier arms already cover (a type arm by the members that fit its type, so a
+record arm after the arm of a record type it is assignable to; a literal arm by its value, so
+`0x10` after `16`) warns, and so does an
 arm after `_`, and so does a `_` after arms that already cover every member: each is dead code,
 not a program the design forbids. The last of these matters most: such a `_` would silently
 absorb a member added to the type later, which the exhaustiveness check would otherwise report.
@@ -773,6 +775,30 @@ function f(n: i32): i32 {
   }
 }
 print(f(16)) // prints 1
+```
+
+```vl
+type A = { x: i32 }
+type B = { x: i32, y: i32 }
+function f(v: A | B): i32 {
+  return match v {
+    A => 1
+    B => v.y // warns: redundant match arm: `B` is already covered
+  }
+}
+print(f({ x: 1, y: 2 })) // prints 1
+```
+
+```vl
+type A = { x: i32 }
+type B = { x: i32, y: i32 }
+function f(v: A | B): i32 {
+  return match v {
+    B => v.y
+    A => v.x
+  }
+}
+print(f({ x: 1, y: 2 })) // prints 2
 ```
 
 ```vl

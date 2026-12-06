@@ -8,7 +8,7 @@ Tests that narrow a type (`is`, `!= null`) are in [narrowing.md](narrowing.md).
 
 <a id="e1-1"></a>**E1.1** Binary operators bind as follows, loosest first. Every level is left-associative.
 
-```
+```text
 ??  ||   <   &&   <   |   <   ^   <   &   <   ==  !=   <   <  <=  >  >=   <   <<  >>  >>>   <   +  -   <   *  /  %
 ```
 
@@ -174,15 +174,31 @@ print(max(a, b)) // prints 9
 
 ## <a id="e3"></a>E3. Comparison
 
-<a id="e3-1"></a>**E3.1** `==` and `!=` compare two values of compatible types and give `boolean`. Lists and
+<a id="e3-1"></a>**E3.1** `==` and `!=` compare two values of overlapping types and give `boolean`. Lists and
 records compare by value, recursively ([types.md §T4.3](types.md#t4-3)), and so do unions of records. Maps
 compare as sets of key-value pairs, whatever their insertion order, and sets as sets of
-members, membership by the key relation ([types.md §T7.3](types.md#t7-3)). `===` is reference identity ([E3.4](#e3-4)). Values of unrelated types cannot
-be compared. Two numbers of different types compare only where [E2.2](#e2-2) lets them meet: `i32`
+members, membership by the key relation ([types.md §T7.3](types.md#t7-3)). `===` is reference identity ([E3.4](#e3-4)). `==` refuses two types that do not
+overlap, judged at their declared types: two types overlap when some value belongs to both, judged
+per member pair and recursively through list elements and record fields, as for a union's members
+below. A number pair overlaps where [E2.2](#e2-2) lets it meet, and two record types overlap only
+when they have the same field names and each field pair overlaps. A compare that only narrowing
+makes impossible is the `dead-test` warning ([diagnostics.md §D3.1](diagnostics.md#d3-1)).
+`null` compares with any type: against a type that cannot hold `null`, read at its flow-narrowed
+type, the compare is the `dead-null-test` warning ([diagnostics.md §D3.1](diagnostics.md#d3-1))
+and answers its constant, and in a generic instance it
+is silent. Admitting types that overlap only at the empty list fixes a meaning: it is one-way. Two numbers of different types compare only where [E2.2](#e2-2) lets them meet: `i32`
 with `i64`, `i32` with `f64`, and `f32` with `f64` compare by value at the wider type.
 `i32` with `f32` and `i64` with `f64` are refused, for `==` and `!=` as for `<` and the
 other orderings. Over a numeric union, `==` compares per member pair at that pair's types, and a
-pair that cannot meet refuses the operator, naming it ([§E3.3](#e3-3)).
+pair that cannot meet refuses the operator, naming it ([§E3.3](#e3-3)). Over any union, `==`
+compares per member pair: two values are equal when they are one value that fits both the left's
+member and the right's member. A number pair meets as [E2.2](#e2-2) says, and a number pair that
+cannot meet refuses the operator. List and record members are judged by their element and field
+pairs, recursively. In any compare, a number pair that cannot meet, at any depth, refuses the
+operator. Where a
+pair can share no value, only values without that component remain: the empty list, and no
+record. So two lists whose elements can share no value are equal only when both are empty.
+Comparing a union's values by value rather than by member fixes a meaning: it is one-way.
 
 ```vl
 print([1, 2] == [1, 2]) // prints true
@@ -195,20 +211,78 @@ print(a == b) // prints true
 print(1 == "1") // refused: cannot compare i32 with string
 ```
 
+A null test of a type that cannot hold `null` warns:
+
+```vl
+function f(x: i32) {
+  print(x == null) // warns: `x == null` is always false here (x is i32)
+}
+f(3)
+```
+
+An `i32[]` and a `string[]` overlap at the empty list, so they compare:
+
+```vl
+// diverges: D18650
+const a: i32[] = []
+const b: string[] = []
+print(a == b) // prints true
+```
+
 ```vl
 const a: i64 = 3
 const b: f64 = 3.0
 print(a == b) // refused: cannot compare i64 with f64
 ```
 
+```vl
+function u(k: i32): i32[] | string[] | string {
+  if k == 0 { const e: i32[] = []; return e }
+  if k == 1 { const e: string[] = []; return e }
+  return "s"
+}
+print(u(0) == u(1)) // prints true
+const x: i32[] | string[] | string = [1]
+const y: i32[] | string[] | string = ["1"]
+print(x == y)       // prints false
+print(u(0) == u(2)) // prints false
+```
+
+Both lists in the first compare are empty, an `i32` never equals a string, and a list never
+equals a string.
+
+```vl
+// diverges: D18645
+function w(k: i32): i32[] | f32[] {
+  if k == 0 { return [1] }
+  const f: f32 = 1.0
+  return [f]
+}
+print(w(0) == w(1)) // refused: operator '==' over i32[] | f32[]
+```
+
 Comparing maps and sets regardless of order fixes a meaning: it is one-way.
 
 > Why: `==` compares by value, and a map is a set of key-value pairs and a set a set of members, so
 > insertion order does not matter. Wrapping a number in a union never changes whether or how it
-> compares: only a pair that meets without loss compares, by value at the wider type.
+> compares: only a pair that meets without loss compares, by value at the wider type. A union is a
+> set of values ([T3.1](types.md#t3-1)), so `==` asks whether two values are one value, not which
+> member carried them; the empty list is a value of every list type, as `is` treats it. Rust, OCaml
+> and Swift compare a variant's tag first; VL follows the set-theoretic reading Elixir takes. A
+> compare of types that share no value is always false, so it is refused, as TypeScript's TS2367
+> is; VL judges overlap by value, so `i32[]` and `string[]` compare, equal only when both are
+> empty, where TypeScript refuses them, and the plain and union spellings agree. A null test whose
+> answer is already known is dead code, warned and never refused, as a dead `??` default is.
 
 > Status: `==` on two maps or two sets is refused today (D18495); for a set the message calls it
 > a map.
+>
+> Status: a union compare whose list members' elements pair `i32` with `f32` or `i64` with `f64`
+> passes `vl check` (D18645); `u8[]` beside `i32[]` members compare unequal (D18646); record
+> member pairs compare by member, not by value (D18647); a pair of lists-of-lists members is a
+> loud emit reject (D18649). The checker refuses compares of types that overlap only at some
+> members or values: `i32 | string` with `string | boolean`, `i32[]` with `string[]`, records
+> whose fields overlap only at the empty list, `i32 | null` with `string | null` (D18650).
 
 <a id="e3-2"></a>**E3.2** A float compare follows IEEE 754. NaN is not equal to itself, and `-0.0 == 0.0`.
 
@@ -382,9 +456,6 @@ print(1 << 64) // refused: shift count 64 is out of range for an i64 operand (0 
 > until its use gives one, so the check runs after the tree takes its destination's width, and
 > with no destination a count of 32 to 63 can mean only a 64-bit shift: Go's exact constants,
 > bounded at 64 bits.
-
-> Status: a literal tree at an `i32` destination is folded exactly and only its value is
-> checked, so `const a: i32 = 0 << 40` is accepted (D18616).
 
 ## <a id="e7"></a>E7. Assignment
 
@@ -1317,7 +1388,6 @@ import { qb } from "./b"
 
 print(pa() + pa()) // prints 1
 print(qb() + qb()) // prints 2
-// diverges: D18615
 ```
 
 ```vl
@@ -1325,7 +1395,6 @@ type P = { x: i32 }
 type Q = { x: i32 }
 function "+"(self: P, o: P): i32 { return 1 }
 function "+"(self: Q, o: Q): i32 { return 2 } // refused: redeclared
-// diverges: D18615
 ```
 
 ```vl
@@ -1344,11 +1413,12 @@ print(1 + 2)
 > order. A declared operator is a direct call, not an indirect call through a function stored in
 > each value.
 
-> Status: a declared operator is visible to the whole program whether or not it is exported or
-> in scope, and two declarations for one record shape are chosen by declaration order, so the
-> D18615 examples above print 1 and run (D18615). An un-annotated `self` is accepted and its
-> receiver inferred from the calls (D18611). The refusals name dispatch ("can never dispatch")
-> rather than the contract.
+> Status: an un-annotated `self` is accepted and its receiver inferred from the calls (D18611).
+> A generic or un-annotated function's operator is chosen once for all the instances whose layouts
+> fold together, so two `new` types of one layout passed to one such function both run the first
+> one's (D18653).
+> The refusals name dispatch ("can never dispatch", "is not defined for") rather than the
+> contract.
 
 Open question: whether a `new` type over a number keeps its base's arithmetic
 ([OPEN-QUESTIONS.md Q17](OPEN-QUESTIONS.md#q17)). Today it does, within the brand, and an operator

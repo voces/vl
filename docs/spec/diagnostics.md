@@ -93,6 +93,7 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `unused-function` | warning | a function never called and not exported |
 | `unused-import` | warning | an imported name never used |
 | `duplicate-import` | warning | a name imported twice from one module |
+| `statement-separator` | warning | a statement or declaration that starts on the line the previous one ends on, with no `;` between them ([lexical.md §L4.1](lexical.md#l4-1)) |
 | `unreachable-code` | warning | a statement after `return`, `break` or a diverging branch |
 | `dead-test` | warning | an `is` test, `==` or `match` arm that flow alone makes impossible: an earlier test's or a write's narrowing, or an arm already covered |
 | `constant-condition` | warning | an `if` or `while` whose condition is a literal boolean that makes a branch dead |
@@ -105,6 +106,7 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `shadowed-function` | warning | a binding hiding a function the same function calls above it |
 | `byte-as-code-point` | warning | a string's byte `s[i]` passed where a code point is expected |
 | `dead-coalesce-default` | warning | `x ?? d` where `x` can never be null |
+| `dead-null-test` | warning | `x == null` or `x != null` where `x`'s type, declared or narrowed, cannot hold `null`; the compare answers its constant |
 | `prefer-const` | info | a `let` never reassigned |
 | `prefer-interpolation` | info | a string built with `+` from three or more pieces that are string literals |
 | `map-has-guard-reread` | info | a `has` test guarding a read of the same key, `m[k]` or `m[k] as!` |

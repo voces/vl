@@ -27,6 +27,11 @@ A change to a rule here is reviewed against the languages in
 [REFERENCE-LANGUAGES.md](REFERENCE-LANGUAGES.md) by the `spec-reviewer` agent
 (`.claude/agents/spec-reviewer.md`).
 
+## Design principles
+
+* **One spelling.** The language spells each thing one way. A second spelling is chosen, and
+  its rule says so, like `Map<K, V>` beside `{[K]: V}` ([types.md §T7.1](types.md#t7-1)).
+
 ## Conventions
 
 **Normative words.** *Must*, *is*, and *is refused* state the rule. A program that breaks a
@@ -90,5 +95,8 @@ reference left unlinked.
 3. The compiler's observed behaviour.
 
 Behaviour that contradicts a rule is a defect, and is filed as an inventory row.
+A defect whose right behaviour a plain reading of an existing rule already decides cites that rule
+and adds no text to it; a rule is written for the class, not grown a clause or example per defect.
+Why (owner, 2026-12-06): a rule that collects every case found stops being readable as the rule.
 Behaviour that no rule or document covers is described as it is, and is marked as an
 open question if it matters.

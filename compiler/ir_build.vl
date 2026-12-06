@@ -305,6 +305,7 @@ import {
   irGlobalStoreTyOf,
   irNodeNew,
   irOpRow,
+  irOutVarOf,
   irPushRecvNote,
   irRecHeapNote,
   irRecHeapNoteOne,
@@ -3143,14 +3144,19 @@ function objLitAt(
     // A variant's omitted field is the `null` its check minted, built as written (`emitVariantStruct`).
     const given = objFieldVal(ix, name)
     const valIx = if given < 0 && omitRow >= 0 && arm == "variant" { omittedFieldNullNode(ix, name) } else { given }
-    // A struct field whose place `placeRepAt` decides takes its value at that rep alone; a field
-    // whose value can hold a function the FNREP decision does not serve yet keeps legacy's arm.
-    const dstP = if arm == "struct" { placeRepAt(
-      { plKind: "field", plRow: rep, plField: k, plNode: -1, plPath: [] },
+    // A field whose place `placeRepAt` decides takes its value at that rep alone; a field whose value
+    // can hold a function the FNREP decision does not serve yet keeps legacy's arm.
+    const pk: PlaceKind = if arm == "struct" { "field" } else { "variantField" }
+    const dstP = placeRepAt(
+      { plKind: pk, plRow: rep, plField: k, plNode: -1, plPath: [] },
       ibFnIx,
-    ) } else { PLACE_REP_UNDECIDED }
+    )
     if dstP == PLACE_REP_NONE { return irBMiss("object field kid") }
-    if valIx < 0 && omitRow >= 0 && arm == "struct" {
+    if (
+      given < 0
+      && omitRow >= 0
+      && (arm == "struct" || dstP != PLACE_REP_UNDECIDED)
+    ) {
       // An omitted field whose place `placeRepAt` decides holds that rep's null; one whose value can hold
       // a function the FNREP decision does not serve yet takes legacy's typed null by row.
       const oown = if dstP == PLACE_REP_UNDECIDED { -1 } else { placeNullOwn(dstP) }
@@ -3178,7 +3184,7 @@ function objLitAt(
     }
     const decided = dstP != PLACE_REP_UNDECIDED
     const dk = if decided { dstP } else { ks[k] }
-    const why = if decided { fieldAtPlaceWhy(row, fi, valIx, dk) } else { fieldPlainWhy(arm, row, fi, valIx, dk) }
+    const why = if decided { fieldAtPlaceWhy(arm, row, fi, valIx, dk) } else { fieldPlainWhy(arm, row, fi, valIx, dk) }
     // A fresh `Map()` at another rep than its row's is legacy's own refusal, raised here alike.
     if why == "object field mapClash" && emitSoftFail {
       emitFailAt(
@@ -3188,15 +3194,14 @@ function objLitAt(
     }
     if why != "" { return irBMiss(why) }
     const mark = b.length
-    starts.push(mark)
     const own = if decided { -1 } else { fieldExplicitNullOwn(arm, row, fi, valIx) }
     // A decided `null`-unit field holds its one value after the value is read for its effects.
     const nulSlot = decided && repPrim(dk) == "null"
     const typed = !decided
       && own < 0
       && fieldExplicitNullTyped(arm, row, fi, valIx)
-    // A variant's omitted sentinel field is its field's own null, as legacy's `emitVariantStruct`
-    // writes the minted `null` at the field.
+    // An undecided variant's omitted sentinel field is its own null, as legacy's `emitVariantStruct`
+    // writes the minted `null`; a decided omitted field took its rep's null above.
     const omitOwn = if given < 0 && own < 0 && arm == "variant" { nullOwnOfRep(dk) } else { -1 }
     const omitNul = omitOwn >= 0 && nullOwnRepFits(omitOwn, dk)
     // A function name typed at a tagged set's id, into a field the row stores as a closure, is the
@@ -3588,13 +3593,22 @@ function fieldPlainWhy(
   return ""
 }
 
-// Why value `valIx` cannot go into struct field `fi` of row `row` at the rep `dst` its place decides
-// (`placeRepAt`), or "": the value is delivered at `dst`, and a miss there declines as at any site.
-function fieldAtPlaceWhy(row: i32, fi: i32, valIx: i32, dst: i32): string {
-  if placeBoxFromBox(valIx, dst, fieldSiteTy("struct", row, fi)) {
+// Why value `valIx` cannot go into field `fi` of struct or variant row `row` (`arm`) at the rep `dst` its
+// place decides (`placeRepAt`), or "": the value is delivered at `dst`, and a miss there declines as at any site.
+function fieldAtPlaceWhy(
+  arm: ObjLitArm,
+  row: i32,
+  fi: i32,
+  valIx: i32,
+  dst: i32,
+): string {
+  if placeBoxFromBox(valIx, dst, fieldSiteTy(arm, row, fi)) {
     return "object field box from a box"
   }
-  if nulNicheRecoverOwed(sFieldStoreKind(row, fi), valIx, ibFnIx) {
+  if (
+    arm == "struct"
+    && nulNicheRecoverOwed(sFieldStoreKind(row, fi), valIx, ibFnIx)
+  ) {
     return "object field recovery"
   }
   return ""
@@ -10050,10 +10064,10 @@ function opndsAreTemps(os: Opnd[]): boolean {
   return true
 }
 
-// For an argument built into `b` from `at` on that holds a valued `if`: makes each earlier
-// argument in `args` that is a variable or immediate a staged temp at its own start (`starts`),
-// so the lowering writes them all below the `if` in order. False, with the temp's miss, when one
-// cannot be built; a lead with no stage at all is the compiler's fault (`leadBelowFault`).
+// For an argument built into `b` from `at` on that holds a valued `if`: makes each earlier variable
+// or immediate in `args` a staged temp after its definition in its own span (`leadDefinedAt`), so
+// the lowering writes them all below the `if` in order. False, with the temp's miss, when one cannot
+// be built; a lead with no stage at all is the compiler's fault (`leadBelowFault`).
 export function irBStageLeads(
   b: i32[],
   at: i32,
@@ -10090,7 +10104,16 @@ export function irBStageLeads(
       const t = irBLetTempTy(one, { sgV: a }, argIxs[j], irBOpRep(a), ty)
       if ibMiss != "" { return false }
       if one.length != 1 { return leadBelowFault("staged lead temp") }
-      insertAt(b, starts[j], one[0])
+      insertAt(
+        b,
+        leadDefinedAt(
+          b,
+          a,
+          starts[j],
+          if j + 1 < starts.length { starts[j + 1] } else { at },
+        ),
+        one[0],
+      )
       let k = j + 1
       while k < starts.length {
         starts[k] = starts[k] + 1
@@ -10101,6 +10124,21 @@ export function irBStageLeads(
     j = j + 1
   }
   return true
+}
+
+// The position in `b` just after the last node from `from` up to `to` that writes lead `a` (an
+// assignment, or a valued statement's out, `irOutVarOf`), else `from`: a lead is staged after it.
+function leadDefinedAt(b: i32[], a: Opnd, from: i32, to: i32): i32 {
+  if !(a is OVar) { return from }
+  let at = from
+  let i = from
+  while i < to && i < b.length {
+    const n = ib.irNodes[b[i]]
+    const w = n is SAssign && n.asDst == a.ov || irOutVarOf(n) == a.ov
+    if w { at = i + 1 }
+    i = i + 1
+  }
+  return at
 }
 
 // For leads `args` built into `b` before `at` that no stage can hold below the statements built
@@ -11980,15 +12018,22 @@ function pushRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   const stage = stagedBelowFrom(b, xAt) && !listStageFrom(b, xAt)
   const cbx = stage && !valuedIfFrom(b, xAt)
   // A receiver the lowering holds in a local (`listOpRecvHeld`, a narrowed one included) is read
-  // there after the value, so it is never staged, unless the value assigns that local.
-  const atUse = (held || listOpRecvHeldPlan(pp.ppRecv, ibFnIx, ".push") >= 0)
-    && !pushValueAssignsRecv(b, v, xAt)
+  // there after the value, so it is never staged; one whose value assigns that local is held.
+  const inLocal = held || listOpRecvHeldPlan(pp.ppRecv, ibFnIx, ".push") >= 0
+  const atUse = inLocal && !pushValueAssignsRecv(b, v, xAt)
   const held1: boolean[] = [false]
-  const recv: PushRecv = if atUse || !stage { v } else { pushStage(b, v, ix, at, xAt, clear, cbx, m.memObj, held1) }
+  // A receiver the lowering holds in its variable's local, whose value assigns that variable, is
+  // read first into a local of its own (E10.1), which the lowering appends through.
+  const kept = (held || listOpRecvHeldPlan(pp.ppRecv, ibFnIx, ".push") >= 0)
+    && !atUse
+  const recv: PushRecv = if kept { heldAtRepBefore(b, v, xAt, m.memObj) } else if atUse || !stage { v } else { pushStage(b, v, ix, at, xAt, clear, cbx, m.memObj, held1) }
   if ibMiss != "" { return missRhsKept() }
   // An unstaged receiver is written at its use, above any valued `if` the value builds; a receiver
   // holding its own branch, or staged as a temp, is written whole before the value.
-  const atRest = recv is PStaged || held1[0] || pushRecvHeldAtRest(pp.ppRecv)
+  const atRest = kept
+    || recv is PStaged
+    || held1[0]
+    || pushRecvHeldAtRest(pp.ppRecv)
   const readLate = !atRest && pushRecvReadAtUse(b, v, xAt)
   if (
     !atRest
@@ -12003,6 +12048,7 @@ function pushRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
     lpX: x,
     lpAt: ix,
     lpRecvLast: readLate && opndsAreTemps([v]),
+    lpRecvHeld: kept,
   }
   return r
 }
@@ -12095,7 +12141,13 @@ function pushLateRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   const x = if irBOpRep(x0) != er { irConvertStored(b, x0, er, repTyOf(er), c.callArgs[0]) } else { x0 }
   if ibMiss != "" { return missRhs(ibMiss) }
   if irBOpRep(x) != er { return missRhs("push operand coercion") }
-  const r: Rhs = { lpV: v, lpX: x, lpAt: ix, lpRecvLast: false }
+  const r: Rhs = {
+    lpV: v,
+    lpX: x,
+    lpAt: ix,
+    lpRecvLast: false,
+    lpRecvHeld: true,
+  }
   return r
 }
 
@@ -16313,6 +16365,18 @@ function coalValueAt(b: i32[], x: i32, rep: i32, ty: i32): Opnd {
   if ibMiss != "" { return d }
   if irBOpRep(d) != rep { return irBMiss("coalesce default rep") }
   return d
+}
+
+// `heldAtRep` with its assignment placed at position `at` of body `b`, ahead of the nodes after it.
+function heldAtRepBefore(b: i32[], l: Opnd, at: i32, ix: i32): Opnd {
+  const one: i32[] = []
+  const o = heldAtRep(one, l, ix)
+  let k = 0
+  for n in one {
+    insertAt(b, at + k, n)
+    k = k + 1
+  }
+  return o
 }
 
 // `heldInLocal`, the local typed at its rep's own type: a call's or a read's type may name a row

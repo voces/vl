@@ -35,7 +35,7 @@ Re-run `scripts/refresh-compiler.sh` after every `compiler/*.vl` edit.
 
 - You own the classes, files or PRs your brief names, and nothing else. If you need to touch a
   file another lane owns, send the coordinator a message first, then proceed.
-- Hold at most three open PRs. Batch a whole class family per PR (Q16), with one mechanism per
+- Hold at most three open PRs. Batch a whole class family per PR, with one mechanism per
   commit.
 - Take inventory ids only from your reserved range (`docs/internals/inventory/reserved/`). Ask the
   coordinator for one if you have none.
@@ -80,10 +80,10 @@ scripts/ready-check.sh [--sweep <program>...]
 ```
 
 It refuses a dirty tree and runs `scripts/gate.sh --fast`, read by its exit code. With `--sweep`,
-it also checks the Q58 armed position sweep. It notes whether `changelog.d/<branch>.md` exists
+it also checks the armed position sweep. It notes whether `changelog.d/<branch>.md` exists
 (optional), and it ends with a block to paste into the READY. ready-check does not cover these:
 
-1. If you add or widen a claim: commit the Q58 armed position sweep under `tests/cases/` and pass
+1. If you add or widen a claim: commit the armed position sweep under `tests/cases/` and pass
    its programs to `--sweep`.
 2. For a holdout PR: the holdout lines it deletes, each one's program now running.
 3. A PR that touches `std/*.vl` exports: the `std-api-reviewer` agent's verdict (ready-check names

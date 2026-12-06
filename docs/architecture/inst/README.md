@@ -73,11 +73,7 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
 - Legacy: which instance a column read answers depends on a frame its caller set in global state
   (`compiler/check_node_tys.vl:nodeTyInstEnter`); removed by INST I1.
 - The instance key carries storage and delivered-rep entries beside the solved types, so storage
-  can split or merge instances. A union-member copy is keyed by a `$rep.<i>` entry at its member
-  (`compiler/emit_elab.vl:elabStorageEntries`, from `compiler/check_union_inst.vl:unionInstNote`'s
-  per-argument note); its re-check decides tests of that parameter as it does a type variable's.
-- Legacy: `compiler/check_union_inst.vl:unionPinReadTy` types the reads of a union-member copy
-  that has no key (one under a keyless walk); removed when those walks are keyed.
+  can split or merge instances.
 - An unwritten empty list has no "none yet" element type, so a key cannot tell a defaulted type
   parameter from one bound by such a list, and `is K[]` on it is decided per instance.
 - The invariant (instance type equals substituted template type) is not checked mechanically; the

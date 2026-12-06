@@ -67,6 +67,12 @@ trap '[ "$GATE_PASSED" = 1 ] && [ "${GATE_KEEP_LOGS:-0}" != 1 ] && rm -rf "$LOGS
 # (`seed size`, ported from Python); the paths are the ones every suite derives.
 VL="${VL:-$PWD/scripts/vl-host/target/release/vl}"
 SEED="${SEED:-$PWD/build/vl-compiler.wasm}"
+# A stale host fails rows on a missing import, which would read as the change's fault.
+. scripts/lib/host-stamp.sh
+if stamps=$(host_stamp_mismatch "$VL" "$PWD"); then
+  echo "gate.sh: stale host: $VL was built from host sources ${stamps% *}, this tree's are ${stamps#* }; run scripts/fetch-host.sh" >&2
+  exit 1
+fi
 # The suites' binaryen: the native release at package.json's version, which writes the same
 # bytes as npm's JS build at a fraction of the CPU (npm's was ~60% of ci-native's, 2026-10-17).
 # Where it cannot be fetched the suites fall back to npm's, slower and still correct.
@@ -228,7 +234,7 @@ cpusec() { local tot=0 p m x
 # grade a CPU RATIO, and measured concurrently with itself that grades the box (its compile
 # pairs grade guest fuel, which load cannot move). The other two are pure
 # file scans — no seed, no SELFHOST_NATIVE_ALIGN — so they run identically wherever they land.
-OWN_ROW=$'tests/vl_scaling_shape_test.ts\ntests/vl_inventory_refs_test.ts\ntests/vl_no_conflict_markers_test.ts'
+OWN_ROW=$'tests/vl_scaling_shape_test.ts\ntests/vl_no_conflict_markers_test.ts'
 # Filtered in bash, not with `--ignore`: `--ignore` next to an explicit multi-glob file
 # LIST is order-sensitive (measured: the same flag, same files, excluded the file with one
 # argument order and not another).
@@ -418,12 +424,6 @@ fi
 # seen to fire on specimens before the rows are graded by them. The grader is the VL port;
 # tests/vl-instruments/check_filed_witnesses.test.vl pins its report.
 run "filed witnesses"          bash -c "\"$VL\" run scripts/check-filed-witnesses.vl --compiler \"$SEED\" -- --self-test >/dev/null && \"$VL\" run scripts/check-filed-witnesses.vl --compiler \"$SEED\" -- --strict --gate docs/internals/inventory docs/internals/inventory-2"
-# THE OTHER HALF: a row that stopped EXISTING. #2405 resolved a conflict in the inventory's
-# tail and deleted a ROW, with its citations left standing, and every gate was green —
-# the instruments above all read the rows that are there. ~0.2s, and it also runs inside
-# `deno task test` and the ci-native `vl_*_test.ts` glob; its own row here so the table
-# names it rather than burying it in a suite of hundreds.
-run "inventory refs"           deno test --preload tests/support/signal_guard.ts -A --no-check tests/vl_inventory_refs_test.ts
 # THE PROBES' BEHAVIOURAL HALF. `tests/vl-scripts/live_sites.test.vl` checks the list's STRUCTURE
 # and says the compiling half is `capability-probes.vl --live-sites`, which no gate ran: on 2026-09-24 four
 # of its rows had moved (one a compiler trap, one invalid wasm) and nothing was red (D2301).
