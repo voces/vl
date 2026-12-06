@@ -77,6 +77,7 @@ import {
   TS_NULL,
   TS_OBJ,
   TS_PAREN,
+  TS_TYPEOF,
   TS_UNION,
   setAnnTs,
   setBodyTyDecl,
@@ -92,6 +93,8 @@ import {
   tsNoteParamNames,
   tsPop,
   tsSetText,
+  tsTop,
+  tsTypeofAnySet,
   tsWrap,
 } from "./ast"
 import {
@@ -1072,8 +1075,8 @@ function parseFnTypeParam(names: string[], nameToks: i32[]) {
 }
 
 // The comma-joined parameter names a `TS_FUNC` node keeps as its `tsText`, or "" for an unnamed
-// list. Names are all or none, and only a function type takes them; either violation
-// is diagnosed here, at the `)` just consumed, and yields "".
+// list, an unnamed slot as "". Only a function type takes names; a name elsewhere is diagnosed
+// here, at the `)` just consumed, and yields "".
 function fnTypeParamNamesText(
   names: string[],
   nameToks: i32[],
@@ -1093,15 +1096,6 @@ function fnTypeParamNamesText(
     P.diags.push(
       {
         msg: "a parameter name is written only in a function type `(name: T) => R`",
-        at: P.pos - 1,
-      },
-    )
-    return ""
-  }
-  if named < names.length {
-    P.diags.push(
-      {
-        msg: "name every parameter of a function type, or none of them",
         at: P.pos - 1,
       },
     )
@@ -1424,6 +1418,8 @@ function parseTypeAtom() {
     advance() // `null` is a valid union member type
     name = "null"
     tsMk(TS_NULL, "null", tm)
+  } else if peekKind() == "IDENT" && atTypeofAtom() {
+    name = parseTypeofAtom(inAs, tm)
   } else if peekKind() == "IDENT" {
     name = parseNamedTypeAtom(inAs, tm)
   } else {
@@ -1443,7 +1439,12 @@ function parseTypeAtom() {
     lastArr = tsWrap(TS_ARR, "")
     going = atTypeCont("LBRACK")
   }
-  if ro {
+  if ro && lastArr < 0 && tsTop() >= 0 && tsKind[tsTop()] == TS_TYPEOF {
+    // `readonly typeof xs`: the marker binds the atom, and the checker asks that the type it
+    // names is a list (spec T11.5).
+    name = "readonly " + name
+    tsSetText(tsTop(), name)
+  } else if ro {
     if lastArr < 0 {
       P.diags.push(
         { msg: "`readonly` describes a list — write `readonly T[]`", at: roAt },
@@ -1453,6 +1454,48 @@ function parseTypeAtom() {
       name = "readonly " + name
     }
   }
+  return name
+}
+
+// The refusal of a `typeof` operand that is no name path (spec T11.1).
+const TYPEOF_OPERAND_MSG = "`typeof` takes a name or a field path (`typeof cfg.theme`), with no type arguments, call, index or `?.`"
+
+// Whether the next tokens open a `typeof` atom: the contextual word `typeof` before a name, so
+// a declared type named `typeof` still resolves (spec L3.3).
+function atTypeofAtom(): boolean {
+  if peekTok().text != "typeof" { return false }
+  const k = peek2Kind()
+  return k == "IDENT" || k == "LPAREN"
+}
+
+// `typeof x` or `typeof x.f.g`: the operand is minted as the expression it spells (an `Ident`,
+// with a `Member` per field step) for the binder to resolve where it stands; the atom's name is
+// `typeof#N`, `N` the operand's node. Returns the name; `tm` is the atom's spelling mark.
+function parseTypeofAtom(inAs: boolean, tm: i32): string {
+  advance() // "typeof"
+  const p0 = peekTok().start
+  if peekKind() != "IDENT" {
+    P.diags.push({ msg: TYPEOF_OPERAND_MSG, at: P.pos })
+    tsMk(TS_ERR, "", tm)
+    return ""
+  }
+  let op = mkIdent(btValueName(advance().text), p0)
+  let more = peekKind() == "DOT" && peek2Kind() == "IDENT"
+  while more {
+    advance() // "."
+    op = mkMember(op, advance().text, p0)
+    more = peekKind() == "DOT" && peek2Kind() == "IDENT"
+  }
+  // An operand ends at its name path; anything that would extend it is the refusal of T11.1.
+  const nk = peekKind()
+  if (nk == "LT" && !inAs) || nk == "QUESTION_DOT" || nk == "LPAREN" {
+    P.diags.push({ msg: TYPEOF_OPERAND_MSG, at: P.pos })
+  } else if nk == "LBRACK" && peek2Kind() != "RBRACK" {
+    P.diags.push({ msg: TYPEOF_OPERAND_MSG, at: P.pos })
+  }
+  tsTypeofAnySet()
+  const name = "typeof#" + i32ToStr(op)
+  tsMk(TS_TYPEOF, name, tm)
   return name
 }
 
@@ -2079,25 +2122,19 @@ function parsePostfix() {
       // Hence the look-before-consume, and hence NEWLINE only — a `;` ends the statement.
       const j = chainDotAfterNewlines()
       if j < 0 { going = false } else { P.pos = j }
-    } else if k == "BANG" && endsPostfixBang(kindAt(P.pos + 1)) {
-      // A TS-style non-null assertion `s!`. Report it on the `!` and drop the token, so
-      // the chain goes on (`s!.n` recovers as `s.n`) instead of a prefix `!` reading on.
-      P.diags.push(
-        {
-          msg: "VL has no postfix `!` (non-null assertion); narrow with `if x != null { … }` (or `if xs.length > 0 { … }` before a `pop()`), or give a default with `??`",
-          at: P.pos,
-        },
-      )
-      advance()
     } else if k == "BANG" && postfixBangBeforeIs(P.pos) {
-      // `x! is O`: an assertion before `is`, which `!is` would read as negating the test.
+      // `x! is O`: an assertion the test already answers, which `!is` would read as negating it.
       P.diags.push(
         {
-          msg: "VL has no postfix `!` (non-null assertion), and `x! is O` is not `x !is O`; write `x is O` to test the type, or `x !is O` to negate the test",
+          msg: "`x! is O` is not `x !is O`, and `x is O` is already false on `null`; write `x is O` to test the type, or `x !is O` to negate the test",
           at: P.pos,
         },
       )
       advance()
+    } else if k == "BANG" && kindAt(P.pos + 1) != "IS" {
+      // `x!`, the checked non-null assertion (expressions.md E8.8). A `!` before `is` is `!is`.
+      advance()
+      node = mkUnary("p!", node, p0)
     } else {
       going = false
     }
@@ -2158,27 +2195,6 @@ function postfixBangBeforeIs(i: i32): boolean {
   return prev.start + prev.text.length == bang.start
     && bang.start + 1 < P.toks[i + 1].start
 }
-
-// Whether a `!` directly after an operand, followed by a token of kind `k`, is a postfix
-// `!`: true only for a `k` that can neither begin an operand nor be `is`, so a prefix `!`
-// statement and `x !is T` never read here.
-function endsPostfixBang(k: TokKind): boolean {
-  let i = 0
-  while i < POSTFIX_BANG_ENDS.length {
-    if POSTFIX_BANG_ENDS[i] == k { return true }
-    i = i + 1
-  }
-  return false
-}
-
-// The tokens after which a `!` is postfix: none can begin an operand, and none is `is`.
-const POSTFIX_BANG_ENDS: TokKind[] = [
-  "NEWLINE", "RPAREN", "COMMA", "DOT", "SEMI", "EOF", "RBRACE", "RBRACK",
-  "QUESTION_DOT", "QUESTION_QUESTION", "EQUAL", "PLUS", "STAR", "SLASH",
-  "PERCENT", "CARET", "PIPE", "AMPERSAND", "GT", "LT", "GE", "LE", "EQ", "NE",
-  "AND", "OR", "SHL", "SHR", "USHR", "PLUSEQ", "MINUSEQ", "STAREQ", "SLASHEQ",
-  "PERCENTEQ", "AMPEQ", "PIPEEQ", "CARETEQ", "SHLEQ", "SHREQ", "USHREQ",
-]
 
 // A unary operand: prefix operators over a postfix operand, then the `as` cast chain, then an
 // optional type guard. Every prefix operator binds tighter than `as` (Rust's order), so `-x as

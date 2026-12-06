@@ -17,18 +17,19 @@ The language and CLI as a user mental model.
 - [`guide/methods.md`](guide/methods.md) — `v.f(…)`: which functions a method call finds, and when it needs an import (a built-in receiver always does; a named type's own module does not).
 - [`guide/unions.md`](guide/unions.md) — union types and variant discrimination.
 - [`guide/getters.md`](guide/getters.md) — `get x(self: T): R`: read-only properties of a nominal type, where they are found, and the body contract that keeps a read as cheap as a field.
-- [`guide/collections-design.md`](guide/collections-design.md) — `T[]` / `Map` / `Set` syntax and semantics; §"What you write TODAY" is the shipped spelling table (a map TYPE is `{[K]: V}`, `Map()` is the constructor).
-- [`guide/strings-design.md`](guide/strings-design.md) — string representation and API.
+- [`guide/collections.md`](guide/collections.md) — lists, maps and sets: building, reading and walking them, read-only views, spread and rest parameters.
 - [`guide/extern.md`](guide/extern.md) — `extern function`: calling a host-provided function, the types that cross, and why the return type (`: void` included) is required.
 - [`guide/bytes.md`](guide/bytes.md) — reading integers out of a `u8[]` (`std:bytes`): the eight widths and byte orders, why there is no `u32le`, floats by bitcast, and what an out-of-range offset does.
 - [`guide/writing-bytes.md`](guide/writing-bytes.md) — writing binary files (PNG, glTF) from a VL tool: building a `u8[]`, `std:fs`'s `writeFile`, and handing a `Buf` to a JS host.
-- [`guide/lambda-param-skip-design.md`](guide/lambda-param-skip-design.md) — lambda param-skip ergonomics.
-- [`guide/language-todo.md`](guide/language-todo.md) — language feature backlog.
 
 ## Low-level — developing VL (`internals/`)
 
 Compiler internals, self-hosting, contributor and agent process.
 
+- [`internals/collections-design.md`](internals/collections-design.md) — the design record behind `T[]`, `Map` and `Set`.
+- [`internals/strings-design.md`](internals/strings-design.md) — string representation and API design.
+- [`internals/lambda-param-skip-design.md`](internals/lambda-param-skip-design.md) — lambda param-skip options (not ruled).
+- [`internals/return-rule-migration.md`](internals/return-rule-migration.md) — migrating an outside repository to the hybrid return rule.
 - [`internals/cli-design.md`](internals/cli-design.md) — the `vl` command-queue pump.
 - [`internals/genesis-design.md`](internals/genesis-design.md) — seed bootstrap and lineage.
 - [`internals/codegen-architecture.md`](internals/codegen-architecture.md) — wasm emitter architecture.

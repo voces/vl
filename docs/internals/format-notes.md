@@ -376,7 +376,7 @@ type. The parameter TYPE syntax is recovered as written, like every other type i
 ## object method shorthand is CANONICALISED, and its coverage lives in the fmt test
 
 `{ f() { … } }` is a legal spelling — `parser.vl` desugars it to the function-valued field
-`{ f: () => { … } }`, and `docs/constraints-design.md` builds the `{ f(): string }` type-side
+`{ f: () => { … } }`, and `docs/internals/constraints-design.md` builds the `{ f(): string }` type-side
 bound on it — and the printer re-spells it as that field, at every position (const initialiser,
 argument, return, nested literal, array element, assignment). Measured rather than assumed:
 the two spellings print the same output and emit **byte-identical wasm**, so this is a

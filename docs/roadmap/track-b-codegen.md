@@ -63,7 +63,7 @@ non-search work dominate. Read it as a data point on generated-code performance.
   - a recursive nested-collection map value `{[string]: Tree[]}` hits an emit error;
   - an un-annotated `Map()` needs clean diagnostics.
 - **B6b.** Representation inference (with A9), std over primitives, and the naming and forcing
-  surface, which the owner decides. `docs/guide/collections-design.md` owns the design.
+  surface, which the owner decides. `docs/internals/collections-design.md` owns the design.
 - **B6c, unchecked map read.** The lowering exists. Two parts remain:
   - measure whether any population needs the hatch;
   - the map and closure niche cells of `as!`, which are a loud emit reject.
