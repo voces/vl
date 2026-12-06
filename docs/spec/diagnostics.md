@@ -80,6 +80,25 @@ rule of the language: either the program is legal and must build, or it is illeg
 > Status: the compiler has known build-time refusals of check-clean programs, each filed
 > as an inventory row. `vl check --codegen` also runs the build and reports these.
 
+<a id="d2-5"></a>**D2.5** `vl build`, `vl run` and `vl test` report a refused program's errors in `vl check`'s
+form: each error as `vl check` prints it, naming its severity, file, line and column, in `vl check`'s
+order, then `Found N errors.` with the stage that failed, `(parse error)`, `(type error)`, or
+`(emit error)` for a refusal after `vl check` accepted the program ([D2.4](#d2-4)). They report no
+findings ([D4.3](#d4-3)). `--concise` gives each the one-line form it gives `vl check`. `vl test`
+prints the report indented under the file's compile failure. `vl fmt` is outside this rule: it
+reports that it declined to format a file, not the program's errors.
+
+```vl
+const a: i32 = "x" // refused: `a`: expected i32, got "x"
+print(a)
+```
+
+`vl build --concise`, `vl run --concise` and `vl check --concise` on this program each print the
+line `<file>: error [1:16]` with that message, then `Found 1 error. (type error)`, and exit 1.
+
+> Why: A script or reader that matches one command's report must match every command's, and a
+> second format is a second contract to keep in step. A script matches the `--concise` form.
+
 ## <a id="d3"></a>D3. Findings
 
 <a id="d3-1"></a>**D3.1** A warning, info or hint is a finding. Every finding carries a `code`: a stable
@@ -208,7 +227,7 @@ imported by a prefixed specifier (`std:` today) is not linted, and the run says 
 "(std: modules not linted — --include-std lints them)". `--include-std` lints `std:`
 modules. An error inside any module is always shown.
 
-<a id="d4-3"></a>**D4.3** `vl run` reports errors and no findings.
+<a id="d4-3"></a>**D4.3** `vl build`, `vl run` and `vl test` report errors and no findings.
 
 <a id="d4-4"></a>**D4.4** `vl check --json` writes one record per diagnostic. Every record has `file`,
 `severity`, `stage`, `line`, `col`, `endCol` and `message`. Two keys are optional: `code`
