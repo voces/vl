@@ -181,7 +181,9 @@ members, membership by the key relation ([types.md §T7.3](types.md#t7-3)). `===
 overlap, judged at their declared types: two types overlap when some value belongs to both, judged
 per member pair and recursively through list elements and record fields, as for a union's members
 below. A number pair overlaps where [E2.2](#e2-2) lets it meet, and two record types overlap only
-when they have the same field names and each field pair overlaps. A compare that only narrowing
+when they have the same field names and each field pair overlaps; that is a chosen refusal, since
+a narrower record type may hold a wider record ([types.md §T4.6](types.md#t4-6)), and it keeps a
+compare to the fields both types show. A compare that only narrowing
 makes impossible is the `dead-test` warning ([diagnostics.md §D3.1](diagnostics.md#d3-1)).
 `null` compares with any type: against a type that cannot hold `null`, read at its flow-narrowed
 type, the compare is the `dead-null-test` warning ([diagnostics.md §D3.1](diagnostics.md#d3-1))
@@ -194,8 +196,9 @@ pair that cannot meet refuses the operator, naming it ([§E3.3](#e3-3)). Over an
 compares per member pair: two values are equal when they are one value that fits both the left's
 member and the right's member. A number pair meets as [E2.2](#e2-2) says, and a number pair that
 cannot meet refuses the operator. List and record members are judged by their element and field
-pairs, recursively. In any compare, a number pair that cannot meet, at any depth, refuses the
-operator. Where a
+pairs, recursively. In any compare, a number pair the declared types show that cannot meet, at
+any depth, refuses the operator; a pair a narrower record type hides is judged as
+[types.md §T4.3](types.md#t4-3) says. Where a
 pair can share no value, only values without that component remain: the empty list, and no
 record. So two lists whose elements can share no value are equal only when both are empty.
 Comparing a union's values by value rather than by member fixes a meaning: it is one-way.
@@ -233,6 +236,17 @@ print(a == b) // prints true
 const a: i64 = 3
 const b: f64 = 3.0
 print(a == b) // refused: cannot compare i64 with f64
+```
+
+Two record types with different field names are refused, though a narrower one may hold a wider
+record:
+
+```vl
+type P = { x: i32 }
+type Q = { x: i32, y: i32 }
+const p: P = { x: 1 }
+const q: Q = { x: 1, y: 2 }
+print(p == q) // refused: `P` and `Q` have different fields (`y`); compare the fields you mean
 ```
 
 ```vl
