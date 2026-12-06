@@ -113,7 +113,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`compiler/ir_fnrep.vl:irFnrepRetype`, switched by `compiler/emit_state.vl:fnrepSwitchOn`); removed by FNREP R4.
 - Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`); removed by FNREP R4.
 - Legacy: an instance key carries the member set a function-typed parameter's storage is decided
-  from as its `$fs.<i>` entry (`compiler/emit_elab.vl:elabFsEntries`), and the substitution binds
+  from as its `$fs.<i>` entry (`compiler/fn_param_key.vl:elabFsEntries`), and the substitution binds
   the parameter at its type carrying that set; removed by FNREP R4.
 - Legacy: the elaboration's bundle record decides a class called at several signatures
   (`compiler/emit_elab.vl:bundleRecordTyOf`); removed by FNREP R2.

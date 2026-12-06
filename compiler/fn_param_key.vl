@@ -1,7 +1,19 @@
 // The instance key's function-value entries (`fn-param-key`): a parameter a root call hands a
 // tagged function set is keyed at the type the call's bind row solves, carrying the set, and the
 // set legacy storage is decided from is a separate `$fs.<i>` entry, removed by FNREP R4.
-import { FuncDecl, P, Param, TypeRef, i32ToStr, nodeAt } from "./ast"
+import {
+  Call,
+  FuncDecl,
+  Ident,
+  P,
+  Param,
+  TypeRef,
+  i32ToStr,
+  nodeAt,
+  nodeChildren,
+} from "./ast"
+import { identDeclOf } from "./symbols"
+import { parenPeelIx } from "./check_places"
 import {
   callBindHas,
   callBindNamesAt,
@@ -91,9 +103,9 @@ export function elabParamTyVarName(f: FuncDecl, i: i32): string {
 }
 
 // Appends to canonical binding `names`/`tys` of `decl` the set entry `$fs.<i>` of each parameter `i`
-// bound to a closed function type: the set legacy storage is decided from, read off that type, else
-// off `names0`/`tys0`'s own entry when an instance is re-keyed. An open binding spells its set's
-// ids itself (`elabBindStr`).
+// bound to the type the rewrite solved (`fpkSolved`), carrying its tagged set, else read off
+// `names0`/`tys0`'s own entry when an instance is re-keyed. An open binding spells its set's ids
+// itself (`elabBindStr`); an untagged one keeps its key until FNREP R4.
 export function elabFsEntries(
   decl: i32,
   names0: string[],
@@ -111,7 +123,7 @@ export function elabFsEntries(
     while nm != "" && j < n && names[j] != nm { j = j + 1 }
     const t = if nm != "" && j < n && j < tys.length { tys[j] } else { -1 }
     if t >= 0 && t < T.tys.length && tyAt(t) is TyFunc && !tyHasTyVar(t) {
-      let ms = elabFnSetOf(t)
+      let ms = if fpkSolvedIn(nm, names0, tys0) { elabFnSetOf(t) } else { [] }
       // A binding re-keyed from an instance's own carries its set entry.
       const own = strListIndexOf(names0, elabFsEntryName(i))
       if ms.length == 0 && own >= 0 && own < tys0.length {
@@ -166,10 +178,13 @@ function elabSetBindSolvedTy(rt: i32, t: i32): i32 {
     || !(tyAt(rt) is TyFunc)
     || !elabTyClosed(rt)
     || elabArrowHoldsFn(rt)
+    || fpkSetHasGeneric(ms)
   ) {
     return t
   }
-  return elabFnSetTyMint(rt, ms)
+  const st = elabFnSetTyMint(rt, ms)
+  fpkSolved[st] = true
+  return st
 }
 
 // Whether function type `t` holds a function type in a parameter or its result.
@@ -193,7 +208,12 @@ export function elabCallSetSolved(
   names: string[],
   tys: i32[],
 ): i32[] {
-  if from >= 0 || call < 0 || !callBindHas(call) || elabCallDeclOf(call) != d {
+  if (
+    from >= 0
+    || call < 0
+    || !callBindHas(call)
+    || elabCallDeclOf(call) != d
+  ) {
     return tys
   }
   const row = callBindRowOf(call)
@@ -205,7 +225,7 @@ export function elabCallSetSolved(
   while j < names.length && j < tys.length {
     let q = 0
     while q < rn.length && rn[q] != names[j] { q = q + 1 }
-    const st = if q < rt.length { elabSetBindSolvedTy(rt[q], tys[j]) } else { tys[j] }
+    const st = if q < rt.length && fpkParamCalledOnly(d, names[j]) { elabSetBindSolvedTy(rt[q], tys[j]) } else { tys[j] }
     if st != tys[j] {
       if !copied {
         out = tys.slice(0, tys.length)
@@ -239,4 +259,73 @@ export function fsKeyServes(
     j = j + 1
   }
   return true
+}
+
+// Whether set `ms` holds a declared generic, whose instance a call through the value picks per call,
+// so no one closed arrow is its type.
+function fpkSetHasGeneric(ms: i32[]): boolean {
+  for m in ms {
+    const mn = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { null }
+    if mn is FuncDecl && mn.fnTyParams.length > 0 { return true }
+  }
+  return false
+}
+
+// The types `elabSetBindSolvedTy` minted, for the program being elaborated: only a binding the
+// rewrite closed takes a set entry, so a closed type another producer carries keys as before.
+let fpkSolved: {[i32]: boolean} = Map()
+
+// Whether binding `names0`/`tys0` binds `nm` at a type the rewrite minted.
+function fpkSolvedIn(nm: string, names0: string[], tys0: i32[]): boolean {
+  let q = 0
+  while q < names0.length && q < tys0.length {
+    if names0[q] == nm && (fpkSolved.get(tys0[q]) ?? false) { return true }
+    q = q + 1
+  }
+  return false
+}
+
+// By `decl|name`, `fpkParamCalledOnly`'s answer, for the program being elaborated.
+let fpkCalledOnly: {[string]: boolean} = Map()
+
+// Clears this module's per-program state, at the elaboration's start.
+export function fpkReset() {
+  fpkCalledOnly = Map()
+  fpkSolved = Map()
+  return 0
+}
+
+// Whether `d`'s body reads the parameter bound by `name` only as a callee or a call's argument: a
+// value copied, stored or returned joins a place whose storage its binding decides.
+export function fpkParamCalledOnly(d: i32, name: string): boolean {
+  const at = i32ToStr(d) + "|" + name
+  const have = fpkCalledOnly.get(at)
+  if have != null { return have }
+  const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  let p = -1
+  let i = 0
+  while f is FuncDecl && p < 0 && i < f.fnParams.length {
+    if elabParamTyVarName(f, i) == name { p = f.fnParams[i] }
+    i = i + 1
+  }
+  let reads = 0
+  let calls = 0
+  const stack: i32[] = if f is FuncDecl && p >= 0 { [f.fnBody] } else { [] }
+  while stack.length > 0 {
+    const x = stack.pop() ?? -1
+    if x >= 0 && x < P.nodes.length {
+      const n = nodeAt(x)
+      if n is Ident && identDeclOf(x) == p { reads = reads + 1 }
+      if n is Call {
+        if identDeclOf(parenPeelIx(n.callFn)) == p { calls = calls + 1 }
+        for a in n.callArgs {
+          if identDeclOf(parenPeelIx(a)) == p { calls = calls + 1 }
+        }
+      }
+      for c in nodeChildren(x) { stack.push(c) }
+    }
+  }
+  const ok = p >= 0 && reads == calls
+  fpkCalledOnly[at] = ok
+  return ok
 }

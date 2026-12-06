@@ -31,10 +31,10 @@ once the entry is the type.
   `compiler/check_demands.vl:instGenFnHolePins` for a named one, both recorded by
   `compiler/check_bind_rows.vl:callBindNote`). For a called parameter it is the closed arrow; a
   parameter the body never calls, or hands back, takes the type its row or its destination gives.
-  `compiler/emit_elab.vl:elabCallSetSolved` puts that row's type (`elabRowTys`), carrying the set,
+  `compiler/fn_param_key.vl:elabCallSetSolved` puts that row's type (`elabRowTys`), carrying the set,
   in place of a set-typed binding. Every root keying path calls it (`elabSetArgBind`'s exit,
   `elabDrainHoleRows`, `elabDemandFrom`), and so does the check's shadow key.
-- **Producer of the set entry:** `compiler/emit_elab.vl:elabFsEntries`, under `elabEnqueueAt`,
+- **Producer of the set entry:** `compiler/fn_param_key.vl:elabFsEntries`, under `elabEnqueueAt`,
   reading the set the type entry carries, or the re-keyed instance's own entry. The entry is
   `$fs.<i>` for parameter `<i>`, spelled by the set's function ids (`elabFnIdsStr`), never parsed
   back; a parameter with a `$fs` entry is spelled by its type alone (`elabFsBound`). The target is
@@ -50,7 +50,7 @@ once the entry is the type.
 
 ## How it would be built
 
-1. One function, `compiler/emit_elab.vl:elabCallSetSolved`, rewrites each binding of a root call
+1. One function, `compiler/fn_param_key.vl:elabCallSetSolved`, rewrites each binding of a root call
    that holds a tagged set to the type the call's bind row solves (`elabRowTys`), carrying the
    set. `elabSetArgBind`'s exit, the root hole row pinned at the call (`elabDrainHoleRows`) and
    mono's demand at it (`elabDemandFrom`) all call it, as does the check's shadow key, so a call
