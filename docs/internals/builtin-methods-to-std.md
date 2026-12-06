@@ -5,8 +5,7 @@
 > (2026-10-03) unless the row says otherwise. The commands and prototypes live in §8.
 
 > Partly superseded 2026-12-05 (owner): a method call on a list or a string finds its std home
-> module's exports with no import (DECISIONS.md §"A list's and a string's methods come from their
-> std home module"). A free call still needs its import.
+> module's exports with no import ([spec E11.4](../spec/expressions.md#e11-4)). A free call still needs its import.
 
 **The ruling this implements (owner, 2026-10-03, A′, answering sunpa's SP-003):** compiler
 built-in methods are **storage operations only**. Everything VL can write itself moves to std
@@ -387,7 +386,7 @@ Neither cost is special to std. **It is exactly the cost of a user's own hand-wr
 for std. It is **bounds-check elimination for an induction variable bounded by the receiver's
 length, where nothing in the loop body shrinks the receiver**, and it speeds up every user loop
 along with std. This document does not attempt it. The precedent for accepting the interim
-cost is `toString`'s retirement (DECISIONS.md, 2026-09-01): the pure-VL renderer measured
+cost is `toString`'s retirement (2026-09-01, [spec STD2.3](../spec/std.md#std2-3)): the pure-VL renderer measured
 5.7× the built-in, the lowering was **deleted rather than kept as a hidden fast path**, and
 the cost became a library-quality item. These ratios (1.06×–1.66× for the best variant of
 each operation) are well inside that
@@ -902,7 +901,7 @@ expect(1 + 2).toEqual(3)   // no import in a matching test file
 ```
 
 *Recommendation: (a).* It matches the ruling's stated preference for explicit imports, and
-the prelude was never built, so retiring it breaks nothing. Record it in `DECISIONS.md` and
+the prelude was never built, so retiring it breaks nothing. Record it in the spec and
 mark both documents' sections as superseded.
 
 ### O8 — Does the list `get` move?

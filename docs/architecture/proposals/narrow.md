@@ -1,0 +1,125 @@
+# Flow narrowing (`narrow`)
+
+[Architecture](../README.md) › [Proposals](README.md) › `narrow`
+
+**Status:** planned
+
+**Invariant.** Every read of a place reads the one narrowing fact that reaches it, produced by a
+test (one rule over either side) or by a write and merged at control-flow joins; `match` coverage,
+the unreachable-arm warning, chain exhaustion and path ends read that same fact, `never` meaning
+no path.
+
+## Prevents by construction
+
+A narrowing and a coverage or reachability verdict that disagree about one place at one node: a
+`match` or `if` chain the facts leave at `never` refused as falling through, or passed as total
+while a member falls through; an arm the facts make unreachable left unwarned; a fact the emitter
+holds where the checker dropped it; a test spelling that narrows on one side or one place kind only.
+
+## Interface
+
+- **Producer (test):** `testFacts(cond, side)`, the (place, type) facts a condition gives on the
+  side that holds or the side that fails: null compare, literal compare, discriminant field
+  compare, `is`, `?.` hop and `.length` test, composed by `!`, `&&` and `||`. It is
+  `compiler/check_narrow_flow.vl:collectThenNarrows` and
+  `compiler/check_narrow_flow.vl:collectElseNarrows` made one function.
+- **Producer (write):** a write's fact is the value written, checked against the declared type
+  (`compiler/check_narrow_flow.vl:retireNameNarrowing`,
+  `compiler/check_narrow_flow.vl:writeLetOfHole`, `compiler/check_narrow_flow.vl:letFnWriteRow`,
+  `compiler/check_narrow_flow.vl:letUnionWriteNarrows`). For a binding
+  [`reach-writes`](reach-writes.md) re-points, the fact is that page's join of the reaching writes;
+  `narrow` does not compute it.
+- **Producer (region and join):** the check walk installs a side where it dominates
+  (`compiler/check_statements.vl:checkIfHead`, `compiler/check_statements.vl:checkWhileStmtNode`,
+  `compiler/check_operators.vl:checkLogicalBinNode`, and after an arm that ends its path,
+  `compiler/check_node_rules.vl:ifTailApplyGuards`); a `match` arm through its desugared chain
+  (`compiler/check_match_desugar.vl:desugarMatchAt`). At a join it merges the place facts of the
+  incoming paths, using [`value-join`](value-join.md)'s `join` as the type operator. Places are
+  named by `compiler/check_place_ids.vl:placeOf` alone. Facts are rows of one store
+  (`compiler/check_narrow_flow.vl:applyNarrows`).
+- **Path ends:** `compiler/ast.vl:stmtAlwaysExits`, reading `compiler/ast.vl:callIsNever` and the
+  chain-exhaustion mark. `compiler/ast.vl:markNeverCallsByDecl` fills a subset of `callIsNever` for
+  lint, which therefore reads a subset of the checker's answer.
+- **Readers:** read typing (`compiler/check_nar_store.vl:identTyOf`,
+  `compiler/check_narrow_flow.vl:narrowedPathTy`); `match` coverage and the dead `_`
+  (`compiler/check_match.vl:checkMatchTypeArms`, `compiler/check_match.vl:checkMatchLitUnionArms`,
+  `compiler/check_match.vl:checkMatchIntArms`, `compiler/check_match.vl:checkMatchStrArms`);
+  return totality (`compiler/check_node_rules.vl:checkTrailingChainTotal`); the first `pop()`
+  (`compiler/check_member_call.vl:memberCallArrayTy`). The emitter has one reader,
+  `compiler/emit_elab.vl:readNarrowedStoreAt` (wrapped by
+  `compiler/emit_capture_frames.vl:readNarrowedTyAt`), and the proven last link of a chain
+  (`compiler/wasmEmit.vl:ifLinkExhausts`). At an instance, a decided test is this page's fact under
+  [`inst`](../inst/README.md)'s substitution.
+- Not here: the kill ([`effects`](../effects.md)), the reach of a write
+  ([`reach-writes`](reach-writes.md)), the arms an `is` admits ([`is-width`](is-width.md)), the type
+  operator of a join ([`value-join`](value-join.md)).
+
+## How it would be built
+
+**One test rule.** The then and else collectors each re-spell every atom. They merge, with the
+side a parameter and `!` a side swap. `compiler/check_narrow_flow.vl:pushOptChainThenFacts`, holding
+side only today, becomes the hop rule every atom applies on both sides.
+
+**One store, one keyer.** Today a bare name's narrowed type lives on the scope layer
+(`compiler/check_scopes.vl:declareSlot`) and only its kind in the row, while a path's type lives in
+the row overlay. The target moves a name's narrowed type into the row, so the store is one. Stores
+keyed by spelling are deleted for `placeOf`: the `.length` store
+(`compiler/check_narrow_ends.vl:neEnter`, `compiler/check_narrow_ends.vl:neKill`,
+`compiler/check_narrow_ends.vl:neAssigned`), whose facts become rows retired by
+`compiler/check_narrow_flow.vl:callMayWrite` like any fact, a `pop()` being a write; and the
+pre-subtraction bank below.
+
+**Coverage is the residue.** A `match` is total when the scrutinee's fact after every arm fails is
+`never`; an arm is unreachable when its holding side is `never` under the facts reaching it; a `_`
+is dead when the fact reaching it is `never`. An integer or string residue is never `never`, so
+their `_` is required by the same rule. The impossible-test error reads declared types only, so a
+test the facts alone make redundant warns and is never refused. Over an open member (a hole-typed scrutinee,
+`compiler/check_match.vl:checkMatchOpenScrut`) the residue is a demand recorded with
+[`hole-infer`](../hole-infer/README.md), never `never`. `compiler/check_match.vl:matchElseArmAcc`
+already folds that residue and becomes the one fold. It deletes the member bitmaps
+(`compiler/check_match.vl:matchPatCover`, `compiler/check_match.vl:matchValPatCover`,
+`compiler/check_match.vl:matchStrPatCover`, `compiler/check_match.vl:matchTypeExhaustive`,
+`compiler/check_match.vl:matchLitUnionExhaustive`, `compiler/check_match.vl:matchConsumedTys`) and
+`compiler/check_narrow_flow.vl:matchRestNarrows`.
+
+**Chain exhaustion is the residue.** `compiler/check_narrow_flow.vl:ifChainExhausts` recounts
+coverage over declared members, for a bare name under `is` or `==` only, a nullable always open,
+reading a pre-subtraction bank to undo the narrowing it duplicates. It,
+`compiler/check_narrow_flow.vl:markChainLastArmProven` and the bank are deleted: a chain is
+exhausted when its last failing side leaves the place `never`, its last test proven when the
+holding side is the fact reaching it. `stmtAlwaysExits` reads that mark as it reads a `never` call.
+
+**The emitter re-derives nothing.** `compiler/emit_base.vl:narrowRegionReads` and
+`compiler/wasmEmit.vl:narrowReadsName` recompute by name and syntax where a test dominates, and
+`compiler/emit_base.vl:placeNarrowKeyOf` is a second place keyer.
+`compiler/emit_classify.vl:placeReadIsNarrowed` decides "narrowed" by comparing variant counts, and
+`compiler/emit_plan_union.vl:monoStaticIsResult` decides a test from the instance's operand type.
+Each is deleted onto `readNarrowedStoreAt`, and every other emitter narrowing check
+(`compiler/emit_classify.vl:asgReadNarrowTy`, `compiler/emit_local_scope.vl:narrowedArmTyAt` and
+their kind) reads it.
+
+## How it is checked
+
+By the corpus, the capability probes and the distilled `regress.vl` cells; the proposal adds no
+checker of its own. Its acceptance set is the else-less chain spellings the residue rule closes
+(a discriminant field, a field path under `is`, null then non-null, two boolean literals).
+
+## Spec rules it owns
+
+[N1.1](../../spec/narrowing.md#n1-1), [N1.2](../../spec/narrowing.md#n1-2),
+[N2.1](../../spec/narrowing.md#n2-1), [N2.3](../../spec/narrowing.md#n2-3),
+[N2.5](../../spec/narrowing.md#n2-5), [N2.6](../../spec/narrowing.md#n2-6),
+[N3.1](../../spec/narrowing.md#n3-1)–[N3.5](../../spec/narrowing.md#n3-5),
+[N4.1](../../spec/narrowing.md#n4-1), [N4.2](../../spec/narrowing.md#n4-2),
+[S7.2](../../spec/statements.md#s7-2), [S7.3](../../spec/statements.md#s7-3),
+[S7.5](../../spec/statements.md#s7-5), [S7.6](../../spec/statements.md#s7-6),
+[S7.7](../../spec/statements.md#s7-7), [S8.2](../../spec/statements.md#s8-2).
+
+## Open questions
+
+- Whether the `.length` fact is a non-empty refinement of the list's type or a second fact kind.
+- `compiler/check_guard.vl:guardFactOf` narrows through an inferred guard call with no spec rule:
+  an atom to specify, or a producer to delete.
+- Whether definite assignment (`compiler/check_definite.vl:daJoinArms`), forking at the same
+  nodes, becomes an "unassigned" fact on this walk.
+- Whether a computed index place (N1.1, planned) is a key step here or IR narrowing's.

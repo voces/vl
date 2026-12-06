@@ -11,7 +11,10 @@ decided at check once every move in the module is joined.
 ## Prevents by construction
 
 A held function's result type, write effect or freshness known at one holder kind and unknown at
-another.
+another. A call's result type is part of the program's static meaning, so the set is decided at
+check: deferring it to emit would let the check accept a consumer it has not typed, and a set of
+every fitting function would let an unrelated declaration change a call's type. There is one
+producer, because a type-fitting set beside it for effects would be a second producer of one fact.
 
 ## Interface
 

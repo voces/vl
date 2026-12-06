@@ -10,8 +10,8 @@ consumer's own file is ever read against this page (D1601; `lint-rule-scope.md`)
 
 1. **Contract and the non-obvious why, nothing else.** What a caller may rely on —
    inputs, the sentinel it returns and when, the invariant it keeps — and what breaks
-   without it. A measurement needs a graded home beside it (`D<row>`, a `DECISIONS.md`
-   section, a `docs/**.md`); `comment-measurement-uncited` fires when it has none.
+   without it. A measurement needs a graded home beside it (`D<row>`, a spec rule,
+   a `docs/**.md`); `comment-measurement-uncited` fires when it has none.
 2. **Length.** A function header is at most 4 lines, an inline block at most 2, the
    module header at most 12. `comment-block-too-long` applies 4 to every block but the
    module header, which is the first block with no code before it (blank lines and the

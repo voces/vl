@@ -30,8 +30,7 @@ generating a program, running it, and grading the **run value and the evaluation
 against an expectation computed in the generator from the rep's own values — never against a
 build verdict.
 
-Reproducible from this worktree's private `_scratch/` (untracked, per
-`agent-playbook.md` §Scratch space):
+Reproducible from this worktree's private `_scratch/` (untracked):
 
 | script | job |
 |---|---|
@@ -43,7 +42,7 @@ Reproducible from this worktree's private `_scratch/` (untracked, per
 | `_scratch/pivot2.py` | the tallies below |
 | `_scratch/sabotage2.py`, `_scratch/PREDICTIONS.txt` | the grader proof, with the counts written down before the run |
 
-`_scratch/` is **untracked by design** — `agent-playbook.md` requires it, because agents once
+`_scratch/` is **untracked by design**: agents once
 shared a scratchpad and one overwrote another's generator mid-run. So this file is written to be
 self-contained: **every defect below carries its minimal program and its working control pasted
 in full**, and every number carries its denominator, so nothing here depends on the scripts

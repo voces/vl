@@ -1,6 +1,7 @@
 // "All code that can be VL is VL" (CLAUDE.md): every tracked .ts/.tsx/.js/.mjs/.cjs file outside
-// the host dirs must be named in `ts-allowlist.txt`, and every name there must still exist, so the
-// list can only shrink. Porting a file to VL deletes it and its line in one PR.
+// the host dirs must be named in `ts-allowlist.txt`, so the list refuses growth. A listed path that
+// is gone is not a failure (a PR that deletes a .ts must not race this check); the PR that ports a
+// file deletes its line too.
 
 import { fail, it } from "std:test"
 import { IoError, readTextFile } from "std:fs"
@@ -49,7 +50,7 @@ function has(xs: string[], x: string): boolean {
   return false
 }
 
-// One message per tracked code path missing from `listed`, and per listed path not tracked.
+// One message per tracked code path missing from `listed`.
 function problems(tracked: string[], listed: string[]): string[] {
   const out: string[] = []
   for p in tracked {
@@ -60,25 +61,17 @@ function problems(tracked: string[], listed: string[]): string[] {
       )
     }
   }
-  for p in listed {
-    if !has(tracked, p) {
-      out.push("listed but no longer tracked, delete the line: " + p)
-    }
-  }
   return out
 }
 
-it(
-  "ts allowlist: every .ts/.js outside the host dirs is listed, and every listed path exists",
-  () => {
-    const r = runIn(root(), ["git", "ls-files"])
-    if r.code != 0 { fail("git ls-files failed") }
-    const listed = readTextFile(root() + "/tests/vl-scripts/ts-allowlist.txt")
-    if listed is IoError { fail("cannot read ts-allowlist.txt: " + listed.msg) }
-    const ps = problems(lines(decodeUtf8Lossy(r.stdout)), lines(listed))
-    if ps.length > 0 { fail(ps.join("\n")) }
-  },
-)
+it("ts allowlist: every .ts/.js outside the host dirs is listed", () => {
+  const r = runIn(root(), ["git", "ls-files"])
+  if r.code != 0 { fail("git ls-files failed") }
+  const listed = readTextFile(root() + "/tests/vl-scripts/ts-allowlist.txt")
+  if listed is IoError { fail("cannot read ts-allowlist.txt: " + listed.msg) }
+  const ps = problems(lines(decodeUtf8Lossy(r.stdout)), lines(listed))
+  if ps.length > 0 { fail(ps.join("\n")) }
+})
 
 it("ts allowlist: control, an unlisted .ts is refused", () => {
   const ps = problems(["tools/new.ts", "lsp/src/a.ts", "std/x.vl"], [])
@@ -87,10 +80,9 @@ it("ts allowlist: control, an unlisted .ts is refused", () => {
   }
 })
 
-it("ts allowlist: control, a listed path that is gone is refused", () => {
-  const ps = problems(["tools/a.ts"], ["tools/a.ts", "tools/gone.ts"])
-  if ps.length != 1 || ps[0].indexOf("tools/gone.ts") < 0 {
-    fail("want one problem naming tools/gone.ts, got " + ps.join("|"))
+it("ts allowlist: control, a listed path that is gone is not a failure", () => {
+  if problems(["tools/a.ts"], ["tools/a.ts", "tools/gone.ts"]).length != 0 {
+    fail("a listed path that no longer exists was refused")
   }
 })
 

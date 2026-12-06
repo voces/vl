@@ -5,8 +5,8 @@ covers it, or two sources disagree. Each question names the chapter rule that ra
 gives what the compiler does today, and lists options with a code sample apiece. It ends
 with a recommendation. The spec states only today's behaviour until the question is ruled.
 The coordinator rules (CLAUDE.md §Rulings); the owner may overrule. Once a question is ruled, the
-chapter's `Open question:` line becomes a `Ruling:` line naming who ruled, and the question's
-section here is deleted. This file holds only open questions, and the owner notes below.
+chapter's `Open question:` line becomes the rule, with a `Why:` line where its reason is not
+evident (the PR body records who ruled), and the question's section here is deleted. This file holds only open questions, and the owner notes below.
 An owner note that is not put for a ruling may also be recorded here, under Notes, with no
 options or recommendation.
 
@@ -19,7 +19,33 @@ once programs use them ([std.md §STD2.3](std.md#std2-3)), so they are cheapest 
 comes after that, and lexical spelling last. A **blocked row** is an open inventory row
 whose fix takes a different shape under different options.
 
-No question is waiting for a ruling.
+### <a id="q17"></a>Q17. Does a `new` type over a number keep its base's arithmetic?
+
+Raised by [expressions.md §E17.1](expressions.md#e17-1).
+
+**Today.** A brand `type T = new i64` keeps its base's arithmetic within the brand, so
+`Instant + Instant` is accepted and means nothing, and an operator declared for it is refused
+("can never dispatch").
+
+```vl
+type Instant = new i64
+const a = 1000 as Instant
+const b = 2000 as Instant
+print((a + b) as i64) // prints 3000
+```
+
+**Options.**
+(a) A brand over a number keeps no arithmetic; a module that wants it declares the operators it
+means (E17), `function "+"(self: Instant, d: Duration): Instant`, and an undeclared pair is
+refused. It breaks every brand that adds today (index and handle brands) until they declare.
+(b) A brand keeps its base's arithmetic, and a declared operator replaces the inherited one for
+its pair; once a brand declares any `"+"`, an undeclared pair is refused.
+(c) Today's behaviour: a brand keeps its base's arithmetic and declares nothing.
+
+**Recommendation: (b).** It is additive, since a brand that declares nothing keeps today's
+behaviour, and it lets `std:date` spell `t + d` and `b - a` and refuse `a + b`. A design owes
+the interaction with compound assignment (`+=`) and with the numeric intrinsics (`abs`, `min`,
+`max`).
 
 ## <a id="notes"></a>Notes
 
@@ -46,8 +72,8 @@ function minMax(xs: i32[]): MinMax {
   return { lo: lo, hi: hi }
 }
 const r = minMax([3, 1, 4])
-print(r.lo)   // prints 1
-print(r.hi)   // prints 4
+print(r.lo) // prints 1
+print(r.hi) // prints 4
 ```
 
 **The owner's note, 2026-12-05.** "another reason for tuple types: storing params for a
@@ -57,8 +83,8 @@ parameter list, so a call's arguments can be stored and applied later; compare T
 
 **Reasons already on record.** "Another reason" points at earlier ones:
 - Several results from one call. The owner's ruling of 2026-09-29 (B) answered it with a record
-  and left the cost to the compiler: [DECISIONS.md §"`-O` inlines a small record's producer"](../../DECISIONS.md#-o-inlines-a-small-records-producer-2026-09-29--plumb-pl-057058-owner-ruling-b)
-  and [DECISIONS.md §"`-O` returns a small record's fields as multi-value"](../../DECISIONS.md#-o-returns-a-small-records-fields-as-multi-value-2026-10-04--sunpa-owner-ruling-b-d3625).
+  and left the cost to the compiler, which at `-O` inlines a small record's producer and
+  returns its fields as multi-value.
 - A spread into a fixed-arity call. It is refused because "VL has no tuple type, so a list's
   length is never known at the call" (`docs/guide/collections-design.md`, "A spread only ever
   fills a rest parameter"). The owner's note is the same gap seen from the other side.

@@ -31,12 +31,39 @@ order:
    the checked AST of one unit becomes an `IrFn`. Partial unrolling is decided here
    (`compiler/ir_unroll.vl:irUnrollFact`). A construct the builder has no case for is a named
    miss for that unit (`compiler/ir_build.vl:irBMiss`); legacy lowering never takes it over.
+
+   Partial unroll is decided by the induction the IR proves, not by the loop's spelling, so a
+   `while` with the same induction unrolls alike and a loop no copy would prove stays rolled. A
+   cheap step-1 loop runs four copies per trip because, once the list is scalarised, its cost is
+   per-trip overhead that V8 does not remove; four copies get most of eight's gain at half the code.
+   Copy `k` reads `v + k` as an expression rather than a chained increment, so binaryen's
+   `local-cse` can merge repeated reads of the same element. A constant range loop of 1 to 16 trips
+   within a 640-node budget is fully unrolled, so each copy reads the loop variable as a constant
+   and index arithmetic folds to fixed addresses. It stays rolled when the body writes the variable,
+   holds a closure (per-iteration capture), or makes a call: a call outweighs the saved test and
+   step, and unrolling a call in run-once code would make the callee run-once and stop it being
+   inlined. Loops stay top-tested (`block { loop { br_if exit; body; br loop } }`): the
+   bottom-tested form makes the back-edge conditional, which costs Cranelift a register shuffle and
+   a spill per edge (up to 2.4x slower under wasmtime) and is neutral on V8, so emitting it would
+   move that penalty into the default build. A constant range bound is written as an immediate in
+   the test.
 2. **Optimise**, IR to IR, in a fixed order: inlining of same-module callees whose body holds
    at most a fixed statement budget (`compiler/ir_inline.vl:irInlineCalls`), address folding into memory offsets
    (`compiler/ir_inline.vl:irMemFoldAdds`), scalar replacement of local records
    (`compiler/ir_rec_sroa.vl:irRecSroa`), dead-code elimination (`compiler/ir_dce.vl:irDce`) and
    bounds-check elimination (`compiler/ir_bce.vl:irBce`). The deletable and movable classes
    come from the per-op effect class ([`effects`](../effects.md)).
+
+   The inliner's budget is a statement count, 16, because a copy is lowered by the same exhaustive
+   lowering as the callee, so its cost is its statements; 16 takes the small kernels the pass exists
+   for, and a larger budget buys bigger copies at more compile cost. Wasm adds a memarg offset
+   without wrapping, so folding an address's constant `C` into the offset changes only accesses
+   whose effective address is below `C` plus the offset; under `--low-memory-unused=<N>` the fold is
+   taken only when that sum is below `N`, which makes the two forms the same program. The fold is
+   done before binaryen so that `(p + C) as% i32` and the explicit-offset spelling build
+   identically, and so a promise larger than binaryen's fixed 1 KiB can be used.
+   `compiler/ir_bce.vl:irBce` is the one proof site for bounds and runs at every rung, so plain
+   builds get the same proofs.
 3. **Verify** the unit ([`ir-verify`](../ir-verify.md)); a broken rule is the unit's internal error.
 4. **Decide function storage** over every kept unit ([`fnrep`](../fnrep/README.md)) and rebuild
    the units it re-types.
@@ -91,8 +118,15 @@ lowering is exhaustive over ops only.
 - Legacy: a field store whose place answers `PLACE_REP_UNDECIDED` (its value can hold a function
   the FNREP decision does not serve yet) takes its value arm from
   `compiler/wasmEmit.vl:fieldStoreValueArmOf`; removed by FNREP R4.
-- Legacy: object-literal fields take their arm from `compiler/wasmEmit.vl:structFieldArmOf` (the
-  null owner, the holder pick, niche recovery); removed by the object-literal place step of TOTAL.
+- Legacy: an object-literal struct field whose place answers `PLACE_REP_UNDECIDED`, and every
+  variant field, take their arm from `compiler/wasmEmit.vl:structFieldArmOf` or
+  `compiler/wasmEmit.vl:variantFieldArmOf` (the null owner, the holder pick); removed by FNREP R4
+  and the variant place step of TOTAL. A decided struct field the literal gives is delivered at `placeRepAt`'s rep.
+- Legacy: a decided object-literal field still asks `compiler/emit_value_sites.vl:nulNicheRecoverOwed`
+  of its row's store kind; removed by the TOTAL ratchets.
+- Legacy: an object-literal struct field the literal omits takes its null from
+  `compiler/wasmEmit.vl:emitOmittedFieldNull` by row (`RFieldNull`), not from `deliver` at
+  `placeRepAt`'s rep; removed by the omitted-field step of TOTAL.
 - Legacy: the builder's map iteration reads a map's shape through the AST-keyed
   `compiler/emit_classify.vl:mapShapeOfExpr` (`compiler/ir_build.vl:mapIterRhs`), not the
   type-keyed `compiler/emit_plan_map.vl:mapShapeAt`; removed by TOTAL step 2.

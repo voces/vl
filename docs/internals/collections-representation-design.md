@@ -136,7 +136,7 @@ representation about 200 B. §2.5 shows that the emitter pays far more than that
 | linear memory | `std:buffer` `Buf`, `flat type` records | **a different type**, not a rep of `T[]` |
 
 The linear-memory tier (`buffer-design.md`, `flat-records-design.md`) is deliberately a
-separate type. `DECISIONS.md` rules "no second, self-managed object model — linear memory
+separate type. [`docs/architecture/README.md`](../architecture/README.md) rules "no second, self-managed object model — linear memory
 stays ONE scoped tier", and `memory-gc-design.md` §5 gives the reason: a second object model
 doubles the validation surface.
 

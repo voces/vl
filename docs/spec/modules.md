@@ -20,8 +20,9 @@ function helper(): i32 { return 1 }
 export function one(): i32 { return helper() }
 // file: main.vl
 import { one } from "./a"
+
 function helper(): i32 { return 10 }
-print(one() + helper())   // prints 11
+print(one() + helper()) // prints 11
 ```
 
 <a id="m1-2"></a>**M1.2** Visibility has two levels: exported or private. There is no level between them.
@@ -41,10 +42,11 @@ export type Pt = { x: i32, y: i32 }
 export function sum(p: Pt): i32 { return p.x + p.y }
 export function first<T>(xs: T[]): T { return xs[0] }
 // file: main.vl
-import { Pt, sum, first } from "./geo"
+import { Pt, first, sum } from "./geo"
+
 const p: Pt = { x: 3, y: 4 }
-print(sum(p))                // prints 7
-print(first(["a", "b"]))     // prints a
+print(sum(p))            // prints 7
+print(first(["a", "b"])) // prints a
 ```
 
 > Why: A module's public surface is the declarations marked `export`, so it can be found by
@@ -63,10 +65,11 @@ binding as it is at the moment of the read, so a write the exporter makes to an 
 export let count = 0
 export function bump() { return count = count + 1 }
 // file: main.vl
-import { count, bump } from "./c"
+import { bump, count } from "./c"
+
 bump()
 bump()
-print(count)   // prints 2
+print(count) // prints 2
 ```
 
 <a id="m2-3"></a>**M2.3** An imported `const` is read-only in the importing module. An imported `let` may
@@ -79,7 +82,8 @@ re-export. The value either names may still be changed through its fields.
 export const K = 1
 // file: main.vl
 import { K } from "./c"
-K = 5   // refused: cannot reassign `const` K
+
+K = 5 // refused: cannot reassign `const` K
 ```
 
 ```vl
@@ -88,8 +92,9 @@ export let count = 0
 export function get(): i32 { return count }
 // file: main.vl
 import { count, get } from "./c"
+
 count = 5
-print(get())   // prints 5
+print(get()) // prints 5
 ```
 
 ```vl
@@ -97,8 +102,9 @@ print(get())   // prints 5
 export const cfg = { n: 1 }
 // file: main.vl
 import { cfg } from "./c"
+
 cfg.n = 9
-print(cfg.n)   // prints 9
+print(cfg.n) // prints 9
 ```
 
 > Why: Exports are live references, as JavaScript's live bindings are, and modules routinely
@@ -115,7 +121,8 @@ type Secret = { v: i32 }
 export function make(): Secret { return { v: 4 } }
 // file: main.vl
 import { make } from "./r"
-print(make().v)   // prints 4
+
+print(make().v) // prints 4
 ```
 
 <a id="m2-5"></a>**M2.5** The entry module's exports are also the exports of the built wasm module. An
@@ -130,14 +137,15 @@ ABI is in `docs/guide/extern.md`.
 
 <a id="m3-1"></a>**M3.1** An import names the bindings it takes: `import { a, b } from "spec"`. The names
 must be exported by the module `spec` resolves to. There is no default import and no
-namespace import.
+namespace import. A name is an identifier, so an operator declaration's quoted name cannot be
+imported ([expressions.md §E17.2](expressions.md#e17-2)).
 
 ```vl
 // file: geo.vl
 export function area(): i32 { return 6 }
 function hidden(): i32 { return 0 }
 // file: main.vl
-import { hidden } from "./geo"   // refused: "hidden" is not exported by "./geo"
+import { hidden } from "./geo" // refused: "hidden" is not exported by "./geo"
 ```
 
 ```vl
@@ -162,7 +170,8 @@ module. The name `a` is then not bound there.
 export function area(): i32 { return 6 }
 // file: main.vl
 import { area as size } from "./geo"
-print(size())   // prints 6
+
+print(size()) // prints 6
 ```
 
 <a id="m3-3"></a>**M3.3** A specifier is one of:
@@ -178,25 +187,27 @@ An absolute path and a bare name are refused.
 export const A = 2
 // file: sub/b.vl
 import { A } from "../lib/a"
+
 export const B = A + 1
 // file: main.vl
 import { B } from "./sub/b"
-print(B)   // prints 3
+
+print(B) // prints 3
 ```
 
 ```vl
 // file: geo.vl
 export function area(): i32 { return 6 }
 // file: main.vl
-import { area } from "./geo.vl"   // refused: Cannot resolve import "./geo.vl"
+import { area } from "./geo.vl" // refused: Cannot resolve import "./geo.vl"
 ```
 
 ```vl
-import { f } from "x"   // refused: an import names a relative path ("./x") or a std module ("std:x"); a bare name has no meaning
+import { f } from "x" // refused: an import names a relative path ("./x") or a std module ("std:x"); a bare name has no meaning
 ```
 
 ```vl
-import { f } from "/abs/x"   // refused: an absolute path is not an import specifier; write the path relative to this file
+import { f } from "/abs/x" // refused: an absolute path is not an import specifier; write the path relative to this file
 ```
 
 > Why: A `scheme:` names where a module comes from, as Node's `node:` and Deno's `npm:` do, while
@@ -222,10 +233,11 @@ print(f()) // prints 3
 ```vl
 // file: c.vl
 export function f(): i32 { return 3 }
-// file: main.vl
-print(f())
 // diverges: D18529
 import { f } from "./c" // refused: imports run before the module's code: move this import above the first statement
+
+// file: main.vl
+print(f())
 ```
 
 ```vl
@@ -244,6 +256,7 @@ module ([M6.1](#m6-1)).
 print("c ran")
 // file: main.vl
 import {} from "./c"
+
 print("main")
 // prints c ran, main
 ```
@@ -256,8 +269,9 @@ is reported with a warning, and the program runs.
 export function area(): i32 { return 6 }
 // file: main.vl
 import { area } from "./a"
-import { area } from "./a"   // warns: Duplicate import `area` from "./a" (remove one)
-print(area())   // prints 6
+import { area } from "./a" // warns: Duplicate import `area` from "./a" (remove one)
+
+print(area()) // prints 6
 ```
 
 ## <a id="m4"></a>M4. Re-exports
@@ -271,10 +285,12 @@ name in this module, as an import would.
 export function f(): i32 { return 3 }
 // file: m1.vl
 export { f, f as g } from "./m2"
+
 export function h(): i32 { return f() + 1 }
 // file: main.vl
 import { g, h } from "./m1"
-print(g() + h())   // prints 7
+
+print(g() + h()) // prints 7
 ```
 
 > Why: Binding the re-exported name locally lets one line both use and publish a name, as
@@ -288,7 +304,7 @@ export function f(): i32 { return 3 }
 // file: m1.vl
 export { f as g } from "./m2"
 // file: main.vl
-import { f } from "./m1"   // refused: "f" is not exported by "./m1"
+import { f } from "./m1" // refused: "f" is not exported by "./m1"
 ```
 
 <a id="m4-3"></a>**M4.3** An import of a name that the same module also re-exports from the same module is
@@ -329,14 +345,15 @@ export function area(): i32 { return 6 }
 export function area(): i32 { return 7 }
 // file: main.vl
 import { area } from "./a"
-import { area } from "./b"   // refused: Duplicate binding "area"
+import { area } from "./b" // refused: Duplicate binding "area"
 ```
 
 ```vl
 // file: a.vl
 export function area(): i32 { return 6 }
 // file: main.vl
-import { area } from "./a"   // refused: Duplicate binding "area"
+import { area } from "./a" // refused: Duplicate binding "area"
+
 function area(): i32 { 1 }
 ```
 
@@ -374,6 +391,28 @@ kinds may share a name, and only a method call `x.f()` chooses among them, by th
 `x`. A plain call `f(x)` names the local declaration where there is one, and is refused
 when only imports carry the name.
 
+A first parameter's kind is its class: `string`, a list, a map, a `Set`, `boolean`, a number
+(every numeric type is one class), a function, or one declared record or `new` type. A union
+has its members' classes, so two first parameters overlap when they share a class. A type
+parameter, an un-annotated parameter, an anonymous record and a nullable type overlap every class.
+A one-member alias has its member's class, and a function with no parameters has a class of its
+own. A method call on a union receiver whose members reach different candidates is refused. The
+door is one-way: overlapping unions again would refuse `show` beside `show(self: P)` below.
+
+```vl
+type P = { n: i32 }
+function show(self: P): string { return "P" }
+function show(self: i32 | boolean): string { return "nb" }
+const p: P = { n: 1 }
+print(p.show())   // prints P
+print((3).show()) // prints nb
+```
+
+```vl
+function show(self: f64): string { return "f" }
+function show(self: i32 | boolean): string { return "nb" }   // refused: redeclared show
+```
+
 ```vl
 // file: s.vl
 export function size(self: string): i32 { return self.length }
@@ -382,13 +421,16 @@ export function size(self: i32[]): i32 { return self.length * 100 }
 // file: main.vl
 import { size } from "./s"
 import { size } from "./l"
-print("abc".size())   // prints 3
-print([1, 2].size())  // prints 200
+
+print("abc".size())  // prints 3
+print([1, 2].size()) // prints 200
 ```
 
 > Why: Std modules such as `std:str` and `std:array` need the same method names for different
 > receivers. A method call picks by the receiver's kind alone, so disjoint first parameters never
 > make it ambiguous; a plain call has no receiver to pick by, so it does not choose among imports.
+> A union's classes are exactly the receivers that can reach it, so a union beside a disjoint
+> candidate gives no receiver two callees.
 
 <a id="m5-2"></a>**M5.2** A declaration in a function or a block may shadow an imported name, as it may any
 outer binding.
@@ -397,12 +439,13 @@ outer binding.
 // file: a.vl
 export function area(): i32 { return 6 }
 // file: main.vl
-import { area } from "./a"   // warns: Unused import `area` (remove it)
+import { area } from "./a" // warns: Unused import `area` (remove it)
+
 function f(): i32 {
   const area = 5
   return area
 }
-print(f())   // prints 5
+print(f()) // prints 5
 ```
 
 <a id="m5-3"></a>**M5.3** There is no prelude. A name is visible in a module only if the module declares
@@ -449,7 +492,7 @@ print(divU(-2, 2)) // prints 2147483647
 ```
 
 ```vl
-print(trim(" a "))   // refused: undeclared identifier 'trim' — `trim` is exported by "std:str"; add `import { trim } from "std:str"`
+print(trim(" a ")) // refused: undeclared identifier 'trim' — `trim` is exported by "std:str"; add `import { trim } from "std:str"`
 ```
 
 ```vl
@@ -482,10 +525,23 @@ print(f()) // prints 103
 
 A declaration named like a compiler intrinsic is refused: `function __trap__()` is "a
 compiler intrinsic and cannot be redefined". A `type` declaration named like a built-in type
-is refused (D1585); a value named like one, `const i32 = 3`, is accepted.
+is refused (D1585); a value named like one, `const i32 = 3`, is accepted. The shadowing above
+covers values; a built-in type name is never shadowed as a type.
 
-> Ruling: owner 2026-10-12 (Q11 (b)), [DECISIONS.md §"A declaration shadows an ambient name
-> of the same name"](../../DECISIONS.md#a-declaration-shadows-an-ambient-name-of-the-same-name-q11-b-owner-ruling-2026-10-12--d4066).
+```vl
+type f64 = { x: i32 }   // refused: a `type` declaration may not take the built-in type name `f64`
+```
+
+```vl
+const i32 = 3
+print(i32) // prints 3
+```
+
+> Why: a built-in type name means the primitive in every annotation, so a `type` declaration
+> of that name could never be referred to, while a value of that name takes nothing from it.
+
+> Status: only top-level `type` declarations are screened: a `type f64 = …` inside a function
+> body is accepted and shadows the primitive there (D18609).
 
 > Status: `type i8 = …`, `type u16 = …` and `type i16 = …` are accepted today (D18513).
 
@@ -509,12 +565,13 @@ export type P = { x: i32 }
 export function twice(self: P): i32 { return self.x * 2 }
 // file: main.vl
 import { P } from "./geo"
+
 const p: P = { x: 3 }
-print(p.twice())   // prints 6
+print(p.twice()) // prints 6
 ```
 
 ```vl
-print(" a ".trim())   // refused: 'trim' is not imported — a free `trim(self: …)` accepting string is exported by "std:str"
+print(" a ".trim()) // refused: 'trim' is not imported — a free `trim(self: …)` accepting string is exported by "std:str"
 ```
 
 > Why: Any other implicit source would make callable a name the reader cannot find in the file,
@@ -543,6 +600,7 @@ print("x")
 // file: main.vl
 import { fy } from "./y"
 import { fx } from "./x"
+
 print("main")
 // prints y, x, main
 ```
@@ -553,10 +611,12 @@ export let n = 1
 print("a")
 // file: b.vl
 import { n } from "./a"
+
 export const m = n + 1
 print("b")
 // file: main.vl
 import { m } from "./b"
+
 print(m)
 // prints a, b, 2
 ```
@@ -566,7 +626,8 @@ print(m)
 print("a runs")
 export function f(): i32 { return 1 }
 // file: main.vl
-import { f } from "./a"   // warns: Unused import `f`
+import { f } from "./a" // warns: Unused import `f`
+
 print("main")
 // prints a runs, main
 ```
@@ -641,7 +702,8 @@ export let origin = { x: 1, y: 2 }
 export function half() { return origin.x / 2 } // () => i32, from lib.vl alone
 // file: main.vl
 import { half } from "./lib"
-print(half())   // prints 0
+
+print(half()) // prints 0
 ```
 
 > Status: not built (ROADMAP.md, L2). An importer's use still types an export: if `main.vl` also

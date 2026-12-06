@@ -3,7 +3,7 @@
 A scripting-feel, structurally-typed language with **types hidden by aggressive
 inference**, compiling to lean **WebAssembly** (WasmGC). Ships an LSP-backed editor
 experience, a CLI, and an in-browser playground. See [`ROADMAP.md`](./ROADMAP.md) for
-the plan and [`DECISIONS.md`](./DECISIONS.md) for the rationale; design notes live in
+the plan; the language is specified in [`docs/spec/`](./docs/spec), and design notes live in
 [`docs/`](./docs).
 
 **VL is self-hosted.** The compiler is written in VL ([`compiler/*.vl`](./compiler)),

@@ -350,7 +350,7 @@ jobs moves onto the IR. Keep binaryen as an optional size pass.
     colliding with `Base64Error`, and the compiler's own AST uses field-name prefixes to keep
     variants apart. A tagged variant also maps directly onto WasmGC subtypes and `br_on_cast`,
     which is cheaper than the current boxed union. This can coexist with structural unions.
-25. **The semantics is being written as rulings.** `DECISIONS.md` has about 310 sections, most of
+25. **The semantics is being written as rulings.** The decision log has about 310 sections, most of
     the last 100 of the form "an un-annotated X delivered to Y is built at Z". That is an
     inference algorithm specified by its cases. L2 is the chance to replace the cases with one
     rule and delete rulings; grade L2's steps by rulings retired, not only by tables retired.

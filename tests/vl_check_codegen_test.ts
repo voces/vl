@@ -213,8 +213,8 @@ const CLEAN_SRC = `let x = 1\nprint(x)\n`;
 // `Circle | null` handed to a generic identity `<T>(x: T): T` came back out with the
 // instance's declared result type, because the pin read the PARAMETER's annotation
 // (`Circle | null`) while the checker had already typed the narrowed expression `Circle`.
-// That is closed and it took a RULING rather than an arm (`DECISIONS.md`, "which channel
-// owns a narrowed argument's type"): the instance's RESULT now substitutes through the same
+// That is closed and it took a RULING rather than an arm (docs/architecture/inst/README.md):
+// the instance's RESULT now substitutes through the same
 // column its parameter slot and body bindings take, so an instance is a function of its
 // registry key, and a narrowed argument pins the narrowed spelling wherever that spelling is
 // one of the annotation's own members. Its grid is
@@ -744,7 +744,7 @@ const CLEAN_SRC = `let x = 1\nprint(x)\n`;
 // What closed it is not a nineteenth carrier: it is ONE HEAP TYPE. A union ARM and a
 // declared STRUCT of its exact layout were two WasmGC heap types in two tables that never
 // cross-deduped, while the checker accepts either wherever the other is expected — which is
-// the same "they MUST share one heap type" argument `DECISIONS.md` derives the struct
+// the same "they MUST share one heap type" argument docs/architecture/records/README.md derives the struct
 // layer's own `sTwin` from. The predecessor's "eighteen candidate compilers have been graded
 // against it without moving it" was true and was measuring the wrong axis: every one of the
 // eighteen was a CARRIER (a pin, a hop, a read leg, an element key) and the defect was a

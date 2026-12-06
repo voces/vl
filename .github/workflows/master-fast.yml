@@ -1,7 +1,7 @@
 # The fast proof of each master push: ci.yml with `fast` (the seed, the `ci` job, and the cheap
 # `checks` rows: tests/vl, tests/vl-scripts, the architecture ratchets, no-python, self-lint and
 # fmt), then a `master-fast` commit status on the commit it tested. Full CI stays coalesced, with
-# hourly master-gates behind it (docs/internals/merge-queue.md, master CI; coordinator ruling,
+# hourly master-gates behind it (docs/internals/coordinator.md, Master CI; coordinator ruling,
 # 2026-12-05: every master red of that day was in one of these rows).
 #
 # Master pushes share one group that never cancels: a running proof always finishes and only the
@@ -104,3 +104,30 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+
+      # This commit's L2 readings and fixpoint, for the pull requests based on it: ci.yml's
+      # ci-cost part 2 restores `vl-base-fuel-m-<sha>-<bin key>` for its base master. ci.yml's
+      # master runs are hourly, so each push records its own here (the tree is its own base). Its
+      # grade is ci.yml's, not this job's: a red reading still saves.
+      - id: setup-deno
+        continue-on-error: true
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version-file: .dvmrc
+      - if: steps.setup-deno.outcome == 'failure'
+        run: npm i -g deno@$(tr -d ' \r\nv' < .dvmrc) && deno --version
+
+      - name: Warm the seed's fuel sidecars
+        run: bash scripts/warm-seed.sh --fuel
+
+      - name: Measure this commit's L2 readings
+        continue-on-error: true
+        run: bash scripts/self-compile-time.sh
+        env:
+          SELF_COMPILE_BASE: ${{ inputs.sha || github.sha }}
+
+      - name: Save this commit's L2 readings for the pull requests based on it
+        uses: actions/cache/save@v5
+        with:
+          path: ~/.cache/vl/base-fuel-seed
+          key: vl-base-fuel-m-${{ inputs.sha || github.sha }}-${{ needs.fast.outputs.bin_key }}

@@ -25,7 +25,7 @@ print(join(split("a,b,c", ","), "-")) // prints a-b-c
 ```
 
 ```vl
-import { x } from "std:nope"   // refused: Cannot resolve import "std:nope"
+import { x } from "std:nope" // refused: Cannot resolve import "std:nope"
 ```
 
 > Why: One module per concern keeps each import narrow, and whole-program dead-code elimination
@@ -106,13 +106,19 @@ use, and `vl std --hash` names it.
 > compiler with the wrong std without a word. So each binary carries its own copy, and an on-disk
 > override, `$VL_STD`, is an explicit development choice that a released `vl` announces on stderr.
 
+A `$VL_STD` that names no directory is an error when `vl` starts, naming the directory; it never
+stands for an empty std.
+
+> Status: a missing `$VL_STD` directory is accepted: `vl std` reports `0 modules`, and a program
+> fails only at its first `std:` import (D18603).
+
 <a id="std2-3"></a>**STD2.3** std has no deprecation mechanism: no annotation marks a name as going away, and
 no version keeps an old name alive. A std name is expected to stay, except as [STD3.4](#std3-4) says. When one has been
 removed, the compiler refuses the old spelling with a message that names the replacement, as a
 migration note that is itself removed at v1 ([diagnostics.md](diagnostics.md)).
 
 ```vl
-print(toString(42))   // refused: undeclared identifier 'toString'
+print(toString(42)) // refused: undeclared identifier 'toString'
 ```
 
 ```vl
@@ -260,7 +266,7 @@ import them, but they are outside std's contract: they may change or go without 
 resolves.
 
 ```vl
-import { stdSmoke } from "std:seed"   // refused: Cannot resolve import "std:seed"
+import { stdSmoke } from "std:seed" // refused: Cannot resolve import "std:seed"
 ```
 
 > Why: `vl test` needs its protocol importable, but holding it to std's contract would freeze an

@@ -26,7 +26,7 @@
 //
 // (2) THE PROFILE IS BEHAVIOUR-PRESERVING. `--closed-world` is an assumption about
 //     the module boundary, not a peephole — it is sound only because VL's boundary
-//     is scalar-only (DECISIONS H6). Every fixture and a representative corpus
+//     is scalar-only (spec M2.5). Every fixture and a representative corpus
 //     spread is run through `vl run <module>` after optimization and must reproduce
 //     its `@log` lines exactly.
 //
@@ -131,7 +131,7 @@ export const MELT_TABLE: Array<{ fixture: string; none: number; O: number; O3: n
   // are unreachable rather than an assertion that they are.
   //
   // AND FELL BY FOUR, ON ALL FOUR LIST ROWS, WHEN A PLAIN BUILD STOPPED EMITTING THE BODIES NO
-  // ROOT REACHES (DECISIONS.md, "A plain build drops the functions no root reaches"): the
+  // ROOT REACHES: the
   // two sites each of `__str_concat__` and `__utf8_enc__` are now `unreachable` stubs. Every
   // reached function disassembles identically, and `-O`/`-O3` are unmoved.
   // Unoptimised, a failing list-index guard reads the module's one empty array of the backing's
@@ -300,13 +300,12 @@ export const LOOP_TABLE: Array<{
   // strongest argument yet for scoping it to the probe's own functions.
   //
   // `-O`/`-O3` carried 6 -> 3 when run-once code stopped absorbing its hot callees
-  // (DECISIONS.md, "`-O3` keeps hot callees out of run-once code"): `run` is called once from
+  // (docs/internals/optimizer-in-vl.md): `run` is called once from
   // top-level code, so `bsearch`, called from `run`'s loop, is its own function again and no
   // loop carries the caller's values and the callee's together. Fewer carried is this gate's fast direction.
   //
-  // `none` 11,4,6 -> 3,0,6 when a plain build stopped emitting the bodies no root reaches
-  // (DECISIONS.md, "A plain build drops the functions no root reaches"). The probe's own
-  // `bsearch`, `run` and start are BYTE-IDENTICAL; the eight loops that left are the six string
+  // `none` 11,4,6 -> 3,0,6 when a plain build stopped emitting the bodies no root reaches.
+  // The probe's own `bsearch`, `run` and start are BYTE-IDENTICAL; the eight loops that left are the six string
   // and UTF-8 helpers above, now `unreachable` stubs. So the `none` count is scoped to what the
   // program can reach, and the wrong-axis firings above can no longer recur. `-O`/`-O3` unchanged.
   // `none` 3,0,6 -> 3,0,3 when a plain build began writing a set read straight back as one
@@ -570,10 +569,10 @@ export const SHAPE_TABLE: Array<{ bench: string; axis: string; O: ShapePins; O3:
     // D1999: functypes left the heap-type rec group, so `-O` merges identical signatures
     // into one type; `-O` 8005 -> 7643 bytes is the type section alone, code and counts unchanged.
     // Both rungs `fns` +1: `main` runs once, so the helper its loop calls stays a function
-    // instead of being inlined into it (DECISIONS.md, "`-O3` keeps hot callees out of run-once
-    // code"). Allocation sites unchanged; wasmtime and V8 timings unchanged.
+    // instead of being inlined into it (docs/internals/optimizer-in-vl.md).
+    // Allocation sites unchanged; wasmtime and V8 timings unchanged.
     // `-O` fns 17 -> 16: a leaf helper of the `std:fmt` code it carries is inlined now
-    // (DECISIONS.md, "`-O` inlines leaf helpers"). Allocation sites unchanged.
+    // (docs/internals/optimizer-in-vl.md). Allocation sites unchanged.
     // D2290: the probe's wrap-trap (`__map_probe__`/`__map_probe_i32__`) now streams a
     // reason before it, cold-branch `__print_char__` code exactly like `emitNumCastTrapMsg`'s
     // per-site message above — `-O` 7670 -> 7960, `-O3` 2174 -> 2472 bytes, structure unchanged.
@@ -598,11 +597,10 @@ export const SHAPE_TABLE: Array<{ bench: string; axis: string; O: ShapePins; O3:
     // append sites and their `ref.eq` frontier test leave: allocs 89 -> 71 and 43 -> 20,
     // refEq 2 -> 1 at both rungs, bytes 8896 -> 8549 and 2639 -> 2292.
     // `-O` fns 15 -> 16, D3565 undone: `std:fmt`'s `bnLen` is a function again. A plain build
-    // stubs the functions no root reaches (DECISIONS.md, "A plain build drops the functions no
-    // root reaches"), so the unreached `bnBitLen` (via `toFixed`/`parseF64`) no longer counts as
+    // stubs the functions no root reaches, so the unreached `bnBitLen` (via `toFixed`/`parseF64`) no longer counts as
     // a caller of it; every caller left is run-once code, one of them in a loop, and `bnLen` has a
-    // loop, so the run-once rule keeps it out (DECISIONS.md, "`-O3` keeps hot callees out of
-    // run-once code"). Bytes 8549 -> 8333, allocation sites unchanged, `-O3` byte-identical.
+    // loop, so the run-once rule keeps it out (docs/internals/optimizer-in-vl.md).
+    // Bytes 8549 -> 8333, allocation sites unchanged, `-O3` byte-identical.
     // Union-member instancing: `toString(i)` is called with a known `i32`, so `-O` builds
     // `toString`'s copy at `i32`, whose other arms (`renderF64` among them) are dead: `-O`
     // 8333 -> 2428 bytes, fns 16 -> 6, allocs 71 -> 17. `-O3` already dropped that code.
@@ -610,7 +608,7 @@ export const SHAPE_TABLE: Array<{ bench: string; axis: string; O: ShapePins; O3:
     // both rungs: allocs 17 -> 18 and 16 -> 17, bytes 2428 -> 2569 and 2262 -> 2394.
     O: { bytes: 2569, fns: 6, allocs: 18, indirect: 0, refEq: 1 },
     // At `-O3` the copy's dead arms take their boxes with them: allocs 20 -> 16, 2292 -> 2262.
-    // 2026-12-05, `-O3` flexible inline size 40 (DECISIONS.md): one helper is inlined into its
+    // 2026-12-05, `-O3` flexible inline size 40 (docs/internals/opt-profile-design.md): one helper is inlined into its
     // two callers, so fns 6 -> 5 and its two allocation SITES are copied, allocs 17 -> 19. The
     // dynamic allocations are unchanged (1,200,096 objects, 20,044,004 bytes) and fuel falls 0.41%.
     O3: { bytes: 2394, fns: 5, allocs: 19, indirect: 0, refEq: 1 },
@@ -623,7 +621,7 @@ export const SHAPE_TABLE: Array<{ bench: string; axis: string; O: ShapePins; O3:
     bench: "collections/map-i32",
     axis: "i32-keyed map: insert, hit/miss probe, iterate",
     // Both rungs `fns` 2 -> 3: the probe helper `main`'s loop calls stays a function, because
-    // `main` runs once (DECISIONS.md, "`-O3` keeps hot callees out of run-once code").
+    // `main` runs once (docs/internals/optimizer-in-vl.md).
     // Allocation sites unchanged; wasmtime and V8 timings unchanged.
     // D2290: the probe's wrap-trap now streams a reason (see `collections/map-string` above)
     // — `-O` 1215 -> 1509, `-O3` 1131 -> 1429 bytes, structure unchanged.
@@ -664,13 +662,13 @@ export const SHAPE_TABLE: Array<{ bench: string; axis: string; O: ShapePins; O3:
     // `-O3` 2890 -> 3099, structure unchanged at both rungs. One cast site, ~230 bytes.
     // D1999: functypes left the heap-type rec group, so `-O` merges identical signatures
     // into one type; `-O` 3617 -> 3215 bytes is the type section alone, code and counts unchanged.
-    // Run-once `main` keeps the hot callees of its loops as functions (DECISIONS.md, "`-O3`
-    // keeps hot callees out of run-once code"). `-O3` fns 5 -> 6, allocs 50 -> 52. `-O` moves
+    // Run-once `main` keeps the hot callees of its loops as functions
+    // (docs/internals/optimizer-in-vl.md). `-O3` fns 5 -> 6, allocs 50 -> 52. `-O` moves
     // further, 3215 -> 8568 bytes, fns 6 -> 17, allocs 51 -> 101: `toString` is no longer
     // inlined into `main`, so open-world `-O` keeps the `std:fmt` code that came with it.
     // Timed with the old and new modules interleaved, wasmtime and V8 are unchanged (±5%).
-    // `-O` fns 17 -> 16, the same leaf of `std:fmt` as on `collections/map-string` (DECISIONS.md,
-    // "`-O` inlines leaf helpers"). Allocation sites unchanged.
+    // `-O` fns 17 -> 16, the same leaf of `std:fmt` as on `collections/map-string`
+    // (docs/internals/optimizer-in-vl.md). Allocation sites unchanged.
     // D2290: the map upsert's probe wrap-trap now streams a reason (see `collections/map-string`
     // above) — `-O3` 3140 -> 3383 bytes, structure unchanged; `-O` stayed within band.
     // D2370: no `live` grow in a module that never deletes (the i32-keyed map also drops its
@@ -735,8 +733,8 @@ export const SHAPE_TABLE: Array<{ bench: string; axis: string; O: ShapePins; O3:
     // slower: the added code is a cold branch outside the search loop.
     //
     // Both rungs fns 1 -> 2, allocs 2 -> 3: the search function, called from `main`'s loop, is
-    // no longer inlined into `main`, which runs once (DECISIONS.md, "`-O3` keeps hot callees
-    // out of run-once code"). Timed at `-O3`: V8 1.70 -> 1.42 s, wasmtime 2.27 -> 2.05 s.
+    // no longer inlined into `main`, which runs once
+    // (docs/internals/optimizer-in-vl.md). Timed at `-O3`: V8 1.70 -> 1.42 s, wasmtime 2.27 -> 2.05 s.
     //
     // SP-056: the two setup casts' reasons are calls of the shared `__as_fail__` helper, a
     // function of its own at both rungs (fns 2 -> 3). In a module this small the helper's body

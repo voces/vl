@@ -275,7 +275,7 @@ copies. An explicit-offset form (`data, dataOff, len`) is additive and lands onl
 consumer needs it.
 
 **Overloads were considered and not pursued.** Separate `u8[]` and `Buf` functions under ONE
-name would need ad-hoc overloading of named functions, and VL has none (`DECISIONS.md` B16:
+name would need ad-hoc overloading of named functions, and VL has none ([spec M5.1](../spec/modules.md#m5-1):
 one binding per name per scope, with operators the only exception). Admitting it would also
 first need an answer to what the bare name means as a function VALUE. A union parameter gets
 one name per operation without either problem.

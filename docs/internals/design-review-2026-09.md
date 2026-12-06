@@ -112,7 +112,7 @@ review is spent inside the consequences of this tier existing), and **numerics**
 strided/2-D helper). Four lenses, from safety, workload, minimalism and performance angles,
 all land inside the same architectural seam.
 
-**Status: a chosen, documented tradeoff, not a defect** — see below (`DECISIONS.md`, "No
+**Status: a chosen, documented tradeoff, not a defect** — see below ([`docs/architecture/README.md`](../architecture/README.md), "No
 second, self-managed object model — linear memory stays ONE scoped tier," names the cost
 explicitly and gives the one case that would justify more: non-GC engine targets). Recorded
 here because four independent hostile readings landing on the same seam is worth knowing even
@@ -143,7 +143,7 @@ wastes a roadmap row and re-litigates a ruling nobody asked to reopen.
 **Chosen tradeoffs — VL made a considered call, the cost is real, and reversing it is a
 different language, not a fix:**
 
-- **Two memory models** (convergence #5 above). `DECISIONS.md` names the cost and the one
+- **Two memory models** (convergence #5 above). `docs/architecture/README.md` names the cost and the one
   condition that would justify more (non-GC engine targets). Not filed.
 - **Structural typing over nominal ADTs**, and everything downstream of it — three union
   runtime encodings, a global structural tag registry, flow-sensitive narrowing standing in
@@ -365,7 +365,7 @@ general "did you mean," which compounds the first finding and is filed narrower 
 
 **C# / evolvability** (full review: [`csharp-evolvability.md`](https://github.com/voces/vl/blob/182434809de3f58d6d28a78001a822c46a06ea2e/docs/internals/design-review-2026-09/csharp-evolvability.md)).
 Sharpest findings: std's total absence of a deprecation mechanism is already turning into a
-standing conservatism tax (two named cases in `DECISIONS.md` of a useful API declined *because*
+standing conservatism tax (two named rulings of a useful API declined *because*
 it can't be taken back) rather than merely a risk; and `flat`'s "subtracts nothing" founding
 invariant already broke once for sub-word fields, with no checker-visible way for a future
 consumer to ask which side of the split a given `flat` type is on.

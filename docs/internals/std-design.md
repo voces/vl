@@ -280,7 +280,7 @@ the rename walker is the riskiest code in the module bridge — land it alone.
 1. **`std:fmt` v1** — pure-VL `toStr` for i32/i64/boolean (the `i32ToStr`
    technique), `padLeft`/`repeat`/`join`-class helpers. **THE EXPORT IS SPELLED
    `toString` SINCE 2026-09-01** — the ambient compiler builtin of that name was
-   retired by owner ruling and this export took it (DECISIONS.md); `toStr` below
+   retired by owner ruling and this export took it ([spec STD2.3](../spec/std.md#std2-3)); `toStr` below
    is the v1 spelling, kept because this list records what each slice shipped. ~~f64→string (shortest
    round-trip, Ryu-class) explicitly DEFERRED — `print` keeps covering floats.~~
    **THAT DEFERRAL IS SPENT (2026-09-01).** `toStr` has an f64 arm and `parseF64`

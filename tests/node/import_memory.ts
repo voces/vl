@@ -4,8 +4,8 @@
 //
 // The window (`--heap-base=` / `--heap-limit=`) is the other half: every unit that allocates
 // `Buf`s starts its bump pointer at the SAME address by default, so two allocating units merged
-// over one memory overwrite each other. This pins that hazard and the fix. DECISIONS.md
-// §"Linear memory is a layout contract" carries the rationale. The merge tests need binaryen's
+// over one memory overwrite each other. This pins that hazard and the fix.
+// docs/internals/cli-design.md carries the rationale. The merge tests need binaryen's
 // `wasm-merge` (`node_modules/.bin`) and skip without it.
 //
 // Run: node --test tests/node/

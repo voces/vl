@@ -9,7 +9,7 @@
 # it is a drop-in seed whose first self-compile lands on the same fixpoint. Inlining stays off
 # because an inlined seed needs about twice the V8 stack, which the playground runs it under.
 # Only the published asset takes this step; the refresh, the CI cache and the ratchets keep the
-# unoptimized fixpoint (DECISIONS.md §"The published seed is binaryen `-O` without inlining").
+# unoptimized fixpoint (docs/internals/genesis-design.md).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

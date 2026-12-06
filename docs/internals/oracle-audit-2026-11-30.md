@@ -26,7 +26,7 @@ No AGREE cell moved into a divergence at any step. `oracle.ts distilled` went fr
 
 A family is what one oracle mechanism change moves. Each step patched one rule, re-ran all
 cases, and read the cells that moved. A change that lost an AGREE was reverted, and its family
-stays open. Each family's sample was then read against DECISIONS.md, the spec and the case's own
+stays open. Each family's sample was then read against the spec and the case's own
 header, and ruled:
 
 - (a), the oracle is wrong: fix the oracle as a class;
@@ -65,7 +65,7 @@ header, and ruled:
 - the union `as` remainder.
 
 **No (b) in any sampled family still on file.** One sample per open family was read, and each
-pins the rule its header and DECISIONS name:
+pins the rule its header names:
 - a record literal built at a later delivery's type;
 - `is` over an empty or annotated list (held for lane CENSUS's single vacuity rule);
 - function `is` by delivered signature;

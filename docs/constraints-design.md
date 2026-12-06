@@ -80,8 +80,8 @@ string form there is since 2026-09-06 (owner ruling 2026-09-01; the
 builtin is GONE and `std:fmt`'s export carries the name — executed the same day — and
 the bound name is one constant, `TPL_RENDER_EXPORT` in `driver.vl`), eventually to the
 derived `show<T>`. As built, the hole's call names an identifier no program can spell and
-the module merge rewrites it onto the merged symbol — see DECISIONS.md, "A template
-literal's stringifier is bound ABSOLUTELY". A hole over a user type calls that type's home
+the module merge rewrites it onto the merged symbol — see
+[spec L7.3a](spec/lexical.md#l7-3a). A hole over a user type calls that type's home
 renderer, the `toString(self: T)` its own module declares, which keeps the binding absolute
 because the callee depends on the type alone (coordinator, 2026-12-03). Bounds, by contrast,
 may be scope-relative — §4 argues why.
@@ -351,16 +351,6 @@ that `tyEq(a,b)` is exactly `tyToStr(a) == tyToStr(b)` decided structurally, and
 nominality in so a newtype keys apart from its base. It is NOT `canon`/`tyToEmitName`, the
 emit-side spelling-dependent renderer CLAUDE.md warns about; that one runs a phase later and
 answers a different question.
-
-**Bounds chain by SUBSUMPTION, not by deferral — the plan's "for free" was half right.** §6
-OQ-3 says bounds chain through nested bounded generics for free. They do at EMIT. They did not
-at CHECK, and the witness is `describe<T: Showable>` relayed through an unbounded `twice<U>`:
-`twice(2.0)` was `vl check`-clean invalid wasm, because the inner call's "instantiation type"
-is still a type variable and deferring it hands the question to a pin that never asks. The
-demand IS knowable there — `U`'s bound either grants what `T`'s bound needs or it does not —
-so it is decided statically, which also puts the error on the declaration that is wrong rather
-than on a caller three modules away. Fixtures: `bound-chains-through-generic.vl` and
-`error-bound-chain-unbounded-relay.vl`.
 
 ### 7.3 Refusals, all with wording
 
