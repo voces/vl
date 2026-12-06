@@ -93,6 +93,7 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `unused-function` | warning | a function never called and not exported |
 | `unused-import` | warning | an imported name never used |
 | `duplicate-import` | warning | a name imported twice from one module |
+| `statement-separator` | warning | a statement that starts on the line the previous statement ends on, with no `;` between them ([lexical.md §L4.1](lexical.md#l4-1)) |
 | `unreachable-code` | warning | a statement after `return`, `break` or a diverging branch |
 | `dead-test` | warning | an `is` test, `==` or `match` arm that flow alone makes impossible: an earlier test's or a write's narrowing, or an arm already covered |
 | `constant-condition` | warning | an `if` or `while` whose condition is a literal boolean that makes a branch dead |

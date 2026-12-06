@@ -18,12 +18,12 @@ print("end")
 // prints 7, end
 ```
 
-<a id="s1-2"></a>**S1.2** Statements are separated by a newline or a `;`, or abut on one line where the next
-token cannot continue the statement before it ([lexical.md §L4.1](lexical.md#l4-1)). Any expression may stand as a
-statement, and its value is discarded.
+<a id="s1-2"></a>**S1.2** Statements are separated by a newline or a `;` ([lexical.md §L4.1](lexical.md#l4-1)). Two
+statements on one line with neither between them are accepted and warned
+(`statement-separator`). Any expression may stand as a statement, and its value is discarded.
 
-```vl layout
-const a = 1; const b = 2; print(a + b)   // prints 3
+```vl
+const a = 1; const b = 2; print(a + b) // prints 3
 ```
 
 <a id="s1-3"></a>**S1.3** `return` is valid only inside a function. At the top level, directly or inside a
