@@ -31,6 +31,11 @@ exemption that silences a dead operator or a finding that fires where the read i
   `compiler/check_narrow_flow.vl:letUnionWriteNarrows`). For a binding
   [`reach-writes`](reach-writes.md) re-points, the fact is that page's join of the reaching writes;
   `narrow` does not compute it.
+  The member a write lands on has two producers today: `compiler/check_narrow_flow.vl:writeReNarrowTy`
+  (asked first by the name arm and the path join row) and `compiler/check_relate_core.vl:writeMemberTy`
+  (every other reader, and the name arm's fallback when the first names none). They merge into
+  `writeMemberTy`: a value lands on the member it is before one it is assignable to, whatever its
+  type, a type variable written or a hole included.
   The non-empty list fact ([narrowing.md §N3.5](../../spec/narrowing.md#n3-5)) has a write
   producer too: a `k.push(…)` statement that pushes a value, noted by the built-in push's check
   (`compiler/check_narrow_ends.vl:nePushSeen`) and opened by the statement walks of a block and a
