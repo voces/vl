@@ -18,8 +18,10 @@ reachable, and a reader that silently takes a released table's emptiness for "no
 Today every table lives from its first write to the end of the compile: the driver resets all of
 them before a compile (`pipelineReset`, each owner's `*StateReset`), and nothing releases one
 earlier. So the live set is the sum of every phase's state, and every collection of the copying
-heap copies tables no remaining phase reads. The measurements behind this are
-[`arch-perf-2026-12.md`](../../internals/arch-perf-2026-12.md) §3 and §8.
+heap copies tables no remaining phase reads. Collection time tracks the bytes copied, so a
+release saves collector CPU as well as peak heap. The measurements, the expected and measured
+savings of both, and the arithmetic are
+[`arch-perf-2026-12.md`](../../internals/arch-perf-2026-12.md) §2, §3, §8 and §10.
 
 - **One registry.** The per-compile reset already enumerates the tables. Each table registers
   its reset once, with its lifetime: the last phase that reads it, per entry. The per-compile

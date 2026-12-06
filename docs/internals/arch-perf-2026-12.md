@@ -311,7 +311,10 @@ mutable top-level list global whose read mask has no bit for this phase or a lat
 | both (dead lists, and `P.toks` at `elabPrepare`) | 23 | 1,129,543 (−24.0%) | 866,342 (−28.6%) | 16.99 GB (−13.8%) | 10,196; 10,058 (−8%) | identical |
 
 The bytes-copied and collector columns come from the timed host (§2), on the instrumented seed,
-two interleaved rounds; "—" is not measured. The heap policy grows the heap less for a smaller
+two interleaved rounds; "—" is not measured. **Expected against measured CPU.** At §2's slope of 0.48 s per GB
+copied, the "both" arm's 2.72 GB fewer bytes copied predict 1.3 s less collection; it measured
+0.68 and 0.98 s less (10,876 → 10,196 and 11,037 → 10,058 ms), because its two extra collections
+each have a fixed cost the slope leaves out. Against about 55 CPU-s that is 1.2 to 1.8%. The heap policy grows the heap less for a smaller
 live set, so the "both" arm collects 23 times against 21, and its collector time falls less than
 its bytes copied.
 
@@ -349,7 +352,7 @@ Ranked by measured ceiling × reach ÷ cost. The units differ: the objective fir
 
 | # | option | family | one mechanism | measured ceiling | cost |
 | --- | --- | --- | --- | --- | --- |
-| 1 | [`phase-life`](../architecture/proposals/phase-life.md) | retention | each table released at its last reading phase's exit through the per-compile reset's registry; a released read traps | −11.5% peak now (dead lists); −24.0% with tokens behind a span table (§8); at most 27% of bytes copied (§3), about 5% of CPU | low to medium; no reader change for the dead-list half |
+| 1 | [`phase-life`](../architecture/proposals/phase-life.md) | retention | each table released at its last reading phase's exit through the per-compile reset's registry; a released read traps | peak −11.5% now (dead lists), −24.0% with tokens behind a span table (§8). CPU: the prototype measured 0.7 to 1.0 s less collection (1.2–1.8%); the ceiling is §3's 5.23 GB not copied × 0.48 s/GB ≈ 2.5 s, about 4.5% of 55 CPU-s, if the heap policy does not add collections | low to medium; no reader change for the dead-list half |
 | 2 | sparse tables | side-table layout | one column type whose storage (dense, keyed, or dense over a smaller id space) is chosen from the table's occupancy and read count, behind one accessor | about 170 MiB of the 193 MiB the under-10% tables hold at payload entry; about 0.7 s of collector time (§5) | medium, per table; a keyed read costs fuel, so the hot sparse tables stay dense. It would edit the architecture README §3 ("parallel arrays indexed by node") |
 | 3 | interning, stage (ii) | string identity | `i32` symbol ids in node fields and tables | 2.5% of fuel (§7); about 4 MB of live set | high: every name field and its readers |
 | 3a | interning, stage (i) | string identity | the lexer interns lexemes into a table seeded with the literal pool | the byte loop of 7.1% of `__str_eq__` calls, a fraction of 2.1% of fuel (§7) | low; no call-site change |
