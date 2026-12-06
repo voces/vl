@@ -1085,7 +1085,8 @@ const lintRankCompilerNoInterp = 9
 const lintRankByteAsCp = 10
 const lintRankArenaSlotWrite = 11
 const lintRankStmtSep = 12
-const lintRankCount = 13
+const lintRankStdIntrinsic = 13
+const lintRankCount = 14
 
 // Offer `ix` to the structural rules that can fire on its kind. Each visitor still opens
 // with its own `is` test; this only skips the ones whose test would fail. A new rule is
@@ -1100,6 +1101,7 @@ function lintVisitAll(ix: i32) {
     arenaSlotWriteVisit(ix)
   } else if n is Call {
     byteAsCpVisit(ix)
+    stdIntrinsicVisit(ix)
   } else if n is Block {
     unreachableVisit(ix)
     unusedPureExprVisit(ix)
@@ -1176,6 +1178,7 @@ function lintRankOfCode(code: string) {
   if code == "byte-as-code-point" { return lintRankByteAsCp }
   if code == "arena-slot-write" { return lintRankArenaSlotWrite }
   if code == "statement-separator" { return lintRankStmtSep }
+  if code == "std-intrinsic-wrapper" { return lintRankStdIntrinsic }
   return lintRankCount
 }
 
@@ -2564,6 +2567,65 @@ function compilerNoInterpVisit(ix: i32) {
       )
     }
   }
+  return 0
+}
+
+// ── 4g. a library std module calls no intrinsic (std-intrinsic-wrapper) ──────
+
+// The std modules that formalize intrinsics, each export a thin wrapper adding a contract; every
+// other std module is library code and reaches an intrinsic only through one of their exports.
+// `__trap__` is exempt. Rule and list: docs/internals/std-api-review.md.
+const stdFloorModules = [
+  "args",
+  "atomic",
+  "buffer",
+  "bytes",
+  "env",
+  "fs",
+  "math",
+  "process",
+  "random",
+  "simd",
+  "time",
+  "utf8",
+]
+
+// The std module scope key `p` names (`std/x.vl` or `std:x` gives `x`), or "".
+function stdModuleOf(p: string): string {
+  if !scaIsStd(p) { return "" }
+  let m = p.slice(4, p.length)
+  if m.length > 3 && txAt(m, m.length - 3, m.length, ".vl") {
+    m = m.slice(0, m.length - 3)
+  }
+  return m
+}
+
+function stdIntrinsicVisit(ix: i32) {
+  const m = stdModuleOf(scaRunPath)
+  if m == "" { return 0 }
+  for f in stdFloorModules {
+    if f == m { return 0 }
+  }
+  const n = nodeAt(ix)
+  if !(n is Call) { return 0 }
+  const c = nodeAt(unwrapParen(n.callFn))
+  if !(c is Ident) { return 0 }
+  const nm = c.identName
+  if nm == "__trap__" || nm.length < 5 { return 0 }
+  if !txAt(nm, 0, 2, "__") || !txAt(nm, nm.length - 2, nm.length, "__") {
+    return 0
+  }
+  const first = nodeStartTok(ix)
+  if first < 0 { return 0 }
+  lintEmitAtSpan(
+    "std-intrinsic-wrapper",
+    "std:" + m + " is a library module and calls no intrinsic: call the floor module's "
+      + "export that wraps `" + nm + "`, or write it in VL",
+    "warning",
+    P.toks[first].line,
+    P.toks[first].col,
+    tokFirstLineEndCol(nodeSpanEndTok(ix)),
+  )
   return 0
 }
 
