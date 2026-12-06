@@ -8,16 +8,21 @@ import { T, TyObj, tyAt } from "./check_types"
 import { RNullable, RPrim, repNodeAt, repNodeOfTy, repRowId } from "./emit_rep"
 import { sTyIx } from "./emit_state"
 import { i32ListHas } from "./listutil"
+import { recFieldsHeldAlike } from "./check_ty_relate"
 
 // Shape (`repRowId`) to the arm type its rows lead with.
 let armLeadArm: {[i32]: i32} = Map()
 // Shapes asked to lead two arms, or lifted to a record that is not their lead arm: no lead,
 // counted as the conflict set.
-// The cause: 1 two arms, 2 a lift to a record that is not the arm, 3 itself a union arm.
+// The cause: 1 arms no one of which holds every other's fields, 2 a lift to a record that is not
+// the arm.
 let armLeadConflict: {[i32]: i32} = Map()
 
 export function armLeadReset() {
   armLeadArm = Map()
+  armLeadArms = Map()
+  armLeadMates = []
+  armLeadMatesSeen = Map()
   armLeadConflict = Map()
   armLeadIsArm = Map()
   armLeadLifts = []
@@ -43,18 +48,102 @@ export function armLeadOffSet(v: i32) {
   return 0
 }
 
+// Shape to the distinct arm types it is delivered at, one per row (`repRowId`).
+let armLeadArms: {[i32]: i32[]} = Map()
+// Groups of record types one union holds under one field-name set (tag-mates, or rolled and
+// unrolled spellings of one type): each group's shapes share one lead.
+let armLeadMates: i32[][] = []
+
 // Notes that a record of static type `st` is delivered at union arm `arm`.
 export function armLeadNote(st: i32, arm: i32) {
   if armLeadOff { return 0 }
   const key = armLeadKey(st)
   if key < 0 || arm < 0 || repRowId(arm) == key { return 0 }
-  if armLeadConflict.has(key) { return 0 }
-  const prev = armLeadArm[key] ?? -1
-  if prev < 0 {
-    armLeadArm[key] = arm
-  } else if repRowId(prev) != repRowId(arm) {
-    armLeadConflict[key] = 1
-    armLeadArm.delete(key)
+  const arms = armLeadArms[key] ?? []
+  if arms.length == 0 { armLeadArms[key] = arms }
+  for a in arms {
+    if repRowId(a) == repRowId(arm) { return 0 }
+  }
+  arms.push(arm)
+  return 0
+}
+
+// Unions whose arms `armLeadMatesNote` grouped.
+let armLeadMatesSeen: {[i32]: boolean} = Map()
+
+// Notes the record arms `mems` of union `u`: those sharing a field-name set share one lead.
+export function armLeadMatesNote(u: i32, mems: i32[]) {
+  if armLeadMatesSeen.has(u) { return 0 }
+  armLeadMatesSeen[u] = true
+  const done: boolean[] = []
+  for m in mems { done.push(false) }
+  let i = 0
+  while i < mems.length {
+    if !done[i] {
+      const g: i32[] = [mems[i]]
+      let j = i + 1
+      while j < mems.length {
+        if !done[j] && armLeadSameNames(mems[i], mems[j]) {
+          g.push(mems[j])
+          done[j] = true
+        }
+        j = j + 1
+      }
+      if g.length > 1 { armLeadMates.push(g) }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// Whether record types `a` and `b` name one field set.
+function armLeadSameNames(a: i32, b: i32): boolean {
+  const x = tyAt(a)
+  const y = tyAt(b)
+  if (
+    !(x is TyObj)
+    || !(y is TyObj)
+    || x.objFieldNames.length != y.objFieldNames.length
+  ) {
+    return false
+  }
+  for n in x.objFieldNames {
+    if !y.objFieldIx.has(n) { return false }
+  }
+  return true
+}
+
+// Decides each shape's lead from its arm set, pooled over its tag-mates: the arm whose fields hold
+// every other arm's, stored alike; no such arm puts the shape in the conflict set.
+function armLeadPick() {
+  for g in armLeadMates {
+    const pool: i32[] = []
+    for m in g {
+      for a in armLeadArms[armLeadKey(m)] ?? [] { pool.push(a) }
+    }
+    if pool.length > 0 {
+      for m in g {
+        const k = armLeadKey(m)
+        if k >= 0 { armLeadArms[k] = pool }
+      }
+    }
+  }
+  for key in armLeadArms.keys() {
+    const arms = armLeadArms[key] ?? []
+    let lead = -1
+    for w in arms {
+      if lead < 0 {
+        let holds = true
+        for a in arms {
+          if repRowId(a) != repRowId(w) && !recFieldsHeldAlike(w, a) {
+            holds = false
+          }
+        }
+        if holds { lead = w }
+      }
+    }
+    if lead >= 0 && repRowId(lead) != key { armLeadArm[key] = lead }
+    else if lead < 0 { armLeadConflict[key] = 1 }
   }
   return 0
 }
@@ -70,32 +159,25 @@ export function armLeadLiftNote(src: i32, dst: i32) {
 // Shapes that are themselves a union's record arm.
 let armLeadIsArm: {[i32]: boolean} = Map()
 
-// Notes record type `m` as some union's arm: its variant row keeps name order, so its own struct
-// rows lead with no arm.
+// Notes record type `m` as some union's arm, which a lift's reserved-slot chain may not run
+// through (`armLeadChains`).
 export function armLeadArmNote(m: i32) {
   const key = armLeadKey(m)
   if key >= 0 { armLeadIsArm[key] = true }
   return 0
 }
 
-// Settles the lifts, then moves every led shape that is itself an arm to the conflict set. A
-// lifted shape keeps its lead only where the arm it is lifted to can reserve the lead's fields
-// (`armLeadChains`); otherwise it joins the conflict set.
+// Picks each shape's lead (`armLeadPick`), then settles the lifts: a lifted shape keeps its lead
+// only where the arm it is lifted to can reserve the lead's fields (`armLeadChains`); otherwise
+// it joins the conflict set.
 export function armLeadSettle() {
+  armLeadPick()
   let i = 0
   while i + 1 < armLeadLifts.length {
     armLeadLiftSettle(armLeadLifts[i], armLeadLifts[i + 1])
     i = i + 2
   }
   armLeadChainsCheck()
-  const drop: i32[] = []
-  for key in armLeadArm.keys() {
-    if armLeadIsArm.has(key) { drop.push(key) }
-  }
-  for key in drop {
-    armLeadConflict[key] = 3
-    armLeadArm.delete(key)
-  }
   return 0
 }
 
@@ -215,7 +297,7 @@ export function armLeadViaOf(ty: i32): i32 {
   return if key < 0 { -1 } else { armLeadVia[key] ?? -1 }
 }
 
-// How many shapes are in the conflict set for cause `cause` (1, 2 or 3; 0 for all).
+// How many shapes are in the conflict set for cause `cause` (1 or 2; 0 for all).
 export function armLeadConflictCount(cause: i32) {
   if cause == 0 { return armLeadConflict.length }
   let n = 0
