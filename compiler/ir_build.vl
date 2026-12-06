@@ -11893,14 +11893,13 @@ function pushRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   const pp = pushPlanOf(ix, ibFnIx)
   if pp == null { return missRhs("push plan") }
   const why = pushPlainWhy(pp, ibFnIx)
-  // A late receiver held in its own local is read by index after the value either way.
   const late = why == "push late receiver"
   const held = pushRecvHeldAtRest(pp.ppRecv)
   // A nullable element slot's push is legacy's plain build of the value (`pushNestSlot`).
   const nest = why == "push nested list element"
   if why != "" && !late && !nest { return missRhs(why) }
-  // Any other late receiver is built after the value, as legacy stages it (D1280).
-  if late && !held { return pushLateRhs(b, c, m, ix) }
+  // A late receiver is read first and held in a local of its own (D1280, D18560).
+  if late { return pushLateRhs(b, c, m, ix) }
   const clear = !endsInTemp(b)
   const at = b.length
   const v = pushRecvExpr(b, m.memObj)
@@ -12021,26 +12020,28 @@ function pushValueAssignsRecv(b: i32[], v: Opnd, at: i32): boolean {
   return false
 }
 
-// A `.push` `ix` whose value stages a list receiver of its own: the value at the receiver's element
-// rep, then the receiver, so the value's list op cannot overwrite this push's staged receiver.
+// A `.push` `ix` whose value stages a list receiver of its own: the receiver first (E10.1), held
+// in a local of its own, so the value's list op cannot overwrite it; then the value at its element
+// rep. The lowering writes the value, then reads that local or the receiver variable's own.
 function pushLateRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   const ln = repNodeAt(exprRepOf(m.memObj))
   if !(ln is RList) { return missRhs("push operand coercion") }
   const er = if repSubWord(ln.rlsElem) { repNodeOfTy(TY_I32) } else { ln.rlsElem }
-  const x0 = deliver(b, c.callArgs[0], er, -1)
-  if ibMiss != "" { return missRhsKept() }
-  const x = if irBOpRep(x0) != er { irConvertStored(b, x0, er, repTyOf(er), c.callArgs[0]) } else { x0 }
-  if ibMiss != "" { return missRhs(ibMiss) }
-  if irBOpRep(x) != er { return missRhs("push operand coercion") }
   const at = b.length
-  const v = pushRecvExpr(b, m.memObj)
-  if ibMiss != "" || irBOpRep(v) != exprRepOf(m.memObj) {
+  const v0 = pushRecvExpr(b, m.memObj)
+  if ibMiss != "" || irBOpRep(v0) != exprRepOf(m.memObj) {
     return missRhs("push operand coercion")
   }
   if ifBelowLead(b, at, "push short-circuit operand") {
     return missRhs("push short-circuit operand")
   }
-  const r: Rhs = { lpV: v, lpX: x, lpAt: ix, lpRecvLast: true }
+  const v = heldAtRep(b, v0, m.memObj)
+  const x0 = deliver(b, c.callArgs[0], er, -1)
+  if ibMiss != "" { return missRhsKept() }
+  const x = if irBOpRep(x0) != er { irConvertStored(b, x0, er, repTyOf(er), c.callArgs[0]) } else { x0 }
+  if ibMiss != "" { return missRhs(ibMiss) }
+  if irBOpRep(x) != er { return missRhs("push operand coercion") }
+  const r: Rhs = { lpV: v, lpX: x, lpAt: ix, lpRecvLast: false }
   return r
 }
 
