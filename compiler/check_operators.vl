@@ -320,6 +320,7 @@ import {
   isVarTyIxOf,
   isVarTyIxSetAt,
   luAt,
+  luCastSiteNote,
   luRef,
   luTrap,
   luValueAt,
@@ -3038,7 +3039,9 @@ function checkCastUnionArm(
   // consulted at all — that is the whole point of the form. It is lowered to its test, so the
   // miss traps with its located reason.
   if n.asMode == "trap" {
+    if tyHoldsCollection(target) { return target }
     const lowered = castFitAt(n, ix, argU, target, target)
+    if lowered != -1 { luCastSiteNote(ix) }
     return if lowered != -1 { lowered } else { target }
   }
   // `as?` coalesces to null, so the expression is `T | null` — again nothing propagates.
@@ -3143,7 +3146,13 @@ function castFitAt(n: AsExpr, ix: i32, argU: i32, arm: i32, target: i32): i32 {
   why.push(
     luAt(
       mkStr(
-        "\"" + trapReasonAt("as! " + n.asTy, nodeToks[ix] ?? -1, "not exact") + "\"",
+        "\""
+          + trapReasonAt(
+          "as! " + n.asTy,
+          if ix >= 0 && ix < nodeToks.length { nodeToks[ix] } else { -1 },
+          "not exact",
+        )
+          + "\"",
         pos,
       ),
       ix,
@@ -3372,6 +3381,21 @@ function checkNonNullAssert(n: Unary, ix: i32, arg: i32): i32 {
   stmts.push(pick)
   luValueAt(ix, stmts, pos)
   return checkNodeHook(ix)
+}
+
+// Whether `ty` is or has as a member a list, map or set, whose hit a lowered `as!` could not
+// deliver through a binding, since a narrowed collection is not delivered whole.
+function tyHoldsCollection(ty: i32): boolean {
+  if ty < 0 || ty >= T.tys.length { return false }
+  const t = tyAt(ty)
+  if t is TyArray || t is TyMap { return true }
+  if t is TyNullable { return tyHoldsCollection(t.nInner) }
+  if t is TyUnion {
+    for m in t.uMembers {
+      if tyHoldsCollection(m) { return true }
+    }
+  }
+  return false
 }
 
 // A located trap's reason, `<head> at <file>:<line>:<col>: <tail>`, for token `tk`: the place
