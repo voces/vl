@@ -376,10 +376,9 @@ function skipCovered() {
   return 0
 }
 
-// Whether a pending comment sits in the PUNCTUATION of a bracketed list — before the first
-// item, between two items, or after the last — rather than inside an item, which renders
-// itself and hosts its own comments. Only a gap has no printer to take the comment, so only
-// a gap forces the verbatim anchor; an item with no span answers no (D1777).
+// Whether a comment sits in the punctuation of a bracketed list — before the first item,
+// between two, or after the last — rather than inside an item, which hosts its own. Such a
+// list is laid out around it (`commentedList`); an item with no span answers no (D1777).
 function commentInListGaps(from: i32, stop: i32, items: i32[]) {
   if from < 0 || stop < from { return false }
   let lo = from
@@ -388,11 +387,19 @@ function commentInListGaps(from: i32, stop: i32, items: i32[]) {
     const a = nodePos(items[i])
     const b = nodeEndOf(items[i])
     if a < lo || b < a || b > stop { return false }
-    if commentInCharSpan(lo, a) { return true }
+    if commentInGap(lo, a) { return true }
     lo = b
     i = i + 1
   }
-  return commentInCharSpan(lo, stop)
+  return commentInGap(lo, stop)
+}
+
+// Whether any comment, placed or not, starts in `[start, stop)`. A list decides its layout by
+// this, as it finds its gap comments, by offset alone, so every render decides the same.
+function commentInGap(start: i32, stop: i32) {
+  if start < 0 || stop <= start { return false }
+  const k = firstCommentAt(start)
+  return k < cmtText.length && cmtStart[k] < stop
 }
 
 // Whether any pending comment starts inside the char span `[start, stop)`.
@@ -407,11 +414,26 @@ function commentInCharSpan(start: i32, stop: i32) {
   return false
 }
 
-// Emit every own-line comment that starts strictly before source `line`.
-function emitLeadingComments(indent: i32, line: i32) {
+// The offset of a node's closing token (its last character), which a comment inside the
+// construct after its last item precedes; -1 for a node with no span.
+function closeAt(ix: i32) {
+  const e = nodeEndOf(ix)
+  if e <= 0 { return -1 }
+  return e - 1
+}
+
+// The offset source line `l` starts at, for a statement with no span of its own.
+function lineStartOffset(l: i32) {
+  if l < 1 || l >= lineStart.length { return fmtSrc.length }
+  return lineStart[l]
+}
+
+// Emit every own-line comment anchored before the token at offset `at`: an own-line comment
+// belongs to the token that follows it, so the printer of that token's line places it.
+function emitLeadingComments(indent: i32, at: i32) {
   let prev = 0
   skipCovered()
-  while cmtCursor < cmtText.length && cmtLine[cmtCursor] < line {
+  while cmtCursor < cmtText.length && cmtStart[cmtCursor] < at {
     // Keep a single source blank line between consecutive own-line comments, so a
     // section header stays separated from the comment that follows it.
     if prev > 0 && cmtLine[cmtCursor] - prev > 1 { fmtEmitRaw("\n") }
@@ -425,7 +447,7 @@ function emitLeadingComments(indent: i32, line: i32) {
     }
   }
   // …and a blank between the last comment and the code it precedes.
-  if prev > 0 && line > 0 && line - prev > 1 { fmtEmitRaw("\n") }
+  if prev > 0 && at >= 0 && lineOf(at) - prev > 1 { fmtEmitRaw("\n") }
   return 0
 }
 
@@ -433,20 +455,20 @@ function emitLeadingComments(indent: i32, line: i32) {
 // rather than writing to the buffer. Same consumption, same indentation; the caller splits the
 // result into lines. A printer with no comment flush of its own leaves the comments pending,
 // and whatever renders next swallows them.
-function takeLeadingComments(indent: i32, line: i32) {
+function takeLeadingComments(indent: i32, at: i32) {
   const saved = outBuf
   outBuf = []
-  emitLeadingComments(indent, line)
+  emitLeadingComments(indent, at)
   const got = joinOut()
   outBuf = saved
   return got
 }
 
 // How many pending comments start strictly before `line` (peek, no consume).
-function peekLeadingCount(line: i32) {
+function peekLeadingCount(at: i32) {
   let n = 0
   let i = cmtCursor
-  while i < cmtText.length && cmtLine[i] < line {
+  while i < cmtText.length && cmtStart[i] < at {
     if !commentCovered(i) { n = n + 1 }
     i = i + 1
   }
@@ -603,6 +625,7 @@ export function formatProgram(progRoot: i32) {
     // hoists it into `progStmts` and it stays at its lexical position as well.
     topPrevLine = emitImports()
     fmtBrkVal = Map()
+    exprSeen = Map()
     fmtFoldBreaks(progRoot)
     const stmts: i32[] = []
     let fi = 0
@@ -744,8 +767,9 @@ function fmtImport(kw: i32, pathTok: i32) {
   // A comment inside the braces cannot ride the reflowed list — rebuilt on one
   // line, the `//` would swallow the names after it and the `} from "…"` tail
   // (and the wrapped form would tear it off its name). Keep such an import
-  // verbatim; the caller consumes the comments the slice reproduces.
+  // verbatim, its span marked so the comments the slice reproduces are placed once.
   if importHasComment(t.start, endTok.start) {
+    markVerbatim(t.start, endTok.start + endTok.text.length)
     return fmtSrc.slice(t.start, endTok.start + endTok.text.length)
   }
   // The flat `{ … }` name list: find its closing `}` (imports never nest braces).
@@ -906,7 +930,7 @@ function emitImports() {
         ownLast = importOwnLeadLast(startLine)
         if ownLast >= 0 { ownFirst = importOwnLeadFirst(ownLast) }
       }
-      let leading = peekLeadingCount(startLine)
+      let leading = peekLeadingCount(t.start)
       if sawCode {
         leading = 0
         if ownLast >= 0 { leading = ownLast - ownFirst + 1 }
@@ -921,13 +945,9 @@ function emitImports() {
       if sawCode {
         if ownLast >= 0 { emitImportOwnLead(ownFirst, ownLast) }
       } else {
-        emitLeadingComments(0, startLine)
+        emitLeadingComments(0, t.start)
       }
       const src = fmtImport(i, found)
-      // A comment-bearing import came back verbatim with its interior comments
-      // reproduced in place — consume them so they are not re-emitted after it
-      // (no-op for the reflowed form: no pending comment lies in its span).
-      consumeInlineSpan(startLine, endTok.line)
       emitLine(0, src)
       const tk = trailerAt(endTok.start + endTok.text.length)
       if tk >= 0 { emitTrailer(0, tk) }
@@ -1067,13 +1087,13 @@ function emitExternAt(k: i32, prevLine: i32, forceBlank: boolean) {
   const t = P.toks[extRecStart[k]]
   const e = P.toks[extRecStop[k]]
   const startLine = t.line
-  const leading = peekLeadingCount(startLine)
+  const leading = peekLeadingCount(t.start)
   if outBuf.length > 0 {
     if forceBlank || (prevLine > 0 && startLine - prevLine > 1 + leading) {
       fmtEmitRaw("\n")
     }
   }
-  emitLeadingComments(0, startLine)
+  emitLeadingComments(0, t.start)
   emitLine(0, fmtExtern(k) + trailerFor(e.start + e.text.length))
   return e.line
 }
@@ -1167,7 +1187,9 @@ function emitStatements(stmts: i32[], indent: i32) {
       if afterImports || gapTo - prevLine > 1 { fmtEmitRaw("\n") }
     }
     afterImports = false
-    emitLeadingComments(indent, sLine)
+    let at = nodePos(ix)
+    if at < 0 { at = lineStartOffset(sLine) }
+    emitLeadingComments(indent, at)
     // A `;` run the author wrote on one line stays joined when every member is a leaf, no
     // comment lies inside it and it fits; otherwise it splits at every `;`. Its trailing
     // comment is its last statement's. A join is never introduced across lines.
@@ -1308,21 +1330,6 @@ function emitBreakContinue(kw: string, label: string, indent: i32) {
   return 0
 }
 
-// Consume the comments the verbatim slice of a type or union declaration already reproduces
-// inline — every pending comment on lines [startLine, stopLine] except a trailing comment on
-// the closing line, which sits after the `}` and is placed by the statement's epilogue. Without this
-// they are re-emitted as own-line comments after the declaration.
-function consumeInlineSpan(startLine: i32, stopLine: i32) {
-  while cmtCursor < cmtText.length && cmtLine[cmtCursor] <= stopLine {
-    if cmtLine[cmtCursor] < startLine { return 0 }
-    if cmtLine[cmtCursor] == stopLine && cmtTrailing[cmtCursor] == 1 {
-      return 0
-    }
-    cmtCursor = cmtCursor + 1
-  }
-  return 0
-}
-
 // Split `s` at every top-level occurrence of `sep`, returning each part trimmed. Top-level
 // means not nested inside `()`/`[]`/`{}`/`<>` and not inside a string; the `>` of a `=>`
 // arrow is not a bracket close, so a function type in a field stays intact. It breaks a
@@ -1409,12 +1416,10 @@ function wrapTypeDecl(codeLine: string, indent: i32, isRecord: boolean) {
 function emitTypeOrUnionDecl(ix: i32, indent: i32, isRecord: boolean) {
   const raw = rstripWsAll(sliceNode(ix))
   const lines = splitLines(raw)
-  const stopLine = stopLineOf(ix)
-  // The slice reproduces the decl verbatim (including any inline comments inside
-  // it — the trailing comment on the opening line and per-field comments), so mark
-  // those consumed before reading the closing trailer. The parser drops `export`,
-  // so recover it from the token stream (like let/function).
-  consumeInlineSpan(startLineOf(ix), stopLine)
+  // The AST keeps no type syntax, so the declaration is its source slice, which reproduces
+  // every comment inside its span; the span is marked so none is placed a second time. The
+  // parser drops `export`, so it is recovered from the token stream (like let/function).
+  markVerbatim(nodePos(ix), nodeEndOf(ix))
   // A single-line declaration whose code overflows the width gets wrapped, one union member
   // or struct field per line; a trailing comment does not count toward the width. An already
   // multi-line declaration keeps its layout.
@@ -1503,7 +1508,7 @@ function emitBlockBody(blockIx: i32, indent: i32) {
     // empty block) but before the closing `}`. Without this they stay pending and
     // bind to the next statement emitted — e.g. a `// skip` in an empty `if` branch
     // would reappear inside the following `else if` branch.
-    emitLeadingComments(indent + 1, stopLineOf(blockIx))
+    emitLeadingComments(indent + 1, closeAt(blockIx))
   }
   return 0
 }
@@ -1668,11 +1673,11 @@ function inlineBlockBody(blockIx: i32, indent: i32) {
 // close the previous clause and emit it. True means the caller writes the clause WITHOUT the
 // leading `}` — the brace is already out. `emitBlockBody` has flushed the previous body's own
 // comments by now, so anything still pending starts at or after that closing brace.
-function splitFusedClause(indent: i32, line: i32) {
-  if line < 1 { return false }
-  if peekLeadingCount(line) == 0 { return false }
+function splitFusedClause(indent: i32, at: i32) {
+  if at < 0 { return false }
+  if peekLeadingCount(at) == 0 { return false }
   emitLine(indent, "}")
-  emitLeadingComments(indent, line)
+  emitLeadingComments(indent, at)
   return true
 }
 
@@ -1774,7 +1779,7 @@ function emitIfChain(ix: i32, node: IfStmt, indent: i32) {
     // D1646 — a formatter does not move a comment across a clause boundary, so the fused
     // `} else if` splits into `}`, the comment, then the clause, giving the comment the line
     // the source gave it. The fusion is kept whenever no comment sits there.
-    if m > 0 && splitFusedClause(indent, startLineOf(condIxs[m])) {
+    if m > 0 && splitFusedClause(indent, nodePos(condIxs[m])) {
       prefix = "else if "
     }
     emitCondHead(indent, prefix, condIxs[m], " {")
@@ -1782,7 +1787,7 @@ function emitIfChain(ix: i32, node: IfStmt, indent: i32) {
     m = m + 1
   }
   if hasElse {
-    if splitFusedClause(indent, startLineOf(elseBodyIx)) {
+    if splitFusedClause(indent, nodePos(elseBodyIx)) {
       emitLine(indent, "else {")
     } else {
       emitLine(indent, "} else {")
@@ -1954,6 +1959,22 @@ function letInline(_ix: i32, node: LetDecl, indent: i32) {
 // Render expression node `ix`. `column` is the visual column the expression
 // starts at (for reflow). Returns possibly-multiline text.
 function expr(ix: i32, indent: i32, column: i32) {
+  if ix >= 0 && ix < P.nodes.length {
+    if exprSeen.has(ix) {
+      replayCommentsIn(nodePos(ix), nodeEndOf(ix))
+    } else {
+      exprSeen[ix] = true
+    }
+  }
+  return exprRender(ix, indent, column)
+}
+
+// Every node a printer has rendered. A printer renders a node again when it threw a trial
+// render away, and that render may have placed the comments in the node's span, so `expr`
+// replays them first: a discarded trial never takes a comment from the render that is kept.
+let exprSeen: {[i32]: boolean} = Map()
+
+function exprRender(ix: i32, indent: i32, column: i32) {
   if ix < 0 || ix >= P.nodes.length { return "" }
   const n = nodeAt(ix)
   // D1045 — demangled. This is one of three places the formatter prints a name the node
@@ -2151,10 +2172,7 @@ function matchExprFmt(ix: i32, n: MatchExpr, indent: i32, column: i32) {
     // the arm's own indent before the arm renders. Left pending it is picked up by whatever
     // prints next: the arm's body block, or — for a braceless arm — the statement after the
     // whole `match`.
-    pushLines(
-      out,
-      takeLeadingComments(indent + 1, startLineOf(n.matchPats[start])),
-    )
+    pushLines(out, takeLeadingComments(indent + 1, nodePos(n.matchPats[start])))
     // Or-patterns the author wrote one per line stay one per line, so two changes adding
     // different members of a long arm merge.
     let sep = " | "
@@ -2180,7 +2198,7 @@ function matchExprFmt(ix: i32, n: MatchExpr, indent: i32, column: i32) {
     k = k + 1
   }
   // A comment after the last arm belongs inside the `match`, for the same reason.
-  pushLines(out, takeLeadingComments(indent + 1, stopLineOf(ix)))
+  pushLines(out, takeLeadingComments(indent + 1, closeAt(ix)))
   out.push(closePad + "}")
   return joinLines(out)
 }
@@ -2376,9 +2394,8 @@ function emitFirstIndented(indent: i32, text: string) {
 }
 
 // Emit each top-level `&&`/`||` operand of a wrapped condition on its own line at
-// `indent`, every line but the first led by its operator. The condition sits inside the
-// forced `(`, so even a `-` link continues. A non-chain condition is emitted as a single
-// (possibly wrapped) operand.
+// `indent`, every line but the first led by its operator; a `-` link is written `- x`, so it
+// continues (L4.3). A non-chain condition is emitted as a single (possibly wrapped) operand.
 function emitCondOperands(ix: i32, indent: i32) {
   const n = nodeAt(ix)
   if n is BinExpr {
@@ -2401,8 +2418,8 @@ function emitCondOperands(ix: i32, indent: i32) {
   return 0
 }
 
-// Emit `<prefix><cond><suffix>` as a head line, switching to the forced-paren
-// multi-line form when the inline head would overflow the width.
+// Emit `<prefix><cond><suffix>` as a head line, breaking the condition at its operators when
+// the inline head would overflow the width.
 function emitCondHead(
   indent: i32,
   prefix: string,
@@ -2415,9 +2432,21 @@ function emitCondHead(
     emitLine(indent, head)
     return 0
   }
-  emitLine(indent, prefix + "(")
-  emitCondOperands(unwrapOuterParen(condIx), indent + 1)
-  emitLine(indent, ")" + suffix)
+  // The author's own parentheses keep the broken condition inside them; without them it
+  // breaks at its operators, each continuing line led by one (L4.2), and gains none.
+  const cn = nodeAt(condIx)
+  if cn is Paren {
+    emitLine(indent, prefix + "(")
+    emitCondOperands(unwrapOuterParen(condIx), indent + 1)
+    emitLine(indent, ")" + suffix)
+    return 0
+  }
+  const saved = outBuf
+  outBuf = []
+  emitCondOperands(condIx, indent + 1)
+  const body = rstripNl(joinOut())
+  outBuf = saved
+  emitLine(indent, prefix + trimWsStart(body) + suffix)
   return 0
 }
 
@@ -2461,6 +2490,8 @@ function unary(_ix: i32, node: Unary, indent: i32, column: i32) {
     }
     return expr(node.unArg, indent, column) + pop
   }
+  // Postfix `x!`, the non-null assertion: tight against its operand.
+  if node.unOp == "p!" { return expr(node.unArg, indent, column) + "!" }
   // Negated type guard `x !is T`: the parser desugars it to `!(x is T)` as a
   // `Unary("!", IsExpr)` and flags the `IsExpr` (`isNeg`); reprint the surface
   // `!is` form (a genuine prefix `!` over a plain guard keeps `isNeg == 0`).
@@ -2682,7 +2713,7 @@ function chainBroken(
       let above = ""
       if commentInCharSpan(prevEnd, propAt) {
         piece = piece + trailerFor(prevEnd)
-        above = takeLeadingComments(indent + 1, lineOf(propAt))
+        above = takeLeadingComments(indent + 1, propAt)
       }
       if first { out.push(piece) } else { out.push(pad + piece) }
       first = false
@@ -2797,18 +2828,7 @@ function indexAccess(_ix: i32, node: Index, indent: i32, column: i32) {
 // Render an expression in a postfix-operand position (receiver of `.`/`?.`/`[]`/
 // call). A composite operand is parenthesized so the postfix binds the whole value.
 function primary(ix: i32, indent: i32, column: i32) {
-  const rendered = expr(ix, indent, column)
-  const n = nodeAt(ix)
-  let composite = false
-  match n {
-    BinExpr | Unary | IsExpr | IfStmt => {
-      composite = true
-    }
-    // An operand a postfix already binds.
-    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Call | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => {}
-  }
-  if composite { return "(" + rendered + ")" }
-  return rendered
+  return calleePrimary(ix, expr(ix, indent, column))
 }
 
 function callExpr(ix: i32, node: Call, indent: i32, column: i32) {
@@ -2837,7 +2857,8 @@ function callTail(
   const open = callArgOpenAt(node, ix)
   const stop = nodeEndOf(ix)
   if open >= 0 && commentInListGaps(open, stop, node.callArgs) {
-    return head + sliceSpanFallback(open, stop)
+    return head
+      + commentedList(2, ix, node.callArgs, "(", open, ")", stop, indent)
   }
   const n = node.callArgs.length
   // Every argument but the last, at the wrapped list's continuation depth. The last is
@@ -2971,14 +2992,20 @@ function hugTrailingLambda(
 
 function objectLiteral(ix: i32, node: ObjLit, indent: i32, column: i32) {
   if node.objFields.length == 0 { return "{}" }
-  // A comment between the fields is the list literal's case at the other bracket: it falls
-  // through to the statement printer, one construct later than the row it annotates (D1777).
-  // A comment between a key and its value has no printer either, so it anchors the same way (D3492).
-  if (
-    commentInListGaps(nodePos(ix), nodeEndOf(ix), node.objFields)
-    || commentInFieldKeyGaps(node.objFields)
-  ) {
-    return sliceFallback(ix)
+  // A comment between a key and its value has no line to ride, so the object is its source
+  // slice (D3492); one between fields is laid out around (`commentedList`).
+  if commentInFieldKeyGaps(node.objFields) { return sliceFallback(ix) }
+  if commentInListGaps(nodePos(ix), nodeEndOf(ix), node.objFields) {
+    return commentedList(
+      1,
+      ix,
+      node.objFields,
+      "{",
+      nodePos(ix),
+      "}",
+      nodeEndOf(ix),
+      indent,
+    )
   }
   if loneShorthandComma(node.objFields) {
     return "{ " + fieldInitText(node.objFields[0], indent, column) + ", }"
@@ -3136,7 +3163,16 @@ function arrayLiteral(ix: i32, node: ArrayLit, indent: i32, column: i32) {
   // printer, which emits it after the whole declaration. So such a literal is reproduced
   // from source, the anchor `ifExpr` takes for the same reason (D1776, D1787).
   if commentInListGaps(nodePos(ix), nodeEndOf(ix), node.arrElems) {
-    return sliceFallback(ix)
+    return commentedList(
+      0,
+      ix,
+      node.arrElems,
+      "[",
+      nodePos(ix),
+      "]",
+      nodeEndOf(ix),
+      indent,
+    )
   }
   const items: string[] = []
   let i = 0
@@ -3188,7 +3224,7 @@ function functionExpr(_ix: i32, node: FuncDecl, indent: i32, column: i32) {
       // Flush the comments after the body's last statement (still inside the
       // swapped buffer) so they stay within the lambda's `}` — the same
       // trailing-comment flush `emitBlockBody` does for statement blocks.
-      emitLeadingComments(indent + 1, stopLineOf(body))
+      emitLeadingComments(indent + 1, closeAt(body))
       const inner = joinOut()
       outBuf = saved
       // An empty body with no comment in it stays `() => {}`, as an empty statement body does.
@@ -3389,7 +3425,7 @@ function blockExpr(ix: i32, node: Block, indent: i32) {
   // Flush the comments after the block's last statement (still inside the
   // swapped buffer) so they stay within the closing `}` — the same
   // trailing-comment flush `emitBlockBody` does for statement blocks.
-  emitLeadingComments(indent + 1, stopLineOf(ix))
+  emitLeadingComments(indent + 1, closeAt(ix))
   const inner = joinOut()
   outBuf = saved
   // D1647 — an empty body is `{}`, the spelling every other empty block in the language keeps
@@ -3449,9 +3485,189 @@ function oneLineList(
   return oneLine
 }
 
+// A list with a comment between its items, one row per line: a row is the items the author
+// wrote on one line, every comment sits at its anchor (docs/architecture/fmt.md), and a blank
+// line between rows is kept. `kind`: 0 array element, 1 object field, 2 call `owner`'s arg.
+function commentedList(
+  kind: i32,
+  owner: i32,
+  items: i32[],
+  openTok: string,
+  openAt: i32,
+  closeTok: string,
+  stop: i32,
+  indent: i32,
+): string {
+  return commentedListText(
+    kind,
+    owner,
+    items,
+    openTok,
+    openAt,
+    closeTok,
+    stop,
+    indent,
+  )
+}
+
+// Make the comments from `from` up to the cursor's unplaced again: those in `[from, stop)` and
+// any after `stop` the cursor already passed, which only a discarded trial of an enclosing
+// node can have placed, since the cursor advances in source order.
+function replayCommentsIn(from: i32, stop: i32) {
+  if from < 0 || stop <= from { return 0 }
+  const k0 = firstCommentAt(from)
+  let kEnd = firstCommentAt(stop)
+  if cmtCursor > kEnd { kEnd = cmtCursor }
+  if k0 >= kEnd { return 0 }
+  let upTo = stop
+  if kEnd - 1 < cmtText.length && cmtStart[kEnd - 1] + 1 > upTo {
+    upTo = cmtStart[kEnd - 1] + 1
+  }
+  let k = k0
+  while k < kEnd {
+    cmtDone[k] = false
+    k = k + 1
+  }
+  const keepStart: i32[] = []
+  const keepStop: i32[] = []
+  let i = 0
+  while i < vbStart.length {
+    if vbStart[i] < from || vbStart[i] >= upTo {
+      keepStart.push(vbStart[i])
+      keepStop.push(vbStop[i])
+    }
+    i = i + 1
+  }
+  vbStart = keepStart
+  vbStop = keepStop
+  if cmtCursor > k0 { cmtCursor = k0 }
+  return 0
+}
+
+function commentedListText(
+  kind: i32,
+  owner: i32,
+  items: i32[],
+  openTok: string,
+  openAt: i32,
+  closeTok: string,
+  stop: i32,
+  indent: i32,
+): string {
+  const col = (indent + 1) * 2
+  let out = openTok + gapTrailer(openAt + 1)
+  let prevLine = lineOf(openAt)
+  let gapFrom = openAt + 1
+  let i = 0
+  while i < items.length {
+    let j = i + 1
+    while (
+      j < items.length
+      && startLineOf(items[j]) == stopLineOf(items[j - 1])
+      && !commentInGap(nodeEndOf(items[j - 1]), nodePos(items[j]))
+    ) {
+      j = j + 1
+    }
+    const at = nodePos(items[i])
+    const lead = gapLeads(gapFrom, at, indent + 1)
+    out = out + "\n" + listGap(prevLine, gapFrom, at) + lead
+    let row = ""
+    let k = i
+    while k < j {
+      if k > i { row = row + ", " }
+      row = row + listItemText(kind, owner, k, items[k], indent, col)
+      k = k + 1
+    }
+    const last = items[j - 1]
+    out = out + indentStr(indent + 1) + row + "," + gapTrailer(nodeEndOf(last))
+    prevLine = stopLineOf(last)
+    gapFrom = nodeEndOf(last)
+    i = j
+  }
+  const tail = gapLeads(gapFrom, stop - 1, indent + 1)
+  if tail.length > 0 {
+    out = out + "\n" + listGap(prevLine, gapFrom, stop - 1) + rstripNl(tail)
+  }
+  return out + "\n" + indentStr(indent) + closeTok
+}
+
+// "\n" when the source holds a blank line between line `prevLine` and the first own-line
+// comment in `[from, at)`, or the code at `at` when there is none; else "".
+function listGap(prevLine: i32, from: i32, at: i32): string {
+  let first = lineOf(at)
+  let k = firstCommentAt(from)
+  while k < cmtText.length && cmtStart[k] < at && cmtTrailing[k] == 1 {
+    k = k + 1
+  }
+  if k < cmtText.length && cmtStart[k] < at { first = cmtLine[k] }
+  if first - prevLine > 1 { return "\n" }
+  return ""
+}
+
+// The first comment starting at or after offset `at` (`cmtText.length` when none).
+function firstCommentAt(at: i32) {
+  let lo = 0
+  let hi = cmtText.length
+  while lo < hi {
+    const mid = lo + (hi - lo) / 2
+    if cmtStart[mid] < at { lo = mid + 1 } else { hi = mid }
+  }
+  return lo
+}
+
+// A list's gap comments are a pure function of its span, as a verbatim slice is: found by
+// offset, never through the cursor, and each placed one marked, so a trial render thrown away
+// loses nothing and no later printer places it again. The trailing comment at `at`, or "".
+function gapTrailer(at: i32): string {
+  const k = firstCommentAt(at)
+  if k >= cmtText.length || cmtTrailing[k] != 1 || trailGapStart(k) > at {
+    return ""
+  }
+  markVerbatim(cmtStart[k], cmtStart[k] + cmtText[k].length)
+  let gap = " "
+  if gapBefore(cmtStart[k]) >= 2 { gap = "  " }
+  return gap + cmtText[k]
+}
+
+// The own-line comments starting in `[from, to)`, each a line at `indent`, a source blank line
+// between two of them kept.
+function gapLeads(from: i32, to: i32, indent: i32): string {
+  let out = ""
+  let prev = 0
+  let k = firstCommentAt(from)
+  while k < cmtText.length && cmtStart[k] < to {
+    if cmtTrailing[k] == 0 {
+      if prev > 0 && cmtLine[k] - prev > 1 { out = out + "\n" }
+      out = out + indentStr(indent) + cmtText[k] + "\n"
+      markVerbatim(cmtStart[k], cmtStart[k] + cmtText[k].length)
+      prev = cmtLine[k]
+    }
+    k = k + 1
+  }
+  return out
+}
+
+// Item `ix`, the `k`th of its list, by the printer `kind` names (see `commentedList`).
+function listItemText(
+  kind: i32,
+  owner: i32,
+  k: i32,
+  ix: i32,
+  indent: i32,
+  col: i32,
+): string {
+  if kind == 1 { return fieldInitText(ix, indent, col) }
+  if kind == 2 {
+    const c = nodeAt(owner)
+    if c is Call { return callArgText(c, k, indent + 1, col) }
+  }
+  return expr(ix, indent + 1, col)
+}
+
 // Render `open item, item, … close`, collapsing to one line when it fits from
 // `column`, else one item per continuation line with a trailing comma after every
 // item (the wrapped form). An empty list is `open+close` trimmed.
+
 function wrapList(
   open: string,
   items: string[],

@@ -15,6 +15,9 @@
 
 import { renderF32 } from "./renderF32.ts";
 
+/** Where printed lines go: an array, or anything else with an array's `push`. */
+export type LineSink = { push(line: string): unknown };
+
 /** The two import namespaces an emitted module declares. */
 export type VlHostImports = {
   extern: WebAssembly.ModuleImports;
@@ -39,7 +42,7 @@ export type VlHostImports = {
  * two hosts' `logs` comparable — several suites depend on that.
  */
 export const vlHostImports = (
-  logs: string[],
+  logs: LineSink,
   declared?: Iterable<string>,
 ): VlHostImports => {
   const printChars: number[] = [];

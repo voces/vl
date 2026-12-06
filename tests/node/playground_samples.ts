@@ -12,6 +12,8 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createWasmChecker, type Exports, type WasmChecker } from "../../lsp/src/wasmChecker.ts";
 import { runProgram, runProject } from "../../playground/src/playground.ts";
+import { sourceRunWorker } from "../../playground/nodeRunWorker.ts";
+import { workerExecutor } from "../../playground/src/sandbox.ts";
 import { SAMPLES } from "../../playground/src/samples.ts";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 
@@ -31,8 +33,8 @@ for (const sample of SAMPLES) {
     const files = Object.fromEntries(sample.files.map((f) => [f.name, f.source]));
     const entry = sample.files[0]!.name;
     const result = sample.files.length > 1
-      ? await runProject(files, entry, checker)
-      : await runProgram(files[entry]!, checker);
+      ? await runProject(files, entry, checker, { execute: workerExecutor(sourceRunWorker) })
+      : await runProgram(files[entry]!, checker, { execute: workerExecutor(sourceRunWorker) });
     const errors = result.diagnostics.filter((d) => d.severity === "error");
     if (isErrorSample(sample.name)) {
       if (errors.length === 0 || result.compiled) {

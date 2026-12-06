@@ -1,0 +1,440 @@
+// The checker's per-compile state ratchet (`scripts/checker-state.vl`): a `compiler/check_*.vl`
+// global the reset surface does not reach survives into the next program on a shared instance
+// (D18108's class). Every such global is in `scripts/checker-state-baseline.txt`, or opted out in
+// `scripts/checker-state-optout.txt` with an allowed reason. The list may only shrink: a new one
+// fails; one that left passes and is named, and the PR that reset it runs
+// `vl run scripts/checker-state.vl -- --write-baseline`.
+// The scanners that replace the old regexes are pinned on accept and reject strings below.
+
+import { expect, fail, it, toBeFalse, toBeTrue, toEqual } from "std:test"
+import { IoError, ensureDir, readTextFile } from "std:fs"
+import { includes } from "std:array"
+import { join, split, trim } from "std:str"
+import { toString } from "std:fmt"
+import { env, scratchDir, writeIn } from "../vl/support/harness"
+import {
+  BASELINE,
+  Decl,
+  Fn,
+  KEYED_BASELINE,
+  blockFns,
+  callsIn,
+  clearAt,
+  constAt,
+  headAt,
+  isReset,
+  keyedAt,
+  keyedOptOuts,
+  keyedUnreset,
+  letAt,
+  oneLineFns,
+  optOuts,
+  parseOptLine,
+  resizeAt,
+  surfaceNames,
+  unreset,
+  writeAt,
+} from "../../scripts/checker-state"
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+// The non-blank lines of the baseline at `path` under the checkout root, de-duplicated in order.
+function baselineRows(path: string): string[] {
+  const t = readTextFile(root() + "/" + path)
+  if t is IoError { fail("could not read " + path + ": " + t.msg) }
+  const seen = Set<string>()
+  const out: string[] = []
+  for l in t.split("\n") {
+    if trim(l) != "" && !seen.has(l) {
+      seen.add(l)
+      out.push(l)
+    }
+  }
+  return out
+}
+
+function without(rows: string[], skip: { [string]: string }): string[] {
+  const out: string[] = []
+  for r in rows {
+    if !skip.has(r) { out.push(r) }
+  }
+  return out
+}
+
+function listed(rows: string[]): string { return "\n  " + join(rows, "\n  ") }
+
+it(
+  "checker state: no global outside the reset surface beyond the baseline",
+  () => {
+    const now = without(unreset(root()), optOuts(root()))
+    const base = baselineRows(BASELINE)
+    const added: string[] = []
+    for r in now {
+      if !includes(base, r) { added.push(r) }
+    }
+    if added.length > 0 {
+      fail(
+        "want: every checker global reset per compile (initChecker's surface) or opted out; got "
+          + toString(added.length)
+          + " new:"
+          + listed(added),
+      )
+    }
+    const gone: string[] = []
+    for r in base {
+      if !includes(now, r) { gone.push(r) }
+    }
+    if gone.length > 0 {
+      fail(
+        "the baseline names "
+          + toString(gone.length)
+          + " global(s) now reset or gone — lower it with "
+          + "`vl run scripts/checker-state.vl -- --write-baseline`:"
+          + listed(gone),
+      )
+    }
+  },
+)
+
+// D18242's class: a table keyed by node or type index that only a check off the reset surface
+// clears (there, an arena-length test) answers for another program's nodes on a shared instance.
+it(
+  "compiler state: no node- or type-keyed table outside the reset surface beyond the baseline",
+  () => {
+    const now = without(keyedUnreset(root()), keyedOptOuts(root()))
+    const base = baselineRows(KEYED_BASELINE)
+    const added: string[] = []
+    for r in now {
+      if !includes(base, r) { added.push(r) }
+    }
+    if added.length > 0 {
+      fail(
+        "want: every node- or type-keyed compiler table cleared by the reset surface (a check such "
+          + "as an arena-length test is no reset); got "
+          + toString(added.length)
+          + " new:"
+          + listed(added),
+      )
+    }
+    const gone: string[] = []
+    for r in base {
+      if !includes(now, r) { gone.push(r) }
+    }
+    if gone.length > 0 {
+      fail(
+        "the keyed baseline names "
+          + toString(gone.length)
+          + " table(s) now reset or gone — lower it with "
+          + "`vl run scripts/checker-state.vl -- --write-baseline`:"
+          + listed(gone),
+      )
+    }
+  },
+)
+
+// NEW control: each hand-written scanner, pinned on strings it must accept and reject, so a scanner
+// that goes quiet cannot make the ratchet above pass vacuously.
+
+function names(fs: Fn[]): string[] {
+  const out: string[] = []
+  for f in fs { out.push(f.name) }
+  return out
+}
+
+function bodies(fs: Fn[]): string[] {
+  const out: string[] = []
+  for f in fs { out.push(f.body) }
+  return out
+}
+
+it("isReset: the reset-named spellings and nothing else", () => {
+  for n in [
+    "initChecker",
+    "xReset",
+    "resetX",
+    "reset",
+    "checkerResetAll",
+    "arrowResetState",
+    "aResetB",
+    "resetting1",
+  ] {
+    expect(isReset(n)).toBeTrue()
+  }
+  for n in [
+    "initCheckerX",
+    "xinitChecker",
+    "Resets",
+    "xreset",
+    "Resetx",
+    "myCheckerReset2",
+    "preReset1",
+    "",
+  ] {
+    expect(isReset(n)).toBeFalse()
+  }
+})
+
+it(
+  "callsIn: identifiers followed by an open paren, digits and gaps excluded",
+  () => {
+    expect(callsIn("a(b) + f (x) - g\n(y)")).toEqual(["a", "f", "g"])
+    expect(callsIn("9abc(1) x9(2) _y(3)")).toEqual(["x9", "_y"])
+    expect(callsIn("foo bar(1)")).toEqual(["bar"])
+    expect(callsIn("a.b(1) c(d(2))")).toEqual(["b", "c", "d"])
+    expect(callsIn("é(1) éfoo(2)")).toEqual(["foo"])
+    expect(callsIn("x = 1 + y")).toEqual([])
+    expect(callsIn("")).toEqual([])
+  },
+)
+
+it(
+  "headAt: a header at a line start, with its name and the index past `)`",
+  () => {
+    const s = "export function  a (x: i32,\n  y: i32) {\n}"
+    expect(headAt("function f() {", 0).name).toEqual("f")
+    expect(headAt("function f() {", 0).after).toEqual(12)
+    expect(headAt("export function f(a) {", 0).name).toEqual("f")
+    expect(headAt(s, 0).name).toEqual("")
+    expect(headAt("export function a (x: i32,\n  y: i32) {\n}", 0).name).toEqual(
+      "a",
+    )
+    expect(headAt("export function a (x: i32,\n  y: i32) {\n}", 0).after).toEqual(
+      36,
+    )
+    expect(headAt("  function f() {", 0).after).toEqual(-1)
+    expect(headAt("function f {", 0).after).toEqual(-1)
+    expect(headAt("function (a) {", 0).after).toEqual(-1)
+    expect(headAt("function f(a", 0).after).toEqual(-1)
+    expect(headAt("export  function f() {", 0).after).toEqual(-1)
+  },
+)
+
+it("blockFns: a body runs to the first later line that starts with `}`", () => {
+  const t = "function a() {\n  x = 1\n  if y {\n  }\n}\nfunction b(): i32 {\n}\n"
+  expect(names(blockFns(t))).toEqual(["a", "b"])
+  expect(bodies(blockFns(t))).toEqual(["  x = 1\n  if y {\n  }\n", ""])
+  expect(bodies(blockFns("function a() { x }\n")).length).toEqual(0)
+  expect(bodies(blockFns("function a(): {x: i32} {\n}\n")).length).toEqual(0)
+  expect(bodies(blockFns("function a() {\n  no end\n")).length).toEqual(0)
+  expect(bodies(blockFns("function a() {\n  x\n  }\n")).length).toEqual(0)
+  expect(bodies(blockFns("function a(\n  p: i32,\n) {\n  x\n}\n"))).toEqual(
+    ["  x\n"],
+  )
+  expect(bodies(blockFns("function a() {\nx\n}\nfunction b() {\ny\n}"))).toEqual(
+    ["x\n", "y\n"],
+  )
+  // A header on a line the previous match consumed is not a second function.
+  expect(
+    names(blockFns("function a() {\nfunction inner() {\n}\nfunction c() {\n}\n")),
+  ).toEqual(
+    ["a", "c"],
+  )
+})
+
+it(
+  "oneLineFns: first `{` to last `}` on the header's line, only blanks after",
+  () => {
+    expect(bodies(oneLineFns("function f() { return x = Map() }\n"))).toEqual(
+      [" return x = Map() "],
+    )
+    expect(
+      bodies(
+        oneLineFns("export function f(a: i32): i32 { {a} }  \nfunction g() { y }\n"),
+      ),
+    ).toEqual(
+      [" {a} ", " y "],
+    )
+    expect(bodies(oneLineFns("function f() { }")).length).toEqual(1)
+    expect(bodies(oneLineFns("function f() {\n}\n")).length).toEqual(0)
+    expect(bodies(oneLineFns("function f() { a } b\n")).length).toEqual(0)
+    expect(bodies(oneLineFns("function f() }\n")).length).toEqual(0)
+    expect(bodies(oneLineFns("function f(\n  a: i32,\n) { a = 1 }\n"))).toEqual(
+      [" a = 1 "],
+    )
+    expect(names(oneLineFns("function f(a: i32): {x: i32} { return a }\n"))).toEqual(
+      ["f"],
+    )
+  },
+)
+
+function declName(d: Decl): string {
+  return d.name + "/" + toString(d.exported)
+}
+
+it("letAt: `let` and `export let` at the line start", () => {
+  expect(declName(letAt("let a = 1", 0))).toEqual("a/false")
+  expect(declName(letAt("export let b: i32 = 1", 0))).toEqual("b/true")
+  expect(declName(letAt("let _c9", 0))).toEqual("_c9/false")
+  expect(letAt("let  a = 1", 0).name).toEqual("")
+  expect(letAt("  let a = 1", 0).name).toEqual("")
+  expect(letAt("letter = 1", 0).name).toEqual("")
+  expect(letAt("const a = 1", 0).name).toEqual("")
+  expect(letAt("export const a = 1", 0).name).toEqual("")
+  expect(letAt("let ", 0).name).toEqual("")
+})
+
+it(
+  "constAt: an empty map or list initialiser under a map or list annotation",
+  () => {
+    expect(declName(constAt("const a = []", 0))).toEqual("a/false")
+    expect(declName(constAt("export const a = Map()", 0))).toEqual("a/true")
+    expect(declName(constAt("const a: i32[] = []", 0))).toEqual("a/false")
+    expect(declName(constAt("const a: string[][] = []", 0))).toEqual("a/false")
+    expect(declName(constAt("const a: Map<i32, string> = Map()", 0))).toEqual(
+      "a/false",
+    )
+    expect(declName(constAt("const a: {[string]: i32} = Map()", 0))).toEqual(
+      "a/false",
+    )
+    expect(declName(constAt("const a:Map<string, i32>=Map()", 0))).toEqual(
+      "a/false",
+    )
+    expect(declName(constAt("const a\n  = [] as X", 0))).toEqual("a/false")
+    expect(constAt("const a: readonly string[] = []", 0).name).toEqual("")
+    expect(constAt("const a: { [string]: i32 } = Map()", 0).name).toEqual("")
+    expect(constAt("const a: Set<i32> = Set()", 0).name).toEqual("")
+    expect(constAt("const a = [1]", 0).name).toEqual("")
+    expect(constAt("const a = Map<i32, i32>()", 0).name).toEqual("")
+    expect(constAt("const a == []", 0).name).toEqual("")
+    expect(constAt("const a: i32[]", 0).name).toEqual("")
+    expect(constAt("const a: {[i32]: (i32) => i32} = Map()", 0).name).toEqual(
+      "",
+    )
+    expect(constAt("let a = []", 0).name).toEqual("")
+  },
+)
+
+it("keyedAt: a let or const keyed by `i32`", () => {
+  expect(declName(keyedAt("let a: Map<i32, string> = Map()", 0))).toEqual(
+    "a/false",
+  )
+  expect(declName(keyedAt("export const a : {[i32]: i32} = Map()", 0))).toEqual(
+    "a/true",
+  )
+  expect(declName(keyedAt("const a:\n  Map<i32,x> = Map()", 0))).toEqual(
+    "a/false",
+  )
+  expect(keyedAt("let a: Map<string, i32> = Map()", 0).name).toEqual("")
+  expect(keyedAt("let a: {[ i32 ]: i32} = Map()", 0).name).toEqual("")
+  expect(keyedAt("let a: Map<i32 , i32> = Map()", 0).name).toEqual("")
+  expect(keyedAt("let a = Map()", 0).name).toEqual("")
+  expect(keyedAt("var a: Map<i32, i32>", 0).name).toEqual("")
+  expect(keyedAt("  let a: Map<i32, i32>", 0).name).toEqual("")
+})
+
+it("clearAt, resizeAt, writeAt: what may follow a global's name", () => {
+  expect(clearAt(" = 1", 0)).toBeTrue()
+  expect(clearAt("\n  = Map()", 0)).toBeTrue()
+  expect(clearAt("=1", 0)).toBeTrue()
+  expect(clearAt(".clear()", 0)).toBeTrue()
+  expect(clearAt(" == 1", 0)).toBeFalse()
+  expect(clearAt(" != 1", 0)).toBeFalse()
+  expect(clearAt(" += 1", 0)).toBeFalse()
+  expect(clearAt(".clear ()", 0)).toBeFalse()
+  expect(clearAt(".length = 0", 0)).toBeFalse()
+  expect(clearAt("", 0)).toBeFalse()
+  expect(resizeAt(".length = 0", 0)).toBeTrue()
+  expect(resizeAt(".length == 0", 0)).toBeTrue()
+  expect(resizeAt(".length\n=", 0)).toBeTrue()
+  expect(resizeAt(".length > 0", 0)).toBeFalse()
+  expect(resizeAt(".lengths = 0", 0)).toBeFalse()
+  expect(resizeAt(".len = 0", 0)).toBeFalse()
+  expect(writeAt("[k] = 1", 0)).toBeTrue()
+  expect(writeAt("[a[0]\n] = 1", 0)).toBeFalse()
+  expect(writeAt("[a[0]] = 1", 0)).toBeFalse()
+  expect(writeAt("[k]  =  1", 0)).toBeTrue()
+  expect(writeAt(".set(1, 2)", 0)).toBeTrue()
+  expect(writeAt(".delete(1)", 0)).toBeTrue()
+  expect(writeAt("[k] == 1", 0)).toBeFalse()
+  expect(writeAt("[k]", 0)).toBeFalse()
+  expect(writeAt(".get(1)", 0)).toBeFalse()
+  expect(writeAt(".set (1)", 0)).toBeFalse()
+})
+
+it("parseOptLine: `file name  reason` with one of three reasons", () => {
+  const fns = Set<string>()
+  fns.add("initChecker")
+  const key = (l: string): string => parseOptLine(l, fns).key
+  const err = (l: string): boolean => parseOptLine(l, fns).err != ""
+  expect(key("a.vl b  content-keyed cache")).toEqual("a.vl b")
+  expect(key("a.vl b   constant after init")).toEqual("a.vl b")
+  expect(key("a.vl b \t rebuilt by initChecker at pass start")).toEqual(
+    "a.vl b",
+  )
+  expect(parseOptLine("a.vl b  constant after init", fns).why).toEqual(
+    "constant after init",
+  )
+  expect(err("a.vl b  rebuilt by nope at pass start")).toBeTrue()
+  expect(err("a.vl b  rebuilt by  at pass start")).toBeTrue()
+  expect(err("a.vl b  rebuilt by init Checker at pass start")).toBeTrue()
+  expect(err("a.vl b  rebuilt by initChecker at pass start!")).toBeTrue()
+  expect(err("a.vl b  content-keyed cache!")).toBeTrue()
+  expect(err("a.vl b  Constant after init")).toBeTrue()
+  expect(err("a.vl b reason")).toBeTrue()
+  expect(err("a.vl\tb  constant after init")).toBeTrue()
+  expect(err("a.vl  b  constant after init")).toBeTrue()
+  expect(err("a.vl b")).toBeTrue()
+  expect(err("a.vl")).toBeTrue()
+  expect(err("a.vl b  ")).toBeTrue()
+  expect(err("a.vl b  \r")).toBeTrue()
+  expect(parseOptLine("a.vl b  bogus", fns).err).toEqual(
+    "opt-out reason is not one of the allowed three: a.vl b  bogus",
+  )
+})
+
+// NEW control: the whole scan on a fixture compiler, one leak of each shape the ratchet exists for.
+it(
+  "unreset, keyedUnreset: leaks in a fixture compiler are found, resets are not",
+  () => {
+    const dir = scratchDir("checker-state-fixture")
+    if ensureDir(dir + "/compiler") is IoError {
+      fail("could not make the fixture")
+    }
+    writeIn(
+      dir + "/compiler",
+      "check_a.vl",
+      "let reset1 = 0\nlet leak1 = 0\nexport let leak2 = 0\nconst reset2: i32[] = []\nconst leak3 = Map()\n"
+        + "const fine: i32 = 0\nlet viaSetter = 0\nlet viaClear = 1\nlet cmp = 0\nlet notMine = 0\n"
+        + "let k1: Map<i32, i32> = Map()\nlet k2: {[i32]: i32} = Map()\nlet k3: Map<i32, i32> = Map()\n"
+        + "let k4: Map<i32, i32> = Map()\nlet k5: Map<string, i32> = Map()\nlet k6: Map<i32, i32> = Map()\n"
+        + "function aReset() {\n  reset1 = 1\n  reset2.length = 0\n  viaSetter2Set(1)\n  viaSetterSet(2)\n"
+        + "  viaClear.clear()\n  k1 = Map()\n  k2.clear()\n  zSet(k5)\n}\n"
+        + "function use() {\n  k1[1] = 2\n  k2.set(1, 2)\n  k3.delete(1)\n  k5[1] = 2\n  k6.length == 0\n}\n"
+        + "function cmpUse() { return cmp == 1 }\nfunction other() { notMine.x = 1 }\n",
+    )
+    writeIn(
+      dir + "/compiler",
+      "check_b.vl",
+      "function bUse() {\n  leak1 = 2\n  k4[2] = 3\n  k3 = Map()\n}\nfunction bReset() {\n  leak2 = 0\n  notMine = 1\n}\n",
+    )
+    writeIn(
+      dir + "/compiler",
+      "core.vl",
+      "export function initChecker() {\n  aReset()\n  bReset()\n  hidden()\n}\nfunction hidden() {\n  leak3 = Map()\n}\n"
+        + "export function checkSrc() { return unrelatedReset() + 1 }\nfunction unrelatedReset() {\n  leak1 = 0\n}\n",
+    )
+    expect(surfaceNames(dir)).toEqual(
+      ["aReset", "bReset", "initChecker", "unrelatedReset"],
+    )
+    // `cmp` is only compared; `leak1` and `notMine` are reset in a file that is not theirs; `leak3`
+    // only by a helper the surface does not name; `k5` and `k6` by no assignment, clear or setter.
+    expect(unreset(dir)).toEqual(
+      [
+        "check_a.vl cmp",
+        "check_a.vl k3",
+        "check_a.vl k4",
+        "check_a.vl k5",
+        "check_a.vl k6",
+        "check_a.vl leak1",
+        "check_a.vl leak3",
+        "check_a.vl notMine",
+      ],
+    )
+    // `k1` and `k2` are cleared on the surface; `k4` is written only from another file; `k5` is not
+    // keyed by `i32`; `k6` is never written.
+    expect(keyedUnreset(dir)).toEqual(["check_a.vl k3"])
+  },
+)
