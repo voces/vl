@@ -1033,7 +1033,9 @@ note that the expression is always
 
 ```vl
 type P = { n: i32 }
-function first(xs: P[]): P | null { return if xs.length > 0 { xs[0] } else { null } }
+function first(xs: P[]): P | null {
+  return if xs.length > 0 { xs[0] } else { null }
+}
 function n<T>(v: T) { return v?.n ?? 0 }
 print(n(first([{ n: 4 }]))) // prints 4
 print(n(first([]))) // prints 0
