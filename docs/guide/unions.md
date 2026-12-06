@@ -3,13 +3,13 @@
 A union type `A | B` holds a value that is an `A` or a `B`. VL has no `enum` and no class
 hierarchy, so unions do that work: a nullable value, a set of named constants and a tree of
 node kinds are all unions. This guide shows how to write them and how to tell their members
-apart. The normative rules are in `docs/spec/types.md` §T3.
+apart. The precise rules are in the spec, [types.md §T3](../spec/types.md#t3).
 
 ## Testing a member with `is`
 
 `x is T` is true when the value of `x` fits `T`. Inside the branch where it is true, `x` has
 type `T`. After an `if` that returns, the rest of the function sees the remaining members.
-`x !is T` is the negation.
+`x !is T` is the negation. [Flow narrowing](narrowing.md) lists every test that narrows.
 
 ```vl
 function describe(x: i32 | string): string {
@@ -33,6 +33,19 @@ print(f("s")) // prints s
 print(f(4)) // prints 8
 ```
 
+`match` tests the members in turn, and each arm sees its own member:
+
+```vl
+function f(x: i32 | string | null): string {
+  return match x {
+    null => "none"
+    i32 => "int \{x + 1}"
+    string => x
+  }
+}
+print(f(1)) // prints int 2
+```
+
 ## A union is a set
 
 Member order does not matter, and a member that another member contains adds nothing.
@@ -47,7 +60,8 @@ print(b is string) // prints true
 ## Literal unions are enumerations
 
 A string or integer literal is also a type with one value. A union of literals is VL's
-enumeration, and `match` over it must cover every member.
+enumeration, and `match` over it must cover every member. A value outside the set is refused
+([Literal types are closed sets](soundness.md#literal-types-are-closed-sets)).
 
 ```vl
 type Dir = "north" | "south" | "east" | "west"
@@ -83,7 +97,8 @@ print(eval({ l: 1, r: 2 })) // prints 3
 ### A discriminant field
 
 When the arms have the same field names, give each a literal-typed field, by convention
-`kind`. `is` then reads that field's value, and so does a plain `==` test on it:
+`kind`. `is` then reads that field's value, and a plain `==` test on the field narrows the
+same way (`if s.kind == "circle"`):
 
 ```vl
 type Circle = { kind: "circle", r: f64 }
@@ -123,8 +138,10 @@ const u: Wide | Text = w
 print(u is Text) // prints true
 ```
 
-Inside `if u is Text` over arms like these, `u` keeps the type `Wide | Text`: the value
-passed the test, but it is still laid out as the arm it was built as.
+Inside `if u is Text` over arms like these, `u.v` reads as a `string`. But `u` itself cannot
+be passed or stored as a `Text`: it may be a `Wide` that holds a string today, and another
+holder of it could write a number into `v` later. Copy it, `{ v: u.v }`, where a `Text` is
+needed ([Flow narrowing](narrowing.md#a-narrowed-record-is-read-not-delivered)).
 
 ### Two names for one shape are one type
 
@@ -142,14 +159,12 @@ const b: B = { x: 1 }
 print(f(b)) // prints A
 ```
 
-> Owner ruling 2026-10-08 (C), D3870: records are structural, so same-shape records are
-> one type and no runtime tag records the name a value was declared under.
+Records are structural, so a value carries no record of the name it was declared under.
 
 ### Overlapping arms
 
 When one arm's values are all values of another, `is` still asks about the value. An `A`
-whose field happens to lie in `B`'s literal set is a `B`. The checker adds a hint at such an
-`is`, because the test reads a value rather than telling two kinds apart:
+whose field happens to lie in `B`'s literal set is a `B`:
 
 ```vl
 type A = { x: i32 }
@@ -162,8 +177,10 @@ const a: A = { x: 1 }
 print(f(a)) // prints B
 const c: A = { x: 7 }
 print(f(c)) // prints A
-// hint: `B` is contained in `A`, so `is B` tests the value
 ```
+
+`vl check` adds a hint at such a test, "`B` is contained in `A`, so `is B` tests the value",
+because it reads a value rather than telling two kinds apart.
 
 Overlapping literal sets are legal too. A value in both sets is a member of both arms:
 
@@ -180,10 +197,26 @@ const w: B = { k: "z" }
 print(f(w)) // prints B
 ```
 
-> Owner ruling 2026-10-10 (A), D3885: `is` tests whether the value fits the type. It
-> amends the 2026-09-02 ruling, which already decided a literal discriminant by its value
-> and fell back to the declaration a value came from only when no literal field could
-> answer. That fallback is gone.
+### A record with more fields
+
+A record with extra fields fits a record type with fewer
+([spec T4.6](../spec/records.md#t4-6)). So over a union of `{ x }` and `{ x, y }`, test the arm
+with more fields first. A `{ x, y }` value also answers `true` to `is A`:
+
+```vl
+type A = { x: i32 }
+type B = { x: i32, y: i32 }
+function g(v: A | B): i32 {
+  if v is B { return v.y }
+  return v.x
+}
+const b: B = { x: 1, y: 2 }
+print(g(b)) // prints 2
+print(g({ x: 5 })) // prints 5
+```
+
+Testing `is A` first would leave nothing for the `else`, and the checker warns that the `else`
+can never run.
 
 ## Reading a shared field
 
@@ -200,11 +233,21 @@ print(k({ kind: "square", side: 1.0 })) // prints square
 ## Numbers of different types
 
 Two numeric values of different types that meet at an `if`, a `match`, a `??` or a list
-literal have a union type. `is` tells them apart, and arithmetic works member by member
-(`docs/spec/types.md` §T3.6).
+literal have a union type. `is` tells them apart, and arithmetic works on each member at its own
+type ([spec T3.6](../spec/types.md#t3-6)):
+
+```vl
+function f(c: boolean, a: i32, b: f64) {
+  const v = if c { a } else { b } // i32 | f64
+  if v is i32 { print("int") } else { print("float") }
+  print(v + 1)
+}
+f(true, 1, 2.5)
+f(false, 1, 2.5)
+// prints int, 2, float, 3.5 (one per line)
+```
 
 ## How a union is stored
 
 The compiler chooses how a union value is stored, and a program cannot observe the choice.
-The only promise is the one above: `is` and `==` answer from the value. Representation detail is in
-`docs/internals/`.
+The only promise is the one above: `is` and `==` answer from the value.

@@ -1,17 +1,16 @@
 # Writing binary files from a VL tool — `u8[]`, `std:fs`, `Buf`
 
-A VL program can produce a binary file itself: a PNG, a glTF `.bin`/`.glb`, a packed table.
-Build the bytes in a `u8[]` and hand them to `writeFile` from `std:fs`; `vl run tool.vl`
-then writes the file with no JavaScript or TypeScript host around it. Every printed value
-below was run against the shipped compiler. (Reading a binary file back is
-[`bytes.md`](bytes.md).)
+A VL program can write a binary file itself: a PNG, a glTF `.bin` or `.glb`, a packed table.
+Build the bytes in a `u8[]` and pass them to `writeFile` from `std:fs`. `vl run tool.vl` then
+writes the file, with no JavaScript or TypeScript host needed. Reading a binary file back is
+[Reading binary data](bytes.md).
 
 ## Building the bytes
 
-A `u8[]` is a list of bytes. Push into it, or make one of known length with `zeroBytes(n)`
-from `std:bytes` and fill it by index. `x as% u8` keeps the low 8 bits of an integer, which
-is what packing a wider value needs; `>>>` moves the next byte down without dragging the
-sign along (see [operators](operators.md#unsigned-shift--logical-shift-right-)).
+A `u8[]` is a list of bytes. Push into it, or make one of a known length with `zeroBytes(n)`
+from `std:bytes` and fill it by index. `x as% u8` keeps the low 8 bits of an integer, which is
+what you need to split a wider value into bytes. `>>>` shifts the next byte down without copying
+the sign bit (see [operators](operators.md#unsigned-shift--logical-shift-right-)).
 
 ```vl
 // Little-endian words and floats: the byte order of glTF and most GPU formats.
@@ -25,26 +24,31 @@ function putF32le(out: u8[], x: f64) { put32le(out, f32bits(x as f32)) }
 
 const verts: u8[] = []
 for p in [0.0, 1.5, -2.25] { putF32le(verts, p) }
-print(verts.length) // 12
+print(verts.length) // prints 12
 ```
 
-`f32bits` and `f64bits` (no import) give a float's bit pattern as an `i32` / `i64`;
-`f32fromBits` and `f64fromBits` go back. Text goes in as UTF-8 with `encodeUtf8` from
-`std:utf8`. There is no `put*` family in `std:bytes` yet, so helpers like `put32le` live in
-your tool.
+`f32bits` and `f64bits` (built in, no import) give a float's bit pattern as an `i32` or
+`i64`; `f32fromBits` and `f64fromBits` go back. Text goes in as UTF-8 with `encodeUtf8` from
+`std:utf8`. `std:bytes` has no multi-byte writes, so helpers like `put32le` live in your
+program.
 
 ## Writing the file
 
-`std:fs` has `writeFile(path, data)`, which replaces the file, `appendFile(path, data)`, and
-`writeFileRange(path, offset, data)`, which overwrites a range in place (to patch a length
-field after the fact). `data` is a `u8[]` or a `Buf`. Each answers `IoError | null`: `null`
-on success, and an `IoError` (`code`, `msg`) otherwise; nothing traps. A relative path is
-relative to the directory `vl run` was started in.
+`std:fs` has three ways to write bytes:
+
+* `writeFile(path, data)` creates or replaces the file;
+* `appendFile(path, data)` adds to its end;
+* `writeFileRange(path, offset, data)` overwrites bytes in place, for example to fill in a
+  length field once you know it. `offset` is an `i64`.
+
+`data` is a `u8[]` or a `Buf`. Each answers `IoError | null`: `null` on success, and an
+`IoError` (with `code` and `msg`) otherwise. Nothing traps. A relative path is relative to the
+directory `vl run` was started in. For text, `writeTextFile(path, text)` writes UTF-8.
 
 ## Example: a 2×2 PNG
 
-PNG needs a CRC-32 per chunk and a zlib stream for the pixels. A zlib stream may hold its
-data in an uncompressed ("stored") block, so a small image needs no compressor:
+PNG needs a CRC-32 checksum per chunk and a zlib stream for the pixels. A zlib stream may
+hold its data in an uncompressed ("stored") block, so a small image needs no compressor:
 
 ```vl
 import { IoError, writeFile } from "std:fs"
@@ -120,33 +124,44 @@ chunk(png, "IHDR", ihdr)
 chunk(png, "IDAT", zlibStored(raw))
 chunk(png, "IEND", [])
 const err = writeFile("out.png", png)
-if err is IoError { print(err.msg) } else { print(png.length) } // 82
+if err is IoError { print(err.msg) } else { print(png.length) }
 ```
 
-`vl run png.vl` prints `82` and leaves an 82-byte `out.png` that image viewers open. A
-larger image needs one stored block per 65535 bytes, or a real deflate.
+`vl run png.vl` prints `82` and leaves an 82-byte `out.png` that image viewers open. A larger
+image needs one stored block per 65535 bytes, or a real deflate compressor.
 
 ## Handing bytes to a JavaScript host
 
-When a host, not a file, is the destination (a browser upload, a GPU buffer), put the
-bytes in linear memory with `std:buffer` and export where they are. `Buffer(n)` allocates
-`n` bytes and answers a `Buf` (`base`, `length`); `storeBytes(buf, off, bytes)` copies a
-`u8[]` in, and `store8`, `store16`, `storeI32`, `storeF32` and `storeF64` write one value at
-a byte offset. A `Buf` can also go straight to `writeFile`.
+When a host is the destination instead of a file (a browser upload, a GPU buffer), put the
+bytes in linear memory with `std:buffer` and export where they are. `Buffer(n)` allocates `n`
+bytes and answers a `Buf`, a record with `base` (the address) and `length`.
+`storeBytes(buf, off, bytes)` copies a `u8[]` in. `store8`, `store16`, `storeI32`, `storeI64`,
+`storeF32` and `storeF64` each write one value at a byte offset. A `Buf` can also go straight
+to `writeFile`.
 
 ```vl
-import { Buf, Buffer, storeBytes } from "std:buffer"
+import { Buffer, storeBytes } from "std:buffer"
 
 const verts: u8[] = [1, 2, 3, 4]
-let out = Buffer(16)
+let out = Buffer(0)
+
+// Copy the bytes into linear memory and answer how many there are.
 export function build(): i32 {
   out = Buffer(verts.length)
   storeBytes(out, 0, verts)
   return out.length
 }
+
+// Where the bytes start in linear memory.
 export function outPtr(): i32 { return out.base }
 ```
 
-The host reads them as `new Uint8Array(instance.exports.memory.buffer, outPtr(), len)`. Take
-that view after the call: allocating can grow the memory, which detaches older views
-([costs.md](costs.md#host-views-of-linear-memory)).
+The host calls `build()`, then reads the bytes:
+
+```js
+const len = instance.exports.build()
+const bytes = new Uint8Array(instance.exports.memory.buffer, instance.exports.outPtr(), len)
+```
+
+Take that view after the call. Allocating can grow the memory, which detaches views taken
+before ([costs.md](costs.md#host-views-of-linear-memory)).

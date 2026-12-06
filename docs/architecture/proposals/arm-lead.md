@@ -30,15 +30,18 @@ keeps a tag no arm of the destination reads, or is cast to a heap it is not.
 - **Producer of the layout:** `compiler/emit_plan_arm_lead.vl:armLeadBuild`, from the bank alone: each
   record arm of each source, at the arm the destination's rule assigns it
   (`compiler/check_union_arm.vl:recArmOf`). A shape's lead is the widest of its arms whose fields
-  include every other arm's fields with equal storage, a function of the arm set, not of the
-  order deliveries are met.
+  include every other arm's fields with equal storage, or, for two arms with no widest, one arm
+  through the other's reservation (`armLeadPairChain`, the arm of the lesser row id leading where
+  either way chains): a function of the arm set, not of the order deliveries are met.
 - **Readers:** `compiler/emit_plan_arm_lead.vl:rowFieldOrder` (field order, variant rows included),
   `compiler/emit_sections.vl:buildStructSupers` (the lead's row as supertype),
   `compiler/ir_build.vl:unionRetagged`, which decides each delivery at the bank's destination at
   its node through `compiler/ir_union.vl:unionBankRetagOf` and refuses where its own disagrees,
   and `compiler/ir_union.vl:unionRetagOf`'s record half
   (`compiler/emit_plan_union.vl:ruledArmOfRow`), which then finds a supertype chain or reads the
-  arm by width.
+  arm by width. A reserved-slot chain is read by `compiler/emit_sections.vl:chainRowOf` and
+  `resvRowsBuild`, and its slots' defaults by `compiler/emit_bytes.vl:fbResvDefault`, which accepts
+  what `armLeadReservable` admits: a number, a boolean, or a nullable not stored boxed.
 
 ## How it would be built
 
@@ -125,8 +128,17 @@ The build, one step each:
    routes through was not taken: every positional variant-field reader (the `struct.get` of a
    variant's heap in `wasmEmit.vl`, the per-field accessors in `emit_atom_kinds.vl`) would become
    a call through it. A `flat` arm keeps its declaration order.
-4. **No widest arm: own tag, read by width (built).** A shape whose arms no single row extends
-   (`P1 = {k}` and `P2 = {j}` both taking `R = {j, k}`) keeps its own tag in the destination box.
+4. **No widest arm: a pair chain, else own tag, read by width (built).** A shape with two arms
+   neither of which holds the other (`P1 = {k}` and `P2 = {j}` both taking `R = {j, k}`) leads
+   with one through the other where the other can reserve its fields, as a lift does
+   (`compiler/emit_plan_arm_lead.vl:armLeadPairChain`, under `armLeadChains`' terms: the shape is
+   itself no union arm, the arms share no field name, each reserved field has a default, no other
+   reservation or lead conflicts, and every lift into the reserving arm chains through it
+   (`armLeadChainsCheck`), else the chain is declined). The shape being no arm keeps it out of
+   the tag-mate pools, so two variants sharing a heap or tag never disagree on a chain.
+   `P2`'s row reserves `P1`'s fields ahead of its own, so `P1 ← P2 ← R` is a supertype chain,
+   `R`'s row extends both arms, and a box of `R` narrowed to either arm is that arm's record.
+   A shape whose arms no row can extend, even by a chain, keeps its own tag in the destination box.
    `compiler/emit_plan_arm_lead.vl:armOwnBuild` decides it from the bank's (source, union) pairs: a
    shape with no widest arm (`armLeadNoWidest`) that a union row can hold as a member and whose
    fields hold its ruled arm's alike is an own-tag arm of every union it is delivered at, and of
@@ -155,9 +167,10 @@ The build, one step each:
      a field or map value, a join, a return, `as A`) finds no record and is refused, never cast.
 
    That refusal is clause 2: the capability owed is a record that reads `A`'s fields off a wider
-   record, which no prefix layout gives. No conversion view of [`views`](views.md) gives it either,
-   since every union shares one box rep. The reserved-slot chain (`armLeadChains`, `armLeadVia`,
-   `armLeadResv`) settles a lift to a record, not a delivery into a union, and is unchanged here.
+   record, which no prefix layout gives, even by a chain (the shape is itself a union arm, the
+   arms share a field name, a reserved field has no default, a lift or lead conflicts with the
+   reservation, or three or more arms). No conversion view of [`views`](views.md) gives it either, since every union
+   shares one box rep.
 5. **Loud, not silent (built).** The retag refuses at the delivery a box whose shape has a lead
    its row does not extend at the ruled arm (two arms that hold each other on separate rows, and a
    `flat` arm; a shape with no widest arm is step 4's):
@@ -245,7 +258,18 @@ type R = { j: i32, k: i32 }
 const rr: R = { j: 2, k: 5 }
 function s1(x: P1 | string) { if x is P1 { print(x.k) } else { print("s1") } }
 function s2(x: P2 | string) { if x is P2 { print(x.j) } else { print("s2") } }
-s1(rr)                                   // 5   (no widest arm: own tag, read by width)
+s1(rr)                                   // 5   (no widest arm: P2 reserves k, R leads with P1 via P2)
+s2(rr)                                   // 2
+```
+
+```
+type P1 = { k: string }
+type P2 = { j: string }
+type R = { j: string, k: string }
+const rr: R = { j: "2", k: "5" }
+function s1(x: P1 | string) { if x is P1 { print(x.k) } else { print("s1") } }
+function s2(x: P2 | string) { if x is P2 { print(x.j) } else { print("s2") } }
+s1(rr)                                   // 5   (no slot holds a string: own tag, read by width)
 s2(rr)                                   // 2
 ```
 

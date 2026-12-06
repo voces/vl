@@ -2620,7 +2620,7 @@ export function lexOpcode(op: string, p: RpPrim): i32 {
 }
 
 // Whether a list at rep `src` is the list at rep `dst` as it stands: the same record, list or map
-// elements, or record twins on one heap (`recRetag`), one side's possibly `| null`, which one ref
+// elements, or record twins on one heap (`recordRetag`), one side's possibly `| null`, which one ref
 // list holds (its backing is already nullable).
 export function listRetag(src: i32, dst: i32): boolean {
   const a = repNodeAt(src)
@@ -2638,7 +2638,7 @@ export function listRetag(src: i32, dst: i32): boolean {
 function elemCoresRetag(a: i32, d: i32): boolean {
   const ea = recElemCore(a)
   const ed = recElemCore(d)
-  return ea >= 0 && (ea == ed || ed >= 0 && recRetag(ea, ed))
+  return ea >= 0 && (ea == ed || ed >= 0 && recordRetag(ea, ed, Map()))
 }
 
 // Whether element rep `e` is an unpacked `i32` or `bool`, which an `i32[]` backing holds.
@@ -2878,21 +2878,28 @@ function repsFillHoles(
   return true
 }
 
-// Whether a record at variant rep `src` is the record at plain rep `dst` as it stands, or a plain
-// record the variant: the same fields (a `null` unit one over its nullable), stored on one heap.
-export function recRetag(src: i32, dst: i32): boolean {
+// Whether a record at rep `src` is the record at rep `dst` as it stands: two record reps on one
+// heap (as noted in `hs`, else their own) whose fields lower alike, plain to plain by name or as a
+// narrower view (`recFieldsWiden`), and otherwise the same fields, a `null` unit over its nullable.
+export function recordRetag(src: i32, dst: i32, hs: {[i32]: i32}): boolean {
   const a = repNodeAt(src)
   const d = repNodeAt(dst)
-  if !(a is RRecord) || !(d is RRecord) || a.rrVariant == d.rrVariant {
-    return false
+  if !(a is RRecord) || !(d is RRecord) || src == dst { return false }
+  const h = heapNotedOr(hs, src)
+  if h < 0 || h != heapNotedOr(hs, dst) { return false }
+  if !a.rrVariant && !d.rrVariant {
+    recHeapsNote(hs, src)
+    recHeapsNote(hs, dst)
+    return repsLowerAlike(src, dst, hs) || recFieldsWiden(src, dst, hs)
   }
-  const h = recHeapOf(src)
-  if h < 0 || h != recHeapOf(dst) { return false }
   if a.rrFields.length != d.rrFields.length { return false }
+  const na = repRecordFieldNames(src)
+  const nd = repRecordFieldNames(dst)
   let i = 0
   while i < a.rrFields.length {
     const x = a.rrFields[i]
     const y = d.rrFields[i]
+    if i < na.length && i < nd.length && na[i] != nd[i] { return false }
     if x != y && !nullUnitOver(x, y) && !nullUnitOver(y, x) { return false }
     i = i + 1
   }
@@ -2906,29 +2913,8 @@ function nullUnitOver(a: i32, b: i32): boolean {
   return y is RPrim && y.rpK == "null" && repNodeAt(a) is RNullable
 }
 
-// Whether a plain record at rep `src` is the record at plain rep `dst` as it stands: one struct
-// heap (`recordHeapOfTy`, legacy's storage of both types, noted in `hs`) and fields that lower alike.
-export function recRowRetag(src: i32, dst: i32, hs: {[i32]: i32}): boolean {
-  const a = repNodeAt(src)
-  const d = repNodeAt(dst)
-  if (
-    !(a is RRecord)
-    || !(d is RRecord)
-    || a.rrVariant
-    || d.rrVariant
-    || src == dst
-  ) {
-    return false
-  }
-  const h = heapNotedOr(hs, src)
-  if h < 0 || h != heapNotedOr(hs, dst) { return false }
-  recHeapsNote(hs, src)
-  recHeapsNote(hs, dst)
-  return repsLowerAlike(src, dst, hs) || recFieldsWiden(src, dst, hs)
-}
-
 // Whether plain record rep `src`, with no heap of its own, held on heap `h` (a list's element storage
-// legacy lays out) stands at plain record rep `dst` on `h` as `recRowRetag` admits; where it does,
+// legacy lays out) stands at plain record rep `dst` on `h` as `recordRetag` admits; where it does,
 // `src` is noted at `h` in `hs`, so the retag's check reads the same heap.
 export function recRowRetagOn(
   src: i32,
@@ -2940,7 +2926,7 @@ export function recRowRetagOn(
     return false
   }
   hs[src] = h
-  if recRowRetag(src, dst, hs) { return true }
+  if recordRetag(src, dst, hs) { return true }
   hs[src] = -1
   return false
 }
@@ -3092,7 +3078,7 @@ export function recSubRetag(
 }
 
 // Whether nullable record rep `src` stands at nullable record rep `dst` as it is: both a `ref null`
-// (discipline 1) over plain records, and the records retag (`recRowRetag` or `recSubRetag`), so the
+// (discipline 1) over plain records, and the records retag (`recordRetag` or `recSubRetag`), so the
 // null and the record go across alike.
 export function nullRecRetag(
   src: i32,
@@ -3104,7 +3090,7 @@ export function nullRecRetag(
   const d = repNodeAt(dst)
   if !(a is RNullable) || !(d is RNullable) || src == dst { return false }
   if a.rnDisc != 1 || d.rnDisc != 1 { return false }
-  return recRowRetag(a.rnInner, d.rnInner, hs)
+  return recordRetag(a.rnInner, d.rnInner, hs)
     || recSubRetag(a.rnInner, d.rnInner, hs, subs)
 }
 

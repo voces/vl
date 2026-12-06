@@ -442,7 +442,9 @@ print(y is i32) // prints true
 
 A value that fits more than one member of a union lands in the member its own type selects:
 its own type, else its nearest lossless widening ([T2.6](#t2-6)), `i64` before `f64`. A list
-lands where its element would. A value whose type selects none is refused: an empty list literal
+lands where its element would, and a function that fits several function members only through
+its `?` tail lands in the member of its full arity ([T8.3](functions.md#t8-3)). A value whose type selects
+none is refused: an empty list literal
 delivered to a union with more than one list member, at any delivery (a binding, a return, an
 argument, a store, a field, an element), and a function with an un-annotated parameter that fits
 more than one function member ([T8.3](functions.md#t8-3)). A union with one list member takes an empty list,

@@ -146,6 +146,7 @@ import {
   asgStoreTysSetAt,
   oerAsgDst,
   oerBank,
+  oerIfTails,
   oerIsPending,
   oerNodes,
 } from "./check_asg_rows"
@@ -385,6 +386,7 @@ import { armLit } from "./check_nj_join"
 import {
   checkInferredMapKey,
   fsbNoteStore,
+  ifArmsJoin,
   noteTpIfJoin,
   voidValueSlotErr,
 } from "./check_node_rules"
@@ -2643,6 +2645,38 @@ function binAsgPendingRt(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
   return dst
 }
 
+// Whether store `n` (at `ix`) waits: its value waits on an open element and its place has no type
+// to grade it at, so neither decides the other. Banked, and graded at the place's type once both
+// are pinned; a place an earlier error typed is not graded again.
+function binAsgWaits(n: BinExpr, ix: i32, lt: i32, rt: i32): boolean {
+  if rt >= 0 || !oerIsPending(n.binRight) { return false }
+  const dst = writeStorageTy(n.binLeft)
+  if dst >= 0 && dst != TY_ERR { return false }
+  if dst < 0 && lt >= 0 && lt != TY_ERR { return false }
+  if dst == TY_ERR || lt == TY_ERR { return true }
+  oerAsgDst[ix] = OER_DST_LATE
+  oerBank(ix, false, inferQuiet)
+  return true
+}
+
+// `oerAsgDst`'s mark for a store whose place type is read once the pins are done.
+const OER_DST_LATE = -2
+
+// The storage type store place `p` grades a value at after the last pin: an index place's list
+// element, else the place's storage or read type; -1 while it is still open.
+function oerPlaceTy(p: i32): i32 {
+  const l = nodeAt(parenPeelIx(p))
+  if l is Index {
+    const row = nodeTyIxOf(l.idxArr)
+    if row < 0 || row >= T.tys.length { return -1 }
+    const t = tyAt(row)
+    if t is TyArray && !tyElemOpen(t) { return tyElemOf(t) }
+    return -1
+  }
+  const w = writeStorageTy(p)
+  return if w >= 0 { w } else { nodeTyIxOf(p) }
+}
+
 // The type of `n` (at `ix`) over operand types `lt`/`rt`: the operator rules after both operands
 // are checked. Run at the check, and again by `resolveOpenElemReads` once an open operand is pinned.
 function binTyOfSides(n: BinExpr, ix: i32, lt0: i32, rt0: i32, ltOut: i32[]) {
@@ -2726,6 +2760,7 @@ function binTyOfSides(n: BinExpr, ix: i32, lt0: i32, rt0: i32, ltOut: i32[]) {
   }
   // Assignment: RHS must be assignable to the LHS's (already-bound) type.
   if op == "=" {
+    if binAsgWaits(n, ix, lt, rt) { return -1 }
     return checkAssignBinNode(n, ix, lt, binAsgPendingRt(n, ix, lt, rt))
   }
   // An unpinned element hole is `-1`, and every arm below indexes `T.tys` with it — guarded
@@ -4496,7 +4531,8 @@ export function resolveOpenElemReads() {
         }
       }
     } else if e is BinExpr && e.binOp == "=" {
-      const dst = oerAsgDst[ix] ?? -1
+      const d0 = oerAsgDst[ix] ?? -1
+      const dst = if d0 == OER_DST_LATE { oerPlaceTy(e.binLeft) } else { d0 }
       const rt = oerOperandTy(e.binRight)
       if dst >= 0 && rt >= 0 && !assignable(rt, dst) {
         mismatchErrAt(
@@ -4518,9 +4554,43 @@ export function resolveOpenElemReads() {
     } else if e is Unary {
       const at = oerOperandTy(e.unArg)
       if at >= 0 { nodeTySet(ix, unTyOfArg(e, ix, at)) }
+    } else if e is IfStmt {
+      oerIfJoin(e, ix)
     }
     i = i + 1
   }
+  return 0
+}
+
+// Types the valued `if` at `ix` that waited on an open element, once each arm is typed: the arm
+// that hands it a value, or two arms of one type. Its readers took no type from it, so a join the
+// pin widened is refused: deciding it is place-solve's.
+function oerIfJoin(e: IfStmt, ix: i32) {
+  const tails = oerIfTails[ix] ?? [-1, -1]
+  const a = if tails[0] >= 0 { oerOperandTy(tails[0]) } else { -1 }
+  const b = if tails[1] >= 0 { oerOperandTy(tails[1]) } else { -1 }
+  if (tails[0] >= 0 && a < 0) || (tails[1] >= 0 && b < 0) { return 0 }
+  if a < 0 && b < 0 { return 0 }
+  if a >= 0 && b >= 0 && !tySame(widenLitTy(a), widenLitTy(b)) {
+    let list = "a list"
+    for t in tails {
+      const rn = if t >= 0 { nodeAt(t) } else { nodeAt(ix) }
+      if rn is Index {
+        const recv = nodeAt(parenPeelIx(rn.idxArr))
+        if recv is Ident { list = "'" + recv.identName + "'" }
+      }
+    }
+    tErr(
+      "this `if` joins an element of "
+        + list
+        + " whose type a later write decides; annotate "
+        + list,
+      ix,
+    )
+    return 0
+  }
+  const j = if a < 0 { b } else if b < 0 { a } else { ifArmsJoin(ix, a, e.ifThen, b, e.ifElse) }
+  if j >= 0 { nodeTySet(ix, j) }
   return 0
 }
 

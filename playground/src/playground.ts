@@ -13,7 +13,7 @@
 
 import type { VLDiagnostic } from "../../compiler/diagnostics.ts";
 import type { WasmChecker } from "../../lsp/src/wasmChecker.ts";
-import { sourceFrames } from "../../compiler/vlSrcSection.ts";
+import { trapReport } from "../../compiler/trapHost.ts";
 import { optimizeModule, type SeedExports } from "../../compiler/optHost.ts";
 import type { Execute } from "./sandbox.ts";
 import { loadBinaryen, watFromBytes } from "./wat.ts";
@@ -33,6 +33,8 @@ export type RunOptions = {
   /** Runs the emitted module: `workerExecutor` over the page's worker or node's. */
   execute: Execute;
   wat?: boolean;
+  /** A seed instance to render a trap's report with (`trapReport`); without one, none is shown. */
+  seed?: () => SeedExports | undefined | Promise<SeedExports | undefined>;
   optimize?: {
     release?: boolean;
     freshSeed: () => SeedExports | Promise<SeedExports>;
@@ -57,13 +59,12 @@ export type PlaygroundResult = {
   /** Size in bytes of the emitted wasm module, when one was produced. */
   wasmBytes?: number;
   /**
-   * The `at <line>:<col>  in \`fn\`` lines a runtime trap resolves to, innermost
-   * first — the SAME block `vl run` and the Deno host print, joined from the
-   * emitted module's `vl-src` section against the trap's wasm frame offsets. Only
-   * present (and only non-empty) when a run trapped and the module carried the
-   * section (the Run path enables it via `setEmitNames`).
+   * A runtime trap's report, as `vl run --engine=node` prints it: rendered by the seed
+   * (`compiler/trapHost.ts`) from the engine's message and the trap's frames, which it joins
+   * against the module's `vl-src` section (the Run path enables it via `setEmitNames`). Only
+   * present when a run trapped and `RunOptions.seed` gave a seed.
    */
-  sourceFrames?: string[];
+  trapReport?: string;
 };
 
 /**
@@ -191,11 +192,9 @@ const finishRun = async (
   // instantiation. Surface it as an error diagnostic with no source span so
   // the UI renders a clear message beside what the run printed first.
   diagnostics.push(runError(`Runtime error: ${outcome.trap.message}`));
-  // The trapping INSTRUCTION's line, joined from the module's `vl-src` section
-  // against V8's wasm frame offsets — the same block `vl run` and the Deno host
-  // print. The stack is V8's from the worker (the browser's V8, or Node's in
-  // tests); an empty array when the module carried no section or nothing
-  // resolved, so the error surface is unchanged in that case.
-  const frames = sourceFrames(wasm, outcome.trap.stack);
-  return { ...ran, sourceFrames: frames.length > 0 ? frames : undefined };
+  // The report `vl run` prints, rendered by the seed: the stack is the worker's engine's (the
+  // browser's, or Node's in tests).
+  const seed = await opts.seed?.();
+  const report = seed && trapReport(seed, wasm, "browser", outcome.trap.message, outcome.trap.stack);
+  return { ...ran, trapReport: report || undefined };
 };

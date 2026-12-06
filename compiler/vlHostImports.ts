@@ -10,7 +10,7 @@
 // `extern.nowMillis` are the whole shared ABI. A host that needs more — the Deno
 // harness's throwing fs/proc stubs — MERGES them into the returned `imports`.
 //
-// Host-agnostic and free of dependencies outside `compiler/` on purpose, so it sits beside `vlSrcSection.ts`
+// Host-agnostic and free of dependencies outside `compiler/` on purpose, so it sits beside `trapHost.ts`
 // in `compiler/` and both the playground and the test tree import the one copy.
 
 import { renderF32 } from "./renderF32.ts";

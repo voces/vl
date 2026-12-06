@@ -50,16 +50,25 @@ const fn = (exp: SeedExports, name: string): Fn => {
 const ioMem = (exp: SeedExports): WebAssembly.Memory => {
   const m = exp.ioMem ?? exp.memory;
   if (!(m instanceof WebAssembly.Memory)) {
-    throw new Error("the compiler exports no staging memory for optInLoad");
+    throw new Error("the compiler exports no staging memory");
   }
   return m;
 };
 
 // Stages `bytes` as the compiler's `optIn`, through linear memory in chunks.
-const stage = (exp: SeedExports, bytes: Uint8Array): void => {
+const stage = (exp: SeedExports, bytes: Uint8Array): void =>
+  stageBytes(exp, bytes, fn(exp, "optInReset"), fn(exp, "optInLoad"));
+
+/** Stages `bytes` into a seed input: `reset`, then `load(n)` per chunk written at the staging
+ * memory's start, as the native host's `load_staged` does. */
+export const stageBytes = (
+  exp: SeedExports,
+  bytes: Uint8Array,
+  reset: (...args: number[]) => number,
+  load: (...args: number[]) => number,
+): void => {
   const mem = ioMem(exp);
-  const load = fn(exp, "optInLoad");
-  fn(exp, "optInReset")();
+  reset();
   const cap = Math.max(mem.buffer.byteLength, 1);
   for (let off = 0; off < bytes.length; off += cap) {
     const chunk = bytes.subarray(off, Math.min(off + cap, bytes.length));

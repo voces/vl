@@ -674,25 +674,19 @@ pub(crate) fn launch(engine: &JsEngine, bytes: &[u8], capture: bool) -> Result<L
     })
 }
 
-/// The `Trap` a shim's kind name stands for (`TRAP_KINDS`).
-fn trap_of(kind: &str) -> Option<Trap> {
-    TRAP_KINDS.iter().find(|(k, _)| *k == kind).map(|(_, t)| *t)
-}
-
 /// The report `vl run` prints for a trap on a JavaScript engine, from the shim's `trap.txt`: its
-/// kind, its message, then one module offset per frame. Rendered by the seed (`trap_report`);
+/// message, then one module offset per frame. Rendered by the seed (`trap_report`), which names the
+/// kind from the message;
 /// without one it is the engine's message.
 fn render_trap(engine: &str, bytes: &[u8], text: &str, delta: i64) -> String {
     let mut lines = text.lines();
-    let kind = lines.next().unwrap_or("other");
     let message = lines.next().unwrap_or("");
-    let head = trap_of(kind).map(|t| t.to_string()).unwrap_or_default();
     let frames: Vec<u32> = lines
         .filter_map(|l| l.trim().parse::<i64>().ok())
         .map(|off| off - delta)
         .filter(|off| *off >= 0)
         .map(|off| off as u32)
         .collect();
-    crate::trap_report(Some(bytes), &head, kind, engine, message, &frames)
+    crate::trap_report(Some(bytes), "", engine, message, &frames)
         .unwrap_or_else(|| format!("Error: {engine}: {message}\n"))
 }
