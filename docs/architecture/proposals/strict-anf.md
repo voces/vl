@@ -94,7 +94,9 @@ local the lowering does not need is a fuel and seed-size cost, never a capabilit
   cost); and the bench programs' fuel (`scripts/bench-fuel.vl`).
 - **Size:** the seed (`scripts/seed-size.vl`) and the corpus's generated code, flag on against off.
 - **Deletion:** the `staging-helper-refs` and `compiler-lines` ratchets (`scripts/arch-ratchets.vl`),
-  which fall by what step 3 deletes.
+  which fall by what step 3 deletes. Stackify's restated orders (`skTakeOrder`, `skPushReads`,
+  `skFloorReads`) were about 0.22 points of the plumb-shape main unit's compile fuel on a
+  fuel-weighted guest profile when this page was written; step 3 takes them with it.
 - **Behaviour:** every corpus cell's output equal with the flag on and off (`regress.vl`, the
   witnesses, the typed generator).
 
