@@ -13,7 +13,7 @@ Tests that narrow a type (`is`, `!= null`) are in [narrowing.md](narrowing.md).
 ```
 
 ```vl
-print(1 + 2 * 3)  // prints 7
+print(1 + 2 * 3) // prints 7
 print(10 - 4 - 3) // prints 3
 print(1 << 2 + 1) // prints 8
 ```
@@ -30,7 +30,7 @@ print(6 & 3 == 2) // refused: operator '&' is not defined for i32 and boolean
 ```vl
 const x: i32 | null = null
 const c = false
-print(x ?? 3 == 3 || c)   // refused: unparenthesized `??` mixed with `||` — add parentheses to make the grouping explicit
+print(x ?? 3 == 3 || c) // refused: unparenthesized `??` mixed with `||` — add parentheses to make the grouping explicit
 ```
 
 <a id="e1-3"></a>**E1.3** The cast operators `as`, `as?`, `as!` and `as%` bind tighter than every binary
@@ -39,7 +39,7 @@ Postfix forms bind tightest: member access, indexing, calls and `x++`.
 
 ```vl
 const m: i32 = -2147483648
-print(-m as i64)   // prints -2147483648
+print(-m as i64) // prints -2147483648
 print(-(m as i64)) // prints 2147483648
 ```
 
@@ -52,10 +52,10 @@ In the first line `-m` is negated at `i32` and wraps, and then it is widened.
 <a id="e1-4"></a>**E1.4** A type test `x is T` takes a whole cast chain on its left. A prefix `!` applies to
 the whole test: `!x is T` is `!(x is T)`, and `x as T is U` is `(x as T) is U`.
 
-```vl layout
+```vl
 function f(x: i32 | string): boolean { return !x is i32 }
-print(f(1))     // prints false
-print(f("a"))   // prints true
+print(f(1)) // prints false
+print(f("a")) // prints true
 ```
 
 There is no postfix `!` ([E16.4](#e16-4)), so a `!` written against its operand and apart from a
@@ -70,7 +70,7 @@ print(f(null)) // prints true
 
 ```vl
 type O = { a: i32 }
-function f(x: O | null): boolean { return x! is O }   // refused: VL has no postfix `!` (non-null assertion), and `x! is O` is not `x !is O`
+function f(x: O | null): boolean { return x! is O } // refused: VL has no postfix `!` (non-null assertion), and `x! is O` is not `x !is O`
 ```
 
 > Why: `x! is O` is TypeScript's non-null assertion followed by a type test, and read as `x !is O`
@@ -133,8 +133,8 @@ print(0.0 / z) // prints NaN
 the dividend. On floats it is C's `fmod`.
 
 ```vl
-print(-7 % 2)     // prints -1
-print(7 % -2)     // prints 1
+print(-7 % 2) // prints -1
+print(7 % -2) // prints 1
 print(-7.5 % 2.0) // prints -1.5
 ```
 
@@ -152,8 +152,8 @@ print("ab" + "cd") // prints abcd
 const xs = [1, 2]
 const ys = xs + [3]
 ys.push(9)
-print(xs.length)   // prints 2
-print(ys.length)   // prints 4
+print(xs.length) // prints 2
+print(ys.length) // prints 4
 ```
 
 ```vl
@@ -169,7 +169,7 @@ const n: i32 = -5
 print(abs(n) / 2) // prints 2
 const a: i64 = 5
 const b: i32 = 9
-print(max(a, b))  // prints 9
+print(max(a, b)) // prints 9
 ```
 
 ## <a id="e3"></a>E3. Comparison
@@ -188,7 +188,7 @@ pair that cannot meet refuses the operator, naming it ([§E3.3](#e3-3)).
 print([1, 2] == [1, 2]) // prints true
 const a: i32 = 3
 const b: i64 = 3
-print(a == b)           // prints true
+print(a == b) // prints true
 ```
 
 ```vl
@@ -215,7 +215,7 @@ Comparing maps and sets regardless of order fixes a meaning: it is one-way.
 ```vl
 const z = 0.0
 const n = z / z
-print(n == n)      // prints false
+print(n == n) // prints false
 print(-0.0 == 0.0) // prints true
 ```
 
@@ -247,7 +247,7 @@ function f(c: boolean): i64 | f64 {
   const b: f64 = 4.5
   return if c { a } else { b }
 }
-print(f(true) < 4)  // prints true
+print(f(true) < 4) // prints true
 print(f(false) < 4) // prints false
 print(f(true) == 3) // prints true
 ```
@@ -326,7 +326,7 @@ An un-annotated return still widens its literal, so a function returning `x ?? "
 
 ```vl
 function j(x: null) { return x ?? "m" }
-const r: "m" | "n" = j(null)   // refused: `r`: expected "m" | "n"
+const r: "m" | "n" = j(null) // refused: `r`: expected "m" | "n"
 ```
 
 > Why: A `??` is a join of its two sides, and the destination already decides a valued `if`'s
@@ -340,9 +340,9 @@ shift, which copies the sign bit. `>>>` is the logical shift, which shifts in ze
 work at the operand's own width.
 
 ```vl
-print(6 ^ 3)      // prints 5
-print(~5)         // prints -6
-print(-16 >> 2)   // prints -4
+print(6 ^ 3) // prints 5
+print(~5) // prints -6
+print(-16 >> 2) // prints -4
 print(-16 >>> 28) // prints 15
 ```
 
@@ -374,7 +374,7 @@ print(1 << 40) // prints 1099511627776
 ```
 
 ```vl
-print(1 << 64)   // refused: shift count 64 is out of range for an i64 operand (0 to 63)
+print(1 << 64) // refused: shift count 64 is out of range for an i64 operand (0 to 63)
 ```
 
 > Why: Wasm takes a shift count modulo the operand's width, so a constant count at or above it
@@ -412,7 +412,7 @@ function next(): i32 { n = n + 1; return 0 }
 const xs = [10, 20]
 xs[next()] += 5
 print(xs[0]) // prints 15
-print(n)     // prints 1
+print(n) // prints 1
 ```
 
 <a id="e7-3"></a>**E7.3** `++x` and `--x` add or subtract one and give the new value. `x++` and `x--` give
@@ -421,7 +421,7 @@ the old value.
 ```vl
 let i = 1
 const j = i++
-print(j)   // prints 1
+print(j) // prints 1
 print(++i) // prints 3
 ```
 
@@ -465,8 +465,8 @@ A bare `as` that can fail is legal only in a function whose return type admits w
 
 ```vl
 function q(d: f64): i32 | null { return d as? i32 }
-print(q(3.9))          // prints null
-print(q(3.0))          // prints 3
+print(q(3.9)) // prints null
+print(q(3.0)) // prints 3
 print(q(5000000000.0)) // prints null
 ```
 
@@ -490,7 +490,7 @@ A cast of a constant that can never succeed is refused, for example `3.9 as? i32
 a fraction, round first: `trunc(x)`, `floor(x)`, `ceil(x)` or `nearest(x)`, then cast.
 
 ```vl
-print(trunc(2.7) as! i32)  // prints 2
+print(trunc(2.7) as! i32) // prints 2
 print(floor(-2.5) as! i32) // prints -3
 ```
 
@@ -505,7 +505,7 @@ range ([types.md §T1.3](types.md#t1-3)).
 
 ```vl
 const v: i32 = 300
-print(v as? u8)   // prints null
+print(v as? u8) // prints null
 print(200 as! u8) // prints 200
 ```
 
@@ -519,8 +519,8 @@ bits are the intended result. A float operand is refused.
 
 ```vl
 print(0xb81a1aaa as% i32) // prints -1206248790
-print(300 as% u8)         // prints 44
-print(-1 as% u8)          // prints 255
+print(300 as% u8) // prints 44
+print(-1 as% u8) // prints 255
 ```
 
 ```vl
@@ -541,15 +541,15 @@ the tree computes in. The door is one-way: computing at 32 bits again would chan
 `(0xFFFFFFFF / 2) as% i32` below.
 
 ```vl
-print((0xFFFFFFFF * 2) as% i64)  // prints 8589934590
-print((0xFFFFFFFF / 2) as% i32)  // prints 2147483647
+print((0xFFFFFFFF * 2) as% i64) // prints 8589934590
+print((0xFFFFFFFF / 2) as% i32) // prints 2147483647
 print((0xFFFFFFFF / 256) as% u8) // prints 255
-print((0x1FF >>> 1) as% u8)      // prints 255
+print((0x1FF >>> 1) as% u8) // prints 255
 ```
 
 ```vl
 const t = true
-print(((if t { -1 } else { 0 }) >>> 9) as% i32)          // prints 8388607
+print(((if t { -1 } else { 0 }) >>> 9) as% i32) // prints 8388607
 print(((if t { -1 } else { 0xFFFFFFFF }) >>> 9) as% i32) // prints 8388607
 ```
 
@@ -564,7 +564,7 @@ mean ([types.md §T1.6](types.md#t1-6)).
 
 ```vl
 const b = true
-print(b as i32)     // prints 1
+print(b as i32) // prints 1
 print(false as f64) // prints 0
 ```
 
@@ -579,7 +579,7 @@ union of numbers to a type that every member converts to without failing (a floa
 
 ```vl
 function f(u: string | i32): i32 { return (u as? i32) ?? -1 }
-print(f(4))   // prints 4
+print(f(4)) // prints 4
 print(f("x")) // prints -1
 ```
 
@@ -641,7 +641,7 @@ is one-way: refusing such an instance would refuse `size<string>` below.
 ```vl
 function size<T>(x: T): i32 { return (x as? i32) ?? 0 }
 print(size<string>("ab")) // prints 0
-print(size(5))            // prints 5
+print(size(5)) // prints 5
 ```
 
 > Why: The body is checked once against `T`, where the cast can succeed; at an instance where it
@@ -661,9 +661,9 @@ as it would at run time; a float result never reaches an integer destination imp
 ```vl
 const K = 2147483647 + 1
 const big: i64 = K
-print(big)       // prints 2147483648
-print(7 / 2)     // prints 3
-print(1 + 0.5)   // prints 1.5
+print(big) // prints 2147483648
+print(7 / 2) // prints 3
+print(1 + 0.5) // prints 1.5
 print(0.1 + 0.2) // prints 0.30000000000000004
 print(1.5 % 0.1) // prints 0.09999999999999992
 print(1.0 / 0.0) // prints Infinity
@@ -726,8 +726,8 @@ function g(): i32 {
   return 3
 }
 xs.push(f())
-print(old.length)  // prints 2
-print(xs.length)   // prints 1
+print(old.length) // prints 2
+print(xs.length) // prints 1
 print(p.show(g())) // prints 13
 ```
 
@@ -747,12 +747,8 @@ function k(): i32 {
 }
 ys[0] = k()
 print(old[0]) // prints 5
-print(ys[0])  // prints 9
+print(ys[0]) // prints 9
 ```
-
-> Status: a list push whose argument holds a `.pop` reads its receiver after the argument, so an
-> argument that writes the receiver's variable or field changes the list it pushes to, and a
-> narrowed receiver the argument sets to `null` traps (D18560).
 
 ```vl
 let xs: i32[] = [1]
@@ -764,8 +760,7 @@ function h(n: i32): i32 {
 }
 xs.push(h(ys.pop() ?? 0))
 print(old.length) // prints 2
-print(xs.length)  // prints 1
-// diverges: D18560
+print(xs.length) // prints 1
 ```
 
 > Why: Order is guaranteed rather than unspecified, as in JavaScript, Python, Rust and Kotlin, so
@@ -809,8 +804,8 @@ receiver is position 0.
 ```vl
 function box(w: i32, h: i32): i32 { return w * 10 + h }
 print(box(h: 2, w: 3)) // prints 32
-print(box(3, h: 2))    // prints 32
-print(box(w: 3, 2))    // prints 32
+print(box(3, h: 2)) // prints 32
+print(box(w: 3, 2)) // prints 32
 ```
 
 > Why: A positional argument always lands at its written index, so it never silently moves to a
@@ -826,7 +821,7 @@ const SEP = "-"
 function join2(a: string, b: string, sep: string = SEP): string {
   return a + sep + b
 }
-print(join2("a", "b"))      // prints a-b
+print(join2("a", "b")) // prints a-b
 print(join2("a", "b", "+")) // prints a+b
 ```
 
@@ -932,7 +927,7 @@ print(show(r)) // prints field
 ```vl
 function slice(self: string | boolean, a: i32, b: i32): i32 { return 0 }
 function f<T>(x: T): i32 { return x.slice(0, 2) + 1 }
-print(f("hello"))   // refused: `.slice` on string is its built-in method, not the `slice` in scope
+print(f("hello")) // refused: `.slice` on string is its built-in method, not the `slice` in scope
 ```
 
 The door is one-way: another order would change which `tag` `show(r)` calls.
@@ -946,12 +941,12 @@ field `f`. A `self` that some receiver without the member admits stays legal: a 
 a nullable type, or a union with a member that lacks it.
 
 ```vl
-function get(self: {[i32]: i32}, k: i32): i32 { return 0 }   // refused: `get` is already a method of `{[i32]: i32}`, so `m.get(…)` would never call this function — rename it
+function get(self: {[i32]: i32}, k: i32): i32 { return 0 } // refused: `get` is already a method of `{[i32]: i32}`, so `m.get(…)` would never call this function — rename it
 ```
 
 ```vl
 type P = { x: i32 }
-function x(self: P): i32 { return 1 }   // refused: `x` is already a field of `P`, so `p.x(…)` would never call this function — rename it
+function x(self: P): i32 { return 1 } // refused: `x` is already a field of `P`, so `p.x(…)` would never call this function — rename it
 ```
 
 ```vl
@@ -971,7 +966,7 @@ print(p.x()) // prints 1
 reads a map and has type `V | null`, which is `null` when the key is absent.
 
 ```vl
-const m = Map()    // {[string]: i32}, from the store below
+const m = Map() // {[string]: i32}, from the store below
 m["a"] = 1
 print(m["a"] ?? 0) // prints 1
 print(m["b"] ?? 0) // prints 0
@@ -984,12 +979,12 @@ of range. `xs.pop()` has type `T | null` too, and is `null` on an empty list.
 const xs = [1, 2]
 print(xs.get(5) ?? -1) // prints -1
 const e: i32[] = []
-print(e.pop())         // prints null
+print(e.pop()) // prints null
 ```
 
 ```vl
 const xs = [1, 2]
-const n: i32 = xs.get(0)   // refused: `n`: expected i32, got i32 | null
+const n: i32 = xs.get(0) // refused: `n`: expected i32, got i32 | null
 ```
 
 The door is one-way: a trapping `get` would turn `?? -1` above into a trap.
@@ -1015,16 +1010,16 @@ one-way: reading it as a block later would change what running programs return.
 
 ```vl
 const mk = (x: i32) => { x } // an object: { x: x }
-print(mk(3).x)               // prints 3
+print(mk(3).x) // prints 3
 const inc = (x: i32): i32 => x + 1
-print(inc(1))                // prints 2
+print(inc(1)) // prints 2
 ```
 
 ```vl
 function h(c: boolean): i32 | null {
   if c { return 1 }
 }
-print(h(true))  // prints 1
+print(h(true)) // prints 1
 print(h(false)) // prints null
 ```
 
@@ -1047,7 +1042,7 @@ its arm's type.
 
 ```vl
 function f(c: boolean): string | null { return if c { "hi" } }
-print(f(true))  // prints hi
+print(f(true)) // prints hi
 print(f(false)) // prints null
 ```
 
@@ -1083,7 +1078,7 @@ print(pick(false, "knife")) // prints none
 type Look = "knife" | "none"
 function pick(ok: boolean, l: Look): string {
   let s = if ok { l } else { "none" }
-  s = "other"   // refused: `s`: expected Look ("knife" | "none"), got "other"
+  s = "other" // refused: `s`: expected Look ("knife" | "none"), got "other"
   return s
 }
 ```
@@ -1172,7 +1167,7 @@ const xs = [1, 2]
 const ys = [...xs, 3, ...xs]
 ys[0] = 9
 print(ys.length) // prints 5
-print(xs[0])     // prints 1
+print(xs[0]) // prints 1
 ```
 
 <a id="e15-2"></a>**E15.2** The element type of a list literal is the join of its elements' types and its
@@ -1222,7 +1217,7 @@ print(1 in xs) // refused: `in` is not an operator in VL outside a `for` loop's 
 an expression.
 
 ```vl
-const await = 1   // refused: `await` is a keyword and can't name a constant — rename it
+const await = 1 // refused: `await` is a keyword and can't name a constant — rename it
 ```
 
 > Why: VL's concurrency suspends through the host's stack switching, so a function has no async
@@ -1237,7 +1232,7 @@ default with `??`, or assert with `x as! T` ([E8.2](#e8-2)).
 
 ```vl
 const x: i32 | null = 3
-print(x!)   // refused: VL has no postfix `!` (non-null assertion)
+print(x!) // refused: VL has no postfix `!` (non-null assertion)
 ```
 
 > Why: VL's checked assertion is `x as! T`, which names the type it asserts. TypeScript's `x!` is
@@ -1274,8 +1269,8 @@ function "<="(self: V, o: V): boolean { return self.x <= o.x }
 function "[]"(self: V, i: i32): i32 { return self.x + i }
 const a = mk(5)
 print((a - mk(2)).x) // prints 3
-print(a <= mk(9))    // prints true
-print(a[10])         // prints 15
+print(a <= mk(9)) // prints true
+print(a[10]) // prints 15
 ```
 
 ```vl
@@ -1288,10 +1283,15 @@ print(r + r) // prints 10
 ```vl
 // file: money.vl
 export type Money = new { cents: i32 }
-export function mkMoney(c: i32): Money { const m: Money = { cents: c }; return m }
-export function "+"(self: Money, other: Money): Money { return mkMoney(self.cents + other.cents) }
+export function mkMoney(c: i32): Money {
+  const m: Money = { cents: c }; return m
+}
+export function "+"(self: Money, other: Money): Money {
+  return mkMoney(self.cents + other.cents)
+}
 // file: main.vl
 import { mkMoney } from "./money"
+
 print((mkMoney(10) + mkMoney(20)).cents) // prints 30
 ```
 
@@ -1314,6 +1314,7 @@ export function qb(): Q { return { x: 1 } }
 // file: main.vl
 import { pa } from "./a"
 import { qb } from "./b"
+
 print(pa() + pa()) // prints 1
 print(qb() + qb()) // prints 2
 // diverges: D18615
@@ -1323,17 +1324,17 @@ print(qb() + qb()) // prints 2
 type P = { x: i32 }
 type Q = { x: i32 }
 function "+"(self: P, o: P): i32 { return 1 }
-function "+"(self: Q, o: Q): i32 { return 2 }   // refused: redeclared
+function "+"(self: Q, o: Q): i32 { return 2 } // refused: redeclared
 // diverges: D18615
 ```
 
 ```vl
 type V = new { x: i32 }
-function "&"(self: V, o: V): V { return o }   // refused: a quoted function name must be an operator
+function "&"(self: V, o: V): V { return o } // refused: a quoted function name must be an operator
 ```
 
 ```vl
-function "+"(self: i32, o: i32): i32 { return 0 }   // refused: operator `+` can never dispatch
+function "+"(self: i32, o: i32): i32 { return 0 } // refused: operator `+` can never dispatch
 print(1 + 2)
 ```
 
@@ -1366,7 +1367,7 @@ type is reached only in the module that declares it: a quoted name cannot be imp
 
 ```vl
 type V = new { x: i32 }
-function "=="(self: V, o: V): boolean { return true }   // refused: `==` is not overloadable
+function "=="(self: V, o: V): boolean { return true } // refused: `==` is not overloadable
 ```
 
 > Why: `==` reaches into lists, records, map keys and std's searches, so a user `==` honoured at

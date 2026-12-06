@@ -21,7 +21,7 @@ beat, and the measurement or convention behind it. It also records the scope the
 does NOT claim (§4) and the two sabotages that pin it (§5).
 
 **Where it lives:** `compiler/format.vl`, `callExpr` + `hugTrailingLambda`
-(~55 lines, no other file). Pinned by four fixtures in `tests/vl_fmt_test.ts` —
+(~55 lines, no other file). Pinned by four fixtures in `tests/vl/fmt_cli_*.test.vl` —
 NOT `tests/cases`, which the fmt gate never sees.
 
 ---

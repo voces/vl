@@ -92,3 +92,46 @@ parameter list, so a call's arguments can be stored and applied later; compare T
   (`docs/internals/collections-representation-design.md`, Q8 (b)).
 - List destructuring, which A-destructure (`docs/internals/open-rulings.md`) says the no-tuples
   ruling bounds. Object and parameter destructuring are a separate open question there.
+
+### <a id="q18"></a>Q18. Delivering a value narrowed by `is`
+
+Raised by [narrowing.md §N1.2](narrowing.md#n1-2).
+
+**Status: [on demand].** Not scheduled. This is an owner note, not a ruling and not a question
+put for one: [N1.2](narrowing.md#n1-2) stands, and nothing here changes a rule.
+
+**Today.** A record narrowed by `is` is read at the narrowed type and never delivered as it, so a
+caller spells the copy. The program below is refused at the push, though no write can reach the
+pushed record when `stash` is called with a fresh literal.
+
+```vl
+type A = { x: i32 }
+type B = { x: 1 | 2 }
+const keep: B[] = []
+function stash(a: A) { if a is B { keep.push(a) } } // refused: 'a' is narrowed by `is` only for reading its fields; it is still declared A and a later write may widen it, so it cannot be delivered as B
+```
+
+**The owner's note, 2026-12-06.** Consider accepting this, especially for the simple cases users
+meet first. One shape: infer from `stash`'s body what it needs from `a` ("an `A` that can be
+stored as a `B`"), so callers conform, with no new syntax where `a: A` or an unannotated `a`
+suffices. This likely belongs to a broader type feature beside `readonly`; Flow's `+`/`-`
+variance marks are prior art, with trade-offs not yet weighed.
+
+The soundness question is what other holders of the record do, not whether they exist: after
+the push, a holder at type `A` that writes `x = 7` breaks it, and a holder that only reads, or
+writes values that fit `B`, does not. A tree transform is the common case: a parent holds each
+child, never writes the child's fields, and drops it once every node is converted. So the fact to
+infer is "every write to `x` that can reach this record after the delivery fits `B`", not "nothing
+else holds it". The effects architecture page (`docs/architecture/effects.md`) states this intent, refusing only when a
+later write through the wider type can reach the delivered value, and lacks the write-reachability
+fact. Prior art for what is not wanted: Rust moves and Pony's `iso` demand that nothing else
+holds the value; Pony's `val` and an immutable record, a new spelling beside
+[T4.9](types.md#t4-9)'s `readonly` (not a freeze), demand that nothing writes it at all.
+
+**The owner's second note, 2026-12-06.** The same inference could apply to an annotated
+parameter: a `printAll(xs: string[])` whose body never writes `xs`, and never lets it reach a place
+that does, may accept an `("a" | "b")[]` as if `xs` were `readonly string[]`
+([T4.9](types.md#t4-9)), since nothing can then put a non-member into the caller's list. Both notes
+are one fact about a parameter, inferred from the callee's body: what it writes through the
+value, and where the value escapes to. A callee that later gains a write changes which arguments
+its callers may pass, so the refusal names that write, and hover shows the inferred fact.

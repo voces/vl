@@ -321,7 +321,7 @@ fmt: unexpected extra argument `terr.vl` (one path per run)
 turns one target into it. The change is a root QUEUE: collect positionals into an array,
 classify each, ingest into `cliFiles`. Size M — it touches the state machine, and
 `cliCmdPath`/the "cannot read" arms (`:2121, 2174, 2222`) assume one root. Risk low; the
-per-file loop below `cliStartWork` is unchanged. Proof: `vl_fmt_test.ts`, `vl_check_dir_test.ts`,
+per-file loop below `cliStartWork` is unchanged. Proof: `tests/vl/fmt_cli_*.test.vl`, `vl_check_dir_test.ts`,
 `lint-self.sh` (which runs `vl fmt --check` over the tree).
 
 ### 4.2 The diagnostic column has two bases

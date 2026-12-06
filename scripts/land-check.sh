@@ -20,10 +20,17 @@ seed="$root/build/vl-compiler.wasm"
 # A host built from other host sources than this tree's reads as a compiler regression further down (a
 # bare backtrace on a distilled run), so name it first.
 . "$here/lib/host-stamp.sh"
-if stamps=$(host_stamp_mismatch "$vl" "$root"); then
-  echo "LAND-NO: the host $vl was built from other host sources than this tree's (stamp ${stamps% *}, tree ${stamps#* }); run scripts/fetch-host.sh, then land-check again"
+# The host is fresh when built from this checkout's host sources or from origin/master's.
+hm=$(mktemp -d)
+hostfiles=$(git ls-tree -r --name-only origin/master -- scripts/vl-host scripts/fetch-host.sh compiler/check_intrinsics.vl 2>/dev/null || true)
+# shellcheck disable=SC2086
+[ -z "$hostfiles" ] || git archive origin/master -- $hostfiles 2>/dev/null | tar -x -C "$hm" 2>/dev/null || true
+if stamps=$(host_stamp_mismatch "$vl" "$root" "$hm"); then
+  rm -rf "$hm"
+  echo "LAND-NO: the host $vl was built from other host sources than this tree's or master's (stamp ${stamps% *}, tree ${stamps#* }); run scripts/fetch-host.sh, then land-check again"
   exit 1
 fi
+rm -rf "$hm"
 # Run from copies taken now: a ready-check rebuilding the seed mid-run would otherwise be read
 # half-written. The verdict waits on the originals still matching them.
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
@@ -84,6 +91,10 @@ if printf '%s\n' "$out" | grep -q "Found 0 errors"; then
         echo "LAND-NO: the seed builds neither master nor the merged tree (stale seed: run refresh-compiler.sh)"
         exit 1
       fi
+      if he=$(host_load_error "$d/build.log"); then
+        echo "LAND-NO: the host could not build the merged tree's compiler (a host older than this tree's? run scripts/fetch-host.sh): $he"
+        exit 1
+      fi
       echo "LAND-NO: the merged tree's compiler does not build:"; tail -5 "$d/build.log" | sed 's/^/  /'
       exit 1
     fi
@@ -91,14 +102,18 @@ if printf '%s\n' "$out" | grep -q "Found 0 errors"; then
     (cd "$t" && VL_STD="$t/std" timeout 900 scripts/vl-host/target/release/vl run \
         scripts/silent-sweep/distilled/regress.vl --compiler build/vl-compiler.wasm -- \
         build/vl-compiler.wasm > "$d/distilled.log" 2>&1) || rc=$?
-    # A run that printed no summary table (a timeout, a host crash) graded nothing: the
-    # instrument failed, which says nothing of the PR.
-    if [ "$rc" != 0 ] && ! grep -q 'runs -> NOT-RUNS' "$d/distilled.log"; then
-      echo "LAND-NO: INSTRUMENT failure, not a verdict on #$pr: the distilled run printed no verdict (rc $rc$([ "$rc" = 124 ] && echo ', timed out after 900 s'))"
-      excerpt 'Error|panicked|error' "$d/distilled.log"
-      exit 1
-    fi
     if [ "$rc" != 0 ]; then
+      if he=$(host_load_error "$d/distilled.log"); then
+        echo "LAND-NO: the host could not run the merged tree's compiler (a host older than this tree's? run scripts/fetch-host.sh): $he"
+        exit 1
+      fi
+      # A run that printed no summary table (a timeout, a crash) graded nothing: the instrument
+      # failed, which says nothing of the PR.
+      if ! grep -q 'runs -> NOT-RUNS' "$d/distilled.log"; then
+        echo "LAND-NO: INSTRUMENT failure, not a verdict on #$pr: the distilled run printed no verdict (rc $rc$([ "$rc" = 124 ] && echo ', timed out after 900 s'))"
+        excerpt 'Error|panicked|error' "$d/distilled.log"
+        exit 1
+      fi
       echo "LAND-NO: the merged tree's compiler loses a distilled run:"
       excerpt 'REGRESSION|HOLDOUT|->' "$d/distilled.log"
       exit 1
