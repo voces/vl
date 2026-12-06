@@ -198,8 +198,9 @@ print(big) // prints 3000000000
 print(9223372036854775808) // refused: integer literal … overflows i64
 ```
 
-> Why: An unannotated literal has its base type, not its literal type, so a literal type comes
-> only from an annotation such as `let x: 0 | 1`.
+> Why: An unannotated numeric literal has its base type, not its literal type, so a numeric
+> literal type comes only from an annotation such as `let x: 0 | 1`. A string literal is the
+> other way round ([T2.7](#t2-7)).
 
 <a id="t2-2"></a>**T2.2** A literal with a fraction or an exponent is `f64` with no context. It is admitted
 in an `f32` context when `f32` holds the nearest representable value. An integer literal is
@@ -349,6 +350,46 @@ print(e) // prints 1.5
 const a: i64 = 5
 const b: f64 = a // refused: `b`: expected f64, got i64 — the conversion is lossy
 ```
+
+<a id="t2-7"></a>**T2.7** **[planned]** Inference never widens a string literal to `string`. A string
+literal keeps its literal type at every inferred position: an unannotated binding, an
+unannotated return, the arms of a join ([T3.6](#t3-6), [expressions.md §E13.2](expressions.md#e13-2)), and the
+elements of a list or record literal. A destination or a delivery decides: an annotation, a
+typed parameter, field or element, or a store into a typed place. A literal type is delivered
+to `string` wherever one is asked for ([T3.2](#t3-2)), and writing `: string` keeps a binding or a
+signature at `string`.
+
+```vl
+// diverges: D18711
+function k() { return "m" }
+const r: "m" | "n" = k()
+print(r) // prints m
+```
+
+> Why: A literal widened to `string` accepts any string, so a typo that the literal type would
+> refuse goes through; a program's hard-coded strings lose nothing by keeping their literal
+> types, since a literal type is delivered to `string` wherever one is asked for. A signature that
+> must stay `string` says so with `: string`.
+
+> Status: an unannotated binding and an unannotated return widen a string literal to `string`
+> today (`function k() { return "m" }` returns `string`), and a join with a literal outside its
+> union widens to `string` ([expressions.md §E13.2](expressions.md#e13-2)) (D18711). The change depends on
+> place-solve ([statements.md §S2.2](statements.md#s2-2)): a binding takes the narrowest type every write fits
+> and every delivery accepts, so `let s = "a"; s = "b"` is `"a" | "b"` and a literal list
+> delivered to `string[]` is `string[]`.
+
+<a id="t2-8"></a>**T2.8** **[planned]** An inferred union of string literal types has at most a fixed
+number of members. One that would have more is refused, and the refusal offers three fixes:
+spell the union as a `type`, annotate `string`, or mark the position to infer past the cap.
+
+Open question: the cap, and the spelling of the marker
+([OPEN-QUESTIONS.md Q24](OPEN-QUESTIONS.md#q24)).
+
+> Why: An inferred union grows with every literal a program writes to a place, and past a point
+> it is neither readable in a message nor what the author meant; the cap turns that point into
+> a decision.
+
+> Status: not built (D18711).
 
 ## <a id="t3"></a>T3. Unions and literal types
 
@@ -541,6 +582,9 @@ the type holds it exactly, a float literal at `f32` or `f64` (at `f32` it rounds
 and joins as a member. The rule is the same in every join form. A numeric union is
 delivered to one numeric type only when the conversion is exact for every member.
 Arithmetic on a numeric union is specified in [expressions.md](expressions.md).
+
+> Status: a float literal joined with an `i32` value takes `f64` for the whole join, not
+> `i32 | f64`: `x ?? 2.5` with `x: i32 | null`, and the `if` with those arms, give `f64` (D18710).
 
 ```vl
 function f(c: boolean, x: f32): f32 {
@@ -1010,12 +1054,24 @@ function len(s: string | null): i32 { return s.length } // refused: member acces
 > `??`) (D18545).
 
 <a id="t5-2"></a>**T5.2** `a?.f` is `null` when `a` is `null` and `a.f` otherwise. `a ?? b` is `a` when `a`
-is not `null` and `b` otherwise. `?.` guards `null` only, not other union members.
+is not `null` and `b` otherwise. `?.` guards `null` only, not other union members. The type of
+`a ?? b` is `a`'s type without `null`, joined with `b`'s type as the arms of a valued `if` are
+([T3.6](#t3-6), [expressions.md §E13.2](expressions.md#e13-2)). So for `x: null`, `x ?? "m"` is `"m"`.
 
 ```vl
 type P = { name: string }
 function n(p: P | null): string { return p?.name ?? "none" }
 print(n(null)) // prints none
+```
+
+```vl
+function f(x: i32 | null): i32 | string { return x ?? "none" }
+print(f(null)) // prints none
+print(f(4)) // prints 4
+```
+
+```vl
+function g(x: i32 | null): i32 { return x ?? "none" } // refused: return: expected i32, got i32 | string
 ```
 
 ```vl

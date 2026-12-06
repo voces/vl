@@ -189,6 +189,27 @@ is serialized or compared whole.
 
 **Recommendation: (a).** No program has asked for (b) or (c); each is additive and can come later.
 
+### <a id="q24"></a>Q24. The cap on an inferred literal union, and the marker that passes it
+
+Raised by [types.md §T2.8](types.md#t2-8).
+
+**Today.** Not built: a string literal widens to `string` at an unannotated binding or return, so no
+inferred literal union grows past the literals of one join.
+
+```vl
+function k(c: boolean) { return if c { "a" } else { "b" } }
+print(k(true)) // prints a
+```
+
+**Options.**
+(a) A cap of 16 members, and a marker spelled as an annotation, `: infer`, at the binding or return.
+(b) A cap of 32, and the same marker.
+(c) A cap of 16, and a marker spelled `: "…"` (an ellipsis literal), which reads as "the literals
+written here".
+
+**Recommendation: (a).** 16 covers a hand-written enumeration with room, and `: infer` names what
+the author asks for without a new token.
+
 ## <a id="notes"></a>Notes
 
 ### <a id="q16"></a>Q16. Tuple types

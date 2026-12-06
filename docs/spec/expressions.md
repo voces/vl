@@ -395,17 +395,11 @@ const r: "m" | "n" = n ?? "m"
 print(r) // prints m
 ```
 
-An un-annotated return still widens its literal, so a function returning `x ?? "m"` returns
-`string`.
-
-```vl
-function j(x: null) { return x ?? "m" }
-const r: "m" | "n" = j(null) // refused: `r`: expected "m" | "n"
-```
+With no destination, the literal type of a `??` result is kept or widened as any inferred
+literal is ([types.md §T2.7](types.md#t2-7)).
 
 > Why: A `??` is a join of its two sides, and the destination already decides a valued `if`'s
-> literal arms. Widening at an un-annotated return keeps a function's inferred signature
-> independent of its callers.
+> literal arms.
 
 ## <a id="e6"></a>E6. Bitwise operators and shifts
 
