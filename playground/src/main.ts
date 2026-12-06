@@ -16,9 +16,10 @@
 //      per-file diagnostics aggregate; Run/WAT compile the whole graph to one
 //      wasm module (`runProject` → `compileProgram`), per VL's module model.
 //   3. Auto-run — always-on debounced diagnostics + WAT emit (pure analysis,
-//      safe); execution stays opt-in behind a toggle (a `while true {}` would
-//      hang the tab; the sandboxed-Worker execution is roadmap E3 — see the
-//      execution note in `run()`).
+//      safe); execution on edit stays opt-in behind a toggle (a `while true {}`
+//      would hang the tab; the sandboxed-Worker execution is roadmap E3 — see
+//      the execution note in `run()`). Picking a sample runs it: samples are ours
+//      and terminate.
 //
 // Loading binaryen runs a top-level await inside the bundle (this file →
 // playground.ts → compile.ts → toWasm.ts → binaryen), so the module finishes
@@ -1040,13 +1041,16 @@ const persistSession = (): void => {
 // autorun-triggered `while true {}` could hang the tab. Execution is therefore
 // kept OPT-IN behind the auto-run toggle. The hardened path is to run the wasm in
 // a Web Worker with a time/step budget and terminate on overrun — deferred to E3.
-// (Diagnostics + WAT emit are pure analysis and always auto-run safely.)
+// (Diagnostics + WAT emit are pure analysis and always auto-run safely.) Picking
+// a sample runs it whatever the toggle says: a sample is ours and terminates.
 
 let compilerReady = false;
 let running = false;
 // The self-hosted seed the Run path compiles on (set once it loads; undefined if
 // the seed couldn't be fetched, in which case Run stays disabled).
 let checker: Awaited<ReturnType<typeof loadBrowserChecker>>;
+// Set when a run was asked for before the compiler was ready; the readiness block runs it.
+let runOnReady = false;
 
 const run = async () => {
   if (!compilerReady || running || checker === undefined) return;
@@ -1285,7 +1289,9 @@ const loadSample = (i: number) => {
   encodeSource(models.get(ENTRY_FILE)?.getValue() ?? "").then((fragment) => {
     history.replaceState(null, "", fragment);
   }).catch(() => {});
-  if (autoRun && compilerReady) run();
+  // A sample is ours and terminates, so picking one runs it (see the execution note).
+  if (compilerReady) run();
+  else runOnReady = true;
 };
 
 // --- share / copy-link -------------------------------------------------------
@@ -1475,7 +1481,7 @@ runBtn.disabled = true;
     runBtn.disabled = false;
     refreshDiagnostics();
     setStatus("Ready");
-    if (autoRun) run();
+    if (autoRun || runOnReady) run();
   } catch (err) {
     setStatus(
       "Compiler failed to load (the self-hosted seed could not instantiate in " +
