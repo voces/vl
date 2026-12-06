@@ -101,7 +101,10 @@ print(a) // prints -1
 ```
 
 > Why: two statements with nothing between them read as one, and VL ships wasm, not source, so
-> leaving the separator out saves nothing. Go, Swift, Kotlin, Python and JavaScript refuse it too.
+> leaving the separator out saves nothing. Go, Swift and Python refuse it everywhere; TypeScript,
+> Rust and Zig refuse it only after a statement that does not end in `}`, and VL makes no such
+> exception. `vl fmt`'s `;` is the wrong fix where an operator was dropped (`price tax()`), which
+> the refusal shows before the formatter runs.
 
 <a id="l4-2"></a>**L4.2** A newline does not end an expression when the next line begins with a token that
 cannot begin an expression: a binary operator other than `-`, `.`, or `?.`. The line
