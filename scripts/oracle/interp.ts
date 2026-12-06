@@ -1124,6 +1124,14 @@ function equal(a: Val, b: Val): boolean {
     return true;
   }
   if (na || nb || Array.isArray(a) || Array.isArray(b) || a instanceof Rec || b instanceof Rec) return false;
+  // Maps compare as sets of key-value pairs and sets as sets of members, by the key relation (T7.3).
+  if (a instanceof VMap && b instanceof VMap) {
+    if (a.m.size !== b.m.size) return false;
+    for (const [k, [, v]] of a.m) { const o = b.m.get(k); if (!o || !equal(v, o[1])) return false; }
+    return true;
+  }
+  if (a instanceof VSet && b instanceof VSet) return a.m.size === b.m.size && [...a.m.keys()].every((k) => b.m.has(k));
+  if (a instanceof VMap || b instanceof VMap || a instanceof VSet || b instanceof VSet) return false;
   // T8.4 refuses `==` on functions, but that is not built: today it compares references.
   if (a instanceof Fn && b instanceof Fn) return sameRef(a, b);
   throw new TypeFault(`== on ${show(a)} and ${show(b)}`);

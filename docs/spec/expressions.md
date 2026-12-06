@@ -179,8 +179,8 @@ records compare by value, recursively ([types.md §T4.3](types.md#t4-3)), and so
 compare as sets of key-value pairs, whatever their insertion order, and sets as sets of
 members, membership by the key relation ([types.md §T7.3](types.md#t7-3)). `===` is reference identity ([E3.4](#e3-4)). `==` refuses two types that do not
 overlap, judged at their declared types: two types overlap when some value belongs to both, judged
-per member pair and recursively through list elements and record fields, as for a union's members
-below. A number pair overlaps where [E2.2](#e2-2) lets it meet, and two record types overlap only
+per member pair and recursively through list elements, record fields, map keys and values, and
+set members, as for a union's members below. A number pair overlaps where [E2.2](#e2-2) lets it meet, and two record types overlap only
 when they have the same field names and each field pair overlaps. A compare that only narrowing
 makes impossible is the `dead-test` warning ([diagnostics.md §D3.1](diagnostics.md#d3-1)).
 `null` compares with any type: against a type that cannot hold `null`, read at its flow-narrowed
@@ -197,7 +197,9 @@ cannot meet refuses the operator. List and record members are judged by their el
 pairs, recursively. In any compare, a number pair that cannot meet, at any depth, refuses the
 operator. Where a
 pair can share no value, only values without that component remain: the empty list, and no
-record. So two lists whose elements can share no value are equal only when both are empty.
+record. So two lists whose elements can share no value are equal only when both are empty, and
+so are two maps whose keys or values can share no value, and two sets whose members can share
+none.
 Comparing a union's values by value rather than by member fixes a meaning: it is one-way.
 
 ```vl
@@ -227,6 +229,17 @@ An `i32[]` and a `string[]` overlap at the empty list, so they compare:
 const a: i32[] = []
 const b: string[] = []
 print(a == b) // prints true
+```
+
+Two map types, or two set types, overlap at least at the empty map or set:
+
+```vl
+// diverges: D18495
+const m: {[string]: i32} = Map()
+const n: {[string]: string} = Map()
+print(m == n) // prints true
+n["a"] = "x"
+print(m == n) // prints false
 ```
 
 ```vl
