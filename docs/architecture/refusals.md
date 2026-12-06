@@ -88,9 +88,10 @@ the contract (annotate the binding).
   `compiler/check_mismatch.vl:explainKind` with their position forms, the only builders of a
   type-mismatch sentence at a value position; its payload is `mismatchData`.
 - **Readers** (render or count it): the driver's diagnostic accessors
-  (`compiler/driver.vl:diagAt` and siblings) for the CLI and the LSP. Every CLI command prints a
-  refusal through one report, `compiler/cli.vl:cliCompileReport` over `vl check`'s
-  `cliFmtPretty`/`cliFmtConcise`, so no command renders a second shape;
+  (`compiler/driver.vl:diagAt` and siblings) for the CLI and the LSP. `vl build`, `vl run` and
+  `vl test` print a refusal through `compiler/cli.vl:cliCompileReport`; it and `vl check`'s
+  report share one capture (`cliAddDriverDiag`), one line format (`cliFmtPretty`/`cliFmtConcise`)
+  and one summary (`cliFoundLine`), and check's adds findings;
   `scripts/emit-refusal-sites.vl` and `scripts/capability-probes.vl`.
 
 ## Entry points

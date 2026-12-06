@@ -2,7 +2,8 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `thin-host`
 
-**Status:** planned; step 2's refusal half is built
+**Status:** planned; step 2's refusal half is built; the invalid-module sentence, trap text and
+`display_col` remain in the host
 
 **Invariant.** Every decision of `vl` that no seed-free path also needs is made in the seed; the
 host answers each `CMD_*` with an effect or a fact and decides nothing.
@@ -10,7 +11,7 @@ host answers each `CMD_*` with an effect or a fact and decides nothing.
 ## Prevents by construction
 
 A behaviour implemented twice, once in Rust and once in VL, where one copy is fixed and the other
-is not. `display_col` keeps the invalid-module sentence's column in step with `cli.vl`'s. The host's
+is not, as `display_col` must keep a column the host prints in step with `cli.vl`'s. The host's
 `stage_program` drives a module fetch beside the pump's VL-driven fetch. Four loops service seed
 requests by hand: `pump_session`, `compile_test_file_cold`, `CheckWorker`, and `opt_pipeline`'s
 `optPipeStart`/`optPipeResume` loop, whose request codes sit outside `CMD_*` and whose validation
@@ -174,8 +175,7 @@ older host refuses by name.
    only; each has a gate reader pinning its output.
 2. **One diagnostic renderer.** `build` and `run` render through `cli.vl`, with the
    invalid-module sentence and trap text built from the raw validator and trap strings.
-   `display_col` goes. Built for a refusal (`compiler/cli.vl:cliCompileReport`); the
-   invalid-module sentence, the trap text and `display_col` remain in the host.
+   `display_col` goes.
 3. **`vl build` onto the pump**, with `CMD_WRITE_BYTES`, `CMD_MKDIRS`, `CMD_REMOVE` and
    `CMD_RUN_TOOL`: the build driver, binaryen orchestration (with the `-O` cache folded into the
    session's transcript), the source-map writer. The build path stops calling `stage_program`;

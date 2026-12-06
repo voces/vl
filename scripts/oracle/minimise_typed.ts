@@ -60,8 +60,7 @@ export function failureOf(src: string, dir: string): Failure | null | "oracle" {
     return { cls: "INVALID-WASM", msg: v.replace(/\$\w+/g, "$").trim() };
   }
   if (/emitProgram:|emit error|internal compiler error/.test(err)) {
-    const line = err.split("\n").find((l) => /emitProgram:|internal compiler error/.test(l)) ?? "";
-    return { cls: "REJECT", msg: norm(line.replace(/^\[ERROR\]: /, "")) };
+    return { cls: "REJECT", msg: norm(at?.[1] ?? "") };
   }
   if (at) return { cls: "CHECK", msg: norm(at[1]) };
   return { cls: "TRAP", msg: /wasm trap: ([^\n]*)/.exec(err)?.[1]?.trim() ?? "" };
