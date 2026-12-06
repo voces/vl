@@ -81,6 +81,39 @@ need `30.0<ms>`. It catches `sleep(30)`, and makes every brand over a number noi
 (`const timeout: Seconds = 30`) puts the brand where the meaning is decided. (c) can be weighed
 with [Q17](#q17), since both decide how much a brand over a number inherits.
 
+### <a id="q20"></a>Q20. A range type, and what `u8` is
+
+Raised by [types.md §T1.3](types.md#t1-3).
+
+**Today.** No type spells a large closed set of numbers. A union of literals is checked but does
+not scale (`0 | 1 | … | 255`). `u8`, `i8`, `u16` and `i16` are storage types only: a literal stored
+to one must fit, `x as u8` is exact-or-fail as every numeric cast is, and an element reads back as
+`i32`. A computed value stored to one silently keeps its low bits, while an `i64` delivered to an
+`i32` is refused. The reason given for the difference is cost: a range check on every store.
+
+```vl
+function put(bs: u8[], v: i32) { bs[0] = v }
+const bs: u8[] = [0]
+put(bs, 300)
+print(bs[0]) // prints 44
+```
+
+**Options.**
+(a) A range type `type Byte = 0..255`: the union of the integer literals it spans, stored as its
+base. Arithmetic on it gives the base type. A value enters by a literal, by `as!`, `as?` or `as`,
+or by narrowing on comparisons (`if x >= 0 && x <= 255`). `u8` becomes the packed storage of
+`0..255`: an element reads back as `0..255`, a store of a value already in range needs no check,
+and any other store is spelled `as! u8` (checked) or `as% u8` (the wrap), as an `i64` into an `i32`
+is. `u8` could then also be a value type, since a value of it is an `i32` in range.
+(b) A range type as in (a), with `u8` unchanged: the storage type that wraps a computed store.
+(c) Today's behaviour: no range type.
+
+**Recommendation: (a), designed before it is built.** It removes the one implicit narrowing in
+the language, and range facts are what make most of the checks static, so a store pays a check
+only where nothing proved the range. The design owes: the narrowing facts (comparisons, `&` with a
+constant, `%` by a constant), the migration of existing computed stores, the cost on hot loops
+measured against today's wrap, and how a range interacts with [Q17](#q17) and [Q19](#q19).
+
 ## <a id="notes"></a>Notes
 
 ### <a id="q16"></a>Q16. Tuple types
