@@ -1736,11 +1736,7 @@ type P = { n: i32 }
 function show(self: P): string { return "P" }
 const p: P = { n: 1 }
 print(twice(p)) // prints P
-// diverges: D18617
 ```
-
-> Status: a type parameter handed to a bounded parameter is refused unless its own bound grants
-> the callee's, "`describe` needs `T: Showable` … but `U` is unbounded" (D18617).
 
 > Why: A parameter forced to one concrete type would refuse callers the body serves; its
 > requirements are exactly what a call must meet.
