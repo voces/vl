@@ -1454,7 +1454,6 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
   hostAbi: "output",
   hostArg: "input",
   hostArgReset: "input",
-  hostEngineFailOffset: "output",
   identAuditArm: "uncached",
   identAuditDropSet: "uncached",
   identAuditRowAt: "uncached",
@@ -1533,6 +1532,11 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
   trapFrameAdd: "uncached",
   trapReportBuild: "uncached",
   trapReport: "uncached",
+  // A module the engine refused is never stored; an IR claim's note rides a stored refusal.
+  invalidSentenceOut: "uncached",
+  invalidReportOut: "uncached",
+  invalidClaimOut: "output",
+  invalidOut: "output",
   // `vl build --dts` reads the declaration off the instance, so that build turns the cache off:
   // nothing is looked up or stored (`build_cache_action`'s `reads_session`), pinned below.
   dtsBuild: "uncached",

@@ -1,6 +1,7 @@
-// The TS hosts' half of the invalid-module report (the native host's is `invalid_headline` in
-// scripts/vl-host): a claimed module the engine refuses is the compiler's bug, located in the
-// source by the guest's spans, and a claim that recorded a refusal is named beside the compile's.
+// The TS hosts' half of the invalid-module report (the native host calls the seed's
+// `invalidReportOut`, compiler/invalid_report.vl): a claimed module the engine refuses is the
+// compiler's bug, located in the source by the guest's spans, and a claim that recorded a refusal
+// is named beside the compile's.
 
 /** The seed exports the fallback reads; a seed without them never takes a claim it can report. */
 export type ClaimExports = {
@@ -29,7 +30,7 @@ export const claimsTaken = (exp: ClaimExports): boolean => {
 export const invalidClaimedModule = (exp: ClaimExports, bytes: Uint8Array): boolean =>
   claimsTaken(exp) && !WebAssembly.validate(bytes as Uint8Array<ArrayBuffer>);
 
-/** The guest exports that locate a module byte offset in its source (the native `EmitSpans`). */
+/** The guest exports that locate a module byte offset in its source (as `invalidReportOut` reads them). */
 export type SpanExports = ClaimExports & {
   emitFnSpanAt?: (off: number) => number;
   emitFnSpanLine?: (i: number) => number;
