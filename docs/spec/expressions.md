@@ -182,7 +182,12 @@ be compared. Two numbers of different types compare only where [E2.2](#e2-2) let
 with `i64`, `i32` with `f64`, and `f32` with `f64` compare by value at the wider type.
 `i32` with `f32` and `i64` with `f64` are refused, for `==` and `!=` as for `<` and the
 other orderings. Over a numeric union, `==` compares per member pair at that pair's types, and a
-pair that cannot meet refuses the operator, naming it ([§E3.3](#e3-3)).
+pair that cannot meet refuses the operator, naming it ([§E3.3](#e3-3)). Over any union, two values
+are equal when the members they hold form a pair that can hold equal values and they are equal at
+that pair; members of different non-numeric kinds never hold equal values. A pair of list members
+is judged by its element pair, recursively: an element pair of numbers that cannot meet refuses the
+operator as a numeric member pair does, and elements of kinds that never hold equal values leave
+only the empty list, so the two lists are equal only when both are empty.
 
 ```vl
 print([1, 2] == [1, 2]) // prints true
@@ -199,6 +204,19 @@ print(1 == "1") // refused: cannot compare i32 with string
 const a: i64 = 3
 const b: f64 = 3.0
 print(a == b) // refused: cannot compare i64 with f64
+```
+
+```vl
+function u(k: i32): i32[] | string[] | string {
+  if k == 0 { const e: i32[] = []; return e }
+  if k == 1 { const e: string[] = []; return e }
+  return "s"
+}
+print(u(0) == u(1)) // prints true: both lists are empty
+const x: i32[] | string[] | string = [1]
+const y: i32[] | string[] | string = ["1"]
+print(x == y)       // prints false: an i32 never equals a string
+print(u(0) == u(2)) // prints false: a list never equals a string
 ```
 
 Comparing maps and sets regardless of order fixes a meaning: it is one-way.
