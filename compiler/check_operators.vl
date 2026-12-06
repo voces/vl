@@ -246,7 +246,7 @@ import {
   inStrFix,
   strParseCastHint,
 } from "./check_diag_text"
-import { joinWantAt, seedExpected } from "./check_expected"
+import { joinWantAt, seedExpected, seedJoinWant } from "./check_expected"
 import {
   checkIdentityBinNode,
   fnEqRefused,
@@ -1359,14 +1359,18 @@ function coalHitTy(x: i32): i32 {
 
 // The type `??` `n` at `ix` takes at its banked destination (`joinWantAt`), or -1: its arms are
 // the left's non-null value and the default, joined as a valued `if`'s arms are (`litJoinOf`). A
-// left that is only ever `null` contributes no arm.
+// left that is only ever `null` contributes no arm. A left that needs converting to reach the
+// destination keeps the coalesce's own delivery, since its operand node also holds the `null`.
 function coalLitJoinOf(n: BinExpr, ix: i32, lt: i32, rt: i32, ct: i32): i32 {
   if lt < 0 || lt >= T.tys.length { return -1 }
   const lo = tyAt(lt)
   if isNullTy(lt) || (lo is TyNullable && lo.nInner < 0) {
     return litJoinOf(ix, ct, [n.binRight], [rt])
   }
-  return litJoinOf(ix, ct, [n.binLeft, n.binRight], [nonNullTy(lt), rt])
+  const inner = nonNullTy(lt)
+  const jw = joinWantAt.get(ix) ?? -1
+  if jw >= 0 && !assignable(inner, jw) { return -1 }
+  return litJoinOf(ix, ct, [n.binLeft, n.binRight], [inner, rt])
 }
 
 // `joinTys` for a `??`: functions of differing results join only by their sets, since no adapter
@@ -2410,9 +2414,12 @@ function binCheckRightOperand(
       seedExpected(n.binRight, lt)
     }
   }
-  // Contextual typing for a `??` default: seed it with the `??`'s own destination when one is
-  // banked, as a valued `if` seeds its arms, else with the LHS's shape, mirroring `=`.
-  if op == "??" { seedExpected(n.binRight, joinWantAt.get(ix) ?? lt) }
+  // Contextual typing for a `??` default: seed it with the LHS's shape so an un-annotated
+  // default-lambda param infers, mirroring `=`; the joins it reaches keep the `??`'s destination.
+  if op == "??" {
+    seedExpected(n.binRight, lt)
+    seedJoinWant(n.binRight, joinWantAt.get(ix) ?? -1)
+  }
   // Name the row an index store is about to pin, for the length of that store's value only, so a
   // read of the same place inside the value can pin the element rather than answer `TY_ERR`.
   const savedAsgRow = asgOpenElemRow

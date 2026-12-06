@@ -2,7 +2,10 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `value-join`
 
-**Status:** planned
+**Status:** planned. Built in part: at a banked destination `??` and `if` share
+`compiler/check_fit_rules.vl:litJoinOf`, and `compiler/check_unconsumed.vl:joinLeavesOf` banks it on
+every `if`, `match`, loop and `??` a value reaches; `match` joins by `matchArmsJoin`, and with no
+destination `??` joins by `compiler/check_operators.vl:coalJoinTys`.
 
 **Invariant.** `??`, the value `if` and `match` arms share one covariant join, and a literal checked
 against a union picks its arm by one contextual-typing rule.
@@ -18,15 +21,14 @@ Two branch constructs typing the same arms differently, or a literal widened int
 - **Producer:** the contextual rule: a literal against a union picks its arm by discriminant
   first, then widens; an open type parameter in the arm is solved from the literal's fields.
 - **Readers:** the result type of `??`, `if` (`compiler/check_if_value.vl:ifArmValTy` feeds it) and
-  `match`, and through it every reader of the construct. At a banked destination a `??` joins its
-  left's value and its default through the valued `if`'s join (`compiler/check_fit_rules.vl:litJoinOf`,
-  reached from `compiler/check_operators.vl:coalLitJoinOf`), and `joinLeavesOf` banks the
-  destination on every `if`, `match`, loop and `??` its value reaches.
+  `match`, and through it every reader of the construct. A `??`'s left is delivered by the
+  coalesce's own value delivery, never by forcing its operand node, which holds the `null`.
 
 ## How it would be built
 
-Parked against L2. It deletes the separate joins `compiler/check_match.vl:matchArmsJoin` and
-`compiler/check_fit_rules.vl:litJoinOf` (which `??` already shares with `if`), and the arm
+Parked against L2. It deletes the separate joins `compiler/check_match.vl:matchArmsJoin`,
+`compiler/check_operators.vl:coalJoinTys` and `compiler/check_fit_rules.vl:litJoinOf` (which `??`
+already shares with `if` at a destination, through `coalLitJoinOf`), and the arm
 choices that widen before testing the discriminant: `compiler/check_union_arm.vl:recArmOf` becomes
 the contextual rule and `compiler/check_leaf_steps.vl:openFitArmOf` folds into it.
 
