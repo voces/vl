@@ -4908,39 +4908,46 @@ fn js_layout(neg: bool, sci: &str) -> String {
     }
 }
 
-/// The kind of `trap` as the engines' shims name it (`js_engine::trap_of` reads it back), the
-/// key `compiler/trap_report.vl` explains it by; `""` for a trap with no VL meaning to restate.
+/// Each trap kind as the engines' shims name it, beside wasmtime's `Trap`: the one table
+/// `trap_kind` and `js_engine::trap_of` read, and the key `compiler/trap_report.vl` explains by.
+const TRAP_KINDS: [(&str, Trap); 11] = [
+    ("unreachable", Trap::UnreachableCodeReached),
+    ("div0", Trap::IntegerDivisionByZero),
+    ("overflow", Trap::IntegerOverflow),
+    ("conversion", Trap::BadConversionToInteger),
+    ("array", Trap::ArrayOutOfBounds),
+    ("memory", Trap::MemoryOutOfBounds),
+    ("null", Trap::NullReference),
+    ("cast", Trap::CastFailure),
+    ("stack", Trap::StackOverflow),
+    ("alloc", Trap::AllocationTooLarge),
+    ("table", Trap::TableOutOfBounds),
+];
+
+/// `trap`'s shim name (`TRAP_KINDS`), or `""` for a kind the table does not name.
 fn trap_kind(trap: Trap) -> &'static str {
-    match trap {
-        Trap::UnreachableCodeReached => "unreachable",
-        Trap::IntegerDivisionByZero => "div0",
-        Trap::IntegerOverflow => "overflow",
-        Trap::BadConversionToInteger => "conversion",
-        Trap::ArrayOutOfBounds => "array",
-        Trap::MemoryOutOfBounds => "memory",
-        Trap::NullReference => "null",
-        Trap::CastFailure => "cast",
-        Trap::StackOverflow => "stack",
-        Trap::AllocationTooLarge => "alloc",
-        Trap::TableOutOfBounds => "table",
-        _ => "",
-    }
+    TRAP_KINDS.iter().find(|(_, t)| *t == trap).map_or("", |(k, _)| k)
 }
 
 /// A trapped program's report, rendered by the seed (`trapReportBuild`, compiler/trap_report.vl)
 /// from raw facts: `head` the engine's text, `kind` the trap's (`trap_kind`), `engine` and
-/// `message` a JavaScript engine's (empty for wasmtime), and `frames` each frame's module offset
-/// and engine name, located against `module`'s `vl-src` rows. `None` when the seed does not load.
+/// `message` a JavaScript engine's (empty for wasmtime), and `frames` each frame's module offset,
+/// located against `module`'s `vl-src` rows. `None` when the seed does not load; a seed that loads
+/// without the renderer is named on stderr first.
 fn trap_report(
     module: Option<&[u8]>,
     head: &str,
     kind: &str,
     engine: &str,
     message: &str,
-    frames: &[(u32, String)],
+    frames: &[u32],
 ) -> Option<String> {
     let seed_engine = copying_seed_engine().ok()?;
     let (mut store, inst) = load_compiler(&seed_engine, &resolve_compiler(None)).ok()?;
+    if inst.get_export(&mut store, "trapReportBuild").is_none() {
+        eprintln!("vl: the compiler seed has no `trapReportBuild` export, so this trap prints unrendered");
+        return None;
+    }
     let f = |store: &mut Store<()>, name: &str| inst.get_typed_func::<i32, i32>(&mut *store, name);
     inst.get_typed_func::<(), i32>(&mut store, "trapReset").ok()?.call(&mut store, ()).ok()?;
     let rows = match module {
@@ -4955,9 +4962,7 @@ fn trap_report(
         input.send(&mut store, text).ok()?;
         commit.call(&mut store, field).ok()?;
     }
-    for (off, name) in frames {
-        input.send(&mut store, name).ok()?;
-        commit.call(&mut store, 4).ok()?;
+    for off in frames {
         add.call(&mut store, *off as i32).ok()?;
     }
     inst.get_typed_func::<(), i32>(&mut store, "trapReportBuild").ok()?.call(&mut store, ()).ok()?;
@@ -10261,9 +10266,8 @@ fn note_src_map(bytes: &[u8]) {
     }
 }
 
-/// A trap's wasm frames, innermost first, with a module offset: the offset and the engine's
-/// name for each, for `trap_report`.
-fn wasm_frames(err: &Error) -> Vec<(u32, String)> {
+/// The module offsets of a trap's wasm frames, innermost first, for `trap_report`.
+fn wasm_frames(err: &Error) -> Vec<u32> {
     // anyhow's own downcast, not the `chain()` one: wasmtime attaches the backtrace as a
     // CONTEXT value and `WasmBacktrace` does not implement `std::error::Error`.
     let Some(bt) = err.downcast_ref::<WasmBacktrace>() else {
@@ -10271,7 +10275,7 @@ fn wasm_frames(err: &Error) -> Vec<(u32, String)> {
     };
     bt.frames()
         .iter()
-        .filter_map(|f| Some((f.module_offset()? as u32, f.func_name().unwrap_or("").to_string())))
+        .filter_map(|f| Some(f.module_offset()? as u32))
         .collect()
 }
 
@@ -10506,17 +10510,11 @@ fn report(err: Error) -> ! {
         eprintln!("{}", r.text);
         std::process::exit(EXIT_FAILED);
     }
-    // A trap is reported by the seed's renderer; any other error, or a seed that does not load,
-    // prints as the engine's own text.
+    // The seed renders the report; a seed that does not load leaves the engine's own text.
     let frames = wasm_frames(&err);
     let module = SRC_MODULE.lock().ok().and_then(|m| m.clone());
-    let rendered = if trap.is_some() || !frames.is_empty() {
-        let kind = trap.map(trap_kind).unwrap_or("");
-        trap_report(module.as_deref(), &format!("{err:?}"), kind, "", "", &frames)
-    } else {
-        None
-    };
-    match rendered {
+    let kind = trap.map(trap_kind).unwrap_or("");
+    match trap_report(module.as_deref(), &format!("{err:?}"), kind, "", "", &frames) {
         Some(text) => eprint!("{text}"),
         None => eprintln!("Error: {err:?}"),
     }

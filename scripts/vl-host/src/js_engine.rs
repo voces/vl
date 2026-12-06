@@ -674,39 +674,25 @@ pub(crate) fn launch(engine: &JsEngine, bytes: &[u8], capture: bool) -> Result<L
     })
 }
 
-/// The trap kinds the shim names, as wasmtime's `Trap` so the note is the one wasmtime prints.
+/// The `Trap` a shim's kind name stands for (`TRAP_KINDS`).
 fn trap_of(kind: &str) -> Option<Trap> {
-    Some(match kind {
-        "unreachable" => Trap::UnreachableCodeReached,
-        "div0" => Trap::IntegerDivisionByZero,
-        "overflow" => Trap::IntegerOverflow,
-        "conversion" => Trap::BadConversionToInteger,
-        "array" => Trap::ArrayOutOfBounds,
-        "memory" => Trap::MemoryOutOfBounds,
-        "null" => Trap::NullReference,
-        "cast" => Trap::CastFailure,
-        "stack" => Trap::StackOverflow,
-        "alloc" => Trap::AllocationTooLarge,
-        "table" => Trap::TableOutOfBounds,
-        _ => return None,
-    })
+    TRAP_KINDS.iter().find(|(k, _)| *k == kind).map(|(_, t)| *t)
 }
 
 /// The report `vl run` prints for a trap on a JavaScript engine, from the shim's `trap.txt`: its
 /// kind, its message, then one module offset per frame. Rendered by the seed (`trap_report`);
-/// without one it is the shim's own text.
+/// without one it is the engine's message.
 fn render_trap(engine: &str, bytes: &[u8], text: &str, delta: i64) -> String {
     let mut lines = text.lines();
     let kind = lines.next().unwrap_or("other");
     let message = lines.next().unwrap_or("");
     let head = trap_of(kind).map(|t| t.to_string()).unwrap_or_default();
-    let frames: Vec<(u32, String)> = lines
+    let frames: Vec<u32> = lines
         .filter_map(|l| l.trim().parse::<i64>().ok())
         .map(|off| off - delta)
         .filter(|off| *off >= 0)
-        .map(|off| (off as u32, String::new()))
+        .map(|off| off as u32)
         .collect();
-    let kind = if trap_of(kind).is_some() { kind } else { "" };
     crate::trap_report(Some(bytes), &head, kind, engine, message, &frames)
-        .unwrap_or_else(|| format!("{text}\n"))
+        .unwrap_or_else(|| format!("Error: {engine}: {message}\n"))
 }

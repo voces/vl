@@ -1,9 +1,9 @@
 // The report `vl run` prints when the program traps, built here so a wasmtime trap and a trap on
 // a JavaScript engine read alike (diagnostics.md D6.1). The host stages raw facts through
 // `trapInPush`/`trapInLoad` and `trapInCommit`: the engine's own error text, the trap's kind, the
-// engine's name and message, and each frame's module offset and name. `trapReportBuild` writes the
-// report to `trapReportLen`/`trapReportAt`. The module's `vl-src` rows are loaded beforehand
-// through `srcRowsLoad`, and a frame they do not cover is left out.
+// engine's name and message, and each frame's module offset. `trapReportBuild` writes the report
+// to `trapReportLen`/`trapReportAt`. The module's `vl-src` rows are loaded beforehand through
+// `srcRowsLoad`; a frame they do not cover is left out, and a frame's name is its function's.
 
 import {
   cpAccLoad,
@@ -22,10 +22,8 @@ let trKind = ""
 // A JavaScript engine's name and message; empty for wasmtime.
 let trEngine = ""
 let trMessage = ""
-// The frames, innermost first: module byte offset and the name the engine reported ("" none).
+// The frames' module byte offsets, innermost first.
 let trOff: i32[] = []
-let trName: string[] = []
-let trFrameName = ""
 // Whether the module has `vl-src` rows to locate frames against.
 let trRows = false
 let trOut = ""
@@ -38,8 +36,6 @@ export function trapReset(): i32 {
   trEngine = ""
   trMessage = ""
   trOff = []
-  trName = []
-  trFrameName = ""
   trRows = false
   trOut = ""
   return 0
@@ -55,23 +51,19 @@ export function trapInLoad(count: i32): i32 {
   return 0
 }
 
-// Takes the staged string as fact `field`: 0 the head, 1 the kind, 2 the engine, 3 its message,
-// 4 the next frame's name.
+// Takes the staged string as fact `field`: 0 the head, 1 the kind, 2 the engine, 3 its message.
 export function trapInCommit(field: i32): i32 {
   const s = cpAccTake(trAcc)
   if field == 0 { trHead = s }
   if field == 1 { trKind = s }
   if field == 2 { trEngine = s }
   if field == 3 { trMessage = s }
-  if field == 4 { trFrameName = s }
   return 0
 }
 
-// Adds a frame at module byte offset `off`, named by the last name committed (then cleared).
+// Adds a frame at module byte offset `off`.
 export function trapFrameAdd(off: i32): i32 {
   trOff.push(off)
-  trName.push(trFrameName)
-  trFrameName = ""
   return 0
 }
 
@@ -122,14 +114,7 @@ function trapFrames(): string {
     const off = trOff[i]
     if srcLocateOut(off) == 1 {
       const at = srcOutText()
-      // The name section's `@file:line` suffix is the declaration's, and this line is the
-      // instruction's; printing both would read as a contradiction.
-      let name = trName[i]
-      const cut = name.indexOf("@")
-      if cut >= 0 { name = name.slice(0, cut) }
-      if name == "" && trEngine != "" && srcFunctionNameOut(off) == 1 {
-        name = srcOutText()
-      }
+      const name = if srcFunctionNameOut(off) == 1 { srcOutText() } else { "" }
       if name == "" {
         out = out + "    at " + at + "\n"
       } else {
