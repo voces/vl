@@ -382,7 +382,7 @@ import {
 import { checkNotIntrinsicImportLocal } from "./check_emit_queries"
 import { esDumpText, esTextOfDecl } from "./check_program"
 import { checkNotIntrinsicName } from "./check_node_rules"
-import { tErr } from "./check_relate_core"
+import { isAmbientTyName, tErr } from "./check_relate_core"
 import { jwSiteNode } from "./check_side_rows"
 import { declIsExportedFn } from "./check_exp_obs"
 import { ovHoleSites } from "./check_call_resolve"
@@ -401,7 +401,6 @@ import {
   fsIntrinsicSig,
   isReservedIntrinsicName,
 } from "./check_intrinsics"
-import { isBuiltinTyName } from "./check_suggest"
 import {
   expInfCount,
   expInfMsgAt,
@@ -757,6 +756,10 @@ let modTyShadow: string[] = []
 // namespace but the language is two: a builtin has no declaration of its own, so
 // without this its value row alone wrongly renamed `u8[]` too. Almost always empty.
 let modBuiltinTyTargets: string[] = []
+// The rename targets of top-level declarations named like an ambient function, by namespace. A
+// value lookup reaching a target only a `type` declared falls through to the ambient value.
+let modAmbTyTargets: string[] = []
+let modAmbValTargets: string[] = []
 // ── per-instance module scan/token cache ──────────────────────────────────────
 // One slot per module key, holding that module's import/export scan and its token
 // stream, replayable under any later table index. A source change DROPS the key's
@@ -1137,6 +1140,8 @@ function progBindsAmbientName(): boolean {
 function ambientRenameSingle(root: i32): i32 {
   ambTopRenamed = []
   modBuiltinTyTargets = []
+  modAmbTyTargets = []
+  modAmbValTargets = []
   const ovSets = singleMintedSets(root)
   if !progBindsAmbientName() && !ovSets { return 0 }
   modRenameClear()
@@ -1151,6 +1156,7 @@ function ambientRenameSingle(root: i32): i32 {
       if nm != "" && isAmbientFnName(nm) && !strListHas(ambTopRenamed, nm) {
         ambTopRenamed.push(nm)
         modRenamePush(nm, nm + modSuffixOf(0))
+        modAmbValTargets.push(nm + modSuffixOf(0))
       }
       let tyNm = ""
       if st is TypeDecl { tyNm = st.tdName }
@@ -1163,6 +1169,7 @@ function ambientRenameSingle(root: i32): i32 {
       ) {
         modBuiltinTyTargets.push(tyTo)
         modRenamePush(tyNm, tyTo)
+        if isAmbientFnName(tyNm) { modAmbTyTargets.push(tyTo) }
       }
       if st is FuncDecl {
         if isAmbientFnName(st.fnName) && st.fnParams.length > 0 {
@@ -5399,6 +5406,8 @@ function modRewriteAll(roots: i32[]) {
   // D1571's set spans every module of ONE program, so it is cleared with the other
   // program-scoped merge state and refilled by the collect pass below.
   modBuiltinTyTargets = []
+  modAmbTyTargets = []
+  modAmbValTargets = []
   modCanonTo = Map()
   modMintCollect(roots)
   modCollectSelfFns(roots)
@@ -8137,7 +8146,7 @@ function modImpRowsOf(m: i32): i32[] {
 // A type-position name only a `type` row may rename: a built-in type, or `Map`/`Set`, whose
 // value of the same name (an ambient function) a declaration may shadow without taking the type.
 function tyNameTypeRowOnly(name: string): boolean {
-  return isBuiltinTyName(name) || name == "Map" || name == "Set"
+  return isAmbientTyName(name) || name == "Map" || name == "Set"
 }
 // The type-position rename of one identifier segment — the last matching row's
 // target, or the segment unchanged. D1571's gate lives here rather than in either
@@ -8244,6 +8253,16 @@ function modBuildRename(m: i32, root: i32): i32 {
         // whether the two may coexist at all.
         const base = modDeclBase(ss[si], nm)
         modRenamePush(base, base + suffix)
+        if isAmbientFnName(base) {
+          let isTy = false
+          if st is TypeDecl { isTy = true }
+          if st is UnionDecl { isTy = true }
+          if isTy {
+            modAmbTyTargets.push(base + suffix)
+          } else {
+            modAmbValTargets.push(base + suffix)
+          }
+        }
         // A minted receiver overload also binds its plain name, so the set forms as an import's
         // does (`modNoteOverloads`).
         if st is FuncDecl && modMintKey(m, ovDeclPlain(base)) == "" {
@@ -9068,7 +9087,11 @@ function modRenamed(name: string): string {
     i = i - 1
   }
   if row < 0 { return name }
-  return modRenameTo[row]
+  const to = modRenameTo[row]
+  if strListHas(modAmbTyTargets, to) && !strListHas(modAmbValTargets, to) {
+    return name
+  }
+  return to
 }
 // Whether `name` is one of the ambient functions a program reaches with no import. A binding of
 // one shadows it (spec Q11): the rewrite renames the binding and its references apart, so a bare

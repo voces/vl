@@ -502,8 +502,7 @@ print(trim(" a ")) // prints a
 ```
 
 > Why: `std:str` and `std:array` collide on several names, so a prelude would need type-directed
-> dispatch or a new shadowable scope tier; tooling carries the typing cost instead, adding the
-> import. Every intrinsic is to have one home and one spelling, `vl:intrinsics` and `__x__`, so a
+> dispatch; tooling carries the typing cost instead, adding the import. Every intrinsic is to have one home and one spelling, `vl:intrinsics` and `__x__`, so a
 > later std-only restriction has one surface to close.
 
 > Status: none of the planned moves is built; every name in the table is ambient today.
@@ -513,13 +512,15 @@ print(trim(" a ")) // prints a
 > all 24 names. Go keeps them in package `math` and Zig spells them `@bitCast`.
 
 The ambient names, values and types alike, form the outermost scope, outside every module's
-top level. A declaration at any scope, a module's top level included, may shadow one, as it
-shadows any outer name and with no diagnostic of its own; the shadowing findings of
-[diagnostics.md §D3.1](diagnostics.md#d3-1) apply by their own rules. Inside the scope the name means the
-declaration, in annotations as in expressions, and after the scope ends it means the ambient name
-again. Inside a `type` declaration's own body its name is the type being declared
-([types.md §T4.7](types.md#t4-7)). A name spelled `__name__` is a reserved spelling, not a scope:
-declaring one is refused.
+top level. A binding at any scope (a declaration, a parameter or an import), a module's top level
+included, may shadow one in its own namespace, as it shadows any outer name
+([statements.md §S3.3](statements.md#s3-3)) and with no diagnostic of its own; the shadowing findings of
+[diagnostics.md §D3.1](diagnostics.md#d3-1) apply by their own rules. A `type` shadows an ambient type, in
+annotations; a value shadows an ambient value, in expressions. After the scope ends the name means
+the ambient one again. Inside a `type` declaration's own body its name is the type being declared
+([types.md §T4.7](types.md#t4-7)). `null` is a keyword, not a name ([lexical.md §L3.2](lexical.md#l3-2)), and a name
+spelled `__name__` is a reserved spelling, not a scope: declaring one is refused. The door is
+one-way: refusing the shadowing again would refuse `type f64` below.
 
 ```vl
 type f64 = { x: i32 }
@@ -532,15 +533,28 @@ print(a.x + f()) // prints 108
 ```
 
 ```vl
+const i32 = 3
+const y: i32 = 4
+print(i32 + y) // prints 7
+```
+
+```vl
 function __trap__() {} // refused: '__trap__' is a compiler intrinsic and cannot be redefined
 ```
 
 > Why: one scoping rule covers every name, and a program that declares a name keeps its own
 > meaning when a later release adds that name to the ambient set, so adding a primitive or an
-> ambient function never breaks a program.
+> ambient function never breaks a program. Go's universe block and Rust's prelude work this way;
+> TypeScript and Zig refuse the name.
 
 > Status: a type parameter named like a built-in type does not shadow it: in
 > `function g<i32>(v: i32)` the annotation is the primitive (D18678).
+
+> Status: an import renamed to a built-in type name, `import { Circle as f64 }`, does not shadow
+> it, while `import { f64 }` does (D18681).
+
+> Status: only the names of existing intrinsics are refused; `function __foo__() {}` is accepted
+> (D18680).
 
 <a id="m5-4"></a>**M5.4** A method call `x.f(…)` reaches a function `f` that is in scope, or, when `x`'s type is a
 named type, one that the module declaring that type exports ([expressions.md §E11.4](expressions.md#e11-4)). It finds no
