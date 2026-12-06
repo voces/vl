@@ -37,7 +37,8 @@ An empty `[]` takes its element type from how you use it.
 
 ## Maps
 
-`Map<K, V>` and `{[K]: V}` are two spellings of one type. Keys are `string`, `i32` or `i64`.
+`Map<K, V>` and `{[K]: V}` are two spellings of one type. Keys are `string`, `i32`, `i64` or
+`f64`.
 
 ```vl
 const ages = Map()
@@ -94,7 +95,7 @@ refused with the VL name in the message:
 | --- | --- |
 | `xs.size`, `xs.count` | `xs.length` |
 | `len(xs)` | `xs.length` |
-| `xs.contains(x)` | `xs.includes(x)` |
+| `xs.contains(x)` | `xs.includes(x)`, imported from `std:array` |
 | `"a" in m` | `m.has("a")` |
 | `Array<i32>` | `i32[]` |
 | `Record<string, i32>` | `{[string]: i32}` |
@@ -193,7 +194,16 @@ only one level deep: the elements themselves are shared.
 
 ## Bytes
 
-A `u8[]` stores one byte per element. Reading gives an `i32` from 0 to 255. Storing keeps the
-low byte, so `b.push(300)` stores 44. `v as! u8` traps instead when `v` is not a byte. A list
-literal of numbers is an `i32[]`; annotate it to get bytes: `const b: u8[] = [1, 2]`.
+A `u8[]` stores one byte per element, and reading one gives an `i32` from 0 to 255. Storing a
+computed value keeps its low byte. A literal that is not a byte is refused, and `v as! u8`
+traps when `v` is not a byte.
+
+```vl
+function store(b: u8[], v: i32): void { b.push(v) }
+const b: u8[] = [1, 2]
+store(b, 300)
+print(b[2]) // prints 44
+```
+
+A list literal of numbers is an `i32[]`, so annotate it to get bytes, as above.
 [Reading binary data](bytes.md) covers the reads `std:bytes` offers.
