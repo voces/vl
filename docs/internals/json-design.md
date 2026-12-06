@@ -1,7 +1,7 @@
 # `std:json` v1 — the surface, and what the compiler has to grow to serve it
 
 > Status: **BUILT — #2322 (2026-09-02); §6 q1, q2 and q3 all RULED the same day — nothing open.**
-> This is serde stage 1 (`docs/serde-design.md` §Recommendation, ruling G): a real `Json`
+> This is serde stage 1 (`docs/internals/serde-design.md` §Recommendation, ruling G): a real `Json`
 > VALUE TREE plus a parser and a renderer over it. Nothing here is built. The owner answered
 > seven surface questions on 2026-09-01 and those answers are recorded in §0 as facts this
 > doc does not re-open. Three critiques (`docs/internals/json-critique-{std,crosslang,
@@ -39,7 +39,7 @@ Owner's answers, 2026-09-01, to the seven questions this surface turned on:
 | 6 | names | **"not a strong opinion; you decide and have an agent or two critique"** |
 | 7 | accessor helpers | needed explaining — §2.8 does, and proposes |
 
-Serde rulings that bind this module (all in `docs/serde-design.md`, §Open questions):
+Serde rulings that bind this module (all in `docs/internals/serde-design.md`, §Open questions):
 
 - **G** — stage 1 is a value tree + parser + renderer, not a pull lexer.
 - **A** — strict: unknown fields rejected (stage 3), **duplicate keys rejected**, exact-case
@@ -49,7 +49,7 @@ Serde rulings that bind this module (all in `docs/serde-design.md`, §Open quest
 - **§Cycles** — detect and error; a depth cap as the floor; an unsafe fast path deferred.
 - **OQ-1** — no compiler builtin; std functions, later backed by intrinsics.
 - **OQ-11 / A15** — the seen-set for cycle detection is an `IdentitySet<T>`
-  (`docs/identity-design.md` §0, build item 4).
+  (`docs/internals/identity-design.md` §0, build item 4).
 
 std conventions this module inherits (each measured in the module that set it):
 
@@ -90,7 +90,7 @@ export function toJson(self: Json): string | JsonError
 That is the whole of v1: one type, one error type, two functions. ~~Plus, if §6 question 1
 is ruled as recommended, one accessor: `jsonPointer(self: Json, pointer: string): Json |
 JsonError`.~~ **No accessor — RULED 2026-09-02 (owner), §6 q1.** The consumer's decoder is
-a deep `is` / `as` over `Json` (a language build item, `docs/serde-design.md` §"Deep `is` /
+a deep `is` / `as` over `Json` (a language build item, `docs/internals/serde-design.md` §"Deep `is` /
 `as`"), not a walker.
 
 *Post-critique:* `path` is the fourth field (std #1, crosslang F10): it keeps `JsonError`
@@ -113,13 +113,13 @@ the shape it must not take). Neither is in v1; both wait for a consumer:
 And the names the later stages will take, so v1 does not squat on them (§2.4):
 
 ```vl
-// stage 3, docs/serde-design.md — the typed pair; NOT part of this module's v1
+// stage 3, docs/internals/serde-design.md — the typed pair; NOT part of this module's v1
 export function fromJson<T>(self: string): T | JsonError
 export function toJson<T>(self: T): string | JsonError        // generalises v1's toJson
 ```
 
 *2026-09-02:* the READ half of that pair may never need a name — the owner's direction is
-a deep `is` / `as` over `Json` (`docs/serde-design.md` §"Deep `is` / `as` over a `Json`
+a deep `is` / `as` over `Json` (`docs/internals/serde-design.md` §"Deep `is` / `as` over a `Json`
 value"), under which `text.parseJson() as Cfg` IS `fromJson<Cfg>`. The names stay reserved
 until that lands; nothing in v1 squats on either.
 
@@ -459,7 +459,7 @@ since 1.15). If a consumer needs deeper, the number moves, once, upward, in the 
 
 *Ruled 2026-09-02: (a) none in v1. The idiom below is what a consumer writes TODAY; the
 destination is a deep `is` / `as` over `Json` that names the whole shape in one test
-(`docs/serde-design.md` §"Deep `is` / `as` over a `Json` value"). The three options are
+(`docs/internals/serde-design.md` §"Deep `is` / `as` over a `Json` value"). The three options are
 kept as the record of what was compared.*
 
 Owner's question 7 was "what?", so here is what was being asked. Walking a `Json` means
@@ -818,7 +818,7 @@ measurements):
    arm (`r is string[]`, `r is {[string]: string}`) is admitted and answers `false`
    unconditionally (D1035). **The build item is deep `is` / `as` over `Json`** — a derived
    shape walk that makes `if doc is Cfg { doc.server.port }` the whole decoder —
-   designed in `docs/serde-design.md` §"Deep `is` / `as` over a `Json` value", where four
+   designed in `docs/internals/serde-design.md` §"Deep `is` / `as` over a `Json` value", where four
    sub-rules (copy semantics, integral `i32` fields, absent ≠ null, `as` propagates a
    `JsonError` with `kind: "shape"`) carry recommendations awaiting the owner. A helper
    returns to this list only when a consumer that cannot name its shape arrives.
@@ -834,7 +834,7 @@ measurements):
    (2) — out of range is a FAILURE, not a trap/saturate/wrap choice — and makes (1) a std
    name for something the operator already means. The ignored suffix on a numeric cast is
    D1041 and the build item is in ROADMAP §Next; the rule is
-   [spec E8.1](spec/expressions.md#e8-1).
+   [spec E8.1](../spec/expressions.md#e8-1).
 3. ~~**`string | "err"`** (D1024's question) — **collapse** the subsumed
    literal into its base (TypeScript's rule; a hint says the arm is inert), or keep it as
    a distinguishable arm. A language ruling; nothing in this module
@@ -845,7 +845,7 @@ measurements):
    `x is "err"` is a value test everywhere. Two non-blocking hints (at the written spelling;
    at an `is <literal>` whose operand collapsed). For this module the consequence is the one
    it already lives by: a `Json` can be `null` and can be `"err"`, so only a STRUCT arm
-   (`JsonError`) can carry a failure. [spec T3.1](spec/types.md#t3-1);
+   (`JsonError`) can carry a failure. [spec T3.1](../spec/types.md#t3-1);
    D1024 closes in canon; the generic-instantiation refusal it shared a table with is D1042.
 
 Everything else the three critiques raised is either taken (§1–§2 above, each marked

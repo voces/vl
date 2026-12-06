@@ -12,7 +12,7 @@ Every fact marked **(RUN)** was measured on `dist/vl` at `a277bf7b0`, with the p
 reproduced inline or named by path. A path under `critic-*/` is a critic's probe file in the
 session scratchpad; §10 lists the ones that witness defects. Anything marked *judgement* is an
 opinion and is open to argument. Sibling documents are `docs/internals/collections-design.md`
-(the B6/C2 decision record), `docs/identity-design.md` §0 (A15),
+(the B6/C2 decision record), `docs/internals/identity-design.md` §0 (A15),
 `docs/internals/memory-gc-design.md` §2 (what WasmGC cannot do),
 `docs/internals/list-kind-audit-2026-09.md` (what a list rep costs the emitter) and
 `docs/internals/perf-landscape.md` §5 (the P-items).

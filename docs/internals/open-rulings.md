@@ -334,7 +334,7 @@ The v1 default is confirmed in code by behavior: `const a = [1,2,3]; const b = a
 ### eh-error-floor-alias-name
 
 **Does the floor error shape `{ msg: string }` get a blessed name**  
-`docs/error-handling-design.md:437 (item O3, under "## Open questions for the owner" :412)`
+`docs/internals/error-handling-design.md:437 (item O3, under "## Open questions for the owner" :412)`
 
 **The question.** Accurate as filed, with the trigger restated: 'when the first fallible std API is written (std:fs or a parser), does the universal floor shape `{ msg: string }` get a blessed alias name, or stay spelled structurally inline?' It is a naming/convention call, not a semantics call — O3 already ruled the SHAPE and the layering (`IoError` extends the floor), and the structural model means the two spellings are interchangeable to the checker.
 
@@ -350,14 +350,14 @@ The v1 default is confirmed in code by behavior: `const a = [1,2,3]; const b = a
 
 <details><summary>verification</summary>
 
-Genuinely unruled, and its own trigger has not fired. docs/error-handling-design.md:412-528: O1, O2, O3, O4, O5, O6(a)/(c), O7 all carry explicit RULED/Clarified/dropped markers; :437's follow-on ('whether the floor alias gets a name (`Err`? `Failure`?) or stays spelled inline') carries none. Trigger check: `ls std/` → array.vl, buffer.vl, embedded.ts, fmt.vl, seed.vl, test.vl — no `fs`; `grep -rn "msg: string\|IoError\|type Err\b" std/` → only std/test.vl:175 `vltAbort(msg: string)` and :311 `fail(msg: string)`, i.e. no fallible signature anywhere in std. Even the ruled prerequisite is unbuilt: `const u: i32 | string = 5; const n = u as i32` → `vl check` rc 1, `as` supports numeric conversions only. (Re-verified 2026-11-14: stale. The prerequisite is built, and that program now gets the O5-ruled module-scope refusal, "`as i32` propagates string out of the enclosing function, and there is none here — at module scope, use `as!` to trap or `as?` to take a nullable". Inside a function returning `i32 | string`, it runs.) THE FILING'S STALENESS NOTE IS CORRECT AND I CONFIRM IT TWICE: ROADMAP.md:731-739 still reads '⬜ Error-handling design — DRAFTED, pending owner review … Seven open questions (O1–O7) flagged for the maintainer', and ROADMAP.md:492-493 repeats 'DRAFTED, PENDING OWNER REVIEW' — both contradicted by the doc header at :3 ('MODEL RULED BY THE OWNER (2026-07-26)') and by the seven RULED blocks.
+Genuinely unruled, and its own trigger has not fired. docs/internals/error-handling-design.md:412-528: O1, O2, O3, O4, O5, O6(a)/(c), O7 all carry explicit RULED/Clarified/dropped markers; :437's follow-on ('whether the floor alias gets a name (`Err`? `Failure`?) or stays spelled inline') carries none. Trigger check: `ls std/` → array.vl, buffer.vl, embedded.ts, fmt.vl, seed.vl, test.vl — no `fs`; `grep -rn "msg: string\|IoError\|type Err\b" std/` → only std/test.vl:175 `vltAbort(msg: string)` and :311 `fail(msg: string)`, i.e. no fallible signature anywhere in std. Even the ruled prerequisite is unbuilt: `const u: i32 | string = 5; const n = u as i32` → `vl check` rc 1, `as` supports numeric conversions only. (Re-verified 2026-11-14: stale. The prerequisite is built, and that program now gets the O5-ruled module-scope refusal, "`as i32` propagates string out of the enclosing function, and there is none here — at module scope, use `as!` to trap or `as?` to take a nullable". Inside a function returning `i32 | string`, it runs.) THE FILING'S STALENESS NOTE IS CORRECT AND I CONFIRM IT TWICE: ROADMAP.md:731-739 still reads '⬜ Error-handling design — DRAFTED, pending owner review … Seven open questions (O1–O7) flagged for the maintainer', and ROADMAP.md:492-493 repeats 'DRAFTED, PENDING OWNER REVIEW' — both contradicted by the doc header at :3 ('MODEL RULED BY THE OWNER (2026-07-26)') and by the seven RULED blocks.
 
 </details>
 
 ### eh-user-defined-cast-functions
 
 **O6(b) — charter user-defined cast functions (`as(self: A): B`)?**  
-`docs/error-handling-design.md:496 (section "## Open questions for the owner" :412; sketch at :399)`
+`docs/internals/error-handling-design.md:496 (section "## Open questions for the owner" :412; sketch at :399)`
 
 **Resolution half ruled (coordinator, 2026-12-03).** A type-attached protocol resolves by the
 type's declaring module, and `T as string`, if user casts are chartered, is `T`'s home renderer
@@ -377,7 +377,7 @@ or refused: [spec L7.3a](../spec/lexical.md#l7-3a). Chartering stays open.
 
 <details><summary>verification</summary>
 
-Explicitly left open by the owner pass and unimplemented. docs/error-handling-design.md:496-501 — '(b) user-defined casts — still open, and its framing SURVIVES … Open sub-questions are unchanged: resolution/overload rules, ambiguity with builtin numeric casts' — the two siblings in the same bullet are resolved ((a) `as!` CHARTERED, (c) `is?` dropped), so this one was passed over deliberately, not missed. `grep -rn "user-defined cast\|as(self" compiler/*.vl docs/ ROADMAP.md CHANGELOG.md` → three hits, all in error-handling-design.md (:399, :400, :496); zero compiler code. Live at HEAD: a file declaring `function as(self: string): i32 { 7 }` parses (it is reported only as an UNUSED function) and `"5" as i32` errors ``as` supports numeric conversions only` — so `as` is a closed compiler-defined set and a user `as` is inert. The prerequisite it composes with is also unbuilt: `const u: i32 | string = 5; const n = u as i32` gives the same 'numeric conversions only' error, so O5's ruled union-`as` propagation has no implementation yet. (Re-verified 2026-11-14: stale. O5 is built, and the module-scope spelling is the ruled no-caller refusal. The unbuilt residue is the propagating `as` over a nullable struct, list or map, [D16066](inventory/D16066.md), and the nullable closure cell, [D16067](inventory/D16067.md).)
+Explicitly left open by the owner pass and unimplemented. docs/internals/error-handling-design.md:496-501 — '(b) user-defined casts — still open, and its framing SURVIVES … Open sub-questions are unchanged: resolution/overload rules, ambiguity with builtin numeric casts' — the two siblings in the same bullet are resolved ((a) `as!` CHARTERED, (c) `is?` dropped), so this one was passed over deliberately, not missed. `grep -rn "user-defined cast\|as(self" compiler/*.vl docs/ ROADMAP.md CHANGELOG.md` → three hits, all in error-handling-design.md (:399, :400, :496); zero compiler code. Live at HEAD: a file declaring `function as(self: string): i32 { 7 }` parses (it is reported only as an UNUSED function) and `"5" as i32` errors ``as` supports numeric conversions only` — so `as` is a closed compiler-defined set and a user `as` is inert. The prerequisite it composes with is also unbuilt: `const u: i32 | string = 5; const n = u as i32` gives the same 'numeric conversions only' error, so O5's ruled union-`as` propagation has no implementation yet. (Re-verified 2026-11-14: stale. O5 is built, and the module-scope spelling is the ruled no-caller refusal. The unbuilt residue is the propagating `as` over a nullable struct, list or map, [D16066](inventory/D16066.md), and the nullable closure cell, [D16067](inventory/D16067.md).)
 
 </details>
 
@@ -911,9 +911,9 @@ a recommendation. The spec's own questions are in `docs/spec/OPEN-QUESTIONS.md`.
 **Json**
 
 - **S4.** Does `j as T` propagate `JsonError { kind: "shape", path }`? The runtime half exists, and
-  this is its only blocker. Brief: `docs/json-design.md`.
+  this is its only blocker. Brief: `docs/internals/json-design.md`.
 - **serde OQ-2, OQ-3 and OQ-4.** These cover union-arm wire-index order, NaN in VLB and a canonical
-  sorted-map mode. Full briefs with recommendations are in `docs/serde-design.md`.
+  sorted-map mode. Full briefs with recommendations are in `docs/internals/serde-design.md`.
 
 **std and host ABI**
 

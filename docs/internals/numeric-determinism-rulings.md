@@ -135,7 +135,7 @@ Three documents make three different claims about the same bits, and they do not
 | doc | claim |
 | --- | --- |
 | `docs/internals/simd-design.md` §A4 | Relaxed SIMD is non-deterministic "because" it is the flagged exception — the section's own framing (and the rest of the doc) treats every *non*-relaxed float op as simply deterministic, full stop. |
-| `docs/serde-design.md` OQ-3 | "The wasm spec does permit [nondeterminism]... an arithmetic NaN result may carry any payload with the quiet bit set" for **standard** (non-relaxed) float ops — then measures, live on VL's two engines, that the payload agrees anyway. |
+| `docs/internals/serde-design.md` OQ-3 | "The wasm spec does permit [nondeterminism]... an arithmetic NaN result may carry any payload with the quiet bit set" for **standard** (non-relaxed) float ops — then measures, live on VL's two engines, that the payload agrees anyway. |
 | `docs/webcraft-requirements.md` §P0.3 | Lists "NaN canonicalization (the WASM NaN-payload nondeterminism mitigation)" as a *reason the bitcast intrinsics are a hard requirement* — i.e., treats standard-op NaN nondeterminism as a real, present hazard a program must actively mitigate. |
 
 `simd-design.md` is the odd one out: **the wasm specification itself, not just relaxed SIMD,
@@ -214,7 +214,7 @@ specification mandates.** Stated precisely:
   finite-value nondeterminism from the spec-permitted-but-unobserved NaN-bit-pattern
   nondeterminism of standard ops, pointing here for the full rule and to `serde-design.md`
   OQ-3 for the measurement it rests on.
-- `docs/serde-design.md` OQ-3 — the one-sentence fix `serde-critique-crosslang.md` §(c) already
+- `docs/internals/serde-design.md` OQ-3 — the one-sentence fix `serde-critique-crosslang.md` §(c) already
   specified: point at `webcraft-requirements.md`'s mitigation and note that canonicalization is
   the *hashing* answer (OQ-4's `canonicalize<T>`), not a reason to change the *encoding* default.
 

@@ -81,7 +81,7 @@ builtin is GONE and `std:fmt`'s export carries the name — executed the same da
 the bound name is one constant, `TPL_RENDER_EXPORT` in `driver.vl`), eventually to the
 derived `show<T>`. As built, the hole's call names an identifier no program can spell and
 the module merge rewrites it onto the merged symbol — see
-[spec L7.3a](spec/lexical.md#l7-3a). A hole over a user type calls that type's home
+[spec L7.3a](../spec/lexical.md#l7-3a). A hole over a user type calls that type's home
 renderer, the `toString(self: T)` its own module declares, which keeps the binding absolute
 because the callee depends on the type alone (coordinator, 2026-12-03). Bounds, by contrast,
 may be scope-relative — §4 argues why.

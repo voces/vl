@@ -12,7 +12,7 @@
 > OQ-2/3/4. The critique round added and ruled OQ-8 (unknown fields), OQ-9 (`i64` on the
 > wire) and OQ-10 (VLB shape fingerprint), and opened OQ-11 (reference identity as a keyable
 > concept) as a LANGUAGE question — since RULED YES (identity ruling 2026-09-01: the seen-set
-> is an `IdentitySet<T>`, `docs/identity-design.md` §0). Stages 1–3 — `std:json`, the
+> is an `IdentitySet<T>`, `docs/internals/identity-design.md` §0). Stages 1–3 — `std:json`, the
 > derive, the JSON rendering — are still unbuilt; **stage 1 is unblocked and scheduled**. Written 2026-08-31 at
 > the owner's ask: *"vl does not have a native serialization/deserialization format. This
 > is fine, as I think it requires a think. JSON is a bit annoying in that it does not
@@ -137,7 +137,7 @@ Facts that constrain the design, each verified this session:
    not create one.** `function getR<T>(x: T): f64 { return x.r }` is still a type error
    **(RUN 2026-09-01)**. The *old* sentence here — "VL has no bounded polymorphism" — is
    now the wrong argument, and the conclusion has to be re-derived rather than inherited:
-   ~~no bounded polymorphism~~ **bounds are RULED** (`docs/constraints-design.md`,
+   ~~no bounded polymorphism~~ **bounds are RULED** (`docs/internals/constraints-design.md`,
    owner questions 2026-09-01), and expression-semantics method bounds are coming. That
    doc's own measurement is that the implicit operator constraint already SHIPS —
    `function dbl<T>(x: T): T { x + x }` runs at `i32`/`f64`/`string` and refuses `boolean`
@@ -328,7 +328,7 @@ Facts that constrain the design, each verified this session:
 
    - **`toString` is not a builtin at all any more.** It is `std:fmt`'s export, reached by
      `import { toString } from "std:fmt"`; the ambient builtin is retired and its name
-     transferred (owner ruling, [spec STD2.3](spec/std.md#std2-3); the measurement trail is `std/fmt.vl`'s
+     transferred (owner ruling, [spec STD2.3](../spec/std.md#std2-3); the measurement trail is `std/fmt.vl`'s
      header). An unimported `toString(5)` now refuses with a note naming the import line
      **(RUN 2026-09-01)**. ~~accepts only `i32 | boolean`~~ its domain is
      **`i32 | i64 | boolean | f64`** — a strict superset of what the builtin served.
@@ -372,7 +372,7 @@ Facts that constrain the design, each verified this session:
      which also spans lines (2026-09-06), so the JSON spellings below need no delimiter
      change and their bare braces stay data. Anywhere below that reasons about hand-built strings
      being quadratic or awkward, interpolation is now the spelling — and the absolute binding
-     ([spec L7.3a](spec/lexical.md#l7-3a)) is the precedent
+     ([spec L7.3a](../spec/lexical.md#l7-3a)) is the precedent
      OQ-1 leans on.
 7. **i64 is a real 64-bit integer end to end.** `9007199254740993` (2^53 + 1) prints
    exactly **(RUN 2026-09-01)** — so any format that funnels numbers through an f64, JSON
@@ -1180,7 +1180,7 @@ Staged, sized honestly:
   accepted where `Json` is expected, though `null ∈ Json`; spell `const c = v[k]` and
   narrow) and **D1010** (`[1.0, null]` cannot reach `Json` unannotated; annotate the
   binding). v1 therefore ships with those two spellings and gets shorter when they close.
-  **The v1 SURFACE is proposed in `docs/json-design.md` (2026-09-01)** — and measuring it
+  **The v1 SURFACE is proposed in `docs/internals/json-design.md` (2026-09-01)** — and measuring it
   found a third residue that is not a workaround but a BLOCKER: **D1021**, the ruled
   `Json | JsonError` return (the `T | Error` shape every std module uses) is check-clean
   invalid wasm because a RECURSIVE alias does not compose into a wider union. The API is
@@ -1501,7 +1501,7 @@ for the shapes that need one, it cannot be quadratic unnoticed.
 **Reference-identity keys were ruled SEPARATELY — and the answer is YES** (OQ-11, identity
 ruling 2026-09-01). The refusal's own wording (`isn't supported yet`) left open a language
 question this document had no standing to answer, and the language answered it:
-`IdentitySet<T>` is a concrete type keyed by `===` (`docs/identity-design.md` §0, ROADMAP A15
+`IdentitySet<T>` is a concrete type keyed by `===` (`docs/internals/identity-design.md` §0, ROADMAP A15
 item 4), so the seen-set on the non-acyclic path is ordinary code — a flat `ref.eq` scan first,
 the per-object serial only when a program measures the scan as a problem, same API either way.
 Stage 2 still does not wait on it: the static predicate is sufficient for the shapes serde
@@ -1587,7 +1587,7 @@ one"), never a std file.
   `8080` reads into `port: i32`; `80.5`, `3e9`, `NaN` do not match. This is exactly the
   exact-`as` rule the owner ruled for `json-design.md` §6 question 2 on 2026-09-02 (a numeric
   `as` to an integer target succeeds iff exactly representable —
-  [spec E8.1](spec/expressions.md#e8-1)), so the two land on one definition:
+  [spec E8.1](../spec/expressions.md#e8-1)), so the two land on one definition:
   an `i32` field under the walk matches iff `v as? i32` would be non-null. Recommend: exact-or-fail; a consumer that wants truncation declares `f64`
   and truncates in VL, where the loss is spelled.
 - **S3 — an ABSENT key matches a `T | null` field and reads as `null`. RULED (owner,
@@ -1808,7 +1808,7 @@ Recorded. `serialize<T>`/`deserialize<T>` as ambient compiler builtins is OFF th
 and the ruling is consistent with the day's other one: the ambient `toString` builtin was
 retired the same day and its name given to `std:fmt`'s export, on the argument that there
 should be exactly one of a name and it should live at the std surface, reached by an
-ordinary import ([spec STD2.3](spec/std.md#std2-3); `std/fmt.vl`'s header carries the measurement trail). A
+ordinary import ([spec STD2.3](../spec/std.md#std2-3); `std/fmt.vl`'s header carries the measurement trail). A
 serde builtin would have re-created the thing that was just removed.
 
 **What is still open is the sub-choice**, and it is real because "no builtin" does not by
@@ -1833,7 +1833,7 @@ bound symbol and generates the per-shape walk in place of an ordinary call. *For
 precedent exists and shipped this week.** An interpolation hole binds ABSOLUTELY to
 std's renderer through one constant, `TPL_RENDER_EXPORT` in `driver.vl`, with the module
 merge rewriting an unspellable name onto the merged symbol ([spec
-L7.3a](spec/lexical.md#l7-3a); `docs/constraints-design.md` §1). That is the
+L7.3a](../spec/lexical.md#l7-3a); `docs/internals/constraints-design.md` §1). That is the
 same mechanism this needs, already built and already reasoned about — a compiler-known std
 symbol, not an ambient name. It keeps the surface at the std tier where the owner's ruling
 puts it, it costs no new syntax, it is namespaced (a program that never imports `std:serde`
@@ -2341,7 +2341,7 @@ wrong value. Effectively it turns bincode into borsh-plus-a-header.
 ### OQ-11 — is reference identity a keyable concept in VL? **RULED YES, 2026-09-01 — by the language, not by serde.**
 
 Split out of decision D deliberately, and answered where it belonged: the owner's identity
-ruling (`docs/identity-design.md` §0; evidence in
+ruling (`docs/internals/identity-design.md` §0; evidence in
 `docs/internals/identity-critique-synthesis.md`). `===`/`!==` is one `ref.eq` on every
 reference kind; `IdentityMap<K, V>` / `IdentitySet<K>` are concrete types keyed by it, with
 `Map`/`Set`'s surface and satisfying `{[K]: V}`; v1 is a flat scan (the "linear probe" below),
@@ -2806,8 +2806,8 @@ encodings and field-name sorting (`docs/guide/unions.md`), string internals
 (`docs/internals/concurrency-design.md`), the `flat`/sub-byte rulings (`ROADMAP.md`),
 webcraft's snapshot placement (`docs/webcraft-requirements.md`), the canon
 spelling-dependence finding (B229, `docs/internals/destringify-types-program.md`), the
-constraints ruling (`docs/constraints-design.md`), the template-literal absolute binding and
-the `toString` rename ([spec L7.3a](spec/lexical.md#l7-3a), [STD2.3](spec/std.md#std2-3), `std/fmt.vl`'s header), all external format and
+constraints ruling (`docs/internals/constraints-design.md`), the template-literal absolute binding and
+the `toString` rename ([spec L7.3a](../spec/lexical.md#l7-3a), [STD2.3](../spec/std.md#std2-3), `std/fmt.vl`'s header), all external format and
 engine-capability claims (spec knowledge as of writing; the wasmtime/Wizer capability
 statements should be re-verified before anything is scheduled against them).
 

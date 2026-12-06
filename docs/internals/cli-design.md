@@ -311,7 +311,7 @@ An unrecognized value is exit 2 rather than a silent "never". The VL side is
 unchanged and still only ever sees `always` or `never`.
 
 The same flag reaches `vl run`, where it gates a running program's own `print`
-output — see docs/serde-design.md §"Print, templates, and color", Stage C0. That
+output — see docs/internals/serde-design.md §"Print, templates, and color", Stage C0. That
 is the one path where escapes are produced by the HOST rather than by VL: the
 per-type print imports know a value's type, which is what makes Node's split
 (`console.log(5)` colors, `console.log("s")` does not) expressible at all.

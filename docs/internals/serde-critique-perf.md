@@ -5,7 +5,7 @@
 > inlined in §Appendix so re-running it is a paste, not a paraphrase. Where a claim is a
 > MODEL built from measured parts rather than a measurement, it says so in the sentence.
 >
-> Target: `docs/serde-design.md`. That document is unusually well measured for a design doc
+> Target: `docs/internals/serde-design.md`. That document is unusually well measured for a design doc
 > — its `(RUN)` claims hold. **What it has not measured is the cost of anything it proposes**,
 > and five of the seven findings below are places where an unmeasured sentence points the
 > wrong way.
@@ -49,7 +49,7 @@ ratio quoted below was taken interleaved; the headline sets were re-taken on an 
 
 ## 1. The cycle seen-set is O(n²), because VL has no reference-keyed set — and this is the single biggest run-time risk in the plan
 
-`docs/serde-design.md` §Cycles: *"The walk carries an identity seen-set… Cost: one hash-set
+`docs/internals/serde-design.md` §Cycles: *"The walk carries an identity seen-set… Cost: one hash-set
 insert per ref-typed node visited."* **There is no hash set it can insert into.**
 
 Measured, one line, `vl check` refusing at the type level:
@@ -183,7 +183,7 @@ At `-O3` the same pair reads 666 / 9 ms — **74x**, so this is not an optimizer
 **The doc should say the thing this measures: the text-float cost is why VLB exists.** §OQ-3
 already argues bits-verbatim from *fidelity* (−0, NaN payloads, the 14-of-50,000 cross-host
 tie-break bug). It is also a **96x** run-time argument, and that is the one a reader schedules
-against. `docs/serde-design.md` §Approach 2's wire bullet should carry it.
+against. `docs/internals/serde-design.md` §Approach 2's wire bullet should carry it.
 
 ## 4. Float rendering cost swings 8.7x with the value's MAGNITUDE, and `std/fmt.vl`'s header quotes one end of that range without naming the population
 
@@ -626,7 +626,7 @@ Recorded because each cost time here and will cost the next person the same.
    are right; only one is about a JSON document. Suggested edit: keep the number, add the
    population and the ordinary-case figure beside it.
 
-5. **`docs/serde-design.md` §Approach 1's `fromCodePoints`-once recommendation should be
+5. **`docs/internals/serde-design.md` §Approach 1's `fromCodePoints`-once recommendation should be
    retired outright**, not softened. It is measured **2x slower** than both the template and
    the plain `+` chain at record scale, and the document's current wording ("now an
    optimisation rather than a necessity") still reads as an endorsement.
