@@ -56,11 +56,14 @@ operand is written before the other is held.
 - **Legacy bridge:** `compiler/wasmEmit.vl:emitStructEqRec` sends a struct row `$eq` claims
   (`compiler/ir_eq.vl:eqRepOfRow`) to that row's `$eq` over the two records it reads, so a list of
   records, a nested record field and a union arm's sub heap compare there too.
-- **Readers:** `compiler/ir_build.vl:exprAtPre` sends a claimed pair whose operands are each stored
-  at their rep's row (`recValEqAt`, which also declines a rep this function notes at another heap)
-  to `heldValEq`; `compiler/ir_helper.vl:eqRecFnCode` writes the body: the same reference, the
-  null tests, the concrete heap, then each field read by name (`sFieldIndex`), every pair through
-  `eqPairSame`, the one pair compare list elements also take.
+- **Readers:** `compiler/ir_build.vl:exprAtPre` sends a pair whose checked reps are claimed and
+  whose operands are each stored at their rep's row (`recValEqAt`, which also declines a rep this
+  function notes at another heap) to `recValEq`, which builds both operands and decides on the
+  reps they are built at: a built pair the claim declines (a value held at an adopted layout) drops
+  its nodes and goes on to legacy's compare. `compiler/ir_helper.vl:eqRecFnCode` writes the body:
+  the null tests, the concrete heap, then each field read by name (`sFieldIndex`), every pair
+  through `eqPairSame`, the one pair compare list elements also take. It takes no reference
+  shortcut: a record's identity stays unobservable, and a NaN field is unequal to itself.
 
 ## Union operands (target)
 
@@ -166,9 +169,10 @@ case is one `$eq` per interned rep pair over the two held operands.
   variant row (`emitVariantFieldsEq`); `compiler/wasmEmit.vl:emitArmConcreteEq` restates the
   concrete-record compare for union record arms. Step 3's record-member cut deletes the field
   walk with `emitVariantFieldsEq` and `emitArmConcreteEq`; until then the walk takes no new
-  caller, and the bridge sends every row `$eq` claims away from it. A record pair the claim declines compares by its declared fields there, with
-  no concrete-record check. `compiler/ir_build.vl:recValEqAt` reads an operand's row from its
-  checked type before it is built, and declines rather than faults.
+  caller, and the bridge sends every row `$eq` claims away from it. A record pair the claim
+  declines compares by its declared fields there, with no concrete-record check, and
+  `compiler/ir_build.vl:recValEq` builds a record pair's operands twice where the built pair is
+  declined (once for the claim, once for legacy), until built types are the checked ones.
 - `eqRecRow` reads `rowRep` through an installed function (`eqRowRepFn`) until the row's stored
   type has a home below the IR build.
 - A fresh literal delivered to a narrower record type is built at the destination's row, so its
