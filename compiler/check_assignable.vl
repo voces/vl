@@ -5278,7 +5278,7 @@ export function fvaAdaptEnclosing(
 
 // The un-annotated function the value `site` holds: the one a name reads, or the one every
 // value a called function hands back holds; -1 else.
-function fvaHoleDeclOf(site: i32, depth: i32): i32 {
+function fvaHoleDeclOf(site: i32, depth: i32, bn: string[], bt: i32[]): i32 {
   const d = holeFnArgDecl(site)
   if d >= 0 || depth <= 0 { return d }
   const ix = parenPeelIx(site)
@@ -5296,8 +5296,10 @@ function fvaHoleDeclOf(site: i32, depth: i32): i32 {
     ) {
       return -1
     }
-    return fvaHoleDeclOf(l.letInit, depth - 1)
+    return fvaHoleDeclOf(l.letInit, depth - 1, bn, bt)
   }
+  // A returned hole lambda is the function the value holds.
+  if n is FuncDecl && n.fnName == "" && n.fnRet < 0 { return ix }
   if !(n is Call) { return -1 }
   const cd = cwCalleeDeclOf(n.callFn)
   if cd < 0 || cd >= P.nodes.length { return -1 }
@@ -5305,12 +5307,18 @@ function fvaHoleDeclOf(site: i32, depth: i32): i32 {
   if !(f is FuncDecl) || f.fnBody < 0 { return -1 }
   // A call that hands a parameter back holds what its argument there holds (D17099).
   const hb = handBackArgOf(ix)
-  if hb >= 0 { return fvaHoleDeclOf(hb, depth - 1) }
+  if hb >= 0 { return fvaHoleDeclOf(hb, depth - 1, bn, bt) }
+  // The call binds the holes of the maker's parameters, which its returned lambda captures.
+  let pi = 0
+  while pi < f.fnParams.length && pi < n.callArgs.length {
+    bindGenWalk(nodeTyIxOf(f.fnParams[pi]), nodeTyIxOf(n.callArgs[pi]), bn, bt)
+    pi = pi + 1
+  }
   const rv: i32[] = []
   collectRetValues(f.fnBody, rv)
   let out = -1
   for v in rv {
-    const vd = fvaHoleDeclOf(v, depth - 1)
+    const vd = fvaHoleDeclOf(v, depth - 1, bn, bt)
     if vd < 0 || out >= 0 && vd != out { return -1 }
     out = vd
   }
@@ -5321,13 +5329,13 @@ function fvaHoleDeclOf(site: i32, depth: i32): i32 {
 // `dt`'s parameters, when its result's rep differs from `dt`'s, so it is delivered through an
 // adapter as its annotated spelling is (D13781); -1 when it does not or is not known there.
 function fvaHoleInstTy(site: i32, dt: i32): i32 {
-  const decl = fvaHoleDeclOf(site, 4)
+  const bn: string[] = []
+  const bt: i32[] = []
+  const decl = fvaHoleDeclOf(site, 4, bn, bt)
   if decl < 0 || dt < 0 || dt >= T.tys.length { return -1 }
   const d = tyAt(dt)
   if !(d is TyFunc) { return -1 }
-  const noN: string[] = []
-  const noT: i32[] = []
-  const r = holeLamRetAt(decl, dt, noN, noT)
+  const r = holeLamRetAt(decl, dt, bn, bt)
   if r < 0 || tyHoldsHole(r) { return -1 }
   const inst = mkFuncTy(d.fnParamTypes, widenLitTy(r))
   if !fvaFnMayDiffer(inst, dt, 8) { return -1 }
@@ -6849,7 +6857,7 @@ export function fvaAdapt(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   )
   fvaDone.set(site, true)
   fvaBuilt.set(site, true)
-  fvaAdaptedFrom.set(site, srcTy)
+  fvaAdaptedFrom.set(site, if holeInst >= 0 { holeInst } else { srcTy })
   const mark = T.diags.length
   if stable {
     arenaSetNode(site, lam)
