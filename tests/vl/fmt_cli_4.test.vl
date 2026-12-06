@@ -1,0 +1,908 @@
+// `vl fmt` formatting rules, driven through the binary: the width is columns, the `as` suffixes,
+// interpolated literals, type-parameter bounds, member chains, body-scoped types, bare lambdas,
+// quoted operator names, stray `export`, comments between `match` arms and `if` clauses, empty
+// `match` arm bodies, sorted import lists and `extern function` declarations.
+
+import { fail, it } from "std:test"
+import {
+  codePoints,
+  endsWith,
+  join,
+  repeat,
+  split,
+  startsWith,
+  trimEnd,
+} from "std:str"
+import { Ran, countOf, fmt, fmtText, has, vlRun, want } from "./support/fmtcli"
+import { scratchDir, writeIn } from "./support/harness"
+
+function lines(xs: string[]): string { return join(xs, "\n") }
+
+// Formatting `r.out` again changes nothing.
+function idempotent(r: Ran) {
+  const again = fmtText(r.out)
+  want(
+    again.code == 0 && again.out == r.out,
+    "not idempotent (rc \{again.code}):\n" + again.out,
+  )
+}
+
+// `vl <sub> <file>` over `text` written to `<dir>/main.vl`.
+function runText(sub: string, dir: string, text: string): Ran {
+  return vlRun([sub, writeIn(dir, "main.vl", text)], null, [])
+}
+
+// The first line of `a` and `b` that differs, for a legible failure.
+function diffFirstLine(a: string, b: string): string {
+  const la = split(a, "\n")
+  const lb = split(b, "\n")
+  let i = 0
+  while i < la.length || i < lb.length {
+    const x = if i < la.length { la[i] } else { "<none>" }
+    const y = if i < lb.length { lb[i] } else { "<none>" }
+    if x != y { return "line \{i + 1}:\n  once: " + x + "\n  twice: " + y }
+    i = i + 1
+  }
+  return "(texts differ only in length)"
+}
+
+function cols(s: string): i32 { return codePoints(s).length }
+
+// ── the width is COLUMNS, not bytes ──────────────────────────────────────────
+
+it(
+  "vl-fmt: the width is COLUMNS, not bytes (a 60-col / 132-byte line stays on one line)",
+  () => {
+    const em = "—"
+    const q = "\""
+    const chain = "const msg = "
+      + q
+      + repeat(em, 12)
+      + q
+      + " + "
+      + q
+      + repeat(em, 12)
+      + q
+      + " + "
+      + q
+      + repeat(em, 12)
+      + q
+    const wide = "const wide = "
+      + q
+      + repeat(em, 20)
+      + q
+      + " + "
+      + q
+      + repeat(em, 20)
+      + q
+      + " + "
+      + q
+      + repeat(em, 20)
+      + q
+    const call = "print("
+      + q
+      + repeat(em, 8)
+      + q
+      + ", "
+      + q
+      + repeat(em, 8)
+      + q
+      + ", "
+      + q
+      + repeat(em, 8)
+      + q
+      + ", "
+      + q
+      + repeat(em, 8)
+      + q
+      + ")"
+    // The fixtures must straddle 80: under it in columns (the negative control over it), over it in bytes.
+    const names = ["chain", "call", "wide"]
+    const fixtures = [chain, call, wide]
+    const overs = [false, false, true]
+    let k = 0
+    while k < 3 {
+      const line = fixtures[k]
+      want(
+        (cols(line) >= 80) == overs[k] && line.length > 80,
+        "fixture "
+          + names[k]
+          + " no longer straddles the width: \{cols(line)} cols, \{line.length} bytes",
+      )
+      k = k + 1
+    }
+    const dir = scratchDir("fmt_cli_4_width")
+    const f = writeIn(
+      dir,
+      "w.vl",
+      chain
+        + "\n"
+        + wide
+        + "\n"
+        + call
+        + "\n"
+        + "const x = "
+        + q
+        + repeat(em, 4)
+        + q
+        + "    // tail\n"
+        + "const yy = 2          // tail\n",
+    )
+    const r = fmt([f], null)
+    want(r.code == 0, "fmt failed: " + r.err)
+    want(
+      has(r.out, chain + "\n"),
+      "a \{cols(chain)}-column / \{chain.length}-byte chain was wrapped:\n"
+        + r.out,
+    )
+    want(
+      has(r.out, call + "\n"),
+      "a \{cols(call)}-column / \{call.length}-byte call was wrapped:\n" + r.out,
+    )
+    want(
+      !has(r.out, wide + "\n"),
+      "a \{cols(wide)}-column line must still wrap:\n" + r.out,
+    )
+    // The trailing-comment column is a column: the two `// tail` comments line up visually.
+    const at = (needle: string): i32 => {
+      for l in split(r.out, "\n") {
+        if startsWith(l, needle) { return cols(l.slice(0, l.indexOf("//"))) }
+      }
+      fail("no \"" + needle + "\" line:\n" + r.out)
+    }
+    const cx = at("const x =")
+    const cy = at("const yy =")
+    want(
+      cx == cy,
+      "trailing comments misaligned: column \{cx} vs \{cy}\n" + r.out,
+    )
+    const f2 = writeIn(dir, "w2.vl", r.out)
+    const twice = fmt([f2], null)
+    want(
+      twice.out == r.out,
+      "not idempotent:\n" + diffFirstLine(r.out, twice.out),
+    )
+  },
+)
+
+// ── the `as` trio's suffix is part of the operator ───────────────────────────
+
+it(
+  "vl-fmt: `as` / `as?` / `as!` / `as%` keep their suffix through a round trip",
+  () => {
+    const src = lines(
+      [
+        "type A = { kind: \"a\", x: i32 }",
+        "type B = { kind: \"b\", y: i32 }",
+        "function mk(): A | B { return { kind: \"a\", x: 1 } }",
+        "function propagate(): A | B {",
+        "  const v = mk() as A",
+        "  return v",
+        "}",
+        "function trap() {",
+        "  const v = mk() as! A",
+        "  print(v.x)",
+        "}",
+        "function coalesce() {",
+        "  const v = mk() as? A",
+        "  if v is A { print(v.x) } else { print(\"no\") }",
+        "}",
+        "function wrap(n: i64) {",
+        "  const v = n as% i32",
+        "  print(v % 7)",
+        "}",
+        "propagate()",
+        "trap()",
+        "coalesce()",
+        "wrap(5000000000)",
+        "",
+      ],
+    )
+    const r = fmtText(src)
+    want(r.code == 0, "fmt exited \{r.code}")
+    for w in ["as A", "as! A", "as? A", "as% i32", "v % 7"] {
+      want(has(r.out, w), "formatted output lost `" + w + "`:\n" + r.out)
+    }
+    // The bare `as` appears ONCE, not three times: every spelling collapsing onto it is the failure.
+    let bare = 0
+    for l in split(r.out, "\n") {
+      if endsWith(trimEnd(l), " as A") { bare = bare + 1 }
+    }
+    want(
+      bare == 1,
+      "expected exactly one bare `as A`, found \{bare}:\n" + r.out,
+    )
+    const again = fmtText(r.out)
+    want(
+      again.code == 0 && again.out == r.out,
+      "fmt is not idempotent over the `as` family",
+    )
+  },
+)
+
+// ── interpolated literals reprint VERBATIM ───────────────────────────────────
+
+it(
+  "vl-fmt: an interpolated literal reprints its own bytes, holes and all",
+  () => {
+    const src = lines(
+      [
+        "const x = 5",
+        "const plain = \"no holes\"",
+        "const sHole = \"v=\\{x} done\"",
+        "const sSpaced = \"\\{ x + 1 }\"",
+        "const sChained = \"a\" + \"b\\{x}c\" + \"d\"",
+        "const sBrace = \"{plain} and ${x}\"",
+        "const multi = \"line1",
+        "  line2\"",
+        "const joined = \"a \\",
+        "    b\"",
+        "print(plain + sHole + sSpaced + sChained + sBrace)",
+        "print(multi + joined)",
+        "",
+      ],
+    )
+    const r = fmtText(src)
+    want(r.code == 0, "vl fmt rejected valid source (rc \{r.code}):\n" + r.err)
+    const literals = [
+      "\"no holes\"",
+      "\"v=\\{x} done\"",
+      "\"\\{ x + 1 }\"",
+      "\"b\\{x}c\"",
+      "\"{plain} and ${x}\"",
+      "\"line1\n  line2\"",
+      "\"a \\\n    b\"",
+    ]
+    for lit in literals {
+      want(
+        has(r.out, lit),
+        "fmt did not reproduce " + lit + " verbatim:\n" + r.out,
+      )
+    }
+    want(
+      !has(r.out, "$tpl$"),
+      "fmt printed the desugared render call:\n" + r.out,
+    )
+    want(
+      !has(r.out, "\"v=\" +"),
+      "fmt printed an interpolated literal as a concatenation:\n" + r.out,
+    )
+    const r2 = fmtText(r.out)
+    want(
+      r2.code == 0 && r2.out == r.out,
+      "not idempotent (rc \{r2.code}):\n--- once ---\n"
+        + r.out
+        + "\n--- twice ---\n"
+        + r2.out,
+    )
+  },
+)
+
+// ── type-parameter bounds survive formatting ─────────────────────────────────
+
+it(
+  "vl-fmt: a type-parameter BOUND survives formatting (alias, inline, multi-param)",
+  () => {
+    const src = lines(
+      [
+        "type Showable = { toString(): string }",
+        "function a<T: Showable>(x: T): string { return x.toString() }",
+        "function b<T: { toString(): string }>(x: T): string { return x.toString() }",
+        "function c<A: Showable, B>(x: A, y: B): string { return x.toString() }",
+        "print(\"ok\")",
+        "",
+      ],
+    )
+    const r = fmtText(src)
+    want(r.code == 0, "vl fmt rejected valid source (rc \{r.code}):\n" + r.err)
+    for w in [
+      "type Showable = { toString(): string }",
+      "function a<T: Showable>(",
+      "function b<T: { toString(): string }>(",
+      "function c<A: Showable, B>(",
+    ] {
+      want(has(r.out, w), "fmt lost `" + w + "`:\n" + r.out)
+    }
+    // A dropped bound is a SILENT failure: an unbounded reprint is still valid VL.
+    want(
+      !has(r.out, "function a<T>(") && !has(r.out, "function c<A, B>("),
+      "fmt DROPPED a bound (silent downgrade):\n" + r.out,
+    )
+    const r2 = fmtText(r.out)
+    want(
+      r2.code == 0 && r2.out == r.out,
+      "not idempotent (rc \{r2.code}):\n--- once ---\n"
+        + r.out
+        + "\n--- twice ---\n"
+        + r2.out,
+    )
+  },
+)
+
+// ── member / call chains are fit-or-break ────────────────────────────────────
+
+it("vl-fmt: a member chain fits inline or breaks one link per line", () => {
+  const src = lines(
+    [
+      "const xs = [1, 2, 3]",
+      "const fits = xs.map((v) => v * 2).filter((v) => v > 2).length",
+      "const wide = xs.map((valueOne) => valueOne * 2).filter((valueTwo) => "
+        + "valueTwo > 2).map((valueThree) => valueThree + 1).length",
+      "print(fits)",
+      "print(wide)",
+      "",
+    ],
+  )
+  const r = fmtText(src)
+  want(r.code == 0, "vl fmt rejected valid source (rc \{r.code}):\n" + r.err)
+  const inline = "const fits = xs.map((v) => v * 2).filter((v) => v > 2).length\n"
+  want(has(r.out, inline), "fmt broke a chain that fits:\n" + r.out)
+  const broken = lines(
+    [
+      "const wide = xs",
+      "  .map((valueOne) => valueOne * 2)",
+      "  .filter((valueTwo) => valueTwo > 2)",
+      "  .map((valueThree) => valueThree + 1)",
+      "  .length",
+    ],
+  )
+  want(
+    has(r.out, broken),
+    "expected the broken chain form:\n" + broken + "\n--- got ---\n" + r.out,
+  )
+  for l in split(r.out, "\n") {
+    want(l.length <= 80, "formatted line still over 80 columns: " + l)
+  }
+  // The broken form must RE-PARSE and RUN: `vl fmt` returns unparseable input verbatim.
+  const dir = scratchDir("fmt_cli_4_chain")
+  const f = writeIn(dir, "chain.vl", r.out)
+  const ran = vlRun(["run", f], null, [])
+  want(ran.code == 0, "the broken chain form does not run:\n" + ran.err)
+  want(ran.out == "2\n2\n", "the broken chain changed the program: " + ran.out)
+  const again = vlRun(["fmt", f], null, [])
+  want(
+    again.code == 0 && again.out == r.out,
+    "not idempotent over a broken chain (rc \{again.code}):\n--- once ---\n"
+      + r.out
+      + "\n--- twice ---\n"
+      + again.out,
+  )
+})
+
+it(
+  "vl-fmt: a plain field path before the first call is HEAD, not links",
+  () => {
+    const src = lines(
+      [
+        "type Tok = { kind: string, text: string, start: i32, line: i32, "
+          + "col: i32 }",
+        "type Reg = { toks: Tok[] }",
+        "const reg: Reg = { toks: [] }",
+        "reg.toks.push({ kind: \"IDENT\", text: \"someIdentifier\", start: 100, "
+          + "line: 7, col: 42 })",
+        "print(reg.toks.length)",
+        "",
+      ],
+    )
+    const r = fmtText(src)
+    want(r.code == 0, "vl fmt rejected valid source (rc \{r.code}):\n" + r.err)
+    want(
+      has(r.out, "reg.toks.push(\n"),
+      "the chain rule took a one-link field path — want the wrapped argument list:\n"
+        + r.out,
+    )
+    want(
+      !has(r.out, "\n  .toks"),
+      "a pre-call `.field` step opened a line:\n" + r.out,
+    )
+    want(
+      has(r.out, "print(reg.toks.length)"),
+      "a call-less field path was broken up:\n" + r.out,
+    )
+    idempotent(r)
+  },
+)
+
+// ── body-scoped `type` ───────────────────────────────────────────────────────
+
+it(
+  "vl-fmt: a body-scoped `type` round-trips (no duplicate, no mangled name)",
+  () => {
+    const src = lines(
+      [
+        "type P = { x: i32 }",
+        "function shadows(): i32 {",
+        "  type P = { x: i32, y: i32 }",
+        "  const p: P = { x: 1, y: 2 }",
+        "  return p.x + p.y",
+        "}",
+        "function nominal(): i32 {",
+        "  type Id = new i32",
+        "  const i: Id = 11 as Id",
+        "  return i as i32",
+        "}",
+        "function flatRec(): i32 {",
+        "  flat type TV = { a: i32, b: i32 }",
+        "  return TV.size",
+        "}",
+        "print(shadows() + nominal() + flatRec())",
+        "",
+      ],
+    )
+    const r = fmtText(src)
+    want(r.code == 0, "vl fmt rejected valid source (rc \{r.code}):\n" + r.err)
+    want(
+      !has(r.out, "$b"),
+      "a block-scope mangled name leaked into the output:\n" + r.out,
+    )
+    want(
+      countOf(r.out, "type P = { x: i32, y: i32 }") == 1,
+      "the hoisted declaration printed twice:\n" + r.out,
+    )
+    want(
+      countOf(r.out, "type Id = new i32") == 1
+        && countOf(r.out, "flat type TV") == 1,
+      "a hoisted declaration printed twice:\n" + r.out,
+    )
+    want(r.out == src, "already-canonical source was reformatted:\n" + r.out)
+    idempotent(r)
+  },
+)
+
+// ── bare lambda statement ────────────────────────────────────────────────────
+
+it(
+  "vl-fmt: a bare lambda statement round-trips (arrow syntax, not `function(`)",
+  () => {
+    const src = lines(
+      [
+        "(x: i32) => x",
+        "(y: i32): i32 => y",
+        "() => {",
+        "  print(1)",
+        "}",
+        "function outer(): i32 {",
+        "  (n: i32) => n",
+        "  return 0",
+        "}",
+        "print(outer() + 7)",
+        "",
+      ],
+    )
+    const r = fmtText(src)
+    want(r.code == 0, "vl fmt rejected valid source (rc \{r.code}):\n" + r.err)
+    want(
+      !has(r.out, "function("),
+      "a nameless `function` header leaked into the output:\n" + r.out,
+    )
+    want(r.out == src, "already-canonical source was reformatted:\n" + r.out)
+    idempotent(r)
+    const ran = runText("run", scratchDir("fmt_cli_4_lambda"), r.out)
+    want(
+      ran.code == 0 && ran.out == "7\n",
+      "formatted output did not run (rc \{ran.code}): " + ran.out + "\n" + ran.err,
+    )
+  },
+)
+
+// ── quoted operator names ────────────────────────────────────────────────────
+
+it(
+  "vl-fmt: a quoted operator name round-trips (quotes kept, `<` not fused)",
+  () => {
+    const src = lines(
+      [
+        "type P = { x: i32 }",
+        "function \"<\"<T>(self: P, other: P): boolean { return self.x < other.x }",
+        "function \"+\"(self: P, other: P): P { return { x: self.x + other.x } }",
+        "function -(self: P, other: P): P { return { x: self.x - other.x } }",
+        "const a: P = { x: 1 }",
+        "const b: P = { x: 2 }",
+        "print(a < b)",
+        "print((a + b).x)",
+        "print((b - a).x)",
+        "",
+      ],
+    )
+    const r = fmtText(src)
+    want(r.code == 0, "vl fmt rejected valid source (rc \{r.code}):\n" + r.err)
+    want(
+      !has(r.out, "function <<"),
+      "the quotes were dropped and the two `<` fused:\n" + r.out,
+    )
+    want(r.out == src, "already-canonical source was reformatted:\n" + r.out)
+    idempotent(r)
+    const ran = runText("run", scratchDir("fmt_cli_4_opname"), r.out)
+    want(
+      ran.code == 0 && ran.out == "true\n3\n1\n",
+      "formatted output did not run (rc \{ran.code}): " + ran.out + "\n" + ran.err,
+    )
+  },
+)
+
+// ── `export` needs a declaration ─────────────────────────────────────────────
+
+it(
+  "vl-fmt: `export` before a non-declaration is refused, and fmt does not delete it",
+  () => {
+    const strays = [
+      "export 55\nprint(1)\n",
+      "export print(1)\n",
+      "export (x: i32) => x\nprint(1)\n",
+      "export if true { print(1) }\n",
+      "export while false { }\nprint(1)\n",
+      "function g(): i32 {\n  export 55\n  return 1\n}\nprint(g())\n",
+    ]
+    let i = 0
+    for src in strays {
+      const r = fmtText(src)
+      // Unparseable input comes back VERBATIM (rc 2): the token is still there.
+      want(
+        r.code == 2,
+        "expected fmt rc 2 (unparseable), got \{r.code} for:\n" + src,
+      )
+      want(has(r.out, "export"), "fmt deleted the `export` token:\n" + r.out)
+      const checked = runText("check", scratchDir("fmt_cli_4_export_\{i}"), src)
+      want(
+        checked.code != 0,
+        "`export` before a non-declaration was accepted:\n" + src,
+      )
+      want(
+        has(checked.out + checked.err, "`export` needs a declaration to name"),
+        "the refusal did not name the contract: " + checked.out + checked.err,
+      )
+      i = i + 1
+    }
+    // The controls: every spelling `export` may legally modify still formats.
+    const ok = [
+      "export const x = 1\nprint(x)\n",
+      "export let y = 2\nprint(y)\n",
+      "export function f(): i32 { return 3 }\nprint(f())\n",
+      "export type T = { a: i32 }\nconst t: T = { a: 4 }\nprint(t.a)\n",
+      "export flat type F = { a: i32 }\nprint(F.size)\n",
+    ]
+    for src in ok {
+      const r = fmtText(src)
+      want(
+        r.code == 0,
+        "a legal `export` stopped formatting (rc \{r.code}):\n" + src,
+      )
+      want(
+        startsWith(r.out, "export "),
+        "fmt dropped a legal `export`:\n" + r.out,
+      )
+    }
+  },
+)
+
+// ── comments between `match` arms ────────────────────────────────────────────
+
+it("vl-fmt: a comment between `match` arms keeps its place", () => {
+  const src = lines(
+    [
+      "type A = { a: i32 }",
+      "type B = { b: i32 }",
+      "type N = A | B",
+      "",
+      "function braced(n: N): i32 {",
+      "  match n {",
+      "    // above the first arm",
+      "    A => {",
+      "      return n.a",
+      "    }",
+      "    // between two braced arms",
+      "    B => {",
+      "      return n.b",
+      "    }",
+      "  }",
+      "}",
+      "function braceless(n: N): i32 {",
+      "  return match n {",
+      "    A => 1 // trailing, on the arm's own line",
+      "    // between two braceless arms",
+      "    B => 2",
+      "    // after the last arm",
+      "  }",
+      "}",
+      "print(braced({ a: 10 }) + braceless({ b: 0 }))",
+      "",
+    ],
+  )
+  const r = fmtText(src)
+  want(r.code == 0, "vl fmt rejected valid source (rc \{r.code}):\n" + r.err)
+  want(r.out == src, "a comment moved (or the source was reflowed):\n" + r.out)
+  idempotent(r)
+  const ran = runText("run", scratchDir("fmt_cli_4_match_cmt"), r.out)
+  want(
+    ran.code == 0 && ran.out == "12\n",
+    "formatted output did not run (rc \{ran.code}): " + ran.out + "\n" + ran.err,
+  )
+})
+
+// ── empty `match` arm body ───────────────────────────────────────────────────
+
+it("vl-fmt: an empty `match` arm body prints as `{}`", () => {
+  const src = lines(
+    [
+      "type A = { a: i32 }",
+      "type B = { b: i32 }",
+      "type C = { c: i32 }",
+      "type N = A | B | C",
+      "",
+      "function pick(n: N, cond: boolean): i32 {",
+      "  if cond {}",
+      "  if cond {} else {}",
+      "  while cond {}",
+      "  match n {",
+      "    A => {",
+      "      return n.a",
+      "    }",
+      "    B => {}",
+      "    _ => {}",
+      "  }",
+      "  0",
+      "}",
+      "function emptyFn() {}",
+      "print(pick({ a: 1 }, false))",
+      "",
+    ],
+  )
+  const r = fmtText(src)
+  want(r.code == 0, "vl fmt rejected valid source (rc \{r.code}):\n" + r.err)
+  want(
+    r.out == src,
+    "an empty body was expanded (or the source reflowed):\n" + r.out,
+  )
+  idempotent(r)
+  // The control: a one-line NON-empty arm body still expands.
+  const nonEmpty = lines(
+    [
+      "type A = { a: i32 }",
+      "type B = { b: i32 }",
+      "type N = A | B",
+      "",
+      "function pick(n: N): i32 {",
+      "  match n {",
+      "    A => { return n.a }",
+      "    B => { return n.b }",
+      "  }",
+      "}",
+      "print(pick({ a: 1 }))",
+      "",
+    ],
+  )
+  const c = fmtText(nonEmpty)
+  want(c.code == 0, "vl fmt rejected the control (rc \{c.code}):\n" + c.err)
+  want(
+    !has(c.out, "A => { return n.a }"),
+    "a one-line NON-empty arm body collapsed:\n" + c.out,
+  )
+})
+
+// ── comments between `if` clauses ────────────────────────────────────────────
+
+it(
+  "vl-fmt: a comment between `if` clauses is hosted where it was written",
+  () => {
+    const kept = [
+      lines(
+        [
+          "function p(a: boolean, b: boolean): i32 {",
+          "  if a {",
+          "    return 1",
+          "  }",
+          "  // between `if` and `else if`",
+          "  else if b {",
+          "    return 2",
+          "  }",
+          "  return 3",
+          "}",
+          "print(p(false, true))",
+          "",
+        ],
+      ),
+      lines(
+        [
+          "function p(a: boolean, b: boolean): i32 {",
+          "  if a {",
+          "    return 1",
+          "  } else if b {",
+          "    return 2",
+          "  }",
+          "  // between `else if` and `else`",
+          "  // and a second comment line",
+          "  else {",
+          "    return 3",
+          "  }",
+          "}",
+          "print(p(false, false))",
+          "",
+        ],
+      ),
+    ]
+    let i = 0
+    for src in kept {
+      const r = fmtText(src)
+      want(
+        r.code == 0,
+        "vl fmt rejected valid source (rc \{r.code}):\n" + r.err,
+      )
+      want(
+        r.out == src,
+        "the comment moved (or the source was reflowed):\n" + r.out,
+      )
+      idempotent(r)
+      const ran = runText("run", scratchDir("fmt_cli_4_chain_cmt_\{i}"), r.out)
+      want(
+        ran.code == 0,
+        "formatted output did not run (rc \{ran.code}):\n" + ran.err,
+      )
+      i = i + 1
+    }
+    // The fusion is kept with no comment there: the split is comment-driven.
+    const fused = lines(
+      [
+        "function p(a: boolean, b: boolean): i32 {",
+        "  if a {",
+        "    const x = 1",
+        "    return x",
+        "  } else if b {",
+        "    const y = 2",
+        "    return y",
+        "  } else {",
+        "    const z = 3",
+        "    return z",
+        "  }",
+        "}",
+        "print(p(false, false))",
+        "",
+      ],
+    )
+    const f = fmtText(fused)
+    want(f.code == 0, "vl fmt rejected the control (rc \{f.code}):\n" + f.err)
+    want(
+      f.out == fused,
+      "the fused chain was split with no comment to host:\n" + f.out,
+    )
+    want(
+      has(f.out, "} else if b {") && has(f.out, "} else {"),
+      "the fusion was lost:\n" + f.out,
+    )
+  },
+)
+
+// ── `import` name lists ──────────────────────────────────────────────────────
+
+it(
+  "vl-fmt: an `import` name list is sorted; statements and annotated lists are not",
+  () => {
+    const dir = scratchDir("fmt_cli_4_imports")
+    writeIn(
+      dir,
+      "lib.vl",
+      "export const a = 1\nexport const b = 2\nexport const c = 3\nexport type Box = { v: i32 }\n",
+    )
+    writeIn(dir, "lib2.vl", "export const z = 9\n")
+    const fmtFile = (name: string, body: string): string => {
+      const r = vlRun(["fmt", writeIn(dir, name, body)], null, [])
+      want(
+        r.code == 0,
+        "vl fmt rejected " + name + " (rc \{r.code}):\n" + r.err,
+      )
+      return r.out
+    }
+    // SORTED: a capitalised type before the lowercase names, by code point.
+    const unsorted = "import { c, Box, a, b } from \"./lib\"\n\nprint(a + b + c)\n"
+    const sorted = "import { Box, a, b, c } from \"./lib\"\n\nprint(a + b + c)\n"
+    const got = fmtFile("sortme.vl", unsorted)
+    want(got == sorted, "the name list was not sorted:\n" + got)
+    const again = fmtFile("sorted.vl", sorted)
+    want(again == sorted, "not idempotent:\n" + again)
+    // NOT re-ordered: two import STATEMENTS keep the order the author wrote.
+    const twoStmts = "import { z } from \"./lib2\"\nimport { a, b, c } from \"./lib\"\n\n"
+      + "print(a + b + c + z)\n"
+    const kept = fmtFile("stmts.vl", twoStmts)
+    want(kept == twoStmts, "import statements were re-ordered:\n" + kept)
+    // NOT re-ordered: a comment inside the braces takes the verbatim path.
+    const annotated = "import {\n  c,\n  // c first: the comment is about this order\n"
+      + "  a,\n  b,\n} from \"./lib\"\n\nprint(a + b + c)\n"
+    const asWritten = fmtFile("annotated.vl", annotated)
+    want(
+      asWritten == annotated,
+      "an annotated name list was re-ordered:\n" + asWritten,
+    )
+    // The sort never changes WHICH names are bound: the program still runs.
+    const ran = vlRun(["run", dir + "/sortme.vl"], null, [])
+    want(
+      ran.code == 0 && ran.out == "6\n",
+      "formatted output did not run (rc \{ran.code}): " + ran.out,
+    )
+  },
+)
+
+// ── `extern function` ────────────────────────────────────────────────────────
+
+it(
+  "vl-fmt: an `extern function` declaration survives, where it was written",
+  () => {
+    const src = lines(
+      [
+        "// A header.",
+        "import { pi } from \"./lib\"",
+        "",
+        "extern function nowMillis(): i64 // the host clock",
+        "",
+        "print(pi)",
+        "",
+        "// Declared after a statement, with its own comment.",
+        "export extern function hostEcho(x: i32): i32",
+        "",
+        "print(hostEcho(3))",
+        "",
+        "extern function wrapped(",
+        "  a: i32,",
+        "  b: i32,",
+        "): i32",
+        "",
+        "print(wrapped(1, 2))",
+        "",
+      ],
+    )
+    const r = fmtText(src)
+    want(r.code == 0, "vl fmt rejected the source (rc \{r.code}):\n" + r.err)
+    for decl in [
+      "extern function nowMillis(): i64",
+      "export extern function hostEcho(x: i32): i32",
+      "extern function wrapped(a: i32, b: i32): i32",
+    ] {
+      want(
+        has(r.out, decl),
+        "fmt dropped or re-spelled `" + decl + "`:\n" + r.out,
+      )
+    }
+    // POSITION, not just survival: a printer that hoisted every extern would pass the check above.
+    want(
+      r.out.indexOf("hostEcho") >= r.out.indexOf("print(pi)"),
+      "the extern was hoisted out of its place:\n" + r.out,
+    )
+    want(
+      has(r.out, "extern function nowMillis(): i64 // the host clock"),
+      "the extern's trailing comment was lost:\n" + r.out,
+    )
+    idempotent(r)
+    // The formatted program re-parses and type-checks with every extern in scope.
+    const dir = scratchDir("fmt_cli_4_extern")
+    writeIn(dir, "lib.vl", "export const pi = 3\n")
+    const checked = vlRun(["check", writeIn(dir, "main.vl", r.out)], null, [])
+    want(
+      checked.code == 0,
+      "the formatted program no longer checks (rc \{checked.code}):\n"
+        + checked.out
+        + checked.err,
+    )
+    // A comment INSIDE the declaration takes the verbatim path.
+    const withComment = lines(
+      [
+        "extern function commented(",
+        "  // the first one",
+        "  a: i32,",
+        "  b: i32,",
+        "): i32",
+        "",
+        "print(commented(1, 2))",
+        "",
+      ],
+    )
+    const c = fmtText(withComment)
+    want(
+      c.code == 0,
+      "vl fmt rejected the comment form (rc \{c.code}):\n" + c.err,
+    )
+    want(
+      has(c.out, "// the first one") && has(c.out, "): i32"),
+      "the comment inside the parameter list was lost:\n" + c.out,
+    )
+    const c2 = fmtText(c.out)
+    want(c2.out == c.out, "the comment form is not idempotent:\n" + c2.out)
+  },
+)
