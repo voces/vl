@@ -93,6 +93,10 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
   late demands.
 - Legacy: `compiler/check_union_inst.vl:unionPinReadTy` types the reads of a union-member copy
   that has no key (one under a keyless walk); removed when those walks are keyed.
+- An annotation node at a keyed frame the elaboration recorded no type for reads its template type
+  (`compiler/emit_capture_frames.vl:scopeTyAt`), so an annotation naming a type parameter bound to
+  a generic function stays open; `compiler/emit_classify.vl:letBindTy` holds such a binding at its
+  own type. Removed by INST I3's substitution.
 - An unwritten empty list has no "none yet" element type, so a key cannot tell a defaulted type
   parameter from one bound by such a list, and `is K[]` on it is decided per instance.
 - The invariant (instance type equals substituted template type) is not checked mechanically; the
