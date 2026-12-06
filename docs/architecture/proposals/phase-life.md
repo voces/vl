@@ -50,8 +50,8 @@ savings of both, and the arithmetic are
   `compileSrc` reads `P.toks` after `elabPrepare`; a runtime read-before-init message and a
   frame's `@file:line` read token text in emit). A length read of a released table either traps or
   returns the pre-release length, so a length guard cannot turn the release into a sentinel. How
-  a release poisons at no cost on the hot path (a header whose length stays and whose backing is
-  absent, for one) is the build step's choice; the requirement is that the read traps.
+  a release poisons at no cost on the hot path (a fresh header whose length is the old one's and
+  whose backing is absent, for one) is the build step's choice; the requirement is that the read traps.
 - **Phases may re-enter.** A phase that runs again (a re-check inside `checkProgram`) sits inside
   its phase; release happens at a phase's entry, never at an inner stage's.
 
@@ -64,9 +64,14 @@ savings of both, and the arithmetic are
   entry and its full reset at compile start; every build, where a released read traps, naming
   the table.
 - **Inputs:** the static read sets: per function, the tables it reads (`global.get`, or the field
-  access for a struct of tables such as the parser's `P`), and the call graph, an indirect call
-  reaching every address-taken function of its signature. Driver code is walked in instruction
-  order, a read charged to the last phase called before it and a loop's body walked twice.
+  access for a struct of tables such as the parser's `P`), and the call graph. A phase's reads are
+  its whole static closure, stopping only at the per-compile reset. Driver code is walked once per
+  path: a read is charged at the level its path has reached, a phase call at the higher of that
+  level and the phase's own, arms joining at their end, code after a return or an unconditional
+  branch dead, a loop walked again from a risen level, and recursion solved as a fixpoint. An
+  indirect call reaches every address-taken function of its canonical type. What the walk does not
+  model (exception handlers, a declared supertype, an indirect call that reaches a phase) makes
+  the generator refuse to run.
   Over-approximation is the safe side: a table lives at least as long as any phase that could
   read it. Tables are named by the seed's global-name subsection, which `--names` builds carry.
 
@@ -114,14 +119,16 @@ the host calls before a compile included), not a row per (entry, declared querie
 is walked as a phase of `vl check` inside the native CLI and as part of that union for a host; the
 phase entry functions are a list in the generator, which refuses to run when a name in it matches
 no function, until step 3's release calls become the boundaries it reads; the field names of `P`
-come from its declaration, checked against the struct type's field count; and the dynamic mask
+come from its declaration, checked against the struct type's field count and each field's kind,
+until the emitter writes field names under `--names` (step 2); and the dynamic mask
 instrument is not in the tree.
 
 ## How it would be built
 
 1. Generate the static lifetime table (per-function read sets and the call graph, from the
    seed). Built: `scripts/perf/phase-life.vl`.
-2. Turn the per-compile reset into the registry: each `*StateReset` registers its tables with
+2. Name struct fields in `--names` builds, so the generator reads `P`'s layout from the seed.
+   Turn the per-compile reset into the registry: each `*StateReset` registers its tables with
    their lifetime rows; `pipelineReset` calls the full release.
 3. Add the release at each phase entry of each entry, and the poisoning release.
 4. Re-measure the peak live set and the bytes the collector copies.

@@ -4,9 +4,10 @@
 //     vl build compiler/entry.vl --names -o names.wasm --compiler build/vl-compiler.wasm
 //     vl run scripts/perf/phase-life.vl -- names.wasm [--tsv out.tsv] [--holds [--sizes s.tsv]]
 //
-// A table is a named user global or a field of the parser's `P`. The walk charges a read to the
-// last phase called before it in instruction order, runs a loop's body twice, and lets an indirect
-// call reach every address-taken function of its signature, so a lifetime is never too short.
+// A table is a named user global or a field of the parser's `P`. A phase reads its whole closure
+// (to the per-compile reset); driver code is walked per path, charging a read at the level reached;
+// an indirect call reaches every address-taken function of its canonical type. It dies on what it
+// does not model (exception handlers, a supertype, a round cap), so no lifetime is too short.
 // `--holds` groups the tables the native path keeps to the payload phase or later by the first
 // call on the shortest path to a reader; `--sizes` (`name<TAB>bytes`, from a heap walk) sums them.
 
@@ -92,6 +93,11 @@ let traceFn = ""
 let typeClass: i32[] = []
 const typeFieldCount: i32[] = []
 const funcHasSuper: boolean[] = []
+const typeSupers: i32[] = []
+// Per struct type, `r` or `s` per field: a reference or a scalar.
+const typeFieldKinds: string[] = []
+// What the walk does not model, if the seed contains it; the run refuses.
+let unmodelled = ""
 let holdsOn = false
 let sizesPath = ""
 // The entry whose holds `--holds` lists: the native CLI's.
@@ -262,6 +268,9 @@ function readBody(c: WasmCursor, f: i32, end: i32) {
   while c.pos < end && !c.failed {
     const at = c.pos
     const op0 = c.b[at] as i32
+    if op0 >= 0x06 && op0 <= 0x0a || op0 == 0x18 || op0 == 0x19 || op0 == 0x1f {
+      unmodelled = "an exception handler or throw"
+    }
     if op0 == 0x23 {
       const p = wcNew(c.b, at + 1, end)
       const g = wcU32(p)
@@ -358,6 +367,8 @@ function readTypes(c: WasmCursor) {
       shapes.push(shape.join(","))
       refsOf.push(refs)
       alone.push(m == 1 && supers == 0)
+      typeSupers.push(supers)
+      typeFieldKinds.push(fieldKinds(form, shape))
       funcHasSuper.push(form == 0x60 && supers > 0)
       typeFieldCount.push(nf)
       k = k + 1
@@ -398,7 +409,32 @@ function readTypes(c: WasmCursor) {
     nCls = distinct
     rounds = rounds + 1
   }
+  if rounds >= 64 {
+    unmodelled = "type classes that did not settle in 64 rounds"
+  }
+  i = 0
+  while i < shapes.length {
+    if alone[i] && indexOf(refsOf[i], i) >= 0 {
+      unmodelled = "a self-referencing type in a group of its own"
+    }
+    i = i + 1
+  }
   typeClass = cls
+}
+
+// A struct's fields as `r`/`s` from its shape tokens (each field is a storage token then `m`).
+function fieldKinds(form: i32, shape: string[]): string {
+  if form != 0x5f { return "" }
+  let out = ""
+  let k = 1
+  while k < shape.length {
+    const tok = shape[k]
+    if tok.length > 0 && tok.slice(0, 1) != "m" {
+      out = out + (if tok.slice(0, 1) == "s" { "s" } else { "r" })
+    }
+    k = k + 1
+  }
+  return out
 }
 
 function takesType(sites: i32[], t: i32): boolean {
@@ -411,6 +447,30 @@ function takesType(sites: i32[], t: i32): boolean {
 function classOf(t: i32): i32 {
   if t >= 0 && t < typeClass.length { return typeClass[t] }
   return -1 - t
+}
+
+// The struct's field kinds in layout order: `s` for a declared `i32`, `r` for anything else.
+function structFieldKinds(): string {
+  const src = readFile(STRUCT_SRC)
+  if src is IoError { return "" }
+  const text = decodeUtf8Lossy(src)
+  const head = "export type " + STRUCT_TYPE + " = {"
+  const at = text.indexOf(head)
+  if at < 0 { return "" }
+  const body = text.slice(at + head.length, text.indexOfFrom("}", at))
+  const names: string[] = []
+  const kinds: string[] = []
+  for part in body.split(",") {
+    const colon = part.indexOf(":")
+    if colon < 0 { continue }
+    names.push(part.slice(0, colon).trim())
+    kinds.push(
+      if part.slice(colon + 1, part.length).trim() == "i32" { "s" } else { "r" },
+    )
+  }
+  let out = ""
+  for nm in structFieldNames() { out = out + kinds[indexOf(names, nm)] }
+  return out
 }
 
 // The struct's field names in the order its record lays them out: ascending by name.
@@ -649,6 +709,27 @@ function main(argv: string[]): i32 {
         + " do not match its struct type",
     )
   }
+  if unmodelled.length > 0 {
+    return die(
+      "the seed contains " + unmodelled + ", which the walk does not model",
+    )
+  }
+  if typeSupers[structTy] > 0 {
+    return die("the struct type of " + STRUCT_TABLE + " declares a supertype")
+  }
+  // Each field's kind, scalar or reference, as declared and as laid out.
+  const declared = structFieldKinds()
+  if declared != typeFieldKinds[structTy] {
+    return die(
+      "the fields of "
+        + STRUCT_TYPE
+        + " as declared ("
+        + declared
+        + ") and as laid out ("
+        + typeFieldKinds[structTy]
+        + ") differ",
+    )
+  }
   // Narrowing an indirect call by class is exact only while no function type has a declared
   // supertype: a call to a type also accepts its subtypes.
   for hs in funcHasSuper {
@@ -766,6 +847,11 @@ function main(argv: string[]): i32 {
   }
   stopFn = resetStop
   markReachesPhase(nFns)
+  if takenReachList.length > 0 {
+    return die(
+      "an address-taken function reaches a phase: walk indirect calls in driver code",
+    )
+  }
   const header = ["table"]
   for e in ENTRIES { header.push(e) }
   header.push("query")
@@ -938,6 +1024,13 @@ function walkFn(b: u8[], f: i32, cur: i32): i32 {
     memoKey = memoKey.slice(0, memoMark)
     memoOut = memoOut.slice(0, memoMark)
     round = round + 1
+  }
+  if round >= 16 {
+    die(
+      "a recursive cycle at "
+        + baseName(fnNames[f])
+        + " did not settle in 16 rounds",
+    )
   }
   provisional[key] = NONE
   memoKey.push(key)
