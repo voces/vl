@@ -176,8 +176,8 @@ that field.
 
 ## 6. Re-running
 
-    deno run -A bench/tagged-variants/run.ts            # the grid, one JSON line per cell + table
-    TV_RING=1048576 deno run --allow-env bench/tagged-variants/gen.ts 4 q mixed > q.wat
+    node bench/tagged-variants/run.ts                  # the grid, one JSON line per cell + table
+    TV_RING=1048576 node bench/tagged-variants/gen.ts 4 q mixed > q.wat
     ./node_modules/.bin/wasm-as -all q.wat -o q.wasm && node --expose-gc bench/tagged-variants/size.mjs q.wasm
 
 Run it alone: V8's cells move by a third under load.

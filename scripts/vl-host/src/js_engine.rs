@@ -419,7 +419,7 @@ fn deno_permissions(rows: &[String]) -> Vec<&'static str> {
         out.push("--allow-read");
     }
     // Removing a tree reads its entries, and a spawn in a directory first stats it (the shim).
-    if any(&["__fs_rmtree__", "__proc_run_in__"]) && !out.contains(&"--allow-read") {
+    if any(&["__fs_rmtree__", "__proc_spawn__"]) && !out.contains(&"--allow-read") {
         out.push("--allow-read");
     }
     if any(&[
@@ -437,7 +437,7 @@ fn deno_permissions(rows: &[String]) -> Vec<&'static str> {
     }
     // Deno's `child_process.spawnSync` reads the environment it hands the child, so a spawn
     // needs `--allow-env` as well as `--allow-run`.
-    let spawns = any(&["__proc_run__", "__proc_run_in__"]);
+    let spawns = any(&["__proc_spawn__"]);
     if any(&["__env_get__"]) || spawns {
         out.push("--allow-env");
     }

@@ -2,7 +2,7 @@
 //
 // PR #2405 resolved a conflict in the inventory's tail and SILENTLY DELETED row D1230:
 // present at its merge-base, absent at its head, with its citations still standing in
-// DECISIONS.md, ROADMAP.md, compiler/check_state.vl and a test. Every gate stayed green,
+// the decision log, ROADMAP.md, compiler/check_state.vl and a test. Every gate stayed green,
 // because every instrument the tree has reads rows that ARE there — the python grades the
 // rows it finds, `vl_inventory_rows_test.ts` checks the shape of the rows it finds. Neither
 // can see a row that stopped being found. This test asks the other question: of every
@@ -41,8 +41,8 @@ const SOURCE_MARK = /^<!--\s*inventory-split:\s*source\s+(\S+)\s*-->\s*$/m;
 // the path exemption makes moot; if this file ever stops being exempt, that is the second
 // thing to handle. Staleness is caught elsewhere: `tests/vl_inventory_rows_test.ts` fails
 // when every id in a reserved range IS filed, which is the real hazard here.
-const ROOT_FILES = ["DECISIONS.md", "ROADMAP.md", "CLAUDE.md", "CHANGELOG.md"];
-const ROOT_DIRS = ["docs", "std", "compiler", "tests", "scripts", "decisions.d"];
+const ROOT_FILES = ["ROADMAP.md", "CLAUDE.md", "CHANGELOG.md"];
+const ROOT_DIRS = ["docs", "std", "compiler", "tests", "scripts"];
 const SKIP_PREFIX = ["scripts/inventory/", "docs/internals/inventory/reserved/"];
 const SCAN_EXT = /\.(md|vl|ts|py|sh|rs|yml)$/;
 
