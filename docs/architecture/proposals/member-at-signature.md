@@ -24,31 +24,38 @@ an arm of a union) gets none, and the call meets the member's own signature.
 
 ## Interface
 
-- **Direct and Tag classes:** the invariant holds by the decided call path. `flipArmsOf` records
-  each member's unit at the call's signature (`creationUnitAt`), and the builder's arm
-  (`compiler/ir_build.vl:flipArm`) calls that unit directly and converts its result to the call's
-  rep, so the conversion is made per arm, at the call.
+- **Direct and Tag classes:** the invariant holds today by the decided call path. `flipArmsOf`
+  records each member's unit at the call's signature (`creationUnitAt`), and the builder's arm
+  (`compiler/ir_build.vl:flipArm`) calls that unit through `directCallAt`, which delivers each
+  argument at the unit's parameter rep, and converts the unit's result to the call's rep
+  (`tagArmConverted`), so the conversion is made per arm, at the call.
 - **Closure classes:** a decided Closure class stores a table index, called through
   `call_indirect` at the call's signature, so a member at another signature needs a conversion
   unit `u@s`: an `IrFn` of `s`'s parameters calling `u`, built by the IR builder before the
-  rebuild, one per member unit and signature, sharing a capturing member's environment. It is owed
-  when the first decided Closure class is called at a member's foreign signature; the decision
-  holds such a class until then.
+  rebuild, one per member unit and signature, sharing a capturing member's environment. Today
+  nothing builds it and nothing holds such a class: a decided Closure class whose member's unit has
+  another sealed signature than the call's is called through `call_indirect` at the call's
+  signature and traps. A capturing value delivered inside a generic body gets no check-time
+  adapter, so this is reached whenever one is called at a wider signature.
 - **Legacy co-readers:** `compiler/wasmEmit.vl:tagDispatchArms` (the check-time tag set) and
   `compiler/emit_bundle.vl:bundleFieldOfCall` (the legacy bundle record) serve held classes; the
   decision does not decide Bundle, so a decided Closure class called at several signatures stays
   held until FNREP R2's bundle step.
-- **Checked by:** verifier rule 11 (`compiler/ir_verify.vl:irVerifyFlips`) gains a check that does
-  not read the producer: each arm's result is delivered to the call's rep, and a Closure
-  creation's stored unit has its class's one signature. A unit at another signature is refused at
-  build.
+- **Checked by:** a Direct or Tag arm is checked today by verifier rule 2, which checks each arm
+  call against its callee's signature and the `let`'s rep. Verifier rule 11
+  (`compiler/ir_verify.vl:irVerifyFlips`) gains a check that does not read the producer: a
+  Closure creation's stored unit, legacy-built or rebuilt, has the sealed signature of every call
+  through its class, so a unit at another signature is refused at build.
 
 ## How it would be built
 
-1. Verifier rule 11 gains the signature check.
+1. Verifier rule 11 gains the Closure-signature check, which turns the Closure gap above from a
+   trap into a build refusal until step 3 lands.
 2. A union with one function arm is recorded as a place of the class, so a call through the arm
    joins `S`; measured on the corpus before it lands.
-3. The conversion unit for a decided Closure class, with the first class that needs it.
+3. The conversion unit for a decided Closure class, demanded by `irFnrepDecide` for each member
+   unit and call signature its unit does not have, and read by the Closure creation's stored
+   index.
 4. Then, as its own change, the retirement: the check records, at each site its adapter rewrites,
    the value node the adapter delivers, one column generalising the eta sites' value
    (`compiler/check_elab_cap.vl:fnTagEtaValueAt`). The walk reads that column to record the site
@@ -72,8 +79,9 @@ them, the slot walk's bound (`eplBoundOf`) still needs the type a value enters i
 it then reads the conversion's source type through one reader, or a hole maker's lambda delivered at a
 wider result loses its own result and traps.
 
-Acceptance: a call through a one-function-arm union whose class is decided runs (step 2); the
-A/B over every `@run` program is unchanged except named improvements. The pins of the adapter's
+Acceptance: a call through a one-function-arm union whose class is decided runs (step 2); a
+capturing closure delivered through a generic's function parameter or result and called at a
+wider result, a wider parameter or a numeric widening runs (step 3); the A/B over every `@run` program is unchanged except named improvements. The pins of the adapter's
 bound, `tests/cases/generics/generic-maker-lambda-delivered-at-wider-numeric-result.vl` and
 `tests/cases/closures/hole-maker-value-used-at-two-results.vl`, keep running at every step.
 
