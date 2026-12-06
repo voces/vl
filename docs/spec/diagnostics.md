@@ -89,8 +89,8 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 
 | code | severity | reported for |
 | --- | --- | --- |
-| `unused-variable` | warning | a binding that is never read |
-| `unused-function` | warning | a function never called and not exported |
+| `unused-variable` | warning | a binding that is never read or named by `typeof` ([D3.5](#d3-5)) |
+| `unused-function` | warning | a function never called, referenced or named by `typeof` ([D3.5](#d3-5)), and not exported |
 | `unused-import` | warning | an imported name never used |
 | `duplicate-import` | warning | a name imported twice from one module |
 | `unreachable-code` | warning | a statement after `return`, `break` or a diverging branch |
@@ -155,6 +155,9 @@ function g(): i32 { return 2 }
 print(f() + g()) // prints 3
 ```
 
+<a id="d3-4"></a>**D3.4** A range with `step 0` is a check error, not a finding ([statements.md §S5.3](statements.md#s5-3)), and it
+is reported once, with code `range-never-runs`.
+
 <a id="d3-5"></a>**D3.5** A `typeof x` annotation ([types.md §T11](types.md#t11)) is a use of `x` for
 `unused-variable`, `unused-function` and `unused-import`, and is never reported as
 `redundant-type`: it states that the annotated place shares `x`'s type, which the inferred type
@@ -166,12 +169,11 @@ let draft: typeof defaults = { size: 4 } // info: `draft` is never reassigned
 print(draft.size) // prints 4
 ```
 
+The binding is still evaluated; a `type` alias names a shape with no value.
+
 > Why: An annotation that names another binding's type records a relation a later edit to that
 > binding must keep, so removing it as redundant would lose it, and a binding kept for its type
 > is used.
-
-<a id="d3-4"></a>**D3.4** A range with `step 0` is a check error, not a finding ([statements.md §S5.3](statements.md#s5-3)), and it
-is reported once, with code `range-never-runs`.
 
 ## <a id="d4"></a>D4. What `vl check` shows and when it fails
 

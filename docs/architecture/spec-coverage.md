@@ -77,6 +77,7 @@ under [Rules](#rules).
 | `scope` ([to propose](#to-propose)) | [E11.4](../spec/expressions.md#e11-4), [E11.5](../spec/expressions.md#e11-5), [E11.6](../spec/expressions.md#e11-6), [E11.7](../spec/expressions.md#e11-7), [E17.1](../spec/expressions.md#e17-1), [E17.2](../spec/expressions.md#e17-2), [S1.3](../spec/statements.md#s1-3), [S2.1](../spec/statements.md#s2-1), [S3.1](../spec/statements.md#s3-1), [S3.2](../spec/statements.md#s3-2), [S3.3](../spec/statements.md#s3-3), [S3.4](../spec/statements.md#s3-4), [S9.1](../spec/statements.md#s9-1), [S9.2](../spec/statements.md#s9-2), [M5.1](../spec/modules.md#m5-1), [M5.2](../spec/modules.md#m5-2), [M5.3](../spec/modules.md#m5-3), [M5.4](../spec/modules.md#m5-4), [STD1.3](../spec/std.md#std1-3), [STD3.1](../spec/std.md#std3-1) |
 | [`stackify`](proposals/stackify.md) | [E4.2](../spec/expressions.md#e4-2), [E10.1](../spec/expressions.md#e10-1), [E10.2](../spec/expressions.md#e10-2) |
 | [`std-resolve`](std-resolve.md) | [M3.3](../spec/modules.md#m3-3), [STD1.1](../spec/std.md#std1-1), [STD1.2](../spec/std.md#std1-2) |
+| [`typeof`](typeof.md) | [T11.1](../spec/types.md#t11-1), [T11.2](../spec/types.md#t11-2), [T11.3](../spec/types.md#t11-3), [T11.4](../spec/types.md#t11-4), [T11.5](../spec/types.md#t11-5), [D3.5](../spec/diagnostics.md#d3-5) |
 | [std review](../internals/std-api-review.md) | [STD2.1](../spec/std.md#std2-1), [STD2.2](../spec/std.md#std2-2), [STD2.3](../spec/std.md#std2-3), [STD2.4](../spec/std.md#std2-4), [STD2.5](../spec/std.md#std2-5), [STD3.3](../spec/std.md#std3-3), [STD3.4](../spec/std.md#std3-4) |
 | [`strings`](strings.md) | [L7.3](../spec/lexical.md#l7-3), [L7.3b](../spec/lexical.md#l7-3b), [T1.7](../spec/types.md#t1-7), [S5.7](../spec/statements.md#s5-7) |
 | `syntax` ([to propose](#to-propose)) | [L1.1](../spec/lexical.md#l1-1), [L1.2](../spec/lexical.md#l1-2), [L2.1](../spec/lexical.md#l2-1), [L2.2](../spec/lexical.md#l2-2), [L3.1](../spec/lexical.md#l3-1), [L3.2](../spec/lexical.md#l3-2), [L3.3](../spec/lexical.md#l3-3), [L4.1](../spec/lexical.md#l4-1), [L4.2](../spec/lexical.md#l4-2), [L4.3](../spec/lexical.md#l4-3), [L4.4](../spec/lexical.md#l4-4), [L5.1](../spec/lexical.md#l5-1), [L5.2](../spec/lexical.md#l5-2), [L5.3](../spec/lexical.md#l5-3), [L6.1](../spec/lexical.md#l6-1), [L7.1](../spec/lexical.md#l7-1), [L7.2](../spec/lexical.md#l7-2), [L7.4](../spec/lexical.md#l7-4), [L8.1](../spec/lexical.md#l8-1), [L9.1](../spec/lexical.md#l9-1), [T6.3](../spec/types.md#t6-3), [T6.4](../spec/types.md#t6-4), [E1.1](../spec/expressions.md#e1-1), [E1.2](../spec/expressions.md#e1-2), [E1.3](../spec/expressions.md#e1-3), [E1.4](../spec/expressions.md#e1-4), [E1.5](../spec/expressions.md#e1-5), [E16.1](../spec/expressions.md#e16-1), [E16.2](../spec/expressions.md#e16-2), [E16.3](../spec/expressions.md#e16-3), [E16.4](../spec/expressions.md#e16-4), [E17.3](../spec/expressions.md#e17-3), [S1.1](../spec/statements.md#s1-1), [S1.2](../spec/statements.md#s1-2), [S3.5](../spec/statements.md#s3-5), [D2.2](../spec/diagnostics.md#d2-2) |
@@ -171,6 +172,11 @@ By rule, in spec order.
 | [T9.10](../spec/types.md#t9-10) | [`hole-infer`](hole-infer/README.md) | owned |
 | [T10.1](../spec/types.md#t10-1) | [`ty-canon`](ty-canon.md) | partial |
 | [T10.2](../spec/types.md#t10-2) | [`ty-canon`](ty-canon.md) | unowned |
+| [T11.1](../spec/types.md#t11-1) | [`typeof`](typeof.md) | owned |
+| [T11.2](../spec/types.md#t11-2) | [`typeof`](typeof.md) | owned |
+| [T11.3](../spec/types.md#t11-3) | [`typeof`](typeof.md) | owned |
+| [T11.4](../spec/types.md#t11-4) | [`typeof`](typeof.md) | owned |
+| [T11.5](../spec/types.md#t11-5) | [`typeof`](typeof.md) | owned |
 | [E1.1](../spec/expressions.md#e1-1) | `syntax` ([to propose](#to-propose)) | unowned |
 | [E1.2](../spec/expressions.md#e1-2) | `syntax` ([to propose](#to-propose)) | unowned |
 | [E1.3](../spec/expressions.md#e1-3) | `syntax` ([to propose](#to-propose)) | unowned |
@@ -321,6 +327,7 @@ By rule, in spec order.
 | [D3.2](../spec/diagnostics.md#d3-2) | `findings` ([to propose](#to-propose)) | unowned |
 | [D3.3](../spec/diagnostics.md#d3-3) | `findings` ([to propose](#to-propose)) | unowned |
 | [D3.4](../spec/diagnostics.md#d3-4) | [`refusals`](refusals.md) | partial |
+| [D3.5](../spec/diagnostics.md#d3-5) | [`typeof`](typeof.md) | owned |
 | [D4.1](../spec/diagnostics.md#d4-1) | `exit-codes` ([to propose](#to-propose)) | unowned |
 | [D4.2](../spec/diagnostics.md#d4-2) | `findings` ([to propose](#to-propose)) | unowned |
 | [D4.3](../spec/diagnostics.md#d4-3) | `findings` ([to propose](#to-propose)) | unowned |

@@ -1,0 +1,426 @@
+// `typeof x` in a type (spec T11): the binding type of the declaration the binder resolved the
+// operand to, then each field step. An annotated declaration answers its annotation, resolved
+// here under a stack that refuses a cycle; any other answers the type its binding stores. A
+// module binding read before this pass bound it is answered by the pin an earlier pass wrote,
+// and `typeofVerify` re-pins every answer the finished pass's binding disagrees with, so the
+// last pass answers each `typeof` with the binding type that pass gives (architecture `typeof`).
+import {
+  ArrayLit,
+  Call,
+  FuncDecl,
+  Ident,
+  LetDecl,
+  Member,
+  Node,
+  NullLit,
+  NumLit,
+  ObjLit,
+  P,
+  Param,
+  TypeDecl,
+  TypeRef,
+  Unary,
+  UnionDecl,
+  nodeAt,
+} from "./ast"
+import { IDENT_BUILTIN, identDeclOf } from "./symbols"
+import { identStoreTyOf } from "./check_scopes"
+import {
+  T,
+  TY_ERR,
+  TY_F64,
+  TyArray,
+  TyFunc,
+  TyLit,
+  TyMap,
+  TyNullable,
+  TyObj,
+  TyUnion,
+  TyVar,
+  mkArrayViewTy,
+  mkLitTy,
+  objFieldIndexOf,
+  tyAt,
+  tyElemOf,
+  tySame,
+  tyToStr,
+  tyToTs,
+} from "./check_types"
+import { nameToTy, nameToTyAt, tErr, tsToTy } from "./check_relate_core"
+import { numLexIsFloat } from "./emit_bignum"
+import { curFnDeclIx, tpEnvNames } from "./check_cursor"
+import { recEnclosingFn } from "./check_fit_rules"
+import { strListHas } from "./listutil"
+
+// The declarations whose annotation a `typeof` is resolving now, outermost first.
+let toOpen: i32[] = []
+// Per operand node, the spelling an earlier pass pinned for it; kept across the re-checks of
+// one `checkProgram`, since the type arena is rebuilt by each.
+let toPinTs: {[i32]: i32} = Map()
+// This pass's answers through a module binding's store: operand, declaration and type.
+let toSiteOp: i32[] = []
+let toSiteDecl: i32[] = []
+let toSiteTy: i32[] = []
+// The binding type each site's binding held where the site read it: the answer for a binding
+// whose scope has closed by the time the pass ends.
+let toSiteSeen: i32[] = []
+// Per operand node, this pass's latest answer: what a read after its scope closed (canon, the
+// emitter) is given.
+let toLast: {[i32]: i32} = Map()
+// Operand nodes already refused this pass, so a cycle met from each of its members reports once.
+let toRefused: {[i32]: boolean} = Map()
+
+// Clears every pin: a new `checkProgram`.
+export function typeofReset() {
+  toPinTs = Map()
+  return typeofPassReset()
+}
+
+// Clears one pass's answers.
+export function typeofPassReset() {
+  toOpen = []
+  toSiteOp = []
+  toSiteDecl = []
+  toSiteTy = []
+  toSiteSeen = []
+  toLast = Map()
+  toRefused = Map()
+  return 0
+}
+
+// The type `typeof` operand `op` names, its `readonly` marker applied when `ro`; `TY_ERR` after a
+// refusal, reported once per operand.
+export function typeofTy(op: i32, ro: boolean): i32 {
+  if op < 0 || op >= P.nodes.length { return TY_ERR }
+  let t = typeofOperandTy(op)
+  if ro && t != TY_ERR {
+    const at = tyAt(t)
+    if !(at is TyArray) {
+      return typeofRefuse(
+        op,
+        "`readonly typeof "
+          + typeofText(op)
+          + "`: `readonly` describes a list, and this is "
+          + tyToStr(t),
+      )
+    }
+    t = mkArrayViewTy(tyElemOf(at))
+  }
+  toLast[op] = t
+  return t
+}
+
+// The operand's type: its root binding's, then each field step's.
+function typeofOperandTy(op: i32): i32 {
+  const n = nodeAt(op)
+  if n is Member {
+    const base = typeofOperandTy(n.memObj)
+    if base == TY_ERR { return TY_ERR }
+    const bt = tyAt(base)
+    if bt is TyObj {
+      const fi = objFieldIndexOf(bt, n.memProp)
+      if fi >= 0 { return bt.objFieldTypes[fi] }
+    }
+    return typeofRefuse(
+      op,
+      "`typeof "
+        + typeofText(op)
+        + "`: `"
+        + typeofText(n.memObj)
+        + "` is "
+        + tyToStr(base)
+        + ", which has no field `"
+        + n.memProp
+        + "`",
+    )
+  }
+  if n is Ident { return typeofRootTy(op, n.identName) }
+  return TY_ERR
+}
+
+// The binding type of the declaration the root name `op`, spelled `name`, resolves to.
+function typeofRootTy(op: i32, name: string): i32 {
+  const d = identDeclOf(op)
+  if d < 0 || d >= P.nodes.length || d == IDENT_BUILTIN {
+    if nameToTy(name) >= 0 {
+      return typeofRefuse(
+        op,
+        "`typeof " + name + "`: `" + name + "` names a type, not a value",
+      )
+    }
+    return typeofRefuse(
+      op,
+      "`typeof " + name + "`: cannot find name `" + name + "`",
+    )
+  }
+  const dn = nodeAt(d)
+  if dn is TypeDecl || dn is UnionDecl {
+    return typeofRefuse(
+      op,
+      "`typeof " + name + "`: `" + name + "` names a type, not a value",
+    )
+  }
+  if dn is LetDecl && dn.letType >= 0 {
+    return typeofAnnTy(op, d, name, dn.letType)
+  }
+  if dn is Param && dn.parType >= 0 {
+    return typeofAnnTy(op, d, name, dn.parType)
+  }
+  if dn is LetDecl && typeofWriteTyped(dn) {
+    return typeofRefuse(
+      op,
+      "`typeof "
+        + name
+        + "`: `"
+        + name
+        + "` takes its type from what is later written to it; annotate `"
+        + name
+        + "`",
+    )
+  }
+  if dn is FuncDecl && dn.fnTyParams.length > 0 {
+    return typeofRefuse(
+      op,
+      "`typeof "
+        + name
+        + "`: `"
+        + name
+        + "` is generic, so it names no one type here — "
+        + "annotate the place with the instance you mean",
+    )
+  }
+  const pin = toPinTs[op] ?? -1
+  if pin < 0 && typeofLate(dn) {
+    // Its uses choose its type (spec T2.5): answered once they have, so this place is no use.
+    toSiteOp.push(op)
+    toSiteDecl.push(d)
+    toSiteTy.push(TY_ERR)
+    toSiteSeen.push(typeofStoreTy(op, name, dn))
+    return TY_ERR
+  }
+  let t = typeofStoreTy(op, name, dn)
+  if t < 0 { t = toLast[op] ?? -1 }
+  if t < 0 && dn is Param {
+    return typeofRefuse(
+      op,
+      "`typeof "
+        + name
+        + "`: `"
+        + name
+        + "` has no annotation, so its type is named only "
+        + "inside the body; annotate `"
+        + name
+        + "` or write a type parameter",
+    )
+  }
+  if t < 0 || t == TY_ERR {
+    // Not bound yet in this pass: an earlier pass's pin, else a placeholder the verify re-pins.
+    t = if pin >= 0 { tsToTy(pin) } else { TY_ERR }
+  }
+  // A parameter is visible only inside its function, where its own type variables are bound.
+  if t >= 0 && t != TY_ERR && !(dn is Param) && typeofOpenVar(t, 32) {
+    return typeofRefuse(
+      op,
+      "`typeof "
+        + name
+        + "`: `"
+        + name
+        + "` is generic, so it names no one type here — "
+        + "annotate the place with the instance you mean",
+    )
+  }
+  toSiteOp.push(op)
+  toSiteDecl.push(d)
+  toSiteTy.push(t)
+  toSiteSeen.push(t)
+  return t
+}
+
+// The annotation `ann` of declaration `d` resolved, refusing a `typeof` that reaches back to it.
+function typeofAnnTy(op: i32, d: i32, name: string, ann: i32): i32 {
+  let k = 0
+  while k < toOpen.length {
+    if toOpen[k] == d {
+      let chain = ""
+      let j = k
+      while j < toOpen.length {
+        chain = chain + typeofDeclName(toOpen[j]) + " → "
+        j = j + 1
+      }
+      return typeofRefuse(
+        op,
+        "`typeof "
+          + name
+          + "`: the type of `"
+          + name
+          + "` depends on itself ("
+          + chain
+          + name
+          + ")",
+      )
+    }
+    k = k + 1
+  }
+  const an = nodeAt(ann)
+  if !(an is TypeRef) { return TY_ERR }
+  toOpen.push(d)
+  const t = nameToTyAt(an.tyName, ann)
+  toOpen.pop()
+  if t < 0 { return TY_ERR }
+  return t
+}
+
+// Whether an unannotated binding's type is chosen by its uses: a `let` of a number, or a
+// binding of a record or list literal, built at what it is delivered to (spec T2.5, T4).
+function typeofLate(dn: Node): boolean {
+  if !(dn is LetDecl) || dn.letType >= 0 || dn.letInit < 0 { return false }
+  const i = nodeAt(dn.letInit)
+  if i is ObjLit || i is ArrayLit { return true }
+  if dn.letKw != "let" { return false }
+  if i is NumLit { return true }
+  if i is Unary { return nodeAt(i.unArg) is NumLit }
+  return false
+}
+
+// Whether an unannotated `let` or `const` takes its type from later writes (spec S2.2): it has
+// no initialiser, or one that fixes no element or arm (`[]`, `Map()`, `Set()`, `null`).
+function typeofWriteTyped(n: LetDecl): boolean {
+  if n.letInit < 0 { return true }
+  const i = nodeAt(n.letInit)
+  if i is NullLit { return true }
+  if i is ArrayLit { return i.arrElems.length == 0 }
+  if i is Call && i.callArgs.length == 0 {
+    const f = nodeAt(i.callFn)
+    if f is Ident { return f.identName == "Map" || f.identName == "Set" }
+  }
+  return false
+}
+
+// The binding type declaration `dn`'s live binding gives the read `op`, spelled `name`, or -1
+// where no frame binds it now. An unannotated `const` of an exact constant is its value's literal
+// type, or `f64` for a float (spec T11.2), and the widening form a `const` infers is that type.
+function typeofStoreTy(op: i32, name: string, dn: Node): i32 {
+  const t = identStoreTyOf(op, name)
+  if t < 0 || t == TY_ERR { return t }
+  if dn is LetDecl && dn.letKw == "const" && dn.letType < 0 && dn.letInit >= 0 {
+    const i = nodeAt(dn.letInit)
+    if i is NumLit {
+      if numLexIsFloat(i.numText) { return TY_F64 }
+      return mkLitTy("int", i.numText)
+    }
+  }
+  const lt = tyAt(t)
+  if lt is TyLit && lt.litWide { return mkLitTy(lt.litKind, lt.litText) }
+  return t
+}
+
+// Whether `t` holds a type variable no function enclosing the `typeof` binds: a generic
+// function type (spec T9.3) or a per-call hole (spec T9.5), which name no one type here.
+function typeofOpenVar(t: i32, depth: i32): boolean {
+  if t < 0 || t >= T.tys.length || depth <= 0 { return false }
+  const x = tyAt(t)
+  if x is TyVar { return !typeofVarBound(x) }
+  if x is TyFunc {
+    for p in x.fnParamTypes {
+      if typeofOpenVar(p, depth - 1) { return true }
+    }
+    return typeofOpenVar(x.fnRet, depth - 1)
+  }
+  if x is TyObj {
+    for f in x.objFieldTypes {
+      if typeofOpenVar(f, depth - 1) { return true }
+    }
+    return false
+  }
+  if x is TyArray { return typeofOpenVar(x.aElem, depth - 1) }
+  if x is TyMap {
+    return typeofOpenVar(x.mKey, depth - 1) || typeofOpenVar(x.mVal, depth - 1)
+  }
+  if x is TyNullable { return typeofOpenVar(x.nInner, depth - 1) }
+  if x is TyUnion {
+    for m in x.uMembers {
+      if typeofOpenVar(m, depth - 1) { return true }
+    }
+  }
+  return false
+}
+
+// Whether type variable `v` is bound where the `typeof` stands: a live type parameter, or a
+// variable of the function being checked or one enclosing it.
+function typeofVarBound(v: TyVar): boolean {
+  if strListHas(tpEnvNames, v.tvName) { return true }
+  let f = curFnDeclIx
+  let guard = 0
+  while f >= 0 && guard < 64 {
+    if f == v.tvBinder { return true }
+    f = recEnclosingFn(f)
+    guard = guard + 1
+  }
+  return false
+}
+
+// After a finished pass: pins each answer a module binding's store now disagrees with, and
+// refuses one still open; true when a pin was written, so another pass is owed.
+export function typeofVerify(late: boolean): boolean {
+  let wrote = false
+  let i = 0
+  while i < toSiteOp.length {
+    const op = toSiteOp[i]
+    const d = toSiteDecl[i]
+    if !late && typeofLate(nodeAt(d)) {
+      i = i + 1
+      continue
+    }
+    const n = nodeAt(op)
+    let nm = ""
+    if n is Ident { nm = n.identName }
+    let fin = typeofStoreTy(op, nm, nodeAt(d))
+    if fin < 0 { fin = toSiteSeen[i] }
+    if fin >= 0 && fin != TY_ERR {
+      if toSiteTy[i] == TY_ERR || !tySame(fin, toSiteTy[i]) {
+        const ts = tyToTs(fin)
+        if ts >= 0 && (toPinTs[op] ?? -1) != ts {
+          toPinTs[op] = ts
+          wrote = true
+        }
+      }
+    } else if (
+      toSiteTy[i] == TY_ERR
+      && T.diags.length == 0
+      && !(toRefused[op] ?? false)
+    ) {
+      tErr(
+        "`typeof " + nm + "`: the type of `" + nm + "` depends on itself",
+        op,
+      )
+    }
+    i = i + 1
+  }
+  return wrote
+}
+
+// Reports `msg` at operand `op` once per pass and answers `TY_ERR`.
+function typeofRefuse(op: i32, msg: string): i32 {
+  if !(toRefused[op] ?? false) {
+    toRefused[op] = true
+    tErr(msg, op)
+  }
+  return TY_ERR
+}
+
+// The operand as written: the name and its field steps.
+function typeofText(op: i32): string {
+  const n = nodeAt(op)
+  if n is Member { return typeofText(n.memObj) + "." + n.memProp }
+  if n is Ident { return n.identName }
+  return ""
+}
+
+// The name declaration `d` binds.
+function typeofDeclName(d: i32): string {
+  const n = nodeAt(d)
+  if n is LetDecl { return n.letName }
+  if n is Param { return n.parName }
+  if n is FuncDecl { return n.fnName }
+  return "?"
+}

@@ -77,6 +77,7 @@ import {
   TS_NULL,
   TS_OBJ,
   TS_PAREN,
+  TS_TYPEOF,
   TS_UNION,
   setAnnTs,
   setBodyTyDecl,
@@ -92,6 +93,7 @@ import {
   tsNoteParamNames,
   tsPop,
   tsSetText,
+  tsTop,
   tsWrap,
 } from "./ast"
 import {
@@ -1424,6 +1426,8 @@ function parseTypeAtom() {
     advance() // `null` is a valid union member type
     name = "null"
     tsMk(TS_NULL, "null", tm)
+  } else if peekKind() == "IDENT" && atTypeofAtom() {
+    name = parseTypeofAtom(tm)
   } else if peekKind() == "IDENT" {
     name = parseNamedTypeAtom(inAs, tm)
   } else {
@@ -1443,7 +1447,12 @@ function parseTypeAtom() {
     lastArr = tsWrap(TS_ARR, "")
     going = atTypeCont("LBRACK")
   }
-  if ro {
+  if ro && lastArr < 0 && tsTop() >= 0 && tsKind[tsTop()] == TS_TYPEOF {
+    // `readonly typeof xs`: the marker binds the atom, and the checker asks that the type it
+    // names is a list (spec T11.5).
+    name = "readonly " + name
+    tsSetText(tsTop(), name)
+  } else if ro {
     if lastArr < 0 {
       P.diags.push(
         { msg: "`readonly` describes a list — write `readonly T[]`", at: roAt },
@@ -1453,6 +1462,30 @@ function parseTypeAtom() {
       name = "readonly " + name
     }
   }
+  return name
+}
+
+// Whether the next tokens open a `typeof` atom: the contextual word `typeof` before a name, so
+// a declared type named `typeof` still resolves (spec L3.3).
+function atTypeofAtom(): boolean {
+  return peekTok().text == "typeof" && peek2Kind() == "IDENT"
+}
+
+// `typeof x` or `typeof x.f.g`: the operand is minted as the expression it spells (an `Ident`,
+// with a `Member` per field step) for the binder to resolve where it stands; the atom's name is
+// `typeof#N`, `N` the operand's node. Returns the name; `tm` is the atom's spelling mark.
+function parseTypeofAtom(tm: i32): string {
+  advance() // "typeof"
+  const p0 = peekTok().start
+  let op = mkIdent(btValueName(advance().text), p0)
+  let more = peekKind() == "DOT" && peek2Kind() == "IDENT"
+  while more {
+    advance() // "."
+    op = mkMember(op, advance().text, p0)
+    more = peekKind() == "DOT" && peek2Kind() == "IDENT"
+  }
+  const name = "typeof#" + i32ToStr(op)
+  tsMk(TS_TYPEOF, name, tm)
   return name
 }
 
