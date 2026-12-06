@@ -635,8 +635,8 @@ const CASES: Case[] = [
   inf(
     "inferred: nullable return order",
     "hit",
-    "if b { return null } return 1",
-    "if !b { return 1 } return null",
+    "if b { return null }; return 1",
+    "if !b { return 1 }; return null",
   ),
   inf("inferred: literal let returned", "miss", "{ return s }", "{ return 0 }"),
   inf(

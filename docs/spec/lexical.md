@@ -79,9 +79,7 @@ print(r.readonly) // prints 3
 
 <a id="l4-1"></a>**L4.1** A statement ends at a `;` or at a newline, unless the next line continues it
 ([L4.2](#l4-2), [L4.3](#l4-3)). Two statements or declarations on one line with neither between them
-are accepted, since the first ends where the next token cannot continue it, and warned
-(`statement-separator`, [diagnostics.md §D3.1](diagnostics.md#d3-1)). The canonical spelling of two statements on one
-line is `;`. Refusing the abutting spelling later would refuse only programs this rule warns.
+are refused, and `vl fmt` inserts the `;`.
 
 ```vl
 const a = 1; const b = 2; print(a + b) // prints 3
@@ -90,8 +88,7 @@ const a = 1; const b = 2; print(a + b) // prints 3
 `vl fmt` rewrites this example: it separates the two statements with `;`.
 
 ```vl layout
-const a = 1 const b = 2 // warns: This starts on the line the previous statement or declaration ends on
-print(a + b) // prints 3
+const a = 1 const b = 2 // refused: expected `;` or a newline between two statements on one line
 ```
 
 A token that can continue the statement does: `-2` after `1` is a subtraction, not a new statement.
@@ -103,9 +100,8 @@ const a = 1 -2
 print(a) // prints -1
 ```
 
-> Why: a newline separates statements across lines and `;` within one, so nothing at all is a second
-> spelling of `;`, and it is what a dropped operator looks like (`total = price tax()`). Swift, Kotlin,
-> JavaScript, Rust and Zig refuse it; VL warns, so the rule refuses no program it accepted before.
+> Why: two statements with nothing between them read as one, and VL ships wasm, not source, so
+> leaving the separator out saves nothing. Go, Swift, Kotlin, Python and JavaScript refuse it too.
 
 <a id="l4-2"></a>**L4.2** A newline does not end an expression when the next line begins with a token that
 cannot begin an expression: a binary operator other than `-`, `.`, or `?.`. The line

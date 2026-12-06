@@ -213,6 +213,34 @@ function skipNewlines() {
   return 0
 }
 
+// Two statements on one line need a `;` or a newline between them (lexical.md L4.1). The
+// refusal consumes nothing, so the recovery is lossless and the formatter, which inserts the
+// separator, still prints the file. `stmtSepDiagN` counts these for it. `d0` is the diagnostic
+// count before the statement.
+let stmtSepDiagN = 0
+export function stmtSepDiagCount(): i32 { return stmtSepDiagN }
+
+function expectStmtSep(d0: i32) {
+  // A statement that raised its own parse error stopped wherever its recovery did.
+  if P.diags.length > d0 { return 0 }
+  const k = peekKind()
+  if k == "NEWLINE" || k == "SEMI" || k == "RBRACE" || k == "EOF" { return 0 }
+  // A declaration that looked past its line for a continuation (`|`, `[]`) consumed the
+  // separator already.
+  const pk = if P.pos > 0 { kindAt(P.pos - 1) } else { "EOF" }
+  if pk == "NEWLINE" || pk == "SEMI" { return 0 }
+  const dgIx = P.diags.length
+  P.diags.push(
+    {
+      msg: "expected `;` or a newline between two statements on one line — `vl fmt` inserts it",
+      at: P.pos,
+    },
+  )
+  dgMarkLossless(dgIx)
+  stmtSepDiagN = stmtSepDiagN + 1
+  return 0
+}
+
 // The statement-boundary tokens, the panic-mode sync points: NEWLINE and SEMI end the
 // statement, `}` closes an enclosing block, EOF ends the input. The enclosing statement
 // loops recover at these, so the `expect` error paths must never consume them — eating a
@@ -4890,7 +4918,9 @@ function parseBlock() {
       }
       // every other token opens a statement
       "" | "IDENT" | "LABEL" | "NUMBER" | "STRING" | "CHAR" | "TEMPLATE" | "TEMPLATE_HEAD" | "TEMPLATE_MID" | "TEMPLATE_TAIL" | "ERROR" | "IF" | "IS" | "IMPORT" | "FUNCTION" | "FOR" | "FALSE" | "CONST" | "CONTINUE" | "ELSE" | "EXPORT" | "EXTERN" | "TYPE" | "TRUE" | "RETURN" | "LET" | "WHILE" | "AWAIT" | "BREAK" | "MATCH" | "NULL" | "LPAREN" | "RPAREN" | "LBRACE" | "LBRACK" | "RBRACK" | "COMMA" | "DOT" | "COLON" | "QUESTION" | "TILDE" | "PLUS" | "MINUS" | "STAR" | "SLASH" | "PERCENT" | "CARET" | "EQUAL" | "BANG" | "GT" | "LT" | "PIPE" | "AMPERSAND" | "PLUSPLUS" | "MINUSMINUS" | "PLUSEQ" | "MINUSEQ" | "STAREQ" | "SLASHEQ" | "PERCENTEQ" | "AMPEQ" | "PIPEEQ" | "CARETEQ" | "SHLEQ" | "SHREQ" | "USHREQ" | "SHL" | "AND" | "OR" | "QUESTION_DOT" | "QUESTION_QUESTION" | "EQ" | "NE" | "GE" | "LE" | "SHR" | "USHR" | "ELLIPSIS" => {
+        const d0 = P.diags.length
         stmts.push(parseStmt())
+        expectStmtSep(d0)
       }
     }
   }
@@ -5579,6 +5609,7 @@ export function parseProgram() {
   // malformed) run: a banked `>` credit would silently close some later
   // unrelated generic.
   pendingGt = 0
+  stmtSepDiagN = 0
   // D1581: bracket depth is per program too. An unclosed `(` in an earlier
   // (malformed) parse would otherwise leave it raised and make every later
   // statement break newline-terminate at a leading operator.
@@ -5612,19 +5643,29 @@ export function parseProgram() {
     } else if k == "NEWLINE" || k == "SEMI" {
       advance()
     } else if kwUseAt(P.pos) {
+      const d0 = P.diags.length
       stmts.push(parseStmt())
+      expectStmtSep(d0)
     } else if k == "IMPORT" {
+      const d0 = P.diags.length
       stmts.push(parseImport())
+      expectStmtSep(d0)
     } else if k == "EXPORT" && kindAt(P.pos + 1) == "LBRACE" {
+      const d0 = P.diags.length
       skipReexport()
+      expectStmtSep(d0)
     } else if (
       k == "EXTERN"
       || (k == "EXPORT" && kindAt(P.pos + 1) == "EXTERN")
     ) {
+      const d0 = P.diags.length
       const xg = parseExtern()
       if xg >= 0 { stmts.push(xg) }
+      expectStmtSep(d0)
     } else {
+      const d0 = P.diags.length
       stmts.push(parseStmt())
+      expectStmtSep(d0)
     }
   }
   ovMintLocalSets(stmts)
