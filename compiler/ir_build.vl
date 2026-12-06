@@ -1,5 +1,5 @@
 import { testFault } from "./test_fault"
-import { memberCallTakesBuiltin } from "./emit_capture_frames"
+import { memberCallTakesBuiltin } from "./ir_member_rung"
 import { eqRepUnionClaimed } from "./ir_eq"
 import { irVerifyFault } from "./ir_verify_fault"
 import { irDce } from "./ir_dce"
@@ -11011,16 +11011,7 @@ function stagedOperands(
 // arguments, then legacy's own tail. Any other method is a miss that names it.
 function methodRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   // An instance whose receiver a `self`-function admits calls it, not the built-in.
-  if !memberCallTakesBuiltin(ix, ibFnIx) {
-    const ss = if ibHeaderKey >= 0 { instHeaderMemberSlot(
-      ix,
-      nodeTyAt(m.memObj, ibFnIx),
-      m.memProp,
-      c.callArgs.length + 1,
-    ) } else { -1 }
-    if ss >= 0 { return directCallAt(b, c, ix, ss, m.memObj) }
-    return missRhs("method " + m.memProp)
-  }
+  if !memberCallTakesBuiltin(ix, ibFnIx) { return nonBuiltinMethodRhs(b, c, m, ix) }
   // A push onto a list; a record's function-valued field named `push` is the closure call below.
   const listPush = m.memProp == "push"
     && repNodeAt(repNodeOfTy(nodeTyAt(m.memObj, ibFnIx))) is RList
@@ -11096,28 +11087,7 @@ function methodRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   } else if exprIsStrIndexOf(ix, ibFnIx) && c.callArgs.length == 1 {
     op = if m.memProp == "includes" { "includes" } else { "indexof" }
   } else if !exprIsStrMethod(ix, ibFnIx, "slice") {
-    // A function-valued field of a record, called through its closure as legacy's `emitCallRef`.
-    if callRefPlainKey(ix, ibFnIx) != "" { return closureCallRhs(b, c, ix) }
-    // A field holding a returned record whole, which `emitCallCore` sends to `emitCallRef`, is
-    // called at its member, as `emitHolderCall` reads it.
-    if holderCallSigs(ix, ibFnIx).length > 0 && fieldCallRoutesRef(c, ix) {
-      return holderCallRhs(b, c, ix)
-    }
-    // A call through a field no function reaches is `unreachable` (`emitNullCalleeCall`), padded
-    // with a second where the call is typed `never` (`callEndsNever`).
-    if callCalleeDead(ix, c, ibFnIx) {
-      return { dnAt: ix, dnPad: callEndsNeverHere(ix), dnRead: [] }
-    }
-    // Under INST's header, a `self`-function this instance's receiver takes is a direct call of it.
-    const ms = if ibHeaderKey >= 0 { instHeaderMemberSlot(
-      ix,
-      nodeTyAt(m.memObj, ibFnIx),
-      m.memProp,
-      c.callArgs.length + 1,
-    ) } else { -1 }
-    if ms >= 0 { return directCallAt(b, c, ix, ms, m.memObj) }
-    callSplitRefuse(c, ix)
-    return missRhs("method " + m.memProp)
+    return nonBuiltinMethodRhs(b, c, m, ix)
   }
   const starts = [b.length]
   const args: Opnd[] = [strPartAt(b, m.memObj)]
@@ -11137,6 +11107,34 @@ function methodRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   }
   const r: Rhs = { soOp: op, soArgs: args, soAt: ix }
   return r
+}
+
+// A method call no built-in lowering takes: a function-valued field's closure call, a field
+// holding a returned record, a dead callee, or, under INST's header, the `self`-function this
+// instance's receiver takes. Any other is a miss that names it.
+function nonBuiltinMethodRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
+  // A function-valued field of a record, called through its closure as legacy's `emitCallRef`.
+  if callRefPlainKey(ix, ibFnIx) != "" { return closureCallRhs(b, c, ix) }
+  // A field holding a returned record whole, which `emitCallCore` sends to `emitCallRef`, is
+  // called at its member, as `emitHolderCall` reads it.
+  if holderCallSigs(ix, ibFnIx).length > 0 && fieldCallRoutesRef(c, ix) {
+    return holderCallRhs(b, c, ix)
+  }
+  // A call through a field no function reaches is `unreachable` (`emitNullCalleeCall`), padded
+  // with a second where the call is typed `never` (`callEndsNever`).
+  if callCalleeDead(ix, c, ibFnIx) {
+    return { dnAt: ix, dnPad: callEndsNeverHere(ix), dnRead: [] }
+  }
+  // Under INST's header, a `self`-function this instance's receiver takes is a direct call of it.
+  const ms = if ibHeaderKey >= 0 { instHeaderMemberSlot(
+    ix,
+    nodeTyAt(m.memObj, ibFnIx),
+    m.memProp,
+    c.callArgs.length + 1,
+  ) } else { -1 }
+  if ms >= 0 { return directCallAt(b, c, ix, ms, m.memObj) }
+  callSplitRefuse(c, ix)
+  return missRhs("method " + m.memProp)
 }
 
 // Whether call `c` is a no-argument `.pop()`.

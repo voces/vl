@@ -46,7 +46,7 @@ belongs to the built-in, not to the spelling. Each reader that keys a fact on a 
 whether the built-in took the call: the checker's write and narrowing effects through
 `callDeclFnIx` (a call the checker resolved to a `self`-function is that function's call, never
 the intrinsic `-2`), and the emitter through `memberCallTakesBuiltin(callIx, fnIx)`
-(`compiler/emit_capture_frames.vl`), which reads the banked rung and, for a per-instance call,
+(`compiler/ir_member_rung.vl`), which reads the banked rung and, for a per-instance call,
 `memberRungAt` at the instance's receiver type.
 
 ## Interface
@@ -70,7 +70,7 @@ the intrinsic `-2`), and the emitter through `memberCallTakesBuiltin(callIx, fnI
 - `compiler/check_demands.vl:memberRungAt`: the rung of a site at a receiver type.
 - `compiler/check_demands.vl:selfFnAdmitsAt`: whether a reachable `self`-function admits a receiver.
 - `compiler/check_builtin_methods.vl:memberRungOnTy`: the type-only half (field, built-in).
-- `compiler/emit_capture_frames.vl:memberCallTakesBuiltin`: the emitter's question.
+- `compiler/ir_member_rung.vl:memberCallTakesBuiltin`: the emitter's question.
 - `compiler/check_node_rules.vl:checkSelfFnReachable`: [expressions.md §E11.7](../spec/expressions.md#e11-7)'s
   refusal of a function every admitted receiver's field shadows.
 
