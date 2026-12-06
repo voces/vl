@@ -2,8 +2,8 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `place-sig`
 
-**Status:** partial: the producer is built, with its moves oriented, and armed only by the audit; no
-reader is switched.
+**Status:** partial: the producer runs at every check that has a call through a set, before the
+set decision; the check's set-call rows read it; the judges, effects and emit do not.
 
 **Invariant.** Every function-holding place, a place being per instance (per call signature for a
 hole or generic parameter, never per template), has one member set, `setOf`, decided at check once
@@ -30,8 +30,10 @@ producer, because a type-fitting set beside it for effects would be a second pro
   `pcNewPlace` and `pcKeyed`/`pcKeySet`, with its own key tags. The union-find
   (`compiler/place_class.vl:pcJoin`, `pcFind`) is FNREP's and list-elem-fact's, which need
   classes, not sets.
-- **Producer:** the only one, `compiler/check_place_sig.vl:placeSigAfterCheck`, the check's last
-  step. A walker over the checked program adds bindings, parameters, results and holder paths as
+- **Producer:** the only one, `compiler/check_place_sig.vl:psBuild`, run before the set decision
+  (`placeSigSetCallRows`), which readers see; the audit (`placeSigAfterCheck`) runs it again as the
+  check's last step, on inputs the rest of the check has since added to. It reads no set-call
+  row, its own output. A walker over the checked program adds bindings, parameters, results and holder paths as
   places; every move as an edge (the rule is Orientation, below); declarations and lambdas as
   members. A place's instance is the key
   `compiler/check_inst_keys.vl:ikKeyIn` closes its call to, read inside the walking instance or
@@ -75,7 +77,7 @@ producer, because a type-fitting set beside it for effects would be a second pro
   where its class has another member and today's answer is open, not at all; and a call the callee
   producer reads as a direct call is not audited. Each opaque call is counted by the reason its
   class is opaque, and a reason that is a spelling the walk reads no move for is counted apart.
-- **Readers:** call-result typing (the join of each member's result at the call's argument types),
+- **Readers:** the check's set-call rows (`placeSigSetCallRows`); to come: call-result typing (the join of each member's result at the call's argument types),
   the slot, set, choice and `let` judges, write effects (`compiler/check_write_effects.vl:fnWriteEffects`),
   and the sharing check's freshness question, all through `setOf`.
 - **Order independence:** walk and closure alternate until no closure queues a walk; each closure
@@ -151,13 +153,18 @@ producer, because a type-fitting set beside it for effects would be a second pro
    set-call rows come from `setOf`: `compiler/check_place_sig.vl:placeSigSetCallRows` runs before
    the set decision and notes one row per named member `setOf` gives a call through a set, over
    every instance, bound by `ikMemberBinding`. The rows still cover only the calls and arguments
-   the set decision names; that enumeration goes with its set half. The slot and `let` judges switch only after steps 2 and 3, since a judge
+   the set decision names; that enumeration goes with its set half. Until the elaboration instances
+   a set call's members from `setOf`, a member `fnTagMembers` lists that `setOf` lacks has no
+   set-call row, and its hole calls take no fact from that call while the arrow facts still count
+   the call covered (`covered` is kept per call and set): keying it per member makes such a
+   member's facts open by construction. The slot and `let` judges switch only after steps 2 and 3, since a judge
    that requires one signature per written place refuses a program whose set is wider than what
    flows into the read. This deletes the co-producers and the
    arms that replace a set:
    - the co-producers `compiler/check_callee.vl:callFnValueDecls` and its target walks, the set
      half of `compiler/check_fn_tag.vl:fnTagDecide`, and `compiler/check_elab_cap.vl:elabFnSetOf`
-     and its readers in the emitter and instance keys;
+     and its readers in the emitter and instance keys, the elaboration's instancing of a set call's
+     members, and `compiler/check_arrow_facts.vl:arrowRowFacts`'s list-element members;
    - the `holeSlot*` lifts and judges, `compiler/check_relate_core.vl:holeLetJudge`'s capture
      deferral, and `compiler/check_write_scan.vl:cwFvAddValue`'s value-shape whitelist;
    - the "must return one type" refusal (`compiler/check_relate_core.vl:holeLetDisagreeMsg`).
