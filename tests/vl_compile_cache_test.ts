@@ -1525,6 +1525,14 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
   // Read only after the compiler trapped, when nothing is stored.
   trapSiteBuild: "uncached",
   trapSite: "uncached",
+  // A trapped program's report (`trap_report`): rendered after the run, which nothing stores.
+  trapReset: "uncached",
+  trapRowsSet: "uncached",
+  trapIn: "uncached",
+  trapInCommit: "uncached",
+  trapFrameAdd: "uncached",
+  trapReportBuild: "uncached",
+  trapReport: "uncached",
   // `vl build --dts` reads the declaration off the instance, so that build turns the cache off:
   // nothing is looked up or stored (`build_cache_action`'s `reads_session`), pinned below.
   dtsBuild: "uncached",
