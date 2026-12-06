@@ -156,8 +156,9 @@ case is one `$eq` per interned rep pair over the two held operands.
   `__eq_<row>__` helpers of `eqHelpFnOf`) still answers a row `eqRepRecClaimed` declines (a
   packed-list field, a record of an open instance, a rep stored at two rows) and a union's
   variant row (`emitVariantFieldsEq`); `compiler/wasmEmit.vl:emitArmConcreteEq` restates the
-  concrete-record compare for union record arms. Each goes as its pairs are claimed (step 3's
-  record members). A record pair the claim declines compares by its declared fields there, with
+  concrete-record compare for union record arms. Step 3's record-member cut deletes the field
+  walk with `emitVariantFieldsEq` and `emitArmConcreteEq`; until then the walk takes no new
+  caller, and the bridge sends every row `$eq` claims away from it. A record pair the claim declines compares by its declared fields there, with
   no concrete-record check. `compiler/ir_build.vl:recValEqAt` reads an operand's row from its
   checked type before it is built, and declines rather than faults.
 - `eqRecRow` reads `rowRep` through an installed function (`eqRowRepFn`) until the row's stored
