@@ -1,6 +1,6 @@
 # `===` / `IdentityMap` — cross-examination, CONSISTENCY angle
 
-Reviews `docs/identity-design.md` (2026-09-01 proposal) against VL's own rulings, design docs
+Reviews `docs/internals/identity-design.md` (2026-09-01 proposal) against VL's own rulings, design docs
 and measured behaviour. Every **(RUN)** below is a program executed on a seed refreshed from
 master's `compiler/*.vl` on **2026-09-01** (`scripts/refresh-compiler.sh` rc 0), disassembled
 where the rep is the claim. This angle does not price the feature; see the closing section.
@@ -177,7 +177,7 @@ in §3.
 
 **The tree.** A VL bound is *"a type with method members"* (`typecheck.vl:22265` area), so "has a
 reference rep" cannot be written as one; operator bounds are explicitly deferred as OQ-2
-(`docs/constraints-design.md:243`). Meanwhile `eqCmpKindOfTy` returns `""` OPAQUE for `TyVar`
+(`docs/internals/constraints-design.md:243`). Meanwhile `eqCmpKindOfTy` returns `""` OPAQUE for `TyVar`
 (`typecheck.vl:15619`) — VL already lets the **instance** decide `==` and refuses nothing at the
 declaration. Measured: `function same<T>(a: T, b: T)` instantiated at a struct, `i32` and
 `string` all run (RUN).

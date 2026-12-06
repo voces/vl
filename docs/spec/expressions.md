@@ -8,7 +8,7 @@ Tests that narrow a type (`is`, `!= null`) are in [narrowing.md](narrowing.md).
 
 <a id="e1-1"></a>**E1.1** Binary operators bind as follows, loosest first. Every level is left-associative.
 
-```
+```text
 ??  ||   <   &&   <   |   <   ^   <   &   <   ==  !=   <   <  <=  >  >=   <   <<  >>  >>>   <   +  -   <   *  /  %
 ```
 
@@ -174,11 +174,19 @@ print(max(a, b)) // prints 9
 
 ## <a id="e3"></a>E3. Comparison
 
-<a id="e3-1"></a>**E3.1** `==` and `!=` compare two values of compatible types and give `boolean`. Lists and
+<a id="e3-1"></a>**E3.1** `==` and `!=` compare two values of overlapping types and give `boolean`. Lists and
 records compare by value, recursively ([types.md §T4.3](types.md#t4-3)), and so do unions of records. Maps
 compare as sets of key-value pairs, whatever their insertion order, and sets as sets of
-members, membership by the key relation ([types.md §T7.3](types.md#t7-3)). `===` is reference identity ([E3.4](#e3-4)). Values of unrelated types cannot
-be compared. Two numbers of different types compare only where [E2.2](#e2-2) lets them meet: `i32`
+members, membership by the key relation ([types.md §T7.3](types.md#t7-3)). `===` is reference identity ([E3.4](#e3-4)). `==` refuses two types that do not
+overlap, judged at their declared types: two types overlap when some value belongs to both, judged
+per member pair and recursively through list elements and record fields, as for a union's members
+below. A number pair overlaps where [E2.2](#e2-2) lets it meet, and two record types overlap only
+when they have the same field names and each field pair overlaps. A compare that only narrowing
+makes impossible is the `dead-test` warning ([diagnostics.md §D3.1](diagnostics.md#d3-1)).
+`null` compares with any type: against a type that cannot hold `null`, read at its flow-narrowed
+type, the compare is the `dead-null-test` warning ([diagnostics.md §D3.1](diagnostics.md#d3-1))
+and answers its constant, and in a generic instance it
+is silent. Admitting types that overlap only at the empty list fixes a meaning: it is one-way. Two numbers of different types compare only where [E2.2](#e2-2) lets them meet: `i32`
 with `i64`, `i32` with `f64`, and `f32` with `f64` compare by value at the wider type.
 `i32` with `f32` and `i64` with `f64` are refused, for `==` and `!=` as for `<` and the
 other orderings. Over a numeric union, `==` compares per member pair at that pair's types, and a
@@ -186,7 +194,8 @@ pair that cannot meet refuses the operator, naming it ([§E3.3](#e3-3)). Over an
 compares per member pair: two values are equal when they are one value that fits both the left's
 member and the right's member. A number pair meets as [E2.2](#e2-2) says, and a number pair that
 cannot meet refuses the operator. List and record members are judged by their element and field
-pairs, recursively: a number pair that cannot meet, at any depth, refuses the operator. Where a
+pairs, recursively. In any compare, a number pair that cannot meet, at any depth, refuses the
+operator. Where a
 pair can share no value, only values without that component remain: the empty list, and no
 record. So two lists whose elements can share no value are equal only when both are empty.
 Comparing a union's values by value rather than by member fixes a meaning: it is one-way.
@@ -200,6 +209,24 @@ print(a == b) // prints true
 
 ```vl
 print(1 == "1") // refused: cannot compare i32 with string
+```
+
+A null test of a type that cannot hold `null` warns:
+
+```vl
+function f(x: i32) {
+  print(x == null) // warns: `x == null` is always false here (x is i32)
+}
+f(3)
+```
+
+An `i32[]` and a `string[]` overlap at the empty list, so they compare:
+
+```vl
+// diverges: D18650
+const a: i32[] = []
+const b: string[] = []
+print(a == b) // prints true
 ```
 
 ```vl
@@ -241,15 +268,20 @@ Comparing maps and sets regardless of order fixes a meaning: it is one-way.
 > compares: only a pair that meets without loss compares, by value at the wider type. A union is a
 > set of values ([T3.1](types.md#t3-1)), so `==` asks whether two values are one value, not which
 > member carried them; the empty list is a value of every list type, as `is` treats it. Rust, OCaml
-> and Swift compare a variant's tag first; VL follows the set-theoretic reading Elixir takes.
+> and Swift compare a variant's tag first; VL follows the set-theoretic reading Elixir takes. A
+> compare of types that share no value is always false, so it is refused, as TypeScript's TS2367
+> is; VL judges overlap by value, so `i32[]` and `string[]` compare, equal only when both are
+> empty, where TypeScript refuses them, and the plain and union spellings agree. A null test whose
+> answer is already known is dead code, warned and never refused, as a dead `??` default is.
 
 > Status: `==` on two maps or two sets is refused today (D18495); for a set the message calls it
 > a map.
 >
 > Status: a union compare whose list members' elements pair `i32` with `f32` or `i64` with `f64`
 > passes `vl check` (D18645); `u8[]` beside `i32[]` members compare unequal (D18646); record
-> member pairs compare by member, not by value (D18647); a pair of lists-of-lists members is a
-> loud emit reject (D18649).
+> member pairs compare by member, not by value (D18647). The checker refuses compares of types that overlap only at some
+> members or values: `i32 | string` with `string | boolean`, `i32[]` with `string[]`, records
+> whose fields overlap only at the empty list, `i32 | null` with `string | null` (D18650).
 
 <a id="e3-2"></a>**E3.2** A float compare follows IEEE 754. NaN is not equal to itself, and `-0.0 == 0.0`.
 
@@ -875,8 +907,8 @@ print(j("x"))
 > would then need to know which arguments were omitted.
 
 <a id="e11-4"></a>**E11.4** `x.f(a)` calls a function `f` whose first parameter is named `self`, with `x` as
-that argument, after a built-in method and a field, which come first ([E11.6](#e11-6)). `f` is
-looked up in this order:
+that argument, in the order [E11.6](#e11-6) gives: a field comes first, and a function found by
+steps 1 and 2 comes before a built-in method. `f` is looked up in this order:
 
 1. The names in scope in the calling module.
 2. If `x`'s type is a named type, the exports of the module that declares that type.
@@ -885,12 +917,14 @@ looked up in this order:
    its `self` parameter accepts `x`. A name in scope whose `self` is declared with a first-parameter
    class disjoint from `x`'s (O1: a number, a string, a list, …) does not stop the search: after
    `import { lastIndexOf } from "std:str"`, `xs.lastIndexOf(1)` on an `i32[]` reaches
-   `std:array`'s. An un-annotated or generic `self` keeps the call, as under D1984.
+   `std:array`'s. An un-annotated `self`, or one typed by a bare type parameter, keeps the call, as under D1984.
 
 A function whose first parameter has another name is not a method. Numbers, booleans, maps and
 sets have no home module, so their std methods are found only through names in scope. A free call
 `f(x)` always needs `f` in scope. The compiler itself provides the storage operations (`push`,
-`pop`, `length`, indexing, and the map and set operations).
+`pop`, `length`, indexing, and the map and set operations). A function found by step 1 or 2
+shadows the storage operation of its name on every receiver its `self` admits; one found by step
+3 never does.
 
 It exists so that a list's or a string's operations are at hand on the value, as a named type's
 are, while a free name stays imported. The door is one-way: dropping step 3 once built would
@@ -946,12 +980,36 @@ print(c.r) // prints 18
 > Its body is checked to be loop-free, allocation-free and effect-free so a read stays as cheap as a
 > field read.
 
-<a id="e11-6"></a>**E11.6** `x.f(a)` resolves in one order: a built-in method of `x`'s type (a storage
-operation, [std.md §STD1.3](std.md#std1-3)), then a field `f` of `x`'s type, whose function value
-is called, then a `self`-function found as [E11.4](#e11-4) says. Inside a generic function, a call
-whose receiver is a type parameter is resolved per instance, in the same order, on the instance's
-receiver type; at an instance where a built-in method or a field takes the call, it must fit how
-the body used it (its arity, its argument types and, for a built-in, its result type).
+<a id="e11-6"></a>**E11.6** `x.f(a)` resolves in one order:
+
+1. a field `f` of `x`'s type, whose function value is called;
+2. a `self`-function `f` found by [E11.4](#e11-4)'s steps 1 and 2 (names in scope, then the named
+   type's home module) whose declared `self` admits `x`'s type;
+3. a built-in method of `x`'s type (a storage operation, [std.md §STD1.3](std.md#std1-3));
+4. **[planned]** a `self`-function found by [E11.4](#e11-4)'s step 3.
+
+No type has both a field and a built-in method, so rungs 1 and 3 never compete. A rung-2
+function takes the call unless its `self` is declared with a first-parameter class disjoint from
+`x`'s (O1: a number, a string, a list, a map, a set, a named record; [E11.4](#e11-4) step 3's test);
+an un-annotated `self` or one typed by a bare type parameter always takes it. The receiver alone
+decides, as an overload is chosen by its first parameter ([modules.md §M5.1](modules.md#m5-1)): a
+function that takes the call and whose `self` type or arity does not fit is refused, never passed
+over to the built-in. Inside a generic function, a call whose receiver's type mentions a type
+parameter is resolved per instance, in the same order, on the instance's receiver type; at an
+instance where a built-in method or a field takes the call, it must fit how the body used it (its
+arity, its argument types and, for a built-in, its result type). Every fact the language states
+about a built-in method (the element type of a first `pop()` under a length test,
+[narrowing.md §N3.5](narrowing.md#n3-5); what a `push` or `clear` leaves of a narrowing,
+[narrowing.md §N5.1](narrowing.md#n5-1)) holds only where rung 3 took the call. A method bound
+`<T: { f(): R }>` is satisfied by exactly what `x.f()` calls under this order, a built-in method
+included ([types.md §T9.2](types.md#t9-2)).
+
+> Status: a built-in method does not yet satisfy a method bound: `<T: { slice(i32, i32): string }>`
+> refuses a `string` (D18692).
+
+> Status: an un-annotated lambda parameter's member call is not yet resolved per instance as a
+> declared function's is: `const g = (x) => x.show()` refuses `g(q)` where `q`'s field takes the
+> call (D18693).
 
 ```vl
 function tag(self: i32): string { return "fn" }
@@ -964,23 +1022,60 @@ print(show(r)) // prints field
 
 ```vl
 function slice(self: string | boolean, a: i32, b: i32): i32 { return 0 }
+const s: string = "hello"
+const u: string | boolean = "hello"
+print(s.slice(0, 2)) // prints 0
+print(u.slice(0, 2)) // prints 0
 function f<T>(x: T): i32 { return x.slice(0, 2) + 1 }
-print(f("hello")) // refused: `.slice` on string is its built-in method, not the `slice` in scope
+print(f("hello"))    // prints 1
 ```
-
-The door is one-way: another order would change which `tag` `show(r)` calls.
-
-> Why: One order everywhere means a member call has one answer a reader can find, and a generic
-> body means at each instance what the same call means written at that instance's types.
-
-<a id="e11-7"></a>**E11.7** A `self`-function that `x.f(…)` can never reach is refused at its declaration:
-one whose declared `self` type admits only receivers that already have a built-in method or a
-field `f`. A `self` that some receiver without the member admits stays legal: a type parameter,
-a nullable type, or a union with a member that lacks it.
 
 ```vl
-function get(self: {[i32]: i32}, k: i32): i32 { return 0 } // refused: `get` is already a method of `{[i32]: i32}`, so `m.get(…)` would never call this function — rename it
+function slice<T>(self: T[], a: i32): i32 { return a + 100 }
+const xs = [1, 2, 3]
+print(xs.slice(1))         // prints 101
+print("hello".slice(1, 3)) // prints el
 ```
+
+```vl
+function push(self: i32[]): i32 { return 1 }
+const a: i32[] = []
+a.push(1) // refused: `push` expects 0 arguments after `self`, got 1
+```
+
+```vl
+function push(self: i32[], x: i32) { print("fn") }
+const s: string[] = []
+s.push("a") // refused: no method 'push' for string[] — the free function `push` takes `self: i32[]`, declared at 1:1; it shadows the built-in `push` of string[] here, so rename it to reach the built-in
+```
+
+In a module where a function shadows a built-in method, that built-in is not reachable by the
+member spelling on the receivers the function admits, its own body included: `self.push(x)` inside
+`push(self: i32[], x: i32)` calls itself. A wrapper over a built-in is declared under another name.
+The door is one-way: another order would change which `tag` `show(r)` calls, and which `slice`
+`s.slice(0, 2)` calls.
+
+> Why: One order everywhere means a member call has one answer a reader can find, and a generic
+> body means at each instance what the same call means written at that instance's types. A
+> function in reach of the calling module, by its scope or by a named type's home module, shadows
+> a built-in method as an inner binding shadows an outer one (the ambient names are the outermost
+> scope, [modules.md §M5.3](modules.md#m5-3)), so a value whose static type the function admits
+> gets the function under every narrower static type too: with the built-in first, `s.slice` and
+> `u.slice` above called different functions on the same string. One reached only through a std
+> home module never shadows one, so no function a file did not bring into reach, by an import or
+> a named type, changes a built-in. Admission is by declared class, never by assignability or the
+> body's demands, so an edit to a function's body never moves a call and deleting `<T>` never
+> changes one ([types.md §T9.5](types.md#t9-5)). Rust, Kotlin and Swift put a type's own methods
+> ahead of extensions; VL's built-in methods are ambient, not members a type declares, so a
+> function in reach shadows them, as Kotlin's local and imported extensions outrank its implicitly
+> imported ones. Fields are not shadowed: a field is part of the receiver's own type, and
+> [E11.7](#e11-7) refuses a function no call could reach past one.
+
+<a id="e11-7"></a>**E11.7** A `self`-function that `x.f(…)` can never reach is refused at its declaration:
+one whose declared `self` type admits only receivers that already have a field `f`. A `self` that
+some receiver without the field admits stays legal: a type parameter, a nullable type, or a union
+with a member that lacks it. A built-in method never makes a function unreachable, since the
+function comes first ([E11.6](#e11-6)).
 
 ```vl
 type P = { x: i32 }
@@ -994,9 +1089,15 @@ const p: P | null = null
 print(p.x()) // prints 1
 ```
 
+```vl
+function get(self: {[i32]: i32}, k: i32): i32 { return 0 }
+const m: {[i32]: i32} = Map()
+print(m.get(5)) // prints 0
+```
+
 > Why: Such a function is not merely unused; the spelling its `self` parameter exists for can
-> never call it, and the intent it shows, to override or extend the member, is what the language
-> will not do. A warning would leave the silent half for anyone who does not read warnings.
+> never call it, and the intent it shows, to override a field, is what the language will not do.
+> A warning would leave the silent half for anyone who does not read warnings.
 
 ## <a id="e12"></a>E12. Indexing
 

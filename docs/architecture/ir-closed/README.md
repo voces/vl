@@ -123,7 +123,8 @@ over the rep kind in the same form, so a new rep breaks the self-compile the sam
 ## Prevents by construction
 
 A combination of op and rep that nobody enumerated compiling silently to the answer of a
-different case, or surfacing as a capability refusal after `vl check` accepted the program.
+different case, or surfacing as a capability refusal after `vl check` accepted the program, or a
+value's type read back from its rep, which names whichever type laid out alike first.
 
 ## Status and gaps
 
@@ -131,6 +132,12 @@ Partial: every unit goes through the IR, but the builder is not yet a closed lan
 lowering is exhaustive over ops only.
 - Legacy: the builder imports rep classifiers and planners from `wasmEmit.vl` and `emit_*.vl`;
   removed by the TOTAL ratchets.
+- Legacy: the builder types a value by `compiler/emit_rep.vl:repTyOf`, the type that first minted
+  its hash-consed rep node, which is any type of that layout, or none where an untyped mint came
+  first (`compiler/emit_rep.vl:repAtomNode`, a literal-set field or nullable literal set's atom in
+  `compiler/emit_rep.vl:rtOfUnion`); removed by typing every value from its operand, its node's
+  instance type or its destination's declared type, after which `repTyOf` answers only for a node
+  one type owns.
 - Legacy: a field store whose place answers `PLACE_REP_UNDECIDED` (its value can hold a function
   the FNREP decision does not serve yet) takes its value arm from
   `compiler/wasmEmit.vl:fieldStoreValueArmOf`; removed by FNREP R4.

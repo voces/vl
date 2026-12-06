@@ -2,7 +2,9 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `is-width`
 
-**Status:** planned
+**Status:** building. Step 1 is partly built: the producer, `is` over a union naming its wider
+arms (the tested members), narrowing, `match` coverage, `as` and the hint read the set. Step 2 is
+the run-time half, listed under "Step 2" below.
 
 **Invariant.** `x is A` over records answers from one set per pattern `A`, keyed by runtime tag:
 every module variant assignable to `A` (width included), plus each whose fields only meet `A`'s
@@ -16,41 +18,44 @@ An `is`, an `as`, a narrowing and a `match` that disagree about which arms are `
 
 ## Interface
 
-- **Producer:** `isArmSet(A)`, a tag set cached per pattern:
-  `compiler/check_relate_core.vl:tyTestMemberFit`'s record rung rebuilt on assignability. The
-  static per-operand answer is a reader of it, the set read at each of the operand's statically
-  known arms. A lone record operand is a one-arm union. The stored
-  arm it is read against comes from `compiler/check_union_arm.vl:recArmOf`, the delivered-at arm
-  choice, which is unchanged.
+- **Producer:** `isArmSet(A)`, read as its membership `compiler/check_relate_core.vl:isArmSetFit(A, m)`
+  (covered, by a field test, or out). It is `tyTestMemberFit`'s record rung, and the readers that
+  can go through `tyTestMemberFit` do, so its pair memo caches it per (arm, pattern), never per
+  operand. The static per-operand answer is a reader of it, the set read at each of the operand's
+  statically known arms. A lone record operand is a one-arm union. The stored arm it is read
+  against comes from `compiler/check_union_arm.vl:recArmOf`, the delivered-at arm choice, which is
+  unchanged.
 - **Readers:**
   - the `is` answer and its constant fold (`compiler/check_narrow_flow.vl:isTestMemberAnswer`,
     which the emitter also reads);
-  - narrowing and the then-branch meet (`compiler/check_fit_rules.vl:tyTestMeet`,
-    `compiler/check_type_shape.vl:recNeverFits`, `compiler/check_fit_rules.vl:recIsFitsAcrossTags`);
+  - the tested members, banked on the `is` node and read by both arms' narrowing
+    (`compiler/check_fit_rules.vl:tyTestMeet`, `compiler/check_narrow_flow.vl:collectElseNarrows`,
+    `compiler/check_fit_rules.vl:recIsFitsAcrossTags`);
   - `as` (`compiler/check_operators.vl:castRecordFitAt`);
   - the field test for an arm in the set by its literal fields
-    (`compiler/check_annot_resolve.vl:recFieldFitBuild`);
+    (`compiler/check_annot_resolve.vl:recFieldFitBuild`, `compiler/check_annot_resolve.vl:recPartFitArm`,
+    `compiler/check_fit_rules.vl:recFitNarrowedFields`);
   - the never-true refusal and the vacuity notes (`compiler/check_relate_core.vl:tyTestApart`);
   - `match` coverage (`compiler/check_match.vl:matchPatCover`);
   - the contained-arm hint (`compiler/check_fit_rules.vl:recArmContains`);
+  - a field's values meeting a record field (`compiler/check_relate_core.vl:tyFitKind`);
   - the emitter's rung and arm tests (`compiler/emit_plan_union.vl:isArmOf`,
     `compiler/wasmEmit.vl:variantRowArmOf`, `compiler/emit_variant_sig.vl:crossTagFitRows`,
-    `compiler/wasmEmit.vl:recNeverFitsArm`).
+    `compiler/emit_variant_sig.vl:recvCanHold`, `compiler/wasmEmit.vl:recNeverFitsArm`).
 
 ## How it would be built
 
-Today two functions hold the exact-field rule, and every reader above reaches it through them:
-`compiler/check_relate_core.vl:recContainedIn` requires the same field names, and
-`compiler/check_relate_core.vl:recArmFitKind` gates on the field signature both ways. Changing the
-`is` answer alone therefore moves no program. The change rebuilds `tyTestMemberFit`'s record rung
-on assignability as `isArmSet`, deletes those two gates, and makes `tyTestMemberFit` and
-`isTestMemberAnswer` both views of the set, so neither keeps a record branch of its own and no
-third producer appears. Each reader then asks the set. The delivered-at arm choice still decides
-which arm a value is stored as when it fits more than one, and `is` reads that stored arm's
-membership in the set.
+`tyTestMemberFit`'s record rung is `isArmSet`, and `tyTestMemberFit` and `isTestMemberAnswer` are
+both views of it, so neither keeps a record branch of its own and no third producer appears.
+Each reader asks the set. The delivered-at arm choice still decides which arm a value is stored as
+when it fits more than one, and `is` reads that stored arm's membership in the set.
 
 The contained-arm hint changes meaning. Where every arm of the operand is in the set, `is A` is
 always true and the hint says so. Where only some are, it names the arms the test admits.
+
+A test whose members are each in or out of the set (`compiler/check_fit_rules.vl:tyTestMeet`)
+tests the members in it, in the then arm and the else arm alike, so the else of `is A` over
+`A | B` holds neither arm.
 
 **A downward test** (static record `A`, tested against a wider `B`) is statically never on a lone
 record operand. `is` reads the box's tag, never the heap row; where the stored arm is statically
@@ -58,6 +63,21 @@ known, that tag is a constant and the answer folds, so a template and each of it
 answer alike. A record stored at `A` may be a wider record's reference as a prefix subtype, but no
 reader may ask the heap row which. Over a union, the test is the tag's membership in `B`'s set,
 one tag comparison per tag in the set the box can hold.
+
+**Step 2.** Until the emitter's tag test reads the set, step 1 keeps these where they are, each
+bounded to one field-name set so the checker never claims an arm the run-time test does not admit:
+- the run-time test admits a wider covered arm only through the tested members `tyTestMeet` banks,
+  and `isTestMemberAnswer` answers "no" across field-name sets, as the tag does: a downward test
+  is not yet never, since a flow join may name a narrower arm than the box holds;
+- the field test (`recFitNarrowedFields`, `recPartFitArm`, `recIsFitsAcrossTags`, `tysShareValue`)
+  is built over one field-name set, so a wider record in by a field test answers by its tag, and
+  `as` refuses it there;
+- an instance's re-check (`elabCapLive`) keeps a covered arm of another field-name set out of the
+  tested members (`compiler/check_fit_rules.vl:tyTestMeet`), because the instance's emitted test
+  admits only the pattern's tag; so a hole or generic instance, and a lone record, answer a wider
+  record by its tag;
+- a union holding a covered arm beside a partly-fitting one has no tested-members answer
+  (`tyTestMeet` and `recPartFitArm` both decline the mix).
 
 **Spec rules it changes:** T3.4 (`is` on records; its open question on wider records is
 answered), N2.2 (narrowing by a record pattern), S7.4 (a type pattern narrows to every arm in its

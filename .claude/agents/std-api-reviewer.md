@@ -39,7 +39,7 @@ is a good deviation. Say so.
 
 1. Read the rubric, then the diff or module under review.
 2. Read the neighbouring std modules for the conventions.
-3. Check the rulings a std change can contradict — `docs/error-handling-design.md` for the
+3. Check the rulings a std change can contradict — `docs/internals/error-handling-design.md` for the
    error model, `docs/internals/std-design.md` D1/D2 for the intrinsic floor and the
    admission principle, `docs/internals/modules-design.md` for what the import surface can
    express.

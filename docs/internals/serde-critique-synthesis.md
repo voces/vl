@@ -1,6 +1,6 @@
 # Serde plan — the three-lens critique, synthesised into one verdict
 
-> **What this is.** The owner asked (2026-09-01) for the serde plan (`docs/serde-design.md`) to
+> **What this is.** The owner asked (2026-09-01) for the serde plan (`docs/internals/serde-design.md`) to
 > be attacked from several angles. Three independent critics ran, each in its own worktree
 > against a self-refreshed seed with `VL_STD` pinned, and each landed its own document:
 >
@@ -99,7 +99,7 @@ constraint that `serialize<T>` needs, which already ships and blames the call si
 > this section and answered: *"Recommendations all sound reasonable to me."* Each decision
 > below carries its ruling at the end of its paragraph; the arguments are left exactly as
 > they were written, because what was adopted is what they said. Applied to
-> `docs/serde-design.md` (header, §Recommendation, §Cycles, OQ-6/OQ-7 amended, OQ-8/9/10/11
+> `docs/internals/serde-design.md` (header, §Recommendation, §Cycles, OQ-6/OQ-7 amended, OQ-8/9/10/11
 > added) and the `ROADMAP.md` ledger the same day.
 
 Each is a ruling, not engineering. Recommendation first; the alternative is stated so the

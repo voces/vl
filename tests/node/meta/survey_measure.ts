@@ -8,7 +8,7 @@
 // `letListBuildSlot`, which #2567 merged into `letListBuild` (16% -> 1.58% inclusive).
 //
 // `scripts/survey-regrade.vl` re-runs each row's `Measure:` block. This is the CHEAP half
-// of that discipline, the same split `tests/vl_inventory_rows_test.ts` makes: it asserts
+// of that discipline, the same split `tests/vl-scripts/inventory_rows.test.vl` makes: it asserts
 // the STRUCTURE a re-runnable row must have and never runs a command or reads a profile,
 // so it costs milliseconds, needs no compiler, and rides `npm run test:meta`
 // (and the docs-only check list) where every PR sees it. The behavioural half is the `survey measurements` gate row.

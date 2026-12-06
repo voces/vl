@@ -124,10 +124,8 @@ in a type — `x: 1.5`, `1 | 2.0`, `type R = 0.5 | 1.5`, `Box<2.5>`, `(1.5 | 2)[
 is refused, the same choice Python's PEP 586 makes. Write `f64` (or `f32`) there, or an integer
 literal if an integer was meant; `2.0` suggests `2` by name:
 
-```
-function f(x: 1 | 2.0) { … }
-// error: a float literal cannot be a type: … Write `f64` (or `f32`), or the integer literal
-// `2` if an integer was meant, in place of the float literal `2.0`
+```vl
+function f(x: 1 | 2.0): void {} // refused: a float literal cannot be a type: … the integer literal `2`
 ```
 
 Float VALUES are unaffected: `const X = 2.5` is an `f64`. An integer literal type stays distinct
@@ -144,11 +142,10 @@ operator, and it keeps the literal type where it is compared. So a compare with 
 can never equal is refused rather than compiled as a constant, as TypeScript does — the typo
 `MODE == "relaese"` is the bug this catches:
 
-```
+```vl
 const MODE = "debug"
-if MODE == "release" { … }
-// error: MODE is always "debug" here, so this comparison is always false. If MODE can take
-// other values, declare them: const MODE: "debug" | "release" = "debug"
+if MODE == "release" { print("release") }
+// refused: MODE is always "debug" here, so this comparison is always false
 ```
 
 The rule covers both operand orders, `!=` (always true), two such constants (`A == B`), a
@@ -279,13 +276,12 @@ the live unsound corner, is now graded both ways: a `Cat[]` read through an
 subtyping does at any depth, [spec T4.6](../spec/types.md#t4-6)), and
 a write that would store an `Animal` into that `Cat[]` is refused loudly:
 
-```
-function add(xs: Animal[]) { xs.push({ legs: 3 }) }
+```vl
+type Animal = { legs: i32 }
+type Cat = { legs: i32, purr: boolean }
+function add(xs: Animal[]): void { xs.push({ legs: 3 }) }
 const cs: Cat[] = [{ legs: 4, purr: true }]
-add(cs)
-// error: an object value of shape Cat flowing into Animal (reached through Cat[] into
-// Animal[]) drops the field `purr`: type-valid (structural width subtyping) but not yet
-// supported by codegen — …
+add(cs) // refused: drops the field `purr`
 ```
 
 That refusal keeps clause 1 and is a clause-2 gap, the container half of width
