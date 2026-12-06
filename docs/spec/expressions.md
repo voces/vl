@@ -918,18 +918,19 @@ print(c.r) // prints 18
 3. a built-in method of `x`'s type (a storage operation, [std.md §STD1.3](std.md#std1-3));
 4. **[planned]** a `self`-function found by [E11.4](#e11-4)'s step 3.
 
-No type has both a field and a built-in method, so rungs 1 and 3 never compete. `self` admits
-`x`'s type when `x`'s type is assignable to the declared `self` type, after binding the function's
-own type parameters from `x`'s type; an un-annotated `self` admits what its body's uses allow.
-A `self`-function that does not admit the receiver does not stop the search: rung 3 answers. A
-rung-2 function that admits the receiver takes the call even when its arity or argument types do
-not fit, and the call is then refused against it. Inside a generic function, a call whose receiver
-is a type parameter is resolved per instance, in the same order, on the instance's receiver type;
-at an instance where a built-in method or a field takes the call, it must fit how the body used it
-(its arity, its argument types and, for a built-in, its result type). Every fact the language states
-about a built-in method (the element type of a first `pop()` under a length test, [narrowing.md
-§N3.5](narrowing.md#n3-5); the effect of `push` or `clear` on narrowing) holds only where rung 3
-took the call.
+No type has both a field and a built-in method, so rungs 1 and 3 never compete. A rung-2
+function takes the call unless its `self` is declared with a first-parameter class disjoint from
+`x`'s (O1: a number, a string, a list, a map, a set, a named record; [E11.4](#e11-4) step 3's test);
+an un-annotated `self` or one typed by a bare type parameter always takes it. The receiver alone
+decides, as an overload is chosen by its first parameter ([modules.md §M5.1](modules.md#m5-1)): a
+function that takes the call and whose `self` type or arity does not fit is refused, never passed
+over to the built-in. Inside a generic function, a call whose receiver's type mentions a type
+parameter is resolved per instance, in the same order, on the instance's receiver type; at an
+instance where a built-in method or a field takes the call, it must fit how the body used it (its
+arity, its argument types and, for a built-in, its result type). Every fact the language states
+about a built-in method (the element type of a first `pop()` under a length test,
+[narrowing.md §N3.5](narrowing.md#n3-5); what a `push` or `clear` leaves of a narrowing,
+[narrowing.md §N3](narrowing.md#n3)) holds only where rung 3 took the call.
 
 ```vl
 function tag(self: i32): string { return "fn" }
@@ -957,6 +958,12 @@ print(xs.slice(1))         // prints 101
 print("hello".slice(1, 3)) // prints el
 ```
 
+```vl
+function push(self: i32[]): i32 { return 1 }
+const a: i32[] = []
+a.push(1) // refused: `push` expects 0 arguments after `self`, got 1
+```
+
 In a module where a function shadows a built-in method, that built-in is not reachable by the
 member spelling on the receivers the function admits, its own body included: `self.push(x)` inside
 `push(self: i32[], x: i32)` calls itself. A wrapper over a built-in is declared under another name.
@@ -965,16 +972,19 @@ The door is one-way: another order would change which `tag` `show(r)` calls, and
 
 > Why: One order everywhere means a member call has one answer a reader can find, and a generic
 > body means at each instance what the same call means written at that instance's types. A
-> `self`-function in scope shadows a built-in method as any inner binding shadows an outer one
-> (the ambient names are the outermost scope, [modules.md §M5.3](modules.md#m5-3)), so the same
-> value gets the same method whatever its static type: with the built-in first, `s.slice` and
-> `u.slice` above called different functions on the same string. The owner ruled this on
-> 2026-12-06 ("shadowing builtin self functions is fine and is the generalized consideration"),
-> reversing for built-in methods the 2026-09-25 ruling (D2475) that a built-in's meaning must not
-> depend on imports; a function reached only through a std home module (step 4) still never
-> shadows one, so no import a file did not write changes a built-in. Fields are not shadowed: a
-> field is part of the receiver's own type, and [E11.7](#e11-7) refuses a function no call could
-> reach past one.
+> function in reach of the calling module, by its scope or by a named type's home module, shadows
+> a built-in method as an inner binding shadows an outer one (the ambient names are the outermost
+> scope, [modules.md §M5.3](modules.md#m5-3)), so a value whose static type the function admits
+> gets the function under every narrower static type too: with the built-in first, `s.slice` and
+> `u.slice` above called different functions on the same string. One reached only through a std
+> home module never shadows one, so no function a file did not bring into reach, by an import or
+> a named type, changes a built-in. Admission is by declared class, never by assignability or the
+> body's demands, so an edit to a function's body never moves a call and deleting `<T>` never
+> changes one ([types.md §T9.5](types.md#t9-5)). Rust, Kotlin and Swift put a type's own methods
+> ahead of extensions; VL's built-in methods are ambient, not members a type declares, so a
+> function in reach shadows them, as Kotlin's local and imported extensions outrank its implicitly
+> imported ones. Fields are not shadowed: a field is part of the receiver's own type, and
+> [E11.7](#e11-7) refuses a function no call could reach past one.
 
 <a id="e11-7"></a>**E11.7** A `self`-function that `x.f(…)` can never reach is refused at its declaration:
 one whose declared `self` type admits only receivers that already have a field `f`. A `self` that

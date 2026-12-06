@@ -110,6 +110,7 @@ import {
   ovDemangle,
   ovFnHead,
   ovHeadCovers,
+  ovHeadsOverlap,
   ovInstChainAt,
   ovInstPick,
   ovInstPickDecl,
@@ -462,6 +463,7 @@ import {
   diagDataField,
   namedOrderFixData,
   ovKeyedSplit,
+  ovParamHead,
   ovRecvHeads,
   ovRefuseMsg,
   paramIndexOfName,
@@ -4391,54 +4393,54 @@ export function memberRungAt(site: i32, recvTy: i32, name: string): i32 {
 
 // Whether a `self`-function named `prop` that member call `site` reaches (an overload set's
 // candidate, the name in scope, or the receiver type's home module) declares a `self` that
-// admits `recvTy`. Asks no hole to pin: an un-annotated `self` admits what its demands allow.
+// admits `recvTy` (spec E11.6). One rule for every candidate (`selfCandAdmits`); asks no hole to pin.
 export function selfFnAdmitsAt(site: i32, prop: string, recvTy: i32): boolean {
   if recvTy < 0 || recvTy >= T.tys.length || tyHasHole(recvTy) { return false }
   const root = ufcsSiteRoot(site)
   const ovRow = ovSiteSetOf(root)
   if ovRow >= 0 {
     for c in ovSetCands[ovRow] {
-      if selfParamAdmits(c, moduleNameTyOf(c), recvTy) { return true }
+      if selfCandAdmits(fnDeclIx[c] ?? -1, recvTy) { return true }
     }
   }
   let d = memberDeclOf(site)
   if d < 0 { d = memberDeclOf(root) }
-  const f = methodFnOfDecl(d)
-  if f >= 0 {
-    const declared = selfDeclTy[f] ?? -1
-    if declared >= 0 {
-      const at = selfTyAt(declared, recvTy)
-      if !tyHasHole(at) && !tyHasTyVar(at) && assignable(recvTy, at) { return true }
-    } else if selfParamAdmits(binderNameAt(d), declTyOf(d), recvTy) {
-      return true
+  if d >= 0 && selfCandAdmits(d, recvTy) { return true }
+  const hm = homeModuleOf(recvTy)
+  if hm < 0 { return false }
+  const tb = typeBoundNameIn(hm, prop, recvTy)
+  return tb != "" && selfCandAdmits(fnDeclIx[tb] ?? -1, recvTy)
+}
+
+// Whether the `self`-function declared at `decl` admits a receiver of `recvTy`: its `self`
+// is un-annotated, or declares a first-parameter class (O1) the receiver's class overlaps. The
+// class, never assignability or the body's demands, so editing a body never moves a call (D1984).
+function selfCandAdmits(decl: i32, recvTy: i32): boolean {
+  const f = methodFnOfDecl(decl)
+  if f < 0 { return false }
+  const ps = fnParamsOfDecl(f)
+  if ps.length == 0 { return false }
+  const p0n = nodeAt(ps[0])
+  if p0n is Param {
+    if p0n.parName != "self" { return false }
+    if p0n.parType < 0 { return true }
+  } else {
+    return false
+  }
+  let p0 = -1
+  const fnTy = declTyOf(decl)
+  if fnTy >= 0 && fnTy < T.tys.length {
+    const ft = tyAt(fnTy)
+    if ft is TyFunc {
+      if ft.fnParamTypes.length > 0 { p0 = ft.fnParamTypes[0] }
     }
   }
-  return typeBoundSelfFnOf(recvTy, prop) != ""
-}
-
-// A declared `self` type with the type parameters a receiver of `recvTy` binds substituted.
-function selfTyAt(declared: i32, recvTy: i32): i32 {
-  if !tyHasTyVar(declared) { return declared }
-  const bN: string[] = []
-  const bT: i32[] = []
-  bindGenWalk(declared, recvTy, bN, bT)
-  return substTyDeep(declared, bN, bT)
-}
-
-// Whether `name`'s function type `fnTy` takes a `self` that admits `recvTy`.
-function selfParamAdmits(name: string, fnTy: i32, recvTy: i32): boolean {
-  if fnTy < 0 || fnTy >= T.tys.length { return false }
-  const ft = tyAt(fnTy)
-  if ft is TyFunc {
-    if ft.fnParamTypes.length < 1 || !declFirstParamIsSelf(name) { return false }
-    const p0 = ft.fnParamTypes[0]
-    if p0 < 0 { return false }
-    const p0t = tyAt(p0)
-    if p0t is TyVar {
-      if tyIsHole(p0) { return holeDemandOk(p0t.tvName, -1, recvTy) }
-    }
-    if tyHasHole(p0) { return false }
-    return assignable(recvTy, p0)
+  // After the checker's scopes close the declared type is the one banked at the declaration.
+  if p0 < 0 { p0 = selfDeclTy[f] ?? -1 }
+  const head = ovParamHead(p0)
+  if head == "any" { return true }
+  for h in ovRecvHeads(recvTy) {
+    if ovHeadsOverlap(head, h) { return true }
   }
   return false
 }

@@ -514,8 +514,8 @@ print(trim(" a ")) // prints a
 
 A declaration named like an ambient function shadows it in its scope, for the call and its
 type, as any inner binding does. After the scope ends the ambient name is visible again. A `self`-function shadows a
-built-in method of its name the same way, on every receiver its `self` admits
-([expressions.md §E11.6](expressions.md#e11-6)).
+built-in method of its name in its scope too, though only on the receivers its `self` admits
+([expressions.md §E11.6](expressions.md#e11-6)), where a lexical shadow is total.
 
 ```vl
 function f(): i32 {

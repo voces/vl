@@ -20,11 +20,13 @@ the type alone), so the only decision it adds is between a `self`-function and a
 **Admission.** `selfFnAdmitsAt` asks the candidates [expressions.md §E11.4](../spec/expressions.md#e11-4)
 steps 1 and 2 name, in order: an overload set's candidates at the site, the declaration the binder
 recorded for the spelling (`memberDeclOf`), and the receiver type's home module
-(`typeBoundSelfFnOf`). A candidate admits the receiver when the receiver is assignable to its
-declared `self` type after binding the function's own type parameters from the receiver; the
-declared type is banked by declaration (`selfDeclTy`) when the function is checked. An
-un-annotated `self` admits what its demands allow (`holeDemandOk`), asked only while the checker's
-scopes are live. Step 3 (a std home module, planned) is never asked: it ranks after the built-in.
+(`typeBoundNameIn`). Each candidate is asked one question, `selfCandAdmits`: an un-annotated
+`self` admits every receiver, and a declared one admits a receiver whose first-parameter class
+(`ovRecvHeads`) its own class (`ovParamHead`, a bare type parameter's being every class) overlaps.
+The class is the receiver-overloading machinery's, never assignability or the body's demands, so
+an edit to a body never moves a call. The declared type is read from `declTyOf`, or, once the
+checker's scopes have closed, from `selfDeclTy`, banked when the declaration is checked. Step 3
+(a std home module, planned) is never asked: it ranks after the built-in.
 
 **The checker's answer is the bank.** `memberRungAt` records each (site root, receiver type) answer
 in `rungAtBank` the first time it is asked, and answers every later ask from it. The checker asks
@@ -32,7 +34,7 @@ first: at a concrete receiver in `checkMemberCallNode`, and at each pin of a gen
 `ufcsRule`. The emitter's per-instance rewrite and IR build ask after the checker's scopes have
 closed, so they take the checker's rung instead of recomputing one they could no longer compute.
 At a concrete site the checker also banks `MC_RUNG_BUILTIN` or `MC_RUNG_SELF_FN` on the call
-(`memberCallRungAdd`, D2476); the rewrite marks a type-parameter receiver's call
+(`memberCallRungAdd`); the rewrite marks a type-parameter receiver's call
 `MC_RUNG_PER_INSTANCE`.
 
 **Built-in facts are the built-in's.** A fact the language states about a built-in method (N3.5's
@@ -52,7 +54,9 @@ the intrinsic `-2`), and the emitter through `memberCallTakesBuiltin(callIx, fnI
 - **Readers** (consume it): `compiler/check_demands.vl:ufcsRule` (each pin's fit check),
   `compiler/check_place_sig.vl:psCall`, `compiler/check_callee.vl:callDeclFnIx`,
   `compiler/emit_mono.vl:monoPinMemberCall` (the per-instance rewrite),
-  `compiler/ir_build.vl:methodRhs`, and the spelling-keyed classifiers `exprIsStrMethod`,
+  `compiler/ir_build.vl:methodRhs` and `compiler/ir_build.vl:stmtNode` (the statement-position
+  `pop`, `clear` and map-store arms), `compiler/emit_mono.vl:monoPinMemberCall`'s union-of-maps
+  `get` read, and the spelling-keyed classifiers `exprIsStrMethod`,
   `callIsArrSlice`, `exprIsStrIndexOf` and `popRecvOf` through `memberCallTakesBuiltin`.
 
 ## Entry points
@@ -74,7 +78,6 @@ the intrinsic `-2`), and the emitter through `memberCallTakesBuiltin(callIx, fnI
   callee whatever its static type, per instance, and through an import.
 - `tests/cases/generics/error-member-call-pin-misfit.vl`: a pin the function does not admit takes
   the built-in, which must fit the body's use.
-- The inventory witnesses D18690 and D18691.
 
 ## Prevents by construction
 
@@ -84,15 +87,26 @@ invalid wasm); a narrowing kept across a shadowing function that writes the narr
 
 ## Status and gaps
 
-Partial: the order is decided once and banked; the readers above follow it.
+Partial: the order is decided once and banked, and the readers above follow it.
 
-- The emitter still has spelling-keyed classifiers beyond the four routed here (`memProp ==` arms
-  in `emit_elab.vl`, `emit_mono.vl`, `emit_fn_scans.vl` and others). Each is exact at a concrete
-  site, where the rewrite has already turned a `self`-function call into a direct call before they
-  run; at a per-instance call one could still read a shadowed spelling as the built-in.
+- The emitter's other spelling-keyed arms (`memProp ==` in `emit_elab.vl`, `emit_mono.vl`,
+  `emit_fn_scans.vl` and others) do not ask the rung. At a concrete site the rewrite has already
+  made a `self`-function call a direct call before they run; at a per-instance call each must be
+  routed through `memberCallTakesBuiltin` or, by construction, IR build must read the
+  per-instance rewrite's direct call so no spelling reader sees a `Member` callee whose rung is
+  not the built-in.
+- `memberCallTakesBuiltin` answers "built-in" when it cannot read the instance's receiver type
+  (`popRecvOf` passes no frame), deciding for itself instead of reading the bank.
+- A receiver whose type holds a type variable at template level (`U[]` in `f<U>(x: U[])`) is
+  resolved against the built-in in the template and refused where a generic `self` would take it.
+- An un-annotated `self` takes every receiver, so its body's demands are checked against a
+  receiver it was never meant for: `xs.pop()` with `function pop(self) { return self.x }` in scope
+  is refused.
+- A bound on the `self`-function's type parameters is not part of admission; a receiver the bound
+  excludes still reaches the function.
 - The write-effect shape of a spelling (`builtinMethodShape`) is added for a member call even when
-  a `self`-function took it. That over-approximates the call's writes, which is sound but may end
-  a narrowing the function does not touch.
+  a `self`-function took it: an over-approximation, sound, that may end a narrowing the function
+  does not touch.
 
 ## Detail
 
