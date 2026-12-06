@@ -66,7 +66,7 @@ Each family is named by the fact that would make the workaround unnecessary.
 | # | fact | hand sites | status | row |
 | --- | --- | ---: | --- | --- |
 | 1 | first `pop()` under a `.length` test (N3.5) | 200 | ruled, built: the default is dead and warned | none |
-| 2 | a null test or write before the read (N2.1, N3.2, N4.1) | 27 | ruled, built; the dead default is not reported | D18673 |
+| 2 | a null test or write before the read (N2.1, N3.2, N4.1) | 27 | ruled, built; the dead default is not reported | D18677 |
 | 3 | a guard whose helper never returns (S8.2) | ≈120 | ruled: the helper must be declared `never` | none (re-spell) |
 | 4 | `m.has(k)` before `m[k]` | 77 | decided as a spelling (lint `map-has-guard-reread`) | D18675 |
 | 5 | `m[k] = v` or `m[k] != null` before `m[k]` | ≤132 | ruled, planned (N1.1, D18526) | D18526 |
@@ -88,7 +88,7 @@ All 200 are compiler sites written before N3.5 and already warned by `dead-coale
 
 Not demand: deleting the `?? -1` is the fix.
 
-### 2. Dead default after a test or write (D18673)
+### 2. Dead default after a test or write (D18677)
 
 The read is already narrowed, so the default can never be used, but `checkCoalesceBinNode`
 exempts every narrowed place from `dead-coalesce-default`, so nothing reports it:
@@ -98,7 +98,7 @@ exempts every narrowed place from `dead-coalesce-default`, so nothing reports it
     scripts/day-one/minimise.vl:136 if n == null { return usageError(…) }
                                     index = n ?? 0
 
-Not demand: narrowing already holds. D18673 asks for the warning, which would make the checker
+Not demand: narrowing already holds. D18677 asks for the warning, which would make the checker
 the instrument for this family and for every later relic.
 
 ### 3. Path-ending helpers not declared `never`
@@ -209,7 +209,7 @@ about 220 (families 4, 5, 7) are owed by a rule already filed or a spelling alre
 
 ## Rows filed
 
-* D18673: a dead `??` default over a narrowed place is not reported (code row, ruled).
+* D18677: a dead `??` default over a narrowed place is not reported (code row, ruled).
 * D18674: the first `pop()` after a `push` is `T | null` (spec gap, N3.5).
 * D18675: `map-has-guard-reread` misses the negated early-exit guard (code row, ruled).
 
