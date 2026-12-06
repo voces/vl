@@ -1,142 +1,165 @@
-# Vital VSCode extension (LSP)
+# Vital VS Code extension (LSP)
 
-The `vital-vscode` extension. It bundles a VSCode language client
-([`src/extension.ts`](./src/extension.ts)) and a Language Server
-([`src/server.ts`](./src/server.ts)) and provides diagnostics, type-aware hover
-and completion, go-to-definition, find references, inlay hints, formatting,
-quick-fixes, semantic highlighting, and a **Run Current File** command for `.vl`
-files, plus **per-test click-to-run** (VS Code's Testing API — gutter run icons
-and a Test Explorer tree) for `*.test.vl` files.
+The `vital-vscode` extension: a VS Code language client
+([`src/extension.ts`](./src/extension.ts)) and a language server
+([`src/server.ts`](./src/server.ts)) for `.vl` files.
 
-Every feature runs on the self-hosted compiler's wasm seed; there is no TypeScript
-checker. With no seed found, the server's handlers return empty results. The seed
-is resolved from `vital.compilerWasm`, then `$VL_COMPILER_WASM`, the workspace's
-`build/vl-compiler.wasm`, `vl seed` from an installed CLI, then the copy bundled
-with the extension.
+It provides:
+
+- diagnostics and lints, with quick fixes and organize imports;
+- hover, completion, signature help and inlay hints;
+- go to definition, find references, document highlights and rename;
+- an outline, folding, semantic highlighting and formatting;
+- code lenses that count an export's references;
+- a **Run Current File** command (Ctrl+F5, the editor title bar, or the context
+  menu);
+- per-test run buttons and a Test Explorer tree for `*.test.vl` files.
+
+Every language feature runs on the self-hosted compiler seed
+(`vl-compiler.wasm`). There is no TypeScript checker. The feature logic lives in
+[`src/features.ts`](./src/features.ts), which the
+[playground](../playground/README.md) calls too.
+
+## Finding the compiler seed
+
+The server uses the first seed it finds:
+
+1. the `vital.compilerWasm` setting;
+2. `$VL_COMPILER_WASM`;
+3. `<workspace>/build/vl-compiler.wasm`;
+4. the copy bundled with the extension (`dist/vl-compiler.wasm`);
+5. `vl seed` from an installed `vl` CLI.
+
+The order and its reasons are in [`src/wasmCheckerNode.ts`](./src/wasmCheckerNode.ts).
+With no seed, the seed-backed features return empty results and folding falls
+back to lexical ranges. A status-bar item shows which seed loaded, or that none
+did.
 
 ## How it's wired
 
-- `main` in [`package.json`](./package.json) → `dist/extension.js` (the client).
-- The client spawns the server bundle at `dist/server.mjs` over IPC.
-- Both bundles are produced by esbuild (the `build` task in
-  [`deno.json`](./deno.json)). `dist/` is git-ignored, so you must build before
-  the extension will load.
-- The npm deps the bundles need (`vscode-languageclient`,
-  `vscode-languageserver`, `vscode-languageserver-textdocument`) are
-  **devDependencies of the *root* [`package.json`](../package.json)**, not of
-  this folder. esbuild resolves them from the root `node_modules/`, so the root
-  install must run before the build.
-- `.vl` program execution (the **Run Current File** command) shells out to the
-  native `vl` binary (`vl run`), resolved from the `vital.compilerPath` setting
-  (relative paths are against the project root) or `vl` on the PATH; that path is
-  optional and only used by the run command, not by diagnostics.
-- The **Testing API** integration (`tests.createTestController`) uses the same
-  binary and cwd resolution, spawning `vl test <file> [-t <describe > it path>]`
-  per clicked item. Test discovery is a host-side source scan
-  ([`src/testDiscovery.ts`](./src/testDiscovery.ts)) — a test's name is a string
-  literal, which the checker's token surface deliberately omits, and the runner
-  itself discovers by *instantiating* the module, which an editor must not do
-  per keystroke. That module is pure (no `vscode`) and unit-tested by
+- `main` in [`package.json`](./package.json) is `dist/extension.js`, the client.
+- The client starts the server bundle, `dist/server.mjs`, over IPC.
+- [`scripts/build.ts`](./scripts/build.ts) builds both bundles with esbuild and
+  copies a seed beside them: the checkout's `build/vl-compiler.wasm`, else the
+  output of `vl seed`. A missing seed does not fail the build.
+- `dist/` is git-ignored, so build before the extension can load.
+- The npm packages the bundles need (`vscode-languageclient`,
+  `vscode-languageserver`, `vscode-languageserver-textdocument`, `esbuild`) are
+  devDependencies of the root [`package.json`](../package.json), not of this
+  folder. Install them at the root first.
+
+### Running programs and tests
+
+- **Run Current File** runs `vl run` on the file. The `vl` binary comes from
+  `vital.compilerPath` (relative paths resolve against the project root), else
+  `vl` on `PATH`. Diagnostics never need it.
+- The **Testing API** integration uses the same binary. It runs
+  `vl test <file>`, adding `-t <describe > it path>` for a single test.
+- Test discovery is a source scan in [`src/testDiscovery.ts`](./src/testDiscovery.ts).
+  A test's name is a string literal, which the checker's token stream omits.
+  The runner itself finds tests by instantiating the module, which an editor
+  must not do on every keystroke. Unit tests:
   [`tests/node/lsp_test_discovery.ts`](../tests/node/lsp_test_discovery.ts).
-- A **failure anchors at the MATCHER that failed**, not at the `it` line. The
-  runner reports the position — each `std:test` matcher (`toEqual`, `toBeTrue`,
-  `toBeFalse`) carries a `caller: CallerLoc = __callsite__` default, so a
-  failure prints a second line
-  reading `  at <file>:<line>:<col>` — and `testDiscovery.ts` parses it into a
-  `FailureLocation`, then resolves it against the run's cwd (`failureAnchor`)
-  for `TestMessage.location`. Three cases fall out of that rather than being
-  special-cased: a body with SEVERAL assertions anchors at the one that failed,
-  a failure inside a HELPER anchors in the helper's own file, and a chain broken
-  over lines (`expect(x)` ⏎ `  .toEqual(y)`) anchors on the matcher's LINE
-  rather than the setup's. Failures that carry
-  no location by construction — `fail(msg)`, a raw trap, a `<compile>` error —
-  keep the `it`-line fallback. Graded end to end against the real runner's output
-  by [`tests/vl-instruments/test_runner.test.vl`](../tests/vl-instruments/test_runner.test.vl).
-- **Folding** ([`src/folding.ts`](./src/folding.ts)) and test discovery share ONE host-side
-  tokenizer, [`src/vlLex.ts`](./src/vlLex.ts) — VL's real lexical grammar (`//` and `///`
-  line comments, no block comment; `"…"`/`'…'` with the lexer's escape set). That lexical
-  half reads no seed, which is why folding is the only server capability that still works
-  when the compiler wasm fails to load. With a seed loaded it is joined by one region per
-  declaration and block from `declExtentsAt`, each starting at the construct's HEADER line
-  rather than at the line its brace happens to open on — the difference a wrapped signature
-  makes, and what a sticky header has to name.
-- **Outline and sticky scroll.** `textDocument/documentSymbol` is a NESTED tree built from
-  the same extents: a symbol's `range` is the whole declaration and its `selectionRange` the
-  name, so a declaration inside another is its child. Symbols are declarations only —
-  functions, types, module-level `const`/`let`, and a lambda that no binding already names;
-  a control-flow block is not one, exactly as TypeScript's outline does not list `if` bodies.
-  A seed without the extent export falls back to the older flat, name-span outline rather
-  than to nothing.
+- **A failure points at the matcher that failed**, not the `it` line. Each
+  `std:test` matcher (`toEqual`, `toBeTrue`, `toBeFalse`, …) takes a
+  `caller: CallerLoc = __callsite__` default, so a failure prints a second line,
+  `  at <file>:<line>:<col>`. `testDiscovery.ts` parses that line and resolves
+  it against the run's working directory. So a body with several assertions
+  points at the failing one, a failure inside a helper points into the helper's
+  file, and a chain split over lines points at the matcher's line.
+- Failures with no location (`fail(msg)`, a raw trap, a compile error) point at
+  the `it` line. End-to-end check against the real runner:
+  [`tests/vl-instruments/test_runner.test.vl`](../tests/vl-instruments/test_runner.test.vl).
 
-  VS Code's sticky scroll picks its source with `editor.stickyScroll.defaultModel`:
+### Folding, outline and sticky scroll
 
-  | setting | what sticks in a `.vl` file |
-  | --- | --- |
-  | `outlineModel` (default) | functions, types and module-level bindings — the declaration you are inside, and nested declarations under it |
-  | `foldingProviderModel` | the above **plus** every braced block: `if` / `else` / `for` / `while` / `match` and its arms, lambda bodies, and multi-line comment and import runs |
-  | `indentationModel` | whitespace only; no VL knowledge |
+- **Folding** ([`src/folding.ts`](./src/folding.ts)) and test discovery share
+  one tokenizer, [`src/vlLex.ts`](./src/vlLex.ts). It follows VL's lexical
+  grammar: `//` and `///` line comments, no block comments, and `"…"`/`'…'`
+  strings with the lexer's escapes. It needs no seed, so folding works even when
+  the seed fails to load. With a seed, each declaration and block also gets a
+  region that starts at its header line, even when the signature wraps.
+- **Outline** (`textDocument/documentSymbol`) is a nested tree built from the
+  same declaration extents. A symbol's `range` is the whole declaration and its
+  `selectionRange` is the name. Symbols are declarations only: functions,
+  types, module-level `const`/`let`, and lambdas no binding names. Control-flow
+  blocks are not symbols. A seed without declaration extents gives a flat,
+  name-only outline.
 
-  Turn it on with `"editor.stickyScroll.enabled": true`; pick
-  `foldingProviderModel` to keep a loop or a `match` arm pinned while scrolling
-  a long body.
-- **Editor ergonomics that are not LSP at all** live in
-  [`language-configuration.json`](./language-configuration.json) — brackets, auto-closing
-  and surrounding pairs, `indentationRules`, and the `onEnterRules` that continue a `//` or
-  `///` comment block (and stop on an empty one). There is deliberately no block-comment
-  rule: VL's lexer has no block comment, so the pair would auto-close into a syntax error.
-  Both are asserted by [`tests/node/lsp_folding.ts`](../tests/node/lsp_folding.ts).
+VS Code's sticky scroll picks its source with `editor.stickyScroll.defaultModel`:
 
-## Build & install (run from the repo root)
+| Setting | What sticks in a `.vl` file |
+| --- | --- |
+| `outlineModel` (default) | functions, types and module-level bindings: the declaration you are in, and nested declarations |
+| `foldingProviderModel` | the above plus every braced block: `if`/`else`, `for`, `while`, `match` and its arms, lambda bodies, and runs of comments and imports |
+| `indentationModel` | indentation only; no VL knowledge |
 
-Prerequisites: **deno**, and the node version pinned in
-[`.node-version`](./.node-version) managed via `nodenv` (the build's `npx
-esbuild` runs under that node). If it isn't installed:
+Turn it on with `"editor.stickyScroll.enabled": true`. Pick
+`foldingProviderModel` to keep a loop or `match` arm pinned in a long body.
+
+### Editor configuration
+
+Brackets, auto-closing and surrounding pairs, `indentationRules` and the
+`onEnterRules` that continue a `//` or `///` comment live in
+[`language-configuration.json`](./language-configuration.json). There is no
+block-comment pair, because VL has no block comment. Syntax colouring before the
+server starts comes from the TextMate grammar
+[`syntaxes/vital.tmLanguage.json`](./syntaxes/vital.tmLanguage.json). The
+language configuration is tested by
+[`tests/node/lsp_folding.ts`](../tests/node/lsp_folding.ts).
+
+## Build and install
+
+Run these from the repo root.
+
+Prerequisites: Node at the version in [`.node-version`](./.node-version). With
+`nodenv`:
 
 ```sh
-nodenv install "$(cat lsp/.node-version)"   # e.g. 24.11.1
+nodenv install "$(cat lsp/.node-version)"
 ```
 
-1. **Install root npm deps** (provides `vscode-languageclient` / `-server` for
-   the bundle to resolve):
+1. Install the root npm packages:
 
    ```sh
-   npm ci                   # at the repo root
+   npm ci
    ```
 
-2. **Build the extension** (bundles client + server into `lsp/dist/`):
+2. Build the extension into `lsp/dist/`:
 
    ```sh
-   npm run lsp:build        # at the repo root; esbuild on Node
+   npm run lsp:build
    ```
 
-   Produces `lsp/dist/extension.js` and `lsp/dist/server.mjs`. Use
-   `npm run lsp:dev` to rebuild the server on change while developing.
+   This writes `lsp/dist/extension.js`, `lsp/dist/server.mjs` and, when one is
+   found, `lsp/dist/vl-compiler.wasm`. `npm run lsp:dev` rebuilds on change and
+   skips the seed.
 
-3. **Register it with VSCode** by symlinking this folder into the per-user
-   extensions directory. The link name should be `<publisher>.<name>-<version>`
-   from [`package.json`](./package.json):
+3. Link this folder into VS Code's extensions directory. The link name is
+   `<publisher>.<name>-<version>` from [`package.json`](./package.json):
 
    ```sh
    ln -sfn "$PWD/lsp" ~/.vscode/extensions/verit.vital-vscode-0.0.1
    ```
 
-   Reload/restart VSCode. Confirm it's registered:
+   Reload VS Code and confirm it is installed:
 
    ```sh
-   "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" \
-     --list-extensions | grep vital      # → verit.vital-vscode
+   code --list-extensions | grep vital   # verit.vital-vscode
    ```
 
-   Open any `.vl` file — the language server activates on `onLanguage:vital`.
-   The **vital** output channel (Output panel) shows server logs.
+   On macOS, if `code` is not on your `PATH`, use
+   `"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"`.
 
-### Updating after code changes
+The extension activates when a `.vl` file opens, or when the workspace contains
+a `*.test.vl` file. The **vital** output channel shows the server log.
 
-Re-run the build; the symlink points at the live folder, so VSCode picks up the
-new `dist/` on the next window reload:
+### After a code change
+
+The link points at the live folder, so rebuild and reload the window:
 
 ```sh
-npm run lsp:build        # then reload the VSCode window
+npm run lsp:build
 ```
 
 ### Uninstall
@@ -145,18 +168,30 @@ npm run lsp:build        # then reload the VSCode window
 rm ~/.vscode/extensions/verit.vital-vscode-0.0.1
 ```
 
-## Alternative: Extension Development Host (no symlink)
+## Extension Development Host
 
-To run the extension in a sandboxed dev window without installing it, press
-**F5** in VSCode. The launch config at [`.vscode/launch.json`](./.vscode/launch.json)
-(and the repo-root [`../.vscode/launch.json`](../.vscode/launch.json)) starts an
-Extension Development Host with `--extensionDevelopmentPath` pointed at this
-folder. You still need steps 1–2 above (the dev host loads `dist/`).
+To run the extension in a separate window without installing it, press **F5**
+in VS Code. [`.vscode/launch.json`](./.vscode/launch.json) (open `lsp/` as the
+workspace) or the repo root's [`.vscode/launch.json`](../.vscode/launch.json)
+starts an Extension Development Host for this folder. Steps 1 and 2 above are
+still needed, because the host loads `dist/`.
+
+## Testing
+
+The extension's tests are the Node suites `tests/node/lsp_*.ts` (and the
+`playground_*.ts` suites, which share `src/features.ts`). The `*_wasm.ts`
+suites need a built seed. Run one with:
+
+```sh
+node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test tests/node/lsp_folding.ts
+```
+
+`npm run test:node` runs every suite in `tests/node/`.
 
 ## Settings
 
 | Setting | Default | Description |
-|---|---|---|
-| `vital.compilerWasm` | `""` | Path to a `vl-compiler.wasm` seed; overrides every other source. Empty → resolved as above. |
-| `vital.compilerPath` | `""` | The `vl` binary used by **Run Current File** and by `vl seed`. Empty → `vl` on `PATH`. |
-| `vital.lint.showHeld` | `false` | Also show lint findings a committed ratchet baseline already holds, as greyed hints. |
+| --- | --- | --- |
+| `vital.compilerWasm` | `""` | Path to a `vl-compiler.wasm` seed. Overrides every other source. Empty: resolved as in [Finding the compiler seed](#finding-the-compiler-seed). |
+| `vital.compilerPath` | `""` | The `vl` binary for **Run Current File**, tests and `vl seed`. Empty: `vl` on `PATH`. |
+| `vital.lint.showHeld` | `false` | Also show, as greyed hints, the lint findings a committed per-file ratchet baseline already holds. |

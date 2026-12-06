@@ -1,162 +1,374 @@
 # Flow narrowing
 
-How VL refines types along control flow. Implementation in `compiler/typecheck.vl`
-(`conditionNarrowing` / `atomFact` / `postGuardNarrowings`, plus the `intersectType` /
-`subtractType` algebra and the `narrowedPaths` overlay), consumed by the WasmGC emitter
-(`compiler/wasmEmit.vl`). Roadmap items A5 / A3 / A4.
-
-## The shared fact, applied by both phases
-
-A narrowing is a fact about a **place** — a name (`x`) or a property path (`o.v`, `x.y`) — that
-becomes a different type within a branch. The fact is produced once (in the checker,
-`typecheck.vl`) and applied by both phases:
-
-- **The checker** narrows the type scope around the branch (a name via the scope stack, a path via
-  the `narrowedPaths` overlay).
-- **The emitter** keeps a `narrowed` overlay consulted during codegen. The local keeps its *declared*
-  (possibly nullable) wasm type — only the type-level view changes — so `local.get` / `struct.get`
-  (which accept a nullable ref) stay valid; codegen unboxes a union per the narrowed view.
-
-## Narrowing applies to READS
-
-A narrowing changes what a place **reads as**, never what it **accepts**. A write is checked
-against the place's DECLARED type and then re-narrows it to the member it wrote, for the reads
-that follow until the region ends or the next write — TypeScript's and Kotlin's rule. So both of
-these are legal, and both print `4` and then `true`:
+A test such as `x != null` or `x is T` gives `x` a narrower type in the code that runs only when
+the test held, and in the code that runs only when it failed. This is how you use a value of a
+union or nullable type. The precise rules are in the spec chapter
+[Narrowing](../spec/narrowing.md).
 
 ```vl
-let x: i64 | boolean = 3
-if x is i64 {
-  print(x + 1) // reads as i64
-  x = true // checked against `i64 | boolean`
-  print(x)
-} // reads as boolean
+function len(s: string | null): i32 {
+  if s == null { return 0 }
+  return s.length // s is a string here
+}
+print(len("abc")) // prints 3
+```
 
+## What can be narrowed
+
+A narrowing is a fact about a **place**. A place is a name (`x`), a field path built on one
+(`o.v`, `a.b.c`), or a list element at a literal index (`xs[0]`):
+
+```vl
+type O = { v: i32 | null }
+function f(o: O): i32 {
+  if o.v != null { return o.v + 1 }
+  return 0
+}
+print(f({ v: 4 })) // prints 5
+```
+
+An element at a computed index, `xs[i]`, is not a place, so a test on it narrows nothing. Copy
+it into a `const` and test that:
+
+```vl
+function f(xs: (i32 | null)[], i: i32): i32 {
+  if xs[i] != null { return xs[i] + 1 } // refused: operator '+' is not defined for i32 | null and i32
+  return 0
+}
+```
+
+```vl
+function f(xs: (i32 | null)[], i: i32): i32 {
+  const x = xs[i]
+  if x != null { return x + 1 }
+  return 0
+}
+print(f([null, 2], 1)) // prints 3
+```
+
+## Tests that narrow
+
+**`x != null` and `x == null`** remove or keep `null`.
+
+**`x is T`** narrows `x` to the members of its type that fit `T`, and to the members left over
+where it fails. `x !is T` is the same test reversed:
+
+```vl
+function f(x: i32 | string): i32 {
+  if x !is i32 { return x.length }
+  return x + 1
+}
+print(f("abc")) // prints 3
+print(f(4)) // prints 5
+```
+
+**A compare with a literal**, `k == "a"`, narrows a literal union exactly as `k is "a"` does:
+
+```vl
+type K = "a" | "b" | "c"
+function f(k: K): string {
+  if k == "a" { return "A" }
+  const j: "b" | "c" = k
+  return j
+}
+print(f("c")) // prints c
+```
+
+**A compare of a literal field**, `c.kind == "m"`, narrows a union of records to the members
+whose field can hold that literal ([Unions](unions.md#a-discriminant-field)):
+
+```vl
+type M = { kind: "m", x: i32 }
+type Q = { kind: "q" }
+function f(c: M | Q): i32 {
+  if c.kind == "m" { return c.x }
+  return 0
+}
+print(f({ kind: "m", x: 6 })) // prints 6
+```
+
+**`&&`, `||` and `!`** combine tests. The right side of `a && b` is checked with `a`'s facts,
+so it can read what `a` proved:
+
+```vl
+type P = { y: i32 | null }
+function f(x: P | null): i32 {
+  if x != null && x.y != null && x.y > 0 { return x.y }
+  return 0
+}
+print(f({ y: 4 })) // prints 4
+```
+
+After `if a == null || b == null { return }`, both are non-null:
+
+```vl
+function f(a: i32 | null, b: i32 | null): i32 {
+  if a == null || b == null { return 0 }
+  return a + b
+}
+print(f(2, 3)) // prints 5
+```
+
+**`x?.y is T`** narrows `x` to non-null and `x.y` to `T`:
+
+```vl
+type I = { y: i32 | string }
+function f(x: I | null): i32 {
+  if x?.y is i32 { return x.y + 1 }
+  return 0
+}
+print(f({ y: 4 })) // prints 5
+```
+
+**`y is T` in a generic function** tests against the type `T` stands for at that call:
+
+```vl
+function pick<T>(x: T, y: T | null): T {
+  if y is T { return y }
+  return x
+}
+print(pick(1, null)) // prints 1
+print(pick(1, 5)) // prints 5
+```
+
+**`k.length > 0`** (also `!= 0`, `>= 1` and `0 < k.length`) makes the first `k.pop()` inside
+the branch or loop return the element type rather than `T | null`. A second pop, or any call
+that may change `k`, ends that fact:
+
+```vl
+function sum(k: i32[]): i32 {
+  let t = 0
+  while k.length > 0 { t += k.pop() }
+  return t
+}
+print(sum([1, 2, 3])) // prints 6
+```
+
+A `match` narrows its subject in each arm the same way.
+
+## Where a fact holds
+
+A test's facts hold in the branch that runs when it held, and the reversed facts in the `else`.
+An `else if` starts from the facts of the tests before it failing.
+
+When a branch always leaves, by `return`, `break`, `continue` or a call that never returns, the
+other branch's facts hold after the `if`, to the end of the block. Successive guards add up:
+
+```vl
+type A = { kind: "a", n: i32 }
+type B = { kind: "b", s: string }
+type C = { kind: "c", z: i32 }
+function f(u: A | B | C): i32 {
+  if u is A { return u.n }
+  if u is B { return u.s.length }
+  return u.z // only C is left
+}
+print(f({ kind: "c", z: 9 })) // prints 9
+```
+
+```vl
+const xs: (i32 | null)[] = [1, null, 3]
+let t = 0
+for x in xs {
+  if x == null { continue }
+  t += x
+}
+print(t) // prints 4
+```
+
+A `while` condition's facts hold in its body, and are tested again before every iteration:
+
+```vl
 let y: i64 | boolean = 3
 while y is i64 {
-  print(y + 1) // a loop head narrows its body, re-tested every iteration
-  y = true // the flip is how a loop over a union terminates
-  print(y)
+  print(y + 1)
+  y = true
 }
+print(y)
+// prints 4, true
 ```
 
-A write of a NON-member is still refused, and the diagnostic names the declared type:
-`x = "s"` above is `cannot assign string to i64 | boolean`. The receiver does not matter — a
-property path (`o.v`, `xs[0]`) takes the same rule as a bare name, checked against the field's
-or element's declared type and re-narrowed to what was written.
-
-A write inside a NESTED block does not re-narrow across that block; the arms of the `if` JOIN
-instead, so the code below reads at the join of what the surviving arms left the name at:
+A chain of `if` and `else if` that leaves the tested place no member has no path past its end,
+so it needs no final `else`. Writing the last test out, rather than a bare `else`, means that
+adding a member to the union later makes the chain fail to compile instead of silently taking
+the new member:
 
 ```vl
-function demo(c: boolean) {
-  let x: i64 | boolean = 3
-  if x is i64 {
-    if c { x = true } else { x = false } // both arms wrote `boolean`
-    if x { print(1) } // …so `x` reads as boolean below
-  }
-}
+type A = { kind: "a", n: i32 }
+type B = { kind: "b" }
+function f(u: A | B): i32 { return if u is A { u.n } else if u is B { 0 } }
+print(f({ kind: "a", n: 3 })) // prints 3
 ```
-
-With only ONE arm writing, the other path still holds what the guard proved, and the join says
-so: `if c { x = true }` alone leaves `x` at `i64 | boolean` below, and a read that demands one
-member is refused. A diverging arm contributes no path, so the surviving arm's own type stands.
-A PROPERTY PATH joins the same way — and a CALL in either arm that can reach the place leaves it
-unknown, so the join declines rather than handing the fact back.
-
-## What narrows
-
-- **Nullness:** `if x != null` / `if x is T` → `x` non-null in the then-branch.
-- **Union members:** `if x is A { … } else { … }` → `A` in then, the complement `U − A` in else. An
-  N-case union peels one variant per `if`; nested narrowings compose on the *current* view, not the
-  declared type.
-- **Post-guard (guard clauses):** `if x == null { return }` → `x` non-null for the rest of the block
-  (any divergent then-branch — `return`/`break`/`continue` or a call that never returns, via
-  `stmtAlwaysExits`; see [Calls that never return](#calls-that-never-return)). Post-guard
-  subtractions **accumulate**, both across a sequence of separate `if`s and down an `else if`
-  chain, so `if u is A { return } else if u is B { return }` leaves the tail a bare `U − A − B`.
-  The accumulation stops at the first arm that does *not* diverge — control can leave the chain
-  through that arm's body with its condition true — and it applies to **bare names only**
-  (a property path's narrowing can be retired inside an arm, so it is not carried out). An arm on
-  the fall-through path that WRITES a different member into the place drops the residual for that
-  name: the write is legal, and what it costs is the fact the code below the chain would have had.
-- **Loop bodies:** a `while` head narrows its body exactly as an `if` then-arm does — a null
-  strip and an `is T` pin alike, a property path as much as a bare name. What could falsify a
-  fact mid-body retires it: a write, or a call that can reach the place. A guard from an
-  ENCLOSING `if` is different: a write in the loop body that falsifies it is refused, because
-  the reads textually before the write run again after it and no back edge re-tests that guard.
-- **`&&` / `||` chains:** a guard narrows a *list* of facts. `&&` narrows several places at once
-  (`x != null && x.y is i32`), and its RHS is type-checked *and* codegen'd with the LHS's narrowing
-  already applied (short-circuit). `||` is the De Morgan dual — `if x == null || y == null { return }`
-  narrows **both** after.
-- **The type parameter itself:** inside a generic body, `if y is T` tests against the
-  *instantiated* `T` rather than making you spell its arms out — `function pick<T>(x: T, y: T | null): T { if y is T { return y } x }`.
-  The checker always accepted this; codegen answers it by SUBSTITUTING the check spelling at the
-  monomorphization pin, so `y is T` at `T := i32` is byte-for-byte the program `y is i32` is,
-  and every rep the concrete spelling handles this one handles too (D951).
-- **Literals:** `x == L` narrows then to `x & L`, else to `x − L`.
-- **`?.`:** `if x?.y is T { … }` narrows both the receiver (`x` non-null) and the path (`x.y` is `T`),
-  so the body reads `x.y` directly. One `?.` guards the WHOLE chain to its right — `o?.y.z` reads
-  as `o == null ? null : o.y.z` and `p?.f()` as `p == null ? null : p.f()`, so the result carries
-  the `| null` once, at the chain's end. A link that is nullable in its own right still needs its
-  own `?.`: `o?.y.z` over a `y` of type `Leaf | null` is refused, exactly as `o.y.z` would be.
-- **Exhaustiveness:** an `if/else if` chain that subtracts the discriminated place to `Never` has no
-  reachable fall-through — no spurious `| null`, and codegen emits `unreachable` for the impossible
-  path (`conditionsExhaust`).
 
 ## Calls that never return
 
-A call whose type is `never` ends its path, exactly as `return` does. `__trap__()` and
-`__trap__("reason")` have that type, and so does any function that DECLARES it:
+A function whose declared result is `never` never returns: every path ends in `__trap__()` or
+in another such call. A call to it ends its path, exactly as `return` does:
 
 ```vl
-import { IoError } from "std:fs"
-
 function fail(msg: string): never {
   print(msg)
   __trap__()
 }
 
-function f(x: i64 | IoError): i64 {
-  if x is IoError { fail("io") }
-  return x * 2 // x is i64 here
+function half(x: i32 | null): i32 {
+  if x == null { fail("no value") }
+  return x / 2 // x is i32 here
 }
 
-const ok = true
-const n = if ok { 10 } else { fail("no") } // n: i32 — the `never` arm joins away
+print(half(8)) // prints 4
+const n = if half(2) > 0 { 10 } else { fail("negative") } // n is i32
+print(n) // prints 10
 ```
 
-The one rule (`stmtAlwaysExits`) serves the post-guard narrowing, definite assignment
-(`let y: i32; if c { y = 1 } else { fail("no") }; y + 1`), the unreachable-code lint and the
-emitter, which follows each such call with `unreachable` so it can stand in any value position.
+- `never` is written only as a result type. A parameter, field or binding of type `never` is
+  refused, since no value has that type.
+- A `: never` function that can fall off its end or `return` is refused: "`fail` is declared
+  `never` but can return".
+- `never` is never inferred. A function with no annotation whose body only traps has result
+  `void`, and a call to it does not end a path. The annotation is the contract.
+- A call to a `never` function cannot initialise an un-annotated binding, a field or a list
+  element. Call it as a statement.
 
-- `never` is spelled **only** as a result: a function's or an `extern function`'s declared return
-  type, or a function type's (`onErr: (string) => never`). It has no values, so a parameter,
-  field or binding annotation of `never` is refused.
-- A path also ends at a `while true` that no `break` leaves, and after an `if` whose ELSE arm
-  ends, the code below reads the then arm's facts, as it reads the else arm's after a guard.
-- A `: never` body must end every path in another never-returning call or such a loop; falling
-  off the end, or a `return` of anything else, is a check error (`fail` is declared `never` but
-  can return).
-- **Inference never produces `never`.** A function that only traps but carries no annotation
-  infers `void`, and a call to it does not end a path — the annotation is the contract. A
-  never-returning tail contributes nothing to an inferred return, so
-  `function t(c: boolean) { if c { return 1 } fail("x") }` infers `i32`.
-- A `never` call cannot be STORED: an un-annotated binding, an object field or a list element
-  initialised by one is refused. An annotated binding, an argument and a `return` accept one.
+A `while true` that no `break` leaves also ends its path.
 
-## The algebra (A3 / A4)
+## Writes
 
-`intersectType` (the then-branch refinement, `x & A`) and `subtractType` (the else-branch, `x − A`)
-back all of the above. `Intersection` / `Negation` are real type nodes but simplify aggressively
-against finite unions, so codegen rarely sees them; an open-world residual (`i32 − 1`) is dropped to
-its positive part. **Holes are never inspected** by these helpers — `validateType` greedily *pins* an
-`Unknown`/`Infer` hole, so narrowing on a generic param would contaminate it; `sameVariant`/`meet`
-treat a hole as never-the-same-variant and refine toward the concrete side instead.
+A narrowing changes what a place **reads as**, never what it **accepts**. A write is checked
+against the declared type, and then the place reads as the type of the value written:
 
-## Remaining
+```vl
+let x: i64 | boolean = 3
+if x is i64 {
+  print(x + 1) // reads as i64
+  x = true // checked against i64 | boolean
+  print(x) // reads as boolean
+}
+// prints 4, true
+```
 
-`case` / multi-guard (no grammar yet); the stored-witness correlation (A6b Stage B); and per-call
-reachability-pruned return types (`foo(0): i32`, `foo("0"): boolean`) — blocked on the
-once-inferred-with-holes **memoization** (the body's expression types are cached against the generic
-param, so a per-call re-walk can't re-derive them without per-instance re-type-checking). See A6b.
+A write the declared type does not admit is refused, and the message names the declared type:
+
+```vl
+let x: i64 | boolean = 3
+if x is i64 {
+  x = "s" // refused: `x`: expected i64 | boolean, got "s"
+}
+```
+
+After an `if`, a place reads as the union of what each path left it at. A path that always
+leaves adds nothing, and an `if` with no `else` has a path that skips the branch:
+
+```vl
+function f(s: string | null): i32 {
+  let t = s
+  if t == null { t = "fresh" }
+  return t.length // both paths left a string
+}
+print(f(null)) // prints 5
+```
+
+```vl
+function f(c: boolean): boolean {
+  let x: i64 | boolean = 3
+  if x is i64 {
+    if c { x = true }
+    return x // refused: return: expected boolean, got i64 | boolean
+  }
+  return false
+}
+```
+
+## What ends a fact
+
+**A call that may write the place.** If a function that assigns the place may run during a
+call, the fact ends at that call, and the code after it reads the place at its declared type.
+Test it again after the call:
+
+```vl
+let v: f64 | boolean = 1.5
+const k = () => {
+  return v = true
+}
+if v is f64 {
+  k()
+  print(v * 2.0) // refused: 'v' is no longer narrowed to f64: the call to 'k' on line 6 may reassign it
+}
+```
+
+```vl
+let v: f64 | boolean = 1.5
+const k = () => {
+  return v = true
+}
+if v is f64 {
+  k()
+  if v is f64 { print(v) } else { print("flipped") }
+}
+// prints flipped
+```
+
+A call that cannot reach such a function, such as `xs.map((x) => x + 1)`, keeps the fact.
+
+**A write in a loop.** Inside a loop, a fact from outside the loop is refused at its reads if a
+write in the loop may falsify it, since the read runs again after the write. Test inside the
+loop instead:
+
+```vl
+function f(x: i32 | null): i32 {
+  let v = x
+  if v != null {
+    let t = 0
+    for i in 0 until 2 {
+      t += v // refused: 'v' is no longer narrowed to i32
+      v = null
+    }
+    return t
+  }
+  return 0
+}
+```
+
+**A closure that escapes.** A closure keeps the facts it captured while it is called locally by
+name. One that is returned, stored or passed on loses its facts about field paths, and about
+any name assigned anywhere:
+
+```vl
+type O = { v: i32 | null }
+function f(o: O): i32 {
+  if o.v != null {
+    const g = () => o.v + 1
+    return g()
+  }
+  return 0
+}
+print(f({ v: 1 })) // prints 2
+```
+
+```vl
+type O = { v: i32 | null }
+function f(o: O): () => i32 {
+  if o.v != null {
+    return (): i32 => o.v + 1 // refused: 'o.v' is not narrowed inside the function
+  }
+  return (): i32 => 0
+}
+```
+
+## A narrowed record is read, not delivered
+
+A record, list or map narrowed by `is` to a narrower type is read at that type, but it is not
+passed, stored or returned as it. The value is shared, and another holder of the declared type
+could later write a value the narrowed type does not allow. Copy it instead:
+
+```vl
+type A = { x: i32 }
+type B = { x: 1 | 2 }
+const keep: B[] = []
+function stash(a: A) {
+  if a is B { keep.push({ x: a.x }) } // a copy, not `a` itself
+}
+stash({ x: 2 })
+stash({ x: 7 })
+print(keep.length) // prints 1
+```

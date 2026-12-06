@@ -1,127 +1,112 @@
 # One module in several workers over one shared memory
 
-How to run the same VL module in an owner worker and N helper workers that share one linear
-memory: what each instance does when it starts, where the shared state lives, how to wire the
-memory in the host, and the `std:atomic` operations that coordinate the workers. The worked
-example is a band sum: helpers split a full-map pass into horizontal bands, and the result does
-not depend on how many helpers there are.
+This guide shows how to run one VL module in an owner worker and several helper workers that
+share one linear memory. It covers how to build and wire the memory, what each instance does
+when it starts, where shared state lives, and the `std:atomic` operations that coordinate the
+workers. The worked example is a band sum: helpers split a pass over a grid into horizontal
+bands, and the result is the same for any number of helpers.
 
-The memory's growth (no detach, stale-length views) is in [costs.md](costs.md#host-views-of-linear-memory).
-Only the LINEAR memory is shared: each instance keeps its own GC heap and globals, so lists,
-strings and records never cross between workers. What crosses is bytes in a `Buf`.
+Only the **linear memory** is shared. Each instance keeps its own GC heap and its own
+globals, so lists, strings and records never cross between workers. What crosses is bytes in
+a `Buf`. How a host should view a memory that can grow is in
+[costs.md](costs.md#host-views-of-linear-memory).
 
-## Three facts about a shared-memory instance
+## Build with `--import-memory` and `--shared-memory`
 
-Each answer was read from the compiler's output and a probe run (Deno 2.9.6, V8), not from
-docs. The probes are pinned in `tests/node/shared_memory_bands.ts` and
-`tests/node/shared_memory.ts`.
-
-### 1. Every instance runs the module's top-level code
-
-Top-level code compiles to the wasm start function (`(start $47)` in the disassembly), and the
-engine runs it at every instantiation. You cannot skip it. This probe's top-level code bumps a
-shared word and allocates:
-
-```vl
-import { Buffer } from "std:buffer"
-
-const hits = __atomic_rmw_add_i32__(64, 1)
-const top = Buffer(16)
-let mine = 0
-mine = mine + 1
-```
-
-Two instances, A then B, over one memory. The host writes a word between them:
-
-```text
-after A instantiated: word64 = 1  A.startHits = 0  A.topBase = 1032  A.myGlobal = 1
-after B instantiated: word64 = 2  B.startHits = 1  B.topBase = 1048  B.myGlobal = 1  A.myGlobal = 1
-A's byte-1200 word survives B's instantiation: 5eed
-```
-
-* Top-level code ran twice. Each instance's module-scope `let`/`const` is its own, so `mine`
-  is 1 in both.
-* A top-level `Buffer(16)` allocated in each instance, at different addresses.
-* Instantiating B wrote nothing else into the shared memory. VL's only data segment is
-  passive: it holds trap messages and is never copied into linear memory.
-
-**How a helper avoids re-initialising the owner's state:** top-level code must not write
-shared memory. Put the owner's setup in an exported function (`setup` below) that only the
-owner calls. It allocates the shared structures and answers one address, the control block.
-The host passes that address to each helper's entry point. Module-scope values that every
-instance can compute for itself (constants, lookup tables in its own GC heap) are fine at top
-level.
-
-### 2. `std:buffer`'s allocator keeps its pointer in the shared memory
-
-In a `--shared-memory` build, `Buffer` claims space with an `i64.atomic.rmw.cmpxchg` on the
-heap's first 8 bytes. An unshared build uses a plain global instead. The per-instance global
-that remains only records where this instance's own last run ended, so that `bufferRelease`
-can tell its own allocations from another instance's. Two instances of one module over one
-fresh memory, alternating `Buffer(64)`, `Buffer(64)`, `Buffer(8)`, `Buffer(100)`, `Buffer(4)`:
-
-```text
-P,Q,P,Q,P bases: 1032 1096 1160 1168 1272  header word @1024 = 248
-```
-
-The ranges do not overlap, and every instance may call `Buffer`. The first `Buf` is 8 bytes past
-`--heap-base`, because the header takes those 8 bytes. `bufferRelease` frees only the caller's
-own allocations at the top, so a helper's scratch `Buf`s cannot free the owner's.
-`tests/vl_shared_memory_test.ts` races up to 4 workers × 10,000 allocations and checks that none
-overlap.
-
-### 3. `--shared-memory` alone exports the memory; add `--import-memory` to share one
-
-```text
-alloc-shared-imp.wasm imports: [{"module":"env","name":"memory","kind":"memory"}] exports: []
-alloc-shared-def.wasm imports: [] exports: [{"name":"memory","kind":"memory"}]
-defined: two instances get two memories: true  SharedArrayBuffer: true  first bases: 1032 1032
-```
-
-`--shared-memory=<pages>` without `--import-memory` DEFINES a shared memory and exports it, and
-each instance gets its own. That build suits one instance whose memory a render thread reads.
-For several instances, build with **both** flags. The host then creates the memory once and
-passes it to every instance as `env.memory`:
+Build the module with both flags:
 
 ```sh
 vl build sim.vl -o sim.wasm --import-memory --shared-memory=4096
 ```
+
+`--shared-memory=<pages>` makes the memory shared, with a maximum of that many 64 KiB pages.
+`--import-memory` makes the module import the memory as `env.memory` instead of creating its
+own. You need both. With `--shared-memory` alone, each instance creates and exports its own
+shared memory, so two instances share nothing. That build only suits a single instance whose
+memory another thread reads.
+
+The host creates the memory once and passes it, with the compiled module, to every worker:
 
 ```js
 // Owner side: one memory, one compiled module, posted to every worker.
 const memory = new WebAssembly.Memory({ initial: 1, maximum: 4096, shared: true });
 const module = await WebAssembly.compile(bytes);
 for (const w of workers) w.postMessage({ module, memory });
+
 // In each worker:
 const { exports } = await WebAssembly.instantiate(module, { env: { memory }, imports });
 ```
 
-The `maximum` must be present, and it must not exceed the `<pages>` the module was built with.
-The page needs cross-origin isolation (COOP/COEP headers) for `SharedArrayBuffer` to exist.
+* A shared memory must have a `maximum`, and it must not be larger than the `<pages>` the
+  module was built with.
+* In a browser, `SharedArrayBuffer` exists only on a cross-origin isolated page (the
+  COOP/COEP headers).
+* `vl run --shared-memory=<pages>` runs a program over a shared memory, for testing in one
+  process.
+
+## Top-level code runs in every instance
+
+A module's top-level code runs each time the module is instantiated, so it runs once in every
+worker. You cannot skip it. Take this module:
+
+```vl
+import { Buffer } from "std:buffer"
+
+let runs = 0
+runs = runs + 1
+const scratch = Buffer(16)
+
+export function topRuns(): i32 { return runs }
+export function scratchBase(): i32 { return scratch.base }
+```
+
+Instantiated twice over one memory, both instances answer `topRuns() == 1`: each has its own
+`runs`. Each top-level `Buffer(16)` is a separate allocation at a different address.
+Instantiating a module writes nothing else into the shared memory, so a second worker starting
+up does not disturb what the first one wrote.
+
+So **top-level code must not write shared state.** Put the setup in an exported function (the
+`setup` below) that only the owner calls. It allocates the shared structures and returns one
+address, the control block. The host passes that address to each helper. Values that each
+instance can build for itself, such as constants and lookup tables in its own GC heap, are
+fine at top level.
+
+## Every worker may allocate
+
+Under `--shared-memory`, `std:buffer`'s allocator keeps its position in the shared memory
+itself (the first 8 bytes of the heap), and claims space atomically. So any instance may call
+`Buffer`, and no two instances ever get overlapping `Buf`s. The first `Buf` starts 8 bytes
+after `--heap-base`.
+
+`bufferRelease(mark)` reclaims space only when the calling instance made every `Buf` since
+`mark` itself, back to back. Otherwise it reclaims nothing and the space leaks. So a helper
+releasing its scratch space can never free the owner's buffers.
 
 ## `std:atomic`
 
-`std:atomic` provides i32 atomics on a `Buf` word. They work as methods once imported, like
-`std:buffer`'s loads:
+`std:atomic` provides atomic operations on an i32 word inside a `Buf`. Each one you import
+works as a method, like `std:buffer`'s loads and stores; a name you did not import is not a
+method:
 
-| call | does | answers |
+| call | does | returns |
 | --- | --- | --- |
-| `b.atomicLoadI32(off)` / `b.atomicStoreI32(off, v)` | read / write the word | the word / nothing |
+| `b.atomicLoadI32(off)` | read the word | the word |
+| `b.atomicStoreI32(off, v)` | write the word | nothing |
 | `b.atomicAddI32(off, v)`, `Sub`, `And`, `Or` | `word = word op v` | the old word |
 | `b.atomicExchangeI32(off, v)` | `word = v` | the old word |
-| `b.atomicCompareExchangeI32(off, expected, v)` | `word = v` if it held `expected` | the old word |
+| `b.atomicCompareExchangeI32(off, expected, v)` | `word = v` if it holds `expected` | the old word |
 | `b.atomicWaitI32(off, expected)` | block while the word holds `expected`, until notified | `"woken"` or `"not-equal"` |
 | `b.atomicNotify(off, count)` | wake up to `count` waiters on the word | how many it woke |
 
-Every operation is sequentially consistent. Each call traps unless `[off, off + 4)` is inside
-the `Buf`, or when the address is not a multiple of 4. `atomicWaitI32` traps over an unshared
-memory and on a browser's main thread, so only workers may block. The owner in the pattern
-below is a worker too. A wake does not promise that the word changed, so always wait in a loop
-that re-reads it.
+* Every operation is sequentially consistent.
+* `off` is a byte offset into the `Buf`. A call traps unless `[off, off + 4)` is inside the
+  `Buf` and `off` is a multiple of 4.
+* `atomicWaitI32` traps on an unshared memory and on a browser's main thread. Only workers
+  may block, so the owner must be a worker too.
+* A wake does not promise the word changed. Always wait in a loop that re-reads it.
+* There is no timeout, no barrier and no lock. Build them from these operations.
 
-The module provides no barrier or lock; build them from these operations. A generation barrier
-for `n` parties, in a `Buf` of two words (pinned with four workers by
-`tests/fixtures/shared-bands/barrier.vl`):
+A barrier for `n` workers, in a `Buf` of two words:
 
 ```vl
 import { Buf } from "std:buffer"
@@ -134,7 +119,7 @@ import {
 } from "std:atomic"
 
 // Word 0 counts arrivals this round, word 4 is the round number.
-function barrier(b: Buf, n: i32) {
+export function barrier(b: Buf, n: i32) {
   const round = b.atomicLoadI32(4)
   if b.atomicAddI32(0, 1) + 1 == n {
     b.atomicStoreI32(0, 0)
@@ -146,35 +131,39 @@ function barrier(b: Buf, n: i32) {
 }
 ```
 
+The last worker to arrive resets the count, starts the next round and wakes the others.
+Everyone else waits until the round number changes.
+
 ## The pattern: an owner, a job counter, and bands
 
-`tests/fixtures/shared-bands/bands.vl` is the whole module. `tests/node/shared_memory_bands.ts`
-runs it with 0, 1, 2 and 3 helpers and checks every total and every cell against a serial
-model, bit for bit.
+The whole module is
+[`tests/fixtures/shared-bands/bands.vl`](../../tests/fixtures/shared-bands/bands.vl). Its test
+runs it with 0, 1, 2 and 3 helpers and checks every result against a serial version, bit for
+bit.
 
 * **The control block** is a `Buf` of i32 words: `GEN` (the tick that wakes helpers, -1 to
   stop), `TICK` (the tick a claimed band belongs to), `NEXT` (the job counter), `DONE` (bands
-  finished), then the layout (`WIDTH`, `HEIGHT`, `BANDS`, and the grid and partials
-  addresses). The owner writes the layout words in `setup`, before any helper starts.
+  finished), then the layout (`WIDTH`, `HEIGHT`, `BANDS`, and the addresses of the grid and the
+  partial sums). The owner writes the layout in `setup`, before any helper starts.
 * **The owner's `tick(ctl, t)`** stores `TICK = t`, then `DONE = 0`, then `NEXT = 0`, then
-  `GEN = t`. It notifies `GEN`, drains bands itself, and waits on `DONE` until it equals
+  `GEN = t`. It notifies `GEN`, works on bands itself, and waits on `DONE` until it equals
   `BANDS`.
-* **A helper's `serve(ctl)`** waits on `GEN` until it changes, then drains: it takes
-  `band = atomicAddI32(NEXT, 1)` until the band number reaches `BANDS`. It runs each band,
-  bumps `DONE`, and the helper that finishes the last band notifies the owner. When `GEN` is
-  -1 it returns.
-* **A helper starts from `GEN` 0, not from the current `GEN`.** Ticks start at 1, so 0 is a
-  value no tick uses. A Worker can start late, after a tick or even after `stop`. If it took
-  the current value as already seen, it would wait for a change that never comes. A late
-  helper's first drain finds no band left and does nothing.
-* **The tick is read after the claim.** A helper can still be draining tick t when the owner
-  resets `NEXT` for tick t + 1, and its next claim then wins band 0 of the new tick. That band
-  must use t + 1. Because `TICK` is stored before `NEXT`, a claim that sees the reset also sees
-  the new tick. Passing in the tick the helper was woken for would be a race.
-* **Determinism.** Band b writes only rows `[b·H/BANDS, (b+1)·H/BANDS)` and its own f64
-  partial. The owner adds the partials in band order. Which worker ran a band, and when, never
-  reaches a result, so every helper count gives the same bits. Floating-point addition is not
-  associative, so a shared accumulator updated as bands finish would not be deterministic.
+* **A helper's `serve(ctl)`** waits on `GEN` until it changes. Then it claims bands with
+  `band = atomicAddI32(NEXT, 1)` until the band number reaches `BANDS`. It runs each band and
+  bumps `DONE`; the helper that finishes the last band notifies the owner. When `GEN` is -1,
+  `serve` returns.
+* **A helper starts from `GEN` 0, not from the current `GEN`.** Ticks start at 1, so no tick
+  uses 0. A worker can start late, after a tick or even after `stop`. If it treated the
+  current value as already seen, it would wait for a change that never comes. A late helper
+  that finds no band left simply does nothing.
+* **Read the tick after the claim.** A helper still busy with tick t can claim band 0 of tick
+  t + 1 once the owner resets `NEXT`. That band must use t + 1. Because the owner stores
+  `TICK` before `NEXT`, a claim that sees the reset also sees the new tick. Using the tick the
+  helper was woken for would be a race.
+* **Determinism.** Band b writes only its own rows and its own f64 partial sum. The owner adds
+  the partials in band order. Which worker ran a band, and when, never affects the result, so
+  every helper count gives the same bits. Floating-point addition is not associative, so a
+  shared total updated as bands finish would not be deterministic.
 
-Allocate in `setup` and pass addresses to the helpers. A helper may call `Buffer` for scratch
-space: the allocator is shared, so its `Buf` cannot overlap another's.
+Allocate the shared structures in `setup` and pass their addresses to the helpers. A helper
+may still call `Buffer` for its own scratch space.
