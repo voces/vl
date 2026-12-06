@@ -12,7 +12,8 @@ base — and `lowered(ty, op)`; no site or emitter reader keeps its own kind tab
 
 One admission site accepting a shape another refuses, or a union refused that every member supports.
 A check-clean program the emitter cannot lower: where a shape is supported but not lowered, the
-refusal names a capability gap ("not yet lowered: …"), never a rule.
+refusal names a capability gap ("not yet lowered: …"), never a rule. A runtime check the program
+asked for (`x!`, `as!`) that traps without its located reason, or prints its place two ways.
 
 ## Rulings
 
@@ -68,6 +69,15 @@ test's predicate, and so decides a diagnostic only, never whether the check runs
 is a per-site string, not an `__as_fail__` row: the rewrite runs before monomorphization, and
 `__as_fail__` is keyed on the emitter's `AsExpr`.
 
+A union `as!` ([expressions.md §E8.2](../../spec/expressions.md#e8-2)) is rewritten by the same
+`castFitAt` value form, `{ const $rc = x; if $rc is T { const $rh: T = $rc; $rh } else {
+__trap__("as! T at <line>:<col>: not exact") } }`, so its hit is delivered at `T` and its miss
+traps with the reason `x!`'s does, both spelled by `trapReasonAt`. A target holding a list or map is
+left to the emitter, since a narrowed collection is not delivered whole through a binding. That a
+rewritten site is still a cast is one fact: `castFitAt` notes it as it rewrites
+(`compiler/ast.vl:castSiteNote`), and readers ask `compiler/ast.vl:castSiteAt`, which also answers
+for an `as` node; the redundant-annotation rule's tail walk (`castTailLeaves`) stops there.
+
 `lowered` is false for a mixed union (`string | i32[]`): per-arm dispatch
 ([`union-arms`](../union-arms/README.md)) flips its cells as it lowers each operation, and each cell
 has a capability probe (`scripts/capability-probes/index-over-mixed-union-of-string-and-list.vl`,
@@ -87,7 +97,11 @@ Partial. Co-producers the mechanism has not yet absorbed, each with the step tha
 - Render, order, equality and key admission have their own predicates: removed as each joins `SOp`.
 - `x!` admits by `checkNonNullAssert`'s own `null`-only test: removed when it joins `SOp` as
   `"nonnull"` over `tyProvesNonNull`.
-- The located trap place has two spellings, `checkNonNullAssert`'s reason string and
-  `__as_fail__`'s (`irAsFailFnCode`), and a union `as!` traps with none: removed by one
-  located-trap producer that numeric `as!`, union `as!` and `x!` share.
+- The located trap place has two producers: `compiler/check_operators.vl:trapReasonAt`, which
+  `x!` and every union `as!` that `castFitAt` lowers read, and `__as_fail__` (`irAsFailFnCode`)
+  for numeric `as!`. A union `as!` the checker leaves to the emitter traps with no reason: a
+  type-parameter target, a gradual union parked on its parameter, a type parameter pinned at a
+  union, an instance-only miss (`asInstMissNote`), and a target holding a list or map. Removed by
+  one located-trap producer read at the instance, which also replaces the per-site reason literal
+  with `__as_fail__`'s three constants.
 

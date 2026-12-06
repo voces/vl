@@ -202,14 +202,14 @@ print(f({ kind: "a", n: 3 })) // prints 3
 
 ## Calls that never return
 
-A function whose declared result is `never` never returns: every path ends in `__trap__()` or
-in another such call. A call to it ends its path, exactly as `return` does:
+A function whose declared result is `never` never returns: every path ends in a call such as
+`std:panic`'s `panic("reason")`, `std:process`'s `exit(code)`, or another `never` function. A
+call to it ends its path, exactly as `return` does:
 
 ```vl
-function fail(msg: string): never {
-  print(msg)
-  __trap__()
-}
+import { panic } from "std:panic"
+
+function fail(msg: string): never { panic(msg) }
 
 function half(x: i32 | null): i32 {
   if x == null { fail("no value") }

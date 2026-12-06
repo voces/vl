@@ -85,7 +85,7 @@ const x = log(1) // refused: returns no value (`void`), so it cannot initialize 
 A parameter cannot be `void`. The full rule is [T1.4](../spec/types.md#t1-4).
 
 An extern may also return `never`, for a host function that does not come back, such as one
-that exits the process. A call to it ends its path, like `__trap__`
+that exits the process. A call to it ends its path, like `panic` from `std:panic`
 ([T1.5](../spec/types.md#t1-5)):
 
 ```vl

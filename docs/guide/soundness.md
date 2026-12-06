@@ -202,7 +202,8 @@ output printed before it is kept. These operations trap
 - a list index out of range;
 - `as!` on a value that does not fit;
 - a read of a module binding before its initializer has run;
-- `__trap__()`, or a call to a function whose result type is `never`.
+- `panic(msg)` from `std:panic`, `x!` on `null`, or a call to a function whose result type is
+  `never`.
 
 ```vl
 function f(a: i32, b: i32): i32 { return a / b }
