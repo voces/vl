@@ -294,7 +294,7 @@ the print imports it provides.
 > print imports.
 
 > Status: most of `std:buffer`'s range checks (the views, `bufferRelease`) and two in `std:test`
-> still trap with no reason (D18695).
+> still trap with no reason (D18727).
 
 ```vl
 function f(a: i32, b: i32): i32 { return a / b }
