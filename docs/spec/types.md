@@ -450,6 +450,9 @@ const a1: A = b
 print(g(a1)) // prints 1
 ```
 
+> Why: with exact field sets, a `{ x, z }` delivered to `A` would fit no arm of `A | B`, and the
+> fall-through would read a field the value lacks.
+
 > Status: `is` reads the arm a value is stored at, so a record that fits `B` but is held at a
 > narrower record `A` answers `false`: `const a1: A = b; print(a1 is B)` prints `false` (D18663).
 

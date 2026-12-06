@@ -675,8 +675,8 @@ function f(k: K): i32 {
 ```
 
 <a id="s7-4"></a>**S7.4** Over a union of types the patterns are type names, and `null` for a nullable
-scrutinee. In an arm, the scrutinee is narrowed as `x is T` narrows it, to the members the
-arm's type admits ([narrowing.md §N2.2](narrowing.md#n2-2)). `T{a, b: c}` reads
+scrutinee. In an arm, the scrutinee is narrowed as `x is T` narrows it, to the members that fit
+the arm's type ([narrowing.md §N2.2](narrowing.md#n2-2)). `T{a, b: c}` reads
 fields into arm-local constants: `a` binds field `a`, and `c` binds field `b`.
 
 ```vl layout
@@ -759,7 +759,7 @@ function f(n: i32): string {
 > constant. Refusing any other name closes Rust's hazard where renaming a constant silently turns
 > its arm into a catch-all binding.
 
-<a id="s7-7"></a>**S7.7** An arm that earlier arms already cover (a type arm by the members its type admits, so a
+<a id="s7-7"></a>**S7.7** An arm that earlier arms already cover (a type arm by the members that fit its type, so a
 record arm after the arm of a record type it is assignable to; a literal arm by its value, so
 `0x10` after `16`) warns, and so does an
 arm after `_`, and so does a `_` after arms that already cover every member: each is dead code,
@@ -789,6 +789,18 @@ function f(v: A | B): i32 {
   }
 }
 print(f({ x: 1, y: 2 }))   // prints 1
+```
+
+```vl layout
+type A = { x: i32 }
+type B = { x: i32, y: i32 }
+function f(v: A | B): i32 {
+  return match v {
+    B => v.y,
+    A => v.x,
+  }
+}
+print(f({ x: 1, y: 2 }))   // prints 2
 ```
 
 ```vl layout
