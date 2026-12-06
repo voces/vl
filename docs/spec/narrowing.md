@@ -336,7 +336,9 @@ print(f({ kind: "a", n: 3 })) // prints 3
 
 <a id="n3-5"></a>**N3.5** Inside `if k.length > 0` or `while k.length > 0` (also `!= 0`, `>= 1` and
 `0 < k.length`), the first `k.pop()` has the element type, not `T | null`. A second pop, or
-any call that may change `k`, ends that fact.
+any call that may change `k`, ends that fact. It holds only where the built-in `pop` takes the
+call: a `self`-function `pop` that shadows it ([expressions.md §E11.6](expressions.md#e11-6)) has
+its own result type.
 
 ```vl
 function f(k: i32[]): i32 {

@@ -153,6 +153,7 @@ import {
   ovPickFor,
   pinBmCstrElems,
   refuseOpenNullHoleArg,
+  memberRungAt,
   restCallPack,
   typeBoundNameIn,
   ufcsMissRaise,
@@ -1090,8 +1091,12 @@ export function checkMemberCallNode(
     const lmc = lmCallAt(n, ix, recvIx, prop, recvTy)
     if lmc >= 0 { return lmc }
   }
-  // Banked for the emitter's rewrite, which must take the rung this call took (D2476).
+  // A `self`-function the call reaches that admits the receiver takes it over a built-in
+  // method (spec E11.6). Banked for the emitter, which must take the rung this call took (D2476).
   if builtinMethodClaims(recvTy, prop) {
+    if memberRungAt(ix, recvTy, prop) == 0 {
+      return memberCallSelfFnTy(n, ix, prop, recvTy)
+    }
     memberCallRungAdd(ix, MC_RUNG_BUILTIN)
   }
   if prop == "push" || prop == "unshift" || prop == "set" || prop == "add" {
@@ -1194,22 +1199,27 @@ export function checkMemberCallNode(
       return TY_ERR
     }
   }
-  if !ufcsHasField {
-    const uu = ufcsCallTy(prop, recvTy, n, ix)
-    if uu >= 0 {
-      memberCallRungAdd(ix, MC_RUNG_SELF_FN)
-      return uu
-    }
-    // The name is a self-function, just not one in scope (D1230) — asked here since only
-    // the call knows the argument count, banked on the callee member node where the sentence is raised (`memberFloorErr`).
-    noteUfcsMiss(
-      n.callFn,
-      ufcsMissingImportSpecs(prop, recvTy, n.callArgs.length, ix),
-    )
-    // When the name is already in scope, which gate declined (D1570) — banked beside
-    // D1230's answer and read after it, since `argc` is known here and raised there.
-    noteUfcsNotMethod(n.callFn, prop, ix, recvTy, n.callArgs.length)
+  if !ufcsHasField { return memberCallSelfFnTy(n, ix, prop, recvTy) }
+  return -1
+}
+
+// The `self`-function rung of member call `ix` on a receiver of `recvTy`: the call's type, or -1
+// with the reason no `self`-function took it banked for the callee's refusal.
+function memberCallSelfFnTy(n: Call, ix: i32, prop: string, recvTy: i32): i32 {
+  const uu = ufcsCallTy(prop, recvTy, n, ix)
+  if uu >= 0 {
+    memberCallRungAdd(ix, MC_RUNG_SELF_FN)
+    return uu
   }
+  // The name is a self-function, just not one in scope (D1230) — asked here since only
+  // the call knows the argument count, banked on the callee member node where the sentence is raised (`memberFloorErr`).
+  noteUfcsMiss(
+    n.callFn,
+    ufcsMissingImportSpecs(prop, recvTy, n.callArgs.length, ix),
+  )
+  // When the name is already in scope, which gate declined (D1570) — banked beside
+  // D1230's answer and read after it, since `argc` is known here and raised there.
+  noteUfcsNotMethod(n.callFn, prop, ix, recvTy, n.callArgs.length)
   return -1
 }
 

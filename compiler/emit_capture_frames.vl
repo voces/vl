@@ -1,6 +1,7 @@
 // `emit_capture_frames.vl` — which frame, loop or `let` a captured binding belongs
 // to, and whether a module-level loop holds it.
 
+import { memberRungAt } from "./check_demands"
 import { unionPinReadTy } from "./check_union_inst"
 import { tySameSealed } from "./emit_ty_seal"
 import {
@@ -19,6 +20,11 @@ import {
   WhileStmt,
   elseIfLink,
   loopVarLoop,
+  MC_RUNG_BUILTIN,
+  MC_RUNG_PER_INSTANCE,
+  MC_RUNG_SELF_FN,
+  Member,
+  memberCallRungOf,
   nodeAt,
   nodeSpineChildren,
 } from "./ast"
@@ -774,4 +780,24 @@ export function nodeRepTyAt(ix: i32, fnIx: i32): i32 {
   }
   const t = litRepTyAt(ix, fnIx)
   return if t >= 0 && t < T.tys.length && !tyHasTyVar(t) { t } else { raw }
+}
+
+// Whether member call `callIx`, lowered in frame `fnIx`, calls its receiver's built-in method: not
+// when the checker took a `self`-function, nor, for a call left to each instance, when one admits
+// this instance's receiver (`memberRungAt`). Every spelling-keyed built-in lowering asks this.
+export function memberCallTakesBuiltin(callIx: i32, fnIx: i32): boolean {
+  const r = memberCallRungOf(callIx)
+  if r == MC_RUNG_SELF_FN { return false }
+  if r != MC_RUNG_PER_INSTANCE { return true }
+  const c = nodeAt(callIx)
+  if c is Call {
+    if c.callFn < 0 { return true }
+    const m = nodeAt(c.callFn)
+    if m is Member {
+      const t = if fnIx >= 0 { nodeTyAt(m.memObj, fnIx) } else { nodeTyIxOf(m.memObj) }
+      if t < 0 || tyHasTyVar(t) { return true }
+      return memberRungAt(callIx, t, m.memProp) == MC_RUNG_BUILTIN
+    }
+  }
+  return true
 }

@@ -513,7 +513,9 @@ print(trim(" a ")) // prints a
 > all 24 names. Go keeps them in package `math` and Zig spells them `@bitCast`.
 
 A declaration named like an ambient function shadows it in its scope, for the call and its
-type, as any inner binding does. After the scope ends the ambient name is visible again.
+type, as any inner binding does. After the scope ends the ambient name is visible again. A `self`-function shadows a
+built-in method of its name the same way, on every receiver its `self` admits
+([expressions.md §E11.6](expressions.md#e11-6)).
 
 ```vl
 function f(): i32 {
@@ -546,7 +548,8 @@ print(i32) // prints 3
 > Status: `type i8 = …`, `type u16 = …` and `type i16 = …` are accepted today (D18513).
 
 <a id="m5-4"></a>**M5.4** A method call `x.f(…)` reaches a function `f` that is in scope, or, when `x`'s type is a
-named type, one that the module declaring that type exports ([expressions.md §E11.4](expressions.md#e11-4)). It finds no
+named type, one that the module declaring that type exports ([expressions.md §E11.4](expressions.md#e11-4)); such a
+function that admits `x` takes the call over `x`'s built-in method of that name. It finds no
 other function the module has not imported: not one a third module declares for the type (an
 orphan method). A named type is one `x`'s type was written with, through a `type` declaration's
 name; a structurally equal value typed without that name is not named, and finds only what is in
