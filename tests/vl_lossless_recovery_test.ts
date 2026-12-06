@@ -244,11 +244,9 @@ Deno.test({
 });
 
 // ORDERING. The driver's diagnostic STREAM is parse-then-type (`diagCount` reads
-// `P.diags` before `T.diags`), and `vl run`/`vl build` print it in that order.
-// The `vl check` REPORT stable-sorts every tier by (line, col) — it has merged
-// error, lint and hint streams that way since long before this change — so the
-// two now INTERLEAVE by position, ties keeping stream order. Nothing here is a
-// new decision; this pins that the existing sink was left coherent.
+// `P.diags` before `T.diags`). The `vl check` REPORT stable-sorts every tier by
+// (line, col), so the two INTERLEAVE by position, ties keeping stream order, and
+// `vl run` prints that same report (diagnostics.md D2.5).
 Deno.test({
   name: "ordering: `check` interleaves parse and type diagnostics by position",
   ignore: !ENABLED,
@@ -272,13 +270,13 @@ Deno.test({
           }`,
         );
       }
-      // …and the raw stream `vl run` prints is the other order.
+      // …and `vl run` prints check's order, not the raw stream's.
       const ran = await run(["run", file]);
       const pi = ran.err.indexOf(BRACES);
       const ti = ran.err.indexOf(TYPE_ERR);
-      if (pi < 0 || ti < 0 || pi > ti) {
+      if (pi < 0 || ti < 0 || ti > pi) {
         throw new Error(
-          `want the PARSE diagnostic first in \`vl run\`'s raw stream, got: ${ran.err}`,
+          `want the line-1 TYPE error first in \`vl run\`'s report, as \`vl check\` orders it, got: ${ran.err}`,
         );
       }
     });
