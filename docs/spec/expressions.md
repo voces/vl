@@ -238,6 +238,17 @@ const b: f64 = 3.0
 print(a == b) // refused: cannot compare i64 with f64
 ```
 
+Two record types with different field names are refused, though a narrower one may hold a wider
+record:
+
+```vl
+type P = { x: i32 }
+type Q = { x: i32, y: i32 }
+const p: P = { x: 1 }
+const q: Q = { x: 1, y: 2 }
+print(p == q) // refused: `P` and `Q` have different fields (`y`); compare the fields you mean
+```
+
 ```vl
 function u(k: i32): i32[] | string[] | string {
   if k == 0 { const e: i32[] = []; return e }

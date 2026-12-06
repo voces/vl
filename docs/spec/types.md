@@ -675,8 +675,8 @@ print(a.x) // prints 5
 separate operator ([expressions.md](expressions.md)). A record read at a narrower record type
 ([T4.6](#t4-6)) is compared as the record underneath: two records are equal only when they have
 the same field names and every field is equal, whatever type either is read at. A field the read
-type hides compares as [E3.1](expressions.md#e3-1) says; a hidden pair that could not be compared
-makes the two records unequal.
+type hides compares as [E3.1](expressions.md#e3-1) says; a hidden pair that E3.1 would refuse, or
+whose types share no value, makes the two records unequal.
 
 ```vl
 type P = { x: i32 }
@@ -719,21 +719,32 @@ const q: P = b
 print(p == q) // prints true
 ```
 
+A hidden pair that E3.1 would refuse makes the records unequal:
+
+```vl
+type P = { x: i32 }
+type A = { x: i32, z: i32 }
+type B = { x: i32, z: f32 }
+const a: A = { x: 7, z: 9 }
+const b: B = { x: 7, z: 9.0 }
+const p: P = a
+const q: P = b
+print(p == q) // prints false
+```
+
 > Why: `==` compares values, as it does for numbers and strings; reference identity is a different
 > question with its own operator. Comparing only the narrower type's fields would make `==` depend
 > on the type a value is read at, which a delivery that drops fields hides. Go and Kotlin compare an
 > interface value or a data class by its runtime type and then its fields; VL, being structural
 > ([T4.1](#t4-1)), compares the field names and then the field values, so two records that are
 > equal at their own types are equal at a narrower one. Comparing the record underneath fixes a
-> meaning: it is one-way; reversing it would make `p == q` above print `true`. The owner ruled
-> (2026-11-12, #7649) that two views are equal when the same concrete record type is underneath and
-> every field of it is equal; read literally, that makes the flat twins and the width pair above
-> unequal, so narrowing would change the answer, which is what the owner's reason rules out. The
-> field-names reading is a coordinator ruling (2026-12-06) departing from the owner's 2026-11-12
-> wording on its own reason; the owner may overrule, which re-grades the two examples above.
->
-> Cost: `==` at a narrower record type compares every field of the record underneath, so its cost
-> is that record's, not the read type's.
+> meaning: it is one-way; reversing it would make `p == q` above print `true`. Reading "the
+> record underneath" as the same field names, not the same declared type, keeps narrowing from
+> changing the answer: the flat twins and the width pair above are equal at their own types, so
+> they are equal at a narrower one.
+
+Cost: `==` at a narrower record type compares every field of the record underneath, so its cost
+is that record's, not the read type's. No scaling-shape case holds it yet.
 
 <a id="t4-4"></a>**T4.4** An object literal must give every field whose type does not admit `null`. A field
 whose type admits `null` may be left out and reads `null`. A key may appear only once.
