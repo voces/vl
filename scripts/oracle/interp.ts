@@ -1233,9 +1233,9 @@ export class Interp {
       return this.resolve(m, env, seen + 1);
     }
     if (t.k !== "name") return t;
-    if (BUILTIN_TY.has(t.name)) return t;
-    // A declared `type Set` names the declaration, not the builtin (D3605).
+    // M5.3: a declared `type` shadows a built-in type of its name; a type parameter does not yet (D18678).
     const d = env.lookupTy(t.name);
+    if (BUILTIN_TY.has(t.name) && (!d || d === "param")) return t;
     if (t.name === "Set" && !d) return t;
     if (d === "param") return ANY;
     if (!d) throw new Unsupported("unknown type " + t.name);
