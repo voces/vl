@@ -1,7 +1,7 @@
 # VL
 
-VL is a small language that feels like a scripting language but is fully typed. You rarely write
-a type: the compiler infers structural types from how values are used. Programs compile to lean
+VL is a fully typed language that reads like a scripting language: you rarely write a type,
+because the compiler infers structural types from how values are used. Programs compile to lean
 WebAssembly (WasmGC), and the compiler is written in VL itself.
 
 ## A taste of VL
