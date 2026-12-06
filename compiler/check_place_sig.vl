@@ -68,7 +68,7 @@ import {
 import { builtinSigOf } from "./check_builtin_methods"
 import { memberRungAt } from "./check_demands"
 import { crRows } from "./check_capture_rows"
-import { ikGeneric, ikKeyIn } from "./check_inst_keys"
+import { ikGeneric, ikKeyIn, ikSharesEncloser } from "./check_inst_keys"
 import {
   CW_FR_MOD,
   cwBuildFrames,
@@ -420,7 +420,21 @@ function psMember(p: i32, m: i32, mi: i32) {
 // instance, which for a nested function is the instance walking its enclosing frame.
 function psValueInst(d: i32, inst: i32): i32 {
   const parent = if psTemplate { PS_INST_PLAIN } else { psParentInst(inst, d) }
-  return if ikGeneric(d) && !psTemplate { psOpenInst(d, parent) } else { parent }
+  return if psPerBinding(d) && !psTemplate { psOpenInst(d, parent) } else { parent }
+}
+
+// Whether `d` has an instance per binding of its own; one that shares its encloser's instance is
+// walked with its frame.
+function psPerBinding(d: i32): boolean {
+  return ikGeneric(d) && !ikSharesEncloser(d)
+}
+
+// Walks function `d`, nested in the frame `inst` walks, with that frame: a later call through it
+// at `inst` does not walk it again.
+function psWalkShared(d: i32, inst: i32) {
+  psWalked[i32ToStr(d) + ":" + i32ToStr(inst)] = true
+  psWalkFn(d, inst)
+  return 0
 }
 
 // Walks function `d`'s body in instance `inst`.
@@ -537,13 +551,13 @@ function psStmt(s: i32, inst: i32, cur: i32): i32 {
   if n is FuncDecl && n.fnName != "" {
     // A nested named function is a member of its own binding. One with an instance per binding
     // is walked per instance, as a top-level one is; any other shares the instance walking it.
-    if ikGeneric(s) {
+    if psPerBinding(s) {
       const oi = psValueInst(s, inst)
       psMember(psPlace(PS_BIND, s, inst), s, oi)
       psDeferOpen(s, oi)
     } else {
       psMember(psPlace(PS_BIND, s, inst), s, inst)
-      psWalkFn(s, inst)
+      psWalkShared(s, inst)
     }
     return -1
   }
@@ -568,7 +582,7 @@ function psVal(e: i32, inst: i32, cur: i32): i32 {
     FuncDecl => {
       const p = psPlace(PS_VAL, e, inst)
       psMember(p, e, inst)
-      psWalkFn(e, inst)
+      psWalkShared(e, inst)
       return p
     }
     Call => {
@@ -716,7 +730,7 @@ function psIdent(e: i32, inst: i32): i32 {
 // declaration `inst` instances, or open.
 function psCalleeInst(e: i32, d: i32, inst: i32, parent: i32): i32 {
   if psTemplate { return PS_INST_PLAIN }
-  if !ikGeneric(d) { return parent }
+  if !psPerBinding(d) { return parent }
   for r in psRowsAt[e] ?? [] {
     if instVecCalleeAt(r) == d {
       const ns: string[] = []
