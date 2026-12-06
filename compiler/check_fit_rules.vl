@@ -276,6 +276,7 @@ import {
 } from "./check_nj_join"
 import { calleeNamesDecl } from "./check_hand_back"
 import {
+  coalFoldsToLeft,
   narrowedFromTyOf,
   nodeTyIx,
   nodeTyIxOf,
@@ -474,12 +475,87 @@ import {
 } from "./check_state"
 import { curFnOwner, joinClashMsg, joinClashMsgSet } from "./check_subst"
 import {
+  T,
+  TY_BOOL,
+  TY_ERR,
+  TY_F32,
+  TY_F64,
+  TY_I32,
+  TY_I64,
+  TY_NULL,
+  TY_VOID,
+  TyArray,
+  TyErr,
+  TyFunc,
+  TyLit,
+  TyMap,
+  TyNeg,
+  TyNullable,
+  TyObj,
+  TyPrim,
+  TyUnion,
+  TyVar,
+  cStructTyIxSet,
+  cTyIxSetHas,
+  cUserTypes,
+  cUserTypesVer,
+  cVariantMemberTyIxSet,
+  cVariantMemberTyIxs,
+  genAppRowOf,
+  litBaseTy,
+  litUnionAliasNameOfTy,
+  mkArrayTy,
+  mkFuncTy,
   mkJoinNullableTy,
+  mkLitTy,
+  mkMapTy,
+  mkNullableTy,
+  mkObjTy,
+  nwTyIxs,
+  objFieldIndexOf,
+  objFieldType,
+  structNameOfTy,
+  tyAllMaps,
+  tyArrayElemIx,
+  tyAt,
+  tyBearsNull,
+  tyChildrenOf,
+  tyDeeperThan,
+  tyElemOf,
+  tyElemOpen,
+  tyEmitNameNonEmpty,
+  tyEq,
+  tyEqSameHoles,
+  tyFieldTyOf,
+  tyHasHole,
+  tyHasInferHole,
+  tyHasLitMemberText,
+  tyHoldsObjDeep,
   tyHoleJoin,
+  tyIsHole,
+  tyIsLitUnion,
+  tyIsNulI32BackedListInner,
   tyIsPrimIx,
+  tyIsPrimNamed,
+  tyIxIsView,
+  tyKeyOf,
+  tyKeyOpen,
+  tyLitMemberTexts,
+  tyMutEpoch,
+  tyNameAtoms,
   tyPathCycles,
   tyPathWith,
+  tyReachesEmptyHole,
+  tyReachesUnion,
+  tySame,
+  tyScalarBasePrim,
+  tyToEmitName,
+  tyToStr,
+  tyToStrUser,
+  tyToStructStr,
+  tyValOf,
   tyVarOwnerOf,
+  tyWideUnionMinted,
 } from "./check_types"
 import { demangleName } from "./check_suggest"
 import { placeElemTy, tpBoundOfName } from "./check_tp_bound"
@@ -499,6 +575,7 @@ import {
   fieldStorageEq,
   listJoinStorageDiffers,
   listPairNeedsCopy,
+  numWidens,
   objFieldNameSetsEq,
   recAdLanding,
   recDeclaredRowOf,
@@ -536,83 +613,6 @@ import {
   tpApartConcrete,
   tpApartConcreteSet,
 } from "./check_type_shape"
-import {
-  T,
-  TY_BOOL,
-  TY_ERR,
-  TY_F32,
-  TY_F64,
-  TY_I32,
-  TY_I64,
-  TY_NULL,
-  TY_VOID,
-  TyArray,
-  TyErr,
-  TyFunc,
-  TyLit,
-  TyMap,
-  TyNeg,
-  TyNullable,
-  TyObj,
-  TyPrim,
-  TyUnion,
-  TyVar,
-  cStructTyIxSet,
-  cTyIxSetHas,
-  cUserTypes,
-  cUserTypesVer,
-  cVariantMemberTyIxSet,
-  cVariantMemberTyIxs,
-  genAppRowOf,
-  litBaseTy,
-  litUnionAliasNameOfTy,
-  mkArrayTy,
-  mkFuncTy,
-  mkLitTy,
-  mkMapTy,
-  mkNullableTy,
-  mkObjTy,
-  nwTyIxs,
-  objFieldIndexOf,
-  objFieldType,
-  structNameOfTy,
-  tyAllMaps,
-  tyArrayElemIx,
-  tyAt,
-  tyBearsNull,
-  tyChildrenOf,
-  tyDeeperThan,
-  tyElemOf,
-  tyElemOpen,
-  tyEmitNameNonEmpty,
-  tyEq,
-  tyEqSameHoles,
-  tyFieldTyOf,
-  tyHasHole,
-  tyHasInferHole,
-  tyHasLitMemberText,
-  tyHoldsObjDeep,
-  tyIsHole,
-  tyIsLitUnion,
-  tyIsNulI32BackedListInner,
-  tyIsPrimNamed,
-  tyIxIsView,
-  tyKeyOf,
-  tyKeyOpen,
-  tyLitMemberTexts,
-  tyMutEpoch,
-  tyNameAtoms,
-  tyReachesEmptyHole,
-  tyReachesUnion,
-  tySame,
-  tyScalarBasePrim,
-  tyToEmitName,
-  tyToStr,
-  tyToStrUser,
-  tyToStructStr,
-  tyValOf,
-  tyWideUnionMinted,
-} from "./check_types"
 import { objSigSame } from "./check_union_arm_msgs"
 import { mkJoinUnionTy, mkUnionTy, tyIsNumUnion } from "./check_union_mint"
 import { isWideLitJoin, mkWideStrLitTy } from "./check_wide_lits"
@@ -685,6 +685,8 @@ import {
   tyHasTyVar,
   tyHoldsHole,
   tyHoldsNumericPrim,
+  tyIsFloatPrim,
+  tyIsIntPrim,
   tyIsListTy,
   tyLitSetMemberLexes,
   tysHaveTyVarIn,
@@ -9444,7 +9446,7 @@ export function objLitUndeclaredErr(
 // The bound's members, as three parallel columns filled in source order: `names[i]`, `tys[i]`
 // (the call's function type for a method, or the field's declared type for a colon member),
 // and `isMethod[i]`. A zero-ary closure field satisfies a method bound by construction, but not
-// the converse — a UFCS-satisfied value carries no closure (`docs/constraints-design.md` OQ-1).
+// the converse — a UFCS-satisfied value carries no closure (`docs/internals/constraints-design.md` OQ-1).
 export function boundMembersOf(
   root: i32,
   names: string[],
@@ -11080,10 +11082,13 @@ export function recordJoinBoxTy(ix: i32, t: i32): i32 {
   return r
 }
 
-// Records union `t` as the box destination of node `ix` alone, the instance's where an
-// elaboration re-checks it, else the program's.
+// Records union `t` as the box destination of node `ix`, the instance's where an elaboration
+// re-checks it, else the program's: and of the left operand a `??` folds to (`coalFoldsToLeft`),
+// which is delivered where the `??` is.
 function boxTyStamp(ix: i32, t: i32): i32 {
   for op in optReadParts[ix] ?? [] { boxTyStampOne(op, t) }
+  const n = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
+  if n is BinExpr && coalFoldsToLeft(n) { recordBoxTy(n.binLeft, t) }
   return boxTyStampOne(ix, t)
 }
 
@@ -11294,15 +11299,85 @@ function tyMutual(a: i32, b: i32): boolean {
   return assignable(a, b) && assignable(b, a)
 }
 
-// The list member of union `u` the array literal `ix` is built at: the first whose element type
-// each element has exactly, else the first each element fits, else the first list member, looking
-// through `| null` and nested unions (a recursive alias's union holds itself that way); -1 for none.
+// The list member of union `u` the array literal `ix` is built at: the one whose element type
+// each element has exactly, else the nearest each element fits (spec T3.1), else the first list
+// member, looking through `| null` and nested unions (a recursive alias's union holds itself that
+// way); -1 for none.
 function listLitUnionArm(u: i32, ix: i32): i32 {
   const own = listLitExactArm(u, ix)
   if own >= 0 { return own }
-  const fit = listMemberIn(u, ix, 1, 6)
+  const fit = listLitNearestArm(u, ix)
   if fit >= 0 { return fit }
   return listMemberIn(u, ix, 2, 6)
+}
+
+// The list member of union `u` array literal `ix` lands in when no member is its own (spec T3.1):
+// of those each element fits, the one whose element is nearest (`listElemNearer`); -1 for none.
+// The one choice every delivery of a list literal into a union reads.
+export function listLitNearestArm(u: i32, ix: i32): i32 {
+  const fits: i32[] = []
+  listMembersFitting(u, ix, [], fits)
+  return listNearestMember(fits)
+}
+
+// `listLitNearestArm` over the members `ms` themselves, not looking into nested unions.
+export function listLitNearestMember(ms: i32[], ix: i32): i32 {
+  const fits: i32[] = []
+  for m in ms {
+    if m >= 0 && tyAt(m) is TyArray && arrLitFitsList(ix, m, false, 6) {
+      fits.push(m)
+    }
+  }
+  return listNearestMember(fits)
+}
+
+// Every list member of union `u` each element of array literal `ix` fits, in member order,
+// looking through `| null` and nested unions, each union once (`seen`).
+function listMembersFitting(u: i32, ix: i32, seen: i32[], out: i32[]) {
+  const d = nonNullTy(u)
+  if d < 0 || i32ListHas(seen, d) { return 0 }
+  seen.push(d)
+  const t = tyAt(d)
+  if t is TyUnion {
+    for m in t.uMembers {
+      if m >= 0 {
+        if tyAt(m) is TyArray && arrLitFitsList(ix, m, false, 6) {
+          if !i32ListHas(out, m) { out.push(m) }
+        }
+        listMembersFitting(m, ix, seen, out)
+      }
+    }
+  }
+  return 0
+}
+
+// The member of `ms` no other is nearer than (`listElemNearer`), the first such; -1 when empty.
+function listNearestMember(ms: i32[]): i32 {
+  for a in ms {
+    let beaten = false
+    for b in ms {
+      if b != a && listElemNearer(b, a, []) { beaten = true }
+    }
+    if !beaten { return a }
+  }
+  return -1
+}
+
+// Whether list type `a`'s element is a nearer landing than `b`'s for elements that fit both
+// (spec T3.1): a number that widens losslessly to the other, or an integer beside a float; a
+// nested list by its own element, each list type once (`seen`).
+function listElemNearer(a: i32, b: i32, seen: i32[]): boolean {
+  if i32ListHas(seen, a) { return false }
+  seen.push(a)
+  const ea = nonNullTy(tyArrayElemIx(a))
+  const eb = nonNullTy(tyArrayElemIx(b))
+  if ea < 0 || eb < 0 || ea == eb { return false }
+  if tyAt(ea) is TyArray && tyAt(eb) is TyArray {
+    return listElemNearer(ea, eb, seen)
+  }
+  if numWidens(ea, eb) { return true }
+  if numWidens(eb, ea) { return false }
+  return tyIsIntPrim(ea) && tyIsFloatPrim(eb)
 }
 
 // The list member of union `u` array literal `ix` has exactly: its own type, else the first
@@ -12264,8 +12339,11 @@ function fnArmsFitting(t: i32, src: i32): i32[] {
 // must be typed to choose one (coordinator ruling, D17889). 1 when refused.
 export function fnUnionArmAmbiguous(x: i32, dstTy: i32): i32 {
   const nx = parenPeelIx(x)
-  if nx < 0 || nx >= P.nodes.length || !(nodeAt(nx) is Ident) { return 0 }
-  const d = identDeclOf(nx)
+  if nx < 0 || nx >= P.nodes.length { return 0 }
+  const lit = nodeAt(nx)
+  const isLam = lit is FuncDecl && lit.fnName == ""
+  if !isLam && !(lit is Ident) { return 0 }
+  const d = if isLam { nx } else { identDeclOf(nx) }
   const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   if !(f is FuncDecl) { return 0 }
   let open = false
@@ -12274,7 +12352,7 @@ export function fnUnionArmAmbiguous(x: i32, dstTy: i32): i32 {
     if pn is Param && pn.parType < 0 { open = true }
   }
   if !open || fnArmOf(dstTy) >= 0 { return 0 }
-  const fits = fnArmsFitting(nonNullTy(dstTy), fnNameOwnTy(nx))
+  const fits = if isLam { lamArmsTaking(nonNullTy(dstTy), f) } else { fnArmsFitting(nonNullTy(dstTy), fnNameOwnTy(nx)) }
   if fits.length < 2 { return 0 }
   tErr(
     "this function fits more than one member of the union ("
@@ -12285,6 +12363,32 @@ export function fnUnionArmAmbiguous(x: i32, dstTy: i32): i32 {
     x,
   )
   return 1
+}
+
+// The function arms of union `t` a lambda literal `lam` could be built at, in member order: those
+// of its arity whose parameter types each annotated parameter takes and whose result an annotated
+// result fits. An un-annotated body is typed by the arm it is built at, so it selects none.
+function lamArmsTaking(t: i32, lam: FuncDecl): i32[] {
+  const out: i32[] = []
+  const d = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  if !(d is TyUnion) { return out }
+  for m in d.uMembers {
+    const mf = if m >= 0 { tyAt(m) } else { null }
+    if mf is TyFunc && mf.fnParamTypes.length == lam.fnParams.length {
+      let takes = true
+      let i = 0
+      while i < lam.fnParams.length {
+        const pn = nodeAt(lam.fnParams[i])
+        const pt = if pn is Param && pn.parType >= 0 { nodeTyOf(lam.fnParams[i]) } else { -1 }
+        if pt >= 0 && !assignable(mf.fnParamTypes[i], pt) { takes = false }
+        i = i + 1
+      }
+      const rt = if lam.fnRet >= 0 { nodeTyOf(lam.fnRet) } else { -1 }
+      if rt >= 0 && !assignable(rt, mf.fnRet) { takes = false }
+      if takes { out.push(m) }
+    }
+  }
+  return out
 }
 
 // `t` itself when it is a function type, else the one function member of union `t`; -1 when

@@ -1,0 +1,290 @@
+// `check_call_bounds.vl` — the bound check at a call of a generic function: each bounded type
+// parameter the call bound is resolved against its concrete type in the call site's scope. The
+// direct spelling `f(x, a)` and the member spelling `x.f(a)` both ask it (spec E11.4, T9.2).
+
+import {
+  FuncDecl,
+  fnHasTpBound,
+  fnTpBoundOf,
+  nodeAt,
+  ovSetAt,
+  ovSetBad,
+  ufcsAliasInScope,
+} from "./ast"
+import { checkNodeHook } from "./check_core_state"
+import {
+  rcwBdCall,
+  rcwBdConc,
+  rcwBdCovs,
+  rcwBdDecl,
+  rcwBdTp,
+} from "./check_covar_pins"
+import {
+  inferQuiet,
+  tpEnvNames,
+  tpEnvPush,
+  tpEnvTruncate,
+} from "./check_cursor"
+import { boundObjRootOf } from "./check_decl_scan"
+import { ovPickFor } from "./check_demands"
+import { boundText } from "./check_diag_text"
+import { boundMembersOf, cohRecord, rcwCovs } from "./check_fit_rules"
+import { getterBoundNote, getterFnFor } from "./check_getter_effects"
+import { onInferStack } from "./check_infer_rows"
+import { checkBoundSubsumes } from "./check_node_rules"
+import { ovRefuseMsg } from "./check_overload"
+import { assignable, tErr } from "./check_relate_core"
+import { moduleNameTyOf } from "./check_scopes"
+import { tpBoundOfName } from "./check_tp_bound"
+import {
+  T,
+  TyFunc,
+  TyObj,
+  TyVar,
+  objFieldType,
+  tyAt,
+  tyHasHole,
+  tyToStr,
+} from "./check_types"
+import { fnDeclIx } from "./check_write_scan"
+
+// —— the witness: satisfaction is the existing call resolution ————————————————
+// `x.m(a)` under a bound resolves by the same order every method call uses — a field of the
+// receiver first, then a free `self`-function in scope. Returns a stable string naming which
+// won (`"field"`, the mangled `self`-function name, `"*"` when several of an overload set's do, or `""`) — the coherence key's value and the words the disagreement diagnostic prints (resolved in the instantiation site's own module scope, D1191).
+function witnessOf(memberName: string, wantTy: i32, concTy: i32, ix: i32) {
+  if concTy < 0 || wantTy < 0 { return "" }
+  const ct = tyAt(concTy)
+  if ct is TyObj {
+    const ft = objFieldType(ct, memberName)
+    if ft >= 0 {
+      if assignable(ft, wantTy) { return "field" }
+      return ""
+    }
+  }
+  // An overload set (O1) answers by the receiver, as `ufcsCallTy` does, not by its first row.
+  let mangled = ufcsAliasInScope(ix, memberName)
+  const ovRow = ovSetAt(ix, memberName)
+  if ovRow >= 0 && !ovSetBad[ovRow] {
+    mangled = ovPickFor(ovRow, concTy)
+    if mangled == "" { return "" }
+    if mangled == "*" { return "*" }
+  }
+  const fnTy = moduleNameTyOf(mangled)
+  if fnTy < 0 { return "" }
+  const ft2 = tyAt(fnTy)
+  if ft2 is TyFunc {
+    const wt = tyAt(wantTy)
+    if wt is TyFunc {
+      // The receiver occupies slot 0 and the bound's arguments fill the rest —
+      // the arity `ufcsCallTy` enforces, asked here of a type rather than of a
+      // node so it can be asked before any call exists.
+      if ft2.fnParamTypes.length != wt.fnParamTypes.length + 1 { return "" }
+      if !assignable(concTy, ft2.fnParamTypes[0]) { return "" }
+      let i = 0
+      while i < wt.fnParamTypes.length {
+        // A bound parameter whose annotation failed to resolve (reported there) asks nothing.
+        const bp = wt.fnParamTypes[i]
+        if bp >= 0 && !assignable(bp, ft2.fnParamTypes[i + 1]) { return "" }
+        i = i + 1
+      }
+      // A callee whose return is still pending (-2) has not been inferred yet; force it,
+      // exactly as `ufcsCallTy` does, so an un-annotated std export's real type is known here rather than guessed.
+      let retTy = ft2.fnRet
+      if retTy == (-2) {
+        if !onInferStack(mangled) {
+          const dIx = fnDeclIx[mangled] ?? -1
+          if dIx >= 0 {
+            checkNodeHook(dIx)
+            const re = tyAt(moduleNameTyOf(mangled))
+            if re is TyFunc { retTy = re.fnRet }
+          }
+        }
+      }
+      if !assignable(retTy, wt.fnRet) { return "" }
+      return mangled
+    }
+  }
+  return ""
+}
+
+// The instantiation-site check: for each bounded type parameter the call actually bound,
+// resolves every bound member against the concrete type in this site's scope and refuses
+// what nothing satisfies. The bound's own member types resolve with the parameter bound to
+// the concrete type, which is what makes `{ eq(T): boolean }` mean "eq takes another one of me" at each instantiation with no self-type machinery.
+export function checkBoundsAtCall(
+  who: string,
+  declIx: i32,
+  bNames: string[],
+  bTys: i32[],
+  ix: i32,
+) {
+  if declIx < 0 { return 0 }
+  if !fnHasTpBound(declIx) { return 0 }
+  const dn = nodeAt(declIx)
+  if !(dn is FuncDecl) { return 0 }
+  let k = 0
+  while k < dn.fnTyParams.length {
+    const bAnn = fnTpBoundOf(declIx, k)
+    if bAnn >= 0 {
+      const tpName = dn.fnTyParams[k]
+      let conc = -1
+      let bi = 0
+      while bi < bNames.length {
+        if bNames[bi] == tpName { conc = bTys[bi] }
+        bi = bi + 1
+      }
+      // Handed another generic's type parameter, the bound becomes that parameter's requirement
+      // (spec T9.7) and is asked at each of its instances; a written bound of its own must grant
+      // it here, at the declaration.
+      if conc >= 0 {
+        const ct0 = tyAt(conc)
+        if ct0 is TyVar {
+          if ct0.tvName.length > 0 {
+            if ct0.tvName[0] != '?' {
+              if tpBoundOfName(ct0.tvName) >= 0 {
+                checkBoundSubsumes(ct0.tvName, tpName, bAnn, who, ix)
+              }
+              k = k + 1
+              continue
+            }
+          }
+        }
+      }
+      if conc >= 0 && !tyHasHole(conc) {
+        const root = boundObjRootOf(bAnn)
+        if root < 0 {
+          tErr(
+            "`"
+              + boundText(bAnn)
+              + "` is not a bound — a bound is a type with method members (`type "
+              + boundText(bAnn)
+              + " = { m(): R }`) or an inline `{ m(): R }`",
+            ix,
+          )
+        } else {
+          // Bind the parameter to the CONCRETE type while the bound's member
+          // types resolve, so a self-referential member means what it says here.
+          const envAt = tpEnvNames.length
+          tpEnvPush(tpName, conc, -1)
+          const bn: string[] = []
+          const bt: i32[] = []
+          const bm: boolean[] = []
+          boundMembersOf(root, bn, bt, bm)
+          tpEnvTruncate(envAt)
+          const tyKey = tyToStr(conc)
+          const bCovs: string[] = []
+          let m = 0
+          while m < bn.length {
+            let wit = ""
+            // An unresolved member type is the alias-self-reference case, reported at the
+            // declaration (the body's own use raised it) rather than adding a second voice here.
+            if bt[m] < 0 {
+              m = m + 1
+              continue
+            }
+            if bm[m] {
+              wit = witnessOf(bn[m], bt[m], conc, ix)
+            } else {
+              // A COLON member is a layout demand and stays one: the value must
+              // carry the field, which is ordinary structural assignability.
+              const ct = tyAt(conc)
+              if ct is TyObj {
+                const ft = objFieldType(ct, bn[m])
+                if ft >= 0 {
+                  if assignable(ft, bt[m]) {
+                    wit = "field"
+                    rcwCovs(ft, bt[m], "." + bn[m], bCovs)
+                  }
+                }
+              }
+            }
+            const gBound = getterFnFor(conc, bn[m])
+            if wit == "*" {
+              tErr(
+                tyKey
+                  + " does not satisfy `"
+                  + boundText(bAnn)
+                  + "`: "
+                  + ovRefuseMsg(ovSetAt(ix, bn[m]), bn[m], conc, wit),
+                ix,
+              )
+            } else if wit == "" && gBound != "" {
+              tErr(
+                tyKey
+                  + " does not satisfy `"
+                  + boundText(bAnn)
+                  + "`: "
+                  + getterBoundNote(gBound, bm[m]),
+                ix,
+              )
+            } else if wit == "" && !bm[m] {
+              tErr(
+                tyKey
+                  + " does not satisfy `"
+                  + boundText(bAnn)
+                  + "`: no field `"
+                  + bn[m]
+                  + ": "
+                  + tyToStr(bt[m])
+                  + "` — a field bound is satisfied only by a stored field; to accept a `"
+                  + bn[m]
+                  + "(self: "
+                  + tyKey
+                  + ")` function, bound on `{ "
+                  + methodBoundText(bn[m], bt[m])
+                  + " }`",
+                ix,
+              )
+            } else if wit == "" {
+              let what = bn[m]
+              if bm[m] { what = methodBoundText(bn[m], bt[m]) }
+              tErr(
+                tyKey
+                  + " does not satisfy `"
+                  + boundText(bAnn)
+                  + "`: no `"
+                  + what
+                  + "` — the bound needs a field of that type or a `"
+                  + bn[m]
+                  + "(self: "
+                  + tyKey
+                  + ", …)` function in scope at this call",
+                ix,
+              )
+            } else {
+              cohRecord(who, tyKey, bn[m], wit, ix)
+            }
+            m = m + 1
+          }
+          // D2060 — a colon member wider than the argument's field is the covariant delivery
+          // of a record, and the body writes through the bound's type.
+          if bCovs.length > 0 && !inferQuiet {
+            rcwBdDecl.push(declIx)
+            rcwBdTp.push(tpName)
+            rcwBdConc.push(conc)
+            rcwBdCovs.push(bCovs)
+            rcwBdCall.push(ix)
+          }
+        }
+      }
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+// The method-bound spelling that accepts a `self`-function where a field bound names `name: ty`:
+// a function-typed field's parameters and result, `show(): string` for `show: () => string`.
+function methodBoundText(name: string, ty: i32): string {
+  const t = if ty >= 0 && ty < T.tys.length { tyAt(ty) } else { null }
+  if t is TyFunc {
+    let ps = ""
+    for p in t.fnParamTypes {
+      if ps != "" { ps = ps + ", " }
+      ps = ps + tyToStr(p)
+    }
+    return name + "(" + ps + "): " + tyToStr(t.fnRet)
+  }
+  return name + "(): " + tyToStr(ty)
+}

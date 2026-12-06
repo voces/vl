@@ -76,12 +76,13 @@ import {
   cwCallResultNodes,
   cwCalleeArgOff,
   cwCalleeDeclOf,
+  cwCarrierClimb,
+  cwCarriers,
   cwClaimed,
   cwElemRead,
   cwEscapeByLit,
   cwEscapeByStore,
   cwEscapeKey,
-  cwEscapedHandleNodes,
   cwFieldNameOf,
   cwFileEscape,
   cwFrameOfDecl,
@@ -166,26 +167,38 @@ function cwRecvIsMap(ix: i32): boolean {
   return false
 }
 
-// —— the container escape edge (D852, widened to arrays, maps and stores by D1628) ——
-// Where a member of `set` goes INSIDE something — `{ xs: b }`, `[b]`, `w.f = b`, `m[k] = b`,
-// `xs.push(b)` — and comes back out under a name the closure never saw. Keyed by the
-// container's binding key plus a field name, or `CW_ELEM_FLD` for an element.
+// —— the container escape edge (D852) ——
+// Where a carrier of `set` goes inside something (`{ xs: b }`, `[b]`, `w.f = b`, `xs.push(b)`)
+// to come back out under no name, keyed by container and field (`CW_ELEM_FLD` an element). A
+// handle read out of one container can be stored into another, so the pairs grow to a fixpoint.
 function cwEscapedFields(set: i32[], owners: i32[], flds: string[]) {
-  const uses: i32[] = []
-  cwSetOccs(set, CW_OCC_USE, uses)
-  let i = 0
-  while i < uses.length {
-    const u = uses[i]
-    const k = cwIxUpKind[u]
-    const up = cwIxUp[u]
-    if k == CW_UP_FIELD {
-      cwEscapeByLit(up, cwFieldNameOf(cwIxUpAux[u]), owners, flds)
+  // Terminates: pairs are only added, and each spells a container and a path in the source.
+  let filed = -1
+  while filed != owners.length {
+    filed = owners.length
+    const uses: i32[] = []
+    cwCarriers(set, owners, flds, uses)
+    for u in uses {
+      const k = cwIxUpKind[u]
+      const up = cwIxUp[u]
+      if k == CW_UP_FIELD {
+        cwEscapeByLit(up, cwFieldNameOf(cwIxUpAux[u]), owners, flds)
+      }
+      if k == CW_UP_ELEM { cwEscapeByLit(up, CW_ELEM_FLD, owners, flds) }
+      if k == CW_UP_ASG_RHS { cwEscapeByStore(up, owners, flds) }
+      if k == CW_UP_ARG { cwEscapeByPush(up, owners, flds) }
     }
-    if k == CW_UP_ELEM { cwEscapeByLit(up, CW_ELEM_FLD, owners, flds) }
-    if k == CW_UP_ASG_RHS { cwEscapeByStore(up, owners, flds) }
-    if k == CW_UP_ARG { cwEscapeByPush(up, owners, flds) }
-    i = i + 1
   }
+  return 0
+}
+
+// Every carrier of `set` (`cwCarriers`), with the escapes it needs filed first: the one list the
+// readers below walk, as the closure and the write pass do.
+function cwSetCarriers(set: i32[], out: i32[]) {
+  const owners: i32[] = []
+  const flds: string[] = []
+  cwEscapedFields(set, owners, flds)
+  cwCarriers(set, owners, flds, out)
   return 0
 }
 
@@ -215,7 +228,7 @@ function cwGrow(set: i32[]): i32 {
     const flds: string[] = []
     cwEscapedFields(set, fowners, flds)
     const retFrames: i32[] = []
-    cwRetFrames(set, retFrames)
+    cwRetFrames(set, fowners, flds, retFrames)
     // The set grows by at least one name per round or the loop ends, so the bound is the
     // number of names in the program — cheaper than proving it, and turns any surprise into
     // a decline rather than a hang.
@@ -224,8 +237,7 @@ function cwGrow(set: i32[]): i32 {
     // the set escaped into. A name added below is picked up by the next round, so the
     // fixpoint is the one the whole-arena walk reached.
     const carriers: i32[] = []
-    cwSetOccs(set, CW_OCC_USE, carriers)
-    cwEscapedHandleNodes(fowners, flds, carriers)
+    cwCarriers(set, fowners, flds, carriers)
     let c = 0
     while c < carriers.length {
       const st = cwGrowAt(carriers[c], set, fowners, flds)
@@ -237,6 +249,7 @@ function cwGrow(set: i32[]): i32 {
     // binding, an assignment, or the PARAMETER a call it is handed to declares (D1658).
     const results: i32[] = []
     cwCallResultNodes(retFrames, results)
+    cwCarrierClimb(results, 0)
     let d = 0
     while d < results.length {
       const rk = cwIxUpKind[results[d]]
@@ -278,13 +291,6 @@ function cwGrowAt(x: i32, set: i32[], fowners: i32[], flds: string[]): i32 {
         if cwEscapeKey(cwPeel(n.binLeft)) == -1 { return 2 }
       } else if cwAdd(set, lk) {
         st = 1
-      }
-      // The assignment yields its right side, so what consumes the assignment is one more
-      // edge the value crosses (D2411).
-      const vk = cwIxUpKind[up]
-      if vk == CW_UP_LETINIT || vk == CW_UP_ASG_RHS || vk == CW_UP_ARG {
-        const st2 = cwGrowAt(up, set, fowners, flds)
-        if st2 != 0 { return st2 }
       }
       return st
     }
@@ -435,7 +441,9 @@ function cwTwoUnions(set: i32[]): boolean {
     i = i + 1
   }
   if seen.length < 2 { return false }
-  return cwElemRead(set)
+  const carriers: i32[] = []
+  cwSetCarriers(set, carriers)
+  return cwElemRead(carriers)
 }
 
 function cwSplitStorage(set: i32[]): boolean {
@@ -512,7 +520,7 @@ function covarSetWriteState(set: i32[], wAt: i32[]): i32 {
     wAt[0] = cwLastWriteAt
   }
   if ans == 0 {
-    if !cwClaimed(set) { ans = 2 }
+    if !cwClaimed(set, wowners, wflds) { ans = 2 }
   }
   return ans
 }
@@ -552,16 +560,20 @@ export function covarRowWriteState(xs: i32[], row: i32): i32 {
   return ans
 }
 
-// What the uses of binding `d` do with its value, a use narrowed to another type included.
+// What the uses of binding `d` do with its value, a use narrowed to another type included, and
+// what consumes each assignment a use is the right side of (`cwCarrierClimb`).
 function covarRowBinding(d: i32, row: i32, on: {[i32]: boolean}): i32 {
   let ans = 0
+  const uses: i32[] = []
   const w = cwOccWalk(d)
   while cwOccNext(w) {
-    if cwIxKind[w.row] == CW_OCC_USE {
-      const st = covarRowUse(cwIxNode[w.row], row, on)
-      if st == 1 { return 1 }
-      if st == 2 { ans = 2 }
-    }
+    if cwIxKind[w.row] == CW_OCC_USE { uses.push(cwIxNode[w.row]) }
+  }
+  cwCarrierClimb(uses, 0)
+  for u in uses {
+    const st = covarRowUse(u, row, on)
+    if st == 1 { return 1 }
+    if st == 2 { ans = 2 }
   }
   return ans
 }
@@ -649,7 +661,7 @@ function cwHolderRetyped(hx: i32): boolean {
   const ht = cwNodeTy(hx)
   const set: i32[] = [key]
   const uses: i32[] = []
-  cwSetOccs(set, CW_OCC_USE, uses)
+  cwSetCarriers(set, uses)
   for u in uses {
     const k = cwIxUpKind[u]
     const n = if cwIxUp[u] >= 0 { nodeAt(cwIxUp[u]) } else { null }
@@ -687,7 +699,7 @@ function covarKeyWriteState(key: i32, row: i32): i32 {
 // into a place that does not hold `row`, or a literal's slot of another type.
 function cwSetStored(set: i32[], row: i32): boolean {
   const uses: i32[] = []
-  cwSetOccs(set, CW_OCC_USE, uses)
+  cwSetCarriers(set, uses)
   for u in uses {
     const k = cwIxUpKind[u]
     const up = cwIxUp[u]

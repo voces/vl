@@ -40,7 +40,7 @@ shared; a bound satisfied by a field rule the delivery seam does not hold.
 - **Readers:** every delivery position through
   `compiler/check_assignable.vl:assignableExpr` (`letRule`, `retRule`, `bmRule`, arguments,
   stores, literal fields and elements); bound satisfaction,
-  `compiler/check_calls.vl:checkBoundsAtCall`, which asks for `specialise`, so a `{ n: i32 }` record
+  `compiler/check_call_bounds.vl:checkBoundsAtCall`, which asks for `specialise`, so a `{ n: i32 }` record
   satisfies `<T: { n: i32 | null }>`; the obligation's discharge,
   `compiler/check_program.vl:rcwRunPending`; [`built-ty`](built-ty.md), whose built type is D
   where the verdict is `adopt`; [`is-width`](is-width.md) and [`value-join`](value-join.md).

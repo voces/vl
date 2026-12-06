@@ -1,4 +1,6 @@
+import { nodeTyInstEnter } from "./check_node_tys"
 import { testFault } from "./test_fault"
+import { memberCallTakesBuiltin } from "./ir_member_rung"
 import { eqRepUnionClaimed } from "./ir_eq"
 import { irVerifyFault } from "./ir_verify_fault"
 import { irDce } from "./ir_dce"
@@ -6,7 +8,7 @@ import {
   injectLitArm,
   injectRecArm,
   injectRecPlan,
-  unionRetagOf,
+  unionBankRetagOf,
 } from "./ir_union"
 import { fnrepResultTyOf } from "./fnrep_state"
 import { fnPosHeader, fnPosHeaderOn, gInstShadow } from "./inst_src"
@@ -16,6 +18,7 @@ import {
   instHeaderMemberSlot,
   instHeaderOn,
   instHeaderValueSlot,
+  instKeyedApart,
   instSlotAtSig,
   luAlikeMemberTyAt,
 } from "./inst_ty"
@@ -293,7 +296,6 @@ import {
   heldAsBox,
   irBodyLeaves,
   irBoxRetagNote,
-  irBoxRetaggedAt,
   irCloFieldRetagNote,
   irCompact,
   irCompactNonLeaf,
@@ -305,6 +307,7 @@ import {
   irGlobalStoreTyOf,
   irNodeNew,
   irOpRow,
+  irOutVarOf,
   irPushRecvNote,
   irRecHeapNote,
   irRecHeapNoteOne,
@@ -327,6 +330,7 @@ import {
   refNullable,
   repNulTestArm,
   repNullRefFits,
+  retagSrcTy,
   sIf,
   strNullable,
 } from "./ir"
@@ -757,6 +761,7 @@ import {
 import {
   boxDstTyOf,
   boxOwedAt,
+  boxRecordTyAt,
   boxTyNameAt,
   coerceKindAt,
   exprRecordArmsTy,
@@ -1128,6 +1133,7 @@ import {
   TY_I32,
   TY_I64,
   TY_NEVER,
+  TY_NULL,
   TY_NUL_STR,
   TY_STR,
   TyObj,
@@ -3193,7 +3199,6 @@ function objLitAt(
     }
     if why != "" { return irBMiss(why) }
     const mark = b.length
-    starts.push(mark)
     const own = if decided { -1 } else { fieldExplicitNullOwn(arm, row, fi, valIx) }
     // A decided `null`-unit field holds its one value after the value is read for its effects.
     const nulSlot = decided && repPrim(dk) == "null"
@@ -3962,14 +3967,12 @@ export function readNonNull(b: i32[], v: Opnd, at: i32): Opnd {
   const n = repNodeAt(r)
   if n is RBox { return v }
   if !(n is RNullable) { return irBMiss("read non-null of " + repWhat(r)) }
+  // Typed as the operand past its null, not by the inner rep's first minter: a hash-consed node
+  // (the atom every literal set shares) names any type that minted it, or none.
+  const vt = if v is OVar && v.ov >= 0 && v.ov < ib.irVars.length { subtractTy(ib.irVars[v.ov].vTy, TY_NULL) } else { -1 }
+  const it = if vt >= 0 && repNodeOfTy(vt) == n.rnInner { vt } else { repTyOf(n.rnInner) }
   if n.rnDisc == 1 {
-    return irBLetTempTy(
-      b,
-      { rcV: v, rcAt: at, rcNn: 1 },
-      at,
-      n.rnInner,
-      repTyOf(n.rnInner),
-    )
+    return irBLetTempTy(b, { rcV: v, rcAt: at, rcNn: 1 }, at, n.rnInner, it)
   }
   if n.rnDisc == 4 && !heldAsBox(n.rnInner) {
     // The one arm left is a scalar atom: the box's payload, unboxed at that atom's kind.
@@ -3980,19 +3983,13 @@ export function readNonNull(b: i32[], v: Opnd, at: i32): Opnd {
       { bnV: v, bnAt: at, bnRep: n.rnInner, bnAtom: ak, bnCon: -1 },
       at,
       n.rnInner,
-      repTyOf(n.rnInner),
+      it,
     )
   }
   if n.rnDisc == 4 {
-    return irBLetTempTy(
-      b,
-      { rcV: v, rcAt: at, rcNn: 1 },
-      at,
-      n.rnInner,
-      repTyOf(n.rnInner),
-    )
+    return irBLetTempTy(b, { rcV: v, rcAt: at, rcNn: 1 }, at, n.rnInner, it)
   }
-  return repTemp(b, { rgV: v }, at, n.rnInner)
+  return repTempTy(b, { rgV: v }, at, n.rnInner, it)
 }
 
 // The scalar atom kind (0 `i32` to 5 `f32`, or the vector's) whose payload rep `r` is, or -1.
@@ -10064,10 +10061,10 @@ function opndsAreTemps(os: Opnd[]): boolean {
   return true
 }
 
-// For an argument built into `b` from `at` on that holds a valued `if`: makes each earlier
-// argument in `args` that is a variable or immediate a staged temp at its own start (`starts`),
-// so the lowering writes them all below the `if` in order. False, with the temp's miss, when one
-// cannot be built; a lead with no stage at all is the compiler's fault (`leadBelowFault`).
+// For an argument built into `b` from `at` on that holds a valued `if`: makes each earlier variable
+// or immediate in `args` a staged temp after its definition in its own span (`leadDefinedAt`), so
+// the lowering writes them all below the `if` in order. False, with the temp's miss, when one cannot
+// be built; a lead with no stage at all is the compiler's fault (`leadBelowFault`).
 export function irBStageLeads(
   b: i32[],
   at: i32,
@@ -10104,7 +10101,16 @@ export function irBStageLeads(
       const t = irBLetTempTy(one, { sgV: a }, argIxs[j], irBOpRep(a), ty)
       if ibMiss != "" { return false }
       if one.length != 1 { return leadBelowFault("staged lead temp") }
-      insertAt(b, starts[j], one[0])
+      insertAt(
+        b,
+        leadDefinedAt(
+          b,
+          a,
+          starts[j],
+          if j + 1 < starts.length { starts[j + 1] } else { at },
+        ),
+        one[0],
+      )
       let k = j + 1
       while k < starts.length {
         starts[k] = starts[k] + 1
@@ -10115,6 +10121,21 @@ export function irBStageLeads(
     j = j + 1
   }
   return true
+}
+
+// The position in `b` just after the last node from `from` up to `to` that writes lead `a` (an
+// assignment, or a valued statement's out, `irOutVarOf`), else `from`: a lead is staged after it.
+function leadDefinedAt(b: i32[], a: Opnd, from: i32, to: i32): i32 {
+  if !(a is OVar) { return from }
+  let at = from
+  let i = from
+  while i < to && i < b.length {
+    const n = ib.irNodes[b[i]]
+    const w = n is SAssign && n.asDst == a.ov || irOutVarOf(n) == a.ov
+    if w { at = i + 1 }
+    i = i + 1
+  }
+  return at
 }
 
 // For leads `args` built into `b` before `at` that no stage can hold below the statements built
@@ -11023,6 +11044,10 @@ function stagedOperands(
 // A string method legacy's call ladder takes by name (`exprIsStrMethod`): its receiver and
 // arguments, then legacy's own tail. Any other method is a miss that names it.
 function methodRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
+  // An instance whose receiver a `self`-function admits calls it, not the built-in.
+  if !memberCallTakesBuiltin(ix, ibFnIx) {
+    return nonBuiltinMethodRhs(b, c, m, ix)
+  }
   // A push onto a list; a record's function-valued field named `push` is the closure call below.
   const listPush = m.memProp == "push"
     && repNodeAt(repNodeOfTy(nodeTyAt(m.memObj, ibFnIx))) is RList
@@ -11098,28 +11123,7 @@ function methodRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   } else if exprIsStrIndexOf(ix, ibFnIx) && c.callArgs.length == 1 {
     op = if m.memProp == "includes" { "includes" } else { "indexof" }
   } else if !exprIsStrMethod(ix, ibFnIx, "slice") {
-    // A function-valued field of a record, called through its closure as legacy's `emitCallRef`.
-    if callRefPlainKey(ix, ibFnIx) != "" { return closureCallRhs(b, c, ix) }
-    // A field holding a returned record whole, which `emitCallCore` sends to `emitCallRef`, is
-    // called at its member, as `emitHolderCall` reads it.
-    if holderCallSigs(ix, ibFnIx).length > 0 && fieldCallRoutesRef(c, ix) {
-      return holderCallRhs(b, c, ix)
-    }
-    // A call through a field no function reaches is `unreachable` (`emitNullCalleeCall`), padded
-    // with a second where the call is typed `never` (`callEndsNever`).
-    if callCalleeDead(ix, c, ibFnIx) {
-      return { dnAt: ix, dnPad: callEndsNeverHere(ix), dnRead: [] }
-    }
-    // Under INST's header, a `self`-function this instance's receiver takes is a direct call of it.
-    const ms = if ibHeaderKey >= 0 { instHeaderMemberSlot(
-      ix,
-      nodeTyAt(m.memObj, ibFnIx),
-      m.memProp,
-      c.callArgs.length + 1,
-    ) } else { -1 }
-    if ms >= 0 { return directCallAt(b, c, ix, ms, m.memObj) }
-    callSplitRefuse(c, ix)
-    return missRhs("method " + m.memProp)
+    return nonBuiltinMethodRhs(b, c, m, ix)
   }
   const starts = [b.length]
   const args: Opnd[] = [strPartAt(b, m.memObj)]
@@ -11139,6 +11143,34 @@ function methodRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   }
   const r: Rhs = { soOp: op, soArgs: args, soAt: ix }
   return r
+}
+
+// A method call no built-in lowering takes: a function-valued field's closure call, a field
+// holding a returned record, a dead callee, or, under INST's header, the `self`-function this
+// instance's receiver takes. Any other is a miss that names it.
+function nonBuiltinMethodRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
+  // A function-valued field of a record, called through its closure as legacy's `emitCallRef`.
+  if callRefPlainKey(ix, ibFnIx) != "" { return closureCallRhs(b, c, ix) }
+  // A field holding a returned record whole, which `emitCallCore` sends to `emitCallRef`, is
+  // called at its member, as `emitHolderCall` reads it.
+  if holderCallSigs(ix, ibFnIx).length > 0 && fieldCallRoutesRef(c, ix) {
+    return holderCallRhs(b, c, ix)
+  }
+  // A call through a field no function reaches is `unreachable` (`emitNullCalleeCall`), padded
+  // with a second where the call is typed `never` (`callEndsNever`).
+  if callCalleeDead(ix, c, ibFnIx) {
+    return { dnAt: ix, dnPad: callEndsNeverHere(ix), dnRead: [] }
+  }
+  // Under INST's header, a `self`-function this instance's receiver takes is a direct call of it.
+  const ms = if ibHeaderKey >= 0 { instHeaderMemberSlot(
+    ix,
+    nodeTyAt(m.memObj, ibFnIx),
+    m.memProp,
+    c.callArgs.length + 1,
+  ) } else { -1 }
+  if ms >= 0 { return directCallAt(b, c, ix, ms, m.memObj) }
+  callSplitRefuse(c, ix)
+  return missRhs("method " + m.memProp)
 }
 
 // Whether call `c` is a no-argument `.pop()`.
@@ -12962,21 +12994,14 @@ function deliver(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
 }
 
 // Union box `v` of delivered node `at` at union type `dstTy`: retagged where its type's members sit
-// under other tags there (`unionRetagOf`), else `v` as it stands. The source is the node's checked
-// type, since union boxes share one rep; both types must be closed unions, else nothing is decided.
+// under other tags there, else `v` as it stands, decided at the checker's box stamp at `at`
+// (`unionBankRetagOf`) from `retagSrcTy`. Both types must be closed unions, else nothing is
+// decided.
 function unionRetagged(b: i32[], v: Opnd, dstTy: i32, at: i32): Opnd {
   if ibMiss != "" || dstTy < 0 || !(v is OVar) { return v }
   const r = irBOpRep(v)
-  if (
-    !heldAsBox(r)
-    || v.ov < 0
-    || v.ov >= ib.irVars.length
-    || irBoxRetaggedAt(ib, v.ov)
-  ) {
-    return v
-  }
-  const u = unwrapParen(at)
-  const st = if u >= 0 && u < P.nodes.length { nodeTyAt(u, ibFnIx) } else { -1 }
+  if !heldAsBox(r) || v.ov < 0 || v.ov >= ib.irVars.length { return v }
+  const st = retagSrcTy(ib, v.ov, at, ibFnIx)
   if (
     st < 0
     || st == dstTy
@@ -12987,7 +13012,22 @@ function unionRetagged(b: i32[], v: Opnd, dstTy: i32, at: i32): Opnd {
   }
   const f: i32[] = []
   const t: i32[] = []
-  if unionRetagOf(st, dstTy, f, t) < 0 {
+  const bank = boxRecordTyAt(at, ibFnIx)
+  const rr = unionBankRetagOf(st, bank, dstTy, f, t)
+  if rr == -4 {
+    emitFailAt(
+      "emitProgram: internal: a union box of "
+        + tyToStr(st)
+        + " is delivered at "
+        + tyToStr(dstTy)
+        + ", where the checker's box stamp at the node ("
+        + (if bank < 0 { "none" } else { tyToStr(bank) })
+        + ") decides another retag, so the delivery has no one destination",
+      at,
+    )
+    return v
+  }
+  if rr < 0 {
     emitFailAt(
       "emitProgram: a union box of "
         + tyToStr(st)
@@ -22659,11 +22699,14 @@ function stmtNode(b: i32[], ix: i32, sibs: i32[], pos: i32) {
   if n is Paren && nodeAt(unwrapParen(ix)) is Call {
     return stmtNode(b, unwrapParen(ix), sibs, pos)
   }
-  if n is Call {
+  // A call a `self`-function took over its spelling's built-in is that function's call, below.
+  if n is Call && memberCallTakesBuiltin(ix, ibFnIx) {
     if isPopStmt(n) { return popStmt(b, n, ix) }
     if isListClearStmt(n) { return clearStmt(b, n, ix) }
     if isMapClearStmt(n) { return mapClearStmt(b, n, ix) }
-    const ms = mapSetCallOf(n)
+  }
+  if n is Call {
+    const ms = if memberCallTakesBuiltin(ix, ibFnIx) { mapSetCallOf(n) } else { -1 }
     if ms >= 0 && n.callFn < P.nodes.length {
       const mf = nodeAt(n.callFn)
       if !(mf is Member) { return skip("map store callee") }
@@ -23185,7 +23228,10 @@ function paramHeldTy(p: i32, fnIx: i32): i32 {
 // The type a call to `fnIx` delivers parameter `p` at, which its signature notes: a struct
 // parameter at legacy's declared row where its checked type's row is another (`paramHeldTy`).
 function calleeParamTy(p: i32, fnIx: i32): i32 {
+  // A header shares its template's nodes with its callees, so one keyed apart is read in its frame.
+  const was = if instKeyedApart(fnIx) { nodeTyInstEnter(fnIx) } else { -2 }
   const ty = bundleHeldTy(p, paramCheckedTy(p, fnIx))
+  if was != -2 { nodeTyInstEnter(was) }
   if !tyIsRecord(ty) || irTyOpen(ty) { return ty }
   const k = ibCalleeParamAt[p] ?? -1
   if k >= 0 && (ibCalleeParamFn[p] ?? -1) == fnIx { return k }

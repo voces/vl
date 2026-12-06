@@ -75,7 +75,11 @@ case is one `$eq` per interned rep pair over the two held operands.
   member's tag and payload rep (an atom member is asked as the string it rides as); the claim
   admits a box only when every member has one, and a list member only where the layout's wrapper
   for it is its own storage's.
-- **List members** (`compiler/ir_eq.vl:eqListsMeet`): two lists whose elements meet compare by
+- **List members** (`compiler/ir_eq.vl:eqListsMeet`), lists of lists judged by their element pair,
+  recursively, the list `$eq` comparing inner lists that are equal only when both are empty by
+  their lengths (`compiler/ir_eq.vl:eqRepElemEmptyOnly`); a member's tag is the one an `is` test
+  reads (`compiler/emit_obj_lit_fits.vl:isArmTagOfTy`), its payload checked against its own
+  wrapper. Two lists whose elements meet compare by
   their own pair's `$eq` (`eqRepClaimed`, which reads a boolean and an atom id as kinds of their
   own); two whose scalar elements are of classes that never hold equal values are equal only when
   both are empty; a number pair that cannot meet, and any other list pair, declines the claim.
@@ -86,7 +90,8 @@ case is one `$eq` per interned rep pair over the two held operands.
 - The compare's operand boxes are interned for every `==`/`!=` operand of a value union or
   numeric nullable type (`compiler/emit_collect.vl:collectU`), not only for two map reads.
 - Not yet claimed, so still on the legacy routes below: record, map and closure members; packed
-  (`u8[]` to `i16[]`) and `v128` lists; lists of lists, records or atoms; a niche-nullable record.
+  (`u8[]` to `i16[]`) and `v128` lists; lists of records or atoms, and of nullable lists; a list
+  of lists beside a list of scalars (mixed depth); a niche-nullable record.
 
 ## Gaps
 

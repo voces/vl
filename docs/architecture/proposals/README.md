@@ -11,6 +11,7 @@ with status `planned`, saying what it would replace in "How it would be built", 
 | id | the one fact |
 |---|---|
 | [`stackify`](stackify.md) | evaluation order is the order of `let`s; lowering reads a stack-carried mark |
+| [`strict-anf`](strict-anf.md) | every operand a reader reads is an immediate, a temp bound in operand order, or a variable no later operand writes |
 | [`built-ty`](built-ty.md) | a delivery converts between the built type's rep and the place type's rep |
 | [`eq-plan`](eq-plan.md) | `==` is decided by one memoized plan the checker and the emitter both read |
 | [`list-elem-fact`](list-elem-fact.md) | each list-allocation class is "none yet" or the join of its writes |
@@ -27,6 +28,7 @@ with status `planned`, saying what it would replace in "How it would be built", 
 | [`phase-life`](phase-life.md) | every compiler table is released at the entry of the phase after its last reading phase; a read after release traps |
 | [`recv-lookup`](recv-lookup.md) | a method call and an operator use find their declaration by one lookup |
 | [`thin-host`](thin-host.md) | every decision of `vl` no seed-free path needs is made in the seed; the host performs `CMD_*` and decides nothing |
+| [`write-sites`](write-sites.md) | every write to a place reaches every analysis that reads writes, through one enumeration of write sites and of the expressions that carry a value to them |
 
 ## Lifecycle
 

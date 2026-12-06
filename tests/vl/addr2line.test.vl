@@ -1,0 +1,198 @@
+// `vl build --source-map` + `vl addr2line`: a trap's byte offset maps to the LINE that
+// trapped, through -O/-O3 (D3561, sunpa SP-010). This file holds the cases that need no trap:
+// without the flag no map or section is written, and an offset in no function has no answer.
+// The cases that trap a module in a JS engine and map the offset it printed are
+// `tests/node/addr2line.ts`, under `node --test`.
+
+import { fail, it } from "std:test"
+import { EnvOverride, IoError, runProgramWith } from "std:process"
+import { fileSize, pathExists, readFile } from "std:fs"
+import { decodeUtf8Lossy } from "std:utf8"
+import { includes } from "std:array"
+import { join, startsWith, trim } from "std:str"
+import { env, scratchDir } from "./support/harness"
+import { want } from "./support/fmtcli"
+
+// The tree is the working directory, so the fixture is a relative path.
+const DIR = "tests/fixtures/source-map"
+
+type Ran = { code: i32, out: string, err: string }
+
+// `$VL_BIN <args>` under the environment `nativeEnv({ VL_WASM_OPT })` gave the Deno test:
+// no backtrace, no compile cache, binaryen's `wasm-opt`; `$VL_STD`, `$VL_COMPILER_WASM`, the ISA
+// pin and the seed cache are inherited from this process, as `nativeEnv` took them.
+function run(args: string[]): Ran {
+  const edits: EnvOverride[] = [
+    { name: "RUST_BACKTRACE", value: "0" },
+    { name: "VL_NO_COMPILE_CACHE", value: "1" },
+    {
+      name: "VL_WASM_OPT",
+      value: env("VL_BINARYEN") + "/wasm-opt",
+    },
+  ]
+  const r = runProgramWith(
+    env("VL_BIN"),
+    args,
+    { cwd: null, stdin: null, env: edits },
+  )
+  if r is IoError { fail("could not start " + env("VL_BIN") + ": " + r.msg) }
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function build(src: string, out: string, flags: string[]) {
+  const args = ["build", src, "--compiler", env("VL_COMPILER_WASM"), "-o", out]
+  for f in flags { args.push(f) }
+  const r = run(args)
+  want(
+    r.code == 0,
+    "vl build "
+      + src
+      + " "
+      + flags.join(" ")
+      + " failed (rc \{r.code}): "
+      + r.err.trim(),
+  )
+}
+
+function bytesOf(path: string): u8[] {
+  const b = readFile(path)
+  if b is IoError { fail("could not read " + path + ": " + b.msg) }
+  return b
+}
+
+// The unsigned LEB128 at `b[at]`: its value and the index after it.
+function uleb(b: u8[], at: i32): i32[] {
+  let v = 0
+  let s = 0
+  let i = at
+  while true {
+    const x = b[i] as i32
+    i = i + 1
+    v = v | ((x & 0x7f) << s)
+    s = s + 7
+    if x < 0x80 { return [v, i] }
+  }
+}
+
+// The name of the custom section whose payload starts at `i` (after its size).
+function customName(b: u8[], i: i32): string {
+  const l = uleb(b, i)
+  return decodeUtf8Lossy(b.slice(l[1], l[1] + l[0]))
+}
+
+// The names of `b`'s custom sections, in order.
+function sectionNames(b: u8[]): string[] {
+  const names: string[] = []
+  let i = 8
+  while i < b.length {
+    const id = b[i] as i32
+    const n = uleb(b, i + 1)
+    const end = n[1] + n[0]
+    if id == 0 { names.push(customName(b, n[1])) }
+    i = end
+  }
+  return names
+}
+
+// `b` without its custom section `name`.
+function withoutSection(b: u8[], name: string): u8[] {
+  const keep: u8[] = b.slice(0, 8)
+  let i = 8
+  while i < b.length {
+    const start = i
+    const id = b[i] as i32
+    const n = uleb(b, i + 1)
+    const end = n[1] + n[0]
+    let drop = false
+    if id == 0 { drop = customName(b, n[1]) == name }
+    if !drop {
+      let k = start
+      while k < end {
+        keep.push(b[k])
+        k = k + 1
+      }
+    }
+    i = end
+  }
+  return keep
+}
+
+function sameBytes(a: u8[], b: u8[]): boolean {
+  if a.length != b.length { return false }
+  let i = 0
+  while i < a.length {
+    if a[i] != b[i] { return false }
+    i = i + 1
+  }
+  return true
+}
+
+it(
+  "vl build: without --source-map, no map is written and no section is added",
+  () => {
+    const tmp = scratchDir("addr2line_nomap")
+    const flagSets: string[][] = [[], ["-O3"], ["-O3", "--names"]]
+    for flags in flagSets {
+      const wasm = tmp + "/pick.wasm"
+      build(DIR + "/pick.vl", wasm, flags)
+      const sections = sectionNames(bytesOf(wasm))
+      const mapped = pathExists(wasm + ".map")
+      if mapped is IoError { fail("could not stat " + wasm + ".map") }
+      want(
+        !mapped && !sections.includes("sourceMappingURL"),
+        "["
+          + flags.join(" ")
+          + "] wrote a map or a sourceMappingURL: "
+          + sections.join(", "),
+      )
+    }
+    // The map is a side channel: binaryen's code is the same with it, only the section added.
+    const plain = bytesOf(tmp + "/pick.wasm")
+    build(
+      DIR + "/pick.vl",
+      tmp + "/mapped.wasm",
+      [
+        "-O3",
+        "--names",
+        "--source-map",
+      ],
+    )
+    const mapped = withoutSection(
+      bytesOf(tmp + "/mapped.wasm"),
+      "sourceMappingURL",
+    )
+    want(
+      sameBytes(plain, mapped),
+      "-O3 --names with and without --source-map differ beyond the section",
+    )
+    const r = run(["build", DIR + "/pick.vl", "--source-map", "-o", "-"])
+    want(
+      r.code == 2 && r.err.includes("--source-map"),
+      "`--source-map -o -` must refuse (rc 2), got rc \{r.code}: " + r.err,
+    )
+  },
+)
+
+it(
+  "vl addr2line: an offset in no function body has no answer (rc 1), never the last line",
+  () => {
+    const tmp = scratchDir("addr2line_nofn")
+    const wasm = tmp + "/pick.wasm"
+    build(DIR + "/pick.vl", wasm, ["-O3", "--names", "--source-map"])
+    const size = fileSize(wasm)
+    if size is IoError { fail("could not stat " + wasm) }
+    // The type section, the module's last byte (inside a custom section), and past the end.
+    const locs = ["0xa", "\{size - 1}", "999999999"]
+    for loc in locs {
+      const r = run(["addr2line", wasm, loc])
+      want(
+        r.code == 1 && r.out.startsWith("??"),
+        loc + ": want `??` and rc 1, got rc \{r.code}: " + r.out + r.err,
+      )
+    }
+  },
+)
