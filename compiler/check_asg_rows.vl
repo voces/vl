@@ -7,7 +7,17 @@ import {
 // store, and the source/destination stacks an assignability walk keeps against recursion.
 // Emptied by `asgRowsReset`. Does not import the checker.
 import { SparseTable, sparseGet, sparseNew } from "./sparse_table"
-import { ArrayLit, BinExpr, Index, ObjLit, P, Unary, nodeAt } from "./ast"
+import {
+  ArrayLit,
+  BinExpr,
+  Block,
+  IfStmt,
+  Index,
+  ObjLit,
+  P,
+  Unary,
+  nodeAt,
+} from "./ast"
 import { TyArray, tyAt, tyElemOpen } from "./check_types"
 import { parenPeelIx } from "./check_places"
 import { crRows } from "./check_capture_rows"
@@ -104,6 +114,21 @@ export function oerDeclWaits(ix: i32, ty: i32): boolean {
   return ty < 0 && oerIsPending(ix)
 }
 
+// The expression a valued `if` arm hands its join: a block arm's last statement, else the arm.
+export function oerArmTail(arm: i32): i32 {
+  if arm < 0 { return -1 }
+  const a = nodeAt(arm)
+  if a is Block {
+    const n = a.blkStmts.length
+    return if n > 0 { parenPeelIx(a.blkStmts[n - 1]) } else { -1 }
+  }
+  return parenPeelIx(arm)
+}
+
+// By valued `if` node, the arm tails its join waits on an open element for, -1 for an arm that
+// exits; `resolveOpenElemReads` joins them once the element is pinned.
+export let oerIfTails: {[i32]: i32[]} = Map()
+
 // Banks node `ix` for resolution; `pend` marks an operator that answered -1 for its operand.
 export function oerBank(ix: i32, pend: boolean, quiet: boolean) {
   if pend { oerPend[ix] = true }
@@ -126,6 +151,9 @@ export function oerSourceRead(ix: i32): i32 {
     if e is BinExpr {
       next = parenPeelIx(e.binLeft)
       if !oerIsPending(next) { next = parenPeelIx(e.binRight) }
+    } else if e is IfStmt {
+      next = oerArmTail(e.ifThen)
+      if !oerIsPending(next) { next = oerArmTail(e.ifElse) }
     } else if e is Unary {
       next = parenPeelIx(e.unArg)
     }
@@ -195,6 +223,7 @@ export function asgRowsReset() {
   oerSeen = Map()
   oerPend = Map()
   oerAsgDst = Map()
+  oerIfTails = Map()
   bgSrcStack = []
   bgDstStack = []
   asgStoreTys = sparseNew(-1)
