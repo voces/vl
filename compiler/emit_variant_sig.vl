@@ -29,7 +29,7 @@ import {
   tyPathWith,
   tyPrimNameOf,
 } from "./check_types"
-import { armDeclSame, fieldLitTyIn } from "./emit_rep"
+import { armDeclSame, armOwnArmsOf, fieldLitTyIn } from "./emit_rep"
 import {
   armRowIsPlainI32,
   armRowIsStr,
@@ -37,6 +37,7 @@ import {
   variantFieldSlotTable,
 } from "./emit_atom_kinds"
 import { nodeTyAt } from "./emit_capture_frames"
+import { readNarrowedStoreAt } from "./emit_elab"
 import {
   armFieldElemName,
   armFieldElemSame,
@@ -321,7 +322,8 @@ export function crossTagFitRows(
   fnIx: i32,
 ) {
   if vi < 0 || xTy < 0 || vi >= uVarTyIx.length { return 0 }
-  const peers = variantSigPeers(vi)
+  const own = armOwnArmsOf(recvStoreTy(recvIx, fnIx))
+  const peers = ownTagPeers(vi, own)
   if peers.length < 2 || !tyIsRecord(xTy) { return 0 }
   const keys: string[] = [variantTagKey(vi)]
   let holds: i32[] = []
@@ -335,7 +337,7 @@ export function crossTagFitRows(
         holds = recvRecordMembers(recvIx, fnIx)
         holdsRead = true
       }
-      if recvCanHold(holds, yTy) {
+      if recvCanHold(holds, yTy) || i32In(own, yTy) {
         keys.push(k)
         rows.push(j)
         kinds.push(kind)
@@ -343,6 +345,51 @@ export function crossTagFitRows(
     }
   }
   return 0
+}
+
+// The type the receiver at `recvIx` is stored at: the union a narrowed read is narrowed out of.
+function recvStoreTy(recvIx: i32, fnIx: i32): i32 {
+  if recvIx < 0 { return -1 }
+  const st = readNarrowedStoreAt(recvIx, fnIx)
+  return if st >= 0 { st } else { nodeTyAt(recvIx, fnIx) }
+}
+
+// Appends to `tys`, the members a read narrowed at `recvIx` holds, each record its storage union
+// holds under its own tag (`arm-lead` step 4) that one of them takes by width.
+export function ownTagHeldTys(recvIx: i32, fnIx: i32, tys: i32[]) {
+  const n = tys.length
+  for o in armOwnArmsOf(recvStoreTy(recvIx, fnIx)) {
+    let i = 0
+    while i < n {
+      if tys[i] >= 0 && tyIsRecord(tys[i]) && isArmSetKind(tys[i], o) == 1 {
+        tys.push(o)
+        i = n
+      }
+      i = i + 1
+    }
+  }
+  return 0
+}
+
+// `variantSigPeers` of row `vi`, and each row of a record in `own`, the records the receiver's
+// union holds under their own tag (`arm-lead` step 4).
+function ownTagPeers(vi: i32, own: i32[]): i32[] {
+  const peers: i32[] = []
+  for j in variantSigPeers(vi) { peers.push(j) }
+  if own.length == 0 { return peers }
+  let j = 0
+  while j < uVarTyIx.length {
+    if i32In(own, uVarTyIx[j]) && !i32In(peers, j) { peers.push(j) }
+    j = j + 1
+  }
+  return peers
+}
+
+function i32In(xs: i32[], x: i32): boolean {
+  for y in xs {
+    if y == x { return true }
+  }
+  return false
 }
 
 // Whether an `is` of variant row `vi` (tested type `ity`) answers from the value because

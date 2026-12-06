@@ -11,13 +11,17 @@ import {
 } from "./check_obj_shape"
 import {
   armLeadArmNote,
+  armLeadKey,
   armLeadLiftNote,
   armLeadMatesNote,
   armLeadNote,
+  armLeadOf,
   armLeadReset,
   armLeadSettle,
 } from "./emit_arm_lead"
 import { elabBoxDeliveriesInto } from "./emit_elab"
+import { armOwnAdd, armOwnArmsOf, armOwnReset, repRowId } from "./emit_rep"
+import { recFieldsHeldAlike } from "./check_ty_relate"
 
 // Every record delivery into a union the checker and each instance banked, as triples onto
 // `out`: the node, the union, and the static type the delivery is made at.
@@ -47,7 +51,9 @@ function armDeliveriesInto(out: i32[]) {
 // Decides each record shape's lead arm from every delivery, before any row is minted.
 export function armLeadBuild() {
   armLeadReset()
+  armOwnReset()
   const ds: i32[] = []
+  const pairs: i32[] = []
   armDeliveriesInto(ds)
   let i = 0
   // Each (source, union) pair is decided once; a source of the union's own type notes nothing.
@@ -59,6 +65,8 @@ export function armLeadBuild() {
       && !(ds[i + 2] == ds[i + 1] || tySame(ds[i + 2], ds[i + 1]))
     ) {
       seen[pk] = true
+      pairs.push(ds[i + 2])
+      pairs.push(ds[i + 1])
       // A union source delivers each of its record arms.
       const srcs: i32[] = []
       recArmMembers(ds[i + 2], srcs)
@@ -88,5 +96,40 @@ export function armLeadBuild() {
     k = k + 1
   }
   armLeadSettle()
+  return armOwnBuild(pairs)
+}
+
+// The record types each union holds under their own tag, from the (source, union) delivery
+// `pairs`: a shape with no lead whose fields hold its ruled arm's alike, delivered itself or as a
+// union box's own-tag arm, to a fixed point.
+function armOwnBuild(pairs: i32[]) {
+  let changed = true
+  let guard = 0
+  while changed && guard < 64 {
+    changed = false
+    guard = guard + 1
+    let i = 0
+    while i + 1 < pairs.length {
+      const srcs: i32[] = []
+      recArmMembers(pairs[i], srcs)
+      if srcs.length == 0 { srcs.push(pairs[i]) }
+      for o in armOwnArmsOf(pairs[i]) { srcs.push(o) }
+      for st in srcs {
+        const arm = recArmOf(st, pairs[i + 1])
+        const key = armLeadKey(st)
+        if (
+          arm >= 0
+          && key >= 0
+          && repRowId(arm) != key
+          && armLeadOf(st) < 0
+          && recFieldsHeldAlike(st, arm)
+          && armOwnAdd(pairs[i + 1], st)
+        ) {
+          changed = true
+        }
+      }
+      i = i + 2
+    }
+  }
   return 0
 }
