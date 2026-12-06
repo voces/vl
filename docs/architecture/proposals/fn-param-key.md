@@ -31,17 +31,15 @@ once the entry is the type.
   `compiler/check_demands.vl:instGenFnHolePins` for a named one, both recorded by
   `compiler/check_bind_rows.vl:callBindNote`). For a called parameter it is the closed arrow; a
   parameter the body never calls, or hands back, takes the type its row or its destination gives.
-  `compiler/emit_elab.vl:elabSetArgBind` keys the call from that row and, in one rewrite at its
-  exit, puts the row's type in place of every set-typed binding its branches chose, handing the set
-  on as the key's set source.
-- **Producer of the set entry:** `compiler/emit_elab.vl:elabEnqueueAt`, from the set source it
-  already receives, so every keying path writes it: a root call, a call inside an instance, a hole
-  row. The entry is `$fs.<i>` for parameter `<i>`, spelled by the set's function ids
-  (`elabFnIdsStr`), present exactly where `elabBindStr` spells ids today. The entry's value is the
-  set source's type (its interned set id); `elabFnIdsStr` is only its spelling in the key string
-  and is never parsed back. `elabBindSetOf` reads it, and `ekBindSetTy` is derived from it:
-  `elabCallBindSets` and `elabKeySetsCopy` pass their set through the set source, or go, and
-  nothing else writes `ekBindSetTy`, so a key's member set has one record.
+  `compiler/emit_elab.vl:elabCallSetSolved` puts that row's type (`elabRowTys`), carrying the set,
+  in place of a set-typed binding. Every root keying path calls it (`elabSetArgBind`'s exit,
+  `elabDrainHoleRows`, `elabDemandFrom`), and so does the check's shadow key.
+- **Producer of the set entry:** `compiler/emit_elab.vl:elabFsEntries`, under `elabEnqueueAt`,
+  reading the set the type entry carries, or the re-keyed instance's own entry. The entry is
+  `$fs.<i>` for parameter `<i>`, spelled by the set's function ids (`elabFnIdsStr`), never parsed
+  back; a parameter with a `$fs` entry is spelled by its type alone (`elabFsBound`). The target is
+  one record of a key's member set: `elabBindSetOf` reads `$fs`, and `ekBindSetTy` is derived
+  from it (an open question).
 - **Readers:** the instance's substitution binds the parameter at
   `compiler/check_elab_cap.vl:elabFnSetTyMint` of the type and the `$fs` set: closed, and carrying
   the set every legacy storage reader (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged` and its
