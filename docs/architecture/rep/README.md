@@ -37,7 +37,8 @@ and read everywhere a value is built, moved or declared.
    and an unrolled spelling of one arm share a heap at two identities. A field's storage and a
    variant against a struct row show in the node's children and its variant flag. A record type
    with no row of its own takes the node of the row it is stored at, one function answering that
-   row (its narrow union arm, else the declared record it is narrower than). So two types with one
+   row: a record narrower than one union arm takes that arm's node
+   (`compiler/emit_rep.vl:repNarrowArmOf`). So two types with one
    rep share one heap; two reps on one heap are allowed, and a delivery between them is a retag that
    writes no bytes, admitted on that one heap where their fields lower alike
    (`compiler/ir.vl:recordRetag`, the one check for every pair of record reps). One exhaustive match
@@ -106,6 +107,10 @@ paths turn a value into a valtype.
   heaps under one node (`compiler/emit_rep.vl:structHeapKeyDeclined`'s kept classes), and a hole
   record is filled per unit (`compiler/ir.vl:irRecHeapNote`); the row beside the value names the
   heap.
+- A record with no row of its own that is stored at a declared record's struct row keeps a node of
+  its own; its storage row is read beside it (`compiler/emit_rep.vl:askRecordRowTy`, and a map
+  value's through `rtMapValTy`), because that row is not final when the node is minted and nothing
+  rebuilds the tree when it moves, as the shape index's generation does for an arm.
 - A union arm folded onto a tag-mate's heap whose record type also has a struct row on another
   heap is one type on two heaps; the row beside the value names the heap.
 - A box rep does not name its heap; the union row beside it does.
