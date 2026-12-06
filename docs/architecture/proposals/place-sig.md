@@ -48,7 +48,10 @@ producer, because a type-fitting set beside it for effects would be a second pro
   method call, `.` or `?.`, takes its callee from the checker's member order on the receiver's
   type as the walking instance's binding closes it (`compiler/check_demands.vl:memberRungAt`),
   whose `self`-function rung takes the candidate that instance picked
-  (`compiler/ast.vl:ovInstPickDeclAt`), else the site's; the rung the checker banked at the call
+  (`compiler/ast.vl:ovInstPickDeclAt`), else the site's (a site with no per-instance pick has one
+  candidate in scope, which the checker has shown admits every instance type; a `self`-function
+  found only in the receiver type's home module is not picked per instance and reads as
+  `method-unresolved`, opaque); the rung the checker banked at the call
   (`compiler/ast.vl:memberCallRungOf`) is read only where no binding changes the receiver. A
   built-in's signature is read on the same instance type. A built-in moves values by its declared
   signature (`builtinSigOf`), and an argument or result that is not its element is opaque; a
