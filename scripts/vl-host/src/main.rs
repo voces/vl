@@ -4787,7 +4787,7 @@ fn trap_report(
 /// stdout as it arrives, coloured per `palette` — which `run_cmd` resolves from
 /// `--color` and stdout's own `isatty`, so a redirected `vl run` is escape-free.
 fn run_program(engine: &Engine, bytes: &[u8], palette: Palette) -> Result<()> {
-    run_program_with(engine, bytes, |line| println!("{line}"), palette)
+    run_program_with(engine, bytes, |line| println!("{line}"), |line| eprintln!("{line}"), palette)
 }
 
 /// `run_program` with the print destination injected: every print import emits one
@@ -4798,9 +4798,10 @@ fn run_program_with(
     engine: &Engine,
     bytes: &[u8],
     sink: impl Fn(&str) + Send + Sync + Clone + 'static,
+    err_sink: impl Fn(&str) + Send + Sync + Clone + 'static,
     palette: Palette,
 ) -> Result<()> {
-    run_compiled(engine, bytes, None, sink, palette)
+    run_compiled(engine, bytes, None, sink, err_sink, palette)
 }
 
 /// `run_program_with` over a module the caller may already have compiled from `bytes`
@@ -4810,6 +4811,7 @@ fn run_compiled(
     bytes: &[u8],
     module: Option<Module>,
     sink: impl Fn(&str) + Send + Sync + Clone + 'static,
+    err_sink: impl Fn(&str) + Send + Sync + Clone + 'static,
     palette: Palette,
 ) -> Result<()> {
     // The `vl-src` rows for THIS module, so a trap frame's offset resolves to a line.
@@ -4821,7 +4823,8 @@ fn run_compiled(
     // The instance is dropped: `vl run` runs the start function (the program's top
     // level) and exits. `vl test` needs the instance back to call exports on it, so
     // it goes through `instantiate_program` directly.
-    let (store, _) = instantiate_program(engine, &module, &extern_bool_names(bytes), sink, palette)?;
+    let (store, _) =
+        instantiate_program(engine, &module, &extern_bool_names(bytes), sink, err_sink, palette)?;
     report_program_fuel(&store);
     Ok(())
 }
@@ -6745,6 +6748,9 @@ fn parse_global_value(name: &str, ty: &ValType, is_bool: bool, raw: &str) -> Res
 /// returning the live store + instance. Instantiation RUNS the start function (the
 /// VL program's top level), which for a `*.test.vl` module is the registration pass.
 ///
+/// A trap's reason (`__print_err_flush__`) emits its LINE through `err_sink`, the program's
+/// error output (statements.md S8.2); a host with no second stream passes `sink` again.
+///
 /// Every print import emits one LINE through `sink`; the sink is `Send + Sync +
 /// Clone + 'static` so a test worker can point it at that worker's own capture
 /// buffer, which is what makes per-test output attribution structural rather than
@@ -6761,6 +6767,7 @@ fn instantiate_program(
     module: &Module,
     ext_bools: &[String],
     sink: impl Fn(&str) + Send + Sync + Clone + 'static,
+    err_sink: impl Fn(&str) + Send + Sync + Clone + 'static,
     palette: Palette,
 ) -> Result<(Store<()>, Instance)> {
     let chars: Arc<Mutex<Vec<u8>>> = Arc::default();
@@ -6820,6 +6827,14 @@ fn instantiate_program(
         let line = String::from_utf8_lossy(&buf).into_owned();
         buf.clear();
         s(&line);
+    })?;
+    // A trap's reason: the same byte stream, flushed to the error output.
+    let c = chars.clone();
+    linker.func_wrap("imports", "__print_err_flush__", move || {
+        let mut buf = c.lock().unwrap();
+        let line = String::from_utf8_lossy(&buf).into_owned();
+        buf.clear();
+        err_sink(&line);
     })?;
 
     // The FILESYSTEM floor, registered only for the imports this module declares — so a
@@ -6969,6 +6984,16 @@ fn run_batch(cl: &CommandLine) -> Result<()> {
                 b.push('\n');
             }
         };
+        // A trap's reason, which `vl run` writes to stderr: the head of the case's `.err`.
+        let captured_err: Arc<Mutex<String>> = Arc::default();
+        let err_sink = {
+            let buf = captured_err.clone();
+            move |line: &str| {
+                let mut b = buf.lock().unwrap();
+                b.push_str(line);
+                b.push('\n');
+            }
+        };
         // Same pipeline as a single `vl run <file>`: prebuilt wasm runs directly,
         // source compiles through the seed (names on, like `compile_and_run`).
         let result = (|| -> Result<()> {
@@ -7006,7 +7031,8 @@ fn run_batch(cl: &CommandLine) -> Result<()> {
                     .unwrap()
                     .push_str(&String::from_utf8_lossy(&l.stdout));
                 if let Some(t) = l.trap {
-                    bail!("{t}");
+                    // A trap's reason, which the shim wrote to stderr, heads the `.err`.
+                    bail!("{}{t}", String::from_utf8_lossy(&l.stderr));
                 }
                 if l.code != 0 {
                     bail!(
@@ -7017,7 +7043,7 @@ fn run_batch(cl: &CommandLine) -> Result<()> {
                 }
                 return Ok(());
             }
-            run_program_with(&run_engine, &bytes, sink.clone(), Palette::OFF)
+            run_program_with(&run_engine, &bytes, sink.clone(), err_sink.clone(), Palette::OFF)
         })();
         CASE_DEADLINE.with(|c| c.set(None));
         std::fs::write(
@@ -7032,10 +7058,13 @@ fn run_batch(cl: &CommandLine) -> Result<()> {
             }
             // What a failing `vl run` prints on stderr (`report`): a refusal's report, else
             // the whole context chain, so a classifier reads one text either way.
-            Err(e) => match bare_refusal(&e) {
-                Some(r) => std::fs::write(&err_path, format!("{}\n", r.text))?,
-                None => std::fs::write(&err_path, format!("{e:?}\n"))?,
-            },
+            Err(e) => {
+                let reason = captured_err.lock().unwrap().clone();
+                match bare_refusal(&e) {
+                    Some(r) => std::fs::write(&err_path, format!("{reason}{}\n", r.text))?,
+                    None => std::fs::write(&err_path, format!("{reason}{e:?}\n"))?,
+                }
+            }
         }
     }
     if let Some(msg) = unused_defines_error() {
@@ -7658,7 +7687,14 @@ fn compile_and_run(
         return js_engine::run(js, &bytes);
     }
     let module = compiled.into_inner();
-    match run_compiled(run_engine, &bytes, module, |line| println!("{line}"), palette) {
+    match run_compiled(
+        run_engine,
+        &bytes,
+        module,
+        |line| println!("{line}"),
+        |line| eprintln!("{line}"),
+        palette,
+    ) {
         Err(e) => Err(locate_invalid_module(e, session, source_path, Some(&bytes), true)),
         ok => ok,
     }
@@ -7930,6 +7966,20 @@ impl TestSink {
             }
         }
     }
+
+    /// Where a trap's reason goes: stderr when streaming, else the same capture as the
+    /// test's output, so a failing test's report shows why it trapped.
+    fn err_writer(&self) -> impl Fn(&str) + Send + Sync + Clone + 'static {
+        let sink = self.clone();
+        let out = self.writer();
+        move |line: &str| {
+            if sink.stream {
+                eprintln!("{line}");
+            } else {
+                out(line);
+            }
+        }
+    }
 }
 
 /// The outcome of one planned test. `status`: 0 passed, 1 failed, 2 skipped.
@@ -8073,7 +8123,14 @@ fn collect_test_file(engine: &Engine, file: &TestFile, stream: bool) -> TestRegi
     sink.open();
     sink.announce(&format!("{} (top level)", file.path));
     let (mut store, inst) =
-        match instantiate_program(engine, &module, &ext_bools, sink.writer(), Palette::OFF) {
+        match instantiate_program(
+            engine,
+            &module,
+            &ext_bools,
+            sink.writer(),
+            sink.err_writer(),
+            Palette::OFF,
+        ) {
             Ok(pair) => pair,
             Err(e) => return failed(trap_text(&e)),
         };
@@ -8169,6 +8226,7 @@ fn run_test_file(
     }
     let captured = reg.sink.buf.clone();
     let sink = reg.sink.writer();
+    let err_sink = reg.sink.err_writer();
     reg.sink.open();
     // `Palette::OFF` IS LOAD-BEARING, not a default. A failing test's captured
     // output is pushed CHARACTER BY CHARACTER into a VL string (`out_push`, at
@@ -8182,7 +8240,14 @@ fn run_test_file(
         None => {
             reg.sink
                 .announce(&format!("{} (top level, again)", reg.path));
-            match instantiate_program(engine, module, &reg.ext_bools, sink.clone(), Palette::OFF) {
+            match instantiate_program(
+                engine,
+                module,
+                &reg.ext_bools,
+                sink.clone(),
+                err_sink.clone(),
+                Palette::OFF,
+            ) {
                 Ok(pair) => pair,
                 Err(e) => return bail_all(&trap_text(&e)),
             }
@@ -8273,6 +8338,7 @@ fn run_test_file(
                     module,
                     &reg.ext_bools,
                     sink.clone(),
+                    err_sink.clone(),
                     Palette::OFF,
                 ) {
                     Ok(pair) => live = pair,

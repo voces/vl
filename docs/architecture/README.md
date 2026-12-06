@@ -126,7 +126,7 @@ line says how much.
 | [`ir-verify`](ir-verify.md) | every IR move and declared slot is checked against the destination's rep | partial |
 | [`member-call`](member-call.md) | a member call has one callee per site and receiver type, decided once by the checker and read by every later pass | partial |
 | [`std-resolve`](std-resolve.md) | `std:` resolves from exactly one root per compilation | built |
-| [`host-floor`](host-floor.md) | every host-floor import is one `FS_FLOOR` row; each host provides exactly the rows' names, with their signatures, and nothing else | partial |
+| [`host-floor`](host-floor.md) | every host-floor import is one `FS_FLOOR` row; each host provides exactly the rows' names, with their signatures, and nothing else; a trap reason ends in the error flush | partial |
 | [`fmt`](fmt.md) | `vl fmt` changes layout only: the output keeps the input's tokens and every comment's anchor, and is its own fixed point | partial |
 | [`oracle`](oracle.md) | generated well-typed programs that check must build and match the oracle | built |
 | [`gen-erase`](gen-erase.md) | the typed generator erases an annotation only where inference yields the type it intended | partial |

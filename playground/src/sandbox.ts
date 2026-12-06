@@ -1,6 +1,6 @@
 // Running an emitted module off the page's thread, under a wall-time budget. Each Run hands its
 // bytes to a fresh worker (`runWorker.ts`), which instantiates them over the VL host-import ABI
-// and posts each printed line back as it prints; a run that outlives the budget is stopped by
+// and posts each printed line back as it prints, and a trap's reason apart; a run that outlives the budget is stopped by
 // terminating its worker, so no program can hang the page. DOM-free: the page, `verify.ts` and
 // the node tests each supply the worker (`RunWorker`), and this module is the protocol.
 
@@ -15,19 +15,25 @@ export const MAX_LINES = 10_000;
 /** What the page posts to a run worker: the module to run. */
 export type RunRequest = { wasm: Uint8Array };
 
-/** What a run worker posts back: each line, `truncated` once, then exactly one end. */
+/**
+ * What a run worker posts back: each line, `truncated` once, then exactly one end. An `errline` is
+ * a line of the program's error output, a trap's reason.
+ */
 export type RunReply =
   | { kind: "line"; line: string }
+  | { kind: "errline"; line: string }
   | { kind: "truncated" }
   | { kind: "done" }
   | { kind: "trap"; message: string; stack?: string };
 
 /**
- * How a Run ended. `logs` holds what it printed before it ended, however it ended; `trap` the
- * trap's message and V8 stack; `stoppedAfterMs` the budget a stopped run overran.
+ * How a Run ended. `logs` holds what it printed before it ended, however it ended; `errs` its
+ * error output (a trap's reason); `trap` the trap's message and V8 stack; `stoppedAfterMs` the
+ * budget a stopped run overran.
  */
 export type RunOutcome = {
   logs: string[];
+  errs: string[];
   truncated: boolean;
   trap?: { message: string; stack?: string };
   stoppedAfterMs?: number;
@@ -63,8 +69,11 @@ export const serveRun = async (
       if (kept === MAX_LINES) post({ kind: "truncated" });
     },
   };
+  const errSink: LineSink = {
+    push: (line: string) => post({ kind: "errline", line }),
+  };
   try {
-    await instantiateWithSink(request.wasm, sink);
+    await instantiateWithSink(request.wasm, sink, errSink);
     post({ kind: "done" });
   } catch (err) {
     post({
@@ -97,6 +106,7 @@ export const workerExecutor = (
   new Promise((resolve, reject) => {
     const worker = spawn();
     const logs: string[] = [];
+    const errs: string[] = [];
     let truncated = false;
     let settled = false;
     let cancel = () => {};
@@ -108,20 +118,23 @@ export const workerExecutor = (
       settle();
     };
     cancel = arm(budgetMs, () =>
-      end(() => resolve({ logs, truncated, stoppedAfterMs: budgetMs })));
+      end(() => resolve({ logs, errs, truncated, stoppedAfterMs: budgetMs })));
     worker.listen((reply) => {
       if (reply.kind === "line") {
         logs.push(reply.line);
+      } else if (reply.kind === "errline") {
+        errs.push(reply.line);
       } else if (reply.kind === "truncated") {
         truncated = true;
       } else if (reply.kind === "done") {
         end(() =>
-          resolve({ logs, truncated })
+          resolve({ logs, errs, truncated })
         );
       } else {
         end(() =>
           resolve({
             logs,
+            errs,
             truncated,
             trap: { message: reply.message, stack: reply.stack },
           })

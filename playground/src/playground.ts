@@ -45,9 +45,11 @@ export type PlaygroundResult = {
   diagnostics: VLDiagnostic[];
   /**
    * Captured `log`/`print` output, one entry per line: what printed before a trap or a stop
-   * too, such as an `as!` failure's reason. Empty if not run.
+   * too. Empty if not run.
    */
   logs: string[];
+  /** The run's error output, one entry per line: a trap's reason, such as an `as!` failure's. */
+  errs?: string[];
   /** True when the run printed more lines than `MAX_LINES` (`sandbox.ts`) and the rest were cut. */
   truncated?: boolean;
   /** The budget in ms a run overran, when it was stopped rather than ending. */
@@ -181,6 +183,7 @@ const finishRun = async (
   const ran = {
     diagnostics,
     logs: outcome.logs,
+    errs: outcome.errs,
     wat,
     compiled: true,
     wasmBytes,

@@ -116,13 +116,14 @@ test("playground worker: a stopped run keeps what it printed", {
   );
 });
 
-test("playground worker: an `as!` failure prints its reason, then traps", {
+test("playground worker: an `as!` failure writes its reason to the error output, then traps", {
   skip: SEED_SKIP,
 }, async () => {
   const src =
     "function f(x: f64): i32 { return x as! i32 }\nprint(1)\nprint(f(2.5))\n";
   const r = await runProgram(src, seedChecker(), { execute: driven(), seed });
-  same(r.logs, ["1", "as! i32 at 1:40: not exact"], "lines");
+  same(r.logs, ["1"], "stdout lines");
+  same(r.errs, ["as! i32 at 1:40: not exact"], "stderr lines");
   same(
     r.diagnostics.map((d) => d.message),
     ["Runtime error: unreachable"],

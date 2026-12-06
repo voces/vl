@@ -129,8 +129,8 @@ test("host-imports: `declared` selects the print sinks the module actually impor
     ["__print_i32__"],
     "one selected",
   );
-  // Omitted → all seven (the backward-compatible default a test host uses).
-  assertEquals(Object.keys(vlHostImports([]).imports).length, 7, "default is all seven");
+  // Omitted → all eight (the backward-compatible default a test host uses).
+  assertEquals(Object.keys(vlHostImports([]).imports).length, 8, "default is all eight");
 });
 
 test("host-imports: a print-free program declares no sinks and still runs", { skip: SKIP }, async () => {

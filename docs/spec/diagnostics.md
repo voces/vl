@@ -308,13 +308,20 @@ print(2)
 <a id="d6-1"></a>**D6.1** A trap ends the program at the operation that cannot complete. It cannot be
 caught. Output printed before the trap is kept, `vl run` exits 1, and it writes to stderr
 the engine's reason, the VL source frames from innermost out, and a note in words. A trap a
-check raises on purpose (`as!`, `__trap__(msg)`, or a std function's checked precondition) first
-prints its reason, as `print` does: `vl run` shows it on stdout, and a host sees it only through
-the print imports it provides.
+check raises on purpose (`as!`, `x!`, `__trap__(msg)`, `panic`, or a std function's checked
+precondition) first writes its reason, one line, to the program's error output: `vl run` shows it
+on stderr, after every line the program printed. What `print` writes stays on stdout, so a
+program's output read through a pipe never holds a failure message.
 
-> Why: A module's print imports are its only channel to its host, so a reason goes out the way
-> `print` does; a host that wants it apart from the program's output tells the two apart in its
-> print imports.
+A module that writes a reason imports one more host function beside its print imports, the error
+flush; a module with no such trap does not import it. `vl run` writes it to stderr; a host with no
+error stream writes it where `print` goes.
+
+> Why: A failure message is not the program's output, and a reader of that output, a pipe or a
+> pinned test, would otherwise take it for data. Rust, Go, Python, Node and Java all write a
+> panic's or an uncaught exception's message to stderr (owner ruling, 2026-12-06). The import is
+> optional so a module that never traps with a reason, such as the compiler's own seed, which
+> loads with no host imports, carries none.
 
 > Status: most of `std:buffer`'s range checks (the views, `bufferRelease`) and two in `std:test`
 > still trap with no reason (D18727).

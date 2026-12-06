@@ -517,6 +517,14 @@ const prints = {
     line(dec.decode(new Uint8Array(chars)));
     chars = [];
   },
+  // A trap's reason: the same byte stream, written to stderr after the output before it.
+  __print_err_flush__: () => {
+    flushOut();
+    const b = Buffer.from(dec.decode(new Uint8Array(chars)) + "\n", "utf8");
+    let off = 0;
+    while (off < b.length) off += fs.writeSync(2, b, off);
+    chars = [];
+  },
 };
 
 function engineVersion() {

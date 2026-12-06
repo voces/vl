@@ -516,6 +516,7 @@ import {
   gEqHelpFn,
   gEqHelpTy,
   gEqHelpTyN,
+  gErrFlushIdx,
   gExtIdx,
   gF32PrintIdx,
   gF64PrintIdx,
@@ -601,6 +602,7 @@ import {
   gMaxMemPages,
   gMemLogIdx,
   gNeedsAsFail,
+  gNeedsErrFlush,
   gNeedsF32Print,
   gNeedsF64Print,
   gNeedsF64Rem,
@@ -3257,6 +3259,10 @@ function nameImports() {
     wULEB(gF32PrintIdx)
     wName("__print_f32__")
   }
+  if gNeedsErrFlush {
+    wULEB(gErrFlushIdx)
+    wName("__print_err_flush__")
+  }
   // The fs imports, each at the index `scanPrintUse` recorded. They sit between the print family
   // and the user functions, which is where slot order puts them, so the namemap stays strictly
   // increasing — the one hard requirement the appendix places on this subsection. `count` above
@@ -4724,6 +4730,12 @@ function scanPrintAssignImports(saw: PrintScanSaw) {
       gNeedsF32Print = true
     }
   }
+  // A trap reason's flush trails the wide prints, so no print index moves. Every reason source
+  // reserved the print family first, so `gImports` is at least 4 here.
+  if gNeedsErrFlush {
+    gErrFlushIdx = gImports
+    gImports = gImports + 1
+  }
   // The fs imports trail the entire print family — the four fixed entries and all three
   // conditional wide-scalar ones — so no print index ever moves, and within the block they run
   // in slot order over the used slots only (slots are append-only, so adding a syscall never
@@ -4764,6 +4776,8 @@ function scanPrintReset() {
   gF64PrintIdx = 0
   gNeedsF32Print = false
   gF32PrintIdx = 0
+  gNeedsErrFlush = false
+  gErrFlushIdx = 0
   memUsed = false
   memLogUsed = false
   gHeapUsed = false
@@ -4848,6 +4862,7 @@ function scanPrintUse() {
         if pn.asMode == "trap" {
           gImports = 4
           gNeedsAsFail = true
+          gNeedsErrFlush = true
         }
         if pn.asMode == "null" { registerValueUnionOfTy(65, nodeTyIxOf(pscan)) }
       }
@@ -4898,7 +4913,10 @@ function scanPrintUse() {
     || (saw.sawRemUnknown && (saw.sawF64 || saw.sawF32))
   // A guarded global read streams its reason through the print pair before the abort, as
   // `as!` does, so a program with one reserves the family (D2652).
-  if gInitAny { gImports = 4 }
+  if gInitAny {
+    gImports = 4
+    gNeedsErrFlush = true
+  }
   mapDeleteMerge()
   scanPrintAssignImports(saw)
   return 0
@@ -4969,7 +4987,10 @@ function scanPrintCallIntrinsic(name: string, nArgs: i32) {
   // family exactly as a `print(...)` call does — without an arm here the two streaming calls
   // land on user function indices, invalid wasm with `vl check` rc 0. Arity-gated: a bare `__trap__()` lowers to `unreachable` alone and streams nothing, so reserving for it would be four unused imports.
   if name == "__trap__" {
-    if nArgs == 1 { gImports = 4 }
+    if nArgs == 1 {
+      gImports = 4
+      gNeedsErrFlush = true
+    }
   }
   // `__str_from_bytes__` reserves its helper, and the packed pair and string types it names.
   if name == "__str_from_bytes__" { gNeedsStrFromBytes = true }
@@ -7232,6 +7253,7 @@ function emitImportSection(n: i32, typeOffset: i32, hasStart: i32) {
     if gNeedsI64Print { nImports = nImports + 1 }
     if gNeedsF64Print { nImports = nImports + 1 }
     if gNeedsF32Print { nImports = nImports + 1 }
+    if gNeedsErrFlush { nImports = nImports + 1 }
     // …and one per USED fs slot, counted from the same table the entries below iterate.
     nImports = nImports + fsImportCount()
     // …and one per declared extern, trailing the fs block.
@@ -7275,6 +7297,13 @@ function emitImportSection(n: i32, typeOffset: i32, hasStart: i32) {
       wName("__print_f32__")
       wU8(0)
       wULEB(ftF32)
+    }
+    // `__print_err_flush__` at `gErrFlushIdx`, after the wide prints: a trap reason's flush.
+    if gNeedsErrFlush {
+      wName("imports")
+      wName("__print_err_flush__")
+      wU8(0)
+      wULEB(ftVoid)
     }
     // The filesystem entries last, in slot order, each at the function index `scanPrintUse`
     // recorded and each carrying the functype the type section appended for it in the same loop

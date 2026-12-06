@@ -13,11 +13,18 @@ import { type LineSink, vlHostImports } from "../../compiler/vlHostImports.ts";
 
 export type { LineSink };
 
-/** Instantiate `wasm`, sending each printed line to `sink` as it prints; a trap rejects. */
-export const instantiateWithSink = async (wasm: Uint8Array, sink: LineSink): Promise<void> => {
+/**
+ * Instantiate `wasm`, sending each printed line to `sink` as it prints and a trap's reason to
+ * `errSink` (else `sink`); a trap rejects.
+ */
+export const instantiateWithSink = async (
+  wasm: Uint8Array,
+  sink: LineSink,
+  errSink: LineSink = sink,
+): Promise<void> => {
   // Compile first so the module's OWN declared imports drive the host object: a
   // program with no `print` imports nothing under `imports`, so it instantiates
-  // against an EMPTY sink object rather than seven stubs it never calls — the
+  // against an EMPTY sink object rather than eight stubs it never calls — the
   // zero-glue browser host (veldt surprise #4). A program using linear memory
   // DEFINES and exports its own, and none imports a host memory or the legacy log
   // decoders; the playground provides no fs floor, so a program using it
@@ -28,7 +35,7 @@ export const instantiateWithSink = async (wasm: Uint8Array, sink: LineSink): Pro
   const declared = WebAssembly.Module.imports(module)
     .filter((i) => i.module === "imports")
     .map((i) => i.name);
-  const { extern, imports } = vlHostImports(sink, declared);
+  const { extern, imports } = vlHostImports(sink, declared, errSink);
   await WebAssembly.instantiate(module, { extern, imports });
 };
 

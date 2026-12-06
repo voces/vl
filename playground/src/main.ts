@@ -1087,6 +1087,18 @@ const appendLines = (logs: string[], truncated: boolean | undefined) => {
   }
 };
 
+// The run's error output (a trap's reason) into the Output pane, marked, and the console's.
+const appendErrLines = (errs: string[] | undefined) => {
+  for (const ln of errs ?? []) {
+    console.error(ln);
+    const div = document.createElement("div");
+    div.className = "out-line";
+    div.style.color = "var(--err)";
+    div.textContent = ln;
+    logPane.append(div);
+  }
+};
+
 const run = async () => {
   if (!compilerReady || running || checker === undefined) return;
   if (autoTimer !== undefined) clearTimeout(autoTimer);
@@ -1131,9 +1143,10 @@ const run = async () => {
       const framesHtml = result.trapReport
         ? `<pre class="trap-report">${escapeHtml(result.trapReport)}</pre>`
         : "";
-      // What a trapping run printed first stays above the verdict: an `as!` failure
-      // prints its reason, then traps.
+      // What a trapping run printed first stays above the verdict, then its reason: an `as!`
+      // failure writes one to the error output, then traps.
       appendLines(result.logs, result.truncated);
+      appendErrLines(result.errs);
       logPane.insertAdjacentHTML(
         "beforeend",
         `<div class="out-empty"><span class="big" style="color:var(--err)">Cannot run — ${errors.length} error${

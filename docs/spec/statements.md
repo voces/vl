@@ -861,8 +861,9 @@ print(f()) // prints 1
 a call or loop.
 
 A program stops on a bug with `panic(msg)` from `std:panic`. It prints
-`panic at <file>:<line>:<col>: <msg>` to standard output, as `print` does, naming its call site,
-then traps; its result is `never`. `<file>` is the module's path as `vl` was given it, and
+`panic at <file>:<line>:<col>: <msg>` to the program's error output, stderr under `vl run`
+([diagnostics.md §D6.1](diagnostics.md#d6-1)), naming its call site, then traps; its result is
+`never`. `<file>` is the module's path as `vl` was given it, and
 `<line>:<col>` are 1-based. `__trap__` is the compiler intrinsic under it
 ([modules.md §M5.3](modules.md#m5-3)). `panic` takes its call site as a defaulted parameter
 ([expressions.md §E11.3](expressions.md#e11-3)), so it is not a `(string) => never` value; a
@@ -908,9 +909,9 @@ function fail(): never { print("x") } // refused: `fail` is declared `never` but
 > than the `__trap__` intrinsic so a program needs no compiler-internal import to fail loudly; Zig
 > layers `std.debug.panic` over its `@panic` builtin the same way. The message names its call site
 > as `x!`'s does ([expressions.md §E8.8](expressions.md#e8-8)), because a bug report without a
-> place sends the reader to the frames, which a host may not print. It goes to standard output
-> because `__trap__(msg)` prints there; the door is one-way, since moving it would change what a
-> program that pins its output sees.
+> place sends the reader to the frames, which a host may not print. It goes to the error output
+> because it is a trap's reason ([diagnostics.md §D6.1](diagnostics.md#d6-1)), not the program's
+> output.
 
 ## <a id="s9"></a>S9. Declarations in a body
 
