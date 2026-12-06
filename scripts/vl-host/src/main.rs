@@ -1681,7 +1681,8 @@ fn resolve_compiler(explicit: Option<String>) -> CompilerSource {
 /// engine-refused module) asks the seed that compiled, `--compiler` included.
 static RESOLVED_SEED: Mutex<Option<CompilerSource>> = Mutex::new(None);
 
-/// The seed a report renders with: the one this command resolved, else the default.
+/// The seed a report renders with: the one this command resolved, else the default. The argv
+/// parse resolves the default first, so this relies on the command's own resolve running later.
 fn report_seed() -> CompilerSource {
     RESOLVED_SEED.lock().ok().and_then(|g| g.clone()).unwrap_or_else(|| resolve_compiler(None))
 }
