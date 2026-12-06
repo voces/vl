@@ -245,7 +245,7 @@ test("wasm-checker: a defaulted numeric literal names its declaration", { skip: 
     ],
     // A literal `const` is its literal at the read, so the mismatch is the literal's own.
     ["function h(a: i32): i32 { return a }\nconst F = 2.5\nprint(h(F))\n", [
-      "constant 2.5 is not a whole number, so i32 cannot hold it — round it first: `floor(…) as! i32`, `round(…) as! i32` or `trunc(…) as! i32`",
+      "constant 2.5 is a float, so i32 cannot hold it — round it first: `floor(…) as! i32`, `round(…) as! i32` or `trunc(…) as! i32`",
     ]],
   ];
   for (const [src, want] of scalars) {
@@ -401,7 +401,7 @@ test("wasm-checker: a defaulted literal read inside a value names its declaratio
     g + "const b = 1.5\nlet w = 0\nw = b\nprint(gi(w))\n",
   );
   const wantStore = [
-    "constant 1.5 is not a whole number, so i32 cannot hold it — round it first: `floor(…) as! i32`, `round(…) as! i32` or `trunc(…) as! i32`",
+    "constant 1.5 is a float, so i32 cannot hold it — round it first: `floor(…) as! i32`, `round(…) as! i32` or `trunc(…) as! i32`",
   ];
   if (JSON.stringify(store) !== JSON.stringify(wantStore)) {
     throw new Error(

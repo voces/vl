@@ -656,7 +656,7 @@ is chosen where it is used, and an annotated `const` uses its annotation as that
 destination. Integer arithmetic is exact, without wrapping, and a use that cannot hold the
 exact value is refused. Once a float operand enters, the operation is IEEE-754 and rounds
 as it would at run time; a float result never reaches an integer destination implicitly
-([types.md §T2.4](types.md#t2-4); today a whole one is accepted, D18499).
+([types.md §T2.4](types.md#t2-4)).
 
 ```vl
 const K = 2147483647 + 1
