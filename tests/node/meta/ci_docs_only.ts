@@ -42,6 +42,8 @@ const NOT_READERS: Record<string, string> = {
   // Needs the seed, so the doc it reads is carved out of docs-only instead.
   "tests/vl-scripts/spec_examples.test.vl":
     "carved: docs/spec/ is not docs-only (.github/actions/docs-only)",
+  "tests/vl/fmt_props.test.vl":
+    "carved: docs/spec/ is not docs-only (.github/actions/docs-only)",
 };
 
 const MAY_READ = /docs(\/|\\\/)|\.md\b|ls-files/;
