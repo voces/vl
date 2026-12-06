@@ -1,0 +1,749 @@
+// `vl check --codegen`: the opt-in full-pipeline flag that also runs the emitter and hands the
+// module to the engine's validator. Invariants: a file that type-checks clean but fails the
+// emitter exits 0 on the fast path and 1 under `--codegen`; a module the engine refuses is an
+// `invalid-module` error under `--codegen` and exits 0 under `--no-validate`.
+// The validate-and-render mechanism is driven by the host's test-only `$VL_FAULT_INJECT`, which
+// mutates the bytes that arrive at CMD_VALIDATE. `INVALID_MODULE_SRC` is a live miscompile (a
+// program `vl check` accepts whose module does not validate); null declares that class empty,
+// and the sweep at the bottom checks the declaration against the corpus's `@no-instantiate`
+// pins. When the class refills: name the program here and pin it under tests/cases/soundness/
+// (or std/) with `@no-instantiate` in the same commit.
+
+import { fail, it, itSkip } from "std:test"
+import { IoError, listDir, pathKind, readTextFile } from "std:fs"
+import { toString } from "std:fmt"
+import { Json, JsonError, parseJson } from "std:json"
+import { sort } from "std:array"
+import { endsWith, join, lastIndexOf, split, startsWith } from "std:str"
+import { scratchDir, writeIn } from "./support/harness"
+import { Ran, has, vlRun, want } from "./support/fmtcli"
+
+// Type-checks cleanly, fails the emitter under `--test-emit-refusal`: a call to the harness's
+// hook, refused at emit by a flag no user build sets.
+const EMIT_ERROR_SRC = "function __vl_test_emit_refusal__() {}\n"
+  + "function useIt(n: i32) {\n"
+  + "  print(n)\n"
+  + "  __vl_test_emit_refusal__()\n"
+  + "}\n"
+  + "useIt(1)\n"
+
+// A normal, fully valid file: passes both the fast and the full path.
+const CLEAN_SRC = "let x = 1\nprint(x)\n"
+
+// A user function AND module-scope code, so "which body did the fault reach" has two possible
+// answers and the assertions can tell them apart.
+const TWO_BODY_SRC = "function add(a: i32, b: i32): i32 {\n  return a + b\n}\nprint(add(1, 2))\n"
+
+const INVALID_MODULE_SRC: string | null = null
+
+const HAVE_SPECIMEN = INVALID_MODULE_SRC is string
+
+// The first body with room, which is a user function in any program that has one.
+const FAULT_INVALID_MODULE = "corrupt-validate-bytes"
+
+// The synthetic start function's body, past its locals vector, so the mismatch lands on the
+// first module-scope statement.
+const FAULT_START_FN = "corrupt-start-fn-body"
+
+let nChecks = 0
+
+// `vl check <probe> --concise <flags>` over `source`, with `$VL_FAULT_INJECT` set to `fault`.
+// The default "" is the host's explicit "no fault": pinned rather than inherited, so a stray
+// export in the surrounding shell cannot turn the uninjected controls green for the wrong reason.
+function check(source: string, flags: string[], fault: string): Ran {
+  nChecks = nChecks + 1
+  const dir = scratchDir("check_codegen_" + toString(nChecks))
+  const file = writeIn(dir, "probe.vl", source)
+  const args = ["check", file, "--concise"]
+  for f in flags { args.push(f) }
+  return vlRun(args, null, [{ name: "VL_FAULT_INJECT", value: fault }])
+}
+
+// Register `body` as a test when `on`, as a skipped one otherwise (the Deno `ignore:` gate).
+function itWhen(on: boolean, name: string, body: () => void) {
+  if on { it(name, body) } else { itSkip(name, body) }
+}
+
+// The specimen program; failing here means an `itWhen` gate is wrong, not that the tree is.
+function specimen(): string {
+  if INVALID_MODULE_SRC is string { return INVALID_MODULE_SRC }
+  fail("a specimen test ran with no specimen — its gate is wrong")
+}
+
+function shown(r: Ran): string { return "code \{r.code}:\n" + r.err }
+
+// --- emit-erroring file -----------------------------------------------------
+
+it(
+  "vl-check-codegen (no --codegen): emit-erroring file exits 0 (fast path misses it)",
+  () => {
+    const r = check(EMIT_ERROR_SRC, ["--test-emit-refusal"], "")
+    want(r.code == 0, "expected exit 0 on the codegen-free path, got \{r.code}")
+  },
+)
+
+it(
+  "vl-check-codegen --codegen: emit-erroring file exits non-zero with an emit error",
+  () => {
+    const r = check(EMIT_ERROR_SRC, ["--codegen", "--test-emit-refusal"], "")
+    want(r.code != 0, "expected non-zero exit with --codegen, got \{r.code}")
+    // The `--concise` `error [line:col]` diagnostic plus the `(emit error)` summary marker that
+    // tells an emit-stage failure from a type error.
+    want(
+      has(r.err, "error [") && has(r.err, "emit error"),
+      "expected an emit-stage error, got:\n" + r.err,
+    )
+  },
+)
+
+// --- clean file -------------------------------------------------------------
+
+it("vl-check-codegen: a clean file passes both paths (exit 0 each)", () => {
+  const fast = check(CLEAN_SRC, [], "")
+  want(fast.code == 0, "clean fast path should exit 0, got \{fast.code}")
+  const full = check(CLEAN_SRC, ["--codegen"], "")
+  want(full.code == 0, "clean --codegen should exit 0, got \{full.code}")
+})
+
+// --- the validate-and-render path, without a live compiler bug --------------
+
+// The pair is the discriminating pin: same source, same flags, one environment variable apart,
+// and the two faults must name different bodies.
+it(
+  "vl-check-codegen (fault-injected): the two faults name the two different bodies",
+  () => {
+    const control = check(TWO_BODY_SRC, ["--codegen"], "")
+    want(
+      control.code == 0,
+      "the control run must be clean or the injected runs prove nothing, got "
+        + shown(control),
+    )
+    const named = check(TWO_BODY_SRC, ["--codegen"], FAULT_INVALID_MODULE)
+    want(named.code != 0, "expected non-zero exit:\n" + named.err)
+    want(
+      has(named.err, "failed to validate inside `add`"),
+      "expected the failure to name `add`, got:\n" + named.err,
+    )
+    const top = check(TWO_BODY_SRC, ["--codegen"], FAULT_START_FN)
+    want(top.code != 0, "expected non-zero exit:\n" + top.err)
+    want(
+      has(top.err, "failed to validate inside the module's top-level code"),
+      "expected the failure to name the top-level code, got:\n" + top.err,
+    )
+    want(
+      !has(top.err, "inside `add`"),
+      "the start-fn fault reached a user function instead:\n" + top.err,
+    )
+    // Anchored at the module-scope statement (line 4), not line 1.
+    want(
+      has(top.err, "error [4:"),
+      "expected the position of the top-level statement (line 4), got:\n"
+        + top.err,
+    )
+  },
+)
+
+// The control is in the same test, over the same source and flags, so the pair cannot drift.
+it(
+  "vl-check-codegen --codegen (fault-injected): the engine's refusal renders as `invalid-module`",
+  () => {
+    const control = check(CLEAN_SRC, ["--codegen"], "")
+    want(
+      control.code == 0,
+      "the control run must be clean or the injected run proves nothing, got "
+        + shown(control),
+    )
+    const r = check(CLEAN_SRC, ["--codegen"], FAULT_INVALID_MODULE)
+    want(
+      r.code != 0,
+      "expected non-zero exit — the injected module does not validate:\n" + r.err,
+    )
+    want(
+      has(r.err, "failed to validate"),
+      "expected the invalid-module diagnostic, got:\n" + r.err,
+    )
+    want(
+      has(r.err, "this is a bug in vl, not in your program"),
+      "expected the \"not your program\" wording (D1578), got:\n" + r.err,
+    )
+    want(
+      has(r.err, "type mismatch"),
+      "expected the engine's own reason to be passed through, got:\n" + r.err,
+    )
+    want(
+      !has(r.err, "emit error"),
+      "expected no emit-stage error — the emitter succeeded:\n" + r.err,
+    )
+    // CLEAN_SRC is module-scope only, so the one body this fault can reach is the start function.
+    want(
+      has(r.err, "top-level code"),
+      "expected the failure to name the top-level code, got:\n" + r.err,
+    )
+  },
+)
+
+// With the fault armed, "the codegen-free path never emits" is positively testable: the
+// injection lives at CMD_VALIDATE, which that path never issues.
+it(
+  "vl-check-codegen (fault-injected, no --codegen): still exits 0 — the seam is never reached",
+  () => {
+    const r = check(CLEAN_SRC, [], FAULT_INVALID_MODULE)
+    want(
+      r.code == 0,
+      "the codegen-free path must not reach the validate seam, got " + shown(r),
+    )
+  },
+)
+
+it(
+  "vl-check-codegen (fault-injected, --no-validate): exits 0 — the opt-out is upstream of the seam",
+  () => {
+    const r = check(
+      CLEAN_SRC,
+      ["--codegen", "--no-validate"],
+      FAULT_INVALID_MODULE,
+    )
+    want(
+      r.code == 0,
+      "--no-validate must skip the validate seam entirely, got " + shown(r),
+    )
+  },
+)
+
+// A typo in the fault name must not leave the injecting test exiting like an uninjected run.
+it(
+  "vl-check-codegen: an unrecognized $VL_FAULT_INJECT value is a hard error, not a no-op",
+  () => {
+    const r = check(CLEAN_SRC, ["--codegen"], "corupt-validate-bytes")
+    want(
+      r.code != 0,
+      "an unknown fault must not be silently ignored, got " + shown(r),
+    )
+    want(
+      has(r.err, "unrecognized $VL_FAULT_INJECT"),
+      "expected the host to name the bad fault value, got:\n" + r.err,
+    )
+  },
+)
+
+// --- a module the emitter accepts and the engine refuses --------------------
+
+itWhen(
+  HAVE_SPECIMEN,
+  "vl-check-codegen (no --codegen): an invalid-module file exits 0 (no emit at all)",
+  () => {
+    const r = check(specimen(), [], "")
+    want(r.code == 0, "expected exit 0 on the codegen-free path, got \{r.code}")
+  },
+)
+
+itWhen(
+  HAVE_SPECIMEN,
+  "vl-check-codegen --codegen: an invalid module is an `invalid-module` error",
+  () => {
+    const r = check(specimen(), ["--codegen"], "")
+    want(r.code != 0, "expected non-zero exit — the module does not validate")
+    // Positionless (the validator names a wasm offset), so `--concise` renders it at 1:1.
+    want(
+      has(r.err, "not valid wasm"),
+      "expected the invalid-module diagnostic, got:\n" + r.err,
+    )
+    want(
+      has(r.err, "type mismatch"),
+      "expected the engine's own reason to be passed through, got:\n" + r.err,
+    )
+    want(
+      !has(r.err, "emit error"),
+      "expected no emit-stage error — the emitter succeeded:\n" + r.err,
+    )
+  },
+)
+
+itWhen(
+  HAVE_SPECIMEN,
+  "vl-check-codegen --no-validate: the same file exits 0 (the opt-out works)",
+  () => {
+    const r = check(specimen(), ["--codegen", "--no-validate"], "")
+    want(
+      r.code == 0,
+      "--no-validate should restore the old emit-only path, got \{r.code}",
+    )
+  },
+)
+
+// --- the corpus directives, as the JavaScript regexes read them -------------
+//
+// `Directives` carries only what `oracleSettlesValidity` reads. JavaScript `\s`, `\S`, `.` and
+// `trim` are matched on UTF-8 bytes: `wsLenAt` is the byte width of the `\s` character at an
+// index (ASCII plus U+00A0, U+1680, U+2000-200A, U+2028/9, U+202F, U+205F, U+3000, U+FEFF).
+
+type Directives = {
+  run: boolean,
+  errors: i32,
+  errorsAt: i32,
+  emitErrors: i32,
+  noInstantiate: i32,
+  unknown: i32,
+  skipped: boolean,
+}
+
+function byteAt(s: string, i: i32): i32 {
+  if i < 0 || i >= s.length { return -1 }
+  return s[i]
+}
+
+// Byte width of the JavaScript `\s` character starting at `i`, or 0 when it is not whitespace.
+function wsLenAt(s: string, i: i32): i32 {
+  const b = byteAt(s, i)
+  if b == 9 || b == 10 || b == 11 || b == 12 || b == 13 || b == 32 { return 1 }
+  const b1 = byteAt(s, i + 1)
+  const b2 = byteAt(s, i + 2)
+  if b == 0xC2 {
+    if b1 == 0xA0 { return 2 }
+    return 0
+  }
+  if b == 0xE1 {
+    if b1 == 0x9A && b2 == 0x80 { return 3 }
+    return 0
+  }
+  if b == 0xE2 {
+    if (
+      b1 == 0x80
+      && ((b2 >= 0x80 && b2 <= 0x8A) || b2 == 0xA8 || b2 == 0xA9 || b2 == 0xAF)
+    ) {
+      return 3
+    }
+    if b1 == 0x81 && b2 == 0x9F { return 3 }
+    return 0
+  }
+  if b == 0xE3 {
+    if b1 == 0x80 && b2 == 0x80 { return 3 }
+    return 0
+  }
+  if b == 0xEF {
+    if b1 == 0xBB && b2 == 0xBF { return 3 }
+    return 0
+  }
+  return 0
+}
+
+// Byte width of the `\s` character ending at `end`, or 0.
+function wsLenBefore(s: string, end: i32): i32 {
+  let n = 1
+  while n <= 3 {
+    const k = end - n
+    if k >= 0 && wsLenAt(s, k) == n { return n }
+    n = n + 1
+  }
+  return 0
+}
+
+// JavaScript `String.prototype.trim`.
+function jsTrim(s: string): string {
+  let a = 0
+  while a < s.length && wsLenAt(s, a) > 0 { a = a + wsLenAt(s, a) }
+  let b = s.length
+  while b > a && wsLenBefore(s, b) > 0 { b = b - wsLenBefore(s, b) }
+  return s.slice(a, b)
+}
+
+// Whether `s` holds a character `.` does not match: LF, CR, U+2028 or U+2029.
+function hasLineTerm(s: string): boolean {
+  let i = 0
+  while i < s.length {
+    const b = s[i]
+    if b == 10 || b == 13 { return true }
+    if b == 0xE2 && byteAt(s, i + 1) == 0x80 {
+      const b2 = byteAt(s, i + 2)
+      if b2 == 0xA8 || b2 == 0xA9 { return true }
+    }
+    i = i + 1
+  }
+  return false
+}
+
+function isDigitAt(s: string, i: i32): boolean {
+  const b = byteAt(s, i)
+  return b >= 48 && b <= 57
+}
+
+// The `[key, rest]` of `/^@(\S+)\s*(.*)$/` over `t`, or null when it does not match.
+function directiveKeyRest(t: string): string[] | null {
+  if !startsWith(t, "@") { return null }
+  let j = 1
+  while j < t.length && wsLenAt(t, j) == 0 { j = j + 1 }
+  if j == 1 { return null }
+  let m = j
+  while m < t.length && wsLenAt(t, m) > 0 { m = m + wsLenAt(t, m) }
+  const rest = t.slice(m, t.length)
+  if hasLineTerm(rest) { return null }
+  return [t.slice(1, j), rest]
+}
+
+// Whether `rest` matches `/^(\d+):(\d+)\s+(\S.*)$/`.
+function errorAtMatches(rest: string): boolean {
+  let i = 0
+  const d0 = i
+  while isDigitAt(rest, i) { i = i + 1 }
+  if i == d0 { return false }
+  if byteAt(rest, i) != 58 { return false }
+  i = i + 1
+  const d1 = i
+  while isDigitAt(rest, i) { i = i + 1 }
+  if i == d1 { return false }
+  const w0 = i
+  while i < rest.length && wsLenAt(rest, i) > 0 { i = i + wsLenAt(rest, i) }
+  if i == w0 { return false }
+  if i >= rest.length { return false }
+  return !hasLineTerm(rest.slice(i, rest.length))
+}
+
+// `parseDirectives` of tests/support/caseDirectives.ts, counting what the sweep reads.
+function parseDirectives(src: string): Directives {
+  const d: Directives = {
+    run: false,
+    errors: 0,
+    errorsAt: 0,
+    emitErrors: 0,
+    noInstantiate: 0,
+    unknown: 0,
+    skipped: false,
+  }
+  for raw in split(src, "\n") {
+    const line = jsTrim(raw)
+    if !startsWith(line, "//") { continue }
+    const kr = directiveKeyRest(jsTrim(line.slice(2, line.length)))
+    if kr is null { continue }
+    const key = kr[0]
+    const rest = kr[1]
+    if key == "run" {
+      d.run = true
+    } else if key == "check" {
+      d.run = false
+    } else if key == "error" {
+      d.errors = d.errors + 1
+    } else if key == "emit-error" {
+      d.emitErrors = d.emitErrors + 1
+    } else if (
+      key == "warning"
+      || key == "info"
+      || key == "hint"
+      || key == "log"
+    ) {
+    } else if key == "error-at" {
+      if !errorAtMatches(rest) {
+        fail(
+          "malformed @error-at: expected `<line>:<col> <text>` (both 0-based), got `@error-at "
+            + rest
+            + "`",
+        )
+      }
+      d.errorsAt = d.errorsAt + 1
+    } else if key == "trap" {
+      d.run = true
+    } else if key == "no-instantiate" {
+      d.run = true
+      d.noInstantiate = d.noInstantiate + 1
+    } else if key == "skip" {
+      d.skipped = true
+    } else {
+      d.unknown = d.unknown + 1
+    }
+  }
+  return d
+}
+
+// The corpus files whose oracle result legitimately differs from their directives
+// (`EXPECTED_DIVERGENCES` in caseDirectives.ts).
+const EXPECTED_DIVERGENCES = [
+  "lint/exhaustive-is-chain-dead-else.vl",
+  "soundness/literal-is-union-param-dispatch.vl",
+  "types/struct-union-same-shape.vl",
+  "lint/generic-intersection-no-warn.vl",
+  "soundness/README.vl",
+]
+
+function contains(xs: string[], x: string): boolean {
+  for y in xs {
+    if y == x { return true }
+  }
+  return false
+}
+
+// `oracleSettlesValidity`: true when the corpus oracle itself settles whether `name`'s module is
+// valid (it instantiates it, or asserts the compile fails before any module exists).
+function oracleSettlesValidity(name: string, d: Directives): boolean {
+  if d.skipped || contains(EXPECTED_DIVERGENCES, name) || d.unknown > 0 {
+    return false
+  }
+  if d.run { return d.noInstantiate == 0 }
+  return d.errors + d.errorsAt + d.emitErrors > 0
+}
+
+// --- NEW controls: the hand-written predicates above, on accept and reject strings ----------
+
+it(
+  "vl-check-codegen predicates: jsTrim strips JavaScript whitespace only",
+  () => {
+    want(jsTrim("  a b \t\r\n") == "a b", "ASCII whitespace at both ends")
+    want(jsTrim(" x ") == "x", "U+00A0 and U+2003 are `\\s`")
+    want(jsTrim("﻿x　") == "x", "U+FEFF and U+3000 are `\\s`")
+    want(jsTrim("​x") == "​x", "U+200B is not `\\s`")
+    want(jsTrim("   ") == "", "all blank trims to empty")
+    want(jsTrim("") == "", "empty stays empty")
+    want(jsTrim("aé") == "aé", "a non-whitespace 0xC2..-led sequence is kept")
+  },
+)
+
+it("vl-check-codegen predicates: the `// @key rest` match", () => {
+  const ok = directiveKeyRest("@run")
+  want(ok is string[] && ok[0] == "run" && ok[1] == "", "bare key: no rest")
+  const withRest = directiveKeyRest("@error  \t some text here ")
+  want(
+    withRest is string[]
+      && withRest[0] == "error"
+      && withRest[1] == "some text here ",
+    "key, whitespace run dropped, rest kept to the end",
+  )
+  const inner = directiveKeyRest("@log a b")
+  want(
+    inner is string[] && inner[1] == "a b",
+    "interior U+00A0 stays in the rest",
+  )
+  want(directiveKeyRest("@") is null, "`@` alone has no key")
+  want(
+    directiveKeyRest("@ run") is null,
+    "whitespace right after `@` has no key",
+  )
+  want(directiveKeyRest("run") is null, "no leading `@`")
+  want(directiveKeyRest(" @run") is null, "the anchor is `^`: no leading space")
+  want(
+    directiveKeyRest("@log a\rb") is null,
+    "a CR in the rest: `.` does not match it",
+  )
+  want(
+    directiveKeyRest("@log a b") is null,
+    "U+2028 in the rest: `.` does not match it",
+  )
+  const lead = directiveKeyRest("@log \r x")
+  want(
+    lead is string[] && lead[1] == "x",
+    "a CR inside the `\\s*` run is consumed, not matched by `.`",
+  )
+})
+
+it("vl-check-codegen predicates: the `@error-at` match", () => {
+  want(errorAtMatches("3:7 expected x"), "line:col then text")
+  want(
+    errorAtMatches("12:0\t  y z"),
+    "multi-digit line, tab run before the text",
+  )
+  want(!errorAtMatches("3:7"), "no text")
+  want(!errorAtMatches("3:7 "), "only whitespace after the position")
+  want(!errorAtMatches("3: 7 text"), "a space inside the position")
+  want(!errorAtMatches(":7 text"), "no line digits")
+  want(!errorAtMatches("3: text"), "no column digits")
+  want(!errorAtMatches("3:7text"), "no whitespace after the column")
+  want(!errorAtMatches("-3:7 text"), "a sign is not a digit")
+  want(!errorAtMatches("3:7 a\rb"), "a CR in the text: `.` does not match it")
+})
+
+it(
+  "vl-check-codegen predicates: parseDirectives and oracleSettlesValidity",
+  () => {
+    const plain = parseDirectives("let x = 1\n")
+    want(
+      !plain.run && plain.errors == 0 && plain.unknown == 0,
+      "no directive: check mode",
+    )
+    want(
+      !oracleSettlesValidity("a/x.vl", plain),
+      "a check-mode accept is not settled",
+    )
+    const err = parseDirectives("// @error boom\nlet x = 1\n")
+    want(
+      err.errors == 1 && oracleSettlesValidity("a/x.vl", err),
+      "@error settles",
+    )
+    const at = parseDirectives("  //   @error-at 1:2 boom\r\n")
+    want(
+      at.errorsAt == 1 && oracleSettlesValidity("a/x.vl", at),
+      "@error-at settles",
+    )
+    const emit = parseDirectives("// @emit-error nope\n")
+    want(
+      emit.emitErrors == 1 && oracleSettlesValidity("a/x.vl", emit),
+      "@emit-error settles",
+    )
+    const run = parseDirectives("// @run\n// @log 1\n")
+    want(run.run && oracleSettlesValidity("a/x.vl", run), "@run settles")
+    const trap = parseDirectives("// @trap unreachable\n")
+    want(trap.run && oracleSettlesValidity("a/x.vl", trap), "@trap implies run")
+    const noInst = parseDirectives("// @no-instantiate x\n")
+    want(
+      noInst.run
+        && noInst.noInstantiate == 1
+        && !oracleSettlesValidity("a/x.vl", noInst),
+      "@no-instantiate does not settle",
+    )
+    const back = parseDirectives("// @run\n// @check\n")
+    want(!back.run, "a later @check returns to check mode")
+    const skip = parseDirectives("// @run\n// @skip\n")
+    want(
+      skip.skipped && !oracleSettlesValidity("a/x.vl", skip),
+      "@skip does not settle",
+    )
+    const odd = parseDirectives("// @frobnicate\n// @run\n")
+    want(
+      odd.unknown == 1 && !oracleSettlesValidity("a/x.vl", odd),
+      "unknown key does not settle",
+    )
+    want(
+      !oracleSettlesValidity("soundness/README.vl", run),
+      "a listed divergence does not settle",
+    )
+    const notDirective = parseDirectives(
+      "print(\"// @run\")\n/* // @run */\n//@run\n",
+    )
+    want(notDirective.run, "`//@run` with no space is a directive")
+    const prose = parseDirectives("// see @run later\n//\n// @\n")
+    want(!prose.run && prose.unknown == 0, "an `@` that is not first is prose")
+  },
+)
+
+// --- the corpus tripwire ----------------------------------------------------
+//
+// `@no-instantiate` marks a file that compiles clean and whose module does not load. The gate
+// must find all of them and nothing else; this re-derives the pair every run. It compiles only
+// the cases the corpus oracle does not already instantiate, in one `vl check --batch` run.
+
+function readCase(path: string): string {
+  const text = readTextFile(path)
+  if text is IoError { fail("could not read " + path + ": " + text.msg) }
+  return text
+}
+
+// The base names the `--batch --json` records flag `invalid-module`, under `fault`.
+function sweep(swept: string[], fault: string): string[] {
+  const args = ["check", "--batch", "--json", "--codegen"]
+  for f in swept { args.push("tests/cases/" + f) }
+  const r = vlRun(args, null, [{ name: "VL_FAULT_INJECT", value: fault }])
+  const records: string[] = []
+  for l in split(r.out, "\n") {
+    if jsTrim(l).length > 0 { records.push(l) }
+  }
+  want(
+    records.length == swept.length,
+    "--batch --json gave \{records.length} records for \{swept.length} files",
+  )
+  const out: string[] = []
+  for line in records {
+    const j = parseJson(line)
+    if j is JsonError { fail("unparseable record: " + line) }
+    const rec = asObject(j, "record")
+    const file = rec["file"]
+    if !(file is string) { fail("a record has no file: " + line) }
+    const diags = rec["diagnostics"]
+    if !(diags is Json[]) { fail("a record has no diagnostics: " + line) }
+    let flagged = false
+    for x in diags {
+      const dx = asObject(x, "diagnostic")
+      if dx["code"] == "invalid-module" { flagged = true }
+    }
+    if flagged {
+      const base = file.slice(lastIndexOf(file, "/") + 1, file.length)
+      if !contains(out, base) { out.push(base) }
+    }
+  }
+  return out
+}
+
+function asObject(j: Json, what: string): { [string]: Json } {
+  if j is { [string]: Json } { return j }
+  fail("a " + what + " is not an object")
+}
+
+// The members of `a` not in `b`, sorted.
+function only(a: string[], b: string[]): string[] {
+  const out: string[] = []
+  for x in a {
+    if !contains(b, x) { out.push(x) }
+  }
+  out.sort((p, q) => p < q)
+  return out
+}
+
+function quoted(xs: string[]): string {
+  const parts: string[] = []
+  for x in xs { parts.push("\"" + x + "\"") }
+  return "[" + parts.join(",") + "]"
+}
+
+it(
+  "vl-check-codegen: the invalid-module gate flags exactly the @no-instantiate cases",
+  () => {
+    // Both directories, whatever either holds today: a directory dropped because it happened to
+    // be empty is what stops the gate seeing the class move back into it.
+    const dirs = ["soundness", "std"]
+    const marked: string[] = []
+    const swept: string[] = []
+    let scanned = 0
+    for dir in dirs {
+      const root = "tests/cases/" + dir
+      const names = listDir(root)
+      if names is IoError { fail("could not list " + root + ": " + names.msg) }
+      for name in names {
+        if pathKind(root + "/" + name) != "file" { continue }
+        if !endsWith(name, ".vl") || name == "README.vl" { continue }
+        scanned = scanned + 1
+        const d = parseDirectives(readCase(root + "/" + name))
+        if d.noInstantiate > 0 { marked.push(name) }
+        // Only what the corpus oracle does not already settle: skipped, divergent,
+        // `@no-instantiate`, and check-mode accepts.
+        if !oracleSettlesValidity(dir + "/" + name, d) {
+          swept.push(dir + "/" + name)
+        }
+      }
+    }
+    const flagged = sweep(swept, "")
+    // The control: the same run with the validator handed corrupt bytes must flag, or a parse of
+    // the records that stopped matching would pass by flagging nothing.
+    want(
+      sweep(swept, FAULT_INVALID_MODULE).length > 0,
+      "the fault-injected sweep flagged no file — the sweep cannot see the class",
+    )
+    const unmarked = only(flagged, marked)
+    const unflagged = only(marked, flagged)
+    want(
+      unmarked.length == 0 && unflagged.length == 0,
+      "the gate and the @no-instantiate directives disagree\n"
+        + "  flagged but not marked (a NEW invalid-module shape — file it): "
+        + quoted(unmarked)
+        + "\n  marked but not flagged (fixed? then drop the directive): "
+        + quoted(unflagged),
+    )
+    // The guard is on the scan, not the class: a walk that read no files is the hazard, an empty
+    // class is the goal.
+    want(
+      scanned > 0,
+      "the @no-instantiate sweep walked no case files — check the directories",
+    )
+    // The class-empty declaration is a checkable claim: a named specimen and a non-empty marked
+    // set are the same fact stated in two places.
+    if HAVE_SPECIMEN != (marked.length > 0) {
+      if HAVE_SPECIMEN {
+        fail(
+          "INVALID_MODULE_SRC names a live specimen but NOTHING in the scanned directories is "
+            + "marked @no-instantiate. Pin the specimen in this commit, or set "
+            + "INVALID_MODULE_SRC = null if the class is really empty.",
+        )
+      }
+      fail(
+        "INVALID_MODULE_SRC is null — this file declares the check-clean-invalid-wasm class "
+          + "EMPTY — but the corpus still pins "
+          + quoted(only(marked, []))
+          + ". One of those is the next specimen; name it, or drop the directives.",
+      )
+    }
+  },
+)
