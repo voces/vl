@@ -101,6 +101,9 @@ function len(s: string | null): i32 {
 print(len("abc")) // prints 3
 ```
 
+> Status: the failing side does not yet narrow to `null`; `x` reads at its declared type there
+> (D18722).
+
 <a id="n2-2"></a>**N2.2** `x is T` narrows `x` to the members of its type that fit `T` where the test holds,
 and to the members left over where it fails. `x !is T` is the same test reversed.
 
@@ -204,7 +207,7 @@ print(f("c")) // prints c
 The narrowing covers the then-branch, the else-branch, the fall-through
 after an exiting guard, and `!=` reversed, and composes under `&&`, `||` and `!` wherever
 `is` does. As with `is`, a later compare or `match` arm naming a member narrowed away is
-refused (D4059).
+the `dead-test` warning ([expressions.md §E3.1](expressions.md#e3-1)).
 
 > Why: `x is L` reads as `x == L` with narrowing, and one spelling that narrows beside one that
 > does not would be a trap.
@@ -352,7 +355,9 @@ print(f({ kind: "a", n: 3 })) // prints 3
 
 <a id="n3-5"></a>**N3.5** Inside `if k.length > 0` or `while k.length > 0` (also `!= 0`, `>= 1` and
 `0 < k.length`), the first `k.pop()` has the element type, not `T | null`. A second pop, or
-any call that may change `k`, ends that fact.
+any call that may change `k`, ends that fact. It holds only where the built-in `pop` takes the
+call: a `self`-function `pop` that shadows it ([expressions.md §E11.6](expressions.md#e11-6)) has
+its own result type.
 
 ```vl
 function f(k: i32[]): i32 {
@@ -391,6 +396,8 @@ if x is i64 {
 > Why: An annotation bounds what may be written; it does not fix what a read sees. A read takes
 > the most recent write's type, not the join of all writes, so
 > `let x = null; const y: string | null = x; x = 5` delivers a `null` soundly.
+
+> Status: a write of `null` does not yet narrow the place to `null` (D18722).
 
 <a id="n4-2"></a>**N4.2** After an `if`, a place reads at the join of the types each path through the `if`
 left it at. A path that always exits contributes nothing. An `if` with no `else` has a path

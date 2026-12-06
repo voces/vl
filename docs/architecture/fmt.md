@@ -30,7 +30,10 @@ the invariant, and each is checked over every case and spec example (below).
 4. **Uniform statement separation.** A run of statements the author wrote on one line, every one
    a leaf (no block of its own), stays joined by `; ` when it fits the width, and is split one
    statement per line, at every `;`, when it does not. A run that holds a non-leaf statement is
-   always split at every `;`. A trailing comment does not affect either choice.
+   always split at every `;`. A trailing comment does not affect either choice. Input whose only
+   parse errors are missing statement separators (lexical.md L4.1) is formatted with the `;` in
+   place, or left unformatted with the parse error when a construct prints its source slice; any
+   other parse error leaves the file unformatted.
 5. **The width rule.** A construct that fits in 80 columns at its indent is laid out on one line
    when the author wrote it on one line or it has a one-line form that never needs the author's
    consent (a one-statement block); one that does not fit breaks at its outermost break point
@@ -42,11 +45,18 @@ the invariant, and each is checked over every case and spec example (below).
 **Printing.** `formatProgram` walks the parsed arena and prints each statement through one
 dispatcher (`emitStatement`); expressions are printed structurally with fit-or-break layout, and
 the spellings the arena does not keep (types, imports, externs) are recovered from source spans
-and tokens. The lexer's comments come in as a table in source order with a cursor; an own-line
-comment is printed by the statement walk before the first statement that starts below it.
+and tokens. The lexer's comments come in as a table in source order.
 
-**Trailing comments are anchored, not found by line.** A trailing comment's anchor is the token
-it follows: the comment's gap (the spaces, tabs, `;` and `,` between the code and the `//`)
+**Every comment has an anchor token.** An own-line comment's anchor is the token that follows
+it; a trailing comment's is the token it follows. Every printer asks for comments by its anchor
+token's offset, never by a line number.
+
+**Own-line comments.** The printer of the line that starts with the anchor token writes the
+comments before it (`emitLeadingComments`, `takeLeadingComments`: every comment that starts
+before the token's offset): a statement, a `match` pattern, a chain link, an `else` clause, an
+import or extern, and a block's closing `}` for the comments after its last statement.
+
+**Trailing comments.** A trailing comment's anchor is the token it follows: the comment's gap (the spaces, tabs, `;` and `,` between the code and the `//`)
 holds that token's end offset. The printer that writes the line ending with that token takes the
 comment by the offset (`trailerAt`), and no printer asks for "the comment on line L". A statement
 takes the comment anchored at its last token in `emitStatement`'s epilogue (`attachHeld`),
@@ -61,6 +71,33 @@ the line before it once the text is whole. A printer that builds its text as a s
 into the buffer (a lambda body, a block expression, a `match`), therefore places comments exactly
 as a statement printer does.
 
+**A list's gap comments.** A call's arguments, an array's elements and an object's fields with
+a comment between items, after the opener or before the closer are laid out one row per line
+(`commentedList`): a row is the items the author wrote on one source line with no comment
+between them, and a source blank line between rows is kept. The list finds its gap comments by
+offset in the table (`gapTrailer`, `gapLeads`), and decides to take this layout by offset
+(`commentInGap`), never through the cursor, and marks each one placed.
+
+**Trial renders.** A printer may render an expression, throw the text away (it did not fit, or a
+one-line form was refused) and render it again. Every render goes through `expr`, which records
+each node rendered (`exprSeen`); a node rendered a second time first has its comments made
+unplaced again (`replayCommentsIn`): those in its span, and any after it the cursor already
+passed, which only a discarded trial of an enclosing node can have placed, since the cursor
+advances in source order. Their placed marks are cleared and the cursor returns to the span's
+first comment, so the render that is kept places every comment, whichever render that is.
+
+**A broken condition.** An `if` or `while` condition too long for one line breaks at its
+operators, each continuing line led by one ([L4.2](../spec/lexical.md#l4-2)), and gains no
+parenthesis; the author's own parentheses keep it inside them (`emitCondHead`).
+
+**A broken condition.** An `if` or `while` condition too long for one line breaks at its
+operators, each continuing line led by one ([L4.2](../spec/lexical.md#l4-2)), and gains no
+parenthesis; the author's own parentheses keep it inside them (`emitCondHead`).
+
+**Source slices.** A construct the AST cannot print (a type declaration, an import with a
+comment inside its braces) is its source slice, which reproduces every comment inside its
+span; the span is marked (`markVerbatim`) so no printer places those comments again.
+
 **Layout never consults a comment's line.** Whether a construct may collapse (`inlineBlockBody`,
 the `else if` chain, a `;` run, a lambda body, a `match`) asks whether a comment lies inside the
 construct's own source span (`commentInNodes`). A comment after the construct's last token trails
@@ -72,6 +109,8 @@ construct starts at (`fitsAt`), not from its indent.
 
 ## Interface
 
+- **The parse gate:** `compiler/parser.vl:stmtSepDiagCount`, the missing separators the formatter
+  may print through; `compiler/driver.vl:formatSrc` refuses an unchanged output that had one.
 - **Producers:** `compiler/format.vl:trailerAt` (the comment anchored at a token's end offset);
   `compiler/format.vl:commentInNodes` (whether a construct holds a comment and must stay
   multi-line); `compiler/format.vl:writtenOnOneLine` (whether the author wrote it on one line).
@@ -84,7 +123,10 @@ construct starts at (`fitsAt`), not from its indent.
   `compiler/format.vl:functionExpr` and `compiler/format.vl:matchExprFmt` (the collapse and join
   decisions).
 - **Placement:** `compiler/format.vl:emitTrailer` writes the marked line;
-  `compiler/format.vl:joinTrailers` folds it.
+  `compiler/format.vl:joinTrailers` folds it; `compiler/format.vl:emitLeadingComments` writes the
+  own-line comments before an anchor; `compiler/format.vl:commentedList` lays out a list around
+  its gap comments (`compiler/format.vl:gapTrailer`, `compiler/format.vl:gapLeads`);
+  `compiler/format.vl:markVerbatim` marks a source slice's comments placed.
 
 ## Entry points
 
@@ -114,16 +156,21 @@ and a one-liner expanded, or a `;` run split, only because a comment followed it
 
 ## Status and gaps
 
-- Own-line comments are still placed by line through the cursor; one that sits inside an
-  expression a printer reflows is kept by reproducing the expression's source verbatim.
-- A trailing comment after an opening `(` or `[`, or after a list item's `,`, is kept by the list
-  printer reproducing the list's source verbatim rather than through the anchor.
+- Four constructs still reproduce their source slice when a comment sits inside them, rather than
+  laying out around the anchor: a comment between a binary operator and its operand
+  (`commentInOperatorGaps`), inside a parenthesised expression's parentheses, between an object
+  field's key and its value (`commentInFieldKeyGaps`), and inside an `if` expression. Each also
+  keeps a missing statement separator its slice holds, so such a file is left unformatted; and
+  `compiler/format.vl:collectExterns` ends an `extern` only at a newline, `;` or the end, where the
+  parser ends it at the declaration. The step that removes both prints from the AST, the externs
+  by where the parser ended each declaration.
+- The trial-render replay is per expression node: a statement printer that renders a statement
+  twice outside `expr` is not covered, nor is a trailing comment a discarded trial placed by its
+  anchor (`trailerAt`) beyond the cursor's position.
 - Property 5 is checked only by the pinned fixtures; nothing sweeps the width rule.
+- A statement with no span of its own (a synthesized one) takes its own-line comments by the
+  offset its source line starts at (`lineStartOffset`), not by an anchor token; the step that
+  removes it gives such a statement the span of the token it was synthesized from.
 - A block arm of a `match` (`1 => { n = 2; 5 }`) renders through the block-expression printer,
   which expands it even when the `match` was written on one line; the block-expression printer
   does not yet read `writtenOnOneLine`.
-- `consumeInlineSpan` still finds the comments a verbatim type declaration reproduces by line; it
-  only consumes them, and places none.
-- A string-built printer that renders twice for a fit test consumes a comment in the trial render;
-  a render discarded after placing one would drop it. Comment consumption is not transactional
-  over a trial render.

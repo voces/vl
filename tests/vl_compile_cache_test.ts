@@ -559,7 +559,7 @@ test("a refused compile hits with the cold run's text and exit code: build, a te
     }
     const GONE_BUILD = ["build", "gone.vl", "-o", "gone.wasm"];
     const bad = await vl(GONE_BUILD, p);
-    if (bad.code !== 1 || !bad.err.includes("Error: ")) {
+    if (bad.code !== 1 || !bad.err.includes("[ERROR]: ")) {
       throw new Error(`the refusal should exit 1 with its error\n${bad.err}`);
     }
     await Deno.writeTextFile(`${p}/missing.vl`, "export const gone = 7\n");
@@ -1436,14 +1436,8 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
   cliArgsParses: "uncached",
   cwdCommit: "input",
   cwdPush: "input",
-  diagAt: "output",
-  diagCol: "output",
-  diagCount: "output",
-  diagLen: "output",
-  diagLine: "output",
-  diagModule: "output",
-  diagMsgAt: "output",
-  diagMsgLen: "output",
+  diagReport: "output",
+  diagReportBuild: "input",
   elabLateAt: "uncached",
   elabLateCount: "uncached",
   elabLateLen: "uncached",
@@ -1531,6 +1525,14 @@ const EXPORTS: Record<string, "input" | "output" | "uncached"> = {
   // Read only after the compiler trapped, when nothing is stored.
   trapSiteBuild: "uncached",
   trapSite: "uncached",
+  // A trapped program's report (`trap_report`): rendered after the run, which nothing stores.
+  trapReset: "uncached",
+  trapRowsSet: "uncached",
+  trapIn: "uncached",
+  trapInCommit: "uncached",
+  trapFrameAdd: "uncached",
+  trapReportBuild: "uncached",
+  trapReport: "uncached",
   // `vl build --dts` reads the declaration off the instance, so that build turns the cache off:
   // nothing is looked up or stored (`build_cache_action`'s `reads_session`), pinned below.
   dtsBuild: "uncached",

@@ -292,7 +292,7 @@ test("wasm-memo: the diagnostics are the plain check's, message for message", { 
   const deepIs = `type Json = null | boolean | f64 | string | Json[] | { [string]: Json }
 type Cfg = { port: i32, host: string | null }
 let g: Json = null
-function a(): i32 { if !(g is Cfg) { return 0 }  return g.port }
+function a(): i32 { if !(g is Cfg) { return 0 }; return g.port }
 print(a())
 `;
   const deep = await c.check(deepIs, ENTRY_KEY, read);

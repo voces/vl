@@ -276,6 +276,7 @@ import {
 } from "./check_nj_join"
 import { calleeNamesDecl } from "./check_hand_back"
 import {
+  coalFoldsToLeft,
   narrowedFromTyOf,
   nodeTyIx,
   nodeTyIxOf,
@@ -1580,14 +1581,14 @@ export function recIsFitsAcrossTags(cur: i32, chk: i32): boolean {
       && !tySame(m, chk)
       && isArmSetFit(chk, m) != TT_NONE
     ) {
-      if recArmsTagApart(chk, m) && recSameFieldNames(chk, m) { return true }
+      if recArmsTagApart(chk, m) || !recSameFieldNames(chk, m) { return true }
     }
   }
   return false
 }
 
 // Whether records `a` and `b` declare one set of field names: the reach of the field test the
-// emitter lowers today (is-width step 2 widens it).
+// emitter lowers over a lone record today (is-width step 3 widens it).
 function recSameFieldNames(a: i32, b: i32): boolean {
   const at = tyAt(a)
   const bt = tyAt(b)
@@ -9445,7 +9446,7 @@ export function objLitUndeclaredErr(
 // The bound's members, as three parallel columns filled in source order: `names[i]`, `tys[i]`
 // (the call's function type for a method, or the field's declared type for a colon member),
 // and `isMethod[i]`. A zero-ary closure field satisfies a method bound by construction, but not
-// the converse — a UFCS-satisfied value carries no closure (`docs/constraints-design.md` OQ-1).
+// the converse — a UFCS-satisfied value carries no closure (`docs/internals/constraints-design.md` OQ-1).
 export function boundMembersOf(
   root: i32,
   names: string[],
@@ -11081,10 +11082,13 @@ export function recordJoinBoxTy(ix: i32, t: i32): i32 {
   return r
 }
 
-// Records union `t` as the box destination of node `ix` alone, the instance's where an
-// elaboration re-checks it, else the program's.
+// Records union `t` as the box destination of node `ix`, the instance's where an elaboration
+// re-checks it, else the program's: and of the left operand a `??` folds to (`coalFoldsToLeft`),
+// which is delivered where the `??` is.
 function boxTyStamp(ix: i32, t: i32): i32 {
   for op in optReadParts[ix] ?? [] { boxTyStampOne(op, t) }
+  const n = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
+  if n is BinExpr && coalFoldsToLeft(n) { recordBoxTy(n.binLeft, t) }
   return boxTyStampOne(ix, t)
 }
 
@@ -12026,9 +12030,13 @@ export function tyTestMeet(obj: i32, chk: i32): i32 {
   if chk < 0 || !(tyAt(chk) is TyObj) { return -1 }
   const keep: i32[] = []
   let self = false
-  // An instance's test is emitted by the pattern's tag until is-width step 2, so its re-check
-  // keeps a wider arm of another field-name set out of the tested members.
-  const width = !elabCapLive()
+  // An instance's test over an unboxed record reads its row (is-width step 3), so its re-check
+  // keeps a wider arm of another field-name set out of the tested members; a box reads the set.
+  let records = 0
+  for m in tyTestMembers(obj) {
+    if m >= 0 && tyAt(m) is TyObj { records = records + 1 }
+  }
+  const width = !elabCapLive() || records >= 2
   for m in tyTestMembers(obj) {
     let f = tyTestMemberFit(m, chk)
     if f == TT_COVERED && !width && !recSameFieldNames(m, chk) { f = TT_NONE }
@@ -12082,7 +12090,7 @@ export function recFitNarrowedFields(
   if base < 0 { return -1 }
   const bt = tyAt(base)
   // The field test is lowered over one field-name set, for a `chk` contained in the record;
-  // a wider record is is-width step 2's.
+  // a wider record is is-width step 3's.
   if !(bt is TyObj) || !objSigSame(ct, bt) || !recArmContains(base, chk) {
     return -1
   }
@@ -12335,8 +12343,11 @@ function fnArmsFitting(t: i32, src: i32): i32[] {
 // must be typed to choose one (coordinator ruling, D17889). 1 when refused.
 export function fnUnionArmAmbiguous(x: i32, dstTy: i32): i32 {
   const nx = parenPeelIx(x)
-  if nx < 0 || nx >= P.nodes.length || !(nodeAt(nx) is Ident) { return 0 }
-  const d = identDeclOf(nx)
+  if nx < 0 || nx >= P.nodes.length { return 0 }
+  const lit = nodeAt(nx)
+  const isLam = lit is FuncDecl && lit.fnName == ""
+  if !isLam && !(lit is Ident) { return 0 }
+  const d = if isLam { nx } else { identDeclOf(nx) }
   const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   if !(f is FuncDecl) { return 0 }
   let open = false
@@ -12345,7 +12356,7 @@ export function fnUnionArmAmbiguous(x: i32, dstTy: i32): i32 {
     if pn is Param && pn.parType < 0 { open = true }
   }
   if !open || fnArmOf(dstTy) >= 0 { return 0 }
-  const fits = fnArmsFitting(nonNullTy(dstTy), fnNameOwnTy(nx))
+  const fits = if isLam { lamArmsTaking(nonNullTy(dstTy), f) } else { fnArmsFitting(nonNullTy(dstTy), fnNameOwnTy(nx)) }
   if fits.length < 2 { return 0 }
   tErr(
     "this function fits more than one member of the union ("
@@ -12356,6 +12367,32 @@ export function fnUnionArmAmbiguous(x: i32, dstTy: i32): i32 {
     x,
   )
   return 1
+}
+
+// The function arms of union `t` a lambda literal `lam` could be built at, in member order: those
+// of its arity whose parameter types each annotated parameter takes and whose result an annotated
+// result fits. An un-annotated body is typed by the arm it is built at, so it selects none.
+function lamArmsTaking(t: i32, lam: FuncDecl): i32[] {
+  const out: i32[] = []
+  const d = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  if !(d is TyUnion) { return out }
+  for m in d.uMembers {
+    const mf = if m >= 0 { tyAt(m) } else { null }
+    if mf is TyFunc && mf.fnParamTypes.length == lam.fnParams.length {
+      let takes = true
+      let i = 0
+      while i < lam.fnParams.length {
+        const pn = nodeAt(lam.fnParams[i])
+        const pt = if pn is Param && pn.parType >= 0 { nodeTyOf(lam.fnParams[i]) } else { -1 }
+        if pt >= 0 && !assignable(mf.fnParamTypes[i], pt) { takes = false }
+        i = i + 1
+      }
+      const rt = if lam.fnRet >= 0 { nodeTyOf(lam.fnRet) } else { -1 }
+      if rt >= 0 && !assignable(rt, mf.fnRet) { takes = false }
+      if takes { out.push(m) }
+    }
+  }
+  return out
 }
 
 // `t` itself when it is a function type, else the one function member of union `t`; -1 when

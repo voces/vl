@@ -674,72 +674,25 @@ pub(crate) fn launch(engine: &JsEngine, bytes: &[u8], capture: bool) -> Result<L
     })
 }
 
-/// The trap kinds the shim names, as wasmtime's `Trap` so the note is the one wasmtime prints.
+/// The `Trap` a shim's kind name stands for (`TRAP_KINDS`).
 fn trap_of(kind: &str) -> Option<Trap> {
-    Some(match kind {
-        "unreachable" => Trap::UnreachableCodeReached,
-        "div0" => Trap::IntegerDivisionByZero,
-        "overflow" => Trap::IntegerOverflow,
-        "conversion" => Trap::BadConversionToInteger,
-        "array" => Trap::ArrayOutOfBounds,
-        "memory" => Trap::MemoryOutOfBounds,
-        "null" => Trap::NullReference,
-        "cast" => Trap::CastFailure,
-        "stack" => Trap::StackOverflow,
-        "alloc" => Trap::AllocationTooLarge,
-        "table" => Trap::TableOutOfBounds,
-        _ => return None,
-    })
+    TRAP_KINDS.iter().find(|(k, _)| *k == kind).map(|(_, t)| *t)
 }
 
-/// The report `vl run` prints for a trap on wasmtime, from the shim's `trap.txt`.
+/// The report `vl run` prints for a trap on a JavaScript engine, from the shim's `trap.txt`: its
+/// kind, its message, then one module offset per frame. Rendered by the seed (`trap_report`);
+/// without one it is the engine's message.
 fn render_trap(engine: &str, bytes: &[u8], text: &str, delta: i64) -> String {
-    use std::fmt::Write;
-    let mut out = String::new();
     let mut lines = text.lines();
     let kind = lines.next().unwrap_or("other");
     let message = lines.next().unwrap_or("");
-    let trap = trap_of(kind);
-    match trap {
-        Some(t) => writeln!(out, "Error: {t}").ok(),
-        None => writeln!(out, "Error: the program trapped").ok(),
-    };
-    writeln!(out, "    ({engine}: {message})").ok();
-    let mut map = SrcLocator::new(bytes);
-    let mut frames = String::new();
-    for l in lines {
-        let Ok(off) = l.trim().parse::<i64>() else {
-            continue;
-        };
-        let off = off - delta;
-        if off < 0 {
-            continue;
-        }
-        let off = off as u32;
-        let Some(m) = map.as_mut() else {
-            continue;
-        };
-        let Some(where_) = m.at(off) else {
-            continue;
-        };
-        match m.function_name(off) {
-            Some(n) => frames.push_str(&format!("    at {where_}  in `{n}`\n")),
-            None => frames.push_str(&format!("    at {where_}\n")),
-        }
-    }
-    if !frames.is_empty() {
-        writeln!(out, "\nvl source frames (innermost first):").ok();
-        out.push_str(&frames);
-    } else if map.is_some() {
-        // JavaScriptCore (Bun) names every wasm frame `unknown`, with no offset to map.
-        writeln!(
-            out,
-            "\nnote: {engine} reports no wasm frame offsets, so no source line is shown"
-        )
-        .ok();
-    }
-    if let Some(note) = trap.and_then(trap_explanation) {
-        writeln!(out, "\nnote: {note}").ok();
-    }
-    out
+    let head = trap_of(kind).map(|t| t.to_string()).unwrap_or_default();
+    let frames: Vec<u32> = lines
+        .filter_map(|l| l.trim().parse::<i64>().ok())
+        .map(|off| off - delta)
+        .filter(|off| *off >= 0)
+        .map(|off| off as u32)
+        .collect();
+    crate::trap_report(Some(bytes), &head, kind, engine, message, &frames)
+        .unwrap_or_else(|| format!("Error: {engine}: {message}\n"))
 }

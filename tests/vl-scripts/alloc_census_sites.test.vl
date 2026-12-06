@@ -1,0 +1,110 @@
+// `scripts/alloc-census.ts --sites` attributes list backings to the function that allocates them,
+// splits off the under-8-element share (a grow helper's first backing), and counts each
+// function's calls to the `__grow_*` helpers. The control is tests/fixtures/alloc-census/grow.vl,
+// counted by hand in its header. The script runs on node; this test reads its JSON lines.
+
+import { expect, fail, it } from "std:test"
+import { IoError, runProgramWith } from "std:process"
+import { Json, JsonError, parseJson } from "std:json"
+import { decodeUtf8Lossy } from "std:utf8"
+import { split } from "std:str"
+import { toString } from "std:fmt"
+import { env } from "../vl/support/harness"
+
+type Row = { [string]: Json }
+
+function rows(): Row[] {
+  const r = runProgramWith(
+    "node",
+    [
+      "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON",
+      "scripts/alloc-census.ts",
+      "--json",
+      "--sites",
+      "tests/fixtures/alloc-census/grow.vl",
+    ],
+    {
+      cwd: null,
+      stdin: [],
+      env: [{ name: "VL", value: env("VL_BIN") }],
+    },
+  )
+  if r is IoError { fail("could not start node: " + r.msg) }
+  const out = decodeUtf8Lossy(r.stdout)
+  if r.code != 0 {
+    fail(
+      "want exit 0, got " + toString(r.code) + "\n" + decodeUtf8Lossy(r.stderr),
+    )
+  }
+  const all: Row[] = []
+  for line in split(out, "\n") {
+    if line.length > 0 {
+      const j = parseJson(line)
+      if j is JsonError { fail("not JSON: " + line) }
+      if j is { [string]: Json } {
+        all.push(j)
+      } else {
+        fail("not an object: " + line)
+      }
+    }
+  }
+  return all
+}
+
+// `/^w\b/`: `s` begins with `w`, and the next character, if any, is not `[A-Za-z0-9_]`.
+function startsWithWord(s: string, w: string): boolean {
+  if s.length < w.length || s.slice(0, w.length) != w { return false }
+  if s.length == w.length { return true }
+  const c = s.charCodeAt(w.length)
+  const word = (c >= 48 && c <= 57)
+    || (c >= 65 && c <= 90)
+    || (c >= 97 && c <= 122)
+    || c == 95
+  return !word
+}
+
+function num(r: Row, key: string): f64 {
+  const v = r[key]
+  if v is f64 { return v }
+  fail("want a number at " + key)
+}
+
+function str(r: Row, key: string): string {
+  const v = r[key]
+  if v is string { return v }
+  fail("want a string at " + key)
+}
+
+it("alloc-census --sites: the hand-counted growth of 1,000 pushes", () => {
+  const all = rows()
+  const totals: Row[] = []
+  const sites: Row[] = []
+  const callers: Row[] = []
+  for r in all {
+    if r.has("list_backing_count") { totals.push(r) }
+    if r.has("fn") { sites.push(r) }
+    if r.has("growCaller") { callers.push(r) }
+  }
+  expect(totals.length).toEqual(1)
+  const t = totals[0]
+  expect(t["sameOutput"] == true).toBeTrue()
+  expect(
+    num(t, "list_backing_count") == 9 && num(t, "list_backing_bytes") == 8176,
+  ).toBeTrue()
+  expect(sites.length).toEqual(1)
+  expect(str(sites[0], "fn")).toEqual("__grow_0__")
+  expect(num(sites[0], "count") == 9 && num(sites[0], "bytes") == 8176).toBeTrue()
+  expect(num(sites[0], "smallCount") == 1 && num(sites[0], "smallBytes") == 16).toBeTrue()
+  expect(callers.length).toEqual(1)
+  expect(startsWithWord(str(callers[0], "growCaller"), "build")).toBeTrue()
+  expect(num(callers[0], "calls")).toEqual(9)
+})
+
+// New control: the boundary predicate stands in for `/^build\b/`.
+it("startsWithWord accepts a word boundary and refuses a longer word", () => {
+  expect(startsWithWord("build@5", "build")).toBeTrue()
+  expect(startsWithWord("build", "build")).toBeTrue()
+  expect(startsWithWord("builder", "build")).toBeFalse()
+  expect(startsWithWord("build_x", "build")).toBeFalse()
+  expect(startsWithWord("buil", "build")).toBeFalse()
+})
