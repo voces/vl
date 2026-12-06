@@ -382,7 +382,7 @@ import {
 import { checkNotIntrinsicImportLocal } from "./check_emit_queries"
 import { esDumpText, esTextOfDecl } from "./check_program"
 import { checkNotIntrinsicName } from "./check_node_rules"
-import { tErr, tErrBuiltinTyDecl } from "./check_relate_core"
+import { tErr } from "./check_relate_core"
 import { jwSiteNode } from "./check_side_rows"
 import { declIsExportedFn } from "./check_exp_obs"
 import { ovHoleSites } from "./check_call_resolve"
@@ -1123,16 +1123,20 @@ function progBindsAmbientName(): boolean {
       nm = n.fiVar
     }
     if nm != "" && isAmbientFnName(nm) { return true }
+    if n is TypeDecl && tyNameTypeRowOnly(n.tdName) { return true }
+    if n is UnionDecl && tyNameTypeRowOnly(n.udName) { return true }
     i = i + 1
   }
   return false
 }
 
 // The single-source half of the module merge's ambient rename: a binding named like an ambient
-// function shadows it for its whole scope, the call and its type alike (spec Q11), so a program
-// that binds one is walked once with only those rows. A program that binds none is untouched.
+// function, or a `type` named like a built-in type, shadows it for its whole scope (modules.md
+// M5.3), so a program that binds one is walked once with only those rows. One that binds none is
+// untouched.
 function ambientRenameSingle(root: i32): i32 {
   ambTopRenamed = []
+  modBuiltinTyTargets = []
   const ovSets = singleMintedSets(root)
   if !progBindsAmbientName() && !ovSets { return 0 }
   modRenameClear()
@@ -1147,6 +1151,14 @@ function ambientRenameSingle(root: i32): i32 {
       if nm != "" && isAmbientFnName(nm) && !strListHas(ambTopRenamed, nm) {
         ambTopRenamed.push(nm)
         modRenamePush(nm, nm + modSuffixOf(0))
+      }
+      let tyNm = ""
+      if st is TypeDecl { tyNm = st.tdName }
+      if st is UnionDecl { tyNm = st.udName }
+      const tyTo = tyNm + modSuffixOf(0)
+      if tyNm != "" && tyNameTypeRowOnly(tyNm) && !strListHas(modBuiltinTyTargets, tyTo) {
+        modBuiltinTyTargets.push(tyTo)
+        modRenamePush(tyNm, tyTo)
       }
       if st is FuncDecl {
         if isAmbientFnName(st.fnName) && st.fnParams.length > 0 {
@@ -8052,10 +8064,9 @@ function modRwDeclBase(ix: i32): i32 {
   if b != "" { setDeclGpBase(ix, modTypeRenamed(b)) }
   return 0
 }
-// The reserved-name rules, in a module either: a `type` may not take a builtin type name
-// (D1585), a `function` or `const` may not take a compiler intrinsic's (D2263). The checker's
-// own screens run after the merge rename, when the name reads `f64$mN` and matches neither, so
-// this runs before it, per module, raising through the checker's channels.
+// The reserved-name rule, in a module either: a `function` or `const` may not take a compiler
+// intrinsic's name (D2263). The checker's own screen runs after the merge rename, when the name
+// reads `name$mN` and matches nothing, so this runs before it, per module.
 function modCheckReservedDecls(root: i32): i32 {
   const r = nodeAt(root)
   if r is Program {
@@ -8063,13 +8074,9 @@ function modCheckReservedDecls(root: i32): i32 {
     let si = 0
     while si < ss.length {
       const st = nodeAt(ss[si])
-      let tyNm = ""
       let valNm = ""
-      if st is TypeDecl { tyNm = st.tdName }
-      if st is UnionDecl { tyNm = st.udName }
       if st is FuncDecl { valNm = st.fnName }
       if st is LetDecl { valNm = st.letName }
-      if tyNm != "" && isBuiltinTyName(tyNm) { tErrBuiltinTyDecl(tyNm, ss[si]) }
       if valNm != "" { checkNotIntrinsicName(valNm, ss[si]) }
       si = si + 1
     }

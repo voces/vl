@@ -512,38 +512,35 @@ print(trim(" a ")) // prints a
 > refuses every program that calls it without the import, a cost the planned moves take once for
 > all 24 names. Go keeps them in package `math` and Zig spells them `@bitCast`.
 
-A declaration named like an ambient function shadows it in its scope, for the call and its
-type, as any inner binding does. After the scope ends the ambient name is visible again.
+The ambient names, values and types alike, form the outermost scope, outside every module's
+top level. A declaration at any scope, a module's top level included, may shadow one, as it
+shadows any outer name and with no diagnostic of its own; the shadowing findings of
+[diagnostics.md §D3.1](diagnostics.md#d3-1) apply by their own rules. Inside the scope the name means the
+declaration, in annotations as in expressions, and after the scope ends it means the ambient name
+again. Inside a `type` declaration's own body its name is the type being declared
+([types.md §T4.7](types.md#t4-7)). A name spelled `__name__` is a reserved spelling, not a scope:
+declaring one is refused.
 
 ```vl
-function f(): i32 {
+type f64 = { x: i32 }
+const a: f64 = { x: 5 }
+function f() {
   const print = (x: i32): i32 => x + 100
-  return print(3) // calls the lambda
+  return print(3)
 }
-print(f()) // prints 103
-```
-
-A declaration named like a compiler intrinsic is refused: `function __trap__()` is "a
-compiler intrinsic and cannot be redefined". A `type` declaration named like a built-in type
-is refused (D1585); a value named like one, `const i32 = 3`, is accepted. The shadowing above
-covers values; a built-in type name is never shadowed as a type.
-
-```vl
-type f64 = { x: i32 } // refused: a `type` declaration may not take the built-in type name `f64`
+print(a.x + f()) // prints 108
 ```
 
 ```vl
-const i32 = 3
-print(i32) // prints 3
+function __trap__() {} // refused: '__trap__' is a compiler intrinsic and cannot be redefined
 ```
 
-> Why: a built-in type name means the primitive in every annotation, so a `type` declaration
-> of that name could never be referred to, while a value of that name takes nothing from it.
+> Why: one scoping rule covers every name, and a program that declares a name keeps its own
+> meaning when a later release adds that name to the ambient set, so adding a primitive or an
+> ambient function never breaks a program.
 
-> Status: only top-level `type` declarations are screened: a `type f64 = …` inside a function
-> body is accepted and shadows the primitive there (D18609).
-
-> Status: `type i8 = …`, `type u16 = …` and `type i16 = …` are accepted today (D18513).
+> Status: a type parameter named like a built-in type does not shadow it: in
+> `function g<i32>(v: i32)` the annotation is the primitive (D18678).
 
 <a id="m5-4"></a>**M5.4** A method call `x.f(…)` reaches a function `f` that is in scope, or, when `x`'s type is a
 named type, one that the module declaring that type exports ([expressions.md §E11.4](expressions.md#e11-4)). It finds no
