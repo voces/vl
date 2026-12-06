@@ -30,4 +30,6 @@ front page, [README.md](../../README.md), shows how to install `vl` and run a pr
 ## Running with a host
 
 14. [Calling host functions](extern.md): `extern function`, and the types that cross.
-15. [Workers and shared memory](workers.md): one module in several workers over one memory.
+15. [Loading a module from JavaScript](js-loader.md): `js/loader.ts`, the print sinks, externs,
+    memory and text.
+16. [Workers and shared memory](workers.md): one module in several workers over one memory.

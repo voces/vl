@@ -99,6 +99,9 @@ export function half(x: i32 | null): i32 {
 
 ## Providing the imports from JavaScript
 
+[`js/loader.ts`](js-loader.md) does all of this for you. The rest of this section is the import
+object it builds.
+
 A compiled module has two import namespaces. `extern` holds your externs. `imports` holds the
 `__print_*__` functions that `print` calls; the module declares only the ones it uses.
 `WebAssembly.Module.imports(module)` lists them all, and `vl build --dts app.d.ts` writes a

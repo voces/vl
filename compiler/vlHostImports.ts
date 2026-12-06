@@ -13,7 +13,7 @@
 // Host-agnostic and free of dependencies outside `compiler/` on purpose, so it sits beside `trapHost.ts`
 // in `compiler/` and both the playground and the test tree import the one copy.
 
-import { renderF32 } from "./renderF32.ts";
+import { renderF32 } from "../js/renderF32.ts";
 
 /** Where printed lines go: an array, or anything else with an array's `push`. */
 export type LineSink = { push(line: string): unknown };
