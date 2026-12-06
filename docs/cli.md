@@ -1,0 +1,147 @@
+# The `vl` command
+
+This page is the user reference for the `vl` command: its subcommands and flags, exit codes,
+where it finds std and its compiler seed, and its caches. `vl help <command>` prints the same
+flags for one command. How the CLI is built is in
+[`internals/cli-design.md`](internals/cli-design.md).
+
+## Subcommands
+
+| Command | What it does |
+|---|---|
+| `vl run <file.vl>` | Compile and run; program output goes to stdout. Also `vl run -e "<src>"`, `… \| vl run` (stdin), or `vl run <prebuilt.wasm>`. Arguments after `--` go to the program. `--extern NAME=VALUE` gives an `extern let`/`extern const` global its value. |
+| `vl build <file.vl>` | Compile to WebAssembly (`-o <out.wasm>`; `-O` optimize, `-O3` the release profile, `--wat` also dump text, `--no-validate` skip the instantiability check; `--import-memory` / `--heap-base=` / `--heap-limit=` lay a unit out to share a host-owned memory; `--shared-memory=<pages>` makes that memory shared across Web Workers; `--initial-memory=<size>` / `--max-memory=<size>` size it). |
+| `vl check <path>` | Type-check and lint a file, or every `*.vl` under a directory (recursive; `vl check` is `vl check .`; `--exclude <glob>` prunes paths). Pretty output (carets, TTY color) or `--concise`. `--severity <hint\|info\|warning\|error>` sets the exit-code and display floor; `--codegen` also runs the emitter; `--fix` writes the safe lint fixes in place: `prefer-const` (`let` to `const`) and `redundant-type` (removes an annotation the initializer already infers, so `let x: i32 = 5` becomes `let x = 5`). |
+| `vl fmt <path>` | Format (AST-driven, via `format.vl`): stdout, `-w` write in place, `--check` as a CI gate; directories recurse. |
+| `vl test [path]` | Discover `*.test.vl` files and run them in parallel; `-t <filter>` picks tests by name. |
+| `vl addr2line <app.wasm> <offset>` | Map a trap's wasm byte offset back to the source line; `-` reads offsets from stdin. |
+| `vl seed` | Write the resolved compiler seed to stdout (`--out <file>`, `--path`). |
+| `vl std` | Report which std this run uses; `--list`, `--hash`, `--dump <dir>`. |
+| `vl help <command>` | One command's help, the same as `vl <command> --help`. |
+
+`vl --version` names the host, the seed, the std, the digest of each, and where each came from.
+
+## Optimizing: binaryen and `-O3`
+
+`-O` / `-O3` (optimize) and `--wat` (text dump) call binaryen (`wasm-opt` / `wasm-dis`) on the
+`PATH`: `brew install binaryen`, or the [prebuilt releases](https://github.com/WebAssembly/binaryen/releases),
+or point `$VL_WASM_OPT` / `$VL_WASM_DIS` at them. When binaryen is absent, each flag is a no-op
+with a note.
+
+`-O3` is the release profile. It is a flag set, not a level:
+`wasm-opt --closed-world -O3 --gufa -O3`. It removes per-tick scratch allocations: a union box
+built by a helper and narrowed in a loop keeps all 4 of its allocation sites under `-O` and has
+0 under `-O3`, because the lever is `--closed-world`, not the level. `-O` stays the fast
+edit-loop setting (on a 1.1 MB module `-O3` is 60% slower and slightly larger). The
+measurements, the flag-by-flag audit, and the two scratch shapes that do not go away:
+[`internals/opt-profile-design.md`](internals/opt-profile-design.md).
+
+## `vl build` validates its output
+
+`vl build` checks the module it wrote and exits non-zero if the engine will not accept it. A
+module that cannot instantiate is a compiler bug, and writing it silently would only move the
+failure to `vl run`. The check reads the file back from disk (so `-O` output is covered), runs
+after `--wat` (a broken module is the one worth disassembling), and leaves the file in place:
+the exit code is the signal, not a missing file. `--no-validate` turns the check off. The
+opt-out is an exact-string match, so a misspelled flag still validates.
+
+## Exit codes
+
+| code | meaning |
+|---|---|
+| `0` | success: the program ran, the module was written, the file is clean |
+| `1` | your program failed: a compile diagnostic, a runtime trap, a failing test, `fmt --check` drift |
+| `2` | usage: an unparseable command line, an unreadable input, an unknown flag |
+| `3` | `vl fmt` only: an internal formatter bug (the formatted output failed to re-parse) |
+| `70` | the compiler itself crashed; this is a vl bug, not your program's |
+
+A wasm trap looks the same whichever module raised it, so a crash inside the compiler could
+look like your own out-of-range index. Exit `70` and a banner say which it is:
+
+```
+vl: the compiler itself trapped while compiling decode.vl. This is a bug in vl, not in your program.
+    please report it with this file and the output below (vl 0.1.0, seed 1832652 bytes)
+```
+
+Everything after the banner is the original error. The file you were compiling and that output
+are the whole bug report: please [open an issue](https://github.com/voces/vl/issues). Nothing
+you can write in VL is supposed to produce it.
+
+## Where `vl` finds std and its compiler seed
+
+std and the compiler seed both ship inside the binary. Every on-disk copy is a development
+override, and it is explicit and announced. The first hit wins:
+
+| | seed | std |
+|---|---|---|
+| explicit | `--compiler <wasm>` | |
+| explicit, announced | `$VL_COMPILER_WASM` | `$VL_STD` |
+| a development tree | `./build/vl-compiler.wasm` | `<tree>/std` |
+| always present | the embedded seed | the embedded std |
+
+A development tree is a checkout holding `compiler/entry.vl` and a real `std/`, found by walking
+up from the binary's own location. A release binary (built with `--features embed-seed`, see
+[`building.md`](building.md#release-binaries)) takes neither development rung. It pairs only
+with the copies inside it, so the current directory never decides which compiler it is, and it
+prints one stderr line when `$VL_STD` or `$VL_COMPILER_WASM` overrides that. `vl std` says
+which std this run will use.
+
+Why: a `vl` on `PATH` once paired a master seed with a checkout 37 commits behind (D1573), and
+one binary was two compilers depending on `cd` (D1574). The design is in
+[`internals/cli-design.md`](internals/cli-design.md#where-a-vl-binary-finds-std-and-its-seed).
+
+### Pinning `vl` in another project
+
+A release `vl` carries its own std and compiler seed, so a pinned toolchain is one file:
+
+```sh
+mkdir -p .vl && cp "$(command -v vl)" .vl/vl
+.vl/vl --version                 # the commit, the seed bytes, the std digest
+```
+
+`vl std --dump .vl/std` writes the std sources out if you want to read or diff them. They are
+not needed to run anything, and a `std/` beside the binary is ignored (`vl` says so once).
+`vl std --list` and `vl std --hash` say what is inside. Set `$VL_STD` only when you are working
+on std itself; `vl` tells you it is in effect, and `vl --version` prints the digest of the std
+in use beside the one the binary was built with.
+
+## Caches
+
+A release binary has the seed built in, so it has no `build/vl-compiler.wasm` to keep a
+`.cwasm` file beside. It caches the seed's compiled form under `$VL_CACHE_DIR`, else
+`$XDG_CACHE_HOME/vl`, else `$HOME/.cache/vl`, else `%LOCALAPPDATA%\vl`. The first run on a
+machine takes a few seconds to compile the seed; later runs start in milliseconds. The cache is
+keyed by content, repairs itself and holds a few seeds; older entries are removed as new ones
+land. Delete it and the next run rebuilds it. If the directory is not writable, `vl` still
+works, only slower.
+
+The modules your programs compile to are cached the same way. `vl run x.wasm`, `vl run x.vl`,
+`vl run --batch` and `vl test` keep the engine's native compile of each module under `modules/`
+in that directory, keyed on the module's bytes (SHA-256) and the engine configuration, so running
+an unchanged program again skips the compile (0.3 to 0.5 s on a 100 KB module, most of a short
+run). Each entry carries a digest the host checks before loading it; one that fails is
+recompiled and rewritten. The directory is pruned to `$VL_CACHE_MAX_MB` (default 512), least
+recently used first, at most once a minute. `VL_NO_CACHE=1` turns this cache off (the seed cache
+above is unaffected), and `VL_CACHE_TRACE=1` prints `hit`, `miss` or `rejected (…)` per module
+on stderr. On Unix, `vl` uses a cache directory only if you own it and neither group nor others
+can write it (it creates its own with mode 0700); anything else runs uncached, since a file
+planted there would be loaded as native code. On Windows the default `%LOCALAPPDATA%` is already
+per-user.
+
+## Environment variables
+
+| variable | effect |
+|---|---|
+| `VL_COMPILER_WASM` | compiler seed path (a `--compiler` flag wins) |
+| `VL_STD` | std directory; the only candidate when set |
+| `VL_WASM_OPT`, `VL_WASM_DIS` | binaryen tools for `-O` and `--wat` |
+| `VL_CACHE_DIR`, `VL_CACHE_MAX_MB`, `VL_NO_CACHE`, `VL_CACHE_TRACE` | the caches above |
+| `VL_GC` | the garbage collector `vl run` uses (below) |
+| `NO_COLOR` | no ANSI color; `run`, `check`, `fmt` and `test` also take `--color=always\|never\|auto` |
+
+`$VL_GC` picks the garbage collector `vl run` gives your program. It is a runtime tuning setting
+and does not change what the program computes: `auto` (default; tracing, collects cycles),
+`tracing`, `refcount` (shorter pauses, much lower throughput, cannot reclaim cycles), or `none`
+(never collects; traps when the heap fills, for short batch runs only). It applies to the `vl`
+host; a module you ship to a browser gets whatever that engine provides. Background and
+measurements: [`internals/memory-gc-design.md`](internals/memory-gc-design.md).
