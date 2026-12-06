@@ -849,6 +849,8 @@ function psDirectCall(e: i32, cn: Call, d: i32, inst: i32, cur: i32): i32 {
     i = i + 1
   }
   psReached[d] = true
+  // A call this module cannot close runs the open walk.
+  if ci == PS_INST_OPEN && !cut { psEnqueue(d, PS_INST_OPEN) }
   if ci == PS_INST_OPEN { return psOpaqueVal(e, inst, cutWhy) }
   psEnqueue(d, ci)
   return psPlace(PS_RES, d, ci)
@@ -1258,10 +1260,15 @@ function psResolve(c: i32, k: i64, ws: string[]) {
   const f = if k != PS_OPAQUE_KEY && m >= 0 && m < P.nodes.length { nodeAt(m) } else { null }
   // An open member takes the instance the call's own row closes it to, walked after this closure.
   let mi = psKeyInst(k)
-  if k != PS_OPAQUE_KEY && mi == PS_INST_OPEN && psVcNode[c] >= 0 {
+  if (
+    k != PS_OPAQUE_KEY
+    && mi == PS_INST_OPEN
+    && psVcNode[c] >= 0
+    && ufcsModOfNode(m) == ufcsModOfNode(psVcNode[c])
+  ) {
     mi = psCalleeInst(psVcNode[c], m, psVcInst[c])
   }
-  if k != PS_OPAQUE_KEY && f is FuncDecl { psEnqueue(m, mi) }
+  if k != PS_OPAQUE_KEY && f is FuncDecl && !psCutAt(m, c) { psEnqueue(m, mi) }
   if k == PS_OPAQUE_KEY || mi == PS_INST_OPEN || !(f is FuncDecl) {
     const why = if k == PS_OPAQUE_KEY { ws } else { ["open-member"] }
     psAdd(psVcRes[c], PS_OPAQUE_KEY, why)
@@ -1275,6 +1282,12 @@ function psResolve(c: i32, k: i64, ws: string[]) {
   }
   psEdge(psPlace(PS_RES, m, mi), psVcRes[c])
   return 0
+}
+
+// Whether member `m` reached at value call `c` is another module's, whose body is not walked.
+function psCutAt(m: i32, c: i32): boolean {
+  const at = psVcNode[c]
+  return at >= 0 && ufcsModOfNode(m) != ufcsModOfNode(at)
 }
 
 // The value at `p` is handed to an unknown callee: each container it holds may be written
@@ -1295,9 +1308,12 @@ function psEscapeKey(k: i64, ws: string[]) {
   const mi = psKeyInst(k)
   if psKeyIsFn(k) {
     if m < 0 || m >= P.nodes.length { return 0 }
-    // An open value reaching unknown code runs its open walk.
+    // An open value reaching unknown code runs its open walk, and what it returns escapes.
     if mi == PS_INST_OPEN {
-      psEnqueue(m, mi)
+      if ufcsModOfNode(m) == ufcsModOfNode(crRows.progRoot) {
+        psEnqueue(m, mi)
+        psEscape(psPlace(PS_RES, m, mi), ws)
+      }
       return 0
     }
     const f = nodeAt(m)
