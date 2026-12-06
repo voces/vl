@@ -43,7 +43,7 @@ vl run hello.vl
 
 ## The `vl` tool
 
-```
+```text
 usage: vl <build|check|run|fmt> <file.vl> [-o out.wasm] [-O|-O3] [-w|--check] [--compiler vl-compiler.wasm]
 ```
 
@@ -176,7 +176,7 @@ frames — indistinguishable from your own array index being out of range, and t
 external VL consumer lost a session to exactly that. Exit `70` and a banner now say so
 outright:
 
-```
+```text
 vl: the compiler itself trapped while compiling decode.vl. This is a bug in vl, not in your program.
     please report it with this file and the output below (vl 0.1.0, seed 1832652 bytes)
 ```
