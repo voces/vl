@@ -29,6 +29,13 @@ holds where the checker dropped it; a test spelling that narrows on one side or 
   `compiler/check_narrow_flow.vl:letUnionWriteNarrows`). For a binding
   [`reach-writes`](reach-writes.md) re-points, the fact is that page's join of the reaching writes;
   `narrow` does not compute it.
+  The non-empty list fact ([narrowing.md §N3.5](../../spec/narrowing.md#n3-5)) has a write
+  producer too: a `k.push(…)` statement, noted by the built-in push's check
+  (`compiler/check_narrow_ends.vl:nePushSeen`) and opened by the statement walks of a block and a
+  function body (`compiler/check_narrow_ends.vl:nePushStmt`) once the push's own call has ended
+  the earlier facts. A block releases the facts opened in it (`neLeave`), so a push in a branch,
+  a loop body or a function value proves nothing after it. It is a second row kind in the
+  `.length` test's store (`neKeys`), not yet a row of the one fact store.
 - **Producer (region and join):** the check walk installs a side where it dominates
   (`compiler/check_statements.vl:checkIfHead`, `compiler/check_statements.vl:checkWhileStmtNode`,
   `compiler/check_operators.vl:checkLogicalBinNode`, and after an arm that ends its path,
