@@ -92,3 +92,34 @@ parameter list, so a call's arguments can be stored and applied later; compare T
   (`docs/internals/collections-representation-design.md`, Q8 (b)).
 - List destructuring, which A-destructure (`docs/internals/open-rulings.md`) says the no-tuples
   ruling bounds. Object and parameter destructuring are a separate open question there.
+
+### <a id="q18"></a>Q18. Delivering a value narrowed by `is`
+
+Raised by [narrowing.md §N1.2](narrowing.md#n1-2).
+
+**Status: [on demand].** Not scheduled. This is an owner note, not a ruling and not a question
+put for one: [N1.2](narrowing.md#n1-2) stands, and nothing here changes a rule.
+
+**Today.** A record narrowed by `is` is read at the narrowed type and never delivered as it, so a
+caller spells the copy. The program below is refused at the push, though no write can reach the
+pushed record when `stash` is called with a fresh literal.
+
+```vl
+type A = { x: i32 }
+type B = { x: 1 | 2 }
+const keep: B[] = []
+function stash(a: A) { if a is B { keep.push(a) } } // refused: 'a' is narrowed by `is` only for reading its fields; it is still declared A and a later write may widen it, so it cannot be delivered as B
+```
+
+**The owner's note, 2026-12-06.** Consider accepting this, especially for the simple cases users
+meet first. One shape: infer from `stash`'s body what it needs from `a` ("an `A` that can be
+stored as a `B`"), so callers conform, with no new syntax where `a: A` or an unannotated `a`
+suffices. This likely belongs to a broader type feature beside `readonly`; Flow's `+`/`-`
+variance marks are prior art, with trade-offs not yet weighed.
+
+The soundness question is aliasing, not variance: after the push, any other holder of the record
+at type `A` may write `x = 7`. Shapes that answer it: a callee-side inferred requirement that the
+argument is unaliased (a fresh literal satisfies it, as a move or Pony's `iso` would); a
+whole-program fact that no write to the field reaches the record
+([effects](../architecture/effects.md) states this intent and lacks the fact); or an immutable
+record type, a new spelling beside [T4.9](types.md#t4-9)'s `readonly`, which is not a freeze.
