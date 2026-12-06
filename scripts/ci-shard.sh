@@ -130,7 +130,6 @@ vl_std_int_text_test.ts 0.9
 selfhost_native_release_runonce_test.ts 0.8
 vl_memarg_const_fold_test.ts 0.8
 vl_list_walk_hoist_test.ts 0.7
-vl_alloc_census_sites_test.ts 0.6
 vl_extern_test.ts 0.6
 selfhost_native_release_test.ts 0.5
 vl_addr2line_test.ts 0.4
