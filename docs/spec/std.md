@@ -70,7 +70,9 @@ maps and sets. The ruled set is storage operations only; today's built-in storag
 `push`, `pop`, `clear`, `length`, indexing, and the map and set operations. Every other
 operation on a built-in type is a std function. A free call needs its import. A method call on a
 list or a string finds the function in that type's std home module, `std:array` or `std:str`,
-with no import (**[planned]**, [expressions.md §E11.4](expressions.md#e11-4)).
+with no import (**[planned]**, [expressions.md §E11.4](expressions.md#e11-4)). A `self`-function in scope
+shadows a built-in method of its name; one found only in a std home module does not
+([expressions.md §E11.6](expressions.md#e11-6)).
 
 ```vl
 import { includes } from "std:array"

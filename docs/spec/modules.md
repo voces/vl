@@ -521,7 +521,9 @@ since `T.size` reads it as a value ([types.md §T4.8](types.md#t4-8)). After the
 the ambient one again. Inside a `type` declaration's own body its name is the type being declared
 ([types.md §T4.7](types.md#t4-7)). `null` is a keyword, not a name ([lexical.md §L3.2](lexical.md#l3-2)), and a name
 spelled `__name__` is a reserved spelling, not a scope: declaring one is refused. The door is
-one-way: refusing the shadowing again would refuse `type f64` below.
+one-way: refusing the shadowing again would refuse `type f64` below. A `self`-function shadows a
+built-in method of its name in its scope too, though only on the receivers its `self` admits
+([expressions.md §E11.6](expressions.md#e11-6)), where a lexical shadow is total.
 
 ```vl
 type f64 = { x: i32 }
@@ -558,7 +560,8 @@ function __trap__() {} // refused: '__trap__' is a compiler intrinsic and cannot
 > (D18680).
 
 <a id="m5-4"></a>**M5.4** A method call `x.f(…)` reaches a function `f` that is in scope, or, when `x`'s type is a
-named type, one that the module declaring that type exports ([expressions.md §E11.4](expressions.md#e11-4)). It finds no
+named type, one that the module declaring that type exports ([expressions.md §E11.4](expressions.md#e11-4)); such a
+function that admits `x` takes the call over `x`'s built-in method of that name. It finds no
 other function the module has not imported: not one a third module declares for the type (an
 orphan method). A named type is one `x`'s type was written with, through a `type` declaration's
 name; a structurally equal value typed without that name is not named, and finds only what is in

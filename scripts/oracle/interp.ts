@@ -389,6 +389,30 @@ function builtinMethod(o: Val, name: string): boolean {
   const k = Array.isArray(o) ? "list" : o instanceof VMap ? "map" : o instanceof VSet ? "set" : typeof o === "string" ? "string" : null;
   return k !== null && BUILTIN_METHODS[k].has(name);
 }
+// Whether `decl`'s `self` takes a receiver of `o`'s class (E11.4 step 3's O1 test): an un-annotated
+// `self`, or one typed by a bare type parameter, takes every receiver.
+function selfClassTakes(decl: FnDecl, o: Val): boolean {
+  const p0 = decl.params[0];
+  if (!p0 || p0.name !== "self") return false;
+  if (!p0.ty) return true;
+  const k = Array.isArray(o) ? "list" : o instanceof VMap ? "map" : o instanceof VSet ? "set" : typeof o === "string" ? "string" : null;
+  const cls = (t: Ty): string[] => {
+    switch (t.k) {
+      case "list": return ["list"];
+      case "map": return ["map"];
+      case "union": return t.arms.flatMap(cls);
+      case "lit": return typeof t.v === "string" ? ["string"] : [];
+      case "name":
+        if (t.args.length === 0 && decl.tparams.includes(t.name)) return ["any"];
+        if (t.name === "string") return ["string"];
+        if (t.name === "Set") return ["set"];
+        return [];
+      default: return [];
+    }
+  };
+  const cs = cls(p0.ty);
+  return cs.includes("any") || (k !== null && cs.includes(k));
+}
 // Whether a member, index or call chain holds a `?.` link.
 function optBelow(e: Expr): boolean {
   for (let x: Expr = e;;) {
@@ -4026,9 +4050,9 @@ export class Interp {
       // A `?.` anywhere below short-circuits the whole chain, a call through it included (D16809).
       if (recv === null && (e.f.opt || optBelow(recvE))) return null;
       if (recv instanceof Rec && recv.f.has(name)) return this.callValue(recv.f.get(name)!, e.args, env, e.line);
-      // E11.4: a function in scope whose first parameter is `self`, then the storage operations.
-      // D2476: a receiver whose type has a built-in method of that name calls the built-in.
-      if (builtinMethod(recv, name)) {
+      // E11.6: a `self`-function in scope whose declared class takes the receiver's comes before
+      // the receiver's built-in method of that name (the storage operations).
+      if (builtinMethod(recv, name) && !(env.lookupFns(name) ?? []).some((f) => selfClassTakes(f.decl, recv))) {
         // A pushed generic call delivers at the list's element type (D3539).
         const el = name === "push" && Array.isArray(recv) && e.args.some((a) => a.e.k === "call") ? this.slotTy(null, recv, env) : null;
         if (el && !e.args.some((a) => a.name || a.e.k === "spread")) return this.method(recv, name, e.args.map((a) => this.eval(a.e, env, el)));
