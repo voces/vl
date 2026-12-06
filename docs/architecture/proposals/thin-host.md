@@ -2,8 +2,8 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `thin-host`
 
-**Status:** planned; step 2's refusal half is built; the invalid-module sentence, trap text and
-`display_col` remain in the host
+**Status:** planned; step 2's refusal and trap-report halves are built; the invalid-module
+sentence and `display_col` remain in the host
 
 **Invariant.** Every decision of `vl` that no seed-free path also needs is made in the seed; the
 host answers each `CMD_*` with an effect or a fact and decides nothing.
