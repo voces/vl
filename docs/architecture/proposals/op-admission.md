@@ -75,7 +75,10 @@ A step after `?.` ([types.md §T5.2a](../../spec/types.md#t5-2a)) is admitted wh
 without the guard is admitted at the receiver's guarded type, the value its link reached before the
 chain's `null` (`omGuardTyAt`), and lowered in one place, `compiler/check_opt_chain.vl:optStepLower`,
 to the same value form: `{ const $oq = <receiver>; if $oq == null { null } else { $oq<step> } }`,
-re-checked at once. A step is a guarded link when its receiver is one with no parenthesis or `!`
+re-checked at once. Off a run of guarded `.` links the binding is the chain's `?.` head's receiver
+and the links are plain reads, so a link's own `null` is refused at the template and every instance
+alike. A quiet probe checks the value form beside the site and leaves the site as written, as
+`x!`'s rewrite does, since the pass after it would not check a rewritten site in flow. A step is a guarded link when its receiver is one with no parenthesis or `!`
 between (`optChainLinkAt`). The member, index and call arms hand it every such step except a `.` or
 method link off a struct field, which keeps its per-link read. A guarded type that is nullable in
 its own right is refused before lowering: by the member arm's own-null floor, and by
@@ -113,8 +116,7 @@ Partial. Co-producers the mechanism has not yet absorbed, each with the step tha
   or method link (`checkOptMemberRead`, `checkOptCallNodeGo`), kept for N2.6's narrowing of
   `x?.y`; the `$oc` staging of a method off a chained receiver (`checkOptCallNode`); and
   `optStepLower`. Removed when a chain is lowered once from its `?.` head and N2.6 reads `x?.y`
-  as the place `x.y` off the head's binding. Until then a step off a hole lowered at the template
-  reads the chain's joined value at the instance, a first-link `?.` off a hole is read
+  as the place `x.y` off the head's binding. Until then a first-link `?.` off a hole is read
   through the hole demand rather than lowered, a chain off a receiver only ever `null` at an
   instance is refused past its first link, and `optStepLower` refuses at an instance's
   re-check rather than rewrite the shared body.

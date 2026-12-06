@@ -1,8 +1,8 @@
 // The guarded chain (types.md T5.2a): once `?.` meets `null`, every later postfix step of the same
 // chain is skipped. A `.` link off a struct field keeps its per-link reading (`checkOptMemberRead`);
 // every other guarded step is lowered here, at check, to
-// `{ const $oq<site> = <receiver>; if $oq<site> == null { null } else { $oq<site><step> } }`,
-// so the step is an ordinary read of a narrowed name that check and emit both already take.
+// `{ const $oq<site> = <head receiver>; if $oq<site> == null { null } else { $oq<site><links><step> } }`,
+// so every link after the `?.` head is a plain read of a narrowed name that check and emit take.
 import {
   Block,
   Call,
@@ -26,10 +26,17 @@ import {
 import { luDecl } from "./check_annot_resolve"
 import { checkNodeHook } from "./check_core_state"
 import { omGuardSet, omGuardTyAt } from "./check_leaf_steps"
-import { luAt, luRef, luValueAt, monoRecheckDepth } from "./check_list_union"
+import {
+  luAt,
+  luRef,
+  luValueAt,
+  luValueNode,
+  monoRecheckDepth,
+} from "./check_list_union"
 import { nodeTyIxOf } from "./check_node_tys"
 import { TY_ERR, TyNullable, tyAt, tyIsHole } from "./check_types"
 import { elabCapLive } from "./check_elab_cap"
+import { inferQuiet } from "./check_cursor"
 import { tErr } from "./check_relate_core"
 import { isNullTy } from "./tyquery"
 
@@ -53,6 +60,32 @@ export function optLoweredAt(x: i32): boolean {
   if !(b is Block) || b.blkStmts.length == 0 { return false }
   const d = nodeAt(b.blkStmts[0])
   return d is LetDecl && d.letName == "$oq" + i32ToStr(x)
+}
+
+// The `?.` link a run of guarded `.` links down from `x` starts at, or -1.
+function optChainHeadAt(x: i32): i32 {
+  let u = x
+  while u >= 0 && u < P.nodes.length {
+    const n = nodeAt(u)
+    if !(n is OptMember) { return -1 }
+    if !n.omDot { return u }
+    u = n.omObj
+  }
+  return -1
+}
+
+// The receiver of `?.` link `x`, or -1.
+function optOmObj(x: i32): i32 {
+  const n = nodeAt(x)
+  return if n is OptMember { n.omObj } else { -1 }
+}
+
+// The links from `head` up to `x` as plain `.` reads off `ref`, minted at `site`.
+function optPlainFrom(x: i32, head: i32, ref: i32, site: i32): i32 {
+  const n = nodeAt(x)
+  if !(n is OptMember) { return ref }
+  const below = if x == head { ref } else { optPlainFrom(n.omObj, head, ref, site) }
+  return luAt(mkMember(below, n.omProp, n.pos), site)
 }
 
 // Whether a step off chain receiver type `recvTy` is lowered: the receiver may be `null`, or
@@ -86,18 +119,22 @@ export function optStepLower(site: i32, recv: i32, recvTy: i32): i32 {
     )
     return TY_ERR
   }
-  const decl = luDecl("const", "$oq" + i32ToStr(site), -1, recv, site, pos)
+  const head = optChainHeadAt(recv)
+  const base = if head >= 0 { optOmObj(head) } else { recv }
+  const baseTy = if head >= 0 { nodeTyIxOf(base) } else { recvTy }
+  const decl = luDecl("const", "$oq" + i32ToStr(site), -1, base, site, pos)
   const ref = luRef(decl, site, pos)
+  const rd = if head >= 0 { optPlainFrom(recv, head, ref, site) } else { ref }
   let step = -1
   if n is OptMember {
-    step = luAt(mkMember(ref, n.omProp, pos), site)
+    step = luAt(mkMember(rd, n.omProp, pos), site)
   } else if n is Index {
-    step = luAt(mkIndex(ref, n.idxIndex, pos), site)
+    step = luAt(mkIndex(rd, n.idxIndex, pos), site)
   } else if n is Call {
-    let callee = ref
+    let callee = rd
     if n.callFn != recv && n.callFn >= 0 && n.callFn < P.nodes.length {
       const cf = nodeAt(n.callFn)
-      if cf is OptMember { callee = luAt(mkMember(ref, cf.omProp, pos), site) }
+      if cf is OptMember { callee = luAt(mkMember(rd, cf.omProp, pos), site) }
     }
     step = ufcsSiteCarry(
       luAt(mkCallN(callee, n.callArgs, n.callArgNames, pos), site),
@@ -106,7 +143,7 @@ export function optStepLower(site: i32, recv: i32, recvTy: i32): i32 {
   }
   if step < 0 { return -1 }
   const stmts: i32[] = [decl]
-  if optStepGuards(recvTy) {
+  if optStepGuards(baseTy) {
     const test = luAt(
       mkBinary(
         "==",
@@ -121,6 +158,13 @@ export function optStepLower(site: i32, recv: i32, recvTy: i32): i32 {
     stmts.push(valueIfAdd(luAt(mkIf(test, nullB, stepB, pos), site)))
   } else {
     stmts.push(step)
+  }
+  // A quiet probe checks the value form beside the site and leaves the site as written: a
+  // rewrite there would not be checked again in flow by the pass that follows.
+  if inferQuiet {
+    const qt = checkNodeHook(luValueNode(site, stmts, pos))
+    omGuardSet(site, nodeTyIxOf(step))
+    return qt
   }
   luValueAt(site, stmts, pos)
   const t = checkNodeHook(site)
