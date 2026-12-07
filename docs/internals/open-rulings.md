@@ -897,7 +897,7 @@ a recommendation. The spec's own questions are in `docs/spec/OPEN-QUESTIONS.md`.
 - **A13, a `"+"`-named struct field.** Is such a field spellable? Today it is a parse error.
 - **D12131 / D2721, polymorphic recursion.** RULED (owner) 2026-11-14: refused for now (a); a
   uniform boxed representation for the generics the growth test flags (b) is backlogged in ROADMAP.md.
-  A depth cap was not taken. [spec T9.1](../spec/functions.md#t9-1) carries it.
+  A depth cap was not taken. [spec T9.8](../spec/functions.md#t9-8) carries it.
 - **H4.1, a `u8` value type.** Brief: `docs/internals/selfhost-gaps.md` §H4.1.
 - **A-destructure.** Object, array and parameter destructuring (`const { x, y } = p`,
   `function f({ x, y }: Pt)`). List destructuring is bounded by the no-tuples ruling.
