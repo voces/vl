@@ -6616,10 +6616,14 @@ fn unused_defines_error() -> Option<String> {
     ))
 }
 
-/// The names in a module's `vl-extern-bool` custom section: its `extern let`/`extern const`
-/// globals declared `boolean`, which cross as a plain i32. Empty when the section is absent (a
-/// module from another producer, or one whose custom sections were stripped).
+/// The `extern let`/`extern const` globals a module's `vl-abi` section gives crossing kind
+/// `boolean` (docs/architecture/proposals/js-embed.md), which cross as a plain i32. Empty when
+/// the section is absent (a module from another producer, or one whose custom sections were
+/// stripped) or names a generation this host does not read.
 fn extern_bool_names(bytes: &[u8]) -> Vec<String> {
+    const ABI_GEN: u8 = 1;
+    const ABI_BOOL: u8 = 5;
+    const ABI_SCALAR: u8 = 9;
     let mut out = Vec::new();
     if bytes.len() < 8 || &bytes[0..4] != b"\0asm" {
         return out;
@@ -6639,14 +6643,43 @@ fn extern_bool_names(bytes: &[u8]) -> Vec<String> {
         }
         if id == 0 {
             let mut p = i;
-            if wasm_name(bytes, &mut p).as_deref() == Some("vl-extern-bool") {
-                let Some(n) = uleb(bytes, &mut p) else {
+            if wasm_name(bytes, &mut p).as_deref() == Some("vl-abi") {
+                if bytes.get(p) != Some(&ABI_GEN) {
                     return out;
+                }
+                p += 1;
+                // Four vectors of `name, vec(kind), kind` rows; the last is the extern globals. A
+                // kind-9 byte is followed by its domain key, a ULEB.
+                let kind_at = |p: &mut usize| -> Option<u8> {
+                    let k = *bytes.get(*p)?;
+                    *p += 1;
+                    if k == ABI_SCALAR {
+                        uleb(bytes, p)?;
+                    }
+                    Some(k)
                 };
-                for _ in 0..n {
-                    match wasm_name(bytes, &mut p) {
-                        Some(name) => out.push(name),
-                        None => return Vec::new(),
+                for vector in 0..4 {
+                    let Some(n) = uleb(bytes, &mut p) else {
+                        return Vec::new();
+                    };
+                    for _ in 0..n {
+                        let Some(name) = wasm_name(bytes, &mut p) else {
+                            return Vec::new();
+                        };
+                        let Some(np) = uleb(bytes, &mut p) else {
+                            return Vec::new();
+                        };
+                        for _ in 0..np {
+                            if kind_at(&mut p).is_none() {
+                                return Vec::new();
+                            }
+                        }
+                        let Some(kind) = kind_at(&mut p) else {
+                            return Vec::new();
+                        };
+                        if vector == 3 && kind == ABI_BOOL {
+                            out.push(name);
+                        }
                     }
                 }
                 return out;
@@ -6787,7 +6820,7 @@ fn instantiate_program(
         palette.emit(&s, &js_number_to_string(v))
     })?;
     // f32: the same rule at the f32's own width (D18496); the JS hosts render it alike
-    // (`compiler/vlHostImports.ts`, `renderF32`).
+    // (`js/loader/loader.js`, `renderF32`).
     let s = sink.clone();
     linker.func_wrap("imports", "__print_f32__", move |v: f32| {
         palette.emit(&s, &js_f32_to_string(v))

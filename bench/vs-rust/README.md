@@ -108,7 +108,7 @@ provenance file is a diff someone has to write, not a silent drift.
 ## Methodology
 
 - Both modules are instantiated in the **same Node (V8) process** — `bench.ts` uses the shared
-  host-import ABI (`compiler/vlHostImports.ts`) for the VL side and a no-op WASI preview1 stub
+  host-import ABI (`js/loader/loader.js`) for the VL side and a no-op WASI preview1 stub
   for the Rust side (none of these kernels call back into the host).
 - Each kernel is timed **best-of-N** (`performance.now()` around the call), never the mean — a
   noisy neighbour can only ever add time, so the minimum is the closest a single number gets to

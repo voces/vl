@@ -96,6 +96,12 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
   its call by each IR position that asks (`compiler/emit_plan_null.vl:optGuardCallOf`: a valued
   `if`, a tail `if`, a printed union, a chain link); the legacy emitter never asks. Removed by INST
   I3's substitution build, which builds the instance's node, not the template's guard.
+- Legacy: an arm of a call through a tagged set takes its member's signature result at the
+  site's argument columns where every variable in it is bound by the enclosing declaration's key
+  (`compiler/check_relate_core.vl:memberRetTermAt`). An instance walk re-types the arm's column with
+  its own closed result, and an arm whose result holds a variable that key does not bind (a
+  function value handed in, which fn-param-key still keys at its own open type) keeps that result
+  (`compiler/check_fn_tag.vl:ftArmBind`); removed by INST I3.
 - Legacy: mono clones and re-checks each instance and re-runs collect passes over what it minted,
   and the IR builder builds from the clone (`compiler/emit_mono.vl:monomorphize`); removed by INST I2
   for declared generics and INST I3 for hole functions.

@@ -187,7 +187,7 @@ is the third: nanoseconds from the first reading (`Instant`; `performance.now()`
 hosts). `std:time` declares both clocks as `export extern`, so `import { nowMillis } from
 "std:time"` and a program's own `extern function nowMillis(): i64` are one import. The list is
 `EXTERN_FNS` in `main.rs`, which both refusals print; every JS host (`engine_shim.mjs`,
-`compiler/vlHostImports.ts`) provides the same names. **`vl build` does not apply the registry**: a built
+`js/loader/loader.js`) provides the same names. **`vl build` does not apply the registry**: a built
 module is for whatever host will run it, and this list describes only the one embedded here.
 
 **`vl test` stubs what it does not implement.** A test file often imports a module only for its
