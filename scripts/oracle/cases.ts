@@ -17,6 +17,7 @@ import process from "node:process";
 import { interpret } from "./oracle.ts";
 import { fnTys, fnTysAsked, holeKindStats, keptAdoptions, moduleFacts, t25Stats, undoneAdoptions } from "./interp.ts";
 import { parseDirectives } from "../../tests/support/caseDirectives.ts";
+import { factsOf } from "./facts.ts";
 import { CASES_KNOWN_DIR, listFile, listLines } from "./lists.ts";
 
 export type CaseRow = { name: string; v: "AGREE" | "DISAGREE" | "UNSOUND" | "SKIP"; why: string };
@@ -104,8 +105,8 @@ export function caseVerdicts(): CaseRow[] {
 
 // The checker's adoption verdicts (`adoptions.txt`, one `<case>\t<line>\t<name>\tkept|undone`
 // line per literal binding an adoption reached): the one checker-sourced fact (interp.ts
-// `undoneAdoptions`). `--write-adoptions` regenerates it from the compiler, `--check-adoptions`
-// reds when it is stale; both need the host binary and the seed.
+// `undoneAdoptions`). `--write-adoptions` regenerates it from the compiler (the host binary and the
+// seed); the corpus oracle's shards (tests/support/casesWasmOracle.ts) red when it is stale.
 export const ADOPTIONS = new URL("./adoptions.txt", import.meta.url);
 type Adoption = { line: number; name: string; kept: boolean; ty: string };
 export function loadAdoptions(): Map<string, Adoption[]> {
@@ -147,9 +148,9 @@ export function loadFnTys(): Map<string, Map<string, string>> {
 
 // The adoption and function-type rows the compiler reports over the @run cases that can read them,
 // as each file's lines: a multi-file case's under the module file each row names.
-function compilerFacts(): { adoptions: string[]; fnTys: string[]; rows: CaseRow[] } {
+function compilerFacts(): { adoptions: string[]; fnTys: string[] } {
   // The cases whose run looks a function's type up, and only those keys, are what fntys.txt holds.
-  const rows = caseVerdicts();
+  caseVerdicts();
   const paths = [...walk(ROOT)].filter(({ path, multi }) => {
     const src = readFileSync(path, "utf8");
     if (multi) { const d = parseDirectives(src); return d.mode === "run" && !d.skip; }
@@ -175,31 +176,8 @@ function compilerFacts(): { adoptions: string[]; fnTys: string[]; rows: CaseRow[
     if (r.error) throw r.error;
     let text = "";
     for (let i = 0; i < jobs; i++) text += readFileSync(join(out, `log${i}`), "utf8");
-    const lines: string[] = [], tys: string[] = [];
-    // A row from an imported module names its file (`@lib.vl`); a multi-file case files it under
-    // that sibling, and its names lose the merge's module suffix (`f$m123`, `"[]"@T$m123`). A row
-    // from a std module, or from a module a single-file case imports, is no fact about the case.
-    const fileOf = (cpath: string, at: string | undefined): string | null => {
-      const c = cpath.slice(ROOT.length + 1);
-      if (!at) return c;
-      if (!c.endsWith("/entry.vl") || at.startsWith("std:")) return null;
-      return c.slice(0, c.lastIndexOf("/") + 1) + at;
-    };
-    const demangle = (cpath: string, n: string) => cpath.endsWith("/entry.vl") ? n.replace(/\$m\d+/g, "").replace(/(.)@\S*$/, "$1") : n;
-    for (const m of text.matchAll(/^\[check-cost\] (\S+): adopt (kept|undone) (?:@(\S+) )?(\d+) (\S+)(?: (.*))?$/gm)) {
-      const f = fileOf(m[1], m[3]);
-      if (f === null) continue;
-      lines.push(`${f}\t${m[4]}\t${demangle(m[1], m[5])}\t${m[2]}` + (m[2] === "kept" && m[6] ? `\t${m[6].trim()}` : ""));
-    }
-    // Only a row whose key the oracle looks up is kept, so the table holds what it reads.
-    for (const m of text.matchAll(/^\[check-cost\] (\S+): fnty (?:@(\S+) )?(\d+) (\d+) (\S+) (.*)$/gm)) {
-      const f = fileOf(m[1], m[2]);
-      if (f === null) continue;
-      const n = demangle(m[1], m[5]), k = n === "<lambda>" ? `${m[3]}:${m[4]}:${n}` : `${m[3]}:${n}`;
-      if (!askedFnTys.get(f)?.has(k)) continue;
-      tys.push(`${f}\t${m[3]}\t${m[4]}\t${n}\t${m[6].trim()}`);
-    }
-    return { adoptions: [...new Set(lines)].sort(), fnTys: [...new Set(tys)].sort(), rows };
+    const { adoptions, fnTys } = factsOf(text, askedFnTys);
+    return { adoptions, fnTys };
   } finally {
     rmSync(out, { recursive: true, force: true });
   }
@@ -244,30 +222,12 @@ export function checkCases(rows: CaseRow[], known: Known[]): string[] {
 }
 
 export function cases(args: string[]): number {
-  if (args.includes("--write-adoptions") || args.includes("--check-adoptions")) {
+  if (args.includes("--write-adoptions")) {
     const facts = compilerFacts();
-    if (args.includes("--write-adoptions")) {
-      writeFileSync(ADOPTIONS, ADOPT_HEADER + facts.adoptions.join("\n") + "\n");
-      writeFileSync(FNTYS, FNTY_HEADER + facts.fnTys.join("\n") + "\n");
-      console.log(`oracle cases: wrote ${facts.adoptions.length} adoption line(s), ${facts.fnTys.length} function type line(s)`);
-      return 0;
-    }
-    let red = 0;
-    for (const [file, url, want] of [["adoptions.txt", ADOPTIONS, facts.adoptions], ["fntys.txt", FNTYS, facts.fnTys]] as const) {
-      const have = readFileSync(url, "utf8").split("\n").filter((l) => l.trim() && !l.startsWith("#"));
-      const a = new Set(have), b = new Set(want);
-      const stale = [...want.filter((l) => !a.has(l)).map((l) => "missing: " + l), ...have.filter((l) => !b.has(l)).map((l) => "stale: " + l)];
-      for (const l of stale) console.log(l);
-      console.log(`oracle cases: ${file} ${stale.length ? "is stale; run --write-adoptions" : "matches the compiler"} (${want.length} line(s))`);
-      if (stale.length) red = 1;
-    }
-    // The same walk graded the cases' pins: a divergence cases-known/ does not file, or a filed
-    // one that no longer diverges, fails here too (it was tests/node/oracle_cases.ts's own pass).
-    const bad = checkCases(facts.rows, loadKnown());
-    for (const b of bad) console.log(b);
-    console.log(`oracle cases: ${facts.rows.length} @run cases graded; ${bad.length} pin problem(s)`);
-    if (bad.length) red = 1;
-    return red;
+    writeFileSync(ADOPTIONS, ADOPT_HEADER + facts.adoptions.join("\n") + "\n");
+    writeFileSync(FNTYS, FNTY_HEADER + facts.fnTys.join("\n") + "\n");
+    console.log(`oracle cases: wrote ${facts.adoptions.length} adoption line(s), ${facts.fnTys.length} function type line(s)`);
+    return 0;
   }
   const t0 = Date.now();
   const rows = caseVerdicts();

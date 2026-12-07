@@ -89,8 +89,9 @@ from the folded literal's text, so no second rounding happens in codegen.
   definitional arithmetic.
 - `scripts/oracle/radix-float-grid.ts` is the acceptance grid for a radix literal in a float
   context, one program per literal and position.
-- `node scripts/oracle/oracle.ts cases --check-adoptions` (a `scripts/gate.sh` row) checks the
-  literal-binding adoptions the oracle reads against the compiler.
+- The corpus oracle (`tests/support/casesWasmOracle.ts`) checks the literal-binding adoptions the
+  oracle reads against the compiler, case by case; `oracle.ts cases --write-adoptions` regenerates
+  them.
 - `tests/cases/numerics/` pins exact constant arithmetic, overflow refusals and `f32` literal
   positions.
 

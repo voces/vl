@@ -366,8 +366,18 @@ the fact, and no mutant yet separates the two. No row is deleted on this reading
   from the last day's fixes, 14 of them.
 * **To delete a row** the rule stands: a mutant aimed at its intent, caught by a survivor. Next:
   `late demands` needs one that mints late keys with no behaviour change; `bench fuel` one that
-  costs generated code with none; `oracle adoptions` could take its compile from the corpus
-  oracle's own `--codegen` batch instead of a second full-corpus compile.
+  costs generated code with none.
+* **The first fold from this reading: `oracle adoptions`.** The row compiled all 8,995 `@run` cases
+  a second time to hold `adoptions.txt` and `fntys.txt` against the compiler, 130 CPU-s (70 s wall).
+  The corpus oracle's shards already check every case under `--codegen`; they now run that batch
+  with `$VL_CHECK_COST=1` and hold each case's facts against the committed files
+  (`scripts/oracle/facts.ts`, adoptions both ways for a case that binds a literal, function types on
+  the committed side). The row is now `oracle cases`, the interpreter against each case's pin: 39
+  CPU-s (28 s wall); the shards cost the same within noise (441 against 447 CPU-s). Aimed mutant
+  `adopt-report-flip` reports a kept adoption as undone and changes no compiled output: the old row
+  caught it, the folded shards do (145 cases red), and only they. `adopt-undone-lost` is caught
+  by the shards' own assertions (49 cases), as before. Not held any more: a function-type row the
+  oracle asks for and `fntys.txt` lacks; the interpreter reads it as unknown.
 
 ### Per-compile state on a shared instance
 

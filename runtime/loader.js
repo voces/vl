@@ -1,4 +1,4 @@
-// The one JavaScript loader for a module `vl build` writes (docs/architecture/proposals/js-embed.md).
+// The one JavaScript loader for a module `vl build` writes (docs/architecture/js-embed.md).
 // It reads the module's `vl-abi` section and owns the glue: print, externs, the crossing of each
 // export's values, the program body run after instantiation, and memory views that follow growth.
 // JavaScript because it instantiates wasm, which VL cannot; plain ESM with JSDoc so every engine

@@ -21,8 +21,8 @@ first (coordinator ruling, 2026-12-02).
 
 ## Tooling that stays in the default seed
 
-- `check_stats.vl` (`$VL_CHECK_COST`, 8,443 B): the oracle-adoptions gate row
-  (`scripts/oracle/cases.ts --check-adoptions`) reads its `adopt` and `fnty`
+- `check_stats.vl` (`$VL_CHECK_COST`, 8,443 B): the corpus oracle
+  (`tests/support/casesWasmOracle.ts`) reads its `adopt` and `fnty`
   rows from the default seed on every pull request, so moving it would build the
   tooling compiler on every gate run (+44 CPU-s) to save 8 KB (coordinator
   ruling, 2026-12-02).
