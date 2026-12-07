@@ -215,6 +215,66 @@ producer, because a type-fitting set beside it for effects would be a second pro
      `setOf` at that read is shown unreachable at run time; otherwise it keeps the refusal for
      that read and files the row against the set-half step, and each newly accepted program is
      added as a running probe.
+   **The call-result reader.** Today a call through a set is typed at the join of its members'
+   results (`compiler/check_relate_core.vl:holeSetCallRet`, `holeSetCallRetOf`, widened by
+   `holeSetBindingWider`), over `fnTagMembers`; this reader keeps that producer and moves its
+   source to `setOf`, so every reader of the call's type reads one fact, the join over the
+   members `setOf` gives the callee. It is the call's type as the returns of one function with no
+   written return type would be ([types.md §T3.6](../../spec/types.md#t3-6) for numbers,
+   [expressions.md §E13.2](../../spec/expressions.md#e13-2) for the rest); a function-valued
+   result is the set `setOf` gives the call's value place, so the set `holeSetCallRetOf` takes
+   from `joinRetTys` (minted by `compiler/check_elab_cap.vl:elabFnJoinDeepTy` and
+   `elabFnJoinMapTy`) is a co-producer, deleted at this read; the arm, literal-element and
+   generic-binding joins (`compiler/check_relate_core.vl:joinArmTys`, the container literals, the
+   generic-argument rebind) keep minting until their own places read `setOf`. The spec PR that lands it states the rule beside the function-value rules, with
+   spec-reviewer, and checks it against S2.3's [planned] refusal of two typed values of different
+   types at one un-annotated `let`. This prevents a call typed at fewer members, or other
+   members, than may run at it.
+   - The refusal is not the typing's: `fnTagDecide` raises "every function a call through it may
+     run must return one type" only where the call's set stays a closure
+     (`compiler/check_elab_cap.vl:fnTagCallRefusal`), because a closure has one signature and
+     members of different results through it trap. A split call runs only if its set is
+     dispatched per member or lowered as a closure at the joined result, each member adapted to
+     return the join. Until that lowering exists (the set decision or emit FNREP, step 5), the
+     refusal stays at each split call the decision leaves a closure, and the judges that compute
+     it are not deleted.
+   - A member that returns nothing and one that returns a value: a `let` seeded with the value
+     member refuses the void write; a `let` seeded with the void member takes the value write,
+     its calls' result dropped and a read of it refused; a slot holding both is called at `void`
+     in statement position. The seed is the initialiser's member, a property of the place, not
+     of the order-free set.
+   - Where the judges read: the `judge` phase takes its reads from the place-sig walk, which sees
+     every call through a value and every delivery into a function type, not from the sites
+     that consult the judges in the pass today (`compiler/check_calls.vl:callFtyPinCstrs`,
+     `judgeFnArgHoleCalls`, `checkCallNodeGo`; `compiler/check_member_call.vl:memberCallMapFilterTy`;
+     `compiler/check_relate_core.vl:holeFnArgRetAt`; `compiler/check_assignable.vl:genFnValueCstrsAt`,
+     `validateChoiceCstr`), which only delete their judge calls. The delivery site
+     (`genFnValueCstrsAt`) runs after a delivered hole function's instance is resolved: removing
+     its judge call keeps that resolution's record (`compiler/check_core_state.vl:fvaAdaptedFrom`)
+     written before the emitter's slot walk (`compiler/emit_elab.vl:eplBoundOf`) reads it;
+     `tests/cases/generics/generic-maker-lambda-delivered-at-wider-numeric-result.vl` and
+     `tests/cases/closures/hole-maker-value-used-at-two-results.vl` pin that order.
+   - Call-scoped state: a read made under a quiet or held probe (`holePinHeld`, a destination
+     probe whose tables do not stand) is not judged, and the flag stays for its other note sites;
+     whether a split call defers to the set decision (`holeSetCallAt`) and whether a delivery
+     handed on defers to it (`holeJudgingCall`) become the phase's question to that decision,
+     which runs after the phase, so these refusals stay the decision's until the lowering above.
+   - A demand from the join is written on the place the call's value flows into (a binding, a
+     parameter, a return of an un-annotated function, a field or element of a literal);
+     the restart's measure extends to the calls through a value whose type is not yet the join,
+     which only widens over a finite set of result types per instance, nesting being capped; the
+     phase refuses at its budget, naming the call.
+   - Acceptance, once the lowering exists: the programs the refusal rejects today whose members
+     return values of different numeric types run at the join (`tests/cases/closures/error-hole-fn-records-*`,
+     `error-field-read-of-written-list-into-wider-annotation.vl`, and the refused cells of the
+     distilled named sets for split direct writes, annotated cells and design refusals);
+     `error-written-let-of-hole-fns-handed-to-generic-param-misfit.vl` keeps refusing, at the
+     delivery to `T`, and its numeric twin is an open question for T9.6 (whether `T` binds to a
+     union). Records of different shapes are refused by the binding's own arrow type, a reader
+     this change does not reach.
+   - Order: step 3's row per call through a lambda; this reader's source switch; the lowering of
+     a split closure at the join; then the slot, set, choice and `let` judges move into the
+     phase; then the set half of `fnTagDecide`.
 5. Target: emit FNREP seeds its IR classes from the check's classes (the union-find with every
    edge taken as a join), by source place, never from `setOf`, so that a copy's storage is its
    source's and only per-instance refinement and storage remain emit work.
