@@ -130,8 +130,9 @@ export of any other module is visible only to the VL modules that import it. The
 ABI is in `docs/guide/extern.md`.
 
 > Why: A wasm export is a dead-code root, so exporting every module's functions would keep code no
-> host calls. An export is a thin wrapper with scalar parameters and results and no closure
-> environment, so no GC type crosses the module boundary.
+> host calls. An export is a thin wrapper with no closure environment. A scalar crosses as its wasm
+> value; a string, list or record crosses as a reference the host cannot read or build, which the
+> module's own helpers convert for a loader that asks for it.
 
 ## <a id="m3"></a>M3. Imports
 

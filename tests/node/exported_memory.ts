@@ -21,16 +21,15 @@
 //
 // Run: node --test tests/node/
 import { test } from "node:test";
-import { vlHostImports } from "../../compiler/vlHostImports.ts";
+import { load } from "../../js/loader/loader.js";
 import { assertEq, build, SKIP } from "./support/vl.ts";
 
-/** Instantiate with the VL host-import ABI, capturing each printed line. */
+/** Load with the JS loader, capturing each printed line; the raw instance's exports. */
 const instantiate = async (
   wasm: Uint8Array,
 ): Promise<{ exports: WebAssembly.Exports; logs: string[] }> => {
   const logs: string[] = [];
-  const { extern, imports } = vlHostImports(logs);
-  const { instance } = await WebAssembly.instantiate(wasm as BufferSource, { extern, imports });
+  const { instance } = await load(wasm, { print: (l) => logs.push(l) });
   return { exports: instance.exports, logs };
 };
 
