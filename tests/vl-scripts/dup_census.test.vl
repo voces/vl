@@ -1,0 +1,196 @@
+// `scripts/dup-census.vl`, the duplicate-code discovery census, on fixtures whose answers are
+// known by construction. Each directory under `tests/fixtures/dup-census/` plants one fact:
+//
+//   clone/     one 30-token run copied into two files (after an import and a comment)
+//   rename/    `a + a`, `b + b` and `b + c`: same shape under renaming, and a blind-only match
+//   straddle/  s3 holds s1's tail followed by s2's head, which only a missing file sentinel joins
+//   run/       one long `x, x, x, ...` list, which repeats only by overlapping itself
+//
+// Every run passes `--verify`, which checks each mode's suffix-array order and LCP against a
+// naive comparison, so a broken sort fails here rather than skewing a count.
+
+import { fail, it } from "std:test"
+import { IoError } from "std:fs"
+import { Json, parseJson } from "std:json"
+import { ProcessOutput, runProgramWith } from "std:process"
+import { join, split } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, scratchDir } from "../vl/support/harness"
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+type Block = { tokens: i32, at: string[] }
+
+function obj(v: Json | null, what: string): { [string]: Json } {
+  if v is { [string]: Json } { return v }
+  fail(what + " is not an object")
+}
+
+function arr(v: Json | null, what: string): Json[] {
+  if v is Json[] { return v }
+  fail(what + " is not an array")
+}
+
+// The `mode` section of a report.
+function modeOf(report: { [string]: Json }, mode: string): { [string]: Json } {
+  for m in arr(report.get("modes"), "modes") {
+    const o = obj(m, "a mode")
+    if o.get("mode") == mode { return o }
+  }
+  fail("want a \"" + mode + "\" section")
+}
+
+// The report's blocks for `mode`: their token counts and where they sit.
+function blocksOf(report: { [string]: Json }, mode: string): Block[] {
+  const out: Block[] = []
+  for b in arr(modeOf(report, mode).get("blocks"), "blocks") {
+    const o = obj(b, "a block")
+    const t = o.get("tokens")
+    if !(t is f64) { fail("a block without tokens") }
+    const at: string[] = []
+    for a in arr(o.get("at"), "at") {
+      if !(a is string) { fail("a non-string location") }
+      at.push(a)
+    }
+    out.push({ tokens: t as! i32, at: at })
+  }
+  return out
+}
+
+// The tokens covered at the shortest minimum length in `mode`'s curve.
+function coveredAtFirst(report: { [string]: Json }, mode: string): f64 {
+  const pt = obj(arr(modeOf(report, mode).get("curve"), "curve")[0], "a point")
+  const t = pt.get("tokens")
+  if !(t is f64) { fail("a curve point without tokens") }
+  return t
+}
+
+function show(bs: Block[]): string {
+  const parts: string[] = []
+  for b in bs { parts.push("\{b.tokens} @ " + join(b.at, ",")) }
+  return "[" + join(parts, "; ") + "]"
+}
+
+// Whether `bs` is exactly one block of `tokens` at `at`.
+function isOne(bs: Block[], tokens: i32, at: string[]): boolean {
+  return bs.length == 1
+    && bs[0].tokens == tokens
+    && join(bs[0].at, ",") == join(at, ",")
+}
+
+function census(wasm: string, fixture: string): { [string]: Json } {
+  const r = runProgramWith(
+    env("VL_BIN"),
+    ["run", wasm, "--", fixture, "--min", "6", "--json", "--verify"],
+    {
+      cwd: root() + "/tests/fixtures/dup-census",
+      stdin: null,
+      env: [{ name: "NO_COLOR", value: "1" }],
+    },
+  )
+  if !(r is ProcessOutput) { fail("could not run dup-census") }
+  const out = decodeUtf8Lossy(r.stdout)
+  if r.code != 0 {
+    fail(
+      "[\{fixture}] want exit 0, got \{r.code}:\n\{out}"
+        + decodeUtf8Lossy(r.stderr),
+    )
+  }
+  return obj(parseJson(out) as! Json, fixture)
+}
+
+it(
+  "dup-census: planted clones are found, renames match by mode, sentinels and overlap hold",
+  () => {
+    const dir = scratchDir("dup-census")
+    const wasm = dir + "/dup-census.wasm"
+    const b = runProgramWith(
+      env("VL_BIN"),
+      ["build", root() + "/scripts/dup-census.vl", "-o", wasm],
+      {
+        cwd: null,
+        stdin: null,
+        env: [{ name: "NO_COLOR", value: "1" }],
+      },
+    )
+    if !(b is ProcessOutput) || b.code != 0 {
+      fail("vl build dup-census.vl failed")
+    }
+    const clone = census(wasm, "clone")
+    const rename = census(wasm, "rename")
+    const straddle = census(wasm, "straddle")
+    const run = census(wasm, "run")
+    const bad: string[] = []
+    const modes = ["exact", "param", "blind"]
+
+    // The planted 30-token run, at its own line in each file, in every mode: it has no renaming
+    // in it, so all three see the same block, and the import and comment are not in it.
+    for m in modes {
+      const bs = blocksOf(clone, m)
+      if !isOne(bs, 30, ["clone/a.vl:4", "clone/b.vl:3"]) {
+        bad.push("clone \{m} blocks: want one 30-token block, got " + show(bs))
+      }
+    }
+
+    // `a + a` and `b + b` are one p-string; `b + c` is not. Blind sees all three, exact none.
+    const rx = blocksOf(rename, "exact")
+    if rx.length != 0 {
+      bad.push("rename exact blocks: want none, got " + show(rx))
+    }
+    const rp = blocksOf(rename, "param")
+    if !isOne(rp, 6, ["rename/f1.vl:1", "rename/f2.vl:1"]) {
+      bad.push("rename param blocks: want f1+f2, got " + show(rp))
+    }
+    const rb = blocksOf(rename, "blind")
+    if !isOne(rb, 6, ["rename/f1.vl:1", "rename/f2.vl:1", "rename/f3.vl:1"]) {
+      bad.push("rename blind blocks: want f1+f2+f3, got " + show(rb))
+    }
+
+    // s1's tail + s2's head is 27 tokens in s3 and would be one block without a sentinel per
+    // file. The longest honest match is s1 whole (18 tokens), and no block may hold copies in
+    // both s1 and s2.
+    for m in modes {
+      const bs = blocksOf(straddle, m)
+      if bs.length == 0 {
+        bad.push("straddle \{m}: want the two per-file halves, got no blocks")
+      }
+      for x in bs {
+        if x.tokens > 18 {
+          bad.push(
+            "straddle \{m}: want no block over 18 tokens, got " + show([x]),
+          )
+        }
+        let in1 = false
+        let in2 = false
+        for a in x.at {
+          const file = split(a, ":")[0]
+          if file == "straddle/s1.vl" { in1 = true }
+          if file == "straddle/s2.vl" { in2 = true }
+        }
+        if in1 && in2 {
+          bad.push(
+            "straddle \{m}: want no block with copies in s1 and s2, got "
+              + show([x]),
+          )
+        }
+      }
+    }
+
+    // A run that repeats only by overlapping itself is not a clone: no block, no coverage.
+    for m in modes {
+      const bs = blocksOf(run, m)
+      if bs.length != 0 {
+        bad.push("run \{m} blocks: want none, got " + show(bs))
+      }
+      const c = coveredAtFirst(run, m)
+      if c != 0 {
+        bad.push("run \{m} tokens covered at L=10: want 0, got \{c}")
+      }
+    }
+
+    if bad.length > 0 { fail(join(bad, "\n")) }
+  },
+)
