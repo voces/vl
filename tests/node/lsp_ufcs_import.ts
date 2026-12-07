@@ -197,7 +197,7 @@ test("specifier: unspellable keys yield \"\" and are never offered", () => {
 const noFieldDiag = (source: string, name: string, line: number) => {
   const col = source.split("\n")[line].indexOf(name);
   return {
-    source: "vital",
+    source: "vl",
     message: `no field '${name}' on Expectation<i32>`,
     range: {
       start: { line, character: col },
@@ -226,7 +226,7 @@ test("quick-fix: keys on the stable code when the diagnostic carries one", () =>
 test("quick-fix: an unrelated diagnostic is not one of ours", () => {
   const src = "let x = 1\n";
   const d = {
-    source: "vital",
+    source: "vl",
     code: "prefer-const",
     message: "prefer `const`",
     range: { start: { line: 0, character: 4 }, end: { line: 0, character: 5 } },

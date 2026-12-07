@@ -6,7 +6,7 @@
 //
 // Run: node --test tests/node/
 import { test } from "node:test";
-import { load } from "../../js/loader/loader.js";
+import { load } from "../../runtime/loader.js";
 import { assertEq as eq, build, SKIP } from "./support/vl.ts";
 
 // A frame's shape: the host holds a view of memory across a call that allocates.

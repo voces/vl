@@ -1,4 +1,4 @@
-# Dev Container image for the VL / Vital repo.
+# Dev Container image for the VL repo.
 #
 # Bakes the full toolchain (node, deno, rust) at BUILD time — image builds have
 # unrestricted network, so toolchain installs need no firewall allowlisting.

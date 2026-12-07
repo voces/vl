@@ -1233,7 +1233,7 @@ export const createWasmChecker = (
         `every message read from this seed would be mis-decoded. Update the ` +
         `extension, or rebuild the workspace seed with scripts/refresh-compiler.sh.`,
       severity: "error",
-      source: "vital",
+      source: "vl",
       code: "seed-abi-mismatch",
       range: {
         start: { line: 0, character: 0 },
@@ -2154,7 +2154,7 @@ export const createWasmChecker = (
       diags.push({
         message,
         severity: "error",
-        source: "vital",
+        source: "vl",
         ...(code.length > 0 ? { code } : {}),
         ...(data !== undefined ? { data } : {}),
         range: {
@@ -2289,7 +2289,7 @@ export const createWasmChecker = (
     const soft = softRefusals(exp);
     const top = { line: 0, character: 0 };
     const notice = (message: string, severity: VLDiagnostic["severity"]): VLDiagnostic =>
-      ({ message, severity, range: { start: top, end: top }, source: "vital" });
+      ({ message, severity, range: { start: top, end: top }, source: "vl" });
     if (status !== 0) {
       const notes = soft.map(([name, msg]) => notice(softNote(name, msg), "info"));
       return { bytes: undefined, diagnostics: [...diagnostics, ...notes] };
@@ -2307,7 +2307,7 @@ export const createWasmChecker = (
       ? { line: where.line - 1, character: where.col ?? 0 }
       : { line: 0, character: 0 };
     const said = (message: string, severity: VLDiagnostic["severity"]): VLDiagnostic =>
-      ({ message, severity, range: { start: at, end: at }, source: "vital" });
+      ({ message, severity, range: { start: at, end: at }, source: "vl" });
     const bug = `invalid module: ${where.headline} (a bug in vl, not in your program)`;
     return { bytes: undefined, diagnostics: [...diagnostics, said(bug, "error")] };
   };
@@ -2437,7 +2437,7 @@ export const createWasmChecker = (
       out.push({
         message,
         severity: asSeverity(sev),
-        source: "vital",
+        source: "vl",
         code: code.length > 0 ? code : undefined,
         // The driver's lint store carries no tags; reconstruct the `unnecessary`
         // tag from the code so editors GREY/FADE dead spans (unused bindings,

@@ -134,7 +134,7 @@ test("completion: a typed binding renders its type inline + in the doc panel", {
   const cs = await completion(src, { line: 1, character: 9 });
   const p = find(cs, "p");
   assertEquals(p?.labelDetail, ": i32", "inline label detail");
-  assertEquals(p?.documentation, "```vital\ni32\n```", "highlighted doc fence");
+  assertEquals(p?.documentation, "```vl\ni32\n```", "highlighted doc fence");
 });
 
 test("completion: a local from another function is NOT offered at top level", { skip: ignore }, async () => {

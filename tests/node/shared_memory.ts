@@ -7,7 +7,7 @@
 //
 // Run: node --test tests/node/
 import { test } from "node:test";
-import { load } from "../../js/loader/loader.js";
+import { load } from "../../runtime/loader.js";
 import type { Worker } from "node:worker_threads";
 import { assertEq as eq, build, SKIP } from "./support/vl.ts";
 import { call, withWorkers } from "./support/workers.ts";

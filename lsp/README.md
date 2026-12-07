@@ -1,6 +1,6 @@
-# Vital VS Code extension (LSP)
+# VL VS Code extension (LSP)
 
-The `vital-vscode` extension: a VS Code language client
+The `vl-vscode` extension: a VS Code language client
 ([`src/extension.ts`](./src/extension.ts)) and a language server
 ([`src/server.ts`](./src/server.ts)) for `.vl` files.
 
@@ -24,7 +24,7 @@ Every language feature runs on the self-hosted compiler seed
 
 The server uses the first seed it finds:
 
-1. the `vital.compilerWasm` setting;
+1. the `vl.compilerWasm` setting;
 2. `$VL_COMPILER_WASM`;
 3. `<workspace>/build/vl-compiler.wasm`;
 4. the copy bundled with the extension (`dist/vl-compiler.wasm`);
@@ -51,7 +51,7 @@ did.
 ### Running programs and tests
 
 - **Run Current File** runs `vl run` on the file. The `vl` binary comes from
-  `vital.compilerPath` (relative paths resolve against the project root), else
+  `vl.compilerPath` (relative paths resolve against the project root), else
   `vl` on `PATH`. Diagnostics never need it.
 - The **Testing API** integration uses the same binary. It runs
   `vl test <file>`, adding `-t <describe > it path>` for a single test.
@@ -104,7 +104,7 @@ Brackets, auto-closing and surrounding pairs, `indentationRules` and the
 [`language-configuration.json`](./language-configuration.json). There is no
 block-comment pair, because VL has no block comment. Syntax colouring before the
 server starts comes from the TextMate grammar
-[`syntaxes/vital.tmLanguage.json`](./syntaxes/vital.tmLanguage.json). The
+[`syntaxes/vl.tmLanguage.json`](./syntaxes/vl.tmLanguage.json). The
 language configuration is tested by
 [`tests/node/lsp_folding.ts`](../tests/node/lsp_folding.ts).
 
@@ -139,20 +139,20 @@ nodenv install "$(cat lsp/.node-version)"
    `<publisher>.<name>-<version>` from [`package.json`](./package.json):
 
    ```sh
-   ln -sfn "$PWD/lsp" ~/.vscode/extensions/verit.vital-vscode-0.0.1
+   ln -sfn "$PWD/lsp" ~/.vscode/extensions/verit.vl-vscode-0.0.1
    ```
 
    Reload VS Code and confirm it is installed:
 
    ```sh
-   code --list-extensions | grep vital   # verit.vital-vscode
+   code --list-extensions | grep vl   # verit.vl-vscode
    ```
 
    On macOS, if `code` is not on your `PATH`, use
    `"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"`.
 
 The extension activates when a `.vl` file opens, or when the workspace contains
-a `*.test.vl` file. The **vital** output channel shows the server log.
+a `*.test.vl` file. The **vl** output channel shows the server log.
 
 ### After a code change
 
@@ -165,7 +165,7 @@ npm run lsp:build
 ### Uninstall
 
 ```sh
-rm ~/.vscode/extensions/verit.vital-vscode-0.0.1
+rm ~/.vscode/extensions/verit.vl-vscode-0.0.1
 ```
 
 ## Extension Development Host
@@ -192,6 +192,6 @@ node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test tests/node/lsp_foldin
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| `vital.compilerWasm` | `""` | Path to a `vl-compiler.wasm` seed. Overrides every other source. Empty: resolved as in [Finding the compiler seed](#finding-the-compiler-seed). |
-| `vital.compilerPath` | `""` | The `vl` binary for **Run Current File**, tests and `vl seed`. Empty: `vl` on `PATH`. |
-| `vital.lint.showHeld` | `false` | Also show, as greyed hints, the lint findings a committed per-file ratchet baseline already holds. |
+| `vl.compilerWasm` | `""` | Path to a `vl-compiler.wasm` seed. Overrides every other source. Empty: resolved as in [Finding the compiler seed](#finding-the-compiler-seed). |
+| `vl.compilerPath` | `""` | The `vl` binary for **Run Current File**, tests and `vl seed`. Empty: `vl` on `PATH`. |
+| `vl.lint.showHeld` | `false` | Also show, as greyed hints, the lint findings a committed per-file ratchet baseline already holds. |

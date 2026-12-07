@@ -17,7 +17,7 @@ Each VL block shows an "Open in playground" button on hover, and a `.vl` file vi
 **Raw**. It opens <https://voces.github.io/vl/> with the source in the link (the playground's
 `#v1:` share format), so a file's relative imports are not carried.
 
-The script uses VS Code's grammar (`lsp/syntaxes/vital.tmLanguage.json`) and GitHub's own `pl-*`
+The script uses VS Code's grammar (`lsp/syntaxes/vl.tmLanguage.json`) and GitHub's own `pl-*`
 colour classes, so it follows GitHub's light and dark themes. It fetches nothing but the viewed
 file's raw text from github.com. It does no checking: github.com's CSP blocks wasm in page
 scripts, so hover and diagnostics need the extension.

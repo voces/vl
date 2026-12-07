@@ -114,7 +114,7 @@ in order of safety:
   the editor shows — inlay labels, hover bodies, completion details — is `tyToStr`
   output, and its own header says "type → string (for diagnostics)". But those surfaces
   are annotation-shaped: an inlay hint is formatted `: T` (a suggestion of the
-  annotation to write) and a hover is fenced as a `vital` code block (a claim the text
+  annotation to write) and a hover is fenced as a `vl` code block (a claim the text
   is VL). So the renderer's give-up markers and internal names leak into positions that
   imply the user could type them. The host filters the ABSENCE markers
   (`<error>`/`<?>`, via `isDisplayableType` in `lsp/src/typeFeatures.ts`) —

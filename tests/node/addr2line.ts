@@ -21,7 +21,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
-import { load } from "../../js/loader/loader.js";
+import { load } from "../../runtime/loader.js";
 import { binaryen, COMPILER, ROOT, SKIP as NO_VL, STD, VL } from "./support/vl.ts";
 
 const WASM_OPT = binaryen("wasm-opt");

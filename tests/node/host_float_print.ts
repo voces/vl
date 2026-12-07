@@ -16,7 +16,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
-import { renderF32 } from "../../js/loader/loader.js";
+import { renderF32 } from "../../runtime/loader.js";
 import { showF32 } from "../../scripts/oracle/interp.ts";
 import { COMPILER, command, exists, ROOT, VL } from "./support/tree.ts";
 

@@ -58,7 +58,7 @@ const clients: Map<string, LanguageClient> = new Map();
 //
 // ONE item per window, updated by whichever client last reported — each server
 // (one per outermost workspace folder, plus the untitled default) sends
-// `vital/seedOrigin` with the seed-ladder rung it loaded, or null when NO seed
+// `vl/seedOrigin` with the seed-ladder rung it loaded, or null when NO seed
 // loaded. The degraded state gets the warning background: every LSP feature is
 // silently empty without a seed, and that used to be invisible outside the
 // output channel (the survey's "a glance beats a debugging session").
@@ -67,7 +67,7 @@ let seedStatusItem: StatusBarItem | undefined;
 const updateSeedStatus = (origin: SeedOriginInfo | null): void => {
   if (seedStatusItem === undefined) {
     seedStatusItem = Window.createStatusBarItem(StatusBarAlignment.Left, 0);
-    seedStatusItem.name = "Vital: compiler seed";
+    seedStatusItem.name = "VL: compiler seed";
   }
   const view = seedStatusView(origin);
   seedStatusItem.text = view.text;
@@ -121,18 +121,18 @@ const createClient = (
       options: { execArgv: ["--nolazy", "--inspect=6012"] },
     },
   };
-  // `vital.compilerWasm` rides initializationOptions (read once at client start —
+  // `vl.compilerWasm` rides initializationOptions (read once at client start —
   // change requires a reload): an override path for the self-hosted compiler seed
   // the LSP runs on. The TS checker is gone (kill-TS) — the server runs entirely
   // on the wasm seed; see lsp/src/wasmChecker.ts.
-  const config = Workspace.getConfiguration("vital", folder?.uri);
+  const config = Workspace.getConfiguration("vl", folder?.uri);
   const clientOptions: LanguageClientOptions = {
     documentSelector: [{
       scheme,
-      language: "vital",
+      language: "vl",
       pattern: scheme === "file" ? `${folder!.uri.fsPath}/**/*` : undefined,
     }],
-    diagnosticCollectionName: "vital",
+    diagnosticCollectionName: "vl",
     outputChannel: outputChannel,
     initializationOptions: {
       compilerWasm: config.get<string>("compilerWasm", ""),
@@ -140,19 +140,19 @@ const createClient = (
       // without it the ladder always ran `vl` from PATH and the setting only
       // steered the Run command — found by the editor-surface survey.
       compilerPath: config.get<string>("compilerPath", ""),
-      // `vital.lint.showHeld` — show the lint findings a committed per-file ratchet
+      // `vl.lint.showHeld` — show the lint findings a committed per-file ratchet
       // already holds, as greyed hints. Off by default: a file at its baseline reads
       // as clean, which is how the gate reads it.
       lintShowHeld: config.get<boolean>("lint.showHeld", false),
     },
   };
-  const client = new LanguageClient("Vital", serverOptions, clientOptions);
+  const client = new LanguageClient("VL", serverOptions, clientOptions);
   client.start();
   // (A `registerProposedFeatures()` call used to sit AFTER `start()` — dead by
   // ordering, and no proposed LSP feature is in use; removed rather than moved.)
   // The seed-origin status item (D9.2). Registered after `start()` — the v9
   // client queues handler registrations until the connection is live.
-  client.onNotification("vital/seedOrigin", updateSeedStatus);
+  client.onNotification("vl/seedOrigin", updateSeedStatus);
   return client;
 };
 
@@ -173,13 +173,13 @@ const findProjectRoot = (startDir: string): string | undefined => {
 // the Run command (Ctrl+F5) and the test controller, which is why it lives here
 // rather than inside either one.
 interface VlInvocation {
-  /** The binary to spawn: `vital.compilerPath`, else `vl` from the PATH. */
+  /** The binary to spawn: `vl.compilerPath`, else `vl` from the PATH. */
   bin: string;
   /** The setting as written, empty when unset — the wording of an error. */
   configured: string;
   /** Working directory: deno.json root → workspace folder → file's dir → $HOME. */
   cwd: string;
-  /** `vital.compilerWasm`, empty when unset — threads through as `--compiler`. */
+  /** `vl.compilerWasm`, empty when unset — threads through as `--compiler`. */
   compilerWasm: string;
 }
 
@@ -201,7 +201,7 @@ const resolveVl = (uri: Uri): VlInvocation => {
     folder ??
     docDir ??
     os.homedir();
-  const config = Workspace.getConfiguration("vital", uri);
+  const config = Workspace.getConfiguration("vl", uri);
   const configured = config.get<string>("compilerPath", "").trim();
   const bin = configured
     ? (path.isAbsolute(configured) ? configured : path.join(cwd, configured))
@@ -225,9 +225,9 @@ const probeVl = (vl: VlInvocation): string | undefined => {
   const where = vl.configured
     ? `the \`vl\` binary at ${vl.bin}`
     : "`vl` on your PATH";
-  return `Vital: can't run ${where} (${probe.error.message}). Build it for ` +
+  return `VL: can't run ${where} (${probe.error.message}). Build it for ` +
     "this platform with `cd scripts/vl-host && cargo build --release`, then " +
-    "set `vital.compilerPath` to it (or put `vl` on your PATH).";
+    "set `vl.compilerPath` to it (or put `vl` on your PATH).";
 };
 
 // Runs the active `.vl` file in an integrated terminal via the native `vl`
@@ -249,8 +249,8 @@ const registerRunCommand = (context: ExtensionContext) => {
 
   const run = async () => {
     const editor = Window.activeTextEditor;
-    if (!editor || editor.document.languageId !== "vital") {
-      Window.showErrorMessage("Vital: open a .vl file to run it.");
+    if (!editor || editor.document.languageId !== "vl") {
+      Window.showErrorMessage("VL: open a .vl file to run it.");
       return;
     }
     const doc = editor.document;
@@ -276,7 +276,7 @@ const registerRunCommand = (context: ExtensionContext) => {
     // runs by its real path (accurate error paths, no temp clutter).
     let file: string;
     if (doc.isUntitled || doc.isDirty) {
-      file = path.join(os.tmpdir(), isTest ? "vital-run.test.vl" : "vital-run.vl");
+      file = path.join(os.tmpdir(), isTest ? "vl-run.test.vl" : "vl-run.vl");
       await writeFile(file, doc.getText());
     } else {
       file = doc.uri.fsPath;
@@ -295,14 +295,14 @@ const registerRunCommand = (context: ExtensionContext) => {
       : "";
     const binToken = vl.configured ? `"${vl.bin}"` : "vl";
     if (!terminal) {
-      terminal = Window.createTerminal({ name: "Vital", cwd });
+      terminal = Window.createTerminal({ name: "VL", cwd });
       terminalCwd = cwd;
     }
     terminal.show(true);
     terminal.sendText(`${binToken} ${isTest ? "test" : "run"} "${file}"${compilerArg}`);
   };
 
-  context.subscriptions.push(Commands.registerCommand("vital.runFile", run));
+  context.subscriptions.push(Commands.registerCommand("vl.runFile", run));
 };
 
 // The wire shape of one reference location in a server-sent command argument
@@ -323,7 +323,7 @@ type WireLocation = {
 const registerShowReferences = (context: ExtensionContext) => {
   context.subscriptions.push(
     Commands.registerCommand(
-      "vital.showReferences",
+      "vl.showReferences",
       (
         uri: string,
         position: { line: number; character: number },
@@ -407,7 +407,7 @@ const leafItemsOf = (item: TestItem): TestItem[] => {
 };
 
 const registerTestController = (context: ExtensionContext) => {
-  const ctrl = Tests.createTestController("vital", "Vital");
+  const ctrl = Tests.createTestController("vl", "VL");
   context.subscriptions.push(ctrl);
 
   const fileItem = (uri: Uri): TestItem => {
@@ -792,13 +792,13 @@ const runOneFile = async (
   if (doc !== undefined && doc.isDirty) {
     mirror = path.join(
       path.dirname(uri.fsPath),
-      "." + path.basename(uri.fsPath, ".vl") + ".vital-dirty.vl",
+      "." + path.basename(uri.fsPath, ".vl") + ".vl-dirty.vl",
     );
     try {
       await writeFile(mirror, doc.getText());
       target = mirror;
     } catch (e) {
-      const why = `Vital: could not mirror the unsaved buffer to ${mirror} ` +
+      const why = `VL: could not mirror the unsaved buffer to ${mirror} ` +
         `(${e instanceof Error ? e.message : String(e)}). Save the file and ` +
         "run again.";
       const message = new TestMessage(why);
@@ -828,7 +828,7 @@ const runOneFile = async (
       try {
         outcome = await spawnVlTest(vl, args, token);
       } catch (e) {
-        const why = `Vital: \`vl test\` failed to start (${
+        const why = `VL: \`vl test\` failed to start (${
           e instanceof Error ? e.message : String(e)
         }).`;
         const message = new TestMessage(why);
@@ -877,7 +877,7 @@ const runOneFile = async (
 
 export const activate = (context: ExtensionContext) => {
   const module = context.asAbsolutePath(path.join("dist", "server.mjs"));
-  const outputChannel: OutputChannel = Window.createOutputChannel("vital");
+  const outputChannel: OutputChannel = Window.createOutputChannel("vl");
 
   registerRunCommand(context);
   registerShowReferences(context);
@@ -889,7 +889,7 @@ export const activate = (context: ExtensionContext) => {
   // these URIs (`crossFileUriOf`) whenever the workspace has no `std/NAME.vl`
   // of its own; extension and server are bundled from the same tree, so this
   // map is byte-for-byte the source the checker resolved the range against.
-  // The `.vl` suffix keys the tab to the `vital` language for highlighting.
+  // The `.vl` suffix keys the tab to the `vl` language for highlighting.
   context.subscriptions.push(
     Workspace.registerTextDocumentContentProvider(VL_STD_SCHEME, {
       provideTextDocumentContent: (uri: Uri): string =>
@@ -901,7 +901,7 @@ export const activate = (context: ExtensionContext) => {
   const didOpenTextDocument = (document: TextDocument) => {
     // We are only interested in language mode text
     if (
-      document.languageId !== "vital" ||
+      document.languageId !== "vl" ||
       (document.uri.scheme !== "file" && document.uri.scheme !== "untitled")
     ) return;
 

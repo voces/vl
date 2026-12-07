@@ -2,7 +2,7 @@
 //! of wasmtime (docs/internals/js-engine-executor-design.md). The host compiles as usual, then
 //! hands the module to `engine_shim.mjs` in a child process with the same host imports.
 //!
-//! The module runs unchanged. The shim loads it through the JS loader (`js/loader/loader.js`,
+//! The module runs unchanged. The shim loads it through the JS loader (`runtime/loader.js`,
 //! written beside it), which runs the program body once the instance exists and crosses every
 //! `u8[]` through the module's own helper exports (docs/architecture/js-embed.md).
 
@@ -224,8 +224,8 @@ impl Drop for Scratch {
 }
 
 const SHIM: &str = include_str!("engine_shim.mjs");
-/// The JS loader the shim imports, the same bytes the npm package `@voces/vl` ships.
-const LOADER: &str = include_str!("../../../js/loader/loader.js");
+/// The JS loader the shim imports, the same bytes the npm package `@voces/vl-runtime` ships.
+const LOADER: &str = include_str!("../../../runtime/loader.js");
 
 /// What one run on an engine left: its exit code, what it printed when captured, and the trap
 /// report (`render_trap`) when it trapped.

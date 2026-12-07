@@ -6809,7 +6809,7 @@ fn instantiate_program(
         palette.emit(&s, &js_number_to_string(v))
     })?;
     // f32: the same rule at the f32's own width (D18496); the JS hosts render it alike
-    // (`js/loader/loader.js`, `renderF32`).
+    // (`runtime/loader.js`, `renderF32`).
     let s = sink.clone();
     linker.func_wrap("imports", "__print_f32__", move |v: f32| {
         palette.emit(&s, &js_f32_to_string(v))

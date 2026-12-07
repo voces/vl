@@ -1,4 +1,4 @@
-// The JS loader (`js/loader/loader.js`) over the `vl-abi` section a built module carries
+// The JS loader (`runtime/loader.js`) over the `vl-abi` section a built module carries
 // (docs/architecture/js-embed.md). TypeScript, not VL: it tests the loader's JS API,
 // which a VL program cannot call.
 //
@@ -16,7 +16,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
-import { defaultExterns, load, VlLoadError } from "../../js/loader/loader.js";
+import { defaultExterns, load, VlLoadError } from "../../runtime/loader.js";
 import { assertEq, binaryen, build, ROOT, SKIP } from "./support/vl.ts";
 
 const KINDS = `

@@ -348,11 +348,11 @@ test("quickFixesForDiagnostic dispatches on diagnostic code", () => {
 
 // `prefer-const`'s diagnostic range sits on the `let` keyword (cols 0..3). A
 // natural cursor lands on the variable name instead, so VS Code does not include
-// the diagnostic in `context.diagnostics`. The server folds in cached `vital`
+// the diagnostic in `context.diagnostics`. The server folds in cached `vl`
 // diagnostics whose range line overlaps the request to keep the fix discoverable.
 const preferConstDiag = (line: number): FixableDiagnostic => ({
   code: "prefer-const",
-  source: "vital",
+  source: "vl",
   range: rangeOf(line, 0, 3), // the `let` keyword
 });
 
@@ -379,7 +379,7 @@ test("fixableDiagnosticsForRange de-duplicates context vs cached", () => {
   assert(got.length === 1, `expected dedup to one, got ${got.length}`);
 });
 
-test("fixableDiagnosticsForRange only surfaces `vital` diagnostics", () => {
+test("fixableDiagnosticsForRange only surfaces `vl` diagnostics", () => {
   const foreign: FixableDiagnostic = {
     code: "prefer-const",
     source: "eslint",
@@ -387,8 +387,8 @@ test("fixableDiagnosticsForRange only surfaces `vital` diagnostics", () => {
   };
   const fromContext = fixableDiagnosticsForRange([foreign], [], rangeOf(0, 0, 0));
   const fromCache = fixableDiagnosticsForRange([], [foreign], rangeOf(0, 0, 0));
-  assert(fromContext.length === 0, "non-vital context diagnostic ignored");
-  assert(fromCache.length === 0, "non-vital cached diagnostic ignored");
+  assert(fromContext.length === 0, "non-vl context diagnostic ignored");
+  assert(fromCache.length === 0, "non-vl cached diagnostic ignored");
 });
 
 test("cached prefer-const diagnostic yields the let->const fix end to end", () => {
