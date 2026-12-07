@@ -173,6 +173,18 @@ rest to source by phase (`self-compile-time.sh --phases`, head on head against b
 rise the pair does not show is generated-code cost and is graded as before (coordinator ruling,
 2026-11-22; #9441, D17046).
 
+Fuel flags a change; wall time decides it. A fuel rise past either threshold above is accepted when
+`scripts/perf/wall-ab.vl` shows the change is faster: interleaved arms, at least 9 runs a side, and
+the 95% CI of the Hodges-Lehmann shift entirely below zero on the self-compile or the named
+workload, or when `scripts/perf/cache-reading.vl` shows the head's `est` below the base's on the
+same input. A fuel fall with no wall shift outside its CI is not counted as a speed-up. The
+Cachegrind reading is not a per-PR gate (about 70 to 140 CPU-s): a lane runs it when the fuel
+tripwire fires, and master's scheduled grade records it as a trend. Why
+(coordinator ruling, 2026-12-07, applying the owner's direction to trade fuel for real-world
+speed and never make fuel the target): fuel counts instructions, so it rewards changes such as
+less inlining that make the code slower; it stays as the deterministic tripwire because wall time
+is too noisy to grade every PR.
+
 plumb-shape drift refresh, coordinator ruled 2026-12-06, +4.78% main / +4.77% tail cumulative
 since 9f4fe0bfc, attribution in PR #12149.
 
