@@ -10,11 +10,14 @@ over a union mixing covered arms with the one a field test admits.
 every module variant assignable to `A` (width included), plus each whose fields only meet `A`'s
 literal sets, in by a field test. The static answer is that set read at a statically known tag,
 and the test, narrowing, `as`, `match` coverage, the arm hint and [`arm-lead`](arm-lead.md)'s
-own-tag boxes all read it.
+own-tag boxes all read it. For a pattern of any kind, a member of the same structure that the
+pattern delivers to but that does not deliver to the pattern (a read-only view of it, T6.2)
+narrows to itself, never to the pattern.
 
 ## Prevents by construction
 
-An `is`, an `as`, a narrowing and a `match` that disagree about which arms are `A`.
+An `is`, an `as`, a narrowing and a `match` that disagree about which arms are `A`; and a
+narrowing that lets a place do what its own type forbids, such as a write through a read-only view.
 
 ## Interface
 
@@ -32,7 +35,9 @@ An `is`, an `as`, a narrowing and a `match` that disagree about which arms are `
     which the emitter also reads);
   - the tested members, banked on the `is` node and read by both arms' narrowing
     (`compiler/check_fit_rules.vl:tyTestMeet`, `compiler/check_narrow_flow.vl:collectElseNarrows`,
-    `compiler/check_fit_rules.vl:recIsFitsAcrossTags`);
+    `compiler/check_fit_rules.vl:recIsFitsAcrossTags`); for a pattern of any kind `tyTestMeet` keeps
+    a read-only view as itself (`compiler/check_relate_core.vl:tyReadViewOf`, `tyReadViewMeet`),
+    which `tyTestMemberFit` grades covered;
   - `as` (`compiler/check_operators.vl:castRecordFitAt`);
   - the field test for an arm in the set by its literal fields
     (`compiler/check_annot_resolve.vl:recFieldFitBuild`, `compiler/check_annot_resolve.vl:recPartFitArm`,
@@ -75,6 +80,13 @@ field test, and the tested row itself is field-tested when it is only partly in 
 the same rows. A template and each instance over a box answer alike.
 
 **Step 3.** These stay bounded, each with the run-time test it waits on:
+- a member whose read-only marks differ from the pattern's in both directions (one field marked in
+  each) is no view, since neither delivers to the other, so the test narrows it to the pattern and
+  a write through its read-only side runs;
+- a read-only view the pattern covers is covered for the test, the then-arm's narrowing, `match`
+  coverage and `as`, but the else arm's residual (`compiler/check_relate_core.vl:subtractTy`,
+  matching by `sameVariantTy`) keeps it, so the else side, and a later `match` arm, still hold the
+  view;
 - `isTestMemberAnswer` answers "no" for a member of another field-name set that the pattern does
   not cover, as an unboxed record's row does: a downward test is not yet never, since a flow join
   may name a narrower arm than the box holds;
