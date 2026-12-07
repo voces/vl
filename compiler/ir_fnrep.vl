@@ -254,11 +254,11 @@ import {
   localIndexOf,
   readRepMemoAdvance,
 } from "./emit_classify"
-import { callRefPlainKey } from "./wasmEmit"
 import { cloSigPosOfKey, cloSigTypeIdxAt } from "./emit_fn_ret_kinds"
 import { bundleSigsOfParam } from "./emit_bundle"
 import {
   TSK_CLO_BUNDLE,
+  cloSigKeys,
   emitRootIx,
   fnStmts,
   fnStmtsPosOf,
@@ -439,6 +439,8 @@ let vcDst: i32[] = []
 export let vcSig: i32[] = []
 // Each value call's source call node (-1 when its node is no call), for the rows that name it.
 export let vcAt: i32[] = []
+// Each value call's `$fnsig` type as the builder wrote it (`RCallRef.crSig`), else -1.
+export let vcFnsig: i32[] = []
 // One row per distinct missing pair, in first-seen order.
 export let missRows: string[] = []
 let missSeen: {[string]: boolean} = Map()
@@ -558,6 +560,7 @@ export function irFnrepReset() {
   vcDst = []
   vcSig = []
   vcAt = []
+  vcFnsig = []
   missRows = []
   missSeen = Map()
   sigTys = []
@@ -1682,6 +1685,7 @@ function valueCall(
   args: Opnd[],
   dst: i32,
   today: string,
+  fnsig: i32,
 ) {
   const tagVar = today == "tag"
     && fo is OVar
@@ -1708,6 +1712,7 @@ function valueCall(
   vcDst.push(varPlace(fnPos, f, dst))
   vcSig.push(sigOfCall(fnPos, f, id))
   vcAt.push(callNodeOf(f, id))
+  vcFnsig.push(fnsig)
   return 0
 }
 
@@ -1956,8 +1961,8 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     REnvGet => readSlot(dRep, dP, keyNN("s", fnPos, r.evSlot), dRep, varTy(f, dst))
     // Calls.
     RCall => directCall(fnPos, f, id, dst, r)
-    RCallRef => valueCall(fnPos, f, id, r.crFn, r.crArgs, dst, "value")
-    RTagStash => valueCall(fnPos, f, id, r.tgsV, [], -1, "tag")
+    RCallRef => valueCall(fnPos, f, id, r.crFn, r.crArgs, dst, "value", r.crSig)
+    RTagStash => valueCall(fnPos, f, id, r.tgsV, [], -1, "tag", -1)
     RCallHost => {
       for o in r.chArgs {
         const p = opPlace(fnPos, f, o)
@@ -1975,7 +1980,7 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     RMapFilter => {
       site(dP)
       ctrCopy(fnPos, f, r.hfV, dRep, dP, "m")
-      valueCall(fnPos, f, id, r.hfC, [], -1, "filter")
+      valueCall(fnPos, f, id, r.hfC, [], -1, "filter", -1)
     }
     // Equality joins its operands (design §1.4).
     RClosureEq => {
@@ -5547,6 +5552,13 @@ export function irFnrepConvNote() {
   const tysOf: {[i32]: i32[]} = Map()
   const bad: {[i32]: boolean} = Map()
   const callOf: {[i64]: i32} = Map()
+  const keyAt: {[i32]: string} = Map()
+  let kp = 0
+  while kp < cloSigKeys.length {
+    const ti = cloSigTypeIdxAt(kp)
+    if ti >= 0 && !keyAt.has(ti) { keyAt[ti] = cloSigKeys[kp] }
+    kp = kp + 1
+  }
   let v = 0
   while v < vcPlace.length {
     const q = vcPlace[v]
@@ -5554,7 +5566,9 @@ export function irFnrepConvNote() {
     if r >= 0 && byClass.has(r) {
       const u = if q < placeUnit.length { placeUnit[q] } else { -1 }
       const fx = if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 }
-      const key = if vcAt[v] >= 0 { callRefPlainKey(vcAt[v], fx) } else { "" }
+      // The call's key is the `$fnsig` type the builder wrote it at; its key text names that type.
+      const fs = vcFnsig[v]
+      const key = keyAt[fs] ?? ""
       // The callee's own type at the call, which its key is read from; a shared container row's
       // place type may be another record's field.
       const cn = if vcAt[v] >= 0 { nodeAt(vcAt[v]) } else { null }
@@ -5604,7 +5618,8 @@ export function irFnrepConvNote() {
       while i < ks.length {
         const ft = tyAt(ts[i])
         if sigOk
-          && ks[i] != cloSigKeyExt(fe)
+          && cloSigTypeIdxAt(cloSigPosOfKey(ks[i]))
+            != cloSigTypeIdxAt(cloSigPosOfKey(cloSigKeyExt(fe)))
           && ft is TyFunc
           && own >= 0
           && !irTyOpen(own)
@@ -5632,11 +5647,14 @@ export function irFnrepConvNote() {
     while w < vcPlace.length {
       const q = vcPlace[w]
       if q >= 0 && vcAt[w] >= 0 && find(q) == r {
-        const fx = if placeUnit[q] >= 0 && placeUnit[q] < fnStmts.length { fnStmts[placeUnit[q]] } else { -1 }
-        const k2 = callRefPlainKey(vcAt[w], fx)
-        const i2 = strIndexOf(ks, k2)
-        const sg = cloSigTypeIdxAt(cloSigPosOfKey(k2))
-        fnrepCallFieldSet(placeUnit[q], srcNodeOf(vcAt[w]), i2, ks.length, sg)
+        const i2 = strIndexOf(ks, keyAt[vcFnsig[w]] ?? "")
+        fnrepCallFieldSet(
+          placeUnit[q],
+          srcNodeOf(vcAt[w]),
+          i2,
+          ks.length,
+          vcFnsig[w],
+        )
       }
       w = w + 1
     }
