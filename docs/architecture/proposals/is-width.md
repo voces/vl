@@ -10,8 +10,9 @@ over a union mixing covered arms with the one a field test admits.
 every module variant assignable to `A` (width included), plus each whose fields only meet `A`'s
 literal sets, in by a field test. The static answer is that set read at a statically known tag,
 and the test, narrowing, `as`, `match` coverage, the arm hint and [`arm-lead`](arm-lead.md)'s
-own-tag boxes all read it. For a pattern of any kind, a member the pattern covers but that is not
-assignable to it (a read-only view of it, T6.2) narrows to itself, never to the pattern.
+own-tag boxes all read it. For a pattern of any kind, a member of the same structure that the
+pattern delivers to but that does not deliver to the pattern (a read-only view of it, T6.2)
+narrows to itself, never to the pattern.
 
 ## Prevents by construction
 
@@ -79,6 +80,9 @@ field test, and the tested row itself is field-tested when it is only partly in 
 the same rows. A template and each instance over a box answer alike.
 
 **Step 3.** These stay bounded, each with the run-time test it waits on:
+- a member whose read-only marks differ from the pattern's in both directions (one field marked in
+  each) is no view, since neither delivers to the other, so the test narrows it to the pattern and
+  a write through its read-only side runs;
 - a read-only view the pattern covers is covered for the test, the then-arm's narrowing, `match`
   coverage and `as`, but the else arm's residual (`compiler/check_relate_core.vl:subtractTy`,
   matching by `sameVariantTy`) keeps it, so the else side, and a later `match` arm, still hold the
