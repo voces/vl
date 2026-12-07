@@ -21,8 +21,8 @@ byte-indexed; code points come from iteration, as the strings design fixes.
 
 **Split views.** A view nobody holds as a value is not built. `irStrViewSplit` marks a string
 local defined once by a `.slice`, every use after that definition, at least one of them a read the
-view's fields answer: an index read, a code unit read, `.length`, a slice of it, a search's
-operand, a compare's first operand, an accumulator part, a bounds fact. Its slice writes the
+view's fields answer: an index read, a code unit read, `.length`, a slice of it, a compare's
+first operand, an accumulator part, a bounds fact. Its slice writes the
 backing, start and len into three locals (`strViewSlots`) instead of a header. Every such read
 goes through the one view reader, `irLViewOf`, which answers a split local's locals, or writes a
 slice temp read once by that consumer into fresh locals, and answers nothing for any other
@@ -36,9 +36,14 @@ guard where `irBce` proved it; a loop's header hoist declines a split view, whos
 locals already.
 
 **Runtime helpers.** Hashing, equality (of two headers, and of a view's fields with a header),
-two-part concat, the byte view and its inverse, and the literal fill are shared helpers written
-once as IR in `ir_helper.vl` and lowered by `irLowerHelper` into the code section's helper slots. Hash is FNV-1a over the view's bytes,
-memoised in the header; equality tests identity, then length, then the bytes. The literal pool
+two-part concat, substring search, the byte view and its inverse, and the literal fill are shared
+helpers written once as IR in `ir_helper.vl` and lowered by `irLowerHelper` into the code
+section's helper slots. Hash is FNV-1a over the view's bytes, memoised in the header; equality
+tests identity, then length, then the bytes. Search tests each window's last byte, verifies on a
+hit, and skips only starts it has excluded (a failed verify shifts to the last byte's previous
+occurrence in the needle; a following byte absent from the needle's 64-bit byte filter skips the
+window). It reads only bytes inside both views, allocates nothing, and answers the first byte
+index, 0 for an empty needle; `std:str`'s searches call it over a view. The literal pool
 (`collectStrPool`) gives every fitting literal its own exact-fit `array.new_fixed`, so a literal
 never has slack.
 
@@ -80,9 +85,9 @@ miss allocates exact-fit because slack on a miss is retained memory, not garbage
 - **Readers** (consume it): `compiler/wasmEmit.vl:emitStrCatN`,
   `compiler/wasmEmit.vl:strSiteCatTail` and the shared helpers in `compiler/ir_helper.vl`
   (`irStrHashFnCode`, `irStrEqFnCode`, `irStrEqViewFnCode`, `irStrConcatFnCode`,
-  `irStrBytesFnCode`), which every map key, `==`, `is` and `print` on a string goes through.
-  `compiler/ir_lower.vl:irLViewOf` is the one reader of a header in locals; each read
-  `strViewReads` names reads through it, the legacy slice and search tails through
+  `irStrIndexOfFnCode`, `irStrBytesFnCode`), which every map key, `==`, `is` and `print` on a
+  string goes through. `compiler/ir_lower.vl:irLViewOf` is the one reader of a header in locals;
+  each read `strViewReads` names reads through it, the legacy slice tail through
   `compiler/ir_str_view_bytes.vl:strScrField`. It also decides the fused case — a slice temp read
   once at such a consumer, whose dominance is `takeUse`'s single use rather than the pass's proof.
   Any other read of a split view takes its header cache (`compiler/ir_str_view_bytes.vl:strViewLazy`).
@@ -92,6 +97,7 @@ miss allocates exact-fit because slack on a miss is retained memory, not garbage
 - `compiler/emit_state.vl:sTy`: the string header heap type, minting the string trio on first ask.
 - `compiler/ir_helper.vl:irStrHashFnCode`: the memoised hash every string-keyed map reads.
 - `compiler/ir_helper.vl:irStrConcatFnCode`: the two-part concat the fused and cached forms replace.
+- `compiler/ir_helper.vl:irStrIndexOfFnCode`: the substring search behind `indexOf`, `includes` and `std:str`'s.
 - `compiler/emit_classify.vl:exprIsStrConcat`: the one predicate for "this `+` is a string concat".
 - `compiler/wasmEmit.vl:emitStrCatN`: one allocation for an n-part chain.
 - `compiler/wasmEmit.vl:strAccScan`: the per-function accumulator proof.
