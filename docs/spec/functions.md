@@ -618,8 +618,8 @@ where a match or test reads it.
     value types, a set's element type, a nullable's type without `null`, and the parts of each of
     these.
 - **Refusals.** A refusal at a call names the call chain that reached it and the step that produced
-  it: the arm or branch taken and the field walked. A shape function is not a value, and
-  [T9.9](#t9-9) dispatches to none.
+  it: the arm or branch taken and the field walked. A shape function is not a value, it does not
+  satisfy a method bound ([T9.2](#t9-2)), and [T9.9](#t9-9) dispatches to none.
 - **Uncalled.** A shape function no call reaches is checked at its declaration only, against its
   bound if it has one. This is an exception to [T9.5](#t9-5)'s build at the default: there is no
   instance to build, and the default would take an arm no program asked for.

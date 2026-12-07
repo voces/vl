@@ -51,8 +51,11 @@ Complete programs, their output, the refusals and what each call compiles to:
   - the discharge of the obligations of what it took, through [`assign`](assign.md) and a call's
     own discharge at its vector.
 
-  The record is keyed by the storage-erased canonical vector ([`ty-canon`](../ty-canon.md)), since
-  function storage is decided after the check, and it is memoized on that key.
+  The record is keyed by the solved type-argument vector with function storage erased, since
+  storage is decided after the check, and it is memoized on that key. The key keeps brands: a
+  `new` type takes a different arm from its base (T9.11), and its module may declare its own codec.
+  Aliases are erased, because an alias is the type it names ([T10.1](../../spec/functions.md#t10-1)).
+  This is not [`ty-canon`](../ty-canon.md)'s `canon` mode, which erases brands too.
   - The discharge runs from an end-of-pass worklist, so a call checked before its callee's body
     waits for the callee's obligations.
   - It refuses only on the settled pass: a type argument solved from the result settles in the
@@ -128,8 +131,30 @@ Complete programs, their output, the refusals and what each call compiles to:
       where `eq<T>` compares only `T`'s fields.
 - **How it is checked.** The IR builder refuses internally a type test with no recorded choice
   at the instance, and a node inside a walk read without its `$walk` entry.
-- **First slice.** The parser; the check side for closed calls; the discharge's record, its
-  readers in `elabRun` and the IR builder, and the walk path; and `std:json`'s `fromJson<T>`.
+- **Overrides in std's codecs.** A type's own `toJson`, `fromJson` or `show`, declared in its home
+  module, wins over the structural walk, as a template hole prefers a type's own
+  `toString(self)`. It is found the way [M5.4](../../spec/modules.md#m5-4) finds a method: from
+  the module that declares the named or `new` type, never from a third module, so there is no
+  orphan override.
+  - The first slices build no overrides. A walk that reaches a named or `new` type whose home
+    module declares one is refused loudly ("override not yet honoured"), so honouring overrides
+    later changes no program's output.
+  - Receiver overloading ([M5.1](../../spec/modules.md#m5-1)): a std shape function exported as a
+    self-function overlaps every type, so a module that declares a type's override imports the
+    std function under another name, or calls it as a function.
+- **First slice.** It builds what `fromJson` and `toJson` need, and no more:
+  - the parser;
+  - `match T` with `_` and `refuse`;
+  - the `record` pattern;
+  - the list, nullable and map `infer` patterns;
+  - the field walk and record walk, `x.[f]` and `f.name`;
+  - the check side for closed calls;
+  - the discharge's record and its readers in `elabRun` and the IR builder;
+  - `std:json`'s `fromJson<T>` and `toJson<T>`.
+
+  The decoder keys its per-field state by `f.name`.
+- **Second slice.** `if T is` chains, `Set<infer E>` and `f.index`. Union bounds (T9.13) are their
+  own PR: they are a separate kind of bound, and not the codec's boundary.
   - The acceptance program reads a record whose fields are `i32`, `f64`, `string`, a string
     literal type, a nullable and a nested record, and builds no `Json`.
   - It is measured against `parseJson` followed by deep `is`, against Node's `JSON.parse`, and
@@ -150,20 +175,21 @@ What serde has that this design lacks, and how a VL author would get it:
 
 | serde | here |
 |---|---|
-| per-field `rename`, `skip`, `default` | planned follow-up: a per-type options function the walk calls first, `function jsonField(self: User, name: string): FieldOpts`, read at the key as a constant |
+| per-field `rename`, `skip`, `default` | candidate: attributes on the `type` or `new` declaration, read in a walk as literals beside `f.name` (`f.attr("rename")`), so they stay format-agnostic as serde's are. An attribute on a field of an anonymous structural type would be part of its identity, which T4.1 does not allow. |
 | `tag` for enums, `flatten` | waits on the member walk; `flatten` is a record walk over a field's type |
 | one `Serialize` impl, many formats | each format walks the type itself; a shared event walk (one walk, many sinks) is a std design, not a language one |
-| a hand-written impl for one type | planned follow-up: an arm that prefers a type's own `toJson(self)` when one is in scope, as a template hole prefers `toString(self)` |
+| a hand-written impl for one type | the type's own `toJson(self)` in its home module wins over the walk (How it would be built, "Overrides") |
 | a bound that states the type is serializable | a union bound for closed sets of types; for open sets, the closed-call rule and the call's discharge |
 
-The planned overrides carry three costs the follow-up has to settle:
-- **Coherence.** A type alias names a structural type (T10.1), so an override declared for `User`
-  applies to every record of the same shape in every module. That is Rust's orphan problem, in a
-  structural form.
-- **Per-format options.** An options function named per format (`jsonField`) makes customization
-  N × M again. serde avoids that with attributes every format reads.
-- **Constants.** Reading an options function at the key as a constant needs that function
-  evaluated at compile time, which nothing here provides.
+The overrides follow M5.4, so coherence needs no new mechanism: an override is declared only in
+the module that declares the named or `new` type, which is Roc's rule for its abilities. Options
+are literals a walk reads, never calls evaluated at compile time, so VL does not grow a second
+meta-language beside `match T`.
+
+Equality and hashing stay with [`eq-plan`](eq-plan.md), and std exports no `eq<T>` or `hash<T>`.
+Such a function would compare through the static view `T`, where `==` compares the concrete
+record underneath (T4.3), so it would be a second equality, and a hash built on it would break
+the contract a keyed container relies on.
 
 ## Open questions
 
@@ -171,7 +197,9 @@ The planned overrides carry three costs the follow-up has to settle:
   type parameter to an unbounded shape function. T9.11 refuses it. Lifting the refusal is a
   one-way choice between two answers:
   - such a caller becomes a shape function itself, discharged per call;
-  - it declares a bound.
+  - it declares a bound. The candidate is a [T9.2](../../spec/functions.md#t9-2) method bound,
+    `<U: { toJson(): string }>`, discharged at the caller's closed call. A shape function does
+    not satisfy a method bound until this is designed (T9.11).
 - The member walk over a union's members. It waits on the order it visits them in, which a codec
   that writes member indexes depends on; serde's structural fingerprint is the candidate.
 - A shape function used as a value (`const p = fromJson<User>`, `xs.map(toString)`), and a call
@@ -216,8 +244,11 @@ for what it rules (its `Why:` lines); this record keeps the alternatives.
      - syntactic macros (Rust proc macros, OCaml ppx).
    - Decision: the walk. Coordinator ruling; the owner may overrule.
    - Reason: it gives std's codecs real bodies, which the serde design's "no builtin, ideally"
-     ruling left without one. A derive has no declaration to mark on a structural, inferred type,
-     and a compile-time evaluator is a second interpreter.
+     ruling left without one. A compile-time evaluator is a second interpreter.
+   - Prior art the later rounds added: Roc's abilities are derived implicitly for structural
+     records and tag unions, and written by hand only for nominal types. That answers "a derive
+     has no declaration to mark" for structural types, and it is the model the overrides follow
+     (entry 18).
 2. **Is a shape function's body a fresh copy per instance, or an `inst` instance?** Raised by: the
    architecture review, then adversarial review B.
    - Options:
@@ -354,3 +385,18 @@ for what it rules (its `Why:` lines); this record keeps the alternatives.
     - Reason: a bounded match is checked once and keeps T9.7. A refusing member would bring back a
       per-instance error in a body its callers trust, so the member is dropped from the bound
       instead.
+18. **Does a type's own codec win over the walk?** Raised by: round 3's alternatives review.
+    - Options:
+      - decide later;
+      - decide now and build it;
+      - decide now and refuse what it would change.
+    - Decision: a type's own `toJson`, `fromJson` or `show` in its home module (M5.4) wins. The first
+      slices refuse a walk that reaches such a type, loudly, until overrides are built.
+      Coordinator ruling.
+    - Reason: deciding later would silently change what programs print once the preference lands,
+      the same door entry 10 closed for brands. Home-module scoping is M5.4's existing no-orphan
+      rule and Roc's.
+19. **What does the discharge's key keep?** Raised by: round 3's alternatives review.
+    - Decision: brands, which T9.11 and the brand's own codec need; not aliases, which are
+      transparent. Coordinator ruling.
+    - Reason: `ty-canon`'s `canon` mode erases brands, so the key is its own and not that mode.

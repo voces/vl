@@ -237,7 +237,7 @@ print(toJson<P>({ name: "ana", age: 3, email: null })) // prints {"age":3,"email
 
 The std version would also return a `JsonError` for a non-finite `f64`. That is left out here.
 
-## 3. `show<T>` and a structural `eq<T>` as std bodies
+## 3. `show<T>` as a std body
 
 ```vl
 export function show<T>(x: T): string {
@@ -265,47 +265,19 @@ export function show<T>(x: T): string {
     _ => refuse "show renders null, booleans, numbers, strings, lists and records"
   }
 }
-
-export function eq<T>(a: T, b: T): boolean {
-  return match T {
-    (infer U) | null => {
-      if a == null || b == null { a == null && b == null } else { eq<U>(a, b) }
-    }
-    boolean | i32 | i64 | f64 | string => a == b
-    (infer E)[] => {
-      let same = a.length == b.length
-      for v, i in a {
-        if same && !eq<E>(v, b[i]) { same = false }
-      }
-      same
-    }
-    record => {
-      let same = true
-      for field f: F in T {
-        if same && !eq<F>(a.[f], b.[f]) { same = false }
-      }
-      same
-    }
-    _ => refuse "eq compares null, booleans, numbers, strings, lists and records"
-  }
-}
 ```
 
 ```vl
 type Pt = { y: i32, x: i32, tag: string | null }
 const p: Pt = { y: 2, x: 1, tag: null }
 print(show(p)) // prints { tag: null, x: 1, y: 2 }
-print(eq(p, { y: 2, x: 1, tag: null })) // prints true
-print(eq([p], [{ y: 2, x: 1, tag: "a" }])) // prints false
 ```
 
-`show` is what a template hole of a record would render. `eq` shows that structural equality over
-one `T` can be written as a walk, and it is never offered as `==`.
-- `eq<T>` compares through the static view `T`. Given two values of a wider record seen as a
-  narrower `T`, it compares only `T`'s fields.
-- `==` compares the concrete record underneath ([records.md §T4.3](../../spec/records.md#t4-3)), so
-  the two answer differently there.
-- `==` also compares values of different representations, which a walk over one `T` does not see.
+`show` is what a template hole of a record would render.
+
+Equality and hashing are not shape functions: `==` stays with `eq-plan`. An `eq<T>` written as a
+walk would compare through the static view `T`, where `==` compares the concrete record
+underneath ([records.md §T4.3](../../spec/records.md#t4-3)), so std exports none.
 
 ## 4. A user-written CSV row encoder
 
@@ -400,28 +372,22 @@ print(mean([1.0, 2.0])) // prints 1.5
 Without a bound, a fast path for one type and a general path for the rest is a match with `_`:
 
 ```vl
-function count<T>(xs: T[], x: T): i32 {
+function describe<T>(xs: T[]): string {
   return match T {
     i32 => {
-      let n = 0
-      for v in xs {
-        if v == x { n = n + 1 }
-      }
-      n
+      let s = 0
+      for x in xs { s = s + x }
+      "sum " + toString(s)
     }
-    _ => {
-      let n = 0
-      for v in xs {
-        if eq<T>(v, x) { n = n + 1 }
-      }
-      n
-    }
+    _ => "count " + toString(xs.length)
   }
 }
+print(describe([1, 2, 3])) // prints sum 6
+print(describe(["a", "b"])) // prints count 2
 ```
 
-In the `i32` arm, `v == x` types through the bound `T ≤ i32`. Under `_`, `T` has no bound, so `==`
-on it is refused and the general path calls the shape function `eq<T>`.
+In the `i32` arm, `s + x` types through the bound `T ≤ i32`. Under `_`, `T` has no bound, so the
+general path uses only what every list has.
 
 `if T is X` specializes without listing every type: a container whose representation differs per
 instance, a dense list when `T` is `i32` and a map otherwise.
