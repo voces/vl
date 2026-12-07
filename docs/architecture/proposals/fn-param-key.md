@@ -3,9 +3,9 @@
 [Architecture](../README.md) › [Proposals](README.md) › `fn-param-key`
 
 **Status:** partial. A tagged set a root call hands keys at the bind row's closed arrow beside its
-`$fs.<i>` entry. An untagged set, a call inside an instance and an arrow taking a function still
-key at the argument's own type. A call can also key at the closed signature with no `$fs` entry:
-the hole row whose call is -1 (step 4). The set has three records today: the type's set
+`$fs.<i>` entry, whether the set holds a declared generic or the arrow takes or returns a function.
+An untagged set and a call inside an instance still key at the argument's own type. A call can
+also key at the closed signature with no `$fs` entry: the hole row whose call is -1 (step 4). The set has three records today: the type's set
 (`elabFnSetTy`), `$fs`, and `ekBindSetTy`.
 
 **Spec:** [T9](../../spec/functions.md#t9) (a generic body's node types are its template's under the
@@ -55,13 +55,12 @@ once the entry is the type.
    set. `elabSetArgBind`'s exit, the root hole row pinned at the call (`elabDrainHoleRows`) and
    mono's demand at it (`elabDemandFrom`) all call it, as does the check's shadow key, so a call
    has one key. No branch is edited alone and no arm is added, in `emit_elab.vl` or in mono's
-   frame choice or any storage reader. Three bindings keep the argument's own type until FNREP
+   frame choice or any storage reader. Two bindings keep the argument's own type until FNREP
    R4, each because a closed type would move storage the key cannot yet record:
    - an untagged set, whose storage is a closure at a signature its binding decides (closing it
      refuses a generic function handed at two types through one type parameter);
    - a call inside an instance, whose row's types are relative to the template, so it hands on
-     its caller's binding, closed there or not;
-   - an arrow taking or returning a function, whose inner positions have no set entry.
+     its caller's binding, closed there or not.
 2. `elabEnqueueAt` mints `$fs.<i>` (`elabFsEntries`) for a parameter bound to a closed function
    type, from that type's set, or from the binding's own entry when an instance is re-keyed; an
    open binding spells its set's ids itself. A parameter with a `$fs` entry is spelled by its
