@@ -582,9 +582,10 @@ is annotated.
     parameter.
   - The function keeps [T9.7](#t9-7), and a caller's own type parameter that carries the bound may
     be passed to it.
-- **Unbounded.** Otherwise each arm's body is checked once, at the declaration. A relation in an
-  arm that involves the scrutinee, or a name the arm binds, is checked at each call whose types
-  take that arm. Two consequences:
+- **Unbounded.** Otherwise the body is checked once, at the declaration. A relation anywhere in
+  it (in an arm, in a walk or after a match) whose types involve one of the function's type
+  parameters, a walk name or an `infer` name is checked at each call whose types reach it. Two
+  consequences:
   - The call's type arguments are closed: written, or solved to types that name no type parameter
     of an enclosing generic function and are not `never`. A call that passes on a caller's own
     type parameter or hole is refused, so an ordinary generic function never depends on an
@@ -759,7 +760,8 @@ print(count(3)) // refused: `for field` walks a record, and `i32` is not one
 > than `T` is computed. The order fixes what a walk's output is, so it is a one-way door.
 
 <a id="t9-13"></a>**T9.13** **[planned]** A union bound, `<T: A | B | …>`, admits a type argument that is
-one of its members. A literal argument adopts the member its type fits ([types.md §T2](types.md#t2)). A union of
+one of its members. Its members are closed types: they name no type parameter. A literal argument
+adopts the member its type fits ([types.md §T2](types.md#t2)). A union of
 members is refused, and so is a `new` type over a member. A call is checked against the bound,
 and a type parameter carrying the bound may be passed where the bound is required. A type match
 over the parameter is checked once ([T9.11](#t9-11)).
