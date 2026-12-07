@@ -661,7 +661,7 @@ bug. REACHED. — CLOSED (#2219).**
 | `compiler/lexer.vl:356` `keywordKind` (the authority) | 19 | yes |
 | `compiler/driver.vl:1419` `lexClassOf` (LSP semantic tokens) | 15 | **no** — `driver.vl` contains the string `"MATCH"` zero times |
 | `lsp/src/typeFeatures.ts:1069` `VL_HARD_KEYWORDS` | 18 | **no** |
-| `lsp/syntaxes/vital.tmLanguage.json:207` | — | yes, but **over-claims `new`** |
+| `lsp/syntaxes/vl.tmLanguage.json:207` | — | yes, but **over-claims `new`** |
 | `playground/src/main.ts:120` (Monarch) | — | **no**; carries `fn`, `elseif`, `to`, `step`, none of which are VL hard keywords |
 
 Consequences, measured: `const match = 1` → `expected an identifier but found \`match\``,

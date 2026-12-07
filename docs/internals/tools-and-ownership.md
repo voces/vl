@@ -20,7 +20,7 @@ will drift.
 | test runner | `compiler/cli.vl` (`vl test`), host `main.rs` | executing test modules across a pool | discovery, compiling, planning, reporting |
 | ratchets | `compiler/cli_budget.vl` (`vl check --budget`) | a per-file count that may only fall, with `--why` | the findings, when the rule exists in `lint.vl` |
 | TS mirrors | `compiler/moduleGate.ts` | the module-arming predicate | nothing; it is a mirror |
-| TS vocabulary | `compiler/coreTypes.ts`, `compiler/diagnostics.ts`, `js/loader/loader.js` | shared types for the editor layer; the JS loader every JS host shares | nothing; leaves with no compiler logic |
+| TS vocabulary | `compiler/coreTypes.ts`, `compiler/diagnostics.ts`, `runtime/loader.js` | shared types for the editor layer; the JS loader every JS host shares | nothing; leaves with no compiler logic |
 
 Rules:
 

@@ -227,17 +227,17 @@ test("hover docs: an `import` does not silence the docs (D1863)", { skip: ignore
 // adapter composes with.
 
 test("hover docs: an undocumented hover is the BARE fence — no paragraph, no trailing blank", () => {
-  const md = docMarkdown("plain: (n: i32) => i32", "vital", undefined);
-  const want = "```vital\nplain: (n: i32) => i32\n```";
+  const md = docMarkdown("plain: (n: i32) => i32", "vl", undefined);
+  const want = "```vl\nplain: (n: i32) => i32\n```";
   if (md !== want) throw new Error(`want ${JSON.stringify(want)}, got ${JSON.stringify(md)}`);
   // A doc query that answered "" rather than undefined must render identically: the
   // editor shows one hover, not two shapes of it.
-  const empty = docMarkdown("plain: (n: i32) => i32", "vital", "");
+  const empty = docMarkdown("plain: (n: i32) => i32", "vl", "");
   if (empty !== want) throw new Error(`empty doc diverged: ${JSON.stringify(empty)}`);
 });
 
 test("hover docs: a documented hover is the prose, a blank line, then the fence", () => {
-  const md = docMarkdown("greet: (who: string) => string", "vital", "Greets a person.");
-  const want = "Greets a person.\n\n```vital\ngreet: (who: string) => string\n```";
+  const md = docMarkdown("greet: (who: string) => string", "vl", "Greets a person.");
+  const want = "Greets a person.\n\n```vl\ngreet: (who: string) => string\n```";
   if (md !== want) throw new Error(`want ${JSON.stringify(want)}, got ${JSON.stringify(md)}`);
 });

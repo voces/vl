@@ -157,11 +157,11 @@ const tagMap: Record<VLDiagnosticTag, DiagnosticTag> = {
 // range (e.g. on the variable name while the `prefer-const` range is on the `let`
 // keyword) that diagnostic is absent and no fix would be offered. We cache the
 // diagnostics here as they're published so `onCodeAction` can additionally
-// surface fixes for any cached `vital` diagnostic on a line overlapping the
+// surface fixes for any cached `vl` diagnostic on a line overlapping the
 // request — purely additive discoverability over the editor-supplied set.
 const diagnosticsByUri = new Map<string, VLDiagnostic[]>();
 
-// `vital.lint.showHeld` — publish the findings a per-file ratchet already HOLDS, as
+// `vl.lint.showHeld` — publish the findings a per-file ratchet already HOLDS, as
 // greyed hints, instead of dropping them. Off by default: the point of the hold is
 // that a file at its baseline reads as clean, the way the gate reads it.
 let showHeldLint = false;
@@ -361,7 +361,7 @@ const checkDocument = async (uri: string): Promise<void> => {
     )
     : [];
 
-  // Diagnostics only — running a program is explicit (the `vital.runFile`
+  // Diagnostics only — running a program is explicit (the `vl.runFile`
   // command / Ctrl+F5), never a side effect of editing. (Auto-running on every
   // change executed arbitrary program logic on each keystroke — e.g. an infinite
   // loop would hang the server.)
@@ -798,7 +798,7 @@ connection.onDocumentFormatting((params): TextEdit[] => {
 });
 
 // Quick-fixes (code actions) for lint diagnostics (B17) + organize imports (D9),
-// computed by `codeActionsAt`. The cached `vital` diagnostics are folded in, so a
+// computed by `codeActionsAt`. The cached `vl` diagnostics are folded in, so a
 // fix is still offered when the cursor sits off the diagnostic's exact range, and
 // `context.only` is honoured per the protocol's kind hierarchy, so a
 // `source.organizeImports` on-save request gets exactly that action.
@@ -831,7 +831,7 @@ connection.onCodeAction((params): CodeAction[] => {
 // The click-through is wired in `codeLens/resolve` — the expensive part
 // (reference LOCATIONS, via the same capped cross-file crawl find-references
 // uses) is paid on click, not on render. The resolved command is the
-// extension-side `vital.showReferences`, which revives the JSON-serialized
+// extension-side `vl.showReferences`, which revives the JSON-serialized
 // arguments into real `Uri`/`Position`/`Location` values and forwards to
 // `editor.action.showReferences` (the LSP wire strips classes, so the built-in
 // command can't be targeted directly — the standard shim, same as
@@ -855,7 +855,7 @@ connection.onCodeLensResolve(async (lens): Promise<CodeLens> => {
     : [];
   lens.command = {
     title: data.title,
-    command: "vital.showReferences",
+    command: "vl.showReferences",
     arguments: [
       data.uri,
       { line: data.line, character: data.character },
@@ -882,7 +882,7 @@ documents.listen(connection);
 // `initialized` handshake — so the latest origin is cached and flushed on
 // `onInitialized`. A later re-fire (the winning rung's mtime moved and the
 // lazy reload picked a rung, possibly the same one) sends immediately.
-const SEED_ORIGIN_NOTIFICATION = "vital/seedOrigin";
+const SEED_ORIGIN_NOTIFICATION = "vl/seedOrigin";
 let clientInitialized = false;
 let seedOriginKnown = false;
 let lastSeedOrigin: SeedOrigin | undefined;
@@ -914,7 +914,7 @@ connection.onInitialize((params) => {
   // entirely on it). `compilerWasm` overrides the seed path; otherwise it's the
   // workspace's `build/vl-compiler.wasm`. A seed that can't load (absent, or no
   // WasmGC in this host) leaves `wasmChecker` undefined — every handler then
-  // returns an empty/no-op result. (The legacy `vital.checker` option is ignored:
+  // returns an empty/no-op result. (The legacy `vl.checker` option is ignored:
   // there is no longer a TS checker to select.)
   const opts = (params.initializationOptions ?? {}) as {
     compilerWasm?: string;
@@ -933,7 +933,7 @@ connection.onInitialize((params) => {
   if (opts.compilerWasm) {
     seedSources.push({
       kind: "path",
-      label: "vital.compilerWasm",
+      label: "vl.compilerWasm",
       path: opts.compilerWasm,
       explicit: true,
     });
@@ -993,8 +993,8 @@ connection.onInitialize((params) => {
       // the missing-seed case cost a debugging session rather than a glance.
       if (origin !== undefined) return;
       connection.window.showWarningMessage(
-        "Vital: no compiler seed found, so diagnostics, go-to-definition and hover " +
-          "are disabled. Put `vl` on PATH, or set `vital.compilerWasm`. " +
+        "VL: no compiler seed found, so diagnostics, go-to-definition and hover " +
+          "are disabled. Put `vl` on PATH, or set `vl.compilerWasm`. " +
           "(The server log lists every location tried.)",
       );
     },

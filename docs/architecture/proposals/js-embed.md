@@ -7,7 +7,7 @@ the node shim on the loader. Step 3 is not.
 
 **Invariant.** Every crossing kind a JavaScript host needs is written into the module's `vl-abi`
 section, from the checked type and the rep that the import or export signature is written from.
-`js/loader/loader.js` is the only JavaScript outside the seed loaders that turns a user module
+`runtime/loader.js` is the only JavaScript outside the seed loaders that turns a user module
 into an instance.
 
 ## Prevents by construction
@@ -67,7 +67,7 @@ loader's job, done once, in JS.
 
 ## What is published, versioned, and how
 
-- **One npm package, the loader.** Its source is `js/loader/` in this repo: `loader.js`,
+- **One npm package, the runtime (`@voces/vl-runtime`).** Its source is `runtime/` in this repo: `loader.js`,
   `package.json` and a README.
   - `loader.js` is plain ESM with JSDoc types, checked by `tsc --checkJs` in gate.sh's existing
     `tsc` row. `npm pack` generates its `.d.ts`; no declaration is written by hand.
@@ -88,7 +88,7 @@ loader's job, done once, in JS.
     externs work, and every export is raw, as the `.d.ts`'s `VlExports` describes.
   - Neither side moves in lockstep with the other, as in [`thin-host`](thin-host.md): each side
     names what it lacks.
-- **The owner publishes.** The owner runs `cd js/loader && npm publish --access public` from the
+- **The owner publishes.** The owner runs `cd runtime && npm publish --access public` from the
   owner's npm account. No CI job holds a token.
 - **The `vl` binary embeds the same file** (`include_str!`) for `engine_shim.mjs`. So
   `vl run --engine=node` and an npm user run the same bytes.
@@ -205,7 +205,7 @@ vl.instance;               // the raw instance
   (`hostHelpersPlan`). `compiler/emit_dts.vl` gains `VlApi`, the loader's view
   of the module, written from the same rows as `VlExports`.
 - **Readers:**
-  - `js/loader/loader.js`, and through it the playground (`playground/src/runtime.ts`),
+  - `runtime/loader.js`, and through it the playground (`playground/src/runtime.ts`),
     `engine_shim.mjs` and `tests/node/*`;
   - the Rust host, whose `extern_bool_names` reads `vl-abi` instead of `vl-extern-bool`. A module
     built before `vl-abi` exists has neither section after this change, so `--extern` stops
@@ -252,7 +252,7 @@ No new gate. The checks are added to existing test files:
 
 1. **The section, the helpers and the loader.**
    - It adds the crossing-kind function, the `vl-abi` writer, the four new helpers, the helper
-     predicate, `js/loader/`, `VlApi`, the tests above, and a rewrite of the extern guide's
+     predicate, `runtime/`, `VlApi`, the tests above, and a rewrite of the extern guide's
      "Providing the imports" section around `load`.
    - It deletes `compiler/vlHostImports.ts`, and `renderF32.ts` moves into the loader. Their
      callers import the loader instead: the playground's `runtime.ts`, and in `tests/node/`

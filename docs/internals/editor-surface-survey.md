@@ -21,7 +21,7 @@ warning. Implemented, with current depth:
 | Feature | Depth today |
 |---|---|
 | Diagnostics (push) | Error tier (`check`, module-aware — imports resolved against open buffers + disk + std) merged with the Stage-3 lint tier (`lint`, single-file), per keystroke; plus a debounced project-wide **unused-export** hint pass (save / 3 s idle, ≤500 files). ABI-mismatched seed reports itself as a diagnostic rather than staying silent. |
-| Hover | Four rungs: binding type (`hoverTypeAt`, incl. imported names) → member access (`memberTypeAt`) → user `type` alias (`typeAliasAt`) → builtin. Rendered as a fenced `vital` block. **No `///` doc prose** (needs a native export — server comment says so explicitly). Verbosity stepper (D8) blocked on LSP 3.18. |
+| Hover | Four rungs: binding type (`hoverTypeAt`, incl. imported names) → member access (`memberTypeAt`) → user `type` alias (`typeAliasAt`) → builtin. Rendered as a fenced `vl` block. **No `///` doc prose** (needs a native export — server comment says so explicitly). Verbosity stepper (D8) blocked on LSP 3.18. |
 | Completion | In-scope bindings (`scopeAt`) + builtins + keywords + 10 snippets + member completion after `.` (`memberCompletionsAt`, with a trailing-dot repair trick) + **std auto-import** items that rewrite the `import` statement via the seed's own formatter. Trigger char `.`. No `completionItem/resolve` — items are fully materialized eagerly. |
 | Go-to-definition | Local (`definitionAt`) + cross-file to the exporting sibling (`importedNameSources`), incl. jumps **into std** via the read-only `vl-std:` scheme. |
 | Find references | Single-file (`referencesAt`) with cross-module fallback: per-candidate compiles over open buffers + a capped disk crawl (`referencesInEntry` × `crossFileReferences`). |
@@ -29,12 +29,12 @@ warning. Implemented, with current depth:
 | Code actions | Quick fixes for exactly five lint codes: `unused-variable` (remove / `_`-prefix), `unused-function` (`_`-prefix), `unused-import` and `duplicate-import` (remove specifier or line — one arm, one anchor), `prefer-const` (`let`→`const`). Plus a line-overlap cache so fixes appear when the cursor is off the exact range. |
 | Inlay hints | Inferred types on unannotated `let`/`const` and function returns (`inlayHintsAt`), range-filtered. |
 | Semantic tokens | Full-document only: identifiers by binding kind (`tokensAt`) + member property/method (`memberTokensAt`) + lexical keywords/operators/literals/comments (`lexicalTokensAt`). No delta, no range — fine at measured latencies. |
-| Run (VS Code command) | `vital.runFile` (Ctrl+F5, editor title/context menu): `vl run` in a reused integrated terminal, dirty-buffer temp mirroring, binary probe with actionable error. |
-| Static contributions | TextMate grammar; language-configuration with comments/brackets/auto-closing/surrounding pairs (**no** indentation or on-enter rules); `vl-std:` content provider + resource label formatter; two settings (`vital.compilerWasm`, `vital.compilerPath`); one client per outermost workspace folder. |
+| Run (VS Code command) | `vl.runFile` (Ctrl+F5, editor title/context menu): `vl run` in a reused integrated terminal, dirty-buffer temp mirroring, binary probe with actionable error. |
+| Static contributions | TextMate grammar; language-configuration with comments/brackets/auto-closing/surrounding pairs (**no** indentation or on-enter rules); `vl-std:` content provider + resource label formatter; two settings (`vl.compilerWasm`, `vl.compilerPath`); one client per outermost workspace folder. |
 
 Two defects found while surveying, worth fixing regardless of any new feature:
 
-1. **`vital.compilerPath` never reaches the server.** `extension.ts` sends only
+1. **`vl.compilerPath` never reaches the server.** `extension.ts` sends only
    `compilerWasm` in `initializationOptions`, but `server.ts` reads
    `opts.compilerPath || "vl"` for the `` `vl seed` `` rung of the seed ladder — so the
    setting steers the Run command while the seed-ladder rung silently always uses `vl`
@@ -99,7 +99,7 @@ parameter lists as structured data (only rendered type strings), declaration *bo
 | Document symbols | **partial** | Outline view, breadcrumbs, Ctrl+Shift+O | Shipped flat (D9.3): `tokensAt` decls (functions + module-level values) + host scan for `type` decls + `moduleSurface` exported flags. REMAINDER: *nesting* needs body extents → native export (§7), so breadcrumbs show the file's symbols but not "which function am I in". |
 | Workspace symbols | **missing** | Ctrl+T "open any exported symbol by name" | Served by `moduleSurface` over `enumerateWorkspaceFiles` — the unused-export pass already runs exactly this crawl; add a name index. |
 | Code actions | **partial** | 4 lint quick-fixes | More fixes = more lint codes; machinery is done. No refactoring-tier actions (extract fn etc. — needs AST edits the surface doesn't expose). |
-| Code lens | **partial** | Inline "run test" / "N references" / "run file" | Shipped (D9.4): "N refs" per export off `lastUseMap` (no new crawl; locations resolve on click via the reference machinery, through the `vital.showReferences` client shim). REMAINDER: run/test lenses = the discovery scan from §4. |
+| Code lens | **partial** | Inline "run test" / "N references" / "run file" | Shipped (D9.4): "N refs" per export off `lastUseMap` (no new crawl; locations resolve on click via the reference machinery, through the `vl.showReferences` client shim). REMAINDER: run/test lenses = the discovery scan from §4. |
 | Document links | **missing** | Ctrl+click an import specifier's path | `moduleSurface.imports` has keys but no spans; a host-side scan of `import … from "…"` lines suffices — no native work. |
 | Document colors | n/a | — | No color literals in VL. |
 | Formatting (document) | **have** | `vl fmt` on save | — |
@@ -133,7 +133,7 @@ parameter lists as structured data (only rendered type strings), declaration *bo
 | Terminal links | n/a | — | VS Code already auto-links `path:line:col` in terminals. |
 | Tree views | n/a | — | Test Explorer covers the one tree worth having; a module-graph tree is speculation. |
 | Webviews | n/a | — | The browser playground already exists outside VS Code; no in-editor webview earns its keep. |
-| Status bar | **have** | Which seed the LSP loaded (path + rung) at a glance | Shipped (D9.2): `vital/seedOrigin` notification (origin payload or null) → one status-bar item per window; the no-seed state renders with a warning background instead of staying invisible. |
+| Status bar | **have** | Which seed the LSP loaded (path + rung) at a glance | Shipped (D9.2): `vl/seedOrigin` notification (origin payload or null) → one status-bar item per window; the no-seed state renders with a warning background instead of staying invisible. |
 | Custom editors | n/a | — | No non-text VL artifacts to edit. |
 | Notebook controllers | n/a | — | As above. |
 | Walkthroughs | missing | Onboarding checklist (install `vl`, open a file, run a test) | Pure manifest work; worth one afternoon when the extension is published, not before. |

@@ -45,7 +45,7 @@ Deno and Bun both provide, so there is no per-engine copy. The measurement:
 - Bun is JavaScriptCore, so WasmGC runs on all three engine families.
 
 The shim ships inside the `vl` binary, as the seed does, and is written to the cache directory once.
-`js/loader/loader.js`, which the playground and the tests already share, is its print half.
+`runtime/loader.js`, which the playground and the tests already share, is its print half.
 
 ### What `vl run` provides today, and each engine's equivalent
 
@@ -78,7 +78,7 @@ that build and read one inside the module: `__vl_u8_new__`, `__vl_u8_set__`, `__
 value the shim hands in is therefore one the module allocated, as an `-O3` build's
 `--closed-world` assumes. No second module is involved, and nothing depends on the engine
 canonicalising types across modules. The shim reaches the helpers through the JS loader
-(`js/loader/loader.js`, written beside it), whose handle offers `u8In` and `u8Out`.
+(`runtime/loader.js`, written beside it), whose handle offers `u8In` and `u8Out`.
 `tests/vl_engine_test.ts` pins this with a program whose types include a self-recursive record, a
 mutually recursive pair and several rec groups, and with a program that only writes through the
 floor, on every installed engine.

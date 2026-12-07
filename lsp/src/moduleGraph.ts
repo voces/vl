@@ -754,7 +754,7 @@ export const buildUnusedExportUseMap = async (
  * 3. **Real export** (`cross > 0`): used by at least one other module — no hint.
  *
  * Severity: `hint` (no squiggle). Tag: `unnecessary` (VS Code greys the span).
- * Source: `"vital"`.
+ * Source: `"vl"`.
  *
  * Struct fields are NOT checked here (structural typing makes field-level
  * usage analysis too fuzzy). Only function and value
@@ -818,7 +818,7 @@ export const unusedExportHints = (
         severity: "hint",
         range,
         code: "unused-export",
-        source: "vital",
+        source: "vl",
         tags: ["unnecessary"],
       });
     } else {
@@ -831,7 +831,7 @@ export const unusedExportHints = (
         severity: "hint",
         range: kwRange,
         code: "redundant-export",
-        source: "vital",
+        source: "vl",
         tags: ["unnecessary"],
       });
     }
