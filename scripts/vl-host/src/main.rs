@@ -46,17 +46,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use wasmtime::*;
 
-/// A wasmparser offset as an index into the module bytes this host holds. wasmparser reports
-/// offsets as `u64`; every one it hands back lies inside such a slice, so it fits a `usize`.
-pub(crate) fn upos(p: u64) -> usize {
-    p as usize
-}
-
-/// `upos` over a range: a body's or section's span in the module bytes.
-pub(crate) fn urange(r: std::ops::Range<u64>) -> std::ops::Range<usize> {
-    upos(r.start)..upos(r.end)
-}
-
 /// The opt-in whole-compile file cache (`VL_COMPILE_CACHE=1`; incremental-compilation-design.md S1).
 mod compile_cache;
 /// Names the heap types a validator's "type mismatch" elides (lane DG).

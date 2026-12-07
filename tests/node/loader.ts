@@ -158,6 +158,25 @@ print(ok())
   );
 });
 
+test("loader: a host passes the floor rows it implements, and crosses u8[] through the handle", { skip: SKIP }, async () => {
+  const bytes = build(`
+import { programArgs } from "std:args"
+const a = programArgs()
+if a is string[] { print(a[0] + a[1]) }
+`);
+  await refused("the floor without a host", () => load(bytes, { print: () => {} }), "`__args_count__`");
+  const lines: string[] = [];
+  await load(bytes, {
+    print: (l) => lines.push(l),
+    imports: (vl) => ({
+      __args_count__: () => 2,
+      __fs_errno__: () => 0,
+      __args_get__: (i: number) => vl.u8In(new TextEncoder().encode(i === 0 ? "hé" : "!")),
+    }),
+  });
+  assertEq(lines, ["hé!"], "two arguments built through the module's own helpers");
+});
+
 test("loader: no section loads raw; an unknown generation is refused; memory follows growth", { skip: SKIP }, async () => {
   const bytes = build(`export function f(x: i32): i32 { return x + 1 }`);
   const stripped = stripCustom(bytes, "vl-abi");

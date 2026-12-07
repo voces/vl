@@ -106,14 +106,18 @@ still answer part of a hole's type.
   (`compiler/check_fn_decl.vl:solveUnannotParams`); removed by L2 S7.
 - A literal's width is a derived hole only where the shared adoption writer
   (`compiler/check_num_adopt.vl:numLitAdoptDst`, `numLitAdoptPeer`) meets a hole that derives from
-  a parameter of the body being checked (`compiler/check_program.vl:litHoleKeyed`): an operator
+  a parameter of the body being checked, or of the lambda whose body holds the literal
+  (`compiler/check_program.vl:litHoleKeyed`): an operator
   operand, a match pattern and a delivery that reaches the writer. These still record the default,
   and the instance's re-check decides them: a literal argument to a hole callee, a list element, a
   method argument, a match arm or bound `if` beside a hole arm, an intrinsic's argument
-  (`max(x, 1)`), a return delivered through `adoptRetLits`, a radix tree past `i32`, and every
-  literal over a lambda's own hole, which no key binds while the lambda is uncalled, and a literal
-  beside a hole call's result or anything derived from it, whose width the arrow facts decide
-  (L2's arrow bound). A literal
+  (`max(x, 1)`), a return delivered through `adoptRetLits`, a radix tree past `i32`, a literal in
+  a nested lambda beside an enclosing lambda's parameter, a literal beside the parameter of a lambda
+  no instance keys (one stored uncalled, or a callback a method types), which gets its default back
+  once the elaboration settles (`compiler/hole_lit_defaults.vl:elabUnkeyedLitDefaults`; removed by
+  INST I3, when every lowered lambda has a key, a callback a method types included), and a literal
+  beside a hole call's result
+  or anything derived from it, whose width the arrow facts decide (L2's arrow bound). A literal
   binding (`let t = 0`) is the literal variable of
   [the L2 design](../../internals/l2-inferred-interfaces-design.md) §3.3, not a derived hole.
 - An operator's result over a literal operand is decided at the pin by its own derivation
