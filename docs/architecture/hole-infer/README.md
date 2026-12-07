@@ -106,6 +106,10 @@ still answer part of a hole's type.
   that meets a hole, beside the scheme; removed by L2 S5.
 - Legacy: a quiet body probe solves a top-level hole from its first concrete destination
   (`compiler/check_fn_decl.vl:solveUnannotParams`); removed by L2 S7.
+- A hole function read as a value that no call instances is keyed at `i32` per parameter
+  (`compiler/emit_elab.vl:elabStoredHoleDefaults`), not at the type its body's demands solve, so a
+  body that reads a member or a string of its parameter does not build there; removed by
+  L2's scheme for an uncalled hole.
 - A literal's width is a derived hole only where the shared adoption writer
   (`compiler/check_num_adopt.vl:numLitAdoptDst`, `numLitAdoptPeer`) meets a hole that derives from
   a parameter of the body being checked, or of the lambda whose body holds the literal
