@@ -4,9 +4,10 @@
 
 **Status:** planned
 
-**Invariant.** Every fact a shape function's instances depend on (the arm a type match takes, its
-`infer` bindings, a walk's field list and each resolution inside an arm) is produced once, by the
-check's discharge at the call's type arguments, and every later reader reads that record.
+**Invariant.** A shape function's nodes are typed once, at its template, and every per-call fact
+its instances depend on is decided once, by the check's discharge at the call's type arguments:
+the arm or branch a type test takes, its `infer` bindings, a walk's field list, and each delivery
+into a type parameter. Every later reader reads that record.
 
 Complete programs, their output, the refusals and what each call compiles to:
 [examples](shape-walk-examples.md).
@@ -29,64 +30,77 @@ Complete programs, their output, the refusals and what each call compiles to:
 ## Interface
 
 - **Check, at the declaration.** The template is checked once, as every generic is.
-  - In a shape function, a relation whose types involve one of its type parameters, a walk name
-    or an `infer` name is not decided there. This holds anywhere in the body, in an arm, in a walk
-    or after a match. The relation is recorded as an **obligation**: a delivery of `string` into
-    `T`, an operator on `F`, a call to a shape function at a type built from those names.
-  - Obligations are their own store, keyed per (arm or walk body or function body, relation). They
-    are conjunctive under their arm, and can be lower bounds (`string` fits `T`), so they are not
+  - Inside an arm or a branch, the tested name gains the pattern as an upper bound
+    ([T9.11](../../spec/functions.md#t9-11)), with `infer` names bound. Reads type through the
+    bound, so every node's type is the template's, in terms of the type parameters, and
+    substitution gives its exact type at an instance. A walk name, and `T` under `_` or an
+    unbounded `else`, is opaque: a value of it is only delivered or passed to a shape function.
+  - What cannot be decided at the template is recorded as an **obligation** in its own store, keyed
+    per (arm, branch, walk or function body, relation). That covers a lower-bound delivery into a
+    type parameter, a walk name or an `infer` name (`""` into `T`), and a call to a shape function
+    at a type built from those names. An obligation is conjunctive under its arm. It is not one of
     the upper-bound shapes a hole's demands accumulate (`compiler/check_demands.vl:holeDemandOk`).
-  - The form of each match and walk, and every name, are decided here too.
-  - A bounded match ([T9.13](../../spec/functions.md#t9-13)) is decided here completely. Its arms
-    cover the bound's members, and each arm is checked with the parameter read as its member, so
-    it records no obligation and is dead at every other member's key.
-- **Check, at each call: the one producer.** For an unbounded shape function the call's type
-  arguments are closed (T9.11), and the discharge runs at that vector. It is the one producer of:
-  - the arm each match takes, and the `infer` bindings it makes;
+  - A bounded match or chain ([T9.13](../../spec/functions.md#t9-13)) is decided here completely,
+    once per member, so it records no obligation.
+- **Check, at each call: the discharge.** For an unbounded shape function the call's type
+  arguments are closed (T9.11). The discharge is the one producer of four facts:
+  - the arm or branch each type test takes, and the `infer` bindings it makes;
+  - the test-at-key fact for a value test `x is X` whose `x` has a type parameter's type, so that a
+    type test and a value test over the same name have one decider;
   - each walk's field list, in T9.12's order, with each field's name, index and type;
-  - each resolution inside a taken arm or walk copy: an operator's or member call's callee and
-    result, recorded as the (site, key, walk path) facts [`member-call`](../member-call.md) and
-    [`call-bind`](call-bind.md) read;
-  - the discharge of the obligations of what it took, through [`assign`](assign.md),
-    [`op-admission`](op-admission.md) and a call's own discharge at its vector.
+  - the discharge of the obligations of what it took, through [`assign`](assign.md) and a call's
+    own discharge at its vector.
 
-  It is memoized by the canonical key ([`ty-canon`](../ty-canon.md)) and recorded per (node,
-  type-argument vector). Refusals belong to the check, so `vl check` reports them. Each names the
-  call chain and the step (the arm taken, the field walked). The discharge is a closure over the
-  parts of the call's types (T9.11), and parts are finite, so it ends.
+  The record is keyed by the storage-erased canonical vector ([`ty-canon`](../ty-canon.md)), since
+  function storage is decided after the check, and it is memoized on that key.
+  - The discharge runs from an end-of-pass worklist, so a call checked before its callee's body
+    waits for the callee's obligations.
+  - It refuses only on the settled pass: a type argument solved from the result settles in the
+    `tyArg` pin rounds, which already re-check.
+  - Refusals belong to the check, so `vl check` reports them. Each names the call chain and the step
+    (the arm taken, the field walked).
+  - The discharge is a closure over the parts of the call's types (T9.11). Parts are finite, so it
+    ends.
 - **Instances.** A call to a shape function is an `inst` instance keyed by its solved vector, as
   any generic call is (`compiler/emit_elab.vl:elabRun`). `elabRun` reads the discharge's record at
-  the instance's type vector and decides none of it.
-  - A walk copy is a **path**, not a key entry. A node inside a walk is read as (node, instance,
-    walk path), so a walk splits no instance. `F` is bound from the path in `inst`'s substitution
-    reader, which INST I3 builds.
-  - Every per-node fact read inside a walk body takes the path: the type, a `let`'s local slot, a
-    call's instance key and the narrowing records.
+  the instance's storage-erased vector and decides none of it.
+  - A walk copy is a key entry, `$walk.<n>=<i>`, scoped to the walk body. It binds `F` in `inst`'s
+    substitution reader, which INST I3 builds. It keys the slots and the call rows inside the walk
+    body at (instance, entry), and it does not split the declaration's instance.
+  - T9.12 refuses a lambda and a nested function in a walk body, so no emitted function needs a
+    key per entry.
 - **Readers.**
-  - The IR builder reads the arm choice for (match node, instance) and builds only that arm. The
-    per-key dead-arm fact for a match's arms (`compiler/emit_elab.vl:elabDeadAt`) is derived from
-    the same record.
-  - The existing producers of per-instance deadness for value tests are neither read nor
-    extended: the IR builder's constant `is`, the wasm emitter's folded test, mono's static guard
-    and the legacy re-check's dead arm.
-  - The IR builder builds a walk body once per path, with `f.name` and `f.index` as constants and
-    `x.[f]` as the static read of the path's field, from the discharge's field list.
-  - It builds a record walk as one record of `T` from the per-path values.
+  - The IR builder reads the arm or branch choice for (test node, instance) and builds only that
+    one. The per-key dead-arm fact (`compiler/emit_elab.vl:elabDeadAt`) for a type test, and for a
+    value test the discharge decides, is derived from the same record, so the type test is not a
+    second writer.
+  - The existing producers of per-instance deadness for other value tests are legacy that INST
+    I3 removes: the IR builder's constant `is`, the wasm emitter's folded test, mono's static guard
+    and the re-check's dead arm. This design neither reads nor extends them.
+  - The IR builder builds a walk body once per `$walk` entry, with `f.name` and `f.index` as
+    constants and `x.[f]` as the static read of that entry's field, from the discharge's field
+    list.
+  - It builds a record walk as one record of `T` from the per-entry values.
 
 ## How it would be built
 
-- **Check side.** It adds the obligation store and the per-call discharge closure. The closure
-  runs inside the check pass, so there is no extra pass: unlike
-  `compiler/check_pins.vl:pinDeepIs`, which costs a whole re-check.
-- **Emit side.** It reads the discharge's record in `elabRun` and in the IR builder, and teaches
-  every (node, instance) reader in the IR builder the walk path.
+- **Check side.** It adds the upper-bound narrowing of a tested name, the obligation store, and
+  the discharge worklist at the end of the pass. The discharge runs in the check's own pass, and
+  adds none of its own, unlike `compiler/check_pins.vl:pinDeepIs`, which costs a whole re-check.
+  A type argument solved from the result needs the `tyArg` pin round that solving it already
+  costs.
+- **Emit side.** It reads the discharge's record in `elabRun` and in the IR builder, and adds the
+  `$walk` entry with the slot and call-row keying inside a walk body.
 - **Size.** About 800 to 1,400 lines specific to this design: the discharge and its record 300
-  to 500, the obligation store 150 to 250, the walk path in the readers 350 to 650. Parsing, form
+  to 500, the narrowing and the obligation store 150 to 250, the `$walk` entry and its readers 350
+  to 650. Parsing, form
   checks, `infer` patterns, diagnostics and the std walks are on top, and are shared with any
   design.
 - **The function-storage freeze (CLAUDE.md).** Nothing here adds a holder, delivery or
-  per-reader arm, and no key entry is added. It is built after INST I3's substitution reader,
-  which the walk path reads.
+  per-reader arm to the frozen files. A walk over a record with a function-typed field is refused
+  (T9.12), so no function value is delivered per walk entry, and the record is keyed by the
+  storage-erased vector. The refusal lifts after FNREP R4 takes storage out of the function
+  type. The `$walk` entry is built after INST I3's substitution reader, which it reads.
 - **What it deletes.**
   - The generator half of `json_walk.vl` (`jwGenerateSource` and its walk) becomes a std walk.
     The site rewrite that narrows a deep-`is` arm to the converted copy stays until deep `is` is
@@ -112,8 +126,8 @@ Complete programs, their output, the refusals and what each call compiles to:
       which no walk over one `T` sees.
     - It compares the concrete record underneath ([records.md §T4.3](../../spec/records.md#t4-3)),
       where `eq<T>` compares only `T`'s fields.
-- **How it is checked.** The IR builder refuses internally a type match with no recorded arm at
-  the instance, and a node inside a walk read without a path.
+- **How it is checked.** The IR builder refuses internally a type test with no recorded choice
+  at the instance, and a node inside a walk read without its `$walk` entry.
 - **First slice.** The parser; the check side for closed calls; the discharge's record, its
   readers in `elabRun` and the IR builder, and the walk path; and `std:json`'s `fromJson<T>`.
   - The acceptance program reads a record whose fields are `i32`, `f64`, `string`, a string
@@ -141,6 +155,15 @@ What serde has that this design lacks, and how a VL author would get it:
 | one `Serialize` impl, many formats | each format walks the type itself; a shared event walk (one walk, many sinks) is a std design, not a language one |
 | a hand-written impl for one type | planned follow-up: an arm that prefers a type's own `toJson(self)` when one is in scope, as a template hole prefers `toString(self)` |
 | a bound that states the type is serializable | a union bound for closed sets of types; for open sets, the closed-call rule and the call's discharge |
+
+The planned overrides carry three costs the follow-up has to settle:
+- **Coherence.** A type alias names a structural type (T10.1), so an override declared for `User`
+  applies to every record of the same shape in every module. That is Rust's orphan problem, in a
+  structural form.
+- **Per-format options.** An options function named per format (`jsonField`) makes customization
+  N × M again. serde avoids that with attributes every format reads.
+- **Constants.** Reading an options function at the key as a constant needs that function
+  evaluated at compile time, which nothing here provides.
 
 ## Open questions
 
@@ -170,6 +193,9 @@ What serde has that this design lacks, and how a VL author would get it:
   and a variadic parameter pattern. They wait on the function-storage rework (FNREP R4), which takes
   storage out of the function type, and they move toward the type-level language Q25 does not
   recommend. Until then a function type is matched only as `function`.
+- A lambda or nested function in a walk body, which needs a key per `$walk` entry for an emitted
+  function.
+- A walk over a record with a function-typed field, after FNREP R4.
 - A key dispatch that lowers to a switch on the key's bytes, `match k { for field f: F in T: f.name
   => … }`, instead of one compare per field: the walk generating a string match's arms.
 - Per-field state in a decoder: a list indexed by `f.index`, which scalar replacement of a
@@ -202,14 +228,22 @@ for what it rules (its `Why:` lines); this record keeps the alternatives.
      node-keyed tables carried per copy. Per-key dead arms and non-type key entries already exist.
      The clone would also have been a second instantiation mechanism beside the one INST is
      consolidating.
-3. **`T is X`: allowed, refused, then allowed.** Raised by: the owner, then the coordinator.
+3. **`T is X`: allowed, refused, then allowed.** Raised by: the owner, the coordinator, then the
+   adversarial re-check.
    - Options:
      - only `match T`, so that `is` means one thing;
      - both `if T is X` and `match T`, as the value side has.
-   - Decision: both. Coordinator, at the owner's challenge.
+   - Decision: both. This is the coordinator's ruling, made in answer to the owner's question
+     about specialization. It reverses the owner's earlier direction of one form, and the owner
+     may overrule it.
    - Reason: `match x` is already a run-time value test, as `x is X` is, so "one meaning of `is`"
      argued equally against `match T`. Specialization (one type, the rest after) and exhaustive
      dispatch are different needs.
+   - The re-check then fixed the chain's shape:
+     - `T is X` is only a whole condition;
+     - code after an exiting branch is dead where it fits;
+     - an unbounded chain ends with `else`;
+     - `else` narrows only under a bound.
 4. **`{}` or `record` for "any record"?** Raised by: the owner.
    - Options: `{}`; a `{..}` pattern; the word `record`.
    - Decision: `record`. Owner direction.
@@ -262,8 +296,11 @@ for what it rules (its `Why:` lines); this record keeps the alternatives.
       - see through the brand;
       - refuse;
       - let the brand's own module declare its codec.
-    - Decision: a match does not see through a brand. The brand's module may declare the codec,
-      as the proposed resolution. Coordinator ruling.
+    - Decision: a match does not see through a brand as `T` itself. An `infer` name may be bound
+      to one, so a list of a brand reaches its element's codec. The brand's module may declare the
+      codec, as the proposed resolution. Coordinator ruling; the re-check narrowed an earlier "at
+      any depth" to `T` itself, since loosening it later would change which arm existing programs
+      take.
     - Reason: T10.2 lets only the brand's own `as` make a value of it, so a library arm that
       converts would mint a brand.
 11. **Writing through `x.[f]` and `readonly` fields.** Raised by: adversarial review A and the
@@ -292,3 +329,28 @@ for what it rules (its `Why:` lines); this record keeps the alternatives.
     - Reason: wasm offers 128-bit SIMD and GC arrays a SIMD load cannot read, which V8's native
       parser is not limited by.
     - Fuel versus wall-clock time is a measurement question for the ratchets, not for this page.
+15. **What does an arm know about `T`?** Raised by: the adversarial re-check.
+    - Options:
+      - nothing, with each operator in an arm resolved per call;
+      - `T` becomes the pattern;
+      - `T` gains the pattern as an upper bound.
+    - Decision: an upper bound. A walk name and `T` under `_` are opaque. Coordinator ruling.
+    - Reason: resolving per call made the discharge a second node-type producer, against `inst`'s
+      substitution. Making `T` the pattern was unsound: `""` returned at `T = "b"` fits `string`
+      but is not a `"b"`. An upper bound types every node at the template, and keeps each delivery
+      into `T` a per-call check. TypeScript refuses the same delivery for the same reason.
+16. **A walk copy: a reader path or a key entry?** Raised by: the architecture review, then the
+    adversarial re-check.
+    - Options:
+      - a path argument of every reader;
+      - a `$walk` key entry;
+      - either, with lambdas and nested functions refused in a walk body.
+    - Decision: a `$walk` key entry scoped to the walk body. Lambdas and nested functions in a walk
+      body are refused in the first slice. Coordinator ruling.
+    - Reason: a lambda in a walk body needs one emitted function per field, and the emitter keys
+      slots, not paths. The key entry keys slots and call rows per field.
+17. **May a bounded match refuse?** Raised by: the adversarial re-check.
+    - Decision: no. Coordinator ruling.
+    - Reason: a bounded match is checked once and keeps T9.7. A refusing member would bring back a
+      per-instance error in a body its callers trust, so the member is dropped from the bound
+      instead.

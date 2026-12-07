@@ -555,64 +555,71 @@ type parameter or an `infer` name of the enclosing function, and types as its pa
 ([statements.md §S7.4](statements.md#s7-4)). At an instance it takes the first arm whose type `T`
 fits. `T` fits `X` when `x is X` ([narrowing.md §N2](narrowing.md#n2)) holds for every value `x` of
 `T`, except where that would promise what the type lacks:
-- a `new` type ([T10.2](#t10-2)), as `T` or as a member, element or value of it, fits only `_` and
-  a pattern that names it;
+- a `new` type ([T10.2](#t10-2)) as `T` itself fits only `_` and a pattern that names it; an
+  `infer` name may be bound to one;
 - `record` fits one record type, `function` fits one function type, and a list, map or set
-  pattern fits one list, map or set type, but none of them fits a union of those types;
-- at `never`, no arm fits, `_` included, and the instance is refused: "no arm of `f`'s match
-  accepts `never`".
+  pattern fits one list, map or set type, `readonly` or not ([records.md §T4.9](records.md#t4-9)),
+  but none of them fits a union of those types;
+- at `never`, no arm fits, `_` included, and the call is refused: "no arm of `f`'s match accepts
+  `never`".
 
-`_` fits any other type. `{}` as a pattern is refused, with "use `record`": it is the empty record
-type, and a pattern for any record is `record`, which in a pattern is the word, not a type named
-`record`. `refuse "message"` as an arm's body refuses an instance that takes that arm and
-shows the message. A type match over a parameter with a union bound ([T9.13](#t9-13)) is exhaustive
-over the bound's members and needs no `_`. Any other type match ends with a `_` arm, or it is
-refused.
+`_` fits any other type; a match whose only arm is `_` is refused, since it tests nothing. `{}` as a
+pattern is refused, with "use `record`". In a pattern, `record` is the word, not a type named
+`record`. `refuse "message"` as an arm's body refuses a call that takes that arm and shows the
+message. An unbounded type match ends with a `_` arm.
 
-A type test, `if T is X { … } else if T is Y { … } else { … }`, asks the same fit as an arm. At each
-instance the chain is replaced by the block of the first branch whose test holds, or, when none
-holds and there is no `else`, by nothing. Inside a branch `T` reads as `X`, as in an arm. A chain
-needs no `else`: what falls through meets the ordinary checks at the instance, a missing `return`
-among them. `T is X` is allowed only as the condition of an `if` or `else if`. Anywhere else it is
-refused.
+A type test, `if T is X { … } else if T is Y { … } else { … }`, asks the same fit as an arm.
+- `T is X` is only the whole condition of an `if` or an `else if`: not under `!`, `&&` or `||`,
+  not in a `while`, and not as a value.
+- At each instance the chain is replaced by the block of the first branch whose test holds.
+- Code after a branch that always exits is dead at the instances where its test holds.
+- An unbounded chain ends with an `else`, whose block may be `refuse "message"`.
 
 A shape function is a generic function whose body has a type match, a type test or a field walk
 ([T9.12](#t9-12)) on one of its own type parameters, which the declaration alone shows. Its result
-is annotated.
+is annotated. A name that is both one of its type parameters and a value in scope is refused
+where a match or test reads it.
 
+- **Narrowing.** Inside an arm or a branch, `T` reads as having the upper bound `X`: a read of a
+  value of `T` types through `X`, as through a [T9.2](#t9-2) bound. A value delivered into `T` is
+  still checked at each call, since fitting `X` does not make `X` fit `T`. A walk name, and `T`
+  under `_` or an unbounded `else`, has no bound: a value of it may only be delivered or passed to
+  a shape function, and an operator or member on it is refused ("match `F` first").
 - **`infer` patterns.** There are four, and `infer` binds nowhere else: not in a signature and not
   in a type alias.
   - `(infer E)[]`: `E` is the element type.
-  - `{[infer K]: infer V}`: `K` is the key type and `V` the value type ([records.md §T7.1](records.md#t7-1)).
-    `K` is a key type by the map's own rule ([records.md §T7.3](records.md#t7-3)), so the pattern
-    adds no bound. `{[string]: infer V}` is the pattern with its key fixed: it fits only a map
-    keyed by `string`. `Map<infer K, infer V>` is the same pattern in [T7.1](records.md#t7-1)'s longer spelling.
+  - `{[infer K]: infer V}`: `K` is the key type and `V` the value type
+    ([records.md §T7.1](records.md#t7-1)). `K` is a key type by the map's own rule
+    ([records.md §T7.3](records.md#t7-3)), so the pattern adds no bound. `{[string]: infer V}` is
+    the pattern with its key fixed: it fits only a map keyed by `string`. `Map<infer K, infer V>`
+    is the same pattern in [T7.1](records.md#t7-1)'s longer spelling.
   - `Set<infer E>`: `E` is the element type ([records.md §T7.2](records.md#t7-2)).
   - `(infer U) | null`: fits when `T` admits `null` and something else, and `U` is `T` without
     `null`.
-- **Bounded.** When the scrutinee or the tested name is a type parameter with a union bound
-  ([T9.13](#t9-13)), the match or the chain is checked once, at the declaration.
-  - Its arms must cover every member of the bound.
-  - Inside an arm the parameter is that member, so the arm is checked as code with no type
-    parameter.
+- **Bounded.** When the scrutinee or the tested name has a union bound ([T9.13](#t9-13)), the match
+  or chain is checked once, at the declaration.
+  - A match's arms must cover every member, and neither a match nor a chain may `refuse`: a member
+    that refuses is not a member.
+  - An arm or branch is checked once per member it covers, with the parameter read as that member.
+    An `else` is the members no earlier branch covers.
   - The function keeps [T9.7](#t9-7), and a caller's own type parameter that carries the bound may
     be passed to it.
-- **Unbounded.** Otherwise the body is checked once, at the declaration. A relation anywhere in
-  it (in an arm, in a walk or after a match) whose types involve one of the function's type
-  parameters, a walk name or an `infer` name is checked at each call whose types reach it. Two
-  consequences:
+- **Unbounded.** Otherwise the body is checked once, at the declaration. A relation anywhere in it
+  whose types involve one of the function's type parameters, a walk name or an `infer` name is
+  checked at each call whose types reach it. Two consequences:
   - The call's type arguments are closed: written, or solved to types that name no type parameter
-    of an enclosing generic function and are not `never`. A call that passes on a caller's own
-    type parameter or hole is refused, so an ordinary generic function never depends on an
-    unbounded shape function's arms.
+    of an enclosing generic function and are not `never`. A lambda's parameter typed by the call
+    it is passed to is closed when that call's types are. A call that passes on a caller's own type
+    parameter or hole is refused, so an ordinary generic function never depends on an unbounded
+    shape function's body.
   - Inside it, a call to a shape function at a type built from its own type parameters, walk names
     or `infer` names is at a part of the call's types, or it is refused ([T9.8](#t9-8)). The parts
-    of a type are the type itself, a record's field types, a list's element type, a map's key
-    and value types, a set's element type, a nullable's type without `null`, and the parts of
-    each of these.
+    of a type are the type itself, a record's field types, a list's element type, a map's key and
+    value types, a set's element type, a nullable's type without `null`, and the parts of each of
+    these.
 - **Refusals.** A refusal at a call names the call chain that reached it and the step that produced
-  it: the arm taken and the field walked. A shape function is not a value, and [T9.9](#t9-9)
-  dispatches to none.
+  it: the arm or branch taken and the field walked. A shape function is not a value, and
+  [T9.9](#t9-9) dispatches to none.
 - **Uncalled.** A shape function no call reaches is checked at its declaration only, against its
   bound if it has one. This is an exception to [T9.5](#t9-5)'s build at the default: there is no
   instance to build, and the default would take an arm no program asked for.
@@ -639,7 +646,7 @@ print(kind(true)) // prints other
 function width<T>(x: T): i32 {
   if T is i32 { return 4 }
   else if T is f64 { return 8 }
-  return 0
+  else { return 0 }
 }
 print(width(1)) // prints 4
 print(width("s")) // prints 0
@@ -668,6 +675,17 @@ function first<T>(x: T) { // refused: `first` matches on its type parameter, so 
 
 ```vl
 // diverges: D18835
+function dflt<T>(): T {
+  return match T {
+    string => ""
+    _ => refuse "dflt takes a string"
+  }
+}
+const k: "b" = dflt() // refused: return: expected "b", got "" (the body of `dflt`; T = "b")
+```
+
+```vl
+// diverges: D18835
 function tag<T>(x: T): string {
   return match T {
     string => "s"
@@ -678,32 +696,36 @@ function wrap<U>(x: U): string { return tag(x) } // refused: `tag` is a shape fu
 print(wrap("a"))
 ```
 
-> Status: not built (D18835); a type parameter as a `match` scrutinee is refused today as an
-> undeclared identifier.
+> Status: not built (D18835); a type parameter as a `match` scrutinee or on the left of `is` is
+> refused today as an undeclared identifier.
 
 > Why: Each instance is compiled separately ([T9.1](#t9-1)), so the arm an instance takes is a
 > constant there. Checking an arm against an instance that never takes it would refuse correct
-> code. A value `match` tests one value and narrows it. A type match needs no value (as in
-> `zero<T>()` below), asks about every value of `T`, and binds `infer` names. Unlike TypeScript's
-> conditional types, a union asks about all its members at once rather than distributing over
-> them.
+> code. A value test narrows one value; a type test needs no value (as in `zero<T>()` below),
+> asks about every value of `T`, and binds `infer` names. Unlike TypeScript's conditional types, a
+> union asks about all its members at once rather than distributing over them.
+>
+> Both forms exist, as they do for values: `if T is X` specializes one type and leaves the rest to
+> its `else`, and `match T` dispatches over every type.
+>
+> Narrowing is an upper bound only, as TypeScript's checker holds when it refuses `""` returned as
+> a `T` constrained to `string`: fitting `X` does not make `X` fit `T`, so a delivery into `T`
+> stays a per-call check. A walk name has no bound, so what a walk does with a field is decided
+> by a match on its type, once.
 >
 > The exceptions keep an arm honest. A `new` type is reached only through its own `as`, so no arm
-> mints a brand. `record` and a list or map pattern promise a walk or an element type, which a
-> union of them does not have. `record` is a word, not `{}`, because `{}` is already the empty
-> record type, and because TypeScript's `{}`, which admits nearly anything, is a known trap.
+> treats it as its base. `record` and a list, map or set pattern promise a walk or an element
+> type, which a union of them does not have. `{}` is refused as a pattern because it is the empty
+> record type everywhere else.
 >
-> One spelling (a match, never an `if` chain) keeps exhaustiveness in one place. An unbounded
-> match ends with `_` because the set of primitive types and kinds can grow: `u32` and `u64` are
-> ruled and not built ([types.md §T1.1](types.md#t1-1)), and a match that lists today's primitive types would
-> silently stop covering them. Rust's `#[non_exhaustive]` makes the same demand of a match over
-> another crate's enum. A bounded match lists a closed set, so it is exhaustive without `_`.
-> Since an unbounded match must end with `_`, `refuse` is what makes an unsupported type a
-> refusal at the call rather than a run-time fallback the library would otherwise return from
-> `_`. It gives the library author's message, as `static_assert`, `@compileError` and Nim's
-> `{.error.}` do in the other languages that check per instance. Both forms exist, as they do for
-> values: `if T is X` specializes one type and leaves the rest to the code after it, and
-> `match T` dispatches over every type and is where a missing case is refused.
+> An unbounded match ends with `_`, and an unbounded chain with `else`, because the set of
+> primitive types and kinds can grow: `u32` and `u64` are ruled and not built
+> ([types.md §T1.1](types.md#t1-1)), and a match that lists today's primitive types would silently
+> stop covering them. Rust's `#[non_exhaustive]` makes the same demand of a match over another
+> crate's enum. With that case mandatory, `refuse` is what makes an unsupported type a refusal at
+> the call rather than a run-time fallback. It gives the library author's message, as
+> `static_assert`, `@compileError` and Nim's `{.error.}` do in the other languages that check per
+> instance.
 >
 > A function type is matched only as `function`, with no pattern for its parameters or result:
 > destructuring one, as TypeScript's `Parameters<T>` does, computes a type from a type, and
@@ -713,18 +735,19 @@ print(wrap("a"))
 > is computed from a type parameter ([OPEN-QUESTIONS.md Q25](OPEN-QUESTIONS.md#q25) stays at (a)).
 > Parts are finite and linear in a type's size, so the instances a program reaches are too.
 >
-> A union bound gives back checking once: the declaration shows every arm the calls can take, as a
-> C++ concept or a D constraint does. The result is annotated because a call that reaches the
-> function while its own arms are being checked, as a walk over a recursive type does, needs the
-> result first.
+> A union bound gives back checking once: the declaration shows every case the calls can take, as
+> a C++ concept or a D constraint does, so it admits no `refuse`. The result is annotated because a
+> call that reaches the function while its own body is being checked, as a walk over a recursive
+> type does, needs the result first.
 >
-> Rust and Swift derive a codec per declared type and check it against a trait. VL's types are
-> structural and mostly inferred, so a derive has no declaration to mark, and VL has no trait to
-> check it against. A shape function is written once for every shape.
+> Rust and Swift derive a codec per declared type and check it against a trait. A shape function
+> is written once for every shape, with no trait to resolve; a per-type override, where one is
+> wanted, is the exception the shape function asks for, not the rule.
 
-Dropping unchosen arms is a one-way door: undoing it would refuse every shape function whose
-unchosen arm is wrong at some instance. A call at an open type argument and a shape function as a
-value are refused so that their meaning can be chosen later.
+Dropping unchosen arms and branches is a one-way door: undoing it would refuse every shape
+function whose unchosen arm is wrong at some instance. A call at an open type argument, a shape
+function as a value, a lambda in a walk and a function-typed field in a walk are refused so that
+their meaning can be chosen later.
 
 <a id="t9-12"></a>**T9.12** **[planned]** `for field f: F in T { … }` repeats its block once per field of
 `T`, where `T` is a type parameter or an `infer` name that is a record at the instance. Fields
@@ -732,7 +755,7 @@ come in ascending byte order of their names (so `B` before `a`), or, for a flat 
 ([records.md §T4.8](records.md#t4-8)), in declaration order.
 
 In each copy:
-- `F` names the field's type;
+- `F` names the field's type, with no bound ([T9.11](#t9-11));
 - `f.name` is its name as a string literal;
 - `f.index` is its position in that order, as an `i32` literal;
 - `x.[f]` reads field `f` of a value `x` of type `T`.
@@ -744,8 +767,11 @@ A record literal `{ for field f: F in T: e }` builds a value of type `T`, with e
 to its field's type `F`. It is a record literal wherever a value is expected, an arm's body
 included.
 
-The walk is refused at an instance where `T` is not one record type, at a `new` type, and over a
-walk name.
+The walk is refused:
+- at an instance where `T` is not one record type, or is a `new` type;
+- over a walk name;
+- at a record with a function-typed field;
+- when its body holds a lambda or a nested function declaration.
 
 ```vl
 // diverges: D18835
@@ -774,6 +800,15 @@ print(z.n) // prints 0
 
 ```vl
 // diverges: D18835
+function total<T>(x: T): i32 {
+  let n = 0
+  for field f: F in T { n = n + x.[f] } // refused: `F` is a walk name with no bound: match `F` first
+  return n
+}
+```
+
+```vl
+// diverges: D18835
 function count<T>(x: T): i32 {
   let n = 0
   for field f: F in T { n = n + 1 }
@@ -789,21 +824,29 @@ print(count(3)) // refused: `for field` walks a record, and `i32` is not one
 > nesting goes through a call, which the instances share. No scaling-shape case holds it yet.
 
 > Why: Two spellings of a record with the fields in another order are one type
-> ([records.md §T4.1](records.md#t4-1)), so the walk takes the one order that does not depend on the spelling. A flat
-> record is identified by its declaration, so its order is the declared one. `x.[f]` is a spelling
-> of its own because `x.f` reads a field literally named `f`. It only reads: a value of `T` is built
-> whole by a record walk, so a `readonly` field ([records.md §T4.9](records.md#t4-9)) is never written and no type other
-> than `T` is computed. The order fixes what a walk's output is, so it is a one-way door.
+> ([records.md §T4.1](records.md#t4-1)), so the walk takes the one order that does not depend on
+> the spelling. A flat record is identified by its declaration, so its order is the declared one.
+> `x.[f]` is a spelling of its own because `x.f` reads a field literally named `f`. It only reads:
+> a value of `T` is built whole by a record walk, so a `readonly` field
+> ([records.md §T4.9](records.md#t4-9)) is never written and no type other than `T` is computed. A
+> lambda or nested function in a walk body would be one function per field, and a function-typed
+> field a different function representation per field; both are refused rather than given a
+> meaning the rest of the language has not settled. The order fixes what a walk's output is, so
+> it is a one-way door.
 
 <a id="t9-13"></a>**T9.13** **[planned]** A union bound, `<T: A | B | …>`, admits a type argument that is
 one of its members. Its members are closed types: they name no type parameter. Each member is a
 type and admits only itself, so a record member does not admit a wider record, as a
-[T9.2](#t9-2) bound does, and a bound with a method member may not be a member. An argument whose
-type is not a member does not widen into one, so `<T: i64 | f64>` refuses an `i32` variable. A literal argument
-adopts the member its type fits ([types.md §T2](types.md#t2)). A union of
-members is refused, and so is a `new` type over a member. A call is checked against the bound,
-and a type parameter carrying the bound may be passed where the bound is required. A type match
-over the parameter is checked once ([T9.11](#t9-11)).
+[T9.2](#t9-2) bound does, and a bound with a method member may not be a member.
+- A literal argument adopts the one member its type fits, and a literal that fits two members is
+  refused.
+- An argument whose type is not a member does not widen into one, so `<T: i64 | f64>` refuses an
+  `i32` variable.
+- A union of members is refused, and so is a `new` type over a member.
+- A call is checked against the bound, and a type parameter carrying the bound may be passed where
+  the bound is required.
+- The body, outside and inside a type match or test over the parameter, is checked once per
+  member ([T9.11](#t9-11)).
 
 It exists for one generic body with a path chosen per type, such as a fast path at one width,
 checked once.
@@ -839,6 +882,16 @@ function half<T: i32 | f64>(x: T): T {
 
 ```vl
 // diverges: D18835
+function inv<T: i32 | f64>(x: T): T {
+  return match T {
+    f64 => 1.0 / x
+    i32 => refuse "no integer inverse" // refused: a bounded match cannot refuse a member; drop `i32` from the bound
+  }
+}
+```
+
+```vl
+// diverges: D18835
 function sum<T: i32 | f64>(x: T): T { return x }
 const v: i32 | f64 = 1
 print(sum(v)) // refused: `i32 | f64` is a union of the bound's members; the bound admits one member
@@ -848,8 +901,9 @@ print(sum(v)) // refused: `i32 | f64` is a union of the bound's members; the bou
 
 > Why: A bound is a set of types the body is written for. A member taken whole keeps every arm
 > exact, because inside the arm the parameter is that member. A union of members would need the
-> body to distribute, which no arm states. A `new` type over a member is refused for the reason
-> [T10.2](#t10-2) gives.
+> body to distribute, which no arm states. So a bound refuses `i32 | f64` as an argument, where a
+> pattern `i32 | f64` fits it: a pattern asks whether every value fits, and a bound asks which one
+> member the body is checked at. A `new` type over a member is refused for the reason [T10.2](#t10-2) gives.
 
 ## <a id="t10"></a>T10. Aliases and nominal types
 

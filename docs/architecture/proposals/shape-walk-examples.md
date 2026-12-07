@@ -38,9 +38,18 @@ function read<T>(c: Cur, path: string): T | JsonError {
       ws(c)
       if peek(c) == 110 { nul(c, path) } else { read<U>(c, path) }
     }
-    boolean => bool(c, path)
-    i32 => int32(c, path)
-    i64 => int64(c, path)
+    boolean => {
+      const v = bool(c, path) as boolean
+      (v as? T) ?? err(c, "shape", path, "a boolean outside the field's literal type")
+    }
+    i32 => {
+      const v = int32(c, path) as i32
+      (v as? T) ?? err(c, "shape", path, "a number outside the field's literal type")
+    }
+    i64 => {
+      const v = int64(c, path) as i64
+      (v as? T) ?? err(c, "shape", path, "a number outside the field's literal type")
+    }
     f64 => float(c, path)
     string => {
       const v = str(c, path) as string
@@ -126,8 +135,12 @@ A record is read in two steps.
 
 So no partial record exists and no `readonly` field is written. The slice adds a fast path
 inside `fieldAt`: when keys arrive in walk order, as `toJson` writes them, each value is decoded
-in the first pass and the skip is not paid. A string field of a literal type converts with `as?`,
-so `kind: "order"` refuses any other string.
+in the first pass and the skip is not paid.
+
+Every arm that delivers into `T` converts with `as?`. Inside an arm, `T` only has the pattern as an
+upper bound (T9.11): at `T = "order"`, a `string` fits `T`'s bound but is not an `"order"`. So
+`kind: "order"` refuses any other string, and an `i32` field of a literal type refuses any other
+number.
 
 A nested record with a list, a map, a literal, a nullable field and an `i64`:
 
@@ -389,17 +402,26 @@ Without a bound, a fast path for one type and a general path for the rest is a m
 ```vl
 function count<T>(xs: T[], x: T): i32 {
   return match T {
-    i32 => countI32(xs, x)
-    _ => {
+    i32 => {
       let n = 0
       for v in xs {
         if v == x { n = n + 1 }
       }
       n
     }
+    _ => {
+      let n = 0
+      for v in xs {
+        if eq<T>(v, x) { n = n + 1 }
+      }
+      n
+    }
   }
 }
 ```
+
+In the `i32` arm, `v == x` types through the bound `T ≤ i32`. Under `_`, `T` has no bound, so `==`
+on it is refused and the general path calls the shape function `eq<T>`.
 
 `if T is X` specializes without listing every type: a container whose representation differs per
 instance, a dense list when `T` is `i32` and a map otherwise.
@@ -432,9 +454,8 @@ Without a bound it is the per-call regime, and its callers' type arguments are c
 
 ## 7. What an author gets wrong
 
-**An arm that is wrong at one call.** The arm is checked once, and its relations on `F` are
-discharged at each call. A record with a string field refuses that call, and the error names the
-field:
+**An operator on a walk name.** A field's type has no bound inside the walk, so the walk cannot add
+it. It is refused at the declaration:
 
 ```vl
 function total<T>(x: T): i32 {
@@ -442,13 +463,35 @@ function total<T>(x: T): i32 {
   for field f: F in T { n = n + x.[f] }
   return n
 }
+```
+
+```
+[ERROR]: `F` is a walk name with no bound: match `F` first
+  at a.vl:3:33
+```
+
+Matching `F` decides what each field adds, and a field that is not a number refuses the call that
+reaches it:
+
+```vl
+function num<F>(v: F): i32 {
+  return match F {
+    i32 => v
+    _ => refuse "total adds i32 fields"
+  }
+}
+function total<T>(x: T): i32 {
+  let n = 0
+  for field f: F in T { n = n + num<F>(x.[f]) }
+  return n
+}
 print(total({ a: 1, b: 2 })) // prints 3
 print(total({ a: 1, s: "x" }))
 ```
 
 ```
-[ERROR]: operator '+' is not defined for i32 and string (the body of `total`, used at 3:29; T = {a: i32, s: string}; field `s`)
-  at a.vl:7:7
+[ERROR]: total adds i32 fields (the body of `num`; F = string; reached from total<{a: i32, s: string}> at field `s`)
+  at a.vl:13:7
 ```
 
 **No arm fits.** A type the library does not handle meets its `_ => refuse`, and the refusal names
