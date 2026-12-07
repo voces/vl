@@ -7,8 +7,13 @@ and your brief's step; nothing else up front. The coordinator's side is
 ## Lane life
 
 - A lane is one cloud session that owns one #11060 step or one PR family. It ends when its step's
-  box is ticked or after about eight merged PRs: post a handoff comment on #11060 (what landed,
-  what is open, the next PR), send `DONE` to the coordinator, and stop.
+  box is ticked or after 3 to 4 merged PRs (a mechanical lane, such as a port, 6 to 8): post a
+  handoff comment on #11060 (what landed, what is open, the next PR), send `DONE` to the
+  coordinator, and stop while its context is small. Why: lanes that ran long degraded and stalled
+  mid-item; a fresh lane from a good handoff is cheaper (coordinator ruling, 2026-12-07).
+- Never end a turn while work remains. When blocked on a tool, a permission or the coordinator,
+  call `send_later` to wake in about 10 minutes and proceed on the option cheapest to reverse
+  (coordinator ruling, 2026-12-07).
 - Work traces to the spec and the architecture (CLAUDE.md, "Direction"); one PR may carry the
   rule, the page and the code. Every PR body says `Spec:` and `Architecture:`.
 - Generalize: take a single-defect fix only when it is clause 1 and blocks your step. A defect your
@@ -29,12 +34,16 @@ deno --version || curl -fsSL https://deno.land/install.sh | sh -s -- -y
 git fetch origin master
 ```
 
-Re-run `scripts/refresh-compiler.sh` after every `compiler/*.vl` edit.
+Re-run `scripts/refresh-compiler.sh` after every `compiler/*.vl` edit, and before grading
+inventory rows or running `check-filed-witnesses.vl`: a stale seed grades hundreds of rows MOVED
+falsely (271 observed). In a new worktree, symlink the main checkout's `node_modules`, or
+`gate.sh --fast`'s `tsc` and node rows fail rc=127 (coordinator ruling, 2026-12-07).
 
 ## Ownership
 
 - You own the classes, files or PRs your brief names, and nothing else. If you need to touch a
-  file another lane owns, send the coordinator a message first, then proceed.
+  file another lane owns (the routing table in the #11060 `Lane table` comment), message that lane
+  first, naming the functions you will touch, then proceed (coordinator ruling, 2026-12-07).
 - Hold at most three open PRs. Batch a whole class family per PR, with one mechanism per
   commit.
 - Take inventory ids only from your reserved range (`docs/internals/inventory/reserved/`). Ask the
@@ -79,7 +88,8 @@ On the head you will send, run once:
 scripts/ready-check.sh [--sweep <program>...]
 ```
 
-It refuses a dirty tree and runs `scripts/gate.sh --fast`, read by its exit code. With `--sweep`,
+It refuses a dirty tree and runs `scripts/gate.sh --fast`, read by its exit code. If it is
+OOM-killed, rerun with `GATE_MAX_PAR=4 GATE_MEM_BUDGET_MB=9000`. With `--sweep`,
 it also checks the armed position sweep. It notes whether `changelog.d/<branch>.md` exists
 (optional), and it ends with a block to paste into the READY. ready-check does not cover these:
 
@@ -87,7 +97,9 @@ it also checks the armed position sweep. It notes whether `changelog.d/<branch>.
    its programs to `--sweep`.
 2. For a holdout PR: the holdout lines it deletes, each one's program now running.
 3. A PR that touches `std/*.vl` exports: the `std-api-reviewer` agent's verdict (ready-check names
-   the need).
+   the need). A PR that adds a producer, a mechanism or an arm: the `architecture-reviewer`'s,
+   run BEFORE any full A/B, because a PER-ROW verdict forces a redesign that voids the A/B
+   (coordinator ruling, 2026-12-07).
 4. A refactor note and a `changelog.d/` entry are optional; a refactor note goes in the PR body.
    Never edit `CHANGELOG.md` or `ROADMAP.md`. A design ruling's reason goes in the spec rule or
    architecture page it justifies (CLAUDE.md, top).
@@ -105,6 +117,9 @@ it also checks the armed position sweep. It notes whether `changelog.d/<branch>.
   clean and no check run is failing or pending, with
   `gh api -X PUT repos/voces/vl/pulls/<n>/merge -f merge_method=squash -f sha=<sha>`. It watches
   master and reverts a red master push at once; the lane then re-lands.
+- No push to a PR after READY unless the coordinator asks: a push moves the head and voids the
+  land-check (merge 409). Prefer unstacked PRs; the coordinator retargets a stacked PR to master
+  after its base squash-merges (coordinator ruling, 2026-12-07).
 - Say in the READY when the PR changes a shared plan's output across many programs, a gate
   baseline, a ratchet, or what a workflow gates.
 - A branch cut before land-check existed runs master's copy:

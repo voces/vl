@@ -128,6 +128,7 @@ import {
   RetStmt,
   TypeRef,
   annTsOf,
+  callMarksCarry,
   declExported,
   fnDeclIsNamedPlainAt,
   fnDeclIsOpen,
@@ -135,6 +136,7 @@ import {
   mapGetRecvOf,
   memberObjAt,
   memberPropAt,
+  mkCallN,
   nodeAt,
   nodeChildren,
   tailPushBlockTail,
@@ -159,8 +161,14 @@ import {
   strListHas,
   strListIndexOf,
 } from "./listutil"
-import { identArmNote, identDeclOf, identIsArm, nodeSrcOf } from "./symbols"
-import { nodeTyIxOf, nodeTySetGrow } from "./check_node_tys"
+import {
+  identArmNote,
+  identDeclOf,
+  identIsArm,
+  nodeSrcNote,
+  nodeSrcOf,
+} from "./symbols"
+import { nodeTyCarry, nodeTyIxOf, nodeTySetGrow } from "./check_node_tys"
 import { hdBase, hdRowOf } from "./check_hole_pins"
 import {
   mintFactRows,
@@ -5881,8 +5889,9 @@ export function fnTagRetIsTagged(d: i32): boolean {
 
 // Records call `nc`, an instance's copy of tagged call `tpl` at set `s`, as dispatching between
 // `arms`; a set other than the one `tpl` is noted at is the instance's own, with no split.
-export function fnTagCallCopy(nc: i32, tpl: i32, s: i32, arms: i32[]) {
+export function fnTagCallCopy(nc: i32, tpl: i32, s: i32, arms0: i32[]) {
   if s < 0 { return 0 }
+  const arms = fnTagArmsAtArgs(nc, tpl, arms0)
   const none: i32[] = []
   if s != fnTagCallSetOf(tpl) {
     fnTagCallNote(nc, s, "", false, none)
@@ -5898,6 +5907,43 @@ export function fnTagCallCopy(nc: i32, tpl: i32, s: i32, arms: i32[]) {
   )
   fnTagArms[nc] = arms
   return 0
+}
+
+// An arm passes its dispatching call's arguments: an argument of one of `arms` that is call
+// `tpl`'s own node is re-made at copy `nc`'s; one the arm took for itself stays.
+function fnTagArmsAtArgs(nc: i32, tpl: i32, arms: i32[]): i32[] {
+  const xn = nodeAt(nc)
+  const tn = nodeAt(tpl)
+  if !(xn is Call)
+    || !(tn is Call)
+    || xn.callArgs.length != tn.callArgs.length {
+    return arms
+  }
+  const out: i32[] = []
+  for ta in arms {
+    const an = nodeAt(ta)
+    let na = ta
+    if an is Call && an.callArgs.length == xn.callArgs.length {
+      const args: i32[] = []
+      let moved = false
+      let i = 0
+      while i < an.callArgs.length {
+        const own = an.callArgs[i] == tn.callArgs[i]
+        args.push(if own { xn.callArgs[i] } else { an.callArgs[i] })
+        if own && xn.callArgs[i] != tn.callArgs[i] { moved = true }
+        i = i + 1
+      }
+      if moved {
+        na = mkCallN(an.callFn, args, an.callArgNames, an.pos)
+        nodeSrcNote(na, ta)
+        nodeTyCarry(na, ta)
+        callMarksCarry(na, ta)
+        fnTagArmMemberNote(na, fnTagArmMemberOf(ta))
+      }
+    }
+    out.push(na)
+  }
+  return out
 }
 
 // Forgets every tagging decision, before the checker's last pass makes them again.

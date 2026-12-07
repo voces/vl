@@ -53,6 +53,7 @@ import {
   Paren,
   Program,
   RetStmt,
+  SHAPE_FINISH,
   ShapeForm,
   Spread,
   StrLit,
@@ -91,6 +92,13 @@ import {
 import { curFnDeclIx } from "./check_cursor"
 import { lbiNoteRead } from "./check_decl_scan"
 import { daWriteTarget } from "./check_definite"
+import {
+  recConsFinish,
+  recConsIdent,
+  recConsJump,
+  recConsMemberBegin,
+  recConsMemberEnd,
+} from "./check_rec_cons"
 import {
   callArgsOfCallee,
   keyedCallSpelling,
@@ -447,7 +455,9 @@ function checkIdentNode(n: Ident, ix: i32): i32 {
   // before assigned". The LHS of a plain `=` is a write, not a read (the `BinExpr` `=` arm
   // marks it `daWriteTarget` before evaluating the target), so it is skipped here; a
   // compound `x += …` desugars to `x = x + (…)`, whose RHS read does reach this gate.
-  if ix != daWriteTarget { daCheckRead(n.identName, ix) }
+  if ix != daWriteTarget && !recConsIdent(ix, n.identName) {
+    daCheckRead(n.identName, ix)
+  }
   if lbiBindName.length > 0 && ix != daWriteTarget {
     lbiNoteRead(ix, n.identName)
   }
@@ -557,7 +567,10 @@ function checkNodeReal(ix: i32) {
       // ── member access ───────────────────────────────────────────────────────────
     }
     Member => {
-      return checkMemberNode(n, ix)
+      const rcSaved = recConsMemberBegin(n)
+      const mt = checkMemberNode(n, ix)
+      recConsMemberEnd(n, ix, rcSaved)
+      return mt
     }
     ArrayLit => {
       return joinAdoptLits(ix, checkArrayLitNode(n, ix))
@@ -566,8 +579,10 @@ function checkNodeReal(ix: i32) {
     LoopVar => {
       return TY_ERR
     }
-    // The detach lowers every shape form before the check, so one here is a compiler fault.
+    // The detach lowers every shape form but `finish` before the check, so another here is a
+    // compiler fault.
     ShapeForm => {
+      if n.shKind == SHAPE_FINISH { return recConsFinish(n, ix) }
       tErr(SHAPE_UNLOWERED_MSG, ix)
       return TY_ERR
     }
@@ -614,9 +629,11 @@ function checkNodeReal(ix: i32) {
       // parser's and the emitter's to report.
     }
     BreakStmt => {
+      recConsJump(true, n.brkLabel)
       return checkBreakNode(n, ix)
     }
     ContinueStmt => {
+      recConsJump(false, n.contLabel)
       return TY_VOID
       // ── for v in A to B [step S] ────────────────────────────────────────────────
       // A numeric range loop: the bounds (and step, if present) must be i32; the loop

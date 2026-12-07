@@ -1,0 +1,481 @@
+// A record under construction (statements.md S2.3): a `let` with no initialiser annotated with a
+// closed record type. Its definite assignment is the check's own (`compiler/check_definite.vl`),
+// with one id per field beside the binding's, so the binding is a value once every field is.
+// Each pass records the field stores, field reads, whole assignments and `finish`es it met, and
+// the settled check refuses what the record's lowering needs (`recConsSettle`).
+import { BinExpr, Ident, LetDecl, Member, P, ShapeForm, nodeAt } from "./ast"
+import { checkNodeHook, getWriteTarget } from "./check_core_state"
+import {
+  daAdd,
+  daAddSid,
+  daFrameDepth,
+  daIsUnassignedSid,
+  daMark,
+  daMarkAssignedSid,
+  daOuterUnassigned,
+  daRelease,
+  daRollbackTo,
+} from "./check_definite"
+import { i32ListHas, strListIndexOf } from "./listutil"
+import { tErr } from "./check_relate_core"
+import {
+  T,
+  TY_ERR,
+  TyObj,
+  mkNullableTy,
+  tyAt,
+  tyMayHoldFn,
+} from "./check_types"
+import {
+  rcOpDecl,
+  rcOpKind,
+  rcOps,
+  rcVisitAt,
+  rcVisitDecl,
+  recConsOpNote,
+  recConsOpsReset,
+} from "./check_rec_cons_ops"
+import { identDeclOf, sidOf } from "./symbols"
+import { tyHasTyVar } from "./tyquery"
+
+const FN_FIELD_MSG = "a record under construction holds no field of a function type yet"
+const NOT_BUILT_MSG = "a record under construction is not built yet (D18835)"
+
+// The kinds `recConsKindAt` answers: a field store where some field may be unassigned, a field
+// read there, a whole assignment, `finish`, a read of the binding where every field is assigned,
+// and a field store there.
+export const RC_STORE = 1
+export const RC_READ = 2
+export const RC_WHOLE = 3
+export const RC_FINISH = 4
+export const RC_USE = 7
+export const RC_STORE_BUILT = 9
+const RC_CAPTURE = 5
+// A read of the binding where some field may be unassigned, and the binding read by a field
+// access or `finish`.
+const RC_EARLY = 6
+const RC_OPERAND = 10
+// A field store from a function into a top-level record.
+const RC_FNSTORE = 8
+
+// This pass's records under construction, by `LetDecl`: the record type, and the frame it is
+// declared in.
+let rcTy: {[i32]: i32} = Map()
+let rcFrame: {[i32]: i32} = Map()
+let rcCount = 0
+// Per capture or read of a record not complete there, the refusal it gets once settled where
+// the record is assigned by field or finished.
+let rcCapMsg: {[i32]: string} = Map()
+// A clock each declaration and loop scope ticks, and per record its declaration's tick.
+let rcClock = 0
+let rcDeclSeq: {[i32]: i32} = Map()
+// The records under construction the settled check found, by `LetDecl`.
+let rcRecord: {[i32]: boolean} = Map()
+// The `Ident` a field access or `finish` reads its binding through, left to that form.
+let rcOperand = -1
+
+export function recConsPassReset() {
+  rcTy = Map()
+  rcFrame = Map()
+  rcCount = 0
+  recConsOpsReset()
+  rcCapMsg = Map()
+  rcClock = 0
+  rcDeclSeq = Map()
+  rcRecord = Map()
+  rcLsLabel = []
+  rcLsBlk = []
+  rcLsTick = []
+  rcLsOps = []
+  rcLsDa = []
+  rcLsBack = []
+  rcLsExit = []
+  rcFinIds = []
+  rcOperand = -1
+  return 0
+}
+
+function fieldSid(name: string, field: string): i32 {
+  return sidOf(name + "." + field)
+}
+
+function finSid(name: string): i32 { return sidOf("#finish." + name) }
+
+function rcFields(d: i32): string[] {
+  const r = rcTy[d] ?? -1
+  if r >= 0 && r < T.tys.length {
+    const t = tyAt(r)
+    if t is TyObj { return t.objFieldNames }
+  }
+  return []
+}
+
+// The record under construction an `Ident` at `ix` reads, or -1.
+function rcDeclOf(ix: i32): i32 {
+  if rcCount == 0 || ix < 0 || ix >= P.nodes.length || !(nodeAt(ix) is Ident) {
+    return -1
+  }
+  const d = identDeclOf(ix)
+  return if (rcTy[d] ?? -1) >= 0 { d } else { -1 }
+}
+
+// A `let name: <bound>` with no initialiser, declared at `ix`: a record under construction when
+// `bound` is a closed record type, whose fields start unassigned.
+export function recConsDeclare(ix: i32, name: string, bound: i32) {
+  if bound < 0 || bound >= T.tys.length { return 0 }
+  const t = tyAt(bound)
+  if !(t is TyObj) || tyHasTyVar(bound) { return 0 }
+  rcTy[ix] = bound
+  rcFrame[ix] = daFrameDepth()
+  rcClock = rcClock + 1
+  rcDeclSeq[ix] = rcClock
+  rcCount = rcCount + 1
+  for f in t.objFieldNames { daAdd(name + "." + f) }
+  return 0
+}
+
+function underMsg(name: string, field: string): string {
+  return "`"
+    + name
+    + "` is under construction, and `"
+    + field
+    + "` may be unassigned; finish it with `finish "
+    + name
+    + "`"
+}
+
+function captureMsg(name: string, field: string): string {
+  return "`"
+    + name
+    + "` is under construction, and `"
+    + field
+    + "` may be unassigned; capture it after every field is assigned, or capture `finish "
+    + name
+    + "`'s value"
+}
+
+// The first field of `d` still unassigned here, or, inside a body that captures it, where the
+// enclosing frame is set aside.
+function rcOpenField(d: i32, name: string, outer: boolean): string {
+  const fs = rcFields(d)
+  for f in fs {
+    const s = fieldSid(name, f)
+    const open = if outer { daOuterUnassigned(rcFrame[d] ?? -1, s) } else { daIsUnassignedSid(s) }
+    if open { return f }
+  }
+  return if fs.length > 0 { fs[0] } else { "" }
+}
+
+// Refuses a use at `at` of the record under construction `d`, named `name`, that is not a
+// value there: after its `finish`, or captured by a body before every field is assigned.
+function rcUseRefused(d: i32, name: string, at: i32): boolean {
+  const fin = finSid(name)
+  if daIsUnassignedSid(fin) {
+    tErr("`" + name + "` is used after `finish " + name + "`", at)
+    daMarkAssignedSid(fin)
+    return true
+  }
+  // A capture is refused where the record is assigned by field or finished, which the settled
+  // check knows; one only assigned whole keeps the check at run time a captured `let` has (D2340), as
+  // does a module binding read from a function.
+  const frame = rcFrame[d] ?? -1
+  if frame > 0
+    && frame < daFrameDepth()
+    && daOuterUnassigned(frame, sidOf(name)) {
+    rcCapMsg[at] = captureMsg(name, rcOpenField(d, name, true))
+    recConsOpNote(at, RC_CAPTURE, d)
+    return true
+  }
+  return false
+}
+
+// The read `ix` of `name`: true when it is a record under construction's, which this answers,
+// refused where any field may be unassigned; false leaves it to `daCheckRead`.
+export function recConsIdent(ix: i32, name: string): boolean {
+  const d = rcDeclOf(ix)
+  if d < 0 { return false }
+  if ix == rcOperand {
+    recConsOpNote(ix, RC_OPERAND, d)
+    return true
+  }
+  if rcUseRefused(d, name, ix) { return true }
+  const s = sidOf(name)
+  if daIsUnassignedSid(s) {
+    rcCapMsg[ix] = underMsg(name, rcOpenField(d, name, false))
+    recConsOpNote(ix, RC_EARLY, d)
+    daMarkAssignedSid(s)
+  } else {
+    recConsOpNote(ix, RC_USE, d)
+  }
+  return true
+}
+
+// Before a field access is checked: its object, when it names a record under construction, is
+// read through the access. Returns what `recConsMemberEnd` restores.
+export function recConsMemberBegin(n: Member): i32 {
+  const saved = rcOperand
+  if rcDeclOf(n.memObj) >= 0 { rcOperand = n.memObj }
+  return saved
+}
+
+// After the field access `ix` is checked: a read of a field of a record that is not complete
+// here reads that field, which must be assigned. A store is `recConsAssign`'s.
+export function recConsMemberEnd(n: Member, ix: i32, saved: i32) {
+  rcOperand = saved
+  const d = rcDeclOf(n.memObj)
+  if d < 0 { return 0 }
+  const k = strListIndexOf(rcFields(d), n.memProp)
+  const o = nodeAt(n.memObj)
+  if k < 0 || !(o is Ident) { return 0 }
+  if rcUseRefused(d, o.identName, ix) { return 0 }
+  if !daIsUnassignedSid(sidOf(o.identName)) || ix == getWriteTarget { return 0 }
+  const fs = fieldSid(o.identName, n.memProp)
+  if daIsUnassignedSid(fs) {
+    tErr(
+      "`" + o.identName + "." + n.memProp + "` is used before it is assigned",
+      ix,
+    )
+    daMarkAssignedSid(fs)
+  }
+  return recConsOpNote(ix, RC_READ, d)
+}
+
+// The assignment `ix`, before its target is marked assigned: a store to a field of a record
+// that is not complete assigns that field, and completes the record when it is the last; a
+// whole assignment assigns every field.
+export function recConsAssign(n: BinExpr, ix: i32) {
+  if rcCount == 0 { return 0 }
+  const tgt = nodeAt(n.binLeft)
+  if tgt is Ident {
+    const d = rcDeclOf(n.binLeft)
+    if d < 0 { return 0 }
+    if daIsUnassignedSid(finSid(tgt.identName)) {
+      tErr(
+        "`" + tgt.identName + "` is used after `finish " + tgt.identName + "`",
+        ix,
+      )
+    }
+    for f in rcFields(d) { daMarkAssignedSid(fieldSid(tgt.identName, f)) }
+    return recConsOpNote(ix, RC_WHOLE, d)
+  }
+  if !(tgt is Member) { return 0 }
+  const d = rcDeclOf(tgt.memObj)
+  const o = nodeAt(tgt.memObj)
+  if d < 0 || !(o is Ident) { return 0 }
+  const name = o.identName
+  const fs = rcFields(d)
+  const k = strListIndexOf(fs, tgt.memProp)
+  if k >= 0 && (rcFrame[d] ?? -1) == 0 && daFrameDepth() > 0 {
+    return recConsOpNote(ix, RC_FNSTORE, d)
+  }
+  if k < 0 || daIsUnassignedSid(finSid(name)) { return 0 }
+  if !daIsUnassignedSid(sidOf(name)) {
+    return recConsOpNote(ix, RC_STORE_BUILT, d)
+  }
+  daMarkAssignedSid(fieldSid(name, tgt.memProp))
+  let done = true
+  for f in fs {
+    if daIsUnassignedSid(fieldSid(name, f)) { done = false }
+  }
+  if done { daMarkAssignedSid(sidOf(name)) }
+  return recConsOpNote(ix, RC_STORE, d)
+}
+
+// `finish r`: `R | null` for the record under construction `r` of type `R`, after which `r` is
+// not used again.
+export function recConsFinish(n: ShapeForm, ix: i32): i32 {
+  const o = n.shA
+  const d = rcDeclOf(o)
+  if d < 0 {
+    if o >= 0 { checkNodeHook(o) }
+    tErr(
+      "`finish` takes a record under construction, and `"
+        + n.shName
+        + "` is not one",
+      ix,
+    )
+    return TY_ERR
+  }
+  const r = mkNullableTy(rcTy[d] ?? TY_ERR)
+  if rcUseRefused(d, n.shName, ix) { return r }
+  recConsOpNote(ix, RC_FINISH, d)
+  const fin = finSid(n.shName)
+  if !i32ListHas(rcFinIds, fin) { rcFinIds.push(fin) }
+  daAddSid(fin)
+  return r
+}
+
+// ── the settled check ────────────────────────────────────────────────────────
+
+// Once settled, for each record assigned by field or finished: refuses an early read, a capture
+// and a function-typed field, then, with no other refusal, the record, which the IR builder does
+// not lower yet (D18835). Any other record-typed `let` is the first paragraph's (S2.3).
+export function recConsSettle() {
+  rcRecord = Map()
+  if rcOps.length == 0 { return 0 }
+  const decls: i32[] = []
+  for ix in rcOps {
+    const d = rcOpDecl[ix] ?? -1
+    const kind = rcOpKind[ix] ?? 0
+    if d >= 0
+      && (kind == RC_STORE || kind == RC_READ || kind == RC_FINISH)
+      && !i32ListHas(decls, d) {
+      decls.push(d)
+    }
+  }
+  for ix in rcOps {
+    const d = rcOpDecl[ix] ?? -1
+    const kind = rcOpKind[ix] ?? 0
+    const built = i32ListHas(decls, d)
+    if built && (kind == RC_CAPTURE || kind == RC_EARLY) {
+      tErr(rcCapMsg[ix] ?? "", ix)
+    }
+    if built && kind == RC_FNSTORE {
+      const n = nodeAt(d)
+      if n is LetDecl {
+        tErr(
+          "a function assigns a field of `"
+            + n.letName
+            + "`, a top-level record under construction, which is refused for now",
+          ix,
+        )
+      }
+    }
+    if !built && kind == RC_EARLY {
+      const n = nodeAt(ix)
+      if n is Ident {
+        tErr("`" + n.identName + "` is used before it is assigned", ix)
+      }
+    }
+  }
+  for d in decls {
+    rcRecord[d] = true
+    if tyMayHoldFn(rcTy[d] ?? -1) { tErr(FN_FIELD_MSG, d) }
+  }
+  // A program refused already is not refused again for the lowering it does not reach.
+  if T.diags.length == 0 && P.diags.length == 0 {
+    for d in decls { tErr(NOT_BUILT_MSG, d) }
+  }
+  return 0
+}
+
+// A loop's scope, innermost last: its label, its tick, the visits met where the parts its
+// back edge re-runs open, its definite-assignment mark, and the finished ids live at each
+// `continue` and each `break` that targets it.
+let rcLsLabel: string[] = []
+let rcLsBlk: boolean[] = []
+let rcLsTick: i32[] = []
+let rcLsOps: i32[] = []
+let rcLsDa: i32[] = []
+let rcLsBack: i32[][] = []
+let rcLsExit: i32[][] = []
+// The finished ids this pass, one per record a `finish` reads.
+let rcFinIds: i32[] = []
+
+// Opens loop `label`'s scope before the first part its back edge re-runs: a `while`'s
+// condition, a `for`'s body. A labelled block (`blk`) takes only `break`s that name it.
+export function recConsLoopOpen(label: string, blk: boolean): i32 {
+  rcClock = rcClock + 1
+  rcLsLabel.push(label)
+  rcLsBlk.push(blk)
+  rcLsTick.push(rcClock)
+  rcLsOps.push(rcVisitAt.length)
+  rcLsDa.push(-1)
+  rcLsBack.push([])
+  rcLsExit.push([])
+  return rcLsLabel.length - 1
+}
+
+// Where loop scope `ls`'s body opens: the definite-assignment point its exit rolls back to.
+export function recConsLoopBody(ls: i32) {
+  if ls >= 0 && ls < rcLsDa.length { rcLsDa[ls] = daMark() }
+  return 0
+}
+
+function rcFinLive(): i32[] {
+  const out: i32[] = []
+  for s in rcFinIds {
+    if daIsUnassignedSid(s) { out.push(s) }
+  }
+  return out
+}
+
+// A `break` (`brk`) or `continue` labelled `label`: the finished ids live here join the exit or
+// the back edge of the loop it targets.
+export function recConsJump(brk: boolean, label: string) {
+  if rcFinIds.length == 0 { return 0 }
+  let i = rcLsLabel.length - 1
+  while i >= 0
+    && (if label == "" { rcLsBlk[i] } else { rcLsLabel[i] != label }) {
+    i = i - 1
+  }
+  if i < 0 { return 0 }
+  for s in rcFinLive() {
+    if brk { rcLsExit[i].push(s) } else { rcLsBack[i].push(s) }
+  }
+  return 0
+}
+
+// Closes loop scope `ls`, whose body falls through its end where `reaches`. A record finished on
+// the back edge (the end, a `continue`) is used after `finish` by the next pass's first use.
+// Definite assignment rolls back to the body's start, and the exit keeps every finished id the
+// end, `continue`s and `break`s carry.
+export function recConsLoopClose(ls: i32, reaches: boolean) {
+  const back: i32[] = []
+  if reaches {
+    for s in rcFinLive() { back.push(s) }
+  }
+  for s in rcLsBack[ls] { back.push(s) }
+  const start = rcLsOps[ls]
+  for s in back {
+    let j = start
+    while j < rcVisitAt.length && finSidOfDecl(rcVisitDecl[j]) != s {
+      j = j + 1
+    }
+    if j < rcVisitAt.length && (rcDeclSeq[rcVisitDecl[j]] ?? 0) < rcLsTick[ls] {
+      rcLoopUseRefuse(rcVisitAt[j], rcVisitDecl[j])
+    }
+  }
+  const exit = rcLsExit[ls]
+  daRollbackTo(rcLsDa[ls])
+  daRelease(rcLsDa[ls])
+  for s in back { daAddSid(s) }
+  for s in exit { daAddSid(s) }
+  rcLsLabel.pop()
+  rcLsBlk.pop()
+  rcLsTick.pop()
+  rcLsOps.pop()
+  rcLsDa.pop()
+  rcLsBack.pop()
+  rcLsExit.pop()
+  return 0
+}
+
+function finSidOfDecl(d: i32): i32 {
+  if d < 0 || d >= P.nodes.length { return -1 }
+  const n = nodeAt(d)
+  return if n is LetDecl { finSid(n.letName) } else { -1 }
+}
+
+function rcLoopUseRefuse(u: i32, d: i32) {
+  const n = nodeAt(d)
+  const name = if n is LetDecl { n.letName } else { "" }
+  return tErr("`" + name + "` is used after `finish " + name + "`", u)
+}
+
+// The settled check's fact at node `ix` for the IR builder, which decides none of it: the kind
+// of a record under construction's operation there (`RC_STORE` … `RC_STORE_BUILT`), else 0.
+export function recConsKindAt(ix: i32): i32 {
+  const kind = rcOpKind[ix] ?? 0
+  if !recConsIsRecord(rcOpDecl[ix] ?? -1) { return 0 }
+  const pub = kind == RC_STORE
+    || kind == RC_READ
+    || kind == RC_WHOLE
+    || kind == RC_FINISH
+    || kind == RC_USE
+    || kind == RC_STORE_BUILT
+  return if pub { kind } else { 0 }
+}
+
+// Whether the settled check found `LetDecl` `d` a record under construction.
+export function recConsIsRecord(d: i32): boolean { return rcRecord[d] ?? false }
