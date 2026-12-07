@@ -67,16 +67,18 @@ export type IrDu = {
 }
 
 // The (variable, node) pairs one walk found, writes and reads apart, before bucketing.
+// `dpUses` false records the writes alone (`irWritten`).
 type DuPairs = {
   dpDefV: i32[],
   dpDefN: i32[],
   dpDefK: DuDefKind[],
   dpUseV: i32[],
   dpUseN: i32[],
+  dpUses: boolean,
 }
 
 function noteUse(p: DuPairs, o: Opnd, at: i32) {
-  if o is OVar {
+  if p.dpUses && o is OVar {
     p.dpUseV.push(o.ov)
     p.dpUseN.push(at)
   }
@@ -96,7 +98,7 @@ function noteDef(p: DuPairs, v: i32, at: i32, k: DuDefKind) {
 
 // A right-hand side's reads, and the variables it writes besides its destination (`irRhsWrites`).
 function noteRhs(p: DuPairs, r: Rhs, at: i32) {
-  noteUses(p, irRhsOpnds(r), at)
+  if p.dpUses { noteUses(p, irRhsOpnds(r), at) }
   for v in irRhsWrites(r) { noteDef(p, v, at, "writeBack") }
 }
 
@@ -185,7 +187,7 @@ function noteStmt(p: DuPairs, n: IrNode, at: i32, outOf: {[i32]: i32}) {
       noteUse(p, n.sfSrc, at)
     }
     SSwitch => {
-      if n.swOn >= 0 {
+      if p.dpUses && n.swOn >= 0 {
         p.dpUseV.push(n.swOn)
         p.dpUseN.push(at)
       }
@@ -232,40 +234,10 @@ function bucket(nv: i32, vs: i32[]): { lo: i32[], order: i32[] } {
 
 // The def-use of `f` as it stands.
 export function irDuOf(f: IrFn): IrDu {
-  const p: DuPairs = {
-    dpDefV: [],
-    dpDefN: [],
-    dpDefK: [],
-    dpUseV: [],
-    dpUseN: [],
-  }
-  for v in f.irParams { noteDef(p, v, -1, "param") }
+  const p = duPairs(f, true)
   const parent: i32[] = []
   for _n in f.irNodes { parent.push(-2) }
-  const outOf: {[i32]: i32} = Map()
-  // A walk stack of bodies, the next position in each, and the statement holding each.
-  const bodies: i32[][] = [f.irBody]
-  const pos: i32[] = [0]
-  const owner: i32[] = [-1]
-  while bodies.length > 0 {
-    const top = bodies.length - 1
-    const b = bodies[top]
-    const k = pos[top]
-    if k >= b.length {
-      bodies.pop()
-      pos.pop()
-      owner.pop()
-      continue
-    }
-    pos[top] = k + 1
-    const id = b[k]
-    if id >= 0 && id < f.irNodes.length {
-      parent[id] = owner[top]
-      noteStmt(p, f.irNodes[id], id, outOf)
-      irPushBodies(f, id, bodies, pos)
-      while owner.length < bodies.length { owner.push(id) }
-    }
-  }
+  duWalkInto(f, p, parent)
   const nv = f.irVars.length
   const d = bucket(nv, p.dpDefV)
   const u = bucket(nv, p.dpUseV)
@@ -285,6 +257,63 @@ export function irDuOf(f: IrFn): IrDu {
     duUse: use,
     duParent: parent,
   }
+}
+
+// Whether each variable of `f` is written: a parameter, or by some statement the body reaches, as
+// `irDuOf` counts writes, without its reads.
+export function irWritten(f: IrFn): boolean[] {
+  const p = duPairs(f, false)
+  const none: i32[] = []
+  duWalkInto(f, p, none)
+  const w: boolean[] = []
+  for _v in f.irVars { w.push(false) }
+  for v in p.dpDefV {
+    if v < w.length { w[v] = true }
+  }
+  return w
+}
+
+function duPairs(f: IrFn, uses: boolean): DuPairs {
+  const p: DuPairs = {
+    dpDefV: [],
+    dpDefN: [],
+    dpDefK: [],
+    dpUseV: [],
+    dpUseN: [],
+    dpUses: uses,
+  }
+  for v in f.irParams { noteDef(p, v, -1, "param") }
+  return p
+}
+
+// Notes every statement the body of `f` reaches into `p`, and its holder into `parent` where
+// `parent` is as long as the arena.
+function duWalkInto(f: IrFn, p: DuPairs, parent: i32[]) {
+  const outOf: {[i32]: i32} = Map()
+  // A walk stack of bodies, the next position in each, and the statement holding each.
+  const bodies: i32[][] = [f.irBody]
+  const pos: i32[] = [0]
+  const owner: i32[] = [-1]
+  while bodies.length > 0 {
+    const top = bodies.length - 1
+    const b = bodies[top]
+    const k = pos[top]
+    if k >= b.length {
+      bodies.pop()
+      pos.pop()
+      owner.pop()
+      continue
+    }
+    pos[top] = k + 1
+    const id = b[k]
+    if id >= 0 && id < f.irNodes.length {
+      if id < parent.length { parent[id] = owner[top] }
+      noteStmt(p, f.irNodes[id], id, outOf)
+      irPushBodies(f, id, bodies, pos)
+      while owner.length < bodies.length { owner.push(id) }
+    }
+  }
+  return 0
 }
 
 // The nodes that write variable `v`, `-1` for a parameter's entry; empty for an id out of range.
