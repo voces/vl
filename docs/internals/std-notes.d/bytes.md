@@ -52,7 +52,7 @@
   disagree about the shape — `out[at] = …` into an existing array vs `bytes.push(…)` onto a
   growing one — so a store family would be guessing which one std blesses. A float needs no
   export at all: `f32fromBits(b.i32le(off))` composes the existing bitcast intrinsic with the
-  integer read, and `tests/vl_std_bytes_test.ts` pins that composition so it cannot rot.
+  integer read, and `tests/vl/std_bytes.test.vl` pins that composition so it cannot rot.
 - **What the suite grades against.** `DataView`, the platform's own byte reader, not a second
   shift ladder written in TypeScript to agree with the VL one.
 - **`zeroBytes`, the one constructor (D3620, owner ruling 2026-10-04).** sunpa SP-030 and

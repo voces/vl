@@ -1,5 +1,5 @@
 // THE PLAYGROUND'S RUNTIME — `playground/src/runtime.ts`, the browser half of the playground's
-// Run path, over the shared JS imports (`compiler/vlHostImports.ts`). The two externs a browser
+// Run path, over the JS loader (`js/loader/loader.js`). The two externs a browser
 // must answer for itself are pinned here: `std:random`'s entropy and `std:time`'s two clocks. The
 // same programs run on wasmtime and on `vl run --engine=node` in `tests/node/std_random.ts`
 // and `tests/vl/std_time.test.vl`; this file is the third host, the one a reader of the

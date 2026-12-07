@@ -169,7 +169,7 @@ count over each module **[ran]**:
 | LSP server: `lsp/src/*.ts` minus `extension.ts` | 10,694 | Node, inside the VS Code extension host | **no.** Its feature logic can be VL compiled to wasm, run in Node behind a thin JS interface (Q7) |
 | LSP client: `lsp/src/extension.ts` | 953 | VS Code extension host | **yes**, the extension API is JS |
 | playground: `playground/**` (ts, html) | 3,973 | browser, plus `build.ts`, `serve.ts` and `verify.ts` at build time | the DOM glue and the wasm loader, **yes**; the checker and LSP logic it calls, **no** (it can be the VL LSP core compiled to wasm) |
-| `compiler/optHost.ts`, `compiler/vlHostImports.ts` | 346 | bundled into the LSP and playground | the browser half of the host floor, **yes**, as a loader |
+| `compiler/optHost.ts`, `js/loader/loader.js` | 346 | bundled into the LSP and playground | the browser half of the host floor, **yes**, as a loader |
 | `std/embedded.ts` | 29 | generated; embeds `std/` for the LSP and playground | **no.** It is data; it dies with the TS server |
 | `scripts/vl-host/src/engine_shim.mjs` | 528 | inside `vl`, for `--engine=node\|bun\|deno` | **yes**, by the owner's 2026-11-29 ruling that JS-engine executors are product |
 | JS embedding loaders (#11295) | 0 in the tree | users' own code; the issue counts eight hand-written copies | **yes**: `WebAssembly.instantiate`, print sinks and memory views. `vl build --js` would generate one, so it is emitted output rather than maintained source |

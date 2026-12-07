@@ -1,38 +1,21 @@
-// Run a wasm module the seed emitted, capturing its `print`/`log` output — the
-// execution half of the playground's Run path, which the page calls only inside its
-// run worker (`sandbox.ts`). This is the pure `WebAssembly.instantiate` over VL's
-// host-import ABI, so the playground depends on NOTHING from the TS compiler (it
-// compiles on the self-hosted seed; see `wasmCheckerBrowser.ts`). No binaryen, no
-// front end — just the import object the emitted module expects.
-//
-// The import object is the SHARED `vlHostImports` the Deno test host also provides.
-// The program runs as the module's START function, so a trap throws out of
-// `instantiate`, after every line it printed has reached the sink.
+// Run a wasm module the seed emitted, capturing its `print` output: the execution half of the
+// playground's Run path, which the page calls only inside its run worker (`sandbox.ts`). It is the
+// JS loader (`js/loader/loader.js`) every JS embedding shares, so the playground depends on nothing
+// from a TS compiler. The loader provides no std host floor, so a program using it is refused by
+// name, which is the design's enforcement. A trap rejects after every line it printed has reached
+// the sink, carrying the loader's `codeOffsetDelta`.
 
-import { type LineSink, vlHostImports } from "../../compiler/vlHostImports.ts";
+import { load } from "../../js/loader/loader.js";
 
-export type { LineSink };
+/** Where printed lines go: an array, or anything else with an array's `push`. */
+export type LineSink = { push(line: string): unknown };
 
-/** Instantiate `wasm`, sending each printed line to `sink` as it prints; a trap rejects. */
+/** Load `wasm` and run its program, sending each printed line to `sink` as it prints. */
 export const instantiateWithSink = async (wasm: Uint8Array, sink: LineSink): Promise<void> => {
-  // Compile first so the module's OWN declared imports drive the host object: a
-  // program with no `print` imports nothing under `imports`, so it instantiates
-  // against an EMPTY sink object rather than seven stubs it never calls — the
-  // zero-glue browser host (veldt surprise #4). A program using linear memory
-  // DEFINES and exports its own, and none imports a host memory or the legacy log
-  // decoders; the playground provides no fs floor, so a program using it
-  // LinkErrors, which is the design's enforcement.
-  // `as BufferSource` bridges the `ArrayBufferLike`/`ArrayBuffer` variance gap of a
-  // `Uint8Array` — invisible to this API, which accepts the bytes.
-  const module = await WebAssembly.compile(wasm as BufferSource);
-  const declared = WebAssembly.Module.imports(module)
-    .filter((i) => i.module === "imports")
-    .map((i) => i.name);
-  const { extern, imports } = vlHostImports(sink, declared);
-  await WebAssembly.instantiate(module, { extern, imports });
+  await load(wasm, { print: (line) => sink.push(line) });
 };
 
-/** Instantiate `wasm` and return the captured `print`/`log` lines; a trap rejects. */
+/** Load and run `wasm`, and return the captured `print` lines; a trap rejects. */
 export const runWasmBytes = async (wasm: Uint8Array): Promise<string[]> => {
   const logs: string[] = [];
   await instantiateWithSink(wasm, logs);

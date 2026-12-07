@@ -19,7 +19,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { vlHostImports } from "../../compiler/vlHostImports.ts";
+import { load } from "../../js/loader/loader.js";
 
 const DIR = new URL(".", import.meta.url);
 
@@ -216,10 +216,7 @@ type VlExports = Record<KernelName, (...a: number[]) => number>;
 const loadVlModule = async (path: string): Promise<VlExports> => {
   const memory = new WebAssembly.Memory({ initial: 0x1000, maximum: 65536 });
   const bytes = await readFile(path);
-  const { instance } = await WebAssembly.instantiate(bytes, {
-    env: { memory },
-    imports: vlHostImports([]).imports,
-  });
+  const { instance } = await load(bytes, { memory, print: () => {} });
   return instance.exports as unknown as VlExports;
 };
 
