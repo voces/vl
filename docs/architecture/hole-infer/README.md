@@ -134,12 +134,12 @@ still answer part of a hole's type.
   and whose every other value is a numeric literal is one derivation of that hole (`HD_LITJ`,
   `compiler/check_num_adopt.vl:numLitJoinHole`), answered at each pin by T3.6: the pin where every
   literal holds its value there, else the pin joined with the literals' own type. Each literal
-  takes its width at that join (`HD_LITW`, `dst`), and the outermost such join in a return tail
-  stands for the arm values seeded below it in the inferred return. A declared type parameter
-  beside a literal is their written union instead. Not yet one: a join over two hole arms
-  beside a literal arm, one whose other arm is not numeric (`if c { "s" } else { <join> }` folds
-  the closed arm into the join), and the `??`, list and multi-`return` joins T3.6 also names;
-  removed by L2 S5's one join rule.
+  takes its width at that join (`HD_LITW`, `dst`); the join reads its hole arm's value as a place
+  read does, so a closed arm beside it is kept apart; in a return tail it stands for the arm
+  values seeded below it as one seed. A declared type parameter beside a literal is their written
+  union instead. Not yet one: such a join beside a second hole arm of another type, beside a
+  recursive call's result, and the `??`, list and multi-`return` joins T3.6 also names; removed by
+  L2 S5's one join rule.
 - An operator's result over a literal operand is decided at the pin by its own derivation
   (`HD_BINOP`, `HD_COAL`) beside the literal's, from the literal's default type; the two agree on
   every width a corpus program reaches; removed by L2 C2b, which reads the result off the literal's
