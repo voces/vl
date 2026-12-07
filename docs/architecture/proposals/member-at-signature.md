@@ -36,24 +36,34 @@ but not a hole function, a `const` naming a generic, a field read of one, or the
   `call_indirect` at the call's signature, so a member at another signature needs a conversion
   unit `u@s`: an `IrFn` of `s`'s parameters calling `u`, one per member unit and signature,
   sharing a capturing member's environment, with a table entry of its own that the Closure
-  creation's stored index reads. `compiler/ir_fnrep.vl:irFnrepConvNote` demands one
-  (`compiler/fnrep_state.vl:fnrepConvSet`) per member unit and call signature `s` its unit does
-  not have, that the member's own type is assignable to (T8.3), in a class every call through
-  which the walk recorded (`unseenCallClasses`: no builtin's or extern's call, no place in a
-  declined unit, no declined caller of its result); the entries take table slots after every
-  function's (`compiler/fnrep_conv.vl`), the IR builds each unit
-  (`compiler/ir_build.vl:irClaimConvThunk`), and a creation, with or without an environment, stores
-  its entry's id (`compiler/ir_lower.vl:makeClo` through `closureIdsAt`). A class may join places
-  of unrelated record types through a shared container row, so the demand reads each call's key
-  and type from the call's callee node, never from the class's places, requires one key and one
-  type over the class's calls, and gives an entry only to a creation whose own type is assignable
-  to that type. A function's own
-  entry is unchanged, so every other reader of it (a builtin's callback, a direct call of a
-  captured function) still meets the member's own signature.
+  creation stores beside its own. `compiler/ir_fnrep.vl:irFnrepConvNote` is the one producer:
+  for a class every call through which the walk recorded (`unseenCallClasses`: no builtin's or
+  extern's call, no place in a declined unit, no declined caller of its result), with no call in a
+  keyed instance and no call node another class's call shares, it takes the class's call keys
+  `s₀ … sₖ₋₁` (one type per key, read from each call's callee node, never from the class's places,
+  since a shared container row may join unrelated record types) and gives each recorded creation
+  one entry per key (`compiler/fnrep_state.vl:fnrepBundleSet`): its unit's own where `sᵢ` is its
+  key, else a conversion entry (`fnrepConvSet`) where its own type is assignable to `sᵢ`'s (T8.3),
+  else its own. The decision reads a class's outcome through its live root, since the walk joins
+  after it. The entries take table slots after every function's (`compiler/fnrep_conv.vl`), and
+  the IR builds each unit (`compiler/ir_build.vl:irClaimConvThunk`). A creation given entries,
+  with or without an environment (`compiler/ir_lower.vl:makeClo` through `closureIdsAt`), stores
+  `$closure_k`: `env`, its unit's own `id`, `decl`, then the `k` entries, the final WasmGC
+  subtype of `$closure` (declared open only then), one heap type per `k` minted by the decision.
+  Every place keeps `(ref $closure)` storage, so a move is the identity and a union box, a cell, a
+  container row and `==` (`env`, `decl`) are unchanged. A call through the class reads its key's
+  field (`fnrepCallField`, keyed by the call's unit and source node and read at lowering, since a
+  unit's IR is built before the decision): `compiler/ir_lower.vl:callRefBundleTail` tests the
+  closure for `$closure_k` and reads entry `i`, else its `id`. A value no recorded creation made
+  (a cell's, legacy's `emitClosureValueCore`, a named function's id) is the plain `$closure`, so
+  the call meets its own entry, as before this step. `id` is never a conversion entry, so a
+  reader outside the class (a builtin's callback, a union unbox, a direct call of a captured
+  function) meets the member's own signature. A class called at several signatures is the
+  Bundle of [`fnrep`](../fnrep/README.md) "Decide"; `k = 1` is the single-signature case.
 - **Legacy co-readers:** `compiler/wasmEmit.vl:tagDispatchArms` (the check-time tag set) and
-  `compiler/emit_bundle.vl:bundleFieldOfCall` (the legacy bundle record) serve held classes; the
-  decision does not decide Bundle, so a decided Closure class called at several signatures stays
-  held until FNREP R2's bundle step.
+  `compiler/emit_bundle.vl:bundleFieldOfCall` (the legacy bundle record, which splits its value
+  per signature before a call, so each component's class is called at one key) serve held
+  classes. They write no `$closure_k` and read only `id`, so the two producers do not meet.
 - **Checked by:** a Direct or Tag arm is checked today by verifier rule 2, which checks each arm
   call against its callee's signature and the `let`'s rep. Verifier rule 11
   (`compiler/ir_verify.vl:irVerifyFlips`) gains a check that does not read the producer: a
@@ -69,21 +79,8 @@ but not a hole function, a `const` naming a generic, a field read of one, or the
 3. The conversion unit for a decided Closure class, demanded by
    `compiler/ir_fnrep.vl:irFnrepConvNote` after the decision for each member unit and call
    signature its unit does not have, and read by the Closure creation's stored index.
-   **A Closure class called at several signatures is a Bundle** (FNREP R2's bundle step,
-   [`fnrep`](../fnrep/README.md) "Decide"): one value holding one entry per signature, never one
-   entry at a widened join. The demand is step 3's, over each call key of the class (one type per
-   key, the keys in their interned order `s₀ … sₖ₋₁`), and a creation stores every entry: its
-   unit's own where its sealed signature is `sᵢ`, else its conversion entry at `sᵢ`. The layout
-   is [`fnrep-design`](../../internals/fnrep-design-2026-11-30.md) §1.3's `$closure_k`: today's
-   `$closure` with `id₁ … idₖ₋₁` appended, declared its WasmGC subtype, one heap type per `k`
-   (minted after the decision, as the late table is). Every place keeps its `(ref $closure)`
-   storage, so a move stays the identity and a union arm, a cell or a container row is unchanged;
-   a call at `s₀` reads `id` as today, and a call at `sᵢ` (i ≥ 1) casts to `$closure_k` and reads
-   `idᵢ`, its index recorded per call by the decision and read where the builder writes the call
-   (`compiler/ir_build.vl:closureCallAt`). The class qualifies only where every value in it is a
-   creation the decision gave entries: a creation written by another path (a function-value
-   cell, legacy's `emitClosureValueCore`) or a call the walk did not record leaves it at step 3's
-   single-signature rule. `==` reads `env` and `decl`, which the subtype keeps at their offsets.
+   A class called at several signatures stores an entry per key (the Bundle, FNREP R2's bundle
+   step), in the same producer.
 4. Then, as its own change, the retirement: the check records, at each site its adapter rewrites,
    the value node the adapter delivers, one column generalising the eta sites' value
    (`compiler/check_elab_cap.vl:fnTagEtaValueAt`). The walk reads that column to record the site
@@ -121,9 +118,11 @@ bound, `tests/cases/generics/generic-maker-lambda-delivered-at-wider-numeric-res
 
 Step 3 is built for closure creations in a class stored as closures whose calls the walk all
 recorded; the gaps, each removed by the step named:
-- A Closure class called at several signatures that the Bundle demand excludes (a cell creation,
-  a legacy-written creation, an unrecorded call) keeps its function's own entry and traps at the
-  other signatures; it closes with those paths (the cell gap below, FNREP R4).
+- A class with a place in a union box arm, a list element, a map value or a captured cell is not
+  decided, so it takes no entries and a call at a signature not its member's traps (step 2 for
+  the union arm; FNREP R2c and R2d for the containers and cells).
+- A member with no entry at a key (its own type not assignable to the key's) stores its own
+  entry there, and a call at that key meets its own signature.
 - A class with a call inside a keyed instance demands nothing: that call's key is read from the
   template's node (FNREP R4, which keys the call by the instance).
 - A creation through a function-value cell (`compiler/ir_lower.vl:makeCloCell`, and
