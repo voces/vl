@@ -65,8 +65,8 @@ steps once:
    - repository `vl`;
    - workflow filename `publish-runtime.yml`.
 
-   Under allowed actions, tick `npm publish`, so a tag publishes directly. A configuration
-   created now allows only `npm stage publish` by default.
+   Leave `npm publish` unticked under allowed actions, so the workflow's `npm stage publish`
+   uploads a staged version that goes live only after a maintainer approves it with 2FA.
 
    The configuration expires unless a publish through it succeeds within 2 days, so push the
    next `runtime-v*` tag soon after.
