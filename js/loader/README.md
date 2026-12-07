@@ -31,7 +31,8 @@ vl.memory?.u8(); // the current byte view of the module's memory, re-made after 
 - The program's top level runs after the instance exists, so an extern it calls can read
   `memory`. `codeOffsetDelta` is how far that moved every code offset in a trap's stack.
 - The std host floor (`std:fs`, `std:process`, `std:env`, `std:args`) is not provided: a module
-  that imports it is refused by name. Run such a program with `vl run`.
+  that imports it is refused by name. Run such a program with `vl run`, or pass the rows you
+  implement as `imports: (vl) => ({ ... })`. `vl.u8In(bytes)` and `vl.u8Out(list)` cross a `u8[]`.
 
 A module with no `vl-abi` section (built before it existed, or stripped) still loads. Its
 exports are then the raw wasm exports, as `vl build --dts` declares them in `VlExports`.

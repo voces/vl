@@ -81,7 +81,7 @@ compiler imports nothing. What a JS `vl` would need is the rest of the Rust host
 | `vl test`'s mechanism: instantiate, catch a trap, run tests in parallel | Rust threads plus wasmtime | `WebAssembly.Instance`, try/catch, `worker_threads` (Bun and Deno have Workers) | port work |
 | `vl check`'s parallel pool (`CMD_CHECK_POOL`) | OS threads, each with a seed instance | workers, each with a seed instance | port work |
 | `-O`/`-O3` | spawns binaryen's `wasm-opt` | `binaryen` from npm (already a dependency, used by the playground) | none |
-| program execution (`vl run`) | wasmtime | `engine_shim.mjs` plus the companion module | none: `vl run --engine` |
+| program execution (`vl run`) | wasmtime | `engine_shim.mjs` over the JS loader | none: `vl run --engine` |
 | `--shared-memory` programs | wasmtime threads | workers with a shared memory | port work, not built |
 | a trap's source lines | `vl-src` plus wasmtime frames | the seed's report (`trapHost.ts`) plus V8 frames | Bun/JSC reports no wasm frames |
 

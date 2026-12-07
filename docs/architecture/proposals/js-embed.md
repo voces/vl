@@ -2,8 +2,8 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `js-embed`
 
-**Status:** partial. Step 1 is built: the section, the helpers, the loader and `VlApi`. Steps 2
-and 3 are not.
+**Status:** partial. Steps 1 and 2 are built: the section, the helpers, the loader, `VlApi`, and
+the node shim on the loader. Step 3 is not.
 
 **Invariant.** Every crossing kind a JavaScript host needs is written into the module's `vl-abi`
 section, from the checked type and the rep that the import or export signature is written from.
@@ -189,8 +189,10 @@ vl.instance;               // the raw instance
 ```
 
 - **Imports.** Before instantiating, the loader checks every import against what it can supply.
-  It refuses an extern nobody supplied, and any `FS_FLOOR` row (it provides no floor), naming
-  the import.
+  It refuses an extern nobody supplied, and any `FS_FLOOR` row the host did not pass, naming the
+  import. A host that implements the floor (the node shim) passes its rows as `imports`. The
+  loader's handle gives such a host `u8In` and `u8Out`, which cross a `u8[]` through the
+  module's helpers.
 - **Default externs.** The clock and entropy externs are the native host's `EXTERN_FNS`
   registry. A test asserts that the loader's default names equal that list.
 - **Print.** Print reaches the sink, so a trap's reason is printed before `load` or the call
@@ -218,8 +220,10 @@ vl.instance;               // the raw instance
 - `__vl_str_of_u8__` trusts its caller to pass UTF-8. The loader passes only `TextEncoder`
   output, but a host that calls the export directly can build a string that is not UTF-8.
 - The helpers copy one byte per call.
-- Steps 2 and 3 are not built. Until they are, the shim keeps the companion module and the tests
-  keep their own print stubs.
+- Step 3 is not built. Until it is, the tests keep their own print stubs.
+- Five CI workflows key their cached `vl` binary by a `hashFiles` list that does not name
+  `js/loader/loader.js`, which the binary embeds. `scripts/fetch-host.sh`'s source hash does name
+  it.
 
 ## How it is checked
 
