@@ -184,9 +184,27 @@ print(parseI32("42") ?? -1) // prints 42
 print(parseI32("4x") ?? -1) // prints -1
 ```
 
+**[planned]** Where the caller chooses the success type through a type argument, as
+`fromJson<T>` does, the success is wrapped: `{ value: T } | E`. A std error type is a plain
+record, not a `new` type ([functions.md §T10.2](functions.md#t10-2)).
+
+```vl
+// diverges: D18835
+import { JsonError, fromJson } from "std:json"
+
+const r = fromJson<{ n: i32 }>("{\"n\": 3}")
+if r is JsonError { print(r.msg) } else { print(r.value.n) } // prints 3
+```
+
 > Why: A missing file or a malformed number is a normal program state the caller must handle, so
 > it is a value whose type makes the caller look at it; a trap is kept for bugs, which no caller
 > can handle ([diagnostics.md §D6.1](diagnostics.md#d6-1)).
+>
+> The wrapper is for a success type the caller chooses: `{ value: T }` and the error share no
+> field, so `is` separates them at every `T` and no instance is refused. A bare `T | E` would make
+> a `T` that fits `E` by width answer as the error. A brand would not fix that, since it is
+> erased at run time and a `T` of its base reads as the brand (D18926). Keeping every std error
+> a plain record lets one `is` test serve every module.
 
 <a id="std2-5"></a>**STD2.5** A module whose fallible export carries an error type from another std module
 also exports that type, so one import is enough to narrow the result. `std:env`,

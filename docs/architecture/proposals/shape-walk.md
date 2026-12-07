@@ -301,8 +301,10 @@ construct it cannot build, and each goes with the slice named:
   - the discharge's record and its readers in `elabRun` and the IR builder;
   - `std:json`'s `fromJson<T>` and `toJson<T>`.
 
-  The decoder keeps its per-field state in a record under construction, and the `std:json` change
-  that makes `JsonError` a `new` type goes through the `std-api-reviewer`.
+  The decoder keeps its per-field state in a record under construction. `fromJson` returns
+  `{ value: T } | JsonError` with `JsonError` a plain record (STD2.4), and `std:json`'s header
+  justifies the wrapper: it is the only std export whose success type the caller chooses. That
+  change goes through the `std-api-reviewer`.
 - **Second slice.** `if T is` chains, `Set<infer E>` and `f.index`. Union bounds (T9.13) are their
   own PR: they are a separate kind of bound, and not the codec's boundary.
   - The acceptance program reads a record whose fields are `i32`, `f64`, `string`, a string
@@ -317,7 +319,7 @@ construct it cannot build, and each goes with the slice named:
     has no fallback that rescans. The one second scan is on the missing-key error, once, to name
     the key. The measurement runs the input in walk order and in reverse order, and the two must
     agree within noise.
-  - A scalar is decoded where it is stored, and only `fromJson` returns `T | JsonError`; a
+  - A scalar is decoded where it is stored, and only `fromJson` returns `{ value: T } | JsonError`; a
     container helper returns `T | null`, one nullable reference. The measurement reports
     allocations per record against the prototype's.
   - The path of an error is pushed segment by segment while the error unwinds, and the success
@@ -658,6 +660,7 @@ for what it rules (its `Why:` lines); this record keeps the alternatives.
     - Reason: it holds by construction. Probed: a brand is told apart from a wider record, and a
       union of the brand with its exact base is refused by T10.2. `fromJson<JsonError>` meets the
       library's `refuse`, since a match does not see through a brand.
+    - Reversed by entry 42.
 30. **A null test on a value of `T` in the nullable arm.** Raised by: the edge-case
     cross-examination.
     - Decision: in the `(infer U) | null` arm, a value of `T` that a test against `null` narrows is
@@ -742,3 +745,12 @@ for what it rules (its `Why:` lines); this record keeps the alternatives.
       discharge reads them and reports them along its call chain. The discharge's own test-at-key
       fact covers `infer` and walk names, which only a shape function has. N2.7 now states the
       brand case.
+42. **`JsonError`'s representation, reopened.** Raised by: the owner, who asked for a committee
+    debate.
+    - Options: a brand (entry 29); a structural wrapper around the success; something else.
+    - Decision: `fromJson<T>(s): { value: T } | JsonError`, with `JsonError` a plain record like
+      every other std error. Coordinator ruling, which the owner agreed to.
+    - Reason: `{ value: T }` and `JsonError` share no field, so `is` separates them at every `T`
+      and no instance is refused. A brand is erased at run time, so a `T` of its base reads as the
+      brand. The wrapper is the one std result whose success type the caller chooses.
+    - Out of scope: a common error base (a marker field or a hierarchy).
