@@ -61,6 +61,10 @@ once the entry is the type.
      refuses a generic function handed at two types through one type parameter);
    - a call inside an instance, whose row's types are relative to the template, so it hands on
      its caller's binding, closed there or not.
+
+   An arrow taking or returning a function needs no set entry for its inner positions: a function
+   handed there is an argument of the call through the parameter, and that call keys its own
+   binding, so the outer key decides only the top-level set.
 2. `elabEnqueueAt` mints `$fs.<i>` (`elabFsEntries`) for a parameter bound to a closed function
    type, from that type's set, or from the binding's own entry when an instance is re-keyed; an
    open binding spells its set's ids itself. A parameter with a `$fs` entry is spelled by its

@@ -45,7 +45,10 @@ lowered:
    decision records per call: a Closure class called at several signatures stores one entry per
    key in `$closure_k` ([`member-at-signature`](../proposals/member-at-signature.md)).
    A Tag arm passes its dispatching call's arguments: a copy of the call that takes arguments of
-   its own re-makes its arms at them (`compiler/check_elab_cap.vl:fnTagCallCopy`).
+   its own re-makes its arms at them (`compiler/check_elab_cap.vl:fnTagCallCopy`), and each
+   re-made arm stands for its template arm (`compiler/emit_mono.vl:monoNoteCallTpl`), whose bind
+   row and reach it reads. An arm the decision after the elaboration builds is walked by another
+   elaboration round (`compiler/check_fn_tag.vl:fnTagRedecide`), so its reach is recorded.
    A generic instance's parameters, `let` bindings, their reads, the functions it creates and its
    result read the decided storage by its slot and the parameter's position or the node's source,
    not through a node's type, and a value call's dispatch is keyed by the call's source node. So an
