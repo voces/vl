@@ -90,6 +90,27 @@ print(xs.includes(2)) // prints true
 > with no import. The move to std is sequenced behind six prerequisites
 > (`docs/internals/builtin-methods-to-std.md`).
 
+<a id="std1-4"></a>**STD1.4** `print` takes one value of a printable type. The printable types are `i32`, `i64`,
+`f32`, `f64`, `boolean`, `string` and `null`, and a union is printable when every member is. A
+list, a map, a record or a function value is not printable, nor is a union with such a member;
+the caller formats it, by printing an element or a field, or by joining a list into a string.
+
+```vl
+const k = 1
+const v: i32 | string = if k > 0 { 4 } else { "s" }
+print(v) // prints 4
+```
+
+```vl
+const k = 1
+const v: i32 | i32[] = if k > 0 { 4 } else { [1] }
+print(v) // refused: print expects one scalar or string value
+```
+
+> Why: The language fixes no output format for a container or a function value, so a print of one
+> would be a format the compiler invents; the caller writes the one it wants. Source: coordinator
+> ruling, 2026-12-07.
+
 ## <a id="std2"></a>STD2. What std promises
 
 <a id="std2-1"></a>**STD2.1** A module's contract is its source comments: the header at the top of the file,

@@ -25,6 +25,9 @@ ordering and `==` over a numeric union dispatch per member pair. Equality stays 
 [`eq-plan`](eq-plan.md). Key admission is structural ([records.md §T7.3](../../spec/records.md#t7-3)):
 a key is a type `==` accepts whose every part is itself a key type, and a storage type is never
 one, so key equality is one compositional relation and a record holding NaN is found.
+`print`'s argument is an admission site too ([std.md §STD1.4](../../spec/std.md#std1-4)): `print`
+is supported on the printable primitives and `null`, and over a union on every member, so a
+container member refuses the union.
 
 ## Interface
 
