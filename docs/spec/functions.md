@@ -615,10 +615,11 @@ its type parameters and a value in scope is refused where a match or test reads 
   ([statements.md §S2.3](statements.md#s2-3)), so its fields are assigned. A value delivered into
   `T` from elsewhere is still checked at each call, since fitting `X` does not make `X` fit `T`.
   In the `(infer U) | null` arm, a value of `T` that a test against `null` narrows is a `U`.
-- **Value tests.** A value test `x is P`, or a cast `x as? P`, whose pattern names a type
-  parameter, an `infer` name or a walk name is the test against the type that name stands for at
-  each instance, and `x is P` narrows `x` to that name. At an instance where every value of `x`
-  fits, or none does, the test is a constant.
+- **Value tests.** [N2.7](narrowing.md#n2-7)'s test against the type at the instance holds
+  for an `infer` name and a walk name too. Where `x is P` holds, `x` is narrowed to `P`, and where
+  it fails `x` keeps its type. A value never fits a `new` type it is not of, so at `P = Meters`
+  an `f64` does not fit ([T10.2](#t10-2)). At an instance where every value of `x` fits, or none
+  does, the test is a constant.
 - **Opaque.** A type parameter the function matches, tests or walks has no bound outside its arms
   and branches, and neither has a walk name outside a match on it, nor `T` under `_` or an
   unbounded `else`. A value of such a type may only be delivered, compared with `null` (decided at
@@ -659,10 +660,10 @@ its type parameters and a value in scope is refused where a match or test reads 
   is a field of a nullable type ([records.md §T5.1](records.md#t5-1)), so the list is complete.
 - **Refusals.** A refusal at a call names the call chain that reached it and the step that produced
   it: the arm or branch taken and the field walked. A shape function named where the expected
-  type fixes every one of its type parameters, as `xs.forEach(log)` with `xs: string[]` fixes
-  `log`'s, is its instance at those types, and is a value there. Anywhere else a shape function
-  is not a value. It does not satisfy a method bound ([T9.2](#t9-2)), and [T9.9](#t9-9)
-  dispatches to none.
+  type or explicit type arguments fix every one of its type parameters, binding them as
+  [T9.6](#t9-6) binds from the destination, is its instance at those types and is a value there:
+  `xs.map(label)` with `xs: string[]`. Anywhere else a shape function is not a value. It does not
+  satisfy a method bound ([T9.2](#t9-2)), and [T9.9](#t9-9) dispatches to none.
 - **Uncalled.** A shape function no call reaches is checked at its declaration only, against its
   bound if it has one. This is an exception to [T9.5](#t9-5)'s build at the default: there is no
   instance to build, and the default would take an arm no program asked for.
@@ -775,10 +776,48 @@ print(f("a")) // prints a
 print(f(null)) // prints none
 ```
 
+```vl
+// diverges: D18835
+function name<T>(x: T): string {
+  return match T {
+    string => x
+    _ => "?"
+  }
+}
+const g = name // refused: a shape function is a value only where its type parameters are fixed, and nothing fixes `T` here
+```
+
+```vl
+// diverges: D18835
+function strings<T>(x: T): i32 {
+  let n = 0
+  for field f: F in T {
+    if "" is F { n = n + 1 }
+  }
+  return n
+}
+print(strings({ a: "x", b: 1, c: "y" })) // prints 2
+```
+
+```vl
+// diverges: D18840
+type Meters = new f64
+function g<T>(x: f64): T | null {
+  if x is T { return x }
+  return null
+}
+print(g<Meters>(1.0) == null) // prints true
+```
+
 > Status: not built (D18835). Today a type parameter as a `match` scrutinee or on the left of `is`
 > is refused as an undeclared identifier, `refuse "…"` as an arm body is a parse error, and an
 > `infer` pattern is refused as a pattern that is not a type. A value named like a type parameter
 > is matched as a value today; [T9.11](#t9-11) refuses that name where a match or test reads it.
+
+> Cost: an untaken arm is not built, so a match costs nothing at run time. In an arm with several
+> members (`i32 | f64 => x * 2`), an operator on a value of the scrutinee's type resolves through
+> the union at every instance, so it computes at the union even where `T` is `i32`; one arm per
+> type computes at that type.
 
 > Why: Each instance is compiled separately ([T9.1](#t9-1)), so the arm an instance takes is a
 > constant there. Checking an arm against an instance that never takes it would refuse correct
@@ -820,7 +859,10 @@ print(f(null)) // prints none
 > written over `std:json` or `std:fmt` needs no marker. The cost is the one C++ templates and Zig's
 > `anytype` pay: an error in such a body is reported at the instance a call reaches, along its call
 > chain, not at the generic's declaration. A trait bound, as Rust declares, is the alternative
-> that would check the generic once. A union bound gives back checking once for a closed set of
+> that would check the generic once. A shape function does not satisfy a method bound even at
+> fixed types: the bound promises that the bounded generic's body was checked once against it, and
+> a shape function's refusal would arise inside that body, at an instance, instead of at the call
+> that fixed the types. A union bound gives back checking once for a closed set of
 > types: the declaration shows every case the calls can take, as a C++ concept or a D constraint
 > does, so it admits no `refuse`. The result is annotated because a
 > call that reaches the function while its own body is being checked, as a walk over a recursive
@@ -833,7 +875,9 @@ print(f(null)) // prints none
 Dropping unchosen arms and branches is a one-way door: undoing it would refuse every shape
 function whose unchosen arm is wrong at some instance, and so is making a generic that calls one a
 shape function too. Which arm a type fits is one-way as well: relaxing the union, `new` or
-distribution exceptions would change which arm existing programs take. A shape function as a value where a type parameter is left open, a lambda in a walk and a function value read by
+distribution exceptions would change which arm existing programs take. A shape function as a
+value at fixed types, and the narrowing a value test on a type parameter gives, are one-way too:
+withdrawing either would refuse programs that use them. A shape function as a value where a type parameter is left open, a lambda in a walk and a function value read by
 a walk are refused so that their meaning can be chosen later.
 
 <a id="t9-12"></a>**T9.12** **[planned]** `for field f: F in T { … }` repeats its block once per field of
@@ -926,15 +970,38 @@ function count<T>(x: T): i32 {
 print(count(3)) // refused: `for field` walks a record, and `i32` is not one
 ```
 
+```vl
+// diverges: D18835
+function fill<T>(v: i32): T | null {
+  let r: T
+  for field f: F in T {
+    match F {
+      i32 => { r.[f] = v }
+      _ => {}
+    }
+  }
+  return finish r
+}
+const p = fill<{ a: i32, b: i32 }>(7)
+if p != null { print(p.b) } // prints 7
+```
+
+```vl
+// diverges: D18835
+function blank<T>(): T | null {
+  let r: T
+  return finish r
+}
+const j = blank<{ run: () => i32 }>() // refused: a record under construction holds no field of a function type yet (the body of `blank`; T = {run: () => i32})
+```
+
 > Status: not built (D18835); `for field` is a parse error today.
 
-> Cost: a walk costs nothing at run time: each copy reads its field at a static position, and a
-> record under construction is one local per field until `as?` builds the record. The code grows
-> with the fields walked, at each instance. A walk over a walk name is refused, so nesting goes
-> through a call, which the instances share. In a type match's arm with several members
-> (`i32 | f64 => x * 2`), an operator on a value of the scrutinee's type resolves through the
-> union at every instance, so it computes at the union even where `T` is `i32`; one arm per type
-> computes at that type. Once built, `tests/vl_scaling_shape_test.ts`
+> Cost: a walk costs nothing at run time: each copy reads its field at a static position. A
+> record under construction is one local and one assigned bit per field until it is finished,
+> and `finish r` tests the bits and builds the record once. The code grows with the fields walked,
+> at each instance. A walk over a walk name is refused, so nesting goes through a call, which the
+> instances share. Once built, `tests/vl_scaling_shape_test.ts`
 > case "field walk: code linear in fields" holds it.
 
 > Why: Two spellings of a record with the fields in another order are one type

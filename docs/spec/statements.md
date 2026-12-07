@@ -139,14 +139,21 @@ print(g(true)) // prints 1
 ```
 
 **[planned]** A `let` with no initialiser whose annotation is a record type, or a type parameter
-the function walks ([functions.md §T9.12](functions.md#t9-12)), is a record under construction. Its
-fields are assigned one at a time, `r.x = v`, or `r.[f] = v` in a walk over its type. A field may be
-assigned again, and the last value is kept. Until every field is definitely assigned, `r` is not a
-value: it is not read, passed, captured, returned or delivered, and `r.x` is read only where `x` is
-definitely assigned. Where definite assignment cannot show every field, as after a loop, `r as? R`
-finishes it at run time: it is `r` when every field of `R` has been assigned, and `null` otherwise;
-`r as! R` traps instead. A `readonly` field ([records.md §T4.9](records.md#t4-9)) is assigned this
-way too, since nothing can read the record before it is finished.
+the function walks ([functions.md §T9.12](functions.md#t9-12)), is a record under construction.
+- Its fields are assigned one at a time, `r.x = v`, or `r.[f] = v` in a walk over its type.
+  Assigning `r` whole assigns every field. A field may be assigned again, and the last value is
+  kept.
+- Until every field is definitely assigned, `r` is not a value: it is not read, passed, captured,
+  returned or delivered. `r.x` is read only where `x` is definitely assigned.
+- Where every field is definitely assigned, `r` is the record from there on, and a later `r.x = v`
+  is an ordinary field store ([records.md §T4.9](records.md#t4-9) applies to it).
+- Where definite assignment cannot show every field, as after a loop, `finish r` finishes it at
+  run time. Its value is the record, of type `R | null` with `R` the annotation: the record when
+  every field has been assigned, and `null` otherwise. After it, `r` is not used again.
+- Until the record is finished nothing else can reach it, so its `readonly` fields are assigned
+  this way too.
+- A record type with a field that holds a function type is refused as a record under
+  construction for now, as a walk that reads one is ([functions.md §T9.12](functions.md#t9-12)).
 
 ```vl
 // diverges: D18835
@@ -165,7 +172,7 @@ function build(keys: string[]): P | null {
   for k in keys {
     if k == "x" { p.x = 1 } else if k == "y" { p.y = 2 }
   }
-  return p as? P
+  return finish p
 }
 print((build(["y", "x"]) ?? { x: 0, y: 0 }).y) // prints 2
 print(build(["x"]) == null) // prints true
@@ -177,7 +184,7 @@ type P = { x: i32, y: i32 }
 function half(): P {
   let p: P
   p.x = 1
-  return p // refused: `p` is under construction, and `y` may be unassigned; finish it with `p as? P`
+  return p // refused: `p` is under construction, and `y` may be unassigned; finish it with `finish p`
 }
 ```
 
@@ -187,14 +194,19 @@ function half(): P {
 >
 > A record under construction is per-field state with no partial record a program can see, which
 > is what a decoder that reads keys in any order needs: serde keeps one typed local per field for
-> the same reason. Since it is never a value until finished, it needs no heap record and no box
-> until `as?` builds the one record. A repeated assignment keeps the last value, as `JSON.parse`
-> does with a repeated key, because a loop cannot show a field is assigned once; a reader that
-> refuses repeats keeps its own record of what it has seen.
+> the same reason, and Swift lets no initialiser use `self` until every stored property is set.
+> Since it is not a value until finished, it is one local and one assigned bit per field, and the
+> record is built once. Finishing has its own word because `as?` converts a value
+> ([expressions.md §E8](expressions.md#e8)) and a record under construction is not one. Unlike Swift, which initialises a constant
+> property once, a field here, `readonly` included, may be assigned again: a loop cannot show a
+> field is assigned once, and a run-time refusal would need an error channel of its own. A
+> reader that refuses a repeat, as `JSON.parse` does not, keeps its own record of what it has
+> seen. The door is one-way: reversing it would refuse the first example, and write-once would
+> refuse a program that assigns a field twice. Refusing a function-typed field is reversible.
 
 > Status: an unannotated `let` with no initialiser is refused today, "'x' needs a type
 > annotation or initializer" (D18524). A field assignment to a `let` with no initialiser is
-> refused as a use before assignment, and `r.[f]` does not parse (D18835).
+> refused as a use before assignment, and `finish r` and `r.[f]` do not parse (D18835).
 
 <a id="s2-4"></a>**S2.4** An unannotated binding initialised by a numeric literal takes its type from how it
 is used. Each read of such a `const` is typed as the literal would be in its place
