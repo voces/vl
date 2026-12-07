@@ -189,9 +189,11 @@ import {
   elabHoleRowCut,
   elabHoleRowDropDecl,
   elabHoleRowMark,
+  elabLiveTyOf,
   elabParamUnreadNote,
   elabPinBindingIs,
   elabPinCallSet,
+  elabTyClosed,
   elabUnboundCallKeyNote,
   elabValueRowNote,
   fnLetOpenHandNote,
@@ -3179,18 +3181,25 @@ function elabUnboundCallNote(n: Call, ix: i32, hNames: string[], hTys: i32[]) {
   const callFn = n.callFn
   const cf = parenPeelIx(callFn)
   let d = if cf >= 0 && cf < P.nodes.length && nodeAt(cf) is Ident { identFnDeclOf(cf) } else { -1 }
+  const byValue = d < 0
   if d < 0 { d = elabCalleeFnId(callFn) }
   // A method spelling's callee is the declaration the checker resolved for it (D18169).
   if d < 0 { d = elabCallDeclOf(ix) }
   if d < 0 || d >= P.nodes.length { return 0 }
   const f = nodeAt(d)
   if !(f is FuncDecl) || f.fnTyParams.length == 0 { return 0 }
+  // A member reached by its value's type is called at that type, closed: its signature binds
+  // each type parameter there (`fvaValueRowAt`), never the default.
+  const vNames: string[] = []
+  const vTys: i32[] = []
+  if byValue { unboundValueSigBinds(d, elabLiveTyOf(callFn), vNames, vTys) }
   const tys: i32[] = []
   let byDefault = false
   let k = 0
   for tp in f.fnTyParams {
     const hi = strListIndexOf(hNames, tp)
-    let t = if hi >= 0 { hTys[hi] } else if elabNullOnlyTp(f, n, tp) { elabNullOnlyPin(d, k, tp) } else { elabUnionArgPin(f, n, tp) }
+    const vi = strListIndexOf(vNames, tp)
+    let t = if hi >= 0 { hTys[hi] } else if vi >= 0 { vTys[vi] } else if elabNullOnlyTp(f, n, tp) { elabNullOnlyPin(d, k, tp) } else { elabUnionArgPin(f, n, tp) }
     if t < 0 { t = callArmWritePin(n, ix, d, tp) }
     if t < 0 { byDefault = true }
     tys.push(if t < 0 { TY_I32 } else { t })
@@ -3199,6 +3208,24 @@ function elabUnboundCallNote(n: Call, ix: i32, hNames: string[], hTys: i32[]) {
   elabValueRowNote(d, f.fnTyParams, tys)
   elabUnboundCallKeyNote(ix, d, f.fnTyParams, tys)
   return if byDefault { elabDefaultRowNote(d, tys) }
+}
+
+// Binds into `names`/`tys` each type parameter of generic `d` where its signature meets `ct`, the
+// closed function type a call through a value calls it at; nothing where `ct` is open.
+function unboundValueSigBinds(d: i32, ct: i32, names: string[], tys: i32[]) {
+  const st = nodeTyIxOf(d)
+  if ct < 0 || ct >= T.tys.length || st < 0 || st >= T.tys.length { return 0 }
+  const c = tyAt(nonNullTy(ct))
+  const sf = tyAt(st)
+  if !(c is TyFunc) || !(sf is TyFunc) || !elabTyClosed(ct) { return 0 }
+  if sf.fnParamTypes.length != c.fnParamTypes.length { return 0 }
+  let i = 0
+  while i < sf.fnParamTypes.length {
+    bindGenWalk(sf.fnParamTypes[i], c.fnParamTypes[i], names, tys)
+    i = i + 1
+  }
+  bindGenWalk(sf.fnRet, c.fnRet, names, tys)
+  return 0
 }
 
 // The type generic `d`'s `is K` arms fix `tp` at for call `n` that binds it to nothing
