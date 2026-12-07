@@ -79,7 +79,6 @@ vl_budget_mode_test.ts 3.2
 vl_capability_matrix_port_test.ts 3.2
 selfhost_native_release_shape_test.ts 3.1
 vl_shared_memory_test.ts 3.1
-vl_std_process_test.ts 3.1
 selfhost_native_opt_test.ts 3
 vl_getter_codegen_test.ts 3
 vl_perf_tools_test.ts 3
