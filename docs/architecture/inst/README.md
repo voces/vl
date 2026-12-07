@@ -28,6 +28,13 @@ call's solved vector. The emitter enumerates instances as `(declaration, TyId[])
 builds each from the template under its substitution, and every typed read in emission goes
 through one reader that applies it.
 
+A rule the checker applies to a written type holds of its substitution at each call: a union the
+template spells with a type parameter is judged at the call's vector by T10.2's brand rule, where
+the call is refused and the template site named
+(`compiler/check_call_brands.vl:checkBrandUnionsAtCall`). A body union is minted only at
+elaboration, where no check refusal can be reported, so the template's unions are judged at the
+call rather than where substitution mints them.
+
 ## Interface
 
 - **Producers** (write the fact):
