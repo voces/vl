@@ -1,11 +1,11 @@
-// Scalar replacement of string views (D17967): a string local defined once by a `.slice` and read
-// only as a header (an index read, its length, an accumulator part) needs no header struct, so it
-// is held as its backing, start and len in three locals (`strViewSlots`) and never built. Every
-// read of a split view goes through the lowering's one view reader (`irLViewOf`), which also
-// writes a slice temp read once by such a consumer into locals. `strViewReads` names the reads
-// that reader serves, so the split is a cost decision: a reader that needs the value builds a
-// header from the locals (`strViewHeader`), and a producer that leaves a header fills them
-// (`strViewFill`).
+// Scalar replacement of string views (D17967): a string local defined once by a `.slice`, its uses
+// all after that definition, is held as its backing, start and len in three locals
+// (`strViewSlots`) and its header is not built for the reads those locals answer. Every such read
+// goes through the lowering's one view reader (`irLViewOf`), which also writes a slice temp read
+// once by such a consumer into locals; `strViewRead` names them. A reader that needs the value
+// reads a header cache built from the locals on the first such read since the definition
+// (`strViewLazy`), so admission costs no allocation the slice did not; a producer that leaves a
+// header fills the locals and the cache (`strViewFill`).
 import {
   IrFn,
   OVar,
@@ -25,18 +25,24 @@ import { IrDu, irDuDefs, irDuOf, irDuUses } from "./ir_defuse"
 import { hiddenVars } from "./ir_rec_sroa"
 import { RNullable, repNodeAt } from "./emit_rep"
 import {
+  fbBlockRefNul,
+  fbBrOnNonNull,
+  fbEnd,
   fbLocalGet,
   fbLocalSet,
+  fbLocalTee,
   fbRefAsNonNull,
+  fbRefNull,
   fbStrBack,
   fbStrLen,
   fbStrNew,
   fbStrStart,
 } from "./emit_bytes"
-import { liBack, liKinds, liSlots, listIdxScratchBase } from "./emit_state"
+import { liBack, liKinds, liSlots, listIdxScratchBase, sTy } from "./emit_state"
+import { strEqLitForm, strEqLitOf } from "./wasmEmit"
 
-// Marks each string local of `f` that splits in `f.irStrViews`; answers one row per slice local,
-// `split` or the first reason it stays built.
+// Marks each string local of `f` that splits in `f.irStrViews`, 2 where a reader builds its header;
+// answers one row per slice local, `split`, `split, built` or the first reason it stays built.
 export function irStrViewSplit(f: IrFn): string[] {
   const rows: string[] = []
   if f.irPacked != null || f.irHelper || !holdsSlice(f) { return rows }
@@ -46,9 +52,9 @@ export function irStrViewSplit(f: IrFn): string[] {
   while v < f.irVars.length {
     if sliceDef(f, d, v) >= 0 {
       const why = keptWhy(f, d, v, hidden)
-      if why == "" {
-        f.irStrViews[v] = true
-        rows.push("str view: split")
+      if why == "" || why == "built" {
+        f.irStrViews[v] = if why == "" { 1 } else { 2 }
+        rows.push(if why == "" { "str view: split" } else { "str view: split, built" })
       } else {
         rows.push("str view: kept: " + why)
       }
@@ -58,14 +64,27 @@ export function irStrViewSplit(f: IrFn): string[] {
   return rows
 }
 
-// Whether `r` reads string operand `v` only through a header the view reader serves: a raw index
-// read's receiver, a length, or an accumulator part.
-export function strViewReads(r: Rhs, v: i32): boolean {
-  if r is RListGet { return isVar(r.lgV, v) && !isVar(r.lgIx, v) && !r.lgAgain }
-  if r is RListLen { return isVar(r.llV, v) }
+// How `r` reads string operand `v` through the view reader: 1 from the header's locals alone (an
+// index read's or code unit read's receiver, a length, an accumulator part, a literal compare's
+// length and bytes), 2 a literal compare that builds the header past its length test, else 0.
+export function strViewRead(r: Rhs, v: i32, fnIx: i32): i32 {
+  if r is RListGet { return if isVar(r.lgV, v) && !isVar(r.lgIx, v) && !r.lgAgain { 1 } else { 0 } }
+  if r is RListLen { return if isVar(r.llV, v) { 1 } else { 0 } }
+  if !(r is RStrOp) { return 0 }
   // An accumulator's own write is `strAccSlotOf`'s, which no IR def records, so only a part
   // reads through the view reader.
-  return r is RStrOp && r.soOp == "acc" && anyArg(r, v)
+  if r.soOp == "acc" { return if anyArg(r, v) { 1 } else { 0 } }
+  if r.soArgs.length != 2 || !isVar(r.soArgs[0], v) || isVar(r.soArgs[1], v) { return 0 }
+  if r.soOp == "charcode" { return 1 }
+  if r.soOp != "eq" { return 0 }
+  const f = strViewEqForm(r, fnIx)
+  return if f == 1 || f == 2 { 1 } else if f == 3 { 2 } else { 0 }
+}
+
+// The form `strEqLitForm` gives string compare `r` with a quoted literal, or -1 for no literal.
+export function strViewEqForm(r: RStrOp, fnIx: i32): i32 {
+  const lit = strEqLitOf(r.soAt, fnIx)
+  return if lit < 0 { -1 } else { strEqLitForm(lit) }
 }
 
 // The `SAssign` that is local `v`'s one definition, from a slice temp read once, else -1.
@@ -91,21 +110,27 @@ function sliceDef(f: IrFn, d: IrDu, v: i32): i32 {
   return defs[0]
 }
 
-// Why local `v` keeps its header, or "": every use a header read, after its definition.
+// Why local `v` keeps its header: "" when every use follows its definition and reads through the
+// view reader, "built" when some use also needs the header as a value (`strViewLazy` builds it
+// once a definition), else the reason. A view no use reads from its locals stays built.
 function keptWhy(f: IrFn, d: IrDu, v: i32, hidden: {[i32]: boolean}): string {
   // A re-read (`irReadVar`) is a loop hoist's, which the lowering declines for a split view.
   if hidden[v] ?? false { return "a variable the lowering stages" }
+  if !defDominates(f, d, v) { return "a use its definition does not dominate" }
+  let local = false
+  let built = false
   for u in irDuUses(d, v) {
-    if u < 0 || u >= f.irNodes.length { return "a use outside the arena" }
     const n = f.irNodes[u]
     // A bounds fact lowers to nothing; `irBce` reads it.
     if n is SBoundsCheck && isVar(n.bcV, v) && !isVar(n.bcIx, v) { continue }
     // An accumulator append in statement position is an `SEffect`.
     const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
-    if r == null || !strViewReads(r, v) { return "a use not a header read" }
+    const k = if r == null { 0 } else { strViewRead(r, v, f.irAt) }
+    if k > 0 { local = true }
+    if k != 1 { built = true }
   }
-  if !defDominates(f, d, v) { return "a use its definition does not dominate" }
-  return ""
+  if !local { return "no header read" }
+  return if built { "built" } else { "" }
 }
 
 // Whether every use of `v` follows its one definition in the definition's body or a body nested
@@ -135,7 +160,7 @@ function defDominates(f: IrFn, d: IrDu, v: i32): boolean {
   }
   if !found { return false }
   for u in irDuUses(d, v) {
-    if !(after[u] ?? false) { return false }
+    if u < 0 || u >= f.irNodes.length || !(after[u] ?? false) { return false }
   }
   return true
 }
@@ -193,13 +218,19 @@ export function strViewSlots(): i32[] {
   return out
 }
 
-// Fills view locals `hdr` from a header on the stack, read off one evaluation through a fresh
-// `liBack` 6 header slot: a producer that leaves a header where locals are asked for.
-export function strViewFill(hdr: i32[]) {
+// A fresh lazy-frame local for a split view's header cache, `liBack` 6's nullable header.
+export function strViewCacheSlot(): i32 {
   liKinds.push("list")
   liSlots.push(0)
   liBack.push(6)
-  const hs = listIdxScratchBase + liKinds.length
+  return listIdxScratchBase + liKinds.length
+}
+
+// Fills view locals `hdr` from a header on the stack, read off one evaluation through a fresh
+// `liBack` 6 header slot, which becomes cache `c` when the view has one: a producer that leaves a
+// header where locals are asked for.
+export function strViewFill(hdr: i32[], c: i32) {
+  const hs = if c >= 0 { c } else { strViewCacheSlot() }
   fbLocalSet(hs)
   let f = 0
   while f < 3 {
@@ -213,6 +244,14 @@ export function strViewFill(hdr: i32[]) {
   return 0
 }
 
+// Clears cache `c` at its view's definition, so a header built from earlier locals is not read.
+export function strViewReset(c: i32) {
+  if c < 0 { return 0 }
+  fbRefNull(sTy())
+  fbLocalSet(c)
+  return 0
+}
+
 // Builds a header from view locals `hdr`: a reader that needs the view as a value.
 export function strViewHeader(hdr: i32[]) {
   fbLocalGet(hdr[0])
@@ -220,5 +259,18 @@ export function strViewHeader(hdr: i32[]) {
   fbLocalGet(hdr[1])
   fbLocalGet(hdr[2])
   fbStrNew()
+  return 0
+}
+
+// The header of view locals `hdr` from cache `c`, built into it on the first read since the
+// definition, so a view's value reads allocate at most what its slice did.
+export function strViewLazy(hdr: i32[], c: i32) {
+  fbBlockRefNul(sTy(), false)
+  fbLocalGet(c)
+  fbBrOnNonNull(0)
+  strViewHeader(hdr)
+  fbLocalTee(c)
+  fbRefAsNonNull()
+  fbEnd()
   return 0
 }
