@@ -33,6 +33,7 @@ import {
   hdMintFn,
   hdRootTy,
   hdRowOf,
+  hdUnionView,
   holeBaseTy,
   tyIsNonNullHoleRead,
   tyParamsApart,
@@ -264,12 +265,10 @@ export function tpGradualView(ty: i32): i32 {
   const keep: i32[] = []
   let tp = false
   let hole = -1
-  let holes = true
   for m in t.uMembers {
     if m < 0 || m >= T.tys.length { return ty }
     if tyAt(m) is TyVar {
       if tpGradualMember(m) { tp = true }
-      if !tyIsHole(m) || tyIsDeclaredParam(m) { holes = false }
       if hole < 0 { hole = m }
     } else {
       if tyHasTyVar(m) { return ty }
@@ -279,17 +278,36 @@ export function tpGradualView(ty: i32): i32 {
   if !tp { return ty }
   // Every member a parameter or a hole: the union is as open as a bare one, and a union of
   // inference holes is their join at each pin (`HD_ARMJ`), not its first member.
-  if keep.length == 0 { return if holes { holeUnionView(ty) } else { hole } }
+  if keep.length == 0 {
+    return if holeUnionOf(ty) { holeUnionView(ty) } else { hole }
+  }
   if keep.length == 1 { return keep[0] }
   return mkUnionTy(keep)
 }
 
-// The one hole union `u` of inference holes reads as: each pin answers it as `u` substituted.
-export function holeUnionView(u: i32): i32 {
+// Whether `u` is a union of two or more inference holes, none a declared type parameter.
+export function holeUnionOf(u: i32): boolean {
+  if u < 0 || u >= T.tys.length { return false }
   const t = tyAt(u)
-  const first = if t is TyUnion && t.uMembers.length > 0 { t.uMembers[0] } else { u }
-  const h = hdMintFn(HD_ARMJ, u, u, first)
-  return if h >= 0 { h } else { first }
+  if !(t is TyUnion) || t.uMembers.length < 2 { return false }
+  for m in t.uMembers {
+    if m < 0 || m >= T.tys.length || !(tyAt(m) is TyVar) { return false }
+    if !tyIsHole(m) || tyIsDeclaredParam(m) { return false }
+  }
+  return true
+}
+
+// The one hole union `u` (`holeUnionOf`) reads as, whose pin answers `u` substituted; `u` itself
+// before the mint is installed. One per union, so two reads of it share a type.
+export function holeUnionView(u: i32): i32 {
+  const seen = hdUnionView[u] ?? -1
+  if seen >= 0 { return seen }
+  const t = tyAt(u)
+  if !(t is TyUnion) { return u }
+  const h = hdMintFn(HD_ARMJ, u, u, t.uMembers[0])
+  if h < 0 { return u }
+  hdUnionView[u] = h
+  return h
 }
 
 // Whether union member `m` is a gradual parameter, the non-null read of one under a null test,

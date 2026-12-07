@@ -154,6 +154,12 @@ derivation.
   fold into the read; the template's join also skips the checker's literal-union and held-record
   steps (`litJoinOf`, `heldRecJoinOf`), which the instance's re-check applies. Removed by L2 S5,
   which folds the root walk into `tyIsGradualParam`.
+- Only a union whose every member is an inference hole reads as one view
+  (`compiler/check_tp_join.vl:holeUnionOf`). A union holding a hole beside a concrete member reads
+  as its concrete part in the template, and one beside a declared type parameter as its first
+  member, while the instance's re-check reads the whole union. A demand a read off the view makes
+  is judged only at the pin, and its diagnostic names the union's first parameter. Removed by L2
+  S5, with the root walk above.
 - `compiler/emit_mono.vl` refuses at emit an instance that grows on every call, for a cycle the
   call edges do not record; removed when every call edge, through any function-holding place,
   is recorded.
