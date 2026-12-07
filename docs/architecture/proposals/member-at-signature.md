@@ -134,11 +134,11 @@ stored as closures whose calls the walk all recorded; the gaps, each removed by 
 - A class with a place in a list element, a map value or a captured cell is not decided (FNREP
   R2c and R2d); it keeps today's closure storage and takes entries as a held class does.
 - A callback a list method's loop builds is a recorded creation with no creation node, so it
-  stores its own entry: its class is only the loop's callee place, which no move joins, called
-  once at its own type. It goes when the loop builds its closure through `RMakeClo`.
+  stores its own entry. Its place has no move and no call, because the loop's moves reach the unit
+  at its slot directly. It goes when the loop builds its closure through `RMakeClo`.
 - A value call the decision finds no unit for (`noInstCall`) records no move for its arguments or
-  result and marks their classes unseen nowhere; a list method's loop over an unannotated callback
-  in a generic instance is one. It goes with FNREP R4, when the callback's type is its instance's.
+  result and marks their classes unseen nowhere. It goes with FNREP R4, when a callee's type is its
+  instance's.
 - A member with no entry at a key (its own type not assignable to the key's, or a lifted member
   or one with no closure signature of its own) stores its own entry there, and a call at that
   key meets its own signature.

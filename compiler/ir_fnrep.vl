@@ -255,7 +255,6 @@ import {
   readRepMemoAdvance,
 } from "./emit_classify"
 import { cloSigPosOfKey, cloSigTypeIdxAt } from "./emit_fn_ret_kinds"
-import { tyAtInstance } from "./emit_plan_list"
 import { sigKeyOfTy } from "./emit_sig_tokens"
 import { bundleSigsOfParam } from "./emit_bundle"
 import {
@@ -1750,9 +1749,9 @@ function callAt(
 }
 
 // List `.map` or `.filter` at node `id` into variable `dst` (`dRep`, `dP`): the loop calls the
-// callback with each receiver element at the callback's built type; a `map` result's elements are
-// its results, a `filter` result holds the receiver's own. A callback the loop builds is created at
-// the call, with no creation node: the loop writes its closure, which stores only its own entry.
+// callback with each receiver element; a `map` result's elements are its results, a `filter`
+// result holds the receiver's own. A callback the loop builds is created at the call with no
+// creation node, so it stores only its own entry.
 function mapFilterMoves(
   fnPos: i32,
   f: IrFn,
@@ -1764,22 +1763,27 @@ function mapFilterMoves(
 ) {
   site(dP)
   if !r.hfIsMap { ctrCopy(fnPos, f, r.hfV, dRep, dP, "e") }
-  const built = !(r.hfC is OVar)
-  if built && r.hfFe < 0 {
-    unkeyed("map callback")
-    return 0
-  }
-  const p = if built { placeOf(keyNN("t", fnPos, id)) } else { opPlace(fnPos, f, r.hfC) }
-  if built { cloCreation(fnPos, f, p, r.hfFe, r.hfEnv, -1) }
-  const fnIx = if fnPos >= 0 && fnPos < fnStmts.length { fnStmts[fnPos] } else { -1 }
-  const cbTy = if built { tyAtInstance(nodeTyAt(fnStmts[r.hfFe], r.hfFe), fnIx) } else { opTy(f, r.hfC) }
   const ep = elemPlace(
     ctrOf(fnPos, f, r.hfV),
     irOpndRep(f, r.hfV),
     opTy(f, r.hfV),
   )
   const rp = if r.hfIsMap { elemPlace(dP, dRep, varTy(f, dst)) } else { -1 }
-  return callAt(id, f, p, [ep], rp, "filter", sigOfFnTy(cbTy), r.hfSig, cbTy)
+  if r.hfC is OVar {
+    const cbTy = opTy(f, r.hfC)
+    const p = opPlace(fnPos, f, r.hfC)
+    return callAt(id, f, p, [ep], rp, "filter", sigOfFnTy(cbTy), r.hfSig, cbTy)
+  }
+  if r.hfFe < 0 {
+    unkeyed("map callback")
+    return 0
+  }
+  // A callback the loop builds is the unit at its slot, called as a direct call is.
+  cloCreation(fnPos, f, placeOf(keyNN("t", fnPos, id)), r.hfFe, r.hfEnv, -1)
+  if ep >= 0 { move(ep, placeOf(keyNN("p", r.hfFe, 0))) }
+  if rp >= 0 { move(placeOf(keyN("r", r.hfFe)), rp) }
+  noteCaller(r.hfFe, fnPos)
+  return 0
 }
 
 // The closure of slot `fe` created into place `dP` from captures `env` at node `at` (-1: none
