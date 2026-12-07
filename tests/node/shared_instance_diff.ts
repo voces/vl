@@ -32,6 +32,9 @@ const module = ignore
 // D18870: the conversion entries, cleared only where the representation decision ran, kept the first
 // program's thunks for a second program with no closure decision (alone rc=0, shared rc=3 "the IR
 // did not build a conversion thunk").
+// Carried set reps: `elabSetRepCarried`, cleared only when the emit passes prepared a program, was
+// read by the second program's check-time instance keys (`psArgKey` < `elabKeyStrFor`) at the
+// first program's set ids; the stale type index trapped `tyAt` (alone rc=0, shared trap).
 const PINNED: { name: string; before: string; beforeSrc?: string; victim: string }[] = [
   {
     name: "D18108",
@@ -133,6 +136,33 @@ function main() {
   const li = { h: xs }
 }
 main()
+`,
+  },
+  {
+    name: "set-rep-carried",
+    before: "tests/cases/generics/hole-call-of-generic-at-its-own-instance.vl",
+    victim: `// @run
+// @log 3
+// @log xy
+// @log 30
+// @log pq
+// A second delivery: the list read at a computed index, the argument called at \`i32\` and at
+// \`string\` (D7183).
+function add(a, b) { return a + b }
+function apply2(g) {
+  print(g(1, 2))
+  print(g("x", "y"))
+}
+function apply3(g) {
+  print(g(10, 20))
+  print(g("p", "q"))
+}
+const fs = [apply2, apply3]
+let i = 0
+while i < fs.length {
+  fs[i](add)
+  i = i + 1
+}
 `,
   },
 ];
