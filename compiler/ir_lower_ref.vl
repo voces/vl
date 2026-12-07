@@ -93,7 +93,6 @@ import {
   irLRecvOpnd,
   irLSkip,
   irLVarLocal,
-  irLViewHeader,
   irLViewOf,
   irLViewWant,
   irLoopHoistOpen,
@@ -198,7 +197,9 @@ import {
 } from "./emit_plan_list"
 import { scalarListElemKind } from "./emit_value_sites"
 import { exprNullableRefArray, refListSlotOfExpr } from "./emit_classify"
-import { helpStrEqFn, rlRowsMinted, rlWrapIdx, sBackTy } from "./emit_state"
+import { rlRowsMinted, rlWrapIdx, sBackTy } from "./emit_state"
+import { strScrField, strViewEqFn } from "./ir_str_view_bytes"
+import { strEqCoreIsStr } from "./ir_str_view"
 import { callSpillsFcpArg, exprPopBits } from "./emit_fn_scans"
 
 // Why the IR does not lower list read `idxIx`, or "" when it does: legacy's own arm decision
@@ -833,7 +834,10 @@ function lowerStr(r: RStrOp): i32 {
   // An accumulator part, a search's operand or a slice's receiver held as a header in locals is
   // read there and pushes nothing.
   const parts: i32[][] = []
-  if r.soOp == "acc" || r.soOp == "indexof" || r.soOp == "includes" || r.soOp == "slice" {
+  if r.soOp == "acc"
+    || r.soOp == "indexof"
+    || r.soOp == "includes"
+    || r.soOp == "slice" {
     for a in r.soArgs {
       const hv = if r.soOp == "slice" && parts.length > 0 { [] } else { irLViewOf(a) }
       if hv.length != 3 { irLOpnd(a) }
@@ -859,10 +863,10 @@ function lowerStr(r: RStrOp): i32 {
         return irLMiss("string operator node")
       }
       const lit = strEqLitOf(r.soAt, fnIx)
-      // A compare of a header held in locals reads its length there first.
-      if lit >= 0 && strEqLitForm(lit) > 0 && !sameOpnd(r.soArgs[0], r.soArgs[1]) {
+      // A compare whose first operand is a header in locals reads its fields there.
+      if !sameOpnd(r.soArgs[0], r.soArgs[1]) && strEqCoreIsStr(r.soAt, fnIx) {
         const hv = irLViewOf(r.soArgs[0])
-        if hv.length == 3 { return viewEqLit(r, lit, e, hv) }
+        if hv.length == 3 { return viewEq(r, lit, e, hv, fnIx) }
       }
       irLOpnd(r.soArgs[0])
       if eqOperandRecovers(strEqFirstOf(e, lit), fnIx) { fbRefAsNonNull() }
@@ -908,9 +912,17 @@ function lowerStr(r: RStrOp): i32 {
   }
 }
 
-// A split view's compare with quoted literal `lit`, of a form `strViewRead` serves: its length
-// from the locals, then its bytes there, or the header's `__str_eq__` past the length test.
-function viewEqLit(r: RStrOp, lit: i32, e: BinExpr, hv: i32[]): i32 {
+// A compare whose first operand is held in view locals `hv`: with quoted literal `lit`, the
+// literal's form (`strEqLitForm`) over the locals, its bytes compared there or by
+// `__str_eq_view__` past the length test; with none, `__str_eq_view__` over the second operand.
+function viewEq(r: RStrOp, lit: i32, e: BinExpr, hv: i32[], fnIx: i32): i32 {
+  if lit < 0 {
+    viewFields(hv)
+    irLOpnd(r.soArgs[1])
+    if eqOperandRecovers(e.binRight, fnIx) { fbRefAsNonNull() }
+    fbCall(strViewEqFn())
+    return strEqNegTail(e)
+  }
   const f = strEqLitForm(lit)
   fbLocalGet(hv[2])
   if f == 1 {
@@ -939,14 +951,22 @@ function viewEqLit(r: RStrOp, lit: i32, e: BinExpr, hv: i32[]): i32 {
       k = k + 1
     }
   } else {
-    irLViewHeader(r.soArgs[0], hv)
+    viewFields(hv)
     irLOpnd(r.soArgs[1])
-    fbCall(helpStrEqFn())
+    fbCall(strViewEqFn())
   }
   fbElse()
   fbI32Const(0)
   fbEnd()
   return strEqNegTail(e)
+}
+
+// The three fields of a string held in view locals `hv`, as `__str_eq_view__` takes them.
+function viewFields(hv: i32[]) {
+  strScrField(hv, -1, 0)
+  fbLocalGet(hv[1])
+  fbLocalGet(hv[2])
+  return 0
 }
 
 // The UTF-8 bytes quoted literal node `lit` spells.
@@ -955,7 +975,9 @@ function strLitBytes(lit: i32): i32[] {
   return if n is StrLit { cpsToUtf8(decodeStr(strToCps(n.strText))) } else { [] }
 }
 
-function sameOpnd(a: Opnd, b: Opnd): boolean { return a is OVar && b is OVar && a.ov == b.ov }
+function sameOpnd(a: Opnd, b: Opnd): boolean {
+  return a is OVar && b is OVar && a.ov == b.ov
+}
 
 // `RListLen`: legacy's `.length` arm, its receiver the operand; a live loop hoist's cached `len`
 // answers it without the receiver.

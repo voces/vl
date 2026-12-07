@@ -2,7 +2,7 @@
 // all after that definition, is held as its backing, start and len in three locals
 // (`strViewSlots`) and its header is not built for the reads those locals answer. Every such read
 // goes through the lowering's one view reader (`irLViewOf`), which also writes a slice temp read
-// once by such a consumer into locals; `strViewRead` names them. A reader that needs the value
+// once by such a consumer into locals; `strViewReads` names them. A reader that needs the value
 // reads a header cache built from the locals on the first such read since the definition
 // (`strViewLazy`), so admission costs no allocation the slice did not; a producer that leaves a
 // header fills the locals and the cache (`strViewFill`).
@@ -24,7 +24,7 @@ import {
 import { IrDu, irDuDefs, irDuOf, irDuUses } from "./ir_defuse"
 import { hiddenVars } from "./ir_rec_sroa"
 import { RNullable, repNodeAt } from "./emit_rep"
-import { strEqLitForm, strEqLitOf } from "./wasmEmit"
+import { eqCoreKindOfBin, listOpKindOfBin } from "./emit_fn_scans"
 
 // Marks each string local of `f` that splits in `f.irStrViews`, 2 where a reader builds its header;
 // answers one row per slice local, `split`, `split, built` or the first reason it stays built.
@@ -39,7 +39,9 @@ export function irStrViewSplit(f: IrFn): string[] {
       const why = keptWhy(f, d, v, hidden)
       if why == "" || why == "built" {
         f.irStrViews[v] = if why == "" { 1 } else { 2 }
-        rows.push(if why == "" { "str view: split" } else { "str view: split, built" })
+        rows.push(
+          if why == "" { "str view: split" } else { "str view: split, built" },
+        )
       } else {
         rows.push("str view: kept: " + why)
       }
@@ -49,31 +51,30 @@ export function irStrViewSplit(f: IrFn): string[] {
   return rows
 }
 
-// How `r` reads string operand `v` through the view reader: 1 from the header's locals alone (an
-// index read's, code unit read's or slice's receiver, a length, an accumulator part, a search's
-// operand, a literal compare's length and bytes), 2 a literal compare that builds the header past
-// its length test, else 0.
-export function strViewRead(r: Rhs, v: i32, fnIx: i32): i32 {
-  if r is RListGet { return if isVar(r.lgV, v) && !isVar(r.lgIx, v) && !r.lgAgain { 1 } else { 0 } }
-  if r is RListLen { return if isVar(r.llV, v) { 1 } else { 0 } }
-  if !(r is RStrOp) { return 0 }
+// Whether `r` reads string operand `v` through the view reader, from the header's locals alone:
+// an index read's, code unit read's or slice's receiver, a length, an accumulator part, a search's
+// operand, or a string compare's first operand.
+export function strViewReads(r: Rhs, v: i32, fnIx: i32): boolean {
+  if r is RListGet { return isVar(r.lgV, v) && !isVar(r.lgIx, v) && !r.lgAgain }
+  if r is RListLen { return isVar(r.llV, v) }
+  if !(r is RStrOp) { return false }
   // An accumulator's own write is `strAccSlotOf`'s, which no IR def records, so only a part
   // reads through the view reader.
-  if r.soOp == "acc" { return if anyArg(r, v) { 1 } else { 0 } }
+  if r.soOp == "acc" { return anyArg(r, v) }
   // A search's receiver or needle, either or both.
-  if r.soOp == "indexof" || r.soOp == "includes" { return if anyArg(r, v) { 1 } else { 0 } }
-  if r.soArgs.length < 2 || !isVar(r.soArgs[0], v) || argAfter(r, v) { return 0 }
-  // A slice's or a code unit read's receiver.
-  if r.soOp == "slice" || r.soOp == "charcode" { return 1 }
-  if r.soOp != "eq" { return 0 }
-  const f = strViewEqForm(r, fnIx)
-  return if f == 1 || f == 2 { 1 } else if f == 3 { 2 } else { 0 }
+  if r.soOp == "indexof" || r.soOp == "includes" { return anyArg(r, v) }
+  if r.soArgs.length < 2 || !isVar(r.soArgs[0], v) || argAfter(r, v) {
+    return false
+  }
+  return r.soOp == "slice"
+    || r.soOp == "charcode"
+    || r.soOp == "eq" && strEqCoreIsStr(r.soAt, fnIx)
 }
 
-// The form `strEqLitForm` gives string compare `r` with a quoted literal, or -1 for no literal.
-export function strViewEqForm(r: RStrOp, fnIx: i32): i32 {
-  const lit = strEqLitOf(r.soAt, fnIx)
-  return if lit < 0 { -1 } else { strEqLitForm(lit) }
+// Whether string compare node `at` lowers through the plain string core (`emitEqNonNullCore`'s
+// "str"), which a view's fields can take (`strViewEqFn`).
+export function strEqCoreIsStr(at: i32, fnIx: i32): boolean {
+  return eqCoreKindOfBin(at, fnIx, listOpKindOfBin(at, fnIx)) == "str"
 }
 
 // The `SAssign` that is local `v`'s one definition, from a slice temp read once, else -1.
@@ -114,9 +115,11 @@ function keptWhy(f: IrFn, d: IrDu, v: i32, hidden: {[i32]: boolean}): string {
     if n is SBoundsCheck && isVar(n.bcV, v) && !isVar(n.bcIx, v) { continue }
     // An accumulator append in statement position is an `SEffect`.
     const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
-    const k = if r == null { 0 } else { strViewRead(r, v, f.irAt) }
-    if k > 0 { local = true }
-    if k != 1 { built = true }
+    if r != null && strViewReads(r, v, f.irAt) {
+      local = true
+    } else {
+      built = true
+    }
   }
   if !local { return "no header read" }
   return if built { "built" } else { "" }
