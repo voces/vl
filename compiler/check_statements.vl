@@ -183,7 +183,6 @@ import {
 import { lamBindNamePut, letDeclFnPut, wrDstDeclPut } from "./check_decl_scan"
 import {
   daAddNode,
-  daLoopEnd,
   daMark,
   daMarkAssignedNode,
   daRollbackTo,
@@ -193,8 +192,9 @@ import {
 import { noteNaturalRet, refuseLocalNomEscape } from "./check_demands"
 import {
   recConsDeclare,
-  recConsLoopEnd,
-  recConsLoopMark,
+  recConsLoopBody,
+  recConsLoopClose,
+  recConsLoopOpen,
 } from "./check_rec_cons"
 import { bareRetVoidNote } from "./check_diag_text"
 import { seedExpected, seedJoinWant } from "./check_expected"
@@ -2111,6 +2111,8 @@ function lmForInAt(n: ForIn, ix: i32, iterTy: i32, ms: i32[]): i32 {
 // Extracted from `checkNodeReal`'s `WhileStmt` arm (C3: thin the dispatcher).
 export function checkWhileStmtNode(n: WhileStmt, ix: i32) {
   crLoopPreRetire(ix)
+  // The condition runs again on the back edge, so the loop's scope opens before it.
+  const rcLs = recConsLoopOpen(n.whileLabel, n.whileBlk == 1)
   // The barrier opens before the condition, which runs again after the body: its reads are
   // among the loop's re-run reads, and a write in it re-runs like one in the body.
   pushReBarrier(crLoopRdSlots.length)
@@ -2131,8 +2133,7 @@ export function checkWhileStmtNode(n: WhileStmt, ix: i32) {
   }
   // Definite-assignment: a loop body may run zero times, so an in-body assignment is not
   // guaranteed to reach the fall-through — check the body live, then restore the pre-loop state.
-  const daLoopMark = daMark()
-  const rcLoopMark = recConsLoopMark()
+  recConsLoopBody(rcLs)
   // The body is a narrowing scope like an `if` then-arm, re-tested every iteration — every fact
   // the condition proves, for a property path as much as a bare name and an `is T` pin as much
   // as a null strip. What could falsify a path fact mid-body retires it: a write through
@@ -2167,8 +2168,7 @@ export function checkWhileStmtNode(n: WhileStmt, ix: i32) {
   const res = lpPopResult(ix, tailTy, tailIx, runsOut)
   if wnPlaces.length > 0 { popScope() }
   popReBarrier()
-  recConsLoopEnd(rcLoopMark)
-  daLoopEnd(daLoopMark)
+  recConsLoopClose(rcLs, n.whileBlk != 1 && !stmtAlwaysExits(n.whileBody))
   return res
 }
 
@@ -2236,8 +2236,8 @@ export function checkForRangeNode(n: ForRange, ix: i32) {
   declareDecl(ix, n.frVar, TY_I32)
   symDecl(n.frVar, ix, TY_I32, 0)
   // Loop body may run zero times — see `WhileStmt` (A-definite-assign).
-  const daFrMark = daMark()
-  const rcFrMark = recConsLoopMark()
+  const rcLs = recConsLoopOpen(n.frLabel, false)
+  recConsLoopBody(rcLs)
   // The loop variable is always assigned in the body — clear it from the dead-zone so a body
   // read isn't flagged when it shadows a still-uninitialized module global of the same name.
   daMarkAssignedNode(ix)
@@ -2245,8 +2245,7 @@ export function checkForRangeNode(n: ForRange, ix: i32) {
   lpPush(n.frLabel)
   checkNodeHook(n.frBody)
   const res = lpPopResult(ix, -1, -1, true)
-  recConsLoopEnd(rcFrMark)
-  daLoopEnd(daFrMark)
+  recConsLoopClose(rcLs, !stmtAlwaysExits(n.frBody))
   popScope()
   popReBarrier()
   return res
@@ -2526,8 +2525,8 @@ export function checkForInNode(n: ForIn, ix: i32) {
     symDecl(n.fiVar2, n.fiDecl2, elem2Ty, 0)
   }
   // Loop body may run zero times — see `WhileStmt` (A-definite-assign).
-  const daFiMark = daMark()
-  const rcFiMark = recConsLoopMark()
+  const rcLs = recConsLoopOpen(n.fiLabel, false)
+  recConsLoopBody(rcLs)
   // See ForRange: clear the loop var from the dead-zone for the body so it can't
   // collide with a shadowed, still-uninitialized module global of the same name.
   daMarkAssignedNode(n.fiDecl1)
@@ -2536,8 +2535,7 @@ export function checkForInNode(n: ForIn, ix: i32) {
   lpPush(n.fiLabel)
   checkNodeHook(n.fiBody)
   const res = lpPopResult(ix, -1, -1, true)
-  recConsLoopEnd(rcFiMark)
-  daLoopEnd(daFiMark)
+  recConsLoopClose(rcLs, !stmtAlwaysExits(n.fiBody))
   popScope()
   popReBarrier()
   return res

@@ -11,7 +11,9 @@ removes each, are under [Staging](#staging).
 **Invariant.** A shape function's nodes are typed once, at its template, and every per-call fact
 its instances depend on is decided once, by the check's discharge at the call's type arguments:
 the arm or branch a type test takes, its `infer` bindings, a walk's field list, and each delivery
-into a type parameter. Every later reader reads that record.
+into a type parameter. Every later reader reads that record. A record under construction's
+per-field assigned and finished state is decided once, by definite assignment, and every reader,
+the refusals and the IR lowering, reads it.
 
 Complete programs, their output, the refusals and what each call compiles to:
 [examples](shape-walk-examples.md).
@@ -155,8 +157,12 @@ Complete programs, their output, the refusals and what each call compiles to:
   - It builds a record walk as one record of `T` from the per-entry values.
   - It lowers a record under construction to one local per field and one assigned bit per field.
     `r.x = v` stores the local and sets the bit, and `finish r` tests every bit and builds the
-    record once. Where definite assignment already shows every field, the bits are dead and the
-    finish is the record's construction.
+    record once. The first read where definite assignment shows every field builds the record
+    once and marks it built; a field store where the record may already be built writes that
+    record, so a loop's later pass writes the one record. The per-node kind recorded at the check
+    (`compiler/check_rec_cons.vl:recConsKindAt`: a field store before completion, a field read
+    there, `finish`) is the fact it reads and decides none of; it does not decide a later pass
+    at run time.
 
 ## Entry points
 
@@ -166,7 +172,8 @@ Complete programs, their output, the refusals and what each call compiles to:
 - `compiler/check_shape_decl.vl:shapeRefsRefuse`: the refusals it found, raised on each pass.
 - `compiler/check_rec_cons.vl:recConsDeclare`: a record under construction, at its `let`; its
   per-field state is ids in the check's definite assignment (`compiler/check_definite.vl`).
-- `compiler/check_rec_cons.vl:recConsSettle`: its refusals, once the check settles.
+- `compiler/check_rec_cons.vl:recConsSettle`: its refusals, once, at `checkProgram`'s one exit.
+- `compiler/check_rec_cons.vl:recConsKindAt`: the settled per-node fact the IR builder reads.
 
 ## Staging
 
@@ -192,8 +199,16 @@ construct it cannot build, and each goes with the slice named:
   early read, a capture and a function-typed field, and then, in a program with no other
   refusal, the record at its `let` as not built yet. Any other record-typed `let` is the first
   paragraph's: an early read is a use before assignment, and a capture keeps its run-time check.
-  A use on a loop's next pass after a `finish` in the body is refused where the loop's check
-  closes (`recConsLoopEnd`).
+  `finish` is a flow fact in definite assignment. A loop's scope (`recConsLoopOpen`, opened
+  before a `while` condition, and `recConsLoopClose`) joins it over the back edge, the body's
+  end and every `continue`, and refuses the first use the next pass reaches; the exit keeps it
+  from the body's end, every `continue` and every `break`. A function that assigns a field of a
+  top-level record under construction is refused for now. Settling runs once, at
+  `checkProgram`'s exit, after every pass and restart; a trial the check rolls back records
+  nothing (`compiler/check_rec_cons_ops.vl`).
+  - A hoisted nested function that reads a field before completion (`const v = f(); p.y = 2;
+    … function f() { return p.y }`) is accepted at the check, since definite assignment does not
+    follow calls, so 1b-2 emits an assigned-bit trap there, as S3.2 does at top level.
 - **Hidden errors.** A detached body's ordinary errors, an undeclared name or a wrong
   delivery, are not reported until 1c checks the template.
 - **A second reader of type names**, removed by 1c: a bound is read as a union through the
