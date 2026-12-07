@@ -64,7 +64,6 @@ vl_memarg_offset_test.ts 6.3
 vl_day_one_sampler_test.ts 6
 vl_inventory_ls_test.ts 6
 vl_memo_generation_test.ts 6
-vl_std_json_test.ts 5.3
 vl_engine_test.ts 5.2
 vl_module_cache_test.ts 5
 vl_survey_regrade_port_test.ts 5
