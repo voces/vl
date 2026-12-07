@@ -23,7 +23,7 @@ module-level binding whose name carries a generation marker (`Epoch`, `Gen`, `Le
 appears that `scripts/memo-generation-rows.json` does not classify or a row's anchor has been reworded away. On
 2026-09-05: **121 stamp variables, 34 read by a guard, 27 rows**; on 2026-10-06 (lane CT):
 **229 stamp variables, 47 read by a guard, 51 rows**; the file now holds 76 rows.
-`tests/vl_memo_generation_test.ts` runs it on every PR, so a new memo cannot join the
+`tests/vl-scripts/memo_generation.test.vl` runs it on every PR, so a new memo cannot join the
 tree ungraded.
 
 | verdict | rows | what it means |
