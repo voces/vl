@@ -176,7 +176,7 @@ Complete programs, their output, the refusals and what each call compiles to:
 - `compiler/check_rec_cons.vl:recConsDeclare`: a record under construction, at its `let`; its
   per-field state is ids in the check's definite assignment (`compiler/check_definite.vl`).
 - `compiler/check_rec_cons.vl:recConsSettle`: its refusals, once, at `checkProgram`'s one exit.
-- `compiler/check_rec_cons.vl:recConsKindAt`: the settled per-node fact the IR builder reads.
+- `compiler/check_rec_cons.vl:recConsKindAt`: the settled per-node fact the IR builder reads. Its kind is the first visit's, which is sound while a node's kind is the same on every visit; a kind that came to depend on the expected type would take the last standing visit's instead, since a trial whose diagnostics are popped directly does not roll it back.
 
 ## Staging
 
