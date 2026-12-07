@@ -30,7 +30,9 @@ flip filter, and a field place in a generic instance is held (`held-keyed`).
   (`compiler/fnrep_conv.vl:callRefBundleTail`) wherever the value was stored on the way.
 - **A call's key types:** its built callee operand's type, `IrVar.vTy` of `RCallRef.crFn`, as the
   builder typed it in the unit's own frame, a keyed instance's included. `crSig` is that type's
-  `$fnsig`. The producer keeps its per-key guard, that two calls at one key have one sealed type
+  `$fnsig`. That this type is the instance's own is measured in step 1 by the verifier's key check.
+  A same-key type drift (`u8` against `i32`, `void` against `never`) is caught only by the
+  `tySameSealed` guard. The producer keeps its per-key guard, that two calls at one key have one sealed type
   (`tySameSealed`), since a shared container row may join unrelated record types. This replaces the
   producer's keyed-instance exclusion, which exists because it reads a call's type from the
   template's node.
@@ -40,8 +42,9 @@ flip filter, and a field place in a generic instance is held (`held-keyed`).
   per-signature instances the record's deciders demand today (`compiler/emit_elab.vl:elabFnValueAt`,
   `compiler/emit_mono.vl:monoBundleNamedPin`, `monoBundlePinArg`, `elabMakerLamRecord`). It is the
   `member-at-signature` gap "a member that is a generic or hole function".
-- **Served:** a class is served when the producer gives its creations entries. The builder reads
-  that one column (the producer's served set), never a test of its own. It builds the closure for a
+- **Served:** a class is served when the producer gives its creations entries. The producer
+  writes a per-class served column (`compiler/fnrep_state.vl`) beside `fnrepBundleSet`. The builder
+  reads that one column, never a test of its own. It builds the closure for a
   served class, and today's record for any other class.
 - **Deliveries:** an argument, a result or a copy moves the value (`move` in the walk). The walk
   records a parameter or holder of a served class as a place of the value's class, not as a
@@ -52,13 +55,18 @@ flip filter, and a field place in a generic instance is held (`held-keyed`).
 1. **Keyed calls.** The producer reads a call's key types from `crFn`'s `vTy`, keeps the
    `tySameSealed` guard, and drops its keyed-instance exclusion. The verifier (rule 11,
    `compiler/ir_verify.vl:irVerifyFlips`) gains two checks. First, `sigKeyOfTy(vTy)` names
-   `crSig`'s `$fnsig`. Second, a call that reads field `i` of `$closure_k` reads an entry whose unit
-   has the call's sealed signature, or `id` where the creation stored none. Acceptance: the classes
+   `crSig`'s `$fnsig`. Second, a check that does not read the producer: each closure creation's
+   stored units have the sealed signature of every call through its class. Acceptance: the classes
    with a call in a keyed instance that take entries, counted. No hold moves.
-2. **Generic and hole members.** The producer demands a generic or hole member's instance at each
+2. **Generic and hole members.** No step re-runs mono after the decision. The class keys a member
+   is demanded at are known before mono, either from the check-time classes
+   ([`place-sig`](place-sig.md)) or through INST's per-class demand; until one of them exists, this
+   step waits. Given those keys, the producer demands a generic or hole member's instance at each
    class key, and stores it as the member's entry there. The record's own instance demands
    (`elabFnValueAt`, `monoBundleNamedPin`, `monoBundlePinArg`) then have a replacement.
-3. **The closure for served classes.** For a served class, every reader of `elabBundleSigs`,
+3. **The closure for served classes.** The served column is read only by passes after the
+   decision, or it is produced before mono by the same keys as step 2. Mono pins a bundle
+   parameter's type before the decision runs. For a served class, every reader of `elabBundleSigs`,
    `elabHolderRecs`, `elabMakerLams` and `elabLamProducers` in the builder, the IR and legacy is
    replaced by the plain value. This covers the record's builders, its picks (`RBundlePick`,
    `RHandPick`, `RHolderPick`, `RResultPick`) and its call paths (`bundleCallRhs`, `holderCallRhs`,
