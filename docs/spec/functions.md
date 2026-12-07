@@ -972,7 +972,7 @@ print(count(3)) // refused: `for field` walks a record, and `i32` is not one
 
 ```vl
 // diverges: D18835
-function fill<T>(v: i32): T | null {
+function fill<T>(v: i32, d: T): T {
   let r: T
   for field f: F in T {
     match F {
@@ -980,20 +980,11 @@ function fill<T>(v: i32): T | null {
       _ => {}
     }
   }
-  return finish r
+  return (finish r ?? d)
 }
-const p = fill<{ a: i32, b: i32 }>(7)
-if p != null { print(p.b) } // prints 7
+print(fill(7, { a: 0, b: 0 }).b) // prints 7
 ```
 
-```vl
-// diverges: D18835
-function blank<T>(): T | null {
-  let r: T
-  return finish r
-}
-const j = blank<{ run: () => i32 }>() // refused: a record under construction holds no field of a function type yet (the body of `blank`; T = {run: () => i32})
-```
 
 > Status: not built (D18835); `for field` is a parse error today.
 

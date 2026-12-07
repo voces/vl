@@ -22,8 +22,9 @@ order, not in the order they are written.
 keeps the first error in the cursor's `err` slot, and returns a plain value (`false`, `0`, `""`)
 that its caller discards. `key(c, name)` compares the bytes at the cursor with `name`, quotes
 included, consumes them on a match and builds no string. `open` and `more` count the nesting depth
-and fail past `std:json`'s cap of 128, as `parseJson` does, so hostile input is an error, not a
-trap.
+and fail past `std:json`'s cap of 128, as `parseJson` does, and `skip` goes through them, so
+hostile input is an error, not a trap. A key that holds a backslash escape takes a decoding slow
+path in `key`, so `"\u0069d"` matches `id` as `str` would read it.
 
 ```vl
 import { toString } from "std:fmt"
@@ -208,8 +209,11 @@ function readRecord<T>(c: Cur): T | null {
     }
     if c.err != null { return null }
   }
-  const r = out as? T
-  if r == null { missing<T>(c, start) }
+  const r = finish out
+  if r == null {
+    missing<T>(c, start)
+    if c.err == null { fail(c, "shape", "missing key") }
+  }
   return r
 }
 
@@ -240,7 +244,7 @@ How it reads:
 - **One pass, any key order.** `readRecord` keeps the record under construction `out`
   ([statements.md §S2.3](../../spec/statements.md#s2-3)): one typed local per field, as serde's
   derive keeps one. Each key is matched against the field names, its value is decoded straight
-  into its field, and `out as? T` builds the record once at the end. A nested record is read by
+  into its field, and `finish out` builds the record once at the end. A nested record is read by
   its own `readRecord` at its own position, so every byte is read once at every depth. Only an
   unknown key's value is skipped, and that skip is the only time its bytes are scanned.
 - **No box per value.** A scalar is decoded where it is stored: into a field of `out`, or pushed
@@ -254,8 +258,9 @@ How it reads:
 - **Absent and repeated keys.** A nullable field starts as `null`, so an absent one reads as
   `null`. A repeated key keeps its last value, as `JSON.parse` does. `std:json` refuses a repeat
   today; a reader that refuses a repeat keeps a bit per field of its own. A missing key that is not
-  nullable leaves `out` unfinished, `as?` returns `null`, and `missing` scans the object once more
-  to name the key. That second scan happens only on that error.
+  nullable leaves `out` unfinished, `finish` returns `null`, and `missing` scans the object again
+  to name the key, once per field it checks. That happens only on that error, and `readRecord`
+  fails even if the scan finds nothing to name.
 - **Errors and paths.** A failing helper leaves the cursor at the error, and each level returns as
   soon as `c.err` is set, pushing its own segment as it returns. The success path builds no path
   string.
@@ -263,7 +268,8 @@ How it reads:
   `r is JsonError` tests the brand. `fromJson<JsonError>` meets `read`'s `refuse`, since a `new`
   type is read only by its own module's codec. A `T` whose type is `JsonError`'s base, which no
   run-time test could tell from the brand, makes `T | JsonError` a union the brand rule refuses
-  ([functions.md §T10.2](../../spec/functions.md#t10-2)).
+  ([functions.md §T10.2](../../spec/functions.md#t10-2)); the discharge refuses it at the key,
+  since no written union shows it.
 
 A nested record with a list, a map, a literal, a nullable field and an `i64`:
 
@@ -774,7 +780,7 @@ function cell⟨string | null⟩(x: string | null): string {
 `readRecord⟨{ id: i32, name: string }⟩`: the key dispatch is a chain of byte compares against the
 field names. At `F = i32`, `null is F` is false and `v is F` holds for every value, so each field's
 code is one decode and one store. The record under construction is two locals and two assigned
-bits, and `as?` tests the bits and builds the record once.
+bits, and `finish` tests the bits and builds the record once.
 
 ```vl
 function readRecord⟨{ id: i32, name: string }⟩(c: Cur): { id: i32, name: string } | null {
@@ -815,8 +821,11 @@ function readRecord⟨{ id: i32, name: string }⟩(c: Cur): { id: i32, name: str
     }
     if c.err != null { return null }
   }
-  const r = out as? { id: i32, name: string }
-  if r == null { missing⟨{ id: i32, name: string }⟩(c, start) }
+  const r = finish out
+  if r == null {
+    missing⟨{ id: i32, name: string }⟩(c, start)
+    if c.err == null { fail(c, "shape", "missing key") }
+  }
   return r
 }
 ```
@@ -876,7 +885,7 @@ export function fromBytes<T>(c: Cur): T | BytesError {
     f64 => getF64(c)
     string => {
       const s = getString(c, getI32(c) as i32) as string
-      (s as? T) ?? bytesErr(c, "a string outside the field's literal type")
+      if s is T { s } else { bytesErr(c, "a string outside the field's literal type") }
     }
     (infer U) | null => if (getU8(c) as i32) == 0 { null } else { fromBytes<U>(c) }
     (infer E)[] => {

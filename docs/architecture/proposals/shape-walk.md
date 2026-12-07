@@ -52,9 +52,10 @@ Complete programs, their output, the refusals and what each call compiles to:
     assignment the check already does for a `let` with no initialiser (S2.3), one bit of state per
     field instead of one per binding. In a walk body, `r.[f] = v` assigns the entry's field. The
     binding is not a value until every field is definitely assigned, so a read, pass, capture,
-    return or delivery of it is refused there. `r as? R` is the one form that reads it otherwise,
-    and its operand is the binding under construction, never a value of type `R`, so no fold of
-    `x as? R` over a value of type `R` applies to it.
+    return or delivery of it is refused there. `finish r` is its own node, the one form that reads
+    it otherwise, so no reader of `as?` or `is` ever meets a binding under construction and the
+    check's per-field state has no second decider. A record type with a function-typed field is
+    refused as one until FNREP R4, so a record under construction is never a function holder.
 - **Check, at each call: the discharge.** A generic that passes its own type parameter to a shape
   function is a shape function too (T9.11), so every chain of such calls starts at an outermost
   call outside every shape function, whose type arguments are closed. The discharge runs there and
@@ -62,9 +63,13 @@ Complete programs, their output, the refusals and what each call compiles to:
   - the arm or branch each type test takes, and the `infer` bindings it makes, including a match
     on a walk name, decided per `$walk` entry;
   - the test-at-key fact for a value test `x is X` whose `x` has a type parameter's type, and for
-    a value test or `as?` whose pattern names a type parameter, an `infer` name or a walk name
-    (`v is F`, `null is F`), so that a type test and a value test over the same name have one
-    decider. The legacy constant-`is` folds do not decide these;
+    a value test whose pattern names a type parameter, an `infer` name or a walk name (`v is F`,
+    `null is F`), so that a type test and a value test over the same name have one decider. The
+    IR builder reads this fact for such a node, and no legacy constant-`is` fold runs on a node
+    that has one. A value never fits a `new` type it is not of (T10.2), so the fact at a brand
+    tests the brand, not its erased representation;
+  - the refusal, at the key, of a template union whose substitution puts a `new` type beside its
+    base, which T10.2 refuses where it is written and `is` could not split;
   - each walk's field list, in T9.12's order, with each field's name, index and type;
   - the discharge of the obligations of what it took, through [`assign`](assign.md) and a call's
     own discharge at its vector.
@@ -82,10 +87,13 @@ Complete programs, their output, the refusals and what each call compiles to:
     (the arm taken, the field walked).
   - The discharge is a closure over the parts of the call's types (T9.11). Parts are finite, so it
     ends.
-- **A shape function as a value.** Where the expected type fixes every type parameter
-  (`xs.forEach(log)` with `xs: string[]`), the name is the instance at that vector: the check
-  solves the vector from the expected type, runs the discharge there as at a call, and the value
-  is that instance's function. Only a use that leaves a type parameter open is refused (T9.11).
+- **A shape function as a value.** Where the expected type or explicit type arguments fix every
+  type parameter (`xs.map(label)` with `xs: string[]`), the name is the instance at that vector.
+  The vector is solved by the producer that already instances a generic named as a value at a
+  closed type (`const f: (s: string) => string = id` runs today), and a hole parameter is bound
+  by the same solve, as T9.6 binds from the destination. The discharge then runs there as at a
+  call, and the value is that instance's function. Only a use that leaves a type parameter open
+  is refused (T9.11).
 - **Instances.** A call to a shape function is an `inst` instance keyed by its solved vector, as
   any generic call is (`compiler/emit_elab.vl:elabRun`). `elabRun` reads the discharge's record at
   the instance's storage-erased vector and decides none of it.
@@ -107,7 +115,7 @@ Complete programs, their output, the refusals and what each call compiles to:
     list.
   - It builds a record walk as one record of `T` from the per-entry values.
   - It lowers a record under construction to one local per field and one assigned bit per field.
-    `r.x = v` stores the local and sets the bit, and `r as? R` tests every bit and builds the
+    `r.x = v` stores the local and sets the bit, and `finish r` tests every bit and builds the
     record once. Where definite assignment already shows every field, the bits are dead and the
     finish is the record's construction.
 
@@ -129,7 +137,9 @@ Complete programs, their output, the refusals and what each call compiles to:
 - **The function-storage freeze (CLAUDE.md).** Nothing here adds a holder, delivery or
   per-reader arm to the frozen files. A walk that reads `x.[f]`, or builds field `f`, where `F`
   holds a function type is refused (T9.12), so no function value is delivered per walk entry. A
-  walk over names alone is allowed, and the record is keyed with function storage erased. The refusal lifts after FNREP R4 takes storage out of the function
+  walk over names alone is allowed, and the record is keyed with function storage erased. A
+  record under construction with a function-typed field is refused (S2.3), so its per-field
+  locals, an IR-builder representation only, never hold a function value. The refusal lifts after FNREP R4 takes storage out of the function
   type. The `$walk` entry is built after INST I3's substitution reader, which it reads.
 - **What it deletes.**
   - The generator half of `json_walk.vl` (`jwGenerateSource` and its walk) becomes a std walk.
@@ -176,8 +186,8 @@ Complete programs, their output, the refusals and what each call compiles to:
   - the `record` pattern;
   - the list, nullable and map `infer` patterns;
   - the field walk and record walk, `x.[f]` and `f.name`;
-  - the record under construction with `r.[f] = v` and `r as? R` (S2.3);
-  - value tests and `as?` whose pattern is a type parameter or walk name, decided by the discharge;
+  - the record under construction with `r.[f] = v` and `finish r` (S2.3);
+  - value tests whose pattern is a type parameter or walk name, decided by the discharge;
   - the check side for closed calls;
   - the discharge's record and its readers in `elabRun` and the IR builder;
   - `std:json`'s `fromJson<T>` and `toJson<T>`.
@@ -492,7 +502,7 @@ for what it rules (its `Why:` lines); this record keeps the alternatives.
       - per-field locals declared by a walk.
     - Decision: a record under construction (S2.3), the coordinator's preferred mechanism, chosen
       by this lane with the architecture review's verdict.
-      - Definite assignment where a loop cannot show it is a run-time test, `r as? R`, which
+      - Definite assignment where a loop cannot show it is a run-time test, `finish r`, which
         returns `null` instead of a partial record.
       - A repeated write keeps the last value, where the coordinator's sketch said write-once: a
         loop cannot show a field is written once, and a run-time refusal would need its own error
@@ -501,7 +511,7 @@ for what it rules (its `Why:` lines); this record keeps the alternatives.
     - Reason: it is serde's one typed local per field. Since the binding is not a value until
       finished, it is locals by construction, with no optimizer pass to decide it. It is a general
       feature: a record can be built field by field outside any walk.
-24. **Who decides `v as? T` and `v is F`?** Raised by: the performance cross-examination.
+24. **Who decides `v is F`?** Raised by: the performance cross-examination.
     - Decision: a value test whose pattern names a type parameter, an `infer` name or a walk name
       is decided at the key, by the discharge, not by the legacy constant-`is` folds. Coordinator
       ruling.
@@ -527,7 +537,7 @@ for what it rules (its `Why:` lines); this record keeps the alternatives.
 28. **Does transitive shape-ness spread "not a value"?** Raised by: the edge-case
     cross-examination.
     - Finding: a hole parameter counts as a type parameter, so `function log(v) { print(show(v)) }`
-      is a shape function, and `xs.forEach(log)` was refused for what `log`'s body calls.
+      is a shape function, and `xs.map(log)` was refused for what `log`'s body calls.
     - Decision: a shape function named where the expected type fixes every type parameter is the
       instance at that key, and a value there. The refusal stays only where something is left
       open. Coordinator ruling.
@@ -560,3 +570,58 @@ for what it rules (its `Why:` lines); this record keeps the alternatives.
       the parts list and the patterns are complete. T9.11 now says so.
     - Nesting: `open` and `more` share `std:json`'s cap of 128, so a recursive `read` or `skip`
       fails on hostile input instead of trapping.
+34. **How is a record under construction finished?** Raised by: the spec review and the
+    architecture review of entries 22 to 33.
+    - Finding: `r as? R` gave `as?` a third meaning, which E8.7 refuses on a record. The finished
+      spelling, `p as? P` on a value of `P`, is refused today as a no-op. The node also had two
+      deciders: the discharge's test-at-key fact read its pattern, and S2.3 made it a run-time
+      finish.
+    - Options: amend E8.2 and E8.7 and classify each `as?` once at the template; a word of its own.
+    - Decision: `finish r`, of type `R | null` with `R` the annotation, after which `r` is not used.
+      Lane's choice under the coordinator's delegation for ruling 2; E8 is unchanged.
+    - Reason: a node of its own has one decider by construction, and no `as?` reader can meet a
+      binding under construction.
+35. **What is `r` once every field is assigned?** Raised by: the spec review.
+    - Decision: from there on it is the record, and a later `r.x = v` is an ordinary field store
+      that T4.9 governs. Assigning `r` whole assigns every field. T4.9 says that a read-only field
+      is assigned while its record is under construction, before anything can read it.
+    - Reason: records are shared references (T4.2), so the output of `const a = p; p.x = 2` must be
+      fixed. Swift's write-once constant properties are the prior art the S2.3 `Why:` now names
+      against last-write-wins.
+36. **A function-typed field in a record under construction.** Raised by: the architecture
+    review.
+    - Finding: S2.3 is general, so `let b: { f: () => i32 }; b.f = () => 1` would make the
+      IR builder's field locals a new function holder after elaboration has decided storage.
+    - Decision: refused until FNREP R4, as a walk that reads one is (T9.12).
+37. **Value tests on a type parameter.** Raised by: the spec review and the architecture review.
+    - Findings:
+      - The bullet repeated N2.7 without linking it.
+      - `x as? T` as a test disagreed with E8.1 at numeric types.
+      - At a brand, the seed's N2.7 tests the erased representation, so a base value crosses the
+        brand without `as`.
+      - A template union `T | E` at `T` = `E`'s base is a union T10.2 refuses where it is
+        written, and `is` answers wrongly for it.
+    - Decision:
+      - The bullet links N2.7 and extends it to `infer` and walk names; `as?` is dropped from it
+        (by substitution it is E8 at the instance).
+      - A failing test leaves `x`'s type.
+      - A value never fits a brand it is not of.
+      - The discharge refuses, at the key, a union whose substitution puts a brand beside its base.
+      - The last two defects are filed as clause-1 rows (the PR body names them). The decoder's
+        `as?` uses became `is` tests.
+38. **Decoder edges in the examples.** Raised by: the architecture review.
+    - `readRecord` returning `null` with no error would have made `fromJson` index an empty list.
+      It now fails "missing key" when `missing` names nothing.
+    - An escaped key (`"id"`) takes `key`'s decoding slow path.
+    - `skip` goes through `open` and `more`, so it shares the depth cap.
+    - `missing` scans once per field it checks, only on that error.
+39. **The producer for a shape function as a value.** Raised by: the architecture review and the
+    spec review.
+    - Decision: the producer that already instances a generic named as a value at a closed type,
+      with a hole parameter bound by the same solve (T9.6 from the destination). The example is
+      `xs.map(label)`, since VL lists have no `forEach`.
+    - A shape function still does not satisfy a method bound at fixed types: the bound promises
+      that the bounded body was checked once, and a refusal would arise inside it (T9.11 `Why:`).
+40. **Where the multi-member arm's cost is written.** Raised by: the spec review.
+    - Decision: T9.11's own `Cost:` line, the rule it is about. T9.12's `Cost:` line keeps the
+      walk and the per-field bits.

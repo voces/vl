@@ -167,15 +167,21 @@ print(p.x + p.y) // prints 3
 ```vl
 // diverges: D18835
 type P = { x: i32, y: i32 }
-function build(keys: string[]): P | null {
+function y(keys: string[]): i32 {
   let p: P
   for k in keys {
     if k == "x" { p.x = 1 } else if k == "y" { p.y = 2 }
   }
-  return finish p
+  return (finish p ?? { x: 0, y: -1 }).y
 }
-print((build(["y", "x"]) ?? { x: 0, y: 0 }).y) // prints 2
-print(build(["x"]) == null) // prints true
+print(y(["y", "x"])) // prints 2
+print(y(["x"])) // prints -1
+```
+
+```vl
+// diverges: D18835
+type J = { run: () => i32 }
+let j: J // refused: a record under construction holds no field of a function type yet
 ```
 
 ```vl
