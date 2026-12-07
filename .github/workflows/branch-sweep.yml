@@ -1,0 +1,65 @@
+# Deletes stale branches weekly. A branch goes when its newest pull request is closed and was
+# closed over 7 days ago, or when it never had a pull request and its tip is over 14 days old.
+# master, seed-lineage and any branch with an open pull request are always kept. Merged
+# branches are already deleted on merge (repository setting). Manual runs default to a dry run.
+name: branch-sweep
+
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "List what would be deleted without deleting"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: branch-sweep
+  cancel-in-progress: false
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Sweep
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          owner="${repo%%/*}"
+          git fetch -q --filter=blob:none origin '+refs/heads/*:refs/remotes/origin/*'
+          now=$(date +%s)
+          closed_cut=$(( now - 7 * 86400 ))
+          tip_cut=$(( now - 14 * 86400 ))
+          kept=0; gone=0
+          while read -r tip ref; do
+            case "$ref" in master|seed-lineage|HEAD) kept=$((kept + 1)); continue ;; esac
+            pr=$(gh api "repos/$repo/pulls?head=$owner:$ref&state=all&sort=created&direction=desc&per_page=1" \
+              --jq '.[0] | if . == null then "none" else "\(.state) \(.closed_at // "")" end')
+            stale=0
+            if [ "$pr" = none ]; then
+              [ "$tip" -lt "$tip_cut" ] && stale=1
+            else
+              set -- $pr
+              if [ "$1" = closed ] && [ "$(date -d "$2" +%s)" -lt "$closed_cut" ]; then stale=1; fi
+            fi
+            if [ "$stale" = 1 ]; then
+              echo "delete $ref ($pr)"
+              if [ "$DRY_RUN" != true ]; then git push -q origin --delete "$ref"; fi
+              gone=$((gone + 1))
+            else
+              kept=$((kept + 1))
+            fi
+          done < <(git for-each-ref --format='%(committerdate:unix) %(refname:lstrip=3)' refs/remotes/origin)
+          echo "branch-sweep: kept $kept, deleted $gone (dry run: $DRY_RUN)" | tee -a "$GITHUB_STEP_SUMMARY"
