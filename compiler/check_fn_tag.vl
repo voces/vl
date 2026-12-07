@@ -137,12 +137,14 @@ import { collectRetValues } from "./check_nj_join"
 import { rcwInferredRetTy } from "./check_rcw"
 import {
   assignable,
+  bindGenWalk,
   ftArgIsParam,
   ftParamOnlyCalledAt,
   holeLamRetAt,
   holeSetFitsRetAt,
   holeSetRetDiffersAt,
   holeSetSplitsAt,
+  substTyDeepUnbanked,
   tErr,
   widenLitTy,
 } from "./check_relate_core"
@@ -2473,6 +2475,23 @@ function ftBuildArmsWith(
   return 0
 }
 
+// What member `d` returns called at `args`' own columns, as the direct call `d(args)` types: in a
+// template body the arguments are its holes, so the term answers each instance by substitution.
+// -1 when `d` has no signature of that arity.
+function ftArmTemplateTy(d: i32, args: i32[]): i32 {
+  const sig = nodeTyOf(d)
+  const sf = if sig >= 0 && sig < T.tys.length { tyAt(sig) } else { null }
+  if !(sf is TyFunc) || sf.fnParamTypes.length != args.length { return -1 }
+  const hN: string[] = []
+  const hT: i32[] = []
+  let k = 0
+  while k < args.length {
+    bindGenWalk(sf.fnParamTypes[k], nodeTyOf(args[k]), hN, hT)
+    k = k + 1
+  }
+  return substTyDeepUnbanked(sf.fnRet, hN, hT)
+}
+
 // Binds and types arm `arm`, a call of member `d` at `args`, whole: every node it owns. A restarted
 // walk empties the decl and type columns and keeps the arms, so a re-used one is re-typed here
 // from this walk's `args` as a fresh one is (D17802).
@@ -2503,7 +2522,9 @@ function ftArmBind(
       j = j + 1
     }
   }
-  nodeTySetGrow(arm, armTy)
+  // A template site's arm holds its term; a closed site's is this walk's own result.
+  const tpl = ftArmTemplateTy(d, args)
+  nodeTySetGrow(arm, if tpl >= 0 && tyHasTyVar(tpl) { tpl } else { armTy })
   numDeliverStamp(arm, armTy, outTy)
   // Each member's result is boxed into the call's joined result where that is a union.
   recordBoxTy(arm, outTy)
