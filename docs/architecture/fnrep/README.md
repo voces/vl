@@ -45,10 +45,7 @@ lowered:
    decision records per call: a Closure class called at several signatures stores one entry per
    key in `$closure_k` ([`member-at-signature`](../proposals/member-at-signature.md)).
    A Tag arm passes its dispatching call's arguments: a copy of the call that takes arguments of
-   its own re-makes its arms at them (`compiler/check_elab_cap.vl:fnTagCallCopy`), and each
-   re-made arm stands for its template arm (`compiler/emit_mono.vl:monoNoteCallTpl`), whose bind
-   row and reach it reads. An arm the decision after the elaboration builds is walked by another
-   elaboration round (`compiler/check_fn_tag.vl:fnTagRedecide`), so its reach is recorded.
+   its own re-makes its arms at them (`compiler/check_elab_cap.vl:fnTagCallCopy`).
    A generic instance's parameters, `let` bindings, their reads, the functions it creates and its
    result read the decided storage by its slot and the parameter's position or the node's source,
    not through a node's type, and a value call's dispatch is keyed by the call's source node. So an
@@ -130,7 +127,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - Legacy: the check-time tag decision decides storage for every held class
   (`compiler/check_fn_tag.vl:fnTagDecide`); removed by FNREP R2.
 - Legacy: the late redecide re-runs that decision after the elaboration
-  (`compiler/check_fn_tag.vl:fnTagRedecide`, looped by `compiler/emit_sections.vl:elabPrepare`); removed by FNREP R3.
+  (`compiler/check_fn_tag.vl:fnTagRedecide`, looped by `compiler/emit_sections.vl:elabPrepare`); it
+  also asks for another round when it builds a call's arms, so the elaboration walks them and
+  records their reach. Arms are built only where a call lacks them for its set's members, and they
+  live for the whole compile, so a round that builds none ends the loop. Removed by FNREP R3.
 - Legacy: the decision is written back through the tag channels so the tag query agrees
   (`compiler/ir_fnrep.vl:irFnrepRetype`, switched by `compiler/emit_state.vl:fnrepSwitchOn`); removed by FNREP R4.
 - Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`); removed by FNREP R4.
@@ -143,8 +143,9 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - Legacy: mono's callback bake and the builder's constant-lambda call path choose Direct from the
   AST; removed by FNREP R2a.
 - Legacy: a Tag arm is a call node of its own beside its dispatching call, sharing its argument
-  nodes, so a copy of the call re-makes its arms (`compiler/check_elab_cap.vl:fnTagCallCopy`), and
-  verifier rule 11 checks an arm's signature, not that its arguments are the call's; removed when
+  nodes, so a copy of the call re-makes its arms (`compiler/check_elab_cap.vl:fnTagCallCopy`), each
+  re-made arm reads its template arm's bind row and reach through mono's call-template map
+  (`compiler/emit_mono.vl:monoNoteCallTpl`), and verifier rule 11 checks an arm's signature, not that its arguments are the call's; removed when
   the builder dispatches on the call's own evaluated arguments.
 - A class with any place in a list element, map value or captured cell is held.
 - An annotation's rows are minted once, before the decision; a re-type of the annotation does not
