@@ -1294,7 +1294,7 @@ function g(p: P | null): i32 | null { return (p?.xs).length } // refused: member
 
 ```vl
 type P = { xs: i32[] }
-function f(p: P | null) { p?.xs[0] = 1 } // refused: cannot index non-array i32[] | null
+function f(p: P | null) { p?.xs[0] = 1 } // refused: a `?.` chain is not a place
 ```
 
 ```vl
@@ -1305,8 +1305,8 @@ print(g({ xs: [4, 5, 6] })) // prints 3
 ```
 
 > Status: a chain whose first receiver is only ever `null` at a generic instance is refused at its
-> second step (D18799); the write refusal names neither the chain nor the fix (D18800); a method
-> step in an un-annotated or generic body is refused at a nullable instance (D18802).
+> second step (D18799), and a method step in an un-annotated or generic body is refused at a
+> nullable instance (D18802).
 
 The door is one-way: guarding only the next step would refuse `p?.xs.length` above, and would
 evaluate `arg()` in `run(null)`.
@@ -1892,6 +1892,9 @@ const s: Showable = { show: () => "x" } // refused: `Showable` is a BOUND, not a
 > Why: A method bound means `x.m(a)` type-checks, so satisfaction is the existing call resolution
 > and cannot disagree with it. A value of a bound type would need dynamic dispatch, which a
 > language that compiles one instance per type does not build.
+
+Open question: whether a generic body may walk `T`'s fields and union members, so a function like
+`fromJson<T>` can be written in VL ([OPEN-QUESTIONS.md Q27](OPEN-QUESTIONS.md#q27)).
 
 <a id="t9-3"></a>**T9.3** A `let` initialised with a generic function keeps the generic type. Another
 generic function of a compatible type may be stored in it. A concrete function may not.

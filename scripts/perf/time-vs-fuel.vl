@@ -1,0 +1,246 @@
+// Set a wall-time profile beside a fuel profile of the same command: where wall time and fuel
+// disagree is the cost the fuel ratchets cannot see (stalls, call frames, the collector's share).
+// Kind: report
+// Run by hand: before a structural perf change, to price what the fuel ratchets cannot see (docs/internals/perf-fuel-blind-2026-12.md).
+// Siblings: scripts/profile-rank.vl and scripts/perf/profile-phases.vl rank one profile; this sets a time profile beside a fuel one.
+//
+//     VL_PROFILE_GUEST=/tmp/t.json vl build compiler/entry.vl -o /tmp/o.wasm --compiler <--names seed>
+//     VL_FUEL=1 VL_PROFILE_GUEST_FUEL=1 VL_PROFILE_GUEST=/tmp/f.json vl build ... (same command)
+//     vl run scripts/perf/time-vs-fuel.vl -- /tmp/t.json /tmp/f.json [top=15]
+//
+// Both columns are SELF shares: a sample's leaf takes the sample (time) or its weight (fuel since
+// the previous sample). A fuel weight smears over the functions that ran in its interval, so read
+// a row of a short leaf as a direction, and a FAMILY row (summed over many sites) as the number.
+// Collector pauses run in the host and land on no leaf: they are outside both columns.
+
+import { exit } from "std:process"
+import { programArgs } from "std:args"
+import { Utf8Error } from "std:utf8"
+import { padLeft, parseI32, toFixed } from "std:fmt"
+import { die } from "../lib/common"
+import {
+  Profile,
+  arr,
+  field,
+  loadProfile,
+  nodeName,
+  rankDesc,
+} from "../lib/profile"
+
+const USAGE = "usage: vl run scripts/perf/time-vs-fuel.vl -- <time.json> <fuel.json> [top]"
+
+// A family is the leaves whose base name starts with one of its prefixes, or equals one of its
+// names; the first family that claims a leaf takes it.
+type Family = { label: string, prefixes: string[], names: string[] }
+
+const FAMILIES: Family[] = [
+  {
+    label: "map operations",
+    prefixes: ["__map_"],
+    names: [],
+  },
+  {
+    label: "string eq/hash",
+    prefixes: ["__str_eq", "__str_hash"],
+    names: [],
+  },
+  {
+    label: "string building",
+    prefixes: ["__str_", "__utf8_"],
+    names: ["fromCodePoints"],
+  },
+  {
+    label: "list growth and copies",
+    prefixes: ["__grow_", "__copy_", "__list_"],
+    names: [],
+  },
+  {
+    label: "arena accessors",
+    prefixes: [],
+    names: ["nodeAt", "tyAt", "repNodeAt", "colAt"],
+  },
+  {
+    label: "generic child walks",
+    prefixes: [],
+    names: [
+      "nodeKidsOf", "nodeChildren", "nodeKidsPush", "unwrapParen", "elseIfLink",
+    ],
+  },
+  {
+    label: "linear list membership",
+    prefixes: [],
+    names: ["i32ListHas", "strListHas"],
+  },
+  {
+    label: "other runtime helpers",
+    prefixes: ["__"],
+    names: [],
+  },
+]
+
+function pct(n: f64, total: f64): string {
+  return padLeft(toFixed(100.0 * n / total, 2), 7, " ")
+}
+
+// `name` without the `$mN` module suffix and the `@file:line` a `--names` seed appends.
+function baseName(name: string): string {
+  let i = 0
+  while i < name.length {
+    if name[i] == 36 || name[i] == 64 { return name.slice(0, i) }
+    i = i + 1
+  }
+  return name
+}
+
+function familyOf(base: string): i32 {
+  let f = 0
+  while f < FAMILIES.length {
+    for p in FAMILIES[f].prefixes {
+      if base.length >= p.length && base.slice(0, p.length) == p { return f }
+    }
+    for n in FAMILIES[f].names {
+      if base == n { return f }
+    }
+    f = f + 1
+  }
+  return -1
+}
+
+// Self weight per leaf base name, into `ids` (shared across both profiles) and `w`; the total.
+function selfShares(
+  p: Profile,
+  fuel: boolean,
+  idOf: Map<string, i32>,
+  names: string[],
+  w: f64[],
+): f64 {
+  const weights: f64[] = []
+  if fuel {
+    const col = field(p.samples, "threadCPUDelta")
+    if col == null {
+      die("time-vs-fuel: the fuel profile carries no sample weights", 2)
+    }
+    for x in arr(col, "time-vs-fuel", "threadCPUDelta") {
+      weights.push(if x is f64 { x } else { 0.0 })
+    }
+  }
+  let total = 0.0
+  let i = 0
+  while i < p.stacks.length {
+    const s = p.stacks[i]
+    if s >= 0 {
+      const wt = if fuel { weights[i] } else { 1.0 }
+      total = total + wt
+      const nm = baseName(nodeName(p, s))
+      let id = idOf[nm] ?? -1
+      if id < 0 {
+        id = names.length
+        idOf[nm] = id
+        names.push(nm)
+      }
+      while w.length <= id { w.push(0.0) }
+      w[id] = w[id] + wt
+    }
+    i = i + 1
+  }
+  return total
+}
+
+function main(argv: string[]): i32 {
+  if argv.length < 2 {
+    print(USAGE)
+    return 2
+  }
+  let top = 15
+  if argv.length > 2 {
+    const t = parseI32(argv[2])
+    if t == null { die("time-vs-fuel: top is not an integer: " + argv[2], 2) }
+    top = t ?? 15
+  }
+  const idOf: Map<string, i32> = Map()
+  const names: string[] = []
+  const tw: f64[] = []
+  const fw: f64[] = []
+  const tt = selfShares(
+    loadProfile(argv[0], "time-vs-fuel"),
+    false,
+    idOf,
+    names,
+    tw,
+  )
+  const ft = selfShares(
+    loadProfile(argv[1], "time-vs-fuel"),
+    true,
+    idOf,
+    names,
+    fw,
+  )
+  while tw.length < names.length { tw.push(0.0) }
+  while fw.length < names.length { fw.push(0.0) }
+  if tt == 0.0 || ft == 0.0 {
+    print("no samples")
+    return 1
+  }
+
+  const famT: f64[] = []
+  const famF: f64[] = []
+  for _ in FAMILIES {
+    famT.push(0.0)
+    famF.push(0.0)
+  }
+  const ids: i32[] = []
+  const over: f64[] = []
+  const under: f64[] = []
+  let k = 0
+  while k < names.length {
+    ids.push(k)
+    const d = tw[k] / tt - fw[k] / ft
+    over.push(d)
+    under.push(0.0 - d)
+    const f = familyOf(names[k])
+    if f >= 0 {
+      famT[f] = famT[f] + tw[k]
+      famF[f] = famF[f] + fw[k]
+    }
+    k = k + 1
+  }
+
+  print("\{toFixed(tt, 0)} time samples; \{toFixed(ft / 1.0e9, 2)}G fuel")
+  print("")
+  print("| family | time % | fuel % | time / fuel |")
+  print("| --- | ---: | ---: | ---: |")
+  let f = 0
+  while f < FAMILIES.length {
+    const ratio = if famF[f] > 0.0 { toFixed((famT[f] / tt) / (famF[f] / ft), 2) } else { "-" }
+    print(
+      "| \{FAMILIES[f].label} | \{pct(famT[f], tt)} | \{pct(famF[f], ft)} | \{ratio} |",
+    )
+    f = f + 1
+  }
+  for side in [0, 1] {
+    print("")
+    if side == 0 {
+      print("leaves that cost more time than fuel (time % - fuel %):")
+    } else {
+      print("leaves that cost more fuel than time:")
+    }
+    print("  time%   fuel%    diff  function")
+    const ranked = rankDesc(ids, if side == 0 { over } else { under })
+    let r = 0
+    while r < ranked.length && r < top {
+      const id = ranked[r]
+      print(
+        "\{pct(tw[id], tt)} \{pct(fw[id], ft)} \{pct(tw[id] / tt * ft - fw[id], ft)}  \{names[id]}",
+      )
+      r = r + 1
+    }
+  }
+  return 0
+}
+
+const argv = programArgs()
+if argv is Utf8Error {
+  die("time-vs-fuel: an argument is not UTF-8: " + argv.msg, 2)
+} else {
+  exit(main(argv))
+}
