@@ -28,7 +28,8 @@ of its holes.
    the solver replays them in. A derived hole (a field, element, return or operand read off another
    hole, or the width a literal takes beside one) records its derivation, so a later pin can
    re-base it on the hole it came from, and the template's column holds it where the type depends
-   on the hole. A read off a narrowed hole derives from the narrowed hole, so at each pin it reads
+   on the hole. Every reader reaches a derived hole's root by one walk over the kinds it crosses
+   (`compiler/check_hole_pins.vl:hdRootThrough`). A read off a narrowed hole derives from the narrowed hole, so at each pin it reads
    the members that pin's test leaves. A union of inference holes (`_ | _`, an `if` over two
    parameters) reads as one hole that each pin answers as the union substituted
    (`compiler/check_tp_join.vl:tyHoleUnionView`, an `HD_ARMJ` of one fact), so a field, element or
@@ -137,8 +138,10 @@ derivation.
 - A derived hole's answer at a pin (`compiler/check_relate_core.vl:substHoleTyReal`) restates the
   checker's rule per derivation kind. `HD_GNOT` and `HD_HWR` read the checker's predicates
   (`elseFaceEmpty`, `tyIsMapCellRecv`) and a coverage fact recorded at the mint; `HD_COAL`,
-  `HD_DISC` and `HD_TVW` still restate theirs, and `HD_OFLD`'s call result
-  (`compiler/check_relate_core.vl:optCallPinRet`) restates T5.2 as the receiver pin's non-null face,
+  `HD_DISC` and `HD_TVW` still restate theirs, and `HD_OFLD` restates T5.2: its read at a pin that
+  is only `null` is `null` (`compiler/check_relate_core.vl:optFieldAtPin`), as is a call off it,
+  and its call result otherwise (`compiler/check_relate_core.vl:optCallPinRet`) is the pinned
+  function's return, nullable where the receiver's pin admits `null`,
   beside the checker's own test of the receiver and the landing slot. `gnotDeadAtPin` drops an arm's diagnostics by the
   template's wider rule (every variant passes the test), while the arm's type reads the
   instance's (`elseFaceEmpty`), since an empty list passes every list test. Removed by INST I3,
@@ -176,7 +179,9 @@ derivation.
   (`compiler/check_null_holes.vl:noteNullHole`, `compiler/check_null_holes.vl:flushNullHoles`,
   `compiler/check_leaf_steps.vl:dstTyOpen`, `compiler/check_leaf_steps.vl:noteLitElemCstrs`), so
   a non-null of it cannot return the hole (`compiler/tyquery.vl:nonNullTy` returns the nullable
-  itself); a hole should carry a type index (a `TyHole`).
+  itself); a hole should carry a type index (a `TyHole`). So `HD_OFLD`'s pin rule answers `null`
+  at a pin that is `null` alone but leaves the closed never-filled nullable open, which the
+  checker reads as `null`.
 - Un-annotated locals, fields, module bindings and open `[]` or `Map()` elements are not in the
   scheme: the first destination wins and the answer can depend on declaration order.
 - A written generic taken as a function value, whose body hands its type parameter to another

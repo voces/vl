@@ -77,7 +77,7 @@ sed and awk, and `seed-sections.sh` calls `scripts/perf/seed-sections.vl`.
 | `scripts/goal-scoreboard.py` | 273 | T | tests/vl_invalid_module_position_test.ts tests/vl_live_sites_test.ts | done: `scripts/goal-scoreboard.vl`, pinned by `tests/vl_goal_scoreboard_test.ts`; the `.py` is deleted |
 | `scripts/inventory/ls.py` | 200 | T | tests/vl-scripts/inventory_rows.test.vl | deleted: `scripts/inventory/ls.vl`, graded beside it flag by flag |
 | `scripts/ladder-census.py` | 884 | T | tests/node/lsp_ratchet_hold.ts tests/vl_kind_ladder_test.ts | done: `scripts/ladder-census.vl` over `scripts/lib/ladder-walk.vl`, the `.py` deleted; `tests/vl-scripts/census_tools.test.vl` pins the Python's output on a fixture tree |
-| `scripts/memo-generation-probe.py` | 403 | T | tests/vl_memo_generation_test.ts | done: `scripts/memo-generation-probe.vl`, rows in `scripts/memo-generation-rows.json`; the `.py` is deleted |
+| `scripts/memo-generation-probe.py` | 403 | T | tests/vl-scripts/memo_generation.test.vl | done: `scripts/memo-generation-probe.vl`, rows in `scripts/memo-generation-rows.json`; the `.py` is deleted |
 | `scripts/plumb-shape-cost.py` | 397 | T | tests/vl_plumb_shape_port_test.ts | done: deleted; `scripts/plumb-shape-cost.vl` runs the gate row and the port test pins its outcomes |
 | `scripts/sentinel-census.py` | 481 | T | tests/vl_budget_mode_test.ts tests/vl_sentinel_index_test.ts | done: `scripts/sentinel-census.vl`, the `.py` deleted; `tests/vl_sentinel_index_test.ts` runs the port |
 | `scripts/silent-sweep/census/gradecensus.py` | 217 | T | tests/vl_regress_port_test.ts | deleted: `census/gradecensus.vl`, grading shared with `regress.vl` through `scripts/lib/census-grade.vl` |
@@ -158,10 +158,10 @@ sed and awk, and `seed-sections.sh` calls `scripts/perf/seed-sections.vl`.
 | `scripts/day-one/file_row.py` | 160 | D | scripts/day-one/README.md | done: deleted; `scripts/day-one/file_row.vl` matched its draft except the regenerate line now naming `sample.vl` |
 | `scripts/day-one/minimise.py` | 258 | D | scripts/day-one/README.md | done: deleted; `scripts/day-one/minimise.vl` (library `reduce.vl`) matched it on every hit kind it could run, and ablates the `imports_pair` hits it crashed on; pinned by `tests/vl_day_one_sampler_test.ts` |
 | `scripts/emit-refusal-sites.py` | 226 | D | CLAUDE.md scripts/capability-probes/README.md | done: `scripts/emit-refusal-sites.vl`, the `.py` deleted; `tests/vl_emit_refusal_sites_test.ts` pins the Python's output on a fixture tree |
-| `scripts/gen-atomic-cases.py` | 291 | D | doc tool (+4) | done: `scripts/gen-atomic-cases.vl` over `scripts/lib/wasm-cases.vl`, the `.py` deleted; `tests/vl_gen_cases_test.ts` |
-| `scripts/gen-conv-cases.py` | 398 | D | doc tool (+4) | done: `scripts/gen-conv-cases.vl`, the `.py` deleted; `tests/vl_gen_cases_test.ts` |
-| `scripts/gen-shift-mask-fold.py` | 159 | D | doc tool (+4) | done: `scripts/gen-shift-mask-fold.vl`, the `.py` deleted; `tests/vl_gen_cases_test.ts` |
-| `scripts/gen-simd-int-cases.py` | 450 | D | doc tool (+4) | done: `scripts/gen-simd-int-cases.vl`, the `.py` deleted; `tests/vl_gen_cases_test.ts` |
+| `scripts/gen-atomic-cases.py` | 291 | D | doc tool (+4) | done: `scripts/gen-atomic-cases.vl` over `scripts/lib/wasm-cases.vl`, the `.py` deleted; `tests/vl-scripts/gen_cases.test.vl` |
+| `scripts/gen-conv-cases.py` | 398 | D | doc tool (+4) | done: `scripts/gen-conv-cases.vl`, the `.py` deleted; `tests/vl-scripts/gen_cases.test.vl` |
+| `scripts/gen-shift-mask-fold.py` | 159 | D | doc tool (+4) | done: `scripts/gen-shift-mask-fold.vl`, the `.py` deleted; `tests/vl-scripts/gen_cases.test.vl` |
+| `scripts/gen-simd-int-cases.py` | 450 | D | doc tool (+4) | done: `scripts/gen-simd-int-cases.vl`, the `.py` deleted; `tests/vl-scripts/gen_cases.test.vl` |
 | `scripts/p7-patch.py` | 156 | D | doc tool (+4) | port to VL or retire (decide at its turn) |
 | `scripts/perf/parent-let-cache-probe.py` | 245 | D | doc tool (+4) | done: deleted; a one-shot probe whose patch anchors were stale (emitter survey row 10 is closed) |
 | `scripts/perf/per-test-rank.py` | 56 | D | doc tool (+4) | done: deleted; `scripts/perf/per-test-rank.vl` matched it on real inputs, pinned by `tests/vl_perf_tools_test.ts` |
@@ -228,7 +228,7 @@ sed and awk, and `seed-sections.sh` calls `scripts/perf/seed-sections.vl`.
 | `scripts/std-math/math-grade.py` | 203 | D | doc tool (+4) | done: deleted; `scripts/std-math/math-grade.vl` grades against a 256-bit multiprecision reference (`bigfloat.vl`) and matched the mpmath grader's report, pinned by `tests/vl-scripts/std_math_grade.test.vl` |
 | `scripts/std-math/trig-grade.py` | 78 | D | doc tool (+4) | done: deleted; `scripts/std-math/trig-grade.vl` grades against a 256-bit multiprecision reference (`bigfloat.vl`) and matched the mpmath grader's report, pinned by `tests/vl-scripts/std_math_grade.test.vl` |
 | `scripts/std-math/trig-remez.py` | 77 | D | doc tool (+4) | done: deleted; the tables it generated are frozen in `std/math.vl` and `std-notes.md` records where they came from |
-| `scripts/twin-agreement.py` | 298 | D | L2 refactor (+6) | done: `scripts/twin-agreement.vl`, the `.py` deleted; `tests/vl_twin_agreement_test.ts` |
+| `scripts/twin-agreement.py` | 298 | D | L2 refactor (+6) | done: `scripts/twin-agreement.vl`, the `.py` deleted; `tests/vl-scripts/twin_agreement.test.vl` |
 
 ### X: deleted in this PR
 

@@ -462,6 +462,116 @@ export function irStrEqFnCode(out: u8[]): i32 {
   return finish("__str_eq__", out)
 }
 
+// `__str_index_of__(s, sub) -> i32`: the first byte index of `sub` in `s`, -1 when none, 0 for
+// an empty `sub`. Each window tests its last byte; a window whose following byte is absent from
+// `sub`'s 64-bit byte filter skips `len(sub) + 1` starts, and a failed verify shifts to the last
+// byte's previous occurrence in `sub`.
+export function irStrIndexOfFnCode(out: u8[]): i32 {
+  begin(I32())
+  const s = param(str())
+  const p = param(str())
+  const n = local(I32(), 2)
+  const m = local(I32(), 3)
+  const ss = local(I32(), 4)
+  const ps = local(I32(), 5)
+  const pe = local(I32(), 6)
+  const lastc = local(I32(), 7)
+  const skip = local(I32(), 8)
+  const j = local(I32(), 9)
+  const k = local(I32(), 10)
+  const kEnd = local(I32(), 11)
+  const d = local(I32(), 12)
+  const c = local(I32(), 13)
+  const sb = local(back(), 14)
+  const pb = local(back(), 15)
+  const mask = local(I64(), 16)
+  const o = local(I32(), -1)
+  open()
+  yieldIf(test("eq", tee(m, strLen(p)), i32(0)), 0, i32(0))
+  set(n, strLen(s))
+  yieldIf(test("gt", m, n), 0, i32(-1))
+  set(sb, strBack(s))
+  set(pb, strBack(p))
+  set(ss, strStart(s))
+  set(ps, strStart(p))
+  set(pe, add(ps, sub(m, i32(1))))
+  set(lastc, byteAt(pb, pe))
+  set(skip, sub(m, i32(1)))
+  set(
+    mask,
+    op(I64(), "shl", { oiRep: I64(), oiBits: 1 }, instr(I64(), 0xad, [lastc])),
+  )
+  // The filter and the shift, over every byte of `sub` but its last.
+  set(j, ps)
+  open()
+  exitIf(test("ge", j, pe), 1)
+  set(c, byteAt(pb, j))
+  set(
+    mask,
+    op(
+      I64(),
+      "or",
+      mask,
+      op(I64(), "shl", { oiRep: I64(), oiBits: 1 }, instr(I64(), 0xad, [c])),
+    ),
+  )
+  const again = test("eq", c, lastc)
+  open()
+  set(skip, sub(sub(pe, j), i32(1)))
+  when(again, close())
+  set(j, add(j, i32(1)))
+  loopIn(1, close())
+  // `k` is the backing index of the window's last byte. It passes `kEnd` by less than 2^31, so
+  // `k - kEnd` is exact even where `k` itself wraps, on a backing past 1 GiB.
+  set(k, add(ss, sub(m, i32(1))))
+  set(kEnd, add(ss, sub(n, i32(1))))
+  open()
+  yieldIf(test("gt", sub(k, kEnd), i32(0)), 0, i32(-1))
+  const hit = test("eq", byteAt(sb, k), lastc)
+  open()
+  set(d, sub(k, pe))
+  set(j, ps)
+  open()
+  const full = test("ge", j, pe)
+  open()
+  hb[hb.length - 1].push(
+    node(
+      { brLabel: 0, brHas: true, brVal: sub(sub(k, ss), sub(m, i32(1))) },
+      I32(),
+    ),
+  )
+  when(full, close())
+  exitIf(test("ne", byteAt(pb, j), byteAt(sb, add(j, d))), 5)
+  set(j, add(j, i32(1)))
+  loopIn(5, close())
+  set(k, add(k, skip))
+  when(hit, close())
+  // The byte after the window: absent from `sub`, no start up to it can match.
+  const more = test("lt", sub(k, kEnd), i32(0))
+  open()
+  const bit = op(
+    I64(),
+    "shl",
+    { oiRep: I64(), oiBits: 1 },
+    instr(I64(), 0xad, [byteAt(sb, add(k, i32(1)))]),
+  )
+  const absent = test(
+    "eq",
+    op(I64(), "and", mask, bit),
+    { oiRep: I64(), oiBits: 0 },
+  )
+  open()
+  set(k, add(k, m))
+  when(absent, close())
+  when(more, close())
+  set(k, add(k, i32(1)))
+  loopIn(3, close())
+  set(o, i32(-1))
+  put({ bkLabel: 0, bkBody: close(), bkOut: o.ov })
+  ret(o)
+  return finish("__str_index_of__", out)
+}
+
 // `__str_concat__(a, b) -> (ref str)`: a fresh exact-fit backing holding a's bytes then b's,
 // each copied from its own `start`.
 export function irStrConcatFnCode(out: u8[]): i32 {

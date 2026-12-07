@@ -48,7 +48,6 @@ FUEL_WARM=8
 WEIGHTS='
 vl_invalid_module_types_test.ts 37
 selfhost_native_release_inline_test.ts 33.2
-vl_seed_gc_headroom_test.ts 30
 selfhost_native_align_test.ts 29.6
 vl_distilled_tools_test.ts 24
 vl_capability_probes_port_test.ts 19
@@ -62,12 +61,10 @@ vl_check_fix_test.ts 6.6
 vl_memarg_offset_test.ts 6.3
 vl_day_one_sampler_test.ts 6
 vl_inventory_ls_test.ts 6
-vl_memo_generation_test.ts 6
 vl_engine_test.ts 5.2
 vl_module_cache_test.ts 5
 vl_survey_regrade_port_test.ts 5
 vl_sweep_test.ts 5
-vl_twin_agreement_test.ts 5
 vl_initial_memory_test.ts 3.9
 vl_large_source_test.ts 3.7
 vl_render_parse_budget_test.ts 3.4
@@ -80,11 +77,9 @@ vl_getter_codegen_test.ts 3
 vl_perf_tools_test.ts 3
 selfhost_native_release_escape_test.ts 2.9
 selfhost_native_release_melt_test.ts 2.9
-vl_gen_cases_test.ts 2.8
 selfhost_native_release_bounds_test.ts 2.5
 vl_seed_provenance_test.ts 2.1
 vl_check_dir_test.ts 2
-vl_dup_census_test.ts 2
 vl_match_br_table_test.ts 2
 vl_seed_memo_test.ts 2
 vl_widen_hint_test.ts 2
@@ -96,7 +91,6 @@ vl_run_cache_test.ts 1.6
 vl_import_memory_test.ts 1.2
 vl_seed_size_test.ts 1.2
 vl_check_json_test.ts 1.1
-vl_gc_heap_shape_test.ts 1.1
 vl_getter_body_shape_test.ts 1.1
 vl_opt_after_link_test.ts 1.1
 selfhost_native_release_leaf_test.ts 1

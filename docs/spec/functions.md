@@ -800,7 +800,6 @@ print(strings({ a: "x", b: 1, c: "y" })) // prints 2
 ```
 
 ```vl
-// diverges: D18840
 type Meters = new f64
 function g<T>(x: f64): T | null {
   if x is T { return x }
@@ -813,8 +812,6 @@ print(g<Meters>(1.0) == null) // prints true
 > is refused as an undeclared identifier, `refuse "…"` as an arm body is a parse error, and an
 > `infer` pattern is refused as a pattern that is not a type. A value named like a type parameter
 > is matched as a value today; [T9.11](#t9-11) refuses that name where a match or test reads it.
-> A value test whose pattern is a type parameter tests the erased representation today, so
-> `g<Meters>(1.0)` gives `1` (D18840).
 
 > Cost: an untaken arm is not built, so a match costs nothing at run time. In an arm with several
 > members (`i32 | f64 => x * 2`), an operator on a value of the scrutinee's type resolves through
