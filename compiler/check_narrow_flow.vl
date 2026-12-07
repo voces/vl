@@ -5906,7 +5906,7 @@ function isTestLeafBrandsApart(m: i32, t: i32): boolean {
   if tyHasHole(m) || tyHasHole(t) || tyHasTyVar(m) || tyHasTyVar(t) {
     return false
   }
-  return tySame(m, t) && tyBrandsDiffer(m, t, 8)
+  return tySame(m, t) && tyBrandsCmp(m, t, 24) == 1
 }
 
 // `isTestAnswer` for one member `m` of the operand against `t`.
@@ -5918,10 +5918,8 @@ function isTestMemberAnswer(m: i32, t: i32, depth: i32): i32 {
   const tt = tyAt(t)
   if mt is TyVar || tt is TyVar || tyIsHole(m) || tyIsHole(t) { return -1 }
   if m == t { return 1 }
-  // A value crosses into or out of a nominal type only through `as` (T10.2): a value of one brand
-  // is never one of another or of its base, whatever the shared representation. A tested brand is
-  // judged whole, before its own shape is split.
-  if nomNameOfTy(t) != "" && nomNameOfTy(m) != nomNameOfTy(t) { return 0 }
+  // A value crosses into or out of a nominal type only through `as` (T10.2).
+  if isTestMemberBrandApart(m, t, depth) { return 0 }
   if isNullTy(m) { return if tyBearsNull(t) { 1 } else { 0 } }
   if isNullTy(t) { return 0 }
   // A tested union or nullable holds where one of its members does.
@@ -5936,8 +5934,7 @@ function isTestMemberAnswer(m: i32, t: i32, depth: i32): i32 {
     }
     return if any1 { 1 } else if all0 { 0 } else { -1 }
   }
-  if isTestLeafBrandsApart(m, t) { return 0 }
-  if (tySame(m, t) && !tyBrandsDiffer(m, t, 8)) || tyUnionCovers(t, m) {
+  if (tySame(m, t) && tyBrandsCmp(m, t, 24) == 0) || tyUnionCovers(t, m) {
     return 1
   }
   // A value of one kind is never one of another: a scalar, a record, a list, a map, a function.
@@ -5993,68 +5990,76 @@ function isTestMemberAnswer(m: i32, t: i32, depth: i32): i32 {
   return -1
 }
 
-// Whether types `a` and `b`, which `tySame` relates, carry different nominal brands at a position
-// both share. Read-only marks, literal spellings and an open part are not brand evidence.
-function tyBrandsDiffer(a: i32, b: i32, depth: i32): boolean {
-  if a == b
-    || depth <= 0
-    || a < 0
-    || b < 0
-    || a >= T.tys.length
-    || b >= T.tys.length {
-    return false
+// How the nominal brands of types `a` and `b`, which `tySame` relates, compare at the positions
+// both share: 1 a pair differs, 0 every pair agrees, -1 undecided past the depth bound. Read-only
+// marks, literal spellings and an open part are not brand evidence. Its readers pass `tySame`'s own
+// bound, so a pair `tySame` relates is compared whole.
+function tyBrandsCmp(a: i32, b: i32, depth: i32): i32 {
+  if a == b { return 0 }
+  if depth <= 0 || a < 0 || b < 0 || a >= T.tys.length || b >= T.tys.length {
+    return -1
   }
-  if nomNameOfTy(a) != nomNameOfTy(b) { return true }
+  if nomNameOfTy(a) != nomNameOfTy(b) { return 1 }
   const x = tyAt(a)
   const y = tyAt(b)
   if x is TyArray && y is TyArray {
-    return tyBrandsDiffer(x.aElem, y.aElem, depth - 1)
+    return tyBrandsCmp(x.aElem, y.aElem, depth - 1)
   }
   if x is TyNullable && y is TyNullable {
-    return tyBrandsDiffer(x.nInner, y.nInner, depth - 1)
+    return tyBrandsCmp(x.nInner, y.nInner, depth - 1)
   }
   if x is TyMap && y is TyMap {
-    return tyBrandsDiffer(x.mKey, y.mKey, depth - 1)
-      || tyBrandsDiffer(x.mVal, y.mVal, depth - 1)
+    return tyBrandsJoin(
+      tyBrandsCmp(x.mKey, y.mKey, depth - 1),
+      tyBrandsCmp(x.mVal, y.mVal, depth - 1),
+    )
   }
+  let r = 0
   if x is TyObj && y is TyObj {
     let i = 0
     while i < x.objFieldNames.length {
       const f = objFieldType(y, x.objFieldNames[i])
-      if f >= 0 && tyBrandsDiffer(x.objFieldTypes[i], f, depth - 1) {
-        return true
+      if f >= 0 {
+        r = tyBrandsJoin(r, tyBrandsCmp(x.objFieldTypes[i], f, depth - 1))
       }
       i = i + 1
     }
-    return false
   }
   if x is TyFunc
     && y is TyFunc
     && x.fnParamTypes.length == y.fnParamTypes.length {
     let i = 0
     while i < x.fnParamTypes.length {
-      if tyBrandsDiffer(x.fnParamTypes[i], y.fnParamTypes[i], depth - 1) {
-        return true
-      }
+      r = tyBrandsJoin(
+        r,
+        tyBrandsCmp(x.fnParamTypes[i], y.fnParamTypes[i], depth - 1),
+      )
       i = i + 1
     }
-    return tyBrandsDiffer(x.fnRet, y.fnRet, depth - 1)
+    r = tyBrandsJoin(r, tyBrandsCmp(x.fnRet, y.fnRet, depth - 1))
   }
   // A union member differs when its structural counterparts all differ by a brand.
   if x is TyUnion && y is TyUnion {
     for m in x.uMembers {
       let shared = false
-      let agrees = false
+      let best = 1
       for n in y.uMembers {
         if tySame(m, n) {
           shared = true
-          if !tyBrandsDiffer(m, n, depth - 1) { agrees = true }
+          const c = tyBrandsCmp(m, n, depth - 1)
+          if c == 0 || (c == -1 && best == 1) { best = c }
         }
       }
-      if shared && !agrees { return true }
+      if shared { r = tyBrandsJoin(r, best) }
     }
   }
-  return false
+  return r
+}
+
+// Two brand comparisons of parts joined: a difference anywhere is one, else undecided anywhere is.
+function tyBrandsJoin(p: i32, q: i32): i32 {
+  if p == 1 || q == 1 { return 1 }
+  return if p == -1 || q == -1 { -1 } else { 0 }
 }
 
 // A non-null arm over a place typed exactly `null` holds nothing: the place reads as `never` and
