@@ -228,7 +228,7 @@ sed and awk, and `seed-sections.sh` calls `scripts/perf/seed-sections.vl`.
 | `scripts/std-math/math-grade.py` | 203 | D | doc tool (+4) | done: deleted; `scripts/std-math/math-grade.vl` grades against a 256-bit multiprecision reference (`bigfloat.vl`) and matched the mpmath grader's report, pinned by `tests/vl-scripts/std_math_grade.test.vl` |
 | `scripts/std-math/trig-grade.py` | 78 | D | doc tool (+4) | done: deleted; `scripts/std-math/trig-grade.vl` grades against a 256-bit multiprecision reference (`bigfloat.vl`) and matched the mpmath grader's report, pinned by `tests/vl-scripts/std_math_grade.test.vl` |
 | `scripts/std-math/trig-remez.py` | 77 | D | doc tool (+4) | done: deleted; the tables it generated are frozen in `std/math.vl` and `std-notes.md` records where they came from |
-| `scripts/twin-agreement.py` | 298 | D | L2 refactor (+6) | done: `scripts/twin-agreement.vl`, the `.py` deleted; `tests/vl_twin_agreement_test.ts` |
+| `scripts/twin-agreement.py` | 298 | D | L2 refactor (+6) | done: `scripts/twin-agreement.vl`, the `.py` deleted; `tests/vl-scripts/twin_agreement.test.vl` |
 
 ### X: deleted in this PR
 
