@@ -33,6 +33,7 @@ with status `planned`, saying what it would replace in "How it would be built", 
 | [`fn-param-key`](fn-param-key.md) | a key entry a function value binds is its solved type; its member set is one separate entry |
 | [`member-at-signature`](member-at-signature.md) | every call through a decided class at signature `s` reaches each member at `s`, converted at the call, never at the delivery site |
 | [`write-sites`](write-sites.md) | every write to a place reaches every analysis that reads writes, through one enumeration of write sites and of the expressions that carry a value to them |
+| [`js-embed`](js-embed.md) | every fact a JS host needs to call a module is in the module; one loader reads it and owns the glue |
 
 ## Lifecycle
 
