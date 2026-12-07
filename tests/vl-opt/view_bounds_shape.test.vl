@@ -1,0 +1,228 @@
+// The view bounds check, pinned as a shape (webcraft P1.4, buffer-design.md §M): per
+// `bench/buffer-view-bounds/` fixture and optimizer rung, the `unreachable`, call and
+// `struct.get` instructions lexically inside at least one `loop` of the program's own functions
+// (std's and the runtime's are no kernel's), read off a `wasm-tools print` dump of a `--names`
+// build. A moved cell is a P1.4 finding: re-derive it from the disassembly and re-justify §M.
+// The `-O3` cells of each shape also carry the P1.4 contract, stated directly below.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { codePoints, join, split, startsWith, trim } from "std:str"
+import {
+  binaryen,
+  env,
+  mustRun,
+  runIn,
+  scratchDir,
+  wasmTools,
+} from "../vl/support/harness"
+
+type Counts = { trap: i32, call: i32, sget: i32 }
+type Row = { fixture: string, none: Counts, o: Counts, o3: Counts }
+
+function c(trap: i32, call: i32, sget: i32): Counts {
+  return { trap: trap, call: call, sget: sget }
+}
+
+function row(fixture: string, none: Counts, o: Counts, o3: Counts): Row {
+  return { fixture: fixture, none: none, o: o, o3: o3 }
+}
+
+// `[trap, call, sget]` per rung. At `none` the accessors are calls and the traps sit in their
+// callees; at `-O3` the full check is inlined at two traps per access and no rung removes it.
+// The `hoist` rows are the control (base and count out of the loop, a bare intrinsic); the `buf`
+// rows isolate the call from the check. `axpy-fencedhoist`'s seventh trap and `soa-at`'s 12
+// `struct.get`s are the per-trip view construction the driver's trip loop contains, which a
+// loop-membership counter cannot tell from per-element reads.
+function table(): Row[] {
+  return [
+    row("scale-view", c(0, 3, 1), c(2, 2, 0), c(4, 1, 0)),
+    row("scale-buf", c(0, 3, 0), c(0, 1, 0), c(0, 1, 0)),
+    row("scale-hoist", c(0, 1, 0), c(0, 1, 0), c(0, 1, 0)),
+    row("reduce-view", c(0, 2, 1), c(2, 1, 0), c(2, 1, 0)),
+    row("reduce-buf", c(0, 2, 0), c(0, 1, 0), c(0, 1, 0)),
+    row("reduce-hoist", c(0, 1, 0), c(0, 1, 0), c(0, 1, 0)),
+    row("axpy-view", c(0, 4, 1), c(2, 3, 0), c(6, 1, 0)),
+    row("axpy-fencedhoist", c(6, 1, 0), c(7, 1, 0), c(7, 1, 0)),
+    row("axpy-at", c(0, 4, 0), c(2, 3, 0), c(6, 1, 0)),
+    row("axpy-buf", c(0, 4, 0), c(0, 1, 0), c(0, 1, 0)),
+    row("axpy-hoist", c(0, 1, 0), c(0, 1, 0), c(0, 1, 0)),
+    row("soa-view", c(0, 13, 0), c(0, 13, 0), c(24, 1, 0)),
+    row("soa-at", c(0, 13, 0), c(0, 13, 0), c(24, 1, 0)),
+    row("rows-view", c(0, 3, 0), c(2, 2, 0), c(4, 1, 0)),
+    row("rows-buf", c(0, 3, 0), c(0, 1, 0), c(0, 1, 0)),
+    row("rows-hoist", c(0, 1, 0), c(0, 1, 0), c(0, 1, 0)),
+  ]
+}
+
+// The first token of a trimmed line: up to whitespace or `(`.
+function firstTok(line: string): string {
+  const cps = codePoints(line)
+  let n = 0
+  while n < cps.length && cps[n] != 32 && cps[n] != 9 && cps[n] != 40 {
+    n = n + 1
+  }
+  return line.slice(0, n)
+}
+
+// Whether a `(func` header is the program's own: not std's (`$name@std:<module>:<line>`) and
+// not the runtime's (`$__name__`), but the start function an optimized driver is inlined into.
+function ownFunc(line: string): boolean {
+  const sp = split(line, " ")
+  if sp.length < 2 { return true }
+  const name = sp[1]
+  if !startsWith(name, "$") { return true }
+  if name.includes("@std:") { return false }
+  if startsWith(name, "$__") && !startsWith(name, "$__start__") { return false }
+  return true
+}
+
+// Instructions inside at least one `loop`, over a flat `wasm-tools print` dump.
+function countInLoops(wat: string): Counts {
+  let stack: string[] = []
+  let loops = 0
+  let trap = 0
+  let call = 0
+  let sget = 0
+  let own = false
+  for raw in split(wat, "\n") {
+    const line = trim(raw)
+    if startsWith(line, "(func") {
+      stack = []
+      loops = 0
+      own = ownFunc(line)
+    } else if own {
+      const tok = firstTok(line)
+      if (
+        tok == "block"
+        || tok == "loop"
+        || tok == "if"
+        || tok == "try"
+        || tok == "try_table"
+      ) {
+        stack.push(tok)
+        if tok == "loop" { loops = loops + 1 }
+      } else if tok == "end" {
+        if stack.length > 0 {
+          const top = stack.pop()
+          if top == "loop" { loops = loops - 1 }
+        }
+      } else if loops > 0 {
+        if tok == "unreachable" {
+          trap = trap + 1
+        } else if tok == "call" || tok == "call_ref" || tok == "return_call" {
+          call = call + 1
+        } else if tok == "struct.get" {
+          sget = sget + 1
+        }
+      }
+    }
+  }
+  return c(trap, call, sget)
+}
+
+function src(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4) + "/bench/buffer-view-bounds"
+}
+
+// `fixture` built at `flag` ("" for none) on the suite's own `wasm-opt`, then counted.
+function shapeOf(dir: string, fixture: string, flag: string): Counts {
+  const out = dir + "/" + fixture + flag + ".wasm"
+  const argv = [
+    "env",
+    "VL_WASM_OPT=" + binaryen("wasm-opt"),
+    env("VL_BIN"),
+    "build",
+    src() + "/" + fixture + ".vl",
+    "--compiler",
+    env("VL_COMPILER_WASM"),
+    "--names",
+    "-o",
+    out,
+  ]
+  if flag != "" { argv.push(flag) }
+  const b = runIn(src(), argv)
+  if b.code != 0 {
+    fail(
+      "vl build "
+        + fixture
+        + " "
+        + flag
+        + " exited \{b.code}: "
+        + decodeUtf8Lossy(b.stderr),
+    )
+  }
+  return countInLoops(mustRun(wasmTools(), ["print", out]))
+}
+
+function show(x: Counts): string { return "[\{x.trap},\{x.call},\{x.sget}]" }
+
+function differs(a: Counts, b: Counts): boolean {
+  return a.trap != b.trap || a.call != b.call || a.sget != b.sget
+}
+
+// The P1.4 contract over a `-O3` build: the fence survives in a `-view`, an unfenced `-buf` has
+// no check, and the `-hoist` fast pattern is bare (no check, at most the driver's one call).
+function contract(fixture: string, got: Counts): string {
+  const shape = split(fixture, "-")[0]
+  const kind = fixture.slice(shape.length + 1, fixture.length)
+  const isShape = shape == "scale"
+    || shape == "reduce"
+    || shape == "axpy"
+    || shape == "rows"
+  if !isShape { return "" }
+  if kind == "view" && got.trap == 0 {
+    return fixture
+      + " has no trap left inside its loop at -O3: the per-access bounds check was eliminated. That is a real improvement and a documentation change: buffer-design.md §M and webcraft-requirements.md P1.4 both state that it survives."
+  }
+  if kind == "buf" && got.trap != 0 {
+    return fixture
+      + " has \{got.trap} trap(s) inside its loop at -O3: the unfenced twin is no longer unfenced, so (view - buf) stops measuring the fence."
+  }
+  if kind == "hoist" && (got.trap != 0 || got.call > 1) {
+    return fixture
+      + " is not bare at -O3: [trap,call] = [\{got.trap},\{got.call}]. The fast pattern documented in §M5 must lower to the intrinsic with nothing per access."
+  }
+  return ""
+}
+
+for r in table() {
+  it("view-bounds shape: " + r.fixture, () => {
+    const dir = scratchDir("viewbounds-" + r.fixture)
+    const bad: string[] = []
+    const seen: string[] = []
+    const rungs = [
+      { name: "none", flag: "", want: r.none },
+      { name: "O", flag: "-O", want: r.o },
+      { name: "O3", flag: "-O3", want: r.o3 },
+    ]
+    let o3 = c(0, 0, 0)
+    for rung in rungs {
+      const got = shapeOf(dir, r.fixture, rung.flag)
+      if rung.name == "O3" { o3 = got }
+      seen.push(rung.name + "=" + show(got))
+      if differs(got, rung.want) {
+        bad.push(
+          rung.name
+            + ": [trap,call,sget] = "
+            + show(got)
+            + ", want "
+            + show(rung.want),
+        )
+      }
+    }
+    if bad.length > 0 {
+      fail(
+        r.fixture
+          + " loop shape moved — "
+          + join(bad, "; ")
+          + "\n  observed: "
+          + join(seen, " ")
+          + "\n  A moved cell is a P1.4 finding: re-derive it from the disassembly and\n  re-justify buffer-design.md §M in the same commit.",
+      )
+    }
+    const broken = contract(r.fixture, o3)
+    if broken != "" { fail(broken) }
+  })
+}

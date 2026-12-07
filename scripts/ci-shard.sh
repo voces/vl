@@ -69,7 +69,6 @@ vl_survey_regrade_port_test.ts 5
 vl_sweep_test.ts 5
 vl_twin_agreement_test.ts 5
 vl_initial_memory_test.ts 3.9
-vl_buffer_view_bounds_shape_test.ts 3.8
 vl_large_source_test.ts 3.7
 vl_render_parse_budget_test.ts 3.4
 vl_budget_mode_test.ts 3.2
