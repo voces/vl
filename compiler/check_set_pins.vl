@@ -5,15 +5,18 @@
 // Pins only grow, and are dropped at the start of a module's check.
 // Design: docs/architecture/proposals/place-sig.md.
 
-import { elabFnSetTyMint, fnTagMembers, fnTagSetOfTy } from "./check_elab_cap"
+import { elabFnSetTyMint, elabFnSetTyMintAt, fnTagMembers, fnTagSetOfTy } from "./check_elab_cap"
 import { i32ToStr } from "./ast"
 import { T, TyArray, TyFunc, mkArrayTy, mkArrayViewTy, tyAt } from "./check_types"
 
 let spMembers: {[i32]: i32[]} = Map()
+// By pinned node: the join of its members' results at its signature's parameters, or -1.
+let spRes: {[i32]: i32} = Map()
 export let setPinAny = false
 
 export function setPinReset() {
   spMembers = Map()
+  spRes = Map()
   spRet = Map()
   spPend = 0
   setPinAny = false
@@ -23,30 +26,21 @@ export function setPinReset() {
 // The members node `ix` is pinned to, or none.
 export function setPinAt(ix: i32): i32[] { return spMembers[ix] ?? [] }
 
-// Pins node `ix` to members `ms` (ascending); whether the pin is new or grew.
-export function setPinGrow(ix: i32, ms: i32[]): boolean {
+// Pins node `ix` to members `ms` (ascending) and result `r` (-1 to keep the node's own); whether
+// the pin is new or changed.
+export function setPinPut(ix: i32, ms: i32[], r: i32): boolean {
   const have = spMembers[ix] ?? []
-  const out: i32[] = have.slice(0, have.length)
-  let grew = false
-  for m in ms {
-    let at = 0
-    while at < out.length && out[at] < m { at = at + 1 }
-    if at >= out.length || out[at] != m {
-      out.push(m)
-      let k = out.length - 1
-      while k > at {
-        out[k] = out[k - 1]
-        k = k - 1
-      }
-      out[at] = m
-      grew = true
-    }
+  let same = have.length == ms.length && (spRes[ix] ?? -1) == r
+  let i = 0
+  while same && i < ms.length {
+    if have[i] != ms[i] { same = false }
+    i = i + 1
   }
-  if grew {
-    spMembers[ix] = out
-    setPinAny = true
-  }
-  return grew
+  if same { return false }
+  spMembers[ix] = ms
+  spRes[ix] = r
+  setPinAny = true
+  return true
 }
 
 // Whether type `t`'s set is already members `ms`.
@@ -65,12 +59,13 @@ export function setPinHolds(t: i32, ms: i32[]): boolean {
 export function setPinApply(ix: i32, t: i32): i32 {
   const ms = spMembers[ix] ?? []
   if ms.length == 0 || t < 0 || t >= T.tys.length { return t }
+  const r = spRes[ix] ?? -1
   const d = tyAt(t)
-  if d is TyFunc { return elabFnSetTyMint(t, ms) }
+  if d is TyFunc { return setPinMint(t, ms, r) }
   if d is TyArray {
     const e = d.aElem
     if e >= 0 && e < T.tys.length && tyAt(e) is TyFunc {
-      const me = elabFnSetTyMint(e, ms)
+      const me = setPinMint(e, ms, r)
       if me == e { return t }
       return if d.aRead == 1 { mkArrayViewTy(me) } else { mkArrayTy(me) }
     }
@@ -113,3 +108,8 @@ export function setPinPendNote(ix: i32) {
 }
 export function setPinPendCount(): i32 { return spPend }
 export function setPinPendAt(): i32 { return spPendAt }
+
+// Function type `t` carrying members `ms`, at result `r` when one is pinned.
+function setPinMint(t: i32, ms: i32[], r: i32): i32 {
+  return if r >= 0 { elabFnSetTyMintAt(t, ms, r) } else { elabFnSetTyMint(t, ms) }
+}
