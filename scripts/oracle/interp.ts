@@ -1250,6 +1250,23 @@ export class Interp {
   tick() { if (++this.steps > this.fuel) throw new Unsupported("fuel exhausted (oracle step budget)"); }
 
   // ── types: resolution, conformance, delivery ──
+  // S2.3: the fields of a record under construction's annotation, a `let` with no initialiser not
+  // yet assigned whole or field by field; null for any other binding.
+  consFields(b: Box | undefined, env: Env): { name: string; ty: Ty }[] | null {
+    if (!b || !b.unset || !b.ty) return null;
+    let t: Ty;
+    try { t = this.resolve(b.ty, env); } catch { return null; }
+    return t.k === "rec" ? t.fields : null;
+  }
+  // S2.3: `finish r` is the record when every field is assigned, else null.
+  finish(e: Extract<Expr, { k: "call" }>, env: Env): Val {
+    const a = e.args[0]?.e;
+    const b = a && a.k === "id" ? env.lookup(a.name) : undefined;
+    if (!b) throw new TypeFault("finish of no binding");
+    if (!b.unset) return b.v;
+    const fs = this.consFields(b, env), r = b.v;
+    return fs && r instanceof Rec && fs.every((f) => r.f.has(f.name)) ? r : null;
+  }
   resolve(t: Ty, env: Env, seen = 0): Ty {
     if (t.k === "inter") {
       // One reduced type per intersection, so the walks that memoise by type see the same object.
@@ -3063,6 +3080,15 @@ export class Interp {
         return e.prefix ? nv : cur;
       }
       case "member": {
+        // S2.3: an assigned field of a record under construction.
+        if (e.e.k === "id") {
+          const b = env.lookup(e.e.name);
+          if (b?.unset && b.v instanceof Rec && this.consFields(b, env)) {
+            const fv = b.v.f.get(e.name);
+            if (fv === undefined) throw new Trap(`'${e.e.name}.${e.name}' is read before its assignment`);
+            return fv;
+          }
+        }
         if (activePlaces > 0) { const pk = placeKey(e); const pv = pk === null ? undefined : env.lookupPlace(pk); if (pv !== undefined) return pv; }
         const o = activePlaces > 0 ? this.placeRead(e.e, env) : this.eval(e.e, env, null);
         // One `?.` guards the whole chain to its right (D1815): `o?.y.z` is null when `o` is.
@@ -3911,6 +3937,8 @@ export class Interp {
       try { const st = this.declTy(t.e, env); if (st) frozenTy.set(recv, st); } catch { /* undeclared */ }
       return { k: "index", e: recv, i: { k: "val", v: this.eval(t.i, env, null) } };
     }
+    // S2.3: a record under construction's field is stored through its binding.
+    if (t.k === "member" && t.e.k === "id" && this.consFields(env.lookup(t.e.name), env)) return t;
     if (t.k === "member") return { k: "member", e: { k: "val", v: this.eval(t.e, env, null) }, name: t.name, opt: t.opt };
     return t;
   }
@@ -3980,6 +4008,19 @@ export class Interp {
       return;
     }
     if (t.k === "member") {
+      // S2.3: a field store into a record under construction; the record is assigned once every
+      // field is.
+      if (t.e.k === "id") {
+        const b = env.lookup(t.e.name), fs = this.consFields(b, env);
+        const ft = fs?.find((f) => f.name === t.name);
+        if (b && fs && ft) {
+          if (!(b.v instanceof Rec)) b.v = new Rec(new Map());
+          const r = b.v as Rec;
+          r.f.set(t.name, this.deliver(v, ft.ty, env, `field '${t.name}'`));
+          if (fs.every((f) => r.f.has(f.name)) && (!b.modUnset || this.depth === 0)) b.unset = b.modUnset = false;
+          return;
+        }
+      }
       const o = this.eval(t.e, env, null);
       if (!(o instanceof Rec)) throw new TypeFault("field store into " + show(o));
       // A slot built at a union of numbers keeps the arm a value names, typed or constant (D2627).
@@ -4078,6 +4119,7 @@ export class Interp {
   }
 
   call(e: Extract<Expr, { k: "call" }>, env: Env, exp: Ty | null = null): Val {
+    if (e.f.k === "id" && e.f.name === "$finish") return this.finish(e, env);
     const site = this.siteOf(e, env);
     this.pendingSite = site;
     if (e.f.k === "member") {

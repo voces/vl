@@ -16,6 +16,12 @@ export let daLive: i32[] = []
 // entry — which is what keeps a function body off the module's whole dead zone.
 const daPos: i32[] = []
 const daGen: i32[] = []
+// Per id, 1 for a may-fact that a loop's rollback keeps: one a loop body adds stays added after
+// the loop, since the body may have run. A record under construction's `finish` is one.
+let daSticky: i32[] = []
+let daStickyAny = false
+// The live sets of the enclosing frames, innermost last, as `daEnterFrame` set them aside.
+let daOuterLive: i32[][] = []
 // Every generation is minted from `daGenSeq`, which only ever rises, so two SIBLING frames
 // never share one — a row the first left behind cannot read as live inside the second.
 let daGenSeq = 1
@@ -276,6 +282,9 @@ export function daJoinArms(
 // older generation, so a recycled id reads as absent rather than as that row.
 export function daResetForCheck() {
   daLive = []
+  daOuterLive = []
+  daSticky = []
+  daStickyAny = false
   daFrameGen = []
   daFrameMark = []
   daOpKind = []
@@ -313,6 +322,7 @@ export function daTopSettle(stmt: i32, decl: i32) {
 // Returns the enclosing live set, to hand back to `daLeaveFrame`.
 export function daEnterFrame() {
   const saved = daLive
+  daOuterLive.push(saved)
   daFrameGen.push(daCurGen)
   daFrameMark.push(daMark())
   daGenSeq = daGenSeq + 1
@@ -331,6 +341,50 @@ export function daLeaveFrame(saved: i32[]) {
   daRelease(m)
   daCurGen = daFrameGen[daFrameGen.length - 1]
   daFrameGen.pop()
+  if daOuterLive.length > 0 { daOuterLive.pop() }
   daLive = saved
   return 0
+}
+
+// `daAdd` of the interned id `sid`, as a may-fact a loop's rollback keeps (`daLoopEnd`).
+export function daAddSticky(sid: i32) {
+  if sid < 0 { return 0 }
+  sidArrPut(daSticky, sid, 1)
+  daStickyAny = true
+  return daAddSid(sid)
+}
+
+// Close a loop body's rollback point `m`: the body may run zero times, so what it assigned is
+// undone, and what it may have done stays done (`daAddSticky`).
+export function daLoopEnd(m: i32) {
+  const keep: i32[] = []
+  if daStickyAny {
+    let i = m
+    while i < daOpSid.length {
+      const s = daOpSid[i]
+      if daOpKind[i] == 0
+        && sidArrGet(daSticky, s) == 1
+        && daIsUnassignedSid(s) {
+        keep.push(s)
+      }
+      i = i + 1
+    }
+  }
+  daRollbackTo(m)
+  daRelease(m)
+  for s in keep { daAddSid(s) }
+  return 0
+}
+
+// How many frames enclose the current one.
+export function daFrameDepth(): i32 { return daOuterLive.length }
+
+// Whether the interned id `sid` is unassigned in the enclosing frame `frame`, as it stood when
+// the one inside it opened: a body there that reads it captures it before it is assigned.
+export function daOuterUnassigned(frame: i32, sid: i32): boolean {
+  if sid < 0 || frame < 0 || frame >= daOuterLive.length { return false }
+  for s in daOuterLive[frame] {
+    if s == sid { return true }
+  }
+  return false
 }
