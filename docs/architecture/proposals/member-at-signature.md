@@ -19,8 +19,10 @@ class's, made at the call, never the delivery site's.
 A call through a decided class at its own signature reaching a member built at another one, in its
 parameters, its result or both: an indirect call whose type check fails, or a direct call whose
 result has another rep. Today the conversion is a per-site adapter the check writes into the
-delivery's source; a site the check does not adapt (a value inside a generic body, a join's tail,
-an arm of a union) gets none, and the call meets the member's own signature.
+delivery's source; a site the check does not adapt gets none, and the call meets the member's own
+signature. Inside a generic body the check adapts a set's value and a named generic per instance,
+but not a hole function, a `const` naming a generic, a field read of one, or the left operand of
+`??`.
 
 ## Interface
 
@@ -65,11 +67,12 @@ an arm of a union) gets none, and the call meets the member's own signature.
    as a move of the value into the destination, not a creation of the adapter lambda, and the
    builder, for a decided class, builds the value, not the lambda. Neither reads the adapter's
    shape. It retires, for every class the decision owns, the walk's creation record of the
-   adapter lambda built by `compiler/check_assignable.vl:fvaAdapt`, `fvaAdaptNullable` and
-   `fvaAdaptCovRead`, and its rebuild.
+   adapter lambda built by `compiler/check_assignable.vl:fvaAdapt` (with its per-instance rule at
+   an enclosing generic's open destination, `compiler/check_assignable.vl:fvaGenAtDiffers`),
+   `fvaAdaptNullable` and `fvaAdaptCovRead`, and its rebuild.
 
 A held class keeps today's storage and today's adapter, which a delivery inside a generic body
-does not get. The classes held because their storage is a fact of the type close at FNREP R4,
+gets only for the sources named above. The classes held because their storage is a fact of the type close at FNREP R4,
 which moves storage out of the type: `held-shared-set` (a Direct or Tag class's set is marked
 tagged, and every node typed with that set, places or not, would read it so; a hold narrowed to
 the class's places loses runs) and `held-keyed-plain`.
