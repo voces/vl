@@ -256,9 +256,9 @@ function half(): P {
 > what the loop example prints from 220 to 110.
 
 > Cost: a record under construction is one local and one assigned bit per field until it is
-> complete, and the record is built once. Where it may already be built, as in a loop that
-> completes it, a field store tests a built bit and writes the record; a record no loop completes
-> pays nothing for that. Once built, `tests/vl_scaling_shape_test.ts` case "record under
+> complete, and the record is built once, at the store that completes it. A record that has a
+> built bit, one whose completion a path cannot show, tests it at each field store before
+> completion, and a field store where it may be built also writes the record. Once built, `tests/vl_scaling_shape_test.ts` case "record under
 > construction: store cost flat in passes" holds it.
 
 > Status: an unannotated `let` with no initialiser is refused today, "'x' needs a type
@@ -268,7 +268,7 @@ function half(): P {
 > it is complete traps with the sentence of [S3.2](#s3-2). A function that assigns a field of a
 > top-level one is refused as the rule says; one whose annotation is a type parameter a function walks, and
 > `r.[f] = v`, are not built yet (D18835). `const v = r.x = 1`, a field store of one as a
-> `const`'s initializer, is an internal compiler error (D18835). A `readonly` field does not
+> `const`'s initializer, is an internal compiler error (D18842). A `readonly` field does not
 > parse yet (D2101).
 
 <a id="s2-4"></a>**S2.4** An unannotated binding initialised by a numeric literal takes its type from how it
