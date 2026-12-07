@@ -17,8 +17,8 @@ import {
   injectRecPlan,
   unionBankRetagOf,
 } from "./ir_union"
-import { convThunkKey } from "./fnrep_conv"
 import {
+  fnrepConvFe,
   fnrepConvParamTys,
   fnrepConvRetTy,
   fnrepLocalTyOf,
@@ -23869,9 +23869,7 @@ function buildThunk(fe: i32): string {
   const fn = nodeAt(d)
   if !(fn is FuncDecl) { return "thunk target" }
   ib.irName = "@thunk " + fn.fnName
-  const envV = irVarNew(ib, repRawOf(htStructHeap(), true), -1, "param", 0)
-  ib.irParams.push(envV)
-  if convThunkKey(fe) != "" { return buildConvThunk(fe, fn, d, envV) }
+  ib.irParams.push(irVarNew(ib, repRawOf(htStructHeap(), true), -1, "param", 0))
   // Each parameter is forwarded as it stands, at the rep the target's own frame gives it
   // (`buildParams`), whatever that rep is.
   const ps: i32[] = []
@@ -23918,13 +23916,31 @@ function buildThunk(fe: i32): string {
   return ""
 }
 
-// The table thunk of slot `fe` called at a signature not its own (`convThunkKey`): that one's
-// parameters, each delivered at `fe`'s own (`irConvert`), one call of `fe` passing the env when it
-// takes one, and its result delivered at the call's; each conversion is made at the parameter's or
-// the declaration's node (member-at-signature step 3). "" or the miss.
-function buildConvThunk(fe: i32, fn: FuncDecl, d: i32, envV: i32): string {
-  const cps = fnrepConvParamTys(fe)
-  const cr = fnrepConvRetTy(fe)
+// Conversion entry `j`'s thunk: an env parameter, then the call's parameters, each delivered at
+// the member's own (`irConvert`), one call of the member passing the env, and its result delivered
+// at the call's; each conversion is made at the parameter's or the declaration's node. "" or the
+// miss.
+function buildConvThunk(j: i32): string {
+  const fe = fnrepConvFe(j)
+  ib = irFnNew(-1, "@conv")
+  ib.irHelper = true
+  ib.irThunk = true
+  ibFnIx = -1
+  ibFnPos = -1
+  ibMiss = ""
+  ibMissAt = -1
+  ibStubRhs = -1
+  ibAliasRhs = -1
+  ibNoValue = repNodeOfTy(TY_NEVER)
+  if fe < 0 || fe >= fnStmts.length { return "conversion thunk target" }
+  const d = fnStmts[fe]
+  const fn = nodeAt(d)
+  if !(fn is FuncDecl) { return "conversion thunk target" }
+  ib.irName = "@conv " + fn.fnName
+  const envV = irVarNew(ib, repRawOf(htStructHeap(), true), -1, "param", 0)
+  ib.irParams.push(envV)
+  const cps = fnrepConvParamTys(j)
+  const cr = fnrepConvRetTy(j)
   if cr < 0 || cps.length != fn.fnParams.length {
     return "conversion thunk signature"
   }
@@ -24001,24 +24017,29 @@ export function irClaimThunk(fe: i32, out: u8[]): boolean {
 
 function claimThunk(fe: i32, out: u8[]): boolean {
   const built = buildThunk(fe)
-  if softRefused("thunk ") { return convThunkMissed(fe, "refused") }
-  if built != "" { return convThunkMissed(fe, built) }
+  if softRefused("thunk ") { return false }
+  if built != "" { return false }
   claimIce = verifyIce("this closure thunk")
   if claimIce != "" { return thunkFellBack("verifier") }
   const why = irLowerHelper(ib, out)
-  if why != "" { return convThunkMissed(fe, why) || thunkFellBack(why) }
+  if why != "" { return thunkFellBack(why) }
   count("claimed thunk")
   return true
 }
 
-// A table thunk that converts its call has no legacy writer: its miss fails the compile.
-function convThunkMissed(fe: i32, why: string): boolean {
-  if convThunkKey(fe) != "" {
-    claimIce = "internal compiler error: the IR did not build the table thunk converting a call ("
+// Conversion entry `j`'s thunk (member-at-signature step 3), which has no legacy writer: the
+// lowering writes its code entry onto `out`, or the compile fails as an internal error.
+export function irClaimConvThunk(j: i32, out: u8[]): boolean {
+  const s = claimScopeBegin()
+  const built = buildConvThunk(j)
+  if built == "" { claimIce = verifyIce("this conversion thunk") }
+  const why = if built != "" || claimIce != "" { built } else { irLowerHelper(ib, out) }
+  if claimIce == "" && why != "" {
+    claimIce = "internal compiler error: the IR did not build a conversion thunk ("
       + why
       + ")"
   }
-  return false
+  return helperClaimEnd(s, claimIce == "")
 }
 
 function thunkFellBack(why: string): boolean {

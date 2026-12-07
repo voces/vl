@@ -439,6 +439,8 @@ export let sigTys: i32[][] = []
 export let crDecl: i32[] = []
 // The `fnStmts` slot each creation makes a closure of, -1 for a tagged id or a function id.
 export let crSlot: i32[] = []
+// The source node of each closure creation (`RMakeClo`'s `mcAt`), -1 for any other creation.
+let crMcAt: i32[] = []
 // Container slots at a rep that is not a closure (a tagged id's bare `i32`): every list, map or
 // field of that rep shares them, so a class holding one may merge sets of unrelated lists; the
 // shadow reads it, so it is recorded under the shadow only.
@@ -553,6 +555,7 @@ export function irFnrepReset() {
   sigTys = []
   crDecl = []
   crSlot = []
+  crMcAt = []
   sharedSlot = Map()
   instOrigOf = Map()
   eFrom = []
@@ -1796,6 +1799,7 @@ function creation(dP: i32, decl: i32, capturing: boolean) {
   crDecl.push(decl)
   crCapturing.push(capturing)
   crSlot.push(-1)
+  crMcAt.push(-1)
   return 0
 }
 
@@ -1929,7 +1933,10 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     RFnId => creation(dP, r.fiMember, false)
     RMakeClo => {
       creation(dP, memberOfSlot(r.mcFn), r.mcEnv.length > 0)
-      if dP >= 0 { crSlot[crSlot.length - 1] = r.mcFn }
+      if dP >= 0 {
+        crSlot[crSlot.length - 1] = r.mcFn
+        crMcAt[crMcAt.length - 1] = r.mcAt
+      }
       let i = 0
       while i < r.mcEnv.length {
         const o = r.mcEnv[i]
@@ -5446,42 +5453,25 @@ export function fieldPlaceKeys(): i32[] {
   return out
 }
 
-// Whether declaration `d` has one signature: no type parameter and every parameter annotated, so
-// its creation's slot is its only unit (a generic's or hole function's is per signature).
-function closedSigDecl(d: i32): boolean {
-  const fd = if d >= 0 { nodeAt(d) } else { null }
-  if !(fd is FuncDecl) || fd.fnTyParams.length > 0 { return false }
-  for p in fd.fnParams {
-    const pn = nodeAt(p)
-    if !(pn is Param) || pn.parType < 0 { return false }
-  }
-  return true
-}
-
-// member-at-signature step 3: a capturing or one-signature slot whose table entry every value
-// call through a class holding one of its creations makes at one `$fnsig` key is recorded at it
-// (`fnrepConvSet`), so its table thunk converts a call at another signature; a slot called at two
-// keys, by a call in a keyed instance, or at a type its own is not assignable to, keeps its own
-// entry.
+// member-at-signature step 3: a capturing creation in a class decided Closure and not held, every
+// value call through which is made at one `$fnsig` key other than its slot's own, at a type its
+// own is assignable to (T8.3), stores a conversion entry's id (`fnrepConvSet`): a table entry of
+// its own whose thunk converts the call. A class called at two keys, or by a call in a keyed
+// instance, keeps its creations at their slot's entry.
 export function irFnrepConvNote() {
   fnrepConvsClear()
   const byClass: {[i32]: i32[]} = Map()
-  // Each slot's own function type, which a call's must take as a wrapper would (T8.3).
-  const ownTy: {[i32]: i32} = Map()
   let c = 0
   while c < crPlace.length {
-    if crPlace[c] >= 0
-      && crSlot[c] >= 0
-      && (crCapturing[c] || closedSigDecl(crDecl[c])) {
+    if crPlace[c] >= 0 && crSlot[c] >= 0 && crCapturing[c] && crMcAt[c] >= 0 {
       const r = find(crPlace[c])
-      const cs = byClass[r] ?? []
-      cs.push(crSlot[c])
-      byClass[r] = cs
-      const u = placeUnit[crPlace[c]]
-      ownTy[crSlot[c]] = nodeTyAt(
-        crDecl[c],
-        if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 },
-      )
+      const di = decRoot[r] ?? -1
+      const w = decWhy[r] ?? ""
+      if di >= 0 && decKind[di] == "closure" && w.slice(0, 5) != "held-" {
+        const cs = byClass[r] ?? []
+        cs.push(c)
+        byClass[r] = cs
+      }
     }
     c = c + 1
   }
@@ -5490,37 +5480,38 @@ export function irFnrepConvNote() {
   let v = 0
   while v < vcPlace.length {
     const q = vcPlace[v]
-    const fes = if q >= 0 { byClass[find(q)] ?? [] } else { [] }
-    if fes.length > 0 {
+    const r = if q >= 0 { find(q) } else { -1 }
+    if r >= 0 && byClass.has(r) {
       const u = if q < placeUnit.length { placeUnit[q] } else { -1 }
-      const key = if vcAt[v] >= 0 { callRefPlainKey(
-        vcAt[v],
-        if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 },
-      ) } else { "" }
+      const fx = if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 }
+      const key = if vcAt[v] >= 0 { callRefPlainKey(vcAt[v], fx) } else { "" }
       const t = if q < placeTy.length { placeTy[q] } else { -1 }
       // A keyed instance's call node is its template's, whose key is not the instance's.
       const keyed = u >= 0 && elabKeyAtPos(u) >= 0
-      const closed = key != "" && !keyed && t >= 0 && !irTyOpen(t)
-      for fe in fes {
-        const k0 = keyOf[fe]
-        const ot = ownTy[fe] ?? -1
-        if !closed || ot < 0 || !assignable(ot, t) {
-          keyOf[fe] = "!"
-        } else if k0 == null {
-          keyOf[fe] = key
-          tyOf[fe] = t
-        } else if k0 != key {
-          keyOf[fe] = "!"
-        }
+      const k0 = keyOf[r]
+      if key == "" || keyed || t < 0 || irTyOpen(t) || k0 != null && k0 != key {
+        keyOf[r] = "!"
+      } else if k0 == null {
+        keyOf[r] = key
+        tyOf[r] = t
       }
     }
     v = v + 1
   }
-  for fe, k in keyOf {
-    const t = tyOf[fe] ?? -1
+  for r, k in keyOf {
+    const t = tyOf[r] ?? -1
     const ft = if k != "!" && t >= 0 { tyAt(t) } else { null }
-    if ft is TyFunc && k != cloSigKeyExt(fe) {
-      fnrepConvSet(fe, k, ft.fnParamTypes, ft.fnRet)
+    if !(ft is TyFunc) { continue }
+    for c2 in byClass[r] ?? [] {
+      const fe = crSlot[c2]
+      const u = placeUnit[crPlace[c2]]
+      const own = nodeTyAt(
+        crDecl[c2],
+        if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 },
+      )
+      if k != cloSigKeyExt(fe) && own >= 0 && assignable(own, t) {
+        fnrepConvSet(fe, crMcAt[c2], k, ft.fnParamTypes, ft.fnRet)
+      }
     }
   }
   return 0
