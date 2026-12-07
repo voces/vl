@@ -3,51 +3,7 @@
 // with one id per field beside the binding's, so the binding is a value once every field is.
 // Each pass records the field stores, field reads, whole assignments and `finish`es it met, and
 // the settled check refuses what the record's lowering needs (`recConsSettle`).
-import {
-  ArrayLit,
-  AsExpr,
-  BinExpr,
-  Block,
-  BoolLit,
-  BreakStmt,
-  Call,
-  CharLit,
-  ContinueStmt,
-  ErrExpr,
-  FieldDef,
-  FieldInit,
-  ForIn,
-  ForRange,
-  FuncDecl,
-  Ident,
-  IfStmt,
-  ImportDecl,
-  Index,
-  IsExpr,
-  LetDecl,
-  LoopVar,
-  MatchExpr,
-  Member,
-  NullLit,
-  NumLit,
-  ObjLit,
-  OptMember,
-  P,
-  Param,
-  Paren,
-  Program,
-  RetStmt,
-  ShapeForm,
-  Spread,
-  StrLit,
-  TypeDecl,
-  TypeRef,
-  Unary,
-  UnionDecl,
-  WhileStmt,
-  nodeAt,
-  nodeChildren,
-} from "./ast"
+import { BinExpr, Ident, LetDecl, Member, P, ShapeForm, nodeAt } from "./ast"
 import { checkNodeHook, getWriteTarget } from "./check_core_state"
 import {
   daAdd,
@@ -71,7 +27,6 @@ import { identDeclOf, sidOf } from "./symbols"
 import { tyHasTyVar } from "./tyquery"
 
 const FN_FIELD_MSG = "a record under construction holds no field of a function type yet"
-const STORE_PLACE_MSG = "a field of a record under construction is assigned as a statement"
 const NOT_BUILT_MSG = "a record under construction is not built yet (D18835)"
 
 const RC_STORE = 1
@@ -79,6 +34,9 @@ const RC_READ = 2
 const RC_WHOLE = 3
 const RC_FINISH = 4
 const RC_CAPTURE = 5
+// A read of the binding where some field may be unassigned, and any other read of it.
+const RC_EARLY = 6
+const RC_USE = 7
 
 // This pass's records under construction, by `LetDecl`: the record type, and the frame it is
 // declared in.
@@ -89,12 +47,18 @@ let rcCount = 0
 let rcOps: i32[] = []
 let rcOpKind: {[i32]: i32} = Map()
 let rcOpDecl: {[i32]: i32} = Map()
-// Per capture of a record not complete where its body opens, the refusal it gets once settled.
+// Per capture or read of a record not complete there, the refusal it gets once settled where
+// the record is assigned by field or finished.
 let rcCapMsg: {[i32]: string} = Map()
+// A clock each declaration and loop body ticks, per record its declaration's tick, and per loop
+// body's tick the operations met where it opens.
+let rcClock = 0
+let rcDeclSeq: {[i32]: i32} = Map()
+let rcMarkOps: {[i32]: i32} = Map()
+// The uses a loop's next pass reaches after a `finish`, refused once each.
+let rcLoopRefused: Set<i32> = Set()
 // The `Ident` a field access or `finish` reads its binding through, left to that form.
 let rcOperand = -1
-
-export function recConsReset() { return recConsPassReset() }
 
 export function recConsPassReset() {
   rcTy = Map()
@@ -104,6 +68,10 @@ export function recConsPassReset() {
   rcOpKind = Map()
   rcOpDecl = Map()
   rcCapMsg = Map()
+  rcClock = 0
+  rcDeclSeq = Map()
+  rcMarkOps = Map()
+  rcLoopRefused = Set()
   rcOperand = -1
   return 0
 }
@@ -138,12 +106,10 @@ export function recConsDeclare(ix: i32, name: string, bound: i32) {
   if bound < 0 || bound >= T.tys.length { return 0 }
   const t = tyAt(bound)
   if !(t is TyObj) || tyHasTyVar(bound) { return 0 }
-  if tyMayHoldFn(bound) {
-    tErr(FN_FIELD_MSG, ix)
-    return 0
-  }
   rcTy[ix] = bound
   rcFrame[ix] = daFrameDepth()
+  rcClock = rcClock + 1
+  rcDeclSeq[ix] = rcClock
   rcCount = rcCount + 1
   for f in t.objFieldNames { daAdd(name + "." + f) }
   return 0
@@ -157,6 +123,16 @@ function underMsg(name: string, field: string): string {
     + "` may be unassigned; finish it with `finish "
     + name
     + "`"
+}
+
+function captureMsg(name: string, field: string): string {
+  return "`"
+    + name
+    + "` is under construction, and `"
+    + field
+    + "` may be unassigned; capture it after every field is assigned, or capture `finish "
+    + name
+    + "`'s value"
 }
 
 // The first field of `d` still unassigned here, or, inside a body that captures it, where the
@@ -187,7 +163,7 @@ function rcUseRefused(d: i32, name: string, at: i32): boolean {
   if frame > 0
     && frame < daFrameDepth()
     && daOuterUnassigned(frame, sidOf(name)) {
-    rcCapMsg[at] = underMsg(name, rcOpenField(d, name, true))
+    rcCapMsg[at] = captureMsg(name, rcOpenField(d, name, true))
     rcNote(at, RC_CAPTURE, d)
     return true
   }
@@ -199,12 +175,18 @@ function rcUseRefused(d: i32, name: string, at: i32): boolean {
 export function recConsIdent(ix: i32, name: string): boolean {
   const d = rcDeclOf(ix)
   if d < 0 { return false }
-  if ix == rcOperand { return true }
+  if ix == rcOperand {
+    rcNote(ix, RC_USE, d)
+    return true
+  }
   if rcUseRefused(d, name, ix) { return true }
   const s = sidOf(name)
   if daIsUnassignedSid(s) {
-    tErr(underMsg(name, rcOpenField(d, name, false)), ix)
+    rcCapMsg[ix] = underMsg(name, rcOpenField(d, name, false))
+    rcNote(ix, RC_EARLY, d)
     daMarkAssignedSid(s)
+  } else {
+    rcNote(ix, RC_USE, d)
   }
   return true
 }
@@ -309,34 +291,37 @@ function rcNote(ix: i32, kind: i32, d: i32) {
 
 // ── the settled check ────────────────────────────────────────────────────────
 
-// Once the check settles: refuses, for each record under construction read by field or
-// finished, a field store whose value is read and a capture before it is complete; and in a
-// program with no other refusal, the record itself at its `let`, which the IR builder does not
-// lower yet (D18835).
-export function recConsSettle(root: i32) {
+// Once settled, for each record assigned by field or finished: refuses an early read, a capture
+// and a function-typed field, then, with no other refusal, the record, which the IR builder does
+// not lower yet (D18835). Any other record-typed `let` is the first paragraph's (S2.3).
+export function recConsSettle() {
   if rcOps.length == 0 { return 0 }
   const decls: i32[] = []
   for ix in rcOps {
     const d = rcOpDecl[ix] ?? -1
     const kind = rcOpKind[ix] ?? 0
     if d >= 0
-      && kind != RC_WHOLE
-      && kind != RC_CAPTURE
+      && (kind == RC_STORE || kind == RC_READ || kind == RC_FINISH)
       && !i32ListHas(decls, d) {
       decls.push(d)
     }
   }
-  if decls.length == 0 { return 0 }
-  const lists = rcStmtLists(root)
   for ix in rcOps {
     const d = rcOpDecl[ix] ?? -1
     const kind = rcOpKind[ix] ?? 0
-    if i32ListHas(decls, d) && kind == RC_STORE && !lists.has(ix) {
-      tErr(STORE_PLACE_MSG, ix)
-    }
-    if i32ListHas(decls, d) && kind == RC_CAPTURE {
+    const built = i32ListHas(decls, d)
+    if built && (kind == RC_CAPTURE || kind == RC_EARLY) {
       tErr(rcCapMsg[ix] ?? "", ix)
     }
+    if !built && kind == RC_EARLY {
+      const n = nodeAt(ix)
+      if n is Ident {
+        tErr("`" + n.identName + "` is used before it is assigned", ix)
+      }
+    }
+  }
+  for d in decls {
+    if tyMayHoldFn(rcTy[d] ?? -1) { tErr(FN_FIELD_MSG, d) }
   }
   // A program refused already is not refused again for the lowering it does not reach.
   if T.diags.length == 0 && P.diags.length == 0 {
@@ -345,28 +330,37 @@ export function recConsSettle(root: i32) {
   return 0
 }
 
-// Every statement under `root`, by the `Block` or `Program` whose list holds it.
-function rcStmtLists(root: i32): {[i32]: i32} {
-  const out: {[i32]: i32} = Map()
-  const todo: i32[] = [root]
-  while todo.length > 0 {
-    const ix = todo.pop()
-    for s in rcStmtsOf(ix) { out[s] = ix }
-    for k in nodeChildren(ix) {
-      if k >= 0 { todo.push(k) }
-    }
-  }
-  return out
+// Where a loop body opens: its tick, to hand back to `recConsLoopEnd`.
+export function recConsLoopMark(): i32 {
+  rcClock = rcClock + 1
+  rcMarkOps[rcClock] = rcOps.length
+  return rcClock
 }
 
-// The statement list node `ix` holds: a `Block`'s or the `Program`'s; no other node holds one.
-function rcStmtsOf(ix: i32): i32[] {
-  const none: i32[] = []
-  if ix < 0 || ix >= P.nodes.length { return none }
-  const n = nodeAt(ix)
-  return match n {
-    Block => n.blkStmts
-    Program => n.progStmts
-    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => none
+// Where the loop body opened at `mark` closes: a record declared outside the loop and finished
+// inside it is finished on the next pass too, so every use of it in the body before the
+// `finish` is a use after it.
+export function recConsLoopEnd(mark: i32) {
+  const start = rcMarkOps[mark] ?? rcOps.length
+  let i = start
+  while i < rcOps.length {
+    const f = rcOps[i]
+    const d = rcOpDecl[f] ?? -1
+    if (rcOpKind[f] ?? 0) == RC_FINISH && (rcDeclSeq[d] ?? mark) < mark {
+      // The first use the next pass reaches is refused; the rest follow from it.
+      let j = start
+      while j < i && (rcOpDecl[rcOps[j]] ?? -1) != d { j = j + 1 }
+      if j < i { rcLoopUseRefuse(rcOps[j], d) }
+    }
+    i = i + 1
   }
+  return 0
+}
+
+function rcLoopUseRefuse(u: i32, d: i32) {
+  if rcLoopRefused.has(u) { return 0 }
+  rcLoopRefused.add(u)
+  const n = nodeAt(d)
+  const name = if n is LetDecl { n.letName } else { "" }
+  return tErr("`" + name + "` is used after `finish " + name + "`", u)
 }

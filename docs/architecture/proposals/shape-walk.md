@@ -185,15 +185,15 @@ construct it cannot build, and each goes with the slice named:
   function with a match, test or walk of its own that nothing references.
 - **The record under construction is checked, not lowered**, until 1b-2 lowers it in the IR
   builder as the Readers bullet says. The check keeps per-field definite assignment, the
-  refusals and `finish r : R | null`, and records each field store, field read and `finish`
-  (`compiler/check_rec_cons.vl`). Once the check settles, `recConsSettle` refuses a record that
-  is assigned by field or finished, at its `let`, as not built yet, in a program with no other
-  refusal. A record only assigned whole is the first paragraph's `let` and runs.
-  - A field store whose value is read (`(r.x = v)` as an operand) is refused (S2.3: a field
-    assignment is a statement).
-  - A capture before every field is assigned is refused only for a record assigned by field or
-    finished; a record only assigned whole, and a module-level one read from a function, keep
-    the run-time check a captured `let` has.
+  refusals and `finish r : R | null`, and records each field store, field read, read of the
+  binding and `finish` (`compiler/check_rec_cons.vl`). A `let` is one when a field of it is
+  assigned where some field may be unassigned, or it is finished, which only the whole body
+  shows, so `recConsSettle` decides it once the check settles: for such a record it refuses an
+  early read, a capture and a function-typed field, and then, in a program with no other
+  refusal, the record at its `let` as not built yet. Any other record-typed `let` is the first
+  paragraph's: an early read is a use before assignment, and a capture keeps its run-time check.
+  A use on a loop's next pass after a `finish` in the body is refused where the loop's check
+  closes (`recConsLoopEnd`).
 - **Hidden errors.** A detached body's ordinary errors, an undeclared name or a wrong
   delivery, are not reported until 1c checks the template.
 - **A second reader of type names**, removed by 1c: a bound is read as a union through the
