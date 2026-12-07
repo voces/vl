@@ -63,8 +63,15 @@ asks for a copy of a record another name can reach.
    decides freshness. So every delivery of a record another name can reach moves the same
    reference.
 7. **The IR.** A record is built by `RMakeRec` at a row. A record variable names its struct row,
-   its rep is that row's, and it lives on that row's heap. A `-O` pass may scalar-replace or
-   inline a record (`irRecSroa`) only where its identity cannot be observed.
+   its rep is that row's, and it lives on that row's heap. Scalar replacement (`irRecSroa`, every
+   rung) splits a record only where its identity cannot be observed: every use is a field read, a
+   field store or a copy into another such name. Each field of any rep a local holds (all but a
+   record, which splits as a nested literal, and a sub-word slot) moves into a local of its own,
+   declared at the field's rep. Its set stands where the literal stood and its reads only where
+   the record was read, so the dominance the record's own non-null local had carries to it. The
+   builder's re-read tables (`irReadVar`, `irReadField`, which the loop prologue reads its
+   receivers by) are the record's other readers: the split re-points each field re-read at the
+   field's local and drops every entry that names the record, so none reads an unset local.
 
 A `flat` record is an ordinary record to the emitter. Its declared byte layout (declaration order,
 no padding) applies only to linear-memory row views, and the checker folds its constants before
