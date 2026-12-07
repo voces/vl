@@ -488,7 +488,7 @@ import {
   recPend,
   recRepFnHas,
 } from "./check_rec_rows"
-import { pgrNoteCall, pgrSelfGrowAt, pgrSelfGrowMsg } from "./check_poly_growth"
+import { pgrNoteCall, pgrSelfGrowAt } from "./check_poly_growth"
 import {
   calleeDeclParams,
   calleeFnOfDecl,
@@ -1792,14 +1792,22 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
   }
   // What this call bound, for the refusal of a generic recursion that grows its type (D2721).
   const cDecl = if cfn is Ident { fnDeclIx[cfn.identName] ?? -1 } else { -1 }
-  // A lambda's call that binds its own hole to a type built from itself is that refusal at the
-  // call: its pins would re-check the body at a larger type each level, without end (T9.8).
-  if cDecl < 0 && cfn is Ident && constLambdaOf(cfn, n.callFn) >= 0 {
-    const g = pgrSelfGrowAt(vNames, vTys)
-    if g >= 0 {
-      if !inferQuiet { tErr(pgrSelfGrowMsg(cfn.identName, vNames[g]), ix) }
-      return TY_ERR
+  // A call to a lambda binding is an edge as a declaration's is, keyed by the lambda. One that
+  // binds the lambda's own hole to a type built from itself stops here, since its pins would
+  // re-check the body a level deeper on every call; `pgrRefusals` refuses it (T9.8, D18856).
+  const cLam = if cDecl < 0 && cfn is Ident { constLambdaOf(cfn, n.callFn) } else { -1 }
+  if cLam >= 0 && cfn is Ident {
+    if !inferQuiet {
+      pgrNoteCall(
+        curFnOwner,
+        "#L" + i32ToStr(cLam),
+        cfn.identName,
+        vNames,
+        vTys,
+        ix,
+      )
     }
+    if pgrSelfGrowAt(vNames, vTys) >= 0 { return TY_ERR }
   }
   if !inferQuiet && cfn is Ident && cDecl >= 0 {
     pgrNoteCall(
