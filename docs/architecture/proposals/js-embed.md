@@ -121,6 +121,10 @@ public names and `memory` are dropped exactly as the section drops them.
 - `never` is written as `void`.
 - Any type outside kinds 1-7 is kind 8, including `string | null` and `Buf`. A later kind can
   widen this.
+- `null` is exempt from the brand in both directions. The engine's own parameter type check
+  refuses `null` at a non-nullable reference.
+- An exported global is exposed read-only through the loader's view, read by its kind. The raw
+  `WebAssembly.Global` stays on `vl.instance`, unchecked.
 - Extern rows carry kinds 1-5 only. Strings and lists do not cross an extern
   ([extern guide](../../guide/extern.md)); kinds 6-8 occur only on export rows.
 
@@ -131,7 +135,8 @@ reads two things:
 - the valtype or rep the signature is written from (`vtKindOfParam`, `fnOwnResultKind`).
 
 Kind 5 needs an `i32` valtype, kind 6 the string rep, and kind 7 the `u8[]` rep that the helpers
-are built over. If the type and the rep disagree, the build is refused at emit.
+are built over. A disagreement between the type and the rep is a compiler defect: an internal error naming the
+[`rep`](../rep/README.md) invariant, not a program refusal.
 
 `vl-abi` and `emit_dts.vl` both read this function. This deletes `emit_dts.vl:dtsAnnIsBool`,
 which reads the annotation's spelling and so misses an inferred `boolean` result. Extern rows read
@@ -142,7 +147,9 @@ the declaration's type, not `extGTys`'s spelling.
 - a `vl-abi` row has kind 6 or 7;
 - a used `FS_FLOOR` row names `u8[]` in a parameter or its result.
 
-That is one predicate, read by both the helper set and the export section. It replaces
+That is one predicate, read by both the helper set and the export section. The `__vl_*__` names
+are reserved: the emitter refuses a user export that collides with one, as it refuses `memory`.
+The loader names the deferred start export with a name absent from the module's exports. It replaces
 `hostBuildsU8List`, which looks only at results. The helpers are:
 
 - `__vl_u8_new__`, `__vl_u8_set__` and `__vl_u8_from__`, which exist today;
