@@ -1,6 +1,11 @@
 import { cloDeclOf } from "./wasmEmit"
 import { convTableSlot } from "./fnrep_conv"
-import { fnrepConvAt } from "./fnrep_state"
+import {
+  fnrepBundleAt,
+  fnrepBundleTy,
+  fnrepCallField,
+  fnrepCallK,
+} from "./fnrep_state"
 import { SOFT_REFUSAL_MARK } from "./claim_text"
 import { irOnceRefSlotAt } from "./emit_union_casts"
 import {
@@ -401,6 +406,7 @@ import {
   fbBrIf,
   fbBrTable,
   fbCall,
+  fbCallIndirect,
   fbDrop,
   fbElse,
   fbEmitLocalsVec,
@@ -442,6 +448,7 @@ import {
   fbRefTest,
   fbResetLazyFrame,
   fbReturnCall,
+  fbReturnCallIndirect,
   fbReturnOp,
   fbSelect,
   fbStructGet,
@@ -1027,6 +1034,7 @@ import {
   fnValUsed,
   gCellIdx,
   gConstExprEmit,
+  gFnTableIdx,
   gHelpF64Rem,
   gIrShadow,
   gMapDeletes,
@@ -2389,6 +2397,28 @@ function callRefHead(r: RCallRefHead) {
   return 0
 }
 
+// The call through closure slot `s` of a class with entries at its keys: the entry at its key,
+// field `3 + i` of `$closure_k` (`bun`), or the slot's own `id` for a closure the decision gave
+// none, then `call_indirect` at `sig`.
+function callRefBundleTail(s: i32, bun: i32, i: i32, sig: i32, tail: boolean) {
+  fbLocalGet(s)
+  fbRefTest(bun)
+  fbIf(127) // i32
+  fbLocalGet(s)
+  fbRefCast(bun)
+  fbStructGet(bun, 3 + i)
+  fbElse()
+  fbLocalGet(s)
+  fbStructGet(cloStructIdx, 1)
+  fbEnd()
+  if tail {
+    fbReturnCallIndirect(sig, gFnTableIdx)
+  } else {
+    fbCallIndirect(sig, gFnTableIdx)
+  }
+  return 0
+}
+
 // `RCallRef`: the closure, then legacy's shared head and tail around the arguments
 // (`callRefStash`, `callRefEnvOpen`, `callRefCallTail`); a never call has no tail form and is
 // followed by `unreachable`, as `emitCall` writes it.
@@ -2403,7 +2433,13 @@ function callRef(r: RCallRef, tail: boolean) {
   if !r.crHead { callRefEnvOpen(s, d) }
   for a in r.crArgs { irLOpnd(a) }
   callRefDepth = d
-  callRefCallTail(s, r.crSig, tail && !r.crNever)
+  const bf = if r.crSrc >= 0 { fnrepCallField(r.crPos, r.crSrc) } else { -1 }
+  if bf >= 0 {
+    const bun = fnrepBundleTy(fnrepCallK(r.crPos, r.crSrc))
+    callRefBundleTail(s, bun, bf, r.crSig, tail && !r.crNever)
+  } else {
+    callRefCallTail(s, r.crSig, tail && !r.crNever)
+  }
   if r.crNever { fbUnreachable() }
   return 0
 }
@@ -3165,8 +3201,8 @@ function makeClo(r: RMakeClo) {
     fbStructNew(envIdx)
     if ck >= 0 { emitEnvCacheClose(ck) }
     closureIdsAt(r)
-  } else if fnEnvIdxOf(r.mcFn) < 0 && fnrepConvAt(r.mcFn, r.mcAt) >= 0 {
-    // A capture-free closure the decision gave a conversion entry: no env, then that entry's ids.
+  } else if fnEnvIdxOf(r.mcFn) < 0 && fnrepBundleAt(r.mcFn, r.mcAt).length > 0 {
+    // A capture-free closure the decision gave entries: no env, then its ids.
     leaf()
     fbRefNullStruct()
     closureIdsAt(r)
@@ -3182,15 +3218,18 @@ function makeClo(r: RMakeClo) {
   return 0
 }
 
-// The ids of the closure `r` builds: its function's, or, where the decision gave this creation a
-// conversion entry (member-at-signature step 3), that entry's slot, whose thunk converts the call.
+// The ids of the closure `r` builds: its function's, then, where the decision gave this creation
+// entries at its class's keys (member-at-signature), each entry's slot, in `$closure_k`.
 function closureIdsAt(r: RMakeClo) {
-  const j = fnrepConvAt(r.mcFn, r.mcAt)
-  if j < 0 { return emitClosureIds(r.mcFn) }
+  const js = fnrepBundleAt(r.mcFn, r.mcAt)
+  if js.length == 0 { return emitClosureIds(r.mcFn) }
   markFnAddrTaken(r.mcFn)
-  fbI32Const(convTableSlot(j))
+  fbI32Const(fnTableSlot(r.mcFn))
   fbI32Const(fnTableSlot(cloDeclOf(r.mcFn)))
-  fbStructNew(cloStructIdx)
+  for j in js {
+    fbI32Const(if j >= 0 { convTableSlot(j) } else { fnTableSlot(r.mcFn) })
+  }
+  fbStructNew(fnrepBundleTy(js.length))
   return 0
 }
 
