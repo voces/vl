@@ -44,7 +44,7 @@
   constant table and a synthesised 128-bit multiply, and its correctness rests on bounds
   proven elsewhere — a std module with no deprecation story should be re-derivable.
 - **The Rust host's `print` USED TO disagree at exact decimal ties**, rounding away from
-  even where the spec rounds to even, and `tests/vl_std_float_text_test.ts` pinned the
+  even where the spec rounds to even, and `tests/vl/std_float_text.test.vl` pinned the
   divergence. D1011 closed it: that suite's third test is now named *"print(x) and
   toString(x) agree at every vector"* and asserts equality outright. `std:fmt`'s header
   saying `print(x.toString())` and `print(x)` agree is therefore TRUE, not a simplification.
