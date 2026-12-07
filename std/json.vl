@@ -121,6 +121,11 @@ function cpStep(s: string, i: i32): i32 {
 // pointer segment on the way out. Do not rebind `err` to read it.
 type Rend = { err: JsonError | null, b: u8[], n: i32 }
 
+// The render buffer, kept between `toJson` calls while it is at most `RETAIN_BYTES`
+// long, so rendering many documents stops regrowing it; only `[0, n)` is ever read.
+let rendBuf = zeroBytes(64)
+const RETAIN_BYTES = 65536
+
 // Make room for `need` more bytes past `r.n`, at least doubling, so a writer can
 // store by index into a local copy of `r.b` and publish its end once.
 function reserve(r: Rend, need: i32) {
@@ -337,7 +342,7 @@ function renderInto(v: Json, depth: i32, r: Rend): boolean {
 // arrives. No whitespace at all, objects in INSERTION order, `/` unescaped,
 // non-ASCII raw as UTF-8, and nothing partial is ever returned.
 export function toJson(self: Json): string | JsonError {
-  const r: Rend = { err: null, b: zeroBytes(64), n: 0 }
+  const r: Rend = { err: null, b: rendBuf, n: 0 }
   if !renderInto(self, 0, r) {
     if r.err != null { return r.err }
     // Unreachable while every failure above raises first. It is an error rather
@@ -351,7 +356,9 @@ export function toJson(self: Json): string | JsonError {
     )
   }
   // ASCII syntax, and strings written whole by `putQuoted`, ill-formed characters as U+FFFD.
-  return decodeUtf8Unchecked(r.b, 0, r.n)
+  const out = decodeUtf8Unchecked(r.b, 0, r.n)
+  if r.b.length <= RETAIN_BYTES { rendBuf = r.b }
+  return out
 }
 
 // ── the parser ───────────────────────────────────────────────────────────────
