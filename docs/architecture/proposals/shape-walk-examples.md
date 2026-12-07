@@ -384,6 +384,23 @@ print(sum([1, 2, 3])) // prints 6
 print(mean([1.0, 2.0])) // prints 1.5
 ```
 
+Without a bound, a fast path for one type and a general path for the rest is a match with `_`:
+
+```vl
+function count<T>(xs: T[], x: T): i32 {
+  return match T {
+    i32 => countI32(xs, x)
+    _ => {
+      let n = 0
+      for v in xs {
+        if v == x { n = n + 1 }
+      }
+      n
+    }
+  }
+}
+```
+
 Type matches are allowed in any generic function, not only around a walk. A function that has one
 on its own type parameter is a shape function. With a bound it keeps T9.7 and is checked once.
 Without a bound it is the per-call regime, and its callers' type arguments are closed.

@@ -679,8 +679,13 @@ print(wrap("a"))
 > ruled and not built ([types.md §T1.1](types.md#t1-1)), and a match that lists today's primitive types would
 > silently stop covering them. Rust's `#[non_exhaustive]` makes the same demand of a match over
 > another crate's enum. A bounded match lists a closed set, so it is exhaustive without `_`.
-> `refuse` gives the library author's message, as `static_assert`, `@compileError` and Nim's
-> `{.error.}` do in the other languages that check per instance.
+> Since an unbounded match must end with `_`, `refuse` is what makes an unsupported type a
+> refusal at the call rather than a run-time fallback the library would otherwise return from
+> `_`. It gives the library author's message, as `static_assert`, `@compileError` and Nim's
+> `{.error.}` do in the other languages that check per instance. A type test is spelled only as
+> a match, never `T is X`: `x is X` and `y is T` ([narrowing.md §N2.7](narrowing.md#n2-7)) are
+> narrowings of a value at run time, and keeping the compile-time test in `match T` keeps `is`
+> meaning one thing.
 >
 > A function type is matched only as `function`, with no pattern for its parameters or result:
 > destructuring one, as TypeScript's `Parameters<T>` does, moves toward a type-level language,

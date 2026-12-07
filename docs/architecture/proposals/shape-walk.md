@@ -160,6 +160,12 @@ What serde has that this design lacks, and how a VL author would get it:
   its brand, so serde's decision F (a newtype written as its base) holds with no brand made
   outside it. This is the same mechanism as the per-type override for `rename`, `skip` and
   `default`.
+- A bound inferred from `refuse`: when every arm of an unbounded match that does not refuse is a
+  closed type, their union is the bound, checked at the call site and shown in hover and
+  signatures, so the function is checked once as a bounded one is. An arm that is `record` or an
+  `infer` pattern states a recursive obligation a union cannot, so such a match stays per call.
+  Open because it makes a function's bound depend on its body, which T9.7's requirements already
+  do for ordinary generics but a written bound does not.
 - A function type's structure: a pattern for its parameters and result, `(infer A) => infer R`,
   and a variadic parameter pattern. They wait on the function-storage rework (FNREP R4), which takes
   storage out of the function type, and they move toward the type-level language Q25 does not
