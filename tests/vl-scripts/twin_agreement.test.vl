@@ -1,0 +1,187 @@
+// `scripts/twin-agreement.vl`, held to the output of the Python it replaced, without a probe
+// build: it runs in a scratch root whose `scripts/vl-host/target/release/vl` is a stand-in that
+// "builds" the probe at once and answers each program with a canned refusal. That pins the
+// argument parser, the patch the instrumenter applies to a small compiler tree (callee imports
+// included), the reading of `TWINSWEEP` lines and the report; the real probe build stays a
+// by-hand run. `tests/fixtures/twin-agreement/input.json` holds the two compiler trees and the
+// canned answers; each `<case>.txt` is the Python's output on it, recorded before it was
+// deleted, with the scratch path written `<scratch>`. `instrumented.json` is the tree the
+// Python's `--keep` left behind.
+
+import { fail, it } from "std:test"
+import {
+  IoError,
+  ensureDir,
+  listDir,
+  readTextFile,
+  removeTree,
+  writeTextFile,
+} from "std:fs"
+import { Json, parseJson } from "std:json"
+import { ProcessOutput, runProgram, runProgramWith } from "std:process"
+import { join, replaceAll } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, scratchDir } from "../vl/support/harness"
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+function text(path: string): string {
+  const t = readTextFile(path)
+  if t is IoError { fail("could not read " + path) }
+  return t
+}
+
+function mkdir(path: string) {
+  if ensureDir(path) is IoError { fail("could not make " + path) }
+}
+
+function put(path: string, body: string) {
+  if writeTextFile(path, body) is IoError { fail("could not write " + path) }
+}
+
+// The stand-in `vl`: a probe build succeeds, and a program build prints `canned/<name>.txt`
+// when there is one, a bare row count for any other kind program, and a refusal otherwise.
+const FAKE_VL = "#!/bin/sh\ncase \"$2\" in compiler/entry.vl) exit 0;; esac\nhere=$(dirname \"$0\")\nbase=$(basename \"$2\" .vl)\nif [ -f \"$here/canned/$base.txt\" ]; then cat \"$here/canned/$base.txt\"; exit 1; fi\ncase \"$2\" in */kinds/*) echo \"error: TWINSWEEP rows=10\"; exit 1;; esac\necho \"error: check failed\" >&2\nexit 1\n"
+
+type Case = { name: string, args: string[], code: i32 }
+
+function cases(): Case[] {
+  return [
+    { name: "keep", args: ["--keep", "--list", "list.txt"], code: 1 },
+    { name: "twins", args: ["--twins", "arr,vak"], code: 1 },
+    {
+      name: "unanchored",
+      args: ["--source", "unanchored", "--twins", "tep"],
+      code: 1,
+    },
+    { name: "help", args: ["--help"], code: 0 },
+    { name: "bogus", args: ["--bogus", "x"], code: 2 },
+    { name: "ambiguous", args: ["--s", "x"], code: 2 },
+    { name: "unknown", args: ["--twins", "vak,zz"], code: 1 },
+  ]
+}
+
+function fixture(): string { return root() + "/tests/fixtures/twin-agreement" }
+
+// The members of the object `v`, which must be one.
+function members(v: Json, what: string): { [string]: Json } {
+  if v is { [string]: Json } { return v }
+  fail(what + " is not an object")
+}
+
+// The file tree `v` (name to text) written under `dir`.
+function writeTree(dir: string, v: Json) {
+  mkdir(dir)
+  const m = members(v, dir)
+  for k in m.keys() {
+    const body = m.get(k)
+    if !(body is string) { fail(dir + "/" + k + " is not a string") }
+    put(dir + "/" + k, body)
+  }
+}
+
+// The scratch root: both compiler trees, the list, and the stand-in `vl` beside its answers.
+function materialise(dir: string, input: { [string]: Json }) {
+  writeTree(dir + "/compiler", input.get("compiler"))
+  writeTree(dir + "/unanchored", input.get("unanchored"))
+  const list = input.get("list")
+  if !(list is string) { fail("input.json: list is not a string") }
+  put(dir + "/list.txt", list)
+  const bin = dir + "/scripts/vl-host/target/release"
+  mkdir(bin + "/canned")
+  const canned = members(input.get("canned"), "canned")
+  for k in canned.keys() {
+    const body = canned.get(k)
+    if !(body is string) { fail("canned/" + k + " is not a string") }
+    put(bin + "/canned/" + k + ".txt", body)
+  }
+  put(bin + "/vl", FAKE_VL)
+  const c = runProgram("chmod", ["755", bin + "/vl"])
+  if !(c is ProcessOutput) || c.code != 0 {
+    fail("could not chmod the stand-in vl")
+  }
+  mkdir(dir + "/tmp")
+}
+
+// Whether the files of `dir` are exactly the members of `want`, naming the first difference.
+function sameTree(dir: string, want: { [string]: Json }): string {
+  const names = listDir(dir)
+  if names is IoError { fail("could not list " + dir) }
+  let n = 0
+  for f in names {
+    n = n + 1
+    if !want.has(f) { return "unexpected file " + f }
+    if want.get(f) != text(dir + "/" + f) { return "file " + f + " differs" }
+  }
+  const total = want.keys().length
+  if n != total { return "want \{total} files, got \{n}" }
+  return ""
+}
+
+it("twin-agreement: every case prints what its Python printed", () => {
+  const dir = scratchDir("twin-agreement")
+  const input = members(
+    parseJson(text(fixture() + "/input.json")) as! Json,
+    "input.json",
+  )
+  materialise(dir, input)
+  const wasm = dir + "/twin-agreement.wasm"
+  const b = runProgramWith(
+    env("VL_BIN"),
+    ["build", root() + "/scripts/twin-agreement.vl", "-o", wasm],
+    { cwd: dir, stdin: null, env: null },
+  )
+  if !(b is ProcessOutput) || b.code != 0 {
+    fail("could not build scripts/twin-agreement.vl")
+  }
+  const bad: string[] = []
+  for c in cases() {
+    const argv = ["run", wasm, "--"]
+    for a in c.args { argv.push(a) }
+    const r = runProgramWith(
+      env("VL_BIN"),
+      argv,
+      {
+        cwd: dir,
+        stdin: null,
+        env: [
+          { name: "NO_COLOR", value: "1" },
+          { name: "TMPDIR", value: dir + "/tmp" },
+        ],
+      },
+    )
+    if r is IoError { fail("could not run twin-agreement: " + r.msg) }
+    const left = listDir(dir + "/tmp")
+    if left is IoError { fail("could not list tmp/") }
+    let out = decodeUtf8Lossy(r.stdout)
+    if c.name == "keep" {
+      if left.length != 1 {
+        bad.push("[keep] want one scratch tree kept, got " + join(left, ","))
+        continue
+      }
+      const scratch = dir + "/tmp/" + left[0]
+      out = replaceAll(out, scratch, "<scratch>")
+      const wantTree = members(
+        parseJson(text(fixture() + "/instrumented.json")) as! Json,
+        "instrumented.json",
+      )
+      const diff = sameTree(scratch + "/compiler", wantTree)
+      if diff != "" { bad.push("[keep tree] " + diff) }
+      removeTree(scratch)
+    } else if left.length != 0 {
+      bad.push(
+        "[" + c.name + "] want no scratch tree left, got " + join(left, ","),
+      )
+    }
+    const want = text(fixture() + "/" + c.name + ".txt")
+    if r.code != c.code || out != want {
+      bad.push(
+        "[\{c.name}] want exit \{c.code}:\n\{want}got exit \{r.code}:\n\{out}",
+      )
+    }
+  }
+  if bad.length > 0 { fail(join(bad, "\n\n")) }
+})
