@@ -708,7 +708,6 @@ print(tag(1)) // refused: tag takes a string
 ```
 
 ```vl
-// diverges: D18835
 function first<T>(x: T) { // refused: `first` matches on its type parameter, so its result is annotated
   return match T {
     (infer U) | null => "nullable"
@@ -953,7 +952,8 @@ function total<T>(x: T): i32 {
 function total<T>(x: T): i32 {
   let n = 0
   for field f: F in T {
-    n = n + match F {
+    n = n
+      + match F {
       i32 => x.[f]
       _ => 0
     }
@@ -979,7 +979,9 @@ function fill<T>(v: i32, d: T): T {
   let r: T
   for field f: F in T {
     match F {
-      i32 => { r.[f] = v }
+      i32 => {
+        r.[f] = v
+      }
       _ => {}
     }
   }
