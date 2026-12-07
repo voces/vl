@@ -33,8 +33,9 @@ key: a consequence of the invariant, since the instance's union is that template
 key's substitution. It is judged at each checked call's vector, where the call is refused and the
 template site named (`compiler/check_call_brands.vl:checkBrandUnionsAtCall`), and at each key the
 elaboration enumerates, under its enclosing instances' bindings too, reported at the key's first
-call (`compiler/emit_elab.vl:elabBrandUnionsAtKey`): a key with no checked call (a generic handed as
-a value) and one an enclosing instance composes have no call vector that is the key. Each binding
+call, or at its declaration where no call keys it (`compiler/emit_elab.vl:elabBrandUnionsAtKey`):
+a key with no checked call (a generic handed as a value) and one an enclosing instance composes
+have no call vector that is the key. Each binding
 substitutes its own declaration's parameter, and the refusal is one more of the instance's
 diagnostics, reported under the gate its re-check's are.
 
@@ -102,8 +103,10 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
   A key judges a union only where its chain of enclosing instances binds every parameter it names,
   so a nested generic called through a value that escapes its encloser is not judged, and a template
   join of two parameters named alike of different declarations keeps one member, so no union is
-  there to judge. Removed when a nested instance's key carries its encloser's bindings and a join
-  keeps parameters apart by declaration.
+  there to judge. A declared generic's default key at an unwritten empty list is a guess, which
+  reports nothing, where a hole function's is the program's and is judged. Removed when a nested
+  instance's key carries its encloser's bindings, a join keeps parameters apart by declaration, and
+  a declared generic's default key is the program's as a hole function's is.
 - Legacy: the elaboration re-checks each instance's body and the reader prefers its record
   (`compiler/emit_elab.vl:elabNodeTyAt`, `compiler/emit_elab.vl:elabNodeTy`, picked by
   `compiler/inst_src.vl:instSrcOf`); removed by INST I3. It still decides a literal's width
