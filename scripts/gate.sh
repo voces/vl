@@ -234,7 +234,7 @@ cpusec() { local tot=0 p m x
 # grade a CPU RATIO, and measured concurrently with itself that grades the box (its compile
 # pairs grade guest fuel, which load cannot move). The other two are pure
 # file scans — no seed, no SELFHOST_NATIVE_ALIGN — so they run identically wherever they land.
-OWN_ROW=$'tests/vl_scaling_shape_test.ts\ntests/vl_no_conflict_markers_test.ts'
+OWN_ROW='tests/vl_scaling_shape_test.ts'
 # Filtered in bash, not with `--ignore`: `--ignore` next to an explicit multi-glob file
 # LIST is order-sensitive (measured: the same flag, same files, excluded the file with one
 # argument order and not another).
@@ -430,7 +430,6 @@ run "filed witnesses"          bash -c "\"$VL\" run scripts/check-filed-witnesse
 # `--floor` holds every probe to clause 1; a refusal passes, a trap or bad module does not.
 # Both run on `scripts/capability-probes.vl`.
 run "capability probes"        bash -c "\"$VL\" run scripts/capability-probes.vl --compiler \"$SEED\" -- --live-sites --compiler \"$SEED\" && \"$VL\" run scripts/capability-probes.vl --compiler \"$SEED\" -- --floor --compiler \"$SEED\""
-run "conflict markers"        deno test --preload tests/support/signal_guard.ts -A --no-check tests/vl_no_conflict_markers_test.ts
 run "splice scan"              bash -c "\"$VL\" run scripts/inventory/splice-scan.vl --compiler \"$SEED\" -- --self-test >/dev/null && \"$VL\" run scripts/inventory/splice-scan.vl --compiler \"$SEED\""
 # THE IR'S DEBT: the AST-backed `Rhs` kinds and the builder/lowering miss sites may only fall
 # (engineering review 2026-11-27); a fall passes and the PR that earned it runs --write-baseline.
