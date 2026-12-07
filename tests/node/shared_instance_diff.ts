@@ -29,6 +29,8 @@ const module = ignore
 // Spread links: `elabSpreadInner`, cleared only by `elabRun`, kept the first program's minted
 // spread runs, so the second's literal at one of their node indices was built at a record row
 // (alone rc=0, shared rc=3 "convert list -> record"). Both inline: the collision is index-exact.
+// Conversion entries: `irFnrepConvNote`'s table, cleared only when the walk ran, kept the first
+// program's entries, so the second's creation stored one (shared rc=3 "convert i32 -> nullable").
 const PINNED: { name: string; before: string; beforeSrc?: string; victim: string }[] = [
   {
     name: "D18108",
@@ -62,6 +64,13 @@ print(get().g)
 const r2 = { f: mk(), g: 7 }
 const xs = [r2]
 `,
+  },
+  {
+    name: "conversion entries",
+    before: "tests/cases/closures/conv-entry-record-row-shared-with-another-record-type.vl",
+    victim: readFileSync(
+      `${ROOT}/tests/cases/lists/list-get-sweep-nested-arg-record.vl`, "utf8",
+    ),
   },
   {
     name: "D18242",
