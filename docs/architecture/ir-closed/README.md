@@ -67,7 +67,8 @@ order:
 2. **Optimise**, IR to IR, in a fixed order: inlining of same-module callees whose body holds
    at most a fixed statement budget (`compiler/ir_inline.vl:irInlineCalls`), address folding into memory offsets
    (`compiler/ir_inline.vl:irMemFoldAdds`), scalar replacement of local records
-   (`compiler/ir_rec_sroa.vl:irRecSroa`), dead-code elimination (`compiler/ir_dce.vl:irDce`) and
+   (`compiler/ir_rec_sroa.vl:irRecSroa`), scalar replacement of string views
+   (`compiler/ir_str_view.vl:irStrViewSplit`), dead-code elimination (`compiler/ir_dce.vl:irDce`) and
    bounds-check elimination (`compiler/ir_bce.vl:irBce`). The deletable and movable classes
    come from the per-op effect class ([`effects`](../effects.md)).
 

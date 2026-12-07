@@ -75,7 +75,8 @@ miss allocates exact-fit because slack on a miss is retained memory, not garbage
   (`irStrHashFnCode`, `irStrEqFnCode`, `irStrConcatFnCode`, `irStrBytesFnCode`), which every
   map key, `==`, `is` and `print` on a string goes through. `compiler/ir_lower.vl:irLViewOf` is the
   one reader of a header in locals; the index read, `.length` and the accumulator's parts read
-  through it.
+  through it. It also decides the fused case — a slice temp read once at such a consumer, whose
+  dominance is `takeUse`'s single use rather than the pass's proof.
 
 ## Entry points
 

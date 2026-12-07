@@ -27,7 +27,7 @@ import { RNullable, repNodeAt } from "./emit_rep"
 // `split` or the first reason it stays built.
 export function irStrViewSplit(f: IrFn): string[] {
   const rows: string[] = []
-  if f.irPacked != null || f.irHelper { return rows }
+  if f.irPacked != null || f.irHelper || !holdsSlice(f) { return rows }
   const d = irDuOf(f)
   const hidden = hiddenVars(f)
   let v = 0
@@ -51,7 +51,9 @@ export function irStrViewSplit(f: IrFn): string[] {
 export function strViewReads(r: Rhs, v: i32): boolean {
   if r is RListGet { return isVar(r.lgV, v) && !isVar(r.lgIx, v) && !r.lgAgain }
   if r is RListLen { return isVar(r.llV, v) }
-  return r is RStrOp && r.soOp == "acc"
+  // An accumulator's own write is `strAccSlotOf`'s, which no IR def records, so only a part
+  // reads through the view reader.
+  return r is RStrOp && r.soOp == "acc" && anyArg(r, v)
 }
 
 // The `SAssign` that is local `v`'s one definition, from a slice temp read once, else -1.
@@ -143,6 +145,25 @@ function collectAfter(f: IrFn, b: i32[], from: i32, after: {[i32]: boolean}) {
     after[c[k]] = true
     irPushBodies(f, c[k], bodies, pos)
   }
+}
+
+// Whether `f` builds a string slice at all, so a function with none pays no def-use.
+function holdsSlice(f: IrFn): boolean {
+  for n in f.irNodes {
+    if n is SLet {
+      const r = n.lRhs
+      if r is RStrOp && r.soOp == "slice" { return true }
+    }
+  }
+  return false
+}
+
+// Whether `v` is one of `r`'s operands.
+function anyArg(r: RStrOp, v: i32): boolean {
+  for a in r.soArgs {
+    if isVar(a, v) { return true }
+  }
+  return false
 }
 
 function isVar(o: Opnd, v: i32): boolean { return o is OVar && o.ov == v }
