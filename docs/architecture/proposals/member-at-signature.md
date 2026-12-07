@@ -110,6 +110,11 @@ recorded; the gaps, each removed by the step named:
 - A class a call the walk did not record may go through (a builtin's callback, an extern, a
   declined unit or a declined caller) demands nothing, since that call reads the function's own
   entry; it closes when those calls are walked.
+- A declined unit's read of a global or a field the class reaches, and its call of the value, is
+  a call the walk did not see that `unseenCallClasses` does not yet mark; latent while no unit the
+  decision's classes reach is declined.
+- `compiler/ir_fnrep.vl:irFnrepRetype`'s holds for a builtin call, a declined unit and a declined
+  caller compute the facts `unseenCallClasses` gives; they read it when the holds go (FNREP R4).
 - A member that is a generic or hole function is reached at the call's signature through its
   instance, whose own type the demand reads from the template; it demands nothing until the
   instance's type is read (FNREP R4).
