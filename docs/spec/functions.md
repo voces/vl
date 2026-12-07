@@ -481,7 +481,7 @@ print(twice(p)) // prints P
 > Unlike Rust and TypeScript, which check a body against its declared bounds, the requirements
 > are inferred from the body, as Zig's `anytype` is.
 
-<a id="t9-8"></a>**T9.8** A generic function that calls itself at a type built from its own type parameter,
+<a id="t9-8"></a>**T9.8** A generic function that calls itself, directly or through other calls, at a type built from its own type parameter,
 and a generic alias that names itself at a larger argument, are refused. An unbounded shape
 function calls a shape function only at a part of its instance's types ([T9.11](#t9-11)).
 
@@ -807,7 +807,8 @@ In each copy:
 since it is not computed field access, and `x.[f]` is never written.
 
 A record literal `{ for field f: F in T: e }` builds a value of type `T`, with each `e` delivered
-to its field's type `F`, and the `e`s evaluated in the walk's order. It is a record literal wherever a value is expected, an arm's body
+to its field's type `F`, and the `e`s evaluated in the walk's order, as
+[expressions.md §E10.1](expressions.md#e10-1) evaluates a literal's fields in written order. It is a record literal wherever a value is expected, an arm's body
 included.
 
 The walk is refused:
@@ -903,7 +904,8 @@ print(count(3)) // refused: `for field` walks a record, and `i32` is not one
 one of its members. Its members are closed types: they name no type parameter. Each member is a
 type and admits only itself, so a record member does not admit a wider record, as a
 [T9.2](#t9-2) bound does, and a bound with a method member may not be a member.
-- A literal argument fits a member by its own type, so `1` fits `i32` and `i64` but not `f64`. It
+- A literal argument fits a member by its own type when the call binds `T`, so `1` fits `i32` and
+  `i64` but not `f64`; this is the literal at binding, not what `is` later sees of the value. It
   adopts the one member it fits, and a literal that fits two members is refused.
 - An argument whose type is not a member does not widen into one, so `<T: i64 | f64>` refuses an
   `i32` variable.
