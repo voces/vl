@@ -35,7 +35,6 @@ ROWS=(
   "vl instruments tests"
   "vl seed tests"
   "capability probes"
-  "conflict markers"
   "corpus oracle"
   "rep-fuzz"
   "oracle cases"
