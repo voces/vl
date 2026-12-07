@@ -29,7 +29,10 @@ of its holes.
    hole, or the width a literal takes beside one) records its derivation, so a later pin can
    re-base it on the hole it came from, and the template's column holds it where the type depends
    on the hole. A read off a narrowed hole derives from the narrowed hole, so at each pin it reads
-   the members that pin's test leaves. A parameter's hole, or a read off one, joined with `null`
+   the members that pin's test leaves. A union of inference holes (`_ | _`, an `if` over two
+   parameters) reads as one hole that each pin answers as the union substituted
+   (`compiler/check_tp_join.vl:tyHoleUnionView`, an `HD_ARMJ` of one fact), so a field, element or
+   loop read off it derives from every member. A parameter's hole, or a read off one, joined with `null`
    or a closed type is kept apart as their union, which each pin joins again
    (`compiler/check_tp_join.vl:tyParamBesideBare`, `joinTyParamNull`, over `paramHoleRootOf`).
    The field demand of a read off a record `is` remainder goes to the hole the remainder narrows,
@@ -151,6 +154,12 @@ derivation.
   fold into the read; the template's join also skips the checker's literal-union and held-record
   steps (`litJoinOf`, `heldRecJoinOf`), which the instance's re-check applies. Removed by L2 S5,
   which folds the root walk into `tyIsGradualParam`.
+- Only a union whose every member is an inference hole reads as one view
+  (`compiler/check_tp_join.vl:tyIsHoleUnion`). A union holding a hole beside a concrete member reads
+  as its concrete part in the template, and one beside a declared type parameter as its first
+  member, while the instance's re-check reads the whole union. A demand a read off the view makes
+  is judged only at the pin, and its diagnostic names the union's first parameter. Removed by L2
+  S5, with the root walk above.
 - `compiler/emit_mono.vl` refuses at emit an instance that grows on every call, for a cycle the
   call edges do not record; removed when every call edge, through any function-holding place,
   is recorded.

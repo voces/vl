@@ -55,6 +55,7 @@ import {
 } from "./check_intrinsics"
 import { nodeTyIx, nodeTyOf, nodeTySet } from "./check_node_tys"
 import {
+  HD_ARMJ,
   HD_ELEM,
   HD_ELEMV,
   HD_FLD,
@@ -66,6 +67,7 @@ import {
   hdAlt,
   hdBase,
   hdField,
+  hdInner,
   hdKind,
   hdRowOf,
 } from "./check_hole_pins"
@@ -143,6 +145,7 @@ import {
   TY_NULL,
   TyArray,
   TyFunc,
+  TyUnion,
   TyVar,
   tyAt,
   tyElemOf,
@@ -310,8 +313,10 @@ export let lbiEdges = 0
 // The annotations the solve wrote, by annotation node: the declaration each belongs to.
 let lbiSynth: {[i32]: i32} = Map()
 // A hole the solve wrote, by annotation node, as the re-check mints it again: the root hole's
-// name and owner, then each derivation off it, innermost last (`lbiHolePinTy`).
+// name and owner, then each derivation off it, innermost last (`lbiHolePinTy`). A root that is
+// a union of holes' view lists each member's name and owner, and its two join marks.
 export let lbiHoleRoot: {[i32]: string[]} = Map()
+export let lbiHoleJoin: {[i32]: i32[]} = Map()
 export let lbiHoleKinds: {[i32]: i32[]} = Map()
 export let lbiHoleFields: {[i32]: string[]} = Map()
 // Per step of the recipe, whether it is a hole less `null` (the `!= null` narrow, D16566).
@@ -349,6 +354,7 @@ export let lbiKeptPlain: {[i32]: boolean} = Map()
 export function lbiArenaReset() {
   lbiSynth = Map()
   lbiHoleRoot = Map()
+  lbiHoleJoin = Map()
   lbiHoleKinds = Map()
   lbiHoleFields = Map()
   lbiHoleLessNull = Map()
@@ -1194,7 +1200,13 @@ function lbiApplyHolePin(n: LetDecl, d: i32, c: i32, h: i32): i32 {
   const lessNull: boolean[] = []
   let t = h
   let row = hdRowOf(t)
+  let view = -1
   while row >= 0 {
+    // A union of holes' view (`tyHoleUnionView`) spells as the union: the walk stops there.
+    if hdKind[row] == HD_ARMJ && hdInner[row] == hdAlt[row] {
+      view = hdInner[row]
+      break
+    }
     // A hole less `null` names no arena type but the `null` every arena mints.
     const ln = hdKind[row] == HD_GNOT && hdAlt[row] == TY_NULL
     if !ln && !lbiHoleKindSpelled(hdKind[row]) { return 0 }
@@ -1204,10 +1216,19 @@ function lbiApplyHolePin(n: LetDecl, d: i32, c: i32, h: i32): i32 {
     t = hdBase[row]
     row = hdRowOf(t)
   }
-  const rt = tyAt(t)
-  if !(rt is TyVar) { return 0 }
+  const root: string[] = []
+  const vt = if view >= 0 { tyAt(view) } else { tyAt(t) }
+  const ms = if vt is TyUnion { vt.uMembers } else { [t] }
+  if vt is TyUnion && vt.uElse >= 0 { return 0 }
+  for m in ms {
+    const mt = tyAt(m)
+    if !(mt is TyVar) || hdRowOf(m) >= 0 { return 0 }
+    root.push(mt.tvName)
+    root.push(tyVarOwnerOf(m))
+  }
   const ann = mkTypeRef(tyToStr(h), n.pos)
-  lbiHoleRoot[ann] = [rt.tvName, tyVarOwnerOf(t)]
+  lbiHoleRoot[ann] = root
+  if vt is TyUnion { lbiHoleJoin[ann] = [vt.uJoin, vt.uHole] }
   lbiHoleKinds[ann] = kinds
   lbiHoleFields[ann] = fields
   lbiHoleLessNull[ann] = lessNull
