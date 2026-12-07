@@ -594,7 +594,7 @@ for what it rules (its `Why:` lines); this record keeps the alternatives.
     - Options: an unboxed `T | JsonError` result; the error in a cursor slot with helpers that
       return `T`.
     - Decision: the acceptance measures the decoder the walk produces, and the error lives in the
-      cursor; only `fromJson` returns `T | JsonError`. Coordinator ruling.
+      cursor; only `fromJson` returns the error, as `{ value: T } | JsonError` (entry 42). Coordinator ruling.
     - Refinement, made while writing the decoder: a helper that returns `T` needs a value of `T`
       on its error path, and a literal type such as `"order"` gives none. So a scalar is decoded
       where it is stored (a field of a record under construction, or a list's push) and tested

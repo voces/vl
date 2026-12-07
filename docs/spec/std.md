@@ -185,8 +185,8 @@ print(parseI32("4x") ?? -1) // prints -1
 ```
 
 **[planned]** Where the caller chooses the success type through a type argument, as
-`fromJson<T>` does, the success is wrapped: `{ value: T } | E`. A std error type is a plain
-record, not a `new` type ([functions.md §T10.2](functions.md#t10-2)).
+`fromJson<T>` does, the success is wrapped: `{ value: T } | E`, and `E` has no field named
+`value`. A std error type is a plain record, not a `new` type ([functions.md §T10.2](functions.md#t10-2)).
 
 ```vl
 // diverges: D18835
@@ -202,9 +202,15 @@ if r is JsonError { print(r.msg) } else { print(r.value.n) } // prints 3
 >
 > The wrapper is for a success type the caller chooses: `{ value: T }` and the error share no
 > field, so `is` separates them at every `T` and no instance is refused. A bare `T | E` would make
-> a `T` that fits `E` by width answer as the error. A brand would not fix that, since it is
-> erased at run time and a `T` of its base reads as the brand (D18926). Keeping every std error
-> a plain record lets one `is` test serve every module.
+> a `T` that fits `E` by width answer as the error. A brand would not fix that: it is erased at
+> run time, so its exact base is refused at the instance, and a wider type of the same
+> representation reads as the brand (D18926). Keeping every std error a plain record lets one
+> `is` test serve every module. Rust and OCaml tag both sides of a result; VL's union is
+> untagged, so the wrapper tags the side whose type the caller chooses. The door is one-way once
+> a wrapped export ships: dropping the wrapper breaks every `r.value`, and making a std error a
+> `new` type breaks a program that builds one as a record literal.
+
+> Status: `fromJson<T>` is not in `std:json` yet; it is built with the shape functions (D18835).
 
 <a id="std2-5"></a>**STD2.5** A module whose fallible export carries an error type from another std module
 also exports that type, so one import is enough to narrow the result. `std:env`,
