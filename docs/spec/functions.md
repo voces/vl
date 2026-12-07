@@ -567,9 +567,16 @@ type, and a pattern for any record is `record`, which in a pattern is the word, 
 `record`. `refuse "message"` as an arm's body refuses an instance that takes that arm and
 shows the message. A type match over a parameter with a union bound ([T9.13](#t9-13)) is exhaustive
 over the bound's members and needs no `_`. Any other type match ends with a `_` arm, or it is
-refused. A type match is the only form of type test: `T is X` is refused.
+refused.
 
-A shape function is a generic function whose body has a type match or a field walk
+A type test, `if T is X { … } else if T is Y { … } else { … }`, asks the same fit as an arm. At each
+instance the chain is replaced by the block of the first branch whose test holds, or, when none
+holds and there is no `else`, by nothing. Inside a branch `T` reads as `X`, as in an arm. A chain
+needs no `else`: what falls through meets the ordinary checks at the instance, a missing `return`
+among them. `T is X` is allowed only as the condition of an `if` or `else if`. Anywhere else it is
+refused.
+
+A shape function is a generic function whose body has a type match, a type test or a field walk
 ([T9.12](#t9-12)) on one of its own type parameters, which the declaration alone shows. Its result
 is annotated.
 
@@ -583,8 +590,8 @@ is annotated.
   - `Set<infer E>`: `E` is the element type ([records.md §T7.2](records.md#t7-2)).
   - `(infer U) | null`: fits when `T` admits `null` and something else, and `U` is `T` without
     `null`.
-- **Bounded.** When the scrutinee is a type parameter with a union bound ([T9.13](#t9-13)), the
-  match is checked once, at the declaration.
+- **Bounded.** When the scrutinee or the tested name is a type parameter with a union bound
+  ([T9.13](#t9-13)), the match or the chain is checked once, at the declaration.
   - Its arms must cover every member of the bound.
   - Inside an arm the parameter is that member, so the arm is checked as code with no type
     parameter.
@@ -625,6 +632,17 @@ function kind<T>(x: T): string {
 print(kind("a")) // prints text a
 print(kind(2)) // prints number
 print(kind(true)) // prints other
+```
+
+```vl
+// diverges: D18835
+function width<T>(x: T): i32 {
+  if T is i32 { return 4 }
+  else if T is f64 { return 8 }
+  return 0
+}
+print(width(1)) // prints 4
+print(width("s")) // prints 0
 ```
 
 ```vl
@@ -683,10 +701,9 @@ print(wrap("a"))
 > Since an unbounded match must end with `_`, `refuse` is what makes an unsupported type a
 > refusal at the call rather than a run-time fallback the library would otherwise return from
 > `_`. It gives the library author's message, as `static_assert`, `@compileError` and Nim's
-> `{.error.}` do in the other languages that check per instance. A type test is spelled only as
-> a match, never `T is X`: `x is X` and `y is T` ([narrowing.md §N2.7](narrowing.md#n2-7)) are
-> narrowings of a value at run time, and keeping the compile-time test in `match T` keeps `is`
-> meaning one thing.
+> `{.error.}` do in the other languages that check per instance. Both forms exist, as they do for
+> values: `if T is X` specializes one type and leaves the rest to the code after it, and
+> `match T` dispatches over every type and is where a missing case is refused.
 >
 > A function type is matched only as `function`, with no pattern for its parameters or result:
 > destructuring one, as TypeScript's `Parameters<T>` does, computes a type from a type, and

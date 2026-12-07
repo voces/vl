@@ -174,3 +174,121 @@ What serde has that this design lacks, and how a VL author would get it:
   => … }`, instead of one compare per field: the walk generating a string match's arms.
 - Per-field state in a decoder: a list indexed by `f.index`, which scalar replacement of a
   fixed-length list would turn into locals. That is a general optimizer mechanism.
+
+## Design record
+
+One entry per question the design met, in the order it was raised. Each entry gives who raised it,
+the options weighed, the decision and who made it, and the reason. The spec keeps only the reasons
+for what it rules (its `Why:` lines); this record keeps the alternatives.
+
+1. **Can a type-directed function be written in VL at all?** Raised by: the owner.
+   - Options:
+     - compiler-only derives (Rust `#[derive]`, Swift `Codable`);
+     - a fixed generic representation (GHC.Generics);
+     - a walk unrolled per instance (Zig `inline for` over `@typeInfo`, C++26 `template for`);
+     - general compile-time evaluation (Zig `comptime`);
+     - syntactic macros (Rust proc macros, OCaml ppx).
+   - Decision: the walk. Coordinator ruling; the owner may overrule.
+   - Reason: it gives std's codecs real bodies, which the serde design's "no builtin, ideally"
+     ruling left without one. A derive has no declaration to mark on a structural, inferred type,
+     and a compile-time evaluator is a second interpreter.
+2. **Is a shape function's body a fresh copy per instance, or an `inst` instance?** Raised by: the
+   architecture review, then adversarial review B.
+   - Options:
+     - a clone per type-argument vector, checked as a non-generic declaration;
+     - an `inst` instance, with arms dead at the key and walk copies as reader paths.
+   - Decision: the instance. Coordinator, on review B's evidence.
+   - Reason: the clone needed a name or binding override that every pass rebinds, and about 35
+     node-keyed tables carried per copy. Per-key dead arms and non-type key entries already exist.
+     The clone would also have been a second instantiation mechanism beside the one INST is
+     consolidating.
+3. **`T is X`: allowed, refused, then allowed.** Raised by: the owner, then the coordinator.
+   - Options:
+     - only `match T`, so that `is` means one thing;
+     - both `if T is X` and `match T`, as the value side has.
+   - Decision: both. Coordinator, at the owner's challenge.
+   - Reason: `match x` is already a run-time value test, as `x is X` is, so "one meaning of `is`"
+     argued equally against `match T`. Specialization (one type, the rest after) and exhaustive
+     dispatch are different needs.
+4. **`{}` or `record` for "any record"?** Raised by: the owner.
+   - Options: `{}`; a `{..}` pattern; the word `record`.
+   - Decision: `record`. Owner direction.
+   - Reason: `{}` is already the empty record type (probed: an extra field is refused there), and
+     TypeScript's `{}`, which admits nearly anything, is a known trap.
+5. **The T9.7 exception: callers of a shape function.** Raised by: adversarial review A.
+   - Options:
+     - a caller passing its own type parameter becomes per-instance too (C++ and D templates);
+     - such a call is refused;
+     - a declared boundary (C++ concepts, D constraints).
+   - Decision: refuse the call when the shape function is unbounded, and add union bounds (T9.13)
+     as the declared boundary under which T9.7 and modular checking hold. Coordinator and owner.
+   - Reason: an ordinary generic must not depend on a shape body, or every generic one call away
+     from `std:json` inherits template-style errors.
+6. **How does an unsupported type fail?** Raised by: adversarial review A, then the owner.
+   - Options:
+     - a missing `return` at the instance;
+     - a generic "no arm accepts" message;
+     - `refuse "message"` (D `static assert`, C++ `static_assert`, Zig `@compileError`, Nim
+       `{.error.}`).
+   - Decision: an unbounded `match` must end with `_`, and `refuse` is its compile-time refusal.
+     Owner and coordinator.
+   - Reason: the set of primitive types and kinds can grow (`u32` and `u64` are ruled and not
+     built), as Rust's `#[non_exhaustive]` assumes. With `_` mandatory, a library without `refuse`
+     would return a run-time fallback.
+   - A bound inferred from the non-refusing arms is an open question.
+7. **What does an `infer` pattern bind at a union, and does instantiation terminate?** Raised by:
+   adversarial review A.
+   - Options: TypeScript's distribution; a general split of a union; a few fixed patterns.
+   - Decision: fixed patterns (list, map, set, nullable), plus a parts rule bounding the calls a
+     shape function makes. Spec review and coordinator.
+   - Reason: a general split is exponential in a union's members. Parts are linear in a type's
+     size.
+8. **Map keys.** Raised by: the owner.
+   - Options: `{[string]: infer V}` only; `{[infer K]: infer V}`.
+   - Decision: generic keys. Owner direction.
+   - Reason: any `==`-able type is a key (T7.3). A codec handles `K` with its own match, as
+     `serde_json` reads integer keys.
+9. **Function types.** Raised by: the owner.
+   - Options:
+     - no pattern;
+     - a kind pattern;
+     - destructuring (TypeScript `Parameters<T>`).
+   - Decision: the kind pattern `function` only. Owner direction.
+   - Reason: destructuring computes a type from a type. It also waits on the function-storage
+     rework, which takes storage out of the function type.
+10. **`new` types and serde's "a newtype is written as its base".** Raised by: adversarial review A
+    and the coordinator.
+    - Options:
+      - see through the brand;
+      - refuse;
+      - let the brand's own module declare its codec.
+    - Decision: a match does not see through a brand. The brand's module may declare the codec,
+      as the proposed resolution. Coordinator ruling.
+    - Reason: T10.2 lets only the brand's own `as` make a value of it, so a library arm that
+      converts would mint a brand.
+11. **Writing through `x.[f]` and `readonly` fields.** Raised by: adversarial review A and the
+    coordinator.
+    - Options:
+      - `x.[f]` as a place;
+      - per-field locals;
+      - a record built whole by a walk.
+    - Decision: `x.[f]` only reads, and a value of `T` is built whole. Coordinator.
+    - Reason: no `readonly` field is written, and no type other than `T` is computed, which keeps
+      Q25 at (a).
+12. **Does the `Json` tree go?** Raised by: the owner.
+    - Options: delete `Json`; keep two decoders; keep `Json` with one decoder.
+    - Decision: keep `Json` as the dynamic value, delete the typed paths through it, and make
+      `parseJson` the walk at `Json` once the member walk lands. Coordinator.
+    - Reason: JSON of unknown shape still needs a value, as `serde_json::Value` and Go's `any` are.
+13. **An uncalled shape function.** Raised by: adversarial review A.
+    - Options: build at T9.5's default; check the declaration only.
+    - Decision: the declaration only, against its bound if any. Coordinator ruling.
+    - Reason: there is no instance to build, and the default would take an arm no program asked
+      for.
+14. **The bar for `fromJson<T>`'s speed.** Raised by: the owner and adversarial review B.
+    - Options: Node's `JSON.parse`; a best-in-class wasm parser; a breakdown per cost.
+    - Decision: Rust `serde_json` built for wasm is the peer. The page reports the gap per cost
+      and where the input's bytes can be loaded with SIMD.
+    - Reason: wasm offers 128-bit SIMD and GC arrays a SIMD load cannot read, which V8's native
+      parser is not limited by.
+    - Fuel versus wall-clock time is a measurement question for the ratchets, not for this page.

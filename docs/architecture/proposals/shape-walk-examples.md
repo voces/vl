@@ -401,7 +401,32 @@ function count<T>(xs: T[], x: T): i32 {
 }
 ```
 
-Type matches are allowed in any generic function, not only around a walk. A function that has one
+`if T is X` specializes without listing every type: a container whose representation differs per
+instance, a dense list when `T` is `i32` and a map otherwise.
+
+```vl
+type Counts<T> = { dense: i32[], sparse: {[T]: i32} }
+
+function counts<T>(xs: T[]): Counts<T> {
+  const out: Counts<T> = { dense: [], sparse: Map() }
+  if T is i32 {
+    for x in xs {
+      while out.dense.length <= x { out.dense.push(0) }
+      out.dense[x] = out.dense[x] + 1
+    }
+  } else {
+    for x in xs { out.sparse[x] = (out.sparse[x] ?? 0) + 1 }
+  }
+  return out
+}
+print(counts([2, 0, 2]).dense[2]) // prints 2
+print(counts(["a", "b", "a"]).sparse["a"] ?? 0) // prints 2
+```
+
+At `counts⟨i32⟩` the `else` branch is dead, so the map is never written. At `counts⟨string⟩` the
+dense branch is dead. Each instance carries only its own loop.
+
+Type matches and type tests are allowed in any generic function, not only around a walk. A function that has one
 on its own type parameter is a shape function. With a bound it keeps T9.7 and is checked once.
 Without a bound it is the per-call regime, and its callers' type arguments are closed.
 
@@ -540,14 +565,14 @@ function get(x: { a: i32 }, k: string): i32 { return x.[k] }
 [ERROR]: `x.[e]` reads a field only through a field walk's variable
 ```
 
-**A type test outside a match:**
+**A type test outside an `if` condition:**
 
 ```vl
 function isText<T>(x: T): boolean { return T is string }
 ```
 
 ```
-[ERROR]: a type is tested only by `match T { … }`
+[ERROR]: `T is X` is allowed only as the condition of an `if` or `else if`
 ```
 
 ## 8. What a call compiles to
