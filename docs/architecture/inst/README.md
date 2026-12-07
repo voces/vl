@@ -30,12 +30,11 @@ through one reader that applies it.
 
 T10.2's brand rule holds of every union a template spells with a type parameter, at each instance
 key: a consequence of the invariant, since the instance's union is that template union under the
-key's substitution. It is judged at each checked call's vector, where the call is refused and the
-template site named (`compiler/check_call_brands.vl:checkBrandUnionsAtCall`), and at each key the
-elaboration enumerates, under its enclosing instances' bindings too, reported at the key's first
-call, or at its declaration where no call keys it (`compiler/check_call_brands.vl:brandKeyMark`):
-a key with no checked call (a generic handed as a value) and one an enclosing instance composes
-have no call vector that is the key. Each binding
+key's substitution. It is judged at each key the elaboration enumerates, under its enclosing
+instances' bindings too, with the template site named, reported at the key's first call, or at its
+declaration where no call keys it (`compiler/check_call_brands.vl:brandKeyMark`): every called
+key, a key with no checked call (a generic handed as a value) and one an enclosing instance
+composes alike. Each binding
 substitutes its own declaration's parameter, and the refusal is one more of the instance's
 diagnostics, reported under the gate its re-check's are.
 
@@ -63,9 +62,6 @@ diagnostics, reported under the gate its re-check's are.
     depends on it.
   - `compiler/emit_elab.vl:elabKeyStrFor`: the key a declaration would be instanced at for a
     binding.
-  - `compiler/check_call_brands.vl:checkBrandUnionsAtCall`, from
-    `compiler/check_call_bounds.vl:checkBoundsAtCall` at each checked call: the template column's
-    unions over the declaration's own type parameters, at the call's bindings.
   - `compiler/check_call_brands.vl:brandKeyMark`, from
     `compiler/emit_elab.vl:elabOneAt` at each instance key: the template column's
     unions at the key's bindings and its enclosing instances'.
@@ -97,10 +93,8 @@ instance key, an instance holding a union two of whose members share a run-time 
 ## Status and gaps
 
 Partial: one reader exists, but it does not yet answer from substitution alone.
-- T10.2's brand rule is decided twice: at each checked call's vector
-  (`compiler/check_call_brands.vl:checkBrandUnionsAtCall`) and at each instance key; removed when
-  the key's judgement alone reports, which delays the refusal until the program otherwise checks.
-  A key judges a union only where its chain of enclosing instances binds every parameter it names,
+- T10.2's brand rule at an instance key is reported only once the program otherwise checks, since
+  the keys are enumerated at elaboration. A key judges a union only where its chain of enclosing instances binds every parameter it names,
   so a nested generic called through a value that escapes its encloser is not judged, and a template
   join of two parameters named alike of different declarations keeps one member, so no union is
   there to judge. A declared generic's default key at an unwritten empty list is a guess, which
