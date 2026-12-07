@@ -49,12 +49,27 @@ Complete programs, their output, the refusals and what each call compiles to:
   - Shape-ness: `compiler/check_shape_decl.vl:shapeDeclsDetach`, from the declaration alone. A
     function with a match, test or walk on a type parameter it declares is one; so, to a fixed
     point, is a generic that passes one of its own type parameters, or a hole parameter, to one
-    (`compiler/check_shape_decl.vl:shapePassesOwn`). Passing is read from the syntax: a call,
-    plain or a method call through the binder's callee fact, whose explicit type argument's
-    spelling tree names the parameter, or whose argument or receiver reads a binding whose
-    annotation's spelling tree names it, a hole parameter of the function, or an inferred
-    parameter of a lambda inside it. A nested function's own type parameter hides the outer one.
-    This rule is the one producer of shape-ness.
+    (`compiler/check_shape_decl.vl:shapePassesOwn`). T9.11 defines passing as "a call of, or a
+    reference to, a shape function whose type arguments, written or bound by T9.6 (from an
+    argument, a receiver, the destination or the uses of the result), or by the expected type
+    where the shape function is named as a value, may name the parameter. The declaration
+    decides it, so a lambda parameter with no annotation counts as naming it."
+    - It is read from the syntax before the check, through spelling trees, never text. A call,
+      plain or a method call through the binder's callee fact, passes when a written type
+      argument names the parameter, or an argument or the receiver reads a binding whose
+      annotation names it, a hole parameter of the function, or any unannotated parameter of a
+      lambda inside it.
+    - The destination binds it when the call is delivered to a `let`, a `return` or a parameter
+      whose annotation names the parameter. The uses of the result bind it when one of the
+      callee's type parameters is named by none of its parameters and no type argument is
+      written. A shape function named as a value, whose type parameters its expected type
+      fixes (`xs.map(name)` with `xs: U[]`), and any other reference that is no call's callee,
+      always passes.
+    - Each of these is conservative: `[1, 2].map((v) => kind(v))` inside `g<T>` makes `g` a
+      shape function although `v` is an `i32`.
+    - A nested named function's own type parameters hide the outer ones, and its lambdas are its
+      own, not the outer function's.
+    - This rule is the one producer of shape-ness.
 - **Check, at the declaration.** The template is checked once, as every generic is.
   - Inside an arm or a branch, the tested name gains the pattern as an upper bound
     ([T9.11](../../spec/functions.md#t9-11)), with `infer` names bound. Reads type through the
@@ -168,6 +183,14 @@ construct it cannot build, and each goes with the slice named:
   construction.
 - **Hidden errors.** A detached body's ordinary errors, an undeclared name or a wrong
   delivery, are not reported until 1c checks the template.
+- **A second reader of type names**, removed by 1c: a bound is read as a union through the
+  program's `type N = …` declarations by name (`shapeAliases`), where 1c reads the bound type
+  the check resolved.
+- **Arms that cannot be reached.** The `ShapeForm` arms in the closed-set matches downstream of
+  the detach are reached by no node only because every `ShapeForm` is lowered first. The check's
+  dispatch, `compiler/typecheck.vl:checkNode`, refuses one as a compiler fault, so a slice that
+  stops lowering early fails loudly there. The IR builder's dispatch has no such trap yet;
+  1b owes it.
 
 ## How it would be built
 

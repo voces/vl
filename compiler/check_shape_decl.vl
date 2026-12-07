@@ -60,6 +60,7 @@ import {
   tsKind,
   tsText,
   udTsRootAt,
+  unwrapParen,
 } from "./ast"
 import { bindProgram } from "./bind"
 import { nodePos } from "./fmt_util"
@@ -393,7 +394,11 @@ function shapeVisitFn(n: FuncDecl, fnIx: i32, ownRow: {[i32]: i32}): i32 {
     if k == SHAPE_MATCH { does = "matches on its type parameter" }
     if k == SHAPE_WALK || k == SHAPE_REC { does = "walks its type parameter" }
     shapeErr(
-      "`" + n.fnName + "` " + does + ", so its result is annotated",
+      "`"
+        + n.fnName
+        + "` "
+        + does
+        + " and returns a value, so its result is annotated: write `): <type>`",
       fnIx,
     )
   }
@@ -768,8 +773,8 @@ function shapeCalleeOf(callIx: i32, c: Call): i32 {
 }
 
 // Whether the generic `n`, named and with a hole parameter or with type parameters, passes one
-// of its own to a shape function: a call (plain or method) to one whose explicit type argument
-// names one, or whose argument or receiver reads a binding typed by one (`shapeReadsOwn`).
+// of its own to a shape function (T9.11): a call of one, or a reference to one, whose type
+// arguments may name it, read from the declaration before the check (`shapeScanPass`).
 function shapePassesOwn(n: FuncDecl): boolean {
   if n.fnName == "" || n.fnBody < 0 { return false }
   let generic = n.fnTyParams.length > 0
@@ -780,16 +785,20 @@ function shapePassesOwn(n: FuncDecl): boolean {
   if !generic { return false }
   const shadow: string[] = []
   const lams: i32[] = []
-  return shapeScanPass(n.fnBody, n, shadow, lams)
+  return shapeScanPass(n.fnBody, n, shadow, lams, n.fnRet, true)
 }
 
-// The scan of `shapePassesOwn` under `ix`: `shadow` holds the type parameter names nested
-// functions declare there, and `lams` the parameters of the lambdas around it.
+// Passing under `ix` (`shapeCallPasses`; a shape call delivered to a `let` or `return` naming
+// `g`'s type; a reference that is no callee), conservative where only the check decides it.
+// `shadow`: type parameters nested functions declare; `lams`: lambda parameters around it while
+// `own` (a named nested function's lambdas are its own); `ret`: the innermost result annotation.
 function shapeScanPass(
   ix: i32,
   g: FuncDecl,
   shadow: string[],
   lams: i32[],
+  ret: i32,
+  own: boolean,
 ): boolean {
   if ix < 0 || ix >= P.nodes.length { return false }
   const n = nodeAt(ix)
@@ -797,35 +806,119 @@ function shapeScanPass(
     const sm = shadow.length
     const lm = lams.length
     for t in n.fnTyParams { shadow.push(t) }
-    if n.fnName == "" {
+    const lambda = n.fnName == ""
+    if lambda && own {
       for p in n.fnParams { lams.push(p) }
     }
     let hit = false
     for k in nodeChildren(ix) {
-      if !hit && shapeScanPass(k, g, shadow, lams) { hit = true }
+      if !hit && shapeScanPass(k, g, shadow, lams, n.fnRet, own && lambda) {
+        hit = true
+      }
     }
     while shadow.length > sm { shadow.pop() }
     while lams.length > lm { lams.pop() }
     return hit
   }
-  if n is Call && shapeIsFn(shapeCalleeOf(ix, n)) {
-    for ta in callTyArgsOf(ix) {
+  if n is Ident && shapeIsFn(identDeclOf(ix)) { return true }
+  if n is LetDecl
+    && shapeNamesOwn(n.letType, g, shadow)
+    && shapeCallAt(n.letInit) {
+    return true
+  }
+  if n is RetStmt && shapeNamesOwn(ret, g, shadow) && shapeCallAt(n.retArg) {
+    return true
+  }
+  if n is Call {
+    if shapeCallPasses(ix, n, g, shadow, lams) { return true }
+    const f = if n.callFn >= 0 && n.callFn < P.nodes.length { nodeAt(n.callFn) } else { n }
+    for k in nodeChildren(ix) {
+      // A callee named by its `Ident` is the call, not a bare reference.
+      const callee = k == n.callFn && f is Ident
+      if !callee && shapeScanPass(k, g, shadow, lams, ret, own) { return true }
+    }
+    return false
+  }
+  for k in nodeChildren(ix) {
+    if shapeScanPass(k, g, shadow, lams, ret, own) { return true }
+  }
+  return false
+}
+
+// Whether call `c` passes `g`'s own type: a call of a shape function with a written type
+// argument, argument or receiver naming it, or a type parameter none of the callee's parameters
+// can bind; or a call handing a shape function's call to a parameter whose annotation names it.
+function shapeCallPasses(
+  ix: i32,
+  c: Call,
+  g: FuncDecl,
+  shadow: string[],
+  lams: i32[],
+): boolean {
+  const cd = shapeCalleeOf(ix, c)
+  if cd < 0 || cd >= P.nodes.length { return false }
+  const fd = nodeAt(cd)
+  if !(fd is FuncDecl) { return false }
+  if shapeIsFn(cd) {
+    const written = callTyArgsOf(ix)
+    for ta in written {
       if shapeTyNames(annTsOf(ta), g, shadow) { return true }
     }
     const seen: i32[] = []
-    for a in n.callArgs {
+    for a in c.callArgs {
       if shapeReadsOwn(a, g, shadow, lams, seen) { return true }
     }
-    const f = if n.callFn >= 0 && n.callFn < P.nodes.length { nodeAt(n.callFn) } else { n }
+    const f = if c.callFn >= 0 && c.callFn < P.nodes.length { nodeAt(c.callFn) } else { c }
     if f is Member && shapeReadsOwn(f.memObj, g, shadow, lams, seen) {
       return true
     }
     if f is OptMember && shapeReadsOwn(f.omObj, g, shadow, lams, seen) {
       return true
     }
+    let k = written.length
+    while k < fd.fnTyParams.length {
+      if !shapeParamsName(fd, fd.fnTyParams[k]) { return true }
+      k = k + 1
+    }
   }
-  for k in nodeChildren(ix) {
-    if shapeScanPass(k, g, shadow, lams) { return true }
+  let i = 0
+  while i < c.callArgs.length && i < fd.fnParams.length {
+    const pn = nodeAt(fd.fnParams[i])
+    if pn is Param
+      && shapeNamesOwn(pn.parType, g, shadow)
+      && shapeCallAt(c.callArgs[i]) {
+      return true
+    }
+    i = i + 1
+  }
+  return false
+}
+
+// Whether annotation node `ann` names one of `g`'s type parameters that `shadow` does not hide.
+function shapeNamesOwn(ann: i32, g: FuncDecl, shadow: string[]): boolean {
+  if ann < 0 || ann >= P.nodes.length { return false }
+  return shapeTyNames(annTsOf(ann), g, shadow)
+}
+
+// Whether `e`, through parentheses, is a call of a shape function.
+function shapeCallAt(e: i32): boolean {
+  const at = unwrapParen(e)
+  if at < 0 || at >= P.nodes.length { return false }
+  const n = nodeAt(at)
+  return n is Call && shapeIsFn(shapeCalleeOf(at, n))
+}
+
+// Whether a parameter annotation of `fd` names its type parameter `t`, so an argument binds it.
+function shapeParamsName(fd: FuncDecl, t: string): boolean {
+  const one: string[] = [t]
+  const none: string[] = []
+  for p in fd.fnParams {
+    const pn = nodeAt(p)
+    if pn is Param
+      && pn.parType >= 0
+      && tsNamesAny(annTsOf(pn.parType), one, none) {
+      return true
+    }
   }
   return false
 }
@@ -878,18 +971,25 @@ function shapeReadsOwn(
   return false
 }
 
-// Whether the spelling tree `t` names one of `g`'s type parameters that `shadow` does not hide:
-// a `TS_NAME` leaf or a map's key, never a field's name.
+// Whether the spelling tree `t` names one of `g`'s type parameters that `shadow` does not hide.
 function shapeTyNames(t: i32, g: FuncDecl, shadow: string[]): boolean {
-  if t < 0 || g.fnTyParams.length == 0 { return false }
+  return tsNamesAny(t, g.fnTyParams, shadow)
+}
+
+// Whether the spelling tree `t` names one of `names` that `shadow` does not hide: a `TS_NAME`
+// leaf or a map's key, never a field's name.
+function tsNamesAny(t: i32, names: string[], shadow: string[]): boolean {
+  if t < 0 || names.length == 0 { return false }
   const todo: i32[] = [t]
   while todo.length > 0 {
     const s = todo.pop() ?? -1
     if s < 0 || s >= tsKind.length { continue }
     const k = tsKind[s]
-    if (k == TS_NAME || k == TS_MAP)
-      && strListHas(g.fnTyParams, tsText[s])
-      && !strListHas(shadow, tsText[s]) {
+    if (
+      (k == TS_NAME || k == TS_MAP)
+      && strListHas(names, tsText[s])
+      && !strListHas(shadow, tsText[s])
+    ) {
       return true
     }
     let i = 0
