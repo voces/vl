@@ -1,0 +1,159 @@
+// The loop-rotation regression gate and the `-O3` replay of the corpus spread.
+//
+// `vl build -O3` (and `-O`) is a LOSS on tight scalar loops under wasmtime (2.43x on
+// `bench/arith/mixed-width`, 1.23x on `bench/arrays/binsearch`), and the cause is not in the flag
+// set: bare binaryen `-O` at any level produces it, `--closed-world` / `--gufa` alone produce
+// none of it, and no combination both melts allocations and leaves the loop alone. Since flags
+// cannot fix it, it is PINNED, so a flag change cannot quietly make it worse. Timing in CI is not
+// a usable instrument; the loop SHAPE is, because it is what the slowdown was traced to.
+//
+// Each fixture in `tests/fixtures/opt-loop/` is built at (none) / `-O` / `-O3` and its
+// (loops, rotated, carried) counted out of the `--wat` dump: `rotated` is the loops whose single
+// child is an `if` (the shape wasmtime compiles with a per-edge register shuffle and a spill),
+// `carried` the most distinct locals written inside one loop, the severity axis (measured 1.00x at
+// 1, 1.36x at 2, 2.40x at 3). The `none` column pins VL's own emission, which must stay
+// 0-rotated; a `none` row that gains a rotated loop is VL's emitter regressing, with no flag to
+// escape it. The counts are over the whole module, which at `none` is the reachable part only (a
+// plain build stubs the bodies no root reaches).
+//
+// Every rung also prints what the fixture's `@log` lines say.
+
+import { fail, it } from "std:test"
+import { IoError, fileSize } from "std:fs"
+import { join, split } from "std:str"
+import { scratchDir } from "../vl/support/harness"
+import {
+  buildAndCount,
+  logsOf,
+  loopShapes,
+  readText,
+  root,
+  vlRun,
+} from "./support/release"
+
+type Shape = i32[]
+type Row = { fixture: string, none: Shape, o: Shape, o3: Shape }
+
+function row(fixture: string, none: Shape, o: Shape, o3: Shape): Row {
+  return { fixture: fixture, none: none, o: o, o3: o3 }
+}
+
+// The control (scalar-accum-1) is rotated at both rungs and measured harmless; `carried` grades it.
+// scalar-accum-3 is `bench/arith/mixed-width`'s kernel, the 2.43x row. binsearch-probe is
+// `bench/arrays/binsearch`'s kernel, the 1.23x and nested case.
+const LOOP_TABLE = [
+  row("scalar-accum-1", [2, 0, 2], [2, 2, 2], [2, 2, 2]),
+  row("scalar-accum-3", [2, 0, 4], [2, 2, 4], [2, 2, 4]),
+  row("binsearch-probe", [3, 0, 3], [3, 3, 3], [3, 3, 3]),
+]
+
+const CASES_LIST = [
+  "arith/ops.vl",
+  "objects/struct.vl",
+  "strings/basics.vl",
+  "loops/while-sum.vl",
+  "tostring/numbers.vl",
+  "maps/basics.vl",
+]
+
+function sameStrings(a: string[], b: string[]): boolean {
+  if a.length != b.length { return false }
+  for i in 0 until a.length {
+    if a[i] != b[i] { return false }
+  }
+  return true
+}
+
+function showShape(s: Shape): string { return "\{s[0]},\{s[1]},\{s[2]}" }
+
+function sameShape(a: Shape, b: Shape): boolean {
+  return a[0] == b[0] && a[1] == b[1] && a[2] == b[2]
+}
+
+for r in LOOP_TABLE {
+  it(
+    "native-release: \{r.fixture} — loop shape (loops,rotated,carried) stays \{showShape(r.none)} → \{showShape(r.o)} → \{showShape(r.o3)}",
+    () => {
+      const src = root() + "/tests/fixtures/opt-loop/" + r.fixture + ".vl"
+      const want = logsOf(readText(src))
+      const dir = scratchDir("release-loops-" + r.fixture)
+      const labels = ["none", "-O", "-O3"]
+      const none: string[] = []
+      const flags = [none, ["-O"], ["-O3"]]
+      const wants = [r.none, r.o, r.o3]
+      const got: Shape[] = []
+      for k in 0 until 3 {
+        const b = buildAndCount(src, flags[k], dir)
+        got.push(loopShapes(b.wat))
+        if !sameStrings(b.out, want) {
+          fail(
+            r.fixture
+              + ": "
+              + labels[k]
+              + " changed behavior\n  want ["
+              + join(want, "|")
+              + "]\n  got  ["
+              + join(b.out, "|")
+              + "]",
+          )
+        }
+      }
+      for k in 0 until 3 {
+        if !sameShape(got[k], wants[k]) {
+          fail(
+            r.fixture
+              + " "
+              + labels[k]
+              + ": loop shape moved — (loops, rotated, carried)\n  want "
+              + showShape(wants[k])
+              + "\n  got  "
+              + showShape(got[k])
+              + "\n  MORE rotated loops, or a HIGHER carried count on a rotated loop, means this program got slower under wasmtime: the rotated shape costs a register shuffle per loop edge plus a spill of the widest loop-carried value.\n"
+              + "  FEWER is a finding, not a break: re-measure and update LOOP_TABLE + docs/internals/opt-profile-design.md §7 in the same change.\n"
+              + "  A `none` row that gained a rotated loop is worse still: that is VL's own emitter regressing, and the default build has no flag to escape it.",
+          )
+        }
+      }
+    },
+  )
+}
+
+for rel in CASES_LIST {
+  it(
+    "native-release: \{rel} — vl build -O3 stays valid + reproduces @log",
+    () => {
+      const src = root() + "/tests/cases/" + rel
+      const want = logsOf(readText(src))
+      const dir = scratchDir("release-loops-case-" + join(split(rel, "/"), "-"))
+      const out = dir + "/rel.wasm"
+      // `vl build` validates the written module, so a non-zero exit already means the release
+      // profile produced something wasmtime refuses.
+      const b = vlRun(["build", src, "-O3", "-o", out], [])
+      if b.code != 0 {
+        fail(rel + ": vl build -O3 failed: " + split(b.err, "\n")[0])
+      }
+      const size = fileSize(out)
+      if size is IoError || size <= 0 {
+        fail(rel + ": -O3 produced an empty module")
+      }
+      const r = vlRun(["run", out], [])
+      if r.code != 0 {
+        fail(
+          rel + ": vl run <rel.wasm> exited \{r.code}: " + split(r.err, "\n")[0],
+        )
+      }
+      const lines = split(r.out, "\n")
+      if lines.length > 0 && lines[lines.length - 1] == "" { lines.pop() }
+      if !sameStrings(lines, want) {
+        fail(
+          rel
+            + ": -O3 changed behavior\n  want ["
+            + join(want, "|")
+            + "]\n  got  ["
+            + join(lines, "|")
+            + "]",
+        )
+      }
+    },
+  )
+}
