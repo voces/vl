@@ -1243,7 +1243,7 @@ test("wasm-symbols: an imported name resolves through the reader", { skip: ignor
 const at = (line: number, ch: number, message: string): VLDiagnostic => ({
   message,
   severity: "error",
-  source: "vital",
+  source: "vl",
   range: { start: { line, character: ch }, end: { line, character: ch + 1 } },
 });
 

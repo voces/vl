@@ -29,8 +29,11 @@ of its holes.
    hole, or the width a literal takes beside one) records its derivation, so a later pin can
    re-base it on the hole it came from, and the template's column holds it where the type depends
    on the hole. A read off a narrowed hole derives from the narrowed hole, so at each pin it reads
-   the members that pin's test leaves. The field demand of a read off a record `is` remainder goes
-   to the hole the remainder narrows, so the call's argument check sees it member by member.
+   the members that pin's test leaves. A parameter's hole, or a read off one, joined with `null`
+   or a closed type is kept apart as their union, which each pin joins again
+   (`compiler/check_tp_join.vl:tyParamBesideBare`, `joinTyParamNull`, over `paramHoleRootOf`).
+   The field demand of a read off a record `is` remainder goes to the hole the remainder narrows,
+   so the call's argument check sees it member by member.
 3. **Return inference.** An un-annotated return is inferred from the body's returns once the body is
    checked. A recursion group has no callee to check first, so its members settle by a fixpoint:
    each member settles, tentative answers a cycle break left are reset, and the group settles
@@ -106,14 +109,18 @@ still answer part of a hole's type.
   (`compiler/check_fn_decl.vl:solveUnannotParams`); removed by L2 S7.
 - A literal's width is a derived hole only where the shared adoption writer
   (`compiler/check_num_adopt.vl:numLitAdoptDst`, `numLitAdoptPeer`) meets a hole that derives from
-  a parameter of the body being checked (`compiler/check_program.vl:litHoleKeyed`): an operator
+  a parameter of the body being checked, or of the lambda whose body holds the literal
+  (`compiler/check_program.vl:litHoleKeyed`): an operator
   operand, a match pattern and a delivery that reaches the writer. These still record the default,
   and the instance's re-check decides them: a literal argument to a hole callee, a list element, a
   method argument, a match arm or bound `if` beside a hole arm, an intrinsic's argument
-  (`max(x, 1)`), a return delivered through `adoptRetLits`, a radix tree past `i32`, and every
-  literal over a lambda's own hole, which no key binds while the lambda is uncalled, and a literal
-  beside a hole call's result or anything derived from it, whose width the arrow facts decide
-  (L2's arrow bound). A literal
+  (`max(x, 1)`), a return delivered through `adoptRetLits`, a radix tree past `i32`, a literal in
+  a nested lambda beside an enclosing lambda's parameter, a literal beside the parameter of a lambda
+  no instance keys (one stored uncalled, or a callback a method types), which gets its default back
+  once the elaboration settles (`compiler/hole_lit_defaults.vl:elabUnkeyedLitDefaults`; removed by
+  INST I3, when every lowered lambda has a key, a callback a method types included), and a literal
+  beside a hole call's result
+  or anything derived from it, whose width the arrow facts decide (L2's arrow bound). A literal
   binding (`let t = 0`) is the literal variable of
   [the L2 design](../../internals/l2-inferred-interfaces-design.md) §3.3, not a derived hole.
 - An operator's result over a literal operand is decided at the pin by its own derivation
@@ -125,7 +132,9 @@ derivation.
 - A derived hole's answer at a pin (`compiler/check_relate_core.vl:substHoleTyReal`) restates the
   checker's rule per derivation kind. `HD_GNOT` and `HD_HWR` read the checker's predicates
   (`elseFaceEmpty`, `tyIsMapCellRecv`) and a coverage fact recorded at the mint; `HD_COAL`,
-  `HD_DISC` and `HD_TVW` still restate theirs. `gnotDeadAtPin` drops an arm's diagnostics by the
+  `HD_DISC` and `HD_TVW` still restate theirs, and `HD_OFLD`'s call result
+  (`compiler/check_relate_core.vl:optCallPinRet`) restates T5.2 as the receiver pin's non-null face,
+  beside the checker's own test of the receiver and the landing slot. `gnotDeadAtPin` drops an arm's diagnostics by the
   template's wider rule (every variant passes the test), while the arm's type reads the
   instance's (`elseFaceEmpty`), since an empty list passes every list test. Removed by INST I3,
   where the instance reads the template's answer.
@@ -134,7 +143,14 @@ derivation.
   (`compiler/check_calls.vl:checkCallOnFuncTyGo`); a lambda takes its encloser's owner, so one
   is refused when its encloser is reached, called or not, where an unreached named function is
   not, since a lambda's holes take its encloser's owner (`tyVarOwner`); removed by INST I3,
-  where a lambda's call reads its scheme's solve.
+  where a lambda's call reads its scheme's solve, and the template fact it reads, which this
+  mechanism does not yet record: a lambda parameter linked to the hole callee's parameter it fills.
+- A read off a parameter's hole is kept apart from a closed type only in the innermost body
+  declaring it, and only for a hole root: a read off a declared type parameter, a read inside a
+  lambda joined with a closed type, and a `??` over a read (`HD_COAL`, its own pin rule) still
+  fold into the read; the template's join also skips the checker's literal-union and held-record
+  steps (`litJoinOf`, `heldRecJoinOf`), which the instance's re-check applies. Removed by L2 S5,
+  which folds the root walk into `tyIsGradualParam`.
 - `compiler/emit_mono.vl` refuses at emit an instance that grows on every call, for a cycle the
   call edges do not record; removed when every call edge, through any function-holding place,
   is recorded.

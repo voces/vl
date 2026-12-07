@@ -178,7 +178,11 @@ import {
   unwrapParen,
   valueIfAdd,
 } from "./ast"
-import { flatLayoutPinMsg, resolveAnnot } from "./check_annot_resolve"
+import {
+  flatLayoutPinMsg,
+  lmCallRetTy,
+  resolveAnnot,
+} from "./check_annot_resolve"
 import {
   elabCapLive,
   elabCapTy,
@@ -4421,6 +4425,12 @@ export function memberCallRetAt(c: i32, recv: i32, prop: string): i32 {
   if c < 0 || c >= P.nodes.length { return -1 }
   const cn = nodeAt(c)
   if !(cn is Call) { return -1 }
+  // An open receiver is answered unbanked: a variable inside it may still be solved. Admission
+  // asks nothing of it (`selfFnDeclsAt`), so a `self`-function the call reaches leaves it open.
+  if tyHasHole(recv) || tyHasTyVar(recv) {
+    if selfFnReachedAt(c, prop, recv) { return -1 }
+    return memberCallRetOf(c, cn.callArgs.length, recv, prop)
+  }
   const key = i32ToStr(ufcsSiteRoot(c)) + ":" + i32ToStr(recv) + ":" + prop
   const banked = memberRetBank[key]
   if banked != null { return banked }
@@ -4440,6 +4450,19 @@ function selfFnResultWritten(decl: i32): boolean {
 
 // `memberCallRetAt` unbanked: the result at call `c` of `argc` arguments.
 function memberCallRetOf(c: i32, argc: i32, recv: i32, prop: string): i32 {
+  // A union of maps has no built-in rung: unless a `self`-function takes the call, it is read
+  // member by member, as the checker reads it (`lmCallAt`).
+  const cn = nodeAt(c)
+  if cn is Call && cn.callFn >= 0 && !(nodeAt(cn.callFn) is OptMember) {
+    const lm = lmCallRetTy(recv, prop, argc)
+    if (
+      lm >= 0
+      && !luPinDeclines(lmMembersAt(recv))
+      && !selfFnAdmitsAt(c, prop, recv)
+    ) {
+      return lm
+    }
+  }
   const rung = memberRungAt(c, recv, prop)
   if rung == MC_RUNG_BUILTIN {
     const ps: i32[] = []
@@ -4462,6 +4485,19 @@ function memberCallRetOf(c: i32, argc: i32, recv: i32, prop: string): i32 {
     ret = ft.fnRet
   }
   return ret
+}
+
+// Whether member call `site` reaches any `self`-function named `prop`, admitting `recvTy` or
+// not: the candidates `selfFnDeclsAt` asks, before its admission test.
+function selfFnReachedAt(site: i32, prop: string, recvTy: i32): boolean {
+  const root = ufcsSiteRoot(site)
+  if ovSiteSetOf(root) >= 0
+    || memberDeclOf(site) >= 0
+    || memberDeclOf(root) >= 0 {
+    return true
+  }
+  const hm = homeModuleOf(recvTy)
+  return hm >= 0 && typeBoundNameIn(hm, prop, recvTy) != ""
 }
 
 // Whether a `self`-function named `prop` that member call `site` reaches (an overload set's

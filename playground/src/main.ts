@@ -26,7 +26,7 @@
 // client-side-binaryen risk. We surface that with a loading state.
 //
 // Workers: Monaco's optional language workers (TS/JSON/CSS/HTML) are off — we
-// register only a `vital` language with our own providers, so no built-in
+// register only a `vl` language with our own providers, so no built-in
 // worker is needed. `MonacoEnvironment.getWorker` returns a tiny inline no-op
 // worker (kept off the deno-loader bundling path, which doesn't handle Monaco's
 // `new Worker(new URL(...))` pattern). The editor + every VL provider run on the
@@ -46,7 +46,7 @@ import { wrapStdReader } from "../../lsp/src/editorText.ts";
 // resolve the seed's content-hashed name fails here, at bundle time, not as a visitor's 404.
 import { SEED_NAME } from "./generated/seedName.ts";
 
-const VL_LANGUAGE_ID = "vital";
+const VL_LANGUAGE_ID = "vl";
 const ENTRY_FILE = "main.vl";
 
 // The active model's file key (`main.vl`, `mathx.vl`, …) — the entry module for an
@@ -59,7 +59,7 @@ const entryKeyOf = (model: monaco.editor.ITextModel): string =>
 // --- Monaco worker environment ---------------------------------------------
 //
 // Monaco asks for workers for its built-in languages. We register none of those
-// (only `vital`), but Monaco still consults this on init. Return a no-op inline
+// (only `vl`), but Monaco still consults this on init. Return a no-op inline
 // worker so it never tries to fetch a worker bundle the deno-loader can't make.
 const noopWorker = () => {
   const blob = new Blob(["self.onmessage=()=>{};"], {
@@ -110,7 +110,7 @@ const watPane = $<HTMLDivElement>("wat");
 
 monaco.languages.register({
   id: VL_LANGUAGE_ID,
-  aliases: ["VL", "Vital"],
+  aliases: ["VL"],
   extensions: [".vl"],
 });
 
@@ -184,9 +184,9 @@ monaco.languages.setLanguageConfiguration(VL_LANGUAGE_ID, {
 // --- themes -----------------------------------------------------------------
 //
 // The branded light/dark theme pair, pasted ~verbatim from the design handoff's
-// `vital-monaco.js`. Switched in lock-step with the `data-mode` attribute on
+// `vl-monaco.js`. Switched in lock-step with the `data-mode` attribute on
 // `.app` via `monaco.editor.setTheme(...)`.
-monaco.editor.defineTheme("vital-light", {
+monaco.editor.defineTheme("vl-light", {
   base: "vs",
   inherit: true,
   rules: [
@@ -231,7 +231,7 @@ monaco.editor.defineTheme("vital-light", {
     "scrollbarSlider.hoverBackground": "#16201b2e",
   },
 });
-monaco.editor.defineTheme("vital-dark", {
+monaco.editor.defineTheme("vl-dark", {
   base: "vs-dark",
   inherit: true,
   rules: [
@@ -449,7 +449,7 @@ monaco.languages.registerCodeActionProvider(VL_LANGUAGE_ID, {
       .map((m) => ({
         message: m.message,
         severity: "warning" as const,
-        source: "vital" as const,
+        source: "vl" as const,
         code: typeof m.code === "object" ? m.code?.value : m.code,
         range: lspRangeOf(m),
       }));
@@ -636,7 +636,7 @@ const applyMode = (mode: Mode) => {
   // toggle.
   document.documentElement.dataset.mode = mode;
   themeBtn.innerHTML = mode === "dark" ? SUN : MOON;
-  monaco.editor.setTheme(mode === "dark" ? "vital-dark" : "vital-light");
+  monaco.editor.setTheme(mode === "dark" ? "vl-dark" : "vl-light");
 };
 const currentMode = (): Mode => (appEl.dataset.mode === "dark" ? "dark" : "light");
 
@@ -1432,7 +1432,7 @@ persistSession();
 
 const editor = monaco.editor.create(editorHost, {
   model: models.get(ENTRY_FILE)!,
-  theme: currentMode() === "dark" ? "vital-dark" : "vital-light",
+  theme: currentMode() === "dark" ? "vl-dark" : "vl-light",
   automaticLayout: true,
   fontFamily: "Geist Mono, ui-monospace, monospace",
   fontSize: 13.5,

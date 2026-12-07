@@ -21,7 +21,7 @@
 //
 // Run: node --test tests/node/
 import { test } from "node:test";
-import { load } from "../../js/loader/loader.js";
+import { load } from "../../runtime/loader.js";
 import { assertEq, build, SKIP } from "./support/vl.ts";
 
 /** Load with the JS loader, capturing each printed line; the raw instance's exports. */

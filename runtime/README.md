@@ -1,4 +1,4 @@
-# VL loader
+# VL runtime
 
 Loads a WebAssembly module that `vl build` wrote, and runs it from JavaScript (browsers, Node 22+,
 Deno, Bun). The module's `vl-abi` section tells the loader how each export's values cross, so a
@@ -6,7 +6,7 @@ Deno, Bun). The module's `vl-abi` section tells the loader how each export's val
 `true` or `false`.
 
 ```js
-import { load } from "@voces/vl";
+import { load } from "@voces/vl-runtime";
 
 const bytes = await (await fetch("app.wasm")).arrayBuffer();
 const vl = await load(bytes, {
@@ -31,7 +31,8 @@ vl.memory?.u8(); // the current byte view of the module's memory, re-made after 
 - The program's top level runs after the instance exists, so an extern it calls can read
   `memory`. `codeOffsetDelta` is how far that moved every code offset in a trap's stack.
 - The std host floor (`std:fs`, `std:process`, `std:env`, `std:args`) is not provided: a module
-  that imports it is refused by name. Run such a program with `vl run`.
+  that imports it is refused by name. Run such a program with `vl run`, or pass the rows you
+  implement as `imports: (vl) => ({ ... })`. `vl.u8In(bytes)` and `vl.u8Out(list)` cross a `u8[]`.
 
 A module with no `vl-abi` section (built before it existed, or stripped) still loads. Its
 exports are then the raw wasm exports, as `vl build --dts` declares them in `VlExports`.
@@ -47,7 +48,7 @@ release reads new kinds; a major release drops a generation.
 
 ## Publishing
 
-Releases are published by `.github/workflows/publish-loader.yml` when a `loader-v<version>` tag
+Releases are published by `.github/workflows/publish-runtime.yml` when a `runtime-v<version>` tag
 is pushed. The workflow uses npm trusted publishing: GitHub's OIDC token stands in for an npm
 token, and npm attaches the provenance attestation itself. The tag must match the `version` in
 `package.json`. `prepack` writes `loader.d.ts` from the JSDoc in `loader.js` with the repo's
@@ -57,18 +58,18 @@ npm sets up a trusted publisher only for a package that already exists, so the o
 steps once:
 
 1. Publish `0.1.0` by hand, with the account's 2FA:
-   `npm ci` at the repo root, then `cd js/loader && npm publish --access public`.
-2. On npmjs.com, open `@voces/vl`, then Settings, then Trusted publishing. Choose GitHub
+   `npm ci` at the repo root, then `cd runtime && npm publish --access public`.
+2. On npmjs.com, open `@voces/vl-runtime`, then Settings, then Trusted publishing. Choose GitHub
    Actions and fill in:
    - organization `voces`;
    - repository `vl`;
-   - workflow filename `publish-loader.yml`.
+   - workflow filename `publish-runtime.yml`.
 
    Under allowed actions, tick `npm publish`, so a tag publishes directly. A configuration
    created now allows only `npm stage publish` by default.
 
    The configuration expires unless a publish through it succeeds within 2 days, so push the
-   next `loader-v*` tag soon after.
+   next `runtime-v*` tag soon after.
 3. Optionally, under Publishing access, choose "Require two-factor authentication and disallow
    tokens". Trusted publishing keeps working under that setting.
 

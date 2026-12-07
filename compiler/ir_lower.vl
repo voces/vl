@@ -1,7 +1,13 @@
 import { cloDeclOf } from "./wasmEmit"
 import { strViewFill, strViewHeader, strViewSlots } from "./ir_str_view"
-import { convTableSlot } from "./fnrep_conv"
-import { fnrepConvAt } from "./fnrep_state"
+import { callRefBundleTail, convTableSlot } from "./fnrep_conv"
+import {
+  fnrepBundleAt,
+  fnrepBundleTy,
+  fnrepCallField,
+  fnrepCallK,
+  fnrepCallSig,
+} from "./fnrep_state"
 import { SOFT_REFUSAL_MARK } from "./claim_text"
 import { irOnceRefSlotAt } from "./emit_union_casts"
 import {
@@ -2406,7 +2412,15 @@ function callRef(r: RCallRef, tail: boolean) {
   if !r.crHead { callRefEnvOpen(s, d) }
   for a in r.crArgs { irLOpnd(a) }
   callRefDepth = d
-  callRefCallTail(s, r.crSig, tail && !r.crNever)
+  // The decision's field is read only where its key's `$fnsig` type is this call's `crSig`.
+  const at = r.crSrc >= 0 && fnrepCallSig(r.crPos, r.crSrc) == r.crSig
+  const bf = if at { fnrepCallField(r.crPos, r.crSrc) } else { -1 }
+  if bf >= 0 {
+    const bun = fnrepBundleTy(fnrepCallK(r.crPos, r.crSrc))
+    callRefBundleTail(s, bun, bf, r.crSig, tail && !r.crNever)
+  } else {
+    callRefCallTail(s, r.crSig, tail && !r.crNever)
+  }
   if r.crNever { fbUnreachable() }
   return 0
 }
@@ -3172,8 +3186,8 @@ function makeClo(r: RMakeClo) {
     fbStructNew(envIdx)
     if ck >= 0 { emitEnvCacheClose(ck) }
     closureIdsAt(r)
-  } else if fnEnvIdxOf(r.mcFn) < 0 && fnrepConvAt(r.mcFn, r.mcAt) >= 0 {
-    // A capture-free closure the decision gave a conversion entry: no env, then that entry's ids.
+  } else if fnEnvIdxOf(r.mcFn) < 0 && fnrepBundleAt(r.mcFn, r.mcAt).length > 0 {
+    // A capture-free closure the decision gave entries: no env, then its ids.
     leaf()
     fbRefNullStruct()
     closureIdsAt(r)
@@ -3189,15 +3203,18 @@ function makeClo(r: RMakeClo) {
   return 0
 }
 
-// The ids of the closure `r` builds: its function's, or, where the decision gave this creation a
-// conversion entry (member-at-signature step 3), that entry's slot, whose thunk converts the call.
+// The ids of the closure `r` builds: its function's, then, where the decision gave this creation
+// entries at its class's keys (member-at-signature), each entry's slot, in `$closure_k`.
 function closureIdsAt(r: RMakeClo) {
-  const j = fnrepConvAt(r.mcFn, r.mcAt)
-  if j < 0 { return emitClosureIds(r.mcFn) }
+  const js = fnrepBundleAt(r.mcFn, r.mcAt)
+  if js.length == 0 { return emitClosureIds(r.mcFn) }
   markFnAddrTaken(r.mcFn)
-  fbI32Const(convTableSlot(j))
+  fbI32Const(fnTableSlot(r.mcFn))
   fbI32Const(fnTableSlot(cloDeclOf(r.mcFn)))
-  fbStructNew(cloStructIdx)
+  for j in js {
+    fbI32Const(if j >= 0 { convTableSlot(j) } else { fnTableSlot(r.mcFn) })
+  }
+  fbStructNew(fnrepBundleTy(js.length))
   return 0
 }
 

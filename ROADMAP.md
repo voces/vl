@@ -1,4 +1,4 @@
-# VL / Vital — Roadmap
+# VL — Roadmap
 
 VL is a scripting-feel language whose types are **hidden by aggressive inference**. It is
 **permissive and structural**, **fully type-safe**, and compiles to **lean WebAssembly**. It ships

@@ -91,6 +91,11 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
   `compiler/check_relate_core.vl:fillJoinRebank`), and a function-value join, `??` or fresh lambda
   (`compiler/check_assignable.vl:fvaAdaptJoin`, `compiler/check_assignable.vl:fvaAdaptCoalesce`,
   `compiler/check_assignable.vl:fvaLamFreshAt`); removed by INST I3.
+- Legacy: an optional call's guard whose receiver an instance closes with no `null`
+  (`compiler/inst_ty.vl:optGuardRecvClosed`, read by the type reader and the lowering) is lowered as
+  its call by each IR position that asks (`compiler/emit_plan_null.vl:optGuardCallOf`: a valued
+  `if`, a tail `if`, a printed union, a chain link); the legacy emitter never asks. Removed by INST
+  I3's substitution build, which builds the instance's node, not the template's guard.
 - Legacy: an arm of a call through a tagged set takes its member's signature result at the
   site's argument columns where every variable in it is bound by the enclosing declaration's key
   (`compiler/check_relate_core.vl:memberRetTermAt`). An instance walk re-types the arm's column with

@@ -17,7 +17,17 @@ import {
 } from "./check_cursor"
 import {
   HD_BINOP,
+  HD_DISC,
+  HD_ELEM,
+  HD_ELEMV,
+  HD_FLD,
+  HD_GALT,
+  HD_GNOT,
+  HD_ITER1,
+  HD_ITER2,
+  HD_OFLD,
   hdAlt,
+  hdBase,
   hdKind,
   hdRootTy,
   hdRowOf,
@@ -109,10 +119,9 @@ export function joinTyParamNull(a: i32, b: i32) {
     // A hole's name starts with `?`; a declared parameter's is an identifier. A parameter's
     // hole in the body declaring it is one as well (D3303).
     if t.tvName.length > 0 && t.tvName[0] != "?"[0] { return mkNullableTy(tv) }
-    if (
-      tyIsNamedParamHole(tv)
-      && (tyParamOfInnermostBody(tv) || lamParamOfOpenBody(tv))
-    ) {
+    // So is a read off one (`v.tag`), which each pin re-joins with the null.
+    const pr = if tyIsNamedParamHole(tv) { tv } else { paramHoleRootOf(tv) }
+    if pr >= 0 && (tyParamOfInnermostBody(pr) || lamParamOfOpenBody(pr)) {
       noteHoleTpJoin(tv)
       return mkNullableTy(tv)
     }
@@ -134,6 +143,33 @@ function tyIsNamedParamHole(t: i32): boolean {
   return false
 }
 
+// The parameter hole derived hole `t` reads off through places only (a field, an element, a
+// narrowing, an iteration), or -1: an operator's, a call's or a default's result has its own rule.
+function paramHoleRootOf(t: i32): i32 {
+  let root = t
+  let row = hdRowOf(root)
+  if row < 0 { return -1 }
+  while row >= 0 {
+    if row >= hdKind.length || !hdKindIsPlaceRead(hdKind[row]) { return -1 }
+    root = hdBase[row]
+    row = hdRowOf(root)
+  }
+  return if tyIsNamedParamHole(root) { root } else { -1 }
+}
+
+// Whether derivation kind `k` reads a place of its base: the value there, not one computed from it.
+function hdKindIsPlaceRead(k: i32): boolean {
+  return k == HD_FLD
+    || k == HD_ELEM
+    || k == HD_ELEMV
+    || k == HD_OFLD
+    || k == HD_GNOT
+    || k == HD_GALT
+    || k == HD_DISC
+    || k == HD_ITER1
+    || k == HD_ITER2
+}
+
 // Whether `t` is a declared type parameter or a parameter's hole (`tyIsNamedParamHole`).
 export function tyIsGradualParam(t: i32): boolean {
   return tyIsDeclaredParam(t) || tyIsNamedParamHole(t)
@@ -146,6 +182,8 @@ export function noteHoleTpJoin(t: i32) {
   for m0 in ms {
     let m = m0
     if tyIsNonNullHoleRead(m) { m = holeBaseTy(m) }
+    const r = if tyIsNamedParamHole(m) { -1 } else { paramHoleRootOf(m) }
+    if r >= 0 { m = r }
     if tyIsNamedParamHole(m) {
       const mt = tyAt(m)
       if mt is TyVar && !(holeTpJoinNames.get(mt.tvName) ?? false) {
@@ -241,10 +279,11 @@ export function tpGradualView(ty: i32): i32 {
   return mkUnionTy(keep)
 }
 
-// Whether union member `m` is a gradual parameter, or the non-null read of one under a null test.
+// Whether union member `m` is a gradual parameter, the non-null read of one under a null test,
+// or another read off a parameter's hole (`paramHoleRootOf`).
 function tpGradualMember(m: i32): boolean {
   if tyIsNonNullHoleRead(m) { return tyIsGradualParam(holeBaseTy(m)) }
-  return tyIsGradualParam(m)
+  return tyIsGradualParam(m) || paramHoleRootOf(m) >= 0
 }
 
 // Whether a `??` over non-null left type `l` with a default typed `d` joins apart: `l` is a
@@ -303,9 +342,12 @@ export function paramJoinDropsNull(u: i32, o: i32): boolean {
   if isNullTy(u) || tyBearsNull(u) { return false }
   const ms: i32[] = []
   flattenVariantsInto(u, ms)
-  for m in ms {
-    if m >= 0 && m < T.tys.length {
-      if tyIsDeclaredParam(m) { return true }
+  for m0 in ms {
+    if m0 >= 0 && m0 < T.tys.length {
+      if tyIsDeclaredParam(m0) { return true }
+      // A read off a parameter's hole holds that parameter.
+      const r = paramHoleRootOf(m0)
+      const m = if r >= 0 { r } else { m0 }
       if tyIsNamedParamHole(m) && tyParamOfInnermostBody(m) { return true }
       if tyIsNamedParamHole(m) && lamParamOfOpenBody(m) { return true }
     }
@@ -416,6 +458,8 @@ export function tyParamBesideBare(p: i32, c: i32): boolean {
   if c == TY_VOID || isNullTy(c) { return false }
   if tyIsNonNullHoleRead(p) { return tyParamBesideBare(holeBaseTy(p), c) }
   if tyIsNamedParamHole(p) { return holeParamBesideConcrete(p, c) }
+  const pr = paramHoleRootOf(p)
+  if pr >= 0 { return holeParamBesideConcrete(pr, c) }
   return tyParamBesideConcrete(p, c) && tyParamOfOpenBody(p)
 }
 

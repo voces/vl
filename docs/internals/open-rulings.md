@@ -936,7 +936,6 @@ a recommendation. The spec's own questions are in `docs/spec/OPEN-QUESTIONS.md`.
 **Tooling and distribution**
 
 - **C5, publish.** This covers the release tag and the brew tap.
-- **F5, the name.** Is it VL or Vital? Whichever is chosen is applied consistently.
 - **C-incremental Q2 and Q3.** These are the compile-cache default and the `--watch` surface.
   Brief: `docs/internals/incremental-compilation-design.md`.
 - **J2.** Which runner hosts the surviving JS-side tests, Node or another?

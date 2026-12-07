@@ -99,7 +99,7 @@ export function half(x: i32 | null): i32 {
 
 ## Running a module from JavaScript
 
-The loader in `js/loader/` (`loader.js`, published to npm) runs a built module in a browser,
+The loader in `runtime/` (`loader.js`, published to npm) runs a built module in a browser,
 Node, Deno or Bun. It wires `print` to a sink (by default `console.log`). It fills the
 `extern` imports from what you pass, and refuses by name an extern nobody supplied. It also
 converts each export's arguments and result, using the `vl-abi` section `vl build` writes into

@@ -1,0 +1,316 @@
+// `std:fmt`'s f64 halves, `toString` over an f64 and `parseF64`, graded against the ECMAScript
+// oracle: `String(v)` is the shortest round-trip rendering of a double and `Number(s)` its
+// correctly rounded parse. The oracle's answers are pinned in `support/float_render.txt`
+// (`<bits><TAB><String(v)>` for 42 named classes then 5,000 xorshift64 patterns, regenerated here
+// by the same generator) and `support/float_parse.txt` (`<bits of Number(s)><TAB><s>`, with `~z~`
+// standing for a run of 900 zeros). `print(x)` against `x.toString()` needs the host, so that
+// case spawns `vl run`.
+
+import { fail, it } from "std:test"
+import { parseF64, parseI64, toString } from "std:fmt"
+import { decodeUtf8Lossy } from "std:utf8"
+import { indexOfFrom, join, replaceAll, split, trim } from "std:str"
+import { ProcessOutput, runProgramWith } from "std:process"
+import { IoError, readTextFile } from "std:fs"
+import { env, scratchDir, writeIn } from "./support/harness"
+
+// Every f64 class worth naming as (high 32 bits, low 32 bits): the two zeros, both infinities, a
+// NaN, the smallest subnormal, the subnormal/normal boundary, the largest finite, the
+// positional/exponential switchover at 1e21 and 1e-7, and the classic hard literals.
+const SPECIAL_PAIRS = "0, 0, 2147483648, 0, 1072693248, 0, 3220176896, 0, 1071644672, 0, 1073217536, 0, 1073741824, 0, 1076101120, 0, 1079574528, 0, 1145772772, 3605196624, 1048238066, 2596056904, 1051772663, 2696277389, 1069128089, 2576980378, 1070176665, 2576980378, 1070805811, 858993459, 1070945621, 1431655765, 1152724226, 3353430774, 1128267776, 0, 1128267776, 0, 2146435071, 4294967295, 0, 1, 0, 2, 1048575, 4294967295, 1048576, 0, 1420970413, 630506365, 724303662, 3834512688, 2117592124, 2281731484, 27618847, 3271095129, 1142605114, 2114239706, 1146141508, 2395141640, 1106247680, 0, 1124887541, 640942080, 1128383353, 937459712, 1131820119, 2245566464, 1055193269, 2296604913, 1074340347, 1413754136, 1074118410, 2333366121, 1125957861, 76685261, 2146435072, 0, 4293918720, 0, 2146959360, 0, 4294443008, 1,"
+
+const SEED: i64 = 88172645463325252
+const RANDOM_VECTORS = 5000
+
+// One xorshift64 step over `seed`, the stream the fixture was generated from.
+let seed: i64 = SEED
+function nextBits(): i64 {
+  seed = seed ^ (seed << 13)
+  seed = seed ^ (seed >>> 7)
+  seed = seed ^ (seed << 17)
+  return seed
+}
+
+// The i64 bit patterns: the named classes, then `RANDOM_VECTORS` pseudo-random ones.
+function vectors(): i64[] {
+  const out: i64[] = []
+  const nums = split(SPECIAL_PAIRS, ",")
+  let i = 0
+  while i + 1 < nums.length {
+    const hi = parseI64(nums[i].trim())
+    const lo = parseI64(nums[i + 1].trim())
+    if hi is null || lo is null { fail("bad SPECIAL_PAIRS entry " + nums[i]) }
+    out.push((hi << 32) | lo)
+    i = i + 2
+  }
+  seed = SEED
+  let n = 0
+  while n < RANDOM_VECTORS {
+    out.push(nextBits())
+    n = n + 1
+  }
+  return out
+}
+
+// A pinned fixture's rows as `[left, right]`, split at the first TAB.
+function fixture(name: string): string[][] {
+  const txt = readTextFile("tests/vl/support/" + name)
+  if txt is IoError { fail("could not read " + name + ": " + txt.msg) }
+  const lines = split(txt, "\n")
+  lines.pop()
+  const rows: string[][] = []
+  for l in lines {
+    const k = indexOfFrom(l, "\t", 0)
+    if k < 0 { fail(name + ": a row has no TAB: " + l.slice(0, 40)) }
+    rows.push([l.slice(0, k), l.slice(k + 1, l.length)])
+  }
+  return rows
+}
+
+// `n` ASCII zeros.
+function zeros(n: i32): string {
+  const cps: i32[] = []
+  let i = 0
+  while i < n {
+    cps.push(48)
+    i = i + 1
+  }
+  return fromCodePoints(cps)
+}
+
+function isNaNBits(b: i64): boolean {
+  return ((b >>> 52) & 2047) == 2047 && (b & 0xFFFFFFFFFFFFF) != 0
+}
+
+function report(what: string, bad: string[], total: i32) {
+  if bad.length > 0 {
+    fail(
+      what
+        + " on "
+        + toString(bad.length)
+        + "/"
+        + toString(total)
+        + ":\n  "
+        + join(bad.slice(0, 10), "\n  "),
+    )
+  }
+}
+
+// The spec claim: `x.toString()` is the ECMAScript `Number::toString` of `x`, character for
+// character, for every class of double.
+it("std:fmt: toString(f64) equals JS String(v) on every vector", () => {
+  const vs = vectors()
+  const rows = fixture("float_render.txt")
+  if rows.length != vs.length {
+    fail(
+      "want "
+        + toString(vs.length)
+        + " pinned vectors, got "
+        + toString(rows.length),
+    )
+  }
+  const bad: string[] = []
+  let i = 0
+  while i < vs.length {
+    if rows[i][0] != toString(vs[i]) {
+      fail(
+        "vector "
+          + toString(i)
+          + ": the generator drifted from the fixture: "
+          + toString(vs[i])
+          + " vs "
+          + rows[i][0],
+      )
+    }
+    const got = f64fromBits(vs[i]).toString()
+    if got != rows[i][1] {
+      bad.push("bits=" + rows[i][0] + " want=" + rows[i][1] + " got=" + got)
+    }
+    i = i + 1
+  }
+  report("toString disagrees with String(v)", bad, vs.length)
+})
+
+// The round trip, bit for bit, with the two exceptions the style forces: `-0` renders "0" so its
+// sign is gone before the parser sees it, and a NaN renders "NaN", which carries no payload; it
+// must come back A NaN, not the same one.
+it(
+  "std:fmt: parseF64(toString(x)) is bit-identical to x (-0 → +0, NaN → a NaN)",
+  () => {
+    const vs = vectors()
+    const bad: string[] = []
+    for b in vs {
+      const text = f64fromBits(b).toString()
+      const back = parseF64(text)
+      if back is null {
+        bad.push(
+          "bits=" + toString(b) + " rendered " + text + " and did not parse back",
+        )
+      } else {
+        const got = f64bits(back)
+        if isNaNBits(b) {
+          if !isNaNBits(got) {
+            bad.push(
+              "bits=" + toString(b) + " (NaN) came back " + toString(got),
+            )
+          }
+        } else {
+          const want: i64 = if b == (0 - 9223372036854775807 - 1) { 0 } else { b }
+          if got != want {
+            bad.push(
+              "bits="
+                + toString(b)
+                + " want="
+                + toString(want)
+                + " got="
+                + toString(got),
+            )
+          }
+        }
+      }
+    }
+    report("round trip lost", bad, vs.length)
+  },
+)
+
+// `print(x)` and `x.toString()` are meant to be indistinguishable (D1011): the host formats with
+// an explicit precision walked upward because Rust's shortest formatter breaks decimal ties away
+// from even where ECMA-262 breaks them to even. Needs the host, so it spawns `vl run`.
+it("std:fmt: print(x) and toString(x) agree at every vector", () => {
+  const src = join(
+    [
+      "import { toString } from \"std:fmt\"",
+      "function mk(hi: i64, lo: i64): i64 { return (hi << 32) | lo }",
+      "const SPECIAL: i64[] = [" + SPECIAL_PAIRS + "]",
+      "let seed: i64 = " + toString(SEED),
+      "function nextBits(): i64 {",
+      "  seed = seed ^ (seed << 13)",
+      "  seed = seed ^ (seed >>> 7)",
+      "  seed = seed ^ (seed << 17)",
+      "  return seed",
+      "}",
+      "function emit(b: i64) {",
+      "  const x = f64fromBits(b)",
+      "  print(b.toString())",
+      "  print(x)",
+      "  print(x.toString())",
+      "}",
+      "let i = 0",
+      "while i + 1 < SPECIAL.length {",
+      "  emit(mk(SPECIAL[i], SPECIAL[i + 1]))",
+      "  i = i + 2",
+      "}",
+      "let n = 0",
+      "while n < " + toString(RANDOM_VECTORS) + " {",
+      "  emit(nextBits())",
+      "  n = n + 1",
+      "}",
+      "",
+    ],
+    "\n",
+  )
+  const entry = writeIn(scratchDir("std-float-text-print"), "probe.vl", src)
+  const r = runProgramWith(
+    env("VL_BIN"),
+    ["run", entry, "--compiler", env("VL_COMPILER_WASM")],
+    { cwd: null, stdin: null, env: [{ name: "NO_COLOR", value: "1" }] },
+  )
+  if !(r is ProcessOutput) { fail("could not start vl: " + r.msg) }
+  const out = decodeUtf8Lossy(r.stdout)
+  if r.code != 0 {
+    fail(
+      "`vl run` exited " + toString(r.code) + "\n" + decodeUtf8Lossy(r.stderr),
+    )
+  }
+  const lines = split(out, "\n")
+  lines.pop()
+  if lines.length != 3 * (42 + RANDOM_VECTORS) {
+    fail("probe emitted " + toString(lines.length) + " lines")
+  }
+  const bad: string[] = []
+  let i = 0
+  while i < lines.length {
+    if lines[i + 1] != lines[i + 2] {
+      bad.push(
+        "bits=" + lines[i] + " host=" + lines[i + 1] + " toString=" + lines[i + 2],
+      )
+    }
+    i = i + 3
+  }
+  report("print(x) and toString(x) disagree", bad, lines.length / 3)
+})
+
+// Correct rounding, graded against `Number(s)`: the hard literals, exact midpoints between
+// adjacent doubles (with and without a 900-digit truncated tail), the subnormal boundary,
+// overflow and underflow, and 3,000 pseudo-random decimals across the whole exponent range.
+it("std:fmt: parseF64 agrees with Number(s) on every accepted input", () => {
+  const rows = fixture("float_parse.txt")
+  const bad: string[] = []
+  for row in rows {
+    const s = replaceAll(row[1], "~z~", zeros(900))
+    const v = parseF64(s)
+    if v is null {
+      bad.push(s.slice(0, 60) + " → null, want " + row[0])
+    } else if toString(f64bits(v)) != row[0] {
+      bad.push(
+        s.slice(0, 60) + " want=" + row[0] + " got=" + toString(f64bits(v)),
+      )
+    }
+  }
+  report("parseF64 disagrees with the oracle", bad, rows.length)
+})
+
+// The grammar's edges, which are deliberately narrower than `Number(s)`: no leading `+`, no
+// surrounding whitespace, no bare `1.` or `.5`, no hex, no separators, no lowercase `nan`/`inf`.
+it("std:fmt: parseF64 refuses everything outside its stated grammar", () => {
+  const rejects: string[] = [
+    "",
+    "1.",
+    ".5",
+    "+1",
+    "+1.5",
+    "1e",
+    "1e+",
+    "1e-",
+    "1x",
+    " 1",
+    "1 ",
+    "--1",
+    "-",
+    "0x10",
+    "1_000",
+    "-NaN",
+    "nan",
+    "NAN",
+    "inf",
+    "INF",
+    "Infinity ",
+    "Infinit",
+    "InfinityX",
+    "NaNN",
+    "1..2",
+    "1.2.3",
+    "e5",
+    "1e2e3",
+    "1,5",
+    ".",
+    "-.5",
+    "1.e5",
+    "\t1",
+  ]
+  const bad: string[] = []
+  for s in rejects {
+    const v = parseF64(s)
+    if !(v is null) {
+      bad.push("\"" + s + "\" → " + toString(f64bits(v)) + ", want null")
+    }
+  }
+  if bad.length > 0 {
+    fail(
+      "accepted "
+        + toString(bad.length)
+        + " inputs it should refuse:\n  "
+        + join(bad, "\n  "),
+    )
+  }
+})

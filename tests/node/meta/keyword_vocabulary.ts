@@ -7,7 +7,7 @@
 //   4. `lsp/src/typeFeatures.ts`                  VL_HARD_KEYWORDS / VL_SOFT_KEYWORDS
 //                                                 → completion, signature help, and
 //                                                   rename's new-name validation
-//   5. `lsp/syntaxes/vital.tmLanguage.json`       the VS Code TextMate grammar
+//   5. `lsp/syntaxes/vl.tmLanguage.json`       the VS Code TextMate grammar
 //   6. `playground/src/main.ts`                   the playground's Monarch table
 //
 // WHAT DRIFT COST, measured before this test existed
@@ -55,7 +55,7 @@ const LEXER = "compiler/lexer.vl";
 const PARSER = "compiler/parser.vl";
 const DRIVER = "compiler/driver.vl";
 const TYPE_FEATURES = "lsp/src/typeFeatures.ts";
-const TMLANGUAGE = "lsp/syntaxes/vital.tmLanguage.json";
+const TMLANGUAGE = "lsp/syntaxes/vl.tmLanguage.json";
 const MONARCH = "playground/src/main.ts";
 
 const set = (xs: Iterable<string>): string[] => [...new Set(xs)].sort();

@@ -203,8 +203,6 @@ older host refuses by name.
    `CommandLine`, whose last readers go here. The PR quotes the cached `vl run` timing before
    and after.
 
-The `js_engine.rs` wasm rewriting (the start-as-export copy and the companion module) is a
-question for the emitter, which could produce that variant itself; it is not in this order.
 
 ## Open questions
 
