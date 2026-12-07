@@ -39,6 +39,10 @@ through one reader that applies it.
     is delivered at in the template (`genValueDstTy`; over a union, the one function arm it fits),
     which `tyAt` substitutes at the instance before any other arm; written only by the template's
     own check, never by a call's replay of its bounds or a re-check.
+  - `compiler/emit_elab.vl:elabLamRowsOfParent`: a hole lambda's key under an enclosing instance.
+    A parameter handed to a hole callee (`compiler/check_calls.vl:lambdaParamLinks`) binds what
+    that instance closes the callee's parameter to, so the encloser's key is its one producer and
+    the lambda's own calls mint no key at another type there.
 - **Readers** (consume it):
   - `compiler/inst_ty.vl:tyAt` and `compiler/inst_ty.vl:tyAtIn`: the one reader, with and without
     a mono frame.
@@ -79,7 +83,9 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
   `compiler/inst_src.vl:instSrcOf`); removed by INST I3. It still decides a literal's width
   where the template records the default ([`hole-infer`](../hole-infer/README.md) names those
   positions). A node of a nested hole lambda read at its header's key is open under
-  substitution: it is typed only at the lambda's own key. The re-check walks the body with the first check's
+  substitution: it is typed only at the lambda's own key. That key's parameter rows come from the
+  header's key only where the lambda is handed to a hole callee; handed to a declared function's
+  hole or called through a loop variable, they are solved from the lambda's own calls. The re-check walks the body with the first check's
   statement steps (`compiler/check_narrow_flow.vl:bodyWalkOpen`) and keeps its own clobber ledger,
   but its loop does not set the statement block (`chkStmtBlk`) or the return-tail flags
   (`retTailPos`, `markValDiscard`, `spineAt`) the first check's does.
