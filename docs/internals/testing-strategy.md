@@ -210,7 +210,7 @@ host's manifest or lock changes.
 
 | mutant | what it breaks | caught by |
 | --- | --- | --- |
-| `opt-noinline` | the step never runs | `selfhost_native_release_inline` (27 tests), `selfhost_native_release_bounds` (8), one release-shape bench row |
+| `opt-noinline` | the step never runs | `selfhost_native_release_inline` (27 tests), `tests/vl-opt/release_bounds.test.vl` (18), one release-shape bench row |
 | `opt-compwrite` | a write elsewhere in a record's subtyping component no longer refuses it | nothing |
 | `opt-ident` | an observable identity (`ref.eq`) no longer refuses a record | nothing |
 

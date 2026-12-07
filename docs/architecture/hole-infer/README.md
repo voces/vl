@@ -37,6 +37,11 @@ of its holes.
    read off either, joined with `null` or a closed type is kept apart as their union, which each pin
    joins again
    (`compiler/check_tp_join.vl:tyParamBesideBare`, `joinTyParamNull`, over `paramHoleRootOf`).
+   Beside a closed type, so is an operator's result off a parameter's hole (`x.n + 1`, `x.n ?? 3`,
+   `paramHoleRootOp`), and a join an earlier arm kept apart or another read off a parameter's hole
+   counts as closed: `x.s`, `true` and `x.m * 2` are three members at every pin. Two bare
+   parameter holes are the hole-union view's, and two reads through the two sides of one `is` test
+   are the guard view's (`readsOneTest`).
    Beside `null`, so is a call's or an operator's result computed off one (`paramHoleRootVia`):
    the pin's answer may exclude `null`.
    The field demand of a read off a record `is` remainder goes to the hole the remainder narrows,
@@ -155,10 +160,11 @@ derivation.
   where a lambda's call reads its scheme's solve, and the template fact it reads, which this
   mechanism does not yet record: a lambda parameter linked to the hole callee's parameter it fills.
 - A read off a parameter is kept apart from a closed type only in the innermost body declaring
-  it, and only for a root reached through place reads (a call's or an operator's result beside a
-  closed type folds; kept apart, `[x + x, 7]` is refused at emit): a read inside a lambda joined
-  with a closed type, and a `??` over a read (`HD_COAL`, its own pin rule) still fold into the
-  read; the template's join also skips the checker's literal-union and held-record steps
+  it, and only for a root reached through place reads and operators: a call through a hole
+  (`x.f(1)`, a parameter's `g(1)`, a hole map's `get`) beside a closed type folds, since the walk
+  does not cross `HD_RET`, which a recursion partner's call (its group's open return) also is; a
+  read inside a lambda joined with a closed type still folds into the read; the template's join
+  also skips the checker's literal-union and held-record steps
   (`litJoinOf`, `heldRecJoinOf`), which the instance's re-check applies. Removed by L2 S5.
 - Only a union whose every member is an inference hole reads as one view
   (`compiler/check_tp_join.vl:tyIsHoleUnion`). A union holding a hole beside a concrete member reads

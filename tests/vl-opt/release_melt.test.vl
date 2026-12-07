@@ -1,0 +1,95 @@
+// The allocation-melt rows of the release suite. Each fixture in `tests/fixtures/opt-melt/` is
+// built at (none) / `-O` / `-O3` and the surviving allocation SITES are counted out of the
+// `--wat` disassembly: per-tick scratch allocations must disappear. The counts are exact goldens,
+// so a fixture that stops melting is a regression and one that STARTS melting is a finding to
+// re-document in `docs/internals/opt-profile-design.md` §3; neither direction passes silently.
+//
+// The count is over the whole module, an upper bound: unoptimised, some sites live in helpers the
+// loop calls (and every module carries the shared string and list helpers' sites, dead in these
+// fixtures); optimised, everything reachable is inlined into the one loop. `-O` is open-world
+// binaryen and melts only what one function already dominates; `-O3` is the release profile. The
+// non-zero `-O3` rows are the characterised non-melts: the union box reached through a
+// ref-typed local with two definitions, the payload boxes of a union whose payload is read, and
+// the backing array of a grown list (its wrapper does melt).
+//
+// Every rung must also print what the source's `@log` lines say: the release profile's
+// `--closed-world` is sound only because VL's module boundary is scalar-only (spec M2.5).
+
+import { fail, it } from "std:test"
+import { join } from "std:str"
+import { scratchDir } from "../vl/support/harness"
+import {
+  allocSites,
+  buildAndCount,
+  logsOf,
+  readText,
+  root,
+} from "./support/release"
+
+type Row = { fixture: string, none: i32, o: i32, o3: i32 }
+
+function row(fixture: string, none: i32, o: i32, o3: i32): Row {
+  return { fixture: fixture, none: none, o: o, o3: o3 }
+}
+
+const MELT_TABLE = [
+  row("struct-scratch-call", 3, 0, 0),
+  row("list-wrapper-literal", 3, 0, 0),
+  row("list-wrapper-call", 3, 0, 0),
+  row("union-box-call", 3, 0, 0),
+  row("union-box-branch-local", 4, 4, 2),
+  row("union-box-branch-local-read", 4, 4, 4),
+  row("list-wrapper-push", 3, 3, 2),
+  row("list-wrapper-push-reserved", 4, 0, 0),
+  row("union-box-payload-read", 3, 2, 2),
+  row("union-sink-if-expression", 3, 2, 2),
+  row("union-sink-let-if", 3, 2, 2),
+]
+
+function same(a: string[], b: string[]): boolean {
+  if a.length != b.length { return false }
+  for i in 0 until a.length {
+    if a[i] != b[i] { return false }
+  }
+  return true
+}
+
+function show(xs: string[]): string { return "[" + xs.join("|") + "]" }
+
+for r in MELT_TABLE {
+  it(
+    "native-release: \{r.fixture} — allocation sites melt \{r.none}/\{r.o}/\{r.o3} at (none)/-O/-O3",
+    () => {
+      const src = root() + "/tests/fixtures/opt-melt/" + r.fixture + ".vl"
+      const want = logsOf(readText(src))
+      const dir = scratchDir("release-melt-" + r.fixture)
+      const labels = ["none", "-O", "-O3"]
+      const none: string[] = []
+      const flags = [none, ["-O"], ["-O3"]]
+      const got: i32[] = []
+      for k in 0 until 3 {
+        const b = buildAndCount(src, flags[k], dir)
+        got.push(allocSites(b.wat))
+        if !same(b.out, want) {
+          fail(
+            r.fixture
+              + ": "
+              + labels[k]
+              + " changed behavior\n  want "
+              + show(want)
+              + "\n  got  "
+              + show(b.out),
+          )
+        }
+      }
+      if got[0] != r.none || got[1] != r.o || got[2] != r.o3 {
+        fail(
+          r.fixture
+            + ": allocation-site count moved\n  want none \{r.none}, -O \{r.o}, -O3 \{r.o3}\n  got  none \{got[0]}, -O \{got[1]}, -O3 \{got[2]}\n"
+            + "  A count that went DOWN is a finding, not a break: re-measure and update\n"
+            + "  MELT_TABLE + docs/internals/opt-profile-design.md §3 in the same change.",
+        )
+      }
+    },
+  )
+}

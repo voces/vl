@@ -581,11 +581,12 @@ const P10: f64[] = [
   100000000000000000000.0, 1000000000000000000000.0, 10000000000000000000000.0,
 ]
 
-// `shortestDigits` for an `x` whose shortest form has at most 15 digits, or null.
-// Each candidate is `x` scaled by an exact power of ten and rounded, then accepted only
-// if one exact operation turns it back into `x`; below 16 digits at most one candidate
-// of a length can round-trip, so the first length that does is the shortest.
-function fastDigits(x: f64): DecDigits | null {
+// `shortestDigits` for an `x` whose shortest form has at most 15 digits, laid out at `dst[p]`
+// as `layoutDigits` does; answers the end, or -1 when no such form exists. Each candidate is `x`
+// scaled by an exact power of ten and rounded, then accepted only if one exact operation turns it
+// back into `x`; below 16 digits at most one candidate of a length can round-trip, so the first
+// length that does is the shortest. The digits stay scalars: no record is built per value.
+function fastInto(x: f64, neg: boolean, dst: u8[], at: i32): i32 {
   const be = ((f64bits(x) >>> 52) & 2047) as! i32
   let n10 = (floor(((be - 1023) as! f64) * 0.3010299956639812)) as! i32
   // A candidate of at most n10 + 1 digits (one more than the estimate's units place, which may
@@ -593,26 +594,36 @@ function fastDigits(x: f64): DecDigits | null {
   let p = if n10 >= 0 && floor(x) != x { n10 + 1 } else { 1 }
   while p <= 15 {
     let s = p - 1 - n10
-    if s < -22 || s > 22 { return null }
+    if s < -22 || s > 22 { return -1 }
     let y = if s >= 0 { x * P10[s] } else { x / P10[0 - s] }
     // The exponent estimate can be one off either way; re-aim once each way.
     if y >= P10[p] {
       n10 = n10 + 1
       s = s - 1
-      if s < -22 { return null }
+      if s < -22 { return -1 }
       y = if s >= 0 { x * P10[s] } else { x / P10[0 - s] }
     } else if y < P10[p - 1] {
       n10 = n10 - 1
       s = s + 1
-      if s > 22 { return null }
+      if s > 22 { return -1 }
       y = if s >= 0 { x * P10[s] } else { x / P10[0 - s] }
     }
     const dv = floor(y + 0.5)
     const back = if s >= 0 { dv / P10[s] } else { dv * P10[0 - s] }
-    if back == x { return decOf(dv as! i64, 0 - s) }
+    if back == x {
+      let v = dv as! i64
+      let z = 0
+      while v % 10 == 0 {
+        v = v / 10
+        z = z + 1
+      }
+      let k = 1
+      while k < 18 && v >= P10I[k] { k = k + 1 }
+      return layoutDigits(v, k, k + (0 - s) + z, neg, dst, at)
+    }
     p = p + 1
   }
-  return null
+  return -1
 }
 
 // Grisu's cached powers 10^(8i - 348): each normalised significand's bits and binary exponent.
@@ -817,9 +828,18 @@ function putRun(b: i32, c: i32, dst: u8[], p: i32): i32 {
 
 // ECMA-262 `Number::toString`'s four-way layout of `dd`, signed by `neg`, at `dst[at]`.
 function layoutDec(dd: DecDigits, neg: boolean, dst: u8[], at: i32): i32 {
-  const m = dd.m
-  const k = dd.k
-  const n = dd.n
+  return layoutDigits(dd.m, dd.k, dd.n, neg, dst, at)
+}
+
+// `layoutDec` over a `DecDigits`' three fields.
+function layoutDigits(
+  m: i64,
+  k: i32,
+  n: i32,
+  neg: boolean,
+  dst: u8[],
+  at: i32,
+): i32 {
   let p = at
   if neg { p = putRun(45, 1, dst, p) }
   if k <= n && n <= 21 {
@@ -878,7 +898,9 @@ function f64Into(x: f64, dst: u8[], p: i32): i32 {
   if ax < 9007199254740992.0 && floor(ax) == ax {
     return i64Into(x as! i64, dst, p)
   }
-  const dd = fastDigits(ax) ?? grisuDigits(ax) ?? shortestDigits(ax)
+  const fast = fastInto(ax, bits < 0, dst, p)
+  if fast >= 0 { return fast }
+  const dd = grisuDigits(ax) ?? shortestDigits(ax)
   return layoutDec(dd, bits < 0, dst, p)
 }
 

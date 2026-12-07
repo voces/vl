@@ -73,8 +73,6 @@ vl_shared_memory_test.ts 3.1
 selfhost_native_opt_test.ts 3
 vl_perf_tools_test.ts 3
 selfhost_native_release_escape_test.ts 2.9
-selfhost_native_release_melt_test.ts 2.9
-selfhost_native_release_bounds_test.ts 2.5
 vl_seed_provenance_test.ts 2.1
 vl_check_dir_test.ts 2
 vl_match_br_table_test.ts 2
@@ -89,7 +87,6 @@ vl_seed_size_test.ts 1.2
 vl_check_json_test.ts 1.1
 vl_getter_body_shape_test.ts 1.1
 selfhost_native_release_leaf_test.ts 1
-selfhost_native_release_loops_test.ts 1
 vl_module_gate_test.ts 1
 vl_closure_lift_shape_test.ts 0.9
 vl_compiler_trap_banner_test.ts 0.9
