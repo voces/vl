@@ -35,5 +35,23 @@ export interface VlExports {
   scratch(bytes: number): void;
   /** The module binding's `i32` cell. */
   score: WebAssembly.Global;
+  /** Builds and reads a `u8[]` the host crosses; called by a host, not by a program. */
+  __vl_u8_new__(length: number): unknown;
+  __vl_u8_set__(list: unknown, index: number, byte: number): number;
+  __vl_u8_from__(bytes: unknown): unknown;
+  __vl_u8_len__(list: unknown): number;
+  __vl_u8_get__(list: unknown, index: number): number;
+  /** The string conversions the VL loader crosses a `string` through. */
+  __vl_str_of_u8__(list: unknown): unknown;
+  __vl_u8_of_str__(s: unknown): unknown;
   memory: WebAssembly.Memory;
+}
+
+/** The exports as `load` from the VL loader gives them (`vl-abi` crossing kinds). */
+export interface VlApi {
+  step(dt: number, frame: bigint, visible: boolean): boolean;
+  total(a: number, b: number): number;
+  label(n: number): string;
+  scratch(bytes: number): void;
+  readonly score: number;
 }

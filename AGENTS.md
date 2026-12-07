@@ -31,7 +31,7 @@ host.
 - `compiler/` — the self-hosted compiler (`*.vl`: lexer, parser, ast, check_*, emit_*, ir_*,
   lint, format, driver, entry, cli). Its `.ts` files are dependency-free leaves for the LSP, the
   browser playground and the JS hosts (`coreTypes.ts`, `diagnostics.ts`, `moduleGate.ts`,
-  `optHost.ts`, `trapHost.ts`, `vlHostImports.ts`).
+  `optHost.ts`, `trapHost.ts`). `js/loader/loader.js` is the one JS loader of a built module.
 - `scripts/vl-host/` — the native Rust host that embeds the wasm seed and exposes the `vl` CLI.
 - `lsp/` — VS Code extension + LSP server over the seed (`lsp/src/server.ts`).
 - `tests/` — the `.vl` corpus (`tests/cases/**`) and its harnesses (Deno `tests/*_test.ts`, and

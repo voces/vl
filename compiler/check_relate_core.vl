@@ -36,6 +36,7 @@ import {
   elabFnRetJoinNote,
   elabFnSetOf,
   elabFnSlotWidened,
+  elabHoleDeclOf,
   elabHolePinNote,
   elabHoleRowCut,
   elabHoleRowMark,
@@ -302,6 +303,7 @@ import {
   hdField,
   hdInner,
   hdKind,
+  hdRootTy,
   hdRowOf,
   hdSiteNote,
   hdSiteOf,
@@ -593,6 +595,7 @@ import {
   tyArrayElemIx,
   tyAt,
   tyBearsNull,
+  tyChildrenOf,
   tyClosedDeep,
   tyElemOf,
   tyElemOpen,
@@ -4599,6 +4602,7 @@ const ttfAll = pairMemoNew()
 let ttfEpoch = -1
 
 function tyTestMemberFitGo(m: i32, chk: i32): i32 {
+  if tyReadViewOf(m, chk) { return TT_COVERED }
   const ct = tyAt(chk)
   if ct is TyUnion || ct is TyNullable {
     let best = TT_NONE
@@ -4626,6 +4630,35 @@ function tyTestMemberFitGo(m: i32, chk: i32): i32 {
     return TT_PARTLY
   }
   return TT_NONE
+}
+
+// Whether `m` is a read-only view of `chk`: the same structure, every `chk` delivers to it, but it
+// does not deliver to `chk`, so a test of `chk` covers it while narrowing to `chk` would allow
+// writes `m` forbids (T6.2). A nominal type is no view: its base does not deliver to it.
+export function tyReadViewOf(m: i32, chk: i32): boolean {
+  return m >= 0
+    && chk >= 0
+    && tySame(m, chk)
+    && assignable(chk, m)
+    && !assignable(m, chk)
+}
+
+// What a test of `chk` narrows `obj` to where some member is a read-only view of `chk`
+// (`tyReadViewOf`): the members that are such views or `chk` itself, so the marks are kept; -1
+// where none is a view.
+export function tyReadViewMeet(obj: i32, chk: i32): i32 {
+  const keep: i32[] = []
+  let view = false
+  for m in tyTestMembers(obj) {
+    if tyReadViewOf(m, chk) {
+      view = true
+      keep.push(m)
+    } else if m >= 0 && tySame(m, chk) {
+      keep.push(m)
+    }
+  }
+  if !view { return -1 }
+  return if keep.length == 1 { keep[0] } else { mkUnionTy(keep) }
 }
 
 // Where record arm `m` sits in `is chk`'s arm set (is-width): covered when `m` is assignable to
@@ -5370,10 +5403,11 @@ function fnParamSlotAssignable(d: i32, s: i32): boolean {
   return fnSlotAssignable(d, s) || fnParamMemberOf(d, s) || numWidens(d, s)
 }
 
-// Whether `d` is `s` itself or one member of it, through `| null` and nested unions.
+// Whether `d` is `s` itself or one member of it, through `| null` and nested unions. A read-only
+// view of `s` is not `s`: a parameter wanting a writable list does not take one (T6.2).
 function fnParamMemberOf(d: i32, s: i32): boolean {
   if d < 0 || s < 0 || d >= T.tys.length || s >= T.tys.length { return false }
-  if tySame(s, d) { return true }
+  if tySame(s, d) && !tyReadViewOf(d, s) { return true }
   const st = tyAt(s)
   match st {
     TyNullable => {
@@ -9982,6 +10016,54 @@ function holeDirectCallRetAt(
   return r
 }
 
+// Member `d`'s signature result with its parameters bound to `args`' own columns, where every
+// variable in it is bound by declaration `owner`'s key: in `owner`'s template the arguments are its
+// holes, so the term answers each instance by substitution. -1 when it is closed, holds a variable
+// `owner`'s key does not bind (a function value handed in), or `d` has no signature of that arity.
+export function memberRetTermAt(d: i32, args: i32[], owner: i32): i32 {
+  const sig = nodeTyOf(d)
+  const sf = if sig >= 0 && sig < T.tys.length { tyAt(sig) } else { null }
+  if !(sf is TyFunc) || sf.fnParamTypes.length != args.length { return -1 }
+  const hN: string[] = []
+  const hT: i32[] = []
+  let k = 0
+  while k < args.length {
+    bindGenWalk(sf.fnParamTypes[k], nodeTyOf(args[k]), hN, hT)
+    k = k + 1
+  }
+  const r = substTyDeepUnbanked(sf.fnRet, hN, hT)
+  if r < 0 || !tyHasTyVar(r) { return -1 }
+  const seen: i32[] = []
+  return if tyVarsBoundBy(r, owner, seen) { r } else { -1 }
+}
+
+// Whether every variable in `t` is bound by declaration `d`'s key: one of its declared type
+// parameters, or a hole of `d`'s or one derived from such a variable. `seen` guards a recursive type.
+function tyVarsBoundBy(t: i32, d: i32, seen: i32[]): boolean {
+  if t < 0 || t >= T.tys.length || d < 0 || d >= P.nodes.length { return false }
+  for s in seen {
+    if s == t { return true }
+  }
+  seen.push(t)
+  const v = tyAt(t)
+  if v is TyVar {
+    const c = hdRootTy(t)
+    const r = if c >= 0 && c < T.tys.length { tyAt(c) } else { null }
+    if !(r is TyVar) { return false }
+    if r.tvName.length > 0 && r.tvName[0] == '?' {
+      return elabHoleDeclOf(r.tvName) == d
+    }
+    const f = nodeAt(d)
+    return f is FuncDecl && strListIndexOf(f.fnTyParams, r.tvName) >= 0
+  }
+  const kids: i32[] = []
+  tyChildrenOf(t, kids)
+  for k in kids {
+    if !tyVarsBoundBy(k, d, seen) { return false }
+  }
+  return true
+}
+
 // The result of un-annotated function `decl` read off its body with its parameters bound to
 // `ats`, some of them a generic function's open signature (D15648); -1 when it stays open.
 function holeGenArgRetAt(decl: i32, ats: i32[]): i32 {
@@ -11160,12 +11242,19 @@ function holeCallPinRet(
 }
 
 // Result `ret` of a call whose callee hole `callee` is read by `?.` (`HD_OFLD`): `ret | null`
-// at every instance, as the template's chain tests its receiver in the body all instances share;
-// a void result stays.
-function optCallPinRet(callee: i32, ret: i32): i32 {
+// where the receiver's pin admits `null`, else `ret` (T5.2); a void result stays.
+function optCallPinRet(
+  callee: i32,
+  ret: i32,
+  bNames: string[],
+  bTys: i32[],
+): i32 {
   if ret < 0 || ret == TY_VOID { return ret }
   const row = hdRowOf(callee)
-  return if row >= 0 && hdKind[row] == HD_OFLD { mkNullableTy(ret) } else { ret }
+  if row < 0 || hdKind[row] != HD_OFLD { return ret }
+  const recv = substHoleTy(hdBase[row], bNames, bTys)
+  if recv >= 0 && !tyIsHole(recv) && nonNullTy(recv) == recv { return ret }
+  return mkNullableTy(ret)
 }
 
 // Whether written place `place`, a derived hole, is an index read off a receiver that pins to
@@ -11417,7 +11506,7 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
         const it = tyAt(fi)
         if it is TyFunc {
           const ret = holeCallPinRet(row, fi, it.fnRet, bNames, bTys)
-          return optCallPinRet(hdBase[row], ret)
+          return optCallPinRet(hdBase[row], ret, bNames, bTys)
         }
       }
       return rebaseHoleUnder(row, inner, bNames, bTys)
@@ -11636,11 +11725,12 @@ export function pinIndexReadTy(pin: i32): i32 {
 
 // The result of call `c` whose callee is field derivation `fr` off a hole, at the pin: the
 // member-call order at the pinned receiver answers it as the checker's call does
-// (`memberCallRetAt`, kind 9); -1 for a rung the callee's own derivation answers.
+// (`memberCallRetAt`, kind 9), over an open element too, as the instance's re-check reads it;
+// -1 for a receiver still a variable, or a rung the callee's own derivation answers.
 function memberCallPinRet(fr: i32, c: i32, bNames: string[], bTys: i32[]): i32 {
   if fr < 0 || hdKind[fr] != HD_FLD || c < 0 { return -1 }
   const recv = substHoleTy(hdBase[fr], bNames, bTys)
-  if recv < 0 || tyHasHole(recv) || tyHasTyVar(recv) { return -1 }
+  if recv < 0 || tyAt(recv) is TyVar { return -1 }
   return checkerForceFn(9, c, recv, fr)
 }
 

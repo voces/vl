@@ -335,6 +335,40 @@ behaviour-equivalent but not codegen-equivalent:
 A mutant graded by behaviour cannot see an arm whose only effect is the code it emits. The
 coordinator ruled to keep the arm, 2026-12-01.
 
+### Third reading, 2026-12-07: the four rows no mutant had been aimed at
+
+`run.sh --rows 'late demands|oracle adoptions|bench fuel|row fit'` ran those four gate rows (pristine
+CPU-s per run: late demands 130–195, oracle adoptions 104–137, bench fuel 34–55, row fit 48–64)
+against 47 mutants on three checkouts. 18 of the 47 did not run (a patch that no longer applied, or
+a seed that did not build). Of the 29 that ran, the rows caught five, and no row was ever the sole
+catcher:
+
+| row | mutants it caught | every one also caught by |
+| --- | --- | --- |
+| `bench fuel` | `rep-key-names`, `i64rem`, `dce-off`, `i32shru` | the corpus oracle, `filed witnesses`, `vl tests`, and 10 to 49 more |
+| `late demands` | `i64rem` | the corpus oracle, `filed witnesses`, `distilled corpus` and 46 more |
+| `row fit` | `rep-key-names` | 14 other rows |
+| `oracle adoptions` | none | n/a |
+
+The mutants were broad wrong-code ones, so they say little about a row whose intent is narrow. The
+aimed one is `adopt-undone-lost` (an undone adoption stops recording its verdict, so
+`adoptions.txt` goes stale): `oracle adoptions` caught it, and so did the corpus oracle,
+`distilled corpus`, `filed witnesses`, `node tests` and `scaling shape`. So for a verdict flip that
+changes behaviour the row is redundant; for a flip that changes none it is the only check that reads
+the fact, and no mutant yet separates the two. No row is deleted on this reading.
+
+* **Stale mutants** are the finding that matters: 17 of the 55 patches applied to no tree, among
+  them the class-B rows' own (`arch ratchets`, `dead-export budget`, `ir debt`, `seed size`), so
+  their evidence had lapsed unseen. Eight were re-derived on the current tree. Five more were
+  reformatted: a mutant that `vl fmt` would change is "caught" by `lint-self + fmt` alone, which
+  inflated that row's count. Nine whose edited code is gone, `frstep`, `tildeint`,
+  `stage-retry-off`, `fnval-d18081` and five old reverts, are deleted. `reverts.txt` is regenerated
+  from the last day's fixes, 14 of them.
+* **To delete a row** the rule stands: a mutant aimed at its intent, caught by a survivor. Next:
+  `late demands` needs one that mints late keys with no behaviour change; `bench fuel` one that
+  costs generated code with none; `oracle adoptions` could take its compile from the corpus
+  oracle's own `--codegen` batch instead of a second full-corpus compile.
+
 ### Per-compile state on a shared instance
 
 The LSP, the playground and the case suite compile many programs on one instance, so compiler

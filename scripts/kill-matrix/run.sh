@@ -3,7 +3,7 @@
 # docs/internals/testing-strategy.md is what it is for and how to read it.
 # Kind: harness
 #
-#   scripts/kill-matrix/run.sh [--out DIR] [--first-red] [MUTANT...]
+#   scripts/kill-matrix/run.sh [--out DIR] [--first-red] [--rows 'row|row'] [MUTANT...]
 #
 # A MUTANT is a patch under scripts/kill-matrix/mutants/ (`<name>.diff`, applied to
 # compiler/), or `revert:<sha>`, the compiler/*.vl half of a commit applied in reverse. With
@@ -14,6 +14,9 @@
 # `<out>/pristine/` is the same run on the unmutated tree. `<out>/<mutant>/logs/` holds
 # the rows' logs and `j*.xml`. A mutant already holding a status is skipped, so an
 # interrupted run resumes. Read it with report.ts.
+#
+# `--rows 'late demands|oracle adoptions'` runs only the named gate.sh rows (`pristine` too), the
+# way to weigh a few checks against many mutants without the whole gate each time.
 #
 # `--first-red` stops a mutant's gate at the first row that fails and passed in `pristine`, and
 # records `first-red row=<name>`: enough to tell a survivor, not to weigh checks. Several
@@ -27,9 +30,11 @@ cd "$(dirname "$0")/../.."
 ROOT=$PWD
 OUT="${TMPDIR:-/tmp}/vl-kill-matrix"
 FIRST_RED=0
+ROWS=""
 while :; do
   case "${1:-}" in
     --out) OUT=$2; shift 2 ;;
+    --rows) ROWS=$2; shift 2 ;;
     --first-red) FIRST_RED=1; shift ;;
     *) break ;;
   esac
@@ -59,6 +64,7 @@ awk '{ if ($0 ~ /^run "/ && $0 ~ /deno test .*-A --no-check/) { n++
          sub(/-A --no-check/, "-A --no-check --junit-path=$LOGS/j" n ".xml") }
        print }' scripts/gate.sh |
   sed "s|^cd \"\$(dirname \"\$0\")/..\"|cd \"$ROOT\"|; s|^LOGS=.*|LOGS=\"\${KM_LOGS:?}\"; mkdir -p \"\$LOGS\"|" |
+  sed 's|^run() { |run() { if [ -n "${KM_ROWS:-}" ] \&\& [[ "\|$KM_ROWS\|" != *"\|$1\|"* ]]; then return 0; fi; |' |
   sed 's|STARTS\[\$i\]=\$(now)|STARTS[$i]=$(now); printf "%s\\n" "${NAMES[$i]}" > "$LOGS/$i.name"|' > "$GATE"
 grep -q '\.name"' "$GATE" || { echo "kill-matrix: gate.sh's launch() was not found" >&2; exit 2; }
 grep -q 'junit-path' "$GATE" || { echo "kill-matrix: gate.sh's deno rows were not found" >&2; exit 2; }
@@ -83,7 +89,7 @@ first_red() {
 gate() {
   local start=$(date +%s) rc red=""
   if [ "$FIRST_RED" = 1 ] && [ "$1" != pristine ]; then
-    KM_LOGS="$dir/logs" GATE_KEEP_LOGS=1 GATE_MAX_PAR="${GATE_MAX_PAR:-3}" GATE_IN_WORKTREE=1 \
+    KM_ROWS="$ROWS" KM_LOGS="$dir/logs" GATE_KEEP_LOGS=1 GATE_MAX_PAR="${GATE_MAX_PAR:-3}" GATE_IN_WORKTREE=1 \
       setsid bash "$GATE" --no-build > "$dir/gate.log" 2>&1 &
     local gp=$!
     while kill -0 "$gp" 2>/dev/null; do
@@ -97,7 +103,7 @@ gate() {
     else echo "gate-rc=$rc secs=$(( $(date +%s) - start ))" > "$dir/status"; fi
     return
   fi
-  KM_LOGS="$dir/logs" GATE_KEEP_LOGS=1 GATE_MAX_PAR="${GATE_MAX_PAR:-3}" GATE_IN_WORKTREE=1 \
+  KM_ROWS="$ROWS" KM_LOGS="$dir/logs" GATE_KEEP_LOGS=1 GATE_MAX_PAR="${GATE_MAX_PAR:-3}" GATE_IN_WORKTREE=1 \
     bash "$GATE" --no-build > "$dir/gate.log" 2>&1
   rc=$?
   # The rows red on the unmutated tree, which --first-red does not count as a catch.

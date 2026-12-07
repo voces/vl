@@ -431,6 +431,8 @@ import {
   tErrPushTok,
   tErrUnsupported,
   tsToTy,
+  tyReadViewMeet,
+  tyReadViewOf,
   tyTestIsMember,
   tyTestMemberFit,
   tyTestMembers,
@@ -12022,11 +12024,14 @@ export function litPrimMeetTy(obj: i32, chk: i32): i32 {
   return mkUnionTy(keep)
 }
 
-// What a test of record `chk` over `obj` tests where every member is in or out of `chk`'s arm set
-// (`isArmSetFit`): the members in it, so `b is A` over `A | B | D` with every `B` an `A` tests
-// `A | B` (D4062, D4085, D18523). -1 where some member only partly fits, or `chk` alone is in.
+// What a test of `chk` over `obj` tests: for a record, where every member is in or out of `chk`'s
+// arm set (`isArmSetFit`), the members in it, so `b is A` over `A | B | D` with every `B` an `A`
+// tests `A | B` (D4062, D4085, D18523); for any pattern, a read-only view of it is kept as itself.
+// -1 where some member only partly fits, or `chk` alone is in.
 export function tyTestMeet(obj: i32, chk: i32): i32 {
-  if chk < 0 || !(tyAt(chk) is TyObj) { return -1 }
+  if chk < 0 { return -1 }
+  // Any other pattern meets only a read-only view of itself, which it narrows to (T6.2).
+  if !(tyAt(chk) is TyObj) { return tyReadViewMeet(obj, chk) }
   const keep: i32[] = []
   let self = false
   for m in tyTestMembers(obj) {
@@ -12034,10 +12039,12 @@ export function tyTestMeet(obj: i32, chk: i32): i32 {
     if f == TT_PARTLY { return -1 }
     if f == TT_COVERED { keep.push(m) }
     // A member each of whose values is a `chk` and the reverse is `chk` itself to the test.
+    // A read-only view of `chk` keeps its marks: the test narrows to it, never to `chk`.
     if (
-      tyTestIsMember(m, chk)
-      || tySame(m, chk)
-      || f == TT_COVERED && assignable(chk, m)
+      !tyReadViewOf(m, chk)
+      && (tyTestIsMember(m, chk)
+        || tySame(m, chk)
+        || f == TT_COVERED && assignable(chk, m))
     ) {
       self = true
     }

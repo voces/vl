@@ -1,10 +1,10 @@
 // `vl run --engine=node|bun|deno`: runs a VL module on a JavaScript engine with the same host
 // imports `vl run` gives it on wasmtime (docs/internals/js-engine-executor-design.md). Plain JS on
 // `node:*`, so one copy serves all three engines. The host writes `config.json`, `program.wasm`
-// and, for a program that touches the host floor, `u8.wasm` into one directory and passes it as
-// the only argument; a trap is written to `trap.txt` there for the host to map and report.
-// `u8.wasm` is built by the host on every run from THIS program's type section, never cached: its
-// `u8[]` is the program's only because WasmGC types are canonical across modules.
+// and the JS loader (`loader.js`, js/loader/) into one directory and passes it as the only
+// argument; a trap is written to `trap.txt` there for the host to map and report. The loader owns
+// print, the externs, the `u8[]` crossing and running the program body; this file is the floor.
+import { load, VlLoadError } from "./loader.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as child from "node:child_process";
@@ -96,9 +96,6 @@ function errnoOf(row, e) {
     );
     process.exit(1);
   }
-  // A companion read of a list the engine will not take as its type is refused by name, never
-  // answered as an I/O error.
-  if (helper && e instanceof TypeError) refuseCompanion(e);
   const code = e && typeof e.code === "string" ? (ALIAS[e.code] ?? e.code) : "";
   return WASI[code] ?? WASI.EIO;
 }
@@ -134,19 +131,15 @@ function rmtreeRoot(p) {
   return root;
 }
 
-let helper = null;
-let memory = null;
+// The loader's handle, live from instantiation: the floor reads and builds `u8[]`s and reads
+// `memory` through it.
+let vlh = null;
+const memory = () => vlh.memory.memory;
 function bytesOf(list) {
-  const n = helper.len(list);
-  const b = Buffer.alloc(n);
-  for (let i = 0; i < n; i++) b[i] = helper.get(list, i);
-  return b;
+  const b = vlh.u8Out(list);
+  return Buffer.from(b.buffer, b.byteOffset, b.length);
 }
-function listOf(bytes) {
-  const l = helper.new(bytes.length);
-  for (let i = 0; i < bytes.length; i++) helper.set(l, i, bytes[i]);
-  return l;
-}
+const listOf = (bytes) => vlh.u8In(bytes);
 const EMPTY = new Uint8Array(0);
 let errno = 0;
 let procIo = [EMPTY, EMPTY];
@@ -325,11 +318,11 @@ const floor = {
         errno = 0;
         return 0;
       }
-      if (addr + cap > memory.buffer.byteLength) {
+      if (addr + cap > memory().buffer.byteLength) {
         errno = WASI.EFAULT;
         return -WASI.EFAULT;
       }
-      const dst = new Uint8Array(memory.buffer, addr, cap);
+      const dst = new Uint8Array(memory().buffer, addr, cap);
       const got = readAt(fd, dst, cap, Number(off));
       errno = 0;
       return got;
@@ -404,9 +397,9 @@ const floor = {
     try {
       if (addr < 0 || len < 0) errno = WASI.EINVAL;
       else if (len === 0) errno = writeMode(bytesOf(p), off, EMPTY, mode);
-      else if (addr + len > memory.buffer.byteLength) errno = WASI.EFAULT;
+      else if (addr + len > memory().buffer.byteLength) errno = WASI.EFAULT;
       else {
-        const src = new Uint8Array(memory.buffer, addr, len).slice();
+        const src = new Uint8Array(memory().buffer, addr, len).slice();
         errno = writeMode(bytesOf(p), off, src, mode);
       }
     } catch (e) {
@@ -464,61 +457,6 @@ const floor = {
   },
 };
 
-// `compiler/renderF32.ts`'s `renderF32`, for this shim's standalone run: an f32 printed at its
-// own width (D18496).
-const f32b = new Float32Array(1), u32b = new Uint32Array(f32b.buffer), f64b = new Float64Array(1), u64b = new BigUint64Array(f64b.buffer);
-// The exact value of a finite f64 as [num, den] BigInts.
-const ratOf = (x) => {
-  f64b[0] = x; const bits = u64b[0];
-  const be = Number((bits >> 52n) & 2047n), frac = bits & ((1n << 52n) - 1n);
-  const m = be === 0 ? frac : frac | (1n << 52n), e = (be === 0 ? 1 : be) - 1075;
-  return e >= 0 ? [m << BigInt(e), 1n] : [m, 1n << BigInt(-e)];
-};
-const f32At = (bits) => { u32b[0] = bits; return f32b[0]; };
-function renderF32(v) {
-  if (!Number.isFinite(v) || v === 0) return v === 0 ? "0" : String(v);
-  const a = Math.abs(v);
-  f32b[0] = a; const bits = u32b[0];
-  const lo = bits === 0 ? 0 : f32At(bits - 1), hi = bits === 0x7f7fffff ? a + (a - lo) : f32At(bits + 1);
-  const [ln, ld] = ratOf((lo + a) / 2), [hn, hd] = ratOf((a + hi) / 2), even = (bits & 1) === 0;
-  // Whether c × 10^e (c, e integers) rounds to `a` at f32.
-  const [an, ad] = ratOf(a);
-  const reads = (c, e) => {
-    const [n, d] = e >= 0 ? [c * 10n ** BigInt(e), 1n] : [c, 10n ** BigInt(-e)];
-    const cl = n * ld - ln * d, ch = n * hd - hn * d;
-    return even ? cl >= 0n && ch <= 0n : cl > 0n && ch < 0n;
-  };
-  const dist = (c, e) => {
-    const x = e >= 0 ? c * 10n ** BigInt(e) * ad - an : c * ad - an * 10n ** BigInt(-e);
-    return x < 0n ? -x : x;
-  };
-  for (let p = 1; p <= 9; p++) {
-    const [mant, ex] = a.toExponential(p - 1).split("e");
-    const c = BigInt(mant.replace(".", "")), e = Number(ex) - (p - 1);
-    let best = 0n;
-    for (const t of [c - 1n, c, c + 1n]) {
-      if (t <= 0n || !reads(t, e)) continue;
-      if (best === 0n || dist(t, e) < dist(best, e) || (dist(t, e) === dist(best, e) && t % 2n === 0n)) best = t;
-    }
-    if (best !== 0n) return (v < 0 ? "-" : "") + String(Number(`${best}e${e}`));
-  }
-  return String(v);
-}
-
-let chars = [];
-const prints = {
-  __print_i32__: (v) => line(String(v)),
-  __print_i64__: (v) => line(v.toString()),
-  __print_f32__: (v) => line(renderF32(v)),
-  __print_f64__: (v) => line(String(v)),
-  __print_bool__: (v) => line(v ? "true" : "false"),
-  __print_char__: (c) => chars.push(c),
-  __print_str_flush__: () => {
-    line(dec.decode(new Uint8Array(chars)));
-    chars = [];
-  },
-};
-
 function engineVersion() {
   if (globalThis.Deno?.version?.deno) {
     return `deno ${globalThis.Deno.version.deno}`;
@@ -526,25 +464,14 @@ function engineVersion() {
   if (process.versions.bun) return `bun ${process.versions.bun}`;
   return `node ${process.version}`;
 }
-function compile(bytes, what) {
-  try {
-    return new WebAssembly.Module(bytes);
-  } catch (e) {
-    process.stderr.write(
-      `vl run --engine=${engineName}: ${engineVersion()} cannot load ${what} (it needs WasmGC; ` +
-        `tested on Node 22, Bun 1.4, Deno 2.9): ${e.message}\n`,
-    );
-    process.exit(2);
-  }
-}
-
 function reportTrap(e) {
   flushOut();
   const msg = String(e && e.message !== undefined ? e.message : e);
   const frames = [];
   for (const l of String(e && e.stack ? e.stack : "").split("\n")) {
     const m = /wasm-function\[(\d+)\]:0x([0-9a-f]+)/i.exec(l);
-    if (m) frames.push({ func: Number(m[1]), offset: parseInt(m[2], 16) });
+    // The loader ran the program body from a rewritten copy; `codeOffsetDelta` maps back.
+    if (m) frames.push({ func: Number(m[1]), offset: parseInt(m[2], 16) - (e.codeOffsetDelta ?? 0) });
   }
   // One line each: the engine's message (on one line to keep the file framed; the seed reads it
   // the same way either way), then `<module offset>` per wasm frame. The seed names the kind.
@@ -556,28 +483,7 @@ function reportTrap(e) {
   process.exit(1);
 }
 
-const mod = compile(
-  fs.readFileSync(path.join(dir, "program.wasm")),
-  "this module",
-);
-if (cfg.helper) {
-  const h = compile(
-    fs.readFileSync(path.join(dir, "u8.wasm")),
-    "the u8[] companion module",
-  );
-  helper = new WebAssembly.Instance(h, {}).exports;
-}
-const ext = {
-  nowMillis: () => BigInt(Date.now()),
-  // `std:time`'s monotonic clock: nanoseconds from an arbitrary start, never going back.
-  monotonicNanos: () => BigInt(Math.round(performance.now() * 1e6)),
-  // 64 bits from the platform's CSPRNG, for `std:random`.
-  entropyU64: () => {
-    const b = new BigUint64Array(1);
-    crypto.getRandomValues(b);
-    return BigInt.asIntN(64, b[0]);
-  },
-};
+const ext = {};
 for (const g of cfg.externs) {
   let value;
   if (g.type === "i32") value = Number(BigInt.asIntN(32, BigInt(g.value)));
@@ -597,59 +503,29 @@ for (const g of cfg.externs) {
     value,
   );
 }
-const imp = { imports: {}, extern: ext };
-for (const i of WebAssembly.Module.imports(mod)) {
-  if (i.module !== "imports") continue;
-  const f = prints[i.name] ?? floor[i.name];
-  if (f === undefined) {
-    process.stderr.write(
-      `vl run --engine=${engineName}: host import \`${i.name}\` is unknown\n`,
-    );
-    process.exit(70);
-  }
-  imp.imports[i.name] = f;
-}
-// The host moved the start function to the `__vl_start__` export, so `memory` is in hand
-// before the program's top level runs.
-// A `u8[]` the engine will not take from the companion as the program's is refused by name, never
-// worked around: it would mean the engine does not canonicalise types across modules.
-function refuseCompanion(e) {
-  flushOut();
-  process.stderr.write(
-    `vl run --engine=${engineName}: ${engineVersion()} did not accept the u8[] companion's type ` +
-      `as the program's own (${e.message}), so it cannot run a program that uses std:fs, ` +
-      `std:args, std:env or std:process\n`,
-  );
-  process.exit(70);
-}
-let inst;
 try {
-  inst = new WebAssembly.Instance(mod, imp);
+  await load(fs.readFileSync(path.join(dir, "program.wasm")), {
+    print: line,
+    externs: ext,
+    imports: (h) => {
+      vlh = h;
+      return floor;
+    },
+  });
 } catch (e) {
-  if (e instanceof WebAssembly.LinkError) {
+  if (e instanceof WebAssembly.RuntimeError || e instanceof RangeError) reportTrap(e);
+  flushOut();
+  if (e instanceof WebAssembly.CompileError) {
+    process.stderr.write(
+      `vl run --engine=${engineName}: ${engineVersion()} cannot load this module (it needs WasmGC; ` +
+        `tested on Node 22, Bun 1.4, Deno 2.9): ${e.message}\n`,
+    );
+    process.exit(2);
+  }
+  if (e instanceof VlLoadError || e instanceof WebAssembly.LinkError) {
     process.stderr.write(`vl run --engine=${engineName}: ${e.message}\n`);
     process.exit(70);
   }
-  if (helper && e instanceof TypeError) refuseCompanion(e);
-  throw e;
-}
-memory = inst.exports.memory ?? null;
-// The program's own constructor and setter build every `u8[]` handed in, so each is a value the
-// module allocated, as its `-O3` build assumes (D18014); the companion only reads one.
-if (helper && inst.exports.__vl_u8_new__) {
-  helper = {
-    ...helper,
-    new: inst.exports.__vl_u8_new__,
-    set: inst.exports.__vl_u8_set__,
-  };
-}
-try {
-  if (inst.exports.__vl_start__) inst.exports.__vl_start__();
-} catch (e) {
-  if (e instanceof WebAssembly.RuntimeError || e instanceof RangeError) {
-    reportTrap(e);
-  }
-  if (helper && e instanceof TypeError) refuseCompanion(e);
   throw e;
 }
 flushOut();

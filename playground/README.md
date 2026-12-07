@@ -45,7 +45,7 @@ is the same seed the VS Code extension and `vl check`/`vl build` use.
 - Each Run gets a fresh Web Worker (`src/runWorker.ts`, driven by the protocol in
   `src/sandbox.ts`), so a program never runs on the page's thread. The worker
   instantiates the module against VL's host imports (`src/runtime.ts` over
-  `compiler/vlHostImports.ts`) and posts each printed line back as it prints.
+  `js/loader/loader.js`) and posts each printed line back as it prints.
 - A run still going after 5 s (`RUN_BUDGET_MS`) is stopped by terminating its
   worker. The Output tab keeps what it printed and says `Stopped after 5 s`. A run
   keeps at most 10,000 lines (`MAX_LINES`).
