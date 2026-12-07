@@ -41,7 +41,11 @@ an arm of a union) gets none, and the call meets the member's own signature.
   declined unit, no declined caller of its result); the entries take table slots after every
   function's (`compiler/fnrep_conv.vl`), the IR builds each unit
   (`compiler/ir_build.vl:irClaimConvThunk`), and a creation, with or without an environment, stores
-  its entry's id (`compiler/ir_lower.vl:makeClo` through `closureIdsAt`). A function's own
+  its entry's id (`compiler/ir_lower.vl:makeClo` through `closureIdsAt`). A class may join places
+  of unrelated record types through a shared container row, so the demand reads each call's key
+  and type from the call's callee node, never from the class's places, requires one key and one
+  type over the class's calls, and gives an entry only to a creation whose own type is assignable
+  to that type. A function's own
   entry is unchanged, so every other reader of it (a builtin's callback, a direct call of a
   captured function) still meets the member's own signature.
 - **Legacy co-readers:** `compiler/wasmEmit.vl:tagDispatchArms` (the check-time tag set) and
