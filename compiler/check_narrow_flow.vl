@@ -524,6 +524,7 @@ import {
   TT_COVERED,
   TT_NONE,
   assignable,
+  elseFaceEmpty,
   joinArmLit,
   joinArmTys,
   joinTys,
@@ -718,7 +719,7 @@ import {
   tyHasTyVar,
   tyIsFloatPrim,
   tyIsIntPrim,
-  tyIsValuePrim,
+  tyIsMapCellRecv,
   tyLitSetMemberLexes,
   tyMapValOf,
   tyStepElem,
@@ -2412,11 +2413,7 @@ function placeIsMapCell(ix: i32): boolean {
   if n is Index {
     const noPlaces: i32[] = []
     const noTys: i32[] = []
-    const rt = placeCurTy(n.idxArr, noPlaces, noTys)
-    if rt >= 0 {
-      const nt = nonNullTy(rt)
-      if nt >= 0 { return tyAt(nt) is TyMap }
-    }
+    return tyIsMapCellRecv(placeCurTy(n.idxArr, noPlaces, noTys))
   }
   return false
 }
@@ -2855,7 +2852,10 @@ export function retireNarrowingsForWrite(
     if hst >= 0 && tyIsHole(hst) {
       // A concrete value reads at the member of the pinned place it lands on.
       if !tyHasHole(rt) && !tyAdmitsNull(rt) && !isNullTy(rt) {
-        pathReTy = mkDerivedHole(HD_HWR, "", rt, -1, hst)
+        // Uncovered (1): the pin leaves a map cell's miss, as the strip above leaves it.
+        const unc = !pathRetired
+          && (tgtPlace < 0 || narrowedPathTyRaw(tgtPlace) < 0)
+        pathReTy = mkDerivedHole(HD_HWR, "", rt, if unc { 1 } else { -1 }, hst)
       } else {
         pathReTy = holeFieldWriteTy(hst, rt)
       }
@@ -5942,7 +5942,7 @@ function nullOnlyNarrowsNever(
   places: i32[],
   tys: i32[],
 ): boolean {
-  if cur != TY_NULL { return false }
+  if !elseFaceEmpty(cur, TY_NULL) { return false }
   if !elabCapLive() { deadElseNote(place, cur, -1) }
   pushNarrowFact(place, TY_NEVER, places, tys)
   return true
@@ -6058,12 +6058,7 @@ function collectElseNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
           // So does an instance's re-check, only where its pin holds the operand at one closed
           // primitive, whose rep decides the test. An open, list or union pin never narrows the
           // else away: an empty list passes every list test, so its arm is not decided by type.
-          if (
-            sub < 0
-            && elabCapLive()
-            && tyIsValuePrim(cur)
-            && subtractLeavesNothing(cur, tIdx)
-          ) {
+          if sub < 0 && elabCapLive() && elseFaceEmpty(cur, tIdx) {
             pushNarrowFact(isPl, TY_NEVER, places, tys)
             return 0
           }
