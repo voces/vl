@@ -80,7 +80,9 @@ the same rows. A template and each instance over a box answer alike.
   may name a narrower arm than the box holds;
 - the field test on a lone record or a list of records (`recFitNarrowedFields`, `tysShareValue`)
   is built over one field-name set, so a wider record in by a field test answers by its row, and
-  `as` refuses it there;
+  `as` refuses it there; and `isTestMemberAnswer` answers a list of records of another field-name
+  set "no", covered or not, because the list readers (`listIsFitsAcrossRecs`, `tysShareValue`, the
+  list lowering) test the element's field-name set; it moves to the set when they do;
 - a union holding the one arm a field test admits beside covered arms has no tested-members
   answer (`tyTestMeet` and `recPartFitArm` decline the mix), so `match A` over it is refused at
   check, `as A` is refused, and a hole instance reading one of `A`'s fields there is refused at
