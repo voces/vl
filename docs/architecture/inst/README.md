@@ -118,6 +118,12 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
   statement steps (`compiler/check_narrow_flow.vl:bodyWalkOpen`) and keeps its own clobber ledger,
   but its loop does not set the statement block (`chkStmtBlk`) or the return-tail flags
   (`retTailPos`, `markValDiscard`, `spineAt`) the first check's does.
+- Legacy: a list `map` or `filter` loop over a callback value is keyed at the value's built type
+  (`compiler/ir_build.vl:mfLoopSig`), but its plan still reads legacy's per-node key
+  (`compiler/wasmEmit.vl:mapFilterPlanOf`): its refusal when that key is not interned, the null-unit
+  test (`mfNulUnitToRef`) and the open-parameter refusal (`MF_CB_OPEN`) follow a binding to its
+  initializer at the read node, and a value whose built type is open or names no interned key is
+  keyed by that reader. Removed when the plan takes the builder's key.
 - Legacy: other adoptions retype a node outside `litAdoptTyNote`: a numeric literal's width per
   instance (`compiler/check_elab_cap.vl:adoptTyNote`), a built literal
   (`compiler/check_fit_rules.vl:builtTyStamp`), and the column alone for a float or radix literal
