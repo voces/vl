@@ -37,7 +37,8 @@ value that crosses a brand through `is` at an instance, where the written-out te
   against comes from `compiler/check_union_arm.vl:recArmOf`, the delivered-at arm choice, which is
   unchanged.
 - **Brand producer:** `compiler/check_narrow_flow.vl:isTestBrandApart`, its leaf comparison
-  `tyBrandsCmp`, at `tySame`'s own depth bound. Read by `isTestMemberAnswer` as its brand rung and
+  `tyBrandsDiffer`, which walks every position both types share and ends a recursive type at its
+  cycle. Read by `isTestMemberAnswer` as its brand rung and
   by `compiler/emit_plan_union.vl:isPreArmOf`, whose `apart` rung answers "never" before any other.
 - **Readers:**
   - the `is` answer and its constant fold (`compiler/check_narrow_flow.vl:isTestMemberAnswer`),
