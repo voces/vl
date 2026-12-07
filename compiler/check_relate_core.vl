@@ -326,6 +326,7 @@ import {
   registerInlineLitUnion,
 } from "./check_inline_lit_union"
 import {
+  lmMembersAt,
   luAnnTy,
   luMembersAt,
   luPinDeclines,
@@ -11478,11 +11479,8 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     const fi = forInPinTy(innerI, kind == HD_ITER2)
     if fi >= 0 { return fi }
     // A union of lists the pin walks per arm binds the element union (D16897).
-    const pm = luMembersAt(innerI)
-    if pm.length > 0 && !luPinDeclines(pm) {
-      const pe = if kind == HD_ITER2 { TY_I32 } else { luElemTy(pm) }
-      if pe >= 0 { return pe }
-    }
+    const pe = pinListUnionElemTy(innerI)
+    if pe >= 0 { return if kind == HD_ITER2 { TY_I32 } else { pe } }
     return rebaseHoleUnder(row, innerI, bNames, bTys)
   }
   // The element of an indexed hole (`self[i]`): resolve the hole to its pinned
@@ -11496,9 +11494,8 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
         if kind == HD_ELEMV { return arrElemValueTy(tyElemOf(itE)) }
         return tyElemOf(itE)
       }
-      // A map pin reads its value or `null`, as `substHoleTyReal` answers the same read.
       if kind == HD_ELEMV {
-        const mrE = mapPinReadTy(innerE)
+        const mrE = pinIndexReadTy(innerE)
         if mrE >= 0 { return mrE }
       }
       if itE is TyPrim {
@@ -11527,6 +11524,36 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     return rebaseHoleUnder(row, inner2, bNames, bTys)
   }
   return -1
+}
+
+// The element union a read of `pin`'s element yields when `pin` is a union of lists the pin
+// reads per arm (`luMembersAt`, not `luPinDeclines`); -1 otherwise.
+export function pinListUnionElemTy(pin: i32): i32 {
+  const ms = luMembersAt(pin)
+  if ms.length == 0 || luPinDeclines(ms) { return -1 }
+  return luElemTy(ms)
+}
+
+// What `recv[k]` reads at a pinned map receiver `pin`, as the pin's re-check types it: a map's
+// value or `null`, and over a union of maps whose keys agree the values' union or `null`. -1 for
+// a set, or for a receiver that is not one of these.
+export function pinMapIndexReadTy(pin: i32): i32 {
+  const mr = mapPinReadTy(pin)
+  if mr >= 0 { return mr }
+  const ms = lmMembersAt(pin)
+  if ms.length == 0 || luPinDeclines(ms) { return -1 }
+  const m0 = tyAt(ms[0])
+  if !(m0 is TyMap) || m0.mSet == 1 { return -1 }
+  const v = luElemTy(ms)
+  return if v >= 0 { mkNullableTy(v) } else { -1 }
+}
+
+// What an index read yields at pinned receiver `pin` besides a single list or string: a map or
+// a union of maps (`pinMapIndexReadTy`), or a union of lists' element union. -1 otherwise.
+export function pinIndexReadTy(pin: i32): i32 {
+  const mr = pinMapIndexReadTy(pin)
+  if mr >= 0 { return mr }
+  return pinListUnionElemTy(pin)
 }
 
 // The result of call `c` whose callee is field derivation `fr` off a hole, at the pin: the
