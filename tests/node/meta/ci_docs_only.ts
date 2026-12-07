@@ -15,7 +15,7 @@ const LIST = ".github/docs-checks.txt";
 // Mentions a doc only in a failure message, or reads only .md fixtures it writes itself.
 const NOT_READERS: Record<string, string> = {
   "tests/selfhost_native_release_test.ts": "message",
-  "tests/selfhost_native_release_loops_test.ts": "message",
+  "tests/vl-opt/release_loops.test.vl": "message",
   "tests/vl-opt/release_melt.test.vl": "message",
   "tests/vl-opt/view_bounds_shape.test.vl": "message",
   "tests/vl-opt/gc_heap_shape.test.vl": "message",

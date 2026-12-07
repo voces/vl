@@ -84,9 +84,7 @@ export { binaryen, COMPILER, exists, nativeEnv, ROOT, VL };
 export const WASM_OPT = binaryen("wasm-opt");
 export const WASM_DIS = binaryen("wasm-dis");
 export const MELT = `${ROOT}/tests/fixtures/opt-melt`;
-export const LOOPS = `${ROOT}/tests/fixtures/opt-loop`;
 export const BENCH = `${ROOT}/bench`;
-export const CASES = new URL("../cases/", import.meta.url);
 
 const GATED = Deno.env.get("SELFHOST_NATIVE_ALIGN") === "1";
 const haveBin = exists(VL);
@@ -105,122 +103,6 @@ if (GATED && !ENABLED) {
       "  scripts/fetch-seed.sh\n  npm ci",
   );
 }
-
-// Loop SHAPE per rung, per fixture in `tests/fixtures/opt-loop/`.
-//   loops   — `(loop` headers in the module
-//   rotated — those whose single child is an `if` (binaryen's rewrite; the shape
-//             wasmtime compiles with a per-edge register shuffle and a spill)
-//   carried — the largest set of distinct locals written inside one loop, i.e. the
-//             values live across the back-edge. This is the SEVERITY axis: a
-//             rotated loop carrying one value measured 1.00x, three measured 2.40x.
-//
-// The `none` column pins VL's OWN emission: it must stay 0-rotated on the scalar
-// fixtures. If a compiler change starts emitting the rotated form directly, the
-// default build inherits the whole penalty with no flag to escape it.
-export const LOOP_TABLE: Array<{
-  fixture: string;
-  none: [number, number, number];
-  O: [number, number, number];
-  O3: [number, number, number];
-}> = [
-  // The CONTROL: rotated at both rungs and measured harmless (1.00x), which is why
-  // `rotated` alone is not the alarm — `carried` is what grades it.
-  //
-  // Both scalar rows went 1 -> 2 loops when a `while` began to unroll by the range loop's proven
-  // induction (#10947): a main loop of four copies, then the rolled rest. `none` stays 0-rotated;
-  // `carried` is unchanged. Measured best of 15, master seed -> branch: `mixed-width` `-O`
-  // 634 -> 271 ms, the 2.4x this row guards gone; the one-accumulator kernel at n = 2e8 67 -> 57 ms.
-  { fixture: "scalar-accum-1", none: [2, 0, 2], O: [2, 2, 2], O3: [2, 2, 2] },
-  // `bench/arith/mixed-width`'s kernel: the 2.43x row. One loop, rotated at both
-  // rungs, four carried values.
-  { fixture: "scalar-accum-3", none: [2, 0, 4], O: [2, 2, 4], O3: [2, 2, 4] },
-  // `bench/arrays/binsearch`'s kernel: the 1.23x row, and the nested case. The two
-  // already-rotated loops at `none` are list-growth helpers, not user loops; both
-  // rungs inline them away and rotate all three that remain.
-  //
-  // `none` moved 5,2,8 -> 6,3,8 when `__str_eq__` gained its 8x unroll (PERF P3).
-  // THE PROBE'S OWN LOOPS DID NOT MOVE — this counter is MODULE-WIDE, and it counts
-  // the runtime helpers VL emits into every module. Per-function counts, master vs
-  // that change: `$1` (bsearch itself) 2 -> 2, `$0`/`$3` 1 -> 1, and `$4` — the
-  // two-string-ref `__str_eq__` — 1 -> 2, which is exactly what an unrolled loop
-  // plus its scalar remainder looks like. `binsearch-probe` contains ZERO string
-  // operations, so no user loop could have changed.
-  //
-  // Recorded because it is the gate's first live firing and it fired on the wrong
-  // axis: the module-wide unit cannot distinguish "the probe's loop rotated" (the
-  // 2.40x defect this gate exists to catch) from "a shared helper gained a loop"
-  // (inert for this probe). Tightening it to the probe's own functions is filed;
-  // until then a helper change legitimately moves these numbers and the fix is to
-  // re-verify per-function and update the row, as done here.
-  //
-  // `none` then moved 6,3,8 -> 6,3,6 when the list-header hoist landed (PERF P5),
-  // and this firing is NOT the previous one's shape — tightening the counter to the
-  // probe's own functions would NOT have suppressed it, because the function that
-  // moved IS the probe's own. Per-function counts, before vs after:
-  //
-  //   $0  bsearch      rot=0  carried 8 -> 6   <- the only row that moved
-  //   $1  (helper)     rot=0  carried 4 -> 4, and its second loop 2 -> 2
-  //   $3  (helper)     rot=1  carried 2 -> 2
-  //   $4  (helper)     rot=1  carried 1 -> 1  (twice)
-  //
-  // `loops` and `rotated` are unchanged, and the loop that moved is UNROTATED at
-  // `none`, so the mechanism this gate grades — a rotated back-edge materialising
-  // its carried set at the block parameters on both edges — is untouched. What
-  // left bsearch's loop is the two list-index frame slots the bounds guard used to
-  // write per access (the nullable wrapper stash and its scratch); the hoist reads
-  // the header into two locals BEFORE the loop instead, so they are written once
-  // per loop rather than once per element. `-O` and `-O3` are byte-identical on
-  // both sides (3,3,6), because both rungs already inlined the same helpers away.
-  //
-  // FEWER carried is the direction the gate's own model calls faster, and the
-  // measurement agrees: `bench/arrays/binsearch` at `none` 1292 -> 1235 ms
-  // (0.956, min-of-5 interleaved, noise floor 0.49%).
-  // `none` then moved 6,3,6 -> 7,4,6 when `__str_hash__` gained its 4x unroll — the
-  // SAME shape as the `__str_eq__` firing above, and verified the same way rather
-  // than assumed. Per-function loop counts, master vs this change:
-  //
-  //   $4  rot  1 -> 1     $5  bsearch (the probe itself)  2 -> 2, BYTE-IDENTICAL
-  //   $6       0 -> 0     $7  __str_hash__                1 -> 2   <- the only row
-  //   $8       2 -> 2     $9                              0 -> 0
-  //
-  // `$7` takes one string ref, returns i32, and its body carries the FNV prime
-  // 16777619 FIVE times — four unrolled steps plus the remainder — which is exactly
-  // what an unrolled loop plus its scalar tail looks like. `binsearch-probe.vl`
-  // contains ZERO string operations (grep for a quote returns 0), so it never calls
-  // `$7`; the added loop and the added rotation are both unreachable from this
-  // program and cost it nothing. `-O` and `-O3` are UNCHANGED at 3,3,6 because both
-  // rungs already inline the helper away.
-  //
-  // This is the second time the module-wide unit has fired on the wrong axis, which
-  // strengthens the filed tightening: the gate cannot tell "the probe\'s loop
-  // rotated" (the 2.40x defect it exists to catch) from "a helper this program never
-  // calls gained a loop". Until that lands, a helper change legitimately moves these
-  // numbers and the fix is to re-verify PER FUNCTION and update the row.
-  //
-  // THIRD FIRING, SAME WRONG AXIS: 7,4,6 -> 11,4,6 at Stage 2c. The UTF-8 swap adds three
-  // shared helpers at the module tail, and four of the module's loops are theirs —
-  // `__utf8_dec__`'s continuation-byte walk (1), `__utf8_enc__`'s width pass and write pass
-  // (2), `__utf8_cplen__`'s decode walk (1). Verified per function rather than assumed: the
-  // probe's own `$5` is BYTE-IDENTICAL, no user function gained a loop, and ROTATED is
-  // unchanged at 4 — the four new loops are all un-rotated helper bodies. `binsearch-probe`
-  // contains zero string operations, so it calls none of them; `-O`/`-O3` stay 3,3,6 because
-  // both rungs DCE the whole tail away. The gate has now fired three times on a helper the
-  // probe cannot reach and zero times on the defect it exists to catch, which is the
-  // strongest argument yet for scoping it to the probe's own functions.
-  //
-  // `-O`/`-O3` carried 6 -> 3 when run-once code stopped absorbing its hot callees
-  // (docs/internals/optimizer-in-vl.md): `run` is called once from
-  // top-level code, so `bsearch`, called from `run`'s loop, is its own function again and no
-  // loop carries the caller's values and the callee's together. Fewer carried is this gate's fast direction.
-  //
-  // `none` 11,4,6 -> 3,0,6 when a plain build stopped emitting the bodies no root reaches.
-  // The probe's own `bsearch`, `run` and start are BYTE-IDENTICAL; the eight loops that left are the six string
-  // and UTF-8 helpers above, now `unreachable` stubs. So the `none` count is scoped to what the
-  // program can reach, and the wrong-axis firings above can no longer recur. `-O`/`-O3` unchanged.
-  // `none` 3,0,6 -> 3,0,3 when a plain build began writing a set read straight back as one
-  // `local.tee`: no loop rotates, and three locals the loops carried are now tee'd stack values.
-  { fixture: "binsearch-probe", none: [3, 0, 3], O: [3, 3, 3], O3: [3, 3, 3] },
-];
 
 // ── THE BENCHMARK SHAPE PINS ────────────────────────────────────────────────
 //
@@ -739,15 +621,6 @@ export const exact = ({ bytes: _bytes, ...rest }: ShapePins) => rest;
 
 // The same representative @run spread the `-O` suite uses, so the two rungs are
 // compared on identical ground.
-export const CASES_LIST = [
-  "arith/ops.vl",
-  "objects/struct.vl",
-  "strings/basics.vl",
-  "loops/while-sum.vl",
-  "tostring/numbers.vl",
-  "maps/basics.vl",
-];
-
 export const logsOf = (s: string) =>
   [...s.matchAll(/^\s*\/\/\s*@log (.*)$/gm)].map((m) => m[1]);
 
@@ -771,45 +644,6 @@ export const vl = async (args: string[], env: Record<string, string> = {}) => {
 export const allocSites = (wat: string) =>
   (wat.match(/\((?:struct|array)\.new[a-z_]*/g) ?? []).length;
 
-// Loop shape out of a `--wat` dump: (loops, rotated, maxCarried). Each `(loop` is
-// taken to its balanced close so the counts are per loop rather than per module,
-// and quoted strings are skipped so a name containing a paren cannot desync the
-// scan.
-export const loopShapes = (wat: string): [number, number, number] => {
-  let loops = 0, rotated = 0, carried = 0;
-  for (let i = 0; i < wat.length; i++) {
-    if (!wat.startsWith("(loop", i)) continue;
-    let depth = 0, end = i;
-    for (let j = i; j < wat.length; j++) {
-      const c = wat[j];
-      if (c === '"') {
-        const q = wat.indexOf('"', j + 1);
-        if (q < 0) break;
-        j = q;
-        continue;
-      }
-      if (c === "(") depth++;
-      else if (c === ")") {
-        depth--;
-        if (depth === 0) {
-          end = j;
-          break;
-        }
-      }
-    }
-    const body = wat.slice(i, end + 1);
-    loops++;
-    // ROTATED: the loop's single child is an `if` — binaryen's rewrite of the
-    // top-tested `br_if`-out form VL emits.
-    if (/^\s*\(if[\s(]/.test(body.replace(/^\(loop(\s+\$[^\s()]+)?/, ""))) rotated++;
-    const written = new Set(
-      (body.match(/\(local\.set\s+\$[^\s()]+/g) ?? []).map((s) => s.trim()),
-    );
-    if (written.size > carried) carried = written.size;
-  }
-  return [loops, rotated, carried];
-};
-
 // Opcode occurrences in a `--wat` dump. `\b` around each token keeps the three call
 // forms apart: `return_call_indirect` is a word to itself and matches NEITHER
 // `\breturn_call\b` nor `\bcall_indirect\b`, so a module using it cannot be double
@@ -832,12 +666,11 @@ export const buildAndCount = async (src: string, flags: string[], tmp: string) =
   }
   const wat = Deno.readTextFileSync(`${tmp}/m.wat`);
   const sites = allocSites(wat);
-  const shape = loopShapes(wat);
   const r = await vl(["run", out]);
   if (r.code !== 0) {
     throw new Error(`vl run exited ${r.code}: ${r.err.trim().split("\n")[0]}`);
   }
-  return { sites, shape, out: r.out.length ? r.out.replace(/\n$/, "").split("\n") : [] };
+  return { sites, out: r.out.length ? r.out.replace(/\n$/, "").split("\n") : [] };
 };
 
 // THE FEATURE-ENABLE GATE. A wasm feature that binaryen does not have enabled is
