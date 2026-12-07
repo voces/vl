@@ -34,9 +34,8 @@ an arm of a union) gets none, and the call meets the member's own signature.
   unit `u@s`: an `IrFn` of `s`'s parameters calling `u`, one per member unit and signature,
   sharing a capturing member's environment, with a table entry of its own that the Closure
   creation's stored index reads. `compiler/ir_fnrep.vl:irFnrepConvNote` demands one
-  (`compiler/fnrep_state.vl:fnrepConvSet`) for each creation in a class the decision decided
-  Closure and holds nothing of, every call through which is at one signature `s` that the member's
-  own type is assignable to (T8.3); the entries take table slots after every function's
+  (`compiler/fnrep_state.vl:fnrepConvSet`) per member unit and call signature `s` its unit does
+  not have, that the member's own type is assignable to (T8.3); the entries take table slots after every function's
   (`compiler/fnrep_conv.vl`), the IR builds each unit (`compiler/ir_build.vl:irClaimConvThunk`),
   and the creation stores its entry's id (`compiler/ir_lower.vl:closureIdsAt`). A function's own
   entry is unchanged, so every other reader of it (a builtin's callback, a direct call of a
@@ -57,9 +56,9 @@ an arm of a union) gets none, and the call meets the member's own signature.
    trap into a build refusal until step 3 lands.
 2. A union with one function arm is recorded as a place of the class, so a call through the arm
    joins `S`; measured on the corpus before it lands.
-3. The conversion unit for a decided Closure class, demanded by `irFnrepDecide` for each member
-   unit and call signature its unit does not have, and read by the Closure creation's stored
-   index.
+3. The conversion unit for a decided Closure class, demanded by
+   `compiler/ir_fnrep.vl:irFnrepConvNote` after the decision for each member unit and call
+   signature its unit does not have, and read by the Closure creation's stored index.
 4. Then, as its own change, the retirement: the check records, at each site its adapter rewrites,
    the value node the adapter delivers, one column generalising the eta sites' value
    (`compiler/check_elab_cap.vl:fnTagEtaValueAt`). The walk reads that column to record the site
@@ -98,8 +97,12 @@ Step 3 is built for capturing creations; the gaps, each removed by the step name
   until the class is a Bundle (FNREP R2's bundle step).
 - A class with a call inside a keyed instance demands nothing: that call's key is read from the
   template's node (FNREP R4, which keys the call by the instance).
-- A non-capturing member is a function id, not a creation of a closure, so a Closure class that
-  holds it calls its table thunk at the member's own signature (step 3, its function-id creation).
+- A creation written by `compiler/wasmEmit.vl:emitClosureValueCore` (a capture-free closure) or by
+  `compiler/ir_lower.vl:makeCloCell` (a function-value cell) stores its function's own id; the
+  demand is filtered to the environment path (`crCapturing`) to match. Removed when those writers
+  read `fnrepConvAt` (step 3, one id writer).
+- A demand is made only for a class the decision decided Closure and holds nothing of, every call
+  through which is at one signature (the gaps above remove the rest).
 
 ## Open questions
 
