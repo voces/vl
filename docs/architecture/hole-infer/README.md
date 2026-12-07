@@ -136,8 +136,9 @@ derivation.
   checker's rule per derivation kind. `HD_GNOT` and `HD_HWR` read the checker's predicates
   (`elseFaceEmpty`, `tyIsMapCellRecv`) and a coverage fact recorded at the mint; `HD_COAL`,
   `HD_DISC` and `HD_TVW` still restate theirs, and `HD_OFLD` restates T5.2: its read at a pin that
-  is only `null` is `null` (`compiler/check_relate_core.vl:optFieldAtPin`), and its call result
-  (`compiler/check_relate_core.vl:optCallPinRet`) is the receiver pin's non-null face,
+  is only `null` is `null` (`compiler/check_relate_core.vl:optFieldAtPin`), as is a call off it,
+  and its call result otherwise (`compiler/check_relate_core.vl:optCallPinRet`) is the pinned
+  function's return, nullable where the receiver's pin admits `null`,
   beside the checker's own test of the receiver and the landing slot. `gnotDeadAtPin` drops an arm's diagnostics by the
   template's wider rule (every variant passes the test), while the arm's type reads the
   instance's (`elseFaceEmpty`), since an empty list passes every list test. Removed by INST I3,
@@ -173,7 +174,9 @@ derivation.
   (`compiler/check_null_holes.vl:noteNullHole`, `compiler/check_null_holes.vl:flushNullHoles`,
   `compiler/check_leaf_steps.vl:dstTyOpen`, `compiler/check_leaf_steps.vl:noteLitElemCstrs`), so
   a non-null of it cannot return the hole (`compiler/tyquery.vl:nonNullTy` returns the nullable
-  itself); a hole should carry a type index (a `TyHole`).
+  itself); a hole should carry a type index (a `TyHole`). So `HD_OFLD`'s pin rule answers `null`
+  at a pin that is `null` alone but leaves the closed never-filled nullable open, which the
+  checker reads as `null`.
 - Un-annotated locals, fields, module bindings and open `[]` or `Map()` elements are not in the
   scheme: the first destination wins and the answer can depend on declaration order.
 - A written generic taken as a function value, whose body hands its type parameter to another
