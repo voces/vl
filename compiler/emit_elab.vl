@@ -394,7 +394,14 @@ import {
   listElemUnbound,
   tyHoldsUnwrittenRow,
 } from "./check_leaf_steps"
-import { holePinHeldSet } from "./check_hole_pins"
+import {
+  HD_LITW,
+  hdInner,
+  hdKind,
+  hdRootTy,
+  hdRowOf,
+  holePinHeldSet,
+} from "./check_hole_pins"
 import { a20RetWalk } from "./check_nj_gate"
 import { collectRetValues, njFnIx, njFnIxSet } from "./check_nj_join"
 import {
@@ -403,6 +410,7 @@ import {
   nodeTyFrozenOf,
   nodeTyInstOf,
   nodeTyIxOf,
+  nodeTySet,
 } from "./check_node_tys"
 import {
   fvaAdaptedOr,
@@ -2570,6 +2578,27 @@ function elabStoredHoleDefaults() {
     }
   }
   if grew { elabSettle(0) }
+  return 0
+}
+
+// Gives each literal whose width derives from a hole of a lambda no instance keys its own
+// default back (`HD_LITW`'s pre-type): nothing binds that hole where the lambda is lowered, at
+// its callee's typing or as an unread value.
+function elabUnkeyedLitDefaults() {
+  const keyed: {[i32]: boolean} = Map()
+  for d in ekDecl { keyed[d] = true }
+  let g = 0
+  while g < P.nodes.length {
+    const t = nodeTyIxOf(g)
+    const row = if t >= 0 { hdRowOf(t) } else { -1 }
+    if row >= 0 && hdKind[row] == HD_LITW {
+      const r = hdRootTy(t)
+      const rv = if r >= 0 && r < T.tys.length { tyAt(r) } else { null }
+      const d = if rv is TyVar && rv.tvName.slice(0, 3) == "?#L" { elabHoleDeclOf(rv.tvName) } else { -1 }
+      if d >= 0 && !(keyed.get(d) ?? false) { nodeTySet(g, hdInner[row]) }
+    }
+    g = g + 1
+  }
   return 0
 }
 
@@ -13503,15 +13532,6 @@ export function elabRun() {
   elabOpenFnValues = false
   g = 0
   while g < P.nodes.length {
-    // A lambda is its own value; one nothing instances is keyed at its default as a named
-    // function read as a value is (`elabStoredHoleDefaults`).
-    const lg = nodeAt(g)
-    if lg is FuncDecl
-      && (lg.fnName == ""
-        || lg.fnName.length > 9 && lg.fnName.slice(0, 9) == "__lambda_")
-      && elabIsHoleFn(g) {
-      elabValueDecls[elabSrcDecl(g)] = true
-    }
     if nodeAt(g) is Ident && callees.get(g) == null {
       const d = identDeclOf(g)
       if d >= 0 && d < P.nodes.length && nodeAt(d) is FuncDecl {
@@ -13815,6 +13835,7 @@ export function elabRun() {
   elabClosedLamRootKeys()
   elabReturnCredits()
   elabStoredHoleDefaults()
+  elabUnkeyedLitDefaults()
   let lr = 0
   while lr < elabListSigRows.length {
     elabListSigRow(

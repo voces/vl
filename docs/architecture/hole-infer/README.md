@@ -42,9 +42,7 @@ of its holes.
    against the call (where: see Open questions). The solved instantiation is a vector of `TyId`s,
    which is the instance key the [`inst`](../inst/README.md) mechanism builds from.
 5. **Uncalled holes.** A hole function no call reaches has no instance. An argument made only of
-   such functions is keyed at the `() => void` stub, so the caller's instance is still closed. One
-   read as a value, a named function or a lambda, is keyed at its default (each parameter `i32`,
-   `compiler/emit_elab.vl:elabStoredHoleDefaults`), so its body is built at that instance.
+   such functions is keyed at the `() => void` stub, so the caller's instance is still closed.
 
 A hole function parameter's **type** (its arrow bounds and the solved instantiation) is this
 mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
@@ -106,10 +104,6 @@ still answer part of a hole's type.
   that meets a hole, beside the scheme; removed by L2 S5.
 - Legacy: a quiet body probe solves a top-level hole from its first concrete destination
   (`compiler/check_fn_decl.vl:solveUnannotParams`); removed by L2 S7.
-- A hole function read as a value that no call instances is keyed at `i32` per parameter
-  (`compiler/emit_elab.vl:elabStoredHoleDefaults`), not at the type its body's demands solve, so a
-  body that reads a member or a string of its parameter does not build there; removed by
-  L2's scheme for an uncalled hole.
 - A literal's width is a derived hole only where the shared adoption writer
   (`compiler/check_num_adopt.vl:numLitAdoptDst`, `numLitAdoptPeer`) meets a hole that derives from
   a parameter of the body being checked, or of the lambda whose body holds the literal
@@ -118,7 +112,10 @@ still answer part of a hole's type.
   and the instance's re-check decides them: a literal argument to a hole callee, a list element, a
   method argument, a match arm or bound `if` beside a hole arm, an intrinsic's argument
   (`max(x, 1)`), a return delivered through `adoptRetLits`, a radix tree past `i32`, a literal in
-  a nested lambda beside an enclosing lambda's parameter, and a literal beside a hole call's result
+  a nested lambda beside an enclosing lambda's parameter, a literal beside the parameter of a lambda
+  no instance keys (one stored uncalled, or a callback a method types), which gets its default back
+  once the elaboration settles (`compiler/emit_elab.vl:elabUnkeyedLitDefaults`), and a literal
+  beside a hole call's result
   or anything derived from it, whose width the arrow facts decide (L2's arrow bound). A literal
   binding (`let t = 0`) is the literal variable of
   [the L2 design](../../internals/l2-inferred-interfaces-design.md) §3.3, not a derived hole.
