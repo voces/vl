@@ -53,7 +53,7 @@ but not a hole function, a `const` naming a generic, a field read of one, or the
   Every place keeps `(ref $closure)` storage, so a move is the identity and a union box, a cell, a
   container row and `==` (`env`, `decl`) are unchanged. A call through the class reads its key's
   field (`fnrepCallField`, keyed by the call's unit and source node and read at lowering, since a
-  unit's IR is built before the decision): `compiler/ir_lower.vl:callRefBundleTail` tests the
+  unit's IR is built before the decision): `compiler/fnrep_conv.vl:callRefBundleTail` tests the
   closure for `$closure_k` and reads entry `i`, else its `id`. A value no recorded creation made
   (a cell's, legacy's `emitClosureValueCore`, a named function's id) is the plain `$closure`, so
   the call meets its own entry, as before this step. `id` is never a conversion entry, so a
