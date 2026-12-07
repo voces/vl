@@ -65,13 +65,16 @@ asks for a copy of a record another name can reach.
 7. **The IR.** A record is built by `RMakeRec` at a row. A record variable names its struct row,
    its rep is that row's, and it lives on that row's heap. Scalar replacement (`irRecSroa`, every
    rung) splits a record only where its identity cannot be observed: every use is a field read, a
-   field store or a copy into another such name. Each field of any rep a local holds (all but a
-   record, which splits as a nested literal, and a sub-word slot) moves into a local of its own,
-   declared at the field's rep. Its set stands where the literal stood and its reads only where
-   the record was read, so the dominance the record's own non-null local had carries to it. The
-   builder's re-read tables (`irReadVar`, `irReadField`, which the loop prologue reads its
-   receivers by) are the record's other readers: the split re-points each field re-read at the
-   field's local and drops every entry that names the record, so none reads an unset local.
+   field store or a copy into another such name. Each field of any rep a local holds
+   (`heldInLocal`; a record field splits as a nested literal) moves into a local of its own,
+   declared at the field's rep. Each field local is set where the literal stood, and the split
+   takes a record only where every use of every member lies after the literal in its body or in
+   a body nested there, so the set dominates each read structurally. The builder's re-read
+   tables keyed by syntax node are the record's other readers: the loop prologue re-reads a
+   receiver through `irReadVar` and `irReadField`, and through `irReadElem` and `irReadOpt`,
+   whose entries name the field read's temp, not the record. The split re-points each field
+   re-read at the field's local and drops every `irReadVar` entry that names a member, so a
+   re-read it did not re-point declines instead of reading an unset local.
 
 A `flat` record is an ordinary record to the emitter. Its declared byte layout (declaration order,
 no padding) applies only to linear-memory row views, and the checker folds its constants before

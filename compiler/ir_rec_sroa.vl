@@ -66,7 +66,7 @@ import {
 // struct row, `split` or the first reason it stays built. `noValue` is the rep `f` gives a statement.
 export function irRecSroa(f: IrFn, noValue: i32): string[] {
   const rows: string[] = []
-  if !holdsRecord(f) { return rows }
+  if !holdsRecord(f) || f.irPacked != null { return rows }
   let d = irDuOf(f)
   const hidden = hiddenVars(f)
   let v = 0
@@ -79,7 +79,7 @@ export function irRecSroa(f: IrFn, noValue: i32): string[] {
       const t = recTree(f, d, v, [], -1, hidden, tree)
       if (
         t >= 0
-        && treeUnstaged(f, tree, hidden)
+        && treeUnstaged(f, d, tree, hidden)
         && splitTree(f, d, tree, noValue)
       ) {
         rows.push("rec sroa: split")
@@ -374,9 +374,11 @@ function fieldUse(f: IrFn, n: IrNode, m: i32, kids: i32[]): boolean {
 }
 
 // Whether every literal of `tree` has its fields unstaged (`fieldsUnstaged`), where a nested
-// literal of the same tree may stand among the statements before its outer one.
+// literal of the same tree may stand among the statements before its outer one, and its set
+// dominates every use of its class (`setDominates`).
 function treeUnstaged(
   f: IrFn,
+  d: IrDu,
   tree: RecNode[],
   hidden: {[i32]: boolean},
 ): boolean {
@@ -399,6 +401,9 @@ function treeUnstaged(
     }
     if !fieldsUnstaged(f, body, t.rnMk, r, hidden, mks) {
       return why("a field the lowering stages")
+    }
+    if !setDominates(f, d, body, t) {
+      return why("a use the literal's set does not dominate")
     }
   }
   return true
@@ -426,7 +431,7 @@ function splitTree(f: IrFn, d: IrDu, tree: RecNode[], noValue: i32): boolean {
     }
     locals.push(ls)
   }
-  if any < 0 || f.irPacked != null { return false }
+  if any < 0 { return false }
   // A drop of an immediate, which `irDce` always deletes; a slotless local's would stay.
   const zero: OImm = { oiRep: f.irVars[any].vRep, oiBits: 0 }
   const drop: IrNode = { dpV: zero }
@@ -446,7 +451,7 @@ function splitTree(f: IrFn, d: IrDu, tree: RecNode[], noValue: i32): boolean {
     }
     ti = ti + 1
   }
-  // The record no longer exists, so no re-read (`irReadVar`) may name a member; one the field
+  // A split record is never built, so no re-read (`irReadVar`) may name a member; one the field
   // reads above did not re-point fails its own lowering instead of reading an unset local.
   const gone: {[i32]: boolean} = Map()
   for t in tree {
@@ -577,6 +582,36 @@ function fieldsUnstaged(
       return false
     }
     q = q + 1
+  }
+  return true
+}
+
+// Whether every use of a member of `t` stands after its literal in `body` or in a body nested
+// under such a statement, so the field locals set where the literal stood are set before each
+// read in wasm's block structure, which a local declared non-null at its rep needs.
+function setDominates(f: IrFn, d: IrDu, body: i32[], t: RecNode): boolean {
+  let p = 0
+  while p < body.length && body[p] != t.rnMk { p = p + 1 }
+  const after: {[i32]: boolean} = Map()
+  const bodies: i32[][] = [body]
+  const pos: i32[] = [p + 1]
+  while bodies.length > 0 {
+    const top = bodies.length - 1
+    const b = bodies[top]
+    const k = pos[top]
+    if k >= b.length {
+      bodies.pop()
+      pos.pop()
+      continue
+    }
+    pos[top] = k + 1
+    after[b[k]] = true
+    irPushBodies(f, b[k], bodies, pos)
+  }
+  for m in t.rnCls {
+    for u in irDuUses(d, m) {
+      if !(after[u] ?? false) { return false }
+    }
   }
   return true
 }
