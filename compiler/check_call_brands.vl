@@ -7,7 +7,7 @@
 import { FuncDecl, nodeAt, nodeChildren } from "./ast"
 import { declWho, siteAtSuffix } from "./check_at_call"
 import { cstrOwnerStack, curFnDeclIx, inferQuiet } from "./check_cursor"
-import { nodeTyIxOf } from "./check_node_tys"
+import { nodeTyIx, nodeTyIxOf } from "./check_node_tys"
 import {
   nomUnionRepClashMsg,
   sameVariantTy,
@@ -22,6 +22,7 @@ import {
   nwTyIxs,
   tyAt,
   tyChildrenOf,
+  unionAliasDeclNameOfTy,
 } from "./check_types"
 import { i32ListHas } from "./listutil"
 import { tyHasTyVar } from "./tyquery"
@@ -133,5 +134,36 @@ export function checkBrandUnionsAtCall(
       }
     }
   }
+  return 0
+}
+
+// Refuses each union a node's checked type reaches that holds two members of one runtime
+// representation, once per union, at the first node in the arena holding it: a join (an `if`
+// or `match` value, a list literal, `??`, an inferred result) mints such a union where no written
+// one stands (T10.2). A written union is refused where it is written, and a declared one there.
+export function joinBrandUnionsJudge(): i32 {
+  if nwTyIxs.length == 0 { return 0 }
+  const seen: Map<i32, boolean> = Map()
+  let ix = 0
+  while ix < nodeTyIx.length {
+    joinBrandUnionWalk(nodeTyIx[ix], ix, seen)
+    ix = ix + 1
+  }
+  return 0
+}
+
+function joinBrandUnionWalk(t: i32, ix: i32, seen: Map<i32, boolean>): i32 {
+  if t < 0 || t >= T.tys.length || seen.has(t) { return 0 }
+  seen.set(t, true)
+  const tt = tyAt(t)
+  if tt is TyUnion && unionAliasDeclNameOfTy(t) == "" {
+    const msg = nomUnionRepClashMsg(tt.uMembers)
+    if msg.length > 0 {
+      tErr(msg + " (a join of its members mints it here)", ix)
+    }
+  }
+  const kids: i32[] = []
+  tyChildrenOf(t, kids)
+  for k in kids { joinBrandUnionWalk(k, ix, seen) }
   return 0
 }
