@@ -277,6 +277,12 @@ import { gaDeclIxs, gaIndexOf } from "./check_gen_alias_anns"
 import { narPinWrite, noteHoleLink, noteRowWritten } from "./check_hole_links"
 import { holeSetEarlyLamNote } from "./check_hole_rows"
 import {
+  setPinPendClear,
+  setPinPendNote,
+  setPinRetAt,
+  setPinRetPut,
+} from "./check_set_pins"
+import {
   HD_ARMJ,
   HD_BINOP,
   HD_COAL,
@@ -7621,8 +7627,9 @@ export function holeSetCallRetOf(
     let rd = setMemberRetAt(d, ft)
     if rd < 0 && setMemberInfer(d) { rd = setMemberRetAt(d, ft) }
     if rd < 0 { rd = setMemberOpenFnRet(d, wp.length) }
-    // A lambda written after this call is not checked yet: the call is typed by the members that
-    // are, and the lambda's result is judged against that type once it is checked (D17000).
+    // A lambda written after this call is not checked yet: the call reads the result the last
+    // pass pinned for it, and with none is typed by the members that are and checked again.
+    if rd < 0 && setMemberUnchecked(d) { rd = setPinRetAt(ix, d) }
     if rd < 0 && setMemberUnchecked(d) {
       holeSetEarlyLamNote(d)
       early.push(rs.length)
@@ -7683,15 +7690,6 @@ function holeSetDeclInstanced(d: i32): boolean {
   return false
 }
 
-// Whether call `ix` calls a `let` directly.
-function holeSetCallThroughLet(ix: i32): boolean {
-  const cn = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
-  if !(cn is Call) { return false }
-  const f = parenPeelIx(cn.callFn)
-  const d = if f >= 0 && f < P.nodes.length && nodeAt(f) is Ident { identDeclOf(f) } else { -1 }
-  return d >= 0 && d < P.nodes.length && nodeAt(d) is LetDecl
-}
-
 // The calls typed ahead of a later lambda member: call, set, the member function type, the call's
 // type, and the positions in the set of the lambdas not yet checked.
 let hsEarlyCalls: i32[] = []
@@ -7709,9 +7707,12 @@ function holeSetEarlyCallNote(ix: i32, s: i32, ft: i32, r: i32, early: i32[]) {
   return 0
 }
 
-// Once every body is checked, each later lambda's result at its early call: recorded as that
-// member's result there, or refused where the call's type cannot take it.
-export function holeSetEarlyCallsJudge() {
+// Once every body is checked, each later lambda's result at its early call: pinned as that
+// member's result there (`setPinRetPut`), so the call is typed at the join over every member
+// whatever the order (T9.11). A pin that moves the call's type, or a result not known yet, leaves
+// the call pending for the `judge` phase's re-check.
+export function holeSetEarlyPinsWrite() {
+  setPinPendClear()
   let i = 0
   while i < hsEarlyCalls.length {
     const ix = hsEarlyCalls[i]
@@ -7722,22 +7723,14 @@ export function holeSetEarlyCallsJudge() {
       const d = if k < ds.length { ds[k] } else { -1 }
       const lr = if d >= 0 { setMemberRetAt(d, hsEarlyFts[i]) } else { -1 }
       const w = if lr >= 0 { widenLitTy(lr) } else { -1 }
-      if w < 0 || tyHasTyVar(w) || !assignable(w, hsEarlyRets[i]) {
-        // A `let`'s later lambda is refused where it is written (D16096).
-        if !holeSetCallThroughLet(ix) {
-          tErr(
-            "this call is typed `"
-              + tyToStr(hsEarlyRets[i])
-              + "` by the functions it may run that come before it, and a lambda written into its "
-              + "set later returns "
-              + (if w < 0 { "a type not known here" } else { "`" + tyToStr(w) + "`" })
-              + " at its arguments; write the lambda before this call",
-            ix,
-          )
+      if w < 0 || tyHasTyVar(w) {
+        setPinPendNote(ix)
+      } else {
+        if setPinRetPut(ix, d, w) && !assignable(w, hsEarlyRets[i]) { setPinPendNote(ix) }
+        if k < rs.length {
+          rs[k] = w
+          if !tySame(w, hsEarlyRets[i]) { split = true }
         }
-      } else if k < rs.length {
-        rs[k] = w
-        if !tySame(w, hsEarlyRets[i]) { split = true }
       }
     }
     fnTagCallRsSet(ix, rs, split)

@@ -1,0 +1,115 @@
+// `check_set_pins.vl` — the per-place set pins (`place-sig` step 4): the set a callee read or a
+// list literal's element is typed at is the members `setOf` gives that place, over every instance.
+// The `judge` phase writes a pin where the pass's set differs; `checkNode` types the node at it, so
+// every reader of the node's type, the call's result and the emitter's dispatch read one set.
+// Pins only grow, and are dropped at the start of a module's check.
+// Design: docs/architecture/proposals/place-sig.md.
+
+import { elabFnSetTyMint, fnTagMembers, fnTagSetOfTy } from "./check_elab_cap"
+import { i32ToStr } from "./ast"
+import { T, TyArray, TyFunc, mkArrayTy, mkArrayViewTy, tyAt } from "./check_types"
+
+let spMembers: {[i32]: i32[]} = Map()
+export let setPinAny = false
+
+export function setPinReset() {
+  spMembers = Map()
+  spRet = Map()
+  spPend = 0
+  setPinAny = false
+  return 0
+}
+
+// The members node `ix` is pinned to, or none.
+export function setPinAt(ix: i32): i32[] { return spMembers[ix] ?? [] }
+
+// Pins node `ix` to members `ms` (ascending); whether the pin is new or grew.
+export function setPinGrow(ix: i32, ms: i32[]): boolean {
+  const have = spMembers[ix] ?? []
+  const out: i32[] = have.slice(0, have.length)
+  let grew = false
+  for m in ms {
+    let at = 0
+    while at < out.length && out[at] < m { at = at + 1 }
+    if at >= out.length || out[at] != m {
+      out.push(m)
+      let k = out.length - 1
+      while k > at {
+        out[k] = out[k - 1]
+        k = k - 1
+      }
+      out[at] = m
+      grew = true
+    }
+  }
+  if grew {
+    spMembers[ix] = out
+    setPinAny = true
+  }
+  return grew
+}
+
+// Whether type `t`'s set is already members `ms`.
+export function setPinHolds(t: i32, ms: i32[]): boolean {
+  const have = fnTagMembers(fnTagSetOfTy(t))
+  if have.length != ms.length { return false }
+  let i = 0
+  while i < ms.length {
+    if have[i] != ms[i] { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// Type `t` of node `ix` at its pin: a function type carries the pinned set, a list's element does.
+export function setPinApply(ix: i32, t: i32): i32 {
+  const ms = spMembers[ix] ?? []
+  if ms.length == 0 || t < 0 || t >= T.tys.length { return t }
+  const d = tyAt(t)
+  if d is TyFunc { return elabFnSetTyMint(t, ms) }
+  if d is TyArray {
+    const e = d.aElem
+    if e >= 0 && e < T.tys.length && tyAt(e) is TyFunc {
+      const me = elabFnSetTyMint(e, ms)
+      if me == e { return t }
+      return if d.aRead == 1 { mkArrayViewTy(me) } else { mkArrayTy(me) }
+    }
+  }
+  return t
+}
+
+// Per call through a set and member: the member's result at the call's argument types, pinned once
+// every body is checked, so a call written before a lambda of its set is typed by that lambda too.
+let spRet: {[string]: i32} = Map()
+// The calls the last pass typed without a member's result: each needs a re-check.
+let spPend = 0
+
+function spRetKey(ix: i32, d: i32): string { return i32ToStr(ix) + "/" + i32ToStr(d) }
+
+// The result member `d` is pinned to at call `ix`, or -1.
+export function setPinRetAt(ix: i32, d: i32): i32 {
+  if ix < 0 { return -1 }
+  return spRet[spRetKey(ix, d)] ?? -1
+}
+
+// Pins member `d`'s result at call `ix` to `r`; whether that changed it.
+export function setPinRetPut(ix: i32, d: i32, r: i32): boolean {
+  const k = spRetKey(ix, d)
+  if (spRet[k] ?? -1) == r { return false }
+  spRet[k] = r
+  return true
+}
+
+// The first call the last pass left pending, -1 for none: where a spent budget refuses.
+let spPendAt = -1
+
+export function setPinPendClear() {
+  spPendAt = -1
+  return spPend = 0
+}
+export function setPinPendNote(ix: i32) {
+  if spPendAt < 0 { spPendAt = ix }
+  return spPend = spPend + 1
+}
+export function setPinPendCount(): i32 { return spPend }
+export function setPinPendAt(): i32 { return spPendAt }

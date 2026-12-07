@@ -68,7 +68,9 @@ import {
   instVecPathAt,
 } from "./check_bind_rows"
 import { arrowHandsSet } from "./check_arrow_facts"
-import { fnTagCallSetOf, fnTagCalls } from "./check_elab_cap"
+import { fnTagCallSetOf, fnTagCalls, fnTagSetOfTy } from "./check_elab_cap"
+import { constListFnElemDecl } from "./check_calls"
+import { setPinGrow, setPinHolds } from "./check_set_pins"
 import {
   builtinMethodRunsArgs,
   callDeclFnIx,
@@ -172,6 +174,9 @@ let psAccAt: i32[] = []
 let psAccWrite: boolean[] = []
 // Slot places by container, instance and slot name; the containers handed to an unknown callee.
 let psSlots: {[string]: i32} = Map()
+// Each list literal walked, by instance, and its element slot.
+let psLitIx: i32[] = []
+let psLitSlot: i32[] = []
 let psObjSlots: {[i64]: i32[]} = Map()
 let psObjEscaped: {[i64]: boolean} = Map()
 // The closure, by place: members as (declaration, instance) keys, and the reasons an opaque
@@ -693,6 +698,8 @@ function psObjLit(e: i32, n: ObjLit, inst: i32, cur: i32): i32 {
 function psArrayLit(e: i32, n: ArrayLit, inst: i32, cur: i32): i32 {
   const p = psPlace(PS_VAL, e, inst)
   psObj(p, e, inst)
+  psLitIx.push(e)
+  psLitSlot.push(psSlot(e, inst, "[]"))
   for x in n.arrElems { psMove(psSlot(e, inst, "[]"), psVal(x, inst, cur)) }
   return p
 }
@@ -1156,6 +1163,8 @@ function psBuild() {
   psAccAt = []
   psAccWrite = []
   psSlots = Map()
+  psLitIx = []
+  psLitSlot = []
   psObjSlots = Map()
   psObjEscaped = Map()
   psLoopLabel = []
@@ -1707,6 +1716,76 @@ export function placeSigSetCallRows() {
     }
   }
   return 0
+}
+
+// The `judge` phase's set pins: builds the sets, then pins each callee read of a call through a
+// set, and each list literal holding functions, to the members `setOf` gives its place over every
+// instance, where that differs from the set the pass typed it at or lets the literal-index rung
+// read one element. An opaque place keeps its type. The count of pins that moved a type.
+export function placeSigJudgeSets(): i32 {
+  const calls: i32[] = []
+  for c in fnTagCalls() {
+    const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
+    if cn is Call && !psHasI(calls, c) { calls.push(c) }
+  }
+  if calls.length == 0 { return 0 }
+  psTemplate = false
+  psBuild()
+  let wrote = 0
+  // Literals first, so the rung reads their pins below.
+  const lits: i32[] = []
+  const litMs: i32[][] = []
+  let i = 0
+  while i < psLitIx.length {
+    const e = psLitIx[i]
+    const ms = setOf(psLitSlot[i])
+    const at = psIndexOfI(lits, e)
+    if at < 0 {
+      lits.push(e)
+      litMs.push(ms)
+    } else {
+      const u = litMs[at]
+      for m in ms {
+        if !psHasI(u, m) { u.push(m) }
+      }
+    }
+    i = i + 1
+  }
+  i = 0
+  while i < lits.length {
+    const ms = psSorted(litMs[i])
+    const lt = nodeTyIxOf(lits[i])
+    const ld = if lt >= 0 && lt < T.tys.length { tyAt(lt) } else { null }
+    const et = if ld is TyArray { ld.aElem } else { -1 }
+    if ms.length > 0 && !psHasI(ms, -1) && fnTagSetOfTy(et) >= 0 {
+      const moved = !setPinHolds(et, ms)
+      if setPinGrow(lits[i], ms) && moved { wrote = wrote + 1 }
+    }
+    i = i + 1
+  }
+  for c in calls {
+    const cn = nodeAt(c)
+    if cn is Call {
+      const cx = parenPeelIx(cn.callFn)
+      const ms = psCallMembers(c)
+      const ct = nodeTyIxOf(cx)
+      if ms.length > 0 && !psHasI(ms, -1) && fnTagSetOfTy(ct) >= 0 {
+        const rung = constListFnElemDecl(cx) >= 0
+        const moved = !setPinHolds(ct, ms)
+        if setPinGrow(cx, ms) && (moved || rung) { wrote = wrote + 1 }
+      }
+    }
+  }
+  return wrote
+}
+
+function psIndexOfI(xs: i32[], x: i32): i32 {
+  let i = 0
+  while i < xs.length {
+    if xs[i] == x { return i }
+    i = i + 1
+  }
+  return -1
 }
 
 // The functions `setOf` gives the callee of value call `e`, over every instance it is walked in.
