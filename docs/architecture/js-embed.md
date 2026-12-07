@@ -21,18 +21,17 @@ into an instance.
 - **A host-built GC value under `--closed-world`.** An `-O3` build assumes the module allocated
   every GC value of its own types. A `string` or a `u8[]` handed in is built by the module's own
   helper exports. An opaque reference handed back must be one this instance handed out.
-- **Dependence on cross-module type canonicalisation.** Today the JS engines read `u8[]` through a
-  companion module that copies the program's type section, and that works only if the engine
-  canonicalises the two type sections to the same types. With the readers exported by the
-  program itself, no second module exists, and nothing rests on canonicalisation.
-- **Copies of the same glue.** Today the print sinks exist in two places, and so does `renderF32`.
-  Tests stub the print imports three different ways. Only one host marshals `u8[]`.
+- **Dependence on cross-module type canonicalisation.** A JS host reads a `u8[]` through
+  readers the program exports itself, so no second module copies its type section, and nothing
+  rests on an engine canonicalising two type sections to the same types.
+- **Copies of the same glue.** The print sinks, `renderF32` and the print stubs exist once, in the
+  loader, and every JS host marshals `u8[]` through it.
 
 ## The segmentation: compiler, loader, host
 
 | owner | owns | why there |
 |---|---|---|
-| **The emitter** (VL) | The `vl-abi` section. The boundary helpers: exports that build and read a `u8[]` and a `string` inside the module. The `.d.ts` (`vl build --dts`, which exists today). | These are facts about one module's types. Only the compiler knows them, and every one of them changes when the emitter changes. |
+| **The emitter** (VL) | The `vl-abi` section. The boundary helpers: exports that build and read a `u8[]` and a `string` inside the module. The `.d.ts` (`vl build --dts`). | These are facts about one module's types. Only the compiler knows them, and every one of them changes when the emitter changes. |
 | **The loader** (one JS file, the npm artifact) | `load(bytes, options)`. Print routed to a sink. Externs checked against the module's imports. The default externs. Exports wrapped and checked by kind. Opaque references branded. The program body deferred until the instance exists. A memory view that follows growth. | It must call `WebAssembly.instantiate`, so it cannot be VL. It does not depend on the module, so one copy serves every module. |
 | **Each host** | Its own effects: the playground's DOM and worker, trap rendering through `compiler/trapHost.ts`, and the Node implementation of the [`host-floor`](host-floor.md) rows in `engine_shim.mjs`. | These are one host's policy or capability, not facts about the module. |
 
@@ -44,12 +43,11 @@ into an instance.
   does not know.
 - Any host language can read the section. The Rust host reads it in place of `vl-extern-bool`.
 
-**Why the helpers are program exports and not a host-built companion.**
-[js-engine-executor-design](../internals/js-engine-executor-design.md) preferred a companion
-module so that module bytes would not change. Since then, `--closed-world` has forced the
-constructors into the program (`__vl_u8_new__`, `__vl_u8_set__`, `__vl_u8_from__`), and the
-companion now only reads. Exporting the readers as well removes the second module and the
-loader's need for a type-section parser. That note is rewritten in step 2.
+**Why the helpers are program exports and not a host-built companion.** `--closed-world`
+assumes the module allocated every GC value of its own types, so the constructors
+(`__vl_u8_new__`, `__vl_u8_set__`, `__vl_u8_from__`) must be in the program. With the readers
+exported beside them, no second module exists and the loader needs no type-section parser
+([js-engine-executor-design](../internals/js-engine-executor-design.md)).
 
 **Why the loader, not the emitter, defers the program body.** The body is the wasm start
 function, and start runs inside `instantiate`. A JS host can see neither `memory` nor a helper
@@ -60,9 +58,9 @@ The loader moves start to an export at the section level. It drops section 8 and
 entry, with no type parsing. It calls the export once the instance exists, and it reports the
 code-offset delta to the trap renderer.
 
-The emitted module, and the raw ABI that a plain `instantiate` sees, do not change. This answers
-the open line in [`thin-host`](proposals/thin-host.md) about `js_engine.rs`'s start rewrite: it becomes the
-loader's job, done once, in JS.
+The emitted module, and the raw ABI that a plain `instantiate` sees, do not change. `js_engine.rs`
+does no start rewrite of its own ([`thin-host`](proposals/thin-host.md)): the loader does it,
+once, in JS.
 
 ## What is published, versioned, and how
 
@@ -81,14 +79,15 @@ loader's job, done once, in JS.
   - The package has its own semver. A minor release reads new kinds; a major release drops a
     generation.
   - The loader states which generations and kinds it reads, and refuses any others by name:
-    "built by a newer vl: export `f` has crossing kind 9; this loader reads generation 1,
-    kinds 0-8". Nothing is passed raw.
+    "built by a newer vl: export `f` has crossing kind 10; this loader reads generation 1,
+    kinds 0-9". Nothing is passed raw.
   - A module with no section, because it was built earlier or stripped, still loads. Print and
     externs work, and every export is raw, as the `.d.ts`'s `VlExports` describes.
   - Neither side moves in lockstep with the other, as in [`thin-host`](proposals/thin-host.md): each side
     names what it lacks.
-- **The owner publishes.** The owner runs `cd runtime && npm publish --access public` from the
-  owner's npm account. No CI job holds a token.
+- **A tag publishes.** `publish-runtime.yml` publishes on a `runtime-v<version>` tag through npm
+  trusted publishing, so no CI job holds a token; the first version is published by hand
+  (`runtime/README.md`, "Publishing").
 - **The `vl` binary embeds the same file** (`include_str!`) for `engine_shim.mjs`. So
   `vl run --engine=node` and an npm user run the same bytes.
 
@@ -145,8 +144,8 @@ The function is exhaustive over the valtype kinds, so a new rep is classified be
 cross. A scalar type at a reference valtype is a compiler defect: an internal error naming the
 [`rep`](rep/README.md) invariant, not a program refusal.
 
-`vl-abi` and `emit_dts.vl` both read this function. This deletes `emit_dts.vl:dtsAnnIsBool`,
-which reads the annotation's spelling and so misses an inferred `boolean` result.
+`vl-abi` and `emit_dts.vl` both read this function, so an inferred `boolean` result is a
+`boolean` in both; neither reads an annotation's spelling.
 
 Extern rows and exported globals pass their declared type through the same function. The checker
 admits only the five scalar types there, and records them by name. Any other name is an internal
@@ -159,15 +158,15 @@ error, not a fallback.
 
 That is one plan, `hostHelpersPlan` in `compiler/emit_abi_kind.vl`. It holds the helper table (names,
 signatures, bodies), and every wiring site of the export, function, code and name sections loops
-over it. It replaces `hostBuildsU8List`, which looked only at results.
+over it.
 
 The `__vl_*__` export names are reserved (spec M5.3 reserves every `__name__` spelling). The
 checker refuses a public export so spelled, whether it is a declared export or the entry module's
 re-export alias. The loader names the deferred start export with a name absent from the module's
 exports. The helpers are:
 
-- `__vl_u8_new__`, `__vl_u8_set__` and `__vl_u8_from__`, which exist today;
-- `__vl_u8_len__` and `__vl_u8_get__`, which replace the companion's readers;
+- `__vl_u8_new__`, `__vl_u8_set__` and `__vl_u8_from__`, which build a `u8[]`;
+- `__vl_u8_len__` and `__vl_u8_get__`, which read one;
 - `__vl_str_of_u8__`, which makes a `string` over a `u8[]`'s bytes;
 - `__vl_u8_of_str__`, which gives a string's bytes as a `u8[]`.
 
@@ -200,16 +199,15 @@ vl.instance;               // the raw instance
 ## Interface
 
 - **Producer:** `compiler/emit_abi_kind.vl:abiKindOf`, which `compiler/driver.vl:emitAbiSection`
-  reads (it replaced `emitExternBoolSection`). The same module plans the helpers
-  (`hostHelpersPlan`). `compiler/emit_dts.vl` gains `VlApi`, the loader's view
+  reads. The same module plans the helpers
+  (`hostHelpersPlan`). `compiler/emit_dts.vl` writes `VlApi`, the loader's view
   of the module, written from the same rows as `VlExports`.
 - **Readers:**
   - `runtime/loader.js`, and through it the playground (`playground/src/runtime.ts`),
     `engine_shim.mjs` and `tests/node/*`;
-  - the Rust host, whose `extern_bool_names` reads `vl-abi` instead of `vl-extern-bool`. A module
-    built before `vl-abi` exists has neither section after this change, so `--extern` stops
-    refusing a non-0/1 value for its boolean globals. The fix is to rebuild the module. A module
-    `vl run` compiles from source always carries the section.
+  - the Rust host, whose `extern_bool_names` reads `vl-abi`. A module built without the section
+    has no boolean rows there, so `--extern` does not refuse a non-0/1 value for its boolean
+    globals; a module `vl run` compiles from source always carries the section.
 
 ## Gaps
 
@@ -222,13 +220,13 @@ vl.instance;               // the raw instance
 
 ## How it is checked
 
-No new gate. The checks are added to existing test files:
+No gate of its own. The checks live in these test files:
 
-- `tests/node/dts.ts` gains a golden for `VlApi`. Its drift guard checks three things:
+- `tests/node/dts.ts` holds a golden for `VlApi`. Its drift guard checks three things:
   - every export and global row is a `WebAssembly.Module.exports` entry;
   - those rows equal `VlApi`'s members;
   - the extern rows equal the module's `extern` imports.
-- A new `tests/node/loader.ts` covers:
+- `tests/node/loader.ts` covers:
   - every kind in both directions, at the default build and at `-O3`;
   - each refused value, refused by name;
   - an inferred `boolean` result;
@@ -247,5 +245,5 @@ No new gate. The checks are added to existing test files:
   - a module compiled once and posted to Workers (`shared_memory*.ts`, the guide's `workers.md`);
   - a module VL did not build;
   - a bundle of the loader.
-- `tests/vl_engine_test.ts` covers the shim once it uses the loader. It gains a program that only
-  writes through the floor (`__fs_write__`).
+- `tests/vl_engine_test.ts` covers the shim on the loader, with a program that only writes
+  through the floor (`__fs_write__`).
