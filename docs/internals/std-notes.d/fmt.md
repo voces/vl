@@ -98,7 +98,9 @@
   `toStringInto` writing there directly, json-render's CPU fell 15.4% (`wall-ab`, 15 runs, 95%
   CI −25.7% to −6.4%); f64-format and int-format, which go through `toString`, did not move
   (+3.3%, CI −6.0 to +14.7; +1.6%, CI −3.1 to +6.5). `toString` is now the writer into the
-  module's scratch plus one decode, so the two cannot disagree. The offset-and-answer-the-end
-  shape follows `std:fs`'s `readFileInto(dst, dstOff)`; a growable-list form (`push`) was not
-  taken because `std:json` stores by index into a reserved buffer. The 25-byte bound is
+  module's scratch plus one decode, so the two cannot disagree. The parameter names follow
+  `std:fs`'s `readFileInto(dst, dstOff)`, but the answer deliberately differs: the END offset,
+  not a count, because a formatter is chained (`p = x.toStringInto(b, p)`) and a reader is not.
+  A growable-list form (`push`) was not taken because `std:json` stores by index into a
+  reserved buffer. The 25-byte bound is
   `-0.0000012345678901234567`: a sign, `0.`, five zeros and seventeen digits.

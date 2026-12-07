@@ -20,10 +20,9 @@ export { join, repeat, split } from "std:str"
 // Scratch for `i64Digits`: twenty bytes hold any i64, sign included.
 const digitBuf = zeroBytes(20)
 
-// Writes the decimal text of any i64, i64 min included, to the END of `digitBuf`
-// and answers where it starts. The accumulator works in the NEGATIVE range, which
-// is the half wide enough to hold i64 min.
+// Writes any i64's digits, i64 min included, at the end of `digitBuf`; answers their start.
 function i64Digits(n: i64): i32 {
+  // The accumulator works in the NEGATIVE range, the half wide enough to hold i64 min.
   const zero: i64 = 0
   let m = n
   if m > 0 { m = zero - m }
@@ -91,9 +90,9 @@ export function toString(self: i32 | i64 | boolean | f64 | f32) {
   return renderI64(self)
 }
 
-// `toString(self)`'s exact text written as bytes at `dst[dstOff]`, answering the
-// position after the last one; nothing is allocated. The text is at most 25 bytes;
-// a range past `dst`'s end traps partway through, so reserve the room first.
+// `toString(self)`'s exact text written as bytes at `dst[dstOff]`, allocating nothing.
+// Answers the END offset, `dstOff` plus the text's length (not the length). The text is
+// at most 25 bytes; a negative `dstOff`, or a range past `dst`'s end, traps.
 export function toStringInto(
   self: i32 | i64 | boolean | f64 | f32,
   dst: u8[],
@@ -790,8 +789,7 @@ function grisuWeed(
   return decOf(m, e10)
 }
 
-// Scratch for `renderF64` and `renderF32`: the longest layout, `-0.000001` and
-// seventeen digits, fits in thirty-two bytes.
+// Scratch for `renderF64`/`renderF32`; the longest text, `-0.0000012345678901234567`, is 25.
 const f64Buf = zeroBytes(32)
 
 // Writes the `w` low decimal digits of `v`, zero-padded, at `dst[p]`; answers
@@ -817,10 +815,7 @@ function putRun(b: i32, c: i32, dst: u8[], p: i32): i32 {
   return p + c
 }
 
-// The four-way layout of ECMA-262 `Number::toString` over `dd`, signed by
-// `neg`: the digits then trailing zeros, a radix point inside them, a leading
-// `"0."` run, or exponential form with an always-signed exponent, written at
-// `dst[at]`; answers the position after it. The specials belong to `f64Into`.
+// ECMA-262 `Number::toString`'s four-way layout of `dd`, signed by `neg`, at `dst[at]`.
 function layoutDec(dd: DecDigits, neg: boolean, dst: u8[], at: i32): i32 {
   const m = dd.m
   const k = dd.k
@@ -864,11 +859,10 @@ function layoutDec(dd: DecDigits, neg: boolean, dst: u8[], at: i32): i32 {
   return p
 }
 
-// `toString`'s f64 arm, written at `dst[p]`; answers the position after it. The
-// sign is read off the BIT PATTERN, because `-0.0 < 0.0` is false. NaN renders
-// `"NaN"`, the infinities `"Infinity"` and `"-Infinity"`, and both zeros `"0"` —
-// so `-0` is the one finite value that does not survive a round trip through text.
+// `toString`'s f64 arm, written at `dst[p]`; answers the end.
 function f64Into(x: f64, dst: u8[], p: i32): i32 {
+  // The sign is read off the bit pattern, because `-0.0 < 0.0` is false; both zeros
+  // render "0", so `-0` is the one finite value that does not round-trip through text.
   const bits = f64bits(x)
   const be = ((bits >>> 52) & 2047) as! i32
   const frac = bits & 4503599627370495
@@ -889,13 +883,14 @@ function f64Into(x: f64, dst: u8[], p: i32): i32 {
 }
 
 function renderF64(x: f64): string {
+  // A whole value decodes straight from `digitBuf`, skipping `f64Into`'s copy.
+  const ax = abs(x)
+  if ax < 9007199254740992.0 && floor(ax) == ax { return renderI64(x as! i64) }
   // ASCII digits, letters, `-`, `.` and `e` only.
   return decodeUtf8Unchecked(f64Buf, 0, f64Into(x, f64Buf, 0))
 }
 
-// `toString`'s f32 arm, written at `dst[p]`: `f64Into`'s rule at f32's own
-// precision, so `0.1 as f32` renders `"0.1"`, the shortest text that reads back as
-// the same f32.
+// `toString`'s f32 arm at `dst[p]`, shortest at f32's own precision (`0.1 as f32` is `"0.1"`).
 function f32Into(x: f32, dst: u8[], p: i32): i32 {
   const w: f64 = x
   if w != w { return asciiInto("NaN", dst, p) }
@@ -911,6 +906,7 @@ function f32Into(x: f32, dst: u8[], p: i32): i32 {
 }
 
 function renderF32(x: f32): string {
+  // ASCII digits, letters, `-`, `.` and `e` only.
   return decodeUtf8Unchecked(f64Buf, 0, f32Into(x, f64Buf, 0))
 }
 
