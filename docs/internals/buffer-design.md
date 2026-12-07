@@ -1974,7 +1974,7 @@ nearly free, and what actually costs is something else that §L4 guessed at and 
 ### M1. The population: four shapes, four spellings, three rungs
 
 `bench/buffer-view-bounds/` holds the kernels, `bench/buffer-view-bounds/run.sh` is the harness and
-`tests/vl_buffer_view_bounds_shape_test.ts` is the pin. Four SHAPES, chosen so the answer cannot be an
+`tests/vl-opt/view_bounds_shape.test.vl` is the pin. Four SHAPES, chosen so the answer cannot be an
 artifact of one loop:
 
 | shape | what it is | accesses / iteration |
@@ -2359,7 +2359,7 @@ anyway is that the advice they REPLACE was worse — M5's recipe sent an author 
 which have no check at all, in exactly the SoA code whose failure mode is a silent read of a
 neighbouring column. These are strictly safer than what this document used to recommend.
 
-Pinned by `soa-view` / `soa-at` / `axpy-at` in `tests/vl_buffer_view_bounds_shape_test.ts`,
+Pinned by `soa-view` / `soa-at` / `axpy-at` in `tests/vl-opt/view_bounds_shape.test.vl`,
 `tests/cases/std/buffer-hoisted-accessors.vl` (every read written both ways and compared), and two
 `@trap` files for the two halves of the fence.
 
@@ -2383,7 +2383,7 @@ Pinned by `soa-view` / `soa-at` / `axpy-at` in `tests/vl_buffer_view_bounds_shap
 
 ### M7. What is pinned
 
-- `tests/vl_buffer_view_bounds_shape_test.ts` — every kernel x every rung, the `unreachable` / `call` /
+- `tests/vl-opt/view_bounds_shape.test.vl` — every kernel x every rung, the `unreachable` / `call` /
   `struct.get` counts inside loops as exact goldens, plus three contract assertions that hold
   independently of the exact numbers: the fence survives `-O3`, the unfenced twin has no check (so
   the delta measures the fence and nothing else), and the fast pattern is bare. A moved cell is a
