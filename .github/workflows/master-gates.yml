@@ -322,6 +322,46 @@ jobs:
           { echo "## Registration census (exit $rc)"; echo; echo '```'; tail -c 200000 census.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
 
+  # A trend row, never a gate: one deterministic cache-aware reading of the compiler compiling
+  # `compiler/parser.vl` (scripts/perf/cache-reading.vl: Ir, D1 misses, LL misses and the `est`
+  # cycle guide under Cachegrind, docs/internals/perf-fuel-blind-2026-12.md §5), beside the
+  # fuel tripwire, which cannot see call frames or locality. About 70 s. A host or valgrind
+  # change moves every number, so read the series, not one row. The job never fails the run.
+  cache-trend:
+    needs: [plan, seed]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    steps:
+      - name: Seed cache location
+        run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha }}
+
+      - uses: actions/download-artifact@v5
+        with:
+          name: master-gates-side
+
+      - name: Install valgrind
+        run: sudo apt-get install -y --no-install-recommends valgrind
+
+      - name: Cachegrind reading of compiler/parser.vl
+        run: |
+          mkdir -p side scripts/vl-host/target/release build
+          tar -I zstd -xf side.tar.zst -C side --strip-components=1
+          cp side/vl scripts/vl-host/target/release/vl
+          cp side/vl-compiler.wasm build/
+          mkdir -p -m 700 "$VL_SEED_CACHE_DIR" && cp side/seed-*.cwasm "$VL_SEED_CACHE_DIR"/ 2>/dev/null || true
+          vl=scripts/vl-host/target/release/vl
+          set +e
+          VL_STD=$PWD/std $vl run scripts/perf/cache-reading.vl --compiler build/vl-compiler.wasm -- --compiler build/vl-compiler.wasm compiler/parser.vl > cache.txt 2>&1
+          rc=$?
+          set -e
+          cat cache.txt
+          { echo "## Cachegrind trend, compiler/parser.vl (${GITHUB_SHA:0:9}, exit $rc)"; echo; cat cache.txt; } >> "$GITHUB_STEP_SUMMARY"
+
   # The sweep's nightly grade (sweep.yml, `nightly` input) on master's head, dispatched by the first
   # scheduled run of each UTC day that finds none started since 00:00 UTC. GitHub created no
   # `schedule` run of sweep.yml at all, and fired ci.yml's and fuzz-nightly.yml's 9 to 20 hours
