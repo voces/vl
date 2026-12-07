@@ -34,7 +34,7 @@
 - **A host wart the module cannot see.** `vl run p.vl -v x` delivers ONE argument,
   because the host discards unknown dash-led tokens with no diagnostic, while
   `vl run p.vl -- -v x` delivers both. Nothing in std can tell a dropped argument from
-  an un-passed one. Pinned by `tests/vl_std_args_test.ts` (#1818).
+  an un-passed one. Pinned by `tests/vl/std_args.test.vl` (#1818).
 - **The error is written where it is returned.** A struct produced by a CALL and flowing
   into a union position does not lower at this head, so `programArgs` re-spells the
   `Utf8Error` as a literal rather than forwarding `s`. `std:fs` records the same

@@ -204,7 +204,7 @@ shapes: *path → i32/i64 status* (`__fs_stat__`, `__fs_size__`, `__fs_write__`)
 matters: an import that forgets to zero `errno` on success reports the *previous* call's
 failure, and `std:args` (`std/args.vl:29-34`) already relies on that zeroing for its
 `__trap__` to be unreachable. Size M, risk low, emitter-independent. Proof:
-`tests/vl_std_fs_*_test.ts`, `tests/vl_std_args_test.ts`, ci-native.
+`tests/vl_std_fs_*_test.ts`, `tests/vl/std_args.test.vl`, ci-native.
 
 The print family (`instantiate_program:3327-3381`) is seven blocks and is already as tight as
 a table would make it; it needs nothing.

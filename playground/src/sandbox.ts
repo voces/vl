@@ -20,7 +20,7 @@ export type RunReply =
   | { kind: "line"; line: string }
   | { kind: "truncated" }
   | { kind: "done" }
-  | { kind: "trap"; message: string; stack?: string };
+  | { kind: "trap"; message: string; stack?: string; codeOffsetDelta?: number };
 
 /**
  * How a Run ended. `logs` holds what it printed before it ended, however it ended; `trap` the
@@ -29,7 +29,7 @@ export type RunReply =
 export type RunOutcome = {
   logs: string[];
   truncated: boolean;
-  trap?: { message: string; stack?: string };
+  trap?: { message: string; stack?: string; codeOffsetDelta?: number };
   stoppedAfterMs?: number;
 };
 
@@ -71,6 +71,7 @@ export const serveRun = async (
       kind: "trap",
       message: err instanceof Error ? err.message : String(err),
       stack: err instanceof Error ? err.stack : undefined,
+      codeOffsetDelta: (err as { codeOffsetDelta?: number } | null)?.codeOffsetDelta ?? 0,
     });
   }
 };
@@ -123,7 +124,7 @@ export const workerExecutor = (
           resolve({
             logs,
             truncated,
-            trap: { message: reply.message, stack: reply.stack },
+            trap: { message: reply.message, stack: reply.stack, codeOffsetDelta: reply.codeOffsetDelta },
           })
         );
       }

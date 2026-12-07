@@ -19,16 +19,15 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { vlHostImports } from "../compiler/vlHostImports.ts";
+import { load } from "../js/loader/loader.js";
 
 const ARGV = process.argv.slice(2);
 
-/** Instantiate `wasm` over the shared JS imports: its printed lines, and its exports, which carry
+/** Load `wasm` with the JS loader: its printed lines, and its raw exports, which carry
  * the census's `__ac_*` counter globals. */
 const runWasm = async (wasm: Uint8Array) => {
   const logs: string[] = [];
-  const { extern, imports } = vlHostImports(logs);
-  const { instance } = await WebAssembly.instantiate(wasm as BufferSource, { extern, imports });
+  const { instance } = await load(wasm, { print: (l) => logs.push(l) });
   return { logs, exports: instance.exports };
 };
 

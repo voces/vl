@@ -45,7 +45,7 @@ Deno and Bun both provide, so there is no per-engine copy. The measurement:
 - Bun is JavaScriptCore, so WasmGC runs on all three engine families.
 
 The shim ships inside the `vl` binary, as the seed does, and is written to the cache directory once.
-`compiler/vlHostImports.ts`, which the playground and the tests already share, is its print half.
+`js/loader/loader.js`, which the playground and the tests already share, is its print half.
 
 ### What `vl run` provides today, and each engine's equivalent
 

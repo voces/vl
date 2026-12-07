@@ -1,0 +1,575 @@
+// The one JavaScript loader for a module `vl build` writes (docs/architecture/proposals/js-embed.md).
+// It reads the module's `vl-abi` section and owns the glue: print, externs, the crossing of each
+// export's values, the program body run after instantiation, and memory views that follow growth.
+// JavaScript because it instantiates wasm, which VL cannot; plain ESM with JSDoc so every engine
+// and the `vl` binary's node shim load it with no build step.
+
+/** The `vl-abi` generation this loader reads, and the highest crossing kind it knows. */
+export const ABI_GENERATION = 1;
+const KIND_MAX = 9;
+const KIND_NAMES = ["void", "i32", "i64", "f32", "f64", "boolean", "string", "u8[]", "reference", "opaque scalar"];
+const [VOID, I32, I64, F32, F64, BOOL, STR, U8S, REF, SCALAR] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+const enc = new TextEncoder();
+
+/** A load or a crossing this loader refuses; `message` names the import, export or parameter. */
+export class VlLoadError extends Error {
+  /** @param {string} message */
+  constructor(message) {
+    super(message);
+    this.name = "VlLoadError";
+  }
+}
+
+/**
+ * @typedef {{ name: string, params: number[], result: number, keys: number[] }} AbiRow
+ *   `keys[i]` is the domain key of kind-9 position `i` (the result last), else 0.
+ * @typedef {{ exports: AbiRow[], globals: AbiRow[], externs: AbiRow[], externGlobals: AbiRow[] }} Abi
+ * @typedef {{
+ *   print?: (line: string) => void,
+ *   externs?: Externs | ((vl: Handle) => Externs),
+ *   memory?: WebAssembly.Memory,
+ *   deferStart?: boolean,
+ * }} LoadOptions
+ * @typedef {Record<string, Function | WebAssembly.Global>} Externs
+ * @typedef {{ u8(): Uint8Array, readonly memory: WebAssembly.Memory }} MemoryView
+ * @typedef {{ readonly memory: MemoryView | null, readonly exports: Record<string, any> }} Handle
+ *   What an extern reaches the module through; it is live from instantiation, before the
+ *   program body runs.
+ * @typedef {{
+ *   exports: Record<string, any>,
+ *   instance: WebAssembly.Instance,
+ *   memory: MemoryView | null,
+ *   abi: Abi | null,
+ *   codeOffsetDelta: number,
+ * }} Loaded
+ */
+
+/** The externs `vl run` provides (`EXTERN_FNS` in the native host), which a module may import. */
+export const defaultExterns = {
+  nowMillis: () => BigInt(Date.now()),
+  monotonicNanos: () => BigInt(Math.round(performance.now() * 1e6)),
+  entropyU64: () => {
+    const b = new BigUint64Array(1);
+    crypto.getRandomValues(b);
+    return BigInt.asIntN(64, b[0]);
+  },
+};
+
+// ── wasm bytes: LEB128 and the top-level section walk ────────────────────────
+
+/** @param {Uint8Array} b @param {{ p: number }} at */
+function uleb(b, at) {
+  let v = 0, shift = 0, byte;
+  do {
+    if (at.p >= b.length) throw new VlLoadError("the module is truncated");
+    byte = b[at.p++];
+    v += (byte & 0x7f) * 2 ** shift;
+    shift += 7;
+  } while (byte & 0x80);
+  return v;
+}
+
+/** @param {number} v */
+function ulebBytes(v) {
+  const out = [];
+  do {
+    let byte = v % 128;
+    v = Math.floor(v / 128);
+    if (v > 0) byte |= 0x80;
+    out.push(byte);
+  } while (v > 0);
+  return out;
+}
+
+/** @param {Uint8Array} b @param {{ p: number }} at */
+function nameAt(b, at) {
+  const n = uleb(b, at);
+  const s = new TextDecoder().decode(b.subarray(at.p, at.p + n));
+  at.p += n;
+  return s;
+}
+
+/**
+ * The module's top-level sections, in order.
+ * @param {Uint8Array} b
+ * @returns {{ id: number, start: number, body: number, end: number }[]}
+ */
+function sections(b) {
+  if (b.length < 8 || b[0] !== 0 || b[1] !== 0x61 || b[2] !== 0x73 || b[3] !== 0x6d) {
+    throw new VlLoadError("not a wasm module");
+  }
+  const out = [];
+  const at = { p: 8 };
+  while (at.p < b.length) {
+    const start = at.p;
+    const id = b[at.p++];
+    const size = uleb(b, at);
+    out.push({ id, start, body: at.p, end: at.p + size });
+    at.p += size;
+  }
+  return out;
+}
+
+/**
+ * The module's `vl-abi` section, or null when it has none.
+ * @param {Uint8Array} b
+ * @returns {Abi | null}
+ */
+export function readAbi(b) {
+  for (const s of sections(b)) {
+    if (s.id !== 0) continue;
+    const at = { p: s.body };
+    if (nameAt(b, at) !== "vl-abi") continue;
+    const gen = b[at.p++];
+    if (gen !== ABI_GENERATION) {
+      throw new VlLoadError(
+        `built by a vl whose vl-abi generation is ${gen}; this loader reads generation ${ABI_GENERATION}`,
+      );
+    }
+    /** @returns {AbiRow[]} */
+    const vector = () => {
+      const rows = [];
+      for (let n = uleb(b, at); n > 0; n--) {
+        const name = nameAt(b, at);
+        /** @type {number[]} */
+        const keys = [];
+        const kind = () => {
+          const k = b[at.p++];
+          keys.push(k === SCALAR ? uleb(b, at) : 0);
+          return k;
+        };
+        const params = [];
+        for (let k = uleb(b, at); k > 0; k--) params.push(kind());
+        rows.push({ name, params, result: kind(), keys });
+      }
+      return rows;
+    };
+    const abi = { exports: vector(), globals: vector(), externs: vector(), externGlobals: vector() };
+    // Every kind is checked here, so no call runs before an unknown one is refused.
+    for (const rows of Object.values(abi)) {
+      for (const row of rows) {
+        for (const k of [...row.params, row.result]) {
+          if (k > KIND_MAX) {
+            throw new VlLoadError(
+              `\`${row.name}\` has crossing kind ${k}; this loader reads generation ${ABI_GENERATION}, kinds 0-${KIND_MAX}`,
+            );
+          }
+        }
+      }
+    }
+    return abi;
+  }
+  return null;
+}
+
+/**
+ * `b` with its start function moved to an export, so the program body runs once the instance
+ * exists: the start section is dropped and one export entry added. Every change precedes the
+ * code section, so every code offset moves by the same `delta`.
+ * @param {Uint8Array} b
+ * @returns {{ bytes: Uint8Array, startExport: string | null, delta: number }}
+ */
+export function deferStart(b) {
+  const secs = sections(b);
+  const st = secs.find((s) => s.id === 8);
+  if (!st) return { bytes: b, startExport: null, delta: 0 };
+  const fn = uleb(b, { p: st.body });
+  const ex = secs.find((s) => s.id === 7);
+  const names = new Set();
+  let count = 0;
+  /** @type {Uint8Array} */
+  let entries = new Uint8Array(0);
+  if (ex) {
+    const at = { p: ex.body };
+    count = uleb(b, at);
+    const from = at.p;
+    for (let k = 0; k < count; k++) {
+      names.add(nameAt(b, at));
+      at.p++;
+      uleb(b, at);
+    }
+    entries = b.subarray(from, ex.end);
+  }
+  let startExport = "__vl_start__";
+  while (names.has(startExport)) startExport += "_";
+  const nm = enc.encode(startExport);
+  const body = [...ulebBytes(count + 1), ...entries, ...ulebBytes(nm.length), ...nm, 0, ...ulebBytes(fn)];
+  const section = [7, ...ulebBytes(body.length), ...body];
+  /** @type {Uint8Array[]} */
+  const parts = [];
+  let at = 0;
+  for (const s of secs) {
+    if (s.id === 7) {
+      parts.push(b.subarray(at, s.start), Uint8Array.from(section));
+      at = s.end;
+    } else if (s.id === 8) {
+      parts.push(b.subarray(at, s.start));
+      if (!ex) parts.push(Uint8Array.from(section));
+      at = s.end;
+    }
+  }
+  parts.push(b.subarray(at));
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let o = 0;
+  for (const p of parts) {
+    out.set(p, o);
+    o += p.length;
+  }
+  return { bytes: out, startExport, delta: out.length - b.length };
+}
+
+// ── print ────────────────────────────────────────────────────────────────────
+
+const f32b = new Float32Array(1);
+const u32b = new Uint32Array(f32b.buffer);
+const f64b = new Float64Array(1);
+const u64b = new BigUint64Array(f64b.buffer);
+
+/** @param {number} x @returns {[bigint, bigint]} the exact value of a finite f64 */
+function ratOf(x) {
+  f64b[0] = x;
+  const bits = u64b[0];
+  const be = Number((bits >> 52n) & 2047n), frac = bits & ((1n << 52n) - 1n);
+  const m = be === 0 ? frac : frac | (1n << 52n), e = (be === 0 ? 1 : be) - 1075;
+  return e >= 0 ? [m << BigInt(e), 1n] : [m, 1n << BigInt(-e)];
+}
+
+/** @param {number} bits */
+function f32At(bits) {
+  u32b[0] = bits;
+  return f32b[0];
+}
+
+/**
+ * An f32 as `print` writes it: the shortest digits that read back as the same f32, the closest of
+ * them, then the even last digit, tested exactly against the f32's rounding interval.
+ * @param {number} v
+ */
+export function renderF32(v) {
+  if (!Number.isFinite(v) || v === 0) return v === 0 ? "0" : String(v);
+  const a = Math.abs(v);
+  f32b[0] = a;
+  const bits = u32b[0];
+  const lo = bits === 0 ? 0 : f32At(bits - 1);
+  const hi = bits === 0x7f7fffff ? a + (a - lo) : f32At(bits + 1);
+  const [ln, ld] = ratOf((lo + a) / 2), [hn, hd] = ratOf((a + hi) / 2);
+  const even = (bits & 1) === 0;
+  const [an, ad] = ratOf(a);
+  /** @param {bigint} c @param {number} e */
+  const reads = (c, e) => {
+    const [n, d] = e >= 0 ? [c * 10n ** BigInt(e), 1n] : [c, 10n ** BigInt(-e)];
+    const cl = n * ld - ln * d, ch = n * hd - hn * d;
+    return even ? cl >= 0n && ch <= 0n : cl > 0n && ch < 0n;
+  };
+  /** @param {bigint} c @param {number} e */
+  const dist = (c, e) => {
+    const x = e >= 0 ? c * 10n ** BigInt(e) * ad - an : c * ad - an * 10n ** BigInt(-e);
+    return x < 0n ? -x : x;
+  };
+  for (let p = 1; p <= 9; p++) {
+    const [mant, ex] = a.toExponential(p - 1).split("e");
+    const c = BigInt(mant.replace(".", "")), e = Number(ex) - (p - 1);
+    let best = 0n;
+    for (const t of [c - 1n, c, c + 1n]) {
+      if (t <= 0n || !reads(t, e)) continue;
+      const better = best === 0n || dist(t, e) < dist(best, e) || (dist(t, e) === dist(best, e) && t % 2n === 0n);
+      if (better) best = t;
+    }
+    if (best !== 0n) return (v < 0 ? "-" : "") + String(Number(`${best}e${e}`));
+  }
+  return String(v);
+}
+
+/**
+ * The `print` imports a module declares under `imports`, each line sent to `sink`. A string
+ * arrives as its UTF-8 bytes, one per `__print_char__`, and `__print_str_flush__` ends the line.
+ * @param {(line: string) => void} sink
+ * @returns {Record<string, Function>}
+ */
+export function printImports(sink) {
+  /** @type {number[]} */
+  const chars = [];
+  return {
+    __print_i32__: (/** @type {number} */ v) => sink(String(v)),
+    __print_i64__: (/** @type {bigint} */ v) => sink(v.toString()),
+    __print_f32__: (/** @type {number} */ v) => sink(renderF32(v)),
+    __print_f64__: (/** @type {number} */ v) => sink(String(v)),
+    __print_bool__: (/** @type {number} */ v) => sink(v ? "true" : "false"),
+    __print_char__: (/** @type {number} */ c) => {
+      chars.push(c);
+    },
+    __print_str_flush__: () => {
+      sink(new TextDecoder().decode(new Uint8Array(chars)));
+      chars.length = 0;
+    },
+  };
+}
+
+// ── crossing ─────────────────────────────────────────────────────────────────
+
+/**
+ * A JS value crossing into the module at kind `k`, checked against the kind's domain.
+ * @param {number} k @param {unknown} v @param {string} where
+ * @param {{ toStr(s: string): unknown, toU8(b: Uint8Array): unknown, brand: WeakSet<object>, scalars: WeakMap<object, { key: number, v: unknown }> }} cx
+ * @param {number} [key] a kind-9 position's domain key (0: none)
+ */
+function inbound(k, v, where, cx, key = 0) {
+  const bad = () => new VlLoadError(`${where}: ${String(v)} is not a ${KIND_NAMES[k]}`);
+  switch (k) {
+    case I32:
+      if (!Number.isInteger(v) || /** @type {number} */ (v) < -(2 ** 31) || /** @type {number} */ (v) >= 2 ** 31) throw bad();
+      return v;
+    case I64:
+      if (typeof v !== "bigint" || v < -(2n ** 63n) || v >= 2n ** 63n) throw bad();
+      return v;
+    case F32:
+    case F64:
+      if (typeof v !== "number") throw bad();
+      return v;
+    case BOOL:
+      if (typeof v !== "boolean") throw bad();
+      return v ? 1 : 0;
+    case STR:
+      if (typeof v !== "string") throw bad();
+      // `isWellFormed` is ES2024; an engine without it hands a lone surrogate to `TextEncoder`.
+      if (!(/** @type {{ isWellFormed?: () => boolean }} */ (/** @type {unknown} */ (v)).isWellFormed?.call(v) ?? true)) {
+        throw new VlLoadError(`${where}: the string has a lone surrogate, which UTF-8 cannot hold`);
+      }
+      return cx.toStr(v);
+    case U8S:
+      if (!(v instanceof Uint8Array)) throw bad();
+      return cx.toU8(v);
+    case REF:
+      if (v !== null && !(typeof v === "object" && cx.brand.has(v))) {
+        throw new VlLoadError(`${where}: the value is not one this instance handed out`);
+      }
+      return v;
+    case SCALAR: {
+      // A token crosses back only into a position of its own domain; key 0 (a function value,
+      // whose numbering is per tag family) crosses back nowhere.
+      const t = v !== null && typeof v === "object" ? cx.scalars.get(v) : undefined;
+      if (!t) throw new VlLoadError(`${where}: the value is not one this instance handed out`);
+      if (key === 0 || t.key !== key) {
+        throw new VlLoadError(`${where}: the token was handed out at a position of another type`);
+      }
+      return t.v;
+    }
+    default:
+      throw new VlLoadError(`${where}: crossing kind ${k} is unknown to this loader (kinds 0-${KIND_MAX})`);
+  }
+}
+
+/**
+ * A module value crossing out at kind `k`.
+ * @param {number} k @param {any} v @param {string} where
+ * @param {{ fromStr(s: unknown): string, fromU8(l: unknown): Uint8Array, brand: WeakSet<object>, scalars: WeakMap<object, { key: number, v: unknown }> }} cx
+ * @param {number} [key] a kind-9 position's domain key (0: none)
+ */
+function outbound(k, v, where, cx, key = 0) {
+  switch (k) {
+    case VOID:
+      return undefined;
+    case BOOL:
+      if (v !== 0 && v !== 1) throw new VlLoadError(`${where}: the module returned ${v} for a boolean`);
+      return v === 1;
+    case STR:
+      return cx.fromStr(v);
+    case U8S:
+      return cx.fromU8(v);
+    case REF:
+      if (v !== null && typeof v === "object") cx.brand.add(v);
+      return v;
+    case SCALAR: {
+      // A type the module represents as a wasm scalar but that is not that scalar (`boolean |
+      // null`, a literal union, a function value): a token only this instance takes back.
+      const token = Object.freeze({});
+      cx.scalars.set(token, { key, v });
+      return token;
+    }
+    default:
+      if (k > KIND_MAX) {
+        throw new VlLoadError(`${where}: crossing kind ${k} is unknown to this loader (kinds 0-${KIND_MAX})`);
+      }
+      return v;
+  }
+}
+
+// ── load ─────────────────────────────────────────────────────────────────────
+
+const FLOOR = /^__(fs|args|env|proc)_/;
+
+/**
+ * Loads a module `vl build` wrote and runs its program body.
+ * @param {ArrayBuffer | ArrayBufferView} source the module's bytes
+ * @param {LoadOptions} [options]
+ * @returns {Promise<Loaded>}
+ */
+export async function load(source, options = {}) {
+  const original = source instanceof Uint8Array
+    ? source
+    : ArrayBuffer.isView(source)
+    ? new Uint8Array(source.buffer, source.byteOffset, source.byteLength)
+    : new Uint8Array(source);
+  const abi = readAbi(original);
+  const { bytes, startExport, delta } = options.deferStart === false
+    ? { bytes: original, startExport: null, delta: 0 }
+    : deferStart(original);
+  const module = await WebAssembly.compile(/** @type {BufferSource} */ (bytes));
+  const sink = options.print ?? ((/** @type {string} */ line) => console.log(line));
+  const prints = printImports(sink);
+  /** @type {MemoryView | null} */
+  let memory = null;
+  /** @type {Record<string, any>} */
+  const exports = {};
+  /** @type {Handle} */
+  const handle = {
+    get memory() {
+      return memory;
+    },
+    get exports() {
+      return exports;
+    },
+  };
+  const supplied = typeof options.externs === "function" ? options.externs(handle) : options.externs;
+  const given = { ...defaultExterns, ...supplied };
+  const externRows = new Map((abi?.externs ?? []).map((r) => [r.name, r]));
+  const externGlobalRows = new Map((abi?.externGlobals ?? []).map((r) => [r.name, r]));
+  /** @type {Record<string, Record<string, any>>} */
+  const imports = { imports: {}, extern: {}, env: {} };
+  for (const imp of WebAssembly.Module.imports(module)) {
+    if (imp.module === "imports") {
+      if (imp.name in prints) imports.imports[imp.name] = prints[/** @type {keyof typeof prints} */ (imp.name)];
+      else if (FLOOR.test(imp.name)) {
+        throw new VlLoadError(
+          `the module imports \`${imp.name}\` (the std host floor), which this loader does not provide; run it with \`vl run\``,
+        );
+      } else throw new VlLoadError(`the module imports \`${imp.name}\`, which this loader does not know`);
+    } else if (imp.module === "extern") {
+      const v = /** @type {Record<string, any>} */ (given)[imp.name];
+      if (v === undefined) {
+        throw new VlLoadError(`the module needs extern \`${imp.name}\`; pass it in \`externs\``);
+      }
+      if (imp.kind === "global") {
+        if (!(v instanceof WebAssembly.Global)) {
+          throw new VlLoadError(`extern global \`${imp.name}\` must be a WebAssembly.Global`);
+        }
+        const row = externGlobalRows.get(imp.name);
+        if (row?.result === BOOL && v.value !== 0 && v.value !== 1) {
+          throw new VlLoadError(`extern global \`${imp.name}\`: ${v.value} is not a boolean (0 or 1)`);
+        }
+        imports.extern[imp.name] = v;
+      } else {
+        const row = externRows.get(imp.name);
+        imports.extern[imp.name] = row ? wrapExtern(imp.name, row, v) : v;
+      }
+    } else if (imp.module === "env" && imp.name === "memory") {
+      if (!options.memory) throw new VlLoadError("the module imports its memory; pass it as `memory`");
+      imports.env.memory = options.memory;
+    } else {
+      throw new VlLoadError(`the module imports \`${imp.module}.${imp.name}\`, which this loader does not know`);
+    }
+  }
+  const instance = await WebAssembly.instantiate(module, imports);
+  const raw = /** @type {Record<string, any>} */ (instance.exports);
+  const brand = new WeakSet();
+  const cx = {
+    brand,
+    scalars: new WeakMap(),
+    /** @param {Uint8Array} b */
+    toU8(b) {
+      const l = raw.__vl_u8_new__(b.length);
+      for (let i = 0; i < b.length; i++) raw.__vl_u8_set__(l, i, b[i]);
+      return l;
+    },
+    /** @param {string} s */
+    toStr(s) {
+      return raw.__vl_str_of_u8__(cx.toU8(enc.encode(s)));
+    },
+    /** @param {unknown} l */
+    fromU8(l) {
+      const n = raw.__vl_u8_len__(l);
+      const out = new Uint8Array(n);
+      for (let i = 0; i < n; i++) out[i] = raw.__vl_u8_get__(l, i);
+      return out;
+    },
+    /** @param {unknown} s */
+    fromStr(s) {
+      try {
+        return new TextDecoder("utf-8", { fatal: true }).decode(cx.fromU8(raw.__vl_u8_of_str__(s)));
+      } catch {
+        throw new VlLoadError("the module returned a string that is not UTF-8");
+      }
+    },
+  };
+  memory = raw.memory instanceof WebAssembly.Memory
+    ? memoryView(raw.memory)
+    : options.memory ? memoryView(options.memory) : null;
+  if (abi) {
+    for (const row of abi.exports) {
+      const f = raw[row.name];
+      exports[row.name] = (/** @type {unknown[]} */ ...args) => {
+        if (args.length !== row.params.length) {
+          throw new VlLoadError(`export \`${row.name}\` takes ${row.params.length} arguments, not ${args.length}`);
+        }
+        const ins = args.map((a, i) => inbound(row.params[i], a, `export \`${row.name}\` argument ${i}`, cx, row.keys[i]));
+        return outbound(row.result, f(...ins), `export \`${row.name}\``, cx, row.keys[row.params.length]);
+      };
+    }
+    for (const row of abi.globals) {
+      const g = raw[row.name];
+      Object.defineProperty(exports, row.name, {
+        enumerable: true,
+        get: () => outbound(row.result, g.value, `global \`${row.name}\``, cx),
+      });
+    }
+  } else {
+    for (const [name, v] of Object.entries(raw)) {
+      if (name !== startExport && !/^__vl_\w+__$/.test(name) && name !== "memory") exports[name] = v;
+    }
+  }
+  if (startExport) {
+    try {
+      raw[startExport]();
+    } catch (e) {
+      // A trap's stack offsets are into the rewritten bytes; `codeOffsetDelta` maps them back.
+      if (e && typeof e === "object") Object.assign(e, { codeOffsetDelta: delta });
+      throw e;
+    }
+  }
+  return { exports, instance, memory, abi, codeOffsetDelta: delta };
+}
+
+/**
+ * An extern function the host supplied, wrapped so its arguments arrive as their kinds and its
+ * result is checked against its kind's domain.
+ * @param {string} name @param {AbiRow} row @param {any} f
+ */
+function wrapExtern(name, row, f) {
+  if (typeof f !== "function") throw new VlLoadError(`extern \`${name}\` must be a function`);
+  const noRefs = { brand: new WeakSet(), scalars: new WeakMap(), toStr: () => null, toU8: () => null };
+  return (/** @type {unknown[]} */ ...args) => {
+    const ins = args.map((a, i) => (row.params[i] === BOOL ? a === 1 : a));
+    let r = f(...ins);
+    if (row.result === BOOL && (r === 0 || r === 1)) r = r === 1;
+    if (row.result === VOID) return undefined;
+    return inbound(row.result, r, `extern \`${name}\` result`, noRefs);
+  };
+}
+
+/**
+ * A view of `memory` that is re-made when the memory grows.
+ * @param {WebAssembly.Memory} memory
+ * @returns {MemoryView}
+ */
+function memoryView(memory) {
+  let view = new Uint8Array(memory.buffer);
+  return {
+    memory,
+    u8() {
+      if (view.buffer !== memory.buffer || view.byteLength !== memory.buffer.byteLength) {
+        view = new Uint8Array(memory.buffer);
+      }
+      return view;
+    },
+  };
+}

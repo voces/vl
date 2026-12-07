@@ -195,6 +195,13 @@ const finishRun = async (
   // The report `vl run` prints, rendered by the seed: the stack is the worker's engine's (the
   // browser's, or Node's in tests).
   const seed = await opts.seed?.();
-  const report = seed && trapReport(seed, wasm, "browser", outcome.trap.message, outcome.trap.stack);
+  const report = seed && trapReport(
+    seed,
+    wasm,
+    "browser",
+    outcome.trap.message,
+    outcome.trap.stack,
+    outcome.trap.codeOffsetDelta,
+  );
   return { ...ran, trapReport: report || undefined };
 };

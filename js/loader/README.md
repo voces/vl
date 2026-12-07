@@ -1,0 +1,76 @@
+# VL loader
+
+Loads a WebAssembly module that `vl build` wrote, and runs it from JavaScript (browsers, Node 22+,
+Deno, Bun). The module's `vl-abi` section tells the loader how each export's values cross, so a
+`string` or `u8[]` parameter takes a JS string or a `Uint8Array`, and a `boolean` result is
+`true` or `false`.
+
+```js
+import { load } from "@voces/vl";
+
+const bytes = await (await fetch("app.wasm")).arrayBuffer();
+const vl = await load(bytes, {
+  print: (line) => console.log(line), // the default
+  externs: { drawRect: (x, y, w, h) => ctx.fillRect(x, y, w, h) },
+});
+vl.exports.shout("hi"); // "hi!" for `export function shout(s: string): string`
+vl.memory?.u8(); // the current byte view of the module's memory, re-made after it grows
+```
+
+- `print` receives each printed line, including the reason a failed runtime check traps with.
+- `externs` supplies the module's `extern function`s and, as `WebAssembly.Global`s, its
+  `extern let`/`extern const` globals. `nowMillis`, `monotonicNanos` and `entropyU64` have
+  defaults. A missing extern is refused by name before the module loads. Pass a function
+  `(vl) => ({ ... })` to reach `vl.memory` and `vl.exports` from an extern. A `boolean` global's
+  value is checked when the module loads; a later write to a mutable one is not checked.
+- A value outside its kind is refused by name (`VlLoadError`): an `i32` argument of `1.5`, a
+  `boolean` argument of `1`, a string with a lone surrogate.
+- A record, list or other reference crosses as an opaque value. It can be passed back only to
+  the instance that returned it. So does a value the module holds as a number but whose type is
+  not one (`boolean | null`, a literal union, a function value): JS gets a token object.
+- The program's top level runs after the instance exists, so an extern it calls can read
+  `memory`. `codeOffsetDelta` is how far that moved every code offset in a trap's stack.
+- The std host floor (`std:fs`, `std:process`, `std:env`, `std:args`) is not provided: a module
+  that imports it is refused by name. Run such a program with `vl run`.
+
+A module with no `vl-abi` section (built before it existed, or stripped) still loads. Its
+exports are then the raw wasm exports, as `vl build --dts` declares them in `VlExports`.
+
+`vl build --dts app.d.ts` writes `VlApi`, the type of `vl.exports`:
+`load(bytes) as Promise<Loaded & { exports: VlApi }>`.
+
+## Versions
+
+The module's `vl-abi` section carries a generation (`ABI_GENERATION`). A loader refuses a module
+whose generation it does not read, and a crossing kind it does not know, naming both. A minor
+release reads new kinds; a major release drops a generation.
+
+## Publishing
+
+Releases are published by `.github/workflows/publish-loader.yml` when a `loader-v<version>` tag
+is pushed. The workflow uses npm trusted publishing: GitHub's OIDC token stands in for an npm
+token, and npm attaches the provenance attestation itself. The tag must match the `version` in
+`package.json`. `prepack` writes `loader.d.ts` from the JSDoc in `loader.js` with the repo's
+`tsc`, so run `npm ci` at the repo root first.
+
+npm sets up a trusted publisher only for a package that already exists, so the owner does these
+steps once:
+
+1. Publish `0.1.0` by hand, with the account's 2FA:
+   `npm ci` at the repo root, then `cd js/loader && npm publish --access public`.
+2. On npmjs.com, open `@voces/vl`, then Settings, then Trusted publishing. Choose GitHub
+   Actions and fill in:
+   - organization `voces`;
+   - repository `vl`;
+   - workflow filename `publish-loader.yml`.
+
+   Under allowed actions, tick `npm publish`, so a tag publishes directly. A configuration
+   created now allows only `npm stage publish` by default.
+
+   The configuration expires unless a publish through it succeeds within 2 days, so push the
+   next `loader-v*` tag soon after.
+3. Optionally, under Publishing access, choose "Require two-factor authentication and disallow
+   tokens". Trusted publishing keeps working under that setting.
+
+Trusted publishing needs npm 11.5.1 or later, Node 22.14 or later, a GitHub-hosted runner, the
+`id-token: write` permission, and `repository.url` in `package.json` matching the repo.
