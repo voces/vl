@@ -1,0 +1,162 @@
+// The sentence a module global read or written before its initializer ran prints before it
+// aborts (D2652, D2654), and the one a closure-shared local with no initializer prints when a
+// closure reads it before its first write (D2340, D16023). The corpus `@trap` directive sees only
+// the abort, so this pins WHAT each one says: the global, where it is declared, and the function
+// that read it. The witnesses are the corpus files themselves, run rather than retyped; each
+// file's whole stdout is compared, since the guard fires before the first `print` completes.
+
+import { fail, it } from "std:test"
+import { IoError } from "std:fs"
+import { ProcessOutput, runProgramWith } from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env } from "./support/harness"
+
+type Case = { name: string, want: string }
+
+function cases(): Case[] {
+  return [
+    {
+      name: "closures/shared-let-read-early-traps-record.vl",
+      want: "`p` read before it is assigned\n",
+    },
+    {
+      name: "closures/shared-let-read-early-traps-function.vl",
+      want: "`f` read before it is assigned\n",
+    },
+    {
+      name: "closures/shared-let-read-early-traps-union.vl",
+      want: "`u` read before it is assigned\n",
+    },
+    {
+      name: "closures/shared-let-read-early-traps-value-union.vl",
+      want: "`u` read before it is assigned\n",
+    },
+    {
+      name: "closures/shared-let-read-early-traps-list.vl",
+      want: "`u` read before it is assigned\n",
+    },
+    {
+      name: "closures/shared-let-read-early-traps-map.vl",
+      want: "`u` read before it is assigned\n",
+    },
+    {
+      name: "closures/shared-let-read-early-traps-nullable.vl",
+      want: "`u` read before it is assigned\n",
+    },
+    {
+      name: "closures/shared-let-read-early-traps-i32.vl",
+      want: "`u` read before it is assigned\n",
+    },
+    {
+      name: "closures/shared-let-read-early-traps-string.vl",
+      want: "`u` read before it is assigned\n",
+    },
+    {
+      name: "globals/read-before-init-scalar-traps.vl",
+      want: "`n` read before its initializer ran (line 7), via rn\n",
+    },
+    {
+      name: "globals/read-before-init-string-traps.vl",
+      want: "`ls` read before its initializer ran (line 7), via rs\n",
+    },
+    {
+      name: "globals/read-before-init-nullable-traps.vl",
+      want: "`g` read before its initializer ran (line 7), via r\n",
+    },
+    {
+      name: "globals/read-before-init-via-closure-traps.vl",
+      want: "`g` read before its initializer ran (line 7), via a closure\n",
+    },
+    {
+      name: "globals/read-before-init-in-loop-traps.vl",
+      want: "`g` read before its initializer ran (line 8), via r1\n",
+    },
+    {
+      name: "globals/read-before-init-from-initializer-traps.vl",
+      want: "`g` read before its initializer ran (line 7), via r\n",
+    },
+    {
+      name: "globals/write-before-init-traps.vl",
+      want: "`n` written before its initializer ran (line 7), via setN\n",
+    },
+    {
+      name: "globals/write-before-init-via-closure-traps.vl",
+      want: "`s` written before its initializer ran (line 8), via a closure\n",
+    },
+    {
+      name: "globals/write-before-folded-let-traps.vl",
+      want: "`g` written before its initializer ran (line 7), via setG\n",
+    },
+    {
+      name: "globals/mutate-folded-let-record-field-traps.vl",
+      want: "`g` read before its initializer ran (line 11), via w\n",
+    },
+    {
+      name: "globals/read-before-assign-scalar-traps.vl",
+      want: "`i` read before its initializer ran (line 6), via readI\n",
+    },
+    {
+      name: "globals/read-before-assign-string-traps.vl",
+      want: "`s` read before its initializer ran (line 6), via readS\n",
+    },
+    {
+      name: "globals/read-before-assign-from-initializer-traps.vl",
+      want: "`n` read before its initializer ran (line 5), via rd\n",
+    },
+    {
+      name: "globals/read-before-assign-past-guarded-global-traps.vl",
+      want: "`n` read before its initializer ran (line 10), via rd\n",
+    },
+    {
+      name: "globals/read-unassigned-at-top-level-traps.vl",
+      want: "`n` read before its initializer ran (line 5), via rd\n",
+    },
+    {
+      name: "maps/inferred-map-return-recursion-write-before-init.vl",
+      want: "`gc` written before its initializer ran (line 15), via fc\n",
+    },
+  ]
+}
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+for c in cases() {
+  it("a global read before its initializer names itself: " + c.name, () => {
+    const r = runProgramWith(
+      env("VL_BIN"),
+      [
+        "run",
+        root() + "/tests/cases/" + c.name,
+        "--compiler",
+        env("VL_COMPILER_WASM"),
+      ],
+      {
+        cwd: root(),
+        stdin: null,
+        env: [
+          { name: "RUST_BACKTRACE", value: "0" },
+          { name: "NO_COLOR", value: "1" },
+        ],
+      },
+    )
+    if r is IoError { fail("could not start vl: " + r.msg) }
+    const out = decodeUtf8Lossy(r.stdout)
+    if r.code == 0 {
+      fail(
+        c.name + " exited 0 — the early read was not refused.\n  stdout: " + out,
+      )
+    }
+    if out != c.want {
+      fail(
+        c.name
+          + " trapped without its exact message.\n  want stdout: "
+          + c.want
+          + "\n  got:         "
+          + out,
+      )
+    }
+  })
+}

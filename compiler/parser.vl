@@ -28,10 +28,22 @@ import {
   nodeAt,
 } from "./ast"
 import {
+  SHAPE_FIELD,
+  SHAPE_FINISH,
+  SHAPE_INFER,
+  SHAPE_MATCH,
+  SHAPE_REC,
+  SHAPE_REFUSE,
+  SHAPE_TEST,
+  SHAPE_WALK,
   exportDeclAdd,
   getDeclAdd,
   getDeclName,
   setCallTyArgs,
+  shapeRowAdd,
+  shapeRowKind,
+  shapeRowNode,
+  shapeRowTy,
   valueIfAdd,
   valueIfDrop,
 } from "./ast"
@@ -69,6 +81,7 @@ import {
   TS_ERR,
   TS_FIELD,
   TS_FUNC,
+  TS_INFER,
   TS_ISECT,
   TS_LITNUM,
   TS_LITSTR,
@@ -140,6 +153,7 @@ import {
   mkProgram,
   mkRecDupField,
   mkReturn,
+  mkShapeForm,
   mkSpread,
   mkStr,
   mkTplConcat,
@@ -1281,21 +1295,21 @@ function parseBraceTypeAtom(tm: i32): string {
     // as the synthetic name `"{[K]:V}"` — the emitter discriminates a map
     // annotation by that brace/bracket shape, mirroring how `i32[]` carries its
     // `[]` suffix, so no separate annotation node is needed.
-    advance() // "["
+    advance()                       // "["
     let keyName = ""
-    if peekKind() == "IDENT" {
-      keyName = advance().text
-    } else {
-      expect("IDENT")
-    }
+    const inferKey = atInfer()
+    if inferKey { keyName = parseInferAtom(tsMark()) }
+    else if peekKind() == "IDENT" { keyName = advance().text }
+    else { expect("IDENT") }
     expectClose("RBRACK")           // "]"
     expect("COLON")                 // ":"
     const valName = parseTypeName() // the value type's name (recurses for nesting)
     expectClose("RBRACE")           // "}"
     name = "{[" + keyName + "]:" + valName + "}"
     // The key is a bare identifier token, not a parsed type, so it stays text
-    // on the node; the one kid is the value spelling.
-    tsMk(TS_MAP, keyName, tm)
+    // on the node; the one kid is the value spelling. An `infer` key spells
+    // `Map<infer K, V>`, whose kids are the key's `TS_INFER` and the value.
+    if inferKey { tsMk(TS_APP, "Map", tm) } else { tsMk(TS_MAP, keyName, tm) }
   } else {
     // An inline object type `{ x: i32, y: string }`, encoded as the synthetic name
     // `"{x:i32,y:string}"` which the checker splits back into a `TyObj`. A member may also
@@ -1467,6 +1481,8 @@ function parseTypeAtom() {
     tsMk(TS_NULL, "null", tm)
   } else if peekKind() == "IDENT" && atTypeofAtom() {
     name = parseTypeofAtom(inAs, tm)
+  } else if atInfer() {
+    name = parseInferAtom(tm)
   } else if peekKind() == "IDENT" {
     name = parseNamedTypeAtom(inAs, tm)
   } else {
@@ -1502,6 +1518,40 @@ function parseTypeAtom() {
     }
   }
   return name
+}
+
+// The refusal of `infer` written outside the pattern of a type match or test (functions.md T9.11).
+const INFER_OUTSIDE_MSG = "`infer` binds only in the pattern of a type match or a type test"
+
+// The names `infer` bound since the innermost pattern began, and whether one is open.
+let inferNames: string[] = []
+let inferPatDepth = 0
+
+// `infer E`, the cursor on `infer`: records `E` for the `IsExpr` the open pattern ends in, or
+// refuses it outside every pattern. Returns `E`.
+function parseInferName(): string {
+  const at = P.pos
+  advance() // "infer"
+  const nm = advance().text
+  if inferPatDepth == 0 {
+    P.diags.push({ msg: INFER_OUTSIDE_MSG, at: at })
+  } else {
+    inferNames.push(nm)
+  }
+  return nm
+}
+
+function parseInferAtom(tm: i32): string {
+  const nm = parseInferName()
+  tsMk(TS_INFER, nm, tm)
+  return "infer " + nm
+}
+
+// Whether the cursor opens `infer NAME`.
+function atInfer(): boolean {
+  return peekKind() == "IDENT"
+    && peekTok().text == "infer"
+    && peek2Kind() == "IDENT"
 }
 
 // The refusal of a `typeof` operand that is no name path (spec T11.1).
@@ -1639,6 +1689,8 @@ function parsePrimary() {
       const old = oldLabelAt(P.pos)
       if old >= 0 { return old }
     }
+    if atRefuse() { return parseRefuse(p0) }
+    if atFinish() { return parseFinish(p0) }
     return mkIdent(btValueName(advance().text), p0)
   }
   if k == "LPAREN" {
@@ -1888,6 +1940,11 @@ function parseObjLit() {
   // each field, after each field (before the `,` or `}`), after the `,`, and before the
   // closing `}`, so a field, a comma or the closer may sit on any line.
   skipNewlines()
+  if atFieldWalk(P.pos) {
+    const wr = parseWalkRecord(p0)
+    brDepth = brSavedO
+    return wr
+  }
   const fields: i32[] = []
   const d0 = P.diags.length
   let oldLblTok = -1 // the first field whose value opens as a label's target did
@@ -2137,6 +2194,8 @@ function parsePostfix() {
         node = mkCallN(node, targs, gCallArgNames, p0)
         setCallTyArgs(node, tas, tends)
       }
+    } else if k == "DOT" && peek2Kind() == "LBRACK" {
+      node = parseWalkFieldAccess(node, p0)
     } else if k == "DOT" {
       advance()
       let prop = ""
@@ -2234,6 +2293,61 @@ function parsePostfix() {
     }
   }
   return node
+}
+
+// Whether the cursor opens `refuse "message"` (functions.md T9.11): `refuse(` stays a call.
+function atRefuse(): boolean {
+  return peekTok().text == "refuse" && peek2Kind() == "STRING"
+}
+
+// `refuse "message"`: a `SHAPE_REFUSE` form holding the message's lexeme.
+function parseRefuse(p0: i32): i32 {
+  advance() // "refuse"
+  const s = mkShapeForm(SHAPE_REFUSE, -1, -1, advance().text, "", p0)
+  return shapeRowAdd(s, SHAPE_REFUSE, "", "")
+}
+
+// Whether the cursor opens `finish r` (statements.md S2.3): a name follows on the same line and
+// is no word that continues an expression, so `finish(` and `finish as i32` keep their meaning.
+function atFinish(): boolean {
+  const named = peekTok().text == "finish" && peek2Kind() == "IDENT"
+  if !named { return false }
+  const w = textAt(P.pos + 1)
+  return w != "as"
+    && w != "in"
+    && w != "to"
+    && w != "until"
+    && w != "step"
+    && w != "then"
+    && !forDownWord(w)
+}
+
+// `finish r`: a `SHAPE_FINISH` form naming `r`.
+function parseFinish(p0: i32): i32 {
+  advance() // "finish"
+  const f = mkShapeForm(SHAPE_FINISH, -1, -1, advance().text, "", p0)
+  return shapeRowAdd(f, SHAPE_FINISH, "", "")
+}
+
+// The refusal of `x.[e]` whose `e` is no field walk's variable (types.md T9.12).
+const WALK_FIELD_MSG = "`x.[e]` reads a field only through a field walk's variable"
+
+// `obj.[f]`, the cursor on the `.`: a `SHAPE_FIELD` form, which the check refuses unless `f`
+// is a walk's field variable. Any `e` but a name is refused here.
+function parseWalkFieldAccess(obj: i32, p0: i32): i32 {
+  advance() // "."
+  const at = P.pos
+  advance() // "["
+  let prop = ""
+  if peekKind() == "IDENT" && peek2Kind() == "RBRACK" {
+    prop = advance().text
+  } else {
+    P.diags.push({ msg: WALK_FIELD_MSG, at: at })
+    parseExpr()
+  }
+  expectClose("RBRACK")
+  const m = mkShapeForm(SHAPE_FIELD, obj, -1, prop, "", p0)
+  return shapeRowAdd(m, SHAPE_FIELD, "", "")
 }
 
 // Whether the `!` at token `i` is written against the token before it and apart from an `is`
@@ -2354,6 +2468,7 @@ function parseGuardSuffix(node: i32, p0: i32): i32 {
   // `x is T` / `x !is T` — the right side is a type, not an expression, so `x is {x: i32}`,
   // `x is A | B` and `x is null` all parse. `!is` inverts the boolean by desugaring to
   // `!(x is T)`, which the checker's narrowing already understands.
+  const inferMark = inferNames.length
   match pk {
     "IS" => {
       advance() // "is"
@@ -2364,7 +2479,7 @@ function parseGuardSuffix(node: i32, p0: i32): i32 {
       const isRoot = lastTyTsRoot
       const isIx = mkIsExpr(node, isNm, p0)
       setAnnTs(isIx, isRoot)
-      return isIx
+      return isShapeRows(isIx, node, inferMark)
     }
     "BANG" => {
       if kindAt(P.pos + 1) == "IS" {
@@ -2374,6 +2489,7 @@ function parseGuardSuffix(node: i32, p0: i32): i32 {
         const ngRoot = lastTyTsRoot
         const ngIx = mkIsExprNeg(node, ngNm, p0)
         setAnnTs(ngIx, ngRoot)
+        isShapeRows(ngIx, node, inferMark)
         return mkUnary("!", ngIx, p0)
       }
     }
@@ -2381,6 +2497,59 @@ function parseGuardSuffix(node: i32, p0: i32): i32 {
     "" | "IDENT" | "LABEL" | "NUMBER" | "STRING" | "CHAR" | "TEMPLATE" | "TEMPLATE_HEAD" | "TEMPLATE_MID" | "TEMPLATE_TAIL" | "NEWLINE" | "EOF" | "ERROR" | "IF" | "IMPORT" | "FUNCTION" | "FOR" | "FALSE" | "CONST" | "CONTINUE" | "ELSE" | "EXPORT" | "EXTERN" | "TYPE" | "TRUE" | "RETURN" | "LET" | "WHILE" | "AWAIT" | "BREAK" | "MATCH" | "NULL" | "LPAREN" | "RPAREN" | "LBRACE" | "RBRACE" | "LBRACK" | "RBRACK" | "COMMA" | "SEMI" | "DOT" | "COLON" | "QUESTION" | "TILDE" | "PLUS" | "MINUS" | "STAR" | "SLASH" | "PERCENT" | "CARET" | "EQUAL" | "GT" | "LT" | "PIPE" | "AMPERSAND" | "PLUSPLUS" | "MINUSMINUS" | "PLUSEQ" | "MINUSEQ" | "STAREQ" | "SLASHEQ" | "PERCENTEQ" | "AMPEQ" | "PIPEEQ" | "CARETEQ" | "SHLEQ" | "SHREQ" | "USHREQ" | "SHL" | "AND" | "OR" | "QUESTION_DOT" | "QUESTION_QUESTION" | "EQ" | "NE" | "GE" | "LE" | "SHR" | "USHR" | "ELLIPSIS" => {}
   }
   return node
+}
+
+// The shape rows of `obj is …` at `isIx`: `SHAPE_TEST` when `obj` names a shape type
+// (`shapeTyName`), and the pattern's `infer` names (`shapeInferRows`). Returns `isIx`.
+function isShapeRows(isIx: i32, obj: i32, mark: i32): i32 {
+  const nm = shapeTyName(obj)
+  if nm != "" { shapeRowAdd(isIx, SHAPE_TEST, "", nm) }
+  return shapeInferRows(isIx, mark)
+}
+
+// One `SHAPE_INFER` row at `isIx` per name its pattern bound past `mark`. Returns `isIx`.
+function shapeInferRows(isIx: i32, mark: i32): i32 {
+  let i = mark
+  while i < inferNames.length {
+    shapeRowAdd(isIx, SHAPE_INFER, inferNames[i], "")
+    i = i + 1
+  }
+  while inferNames.length > mark { inferNames.pop() }
+  return isIx
+}
+
+// The `infer` and walk names in scope where the parse stands, innermost last.
+let shapeScope: string[] = []
+
+// The name `ix` spells when it is an `Ident` naming a live type parameter or a name in
+// `shapeScope`: the subject of a type match or test. Else "".
+function shapeTyName(ix: i32): string {
+  if ix < 0 || ix >= P.nodes.length { return "" }
+  const n = nodeAt(ix)
+  if !(n is Ident) { return "" }
+  if strListHas(btTyParams, n.identName)
+    || strListHas(shapeScope, n.identName) {
+    return n.identName
+  }
+  return ""
+}
+
+// Brings the `infer` names pattern `isIx` binds into scope; returns the mark to close it at.
+function shapeScopeOpen(isIx: i32): i32 {
+  const mark = shapeScope.length
+  let r = 0
+  while r < shapeRowNode.length {
+    if shapeRowNode[r] == isIx && shapeRowKind[r] == SHAPE_INFER {
+      shapeScope.push(shapeRowTy[r])
+    }
+    r = r + 1
+  }
+  return mark
+}
+
+function shapeScopeClose(mark: i32) {
+  while shapeScope.length > mark { shapeScope.pop() }
+  return 0
 }
 
 // The spelling root of the type the last string-returning type producer built. Those
@@ -2399,7 +2568,9 @@ function parseIsType() {
     lastTyTsRoot = tsLeaf(TS_NULL, "null")
     return "null"
   }
+  inferPatDepth = inferPatDepth + 1
   const nm = parseTypeName()
+  inferPatDepth = inferPatDepth - 1
   lastTyTsRoot = tsPop()
   return nm
 }
@@ -4188,6 +4359,7 @@ function parseIf() {
     const p0 = peekTok().start // the `if` keyword
     advance()                  // "if"
     const cond = parseExpr()
+    const sc = shapeScopeOpen(cond)
     // There is no `then` single-statement sugar: the branch is a brace block. Source that
     // spells it gets a targeted refusal naming the fix — the generic "expected {" would strand
     // it — and the recovery is LOSSLESS, like `parseBracedBody`'s: the stranded `then` is
@@ -4209,6 +4381,7 @@ function parseIf() {
     } else {
       thenB = parseBracedBody("an `if` body requires braces: `if cond { … }`")
     }
+    shapeScopeClose(sc)
     // The `else` may sit on a new line after the then-block's `}`. Scan past any newlines to
     // look for it, but consume them only if an `else` actually follows: a trailing block whose
     // `}` is merely followed by a newline must leave the cursor on that newline so the
@@ -4254,6 +4427,8 @@ function parseMatch(): i32 {
   const p0 = peekTok().start // "match"
   advance()                  // "match"
   const scrut = parseExpr()
+  const tyName = shapeTyName(scrut)
+  if tyName != "" { return parseTypeMatch(scrut, tyName, p0) }
   expect("LBRACE")
   skipNewlines()
   const pats: i32[] = []
@@ -4300,6 +4475,67 @@ function parseMatch(): i32 {
   }
   expectClose("RBRACE")
   return mkMatch(scrut, pats, binds, armStart, armCount, bodies, p0)
+}
+
+// A type match's arms, the cursor on `{` after the scrutinee `scrut` naming the shape type `name`
+// (functions.md T9.11). Each arm has one pattern: `_`, the word `function`, or a whole type, so
+// `i32 | f64` is one pattern. A pattern is an `IsExpr` over `scrut`, and its `infer` names are
+// in scope in its body.
+function parseTypeMatch(scrut: i32, name: string, p0: i32): i32 {
+  expect("LBRACE")
+  skipNewlines()
+  const pats: i32[] = []
+  const binds: i32[] = []
+  const armStart: i32[] = []
+  const armCount: i32[] = []
+  const bodies: i32[] = []
+  let going = peekKind() != "RBRACE" && peekKind() != "EOF"
+  while going {
+    armStart.push(pats.length)
+    armCount.push(1)
+    binds.push(-1)
+    const pp = peekTok().start
+    let pat = -1
+    if peekKind() == "IDENT" && peekTok().text == "_" {
+      pat = mkIdent(advance().text, pp)
+    } else if peekKind() == "FUNCTION" {
+      advance() // "function"
+      const fnRoot = tsLeaf(TS_NAME, "function")
+      pat = mkIsExpr(scrut, "function", pp)
+      setAnnTs(pat, fnRoot)
+    } else {
+      const mark = inferNames.length
+      inferPatDepth = inferPatDepth + 1
+      const nm = parseTypeName()
+      inferPatDepth = inferPatDepth - 1
+      const root = tsPop()
+      pat = mkIsExpr(scrut, nm, pp)
+      setAnnTs(pat, root)
+      shapeInferRows(pat, mark)
+    }
+    pats.push(pat)
+    expect("EQUAL") // `=` of `=>`
+    expect("GT")    // `>` of `=>`
+    skipNewlines()
+    const sc = shapeScopeOpen(pat)
+    let body = -1
+    if peekKind() == "LBRACE" {
+      body = parseArmBody()
+    } else {
+      body = parseExpr()
+    }
+    shapeScopeClose(sc)
+    bodies.push(body)
+    skipNewlines()
+    if peekKind() == "COMMA" {
+      advance()
+      skipNewlines()
+    }
+    going = peekKind() != "RBRACE" && peekKind() != "EOF"
+  }
+  expectClose("RBRACE")
+  const m = mkMatch(scrut, pats, binds, armStart, armCount, bodies, p0)
+  return shapeRowAdd(m, SHAPE_MATCH, "", name)
 }
 
 // Whether the token at the cursor can start a match arm's type pattern: a name, an inline
@@ -4700,6 +4936,7 @@ function stmtEndAt(i: i32): boolean {
 // inclusive `to`, exit `v < to`. A range binds one name, so a second has no companion.
 function parseFor(label: string) {
   const p0 = peekTok().start // the `for` keyword
+  if atFieldWalk(P.pos) { return parseFieldWalk(label, p0) }
   advance()                  // "for"
   const kwSaved = kwBoundNames.length
   let v = ""
@@ -4787,6 +5024,88 @@ function parseFor(label: string) {
   }
   kwTrimTo(kwSaved)
   return fiix
+}
+
+// Whether token `i` opens a field walk head, `for field f: …` (types.md T9.12): `field` is a
+// keyword only before a name and a colon, so `for field in xs` stays an ordinary loop.
+function atFieldWalk(i: i32): boolean {
+  return kindAt(i) == "FOR"
+    && kindAt(i + 1) == "IDENT"
+    && P.toks[i + 1].text == "field"
+    && kindAt(i + 2) == "IDENT"
+    && kindAt(i + 3) == "COLON"
+}
+
+// Whether the walk head at token `i` (`atFieldWalk`) ends in the `:` of a walk-built record,
+// `{ for field f: F in T: e }`, rather than a statement's body.
+function walkHeadIsRecord(i: i32): boolean {
+  return kindAt(i + 4) == "IDENT"
+    && textAt(i + 5) == "in"
+    && kindAt(i + 6) == "IDENT"
+    && kindAt(i + 7) == "COLON"
+}
+
+// A field walk's head `for field f: F in T`, the cursor on `for`: the variable, the field type
+// `F`, and the walked type `T` with its `Ident`.
+type WalkHead = {
+  wv: string,
+  wty: string,
+  wsubj: string,
+  wsubjIx: i32,
+}
+
+function parseWalkHead(): WalkHead {
+  advance() // "for"
+  advance() // "field"
+  const v = advance().text
+  advance() // ":"
+  let ty = ""
+  if peekKind() == "IDENT" { ty = advance().text } else { expect("IDENT") }
+  if peekKind() == "IDENT" && peekTok().text == "in" {
+    advance()
+  } else {
+    P.diags.push({ msg: "expected `in` in for-loop", at: P.pos })
+  }
+  let subj = ""
+  let subjIx = -1
+  const sp = peekTok().start
+  if peekKind() == "IDENT" {
+    subj = advance().text
+    subjIx = mkIdent(subj, sp)
+  } else {
+    expect("IDENT")
+    subjIx = mkErr("walked type", -1, sp)
+  }
+  return { wv: v, wty: ty, wsubj: subj, wsubjIx: subjIx }
+}
+
+// `for field f: F in T { … }`: a `SHAPE_WALK` form over the walked type's name.
+function parseFieldWalk(label: string, p0: i32): i32 {
+  if label != "" {
+    P.diags.push({ msg: "a field walk takes no label", at: P.pos })
+  }
+  const h = parseWalkHead()
+  shapeScope.push(h.wty)
+  const body = parseBracedBody(
+    "a `for` body requires braces: `for v in … { … }`",
+  )
+  shapeScope.pop()
+  const w = mkShapeForm(SHAPE_WALK, h.wsubjIx, body, h.wv, h.wty, p0)
+  return shapeRowAdd(w, SHAPE_WALK, h.wty, h.wsubj)
+}
+
+// `{ for field f: F in T: e }`, the cursor on `for`: a `SHAPE_REC` form whose body is `e`.
+function parseWalkRecord(p0: i32): i32 {
+  const h = parseWalkHead()
+  expect("COLON")
+  skipNewlines()
+  shapeScope.push(h.wty)
+  const value = parseExpr()
+  shapeScope.pop()
+  skipNewlines()
+  expectClose("RBRACE")
+  const w = mkShapeForm(SHAPE_REC, h.wsubjIx, value, h.wv, h.wty, p0)
+  return shapeRowAdd(w, SHAPE_REC, h.wty, h.wsubj)
 }
 
 // Whether `w` is another language's word for a descending range (Kotlin `downTo`).
@@ -5105,6 +5424,7 @@ function looksLikeObject(bracePos: i32) {
   }
   const first = kindAt(i)
   if first == "RBRACE" { return true }
+  if atFieldWalk(i) && walkHeadIsRecord(i) { return true }
   // `type` opens a declaration only before a name, so `{ type: … }` is an object.
   if kwFieldKind(first) && kindAt(i + 1) == "COLON" { return true }
   if isStmtKeyword(first) { return false }
@@ -5689,6 +6009,9 @@ export function parseProgram() {
   btTyParams = []
   btHoisted = []
   kwBoundNames = []
+  shapeScope = []
+  inferNames = []
+  inferPatDepth = 0
   const p0 = peekTok().start // the first token of the source
   const stmts: i32[] = []
   brkValSink = stmts
