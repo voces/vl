@@ -69,10 +69,11 @@ an arm of a union) gets none, and the call meets the member's own signature.
    `fvaAdaptCovRead`, and its rebuild.
 
 A held class keeps today's storage and today's adapter, which a delivery inside a generic body
-does not get. The classes held because their storage is a fact of the type close at FNREP R4,
-which moves storage out of the type: `held-shared-set` (a Direct or Tag class's set is marked
-tagged, and every node typed with that set, places or not, would read it so; a hold narrowed to
-the class's places loses runs) and `held-keyed-plain`.
+does not get. A class held because its storage is a fact of the type (`held-shared-set`: a Direct
+or Tag class's set is marked tagged, and every node typed with that set, places or not, would
+read it so; `held-keyed-plain`) keeps closure storage at a closure creation, and the walk saw every
+call through it, so its creations take conversion entries like a decided Closure class's; the
+hold itself goes at FNREP R4, which moves storage out of the type.
 
 Left until FNREP R4, which deletes them with the last hold: the check still writes the adapter for
 every delivery, since it runs before the decision; `compiler/check_core_state.vl:fvaAdaptedFrom`
@@ -91,18 +92,22 @@ bound, `tests/cases/generics/generic-maker-lambda-delivered-at-wider-numeric-res
 
 ## Status and gaps
 
-Step 3 is built for capturing creations; the gaps, each removed by the step named:
+Step 3 is built for closure creations in a class stored as closures (decided Closure, or held for
+its type column); the gaps, each removed by the step named:
 - A creation whose class calls it at two signatures keeps its function's own entry and traps at
   the other; its demand is one unit per signature, which a creation storing one id cannot read
   until the class is a Bundle (FNREP R2's bundle step).
 - A class with a call inside a keyed instance demands nothing: that call's key is read from the
   template's node (FNREP R4, which keys the call by the instance).
-- A creation written by `compiler/wasmEmit.vl:emitClosureValueCore` (a capture-free closure) or by
-  `compiler/ir_lower.vl:makeCloCell` (a function-value cell) stores its function's own id; the
-  demand is filtered to the environment path (`crCapturing`) to match. Removed when those writers
-  read `fnrepConvAt` (step 3, one id writer).
-- A demand is made only for a class the decision decided Closure and holds nothing of, every call
-  through which is at one signature (the gaps above remove the rest).
+- A creation through a function-value cell (`compiler/ir_lower.vl:makeCloCell`) stores its
+  function's own id: one cell serves every read of the function in its frame, so a per-creation
+  id cannot be stored there. Removed when the cell is keyed by the entry it holds (step 3).
+- A class held for another reason (a foreign call, a declined unit, a keyed place) demands
+  nothing, since a call the walk did not see may read the function's own entry; each closes with
+  its hold.
+- A member that is a generic or hole function is reached at the call's signature through its
+  instance, whose own type the demand reads from the template; it demands nothing until the
+  instance's type is read (FNREP R4).
 
 ## Open questions
 
