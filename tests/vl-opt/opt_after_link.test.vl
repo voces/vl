@@ -1,0 +1,383 @@
+// `-O` runs once, over the linked module (S5 step 5; docs/internals/s5-per-module-artifacts.md
+// §5, §13, §14). Four parts, each a different claim:
+//
+//   1. The optimiser reads nothing but bytes. Its import closure is `opt_*`, the wasm reader,
+//      writer and name table, and `listutil`; no emitter, link or driver module imports an
+//      `opt_*` one, and only `entry.vl` re-exports the chain to the host. So an artifact cannot
+//      have been through an optimiser pass, and the chain cannot read emitter state the linked
+//      module does not carry.
+//   2. The emitter's `-O` flavour is exactly the decisions named in `FLAVOUR_READERS`. Each reads
+//      `gOptimized` or `gLowMemUnused`, so an artifact emitted for `-O` differs from a plain one
+//      at those sites, and the artifact key carries the flavour (§13). A new reader is a new
+//      decision the key has to name, so the list is exhaustive and this test says which moved.
+//   3. The map-delete bit is written only by its merge and reset.
+//   4. The host calls the chain once per `-O` / `-O3` build and never on a plain one. The
+//      multi-value step prints its header once per chain run under `$VL_MV_EXPLAIN`.
+
+import { fail, it } from "std:test"
+import { IoError, listDir, readTextFile, writeTextFile } from "std:fs"
+import { ProcessOutput, runProgramWith } from "std:process"
+import { includes, sorted } from "std:array"
+import { endsWith, indexOfFrom, join, split, startsWith, trim } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { binaryen, env, scratchDir, writeIn } from "../vl/support/harness"
+
+type Src = { name: string, text: string }
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+// Every `compiler/*.vl`, by module name (the file name without `.vl`), in listing order.
+function sources(): Src[] {
+  const dir = root() + "/compiler"
+  const names = listDir(dir)
+  if names is IoError { fail("could not list " + dir + ": " + names.msg) }
+  const out: Src[] = []
+  for n in sorted(names, less) {
+    if !endsWith(n, ".vl") { continue }
+    const t = readTextFile(dir + "/" + n)
+    if t is IoError { fail("could not read " + n + ": " + t.msg) }
+    out.push({ name: n.slice(0, n.length - 3), text: t })
+  }
+  return out
+}
+
+function isWordByte(c: i32): boolean {
+  return (c >= 48 && c <= 57)
+    || (c >= 65 && c <= 90)
+    || (c >= 97 && c <= 122)
+    || c == 95
+}
+
+function isSpace(c: i32): boolean {
+  return c == 32 || c == 9 || c == 10 || c == 13
+}
+
+// The word characters of `s` from `at`, as the index one past them.
+function wordEnd(s: string, at: i32): i32 {
+  let i = at
+  while i < s.length && isWordByte(s[i]) { i = i + 1 }
+  return i
+}
+
+// The module names a source imports: `from "./<name>"`, whitespace allowed after `from`.
+function importsOf(src: string): string[] {
+  const out: string[] = []
+  let from = 0
+  while true {
+    const k = indexOfFrom(src, "from", from)
+    if k < 0 { return out }
+    from = k + 4
+    let i = from
+    while i < src.length && isSpace(src[i]) { i = i + 1 }
+    if i == from || !startsWithAt(src, "\"./", i) { continue }
+    const e = wordEnd(src, i + 3)
+    if e > i + 3 && e < src.length && src[e] == 34 {
+      out.push(src.slice(i + 3, e))
+    }
+  }
+  return out
+}
+
+function startsWithAt(s: string, p: string, at: i32): boolean {
+  return at + p.length <= s.length && s.slice(at, at + p.length) == p
+}
+
+function isOpt(m: string): boolean { return startsWith(m, "opt_") }
+
+function find(srcs: Src[], name: string): string {
+  for s in srcs {
+    if s.name == name { return s.text }
+  }
+  return ""
+}
+
+// What the optimiser may import besides itself: the byte-level reader, writer and name table,
+// and list helpers. None of them imports emitter state.
+const OPT_DEPS = ["wasm_read", "wasm_write", "wasm_names", "listutil"]
+
+// The modules reachable from every `opt_*` module through imports, the roots included.
+function optClosure(srcs: Src[]): string[] {
+  const seen: string[] = []
+  const work: string[] = []
+  for s in srcs {
+    if isOpt(s.name) { work.push(s.name) }
+  }
+  while work.length > 0 {
+    const m = work.pop()!
+    if seen.includes(m) { continue }
+    seen.push(m)
+    for d in importsOf(find(srcs, m)) { work.push(d) }
+  }
+  return seen
+}
+
+it("opt-after-link: the optimiser's import closure is bytes only", () => {
+  const outside: string[] = []
+  for m in optClosure(sources()) {
+    if !isOpt(m) && !OPT_DEPS.includes(m) { outside.push(m) }
+  }
+  if outside.length > 0 {
+    fail(
+      "the optimiser's import closure reaches "
+        + join(sorted(outside, less), ", ")
+        + "; want only opt_* and "
+        + join(OPT_DEPS, ", ")
+        + " (the chain must read the linked module's bytes, nothing else)",
+    )
+  }
+})
+
+it("opt-after-link: only entry.vl hands the optimiser to the host", () => {
+  const importers: string[] = []
+  for s in sources() {
+    if isOpt(s.name) { continue }
+    let hit = false
+    for d in importsOf(s.text) {
+      if isOpt(d) { hit = true }
+    }
+    if hit { importers.push(s.name) }
+  }
+  if join(sorted(importers, less), ",") != "entry" {
+    fail(
+      "modules importing an opt_* module: want [entry], got ["
+        + join(sorted(importers, less), ", ")
+        + "] (an emitter-side import would let an artifact carry an optimiser pass)",
+    )
+  }
+})
+
+// Every function outside the setters that reads an `-O` flavour global, as `file:function`.
+const FLAVOUR_READERS = [
+  // A map set calls `__map_set_<row>__` in a plain build and stores inline under `-O`.
+  "emit_sections:assignSharedHelperIndices gOptimized",
+  // A plain build fills long pooled strings from a passive segment; `-O` builds each inline.
+  "emit_sections:strFillPlan gOptimized",
+  // A get or has probes through `__map_entry*__` in a plain build; `-O` keeps the slot probe.
+  "wasmEmit:emitMapProbe gOptimized",
+  // A mono-valued map get reads through `__map_get_<row>__` in a plain build; `-O` keeps it inline.
+  "wasmEmit:mapGetHelperShape gOptimized",
+  // A push grows through `__grow_<row>__` in a plain build and inline under `-O`.
+  "wasmEmit:emitPushAppend gOptimized",
+  // A failing list-index guard reads the shared empty backing in a plain build; `-O` keeps its trap.
+  "wasmEmit:emitListIdxTrapOf gOptimized",
+  // A plain build's writer folds a local.set read straight back into a local.tee; `-O` keeps the
+  // pair, whose shape binaryen's loop hoisting and optMultivalue match.
+  "emit_bytes:fbPeepholes gOptimized",
+  // A plain build copies a small leaf into its caller; `-O` leaves the call to binaryen's inliner.
+  "ir_inline:inlineOn gOptimized",
+  // `--low-memory-unused` (only with `-O`) folds an address's constant into the memarg.
+  "wasmEmit:memLowFoldFits gLowMemUnused",
+  "wasmEmit:memAddrPlanWith gLowMemUnused",
+]
+const FLAVOUR_GLOBALS = ["gOptimized", "gLowMemUnused"]
+
+// A line's code: everything before its first `//`.
+function codeOf(line: string): string {
+  const k = indexOfFrom(line, "//", 0)
+  if k < 0 { return line }
+  return line.slice(0, k)
+}
+
+// The function a line opens (`function f` or `export function f`), or "".
+function headOf(line: string): string {
+  let at = 0
+  if startsWith(line, "export ") { at = 7 }
+  if !startsWithAt(line, "function ", at) { return "" }
+  const e = wordEnd(line, at + 9)
+  return line.slice(at + 9, e)
+}
+
+// Whether `code` holds `g` as a whole word; the index one past the first hit, or -1.
+function wordAt(code: string, g: string): i32 {
+  let from = 0
+  while true {
+    const k = indexOfFrom(code, g, from)
+    if k < 0 { return -1 }
+    const e = k + g.length
+    if (k == 0 || !isWordByte(code[k - 1]))
+      && (e >= code.length || !isWordByte(code[e])) {
+      return e
+    }
+    from = k + 1
+  }
+}
+
+// Whether `code` is `<word>,` with only whitespace around it (an import list entry).
+function isImportListEntry(code: string): boolean {
+  let i = 0
+  while i < code.length && isSpace(code[i]) { i = i + 1 }
+  const e = wordEnd(code, i)
+  if e == i || e >= code.length || code[e] != 44 { return false }
+  i = e + 1
+  while i < code.length && isSpace(code[i]) { i = i + 1 }
+  return i == code.length
+}
+
+// A one-line import: `import {` ... `} from `.
+function isOneLineImport(code: string): boolean {
+  if !startsWith(code, "import {") { return false }
+  const close = indexOfFrom(code, "}", 8)
+  return close >= 0 && startsWithAt(code, "} from ", close)
+    || (close >= 0 && indexOfFrom(code, "} from ", 8) >= 0)
+}
+
+function flavourReaders(file: string, src: string): string[] {
+  const out: string[] = []
+  let fn = ""
+  for line in split(src, "\n") {
+    const head = headOf(line)
+    if head != "" { fn = head }
+    const code = codeOf(line)
+    for g in FLAVOUR_GLOBALS {
+      if wordAt(code, g) < 0 { continue }
+      if isImportListEntry(code)
+        || isOneLineImport(code)
+        || startsWith(code, "export let ") {
+        continue
+      }
+      if fn == "setOptimized" || fn == "setLowMemoryUnused" { continue }
+      const r = file + ":" + fn + " " + g
+      if !out.includes(r) { out.push(r) }
+    }
+  }
+  return out
+}
+
+function minus(a: string[], b: string[]): string[] {
+  const out: string[] = []
+  for x in a {
+    if !b.includes(x) { out.push(x) }
+  }
+  return out
+}
+
+it("opt-after-link: the emitter's -O flavour is the named decisions", () => {
+  const got: string[] = []
+  for s in sources() {
+    for r in flavourReaders(s.name, s.text) { got.push(r) }
+  }
+  const added = minus(got, FLAVOUR_READERS)
+  const gone = minus(FLAVOUR_READERS, got)
+  if added.length > 0 || gone.length > 0 {
+    fail(
+      "-O flavour readers moved. new: ["
+        + join(sorted(added, less), "; ")
+        + "], gone: ["
+        + join(sorted(gone, less), "; ")
+        + "]. A new reader is an emitter decision an -O artifact differs on: name it here and in s5-per-module-artifacts.md §13.",
+    )
+  }
+})
+
+// Whether `code` assigns `gMapDeletes` (`gMapDeletes =` and not `==`).
+function writesMapDeletes(code: string): boolean {
+  let from = 0
+  while true {
+    const e = wordAt(code.slice(from, code.length), "gMapDeletes")
+    if e < 0 { return false }
+    let i = from + e
+    while i < code.length && isSpace(code[i]) { i = i + 1 }
+    if i + 1 < code.length && code[i] == 61 && code[i + 1] != 61 { return true }
+    from = from + e
+  }
+}
+
+// The program's map-delete bit is the merge of each module's `.delete` calls, written only by
+// the merge and its reset.
+it("opt-after-link: gMapDeletes is written only by its merge and reset", () => {
+  const writers: string[] = []
+  for s in sources() {
+    let fn = ""
+    for line in split(s.text, "\n") {
+      const head = headOf(line)
+      if head != "" { fn = head }
+      const code = codeOf(line)
+      if writesMapDeletes(code) && !startsWith(code, "export let ") {
+        writers.push(s.name + ":" + fn)
+      }
+    }
+  }
+  const want = "emit_state:mapDeleteMerge;emit_state:mapDeleteReset"
+  if join(sorted(writers, less), ";") != want {
+    fail(
+      "gMapDeletes writers: want ["
+        + want
+        + "], got ["
+        + join(sorted(writers, less), "; ")
+        + "]",
+    )
+  }
+})
+
+const PROGRAM = "function main() {\n  const m: { [string]: i32 } = Map()\n  m[\"a\"] = 1\n  print(m[\"a\"] ?? 0)\n}\nmain()\n"
+const HEADER = "mv-explain: writes are charged"
+
+// The number of chain runs `vl build <flags>` of a map program reports on stderr.
+function chainRuns(dir: string, flags: string[]): i32 {
+  const src = writeIn(dir, "p.vl", PROGRAM)
+  const args = ["build", src]
+  for f in flags { args.push(f) }
+  args.push("-o")
+  args.push(dir + "/p.wasm")
+  args.push("--compiler")
+  args.push(env("VL_COMPILER_WASM"))
+  const r = runProgramWith(
+    env("VL_BIN"),
+    args,
+    {
+      cwd: null,
+      stdin: null,
+      // A cache hit would skip the chain this counts.
+      env: [
+        { name: "VL_NO_COMPILE_CACHE", value: "1" },
+        { name: "VL_COMPILE_CACHE", value: "0" },
+        { name: "VL_MV_EXPLAIN", value: "1" },
+        { name: "VL_WASM_OPT", value: binaryen("wasm-opt") },
+      ],
+    },
+  )
+  if r is IoError { fail("could not start vl: " + r.msg) }
+  const err = decodeUtf8Lossy(r.stderr)
+  if r.code != 0 {
+    fail("vl build " + join(flags, " ") + " exited \{r.code}: " + err)
+  }
+  let n = 0
+  for l in split(err, "\n") {
+    if startsWith(l, HEADER) { n = n + 1 }
+  }
+  return n
+}
+
+function chainCase(label: string, flags: string[], want: i32) {
+  it(
+    "opt-after-link: vl build " + label + " runs the -O chain \{want} time(s)",
+    () => {
+      const got = chainRuns(
+        scratchDir("opt-after-link-" + toLabel(flags)),
+        flags,
+      )
+      if got != want {
+        fail(
+          "want \{want} chain run(s), got \{got} (\""
+            + HEADER
+            + "\" lines on stderr)",
+        )
+      }
+    },
+  )
+}
+
+function toLabel(flags: string[]): string {
+  if flags.length == 0 { return "plain" }
+  return join(flags, "")
+}
+
+chainCase("(plain)", [], 0)
+chainCase("-O", ["-O"], 1)
+chainCase("-O3", ["-O3"], 1)
+chainCase("-O -O3", ["-O", "-O3"], 1)
+
+function less(a: string, b: string): boolean { return a < b }

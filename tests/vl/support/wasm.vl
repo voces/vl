@@ -163,3 +163,49 @@ export function importEntries(bytes: u8[]): ImportEntry[] {
   }
   return out
 }
+
+// A memory declaration: `where` is "defined" or "imported"; `max` is -1 when the limits carry none.
+export type MemoryLimits = { where: string, flag: i32, min: i32, max: i32 }
+
+function readLimits(c: Cursor, where: string): MemoryLimits {
+  const flag = byte(c)
+  const min = uleb(c)
+  const max = if (flag & 1) != 0 { uleb(c) } else { -1 }
+  return { where: where, flag: flag, min: min, max: max }
+}
+
+// The module's one memory as declared: defined (section 5) or imported (the memory entry of
+// section 2). `null` when the module declares no memory.
+export function memoryLimits(bytes: u8[]): MemoryLimits | null {
+  for s in sections(bytes) {
+    const c: Cursor = { bytes: bytes, p: s.start }
+    if s.id == 5 {
+      uleb(c)
+      return readLimits(c, "defined")
+    }
+    if s.id != 2 { continue }
+    let n = uleb(c)
+    while n > 0 {
+      name(c)
+      name(c)
+      const kind = byte(c)
+      if kind == 2 { return readLimits(c, "imported") }
+      if kind == 0 {
+        uleb(c)
+      } else if kind == 1 {
+        skipValType(c)
+        skipLimits(c)
+      } else if kind == 3 {
+        skipValType(c)
+        byte(c)
+      } else if kind == 4 {
+        byte(c)
+        uleb(c)
+      } else {
+        fail("memoryLimits: unknown import kind \{kind}")
+      }
+      n = n - 1
+    }
+  }
+  return null
+}

@@ -10,7 +10,9 @@ Read those two and this page, then the lane table (below), before acting.
   the coordinator edits.
 - **The lane table**: a comment on #11060 headed `Lane table`, one row per lane (lane, session id,
   open PRs, next step). Update it at every merge, lane start and lane end, so a successor inherits a
-  map instead of orphans. Find it with
+  map instead of orphans. It also holds the routing table: one owner per item, so a finding
+  goes to one lane. Why: two lanes fixed the same trap, and one was told to file a row another
+  had filed (coordinator ruling, 2026-12-07). Find it with
   `gh api 'repos/voces/vl/issues/11060/comments?per_page=100&page=N' -q '.[] | select(.body | startswith("Lane table")) | .id'`.
 - **Open work**: `gh api 'repos/voces/vl/pulls?state=open&per_page=100'`;
   `vl run scripts/inventory/ls.vl -- --status open`; `vl run scripts/capability-probes.vl -- --sites`.
@@ -22,7 +24,8 @@ Read those two and this page, then the lane table (below), before acting.
 
 1. Read the lane table, then list the open PRs. Every open PR either has a lane in the table or
    is the coordinator's. An orphan gets a lane, or is closed with a reason naming what supersedes it.
-2. Check each lane session with `list_sessions` and `get_session`. A session that is idle with its
+2. Every ~30 minutes, and when taking over, check each lane session with `list_sessions`
+   (children) and `get_session`; wake a stalled lane with `send_message`. A session that is idle with its
    work merged is archived. A lane that is still running is told who the new coordinator is. A
    session `get_session` does not find (another account's, or gone) is unreachable: its PRs are
    orphans. Merge a docs-only orphan on green CI; for a code orphan whose body already quotes its
@@ -45,16 +48,19 @@ Put the readings in the lane table's header so the next update shows the delta.
 ## Starting a lane
 
 - **A lane is one cloud session that owns one step or one PR family, and is short.** It ends after
-  its step's box is ticked or after about eight merged PRs, with a handoff comment on #11060 (what
-  landed, what is open, the next PR). No lane carries context across days.
+  its step's box is ticked or after 3 to 4 merged PRs (a mechanical lane 6 to 8), with a handoff comment on
+  #11060 (what landed, what is open, the next PR). No lane carries context across days.
 - Create it with `create_session` on the personal `vl` environment, with
   `source_url: https://github.com/voces/vl` (without it the session has no checkout). Its setup script installs
   Deno, the npm tools, the prebuilt host (`scripts/fetch-host.sh`), the seed and the compiler. A
   lane that starts shallow runs `git fetch --unshallow origin` first; the setup script also does
-  this and sets the `vlcells` merge driver. Models: the default for compiler and design lanes;
-  Sonnet (`model: "sonnet"`) for mechanical lanes (orphan landings, splits, test ports, cleanup)
-  and measured-perf lanes; a Haiku or Sonnet subagent for wide reads and for drafting digest
-  entries, so the coordinator's context holds conclusions, not diffs.
+  this and sets the `vlcells` merge driver. Models (coordinator ruling, 2026-12-07): Opus for
+  critical-path lanes; Sonnet (`model: "sonnet"`) for mechanical lanes (ports, merge-of-readers,
+  row housekeeping, orphan landings, splits, cleanup) and measured-perf lanes; Haiku for Explore
+  subagents, and a Haiku or Sonnet subagent for drafting digest entries, so the coordinator's
+  context holds conclusions, not diffs. Every lane prompt is built from one common section kept
+  in the coordinator's scratchpad, and lists the live lanes' session ids; the coordinator re-sends
+  the ids when a successor starts.
 - **The brief** names the lane's step or family, the files it owns, its inventory id range, and
   the first PR. It says: read `CLAUDE.md` and `lane-brief.md`; trace the work to the spec
   and the architecture (spec, page and code may land in one PR); a #11060 lane is told the
@@ -90,16 +96,27 @@ Lanes do not merge; the coordinator does.
    no check run on the head is failing or pending. If the PR is a compiler PR that adds a producer,
    a mechanism or an arm, or a spec rule or std export, check that the body quotes the reviewer's
    verdict.
-3. Merge with
-   `gh api -X PUT repos/voces/vl/pulls/<n>/merge -f merge_method=squash -f sha=<sha>`.
+3. Run `scripts/land-check.sh <pr>` first and read its `LAND-OK` / `LAND-NO` line by grep, not by
+   `tail -1`. If it says the host stamp mismatches, run
+   `git checkout --detach origin/master && scripts/fetch-host.sh`, then land-check again. Never put
+   land-check and the merge call in one command (CLAUDE.md: never a gate and a commit in one
+   command; the permission classifier also refuses it). Then merge with
+   `gh api -X PUT repos/voces/vl/pulls/<n>/merge -f merge_method=squash -f sha=<sha>`
+   (coordinator ruling, 2026-12-07).
 4. Update the lane table. If a waiting lane depends on the merged PR, tell that lane.
 5. If the PR changes a `docs/spec/` rule (meaning, a construct, a diagnostic, a refusal, a planned
    rule), add one comment to the spec digest, issue #12234: the rule ids, what changed in plain
-   words, a short example, the PR. Mechanical edits (Status lines, re-grades, `Why:` moves, links,
+   words, a short example, why, the reviewer verdict, the PR. Mechanical edits (Status lines, re-grades, `Why:` moves, links,
    formatting) get no entry. Why: the owner follows interface changes there without reading diffs.
    To find gaps, list the spec PRs since the last entry and the ones the digest names:
    `git log --since=<date> --format=%s origin/master -- docs/spec` against
    `gh api 'repos/voces/vl/issues/12234/comments?per_page=100' -q '.[].body' | grep -oE '#[0-9]{5}'`.
+
+A stacked PR is retargeted to master after its base squash-merges. A non-mechanical master merge
+after a review OK needs a re-OK: the coordinator gives it when CI and `gate.sh --fast` are green
+and the change only re-routes through an existing reader; otherwise it re-runs the reviewer
+(coordinator ruling, 2026-12-07). Release tags (`runtime-v*`) are pushed by the owner: the session
+proxy refuses tag pushes and `git/refs` API writes.
 
 A docs-only or scripts-only PR merges on green CI with no READY. **A squash that reds master is
 reverted at once**; the lane re-lands. Fix forward only when the fix is one obvious line. A READY PR

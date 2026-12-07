@@ -44,6 +44,8 @@ lowered:
    signature (the closure struct is signature-free), Bundle the entry at the call's key, which the
    decision records per call: a Closure class called at several signatures stores one entry per
    key in `$closure_k` ([`member-at-signature`](../proposals/member-at-signature.md)).
+   A Tag arm passes its dispatching call's arguments: a copy of the call that takes arguments of
+   its own re-makes its arms at them (`compiler/check_elab_cap.vl:fnTagCallCopy`).
    A generic instance's parameters, `let` bindings, their reads, the functions it creates and its
    result read the decided storage by its slot and the parameter's position or the node's source,
    not through a node's type, and a value call's dispatch is keyed by the call's source node. So an
@@ -137,6 +139,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   `$closure_k`; removed by FNREP R2 with the `held-keyed` hold of bundle-parameter reads.
 - Legacy: mono's callback bake and the builder's constant-lambda call path choose Direct from the
   AST; removed by FNREP R2a.
+- Legacy: a Tag arm is a call node of its own beside its dispatching call, sharing its argument
+  nodes, so a copy of the call re-makes its arms (`compiler/check_elab_cap.vl:fnTagCallCopy`), and
+  verifier rule 11 checks an arm's signature, not that its arguments are the call's; removed when
+  the builder dispatches on the call's own evaluated arguments.
 - A class with any place in a list element, map value or captured cell is held.
 - An annotation's rows are minted once, before the decision; a re-type of the annotation does not
   mint them again; removed by FNREP R2.
