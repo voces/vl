@@ -74,6 +74,7 @@ under [Rules](#rules).
 | [`refusals`](refusals.md) | [L4.1](../spec/lexical.md#l4-1), [D2.1](../spec/diagnostics.md#d2-1), [D2.4](../spec/diagnostics.md#d2-4), [D2.5](../spec/diagnostics.md#d2-5), [D3.4](../spec/diagnostics.md#d3-4) |
 | [`rep`](rep/README.md) | [T1.1](../spec/types.md#t1-1), [T1.4](../spec/types.md#t1-4), [T1.5](../spec/types.md#t1-5), [T4.7](../spec/types.md#t4-7) |
 | [`scope`](proposals/scope.md) | [E11.5](../spec/expressions.md#e11-5), [E11.6](../spec/expressions.md#e11-6), [E11.7](../spec/expressions.md#e11-7), [S1.3](../spec/statements.md#s1-3), [S2.1](../spec/statements.md#s2-1), [S3.1](../spec/statements.md#s3-1), [S3.2](../spec/statements.md#s3-2), [S3.3](../spec/statements.md#s3-3), [S3.4](../spec/statements.md#s3-4), [S9.1](../spec/statements.md#s9-1), [S9.2](../spec/statements.md#s9-2), [M5.1](../spec/modules.md#m5-1), [M5.2](../spec/modules.md#m5-2), [M5.3](../spec/modules.md#m5-3), [STD1.3](../spec/std.md#std1-3), [STD3.1](../spec/std.md#std3-1) |
+| [`shape-walk`](proposals/shape-walk.md) | [T9.11](../spec/types.md#t9-11), [T9.12](../spec/types.md#t9-12), [T9.13](../spec/types.md#t9-13) |
 | [`stackify`](proposals/stackify.md) | [E4.2](../spec/expressions.md#e4-2), [E10.1](../spec/expressions.md#e10-1), [E10.2](../spec/expressions.md#e10-2) |
 | [`std-resolve`](std-resolve.md) | [M3.3](../spec/modules.md#m3-3), [STD1.1](../spec/std.md#std1-1), [STD1.2](../spec/std.md#std1-2) |
 | [`typeof`](typeof.md) | [T11.1](../spec/types.md#t11-1), [T11.2](../spec/types.md#t11-2), [T11.3](../spec/types.md#t11-3), [T11.4](../spec/types.md#t11-4), [T11.5](../spec/types.md#t11-5), [D3.5](../spec/diagnostics.md#d3-5) |
@@ -172,6 +173,9 @@ By rule, in spec order.
 | [T9.8](../spec/types.md#t9-8) | [`hole-infer`](hole-infer/README.md) | owned |
 | [T9.9](../spec/types.md#t9-9) | [`hole-infer`](hole-infer/README.md) | owned |
 | [T9.10](../spec/types.md#t9-10) | [`hole-infer`](hole-infer/README.md) | owned |
+| [T9.11](../spec/types.md#t9-11) | [`shape-walk`](proposals/shape-walk.md) | planned |
+| [T9.12](../spec/types.md#t9-12) | [`shape-walk`](proposals/shape-walk.md) | planned |
+| [T9.13](../spec/types.md#t9-13) | [`shape-walk`](proposals/shape-walk.md) | planned |
 | [T10.1](../spec/types.md#t10-1) | [`ty-canon`](ty-canon.md) | partial |
 | [T10.2](../spec/types.md#t10-2) | [`ty-canon`](ty-canon.md) | unowned |
 | [T11.1](../spec/types.md#t11-1) | [`typeof`](typeof.md) | owned |

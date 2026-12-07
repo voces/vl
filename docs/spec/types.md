@@ -1893,9 +1893,6 @@ const s: Showable = { show: () => "x" } // refused: `Showable` is a BOUND, not a
 > and cannot disagree with it. A value of a bound type would need dynamic dispatch, which a
 > language that compiles one instance per type does not build.
 
-Open question: whether a generic body may walk `T`'s fields and union members, so a function like
-`fromJson<T>` can be written in VL ([OPEN-QUESTIONS.md Q27](OPEN-QUESTIONS.md#q27)).
-
 <a id="t9-3"></a>**T9.3** A `let` initialised with a generic function keeps the generic type. Another
 generic function of a compatible type may be stored in it. A concrete function may not.
 
@@ -2167,6 +2164,117 @@ print(mid(cI32, (f) => f("s"))) // refused: argument 1: expected i32, got "s"
 
 > Why: A type parameter means one thing on a parameter and on a binding, and [T9.1](#t9-1) checks
 > each call at its own type arguments.
+
+<a id="t9-11"></a>**T9.11** **[planned]** Inside a generic function, `T is X`, with a type parameter on
+the left, is a type test. It is decided at each instance and holds when every value of `T` is an
+`X`; `T is {}` holds when `T` is a record type. A chain `if T is X { … } else if … else { … }`
+takes the first branch whose test holds, and only that branch is checked at that instance; a
+chain with no `else` and no test holding is removed. A pattern may bind a name for a part of `T`
+with `infer`, visible in its branch: `T is (infer E)[]`, `T is (infer U) | null` (when `T` holds
+`null`, `U` is the rest), `T is {[string]: infer V}`. A function whose body has a type test or a
+walk ([T9.12](#t9-12), [T9.13](#t9-13)) is a shape function: its parameters and result are
+annotated in full, and a call is checked against that signature.
+
+It exists so that a function directed by its argument's type, such as a codec or a printer, can be
+written in VL.
+
+```vl
+// diverges: unfiled: shape-walk
+function kind<T>(x: T): string {
+  if T is string { return "text " + x }
+  else if T is i32 | f64 { return "number" }
+  return "other"
+}
+print(kind("a")) // prints text a
+print(kind(2)) // prints number
+print(kind(true)) // prints other
+```
+
+```vl
+// diverges: unfiled: shape-walk
+function kind<T>(x) { // refused: a shape function's parameters and result are annotated
+  if T is string { return 1 }
+  return 0
+}
+```
+
+> Status: not built; a type parameter on the left of `is` is refused today as an undeclared
+> identifier.
+
+> Why: Each instance is compiled separately ([T9.1](#t9-1)), so the test is a constant there, and
+> checking a branch at an instance that never takes it would refuse correct code. A full
+> signature lets a call be checked without the body, so an error in the body is reported once,
+> at the instance, and a caller's error names the signature.
+
+<a id="t9-12"></a>**T9.12** **[planned]** `for field f: F in T { … }`, where `T` is a record type at
+the instance, repeats its block once per field of `T`, in the order of the field names, or for a
+flat record ([T4.8](#t4-8)) in its declaration order. In each
+copy, `F` names the field's type, `f.name` is its name as a string literal, and `x.[f]` reads the
+field from a value `x` of type `T`. A record literal may build one field per field of `T` the same
+way: `{ for field f: F in T: e }`. A walk over a type that is not a record at the instance is
+refused there.
+
+```vl
+// diverges: unfiled: shape-walk
+function names<T>(x: T): string {
+  let out = ""
+  if T is {} {
+    for field f: F in T { out = out + f.name }
+  }
+  return out
+}
+const p: { b: i32, a: f64 } = { b: 1, a: 2.5 }
+print(names(p)) // prints ab
+```
+
+```vl
+// diverges: unfiled: shape-walk
+function zero<T>(): T {
+  if T is i32 {
+    return 0
+  } else if T is string {
+    return ""
+  } else if T is {} {
+    return { for field f: F in T: zero<F>() }
+  }
+}
+const z: { n: i32, s: string } = zero()
+print(z.n) // prints 0
+```
+
+> Why: Two spellings of a record with the fields in another order are one type
+> ([T4.1](#t4-1)), so the walk takes the one order that does not depend on the spelling; a flat
+> record is identified by its declaration, so its order is the declared one.
+
+<a id="t9-13"></a>**T9.13** **[planned]** `for member M in T { … }`, where `T` is a union at the
+instance, repeats its block once per member of `T`, with `M` naming that member; a test
+`x is M` inside it narrows `x` as any `is` does ([narrowing.md §N2.7](narrowing.md#n2-7)).
+
+```vl
+// diverges: unfiled: shape-walk
+function tag<T>(x: T): i32 {
+  let n = 0
+  let i = 0
+  for member M in T {
+    i = i + 1
+    if x is M { n = i }
+  }
+  return n
+}
+const vs: (string | i32)[] = [5]
+print(tag(vs[0]) > 0) // prints true
+```
+
+> Status: [T9.12](#t9-12) and [T9.13](#t9-13) are not built; `for field` and `for member` are parse errors today.
+
+> Why: A union is a set ([T3.1](#t3-1)), so the walk's order is read off the members' types,
+> never the order they were written in; a member is found by `is`, so the walk decides nothing
+> `is` does not already decide.
+
+Prior art: Zig's `inline for` over `@typeInfo(T)` and C++26's `template for` over
+`nonstatic_data_members_of(^^T)` unroll the same walks at instantiation, but over a compile-time
+evaluator VL does not have. Rust's `#[derive]` and Swift's `Codable` synthesis write the same code
+in the compiler or in a macro over syntax. VL takes the walk without the evaluator.
 
 ## <a id="t10"></a>T10. Aliases and nominal types
 
