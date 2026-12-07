@@ -1,4 +1,5 @@
 import { i32ListEq, i32ListHas } from "./listutil"
+import { irDuDefs, irDuOf } from "./ir_defuse"
 import { unionBankRetagOf } from "./ir_union"
 import { boxRecordTyAt } from "./emit_plan_coerce"
 // The IR verifier (ir-design-2026-11.md §2): one linear walk over an `IrFn` that checks rules
@@ -180,6 +181,7 @@ import {
   irFnNew,
   irGlobalRepOf,
   irGlobalStoreTyOf,
+  irOutVarOf,
   irPushBodies,
   irRowRepOf,
   irSigOf,
@@ -4197,6 +4199,10 @@ export function irVerify(f: IrFn): IrVerdict {
   if vfRule == 0 && vfSetAt.length > 0 {
     fail(2, -1, "a stash set no record reads")
   }
+  if vfRule == 0 {
+    const rr = rereadsWhy(f)
+    if rr != "" { fail(4, -1, rr) }
+  }
   if vfRule == 0 && vfPushed.length > 0 {
     fail(10, -1, "a push no store consumes")
   }
@@ -4413,6 +4419,35 @@ function tagIdBoxed(r: i32): boolean {
 // Rule 11, R2a's flip dispatch, on unit `f` as built: each call `irFlipArms` records tests every
 // member id of its class but the one its final `else` takes, and each arm's direct call is that
 // member's unit at the call's signature; a single member is one direct call of its unit.
+// Why a re-read the lowering writes again by syntax node (`irReadVar`) names a variable that
+// is no parameter, no statement's out-variable and defined by no statement of `f`, or "": an
+// in-place pass that removes a variable re-points or drops its entries, or the re-read reads a
+// local nothing sets.
+function rereadsWhy(f: IrFn): string {
+  const ks = f.irReadVar.keys()
+  if ks.length == 0 { return "" }
+  const d = irDuOf(f)
+  const outs: {[i32]: boolean} = Map()
+  for n in f.irNodes {
+    const o = irOutVarOf(n)
+    if o >= 0 { outs[o] = true }
+  }
+  for k in ks {
+    const v = f.irReadVar[k] ?? -1
+    if v < 0 || v >= f.irVars.length {
+      return "the re-read of node " + i32ToStr(k) + " names no variable"
+    }
+    if irDuDefs(d, v).length == 0 && !(outs[v] ?? false) {
+      return "the re-read of node "
+        + i32ToStr(k)
+        + " names v"
+        + i32ToStr(v)
+        + ", which nothing defines"
+    }
+  }
+  return ""
+}
+
 export function irVerifyFlips(f: IrFn): IrVerdict {
   vf = f
   vfRule = 0

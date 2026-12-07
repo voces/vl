@@ -32,7 +32,10 @@ the rep ([`rep`](rep/README.md)), so the verifier asks the emitter nothing.
   terminates on recursive types, where a field-by-field comparison does not.
 - **Types against reps.** A plain value's rep is its type's rep; a function-holding place's rep
   is its storage row's. This catches a builder reading a template's type at an instance.
-- **Definitions before uses**, by structured scoping.
+- **Definitions before uses**, by structured scoping. A read the lowering writes again by syntax
+  node (`irReadVar`, how the loop prologue reads a receiver) names a parameter, a statement's
+  out-variable or a variable some statement defines (`compiler/ir_defuse.vl:irDuOf`), so an
+  in-place pass that removes a variable cannot leave a re-read of a local nothing sets.
 - **Control and joins.** A branch targets an enclosing label; every value reaching a label, and
   every arm of a valued `if` or switch, has the label's rep.
 - **Calls and globals.** Arguments match the callee's parameter reps and the destination its

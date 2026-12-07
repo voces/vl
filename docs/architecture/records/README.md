@@ -77,7 +77,8 @@ asks for a copy of a record another name can reach.
    hold reads of globals, captures, boxes and nullables, never a record member, and the temps
    `irSkipBase` and `irPushRecv` consume are kept out of every class. The split re-points each
    field re-read at the field's local and drops every `irReadVar` entry that names a member, so a
-   re-read it did not re-point declines instead of reading an unset local.
+   re-read it did not re-point declines instead of reading an unset local; `ir-verify` rule 4
+   refuses any entry left naming a variable nothing defines.
 
 A `flat` record is an ordinary record to the emitter. Its declared byte layout (declaration order,
 no padding) applies only to linear-memory row views, and the checker folds its constants before
@@ -141,9 +142,6 @@ invariant.
 - A wider record in a list element or map value position is not lifted into a union arm.
 - Legacy: a fresh record adopted at a destination row is built at a type stamped beside its checked
   type, so some readers see the checked row ([rep](../rep/README.md)); removed by B1b.
-- The re-read tables keyed by syntax node are kept in step with the IR by each pass that
-  rewrites a read, and nothing checks that they agree; removed by an `ir-verify` rule that every
-  `irReadVar` entry names a variable some kept node defines.
 - The admission judgement of step 6 (`recRunPending`) is a decider of its own; the planned
   [`assign`](../proposals/assign.md) relation takes it over, and this page keeps the layout.
 
