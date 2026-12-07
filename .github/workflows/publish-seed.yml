@@ -341,10 +341,10 @@ jobs:
             echo "commit:     $PUBLISH_SHA"
           } > vl-host-manifest.txt
 
-      # Replace the rolling `seed-latest` pre-release's assets with the new seed and host. Only the assets
-      # change: this job's token is refused the update-a-release call, and the release's name,
-      # flags and tag never change. The tag is not moved: nothing reads its commit, and
-      # seed-fingerprint.txt names the published commit. A missing release is created once.
+      # Replace the rolling `seed-latest` pre-release's assets with the new seed and host. The
+      # assets change: this job's token is refused the update-a-release call, and the release's
+      # name and flags never change. A missing release is created once. The tag follows in the
+      # next step.
       - name: Publish to rolling seed-latest
         env:
           GH_TOKEN: ${{ github.token }}
@@ -358,6 +358,21 @@ jobs:
           gh release upload "$VL_SEED_TAG" --clobber \
             "$pub/vl-compiler.wasm" "$pub/vl-compiler.wasm.sha256" "$pub/seed-fingerprint.txt" \
             "$pub/vl-host-linux-x86_64" "$pub/vl-host-manifest.txt"
+
+      # Point the rolling tag at the published commit, so the release page shows how old the seed
+      # is. Nothing reads the tag's commit (seed-fingerprint.txt names it too), so a refusal warns
+      # and does not red a published seed. Inside this job's `publish-seed` concurrency group, so
+      # two publishes cannot interleave. Only `$VL_SEED_TAG`: the pinned `seed-v0` is never touched.
+      - name: Point the rolling tag at the published commit
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "$VL_SEED_TAG" = seed-v0 ]; then echo "refusing to move seed-v0" >&2; exit 1; fi
+          gh api -X PATCH "repos/$GH_REPO/git/refs/tags/$VL_SEED_TAG" -f sha="$PUBLISH_SHA" -F force=true \
+            || { echo "::warning::could not move $VL_SEED_TAG to $PUBLISH_SHA"; exit 1; }
 
       # One line on the `seed-lineage` branch, never master. A broken or unproven link is still
       # recorded, after a `# break:` line, so the next run links; this step then fails, naming it.
