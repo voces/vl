@@ -66,7 +66,7 @@ loader's job, done once, in JS.
 
 ## What is published, versioned, and how
 
-- **One npm package, the loader.** Its source is `js/loader/` in this repo: `loader.js`,
+- **One npm package, the runtime.** Its source is `js/loader/` in this repo: `loader.js`,
   `package.json` and a README.
   - `loader.js` is plain ESM with JSDoc types, checked by `tsc --checkJs` in gate.sh's existing
     `tsc` row. `npm pack` generates its `.d.ts`; no declaration is written by hand.
@@ -239,7 +239,7 @@ No new gate. The checks are added to existing test files:
   - a foreign opaque reference.
 
   It is TypeScript because it tests the loader's JS API, which a VL program cannot call.
-- `tests/vl-scripts/js_loader_sites.test.vl` refuses a tracked JS or TS file outside the loader
+- `tests/vl-scripts/runtime_sites.test.vl` refuses a tracked JS or TS file outside the loader
   that calls `WebAssembly.instantiate` or `new WebAssembly.Instance`, unless
   `tests/vl-scripts/wasm-instantiate-sites.txt` lists it with one of a closed set of reasons:
   - the seed;
