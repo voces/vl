@@ -189,7 +189,6 @@ other such `let` is the first paragraph's, captures included.
   construction for now, as a walk that reads one is ([functions.md §T9.12](functions.md#t9-12)).
 
 ```vl
-// diverges: D18835
 type P = { x: i32, y: i32 }
 let p: P
 p.y = 2
@@ -198,7 +197,6 @@ print(p.x + p.y) // prints 3
 ```
 
 ```vl
-// diverges: D18835
 type P = { x: i32, y: i32 }
 function y(keys: string[]): i32 {
   let p: P
@@ -218,7 +216,6 @@ j.run = () => 1
 ```
 
 ```vl
-// diverges: D18835
 type P = { x: i32, y: i32 }
 const out: P[] = []
 let p: P
@@ -259,17 +256,20 @@ function half(): P {
 > what the loop example prints from 220 to 110.
 
 > Cost: a record under construction is one local and one assigned bit per field until it is
-> complete, and the record is built once. Where it may already be built, as in a loop that
-> completes it, a field store tests a built bit and writes the record; a record no loop completes
-> pays nothing for that. Once built, `tests/vl_scaling_shape_test.ts` case "record under
-> construction: store cost flat in passes" holds it.
+> complete, and the record is built once, at the store that completes it. A record that one path
+> reaches complete and another incomplete, as in a loop that completes it, keeps a built bit:
+> each field store tests it, and a store where it may be set also writes the record. A record
+> every path completes at the same store keeps no bit.
 
 > Status: an unannotated `let` with no initialiser is refused today, "'x' needs a type
-> annotation or initializer" (D18524). A record under construction over a closed record type is
-> checked as this rule says, and a program that assigns one by field or finishes it is then
-> refused, "a record under construction is not built yet" (D18835); one whose annotation is a
-> type parameter a function walks, and `r.[f] = v`, are not built either (D18835). A `readonly`
-> field does not parse yet (D2101).
+> annotation or initializer" (D18524). A record under construction over a closed record type
+> runs as this rule says; it is built where a store completes it, so each field store before
+> that tests a built bit when the record has one, and a call that reads a top-level one before
+> it is complete traps with the sentence of [S3.2](#s3-2). A function that assigns a field of a
+> top-level one is refused as the rule says; one whose annotation is a type parameter a function walks, and
+> `r.[f] = v`, are not built yet (D18835). A field store of one that is a
+> function-local binding's whole initializer, `const v = (r.x = 1)`, fails to build (D18842). No scaling case holds the Cost line yet. A `readonly` field does not
+> parse yet (D2101).
 
 <a id="s2-4"></a>**S2.4** An unannotated binding initialised by a numeric literal takes its type from how it
 is used. Each read of such a `const` is typed as the literal would be in its place
