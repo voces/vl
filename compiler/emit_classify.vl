@@ -22,6 +22,7 @@ import { mapStoredTyOf } from "./check_fn_tag_facts"
 import {
   TY_V128,
   cUserTypes,
+  tyNulInnerIsPrim,
   tyPathCycles,
   tyPathWith,
   tyPrimNameIs,
@@ -163,7 +164,6 @@ import {
   nodeTyIsFunc,
   nodeTyIsLitUnionAlias,
   nodeTyIsMap,
-  nodeTyIsNulBool,
   nodeTyIsNulLitUnion,
   nodeTyIsNullable,
   nodeTyIsObj,
@@ -11979,13 +11979,16 @@ function unionNameOfIndex(e: Index, exprIx: i32, fnIx: i32): string {
 // when the checker narrowed it to exactly that niche out of a wider storage type (D2590), else -1.
 // A read of the storage itself converts nothing.
 export function nicheReadKindAt(ix: i32, fnIx: i32): i32 {
-  if isStorageRead(ix) { return -1 }
-  if readNarrowedStoreAt(ix, fnIx) < 0 { return -1 }
-  if nodeTyIsNulBool(ix) { return 1 }
-  if nodeRepIs(ix, "nulstr", fnIx) { return 2 }
-  const t = nodeTyAt(ix, fnIx)
-  if nulMapTy(t) { return NICHE_NUL_MAP }
-  return nulRefBoxTagOf(t)
+  if isStorageRead(ix) || readNarrowedStoreAt(ix, fnIx) < 0 { return -1 }
+  return nicheKindOfTy(nodeTyAt(ix, fnIx))
+}
+
+// The niche kind a union box read at nullable type `t` converts to, the kinds above; -1 for any
+// other type, a record's `R | null` among them.
+export function nicheKindOfTy(t: i32): i32 {
+  if tyNulInnerIsPrim(t, "boolean") { return 1 }
+  if tyNulInnerIsPrim(t, "string") { return 2 }
+  return if nulMapTy(t) { NICHE_NUL_MAP } else { nulRefBoxTagOf(t) }
 }
 
 // The reference niche a narrowed box read at `ix` reads (`nicheReadKindAt`): "list", "closure"
@@ -12006,7 +12009,7 @@ export function nicheReadRefOf(ix: i32, fnIx: i32): string {
 }
 
 // Whether `t` is `M | null` for a map type `M`.
-export function nulMapTy(t: i32): boolean {
+function nulMapTy(t: i32): boolean {
   if t < 0 || t >= T.tys.length || !(tyAt(t) is TyNullable) { return false }
   const inner = nonNullTy(t)
   return inner >= 0 && tyAt(inner) is TyMap
@@ -12014,7 +12017,7 @@ export function nulMapTy(t: i32): boolean {
 
 // The box tag of `A` where `t` is `A | null` for a list or function type `A` riding a union box as
 // a value atom, else -1: such a value's null is the reference's own, so its niche is `A | null`.
-export function nulRefBoxTagOf(t: i32): i32 {
+function nulRefBoxTagOf(t: i32): i32 {
   if t < 0 || t >= T.tys.length || !(tyAt(t) is TyNullable) { return -1 }
   const inner = nonNullTy(t)
   if inner < 0 || !(tyAt(inner) is TyArray || tyAt(inner) is TyFunc) {

@@ -148,7 +148,7 @@ the rep, and several conversions between disciplines are missing.
 - Legacy: a tag-tested cast to a target whose arms are several tags returns the box as it stands
   (`compiler/wasmEmit.vl:emitAsUnionTail`), right only at a box rep. At a `T | null` niche the IR
   reads the kept box out through the niche read narrowed locals take (`compiler/ir.vl:RNicheRead`,
-  kind `compiler/ir_build.vl:nicheKindOfTy`), which has no record or list-of-records niche; `as?`
+  kind `compiler/emit_classify.vl:nicheKindOfTy`), which has no record or list-of-records niche; `as?`
   keeps its own per-kind ladder (`compiler/wasmEmit.vl:emitAsUnionOpt`). Removed when one
   box-to-niche conversion in `compiler/ir_build.vl:irConvert` serves the cast, the narrowed read and
   `as?`.
