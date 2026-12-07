@@ -33,8 +33,10 @@ Complete programs, their output, the refusals and what each call compiles to:
   - Inside an arm or a branch, the tested name gains the pattern as an upper bound
     ([T9.11](../../spec/functions.md#t9-11)), with `infer` names bound. Reads type through the
     bound, so every node's type is the template's, in terms of the type parameters, and
-    substitution gives its exact type at an instance. A walk name, and `T` under `_` or an
-    unbounded `else`, is opaque: a value of it is only delivered or passed to a shape function.
+    substitution gives its exact type at an instance. A value `x: T` keeps the type `T`; only its
+    members, operators and calls resolve through the bound. Outside every arm, and for a walk name
+    outside a match on it, the type is opaque: a value of it is only delivered, compared with
+    `null`, or passed to a function. No node is typed per call.
   - What cannot be decided at the template is recorded as an **obligation** in its own store, keyed
     per (arm, branch, walk or function body, relation). That covers a lower-bound delivery into a
     type parameter, a walk name or an `infer` name (`""` into `T`), and a call to a shape function
@@ -42,9 +44,12 @@ Complete programs, their output, the refusals and what each call compiles to:
     the upper-bound shapes a hole's demands accumulate (`compiler/check_demands.vl:holeDemandOk`).
   - A bounded match or chain ([T9.13](../../spec/functions.md#t9-13)) is decided here completely,
     once per member, so it records no obligation.
-- **Check, at each call: the discharge.** For an unbounded shape function the call's type
-  arguments are closed (T9.11). The discharge is the one producer of four facts:
-  - the arm or branch each type test takes, and the `infer` bindings it makes;
+- **Check, at each call: the discharge.** A generic that passes its own type parameter to a shape
+  function is a shape function too (T9.11), so every chain of such calls starts at an outermost
+  call outside every shape function, whose type arguments are closed. The discharge runs there and
+  follows the chain, and a refusal is reported along it. It is the one producer of four facts:
+  - the arm or branch each type test takes, and the `infer` bindings it makes, including a match
+    on a walk name, decided per `$walk` entry;
   - the test-at-key fact for a value test `x is X` whose `x` has a type parameter's type, so that a
     type test and a value test over the same name have one decider;
   - each walk's field list, in T9.12's order, with each field's name, index and type;
@@ -100,9 +105,9 @@ Complete programs, their output, the refusals and what each call compiles to:
   checks, `infer` patterns, diagnostics and the std walks are on top, and are shared with any
   design.
 - **The function-storage freeze (CLAUDE.md).** Nothing here adds a holder, delivery or
-  per-reader arm to the frozen files. A walk over a record with a function-typed field is refused
-  (T9.12), so no function value is delivered per walk entry, and the record is keyed by the
-  storage-erased vector. The refusal lifts after FNREP R4 takes storage out of the function
+  per-reader arm to the frozen files. A walk that reads `x.[f]`, or builds field `f`, where `F`
+  holds a function type is refused (T9.12), so no function value is delivered per walk entry. A
+  walk over names alone is allowed, and the record is keyed with function storage erased. The refusal lifts after FNREP R4 takes storage out of the function
   type. The `$walk` entry is built after INST I3's substitution reader, which it reads.
 - **What it deletes.**
   - The generator half of `json_walk.vl` (`jwGenerateSource` and its walk) becomes a std walk.
@@ -193,13 +198,10 @@ the contract a keyed container relies on.
 
 ## Open questions
 
-- Open vectors: a call from an ordinary generic or an un-annotated function that passes on its own
-  type parameter to an unbounded shape function. T9.11 refuses it. Lifting the refusal is a
-  one-way choice between two answers:
-  - such a caller becomes a shape function itself, discharged per call;
-  - it declares a bound. The candidate is a [T9.2](../../spec/functions.md#t9-2) method bound,
-    `<U: { toJson(): string }>`, discharged at the caller's closed call. A shape function does
-    not satisfy a method bound until this is designed (T9.11).
+- A declared bound for a shape function's callers, as the alternative to transitive shape-ness. The
+  candidate is a [T9.2](../../spec/functions.md#t9-2) method bound, `<U: { toJson(): string }>`,
+  discharged at the caller's call, which would check the generic once, as Rust's trait bounds do.
+  A shape function does not satisfy a method bound until this is designed (T9.11).
 - The member walk over a union's members. It waits on the order it visits them in, which a codec
   that writes member indexes depends on; serde's structural fingerprint is the candidate.
 - A shape function used as a value (`const p = fromJson<User>`, `xs.map(toString)`), and a call
@@ -280,15 +282,26 @@ for what it rules (its `Why:` lines); this record keeps the alternatives.
    - Decision: `record`. Owner direction.
    - Reason: `{}` is already the empty record type (probed: an extra field is refused there), and
      TypeScript's `{}`, which admits nearly anything, is a known trap.
-5. **The T9.7 exception: callers of a shape function.** Raised by: adversarial review A.
+5. **The T9.7 exception: callers of a shape function.** Raised by: adversarial review A, then
+   round 3's real programs.
    - Options:
      - a caller passing its own type parameter becomes per-instance too (C++ and D templates);
      - such a call is refused;
      - a declared boundary (C++ concepts, D constraints).
-   - Decision: refuse the call when the shape function is unbounded, and add union bounds (T9.13)
-     as the declared boundary under which T9.7 and modular checking hold. Coordinator and owner.
-   - Reason: an ordinary generic must not depend on a shape body, or every generic one call away
-     from `std:json` inherits template-style errors.
+   - First decision: refuse the call when the shape function is unbounded, and add union bounds
+     (T9.13) as the declared boundary under which T9.7 and modular checking hold. Coordinator and
+     owner. Reason: an ordinary generic must not depend on a shape body.
+   - Reversed: a generic that passes its own type parameter, or a type built from one, to a shape
+     function is itself a shape function, checked per call, with its refusals reported along the
+     call chain from the outermost closed call. This is the coordinator's ruling, prompted by
+     round 3, and the owner may overrule it.
+   - Reason for the reversal: the refusal broke the programs `std:json` and `std:fmt` exist for
+     (`assertEq<T>`, a generic hash map, a typed HTTP client, `toCsv<R>`). A one-line meaningless
+     test turned any generic into a shape function anyway, so user code would have settled the
+     question one function at a time.
+   - Cost, stated honestly: template-style errors at instances, as C++ templates and Zig's
+     `anytype` give. The alternative the owner can choose instead is a declared trait-style bound
+     (a T9.2 method bound, as Rust declares), which checks the generic once (Open questions).
 6. **How does an unsupported type fail?** Raised by: adversarial review A, then the owner.
    - Options:
      - a missing `return` at the instance;
@@ -400,3 +413,14 @@ for what it rules (its `Why:` lines); this record keeps the alternatives.
     - Decision: brands, which T9.11 and the brand's own codec need; not aliases, which are
       transparent. Coordinator ruling.
     - Reason: `ty-canon`'s `canon` mode erases brands, so the key is its own and not that mode.
+20. **May a walk name be matched inline?** Raised by: round 3's real programs.
+    - Options: only through a separate shape function; inline, with the arm decided per walk
+      entry.
+    - Decision: inline, keyed per `$walk` entry, as an `infer` name is. Coordinator ruling.
+    - Reason: the refusal "match `F` first" asked for exactly this, and a helper per kind of field
+      work is friction with no reason behind it.
+21. **Which walks a function value refuses.** Raised by: round 3's real programs.
+    - Decision: only a walk that reads `x.[f]`, or builds field `f`, where `F` holds a function type
+      at any depth. A walk over names alone is allowed. Coordinator ruling.
+    - Reason: the refusal exists because a function value would be delivered per walk entry before
+      the function-storage rework, and only those two forms deliver one.

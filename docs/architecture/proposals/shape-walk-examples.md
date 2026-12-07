@@ -23,6 +23,8 @@ caller ([expressions.md §E8.6](../../spec/expressions.md#e8-6)). `key(c, name)`
 bytes at the cursor with `name` and builds no string.
 
 ```vl
+import { toString } from "std:fmt"
+
 export function fromJson<T>(s: string): T | JsonError {
   const c: Cur = { s: s, i: 0 }
   const v = read<T>(c, "") as T
@@ -81,7 +83,7 @@ function read<T>(c: Cur, path: string): T | JsonError {
     }
     record => readRecord<T>(c, path)
     function => refuse "a function value cannot be read from JSON"
-    _ => refuse "fromJson reads null, booleans, numbers, strings, lists, maps, sets and records"
+    _ => refuse "fromJson reads null, booleans, numbers, strings, lists, maps, sets and records; a union other than `X | null` waits on the member walk"
   }
 }
 
@@ -104,10 +106,11 @@ function readRecord<T>(c: Cur, path: string): T | JsonError {
     for field f: F in T {
       if hit < 0 && key(c, f.name) { hit = f.index }
     }
-    if hit < 0 { return err(c, "shape", path, "unknown key") }
-    if at[hit] >= 0 { return err(c, "duplicate", path, "duplicate key") }
     colon(c, path) as i32
-    at[hit] = c.i
+    if hit >= 0 {
+      if at[hit] >= 0 { return err(c, "duplicate", path, "duplicate key") }
+      at[hit] = c.i
+    }
     skip(c, path) as i32
   }
   const end = c.i
@@ -162,16 +165,20 @@ if r is Order {
   print(r.tags["gift"] ?? "") // prints yes
   print(r.note ?? "none") // prints none
 }
-const bad = fromJson<Order>("{\"id\": 1, \"kind\": \"order\", \"lines\": [], \"tags\": {}, \"extra\": 0}")
-if bad is JsonError { print(bad.kind) } // prints shape
+const bad = fromJson<Order>("{\"id\": 1, \"kind\": \"order\", \"tags\": {}, \"extra\": 0}")
+if bad is JsonError { print(bad.kind + " " + bad.path) } // prints shape /lines
 ```
 
 The `i64` keeps all its digits because it is read from its lexeme, never through `f64`. An absent
-`note` reads as `null`, and an unknown key is an error with kind `"shape"`.
+`note` reads as `null`, and a missing `lines` is an error with kind `"shape"` at its path. An
+unknown key such as `extra` is skipped, as serde does by default; a strict decoder that refuses one
+is a planned attribute.
 
 ## 2. `toJson<T>`
 
 ```vl
+import { toString } from "std:fmt"
+
 export function toJson<T>(x: T): string {
   return match T {
     null => "null"
@@ -216,7 +223,7 @@ export function toJson<T>(x: T): string {
       out + "}"
     }
     function => refuse "a function value cannot be serialized"
-    _ => refuse "toJson writes null, booleans, numbers, strings, lists, maps, sets and records"
+    _ => refuse "toJson writes null, booleans, numbers, strings, lists, maps, sets and records; a union other than `X | null` waits on the member walk"
   }
 }
 
@@ -240,6 +247,8 @@ The std version would also return a `JsonError` for a non-finite `f64`. That is 
 ## 3. `show<T>` as a std body
 
 ```vl
+import { toString } from "std:fmt"
+
 export function show<T>(x: T): string {
   return match T {
     null => "null"
@@ -389,8 +398,9 @@ print(describe(["a", "b"])) // prints count 2
 In the `i32` arm, `s + x` types through the bound `T ≤ i32`. Under `_`, `T` has no bound, so the
 general path uses only what every list has.
 
-`if T is X` specializes without listing every type: a container whose representation differs per
-instance, a dense list when `T` is `i32` and a map otherwise.
+`if T is X` specializes without listing every type: a counter whose code differs per instance, a
+dense list when `T` is `i32` and a map otherwise. Its storage does not differ: `Counts<T>` holds
+both fields at every instance, since no type is computed from `T` (Q25).
 
 ```vl
 type Counts<T> = { dense: i32[], sparse: {[T]: i32} }
@@ -411,12 +421,13 @@ print(counts([2, 0, 2]).dense[2]) // prints 2
 print(counts(["a", "b", "a"]).sparse["a"] ?? 0) // prints 2
 ```
 
-At `counts⟨i32⟩` the `else` branch is dead, so the map is never written. At `counts⟨string⟩` the
-dense branch is dead. Each instance carries only its own loop.
+At `counts⟨i32⟩` the `else` branch is dead, so the map is built but never written. At
+`counts⟨string⟩` the dense branch is dead. Each instance carries only its own loop.
 
 Type matches and type tests are allowed in any generic function, not only around a walk. A function that has one
 on its own type parameter is a shape function. With a bound it keeps T9.7 and is checked once.
-Without a bound it is the per-call regime, and its callers' type arguments are closed.
+Without a bound it is the per-call regime, and a generic that passes its own type parameter to it
+is a shape function too.
 
 ## 7. What an author gets wrong
 
@@ -436,19 +447,18 @@ function total<T>(x: T): i32 {
   at a.vl:3:33
 ```
 
-Matching `F` decides what each field adds, and a field that is not a number refuses the call that
-reaches it:
+Matching `F` inline decides what each field adds, per field, and a field that is not a number
+refuses the call that reaches it:
 
 ```vl
-function num<F>(v: F): i32 {
-  return match F {
-    i32 => v
-    _ => refuse "total adds i32 fields"
-  }
-}
 function total<T>(x: T): i32 {
   let n = 0
-  for field f: F in T { n = n + num<F>(x.[f]) }
+  for field f: F in T {
+    n = n + match F {
+      i32 => x.[f]
+      _ => refuse "total adds i32 fields"
+    }
+  }
   return n
 }
 print(total({ a: 1, b: 2 })) // prints 3
@@ -456,12 +466,28 @@ print(total({ a: 1, s: "x" }))
 ```
 
 ```
-[ERROR]: total adds i32 fields (the body of `num`; F = string; reached from total<{a: i32, s: string}> at field `s`)
-  at a.vl:13:7
+[ERROR]: total adds i32 fields (the body of `total`; T = {a: i32, s: string}; at field `s`)
+  at a.vl:12:7
 ```
 
 **No arm fits.** A type the library does not handle meets its `_ => refuse`, and the refusal names
-the call chain and the field:
+the call chain:
+
+```vl
+import { toJson } from "std:json"
+type Shape = { kind: "circle", r: f64 } | { kind: "square", side: f64 }
+const s: Shape = { kind: "circle", r: 1.0 }
+print(toJson(s))
+```
+
+```
+[ERROR]: toJson writes null, booleans, numbers, strings, lists, maps, sets and records; a union other than `X | null` waits on the member walk (the body of `toJson`; T = Shape)
+  at a.vl:4:7
+```
+
+**A function-typed field.** A walk that reads it is refused before any arm is chosen, because a
+function value is not delivered per field yet. A walk over the names alone, such as a CSV header,
+is not refused:
 
 ```vl
 import { toJson } from "std:json"
@@ -470,7 +496,7 @@ print(toJson<Job>({ name: "a", run: () => 1 }))
 ```
 
 ```
-[ERROR]: a function value cannot be serialized (the body of `toJson`; T = () => i32; reached from toJson<Job> at field `run`)
+[ERROR]: `x.[f]` at field `run` reads a function value, which a walk does not carry yet (the body of `toJson`; T = Job)
   at a.vl:3:7
 ```
 
@@ -494,22 +520,28 @@ print(toJson({ id: u.id as i64, name: u.name })) // prints {"id":7,"name":"a"}
 ```
 
 ```
-[ERROR]: toJson writes null, booleans, numbers, strings, lists, maps, sets and records (the body of `toJson`; T = UserId; reached from toJson<User> at field `id`)
+[ERROR]: toJson writes null, booleans, numbers, strings, lists, maps, sets and records; a union other than `X | null` waits on the member walk (the body of `toJson`; T = UserId; reached from toJson<User> at field `id`)
   at a.vl:5:7
 ```
 
-**A generic function that passes its own type parameter to an unbounded shape function.** It is
-refused at its own declaration, so an ordinary generic is still checked once:
+**A generic function that passes its own type parameter to a shape function** is a shape function
+itself, so it is written with no marker, and an error in it is reported along the chain of calls
+from the outermost call:
 
 ```vl
 import { toJson } from "std:json"
 function save<U>(x: U): string { return "data=" + toJson(x) }
+print(save({ n: 1 })) // prints data={"n":1}
+print(save((x: i32) => x))
 ```
 
 ```
-[ERROR]: `toJson` is a shape function, so its type argument is closed at the call; `save` passes its own `U`
-  at a.vl:2:51
+[ERROR]: toJson writes null, booleans, numbers, strings, lists, maps, sets and records; a union other than `X | null` waits on the member walk (the body of `toJson`; T = (x: i32) => i32; reached from save<(x: i32) => i32>)
+  at a.vl:4:7
 ```
+
+That is the cost the transitive rule pays, the same one C++ templates and Zig's `anytype` pay: the
+error is at an instance, not at `save`'s declaration.
 
 **A bounded match that misses a member:**
 
@@ -632,10 +664,11 @@ function readRecord⟨{ id: i32, name: string }⟩(c: Cur, path: string): { id: 
     let hit = -1
     if hit < 0 && key(c, "id") { hit = 0 }
     if hit < 0 && key(c, "name") { hit = 1 }
-    if hit < 0 { return err(c, "shape", path, "unknown key") }
-    if at[hit] >= 0 { return err(c, "duplicate", path, "duplicate key") }
     colon(c, path) as i32
-    at[hit] = c.i
+    if hit >= 0 {
+      if at[hit] >= 0 { return err(c, "duplicate", path, "duplicate key") }
+      at[hit] = c.i
+    }
     skip(c, path) as i32
   }
   const end = c.i

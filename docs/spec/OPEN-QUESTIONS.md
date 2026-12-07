@@ -203,6 +203,8 @@ print(k(true)) // prints a
 
 **Options.**
 (a) A cap of 16 members, and a marker spelled as an annotation, `: infer`, at the binding or return.
+`infer` also names a binding in a type match's pattern ([functions.md §T9.11](functions.md#t9-11)), so
+this marker would be its second meaning.
 `infer` is not reserved today (`type infer = i32` compiles), so the marker makes it contextual.
 (b) A cap of 32, and the same marker.
 (c) A cap of 16, and a marker spelled `: "…"` (an ellipsis literal), which reads as "the literals
