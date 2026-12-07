@@ -1047,7 +1047,7 @@ implements all five. `tests/support/runWasm.ts` implements
 has no process to end — and refuses the other four with the message the filesystem floor
 already uses there: WasmGC values are opaque to JS and cannot be constructed from it. That
 is a measured wall in V8, not an omission, so a `tests/cases/` fixture touching them carries
-`// @skip` and the coverage lives in `tests/vl_std_process_test.ts` against the native host.
+`// @skip` and the coverage lives in `tests/vl/std_process.test.vl` against the native host.
 
 ## Exit codes, and which module trapped
 
