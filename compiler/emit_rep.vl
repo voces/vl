@@ -1580,6 +1580,11 @@ export function repCanonId(ty: i32): i32 { return repIdOf(ty, "canon") }
 // reader takes that field's type from the position, never from the row.
 export function repRowId(ty: i32): i32 { return repIdOf(ty, "row") }
 
+// Whether types `a` and `b` are one struct row identity, so one storage.
+export function repRowIdSame(a: i32, b: i32): boolean {
+  return repRowId(a) == repRowId(b)
+}
+
 // The order-free key behind `repRowId`: equal keys are one struct row identity.
 export function repRowKey(ty: i32): string { return repKeyOf(ty, "row") }
 
@@ -1886,9 +1891,9 @@ function hcCanonObjId(t: TyObj, mode: RepKeyMode, foldTagged: boolean): i32 {
   return internId(HC_OBJ, a, len)
 }
 
-// A row field's id: a tagged function leaf, under list and nullable layers, keys as the `i32` id
-// it is stored as, so a row's identity is its storage and never names a set group. Any other
-// field is `repIdOf` in `fm`.
+// A row field's id: a tagged function leaf, under list, map-value and nullable layers, keys as the
+// `i32` id it is stored as, so a row's identity is its storage and never names a set group. Any
+// other field is `repIdOf` in `fm`.
 function hcRowHeldId(ft: i32, fm: RepKeyMode): i32 {
   if ft < 0 || ft >= T.tys.length || !hcHoldsTaggedLeaf(ft) {
     return repIdOf(ft, fm)
@@ -1965,6 +1970,12 @@ function hcHeapLeafId(ft: i32): i32 {
     a.push(hcHeapLeafId(t.nInner))
     return internId(HC_NUL, a, internLen(a[0]) + 1)
   }
+  if t is TyMap {
+    const a: i32[] = []
+    a.push(repIdOf(tyKeyOf(t), "canon"))
+    a.push(hcHeapLeafId(tyValOf(t)))
+    return internId(HC_MAP, a, 3 + internLen(a[0]) + internLen(a[1]))
+  }
   return hcPrimId("i32")
 }
 
@@ -1983,7 +1994,7 @@ function repHeapId(ty: i32): i32 {
   return repRowId(ty)
 }
 
-// Whether `ft` is a tagged function type under list and non-union nullable layers.
+// Whether `ft` is a tagged function type under list, map-value and non-union nullable layers.
 function hcHoldsTaggedLeaf(ft: i32): boolean {
   let c = ft
   while c >= 0 && c < T.tys.length {
@@ -1991,6 +2002,8 @@ function hcHoldsTaggedLeaf(ft: i32): boolean {
     if t is TyFunc { return fnTagTyIsTagged(c) && fnTagSetOfTy(c) >= 0 }
     if t is TyArray {
       c = tyElemOf(t)
+    } else if t is TyMap && t.mSet != 1 {
+      c = tyValOf(t)
     } else if t is TyNullable
       && !nhInnerOpen(t.nInner)
       && !(tyAt(t.nInner) is TyUnion) {
