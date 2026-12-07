@@ -86,7 +86,6 @@ vl_import_memory_test.ts 1.2
 vl_seed_size_test.ts 1.2
 vl_check_json_test.ts 1.1
 vl_getter_body_shape_test.ts 1.1
-selfhost_native_release_leaf_test.ts 1
 vl_module_gate_test.ts 1
 vl_closure_lift_shape_test.ts 0.9
 vl_compiler_trap_banner_test.ts 0.9
