@@ -6,7 +6,8 @@
 
 **Invariant.** A string is an immutable UTF-8 slice view (backing, start, len, cached hash), and
 building a string is a lowering (n-ary concat fusion, in-place accumulator, site-cached append),
-never a spelling the user has to know.
+never a spelling the user has to know; a string local held as its fields is built at most once
+per execution of its definition.
 
 ## How it works
 
@@ -19,23 +20,30 @@ no operation writes into a backing that a visible view already covers. `s[i]` an
 byte-indexed; code points come from iteration, as the strings design fixes.
 
 **Split views.** A view nobody holds as a value is not built. `irStrViewSplit` marks a string
-local defined once by a `.slice` and used only as a header read (an index read, its `.length`,
-an accumulator part, a bounds fact), after its definition; its slice writes the backing, start
-and len into three locals (`strViewSlots`) instead of a header. Every such read goes through the
-one view reader, `irLViewOf`, which answers a split local's locals, or writes a slice temp read
-once by that consumer into fresh locals, and answers nothing for any other operand, which the
-consumer then reads as a header ref. A read the reader does not serve is not admitted, so a split
-view is never asked for a ref; the index read keeps its own `len` as the bound. A loop's header
-hoist declines a split view, whose header is in locals already.
+local defined once by a `.slice`, every use after that definition, at least one of them a read the
+view's fields answer: an index read, a code unit read, `.length`, a slice of it, a compare's
+first operand, an accumulator part, a bounds fact. Its slice writes the
+backing, start and len into three locals (`strViewSlots`) instead of a header. Every such read
+goes through the one view reader, `irLViewOf`, which answers a split local's locals, or writes a
+slice temp read once by that consumer into fresh locals, and answers nothing for any other
+operand, which the consumer then reads as a header ref. Any other read takes the view as a value:
+it reads the view's header cache, which the definition clears, or sets to the header its producer
+left, and the first such read fills from the locals (`strViewLazy`). Every split view has the
+cache, so it allocates at most once a definition, as its slice did, and the split is never a
+refusal. A compare of a view reads its fields through `__str_eq_view__`, which
+shares `__str_eq__`'s byte loop. The index read keeps its own `len` as the bound and drops its
+guard where `irBce` proved it; a loop's header hoist declines a split view, whose header is in
+locals already.
 
-**Runtime helpers.** Hashing, equality, two-part concat, substring search, the byte view and its
-inverse, and the literal fill are shared helpers written once as IR in `ir_helper.vl` and lowered by
-`irLowerHelper` into the code section's helper slots. Hash is FNV-1a over the view's bytes, memoised
-in the header; equality tests identity, then length, then the bytes. Search tests each window's last
-byte, verifies on a hit, and skips only starts it has excluded (a failed verify shifts to the last
-byte's previous occurrence in the needle; a following byte absent from the needle's 64-bit byte
-filter skips the window). It reads only bytes inside both views, allocates nothing, and answers the
-first byte index, 0 for an empty needle; `std:str`'s searches call it over a view. The literal pool
+**Runtime helpers.** Hashing, equality (of two headers, and of a view's fields with a header),
+two-part concat, substring search, the byte view and its inverse, and the literal fill are shared
+helpers written once as IR in `ir_helper.vl` and lowered by `irLowerHelper` into the code
+section's helper slots. Hash is FNV-1a over the view's bytes, memoised in the header; equality
+tests identity, then length, then the bytes. Search tests each window's last byte, verifies on a
+hit, and skips only starts it has excluded (a failed verify shifts to the last byte's previous
+occurrence in the needle; a following byte absent from the needle's 64-bit byte filter skips the
+window). It reads only bytes inside both views, allocates nothing, and answers the first byte
+index, 0 for an empty needle; `std:str`'s searches call it over a view. The literal pool
 (`collectStrPool`) gives every fitting literal its own exact-fit `array.new_fixed`, so a literal
 never has slack.
 
@@ -73,15 +81,16 @@ miss allocates exact-fit because slack on a miss is retained memory, not garbage
   mint the representation; `compiler/emit_sections.vl:collectStrPool` builds literals;
   `compiler/wasmEmit.vl:strAccScan` and `compiler/wasmEmit.vl:strAccScanStart` decide which
   bindings accumulate in place; `compiler/ir_str_view.vl:irStrViewSplit` decides which views are
-  held in locals, admitting exactly the reads `strViewReads` names.
+  held in locals, admitting a view any of whose reads `strViewReads` names.
 - **Readers** (consume it): `compiler/wasmEmit.vl:emitStrCatN`,
   `compiler/wasmEmit.vl:strSiteCatTail` and the shared helpers in `compiler/ir_helper.vl`
-  (`irStrHashFnCode`, `irStrEqFnCode`, `irStrConcatFnCode`, `irStrIndexOfFnCode`,
-  `irStrBytesFnCode`), which every map key, `==`, `is` and `print` on a string goes through.
-  `compiler/ir_lower.vl:irLViewOf` is the one reader of a header in locals; the index read,
-  `.length` and the accumulator's parts read through it. It also decides the fused case — a slice
-  temp read once at such a consumer, whose dominance is `takeUse`'s single use rather than the
-  pass's proof.
+  (`irStrHashFnCode`, `irStrEqFnCode`, `irStrEqViewFnCode`, `irStrConcatFnCode`,
+  `irStrIndexOfFnCode`, `irStrBytesFnCode`), which every map key, `==`, `is` and `print` on a
+  string goes through. `compiler/ir_lower.vl:irLViewOf` is the one reader of a header in locals;
+  each read `strViewReads` names reads through it, the legacy slice tail through
+  `compiler/ir_str_view_bytes.vl:strScrField`. It also decides the fused case — a slice temp read
+  once at such a consumer, whose dominance is `takeUse`'s single use rather than the pass's proof.
+  Any other read of a split view takes its header cache (`compiler/ir_str_view_bytes.vl:strViewLazy`).
 
 ## Entry points
 
@@ -96,6 +105,7 @@ miss allocates exact-fit because slack on a miss is retained memory, not garbage
 - `compiler/wasmEmit.vl:strSiteCatTail`: the run-time-checked append for every other place.
 - `compiler/ir_str_view.vl:irStrViewSplit`: which string locals are held as a header in locals.
 - `compiler/ir_lower.vl:irLViewOf`: the one reader of a split or fused view.
+- `compiler/ir_str_view_bytes.vl:strViewLazy`: a split view's header, built once a definition.
 
 ## How it is checked
 
@@ -112,15 +122,15 @@ miss allocates exact-fit because slack on a miss is retained memory, not garbage
 ## Prevents by construction
 
 A program whose output depends on whether a string was built by `+`, a builder, or an append
-that aliases a view someone else still holds.
+that aliases a view someone else still holds. A split view that allocates more than its slice did: every
+value read takes the one header its definition's first such read builds.
 
 ## Status and gaps
 
 Built: the representation, all three lowerings and split views hold today.
 
-- A split view admits the index read, `.length` and accumulator parts. A view read by another
-  consumer (a concat chain, a site append, `==`, `indexOf`, a slice of it) keeps its header: a
-  cost gap, not a wrong value.
+- A read `strViewReads` does not name takes a split view's header, built once a definition; a
+  view no read takes as fields keeps its header. A cost gap, not a wrong value.
 
 - A template-spelled self-append (`` s = `${s}x` ``) is not recognised as an append, so it takes
   the copying lowering: a cost gap, not a wrong value.

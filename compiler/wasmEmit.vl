@@ -1,3 +1,4 @@
+import { strEqCoreIsStr, strScrField } from "./ir_str_view_bytes"
 import { callRefBundleTail } from "./fnrep_conv"
 import {
   mapShapeFoldSet,
@@ -16376,11 +16377,9 @@ function setStrScrI(n: i32) {
 
 // Hoist operand `n` (0 = A, 1 = B) — its header must already be in `strScr() + n`.
 function hoistStrScr(n: i32) {
-  fbLocalGet(strScr() + n)
-  fbStrBack()
+  strScrField([], strScr() + n, 0)
   fbLocalSet(strScr() + 7 + n)
-  fbLocalGet(strScr() + n)
-  fbStrStart()
+  strScrField([], strScr() + n, 1)
   fbLocalSet(strScr() + 9 + n)
   return 0
 }
@@ -17313,7 +17312,8 @@ function strAccIdentOf(binIx: i32): i32 {
 // symmetric, so the literal goes last whichever side it is on, and its length is a constant.
 export function strEqLitOf(binIx: i32, fnIx: i32): i32 {
   const e = nodeAt(binIx)
-  if !(e is BinExpr) || !strEqLitSideOk(binIx, fnIx) { return -1 }
+  // A literal operand takes `emitStrEqLit` only through the plain string core.
+  if !(e is BinExpr) || !strEqCoreIsStr(binIx, fnIx) { return -1 }
   if strLitLenOf(e.binRight) >= 0 { return e.binRight }
   if strLitLenOf(e.binLeft) >= 0 { return e.binLeft }
   return -1
@@ -17329,12 +17329,6 @@ export function strEqFirstOf(e: BinExpr, lit: i32): i32 {
 export function strEqNegTail(e: BinExpr) {
   if e.binOp == "!=" { fbI32Eqz() }
   return 0
-}
-
-// Whether string `==` node `binIx` lowers through the plain string core, so a literal operand
-// may take `emitStrEqLit` instead of `emitEqNonNullCore`.
-function strEqLitSideOk(binIx: i32, fnIx: i32): boolean {
-  return eqCoreKindOfBin(binIx, fnIx, listOpKindOfBin(binIx, fnIx)) == "str"
 }
 
 // Whether string ordering `e` pushes its right operand first: `A > B` is `less(B, A)`, and `<=`
@@ -20061,15 +20055,15 @@ function emitClampIdx(idxSlot: i32, lenSlot: i32) {
 
 // `s.slice(start, end)` over its receiver, start and end on the stack: a view of the receiver's
 // backing over the clamped range, with no copy: its backing, start and len, which the caller
-// builds into a header (`fbStrNew`) or holds in locals.
-export function strSliceTail() {
-  setStrScrI(1)            // raw end → I1
-  setStrScrI(0)            // raw start → I0
-  fbLocalSet(strScr() + 0) // local.set strScrA (receiver)
+// builds into a header (`fbStrNew`) or holds in locals. A receiver in view locals `hv` pushed
+// nothing.
+export function strSliceTail(hv: i32[]) {
+  setStrScrI(1)                                  // raw end → I1
+  setStrScrI(0)                                  // raw start → I0
+  if hv.length != 3 { fbLocalSet(strScr() + 0) } // local.set strScrA (receiver)
   // I2 = len(s) — the HEADER's `len` (field 2). `array.len` here would be the BACKING's
   // physical length, so a slice of a slice would clamp against its parent's extent.
-  pushStrScrRef(0)
-  fbStrLen()
+  strScrField(hv, strScr() + 0, 2)
   setStrScrI(2)
   // I0 = clamp(rawStart, len)
   if emitClampIdx(0, 2) < 0 { return -1 }
@@ -20089,13 +20083,11 @@ export function strSliceTail() {
   setStrScrI(3)
   // The VIEW: same backing, start biased by the receiver's own start, len = I3. This is
   // the whole lowering now — no allocation of elements, no copy.
-  pushStrScrRef(0)
-  fbStrBack()    // field 0: the SHARED backing
-  pushStrScrRef(0)
-  fbStrStart()   // field 1: the receiver's own start …
+  strScrField(hv, strScr() + 0, 0) // field 0: the SHARED backing
+  strScrField(hv, strScr() + 0, 1) // field 1: the receiver's own start …
   pushStrScrI(0)
-  fbI32Bin(106)  // 0x6a i32.add — … plus the clamped slice start
-  pushStrScrI(3) // field 2: len = max(end - start, 0)
+  fbI32Bin(106)                    // 0x6a i32.add — … plus the clamped slice start
+  pushStrScrI(3)                   // field 2: len = max(end - start, 0)
   return 0
 }
 
