@@ -68,7 +68,7 @@ import {
   instVecPathAt,
 } from "./check_bind_rows"
 import { arrowHandsSet } from "./check_arrow_facts"
-import { fnTagCallSetOf, fnTagCalls } from "./check_elab_cap"
+import { fnTagCallSetOf, fnTagCalls, fnTagMembers } from "./check_elab_cap"
 import {
   builtinMethodRunsArgs,
   callDeclFnIx,
@@ -1846,6 +1846,63 @@ function placeSigBuild(): i32 {
     }
     i = i + 1
   }
+  // The members each call through a set is typed by today (`fnTagMembers`) against `setOf`'s.
+  let jsSame = 0
+  let jsNarrow = 0
+  let jsWide = 0
+  let jsOpaque = 0
+  let jsNone = 0
+  for c in fnTagCalls() {
+    const s = fnTagCallSetOf(c)
+    const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
+    if s >= 0 && cn is Call {
+      const today = psSorted(fnTagMembers(s))
+      const mine = psCallMembers(c)
+      let opq = false
+      let j = 0
+      while j < psCallIx.length {
+        if psCallIx[j] == c && psHasI(setOf(psCallPlace[j]), -1) { opq = true }
+        j = j + 1
+      }
+      let kind = ""
+      if opq {
+        jsOpaque = jsOpaque + 1
+        kind = "joinsrc-opaque"
+      } else if mine.length == 0 {
+        jsNone = jsNone + 1
+        kind = "joinsrc-none"
+      } else if psSame(today, mine) {
+        jsSame = jsSame + 1
+      } else if psSubset(mine, today) {
+        jsNarrow = jsNarrow + 1
+        kind = "joinsrc-narrower"
+      } else {
+        jsWide = jsWide + 1
+        kind = "joinsrc-other"
+      }
+      if kind != "" {
+        detail.push(
+          kind
+            + " "
+            + psCalleeText(cn.callFn)
+            + ": today="
+            + psNames(today)
+            + " setOf="
+            + psNames(mine),
+        )
+      }
+    }
+  }
+  const joinRow = ("joinsrc same="
+    + i32ToStr(jsSame)
+    + " narrower="
+    + i32ToStr(jsNarrow)
+    + " other="
+    + i32ToStr(jsWide)
+    + " opaque="
+    + i32ToStr(jsOpaque)
+    + " none="
+    + i32ToStr(jsNone))
   psRows.push(
     "summary calls="
       + i32ToStr(psCallIx.length - skipped)
@@ -1884,6 +1941,7 @@ function placeSigBuild(): i32 {
       + " walks="
       + i32ToStr(psWalks),
   )
+  psRows.push(joinRow)
   let why = "opaque-why"
   for w in psSortedStrs(whyCount.keys()) {
     why = why + " " + w + "=" + i32ToStr(whyCount[w] ?? 0)
