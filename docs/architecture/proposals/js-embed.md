@@ -221,9 +221,6 @@ vl.instance;               // the raw instance
   output, but a host that calls the export directly can build a string that is not UTF-8.
 - The helpers copy one byte per call.
 - Step 3 is not built. Until it is, the tests keep their own print stubs.
-- Five CI workflows key their cached `vl` binary by a `hashFiles` list that does not name
-  `js/loader/loader.js`, which the binary embeds. `scripts/fetch-host.sh`'s source hash does name
-  it.
 
 ## How it is checked
 
