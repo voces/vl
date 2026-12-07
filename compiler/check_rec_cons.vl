@@ -30,6 +30,8 @@ import {
   rcOpDecl,
   rcOpKind,
   rcOps,
+  rcVisitAt,
+  rcVisitDecl,
   recConsOpNote,
   recConsOpsReset,
 } from "./check_rec_cons_ops"
@@ -40,15 +42,19 @@ const FN_FIELD_MSG = "a record under construction holds no field of a function t
 const NOT_BUILT_MSG = "a record under construction is not built yet (D18835)"
 
 // The kinds `recConsKindAt` answers: a field store where some field may be unassigned, a field
-// read there, and `finish`.
+// read there, a whole assignment, `finish`, a read of the binding where every field is assigned,
+// and a field store there.
 export const RC_STORE = 1
 export const RC_READ = 2
-const RC_WHOLE = 3
+export const RC_WHOLE = 3
 export const RC_FINISH = 4
+export const RC_USE = 7
+export const RC_STORE_BUILT = 9
 const RC_CAPTURE = 5
-// A read of the binding where some field may be unassigned, and any other read of it.
+// A read of the binding where some field may be unassigned, and the binding read by a field
+// access or `finish`.
 const RC_EARLY = 6
-const RC_USE = 7
+const RC_OPERAND = 10
 // A field store from a function into a top-level record.
 const RC_FNSTORE = 8
 
@@ -64,7 +70,6 @@ let rcCapMsg: {[i32]: string} = Map()
 let rcClock = 0
 let rcDeclSeq: {[i32]: i32} = Map()
 // The uses a loop's next pass reaches after a `finish`, refused once each.
-let rcLoopRefused: Set<i32> = Set()
 // The records under construction the settled check found, by `LetDecl`.
 let rcRecord: {[i32]: boolean} = Map()
 // The `Ident` a field access or `finish` reads its binding through, left to that form.
@@ -87,7 +92,6 @@ export function recConsPassReset() {
   rcLsBack = []
   rcLsExit = []
   rcFinIds = []
-  rcLoopRefused = Set()
   rcOperand = -1
   return 0
 }
@@ -192,7 +196,7 @@ export function recConsIdent(ix: i32, name: string): boolean {
   const d = rcDeclOf(ix)
   if d < 0 { return false }
   if ix == rcOperand {
-    recConsOpNote(ix, RC_USE, d)
+    recConsOpNote(ix, RC_OPERAND, d)
     return true
   }
   if rcUseRefused(d, name, ix) { return true }
@@ -265,10 +269,9 @@ export function recConsAssign(n: BinExpr, ix: i32) {
   if k >= 0 && (rcFrame[d] ?? -1) == 0 && daFrameDepth() > 0 {
     return recConsOpNote(ix, RC_FNSTORE, d)
   }
-  if k < 0
-    || daIsUnassignedSid(finSid(name))
-    || !daIsUnassignedSid(sidOf(name)) {
-    return 0
+  if k < 0 || daIsUnassignedSid(finSid(name)) { return 0 }
+  if !daIsUnassignedSid(sidOf(name)) {
+    return recConsOpNote(ix, RC_STORE_BUILT, d)
   }
   daMarkAssignedSid(fieldSid(name, tgt.memProp))
   let done = true
@@ -357,7 +360,7 @@ export function recConsSettle() {
   return 0
 }
 
-// A loop's scope, innermost last: its label, its tick, the operations met where the parts its
+// A loop's scope, innermost last: its label, its tick, the visits met where the parts its
 // back edge re-runs open, its definite-assignment mark, and the finished ids live at each
 // `continue` and each `break` that targets it.
 let rcLsLabel: string[] = []
@@ -377,7 +380,7 @@ export function recConsLoopOpen(label: string, blk: boolean): i32 {
   rcLsLabel.push(label)
   rcLsBlk.push(blk)
   rcLsTick.push(rcClock)
-  rcLsOps.push(rcOps.length)
+  rcLsOps.push(rcVisitAt.length)
   rcLsDa.push(-1)
   rcLsBack.push([])
   rcLsExit.push([])
@@ -427,12 +430,11 @@ export function recConsLoopClose(ls: i32, reaches: boolean) {
   const start = rcLsOps[ls]
   for s in back {
     let j = start
-    while j < rcOps.length && finSidOfDecl(rcOpDecl[rcOps[j]] ?? -1) != s {
+    while j < rcVisitAt.length && finSidOfDecl(rcVisitDecl[j]) != s {
       j = j + 1
     }
-    if j < rcOps.length
-      && (rcDeclSeq[rcOpDecl[rcOps[j]] ?? -1] ?? 0) < rcLsTick[ls] {
-      rcLoopUseRefuse(rcOps[j], rcOpDecl[rcOps[j]] ?? -1)
+    if j < rcVisitAt.length && (rcDeclSeq[rcVisitDecl[j]] ?? 0) < rcLsTick[ls] {
+      rcLoopUseRefuse(rcVisitAt[j], rcVisitDecl[j])
     }
   }
   const exit = rcLsExit[ls]
@@ -457,17 +459,24 @@ function finSidOfDecl(d: i32): i32 {
 }
 
 function rcLoopUseRefuse(u: i32, d: i32) {
-  if rcLoopRefused.has(u) { return 0 }
-  rcLoopRefused.add(u)
   const n = nodeAt(d)
   const name = if n is LetDecl { n.letName } else { "" }
   return tErr("`" + name + "` is used after `finish " + name + "`", u)
 }
 
-// The settled check's fact at node `ix` for the IR builder, which decides none of it:
-// `RC_STORE`, `RC_READ` or `RC_FINISH` of a record under construction, else 0.
+// The settled check's fact at node `ix` for the IR builder, which decides none of it: the kind
+// of a record under construction's operation there (`RC_STORE` … `RC_STORE_BUILT`), else 0.
 export function recConsKindAt(ix: i32): i32 {
   const kind = rcOpKind[ix] ?? 0
-  if !(rcRecord[rcOpDecl[ix] ?? -1] ?? false) { return 0 }
-  return if kind == RC_STORE || kind == RC_READ || kind == RC_FINISH { kind } else { 0 }
+  if !recConsIsRecord(rcOpDecl[ix] ?? -1) { return 0 }
+  const pub = kind == RC_STORE
+    || kind == RC_READ
+    || kind == RC_WHOLE
+    || kind == RC_FINISH
+    || kind == RC_USE
+    || kind == RC_STORE_BUILT
+  return if pub { kind } else { 0 }
 }
+
+// Whether the settled check found `LetDecl` `d` a record under construction.
+export function recConsIsRecord(d: i32): boolean { return rcRecord[d] ?? false }

@@ -159,9 +159,12 @@ Complete programs, their output, the refusals and what each call compiles to:
     `r.x = v` stores the local and sets the bit, and `finish r` tests every bit and builds the
     record once. The first read where definite assignment shows every field builds the record
     once and marks it built; a field store where the record may already be built writes that
-    record, so a loop's later pass writes the one record. The per-node kind recorded at the check
-    (`compiler/check_rec_cons.vl:recConsKindAt`: a field store before completion, a field read
-    there, `finish`) is the fact it reads and decides none of; it does not decide a later pass
+    record, so a loop's later pass writes the one record. The facts it reads and decides none
+    of are the settled check's: `compiler/check_rec_cons.vl:recConsIsRecord` per `let`, and
+    `recConsKindAt` per node, a field store before completion (`RC_STORE`), a field read there
+    (`RC_READ`), a whole assignment (`RC_WHOLE`), `finish` (`RC_FINISH`), a read of the binding
+    where every field is assigned, the first of which builds the record (`RC_USE`), and a field
+    store there (`RC_STORE_BUILT`). The kind recorded at the check does not decide a later pass
     at run time.
 
 ## Entry points
@@ -202,13 +205,17 @@ construct it cannot build, and each goes with the slice named:
   `finish` is a flow fact in definite assignment. A loop's scope (`recConsLoopOpen`, opened
   before a `while` condition, and `recConsLoopClose`) joins it over the back edge, the body's
   end and every `continue`, and refuses the first use the next pass reaches; the exit keeps it
-  from the body's end, every `continue` and every `break`. A function that assigns a field of a
-  top-level record under construction is refused for now. Settling runs once, at
+  from the body's end, every `continue` and every `break`. Settling runs once, at
   `checkProgram`'s exit, after every pass and restart; a trial the check rolls back records
   nothing (`compiler/check_rec_cons_ops.vl`).
   - A hoisted nested function that reads a field before completion (`const v = f(); p.y = 2;
     … function f() { return p.y }`) is accepted at the check, since definite assignment does not
     follow calls, so 1b-2 emits an assigned-bit trap there, as S3.2 does at top level.
+  - A function that assigns a field of a top-level record under construction is refused
+    (`RC_FNSTORE`), even where the record is already complete, since the check cannot know
+    completion at the call. 1b-2 removes the refusal: the store becomes a store into the field
+    local that sets its bit, with S3.2's run-time trap where the record is read before
+    completion.
 - **Hidden errors.** A detached body's ordinary errors, an undeclared name or a wrong
   delivery, are not reported until 1c checks the template.
 - **A second reader of type names**, removed by 1c: a bound is read as a union through the
