@@ -26,7 +26,8 @@ export const wasmFrameOffsets = (stack: string | undefined): number[] => {
 
 /**
  * The report of a trap that `engine` raised with `message` while running `bytes`, its frames read
- * from the `stack`; `undefined` when the seed predates the renderer.
+ * from the `stack`; `undefined` when the seed predates the renderer. `codeOffsetDelta` is how far
+ * the engine ran the code from where `bytes` holds it (the JS loader's start deferral).
  */
 export const trapReport = (
   exp: SeedExports,
@@ -34,6 +35,7 @@ export const trapReport = (
   engine: string,
   message: string,
   stack: string | undefined,
+  codeOffsetDelta = 0,
 ): string | undefined => {
   const names = [
     "trapReset",
@@ -59,7 +61,7 @@ export const trapReport = (
     for (const ch of text) at("trapInPush")(ch.codePointAt(0)!);
     at("trapInCommit")(field);
   }
-  for (const off of wasmFrameOffsets(stack)) at("trapFrameAdd")(off);
+  for (const off of wasmFrameOffsets(stack)) at("trapFrameAdd")(off - codeOffsetDelta);
   at("trapReportBuild")();
   const n = at("trapReportLen")();
   const out = new Uint8Array(n);
