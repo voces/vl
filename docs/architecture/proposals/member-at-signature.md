@@ -135,7 +135,9 @@ stored as closures whose calls the walk all recorded; the gaps, each removed by 
 - A class with a list `map` or `filter` receiver or result place, or an element of one, demands
   nothing: the loop hands the receiver's elements to the callback's parameters and stores the
   callback's results in its result, moves the walk does not join (its record has no arguments and
-  no destination), so the class is not shown closed under moves. It closes when the record carries
+  no destination), so the class is not shown closed under moves. A call through the callback's
+  parameter or result class reaches no element the loop hands it, so such a call at a signature
+  not its member's meets the member's own entry and traps. It closes when the record carries
   the receiver's element slot as its argument and the result's element slot as its destination.
 - A class with a union arm place demands nothing: the arm's narrowed read is a move the walk does
   not join to the arm, so the class is not shown closed under moves, and a call at a signature not
@@ -143,8 +145,8 @@ stored as closures whose calls the walk all recorded; the gaps, each removed by 
 - A member with no entry at a key (its own type not assignable to the key's, or a lifted member
   or one with no closure signature of its own) stores its own entry there, and a call at that
   key meets its own signature.
-- A class with a call inside a keyed instance demands nothing: that call's key is read from the
-  template's node (FNREP R4, which keys the call by the instance).
+- A class with a call inside a keyed instance, a list method's call of its callback among them,
+  demands nothing: that call's key is read from the template's node (FNREP R4, which keys the call by the instance).
 - A creation through a function-value cell (`compiler/ir_lower.vl:makeCloCell`, and
   `compiler/wasmEmit.vl:emitClosureValueOf`'s cell branch) stores its function's own id: one cell
   serves every read of the function in its frame, so a per-creation id cannot be stored there.
