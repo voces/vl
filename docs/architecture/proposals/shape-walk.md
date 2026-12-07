@@ -22,6 +22,10 @@ Complete programs, their output, the refusals and what each call compiles to:
 - **A compiler generator for each type-directed feature.** Each derived function written in the
   compiler (deep `is`, a typed decoder, a printer) brings its own generator and its own matrix of
   call-site positions. A shape function is VL, and its calls are ordinary calls.
+- **A partial record a program can see.** A decoder's per-field state is a record under
+  construction ([S2.3](../../spec/statements.md#s2-3)): until every field is assigned it is not a
+  value, so it is never read, passed, captured or returned. That also makes it one local per field
+  by construction, with no escape analysis to decide it.
 - **A second instantiation mechanism.** A shape function's instances use `inst`'s one key
   producer, its substitution reader and its dead-arm facts. Nothing is cloned or copied, and no
   declaration is added to the program, so no reader keyed by node or by name has to learn a
@@ -44,14 +48,23 @@ Complete programs, their output, the refusals and what each call compiles to:
     the upper-bound shapes a hole's demands accumulate (`compiler/check_demands.vl:holeDemandOk`).
   - A bounded match or chain ([T9.13](../../spec/functions.md#t9-13)) is decided here completely,
     once per member, so it records no obligation.
+  - A record under construction is a `let` with an assigned set per field, kept by the definite
+    assignment the check already does for a `let` with no initialiser (S2.3), one bit of state per
+    field instead of one per binding. In a walk body, `r.[f] = v` assigns the entry's field. The
+    binding is not a value until every field is definitely assigned, so a read, pass, capture,
+    return or delivery of it is refused there. `r as? R` is the one form that reads it otherwise,
+    and its operand is the binding under construction, never a value of type `R`, so no fold of
+    `x as? R` over a value of type `R` applies to it.
 - **Check, at each call: the discharge.** A generic that passes its own type parameter to a shape
   function is a shape function too (T9.11), so every chain of such calls starts at an outermost
   call outside every shape function, whose type arguments are closed. The discharge runs there and
   follows the chain, and a refusal is reported along it. It is the one producer of four facts:
   - the arm or branch each type test takes, and the `infer` bindings it makes, including a match
     on a walk name, decided per `$walk` entry;
-  - the test-at-key fact for a value test `x is X` whose `x` has a type parameter's type, so that a
-    type test and a value test over the same name have one decider;
+  - the test-at-key fact for a value test `x is X` whose `x` has a type parameter's type, and for
+    a value test or `as?` whose pattern names a type parameter, an `infer` name or a walk name
+    (`v is F`, `null is F`), so that a type test and a value test over the same name have one
+    decider. The legacy constant-`is` folds do not decide these;
   - each walk's field list, in T9.12's order, with each field's name, index and type;
   - the discharge of the obligations of what it took, through [`assign`](assign.md) and a call's
     own discharge at its vector.
@@ -69,6 +82,10 @@ Complete programs, their output, the refusals and what each call compiles to:
     (the arm taken, the field walked).
   - The discharge is a closure over the parts of the call's types (T9.11). Parts are finite, so it
     ends.
+- **A shape function as a value.** Where the expected type fixes every type parameter
+  (`xs.forEach(log)` with `xs: string[]`), the name is the instance at that vector: the check
+  solves the vector from the expected type, runs the discharge there as at a call, and the value
+  is that instance's function. Only a use that leaves a type parameter open is refused (T9.11).
 - **Instances.** A call to a shape function is an `inst` instance keyed by its solved vector, as
   any generic call is (`compiler/emit_elab.vl:elabRun`). `elabRun` reads the discharge's record at
   the instance's storage-erased vector and decides none of it.
@@ -89,11 +106,16 @@ Complete programs, their output, the refusals and what each call compiles to:
     constants and `x.[f]` as the static read of that entry's field, from the discharge's field
     list.
   - It builds a record walk as one record of `T` from the per-entry values.
+  - It lowers a record under construction to one local per field and one assigned bit per field.
+    `r.x = v` stores the local and sets the bit, and `r as? R` tests every bit and builds the
+    record once. Where definite assignment already shows every field, the bits are dead and the
+    finish is the record's construction.
 
 ## How it would be built
 
-- **Check side.** It adds the upper-bound narrowing of a tested name, the obligation store, and
-  the discharge worklist at the end of the pass. The discharge runs in the check's own pass, and
+- **Check side.** It adds the upper-bound narrowing of a tested name, the obligation store, the
+  discharge worklist at the end of the pass, and per-field definite assignment for a record under
+  construction. The discharge runs in the check's own pass, and
   adds none of its own, unlike `compiler/check_pins.vl:pinDeepIs`, which costs a whole re-check.
   A type argument solved from the result needs the `tyArg` pin round that solving it already
   costs.
@@ -136,14 +158,15 @@ Complete programs, their output, the refusals and what each call compiles to:
       where `eq<T>` compares only `T`'s fields.
 - **How it is checked.** The IR builder refuses internally a type test with no recorded choice
   at the instance, and a node inside a walk read without its `$walk` entry.
-- **Overrides in std's codecs.** A type's own `toJson`, `fromJson` or `show`, declared in its home
-  module, wins over the structural walk, as a template hole prefers a type's own
-  `toString(self)`. It is found the way [M5.4](../../spec/modules.md#m5-4) finds a method: from
-  the module that declares the named or `new` type, never from a third module, so there is no
-  orphan override.
-  - The first slices build no overrides. A walk that reaches a named or `new` type whose home
-    module declares one is refused loudly ("override not yet honoured"), so honouring overrides
-    later changes no program's output.
+- **Overrides in std's codecs.** A `new` type's own `toJson`, `fromJson` or `show`, declared in
+  the module that declares the brand, wins over the structural walk, as a template hole prefers a
+  type's own `toString(self)`. It is found the way [M5.4](../../spec/modules.md#m5-4) finds a
+  method, from that module and never from a third, so there is no orphan override. An alias has
+  none: it is the type it names, and the discharge's key erases it, so `{ name: string }` is one
+  instance whichever alias spells it, and no alias can change how it is written.
+  - The first slices build no overrides. A walk that reaches a `new` type meets the library's
+    `refuse` today (T9.11 does not see through a brand), so honouring overrides later turns a
+    refusal into a program that runs and changes no output.
   - Receiver overloading ([M5.1](../../spec/modules.md#m5-1)): a std shape function exported as a
     self-function overlaps every type, so a module that declares a type's override imports the
     std function under another name, or calls it as a function.
@@ -153,21 +176,33 @@ Complete programs, their output, the refusals and what each call compiles to:
   - the `record` pattern;
   - the list, nullable and map `infer` patterns;
   - the field walk and record walk, `x.[f]` and `f.name`;
+  - the record under construction with `r.[f] = v` and `r as? R` (S2.3);
+  - value tests and `as?` whose pattern is a type parameter or walk name, decided by the discharge;
   - the check side for closed calls;
   - the discharge's record and its readers in `elabRun` and the IR builder;
   - `std:json`'s `fromJson<T>` and `toJson<T>`.
 
-  The decoder keys its per-field state by `f.name`.
+  The decoder keeps its per-field state in a record under construction, and the `std:json` change
+  that makes `JsonError` a `new` type goes through the `std-api-reviewer`.
 - **Second slice.** `if T is` chains, `Set<infer E>` and `f.index`. Union bounds (T9.13) are their
   own PR: they are a separate kind of bound, and not the codec's boundary.
   - The acceptance program reads a record whose fields are `i32`, `f64`, `string`, a string
     literal type, a nullable and a nested record, and builds no `Json`.
-  - It is measured against `parseJson` followed by deep `is`, against Node's `JSON.parse`, and
-    against Rust's `serde_json` and a SIMD C parser built for wasm. The gap is broken down by
-    scanning, key matching, numbers, strings and allocation.
-  - The decoder reads each value once when keys arrive in walk order. Otherwise it reads them
-    twice: the scan skips each value and the record walk decodes it. The measurement reports
-    both, against the one-pass stage-3 prototype.
+  - It measures the decoder the walk produces, `std:json`'s `fromJson` from the examples' §1, not
+    the hand-written prototype `scripts/perf/typed-decode/onepass.vl`. It is measured against
+    `parseJson` followed by deep `is`, against Node's `JSON.parse`, and against Rust's
+    `serde_json` and yyjson built for wasm. The gap is broken down by scanning, key matching,
+    numbers, strings and allocation.
+  - The decoder reads every value once, in any key order and at any depth: a nested record is
+    decoded by its own call at its own position, and only an unknown key's value is skipped. It
+    has no fallback that rescans. The one second scan is on the missing-key error, once, to name
+    the key. The measurement runs the input in walk order and in reverse order, and the two must
+    agree within noise.
+  - A scalar is decoded where it is stored, and only `fromJson` returns `T | JsonError`; a
+    container helper returns `T | null`, one nullable reference. The measurement reports
+    allocations per record against the prototype's.
+  - The path of an error is pushed segment by segment while the error unwinds, and the success
+    path builds no string for it.
 
 ## Compared with serde
 
@@ -184,11 +219,13 @@ What serde has that this design lacks, and how a VL author would get it:
 | per-field `rename`, `skip`, `default` | candidate: attributes on the `type` or `new` declaration, read in a walk as literals beside `f.name` (`f.attr("rename")`), so they stay format-agnostic as serde's are. An attribute on a field of an anonymous structural type would be part of its identity, which T4.1 does not allow. |
 | `tag` for enums, `flatten` | waits on the member walk; `flatten` is a record walk over a field's type |
 | one `Serialize` impl, many formats | each format walks the type itself; a shared event walk (one walk, many sinks) is a std design, not a language one |
-| a hand-written impl for one type | the type's own `toJson(self)` in its home module wins over the walk (How it would be built, "Overrides") |
+| a hand-written impl for one type | a `new` type's own `toJson(self)`, in the module that declares it, wins over the walk (How it would be built, "Overrides") |
+| one typed local per field while deserializing | a record under construction (S2.3), one local per field |
 | a bound that states the type is serializable | a union bound for closed sets of types; for open sets, the closed-call rule and the call's discharge |
 
 The overrides follow M5.4, so coherence needs no new mechanism: an override is declared only in
-the module that declares the named or `new` type, which is Roc's rule for its abilities. Options
+the module that declares the `new` type, which is Roc's rule for its abilities: derived
+structurally for structural types, written by hand only for nominal ones. Options
 are literals a walk reads, never calls evaluated at compile time, so VL does not grow a second
 meta-language beside `match T`.
 
@@ -205,15 +242,12 @@ the contract a keyed container relies on.
   A shape function does not satisfy a method bound until this is designed (T9.11).
 - The member walk over a union's members. It waits on the order it visits them in, which a codec
   that writes member indexes depends on; serde's structural fingerprint is the candidate. A binary codec's tag byte for a tagged union is that index (examples §9).
-- A shape function used as a value (`const p = fromJson<User>`, `xs.map(toString)`), and a call
-  T9.9 dispatches at run time. Both are refused until designed.
-- A `new` type: the serde design serializes one as its base, but T10.2 lets only the brand's own
-  `as` make it. A match does not see through a brand, so today a branded field meets the
-  library's `refuse`. **Proposed resolution, planned:** the `new` type's own module may declare
-  its codec, or the per-type override function the walk calls first. Only that module may cross
-  its brand, so serde's decision F (a newtype written as its base) holds with no brand made
-  outside it. This is the same mechanism as the per-type override for `rename`, `skip` and
-  `default`.
+- A shape function used as a value where a type parameter is left open (`const p = show`), and a
+  call T9.9 dispatches at run time. Both are refused until designed. A use whose expected type or
+  explicit type arguments fix every parameter is the instance there (T9.11).
+- Overrides, once built: the `new` type's own module declares its codec, and only that module may
+  cross its brand, so serde's decision F (a newtype written as its base) holds with no brand made
+  outside it. Until then a branded field meets the library's `refuse`.
 - A bound inferred from `refuse`: when every arm of an unbounded match that does not refuse is a
   closed type, their union is the bound, checked at the call site and shown in hover and
   signatures, so the function is checked once as a bounded one is. An arm that is `record` or an
@@ -229,8 +263,9 @@ the contract a keyed container relies on.
 - A walk over a record with a function-typed field, after FNREP R4.
 - A key dispatch that lowers to a switch on the key's bytes, `match k { for field f: F in T: f.name
   => … }`, instead of one compare per field: the walk generating a string match's arms.
-- Per-field state in a decoder: a list indexed by `f.index`, which scalar replacement of a
-  fixed-length list would turn into locals. That is a general optimizer mechanism.
+- Duplicate keys: a record under construction keeps the last write, as `JSON.parse` does, and
+  `parseJson` refuses a repeat today. Whether `fromJson` refuses one, with a bit per field kept
+  by the decoder, is `std:json`'s choice at the slice.
 
 ## Design record
 
@@ -357,6 +392,8 @@ for what it rules (its `Why:` lines); this record keeps the alternatives.
     - Decision: `x.[f]` only reads, and a value of `T` is built whole. Coordinator.
     - Reason: no `readonly` field is written, and no type other than `T` is computed, which keeps
       Q25 at (a).
+    - Extended by entry 23: a record under construction is the per-field locals option, written
+      `r.[f] = v`. A value's `x.[f]` still only reads.
 12. **Does the `Json` tree go?** Raised by: the owner.
     - Options: delete `Json`; keep two decoders; keep `Json` with one decoder.
     - Decision: keep `Json` as the dynamic value, delete the typed paths through it, and make
@@ -374,6 +411,7 @@ for what it rules (its `Why:` lines); this record keeps the alternatives.
     - Reason: wasm offers 128-bit SIMD and GC arrays a SIMD load cannot read, which V8's native
       parser is not limited by.
     - Fuel versus wall-clock time is a measurement question for the ratchets, not for this page.
+    - Narrowed by entry 22: the acceptance measures the decoder the walk produces.
 15. **What does an arm know about `T`?** Raised by: the adversarial re-check.
     - Options:
       - nothing, with each operator in an arm resolved per call;
@@ -410,6 +448,7 @@ for what it rules (its `Why:` lines); this record keeps the alternatives.
     - Reason: deciding later would silently change what programs print once the preference lands,
       the same door entry 10 closed for brands. Home-module scoping is M5.4's existing no-orphan
       rule and Roc's.
+    - Narrowed by entry 27: an override applies to `new` types only.
 19. **What does the discharge's key keep?** Raised by: round 3's alternatives review.
     - Decision: brands, which T9.11 and the brand's own codec need; not aliases, which are
       transparent. Coordinator ruling.
@@ -425,3 +464,99 @@ for what it rules (its `Why:` lines); this record keeps the alternatives.
       at any depth. A walk over names alone is allowed. Coordinator ruling.
     - Reason: the refusal exists because a function value would be delivered per walk entry before
       the function-storage rework, and only those two forms deliver one.
+22. **What does the acceptance measure, and how does a scalar avoid a box?** Raised by: the
+    performance cross-examination.
+    - Finding: `scripts/perf/typed-decode/onepass.vl` writes fields in place, keeps a `seen` bit
+      set and reads in one pass, none of which the design could express. The examples' decoder,
+      expanded by hand, measured about 2.8 times the prototype and no faster than `parseJson`
+      followed by deep `is`, and the main step was every leaf returning `X | JsonError`.
+    - Options: an unboxed `T | JsonError` result; the error in a cursor slot with helpers that
+      return `T`.
+    - Decision: the acceptance measures the decoder the walk produces, and the error lives in the
+      cursor; only `fromJson` returns `T | JsonError`. Coordinator ruling.
+    - Refinement, made while writing the decoder: a helper that returns `T` needs a value of `T`
+      on its error path, and a literal type such as `"order"` gives none. So a scalar is decoded
+      where it is stored (a field of a record under construction, or a list's push) and tested
+      there with `v is F`, which needs no value it lacks. A container helper returns `T | null`,
+      one nullable reference with no box. The coordinator may rule otherwise.
+23. **Per-field state: how is the decoder one pass in any key order?** Raised by: the performance
+    cross-examination.
+    - Finding: the two-pass read scanned a byte at record depth `d` about `d` times, and a fast
+      path that retried per level on a key out of order cost `2^depth`. JSON from another producer
+      is in its declaration order, so a walk-order fast path almost never fires on it.
+    - Options:
+      - a list indexed by `f.index`, which scalar replacement of a fixed-length list would turn
+        into locals;
+      - a write-once `x.[f] = v` into a record under construction, with definite assignment
+        checked where the record is finished;
+      - per-field locals declared by a walk.
+    - Decision: a record under construction (S2.3), the coordinator's preferred mechanism, chosen
+      by this lane with the architecture review's verdict.
+      - Definite assignment where a loop cannot show it is a run-time test, `r as? R`, which
+        returns `null` instead of a partial record.
+      - A repeated write keeps the last value, where the coordinator's sketch said write-once: a
+        loop cannot show a field is written once, and a run-time refusal would need its own error
+        channel. A decoder that refuses repeats keeps a bit per field.
+      - No fallback rescans. The one second scan is on the missing-key error, to name the key.
+    - Reason: it is serde's one typed local per field. Since the binding is not a value until
+      finished, it is locals by construction, with no optimizer pass to decide it. It is a general
+      feature: a record can be built field by field outside any walk.
+24. **Who decides `v as? T` and `v is F`?** Raised by: the performance cross-examination.
+    - Decision: a value test whose pattern names a type parameter, an `infer` name or a walk name
+      is decided at the key, by the discharge, not by the legacy constant-`is` folds. Coordinator
+      ruling.
+    - Reason: it is the decoder's hottest line, and the folds are legacy that INST I3 removes.
+25. **A multi-member arm computes at the union.** Raised by: the performance cross-examination.
+    - Options: a `Cost:` line; a lint on an operator over the scrutinee's value in a union-pattern
+      arm.
+    - Decision: the `Cost:` line in T9.12, and no new lint. Coordinator ruling.
+    - Reason: the arm is checked once, so its nodes are typed at the union, and substitution does
+      not change that type.
+26. **When is an error's path built?** Raised by: the performance cross-examination.
+    - Decision: while the error unwinds, one segment per level, reversed once at `fromJson`. The
+      success path builds no path. Coordinator ruling.
+27. **Overrides against an alias-erased key.** Raised by: the edge-case cross-examination,
+    against entries 18 and 19.
+    - Finding: the key erases aliases, so `{ name: string }` is one instance whether module A's
+      `User` or module C's `Person` spells it, and it cannot take A's override for one and C's for
+      the other.
+    - Options: overrides for `new` types only (Roc's rule); a key that keeps alias names, and the
+      split instances that costs.
+    - Decision: `new` types only. Coordinator ruling, narrowing entry 18.
+    - Reason: the key already keeps brands, and an alias is the type it names (T10.1).
+28. **Does transitive shape-ness spread "not a value"?** Raised by: the edge-case
+    cross-examination.
+    - Finding: a hole parameter counts as a type parameter, so `function log(v) { print(show(v)) }`
+      is a shape function, and `xs.forEach(log)` was refused for what `log`'s body calls.
+    - Decision: a shape function named where the expected type fixes every type parameter is the
+      instance at that key, and a value there. The refusal stays only where something is left
+      open. Coordinator ruling.
+29. **`T | JsonError` when `T` fits `JsonError`.** Raised by: the edge-case cross-examination.
+    - Finding, probed on master: with a plain record `JsonError`, a wider record of `T` passes
+      `r is JsonError` by width.
+    - Options: an arm `JsonError => refuse` ahead of `record`; make `JsonError` a `new` type.
+    - Decision: a `new` type. Coordinator ruling.
+    - Reason: it holds by construction. Probed: a brand is told apart from a wider record, and a
+      union of the brand with its exact base is refused by T10.2. `fromJson<JsonError>` meets the
+      library's `refuse`, since a match does not see through a brand.
+30. **A null test on a value of `T` in the nullable arm.** Raised by: the edge-case
+    cross-examination.
+    - Decision: in the `(infer U) | null` arm, a value of `T` that a test against `null` narrows is
+      a `U` (T9.11). Coordinator ruling.
+    - Reason: every codec writes `if x == null { … } else { f<U>(x) }`.
+31. **The examples' `readRecord` on an unknown key.** Raised by: the edge-case
+    cross-examination.
+    - Finding: `key` consumed nothing when no field matched, so `colon` met the key's quote.
+    - Decision: the unknown key is skipped with `skipKey`, then its value with `skip`.
+32. **A propagating `as` to a nullable heap type from a wider union.** Raised by: the edge-case
+    cross-examination.
+    - Finding: `f(k) as NStr` with `f` returning `string | null | E` is check-clean and an invalid
+      module. Filed as a clause-1 row (the PR body names it); the coordinator routes the fix. The
+      decoder in the examples no longer uses that cast.
+33. **Questions the cross-examination left to the spec.**
+    - A non-regular generic alias (`type Nest<T> = { v: T, next: Nest<T[]> | null }`): refused by
+      T9.8, probed on master, so parts are finite. T9.11 now cites it.
+    - Tuples and optional fields: VL has neither (T6.3; an optional field is `T | null`, T5.1), so
+      the parts list and the patterns are complete. T9.11 now says so.
+    - Nesting: `open` and `more` share `std:json`'s cap of 128, so a recursive `read` or `skip`
+      fails on hostile input instead of trapping.

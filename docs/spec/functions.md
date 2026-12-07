@@ -611,8 +611,14 @@ its type parameters and a value in scope is refused where a match or test reads 
   type `T`: a member, operator or call on it resolves through `X`, and `x` itself is returned or
   delivered as a `T`. Narrowing gives reads only: a write through a value of `T` (a field, element
   or entry store, or a member that writes, such as `push`) is refused there, since a `T` that fits
-  `X` may be `readonly` or hold narrower fields. A value delivered into `T` from
-  elsewhere is still checked at each call, since fitting `X` does not make `X` fit `T`.
+  `X` may be `readonly` or hold narrower fields. A record under construction is not yet a value
+  ([statements.md §S2.3](statements.md#s2-3)), so its fields are assigned. A value delivered into
+  `T` from elsewhere is still checked at each call, since fitting `X` does not make `X` fit `T`.
+  In the `(infer U) | null` arm, a value of `T` that a test against `null` narrows is a `U`.
+- **Value tests.** A value test `x is P`, or a cast `x as? P`, whose pattern names a type
+  parameter, an `infer` name or a walk name is the test against the type that name stands for at
+  each instance, and `x is P` narrows `x` to that name. At an instance where every value of `x`
+  fits, or none does, the test is a constant.
 - **Opaque.** A type parameter the function matches, tests or walks has no bound outside its arms
   and branches, and neither has a walk name outside a match on it, nor `T` under `_` or an
   unbounded `else`. A value of such a type may only be delivered, compared with `null` (decided at
@@ -647,10 +653,16 @@ its type parameters and a value in scope is refused where a match or test reads 
   ([T9.8](#t9-8)). A generic that only passes its type parameter on is not limited this way:
   `toJson([x])` in it is a closed call at its own instance. The parts of a type are the type
   itself, a record's field types, a list's element type, a map's key and value types, a set's
-  element type, a nullable's type without `null`, and the parts of each of these.
+  element type, a nullable's type without `null`, and the parts of each of these. A type has
+  finitely many parts, since a generic type that uses itself at a larger type argument is refused
+  ([T9.8](#t9-8)). VL has no tuples ([records.md §T6.3](records.md#t6-3)), and an optional field
+  is a field of a nullable type ([records.md §T5.1](records.md#t5-1)), so the list is complete.
 - **Refusals.** A refusal at a call names the call chain that reached it and the step that produced
-  it: the arm or branch taken and the field walked. A shape function is not a value, it does not
-  satisfy a method bound ([T9.2](#t9-2)), and [T9.9](#t9-9) dispatches to none.
+  it: the arm or branch taken and the field walked. A shape function named where the expected
+  type fixes every one of its type parameters, as `xs.forEach(log)` with `xs: string[]` fixes
+  `log`'s, is its instance at those types, and is a value there. Anywhere else a shape function
+  is not a value. It does not satisfy a method bound ([T9.2](#t9-2)), and [T9.9](#t9-9)
+  dispatches to none.
 - **Uncalled.** A shape function no call reaches is checked at its declaration only, against its
   bound if it has one. This is an exception to [T9.5](#t9-5)'s build at the default: there is no
   instance to build, and the default would take an arm no program asked for.
@@ -749,6 +761,20 @@ function double<T>(x: T): T {
 print(double(3)) // refused: return: expected i32, got i32 | f64 (the body of `double`; T = i32); write one arm per type, or bound `T` by the union
 ```
 
+```vl
+// diverges: D18835
+function label<T>(x: T): string {
+  return match T {
+    (infer U) | null => if x == null { "none" } else { label<U>(x) }
+    string => x
+    _ => "?"
+  }
+}
+const f: (s: string | null) => string = label
+print(f("a")) // prints a
+print(f(null)) // prints none
+```
+
 > Status: not built (D18835). Today a type parameter as a `match` scrutinee or on the left of `is`
 > is refused as an undeclared identifier, `refuse "…"` as an arm body is a parse error, and an
 > `infer` pattern is refused as a pattern that is not a type. A value named like a type parameter
@@ -807,7 +833,7 @@ print(double(3)) // refused: return: expected i32, got i32 | f64 (the body of `d
 Dropping unchosen arms and branches is a one-way door: undoing it would refuse every shape
 function whose unchosen arm is wrong at some instance, and so is making a generic that calls one a
 shape function too. Which arm a type fits is one-way as well: relaxing the union, `new` or
-distribution exceptions would change which arm existing programs take. A shape function as a value, a lambda in a walk and a function value read by
+distribution exceptions would change which arm existing programs take. A shape function as a value where a type parameter is left open, a lambda in a walk and a function value read by
 a walk are refused so that their meaning can be chosen later.
 
 <a id="t9-12"></a>**T9.12** **[planned]** `for field f: F in T { … }` repeats its block once per field of
@@ -820,10 +846,12 @@ In each copy:
   are decided per field;
 - `f.name` is its name as a string literal;
 - `f.index` is its position in that order, as an `i32` literal;
-- `x.[f]` reads field `f` of a value `x` of type `T`.
+- `x.[f]` reads field `f` of a value `x` of type `T`;
+- `r.[f] = v` assigns field `f` of a record of type `T` under construction
+  ([statements.md §S2.3](statements.md#s2-3)), with `v` delivered to `F`.
 
-`f` is not a value and is used only in those three forms. `x.[e]` with any other `e` is refused,
-since it is not computed field access, and `x.[f]` is never written.
+`f` is not a value and is used only in those forms. `x.[e]` with any other `e` is refused,
+since it is not computed field access, and a value's `x.[f]` is never written.
 
 A record literal `{ for field f: F in T: e }` builds a value of type `T`, with each `e` delivered
 to its field's type `F`, and the `e`s evaluated in the walk's order, as
@@ -833,7 +861,7 @@ included.
 The walk is refused:
 - at an instance where `T` is not one record type, or is a `new` type;
 - over a walk name;
-- where it reads `x.[f]`, or builds field `f` in a record walk, and `F` holds a function type
+- where it reads `x.[f]`, or builds or assigns field `f`, and `F` holds a function type
   anywhere in it: as itself, or as a member, element, value or field. The refusal is "`x.[f]` at
   field `onClick` reads a function value, which a walk does not carry yet; a walk that reads only
   `f.name` or `f.index` is accepted". A walk that reads only those is not refused;
@@ -900,9 +928,13 @@ print(count(3)) // refused: `for field` walks a record, and `i32` is not one
 
 > Status: not built (D18835); `for field` is a parse error today.
 
-> Cost: a walk costs nothing at run time: each copy reads its field at a static position. The
-> code grows with the fields walked, at each instance. A walk over a walk name is refused, so
-> nesting goes through a call, which the instances share. Once built, `tests/vl_scaling_shape_test.ts`
+> Cost: a walk costs nothing at run time: each copy reads its field at a static position, and a
+> record under construction is one local per field until `as?` builds the record. The code grows
+> with the fields walked, at each instance. A walk over a walk name is refused, so nesting goes
+> through a call, which the instances share. In a type match's arm with several members
+> (`i32 | f64 => x * 2`), an operator on a value of the scrutinee's type resolves through the
+> union at every instance, so it computes at the union even where `T` is `i32`; one arm per type
+> computes at that type. Once built, `tests/vl_scaling_shape_test.ts`
 > case "field walk: code linear in fields" holds it.
 
 > Why: Two spellings of a record with the fields in another order are one type
@@ -910,9 +942,10 @@ print(count(3)) // refused: `for field` walks a record, and `i32` is not one
 > the spelling. A flat record is identified by its declaration, so its order is the declared one. A
 > record walk evaluates its fields in that order too, so a decoder that reads a stream field by
 > field can build the record in one walk.
-> `x.[f]` is a spelling of its own because `x.f` reads a field literally named `f`. It only reads:
-> a value of `T` is built whole by a record walk, so a `readonly` field
-> ([records.md §T4.9](records.md#t4-9)) is never written and no type other than `T` is computed. A
+> `x.[f]` is a spelling of its own because `x.f` reads a field literally named `f`. On a value it
+> only reads: a value of `T` is built whole, by a record walk or by finishing a record under
+> construction, so a `readonly` field ([records.md §T4.9](records.md#t4-9)) is never written
+> once a program can read it, and no type other than `T` is computed. A
 > lambda or nested function in a walk body would be one function per field, and a function value
 > read through `x.[f]` a different function representation per field; both are refused rather than
 > given a meaning the rest of the language has not settled. A walk over the names alone delivers

@@ -17,133 +17,253 @@ order, not in the order they are written.
 ## 1. `fromJson<T>`: text to a typed value, with no `Json` tree
 
 `std:json` would hold this. The cursor helpers are ordinary VL over the bytes and are not shown:
-`ws`, `peek`, `open`, `more`, `colon`, `key`, `skip`, `nul`, `bool`, `int32`, `int64`, `float`,
-`str` and `err`. Each returns its value or a `JsonError`. A bare `as` hands that `JsonError` to the
-caller ([expressions.md §E8.6](../../spec/expressions.md#e8-6)). `key(c, name)` compares the
-bytes at the cursor with `name` and builds no string.
+`ws`, `peek`, `open`, `more`, `colon`, `key`, `skipKey`, `skip`, `nul`, `bool`, `int32`, `int64`,
+`float`, `str`, `hasKey` and `fail`. None returns an error. A helper that fails calls `fail`, which
+keeps the first error in the cursor's `err` slot, and returns a plain value (`false`, `0`, `""`)
+that its caller discards. `key(c, name)` compares the bytes at the cursor with `name`, quotes
+included, consumes them on a match and builds no string. `open` and `more` count the nesting depth
+and fail past `std:json`'s cap of 128, as `parseJson` does, so hostile input is an error, not a
+trap.
 
 ```vl
 import { toString } from "std:fmt"
 
-export function fromJson<T>(s: string): T | JsonError {
-  const c: Cur = { s: s, i: 0 }
-  const v = read<T>(c, "") as T
-  ws(c)
-  if c.i < s.length { return err(c, "syntax", "", "text after the value") }
-  return v
+export type JsonError = new {
+  at: i32,
+  kind: "syntax" | "duplicate" | "depth" | "nonfinite" | "shape",
+  path: string,
+  msg: string,
 }
 
-function read<T>(c: Cur, path: string): T | JsonError {
-  return match T {
-    null => nul(c, path)
+type Cur = { s: string, i: i32, depth: i32, err: JsonError | null, path: string[] }
+
+export function fromJson<T>(s: string): T | JsonError {
+  const c: Cur = { s: s, i: 0, depth: 0, err: null, path: [] }
+  const one: T[] = []
+  pushOne<T>(c, one)
+  if c.err == null {
+    ws(c)
+    if c.i < s.length { fail(c, "syntax", "text after the value") }
+  }
+  const e = c.err
+  if e != null { return withPath(e, c.path) }
+  return one[0]
+}
+
+// Reads one value at the cursor and appends it to `out`. On an error it appends nothing.
+function pushOne<E>(c: Cur, out: E[]) {
+  ws(c)
+  if peek(c) == 110 {
+    nul(c)
+    if null is E { out.push(null) } else { fail(c, "shape", "null where the type is not nullable") }
+    return
+  }
+  match E {
+    null => fail(c, "shape", "a value where the type is null")
+    boolean | null => {
+      const v = bool(c)
+      if v is E { out.push(v) } else { fail(c, "shape", "a boolean outside the type") }
+    }
+    i32 | null => {
+      const v = int32(c)
+      if v is E { out.push(v) } else { fail(c, "shape", "a number outside the type") }
+    }
+    i64 | null => {
+      const v = int64(c)
+      if v is E { out.push(v) } else { fail(c, "shape", "a number outside the type") }
+    }
+    f64 | null => {
+      const v = float(c)
+      if v is E { out.push(v) } else { fail(c, "shape", "a number outside the type") }
+    }
+    string | null => {
+      const v = str(c)
+      if v is E { out.push(v) } else { fail(c, "shape", "a string outside the type") }
+    }
     (infer U) | null => {
-      ws(c)
-      if peek(c) == 110 { nul(c, path) } else { read<U>(c, path) }
+      const v = read<U>(c)
+      if v != null { out.push(v) }
     }
-    boolean => {
-      const v = bool(c, path) as boolean
-      (v as? T) ?? err(c, "shape", path, "a boolean outside the field's literal type")
+    _ => {
+      const v = read<E>(c)
+      if v != null { out.push(v) }
     }
-    i32 => {
-      const v = int32(c, path) as i32
-      (v as? T) ?? err(c, "shape", path, "a number outside the field's literal type")
-    }
-    i64 => {
-      const v = int64(c, path) as i64
-      (v as? T) ?? err(c, "shape", path, "a number outside the field's literal type")
-    }
-    f64 => float(c, path)
-    string => {
-      const v = str(c, path) as string
-      (v as? T) ?? err(c, "shape", path, "a string outside the field's literal type")
-    }
+  }
+}
+
+// A container at the cursor, or null after an error.
+function read<T>(c: Cur): T | null {
+  return match T {
+    record => readRecord<T>(c)
     (infer E)[] => {
       const out: E[] = []
-      open(c, 91, path) as i32
-      while more(c, 93, path) as boolean {
-        out.push(read<E>(c, path + "/" + toString(out.length)) as E)
+      if !open(c, 91) { return null }
+      while more(c, 93) {
+        pushOne<E>(c, out)
+        if c.err != null {
+          c.path.push(toString(out.length))
+          return null
+        }
       }
       out
     }
     {[infer K]: infer V} => {
       const out: {[K]: V} = Map()
-      open(c, 123, path) as i32
-      while more(c, 125, path) as boolean {
-        const k = str(c, path) as string
-        colon(c, path) as i32
-        out[readKey<K>(c, k, path) as K] = read<V>(c, path + "/" + k) as V
+      const one: V[] = []
+      if !open(c, 123) { return null }
+      while more(c, 125) {
+        const k = str(c)
+        if colon(c) { pushOne<V>(c, one) }
+        if c.err != null {
+          c.path.push(k)
+          return null
+        }
+        const key = readKey<K>(c, k)
+        if c.err != null { return null }
+        out[key] = one[0]
+        one.clear()
       }
       out
     }
-    Set<infer E> => {
-      const out: Set<E> = Set()
-      open(c, 91, path) as i32
-      while more(c, 93, path) as boolean { out.add(read<E>(c, path + "/" + toString(out.length)) as E) }
-      out
-    }
-    record => readRecord<T>(c, path)
     function => refuse "a function value cannot be read from JSON"
-    _ => refuse "fromJson reads null, booleans, numbers, strings, lists, maps, sets and records; a union other than `X | null` waits on the member walk"
+    _ => refuse "fromJson reads null, booleans, numbers, strings, lists, maps and records; a union other than `X | null` waits on the member walk, and a `new` type on its own module's codec"
   }
 }
 
 // A JSON object key is text; a map keyed by an integer reads it as serde_json does.
-function readKey<K>(c: Cur, k: string, path: string): K | JsonError {
+function readKey<K>(c: Cur, k: string): K {
   return match K {
-    string => (k as? K) ?? err(c, "shape", path, "a key outside the map's key type")
-    i32 => parseI32(k) ?? err(c, "shape", path + "/" + k, "a key that is not an i32")
-    i64 => parseI64(k) ?? err(c, "shape", path + "/" + k, "a key that is not an i64")
-    _ => refuse "a JSON object key must be a string or an integer"
+    string => k
+    i32 => {
+      const n = parseI32(k)
+      if n == null { fail(c, "shape", "a key that is not an i32") }
+      n ?? 0
+    }
+    i64 => {
+      const n = parseI64(k)
+      if n == null { fail(c, "shape", "a key that is not an i64") }
+      n ?? 0
+    }
+    _ => refuse "a JSON object key is a string, an i32 or an i64"
   }
 }
 
-function readRecord<T>(c: Cur, path: string): T | JsonError {
-  const at: i32[] = []
-  for field f: F in T { at.push(-1) }
-  open(c, 123, path) as i32
-  while more(c, 125, path) as boolean {
-    let hit = -1
+function readRecord<T>(c: Cur): T | null {
+  let out: T
+  for field f: F in T {
+    if null is F { out.[f] = null }
+  }
+  const start = c.i
+  if !open(c, 123) { return null }
+  while more(c, 125) {
+    let hit = false
     for field f: F in T {
-      if hit < 0 && key(c, f.name) { hit = f.index }
+      if !hit && key(c, f.name) {
+        hit = true
+        if colon(c) {
+          ws(c)
+          if peek(c) == 110 {
+            nul(c)
+            if null is F { out.[f] = null } else { fail(c, "shape", "null where the field is not nullable") }
+          } else {
+            match F {
+              null => fail(c, "shape", "a value where the field is null")
+              boolean | null => {
+                const v = bool(c)
+                if v is F { out.[f] = v } else { fail(c, "shape", "a boolean outside the field's type") }
+              }
+              i32 | null => {
+                const v = int32(c)
+                if v is F { out.[f] = v } else { fail(c, "shape", "a number outside the field's type") }
+              }
+              i64 | null => {
+                const v = int64(c)
+                if v is F { out.[f] = v } else { fail(c, "shape", "a number outside the field's type") }
+              }
+              f64 | null => {
+                const v = float(c)
+                if v is F { out.[f] = v } else { fail(c, "shape", "a number outside the field's type") }
+              }
+              string | null => {
+                const v = str(c)
+                if v is F { out.[f] = v } else { fail(c, "shape", "a string outside the field's type") }
+              }
+              (infer U) | null => {
+                const v = read<U>(c)
+                if v != null { out.[f] = v }
+              }
+              _ => {
+                const v = read<F>(c)
+                if v != null { out.[f] = v }
+              }
+            }
+          }
+        }
+        if c.err != null { c.path.push(f.name) }
+      }
     }
-    colon(c, path) as i32
-    if hit >= 0 {
-      if at[hit] >= 0 { return err(c, "duplicate", path, "duplicate key") }
-      at[hit] = c.i
+    if !hit {
+      skipKey(c)
+      if colon(c) { skip(c) }
     }
-    skip(c, path) as i32
+    if c.err != null { return null }
   }
-  const end = c.i
-  const out: T = { for field f: F in T: fieldAt<F>(c, at[f.index], path + "/" + f.name) as F }
-  c.i = end
-  return out
+  const r = out as? T
+  if r == null { missing<T>(c, start) }
+  return r
 }
 
-function fieldAt<F>(c: Cur, start: i32, path: string): F | JsonError {
-  if start >= 0 {
-    c.i = start
-    return read<F>(c, path)
+// Names the first non-nullable field the object at `start` lacks. It runs only on that error.
+function missing<T>(c: Cur, start: i32) {
+  for field f: F in T {
+    if c.err == null && !(null is F) && !hasKey(c, start, f.name) {
+      fail(c, "shape", "missing key")
+      c.path.push(f.name)
+    }
   }
-  return match F {
-    (infer U) | null => null
-    _ => err(c, "shape", path, "missing key")
+}
+
+// The path is pushed innermost first while the error unwinds, so it is reversed once here.
+function withPath(e: JsonError, segs: string[]): JsonError {
+  let p = ""
+  let i = segs.length - 1
+  while i >= 0 {
+    p = p + "/" + segs[i]
+    i = i - 1
   }
+  const out: JsonError = { at: e.at, kind: e.kind, path: p, msg: e.msg }
+  return out
 }
 ```
 
-A record is read in two steps.
-1. One pass over the object notes where each field's value starts, by `f.index`, and skips the
-   value.
-2. One record walk builds the record whole, decoding each field from where it starts.
-
-So no partial record exists and no `readonly` field is written. The slice adds a fast path
-inside `fieldAt`: when keys arrive in walk order, as `toJson` writes them, each value is decoded
-in the first pass and the skip is not paid.
-
-Every arm that delivers into `T` converts with `as?`. Inside an arm, `T` only has the pattern as an
-upper bound (T9.11): at `T = "order"`, a `string` fits `T`'s bound but is not an `"order"`. So
-`kind: "order"` refuses any other string, and an `i32` field of a literal type refuses any other
-number.
+How it reads:
+- **One pass, any key order.** `readRecord` keeps the record under construction `out`
+  ([statements.md §S2.3](../../spec/statements.md#s2-3)): one typed local per field, as serde's
+  derive keeps one. Each key is matched against the field names, its value is decoded straight
+  into its field, and `out as? T` builds the record once at the end. A nested record is read by
+  its own `readRecord` at its own position, so every byte is read once at every depth. Only an
+  unknown key's value is skipped, and that skip is the only time its bytes are scanned.
+- **No box per value.** A scalar is decoded where it is stored: into a field of `out`, or pushed
+  onto a list. A container helper returns `T | null`, and a record, list or map with `null` is one
+  nullable reference. Nothing travels as `T | JsonError`: the error lives in the cursor, and only
+  `fromJson` returns the union. At `F = i32`, `v is F` holds for every value, so it is a
+  constant and the field store is the whole arm (T9.11, value tests).
+- **Literal types.** `v is F` at `F = "order"` is a run-time compare, and a string outside the
+  literal is an error. No arm needs a value of `F` it does not have, so a literal type needs no
+  special case.
+- **Absent and repeated keys.** A nullable field starts as `null`, so an absent one reads as
+  `null`. A repeated key keeps its last value, as `JSON.parse` does. `std:json` refuses a repeat
+  today; a reader that refuses a repeat keeps a bit per field of its own. A missing key that is not
+  nullable leaves `out` unfinished, `as?` returns `null`, and `missing` scans the object once more
+  to name the key. That second scan happens only on that error.
+- **Errors and paths.** A failing helper leaves the cursor at the error, and each level returns as
+  soon as `c.err` is set, pushing its own segment as it returns. The success path builds no path
+  string.
+- **`JsonError` is a `new` type.** A decoded `T` therefore never fits it by width, and
+  `r is JsonError` tests the brand. `fromJson<JsonError>` meets `read`'s `refuse`, since a `new`
+  type is read only by its own module's codec. A `T` whose type is `JsonError`'s base, which no
+  run-time test could tell from the brand, makes `T | JsonError` a union the brand rule refuses
+  ([functions.md §T10.2](../../spec/functions.md#t10-2)).
 
 A nested record with a list, a map, a literal, a nullable field and an `i64`:
 
@@ -593,7 +713,7 @@ function clear<T>(x: T): T {
 ```
 
 ```
-[ERROR]: `x.[f]` only reads; build a `T` whole with `{ for field f: F in T: … }`
+[ERROR]: `x.[f]` on a value only reads; assign the fields of a record under construction (`let r: T`), or build a `T` with `{ for field f: F in T: … }`
 ```
 
 **`x.[f]` outside a walk:**
@@ -652,37 +772,58 @@ function cell⟨string | null⟩(x: string | null): string {
 ```
 
 `readRecord⟨{ id: i32, name: string }⟩`: the key dispatch is a chain of byte compares against the
-field names, and each value is decoded at its own type, with no box and no key string.
+field names. At `F = i32`, `null is F` is false and `v is F` holds for every value, so each field's
+code is one decode and one store. The record under construction is two locals and two assigned
+bits, and `as?` tests the bits and builds the record once.
 
 ```vl
-function readRecord⟨{ id: i32, name: string }⟩(c: Cur, path: string): { id: i32, name: string } | JsonError {
-  const at: i32[] = []
-  at.push(-1)
-  at.push(-1)
-  open(c, 123, path) as i32
-  while more(c, 125, path) as boolean {
-    let hit = -1
-    if hit < 0 && key(c, "id") { hit = 0 }
-    if hit < 0 && key(c, "name") { hit = 1 }
-    colon(c, path) as i32
-    if hit >= 0 {
-      if at[hit] >= 0 { return err(c, "duplicate", path, "duplicate key") }
-      at[hit] = c.i
+function readRecord⟨{ id: i32, name: string }⟩(c: Cur): { id: i32, name: string } | null {
+  let out: { id: i32, name: string }
+  const start = c.i
+  if !open(c, 123) { return null }
+  while more(c, 125) {
+    let hit = false
+    if !hit && key(c, "id") {
+      hit = true
+      if colon(c) {
+        ws(c)
+        if peek(c) == 110 {
+          nul(c)
+          fail(c, "shape", "null where the field is not nullable")
+        } else {
+          out.id = int32(c)
+        }
+      }
+      if c.err != null { c.path.push("id") }
     }
-    skip(c, path) as i32
+    if !hit && key(c, "name") {
+      hit = true
+      if colon(c) {
+        ws(c)
+        if peek(c) == 110 {
+          nul(c)
+          fail(c, "shape", "null where the field is not nullable")
+        } else {
+          out.name = str(c)
+        }
+      }
+      if c.err != null { c.path.push("name") }
+    }
+    if !hit {
+      skipKey(c)
+      if colon(c) { skip(c) }
+    }
+    if c.err != null { return null }
   }
-  const end = c.i
-  const out: { id: i32, name: string } = {
-    id: fieldAt⟨i32⟩(c, at[0], path + "/" + "id") as i32,
-    name: fieldAt⟨string⟩(c, at[1], path + "/" + "name") as string,
-  }
-  c.i = end
-  return out
+  const r = out as? { id: i32, name: string }
+  if r == null { missing⟨{ id: i32, name: string }⟩(c, start) }
+  return r
 }
 ```
 
-Small instances like `fieldAt⟨i32⟩` and `read⟨i32⟩` (one line, `int32(c, path)`) are candidates for
-the inliner, so the decoder for a flat record is one function of byte compares and leaf reads.
+This is the shape of `scripts/perf/typed-decode/onepass.vl`, with the record's fields as locals
+where the prototype writes into a record it allocated first. The slice's acceptance measures the
+decoder `std:json` writes from §1, not that prototype.
 
 ## 9. A binary codec
 

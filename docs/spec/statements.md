@@ -138,12 +138,63 @@ function g(c: boolean): i32 {
 print(g(true)) // prints 1
 ```
 
+**[planned]** A `let` with no initialiser whose annotation is a record type, or a type parameter
+the function walks ([functions.md §T9.12](functions.md#t9-12)), is a record under construction. Its
+fields are assigned one at a time, `r.x = v`, or `r.[f] = v` in a walk over its type. A field may be
+assigned again, and the last value is kept. Until every field is definitely assigned, `r` is not a
+value: it is not read, passed, captured, returned or delivered, and `r.x` is read only where `x` is
+definitely assigned. Where definite assignment cannot show every field, as after a loop, `r as? R`
+finishes it at run time: it is `r` when every field of `R` has been assigned, and `null` otherwise;
+`r as! R` traps instead. A `readonly` field ([records.md §T4.9](records.md#t4-9)) is assigned this
+way too, since nothing can read the record before it is finished.
+
+```vl
+// diverges: D18835
+type P = { x: i32, y: i32 }
+let p: P
+p.y = 2
+p.x = 1
+print(p.x + p.y) // prints 3
+```
+
+```vl
+// diverges: D18835
+type P = { x: i32, y: i32 }
+function build(keys: string[]): P | null {
+  let p: P
+  for k in keys {
+    if k == "x" { p.x = 1 } else if k == "y" { p.y = 2 }
+  }
+  return p as? P
+}
+print((build(["y", "x"]) ?? { x: 0, y: 0 }).y) // prints 2
+print(build(["x"]) == null) // prints true
+```
+
+```vl
+// diverges: D18835
+type P = { x: i32, y: i32 }
+function half(): P {
+  let p: P
+  p.x = 1
+  return p // refused: `p` is under construction, and `y` may be unassigned; finish it with `p as? P`
+}
+```
+
 > Why: The assignments type the binding by the rule that types a reassignment, so one rule covers a
 > binding wherever its first value comes from. Refusing a join across kinds is the reversible
 > choice: a cross-kind union can be admitted later without breaking a program.
+>
+> A record under construction is per-field state with no partial record a program can see, which
+> is what a decoder that reads keys in any order needs: serde keeps one typed local per field for
+> the same reason. Since it is never a value until finished, it needs no heap record and no box
+> until `as?` builds the one record. A repeated assignment keeps the last value, as `JSON.parse`
+> does with a repeated key, because a loop cannot show a field is assigned once; a reader that
+> refuses repeats keeps its own record of what it has seen.
 
 > Status: an unannotated `let` with no initialiser is refused today, "'x' needs a type
-> annotation or initializer" (D18524).
+> annotation or initializer" (D18524). A field assignment to a `let` with no initialiser is
+> refused as a use before assignment, and `r.[f]` does not parse (D18835).
 
 <a id="s2-4"></a>**S2.4** An unannotated binding initialised by a numeric literal takes its type from how it
 is used. Each read of such a `const` is typed as the literal would be in its place
