@@ -515,7 +515,6 @@ import {
 } from "./check_ty_rep"
 import {
   fnTyHasHole,
-  nullOnlyFaceTy,
   numericVariantUncovered,
   operandKind,
   tpApartConcrete,
@@ -778,6 +777,8 @@ import {
   tyHoldsHole,
   tyHoldsNumericPrim,
   tyIsLitUnionLike,
+  tyIsMapCellRecv,
+  tyIsValuePrim,
   tyJoinsVoidAt,
   tyMapValOf,
   tyStoresVoid,
@@ -1700,6 +1701,14 @@ export function subtractTy(ty: i32, removed: i32) {
   if core.length > 1 { res = mkUnionTy(core) }
   if hasNull { return mkNullableTy(res) }
   return res
+}
+
+// Whether the else face of a test for `alt` over a place at closed type `cur` holds nothing at
+// an instance: `null` tested for `null` (D18202), or a value primitive the test wholly covers.
+// The checker's narrowing and the pin's `HD_GNOT` read it.
+export function elseFaceEmpty(cur: i32, alt: i32): boolean {
+  if cur == TY_NULL { return alt == TY_NULL }
+  return tyIsValuePrim(cur) && subtractLeavesNothing(cur, alt)
 }
 
 // Whether removing `removed` from closed type `ty` leaves nothing: the case `subtractTy` answers
@@ -11162,8 +11171,7 @@ function optCallPinRet(callee: i32, ret: i32): i32 {
 function hwrPinIsMapCell(place: i32, bNames: string[], bTys: i32[]): boolean {
   const r = hdRowOf(place)
   if r < 0 || hdKind[r] != HD_ELEMV { return false }
-  const recv = substHoleTy(hdBase[r], bNames, bTys)
-  return recv >= 0 && mapPinReadTy(recv) >= 0
+  return tyIsMapCellRecv(substHoleTy(hdBase[r], bNames, bTys))
 }
 
 // The type of `r?.prop` for a receiver pinned at `pin` (`HD_OFLD`): the field of its non-null
@@ -11311,10 +11319,7 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     const nPin = substHoleTy(hdBase[row], bNames, bTys)
     if nPin < 0 { return -1 }
     if tyIsHole(nPin) { return rebaseHoleUnder(row, nPin, bNames, bTys) }
-    if nAlt == TY_NULL {
-      const nNever = nullOnlyFaceTy(nPin)
-      if nNever >= 0 { return nNever }
-    }
+    if elseFaceEmpty(nPin, nAlt) { return TY_NEVER }
     const nRest = subtractTy(nPin, nAlt)
     if nRest >= 0 { return nRest }
     return nPin
@@ -11365,8 +11370,11 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     const hPin = substHoleTy(hdBase[row], bNames, bTys)
     if hPin < 0 { return -1 }
     if tyIsHole(hPin) { return rebaseHoleUnder(row, hPin, bNames, bTys) }
-    // A map cell's `null` is the miss, so a write leaves it, as on a written map (`placeIsMapCell`).
-    if hwrPinIsMapCell(hdBase[row], bNames, bTys) { return hPin }
+    // A map cell's `null` is the miss, so a write no narrowing covered (`hdAlt` 1) leaves it, as
+    // on a written map.
+    if hdAlt[row] == 1 && hwrPinIsMapCell(hdBase[row], bNames, bTys) {
+      return hPin
+    }
     return writeMemberTy(hPin, hdInner[row])
   }
   // The two facts at the pin, joined; over a pin that is itself a hole, the same join re-minted
