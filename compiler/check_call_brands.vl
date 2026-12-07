@@ -6,7 +6,15 @@
 // at elaboration, so it is judged here, at each call and at each key the elaboration enumerates.
 import { FuncDecl, nodeAt, nodeChildren } from "./ast"
 import { declWho, siteAtSuffix } from "./check_at_call"
-import { cstrOwnerStack, curFnDeclIx, inferQuiet } from "./check_cursor"
+import {
+  cstrOwnerStack,
+  curFnDeclIx,
+  inferQuiet,
+  tpEnvNames,
+  tpEnvPush,
+  tpEnvTruncate,
+  tpEnvTys,
+} from "./check_cursor"
 import { nodeTyIxOf } from "./check_node_tys"
 import {
   nomUnionRepClashMsg,
@@ -26,9 +34,8 @@ import {
 import { i32ListHas } from "./listutil"
 import { tyHasTyVar } from "./tyquery"
 
-// A template union, the node whose type reaches it, and whether it names another declaration's
-// parameter, per declaration.
-type TplUnion = { tuTy: i32, tuSite: i32, tuForeign: boolean }
+// A template union and the node whose type reaches it, per declaration.
+type TplUnion = { tuTy: i32, tuSite: i32 }
 let tplUnions: Map<i32, TplUnion[]> = Map()
 
 export function checkCallBrandsStateReset() {
@@ -69,29 +76,27 @@ function tplUnionNote(
     return 0
   }
   seen.push(t)
-  if tyAt(t) is TyUnion {
-    out.push(
-      { tuTy: t, tuSite: site, tuForeign: tyNamesForeignParam(t, key, []) },
-    )
-  }
+  if tyAt(t) is TyUnion { out.push({ tuTy: t, tuSite: site }) }
   const kids: i32[] = []
   tyChildrenOf(t, kids)
   for k in kids { tplUnionNote(k, key, site, seen, out) }
   return 0
 }
 
-// Whether type `t` names a type parameter another declaration than the one keyed `key` binds:
-// substitution is by name, so such a union is judged at that declaration's own calls.
-function tyNamesForeignParam(t: i32, key: i32, path: i32[]): boolean {
+// Whether type `t` names a type parameter of a declaration whose key is not in `keys`: such a
+// union is judged where that declaration's bindings are known.
+function tyNamesForeignParam(t: i32, keys: i32[], path: i32[]): boolean {
   if t < 0 || t >= T.tys.length || i32ListHas(path, t) { return false }
   const tt = tyAt(t)
   if tt is TyVar {
-    return tt.tvKind == "param" && tt.tvBinder >= 0 && tt.tvBinder != key
+    return tt.tvKind == "param"
+      && tt.tvBinder >= 0
+      && !i32ListHas(keys, tt.tvBinder)
   }
   const kids: i32[] = []
   tyChildrenOf(t, kids)
   for k in kids {
-    if tyNamesForeignParam(k, key, [...path, t]) { return true }
+    if tyNamesForeignParam(k, keys, [...path, t]) { return true }
   }
   return false
 }
@@ -110,32 +115,43 @@ export function checkBrandUnionsAtCall(
   // A call inside the declaration's own check binds its parameters to themselves, and its
   // template is not yet whole.
   if declIx == curFnDeclIx || i32ListHas(cstrOwnerStack, declIx) { return 0 }
-  return brandUnionsJudge(declIx, names, tys, ix, false)
+  return brandUnionsJudge(declIx, [declKeyOf(declIx)], names, tys, ix)
 }
 
-// Refuses instance key `names`/`tys` of declaration `declIx`, the bindings of its enclosing
-// instances included, at node `ix`: the key an elaboration enumerates may have no checked call
-// whose vector it is (a generic handed as a value, a key an enclosing instance composes).
+// Refuses an instance of declaration `declIx` at node `ix`, where `keys` are the declaration keys
+// of it and its enclosing instances and `names`/`tys` their bindings, each entry bound to its own
+// declaration's parameter: the key an elaboration enumerates may be no checked call's vector (a
+// generic handed as a value, a key an enclosing instance composes).
 export function checkBrandUnionsAtKey(
   declIx: i32,
+  keys: i32[],
   names: string[],
   tys: i32[],
   ix: i32,
 ) {
   if nwTyIxs.length == 0 || names.length == 0 || declIx < 0 { return 0 }
-  return brandUnionsJudge(declIx, names, tys, ix, true)
+  const n0 = tpEnvNames.length
+  let i = 0
+  while i < names.length && i < tys.length && i < keys.length {
+    tpEnvPush(names[i], tys[i], keys[i])
+    i = i + 1
+  }
+  brandUnionsJudge(declIx, keys, tpEnvNames, tpEnvTys, ix)
+  tpEnvTruncate(n0)
+  return 0
 }
 
+// Judges each union of `declIx`'s template whose parameters `keys` all bind, at `names`/`tys`.
 function brandUnionsJudge(
   declIx: i32,
+  keys: i32[],
   names: string[],
   tys: i32[],
   ix: i32,
-  foreign: boolean,
 ) {
   for u in tplUnionsOf(declIx) {
     const ut = tyAt(u.tuTy)
-    if ut is TyUnion && (foreign || !u.tuForeign) {
+    if ut is TyUnion && !tyNamesForeignParam(u.tuTy, keys, []) {
       const ms: i32[] = []
       // Members the substitution makes one type are one member, as a written union dedupes them.
       for m in ut.uMembers {

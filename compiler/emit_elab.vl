@@ -95,6 +95,7 @@ import {
 import { lbiHolePinLit, lbiHoleWitness } from "./check_num_lit_state"
 import {
   Ty,
+  declKeyOf,
   nhInnerOpen,
   nomNameOfTy,
   tyArrayElemIx,
@@ -4641,35 +4642,26 @@ function elabOne(k: i32) {
   return r
 }
 
-// T10.2's brand rule at instance key `k`, under its enclosing instances' bindings too, reported at
-// the key's first call; a representation, candidate, specialisation base or guess answers for none.
+// T10.2's brand rule at instance key `k`, under its enclosing instances' bindings too, each bound
+// to its own declaration's parameter, reported at the key's first call.
 function elabBrandUnionsAtKey(k: i32) {
-  if (
-    (elabReprKeys[k] ?? false)
-    || (elabCandKeys[k] ?? false)
-    || ekSpecBase.has(k)
-    || (elabGuessKeys[k] ?? false)
-    || (elabUnboundOnly[k] ?? false)
-  ) {
-    return 0
-  }
   const kc = elabKeyCalls[k] ?? []
   const at = if kc.length > 0 { kc[0] } else { ekDecl[k] }
+  const keys: i32[] = []
   const names: string[] = []
   const tys: i32[] = []
   let p = k
   while p >= 0 && p < ekNames.length && names.length < 4096 {
-    for n in ekNames[p] { names.push(n) }
-    for t in ekTys[p] { tys.push(t) }
+    let i = 0
+    while i < ekNames[p].length && i < ekTys[p].length {
+      keys.push(declKeyOf(ekDecl[p]))
+      names.push(ekNames[p][i])
+      tys.push(ekTys[p][i])
+      i = i + 1
+    }
     p = if p < ekParent.length { ekParent[p] } else { -1 }
   }
-  const d0 = T.diags.length
-  checkBrandUnionsAtKey(ekDecl[k], names, tys, at)
-  while T.diags.length > d0 {
-    const dg = T.diags.pop()
-    if dg != null { elabErrorNote(dg) }
-  }
-  return 0
+  return checkBrandUnionsAtKey(ekDecl[k], keys, names, tys, at)
 }
 
 function elabOneAt(k: i32) {
@@ -4679,7 +4671,6 @@ function elabOneAt(k: i32) {
   if !(dn is FuncDecl) { return 0 }
   const names = ekNames[k]
   const tys = ekTys[k]
-  elabBrandUnionsAtKey(k)
   const pTys: i32[] = []
   for p in dn.fnParams {
     const pn = nodeAt(p)
@@ -4739,6 +4730,8 @@ function elabOneAt(k: i32) {
   const cbm = cbExpMark()
   const em = checkMark()
   const ed0 = T.diags.length
+  // The brand rule's refusal is one more of the instance's diagnostics, under the same report gate.
+  elabBrandUnionsAtKey(k)
   const sv = monoRecheckBegin(
     decl,
     pTys,
