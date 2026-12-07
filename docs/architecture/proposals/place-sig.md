@@ -38,7 +38,8 @@ producer, because a type-fitting set beside it for effects would be a second pro
   members. A place's instance is the key
   `compiler/check_inst_keys.vl:ikKeyIn` closes its call to, read inside the walking instance or
   an instance enclosing it when the call's row is relative to a frame that instance walks, where
-  substitution closes the row: the shadow's own composition, enclosing-instance test and depth. A nested declaration's instance is per instance
+  substitution closes the row under the walking instance's binding composed with each parent's
+  (`psChain`; the `$VL_INST_KEYS` shadow still reads each enclosing instance alone). A nested declaration's instance is per instance
   of its enclosing frame, so a capture reads the frame that declares it; that refines INST's key
   by the enclosing instance, and a reader keyed by INST joins a nested declaration's sets over its
   parents. A move between modules is cut: an
@@ -111,8 +112,7 @@ producer, because a type-fitting set beside it for effects would be a second pro
      type-parameter receiver) makes every method of that name take opaque parameters (`method-unresolved`);
    - a generic function reached as a value is walked at the instance each call through it
      closes it to (step 3); a call whose key stays open runs it at its open instance (per
-     creating instance for a nested one), its parameters opaque; a lambda is keyed as a named
-     function is (below);
+     creating instance for a nested one), its parameters opaque;
 2. Built: the oriented moves, containers as members with their slots, and the closure above; it
    switches no reader. **Acceptance,** on the audit: at every audited call `setOf` is a subset of
    what a symmetric join of the moves holds, the opaque supplier counted as a member, and a call
@@ -133,17 +133,21 @@ producer, because a type-fitting set beside it for effects would be a second pro
    function or lambda with none shares its encloser's instance
    (`compiler/check_inst_keys.vl:ikSharesEncloser`), and the walk places and walks it once there.
    A call inside any nested frame is read in each enclosing instance up the walking one's parents
-   (`ikReadIn`), under that instance's binding composed with each parent's
-   (`compiler/check_place_sig.vl:psChain`; a member call's receiver type and a value call's
-   argument types read the same chain, `psInstTy`), and substitution decides which closes it, so
-   a row naming both a nested frame's own holes and an encloser's closes. A call through a nested member takes
+   (`ikReadIn`), under that instance's binding composed with each parent's, innermost first
+   (`compiler/check_place_sig.vl:psChain`, which `psInstTy` substitutes through for a member
+   call's receiver type and a value call's argument types), and substitution decides which closes
+   it, so a row naming both a nested frame's own holes and an encloser's closes. The
+   `$VL_INST_KEYS` shadow still reads each enclosing instance alone. A call through a nested member takes
    as its parent the instance walking its enclosing frame, read from its member key, so an open
    walk writes its captures into its creator's frame. The deferred open walk is gated per
    declaration: every route that runs it under another parent (a direct or value call, an escape,
    a callback) queues that instance itself, so the gate costs only an uncalled function's walk.
    Left: a direct call whose key stays open because an argument
    is itself an open arrow (a list of hole functions handed to a hole parameter), which closes
-   with the arrow facts the instance keys take from call sites.
+   with the arrow facts the instance keys take from call sites; until then a direct call's row is
+   closed by `ikClosed`, where a value call closes over sets (`ikClosedOutsideSets`, step 4). The
+   shadow (`instKeys`) moves onto the composed chain, and the audit counts the walk's keys the
+   elaboration does not mint.
 4. Switch the readers. Built: a call through a value binds each open member that reaches it at the
    parameter types of the function type the call's callee is typed at, closed by substitution; an
    argument type stands in only for a parameter that type leaves open

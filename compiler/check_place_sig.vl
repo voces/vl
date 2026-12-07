@@ -419,8 +419,7 @@ function psEnqueue(d: i32, inst: i32) {
 }
 
 // The instance a declaration's binding lives in: module scope is instance 0; a local lives in the
-// instance walking its frame, found up the enclosing frames from `inst` (a lambda shares its
-// enclosing instance).
+// instance walking its frame, found up the enclosing frames from `inst`.
 function psDeclInst(decl: i32, inst: i32): i32 {
   const fr = if decl >= 0 && decl < cwFrameOf.length { cwFrameOf[decl] } else { CW_FR_MOD }
   if fr == CW_FR_MOD { return PS_INST_PLAIN }
@@ -443,6 +442,21 @@ function psMember(p: i32, m: i32, mi: i32) {
 function psValueInst(d: i32, inst: i32): i32 {
   const parent = if psTemplate { PS_INST_PLAIN } else { psParentInst(inst, d) }
   return if psPerBinding(d) && !psTemplate { psOpenInst(d, parent) } else { parent }
+}
+
+// Nested declaration or lambda `d`, written in instance `inst`, is a member at `p`: one with an
+// instance per binding is open there, walked at each instance a call closes it to; any other shares
+// `inst` and is walked with it.
+function psDeclMember(p: i32, d: i32, inst: i32) {
+  if psPerBinding(d) {
+    const oi = psValueInst(d, inst)
+    psMember(p, d, oi)
+    psDeferOpen(d, oi)
+  } else {
+    psMember(p, d, inst)
+    psWalkShared(d, inst)
+  }
+  return 0
 }
 
 // Whether `d` has an instance per binding of its own; one that shares its encloser's instance is
@@ -573,16 +587,8 @@ function psStmt(s: i32, inst: i32, cur: i32): i32 {
     return -1
   }
   if n is FuncDecl && n.fnName != "" {
-    // A nested named function is a member of its own binding. One with an instance per binding
-    // is walked per instance, as a top-level one is; any other shares the instance walking it.
-    if psPerBinding(s) {
-      const oi = psValueInst(s, inst)
-      psMember(psPlace(PS_BIND, s, inst), s, oi)
-      psDeferOpen(s, oi)
-    } else {
-      psMember(psPlace(PS_BIND, s, inst), s, inst)
-      psWalkShared(s, inst)
-    }
+    // A nested named function is a member of its own binding.
+    psDeclMember(psPlace(PS_BIND, s, inst), s, inst)
     return -1
   }
   return psVal(s, inst, cur)
@@ -604,16 +610,8 @@ function psVal(e: i32, inst: i32, cur: i32): i32 {
       return psIdent(e, inst)
     }
     FuncDecl => {
-      // A lambda with holes of its own is instanced per call signature, as a named function is.
       const p = psPlace(PS_VAL, e, inst)
-      if psPerBinding(e) {
-        const oi = psValueInst(e, inst)
-        psMember(p, e, oi)
-        psDeferOpen(e, oi)
-      } else {
-        psMember(p, e, inst)
-        psWalkShared(e, inst)
-      }
+      psDeclMember(p, e, inst)
       return p
     }
     Call => {
@@ -798,8 +796,8 @@ function psCalleeInst(e: i32, d: i32, inst: i32, parent: i32): i32 {
 }
 
 // Appends instance `i`'s binding, then each enclosing instance's, to `ns`/`ts`: the one
-// substitution a row read inside `i` closes under. Hole names are per declaration, so none
-// shadows another.
+// substitution a read inside `i` closes under. A hole name is per declaration; a type parameter
+// may repeat an encloser's, and substitution takes the first, innermost, binding.
 function psChain(i: i32, ns: string[], ts: i32[]) {
   let j = i
   while j > PS_INST_CUT {
@@ -840,18 +838,13 @@ function psArgKey(m: i32, args: i32[], depth: i32, parent: i32): i32 {
   return psInstOf(m, k, ns, ts, od[0], parent)
 }
 
-// Type `t` read in instance `inst`: substituted through its binding and then each enclosing
-// instance's; `t` itself in an open or plain instance.
+// Type `t` read in instance `inst`: substituted through its composed chain (`psChain`); `t` itself
+// in an open or plain instance with no closed parent.
 function psInstTy(t: i32, inst: i32): i32 {
-  let out = t
-  let i = inst
-  while i > PS_INST_CUT {
-    if !psIsOpen(i) {
-      out = substTyDeepUnbanked(out, psInstNames[i] ?? [], psInstTys[i] ?? [])
-    }
-    i = psInstParent[i] ?? -1
-  }
-  return out
+  const ns: string[] = []
+  const ts: i32[] = []
+  psChain(inst, ns, ts)
+  return if ns.length == 0 { t } else { substTyDeepUnbanked(t, ns, ts) }
 }
 
 // The callee of call `e`: a function declaration, -1 for a value, -2 for a built-in. A name is read

@@ -47,26 +47,12 @@ import {
 } from "./check_elab_cap"
 import { idSetOf } from "./elab_fn_id"
 import { nodeTyIxOf } from "./check_node_tys"
-import { setMemberRetAt, substTyDeepUnbanked } from "./check_relate_core"
 import {
-  T,
-  TY_NEVER,
-  TY_VOID,
-  TyArray,
-  TyErr,
-  TyFunc,
-  TyLit,
-  TyMap,
-  TyNeg,
-  TyNullable,
-  TyObj,
-  TyPrim,
-  TyUnion,
-  TyVar,
-  mkFuncTy,
-  tyAt,
-  tyElemOf,
-} from "./check_types"
+  holeArgOpenOutsideSets,
+  setMemberRetAt,
+  substTyDeepUnbanked,
+} from "./check_relate_core"
+import { T, TY_NEVER, TY_VOID, TyFunc, mkFuncTy, tyAt } from "./check_types"
 import { tyHasTyVar } from "./tyquery"
 import {
   ekDecl,
@@ -844,7 +830,8 @@ export function instKeysAt(i: i32, j: i32): i32 {
 
 // The key callee `d` takes at binding `names`/`tys`, made inside an instance of the enclosing
 // declaration bound at `encNames`/`encTys`. A name the check padded with `never` takes the
-// enclosing binding of that name, else is left to the elaboration's default (`elabCanon`). The
+// enclosing binding of that name (the first, innermost, where a chain repeats one), else is left
+// to the elaboration's default (`elabCanon`). The
 // binding used is left in `ns`/`ts`, which the key's own body calls substitute with.
 function ikKeyFor(
   d: i32,
@@ -860,7 +847,7 @@ function ikKeyFor(
     let t = tys[i]
     if t == TY_NEVER {
       let j = 0
-      while j < encNames.length && j < encTys.length {
+      while j < encNames.length && j < encTys.length && t == TY_NEVER {
         if encNames[j] == names[i] { t = encTys[j] }
         j = j + 1
       }
@@ -1095,47 +1082,13 @@ export function ikClosed(tys: i32[]): boolean {
   return true
 }
 
-// Whether each of `tys` is closed outside the function sets it holds: a record, list, union or
-// nullable of sets is closed as a bare set is (`ikClosed`), and a cycle reads closed.
+// Whether each of `tys` is closed outside the function sets it holds, as the check reads a set
+// call's arguments (`holeArgOpenOutsideSets`): a record, list or union of sets is closed.
 export function ikClosedOutsideSets(tys: i32[]): boolean {
   for t in tys {
-    if t < 0 || ikOpenOutsideSets(t, []) { return false }
+    if t < 0 || holeArgOpenOutsideSets(t, []) { return false }
   }
   return true
-}
-
-function ikOpenOutsideSets(t: i32, seen: i32[]): boolean {
-  if !tyHasTyVar(t) || elabFnSetOf(t).length > 0 || i32ListHas(seen, t) {
-    return false
-  }
-  seen.push(t)
-  const d = tyAt(t)
-  match d {
-    TyObj => {
-      for ft in d.objFieldTypes {
-        if ikOpenOutsideSets(ft, seen) { return true }
-      }
-      return false
-    }
-    TyUnion => {
-      for m in d.uMembers {
-        if ikOpenOutsideSets(m, seen) { return true }
-      }
-      return false
-    }
-    TyArray => {
-      return ikOpenOutsideSets(tyElemOf(d), seen)
-    }
-    TyNullable => {
-      return ikOpenOutsideSets(d.nInner, seen)
-    }
-    TyPrim | TyLit | TyErr => {
-      return false
-    }
-    TyFunc | TyVar | TyNeg | TyMap => {
-      return true
-    }
-  }
 }
 
 // Row `r`'s binding types, each hole its call hands a function value bound at that value's
