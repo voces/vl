@@ -10,7 +10,8 @@
 #     scripts/fetch-host.sh --build    always build
 #
 # The source hash covers every file build.rs reads into the host: scripts/vl-host/{Cargo.toml,
-# Cargo.lock,build.rs}, scripts/vl-host/src/**, compiler/check_intrinsics.vl. A host already in place
+# Cargo.lock,build.rs}, scripts/vl-host/src/**, compiler/check_intrinsics.vl, js/loader/loader.js (the
+# shim's loader, embedded). A host already in place
 # whose stamp (`vl.src-sha256` beside it) names this hash is left alone. The download fails closed:
 # the binary is installed only when its SHA-256 is the manifest's and `vl --version` runs.
 # Repo/tag knobs mirror fetch-seed.sh (VL_SEED_REPO, VL_SEED_TAG, VL_SEED_BASE).
@@ -32,7 +33,7 @@ sha256_of() {
 src_hash() {
   local f
   {
-    for f in scripts/vl-host/Cargo.toml scripts/vl-host/Cargo.lock scripts/vl-host/build.rs compiler/check_intrinsics.vl \
+    for f in scripts/vl-host/Cargo.toml scripts/vl-host/Cargo.lock scripts/vl-host/build.rs compiler/check_intrinsics.vl js/loader/loader.js \
       $(find scripts/vl-host/src -type f | LC_ALL=C sort); do
       printf '%s %s\n' "$f" "$(sha256_of "$f")"
     done
