@@ -1,3 +1,4 @@
+import { strScrField } from "./ir_str_view_bytes"
 import {
   mapShapeFoldSet,
   mapShapeIsMono,
@@ -16372,13 +16373,12 @@ function setStrScrI(n: i32) {
 // (backing, start) per trip; `hoistStrScr` reads them once into the frame's last four
 // slots, safe because the header's fields are immutable and no string element store exists.
 
-// Hoist operand `n` (0 = A, 1 = B) — its header must already be in `strScr() + n`.
-function hoistStrScr(n: i32) {
-  fbLocalGet(strScr() + n)
-  fbStrBack()
+// Hoist operand `n` (0 = A, 1 = B) — its header must already be in `strScr() + n`, or in the
+// view locals `hv` (`strScrField`).
+function hoistStrScr(n: i32, hv: i32[]) {
+  strScrField(hv, strScr() + n, 0)
   fbLocalSet(strScr() + 7 + n)
-  fbLocalGet(strScr() + n)
-  fbStrStart()
+  strScrField(hv, strScr() + n, 1)
   fbLocalSet(strScr() + 9 + n)
   return 0
 }
@@ -17363,8 +17363,8 @@ function emitStrLessCore() {
   fbLocalSet(strScr() + 0) // A
   // Hoist both headers' backing + start BEFORE the block — the element loop below reads
   // both operands once per trip.
-  hoistStrScr(0)
-  hoistStrScr(1)
+  hoistStrScr(0, [])
+  hoistStrScr(1, [])
   fbBlock(127) // 0x02 block, 0x7f i32 blocktype → the 0/1 result
   // lenA = len(A) ; lenB = len(B) — the HEADER's `len` (field 2), not `array.len`
   pushStrScrRef(0)
@@ -20059,15 +20059,15 @@ function emitClampIdx(idxSlot: i32, lenSlot: i32) {
 
 // `s.slice(start, end)` over its receiver, start and end on the stack: a view of the receiver's
 // backing over the clamped range, with no copy: its backing, start and len, which the caller
-// builds into a header (`fbStrNew`) or holds in locals.
-export function strSliceTail() {
+// builds into a header (`fbStrNew`) or holds in locals. A receiver in view locals `hv` pushed
+// nothing.
+export function strSliceTail(hv: i32[]) {
   setStrScrI(1)            // raw end → I1
   setStrScrI(0)            // raw start → I0
-  fbLocalSet(strScr() + 0) // local.set strScrA (receiver)
+  if hv.length != 3 { fbLocalSet(strScr() + 0) } // local.set strScrA (receiver)
   // I2 = len(s) — the HEADER's `len` (field 2). `array.len` here would be the BACKING's
   // physical length, so a slice of a slice would clamp against its parent's extent.
-  pushStrScrRef(0)
-  fbStrLen()
+  strScrField(hv, strScr() + 0, 2)
   setStrScrI(2)
   // I0 = clamp(rawStart, len)
   if emitClampIdx(0, 2) < 0 { return -1 }
@@ -20087,10 +20087,8 @@ export function strSliceTail() {
   setStrScrI(3)
   // The VIEW: same backing, start biased by the receiver's own start, len = I3. This is
   // the whole lowering now — no allocation of elements, no copy.
-  pushStrScrRef(0)
-  fbStrBack()    // field 0: the SHARED backing
-  pushStrScrRef(0)
-  fbStrStart()   // field 1: the receiver's own start …
+  strScrField(hv, strScr() + 0, 0) // field 0: the SHARED backing
+  strScrField(hv, strScr() + 0, 1) // field 1: the receiver's own start …
   pushStrScrI(0)
   fbI32Bin(106)  // 0x6a i32.add — … plus the clamped slice start
   pushStrScrI(3) // field 2: len = max(end - start, 0)
@@ -20101,22 +20099,20 @@ export function strSliceTail() {
 // `sub` in `s`, or -1 (empty `sub` yields 0); `includes` is `indexOf != -1`.
 // An outer loop per verify attempt wraps a skip loop that hoists `B[0]` to advance to the
 // next matching-first-character start in one load, then a verify loop over the rest — both the empty-needle short-circuit and the too-long-needle guard are load-bearing for that hoist.
-export function strIndexOfTail(isIncludes: boolean): i32 {
-  // Stash: needle on top → B, then receiver → A.
-  fbLocalSet(strScr() + 1) // local.set strScrB (sub)
-  fbLocalSet(strScr() + 0) // local.set strScrA (s)
+export function strIndexOfTail(isIncludes: boolean, hv: i32[][]): i32 {
+  // Stash: needle on top → B, then receiver → A; an operand held in view locals pushed nothing.
+  if hv[1].length != 3 { fbLocalSet(strScr() + 1) } // local.set strScrB (sub)
+  if hv[0].length != 3 { fbLocalSet(strScr() + 0) } // local.set strScrA (s)
   // Hoist both headers' backing + start before the search — every one of the three
   // loops below reads one or both operands per trip (§Header: hoist in codegen).
-  hoistStrScr(0)
-  hoistStrScr(1)
+  hoistStrScr(0, hv[0])
+  hoistStrScr(1, hv[1])
   // I3 = len(sub); I2 = len(s) - len(sub), the last start the needle fits at. Both are
   // the HEADER's `len` (field 2): `array.len` would be the shared backing's extent, so a
   // needle that is a VIEW would report its parent's length and the scan would run off it.
-  pushStrScrRef(1)
-  fbStrLen()
+  strScrField(hv[1], strScr() + 1, 2)
   setStrScrI(3)
-  pushStrScrRef(0)
-  fbStrLen()
+  strScrField(hv[0], strScr() + 0, 2)
   pushStrScrI(3)
   fbI32Bin(107) // 0x6b i32.sub
   setStrScrI(2)
@@ -31247,7 +31243,7 @@ export function printUnionTail(slot: i32, kinds: i32[]) {
 // tail, split out so the nullable arm above can reach it with the ref it recovered from
 // `br_on_null` instead of re-evaluating the expression.
 function emitPrintStrFromScratch() {
-  hoistStrScr(0) // the streaming loop reads the backing once per code point
+  hoistStrScr(0, []) // the streaming loop reads the backing once per code point
   fbI32Const(0)
   setStrScrI(0)
   pushStrScrRef(0)

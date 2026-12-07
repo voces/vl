@@ -1,0 +1,103 @@
+// The byte writers of a split string view (`ir_str_view.vl`): its header locals, their fill from
+// a header, the lazily built header a value read takes, and one field of a header held in locals
+// or in a local. A leaf, so the legacy string tails read a view's locals through it too.
+import {
+  fbBlockRefNul,
+  fbBrOnNonNull,
+  fbEnd,
+  fbLocalGet,
+  fbLocalSet,
+  fbLocalTee,
+  fbRefAsNonNull,
+  fbRefNull,
+  fbStrBack,
+  fbStrLen,
+  fbStrNew,
+  fbStrStart,
+} from "./emit_bytes"
+import { liBack, liKinds, liSlots, listIdxScratchBase, sTy } from "./emit_state"
+
+// Three fresh lazy-frame locals holding a string header split into its backing (`liBack` 5),
+// start and len (4): fresh, never deduped, since a split view stays live across its reads.
+export function strViewSlots(): i32[] {
+  const out: i32[] = []
+  for code in [5, 4, 4] {
+    liKinds.push("list")
+    liSlots.push(0)
+    liBack.push(code)
+    out.push(listIdxScratchBase + liKinds.length)
+  }
+  return out
+}
+
+// A fresh lazy-frame local for a split view's header cache, `liBack` 6's nullable header.
+export function strViewCacheSlot(): i32 {
+  liKinds.push("list")
+  liSlots.push(0)
+  liBack.push(6)
+  return listIdxScratchBase + liKinds.length
+}
+
+// Fills view locals `hdr` from a header on the stack, read off one evaluation through a fresh
+// `liBack` 6 header slot, which becomes cache `c` when the view has one: a producer that leaves a
+// header where locals are asked for.
+export function strViewFill(hdr: i32[], c: i32) {
+  const hs = if c >= 0 { c } else { strViewCacheSlot() }
+  fbLocalSet(hs)
+  let f = 0
+  while f < 3 {
+    fbLocalGet(hs)
+    if f == 0 { fbStrBack() }
+    else if f == 1 { fbStrStart() }
+    else { fbStrLen() }
+    fbLocalSet(hdr[f])
+    f = f + 1
+  }
+  return 0
+}
+
+// Clears cache `c` at its view's definition, so a header built from earlier locals is not read.
+export function strViewReset(c: i32) {
+  if c < 0 { return 0 }
+  fbRefNull(sTy())
+  fbLocalSet(c)
+  return 0
+}
+
+// Builds a header from view locals `hdr`: a reader that needs the view as a value.
+export function strViewHeader(hdr: i32[]) {
+  fbLocalGet(hdr[0])
+  fbRefAsNonNull()
+  fbLocalGet(hdr[1])
+  fbLocalGet(hdr[2])
+  fbStrNew()
+  return 0
+}
+
+// The header of view locals `hdr` from cache `c`, built into it on the first read since the
+// definition, so a view's value reads allocate at most what its slice did.
+export function strViewLazy(hdr: i32[], c: i32) {
+  fbBlockRefNul(sTy(), false)
+  fbLocalGet(c)
+  fbBrOnNonNull(0)
+  strViewHeader(hdr)
+  fbLocalTee(c)
+  fbRefAsNonNull()
+  fbEnd()
+  return 0
+}
+
+// Pushes field `f` (0 backing, 1 start, 2 len) of a string held in view locals `hv`, or, with [],
+// of the header in local `slot`.
+export function strScrField(hv: i32[], slot: i32, f: i32) {
+  if hv.length == 3 {
+    fbLocalGet(hv[f])
+    // The backing's local is nullable for its default; the field it stands for is not.
+    if f == 0 { fbRefAsNonNull() }
+    return 0
+  }
+  fbLocalGet(slot)
+  if f == 0 { return fbStrBack() }
+  if f == 1 { return fbStrStart() }
+  return fbStrLen()
+}
