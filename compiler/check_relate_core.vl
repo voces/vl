@@ -9972,10 +9972,10 @@ function holeDirectCallRetAt(
   return r
 }
 
-// What member `d` returns called at `args`' own columns, as the direct call `d(args)` types, where
-// that term is open only in holes of declaration `owner`: in `owner`'s template the arguments are
-// its holes, so the term answers each instance by substitution. -1 when it is closed, open in
-// another declaration's holes (a function value handed in), or `d` has no signature of that arity.
+// Member `d`'s signature result with its parameters bound to `args`' own columns, where every
+// variable in it is bound by declaration `owner`'s key: in `owner`'s template the arguments are its
+// holes, so the term answers each instance by substitution. -1 when it is closed, holds a variable
+// `owner`'s key does not bind (a function value handed in), or `d` has no signature of that arity.
 export function memberRetTermAt(d: i32, args: i32[], owner: i32): i32 {
   const sig = nodeTyOf(d)
   const sf = if sig >= 0 && sig < T.tys.length { tyAt(sig) } else { null }
@@ -9990,20 +9990,19 @@ export function memberRetTermAt(d: i32, args: i32[], owner: i32): i32 {
   const r = substTyDeepUnbanked(sf.fnRet, hN, hT)
   if r < 0 || !tyHasTyVar(r) { return -1 }
   const seen: i32[] = []
-  return if tyHolesOwnedBy(r, owner, seen) { r } else { -1 }
+  return if tyVarsBoundBy(r, owner, seen) { r } else { -1 }
 }
 
-// Whether every hole in `t` is, or derives from, a parameter hole of declaration `d`. `seen`
-// guards a recursive type.
-function tyHolesOwnedBy(t: i32, d: i32, seen: i32[]): boolean {
-  if t < 0 || t >= T.tys.length || d < 0 { return false }
+// Whether every variable in `t` is bound by declaration `d`'s key: one of its declared type
+// parameters, or a hole of `d`'s or one derived from such a variable. `seen` guards a recursive type.
+function tyVarsBoundBy(t: i32, d: i32, seen: i32[]): boolean {
+  if t < 0 || t >= T.tys.length || d < 0 || d >= P.nodes.length { return false }
   for s in seen {
     if s == t { return true }
   }
   seen.push(t)
   const v = tyAt(t)
   if v is TyVar {
-    if v.tvName.length == 0 || v.tvName[0] != '?' { return true }
     let c = t
     let steps = 0
     while hdRowOf(c) >= 0 && hdRowOf(c) < hdBase.length && steps < 64 {
@@ -10011,12 +10010,17 @@ function tyHolesOwnedBy(t: i32, d: i32, seen: i32[]): boolean {
       steps = steps + 1
     }
     const r = if c >= 0 && c < T.tys.length { tyAt(c) } else { null }
-    return r is TyVar && elabHoleDeclOf(r.tvName) == d
+    if !(r is TyVar) { return false }
+    if r.tvName.length > 0 && r.tvName[0] == '?' {
+      return elabHoleDeclOf(r.tvName) == d
+    }
+    const f = nodeAt(d)
+    return f is FuncDecl && strListIndexOf(f.fnTyParams, r.tvName) >= 0
   }
   const kids: i32[] = []
   tyChildrenOf(t, kids)
   for k in kids {
-    if !tyHolesOwnedBy(k, d, seen) { return false }
+    if !tyVarsBoundBy(k, d, seen) { return false }
   }
   return true
 }
