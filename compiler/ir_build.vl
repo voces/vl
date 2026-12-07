@@ -1,3 +1,4 @@
+import { NICHE_NUL_MAP } from "./emit_start_block"
 import { testFault } from "./test_fault"
 import { SOFT_REFUSAL_MARK } from "./claim_text"
 import { memberCallTakesBuiltin } from "./ir_member_rung"
@@ -984,6 +985,8 @@ import {
   mfRecvKindOf,
   nicheReadKindAt,
   nicheReadRefOf,
+  nulMapTy,
+  nulRefBoxTagOf,
   optChainStructIdxOf,
   placeNicheAtomKind,
   placeRecordSigs,
@@ -1162,6 +1165,7 @@ import {
   tyAt,
   tyHasHole,
   tyIsRecord,
+  tyNulInnerIsPrim,
   tyScalarBasePrim,
   tyToStr,
 } from "./check_types"
@@ -19602,61 +19606,46 @@ function asUnion(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
   const bx = if n.asMode == "prop" { asMissReturned(b, n, ix, v, ty, lit) } else { -1 }
   if ibMiss != "" { return v }
   const bv: Opnd = if bx >= 0 { { ov: bx } } else { v }
-  // Past the propagating miss the box holds a target member: at a nullable heap target (a ref's or
-  // string's `T | null` niche), the kept value is delivered at the target's own layout.
-  if n.asMode == "prop" && (refNullable(rep) || strNullable(rep)) {
-    const vr = irBOpRep(v)
-    const opTy = nodeTyAt(unwrapParen(n.asObj), ibFnIx)
-    const kept = if bx >= 0 { bv } else { irBLetTempTy(b, { auV: v, auAt: ix, auMissed: false }, ix, vr, opTy) }
-    if ibMiss != "" { return v }
-    return boxKeptAtNiche(b, kept, ix, rep, ty, opTy)
+  // A target whose own rep is no box (a `T | null` niche) reads the kept box at that niche, as a box
+  // local narrowed to it does, in every mode the tag test keeps a member: past `as`'s returned miss
+  // or `as!`'s trap, the box holds a target member.
+  if why == "" && n.asMode != "null" && !heldAsBox(rep) {
+    const nk = nicheKindOfTy(ty)
+    if nk < 0 { return irBMiss("union cast niche kept kind") }
+    const kv = irVarNew(
+      ib,
+      irBOpRep(v),
+      nodeTyAt(unwrapParen(n.asObj), ibFnIx),
+      "local",
+      -1,
+    )
+    const kept: Opnd = if bx >= 0 { bv } else { irBLetTempTy(
+      b,
+      { auV: v, auAt: ix, auMissed: false },
+      ix,
+      irBOpRep(v),
+      nodeTyAt(unwrapParen(n.asObj), ibFnIx),
+    ) }
+    irBNode(b, { asDst: kv, asSrc: kept }, -1, ibNoValue, ix)
+    const ko: Opnd = { ov: kv }
+    return irBLetTemp(
+      b,
+      { nrV: ko, nrAt: ix, nrKind: nk, nrRow: false },
+      ix,
+      rep,
+    )
   }
   return irBLetTemp(b, { auV: bv, auAt: ix, auMissed: bx >= 0 }, ix, rep)
 }
 
-// Value `v`, a box (or a nullable box) holding a member of niche target `ty` (one heap member and
-// `null`, rep `rep`), at that rep: `null` where it holds null, else its member narrowed out of the
-// box, each delivered at `rep` as a delivery is.
-function boxKeptAtNiche(
-  b: i32[],
-  v: Opnd,
-  ix: i32,
-  rep: i32,
-  ty: i32,
-  opTy: i32,
-): Opnd {
-  const inner = subtractTy(ty, TY_NULL)
-  const ir = if inner >= 0 { repNodeOfTy(inner) } else { -1 }
-  if ir < 0 || tyMembersOrSelf(inner).length != 1 {
-    return irBMiss("union cast niche kept member")
-  }
-  const kv = irVarNew(ib, irBOpRep(v), opTy, "local", -1)
-  irBNode(b, { asDst: kv, asSrc: v }, -1, ibNoValue, ix)
-  const kept: Opnd = { ov: kv }
-  const out = irVarNew(ib, rep, ty, "local", -1)
-  const isNull = testNull(b, kept, ix)
-  const nb: i32[] = []
-  const nc = repTemp(
-    nb,
-    { nuAt: unwrapParen(ix), nuOwn: NULL_OWN_NONE, nuRead: [] },
-    ix,
-    rep,
-  )
-  irBNode(nb, { asDst: out, asSrc: nc }, -1, ibNoValue, ix)
-  const vb: i32[] = []
-  // The narrow reads the box past its null.
-  const bo = readNonNull(vb, kept, ix)
-  const ak = if repNodeAt(ir) is RRecord { -1 } else { boxAtomKindOfMemberTy(inner) }
-  const nr: RBoxNarrow = { bnV: bo, bnAt: ix, bnRep: ir, bnAtom: ak, bnCon: -1 }
-  const nv = irBLetTempTy(vb, nr, ix, ir, inner)
-  const vc0 = irConvert(vb, nv, rep, ty, ix)
-  // A member the target's rep holds as it stands is retagged at it, as the variable reads.
-  const vc = if ibMiss == "" && irBOpRep(vc0) != rep { repTempTy(vb, { rgV: vc0 }, ix, rep, ty) } else { vc0 }
-  irBNode(vb, { asDst: out, asSrc: vc }, -1, ibNoValue, ix)
-  if ibMiss != "" { return kept }
-  irBNode(b, sIf(isNull, nb, vb, -1, true), -1, ibNoValue, ix)
-  const o: Opnd = { ov: out }
-  return o
+// The niche kind a union box read at nullable type `t` converts to (`RNicheRead`): 1 for
+// `boolean | null`, 2 for `string | null`, `NICHE_NUL_MAP` for a map's, a list's or closure's box tag
+// for its `A | null`; -1 for any other type, a record's `R | null` among them.
+function nicheKindOfTy(t: i32): i32 {
+  if tyNulInnerIsPrim(t, "boolean") { return 1 }
+  if tyNulInnerIsPrim(t, "string") { return 2 }
+  if nulMapTy(t) { return NICHE_NUL_MAP }
+  return nulRefBoxTagOf(t)
 }
 
 // A propagating cast's miss returns its remainder `R` as `return` of an `R` is delivered
@@ -19997,8 +19986,7 @@ function asNicheProp(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
   if opTy >= 0 && tgt >= 0 && subtractTy(opTy, tgt) < 0 {
     const w = irBExpr(b, n.asObj)
     if ibMiss != "" { return w }
-    if irBOpRep(w) != rep { return irBMiss("union cast niche rep") }
-    return w
+    return irConvert(b, w, rep, tgt, ix)
   }
   if asPropNicheHeapOf(n.asObj, ibFnIx) < 0 {
     return irBMiss("union cast niche propagate heap")
