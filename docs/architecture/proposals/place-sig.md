@@ -111,8 +111,8 @@ producer, because a type-fitting set beside it for effects would be a second pro
      type-parameter receiver) makes every method of that name take opaque parameters (`method-unresolved`);
    - a generic function reached as a value is walked at the instance each call through it
      closes it to (step 3); a call whose key stays open runs it at its open instance (per
-     creating instance for a nested one), its parameters opaque; a lambda is walked with its
-     frame (below);
+     creating instance for a nested one), its parameters opaque; a lambda is keyed as a named
+     function is (below);
 2. Built: the oriented moves, containers as members with their slots, and the closure above; it
    switches no reader. **Acceptance,** on the audit: at every audited call `setOf` is a subset of
    what a symmetric join of the moves holds, the opaque supplier counted as a member, and a call
@@ -127,32 +127,31 @@ producer, because a type-fitting set beside it for effects would be a second pro
    is walked at the open instance only when no call closes it, its open value reaches unknown
    code (its result then escapes), or a direct or value call cannot close it; another module's
    function is never re-keyed, and stays cut. A nested declaration's open instance is per
-   instance that created it. A lambda, and a nested function with no open parameter of its own,
-   share their encloser's instance (`compiler/check_inst_keys.vl:ikSharesEncloser`): the walk
-   places and walks one once in that instance. A call inside any nested frame is read in each
-   enclosing instance up the walking one's parents (`ikReadIn`), and substitution decides which
-   closes it, so a row naming the frame's own holes stays open. A call through a nested member takes
+   instance that created it. A lambda is a declaration like any other: one with an open
+   parameter of its own takes an instance per call signature, as the elaboration instances it,
+   bound at each call through it (a built-in's callback at the receiver's element type); a nested
+   function or lambda with none shares its encloser's instance
+   (`compiler/check_inst_keys.vl:ikSharesEncloser`), and the walk places and walks it once there.
+   A call inside any nested frame is read in each enclosing instance up the walking one's parents
+   (`ikReadIn`), under that instance's binding composed with each parent's
+   (`compiler/check_place_sig.vl:psChain`; a member call's receiver type and a value call's
+   argument types read the same chain, `psInstTy`), and substitution decides which closes it, so
+   a row naming both a nested frame's own holes and an encloser's closes. A call through a nested member takes
    as its parent the instance walking its enclosing frame, read from its member key, so an open
    walk writes its captures into its creator's frame. The deferred open walk is gated per
    declaration: every route that runs it under another parent (a direct or value call, an escape,
    a callback) queues that instance itself, so the gate costs only an uncalled function's walk.
    Left: a direct call whose key stays open because an argument
    is itself an open arrow (a list of hole functions handed to a hole parameter), which closes
-   with the arrow facts the instance keys take from call sites; and a hole lambda's parameters,
-   which are per instance of its frame while the elaboration instances it per call signature, so
-   a lambda called or handed on at two signatures joins them where a named function splits. It
-   needs a row per call through the lambda (the check records none) and closes before the
-   call-result reader switches (step 4). Also left: a row naming both a nested function's own
-   holes and an encloser's stays open, since each enclosing instance is read alone; it closes by
-   substituting through the composed chain, the walking instance's binding and then each
-   parent's, with substitution deciding once, in the walk and the shadow alike; a member call's
-   receiver type already reads the composed chain (`psInstTy`), and the key reads become that one
-   reader.
+   with the arrow facts the instance keys take from call sites.
 4. Switch the readers. Built: a call through a value binds each open member that reaches it at the
    parameter types of the function type the call's callee is typed at, closed by substitution; an
    argument type stands in only for a parameter that type leaves open
-   (`compiler/check_inst_keys.vl:ikSlotArgs`, `ikKeyAtArgs`), read in the walking instance and each
-   one enclosing it, so `setOf` reads no set-call row. A slot's set is the union of what flows into
+   (`compiler/check_inst_keys.vl:ikSlotArgs`, `ikKeyAtArgs`), read in the walking instance under
+   its composed chain, so `setOf` reads no set-call row; a built-in's callback binds at the
+   receiver's element type. A type whose open parts all sit inside function sets (a record, list,
+   union or nullable of sets) is closed, as a bare set is, since the elaboration instances a set's
+   members at their own calls (`ikClosedOutsideSets`). A slot's set is the union of what flows into
    it, so a member is also closed at a call it never reaches at run time, and a reader types such
    an instance too. Left: a function-typed argument is still bound at the identity set its type
    carries (`elabFnSetOf`, the set half's table), so the closure is not yet its own fixpoint; it
@@ -272,7 +271,7 @@ producer, because a type-fitting set beside it for effects would be a second pro
      delivery to `T`, and its numeric twin is an open question for T9.6 (whether `T` binds to a
      union). Records of different shapes are refused by the binding's own arrow type, a reader
      this change does not reach.
-   - Order: step 3's row per call through a lambda; this reader's source switch; the lowering of
+   - Order: this reader's source switch; the lowering of
      a split closure at the join; then the slot, set, choice and `let` judges move into the
      phase; then the set half of `fnTagDecide`.
 5. Target: emit FNREP seeds its IR classes from the check's classes (the union-find with every

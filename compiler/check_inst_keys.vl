@@ -48,7 +48,25 @@ import {
 import { idSetOf } from "./elab_fn_id"
 import { nodeTyIxOf } from "./check_node_tys"
 import { setMemberRetAt, substTyDeepUnbanked } from "./check_relate_core"
-import { T, TY_NEVER, TY_VOID, TyFunc, mkFuncTy, tyAt } from "./check_types"
+import {
+  T,
+  TY_NEVER,
+  TY_VOID,
+  TyArray,
+  TyErr,
+  TyFunc,
+  TyLit,
+  TyMap,
+  TyNeg,
+  TyNullable,
+  TyObj,
+  TyPrim,
+  TyUnion,
+  TyVar,
+  mkFuncTy,
+  tyAt,
+  tyElemOf,
+} from "./check_types"
 import { tyHasTyVar } from "./tyquery"
 import {
   ekDecl,
@@ -865,12 +883,10 @@ export function ikReadIn(r: i32, encFn: i32): boolean {
   return g == encFn
 }
 
-// Whether nested declaration `d` is instanced with its enclosing frame: a lambda, or a function
-// with no type parameter or un-annotated parameter of its own.
+// Whether nested declaration `d` is instanced with its enclosing frame: a function or lambda with
+// no type parameter or un-annotated parameter of its own.
 export function ikSharesEncloser(d: i32): boolean {
-  if cwEnclosingFnOf(d) < 0 { return false }
-  const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-  return f is FuncDecl && (fnNameIsLambda(f.fnName) || !fnDeclIsOpenAt(d))
+  return cwEnclosingFnOf(d) >= 0 && !fnDeclIsOpenAt(d)
 }
 
 // The key row `r` closes to, read inside the instance of `encFn` bound at `encNames`/`encTys`
@@ -1077,6 +1093,49 @@ export function ikClosed(tys: i32[]): boolean {
     if t < 0 || tyHasTyVar(t) && elabFnSetOf(t).length == 0 { return false }
   }
   return true
+}
+
+// Whether each of `tys` is closed outside the function sets it holds: a record, list, union or
+// nullable of sets is closed as a bare set is (`ikClosed`), and a cycle reads closed.
+export function ikClosedOutsideSets(tys: i32[]): boolean {
+  for t in tys {
+    if t < 0 || ikOpenOutsideSets(t, []) { return false }
+  }
+  return true
+}
+
+function ikOpenOutsideSets(t: i32, seen: i32[]): boolean {
+  if !tyHasTyVar(t) || elabFnSetOf(t).length > 0 || i32ListHas(seen, t) {
+    return false
+  }
+  seen.push(t)
+  const d = tyAt(t)
+  match d {
+    TyObj => {
+      for ft in d.objFieldTypes {
+        if ikOpenOutsideSets(ft, seen) { return true }
+      }
+      return false
+    }
+    TyUnion => {
+      for m in d.uMembers {
+        if ikOpenOutsideSets(m, seen) { return true }
+      }
+      return false
+    }
+    TyArray => {
+      return ikOpenOutsideSets(tyElemOf(d), seen)
+    }
+    TyNullable => {
+      return ikOpenOutsideSets(d.nInner, seen)
+    }
+    TyPrim | TyLit | TyErr => {
+      return false
+    }
+    TyFunc | TyVar | TyNeg | TyMap => {
+      return true
+    }
+  }
 }
 
 // Row `r`'s binding types, each hole its call hands a function value bound at that value's
