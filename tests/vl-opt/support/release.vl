@@ -1,0 +1,106 @@
+// What the `-O` / `-O3` release-shape suites share: a `vl` spawn with binaryen's tools in its
+// environment, the `@log` lines of a fixture, and a build that reports its surviving allocation
+// sites.
+
+import { fail } from "std:test"
+import { IoError, readTextFile } from "std:fs"
+import { EnvOverride, ProcessOutput, runProgramWith } from "std:process"
+import { join, split, startsWith } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { binaryen, env } from "../../vl/support/harness"
+import { count } from "./dis"
+
+export type Ran = { code: i32, out: string, err: string }
+
+// The repository root: `$VL_STD` without its trailing `std`.
+export function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 3)
+}
+
+// `vl <args> --compiler <seed>` with `$VL_WASM_OPT` / `$VL_WASM_DIS` set to binaryen's tools and
+// `extra` after them; fails the test when it cannot start.
+export function vlRun(args: string[], extra: EnvOverride[]): Ran {
+  const argv: string[] = []
+  for a in args { argv.push(a) }
+  argv.push("--compiler")
+  argv.push(env("VL_COMPILER_WASM"))
+  const edits: EnvOverride[] = [
+    {
+      name: "VL_WASM_OPT",
+      value: binaryen("wasm-opt"),
+    },
+    {
+      name: "VL_WASM_DIS",
+      value: binaryen("wasm-dis"),
+    },
+  ]
+  for e in extra { edits.push(e) }
+  const r = runProgramWith(
+    env("VL_BIN"),
+    argv,
+    { cwd: null, stdin: null, env: edits },
+  )
+  if r is IoError { fail("could not start vl: " + r.msg) }
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+// The `// @log <text>` lines of `src`, in order; leading whitespace and the whitespace around
+// `//` are free.
+export function logsOf(src: string): string[] {
+  const out: string[] = []
+  for line in split(src, "\n") {
+    let i = 0
+    while i < line.length && (line[i] == 32 || line[i] == 9) { i = i + 1 }
+    if line.slice(i, i + 2) != "//" { continue }
+    i = i + 2
+    while i < line.length && (line[i] == 32 || line[i] == 9) { i = i + 1 }
+    if startsWith(line.slice(i, line.length), "@log ") {
+      out.push(line.slice(i + 5, line.length))
+    }
+  }
+  return out
+}
+
+// One allocation site is one `struct.new*` / `array.new*` in the disassembly; `wasm-dis` folds
+// instructions, so every site opens a paren.
+export function allocSites(wat: string): i32 {
+  return count(wat, "(struct.new") + count(wat, "(array.new")
+}
+
+export function readText(path: string): string {
+  const t = readTextFile(path)
+  if t is IoError { fail("could not read " + path + ": " + t.msg) }
+  return t
+}
+
+export type Built = { sites: i32, out: string[] }
+
+// `src` built at `flags` into `<dir>/m.wasm` with its `--wat` dump (taken after the optimiser),
+// then run: the surviving allocation sites and what the module prints.
+export function buildAndCount(
+  src: string,
+  flags: string[],
+  dir: string,
+): Built {
+  const out = dir + "/m.wasm"
+  const args = ["build", src]
+  for f in flags { args.push(f) }
+  args.push("--wat")
+  args.push("-o")
+  args.push(out)
+  const b = vlRun(args, [])
+  if b.code != 0 {
+    fail("vl build " + join(flags, " ") + " failed: " + split(b.err, "\n")[0])
+  }
+  const sites = allocSites(readText(dir + "/m.wat"))
+  const r = vlRun(["run", out], [])
+  if r.code != 0 { fail("vl run exited \{r.code}: " + split(r.err, "\n")[0]) }
+  let lines = split(r.out, "\n")
+  if lines.length > 0 && lines[lines.length - 1] == "" { lines.pop() }
+  return { sites: sites, out: lines }
+}
