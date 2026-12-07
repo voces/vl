@@ -209,6 +209,7 @@ import {
 import {
   builtinMethodClaims,
   mapMethodNames,
+  memberRetBank,
   opIdxDeclared,
   rungAtBank,
   selfDeclTy,
@@ -2568,10 +2569,22 @@ export function memCstrMsg(recv: i32, prop: string, site: i32) {
     return ""
   }
   const fm = memberFloorMsg(recv, prop)
-  if fm != "" && memCalleeIs(site) && typeBoundSelfFnOf(recv, prop) != "" {
+  if fm != ""
+    && memCalleeIs(site)
+    && memberCallTakes(calleeCallOf(site), recv, prop) {
     return ""
   }
   return fm
+}
+
+// Whether member call `c` of `prop` reaches a member of a receiver of `recv` by the member-call
+// order (spec E11.6): its built-in method, or a `self`-function that admits it.
+function memberCallTakes(c: i32, recv: i32, prop: string): boolean {
+  if typeBoundSelfFnOf(recv, prop) != "" { return true }
+  if c < 0 || recv < 0 || tyHasHole(recv) { return false }
+  const rung = memberRungAt(c, recv, prop)
+  if rung == MC_RUNG_BUILTIN { return true }
+  return rung == 0 && selfFnAdmitsAt(c, prop, strLitRecvTy(recv))
 }
 
 // The merged `self`-function module `hm` exports as `prop` for a receiver of `recv`, or "": a
@@ -4401,25 +4414,98 @@ export function memberRungAt(site: i32, recvTy: i32, name: string): i32 {
   return out
 }
 
+// The result of member call `c` of `prop` on a receiver of `recv`, by the member-call order: a
+// built-in method's signature at the call's arity, or the written result the admitting
+// `self`-functions agree on; -1 for a field, which the callee's own type answers, or no answer.
+export function memberCallRetAt(c: i32, recv: i32, prop: string): i32 {
+  if c < 0 || c >= P.nodes.length { return -1 }
+  const cn = nodeAt(c)
+  if !(cn is Call) { return -1 }
+  const key = i32ToStr(ufcsSiteRoot(c)) + ":" + i32ToStr(recv) + ":" + prop
+  const banked = memberRetBank[key]
+  if banked != null { return banked }
+  const out = memberCallRetOf(c, cn.callArgs.length, recv, prop)
+  memberRetBank[key] = out
+  return out
+}
+
+// Whether the `self`-function declared at `decl` writes its result type, so its result is a fact
+// of the declaration and not an inference a recursion group may still revise.
+function selfFnResultWritten(decl: i32): boolean {
+  const f = methodFnOfDecl(decl)
+  if f < 0 { return false }
+  const fn = nodeAt(f)
+  return fn is FuncDecl && fn.fnRet >= 0
+}
+
+// `memberCallRetAt` unbanked: the result at call `c` of `argc` arguments.
+function memberCallRetOf(c: i32, argc: i32, recv: i32, prop: string): i32 {
+  const rung = memberRungAt(c, recv, prop)
+  if rung == MC_RUNG_BUILTIN {
+    const ps: i32[] = []
+    return builtinSigOf(recv, prop, argc, ps)
+  }
+  if rung != 0 { return -1 }
+  let ret = -1
+  for d in selfFnDeclsAt(c, prop, strLitRecvTy(recv), false) {
+    if !selfFnResultWritten(d) { return -1 }
+    const dt = declTyOf(d)
+    if dt < 0 { return -1 }
+    const ft = tyAt(dt)
+    if !(ft is TyFunc)
+      || ft.fnRet < 0
+      || tyHasHole(ft.fnRet)
+      || tyHasTyVar(ft.fnRet) {
+      return -1
+    }
+    if ret >= 0 && !tyEq(ret, ft.fnRet) { return -1 }
+    ret = ft.fnRet
+  }
+  return ret
+}
+
 // Whether a `self`-function named `prop` that member call `site` reaches (an overload set's
 // candidate, the name in scope, or the receiver type's home module) declares a `self` that
 // admits `recvTy` (spec E11.6). One rule for every candidate (`selfCandAdmits`); asks no hole to pin.
 export function selfFnAdmitsAt(site: i32, prop: string, recvTy: i32): boolean {
-  if recvTy < 0 || recvTy >= T.tys.length || tyHasHole(recvTy) { return false }
+  return selfFnDeclsAt(site, prop, recvTy, true).length > 0
+}
+
+// The declarations of the `self`-functions `selfFnAdmitsAt` finds admitting `recvTy`, in its
+// order; with `first`, only the first.
+function selfFnDeclsAt(
+  site: i32,
+  prop: string,
+  recvTy: i32,
+  first: boolean,
+): i32[] {
+  const out: i32[] = []
+  if recvTy < 0 || recvTy >= T.tys.length || tyHasHole(recvTy) { return out }
   const root = ufcsSiteRoot(site)
   const ovRow = ovSiteSetOf(root)
   if ovRow >= 0 {
     for c in ovSetCands[ovRow] {
-      if selfCandAdmits(fnDeclIx[c] ?? -1, recvTy) { return true }
+      const cd = fnDeclIx[c] ?? -1
+      if selfCandAdmits(cd, recvTy) {
+        out.push(cd)
+        if first { return out }
+      }
     }
   }
   let d = memberDeclOf(site)
   if d < 0 { d = memberDeclOf(root) }
-  if d >= 0 && selfCandAdmits(d, recvTy) { return true }
+  if d >= 0 && selfCandAdmits(d, recvTy) {
+    if !i32ListHas(out, d) { out.push(d) }
+    if first { return out }
+  }
   const hm = homeModuleOf(recvTy)
-  if hm < 0 { return false }
+  if hm < 0 { return out }
   const tb = typeBoundNameIn(hm, prop, recvTy)
-  return tb != "" && selfCandAdmits(fnDeclIx[tb] ?? -1, recvTy)
+  const td = if tb == "" { -1 } else { fnDeclIx[tb] ?? -1 }
+  if td >= 0 && selfCandAdmits(td, recvTy) && !i32ListHas(out, td) {
+    out.push(td)
+  }
+  return out
 }
 
 // Whether the `self`-function declared at `decl` admits a receiver of `recvTy`: its `self`

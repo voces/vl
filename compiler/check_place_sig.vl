@@ -55,6 +55,7 @@ import {
   i32ToStr,
   memberCallRungOf,
   nodeAt,
+  ovInstPickDeclAt,
   ufcsAliasAtSite,
   ufcsModOfNode,
 } from "./ast"
@@ -823,16 +824,41 @@ function psArgKey(m: i32, args: i32[], depth: i32, parent: i32): i32 {
   return psInstOf(m, k, ns, ts, od[0], parent)
 }
 
+// Type `t` read in instance `inst`: substituted through its binding and then each enclosing
+// instance's; `t` itself in an open or plain instance.
+function psInstTy(t: i32, inst: i32): i32 {
+  let out = t
+  let i = inst
+  while i > PS_INST_CUT {
+    if !psIsOpen(i) {
+      out = substTyDeepUnbanked(out, psInstNames[i] ?? [], psInstTys[i] ?? [])
+    }
+    i = psInstParent[i] ?? -1
+  }
+  return out
+}
+
 // The callee of call `e`: a function declaration, -1 for a value, -2 for a built-in. A name is read
 // by its declaration: the check's scope chain is gone by the time the walk runs. A method call,
 // `.` or `?.`, takes the rung the checker banked, else the checker's member order on the receiver.
-function psCallee(e: i32, cn: Call): i32 {
+function psCallee(e: i32, cn: Call, inst: i32): i32 {
   const cf = if cn.callFn >= 0 { nodeAt(cn.callFn) } else { null }
   const recv = psRecv(cn.callFn)
   if recv >= 0 {
     const prop = psRecvProp(cn.callFn)
+    // In an instance whose binding changes the receiver's type, the rung is read on that type
+    // and is final: the one the checker banked at the call holds for every instance only where
+    // no binding changes the receiver.
+    const raw = recvTyOf(recv)
+    const at = psInstTy(raw, inst)
+    if at != raw {
+      const ir = memberRungAt(e, nonNullTy(at), prop)
+      if ir == MC_RUNG_BUILTIN { return -2 }
+      if ir == MC_RUNG_FIELD { return -1 }
+      return psSelfFnAt(e, prop, nonNullTy(at))
+    }
     let rung = memberCallRungOf(e)
-    if rung == 0 { rung = memberRungAt(e, nonNullTy(recvTyOf(recv)), prop) }
+    if rung == 0 { rung = memberRungAt(e, nonNullTy(raw), prop) }
     if rung == MC_RUNG_BUILTIN { return -2 }
     if rung == MC_RUNG_FIELD { return -1 }
     if rung == MC_RUNG_SELF_FN { return psSelfFnOf(e, prop) }
@@ -852,6 +878,14 @@ function psSelfFnOf(e: i32, prop: string): i32 {
   const ad = fnDeclIx[ufcsAliasAtSite(e, prop)] ?? -1
   if ad >= 0 && methodFnOfDecl(ad) == ad { return ad }
   return PS_CALLEE_UNKNOWN
+}
+
+// The `self`-function an instance whose receiver is typed `at` takes at method call `e`: the
+// candidate that instance picked, else the one the site names.
+function psSelfFnAt(e: i32, prop: string, at: i32): i32 {
+  const pd = ovInstPickDeclAt(e, at)
+  if pd >= 0 && pd < P.nodes.length && methodFnOfDecl(pd) == pd { return pd }
+  return psSelfFnOf(e, prop)
 }
 
 // The receiver of a method call spelled `x.m(a)` or `x?.m(a)`, or -1 for any other callee.
@@ -889,7 +923,7 @@ function psRecvProp(callee: i32): string {
 }
 
 function psCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
-  const d = psCallee(e, cn)
+  const d = psCallee(e, cn, inst)
   if d >= 0 && nodeAt(d) is FuncDecl {
     return psDirectCall(e, cn, d, inst, cur)
   }
@@ -993,7 +1027,9 @@ function psBuiltinCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
   }
   const prop = psRecvProp(cn.callFn)
   const rty = nomErasedTyIx(
-    strLitRecvTy(nonNullTy(recvTyOf(psRecv(cn.callFn)))),
+    strLitRecvTy(
+      nonNullTy(psInstTy(recvTyOf(psRecv(cn.callFn)), inst)),
+    ),
   )
   const recv = psVal(psRecv(cn.callFn), inst, cur)
   const el = psKidOf(recv, "[]")

@@ -235,6 +235,8 @@ import {
   fnTagSetOfTy,
   fnTagSetValueOfTy,
   fnTagValueDstNote,
+  litAdoptTyNote,
+  litAdoptUnrecorded,
   stampsHeld,
   stampsHeldSet,
   stampsStand,
@@ -395,7 +397,6 @@ import {
   litPinT,
   litPinTSet,
   litUnionOneBase,
-  recordElemRepArrayLit,
 } from "./check_literals"
 import { litTyOfExpr } from "./check_match_desugar"
 import {
@@ -455,7 +456,10 @@ import {
   isF32AdoptingLitExpr,
   numLitAnnotNote,
 } from "./check_num_lits"
-import { recordNullHoleObjAdopt } from "./check_obj_shape"
+import {
+  recordElemRepArrayLit,
+  recordNullHoleObjAdopt,
+} from "./check_obj_shape"
 import { parenPeelIx } from "./check_places"
 import {
   recCovArgNote,
@@ -2290,8 +2294,8 @@ function assignableLitExpr(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
     Paren => {
       const pok = assignableExpr(e.parInner, srcTy, dstTy)
       // A wrapping paren takes the f32 list its literal adopted, so both nodes read alike.
-      if pok && !inferQuiet && f32ListUnder(srcExpr, e.parInner) {
-        nodeTySet(srcExpr, nodeTyIxOf(e.parInner))
+      if pok && !litAdoptUnrecorded() && f32ListUnder(srcExpr, e.parInner) {
+        litAdoptTyNote(srcExpr, elabLiveTyOf(e.parInner))
       }
       return pok
     }
@@ -2499,7 +2503,9 @@ function assignableExprIn(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   // Only a delivery that holds builds the literal at its destination: one refused (`{r: 1.5}`
   // or `{r: null}` meeting `{r: i32}` in a join) stays at its own type.
   const lwd = listFieldWidenDst(srcExpr, dstTy)
-  const nh = stampsStand() && srcExpr >= 0 && tyHasNullHole(nodeTyIxOf(srcExpr))
+  const nh = stampsStand()
+    && srcExpr >= 0
+    && tyHasNullHole(elabLiveTyOf(srcExpr))
   if lwd >= 0 || nh {
     if fitsExpr(srcExpr, srcTy, dstTy) {
       if recordNullHoleObjAdopt(srcExpr, dstTy, 6) == 1 {
@@ -2817,9 +2823,8 @@ function assignableObjLitUnion(
           return true
         }
         if armOk {
-          if !inferQuiet {
-            while nodeTyIx.length <= srcExpr { nodeTyIx.push(-1) }
-            nodeTySet(srcExpr, members[mi])
+          if !litAdoptUnrecorded() {
+            litAdoptTyNote(srcExpr, members[mi])
             // Rep sidecar: the struct literal builds the concrete arm struct's rep — record
             // it, recursing into fields, for the row resolver.
             recordRepTyAdopt(srcExpr, members[mi])
@@ -2873,14 +2878,14 @@ function assignableArrLitElems(
   // niche-nullable scalar elements record the same way — `[null]` carries no other signal.
   if (
     ok
-    && !inferQuiet
+    && !litAdoptUnrecorded()
     && (tyIsLitUnion(tyElemOf(d))
       || tyIsNicheNulScalarElem(tyElemOf(d))
       || arrLitJoinUnionElem(srcExpr, dtix)
       || arrLitSoftenedUnionElem(srcExpr, dtix)
       || f32ElemsAdoptedOver(srcExpr, tyElemOf(d)))
   ) {
-    if srcExpr < nodeTyIx.length { nodeTySet(srcExpr, dtix) }
+    litAdoptTyNote(srcExpr, dtix)
   }
   // Rep sidecar: a literal array adopted element-wise (a struct-element list widened, an
   // i64/f32 element) builds the destination element rep — recurse into the elements so each
@@ -2912,9 +2917,8 @@ function assignableArrLitArm(srcExpr: i32, srcTy: i32, m: i32): boolean {
   bareBraceSpecSet(bareBraceSpec + 1)
   const armOk = assignableExpr(srcExpr, srcTy, m)
   bareBraceSpecSet(bareBraceSpec - 1)
-  if armOk && !inferQuiet {
-    while nodeTyIx.length <= srcExpr { nodeTyIx.push(-1) }
-    nodeTySet(srcExpr, m)
+  if armOk && !litAdoptUnrecorded() {
+    litAdoptTyNote(srcExpr, m)
     // Rep sidecar: record the concrete array arm, recursing into elements, so the row
     // resolver keys the arm the checker picked.
     recordRepTyAdopt(srcExpr, m)

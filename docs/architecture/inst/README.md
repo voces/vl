@@ -33,6 +33,8 @@ through one reader that applies it.
 - **Producers** (write the fact):
   - `compiler/check_node_tys.vl:nodeTyIxOf`: the template column.
   - `compiler/emit_elab.vl:elabRun`: enumerates instance keys.
+  - `compiler/check_elab_cap.vl:litAdoptTyNote`: a literal adopted at its destination's shape, in
+    the column and, where the template adopted it too, in an instance's record.
 - **Readers** (consume it):
   - `compiler/inst_ty.vl:tyAt` and `compiler/inst_ty.vl:tyAtIn`: the one reader, with and without
     a mono frame.
@@ -77,6 +79,14 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
   statement steps (`compiler/check_narrow_flow.vl:bodyWalkOpen`) and keeps its own clobber ledger,
   but its loop does not set the statement block (`chkStmtBlk`) or the return-tail flags
   (`retTailPos`, `markValDiscard`, `spineAt`) the first check's does.
+- Legacy: other adoptions retype a node outside `litAdoptTyNote`: a numeric literal's width per
+  instance (`compiler/check_elab_cap.vl:adoptTyNote`), a built literal
+  (`compiler/check_fit_rules.vl:builtTyStamp`), and the column alone for a float or radix literal
+  join (`compiler/check_relate_core.vl:joinFloatLitTails`, `compiler/check_fit_rules.vl:radixLitAdoptWidth`)
+  and a `??` filling a hole (`compiler/check_relate_core.vl:fillCoalHoleNodes`,
+  `compiler/check_relate_core.vl:fillJoinRebank`), and a function-value join, `??` or fresh lambda
+  (`compiler/check_assignable.vl:fvaAdaptJoin`, `compiler/check_assignable.vl:fvaAdaptCoalesce`,
+  `compiler/check_assignable.vl:fvaLamFreshAt`); removed by INST I3.
 - Legacy: mono clones and re-checks each instance and re-runs collect passes over what it minted,
   and the IR builder builds from the clone (`compiler/emit_mono.vl:monomorphize`); removed by INST I2
   for declared generics and INST I3 for hole functions.

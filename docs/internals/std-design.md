@@ -225,7 +225,12 @@ bootstrap). VL adopts the Deno/Zig stance with a Go-shaped floor: what goes
 in is (a) what the LANGUAGE story needs to be complete without third parties
 — formatting, testing, collections, and eventually fs/io/args once WASI
 lands (H-M2) — and (b) what benefits from compiler version-locking (the test
-runner protocol, anything the toolchain itself drives). What stays out:
+runner protocol, anything the toolchain itself drives), and (c) while VL has no
+package mechanism, a domain library a named consumer needs (one in `ROADMAP.md`'s Consumers list),
+written in plain VL over the existing floor, or arriving with the design of the floor it adds; a (c)
+module is kept small, since it is the first candidate to leave std once packages exist (coordinator
+ruling, 2026-12-06: compression, SQLite and HTTP were asked for and fitted neither (a) nor (b),
+while the stance above admits them). What stays out:
 anything speculative without a consumer in the tree (no `std:http` before a
 network story), and anything the floor would have to grow for prematurely.
 Initial inventory: `std:fmt`, `std:test` (+ `std:test/runner`), `std:list`,

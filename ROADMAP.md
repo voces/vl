@@ -184,6 +184,12 @@ Owners and parkings are a coordinator ruling (2026-12-04).
 - **A union-of-lists generic call resolved at compile time** (owner ruling (a), 2026-11-18).
   Where a union argument's member is statically known at the call, the run-time tag dispatch the
   ruling builds resolves to the one instance, as an optimisation. Spec T9.1.
+- **Constant list lengths** (owner kept rest parameters, 2026-12-06). `irBce` already proves an
+  index lies in `[0, len)`; a list built at a known length that nothing resizes gets a constant
+  length fact too, so its loops unroll fully, its checks fold and a list that does not escape is
+  replaced by its elements. A rest call is one case: a direct call with a known count below a
+  cutoff gets its own copy of the function (or is inlined), and the fact does the rest, so
+  `min(a, b)` builds no list. Measure the per-call cost of a 2- or 3-element rest call first. Spec T8.2.
 
 ## Consumers
 
@@ -203,6 +209,8 @@ Each consumer keeps its own list. Re-run an ask before scheduling it.
   - `vl test` has no per-test time (an opt-in `--durations`).
 - **diderven** (chief user): `~/diderven/docs/vl-issues.md`. DV-1000 is B-range.
 - **eardstap:** `~/eardstap/docs/vl-issues.md`. **heregeat:** `~/heregeat/docs/vl-issues.md`.
+- **irrbahn:** a VL server inside a JS host. Its asks are issues: #11301 (compression, in progress
+  as `std:deflate`). It is the consumer that admits `std:deflate` under std-design.md clause (c).
 - **emoji-sheep-tag:** it has no doc of its own; its feedback is in
   [Track B](docs/roadmap/track-b-codegen.md).
 

@@ -1,6 +1,13 @@
-// Object-shape deliveries: a destination type recorded on a literal holding a bare-`null`
-// field, and whether a width pair needs an adapter codegen lacks.
-// Does not import the checker.
+// Literal-shape deliveries: a destination type recorded on a list literal whose elements store
+// differently and on a literal holding a bare-`null` field, and whether a width pair needs an
+// adapter codegen lacks. Each records into the column, or an instance's record on its re-check.
+import { litPinN } from "./check_literals"
+import { tyIsF32ArrayTy } from "./tyquery"
+import {
+  elabLiveTyOf,
+  litAdoptTyNote,
+  litAdoptUnrecorded,
+} from "./check_elab_cap"
 import {
   ArrayLit,
   AsExpr,
@@ -43,8 +50,6 @@ import {
   WhileStmt,
   nodeAt,
 } from "./ast"
-import { inferQuiet } from "./check_cursor"
-import { nodeTyIx, nodeTySet } from "./check_node_tys"
 import {
   TyArray,
   TyErr,
@@ -57,22 +62,126 @@ import {
   TyPrim,
   TyUnion,
   TyVar,
+  objFieldIndexOf,
   objFieldType,
   tyAt,
   tyDeeperThan,
   tyElemOf,
   tyEq,
   tyHasNullHole,
+  tyIsLitUnionArray,
+  tyIsNicheNulScalarElem,
+  tyIsPrimNamed,
   tyPathCycles,
   tyPathWith,
 } from "./check_types"
+
+// Record the destination array type on an ArrayLit whose element reps differently from the
+// literal's own inference (a niche-nullable scalar, or `string` over a literal union), ahead of
+// `assignableExpr`'s plain-assignable short-circuit. A pin's re-check records nothing (D4866); an
+// instance's re-check records into that instance's record.
+export function recordElemRepArrayLit(srcExpr: i32, dstTy: i32, depth: i32) {
+  if litAdoptUnrecorded() || srcExpr < 0 || dstTy < 0 || depth <= 0 { return 0 }
+  if litPinN.length > 0 { return 0 }
+  let dtix = dstTy
+  const dN = tyAt(dtix)
+  if dN is TyNullable { dtix = dN.nInner }
+  // An unfilled A-infer-null hole (`let x = null`) peels to no inner — nothing to record, and
+  // indexing the arena at -1 traps the compiler.
+  if dtix < 0 { return 0 }
+  const d = tyAt(dtix)
+  const e = nodeAt(srcExpr)
+  match e {
+    Paren => {
+      // Record on the wrapping `Paren` too, not only the inner literal: the emitter's typed-IR fast
+      // paths (`exprStringArray` and siblings) consult whichever node a consumer holds, and a Paren
+      // keeping its stale pre-adoption record would re-claim the wrong rep at classification.
+      if recordElemRepArrayLit(e.parInner, dtix, depth) == 1 {
+        litAdoptTyNote(srcExpr, dtix)
+        return 1
+      }
+      return 0
+    }
+    ArrayLit => {
+      match d {
+        TyArray => {
+          if tyIsNicheNulScalarElem(tyElemOf(d)) {
+            litAdoptTyNote(srcExpr, dtix)
+            return 1
+          }
+          // The other direction of the same disagreement: a `string[]` destination over a literal whose
+          // own element is a literal union (`const ys: string[] = [k]`). The two reps genuinely differ —
+          // an atom is an interned i32 id, the destination's element a `(ref $array)` — and it belongs on
+          // this side of the short-circuit, `K[]` being covariantly assignable. Gated on the disagreement.
+          if tyIsPrimNamed(tyElemOf(d), "string") {
+            if tyIsLitUnionArray(elabLiveTyOf(srcExpr)) {
+              litAdoptTyNote(srcExpr, dtix)
+              return 1
+            }
+          }
+          // An `f32[]` destination over a literal that typed its own elements otherwise (`const xs:
+          // f32[] = [1]`): each element is admitted at f32, so the literal builds the destination's list.
+          if (
+            tyIsPrimNamed(tyElemOf(d), "f32")
+            && !tyIsF32ArrayTy(elabLiveTyOf(srcExpr))
+          ) {
+            litAdoptTyNote(srcExpr, dtix)
+            return 1
+          }
+          // The element-wise descent, the `TyObj` arm below written for the sibling container. An array
+          // destination has the identical short-circuit, so `const c: (K | null)[][] = [[null]]` would
+          // leave the inner `[null]` at its self-inferred `null[]`, and every emitter probe that seeds a
+          // niche element reads that type (D117). Only the elements re-stamp; `depth - 1` bounds the walk.
+          if !tyDeeperThan(dtix, 16) {
+            let ai = 0
+            while ai < e.arrElems.length {
+              recordElemRepArrayLit(e.arrElems[ai], tyElemOf(d), depth - 1)
+              ai = ai + 1
+            }
+          }
+        }
+        // an array literal re-stamps only against an array destination
+        TyPrim | TyErr | TyObj | TyFunc | TyUnion | TyNullable | TyMap | TyVar | TyLit | TyNeg => {}
+      }
+      return 0
+    }
+    ObjLit => {
+      match d {
+        // A niche-nul-elem array nested in a struct-field literal value (`{f: [null]}` against
+        // `{f: (K | null)[] | null}`): the whole ObjLit is covariantly `assignable`, so
+        // `assignableExpr`'s field-wise recursion is never reached — descend here, mirroring
+        // `recordNullHoleObjAdopt`. Only the inner niche array re-stamps; `tyDeeperThan` guards recursion.
+        TyObj => {
+          if tyDeeperThan(dstTy, 16) { return 0 }
+          let k = 0
+          while k < e.objFields.length {
+            const f = nodeAt(e.objFields[k])
+            if f is FieldInit {
+              const dj = objFieldIndexOf(d, f.fiName)
+              if dj >= 0 {
+                recordElemRepArrayLit(f.fiValue, d.objFieldTypes[dj], depth - 1)
+              }
+            }
+            k = k + 1
+          }
+        }
+        // an object literal descends only into a struct destination
+        TyPrim | TyErr | TyFunc | TyUnion | TyNullable | TyArray | TyMap | TyVar | TyLit | TyNeg => {}
+      }
+      return 0
+    }
+    // no other source literal carries an element rep
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Member | OptMember | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => {}
+  }
+  return 0
+}
 
 // Record the destination type on an ObjLit (or ArrayLit-of-ObjLit) source whose own checked type
 // carries a bare-`null` hole: that type is covariantly assignable, so the literal-aware adoption
 // block is never reached, yet the recorded type is `structIndexOfObjCtx`'s ambiguity signal and a
 // null-hole render matches no row. Nested field values re-stamp; returns 1 when this node does.
 export function recordNullHoleObjAdopt(srcExpr: i32, dstTy: i32, depth: i32) {
-  if inferQuiet || srcExpr < 0 || dstTy < 0 || depth <= 0 { return 0 }
+  if litAdoptUnrecorded() || srcExpr < 0 || dstTy < 0 || depth <= 0 { return 0 }
   // A recursive destination (`type L = {n: L | null}`, whose `{n: null, v: 7}` tail literal is
   // exactly a null-hole source) must not re-stamp: see `tyDeeperThan`.
   if tyDeeperThan(dstTy, 16) { return 0 }
@@ -85,8 +194,7 @@ export function recordNullHoleObjAdopt(srcExpr: i32, dstTy: i32, depth: i32) {
   match e {
     Paren => {
       if recordNullHoleObjAdopt(e.parInner, dtix, depth) == 1 {
-        while nodeTyIx.length <= srcExpr { nodeTyIx.push(-1) }
-        nodeTySet(srcExpr, dtix)
+        litAdoptTyNote(srcExpr, dtix)
         return 1
       }
       return 0
@@ -105,10 +213,7 @@ export function recordNullHoleObjAdopt(srcExpr: i32, dstTy: i32, depth: i32) {
             }
             i = i + 1
           }
-          if any == 1 {
-            while nodeTyIx.length <= srcExpr { nodeTyIx.push(-1) }
-            nodeTySet(srcExpr, dtix)
-          }
+          if any == 1 { litAdoptTyNote(srcExpr, dtix) }
           return any
         }
         TyPrim | TyErr | TyObj | TyFunc | TyUnion | TyNullable | TyMap | TyVar | TyLit | TyNeg => {}
@@ -120,9 +225,7 @@ export function recordNullHoleObjAdopt(srcExpr: i32, dstTy: i32, depth: i32) {
         TyObj => {
           // Only a literal whose own recorded type carries a null hole re-stamps — a fully classified
           // literal keeps its structural record untouched.
-          let own = -1
-          if srcExpr < nodeTyIx.length { own = nodeTyIx[srcExpr] }
-          if !tyHasNullHole(own) { return 0 }
+          if !tyHasNullHole(elabLiveTyOf(srcExpr)) { return 0 }
           // Every literal field must exist on the destination, or this is not an adoption and the
           // assignability error path owns it. Validate the full field set first, so a late miss leaves
           // no partial re-stamp behind.
@@ -159,8 +262,7 @@ export function recordNullHoleObjAdopt(srcExpr: i32, dstTy: i32, depth: i32) {
             }
             k = k + 1
           }
-          while nodeTyIx.length <= srcExpr { nodeTyIx.push(-1) }
-          nodeTySet(srcExpr, dtix)
+          litAdoptTyNote(srcExpr, dtix)
           return 1
         }
         TyPrim | TyErr | TyFunc | TyUnion | TyNullable | TyArray | TyMap | TyVar | TyLit | TyNeg => {}

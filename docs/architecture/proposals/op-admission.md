@@ -72,16 +72,20 @@ is a per-site string, not an `__as_fail__` row: the rewrite runs before monomorp
 `__as_fail__` is keyed on the emitter's `AsExpr`.
 
 A step after `?.` ([types.md §T5.2a](../../spec/types.md#t5-2a)) is admitted where the same step
-without the guard is admitted at the receiver's guarded type, the value its link reached before the
-chain's `null` (`omGuardTyAt`), and lowered in one place, `compiler/check_opt_chain.vl:optStepLower`,
-to the same value form: `{ const $oq = <receiver>; if $oq == null { null } else { $oq<step> } }`,
-re-checked at once. A step is a guarded link when its receiver is one with no parenthesis or `!`
-between (`optChainLinkAt`). The member, index and call arms hand it every such step except a `.` or
-method link off a struct field, which keeps its per-link read. A guarded type that is nullable in
-its own right is refused before lowering: by the member arm's own-null floor, and by
-`optStepOwes` for an index or a call. A lowered step records its own type as the next link's
-guarded type, and a step off it is lowered too. The rewrite runs at the template only: a guarded
-`.` off a hole is lowered there, since an instance's re-check shares the body and does not rewrite it.
+without the guard is admitted at the value the chain reached, and lowered in one place,
+`compiler/check_opt_chain.vl:optStepLower`, to the same value form, re-checked at once:
+`{ const $oq = <head receiver>; if $oq == null { null } else { $oq<links><step> } }`. The binding is
+the receiver of the nearest `?.` (`optChainBaseAt`), and every link after it, a guarded `.`, an
+index, a call or an earlier lowered step, is rebuilt as a plain read (`optPlainFrom`), so a link's
+own `null` is refused by that read at the template and at every instance alike. A lowered step, and
+a method call staged through a binding of its receiver (`checkOptCallNode`), keeps a copy of itself
+as written (`optStepNote`) for the steps after it to read the chain through; the pre-check hoist
+leaves a guarded `.` off a call or index of its own chain to this lowering. The null test is dropped
+only off a head receiver known not to be `null`. A step is a guarded link when its receiver is one
+with no parenthesis or `!` between (`optChainLinkAt`). The member, index and call arms hand it every
+such step except a `.` or method link off a struct field directly on the chain, which keeps its
+per-link read and its own-null floor. The rewrite runs at the template only: a guarded `.` off a
+hole is lowered there, since an instance's re-check shares the body and does not rewrite it.
 
 A union `as!` ([expressions.md §E8.2](../../spec/expressions.md#e8-2)) is rewritten by the same
 `castFitAt` value form, `{ const $rc = x; if $rc is T { const $rh: T = $rc; $rh } else {
@@ -111,13 +115,14 @@ Partial. Co-producers the mechanism has not yet absorbed, each with the step tha
 - Render, order, equality and key admission have their own predicates: removed as each joins `SOp`.
 - A guarded step has three stagings: the per-link `?.` read and emit plan of a struct-field `.`
   or method link (`checkOptMemberRead`, `checkOptCallNodeGo`), kept for N2.6's narrowing of
-  `x?.y`; the `$oc` staging of a method off a chained receiver (`checkOptCallNode`); and
-  `optStepLower`. Removed when a chain is lowered once from its `?.` head and N2.6 reads `x?.y`
-  as the place `x.y` off the head's binding. Until then a step off a hole lowered at the template
-  reads the chain's joined value at the instance, a first-link `?.` off a hole is read
-  through the hole demand rather than lowered, a chain off a receiver only ever `null` at an
-  instance is refused past its first link, and `optStepLower` refuses at an instance's
-  re-check rather than rewrite the shared body.
+  `x?.y`; the `$oc` binding of a method's own receiver (`checkOptCallNode`), which decides the
+  value when the method is the chain's last step; and `optStepLower`. The
+  `$oc` staging is removed when a method step is lowered by `optStepLower` from the chain's head,
+  and the per-link read when N2.6 reads `x?.y` as the place `x.y` off the head's binding. Until
+  then such a method step in an inferred body is refused at a nullable instance, a first-link
+  `?.` off a hole is read through the hole demand rather than lowered, a chain off a receiver
+  only ever `null` at an instance is refused past its first link, and `optStepLower` refuses at
+  an instance's re-check rather than rewrite the shared body.
 - `x!` admits by `checkNonNullAssert`'s own `null`-only test: removed when it joins `SOp` as
   `"nonnull"` over `tyProvesNonNull`.
 - The located trap place has two producers: `compiler/check_operators.vl:trapReasonAt`, which

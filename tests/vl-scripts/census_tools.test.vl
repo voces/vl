@@ -1,0 +1,422 @@
+// The census tools under `scripts/` and `scripts/silent-sweep/census/`, each held to the output
+// the Python it replaced printed on a fixed input, recorded before the Python was deleted:
+// the readers `delta` and `mkset`, the generators `gencensus` (block B), `mkmatrix` and
+// `sabcensus`, and the discovery censuses `ladder-census` and `rep-classifier-census`. A
+// difference made on purpose (a usage error or a `--why` miss on stdout, since VL has no stderr
+// sink) is in the pinned output. `wasm-runner-census` is pinned by what it must still see.
+// Inputs and pins are under `tests/fixtures/<tool>/`; each script is built once.
+
+import { fail, it } from "std:test"
+import { sort } from "std:array"
+import { encodeHex } from "std:bytes"
+import { sha256 } from "std:hash"
+import {
+  IoError,
+  ensureDir,
+  listDir,
+  readFile,
+  readTextFile,
+  writeTextFile,
+} from "std:fs"
+import { Json, JsonError, parseJson, toJson } from "std:json"
+import { endsWith, join, split, startsWith, trim } from "std:str"
+import { decodeUtf8Lossy, encodeUtf8 } from "std:utf8"
+import { env, runIn, scratchDir, vlIn } from "../vl/support/harness"
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+function text(path: string): string {
+  const t = readTextFile(path)
+  if t is IoError { fail("could not read " + path) }
+  return t
+}
+
+function write(path: string, t: string) {
+  if writeTextFile(path, t) is IoError { fail("could not write " + path) }
+}
+
+function mkdir(path: string) {
+  if ensureDir(path) is IoError { fail("could not make " + path) }
+}
+
+function names(dir: string): string[] {
+  const n = listDir(dir)
+  if n is IoError { fail("could not list " + dir) }
+  return n
+}
+
+function object(j: Json, what: string): { [string]: Json } {
+  if j is { [string]: Json } { return j }
+  fail(what + " is not a JSON object")
+}
+
+function field(o: { [string]: Json }, k: string): Json {
+  if !o.has(k) { fail("no field `" + k + "`") }
+  return o.get(k)
+}
+
+function str(j: Json, what: string): string {
+  if j is string { return j }
+  fail(what + " is not a string")
+}
+
+function jsonText(j: Json): string {
+  const t = toJson(j)
+  if t is JsonError { fail("could not render JSON: " + t.msg) }
+  return t
+}
+
+function readJson(path: string): { [string]: Json } {
+  const j = parseJson(text(path))
+  if j is JsonError { fail(path + " is not JSON: " + j.msg) }
+  return object(j, path)
+}
+
+// `scripts/<script>` built once, from the checkout root, into the scratch dir `<name>-bin`.
+function built(script: string, name: string): string {
+  const out = scratchDir(name + "-bin") + "/built.wasm"
+  const r = vlIn(
+    root(),
+    [
+      "build",
+      "scripts/" + script,
+      "-o",
+      out,
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ],
+  )
+  if r.code != 0 {
+    fail("vl build " + script + ": rc \{r.code}\n" + decodeUtf8Lossy(r.stderr))
+  }
+  return out
+}
+
+type Ran = { code: i32, out: string, err: string }
+
+// `vl run <wasm> -- <argv>` from `cwd`.
+function run(cwd: string, wasm: string, argv: string[]): Ran {
+  const args = [env("VL_BIN"), "run", wasm, "--"]
+  for a in argv { args.push(a) }
+  const r = runIn(cwd, args)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+type Case = { name: string, args: string[], code: i32 }
+
+// Each case's stdout and exit code against `<pins>/<name>.txt`; the failures, one per case.
+function pinCases(
+  cwd: string,
+  wasm: string,
+  pins: string,
+  cases: Case[],
+): string[] {
+  const bad: string[] = []
+  for c in cases {
+    const r = run(cwd, wasm, c.args)
+    const want = text(pins + "/" + c.name + ".txt")
+    if r.code != c.code || r.out != want {
+      bad.push(
+        "[\{c.name}] want exit \{c.code}:\n"
+          + want
+          + "got exit \{r.code}:\n"
+          + r.out,
+      )
+    }
+  }
+  return bad
+}
+
+it("census readers: delta and mkset print what their Python printed", () => {
+  const fix = root() + "/tests/fixtures/census-readers"
+  const dir = scratchDir("census-readers")
+  // The fixture's blocks, gradings and sets, written out as files.
+  const input = readJson(fix + "/input.json")
+  const dirs = object(field(input, "dirs"), "dirs")
+  for d in dirs.keys() {
+    const b = object(dirs.get(d), d)
+    mkdir(dir + "/" + d)
+    write(dir + "/" + d + "/manifest.json", jsonText(field(b, "manifest")))
+    const sources = object(field(b, "sources"), d + ".sources")
+    for n in sources.keys() {
+      write("\{dir}/\{d}/\{n}.vl", str(sources.get(n), n))
+    }
+  }
+  const files = object(field(input, "files"), "files")
+  for f in files.keys() { write(dir + "/" + f, jsonText(files.get(f))) }
+  const delta = built("silent-sweep/census/delta.vl", "census-readers-delta")
+  const mkset = built("silent-sweep/census/mkset.vl", "census-readers-mkset")
+  const bad = pinCases(
+    dir,
+    delta,
+    fix,
+    [
+      {
+        name: "delta-a",
+        args: ["a", "a.before.json", "a.after.json"],
+        code: 0,
+      },
+      {
+        name: "delta-b",
+        args: ["b", "b.before.json", "b.after.json", "--limit", "2"],
+        code: 0,
+      },
+    ],
+  )
+  for b in pinCases(
+    dir,
+    mkset,
+    fix,
+    [
+      { name: "mkset", args: ["out", "set.json", "grid"], code: 0 },
+      { name: "mkset-stale", args: ["out2", "stale.json", "grid"], code: 1 },
+      { name: "mkset-absent", args: ["out3", "absent.json", "grid"], code: 1 },
+    ],
+  ) {
+    bad.push(b)
+  }
+  if bad.length > 0 { fail(join(bad, "\n\n")) }
+  const manifest = text(dir + "/out/manifest.json")
+  const wantManifest = text(fix + "/mkset-manifest.json")
+  if manifest != wantManifest {
+    fail("[mkset manifest] want:\n" + wantManifest + "\ngot:\n" + manifest)
+  }
+  const grid = object(
+    field(object(dirs.get("grid"), "grid"), "sources"),
+    "grid.sources",
+  )
+  const set = object(
+    field(object(files.get("set.json"), "set.json"), "cells"),
+    "cells",
+  )
+  for n in set.keys() {
+    if text(dir + "/out/" + n + ".vl") != str(grid.get(n), n) {
+      bad.push("[mkset copy] \{n}.vl differs from the grid's")
+    }
+  }
+  if bad.length > 0 { fail(join(bad, "\n")) }
+})
+
+// The hex sha256 of `bytes`.
+function hexSha(bytes: u8[]): string { return encodeHex(sha256(bytes)) }
+
+// sha256 over the lines `<sha256 of file>  <name>\n` of every file in `dir`, names sorted, and
+// the file count, as `<count> files, tree <hash>`.
+function treeHash(dir: string): string {
+  const ns = names(dir)
+  sort(ns, (a: string, b: string) => a < b)
+  const lines: string[] = []
+  for n in ns {
+    const b = readFile(dir + "/" + n)
+    if b is IoError { fail("could not read " + dir + "/" + n) }
+    lines.push(hexSha(b) + "  " + n + "\n")
+  }
+  return "\{ns.length} files, tree " + hexSha(encodeUtf8(join(lines, "")))
+}
+
+it(
+  "census generators: gencensus, mkmatrix and sabcensus write the trees their Python wrote",
+  () => {
+    const cases = readJson(
+      root() + "/tests/fixtures/census-generators/expected.json",
+    )
+    const dir = scratchDir("census-generators")
+    const bad: string[] = []
+    for name in cases.keys() {
+      const c = object(cases.get(name), name)
+      const tool = str(field(c, "tool"), name + ".tool")
+      const argv = [dir + "/" + name]
+      const args = field(c, "args")
+      if args is Json[] {
+        for a in args { argv.push(str(a, name + ".args")) }
+      }
+      const r = run(
+        root(),
+        built(
+          "silent-sweep/census/" + tool + ".vl",
+          "census-gen-" + name,
+        ),
+        argv,
+      )
+      const want = str(field(c, "stdout"), name + ".stdout")
+      if r.code != 0 || r.out != want {
+        bad.push(
+          "[\{name}] want exit 0:\n" + want + "got exit \{r.code}:\n" + r.out,
+        )
+        continue
+      }
+      const files = field(c, "files")
+      const n = if files is f64 { files as! i32 } else { -1 }
+      const wantTree = "\{n} files, tree "
+        + str(field(c, "tree"), name + ".tree")
+      const got = treeHash(dir + "/" + name)
+      if got != wantTree { bad.push("[\{name}] want \{wantTree}; got \{got}") }
+    }
+    if bad.length > 0 { fail(join(bad, "\n\n")) }
+  },
+)
+
+it(
+  "ladder-census and rep-classifier-census: every mode prints what its Python printed",
+  () => {
+    const fix = root() + "/tests/fixtures/ladder-census"
+    const dir = scratchDir("ladder-census")
+    mkdir(dir + "/compiler")
+    for n in names(fix + "/compiler") {
+      write(dir + "/compiler/" + n, text(fix + "/compiler/" + n))
+    }
+    const lc = built("ladder-census.vl", "ladder-census-lc")
+    const rc = built("rep-classifier-census.vl", "ladder-census-rc")
+    const bad = pinCases(
+      dir,
+      lc,
+      fix + "/out",
+      [
+        { name: "lc-default", args: [], code: 0 },
+        { name: "lc-sets", args: ["--sets"], code: 0 },
+        { name: "lc-split", args: ["--split"], code: 0 },
+        { name: "lc-pred", args: ["--pred"], code: 0 },
+        { name: "lc-list", args: ["--list"], code: 0 },
+        { name: "lc-top1", args: ["--top", "1"], code: 0 },
+        { name: "lc-min3list", args: ["--min", "3", "--list"], code: 0 },
+        { name: "lc-find", args: ["--find", "walk"], code: 0 },
+      ],
+    )
+    for b in pinCases(
+      dir,
+      rc,
+      fix + "/out",
+      [
+        { name: "rc-default", args: [], code: 0 },
+        { name: "rc-summary", args: ["--summary"], code: 0 },
+        { name: "rc-deep", args: ["--deep"], code: 0 },
+        { name: "rc-readsTable", args: ["--reads", "table"], code: 0 },
+        { name: "rc-why", args: ["--why", "vtKindOfType"], code: 0 },
+        { name: "rc-whyNone", args: ["--why", "noSuchFn"], code: 1 },
+        { name: "rc-json", args: ["--json"], code: 0 },
+        { name: "rc-min1", args: ["--min", "1", "--summary"], code: 0 },
+        { name: "rc-all", args: ["--all-compiler"], code: 0 },
+        {
+          name: "rc-allwhy",
+          args: ["--all-compiler", "--why", "nodeArrayElemName"],
+          code: 0,
+        },
+      ],
+    ) {
+      bad.push(b)
+    }
+    if bad.length > 0 { fail(join(bad, "\n\n")) }
+  },
+)
+
+let censusWasm = ""
+
+// `wasm-runner-census.vl` with `argv`, run from the checkout root; fails unless it exits 0.
+function census(argv: string[]): string {
+  if censusWasm == "" {
+    censusWasm = built("wasm-runner-census.vl", "wasm-runner-census")
+  }
+  const r = run(root(), censusWasm, argv)
+  if r.code != 0 {
+    fail("the wasm-runner census exited \{r.code}:\n" + r.out + r.err)
+  }
+  return r.out
+}
+
+// The number `line` holds after `head`, or -1 when it holds none.
+function numberAfter(line: string, head: string): i32 {
+  if !startsWith(line, head) { return -1 }
+  let n = 0
+  let i = head.length
+  if i >= line.length { return -1 }
+  while i < line.length {
+    const c = line[i]
+    if c < 48 || c > 57 { return -1 }
+    n = n * 10 + (c - 48)
+    i = i + 1
+  }
+  return n
+}
+
+// The words of `line`, split on runs of spaces.
+function words(line: string): string[] {
+  const out: string[] = []
+  for w in split(trim(line), " ") {
+    if w != "" { out.push(w) }
+  }
+  return out
+}
+
+it(
+  "wasm-runner census: it still sees the oracle, the JS-engine tier and the native runner",
+  () => {
+    const out = census([])
+    let files = -1
+    // Each route row: `  <route>  <n>  Deno <d>, Node <m>`; the counts by route.
+    const rows: { [string]: string[] } = Map()
+    for line in split(out, "\n") {
+      const n = numberAfter(line, "files executing wasm: ")
+      if n >= 0 { files = n }
+      const w = words(line)
+      if startsWith(line, "  ")
+        && w.length == 6
+        && w[2] == "Deno"
+        && w[4] == "Node" {
+        rows.set(w[0], w)
+      }
+    }
+    if files <= 0 {
+      fail("want a non-zero \"files executing wasm: N\" line, got:\n" + out)
+    }
+    for route in ["oracle", "engine", "native"] {
+      const r = rows.get(route)
+      if r is null || r[1] == "0" {
+        fail("want a non-zero \"\{route}\" row, got:\n" + out)
+      }
+    }
+    const engine = rows.get("engine")
+    if engine is null || engine[5] == "0" {
+      fail("want engine files under node --test, got:\n" + out)
+    }
+  },
+)
+
+it(
+  "wasm-runner census: its cell walk is the oracle's, one case per module directory",
+  () => {
+    // A `.vl` glob is not the graded-cell set: the oracle's walk yields one case for a directory
+    // holding `entry.vl`, and a collapse that dropped a module's cells would keep the count.
+    const lines = split(trim(census(["--cells"])), "\n")
+    const claimed = numberAfter(
+      lines[0],
+      "corpus cells graded by the oracle shards: ",
+    )
+    if claimed < 0 { fail("census --cells header changed: " + lines[0]) }
+    if claimed != lines.length - 1 {
+      fail("census --cells says \{claimed} but listed \{lines.length - 1}")
+    }
+    const listed: { [string]: boolean } = Map()
+    for l in lines { listed.set(l, true) }
+    let modules = 0
+    for l in lines {
+      if endsWith(l, "/") {
+        modules = modules + 1
+        if listed.has(l + "entry.vl") {
+          fail(l + " is listed both as a module and as its own entry.vl")
+        }
+      }
+    }
+    if modules == 0 {
+      fail(
+        "want at least one module-directory cell (a trailing-slash entry), got none",
+      )
+    }
+  },
+)

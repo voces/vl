@@ -23,9 +23,24 @@ Read those two and this page, then the lane table (below), before acting.
 1. Read the lane table, then list the open PRs. Every open PR either has a lane in the table or
    is the coordinator's. An orphan gets a lane, or is closed with a reason naming what supersedes it.
 2. Check each lane session with `list_sessions` and `get_session`. A session that is idle with its
-   work merged is archived. A lane that is still running is told who the new coordinator is.
-3. Write a retro only when something measurably changed (latency, conflicts, CI minutes). Put it
+   work merged is archived. A lane that is still running is told who the new coordinator is. A
+   session `get_session` does not find (another account's, or gone) is unreachable: its PRs are
+   orphans. Merge a docs-only orphan on green CI; for a code orphan whose body already quotes its
+   proofs and reviewer verdicts, run `scripts/land-check.sh <pr>` yourself and merge on `LAND-OK`;
+   give the rest to a lane.
+3. Measure #11060 before starting lanes, and again at each lane-table update (below).
+4. Write a retro only when something measurably changed (latency, conflicts, CI minutes). Put it
    in the PR body of the change it motivates, not in a page.
+
+## Measuring #11060
+
+Progress is lines deleted, not boxes ticked (the issue's "Priority"). Read it with:
+
+    for f in check_fn_tag emit_elab emit_mono; do wc -l compiler/$f.vl; done
+    git grep -hE '^\s*(export )?function hole[A-Z]' -- compiler | wc -l    # hole* functions
+    git grep -h inferQuiet -- compiler | wc -l                               # inferQuiet reads
+
+Put the readings in the lane table's header so the next update shows the delta.
 
 ## Starting a lane
 
@@ -35,14 +50,22 @@ Read those two and this page, then the lane table (below), before acting.
 - Create it with `create_session` on the personal `vl` environment, with
   `source_url: https://github.com/voces/vl` (without it the session has no checkout). Its setup script installs
   Deno, the npm tools, the prebuilt host (`scripts/fetch-host.sh`), the seed and the compiler. A
-  lane that starts shallow runs `git fetch --unshallow origin` first. Use Sonnet for mechanical
-  lanes (cleanup, test dedup, splits) and the default model for compiler and design lanes.
+  lane that starts shallow runs `git fetch --unshallow origin` first; the setup script also does
+  this and sets the `vlcells` merge driver. Models: the default for compiler and design lanes;
+  Sonnet (`model: "sonnet"`) for mechanical lanes (orphan landings, splits, test ports, cleanup)
+  and measured-perf lanes; a Haiku or Sonnet subagent for wide reads and for drafting digest
+  entries, so the coordinator's context holds conclusions, not diffs.
 - **The brief** names the lane's step or family, the files it owns, its inventory id range, and
   the first PR. It says: read `CLAUDE.md` and `lane-brief.md`; trace the work to the spec
-  and the architecture; send `READY #<pr> <sha>` to session `<coordinator id>`. Briefs name files, not
-  contents: the lane reads them itself.
+  and the architecture (spec, page and code may land in one PR); a #11060 lane is told the
+  deletion metric and today's readings; send `READY #<pr> <sha>` to session `<coordinator id>`;
+  do not wait idle on an answer. Briefs name files and handoff comments, not contents: the lane
+  reads them itself.
 - **How many**: as many as there is independent work, up to the owner's cap (eight at the time of
-  writing). Two lanes never own the same file. CI and process files (`.github/`, `ci-shard.sh`,
+  writing). Two lanes never own the same file, except that a file over about 5,000 lines may be
+  split between lanes by named functions, each brief naming its own and the other's (coordinator
+  ruling, 2026-12-07: the frozen files are 8,000 to 29,000 lines and #11060's critical path runs
+  through all of them, so whole-file ownership serialises it). CI and process files (`.github/`, `ci-shard.sh`,
   `gate.sh`, `CLAUDE.md`, `lane-brief.md`, this page) have one owner at a time: the coordinator or
   the one lane it names.
 
@@ -70,6 +93,13 @@ Lanes do not merge; the coordinator does.
 3. Merge with
    `gh api -X PUT repos/voces/vl/pulls/<n>/merge -f merge_method=squash -f sha=<sha>`.
 4. Update the lane table. If a waiting lane depends on the merged PR, tell that lane.
+5. If the PR changes a `docs/spec/` rule (meaning, a construct, a diagnostic, a refusal, a planned
+   rule), add one comment to the spec digest, issue #12234: the rule ids, what changed in plain
+   words, a short example, the PR. Mechanical edits (Status lines, re-grades, `Why:` moves, links,
+   formatting) get no entry. Why: the owner follows interface changes there without reading diffs.
+   To find gaps, list the spec PRs since the last entry and the ones the digest names:
+   `git log --since=<date> --format=%s origin/master -- docs/spec` against
+   `gh api 'repos/voces/vl/issues/12234/comments?per_page=100' -q '.[].body' | grep -oE '#[0-9]{5}'`.
 
 A docs-only or scripts-only PR merges on green CI with no READY. **A squash that reds master is
 reverted at once**; the lane re-lands. Fix forward only when the fix is one obvious line. A READY PR

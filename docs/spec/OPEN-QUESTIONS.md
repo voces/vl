@@ -213,7 +213,63 @@ written here" and cannot be a type name.
 inferred union keeps one spelling, the `type` that names it; a marker can come later without
 changing any program. No reference language caps an inferred literal union, so the cap is VL's own.
 
+### <a id="q25"></a>Q25. Type-level helpers
+
+Raised by [types.md §T11](types.md#t11), which names a binding's type but computes no new one.
+
+**Today.** No type operator computes a type from another. Narrowing and `x!` remove `null`,
+structural records let a narrower record type stand for a wider record, and `typeof x` names a
+type inference left unwritten.
+
+```vl
+type User = { name: string, age: i32 }
+type Named = { name: string }
+const u: User = { name: "a", age: 3 }
+const n: Named = u
+print(n.name) // prints a
+```
+
+**Options.**
+(a) Today: no computed types.
+(b) A few named helpers, first an "every field optional" type for update records (TypeScript's
+`Partial<T>`).
+(c) A type-level language: conditional types, mapped types, `keyof` and `infer`, as TypeScript has.
+
+**Recommendation: (a), with (b)'s `Partial` first if a program asks.** (c) makes checking slower and
+its errors harder to read, and inference already writes most of the types it would compute.
+
 ## <a id="notes"></a>Notes
+
+### <a id="q26"></a>Q26. Facts carried by another value ("witness")
+
+Raised by [narrowing.md §N2](narrowing.md#n2), which narrows a place only by a test on that place.
+
+**Status: [on demand].** Not scheduled. This is an owner note, not a ruling and not a question
+put for one; nothing here changes a rule.
+
+**Today.** A test narrows the place it tests. After an `if`, each place reads at the join of its
+paths ([N4.2](narrowing.md#n4-2)), so a flag set beside a value carries nothing about it. A union
+of records with a `true`/`false` field carries the fact in one value
+([N2.4](narrowing.md#n2-4)); it waits on `true` and `false` as types (D18502).
+
+```vl
+let witness = false
+let testimony: string | null = null
+if witness { testimony = "the testimony" }
+print(testimony == null) // prints true
+```
+
+**The owner's note, 2026-12-06.** "one value can carry type info about another value": after
+`witness = true` and `testimony = "…"` in one branch, `if witness { … }` reads `testimony` as
+non-null. The same idea covers a parameter whose presence changes a function's error set (a
+`gunzip` with no `limit` cannot fail with kind `"limit"`).
+
+**Prior art, narrowest first.** A tagged union carries the fact in its tag (Rust, Swift, the ML
+family). A test stored in a `const` narrows where the `const` is tested (TypeScript 4.4,
+"aliased conditions"). A function's result implies a fact about its arguments (Kotlin's
+`returns(true) implies (x != null)` contracts). Implications between mutable bindings carried
+through writes and joins, the owner's example, is relational, path-sensitive narrowing, which no
+mainstream language does for plain bindings.
 
 ### <a id="q16"></a>Q16. Tuple types
 
