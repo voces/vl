@@ -33,7 +33,7 @@ of its holes.
    the members that pin's test leaves. A union of inference holes (`_ | _`, an `if` over two
    parameters) reads as one hole that each pin answers as the union substituted
    (`compiler/check_tp_join.vl:tyHoleUnionView`, an `HD_ARMJ` of one fact), so a field, element or
-   loop read off it derives from every member. A parameter's hole or a declared type parameter, or a
+   loop read off it derives from every member, and a call of it calls the view. A parameter's hole or a declared type parameter, or a
    read off either, joined with `null` or a closed type is kept apart as their union, which each pin
    joins again
    (`compiler/check_tp_join.vl:tyParamBesideBare`, `joinTyParamNull`). So is a value computed
