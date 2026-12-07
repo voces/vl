@@ -32,6 +32,8 @@ of its holes.
    the members that pin's test leaves. A parameter's hole, or a read off one, joined with `null`
    or a closed type is kept apart as their union, which each pin joins again
    (`compiler/check_tp_join.vl:tyParamBesideBare`, `joinTyParamNull`, over `paramHoleRootOf`).
+   Beside `null`, so is a call's or an operator's result computed off one (`paramHoleRootVia`):
+   the pin's answer may exclude `null`.
    The field demand of a read off a record `is` remainder goes to the hole the remainder narrows,
    so the call's argument check sees it member by member.
 3. **Return inference.** An un-annotated return is inferred from the body's returns once the body is
@@ -146,7 +148,9 @@ derivation.
   where a lambda's call reads its scheme's solve, and the template fact it reads, which this
   mechanism does not yet record: a lambda parameter linked to the hole callee's parameter it fills.
 - A read off a parameter's hole is kept apart from a closed type only in the innermost body
-  declaring it, and only for a hole root: a read off a declared type parameter, a read inside a
+  declaring it, and only for a hole root reached through place reads (a call's or an operator's
+  result beside a closed type folds; kept apart, `[x + x, 7]` is refused at emit): a read off a
+  declared type parameter, a read inside a
   lambda joined with a closed type, and a `??` over a read (`HD_COAL`, its own pin rule) still
   fold into the read; the template's join also skips the checker's literal-union and held-record
   steps (`litJoinOf`, `heldRecJoinOf`), which the instance's re-check applies. Removed by L2 S5,
