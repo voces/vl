@@ -10,7 +10,14 @@ hole or generic parameter, never per template), has one member set, `setOf`, dec
 every move in the module is recorded: the members that flow into it along moves, never what only
 flows out of it. A container, one per allocation site and instance, has one set per slot (element,
 field, map value), and a read through a place takes the union over the containers that reach it,
-so every alias of one container writes one set.
+so every alias of one container writes one set. A set through a call is keyed at the call's
+closed signature, never the callee's open type, and the `judge` phase's pins apply it at their
+writer (`compiler/check_elab_cap.vl:setPinApply`, `compiler/check_place_sig.vl:placeSigJudgeSets`):
+(1) a pin moves the members of a set the pass typed and never makes a set of a function type that
+carries none, as an instance types a callee at the call's closed signature; (2) a list literal whose
+element is open (hole or generic members, each instanced at its call) is not pinned. No checker
+table survives a restart holding an arena index: a pin holds member declarations only (`spRet` and
+`luAnnTy` still break it, D18927).
 
 ## Prevents by construction
 
