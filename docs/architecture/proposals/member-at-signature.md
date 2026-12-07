@@ -53,17 +53,21 @@ but not a hole function, a `const` naming a generic, a field read of one, or the
   Every place keeps `(ref $closure)` storage, so a move is the identity and a union box, a cell, a
   container row and `==` (`env`, `decl`) are unchanged. A call through the class reads its key's
   field (`fnrepCallField`, keyed by the call's unit and source node and read at lowering, since a
-  unit's IR is built before the decision): `compiler/fnrep_conv.vl:callRefBundleTail` tests the
+  unit's IR is built before the decision, and only where the key it records has the `$fnsig` type
+  the call was built at, since the builder derives a call's key on more paths than the decision): `compiler/fnrep_conv.vl:callRefBundleTail` tests the
   closure for `$closure_k` and reads entry `i`, else its `id`. A value no recorded creation made
   (a cell's, legacy's `emitClosureValueCore`, a named function's id) is the plain `$closure`, so
-  the call meets its own entry, as before this step. `id` is never a conversion entry, so a
+  the call meets its own entry, as before this step. A call reads field `i` of any `$closure_k`
+  (one heap type per `k`, which WasmGC canonicalises across classes anyway); that is correct
+  because every `$closure_k` value reaching the call was created in its class, which the producer
+  shows closed under moves (`unseenCallClasses`, the live-root and shared-call-node exclusions). `id` is never a conversion entry, so a
   reader outside the class (a builtin's callback, a union unbox, a direct call of a captured
   function) meets the member's own signature. A class called at several signatures is the
   Bundle of [`fnrep`](../fnrep/README.md) "Decide"; `k = 1` is the single-signature case.
 - **Legacy co-readers:** `compiler/wasmEmit.vl:tagDispatchArms` (the check-time tag set) and
   `compiler/emit_bundle.vl:bundleFieldOfCall` (the legacy bundle record, which splits its value
-  per signature before a call, so each component's class is called at one key) serve held
-  classes. They write no `$closure_k` and read only `id`, so the two producers do not meet.
+  per signature before a call) serve held classes. They write no `$closure_k`, and a call they
+  build reads a field only where its key's type is the one the decision recorded.
 - **Checked by:** a Direct or Tag arm is checked today by verifier rule 2, which checks each arm
   call against its callee's signature and the `let`'s rep. Verifier rule 11
   (`compiler/ir_verify.vl:irVerifyFlips`) gains a check that does not read the producer: a
@@ -116,13 +120,18 @@ bound, `tests/cases/generics/generic-maker-lambda-delivered-at-wider-numeric-res
 
 ## Status and gaps
 
-Step 3 is built for closure creations in a class stored as closures whose calls the walk all
-recorded; the gaps, each removed by the step named:
+Step 3 is built, for one key and for several (the Bundle), for closure creations in a class
+stored as closures whose calls the walk all recorded; the gaps, each removed by the step named:
 - A class with a place in a union box arm, a list element, a map value or a captured cell is not
   decided, so it takes no entries and a call at a signature not its member's traps (step 2 for
   the union arm; FNREP R2c and R2d for the containers and cells).
-- A member with no entry at a key (its own type not assignable to the key's) stores its own
-  entry there, and a call at that key meets its own signature.
+- A member with no entry at a key (its own type not assignable to the key's, or a lifted member
+  or one with no closure signature of its own) stores its own entry there, and a call at that
+  key meets its own signature.
+- A class with a binding in a function body that is not the start body, called there at a key
+  other than its member's (the factory and the call moved into `function run()`, or a global
+  bundled value copied into a function-local `const`), takes no entries and traps at that call,
+  one key or several; the filter that drops it is not yet traced.
 - A class with a call inside a keyed instance demands nothing: that call's key is read from the
   template's node (FNREP R4, which keys the call by the instance).
 - A creation through a function-value cell (`compiler/ir_lower.vl:makeCloCell`, and
@@ -130,8 +139,9 @@ recorded; the gaps, each removed by the step named:
   serves every read of the function in its frame, so a per-creation id cannot be stored there.
   Unscheduled: it closes when a cell is keyed by the entry it holds.
 - A class a call the walk did not record may go through (a builtin's callback, an extern, a
-  declined unit or a declined caller) demands nothing, since that call reads the function's own
-  entry; it closes when those calls are walked.
+  declined unit or a declined caller) demands nothing: such a call could hand a `$closure_k` to
+  another class's call, so the class is not shown closed under moves (a builtin's callback reads
+  `id`, the member's own entry, either way); it closes when those calls are walked.
 - A declined unit's read of a global or a field the class reaches, and its call of the value, is
   a call the walk did not see that `unseenCallClasses` does not yet mark; latent while no unit the
   decision's classes reach is declined.
