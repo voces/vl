@@ -14,7 +14,8 @@ own-tag boxes all read it. For a pattern of any kind, a member of the same struc
 pattern delivers to but that does not deliver to the pattern (a read-only view of it, T6.2)
 narrows to itself, never to the pattern. A value is of a `new` type only if it is of that type (T10.2):
 the relation keeps a brand apart from another and from its base at every depth, at an instance
-as where written, and every answer the emitter decides before its rungs is that relation.
+as where written, and no answer the emitter decides before its rungs admits a value whose brands
+differ from the tested type's.
 
 ## Prevents by construction
 
@@ -35,7 +36,7 @@ value that crosses a brand through `is` at an instance, where the written-out te
   unchanged.
 - **Readers:**
   - the `is` answer and its constant fold (`compiler/check_narrow_flow.vl:isTestMemberAnswer`),
-    which the emitter's decided rungs read (`compiler/emit_plan_union.vl:isPreArmOf`,
+    which the emitter's decided rungs read beside their own tests (`compiler/emit_plan_union.vl:isPreArmOf`,
     `isDecidedPlanOf`);
   - the tested members, banked on the `is` node and read by both arms' narrowing
     (`compiler/check_fit_rules.vl:tyTestMeet`, `compiler/check_narrow_flow.vl:collectElseNarrows`,
@@ -109,11 +110,13 @@ the same rows. A template and each instance over a box answer alike.
   `as A` are refused;
 - a hole instance whose union's one partly-fitting arm shares `A`'s tag reads that tag with no
   field test, since the template minted none.
-- a test the relation leaves undecided over a union operand runs as a tag test, and a brand's tag
+- a test over a union operand runs as a tag test, and a brand's tag
   is its base's, so a base member holds as the brand ([D18899](../../internals/inventory/D18899.md));
   a literal-typed operand is re-answered after the decided rung ([D18900](../../internals/inventory/D18900.md));
-  and `compiler/emit_plan_union.vl:monoStaticIsResult` still decides by its own equality arms
-  (`tySameSet`, `tySameSpelled`) where the relation is undecided.
+  the decided rungs keep their own tests (`tyUnionCovers`, the pin tests), which the relation
+  only vetoes, since it is not yet a sound decider for an empty list, a function set or an `i64`
+  literal set; and `compiler/emit_plan_union.vl:monoStaticIsResult` decides by its own equality
+  arms (`tySameSet`, `tySameSpelled`).
 
 **Spec rules it changes:** T3.4 (`is` on records; its open question on wider records is
 answered), N2.2 (narrowing by a record pattern), S7.4 (a type pattern narrows to every arm in its
