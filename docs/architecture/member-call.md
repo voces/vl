@@ -44,6 +44,9 @@ At a concrete site the checker also banks `MC_RUNG_BUILTIN` or `MC_RUNG_SELF_FN`
 (`memberCallRungAdd`); the rewrite marks a type-parameter receiver's call
 `MC_RUNG_PER_INSTANCE`.
 
+**Then the call is a call.** Once the rung picks a `self`-function, the call's arguments, receiver
+first, are delivered as the direct call's ([`call-bind`](proposals/call-bind.md)).
+
 **Built-in facts are the built-in's.** A fact the language states about a built-in method (N3.5's
 first `pop`, a `push`'s or `clear`'s effect on narrowings, the string or list result of `slice`)
 belongs to the built-in, not to the spelling. Each reader that keys a fact on a spelling first asks
