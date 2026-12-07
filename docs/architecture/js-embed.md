@@ -85,9 +85,10 @@ once, in JS.
     externs work, and every export is raw, as the `.d.ts`'s `VlExports` describes.
   - Neither side moves in lockstep with the other, as in [`thin-host`](proposals/thin-host.md): each side
     names what it lacks.
-- **A tag publishes.** `publish-runtime.yml` publishes on a `runtime-v<version>` tag through npm
-  trusted publishing, so no CI job holds a token; the first version is published by hand
-  (`runtime/README.md`, "Publishing").
+- **A tag stages, a maintainer publishes.** On a `runtime-v<version>` tag, `publish-runtime.yml`
+  stages the release through npm trusted publishing, so no CI job holds a token; it goes live when
+  a maintainer approves it with 2FA. The first version is published by hand (`runtime/README.md`,
+  "Publishing").
 - **The `vl` binary embeds the same file** (`include_str!`) for `engine_shim.mjs`. So
   `vl run --engine=node` and an npm user run the same bytes.
 
