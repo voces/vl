@@ -1,0 +1,193 @@
+// A source larger than 8M code points compiles, whole and in order (D1975, reported by plumb as
+// PL-002).
+//
+// The compile store runs under the null collector (pinned in `vl` below; a source this size
+// would otherwise get the copying one), whose largest single allocation is 64 MiB. The host
+// stages a source into the seed as UTF-32 code points, and the seed used to collect them into
+// ONE `i32[]`, which `.push`'s 2x growth takes to 2^24 slots (64 MiB) once the source passes 2^23
+// code points. `strutil.CpAcc` now holds the stream as strings of `CHUNK` code points and joins
+// them once, so this suite proves the join is FAITHFUL, not only that it no longer traps:
+//
+//   * at a boundary: a string literal spans the first chunk boundary with an astral code point on
+//     each side of the split (U+1F600 as the last code point of chunk 0 and the first of chunk 1),
+//     and the program prints its byte and code-point lengths. A code point re-encoded, dropped or
+//     doubled at the split changes one of the two.
+//   * across the whole stream: the pad is ~86,000 distinct numbered comment lines, and the
+//     program ends in a deliberate type error whose reported LINE is asserted. A chunk lost or
+//     duplicated anywhere (each holds ~10,000 lines) moves that line number.
+//
+// Each channel is graded: `srcLoad` (a single file, `vl run` and `vl build`), `modSrcLoad` (an
+// imported module) and `cliResultLoad` (`vl check`, which runs under a collecting collector and
+// never trapped; it is here for the join). The trap and the join depend on the source's LENGTH,
+// not its content, which is why the pad is comments.
+
+import { fail, it } from "std:test"
+import { IoError, writeTextFile } from "std:fs"
+import { ProcessOutput, runProgramWith } from "std:process"
+import { join, padStart, repeat, trim } from "std:str"
+import { toString } from "std:fmt"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, scratchDir } from "./support/harness"
+
+// Mirrors `CP_CHUNK` in `compiler/strutil.vl`. Duplicated on purpose: reading it from the
+// source would put the literal on whatever boundary the compiler happens to use, which is not
+// a test of that boundary.
+const CHUNK = 1_048_576
+
+// Every pad line is exactly this many code points, newline included, and distinct.
+const LINE_CPS = 100
+
+function padLine(n: i32): string {
+  const head = "// pad line " + padStart(toString(n), 7, "0") + " "
+  return head + repeat("x", LINE_CPS - 1 - head.length) + "\n"
+}
+
+// Lines before the literal, and its opening, chosen so its first U+1F600 is code point
+// CHUNK - 1: 10,485 lines is 1,048,500 code points, `const s = "` is 11, then 64 `a`.
+const LINES_BEFORE = 10_485
+const OPEN = "const s = \""
+const A = repeat("a", 64)
+const B = repeat("b", 64)
+const ASTRAL = "\u{1F600}"
+// Past 2^23 = 8,388,608 code points in total, the old list's next growth to 2^24 slots.
+const LINES_AFTER = 76_000
+
+// `s` holds 64 + 2 + 64 code points and 64 + 8 + 64 UTF-8 bytes.
+const WANT_OUT = "136\n130"
+
+type Big = { src: string, tailLine: i32 }
+
+// The big program: pad, the boundary literal, pad, then `tail`; plus the 1-based line of the tail.
+function bigSource(tail: string[]): Big {
+  const parts: string[] = []
+  for n in 1 until LINES_BEFORE + 1 { parts.push(padLine(n)) }
+  parts.push(OPEN + A + ASTRAL + ASTRAL + B + "\"\n")
+  for n in LINES_BEFORE + 2 until LINES_BEFORE + LINES_AFTER + 2 {
+    parts.push(padLine(n))
+  }
+  const src = join(parts, "") + join(tail, "\n") + "\n"
+  // The boundary claim the suite rests on: the first astral is code point CHUNK - 1, and the
+  // total is past 2^23.
+  const before = LINES_BEFORE * LINE_CPS + OPEN.length + A.length
+  const total = (LINES_BEFORE + 1 + LINES_AFTER) * LINE_CPS + 80
+  if before != CHUNK - 1 || total <= 8_388_608 {
+    fail(
+      "fixture drifted: the astral pair no longer straddles the first chunk boundary",
+    )
+  }
+  return { src: src, tailLine: LINES_BEFORE + LINES_AFTER + 2 }
+}
+
+// The line the type error sits on is `tailLine + ERR_OFFSET`, column 18 (the literal).
+const RUN_TAIL = ["print(s.length)", "print(s.cpLen())"]
+const BAD = "const bad: i32 = \"no\""
+const ERR_OFFSET = 2
+
+type Res = { code: i32, out: string, err: string }
+
+// `vl <args> --compiler <seed>` under the null compile collector: these sources are past the
+// size where `vl build` / `vl run` pick the copying collector, and the trap guarded is the null
+// collector's.
+function vl(args: string[]): Res {
+  const argv: string[] = []
+  for a in args { argv.push(a) }
+  argv.push("--compiler")
+  argv.push(env("VL_COMPILER_WASM"))
+  const r = runProgramWith(
+    env("VL_BIN"),
+    argv,
+    {
+      cwd: null,
+      stdin: null,
+      env: [
+        { name: "NO_COLOR", value: "1" },
+        { name: "VL_COMPILE_GC", value: "null" },
+      ],
+    },
+  )
+  if r is IoError { fail("could not start vl: " + r.msg) }
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function write(path: string, text: string) {
+  if writeTextFile(path, text) is IoError { fail("could not write " + path) }
+}
+
+function show(r: Res): string {
+  return "rc \{r.code}\nstdout: "
+    + r.out.slice(0, 400)
+    + "\nstderr: "
+    + r.err.slice(0, 2000)
+}
+
+function expectRuns(what: string, r: Res) {
+  if r.code != 0 || trim(r.out) != WANT_OUT {
+    fail(what + ": want rc 0 printing \"136\\n130\", got " + show(r))
+  }
+}
+
+// A type error reported at `path:line:18`, and only there.
+function expectErrorAt(what: string, r: Res, path: string, line: i32) {
+  const text = r.out + r.err
+  const at = path + ":" + toString(line) + ":18"
+  if r.code != 1
+    || !text.includes(at)
+    || !text.includes("`bad`: expected i32, got \"no\"") {
+    fail(what + ": want rc 1 with the type error at " + at + ", got " + show(r))
+  }
+}
+
+it(
+  "large-source: a 9M-code-point single file runs, the boundary literal intact (srcLoad)",
+  () => {
+    const dir = scratchDir("large-source-run")
+    const prog = dir + "/big.vl"
+    write(prog, bigSource(RUN_TAIL).src)
+    expectRuns("vl run big.vl", vl(["run", prog]))
+  },
+)
+
+it(
+  "large-source: a 9M-code-point single file reports its type error on the right line (srcLoad)",
+  () => {
+    const dir = scratchDir("large-source-build")
+    const prog = dir + "/big.vl"
+    const big = bigSource([...RUN_TAIL, BAD])
+    write(prog, big.src)
+    const r = vl(["build", prog, "-o", dir + "/big.wasm"])
+    expectErrorAt("vl build big.vl", r, prog, big.tailLine + ERR_OFFSET)
+  },
+)
+
+it(
+  "large-source: a 9M-code-point imported module reports its type error on the right line (modSrcLoad)",
+  () => {
+    const dir = scratchDir("large-source-mod")
+    const dep = dir + "/dep.vl"
+    const big = bigSource(["export const t = s", BAD])
+    write(dep, big.src)
+    const prog = dir + "/main.vl"
+    write(prog, "import { t } from \"./dep\"\nprint(t.length)\n")
+    expectErrorAt("vl run main.vl", vl(["run", prog]), dep, big.tailLine + 1)
+  },
+)
+
+it(
+  "large-source: `vl check` reads a 9M-code-point file whole (cliResultLoad)",
+  () => {
+    const dir = scratchDir("large-source-check")
+    const prog = dir + "/big.vl"
+    const big = bigSource([...RUN_TAIL, BAD])
+    write(prog, big.src)
+    expectErrorAt(
+      "vl check big.vl",
+      vl(["check", prog]),
+      prog,
+      big.tailLine + ERR_OFFSET,
+    )
+  },
+)
