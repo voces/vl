@@ -64,7 +64,8 @@ identifiers elsewhere:
 | `readonly` | before a type with slots (a list, a record, a map or a set), or before a field name in a record type ([types.md §T4.9](types.md#t4-9)) |
 | `field` | after `for` when a name follows it, in a statement or a record literal ([types.md §T9.12](types.md#t9-12)) |
 | `infer` | before a name in the pattern of a type test ([types.md §T9.11](types.md#t9-11)) |
-| `refuse` | before a string literal as the whole block of a branch of a chain of type tests ([types.md §T9.11](types.md#t9-11)) |
+| `refuse` | before a string literal as an arm's body in a type match ([types.md §T9.11](types.md#t9-11)) |
+| `record` | as a pattern in a type match ([types.md §T9.11](types.md#t9-11)) |
 
 ```vl
 let as = 6

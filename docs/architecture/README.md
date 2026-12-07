@@ -153,7 +153,7 @@ line says how much.
 | [`thin-host`](proposals/thin-host.md) | every decision of `vl` no seed-free path needs is made in the seed; the host answers each `CMD_*` and decides nothing | planned |
 | [`phase-life`](proposals/phase-life.md) | every compiler table is released at the entry of the phase after its last reading phase, through the per-compile reset's registry; a read after release traps | planned |
 | [`write-sites`](proposals/write-sites.md) | every write to a place reaches every analysis that reads writes, through one enumeration of write sites and carriers | planned |
-| [`shape-walk`](proposals/shape-walk.md) | a shape function is never checked or emitted as a template: every call reaches the one checked, non-generic expansion at its canonical type-argument vector | planned |
+| [`shape-walk`](proposals/shape-walk.md) | a shape function compiles to ordinary `inst` instances: its type match is decided at the key, an untaken arm is dead there, and a field walk is one sub-key per field | planned |
 
 ## 6. Bootstrap and the seed
 
