@@ -1,5 +1,5 @@
 // `vl build --initial-memory=<size>` against a JS host's typed-array view — the half of
-// `tests/vl_initial_memory_test.ts` only a JS embedder can state. Growing a wasm memory detaches
+// `tests/vl/initial_memory.test.vl` only a JS embedder can state. Growing a wasm memory detaches
 // every view of its old buffer, so a host that keeps views across calls breaks the first time a
 // `Buffer()` grows the memory (sunpa SP-011). Starting the memory large enough means
 // `std:buffer` never grows it (D3560; docs/internals/cli-design.md).
