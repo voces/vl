@@ -205,6 +205,33 @@ function pgrLeadsTo(from: string, to: string): boolean {
   return false
 }
 
+// The index in `names` of a hole bound to a type built from itself (below a list, map, record or
+// function) by the same index of `tys`, or -1: a call that binds it so grows without end.
+export function pgrSelfGrowAt(names: string[], tys: i32[]): i32 {
+  let i = 0
+  while i < names.length && i < tys.length {
+    if names[i].length > 0 && names[i].charCodeAt(0) == 63 {
+      pgrSeenTy = []
+      pgrSeenNested = []
+      pgrBudget = 4096
+      pgrCollect(tys[i], false, 32)
+      let k = 0
+      while k < pgrSeenTy.length {
+        const tv = tyAt(pgrSeenTy[k])
+        if pgrSeenNested[k] && tv is TyVar && tv.tvName == names[i] { return i }
+        k = k + 1
+      }
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+// The refusal of a call to `callee` that binds `name` to a type built from itself.
+export function pgrSelfGrowMsg(callee: string, name: string): string {
+  return pgrMsg(callee, name, pgrGrewFrom(name, name, name))
+}
+
 // The call sites to refuse, each with its sentence, written into `sites` and `msgs`: a growing
 // binding, in a reachable body, whose callee's parameter leads back to the one it grew.
 export function pgrRefusals(sites: i32[], msgs: string[]) {
@@ -220,12 +247,11 @@ export function pgrRefusals(sites: i32[], msgs: string[]) {
     ) {
       sites.push(pgrEdgeSite[i])
       msgs.push(
-        "this call to `"
-          + pgrEdgeCallee[i]
-          + "` binds "
-          + pgrTpText(pgrEdgeToName[i])
-          + pgrGrewFrom(pgrEdgeFrom[i], pgrEdgeTo[i], pgrEdgeFromName[i])
-          + ", so every level of the recursion needs a new instance and there is no finite set of them to compile; recurse at the same type parameters",
+        pgrMsg(
+          pgrEdgeCallee[i],
+          pgrEdgeToName[i],
+          pgrGrewFrom(pgrEdgeFrom[i], pgrEdgeTo[i], pgrEdgeFromName[i]),
+        ),
       )
     }
     i = i + 1
@@ -233,13 +259,23 @@ export function pgrRefusals(sites: i32[], msgs: string[]) {
   return 0
 }
 
+// The refusal of a call to `callee` binding `name`, `grew` saying what the bound type is built from.
+function pgrMsg(callee: string, name: string, grew: string): string {
+  return "this call to `"
+    + callee
+    + "` binds "
+    + pgrTpText(name, callee)
+    + grew
+    + ", so every level of the recursion needs a new instance and there is no finite set of them to compile; recurse at the same type parameters"
+}
+
 // The sentence's middle: what the bound type is built from, and how the calls return to it.
 function pgrGrewFrom(from: string, to: string, fromName: string): string {
   if from == to { return " to a type built from itself" }
   return " to a type built from "
-    + pgrTpText(fromName)
+    + pgrTpText(fromName, "")
     + ", and the calls lead back to bind "
-    + pgrTpText(fromName)
+    + pgrTpText(fromName, "")
     + " again"
 }
 
@@ -250,9 +286,13 @@ function pgrKey(owner: string, name: string): string {
   return owner + "|" + name
 }
 
-// How a sentence names type parameter `name`; a hole `?f.0` reads as an un-annotated parameter.
-function pgrTpText(name: string): string {
+// How a sentence names type parameter `name`; a hole `?f.0` reads as an un-annotated parameter,
+// and a lambda's `?#L…` one as a parameter of `callee`, the name the call spells.
+function pgrTpText(name: string, callee: string): string {
   if name.length == 0 || name.charCodeAt(0) != 63 { return "`" + name + "`" }
+  if callee != "" && name.length > 2 && name.charCodeAt(1) == 35 {
+    return "the type of an un-annotated parameter of `" + callee + "`"
+  }
   let dot = name.length - 1
   while dot > 1 && name.charCodeAt(dot) != 46 { dot = dot - 1 }
   if dot <= 1 { return "an un-annotated parameter's type" }

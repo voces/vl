@@ -2241,9 +2241,10 @@ function blockTailIsValue(tl: i32): boolean {
   return !isStmtNode(tl)
 }
 
-// The signature of a binding whose initializer is a lambda with every parameter and its result
-// written, or -1: a body reads it without checking that lambda's body, as a hoisted declaration's
-// signature is read, so lambdas that call each other (or themselves) bind as a letrec (D18505).
+// The signature of a binding whose initializer is a lambda with its result written, or -1: a body
+// reads it without checking that lambda's body, as a hoisted declaration's signature is read, so
+// lambdas that call each other (or themselves) bind as a letrec (D18505). An un-annotated
+// parameter reads as its inference hole, the one the lambda's own check mints (D18856).
 function lateLambdaSig(ln: LetDecl): i32 {
   if ln.letInit < 0 || ln.letInit >= P.nodes.length { return -1 }
   const f = nodeAt(ln.letInit)
@@ -2257,7 +2258,7 @@ function lateLambdaSig(ln: LetDecl): i32 {
   }
   for p in f.fnParams {
     const pn = nodeAt(p)
-    if !(pn is Param) || pn.parType < 0 || pn.parDefault >= 0 { return -1 }
+    if !(pn is Param) || pn.parDefault >= 0 { return -1 }
     if pn.parOpt != 0 || pn.parRest != 0 { return -1 }
   }
   const ret = hoistRetTy(f, ln.letInit)
@@ -2287,9 +2288,17 @@ export function lateLetTy(ix: i32): i32 {
   if ln.letInit < 0 { return -1 }
   const sig = lateLambdaSig(ln)
   if sig >= 0 { return sig }
+  // A read inside the initializer this is already checking (a lambda that calls itself) waits
+  // for it rather than checking it again, which would recurse without end (D18856).
+  if i32ListHas(lateLetOpen, d) { return -1 }
+  lateLetOpen.push(d)
   const run = quietRunOpen()
   const t = checkNodeHook(ln.letInit)
   quietRunEnd(run)
   quietRunDrop(run, RB_RETURNS, "lateLetTy")
+  lateLetOpen.pop()
   return t
 }
+
+// The `let` declarations whose initializers `lateLetTy` is checking, innermost last.
+let lateLetOpen: i32[] = []
