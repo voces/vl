@@ -111,7 +111,7 @@ The heap size is part of the engine's compatibility hash, so `vl run` and `vl te
 compiled-module cache entries (as they did at 64 MiB/8 MiB). A `$VL_GC_HEAP` override gets its own
 entry too, compiled once.
 
-**Guarded by** `tests/vl_gc_heap_shape_test.ts`. A 400,000-struct live set with 12 M allocations
+**Guarded by** `tests/vl-opt/gc_heap_shape.test.vl`. A 400,000-struct live set with 12 M allocations
 collects 222 / 20 / 7 / 3 times at 0 / 64 / 128 / 256 MiB (deterministic). The default must collect 1
 to 10 times (loose, so an object-size change cannot red it), `VL_GC_HEAP=64M` must collect at least 3× as often as the default, and an unparsable value
 must fail. Checked both ways: the master binary (64 MiB, no override) fails the first assertion with 20.
@@ -203,7 +203,7 @@ semispace, so the policy has nothing to grow there.
   peak RSS is gated at +10%. The plumb units are unchanged under the policy: 327 MB against
   325 MB, the same modules, 12 collections against 14.
 
-**Guarded by** nothing new that reads collections on the seed. `tests/vl_gc_heap_shape_test.ts`
+**Guarded by** nothing new that reads collections on the seed. `tests/vl-opt/gc_heap_shape.test.vl`
 still holds the user-program heap, and `scripts/self-compile-time.sh` holds L2 fuel, which
 collections do not touch. Follow-up, not built: a seed-side collection bound like the one
-`vl_gc_heap_shape_test.ts` puts on `vl run`.
+`tests/vl-opt/gc_heap_shape.test.vl` puts on `vl run`.
