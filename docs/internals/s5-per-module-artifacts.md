@@ -724,7 +724,7 @@ These choices stay in the emitter. Moving them behind the link would change `-O`
 which this step must keep byte for byte. So the flavour joins the artifact key (§6). The
 whole-compile cache already keys both flags.
 
-**The test.** `tests/vl_opt_after_link_test.ts` holds three claims:
+**The test.** `tests/vl-opt/opt_after_link.test.vl` holds three claims:
 
 - the optimiser's import closure is bytes only, and `entry.vl` is its only importer;
 - the flavour readers are exactly the five above, so a new one fails until it is named here
@@ -766,7 +766,7 @@ over-keys on purpose: a module with no map value reads no map layout, but provin
 module is a new body census. Refining the bit to the modules that touch a map is left to
 step 6, which can measure the hit rate it costs.
 
-**The test.** `tests/vl_opt_after_link_test.ts` gains two claims:
+**The test.** `tests/vl-opt/opt_after_link.test.vl` gains two claims:
 
 - `emit_link`'s readers of `gOptimized`, `gLowMemUnused` and `gMapDeletes` are exactly
   `elFacts`, so a new program fact needs a field in `LinkFacts`;
