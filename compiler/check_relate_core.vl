@@ -364,6 +364,7 @@ import {
   numLitAdoptDst,
   numLitWidthAtPin,
   numPairTy,
+  numUnionResultTy,
   valueTailSplit,
 } from "./check_num_adopt"
 import {
@@ -11462,12 +11463,28 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
       const bv = tyAt(bInner)
       if bv is TyVar {
         if substNestMode == SUBST_ALL || substBindsNestRow(bInner, bv.tvName) {
+          const nu = binNumUnionPinTy(
+            hdSiteOf(row),
+            hdBase[row],
+            innerB,
+            bNames,
+            bTys,
+          )
+          if nu >= 0 { return nu }
           return binArithPinTy(hdField[row], innerB, bAlt, hdAltAdopts[row])
         }
       }
     }
     const bAns = substTyDeep(bInner, bNames, bTys)
     if bInner == hdBase[row] {
+      const nu = binNumUnionPinTy(
+        hdSiteOf(row),
+        hdBase[row],
+        bAns,
+        bNames,
+        bTys,
+      )
+      if nu >= 0 { return nu }
       return binArithPinTy(hdField[row], bAns, bAlt, hdAltAdopts[row])
     }
     return bAns
@@ -11479,8 +11496,9 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     const fi = forInPinTy(innerI, kind == HD_ITER2)
     if fi >= 0 { return fi }
     // A union of lists the pin walks per arm binds the element union (D16897).
+    if kind == HD_ITER2 && pinListUnionReads(innerI) { return TY_I32 }
     const pe = pinListUnionElemTy(innerI)
-    if pe >= 0 { return if kind == HD_ITER2 { TY_I32 } else { pe } }
+    if pe >= 0 { return pe }
     return rebaseHoleUnder(row, innerI, bNames, bTys)
   }
   // The element of an indexed hole (`self[i]`): resolve the hole to its pinned
@@ -11526,12 +11544,41 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
   return -1
 }
 
+// Operator site `site` whose operand typed at hole `hole` pins to number or numeric union `pin`:
+// the checker's per-member rule (`numUnionResultTy`) with that operand at the pin. -1 when the
+// pin is neither, the hole is neither operand, or the other operand is still open.
+function binNumUnionPinTy(
+  site: i32,
+  hole: i32,
+  pin: i32,
+  bNames: string[],
+  bTys: i32[],
+): i32 {
+  if site < 0 || !(tyIsNumUnion(pin) || isNumericPrimTy(pin)) { return -1 }
+  const n = nodeAt(site)
+  if n is BinExpr {
+    const lt = nodeTyIxOf(n.binLeft)
+    const rt = nodeTyIxOf(n.binRight)
+    const onLeft = lt == hole
+    if !onLeft && rt != hole { return -1 }
+    const other = substTyDeep(if onLeft { rt } else { lt }, bNames, bTys)
+    if other < 0 || tyHasHole(other) || tyHasTyVar(other) { return -1 }
+    return if onLeft { numUnionResultTy(n, pin, other) } else { numUnionResultTy(n, other, pin) }
+  }
+  return -1
+}
+
 // The element union a read of `pin`'s element yields when `pin` is a union of lists the pin
 // reads per arm (`luMembersAt`, not `luPinDeclines`); -1 otherwise.
 export function pinListUnionElemTy(pin: i32): i32 {
+  if !pinListUnionReads(pin) { return -1 }
+  return luElemTy(luMembersAt(pin))
+}
+
+// Whether `pin` is a union of lists the pin reads per arm.
+function pinListUnionReads(pin: i32): boolean {
   const ms = luMembersAt(pin)
-  if ms.length == 0 || luPinDeclines(ms) { return -1 }
-  return luElemTy(ms)
+  return ms.length > 0 && !luPinDeclines(ms)
 }
 
 // What `recv[k]` reads at a pinned map receiver `pin`, as the pin's re-check types it: a map's
@@ -11542,6 +11589,13 @@ export function pinMapIndexReadTy(pin: i32): i32 {
   if mr >= 0 { return mr }
   const ms = lmMembersAt(pin)
   if ms.length == 0 || luPinDeclines(ms) { return -1 }
+  return lmIndexReadTy(ms)
+}
+
+// What `recv[k]` reads over a union of maps `ms` (`lmMembersAt`): the values' union or `null`;
+// -1 for sets, or values with no union. The re-check's `lmIndexAt` and the pin read it.
+export function lmIndexReadTy(ms: i32[]): i32 {
+  if ms.length == 0 { return -1 }
   const m0 = tyAt(ms[0])
   if !(m0 is TyMap) || m0.mSet == 1 { return -1 }
   const v = luElemTy(ms)
