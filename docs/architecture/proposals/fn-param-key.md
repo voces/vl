@@ -67,7 +67,7 @@ once the entry is the type.
    binding; a function it returns is that call's result, whose storage the call's arms decide. So
    the outer key decides only the top-level set. A declared generic in the set is then called
    through the parameter at that closed arrow, so its instance binds its type parameters where its
-   signature meets the arrow (`compiler/check_calls.vl:elabUnboundCallNote`), never at the D4551
+   signature meets the arrow (`compiler/check_calls.vl:elabUnboundCallNote`), never at the unbound
    default.
 2. `elabEnqueueAt` mints `$fs.<i>` (`elabFsEntries`) for a parameter bound to a closed function
    type, from that type's set, or from the binding's own entry when an instance is re-keyed; an
