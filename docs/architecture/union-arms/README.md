@@ -105,8 +105,7 @@ member, and the union then never holds a value.
   `compiler/emit_shape_rows.vl:famRelayHas`).
 - **Admission** (the checker's precondition on the fact), one site per territory: a written union,
   `compiler/check_relate_core.vl:annUnionInnerTy` and the union declaration route in
-  `compiler/check_relate_core.vl`; a generic's template union, at a call
-  `compiler/check_call_brands.vl:checkBrandUnionsAtCall` and at an instance key
+  `compiler/check_relate_core.vl`; a generic's template union, at each instance key
   `compiler/check_call_brands.vl:brandKeyMark`; a minted union a node binds or tests,
   `compiler/check_call_brands.vl:joinBrandUnionsJudge` from `compiler/check_pins.vl:checkProgram`,
   which reports only a clash no other site reported.
