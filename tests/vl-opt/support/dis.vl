@@ -1,0 +1,97 @@
+// The disassembly helpers the `-O` fold tests share: a build read back through binaryen's
+// `wasm-dis`, an occurrence count, and the body of the module's function `f`.
+
+import { fail } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { indexOfFrom, join, split } from "std:str"
+import { binaryen, env, mustRun, runIn } from "../../vl/support/harness"
+
+// `src` built with `flags` into `<dir>/<name><tag>.wasm` and disassembled.
+export function dis(
+  dir: string,
+  name: string,
+  src: string,
+  tag: string,
+  flags: string[],
+): string {
+  const out = dir + "/" + name + tag + ".wasm"
+  const argv = [
+    "env",
+    "VL_WASM_OPT=" + binaryen("wasm-opt"),
+    "VL_WASM_DIS=" + binaryen("wasm-dis"),
+    env("VL_BIN"),
+    "build",
+    src,
+    "-o",
+    out,
+    "--compiler",
+    env("VL_COMPILER_WASM"),
+  ]
+  for f in flags { argv.push(f) }
+  const b = runIn(dir, argv)
+  if b.code != 0 {
+    fail(
+      "vl build "
+        + name
+        + " "
+        + join(flags, " ")
+        + " failed: "
+        + decodeUtf8Lossy(b.stderr),
+    )
+  }
+  return mustRun(
+    binaryen("wasm-dis"),
+    ["--enable-simd", "--enable-threads", out],
+  )
+}
+
+export function count(s: string, needle: string): i32 {
+  let n = 0
+  let at = indexOfFrom(s, needle, 0)
+  while at >= 0 {
+    n = n + 1
+    at = indexOfFrom(s, needle, at + needle.length)
+  }
+  return n
+}
+
+// `wat` with every run of whitespace collapsed to one space.
+export function flat(wat: string): string {
+  const out: string[] = []
+  for part in split(wat, "\n") {
+    for w in split(part, " ") {
+      for x in split(w, "\t") {
+        if x != "" { out.push(x) }
+      }
+    }
+  }
+  return join(out, " ")
+}
+
+export function isDigit(s: string, i: i32): boolean {
+  const c = s.slice(i, i + 1)
+  return c >= "0" && c <= "9"
+}
+
+// The disassembled body of the module's function `f` (`(func $f (` or `(func $f@<n> (`), up to
+// the next function.
+export function fBody(wat: string): string {
+  const s = flat(wat)
+  const head = "(func $f"
+  let at = indexOfFrom(s, head, 0)
+  while at >= 0 {
+    let k = at + head.length
+    if s.slice(k, k + 1) == "@" {
+      let j = k + 1
+      while j < s.length && isDigit(s, j) { j = j + 1 }
+      if j > k + 1 { k = j } else { k = -1 }
+    }
+    if k >= 0 && s.slice(k, k + 2) == " (" {
+      const next = indexOfFrom(s, " (func ", at + 1)
+      if next < 0 { return s.slice(at, s.length) }
+      return s.slice(at, next)
+    }
+    at = indexOfFrom(s, head, at + 1)
+  }
+  fail("no function $f in\n" + wat)
+}

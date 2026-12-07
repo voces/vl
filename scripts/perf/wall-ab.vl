@@ -1,0 +1,216 @@
+// Interleaved wall and CPU A/B of two commands: the verdict on a performance change, which fuel
+// only flags (docs/internals/rules-ratchets.md, "Fuel drift").
+// Kind: report
+// Run by hand: on a perf PR, to state its effect with an interval (docs/internals/perf-fuel-blind-2026-12.md).
+// Siblings: scripts/perf/profile-phases.vl splits one profile by phase; this compares two whole runs.
+//
+//     vl run scripts/perf/wall-ab.vl -- [--runs 9] [--warm 1] <command A...> --vs <command B...>
+//
+// Each round runs both arms, alternating which goes first. Per arm: the median, min and max of wall
+// and of CPU (the child's user plus system time). The effect is B against A: the Hodges-Lehmann
+// shift (the median of every pairwise B - A difference) with its exact 95% interval, and the exact
+// two-sided Mann-Whitney p. Both commands must exit 0 on every run; one that does not stops it.
+
+import { exit, runProgram } from "std:process"
+import { IoError } from "std:fs"
+import { programArgs } from "std:args"
+import { Utf8Error } from "std:utf8"
+import { padLeft, parseI32, toFixed } from "std:fmt"
+import { monotonicNanos } from "std:time"
+import { die } from "../lib/common"
+
+const USAGE = "usage: vl run scripts/perf/wall-ab.vl -- [--runs N] [--warm K] <command A...> --vs <command B...>"
+
+type Arm = { cmd: string, args: string[], wall: f64[], cpu: f64[] }
+
+// One run of `a`, its wall and CPU milliseconds appended; exits naming the arm on a failure.
+function runOnce(a: Arm, label: string, keep: boolean) {
+  const t0 = monotonicNanos()
+  const r = runProgram(a.cmd, a.args)
+  const ms = ((monotonicNanos() - t0) as f64) / 1.0e6
+  if r is IoError { die("wall-ab: arm \{label} did not start: \{r.msg}", 2) }
+  if r.code != 0 { die("wall-ab: arm \{label} exited \{r.code}", 2) }
+  if keep {
+    a.wall.push(ms)
+    const c = r.cpuMicros
+    a.cpu.push(if c is i64 { (c as f64) / 1000.0 } else { -1.0 })
+  }
+}
+
+function sorted(xs: f64[]): f64[] {
+  const out: f64[] = []
+  for x in xs {
+    let i = out.length
+    out.push(x)
+    while i > 0 && out[i - 1] > x {
+      out[i] = out[i - 1]
+      i = i - 1
+    }
+    out[i] = x
+  }
+  return out
+}
+
+function median(xs: f64[]): f64 {
+  const s = sorted(xs)
+  const n = s.length
+  if n == 0 { return 0.0 }
+  return if n % 2 == 1 { s[n / 2] } else { (s[n / 2 - 1] + s[n / 2]) / 2.0 }
+}
+
+// The exact null distribution of the Mann-Whitney U for samples of `m` and `n`: entry `u` counts
+// the orderings giving U = u, out of C(m + n, m).
+function uCounts(m: i32, n: i32): f64[] {
+  // f[i][j] over u, built up from the recurrence f(u; i, j) = f(u - j; i - 1, j) + f(u; i, j - 1).
+  const rows: f64[][] = []
+  let i = 0
+  while i <= m {
+    let j = 0
+    while j <= n {
+      const cur: f64[] = []
+      let u = 0
+      while u <= i * j {
+        if i == 0 || j == 0 {
+          cur.push(if u == 0 { 1.0 } else { 0.0 })
+        } else {
+          const a = rows[(i - 1) * (n + 1) + j]
+          const b = rows[i * (n + 1) + j - 1]
+          const x = if u - j >= 0 && u - j < a.length { a[u - j] } else { 0.0 }
+          const y = if u < b.length { b[u] } else { 0.0 }
+          cur.push(x + y)
+        }
+        u = u + 1
+      }
+      rows.push(cur)
+      j = j + 1
+    }
+    i = i + 1
+  }
+  return rows[m * (n + 1) + n]
+}
+
+type Effect = { shift: f64, lo: f64, hi: f64, p: f64 }
+
+// B against A: the Hodges-Lehmann shift, its exact 95% interval and the exact two-sided p.
+function effect(a: f64[], b: f64[]): Effect {
+  const m = a.length
+  const n = b.length
+  const diffs: f64[] = []
+  let u = 0.0
+  for x in a {
+    for y in b {
+      diffs.push(y - x)
+      if y > x { u = u + 1.0 } else if y == x { u = u + 0.5 }
+    }
+  }
+  const d = sorted(diffs)
+  const counts = uCounts(m, n)
+  let total = 0.0
+  for c in counts { total = total + c }
+  // The p of a U at least as far from its mean as the observed one, both tails.
+  const mean = (m * n) as f64 / 2.0
+  const far = if u > mean { u - mean } else { mean - u }
+  let p = 0.0
+  let k = 0
+  while k < counts.length {
+    const dk = (k as f64) - mean
+    if (if dk < 0.0 { 0.0 - dk } else { dk }) >= far - 1.0e-9 {
+      p = p + counts[k]
+    }
+    k = k + 1
+  }
+  // The interval's ends are the order statistics D(c) and D(mn + 1 - c), c the largest count of
+  // lower-tail U values whose probability stays within 2.5%.
+  let c = 0
+  let acc = 0.0
+  while c < counts.length && (acc + counts[c]) / total <= 0.025 {
+    acc = acc + counts[c]
+    c = c + 1
+  }
+  const lo = if c >= 1 { d[c - 1] } else { d[0] }
+  const hi = if c >= 1 { d[d.length - c] } else { d[d.length - 1] }
+  return { shift: median(d), lo, hi, p: p / total }
+}
+
+function f1(x: f64): string { return padLeft(toFixed(x, 1), 9, " ") }
+
+function pct(x: f64, base: f64): string {
+  const v = 100.0 * x / base
+  return (if v >= 0.0 { "+" } else { "" }) + toFixed(v, 2) + "%"
+}
+
+function report(what: string, a: f64[], b: f64[]) {
+  if a.length == 0 || a[0] < 0.0 || b[0] < 0.0 {
+    print("\{what}: not measured by this host")
+    return 0
+  }
+  const sa = sorted(a)
+  const sb = sorted(b)
+  const ma = median(a)
+  print("\{what} ms   median      min      max")
+  print("  A    \{f1(ma)} \{f1(sa[0])} \{f1(sa[sa.length - 1])}")
+  print("  B    \{f1(median(b))} \{f1(sb[0])} \{f1(sb[sb.length - 1])}")
+  const e = effect(a, b)
+  const apart = sa[sa.length - 1] < sb[0] || sb[sb.length - 1] < sa[0]
+  print(
+    "  B - A: \{pct(e.shift, ma)} (95% CI \{pct(e.lo, ma)} to \{pct(e.hi, ma)}), Mann-Whitney p = \{toFixed(e.p, 4)}, ranges \{if apart { "apart" } else { "overlap" }}",
+  )
+  return 0
+}
+
+function main(argv: string[]): i32 {
+  let runs = 9
+  let warm = 1
+  let k = 0
+  while k < argv.length && (argv[k] == "--runs" || argv[k] == "--warm") {
+    if k + 1 >= argv.length { die(USAGE, 2) }
+    const v = parseI32(argv[k + 1]) ?? -1
+    if v < 0 { die("wall-ab: \{argv[k]} takes a count", 2) }
+    if argv[k] == "--runs" { runs = v } else { warm = v }
+    k = k + 2
+  }
+  const a: Arm = { cmd: "", args: [], wall: [], cpu: [] }
+  const b: Arm = { cmd: "", args: [], wall: [], cpu: [] }
+  let side = 0
+  while k < argv.length {
+    if argv[k] == "--vs" {
+      side = 1
+    } else {
+      const arm = if side == 0 { a } else { b }
+      if arm.cmd == "" { arm.cmd = argv[k] } else { arm.args.push(argv[k]) }
+    }
+    k = k + 1
+  }
+  if a.cmd == "" || b.cmd == "" || runs < 2 {
+    print(USAGE)
+    return 2
+  }
+  let w = 0
+  while w < warm {
+    runOnce(a, "A", false)
+    runOnce(b, "B", false)
+    w = w + 1
+  }
+  let r = 0
+  while r < runs {
+    if r % 2 == 0 {
+      runOnce(a, "A", true)
+      runOnce(b, "B", true)
+    } else {
+      runOnce(b, "B", true)
+      runOnce(a, "A", true)
+    }
+    r = r + 1
+  }
+  print("\{runs} runs per arm, interleaved, after \{warm} warm-up round(s)")
+  report("wall", a.wall, b.wall)
+  report("cpu", a.cpu, b.cpu)
+  return 0
+}
+
+const argv = programArgs()
+if argv is Utf8Error {
+  die("wall-ab: an argument is not UTF-8: " + argv.msg, 2)
+} else {
+  exit(main(argv))
+}

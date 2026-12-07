@@ -1,0 +1,103 @@
+// member-at-signature step 3's table entries: each conversion entry the decision records
+// (`fnrepConvSet`) is a table slot after every function's, holding a thunk declared at the call's
+// signature that converts it to the member's (`compiler/ir_build.vl:irClaimConvThunk`). A
+// creation that stores one reads its slot here; the module's table, element, function and code
+// sections write them.
+import { cloSigPosOfKey, cloSigTypeIdxAt } from "./emit_fn_ret_kinds"
+import { W, fnStmts, fnTableSlot, gImports } from "./emit_state"
+import { fnrepConvKey, fnrepConvN } from "./fnrep_state"
+import {
+  LIMITS_MIN,
+  OP_END,
+  OP_I32_CONST,
+  RT_FUNCREF,
+  wSLEB,
+  wSectionPartsAt,
+  wTarget,
+  wU8,
+  wULEB,
+} from "./emit_bytes"
+
+// The function index of conversion entry 0's thunk, set as the code section places it.
+let convFnBase = -1
+
+// Sets that index to `base`; returns how many conversion thunks follow it.
+export function setConvFnBase(base: i32): i32 {
+  convFnBase = base
+  return fnrepConvN()
+}
+
+// Conversion entry `j`'s table slot, and so the id a creation storing it writes.
+export function convTableSlot(j: i32): i32 {
+  return gImports + fnStmts.length + j
+}
+
+// The functype conversion entry `j`'s thunk is declared at: its call's `$fnsig`.
+export function convSigIdx(j: i32): i32 {
+  return cloSigTypeIdxAt(cloSigPosOfKey(fnrepConvKey(j)))
+}
+
+// The function section's declarations of the conversion thunks, in entry order.
+export function convFuncDecls() {
+  let j = 0
+  while j < fnrepConvN() {
+    wULEB(convSigIdx(j))
+    j = j + 1
+  }
+  return 0
+}
+
+// The element section's run for the conversion entries: their slots hold their thunks. 0 runs
+// when there are none.
+export function convElemRun(): i32 {
+  if fnrepConvN() == 0 { return 0 }
+  wULEB(0) // flags 0: active, table 0, an offset expression and function indices
+  wU8(OP_I32_CONST)
+  wSLEB(convTableSlot(0))
+  wU8(OP_END)
+  wULEB(fnrepConvN())
+  let j = 0
+  while j < fnrepConvN() {
+    wULEB(convFnBase + j)
+    j = j + 1
+  }
+  return 1
+}
+
+// The conversion thunks' function indices: each is live, as the table holds it.
+export function convLive(): i32[] {
+  const out: i32[] = []
+  let j = 0
+  while j < fnrepConvN() {
+    out.push(convFnBase + j)
+    j = j + 1
+  }
+  return out
+}
+
+// The table section (id 4): the one `funcref` table function values dispatch through, sized
+// to every user function at its own wasm index (`gImports + i`), so a closure's stored id is
+// its table slot, then the conversion entries after them; framed once those are known.
+export function tableSectionAt() {
+  gTableRopeAt = W.chunks.length
+  return 0
+}
+
+let gTableRopeAt = 0
+
+export function frameTableSection(n: i32) {
+  const tabPayload: u8[] = []
+  const tabPrev = wTarget(tabPayload)
+  wULEB(1) // 1 table
+  wU8(RT_FUNCREF)
+  wU8(LIMITS_MIN)
+  wULEB(fnTableSlot(n) + fnrepConvN()) // min: every user function's slot, then conversions
+  wTarget(tabPrev)
+  wSectionPartsAt(gTableRopeAt, 4, [tabPayload])
+  return 0
+}
+
+// The declaration of function slot `fe`, a conversion thunk's code entry's node; -1 for no slot.
+export function convNodeOf(fe: i32): i32 {
+  return if fe >= 0 && fe < fnStmts.length { fnStmts[fe] } else { -1 }
+}

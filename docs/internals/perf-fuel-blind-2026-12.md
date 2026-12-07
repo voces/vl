@@ -17,7 +17,8 @@ arena, so every penalty measured here is a lower bound for a laptop-class 16 to 
 | `scripts/perf/time-vs-fuel.vl` | a wall-time profile beside a fuel-weighted one of the same command; self shares per leaf and per pattern family, ranked by the gap |
 | `scripts/perf/sweep-cache.vl` | ns per node of an arena sweep at constant fuel, from inside L2 to past it, for `is` per slot, a kind column, and a per-kind index |
 | `scripts/perf/node-kinds.vl` | the node-kind population of a parse (the self-compile's: `-- compiler/*.vl`) |
-| a wall A/B of two seeds that produce the same bytes | a change fuel scores one way and time the other (§2.1) |
+| `scripts/perf/wall-ab.vl` | two commands run interleaved: per-arm median, min and max of wall and CPU, the Hodges-Lehmann shift with its exact 95% interval, and the exact Mann-Whitney p (§2.1) |
+| `scripts/perf/cache-reading.vl` | one compile under Cachegrind with fixed caches: instructions, data references, L1 and LL misses; deterministic (§5) |
 
 Profiles: `scripts/perf/guest-profile.sh` builds the `--names` seed. The fuel profile is the
 same build under `VL_FUEL=1 VL_PROFILE_GUEST_FUEL=1`. Self-compile at master `b2104017`:
@@ -27,7 +28,7 @@ same build under `VL_FUEL=1 VL_PROFILE_GUEST_FUEL=1`. Self-compile at master `b2
 
 | # | pattern | time % | fuel % | measured lever |
 | --- | --- | ---: | ---: | --- |
-| 1 | a call frame per trivial accessor (`nodeAt`, `tyAt`, `colAt`, ...) | 11.42 (accessors) | 12.04 | inlining callees of 20 or fewer operators: **-5.2% wall, +1.03% fuel** |
+| 1 | a call frame per trivial accessor (`nodeAt`, `tyAt`, `colAt`, ...) | 11.42 (accessors) | 12.04 | inlining callees of 20 or fewer operators: **-3.1% wall (95% CI -3.8 to -2.2), +1.03% fuel** |
 | 2 | whole-arena sweeps for one rare kind | 5.35 (sweeper self + their `nodeAt`) | 4.80 | a per-kind index: **48x fewer ns per arena node** at a 1 in 100 match rate, 4M nodes |
 | 3 | integer-keyed hash maps that keep growing | 9.88 (all map ops) | 8.48 | the most stalled family (time/fuel 1.17); `__map_resize_i32__` alone 2.36 / 1.64 |
 | 4 | the collector | outside both | outside both | `phase-life` (arch-perf §12): its time tracks live bytes |
@@ -41,17 +42,18 @@ about 320 times per self-compile. `tyAt` has the same shape and about 390M calls
 
 The A/B: the working seed, and the same seed through binaryen's inliner restricted to callees
 of 20 or fewer operators (`--always-inline-max-function-size=20`, flexible and one-caller
-sizes 0, `--inlining` only). Each seed compiled `compiler/entry.vl` twice after a warm run;
-both arms produce the same output bytes.
+sizes 0, `--inlining` only). `scripts/perf/wall-ab.vl` ran each seed compiling
+`compiler/entry.vl` nine times, interleaved, after a warm round; both arms write the same bytes.
 
-| seed | functions | wall (two runs) | fuel |
-| --- | ---: | --- | ---: |
-| working seed | 23,596 | 41.52 s, 40.89 s | 132,918,364,671 |
-| tiny callees inlined | 19,493 | 38.87 s, 39.26 s | 134,294,545,929 |
+| seed | functions | wall median (min to max) | CPU median | fuel |
+| --- | ---: | --- | ---: | ---: |
+| working seed | 23,596 | 41.99 s (41.48 to 42.38) | 42.06 s | 132,918,364,671 |
+| tiny callees inlined | 19,493 | 40.64 s (40.22 to 41.40) | 40.68 s | 134,294,545,929 |
 
-Fuel rises by 1.03% because an inlined body spends operators on its arguments. Wall time falls
-by 5.2% because a real call costs a frame and register spills, while fuel charges it one
-operator. A fuel ratchet would refuse this change.
+Wall time: -3.07% (95% CI -3.80% to -2.23%), exact Mann-Whitney p < 0.0001, with the two ranges
+apart. CPU: -3.22% (95% CI -3.83% to -2.27%). Fuel rises by 1.03% because an inlined body spends
+operators on its arguments. Wall time falls because a real call costs a frame and register
+spills, while fuel charges it one operator. A fuel ratchet would refuse this change.
 
 Two routes were measured closed:
 * wasmtime's own inliner (`Config::compiler_inlining`, wasmtime 49) cannot compile the seed: it
@@ -128,20 +130,109 @@ them, re-measured against the self-compile and the string benchmarks
   `bench/findings/bench-strings-str-eq.md`. What remains is one bounds-checked `array.get` per
   byte, which WasmGC cannot widen. str-eq is still 6.7x deno. Wider reads need a backing
   WasmGC can read a word of at a time, which is a representation change.
-* **`indexOf`** lowers to an inline scan that tries every position; substr-search is 3.8x deno.
-  A skip table costs a 256-entry allocation per call and loses on short haystacks. A first-byte
-  scan followed by a verify is the low-risk next step.
+* **`indexOf`** lowers to an inline skip loop on the needle's first byte, then a verify
+  (`compiler/wasmEmit.vl:strIndexOfTail`); substr-search is still 3.8x deno. Each skipped byte is
+  one bounds-checked load, and every first-byte hit starts a verify. A Horspool skip table
+  measured 3.13x on the benchmark (`bench/findings/bench-strings-substr-search.md`), but it costs
+  a 256-entry table per call, so it pays only past a haystack length.
 * **json-render** is 4.4x deno and json-parse 3.1x, with the costs perf-review §4 names
   (`fastDigits`, per-byte list stores). The typed decoder is lane SHAPE's.
 
-## 4. Mechanisms, in order
+## 4. The mechanisms, built and measured
 
-1. **Inline trivial leaf callees** at emit, for the seed and every `vl build` output: a callee
-   whose body is one expression over its parameters, globals and field or array reads, with no
-   call. It is general (any program's accessors), its payoff is measured (§2.1), and fuel rises
-   by construction. So its PR states that the fuel ratchet's rise is the measured wall-time win.
-2. **A per-kind node index** in the arena (`ast.vl`, whose write funnel is lint-enforced),
-   queried as "the next node of kind K at or after i". A sweep keeps its visiting order and
-   sees nodes appended or replaced mid-sweep exactly as a full sweep would. §2.2 prices it.
-3. **Integer-keyed maps keyed by node index** to dense or presized storage, after a census of
-   which ones rehash (§2.3).
+Each was built on a branch and measured on the self-compile. Neither lands as it stands.
+
+**Inlining trivial callees through the IR inliner** (`compiler/ir_inline.vl`). The inliner already
+copies small same-module callees, in a build no `-O` follows. A shadow count over the self-compile
+(`VL_IR_SHADOW=1`, with a probe row per verdict of its general rule) shows how far it reaches:
+
+| verdict of the general rule | functions |
+| --- | ---: |
+| refused at a statement that is a call | 7,913 |
+| refused at an `if` | 5,545 |
+| refused at a right side outside the whitelist | 4,542 |
+| refused at another statement kind | 2,130 |
+| refused at a field read off a temp | 1,553 |
+| refused at an effect | 1,046 |
+| copyable | 399 |
+
+`nodeAt` and `tyAt` are refused at the field read off a temp (`P.nodes`, `T.tys`). Admitting
+global reads and list reads, carrying the callee's global rows across `irCompact`, and lifting the
+one-module rule reaches a fixpoint seed, but it still copies neither accessor. That prototype
+measures -1.2% wall (41.66 s and 41.44 s against 41.98 s and 42.15 s). Copying `nodeAt` needs the
+field read off a global's temp lowered at a row in the caller, where today the callee reads it
+off the frame. That is the IR and legacy lowering seam (`irRecvRow`), which the #11060 lanes
+are moving. The cross-module half also needs a leaf export's body counted as interface in
+`iface_hash.vl`, so a dependent's copy is rebuilt when the body changes (S5 of
+`incremental-compilation-design.md`). The binaryen bound in §2.1 (-3.1% wall) is what the
+finished mechanism buys.
+
+**A per-kind node index** (`nodeNextOfKind(k, from)` over a kind column and per-kind slot lists,
+kept at `ast.vl`'s write funnel, with replacements merged lazily per kind). It converted 13
+sweeps outside the frozen files, one of them over two kinds. Output stayed byte-identical and a fixpoint, but
+self-compile fuel rose 0.3% and wall time did not move. Building the index costs 294M fuel once.
+The sweeps it can serve cost only about 860M fuel in all (0.65%) on master. The hot sweeps
+(`collectAnnShapes`, `collectCloSigs`, `collectU`) select through a helper or several kinds,
+which a kind index cannot answer. §2.2's microbenchmark stands; the compiler's current sweep
+population is too small for it to pay.
+
+What is left, in order:
+1. The IR inliner's field read off a global's temp, once the lowering seam settles, then the
+   interface-hash half (§2.1's -3.1%).
+2. Integer-keyed maps keyed by node index to dense or presized storage, after a census of which
+   ones rehash (§2.3).
+3. Strings: a skip table for the core `indexOf` past a haystack length; a word-readable backing
+   for `__str_eq__` (§3).
+
+## 5. A deterministic, cache-aware reading: Cachegrind on the native host
+
+`scripts/perf/cache-reading.vl` runs one compile under `valgrind --tool=cachegrind
+--cache-sim=yes --smc-check=all`, with the simulated caches fixed (I1 32 KiB, D1 48 KiB, LL 8 MiB),
+and reports instructions (Ir), data references, L1 and LL misses, and Cachegrind's rough cycle
+guide `Ir + 10 * L1 misses + 100 * LL misses`.
+
+**It works with wasmtime's code.** Two settings are needed:
+* `--smc-check=all`, for the JIT-compiled and loaded code;
+* `VL_ISA=x86-64-v3`, because valgrind 3.22 does not emulate this CPU's AVX-512. A seed compiled
+  for it under valgrind gets a different cache key and is JIT-compiled again under emulation,
+  where the reading would be Cranelift's. The script warms the seed natively under that ISA first.
+
+Output bytes are identical to a native build.
+
+**It is deterministic enough to gate.** Two runs of the same `json-render` compile differ by
+1,582 of 1.13G instructions (1.4e-6) and by 219 of 2.71M D1 misses (8e-5). The collector's epoch
+timer is the only clock in the run.
+
+**It sees what fuel does not.** The §2.1 pair, compiling `compiler/parser.vl`:
+
+| reading | working seed | tiny callees inlined | change |
+| --- | ---: | ---: | ---: |
+| fuel | 2,745,913,687 | 2,775,950,342 | +1.09% |
+| Cachegrind Ir | 8,045,297,833 | 7,762,949,215 | -3.51% |
+| Cachegrind D refs | 2,861,455,907 | 2,723,824,873 | -4.81% |
+| D1 misses | 17,017,064 | 17,202,541 | +1.09% |
+| LL data misses | 6,831,697 | 6,931,880 | +1.47% |
+| wall, `wall-ab.vl`, 15 runs | 657.5 ms | 634.5 ms | -3.50% (95% CI -9.91 to -0.63) |
+
+The reading agrees with wall time where fuel moves the wrong way. It agrees in one deterministic
+run, where wall time at this size needs 15 runs and still leaves an interval nine points wide.
+
+**Why it differs from allocation counts**, which were tried beside fuel and did not help.
+* An allocation count measures bytes requested. The collector's time tracks live bytes with no
+  per-object term (arch-perf §2), so the count predicts neither collector time nor locality.
+* Cachegrind counts the instructions the host actually executes, the collector's included, since
+  it runs in the process. It also replays every data access against a fixed cache.
+* So it sees call frames (instructions), scattered and swept tables (misses), and the collector.
+
+**What it costs.**
+* About 110x a native compile: 69 s for `compiler/parser.vl` (0.63 s natively) and 25 s for a
+  small bench. The self-compile would take about two hours, so the reading needs a mid-size input.
+* It runs on x86-64 Linux only. A wasmtime or valgrind upgrade moves every number, so the baseline
+  is re-read at each host bump.
+* LL misses are a simulation of one fixed cache, not of the runner's own.
+
+**Proposal.** CI reads the base's and the head's `compiler/parser.vl` compile: about 140 CPU-s, or
+70 against a cached base reading. It grades the `est` column with a tolerance of 0.05%, about
+600 times the measured run-to-run noise. Fuel stays the tripwire. It runs beside fuel, not in its
+place, until a few weeks of PRs show the two disagree only where wall time sides with Cachegrind.
+The coordinator rules on the gate.
