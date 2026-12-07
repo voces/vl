@@ -1,0 +1,94 @@
+// A new memo may not join the tree ungraded (D1655, #2690). `scripts/memo-generation-probe.vl
+// --list` derives every generation stamp in `compiler/*.vl` and fails on one that
+// `scripts/memo-generation-rows.json` does not classify, or on a row whose guard was reworded.
+// The first case is that check on the real tree; the second is its red control, a copy of the
+// tree with one unclassified stamp appended, which must exit 1 naming it. The behavioural half
+// (`--run`) compiles and is graded by docs/internals/memo-generation-census-2026-09.md.
+
+import { fail, it } from "std:test"
+import {
+  IoError,
+  ensureDir,
+  listDir,
+  readTextFile,
+  writeTextFile,
+} from "std:fs"
+import { endsWith } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, scratchDir, vlIn } from "../vl/support/harness"
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+function text(path: string): string {
+  const t = readTextFile(path)
+  if t is IoError { fail("could not read " + path) }
+  return t
+}
+
+function put(path: string, body: string) {
+  if writeTextFile(path, body) is IoError { fail("could not write " + path) }
+}
+
+type Listed = { code: i32, out: string }
+
+// `memo-generation-probe.vl --list` run from `cwd` (a checkout root or a copy of one).
+function list(cwd: string): Listed {
+  const r = vlIn(
+    cwd,
+    [
+      "run",
+      root() + "/scripts/memo-generation-probe.vl",
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ],
+  )
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  }
+}
+
+it("every memo staleness key in compiler/*.vl is classified", () => {
+  const r = list(root())
+  if r.code != 0 {
+    fail(
+      "memo-generation-probe.vl --list exited \{r.code}, want 0.\nA generation stamp in compiler/*.vl is not classified in scripts/memo-generation-rows.json, or a row's guard was reworded. Add the row (verdict + a disable edit unless its key already reads `emitPassGen`) and re-grade per docs/internals/memo-generation-census-2026-09.md.\n"
+        + r.out,
+    )
+  }
+})
+
+it("an unclassified stamp in a copy of the tree is refused by name", () => {
+  const dir = scratchDir("memo-generation")
+  if ensureDir(dir + "/compiler") is IoError {
+    fail("could not make compiler/")
+  }
+  if ensureDir(dir + "/scripts") is IoError { fail("could not make scripts/") }
+  const names = listDir(root() + "/compiler")
+  if names is IoError { fail("could not list compiler/") }
+  for n in names {
+    if endsWith(n, ".vl") {
+      put(dir + "/compiler/" + n, text(root() + "/compiler/" + n))
+    }
+  }
+  put(
+    dir + "/scripts/memo-generation-rows.json",
+    text(root() + "/scripts/memo-generation-rows.json"),
+  )
+  const poisoned = dir + "/compiler/check_state.vl"
+  put(
+    poisoned,
+    text(poisoned)
+      + "\nlet zzControlGen: i32 = 0\nfunction zzControl(x: i32): boolean {\n  (zzControlGen != x)\n}\n",
+  )
+  const r = list(dir)
+  if r.code != 1 || !r.out.includes("UNCLASSIFIED stamp `zzControlGen`") {
+    fail(
+      "memo-generation-probe.vl --list on a tree with an unclassified stamp: want exit 1 naming `zzControlGen`, got exit \{r.code}:\n"
+        + r.out,
+    )
+  }
+})

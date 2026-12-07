@@ -128,7 +128,7 @@ one revert no longer type-checks against the tree, and 51 were graded.
     also caught elsewhere. Neither had a mutant aimed at it.
 * **The costliest single tests caught nothing here, and their intent lies outside
   `compiler/`:**
-  * `vl_seed_gc_headroom_test.ts` (44 s) guards the host's GC policy;
+  * `tests/vl-opt/seed_gc_headroom.test.vl` (44 s) guards the host's GC policy;
   * `node/lsp_undisplayable_type.ts` (31 s) guards the editor's filter.
 
   A compiler mutant cannot judge either one. Deciding them needs mutants of the host and
@@ -187,10 +187,10 @@ shared cargo target).
 
 | mutant | what it breaks | caught by |
 | --- | --- | --- |
-| `nogrow` | `SeedGcHeadroom` never grows the heap | `vl_seed_gc_headroom_test.ts`; filed witnesses only by timing out D12131 twice at 120 s |
-| `pct99` | the grow threshold 75% → 99% | `vl_seed_gc_headroom_test.ts` alone |
-| `offignored` | `VL_COMPILE_GC_GROW=off` is ignored | `vl_seed_gc_headroom_test.ts` alone |
-| `statsdead` | the GC stats line is renamed | `vl_seed_gc_headroom_test.ts` alone |
+| `nogrow` | `SeedGcHeadroom` never grows the heap | `tests/vl-opt/seed_gc_headroom.test.vl`; filed witnesses only by timing out D12131 twice at 120 s |
+| `pct99` | the grow threshold 75% → 99% | `tests/vl-opt/seed_gc_headroom.test.vl` alone |
+| `offignored` | `VL_COMPILE_GC_GROW=off` is ignored | `tests/vl-opt/seed_gc_headroom.test.vl` alone |
+| `statsdead` | the GC stats line is renamed | `tests/vl-opt/seed_gc_headroom.test.vl` alone |
 
 The headroom test is the only guard of the policy, so it stays, made cheaper instead. Its pinned
 144 MiB first heap was an engine configuration of its own, so every new seed re-JITted the

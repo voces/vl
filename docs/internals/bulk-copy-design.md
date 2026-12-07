@@ -189,7 +189,7 @@ remains per element is the wrapper reload and the `select` guard the next paragr
 time, so each of the two range checks carries a print loop — which drags the string machinery into
 a module that has no strings. An unoptimized numeric kernel importing `std:buffer` grew 1,928 →
 4,509 bytes. At `-O3` the module is **byte-identical** to one built before the pair existed, since
-nothing calls them. The same reading moves the `none` column of `tests/support/viewBoundsShape.ts`
+nothing calls them. The same reading moves the `none` column of `tests/vl-opt/view_bounds_shape.test.vl`
 by +3 call on all eighteen rows and neither optimized column at all; the +4 sget it also carried is
 what §E4 gave back.
 

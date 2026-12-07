@@ -16,6 +16,7 @@ import {
   lamRefoldDepth,
 } from "./check_cursor"
 import {
+  HD_ARMJ,
   HD_BINOP,
   HD_DISC,
   HD_ELEM,
@@ -26,11 +27,14 @@ import {
   HD_ITER1,
   HD_ITER2,
   HD_OFLD,
+  HD_RET,
   hdAlt,
   hdBase,
   hdKind,
+  hdMintFn,
   hdRootTy,
   hdRowOf,
+  hdUnionView,
   holeBaseTy,
   tyIsNonNullHoleRead,
   tyParamsApart,
@@ -119,8 +123,9 @@ export function joinTyParamNull(a: i32, b: i32) {
     // A hole's name starts with `?`; a declared parameter's is an identifier. A parameter's
     // hole in the body declaring it is one as well (D3303).
     if t.tvName.length > 0 && t.tvName[0] != "?"[0] { return mkNullableTy(tv) }
-    // So is a read off one (`v.tag`), which each pin re-joins with the null.
-    const pr = if tyIsNamedParamHole(tv) { tv } else { paramHoleRootOf(tv) }
+    // So is a value computed off one (`v.tag`, `v.f(5)`, `v.n + 1`), which each pin re-joins
+    // with the null: the pin's answer may exclude it (D18869).
+    const pr = if tyIsNamedParamHole(tv) { tv } else { paramHoleRootVia(tv, true) }
     if pr >= 0 && (tyParamOfInnermostBody(pr) || lamParamOfOpenBody(pr)) {
       noteHoleTpJoin(tv)
       return mkNullableTy(tv)
@@ -145,12 +150,19 @@ function tyIsNamedParamHole(t: i32): boolean {
 
 // The parameter hole derived hole `t` reads off through places only (a field, an element, a
 // narrowing, an iteration), or -1: an operator's, a call's or a default's result has its own rule.
-function paramHoleRootOf(t: i32): i32 {
+function paramHoleRootOf(t: i32): i32 { return paramHoleRootVia(t, false) }
+
+// `paramHoleRootOf`, also through a call's or an operator's result where `results`.
+function paramHoleRootVia(t: i32, results: boolean): i32 {
   let root = t
   let row = hdRowOf(root)
   if row < 0 { return -1 }
   while row >= 0 {
-    if row >= hdKind.length || !hdKindIsPlaceRead(hdKind[row]) { return -1 }
+    if row >= hdKind.length { return -1 }
+    const k = hdKind[row]
+    if !hdKindIsPlaceRead(k) && !(results && (k == HD_RET || k == HD_BINOP)) {
+      return -1
+    }
     root = hdBase[row]
     row = hdRowOf(root)
   }
@@ -273,10 +285,38 @@ export function tpGradualView(ty: i32): i32 {
     }
   }
   if !tp { return ty }
-  // Every member a parameter or a hole: the union is as open as a bare one.
-  if keep.length == 0 { return hole }
+  // Every member a parameter or a hole: the union is as open as a bare one, and a union of
+  // inference holes is their join at each pin (`HD_ARMJ`), not its first member.
+  if keep.length == 0 {
+    return if tyIsHoleUnion(ty) { tyHoleUnionView(ty) } else { hole }
+  }
   if keep.length == 1 { return keep[0] }
   return mkUnionTy(keep)
+}
+
+// Whether `u` is a union of two or more inference holes, none a declared type parameter.
+export function tyIsHoleUnion(u: i32): boolean {
+  if u < 0 || u >= T.tys.length { return false }
+  const t = tyAt(u)
+  if !(t is TyUnion) || t.uMembers.length < 2 { return false }
+  for m in t.uMembers {
+    if m < 0 || m >= T.tys.length || !(tyAt(m) is TyVar) { return false }
+    if !tyIsHole(m) || tyIsDeclaredParam(m) { return false }
+  }
+  return true
+}
+
+// The one hole union `u` (`tyIsHoleUnion`) reads as, whose pin answers `u` substituted; `u` itself
+// before the mint is installed. One per union, so two reads of it share a type.
+export function tyHoleUnionView(u: i32): i32 {
+  const seen = hdUnionView[u] ?? -1
+  if seen >= 0 { return seen }
+  const t = tyAt(u)
+  if !(t is TyUnion) { return u }
+  const h = hdMintFn(HD_ARMJ, u, u, t.uMembers[0])
+  if h < 0 { return u }
+  hdUnionView[u] = h
+  return h
 }
 
 // Whether union member `m` is a gradual parameter, the non-null read of one under a null test,

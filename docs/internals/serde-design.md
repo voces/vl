@@ -1319,7 +1319,7 @@ bookkeeping.
   using program carries its own copy, and two lexers have to keep agreeing with `parseJson`
   about every grammar edge.
 
-**Lane recommendation: (a).** One lexer, already graded by `tests/vl_std_json_test.ts`'s
+**Lane recommendation: (a).** One lexer, already graded by `tests/vl/std_json.test.vl`'s
 oracle.
 
 ### 5. Costs and prerequisites
