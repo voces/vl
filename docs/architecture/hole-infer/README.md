@@ -28,7 +28,8 @@ of its holes.
    the solver replays them in. A derived hole (a field, element, return or operand read off another
    hole, or the width a literal takes beside one) records its derivation, so a later pin can
    re-base it on the hole it came from, and the template's column holds it where the type depends
-   on the hole. A read off a narrowed hole derives from the narrowed hole, so at each pin it reads
+   on the hole. Every reader reaches a derived hole's root by one walk over the kinds it crosses
+   (`compiler/check_hole_pins.vl:hdRootThrough`). A read off a narrowed hole derives from the narrowed hole, so at each pin it reads
    the members that pin's test leaves. A union of inference holes (`_ | _`, an `if` over two
    parameters) reads as one hole that each pin answers as the union substituted
    (`compiler/check_tp_join.vl:tyHoleUnionView`, an `HD_ARMJ` of one fact), so a field, element or
