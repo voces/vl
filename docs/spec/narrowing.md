@@ -49,7 +49,7 @@ write it; `m[k]` on a map follows the same rule.
 accepts: a write is checked against the declared type ([N4.1](#n4-1)).
 
 A record, list or map narrowed by `is` to a type narrower than its declared type, whether or
-not the two store alike ([types.md §T4.5](types.md#t4-5)), is read at the narrowed type, and is never delivered as it: not bound, passed,
+not the two store alike ([records.md §T4.5](records.md#t4-5)), is read at the narrowed type, and is never delivered as it: not bound, passed,
 pushed, assigned, returned, or placed in a literal at the narrowed type. The refusal names a
 copy, which is delivered instead. An un-annotated binding of the narrowed place takes the
 declared type.
@@ -356,7 +356,7 @@ print(f({ kind: "a", n: 3 })) // prints 3
 <a id="n3-5"></a>**N3.5** A list or set place `k` is known non-empty inside `if k.length > 0` or
 `while k.length > 0` (also `!= 0`, `>= 1` and `0 < k.length`), and after a statement `k.push(…)`
 that pushes at least one value (an argument that is not a spread), or `k.add(…)` on a set
-([types.md §T7.2](types.md#t7-2)), for the rest of the block or function body it stands in. Where
+([records.md §T7.2](records.md#t7-2)), for the rest of the block or function body it stands in. Where
 a list `k` is known non-empty, the first `k.pop()` has the element type, not `T | null`. A second
 pop, a write to `k`, or any call that may change `k` ends that fact. The fact ends with the block
 the push or add stands in, so one in a branch, a loop body, a nested block or a function value

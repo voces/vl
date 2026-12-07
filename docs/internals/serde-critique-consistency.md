@@ -438,7 +438,7 @@ stated worry (*"the checker's errors must be careful to blame the CALL SITE's `T
 mechanism rather than an open problem. The doc should cite it.
 
 **But citing it means inheriting its documented limits**, all under the ruling *"A REFUSAL
-the checker holds must ride the pin"* ([spec T9.1](../spec/types.md#t9-1)):
+the checker holds must ride the pin"* ([spec T9.1](../spec/functions.md#t9-1)):
 
 - It needs `tyHasHole`, not `tyIsHole` (D421) — `serialize<T[]>`, or a `T` reached through a field,
   records no constraint at all under the naive predicate.

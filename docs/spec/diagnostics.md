@@ -147,7 +147,7 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 The null-handling findings (`dead-coalesce-default`, `dead-coalesce-left`, `dead-optional-chain`,
 `dead-non-null-assertion`, `dead-null-test`) read the operand's type where it is read, narrowing
 included, as `dead-test` does. They are not reported at an instance of a generic or un-annotated
-body, where the operand's type comes from its caller ([types.md §T9.5](types.md#t9-5)).
+body, where the operand's type comes from its caller ([functions.md §T9.5](functions.md#t9-5)).
 
 ```vl
 function f(n: i32 | null): i32 {
@@ -204,7 +204,7 @@ print(f() + g()) // prints 3
 <a id="d3-4"></a>**D3.4** A range with `step 0` is a check error, not a finding ([statements.md §S5.3](statements.md#s5-3)), and it
 is reported once, with code `range-never-runs`.
 
-<a id="d3-5"></a>**D3.5** `typeof x` and `typeof x.f` ([types.md §T11](types.md#t11)) are a read of
+<a id="d3-5"></a>**D3.5** `typeof x` and `typeof x.f` ([functions.md §T11](functions.md#t11)) are a read of
 `x` and of its field `f` for every finding that reports a binding, function, import, container or
 field unused, and a `typeof` annotation is never reported as `redundant-type`: it states that the
 annotated place shares `x`'s type, which the inferred type alone does not say. The binding is
@@ -337,7 +337,7 @@ failure with a reason returns a union of the result and the error. A trap is for
 | operation | rule |
 | --- | --- |
 | integer `/` or `%` by zero, and `MIN / -1` | [types.md §T1.2](types.md#t1-2), [expressions.md §E2.3](expressions.md#e2-3) |
-| a list index out of range | [types.md §T6.1](types.md#t6-1), [expressions.md §E12.1](expressions.md#e12-1) |
+| a list index out of range | [records.md §T6.1](records.md#t6-1), [expressions.md §E12.1](expressions.md#e12-1) |
 | `as!` on a value that does not fit | [expressions.md §E8](expressions.md#e8) |
 | a read of a module binding before its initializer ran (today; **[planned]** a check error once the init-order check lands) | [statements.md §S3.2](statements.md#s3-2) |
 | `x!` on `null` | [expressions.md §E8.8](expressions.md#e8-8) |

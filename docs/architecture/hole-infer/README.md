@@ -24,7 +24,7 @@ of its holes.
    a bounded parameter of another generic carries that bound the same way: the nested call is
    re-checked at each instance (`compiler/check_call_bounds.vl:checkBoundsAtCall`), and only a parameter
    with a written bound of its own is judged against it at the declaration ([types.md
-   §T9.7](../../spec/types.md#t9-7)). Bounds keep body order, which is the order
+   §T9.7](../../spec/functions.md#t9-7)). Bounds keep body order, which is the order
    the solver replays them in. A derived hole (a field, element, return or operand read off another
    hole, or the width a literal takes beside one) records its derivation, so a later pin can
    re-base it on the hole it came from, and the template's column holds it where the type depends

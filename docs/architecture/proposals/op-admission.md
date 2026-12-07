@@ -19,10 +19,10 @@ asked for (`x!`, `as!`) that traps without its located reason, or prints its pla
 ## Rulings
 
 The operator cells follow types.md T3.7 (a literal at its base), lexical.md L7.3a (every numeric
-primitive renders), expressions.md E3.3 (ordering) and types.md T5.1, T7.2, T7.3. Each cell
+primitive renders), expressions.md E3.3 (ordering) and records.md T5.1, T7.2, T7.3. Each cell
 follows an existing rule rather than a new one: a literal type has its base's operators, and
 ordering and `==` over a numeric union dispatch per member pair. Equality stays with
-[`eq-plan`](eq-plan.md). Key admission is structural ([types.md §T7.3](../../spec/types.md#t7-3)):
+[`eq-plan`](eq-plan.md). Key admission is structural ([records.md §T7.3](../../spec/records.md#t7-3)):
 a key is a type `==` accepts whose every part is itself a key type, and a storage type is never
 one, so key equality is one compositional relation and a record holding NaN is found.
 
@@ -71,7 +71,7 @@ test's predicate, and so decides a diagnostic only, never whether the check runs
 is a per-site string, not an `__as_fail__` row: the rewrite runs before monomorphization, and
 `__as_fail__` is keyed on the emitter's `AsExpr`.
 
-A step after `?.` ([types.md §T5.2a](../../spec/types.md#t5-2a)) is admitted where the same step
+A step after `?.` ([records.md §T5.2a](../../spec/records.md#t5-2a)) is admitted where the same step
 without the guard is admitted at the value the chain reached, and lowered in one place,
 `compiler/check_opt_chain.vl:optStepLower`, to the same value form, re-checked at once:
 `{ const $oq = <head receiver>; if $oq == null { null } else { $oq<links><step> } }`. The binding is

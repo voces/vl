@@ -4,10 +4,10 @@
 
 **Status:** planned
 
-These programs are written against the planned rules [types.md §T9.11](../../spec/types.md#t9-11),
-[§T9.12](../../spec/types.md#t9-12) and [§T9.13](../../spec/types.md#t9-13). None runs today. Each
+These programs are written against the planned rules [functions.md §T9.11](../../spec/functions.md#t9-11),
+[§T9.12](../../spec/functions.md#t9-12) and [§T9.13](../../spec/functions.md#t9-13). None runs today. Each
 states the output it will print, or the refusal it will raise. A refusal at a call follows
-today's form for a body checked at a call ([T9.1](../../spec/types.md#t9-1)): the error stands at
+today's form for a body checked at a call ([T9.1](../../spec/functions.md#t9-1)): the error stands at
 the call, and the parenthesis names the site in the body, the call's type arguments and the step
 that produced it (the arm taken, the field walked).
 
@@ -254,7 +254,7 @@ print(eq([p], [{ y: 2, x: 1, tag: "a" }])) // prints false
 one `T` can be written as a walk, and it is never offered as `==`.
 - `eq<T>` compares through the static view `T`. Given two values of a wider record seen as a
   narrower `T`, it compares only `T`'s fields.
-- `==` compares the concrete record underneath ([types.md §T4.3](../../spec/types.md#t4-3)), so
+- `==` compares the concrete record underneath ([records.md §T4.3](../../spec/records.md#t4-3)), so
   the two answer differently there.
 - `==` also compares values of different representations, which a walk over one `T` does not see.
 

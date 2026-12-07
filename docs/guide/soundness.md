@@ -151,7 +151,7 @@ Comparing a nullable value with `null` is always allowed, and it narrows the val
 A list is shared, not copied. So an `i32[]` is not an `f64[]`, even though every `i32`
 converts to an `f64`: a write through the `f64[]` could put a non-integer into the `i32[]`.
 A function that only reads a list can take `readonly f64[]` instead, which accepts both
-([spec T6.2](../spec/types.md#t6-2)):
+([spec T6.2](../spec/records.md#t6-2)):
 
 ```vl
 function sum(xs: readonly f64[]): f64 { return xs[0] + xs[1] }

@@ -4,7 +4,7 @@
 
 **Status:** planned
 
-**Invariant.** A shape function ([types.md §T9.11](../../spec/types.md#t9-11)) compiles to ordinary
+**Invariant.** A shape function ([functions.md §T9.11](../../spec/functions.md#t9-11)) compiles to ordinary
 [`inst`](../inst/README.md) instances. Its type match is decided at the key, an untaken arm is dead
 there, a field walk is one sub-key per field, and each relation its arms place on the key is
 checked at every call whose types reach it.
@@ -35,11 +35,11 @@ Complete programs, their output, the refusals and what each call compiles to:
     **obligation** of that arm. Examples: a delivery of `string` into `T`, an operator on `F`, a
     call to a shape function at a type built from those names.
   - This extends the requirements a generic body records for its type parameters
-    ([T9.7](../../spec/types.md#t9-7)) with conditional ones, held per arm, and with relations
+    ([T9.7](../../spec/functions.md#t9-7)) with conditional ones, held per arm, and with relations
     over walk names.
   - Producer: the requirement recording beside `compiler/check_demands.vl:holeDemandOk`.
   - The form of each match and walk, and every name, are decided here too.
-  - A bounded match ([T9.13](../../spec/types.md#t9-13)) is decided here completely. Its arms
+  - A bounded match ([T9.13](../../spec/functions.md#t9-13)) is decided here completely. Its arms
     cover the bound's members, and each arm is checked with the parameter read as its member, so
     it records no obligation.
 - **Check, at each call.** For an unbounded shape function, the call's type arguments are closed
@@ -102,7 +102,7 @@ Complete programs, their output, the refusals and what each call compiles to:
   - **Structural `==`.** It stays with [`eq-plan`](eq-plan.md).
     - It compares across representations (`i32` against `i64`, packed lists against wider ones),
       which no walk over one `T` sees.
-    - It compares the concrete record underneath ([types.md §T4.3](../../spec/types.md#t4-3)),
+    - It compares the concrete record underneath ([records.md §T4.3](../../spec/records.md#t4-3)),
       where `eq<T>` compares only `T`'s fields.
 - **How it is checked.** The IR builder refuses internally a type match whose arm is not decided
   at the key, and a walk node with no sub-key.

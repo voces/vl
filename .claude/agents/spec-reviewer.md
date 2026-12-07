@@ -118,7 +118,7 @@ that a copy does not see, or a size that scales).
 **(h) One spelling.** Check whether the rule adds, or keeps, a second spelling for something the
 language already spells.
 - If it does, the second spelling must be chosen and stated in the rule or its `Why:` line, or it
-  FAILs. The known chosen exception: `Map<K, V>` beside `{[K]: V}` ([types.md T7.1](../../docs/spec/types.md#t7-1), ROADMAP A15).
+  FAILs. The known chosen exception: `Map<K, V>` beside `{[K]: V}` ([records.md T7.1](../../docs/spec/records.md#t7-1), ROADMAP A15).
 - When the rule restates an earlier ruling, check whether a later change removed that ruling's
   premise (as #706's `;` did for G8's "statements abut freely"), and flag it for the coordinator.
 
