@@ -163,8 +163,9 @@ stored as closures whose calls the walk all recorded; the gaps, each removed by 
   class is not shown closed under moves; it closes when those calls are walked.
 - A declined unit's read of a global or a field the class reaches, and its call of the value, is
   a call the walk did not see that `unseenCallClasses` does not yet mark; latent while no unit the
-  decision's classes reach is declined. A module-scope list literal of only closures at a union
-  element type traps a wider-key call with no unit declined, by a mechanism not yet traced.
+  decision's classes reach is declined. A start body whose prebuild declines is neither walked
+  nor recorded as declined, so a wider-key call in it demands no entry and meets its member's own
+  (a module-scope list literal stored at a union element type it was not built at).
 - `compiler/ir_fnrep.vl:irFnrepRetype`'s hold for a builtin's callback call (`builtinCallOf`)
   holds a Direct or Tag class this producer serves; its holds for a declined unit and a declined
   caller compute the facts `unseenCallClasses` gives, and read it when the holds go (FNREP R4).
