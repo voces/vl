@@ -8,6 +8,9 @@
 emitted as a template: every call to it, at any instance, reaches the one checked, non-generic
 expansion at that call's canonical type-argument vector.
 
+Complete programs, their output, the refusals and what each call expands to:
+[examples](shape-walk-examples.md).
+
 ## Prevents by construction
 
 - **A type rendered to source and resolved back.** Today's derivation renders a type as text,
