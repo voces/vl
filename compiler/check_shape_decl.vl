@@ -1,17 +1,15 @@
 // The declaration-time half of shape functions (functions.md T9.11, T9.12, statements.md S2.3):
 // which functions are shape functions, the form of each shape construct, and the detach that
 // keeps a shape body from every later pass. `shapeDeclsDetach` runs once per check, before any
-// pass reads a body: it binds the program once so a shape body's names resolve, records its
-// refusals, and gives each function with a match, test or walk of its own a stub body.
-// `shapeRefsRefuse` adds the refusal of every reference to a shape function after each pass's
-// binder. The parser's shape rows are the input, so a program without one pays a length test.
-// The per-instance expansion is not built (D18835).
+// pass reads a body: it binds the program once so a shape body's names resolve, resolves each
+// construct's subject, records its refusals, gives each function with a match, test or walk of
+// its own a stub body, and lowers every other shape construct to a recovery leaf.
+// `shapeRefsRefuse` raises them on each pass. The parser's shape rows are the input, so a
+// program without one pays a length test. The per-instance expansion is not built (D18835).
 import {
   BinExpr,
   Block,
   Call,
-  ErrExpr,
-  FieldInit,
   ForIn,
   FuncDecl,
   Ident,
@@ -21,9 +19,10 @@ import {
   LoopVar,
   MatchExpr,
   Member,
-  ObjLit,
+  OptMember,
   P,
   Param,
+  Program,
   RetStmt,
   SHAPE_FIELD,
   SHAPE_FINISH,
@@ -33,10 +32,15 @@ import {
   SHAPE_REFUSE,
   SHAPE_TEST,
   SHAPE_WALK,
-  TypeDecl,
-  TypeRef,
+  ShapeForm,
+  TS_MAP,
+  TS_NAME,
+  TS_PAREN,
+  TS_UNION,
   UnionDecl,
+  annTsOf,
   arenaNoteEdit,
+  arenaSetNode,
   callTyArgsOf,
   fnTpBoundOf,
   mkBlock,
@@ -45,17 +49,22 @@ import {
   mkTypeRef,
   nodeAt,
   nodeChildren,
-  nodeContains,
   shapeRowKind,
   shapeRowNode,
   shapeRowOf,
   shapeRowSubj,
   shapeRowTy,
+  tsKidCount,
+  tsKidStart,
+  tsKids,
+  tsKind,
+  tsText,
+  udTsRootAt,
 } from "./ast"
 import { bindProgram } from "./bind"
 import { nodePos } from "./fmt_util"
 import { i32ListHas, strListHas } from "./listutil"
-import { identDeclOf } from "./symbols"
+import { identDeclOf, memberDeclOf } from "./symbols"
 
 const TEST_PLACE_MSG = "`T is X` is allowed only as the condition of an `if` or `else if`"
 const INFER_MSG = "`infer` binds only in the pattern of a type match or a type test"
@@ -73,36 +82,46 @@ let shapeFns: i32[] = []
 let shapePassers: i32[] = []
 // Per node, whether a detached body holds it, so the first bind's facts there are not read.
 let shapeDetached: boolean[] = []
+// Per shape row, the subject's declaration: a `FuncDecl` with the type parameter's index in
+// `shapeSubjSlot`, or the pattern `IsExpr` an `infer` name is bound by or the walk a walk name
+// is bound by, with slot -1; -1 where the subject resolves to neither.
+let shapeSubjDecl: i32[] = []
+let shapeSubjSlot: i32[] = []
 // The refusals found, in order, which `compiler/check_program.vl:shapeDeclRefusals` raises.
 export let shapeErrMsg: string[] = []
 export let shapeErrAt: i32[] = []
-// How many of them the declaration walk found; the reference refusals follow, per pass.
-let shapeDeclErrN = 0
 // Per shape row, whether a shape function's walk accounted for it.
 let shapeRowOwned: boolean[] = []
-// The walk's scope: the names a match, test or walk may name, the walk names among them, the
-// field variables with the type each walks, and the functions it is inside, innermost last.
-let shapeTys: string[] = []
-let shapeWalkTys: string[] = []
+// The declaration walk's scope: the field variables with the row of the walk that binds each,
+// and the functions it is inside, innermost last.
 let shapeVars: string[] = []
-let shapeVarSubj: string[] = []
+let shapeVarWalk: i32[] = []
 let shapeFnStack: i32[] = []
 let shapeWalkDepth = 0
+// The program's `type N = …` declarations that are no record, by name.
+let shapeAliases: {[string]: i32} = Map()
+// The resolver's scope, innermost last: each name with its declaration and slot.
+let rsNames: string[] = []
+let rsDecls: i32[] = []
+let rsSlots: i32[] = []
 
 export function shapeDeclReset() {
   shapeFns = []
   shapePassers = []
   shapeDetached = []
+  shapeSubjDecl = []
+  shapeSubjSlot = []
   shapeErrMsg = []
   shapeErrAt = []
-  shapeDeclErrN = 0
   shapeRowOwned = []
-  shapeTys = []
-  shapeWalkTys = []
   shapeVars = []
-  shapeVarSubj = []
+  shapeVarWalk = []
   shapeFnStack = []
   shapeWalkDepth = 0
+  rsNames = []
+  rsDecls = []
+  rsSlots = []
+  shapeAliases = Map()
   return 0
 }
 
@@ -112,34 +131,69 @@ function shapeErr(msg: string, at: i32) {
   return 0
 }
 
-// Finds every shape function and checks its declaration and the form of each shape construct.
-// A shape row no shape function accounts for is refused where it stands. A function with a
-// match, test or walk of its own gets a stub body (`shapeStubBody`), so no pass reads it.
+// Finds every shape function, checks its declaration and the form of each shape construct, and
+// refuses each reference to a shape function. A function with a match, test or walk of its own
+// gets a stub body (`shapeStubBody`); every shape construct left outside one is refused where
+// it stands, and it and every `ShapeForm` are lowered to a recovery leaf.
 export function shapeDeclsDetach(rootIx: i32) {
   shapeDeclReset()
   if shapeRowNode.length == 0 { return 0 }
   bindProgram(rootIx)
   while shapeRowOwned.length < shapeRowNode.length { shapeRowOwned.push(false) }
+  while shapeSubjDecl.length < shapeRowNode.length {
+    shapeSubjDecl.push(-1)
+    shapeSubjSlot.push(-1)
+  }
   while shapeDetached.length < P.nodes.length { shapeDetached.push(false) }
+  shapeResolve(rootIx)
+  const root = nodeAt(rootIx)
+  if root is Program {
+    for st in root.progStmts {
+      const sn = nodeAt(st)
+      if sn is UnionDecl { shapeAliases[sn.udName] = st }
+    }
+  }
+  const ownRow: {[i32]: i32} = Map()
+  let r = 0
+  while r < shapeRowNode.length {
+    const k = shapeRowKind[r]
+    const d = shapeSubjDecl[r]
+    if (k == SHAPE_TEST || k == SHAPE_MATCH || k == SHAPE_WALK || k == SHAPE_REC)
+      && shapeSubjSlot[r] >= 0 {
+      const best = ownRow[d] ?? -1
+      if best < 0 || nodePos(shapeRowNode[r]) < nodePos(shapeRowNode[best]) {
+        ownRow[d] = r
+      }
+    }
+    r = r + 1
+  }
   // A declaration follows the declarations nested in it, so the outermost is met first.
   const rest: i32[] = []
+  const refs: i32[] = []
+  const callOf: {[i32]: i32} = Map()
   let i = P.nodes.length - 1
   while i >= 0 {
     const n = nodeAt(i)
     if n is FuncDecl && !shapeDetached[i] {
-      if shapeOwnRow(n) >= 0 {
+      if (ownRow[i] ?? -1) >= 0 {
         shapeMarkDetached(n.fnBody)
-        shapeDeclCheck(n, i)
+        shapeDeclCheck(n, i, ownRow)
         shapeFns.push(i)
       } else {
         rest.push(i)
       }
     }
+    if n is Call {
+      callOf[n.callFn] = i
+      if memberDeclOf(i) >= 0 { refs.push(i) }
+    }
+    if n is Ident && identDeclOf(i) >= 0 { refs.push(i) }
     i = i - 1
   }
   shapePassersFind(rest)
   shapeUnownedRows()
-  shapeDeclErrN = shapeErrMsg.length
+  shapeRefsFind(refs, callOf)
+  shapeFormsLower()
   for f in shapeFns {
     const fd = nodeAt(f)
     if fd is FuncDecl {
@@ -155,33 +209,15 @@ export function shapeDeclsDetach(rootIx: i32) {
   return rootIx
 }
 
+// The refusals `shapeDeclsDetach` found; returns how many the check raises.
+export function shapeRefsRefuse(): i32 { return shapeErrMsg.length }
+
 // The body a detached shape function keeps: empty when it returns no value, else `return` of
 // the recovery leaf, whose error type satisfies any result and raises nothing of its own.
 function shapeStubBody(value: boolean, pos: i32): i32 {
   const stmts: i32[] = []
   if value { stmts.push(mkReturn(mkErr("shape body", -1, pos), pos)) }
   return mkBlock(stmts, pos)
-}
-
-// The first-written match, test or walk in `n`'s body on one of its own type parameters, or -1.
-function shapeOwnRow(n: FuncDecl): i32 {
-  if n.fnTyParams.length == 0 || n.fnBody < 0 { return -1 }
-  let best = -1
-  let r = 0
-  while r < shapeRowNode.length {
-    const k = shapeRowKind[r]
-    if (
-      (k == SHAPE_TEST || k == SHAPE_MATCH || k == SHAPE_WALK || k == SHAPE_REC)
-      && strListHas(n.fnTyParams, shapeRowSubj[r])
-      && nodeContains(n.fnBody, shapeRowNode[r])
-    ) {
-      if best < 0 || nodePos(shapeRowNode[r]) < nodePos(shapeRowNode[best]) {
-        best = r
-      }
-    }
-    r = r + 1
-  }
-  return best
 }
 
 function shapeMarkDetached(ix: i32): i32 {
@@ -191,31 +227,131 @@ function shapeMarkDetached(ix: i32): i32 {
   return 0
 }
 
-// The declaration's checks: an annotated result, and the form of the body's shape constructs.
-function shapeDeclCheck(n: FuncDecl, fnIx: i32) {
-  const own = shapeOwnRow(n)
-  if n.fnRet < 0
-    && own >= 0
-    && own < shapeRowKind.length
-    && shapeReturnsValue(n) {
-    const k = shapeRowKind[own]
-    let does = "tests its type parameter"
-    if k == SHAPE_MATCH { does = "matches on its type parameter" }
-    if k == SHAPE_WALK || k == SHAPE_REC { does = "walks its type parameter" }
-    shapeErr(
-      "`" + n.fnName + "` " + does + ", so its result is annotated",
-      fnIx,
-    )
-  }
-  shapeTys = []
-  shapeWalkTys = []
-  shapeVars = []
-  shapeVarSubj = []
-  shapeFnStack = []
-  shapeWalkDepth = 0
-  shapeVisitFn(n, fnIx)
+// ── the subject of each match, test and walk, resolved innermost first ──────
+
+function rsPush(name: string, decl: i32, slot: i32) {
+  rsNames.push(name)
+  rsDecls.push(decl)
+  rsSlots.push(slot)
   return 0
 }
+
+function rsTrim(mark: i32) {
+  while rsNames.length > mark {
+    rsNames.pop()
+    rsDecls.pop()
+    rsSlots.pop()
+  }
+  return 0
+}
+
+// Records row `r`'s subject as the innermost declaration of its name in scope.
+function rsResolve(r: i32): i32 {
+  if r < 0 || r >= shapeSubjDecl.length { return 0 }
+  let k = rsNames.length - 1
+  while k >= 0 {
+    if rsNames[k] == shapeRowSubj[r] {
+      shapeSubjDecl[r] = rsDecls[k]
+      shapeSubjSlot[r] = rsSlots[k]
+      return 0
+    }
+    k = k - 1
+  }
+  return 0
+}
+
+// Pushes the names pattern `pat` binds with `infer`; returns the mark to trim back to.
+function rsInferPush(pat: i32): i32 {
+  const mark = rsNames.length
+  let r = 0
+  while r < shapeRowNode.length {
+    if shapeRowNode[r] == pat && shapeRowKind[r] == SHAPE_INFER {
+      rsPush(shapeRowTy[r], pat, -1)
+    }
+    r = r + 1
+  }
+  return mark
+}
+
+// The one resolver of a match's, test's or walk's subject: type parameters, `infer` names and
+// walk names, each visible where the parser saw it, the innermost hiding the rest.
+function shapeResolve(ix: i32): i32 {
+  if ix < 0 || ix >= P.nodes.length { return 0 }
+  const n = nodeAt(ix)
+  if n is FuncDecl {
+    const mark = rsNames.length
+    let k = 0
+    while k < n.fnTyParams.length {
+      rsPush(n.fnTyParams[k], ix, k)
+      k = k + 1
+    }
+    for c in nodeChildren(ix) { shapeResolve(c) }
+    return rsTrim(mark)
+  }
+  if n is ShapeForm && (n.shKind == SHAPE_WALK || n.shKind == SHAPE_REC) {
+    rsResolve(shapeRowOf(ix, n.shKind))
+    const mark = rsNames.length
+    rsPush(n.shTy, ix, -1)
+    shapeResolve(n.shB)
+    return rsTrim(mark)
+  }
+  if n is IsExpr { rsResolve(shapeRowOf(ix, SHAPE_TEST)) }
+  if n is MatchExpr && shapeRowOf(ix, SHAPE_MATCH) >= 0 {
+    rsResolve(shapeRowOf(ix, SHAPE_MATCH))
+    let k = 0
+    while k < n.matchBodies.length {
+      const mark = rsInferPush(n.matchPats[n.matchArmStart[k]])
+      shapeResolve(n.matchBodies[k])
+      rsTrim(mark)
+      k = k + 1
+    }
+    return 0
+  }
+  if n is IfStmt {
+    shapeResolve(n.ifCond)
+    const mark = rsInferPush(n.ifCond)
+    shapeResolve(n.ifThen)
+    rsTrim(mark)
+    return shapeResolve(n.ifElse)
+  }
+  for c in nodeChildren(ix) { shapeResolve(c) }
+  return 0
+}
+
+// Whether row `r`'s subject is a type parameter with a union bound (T9.13).
+function shapeBounded(r: i32): boolean {
+  if r < 0 || r >= shapeSubjSlot.length || shapeSubjSlot[r] < 0 { return false }
+  const b = fnTpBoundOf(shapeSubjDecl[r], shapeSubjSlot[r])
+  if b < 0 { return false }
+  const seen: i32[] = []
+  return tsIsUnion(annTsOf(b), seen)
+}
+
+// Whether spelling `t` is a union: written as one, or a name the module declares as one,
+// through aliases of aliases. `seen` holds the declarations followed.
+function tsIsUnion(t: i32, seen: i32[]): boolean {
+  const root = tsUnparen(t)
+  if root < 0 { return false }
+  if tsKind[root] == TS_UNION { return true }
+  if tsKind[root] != TS_NAME { return false }
+  const d = shapeAliases[tsText[root]] ?? -1
+  if d < 0 || d >= P.nodes.length || i32ListHas(seen, d) { return false }
+  seen.push(d)
+  const ud = nodeAt(d)
+  if !(ud is UnionDecl) { return false }
+  if ud.udVariants.length > 1 { return true }
+  return tsIsUnion(udTsRootAt(d, 0), seen)
+}
+
+function tsUnparen(t: i32): i32 {
+  let at = t
+  while at >= 0 && tsKind[at] == TS_PAREN && tsKidCount[at] == 1 {
+    at = tsKids[tsKidStart[at]]
+  }
+  return at
+}
+
+// ── the declaration's checks ────────────────────────────────────────────────
 
 // Whether `n` returns a value: a bare-expression body, or a `return e` outside its nested
 // functions. A function that returns none has nothing to annotate.
@@ -229,100 +365,121 @@ function shapeReturnsValue(n: FuncDecl): boolean {
     if x < 0 || x >= P.nodes.length { continue }
     const c = nodeAt(x)
     if c is RetStmt && c.retArg >= 0 { return true }
-    if !(c is FuncDecl) || x == n.fnBody {
+    if !(c is FuncDecl) {
       for k in nodeChildren(x) { todo.push(k) }
     }
   }
   return false
 }
 
-function shapeVisitFn(n: FuncDecl, fnIx: i32): i32 {
-  for t in n.fnTyParams { shapeTys.push(t) }
-  shapeFnStack.push(fnIx)
-  for k in nodeChildren(fnIx) { shapeVisit(k) }
-  shapeFnStack.pop()
-  shapeTysDrop(n.fnTyParams.length)
+// The declaration's checks: the form of the body's shape constructs, and an annotated result.
+function shapeDeclCheck(n: FuncDecl, fnIx: i32, ownRow: {[i32]: i32}) {
+  shapeVars = []
+  shapeVarWalk = []
+  shapeFnStack = []
+  shapeWalkDepth = 0
+  shapeVisitFn(n, fnIx, ownRow)
   return 0
 }
 
-// Marks the `infer` rows of pattern `ix` accounted for, and pushes the names they bind.
-function shapeInferEnter(ix: i32): i32 {
-  let pushed = 0
+function shapeVisitFn(n: FuncDecl, fnIx: i32, ownRow: {[i32]: i32}): i32 {
+  const own = ownRow[fnIx] ?? -1
+  if n.fnRet < 0
+    && own >= 0
+    && own < shapeRowKind.length
+    && shapeReturnsValue(n) {
+    const k = shapeRowKind[own]
+    let does = "tests its type parameter"
+    if k == SHAPE_MATCH { does = "matches on its type parameter" }
+    if k == SHAPE_WALK || k == SHAPE_REC { does = "walks its type parameter" }
+    shapeErr(
+      "`" + n.fnName + "` " + does + ", so its result is annotated",
+      fnIx,
+    )
+  }
+  shapeFnStack.push(fnIx)
+  for k in nodeChildren(fnIx) { shapeVisit(k, ownRow) }
+  shapeFnStack.pop()
+  return 0
+}
+
+// Marks the `infer` rows of pattern `ix` accounted for.
+function shapeInferOwn(ix: i32): i32 {
   let r = 0
   while r < shapeRowNode.length {
     if shapeRowNode[r] == ix && shapeRowKind[r] == SHAPE_INFER {
       shapeRowOwned[r] = true
-      shapeTys.push(shapeRowTy[r])
-      pushed = pushed + 1
     }
     r = r + 1
-  }
-  return pushed
-}
-
-function shapeTysDrop(n: i32) {
-  let i = 0
-  while i < n {
-    shapeTys.pop()
-    i = i + 1
   }
   return 0
 }
 
 // Marks row `r` accounted for; returns whether it is a row.
 function shapeOwn(r: i32): boolean {
-  if r < 0 { return false }
+  if r < 0 || r >= shapeRowOwned.length { return false }
   shapeRowOwned[r] = true
   return true
 }
 
-function shapeVisit(ix: i32): i32 {
+function shapeVisit(ix: i32, ownRow: {[i32]: i32}): i32 {
   if ix < 0 || ix >= P.nodes.length { return 0 }
   const n = nodeAt(ix)
-  if n is IfStmt { return shapeVisitChain(ix) }
+  if n is IfStmt { return shapeVisitChain(ix, ownRow) }
   if n is MatchExpr {
     const r = shapeRowOf(ix, SHAPE_MATCH)
-    if r >= 0 { return shapeVisitMatch(ix, n, r) }
+    if r >= 0 { return shapeVisitMatch(ix, n, r, ownRow) }
   }
   if n is IsExpr && shapeOwn(shapeRowOf(ix, SHAPE_TEST)) {
     shapeErr(TEST_PLACE_MSG, ix)
-    shapeTysDrop(shapeInferEnter(ix))
-    return 0
+    return shapeInferOwn(ix)
   }
-  if n is ForIn {
-    const r = shapeRowOf(ix, SHAPE_WALK)
-    if r >= 0 { return shapeVisitWalk(r, n.fiIter, n.fiVar, n.fiBody) }
-  }
-  if n is ObjLit {
-    const r = shapeRowOf(ix, SHAPE_REC)
-    const f = if n.objFields.length == 1 { nodeAt(n.objFields[0]) } else { n }
-    if r >= 0 && f is FieldInit {
-      return shapeVisitWalk(r, ix, f.fiName, f.fiValue)
-    }
-  }
+  if n is ShapeForm { return shapeVisitForm(ix, n, ownRow) }
   if n is BinExpr && n.binOp == "=" {
     const lt = nodeAt(n.binLeft)
-    if lt is Member && shapeRowOf(n.binLeft, SHAPE_FIELD) >= 0 {
-      return shapeVisitStore(n.binLeft, lt, n.binRight)
+    if lt is ShapeForm && lt.shKind == SHAPE_FIELD {
+      return shapeVisitStore(n.binLeft, lt, n.binRight, ownRow)
     }
   }
-  if n is Member { return shapeVisitMember(n, ix) }
+  if n is Member {
+    const o = nodeAt(n.memObj)
+    if o is Ident && strListHas(shapeVars, o.identName) {
+      if n.memProp != "name" && n.memProp != "index" {
+        shapeErr(shapeVarMsg(o.identName), ix)
+      }
+      return 0
+    }
+  }
   if n is Ident && strListHas(shapeVars, n.identName) {
     shapeErr(shapeVarMsg(n.identName), ix)
     return 0
   }
-  if n is ErrExpr { shapeOwn(shapeRowOf(ix, SHAPE_FINISH)) }
   if n is FuncDecl {
     if shapeWalkDepth > 0 { shapeErr(WALK_FN_MSG, ix) }
-    return shapeVisitFn(n, ix)
+    return shapeVisitFn(n, ix, ownRow)
   }
-  for k in nodeChildren(ix) { shapeVisit(k) }
+  for k in nodeChildren(ix) { shapeVisit(k, ownRow) }
   return 0
 }
 
-// An `if` chain from its head. A type test is the whole condition of a link, its `infer` names
-// are in scope in that link's branch alone, and an unbounded one needs the chain's `else`.
-function shapeVisitChain(head: i32): i32 {
+// A walk, `x.[f]` read, `refuse` or `finish` met in a shape body. `refuse` is accounted for
+// only by its arm or branch (`shapeRefuseOwn`).
+function shapeVisitForm(ix: i32, n: ShapeForm, ownRow: {[i32]: i32}): i32 {
+  if n.shKind == SHAPE_WALK || n.shKind == SHAPE_REC {
+    return shapeVisitWalk(shapeRowOf(ix, n.shKind), n, ownRow)
+  }
+  if n.shKind == SHAPE_FIELD {
+    shapeOwn(shapeRowOf(ix, SHAPE_FIELD))
+    if shapeVarAt(n.shName) < 0 { shapeErr(FIELD_MSG, ix) }
+    return shapeVisit(n.shA, ownRow)
+  }
+  if n.shKind == SHAPE_FINISH { shapeOwn(shapeRowOf(ix, SHAPE_FINISH)) }
+  return 0
+}
+
+// An `if` chain from its head. A type test is the whole condition of a link, and an unbounded
+// one needs the chain's `else`.
+function shapeVisitChain(head: i32, ownRow: {[i32]: i32}): i32 {
   const links: i32[] = []
   let cur = head
   while cur >= 0 {
@@ -338,15 +495,13 @@ function shapeVisitChain(head: i32): i32 {
         shapeOwn(r)
         shapeSubjCheck(isObjOf(c.ifCond), shapeRowSubj[r])
         shapePatCheck(c.ifCond)
-        if !shapeBounded(shapeRowSubj[r]) { open = shapeRowSubj[r] }
+        shapeInferOwn(c.ifCond)
+        if !shapeBounded(r) { open = shapeRowSubj[r] }
         shapeRefuseOwn(c.ifThen)
-        const pushed = shapeInferEnter(c.ifCond)
-        shapeVisit(c.ifThen)
-        shapeTysDrop(pushed)
       } else {
-        shapeVisit(c.ifCond)
-        shapeVisit(c.ifThen)
+        shapeVisit(c.ifCond, ownRow)
       }
+      shapeVisit(c.ifThen, ownRow)
     }
   }
   const last = nodeAt(links[links.length - 1])
@@ -361,7 +516,7 @@ function shapeVisitChain(head: i32): i32 {
       )
     }
     if open != "" { shapeRefuseOwn(last.ifElse) }
-    shapeVisit(last.ifElse)
+    shapeVisit(last.ifElse, ownRow)
   }
   return 0
 }
@@ -380,9 +535,14 @@ function isObjOf(ix: i32): i32 {
   return -1
 }
 
-// A type match: each pattern's form and `infer` names, each arm's body, and the closing `_` an
-// unbounded match ends with.
-function shapeVisitMatch(ix: i32, n: MatchExpr, r: i32): i32 {
+// A type match: each pattern's form, each arm's body, and the closing `_` an unbounded match
+// ends with.
+function shapeVisitMatch(
+  ix: i32,
+  n: MatchExpr,
+  r: i32,
+  ownRow: {[i32]: i32},
+): i32 {
   shapeOwn(r)
   const subj = shapeRowSubj[r]
   shapeSubjCheck(n.matchScrut, subj)
@@ -390,17 +550,14 @@ function shapeVisitMatch(ix: i32, n: MatchExpr, r: i32): i32 {
   let k = 0
   while k < n.matchBodies.length {
     const pat = n.matchPats[n.matchArmStart[k]]
-    const pn = nodeAt(pat)
-    wild = pn is Ident
+    wild = nodeAt(pat) is Ident
     shapePatCheck(pat)
-    const body = n.matchBodies[k]
-    shapeOwn(shapeRowOf(body, SHAPE_REFUSE))
-    const pushed = shapeInferEnter(pat)
-    shapeVisit(body)
-    shapeTysDrop(pushed)
+    shapeInferOwn(pat)
+    shapeRefuseOwn(n.matchBodies[k])
+    shapeVisit(n.matchBodies[k], ownRow)
     k = k + 1
   }
-  if !wild && !shapeBounded(subj) {
+  if !wild && !shapeBounded(r) {
     shapeErr(
       shapeFnWord()
         + "match is over an unbounded `"
@@ -426,13 +583,15 @@ function shapePatCheck(pat: i32): i32 {
   return 0
 }
 
-// A block whose one statement is `refuse "…"`: the whole block of a type test's branch.
-function shapeRefuseOwn(blk: i32): i32 {
-  if blk < 0 { return 0 }
-  const b = nodeAt(blk)
+// `refuse "…"` as an arm's or branch's whole body: the form itself, or a block whose one
+// statement it is.
+function shapeRefuseOwn(body: i32): i32 {
+  if body < 0 || body >= P.nodes.length { return 0 }
+  const b = nodeAt(body)
   if b is Block && b.blkStmts.length == 1 {
-    shapeOwn(shapeRowOf(b.blkStmts[0], SHAPE_REFUSE))
+    return shapeRefuseOwn(b.blkStmts[0])
   }
+  shapeOwn(shapeRowOf(body, SHAPE_REFUSE))
   return 0
 }
 
@@ -441,8 +600,6 @@ function shapeRefuseOwn(blk: i32): i32 {
 function shapeSubjCheck(subjIx: i32, subj: string): i32 {
   const d = identDeclOf(subjIx)
   if d < 0 || d >= P.nodes.length { return 0 }
-  const dn = nodeAt(d)
-  if dn is TypeDecl || dn is UnionDecl { return 0 }
   shapeErr(
     "`" + subj + "` names both a type parameter and a value here; rename one",
     subjIx,
@@ -450,82 +607,50 @@ function shapeSubjCheck(subjIx: i32, subj: string): i32 {
   return 0
 }
 
-// Whether `subj` is a type parameter of an enclosing function with a union bound (T9.13).
-function shapeBounded(subj: string): boolean {
-  for f in shapeFnStack {
-    const fd = nodeAt(f)
-    if fd is FuncDecl {
-      let k = 0
-      while k < fd.fnTyParams.length {
-        if fd.fnTyParams[k] == subj {
-          const b = fnTpBoundOf(f, k)
-          const bn = if b >= 0 { nodeAt(b) } else { fd }
-          return bn is TypeRef && topLevelPipe(bn.tyName)
-        }
-        k = k + 1
-      }
-    }
-  }
-  return false
-}
-
-function topLevelPipe(s: string): boolean {
-  let depth = 0
-  let i = 0
-  while i < s.length {
-    const c = s.charCodeAt(i)
-    if c == 40 || c == 60 || c == 91 || c == 123 { depth = depth + 1 }
-    if c == 41 || c == 62 || c == 93 || c == 125 { depth = depth - 1 }
-    if c == 124 && depth == 0 { return true }
-    i = i + 1
-  }
-  return false
-}
-
-// A walk at row `r` over a type parameter or an `infer` name in scope; `body` sees field
-// variable `v` and the walk name. `subjAt` anchors the refusal of a subject that is neither.
-function shapeVisitWalk(r: i32, subjAt: i32, v: string, body: i32): i32 {
+// A walk at row `r` over a type parameter or an `infer` name; its body sees the field variable.
+function shapeVisitWalk(r: i32, n: ShapeForm, ownRow: {[i32]: i32}): i32 {
   shapeOwn(r)
-  const subj = shapeRowSubj[r]
-  if strListHas(shapeWalkTys, subj) {
+  const subj = if r >= 0 && r < shapeRowSubj.length { shapeRowSubj[r] } else { "" }
+  const d = if r >= 0 && r < shapeSubjDecl.length { shapeSubjDecl[r] } else { -1 }
+  if d < 0 {
+    shapeErr(shapeSubjMsg(subj), n.shA)
+  } else if nodeAt(d) is ShapeForm {
     shapeErr(
       "`"
         + subj
         + "` is a walk name, and a walk over one goes through a call: `for field` walks a type parameter or an `infer` name",
-      subjAt,
+      n.shA,
     )
-  } else if !strListHas(shapeTys, subj) {
-    shapeErr(shapeSubjMsg(subj), subjAt)
-  } else if nodeAt(subjAt) is Ident {
-    shapeSubjCheck(subjAt, subj)
+  } else {
+    shapeSubjCheck(n.shA, subj)
   }
-  shapeTys.push(shapeRowTy[r])
-  shapeWalkTys.push(shapeRowTy[r])
-  shapeVars.push(v)
-  shapeVarSubj.push(subj)
+  shapeVars.push(n.shName)
+  shapeVarWalk.push(r)
   shapeWalkDepth = shapeWalkDepth + 1
-  shapeVisit(body)
+  shapeVisit(n.shB, ownRow)
   shapeWalkDepth = shapeWalkDepth - 1
-  shapeVarSubj.pop()
+  shapeVarWalk.pop()
   shapeVars.pop()
-  shapeWalkTys.pop()
-  shapeTys.pop()
   return 0
 }
 
 // `r.[f] = v` assigns a field of a record under construction: a `let` with no initialiser
-// whose annotation is the type `f` walks. Any other store through `x.[f]` is refused.
-function shapeVisitStore(mIx: i32, m: Member, rhs: i32): i32 {
-  const r = shapeRowOf(mIx, SHAPE_FIELD)
-  shapeOwn(r)
-  const vi = shapeVarAt(m.memProp)
+// whose annotation names the type `f` walks. Any other store through `x.[f]` is refused.
+function shapeVisitStore(
+  mIx: i32,
+  m: ShapeForm,
+  rhs: i32,
+  ownRow: {[i32]: i32},
+): i32 {
+  shapeOwn(shapeRowOf(mIx, SHAPE_FIELD))
+  const vi = shapeVarAt(m.shName)
   if vi < 0 {
     shapeErr(FIELD_MSG, mIx)
-  } else if !shapeUnderConstruction(m.memObj, shapeVarSubj[vi]) {
+  } else if !shapeUnderConstruction(m.shA, shapeVarWalk[vi]) {
     shapeErr(READ_ONLY_MSG, mIx)
   }
-  shapeVisit(m.memObj)
-  return shapeVisit(rhs)
+  shapeVisit(m.shA, ownRow)
+  return shapeVisit(rhs, ownRow)
 }
 
 function shapeVarAt(v: string): i32 {
@@ -537,30 +662,17 @@ function shapeVarAt(v: string): i32 {
   return -1
 }
 
-function shapeUnderConstruction(obj: i32, subj: string): boolean {
+// Whether `obj` names a `let` with no initialiser whose annotation is the type walk row `r`
+// walks, read through the annotation's spelling tree.
+function shapeUnderConstruction(obj: i32, r: i32): boolean {
   const d = identDeclOf(obj)
-  if d < 0 || d >= P.nodes.length { return false }
+  if d < 0 || d >= P.nodes.length || r < 0 || r >= shapeRowSubj.length {
+    return false
+  }
   const ld = nodeAt(d)
   if !(ld is LetDecl) || ld.letInit >= 0 || ld.letType < 0 { return false }
-  const t = nodeAt(ld.letType)
-  return t is TypeRef && t.tyName == subj
-}
-
-// `x.[f]`, `f.name` and `f.index` are the field variable's only forms.
-function shapeVisitMember(n: Member, ix: i32): i32 {
-  const r = shapeRowOf(ix, SHAPE_FIELD)
-  if shapeOwn(r) {
-    if !strListHas(shapeVars, n.memProp) { shapeErr(FIELD_MSG, ix) }
-    return shapeVisit(n.memObj)
-  }
-  const o = nodeAt(n.memObj)
-  if o is Ident && strListHas(shapeVars, o.identName) {
-    if n.memProp != "name" && n.memProp != "index" {
-      shapeErr(shapeVarMsg(o.identName), ix)
-    }
-    return 0
-  }
-  return shapeVisit(n.memObj)
+  const t = tsUnparen(annTsOf(ld.letType))
+  return t >= 0 && tsKind[t] == TS_NAME && tsText[t] == shapeRowSubj[r]
 }
 
 function shapeVarMsg(v: string): string {
@@ -581,7 +693,8 @@ function shapeSubjMsg(subj: string): string {
     + "` is not one"
 }
 
-// A shape row outside every shape function: its construct is refused where it stands.
+// A shape row no shape function accounted for is refused where it stands, and its node outside
+// a detached body becomes a recovery leaf, so the check meets no `ShapeForm` and no stray test.
 function shapeUnownedRows() {
   let r = 0
   while r < shapeRowNode.length {
@@ -596,11 +709,34 @@ function shapeUnownedRows() {
       if k == SHAPE_WALK || k == SHAPE_REC {
         shapeErr(shapeSubjMsg(shapeRowSubj[r]), at)
       }
+      if at >= 0 && at < shapeDetached.length && !shapeDetached[at] {
+        shapeLower(at)
+      }
     }
     r = r + 1
   }
   return 0
 }
+
+// Every `ShapeForm` becomes a recovery leaf once its checks ran, a detached one included, so
+// no pass after the detach, and no scan of the whole arena, meets one.
+function shapeFormsLower() {
+  let r = 0
+  while r < shapeRowNode.length {
+    const at = shapeRowNode[r]
+    if at >= 0 && at < P.nodes.length && nodeAt(at) is ShapeForm {
+      shapeLower(at)
+    }
+    r = r + 1
+  }
+  return 0
+}
+
+function shapeLower(at: i32) {
+  return arenaSetNode(at, { errWhat: "shape", errAt: -1, pos: nodePos(at) })
+}
+
+// ── which functions are shape functions ─────────────────────────────────────
 
 // Among the functions `fns`, the generics that pass one of their own type parameters, or a hole
 // parameter, to a shape function, to a fixed point: each is a shape function too (T9.11).
@@ -610,10 +746,7 @@ function shapePassersFind(fns: i32[]) {
     grew = false
     for f in fns {
       const n = nodeAt(f)
-      if !shapeDetached[f]
-        && !i32ListHas(shapePassers, f)
-        && n is FuncDecl
-        && shapePassesOwn(n) {
+      if !i32ListHas(shapePassers, f) && n is FuncDecl && shapePassesOwn(n) {
         shapePassers.push(f)
         grew = true
       }
@@ -626,61 +759,118 @@ function shapeIsFn(d: i32): boolean {
   return i32ListHas(shapeFns, d) || i32ListHas(shapePassers, d)
 }
 
-// Whether a call in `n`'s body to a shape function names one of `n`'s type parameters in an
-// explicit type argument, or passes an argument that reads a binding typed by one.
+// The declaration call `c` names: its callee's binding, or a method call's callee fact.
+function shapeCalleeOf(callIx: i32, c: Call): i32 {
+  if c.callFn < 0 || c.callFn >= P.nodes.length { return -1 }
+  const f = nodeAt(c.callFn)
+  if f is Ident { return identDeclOf(c.callFn) }
+  return memberDeclOf(callIx)
+}
+
+// Whether the generic `n`, named and with a hole parameter or with type parameters, passes one
+// of its own to a shape function: a call (plain or method) to one whose explicit type argument
+// names one, or whose argument or receiver reads a binding typed by one (`shapeReadsOwn`).
 function shapePassesOwn(n: FuncDecl): boolean {
-  let holes = false
-  if n.fnName != "" {
-    for p in n.fnParams {
-      const pn = nodeAt(p)
-      if pn is Param && pn.parType < 0 { holes = true }
+  if n.fnName == "" || n.fnBody < 0 { return false }
+  let generic = n.fnTyParams.length > 0
+  for p in n.fnParams {
+    const pn = nodeAt(p)
+    if pn is Param && pn.parType < 0 { generic = true }
+  }
+  if !generic { return false }
+  const shadow: string[] = []
+  const lams: i32[] = []
+  return shapeScanPass(n.fnBody, n, shadow, lams)
+}
+
+// The scan of `shapePassesOwn` under `ix`: `shadow` holds the type parameter names nested
+// functions declare there, and `lams` the parameters of the lambdas around it.
+function shapeScanPass(
+  ix: i32,
+  g: FuncDecl,
+  shadow: string[],
+  lams: i32[],
+): boolean {
+  if ix < 0 || ix >= P.nodes.length { return false }
+  const n = nodeAt(ix)
+  if n is FuncDecl {
+    const sm = shadow.length
+    const lm = lams.length
+    for t in n.fnTyParams { shadow.push(t) }
+    if n.fnName == "" {
+      for p in n.fnParams { lams.push(p) }
+    }
+    let hit = false
+    for k in nodeChildren(ix) {
+      if !hit && shapeScanPass(k, g, shadow, lams) { hit = true }
+    }
+    while shadow.length > sm { shadow.pop() }
+    while lams.length > lm { lams.pop() }
+    return hit
+  }
+  if n is Call && shapeIsFn(shapeCalleeOf(ix, n)) {
+    for ta in callTyArgsOf(ix) {
+      if shapeTyNames(annTsOf(ta), g, shadow) { return true }
+    }
+    const seen: i32[] = []
+    for a in n.callArgs {
+      if shapeReadsOwn(a, g, shadow, lams, seen) { return true }
+    }
+    const f = if n.callFn >= 0 && n.callFn < P.nodes.length { nodeAt(n.callFn) } else { n }
+    if f is Member && shapeReadsOwn(f.memObj, g, shadow, lams, seen) {
+      return true
+    }
+    if f is OptMember && shapeReadsOwn(f.omObj, g, shadow, lams, seen) {
+      return true
     }
   }
-  if (n.fnTyParams.length == 0 && !holes) || n.fnBody < 0 { return false }
-  const todo: i32[] = [n.fnBody]
-  while todo.length > 0 {
-    const x = todo.pop() ?? -1
-    if x < 0 || x >= P.nodes.length { continue }
-    const c = nodeAt(x)
-    if c is Call && shapeIsFn(identDeclOf(c.callFn)) {
-      for ta in callTyArgsOf(x) {
-        if shapeTyMentions(ta, n.fnTyParams) { return true }
-      }
-      for a in c.callArgs {
-        const seen: i32[] = []
-        if shapeReadsOwn(a, n, seen) { return true }
-      }
-    }
-    for k in nodeChildren(x) { todo.push(k) }
+  for k in nodeChildren(ix) {
+    if shapeScanPass(k, g, shadow, lams) { return true }
   }
   return false
 }
 
-// Whether expression `e` reads a hole parameter of `fn`, or a binding whose annotation names one
-// of `fn`'s type parameters, directly or through the initialiser of an unannotated binding.
-// `seen` holds the bindings followed so far, so a binding is followed once.
-function shapeReadsOwn(e: i32, fn: FuncDecl, seen: i32[]): boolean {
+// Whether expression `e` reads a hole parameter of `g` or of a lambda around it, a binding whose
+// annotation names one of `g`'s type parameters, or a call whose type argument does, directly
+// or through an unannotated binding's initialiser or a loop's iterable. `seen` holds the
+// bindings followed, so each is followed once.
+function shapeReadsOwn(
+  e: i32,
+  g: FuncDecl,
+  shadow: string[],
+  lams: i32[],
+  seen: i32[],
+): boolean {
   const todo: i32[] = [e]
   while todo.length > 0 {
     const x = todo.pop() ?? -1
     if x < 0 || x >= P.nodes.length { continue }
-    if nodeAt(x) is Ident {
-      const d = identDeclOf(x)
-      const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { nodeAt(x) }
-      if dn is Param {
-        if dn.parType < 0 && i32ListHas(fn.fnParams, d) { return true }
-        if shapeTyMentions(dn.parType, fn.fnTyParams) { return true }
+    const xn = nodeAt(x)
+    if xn is Call {
+      for ta in callTyArgsOf(x) {
+        if shapeTyNames(annTsOf(ta), g, shadow) { return true }
       }
-      if (dn is LetDecl || dn is LoopVar) && !i32ListHas(seen, d) {
-        seen.push(d)
-        if dn is LetDecl {
-          if shapeTyMentions(dn.letType, fn.fnTyParams) { return true }
-          if dn.letType < 0 { todo.push(dn.letInit) }
+    }
+    const d = if xn is Ident { identDeclOf(x) } else { -1 }
+    if d >= 0 && d < P.nodes.length && !i32ListHas(seen, d) {
+      seen.push(d)
+      const dn = nodeAt(d)
+      if dn is Param {
+        const own = i32ListHas(g.fnParams, d) || i32ListHas(lams, d)
+        if dn.parType < 0 && own { return true }
+        if dn.parType >= 0 && shapeTyNames(annTsOf(dn.parType), g, shadow) {
+          return true
         }
-        if dn is LoopVar && dn.lvLoop >= 0 && dn.lvLoop < P.nodes.length {
-          const lp = nodeAt(dn.lvLoop)
-          if lp is ForIn { todo.push(lp.fiIter) }
+      }
+      if dn is LetDecl {
+        if dn.letType >= 0 && shapeTyNames(annTsOf(dn.letType), g, shadow) {
+          return true
         }
+        if dn.letType < 0 { todo.push(dn.letInit) }
+      }
+      if dn is LoopVar && dn.lvLoop >= 0 && dn.lvLoop < P.nodes.length {
+        const lp = nodeAt(dn.lvLoop)
+        if lp is ForIn { todo.push(lp.fiIter) }
       }
     }
     for k in nodeChildren(x) { todo.push(k) }
@@ -688,66 +878,50 @@ function shapeReadsOwn(e: i32, fn: FuncDecl, seen: i32[]): boolean {
   return false
 }
 
-// Whether the annotation `ty` spells one of `tps` as a name.
-function shapeTyMentions(ty: i32, tps: string[]): boolean {
-  if ty < 0 || ty >= P.nodes.length || tps.length == 0 { return false }
-  const t = nodeAt(ty)
-  if !(t is TypeRef) { return false }
-  const s = t.tyName
-  let start = 0
-  let i = 0
-  while i <= s.length {
-    const c = if i < s.length { s.charCodeAt(i) } else { 32 }
-    const word = (c >= 48 && c <= 57)
-      || (c >= 65 && c <= 90)
-      || (c >= 97 && c <= 122)
-      || c == 95
-    if !word {
-      if i > start && strListHas(tps, s.slice(start, i)) { return true }
-      start = i + 1
+// Whether the spelling tree `t` names one of `g`'s type parameters that `shadow` does not hide:
+// a `TS_NAME` leaf or a map's key, never a field's name.
+function shapeTyNames(t: i32, g: FuncDecl, shadow: string[]): boolean {
+  if t < 0 || g.fnTyParams.length == 0 { return false }
+  const todo: i32[] = [t]
+  while todo.length > 0 {
+    const s = todo.pop() ?? -1
+    if s < 0 || s >= tsKind.length { continue }
+    const k = tsKind[s]
+    if (k == TS_NAME || k == TS_MAP)
+      && strListHas(g.fnTyParams, tsText[s])
+      && !strListHas(shadow, tsText[s]) {
+      return true
     }
-    i = i + 1
+    let i = 0
+    while i < tsKidCount[s] {
+      todo.push(tsKids[tsKidStart[s] + i])
+      i = i + 1
+    }
   }
   return false
 }
 
-// Adds the refusal of each reference to a shape function (at its call when it is called), or of
-// a declaration with a match, test or walk of its own that nothing outside one references. Runs
-// after the binder; returns how many refusals the check raises in all.
-export function shapeRefsRefuse(): i32 {
-  while shapeErrMsg.length > shapeDeclErrN {
-    shapeErrMsg.pop()
-    shapeErrAt.pop()
-  }
-  if shapeFns.length == 0 { return shapeErrMsg.length }
-  const refs: i32[] = []
-  while refs.length < shapeFns.length { refs.push(0) }
-  const callOf: {[i32]: i32} = Map()
-  let x = 0
-  while x < P.nodes.length {
-    const n = nodeAt(x)
-    if n is Call { callOf[n.callFn] = x }
-    x = x + 1
-  }
-  x = 0
-  while x < P.nodes.length {
-    if nodeAt(x) is Ident && !(x < shapeDetached.length && shapeDetached[x]) {
-      const d = identDeclOf(x)
+// Each reference to a shape function outside a detached body is refused (at its call when it
+// is called); a function with a match, test or walk of its own that none references is refused
+// at its declaration. `refs` are the `Ident`s and method calls the bind resolved.
+function shapeRefsFind(refs: i32[], callOf: {[i32]: i32}) {
+  const reached: i32[] = []
+  for x in refs {
+    if !shapeDetached[x] {
+      const xn = nodeAt(x)
+      const d = if xn is Ident { identDeclOf(x) } else { memberDeclOf(x) }
       if shapeIsFn(d) {
-        shapeErr(NOT_BUILT_MSG, callOf[x] ?? x)
-        let k = 0
-        while k < shapeFns.length {
-          if d == shapeFns[k] { refs[k] = refs[k] + 1 }
-          k = k + 1
+        if xn is Ident {
+          shapeErr(NOT_BUILT_MSG, callOf[x] ?? x)
+        } else {
+          shapeErr(NOT_BUILT_MSG, x)
         }
+        reached.push(d)
       }
     }
-    x = x + 1
   }
-  let k = 0
-  while k < shapeFns.length {
-    if refs[k] == 0 { shapeErr(NOT_BUILT_MSG, shapeFns[k]) }
-    k = k + 1
+  for f in shapeFns {
+    if !i32ListHas(reached, f) { shapeErr(NOT_BUILT_MSG, f) }
   }
-  return shapeErrMsg.length
+  return 0
 }

@@ -52,6 +52,7 @@ import {
   SHAPE_REC,
   SHAPE_REFUSE,
   SHAPE_WALK,
+  ShapeForm,
   Spread,
   StrLit,
   TypeDecl,
@@ -61,9 +62,6 @@ import {
   WhileStmt,
   nodeAt,
   omDotStr,
-  shapeRowOf,
-  shapeRowSubj,
-  shapeRowTy,
 } from "./ast"
 import { TokKind } from "./lexer"
 import {
@@ -1259,19 +1257,41 @@ function closingBrace(indent: i32) {
 // `function(x: i32) x`, which does not re-parse and trips the round-trip gate (D1644).
 function emitStatement(ix: i32, indent: i32) {
   const n = nodeAt(ix)
-  if n is LetDecl { emitLet(ix, n, indent) }
-  else if n is RetStmt { emitReturn(n, indent) }
-  else if n is WhileStmt { emitWhile(ix, n, indent) }
-  else if n is ForRange { emitForRange(ix, n, indent) }
-  else if n is ForIn { emitForIn(ix, n, indent) }
-  else if n is BreakStmt { emitMultiline(breakText(ix, indent), indent) }
-  else if n is ContinueStmt { emitBreakContinue(n.contKw, n.contLabel, indent) }
-  else if n is Block { emitBlockStatement(ix, n, indent) }
-  else if n is IfStmt { emitIf(ix, n, indent) }
-  else if n is FuncDecl && n.fnName.length > 0 { emitFunction(ix, n, indent) }
-  else if n is TypeDecl { emitTypeOrUnionDecl(ix, indent, true) }
-  else if n is UnionDecl { emitTypeOrUnionDecl(ix, indent, false) }
-  else { emitExpressionStatement(ix, indent) }
+  if n is LetDecl {
+    emitLet(ix, n, indent)
+  } else if n is RetStmt {
+    emitReturn(n, indent)
+  } else if n is WhileStmt {
+    emitWhile(ix, n, indent)
+  } else if n is ForRange {
+    emitForRange(ix, n, indent)
+  } else if n is ForIn {
+    emitForIn(ix, n, indent)
+  } else if n is BreakStmt {
+    emitMultiline(breakText(ix, indent), indent)
+  } else if n is ContinueStmt {
+    emitBreakContinue(n.contKw, n.contLabel, indent)
+  } else if n is Block {
+    emitBlockStatement(ix, n, indent)
+  } else if n is IfStmt {
+    emitIf(ix, n, indent)
+  } else if n is FuncDecl && n.fnName.length > 0 {
+    emitFunction(ix, n, indent)
+  } else if n is TypeDecl {
+    emitTypeOrUnionDecl(ix, indent, true)
+  } else if n is UnionDecl {
+    emitTypeOrUnionDecl(ix, indent, false)
+  } else if n is ShapeForm && n.shKind == SHAPE_WALK {
+    const head = "for field "
+      + n.shName
+      + ": "
+      + n.shTy
+      + " in "
+      + expr(n.shA, indent, 0)
+    emitLoopBody(head, n.shB, indent, nodeEndOf(n.shA))
+  } else {
+    emitExpressionStatement(ix, indent)
+  }
   attachHeld(ix)
   return 0
 }
@@ -1546,14 +1566,12 @@ function emitForRange(_ix: i32, node: ForRange, indent: i32) {
   return 0
 }
 
-function emitForIn(ix: i32, node: ForIn, indent: i32) {
+function emitForIn(_ix: i32, node: ForIn, indent: i32) {
   let label = ""
   if node.fiLabel.length > 0 { label = "@" + node.fiLabel + " " }
   const iter = expr(node.fiIter, indent, 0)
   let vars = node.fiVar
   if node.fiVar2 != "" { vars = vars + ", " + node.fiVar2 }
-  const walk = shapeRowOf(ix, SHAPE_WALK)
-  if walk >= 0 { vars = "field " + vars + ": " + shapeRowTy[walk] }
   const head = label + "for " + vars + " in " + iter
   emitLoopBody(head, node.fiBody, indent, nodeEndOf(node.fiIter))
   return 0
@@ -1641,6 +1659,9 @@ function armObjectText(blockIx: i32, indent: i32): string {
     const o = nodeAt(n.blkStmts[0])
     if o is ObjLit {
       if o.objFields.length > 0 { return expr(n.blkStmts[0], indent, 0) }
+    }
+    if o is ShapeForm && o.shKind == SHAPE_REC {
+      return expr(n.blkStmts[0], indent, 0)
     }
   }
   return ""
@@ -1993,15 +2014,7 @@ function exprRender(ix: i32, indent: i32, column: i32) {
   // no-op on every other name, since `$` is not a legal identifier character.
   if n is Ident { return demangleSpelling(n.identName) }
   if n is NumLit { return literalSlice(ix, n.numText) }
-  if n is StrLit {
-    const lit = literalSlice(ix, n.strText)
-    if shapeRowOf(ix, SHAPE_REFUSE) >= 0 { return "refuse " + lit }
-    return lit
-  }
-  if n is ErrExpr {
-    const fin = shapeRowOf(ix, SHAPE_FINISH)
-    if fin >= 0 { return "finish " + shapeRowTy[fin] }
-  }
+  if n is StrLit { return literalSlice(ix, n.strText) }
   if n is CharLit { return literalSlice(ix, n.charText) }
   if n is BoolLit {
     if n.boolVal == 1 { return literalSlice(ix, "true") }
@@ -2026,10 +2039,31 @@ function exprRender(ix: i32, indent: i32, column: i32) {
   if n is IfStmt { return ifExpr(ix, n, indent) }
   if n is Block { return blockExpr(ix, n, indent) }
   if n is MatchExpr { return matchExprFmt(ix, n, indent, column) }
+  if n is ShapeForm { return shapeFormFmt(ix, n, indent, column) }
   if n is WhileStmt || n is ForRange || n is ForIn {
     return loopExpr(ix, indent)
   }
   return sliceFallback(ix)
+}
+
+// A shape construct in value position (functions.md T9.11, T9.12, statements.md S2.3).
+function shapeFormFmt(ix: i32, n: ShapeForm, indent: i32, column: i32) {
+  if n.shKind == SHAPE_FIELD {
+    return primary(n.shA, indent, column) + ".[" + n.shName + "]"
+  }
+  if n.shKind == SHAPE_REFUSE { return "refuse " + n.shName }
+  if n.shKind == SHAPE_FINISH { return "finish " + n.shName }
+  if n.shKind == SHAPE_REC {
+    const head = "{ for field "
+      + n.shName
+      + ": "
+      + n.shTy
+      + " in "
+      + expr(n.shA, indent, 0)
+      + ": "
+    return head + expr(n.shB, indent, column + dispWidth(head)) + " }"
+  }
+  return loopExpr(ix, indent)
 }
 
 // A loop or labelled block in value position: printed as its statement form, whose first
@@ -2629,7 +2663,7 @@ function chainWalk(ix: i32, kinds: i32[], nodes: i32[]): i32 {
           cur = c.idxArr
         }
         // Not a postfix: the chain's head.
-        NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => {
+        NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {
           going = false
         }
       }
@@ -2660,7 +2694,7 @@ function chainStep(text: string, kind: i32, ix: i32, indent: i32, column: i32) {
   const n = nodeAt(ix)
   match n {
     Member => {
-      if kind == 0 { return text + memberStep(ix, n.memProp) }
+      if kind == 0 { return text + "." + n.memProp }
     }
     OptMember => {
       if kind == 1 { return text + omDotStr(n) + n.omProp }
@@ -2674,7 +2708,7 @@ function chainStep(text: string, kind: i32, ix: i32, indent: i32, column: i32) {
       }
     }
     // `chainWalk` records no other kind of step.
-    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => {}
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
   }
   return text
 }
@@ -2756,13 +2790,13 @@ function chainPropStart(ix: i32) {
   const n = nodeAt(ix)
   match n {
     Member => {
-      return e - memberStep(ix, n.memProp).length + 1
+      return e - n.memProp.length
     }
     OptMember => {
       return e - n.omProp.length
     }
     // Every other step carries no property name.
-    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Call | Index | Unary | BinExpr | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => {}
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Call | Index | Unary | BinExpr | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
   }
   return -1
 }
@@ -2827,13 +2861,7 @@ function chainLayout(ix: i32, indent: i32, column: i32) {
 function memberAccess(ix: i32, node: Member, indent: i32, column: i32) {
   const laid = chainLayout(ix, indent, column)
   if laid.length > 0 { return laid }
-  return primary(node.memObj, indent, column) + memberStep(ix, node.memProp)
-}
-
-// A `Member` step as written: `.p`, or `.[f]` for a field walk's access (types.md T9.12).
-function memberStep(ix: i32, prop: string): string {
-  if shapeRowOf(ix, SHAPE_FIELD) >= 0 { return ".[" + prop + "]" }
-  return "." + prop
+  return primary(node.memObj, indent, column) + "." + node.memProp
 }
 
 function optMemberAccess(ix: i32, node: OptMember, indent: i32, column: i32) {
@@ -3016,18 +3044,6 @@ function hugTrailingLambda(
 
 function objectLiteral(ix: i32, node: ObjLit, indent: i32, column: i32) {
   if node.objFields.length == 0 { return "{}" }
-  const walk = shapeRowOf(ix, SHAPE_REC)
-  const wf = nodeAt(node.objFields[0])
-  if walk >= 0 && wf is FieldInit {
-    const head = "{ for field "
-      + wf.fiName
-      + ": "
-      + shapeRowTy[walk]
-      + " in "
-      + shapeRowSubj[walk]
-      + ": "
-    return head + expr(wf.fiValue, indent, column + dispWidth(head)) + " }"
-  }
   // A comment between a key and its value has no line to ride, so the object is its source
   // slice (D3492); one between fields is laid out around (`commentedList`).
   if commentInFieldKeyGaps(node.objFields) { return sliceFallback(ix) }

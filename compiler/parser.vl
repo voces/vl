@@ -153,6 +153,7 @@ import {
   mkProgram,
   mkRecDupField,
   mkReturn,
+  mkShapeForm,
   mkSpread,
   mkStr,
   mkTplConcat,
@@ -1296,7 +1297,8 @@ function parseBraceTypeAtom(tm: i32): string {
     // `[]` suffix, so no separate annotation node is needed.
     advance()                       // "["
     let keyName = ""
-    if atInfer() { keyName = "infer " + parseInferName() }
+    const inferKey = atInfer()
+    if inferKey { keyName = parseInferAtom(tsMark()) }
     else if peekKind() == "IDENT" { keyName = advance().text }
     else { expect("IDENT") }
     expectClose("RBRACK")           // "]"
@@ -1305,8 +1307,9 @@ function parseBraceTypeAtom(tm: i32): string {
     expectClose("RBRACE")           // "}"
     name = "{[" + keyName + "]:" + valName + "}"
     // The key is a bare identifier token, not a parsed type, so it stays text
-    // on the node; the one kid is the value spelling.
-    tsMk(TS_MAP, keyName, tm)
+    // on the node; the one kid is the value spelling. An `infer` key spells
+    // `Map<infer K, V>`, whose kids are the key's `TS_INFER` and the value.
+    if inferKey { tsMk(TS_APP, "Map", tm) } else { tsMk(TS_MAP, keyName, tm) }
   } else {
     // An inline object type `{ x: i32, y: string }`, encoded as the synthetic name
     // `"{x:i32,y:string}"` which the checker splits back into a `TyObj`. A member may also
@@ -1686,7 +1689,7 @@ function parsePrimary() {
       const old = oldLabelAt(P.pos)
       if old >= 0 { return old }
     }
-    if atRefuse() { return parseRefuse() }
+    if atRefuse() { return parseRefuse(p0) }
     if atFinish() { return parseFinish(p0) }
     return mkIdent(btValueName(advance().text), p0)
   }
@@ -2297,11 +2300,10 @@ function atRefuse(): boolean {
   return peekTok().text == "refuse" && peek2Kind() == "STRING"
 }
 
-// `refuse "message"`: the message's `StrLit`, with its `SHAPE_REFUSE` row.
-function parseRefuse(): i32 {
+// `refuse "message"`: a `SHAPE_REFUSE` form holding the message's lexeme.
+function parseRefuse(p0: i32): i32 {
   advance() // "refuse"
-  const sp = peekTok().start
-  const s = mkStr(advance().text, sp)
+  const s = mkShapeForm(SHAPE_REFUSE, -1, -1, advance().text, "", p0)
   return shapeRowAdd(s, SHAPE_REFUSE, "", "")
 }
 
@@ -2320,19 +2322,18 @@ function atFinish(): boolean {
     && !forDownWord(w)
 }
 
-// `finish r`: a recovery leaf the check refuses (D18835), with the operand's name on its
-// `SHAPE_FINISH` row.
+// `finish r`: a `SHAPE_FINISH` form naming `r`.
 function parseFinish(p0: i32): i32 {
   advance() // "finish"
-  const nm = advance().text
-  return shapeRowAdd(mkErr("finish", -1, p0), SHAPE_FINISH, nm, "")
+  const f = mkShapeForm(SHAPE_FINISH, -1, -1, advance().text, "", p0)
+  return shapeRowAdd(f, SHAPE_FINISH, "", "")
 }
 
 // The refusal of `x.[e]` whose `e` is no field walk's variable (types.md T9.12).
 const WALK_FIELD_MSG = "`x.[e]` reads a field only through a field walk's variable"
 
-// `obj.[f]`, the cursor on the `.`: a `Member` named by `f` with a `SHAPE_FIELD` row, which the
-// checker refuses unless `f` is a walk's field variable. Any `e` but a name is refused here.
+// `obj.[f]`, the cursor on the `.`: a `SHAPE_FIELD` form, which the check refuses unless `f`
+// is a walk's field variable. Any `e` but a name is refused here.
 function parseWalkFieldAccess(obj: i32, p0: i32): i32 {
   advance() // "."
   const at = P.pos
@@ -2345,9 +2346,8 @@ function parseWalkFieldAccess(obj: i32, p0: i32): i32 {
     parseExpr()
   }
   expectClose("RBRACK")
-  const m = mkMember(obj, prop, p0)
-  shapeRowAdd(m, SHAPE_FIELD, "", "")
-  return m
+  const m = mkShapeForm(SHAPE_FIELD, obj, -1, prop, "", p0)
+  return shapeRowAdd(m, SHAPE_FIELD, "", "")
 }
 
 // Whether the `!` at token `i` is written against the token before it and apart from an `is`
@@ -5045,11 +5045,10 @@ function walkHeadIsRecord(i: i32): boolean {
     && kindAt(i + 7) == "COLON"
 }
 
-// A field walk's head `for field f: F in T`, the cursor on `for`, as the `ForIn` its walk is
-// minted on: the variable, its declaration token, the field type `F` and the walked type `T`.
+// A field walk's head `for field f: F in T`, the cursor on `for`: the variable, the field type
+// `F`, and the walked type `T` with its `Ident`.
 type WalkHead = {
   wv: string,
-  wvTok: i32,
   wty: string,
   wsubj: string,
   wsubjIx: i32,
@@ -5058,7 +5057,6 @@ type WalkHead = {
 function parseWalkHead(): WalkHead {
   advance() // "for"
   advance() // "field"
-  const vTok = P.pos
   const v = advance().text
   advance() // ":"
   let ty = ""
@@ -5078,42 +5076,36 @@ function parseWalkHead(): WalkHead {
     expect("IDENT")
     subjIx = mkErr("walked type", -1, sp)
   }
-  return { wv: v, wvTok: vTok, wty: ty, wsubj: subj, wsubjIx: subjIx }
+  return { wv: v, wty: ty, wsubj: subj, wsubjIx: subjIx }
 }
 
-// `for field f: F in T { … }`: a `ForIn` over the walked type's name, with its `SHAPE_WALK` row.
+// `for field f: F in T { … }`: a `SHAPE_WALK` form over the walked type's name.
 function parseFieldWalk(label: string, p0: i32): i32 {
+  if label != "" {
+    P.diags.push({ msg: "a field walk takes no label", at: P.pos })
+  }
   const h = parseWalkHead()
-  lblPush(label, 0)
   shapeScope.push(h.wty)
   const body = parseBracedBody(
     "a `for` body requires braces: `for v in … { … }`",
   )
   shapeScope.pop()
-  lblPop()
-  const fiix = mkForIn(h.wv, "", h.wsubjIx, body, label, p0)
-  mkDeclNameTok(fiix, h.wvTok)
-  if fiix >= 0 && fiix < P.nodes.length {
-    const fin = nodeAt(fiix)
-    if fin is ForIn { mkDeclNameTok(fin.fiDecl1, h.wvTok) }
-  }
-  return shapeRowAdd(fiix, SHAPE_WALK, h.wty, h.wsubj)
+  const w = mkShapeForm(SHAPE_WALK, h.wsubjIx, body, h.wv, h.wty, p0)
+  return shapeRowAdd(w, SHAPE_WALK, h.wty, h.wsubj)
 }
 
-// `{ for field f: F in T: e }`, the cursor on `for`: one `FieldInit` named by the variable,
-// holding `e`, in an `ObjLit` with its `SHAPE_REC` row. The walk is the record's only entry.
+// `{ for field f: F in T: e }`, the cursor on `for`: a `SHAPE_REC` form whose body is `e`.
 function parseWalkRecord(p0: i32): i32 {
-  const fp0 = peekTok().start
   const h = parseWalkHead()
   expect("COLON")
   skipNewlines()
   shapeScope.push(h.wty)
   const value = parseExpr()
   shapeScope.pop()
-  const fi = mkFieldInit(h.wv, value, fp0)
   skipNewlines()
   expectClose("RBRACE")
-  return shapeRowAdd(mkObjLit([fi], p0), SHAPE_REC, h.wty, h.wsubj)
+  const w = mkShapeForm(SHAPE_REC, h.wsubjIx, value, h.wv, h.wty, p0)
+  return shapeRowAdd(w, SHAPE_REC, h.wty, h.wsubj)
 }
 
 // Whether `w` is another language's word for a descending range (Kotlin `downTo`).
