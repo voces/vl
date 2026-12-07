@@ -1,0 +1,318 @@
+// `-O`/`-O3` INLINE THE HELPERS A PER-CALL STRUCT IS PASSED TO (lane L4 of
+// `docs/internals/perf/decode-bench-gap-2026-09.md`;
+// `docs/internals/optimizer-in-vl.md`).
+//
+// binaryen's `--heap2local` keeps an allocation off the GC heap only when it never leaves its
+// function, so a state struct handed to small helpers stays on the heap unless every helper is
+// inlined first. The host now runs a step before each rung that inlines exactly those helpers.
+// Pinned here, per fixture and rung: the program's output is the unoptimized build's, and the
+// fixtures whose structs never escape carry no `struct.new` at all. `record-result.vl` is the
+// same for a small record RETURNED from a call and only read by the caller (plumb's squad).
+//
+// The CONTROL runs each rung's passes without the step and must find a `struct.new` left:
+// otherwise a fixture binaryen would have scalarised anyway passes whether or not the step
+// exists. `escapes.vl` is output-only — its structs are returned, captured and stored, so
+// their allocations must survive. `cycle-helpers.vl` is BOUNDED: its helpers call one another
+// in a cycle, which the step must leave alone, so each optimized module stays within
+// `MAX_GROWTH` times the plain build (inlining the cycle unrolled it to hundreds of KB).
+
+import { fail, it } from "std:test"
+import { IoError, fileSize, readFile } from "std:fs"
+import { join, split, startsWith } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { binaryen, mustRun, scratchDir } from "../vl/support/harness"
+import { listAfter, same, show } from "./support/calls"
+import { count } from "./support/dis"
+import { logsOf, readText, root, vlRun } from "./support/release"
+
+const DIR = root() + "/tests/fixtures/opt-escape"
+const MAX_GROWTH = 2
+
+type Fixture = { name: string, melts: boolean, bounded: boolean }
+
+function fixture(name: string, melts: boolean, bounded: boolean): Fixture {
+  return { name: name, melts: melts, bounded: bounded }
+}
+
+// `melts`: every struct the fixture allocates stays off the heap once the step has run.
+const FIXTURES = [
+  fixture("state-helpers", true, false),
+  fixture("record-result", true, false),
+  fixture("identity-alias", true, false),
+  // A helper body between 60 and 320 bytes: the step's size bound, not only small helpers.
+  fixture("medium-helper", true, false),
+  fixture("escapes", false, false),
+  fixture("cycle-helpers", false, true),
+]
+const RUNGS = ["-O", "-O3"]
+
+function passesOf(rung: string): string[] {
+  const name = if rung == "-O" { "OPT_PASSES" } else { "RELEASE_PASSES" }
+  return listAfter(
+    readText(root() + "/compiler/opt_scan.vl"),
+    "const " + name + " = [",
+  )
+}
+
+function features(): string[] {
+  const main = readText(root() + "/scripts/vl-host/src/main.rs")
+  return listAfter(main, "const BINARYEN_FEATURES: &[&str] = &[")
+}
+
+function allocations(wat: string): i32 { return count(wat, "(struct.new") }
+
+// The stdout lines of a `vl run`, without the final newline.
+function linesOf(out: string): string[] {
+  const lines = split(out, "\n")
+  if lines.length > 0 && lines[lines.length - 1] == "" { lines.pop() }
+  return lines
+}
+
+// `wasm-dis` of `wasm`, with the features the host enables.
+function disassemble(wasm: string): string {
+  const args = [wasm]
+  for f in features() { args.push(f) }
+  return mustRun(binaryen("wasm-dis"), args)
+}
+
+// The names of the functions a `wasm-dis` dump defines, `(func $<name>` at one space of indent.
+function funcNames(dis: string): string[] {
+  const out: string[] = []
+  for line in split(dis, "\n") {
+    if startsWith(line, " (func $") {
+      let e = 8
+      while e < line.length && line[e] != 32 && line[e] != 41 { e = e + 1 }
+      out.push(line.slice(8, e))
+    }
+  }
+  return out
+}
+
+function size(path: string): i64 {
+  const n = fileSize(path)
+  if n is IoError { fail("no file at " + path) }
+  return n
+}
+
+for fx in FIXTURES {
+  it(
+    "native-release: a per-call struct's helpers are inlined — \{fx.name}",
+    () => {
+      const src = DIR + "/" + fx.name + ".vl"
+      const want = logsOf(readText(src))
+      const dir = scratchDir("release-escape-" + fx.name)
+      const plain = dir + "/plain.wasm"
+      const b0 = vlRun(["build", src, "-o", plain], [])
+      if b0.code != 0 { fail(fx.name + ": plain vl build failed: " + b0.err) }
+      const r0 = vlRun(["run", plain], [])
+      if r0.code != 0 || !same(linesOf(r0.out), want) {
+        fail(
+          fx.name
+            + ": the unoptimized build no longer prints the fixture's @log lines\n  want: "
+            + show(want)
+            + "\n  got:  "
+            + show(linesOf(r0.out))
+            + " rc=\{r0.code}",
+        )
+      }
+      for rung in RUNGS {
+        const out = dir + "/m" + rung + ".wasm"
+        const b = vlRun(["build", src, rung, "--wat", "-o", out], [])
+        if b.code != 0 { fail("\{fx.name} \{rung}: vl build failed: " + b.err) }
+        const r = vlRun(["run", out], [])
+        const got = linesOf(r.out)
+        if r.code != 0 || !same(got, want) {
+          fail(
+            "\{fx.name} \{rung}: the optimized module prints something else\n  want: "
+              + show(want)
+              + "\n  got:  "
+              + show(got)
+              + " rc=\{r.code}",
+          )
+        }
+        if fx.bounded {
+          const plainSize = size(plain)
+          const outSize = size(out)
+          if outSize > MAX_GROWTH * plainSize {
+            fail(
+              "\{fx.name} \{rung}: the optimized module is \{outSize} bytes against \{plainSize} plain\n"
+                + "  want: at most \{MAX_GROWTH}x — no helper in a call cycle may be inlined\n"
+                + "  got:  a cycle was inlined and unrolled",
+            )
+          }
+        }
+        if !fx.melts { continue }
+        const left = allocations(readText(dir + "/m" + rung + ".wat"))
+        if left != 0 {
+          fail(
+            "\{fx.name} \{rung}: \{left} struct.new left in the optimized module\n"
+              + "  want: 0 — every struct here is per-call state that no heap location can hold\n"
+              + "  got:  an allocation binaryen kept, so a helper it is passed to was not inlined",
+          )
+        }
+        // CONTROL: the rung's own passes, without the step, leave the allocation in place.
+        const c = dir + "/c" + rung + ".wasm"
+        const args = [plain]
+        for p in passesOf(rung) { args.push(p) }
+        for f in features() { args.push(f) }
+        args.push("-o")
+        args.push(c)
+        mustRun(binaryen("wasm-opt"), args)
+        if allocations(disassemble(c)) == 0 {
+          fail(
+            "\{fx.name} \{rung}: CONTROL — the rung's passes alone already removed every struct.new,\n"
+              + "  so this fixture no longer exercises the step; give its helpers a shape binaryen\n"
+              + "  does not inline on its own",
+          )
+        }
+      }
+    },
+  )
+}
+
+// The step renames every function to mark it, then gives each its own name back: a `--names`
+// build leaves the step with the names it came in with and none of the markers, and a build
+// without names leaves it with none. Read off the step's own output (`$VL_OPT_ESCAPE_DUMP`).
+it(
+  "native-release: the escape step hands every function its own name back",
+  () => {
+    const src = DIR + "/state-helpers.vl"
+    const dir = scratchDir("release-escape-names")
+    for named in [true, false] {
+      const dump = dir + (if named { "/step-named.wasm" } else { "/step.wasm" })
+      const tag = if named { "--names" } else { "no names" }
+      const flags = if named { ["--names"] } else { [] }
+      const args = ["build", src, "-O"]
+      for f in flags { args.push(f) }
+      args.push("-o")
+      args.push(dir + "/m.wasm")
+      const b = vlRun(args, [{ name: "VL_OPT_ESCAPE_DUMP", value: dump }])
+      if b.code != 0 { fail("build \{tag}: " + b.err) }
+      const funcs = funcNames(disassemble(dump))
+      if funcs.length == 0 {
+        fail("\{tag}: the step's output has no functions")
+      }
+      const markers: string[] = []
+      let scan = false
+      for f in funcs {
+        if startsWith(f, "L4c.") || startsWith(f, "L4n.") { markers.push(f) }
+        if startsWith(f, "scan@") { scan = true }
+      }
+      if markers.length != 0 {
+        fail("\{tag}: marker names left after the step: " + join(markers, ", "))
+      }
+      if scan != named {
+        fail(
+          "\{tag}: want the function `scan` "
+            + (if named { "named" } else { "unnamed" })
+            + " after the step\n  got: "
+            + join(funcs, ", "),
+        )
+      }
+    }
+  },
+)
+
+// The custom sections a module carries, by name, read off its section framing.
+function customSections(b: u8[]): string[] {
+  const names: string[] = []
+  let i = 8
+  while i < b.length {
+    const id = b[i]
+    // The LEB128 size at i + 1.
+    let size = 0
+    let shift = 1
+    let j = i + 1
+    let more = true
+    while more {
+      const x = b[j] as i32
+      j = j + 1
+      size = size + (x % 128) * shift
+      shift = shift * 128
+      more = x >= 128
+    }
+    if id == 0 {
+      let len = 0
+      let sh = 1
+      let k = j
+      let again = true
+      while again {
+        const x = b[k] as i32
+        k = k + 1
+        len = len + (x % 128) * sh
+        sh = sh * 128
+        again = x >= 128
+      }
+      names.push(decodeUtf8Lossy(b.slice(k, k + len)))
+    }
+    i = j + size
+  }
+  return names
+}
+
+// `--names` survives both rungs: each `wasm-opt` run gets `-g`, so the final module keeps the
+// function names a trap backtrace prints. Its `vl-src` rows do not survive, because they are
+// offsets into the UNOPTIMIZED module's bytes and would name the wrong source line. A build
+// without `--names` carries neither section, as before.
+it("native-release: `--names` keeps function names through -O and -O3", () => {
+  const src = root() + "/tests/fixtures/opt-names/trap.vl"
+  const dir = scratchDir("release-escape-trap")
+  for rung in RUNGS {
+    for named in [true, false] {
+      const tag = rung + (if named { " --names" } else { "" })
+      const out = dir
+        + "/m"
+        + rung
+        + (if named { "-named" } else { "" })
+        + ".wasm"
+      const args = ["build", src, rung]
+      if named { args.push("--names") }
+      args.push("-o")
+      args.push(out)
+      const b = vlRun(args, [])
+      if b.code != 0 { fail(tag + ": build: " + b.err) }
+      const bytes = readFile(out)
+      if bytes is IoError { fail(tag + ": no module written") }
+      const sections = customSections(bytes)
+      const wantSections = if named { ["name"] } else { [] }
+      if !same(sections, wantSections) {
+        fail(
+          tag
+            + ": custom sections\n  want: "
+            + show(wantSections)
+            + "\n  got:  "
+            + show(sections),
+        )
+      }
+      const funcs = funcNames(disassemble(out))
+      let user = 0
+      let at = false
+      for f in funcs {
+        if startsWith(f, "pick@") || startsWith(f, "outer@") { user = user + 1 }
+        if f.includes("@") { at = true }
+      }
+      if if named { user == 0 } else { at } {
+        fail(
+          tag
+            + ": want "
+            + (if named { "`pick` or `outer` named" } else { "no names" })
+            + "\n  got: "
+            + join(funcs, ", "),
+        )
+      }
+      if !named { continue }
+      const r = vlRun(["run", out], [])
+      if r.code == 0 { fail(tag + ": the fixture did not trap") }
+      const hasFrame = r.err.includes("vl!pick@") || r.err.includes("vl!outer@")
+      if !hasFrame
+        || r.err.includes("<wasm function")
+        || r.err.includes("vl source frames") {
+        fail(
+          tag
+            + ": want a backtrace naming `pick` or `outer` and no source lines\n  got:\n"
+            + r.err,
+        )
+      }
+    }
+  }
+})
