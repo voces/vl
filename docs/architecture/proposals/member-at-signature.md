@@ -7,7 +7,8 @@
 **Spec:** [T8.3](../../spec/functions.md#t8-3) (a function used at another function type behaves
 exactly as a hand-written wrapper would); no new rule.
 
-**Invariant.** Every call through a class [`fnrep`](../fnrep/README.md) decides, at signature `s`,
+**Invariant.** Every call through a class [`fnrep`](../fnrep/README.md) decides, holds, or leaves
+undecided at closure storage, at signature `s`,
 reaches each member at `s`: its unit, or the generic member's instance, when that unit's sealed
 signature (parameters and result) is `s`; else that unit with `s`'s parameters delivered to it and
 its result delivered to `s`'s result, by the delivery conversion every other move uses
@@ -31,14 +32,16 @@ but not a hole function, a `const` naming a generic, a field read of one, or the
   (`compiler/ir_build.vl:flipArm`) calls that unit through `directCallAt`, which delivers each
   argument at the unit's parameter rep, and converts the unit's result to the call's rep
   (`tagArmConverted`), so the conversion is made per arm, at the call.
-- **Closure classes:** a class stored as closures (decided Closure, or held at today's closure
-  storage) stores a table index, called through
+- **Closure classes:** a class stored as closures (decided Closure, or held or left undecided at
+  today's closure storage) stores a table index, called through
   `call_indirect` at the call's signature, so a member at another signature needs a conversion
   unit `u@s`: an `IrFn` of `s`'s parameters calling `u`, one per member unit and signature,
   sharing a capturing member's environment, with a table entry of its own that the Closure
   creation stores beside its own. `compiler/ir_fnrep.vl:irFnrepConvNote` is the one producer:
   for a class every call through which the walk recorded (`unseenCallClasses`: no builtin's or
-  extern's call, no place in a declined unit, no declined caller of its result), with no call in a
+  extern's call, no place in a declined unit, no declined caller of its result, no union arm
+  place, no list `map` or `filter` receiver or result, and none of these in a class whose slot
+  it is), with no call in a
   keyed instance and no call node another class's call shares, it takes the class's call keys
   `s₀ … sₖ₋₁`, each the `$fnsig` type the builder wrote the call at (`RCallRef.crSig`, which the
   walk records as `vcFnsig`), whatever path wrote it, with one type per key read from the call's
@@ -97,8 +100,8 @@ but not a hole function, a `const` naming a generic, a field read of one, or the
    an enclosing generic's open destination, `compiler/check_assignable.vl:fvaGenAtDiffers`),
    `fvaAdaptNullable` and `fvaAdaptCovRead`, and its rebuild.
 
-A held class keeps today's storage and today's adapter, which a delivery inside a generic body
-gets only for the sources named above; at a closure creation that storage is a closure, so a held
+A held class, and a class the decision leaves undecided, keeps today's storage and today's adapter, which a delivery inside a generic body
+gets only for the sources named above; at a closure creation that storage is a closure, so such a
 class every call through which the walk recorded takes conversion entries like a decided Closure
 class. The classes held because their storage is a fact of the type (`held-shared-set`: a Direct
 or Tag class's set is marked tagged, and every node typed with that set, places or not, would read
@@ -124,9 +127,16 @@ bound, `tests/cases/generics/generic-maker-lambda-delivered-at-wider-numeric-res
 
 Step 3 is built, for one key and for several (the Bundle), for closure creations in a class
 stored as closures whose calls the walk all recorded; the gaps, each removed by the step named:
-- A class with a place in a union box arm, a list element, a map value or a captured cell is not
-  decided, so it takes no entries and a call at a signature not its member's traps (step 2 for
-  the union arm; FNREP R2c and R2d for the containers and cells).
+- A class with a place in a list element, a map value or a captured cell is not decided (FNREP
+  R2c and R2d); it keeps today's closure storage and takes entries as a held class does.
+- A class with a list `map` or `filter` receiver or result place, or an element of one, demands
+  nothing: the loop hands the receiver's elements to the callback's parameters and stores the
+  callback's results in its result, moves the walk does not join (its record has no arguments and
+  no destination), so the class is not shown closed under moves. It closes when the record carries
+  the receiver's element slot as its argument and the result's element slot as its destination.
+- A class with a union arm place demands nothing: the arm's narrowed read is a move the walk does
+  not join to the arm, so the class is not shown closed under moves, and a call at a signature not
+  its member's traps (step 2).
 - A member with no entry at a key (its own type not assignable to the key's, or a lifted member
   or one with no closure signature of its own) stores its own entry there, and a call at that
   key meets its own signature.
