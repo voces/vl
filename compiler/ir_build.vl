@@ -37,6 +37,7 @@ import {
   luAlikeMemberTyAt,
 } from "./inst_ty"
 import { irRecSroa } from "./ir_rec_sroa"
+import { irStrViewSplit } from "./ir_str_view"
 import { numNearestOf, recEqFieldWise } from "./check_ty_relate"
 import { irBce } from "./ir_bce"
 import { gIrGraph, irCgRows, irDuRows, irEffRows } from "./ir_graph_rows"
@@ -982,6 +983,7 @@ import {
   memberBoxReadLeave,
   mfCallbackFe,
   mfRecvKindOf,
+  nicheKindOfTy,
   nicheReadKindAt,
   nicheReadRefOf,
   optChainStructIdxOf,
@@ -1397,6 +1399,7 @@ export function irShadowBuild(fnIx: i32, fnPos: i32, key: i32): string {
     irInlineCalls(ib)
     irMemFoldAdds(ib)
     for r in irRecSroa(ib, ibNoValue) { count(r) }
+    for r in irStrViewSplit(ib) { count(r) }
     dceNoted(irDce(ib))
     irBce(ib)
     const ice = verifyIce("this function")
@@ -1463,6 +1466,7 @@ export function irPrebuildFn(fnIx: i32, fnPos: i32): boolean {
     irInlineCalls(ib)
     irMemFoldAdds(ib)
     for r in irRecSroa(ib, ibNoValue) { count(r) }
+    for r in irStrViewSplit(ib) { count(r) }
     dceNoted(irDce(ib))
     irBce(ib)
     ice = verifyIce("this function")
@@ -1734,6 +1738,7 @@ function claimStart(
   if claimBuildMinted(minted) { return false }
   if built != "" || repNodeGen() != gen { return false }
   for r in irRecSroa(ib, ibNoValue) { count(r) }
+  for r in irStrViewSplit(ib) { count(r) }
   dceNoted(irDce(ib))
   irBce(ib)
   return claimStartLower(out)
@@ -1813,6 +1818,7 @@ export function irPrebuildStart(
     && irTyCount() == tys
   if ok {
     const rows = irRecSroa(ib, ibNoValue)
+    for r in irStrViewSplit(ib) { rows.push(r) }
     const gone = irDce(ib)
     irBce(ib)
     if fnrepWalkOn() { irFnrepStart(ib, ibDeclVar, k) }
@@ -19618,6 +19624,39 @@ function asUnion(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
   const bx = if n.asMode == "prop" { asMissReturned(b, n, ix, v, ty, lit) } else { -1 }
   if ibMiss != "" { return v }
   const bv: Opnd = if bx >= 0 { { ov: bx } } else { v }
+  // A target whose own rep is no box (a `T | null` niche) reads the kept box at that niche, as a box
+  // local narrowed to it does, in every mode the tag test keeps a member: past `as`'s returned miss
+  // or `as!`'s trap, the box holds a target member.
+  if why == ""
+    && n.asMode != "null"
+    && repNodeAt(rep) is RNullable
+    && !heldAsBox(rep) {
+    const nk = nicheKindOfTy(ty)
+    const kv = irVarNew(
+      ib,
+      irBOpRep(v),
+      nodeTyAt(unwrapParen(n.asObj), ibFnIx),
+      "local",
+      -1,
+    )
+    const kept: Opnd = if bx >= 0 { bv } else { irBLetTempTy(
+      b,
+      { auV: v, auAt: ix, auMissed: false },
+      ix,
+      irBOpRep(v),
+      nodeTyAt(unwrapParen(n.asObj), ibFnIx),
+    ) }
+    irBNode(b, { asDst: kv, asSrc: kept }, -1, ibNoValue, ix)
+    const ko: Opnd = { ov: kv }
+    // A niche with no read kind (a record's) is the box-to-niche conversion `irConvert` lacks.
+    if nk < 0 { return irConvert(b, ko, rep, ty, ix) }
+    return irBLetTemp(
+      b,
+      { nrV: ko, nrAt: ix, nrKind: nk, nrRow: false },
+      ix,
+      rep,
+    )
+  }
   return irBLetTemp(b, { auV: bv, auAt: ix, auMissed: bx >= 0 }, ix, rep)
 }
 
@@ -19953,6 +19992,14 @@ function asOneList(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
 // The propagating `as` over a niche-repped `T | null` operand: the operand built inside the block,
 // whose null path returns the function's null (`RRetNull`) and leaves legacy's `unreachable`.
 function asNicheProp(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
+  // A target that holds every member of the operand propagates nothing: the cast is its operand.
+  const opTy = nodeTyAt(unwrapParen(n.asObj), ibFnIx)
+  const tgt = outTyOf(ix, rep)
+  if opTy >= 0 && tgt >= 0 && subtractTy(opTy, tgt) < 0 {
+    const w = irBExpr(b, n.asObj)
+    if ibMiss != "" { return w }
+    return irConvert(b, w, rep, tgt, ix)
+  }
   if asPropNicheHeapOf(n.asObj, ibFnIx) < 0 {
     return irBMiss("union cast niche propagate heap")
   }

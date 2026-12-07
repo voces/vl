@@ -40,8 +40,10 @@ but not a hole function, a `const` naming a generic, a field read of one, or the
   for a class every call through which the walk recorded (`unseenCallClasses`: no builtin's or
   extern's call, no place in a declined unit, no declined caller of its result), with no call in a
   keyed instance and no call node another class's call shares, it takes the class's call keys
-  `s₀ … sₖ₋₁` (one type per key, read from each call's callee node, never from the class's places,
-  since a shared container row may join unrelated record types) and gives each recorded creation
+  `s₀ … sₖ₋₁`, each the `$fnsig` type the builder wrote the call at (`RCallRef.crSig`, which the
+  walk records as `vcFnsig`), whatever path wrote it, with one type per key read from the call's
+  callee node, never from the class's places, since a shared container row may join unrelated
+  record types and gives each recorded creation
   one entry per key (`compiler/fnrep_state.vl:fnrepBundleSet`): its unit's own where `sᵢ` is its
   key, else a conversion entry (`fnrepConvSet`) where its own type is assignable to `sᵢ`'s (T8.3),
   else its own. The decision reads a class's outcome through its live root, since the walk joins
@@ -128,10 +130,6 @@ stored as closures whose calls the walk all recorded; the gaps, each removed by 
 - A member with no entry at a key (its own type not assignable to the key's, or a lifted member
   or one with no closure signature of its own) stores its own entry there, and a call at that
   key meets its own signature.
-- A class with a binding in a function body that is not the start body, called there at a key
-  other than its member's (the factory and the call moved into `function run()`, or a global
-  bundled value copied into a function-local `const`), takes no entries and traps at that call,
-  one key or several; the filter that drops it is not yet traced.
 - A class with a call inside a keyed instance demands nothing: that call's key is read from the
   template's node (FNREP R4, which keys the call by the instance).
 - A creation through a function-value cell (`compiler/ir_lower.vl:makeCloCell`, and

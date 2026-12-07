@@ -1,0 +1,224 @@
+// Scalar replacement of string views (D17967): a string local defined once by a `.slice` and read
+// only as a header (an index read, its length, an accumulator part) needs no header struct, so it
+// is held as its backing, start and len in three locals (`strViewSlots`) and never built. Every
+// read of a split view goes through the lowering's one view reader (`irLViewOf`), which also
+// writes a slice temp read once by such a consumer into locals. `strViewReads` names the reads
+// that reader serves, so the split is a cost decision: a reader that needs the value builds a
+// header from the locals (`strViewHeader`), and a producer that leaves a header fills them
+// (`strViewFill`).
+import {
+  IrFn,
+  OVar,
+  Opnd,
+  RListGet,
+  RListLen,
+  RStrOp,
+  Rhs,
+  SAssign,
+  SBoundsCheck,
+  SEffect,
+  SLet,
+  irPushBodies,
+  repPrim,
+} from "./ir"
+import { IrDu, irDuDefs, irDuOf, irDuUses } from "./ir_defuse"
+import { hiddenVars } from "./ir_rec_sroa"
+import { RNullable, repNodeAt } from "./emit_rep"
+import {
+  fbLocalGet,
+  fbLocalSet,
+  fbRefAsNonNull,
+  fbStrBack,
+  fbStrLen,
+  fbStrNew,
+  fbStrStart,
+} from "./emit_bytes"
+import { liBack, liKinds, liSlots, listIdxScratchBase } from "./emit_state"
+
+// Marks each string local of `f` that splits in `f.irStrViews`; answers one row per slice local,
+// `split` or the first reason it stays built.
+export function irStrViewSplit(f: IrFn): string[] {
+  const rows: string[] = []
+  if f.irPacked != null || f.irHelper || !holdsSlice(f) { return rows }
+  const d = irDuOf(f)
+  const hidden = hiddenVars(f)
+  let v = 0
+  while v < f.irVars.length {
+    if sliceDef(f, d, v) >= 0 {
+      const why = keptWhy(f, d, v, hidden)
+      if why == "" {
+        f.irStrViews[v] = true
+        rows.push("str view: split")
+      } else {
+        rows.push("str view: kept: " + why)
+      }
+    }
+    v = v + 1
+  }
+  return rows
+}
+
+// Whether `r` reads string operand `v` only through a header the view reader serves: a raw index
+// read's receiver, a length, or an accumulator part.
+export function strViewReads(r: Rhs, v: i32): boolean {
+  if r is RListGet { return isVar(r.lgV, v) && !isVar(r.lgIx, v) && !r.lgAgain }
+  if r is RListLen { return isVar(r.llV, v) }
+  // An accumulator's own write is `strAccSlotOf`'s, which no IR def records, so only a part
+  // reads through the view reader.
+  return r is RStrOp && r.soOp == "acc" && anyArg(r, v)
+}
+
+// The `SAssign` that is local `v`'s one definition, from a slice temp read once, else -1.
+function sliceDef(f: IrFn, d: IrDu, v: i32): i32 {
+  const iv = f.irVars[v]
+  if iv.vKind != "local" || repPrim(iv.vRep) != "str" { return -1 }
+  if repNodeAt(iv.vRep) is RNullable { return -1 }
+  const defs = irDuDefs(d, v)
+  if defs.length != 1 || defs[0] < 0 || defs[0] >= f.irNodes.length {
+    return -1
+  }
+  const a = f.irNodes[defs[0]]
+  if !(a is SAssign) { return -1 }
+  const src = a.asSrc
+  if !(src is OVar) { return -1 }
+  const tdefs = irDuDefs(d, src.ov)
+  if tdefs.length != 1 || irDuUses(d, src.ov).length != 1 { return -1 }
+  if tdefs[0] < 0 || tdefs[0] >= f.irNodes.length { return -1 }
+  const t = f.irNodes[tdefs[0]]
+  if !(t is SLet) { return -1 }
+  const r = t.lRhs
+  if !(r is RStrOp) || r.soOp != "slice" { return -1 }
+  return defs[0]
+}
+
+// Why local `v` keeps its header, or "": every use a header read, after its definition.
+function keptWhy(f: IrFn, d: IrDu, v: i32, hidden: {[i32]: boolean}): string {
+  // A re-read (`irReadVar`) is a loop hoist's, which the lowering declines for a split view.
+  if hidden[v] ?? false { return "a variable the lowering stages" }
+  for u in irDuUses(d, v) {
+    if u < 0 || u >= f.irNodes.length { return "a use outside the arena" }
+    const n = f.irNodes[u]
+    // A bounds fact lowers to nothing; `irBce` reads it.
+    if n is SBoundsCheck && isVar(n.bcV, v) && !isVar(n.bcIx, v) { continue }
+    // An accumulator append in statement position is an `SEffect`.
+    const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+    if r == null || !strViewReads(r, v) { return "a use not a header read" }
+  }
+  if !defDominates(f, d, v) { return "a use its definition does not dominate" }
+  return ""
+}
+
+// Whether every use of `v` follows its one definition in the definition's body or a body nested
+// after it.
+function defDominates(f: IrFn, d: IrDu, v: i32): boolean {
+  const def = irDuDefs(d, v)[0]
+  const after: {[i32]: boolean} = Map()
+  const bodies: i32[][] = [f.irBody]
+  const pos: i32[] = [0]
+  let found = false
+  while bodies.length > 0 && !found {
+    const top = bodies.length - 1
+    const b = bodies[top]
+    const k = pos[top]
+    if k >= b.length {
+      bodies.pop()
+      pos.pop()
+      continue
+    }
+    pos[top] = k + 1
+    if b[k] == def {
+      found = true
+      collectAfter(f, b, k + 1, after)
+    } else {
+      irPushBodies(f, b[k], bodies, pos)
+    }
+  }
+  if !found { return false }
+  for u in irDuUses(d, v) {
+    if !(after[u] ?? false) { return false }
+  }
+  return true
+}
+
+// Marks `b`'s nodes from `from` on and every node nested in them.
+function collectAfter(f: IrFn, b: i32[], from: i32, after: {[i32]: boolean}) {
+  const bodies: i32[][] = [b]
+  const pos: i32[] = [from]
+  while bodies.length > 0 {
+    const top = bodies.length - 1
+    const c = bodies[top]
+    const k = pos[top]
+    if k >= c.length {
+      bodies.pop()
+      pos.pop()
+      continue
+    }
+    pos[top] = k + 1
+    after[c[k]] = true
+    irPushBodies(f, c[k], bodies, pos)
+  }
+}
+
+// Whether `f` builds a string slice at all, so a function with none pays no def-use.
+function holdsSlice(f: IrFn): boolean {
+  for n in f.irNodes {
+    if n is SLet {
+      const r = n.lRhs
+      if r is RStrOp && r.soOp == "slice" { return true }
+    }
+  }
+  return false
+}
+
+// Whether `v` is one of `r`'s operands.
+function anyArg(r: RStrOp, v: i32): boolean {
+  for a in r.soArgs {
+    if isVar(a, v) { return true }
+  }
+  return false
+}
+
+function isVar(o: Opnd, v: i32): boolean { return o is OVar && o.ov == v }
+
+// Three fresh lazy-frame locals holding a string header split into its backing (`liBack` 5),
+// start and len (4): fresh, never deduped, since a split view stays live across its reads.
+export function strViewSlots(): i32[] {
+  const out: i32[] = []
+  for code in [5, 4, 4] {
+    liKinds.push("list")
+    liSlots.push(0)
+    liBack.push(code)
+    out.push(listIdxScratchBase + liKinds.length)
+  }
+  return out
+}
+
+// Fills view locals `hdr` from a header on the stack, read off one evaluation through a fresh
+// `liBack` 6 header slot: a producer that leaves a header where locals are asked for.
+export function strViewFill(hdr: i32[]) {
+  liKinds.push("list")
+  liSlots.push(0)
+  liBack.push(6)
+  const hs = listIdxScratchBase + liKinds.length
+  fbLocalSet(hs)
+  let f = 0
+  while f < 3 {
+    fbLocalGet(hs)
+    if f == 0 { fbStrBack() }
+    else if f == 1 { fbStrStart() }
+    else { fbStrLen() }
+    fbLocalSet(hdr[f])
+    f = f + 1
+  }
+  return 0
+}
+
+// Builds a header from view locals `hdr`: a reader that needs the view as a value.
+export function strViewHeader(hdr: i32[]) {
+  fbLocalGet(hdr[0])
+  fbRefAsNonNull()
+  fbLocalGet(hdr[1])
+  fbLocalGet(hdr[2])
+  fbStrNew()
+  return 0
+}

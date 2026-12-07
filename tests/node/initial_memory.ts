@@ -6,6 +6,7 @@
 //
 // Run: node --test tests/node/
 import { test } from "node:test";
+import { load } from "../../runtime/loader.js";
 import { assertEq as eq, build, SKIP } from "./support/vl.ts";
 
 // A frame's shape: the host holds a view of memory across a call that allocates.
@@ -23,9 +24,8 @@ export function pages(): i32 { return __memory_size__() }
 test("initial-memory: an allocation under the initial size never grows memory or detaches a view", { skip: SKIP }, async () => {
   const frame = async (flags: string[]) => {
     const wasm = build(ALLOC, flags);
-    // The trap/print imports a std:buffer unit names; nothing here calls them.
-    const imports = new Proxy({}, { get: () => () => {} });
-    const { instance } = await WebAssembly.instantiate(wasm as BufferSource, { imports });
+    // The trap/print imports a std:buffer unit names; nothing here prints.
+    const { instance } = await load(wasm, { print: () => {} });
     const ex = instance.exports as {
       alloc: (n: number) => number;
       pages: () => number;
