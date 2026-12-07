@@ -4,75 +4,114 @@
 
 **Status:** planned
 
-**Invariant.** A generic function whose body tests or walks a type parameter
-([types.md §T9.11](../../spec/types.md#t9-11)) is never a template. Each solved type-argument
-vector it is called at gets one expansion. The expansion is an ordinary declaration with no type
-parameters: every type test is decided and every walk is unrolled. The checker checks it, and
-nothing downstream sees a shape construct.
+**Invariant.** A shape function ([types.md §T9.11](../../spec/types.md#t9-11)) is never checked or
+emitted as a template: every call to it, at any instance, reaches the one checked, non-generic
+expansion at that call's canonical type-argument vector.
 
 ## Prevents by construction
 
-- **Code the checker never saw.** A type-directed function written straight into wasm or IR has
-  no check of its own, and a defect in its generator is a wrong value at run time. Here every
-  derived body is VL that the ordinary checker accepted at its concrete types.
-- **Runtime reflection.** Nothing about a type survives into the emitted code except the code the
-  expansion wrote: a field read is a static read of the record's row, and a type test is a
-  constant.
+- **A type rendered to source and resolved back.** Today's derivation renders a type as text,
+  re-lexes it and resolves its names again (`compiler/json_walk.vl:jwExpand`). That path fails in
+  three ways: a mangled name escapes, a name resolves in the wrong module's scope, or a cyclic
+  type cannot be rendered. An expansion binds each name to its type directly, so none of these
+  can happen.
+- **A compiler generator for each type-directed feature.** Each derived function written in the
+  compiler (deep `is`, a typed decoder, a printer) brings its own generator and its own matrix of
+  call-site positions. A shape function is VL, and its calls are ordinary calls.
 - **A walk reaching `inst`.** One template node would map to many instance nodes, or to none in a
-  branch that is not taken. [`inst`](../inst/README.md) depends on each node's type at an instance
+  branch that is not taken. [`inst`](../inst/README.md) depends on a node's type at an instance
   being the template's type under the substitution, and a walk would break that. An expansion is
-  not generic, so it has no instances and `inst` never reads a shape function.
+  not generic, so `inst` never reads a shape function.
 
 ## Interface
 
-- **Producer:** the expansion, memoized per (declaration, solved `TyId` vector). It copies the
-  declaration's body onto the arena with the vector substituted.
-  - A type test `T is X` becomes `true` or `false`, and a branch that is not taken is dropped
-    before the check.
-  - `for field f: F in T` is unrolled once per field of the record's name-sorted row
-    ([`records`](../records/README.md)). Each copy binds `F` to the field's type and `f.name` to
-    its name as a literal, and rewrites `x.[f]` to `x.<name>`.
-  - `for member M in T` is unrolled once per member, in the union's layout order
-    ([`union-arms`](../union-arms/README.md)).
+- **Producer: the expansion.** It is memoized by the canonical instance key
+  ([`ty-canon`](../ty-canon.md)), never by the arena index, because the checker arena is not
+  hash-consed.
+  - It is a full copy of the declaration's body. Every node is fresh and none is shared with the
+    template or another expansion, because a node's type column holds one type.
+  - Each type parameter, walk name and `infer` name is bound to its type in the expansion's type
+    scope. No type is rendered or resolved by name.
+  - A type test is decided by the checker's assignability relation ([`assign`](assign.md)). The
+    branch that is not taken is dropped before the check.
+  - `for field f: F in T` is unrolled once per field. The order is the field names in code-unit
+    order, read off the checked record type, or declaration order for a `flat type`. It reads no
+    layout producer.
+  - `f.name` and `f.index` become literals, and `x.[f]` becomes `x.<name>`, as a read or a
+    place.
+  - `for member M in T` is unrolled in `ty-canon`'s member order. It reads no layout producer.
   - A record built by a walk becomes a record literal.
-  - A call in the body to a shape function at the types of this expansion is a call to that
-    function's expansion at those types. The memo turns a walk over a recursive type into
-    recursion.
-- **Checker:** checks a call to a shape function against the function's signature alone. T9.11
-  requires the signature to be annotated in full, so the call needs no body. The checker records
-  each call's solved vector. It never checks the body as a template, and checks each expansion as
-  an ordinary declaration. A refusal in an expansion names the call and the walk path that
-  produced the code.
-- **Readers:** the rewrite that points each call at its expansion, the checker's pass over the
-  expansions, and everything after the check. Those later passes see ordinary declarations only.
+  - A call to a shape function becomes a direct reference to its expansion, written as a
+    binding, not as a generated name.
+- **Vectors.** The vectors a shape function is expanded at are `inst`'s keys, from the one key
+  producer `compiler/emit_elab.vl:elabRun`.
+  - A call recorded at an open vector (inside an ordinary generic or an un-annotated function)
+    is substituted through each of its caller's instance keys (`compiler/emit_elab.vl:elabKeyStrFor`).
+  - The phase runs that closure to a fixpoint before the final check.
+- **Checker, at the declaration.** It checks once, at the declaration:
+  - the signature, which T9.11 requires in full;
+  - each shape construct's form: the left side of a type test or a walk names a type parameter,
+    a walk name or an `infer` name, and `x.[f]` reads a value of the walked type;
+  - every name;
+  - T9.8's growth rule, decided on the written type arguments and parameter types. This covers
+    chains through ordinary generics.
+  A call is checked against the signature alone.
+- **Checker, at each instance.** It checks each expansion as an ordinary declaration. A refusal in
+  an expansion names the instantiation chain (each call and its type arguments) and the shape
+  step that produced the code: the type test taken, the field or member being walked.
+- **Readers.** The rewrite that points each call at its expansion, the checker's pass over the
+  expansions, and everything after the check. The later passes see ordinary declarations only.
 
 ## How it would be built
 
-- **The pass.** It runs as a phase of the pin loop, beside `compiler/check_pins.vl:pinDeepIs`,
-  and in the same shape: clear the diagnostics, expand, rewrite the call sites, and re-check with
-  `compiler/check_pins.vl:checkProgramResumed`.
-- **Rounds.** An expansion's calls at new vectors are expanded in the next round, until no new
-  vector appears. [T9.8](../../spec/types.md#t9-8) already refuses a self-call at a larger type,
-  and the memo terminates a recursive type, so the rounds end.
-- **What it replaces.**
-  - The deep-`is` generator, `compiler/json_walk.vl:jwExpand`, becomes a std function written as
-    a walk. A deep `is` over `Json` is then an ordinary call to it.
+- **The phase.** It runs in the pin loop, beside `compiler/check_pins.vl:pinDeepIs`, as a
+  fixpoint over new vectors.
+  - Each round checks only the round's new expansions.
+  - The whole program is re-checked once, with `compiler/check_pins.vl:checkProgramResumed`,
+    after the last round. It is not re-checked per round, so a decoder nested d levels deep costs
+    d rounds over its expansions and one re-check of the program.
+- **Termination.** A walk or an `infer` pattern binds only a part of a vector. A type is a
+  regular tree, so it has finitely many parts, and the canonical memo closes every cycle among
+  them. A call whose type argument is built from a type parameter, a walk name or an `infer` name
+  is refused at the declaration by T9.8. So the rounds end.
+- **Unlike `pinDeepIs`:**
+  - shape bodies are checked even when an unrelated error exists elsewhere;
+  - shape bodies are checked in a partial-graph check;
+  - a shape function no call reaches has its declaration-time checks only.
+- **What it deletes.**
+  - The generator half of `json_walk.vl` (`jwGenerateSource` and its walk) becomes a std walk.
+    The site rewrite that narrows a deep-`is` arm to the converted copy stays until deep `is` is
+    respecified as a call to that walk.
   - Stage 3's typed decoder is never written as a compiler generator. `std:json` writes
     `fromJson<T>` and `toJson<T>` as walks.
-  - A derived `toString` for template holes moves to `std:fmt` as a walk.
-- **What stays.** Structural `==` stays with [`eq-plan`](eq-plan.md). It compares across
-  representations, for example `i32` against `i64` and packed lists, and a walk over one `T`
-  does not see representations.
+- **What it does not delete.**
+  - **Derived `toString`.** There is no compiler producer to delete. A template hole calls a type's
+    own `toString(self: T)`, and a composite with none has no rendering. That rendering becomes a
+    std walk in `std:fmt`, in the step after the slice. It needs the vectors bullet above, because
+    a hole inside a generic is a call at an open vector.
+  - **Structural `==`.** It stays with [`eq-plan`](eq-plan.md). It compares across
+    representations (`i32` against `i64`, packed lists against wider ones), which no walk over one
+    `T` sees. A walk would duplicate the plan, not replace it.
+- **How it is checked.** `elabRun` refuses internally a declaration that still holds a shape
+  construct.
 - **First slice.**
-  - The type test, the field walk and the record built by a walk, for a flat record of `i32`,
-    `f64`, `string` and nullable fields.
-  - The acceptance program is `fromJson<T>` over such a record, parsed straight from the text,
-    and measured against `parseJson` followed by deep `is`, and against Node's `JSON.parse`.
+  - The type test with `infer` for `(infer U) | null`, the field walk with `x.[f]` as a place and
+    `f.index`, calls between shape functions with the memo, and closed vectors only.
+  - The acceptance program is `fromJson<T>(s): T | JsonError` for a record with no record-typed
+    fields, holding `i32`, `f64`, `string` and nullable fields. It reads keys in input order into
+    a record started from `zero<T>()`, with a `seen` mask indexed by `f.index`, and builds no
+    `Json`.
+  - It is measured against `parseJson` followed by deep `is`, and against Node's `JSON.parse`.
 
 ## Open questions
 
-- Whether a branch that no instance takes is checked at all. Leaving it unchecked is how Zig and
-  C++ behave. The cost is that a mistake in it shows only when some program takes it.
-- How a walk sees a `new` type. The serde design serializes a `new` type as its base.
-- Whether a map `{[K]: V}` gets a walk of its own, or only a type test that binds `K` and `V`.
+- Whether `elabRun`'s key enumeration can run inside the pin loop. If it cannot, a function that
+  calls a shape function at an open vector becomes a shape function itself, and an un-annotated
+  caller is then refused.
+- A shape function used as a value (`const p = fromJson<User>`, `xs.map(toString)`), and a call
+  T9.9 dispatches at run time.
+- Whether the member order should be stable across programs. A codec that writes member indexes
+  needs that, and serde's structural fingerprint gives it.
+- How a walk sees a `new` type, which the serde design serializes as its base.
+- Whether `T is {}` holds for a union of records.
 - How many unrolled nodes one expansion may hold before the compiler refuses it.

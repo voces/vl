@@ -2096,6 +2096,7 @@ print(twice(p)) // prints P
 > are inferred from the body, as Zig's `anytype` is.
 
 <a id="t9-8"></a>**T9.8** A generic function that calls itself at a type built from its own type parameter,
+or from a name a field walk or an `infer` pattern binds ([T9.11](#t9-11)),
 and a generic alias that names itself at a larger argument, are refused.
 
 ```vl
@@ -2165,21 +2166,35 @@ print(mid(cI32, (f) => f("s"))) // refused: argument 1: expected i32, got "s"
 > Why: A type parameter means one thing on a parameter and on a binding, and [T9.1](#t9-1) checks
 > each call at its own type arguments.
 
-<a id="t9-11"></a>**T9.11** **[planned]** Inside a generic function, `T is X`, with a type parameter on
-the left, is a type test. It is decided at each instance and holds when every value of `T` is an
-`X`; `T is {}` holds when `T` is a record type. A chain `if T is X { … } else if … else { … }`
-takes the first branch whose test holds, and only that branch is checked at that instance; a
-chain with no `else` and no test holding is removed. A pattern may bind a name for a part of `T`
-with `infer`, visible in its branch: `T is (infer E)[]`, `T is (infer U) | null` (when `T` holds
-`null`, `U` is the rest), `T is {[string]: infer V}`. A function whose body has a type test or a
-walk ([T9.12](#t9-12), [T9.13](#t9-13)) is a shape function: its parameters and result are
-annotated in full, and a call is checked against that signature.
+<a id="t9-11"></a>**T9.11** **[planned]** A type test, `T is X`, has on its left a type parameter or a
+name a field walk or an `infer` pattern binds ([T9.12](#t9-12)). It holds at an instance when
+`x is X` ([narrowing.md §N2](narrowing.md#n2)) holds for every value `x` of `T`; at `never`, every
+test holds. A function whose body has a type test or a field walk is a shape function, and its
+result is annotated.
+
+- **Where a type test may appear.** A type test is allowed only as the test of a chain
+  `if … else if … else …` whose tests are all type tests; anywhere else it is refused. At each
+  instance the chain is replaced by the block of the first branch whose test holds, or, when no
+  test holds and there is no `else`, by nothing. Code after the chain is checked at every
+  instance.
+- **`infer` patterns.** `X` may bind a part of `T` with `infer`: `(infer E)[]`,
+  `{[string]: infer V}`, `(infer U) | null`. A pattern written as a union holds when `T`'s members
+  can be split among the pattern's members, each receiving at least one, with each part an `X`
+  of its member. An `infer` name takes the part it receives and is visible in its branch. So
+  `T is (infer U) | null` holds exactly when `T` admits `null` and something else.
+- **What is checked once, and what at each instance.** The signature, the form of each type test
+  and walk, and every name are checked once, at the declaration. The body is checked at each
+  instance, with the chains replaced, as [T9.1](#t9-1) checks any generic body. A shape function's
+  type parameters carry no requirements from its body ([T9.7](#t9-7)): a call is checked against
+  its signature, and the body at that call's types. A refusal in the body names the call chain
+  that reached the instance and the step that produced the code: the branch taken and the field
+  walked. A shape function no call reaches is checked at [T9.5](#t9-5)'s default.
 
 It exists so that a function directed by its argument's type, such as a codec or a printer, can be
 written in VL.
 
 ```vl
-// diverges: unfiled: shape-walk
+// diverges: D18835
 function kind<T>(x: T): string {
   if T is string { return "text " + x }
   else if T is i32 | f64 { return "number" }
@@ -2191,31 +2206,50 @@ print(kind(true)) // prints other
 ```
 
 ```vl
-// diverges: unfiled: shape-walk
-function kind<T>(x) { // refused: a shape function's parameters and result are annotated
-  if T is string { return 1 }
+// diverges: D18835
+function first<T>(x: T): string { // refused: `first` tests its type parameter, so its result is annotated
+  if T is (infer U) | null { return "nullable" }
+  return "plain"
+}
+```
+
+```vl
+// diverges: D18835
+function f<T>(x: T): i32 {
+  const b = T is string // refused: a type test is only the test of a chain of type tests
   return 0
 }
 ```
 
-> Status: not built; a type parameter on the left of `is` is refused today as an undeclared
-> identifier.
+> Status: not built (D18835); a type parameter on the left of `is` is refused today as an
+> undeclared identifier.
 
-> Why: Each instance is compiled separately ([T9.1](#t9-1)), so the test is a constant there, and
-> checking a branch at an instance that never takes it would refuse correct code. A full
-> signature lets a call be checked without the body, so an error in the body is reported once,
-> at the instance, and a caller's error names the signature.
+> Why: Each instance is compiled separately ([T9.1](#t9-1)), so a type test is a constant there,
+> and checking a branch at an instance that never takes it would refuse correct code. `x is X`
+> tests one value and narrows it; `T is X` needs no value (as in `zero<T>()` below), asks about
+> every value of `T`, binds `infer` names, and removes the branches not taken. Unlike
+> TypeScript's conditional types, a test on a union asks about every member at once rather than
+> distributing over them. An `infer` name is a part of `T` at one instance and is never written in
+> a signature, so no type is computed from a type parameter
+> ([OPEN-QUESTIONS.md Q25](OPEN-QUESTIONS.md#q25) stays at (a)). The result is annotated because a
+> call that reaches the function while its own body is being checked, as a walk over a recursive
+> type does, needs the result first.
 
-<a id="t9-12"></a>**T9.12** **[planned]** `for field f: F in T { … }`, where `T` is a record type at
-the instance, repeats its block once per field of `T`, in the order of the field names, or for a
-flat record ([T4.8](#t4-8)) in its declaration order. In each
-copy, `F` names the field's type, `f.name` is its name as a string literal, and `x.[f]` reads the
-field from a value `x` of type `T`. A record literal may build one field per field of `T` the same
-way: `{ for field f: F in T: e }`. A walk over a type that is not a record at the instance is
-refused there.
+Removing branches is a one-way door: undoing it would refuse every shape function whose untaken
+branch is wrong at some instance. A type test outside a chain is refused so that its meaning
+there can be chosen later.
+
+<a id="t9-12"></a>**T9.12** **[planned]** `for field f: F in T { … }`, where `T` is a record at the
+instance, repeats its block once per field of `T`, in ascending byte order of the field names (so
+`B` before `a`), or, for a flat record ([T4.8](#t4-8)), in declaration order. In each copy, `F`
+names the field's type, `f.name` is its name as a string literal, `f.index` is its position in
+that order as an `i32` literal, and `x.[f]` is field `f` of a value `x` of type `T`, read or
+written. `f` is not a value: it is used only in those three forms. A record literal may build one
+field per field of `T` the same way: `{ for field f: F in T: e }`. A walk over a type that is not a
+record at the instance, a union of records included, is refused there.
 
 ```vl
-// diverges: unfiled: shape-walk
+// diverges: D18835
 function names<T>(x: T): string {
   let out = ""
   if T is {} {
@@ -2228,53 +2262,36 @@ print(names(p)) // prints ab
 ```
 
 ```vl
-// diverges: unfiled: shape-walk
+// diverges: D18835
 function zero<T>(): T {
-  if T is i32 {
-    return 0
-  } else if T is string {
-    return ""
-  } else if T is {} {
-    return { for field f: F in T: zero<F>() }
-  }
+  if T is i32 { return 0 }
+  else if T is string { return "" }
+  else if T is {} { return { for field f: F in T: zero<F>() } }
 }
 const z: { n: i32, s: string } = zero()
 print(z.n) // prints 0
 ```
 
-> Why: Two spellings of a record with the fields in another order are one type
-> ([T4.1](#t4-1)), so the walk takes the one order that does not depend on the spelling; a flat
-> record is identified by its declaration, so its order is the declared one.
-
-<a id="t9-13"></a>**T9.13** **[planned]** `for member M in T { … }`, where `T` is a union at the
-instance, repeats its block once per member of `T`, with `M` naming that member; a test
-`x is M` inside it narrows `x` as any `is` does ([narrowing.md §N2.7](narrowing.md#n2-7)).
-
 ```vl
-// diverges: unfiled: shape-walk
-function tag<T>(x: T): i32 {
+// diverges: D18835
+function count<T>(x: T): i32 {
   let n = 0
-  let i = 0
-  for member M in T {
-    i = i + 1
-    if x is M { n = i }
-  }
+  for field f: F in T { n = n + 1 }
   return n
 }
-const vs: (string | i32)[] = [5]
-print(tag(vs[0]) > 0) // prints true
+print(count(3)) // refused: `for field` walks a record, and `i32` is not one (the body of `count`, used at 6:7)
 ```
 
-> Status: [T9.12](#t9-12) and [T9.13](#t9-13) are not built; `for field` and `for member` are parse errors today.
+> Status: not built (D18835); `for field` is a parse error today.
 
-> Why: A union is a set ([T3.1](#t3-1)), so the walk's order is read off the members' types,
-> never the order they were written in; a member is found by `is`, so the walk decides nothing
-> `is` does not already decide.
+> Cost: a walk costs nothing at run time: each copy reads its field at a static position. The
+> code grows with the fields walked, at each instance, and there is no cap.
 
-Prior art: Zig's `inline for` over `@typeInfo(T)` and C++26's `template for` over
-`nonstatic_data_members_of(^^T)` unroll the same walks at instantiation, but over a compile-time
-evaluator VL does not have. Rust's `#[derive]` and Swift's `Codable` synthesis write the same code
-in the compiler or in a macro over syntax. VL takes the walk without the evaluator.
+> Why: Two spellings of a record with the fields in another order are one type
+> ([T4.1](#t4-1)), so the walk takes the one order that does not depend on the spelling; a flat
+> record is identified by its declaration, so its order is the declared one. `x.[f]` is a
+> spelling of its own because `x.f` reads a field literally named `f`. The order fixes what a
+> walk's output is, so it is a one-way door.
 
 ## <a id="t10"></a>T10. Aliases and nominal types
 

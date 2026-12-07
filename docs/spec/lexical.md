@@ -62,6 +62,8 @@ identifiers elsewhere:
 | `flat` | before `type` |
 | `typeof` | before a name where a type is expected ([types.md §T11.1](types.md#t11-1)) |
 | `readonly` | before a type with slots (a list, a record, a map or a set), or before a field name in a record type ([types.md §T4.9](types.md#t4-9)) |
+| `field` | after `for`, and after `for` inside a record literal ([types.md §T9.12](types.md#t9-12)) |
+| `infer` | before a name in the pattern of a type test ([types.md §T9.11](types.md#t9-11)) |
 
 ```vl
 let as = 6
