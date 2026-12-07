@@ -600,10 +600,14 @@ A type test, `if T is X { … } else if T is Y { … } else { … }`, asks the s
 
 A shape function is a generic function whose body has a type match, a type test or a field walk
 ([T9.12](#t9-12)) on one of its own type parameters, or that passes one of its own type
-parameters, or a type built from one, to a shape function. The declaration alone shows which, and
-an ordinary generic that calls a shape function this way is one too. A hole parameter
+parameters, or a type built from one, to a shape function. Passing is a call of, or a reference to, a
+shape function whose type arguments, written or bound by [T9.6](#t9-6) (from an argument, a
+receiver, the destination or the uses of the result), or by the expected type where the shape
+function is named as a value, may name the parameter. The declaration alone decides it, so a lambda parameter with no annotation counts as naming it,
+and an ordinary generic that calls a shape function this way is one too. A hole parameter
 ([T9.5](#t9-5)) counts as a type parameter, so `function log(v) { print(show(v)) }` is one. Its
-result is annotated when it has a type match, test or walk of its own. A name that is both one of
+result is annotated when it has a type match, test or walk of its own and returns a value
+([expressions.md §E13.1](expressions.md#e13-1)). A name that is both one of
 its type parameters and a value in scope is refused where a match or test reads it.
 
 - **Narrowing.** Inside an arm or a branch, `T` gains the upper bound `X`, read-only where `X` has
@@ -708,8 +712,7 @@ print(tag(1)) // refused: tag takes a string
 ```
 
 ```vl
-// diverges: D18835
-function first<T>(x: T) { // refused: `first` matches on its type parameter, so its result is annotated
+function first<T>(x: T) { // refused: `first` matches on its type parameter and returns a value, so its result is annotated: write `): <type>`
   return match T {
     (infer U) | null => "nullable"
     _ => "plain"
@@ -726,6 +729,31 @@ function dflt<T>(): T {
   }
 }
 const k: "b" = dflt() // refused: return: expected "b", got "" (the body of `dflt`; T = "b")
+```
+
+```vl
+// diverges: D18835
+function put<T>(x: T, out: string[]) {
+  if T is string { out.push(x) } else { out.push("?") }
+}
+const out: string[] = []
+put("a", out)
+put(1, out)
+print(out.length) // prints 2
+```
+
+```vl
+// diverges: D18835
+function kind<T>(x: T): string {
+  return match T {
+    string => "text"
+    _ => "other"
+  }
+}
+function names<U>(xs: U[]): string[] {
+  return xs.map((v) => kind(v)) // `names` passes `U`: `v` has no annotation
+}
+print(names(["a"])[0]) // prints text
 ```
 
 ```vl
@@ -800,7 +828,6 @@ print(strings({ a: "x", b: 1, c: "y" })) // prints 2
 ```
 
 ```vl
-// diverges: D18840
 type Meters = new f64
 function g<T>(x: f64): T | null {
   if x is T { return x }
@@ -813,8 +840,6 @@ print(g<Meters>(1.0) == null) // prints true
 > is refused as an undeclared identifier, `refuse "…"` as an arm body is a parse error, and an
 > `infer` pattern is refused as a pattern that is not a type. A value named like a type parameter
 > is matched as a value today; [T9.11](#t9-11) refuses that name where a match or test reads it.
-> A value test whose pattern is a type parameter tests the erased representation today, so
-> `g<Meters>(1.0)` gives `1` (D18840).
 
 > Cost: an untaken arm is not built, so a match costs nothing at run time. In an arm with several
 > members (`i32 | f64 => x * 2`), an operator on a value of the scrutinee's type resolves through
@@ -953,7 +978,8 @@ function total<T>(x: T): i32 {
 function total<T>(x: T): i32 {
   let n = 0
   for field f: F in T {
-    n = n + match F {
+    n = n
+      + match F {
       i32 => x.[f]
       _ => 0
     }
@@ -979,7 +1005,9 @@ function fill<T>(v: i32, d: T): T {
   let r: T
   for field f: F in T {
     match F {
-      i32 => { r.[f] = v }
+      i32 => {
+        r.[f] = v
+      }
       _ => {}
     }
   }

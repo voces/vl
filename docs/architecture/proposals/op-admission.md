@@ -10,7 +10,8 @@ base — and `lowered(ty, op)`; no site or emitter reader keeps its own kind tab
 
 ## Prevents by construction
 
-One admission site accepting a shape another refuses, or a union refused that every member supports.
+One admission site accepting a shape another refuses, or a union refused that every member supports,
+or accepted though a member is a container.
 A step after `?.` refused though the plain step is admitted at the guarded type, or one that
 absorbs a `null` other than the one its `?.` met. A check-clean program the emitter cannot lower:
 where a shape is supported but not lowered, the refusal names a capability gap ("not yet lowered: …"), never a rule. A runtime check the program
@@ -25,6 +26,9 @@ ordering and `==` over a numeric union dispatch per member pair. Equality stays 
 [`eq-plan`](eq-plan.md). Key admission is structural ([records.md §T7.3](../../spec/records.md#t7-3)):
 a key is a type `==` accepts whose every part is itself a key type, and a storage type is never
 one, so key equality is one compositional relation and a record holding NaN is found.
+`print`'s argument is an admission site too ([std.md §STD1.4](../../spec/std.md#std1-4)): it is
+admitted where `admits(ty, "print")` holds, which over a union is on every member, so a container
+member refuses the union.
 
 ## Interface
 
@@ -59,6 +63,7 @@ one, so key equality is one compositional relation and a record holding NaN is f
 | order | E3.3 | per member pair | left, with its consumer |
 | `==` | `isEquatable` | eq-plan | left, with [`eq-plan`](eq-plan.md) |
 | key | `mapKeyTySupported` | T7.3 | left, with the maps owner |
+| `print` argument | `tyPrintsAsRef`, `printUnionRefusal` | STD1.4: every member printable | left: decided in `check_calls` and `check_demands` outside `admits`; joins it with its next consumer |
 
 `x!` ([expressions.md §E8.8](../../spec/expressions.md#e8-8)) is decided and lowered in one place,
 `compiler/check_operators.vl:checkNonNullAssert`. Every `x!` is rewritten in place to the value
