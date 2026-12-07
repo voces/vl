@@ -267,21 +267,24 @@ base_fuel() {
     fi
     echo "base $ref: cache entry $key holds another seed; measured again" >&2
   fi
-  # Rung 3, fueled: the fixpoint builds the base compiler again, which is the base's L2.
+  # Rung 3, fueled: the fixpoint builds the base compiler again, which is the base's L2. The
+  # base's allocation census reads the same fixpoint and nothing of rung 3, so it runs beside it.
+  ( alloc_of "$fix" "$dir" "$WORK/ac.base.err" > "$WORK/ac.base" ) &
+  local census=$!
   ( cd "$dir" || exit 1
     VL_FUEL=1 timeout 600 "$vl" build "$WORK/warm.vl" -o "$WORK/warm.wasm" --compiler "$fix" > /dev/null 2>&1
     VL_FUEL=1 VL_GC_STATS=1 timeout 600 "$vl" build "$SRC" -o "$WORK/b3.wasm" --compiler "$fix" \
       > /dev/null 2> "$WORK/bt" ) \
-    || { echo "base $ref: rung 3 (the fueled rebuild) failed, rc $?:" >&2; tail -n 20 "$WORK/bt" >&2; return 1; }
+    || { echo "base $ref: rung 3 (the fueled rebuild) failed, rc $?:" >&2; tail -n 20 "$WORK/bt" >&2; kill "$census" 2>/dev/null; return 1; }
   cmp -s "$fix" "$WORK/b3.wasm" || { echo "base $ref: its seed does not rebuild itself, not a fixpoint" >&2; return 1; }
   local f c l; f=$(awk '/^\[fuel\] guest: [0-9]+$/{print $3}' "$WORK/bt")
   c=$(sed -n 's/.*compile gc collections: \([0-9][0-9]*\),.*/\1/p' "$WORK/bt")
   l=$(sed -n 's/.*peak live after a collection: \([0-9][0-9]*\) KiB.*/\1/p' "$WORK/bt")
   [ -n "$f" ] && [ -n "$c" ] && [ -n "$l" ] \
     || { echo "base $ref: rung 3 printed no fuel, collections or live set:" >&2; tail -n 20 "$WORK/bt" >&2; return 1; }
-  local am a1 a2; am=$(alloc_of "$fix" "$dir") \
-    || { echo "base $ref: its allocation census failed:" >&2; tail -n 20 "$WORK/ac.err" >&2; return 1; }
-  read -r a1 a2 <<< "$am"
+  local a1 a2
+  wait "$census" || { echo "base $ref: its allocation census failed:" >&2; tail -n 20 "$WORK/ac.base.err" >&2; return 1; }
+  read -r a1 a2 < "$WORK/ac.base"
   mkdir -p "$cache" && cp "$fix" "$cache/seed.wasm" && echo "$f" > "$cache/fuel" \
     && echo "$c" > "$cache/collections" && echo "$l" > "$cache/live" \
     && echo "$a1" > "$cache/allocs" && echo "$a2" > "$cache/alloc_bytes"
