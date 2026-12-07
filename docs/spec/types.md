@@ -609,7 +609,9 @@ type N = !string // refused: `!string` is a NEGATION, which says what a value is
 
 <a id="t3-6"></a>**T3.6** Two numeric values of different types that meet at a join (`if` arms,
 `match` arms, `??`, list literal elements, `break` values
-([statements.md §S6.4](statements.md#s6-4)), the returns of a function with no written return type)
+([statements.md §S6.4](statements.md#s6-4)), the returns of a function with no written return type,
+the results of the functions a call through a value may run
+([functions.md §T9.14](functions.md#t9-14)))
 have the union of their types. A numeric literal joined with a typed numeric value adopts that
 value's type when it fits: an integer literal when the type holds it exactly, a float literal at
 `f64`, and at `f32` when `f32` holds its nearest value ([T2.2](#t2-2)), rounding as

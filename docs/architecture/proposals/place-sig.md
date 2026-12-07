@@ -3,14 +3,17 @@
 [Architecture](../README.md) › [Proposals](README.md) › `place-sig`
 
 **Status:** partial: the producer runs at every check that has a call through a set, before the
-set decision; the check's set-call rows read it; the judges, effects and emit do not.
+set decision; the check's set-call rows and the type of a call's callee (the `judge` phase's pins)
+read it; the judges, effects, a list literal's element and emit do not.
 
 **Invariant.** Every function-holding place, a place being per instance (per call signature for a
 hole or generic parameter, never per template), has one member set, `setOf`, decided at check once
 every move in the module is recorded: the members that flow into it along moves, never what only
 flows out of it. A container, one per allocation site and instance, has one set per slot (element,
 field, map value), and a read through a place takes the union over the containers that reach it,
-so every alias of one container writes one set.
+so every alias of one container writes one set. A call through a set is keyed at the call's
+closed signature, never the callee's open type. No checker table survives a pass restart holding a
+type arena index.
 
 ## Prevents by construction
 
@@ -83,7 +86,9 @@ producer, because a type-fitting set beside it for effects would be a second pro
   where its class has another member and today's answer is open, not at all; and a call the callee
   producer reads as a direct call is not audited. Each opaque call is counted by the reason its
   class is opaque, and a reason that is a spelling the walk reads no move for is counted apart.
-- **Readers:** the check's set-call rows (`placeSigSetCallRows`); to come: call-result typing (the join of each member's result at the call's argument types),
+- **Readers:** the check's set-call rows (`placeSigSetCallRows`); the type of a call's callee
+  (`placeSigJudgeSets`, step 4); to come: a list literal's element, the result of a lambda written
+  after a call it may run at, typed each pass,
   the slot, set, choice and `let` judges, write effects (`compiler/check_write_effects.vl:fnWriteEffects`),
   and the sharing check's freshness question, all through `setOf`.
 - **Order independence:** walk and closure alternate until no closure queues a walk; each closure
@@ -167,7 +172,19 @@ producer, because a type-fitting set beside it for effects would be a second pro
    a set call's members from `setOf`, a member `fnTagMembers` lists that `setOf` lacks has no
    set-call row, and its hole calls take no fact from that call while the arrow facts still count
    the call covered (`covered` is kept per call and set): keying it per member makes such a
-   member's facts open by construction. The slot and `let` judges switch only after steps 2 and 3, since a judge
+   member's facts open by construction. Built: a pass's types stand, then the `judge` phase
+   (`compiler/check_place_sig.vl:placeSigJudgeSets`) pins each callee read of a call through a set
+   to the members `setOf` gives it over every instance, unioned with those the pass typed it at
+   (`fnTagMembers`, the co-producer a pin still unions with, so a round never narrows), and checks
+   again while a pin moves a type. The pins live in a side table of member declarations
+   (`compiler/check_set_pins.vl`), never in the tree and never as a type, and every writer of the
+   node's type applies them (`compiler/check_elab_cap.vl:setPinApply`). A pin moves the members of
+   a set the pass typed and never makes a set of a function type that carries none, since an
+   instance types a callee at the call's closed signature as a plain function. The emitter keys a
+   callee typed an open function at the call's own signature
+   (`compiler/emit_classify.vl:cloCallSigKey`). A member whose annotated parameter cannot take the
+   call's argument refuses the call (`holeSetArgRefuse`); the refusal is noted only outside an
+   instance's re-check, so a call through a set inside a generic body is not yet refused. The slot and `let` judges switch only after steps 2 and 3, since a judge
    that requires one signature per written place refuses a program whose set is wider than what
    flows into the read. This deletes the co-producers and the
    arms that replace a set:
