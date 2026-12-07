@@ -1,0 +1,149 @@
+// A deterministic, cache-aware reading of one compile: the native host under Cachegrind, with
+// fixed simulated caches. It sees what fuel cannot (call frames, locality, the collector).
+// Kind: report
+// Run by hand: on a perf change, beside scripts/perf/wall-ab.vl (docs/internals/perf-fuel-blind-2026-12.md §5).
+// Siblings: scripts/perf/profile-phases.vl splits a sampled profile; this counts one compile exactly.
+//
+//     vl run scripts/perf/cache-reading.vl -- [--compiler <seed>] <file.vl> [more files...]
+//
+// The seed runs under `VL_ISA=x86-64-v3`, which valgrind 3.22 can emulate, and is warmed natively
+// first: a cold seed would be JIT-compiled under valgrind, and the reading would be Cranelift's.
+// Caches: I1 32 KiB and D1 48 KiB (8- and 12-way), LL 8 MiB 16-way, 64-byte lines, whatever this
+// machine has. `est` is Ir + 10 * (I1 + D1 misses) + 100 * LL misses, Cachegrind's own rough guide.
+
+import { IoError } from "std:fs"
+import { EnvOverride, ProcessOptions, exit, runProgramWith } from "std:process"
+import { programArgs } from "std:args"
+import { Utf8Error, decodeUtf8Lossy } from "std:utf8"
+import { padLeft } from "std:fmt"
+import { getEnv } from "std:env"
+import { die, splitLines } from "../lib/common"
+
+const USAGE = "usage: vl run scripts/perf/cache-reading.vl -- [--compiler <seed>] <file.vl>..."
+const CACHES = ["--I1=32768,8,64", "--D1=49152,12,64", "--LL=8388608,16,64"]
+
+// The checkout root, from `VL_STD` (`<root>/std`).
+function root(): string {
+  const e = getEnv("VL_STD") ?? ""
+  const s = if e is string { e } else { "" }
+  if s.length < 4 {
+    die("cache-reading: run under `vl run`, which sets VL_STD", 2)
+  }
+  return s.slice(0, s.length - 4)
+}
+
+function envFor(): EnvOverride[] {
+  return [
+    { name: "VL_ISA", value: "x86-64-v3" },
+    { name: "VL_NO_CACHE", value: "1" },
+    { name: "VL_COMPILE_CACHE", value: "0" },
+  ]
+}
+
+// The digits of `s` from `i` on, commas skipped, as an f64; stops at the first other byte.
+function countAt(s: string, i: i32): f64 {
+  let j = i
+  while j < s.length && s[j] == 32 { j = j + 1 }
+  let v = 0.0
+  while j < s.length && ((s[j] >= 48 && s[j] <= 57) || s[j] == 44) {
+    if s[j] != 44 { v = v * 10.0 + ((s[j] - 48) as f64) }
+    j = j + 1
+  }
+  return v
+}
+
+// The count Cachegrind's summary gives after `label:` on its line, or -1.
+function summary(log: string, label: string): f64 {
+  for line in splitLines(log) {
+    const at = line.indexOf(label + ":")
+    if at >= 0 { return countAt(line, at + label.length + 1) }
+  }
+  return -1.0
+}
+
+function col(x: f64): string { return padLeft(toCount(x), 16, " ") }
+
+function toCount(x: f64): string {
+  const n = x as! i64
+  const s = "\{n}"
+  let out = ""
+  let i = 0
+  while i < s.length {
+    if i > 0 && (s.length - i) % 3 == 0 { out = out + "," }
+    out = out + s.slice(i, i + 1)
+    i = i + 1
+  }
+  return out
+}
+
+function main(argv: string[]): i32 {
+  let seed = ""
+  const files: string[] = []
+  let k = 0
+  while k < argv.length {
+    if argv[k] == "--compiler" && k + 1 < argv.length {
+      seed = argv[k + 1]
+      k = k + 2
+    } else {
+      files.push(argv[k])
+      k = k + 1
+    }
+  }
+  if files.length == 0 {
+    print(USAGE)
+    return 2
+  }
+  const vl = root() + "/scripts/vl-host/target/release/vl"
+  const opts: ProcessOptions = { cwd: null, stdin: null, env: envFor() }
+  print("| file | Ir | D refs | I1+D1 misses | LL misses | est |")
+  print("| --- | ---: | ---: | ---: | ---: | ---: |")
+  for f in files {
+    const args: string[] = ["build", f, "-o", "/dev/null"]
+    if seed != "" {
+      args.push("--compiler")
+      args.push(seed)
+    }
+    // Warm: the seed's compiled form is cached for this ISA before valgrind loads it.
+    const w = runProgramWith(vl, args, opts)
+    if w is IoError { die("cache-reading: \{vl} did not start: \{w.msg}", 2) }
+    if w.code != 0 {
+      die("cache-reading: the native build of \{f} exited \{w.code}", 2)
+    }
+    const cg: string[] = [
+      "--tool=cachegrind", "--cache-sim=yes", "--smc-check=all",
+    ]
+    for c in CACHES { cg.push(c) }
+    cg.push("--cachegrind-out-file=/dev/null")
+    cg.push(vl)
+    for a in args { cg.push(a) }
+    const r = runProgramWith("valgrind", cg, opts)
+    if r is IoError {
+      die("cache-reading: valgrind did not start: \{r.msg}", 2)
+    }
+    if r.code != 0 {
+      die("cache-reading: the build of \{f} under valgrind exited \{r.code}", 2)
+    }
+    const log = decodeUtf8Lossy(r.stderr)
+    const ir = summary(log, "I refs")
+    const dr = summary(log, "D refs")
+    const i1 = summary(log, "I1  misses")
+    const d1 = summary(log, "D1  misses")
+    const ll = summary(log, "LL misses")
+    if ir < 0.0 || d1 < 0.0 || ll < 0.0 {
+      die("cache-reading: no Cachegrind summary for \{f}", 2)
+    }
+    const l1 = (if i1 > 0.0 { i1 } else { 0.0 }) + d1
+    const est = ir + 10.0 * l1 + 100.0 * ll
+    print(
+      "| \{f} | \{col(ir)} | \{col(dr)} | \{col(l1)} | \{col(ll)} | \{col(est)} |",
+    )
+  }
+  return 0
+}
+
+const argv = programArgs()
+if argv is Utf8Error {
+  die("cache-reading: an argument is not UTF-8: " + argv.msg, 2)
+} else {
+  exit(main(argv))
+}

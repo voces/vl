@@ -1,0 +1,108 @@
+// The declaration-time address fold: `const p = D + (x & 1023) * 8; __load_i64__(p)` (the
+// vs-rust `mix` kernel's shape) tees the bounded part into `p`'s own scratch local at its
+// declaration, so a later load reads that local with offset D instead of `p` with offset 0.
+// This reads the disassembly, since a value cannot tell `offset=D` from an `i32.add` of D;
+// tests/cases/intrinsics/memarg-const-fold-*.vl grade the values.
+//
+// `p`'s own unfolded local still computes `K + bounded` for whatever else reads it, so the
+// `i32.add` survives at the no-rung build even where every address use folded; it is dead code,
+// gone only once `-O` runs its DCE. `notAtOpt` is checked at `-O` only for that reason.
+
+import { fail, it } from "std:test"
+import { join } from "std:str"
+import { scratchDir, writeIn } from "../vl/support/harness"
+import { count, dis } from "./support/dis"
+
+// `bench/vs-rust/k.vl`'s own constant, so the offset below is the mix kernel's real one.
+const PRE = "const D = 0x0c000000\n"
+const OFF = "offset=201326592"
+
+type Case = {
+  name: string,
+  prog: string,
+  wantAlways: string[],
+  notWantAlways: string[],
+  notAtOpt: string[],
+}
+
+it("memarg const fold: a local const address folds at its declaration", () => {
+  const dir = scratchDir("opt-memarg-const-fold")
+  const cases: Case[] = [
+    // The mix kernel's own shape: one address bound once, read once. `-O` strength-reduces
+    // `(x & 1023) * 8` regardless of this fold, and its DCE drops `p`'s dead local.
+    {
+      name: "mixShape",
+      prog: "function f(x: i32) { const p = D + (x & 1023) * 8; print(__load_i64__(p) as% i32) }\n"
+        + "f(__load_i32__(0))\n",
+      wantAlways: ["i64.load " + OFF],
+      notWantAlways: [],
+      notAtOpt: ["i32.add"],
+    },
+    // Used twice (load then store): both fold, from the same scratch local.
+    {
+      name: "usedTwice",
+      prog: "function f(x: i32) {\n"
+        + "  const p = D + (x & 1023) * 8\n"
+        + "  const v = __load_i64__(p)\n"
+        + "  __store_i64__(p, v + 1)\n"
+        + "}\n"
+        + "f(__load_i32__(0))\n",
+      wantAlways: ["i64.load " + OFF, "i64.store " + OFF],
+      notWantAlways: [],
+      notAtOpt: ["i32.add"],
+    },
+    // `p` used as both an address and a plain value: the address use folds, the plain use reads
+    // `p`'s own local, so the add survives at every rung.
+    {
+      name: "mixedUse",
+      prog: "function f(x: i32) {\n"
+        + "  const p = D + (x & 1023) * 8\n"
+        + "  __store_i64__(p, 0 as i64)\n"
+        + "  print(p)\n"
+        + "}\n"
+        + "f(__load_i32__(0))\n",
+      wantAlways: ["i64.store " + OFF, "i32.add"],
+      notWantAlways: [],
+      notAtOpt: [],
+    },
+    // A `let` matches the shape but can be reassigned, so it must not fold.
+    {
+      name: "letNotFolded",
+      prog: "function f(x: i32) { let p = D + (x & 1023) * 8; print(__load_i64__(p) as% i32) }\n"
+        + "f(__load_i32__(0))\n",
+      wantAlways: ["i32.add"],
+      notWantAlways: [OFF],
+      notAtOpt: [],
+    },
+    // An unbounded part (no mask) declines, as the inline fold does.
+    {
+      name: "unboundedNotFolded",
+      prog: "function f(x: i32) { const p = D + x * 8; print(__load_i64__(p) as% i32) }\n"
+        + "f(__load_i32__(0))\n",
+      wantAlways: ["i32.add"],
+      notWantAlways: [OFF],
+      notAtOpt: [],
+    },
+  ]
+  const rungs: string[][] = [[], ["-O"]]
+  for c in cases {
+    const src = writeIn(dir, c.name + ".vl", PRE + c.prog)
+    for rung in rungs {
+      const wat = dis(dir, c.name, src, join(rung, ""), rung)
+      const at = c.name + " " + join(rung, " ")
+      for w in c.wantAlways {
+        if count(wat, w) < 1 { fail(at + ": want `" + w + "`, got\n" + wat) }
+      }
+      for w in c.notWantAlways {
+        if count(wat, w) > 0 { fail(at + ": want no `" + w + "`, got\n" + wat) }
+      }
+      if rung.length > 0 {
+        for w in c.notAtOpt {
+          if count(wat, w) > 0 {
+            fail(at + ": want no `" + w + "`, got\n" + wat)
+          }
+        }
+      }
+    }
+  }
+})
