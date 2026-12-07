@@ -7,7 +7,8 @@
 **Spec:** [T8.3](../../spec/functions.md#t8-3) (a function used at another function type behaves
 exactly as a hand-written wrapper would); no new rule.
 
-**Invariant.** Every call through a class [`fnrep`](../fnrep/README.md) decides, at signature `s`,
+**Invariant.** Every call through a class [`fnrep`](../fnrep/README.md) decides, holds, or leaves
+undecided at closure storage, at signature `s`,
 reaches each member at `s`: its unit, or the generic member's instance, when that unit's sealed
 signature (parameters and result) is `s`; else that unit with `s`'s parameters delivered to it and
 its result delivered to `s`'s result, by the delivery conversion every other move uses
@@ -38,7 +39,8 @@ but not a hole function, a `const` naming a generic, a field read of one, or the
   sharing a capturing member's environment, with a table entry of its own that the Closure
   creation stores beside its own. `compiler/ir_fnrep.vl:irFnrepConvNote` is the one producer:
   for a class every call through which the walk recorded (`unseenCallClasses`: no builtin's or
-  extern's call, no place in a declined unit, no declined caller of its result), with no call in a
+  extern's call, no place in a declined unit, no declined caller of its result, no union arm
+  place, and none of these in a class whose slot it is), with no call in a
   keyed instance and no call node another class's call shares, it takes the class's call keys
   `s₀ … sₖ₋₁`, each the `$fnsig` type the builder wrote the call at (`RCallRef.crSig`, which the
   walk records as `vcFnsig`), whatever path wrote it, with one type per key read from the call's
@@ -124,10 +126,11 @@ bound, `tests/cases/generics/generic-maker-lambda-delivered-at-wider-numeric-res
 
 Step 3 is built, for one key and for several (the Bundle), for closure creations in a class
 stored as closures whose calls the walk all recorded; the gaps, each removed by the step named:
-- A class with a place in a union box arm, a list element, a map value or a captured cell is not
-  decided (step 2 for the union arm; FNREP R2c and R2d for the containers and cells). It keeps
-  today's closure storage and takes entries as a held class does; a call through a narrowed union
-  arm is a class of its own, with no creation, so it reads `id`.
+- A class with a place in a list element, a map value or a captured cell is not decided (FNREP
+  R2c and R2d); it keeps today's closure storage and takes entries as a held class does.
+- A class with a union arm place demands nothing: the arm's narrowed read is a move the walk does
+  not join to the arm, so the class is not shown closed under moves, and a call at a signature not
+  its member's traps (step 2).
 - A member with no entry at a key (its own type not assignable to the key's, or a lifted member
   or one with no closure signature of its own) stores its own entry there, and a call at that
   key meets its own signature.
