@@ -36,6 +36,7 @@ import {
   elabFnRetJoinNote,
   elabFnSetOf,
   elabFnSlotWidened,
+  elabHoleDeclOf,
   elabHolePinNote,
   elabHoleRowCut,
   elabHoleRowMark,
@@ -591,6 +592,7 @@ import {
   tyArrayElemIx,
   tyAt,
   tyBearsNull,
+  tyChildrenOf,
   tyClosedDeep,
   tyElemOf,
   tyElemOpen,
@@ -9968,6 +9970,55 @@ function holeDirectCallRetAt(
   holeFnArgDepth = holeFnArgDepth - 1
   if r >= 0 && !directGenericNumRet(decl, r, r) { return -1 }
   return r
+}
+
+// What member `d` returns called at `args`' own columns, as the direct call `d(args)` types, where
+// that term is open only in holes of declaration `owner`: in `owner`'s template the arguments are
+// its holes, so the term answers each instance by substitution. -1 when it is closed, open in
+// another declaration's holes (a function value handed in), or `d` has no signature of that arity.
+export function memberRetTermAt(d: i32, args: i32[], owner: i32): i32 {
+  const sig = nodeTyOf(d)
+  const sf = if sig >= 0 && sig < T.tys.length { tyAt(sig) } else { null }
+  if !(sf is TyFunc) || sf.fnParamTypes.length != args.length { return -1 }
+  const hN: string[] = []
+  const hT: i32[] = []
+  let k = 0
+  while k < args.length {
+    bindGenWalk(sf.fnParamTypes[k], nodeTyOf(args[k]), hN, hT)
+    k = k + 1
+  }
+  const r = substTyDeepUnbanked(sf.fnRet, hN, hT)
+  if r < 0 || !tyHasTyVar(r) { return -1 }
+  const seen: i32[] = []
+  return if tyHolesOwnedBy(r, owner, seen) { r } else { -1 }
+}
+
+// Whether every hole in `t` is, or derives from, a parameter hole of declaration `d`. `seen`
+// guards a recursive type.
+function tyHolesOwnedBy(t: i32, d: i32, seen: i32[]): boolean {
+  if t < 0 || t >= T.tys.length || d < 0 { return false }
+  for s in seen {
+    if s == t { return true }
+  }
+  seen.push(t)
+  const v = tyAt(t)
+  if v is TyVar {
+    if v.tvName.length == 0 || v.tvName[0] != '?' { return true }
+    let c = t
+    let steps = 0
+    while hdRowOf(c) >= 0 && hdRowOf(c) < hdBase.length && steps < 64 {
+      c = hdBase[hdRowOf(c)]
+      steps = steps + 1
+    }
+    const r = if c >= 0 && c < T.tys.length { tyAt(c) } else { null }
+    return r is TyVar && elabHoleDeclOf(r.tvName) == d
+  }
+  const kids: i32[] = []
+  tyChildrenOf(t, kids)
+  for k in kids {
+    if !tyHolesOwnedBy(k, d, seen) { return false }
+  }
+  return true
 }
 
 // The result of un-annotated function `decl` read off its body with its parameters bound to
