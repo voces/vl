@@ -252,10 +252,10 @@ import {
   cloSigKeyExt,
   envSlotShift,
   localIndexOf,
-  mfCallbackFe,
   readRepMemoAdvance,
 } from "./emit_classify"
 import { cloSigPosOfKey, cloSigTypeIdxAt } from "./emit_fn_ret_kinds"
+import { tyAtInstance } from "./emit_plan_list"
 import { sigKeyOfTy } from "./emit_sig_tokens"
 import { bundleSigsOfParam } from "./emit_bundle"
 import {
@@ -1740,8 +1740,9 @@ function callAt(
 }
 
 // List `.map` or `.filter` at node `id` into variable `dst` (`dRep`, `dP`): the loop calls the
-// callback with each receiver element; a `map` result's elements are the callback's results, a
-// `filter` result holds the receiver's own. A callback the loop builds is created at the call.
+// callback with each receiver element at the callback's built type; a `map` result's elements are
+// its results, a `filter` result holds the receiver's own. A callback the loop builds is created at
+// the call, with no creation node: the loop writes its closure, which stores only its own entry.
 function mapFilterMoves(
   fnPos: i32,
   f: IrFn,
@@ -1752,40 +1753,36 @@ function mapFilterMoves(
   dP: i32,
 ) {
   site(dP)
-  const isMap = mapCallOf(r.hfAt)
-  if !isMap { ctrCopy(fnPos, f, r.hfV, dRep, dP, "e") }
-  const p = if r.hfC is OVar { opPlace(fnPos, f, r.hfC) } else { placeOf(keyNN("t", fnPos, id)) }
-  const c = nodeAt(r.hfAt)
-  const cb = if c is Call && c.callArgs.length == 1 { c.callArgs[0] } else { -1 }
-  if !(r.hfC is OVar) {
-    const fe = if cb >= 0 { mfCallbackFe(cb, f.irAt) } else { -1 }
-    if fe < 0 {
-      unkeyed("map callback")
-      return 0
-    }
-    creation(p, memberOfSlot(fe), r.hfEnv.length > 0)
-    if p >= 0 { crSlot[crSlot.length - 1] = fe }
-    let i = 0
-    while i < r.hfEnv.length {
-      const o = r.hfEnv[i]
-      writeSlot(keyNN("s", fe, i), irOpndRep(f, o), opTy(f, o), fnPos, f, o)
-      i = i + 1
-    }
+  if !r.hfIsMap { ctrCopy(fnPos, f, r.hfV, dRep, dP, "e") }
+  const built = !(r.hfC is OVar)
+  if built && r.hfFe < 0 {
+    unkeyed("map callback")
+    return 0
   }
-  const ep = elemPlace(ctrOf(fnPos, f, r.hfV), irOpndRep(f, r.hfV), opTy(f, r.hfV))
-  const rp = if isMap { elemPlace(dP, dRep, varTy(f, dst)) } else { -1 }
+  const p = if built { placeOf(keyNN("t", fnPos, id)) } else { opPlace(fnPos, f, r.hfC) }
+  if built { cloCreation(fnPos, f, p, r.hfFe, r.hfEnv, -1) }
   const fnIx = if fnPos >= 0 && fnPos < fnStmts.length { fnStmts[fnPos] } else { -1 }
-  const sg = if cb >= 0 { sigOfFnTy(nodeTyAt(cb, fnIx)) } else { -1 }
-  return callAt(id, f, p, [ep], rp, "filter", sg, r.hfSig, opTy(f, r.hfC))
+  const cbTy = if built { tyAtInstance(nodeTyAt(fnStmts[r.hfFe], r.hfFe), fnIx) } else { opTy(f, r.hfC) }
+  const ep = elemPlace(ctrOf(fnPos, f, r.hfV), irOpndRep(f, r.hfV), opTy(f, r.hfV))
+  const rp = if r.hfIsMap { elemPlace(dP, dRep, varTy(f, dst)) } else { -1 }
+  return callAt(id, f, p, [ep], rp, "filter", sigOfFnTy(cbTy), r.hfSig, cbTy)
 }
 
-// Whether call node `n` is a list's `.map`, not its `.filter`.
-function mapCallOf(n: i32): boolean {
-  if n < 0 || n >= P.nodes.length { return false }
-  const c = nodeAt(n)
-  if !(c is Call) || c.callFn < 0 { return false }
-  const m = nodeAt(c.callFn)
-  return m is Member && m.memProp == "map"
+// The closure of slot `fe` created into place `dP` from captures `env` at node `at` (-1: none
+// records the creation's node), each capture written into its env slot.
+function cloCreation(fnPos: i32, f: IrFn, dP: i32, fe: i32, env: Opnd[], at: i32) {
+  creation(dP, memberOfSlot(fe), env.length > 0)
+  if dP >= 0 {
+    crSlot[crSlot.length - 1] = fe
+    crMcAt[crMcAt.length - 1] = at
+  }
+  let i = 0
+  while i < env.length {
+    const o = env[i]
+    writeSlot(keyNN("s", fe, i), irOpndRep(f, o), opTy(f, o), fnPos, f, o)
+    i = i + 1
+  }
+  return 0
 }
 
 // The element slot of list container place `c` at rep `lRep`, type `lTy`, where it can hold a
@@ -2041,20 +2038,7 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     RAsgParked => flow(dRep, dP, parkRep, parkPlace)
     // Creations.
     RFnId => creation(dP, r.fiMember, false)
-    RMakeClo => {
-      creation(dP, memberOfSlot(r.mcFn), r.mcEnv.length > 0)
-      if dP >= 0 {
-        crSlot[crSlot.length - 1] = r.mcFn
-        crMcAt[crMcAt.length - 1] = r.mcAt
-      }
-      let i = 0
-      while i < r.mcEnv.length {
-        const o = r.mcEnv[i]
-        const sr = irOpndRep(f, o)
-        writeSlot(keyNN("s", r.mcFn, i), sr, opTy(f, o), fnPos, f, o)
-        i = i + 1
-      }
-    }
+    RMakeClo => cloCreation(fnPos, f, dP, r.mcFn, r.mcEnv, r.mcAt)
     REnvGet => readSlot(dRep, dP, keyNN("s", fnPos, r.evSlot), dRep, varTy(f, dst))
     // Calls.
     RCall => directCall(fnPos, f, id, dst, r)
