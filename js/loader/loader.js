@@ -21,8 +21,8 @@ export class VlLoadError extends Error {
 }
 
 /**
- * @typedef {{ name: string, params: number[], result: number, keys: string[] }} AbiRow
- *   `keys[i]` is the domain key of kind-9 position `i` (the result last), else "".
+ * @typedef {{ name: string, params: number[], result: number, keys: number[] }} AbiRow
+ *   `keys[i]` is the domain key of kind-9 position `i` (the result last), else 0.
  * @typedef {{ exports: AbiRow[], globals: AbiRow[], externs: AbiRow[], externGlobals: AbiRow[] }} Abi
  * @typedef {{
  *   print?: (line: string) => void,
@@ -131,11 +131,11 @@ export function readAbi(b) {
       const rows = [];
       for (let n = uleb(b, at); n > 0; n--) {
         const name = nameAt(b, at);
-        /** @type {string[]} */
+        /** @type {number[]} */
         const keys = [];
         const kind = () => {
           const k = b[at.p++];
-          keys.push(k === SCALAR ? nameAt(b, at) : "");
+          keys.push(k === SCALAR ? uleb(b, at) : 0);
           return k;
         };
         const params = [];
@@ -310,10 +310,10 @@ export function printImports(sink) {
 /**
  * A JS value crossing into the module at kind `k`, checked against the kind's domain.
  * @param {number} k @param {unknown} v @param {string} where
- * @param {{ toStr(s: string): unknown, toU8(b: Uint8Array): unknown, brand: WeakSet<object>, scalars: WeakMap<object, { key: string, v: unknown }> }} cx
- * @param {string} [key] a kind-9 position's domain key
+ * @param {{ toStr(s: string): unknown, toU8(b: Uint8Array): unknown, brand: WeakSet<object>, scalars: WeakMap<object, { key: number, v: unknown }> }} cx
+ * @param {number} [key] a kind-9 position's domain key (0: none)
  */
-function inbound(k, v, where, cx, key = "") {
+function inbound(k, v, where, cx, key = 0) {
   const bad = () => new VlLoadError(`${where}: ${String(v)} is not a ${KIND_NAMES[k]}`);
   switch (k) {
     case I32:
@@ -345,12 +345,12 @@ function inbound(k, v, where, cx, key = "") {
       }
       return v;
     case SCALAR: {
-      // A token crosses back only into a position of its own domain; an empty key (a function
-      // value, whose numbering is per tag family) crosses back nowhere.
+      // A token crosses back only into a position of its own domain; key 0 (a function value,
+      // whose numbering is per tag family) crosses back nowhere.
       const t = v !== null && typeof v === "object" ? cx.scalars.get(v) : undefined;
       if (!t) throw new VlLoadError(`${where}: the value is not one this instance handed out`);
-      if (key === "" || t.key !== key) {
-        throw new VlLoadError(`${where}: the token is of type \`${t.key || "a function"}\`, not \`${key || "a function"}\``);
+      if (key === 0 || t.key !== key) {
+        throw new VlLoadError(`${where}: the token was handed out at a position of another type`);
       }
       return t.v;
     }
@@ -362,10 +362,10 @@ function inbound(k, v, where, cx, key = "") {
 /**
  * A module value crossing out at kind `k`.
  * @param {number} k @param {any} v @param {string} where
- * @param {{ fromStr(s: unknown): string, fromU8(l: unknown): Uint8Array, brand: WeakSet<object>, scalars: WeakMap<object, { key: string, v: unknown }> }} cx
- * @param {string} [key] a kind-9 position's domain key
+ * @param {{ fromStr(s: unknown): string, fromU8(l: unknown): Uint8Array, brand: WeakSet<object>, scalars: WeakMap<object, { key: number, v: unknown }> }} cx
+ * @param {number} [key] a kind-9 position's domain key (0: none)
  */
-function outbound(k, v, where, cx, key = "") {
+function outbound(k, v, where, cx, key = 0) {
   switch (k) {
     case VOID:
       return undefined;

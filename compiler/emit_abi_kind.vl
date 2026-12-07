@@ -10,10 +10,10 @@ import {
   TY_I32,
   TY_I64,
   tyMayHoldFn,
-  tyToStructStr,
 } from "./check_types"
 import { nodeTyIxOf } from "./check_node_tys"
 import { emitFail } from "./emit_bytes"
+import { repCanonId } from "./emit_rep"
 import { elabKeyAtPos, elabParamTyOwnAt } from "./emit_elab"
 import { VKind, emitPhaseReached, fnParent, fnStmts } from "./emit_state"
 import { fnOwnParamKind } from "./fnrep_param_kind"
@@ -92,7 +92,6 @@ export function abiKindOf(ty: i32, vk: VKind | null): i32 {
       return abiRefKind(ty, ABI_REF)
     }
   }
-  return ABI_REF
 }
 
 // Kind `k` for a reference-valtyped position typed `ty`; a scalar type there breaks the rep
@@ -161,30 +160,32 @@ export function abiResultKind(ti: i32, rk: VKind | null): i32 {
   return abiKindOf(fnRecordedRetTy(ti), rk)
 }
 
-// The domain key of an opaque-scalar position typed `ty`: two positions take each other's
-// tokens only when their keys are equal and not empty. A type that may hold a function has the
-// empty key, because two values of one function type may be numbered by different tag families.
-function abiScalarKey(ty: i32): string {
-  if ty < 0 || tyMayHoldFn(ty) { return "" }
-  return tyToStructStr(ty)
+// The domain key of an opaque-scalar position typed `ty`: its canonical type id plus one, so two
+// positions take each other's tokens only when their keys are equal and not 0. A type that may
+// hold a function has key 0, because two values of one function type may be numbered by
+// different tag families.
+function abiScalarKey(ty: i32): i32 {
+  if ty < 0 || tyMayHoldFn(ty) { return 0 }
+  const id = repCanonId(ty)
+  return if id >= 0 { id + 1 } else { 0 }
 }
 
-// The domain keys of exported function slot `ti`'s kind-9 parameters, in parameter order ("" for
+// The domain keys of exported function slot `ti`'s kind-9 parameters, in parameter order (0 for
 // a parameter of another kind), then its result's.
-export function abiScalarKeys(ti: i32, rk: VKind | null): string[] {
-  const keys: string[] = []
+export function abiScalarKeys(ti: i32, rk: VKind | null): i32[] {
+  const keys: i32[] = []
   const ks = abiParamKinds(ti)
   const fn = if ti >= 0 && ti < fnStmts.length { nodeAt(fnStmts[ti]) } else { null }
   let i = 0
   while i < ks.length {
     const pix = if fn is FuncDecl { fn.fnParams[i] } else { -1 }
     keys.push(
-      if ks[i] == ABI_SCALAR { abiScalarKey(abiParamTy(ti, i, pix)) } else { "" },
+      if ks[i] == ABI_SCALAR { abiScalarKey(abiParamTy(ti, i, pix)) } else { 0 },
     )
     i = i + 1
   }
   const rt = fnRecordedRetTy(ti)
-  keys.push(if abiKindOf(rt, rk) == ABI_SCALAR { abiScalarKey(rt) } else { "" })
+  keys.push(if abiKindOf(rt, rk) == ABI_SCALAR { abiScalarKey(rt) } else { 0 })
   return keys
 }
 

@@ -123,7 +123,8 @@ public names and `memory` are dropped exactly as the section drops them.
 - `never` is written as `void`.
 - A position with a scalar valtype is kind 1-5 only when its type is exactly that primitive.
   Any other type a scalar holds, such as `boolean | null`, a literal union or a tagged function
-  value, is kind 9. A kind-9 byte is followed by its domain key, the position's structural type,
+  value, is kind 9. A kind-9 byte is followed by its domain key, the position type's canonical id
+  ([`ty-canon`](../ty-canon.md)),
   and a token crosses back only into a position with an equal key. A type that may hold a
   function has the empty key and crosses out only, because two values of one function type may
   be numbered by different tag families. A position with a reference valtype is kind 6, 7 or 8. So `string | null`

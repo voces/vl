@@ -6649,12 +6649,12 @@ fn extern_bool_names(bytes: &[u8]) -> Vec<String> {
                 }
                 p += 1;
                 // Four vectors of `name, vec(kind), kind` rows; the last is the extern globals. A
-                // kind-9 byte is followed by its domain key, a name.
+                // kind-9 byte is followed by its domain key, a ULEB.
                 let kind_at = |p: &mut usize| -> Option<u8> {
                     let k = *bytes.get(*p)?;
                     *p += 1;
                     if k == ABI_SCALAR {
-                        wasm_name(bytes, p)?;
+                        uleb(bytes, p)?;
                     }
                     Some(k)
                 };

@@ -45,10 +45,32 @@ The module's `vl-abi` section carries a generation (`ABI_GENERATION`). A loader 
 whose generation it does not read, and a crossing kind it does not know, naming both. A minor
 release reads new kinds; a major release drops a generation.
 
-## Publishing (the owner's step)
+## Publishing
 
-The package's name, and its license, are set by the owner at the first publish:
+Releases are published by `.github/workflows/publish-loader.yml` when a `loader-v<version>` tag
+is pushed. The workflow uses npm trusted publishing: GitHub's OIDC token stands in for an npm
+token, and npm attaches the provenance attestation itself. The tag must match the `version` in
+`package.json`. `prepack` writes `loader.d.ts` from the JSDoc in `loader.js` with the repo's
+`tsc`, so run `npm ci` at the repo root first.
 
-    cd js/loader && npm publish --access public
+npm sets up a trusted publisher only for a package that already exists, so the owner does these
+steps once:
 
-`prepack` writes `loader.d.ts` from the JSDoc in `loader.js` with `tsc`.
+1. Publish `0.1.0` by hand, with the account's 2FA:
+   `npm ci` at the repo root, then `cd js/loader && npm publish --access public`.
+2. On npmjs.com, open `@voces/vl`, then Settings, then Trusted publishing. Choose GitHub
+   Actions and fill in:
+   - organization `voces`;
+   - repository `vl`;
+   - workflow filename `publish-loader.yml`.
+
+   Under allowed actions, tick `npm publish`, so a tag publishes directly. A configuration
+   created now allows only `npm stage publish` by default.
+
+   The configuration expires unless a publish through it succeeds within 2 days, so push the
+   next `loader-v*` tag soon after.
+3. Optionally, under Publishing access, choose "Require two-factor authentication and disallow
+   tokens". Trusted publishing keeps working under that setting.
+
+Trusted publishing needs npm 11.5.1 or later, Node 22.14 or later, a GitHub-hosted runner, the
+`id-token: write` permission, and `repository.url` in `package.json` matching the repo.
