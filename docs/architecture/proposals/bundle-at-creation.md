@@ -30,9 +30,10 @@ flip filter, and a field place in a generic instance is held (`held-keyed`).
   (`compiler/fnrep_conv.vl:callRefBundleTail`) wherever the value was stored on the way.
 - **A call's key types:** its built callee operand's type, `IrVar.vTy` of `RCallRef.crFn`, as the
   builder typed it in the unit's own frame, a keyed instance's included. `crSig` is that type's
-  `$fnsig` where the type is the instance's own. For a hole or generic member read through a place
-  the builder types from the template it is not: over the `@run` corpus it names another `$fnsig`
-  in 24 programs and has no key in 220, all running.
+  `$fnsig` where the type is the instance's own. It is not the instance's own for a hole or generic
+  member read through a place the builder types from the template: there it names another
+  `$fnsig`, or none, in programs that run, so the producer's guard that it names `crSig` is
+  load-bearing until step 2.
   A same-key type drift (`u8` against `i32`, `void` against `never`) is caught only by the
   `tySameSealed` guard. The producer keeps its per-key guard, that two calls at one key have one sealed type
   (`tySameSealed`), since a shared container row may join unrelated record types. This replaces the
@@ -59,10 +60,10 @@ flip filter, and a field place in a generic instance is held (`held-keyed`).
    exclusion. Acceptance: the classes with a call in a keyed instance that take entries, counted.
    No hold moves. The verifier's checks (rule 11, `compiler/ir_verify.vl:irVerifyFlips`) land
    with step 2, once a generic or hole member's instance type is read. First, `sigKeyOfTy(vTy)` names
-   `crSig`'s `$fnsig` (today false on the 244 running programs above). Second, a check that does
-   not read the producer: each closure creation's stored units have the sealed signature of every
-   call through its class. Today a member whose own type is not assignable to a key stores its own
-   entry there, in 13 programs, one of them in a served class
+   `crSig`'s `$fnsig`, false today for the members above. Second, a check that does not read the
+   producer: each closure creation's stored units have the sealed signature of every call through
+   its class, false today where a member whose own type is not assignable to a key stores its own
+   entry there, in a served class too
    (`tests/cases/closures/hole-fn-inline-record-list-beside-other-record.vl`, whose call at that
    key never reaches it).
 2. **Generic and hole members.** No step re-runs mono after the decision. The class keys a member
