@@ -51,7 +51,9 @@ shared; a bound satisfied by a field rule the delivery seam does not hold.
 
 Today the answer is a type relation plus a fallback chain around it.
 `compiler/check_relate_core.vl:assignable` is depth-covariant through record fields and knows no
-freshness. `compiler/check_assignable.vl:assignableExprIn` decides the rest by order: literal and
+freshness. A function parameter slot is related by
+`compiler/check_relate_core.vl:fnParamSlotAssignable` (`fnSlotAssignable`, a member clause
+`fnParamMemberOf`, and `numWidens`), a second producer beside `assignable` that `deliver` absorbs. `compiler/check_assignable.vl:assignableExprIn` decides the rest by order: literal and
 numeric adoptions return before it; floors refuse what it admitted
 (`compiler/check_covar_write.vl:covarWriteThrough`,
 `compiler/check_fit_rules.vl:objShapeAdapterlessAt`, rescued by
