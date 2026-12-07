@@ -1090,6 +1090,62 @@ print(sum(v)) // refused: `i32 | f64` is a union of the bound's members; the bou
 > argument because the body's arm for the member would treat the brand as its base, which [T10.2](#t10-2)
 > allows only through the brand's own `as`.
 
+<a id="t9-14"></a>**T9.14** A call through a value that may hold more than one function has the type
+the returns of one function with no written return type would have: the join, by [types.md §T3.6](types.md#t3-6) for
+numbers and [expressions.md §E13.2](expressions.md#e13-2) for the rest, of each function's result at
+the call's argument types. The functions are every one that may reach the called value by any write
+or delivery in the module, wherever it is written: a write after the call counts, and a write
+through a list, record or map counts for every container that value may name. The set does not
+depend on order (coordinator, 2026-12-07). It may hold a function that never runs at that call, which
+can only widen the type; it never leaves one out. A write from another module does not change the
+type ([modules.md §M7.1](modules.md#m7-1)): the importer's write is checked against it.
+
+```vl
+function inc(a) { return a + 1 }
+function dbl(a) { return a * 2 }
+const xs = [inc, dbl]
+print(xs[1](3)) // prints 6: the call is f64, by the lambda written below
+xs.push((x) => x / 2.0)
+```
+
+```vl
+function inc(a) { return a + 1 }
+function dbl(a) { return a * 2 }
+const fs = [inc]
+let gs = [inc]
+gs = fs
+gs[0] = dbl // gs names fs's list, so fs[0] holds dbl
+print(fs[0](4)) // prints 8
+```
+
+```vl
+function inc(a) { return a + 1 }
+function half(a) { return a / 2.0 }
+const xs = [inc]
+let ys = [inc]
+ys[0] = half // ys may name xs's list, so xs[0] may hold half
+ys = xs
+const r: i32 = xs[0](3) // refused: `r`: expected i32, got f64
+```
+
+The door is one-way, as [statements.md §S2.3](statements.md#s2-3)'s is: a call typed only by the
+functions written before it would type the first example's call `i32`, and the lambda written after
+it would be refused. Reversing it would refuse that program; widening a call later is not a change
+any program can observe in the other direction, since `const xs = [inc, half]; print(xs[1](3))`
+prints `1.5` either way.
+
+> Status: a call whose functions return different numeric types joins them by widening, not as a
+> union: `[inc, half]`'s `xs[0](n) / 2` divides in `f64` (D18858).
+
+> Why: A call's type is part of what the program means, so it is decided at check from the
+> functions that may run there, not from the declarations that happen to fit its type, which an
+> unrelated function could change, and not from the order the program writes them in, which would
+> make moving a line change whether a program compiles. Counting a write through any alias of a
+> container makes the set order-free; the price is precision where a binding is re-pointed after a
+> write, never a function left out. TypeScript types a call through a union of functions at the
+> union of their results; Crystal types an instance variable at the union of every assignment to it
+> anywhere in the program.
+
 ## <a id="t10"></a>T10. Aliases and nominal types
 
 <a id="t10-1"></a>**T10.1** `type N = T` makes `N` another name for `T`. They are the same type everywhere,
