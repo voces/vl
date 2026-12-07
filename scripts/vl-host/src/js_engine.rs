@@ -4,7 +4,7 @@
 //!
 //! The module runs unchanged. The shim loads it through the JS loader (`js/loader/loader.js`,
 //! written beside it), which runs the program body once the instance exists and crosses every
-//! `u8[]` through the module's own helper exports (docs/architecture/proposals/js-embed.md).
+//! `u8[]` through the module's own helper exports (docs/architecture/js-embed.md).
 
 use super::*;
 use std::path::{Path, PathBuf};

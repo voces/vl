@@ -21,6 +21,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
+import { load } from "../../js/loader/loader.js";
 import { binaryen, COMPILER, ROOT, SKIP as NO_VL, STD, VL } from "./support/vl.ts";
 
 const WASM_OPT = binaryen("wasm-opt");
@@ -52,13 +53,8 @@ const build = (src: string, out: string, flags: string[]) => {
 
 /** Call `fn(arg)` on the module, which must trap; the engine's stack trace. */
 const trapTrace = async (wasm: string, fn: string, arg: number): Promise<string> => {
-  // Every import is stubbed: the cases trap before an import's answer could matter.
-  const module = new WebAssembly.Module(new Uint8Array(readFileSync(wasm)));
-  const imports: Record<string, Record<string, () => number>> = {};
-  for (const i of WebAssembly.Module.imports(module)) {
-    (imports[i.module] ??= {})[i.name] = () => 0;
-  }
-  const instance = await WebAssembly.instantiate(module, imports);
+  // The module runs unrewritten (`deferStart: false`), so a frame's offset is the built module's.
+  const { instance } = await load(new Uint8Array(readFileSync(wasm)), { print: () => {}, deferStart: false });
   try {
     const got = (instance.exports[fn] as (n: number) => number)(arg);
     throw new Error(`${wasm}: ${fn}(${arg}) returned ${got}, want a trap`);

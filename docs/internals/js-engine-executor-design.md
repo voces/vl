@@ -74,7 +74,7 @@ JavaScript's WebAssembly API has no way to construct a GC struct or array, or to
 
 **It is closed by the program's own exports.** A program that crosses a `u8[]` exports helpers
 that build and read one inside the module: `__vl_u8_new__`, `__vl_u8_set__`, `__vl_u8_from__`,
-`__vl_u8_len__` and `__vl_u8_get__` ([`js-embed`](../architecture/proposals/js-embed.md)). Every
+`__vl_u8_len__` and `__vl_u8_get__` ([`js-embed`](../architecture/js-embed.md)). Every
 value the shim hands in is therefore one the module allocated, as an `-O3` build's
 `--closed-world` assumes. No second module is involved, and nothing depends on the engine
 canonicalising types across modules. The shim reaches the helpers through the JS loader

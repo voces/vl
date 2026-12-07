@@ -7,6 +7,7 @@
 //
 // Run: node --test tests/node/
 import { test } from "node:test";
+import { load } from "../../js/loader/loader.js";
 import type { Worker } from "node:worker_threads";
 import { assertEq as eq, build, SKIP } from "./support/vl.ts";
 import { call, withWorkers } from "./support/workers.ts";
@@ -19,7 +20,7 @@ export function grow(n: i32): i32 { return __memory_grow__(n) }
 `;
 
 test("shared-memory: a defined shared memory is exported backed by a SharedArrayBuffer", { skip: SKIP }, async () => {
-  const { instance } = await WebAssembly.instantiate(build(POKE, ["--shared-memory=4"]) as BufferSource, {});
+  const { instance } = await load(build(POKE, ["--shared-memory=4"]), { print: () => {} });
   const mem = instance.exports.memory as WebAssembly.Memory;
   if (!(mem.buffer instanceof SharedArrayBuffer)) {
     throw new Error("the exported memory is not backed by a SharedArrayBuffer");
@@ -233,10 +234,10 @@ test("shared-memory: a release to a mark another instance rewound below does not
   const bytes = build(TWO, ["--import-memory", "--shared-memory=16"]);
   const memory = new WebAssembly.Memory({ initial: 1, maximum: 16, shared: true });
   const mk = async () =>
-    (await WebAssembly.instantiate(bytes as BufferSource, {
-      env: { memory },
-      imports: new Proxy({}, { get: () => () => {} }),
-    })).instance.exports as Record<string, (...a: number[]) => number>;
+    (await load(bytes, { memory, print: () => {} })).instance.exports as Record<
+      string,
+      (...a: number[]) => number
+    >;
   const A = await mk(), B = await mk();
   const m0 = B.mark();
   B.alloc(32, 0xb);
@@ -460,7 +461,7 @@ test("shared-memory: Workers racing to grow up to the max each trap only when it
 test("shared-memory: growth is in place up to the max, and -1 past it; a JS view is not detached", { skip: SKIP }, async () => {
   const bytes = build(POKE, ["--import-memory", "--shared-memory=3"]);
   const memory = new WebAssembly.Memory({ initial: 1, maximum: 3, shared: true });
-  const { instance } = await WebAssembly.instantiate(bytes as BufferSource, { env: { memory } });
+  const { instance } = await load(bytes, { memory, print: () => {} });
   const f = instance.exports as Record<string, (...a: number[]) => number>;
   const before = new Int32Array(memory.buffer);
   f.put(8, 77);

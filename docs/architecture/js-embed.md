@@ -1,9 +1,8 @@
 # One JavaScript loader over facts the module carries (`js-embed`)
 
-[Architecture](../README.md) › [Proposals](README.md) › `js-embed`
+[Architecture](README.md) › `js-embed`
 
-**Status:** partial. Steps 1 and 2 are built: the section, the helpers, the loader, `VlApi`, and
-the node shim on the loader. Step 3 is not.
+**Status:** built
 
 **Invariant.** Every crossing kind a JavaScript host needs is written into the module's `vl-abi`
 section, from the checked type and the rep that the import or export signature is written from.
@@ -35,7 +34,7 @@ into an instance.
 |---|---|---|
 | **The emitter** (VL) | The `vl-abi` section. The boundary helpers: exports that build and read a `u8[]` and a `string` inside the module. The `.d.ts` (`vl build --dts`, which exists today). | These are facts about one module's types. Only the compiler knows them, and every one of them changes when the emitter changes. |
 | **The loader** (one JS file, the npm artifact) | `load(bytes, options)`. Print routed to a sink. Externs checked against the module's imports. The default externs. Exports wrapped and checked by kind. Opaque references branded. The program body deferred until the instance exists. A memory view that follows growth. | It must call `WebAssembly.instantiate`, so it cannot be VL. It does not depend on the module, so one copy serves every module. |
-| **Each host** | Its own effects: the playground's DOM and worker, trap rendering through `compiler/trapHost.ts`, and the Node implementation of the [`host-floor`](../host-floor.md) rows in `engine_shim.mjs`. | These are one host's policy or capability, not facts about the module. |
+| **Each host** | Its own effects: the playground's DOM and worker, trap rendering through `compiler/trapHost.ts`, and the Node implementation of the [`host-floor`](host-floor.md) rows in `engine_shim.mjs`. | These are one host's policy or capability, not facts about the module. |
 
 **Why the facts go in a section and not in generated JS** (`vl build --js`):
 
@@ -46,7 +45,7 @@ into an instance.
 - Any host language can read the section. The Rust host reads it in place of `vl-extern-bool`.
 
 **Why the helpers are program exports and not a host-built companion.**
-[js-engine-executor-design](../../internals/js-engine-executor-design.md) preferred a companion
+[js-engine-executor-design](../internals/js-engine-executor-design.md) preferred a companion
 module so that module bytes would not change. Since then, `--closed-world` has forced the
 constructors into the program (`__vl_u8_new__`, `__vl_u8_set__`, `__vl_u8_from__`), and the
 companion now only reads. Exporting the readers as well removes the second module and the
@@ -62,7 +61,7 @@ entry, with no type parsing. It calls the export once the instance exists, and i
 code-offset delta to the trap renderer.
 
 The emitted module, and the raw ABI that a plain `instantiate` sees, do not change. This answers
-the open line in [`thin-host`](thin-host.md) about `js_engine.rs`'s start rewrite: it becomes the
+the open line in [`thin-host`](proposals/thin-host.md) about `js_engine.rs`'s start rewrite: it becomes the
 loader's job, done once, in JS.
 
 ## What is published, versioned, and how
@@ -86,7 +85,7 @@ loader's job, done once, in JS.
     kinds 0-8". Nothing is passed raw.
   - A module with no section, because it was built earlier or stripped, still loads. Print and
     externs work, and every export is raw, as the `.d.ts`'s `VlExports` describes.
-  - Neither side moves in lockstep with the other, as in [`thin-host`](thin-host.md): each side
+  - Neither side moves in lockstep with the other, as in [`thin-host`](proposals/thin-host.md): each side
     names what it lacks.
 - **The owner publishes.** The owner runs `cd js/loader && npm publish --access public` from the
   owner's npm account. No CI job holds a token.
@@ -124,7 +123,7 @@ public names and `memory` are dropped exactly as the section drops them.
 - A position with a scalar valtype is kind 1-5 only when its type is exactly that primitive.
   Any other type a scalar holds, such as `boolean | null`, a literal union or a tagged function
   value, is kind 9. A kind-9 byte is followed by its domain key, the position type's canonical id
-  ([`ty-canon`](../ty-canon.md)),
+  ([`ty-canon`](ty-canon.md)),
   and a token crosses back only into a position with an equal key. A type that may hold a
   function has the empty key and crosses out only, because two values of one function type may
   be numbered by different tag families. A position with a reference valtype is kind 6, 7 or 8. So `string | null`
@@ -134,7 +133,7 @@ public names and `memory` are dropped exactly as the section drops them.
 - An exported global is exposed read-only through the loader's view, read by its kind. The raw
   `WebAssembly.Global` stays on `vl.instance`, unchecked.
 - Extern rows carry kinds 1-5 only. Strings and lists do not cross an extern
-  ([extern guide](../../guide/extern.md)); kinds 6-9 occur only on export rows.
+  ([extern guide](../guide/extern.md)); kinds 6-9 occur only on export rows.
 
 **One producer of the kind.** One emitter function gives the kind of a signature position. It
 reads two things:
@@ -144,7 +143,7 @@ reads two things:
 
 The function is exhaustive over the valtype kinds, so a new rep is classified before it can
 cross. A scalar type at a reference valtype is a compiler defect: an internal error naming the
-[`rep`](../rep/README.md) invariant, not a program refusal.
+[`rep`](rep/README.md) invariant, not a program refusal.
 
 `vl-abi` and `emit_dts.vl` both read this function. This deletes `emit_dts.vl:dtsAnnIsBool`,
 which reads the annotation's spelling and so misses an inferred `boolean` result.
@@ -220,7 +219,6 @@ vl.instance;               // the raw instance
 - `__vl_str_of_u8__` trusts its caller to pass UTF-8. The loader passes only `TextEncoder`
   output, but a host that calls the export directly can build a string that is not UTF-8.
 - The helpers copy one byte per call.
-- Step 3 is not built. Until it is, the tests keep their own print stubs.
 
 ## How it is checked
 
@@ -241,43 +239,13 @@ No new gate. The checks are added to existing test files:
   - a foreign opaque reference.
 
   It is TypeScript because it tests the loader's JS API, which a VL program cannot call.
-- A meta test (`tests/node/meta/`) refuses `WebAssembly.instantiate` or `new WebAssembly.Instance`
-  on a user module outside the loader. The exceptions are named: the seed loaders, and the worker
-  source strings in `shared_memory*.ts`, because a worker built from a string cannot import a
-  file.
+- `tests/vl-scripts/js_loader_sites.test.vl` refuses a tracked JS or TS file outside the loader
+  that calls `WebAssembly.instantiate` or `new WebAssembly.Instance`, unless
+  `tests/vl-scripts/wasm-instantiate-sites.txt` lists it with one of a closed set of reasons:
+  - the seed;
+  - a test of the raw ABI the loader sits on (`extern.ts`, `dts.ts`, `import_memory.ts`);
+  - a module compiled once and posted to Workers (`shared_memory*.ts`, the guide's `workers.md`);
+  - a module VL did not build;
+  - a bundle of the loader.
 - `tests/vl_engine_test.ts` covers the shim once it uses the loader. It gains a program that only
   writes through the floor (`__fs_write__`).
-
-## How it would be built
-
-1. **The section, the helpers and the loader.**
-   - It adds the crossing-kind function, the `vl-abi` writer, the four new helpers, the helper
-     predicate, `js/loader/`, `VlApi`, the tests above, and a rewrite of the extern guide's
-     "Providing the imports" section around `load`.
-   - It deletes `compiler/vlHostImports.ts`, and `renderF32.ts` moves into the loader. Their
-     callers import the loader instead: the playground's `runtime.ts`, and in `tests/node/`
-     `exported_memory.ts`, `extern.ts`, `playground_runtime.ts`, `playground_lsp_wasm.ts` and
-     `host_float_print.ts`; also `scripts/alloc-census.ts` and `bench/vs-rust/bench.ts`.
-   - It also deletes `emitExternBoolSection`, `dtsAnnIsBool` and `hostBuildsU8List`.
-   - The seed-size rise is named in a ratchet-ledger entry, because the seed has entry exports.
-2. **The shim onto the loader.** `engine_shim.mjs` keeps the floor and the trap file. It takes
-   print, the externs, `u8[]` marshalling and start deferral from the embedded loader. This step
-   deletes:
-   - the shim's print sinks and its `renderF32` copy;
-   - `js_engine.rs`'s `companion`, `start_as_export` and the `u8_list` scan in `read_facts`;
-   - the `u8.wasm` file and `refuseCompanion`.
-
-   It also rewrites the companion section of js-engine-executor-design.
-3. **The remaining hand-written stubs.** These move to `load(bytes, { print: () => {} })`:
-   - in `tests/node/`: `initial_memory.ts`, `import_memory.ts`, `addr2line.ts` and the `Proxy`
-     stubs;
-   - the guide snippets in `workers.md` and `writing-bytes.md`.
-
-   Then the meta test lands.
-
-Seed loaders are out of scope. The seed has no imports and is not a user program.
-
-## Open questions
-
-- **The package name.** It belongs to the owner's npm account, so the owner sets it at the first
-  publish. Until then `package.json` carries a placeholder, and no code depends on the name.
