@@ -1168,11 +1168,11 @@ whose extra function never runs at the call, as the second and third examples ar
 set would accept them, but it would also narrow the type of calls in programs accepted today.
 
 > Status: a call whose functions return different numeric types joins them by widening, not as a
-> union: `[inc, half]`'s `xs[0](n) / 2` divides in `f64` (D18858). A function written into the set
+> union: a call through `[inc, half]` at `n: i32`, divided by `2`, divides in `f64` (D18858). A function written into the set
 > after the call, whose result is wider than the call's type from the functions before it, is
 > refused at the call ("write the lambda before this call", D18931). A write through a binding
-> re-pointed at the list after it is not counted: `gs = fs; gs[0] = dbl` leaves `fs[0](4)` running
-> `inc` (D18859).
+> re-pointed at the list after it is not counted: after `gs = fs; gs[0] = dbl`, a call through
+> `fs` at its first element still runs `inc` (D18859).
 
 > Why: A call's type is part of what the program means, so it is decided at check from the
 > functions that may run there, not from the declarations that happen to fit its type, which an
