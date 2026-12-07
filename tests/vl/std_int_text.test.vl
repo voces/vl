@@ -1,0 +1,299 @@
+// `std:fmt`'s integer text halves, `parseI64` and `parseI32`, the exact inverses of `toString`:
+// graded over the grammar's whole surface (both signs, leading zeros, both widths' boundaries and
+// one past each), the refusals, the subset rule against `parseF64`, the round trip over every i64
+// class plus 2,000 xorshift64 values, and the method / free call spellings. The expected column
+// was derived from the stated grammar `"-"? digit+` plus an inclusive range test in arbitrary
+// precision, not from the implementation; the round-trip decimals are pinned in
+// `support/int_roundtrip.txt` (the 17 named values, then the 2,000 random ones).
+
+import { fail, it } from "std:test"
+import { parseF64, parseI32, parseI64, toString } from "std:fmt"
+import { join, split } from "std:str"
+import { IoError, readTextFile } from "std:fs"
+
+// `[input, parseI64 answer, parseI32 answer]`; `NULL` is a refusal. The first 39 rows are the
+// accepted spellings, the rest are outside the grammar.
+const ACCEPTED_ROWS = 39
+const CASES: string[][] = [
+  ["0", "0", "0"],
+  ["1", "1", "1"],
+  ["42", "42", "42"],
+  ["-1", "-1", "-1"],
+  ["-42", "-42", "-42"],
+  ["1234567890", "1234567890", "1234567890"],
+  ["-1234567890", "-1234567890", "-1234567890"],
+  ["-0", "0", "0"],
+  ["-00", "0", "0"],
+  ["007", "7", "7"],
+  ["0000000000000000000000042", "42", "42"],
+  ["-007", "-7", "-7"],
+  ["0000000000000000000000000", "0", "0"],
+  ["2147483646", "2147483646", "2147483646"],
+  ["2147483647", "2147483647", "2147483647"],
+  ["2147483648", "2147483648", "NULL"],
+  ["-2147483647", "-2147483647", "-2147483647"],
+  ["-2147483648", "-2147483648", "-2147483648"],
+  ["-2147483649", "-2147483649", "NULL"],
+  ["4294967295", "4294967295", "NULL"],
+  ["4294967296", "4294967296", "NULL"],
+  ["9223372036854775806", "9223372036854775806", "NULL"],
+  ["9223372036854775807", "9223372036854775807", "NULL"],
+  ["9223372036854775808", "NULL", "NULL"],
+  ["9223372036854775809", "NULL", "NULL"],
+  [
+    "-9223372036854775807", "-9223372036854775807", "NULL",
+  ],
+  [
+    "-9223372036854775808", "-9223372036854775808", "NULL",
+  ],
+  ["-9223372036854775809", "NULL", "NULL"],
+  ["-9223372036854775810", "NULL", "NULL"],
+  ["18446744073709551615", "NULL", "NULL"],
+  ["18446744073709551616", "NULL", "NULL"],
+  ["99999999999999999999999999", "NULL", "NULL"],
+  ["-99999999999999999999999999", "NULL", "NULL"],
+  [
+    "340282366920938463463374607431768211456", "NULL", "NULL",
+  ],
+  [
+    "00000000000000000000009223372036854775807", "9223372036854775807", "NULL",
+  ],
+  [
+    "-00000000000000000000009223372036854775808", "-9223372036854775808",
+    "NULL",
+  ],
+  ["9007199254740992", "9007199254740992", "NULL"],
+  ["9007199254740993", "9007199254740993", "NULL"],
+  ["9007199254740994", "9007199254740994", "NULL"],
+  ["", "NULL", "NULL"],
+  ["-", "NULL", "NULL"],
+  ["+", "NULL", "NULL"],
+  ["+0", "NULL", "NULL"],
+  ["+3", "NULL", "NULL"],
+  ["+2147483647", "NULL", "NULL"],
+  ["+9223372036854775807", "NULL", "NULL"],
+  ["--1", "NULL", "NULL"],
+  ["++1", "NULL", "NULL"],
+  ["+-1", "NULL", "NULL"],
+  ["-+1", "NULL", "NULL"],
+  ["1-", "NULL", "NULL"],
+  ["1+", "NULL", "NULL"],
+  ["1.0", "NULL", "NULL"],
+  ["1.", "NULL", "NULL"],
+  [".1", "NULL", "NULL"],
+  [".", "NULL", "NULL"],
+  ["1e3", "NULL", "NULL"],
+  ["1E3", "NULL", "NULL"],
+  ["1e+3", "NULL", "NULL"],
+  ["-1e3", "NULL", "NULL"],
+  [" 1", "NULL", "NULL"],
+  ["1 ", "NULL", "NULL"],
+  [" ", "NULL", "NULL"],
+  ["\t1", "NULL", "NULL"],
+  ["1\t", "NULL", "NULL"],
+  ["0x10", "NULL", "NULL"],
+  ["0X10", "NULL", "NULL"],
+  ["0b101", "NULL", "NULL"],
+  ["0o17", "NULL", "NULL"],
+  ["1_000", "NULL", "NULL"],
+  ["1,000", "NULL", "NULL"],
+  ["abc", "NULL", "NULL"],
+  ["1a", "NULL", "NULL"],
+  ["a1", "NULL", "NULL"],
+  ["NaN", "NULL", "NULL"],
+  ["Infinity", "NULL", "NULL"],
+  ["-Infinity", "NULL", "NULL"],
+  ["１２３", "NULL", "NULL"],
+  ["१२३", "NULL", "NULL"],
+  ["1 2", "NULL", "NULL"],
+  ["٣", "NULL", "NULL"],
+]
+
+function show64(v: i64 | null): string {
+  if v is null { return "NULL" }
+  return toString(v)
+}
+
+function show32(v: i32 | null): string {
+  if v is null { return "NULL" }
+  return toString(v)
+}
+
+function report(what: string, bad: string[], total: i32) {
+  if bad.length > 0 {
+    fail(
+      what
+        + " on "
+        + toString(bad.length)
+        + "/"
+        + toString(total)
+        + ":\n  "
+        + join(bad, "\n  "),
+    )
+  }
+}
+
+// Over the grammar's whole surface `parseI64` answers exactly the integer the string denotes, and
+// null when it denotes none; out of range is null and not a wrap ("9223372036854775808" must not
+// come back as i64 min).
+it("std:fmt: parseI64 agrees with the arbitrary-precision oracle", () => {
+  const bad: string[] = []
+  for c in CASES {
+    const got = show64(parseI64(c[0]))
+    if got != c[1] { bad.push("\"" + c[0] + "\" want=" + c[1] + " got=" + got) }
+  }
+  report("parseI64 disagrees with the oracle", bad, CASES.length)
+})
+
+// The same surface through `parseI32`, whose narrower range is the point: "2147483648" and
+// "-2147483649" are null, not the wrapped i32 that `parseI64` plus an unchecked `as i32` gives.
+it("std:fmt: parseI32 agrees with the arbitrary-precision oracle", () => {
+  const bad: string[] = []
+  for c in CASES {
+    const got = show32(parseI32(c[0]))
+    if got != c[2] { bad.push("\"" + c[0] + "\" want=" + c[2] + " got=" + got) }
+  }
+  report("parseI32 disagrees with the oracle", bad, CASES.length)
+})
+
+// The grammars only `parseF64` accepts ("1.0", "1e3") make the integer one a strict subset, plus
+// the ones neither accepts (whitespace, "0x10", digit separators, non-ASCII digits); a leading
+// "+" is refused at every spelling so std runs one number dialect.
+it(
+  "std:fmt: both integer parsers refuse everything outside the grammar",
+  () => {
+    const bad: string[] = []
+    let i = ACCEPTED_ROWS
+    while i < CASES.length {
+      const s = CASES[i][0]
+      const a = show64(parseI64(s))
+      const b = show32(parseI32(s))
+      if a != "NULL" { bad.push("parseI64(\"" + s + "\") → " + a) }
+      if b != "NULL" { bad.push("parseI32(\"" + s + "\") → " + b) }
+      i = i + 1
+    }
+    report(
+      "accepted inputs it should refuse",
+      bad,
+      CASES.length - ACCEPTED_ROWS,
+    )
+  },
+)
+
+// The integer grammar is a strict subset of `parseF64`'s, so no string parses as an integer and
+// fails as a float; that is what makes choosing between the two a choice of type, never of
+// dialect. Acceptance only: the two disagree about the VALUE above 2^53 on purpose.
+it("std:fmt: the integer grammar is a strict subset of parseF64's", () => {
+  const bad: string[] = []
+  for c in CASES {
+    if !(parseI64(c[0]) is null) && parseF64(c[0]) is null {
+      bad.push("\"" + c[0] + "\" parses as an integer but not as a float")
+    }
+  }
+  report("the integer grammar escaped parseF64's", bad, CASES.length)
+})
+
+const SEED: i64 = 88172645463325252
+let seed: i64 = SEED
+
+function nextBits(): i64 {
+  seed = seed ^ (seed << 13)
+  seed = seed ^ (seed >>> 7)
+  seed = seed ^ (seed << 17)
+  return seed
+}
+
+// i64 min has no decimal literal in VL (its magnitude overflows a positive i64 before any minus
+// applies), so the named values are spelled with the bound expressions the module itself uses.
+function fixedValues(): i64[] {
+  const min: i64 = 0 - 9223372036854775807 - 1
+  return [
+    0,
+    1,
+    -1,
+    9,
+    10,
+    -10,
+    2147483647,
+    -2147483648,
+    2147483648,
+    -2147483649,
+    9007199254740992,
+    9007199254740993,
+    -9007199254740993,
+    9223372036854775807,
+    9223372036854775806,
+    min,
+    min + 1,
+  ]
+}
+
+// `toString(n).parseI64() == n` for every i64, graded in two steps so a failure says which half
+// broke: the rendering must equal the pinned decimal, and the parse must read it back.
+it(
+  "std:fmt: toString(n).parseI64() round-trips every i64 (min/max + 2000 random)",
+  () => {
+    const txt = readTextFile("tests/vl/support/int_roundtrip.txt")
+    if txt is IoError { fail("could not read the pinned decimals: " + txt.msg) }
+    const wants = split(txt, "\n")
+    wants.pop()
+    const fixed = fixedValues()
+    const total = fixed.length + 2000
+    if wants.length != total {
+      fail(
+        "want "
+          + toString(total)
+          + " pinned values, got "
+          + toString(wants.length),
+      )
+    }
+    seed = SEED
+    const badRender: string[] = []
+    const badParse: string[] = []
+    let i = 0
+    while i < total {
+      const n: i64 = if i < fixed.length { fixed[i] } else { nextBits() }
+      const rendered = toString(n)
+      if rendered != wants[i] {
+        badRender.push("n=" + wants[i] + " toString=" + rendered)
+      } else {
+        const back = show64(parseI64(rendered))
+        if back != rendered {
+          badParse.push(
+            "n=" + wants[i] + " rendered=" + rendered + " parsed=" + back,
+          )
+        }
+      }
+      i = i + 1
+    }
+    report("toString disagrees with the pinned decimals", badRender, total)
+    report("the round trip broke", badParse, total)
+  },
+)
+
+// `self`-first is the module's convention, and it is what makes `"42".parseI64()` a method call:
+// both spellings must reach the same function, at both widths and on a rejected input.
+it(
+  "std:fmt: parseI64/parseI32 answer identically as a method and as a free call",
+  () => {
+    const got = [
+      show64("42".parseI64()),
+      show64(parseI64("42")),
+      show64("-9223372036854775808".parseI64()),
+      show64(parseI64("-9223372036854775808")),
+      show64("1.0".parseI64()),
+      show64(parseI64("1.0")),
+      show32("42".parseI32()),
+      show32(parseI32("42")),
+      show32("2147483648".parseI32()),
+      show32(parseI32("2147483648")),
+    ]
+    const want = [
+      "42", "42", "-9223372036854775808", "-9223372036854775808", "NULL",
+      "NULL", "42", "42", "NULL", "NULL",
+    ]
+    if join(got, ",") != join(want, ",") {
+      fail("want " + join(want, ",") + ", got " + join(got, ","))
+    }
+  },
+)
