@@ -8,11 +8,11 @@
 exactly as a hand-written wrapper would); no new rule.
 
 **Invariant.** Every call through a class [`fnrep`](../fnrep/README.md) decides, at signature `s`,
-reaches for each member unit `u` a unit whose sealed signature, parameters and result, is `s`:
-`u` itself, or the generic member's instance, when its sealed signature is `s`; else one
-conversion unit `u@s` over `u` (or over the member's instance at `s`'s parameters), which delivers
-`s`'s parameters to the callee's and the callee's result to `s`'s result. There is one `u@s` per
-member unit and signature, whatever site the value was delivered at.
+reaches each member at `s`: its unit, or the generic member's instance, when that unit's sealed
+signature (parameters and result) is `s`; else that unit with `s`'s parameters delivered to it and
+its result delivered to `s`'s result, by the delivery conversion every other move uses
+([`built-ty`](built-ty.md)). Whatever site the value was delivered at, the conversion is the
+class's, made at the call, never the delivery site's.
 
 ## Prevents by construction
 
@@ -24,74 +24,68 @@ an arm of a union) gets none, and the call meets the member's own signature.
 
 ## Interface
 
-- **Producer of the demand:** `compiler/ir_fnrep.vl:irFnrepDecide`. A class's member units and its
-  signature set `S` are known there (step 3 of the fnrep page). For each member unit `u` and each
-  `s` in `S` where `creationUnitAt` finds no unit whose full sealed signature is `s`, the decision
-  records the demand `(u, s)`. `instOf` keys a generic member's instance by the call's parameters,
-  so the demand compares the instance's result with `s`'s too.
-- **Producer of the unit:** the IR builder builds each demanded `u@s` before the rebuild, as an
-  `IrFn` of `s`'s parameters whose body calls `u` and returns the result. Each parameter and the
-  result cross by the delivery conversion every other move uses ([`built-ty`](built-ty.md)), so no
-  conversion is written for this unit alone; it converts parameters, the result, or both. A
-  capturing member's `u@s` is built in `u`'s frame and shares its environment.
-- **Readers:** `creationUnitAt` answers `u@s` for a demanded pair, so the decided call path reads it
-  unchanged: `flipArmsOf`, read by the builder through `irFnrepFlipArms` for a Direct or Tag call,
-  and the table index a Closure creation stores for its class's one signature. The legacy
-  co-readers `compiler/wasmEmit.vl:tagDispatchArms` (the check-time tag set) and
-  `compiler/emit_bundle.vl:bundleFieldOfCall` (the legacy bundle record) serve held classes and are
-  not changed; the decision does not decide Bundle, so a decided Closure class called at several
-  signatures stays held until FNREP R2's bundle step.
-- **The adapted value (step 6):** the check writes, at each site its adapter rewrites
-  (`fvaAdapt`, `fvaAdaptNullable`, `fvaAdaptCovRead`), the value node the adapter delivers; the
-  walk reads it to record a move, and the builder reads it to build the value for a decided class.
-  It is deleted with the adapter at FNREP R4.
-- **Checked by:** verifier rule 11 (`compiler/ir_verify.vl:irVerifyFlips`) gains a check that does
-  not read the producer: each arm's callee unit's sealed signature equals the call's signature, and
-  so does the unit a Closure creation stores. A unit at another signature is refused at build.
+- **Direct and Tag classes:** the invariant holds today by the decided call path. `flipArmsOf`
+  records each member's unit at the call's signature (`creationUnitAt`), and the builder's arm
+  (`compiler/ir_build.vl:flipArm`) calls that unit through `directCallAt`, which delivers each
+  argument at the unit's parameter rep, and converts the unit's result to the call's rep
+  (`tagArmConverted`), so the conversion is made per arm, at the call.
+- **Closure classes:** a decided Closure class stores a table index, called through
+  `call_indirect` at the call's signature, so a member at another signature needs a conversion
+  unit `u@s`: an `IrFn` of `s`'s parameters calling `u`, built by the IR builder before the
+  rebuild, one per member unit and signature, sharing a capturing member's environment. Today
+  nothing builds it and nothing holds such a class: a decided Closure class whose member's unit has
+  another sealed signature than the call's is called through `call_indirect` at the call's
+  signature and traps. A capturing value delivered inside a generic body gets no check-time
+  adapter, so this is reached whenever one is called at a wider signature.
+- **Legacy co-readers:** `compiler/wasmEmit.vl:tagDispatchArms` (the check-time tag set) and
+  `compiler/emit_bundle.vl:bundleFieldOfCall` (the legacy bundle record) serve held classes; the
+  decision does not decide Bundle, so a decided Closure class called at several signatures stays
+  held until FNREP R2's bundle step.
+- **Checked by:** a Direct or Tag arm is checked today by verifier rule 2, which checks each arm
+  call against its callee's signature and the `let`'s rep. Verifier rule 11
+  (`compiler/ir_verify.vl:irVerifyFlips`) gains a check that does not read the producer: a
+  Closure creation's stored unit, legacy-built or rebuilt, has the sealed signature of every call
+  through its class, so a unit at another signature is refused at build.
 
 ## How it would be built
 
-1. `irFnrepDecide` records the demands on the full sealed signature; `creationUnitAt` answers the
-   demanded unit.
-2. The IR builder builds the demanded units after the decision and before the rebuild, in the
-   order the decision listed them.
-3. Verifier rule 11 gains the signature check.
-4. The hold that keeps a Direct class whose member's set legacy holds untagged elsewhere
-   (`held-shared-set`) is measured on the corpus: a Direct class marks no set, so the hold is
-   lifted for it unless the measurement shows a reader that needs it.
-5. A union with one function arm is recorded as a place of the class, so a call through the arm
+1. Verifier rule 11 gains the Closure-signature check, which turns the Closure gap above from a
+   trap into a build refusal until step 3 lands.
+2. A union with one function arm is recorded as a place of the class, so a call through the arm
    joins `S`; measured on the corpus before it lands.
-6. Then, as its own change, the retirement: the check records, at each site its adapter rewrites,
+3. The conversion unit for a decided Closure class, demanded by `irFnrepDecide` for each member
+   unit and call signature its unit does not have, and read by the Closure creation's stored
+   index.
+4. Then, as its own change, the retirement: the check records, at each site its adapter rewrites,
    the value node the adapter delivers, one column generalising the eta sites' value
    (`compiler/check_elab_cap.vl:fnTagEtaValueAt`). The walk reads that column to record the site
    as a move of the value into the destination, not a creation of the adapter lambda, and the
    builder, for a decided class, builds the value, not the lambda. Neither reads the adapter's
-   shape.
+   shape. It retires, for every class the decision owns, the walk's creation record of the
+   adapter lambda built by `compiler/check_assignable.vl:fvaAdapt`, `fvaAdaptNullable` and
+   `fvaAdaptCovRead`, and its rebuild.
 
-A held class keeps today's storage and today's adapter. Steps 1 to 3 alone make the invariant hold
-for every decided Direct and Tag class; a site the check adapted is already a member at `s`, so no
-demand is made there and the two producers never act on one pair.
-
-Step 6 retires, for every class the decision owns, the walk's creation record of the adapter
-lambda built by `compiler/check_assignable.vl:fvaAdapt`, `fvaAdaptNullable` and `fvaAdaptCovRead`,
-and its rebuild: the class's `u@s` is the conversion.
+A held class keeps today's storage and today's adapter, which a delivery inside a generic body
+does not get. The classes held because their storage is a fact of the type close at FNREP R4,
+which moves storage out of the type: `held-shared-set` (a Direct or Tag class's set is marked
+tagged, and every node typed with that set, places or not, would read it so; a hold narrowed to
+the class's places loses runs) and `held-keyed-plain`.
 
 Left until FNREP R4, which deletes them with the last hold: the check still writes the adapter for
 every delivery, since it runs before the decision; `compiler/check_core_state.vl:fvaAdaptedFrom`
 and its reader `compiler/emit_elab.vl:eplBoundOf`, which the elaboration reads before the decision
 exists; and the check's own readers of the rewrite (`fvaBuilt`, the eta notes). When R4 deletes
 them, the slot walk's bound (`eplBoundOf`) still needs the type a value enters its conversion at:
-it then reads `u@s`'s source type through one reader, or a hole maker's lambda delivered at a
+it then reads the conversion's source type through one reader, or a hole maker's lambda delivered at a
 wider result loses its own result and traps.
 
-Acceptance: once steps 1 to 5 land, the class's neighbours run with the decision on: a generic
-member at a wider result, a parameter-only widening, a Tag class of two members, a result
-position and an alias inside the generic. A container place stays held. The A/B over every `@run`
-program is unchanged except named improvements. The pins of the adapter's bound,
-`tests/cases/generics/generic-maker-lambda-delivered-at-wider-numeric-result.vl` and
+Acceptance: a call through a one-function-arm union whose class is decided runs (step 2); a
+capturing closure delivered through a generic's function parameter or result and called at a
+wider result, a wider parameter or a numeric widening runs (step 3); the A/B over every `@run`
+program is unchanged except named improvements. The pins of the adapter's
+bound, `tests/cases/generics/generic-maker-lambda-delivered-at-wider-numeric-result.vl` and
 `tests/cases/closures/hole-maker-value-used-at-two-results.vl`, keep running at every step.
 
 ## Open questions
 
-- Whether step 4's measurement finds a reader of `held-shared-set` that a Direct class needs.
-- Whether step 5's union arm place joins classes that today decide apart, measured on the corpus.
+- Whether step 2's union arm place joins classes that today decide apart, measured on the corpus.
