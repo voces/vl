@@ -482,8 +482,10 @@ print(twice(p)) // prints P
 
 <a id="t9-8"></a>**T9.8** A generic function that calls itself at a type built from its own type parameter,
 and a generic alias that names itself at a larger argument, are refused. An un-annotated parameter
-is a type parameter here. The function is refused only where a call reaches it: one no call reaches
-makes no instance and is not refused.
+counts, since it is a type parameter ([T9.5](#t9-5)). Either is refused only where the program
+instances it: where it is called or taken as a value at a concrete type, at the top level or in a
+body the program instances, and every non-generic function's body counts. A function or alias the
+program does not instance is not refused.
 
 ```vl
 function f<T>(u: T | null, n: i32) { // refused: binds `T` to a type built from itself
@@ -507,11 +509,14 @@ const x: L<i32> = { v: 1, next: null }
 > Why: Each instance is compiled separately, and these need infinitely many. Capping the depth
 > would make whether a program runs depend on its input. A uniform representation for exactly
 > these generics would lift the refusal later. The growth is a property of instantiation, so a
-> function no call reaches makes no instance and nothing to refuse (coordinator ruling,
-> 2026-12-07).
+> function or alias the program does not instance has nothing to refuse. Relaxing this is free;
+> withdrawing it would refuse programs that hold an unreached growing function, which compile
+> today.
 
 > Status: a lambda that grows its own un-annotated parameter is refused when the function around
-> it is reached, whether or not anything calls the lambda (D18866).
+> it is reached, whether or not anything calls the lambda (D18866). An un-annotated growing
+> function taken as a value and called through a parameter passes the check and is refused at
+> emit, where the `<T>` spelling is refused at check (D18867).
 
 <a id="t9-9"></a>**T9.9** A generic call whose argument is a union of list or map types, each member of
 which binds the type parameter, dispatches at run time on the value's member: each member's value
