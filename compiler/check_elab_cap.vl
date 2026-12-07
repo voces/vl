@@ -141,6 +141,8 @@ import {
   tailPushMatchArms,
   tsMentionsAnyName,
   unwrapParen,
+  callMarksCarry,
+  mkCallN,
 } from "./ast"
 import { curFnDeclIx, inferQuiet, quietDepth } from "./check_cursor"
 import { monoRecheckDepth } from "./check_list_union"
@@ -158,8 +160,8 @@ import {
   strListHas,
   strListIndexOf,
 } from "./listutil"
-import { identArmNote, identDeclOf, identIsArm, nodeSrcOf } from "./symbols"
-import { nodeTyIxOf, nodeTySetGrow } from "./check_node_tys"
+import { identArmNote, identDeclOf, identIsArm, nodeSrcNote, nodeSrcOf } from "./symbols"
+import { nodeTyCarry, nodeTyIxOf, nodeTySetGrow } from "./check_node_tys"
 import { hdBase, hdRowOf } from "./check_hole_pins"
 import {
   mintFactRows,
@@ -5880,8 +5882,9 @@ export function fnTagRetIsTagged(d: i32): boolean {
 
 // Records call `nc`, an instance's copy of tagged call `tpl` at set `s`, as dispatching between
 // `arms`; a set other than the one `tpl` is noted at is the instance's own, with no split.
-export function fnTagCallCopy(nc: i32, tpl: i32, s: i32, arms: i32[]) {
+export function fnTagCallCopy(nc: i32, tpl: i32, s: i32, arms0: i32[]) {
   if s < 0 { return 0 }
+  const arms = fnTagArmsAtArgs(nc, arms0)
   const none: i32[] = []
   if s != fnTagCallSetOf(tpl) {
     fnTagCallNote(nc, s, "", false, none)
@@ -5897,6 +5900,31 @@ export function fnTagCallCopy(nc: i32, tpl: i32, s: i32, arms: i32[]) {
   )
   fnTagArms[nc] = arms
   return 0
+}
+
+// An arm passes its dispatching call's arguments: each of `arms` whose arguments are not call
+// `nc`'s is re-made at them, as an instance's copy of the call takes arguments of its own.
+function fnTagArmsAtArgs(nc: i32, arms: i32[]): i32[] {
+  const xn = nodeAt(nc)
+  if !(xn is Call) { return arms }
+  const out: i32[] = []
+  for ta in arms {
+    const an = nodeAt(ta)
+    let na = ta
+    if an is Call && an.callArgs.length == xn.callArgs.length {
+      let i = 0
+      while i < an.callArgs.length && an.callArgs[i] == xn.callArgs[i] { i = i + 1 }
+      if i < an.callArgs.length {
+        na = mkCallN(an.callFn, xn.callArgs, an.callArgNames, an.pos)
+        nodeSrcNote(na, ta)
+        nodeTyCarry(na, ta)
+        callMarksCarry(na, ta)
+        fnTagArmMemberNote(na, fnTagArmMemberOf(ta))
+      }
+    }
+    out.push(na)
+  }
+  return out
 }
 
 // Forgets every tagging decision, before the checker's last pass makes them again.

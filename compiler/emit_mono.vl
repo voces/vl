@@ -757,7 +757,6 @@ import {
   elabLamInheritedOwn,
   elabLamKeyOf,
   elabLamParamSigs,
-  elabLamKeyUnderWalk,
   elabLamPinsUnderWalk,
   elabLamProducerList,
   elabLamProducerSigs,
@@ -882,8 +881,6 @@ import {
   elabMakerRowHas,
   elabRestampNote,
   fnLetReadTyOf,
-  fnTagArmMemberNote,
-  fnTagArmMemberOf,
   fnTagArmsAt,
   fnTagBindReadSet,
   fnTagCallArms,
@@ -3279,47 +3276,10 @@ function monoNoteCallTpl(ix: i32, nx: i32) {
     let tArms = fnTagArmsAt(ix, tSet)
     if tArms.length == 0 { tArms = fnTagArmsAt(monoCallTplOf(ix), tSet) }
     if tArms.length > 0 && fnTagCallArms(nx).length == 0 {
-      fnTagCallCopy(nx, ix, tSet, monoArmsAtArgs(ix, nx, tArms))
+      fnTagCallCopy(nx, ix, tSet, tArms)
     }
   }
   return 0
-}
-
-// A tagged call's member calls pass its own arguments: where copy `nx` of call `ix` takes an
-// argument other than `ix`'s, each of `arms` is re-made at `nx`'s.
-function monoArmsAtArgs(ix: i32, nx: i32, arms: i32[]): i32[] {
-  const cn = nodeAt(ix)
-  const xn = nodeAt(nx)
-  const tn = nodeAt(monoCallTplOf(ix))
-  if !(cn is Call) || !(xn is Call) || cn.callArgs.length != xn.callArgs.length {
-    return arms
-  }
-  const out: i32[] = []
-  for ta in arms {
-    const an = nodeAt(ta)
-    let na = ta
-    if an is Call {
-      const args: i32[] = []
-      let moved = false
-      for a in an.callArgs {
-        let b = a
-        let j = 0
-        while j < cn.callArgs.length {
-          const tj = if tn is Call && j < tn.callArgs.length { tn.callArgs[j] } else { -1 }
-          if a == cn.callArgs[j] || a == tj { b = xn.callArgs[j] }
-          j = j + 1
-        }
-        if b != a { moved = true }
-        args.push(b)
-      }
-      if moved {
-        na = monoRemintCallTpl(ta, an.callFn, args)
-        fnTagArmMemberNote(na, fnTagArmMemberOf(ta))
-      }
-    }
-    out.push(na)
-  }
-  return out
 }
 
 // The call whose bind row answers for call `ix`: `ix`, or the template a clone of it copies.
@@ -3868,15 +3828,6 @@ function monoPinAnnSpelling(t: i32): string {
 // annotation substituted through this instance's binding, lift the clone into `fnStmts`,
 // and return its node index — or -1 when nothing substitutes. The body is shared with the
 // original: the emitter re-derives every operand type from the now-concrete parameter.
-// Whether pins `ns` bind a hole lambda's own parameter (`?#L`): the elaboration keyed it under
-// the instance being walked, so the instance holds its own copy.
-function monoPinsKeyLam(ns: string[]): boolean {
-  for n in ns {
-    if n.length > 3 && n.slice(0, 3) == "?#L" { return true }
-  }
-  return false
-}
-
 function monoCloneLambdaSubst(
   fnIx: i32,
   typarams: string[],
@@ -3897,7 +3848,10 @@ function monoCloneLambdaSubst(
     // A lambda the elaboration keyed under this instance takes that key's pins too (M5).
     const lN: string[] = []
     const lT: i32[] = []
-    const lamKeyed = elabLamPinsUnderWalk(elabSrcDecl(fnIx), lN, lT) && monoPinsKeyLam(lN)
+    // A key binding the lambda's own parameters (`?#L`) holds its own copy of it.
+    const lk = elabLamPinsUnderWalk(elabSrcDecl(fnIx), lN, lT)
+    let lamKeyed = false
+    for n in lN { if lk >= 0 && n.slice(0, 3) == "?#L" { lamKeyed = true } }
     if lN.length > 0 {
       const jN: string[] = []
       const jT: i32[] = []
@@ -4032,7 +3986,7 @@ function monoCloneLambdaSubst(
     recordClonedCallRetire(fnIx, clone)
     const inst = monoLamInstallClone(a, fnIx, clone, mark)
     // A copy the elaboration keyed under the walked instance is that key's frame.
-    if lamKeyed { elabSlotNote(fnStmtsPosOf(clone), elabLamKeyUnderWalk(elabSrcDecl(fnIx))) }
+    if lamKeyed { elabSlotNote(fnStmtsPosOf(clone), lk) }
     return inst
   }
   return -1
