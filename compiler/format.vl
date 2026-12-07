@@ -47,6 +47,12 @@ import {
   Paren,
   Program,
   RetStmt,
+  SHAPE_FIELD,
+  SHAPE_FINISH,
+  SHAPE_REC,
+  SHAPE_REFUSE,
+  SHAPE_WALK,
+  ShapeForm,
   Spread,
   StrLit,
   TypeDecl,
@@ -1251,19 +1257,41 @@ function closingBrace(indent: i32) {
 // `function(x: i32) x`, which does not re-parse and trips the round-trip gate (D1644).
 function emitStatement(ix: i32, indent: i32) {
   const n = nodeAt(ix)
-  if n is LetDecl { emitLet(ix, n, indent) }
-  else if n is RetStmt { emitReturn(n, indent) }
-  else if n is WhileStmt { emitWhile(ix, n, indent) }
-  else if n is ForRange { emitForRange(ix, n, indent) }
-  else if n is ForIn { emitForIn(ix, n, indent) }
-  else if n is BreakStmt { emitMultiline(breakText(ix, indent), indent) }
-  else if n is ContinueStmt { emitBreakContinue(n.contKw, n.contLabel, indent) }
-  else if n is Block { emitBlockStatement(ix, n, indent) }
-  else if n is IfStmt { emitIf(ix, n, indent) }
-  else if n is FuncDecl && n.fnName.length > 0 { emitFunction(ix, n, indent) }
-  else if n is TypeDecl { emitTypeOrUnionDecl(ix, indent, true) }
-  else if n is UnionDecl { emitTypeOrUnionDecl(ix, indent, false) }
-  else { emitExpressionStatement(ix, indent) }
+  if n is LetDecl {
+    emitLet(ix, n, indent)
+  } else if n is RetStmt {
+    emitReturn(n, indent)
+  } else if n is WhileStmt {
+    emitWhile(ix, n, indent)
+  } else if n is ForRange {
+    emitForRange(ix, n, indent)
+  } else if n is ForIn {
+    emitForIn(ix, n, indent)
+  } else if n is BreakStmt {
+    emitMultiline(breakText(ix, indent), indent)
+  } else if n is ContinueStmt {
+    emitBreakContinue(n.contKw, n.contLabel, indent)
+  } else if n is Block {
+    emitBlockStatement(ix, n, indent)
+  } else if n is IfStmt {
+    emitIf(ix, n, indent)
+  } else if n is FuncDecl && n.fnName.length > 0 {
+    emitFunction(ix, n, indent)
+  } else if n is TypeDecl {
+    emitTypeOrUnionDecl(ix, indent, true)
+  } else if n is UnionDecl {
+    emitTypeOrUnionDecl(ix, indent, false)
+  } else if n is ShapeForm && n.shKind == SHAPE_WALK {
+    const head = "for field "
+      + n.shName
+      + ": "
+      + n.shTy
+      + " in "
+      + expr(n.shA, indent, 0)
+    emitLoopBody(head, n.shB, indent, nodeEndOf(n.shA))
+  } else {
+    emitExpressionStatement(ix, indent)
+  }
   attachHeld(ix)
   return 0
 }
@@ -1628,12 +1656,19 @@ function armObjectText(blockIx: i32, indent: i32): string {
   const n = nodeAt(blockIx)
   if n is Block {
     if n.blkStmts.length != 1 { return "" }
-    const o = nodeAt(n.blkStmts[0])
-    if o is ObjLit {
-      if o.objFields.length > 0 { return expr(n.blkStmts[0], indent, 0) }
-    }
+    if isRecordLiteral(n.blkStmts[0]) { return expr(n.blkStmts[0], indent, 0) }
   }
   return ""
+}
+
+// Whether `ix` is a record literal with a field, or a record walk.
+function isRecordLiteral(ix: i32): boolean {
+  const o = nodeAt(ix)
+  return match o {
+    ObjLit => o.objFields.length > 0
+    ShapeForm => o.shKind == SHAPE_REC
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => false
+  }
 }
 
 // Render a brace block with a single simple statement inline as `{ stmt }`, or
@@ -2008,10 +2043,31 @@ function exprRender(ix: i32, indent: i32, column: i32) {
   if n is IfStmt { return ifExpr(ix, n, indent) }
   if n is Block { return blockExpr(ix, n, indent) }
   if n is MatchExpr { return matchExprFmt(ix, n, indent, column) }
+  if n is ShapeForm { return shapeFormFmt(ix, n, indent, column) }
   if n is WhileStmt || n is ForRange || n is ForIn {
     return loopExpr(ix, indent)
   }
   return sliceFallback(ix)
+}
+
+// A shape construct in value position (functions.md T9.11, T9.12, statements.md S2.3).
+function shapeFormFmt(ix: i32, n: ShapeForm, indent: i32, column: i32) {
+  if n.shKind == SHAPE_FIELD {
+    return primary(n.shA, indent, column) + ".[" + n.shName + "]"
+  }
+  if n.shKind == SHAPE_REFUSE { return "refuse " + n.shName }
+  if n.shKind == SHAPE_FINISH { return "finish " + n.shName }
+  if n.shKind == SHAPE_REC {
+    const head = "{ for field "
+      + n.shName
+      + ": "
+      + n.shTy
+      + " in "
+      + expr(n.shA, indent, 0)
+      + ": "
+    return head + expr(n.shB, indent, column + dispWidth(head)) + " }"
+  }
+  return loopExpr(ix, indent)
 }
 
 // A loop or labelled block in value position: printed as its statement form, whose first
@@ -2611,7 +2667,7 @@ function chainWalk(ix: i32, kinds: i32[], nodes: i32[]): i32 {
           cur = c.idxArr
         }
         // Not a postfix: the chain's head.
-        NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => {
+        NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {
           going = false
         }
       }
@@ -2656,7 +2712,7 @@ function chainStep(text: string, kind: i32, ix: i32, indent: i32, column: i32) {
       }
     }
     // `chainWalk` records no other kind of step.
-    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => {}
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
   }
   return text
 }
@@ -2744,7 +2800,7 @@ function chainPropStart(ix: i32) {
       return e - n.omProp.length
     }
     // Every other step carries no property name.
-    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Call | Index | Unary | BinExpr | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => {}
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Call | Index | Unary | BinExpr | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
   }
   return -1
 }

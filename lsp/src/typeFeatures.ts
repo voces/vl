@@ -1417,11 +1417,16 @@ export const VL_HARD_KEYWORDS: readonly string[] = [
 
 export const VL_SOFT_KEYWORDS: readonly string[] = [
   "as",
+  "field",
+  "finish",
   "flat",
   "from",
   "in",
+  "infer",
   "new",
   "readonly",
+  "record",
+  "refuse",
   "step",
   "to",
   "until",
