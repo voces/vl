@@ -1133,6 +1133,18 @@ import {
 import { isVoidTy, tyMapValOf } from "./tyquery"
 import { subtractTy } from "./check_relate_core"
 import { forInBindTy } from "./check_leaf_steps"
+import {
+  RCF_BUILT,
+  RCF_FINISHED,
+  RC_FINISH,
+  RC_STORE,
+  RC_STORE_BUILT,
+  RC_STORE_DONE,
+  RC_WHOLE,
+  recConsFlags,
+  recConsIsRecord,
+  recConsKindAt,
+} from "./check_rec_cons"
 import { unwrittenListReadRow } from "./check_narrow_flow"
 import {
   fnHasUnannotatedParam,
@@ -1362,6 +1374,8 @@ type PreDecline = {
 }
 
 export function irPrebuildReset() {
+  ibRc = Map()
+  ibRcN = 0
   preKept = Map()
   startKept = Map()
   startPos = 0
@@ -18968,6 +18982,10 @@ function nullUnitTemp(b: i32[], ix: i32, rep: i32, read: Opnd[]): Opnd {
 
 // `exprAt` past the pre-path, whose answer for `ix` is `pre`.
 function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
+  if ibRcN > 0 && ix >= 0 && ix < P.nodes.length {
+    const rv = rcExpr(b, ix, exprRepOf(ix))
+    if rv != null { return rv }
+  }
   const fa = flipArmsHere(ix)
   if fa.length > 0 { return flipDispatchAt(b, ix, fa, FLIP_AT_CALL) }
   // Legacy writes `unreachable` for a value a dead `never` read feeds (`emitExpr`, D16006);
@@ -20435,6 +20453,11 @@ function siteBuilt(n0: i32, ix: i32): boolean {
 // target's read. A guarded global's read misses, so the guard-off context
 // legacy re-reads in reads it as the builder's own does.
 function assignValue(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
+  const rv = if recConsKindAt(ix) != 0 { rcAssign(b, n, ix) } else { null }
+  if rv != null {
+    if ibMiss != "" { return rv }
+    return irConvert(b, rv, rep, heldTy(nodeTyAt(ix, ibFnIx)), ix)
+  }
   if nodeAt(n.binLeft) is Ident { ibStubRhs = unwrapParen(n.binRight) }
   return assignValueGo(b, n, ix, rep)
 }
@@ -20558,7 +20581,7 @@ function regionTakesOwnVar(x: i32, cur: i32, curTy: i32): boolean {
 function startStmt(b: i32[], stmt: i32, order: i32[], pos: i32) {
   const rd = regionSplitOf(stmt, order, pos, fnStmts)
   const n = nodeAt(stmt)
-  if rd >= 0 && n is BinExpr {
+  if rd >= 0 && n is BinExpr && recConsKindAt(stmt) == 0 {
     const known = ibDeclVar[rd] ?? -1
     const st = bindingStorage(rd, -1, true)
     const cur = if known >= 0 { ib.irVars[known].vRep } else { st.stRep }
@@ -20846,6 +20869,7 @@ function siteArmNote(b: i32[], at: i32, n: BinExpr, ix: i32) {
 }
 
 function assignToGo(b: i32[], n: BinExpr, ix: i32) {
+  if rcAssign(b, n, ix) != null { return 0 }
   if writesMapEntryValue(n.binRight) {
     return skip("store of a map entry write")
   }
@@ -21095,6 +21119,433 @@ function narrowedRecvVariant(ix: i32): i32 {
     return narrowedStructArmVi(ix, ibFnIx)
   }
   return narrowedBoxVariantPlain(ix, ibFnIx)
+}
+
+// ── a record under construction (statements.md S2.3) ─────────────────────────
+
+// A record under construction in the function being built: the variable its built record is in
+// (the binding's own, or for a module binding a local the global is written from), the global
+// (-1 for none), its rep, type and storage row, one variable per field by kid, each kid's
+// layout position, and the built flag and assigned-bit words where the check's flags ask for them.
+type RcLow = {
+  rlRec: i32,
+  rlGlobal: i32,
+  rlDecl: i32,
+  rlRep: i32,
+  rlTy: i32,
+  rlRow: i32,
+  rlField: i32[],
+  rlPos: i32[],
+  rlBuilt: i32,
+  rlMask: i32[],
+  rlSeen: boolean[],
+}
+let ibRc: {[i32]: RcLow} = Map()
+let ibRcN = 0
+
+// Declares record under construction `d` in the function being built, at its `let`: its state
+// starts unbuilt and unassigned on every execution of the `let`.
+function rcDeclare(b: i32[], d: i32) {
+  if ibMiss != "" || !recConsIsRecord(d) || ibRc.has(d) && ibFnIx < 0 {
+    return 0
+  }
+  const g = if ibFnIx < 0 { globalIndexOfSid(sidOfNode(d)) } else { -1 }
+  const gr = if g >= 0 { globalRep(g, d) } else { -1 }
+  const grn = repNodeAt(gr)
+  const gm = if g >= 0 { irGlobalReadMiss(g, ibGlobalCtx()) } else { "" }
+  if gm != "" { return skip(gm) }
+  const rec = if g >= 0 { -1 } else { irBDeclVar(d) }
+  if ibMiss != "" { return 0 }
+  const rep = if g < 0 { if rec >= 0 { ib.irVars[rec].vRep } else { -1 } } else if grn is RNullable { grn.rnInner } else { gr }
+  const ty = if g < 0 && rec >= 0 { ib.irVars[rec].vTy } else { repTyOf(rep) }
+  const rn = repNodeAt(rep)
+  const si = recStorageRow(rep)
+  if !(rn is RRecord) || rn.rrVariant || si < 0 || si >= sFieldCount.length {
+    return skip("record under construction")
+  }
+  const kids = repNodeKids(rep)
+  const fields: i32[] = []
+  const pos: i32[] = []
+  const seen: boolean[] = []
+  for _k in kids {
+    fields.push(-1)
+    pos.push(-1)
+    seen.push(false)
+  }
+  let fi = 0
+  while fi < sFieldCount[si] {
+    const nm = sFieldNames[sFieldStart[si] + fi]
+    const k = repRecordKidOf(rep, ty, nm)
+    if k < 0 || k >= kids.length || repSubWord(kids[k]) {
+      return skip("record under construction")
+    }
+    const ft = recFieldTyOf(ty, nm)
+    const fty = if ft >= 0 && repNodeOfTy(ft) == kids[k] { ft } else { repTyOf(kids[k]) }
+    fields[k] = irVarNew(ib, kids[k], fty, "local", -1)
+    pos[k] = fi
+    fi = fi + 1
+  }
+  const i32r = repNodeOfTy(TY_I32)
+  const zero: Opnd = { oiRep: i32r, oiBits: 0 }
+  const flags = recConsFlags(d)
+  const built = if (flags & RCF_BUILT) != 0 { irVarNew(ib, i32r, TY_I32, "local", -1) } else { -1 }
+  if built >= 0 { irBNode(b, { asDst: built, asSrc: zero }, -1, ibNoValue, d) }
+  const mask: i32[] = []
+  if (flags & RCF_FINISHED) != 0 {
+    let w = 0
+    while w * 32 < sFieldCount[si] {
+      const m = irVarNew(ib, i32r, TY_I32, "local", -1)
+      irBNode(b, { asDst: m, asSrc: zero }, -1, ibNoValue, d)
+      mask.push(m)
+      w = w + 1
+    }
+  }
+  ibRcN = ibRcN + 1
+  ibRc[d] = {
+    rlRec: if rec >= 0 { rec } else { irVarNew(ib, rep, ty, "local", -1) },
+    rlGlobal: g,
+    rlDecl: d,
+    rlRep: rep,
+    rlTy: ty,
+    rlRow: si,
+    rlField: fields,
+    rlPos: pos,
+    rlBuilt: built,
+    rlMask: mask,
+    rlSeen: seen,
+  }
+  return 0
+}
+
+// The record under construction this function holds that `Ident` `id` names, else null: a capture
+// of one, or a module one read from a function, is the binding as it stands.
+function rcLowAt(id: i32): RcLow | null {
+  if id < 0 || id >= P.nodes.length || !(nodeAt(id) is Ident) { return null }
+  return ibRc[identDeclOf(id)] ?? null
+}
+
+function rcI32(v: i64): Opnd {
+  const o: Opnd = { oiRep: repNodeOfTy(TY_I32), oiBits: v }
+  return o
+}
+
+// `l`'s built record: a module one's from its global, which every build writes, so no read of
+// it precedes a write of its own variable.
+function rcRecRead(b: i32[], l: RcLow, at: i32): Opnd {
+  const o: Opnd = { ov: l.rlRec }
+  if l.rlGlobal < 0 { return o }
+  const gr: Rhs = { ggSym: l.rlGlobal, ggNonNull: true, ggNn: -1 }
+  const v = irBLetTempTy(
+    b,
+    gr,
+    at,
+    globalRep(l.rlGlobal, l.rlDecl),
+    repTyOf(globalRep(l.rlGlobal, l.rlDecl)),
+  )
+  return irConvert(b, v, l.rlRep, l.rlTy, at)
+}
+
+// A record under construction this builder cannot meet where the check showed it: a field the
+// record has no kid for, a `finish` with no assigned bits, or one of a record held apart.
+function rcMiss(b: i32[], at: i32): Opnd {
+  return irBLetTemp(b, missRhs("record under construction"), at, ibNoValue)
+}
+
+// Whether `l`'s record is built, as a bool.
+function rcIsBuilt(b: i32[], l: RcLow, at: i32): Opnd {
+  const bv: Opnd = { ov: l.rlBuilt }
+  return irBLetTempTy(
+    b,
+    { poOp: "ne", poArgs: [bv, rcI32(0)] },
+    at,
+    ibBool,
+    TY_BOOL,
+  )
+}
+
+// Builds `l`'s record from its fields, once: into its variable, its global, and its built flag.
+function rcBuildInto(b: i32[], l: RcLow, at: i32) {
+  const fields: Opnd[] = []
+  const layout: i32[] = []
+  for v in l.rlField { fields.push({ ov: v }) }
+  let fi = 0
+  while fi < l.rlPos.length {
+    let k = 0
+    while k < l.rlPos.length && l.rlPos[k] != fi { k = k + 1 }
+    layout.push(k)
+    fi = fi + 1
+  }
+  const r: Rhs = {
+    mrFields: fields,
+    mrLayout: layout,
+    mrSrc: [],
+    mrAt: at,
+    mrRow: l.rlRow,
+    mrVariant: false,
+    mrBuiltRow: l.rlRow,
+    mrSet: false,
+  }
+  const t = irBLetTempTy(b, r, at, l.rlRep, l.rlTy)
+  irBNode(b, { asDst: l.rlRec, asSrc: t }, -1, ibNoValue, at)
+  rcGlobalWrite(b, l, at)
+  if l.rlBuilt >= 0 {
+    irBNode(b, { asDst: l.rlBuilt, asSrc: rcI32(1) }, -1, ibNoValue, at)
+  }
+  return 0
+}
+
+// A module record's global takes its built record.
+function rcGlobalWrite(b: i32[], l: RcLow, at: i32) {
+  if l.rlGlobal < 0 || ibMiss != "" { return 0 }
+  const gr = globalRep(l.rlGlobal, l.rlDecl)
+  const rv: Opnd = { ov: l.rlRec }
+  const src = irConvertStored(b, rv, gr, repTyOf(gr), at)
+  if ibMiss != "" { return 0 }
+  const gm = irGlobalWriteMiss(l.rlGlobal, ibGlobalCtx())
+  if gm != "" { return skip(gm) }
+  irBNode(b, { gsSym: l.rlGlobal, gsSrc: src }, -1, ibNoValue, at)
+  return 0
+}
+
+// The record built where it completes, unless it is built already.
+function rcEnsureBuilt(b: i32[], l: RcLow, at: i32) {
+  if l.rlBuilt < 0 { return skip("record under construction") }
+  const c = rcIsBuilt(b, l, at)
+  const nb: i32[] = []
+  rcBuildInto(nb, l, at)
+  if ibMiss != "" { return 0 }
+  irBNode(b, sIf(c, [], nb, -1, true), -1, ibNoValue, at)
+  return 0
+}
+
+// Sets assigned bit `fi` of `l`, or every bit (`fi` -1).
+function rcSetBits(b: i32[], l: RcLow, fi: i32, at: i32) {
+  let w = 0
+  while w < l.rlMask.length {
+    const n = l.rlPos.length - w * 32
+    const all: i64 = if n >= 32 { -1 } else { ((1 as i64) << (n as i64)) - 1 }
+    const mv: Opnd = { ov: l.rlMask[w] }
+    if fi < 0 {
+      irBNode(b, { asDst: l.rlMask[w], asSrc: rcI32(all) }, -1, ibNoValue, at)
+    } else if fi / 32 == w {
+      const bit: i64 = (1 as i64) << ((fi % 32) as i64)
+      const nv = irBLetTempTy(
+        b,
+        {
+          poOp: "or",
+          poArgs: [mv, rcI32(if fi % 32 == 31 { -2147483648 } else { bit })],
+        },
+        at,
+        repNodeOfTy(TY_I32),
+        TY_I32,
+      )
+      irBNode(b, { asDst: l.rlMask[w], asSrc: nv }, -1, ibNoValue, at)
+    }
+    w = w + 1
+  }
+  return 0
+}
+
+// The kid of field `nm` of `l`'s record, or -1.
+function rcKid(l: RcLow, nm: string): i32 {
+  const k = repRecordKidOf(l.rlRep, l.rlTy, nm)
+  return if k >= 0 && k < l.rlField.length { k } else { -1 }
+}
+
+// A field store (`RC_STORE`, `RC_STORE_BUILT`) `n` at `ix`: the value goes into the field's
+// variable and sets its bit, and into the record where it may be built. Yields the value stored.
+function rcStore(b: i32[], n: BinExpr, t: Member, ix: i32, l: RcLow): Opnd {
+  const k = rcKid(l, t.memProp)
+  if k < 0 { return rcMiss(b, ix) }
+  const fv = l.rlField[k]
+  const dst = ib.irVars[fv].vRep
+  const siteTy = structFieldBoxTy(l.rlRow, l.rlPos[k])
+  const x0 = if repPrim(dst) == "null" { storeValue(b, n.binRight, dst, ix) } else { deliver(b, n.binRight, dst, siteTy) }
+  if ibMiss != "" { return x0 }
+  const x = irConvertStored(b, x0, dst, siteTy, n.binRight)
+  if ibMiss != "" { return x }
+  irBNode(b, { asDst: fv, asSrc: x }, -1, ibNoValue, ix)
+  l.rlSeen[k] = true
+  const fo: Opnd = { ov: fv }
+  rcSetBits(b, l, l.rlPos[k], ix)
+  if l.rlBuilt >= 0 {
+    const c = rcIsBuilt(b, l, ix)
+    const th: i32[] = []
+    const rv = rcRecRead(th, l, ix)
+    irBNode(
+      th,
+      { sfV: rv, sfIx: k, sfSrc: fo, sfPark: false },
+      -1,
+      ibNoValue,
+      ix,
+    )
+    irBNode(b, sIf(c, th, [], -1, true), -1, ibNoValue, ix)
+  }
+  return fo
+}
+
+// A whole assignment (`RC_WHOLE`) `n` at `ix`: the value is the record, built, with every bit
+// set. Yields the value stored.
+function rcWhole(b: i32[], n: BinExpr, ix: i32, l: RcLow): Opnd {
+  const x0 = storeValue(b, n.binRight, l.rlRep, ix)
+  if ibMiss != "" { return x0 }
+  const x = irConvertStored(b, x0, l.rlRep, l.rlTy, n.binRight)
+  if ibMiss != "" { return x }
+  irBNode(b, { asDst: l.rlRec, asSrc: x }, -1, ibNoValue, ix)
+  rcGlobalWrite(b, l, ix)
+  if l.rlBuilt >= 0 {
+    irBNode(b, { asDst: l.rlBuilt, asSrc: rcI32(1) }, -1, ibNoValue, ix)
+  }
+  rcSetBits(b, l, -1, ix)
+  let si = 0
+  while si < l.rlSeen.length {
+    l.rlSeen[si] = true
+    si = si + 1
+  }
+  const o: Opnd = { ov: l.rlRec }
+  return o
+}
+
+// A field read `ix` of `l`'s record at rep `rep`: its variable, first refreshed from the record
+// where it may be built, since an alias of the built record may have stored the field since.
+function rcRead(b: i32[], t: Member, ix: i32, l: RcLow, rep: i32): Opnd {
+  const k = rcKid(l, t.memProp)
+  if k < 0 { return rcMiss(b, ix) }
+  const fv = l.rlField[k]
+  const fo: Opnd = { ov: fv }
+  if l.rlBuilt >= 0 {
+    const c = rcIsBuilt(b, l, ix)
+    const th: i32[] = []
+    const rv = rcRecRead(th, l, ix)
+    const g: Rhs = {
+      gfV: rv,
+      gfIx: k,
+      gfAt: ix,
+      gfStored: false,
+      gfStr: false,
+      gfShared: false,
+    }
+    const gv = irBLetTempTy(th, g, ix, ib.irVars[fv].vRep, ib.irVars[fv].vTy)
+    irBNode(th, { asDst: fv, asSrc: gv }, -1, ibNoValue, ix)
+    if ibMiss != "" { return fo }
+    irBNode(b, sIf(c, th, [], -1, true), -1, ibNoValue, ix)
+  }
+  return irConvert(b, fo, rep, heldTy(nodeTyAt(ix, ibFnIx)), ix)
+}
+
+// Whether every assigned bit of `l` is set, as a bool.
+function rcFull(b: i32[], l: RcLow, at: i32): Opnd {
+  let full: Opnd = { oiRep: ibBool, oiBits: 1 }
+  let w = 0
+  while w < l.rlMask.length {
+    const n = l.rlPos.length - w * 32
+    const all: i64 = if n >= 32 { -1 } else { ((1 as i64) << (n as i64)) - 1 }
+    const mv: Opnd = { ov: l.rlMask[w] }
+    const e = irBLetTempTy(
+      b,
+      { poOp: "eq", poArgs: [mv, rcI32(all)] },
+      at,
+      ibBool,
+      TY_BOOL,
+    )
+    full = if w == 0 { e } else { irBLetTempTy(b, { poOp: "and", poArgs: [full, e] }, at, ibBool, TY_BOOL) }
+    w = w + 1
+  }
+  return full
+}
+
+// The record `v` assigned into `finish`'s out `out`, held at the out's rep.
+function rcInto(b: i32[], v: Opnd, out: i32, at: i32) {
+  const rep = ib.irVars[out].vRep
+  const c = irConvertStored(b, v, rep, ib.irVars[out].vTy, at)
+  const x = if ibMiss == "" && irBOpRep(c) != rep { repTemp(b, { rgV: c }, at, rep) } else { c }
+  if ibMiss == "" { irBNode(b, { asDst: out, asSrc: x }, -1, ibNoValue, at) }
+  return 0
+}
+
+// A value `if` whose out is `l`'s record or `null`: it joins at the record's row, since no source
+// `if` stands at the node it is written at.
+function rcIf(c: Opnd, th: i32[], el: i32[], out: i32, l: RcLow): SIf {
+  return {
+    siCond: c,
+    siThen: th,
+    siElse: el,
+    siOut: out,
+    siElseKw: true,
+    siJoin: { rjKind: "struct", rjSlot: l.rlRow },
+    siJoinNul: refNullable(ib.irVars[out].vRep),
+    siAtDst: false,
+  }
+}
+
+// `finish r` at `ix`, at rep `rep`: the record where it is built, else built where every bit is
+// set, else `null`.
+function rcFinish(b: i32[], ix: i32, l: RcLow, rep: i32): Opnd {
+  const ty = heldTy(nodeTyAt(ix, ibFnIx))
+  const out = irVarNew(ib, rep, ty, "local", -1)
+  if l.rlMask.length == 0 { return rcMiss(b, ix) }
+  // A field no store before it assigns leaves the record unfinished on every path.
+  let seen = true
+  for z in l.rlSeen { seen = seen && z }
+  if !seen {
+    return repTemp(b, { nuAt: ix, nuOwn: NULL_OWN_NONE, nuRead: [] }, ix, rep)
+  }
+  // A built record has every bit set, so the bits alone decide.
+  const full = rcFull(b, l, ix)
+  const yes: i32[] = []
+  if l.rlBuilt < 0 {
+    rcBuildInto(yes, l, ix)
+  } else {
+    rcEnsureBuilt(yes, l, ix)
+  }
+  rcInto(yes, rcRecRead(yes, l, ix), out, ix)
+  const no: i32[] = []
+  const nv = repTemp(
+    no,
+    { nuAt: ix, nuOwn: NULL_OWN_NONE, nuRead: [] },
+    ix,
+    rep,
+  )
+  irBNode(no, { asDst: out, asSrc: nv }, -1, ibNoValue, ix)
+  if ibMiss != "" { return nv }
+  irBNode(b, rcIf(full, yes, no, out, l), ty, rep, ix)
+  const o: Opnd = { ov: out }
+  return o
+}
+
+// The assignment `n` at `ix` when it is a record under construction's (`recConsKindAt`): built
+// here, yielding the value stored; null for any other.
+function rcAssign(b: i32[], n: BinExpr, ix: i32): Opnd | null {
+  const k = recConsKindAt(ix)
+  if k == 0 { return null }
+  const t = nodeAt(unwrapParen(n.binLeft))
+  if k == RC_WHOLE && t is Ident {
+    const l = rcLowAt(unwrapParen(n.binLeft))
+    return if l != null { rcWhole(b, n, ix, l) } else { null }
+  }
+  if (k == RC_STORE || k == RC_STORE_BUILT || k == RC_STORE_DONE)
+    && t is Member {
+    const l = rcLowAt(unwrapParen(t.memObj))
+    if l == null { return null }
+    const v = rcStore(b, n, t, ix, l)
+    // The store that completes the record builds it, unless a loop's earlier pass did.
+    if k == RC_STORE_DONE && ibMiss == "" { rcEnsureBuilt(b, l, ix) }
+    return v
+  }
+  return null
+}
+
+// Node `ix` read at rep `rep` when it is a record under construction's field read or `finish`:
+// built here; null for any other.
+function rcExpr(b: i32[], ix: i32, rep: i32): Opnd | null {
+  const n = nodeAt(ix)
+  if recConsKindAt(ix) == RC_FINISH {
+    const l = if n is ShapeForm { rcLowAt(n.shA) } else { null }
+    if l == null { return rcMiss(b, ix) }
+    return rcFinish(b, ix, l, rep)
+  }
+  const l = if n is Member { rcLowAt(unwrapParen(n.memObj)) } else { null }
+  return if l != null && n is Member { rcRead(b, n, ix, l, rep) } else { null }
 }
 
 // A struct field store `o.f = v` that legacy writes as the record, the bare value and its
@@ -22720,12 +23171,20 @@ function stmtNode(b: i32[], ix: i32, sibs: i32[], pos: i32) {
     }
     const fresh = (ibDeclVar[ix] ?? -1) < 0
     const v = irBDeclVar(ix)
+    // A record under construction's field store as the initializer is stored once, here.
+    const rci = if n.letInit >= 0 && v >= 0 && recConsKindAt(unwrapParen(n.letInit)) != 0 { rcExpr(b, unwrapParen(n.letInit), ib.irVars[v].vRep) } else { null }
+    if rci != null {
+      if ibMiss == "" {
+        irBNode(b, { asDst: v, asSrc: rci }, -1, ibNoValue, ix)
+      }
+      return 0
+    }
     // A `const` every read copied the tree of computes nothing, as legacy writes it (D15001).
     if v >= 0 && keptDeclStoresNothing(n, ix) { return 0 }
     if v < 0 { return skip("declaration") }
     // An uninitialized binding writes nothing, as legacy's `emitLetDeclStmt` writes nothing: its
     // local's default covers it, and a reference one is declared nullable (`localUnset`).
-    if n.letInit < 0 { return 0 }
+    if n.letInit < 0 { return rcDeclare(b, ix) }
     // A `null` binding of an assignment of `null` stores, then binds the bottom null, as legacy's
     // `emitNulNoneLeafPayload` writes it.
     const ai = unwrapParen(n.letInit)
@@ -23473,6 +23932,8 @@ function ibReset(fnIx: i32, name: string, fnPos: i32) {
   ibRangeImmBase = []
   ibLinkIfTy = Map()
   ibDeclVar = Map()
+  ibRc = Map()
+  ibRcN = 0
   ibAsgCapWant = Map()
   ibAsgCapGot = Map()
   ibLiftCapDecl = Map()
@@ -24214,6 +24675,8 @@ function buildStart(order: i32[], orderGi: i32[], poolFill: boolean): string {
   ibStubRhs = -1
   ibAliasRhs = -1
   ibDeclVar = Map()
+  ibRc = Map()
+  ibRcN = 0
   ibAsgCapWant = Map()
   ibAsgCapGot = Map()
   ibLiftCapDecl = Map()
@@ -24244,6 +24707,8 @@ function buildStart(order: i32[], orderGi: i32[], poolFill: boolean): string {
   ib.irRetRep = ibNoValue
   ib.irRetTy = TY_NEVER
   const top: i32[] = []
+  // A module record under construction's state is declared before any item reads it.
+  for o in order { rcDeclare(top, o) }
   let i = 0
   while i < order.length {
     const n0 = top.length
