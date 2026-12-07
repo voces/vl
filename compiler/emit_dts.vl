@@ -3,11 +3,10 @@
 // the import and export sections are written from — the extern manifest, the print and fs
 // floor flags and the export alias rows — so the declaration and the binary cannot disagree.
 // Scalars map to their JS marshalling (`i64` is a `bigint`); a WasmGC value is `unknown`.
-// Generated JS glue for strings and `Buf` is a later step and is meant to extend this generator.
+// `VlApi` is the same exports as the JS loader gives them, typed by `vl-abi` crossing kind.
 import {
   FuncDecl,
   Param,
-  TypeRef,
   extGMut,
   extGNames,
   extGTys,
@@ -31,6 +30,7 @@ import {
   VKind,
   fnStmts,
   fsUsedAt,
+  gHelpStrOfU8,
   gHelpU8New,
   gImports,
   gNeedsF32Print,
@@ -48,6 +48,20 @@ import {
   memImported,
 } from "./emit_sections"
 import { vtKindOfParam } from "./emit_nullable_rets"
+import {
+  ABI_BOOL,
+  ABI_F32,
+  ABI_F64,
+  ABI_I32,
+  ABI_I64,
+  ABI_REF,
+  ABI_STR,
+  ABI_U8S,
+  ABI_VOID,
+  abiKindOfScalarSpelling,
+  abiParamKinds,
+  abiResultKind,
+} from "./emit_abi_kind"
 
 let dtsText = ""
 
@@ -222,55 +236,71 @@ function dtsExternMember(): string {
   return out + "  };\n"
 }
 
-// Whether the annotation node `ty` spells `boolean`.
-function dtsAnnIsBool(ty: i32): boolean {
-  if ty < 0 { return false }
-  const t = nodeAt(ty)
-  if t is TypeRef { return t.tyName == "boolean" }
-  return false
+// The TS type crossing kind `k` takes through the loader's `VlApi`.
+function dtsOfAbiKind(k: i32): string {
+  if k == ABI_I32 || k == ABI_F32 || k == ABI_F64 { return "number" }
+  if k == ABI_I64 { return "bigint" }
+  if k == ABI_BOOL { return "boolean" }
+  if k == ABI_STR { return "string" }
+  if k == ABI_U8S { return "Uint8Array" }
+  if k == ABI_VOID { return "void" }
+  return dtsOfReference()
 }
 
-// One exported function, typed by the valtype kinds `emitOneFuncType` writes for it.
-function dtsExportFn(name: string, ti: i32): string {
+// One exported function as a raw wasm export (`api` false: typed by the valtype kinds
+// `emitOneFuncType` writes) or as the loader's `VlApi` member (`api` true: typed by crossing kind).
+function dtsExportFn(name: string, ti: i32, api: boolean): string {
   if ti < 0 || ti >= fnStmts.length { return "" }
   const fn = nodeAt(fnStmts[ti])
   if fn is FuncDecl {
+    const kinds = abiParamKinds(ti)
     let sig = ""
     const boolPs: string[] = []
     let i = 0
     while i < fn.fnParams.length {
       const pix = fn.fnParams[i]
       let nm = ""
-      let ann = -1
       const p = nodeAt(pix)
-      if p is Param {
-        nm = p.parName
-        ann = p.parType
-      }
+      if p is Param { nm = p.parName }
       nm = dtsParamName(nm, i)
-      const ty = dtsOfKind(vtKindOfParam(pix))
-      if ty == "number" && dtsAnnIsBool(ann) { boolPs.push(nm) }
+      const k = if i < kinds.length { kinds[i] } else { ABI_REF }
+      const ty = if api { dtsOfAbiKind(k) } else { dtsOfKind(vtKindOfParam(pix)) }
+      if !api && k == ABI_BOOL { boolPs.push(nm) }
       if i > 0 { sig = sig + ", " }
       sig = sig + nm + ": " + ty
       i = i + 1
     }
     const rk = fnOwnResultKind(ti)
+    const ak = abiResultKind(ti, rk)
     let ret = "void"
-    let boolRet = false
-    if rk != null {
-      ret = dtsOfKind(rk)
-      boolRet = ret == "number" && dtsAnnIsBool(fn.fnRet)
-    }
-    return dtsBoolNote(boolPs, boolRet, "  ")
-      + "  "
-      + name
-      + "("
-      + sig
-      + "): "
-      + ret
-      + ";\n"
+    if rk != null { ret = if api { dtsOfAbiKind(ak) } else { dtsOfKind(rk) } }
+    const note = if api { "" } else { dtsBoolNote(boolPs, ak == ABI_BOOL, "  ") }
+    return note + "  " + name + "(" + sig + "): " + ret + ";\n"
   }
   return ""
+}
+
+// The `VlApi` members: what `load` from the JS loader gives for each exported function and global.
+function dtsApi(): string {
+  const names = exportPublicNames()
+  const slots = exportTargetSlots()
+  let out = ""
+  let k = 0
+  while k < names.length && k < slots.length {
+    out = out + dtsExportFn(names[k], slots[k], true)
+    k = k + 1
+  }
+  for row in exportGlobalShownRows(names, memUsed && !memImported()) {
+    out = out
+      + "  readonly "
+      + reExpName[row]
+      + ": "
+      + dtsOfAbiKind(
+      abiKindOfScalarSpelling(topLetScalarOf(reExpTarget[row])),
+    )
+      + ";\n"
+  }
+  return out
 }
 
 function dtsExports(): string {
@@ -280,7 +310,7 @@ function dtsExports(): string {
   let out = ""
   let k = 0
   while k < names.length && k < slots.length {
-    out = out + dtsExportFn(names[k], slots[k])
+    out = out + dtsExportFn(names[k], slots[k], false)
     k = k + 1
   }
   for row in exportGlobalShownRows(names, memExported) {
@@ -293,9 +323,18 @@ function dtsExports(): string {
   }
   if gHelpU8New >= 0 {
     out = out
-      + "  /** Builds the `u8[]` a std:fs intrinsic hands back; called by the host, not by a program. */\n"
+      + "  /** Builds and reads a `u8[]` the host crosses; called by a host, not by a program. */\n"
       + "  __vl_u8_new__(length: number): unknown;\n"
       + "  __vl_u8_set__(list: unknown, index: number, byte: number): number;\n"
+      + "  __vl_u8_from__(bytes: unknown): unknown;\n"
+      + "  __vl_u8_len__(list: unknown): number;\n"
+      + "  __vl_u8_get__(list: unknown, index: number): number;\n"
+  }
+  if gHelpStrOfU8 >= 0 {
+    out = out
+      + "  /** The string conversions the VL loader crosses a `string` through. */\n"
+      + "  __vl_str_of_u8__(list: unknown): unknown;\n"
+      + "  __vl_u8_of_str__(s: unknown): unknown;\n"
   }
   if memExported { out = out + "  memory: WebAssembly.Memory;\n" }
   return out
@@ -312,6 +351,11 @@ export function dtsBuild(): i32 {
     out = out + "  env: {\n    memory: WebAssembly.Memory;\n  };\n"
   }
   out = out + "}\n\nexport interface VlExports {\n" + dtsExports() + "}\n"
+  out = out
+    + "\n/** The exports as `load` from the VL loader gives them (`vl-abi` crossing kinds). */\n"
+    + "export interface VlApi {\n"
+    + dtsApi()
+    + "}\n"
   dtsText = out
   return dtsText.length
 }

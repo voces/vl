@@ -9,7 +9,7 @@
   unbiased and usually takes one draw. **`nextF64`** takes the top 53 bits times 2^-53.
 * **`randomBytes` reaches the host through the `extern` registry**, not a floor slot: a
   module-private `extern function entropyU64(): i64`, which every host provides (`main.rs`
-  `EXTERN_FNS` via `getrandom`; `engine_shim.mjs` and `compiler/vlHostImports.ts` via
+  `EXTERN_FNS` via `getrandom`; `engine_shim.mjs` and `js/loader/loader.js` via
   `crypto.getRandomValues`). A scalar crosses every host, the playground included, with no
   compiler change. Price: the import is declared whenever `std:random` is imported, so an
   embedder running a `vl build` output that only uses `Rng` must still provide `extern.entropyU64`.

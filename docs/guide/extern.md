@@ -97,33 +97,79 @@ export function half(x: i32 | null): i32 {
 }
 ```
 
-## Providing the imports from JavaScript
+## Running a module from JavaScript
 
-A compiled module has two import namespaces. `extern` holds your externs. `imports` holds the
-`__print_*__` functions that `print` calls; the module declares only the ones it uses.
-`WebAssembly.Module.imports(module)` lists them all, and `vl build --dts app.d.ts` writes a
-TypeScript declaration of every import and export.
+The loader in `js/loader/` (`loader.js`, published to npm) runs a built module in a browser,
+Node, Deno or Bun. It wires `print` to a sink (by default `console.log`). It fills the
+`extern` imports from what you pass, and refuses by name an extern nobody supplied. It also
+converts each export's arguments and result, using the `vl-abi` section `vl build` writes into
+the module:
 
 ```js
-const { instance } = await WebAssembly.instantiate(bytes, {
-  imports: { /* the __print_*__ functions the module declares */ },
-  extern: {
-    nowMillis: () => BigInt(Date.now()), // an i64 is a BigInt in JS
-    monotonicNanos: () => BigInt(Math.round(performance.now() * 1e6)), // std:time
-    entropyU64: () => crypto.getRandomValues(new BigInt64Array(1))[0], // std:random
+import { load } from "<the loader package>";
+
+const vl = await load(bytes, {
+  print: (line) => console.log(line),
+  externs: {
     drawRect: (x, y, w, h) => ctx.fillRect(x, y, w, h),
     log: (code) => console.log(code), // `: void`, so the return value is ignored
   },
 });
+vl.exports.shout("hi"); // a `string` parameter takes a JS string, and a `string` result is one
 ```
+
+How an export's values cross:
+
+* An `i64` is a `BigInt`.
+* A `boolean` is `true` or `false`.
+* A `string` is a JS string.
+* A `u8[]` is a `Uint8Array`.
+* Any other value (a record, a list) is an opaque object you can pass back to the same instance.
+
+The loader refuses, by name, a value outside its type. Examples are an `i32` argument of `1.5`,
+or a string holding a lone surrogate.
+
+`nowMillis`, `monotonicNanos` and `entropyU64` have defaults, so a program using `std:time` or
+`std:random` runs without passing them.
+
+The program's top level runs once the instance exists. So an extern that the top level calls
+can read the module's memory through the loader. Pass `externs` as a function to get the handle:
+
+```js
+await load(bytes, {
+  externs: (vl) => ({
+    show: (base, len) => console.log(new TextDecoder().decode(vl.memory.u8().subarray(base, base + len))),
+  }),
+});
+```
+
+`vl.memory.u8()` is a view that follows the memory when it grows.
+
+`vl build --dts app.d.ts` writes a TypeScript declaration with three parts:
+
+* `VlApi`: the exports as `load` gives them;
+* `VlExports`: the raw wasm exports;
+* `VlImports`: the imports.
+
+**Without the loader.** A compiled module has two import namespaces:
+
+* `extern` holds your externs.
+* `imports` holds the `__print_*__` functions that `print` calls. The module declares only the
+  ones it uses.
+
+`WebAssembly.Module.imports(module)` lists them all. At this level a string, a list or a record
+is an opaque reference, and a `boolean` is 0 or 1.
 
 **Wire up the print functions to see why a module trapped.** A failed runtime check, such as
 a failed `as!` cast, writes its reason through the same `__print_*__` functions and then
 traps. If your host stubs them out, you see only the engine's `RuntimeError: unreachable`.
 
 A VL module's `export function f(a: i32): void` is a wasm function with no result. So a unit
-built separately can use it to satisfy its own `extern function f(a: i32): void`, either by
-passing one instance's exports as the other's `extern` imports, or with `wasm-merge` (below).
+built separately can use it to satisfy its own `extern function f(a: i32): void`. You can link
+them either way:
+
+* pass one instance's exports as the other's `extern` imports;
+* use `wasm-merge` (below).
 
 ## `extern let` and `extern const` — globals the host owns
 

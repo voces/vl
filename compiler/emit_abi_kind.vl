@@ -1,0 +1,75 @@
+// The crossing kind of each position of the module's host boundary, the one fact the `vl-abi`
+// section, the boundary helpers and `vl build --dts` read (docs/architecture/proposals/js-embed.md).
+// A kind is decided from the position's checked type and the valtype kind its signature is
+// written from, so the three readers and the binary cannot disagree.
+import { FuncDecl, Param, nodeAt } from "./ast"
+import { TY_BOOL } from "./check_types"
+import { nodeTyIxOf } from "./check_node_tys"
+import { emitFail } from "./emit_bytes"
+import { VKind, fnStmts } from "./emit_state"
+import { vtKindOfParam } from "./emit_nullable_rets"
+import { fnRecordedRetTy } from "./fn_ret_shadow"
+
+export const ABI_GEN = 1
+export const ABI_VOID = 0
+export const ABI_I32 = 1
+export const ABI_I64 = 2
+export const ABI_F32 = 3
+export const ABI_F64 = 4
+export const ABI_BOOL = 5
+export const ABI_STR = 6
+export const ABI_U8S = 7
+export const ABI_REF = 8
+
+// The kind of a position typed `ty` whose valtype kind is `vk`, `null` for no result. A
+// `boolean` type over a non-`i32` valtype breaks the rep invariant and is a compiler defect.
+export function abiKindOf(ty: i32, vk: VKind | null): i32 {
+  if vk == null { return ABI_VOID }
+  if ty >= 0 && ty == TY_BOOL && vk != "i32" {
+    emitFail(
+      "vl-abi: a boolean position has a non-i32 valtype; the rep invariant is broken",
+    )
+    return ABI_REF
+  }
+  if vk == "i32" {
+    return if ty >= 0 && ty == TY_BOOL { ABI_BOOL } else { ABI_I32 }
+  }
+  if vk == "i64" { return ABI_I64 }
+  if vk == "f32" { return ABI_F32 }
+  if vk == "f64" { return ABI_F64 }
+  if vk == "str" { return ABI_STR }
+  if vk == "u8list" { return ABI_U8S }
+  return ABI_REF
+}
+
+// The kind of a scalar spelling: an extern, and an exported global, admit only the five scalar
+// spellings (the checker refuses any other), and an extern also `void` or `never` results.
+export function abiKindOfScalarSpelling(t: string): i32 {
+  if t == "i32" { return ABI_I32 }
+  if t == "i64" { return ABI_I64 }
+  if t == "f32" { return ABI_F32 }
+  if t == "f64" { return ABI_F64 }
+  if t == "boolean" { return ABI_BOOL }
+  return ABI_VOID
+}
+
+// The kinds of exported function slot `ti`'s parameters, in order.
+export function abiParamKinds(ti: i32): i32[] {
+  const ks: i32[] = []
+  if ti < 0 || ti >= fnStmts.length { return ks }
+  const fn = nodeAt(fnStmts[ti])
+  if fn is FuncDecl {
+    for pix in fn.fnParams {
+      const p = nodeAt(pix)
+      ks.push(
+        if p is Param { abiKindOf(nodeTyIxOf(pix), vtKindOfParam(pix)) } else { ABI_I32 },
+      )
+    }
+  }
+  return ks
+}
+
+// The kind of exported function slot `ti`'s result, given its valtype kind `rk`.
+export function abiResultKind(ti: i32, rk: VKind | null): i32 {
+  return abiKindOf(fnRecordedRetTy(ti), rk)
+}
