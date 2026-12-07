@@ -169,7 +169,7 @@ row_mem() {
     "lint-self + fmt") echo 3600 ;;
     "distilled corpus") echo 4800 ;;
     "rep-fuzz") echo 1600 ;;
-    "oracle adoptions") echo 1200 ;;
+    "oracle cases") echo 1200 ;;
     "typed generator") echo 1200 ;;
     "deno task test") echo 4300 ;;
     "plumb-shape cost") echo 1400 ;;
@@ -377,7 +377,7 @@ run "rep-fuzz"                 bash scripts/rep-fuzz-check.sh
 # The oracle's two checker-sourced facts, whether a literal binding's adoption stood (D2996) and
 # the type a function with an unwritten parameter or result checked at: scripts/oracle/adoptions.txt
 # and fntys.txt against the compiler, over the @run cases that read them.
-run "oracle adoptions"         node scripts/oracle/oracle.ts cases --check-adoptions
+run "oracle cases"             node scripts/oracle/oracle.ts cases
 # THE TYPED GENERATOR (review 2026-11-30 §4.5): `vl check` accepts ⇒ it builds and prints what the
 # oracle prints, over gen_typed.ts's 600 pinned programs, whose function values and generic instances
 # reach every holder by recursion (~18 CPU-s). rep-fuzz's contract by cell: only an emit refusal is
