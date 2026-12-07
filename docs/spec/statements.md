@@ -99,7 +99,10 @@ print(h(xs)) // refused: argument 1: expected i32[], got f64[]
 > `g(xs)` with `g(xs: f64[])` is refused, while the other order runs (D18607).
 
 <a id="s2-3"></a>**S2.3** A `let` with an annotation may omit its initialiser. It must then be assigned on
-every path before it is read.
+every path before it is read. A closure may read it; a call that reads it before its first
+assignment traps and names the binding, as a top-level read does ([S3.2](#s3-2)). Definite
+assignment does not follow calls, so the capture is not refused; Rust and Swift refuse it, which
+would refuse the closure example below that prints 7, so refusing it later is a one-way door.
 
 **[planned]** So may a `let` with no annotation. Its type comes from its assignments by the rule a
 reassignment follows ([S2.4](#s2-4)): a literal adapts, widening as a literal-born `let` does
@@ -107,9 +110,8 @@ reassignment follows ([S2.4](#s2-4)): a literal adapts, widening as a literal-bo
 integer and a literal float, two typed values of different types (an `i32` then an `i64`), or `i32`
 and `string`, are refused. It is nullable only when `null` is assigned: a `let` is never implicitly
 `null`. A closure that captures it before it is definitely assigned is refused, since the closure
-would read it before its type is known; an annotated `let` keeps today's rule. It exists so that a
-value chosen by branches needs no annotation written ahead of it. The door is one-way: reversing it
-would refuse the example below.
+would read it before its type is known. It exists so that a value chosen by branches needs no
+annotation written ahead of it. The door is one-way: reversing it would refuse the example below.
 
 ```vl
 function f(c: boolean): i32 {
@@ -138,21 +140,51 @@ function g(c: boolean): i32 {
 print(g(true)) // prints 1
 ```
 
+```vl
+type P = { x: i32 }
+function go() {
+  let p: P
+  const g = () => p.x
+  p = { x: 7 }
+  print(g()) // prints 7
+}
+go()
+```
+
+```vl
+type P = { x: i32 }
+function go() {
+  let p: P
+  const g = () => p.x
+  print(g()) // traps: `p` read before it is assigned
+  p = { x: 7 }
+}
+go()
+```
+
 **[planned]** A `let` with no initialiser whose annotation is a record type, or a type parameter
-the function walks ([functions.md §T9.12](functions.md#t9-12)), is a record under construction.
+the function walks ([functions.md §T9.12](functions.md#t9-12)), is a record under construction
+when a field of it is assigned where some field may be unassigned, or when it is finished; any
+other such `let` is the first paragraph's, captures included.
 - Its fields are assigned one at a time, `r.x = v`, or `r.[f] = v` in a walk over its type.
   Assigning `r` whole assigns every field. A field may be assigned again, and the last value is
   kept.
 - Until every field is definitely assigned, `r` is not a value: it is not read, passed, captured,
   returned or delivered. `r.x` is read only where `x` is definitely assigned.
 - Where every field is definitely assigned, `r` is the record from there on, and a later `r.x = v`
-  is an ordinary field store ([records.md §T4.9](records.md#t4-9) applies to it).
+  is an ordinary field store into that one record, in a loop's later pass too
+  ([records.md §T4.9](records.md#t4-9) applies to it).
 - Where definite assignment cannot show every field, as after a loop, `finish r` finishes it at
   run time. `finish` is a prefix form whose operand is the binding's name. Its value is the
   record, of type `R | null` with `R` the annotation: the record when every field has been
-  assigned, and `null` otherwise. After it, `r` is not used again.
-- Until the record is finished nothing else can reach it, so its `readonly` fields are assigned
-  this way too.
+  assigned, and `null` otherwise. After it, `r` is not used again, on a loop's next pass
+  included.
+- Until `r` is first used as a value nothing else can reach it, so its `readonly` fields are assigned
+  this way too. A `readonly` field is assigned only where `r` has not been read, passed, captured,
+  returned or delivered on any path before; after that, assigning it is refused.
+- A function that reads a top-level record under construction follows [S3.2](#s3-2): a call
+  before every field is assigned traps. A function that assigns a field of one is refused for
+  now.
 - A record type with a field that holds a function type is refused as a record under
   construction for now, as a walk that reads one is ([functions.md §T9.12](functions.md#t9-12)).
 
@@ -180,13 +212,25 @@ print(y(["x"])) // prints -1
 ```
 
 ```vl
-// diverges: D18835
 type J = { run: () => i32 }
 let j: J // refused: a record under construction holds no field of a function type yet
+j.run = () => 1
 ```
 
 ```vl
 // diverges: D18835
+type P = { x: i32, y: i32 }
+const out: P[] = []
+let p: P
+for i in [1, 2] {
+  p.x = i * 100
+  p.y = i * 10
+  out.push(p)
+}
+print(out[0].x + out[0].y) // prints 220
+```
+
+```vl
 type P = { x: i32, y: i32 }
 function half(): P {
   let p: P
@@ -210,10 +254,22 @@ function half(): P {
 > reader that refuses a repeat, as `JSON.parse` does not, keeps its own record of what it has
 > seen. The door is one-way: reversing it would refuse the first example, and write-once would
 > refuse a program that assigns a field twice. Refusing a function-typed field is reversible.
+> Once complete it is one record, so a later store, on a loop's later pass too, writes that record
+> and an alias sees it: reversing that, to a record built afresh each time it completes, changes
+> what the loop example prints from 220 to 110.
+
+> Cost: a record under construction is one local and one assigned bit per field until it is
+> complete, and the record is built once. Where it may already be built, as in a loop that
+> completes it, a field store tests a built bit and writes the record; a record no loop completes
+> pays nothing for that. Once built, `tests/vl_scaling_shape_test.ts` case "record under
+> construction: store cost flat in passes" holds it.
 
 > Status: an unannotated `let` with no initialiser is refused today, "'x' needs a type
-> annotation or initializer" (D18524). A field assignment to a `let` with no initialiser is
-> refused as a use before assignment, and `finish r` and `r.[f]` do not parse (D18835).
+> annotation or initializer" (D18524). A record under construction over a closed record type is
+> checked as this rule says, and a program that assigns one by field or finishes it is then
+> refused, "a record under construction is not built yet" (D18835); one whose annotation is a
+> type parameter a function walks, and `r.[f] = v`, are not built either (D18835). A `readonly`
+> field does not parse yet (D2101).
 
 <a id="s2-4"></a>**S2.4** An unannotated binding initialised by a numeric literal takes its type from how it
 is used. Each read of such a `const` is typed as the literal would be in its place

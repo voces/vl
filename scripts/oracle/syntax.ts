@@ -829,6 +829,13 @@ export class Parser {
         throw new Unsupported("label here");
       }
     }
+    // S2.3: `finish r` is the intrinsic call `$finish(r)`, a name no program can spell.
+    if (t.k === "id" && t.v === "finish" && this.peek(1).k === "id") {
+      this.i++;
+      const r = this.peek();
+      this.i++;
+      return { k: "call", f: { k: "id", name: "$finish", line: t.line }, args: [{ name: null, e: { k: "id", name: r.v, line: r.line } }], line: t.line };
+    }
     if (t.k === "id") {
       switch (t.v) {
         case "true": case "false": this.i++; return { k: "bool", v: t.v === "true" };
