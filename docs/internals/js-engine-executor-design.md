@@ -45,7 +45,7 @@ Deno and Bun both provide, so there is no per-engine copy. The measurement:
 - Bun is JavaScriptCore, so WasmGC runs on all three engine families.
 
 The shim ships inside the `vl` binary, as the seed does, and is written to the cache directory once.
-`js/loader/loader.js`, which the playground and the tests already share, is its print half.
+`runtime/loader.js`, which the playground and the tests already share, is its print half.
 
 ### What `vl run` provides today, and each engine's equivalent
 
@@ -72,29 +72,22 @@ Every floor row except the two memory rows takes or returns a `u8[]`. That is a 
 reads it by reflecting the import's own `StructType` (`u8_list_types`, scripts/vl-host/src/main.rs).
 JavaScript's WebAssembly API has no way to construct a GC struct or array, or to index one.
 
-**It is closed with no compiler change.** WasmGC types are canonical across modules: two modules
-that define the same rec group define the same types. So for a program that imports any floor row,
-the host builds a companion module (`companion` in `js_engine.rs`, 241 bytes for a small program).
-The companion is the program's type section copied verbatim, plus four functions on the program's
-own `u8[]`: `new(len)`, `len(list)`, `get(list, i)` and `set(list, i, byte)`. The shim
-instantiates it first and uses its exports to build and read the values the program's imports
-pass. The module `vl build` writes is untouched, so a default build, the seed and every module
-size are what they were. An earlier draft of this note asked the emitter for four exports; the
-companion makes them unnecessary.
+**It is closed by the program's own exports.** A program that crosses a `u8[]` exports helpers
+that build and read one inside the module: `__vl_u8_new__`, `__vl_u8_set__`, `__vl_u8_from__`,
+`__vl_u8_len__` and `__vl_u8_get__` ([`js-embed`](../architecture/proposals/js-embed.md)). Every
+value the shim hands in is therefore one the module allocated, as an `-O3` build's
+`--closed-world` assumes. No second module is involved, and nothing depends on the engine
+canonicalising types across modules. The shim reaches the helpers through the JS loader
+(`runtime/loader.js`, written beside it), whose handle offers `u8In` and `u8Out`.
+`tests/vl_engine_test.ts` pins this with a program whose types include a self-recursive record, a
+mutually recursive pair and several rec groups, and with a program that only writes through the
+floor, on every installed engine.
 
-The companion is built on every run from the program being run, and never cached across
-programs. Cross-module canonicalisation is the assumption everything rests on, so it is pinned
-(`tests/vl_engine_test.ts`): a program whose types include a self-recursive record, a mutually
-recursive pair and several rec groups runs on every installed engine, and a program handed
-another program's companion is refused with exit 70, naming the engine, rather than worked
-around.
-
-A second thing differs from wasmtime and is also prepared on the host side, in a copy of the module
-only the engine sees. A program's top level is its start function, which runs inside
-instantiation, before JavaScript holds the exported `memory` that `__fs_read_into__` and
-`__fs_write_from__` read and write. So the copy carries the start function as the export
-`__vl_start__`, and the shim calls it once the instance exists (`start_as_export`). A trap's
-frame offsets are corrected by the few bytes that moves the code section.
+A program's top level is its start function, which runs inside instantiation, before JavaScript
+holds the exported `memory` that `__fs_read_into__` and `__fs_write_from__` read and write. The
+loader therefore moves the start function to an export in its own copy of the module and runs it
+once the instance exists. Each trap frame offset in `trap.txt` is mapped back by the loader's
+`codeOffsetDelta`, so the host renders the module `vl` wrote, unchanged.
 
 A byte-at-a-time copy is slow for a large file. If a program measures it, the next step is a bulk
 copy through the module's memory, which the two memory rows already use. Not before.
@@ -181,5 +174,5 @@ The parity gate compares stdout and the exit code, never the stderr text.
 
 ## Order of work
 
-1. `vl run --engine`, the shim, the companion module and the pinned refusals (host only). Built.
+1. `vl run --engine`, the shim on the JS loader, and the pinned refusals (host only). Built.
 2. The `ci-engine` jobs for Node and Bun over the corpus, with the divergence list. Built.

@@ -38,8 +38,9 @@ lowered:
 4. **Rebuild.** The units on either end of an edge into a decided class are built again reading
    the decision. Lowering then reads the rep: Direct is `call $m`, Tag an arm chain of direct calls
    keyed by member index, Closure a load of the table index and `call_indirect` at the call's
-   signature (the closure struct is signature-free), Bundle a pick of the component whose sealed
-   parameters equal the call's.
+   signature (the closure struct is signature-free), Bundle the entry at the call's key, which the
+   decision records per call: a Closure class called at several signatures stores one entry per
+   key in `$closure_k` ([`member-at-signature`](../proposals/member-at-signature.md)).
    A generic instance's parameters, `let` bindings, their reads, the functions it creates and its
    result read the decided storage by its slot and the parameter's position or the node's source,
    not through a node's type, and a value call's dispatch is keyed by the call's source node. So an
@@ -126,8 +127,9 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - Legacy: an instance key carries the member set a function-typed parameter's storage is decided
   from as its `$fs.<i>` entry (`compiler/fn_param_key.vl:elabFsEntries`), and the substitution binds
   the parameter at its type carrying that set; removed by FNREP R4.
-- Legacy: the elaboration's bundle record decides a class called at several signatures
-  (`compiler/emit_elab.vl:bundleRecordTyOf`); removed by FNREP R2.
+- Legacy: the elaboration's bundle record decides a held class called at several signatures, a
+  bundle parameter's (`compiler/emit_elab.vl:bundleRecordTyOf`); a decided Closure class's is
+  `$closure_k`; removed by FNREP R2 with the `held-keyed` hold of bundle-parameter reads.
 - Legacy: mono's callback bake and the builder's constant-lambda call path choose Direct from the
   AST; removed by FNREP R2a.
 - A class with any place in a list element, map value or captured cell is held.

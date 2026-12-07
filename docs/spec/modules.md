@@ -557,9 +557,6 @@ function __trap__() {} // refused: '__trap__' is a compiler intrinsic and cannot
 > Status: an import renamed to a built-in type name, `import { Circle as f64 }`, does not shadow
 > it, while `import { f64 }` does (D18681).
 
-> Status: only the names of existing intrinsics are refused; `function __foo__() {}` is accepted
-> (D18680).
-
 <a id="m5-4"></a>**M5.4** A method call `x.f(…)` reaches a function `f` that is in scope, or, when `x`'s type is a
 named type, one that the module declaring that type exports ([expressions.md §E11.4](expressions.md#e11-4)); such a
 function that admits `x` takes the call over `x`'s built-in method of that name. It finds no

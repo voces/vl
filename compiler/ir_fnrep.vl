@@ -23,8 +23,12 @@ import {
   pcPteeSet,
 } from "./place_class"
 import {
+  fnrepBundleSet,
+  fnrepBundleTy,
+  fnrepBundleTySet,
+  fnrepCallFieldSet,
   fnrepConvSet,
-  fnrepConvsClear,
+  fnrepConvsReset,
   fnrepLocalSet,
   fnrepLocalsClear,
   fnrepParamSet,
@@ -250,9 +254,11 @@ import {
   localIndexOf,
   readRepMemoAdvance,
 } from "./emit_classify"
-import { callRefPlainKey } from "./wasmEmit"
+import { cloSigPosOfKey, cloSigTypeIdxAt } from "./emit_fn_ret_kinds"
 import { bundleSigsOfParam } from "./emit_bundle"
 import {
+  TSK_CLO_BUNDLE,
+  cloSigKeys,
   emitRootIx,
   fnStmts,
   fnStmtsPosOf,
@@ -261,6 +267,7 @@ import {
   fnrepMintedNote,
   fnrepSwitchOn,
   lvExitLoops,
+  mAllocType,
   monoGen,
   monoInstFe,
   monoInstOrig,
@@ -432,6 +439,8 @@ let vcDst: i32[] = []
 export let vcSig: i32[] = []
 // Each value call's source call node (-1 when its node is no call), for the rows that name it.
 export let vcAt: i32[] = []
+// Each value call's `$fnsig` type as the builder wrote it (`RCallRef.crSig`), else -1.
+export let vcFnsig: i32[] = []
 // One row per distinct missing pair, in first-seen order.
 export let missRows: string[] = []
 let missSeen: {[string]: boolean} = Map()
@@ -551,6 +560,7 @@ export function irFnrepReset() {
   vcDst = []
   vcSig = []
   vcAt = []
+  vcFnsig = []
   missRows = []
   missSeen = Map()
   sigTys = []
@@ -1675,6 +1685,7 @@ function valueCall(
   args: Opnd[],
   dst: i32,
   today: string,
+  fnsig: i32,
 ) {
   const tagVar = today == "tag"
     && fo is OVar
@@ -1701,6 +1712,7 @@ function valueCall(
   vcDst.push(varPlace(fnPos, f, dst))
   vcSig.push(sigOfCall(fnPos, f, id))
   vcAt.push(callNodeOf(f, id))
+  vcFnsig.push(fnsig)
   return 0
 }
 
@@ -1949,8 +1961,8 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     REnvGet => readSlot(dRep, dP, keyNN("s", fnPos, r.evSlot), dRep, varTy(f, dst))
     // Calls.
     RCall => directCall(fnPos, f, id, dst, r)
-    RCallRef => valueCall(fnPos, f, id, r.crFn, r.crArgs, dst, "value")
-    RTagStash => valueCall(fnPos, f, id, r.tgsV, [], -1, "tag")
+    RCallRef => valueCall(fnPos, f, id, r.crFn, r.crArgs, dst, "value", r.crSig)
+    RTagStash => valueCall(fnPos, f, id, r.tgsV, [], -1, "tag", -1)
     RCallHost => {
       for o in r.chArgs {
         const p = opPlace(fnPos, f, o)
@@ -1968,7 +1980,7 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     RMapFilter => {
       site(dP)
       ctrCopy(fnPos, f, r.hfV, dRep, dP, "m")
-      valueCall(fnPos, f, id, r.hfC, [], -1, "filter")
+      valueCall(fnPos, f, id, r.hfC, [], -1, "filter", -1)
     }
     // Equality joins its operands (design §1.4).
     RClosureEq => {
@@ -3272,7 +3284,7 @@ export function irFnrepRetype(): i32 {
     const ks = pcKids(PC, kr)
     for kk in ks.keys() {
       const q0 = ks[kk] ?? -1
-      kidHome[q0] = kr
+      kidHome[q0] = find(kr)
       kidName[q0] = if kk.slice(0, 2) == "f:" { kk.slice(2, kk.length) } else { "" }
     }
   }
@@ -4255,12 +4267,17 @@ function recordNodes(
   outNodes: i32[],
   outNames: string[],
 ): boolean {
+  // Many field places of one class share a container and a name; each pair is typed once.
+  const seen: {[string]: boolean} = Map()
   for q in ps {
     if placeKind[q] != "f" { continue }
     const cr = home[q] ?? -1
     if cr < 0 { continue }
     const nm = names[q] ?? ""
     if nm == "" { return false }
+    const key = i32ToStr(cr) + ":" + nm
+    if seen[key] ?? false { continue }
+    seen[key] = true
     const ns = retypeNodes(allOf[cr] ?? [])
     if ns.length == 0 { return false }
     let i = 0
@@ -4282,10 +4299,12 @@ function recordContainerIn(
   k1: string,
   k2: string,
 ): boolean {
+  const seen: {[i32]: boolean} = Map()
   for q in ps {
     if placeKind[q] != "f" { continue }
     const cr = home[q] ?? -1
-    if cr < 0 { continue }
+    if cr < 0 || (seen[cr] ?? false) { continue }
+    seen[cr] = true
     for c in allOf[cr] ?? [] {
       if placeKind[c] == k1 || placeKind[c] == k2 { return true }
     }
@@ -4524,6 +4543,7 @@ function keyedLetTy(q: i32): i32 {
 
 function retypeNodes(ps: i32[]): i32[] {
   const out: i32[] = []
+  const seen: {[i64]: boolean} = Map()
   for q in ps {
     const kd = placeKind[q]
     if kd == "p" || kd == "r" || kd == "t" || kd == "f" { continue }
@@ -4542,13 +4562,9 @@ function retypeNodes(ps: i32[]): i32[] {
       readsOf(if fx >= 0 { fx } else { emitRootIx }, n, mine)
     }
     for x in mine {
-      let seen = false
-      let i = 0
-      while i < out.length {
-        if out[i] == x && out[i + 1] == fx { seen = true }
-        i = i + 2
-      }
-      if !seen {
+      const k = keyNN("n", x, fx)
+      if !(seen[k] ?? false) {
+        seen[k] = true
         out.push(x)
         out.push(fx)
       }
@@ -5481,20 +5497,45 @@ function unseenCallClasses(): {[i32]: boolean} {
   return out
 }
 
-// member-at-signature step 3: a closure creation in a class stored as closures (decided Closure,
-// or held at today's storage) whose calls the walk all recorded (`unseenCallClasses`), at one
-// `$fnsig` key other than its slot's own and at a type its own is assignable to (T8.3), stores a
-// conversion entry (`fnrepConvSet`); any other creation keeps its slot's entry.
+// The index of `x` in `xs`, or -1.
+function strIndexOf(xs: string[], x: string): i32 {
+  let i = 0
+  while i < xs.length {
+    if xs[i] == x { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+// member-at-signature: a class stored as closures whose calls the walk all recorded, one type per
+// `$fnsig` key, none in a keyed instance or at another class's call node, gives each recorded
+// creation one entry per key (`fnrepBundleSet`): its slot's own at its own key, else a conversion
+// entry where its type is assignable to the key's (T8.3), else its own.
 export function irFnrepConvNote() {
-  fnrepConvsClear()
+  fnrepConvsReset()
   const unseen = unseenCallClasses()
+  // The decision ran before the walk's last joins: its outcomes by today's root, none where two
+  // outcomes have since met.
+  const decAt: {[i32]: i32} = Map()
+  const whyAt: {[i32]: string} = Map()
+  const met: {[i32]: boolean} = Map()
+  for r0, d0 in decRoot {
+    const rr = find(r0)
+    if decAt.has(rr) && decAt[rr] != d0 { met[rr] = true }
+    decAt[rr] = d0
+  }
+  for r0, w0 in decWhy {
+    const rr = find(r0)
+    if whyAt.has(rr) && whyAt[rr] != w0 { met[rr] = true }
+    whyAt[rr] = w0
+  }
   const byClass: {[i32]: i32[]} = Map()
   let c = 0
   while c < crPlace.length {
     if crPlace[c] >= 0 && crSlot[c] >= 0 && crMcAt[c] >= 0 {
       const r = find(crPlace[c])
-      const di = decRoot[r] ?? -1
-      const w = decWhy[r] ?? ""
+      const di = if met[r] ?? false { -1 } else { decAt[r] ?? -1 }
+      const w = whyAt[r] ?? ""
       // A held class keeps today's storage, a closure at a closure creation.
       const held = w.slice(0, 5) == "held-"
       if di >= 0
@@ -5507,8 +5548,17 @@ export function irFnrepConvNote() {
     }
     c = c + 1
   }
-  const keyOf: {[i32]: string} = Map()
-  const tyOf: {[i32]: i32} = Map()
+  const keysOf: {[i32]: string[]} = Map()
+  const tysOf: {[i32]: i32[]} = Map()
+  const bad: {[i32]: boolean} = Map()
+  const callOf: {[i64]: i32} = Map()
+  const keyAt: {[i32]: string} = Map()
+  let kp = 0
+  while kp < cloSigKeys.length {
+    const ti = cloSigTypeIdxAt(kp)
+    if ti >= 0 && !keyAt.has(ti) { keyAt[ti] = cloSigKeys[kp] }
+    kp = kp + 1
+  }
   let v = 0
   while v < vcPlace.length {
     const q = vcPlace[v]
@@ -5516,32 +5566,45 @@ export function irFnrepConvNote() {
     if r >= 0 && byClass.has(r) {
       const u = if q < placeUnit.length { placeUnit[q] } else { -1 }
       const fx = if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 }
-      const key = if vcAt[v] >= 0 { callRefPlainKey(vcAt[v], fx) } else { "" }
+      // The call's key is the `$fnsig` type the builder wrote it at; its key text names that type.
+      const fs = vcFnsig[v]
+      const key = keyAt[fs] ?? ""
       // The callee's own type at the call, which its key is read from; a shared container row's
       // place type may be another record's field.
       const cn = if vcAt[v] >= 0 { nodeAt(vcAt[v]) } else { null }
       const t = if cn is Call { nodeTyAt(cn.callFn, fx) } else { -1 }
       // A keyed instance's call node is its template's, whose key is not the instance's.
       const keyed = u >= 0 && elabKeyAtPos(u) >= 0
-      const k0 = keyOf[r]
-      const t0 = tyOf[r] ?? -1
+      const ck = flipCallKey(v)
+      const other = callOf[ck] ?? r
+      callOf[ck] = r
+      if other != r {
+        bad[r] = true
+        bad[other] = true
+      }
+      const ks = keysOf[r] ?? []
+      const ts = tysOf[r] ?? []
+      const at = strIndexOf(ks, key)
       if key == ""
         || keyed
         || t < 0
         || irTyOpen(t)
-        || k0 != null && (k0 != key || !tySameSealed(t0, t)) {
-        keyOf[r] = "!"
-      } else if k0 == null {
-        keyOf[r] = key
-        tyOf[r] = t
+        || at >= 0 && !tySameSealed(ts[at], t) {
+        bad[r] = true
+      } else if at < 0 {
+        ks.push(key)
+        ts.push(t)
+        keysOf[r] = ks
+        tysOf[r] = ts
       }
     }
     v = v + 1
   }
-  for r, k in keyOf {
-    const t = tyOf[r] ?? -1
-    const ft = if k != "!" && t >= 0 { tyAt(t) } else { null }
-    if !(ft is TyFunc) { continue }
+  for r, ks in keysOf {
+    if bad[r] ?? false { continue }
+    const ts = tysOf[r] ?? []
+    const rows: i32[][] = []
+    let any = false
     for c2 in byClass[r] ?? [] {
       const fe = crSlot[c2]
       const u = placeUnit[crPlace[c2]]
@@ -5550,13 +5613,50 @@ export function irFnrepConvNote() {
         if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 },
       )
       const sigOk = cloSigKeyExt(fe) != "" && !cloLifted(fe)
-      if sigOk
-        && k != cloSigKeyExt(fe)
-        && own >= 0
-        && !irTyOpen(own)
-        && assignable(own, t) {
-        fnrepConvSet(fe, crMcAt[c2], k, ft.fnParamTypes, ft.fnRet)
+      const js: i32[] = []
+      let i = 0
+      while i < ks.length {
+        const ft = tyAt(ts[i])
+        if sigOk
+          && cloSigTypeIdxAt(cloSigPosOfKey(ks[i]))
+            != cloSigTypeIdxAt(cloSigPosOfKey(cloSigKeyExt(fe)))
+          && ft is TyFunc
+          && own >= 0
+          && !irTyOpen(own)
+          && assignable(own, ts[i]) {
+          js.push(fnrepConvSet(fe, ks[i], ft.fnParamTypes, ft.fnRet))
+          any = true
+        } else {
+          js.push(-1)
+        }
+        i = i + 1
       }
+      rows.push(js)
+    }
+    // A class every creation of which stores its own entry at every key needs no fields.
+    if !any { continue }
+    if fnrepBundleTy(ks.length) < 0 {
+      fnrepBundleTySet(ks.length, mAllocType(TSK_CLO_BUNDLE, ks.length))
+    }
+    let ci = 0
+    for c3 in byClass[r] ?? [] {
+      fnrepBundleSet(crSlot[c3], crMcAt[c3], rows[ci])
+      ci = ci + 1
+    }
+    let w = 0
+    while w < vcPlace.length {
+      const q = vcPlace[w]
+      if q >= 0 && vcAt[w] >= 0 && find(q) == r {
+        const i2 = strIndexOf(ks, keyAt[vcFnsig[w]] ?? "")
+        fnrepCallFieldSet(
+          placeUnit[q],
+          srcNodeOf(vcAt[w]),
+          i2,
+          ks.length,
+          vcFnsig[w],
+        )
+      }
+      w = w + 1
     }
   }
   return 0

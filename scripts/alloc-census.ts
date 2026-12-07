@@ -19,7 +19,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { load } from "../js/loader/loader.js";
+import { load } from "../runtime/loader.js";
 
 const ARGV = process.argv.slice(2);
 

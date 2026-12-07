@@ -1,11 +1,11 @@
 // Run a wasm module the seed emitted, capturing its `print` output: the execution half of the
 // playground's Run path, which the page calls only inside its run worker (`sandbox.ts`). It is the
-// JS loader (`js/loader/loader.js`) every JS embedding shares, so the playground depends on nothing
+// JS loader (`runtime/loader.js`) every JS embedding shares, so the playground depends on nothing
 // from a TS compiler. The loader provides no std host floor, so a program using it is refused by
 // name, which is the design's enforcement. A trap rejects after every line it printed has reached
 // the sink, carrying the loader's `codeOffsetDelta`.
 
-import { load } from "../../js/loader/loader.js";
+import { load } from "../../runtime/loader.js";
 
 /** Where printed lines go: an array, or anything else with an array's `push`. */
 export type LineSink = { push(line: string): unknown };

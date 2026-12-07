@@ -42,7 +42,7 @@ export type VLDiagnostic = {
   code?: string | number;
   /** The `diagDataLen`/`diagDataByte` payload, decoded. Absent when empty. */
   data?: VLDiagnosticData;
-  source: "vital";
+  source: "vl";
   tags?: VLDiagnosticTag[];
 };
 

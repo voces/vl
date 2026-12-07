@@ -70,12 +70,12 @@ test("linkifyDocRefs: a [ref][id] link is left untouched", () => {
 test("linkifyDocRefs: identifiers inside a code fence are left verbatim", () => {
   const resolve: DocRefResolver = (n) =>
     n === "Foo" ? "file://test#L1" : undefined;
-  const doc = "prose [`Foo`]\n```vital\n[`Foo`]\n```\nafter [`Foo`]";
+  const doc = "prose [`Foo`]\n```vl\n[`Foo`]\n```\nafter [`Foo`]";
   const result = linkifyDocRefs(doc, resolve);
   // Only prose occurrences linkified; the fenced line is untouched.
   assertEquals(
     result,
-    "prose [`Foo`](file://test#L1)\n```vital\n[`Foo`]\n```\nafter [`Foo`](file://test#L1)",
+    "prose [`Foo`](file://test#L1)\n```vl\n[`Foo`]\n```\nafter [`Foo`](file://test#L1)",
   );
 });
 
@@ -108,18 +108,18 @@ test("linkifyDocRefs: backtick is preserved in resolved link", () => {
 test("docMarkdown: with resolver, [`Name`] in doc becomes a link", () => {
   const resolve: DocRefResolver = (n) =>
     n === "Foo" ? "file://test#L2" : undefined;
-  const md = docMarkdown("bar: i32", "vital", "see [`Foo`]", resolve);
+  const md = docMarkdown("bar: i32", "vl", "see [`Foo`]", resolve);
   // Prose is linked, type fence is still appended.
   if (!md.includes("[`Foo`](file://test#L2)")) {
     throw new Error(`expected linkified Foo, got: ${md}`);
   }
-  if (!md.includes("```vital")) {
-    throw new Error("expected vital type fence");
+  if (!md.includes("```vl")) {
+    throw new Error("expected vl type fence");
   }
 });
 
 test("docMarkdown: without resolver, doc is returned verbatim", () => {
-  const md = docMarkdown("bar: i32", "vital", "see [`Foo`]");
+  const md = docMarkdown("bar: i32", "vl", "see [`Foo`]");
   // No resolver — original text unchanged.
   if (!md.includes("[`Foo`]")) {
     throw new Error("expected verbatim [`Foo`] without resolver");
@@ -132,7 +132,7 @@ test("docMarkdown: without resolver, doc is returned verbatim", () => {
 
 test("docMarkdown: unresolved [Bar] left untouched even with resolver", () => {
   const resolve: DocRefResolver = () => undefined;
-  const md = docMarkdown("x: i32", "vital", "see [Bar]", resolve);
+  const md = docMarkdown("x: i32", "vl", "see [Bar]", resolve);
   assertEquals(md.includes("[Bar]("), false, "unresolved [Bar] must not be linkified");
   assertEquals(md.includes("[Bar]"), true, "unresolved [Bar] must be present verbatim");
 });

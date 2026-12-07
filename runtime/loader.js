@@ -27,14 +27,21 @@ export class VlLoadError extends Error {
  * @typedef {{
  *   print?: (line: string) => void,
  *   externs?: Externs | ((vl: Handle) => Externs),
+ *   imports?: Record<string, Function> | ((vl: Handle) => Record<string, Function>),
  *   memory?: WebAssembly.Memory,
  *   deferStart?: boolean,
  * }} LoadOptions
  * @typedef {Record<string, Function | WebAssembly.Global>} Externs
  * @typedef {{ u8(): Uint8Array, readonly memory: WebAssembly.Memory }} MemoryView
- * @typedef {{ readonly memory: MemoryView | null, readonly exports: Record<string, any> }} Handle
- *   What an extern reaches the module through; it is live from instantiation, before the
- *   program body runs.
+ * @typedef {{
+ *   readonly memory: MemoryView | null,
+ *   readonly exports: Record<string, any>,
+ *   u8In(bytes: Uint8Array): unknown,
+ *   u8Out(list: unknown): Uint8Array,
+ * }} Handle
+ *   What an extern or a host import reaches the module through; it is live from instantiation,
+ *   before the program body runs. `u8In` builds a `u8[]` through the module's own helpers and
+ *   `u8Out` reads one, for a host import that takes or returns one.
  * @typedef {{
  *   exports: Record<string, any>,
  *   instance: WebAssembly.Instance,
@@ -421,6 +428,12 @@ export async function load(source, options = {}) {
   let memory = null;
   /** @type {Record<string, any>} */
   const exports = {};
+  /** @type {{ toU8(b: Uint8Array): unknown, fromU8(l: unknown): Uint8Array } | null} */
+  let marshal = null;
+  const live = () => {
+    if (!marshal) throw new VlLoadError("the module is not instantiated yet");
+    return marshal;
+  };
   /** @type {Handle} */
   const handle = {
     get memory() {
@@ -429,8 +442,11 @@ export async function load(source, options = {}) {
     get exports() {
       return exports;
     },
+    u8In: (b) => live().toU8(b),
+    u8Out: (l) => live().fromU8(l),
   };
   const supplied = typeof options.externs === "function" ? options.externs(handle) : options.externs;
+  const hostImports = typeof options.imports === "function" ? options.imports(handle) : options.imports ?? {};
   const given = { ...defaultExterns, ...supplied };
   const externRows = new Map((abi?.externs ?? []).map((r) => [r.name, r]));
   const externGlobalRows = new Map((abi?.externGlobals ?? []).map((r) => [r.name, r]));
@@ -439,9 +455,10 @@ export async function load(source, options = {}) {
   for (const imp of WebAssembly.Module.imports(module)) {
     if (imp.module === "imports") {
       if (imp.name in prints) imports.imports[imp.name] = prints[/** @type {keyof typeof prints} */ (imp.name)];
+      else if (imp.name in hostImports) imports.imports[imp.name] = hostImports[imp.name];
       else if (FLOOR.test(imp.name)) {
         throw new VlLoadError(
-          `the module imports \`${imp.name}\` (the std host floor), which this loader does not provide; run it with \`vl run\``,
+          `the module imports \`${imp.name}\` (the std host floor), which this host does not provide; run it with \`vl run\``,
         );
       } else throw new VlLoadError(`the module imports \`${imp.name}\`, which this loader does not know`);
     } else if (imp.module === "extern") {
@@ -501,6 +518,7 @@ export async function load(source, options = {}) {
       }
     },
   };
+  marshal = cx;
   memory = raw.memory instanceof WebAssembly.Memory
     ? memoryView(raw.memory)
     : options.memory ? memoryView(options.memory) : null;

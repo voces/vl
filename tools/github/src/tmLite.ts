@@ -1,4 +1,4 @@
-// A line tokenizer for the TextMate subset that lsp/syntaxes/vital.tmLanguage.json uses: `match`,
+// A line tokenizer for the TextMate subset that lsp/syntaxes/vl.tmLanguage.json uses: `match`,
 // `begin`/`end`, `name`, `captures`/`beginCaptures`/`endCaptures` (names only), `patterns`,
 // `include` of `#rule` and `$self`. Any other rule key throws when the grammar compiles, so a
 // grammar change that needs more of TextMate fails here loudly instead of painting wrong.

@@ -303,6 +303,7 @@ import {
   hdField,
   hdInner,
   hdKind,
+  hdLinkOfNamed,
   hdRootTy,
   hdRowOf,
   hdSiteNote,
@@ -11368,6 +11369,39 @@ function tpEnvBindOf(name: string, binder: i32): i32 {
   return -1
 }
 
+// What root hole `hole` reads at binding `bNames`/`bTys` through the derived hole it fills
+// (`hdLinkSet`) where that substitutes closed: a lambda's parameter is its destination's there.
+// -1 otherwise. Read for a lambda's key row only; substitution does not read it (`inst` gaps).
+export function linkedHoleTyAt(
+  hole: string,
+  bNames: string[],
+  bTys: i32[],
+): i32 {
+  const lk = hdLinkOfNamed(hole)
+  if lk < 0 { return -1 }
+  const a = substHoleTy(lk, bNames, bTys)
+  if a < 0 || tyHasHole(a) || tyHasTyVar(a) { return -1 }
+  return a
+}
+
+// Rebinds each row of `names`/`tys` that names a linked root hole (`linkedHoleTyAt`) at what the
+// enclosing instance `pNames`/`pTys` closes it to: a lambda's key under an encloser instance takes
+// its parameter types from that instance, whatever call demanded the key (L2 §3.2).
+export function linkedRowsAt(
+  names: string[],
+  tys: i32[],
+  pNames: string[],
+  pTys: i32[],
+) {
+  let i = 0
+  while i < names.length && i < tys.length {
+    const lt = linkedHoleTyAt(names[i], pNames, pTys)
+    if lt >= 0 { tys[i] = lt }
+    i = i + 1
+  }
+  return 0
+}
+
 // Resolves a (possibly derived) hole against a call's bindings: a direct binding on its name
 // wins; a return derivation collapses to the pinned function's return; a field derivation to
 // the pinned object's field. A base that resolves to another hole re-bases onto it
@@ -11725,11 +11759,12 @@ export function pinIndexReadTy(pin: i32): i32 {
 
 // The result of call `c` whose callee is field derivation `fr` off a hole, at the pin: the
 // member-call order at the pinned receiver answers it as the checker's call does
-// (`memberCallRetAt`, kind 9); -1 for a rung the callee's own derivation answers.
+// (`memberCallRetAt`, kind 9), over an open element too, as the instance's re-check reads it;
+// -1 for a receiver still a variable, or a rung the callee's own derivation answers.
 function memberCallPinRet(fr: i32, c: i32, bNames: string[], bTys: i32[]): i32 {
   if fr < 0 || hdKind[fr] != HD_FLD || c < 0 { return -1 }
   const recv = substHoleTy(hdBase[fr], bNames, bTys)
-  if recv < 0 || tyHasHole(recv) || tyHasTyVar(recv) { return -1 }
+  if recv < 0 || tyAt(recv) is TyVar { return -1 }
   return checkerForceFn(9, c, recv, fr)
 }
 
