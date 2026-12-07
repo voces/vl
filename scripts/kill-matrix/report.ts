@@ -84,7 +84,6 @@ const DENO_ROWS = new Set([
   "ci-native",
   "scaling shape",
   "inventory refs",
-  "conflict markers",
 ]);
 
 const pristine = parse(`${dir}/pristine`);

@@ -128,7 +128,7 @@ one revert no longer type-checks against the tree, and 51 were graded.
     also caught elsewhere. Neither had a mutant aimed at it.
 * **The costliest single tests caught nothing here, and their intent lies outside
   `compiler/`:**
-  * `vl_seed_gc_headroom_test.ts` (44 s) guards the host's GC policy;
+  * `tests/vl-opt/seed_gc_headroom.test.vl` (44 s) guards the host's GC policy;
   * `node/lsp_undisplayable_type.ts` (31 s) guards the editor's filter.
 
   A compiler mutant cannot judge either one. Deciding them needs mutants of the host and
@@ -187,10 +187,10 @@ shared cargo target).
 
 | mutant | what it breaks | caught by |
 | --- | --- | --- |
-| `nogrow` | `SeedGcHeadroom` never grows the heap | `vl_seed_gc_headroom_test.ts`; filed witnesses only by timing out D12131 twice at 120 s |
-| `pct99` | the grow threshold 75% → 99% | `vl_seed_gc_headroom_test.ts` alone |
-| `offignored` | `VL_COMPILE_GC_GROW=off` is ignored | `vl_seed_gc_headroom_test.ts` alone |
-| `statsdead` | the GC stats line is renamed | `vl_seed_gc_headroom_test.ts` alone |
+| `nogrow` | `SeedGcHeadroom` never grows the heap | `tests/vl-opt/seed_gc_headroom.test.vl`; filed witnesses only by timing out D12131 twice at 120 s |
+| `pct99` | the grow threshold 75% → 99% | `tests/vl-opt/seed_gc_headroom.test.vl` alone |
+| `offignored` | `VL_COMPILE_GC_GROW=off` is ignored | `tests/vl-opt/seed_gc_headroom.test.vl` alone |
+| `statsdead` | the GC stats line is renamed | `tests/vl-opt/seed_gc_headroom.test.vl` alone |
 
 The headroom test is the only guard of the policy, so it stays, made cheaper instead. Its pinned
 144 MiB first heap was an engine configuration of its own, so every new seed re-JITted the
@@ -366,8 +366,18 @@ the fact, and no mutant yet separates the two. No row is deleted on this reading
   from the last day's fixes, 14 of them.
 * **To delete a row** the rule stands: a mutant aimed at its intent, caught by a survivor. Next:
   `late demands` needs one that mints late keys with no behaviour change; `bench fuel` one that
-  costs generated code with none; `oracle adoptions` could take its compile from the corpus
-  oracle's own `--codegen` batch instead of a second full-corpus compile.
+  costs generated code with none.
+* **The first fold from this reading: `oracle adoptions`.** The row compiled all 8,995 `@run` cases
+  a second time to hold `adoptions.txt` and `fntys.txt` against the compiler, 130 CPU-s (70 s wall).
+  The corpus oracle's shards already check every case under `--codegen`; they now run that batch
+  with `$VL_CHECK_COST=1` and hold each case's facts against the committed files
+  (`scripts/oracle/facts.ts`, adoptions both ways for a case that binds a literal, function types on
+  the committed side). The row is now `oracle cases`, the interpreter against each case's pin: 39
+  CPU-s (28 s wall); the shards cost the same within noise (441 against 447 CPU-s). Aimed mutant
+  `adopt-report-flip` reports a kept adoption as undone and changes no compiled output: the old row
+  caught it, the folded shards do (145 cases red), and only they. `adopt-undone-lost` is caught
+  by the shards' own assertions (49 cases), as before. Not held any more: a function-type row the
+  oracle asks for and `fntys.txt` lacks; the interpreter reads it as unknown.
 
 ### Per-compile state on a shared instance
 

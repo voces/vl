@@ -1,4 +1,5 @@
 import { strEqCoreIsStr, strScrField } from "./ir_str_view_bytes"
+import { callRefBundleTail } from "./fnrep_conv"
 import {
   mapShapeFoldSet,
   mapShapeIsMono,
@@ -507,7 +508,6 @@ import {
   gEqHelpTyN,
   gF32PrintIdx,
   gF64PrintIdx,
-  gFnTableIdx,
   gFoldAt,
   gFoldLen,
   gFoldOk,
@@ -24669,19 +24669,6 @@ export function callRefEnvOpen(crSlot: i32, depth: i32) {
   return 0
 }
 
-// After the arguments: the stashed closure's function index, called at `$fnsig` type `sig`, in
-// its tail form when `tail`.
-export function callRefCallTail(crSlot: i32, sig: i32, tail: boolean) {
-  fbLocalGet(crSlot)
-  fbStructGet(cloStructIdx, 1)
-  if tail {
-    fbReturnCallIndirect(sig, gFnTableIdx)
-  } else {
-    fbCallIndirect(sig, gFnTableIdx)
-  }
-  return 0
-}
-
 // The `$fnsig` key of call `callIx` in function `fnIx` where legacy writes it as a plain call through
 // a closure binding: a name no builtin or function owns, no dispatch, lift, bundle or holder, each
 // argument a scalar at its parameter's own valtype, and no refusal on the way; "" for any other.
@@ -26334,7 +26321,7 @@ type MfSrcTys = {
 // The interned signature of `.map`/`.filter` callback `argIx`: the lifted function `cbFe`'s, or
 // for a closure value (a function-typed parameter or binding) its own `$fnsig` key's. -1 when
 // none is interned.
-function mfCallbackSigOf(argIx: i32, cbFe: i32, fnIx: i32): i32 {
+export function mfCallbackSigOf(argIx: i32, cbFe: i32, fnIx: i32): i32 {
   let sig = -1
   if cbFe >= 0 {
     sig = fnSigIdxOfFn(cbFe)
@@ -26513,7 +26500,7 @@ export function mfRecvTail(p: MfPlan, fnIx: i32) {
 }
 
 // After a `.map`/`.filter` callback's closure value is stored in `cL`: the loop and the result.
-export function mfLoopTail(p: MfPlan, cL: i32) {
+export function mfLoopTail(p: MfPlan, cL: i32, bun: i32, bf: i32) {
   const srcWrap = p.mfSrc.srcWrap
   const srcBack = p.mfSrc.srcBack
   const srcElemRef = p.mfSrc.srcElemRef
@@ -26569,7 +26556,10 @@ export function mfLoopTail(p: MfPlan, cL: i32) {
     // back[i] = call_ref(clo, [elem(i)])
     fbLocalGet(dstL)
     fbLocalGet(iL)
-    if (emitMfInvoke(cL, srcL, iL, srcWrap, srcBack, srcElemRef, sig) < 0) {
+    if (
+      emitMfInvoke(cL, srcL, iL, srcWrap, srcBack, srcElemRef, sig, bun, bf)
+      < 0
+    ) {
       return -1
     }
     fbArraySet(dstBack) // 0xfb 0x0e <dstBack>
@@ -26586,9 +26576,7 @@ export function mfLoopTail(p: MfPlan, cL: i32) {
     fbLocalGet(eL)
     if srcElemRef { fbRefAsNonNull() }
     mfNulUnitSwap()
-    fbLocalGet(cL)
-    fbStructGet(cloStructIdx, 1) // the callee's wasm function index
-    fbCallIndirect(sig, gFnTableIdx)
+    callRefBundleTail(cL, bun, bf, sig, false)
     fbIf(64)                     // 0x04 if (void)
     fbLocalGet(dstL)
     fbLocalGet(jL)
@@ -28285,14 +28273,14 @@ function emitMfInvoke(
   srcBack: i32,
   srcElemRef: boolean,
   sig: i32,
+  bun: i32,
+  bf: i32,
 ) {
   fbLocalGet(cL)
-  fbStructGet(cloStructIdx, 0)     // env
+  fbStructGet(cloStructIdx, 0) // env
   emitMfElem(srcL, iL, srcWrap, srcBack, srcElemRef)
   mfNulUnitSwap()
-  fbLocalGet(cL)
-  fbStructGet(cloStructIdx, 1)     // the callee's wasm function index
-  fbCallIndirect(sig, gFnTableIdx) // 0x11 <fnsig> <table>
+  callRefBundleTail(cL, bun, bf, sig, false)
   return 0
 }
 

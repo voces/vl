@@ -7,7 +7,8 @@
 **Spec:** [T8.3](../../spec/functions.md#t8-3) (a function used at another function type behaves
 exactly as a hand-written wrapper would); no new rule.
 
-**Invariant.** Every call through a class [`fnrep`](../fnrep/README.md) decides, at signature `s`,
+**Invariant.** Every call through a class [`fnrep`](../fnrep/README.md) decides, holds, or leaves
+undecided at closure storage, at signature `s`,
 reaches each member at `s`: its unit, or the generic member's instance, when that unit's sealed
 signature (parameters and result) is `s`; else that unit with `s`'s parameters delivered to it and
 its result delivered to `s`'s result, by the delivery conversion every other move uses
@@ -31,19 +32,22 @@ but not a hole function, a `const` naming a generic, a field read of one, or the
   (`compiler/ir_build.vl:flipArm`) calls that unit through `directCallAt`, which delivers each
   argument at the unit's parameter rep, and converts the unit's result to the call's rep
   (`tagArmConverted`), so the conversion is made per arm, at the call.
-- **Closure classes:** a class stored as closures (decided Closure, or held at today's closure
-  storage) stores a table index, called through
+- **Closure classes:** a class stored as closures (decided Closure, or held or left undecided at
+  today's closure storage) stores a table index, called through
   `call_indirect` at the call's signature, so a member at another signature needs a conversion
   unit `u@s`: an `IrFn` of `s`'s parameters calling `u`, one per member unit and signature,
   sharing a capturing member's environment, with a table entry of its own that the Closure
   creation stores beside its own. `compiler/ir_fnrep.vl:irFnrepConvNote` is the one producer:
-  for a class every call through which the walk recorded (`unseenCallClasses`: no builtin's or
-  extern's call, no place in a declined unit, no declined caller of its result), with no call in a
+  for a class every call through which the walk recorded (`unseenCallClasses`: no
+  extern's call, no place in a declined unit, no declined caller of its result, no union arm
+  place, no list `map` or `filter` receiver or result, and none of these in a class whose slot
+  it is), with no call in a
   keyed instance and no call node another class's call shares, it takes the class's call keys
   `s₀ … sₖ₋₁`, each the `$fnsig` type the builder wrote the call at (`RCallRef.crSig`, which the
-  walk records as `vcFnsig`), whatever path wrote it, with one type per key read from the call's
-  callee node, never from the class's places, since a shared container row may join unrelated
-  record types and gives each recorded creation
+  walk records as `vcFnsig`; a list's `map` or `filter` calling its callback, the loop's
+  `RMapFilter.hfSig`), whatever path wrote it, with one type per key read from the call's
+  callee node (the callback argument for a list method), never from the class's places, since a
+  shared container row may join unrelated record types and gives each recorded creation
   one entry per key (`compiler/fnrep_state.vl:fnrepBundleSet`): its unit's own where `sᵢ` is its
   key, else a conversion entry (`fnrepConvSet`) where its own type is assignable to `sᵢ`'s (T8.3),
   else its own. The decision reads a class's outcome through its live root, since the walk joins
@@ -56,15 +60,17 @@ but not a hole function, a `const` naming a generic, a field read of one, or the
   container row and `==` (`env`, `decl`) are unchanged. A call through the class reads its key's
   field (`fnrepCallField`, keyed by the call's unit and source node and read at lowering, since a
   unit's IR is built before the decision, and only where the key it records has the `$fnsig` type
-  the call was built at, since the builder derives a call's key on more paths than the decision): `compiler/fnrep_conv.vl:callRefBundleTail` tests the
+  the call was built at, since the builder derives a call's key on more paths than the decision;
+  a list method's loop, `compiler/wasmEmit.vl:mfLoopTail`, reads it the same way):
+  `compiler/fnrep_conv.vl:callRefBundleTail` tests the
   closure for `$closure_k` and reads entry `i`, else its `id`. A value no recorded creation made
   (a cell's, legacy's `emitClosureValueCore`, a named function's id) is the plain `$closure`, so
   the call meets its own entry, as before this step. A call reads field `i` of any `$closure_k`
   (one heap type per `k`, which WasmGC canonicalises across classes anyway); that is correct
   because every `$closure_k` value reaching the call was created in its class, which the producer
   shows closed under moves (`unseenCallClasses`, the live-root and shared-call-node exclusions). `id` is never a conversion entry, so a
-  reader outside the class (a builtin's callback, a union unbox, a direct call of a captured
-  function) meets the member's own signature. A class called at several signatures is the
+  reader outside the class (a union unbox, a direct call of a captured function) meets the
+  member's own signature. A class called at several signatures is the
   Bundle of [`fnrep`](../fnrep/README.md) "Decide"; `k = 1` is the single-signature case.
 - **Legacy co-readers:** `compiler/wasmEmit.vl:tagDispatchArms` (the check-time tag set) and
   `compiler/emit_bundle.vl:bundleFieldOfCall` (the legacy bundle record, which splits its value
@@ -97,8 +103,8 @@ but not a hole function, a `const` naming a generic, a field read of one, or the
    an enclosing generic's open destination, `compiler/check_assignable.vl:fvaGenAtDiffers`),
    `fvaAdaptNullable` and `fvaAdaptCovRead`, and its rebuild.
 
-A held class keeps today's storage and today's adapter, which a delivery inside a generic body
-gets only for the sources named above; at a closure creation that storage is a closure, so a held
+A held class, and a class the decision leaves undecided, keeps today's storage and today's adapter, which a delivery inside a generic body
+gets only for the sources named above; at a closure creation that storage is a closure, so such a
 class every call through which the walk recorded takes conversion entries like a decided Closure
 class. The classes held because their storage is a fact of the type (`held-shared-set`: a Direct
 or Tag class's set is marked tagged, and every node typed with that set, places or not, would read
@@ -124,27 +130,36 @@ bound, `tests/cases/generics/generic-maker-lambda-delivered-at-wider-numeric-res
 
 Step 3 is built, for one key and for several (the Bundle), for closure creations in a class
 stored as closures whose calls the walk all recorded; the gaps, each removed by the step named:
-- A class with a place in a union box arm, a list element, a map value or a captured cell is not
-  decided, so it takes no entries and a call at a signature not its member's traps (step 2 for
-  the union arm; FNREP R2c and R2d for the containers and cells).
+- A class with a place in a list element, a map value or a captured cell is not decided (FNREP
+  R2c and R2d); it keeps today's closure storage and takes entries as a held class does.
+- A class with a list `map` or `filter` receiver or result place, or an element of one, demands
+  nothing: the loop hands the receiver's elements to the callback's parameters and stores the
+  callback's results in its result, moves the walk does not join (its record has no arguments and
+  no destination), so the class is not shown closed under moves. A call through the callback's
+  parameter or result class reaches no element the loop hands it, so such a call at a signature
+  not its member's meets the member's own entry and traps. It closes when the record carries
+  the receiver's element slot as its argument and the result's element slot as its destination.
+- A class with a union arm place demands nothing: the arm's narrowed read is a move the walk does
+  not join to the arm, so the class is not shown closed under moves, and a call at a signature not
+  its member's traps (step 2).
 - A member with no entry at a key (its own type not assignable to the key's, or a lifted member
   or one with no closure signature of its own) stores its own entry there, and a call at that
   key meets its own signature.
-- A class with a call inside a keyed instance demands nothing: that call's key is read from the
-  template's node (FNREP R4, which keys the call by the instance).
+- A class with a call inside a keyed instance, a list method's call of its callback among them,
+  demands nothing: that call's key is read from the template's node (FNREP R4, which keys the call by the instance).
 - A creation through a function-value cell (`compiler/ir_lower.vl:makeCloCell`, and
   `compiler/wasmEmit.vl:emitClosureValueOf`'s cell branch) stores its function's own id: one cell
   serves every read of the function in its frame, so a per-creation id cannot be stored there.
   Unscheduled: it closes when a cell is keyed by the entry it holds.
-- A class a call the walk did not record may go through (a builtin's callback, an extern, a
-  declined unit or a declined caller) demands nothing: such a call could hand a `$closure_k` to
-  another class's call, so the class is not shown closed under moves (a builtin's callback reads
-  `id`, the member's own entry, either way); it closes when those calls are walked.
+- A class a call the walk did not record may go through (an extern, a declined unit or a declined
+  caller) demands nothing: such a call could hand a `$closure_k` to another class's call, so the
+  class is not shown closed under moves; it closes when those calls are walked.
 - A declined unit's read of a global or a field the class reaches, and its call of the value, is
   a call the walk did not see that `unseenCallClasses` does not yet mark; latent while no unit the
   decision's classes reach is declined.
-- `compiler/ir_fnrep.vl:irFnrepRetype`'s holds for a builtin call, a declined unit and a declined
-  caller compute the facts `unseenCallClasses` gives; they read it when the holds go (FNREP R4).
+- `compiler/ir_fnrep.vl:irFnrepRetype`'s hold for a builtin's callback call (`builtinCallOf`)
+  holds a Direct or Tag class this producer serves; its holds for a declined unit and a declined
+  caller compute the facts `unseenCallClasses` gives, and read it when the holds go (FNREP R4).
 - A member that is a generic or hole function is reached at the call's signature through its
   instance, whose own type the demand reads from the template; it demands nothing until the
   instance's type is read (FNREP R4).

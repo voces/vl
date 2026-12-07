@@ -102,8 +102,8 @@ The oracle therefore takes that one verdict from the compiler:
   annotation D2996 says the checker writes.
 - An undone binding, and any record not bound from a literal, is held. It keeps its own numbers,
   and each read converts them at the reading handle's static type, which the oracle derives itself.
-- `oracle.ts cases --write-adoptions` writes the table, and `--check-adoptions` (the gate's
-  `oracle adoptions` row, in CI, about 15 CPU-s) reds when it is stale.
+- `oracle.ts cases --write-adoptions` writes the table, and the corpus oracle's shards red when it
+  is stale.
 
 Effect over the `@run` cases: 8 more AGREE, with 0 AGREE lost. 22 of the 36 undo programs AGREE. 11
 are check-error fixtures outside the `@run` population, and 3 SKIP: two multi-file and one outside

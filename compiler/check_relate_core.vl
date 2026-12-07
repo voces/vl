@@ -303,6 +303,7 @@ import {
   hdField,
   hdInner,
   hdKind,
+  hdLinkOfNamed,
   hdRootTy,
   hdRowOf,
   hdSiteNote,
@@ -489,8 +490,10 @@ import {
   tpGradualView,
   tpOpenJoin,
   tpParamLitJoins,
+  tyHoleUnionView,
   tyIsDeferredJoin,
   tyIsGradualParam,
+  tyIsHoleUnion,
   tyIsTpJoinUnion,
   tyParamBesideBare,
   tyParamBesideDerived,
@@ -5948,8 +5951,14 @@ export function binOpDefinedFor(op: string, lt0: i32, rt0: i32, site: i32) {
   if op == OP_BNOT { return isNumeric(lt) && !binFloatOperandPair(lt, lt) }
   if op == OP_AS { return asPinHolds(lt0, rt0) || numUnionAsConverts(lt0, rt0) }
   if op == OP_LITFIT { return primNameOf(lt) != "i32" }
+  // A store of a float, or of a union holding one, changes the binding's kind (T2.5).
   if op == OP_INTKIND {
-    return primNameOf(lt) != "f64" && primNameOf(lt) != "f32"
+    const ims: i32[] = []
+    flattenVariantsInto(lt, ims)
+    for m in ims {
+      if primNameOf(m) == "f64" || primNameOf(m) == "f32" { return false }
+    }
+    return true
   }
   if op == OP_SHIFTFIT {
     const fitW = shiftFitWidth(lt, rt0)
@@ -11269,6 +11278,8 @@ function hwrPinIsMapCell(place: i32, bNames: string[], bTys: i32[]): boolean {
 // face, nullable when the pin admits `null`. A union face reads a field every member types the
 // same. -1 when that face has no such field.
 export function optFieldAtPin(pin: i32, prop: string): i32 {
+  // A pin that is only `null` has no face to read: the chain is `null` there (T5.2).
+  if isNullTy(pin) { return TY_NULL }
   const face = nonNullTy(pin)
   const f = sameFieldTyOf(face, prop)
   if f < 0 { return -1 }
@@ -11366,6 +11377,39 @@ function tpEnvBindOf(name: string, binder: i32): i32 {
     i = i + 1
   }
   return -1
+}
+
+// What root hole `hole` reads at binding `bNames`/`bTys` through the derived hole it fills
+// (`hdLinkSet`) where that substitutes closed: a lambda's parameter is its destination's there.
+// -1 otherwise. Read for a lambda's key row only; substitution does not read it (`inst` gaps).
+export function linkedHoleTyAt(
+  hole: string,
+  bNames: string[],
+  bTys: i32[],
+): i32 {
+  const lk = hdLinkOfNamed(hole)
+  if lk < 0 { return -1 }
+  const a = substHoleTy(lk, bNames, bTys)
+  if a < 0 || tyHasHole(a) || tyHasTyVar(a) { return -1 }
+  return a
+}
+
+// Rebinds each row of `names`/`tys` that names a linked root hole (`linkedHoleTyAt`) at what the
+// enclosing instance `pNames`/`pTys` closes it to: a lambda's key under an encloser instance takes
+// its parameter types from that instance, whatever call demanded the key (L2 §3.2).
+export function linkedRowsAt(
+  names: string[],
+  tys: i32[],
+  pNames: string[],
+  pTys: i32[],
+) {
+  let i = 0
+  while i < names.length && i < tys.length {
+    const lt = linkedHoleTyAt(names[i], pNames, pTys)
+    if lt >= 0 { tys[i] = lt }
+    i = i + 1
+  }
+  return 0
 }
 
 // Resolves a (possibly derived) hole against a call's bindings: a direct binding on its name
@@ -11476,6 +11520,11 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     const ja = substTyDeep(hdInner[row], bNames, bTys)
     const jb = substTyDeep(hdAlt[row], bNames, bTys)
     if ja < 0 || jb < 0 { return -1 }
+    // One fact joined with itself is that fact; a union still holding holes reads as its view.
+    if hdInner[row] == hdAlt[row] {
+      if !tyHasHole(ja) { return ja }
+      return if tyIsHoleUnion(ja) { tyHoleUnionView(ja) } else { ja }
+    }
     if tyIsHole(jPin) || tyHasHole(ja) || tyHasHole(jb) {
       if !tyIsHole(jPin) { return -1 }
       return mkDerivedHole(HD_ARMJ, "", ja, jb, jPin)
@@ -11500,6 +11549,9 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     const mr = memberCallPinRet(hdRowOf(hdBase[row]), hdAlt[row], bNames, bTys)
     if mr >= 0 { return mr }
     const inner = substHoleTy(hdBase[row], bNames, bTys)
+    // A `?.` call off a receiver pinned at `null` alone is `null` there, as its read is (T5.2).
+    const cr = hdRowOf(hdBase[row])
+    if isNullTy(inner) && cr >= 0 && hdKind[cr] == HD_OFLD { return TY_NULL }
     if inner >= 0 {
       const fi = callPinFnTy(inner)
       if fi >= 0 {

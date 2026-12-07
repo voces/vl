@@ -330,6 +330,7 @@ import { nhHoistedOf, noteNullHole } from "./check_null_holes"
 import {
   lbiDeferRedundant,
   lbiHoleFields,
+  lbiHoleJoin,
   lbiHoleKinds,
   lbiHoleLessNull,
   lbiHoleRoot,
@@ -351,7 +352,6 @@ import {
   assignable,
   bindGenWalk,
   holeSlotCallRetRecs,
-  joinTys,
   luElemTy,
   mintedAnnTy,
   nameToTyAt,
@@ -364,7 +364,12 @@ import {
   writeMemberTy,
 } from "./check_relate_core"
 import { valueUnionRetName } from "./check_ret_names"
-import { tyIsTpJoinUnion } from "./check_tp_join"
+import {
+  tyHoleUnionView,
+  tyIsHoleUnion,
+  tyIsTpJoinUnion,
+} from "./check_tp_join"
+import { mkHoleJoinUnionTy } from "./check_union_mint"
 import {
   declFnAliasSet,
   declLayerSharedAt,
@@ -422,7 +427,6 @@ import {
   tyElemOf,
   tyElemOpen,
   tyHasHole,
-  tyHasInferHole,
   tyIsHole,
   tyIsNewtypeBrand,
   tyIsStructBearingUnion,
@@ -476,7 +480,19 @@ type LetAnnot = {
 function lbiHolePinTy(ann: i32): i32 {
   const root = lbiHoleRoot[ann] ?? []
   if root.length < 2 { return -1 }
-  let t = if root[0] == root[1] { unannotParamTy(root[0]) } else { mkTyVarOwned(root[0], root[1]) }
+  const ms: i32[] = []
+  let i = 0
+  while i + 1 < root.length {
+    ms.push(
+      if root[i] == root[i + 1] { unannotParamTy(root[i]) } else { mkTyVarOwned(root[i], root[i + 1]) },
+    )
+    i = i + 2
+  }
+  const marks = lbiHoleJoin[ann] ?? []
+  let t = ms[0]
+  if ms.length > 1 && marks.length == 2 {
+    t = tyHoleUnionView(mkHoleJoinUnionTy(ms, marks[0], marks[1]))
+  }
   const kinds = lbiHoleKinds[ann] ?? []
   const fields = lbiHoleFields[ann] ?? []
   const lessNull = lbiHoleLessNull[ann] ?? []
@@ -2454,22 +2470,13 @@ export function checkForInNode(n: ForIn, ix: i32) {
   }
   if luPin || (luElem >= 0 || lmMs.length > 0) && inferQuiet {
     // Typed as the rewrite will type it; the real pass rewrites the loop.
-  } else if it is TyVar {
+  } else if it is TyVar || tyIsHoleUnion(iterTy) {
     // A hole iterable binds each variable to a hole each call resolves as its loop binds it at
-    // the pin, where the loop is checked again (D2197).
-    elemTy = mkDerivedHole(HD_ITER1, "", -1, -1, iterTy)
-    elem2Ty = mkDerivedHole(HD_ITER2, "", -1, -1, iterTy)
-  } else if it is TyUnion && forInHoleUnion(iterTy) {
-    // So does a join of holes (`_ | _`): each variable binds the union of its members' holes,
-    // and each instance walks its union of iterables (D16931).
-    elemTy = -1
-    elem2Ty = -1
-    for m in it.uMembers {
-      const e1 = mkDerivedHole(HD_ITER1, "", -1, -1, m)
-      const e2 = mkDerivedHole(HD_ITER2, "", -1, -1, m)
-      elemTy = if elemTy < 0 { e1 } else { joinTys(elemTy, e1) }
-      elem2Ty = if elem2Ty < 0 { e2 } else { joinTys(elem2Ty, e2) }
-    }
+    // the pin, where the loop is checked again (D2197); a join of holes (`_ | _`) reads as one
+    // hole that pins to the union, whose iterables each instance walks (D16931).
+    const base = if it is TyVar { iterTy } else { tyHoleUnionView(iterTy) }
+    elemTy = mkDerivedHole(HD_ITER1, "", -1, -1, base)
+    elem2Ty = mkDerivedHole(HD_ITER2, "", -1, -1, base)
   } else if admits(iterTy, "iter") {
     // Iterable (or already reported): `forInBindTy` has typed both bindings.
   } else if it is TyObj {
@@ -3185,20 +3192,6 @@ function ifTestsMinted(c: i32): boolean {
   if !(t is IsExpr) { return false }
   const o = nodeAt(t.isObj)
   return o is Ident && symNameIsMinted(o.identName)
-}
-
-// Whether `t` is a union whose every member is an inference hole: a join of un-annotated
-// parameters, iterable or not only at each instance.
-function forInHoleUnion(t: i32): boolean {
-  if t < 0 || t >= T.tys.length { return false }
-  const u = tyAt(t)
-  if !(u is TyUnion) || u.uMembers.length == 0 { return false }
-  for m in u.uMembers {
-    if m < 0 || m >= T.tys.length || !(tyAt(m) is TyVar) || !tyHasInferHole(m) {
-      return false
-    }
-  }
-  return true
 }
 
 // `tyUnscopedVarName` from `ty`, its visited types a map of this walk's own.

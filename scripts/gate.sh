@@ -169,7 +169,7 @@ row_mem() {
     "lint-self + fmt") echo 3600 ;;
     "distilled corpus") echo 4800 ;;
     "rep-fuzz") echo 1600 ;;
-    "oracle adoptions") echo 1200 ;;
+    "oracle cases") echo 1200 ;;
     "typed generator") echo 1200 ;;
     "deno task test") echo 4300 ;;
     "plumb-shape cost") echo 1400 ;;
@@ -234,7 +234,7 @@ cpusec() { local tot=0 p m x
 # grade a CPU RATIO, and measured concurrently with itself that grades the box (its compile
 # pairs grade guest fuel, which load cannot move). The other two are pure
 # file scans — no seed, no SELFHOST_NATIVE_ALIGN — so they run identically wherever they land.
-OWN_ROW=$'tests/vl_scaling_shape_test.ts\ntests/vl_no_conflict_markers_test.ts'
+OWN_ROW='tests/vl_scaling_shape_test.ts'
 # Filtered in bash, not with `--ignore`: `--ignore` next to an explicit multi-glob file
 # LIST is order-sensitive (measured: the same flag, same files, excluded the file with one
 # argument order and not another).
@@ -377,7 +377,7 @@ run "rep-fuzz"                 bash scripts/rep-fuzz-check.sh
 # The oracle's two checker-sourced facts, whether a literal binding's adoption stood (D2996) and
 # the type a function with an unwritten parameter or result checked at: scripts/oracle/adoptions.txt
 # and fntys.txt against the compiler, over the @run cases that read them.
-run "oracle adoptions"         node scripts/oracle/oracle.ts cases --check-adoptions
+run "oracle cases"             node scripts/oracle/oracle.ts cases
 # THE TYPED GENERATOR (review 2026-11-30 §4.5): `vl check` accepts ⇒ it builds and prints what the
 # oracle prints, over gen_typed.ts's 600 pinned programs, whose function values and generic instances
 # reach every holder by recursion (~18 CPU-s). rep-fuzz's contract by cell: only an emit refusal is
@@ -430,7 +430,6 @@ run "filed witnesses"          bash -c "\"$VL\" run scripts/check-filed-witnesse
 # `--floor` holds every probe to clause 1; a refusal passes, a trap or bad module does not.
 # Both run on `scripts/capability-probes.vl`.
 run "capability probes"        bash -c "\"$VL\" run scripts/capability-probes.vl --compiler \"$SEED\" -- --live-sites --compiler \"$SEED\" && \"$VL\" run scripts/capability-probes.vl --compiler \"$SEED\" -- --floor --compiler \"$SEED\""
-run "conflict markers"        deno test --preload tests/support/signal_guard.ts -A --no-check tests/vl_no_conflict_markers_test.ts
 run "splice scan"              bash -c "\"$VL\" run scripts/inventory/splice-scan.vl --compiler \"$SEED\" -- --self-test >/dev/null && \"$VL\" run scripts/inventory/splice-scan.vl --compiler \"$SEED\""
 # THE IR'S DEBT: the AST-backed `Rhs` kinds and the builder/lowering miss sites may only fall
 # (engineering review 2026-11-27); a fall passes and the PR that earned it runs --write-baseline.

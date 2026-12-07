@@ -114,11 +114,10 @@ const CI_RUNS: Record<string, string[]> = {
     "-- --live-sites --compiler build/vl-compiler.wasm",
     "-- --floor --compiler build/vl-compiler.wasm",
   ],
-  "conflict markers": [],
   "corpus oracle": ["- name: Corpus oracle on the wasm compiler"],
   "rep-fuzz": ["run: bash scripts/rep-fuzz-check.sh"],
-  "oracle adoptions": [
-    "run: node scripts/oracle/oracle.ts cases --check-adoptions",
+  "oracle cases": [
+    "run: node scripts/oracle/oracle.ts cases",
   ],
   "typed generator": [
     "run: bash scripts/oracle/typed-check.sh --gate",
@@ -211,13 +210,6 @@ test("ci-proof: each covered row's command is one ci.yml runs on the restored se
         `${f}: gate.sh runs it under a covered row, want it in a CI shard, got none`,
       );
     }
-  }
-  for (
-    const f of [
-      "tests/vl_no_conflict_markers_test.ts",
-    ]
-  ) {
-    if (!inCi.has(f)) throw new Error(`want ${f} in a native shard, got none`);
   }
   const all = jobs();
   for (const j of ["ci-native", "ci-release-shape"]) {

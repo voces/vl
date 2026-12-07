@@ -1,0 +1,119 @@
+// A merge conflict marker that survives a resolution is invisible to every other gate: the
+// inventory graders read rows, the linters read `.vl`, and a `>>>>>>> <sha>` line in a doc is just
+// text. This scans every tracked text file for the marker shapes at line start. `=======` alone
+// is NOT a marker (it is a legitimate setext underline in markdown), so only the `<<<<<<< ` /
+// `>>>>>>> ` forms count, plus `=======` when it sits inside an open `<<<<<<<` block. The
+// scanner is graded on accept/reject lines before it is trusted on the tree.
+
+import { fail, it } from "std:test"
+import { toString } from "std:fmt"
+import { IoError, readTextFile } from "std:fs"
+import { decodeUtf8Lossy } from "std:utf8"
+import { endsWith, join, split, startsWith } from "std:str"
+import { ProcessOutput, runProgram } from "std:process"
+
+const BINARY = [
+  ".wasm", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".woff", ".woff2", ".ttf",
+  ".pdf", ".zip", ".gz", ".cwasm",
+]
+// The generated corpora are thousands of one-line files a conflict would break outright
+// (regress.vl refuses to load them), so they are skipped for speed, not for tolerance.
+const GENERATED = "scripts/silent-sweep/"
+
+function lower(s: string): string {
+  const cps: i32[] = []
+  let i = 0
+  while i < s.length {
+    const c = s[i]
+    cps.push(if c >= 65 && c <= 90 { c + 32 } else { c })
+    i = i + 1
+  }
+  return fromCodePoints(cps)
+}
+
+function skipped(path: string): boolean {
+  if startsWith(path, GENERATED) { return true }
+  const p = lower(path)
+  for ext in BINARY {
+    if endsWith(p, ext) { return true }
+  }
+  return false
+}
+
+// The marker hits in `text`, as `<path>:<line>: <what>`.
+function scan(path: string, text: string): string[] {
+  const hits: string[] = []
+  const lines = split(text, "\n")
+  let open = false
+  let i = 0
+  while i < lines.length {
+    const l = lines[i]
+    if startsWith(l, "<<<<<<< ") {
+      hits.push(path + ":" + toString(i + 1) + ": " + l.slice(0, 60))
+      open = true
+    } else if startsWith(l, ">>>>>>> ") {
+      hits.push(path + ":" + toString(i + 1) + ": " + l.slice(0, 60))
+      open = false
+    } else if l == "=======" && open {
+      hits.push(
+        path + ":" + toString(i + 1) + ": ======= (inside an open <<<<<<< block)",
+      )
+    }
+    i = i + 1
+  }
+  return hits
+}
+
+it(
+  "no_conflict_markers: the scanner flags the three shapes and spares a setext underline",
+  () => {
+    const conflict = "a\n<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> origin/master\nb\n"
+    const hits = scan("f.md", conflict)
+    if hits.length != 3 {
+      fail("want 3 hits in a conflict block, got " + toString(hits.length))
+    }
+    if scan("f.md", "Title\n=======\nbody\n").length != 0 {
+      fail("a setext underline is not a marker")
+    }
+    if scan("f.md", "<<<<<<<x\n>>>>>>>x\n").length != 0 {
+      fail("a marker needs the trailing space")
+    }
+    if scan("f.md", "  <<<<<<< indented\n").length != 0 {
+      fail("a marker is at line start")
+    }
+    if !skipped("a/b.WASM")
+      || !skipped("scripts/silent-sweep/x.vl")
+      || skipped("docs/a.md") {
+      fail("skip rules wrong")
+    }
+  },
+)
+
+it("no tracked file carries a merge conflict marker", () => {
+  const r = runProgram("git", ["ls-files", "-z"])
+  if !(r is ProcessOutput) { fail("could not start git: " + r.msg) }
+  if r.code != 0 {
+    fail(
+      "git ls-files exited " + toString(r.code) + ": " + decodeUtf8Lossy(r.stderr),
+    )
+  }
+  const paths = split(decodeUtf8Lossy(r.stdout), fromCodePoints([0]))
+  const hits: string[] = []
+  for path in paths {
+    if path != "" && !skipped(path) {
+      const text = readTextFile(path)
+      // A submodule entry, a path git lists but the checkout lacks, or non-UTF-8 bytes.
+      if !(text is IoError) {
+        for h in scan(path, text) { hits.push(h) }
+      }
+    }
+  }
+  if hits.length > 0 {
+    fail(
+      "want no merge conflict markers in tracked files, got "
+        + toString(hits.length)
+        + ":\n  "
+        + join(hits, "\n  "),
+    )
+  }
+})
