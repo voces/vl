@@ -774,6 +774,7 @@ test("the host build id is the hash of every host source the binary was built fr
     ...srcs.map((n) => [n, `${dir}/src/${n}`]),
     ...["build.rs", "Cargo.toml", "Cargo.lock"].map((n) => [n, `${dir}/${n}`]),
     ["check_intrinsics.vl", `${ROOT}/compiler/check_intrinsics.vl`],
+    ["loader.js", `${ROOT}/runtime/loader.js`],
   ];
   const { stdout } = await new Deno.Command(VL, { args: ["--version"], stdout: "piped" }).output();
   const line = new TextDecoder().decode(stdout).split("\n").find((l) => l.startsWith("host:"));

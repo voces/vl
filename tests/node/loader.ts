@@ -1,4 +1,4 @@
-// The JS loader (`js/loader/loader.js`) over the `vl-abi` section a built module carries
+// The JS loader (`runtime/loader.js`) over the `vl-abi` section a built module carries
 // (docs/architecture/proposals/js-embed.md). TypeScript, not VL: it tests the loader's JS API,
 // which a VL program cannot call.
 //
@@ -16,7 +16,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
-import { defaultExterns, load, VlLoadError } from "../../js/loader/loader.js";
+import { defaultExterns, load, VlLoadError } from "../../runtime/loader.js";
 import { assertEq, binaryen, build, ROOT, SKIP } from "./support/vl.ts";
 
 const KINDS = `
@@ -156,6 +156,25 @@ print(ok())
     () => load(bytes, { print: () => {}, externs: { seen: () => {}, ok: () => 7 } }),
     "extern `ok` result",
   );
+});
+
+test("loader: a host passes the floor rows it implements, and crosses u8[] through the handle", { skip: SKIP }, async () => {
+  const bytes = build(`
+import { programArgs } from "std:args"
+const a = programArgs()
+if a is string[] { print(a[0] + a[1]) }
+`);
+  await refused("the floor without a host", () => load(bytes, { print: () => {} }), "`__args_count__`");
+  const lines: string[] = [];
+  await load(bytes, {
+    print: (l) => lines.push(l),
+    imports: (vl) => ({
+      __args_count__: () => 2,
+      __fs_errno__: () => 0,
+      __args_get__: (i: number) => vl.u8In(new TextEncoder().encode(i === 0 ? "hé" : "!")),
+    }),
+  });
+  assertEq(lines, ["hé!"], "two arguments built through the module's own helpers");
 });
 
 test("loader: no section loads raw; an unknown generation is refused; memory follows growth", { skip: SKIP }, async () => {

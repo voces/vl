@@ -410,7 +410,7 @@ const toLsp = (pos: Position): { line: number; char: number } => ({
 // diagnostics)". A diagnostic renderer may legitimately say "there is no type
 // here"; an EDITOR SURFACE may not, because both surfaces are annotation-shaped:
 // an inlay hint is literally formatted `: T` (a suggestion of the annotation to
-// write) and a hover body is fenced as a `vital` code block (a claim that the
+// write) and a hover body is fenced as a `vl` code block (a claim that the
 // text IS VL). So a rendering the user could not type must never reach them.
 //
 // `tyToStr` has FOUR give-up markers, and they split into two groups that must be
@@ -815,11 +815,11 @@ export const refCountLensTitle = (count: number): string =>
 // missing seed degrades every feature to empty results, which renders exactly
 // like a clean file, and the answer ("which rung won?") used to live only in
 // the output channel. The server forwards `loadWasmChecker`'s origin callback
-// as a `vital/seedOrigin` notification; the extension renders it in one
+// as a `vl/seedOrigin` notification; the extension renders it in one
 // status-bar item per window. This helper is the RENDERING — pure, so the
 // text/tooltip/degraded-state contract is testable without a VS Code host.
 
-/** The `vital/seedOrigin` payload: the winning rung, or null when NO seed loaded. */
+/** The `vl/seedOrigin` payload: the winning rung, or null when NO seed loaded. */
 export type SeedOriginInfo = { label: string; detail: string; bytes: number };
 
 /** What the status bar shows. `degraded` → warning background + icon. */
@@ -843,7 +843,7 @@ export const seedStatusView = (origin: SeedOriginInfo | null): SeedStatusView =>
       text: "$(warning) vl: no seed",
       tooltip: "No VL compiler seed loaded — diagnostics, hover, completion " +
         "and navigation are disabled. Put `vl` on PATH or set " +
-        "`vital.compilerWasm`; the Vital output channel lists every location " +
+        "`vl.compilerWasm`; the VL output channel lists every location " +
         "tried.",
       degraded: true,
     }
@@ -925,14 +925,14 @@ export type CompletionEdit = { range: LspRange; newText: string };
 export const typeLabelDetail = (typeStr: string): string => `: ${typeStr}`;
 
 /**
- * Wrap a stringified type in a fenced `vital` code block so the LSP client
+ * Wrap a stringified type in a fenced `vl` code block so the LSP client
  * syntax-highlights it. This becomes a completion item's `documentation` (the
  * expanded detail panel), rendered highlighted via the same TextMate grammar the
  * hover uses — the panel is where the user wanted the type highlighted.
  *
  * Returns the markdown *string* only — kept LSP-enum-free like the rest of this
  * module; `server.ts` wraps it in a `MarkupContent` with `MarkupKind.Markdown`.
- * The fence info string is the language id `server.ts` passes in (`vital`, the
+ * The fence info string is the language id `server.ts` passes in (`vl`, the
  * id the hover code blocks use), so the markup format stays in one place while
  * the language id lives next to the hover code it must match.
  */
@@ -1024,7 +1024,7 @@ export const linkifyDocRefs = (
 /**
  * The markdown body shown in hover and in completion `documentation`: the
  * declaration's authored `///` doc-comment (rendered as markdown by the client),
- * then a blank line, then the fenced `vital` type block — so prose comes first
+ * then a blank line, then the fenced `vl` type block — so prose comes first
  * and the type reads beneath it. When `doc` is absent or blank, this is exactly
  * the bare type block ({@link typeMarkdown}), so undocumented declarations render
  * identically to before. When `typeStr` is empty (a documented binding with no
@@ -1256,7 +1256,7 @@ export const scopeCompletionsFromBindings = (
     byName.set(b.name, {
       name: b.name,
       kind: scopeBindingKind(b.kind),
-      // The detail renders as `: T` on the label row and as a `vital` code block
+      // The detail renders as `: T` on the label row and as a `vl` code block
       // in the docs panel, so it takes the same displayable-type filter as the
       // inlay label — an undisplayable rendering is dropped, not shown.
       detail: isDisplayableType(b.type) ? b.type : undefined,
@@ -1364,7 +1364,7 @@ export const memberCompletionsFromWasm = (
 // A DELIBERATE COPY IS STILL A COPY, and this one drifted: the list below is one
 // of FIVE keyword vocabularies in the tree (`keywordKind` in `compiler/lexer.vl`
 // — the AUTHORITY; `lexClassOf` in `compiler/driver.vl`; here; the TextMate
-// grammar `lsp/syntaxes/vital.tmLanguage.json`; the playground's Monarch table
+// grammar `lsp/syntaxes/vl.tmLanguage.json`; the playground's Monarch table
 // `playground/src/main.ts`), and three of the five had never learned `match`.
 // The consequence was user-visible: `invalidNewNameReason` reads this list, so
 // the LSP ACCEPTED renaming a binding to `match` and produced a file that does

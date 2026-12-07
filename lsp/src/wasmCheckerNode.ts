@@ -20,7 +20,7 @@
 //
 // Order is deliberate — most specific first, most portable last:
 //
-//   1. `vital.compilerWasm`          explicit; a stated path is honoured or fails
+//   1. `vl.compilerWasm`          explicit; a stated path is honoured or fails
 //   2. `$VL_COMPILER_WASM`           same variable the CLI reads
 //   3. <workspace>/build/…           the compiler repo's own dev loop
 //   4. the extension's bundled copy  built from the SAME tree as this server
@@ -193,7 +193,7 @@ export const loadWasmChecker = (
     // whether the others had even been considered.
     log(
       `[wasm-checker] no compiler seed — tried: ${tried.join(", ")}. ` +
-        `Set \`vital.compilerWasm\`, or put \`vl\` on PATH.`,
+        `Set \`vl.compilerWasm\`, or put \`vl\` on PATH.`,
     );
     exports = undefined;
     loadedFrom = undefined;

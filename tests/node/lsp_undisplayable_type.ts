@@ -27,7 +27,7 @@
 //
 //   * `<error>`/`<?>` say a type is ABSENT. An editor surface may not
 //     show them — an inlay hint is formatted `: T` (a suggestion of the
-//     annotation to write) and a hover is fenced as `vital` (a claim the text is
+//     annotation to write) and a hover is fenced as `vl` (a claim the text is
 //     VL). They are filtered by `isDisplayableType`.
 //   * `_` says a type is UNKNOWN but its surrounding SHAPE is not. It appears on healthy,
 //     diagnostic-free code that VL deliberately supports (see
