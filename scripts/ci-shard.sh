@@ -65,7 +65,6 @@ vl_engine_test.ts 5.2
 vl_module_cache_test.ts 5
 vl_survey_regrade_port_test.ts 5
 vl_sweep_test.ts 5
-vl_initial_memory_test.ts 3.9
 vl_render_parse_budget_test.ts 3.4
 vl_budget_mode_test.ts 3.2
 vl_capability_matrix_port_test.ts 3.2
