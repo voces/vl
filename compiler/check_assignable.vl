@@ -5386,6 +5386,15 @@ function fvaHoleInstTyGo(site: i32, dt: i32): i32 {
 // variables bound there alone, when its result's rep differs from `dt`'s; -1 when a variable stays
 // unbound or the two do not differ.
 function fvaGenInstTy(src: i32, dt: i32): i32 {
+  const inst = fvaGenAt(src, dt)
+  if inst < 0 || tyHasTyVar(inst) || tyHoldsHole(inst) { return -1 }
+  return if fvaFnMayDiffer(inst, dt, 8) { inst } else { -1 }
+}
+
+// Generic function type `src` with its type variables bound at function type `dt`'s parameters
+// alone, which may leave an enclosing generic's own open; -1 when either is no function type or
+// their arities differ.
+function fvaGenAt(src: i32, dt: i32): i32 {
   const f = if src >= 0 && src < T.tys.length { tyAt(src) } else { null }
   const d = if dt >= 0 && dt < T.tys.length { tyAt(dt) } else { null }
   if !(f is TyFunc) || !(d is TyFunc) || f.fnRet < 0 { return -1 }
@@ -5397,9 +5406,14 @@ function fvaGenInstTy(src: i32, dt: i32): i32 {
     bindGenWalk(f.fnParamTypes[i], d.fnParamTypes[i], nm, ty)
     i = i + 1
   }
-  const inst = substTyDeep(src, nm, ty)
-  if inst < 0 || tyHasTyVar(inst) || tyHoldsHole(inst) { return -1 }
-  return if fvaFnMayDiffer(inst, dt, 8) { inst } else { -1 }
+  return substTyDeep(src, nm, ty)
+}
+
+// Whether generic function type `src`, bound at `dt`'s parameters (`fvaGenAt`), may differ from
+// `dt` in rep, so its delivery there needs an adapter.
+function fvaGenAtDiffers(src: i32, dt: i32): boolean {
+  const inst = fvaGenAt(src, dt)
+  return inst >= 0 && fvaFnMayDiffer(inst, dt, 8)
 }
 
 // Whether function type `d` is closed but for parameters or a result that are sets of functions,
@@ -6751,11 +6765,16 @@ export function fvaAdapt(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
     return false
   }
   if s.fnRet < 0 || d.fnRet < 0 { return false }
-  // A set's value delivered at a type only the enclosing generic's own type parameters leave
-  // open is built per instance of that generic, by an adapter over a `const` copy of the value
-  // (D9131).
+  // A set's value or a named generic delivered at a type only the enclosing generic's own type
+  // parameters leave open is built per instance of that generic, by an adapter over a `const`
+  // copy of the value (D9131, D18848).
   const encSet = tyHasTyVar(dt)
-    && (fnTagChoiceAt(srcExpr, srcTy) || fnTagSetValueOfTy(srcTy))
+    && (
+      fnTagChoiceAt(srcExpr, srcTy)
+      || fnTagSetValueOfTy(srcTy)
+      || fvaNamesGeneric(nodeAt(parenPeelIx(srcExpr)), parenPeelIx(srcExpr))
+      && fvaGenAtDiffers(srcTy, dt)
+    )
     && tyVarsOfEnclosingGeneric(dt)
   const dOpen = !encOk && !encSet && !fvaSetSlotsClosed(d)
   if (
