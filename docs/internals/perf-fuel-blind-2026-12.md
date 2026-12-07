@@ -134,14 +134,48 @@ them, re-measured against the self-compile and the string benchmarks
 * **json-render** is 4.4x deno and json-parse 3.1x, with the costs perf-review §4 names
   (`fastDigits`, per-byte list stores). The typed decoder is lane SHAPE's.
 
-## 4. Mechanisms, in order
+## 4. The mechanisms, built and measured
 
-1. **Inline trivial leaf callees** at emit, for the seed and every `vl build` output: a callee
-   whose body is one expression over its parameters, globals and field or array reads, with no
-   call. It is general (any program's accessors), its payoff is measured (§2.1), and fuel rises
-   by construction. So its PR states that the fuel ratchet's rise is the measured wall-time win.
-2. **A per-kind node index** in the arena (`ast.vl`, whose write funnel is lint-enforced),
-   queried as "the next node of kind K at or after i". A sweep keeps its visiting order and
-   sees nodes appended or replaced mid-sweep exactly as a full sweep would. §2.2 prices it.
-3. **Integer-keyed maps keyed by node index** to dense or presized storage, after a census of
-   which ones rehash (§2.3).
+Each was built on a branch and measured on the self-compile. Neither lands as it stands.
+
+**Inlining trivial callees through the IR inliner** (`compiler/ir_inline.vl`). The inliner already
+copies small same-module callees, in a build no `-O` follows. A shadow count over the self-compile
+(`VL_IR_SHADOW=1`, with a probe row per verdict of its general rule) shows how far it reaches:
+
+| verdict of the general rule | functions |
+| --- | ---: |
+| refused at a statement that is a call | 7,913 |
+| refused at an `if` | 5,545 |
+| refused at a right side outside the whitelist | 4,542 |
+| refused at another statement kind | 2,130 |
+| refused at a field read off a temp | 1,553 |
+| refused at an effect | 1,046 |
+| copyable | 399 |
+
+`nodeAt` and `tyAt` are refused at the field read off a temp (`P.nodes`, `T.tys`). Admitting
+global reads and list reads, carrying the callee's global rows across `irCompact`, and lifting the
+one-module rule reaches a fixpoint seed, but it still copies neither accessor. That prototype
+measures -1.2% wall (41.66 s and 41.44 s against 41.98 s and 42.15 s). Copying `nodeAt` needs the
+field read off a global's temp lowered at a row in the caller, where today the callee reads it
+off the frame. That is the IR and legacy lowering seam (`irRecvRow`), which the #11060 lanes
+are moving. The cross-module half also needs a leaf export's body counted as interface in
+`iface_hash.vl`, so a dependent's copy is rebuilt when the body changes (S5 of
+`incremental-compilation-design.md`). The binaryen bound in §2.1 (-5.2% wall) is what the
+finished mechanism buys.
+
+**A per-kind node index** (`nodeNextOfKind(k, from)` over a kind column and per-kind slot lists,
+kept at `ast.vl`'s write funnel, with replacements merged lazily per kind). It converted 13
+sweeps outside the frozen files, one of them over two kinds. Output stayed byte-identical and a fixpoint, but
+self-compile fuel rose 0.3% and wall time did not move. Building the index costs 294M fuel once.
+The sweeps it can serve cost only about 860M fuel in all (0.65%) on master. The hot sweeps
+(`collectAnnShapes`, `collectCloSigs`, `collectU`) select through a helper or several kinds,
+which a kind index cannot answer. §2.2's microbenchmark stands; the compiler's current sweep
+population is too small for it to pay.
+
+What is left, in order:
+1. The IR inliner's field read off a global's temp, once the lowering seam settles, then the
+   interface-hash half (§2.1's -5.2%).
+2. Integer-keyed maps keyed by node index to dense or presized storage, after a census of which
+   ones rehash (§2.3).
+3. Strings: a first-byte scan and verify for the core `indexOf`; a word-readable backing for
+   `__str_eq__` (§3).
