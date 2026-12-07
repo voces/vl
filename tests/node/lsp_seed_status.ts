@@ -1,5 +1,5 @@
 // D9.2 status-bar seed indicator: the server forwards `loadWasmChecker`'s
-// origin callback as a `vital/seedOrigin` notification and the extension
+// origin callback as a `vl/seedOrigin` notification and the extension
 // renders it via the pure `seedStatusView` (typeFeatures.ts). The
 // server/extension plumbing is Node/VS Code-only, so what's tested here is
 // (a) the rendering contract — text, tooltip, degraded state — and (b) the
@@ -52,7 +52,7 @@ test("seed-status: the no-seed state is degraded, with icon and remedy", () => {
   }
   // The tooltip must say what is broken and how to fix it.
   if (
-    !view.tooltip.includes("vital.compilerWasm") ||
+    !view.tooltip.includes("vl.compilerWasm") ||
     !view.tooltip.includes("PATH")
   ) {
     throw new Error(`want the remedy in the tooltip, got "${view.tooltip}"`);

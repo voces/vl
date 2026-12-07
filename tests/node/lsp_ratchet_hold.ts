@@ -27,7 +27,7 @@ import type { VLDiagnostic } from "../../compiler/diagnostics.ts";
 const diag = (code: string, line: number): VLDiagnostic => ({
   message: `${code} at ${line}`,
   severity: "warning",
-  source: "vital",
+  source: "vl",
   code,
   range: {
     start: { line, character: 2 },

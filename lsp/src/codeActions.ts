@@ -443,11 +443,11 @@ const rangeLinesOverlap = (a: LspRange, b: LspRange): boolean =>
   a.start.line <= b.end.line && a.end.line >= b.start.line;
 
 /**
- * The set of `vital` lint diagnostics to offer fixes for in `onCodeAction`,
+ * The set of `vl` lint diagnostics to offer fixes for in `onCodeAction`,
  * given the editor-supplied diagnostics (pre-filtered to the requested range)
  * and the server's most-recently-cached diagnostics for the document.
  *
- * The editor-supplied set is primary; we additionally surface any cached `vital`
+ * The editor-supplied set is primary; we additionally surface any cached `vl`
  * diagnostic whose range line overlaps `requestRange`, so a fix is still offered
  * when the cursor sits on the binding's line but off the diagnostic's exact range
  * (e.g. on the variable name while `prefer-const` points at the `let` keyword).
@@ -464,7 +464,7 @@ export const fixableDiagnosticsForRange = <D extends FixableDiagnostic>(
     `${d.code}:${d.range.start.line}:${d.range.start.character}:` +
     `${d.range.end.line}:${d.range.end.character}`;
   const add = (d: D) => {
-    if (d.source !== "vital") return;
+    if (d.source !== "vl") return;
     const k = key(d);
     if (seen.has(k)) return;
     seen.add(k);

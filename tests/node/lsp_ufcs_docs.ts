@@ -154,14 +154,14 @@ test("ufcs docs: the rendered panel is prose above the fence, or the bare fence"
   const cs = await items();
   const render = (name: string) => {
     const c = cs.find((x) => x.name === name)!;
-    return docMarkdown(c.detail ?? "", "vital", c.doc);
+    return docMarkdown(c.detail ?? "", "vl", c.doc);
   };
   const twice = render("twice");
-  if (!twice.startsWith("Doubles a point's x.\nThe second line of the same block.\n\n```vital\n")) {
+  if (!twice.startsWith("Doubles a point's x.\nThe second line of the same block.\n\n```vl\n")) {
     throw new Error(`twice panel: ${JSON.stringify(twice)}`);
   }
   const plain = render("plain");
-  if (plain.includes("\n\n") || !plain.startsWith("```vital\n") || !plain.endsWith("\n```")) {
+  if (plain.includes("\n\n") || !plain.startsWith("```vl\n") || !plain.endsWith("\n```")) {
     throw new Error(`plain panel should be the bare fence: ${JSON.stringify(plain)}`);
   }
 });

@@ -168,7 +168,7 @@ test("effects summary: hover shows the callee's line", { skip }, async () => {
 });
 
 test("effects summary: the hover body puts the line under the type", () => {
-  const body = "```vital\nf: (x: i32) => i32\n```";
+  const body = "```vl\nf: (x: i32) => i32\n```";
   const line = "writes: none · reads: none · allocates: no · cost: 0 steps · I/O: none";
   const want = `${body}\n\n${line}`;
   if (withEffects(body, line) !== want) {

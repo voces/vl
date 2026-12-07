@@ -153,14 +153,14 @@ test("completion docs: the rendered panel is prose above the fence, or the bare 
   const cs = await completionsFor(SRC);
   const render = (name: string) => {
     const c = cs.find((x) => x.name === name)!;
-    return docMarkdown(c.detail ?? "", "vital", c.doc);
+    return docMarkdown(c.detail ?? "", "vl", c.doc);
   };
   const answer = render("answer");
-  if (!answer.startsWith("The answer.\n\n```vital\n")) {
+  if (!answer.startsWith("The answer.\n\n```vl\n")) {
     throw new Error(`answer panel: ${JSON.stringify(answer)}`);
   }
   const plain = render("plain");
-  if (plain.includes("\n\n") || !plain.startsWith("```vital\n") || !plain.endsWith("\n```")) {
+  if (plain.includes("\n\n") || !plain.startsWith("```vl\n") || !plain.endsWith("\n```")) {
     throw new Error(`plain panel should be the bare fence: ${JSON.stringify(plain)}`);
   }
 });
@@ -236,7 +236,7 @@ test("completion docs: the playground panel carries the same prose", { skip: ign
   const doc = (label: string) => cs.find((c) => c.label === label)?.documentation;
   // `answer` is an exact constant, so its panel leads with its value rather than one type.
   const answer = doc("answer");
-  if (answer !== "The answer.\n\n```vital\nconst answer = 42\n```") {
+  if (answer !== "The answer.\n\n```vl\nconst answer = 42\n```") {
     throw new Error(`answer: ${JSON.stringify(answer)}`);
   }
   const plain = doc("plain");
