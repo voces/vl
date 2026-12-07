@@ -8,9 +8,11 @@ import { mfCallbackLocal, strScr } from "./emit_union_casts"
 
 import {
   fbArrayCopy,
+  fbArrayGet,
   fbArrayLen,
   fbArrayNewDefault,
   fbCall,
+  fbElse,
   fbEnd,
   fbI32Bin,
   fbI32Const,
@@ -24,7 +26,7 @@ import {
   fbStrNew,
   fbStrStart,
 } from "./emit_bytes"
-import { unwrapParen } from "./emit_base"
+import { cpsToUtf8, decodeStr, strToCps, unwrapParen } from "./emit_base"
 import {
   fnrepBundleTy,
   fnrepCallField,
@@ -39,6 +41,7 @@ import {
   Member,
   Node,
   P,
+  StrLit,
   WhileStmt,
   nodeAt,
 } from "./ast"
@@ -48,6 +51,7 @@ import { RNullable, repNodeAt } from "./emit_rep"
 import { storageReadEnter, storageReadLeave } from "./emit_elab"
 import {
   OImm,
+  OVar,
   Opnd,
   PStaged,
   PushRecv,
@@ -200,6 +204,7 @@ import {
 import { scalarListElemKind } from "./emit_value_sites"
 import { exprNullableRefArray, refListSlotOfExpr } from "./emit_classify"
 import { rlRowsMinted, rlWrapIdx, sBackTy } from "./emit_state"
+import { strEqCoreIsStr, strScrField, strViewEqFn } from "./ir_str_view_bytes"
 import { callSpillsFcpArg, exprPopBits } from "./emit_fn_scans"
 
 // Why the IR does not lower list read `idxIx`, or "" when it does: legacy's own arm decision
@@ -310,8 +315,17 @@ function lowerGet(r: RListGet): i32 {
     if hv.length != 3 {
       irLRecvOpnd(r.lgV, nd.idxArr, hdr.length == 3, r.lgAgain)
     }
+    // A read `irBce` proved in bounds needs no guard: the base goes under the index.
+    const proven = hdr.length == 3 && r.lgProven && !r.lgAgain
+    if proven {
+      fbLocalGet(hdr[0])
+      fbLocalGet(hdr[1])
+    }
     irLRecvOpnd(r.lgIx, nd.idxIndex, false, r.lgAgain)
-    return rawStrGetTail(hdr)
+    if !proven { return rawStrGetTail(hdr) }
+    fbI32Bin(106) // i32.add
+    fbArrayGet(sBackTy())
+    return 0
   }
   // A `(string | null)` element is recovered non-null only where the checker types it so.
   if arm == "str" || arm == "nulstr" {
@@ -706,8 +720,8 @@ function strCallHoistOf(c: Call): i32[] {
 }
 
 // The slice's three fields, built into a header, or held in view locals `into` where asked.
-function sliceInto(into: i32[]): i32 {
-  strSliceTail()
+function sliceInto(into: i32[], hv: i32[]): i32 {
+  strSliceTail(hv)
   if into.length != 3 {
     fbStrNew()
     return 0
@@ -828,11 +842,12 @@ function lowerStr(r: RStrOp): i32 {
   const fnIx = irLFn().irAt
   // A slice asked for its header in locals writes them, after its own operands.
   const into = if r.soOp == "slice" { irLViewWant() } else { [] }
-  // An accumulator part held as a header in locals is read there and pushes nothing.
+  // An accumulator part or a slice's receiver held as a header in locals is read there and pushes
+  // nothing.
   const parts: i32[][] = []
-  if r.soOp == "acc" {
+  if r.soOp == "acc" || r.soOp == "slice" {
     for a in r.soArgs {
-      const hv = irLViewOf(a)
+      const hv = if r.soOp == "slice" && parts.length > 0 { [] } else { irLViewOf(a) }
       if hv.length != 3 { irLOpnd(a) }
       parts.push(hv)
     }
@@ -843,7 +858,7 @@ function lowerStr(r: RStrOp): i32 {
     "concat" => strCatTail(r.soArgs.length)
     "site" => siteTail(r, fnIx)
     "acc" => if strInPlaceMode(r.soAt, fnIx) < 0 { accAppendTail(r, fnIx, parts) } else { irLMiss("string accumulator") }
-    "slice" => sliceInto(into)
+    "slice" => sliceInto(into, parts[0])
     "cplen" => strCpLenTail()
     "cpat" => strCpAtTail()
     "charbound" => strIsCharBoundaryTail()
@@ -856,6 +871,11 @@ function lowerStr(r: RStrOp): i32 {
         return irLMiss("string operator node")
       }
       const lit = strEqLitOf(r.soAt, fnIx)
+      // A compare whose first operand is a header in locals reads its fields there.
+      if !sameOpnd(r.soArgs[0], r.soArgs[1]) && strEqCoreIsStr(r.soAt, fnIx) {
+        const hv = irLViewOf(r.soArgs[0])
+        if hv.length == 3 { return viewEq(r, lit, e, hv, fnIx) }
+      }
       irLOpnd(r.soArgs[0])
       if eqOperandRecovers(strEqFirstOf(e, lit), fnIx) { fbRefAsNonNull() }
       if lit >= 0 {
@@ -887,13 +907,84 @@ function lowerStr(r: RStrOp): i32 {
     }
     "charcode" => {
       // A receiver a live loop hoist holds is consumed without being written, as `s[i]`'s is.
-      const hz = if e is Call { strCallHoistOf(e) } else { [] }
-      if hz.length == 3 { irLSkip(r.soArgs[0]) } else { irLOpnd(r.soArgs[0]) }
+      // A receiver held as a header in locals is read there, as `s[i]`'s is.
+      const hv = irLViewOf(r.soArgs[0])
+      const hz = if hv.length == 3 { hv } else if e is Call { strCallHoistOf(e) } else { [] }
+      if hv.length != 3 {
+        if hz.length == 3 { irLSkip(r.soArgs[0]) } else { irLOpnd(r.soArgs[0]) }
+      }
       irLOpnd(r.soArgs[1])
       rawStrGetTail(hz)
     }
     "len" | "at" => irLMiss("string operator " + r.soOp)
   }
+}
+
+// A compare whose first operand is held in view locals `hv`: with quoted literal `lit`, the
+// literal's form (`strEqLitForm`) over the locals, its bytes compared there or by
+// `__str_eq_view__` past the length test; with none, `__str_eq_view__` over the second operand.
+function viewEq(r: RStrOp, lit: i32, e: BinExpr, hv: i32[], fnIx: i32): i32 {
+  if lit < 0 {
+    viewFields(hv)
+    irLOpnd(r.soArgs[1])
+    if eqOperandRecovers(e.binRight, fnIx) { fbRefAsNonNull() }
+    fbCall(strViewEqFn())
+    return strEqNegTail(e)
+  }
+  const f = strEqLitForm(lit)
+  fbLocalGet(hv[2])
+  if f == 1 {
+    fbI32Eqz()
+    irLSkip(r.soArgs[1])
+    return strEqNegTail(e)
+  }
+  const bytes = strLitBytes(lit)
+  fbI32Const(bytes.length)
+  fbI32Bin(70) // i32.eq
+  fbIf(127)
+  if f == 2 {
+    irLSkip(r.soArgs[1])
+    let k = 0
+    while k < bytes.length {
+      fbLocalGet(hv[0])
+      fbLocalGet(hv[1])
+      if k > 0 {
+        fbI32Const(k)
+        fbI32Bin(106) // i32.add
+      }
+      fbArrayGet(sBackTy())
+      fbI32Const(bytes[k])
+      fbI32Bin(70)
+      if k > 0 { fbI32Bin(113) } // i32.and
+      k = k + 1
+    }
+  } else {
+    viewFields(hv)
+    irLOpnd(r.soArgs[1])
+    fbCall(strViewEqFn())
+  }
+  fbElse()
+  fbI32Const(0)
+  fbEnd()
+  return strEqNegTail(e)
+}
+
+// The three fields of a string held in view locals `hv`, as `__str_eq_view__` takes them.
+function viewFields(hv: i32[]) {
+  strScrField(hv, -1, 0)
+  fbLocalGet(hv[1])
+  fbLocalGet(hv[2])
+  return 0
+}
+
+// The bytes quoted literal node `lit` spells, encoded.
+function strLitBytes(lit: i32): i32[] {
+  const n = nodeAt(lit)
+  return if n is StrLit { cpsToUtf8(decodeStr(strToCps(n.strText))) } else { [] }
+}
+
+function sameOpnd(a: Opnd, b: Opnd): boolean {
+  return a is OVar && b is OVar && a.ov == b.ov
 }
 
 // `RListLen`: legacy's `.length` arm, its receiver the operand; a live loop hoist's cached `len`

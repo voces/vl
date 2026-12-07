@@ -193,8 +193,8 @@ for (const [name, pick] of SHAPES) {
 }
 
 // The labelled-loop shape's stack margin. The editor half re-runs that case in a child `node`
-// under a V8 stack of MARGIN_KB, about 5% above where it fails: at 600 levels on Node 22's V8 it
-// passes at 820 and fails at 810 on linux x86_64. A change that deepens the compiler's per-level
+// under a V8 stack of MARGIN_KB, a few percent above where it fails: at 600 levels on Node 22's V8
+// it passes at 840 and fails at 830 on linux x86_64. A change that deepens the compiler's per-level
 // recursion then fails here, not at V8's edge on one runner. Frame sizes differ elsewhere, so linux
 // only.
 const MARGIN_KB = 860;

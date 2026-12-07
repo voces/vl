@@ -2,7 +2,10 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `shape-walk`
 
-**Status:** planned
+**Status:** planned. The declaration half is built (slice 1a): every construct parses and
+formats, a shape function is found and its declaration checked, and every reference to one is
+refused as not built yet. The staging paths it adds, and the slice that removes each, are under
+[Staging](#staging).
 
 **Invariant.** A shape function's nodes are typed once, at its template, and every per-call fact
 its instances depend on is decided once, by the check's discharge at the call's type arguments:
@@ -33,6 +36,40 @@ Complete programs, their output, the refusals and what each call compiles to:
 
 ## Interface
 
+- **Producers.**
+  - The shape rows: the parser, through `compiler/ast.vl:shapeRowAdd`, one row per construct, of
+    the construct's kind. A row holds the subject's name; the check resolves it once, innermost
+    first, to the declaring function and type parameter index, or to the pattern or walk that
+    binds an `infer` or walk name (`compiler/check_shape_decl.vl:shapeResolve`). Every reader of a
+    subject reads that resolution.
+  - The node representation: the field walk, the record walk, `x.[f]`, `refuse` and `finish` are
+    each a `compiler/ast.vl:ShapeForm`, a node variant every exhaustive match over `Node` names. A
+    type match stays a `MatchExpr` and a type test an `IsExpr`, each marked by its row, because
+    each is the construct the same syntax is elsewhere, with a type as its scrutinee.
+  - Shape-ness: `compiler/check_shape_decl.vl:shapeDeclsDetach`, from the declaration alone. A
+    function with a match, test or walk on a type parameter it declares is one; so, to a fixed
+    point, is a generic that passes one of its own type parameters, or a hole parameter, to one
+    (`compiler/check_shape_decl.vl:shapePassesOwn`). T9.11 defines passing as "a call of, or a
+    reference to, a shape function whose type arguments, written or bound by T9.6 (from an
+    argument, a receiver, the destination or the uses of the result), or by the expected type
+    where the shape function is named as a value, may name the parameter. The declaration
+    decides it, so a lambda parameter with no annotation counts as naming it."
+    - It is read from the syntax before the check, through spelling trees, never text. A call,
+      plain or a method call through the binder's callee fact, passes when a written type
+      argument names the parameter, or an argument or the receiver reads a binding whose
+      annotation names it, a hole parameter of the function, or any unannotated parameter of a
+      lambda inside it.
+    - The destination binds it when the call is delivered to a `let`, a `return` or a parameter
+      whose annotation names the parameter. The uses of the result bind it when one of the
+      callee's type parameters is named by none of its parameters and no type argument is
+      written. A shape function named as a value, whose type parameters its expected type
+      fixes (`xs.map(name)` with `xs: U[]`), and any other reference that is no call's callee,
+      always passes.
+    - Each of these is conservative: `[1, 2].map((v) => kind(v))` inside `g<T>` makes `g` a
+      shape function although `v` is an `i32`.
+    - A nested named function's own type parameters hide the outer ones, and its lambdas are its
+      own, not the outer function's.
+    - This rule is the one producer of shape-ness.
 - **Check, at the declaration.** The template is checked once, as every generic is.
   - Inside an arm or a branch, the tested name gains the pattern as an upper bound
     ([T9.11](../../spec/functions.md#t9-11)), with `infer` names bound. Reads type through the
@@ -119,6 +156,41 @@ Complete programs, their output, the refusals and what each call compiles to:
     `r.x = v` stores the local and sets the bit, and `finish r` tests every bit and builds the
     record once. Where definite assignment already shows every field, the bits are dead and the
     finish is the record's construction.
+
+## Entry points
+
+- `compiler/ast.vl:shapeRowAdd`: a shape construct's row, at parse.
+- `compiler/check_shape_decl.vl:shapeDeclsDetach`: the subjects, shape-ness, the declaration
+  rules and the refusals, once per check before any pass reads a body.
+- `compiler/check_shape_decl.vl:shapeRefsRefuse`: the refusals it found, raised on each pass.
+
+## Staging
+
+Slice 1a builds the declaration half only. Each path below exists so that no later pass meets a
+construct it cannot build, and each goes with the slice named:
+- **The detach**, removed by 1c, when a template is checked once and discharged at each call:
+  - a function with a match, test or walk of its own keeps a stub body, so no pass reads its own;
+  - a result it leaves out stands in as its first type parameter, so a call adds no refusal of
+    its own;
+  - `shapeDetached` marks the old body's nodes, so the facts the extra bind left there are not
+    read;
+  - the extra `bindProgram` before the detach resolves a shape body's names, which no pass binds
+    after it;
+  - every `ShapeForm`, detached or not, is lowered to a recovery leaf once checked.
+- **The "not built yet" refusals**, removed by 1c: every reference to a shape function, and a
+  function with a match, test or walk of its own that nothing references. `finish r` is refused
+  as a record under construction that is not built until 1b builds the record under
+  construction.
+- **Hidden errors.** A detached body's ordinary errors, an undeclared name or a wrong
+  delivery, are not reported until 1c checks the template.
+- **A second reader of type names**, removed by 1c: a bound is read as a union through the
+  program's `type N = …` declarations by name (`shapeAliases`), where 1c reads the bound type
+  the check resolved.
+- **Arms that cannot be reached.** The `ShapeForm` arms in the closed-set matches downstream of
+  the detach are reached by no node only because every `ShapeForm` is lowered first. The check's
+  dispatch, `compiler/typecheck.vl:checkNode`, refuses one as a compiler fault, so a slice that
+  stops lowering early fails loudly there. The IR builder's dispatch has no such trap yet;
+  1b owes it.
 
 ## How it would be built
 

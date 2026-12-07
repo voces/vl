@@ -133,9 +133,9 @@ monaco.languages.setMonarchTokensProvider(VL_LANGUAGE_ID, {
   defaultToken: "",
   keywords: [
     "as", "await", "break", "const", "continue", "else", "export", "extern",
-    "false", "flat", "for", "from", "function", "if", "import", "in", "is",
-    "let", "match", "new", "null", "readonly", "return", "step", "to", "true",
-    "type", "until", "while",
+    "false", "field", "finish", "flat", "for", "from", "function", "if", "import",
+    "in", "infer", "is", "let", "match", "new", "null", "readonly", "record",
+    "refuse", "return", "step", "to", "true", "type", "until", "while",
   ],
   tokenizer: {
     root: [

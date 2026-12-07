@@ -401,28 +401,75 @@ export function irStrHashFnCode(out: u8[]): i32 {
   return finish("__str_hash__", out)
 }
 
-// `__str_eq__(a, b) -> i32`: 1 when the two strings hold the same bytes, else 0. The cursor
-// walks a's backing and reads b's at the one-time offset `d`; eight pairs a turn are xored and
-// or'd into one test while a whole eight remain, the rest one at a time.
+// `__str_eq__(a, b) -> i32`: 1 when the two strings hold the same bytes, else 0: identity, then
+// length, then the bytes (`eqBytesTail`).
 export function irStrEqFnCode(out: u8[]): i32 {
   begin(I32())
   const a = param(str())
   const b = param(str())
-  const n = local(I32(), 2)
-  const i = local(I32(), 3)
-  const lim = local(I32(), 4)
-  const ab = local(back(), 5)
-  const bb = local(back(), 6)
-  const d = local(I32(), 7)
-  const o = local(I32(), -1)
+  const l = eqLocals(2, null)
   open()
   yieldIf(raw(BOOL(), "ref.eq", -1, [a, b], 0), 0, i32(1))
   yieldIf(test("ne", strLen(a), strLen(b)), 0, i32(0))
-  set(ab, strBack(a))
-  set(bb, strBack(b))
-  set(i, strStart(a))
-  set(n, add(i, strLen(a)))
-  set(d, sub(strStart(b), i))
+  set(l.ab, strBack(a))
+  set(l.bb, strBack(b))
+  set(l.i, strStart(a))
+  set(l.n, add(l.i, strLen(a)))
+  set(l.d, sub(strStart(b), l.i))
+  return eqBytesTail(l, "__str_eq__", out)
+}
+
+// `__str_eq_view__(ab, as, n, b) -> i32`: `__str_eq__` of a view held as its fields (a split
+// view's locals, `strViewSlots`), backing `ab` from `as` for `n` bytes, and string `b`.
+export function irStrEqViewFnCode(out: u8[]): i32 {
+  begin(I32())
+  const ab = param(repRawOf(sBackTy(), false))
+  const as = param(I32())
+  const n = param(I32())
+  const b = param(str())
+  const l = eqLocals(4, ab)
+  open()
+  yieldIf(test("ne", n, strLen(b)), 0, i32(0))
+  set(l.bb, strBack(b))
+  set(l.i, as)
+  set(l.n, add(as, n))
+  set(l.d, sub(strStart(b), as))
+  return eqBytesTail(l, "__str_eq_view__", out)
+}
+
+type EqLocals = {
+  n: OVar,
+  i: OVar,
+  lim: OVar,
+  ab: OVar,
+  bb: OVar,
+  d: OVar,
+  o: OVar,
+}
+
+// The byte compare's locals, from slot `base` on; the first backing is parameter `ab` where given.
+function eqLocals(base: i32, ab: OVar | null): EqLocals {
+  const n = local(I32(), base)
+  const i = local(I32(), base + 1)
+  const lim = local(I32(), base + 2)
+  const k = if ab == null { 1 } else { 0 }
+  const a = if ab == null { local(back(), base + 3) } else { ab }
+  const bb = local(back(), base + 3 + k)
+  const d = local(I32(), base + 4 + k)
+  return { n: n, i: i, lim: lim, ab: a, bb: bb, d: d, o: local(I32(), -1) }
+}
+
+// Both equalities' byte compare, its block open: the cursor `i` walks `ab` up to `n` and reads
+// `bb` at the one-time offset `d`; eight pairs a turn are xored and or'd into one test while a
+// whole eight remain, the rest one at a time.
+function eqBytesTail(l: EqLocals, name: string, out: u8[]): i32 {
+  const n = l.n
+  const i = l.i
+  const lim = l.lim
+  const ab = l.ab
+  const bb = l.bb
+  const d = l.d
+  const o = l.o
   // A subtraction, so a maximal-length string cannot overflow the gate.
   set(lim, sub(n, i32(8)))
   const wide = test("ge", lim, i)
@@ -459,7 +506,7 @@ export function irStrEqFnCode(out: u8[]): i32 {
   set(o, i32(1))
   put({ bkLabel: 0, bkBody: close(), bkOut: o.ov })
   ret(o)
-  return finish("__str_eq__", out)
+  return finish(name, out)
 }
 
 // `__str_index_of__(s, sub) -> i32`: the first byte index of `sub` in `s`, -1 when none, 0 for

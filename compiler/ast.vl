@@ -215,6 +215,18 @@ export type ArrayLit = { arrElems: i32[], pos: i32 } // [1, 2, 3]
 // only in those two positions; `...` anywhere else is a parse error.
 export type Spread = { spdArg: i32, pos: i32 }               // ...ys
 export type Index = { idxArr: i32, idxIndex: i32, pos: i32 } // a[i]
+// A shape construct (functions.md T9.11, T9.12, S2.3), `shKind` one of `SHAPE_FIELD`
+// `shA.[shName]`, `SHAPE_REFUSE` `refuse shName` (the lexeme), `SHAPE_FINISH` `finish shName`,
+// `SHAPE_WALK` `for field shName: shTy in shA { shB }` and `SHAPE_REC` `{ for field …: shB }`
+// (`shA` the walked type's `Ident`); each has a shape row, and the check's detach lowers it.
+export type ShapeForm = {
+  shKind: i32,
+  shA: i32,
+  shB: i32,
+  shName: string,
+  shTy: string,
+  pos: i32,
+}
 
 // A discriminated-union type alias `type Name = A | B | C` (`udVariants` are the member
 // type names in source order) and the type-guard expression `x is T`. Prefixes: `ud` for
@@ -285,7 +297,8 @@ export type Node = NumLit |
   MatchExpr |
   ImportDecl |
   Spread |
-  LoopVar
+  LoopVar |
+  ShapeForm
 
 // A parse diagnostic: a message plus the token index it is raised at. VL has no
 // exceptions, so errors accumulate rather than throw.
@@ -714,6 +727,9 @@ export const TS_METHOD = 15
 // `N` the arena index of the operand expression (an `Ident`, or a `Member` chain over one) the
 // binder resolves; `readonly typeof#N` where a `readonly` marks the atom itself (spec T11).
 export const TS_TYPEOF = 16
+// `infer E` in a type match's or type test's pattern (functions.md T9.11): a leaf whose tsText
+// is the bound name.
+export const TS_INFER = 17
 // Whether this arena holds any `typeof` atom: every walk that looks for one returns at once when it
 // does not, so a program without `typeof` pays nothing for it.
 export let tsTypeofAny = false
@@ -1860,6 +1876,7 @@ export function tsToName(ix: i32): string {
   if k == TS_LITNUM { return tsText[ix] }
   if k == TS_NULL { return "null" }
   if k == TS_ERR { return "" }
+  if k == TS_INFER { return "infer " + tsText[ix] }
   if k == TS_ARR {
     // A read-only list view marks the `[]` node it binds, so the marker rides that suffix
     // and an inner array keeps its own spelling.
@@ -1970,7 +1987,7 @@ export function typeofOpText(op: i32): string {
       return n.identName
     }
     // The parser mints an operand from these two kinds alone.
-    NumLit | StrLit | CharLit | BoolLit | NullLit | Unary | BinExpr | Call | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => {}
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Unary | BinExpr | Call | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
   }
   return ""
 }
@@ -2150,6 +2167,54 @@ export function mkRecDupField(dupIx: i32, firstIx: i32) {
   recDupField.push(dupIx)
   recDupField.push(firstIx)
   return 0
+}
+
+// The shape constructs of functions.md T9.11, T9.12 and statements.md S2.3, one row each: a
+// `ShapeForm` (whose `shKind` is its row's kind), a type test's `IsExpr` and a type match's
+// `MatchExpr`. The rows enumerate them for `compiler/check_shape_decl.vl`.
+export const SHAPE_WALK = 1
+export const SHAPE_REC = 2
+export const SHAPE_FIELD = 3
+// One row per name an `infer` in a pattern binds, on the pattern's `IsExpr`.
+export const SHAPE_INFER = 4
+// An `IsExpr` whose left is an `Ident` naming a type parameter, `infer` name or walk name.
+export const SHAPE_TEST = 5
+// A `MatchExpr` over such a name; each arm holds one pattern, an `IsExpr` or the `_` `Ident`.
+export const SHAPE_MATCH = 6
+export const SHAPE_REFUSE = 7
+export const SHAPE_FINISH = 8
+export let shapeRowNode: i32[] = []
+export let shapeRowKind: i32[] = []
+// The field type name `F` of a walk or a walk-built record, or the name an `infer` binds.
+export let shapeRowTy: string[] = []
+// The walked or tested type's name, or "" for a row with none.
+export let shapeRowSubj: string[] = []
+// The first row of each (node, kind), keyed `node * 16 + kind`, over the first
+// `shapeRowIdxLen` rows; rebuilt when the row count differs from it.
+let shapeRowIdx: {[i32]: i32} = Map()
+let shapeRowIdxLen = 0
+
+export function shapeRowAdd(ix: i32, kind: i32, ty: string, subj: string) {
+  shapeRowNode.push(ix)
+  shapeRowKind.push(kind)
+  shapeRowTy.push(ty)
+  shapeRowSubj.push(subj)
+  return ix
+}
+
+// The first row of kind `kind` for node `ix`, or -1.
+export function shapeRowOf(ix: i32, kind: i32): i32 {
+  if shapeRowNode.length == 0 { return -1 }
+  if shapeRowIdxLen != shapeRowNode.length {
+    shapeRowIdx = Map()
+    let r = shapeRowNode.length - 1
+    while r >= 0 {
+      shapeRowIdx[shapeRowNode[r] * 16 + shapeRowKind[r]] = r
+      r = r - 1
+    }
+    shapeRowIdxLen = shapeRowNode.length
+  }
+  return shapeRowIdx[ix * 16 + kind] ?? -1
 }
 
 // Parallel to `P.nodes` on `tplHole`'s contract. `1` marks a `Call` whose trailing arguments
@@ -2344,7 +2409,7 @@ export function optChainLinkSyntaxAt(ix: i32): boolean {
     Call => {
       return optChainLinkSyntaxAt(n.callFn)
     }
-    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Member | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar => {
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Member | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {
       return false
     }
   }
@@ -3195,6 +3260,12 @@ export function getDeclReset() {
   exportDeclNodes = Map()
   exportDeclOrder = []
   valueIfNodes = []
+  shapeRowNode = []
+  shapeRowKind = []
+  shapeRowTy = []
+  shapeRowSubj = []
+  shapeRowIdx = Map()
+  shapeRowIdxLen = -1
   castSites = Map()
   brkValSeen = false
   lblBlkSeen = false
@@ -3286,6 +3357,25 @@ export function mkIndex(arr: i32, idx: i32, pos: i32) {
 
 export function mkArrayLit(elems: i32[], pos: i32) {
   const n: Node = { arrElems: elems, pos: pos }
+  return addNode(n)
+}
+
+export function mkShapeForm(
+  kind: i32,
+  a: i32,
+  b: i32,
+  name: string,
+  ty: string,
+  pos: i32,
+) {
+  const n: Node = {
+    shKind: kind,
+    shA: a,
+    shB: b,
+    shName: name,
+    shTy: ty,
+    pos: pos,
+  }
   return addNode(n)
 }
 
@@ -4180,6 +4270,10 @@ function nodeKidsOf(n: Node): i32[] {
     LoopVar => {
       return nodeNoKids
     }
+    ShapeForm => {
+      const out: i32[] = [n.shA, n.shB]
+      return out
+    }
     ObjLit => {
       return n.objFields
     }
@@ -4335,6 +4429,11 @@ function nodeKidsPush(ix: i32, out: i32[], spine: boolean): i32 {
     }
     LoopVar => {
       return 0
+    }
+    ShapeForm => {
+      out.push(n.shA)
+      out.push(n.shB)
+      return 2
     }
     ObjLit => {
       return pushAll(out, n.objFields)
@@ -4502,6 +4601,22 @@ export function parseImageTables(sp: i32[], rel: boolean, out: string[]) {
       )
     }
     r = r + 2
+  }
+  r = 0
+  while r < shapeRowNode.length {
+    if piIn(shapeRowNode[r], sp, 0) {
+      out.push(
+        "shp "
+          + piIx(shapeRowNode[r], sp, 0, rel)
+          + " "
+          + i32ToStr(shapeRowKind[r])
+          + " "
+          + piStr(shapeRowTy[r])
+          + " "
+          + piStr(shapeRowSubj[r]),
+      )
+    }
+    r = r + 1
   }
   piDiagRows(sp, rel, out)
   piExternRows(sp, rel, out)
@@ -4725,6 +4840,10 @@ export type PbSide = {
   bns: i32[],
   exps: i32[],
   rdf: i32[],
+  shpN: i32[],
+  shpK: i32[],
+  shpT: string[],
+  shpS: string[],
   tpbF: i32[],
   tpbI: i32[],
   tpbA: i32[],
@@ -4930,6 +5049,7 @@ export function pbSideOpen(): i32[] {
     dgCodeIdx.length,
     tsStack.length,
     exportDeclOrder.length,
+    shapeRowNode.length,
   ]
 }
 
@@ -4984,6 +5104,7 @@ export function pbSideTake(o: i32[]): PbSide {
   pbGrew(declNameTok.length, o[6])
   pbGrew(tplHole.length, o[7])
   pbGrew(valueIfNodes.length, o[15])
+  pbGrew(shapeRowNode.length, o[31])
   const dntOn = declNameTok.length > o[6]
   if dntOn && o[6] > nb { pbBad = true }
   const tplOn = tplHole.length > o[7]
@@ -5063,6 +5184,10 @@ export function pbSideTake(o: i32[]): PbSide {
     bns: pbMvList(braceNameStmts, o[19], nb, ne, -nb),
     exps: exps,
     rdf: pbMvList(recDupField, o[20], nb, ne, -nb),
+    shpN: pbMvList(shapeRowNode, o[31], nb, ne, -nb),
+    shpK: pbInts(shapeRowKind, o[31]),
+    shpT: pbStrs(shapeRowTy, o[31]),
+    shpS: pbStrs(shapeRowSubj, o[31]),
     tpbF: pbMvList(fnTpBoundFn, o[21], nb, ne, -nb),
     tpbI: pbInts(fnTpBoundIx, o[21]),
     tpbA: pbMvList(fnTpBoundAnn, o[21], nb, ne, -nb),
@@ -5152,6 +5277,10 @@ export function pbSidePut(s: PbSide, nb: i32, nn: i32, tb: i32, nt: i32) {
     i = i + 1
   }
   pbMvPush(recDupField, s.rdf, 0, nn, nb)
+  pbMvPush(shapeRowNode, s.shpN, 0, nn, nb)
+  pbIntPush(shapeRowKind, s.shpK)
+  strListAppend(shapeRowTy, s.shpT)
+  strListAppend(shapeRowSubj, s.shpS)
   pbMvPush(fnTpBoundFn, s.tpbF, 0, nn, nb)
   pbIntPush(fnTpBoundIx, s.tpbI)
   pbMvPush(fnTpBoundAnn, s.tpbA, 0, nn, nb)
