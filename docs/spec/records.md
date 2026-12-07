@@ -358,7 +358,8 @@ print(R.x) // prints 4
 > an outside format or buffer expects.
 
 <a id="t4-9"></a>**T4.9** A record field may be marked read-only: `{ readonly foo: T }`. A read-only field is never
-written through that type. It is not a freeze: another type that holds the same record may still
+written through that type, except while a record under construction is assigned, before anything
+can read it ([statements.md §S2.3](statements.md#s2-3)). It is not a freeze: another type that holds the same record may still
 write the field. As a bound, `{ readonly foo: T }` is satisfied by a field `foo` or by a getter
 `foo`. It exists so a function can accept records whose fields store differently, as [T4.5](#t4-5)
 refuses for a writable field, and promise not to write them.

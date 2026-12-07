@@ -35,6 +35,8 @@ const NOT_READERS: Record<string, string> = {
   "tests/vl-scripts/changelog_fold.test.vl": "fixture",
   "tests/vl-scripts/ci_needs.test.vl": "fixture",
   "tests/vl-scripts/comment_budget.test.vl": "fixture",
+  "tests/vl-scripts/runtime_sites.test.vl":
+    "lists tracked .ts/.js files, reads no doc",
   "tests/vl-scripts/seed_surface.test.vl": "fixture",
   "tests/vl-scripts/ts_allowlist.test.vl":
     "lists tracked .ts files, reads no doc",

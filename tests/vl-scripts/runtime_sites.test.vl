@@ -1,0 +1,123 @@
+// The runtime's one JS loader turns a user module into an instance (docs/architecture/js-embed.md): a
+// tracked .ts/.js file outside `runtime/loader.js` that instantiates wasm itself must be named in
+// `wasm-instantiate-sites.txt` with one of its reasons, so a hand-written loader cannot come back
+// unnoticed. A listed path that no longer instantiates is not a failure; its PR deletes the line.
+
+import { fail, it } from "std:test"
+import { IoError, readTextFile } from "std:fs"
+import { decodeUtf8Lossy } from "std:utf8"
+import { indexOf } from "std:array"
+import { endsWith, join, split } from "std:str"
+import { env, runIn } from "../vl/support/harness"
+
+const LOADER = "runtime/loader.js"
+const EXTS = [".ts", ".tsx", ".js", ".mjs", ".cjs"]
+const CALLS = ["WebAssembly.instantiate(", "new WebAssembly.Instance("]
+const REASONS = [
+  "seed", "raw-abi", "workers", "non-vl-module", "bundled-loader",
+]
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+function isCode(path: string): boolean {
+  for e in EXTS {
+    if endsWith(path, e) { return true }
+  }
+  return false
+}
+
+// Whether `text` calls a wasm instantiation itself.
+function instantiates(text: string): boolean {
+  for c in CALLS {
+    if text.indexOf(c) >= 0 { return true }
+  }
+  return false
+}
+
+// The listed paths of `text`, `path  reason` per line; a line with an unknown reason is a problem.
+function listed(text: string, problems: string[]): string[] {
+  const out: string[] = []
+  for l in split(text, "\n") {
+    if l == "" || l[0] == 35 { continue }
+    const at = l.indexOf("  ")
+    const why = if at < 0 { "" } else { l.slice(at + 2, l.length) }
+    if at < 0 || REASONS.indexOf(why) < 0 {
+      problems.push(
+        "wasm-instantiate-sites.txt: `" + l + "` names none of the reasons",
+      )
+    } else {
+      out.push(l.slice(0, at))
+    }
+  }
+  return out
+}
+
+// One message per path in `hits` (files that instantiate) neither the loader nor `known`.
+function unlisted(hits: string[], known: string[]): string[] {
+  const out: string[] = []
+  for p in hits {
+    if p != LOADER && known.indexOf(p) < 0 {
+      out.push(
+        "instantiates wasm by hand (load it with runtime/loader.js, or list it with a reason in tests/vl-scripts/wasm-instantiate-sites.txt): "
+          + p,
+      )
+    }
+  }
+  return out
+}
+
+it(
+  "runtime: every other file that instantiates wasm is listed with a reason",
+  () => {
+    const r = runIn(root(), ["git", "ls-files"])
+    if r.code != 0 { fail("git ls-files failed") }
+    const hits: string[] = []
+    for p in split(decodeUtf8Lossy(r.stdout), "\n") {
+      if p != "" && isCode(p) {
+        const text = readTextFile(root() + "/" + p)
+        if text is string && instantiates(text) { hits.push(p) }
+      }
+    }
+    const list = readTextFile(
+      root() + "/tests/vl-scripts/wasm-instantiate-sites.txt",
+    )
+    if list is IoError {
+      fail("cannot read wasm-instantiate-sites.txt: " + list.msg)
+    }
+    const ps: string[] = []
+    const known = listed(list, ps)
+    for u in unlisted(hits, known) { ps.push(u) }
+    if ps.length > 0 { fail(ps.join("\n")) }
+  },
+)
+
+it(
+  "runtime: control, an unlisted instantiation is refused and the loader is not",
+  () => {
+    const ps = unlisted(["tests/node/new.ts", LOADER], [])
+    if ps.length != 1 || ps[0].indexOf("tests/node/new.ts") < 0 {
+      fail("want one problem naming tests/node/new.ts, got " + ps.join("|"))
+    }
+  },
+)
+
+it("runtime: control, a reason outside the set is refused", () => {
+  const ps: string[] = []
+  listed("a.ts  seed\nb.ts  because\n# a comment\n", ps)
+  if ps.length != 1 || ps[0].indexOf("b.ts") < 0 {
+    fail("want one problem naming b.ts, got " + ps.join("|"))
+  }
+})
+
+it("runtime: control, both spellings of an instantiation are seen", () => {
+  if !instantiates("await WebAssembly.instantiate(bytes, {})") {
+    fail("instantiate missed")
+  }
+  if !instantiates("new WebAssembly.Instance(m, {})") {
+    fail("Instance missed")
+  }
+  if instantiates("await load(bytes)") { fail("a load() call counted") }
+})

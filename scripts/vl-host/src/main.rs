@@ -6606,7 +6606,7 @@ fn unused_defines_error() -> Option<String> {
 }
 
 /// The `extern let`/`extern const` globals a module's `vl-abi` section gives crossing kind
-/// `boolean` (docs/architecture/proposals/js-embed.md), which cross as a plain i32. Empty when
+/// `boolean` (docs/architecture/js-embed.md), which cross as a plain i32. Empty when
 /// the section is absent (a module from another producer, or one whose custom sections were
 /// stripped) or names a generation this host does not read.
 fn extern_bool_names(bytes: &[u8]) -> Vec<String> {

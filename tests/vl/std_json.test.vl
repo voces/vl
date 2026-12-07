@@ -1,0 +1,365 @@
+// `std:json` against the RFC 8259 grammar's edges, the I-JSON refusals the module's header
+// promises, and the platform's own `JSON.parse` / `JSON.stringify` as the oracle. The oracle's
+// answers are pinned in `support/json_cases.txt`, one `<kind><TAB><expected><TAB><case>` row per
+// case; a newline or carriage return inside a case is `~N~` / `~R~`. Kinds: `accept` (`ok` or
+// `no`, whether `JSON.parse` accepts; `skip` for the listed divergences), `render`
+// (`JSON.stringify(JSON.parse(case))`), `diverge` and `error` (the module's documented answer
+// line) and `fix` (a generated document whose rendering must be itself).
+
+import { fail, it } from "std:test"
+import { toString } from "std:fmt"
+import { Json, JsonError, parseJson, toJson } from "std:json"
+import { IoError, readTextFile } from "std:fs"
+import { indexOfFrom, join, replaceAll, split, startsWith } from "std:str"
+
+type Row = { expected: string, input: string }
+
+// The rows of one kind from the pinned fixture, cases expanded.
+function rowsOf(kind: string): Row[] {
+  const txt = readTextFile("tests/vl/support/json_cases.txt")
+  if txt is IoError { fail("could not read the pinned cases: " + txt.msg) }
+  const lines = split(txt, "\n")
+  lines.pop()
+  const out: Row[] = []
+  for l in lines {
+    if startsWith(l, kind + "\t") {
+      const rest = l.slice(kind.length + 1, l.length)
+      const k = indexOfFrom(rest, "\t", 0)
+      if k < 0 {
+        fail("a " + kind + " row has no second TAB: " + l.slice(0, 40))
+      }
+      out.push(
+        {
+          expected: rest.slice(0, k),
+          input: replaceAll(
+            replaceAll(rest.slice(k + 1, rest.length), "~N~", "\n"),
+            "~R~",
+            "\r",
+          ),
+        },
+      )
+    }
+  }
+  return out
+}
+
+function rend(v: Json): string {
+  const t = toJson(v)
+  if t is JsonError {
+    return "RENDER " + t.kind + " " + toString(t.at) + " " + t.path
+  }
+  return "OK " + t
+}
+
+// One line per case: on success the RE-RENDERED document, which makes every success line a
+// statement about both directions at once; on failure the kind, the byte offset and the pointer.
+function answer(s: string): string {
+  const r = parseJson(s)
+  if r is JsonError {
+    return "PARSE " + r.kind + " " + toString(r.at) + " " + r.path
+  }
+  // Six-way re-delivery: a narrowed arm reaches a `Json` destination at its own spelling, and the
+  // map arm is re-bound at the arm's type first (D1029), the idiom `json-design.md` §2.8 shows.
+  if r is boolean { return rend(r) }
+  if r is f64 { return rend(r) }
+  if r is string { return rend(r) }
+  if r is Json[] { return rend(r) }
+  if r is { [string]: Json } {
+    const o: { [string]: Json } = r
+    return rend(o)
+  }
+  return rend(null)
+}
+
+function report(what: string, bad: string[], total: i32) {
+  if bad.length > 0 {
+    fail(
+      toString(bad.length)
+        + " of "
+        + toString(total)
+        + " "
+        + what
+        + ":\n  "
+        + join(bad.slice(0, 10), "\n  "),
+    )
+  }
+}
+
+// For every input the platform accepts the module must accept, and for every input it rejects the
+// module must reject; the divergences (`skip`) are asserted separately below.
+it("std:json: parseJson accepts exactly what JSON.parse does", () => {
+  const rows = rowsOf("accept")
+  const bad: string[] = []
+  for r in rows {
+    if r.expected != "skip" {
+      const got = answer(r.input)
+      const vlOk = startsWith(got, "OK ")
+      if vlOk != (r.expected == "ok") {
+        bad.push(
+          "\"" + r.input + "\": JSON.parse " + r.expected + ", parseJson " + got,
+        )
+      }
+    }
+  }
+  report("disagreed with the oracle", bad, rows.length)
+})
+
+// Rendering against `JSON.stringify` on the tree the platform itself parsed: key order, number
+// formatting and the escape set are all covered by one comparison.
+it("std:json: parse then render matches JSON.stringify(JSON.parse(x))", () => {
+  const rows = rowsOf("render")
+  const bad: string[] = []
+  for r in rows {
+    const got = answer(r.input)
+    if got != "OK " + r.expected {
+      bad.push("\"" + r.input + "\" want=OK " + r.expected + " got=" + got)
+    }
+  }
+  report("render mismatches", bad, rows.length)
+})
+
+// Where the module is specified to differ from the platform ("-0" keeps its sign, "1e999" is
+// refused at parse, duplicate member names and lone surrogates are refused, a leading BOM), the
+// module's own promise is pinned: an unasserted divergence is an untested one.
+it("std:json: the documented divergences from the platform hold", () => {
+  const rows = rowsOf("diverge")
+  const bad: string[] = []
+  for r in rows {
+    const got = answer(r.input)
+    if got != r.expected {
+      bad.push("\"" + r.input + "\" want=" + r.expected + " got=" + got)
+    }
+  }
+  report("divergences were wrong", bad, rows.length)
+})
+
+// Every `kind` with the `at` and `path` the header promises. `at` is a BYTE offset, so the
+// non-ASCII rows catch a code-point count; `path` is the pointer to the CONTAINER being read.
+it(
+  "std:json: parse errors carry the promised kind, byte offset and pointer",
+  () => {
+    const rows = rowsOf("error")
+    const bad: string[] = []
+    for r in rows {
+      const got = answer(r.input)
+      if got != r.expected {
+        bad.push("\"" + r.input + "\" want=" + r.expected + " got=" + got)
+      }
+    }
+    report("error reports were wrong", bad, rows.length)
+  },
+)
+
+function show(v: Json): string {
+  const t = toJson(v)
+  if t is JsonError {
+    return "ERR " + t.kind + " " + toString(t.at) + " " + t.path
+  }
+  return "OK " + t
+}
+
+// A list nested `n` deep: [[[…]]].
+function nest(n: i32): Json {
+  let cur: Json[] = []
+  let i = 0
+  while i < n - 1 {
+    let outer: Json[] = []
+    outer.push(cur)
+    cur = outer
+    i = i + 1
+  }
+  return cur
+}
+
+function repeat(s: string, n: i32): string {
+  const parts: string[] = []
+  let i = 0
+  while i < n {
+    parts.push(s)
+    i = i + 1
+  }
+  return join(parts, "")
+}
+
+// What only a program-built tree can hold: the non-finite numbers, a cycle, and the depth cap from
+// the render side. The cycle rows would TRAP without the cap (`json-design.md` §4 measured a
+// naive walk as `wasm trap: call stack exhausted`), so a passing run is also the evidence that
+// the cap is doing its job.
+it(
+  "std:json: toJson refuses non-finite and over-deep trees without trapping",
+  () => {
+    const nan = 0.0 / 0.0
+    const inf = 1.0 / 0.0
+    const got: string[] = []
+    got.push(show(nan))
+    got.push(show(inf))
+    got.push(show(0.0 - inf))
+    let three: Json[] = []
+    three.push(1.0)
+    three.push(2.0)
+    three.push(nan)
+    let o3: { [string]: Json } = Map()
+    o3["a"] = three
+    got.push(show(o3))
+    let o4: { [string]: Json } = Map()
+    o4["a~b"] = inf
+    got.push(show(o4))
+    let o5: { [string]: Json } = Map()
+    o5["a/b"] = inf
+    got.push(show(o5))
+    // -0 survives the tree: the literal carries the sign.
+    got.push(show(-0.0))
+    let seven: Json[] = []
+    seven.push(-0.0)
+    got.push(show(seven))
+    got.push(show(nest(128)))
+    got.push(show(nest(129)))
+    // A self-containing list or map is `depth`, not a trap, and so is one a level down.
+    let cyc: Json[] = []
+    cyc.push(cyc)
+    got.push(show(cyc))
+    let mcyc: { [string]: Json } = Map()
+    mcyc["self"] = mcyc
+    got.push(show(mcyc))
+    let inner: Json[] = []
+    inner.push(inner)
+    let outer12: { [string]: Json } = Map()
+    outer12["k"] = inner
+    got.push(show(outer12))
+    // Every escape the renderer emits, in one string.
+    const cps: i32[] = [34, 92, 8, 9, 10, 12, 13, 0, 1, 31, 47]
+    got.push(show(fromCodePoints(cps)))
+    got.push(show("aé€😀"))
+    // Insertion order survives a delete and a re-insert.
+    let o15: { [string]: Json } = Map()
+    o15["b"] = 1.0
+    o15["a"] = 2.0
+    o15["c"] = 3.0
+    o15.delete("a")
+    o15["a"] = 4.0
+    got.push(show(o15))
+    // 2^53 + 1 rounds to the even neighbour; 1e21 and 1e-7 take their exponent forms.
+    got.push(show(9007199254740993.0))
+    let o17: Json[] = []
+    o17.push(1e21)
+    o17.push(1e-7)
+    got.push(show(o17))
+    const want = [
+      "ERR nonfinite 0 ",
+      "ERR nonfinite 0 ",
+      "ERR nonfinite 0 ",
+      "ERR nonfinite 0 /a/2",
+      "ERR nonfinite 0 /a~0b",
+      "ERR nonfinite 0 /a~1b",
+      "OK -0",
+      "OK [-0]",
+      "OK " + repeat("[", 128) + repeat("]", 128),
+      "ERR depth 0 " + repeat("/0", 128),
+      "ERR depth 0 " + repeat("/0", 128),
+      "ERR depth 0 " + repeat("/self", 128),
+      "ERR depth 0 /k" + repeat("/0", 127),
+      // The platform's escape set: `JSON.stringify` of the same characters.
+      "OK \"\\\"\\\\\\b\\t\\n\\f\\r\\u0000\\u0001\\u001f/\"",
+      "OK \"aé€😀\"",
+      "OK {\"b\":1,\"c\":3,\"a\":4}",
+      "OK 9007199254740992",
+      "OK [1e+21,1e-7]",
+    ]
+    const bad: string[] = []
+    let i = 0
+    while i < want.length {
+      if got[i] != want[i] {
+        bad.push("case " + toString(i) + ": want=" + want[i] + " got=" + got[i])
+      }
+      i = i + 1
+    }
+    if got.length != want.length {
+      fail(
+        "want " + toString(want.length) + " answers, got " + toString(got.length),
+      )
+    }
+    report("render answers were wrong", bad, want.length)
+  },
+)
+
+function arr(n: i32): string { return repeat("[", n) + repeat("]", n) }
+
+function obj(n: i32): string {
+  return repeat("{\"a\":", n) + "1" + repeat("}", n)
+}
+
+function mix(n: i32): string {
+  let open = ""
+  let close = ""
+  let i = 0
+  while i < n {
+    if i % 2 == 0 {
+      open = open + "["
+      close = "]" + close
+    } else {
+      open = open + "{\"a\":"
+      close = "}" + close
+    }
+    i = i + 1
+  }
+  return open + "1" + close
+}
+
+// Depth on the PARSE side: 128 nested containers is accepted and 129 is refused, for both
+// container kinds and for a mixture, so the cap counts containers and not brackets of one shape.
+it("std:json: parseJson accepts 128 levels and refuses 129", () => {
+  const inputs = [
+    arr(1),
+    arr(127),
+    arr(128),
+    arr(129),
+    arr(200),
+    obj(128),
+    obj(129),
+    mix(128),
+    mix(129),
+  ]
+  const ok = [true, true, true, false, false, true, false, true, false]
+  const bad: string[] = []
+  let i = 0
+  while i < inputs.length {
+    const got = answer(inputs[i])
+    if ok[i] && !startsWith(got, "OK ") {
+      bad.push(
+        "depth-" + toString(i) + " should parse, got " + got.slice(0, 60),
+      )
+    }
+    if !ok[i] && !startsWith(got, "PARSE depth ") {
+      bad.push(
+        "depth-" + toString(i) + " should be depth, got " + got.slice(0, 60),
+      )
+    }
+    i = i + 1
+  }
+  report("depth answers were wrong", bad, inputs.length)
+})
+
+// `render` is a fixpoint of `parse ∘ render` on documents no hand-written list would think of: the
+// module's rendering of each pinned `JSON.stringify` document must be itself, and feeding its own
+// output back in must produce it again unchanged.
+it("std:json: parse ∘ render is a fixpoint on the rendered text", () => {
+  const rows = rowsOf("fix")
+  if rows.length < 200 {
+    fail("the fixture has only " + toString(rows.length) + " documents")
+  }
+  const bad: string[] = []
+  const moved: string[] = []
+  for r in rows {
+    const first = answer(r.input)
+    if first != "OK " + r.input {
+      bad.push(r.input.slice(0, 60) + " -> " + first.slice(0, 70))
+    } else {
+      const second = answer(first.slice(3, first.length))
+      if second != first {
+        moved.push(first.slice(0, 60) + " -> " + second.slice(0, 60))
+      }
+    }
+  }
+  report("round trips lost the document", bad, rows.length)
+  report("documents were not a fixpoint", moved, rows.length)
+})

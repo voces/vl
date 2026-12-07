@@ -1,5 +1,5 @@
 // The JS loader (`runtime/loader.js`) over the `vl-abi` section a built module carries
-// (docs/architecture/proposals/js-embed.md). TypeScript, not VL: it tests the loader's JS API,
+// (docs/architecture/js-embed.md). TypeScript, not VL: it tests the loader's JS API,
 // which a VL program cannot call.
 //
 //   1. Every crossing kind both ways, at the default build and at -O3 (whose closed world
