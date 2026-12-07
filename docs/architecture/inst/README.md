@@ -33,7 +33,7 @@ key: a consequence of the invariant, since the instance's union is that template
 key's substitution. It is judged at each checked call's vector, where the call is refused and the
 template site named (`compiler/check_call_brands.vl:checkBrandUnionsAtCall`), and at each key the
 elaboration enumerates, under its enclosing instances' bindings too, reported at the key's first
-call, or at its declaration where no call keys it (`compiler/emit_elab.vl:elabBrandUnionsAtKey`):
+call, or at its declaration where no call keys it (`compiler/check_call_brands.vl:brandKeyMark`):
 a key with no checked call (a generic handed as a value) and one an enclosing instance composes
 have no call vector that is the key. Each binding
 substitutes its own declaration's parameter, and the refusal is one more of the instance's
@@ -66,8 +66,8 @@ diagnostics, reported under the gate its re-check's are.
   - `compiler/check_call_brands.vl:checkBrandUnionsAtCall`, from
     `compiler/check_call_bounds.vl:checkBoundsAtCall` at each checked call: the template column's
     unions over the declaration's own type parameters, at the call's bindings.
-  - `compiler/check_call_brands.vl:checkBrandUnionsAtKey`, from
-    `compiler/emit_elab.vl:elabBrandUnionsAtKey` at each instance key: the template column's
+  - `compiler/check_call_brands.vl:brandKeyMark`, from
+    `compiler/emit_elab.vl:elabOneAt` at each instance key: the template column's
     unions at the key's bindings and its enclosing instances'.
 
 ## Entry points
