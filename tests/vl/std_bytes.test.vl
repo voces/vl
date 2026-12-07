@@ -1,0 +1,231 @@
+// `std:bytes` readers: every width and byte order, a top-bit-set value at each width, what an
+// offset off either end does, and a float as `f32fromBits` / `f64fromBits` over the integer read.
+// The first table is the platform's `DataView` read of the same 24 bytes at offset 0, three
+// interior offsets (one odd) and the last valid offset per width, pinned here so no second
+// implementation has to agree with the first.
+
+import { fail, it } from "std:test"
+import { toString } from "std:fmt"
+import { decodeUtf8Lossy } from "std:utf8"
+import { indexOfFrom, join, split } from "std:str"
+import { ProcessOutput, runProgramWith } from "std:process"
+import { env, scratchDir, writeIn } from "./support/harness"
+
+type Ran = { code: i32, out: string[], err: string }
+
+const IMPORT = "import { u16le, u16be, i16le, i16be, i32le, i32be, i64le, i64be } from \"std:bytes\"\n"
+
+// 24 bytes: 0x7F80 and 0xFFFE at 16 bits, 0x80000000 at 32 (offset 8, little-endian) and 2^63 at
+// 64 (offset 8, big-endian), with an unaligned tail.
+const LIST = "const b: u8[] = [0, 1, 127, 128, 255, 254, 129, 127, 0, 0, 0, 128, 0, 0, 0, 0, 18, 52, 86, 120, 154, 188, 222, 240]\n"
+
+// Compile and run `src` through the native `vl`; a non-zero exit is returned, not failed.
+function run(name: string, src: string): Ran {
+  const entry = writeIn(scratchDir(name), "probe.vl", src)
+  const r = runProgramWith(
+    env("VL_BIN"),
+    ["run", entry, "--compiler", env("VL_COMPILER_WASM")],
+    { cwd: null, stdin: null, env: [{ name: "NO_COLOR", value: "1" }] },
+  )
+  if !(r is ProcessOutput) { fail("could not start vl: " + r.msg) }
+  const text = decodeUtf8Lossy(r.stdout)
+  const out = split(text, "\n")
+  out.pop()
+  return { code: r.code, out: out, err: decodeUtf8Lossy(r.stderr) }
+}
+
+function mustRun(name: string, src: string): string[] {
+  const r = run(name, src)
+  if r.code != 0 { fail("`vl run` exited " + toString(r.code) + "\n" + r.err) }
+  return r.out
+}
+
+// Fails listing every `(label, want)` row whose printed line differs.
+function grade(rows: string[][], out: string[], what: string) {
+  if out.length != rows.length {
+    fail(
+      "want " + toString(rows.length) + " lines, got " + toString(out.length),
+    )
+  }
+  const bad: string[] = []
+  let i = 0
+  while i < rows.length {
+    if out[i] != rows[i][1] {
+      bad.push(rows[i][0] + " want=" + rows[i][1] + " got=" + out[i])
+    }
+    i = i + 1
+  }
+  if bad.length > 0 {
+    fail(
+      toString(bad.length)
+        + " of "
+        + toString(rows.length)
+        + " "
+        + what
+        + ":\n  "
+        + join(bad, "\n  "),
+    )
+  }
+}
+
+// `<export>(<offset>)` and its `DataView` answer.
+const READINGS: string[][] = [
+  ["u16le(0)", "256"],
+  ["u16le(1)", "32513"],
+  ["u16le(5)", "33278"],
+  ["u16le(9)", "0"],
+  ["u16le(22)", "61662"],
+  ["u16be(0)", "1"],
+  ["u16be(1)", "383"],
+  ["u16be(5)", "65153"],
+  ["u16be(9)", "0"],
+  ["u16be(22)", "57072"],
+  ["i16le(0)", "256"],
+  ["i16le(1)", "32513"],
+  ["i16le(5)", "-32258"],
+  ["i16le(9)", "0"],
+  ["i16le(22)", "-3874"],
+  ["i16be(0)", "1"],
+  ["i16be(1)", "383"],
+  ["i16be(5)", "-383"],
+  ["i16be(9)", "0"],
+  ["i16be(22)", "-8464"],
+  ["i32le(0)", "-2139160320"],
+  ["i32le(1)", "-8356095"],
+  ["i32le(5)", "8356350"],
+  ["i32le(9)", "8388608"],
+  ["i32le(20)", "-253838182"],
+  ["i32be(0)", "98176"],
+  ["i32be(1)", "25133311"],
+  ["i32be(5)", "-25067776"],
+  ["i32be(9)", "32768"],
+  ["i32be(20)", "-1698898192"],
+  ["i64le(0)", "9187905088138445056"],
+  ["i64le(1)", "35890254250540801"],
+  ["i64le(5)", "36028797027320318"],
+  ["i64le(9)", "1297036692691091456"],
+  ["i64le(16)", "-1090226688147180526"],
+  ["i64be(0)", "421667004121471"],
+  ["i64be(1)", "107946753055096576"],
+  ["i64be(5)", "-107665278103420928"],
+  ["i64be(9)", "140737488355346"],
+  ["i64be(16)", "1311768467463790320"],
+]
+
+// Each export and the bytes it reads.
+type Width = { name: string, width: i32 }
+
+const WIDTHS: Width[] = [
+  { name: "u16le", width: 2 },
+  { name: "u16be", width: 2 },
+  { name: "i16le", width: 2 },
+  { name: "i16be", width: 2 },
+  { name: "i32le", width: 4 },
+  { name: "i32be", width: 4 },
+  { name: "i64le", width: 8 },
+  { name: "i64be", width: 8 },
+]
+
+function printAll(rows: string[][]): string {
+  const lines: string[] = []
+  for r in rows { lines.push("print(b." + r[0] + ")") }
+  return IMPORT + LIST + join(lines, "\n") + "\n"
+}
+
+it("std:bytes: every width and byte order agrees with DataView", () => {
+  grade(
+    READINGS,
+    mustRun("std-bytes-view", printAll(READINGS)),
+    "readings disagree with DataView",
+  )
+})
+
+// 16 bits fit an i32 two ways so `u16le` and `i16le` differ on the same bytes, while 32 and 64
+// bits fill their return type and a top-bit-set word reads negative.
+it(
+  "std:bytes: a top-bit-set value at each width, as the header documents",
+  () => {
+    const rows: string[][] = [
+      ["u16le(0)", "65535"],
+      ["i16le(0)", "-1"],
+      ["u16be(0)", "65535"],
+      ["i16be(0)", "-1"],
+      ["u16le(8)", "32768"],
+      ["i16le(8)", "-32768"],
+      ["u16be(10)", "32768"],
+      ["i16be(10)", "-32768"],
+      ["i32le(6)", "-2147483648"],
+      ["i32be(10)", "-2147483648"],
+      ["i64le(2)", "-9223372036854775808"],
+      ["i64be(10)", "-9223372036854775808"],
+      // The widen-and-mask the header prescribes for a u32 as a number, beside the mistake it
+      // warns about: `& 0xffffffff` on the i32 is the identity.
+      ["i32le(6) as i64 & 0xffffffff", "2147483648"],
+      ["i32le(6) & 0xffffffff (the no-op)", "-2147483648"],
+    ]
+    const src = IMPORT
+      + "const b: u8[] = [255, 255, 0, 0, 0, 0, 0, 0, 0, 128, 128, 0, 0, 0, 0, 0, 0, 0]\n"
+      + "print(b.u16le(0))\nprint(b.i16le(0))\nprint(b.u16be(0))\nprint(b.i16be(0))\n"
+      + "print(b.u16le(8))\nprint(b.i16le(8))\nprint(b.u16be(10))\nprint(b.i16be(10))\n"
+      + "print(b.i32le(6))\nprint(b.i32be(10))\nprint(b.i64le(2))\nprint(b.i64be(10))\n"
+      + "print((b.i32le(6) as i64) & 0xffffffff)\nprint(b.i32le(6) & 0xffffffff)\n"
+    grade(rows, mustRun("std-bytes-top-bit", src), "readings are wrong")
+  },
+)
+
+// An offset off either end traps in the list's own bounds check; nothing answers 0 for a short
+// read. One past the last valid offset, and a negative one, at every width.
+it("std:bytes: an offset off either end traps rather than answering 0", () => {
+  const bad: string[] = []
+  for w in WIDTHS {
+    const past = 24 - w.width + 1
+    const offs: string[] = [toString(past), "0 - 1"]
+    const whats: string[] = ["past the end", "negative"]
+    let k = 0
+    while k < 2 {
+      const r = run(
+        "std-bytes-oob-" + w.name + "-" + toString(k),
+        "import { "
+          + w.name
+          + " } from \"std:bytes\"\n"
+          + LIST
+          + "print(b."
+          + w.name
+          + "("
+          + offs[k]
+          + "))\n",
+      )
+      if r.code == 0 {
+        bad.push(w.name + " " + whats[k] + " did not trap")
+      } else if indexOfFrom(r.err, "out of bounds array access", 0) < 0 {
+        bad.push(
+          w.name + " " + whats[k] + " failed without the bounds trap: " + r.err,
+        )
+      }
+      k = k + 1
+    }
+  }
+  if bad.length > 0 {
+    fail(
+      toString(bad.length)
+        + " out-of-range reads were wrong:\n  "
+        + join(bad, "\n  "),
+    )
+  }
+})
+
+// The composition the header prescribes instead of a float family: 1.0f and 1.0 at both orders.
+it(
+  "std:bytes: a float is f32fromBits / f64fromBits over the integer read",
+  () => {
+    const src = "import { i32le, i32be, i64le, i64be } from \"std:bytes\"\n"
+      + "const le: u8[] = [0, 0, 128, 63, 0, 0, 0, 0, 0, 0, 240, 63]\n"
+      + "const be: u8[] = [63, 128, 0, 0, 63, 240, 0, 0, 0, 0, 0, 0]\n"
+      + "print(f32fromBits(le.i32le(0)))\nprint(f64fromBits(le.i64le(4)))\n"
+      + "print(f32fromBits(be.i32be(0)))\nprint(f64fromBits(be.i64be(4)))\n"
+    const out = mustRun("std-bytes-float", src)
+    if join(out, ",") != "1,1,1,1" {
+      fail("want 1,1,1,1, got " + join(out, ","))
+    }
+  },
+)

@@ -22,6 +22,7 @@ try {
     "node",
     e instanceof Error ? e.message : String(e),
     e instanceof Error ? e.stack : undefined,
+    (e as { codeOffsetDelta?: number } | null)?.codeOffsetDelta ?? 0,
   );
   if (report === undefined) {
     process.stderr.write("the seed has no trap renderer\n");

@@ -1,0 +1,278 @@
+// The crossing kind of each position of the module's host boundary, the one fact the `vl-abi`
+// section, the boundary helpers and `vl build --dts` read (docs/architecture/proposals/js-embed.md).
+// A kind is decided by `abiKindOf` from the valtype kind the signature is written from and the
+// position's checked type at its instance, so the three readers and the binary cannot disagree.
+import { FuncDecl, nodeAt } from "./ast"
+import {
+  TY_BOOL,
+  TY_F32,
+  TY_F64,
+  TY_I32,
+  TY_I64,
+  tyMayHoldFn,
+} from "./check_types"
+import { nodeTyIxOf } from "./check_node_tys"
+import { emitFail } from "./emit_bytes"
+import { repCanonId } from "./emit_rep"
+import { elabKeyAtPos, elabParamTyOwnAt } from "./emit_elab"
+import { VKind, emitPhaseReached, fnParent, fnStmts } from "./emit_state"
+import { fnOwnParamKind } from "./fnrep_param_kind"
+import { fnRecordedRetTy } from "./fn_ret_shadow"
+import {
+  fsIntrinsicArity,
+  fsIntrinsicCount,
+  fsIntrinsicParam,
+  fsRetIsU8List,
+} from "./check_intrinsics"
+import { fsUsedAt } from "./emit_state"
+import {
+  irStrOfU8FnCode,
+  irU8FromFnCode,
+  irU8GetFnCode,
+  irU8LenFnCode,
+  irU8NewFnCode,
+  irU8OfStrFnCode,
+  irU8SetFnCode,
+} from "./ir_helper"
+
+export const ABI_GEN = 1
+export const ABI_VOID = 0
+export const ABI_I32 = 1
+export const ABI_I64 = 2
+export const ABI_F32 = 3
+export const ABI_F64 = 4
+export const ABI_BOOL = 5
+export const ABI_STR = 6
+export const ABI_U8S = 7
+export const ABI_REF = 8
+export const ABI_SCALAR = 9
+
+// The kind of a position typed `ty` whose valtype kind is `vk` (`null`: no result). A wasm scalar
+// is its own kind only when the type is exactly that primitive (`boolean` the i32); any other
+// type a scalar represents (`boolean | null`, a literal union, a tagged function value) is an
+// opaque scalar. A reference is a string, a `u8[]` or opaque.
+export function abiKindOf(ty: i32, vk: VKind | null): i32 {
+  if vk == null { return ABI_VOID }
+  // Exhaustive over `VKind` and `_`-less, so a new member is classified here before it crosses.
+  match vk {
+    "i32" => {
+      return if ty >= 0 && ty == TY_I32 { ABI_I32 } else if ty >= 0 && ty == TY_BOOL { ABI_BOOL } else { ABI_SCALAR }
+    }
+    "i64" => {
+      return if ty >= 0 && ty == TY_I64 { ABI_I64 } else { ABI_SCALAR }
+    }
+    "f32" => {
+      return if ty >= 0 && ty == TY_F32 { ABI_F32 } else { ABI_SCALAR }
+    }
+    "f64" => {
+      return if ty >= 0 && ty == TY_F64 { ABI_F64 } else { ABI_SCALAR }
+    }
+    "nulbool" | "v128" => {
+      return ABI_SCALAR
+    }
+    "str" => {
+      return abiRefKind(ty, ABI_STR)
+    }
+    "u8list" => {
+      return abiRefKind(ty, ABI_U8S)
+    }
+    "struct" | "nulstruct" | "variant" | "nulvariant" | "union" => {
+      return abiRefKind(ty, ABI_REF)
+    }
+    "list" | "nullist" | "reflist" | "nulreflist" | "strlist" | "nulstrlist" => {
+      return abiRefKind(ty, ABI_REF)
+    }
+    "f64list" | "nulf64list" | "i64list" | "nuli64list" | "f32list" | "nulf32list" => {
+      return abiRefKind(ty, ABI_REF)
+    }
+    "v128list" | "nulv128list" | "nulu8list" | "nulstr" => {
+      return abiRefKind(ty, ABI_REF)
+    }
+    "map" | "nulmap" | "closure" | "nulclosure" | "nulnone" => {
+      return abiRefKind(ty, ABI_REF)
+    }
+  }
+}
+
+// Kind `k` for a reference-valtyped position typed `ty`; a scalar type there breaks the rep
+// invariant, a compiler defect.
+function abiRefKind(ty: i32, k: i32): i32 {
+  if ty >= 0
+    && (ty == TY_BOOL
+      || ty == TY_I32
+      || ty == TY_I64
+      || ty == TY_F32
+      || ty == TY_F64) {
+    emitFail(
+      "vl-abi: a scalar-typed position has a reference valtype; the rep invariant is broken",
+    )
+  }
+  return k
+}
+
+// The kind of an extern's or an exported global's declared type, which the checker admits only
+// as one of the five scalar types (an extern result also `void` or `never`): that type and its
+// valtype go through `abiKindOf`. Any other name is a compiler defect.
+export function abiKindOfDeclared(name: string): i32 {
+  if name == "i32" { return abiKindOf(TY_I32, "i32") }
+  if name == "i64" { return abiKindOf(TY_I64, "i64") }
+  if name == "f32" { return abiKindOf(TY_F32, "f32") }
+  if name == "f64" { return abiKindOf(TY_F64, "f64") }
+  if name == "boolean" { return abiKindOf(TY_BOOL, "i32") }
+  if name == "void" || name == "never" || name == "" {
+    return abiKindOf(-1, null)
+  }
+  emitFail(
+    "vl-abi: a host-boundary declaration has a type the checker does not admit",
+  )
+  return ABI_REF
+}
+
+// The checked type of parameter `i` of exported function slot `ti`: its instance's where the
+// slot is one, else the checker's.
+function abiParamTy(ti: i32, i: i32, pix: i32): i32 {
+  const nested = ti < fnParent.length && fnParent[ti] >= 0
+  const k = if emitPhaseReached("monomorphized") && !nested { elabKeyAtPos(ti) } else { -1 }
+  const t = if k >= 0 { elabParamTyOwnAt(k, i) } else { -1 }
+  return if t >= 0 { t } else { nodeTyIxOf(pix) }
+}
+
+// The kinds of exported function slot `ti`'s parameters, in order, from the valtype kinds its
+// signature is written from (`fnOwnParamKind`).
+export function abiParamKinds(ti: i32): i32[] {
+  const ks: i32[] = []
+  if ti < 0 || ti >= fnStmts.length { return ks }
+  const fn = nodeAt(fnStmts[ti])
+  if fn is FuncDecl {
+    let i = 0
+    while i < fn.fnParams.length {
+      ks.push(
+        abiKindOf(abiParamTy(ti, i, fn.fnParams[i]), fnOwnParamKind(ti, i)),
+      )
+      i = i + 1
+    }
+  }
+  return ks
+}
+
+// The kind of exported function slot `ti`'s result, given its valtype kind `rk`.
+export function abiResultKind(ti: i32, rk: VKind | null): i32 {
+  return abiKindOf(fnRecordedRetTy(ti), rk)
+}
+
+// The domain key of an opaque-scalar position typed `ty`: its canonical type id plus one, so two
+// positions take each other's tokens only when their keys are equal and not 0. A type that may
+// hold a function has key 0, because two values of one function type may be numbered by
+// different tag families.
+function abiScalarKey(ty: i32): i32 {
+  if ty < 0 || tyMayHoldFn(ty) { return 0 }
+  const id = repCanonId(ty)
+  return if id >= 0 { id + 1 } else { 0 }
+}
+
+// The domain keys of exported function slot `ti`'s kind-9 parameters, in parameter order (0 for
+// a parameter of another kind), then its result's.
+export function abiScalarKeys(ti: i32, rk: VKind | null): i32[] {
+  const keys: i32[] = []
+  const ks = abiParamKinds(ti)
+  const fn = if ti >= 0 && ti < fnStmts.length { nodeAt(fnStmts[ti]) } else { null }
+  let i = 0
+  while i < ks.length {
+    const pix = if fn is FuncDecl { fn.fnParams[i] } else { -1 }
+    keys.push(
+      if ks[i] == ABI_SCALAR { abiScalarKey(abiParamTy(ti, i, pix)) } else { 0 },
+    )
+    i = i + 1
+  }
+  const rt = fnRecordedRetTy(ti)
+  keys.push(if abiKindOf(rt, rk) == ABI_SCALAR { abiScalarKey(rt) } else { 0 })
+  return keys
+}
+
+// The host-boundary helpers this compile exports, in function and export order from
+// `hostHelperBase`: the `u8[]` group when a host crosses a `u8[]` (a used floor row names one, or
+// an export crosses a `u8[]` or a string), then the string group when an export crosses a string.
+// Every value a host hands in is built by them, as `--closed-world` assumes.
+export let hostHelpers: string[] = []
+export let hostHelperBase = -1
+
+// Plans the helpers from function index `base` for the exported slots `slots` whose result kinds
+// are `results`; answers how many there are.
+export function hostHelpersPlan(base: i32, slots: i32[], results: i32[]): i32 {
+  let str = false
+  let u8s = false
+  let k = 0
+  while k < slots.length {
+    const ks = abiParamKinds(slots[k])
+    if k < results.length { ks.push(results[k]) }
+    for x in ks {
+      if x == ABI_STR { str = true }
+      if x == ABI_U8S { u8s = true }
+    }
+    k = k + 1
+  }
+  let f = 0
+  while f < fsIntrinsicCount() {
+    if fsUsedAt(f) && fsRowCrossesU8List(f) { u8s = true }
+    f = f + 1
+  }
+  hostHelperBase = base
+  hostHelpers = []
+  if u8s || str {
+    hostHelpers = [
+      "__vl_u8_new__", "__vl_u8_set__", "__vl_u8_from__", "__vl_u8_len__",
+      "__vl_u8_get__",
+    ]
+  }
+  if str {
+    hostHelpers.push("__vl_str_of_u8__")
+    hostHelpers.push("__vl_u8_of_str__")
+  }
+  return hostHelpers.length
+}
+
+// Whether floor row `f` takes or returns a `u8[]`.
+function fsRowCrossesU8List(f: i32): boolean {
+  if fsRetIsU8List(f) { return true }
+  let a = 0
+  while a < fsIntrinsicArity(f) {
+    if fsIntrinsicParam(f, a) == "u8[]" { return true }
+    a = a + 1
+  }
+  return false
+}
+
+// The function index of helper `name`, or -1 when this compile does not export it.
+export function hostHelperIdx(name: string): i32 {
+  let i = 0
+  while i < hostHelpers.length {
+    if hostHelpers[i] == name { return hostHelperBase + i }
+    i = i + 1
+  }
+  return -1
+}
+
+// Helper `name`'s functype as `helpFuncType` spells it: parameter codes, then the result's.
+export function hostHelperSig(name: string): string[] {
+  if name == "__vl_u8_new__" { return ["i", "y"] }
+  if name == "__vl_u8_set__" { return ["yii", "i"] }
+  if name == "__vl_u8_from__" { return ["u", "y"] }
+  if name == "__vl_u8_len__" { return ["y", "i"] }
+  if name == "__vl_u8_get__" { return ["yi", "i"] }
+  if name == "__vl_str_of_u8__" { return ["y", "s"] }
+  if name == "__vl_u8_of_str__" { return ["s", "y"] }
+  emitFail("vl-abi: no boundary helper is named " + name)
+  return ["", ""]
+}
+
+// Writes helper `name`'s code entry into `out`; negative on failure.
+export function hostHelperCode(name: string, out: u8[]): i32 {
+  if name == "__vl_u8_new__" { return irU8NewFnCode(out) }
+  if name == "__vl_u8_set__" { return irU8SetFnCode(out) }
+  if name == "__vl_u8_from__" { return irU8FromFnCode(out) }
+  if name == "__vl_u8_len__" { return irU8LenFnCode(out) }
+  if name == "__vl_u8_get__" { return irU8GetFnCode(out) }
+  if name == "__vl_str_of_u8__" { return irStrOfU8FnCode(out) }
+  if name == "__vl_u8_of_str__" { return irU8OfStrFnCode(out) }
+  return emitFail("vl-abi: no boundary helper is named " + name)
+}
