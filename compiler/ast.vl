@@ -714,6 +714,8 @@ export const TS_METHOD = 15
 // `N` the arena index of the operand expression (an `Ident`, or a `Member` chain over one) the
 // binder resolves; `readonly typeof#N` where a `readonly` marks the atom itself (spec T11).
 export const TS_TYPEOF = 16
+// `infer E` in a type test's pattern (types.md T9.11): a leaf whose tsText is the bound name.
+export const TS_INFER = 17
 // Whether this arena holds any `typeof` atom: every walk that looks for one returns at once when it
 // does not, so a program without `typeof` pays nothing for it.
 export let tsTypeofAny = false
@@ -1860,6 +1862,7 @@ export function tsToName(ix: i32): string {
   if k == TS_LITNUM { return tsText[ix] }
   if k == TS_NULL { return "null" }
   if k == TS_ERR { return "" }
+  if k == TS_INFER { return "infer " + tsText[ix] }
   if k == TS_ARR {
     // A read-only list view marks the `[]` node it binds, so the marker rides that suffix
     // and an inner array keeps its own spelling.
@@ -2150,6 +2153,42 @@ export function mkRecDupField(dupIx: i32, firstIx: i32) {
   recDupField.push(dupIx)
   recDupField.push(firstIx)
   return 0
+}
+
+// The shape constructs of types.md T9.11 and T9.12 over existing node kinds, one row each in
+// node order: a walk is a `ForIn` over the walked type's `Ident`, a walk-built record an `ObjLit`
+// with one `FieldInit` named by the variable, `x.[f]` a `Member` whose `memProp` is `f`.
+// Read by `compiler/check_shape_decl.vl` and the formatter.
+export const SHAPE_WALK = 1
+export const SHAPE_REC = 2
+export const SHAPE_FIELD = 3
+// One row per name an `infer` in an `IsExpr`'s pattern binds.
+export const SHAPE_INFER = 4
+// An `IsExpr` whose left is an `Ident` naming a type parameter live where it is written.
+export const SHAPE_TEST = 5
+export let shapeRowNode: i32[] = []
+export let shapeRowKind: i32[] = []
+// The field type name `F` of a walk or a walk-built record, or the name an `infer` binds.
+export let shapeRowTy: string[] = []
+// The walked or tested type's name, or "" for a row with none.
+export let shapeRowSubj: string[] = []
+
+export function shapeRowAdd(ix: i32, kind: i32, ty: string, subj: string) {
+  shapeRowNode.push(ix)
+  shapeRowKind.push(kind)
+  shapeRowTy.push(ty)
+  shapeRowSubj.push(subj)
+  return ix
+}
+
+// The first row of kind `kind` for node `ix`, or -1.
+export function shapeRowOf(ix: i32, kind: i32): i32 {
+  let r = 0
+  while r < shapeRowNode.length {
+    if shapeRowNode[r] == ix && shapeRowKind[r] == kind { return r }
+    r = r + 1
+  }
+  return -1
 }
 
 // Parallel to `P.nodes` on `tplHole`'s contract. `1` marks a `Call` whose trailing arguments
@@ -3195,6 +3234,10 @@ export function getDeclReset() {
   exportDeclNodes = Map()
   exportDeclOrder = []
   valueIfNodes = []
+  shapeRowNode = []
+  shapeRowKind = []
+  shapeRowTy = []
+  shapeRowSubj = []
   castSites = Map()
   brkValSeen = false
   lblBlkSeen = false
@@ -4503,6 +4546,22 @@ export function parseImageTables(sp: i32[], rel: boolean, out: string[]) {
     }
     r = r + 2
   }
+  r = 0
+  while r < shapeRowNode.length {
+    if piIn(shapeRowNode[r], sp, 0) {
+      out.push(
+        "shp "
+          + piIx(shapeRowNode[r], sp, 0, rel)
+          + " "
+          + i32ToStr(shapeRowKind[r])
+          + " "
+          + piStr(shapeRowTy[r])
+          + " "
+          + piStr(shapeRowSubj[r]),
+      )
+    }
+    r = r + 1
+  }
   piDiagRows(sp, rel, out)
   piExternRows(sp, rel, out)
   return 0
@@ -4725,6 +4784,10 @@ export type PbSide = {
   bns: i32[],
   exps: i32[],
   rdf: i32[],
+  shpN: i32[],
+  shpK: i32[],
+  shpT: string[],
+  shpS: string[],
   tpbF: i32[],
   tpbI: i32[],
   tpbA: i32[],
@@ -4930,6 +4993,7 @@ export function pbSideOpen(): i32[] {
     dgCodeIdx.length,
     tsStack.length,
     exportDeclOrder.length,
+    shapeRowNode.length,
   ]
 }
 
@@ -4984,6 +5048,7 @@ export function pbSideTake(o: i32[]): PbSide {
   pbGrew(declNameTok.length, o[6])
   pbGrew(tplHole.length, o[7])
   pbGrew(valueIfNodes.length, o[15])
+  pbGrew(shapeRowNode.length, o[31])
   const dntOn = declNameTok.length > o[6]
   if dntOn && o[6] > nb { pbBad = true }
   const tplOn = tplHole.length > o[7]
@@ -5063,6 +5128,10 @@ export function pbSideTake(o: i32[]): PbSide {
     bns: pbMvList(braceNameStmts, o[19], nb, ne, -nb),
     exps: exps,
     rdf: pbMvList(recDupField, o[20], nb, ne, -nb),
+    shpN: pbMvList(shapeRowNode, o[31], nb, ne, -nb),
+    shpK: pbInts(shapeRowKind, o[31]),
+    shpT: pbStrs(shapeRowTy, o[31]),
+    shpS: pbStrs(shapeRowSubj, o[31]),
     tpbF: pbMvList(fnTpBoundFn, o[21], nb, ne, -nb),
     tpbI: pbInts(fnTpBoundIx, o[21]),
     tpbA: pbMvList(fnTpBoundAnn, o[21], nb, ne, -nb),
@@ -5152,6 +5221,10 @@ export function pbSidePut(s: PbSide, nb: i32, nn: i32, tb: i32, nt: i32) {
     i = i + 1
   }
   pbMvPush(recDupField, s.rdf, 0, nn, nb)
+  pbMvPush(shapeRowNode, s.shpN, 0, nn, nb)
+  pbIntPush(shapeRowKind, s.shpK)
+  strListAppend(shapeRowTy, s.shpT)
+  strListAppend(shapeRowSubj, s.shpS)
   pbMvPush(fnTpBoundFn, s.tpbF, 0, nn, nb)
   pbIntPush(fnTpBoundIx, s.tpbI)
   pbMvPush(fnTpBoundAnn, s.tpbA, 0, nn, nb)

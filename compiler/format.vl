@@ -47,6 +47,9 @@ import {
   Paren,
   Program,
   RetStmt,
+  SHAPE_FIELD,
+  SHAPE_REC,
+  SHAPE_WALK,
   Spread,
   StrLit,
   TypeDecl,
@@ -56,6 +59,9 @@ import {
   WhileStmt,
   nodeAt,
   omDotStr,
+  shapeRowOf,
+  shapeRowSubj,
+  shapeRowTy,
 } from "./ast"
 import { TokKind } from "./lexer"
 import {
@@ -1538,12 +1544,14 @@ function emitForRange(_ix: i32, node: ForRange, indent: i32) {
   return 0
 }
 
-function emitForIn(_ix: i32, node: ForIn, indent: i32) {
+function emitForIn(ix: i32, node: ForIn, indent: i32) {
   let label = ""
   if node.fiLabel.length > 0 { label = "@" + node.fiLabel + " " }
   const iter = expr(node.fiIter, indent, 0)
   let vars = node.fiVar
   if node.fiVar2 != "" { vars = vars + ", " + node.fiVar2 }
+  const walk = shapeRowOf(ix, SHAPE_WALK)
+  if walk >= 0 { vars = "field " + vars + ": " + shapeRowTy[walk] }
   const head = label + "for " + vars + " in " + iter
   emitLoopBody(head, node.fiBody, indent, nodeEndOf(node.fiIter))
   return 0
@@ -2642,7 +2650,7 @@ function chainStep(text: string, kind: i32, ix: i32, indent: i32, column: i32) {
   const n = nodeAt(ix)
   match n {
     Member => {
-      if kind == 0 { return text + "." + n.memProp }
+      if kind == 0 { return text + memberStep(ix, n.memProp) }
     }
     OptMember => {
       if kind == 1 { return text + omDotStr(n) + n.omProp }
@@ -2738,7 +2746,7 @@ function chainPropStart(ix: i32) {
   const n = nodeAt(ix)
   match n {
     Member => {
-      return e - n.memProp.length
+      return e - memberStep(ix, n.memProp).length + 1
     }
     OptMember => {
       return e - n.omProp.length
@@ -2809,7 +2817,13 @@ function chainLayout(ix: i32, indent: i32, column: i32) {
 function memberAccess(ix: i32, node: Member, indent: i32, column: i32) {
   const laid = chainLayout(ix, indent, column)
   if laid.length > 0 { return laid }
-  return primary(node.memObj, indent, column) + "." + node.memProp
+  return primary(node.memObj, indent, column) + memberStep(ix, node.memProp)
+}
+
+// A `Member` step as written: `.p`, or `.[f]` for a field walk's access (types.md T9.12).
+function memberStep(ix: i32, prop: string): string {
+  if shapeRowOf(ix, SHAPE_FIELD) >= 0 { return ".[" + prop + "]" }
+  return "." + prop
 }
 
 function optMemberAccess(ix: i32, node: OptMember, indent: i32, column: i32) {
@@ -2992,6 +3006,18 @@ function hugTrailingLambda(
 
 function objectLiteral(ix: i32, node: ObjLit, indent: i32, column: i32) {
   if node.objFields.length == 0 { return "{}" }
+  const walk = shapeRowOf(ix, SHAPE_REC)
+  const wf = nodeAt(node.objFields[0])
+  if walk >= 0 && wf is FieldInit {
+    const head = "{ for field "
+      + wf.fiName
+      + ": "
+      + shapeRowTy[walk]
+      + " in "
+      + shapeRowSubj[walk]
+      + ": "
+    return head + expr(wf.fiValue, indent, column + dispWidth(head)) + " }"
+  }
   // A comment between a key and its value has no line to ride, so the object is its source
   // slice (D3492); one between fields is laid out around (`commentedList`).
   if commentInFieldKeyGaps(node.objFields) { return sliceFallback(ix) }
