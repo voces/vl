@@ -1252,7 +1252,7 @@ export class Interp {
   // ── types: resolution, conformance, delivery ──
   // S2.3: the fields of a record under construction's annotation, a `let` with no initialiser not
   // yet assigned whole or field by field; null for any other binding.
-  consFields(b: Box | undefined, env: Env): { name: string; ty: Ty }[] | null {
+  consFields(b: Box | null | undefined, env: Env): { name: string; ty: Ty }[] | null {
     if (!b || !b.unset || !b.ty) return null;
     let t: Ty;
     try { t = this.resolve(b.ty, env); } catch { return null; }
