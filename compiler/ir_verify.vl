@@ -183,6 +183,7 @@ import {
   irGlobalStoreTyOf,
   irOutVarOf,
   irPushBodies,
+  irRhsOpnds,
   irRowRepOf,
   irSigOf,
   irVarHeapOf,
@@ -4416,33 +4417,37 @@ function tagIdBoxed(r: i32): boolean {
   return n is RNullable && n.rnDisc == 4 && repPrim(n.rnInner) == "i32"
 }
 
-// Why a re-read the lowering writes again by syntax node (`irReadVar`) names a variable that is
-// no parameter or out-variable and that no statement of `f` defines, or "": a pass that removes a
-// variable must re-point or drop its entries.
+// Why a re-read the lowering writes again by syntax node (`irReadVar`, `irReadAgain`,
+// `irReadBoxed`, `irReadElem`, `irReadOpt`) names a variable no parameter is and no statement of `f`
+// defines (`irDuOf`), or "": a pass that removes a variable must re-point or drop its entries.
 function rereadsWhy(f: IrFn): string {
-  const ks = f.irReadVar.keys()
-  if ks.length == 0 { return "" }
-  const d = irDuOf(f)
-  const outs: {[i32]: boolean} = Map()
-  for n in f.irNodes {
-    const o = irOutVarOf(n)
-    if o >= 0 { outs[o] = true }
-  }
-  for k in ks {
-    const v = f.irReadVar[k] ?? -1
-    if v < 0 || v >= f.irVars.length {
-      return "the re-read of node " + i32ToStr(k) + " names no variable"
+  const vs: i32[] = []
+  for k in f.irReadVar.keys() { vs.push(f.irReadVar[k] ?? -1) }
+  const rs: Rhs[] = []
+  for k in f.irReadAgain.keys() { rs.push(f.irReadAgain[k] ?? noRead) }
+  for k in f.irReadBoxed.keys() { rs.push(f.irReadBoxed[k] ?? noRead) }
+  for k in f.irReadElem.keys() { rs.push(f.irReadElem[k] ?? noRead) }
+  for r in rs {
+    for o in irRhsOpnds(r) {
+      if o is OVar { vs.push(o.ov) }
     }
-    if irDuDefs(d, v).length == 0 && !(outs[v] ?? false) {
-      return "the re-read of node "
-        + i32ToStr(k)
-        + " names v"
-        + i32ToStr(v)
-        + ", which nothing defines"
+  }
+  for k in f.irReadOpt.keys() {
+    const o = f.irReadOpt[k]
+    if o != null && o.orV is OVar { vs.push(o.orV.ov) }
+  }
+  if vs.length == 0 { return "" }
+  const d = irDuOf(f)
+  for v in vs {
+    if v < 0 || v >= f.irVars.length { return "a re-read names no variable" }
+    if irDuDefs(d, v).length == 0 {
+      return "a re-read names v" + i32ToStr(v) + ", which nothing defines"
     }
   }
   return ""
 }
+
+const noRead: Rhs = { ggSym: -1, ggNonNull: false, ggNn: -1 }
 
 // Rule 11, R2a's flip dispatch, on unit `f` as built: each call `irFlipArms` records tests every
 // member id of its class but the one its final `else` takes, and each arm's direct call is that

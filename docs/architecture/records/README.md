@@ -78,7 +78,7 @@ asks for a copy of a record another name can reach.
    `irSkipBase` and `irPushRecv` consume are kept out of every class. The split re-points each
    field re-read at the field's local and drops every `irReadVar` entry that names a member, so a
    re-read it did not re-point declines instead of reading an unset local; `ir-verify` rule 4
-   refuses any entry left naming a variable nothing defines.
+   refuses any re-read left naming a variable nothing writes.
 
 A `flat` record is an ordinary record to the emitter. Its declared byte layout (declaration order,
 no padding) applies only to linear-memory row views, and the checker folds its constants before

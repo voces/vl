@@ -5,8 +5,9 @@
 **Status:** partial
 
 **Invariant.** Every IR move, every declared slot, and every decision a node carries for its
-lowering is checked against the reps it reads, so a disagreement is an internal error at the
-building function, never an invalid wasm module.
+lowering is checked against the reps it reads, and every variable a side table the lowering
+re-reads names is one the IR defines, so a disagreement is an internal error at the building
+function, never an invalid wasm module.
 
 ## How it works
 
@@ -32,10 +33,13 @@ the rep ([`rep`](rep/README.md)), so the verifier asks the emitter nothing.
   terminates on recursive types, where a field-by-field comparison does not.
 - **Types against reps.** A plain value's rep is its type's rep; a function-holding place's rep
   is its storage row's. This catches a builder reading a template's type at an instance.
-- **Definitions before uses**, by structured scoping. A read the lowering writes again by syntax
-  node (`irReadVar`, how the loop prologue reads a receiver) names a parameter, a statement's
-  out-variable or a variable some statement defines (`compiler/ir_defuse.vl:irDuOf`), so an
-  in-place pass that removes a variable cannot leave a re-read of a local nothing sets.
+- **Definitions before uses**, by structured scoping. Every variable a read the lowering writes
+  again by syntax node names (`irReadVar`, and the operands in `irReadAgain`, `irReadBoxed`,
+  `irReadElem` and `irReadOpt`: how the loop prologue reads a receiver) is a parameter or a
+  variable some statement of the unit writes (`compiler/ir_defuse.vl:irDuOf`, whose writes
+  include `compiler/ir.vl:irRhsWrites` and `irRawWrites`), so an in-place pass that removes a
+  variable cannot leave a re-read of one nothing writes. Whether that write reaches the re-read is
+  not checked.
 - **Control and joins.** A branch targets an enclosing label; every value reaching a label, and
   every arm of a valued `if` or switch, has the label's rep.
 - **Calls and globals.** Arguments match the callee's parameter reps and the destination its
@@ -67,7 +71,10 @@ declared at one valtype and written at another is a broken rule at the unit.
 ## Interface
 
 - **Producers** (write the facts checked): `compiler/ir_build.vl:irPrebuildFn` (reps on every
-  variable and node).
+  variable and node); the builder's name and field reads write the re-read tables
+  (`compiler/ir_build.vl`), which an in-place pass re-points or drops
+  (`compiler/ir_rec_sroa.vl:splitTree`); `compiler/ir_defuse.vl:irDuOf` answers which statements
+  write a variable.
 - **Readers** (consume the verdict): `compiler/ir_build.vl:verifyIce` turns a broken rule into
   the unit's refusal; the claim and keep paths read that refusal.
 - **Node decisions:** the builder's null-test sites write `ntArm` once
@@ -98,11 +105,14 @@ has its own fixture, `tests/vl/fnrep_flip_verify.test.vl`.
 
 A builder and a lowering disagreeing on a value's rep reaching the engine as an invalid module or a
 wrong value, with no unit named; and a lowering choosing a node's encoding by a different
-derivation, or in a different function context, than the builder that built and checked it.
+derivation, or in a different function context, than the builder that built and checked it; and
+an IR-to-IR pass leaving a re-read keyed by syntax node that names a variable no statement writes.
 
 ## Status and gaps
 
 Partial: the rules above run on every unit, but which moves they check is a subset.
+- A re-read's variable is checked to be written somewhere in the unit, not written on every path
+  to the re-read.
 - Trap order is not checked: a pass that moves a bounds check, cast or trap past an effect is not
   caught.
 - The bounds rule checks only the fused shape; a check a pass separates from its access is unchecked.

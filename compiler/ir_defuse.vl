@@ -10,7 +10,6 @@ import {
   IrNode,
   OVar,
   Opnd,
-  RCall,
   Rhs,
   SArmSite,
   SArmWrite,
@@ -35,11 +34,13 @@ import {
   SSwitch,
   STrap,
   irPushBodies,
+  irRawWrites,
   irRhsOpnds,
+  irRhsWrites,
 } from "./ir"
 
 // How a statement writes a variable: a parameter at entry, a `let`, an assignment, a loop's own
-// variable (`for` or range), a call's capture write-back, an arm's payload or index, a `break`
+// variable (`for` or range), a right-hand side's write beside its destination (`irRhsWrites`), an arm's payload or index, a `break`
 // with a value into its block's out, a `??` box's present path into its out, or a union
 // binding's sink closing into its variable.
 export type DuDefKind = "param"
@@ -93,12 +94,10 @@ function noteDef(p: DuPairs, v: i32, at: i32, k: DuDefKind) {
   return 0
 }
 
-// A right-hand side's reads, and the variables a call's captures write back after it.
+// A right-hand side's reads, and the variables it writes besides its destination (`irRhsWrites`).
 function noteRhs(p: DuPairs, r: Rhs, at: i32) {
   noteUses(p, irRhsOpnds(r), at)
-  if r is RCall {
-    for v in r.caWb { noteDef(p, v, at, "writeBack") }
-  }
+  for v in irRhsWrites(r) { noteDef(p, v, at, "writeBack") }
 }
 
 // What statement `n` at node `at` reads and writes. An out variable is written by the `SAssign`
@@ -176,8 +175,7 @@ function noteStmt(p: DuPairs, n: IrNode, at: i32, outOf: {[i32]: i32}) {
     SLoop | STrap => {}
     SRawOp => {
       noteUses(p, n.srArgs, at)
-      // A union binding's sink builds its one box into variable `srImm` at its close.
-      if n.srOp == "sink.close" { noteDef(p, n.srImm, at, "sink") }
+      noteDef(p, irRawWrites(n), at, "sink")
     }
     SReturn => {
       if n.rtHas { noteUse(p, n.rtV, at) }
