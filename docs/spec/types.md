@@ -611,7 +611,7 @@ type N = !string // refused: `!string` is a NEGATION, which says what a value is
 `match` arms, `??`, list literal elements, `break` values
 ([statements.md §S6.4](statements.md#s6-4)), the returns of a function with no written return type,
 the results of the functions a call through a function value may run, as
-[functions.md §T8.3](functions.md#t8-3) combines them)
+[functions.md §T9.14](functions.md#t9-14) combines them)
 have the union of their types. Each function's result at that call is a typed value, so a literal one
 function returns does not adopt another's type there: `[one, two]` with `one(a)` returning `a + 1`
 and `two(a)` returning `2.5` is called at `i32 | f64`, as `if k { one(a) } else { two(a) }` is. A numeric literal joined with a typed numeric value adopts that
