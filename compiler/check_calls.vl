@@ -337,6 +337,7 @@ import {
   HD_ELEM,
   HD_PARAM,
   HD_RET,
+  hdLinkSet,
   holePinHeld,
   tyArithMeetsParam,
   tyIsNonNullHoleRead,
@@ -5619,6 +5620,25 @@ function listElemsWritten(ix: i32): boolean {
 // `checkMemberCallNode`, a bare identifier to `checkUnimplementedIntrinsicCall` and
 // `checkBuiltinIdentCall`, a function-typed value to `checkCallOnFuncTy`. The type-answering
 // three return `-1` for "no arm claimed it"; an unclaimed callee is reported here as `TY_ERR`.
+// A lambda literal `lam` (node `lamIx`) handed to a hole callee where it takes `hexp`: each
+// un-annotated parameter's hole fills the same parameter of `hexp` (design §3.2), which a pin
+// reads where no key binds the hole. Linked before the body's check, so its literals see it.
+function lambdaParamLinks(lam: FuncDecl, lamIx: i32, hexp: i32) {
+  if hexp < 0 { return 0 }
+  let i = 0
+  while i < lam.fnParams.length {
+    const pn = nodeAt(lam.fnParams[i])
+    if pn is Param && pn.parType < 0 {
+      hdLinkSet(
+        paramHoleName("", lamIx, i),
+        mkDerivedHole(HD_PARAM, i32ToStr(i), i, -1, hexp),
+      )
+    }
+    i = i + 1
+  }
+  return 0
+}
+
 export function checkCallNode(n: Call, ix: i32) {
   if n.callFn >= 0 && nodeAt(n.callFn) is Ident { memCalleeMark(n.callFn, ix) }
   const t = checkCallNodeAt(n, ix)
@@ -6109,10 +6129,13 @@ function checkCallNodeGo(n: Call, ix: i32) {
             noteValBindLambda(parenPeelIx(hargs[hj]))
           }
         }
-        const hat = checkNodeHook(hargs[hj])
-        hpts.push(hat)
         // What the pinned function takes here, demanded of the argument at the pin (D3225).
         const hexp = mkDerivedHole(HD_PARAM, i32ToStr(hj), hj, -1, fnTy)
+        if hln is FuncDecl && hln.fnName == "" {
+          lambdaParamLinks(hln, parenPeelIx(hargs[hj]), hexp)
+        }
+        const hat = checkNodeHook(hargs[hj])
+        hpts.push(hat)
         if hat >= 0 && hexp >= 0 {
           noteArgCstrAt(hat, hexp, hWho, hj + 1, hargs[hj], ix)
         }
