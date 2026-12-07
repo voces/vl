@@ -62,36 +62,43 @@ substitution.
   - Each type parameter, walk name and `infer` name is bound to its type in the expansion's type
     scope. No type is rendered or resolved by name.
   - A type test is decided by the value `is` relation, asked of every value of the instance's
-    type ([narrowing.md §N2](../../spec/narrowing.md#n2)). It does not use assignability, which
-    differs from it on widening and on `new` types. A chain of type tests is replaced by the
-    block of the first branch whose test holds, or by nothing, before the check.
+    type ([narrowing.md §N2](../../spec/narrowing.md#n2)), with T9.11's three exceptions:
+    - a `new` type holds only its own name;
+    - `{}` and a list or map pattern hold only at one such type, not a union;
+    - nothing holds at `never`.
+
+    It does not use assignability, which differs from it on widening and on `new` types. A chain
+    of type tests is replaced by the block of the first branch whose test holds, or by nothing,
+    before the check. A taken `refuse` becomes the call's refusal.
   - `for field f: F in T` is unrolled once per field. The order is the field names in code-unit
     order (ascending bytes), read off the checked record type, or declaration order for a
     `flat type`. It reads no layout producer.
-  - `f.name` and `f.index` become literals, and `x.[f]` becomes `x.<name>`, as a read or a
-    place.
-  - A record built by a walk becomes a record literal.
+  - `f.name` and `f.index` become literals, and `x.[f]` becomes the read `x.<name>`. It is
+    never a place.
+  - A record built by a walk becomes a record literal of type `T`.
   - A call to a shape function becomes a direct reference to its expansion, written as a
     binding, not as a generated name.
-- **Vectors.** An expansion is a demand in `compiler/emit_elab.vl:elabRun`'s one worklist, the
-  producer of `inst`'s keys. That worklist runs inside the check, in `vl check` as in a build.
-  - A call recorded at an open vector (inside an ordinary generic or an un-annotated function)
-    is expanded at each of its caller's instance keys, as the worklist reaches them.
-  - An expansion mints new instances of ordinary generics, and those enter the same worklist, so
-    there is one enumeration of keys, not two.
-  - Until the worklist runs inside the check (an open question below), a call at an open vector
-    is refused at check, never deferred to build.
+- **Vectors.** Every call to a shape function is closed at the call (T9.11), so its vector is the
+  canonical key ([`ty-canon`](../ty-canon.md)) of the solved type arguments the checker records
+  for that call. It is in the same key form as an `inst` instance.
+  - The roots are calls outside every shape function.
+  - Every other vector is a call inside an expansion, at parts of that expansion's vector.
+  - No call inside an ordinary generic passes an open vector, so no enumeration of `inst`'s
+    instances is needed to find a vector.
 - **Hole parameters.** A shape function's hole parameter is solved from its call sites alone:
   [`hole-infer`](../hole-infer/README.md) reads no demands from a shape body. Its solved type is
   part of the canonical vector.
 - **Checker, at the declaration.** It checks once, at the declaration:
   - the signature, whose result T9.11 requires;
-  - each shape construct's form: the left side of a type test or a walk names a type parameter,
-    a walk name or an `infer` name; a type test is the test of a chain of type tests; and `f` is
-    used only as `f.name`, `f.index` or `x.[f]`;
+  - each shape construct's form:
+    - the left side of a type test names a type parameter or an `infer` name;
+    - a walk's subject is a type parameter or an `infer` name, not a walk name;
+    - a type test is the test of a chain of type tests;
+    - `refuse` is the whole block of a branch;
+    - `f` is used only as `f.name`, `f.index` or `x.[f]`, and `x.[f]` is never written;
   - every name;
-  - T9.8's growth rule, which covers walk names and `infer` names, decided on the written type
-    arguments and parameter types. This covers chains through ordinary generics.
+  - every call to a shape function is closed: a call in an ordinary generic function that passes
+    its own type parameter or hole is refused here, at the caller.
   A call is checked against the signature alone: a shape function's type parameters carry no
   T9.7 requirements.
 - **Checker, at each instance.** It checks each expansion as an ordinary declaration. A refusal in
@@ -108,17 +115,21 @@ substitution.
   - The whole program is re-checked once, with `compiler/check_pins.vl:checkProgramResumed`,
     after the last round. It is not re-checked per round, so a decoder nested d levels deep costs
     d rounds over its expansions and one re-check of the program.
-- **Termination.** Every component of an expansion's vector must be a part of a component of a
-  root vector. A root vector comes from a caller outside every shape function, or is T9.5's
-  default. An expansion at any other vector is T9.8's refusal, naming the chain. A type is a
-  regular tree with finitely many parts, so the rounds end. This covers growth that is inferred
-  (`return enc([x])`) and chains through ordinary generics. The declaration-time T9.8 check is an
-  earlier report of the same refusal.
-- **Unlike `pinDeepIs`, once the worklist runs inside the check:**
+- **Termination.** A call inside an expansion at a type that mentions the expansion's names is
+  at a part of its vector, or it is T9.8's refusal, naming the chain. The parts of a type are:
+  - the type itself;
+  - its field, element and value types;
+  - its non-null rest;
+  - the parts of each of these.
+
+  They are at most linear in the type's size. The canonical memo closes every cycle among them,
+  so the instances reachable from a root are finite and the rounds end. A call inside an
+  expansion at a closed type is a root of its own.
+- **Unlike `pinDeepIs`:**
   - shape bodies are checked even when an unrelated error exists elsewhere;
   - shape bodies are checked in a partial-graph check;
-  - a shape function no call reaches is expanded and checked at T9.5's default, as an uncalled
-    generic is built today.
+  - a shape function no call reaches has its declaration checks only. That is an exception to
+    T9.5's build at the default, and the spec states it.
 - **What it deletes.**
   - The generator half of `json_walk.vl` (`jwGenerateSource` and its walk) becomes a std walk.
     The site rewrite that narrows a deep-`is` arm to the converted copy stays until deep `is` is
@@ -128,8 +139,8 @@ substitution.
 - **What it does not delete.**
   - **Derived `toString`.** There is no compiler producer to delete. A template hole calls a type's
     own `toString(self: T)`, and a composite with none has no rendering. That rendering becomes a
-    std walk in `std:fmt`, in the step after the slice. It needs the vectors bullet above, because
-    a hole inside a generic is a call at an open vector. The hole renderer today counts a
+    std walk in `std:fmt`, in the step after the slice. A hole inside a generic is a call at an
+    open vector, which T9.11 refuses until open vectors are designed (Open questions). The hole renderer today counts a
     `toString` with no type parameters only (`compiler/driver.vl:modTplWellFormed`), so a `toString<T>`
     walk is reached by the hole's render resolution explicitly. Changing the export's signature
     goes to `std-api-reviewer`.
@@ -139,26 +150,34 @@ substitution.
 - **How it is checked.** `elabRun` refuses internally a declaration that still holds a shape
   construct.
 - **First slice.**
-  - The type test with `infer` for `(infer U) | null`, the field walk with `x.[f]` as a place and
-    `f.index`, calls between shape functions with the memo, and closed vectors only.
-  - The acceptance program is `fromJson<T>(s): T | JsonError` for a record with no record-typed
-    fields, holding `i32`, `f64`, `string` and nullable fields. It reads keys in input order into
-    a record started from `zero<T>()`, with a `seen` list of booleans indexed by `f.index`, so
-    a record of any width decodes, and builds no `Json`.
+  - The type test with `infer` for `(infer U) | null`, `refuse`, the field walk with `x.[f]`,
+    `f.index` and the record walk, and calls between shape functions with the memo.
+  - The acceptance program is `fromJson<T>(s): T | JsonError` for a record whose fields are
+    `i32`, `f64`, `string`, a string literal type, a nullable and a nested record. It builds no
+    `Json`. It reads the object once, noting where each field's value starts, by `f.index`, then
+    builds the record whole with one record walk that decodes each value from where it starts.
+    So no `readonly` field is written and no partial record exists. Keys that arrive in walk
+    order, as `toJson` writes them, are decoded in the same pass.
   - It is measured against `parseJson` followed by deep `is`, and against Node's `JSON.parse`.
 
 ## Open questions
 
 - How one expansion is checked alone, and which pin phases it runs: the check and its pin
   phases are whole-program today.
-- A record with a `readonly` field, which a decoder cannot write through `x.[f]` after
-  `zero<T>()`: one local per field, or a refusal the design owes.
+- Open vectors: a call from an ordinary generic or an un-annotated function that passes on its own
+  type parameter. T9.11 refuses it, and lifting the refusal is a one-way choice between two
+  answers:
+  - such a caller becomes a shape function itself, checked per instance;
+  - its call sites declare a bound that the shape function's declaration checks once.
 
-- Whether `elabRun`'s key enumeration can run inside the pin loop. If it cannot, a function that
-  calls a shape function at an open vector becomes a shape function itself, and an un-annotated
-  caller is then refused.
+  Either way the vectors come from `compiler/emit_elab.vl:elabRun`'s one worklist, run inside
+  the check.
 - The member walk over a union's members. It waits on the order it visits them in, which a codec
   that writes member indexes depends on, and serde's structural fingerprint is the candidate.
 - A shape function used as a value (`const p = fromJson<User>`, `xs.map(toString)`), and a call
-  T9.9 dispatches at run time.
-- How a walk sees a `new` type, which the serde design serializes as its base.
+  T9.9 dispatches at run time. Both are refused until designed.
+- A `new` type: the serde design serializes one as its base, and T10.2 lets a brand be made only
+  by its own `as`. A walk therefore does not see through a brand, and a codec for a branded field
+  waits on a way for the brand's owner to supply one.
+- A type's own codec: a branch that prefers a type's own `toJson(self)` over the walk, as a
+  template hole prefers a type's own `toString(self)`.
