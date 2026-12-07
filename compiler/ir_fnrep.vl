@@ -255,6 +255,7 @@ import {
   readRepMemoAdvance,
 } from "./emit_classify"
 import { cloSigPosOfKey, cloSigTypeIdxAt } from "./emit_fn_ret_kinds"
+import { tyAtInstance } from "./emit_plan_list"
 import { sigKeyOfTy } from "./emit_sig_tokens"
 import { bundleSigsOfParam } from "./emit_bundle"
 import {
@@ -481,9 +482,6 @@ export let dvAt: i32[] = []
 export let unitDeclVar: {[i32]: i32} = Map()
 export let unitParams: i32[] = []
 export let exPlace: i32[] = []
-// The receiver and result places of each list `map` or `filter`, whose loop moves elements into
-// its callback and its callback's results into the result without a join.
-let mfPlace: i32[] = []
 // The kinds whose operand the walk could not key, each with how often (`unkeyedKinds` in first-
 // seen order), so the summary names where the shadow is blind.
 export let unkeyedKinds: string[] = []
@@ -625,7 +623,6 @@ export function irFnrepReset() {
   dvCallee = []
   dvAt = []
   exPlace = []
-  mfPlace = []
   unkeyedKinds = []
   unkeyedN = Map()
   return 0
@@ -1703,26 +1700,118 @@ function valueCall(
   const imm = today == "tag" && fo is OImm
   const p = if tagVar && fo is OVar { placeOf(varKey(fnPos, fo.ov)) } else if imm { placeOf(keyNN("t", fnPos, id)) } else { opPlace(fnPos, f, fo) }
   if imm { immCreation(p, fo) }
-  if p < 0 {
-    unkeyed(today + " call callee")
-    return 0
-  }
-  vcPlace.push(p)
-  vcToday.push(today)
   const ps: i32[] = []
   for a in args {
     const ap = opPlace(fnPos, f, a)
     if ap < 0 && isTaggedId(a) { unkeyed("value call tagged-id argument") }
     ps.push(ap)
   }
+  const sg = sigOfCall(fnPos, f, id)
+  return callAt(
+    id,
+    f,
+    p,
+    ps,
+    varPlace(fnPos, f, dst),
+    today,
+    sg,
+    fnsig,
+    opTy(f, fo),
+  )
+}
+
+// A value call at node `id` of `f` through callee place `p` (type `calleeTy`) at signature `sg`,
+// its arguments' places `ps` and its result's place `dP`, -1 where none holds a function.
+function callAt(
+  id: i32,
+  f: IrFn,
+  p: i32,
+  ps: i32[],
+  dP: i32,
+  today: string,
+  sg: i32,
+  fnsig: i32,
+  calleeTy: i32,
+) {
+  if p < 0 {
+    unkeyed(today + " call callee")
+    return 0
+  }
+  vcPlace.push(p)
+  vcToday.push(today)
   vcArgs.push(ps)
   vcArgsKnown.push(today == "value")
-  vcDst.push(varPlace(fnPos, f, dst))
-  vcSig.push(sigOfCall(fnPos, f, id))
+  vcDst.push(dP)
+  vcSig.push(sg)
   vcAt.push(callNodeOf(f, id))
   vcFnsig.push(fnsig)
-  vcCalleeTy.push(opTy(f, fo))
+  vcCalleeTy.push(calleeTy)
   return 0
+}
+
+// List `.map` or `.filter` at node `id` into variable `dst` (`dRep`, `dP`): the loop calls the
+// callback with each receiver element at the callback's built type; a `map` result's elements are
+// its results, a `filter` result holds the receiver's own. A callback the loop builds is created at
+// the call, with no creation node: the loop writes its closure, which stores only its own entry.
+function mapFilterMoves(
+  fnPos: i32,
+  f: IrFn,
+  id: i32,
+  dst: i32,
+  r: RMapFilter,
+  dRep: i32,
+  dP: i32,
+) {
+  site(dP)
+  if !r.hfIsMap { ctrCopy(fnPos, f, r.hfV, dRep, dP, "e") }
+  const built = !(r.hfC is OVar)
+  if built && r.hfFe < 0 {
+    unkeyed("map callback")
+    return 0
+  }
+  const p = if built { placeOf(keyNN("t", fnPos, id)) } else { opPlace(fnPos, f, r.hfC) }
+  if built { cloCreation(fnPos, f, p, r.hfFe, r.hfEnv, -1) }
+  const fnIx = if fnPos >= 0 && fnPos < fnStmts.length { fnStmts[fnPos] } else { -1 }
+  const cbTy = if built { tyAtInstance(nodeTyAt(fnStmts[r.hfFe], r.hfFe), fnIx) } else { opTy(f, r.hfC) }
+  const ep = elemPlace(
+    ctrOf(fnPos, f, r.hfV),
+    irOpndRep(f, r.hfV),
+    opTy(f, r.hfV),
+  )
+  const rp = if r.hfIsMap { elemPlace(dP, dRep, varTy(f, dst)) } else { -1 }
+  return callAt(id, f, p, [ep], rp, "filter", sigOfFnTy(cbTy), r.hfSig, cbTy)
+}
+
+// The closure of slot `fe` created into place `dP` from captures `env` at node `at` (-1: none
+// records the creation's node), each capture written into its env slot.
+function cloCreation(
+  fnPos: i32,
+  f: IrFn,
+  dP: i32,
+  fe: i32,
+  env: Opnd[],
+  at: i32,
+) {
+  creation(dP, memberOfSlot(fe), env.length > 0)
+  if dP >= 0 {
+    crSlot[crSlot.length - 1] = fe
+    crMcAt[crMcAt.length - 1] = at
+  }
+  let i = 0
+  while i < env.length {
+    const o = env[i]
+    writeSlot(keyNN("s", fe, i), irOpndRep(f, o), opTy(f, o), fnPos, f, o)
+    i = i + 1
+  }
+  return 0
+}
+
+// The element slot of list container place `c` at rep `lRep`, type `lTy`, where it can hold a
+// function; else -1.
+function elemPlace(c: i32, lRep: i32, lTy: i32): i32 {
+  const n = repNodeAt(strip(lRep))
+  if !(n is RList) || !kidHolds(n.rlsElem, elemTy(lTy), -1) { return -1 }
+  return kidPlace(c, "e", keyN("e", strip(lRep)))
 }
 
 // The source call node behind node `id` of `f`, or -1 when it is no call.
@@ -1787,6 +1876,22 @@ function sigOfCall(fnPos: i32, f: IrFn, id: i32): i32 {
   const rt = nodeTyAt(at, fnIx)
   if rt < 0 { return -1 }
   tys.push(widenLitTy(rt))
+  return sigIndexOf(tys)
+}
+
+// The signature index of function type `t`: its parameters' types, then its result's; -1 for
+// another type.
+function sigOfFnTy(t: i32): i32 {
+  const ft = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  if !(ft is TyFunc) || ft.fnRet < 0 { return -1 }
+  const tys: i32[] = []
+  for a in ft.fnParamTypes { tys.push(widenLitTy(a)) }
+  tys.push(widenLitTy(ft.fnRet))
+  return sigIndexOf(tys)
+}
+
+// The index of signature `tys` in `sigTys`, added where new.
+function sigIndexOf(tys: i32[]): i32 {
   let k = 0
   while k < sigTys.length {
     if sameTys(sigTys[k], tys) { return k }
@@ -1954,20 +2059,7 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     RAsgParked => flow(dRep, dP, parkRep, parkPlace)
     // Creations.
     RFnId => creation(dP, r.fiMember, false)
-    RMakeClo => {
-      creation(dP, memberOfSlot(r.mcFn), r.mcEnv.length > 0)
-      if dP >= 0 {
-        crSlot[crSlot.length - 1] = r.mcFn
-        crMcAt[crMcAt.length - 1] = r.mcAt
-      }
-      let i = 0
-      while i < r.mcEnv.length {
-        const o = r.mcEnv[i]
-        const sr = irOpndRep(f, o)
-        writeSlot(keyNN("s", r.mcFn, i), sr, opTy(f, o), fnPos, f, o)
-        i = i + 1
-      }
-    }
+    RMakeClo => cloCreation(fnPos, f, dP, r.mcFn, r.mcEnv, r.mcAt)
     REnvGet => readSlot(dRep, dP, keyNN("s", fnPos, r.evSlot), dRep, varTy(f, dst))
     // Calls.
     RCall => directCall(fnPos, f, id, dst, r)
@@ -1987,13 +2079,7 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
         }
       }
     }
-    RMapFilter => {
-      site(dP)
-      ctrCopy(fnPos, f, r.hfV, dRep, dP, "m")
-      valueCall(fnPos, f, id, r.hfC, [], -1, "filter", r.hfSig)
-      mfPlace.push(opPlace(fnPos, f, r.hfV))
-      mfPlace.push(dP)
-    }
+    RMapFilter => mapFilterMoves(fnPos, f, id, dst, r, dRep, dP)
     // Equality joins its operands (design §1.4).
     RClosureEq => {
       const a = opPlace(fnPos, f, r.cqL)
@@ -5482,14 +5568,11 @@ export function fieldPlaceKeys(): i32[] {
 }
 
 // The classes a call or move the walk did not record may go through: an extern's, a place in a
-// declined unit, a declined caller of one of the class's result units, a list method's receiver
-// and result, and every slot of such a class.
+// declined unit, a declined caller of one of the class's result units, and every slot of such a
+// class.
 function unseenCallClasses(): {[i32]: boolean} {
   const out: {[i32]: boolean} = Map()
   for e in exPlace { out[find(e)] = true }
-  for m in mfPlace {
-    if m >= 0 { out[find(m)] = true }
-  }
   const callers = callersByCallee()
   let q = 0
   while q < placeUnit.length {

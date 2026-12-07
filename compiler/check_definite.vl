@@ -16,6 +16,8 @@ export let daLive: i32[] = []
 // entry — which is what keeps a function body off the module's whole dead zone.
 const daPos: i32[] = []
 const daGen: i32[] = []
+// The live sets of the enclosing frames, innermost last, as `daEnterFrame` set them aside.
+let daOuterLive: i32[][] = []
 // Every generation is minted from `daGenSeq`, which only ever rises, so two SIBLING frames
 // never share one — a row the first left behind cannot read as live inside the second.
 let daGenSeq = 1
@@ -62,7 +64,7 @@ function daLogOp(kind: i32, sid: i32, a: i32, b: i32) {
 }
 
 // Mark the interned id `sid` unassigned on the current path.
-function daAddSid(sid: i32) {
+export function daAddSid(sid: i32) {
   if sid < 0 { return 0 }
   if daIsUnassignedSid(sid) { return 0 }
   // The row may still be an enclosing frame's; the log carries what it held, since that is
@@ -276,6 +278,7 @@ export function daJoinArms(
 // older generation, so a recycled id reads as absent rather than as that row.
 export function daResetForCheck() {
   daLive = []
+  daOuterLive = []
   daFrameGen = []
   daFrameMark = []
   daOpKind = []
@@ -313,6 +316,7 @@ export function daTopSettle(stmt: i32, decl: i32) {
 // Returns the enclosing live set, to hand back to `daLeaveFrame`.
 export function daEnterFrame() {
   const saved = daLive
+  daOuterLive.push(saved)
   daFrameGen.push(daCurGen)
   daFrameMark.push(daMark())
   daGenSeq = daGenSeq + 1
@@ -331,6 +335,20 @@ export function daLeaveFrame(saved: i32[]) {
   daRelease(m)
   daCurGen = daFrameGen[daFrameGen.length - 1]
   daFrameGen.pop()
+  if daOuterLive.length > 0 { daOuterLive.pop() }
   daLive = saved
   return 0
+}
+
+// How many frames enclose the current one.
+export function daFrameDepth(): i32 { return daOuterLive.length }
+
+// Whether the interned id `sid` is unassigned in the enclosing frame `frame`, as it stood when
+// the one inside it opened: a body there that reads it captures it before it is assigned.
+export function daOuterUnassigned(frame: i32, sid: i32): boolean {
+  if sid < 0 || frame < 0 || frame >= daOuterLive.length { return false }
+  for s in daOuterLive[frame] {
+    if s == sid { return true }
+  }
+  return false
 }

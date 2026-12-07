@@ -23,7 +23,10 @@ lowered:
    argument and its parameter, a return and its call's result, a store or load and its field,
    element or map-value place, a capture and its cell, a global read or write. Each creation of a
    function value (a named function read as a value, a lambda, a closure) is recorded as a member
-   entering a place.
+   entering a place. Before the first unit is built, every row a declaration names is minted: a
+   frame's when it is laid out, every module cell's when the global section counts the cells,
+   by reading its slot as it does again after the decision (`compiler/ir_build.vl:irCellDeclared`),
+   so the walk records the IR the claim builds.
 2. **Unify.** The shared union-find (`compiler/place_class.vl:pcJoin`) joins the two ends of
    every move, and merges the classes' container slots and cell pointees with them. A class's
    **members** are the declarations whose values flow into it; its signature set `S` is the sealed
@@ -93,6 +96,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
 ## Entry points
 
 - `compiler/place_class.vl:pcJoin`: the union-find this analysis and the check-time classes share.
+- `compiler/emit_sections.vl:buildCodePayload`: the order: every prebuild, the decision, then the
+  global section's entries; `emitGlobalSection` has minted the cells' rows before it.
 - `compiler/ir_build.vl:irFnrepDecideOnce`: runs the decision once over the prebuild, then drops
   the start bodies it touched so they build again.
 - `compiler/ir_fnrep.vl:irFnrepUnit`: records one unit's places, moves and creations.
@@ -139,6 +144,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   verifier rule 11 checks an arm's signature, not that its arguments are the call's; removed when
   the builder dispatches on the call's own evaluated arguments.
 - A class with any place in a list element, map value or captured cell is held.
+- An annotation's rows are minted once, before the decision; a re-type of the annotation does not
+  mint them again; removed by FNREP R2.
 - A class with a place in a generic instance other than a closed function-typed parameter, a `let`
   of one closed function type, their reads, a lambda or named function the instance creates, or
   the result is held (`held-keyed`): the instance builds from mono's clone, whose nodes no re-type

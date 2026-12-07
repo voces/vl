@@ -60,7 +60,7 @@ Seven per-tick-scratch fixtures, `tests/fixtures/opt-melt/*.vl`. Each is a loop 
 allocates and consumes scratch and stores nothing. The number is **allocation
 sites (`struct.new*` / `array.new*`) surviving in the module**, read out of
 `vl build --wat`. Pinned as goldens by `tests/selfhost_native_release_test.ts`
-(`MELT_TABLE`), which is the authority — this table is a reading of it.
+(`tests/vl-opt/release_melt.test.vl`), which is the authority — this table is a reading of it.
 
 | fixture | what it is | (none) | `-O` | `-O3` |
 |---|---|---|---|---|

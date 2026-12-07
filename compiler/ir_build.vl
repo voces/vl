@@ -224,6 +224,7 @@ import {
   Param,
   Paren,
   RetStmt,
+  ShapeForm,
   Spread,
   StrLit,
   TypeDecl,
@@ -1435,6 +1436,13 @@ export function irHeaderDrop() {
   shadowScope = null
   if s != null { claimScopeEnd(s, false) }
   return 0
+}
+
+// Module cell `g` declared before any unit is built: its slot read, minting the rows its
+// annotation names, as the global section reads it after the decision; answers 1, the cell.
+export function irCellDeclared(g: i32): i32 {
+  if nodeAt(g) is LetDecl { letCellSlot(g, -1, globalCellKind(g)) }
+  return 1
 }
 
 // Gives slot `fnPos`'s next claim IR `f` to lower, as a prebuild gives it its own.
@@ -11042,18 +11050,17 @@ function mapFilterRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
     if ibMiss != "" { return missRhs(ibMiss) }
     if b.length != at { return missRhs("map callback env read") }
   }
+  const cbFe = mfCallbackFe(c.callArgs[0], ibFnIx)
   const r: Rhs = {
     hfV: v,
     hfC: f,
     hfEnv: env,
     hfAt: ix,
-    hfSig: mfCallbackSigOf(
-      c.callArgs[0],
-      mfCallbackFe(c.callArgs[0], ibFnIx),
-      ibFnIx,
-    ),
+    hfSig: mfCallbackSigOf(c.callArgs[0], cbFe, ibFnIx),
     hfPos: if ibFnIx >= 0 { ibFnPos } else { startPos },
     hfSrc: srcNodeOf(unwrapParen(ix)),
+    hfFe: cbFe,
+    hfIsMap: m.memProp == "map",
   }
   return r
 }
@@ -18983,6 +18990,14 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
   if pre != "" { return irBMiss(pre) }
   if ix >= P.nodes.length { return irBMiss("no node") }
   const n = nodeAt(ix)
+  // The check lowers every shape construct (`compiler/check_shape_decl.vl:shapeFormsLower`; a `finish` the check refuses).
+  if n is ShapeForm {
+    emitFail(
+      "emitProgram: internal: a shape construct reached the IR builder unlowered",
+    )
+    const none: Opnd = { ov: -1 }
+    return none
+  }
   if n is Paren { return exprAt(b, n.parInner, cell) }
   // The `true` of a bare block's `if true` rewrite (`drwBareBlock`) is untyped, and a bool.
   if n is BoolLit && nodeTyAt(ix, ibFnIx) < 0 {
@@ -24602,7 +24617,8 @@ function bodyRetagAt(src: i32, dst: i32, at: i32): boolean {
 }
 
 // Whether global `gst`'s cell holds value rep `vr` as it stands: the global section declares the
-// cell (`globalCellKind`, `letCellSlot`, read again after that section minted it) at `vr`'s heap.
+// cell (`globalCellKind`, `letCellSlot`, read again after `irCellDeclared` minted it) at
+// `vr`'s heap.
 // An open-typed cell's rep has no valtype of its own; a closed one's list is the instance's.
 function cellDeclStores(gst: i32, rep: i32, vr: i32): boolean {
   const open = undeclaredRepTakes(globalHeldTy(gst), rep, vr)
