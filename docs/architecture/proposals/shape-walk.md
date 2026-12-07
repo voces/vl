@@ -32,14 +32,15 @@ expansion at that call's canonical type-argument vector.
     template or another expansion, because a node's type column holds one type.
   - Each type parameter, walk name and `infer` name is bound to its type in the expansion's type
     scope. No type is rendered or resolved by name.
-  - A type test is decided by the checker's assignability relation ([`assign`](assign.md)). The
-    branch that is not taken is dropped before the check.
+  - A type test is decided by the value `is` relation, asked of every value of the instance's
+    type ([narrowing.md §N2](../../spec/narrowing.md#n2)). It does not use assignability, which
+    differs from it on widening and on `new` types. A chain of type tests is replaced by the
+    block of the first branch whose test holds, or by nothing, before the check.
   - `for field f: F in T` is unrolled once per field. The order is the field names in code-unit
-    order, read off the checked record type, or declaration order for a `flat type`. It reads no
-    layout producer.
+    order (ascending bytes), read off the checked record type, or declaration order for a
+    `flat type`. It reads no layout producer.
   - `f.name` and `f.index` become literals, and `x.[f]` becomes `x.<name>`, as a read or a
     place.
-  - `for member M in T` is unrolled in `ty-canon`'s member order. It reads no layout producer.
   - A record built by a walk becomes a record literal.
   - A call to a shape function becomes a direct reference to its expansion, written as a
     binding, not as a generated name.
@@ -49,16 +50,18 @@ expansion at that call's canonical type-argument vector.
     is substituted through each of its caller's instance keys (`compiler/emit_elab.vl:elabKeyStrFor`).
   - The phase runs that closure to a fixpoint before the final check.
 - **Checker, at the declaration.** It checks once, at the declaration:
-  - the signature, which T9.11 requires in full;
+  - the signature, whose result T9.11 requires;
   - each shape construct's form: the left side of a type test or a walk names a type parameter,
-    a walk name or an `infer` name, and `x.[f]` reads a value of the walked type;
+    a walk name or an `infer` name; a type test is the test of a chain of type tests; and `f` is
+    used only as `f.name`, `f.index` or `x.[f]`;
   - every name;
-  - T9.8's growth rule, decided on the written type arguments and parameter types. This covers
-    chains through ordinary generics.
-  A call is checked against the signature alone.
+  - T9.8's growth rule, which covers walk names and `infer` names, decided on the written type
+    arguments and parameter types. This covers chains through ordinary generics.
+  A call is checked against the signature alone: a shape function's type parameters carry no
+  T9.7 requirements.
 - **Checker, at each instance.** It checks each expansion as an ordinary declaration. A refusal in
   an expansion names the instantiation chain (each call and its type arguments) and the shape
-  step that produced the code: the type test taken, the field or member being walked.
+  step that produced the code: the branch taken and the field being walked.
 - **Readers.** The rewrite that points each call at its expansion, the checker's pass over the
   expansions, and everything after the check. The later passes see ordinary declarations only.
 
@@ -77,7 +80,8 @@ expansion at that call's canonical type-argument vector.
 - **Unlike `pinDeepIs`:**
   - shape bodies are checked even when an unrelated error exists elsewhere;
   - shape bodies are checked in a partial-graph check;
-  - a shape function no call reaches has its declaration-time checks only.
+  - a shape function no call reaches is expanded and checked at T9.5's default, as an uncalled
+    generic is built today.
 - **What it deletes.**
   - The generator half of `json_walk.vl` (`jwGenerateSource` and its walk) becomes a std walk.
     The site rewrite that narrows a deep-`is` arm to the converted copy stays until deep `is` is
@@ -108,10 +112,8 @@ expansion at that call's canonical type-argument vector.
 - Whether `elabRun`'s key enumeration can run inside the pin loop. If it cannot, a function that
   calls a shape function at an open vector becomes a shape function itself, and an un-annotated
   caller is then refused.
+- The member walk over a union's members. It waits on the order it visits them in, which a codec
+  that writes member indexes depends on, and serde's structural fingerprint is the candidate.
 - A shape function used as a value (`const p = fromJson<User>`, `xs.map(toString)`), and a call
   T9.9 dispatches at run time.
-- Whether the member order should be stable across programs. A codec that writes member indexes
-  needs that, and serde's structural fingerprint gives it.
 - How a walk sees a `new` type, which the serde design serializes as its base.
-- Whether `T is {}` holds for a union of records.
-- How many unrolled nodes one expansion may hold before the compiler refuses it.
