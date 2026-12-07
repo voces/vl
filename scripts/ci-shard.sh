@@ -101,7 +101,6 @@ vl_compile_gc_test.ts 1.6
 vl_kind_ladder_test.ts 1.6
 vl_run_cache_test.ts 1.6
 vl_std_args_test.ts 1.6
-vl_std_fs_into_test.ts 1.5
 vl_import_memory_test.ts 1.2
 vl_seed_size_test.ts 1.2
 vl_check_json_test.ts 1.1
