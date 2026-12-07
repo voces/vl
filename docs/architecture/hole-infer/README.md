@@ -59,8 +59,8 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
   - `compiler/elab_stub.vl:elabStubArgsPrime`: the stub key of an argument of uncalled hole
     functions.
   - `compiler/check_poly_growth.vl:pgrRefusals`: the refusal of a reached recursion whose calls
-    bind a hole or type parameter to a type built from itself ([types.md
-    §T9.8](../../spec/types.md#t9-8)), decided once over the call edges of declarations and
+    bind a hole or type parameter to a type built from itself ([functions.md
+    §T9.8](../../spec/functions.md#t9-8)), decided once over the call edges of declarations and
     lambda bindings alike.
 - **Readers** (consume it):
   - `compiler/check_assignable.vl:ifaceSolveAt`: the call-site solver, which walks the callee's
@@ -133,9 +133,10 @@ derivation.
   binding the lambda's own hole to a type built from itself stops at the call
   (`compiler/check_calls.vl:checkCallOnFuncTyGo`); a lambda takes its encloser's owner, so one
   is refused when its encloser is reached, called or not, where an unreached named function is
-  not.
+  not; removed by INST I3, where a lambda's call reads its scheme's solve.
 - `compiler/emit_mono.vl` refuses at emit an instance that grows on every call, for a cycle the
-  call edges do not record.
+  call edges do not record; removed when every call edge, through any function-holding place,
+  is recorded.
 - The invariant is not checked mechanically.
 - The call keeps fixed pin steps around the solver walk, so part of the solve is a replay in a
   fixed order rather than the bounds' body order.
