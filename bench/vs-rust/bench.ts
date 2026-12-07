@@ -19,7 +19,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { load } from "../../js/loader/loader.js";
+import { load } from "../../runtime/loader.js";
 
 const DIR = new URL(".", import.meta.url);
 

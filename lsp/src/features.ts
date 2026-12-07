@@ -142,7 +142,7 @@ export type FeatureWorkspace = {
 };
 
 /** The markdown fence info string: the language id the extension registers. */
-export const VL_LANGUAGE_ID = "vital";
+export const VL_LANGUAGE_ID = "vl";
 
 // The text of 0-based `line`, split on the terminators a `TextDocument` splits on.
 const lineAt = (text: string, line: number): string =>
@@ -426,7 +426,7 @@ export const signatureHelpAt = async (
 
 // ---- hover ------------------------------------------------------------------
 
-// The `///` block as prose, then the code as a fenced `vital` block, then effects.
+// The `///` block as prose, then the code as a fenced `vl` block, then effects.
 const hoverMarkdown = (code: string, doc?: string, effects?: string): string =>
   withEffects(docMarkdown(code, VL_LANGUAGE_ID, doc), effects);
 

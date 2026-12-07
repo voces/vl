@@ -270,7 +270,7 @@ separately, and is version-locked to the compiler it ships with:
   the extension's std matches the extension's bundled checker. SKEW: the
   extension's std may trail/lead the workspace's `vl` binary — the same skew
   the TS-vs-wasm checker already has, surfaced by the same instrument (the
-  `vital.checker: both` divergence log); for a workspace WITH a `std/` dir
+  `vl.checker: both` divergence log); for a workspace WITH a `std/` dir
   (this repo), the workspace files win over the embedded map, so dogfooding
   sees edits live;
 - the playground: embedded map, pinned to the deployed compiler build.
