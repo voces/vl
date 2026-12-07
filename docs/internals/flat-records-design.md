@@ -564,7 +564,7 @@ anywhere in the program** — so there is nothing for a fusion optimization to r
 `stack[i].tt` reads exactly as the requirements doc spells it. The brand over `i32` is still
 what the argument below needs: `.tt` is a getter over an ADDRESS, never a field of a
 materialized row, and the module is byte-identical to the `.tt()` spelling at every
-optimisation level (`tests/vl_getter_codegen_test.ts`). Pinned end to end by
+optimisation level (`tests/vl-opt/getter_codegen.test.vl`). Pinned end to end by
 `tests/cases/memory/flat-fused-row-getter.vl`. A plain `self`-function still spells `.tt()`, so
 `flat-fused-row-field-spelling-rejected.vl` keeps pinning the reject for the method form. The
 text below is the record of why the divergence existed.
