@@ -91,6 +91,11 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
   `compiler/check_relate_core.vl:fillJoinRebank`), and a function-value join, `??` or fresh lambda
   (`compiler/check_assignable.vl:fvaAdaptJoin`, `compiler/check_assignable.vl:fvaAdaptCoalesce`,
   `compiler/check_assignable.vl:fvaLamFreshAt`); removed by INST I3.
+- Legacy: an optional call's guard whose receiver an instance closes with no `null`
+  (`compiler/inst_ty.vl:optGuardRecvClosed`, read by the type reader and the lowering) is lowered as
+  its call by each IR position that asks (`compiler/emit_plan_null.vl:optGuardCallOf`: a valued
+  `if`, a tail `if`, a printed union, a chain link); the legacy emitter never asks. Removed by INST
+  I3's substitution build, which builds the instance's node, not the template's guard.
 - Legacy: mono clones and re-checks each instance and re-runs collect passes over what it minted,
   and the IR builder builds from the clone (`compiler/emit_mono.vl:monomorphize`); removed by INST I2
   for declared generics and INST I3 for hole functions.
