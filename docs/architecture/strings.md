@@ -18,6 +18,16 @@ value carries none of them. `s.slice`, re-slicing and `.length` read or allocate
 no operation writes into a backing that a visible view already covers. `s[i]` and lengths are
 byte-indexed; code points come from iteration, as the strings design fixes.
 
+**Split views.** A view nobody holds as a value is not built. `irStrViewSplit` marks a string
+local defined once by a `.slice` and used only as a header read (an index read, its `.length`,
+an accumulator part, a bounds fact), after its definition; its slice writes the backing, start
+and len into three locals (`strViewSlots`) instead of a header. Every such read goes through the
+one view reader, `irLViewOf`, which answers a split local's locals, or writes a slice temp read
+once by that consumer into fresh locals, and answers nothing for any other operand, which the
+consumer then reads as a header ref. A read the reader does not serve is not admitted, so a split
+view is never asked for a ref; the index read keeps its own `len` as the bound. A loop's header
+hoist declines a split view, whose header is in locals already.
+
 **Runtime helpers.** Hashing, equality, two-part concat, the byte view and its inverse, and the
 literal fill are shared helpers written once as IR in `ir_helper.vl` and lowered by
 `irLowerHelper` into the code section's helper slots. Hash is FNV-1a over the view's bytes,
@@ -58,11 +68,14 @@ miss allocates exact-fit because slack on a miss is retained memory, not garbage
 - **Producers** (write the fact): `compiler/emit_state.vl:sTy` and `compiler/emit_state.vl:sBackTy`
   mint the representation; `compiler/emit_sections.vl:collectStrPool` builds literals;
   `compiler/wasmEmit.vl:strAccScan` and `compiler/wasmEmit.vl:strAccScanStart` decide which
-  bindings accumulate in place.
+  bindings accumulate in place; `compiler/ir_str_view.vl:irStrViewSplit` decides which views are
+  held in locals, admitting exactly the reads `strViewReads` names.
 - **Readers** (consume it): `compiler/wasmEmit.vl:emitStrCatN`,
   `compiler/wasmEmit.vl:strSiteCatTail` and the shared helpers in `compiler/ir_helper.vl`
   (`irStrHashFnCode`, `irStrEqFnCode`, `irStrConcatFnCode`, `irStrBytesFnCode`), which every
-  map key, `==`, `is` and `print` on a string goes through.
+  map key, `==`, `is` and `print` on a string goes through. `compiler/ir_lower.vl:irLViewOf` is the
+  one reader of a header in locals; the index read, `.length` and the accumulator's parts read
+  through it.
 
 ## Entry points
 
@@ -74,12 +87,15 @@ miss allocates exact-fit because slack on a miss is retained memory, not garbage
 - `compiler/wasmEmit.vl:strAccScan`: the per-function accumulator proof.
 - `compiler/wasmEmit.vl:strAccScanStart`: the same proof for a module-level accumulator.
 - `compiler/wasmEmit.vl:strSiteCatTail`: the run-time-checked append for every other place.
+- `compiler/ir_str_view.vl:irStrViewSplit`: which string locals are held as a header in locals.
+- `compiler/ir_lower.vl:irLViewOf`: the one reader of a split or fused view.
 
 ## How it is checked
 
 - The corpus under `tests/cases/strings/` pins output for every building shape: the accumulator
   (`accum-*`), its disqualifiers, the site-cached forms, chain order, equality and hashing
-  agreement, slicing and byte views.
+  agreement, slicing and byte views; `slice-view-split.vl` pins split views and
+  `tests/cases/traps/split-string-view-index-past-len-traps.vl` their bound.
 - `scripts/oracle/gen_data.ts` generates programs over strings and evaluation order, graded
   against the oracle (see [`oracle`](oracle.md)).
 - A cost regression in building shows in the seed-size and self-compile fuel ratchets
@@ -93,7 +109,11 @@ that aliases a view someone else still holds.
 
 ## Status and gaps
 
-Built: the representation and all three lowerings hold today.
+Built: the representation, all three lowerings and split views hold today.
+
+- A split view admits the index read, `.length` and accumulator parts. A view read by another
+  consumer (a concat chain, a site append, `==`, `indexOf`, a slice of it) keeps its header: a
+  cost gap, not a wrong value.
 
 - A template-spelled self-append (`` s = `${s}x` ``) is not recognised as an append, so it takes
   the copying lowering: a cost gap, not a wrong value.

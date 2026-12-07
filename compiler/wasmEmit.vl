@@ -15321,17 +15321,31 @@ function strI32Slot() {
 // never emitted and the stack holds only the index. Leaves the same [backing, offset]
 // pair; the bounds check is not weakened — same `len`, read once before the loop.
 function emitStrIdxGuardHoisted(row: i32) {
+  return emitStrIdxGuardIn([lhBack[row], lhStart[row], lhLen[row]])
+}
+
+// The guard over a header held in locals `hdr` (backing, start, len): a hoist row's or a split
+// view's (`strViewSlots`). The stack holds only the index.
+function emitStrIdxGuardIn(hdr: i32[]) {
   const ix = listIdxStash(-1)
-  fbLocalGet(lhBack[row])  // the cached backing (was `struct.get` field 0)
-  fbLocalGet(lhStart[row]) // the cached start   (was `struct.get` field 1)
+  fbLocalGet(hdr[0])
+  fbLocalGet(hdr[1])
   fbLocalGet(ix)
-  fbI32Bin(106)            // 0x6a i32.add → start + i   [a]
-  fbI32Const(-1)           // the out-of-range replacement offset  [b]
+  fbI32Bin(106)  // 0x6a i32.add → start + i   [a]
+  fbI32Const(-1) // the out-of-range replacement offset  [b]
   fbLocalGet(ix)
-  fbLocalGet(lhLen[row])   // the cached len     (was `struct.get` field 2)
-  fbI32Bin(73)             // 0x49 i32.lt_u
+  fbLocalGet(hdr[2])
+  fbI32Bin(73)   // 0x49 i32.lt_u
   fbSelect()
   return 0
+}
+
+// Three fresh lazy-frame locals holding a string header split into its backing, start and len:
+// fresh for the reason `strBackSlot` is, since a split view stays live across its reads.
+export function strViewSlots(): i32[] {
+  const b = strBackSlot()
+  const st = strI32Slot()
+  return [b, st, strI32Slot()]
 }
 
 // A fresh element-value slot of the lazy list frame — `(ref null $rlElemHeap[slot])` for
@@ -16076,6 +16090,13 @@ export function rawStrHoistOf(recvIx: i32): i32 {
 export function rawStrGetTail(shz: i32): i32 {
   if shz >= 0 { emitStrIdxGuardHoisted(shz) } else { emitStrIdxGuard() }
   fbArrayGet(sBackTy()) // 0xfb 0x0b <string backing array type index>
+  return 0
+}
+
+// The read over a header split into locals `hdr` (`strViewSlots`), the index alone on the stack.
+export function rawStrGetTailIn(hdr: i32[]): i32 {
+  emitStrIdxGuardIn(hdr)
+  fbArrayGet(sBackTy())
   return 0
 }
 
@@ -20058,8 +20079,8 @@ function emitClampIdx(idxSlot: i32, lenSlot: i32) {
 }
 
 // `s.slice(start, end)` over its receiver, start and end on the stack: a view of the receiver's
-// backing over the clamped range, with no copy.
-export function strSliceTail() {
+// backing over the clamped range, with no copy; a header, or into locals `into` where it is split.
+export function strSliceTail(into: i32[]) {
   setStrScrI(1)            // raw end → I1
   setStrScrI(0)            // raw start → I0
   fbLocalSet(strScr() + 0) // local.set strScrA (receiver)
@@ -20093,7 +20114,13 @@ export function strSliceTail() {
   pushStrScrI(0)
   fbI32Bin(106)  // 0x6a i32.add — … plus the clamped slice start
   pushStrScrI(3) // field 2: len = max(end - start, 0)
-  fbStrNew()     // 0xfb 0x00 <string header>
+  if into.length == 3 {
+    fbLocalSet(into[2])
+    fbLocalSet(into[1])
+    fbLocalSet(into[0])
+    return 0
+  }
+  fbStrNew() // 0xfb 0x00 <string header>
   return 0
 }
 

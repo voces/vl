@@ -1,4 +1,4 @@
-import { cloDeclOf } from "./wasmEmit"
+import { cloDeclOf, strViewSlots } from "./wasmEmit"
 import { convTableSlot } from "./fnrep_conv"
 import { fnrepConvAt } from "./fnrep_state"
 import { SOFT_REFUSAL_MARK } from "./claim_text"
@@ -2411,6 +2411,10 @@ function callRef(r: RCallRef, tail: boolean) {
 // By open `tempRhsWrite`, innermost last, the temp it defines, or -1 for a read written again,
 // which defines none.
 let lwBuildDst: i32[] = []
+// Each split string view's header locals, by variable (`irStrViewSplit`), minted on first ask; and
+// the locals a slice temp's definition writes its header into instead of building one, by temp.
+let lwViewSlots: {[i32]: i32[]} = Map()
+let lwViewReq: {[i32]: i32[]} = Map()
 
 // Right-hand side `r` written again as a read, with no destination a built row is compared to.
 function rhsNoDst(r: Rhs) {
@@ -6659,7 +6663,9 @@ export function irLoopHoistOpen(
   const fnIx = lw.irAt
   let opened = 0
   for c in loopHoistCands(condIx, bodyIx, fnIx, own, own2) {
-    const row = hoistCandRow(c, condIx, bodyIx, fnIx)
+    // A split view's header is in locals already.
+    const hv = irReadVarOf(lw, c.hcRecv)
+    const row = if hv >= 0 && (lw.irStrViews[hv] ?? false) { -1 } else { hoistCandRow(c, condIx, bodyIx, fnIx) }
     if row >= 0 {
       let k = 0
       while k < hoistRowReads(row) {
@@ -6682,6 +6688,9 @@ function irHoistRecv(ix: i32): i32 {
     return -1
   }
   const v = irReadVarOf(lw, ix)
+  if v >= 0 && (lw.irStrViews[v] ?? false) {
+    return irLMiss("split view re-read")
+  }
   if v >= 0 {
     fbLocalGet(varSlot(v))
     return 0
@@ -6809,6 +6818,58 @@ function cond(o: Opnd, pending: i32[]) {
   lwSeq = []
   irLOpnd(o)
   irLSettle(pending)
+}
+
+// Split view `v`'s definition from slice temp `src`: the slice written into `v`'s header locals.
+function viewAssign(v: i32, src: Opnd, pending: i32[]): i32 {
+  if !(src is OVar) { return irLMiss("split view source") }
+  lwViewReq[src.ov] = viewSlotsOf(v)
+  cond(src, pending)
+  if lwViewReq.has(src.ov) { return irLMiss("split view slice untaken") }
+  return 0
+}
+
+function viewSlotsOf(v: i32): i32[] {
+  const have = lwViewSlots[v]
+  if have != null { return have }
+  const s = strViewSlots()
+  lwViewSlots[v] = s
+  return s
+}
+
+// The one reader of a string operand as a header in locals (backing, start, len): a split view's
+// locals, or a slice temp read here once, written into fresh locals instead of a header; [] for
+// any other operand, which the caller reads as a header ref.
+export function irLViewOf(o: Opnd): i32[] {
+  if !(o is OVar) { return [] }
+  const v = o.ov
+  if v < 0 || v >= lw.irVars.length { return [] }
+  if lw.irStrViews[v] ?? false { return viewSlotsOf(v) }
+  if !isTemp(v) || !tempDefined(v) || tempSlotOf(v) >= 0 || lw.irInlOwn >= 0 {
+    return []
+  }
+  if v < lwStackVal.length && lwStackVal[v] { return [] }
+  const r = tempRhs(v)
+  if !(r is RStrOp) || r.soOp != "slice" { return [] }
+  const s = strViewSlots()
+  lwViewReq[v] = s
+  irLOpnd(o)
+  if lwViewReq.has(v) {
+    irLMiss("view slice untaken")
+    return []
+  }
+  return s
+}
+
+// The header locals the slice being written was asked to fill (`irLViewOf`), or [] to build one.
+export function irLViewWant(): i32[] {
+  const k = lwBuildDst.length - 1
+  if k < 0 { return [] }
+  const v = lwBuildDst[k]
+  const s = lwViewReq[v]
+  if s == null { return [] }
+  lwViewReq.delete(v)
+  return s
 }
 
 // The stack-order precondition: the temps a node's operands consumed are the ones its body
@@ -7169,6 +7230,10 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
       }
     }
     SAssign => {
+      if lw.irStrViews[n.asDst] ?? false {
+        // A split view's slice writes its header into the view's locals; nothing is assigned.
+        return viewAssign(n.asDst, n.asSrc, pending)
+      }
       cond(n.asSrc, pending)
       // An arm's write of its valued `if`'s out leaves the value as the arm's result.
       if armOut >= 0 && n.asDst == armOut { return 0 }
@@ -8971,6 +9036,8 @@ function lwReset(f: IrFn, ctx: GlobalCtx, buf: u8[]) {
   lwGlobalCtx = ctx
   lwMiss = ""
   lwBuildDst = []
+  lwViewSlots = Map()
+  lwViewReq = Map()
   lwBuiltNow = []
   lwTempBuilt = []
   lwCurNode = -1
@@ -9114,6 +9181,8 @@ type LwFrame = {
   lfPushed: i32[],
   lfPushing: boolean,
   lfBuildDst: i32[],
+  lfViewSlots: {[i32]: i32[]},
+  lfViewReq: {[i32]: i32[]},
   lfBuiltNow: i32[],
   lfTempBuilt: i32[],
   lfVarHeaps: i32[],
@@ -9163,6 +9232,8 @@ function lwSave(): LwFrame {
     lfPushed: lwPushed,
     lfPushing: lwPushing,
     lfBuildDst: lwBuildDst,
+    lfViewSlots: lwViewSlots,
+    lfViewReq: lwViewReq,
     lfBuiltNow: lwBuiltNow,
     lfTempBuilt: lwTempBuilt,
     lfVarHeaps: lwVarHeaps,
@@ -9213,6 +9284,8 @@ function lwRestore(f: LwFrame) {
   lwPushed = f.lfPushed
   lwPushing = f.lfPushing
   lwBuildDst = f.lfBuildDst
+  lwViewSlots = f.lfViewSlots
+  lwViewReq = f.lfViewReq
   lwBuiltNow = f.lfBuiltNow
   lwTempBuilt = f.lfTempBuilt
   lwVarHeaps = f.lfVarHeaps
