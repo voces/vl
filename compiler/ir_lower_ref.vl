@@ -150,7 +150,6 @@ import {
   pushPlainWhy,
   pushValueTail,
   rawStrGetTail,
-  rawStrGetTailIn,
   rawStrHoistOf,
   refListGetTail,
   refListHoistOf,
@@ -301,14 +300,12 @@ function lowerGet(r: RListGet): i32 {
   if arm == "string" {
     // A receiver held as a header in locals is read there, its index alone on the stack.
     const hv = if r.lgAgain { [] } else { irLViewOf(r.lgV) }
-    if hv.length == 3 {
-      irLRecvOpnd(r.lgIx, nd.idxIndex, false, false)
-      return rawStrGetTailIn(hv)
+    const hdr = if hv.length == 3 { hv } else { rawStrHoistOf(nd.idxArr) }
+    if hv.length != 3 {
+      irLRecvOpnd(r.lgV, nd.idxArr, hdr.length == 3, r.lgAgain)
     }
-    const sz = rawStrHoistOf(nd.idxArr)
-    irLRecvOpnd(r.lgV, nd.idxArr, sz >= 0, r.lgAgain)
     irLRecvOpnd(r.lgIx, nd.idxIndex, false, r.lgAgain)
-    return rawStrGetTail(sz)
+    return rawStrGetTail(hdr)
   }
   // A `(string | null)` element is recovered non-null only where the checker types it so.
   if arm == "str" || arm == "nulstr" {
@@ -689,16 +686,26 @@ function siteTail(r: RStrOp, fnIx: i32): i32 {
   return strSiteCatTail(r.soArgs.length, mode, r.soAt)
 }
 
-// The live loop hoist holding the header of method call `c`'s string receiver, or -1.
-function strCallHoistOf(c: Call): i32 {
-  if c.callFn < 0 || c.callFn >= P.nodes.length { return -1 }
+// The live loop hoist's locals holding the header of method call `c`'s string receiver, or [].
+function strCallHoistOf(c: Call): i32[] {
+  if c.callFn < 0 || c.callFn >= P.nodes.length { return [] }
   const m = nodeAt(c.callFn)
-  return if m is Member { rawStrHoistOf(m.memObj) } else { -1 }
+  return if m is Member { rawStrHoistOf(m.memObj) } else { [] }
 }
 
-// `RStrOp` "acc", after its operands, the parts the accumulator is appended (`r.soArgs`): grows the
-// accumulator's backing when they do not fit, doubling it so a loop of appends is linear, copies
-// them in after its text and stores the new header back where the accumulator lives.
+// The slice's three fields, built into a header, or held in view locals `into` where asked.
+function sliceInto(into: i32[]): i32 {
+  strSliceTail()
+  if into.length != 3 {
+    fbStrNew()
+    return 0
+  }
+  fbLocalSet(into[2])
+  fbLocalSet(into[1])
+  fbLocalSet(into[0])
+  return 0
+}
+
 // Header field `f` (0 backing, 1 start, 2 len) of accumulator part `i`: its split locals, or its
 // header ref's field.
 function accPartField(parts: i32[][], i: i32, f: i32) {
@@ -711,6 +718,9 @@ function accPartField(parts: i32[][], i: i32, f: i32) {
   return 0
 }
 
+// `RStrOp` "acc", after its operands, the parts the accumulator is appended (`r.soArgs`): grows the
+// accumulator's backing when they do not fit, doubling it so a loop of appends is linear, copies
+// them in after its text and stores the new header back where the accumulator lives.
 function accAppendTail(r: RStrOp, fnIx: i32, parts: i32[][]): i32 {
   const slot = strAccSlotOf(r.soAt, fnIx)
   const gIx = if slot >= 0 { -1 } else { strAccGlobalOf(r.soAt) }
@@ -821,7 +831,7 @@ function lowerStr(r: RStrOp): i32 {
     "concat" => strCatTail(r.soArgs.length)
     "site" => siteTail(r, fnIx)
     "acc" => if strInPlaceMode(r.soAt, fnIx) < 0 { accAppendTail(r, fnIx, parts) } else { irLMiss("string accumulator") }
-    "slice" => strSliceTail(into)
+    "slice" => sliceInto(into)
     "cplen" => strCpLenTail()
     "cpat" => strCpAtTail()
     "charbound" => strIsCharBoundaryTail()
@@ -865,8 +875,8 @@ function lowerStr(r: RStrOp): i32 {
     }
     "charcode" => {
       // A receiver a live loop hoist holds is consumed without being written, as `s[i]`'s is.
-      const hz = if e is Call { strCallHoistOf(e) } else { -1 }
-      if hz >= 0 { irLSkip(r.soArgs[0]) } else { irLOpnd(r.soArgs[0]) }
+      const hz = if e is Call { strCallHoistOf(e) } else { [] }
+      if hz.length == 3 { irLSkip(r.soArgs[0]) } else { irLOpnd(r.soArgs[0]) }
       irLOpnd(r.soArgs[1])
       rawStrGetTail(hz)
     }

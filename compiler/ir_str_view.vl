@@ -3,7 +3,9 @@
 // is held as its backing, start and len in three locals (`strViewSlots`) and never built. Every
 // read of a split view goes through the lowering's one view reader (`irLViewOf`), which also
 // writes a slice temp read once by such a consumer into locals. `strViewReads` names the reads
-// that reader serves; any other use keeps the header.
+// that reader serves, so the split is a cost decision: a reader that needs the value builds a
+// header from the locals (`strViewHeader`), and a producer that leaves a header fills them
+// (`strViewFill`).
 import {
   IrFn,
   OVar,
@@ -22,6 +24,16 @@ import {
 import { IrDu, irDuDefs, irDuOf, irDuUses } from "./ir_defuse"
 import { hiddenVars } from "./ir_rec_sroa"
 import { RNullable, repNodeAt } from "./emit_rep"
+import {
+  fbLocalGet,
+  fbLocalSet,
+  fbRefAsNonNull,
+  fbStrBack,
+  fbStrLen,
+  fbStrNew,
+  fbStrStart,
+} from "./emit_bytes"
+import { liBack, liKinds, liSlots, listIdxScratchBase } from "./emit_state"
 
 // Marks each string local of `f` that splits in `f.irStrViews`; answers one row per slice local,
 // `split` or the first reason it stays built.
@@ -167,3 +179,46 @@ function anyArg(r: RStrOp, v: i32): boolean {
 }
 
 function isVar(o: Opnd, v: i32): boolean { return o is OVar && o.ov == v }
+
+// Three fresh lazy-frame locals holding a string header split into its backing (`liBack` 5),
+// start and len (4): fresh, never deduped, since a split view stays live across its reads.
+export function strViewSlots(): i32[] {
+  const out: i32[] = []
+  for code in [5, 4, 4] {
+    liKinds.push("list")
+    liSlots.push(0)
+    liBack.push(code)
+    out.push(listIdxScratchBase + liKinds.length)
+  }
+  return out
+}
+
+// Fills view locals `hdr` from a header on the stack, read off one evaluation through a fresh
+// `liBack` 6 header slot: a producer that left a header where locals were asked for.
+export function strViewFill(hdr: i32[]) {
+  liKinds.push("list")
+  liSlots.push(0)
+  liBack.push(6)
+  const hs = listIdxScratchBase + liKinds.length
+  fbLocalSet(hs)
+  let f = 0
+  while f < 3 {
+    fbLocalGet(hs)
+    if f == 0 { fbStrBack() }
+    else if f == 1 { fbStrStart() }
+    else { fbStrLen() }
+    fbLocalSet(hdr[f])
+    f = f + 1
+  }
+  return 0
+}
+
+// Builds a header from view locals `hdr`: a reader that needs the view as a value.
+export function strViewHeader(hdr: i32[]) {
+  fbLocalGet(hdr[0])
+  fbRefAsNonNull()
+  fbLocalGet(hdr[1])
+  fbLocalGet(hdr[2])
+  fbStrNew()
+  return 0
+}
