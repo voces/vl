@@ -6,7 +6,8 @@
 
 **Invariant.** A string is an immutable UTF-8 slice view (backing, start, len, cached hash), and
 building a string is a lowering (n-ary concat fusion, in-place accumulator, site-cached append),
-never a spelling the user has to know.
+never a spelling the user has to know; a string local held as its fields is built at most once
+per execution of its definition.
 
 ## How it works
 
@@ -26,9 +27,10 @@ backing, start and len into three locals (`strViewSlots`) instead of a header. E
 goes through the one view reader, `irLViewOf`, which answers a split local's locals, or writes a
 slice temp read once by that consumer into fresh locals, and answers nothing for any other
 operand, which the consumer then reads as a header ref. Any other read takes the view as a value:
-it reads a header cache that the definition clears and the first such read fills from the locals
-(`strViewLazy`), so a split view allocates at most once a definition, as its slice did, and the
-split is never a refusal. A compare of a view reads its fields through `__str_eq_view__`, which
+it reads the view's header cache, which the definition clears, or sets to the header its producer
+left, and the first such read fills from the locals (`strViewLazy`). Every split view has the
+cache, so it allocates at most once a definition, as its slice did, and the split is never a
+refusal. A compare of a view reads its fields through `__str_eq_view__`, which
 shares `__str_eq__`'s byte loop. The index read keeps its own `len` as the bound and drops its
 guard where `irBce` proved it; a loop's header hoist declines a split view, whose header is in
 locals already.
@@ -121,8 +123,8 @@ value read takes the one header its definition's first such read builds.
 
 Built: the representation, all three lowerings and split views hold today.
 
-- A concat chain, a site append, a map key and a call read a split view's header, which it builds
-  once a definition; a view no read takes as fields keeps its header. A cost gap, not a wrong value.
+- A read `strViewReads` does not name takes a split view's header, built once a definition; a
+  view no read takes as fields keeps its header. A cost gap, not a wrong value.
 
 - A template-spelled self-append (`` s = `${s}x` ``) is not recognised as an append, so it takes
   the copying lowering: a cost gap, not a wrong value.
