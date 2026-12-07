@@ -1,5 +1,6 @@
 import { nodePos } from "./fmt_util"
 import { quietEnterFlat, quietLeaveFlat } from "./check_cursor"
+import { hdBase, hdRowOf } from "./check_hole_pins"
 import { isFnArmNodes, isVarTyIxOf } from "./check_list_union"
 import {
   setBindHandedSets,
@@ -167,6 +168,7 @@ import {
   mkArrayTy,
   mkFuncTy,
   tyAt,
+  tyChildrenOf,
   tyElemOf,
   tyElemOpen,
   tyFieldTyOf,
@@ -259,6 +261,7 @@ import {
   fnTagValueDstOf,
   fnTagValueSites,
   handBackCalledArgOf,
+  elabHoleDeclOf,
   handBackCalledIx,
 } from "./check_elab_cap"
 import {
@@ -2465,10 +2468,11 @@ function ftBuildArmsWith(
       fnTagArmsAtSet(c, s, arms)
     }
   }
+  const owner = recEnclosingFn(c)
   let k = 0
   while k < arms.length {
     const armTy = if k < rs.length { rs[k] } else { outTy }
-    ftArmBind(arms[k], ds[k], leafTy[k], args, armTy, outTy)
+    ftArmBind(arms[k], ds[k], leafTy[k], args, armTy, outTy, owner)
     k = k + 1
   }
   if sig < 0 { fnTagArmsBoundNote(c, s) }
@@ -2492,9 +2496,37 @@ function ftArmTemplateTy(d: i32, args: i32[]): i32 {
   return substTyDeepUnbanked(sf.fnRet, hN, hT)
 }
 
-// Binds and types arm `arm`, a call of member `d` at `args`, whole: every node it owns. A restarted
-// walk empties the decl and type columns and keeps the arms, so a re-used one is re-typed here
-// from this walk's `args` as a fresh one is (D17802).
+// Whether every hole in `t` is, or derives from, a parameter hole of declaration `d`: a type the
+// key of `d` substitutes whole. `seen` guards a recursive type.
+function ftHolesOwnedBy(t: i32, d: i32, seen: i32[]): boolean {
+  if t < 0 || t >= T.tys.length || d < 0 { return false }
+  for s in seen {
+    if s == t { return true }
+  }
+  seen.push(t)
+  const v = tyAt(t)
+  if v is TyVar {
+    if v.tvName.length == 0 || v.tvName[0] != '?' { return true }
+    let c = t
+    let steps = 0
+    while hdRowOf(c) >= 0 && hdRowOf(c) < hdBase.length && steps < 64 {
+      c = hdBase[hdRowOf(c)]
+      steps = steps + 1
+    }
+    const r = if c >= 0 && c < T.tys.length { tyAt(c) } else { null }
+    return r is TyVar && elabHoleDeclOf(r.tvName) == d
+  }
+  const kids: i32[] = []
+  tyChildrenOf(t, kids)
+  for k in kids {
+    if !ftHolesOwnedBy(k, d, seen) { return false }
+  }
+  return true
+}
+
+// Binds and types arm `arm`, a call of member `d` at `args` in declaration `owner`, whole: every
+// node it owns. A restarted walk empties the decl and type columns and keeps the arms, so a re-used
+// one is re-typed here from this walk's `args` as a fresh one is (D17802).
 function ftArmBind(
   arm: i32,
   d: i32,
@@ -2502,6 +2534,7 @@ function ftArmBind(
   args: i32[],
   armTy: i32,
   outTy: i32,
+  owner: i32,
 ) {
   const an = nodeAt(arm)
   if an is Call {
@@ -2522,9 +2555,12 @@ function ftArmBind(
       j = j + 1
     }
   }
-  // A template site's arm holds its term; a closed site's is this walk's own result.
+  // A template site's arm holds its term; a closed site's, or a term open only in another
+  // declaration's holes (a function value handed in), is this walk's own result.
   const tpl = ftArmTemplateTy(d, args)
-  nodeTySetGrow(arm, if tpl >= 0 && tyHasTyVar(tpl) { tpl } else { armTy })
+  const own: i32[] = []
+  const term = tpl >= 0 && tyHasTyVar(tpl) && ftHolesOwnedBy(tpl, owner, own)
+  nodeTySetGrow(arm, if term { tpl } else { armTy })
   numDeliverStamp(arm, armTy, outTy)
   // Each member's result is boxed into the call's joined result where that is a union.
   recordBoxTy(arm, outTy)
