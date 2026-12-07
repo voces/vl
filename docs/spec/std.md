@@ -94,6 +94,8 @@ print(xs.includes(2)) // prints true
 `f32`, `f64`, `boolean`, `string` and `null`, and a union is printable when every member is. A
 list, a map, a record or a function value is not printable, nor is a union with such a member;
 the caller formats it, by printing an element or a field, or by joining a list into a string.
+That `null` and a union of printable members print is a fixed meaning; a container staying
+unprintable is the part a later rule may relax.
 
 ```vl
 const k = 1
@@ -107,9 +109,14 @@ const v: i32 | i32[] = if k > 0 { 4 } else { [1] }
 print(v) // refused: print expects one scalar or string value
 ```
 
+```vl
+print([1]) // refused: print expects one scalar or string value
+```
+
 > Why: The language fixes no output format for a container or a function value, so a print of one
-> would be a format the compiler invents; the caller writes the one it wants. Source: coordinator
-> ruling, 2026-12-07.
+> would be a format the compiler invents; the caller writes the one it wants. Rust draws the same
+> line: `{}` needs `Display`, which `Vec` does not implement, while Swift and Kotlin print any value
+> through a derived description.
 
 ## <a id="std2"></a>STD2. What std promises
 
