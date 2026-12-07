@@ -179,7 +179,7 @@ other such `let` is the first paragraph's, captures included.
   record, of type `R | null` with `R` the annotation: the record when every field has been
   assigned, and `null` otherwise. After it, `r` is not used again, on a loop's next pass
   included.
-- Until the record is finished nothing else can reach it, so its `readonly` fields are assigned
+- Until `r` is first used as a value nothing else can reach it, so its `readonly` fields are assigned
   this way too. A `readonly` field is assigned only where `r` has not been read, passed, captured,
   returned or delivered on any path before; after that, assigning it is refused.
 - A function that reads a top-level record under construction follows [S3.2](#s3-2): a call
@@ -261,7 +261,8 @@ function half(): P {
 > Cost: a record under construction is one local and one assigned bit per field until it is
 > complete, and the record is built once. Where it may already be built, as in a loop that
 > completes it, a field store tests a built bit and writes the record; a record no loop completes
-> pays nothing for that.
+> pays nothing for that. Once built, `tests/vl_scaling_shape_test.ts` case "record under
+> construction: store cost flat in passes" holds it.
 
 > Status: an unannotated `let` with no initialiser is refused today, "'x' needs a type
 > annotation or initializer" (D18524). A record under construction over a closed record type is
