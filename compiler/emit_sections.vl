@@ -6,7 +6,16 @@ import {
   mapShapeRowCount,
 } from "./map_shapes"
 import { nameSubsection, nameUserGlobals } from "./name_section"
-import { fnrepResultTagged } from "./fnrep_state"
+import {
+  convElemRun,
+  convFuncDecls,
+  convLive,
+  convNodeOf,
+  frameTableSection,
+  setConvFnBase,
+  tableSectionAt,
+} from "./fnrep_conv"
+import { fnrepConvN, fnrepResultTagged } from "./fnrep_state"
 import { fnOwnParamKind } from "./fnrep_param_kind"
 import {
   armLeadBuild,
@@ -72,6 +81,7 @@ import { recordRowClassOf, recordRowsRun } from "./record_rows"
 import { fvaMakerCallRows } from "./check_assignable"
 import {
   irClaimConstCell,
+  irClaimConvThunk,
   irClaimEqHelp,
   irClaimFn,
   irClaimStart,
@@ -3906,7 +3916,7 @@ function emitModule(_stmts: i32[]) {
 
   fnSectionCounts(n, hasStart, memFn, nHelpers)
 
-  if fnValUsed { emitTableSection(n) }
+  if fnValUsed { tableSectionAt() }
 
   if memUsed && !memImported() { emitMemorySection() }
 
@@ -3942,6 +3952,7 @@ function emitModule(_stmts: i32[]) {
   // The global section is framed first: it sits after the function section in the rope, so
   // placing it does not move the chunk the function section is placed before.
   frameGlobalSection()
+  if fnValUsed { frameTableSection(n) }
   // The functype base is read again here: every section that names a functype is written now.
   const lateTypeOffset = mNextType
   frameFunctionSection(
@@ -4025,20 +4036,6 @@ function printFnTypeCount() {
   return nPrintTypes
 }
 
-// The table section (id 4): the one `funcref` table function values dispatch through, sized
-// to every user function at its own wasm index (`gImports + i`), so a closure's stored id is
-// its table slot — all of them, since the size is written before the bodies decide which fill.
-function emitTableSection(n: i32) {
-  const tabPayload: u8[] = []
-  const tabPrev = wTarget(tabPayload)
-  wULEB(1)              // 1 table
-  wU8(112)              // 0x70 funcref element type
-  wU8(0)                // limits flag 0x00: min only
-  wULEB(fnTableSlot(n)) // min: every user function's slot
-  wTarget(tabPrev)
-  wSection(4, tabPayload)
-}
-
 // The memory section (id 5): one module-defined memory, its limits from `emitMemoryLimits`.
 // Emitted only when a memory intrinsic is used and the host does not import the memory.
 function emitMemorySection() {
@@ -4081,7 +4078,7 @@ function raiseDeadAsk(who: string): i32 {
 // `call_indirect` needs no translation. Other entries stay null: `markFnAddrTaken` records the
 // one site that mints an id, so no expression can call them. Omitted when none is taken.
 function emitElementSection(n: i32) {
-  const elemRuns = fnAddrTakenRuns(n)
+  const elemRuns = fnAddrTakenRuns(n) + (if fnrepConvN() > 0 { 1 } else { 0 })
   if elemRuns > 0 {
     const elemPayload: u8[] = []
     const elPrev = wTarget(elemPayload)
@@ -4100,6 +4097,7 @@ function emitElementSection(n: i32) {
       }
       di = elemNextTaken(di, n)
     }
+    convElemRun()
     wTarget(elPrev)
     wSection(9, elemPayload)
   }
@@ -7391,7 +7389,8 @@ let gFuncRopeAt = 0
 
 // The thunks, after every other function so no index shifts: one per address-taken function
 // without the env param, in `fnStmts` order. Thunk k is function `thunkBase + k` and is
-// declared with its target's `$fnsig`, so it is what the table holds at the target's id.
+// declared with its target's `$fnsig`, so it is what the table holds at the target's id. The
+// conversion thunks (`fnrep_conv.vl`) follow them.
 let cloThunkFes: i32[] = []
 // Parallel to `fnStmts`: the function index of each one's thunk, or -1.
 let cloThunkOf: i32[] = []
@@ -7442,7 +7441,7 @@ function frameFunctionSection(
   const entryBuf: u8[] = []
   const thunkBuf: u8[] = []
   const prev = wTarget(countBuf)
-  wULEB(gFuncFixedN + gTailFnRows.length + cloThunkFes.length)
+  wULEB(gFuncFixedN + gTailFnRows.length + cloThunkFes.length + fnrepConvN())
   wTarget(entryBuf)
   let fi = 0
   while fi < n {
@@ -7490,6 +7489,7 @@ function frameFunctionSection(
     wULEB(fnSigIdxOfFn(cloThunkFes[k]))
     k = k + 1
   }
+  convFuncDecls()
   wTarget(prev)
   wSectionPartsAt(gFuncRopeAt, 3, [countBuf, entryBuf, thunkBuf])
 }
@@ -7504,11 +7504,7 @@ function emitCloThunkCode(out: u8[], fe: i32) {
   wULEB(0) // no local runs
   const tfn = nodeAt(fnStmts[fe])
   if tfn is FuncDecl {
-    let pi = 0
-    while pi < tfn.fnParams.length {
-      fbLocalGet(1 + pi)
-      pi = pi + 1
-    }
+    for pi in 0 until tfn.fnParams.length { fbLocalGet(1 + pi) }
   }
   fbReturnCall(fnIdx(fe))
   fbEnd()
@@ -8747,9 +8743,17 @@ function buildCodePayload(
     )
     tci = tci + 1
   }
+  const nConv = setConvFnBase(gImports + fixedN + nSet + cloThunkFes.length)
+  while tci < cloThunkFes.length + nConv {
+    const rows = emitFnSpanStart.length
+    const entry: u8[] = []
+    const cfe = irClaimConvThunk(tci - cloThunkFes.length, entry)
+    placeCodeEntry(codePayload, entry, rows, convNodeOf(cfe), cfe, 0, "")
+    tci = tci + 1
+  }
   dfeFlush(codePayload, n)
-  if nSet + cloThunkFes.length > 0 {
-    rewriteCodeCount(codePayload, fixedN + nSet + cloThunkFes.length, rowsAt)
+  if nSet + tci > 0 {
+    rewriteCodeCount(codePayload, fixedN + nSet + tci, rowsAt)
   }
   return 0
 }
@@ -8993,6 +8997,7 @@ function dfeFlush(code: ByteRope, n: i32) {
     }
     fe = fe + 1
   }
+  for j in convLive() { dfeMark(live, work, j - gImports) }
   while work.length > 0 {
     const at = work.pop() ?? -1
     if at >= 0 {

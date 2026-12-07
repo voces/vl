@@ -67,6 +67,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/fnrep_state.vl:fnrepParamSet`: the decided storage of a function's parameter.
   - `compiler/fnrep_state.vl:fnrepLocalSet`: the decided storage of a generic instance's `let`, and
     of a lambda or named function it creates, by the node's source.
+  - `compiler/ir_fnrep.vl:irFnrepConvNote` (`compiler/fnrep_state.vl:fnrepConvSet`): the
+    conversion entry a Closure creation stores when its class calls it at another signature.
 - **Readers** (consume it):
   - `compiler/fnrep_state.vl:fnrepResultTyOf`: the IR builder's result chain.
   - `compiler/fnrep_state.vl:fnrepParamTyOf`: the IR builder's parameter type
@@ -79,6 +81,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     (`compiler/fnrep_param_kind.vl:fnOwnParamKind`), read by its wasm type and by lowering.
   - `compiler/wasmEmit.vl:tagDispatchArms` and `compiler/emit_bundle.vl:bundleFieldOfCall`: Tag
     dispatch and Bundle component choice at a call.
+  - `compiler/ir_lower.vl:closureIdsAt` and `compiler/fnrep_conv.vl`: the creation's stored id
+    and the conversion entries' table slots and thunks (member-at-signature).
   - `compiler/ir_fnrep.vl:irFnrepPlaceStorage`: a place's storage answer, read by
     `compiler/ir_rep.vl:placeRepAt`: -1 where no function can be held there, -2 where the place
     holds a function and the decision does not serve it yet.

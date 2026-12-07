@@ -4,7 +4,7 @@
   a scalar crosses every host, the playground included, with no compiler change.
   `nowMillis` keeps the registry's own name, which reconciles it with `docs/guide/extern.md`:
   `import { nowMillis } from "std:time"` and a hand-written `extern function nowMillis(): i64`
-  are one import (`tests/vl_std_time_test.ts` pins it).
+  are one import (`tests/vl/std_time.test.vl` pins it).
 * **The calendar is a separate, pure `std:date`** (coordinator ruling): importing it needs no
   host clock, so a custom embedder doing date arithmetic supplies nothing.
 * **`monotonicNanos`'s start** is the host's: the first call in the native host (`OnceLock`

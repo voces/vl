@@ -34,6 +34,8 @@ const TABLE: Record<string, string> = {
 
   // An inner value, not a destination's.
   fnEnvIdxOf: "the env struct a closure's captures are built in, held in the closure's own env field",
+  fnTableSlot: "the table slot, and so the id, a closure of a function stores",
+  markFnAddrTaken: "records a function as address-taken, so the element section lists its slot",
 
   // A cast target: `ref.cast` validates against any receiver in its hierarchy, so a wrong row
   // traps and never invalidates the module.

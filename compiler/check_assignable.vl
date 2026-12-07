@@ -310,6 +310,7 @@ import {
   covarTwoUnionsErr,
   covarWriteThroughErr,
   deliversNullLit,
+  fnArmFitOf,
   fnSetFitsUnionArms,
   fnUnionArmAmbiguous,
   freshMapAtDstStorage,
@@ -1250,7 +1251,13 @@ function genFnValueCstrsAt(srcExpr: i32, srcTy: i32, dstTy: i32) {
   let dt = dstTy
   const dn = tyAt(dt)
   if dn is TyNullable { dt = dn.nInner }
-  if dt >= 0 { genValueDstTy.set(parenPeelIx(srcExpr), dt) }
+  // A union destination delivers the value at the one function arm it fits (`fnArmFitOf`). A
+  // call's replay of the callee's deferred bounds (`ifaceSolveAt`) delivers a `return` outside
+  // `stampsHeld`, so it is excluded by its own depth.
+  if dt >= 0 && tplOwnDelivery() && ifaceSolveDepth == 0 {
+    const arm = if tyAt(dt) is TyUnion { fnArmFitOf(dt, srcTy) } else { -1 }
+    genValueDstTy.set(parenPeelIx(srcExpr), if arm >= 0 { arm } else { dt })
+  }
   // At a concrete destination a nested generic is the function-value adapter's to check, which
   // reports the same demand as its reason.
   const open = tyHasTyVar(dt)
@@ -1569,9 +1576,18 @@ export type SolveAt = {
 export function ifaceSolveAt(at: SolveAt, from: i32, to: i32) {
   const fresh = instFreshOf(at.callee, at.ix)
   if fresh.length > 0 { instFreshSet(fresh) }
+  ifaceSolveDepth = ifaceSolveDepth + 1
   ifaceSolveSteps(at, from, to)
+  ifaceSolveDepth = ifaceSolveDepth - 1
   if fresh.length > 0 { instFreshSet(Map()) }
   return 0
+}
+
+// Whether the check running is the template's own: a quiet probe, a call's re-check of a generic
+// body's bounds (`stampsHeld`) and a pinned re-check each deliver a value at one instance's types,
+// so only the template's own check records or rewrites a delivery.
+function tplOwnDelivery(): boolean {
+  return !inferQuiet && !stampsHeld && monoRecheckDepth == 0
 }
 
 // The empty lists callee `fn`'s body allocates still open when its first call is solved, and the
@@ -1582,6 +1598,8 @@ let instFreshByCall: Map<i32, Map<i32, i32>> = Map()
 // By node: the type a declared generic function read as a value is delivered at, which names its
 // instance at each instance of the reading body (`tyAtValueDst`).
 export let genValueDstTy: Map<i32, i32> = Map()
+// How many calls' replays of their callee's deferred bounds (`ifaceSolveAt`) are open.
+let ifaceSolveDepth = 0
 let instArenaLen = 0
 
 // check_assignable.vl's per-compile tables back to their initial values: each is keyed by node or
@@ -1591,6 +1609,7 @@ export function checkAssignableStateReset() {
   instFreshByCall = Map()
   instArenaLen = 0
   genValueDstTy = Map()
+  ifaceSolveDepth = 0
   fvaAliasConflicted = []
   fvaAliasDecl = []
   fvaAliasElem = []
@@ -4840,7 +4859,10 @@ function fvaAdaptCoalesce(srcExpr: i32, dstTy: i32): boolean {
   if !(n is BinExpr) || n.binOp != "??" { return false }
   const dt = nonNullTy(dstTy)
   if dt < 0 || dt >= T.tys.length || !(tyAt(dt) is TyFunc) { return false }
-  const l = fvaAdapt(n.binLeft, nodeTyIxOf(n.binLeft), mkNullableTy(dt))
+  const lt = nodeTyIxOf(n.binLeft)
+  const l = fvaAdapt(n.binLeft, lt, mkNullableTy(dt))
+  // A left tail neither adapted nor already at the destination's rep leaves the `??` as it is.
+  if !l && fvaFnMayDiffer(nonNullTy(lt), dt, 8) { return false }
   const r = fvaAdapt(n.binRight, nodeTyIxOf(n.binRight), dstTy)
   if !(l || r) { return false }
   if x < nodeTyIx.length { nodeTySet(x, dstTy) }
@@ -5386,6 +5408,15 @@ function fvaHoleInstTyGo(site: i32, dt: i32): i32 {
 // variables bound there alone, when its result's rep differs from `dt`'s; -1 when a variable stays
 // unbound or the two do not differ.
 function fvaGenInstTy(src: i32, dt: i32): i32 {
+  const inst = fvaGenAt(src, dt)
+  if inst < 0 || tyHasTyVar(inst) || tyHoldsHole(inst) { return -1 }
+  return if fvaFnMayDiffer(inst, dt, 8) { inst } else { -1 }
+}
+
+// Generic function type `src` with its type variables bound at function type `dt`'s parameters
+// alone, which may leave an enclosing generic's own open; -1 when either is no function type or
+// their arities differ.
+function fvaGenAt(src: i32, dt: i32): i32 {
   const f = if src >= 0 && src < T.tys.length { tyAt(src) } else { null }
   const d = if dt >= 0 && dt < T.tys.length { tyAt(dt) } else { null }
   if !(f is TyFunc) || !(d is TyFunc) || f.fnRet < 0 { return -1 }
@@ -5397,9 +5428,18 @@ function fvaGenInstTy(src: i32, dt: i32): i32 {
     bindGenWalk(f.fnParamTypes[i], d.fnParamTypes[i], nm, ty)
     i = i + 1
   }
-  const inst = substTyDeep(src, nm, ty)
-  if inst < 0 || tyHasTyVar(inst) || tyHoldsHole(inst) { return -1 }
-  return if fvaFnMayDiffer(inst, dt, 8) { inst } else { -1 }
+  return substTyDeep(src, nm, ty)
+}
+
+// Whether generic function type `src`, bound at `dt`'s parameters (`fvaGenAt`) with no type
+// variable left but the enclosing generic's, may differ from `dt` in rep, so its delivery there
+// needs an adapter.
+function fvaGenAtDiffers(src: i32, dt: i32): boolean {
+  const inst = fvaGenAt(src, dt)
+  if inst < 0 || tyHasTyVar(inst) && !tyVarsOfEnclosingGeneric(inst) {
+    return false
+  }
+  return fvaFnMayDiffer(inst, dt, 8)
 }
 
 // Whether function type `d` is closed but for parameters or a result that are sets of functions,
@@ -6635,7 +6675,7 @@ export function fvaAdapt(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   const encOk = fvaEnclosingOk || fvaOwnTyVarsOnly(srcTy, dstTy)
   fvaEnclosingOk = false
   fvaValueRowNote(srcTy, dstTy)
-  if inferQuiet || stampsHeld || monoRecheckDepth > 0 { return false }
+  if !tplOwnDelivery() { return false }
   if srcExpr < 0 || srcTy < 0 || dstTy < 0 { return false }
   if srcTy >= T.tys.length || dstTy >= T.tys.length { return false }
   // A join typed at the destination still carries each tail's own function value.
@@ -6751,11 +6791,17 @@ export function fvaAdapt(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
     return false
   }
   if s.fnRet < 0 || d.fnRet < 0 { return false }
-  // A set's value delivered at a type only the enclosing generic's own type parameters leave
-  // open is built per instance of that generic, by an adapter over a `const` copy of the value
-  // (D9131).
+  // A set's value or a named generic delivered at a type only the enclosing generic's own type
+  // parameters leave open is built per instance of that generic, by an adapter over a `const`
+  // copy of the value (D9131, D18848).
   const encSet = tyHasTyVar(dt)
-    && (fnTagChoiceAt(srcExpr, srcTy) || fnTagSetValueOfTy(srcTy))
+    && (fnTagChoiceAt(srcExpr, srcTy)
+    || fnTagSetValueOfTy(srcTy)
+    || fvaNamesGeneric(
+    nodeAt(parenPeelIx(srcExpr)),
+    parenPeelIx(srcExpr),
+  )
+    && fvaGenAtDiffers(srcTy, dt))
     && tyVarsOfEnclosingGeneric(dt)
   const dOpen = !encOk && !encSet && !fvaSetSlotsClosed(d)
   if (

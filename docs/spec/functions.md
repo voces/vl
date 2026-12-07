@@ -482,8 +482,12 @@ print(twice(p)) // prints P
 > are inferred from the body, as Zig's `anytype` is.
 
 <a id="t9-8"></a>**T9.8** A generic function that calls itself, directly or through other calls, at a type built from its own type parameter,
-and a generic alias that names itself at a larger argument, are refused. An unbounded shape
-function calls a shape function only at a part of its instance's types ([T9.11](#t9-11)).
+and a generic alias that names itself at a larger argument, are refused. An un-annotated parameter
+counts, since it is a type parameter ([T9.5](#t9-5)). Either is refused only where the program
+instances it: where it is called or taken as a value at a concrete type, at the top level or in a
+body the program instances, and every non-generic function's body counts. A function or alias the
+program does not instance is not refused. An unbounded shape function calls a shape function only
+at a part of its instance's types ([T9.11](#t9-11)).
 
 ```vl
 function f<T>(u: T | null, n: i32) { // refused: binds `T` to a type built from itself
@@ -493,13 +497,28 @@ f<i32>(null, 2)
 ```
 
 ```vl
+function g<T>(u: T | null, n: i32) { // the program does not instance `g`
+  if n > 0 { g<T[]>(null, n - 1) }
+}
+print(1) // prints 1
+```
+
+```vl
 type L<T> = { v: T, next: L<L<T>> | null } // refused: the generic type `L` uses itself at a larger type argument
 const x: L<i32> = { v: 1, next: null }
 ```
 
 > Why: Each instance is compiled separately, and these need infinitely many. Capping the depth
 > would make whether a program runs depend on its input. A uniform representation for exactly
-> these generics would lift the refusal later.
+> these generics would lift the refusal later. The growth is a property of instantiation, so a
+> function or alias the program does not instance has nothing to refuse. Relaxing this is free;
+> withdrawing it would refuse programs that hold an unreached growing function, which compile
+> today.
+
+> Status: a lambda that grows its own un-annotated parameter is refused when the function around
+> it is reached, whether or not anything calls the lambda (D18866). An un-annotated growing
+> function taken as a value at a concrete type, bound or passed, passes the check and is refused
+> at emit, where the `<T>` spelling is refused at check (D18867).
 
 <a id="t9-9"></a>**T9.9** A generic call whose argument is a union of list or map types, each member of
 which binds the type parameter, dispatches at run time on the value's member: each member's value

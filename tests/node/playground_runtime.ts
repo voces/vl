@@ -2,7 +2,7 @@
 // Run path, over the shared JS imports (`compiler/vlHostImports.ts`). The two externs a browser
 // must answer for itself are pinned here: `std:random`'s entropy and `std:time`'s two clocks. The
 // same programs run on wasmtime and on `vl run --engine=node` in `tests/node/std_random.ts`
-// and `tests/vl_std_time_test.ts`; this file is the third host, the one a reader of the
+// and `tests/vl/std_time.test.vl`; this file is the third host, the one a reader of the
 // playground gets.
 //
 // It runs under `node --test` (the runner for JS-side tests, deno-deprecation.md J2), not Deno.
@@ -51,7 +51,7 @@ test("std:random: randomBytes through the playground's runtime", { skip: SKIP },
   if (ones < 15000 || ones > 17800) throw new Error(`${ones} of 32792 bits set`);
 });
 
-// `tests/vl_std_time_test.ts`'s CLOCKS_SRC: the wall clock, then how often the monotonic clock
+// `tests/vl/std_time.test.vl`'s CLOCKS_SRC: the wall clock, then how often the monotonic clock
 // went backwards over a spin, and how far it advanced.
 const CLOCKS_SRC = `import { nowMillis, monotonicNanos } from "std:time"
 import { toString } from "std:fmt"

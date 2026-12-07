@@ -59,7 +59,6 @@ vl_compile_cache_test.ts 13.6
 vl_std_fs_write_test.ts 12.8
 selfhost_native_release_multivalue_test.ts 12.6
 vl_plumb_shape_port_test.ts 10
-vl_std_math_grade_test.ts 9
 vl_check_fix_test.ts 6.6
 vl_memarg_offset_test.ts 6.3
 vl_day_one_sampler_test.ts 6
@@ -79,14 +78,12 @@ vl_budget_mode_test.ts 3.2
 vl_capability_matrix_port_test.ts 3.2
 selfhost_native_release_shape_test.ts 3.1
 vl_shared_memory_test.ts 3.1
-vl_std_process_test.ts 3.1
 selfhost_native_opt_test.ts 3
 vl_getter_codegen_test.ts 3
 vl_perf_tools_test.ts 3
 selfhost_native_release_escape_test.ts 2.9
 selfhost_native_release_melt_test.ts 2.9
 vl_gen_cases_test.ts 2.8
-vl_std_time_test.ts 2.8
 vl_std_base64_test.ts 2.7
 selfhost_native_release_bounds_test.ts 2.5
 vl_std_bytes_test.ts 2.4
@@ -97,7 +94,6 @@ vl_dup_census_test.ts 2
 vl_match_br_table_test.ts 2
 vl_no_conflict_markers_test.ts 2
 vl_seed_memo_test.ts 2
-vl_shift_mask_fold_test.ts 2
 vl_widen_hint_test.ts 2
 vl_global_read_before_init_message_test.ts 1.9
 vl_lossless_recovery_test.ts 1.9
@@ -120,7 +116,6 @@ vl_compiler_trap_banner_test.ts 0.9
 vl_paren_newline_test.ts 0.9
 vl_std_int_text_test.ts 0.9
 selfhost_native_release_runonce_test.ts 0.8
-vl_memarg_const_fold_test.ts 0.8
 vl_list_walk_hoist_test.ts 0.7
 vl_extern_test.ts 0.6
 selfhost_native_release_test.ts 0.5
