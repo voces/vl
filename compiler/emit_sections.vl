@@ -884,9 +884,18 @@ import {
   letCellSlot,
   rsResetUseIx,
 } from "./emit_classify"
-import { fnSigIdxOfFn, fnSigIsClosure } from "./emit_closure_sites"
+import {
+  convThunkKey,
+  fnSigIdxOfFn,
+  fnSigIsClosure,
+} from "./emit_closure_sites"
 import { rowBoolI32Agree } from "./emit_field_codes"
-import { callsByCalleeReset, globalIndexOf } from "./emit_fn_ret_kinds"
+import {
+  callsByCalleeReset,
+  cloSigPosOfKey,
+  cloSigTypeIdxAt,
+  globalIndexOf,
+} from "./emit_fn_ret_kinds"
 import { fnUnionRetSinkOk } from "./emit_fn_scans"
 import {
   resetLitAtoms,
@@ -7390,8 +7399,9 @@ let gFuncFixedN = 0
 let gFuncRopeAt = 0
 
 // The thunks, after every other function so no index shifts: one per address-taken function
-// without the env param, in `fnStmts` order. Thunk k is function `thunkBase + k` and is
-// declared with its target's `$fnsig`, so it is what the table holds at the target's id.
+// without the env param or called at another signature than its own, in `fnStmts` order. Thunk k
+// is function `thunkBase + k`, declared at the signature its entry is called at (`thunkSigIdx`),
+// so it is what the table holds at the target's id.
 let cloThunkFes: i32[] = []
 // Parallel to `fnStmts`: the function index of each one's thunk, or -1.
 let cloThunkOf: i32[] = []
@@ -7403,8 +7413,10 @@ function collectCloThunks(n: i32, base: i32) {
   cloThunkOf = []
   let fe = 0
   while fe < n {
-    if fnValUsed && fnAddrTakenAt(fe) && !fnHasEnvParam(fe) {
-      if fnSigIdxOfFn(fe) < 0 {
+    if fnValUsed
+      && fnAddrTakenAt(fe)
+      && (!fnHasEnvParam(fe) || convThunkKey(fe) != "") {
+      if thunkSigIdx(fe) < 0 {
         emitFail(
           "emitProgram: a function taken as a value has no `$fnsig` for its table thunk",
         )
@@ -7417,6 +7429,13 @@ function collectCloThunks(n: i32, base: i32) {
     fe = fe + 1
   }
   return 0
+}
+
+// The functype of function `fe`'s thunk: the signature its table entry is called at
+// (`convThunkKey`) when that is not its own, else its own `$fnsig`.
+function thunkSigIdx(fe: i32): i32 {
+  const k = convThunkKey(fe)
+  return if k != "" { cloSigTypeIdxAt(cloSigPosOfKey(k)) } else { fnSigIdxOfFn(fe) }
 }
 
 // The function a table entry for function `fe` holds: its thunk when it has one, else itself.
@@ -7487,7 +7506,7 @@ function frameFunctionSection(
   }
   let k = 0
   while k < cloThunkFes.length {
-    wULEB(fnSigIdxOfFn(cloThunkFes[k]))
+    wULEB(thunkSigIdx(cloThunkFes[k]))
     k = k + 1
   }
   wTarget(prev)
@@ -7499,6 +7518,12 @@ function frameFunctionSection(
 function emitCloThunkCode(out: u8[], fe: i32) {
   // The IR writes a thunk it claims.
   if irClaimThunk(fe, out) { return 0 }
+  if convThunkKey(fe) != "" {
+    emitFail(
+      "emitProgram: the IR did not build a table thunk that converts its call",
+    )
+    return 0
+  }
   const body: u8[] = []
   const prev = wTarget(body)
   wULEB(0) // no local runs

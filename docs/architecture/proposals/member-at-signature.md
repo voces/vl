@@ -31,12 +31,16 @@ an arm of a union) gets none, and the call meets the member's own signature.
   (`tagArmConverted`), so the conversion is made per arm, at the call.
 - **Closure classes:** a decided Closure class stores a table index, called through
   `call_indirect` at the call's signature, so a member at another signature needs a conversion
-  unit `u@s`: an `IrFn` of `s`'s parameters calling `u`, built by the IR builder before the
-  rebuild, one per member unit and signature, sharing a capturing member's environment. Today
-  nothing builds it and nothing holds such a class: a decided Closure class whose member's unit has
-  another sealed signature than the call's is called through `call_indirect` at the call's
-  signature and traps. A capturing value delivered inside a generic body gets no check-time
-  adapter, so this is reached whenever one is called at a wider signature.
+  unit `u@s`. It is the member's table thunk: `compiler/ir_fnrep.vl:irFnrepConvNote` records, for
+  each capturing or one-signature member slot, the one `$fnsig` key every value call through its
+  classes makes (`compiler/fnrep_state.vl:fnrepConvSet`), when its own type is assignable to the
+  call's; where that key's functype is not the slot's own (`compiler/emit_closure_sites.vl:convThunkKey`),
+  the table entry at the slot's id is a thunk declared at the call's signature
+  (`compiler/ir_build.vl:buildConvThunk`) that delivers each parameter at the member's, passes the
+  env of a capturing member, and delivers the result at the call's. The stored index, the closure
+  struct and the call are unchanged. A slot whose classes call it at two keys, or by a call inside
+  a keyed instance (whose call node is the template's), keeps its own entry and traps at the other
+  signature: one value called at two signatures is a Bundle, owed by FNREP R2's bundle step.
 - **Legacy co-readers:** `compiler/wasmEmit.vl:tagDispatchArms` (the check-time tag set) and
   `compiler/emit_bundle.vl:bundleFieldOfCall` (the legacy bundle record) serve held classes; the
   decision does not decide Bundle, so a decided Closure class called at several signatures stays
@@ -53,9 +57,9 @@ an arm of a union) gets none, and the call meets the member's own signature.
    trap into a build refusal until step 3 lands.
 2. A union with one function arm is recorded as a place of the class, so a call through the arm
    joins `S`; measured on the corpus before it lands.
-3. The conversion unit for a decided Closure class, demanded by `irFnrepDecide` for each member
-   unit and call signature its unit does not have, and read by the Closure creation's stored
-   index.
+3. The conversion unit for a decided Closure class: the member's table thunk at the one signature
+   its classes call it at (Interface, above). A call inside a keyed instance reads it once the
+   call's key is the instance's.
 4. Then, as its own change, the retirement: the check records, at each site its adapter rewrites,
    the value node the adapter delivers, one column generalising the eta sites' value
    (`compiler/check_elab_cap.vl:fnTagEtaValueAt`). The walk reads that column to record the site

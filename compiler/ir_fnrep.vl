@@ -22,6 +22,8 @@ import {
   pcPteeSet,
 } from "./place_class"
 import {
+  fnrepConvSet,
+  fnrepConvsClear,
   fnrepLocalSet,
   fnrepLocalsClear,
   fnrepParamSet,
@@ -241,7 +243,13 @@ import { emitFailAt } from "./emit_bytes"
 import { gckDrop } from "./emit_nullable_rets"
 import { structRowOfRecordTy } from "./emit_shape_rows"
 import { irTyOpen } from "./ir_verify"
-import { envSlotShift, localIndexOf, readRepMemoAdvance } from "./emit_classify"
+import {
+  cloSigKeyExt,
+  envSlotShift,
+  localIndexOf,
+  readRepMemoAdvance,
+} from "./emit_classify"
+import { callRefPlainKey } from "./wasmEmit"
 import { bundleSigsOfParam } from "./emit_bundle"
 import {
   emitRootIx,
@@ -267,7 +275,7 @@ import {
   elabSrcDecl,
 } from "./emit_elab"
 import { nodeTyAt, scopeTyAt } from "./emit_capture_frames"
-import { widenLitTy } from "./check_relate_core"
+import { assignable, widenLitTy } from "./check_relate_core"
 import { tySameSealed } from "./emit_ty_seal"
 import {
   T,
@@ -5436,4 +5444,80 @@ export function fieldPlaceKeys(): i32[] {
     }
   }
   return out
+}
+
+// Whether declaration `d` has one signature: no type parameter and every parameter annotated, so
+// its creation's slot is its only unit (a generic's or hole function's is per signature).
+function closedSigDecl(d: i32): boolean {
+  const fd = if d >= 0 { nodeAt(d) } else { null }
+  if !(fd is FuncDecl) || fd.fnTyParams.length > 0 { return false }
+  for p in fd.fnParams {
+    const pn = nodeAt(p)
+    if !(pn is Param) || pn.parType < 0 { return false }
+  }
+  return true
+}
+
+// member-at-signature step 3: a capturing or one-signature slot whose table entry every value
+// call through a class holding one of its creations makes at one `$fnsig` key is recorded at it
+// (`fnrepConvSet`), so its table thunk converts a call at another signature; a slot called at two
+// keys, by a call in a keyed instance, or at a type its own is not assignable to, keeps its own
+// entry.
+export function irFnrepConvNote() {
+  fnrepConvsClear()
+  const byClass: {[i32]: i32[]} = Map()
+  // Each slot's own function type, which a call's must take as a wrapper would (T8.3).
+  const ownTy: {[i32]: i32} = Map()
+  let c = 0
+  while c < crPlace.length {
+    if crPlace[c] >= 0
+      && crSlot[c] >= 0
+      && (crCapturing[c] || closedSigDecl(crDecl[c])) {
+      const r = find(crPlace[c])
+      const cs = byClass[r] ?? []
+      cs.push(crSlot[c])
+      byClass[r] = cs
+      const u = placeUnit[crPlace[c]]
+      ownTy[crSlot[c]] = nodeTyAt(
+        crDecl[c],
+        if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 },
+      )
+    }
+    c = c + 1
+  }
+  const keyOf: {[i32]: string} = Map()
+  const tyOf: {[i32]: i32} = Map()
+  let v = 0
+  while v < vcPlace.length {
+    const q = vcPlace[v]
+    const fes = if q >= 0 { byClass[find(q)] ?? [] } else { [] }
+    if fes.length > 0 {
+      const u = if q < placeUnit.length { placeUnit[q] } else { -1 }
+      const key = if vcAt[v] >= 0 { callRefPlainKey(
+        vcAt[v],
+        if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 },
+      ) } else { "" }
+      const t = if q < placeTy.length { placeTy[q] } else { -1 }
+      // A keyed instance's call node is its template's, whose key is not the instance's.
+      const keyed = u >= 0 && elabKeyAtPos(u) >= 0
+      const closed = key != "" && !keyed && t >= 0 && !irTyOpen(t)
+      for fe in fes {
+        const k0 = keyOf[fe]
+        const ot = ownTy[fe] ?? -1
+        if !closed || ot < 0 || !assignable(ot, t) {
+          keyOf[fe] = "!"
+        } else if k0 == null {
+          keyOf[fe] = key
+          tyOf[fe] = t
+        } else if k0 != key {
+          keyOf[fe] = "!"
+        }
+      }
+    }
+    v = v + 1
+  }
+  for fe, k in keyOf {
+    if k != "!" && k != cloSigKeyExt(fe) { fnrepConvSet(fe, k, tyOf[fe] ?? -1) }
+  }
+  return 0
 }
