@@ -2107,10 +2107,7 @@ export function irLOpnd(o: Opnd) {
         return 0
       }
       // A split view holds no header; a reader that needs one builds it from the locals.
-      if lw.irStrViews[v] ?? false {
-        leaf()
-        return strViewHeader(viewSlotsOf(v))
-      }
+      if isView(v) { return viewAsHeader(v) }
       const s = varSlot(v)
       if s < 0 { return irLMiss("unmapped slot") }
       // A variable read after a later operand's `let` that writes it (a lifted call handing it
@@ -2418,8 +2415,8 @@ function callRef(r: RCallRef, tail: boolean) {
 let lwBuildDst: i32[] = []
 // Each split string view's header locals, by variable (`irStrViewSplit`), minted on first ask; and
 // the locals a slice temp's definition writes its header into instead of building one, by temp.
-let lwViewSlots: {[i32]: i32[]} = Map()
-let lwViewReq: {[i32]: i32[]} = Map()
+let lwViewSlots: i32[][] = []
+let lwViewReq: i32[][] = []
 
 // Right-hand side `r` written again as a read, with no destination a built row is compared to.
 function rhsNoDst(r: Rhs) {
@@ -6670,7 +6667,7 @@ export function irLoopHoistOpen(
   for c in loopHoistCands(condIx, bodyIx, fnIx, own, own2) {
     // A split view's header is in locals already.
     const hv = irReadVarOf(lw, c.hcRecv)
-    const row = if hv >= 0 && (lw.irStrViews[hv] ?? false) { -1 } else { hoistCandRow(c, condIx, bodyIx, fnIx) }
+    const row = if hv >= 0 && isView(hv) { -1 } else { hoistCandRow(c, condIx, bodyIx, fnIx) }
     if row >= 0 {
       let k = 0
       while k < hoistRowReads(row) {
@@ -6693,9 +6690,7 @@ function irHoistRecv(ix: i32): i32 {
     return -1
   }
   const v = irReadVarOf(lw, ix)
-  if v >= 0 && (lw.irStrViews[v] ?? false) {
-    return strViewHeader(viewSlotsOf(v))
-  }
+  if v >= 0 && isView(v) { return strViewHeader(viewSlotsOf(v)) }
   if v >= 0 {
     fbLocalGet(varSlot(v))
     return 0
@@ -6828,22 +6823,46 @@ function cond(o: Opnd, pending: i32[]) {
 // Split view `v`'s definition from slice temp `src`: the slice written into `v`'s header locals.
 function viewAssign(v: i32, src: Opnd, pending: i32[]): i32 {
   const hdr = viewSlotsOf(v)
-  if src is OVar { lwViewReq[src.ov] = hdr }
+  const t = if src is OVar { src.ov } else { -1 }
+  viewReqSet(t, hdr)
   cond(src, pending)
   // A source that did not take the request leaves a header, which fills the locals.
-  if !(src is OVar) || lwViewReq.has(src.ov) {
-    if src is OVar { lwViewReq.delete(src.ov) }
-    return strViewFill(hdr)
-  }
+  if viewReqTake(t).length == 3 || t < 0 { return strViewFill(hdr) }
   return 0
 }
 
+// Whether variable `v` is a split view (`irStrViewSplit`): out of line, so the recursive
+// lowering frames that ask carry no lookup of their own.
+function isView(v: i32): boolean { return lw.irStrViews[v] ?? false }
+
 function viewSlotsOf(v: i32): i32[] {
-  const have = lwViewSlots[v]
-  if have != null { return have }
+  while lwViewSlots.length <= v { lwViewSlots.push([]) }
+  if lwViewSlots[v].length == 3 { return lwViewSlots[v] }
   const s = strViewSlots()
   lwViewSlots[v] = s
   return s
+}
+
+// Asks temp `t`'s slice to write its header into `hdr`; a negative `t` asks nothing.
+function viewReqSet(t: i32, hdr: i32[]) {
+  if t < 0 { return 0 }
+  while lwViewReq.length <= t { lwViewReq.push([]) }
+  lwViewReq[t] = hdr
+  return 0
+}
+
+// Temp `t`'s pending request, withdrawn, or [] when it has none (its slice took it).
+function viewReqTake(t: i32): i32[] {
+  if t < 0 || t >= lwViewReq.length { return [] }
+  const s = lwViewReq[t]
+  lwViewReq[t] = []
+  return s
+}
+
+// A split view `v` read as a value: a header built from its locals.
+function viewAsHeader(v: i32): i32 {
+  leaf()
+  return strViewHeader(viewSlotsOf(v))
 }
 
 // The one reader of a string operand as a header in locals (backing, start, len): a split view's
@@ -6853,7 +6872,7 @@ export function irLViewOf(o: Opnd): i32[] {
   if !(o is OVar) { return [] }
   const v = o.ov
   if v < 0 || v >= lw.irVars.length { return [] }
-  if lw.irStrViews[v] ?? false { return viewSlotsOf(v) }
+  if isView(v) { return viewSlotsOf(v) }
   if !isTemp(v) || !tempDefined(v) || tempSlotOf(v) >= 0 || lw.irInlOwn >= 0 {
     return []
   }
@@ -6861,12 +6880,9 @@ export function irLViewOf(o: Opnd): i32[] {
   const r = tempRhs(v)
   if !(r is RStrOp) || r.soOp != "slice" { return [] }
   const s = strViewSlots()
-  lwViewReq[v] = s
+  viewReqSet(v, s)
   irLOpnd(o)
-  if lwViewReq.has(v) {
-    lwViewReq.delete(v)
-    strViewFill(s)
-  }
+  if viewReqTake(v).length == 3 { strViewFill(s) }
   return s
 }
 
@@ -6874,11 +6890,7 @@ export function irLViewOf(o: Opnd): i32[] {
 export function irLViewWant(): i32[] {
   const k = lwBuildDst.length - 1
   if k < 0 { return [] }
-  const v = lwBuildDst[k]
-  const s = lwViewReq[v]
-  if s == null { return [] }
-  lwViewReq.delete(v)
-  return s
+  return viewReqTake(lwBuildDst[k])
 }
 
 // The stack-order precondition: the temps a node's operands consumed are the ones its body
@@ -7239,7 +7251,7 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
       }
     }
     SAssign => {
-      if lw.irStrViews[n.asDst] ?? false {
+      if isView(n.asDst) {
         // A split view's slice writes its header into the view's locals; nothing is assigned.
         return viewAssign(n.asDst, n.asSrc, pending)
       }
@@ -9045,8 +9057,8 @@ function lwReset(f: IrFn, ctx: GlobalCtx, buf: u8[]) {
   lwGlobalCtx = ctx
   lwMiss = ""
   lwBuildDst = []
-  lwViewSlots = Map()
-  lwViewReq = Map()
+  lwViewSlots = []
+  lwViewReq = []
   lwBuiltNow = []
   lwTempBuilt = []
   lwCurNode = -1
@@ -9190,8 +9202,8 @@ type LwFrame = {
   lfPushed: i32[],
   lfPushing: boolean,
   lfBuildDst: i32[],
-  lfViewSlots: {[i32]: i32[]},
-  lfViewReq: {[i32]: i32[]},
+  lfViewSlots: i32[][],
+  lfViewReq: i32[][],
   lfBuiltNow: i32[],
   lfTempBuilt: i32[],
   lfVarHeaps: i32[],
