@@ -247,7 +247,7 @@ import {
   inStrFix,
   strParseCastHint,
 } from "./check_diag_text"
-import { joinWantAt, seedExpected } from "./check_expected"
+import { joinWantAt, rebankJoinWant, seedExpected } from "./check_expected"
 import {
   checkIdentityBinNode,
   fnEqRefused,
@@ -263,6 +263,7 @@ import {
   constrainEmptyExpr,
   isTypeTy,
   litBaseMeetTy,
+  litJoinOf,
   litPrimMeetTy,
   litSetMeetTy,
   markFieldValue,
@@ -400,7 +401,7 @@ import {
   numLitAdoptCastDst,
   numLitAdoptCastTails,
   numLitAdoptDeep,
-  numLitAdoptTails,
+  numLitAdoptPeer,
   radixTreeF64Pair,
   shiftKeepsLeft,
   shiftLitAdopt,
@@ -432,7 +433,6 @@ import {
   isFloatLitExpr,
   litTreeOps,
   numCastCanFail,
-  numJoinPrim,
   numLitOwnTy,
   numUnionAsConverts,
   numUnionMembersOf,
@@ -454,7 +454,6 @@ import {
   fnJoinSetsOnlySet,
   fnSlotRetWidens,
   isArmSetFit,
-  joinArmFits,
   joinArmLit,
   joinArmTys,
   joinTys,
@@ -502,7 +501,6 @@ import {
 import { noteArrayWriteDemand } from "./check_subst"
 import {
   coalParamDefault,
-  joinByWant,
   tpGradualView,
   tpIfOkAt,
   unionHasDeclaredParam,
@@ -578,6 +576,7 @@ import {
   numUnionMinted,
   softenLitOpTy,
   tyIsNumUnion,
+  tyOfMembers,
 } from "./check_union_mint"
 import { isWideLitJoin } from "./check_wide_lits"
 import { cwUseInOtherFrame, fnDeclIx } from "./check_write_scan"
@@ -1358,27 +1357,20 @@ function coalHitTy(x: i32): i32 {
   return nonNullTy(if hvt >= 0 { hvt } else { elabLiveTyOf(x) })
 }
 
-// The destination banked for `??` `n` at `ix` (`joinWantAt`) its join `ct` takes instead, or -1:
-// when the left holds no value of its own type, only ever `null` or a hole with no non-null part
-// yet, so the result is the default's, checked against the destination as a valued `if`'s arm is.
+// The type `??` `n` at `ix` takes at its banked destination (`joinWantAt`), or -1: its arms are
+// the left's non-null value and the default, joined as a valued `if`'s arms are (`litJoinOf`). A
+// left that is only ever `null` contributes no arm. A left that needs converting to reach the
+// destination keeps the coalesce's own delivery, since its operand node also holds the `null`.
 function coalLitJoinOf(n: BinExpr, ix: i32, lt: i32, rt: i32, ct: i32): i32 {
-  const jw = joinWantAt.get(ix) ?? -1
-  if (
-    jw < 0
-    || ct < 0
-    || tyHasTyVar(jw)
-    || tyHasNullMember(jw)
-    || assignable(ct, jw)
-    || lt < 0
-    || lt >= T.tys.length
-  ) {
-    return -1
-  }
+  if lt < 0 || lt >= T.tys.length { return -1 }
   const lo = tyAt(lt)
-  if !isNullTy(lt) && !(lo is TyNullable && lo.nInner < 0) { return -1 }
-  if !joinArmFits(n.binRight, rt, jw) { return -1 }
-  joinByWant.set(ix, true)
-  return jw
+  if isNullTy(lt) || (lo is TyNullable && lo.nInner < 0) {
+    return litJoinOf(ix, ct, [n.binRight], [rt])
+  }
+  const inner = nonNullTy(lt)
+  const jw = joinWantAt.get(ix) ?? -1
+  if jw < 0 || tyHasNullMember(jw) || !assignable(inner, jw) { return -1 }
+  return litJoinOf(ix, ct, [n.binLeft, n.binRight], [inner, rt])
 }
 
 // `joinTys` for a `??`: functions of differing results join only by their sets, since no adapter
@@ -1388,6 +1380,38 @@ function coalJoinTys(a: i32, b: i32): i32 {
   const j = joinTys(a, b)
   fnJoinSetsOnlySet(false)
   return j
+}
+
+// The `??` result over left `lt` and default `rt` when a member of `lt` is an inference hole,
+// else -1: each hole member defers to its pin (`HD_COAL`), which strips its null there; the other
+// non-null members join the default as the tail below does (types.md T5.2).
+function coalHoleFaceJoin(n: BinExpr, lt: i32, rt: i32): i32 {
+  const ms: i32[] = []
+  flattenVariantsInto(lt, ms)
+  const out: i32[] = []
+  const rest: i32[] = []
+  for m in ms {
+    if tyIsParamHole(m) {
+      const cd = coalPinHole(n, rt, m)
+      noteCoalResultHole(cd)
+      out.push(cd)
+    } else if !isNullTy(m) {
+      rest.push(m)
+    }
+  }
+  if out.length == 0 { return -1 }
+  if rest.length > 0 { out.push(coalJoinTys(tyOfMembers(rest), rt)) }
+  return tyOfMembers(out)
+}
+
+// The `HD_COAL` derivation of `??` `n` over hole `base` with default `rt`. The default is kept
+// unwidened, so a pin whose non-null face is a literal union holding it answers that union.
+function coalPinHole(n: BinExpr, rt: i32, base: i32): i32 {
+  let cdDft = litTyOfExpr(n.binRight)
+  if cdDft < 0 { cdDft = rt }
+  const cdFix = (if recJoinFixed(n.binLeft) { "l" } else { "" })
+    + (if recJoinFixed(n.binRight) { "r" } else { "" })
+  return mkCoalHole(cdDft, isF32AdoptingLitExpr(n.binRight), cdFix, base)
 }
 
 function checkCoalesceBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
@@ -1409,16 +1433,23 @@ function checkCoalesceBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
     return rt
   }
   const lt2 = tyAt(lt)
-  if lt2 is TyNullable {
+  // The left's non-null face is the one a null test narrows it to (`nonNullNarrowTy`): a type
+  // variable member reads its deferred non-null part, so a pin binding it to `T | null` reads the
+  // result without the null its default replaced.
+  const face = nonNullNarrowTy(lt)
+  // A bare hole defers the whole `??` to its pin instead (`HD_COAL`, below).
+  if lt2 is TyNullable || face != lt && !(lt2 is TyVar) {
     // D1589 — an open hole has no non-null part yet, so `nonNullTy` hands back the nullable
     // and the default's type is the safe answer: `fillCoalHoleNodes` re-derives it once the fill arrives.
-    if lt2.nInner < 0 {
+    if lt2 is TyNullable && lt2.nInner < 0 {
       if coalHoleDeferOk(rt) {
         noteCoalHole(ix, lt, rt, asked)
         return rt
       }
     }
-    const innerFull = nonNullTy(lt)
+    const innerFull = face
+    const hj = coalHoleFaceJoin(n, lt, rt)
+    if hj >= 0 { return hj }
     // A literal default re-encodes at f32, so keep the result f32 — else `joinTys` widens
     // `f32 + f64`/`f32 + i32` and a downstream f32 slot rejects the demote.
     if primNameOf(innerFull) == "f32" && isF32AdoptingLitExpr(n.binRight) {
@@ -1482,13 +1513,8 @@ function checkCoalesceBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
     return jt
   }
   // A hole left operand defers the whole tail above to the pin (`HD_COAL`): answering `lt` kept
-  // the null `??` removed (D1693). The default is kept unwidened, so a pin whose non-null face
-  // is a literal union holding it answers that union rather than `string`.
-  let cdDft = litTyOfExpr(n.binRight)
-  if cdDft < 0 { cdDft = rt }
-  const cdFix = (if recJoinFixed(n.binLeft) { "l" } else { "" })
-    + (if recJoinFixed(n.binRight) { "r" } else { "" })
-  const cd = mkCoalHole(cdDft, isF32AdoptingLitExpr(n.binRight), cdFix, lt)
+  // the null `??` removed (D1693).
+  const cd = coalPinHole(n, rt, lt)
   if cd >= 0 {
     if monoRecheckDepth == 0 { coalNodeHole[ix] = cd }
     noteCoalResultHole(cd)
@@ -2422,9 +2448,13 @@ function binCheckRightOperand(
       seedExpected(n.binRight, lt)
     }
   }
-  // Contextual typing for a `??` default: seed it with the LHS's non-null shape so an
-  // un-annotated default-lambda param infers, mirroring the `=` seeding.
-  if op == "??" { seedExpected(n.binRight, lt) }
+  // Contextual typing for a `??` default: seed it with the LHS's shape so an un-annotated
+  // default-lambda param infers, mirroring `=`; the joins it reaches take the `??`'s destination,
+  // or none, since the LHS's shape is not one.
+  if op == "??" {
+    seedExpected(n.binRight, lt)
+    rebankJoinWant(n.binRight, joinWantAt.get(ix) ?? -1)
+  }
   // Name the row an index store is about to pin, for the length of that store's value only, so a
   // read of the same place inside the value can pin the element rather than answer `TY_ERR`.
   const savedAsgRow = asgOpenElemRow
@@ -2521,15 +2551,10 @@ function binRadixAdoptSides(n: BinExpr, op: string, sides: i32[]) {
   // other than the `i32` it already has.
   const rLit = binLitSide(n.binRight)
   const lLit = op != "??" && binLitSide(n.binLeft)
-  if rLit || lLit {
-    const lj = numJoinPrim(lt)
-    const rj = numJoinPrim(rt)
-    if lj >= 0 && rj >= 0 {
-      if rLit && lj != TY_I32 { numLitAdoptTails(n.binRight, lj) }
-      if lLit && rj != TY_I32 && !binShiftOp(op) {
-        numLitAdoptTails(n.binLeft, rj)
-      }
-    }
+  // Beside a hole of this function the literal holds the width each pin gives it (`HD_LITW`).
+  if rLit { numLitAdoptPeer(n.binRight, lt, binOperandHoleInScope(lt)) }
+  if lLit && !binShiftOp(op) {
+    numLitAdoptPeer(n.binLeft, rt, binOperandHoleInScope(rt))
   }
   // A shift's count is no peer of its operand, nor its operand of the count (owner ruling Q8).
   if !binShiftOp(op) {

@@ -111,8 +111,9 @@ the removal.
   **Check WHICH clause admits the module**, though: the same principle separately admits
   "what the LANGUAGE story needs to be complete without third parties", and names
   `std:fmt`, `std:test`, `std:list`, `std:map`/`std:set`, then `std:fs`, `std:args` and
-  `std:io` as the WASI-era additions. A module resting its case on the wrong clause reads
-  as inadmissible to a reviewer who checks it.
+  `std:io` as the WASI-era additions, and (c) admits a small domain library a named consumer
+  in `ROADMAP.md`'s Consumers list needs while VL has no packages. A module resting its case
+  on the wrong clause reads as inadmissible to a reviewer who checks it.
 
 ---
 
@@ -136,6 +137,12 @@ the removal.
   (`tests/cases/modules/reexport-alongside-import/`), and it costs **no host imports** —
   measured. Otherwise every caller pays a second import to write one `is` branch, which is
   exactly the tax a module that cares about its call site is trying to avoid.
+- **Which host does it need?** Any host (a browser, the playground, a wasm module embedded in
+  JS), a filesystem, a process, or a network. The header says so when it is more than any host.
+  An export that runs on any host does not go in a module that needs more, so a program that only
+  stops on a bug (`std:panic`) does not import a process module. Why: a module's import line is
+  what a reader and the embedding host see, and it must not ask for more than the module uses
+  (coordinator ruling, 2026-12-06).
 - **Which floor intrinsics does it declare, and do any belong to another module?** A shared
   cell makes two modules' invariants JOINT, and the header must say which module owns it.
   `std:args` declares `__fs_errno__` — `std:fs`'s — and its only `__trap__` is unreachable

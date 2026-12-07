@@ -390,7 +390,8 @@ print(t("c") || t("d"))
 
 ## <a id="e5"></a>E5. Null operators
 
-<a id="e5-1"></a>**E5.1** `a?.f` and `a ?? b`, and the type of `a ?? b`, are defined in [records.md §T5.2](records.md#t5-2).
+<a id="e5-1"></a>**E5.1** `a?.f` and `a ?? b`, and the type of `a ?? b`, are defined in [records.md §T5.2](records.md#t5-2), and
+how far `?.` guards its chain in [§T5.2a](records.md#t5-2a).
 `??` binds at the loosest binary level ([E1.2](#e1-2)).
 
 ```vl
@@ -1519,6 +1520,10 @@ print(1 in xs) // refused: `in` is not an operator in VL outside a `for` loop's 
 > free if a working `in` is ever wanted.
 
 <a id="e16-2"></a>**E16.2** There is no conditional operator `c ? a : b`. Write `if c { a } else { b }`.
+
+> Why: `if` is already an expression, so a conditional operator would be a second spelling of the
+> same choice. Leaving `?` without a ternary reading keeps it for the null operators (`?.`, and a
+> null-safe index if one is ever added), which then parse with no ambiguity against `c ? a : b`.
 
 <a id="e16-3"></a>**E16.3** `await` is a reserved keyword. It cannot name a binding, and it has no meaning in
 an expression.

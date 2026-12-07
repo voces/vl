@@ -33,6 +33,8 @@ through one reader that applies it.
 - **Producers** (write the fact):
   - `compiler/check_node_tys.vl:nodeTyIxOf`: the template column.
   - `compiler/emit_elab.vl:elabRun`: enumerates instance keys.
+  - `compiler/check_elab_cap.vl:litAdoptTyNote`: a literal adopted at its destination's shape, in
+    the column and, where the template adopted it too, in an instance's record.
 - **Readers** (consume it):
   - `compiler/inst_ty.vl:tyAt` and `compiler/inst_ty.vl:tyAtIn`: the one reader, with and without
     a mono frame.
@@ -62,14 +64,29 @@ through one reader that applies it.
 ## Prevents by construction
 
 A reader of a node's type at an instance getting the template's open type, another instance's
-type, or a join over every instance.
+type, or a join over every instance; and a template node whose type a parameter decides recorded
+at a default that substitution cannot correct, such as a literal operand's width.
 
 ## Status and gaps
 
 Partial: one reader exists, but it does not yet answer from substitution alone.
 - Legacy: the elaboration re-checks each instance's body and the reader prefers its record
   (`compiler/emit_elab.vl:elabNodeTyAt`, `compiler/emit_elab.vl:elabNodeTy`, picked by
-  `compiler/inst_src.vl:instSrcOf`); removed by INST I3.
+  `compiler/inst_src.vl:instSrcOf`); removed by INST I3. It still decides a literal's width
+  where the template records the default ([`hole-infer`](../hole-infer/README.md) names those
+  positions). A node of a nested hole lambda read at its header's key is open under
+  substitution: it is typed only at the lambda's own key. The re-check walks the body with the first check's
+  statement steps (`compiler/check_narrow_flow.vl:bodyWalkOpen`) and keeps its own clobber ledger,
+  but its loop does not set the statement block (`chkStmtBlk`) or the return-tail flags
+  (`retTailPos`, `markValDiscard`, `spineAt`) the first check's does.
+- Legacy: other adoptions retype a node outside `litAdoptTyNote`: a numeric literal's width per
+  instance (`compiler/check_elab_cap.vl:adoptTyNote`), a built literal
+  (`compiler/check_fit_rules.vl:builtTyStamp`), and the column alone for a float or radix literal
+  join (`compiler/check_relate_core.vl:joinFloatLitTails`, `compiler/check_fit_rules.vl:radixLitAdoptWidth`)
+  and a `??` filling a hole (`compiler/check_relate_core.vl:fillCoalHoleNodes`,
+  `compiler/check_relate_core.vl:fillJoinRebank`), and a function-value join, `??` or fresh lambda
+  (`compiler/check_assignable.vl:fvaAdaptJoin`, `compiler/check_assignable.vl:fvaAdaptCoalesce`,
+  `compiler/check_assignable.vl:fvaLamFreshAt`); removed by INST I3.
 - Legacy: mono clones and re-checks each instance and re-runs collect passes over what it minted,
   and the IR builder builds from the clone (`compiler/emit_mono.vl:monomorphize`); removed by INST I2
   for declared generics and INST I3 for hole functions.
@@ -86,6 +103,11 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
   can split or merge instances. A union-member copy is keyed by a `$rep.<i>` entry at its member
   (`compiler/emit_elab.vl:elabStorageEntries`, from `compiler/check_union_inst.vl:unionInstNote`'s
   per-argument note); its re-check decides tests of that parameter as it does a type variable's.
+- Legacy: a parameter a root call hands a tagged function set keys at the closed arrow the call's
+  bind row solves, and the set legacy storage is decided from is a `$fs.<i>` entry beside it
+  ([`fn-param-key`](../proposals/fn-param-key.md), `compiler/fn_param_key.vl:elabFsEntries`); removed
+  by FNREP R4. An untagged set, a call inside an instance and an arrow holding a function still key
+  at the argument's own open type.
 - A copy of a declaration that binds nothing has no key where no root walk keyed a call to it,
   and its slot builds mono's clone. Keying it waits on lifting mono's copy decision
   (`compiler/emit_mono.vl:monoMakeInstanceGo`, which reads pins under the instance being walked)
@@ -97,6 +119,15 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
   (`compiler/emit_capture_frames.vl:scopeTyAt`), so an annotation naming a type parameter bound to
   a generic function stays open; `compiler/emit_classify.vl:letBindTy` holds such a binding at its
   own type. Removed by INST I3's substitution.
+- A hole lambda delivered at a wider numeric result takes that result from the bounds its slot walk
+  reaches (`compiler/emit_elab.vl:elabLamDeliveredNumRet`, the slot fallback beside the wide twins);
+  a delivery site the checker's adapter rewrote is bounded at the type its value enters the adapter
+  at (`compiler/check_core_state.vl:fvaAdaptedFrom`); a recorded type still holding a hole or a type
+  variable leaves the site unbounded. A hole value is adapted from its maker's instance only where
+  `compiler/check_assignable.vl:fvaHoleInstTy` resolves it to the maker's one returned lambda through
+  `const`s and calls; elsewhere one instance delivered at two results shares one closure. The
+  delivered result belongs in the key, I3's substitution, which deletes the fallback, the twins,
+  `fvaHoleInstTy` and the slot walk's read of `fvaAdaptedFrom`.
 - An unwritten empty list has no "none yet" element type, so a key cannot tell a defaulted type
   parameter from one bound by such a list, and `is K[]` on it is decided per instance.
 - The invariant (instance type equals substituted template type) is not checked mechanically; the

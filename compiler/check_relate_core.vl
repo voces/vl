@@ -289,6 +289,7 @@ import {
   HD_HWR,
   HD_ITER1,
   HD_ITER2,
+  HD_LITW,
   HD_OFLD,
   HD_PARAM,
   HD_RET,
@@ -360,6 +361,7 @@ import {
   litTakesFloat,
   numCmpOp,
   numLitAdoptDst,
+  numLitWidthAtPin,
   numPairTy,
   valueTailSplit,
 } from "./check_num_adopt"
@@ -499,6 +501,7 @@ import {
   joinWidensMap,
   listJoinStorageDiffers,
   litNumUnionConverts,
+  numNearestOf,
   numWidens,
   numWidensName,
   objNumWidens,
@@ -606,6 +609,7 @@ import {
   tyIsHole,
   tyIsLitUnion,
   tyIsNulValueUnionBox,
+  tyIsParamHole,
   tyJoinMark,
   tyJoinMarked,
   tyJoinMinted,
@@ -758,6 +762,7 @@ import {
   isNumericPrimTy,
   isStringTy,
   isVoidTy,
+  litPeekBaseTy,
   nhOpen,
   nonNullTy,
   nulFoldMemberTy,
@@ -1464,9 +1469,10 @@ export function tvWriteLandTy(dcl: i32, pin: i32): i32 {
   return m
 }
 
-// The member of the declaration `dcl` a write of a value typed `rt` under a narrowing lands on,
-// or `dcl` when it names none: as `writeReNarrowTy`, but a value lands on the member it IS before
-// one it widens to, and a nullable declaration re-narrows its inner type too (D2609).
+// The member of the declaration `dcl` a write of a value typed `rt` lands on, or `dcl` when it
+// names none (types.md T3): the member it is, else its nearest lossless widening, else the sole
+// member it fits, else the one it is the same variant as. A nullable declaration re-narrows its
+// inner type, and one no write has filled yet lands on the value written (D2609).
 export function writeMemberTy(dcl: i32, rt: i32) {
   if rt < 0 || dcl < 0 { return dcl }
   if isNullTy(rt) { return dcl }
@@ -1482,17 +1488,17 @@ export function writeMemberTy(dcl: i32, rt: i32) {
 function nullableMemberOfWrite(dcl: i32, rt: i32): i32 {
   const d = tyAt(dcl)
   if d is TyNullable {
-    if d.nInner < 0 { return dcl }
+    if d.nInner < 0 { return rt }
     const inT = tyAt(d.nInner)
     if inT is TyUnion { return unionMemberOfWrite(dcl, inT.uMembers, rt) }
     if assignable(rt, d.nInner) { return d.nInner }
   }
+  if tyIsDeclaredParam(rt) || tyIsParamHole(rt) { return rt }
   return dcl
 }
 
-// The member of `ms` a written value typed `rt` lands on: the one it IS, else the sole one it is
-// assignable to (an `i32` into `i32 | f64` is the `i32` member, not a widened `f64`); `dcl` when
-// neither names one.
+// The member of `ms` a written value typed `rt` lands on, in `writeMemberTy`'s order (an `i32`
+// into `i32 | f64` is the `i32` member, into `i64 | f64` the `i64`); `dcl` when none names one.
 function unionMemberOfWrite(dcl: i32, ms: i32[], rt: i32): i32 {
   // A union-typed value lands on one member only when every member of it does.
   const rT = tyAt(rt)
@@ -1514,6 +1520,13 @@ function unionMemberOfWrite(dcl: i32, ms: i32[], rt: i32): i32 {
     if !isNullTy(ms[i]) && tySame(w, ms[i]) { return ms[i] }
     i = i + 1
   }
+  const nb = litPeekBaseTy(w)
+  const cs: i32[] = []
+  for m in ms {
+    if numWidens(nb, m) { cs.push(m) }
+  }
+  const near = numNearestOf(cs)
+  if near >= 0 { return near }
   let hit = -1
   let n = 0
   i = 0
@@ -1525,6 +1538,21 @@ function unionMemberOfWrite(dcl: i32, ms: i32[], rt: i32): i32 {
     i = i + 1
   }
   if n == 1 { return hit }
+  // A value several members admit lands on the one it is the same variant as (`{ v: 2 }` into
+  // `Box<i32> | Box<f64>` is the `Box<i32>`).
+  if n > 1 {
+    let same = -1
+    let k = 0
+    for m in ms {
+      if sameVariantTy(w, m) {
+        same = m
+        k = k + 1
+      }
+    }
+    if k == 1 { return same }
+  }
+  // A value typed at a type parameter no member names lands on itself; its instance decides.
+  if tyIsDeclaredParam(rt) || tyIsParamHole(rt) { return rt }
   return dcl
 }
 
@@ -11055,6 +11083,7 @@ export function gnotDeadAtPin(ty: i32, bNames: string[], bTys: i32[]): boolean {
     if k == HD_ITER2 { return false }
     if k == HD_DISC { return false }
     if k == HD_ARMJ { return false }
+    if k == HD_LITW { return false }
     if k == HD_FLD { t = hdBase[row] }
     if k == HD_BINOP { t = hdBase[row] }
     d = d + 1
@@ -11338,6 +11367,14 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     }
     return joinTys(jb, ja)
   }
+  // A literal operand's width: the concrete adoption's rule at the pin, else its own type.
+  if kind == HD_LITW {
+    const lPin = substHoleTy(hdBase[row], bNames, bTys)
+    if lPin < 0 { return -1 }
+    if tyIsHole(lPin) { return rebaseHoleUnder(row, lPin, bNames, bTys) }
+    const lw = numLitWidthAtPin(hdField[row], hdAlt[row], lPin)
+    return if lw >= 0 { lw } else { hdInner[row] }
+  }
   if kind == HD_OFLD {
     const oPin = substHoleTy(hdBase[row], bNames, bTys)
     if oPin < 0 { return -1 }
@@ -11345,6 +11382,8 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     return optFieldAtPin(oPin, hdField[row])
   }
   if kind == HD_RET {
+    const mr = memberCallPinRet(hdRowOf(hdBase[row]), hdAlt[row], bNames, bTys)
+    if mr >= 0 { return mr }
     const inner = substHoleTy(hdBase[row], bNames, bTys)
     if inner >= 0 {
       const fi = callPinFnTy(inner)
@@ -11488,6 +11527,16 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     return rebaseHoleUnder(row, inner2, bNames, bTys)
   }
   return -1
+}
+
+// The result of call `c` whose callee is field derivation `fr` off a hole, at the pin: the
+// member-call order at the pinned receiver answers it as the checker's call does
+// (`memberCallRetAt`, kind 9); -1 for a rung the callee's own derivation answers.
+function memberCallPinRet(fr: i32, c: i32, bNames: string[], bTys: i32[]): i32 {
+  if fr < 0 || hdKind[fr] != HD_FLD || c < 0 { return -1 }
+  const recv = substHoleTy(hdBase[fr], bNames, bTys)
+  if recv < 0 || tyHasHole(recv) || tyHasTyVar(recv) { return -1 }
+  return checkerForceFn(9, c, recv, fr)
 }
 
 // Shared-field access over a struct union: a field present on every member is readable on the

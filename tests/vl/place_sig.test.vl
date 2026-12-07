@@ -98,10 +98,11 @@ it("place sig: a hole parameter's call has one member set per instance", () => {
   if (
     rows.length == 0
     || field(rows[0], "calls") != 3
-    || field(rows[0], "instances") != 2
+    || field(rows[0], "instances") != 4
   ) {
     fail(
-      "want 3 value calls over 2 instances of apply, got:\n" + join(rows, "\n"),
+      "want 3 value calls over 2 instances of apply, and inc and shout each closed at the argument types of apply's call, got:\n"
+        + join(rows, "\n"),
     )
   }
   const want = [
@@ -218,9 +219,13 @@ it(
   () => {
     const src = "function inc(a) { return a + 1 }\nfunction dbl(a) { return a * 2 }\nfunction apply(f, x) { return f(x) }\nfunction outer(g, y) { return apply(g, y) }\nprint(outer(inc, 1))\nprint(outer(dbl, 2))\n"
     const rows = rowsOf(checkCodegen(src, ["VL_PLACE_SIG=1"]).err)
+    // Each of outer's instances keys apply at its own member set (fn-param-key's `$fs`), so the
+    // call agrees, or holds part of today's set where the instances together hold all of it.
     if (
       rows.length == 0
-      || field(rows[0], "agree") != 1
+      || field(rows[0], "agree") + field(rows[0], "narrower")
+        != field(rows[0], "calls")
+      || field(rows[0], "wider") != 0
       || field(rows[0], "setof-opaque") != 0
     ) {
       fail(
@@ -243,5 +248,201 @@ it(
     ) {
       fail("want loc's k read at outer's instance, got:\n" + join(rows, "\n"))
     }
+  },
+)
+
+// A place's set is what flows into it: a copy's later writes, a record re-pointed at another
+// list, and another function's result reaching the same callee each stay out of it.
+const FLOW_CASES: string[][] = [
+  [
+    "function c(a: i32) { return a + a }\nfunction g(a: i32) { return a }\nlet d1 = c\nlet d2 = d1\nd2 = g\nprint(d1(2))\nprint(d2(3))\n",
+    "wider=0",
+  ],
+  [
+    "function c(a) { return a + a }\nfunction g(a) { return a }\nconst xs = [c]\nlet r = { f: xs }\nr = { f: [g] }\nprint(r.f[0](2))\nprint(xs[0](3))\n",
+    "wider=0",
+  ],
+  [
+    "function h1() { return 1 }\nfunction h2() { return 2 }\nfunction c() { return h1 }\nfunction g() { return h2 }\nconst k = c\nconst r = k()\nprint(r())\nlet d2 = c\nd2 = g\nprint(d2()())\n",
+    "r: today={} setOf={h1}",
+  ],
+]
+
+it(
+  "place sig: a set holds what flows into its place, never what only flows out",
+  () => {
+    for c in FLOW_CASES {
+      const rows = rowsOf(checkCodegen(c[0], ["VL_PLACE_SIG=1"]).err)
+      let seen = false
+      for r in rows {
+        if r.includes(c[1]) { seen = true }
+      }
+      if !seen {
+        fail("want a row with `" + c[1] + "`, got:\n" + join(rows, "\n"))
+      }
+    }
+  },
+)
+
+// What unknown code can reach stays opaque: a function written into a container an importer
+// supplies may run with any arguments, and a list a returned exported function hands out may be
+// written anything.
+const ESCAPE_CASES: string[][] = [
+  [
+    "function h(a: i32) { return a + 1 }\nfunction w(cb: (a: i32) => i32) { return cb(1) }\nexport function reg(r: { k: (cb: (a: i32) => i32) => i32 }) { r.k = w; return 0 }\nprint(w(h))\n",
+    "both-opaque=1",
+  ],
+  [
+    "function f(a: i32) { return a + 1 }\nconst hs = [f]\nfunction mk() { return hs }\nexport const k = mk\nprint(hs[0](1))\n",
+    "hs[]: today={f} setOf={?,f}",
+  ],
+]
+
+it("place sig: a value unknown code can reach stays opaque", () => {
+  for c in ESCAPE_CASES {
+    const rows = rowsOf(checkCodegen(c[0], ["VL_PLACE_SIG=1"]).err)
+    let seen = false
+    for r in rows {
+      if r.includes(c[1]) { seen = true }
+    }
+    if !seen {
+      fail("want a row with `" + c[1] + "`, got:\n" + join(rows, "\n"))
+    }
+  }
+})
+
+// A nested function with an instance per binding, walked open, writes its captures into the frame
+// that created it: a function it stores into a captured binding is never lost from that binding.
+const CAPTURE_HEAD = "function one(): i32 { return 1 }\nfunction two(): i32 { return 2 }\n"
+const CAPTURE_CASES: string[] = [
+  "function use(s: (h: () => i32) => void) { s(two) }\nfunction main() {\n  let f = one\n  function setter(h) { f = h }\n  use(setter)\n  print(f())\n}\nmain()\n",
+  "function use(s) { s(two) }\nfunction main() {\n  let f = one\n  function setter(h) { f = h }\n  use(setter)\n  print(f())\n}\nmain()\n",
+  "function main() {\n  let f = one\n  function setter(h) { f = h }\n  const g = setter\n  g(two)\n  print(f())\n}\nmain()\n",
+]
+
+it(
+  "place sig: an open walk of a nested function writes its captures into its creator's frame",
+  () => {
+    for c in CAPTURE_CASES {
+      const rows = rowsOf(
+        checkCodegen(CAPTURE_HEAD + c, ["VL_PLACE_SIG=1"]).err,
+      )
+      let lost = rows.length == 0
+      for r in rows {
+        if r.includes("setOf={one}") { lost = true }
+      }
+      if lost { fail("want f's set to keep `two`, got:\n" + join(rows, "\n")) }
+    }
+  },
+)
+
+// The same captures where the call through the nested function closes its instance: the set is
+// exact, not merely opaque.
+const CAPTURE_EXACT: string[] = [
+  "function use(s: (n: i32) => void) { s(1) }\nfunction main() {\n  let f = one\n  function setter(n) { if n > 0 { f = two } }\n  use(setter)\n  print(f())\n}\nmain()\n",
+  "function outer(x) {\n  let f = one\n  function setter(n) {\n    if n > 0 { f = two }\n    return n\n  }\n  const xs = [1, 2].map(setter)\n  print(xs.length)\n  print(f())\n  return x\n}\nouter(\"a\")\n",
+]
+
+it(
+  "place sig: a nested function's capture closed at its call keeps every write exactly",
+  () => {
+    for c in CAPTURE_EXACT {
+      const rows = rowsOf(
+        checkCodegen(CAPTURE_HEAD + c, ["VL_PLACE_SIG=1"]).err,
+      )
+      if rows.length == 0
+        || field(rows[0], "agree") != field(rows[0], "calls") {
+        fail("want f's call agreeing on {one,two}, got:\n" + join(rows, "\n"))
+      }
+    }
+  },
+)
+
+// A call inside a lambda, a nested function, or one with a hole of its own, whose row names only
+// its generic encloser's binding is read in that encloser's instance, so its set is exact.
+const SHARED_CASES: string[] = [
+  "function inc(a: i32): i32 { return a + 1 }\nfunction dbl(a: i32): i32 { return a * 2 }\nfunction apply(f, x) { return f(x) }\nfunction outer(g, y) {\n  const run = (z: i32) => apply(g, z)\n  return run(y)\n}\nprint(outer(inc, 1))\nprint(outer(dbl, 2))\n",
+  CAPTURE_HEAD
+    + "function outer(x) {\n  let f = one\n  function setter(h: () => i32) { f = h }\n  setter(two)\n  print(f())\n  return x\n}\nouter(1)\n",
+  "function inc(a: i32): i32 { return a + 1 }\nfunction dbl(a: i32): i32 { return a * 2 }\nfunction apply(f, x) { return f(x) }\nfunction outer(g, y) {\n  function inner(w) { return apply(g, y) + w }\n  return inner(1)\n}\nprint(outer(inc, 1))\nprint(outer(dbl, 2))\n",
+]
+
+it(
+  "place sig: a call in a frame sharing its generic encloser's instance is closed",
+  () => {
+    for c in SHARED_CASES {
+      const rows = rowsOf(checkCodegen(c, ["VL_PLACE_SIG=1"]).err)
+      if (
+        rows.length == 0
+        || field(rows[0], "agree") != field(rows[0], "calls")
+        || field(rows[0], "open-instance-calls") != 0
+      ) {
+        fail(
+          "want every call agreeing and none open, got:\n" + join(rows, "\n"),
+        )
+      }
+    }
+  },
+)
+
+it(
+  "place sig: a row naming a hole lambda's own parameter stays open in its encloser",
+  () => {
+    const src = "function inc(a: i32): i32 { return a + 1 }\nfunction dbl(a: i32): i32 { return a * 2 }\nfunction apply(f, x) { return f(x) }\nfunction outer(g, y) {\n  const run = (z) => apply(g, z)\n  return run(y)\n}\nprint(outer(inc, 1))\nprint(outer(dbl, 2))\n"
+    const rows = rowsOf(checkCodegen(src, ["VL_PLACE_SIG=1"]).err)
+    const keys = checkCodegen(src, ["VL_INST_KEYS=1"]).err
+    if rows.length == 0 || field(rows[0], "open-instance-calls") != 1 {
+      fail("want apply's call left open, got:\n" + join(rows, "\n"))
+    }
+    if !keys.includes(" check-only=0 ") {
+      fail("want no key the elaboration does not mint, got:\n" + keys)
+    }
+  },
+)
+
+it(
+  "place sig: a call through a value binds its open member at the call's argument types",
+  () => {
+    const src = "function add(a, b) { return a + b }\nfunction apply2(g, s) { print(g(s, s)) }\nfunction inner(k, h) {\n  for f in [apply2] { f(h, k) }\n}\ninner(0.5, add)\n"
+    const rows = rowsOf(checkCodegen(src, ["VL_PLACE_SIG=1"]).err)
+    let seen = false
+    for r in rows {
+      if r.includes("apply2 g: today={} setOf={add}") { seen = true }
+    }
+    if !seen || rows.length == 0 || field(rows[0], "both-opaque") != 0 {
+      fail(
+        "want apply2 closed at f's argument types, got:\n" + join(rows, "\n"),
+      )
+    }
+  },
+)
+
+it(
+  "place sig: a member call in an instance takes the rung of the instance's receiver type",
+  () => {
+    const src = "type Boxed = { tag: () => string }\ntype Circle = { r: f64 }\nfunction tag(self: Circle): string { return \"c\" }\nfunction g(x) { return x.tag() }\nconst b: Boxed = { tag: () => \"fld\" }\nprint(g(b))\n"
+    const rows = rowsOf(checkCodegen(src, ["VL_PLACE_SIG=1"]).err)
+    let seen = false
+    for r in rows {
+      if r.includes("g x.tag: today={} setOf={<lambda>}") { seen = true }
+    }
+    if !seen {
+      fail(
+        "want g's x.tag through the field's lambda, got:\n" + join(rows, "\n"),
+      )
+    }
+  },
+)
+
+it(
+  "place sig: an instance whose self-function wins over a built-in takes that function",
+  () => {
+    const src = "function fromSelf(): string { return \"self\" }\nfunction fromArg(): string { return \"arg\" }\nfunction filter(self: (() => string)[], p: (f: () => string) => boolean): (() => string)[] { return [fromSelf] }\nfunction h<T>(xs: T[]): T {\n  const ys = xs.filter((f) => true)\n  return ys[0]\n}\nconst r = h([fromArg])\nprint(r())\n"
+    const rows = rowsOf(checkCodegen(src, ["VL_PLACE_SIG=1"]).err)
+    let seen = false
+    for r in rows {
+      if r.includes("r: today={} setOf={fromSelf}") { seen = true }
+    }
+    if !seen { fail("want r to hold fromSelf, got:\n" + join(rows, "\n")) }
   },
 )

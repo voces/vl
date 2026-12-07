@@ -622,9 +622,6 @@ a silent alias/inline divergence — is closed; do not brief it.**
   consistent with audit C4, and not to be confused with the above.
 * `match` over a literal union — `match over a union with literal members is not supported —
   compare them with '==' in an if-chain`. 90 cells. Deliberate, names the fix.
-* `?.length` / `?.size` on a nullable list/string/map — declines because `?.` reaches struct
-  fields only. The message's "non-object" wording is filed under D12; the decline is not a
-  defect.
 * An i32-keyed Map/Set outside its supported positions — `emitProgram: an i32-keyed Map/Set
   is supported as a binding / parameter / return / '| null' / an ARRAY element`. A floor that
   names its own domain. (Its gap is the capture storage class, filed as D4.)

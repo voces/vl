@@ -191,6 +191,7 @@ import {
   ceHeldRow,
   chainProvenCond,
   checkNodeHook,
+  checkerForceFn,
   condProvenTrue,
   efLeaf,
   efSteps,
@@ -220,6 +221,7 @@ import {
   crLiveSlots,
   crPathDropRead,
   crPopSoleTo,
+  crStmtEnter,
   crStmtHolding,
 } from "./check_cr_walk"
 import { inferQuiet, quietEnterFlat, quietLeaveFlat } from "./check_cursor"
@@ -237,6 +239,7 @@ import {
   listEveryTags,
   listIsFitsAcrossRecs,
   listLeafFits,
+  listLitUnionArm,
   listNarrowsElemsOnly,
   listUnionWidest,
   litJoinOf,
@@ -302,6 +305,7 @@ import {
   valDiscarded,
 } from "./check_if_value"
 import { armLit } from "./check_nj_join"
+import { nePushClear, nePushStmt, neWalkOpen } from "./check_narrow_ends"
 import {
   inferRetLogLit,
   inferRetLogSeed,
@@ -525,7 +529,6 @@ import {
   joinTys,
   joinVariantTys,
   judgeOptHoleHints,
-  sameVariantTy,
   sharedUnionFieldTy,
   subtractLeavesNothing,
   subtractTy,
@@ -666,6 +669,7 @@ import {
   tyHasHole,
   tyIsDeclaredParam,
   tyIsHole,
+  tyIsParamHole,
   tyKeyOpen,
   tyMemberWithin,
   tyPathCycles,
@@ -707,6 +711,7 @@ import {
   isNullTy,
   litPeekBaseTy,
   litSetBaseTy,
+  nhOpen,
   nonNullTy,
   tyAdmitsNull,
   tyFloatIntLitTest,
@@ -2365,6 +2370,11 @@ function pathWriteLeavesLoopEntry(tgtIx: i32, rt: i32): boolean {
   return !writeLandsWithin(store, rt, npTys[slot])
 }
 
+// Whether `t` is a type parameter's value, written or a hole: what it stores is its instance's.
+function tyIsTyParamValue(t: i32): boolean {
+  return tyIsDeclaredParam(t) || tyIsParamHole(t)
+}
+
 // Whether a value typed `rt` written into storage `store` lands on a member `cap` holds: each
 // member of a union value lands where it would alone, and `null` needs `cap` to admit it.
 function writeLandsWithin(store: i32, rt: i32, cap: i32): boolean {
@@ -2383,7 +2393,16 @@ function writeLandsWithin(store: i32, rt: i32, cap: i32): boolean {
     return writeLandsWithin(store, rT.nInner, cap)
   }
   const m = writeMemberTy(store, rt)
-  if m == store { return assignable(rt, cap) }
+  // A value that lands on no member, or on itself as a type parameter no member names, is
+  // decided at its instance: the template keeps the narrowing gradually. A write into a
+  // never-filled `let x = null` fills it, so the value is its member.
+  if m == store
+    || m == rt
+      && tyIsTyParamValue(rt)
+      && !tyMemberWithin(rt, store)
+      && !nhOpen(store) {
+    return assignable(rt, cap)
+  }
   return tyMemberWithin(m, cap)
 }
 
@@ -2446,17 +2465,26 @@ function placeCellDeclTy(ix: i32): i32 {
 // The one home for that question, so the bare-name and property-path sides cannot disagree. The
 // target's own narrowing consults `rt` (`writeRetiresOwn`), and a place below it retires
 // unconditionally. An unplaced target is PLACE_NONE and its caller handles it.
-function writeRetiresNarrowing(tgt: i32, rt: i32, p: i32, npTy: i32) {
+function writeRetiresNarrowing(
+  tgt: i32,
+  store: i32,
+  rt: i32,
+  p: i32,
+  npTy: i32,
+) {
   if tgt < 0 { return false }
-  if p == tgt { return writeRetiresOwn(rt, npTy) }
+  if p == tgt { return writeRetiresOwn(store, rt, npTy) }
   return placeBelow(p, tgt)
 }
 
-// Whether a write of a value typed `rt` retires the narrowing to `npTy` of the place it writes:
-// one the narrowing does not admit. A hole admits every write, so its narrowing is retired and
-// re-derived from the value (D3197).
-function writeRetiresOwn(rt: i32, npTy: i32): boolean {
-  return tyIsHole(npTy) || !assignable(rt, npTy)
+// Whether a write of a value typed `rt` into storage `store` retires the narrowing to `npTy` of
+// the place it writes: the member it lands on is not within it (`writeLandsWithin`), the one
+// answer a loop's pre-retirement asks too. A hole admits every write, so its narrowing is retired
+// and re-derived from the value (D3197).
+function writeRetiresOwn(store: i32, rt: i32, npTy: i32): boolean {
+  if tyIsHole(npTy) { return true }
+  if store < 0 || rt < 0 { return !assignable(rt, npTy) }
+  return !writeLandsWithin(store, rt, npTy)
 }
 
 // Whether the write target at `tgtIx` is a field or a cell of a receiver typed as an inference
@@ -2667,6 +2695,29 @@ function objTysMayAlias(a: i32, b: i32): boolean {
   return assignable(na, nb) || assignable(nb, na)
 }
 
+// The type a write of `rt` stores: a list literal into a union is built at its list arm
+// (`listLitUnionArm`, the one choice the store makes too), any other value at its own type.
+function listLitWrittenTy(tgtIx: i32, rt: i32, atIx: i32): i32 {
+  const an = if atIx >= 0 && atIx < P.nodes.length { nodeAt(atIx) } else { null }
+  if !(an is BinExpr) || an.binOp != "=" { return rt }
+  if !(nodeAt(parenPeelIx(an.binRight)) is ArrayLit) { return rt }
+  const st = writeTargetStoreTy(tgtIx)
+  if st < 0 || !(tyAt(nonNullTy(st)) is TyUnion) { return rt }
+  const arm = listLitUnionArm(st, an.binRight)
+  return if arm >= 0 { arm } else { rt }
+}
+
+// The type the write target `tgtIx` stores: a name's declaration, as its write narrowing reads
+// it, else the place's storage.
+function writeTargetStoreTy(tgtIx: i32): i32 {
+  const tn = nodeAt(tgtIx)
+  if !(tn is Ident) { return placeStoreTy(tgtIx) }
+  const s = identSlotOf(tgtIx, tn.identName)
+  const d = narDeclaredTy(s, -1)
+  if d >= 0 { return d }
+  return asgRowStoreTy(s)
+}
+
 // Retire every narrowing the accepted write at `atIx` falsifies, in place — never by pushing a
 // shadowing entry, which would unwind at the end of whatever inner block holds the write and
 // resurrect the narrowing for the statements after it. A property path is marked in `npInvBy`; a
@@ -2677,7 +2728,7 @@ export function retireNarrowingsForWrite(
   atIx: i32,
   preAsgTy: i32,
 ) {
-  let rt = rt0
+  let rt = listLitWrittenTy(tgtIx, rt0, atIx)
   const tgtKey = placeKeyOf(tgtIx)
   // Found, not made: most writes are to places no narrowing names, and a push below makes it.
   let tgtPlace = placeAtKey(tgtIx, tgtKey)
@@ -2715,6 +2766,7 @@ export function retireNarrowingsForWrite(
     }
   }
   let i = 0
+  const tgtStore = placeStoreTy(tgtIx)
   // The member the write re-narrows `tgtKey` to, or -1 when it names none. Pushed after the
   // walk below rather than inside it: a fresh entry would be re-tested by the same loop.
   let pathReTy = -1
@@ -2729,7 +2781,13 @@ export function retireNarrowingsForWrite(
     // legible: `w.f = mk()` is one statement whose right-hand side is checked first, so an opaque
     // `mk` marks the path and the write would otherwise be reported as the call's. The cause is
     // what `pathRetiredByAssign` reads to decide whether the emitter can see the retirement.
-    let hit = writeRetiresNarrowing(tgtPlace, rt, npPlace[i], npTys[i])
+    let hit = writeRetiresNarrowing(
+      tgtPlace,
+      tgtStore,
+      rt,
+      npPlace[i],
+      npTys[i],
+    )
     // An enclosing function's narrowing a nested body writes ends where that body is CALLED,
     // which the call rule settles for both halves; the write runs later than this point.
     if i < crFnNpBase() { hit = false }
@@ -2994,15 +3052,15 @@ function retireNameNarrowing(tgtIx: i32, rt: i32, atIx: i32, preAsgTy: i32) {
     if dcl >= 0 {
       const pre = declTyOf(s)
       let rn = writeReNarrowTy(dcl, rt)
-      // A value typed at a type parameter lands on that member: in the body it is gradually
-      // assignable to every member, but each pin stores it as itself.
-      if rn == dcl && tyIsDeclaredParam(rt) {
+      // A value typed at a type parameter, written or a hole, lands on that member: in the body
+      // it is gradually assignable to every member, but each pin stores it as itself.
+      if rn == dcl && (tyIsDeclaredParam(rt) || tyIsParamHole(rt)) {
         const wm = writeMemberTy(dcl, rt)
         if wm != dcl && tySame(wm, rt) { rn = wm }
       }
       // What the arm join reads a write that kept its narrowing as ending at.
       let keptEnd = rn
-      let retires = writeRetiresOwn(rt, pre)
+      let retires = writeRetiresOwn(dcl, rt, pre)
       // Under a guard the write re-narrows to what it stored, as a declaration-typed write
       // would, even when the narrowing already admitted it (`5` into an `f64` arm).
       if guarded {
@@ -3267,46 +3325,13 @@ export function letFnWriteRow(s: i32, dcl: i32, rhs: i32, m: i32) {
   return fnWriteAliasNote(wt, fd, dcl)
 }
 
-// The type a bare name reads at after an accepted write retired its narrowing: the sole member
-// of its declared type the written value is assignable to. The declared type when the write
-// names no single member, which keeps every null-bearing write reading at the declaration —
-// the rep the emitter's own retirement leaves in place (D1736).
+// The type a bare name reads at after an accepted write retired its narrowing: the member of a
+// union declaration the value lands on (`writeMemberTy`). The declared type when the write names
+// none, or the declaration is not a union, which keeps every null-bearing write reading at the
+// declaration — the rep the emitter's own retirement leaves in place (D1736).
 function writeReNarrowTy(dcl: i32, rt: i32) {
   if rt < 0 || dcl < 0 { return dcl }
-  if isNullTy(rt) { return dcl }
-  const rtT = tyAt(rt)
-  if rtT is TyNullable { return dcl }
-  const d = tyAt(dcl)
-  if d is TyUnion {
-    let hit = -1
-    let n = 0
-    let i = 0
-    while i < d.uMembers.length {
-      if assignable(rt, d.uMembers[i]) {
-        hit = d.uMembers[i]
-        n = n + 1
-      }
-      i = i + 1
-    }
-    if n == 1 { return hit }
-    // A value several members admit lands on the one it is the same variant as (`{ v: 2 }` into
-    // `Box<i32> | Box<f64>` is the `Box<i32>`).
-    if n > 1 {
-      const w = widenLitTy(rt)
-      let same = -1
-      let k = 0
-      i = 0
-      while i < d.uMembers.length {
-        if sameVariantTy(w, d.uMembers[i]) {
-          same = d.uMembers[i]
-          k = k + 1
-        }
-        i = i + 1
-      }
-      if k == 1 { return same }
-    }
-  }
-  return dcl
+  return if tyAt(dcl) is TyUnion { writeMemberTy(dcl, rt) } else { dcl }
 }
 
 // Settle the path narrowing in overlay slot `slot` that the call at `callIx` just ended: bank
@@ -3545,6 +3570,28 @@ export function crStmtLeave() {
   crRows.stmtPend.pop()
   crRows.stmtRd.pop()
   crRows.stmtScopes.pop()
+  return 0
+}
+
+// The steps around a function body's statements, shared by its first check and an instance's
+// re-check so both open the same facts: the block's named functions hoisted (through the hook
+// `checkProgramPass` installs), the push facts (narrowing.md N3.5) and each statement's call rows
+// (N5.1). Answers the mark `neLeave` closes the walk at.
+export function bodyWalkOpen(blockIx: i32): i32 {
+  checkerForceFn(8, blockIx, -1, -1)
+  return neWalkOpen()
+}
+
+export function bodyStmtEnter(stmt: i32) {
+  crStmtEnter(stmt)
+  nePushClear()
+  return 0
+}
+
+// Closes statement `stmt` of function `fnIx`'s body.
+export function bodyStmtLeave(stmt: i32, fnIx: i32) {
+  crStmtLeave()
+  nePushStmt(stmt, fnIx)
   return 0
 }
 
@@ -4352,8 +4399,8 @@ function crCallbackKeeps(fnIx: i32, p: i32, key: string): boolean {
 // to a declaration. Runs after the call is checked, with the statement holding it still open.
 export function crNoteCallBare(callIx: i32) {
   if narFirstIdRow() >= npKind.length || crRows.stmtIxs.length == 0 { return 0 }
-  // A body checked with no statement of its own open (a monomorphization re-check) banks
-  // nothing: the open statement is its caller's.
+  // A body checked with no statement of its own open banks nothing: the open statement is its
+  // caller's.
   if crRows.stmtFns[crRows.stmtFns.length - 1] != crRows.fnBases.length {
     return 0
   }

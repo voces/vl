@@ -14,6 +14,12 @@ import { fieldNearNote } from "./check_suggest"
 import { elabCallDeclNote, elabCapLive, ownTextChecked } from "./check_elab_cap"
 import { recCovArgOf } from "./check_rec_rows"
 import {
+  optLinkLowers,
+  optLoweredAt,
+  optStepLower,
+  optStepOwes,
+} from "./check_opt_chain"
+import {
   BinExpr,
   Call,
   Ident,
@@ -25,7 +31,6 @@ import {
   OptMember,
   P,
   Param,
-  getDeclLabel,
   i32ToStr,
   mkMember,
   mkNull,
@@ -154,7 +159,11 @@ import {
 import { symMem } from "./check_sym_occ"
 import { tpBoundOfName } from "./check_tp_bound"
 import { mapKeyTySupported } from "./check_ty_rep"
-import { holeMemberTy, nonNullNarrowTy } from "./check_type_shape"
+import {
+  holeMemberTy,
+  holePlaceFieldTy,
+  nonNullNarrowTy,
+} from "./check_type_shape"
 import {
   T,
   TY_ERR,
@@ -552,7 +561,8 @@ function checkMemberHoleTy(n: Member, ix: i32, ot0: TyVar, objTy0: i32): i32 {
       }
       // `.length` is the i32 length an array/string/map exposes — treat it as that (not a
       // struct field), so a collection-shaped hole infers without growing a bogus `{length}` shape.
-      return symMem(ix, holeMemberTy(objTy, ot.tvName, n.memProp))
+      const fTy = holeMemberTy(objTy, ot.tvName, n.memProp)
+      return symMem(ix, narrowedReadTy(objTy0, ot0, objTy, n.memProp, fTy))
     }
   }
   // An unbounded `<T>` is an entirely open hole: the member read derives its type as the
@@ -560,9 +570,25 @@ function checkMemberHoleTy(n: Member, ix: i32, ot0: TyVar, objTy0: i32): i32 {
   if tpBoundOfName(ot.tvName) < 0 {
     noteMemCstr(objTy, n.memProp, ix, true)
     const tpFld = mkDerivedHole(HD_FLD, n.memProp, -1, -1, objTy)
-    if tpFld >= 0 { return symMem(ix, tpFld) }
+    if tpFld >= 0 {
+      return symMem(ix, narrowedReadTy(objTy0, ot0, objTy, n.memProp, tpFld))
+    }
   }
   return -1
+}
+
+// The type of field `prop` read off hole `recv`, whose demand went to `base` and typed `fTy`
+// there: the read's own type where `recv` is a record `is` remainder (`holePlaceFieldTy`).
+function narrowedReadTy(
+  recv: i32,
+  rv: TyVar,
+  base: i32,
+  prop: string,
+  fTy: i32,
+): i32 {
+  if recv == base || fTy < 0 || fTy == TY_ERR { return fTy }
+  const r = holePlaceFieldTy(recv, rv, prop)
+  return if r >= 0 { r } else { fTy }
 }
 // `?.prop` off an inference hole or an unbounded type parameter `baseTy`: the read is re-asked
 // at each pin (`HD_OFLD`), and the chain's guard is the field of the hole's non-null face, so a
@@ -636,7 +662,12 @@ function coalPinOpenVal(at: TyMap, ix: i32) {
 }
 
 export function checkIndexNode(n: Index, ix: i32) {
-  const arrTy0 = strLitRecvAt(n.idxArr, checkNodeHook(n.idxArr))
+  const arrRaw = checkNodeHook(n.idxArr)
+  // An index read off a guarded chain is skipped with it (types.md T5.2a).
+  if optStepOwes(n.idxArr, arrRaw) && !(luWriteTgt[ix] ?? false) {
+    return optStepLower(ix, n.idxArr, arrRaw)
+  }
+  const arrTy0 = strLitRecvAt(n.idxArr, arrRaw)
   const idxTy = checkNodeHook(n.idxIndex)
   // Guard the unpinned-hole receiver (`-1` — see the Member-arm note), and a receiver an
   // earlier error typed `TY_ERR`, whose indexing that error already answers.
@@ -943,6 +974,11 @@ export function checkOptMemberNode(n: OptMember, ix: i32) {
     optReadPartOf[parts[1]] = ix
   }
   const t = checkOptMemberRead(n, ix)
+  // A lowered step holds no `?.` read of its own: its parts are never reached.
+  if optLoweredAt(ix) {
+    optReadParts.delete(ix)
+    return t
+  }
   // Each part is delivered into the read's own join, as a value `if`'s arms are, until a
   // delivery of the read stamps them with its own union.
   for op in optReadParts[ix] ?? [] { recordCtxTy(op, t) }
@@ -996,6 +1032,9 @@ function checkOptMemberRead(n: OptMember, ix: i32) {
     omGuardSet(-1, -1)
     return TY_ERR
   }
+  // Off a lowered step, a call or an index, the link reads through the chain's head, whose
+  // plain read refuses a receiver nullable in its own right.
+  if optLinkLowers(n.omDot, n.omObj) { return optStepLower(ix, n.omObj, recv) }
   // A `.` that inherited the chain's guard reads through it, so a field that is nullable in
   // its own right is a plain member access on a nullable value — the same refusal, and the
   // same fix (`o?.y?.z`), the direct spelling gives.
@@ -1033,22 +1072,9 @@ function checkOptMemberRead(n: OptMember, ix: i32) {
     }
     return TY_ERR
   }
-  // `?.` reads a declared struct field, as it refuses a built-in `.length`, so a getter is
-  // refused by name rather than as a missing field (property-access-design.md §D3a).
-  const omGet = getterFnFor(baseTy, n.omProp)
-  if omGet != "" {
-    omGuardSet(-1, -1)
-    tErr(
-      "`?."
-        + n.omProp
-        + "` reads the "
-        + getDeclLabel(omGet)
-        + ", and `?.` reads only a declared struct field — narrow the receiver instead, e.g. `if v != null { v."
-        + n.omProp
-        + " }`",
-      ix,
-    )
-    return TY_ERR
+  // A getter is read as the plain `.` reads it, behind the guard.
+  if getterFnFor(baseTy, n.omProp) != "" {
+    return optStepLower(ix, n.omObj, recv)
   }
   const bt = tyAt(baseTy)
   if bt is TyObj {
@@ -1086,6 +1112,9 @@ function checkOptMemberRead(n: OptMember, ix: i32) {
       return symMem(ix, osf)
     }
   }
+  // A guarded `.` off a hole may read a field or a built-in once filled: lowered here, at the
+  // template, since an instance's re-check does not rewrite the shared body.
+  if n.omDot && bt is TyVar { return optStepLower(ix, n.omObj, recv) }
   if bt is TyVar {
     const oh = optMemberHoleTy(n, ix, bt, recv, baseTy, wasNullable)
     if oh >= 0 { return oh }
@@ -1095,23 +1124,10 @@ function checkOptMemberRead(n: OptMember, ix: i32) {
     if ou >= 0 { return ou }
   }
   omGuardSet(-1, -1)
-  // A nullable receiver here is not "a non-object" — it is an object-less base behind a
-  // `| null`. `?.` reaches declared struct fields only; builtins (`.length`) are unreachable through it.
-  if wasNullable {
-    tErr(
-      "`"
-        + omDotStr(n)
-        + n.omProp
-        + "` is not available on "
-        + tyToStr(recv)
-        + " — `?.` reads a declared struct field, and "
-        + tyToStr(baseTy)
-        + " has none; narrow the receiver instead, e.g. `if v != null { v."
-        + n.omProp
-        + " }`",
-      ix,
-    )
-    return TY_ERR
+  // A member no field arm reads (`.length`, a built-in) is read as the plain `.` reads it,
+  // behind the guard; a union with a non-object member keeps the refusal below.
+  if !isNullTy(recv) && (wasNullable || !(bt is TyUnion)) {
+    return optStepLower(ix, n.omObj, recv)
   }
   // A receiver that is only ever `null` reads `null`, which is what `?.` is for.
   if !n.omDot && isNullTy(recv) { return optReadNullOnly(n, ix) }
