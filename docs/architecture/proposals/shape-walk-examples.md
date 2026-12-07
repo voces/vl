@@ -683,3 +683,104 @@ function readRecord⟨{ id: i32, name: string }⟩(c: Cur, path: string): { id: 
 
 Small instances like `fieldAt⟨i32⟩` and `read⟨i32⟩` (one line, `int32(c, path)`) are candidates for
 the inliner, so the decoder for a flat record is one function of byte compares and leaf reads.
+
+## 9. A binary codec
+
+`toBytes<T>` and `fromBytes<T>` write and read a compact binary form: fixed-width little-endian
+numbers, length-prefixed strings, lists and maps, a tag byte for a nullable, and records field by
+field in the walk's order. The writer appends to a growable `Out` and the reader advances a `Cur`.
+Their helpers (`u8`, `i32`, `i64`, `f64`, `bytes`, and the matching readers) are ordinary VL over
+a `std:buffer` `Buffer`, and are not shown.
+
+```vl
+export function toBytes<T>(o: Out, x: T) {
+  match T {
+    boolean => putU8(o, if x { 1 } else { 0 })
+    i32 => putI32(o, x)
+    i64 => putI64(o, x)
+    f64 => putF64(o, x)
+    string => {
+      putI32(o, x.length)
+      putBytes(o, x)
+    }
+    (infer U) | null => {
+      if x == null { putU8(o, 0) } else {
+        putU8(o, 1)
+        toBytes<U>(o, x)
+      }
+    }
+    (infer E)[] => {
+      putI32(o, x.length)
+      for v in x { toBytes<E>(o, v) }
+    }
+    {[infer K]: infer V} => {
+      putI32(o, x.length)
+      for k, v in x {
+        toBytes<K>(o, k)
+        toBytes<V>(o, v)
+      }
+    }
+    record => {
+      for field f: F in T { toBytes<F>(o, x.[f]) }
+    }
+    _ => refuse "toBytes writes booleans, i32, i64, f64, strings, nullables, lists, maps and records"
+  }
+}
+
+export function fromBytes<T>(c: Cur): T | BytesError {
+  return match T {
+    boolean => (getU8(c) as i32) != 0
+    i32 => getI32(c)
+    i64 => getI64(c)
+    f64 => getF64(c)
+    string => {
+      const s = getString(c, getI32(c) as i32) as string
+      (s as? T) ?? bytesErr(c, "a string outside the field's literal type")
+    }
+    (infer U) | null => if (getU8(c) as i32) == 0 { null } else { fromBytes<U>(c) }
+    (infer E)[] => {
+      const n = getI32(c) as i32
+      const out: E[] = []
+      while out.length < n { out.push(fromBytes<E>(c) as E) }
+      out
+    }
+    {[infer K]: infer V} => {
+      const n = getI32(c) as i32
+      const out: {[K]: V} = Map()
+      let i = 0
+      while i < n {
+        const k = fromBytes<K>(c) as K
+        out[k] = fromBytes<V>(c) as V
+        i = i + 1
+      }
+      out
+    }
+    record => { for field f: F in T: fromBytes<F>(c) as F }
+    _ => refuse "fromBytes reads booleans, i32, i64, f64, strings, nullables, lists, maps and records"
+  }
+}
+```
+
+```vl
+type Point = { y: f64, x: f64, label: string | null }
+const o = newOut()
+toBytes<Point[]>(o, [{ y: 2.0, x: 1.0, label: "a" }, { y: 4.0, x: 3.0, label: null }])
+const back = fromBytes<Point[]>(cursor(o))
+if back is Point[] { print(back[1].x) } // prints 3
+```
+
+The record arm is one record walk. Its fields are read in the walk's order (T9.12), the same order
+`toBytes` wrote them in, so the decoder streams with no field table and no second pass. A `Point`
+is written as `label`, then `x`, then `y`.
+
+What this layout fixes, and what it waits on:
+- **The layout follows field names.** Fields are in ascending byte order of their names, so renaming
+  a field, or adding one that sorts earlier, changes the wire format of every record after it.
+  Stable field ids, the protobuf and bincode answer, belong to the planned field attributes
+  (`f.attr("id")` read as a literal beside `f.name`).
+- **Tagged unions wait on the member walk.** A union of records, such as
+  `{ kind: "circle", r: f64 } | { kind: "square", side: f64 }`, fits no arm today and meets the
+  `refuse`. The planned member walk would write a member index as the tag byte and then the member,
+  and read the tag to pick the member to decode. That index comes from the order the walk visits a
+  union's members in, which is the open question the member walk waits on, since a tag written by
+  one program must be read by another.

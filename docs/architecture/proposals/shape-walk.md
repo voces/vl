@@ -180,6 +180,7 @@ What serde has that this design lacks, and how a VL author would get it:
 
 | serde | here |
 |---|---|
+| stable field ids (protobuf, bincode) | the same field attributes (`f.attr("id")`); until then a binary layout follows field names, so a rename changes the wire format |
 | per-field `rename`, `skip`, `default` | candidate: attributes on the `type` or `new` declaration, read in a walk as literals beside `f.name` (`f.attr("rename")`), so they stay format-agnostic as serde's are. An attribute on a field of an anonymous structural type would be part of its identity, which T4.1 does not allow. |
 | `tag` for enums, `flatten` | waits on the member walk; `flatten` is a record walk over a field's type |
 | one `Serialize` impl, many formats | each format walks the type itself; a shared event walk (one walk, many sinks) is a std design, not a language one |
@@ -203,7 +204,7 @@ the contract a keyed container relies on.
   discharged at the caller's call, which would check the generic once, as Rust's trait bounds do.
   A shape function does not satisfy a method bound until this is designed (T9.11).
 - The member walk over a union's members. It waits on the order it visits them in, which a codec
-  that writes member indexes depends on; serde's structural fingerprint is the candidate.
+  that writes member indexes depends on; serde's structural fingerprint is the candidate. A binary codec's tag byte for a tagged union is that index (examples §9).
 - A shape function used as a value (`const p = fromJson<User>`, `xs.map(toString)`), and a call
   T9.9 dispatches at run time. Both are refused until designed.
 - A `new` type: the serde design serializes one as its base, but T10.2 lets only the brand's own

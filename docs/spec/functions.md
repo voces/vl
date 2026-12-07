@@ -456,7 +456,8 @@ print(p.length + q.length) // prints 2
 <a id="t9-7"></a>**T9.7** A type parameter carries the requirements its body places on it: the operators,
 fields and joins the body uses, and the bound of any generic parameter the body hands it to. A
 call is checked against them, and a call inside a generic body is typed by them. A shape
-function's type parameters are not, unless a union bound decides its match or test ([T9.11](#t9-11)).
+function's matched, tested or walked type parameters are not, unless a union bound decides its
+match or test ([T9.11](#t9-11)).
 
 ```vl
 function add<U>(a: U, b: f64) { return a + b }
@@ -581,21 +582,24 @@ A type test, `if T is X { … } else if T is Y { … } else { … }`, asks the s
 A shape function is a generic function whose body has a type match, a type test or a field walk
 ([T9.12](#t9-12)) on one of its own type parameters, or that passes one of its own type
 parameters, or a type built from one, to a shape function. The declaration alone shows which, and
-an ordinary generic that calls a shape function this way is one too. Its result is annotated. A
-name that is both one of its type parameters and a value in scope is refused where a match or
-test reads it.
+an ordinary generic that calls a shape function this way is one too. A hole parameter
+([T9.5](#t9-5)) counts as a type parameter, so `function log(v) { print(show(v)) }` is one. Its
+result is annotated when it has a type match, test or walk of its own. A name that is both one of
+its type parameters and a value in scope is refused where a match or test reads it.
 
-- **Narrowing.** Inside an arm or a branch, `T` gains the upper bound `readonly X`
-  ([records.md §T4.9](records.md#t4-9)), as through a [T9.2](#t9-2) bound. A value `x: T` keeps the
+- **Narrowing.** Inside an arm or a branch, `T` gains the upper bound `X`, read-only where `X` has
+  slots ([records.md §T4.9](records.md#t4-9)), as through a [T9.2](#t9-2) bound. A value `x: T` keeps the
   type `T`: a member, operator or call on it resolves through `X`, and `x` itself is returned or
   delivered as a `T`. Narrowing gives reads only: a write through a value of `T` (a field, element
   or entry store, or a member that writes, such as `push`) is refused there, since a `T` that fits
   `X` may be `readonly` or hold narrower fields. A value delivered into `T` from
   elsewhere is still checked at each call, since fitting `X` does not make `X` fit `T`.
-- **Opaque.** Outside every arm and branch, a shape function's own type parameter has no bound,
-  and neither has a walk name outside a match on it, nor `T` under `_` or an unbounded `else`. A
-  value of such a type may only be delivered, compared with `null` where the type admits it, or
-  passed to a function, and an operator or member on it is refused ("match `F` first").
+- **Opaque.** A type parameter the function matches, tests or walks has no bound outside its arms
+  and branches, and neither has a walk name outside a match on it, nor `T` under `_` or an
+  unbounded `else`. A value of such a type may only be delivered, compared with `null` (decided at
+  each call), or passed to a function, and an operator or member on it is refused ("match `F`
+  first"). A type parameter the function only passes to a shape function keeps [T9.7](#t9-7)'s
+  requirements, checked at each call.
 - **`infer` patterns.** There are four, and `infer` binds nowhere else: not in a signature and not
   in a type alias.
   - `(infer E)[]`: `E` is the element type.
@@ -618,9 +622,11 @@ test reads it.
 - **Unbounded.** Otherwise the body is checked once, at the declaration. A relation anywhere in it
   whose types involve one of the function's type parameters, a walk name or an `infer` name is
   checked at each call whose types reach it, starting from the outermost call outside every shape
-  function, and the refusal is reported along that chain of calls. Inside a shape function, a call
-  to a shape function at a type built from its own type parameters, walk names or `infer` names is
-  at a part of the call's types, or it is refused ([T9.8](#t9-8)). The parts of a type are the type
+  function, and the refusal is reported along that chain of calls. Inside a shape function with a
+  type match, test or walk of its own, a call to a shape function at a type built from its own type
+  parameters, walk names or `infer` names is at a part of the call's types, or it is refused
+  ([T9.8](#t9-8)). A generic that only passes its type parameter on is not limited this way:
+  `toJson([x])` in it is a closed call at its own instance. The parts of a type are the type
   itself, a record's field types, a list's element type, a map's key and value types, a set's
   element type, a nullable's type without `null`, and the parts of each of these.
 - **Refusals.** A refusal at a call names the call chain that reached it and the step that produced
@@ -801,7 +807,7 @@ In each copy:
 since it is not computed field access, and `x.[f]` is never written.
 
 A record literal `{ for field f: F in T: e }` builds a value of type `T`, with each `e` delivered
-to its field's type `F`. It is a record literal wherever a value is expected, an arm's body
+to its field's type `F`, and the `e`s evaluated in the walk's order. It is a record literal wherever a value is expected, an arm's body
 included.
 
 The walk is refused:
@@ -809,8 +815,8 @@ The walk is refused:
 - over a walk name;
 - where it reads `x.[f]`, or builds field `f` in a record walk, and `F` holds a function type
   anywhere in it: as itself, or as a member, element, value or field. The refusal is "`x.[f]` at
-  field `onClick` reads a function value, which a walk does not carry yet". A walk that reads only
-  `f.name` or `f.index` is not refused;
+  field `onClick` reads a function value, which a walk does not carry yet; a walk that reads only
+  `f.name` or `f.index` is accepted". A walk that reads only those is not refused;
 - when its body holds a lambda or a nested function declaration.
 
 ```vl
@@ -876,11 +882,14 @@ print(count(3)) // refused: `for field` walks a record, and `i32` is not one
 
 > Cost: a walk costs nothing at run time: each copy reads its field at a static position. The
 > code grows with the fields walked, at each instance. A walk over a walk name is refused, so
-> nesting goes through a call, which the instances share. No scaling-shape case holds it yet.
+> nesting goes through a call, which the instances share. Once built, `tests/vl_scaling_shape_test.ts`
+> case "field walk: code linear in fields" holds it.
 
 > Why: Two spellings of a record with the fields in another order are one type
 > ([records.md §T4.1](records.md#t4-1)), so the walk takes the one order that does not depend on
-> the spelling. A flat record is identified by its declaration, so its order is the declared one.
+> the spelling. A flat record is identified by its declaration, so its order is the declared one. A
+> record walk evaluates its fields in that order too, so a decoder that reads a stream field by
+> field can build the record in one walk.
 > `x.[f]` is a spelling of its own because `x.f` reads a field literally named `f`. It only reads:
 > a value of `T` is built whole by a record walk, so a `readonly` field
 > ([records.md §T4.9](records.md#t4-9)) is never written and no type other than `T` is computed. A
@@ -894,8 +903,8 @@ print(count(3)) // refused: `for field` walks a record, and `i32` is not one
 one of its members. Its members are closed types: they name no type parameter. Each member is a
 type and admits only itself, so a record member does not admit a wider record, as a
 [T9.2](#t9-2) bound does, and a bound with a method member may not be a member.
-- A literal argument adopts the one member its type fits, and a literal that fits two members is
-  refused.
+- A literal argument fits a member by its own type, so `1` fits `i32` and `i64` but not `f64`. It
+  adopts the one member it fits, and a literal that fits two members is refused.
 - An argument whose type is not a member does not widen into one, so `<T: i64 | f64>` refuses an
   `i32` variable.
 - A union of members is refused as an argument, and so is a `new` type over a member.
