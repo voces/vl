@@ -30,9 +30,10 @@ of its holes.
    re-base it on the hole it came from, and the template's column holds it where the type depends
    on the hole. A read off a narrowed hole derives from the narrowed hole, so at each pin it reads
    the members that pin's test leaves. A parameter's hole, or a read off one, joined with `null`
-   or a closed type is kept apart as their union, which each pin joins again, as a declared
-   parameter's is (`compiler/check_tp_join.vl:tyParamBesideBare`, `joinTyParamNull`). The field demand of a read off a record `is` remainder goes
-   to the hole the remainder narrows, so the call's argument check sees it member by member.
+   or a closed type is kept apart as their union, which each pin joins again
+   (`compiler/check_tp_join.vl:tyParamBesideBare`, `joinTyParamNull`, over `paramHoleRootOf`).
+   The field demand of a read off a record `is` remainder goes to the hole the remainder narrows,
+   so the call's argument check sees it member by member.
 3. **Return inference.** An un-annotated return is inferred from the body's returns once the body is
    checked. A recursion group has no callee to check first, so its members settle by a fixpoint:
    each member settles, tentative answers a cycle break left are reset, and the group settles
@@ -138,6 +139,12 @@ derivation.
   not, since a lambda's holes take its encloser's owner (`tyVarOwner`); removed by INST I3,
   where a lambda's call reads its scheme's solve, and the template fact it reads, which this
   mechanism does not yet record: a lambda parameter linked to the hole callee's parameter it fills.
+- A read off a parameter's hole is kept apart from a closed type only in the innermost body
+  declaring it, and only for a hole root: a read off a declared type parameter, a read inside a
+  lambda joined with a closed type, and a `??` over a read (`HD_COAL`, its own pin rule) still
+  fold into the read; the template's join also skips the checker's literal-union and held-record
+  steps (`litJoinOf`, `heldRecJoinOf`), which the instance's re-check applies. Removed by L2 S5,
+  which folds the root walk into `tyIsGradualParam`.
 - `compiler/emit_mono.vl` refuses at emit an instance that grows on every call, for a cycle the
   call edges do not record; removed when every call edge, through any function-holding place,
   is recorded.
