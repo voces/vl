@@ -52,3 +52,9 @@
   `jsonPointer`, `jsonEquals` (absent rather than deferred: `==` over refs is already
   structural, so compare by rendering until `==` over a struct union lowers), and stage 3's
   `fromJson<T>` / generic `toJson<T>`, which at `T = Json` IS this `toJson`.
+- **`toJson` keeps its render buffer between calls** (`rendBuf`), up to 64 KiB. Each call used
+  to start from 64 bytes and double, so a 20 KB document paid about nine regrowths (zeroing and
+  copying) per render. Reusing it cut json-render's CPU 25.1% (`wall-ab`, 15 runs, 95% CI
+  −45.4% to −14.1%) on top of `toStringInto`. Only `[0, n)` is read, so stale bytes from an
+  earlier render never reach a result; a larger buffer is dropped so one big document does not
+  pin its memory. Not a caller-visible state: nothing in `toJson`'s contract depends on it.

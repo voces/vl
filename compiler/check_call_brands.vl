@@ -1,0 +1,137 @@
+// `check_call_brands.vl` — the brand-beside-base refusal (spec T10.2) at a call of a generic
+// function. A union the callee's template spells with a type parameter is judged at the types the
+// call bound (T9.1): substitution can put a brand beside its base, or two brands of one base, where
+// no written union does, and `is` cannot tell such members apart. The template's unions are those
+// its nodes' types reach, its own signature included; a body union is minted only at elaboration,
+// where no check refusal can be reported, so it is judged here, at each call.
+import { FuncDecl, nodeAt, nodeChildren } from "./ast"
+import { declWho, siteAtSuffix } from "./check_at_call"
+import { cstrOwnerStack, curFnDeclIx, inferQuiet } from "./check_cursor"
+import { nodeTyIxOf } from "./check_node_tys"
+import {
+  nomUnionRepClashMsg,
+  sameVariantTy,
+  substTyDeepUnbanked,
+  tErr,
+} from "./check_relate_core"
+import {
+  T,
+  TyUnion,
+  TyVar,
+  declKeyOf,
+  nwTyIxs,
+  tyAt,
+  tyChildrenOf,
+} from "./check_types"
+import { i32ListHas } from "./listutil"
+import { tyHasTyVar } from "./tyquery"
+
+// A template union and the node whose type reaches it, per declaration.
+type TplUnion = { tuTy: i32, tuSite: i32 }
+let tplUnions: Map<i32, TplUnion[]> = Map()
+
+export function checkCallBrandsStateReset() {
+  tplUnions = Map()
+  return 0
+}
+
+function tplUnionsOf(declIx: i32): TplUnion[] {
+  const memo = tplUnions.get(declIx)
+  if memo != null { return memo }
+  const out: TplUnion[] = []
+  const seen: i32[] = []
+  const key = declKeyOf(declIx)
+  const stack: i32[] = [declIx]
+  while stack.length > 0 {
+    const ix = stack.pop() ?? -1
+    if ix < 0 { continue }
+    // A nested declaration that binds type parameters of its own is judged at its own calls.
+    const nd = nodeAt(ix)
+    if ix != declIx && nd is FuncDecl && nd.fnTyParams.length > 0 { continue }
+    tplUnionNote(nodeTyIxOf(ix), key, ix, seen, out)
+    for k in nodeChildren(ix) { stack.push(k) }
+  }
+  tplUnions.set(declIx, out)
+  return out
+}
+
+// Notes each union holding a type parameter that type `t` reaches, through every constructor's
+// children; `seen` holds the types already walked.
+function tplUnionNote(
+  t: i32,
+  key: i32,
+  site: i32,
+  seen: i32[],
+  out: TplUnion[],
+): i32 {
+  if t < 0 || t >= T.tys.length || i32ListHas(seen, t) || !tyHasTyVar(t) {
+    return 0
+  }
+  seen.push(t)
+  if tyAt(t) is TyUnion && !tyNamesForeignParam(t, key, []) {
+    out.push({ tuTy: t, tuSite: site })
+  }
+  const kids: i32[] = []
+  tyChildrenOf(t, kids)
+  for k in kids { tplUnionNote(k, key, site, seen, out) }
+  return 0
+}
+
+// Whether type `t` names a type parameter another declaration than the one keyed `key` binds:
+// substitution is by name, so such a union is judged at that declaration's own calls.
+function tyNamesForeignParam(t: i32, key: i32, path: i32[]): boolean {
+  if t < 0 || t >= T.tys.length || i32ListHas(path, t) { return false }
+  const tt = tyAt(t)
+  if tt is TyVar {
+    return tt.tvKind == "param" && tt.tvBinder >= 0 && tt.tvBinder != key
+  }
+  const kids: i32[] = []
+  tyChildrenOf(t, kids)
+  for k in kids {
+    if tyNamesForeignParam(k, key, [...path, t]) { return true }
+  }
+  return false
+}
+
+// Refuses call `ix` of declaration `declIx` when a union of its template has two members of one
+// runtime representation at bindings `names`/`tys`, naming the body site that spells it.
+export function checkBrandUnionsAtCall(
+  declIx: i32,
+  names: string[],
+  tys: i32[],
+  ix: i32,
+) {
+  if inferQuiet || nwTyIxs.length == 0 || names.length == 0 || declIx < 0 {
+    return 0
+  }
+  // A call inside the declaration's own check binds its parameters to themselves, and its
+  // template is not yet whole.
+  if declIx == curFnDeclIx || i32ListHas(cstrOwnerStack, declIx) { return 0 }
+  for u in tplUnionsOf(declIx) {
+    const ut = tyAt(u.tuTy)
+    if ut is TyUnion {
+      const ms: i32[] = []
+      // Members the substitution makes one type are one member, as a written union dedupes them.
+      for m in ut.uMembers {
+        const sm = substTyDeepUnbanked(m, names, tys)
+        let dup = false
+        for k in ms {
+          if sameVariantTy(k, sm) { dup = true }
+        }
+        if !dup { ms.push(sm) }
+      }
+      const msg = nomUnionRepClashMsg(ms)
+      if msg.length > 0 {
+        const who = declWho(declIx)
+        const what = if u.tuSite == declIx { "the signature" } else { "the body" }
+        const part = if who != "" { what + " of `" + who + "`" } else { what + " of the callee" }
+        tErr(
+          msg + " (" + part + siteAtSuffix(u.tuSite, ix, "spelled") + ")",
+          ix,
+        )
+        return 0
+      }
+    }
+  }
+  return 0
+}

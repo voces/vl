@@ -1,0 +1,202 @@
+// A getter read costs what the call costs (property-access-design.md §A2, §D3a).
+//
+// `v.x` on a getter is rewritten into the call `x(v)` before the emitter runs, so the emitter
+// never learns the difference. This pins the consequence, per optimisation rung, by building
+// the same program spelled several ways and comparing the MODULE BYTES:
+//
+//   1. a lane getter over a `new v128` brand, against a direct call and a UFCS call to the same
+//      body: byte-identical at `-O0`, `-O` and `-O3`, and exactly one `f32x4.extract_lane` in
+//      the optimised module;
+//   2. a field-read getter over a `new { … }` brand, against the raw field read: identical at
+//      `-O` and `-O3` once binaryen has inlined the getter away;
+//   3. the flat-row pattern `stack[i].tt` against `stack[i].tt()`: identical at every rung.
+
+import { fail, it } from "std:test"
+import { IoError, readFile } from "std:fs"
+import { indexOfFrom, join } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import {
+  binaryen,
+  env,
+  mustRun,
+  runIn,
+  scratchDir,
+  writeIn,
+} from "../vl/support/harness"
+
+const LANE_BODY = "__extract_lane_f32x4__(self as! v128, 1)"
+const LANE_PRE = "import { Buffer } from \"std:buffer\"\ntype F4 = new v128\n"
+const LANE_POST = "const b = Buffer(64)\nb.storeF32(4, 7.5)\nconst v = __load_v128__(b.base) as F4\n"
+const FIELD_PRE = "type P = new { a: f32, b: f32 }\nfunction mk(k: f32): P { return { a: k, b: k * 2.0 } }\n"
+const ROW_BODY = "__load_i32__((self as! i32) + TValue.tt)"
+const ROW_PRE = "import { Buffer } from \"std:buffer\"\n"
+  + "flat type TValue = { value: i64, tt: i32, pad: i32 }\n"
+  + "type RowAddr = new i32\n"
+  + "type Stack = new { base: i32, count: i32 }\n"
+  + "function \"[]\"(self: Stack, i: i32): RowAddr {\n"
+  + "  return (self.base + i * TValue.size) as RowAddr\n"
+  + "}\n"
+  + "function setTt(self: RowAddr, v: i32) { __store_i32__((self as! i32) + TValue.tt, v) }\n"
+
+function rowLoop(read: string): string {
+  return "const buf = Buffer(4096)\n"
+    + "const st: Stack = { base: buf.base + 64, count: 8 }\n"
+    + "let i = 0\nwhile i < 8 {\n  st[i].setTt(i * 3)\n  i = i + 1\n}\n"
+    + "let acc = 0\nlet j = 0\nwhile j < 8 {\n  acc = acc + "
+    + read
+    + "\n  j = j + 1\n}\n"
+    + "print(acc)\n"
+}
+
+function laneProgram(decl: string, use: string): string {
+  return LANE_PRE + decl + LANE_POST + use + "\n"
+}
+
+const NAMES = [
+  "laneGetter",
+  "laneCall",
+  "laneUfcs",
+  "fieldGetter",
+  "fieldRead",
+  "rowGetter",
+  "rowUfcs",
+]
+
+function program(name: string): string {
+  const lane = "function y(self: F4): f32 { return " + LANE_BODY + " }\n"
+  const field = "const p = mk(3.0)\n"
+  const row = "function tt(self: RowAddr): i32 { return " + ROW_BODY + " }\n"
+  if name == "laneGetter" {
+    return laneProgram(
+      "get y(self: F4): f32 { return " + LANE_BODY + " }\n",
+      "print(v.y)",
+    )
+  }
+  if name == "laneCall" { return laneProgram(lane, "print(y(v))") }
+  if name == "laneUfcs" { return laneProgram(lane, "print(v.y())") }
+  if name == "fieldGetter" {
+    return FIELD_PRE
+      + "get second(self: P): f32 { return self.b }\n"
+      + field
+      + "print(p.second)\n"
+  }
+  if name == "fieldRead" { return FIELD_PRE + field + "print(p.b)\n" }
+  if name == "rowGetter" {
+    return ROW_PRE
+      + "get tt(self: RowAddr): i32 { return "
+      + ROW_BODY
+      + " }\n"
+      + rowLoop("st[j].tt")
+  }
+  return ROW_PRE + row + rowLoop("st[j].tt()")
+}
+
+// `<dir>/<name>.vl` built at `rung` ("" for -O0) with binaryen's tools; the module path.
+function buildAt(dir: string, name: string, rung: string): string {
+  const src = writeIn(dir, name + ".vl", program(name))
+  const out = dir + "/" + name + rung + ".wasm"
+  const argv = [
+    "env",
+    "VL_WASM_OPT=" + binaryen("wasm-opt"),
+    "VL_WASM_DIS=" + binaryen("wasm-dis"),
+    env("VL_BIN"),
+    "build",
+    src,
+    "-o",
+    out,
+    "--compiler",
+    env("VL_COMPILER_WASM"),
+  ]
+  if rung != "" { argv.push(rung) }
+  const r = runIn(dir, argv)
+  if r.code != 0 {
+    fail(
+      "vl build " + name + " " + rung + " failed: " + decodeUtf8Lossy(r.stderr),
+    )
+  }
+  return out
+}
+
+function bytesOf(path: string): u8[] {
+  const b = readFile(path)
+  if b is IoError { fail("could not read " + path + ": " + b.msg) }
+  return b
+}
+
+function sameBytes(a: string, b: string): boolean {
+  const x = bytesOf(a)
+  const y = bytesOf(b)
+  if x.length != y.length { return false }
+  for i in 0 until x.length {
+    if x[i] != y[i] { return false }
+  }
+  return true
+}
+
+function count(s: string, needle: string): i32 {
+  let n = 0
+  let at = indexOfFrom(s, needle, 0)
+  while at >= 0 {
+    n = n + 1
+    at = indexOfFrom(s, needle, at + needle.length)
+  }
+  return n
+}
+
+function wat(path: string): string {
+  return mustRun(
+    binaryen("wasm-dis"),
+    ["--enable-simd", "--enable-threads", path],
+  )
+}
+
+// A rung's module of every program, in `NAMES` order.
+function modules(dir: string, rung: string): string[] {
+  const out: string[] = []
+  for n in NAMES { out.push(buildAt(dir, n, rung)) }
+  return out
+}
+
+function same(mods: string[], a: i32, b: i32, rung: string) {
+  if !sameBytes(mods[a], mods[b]) {
+    fail(
+      NAMES[a]
+        + " and "
+        + NAMES[b]
+        + " differ at "
+        + rung
+        + "; want byte-identical modules",
+    )
+  }
+}
+
+it("getter codegen: a getter read is the call it is rewritten to", () => {
+  const dir = scratchDir("getter-codegen")
+  // NAMES: 0 laneGetter, 1 laneCall, 2 laneUfcs, 3 fieldGetter, 4 fieldRead, 5 rowGetter, 6 rowUfcs
+  for rung in ["", "-O", "-O3"] {
+    const label = if rung == "" { "-O0" } else { rung }
+    const mods = modules(dir, rung)
+    same(mods, 0, 1, label)
+    same(mods, 0, 2, label)
+    same(mods, 5, 6, label)
+    if rung != "" {
+      same(mods, 3, 4, label)
+      const lanes = count(wat(mods[0]), "f32x4.extract_lane")
+      if lanes != 1 {
+        fail(
+          "laneGetter " + label + ": want 1 f32x4.extract_lane, got \{lanes}",
+        )
+      }
+    }
+    if rung == "-O" {
+      const field = wat(mods[3])
+      // The record may be held as field globals and folded, so at most one field read is left.
+      if count(field, "struct.get") > 1 || count(field, "(call ") != 1 {
+        fail(
+          "fieldGetter -O: want at most one struct.get and no call but the print, got\n"
+            + field,
+        )
+      }
+    }
+  }
+})

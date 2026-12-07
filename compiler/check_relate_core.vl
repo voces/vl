@@ -584,6 +584,7 @@ import {
   mkNullableTy,
   mkObjTy,
   nestParentOf,
+  nhInnerOpen,
   nomNameOfTy,
   nwTyIxs,
   objFieldType,
@@ -1111,7 +1112,7 @@ export function cnhFill(slot: i32, vt: i32) {
 export function nhFillLinked(h: i32, inner: i32) {
   const t = tyAt(h)
   if t is TyNullable {
-    if t.nInner >= 0 { return 0 }
+    if !nhInnerOpen(t.nInner) { return 0 }
     // The inner a nullable is minted with: one string literal is its one-member set, so a filled
     // hole is the same `K | null` type the annotation spells (`strLitAsSet`, D17882).
     t.nInner = strLitAsSet(inner)
@@ -1265,7 +1266,9 @@ function constrainEmptyD(srcTy: i32, dstTy: i32, depth: i32, amb: i32[]) {
   match d {
     TyNullable => {
       // A container null hole delivered to a nullable slot takes the slot's `T` (D2506).
-      if d.nInner >= 0 && cnhIsOpen(srcTy) { return cnhFill(srcTy, dstTy) }
+      if !nhInnerOpen(d.nInner) && cnhIsOpen(srcTy) {
+        return cnhFill(srcTy, dstTy)
+      }
       // A nullable destination pins the same holes its inner shape does: a `string[] | null`
       // field or map value accepts a non-null `[]`, and the hole behind it needs the element
       // rep either way.
@@ -1499,7 +1502,7 @@ export function writeMemberTy(dcl: i32, rt: i32) {
 function nullableMemberOfWrite(dcl: i32, rt: i32): i32 {
   const d = tyAt(dcl)
   if d is TyNullable {
-    if d.nInner < 0 { return rt }
+    if nhInnerOpen(d.nInner) { return rt }
     const inT = tyAt(d.nInner)
     if inT is TyUnion { return unionMemberOfWrite(dcl, inT.uMembers, rt) }
     if assignable(rt, d.nInner) { return d.nInner }
@@ -2404,7 +2407,7 @@ function asPinHolds(from: i32, to: i32): boolean {
   // A union or nullable operand casts to the members the type test names (`tyTestMemberFit`),
   // as `checkCastUnionArm` asks it.
   if f is TyUnion || f is TyNullable {
-    if f is TyNullable && f.nInner < 0 { return true }
+    if f is TyNullable && nhInnerOpen(f.nInner) { return true }
     const ms: i32[] = []
     flattenVariantsInto(from, ms)
     for m in ms {
@@ -2655,7 +2658,7 @@ function openNullHoleJoin(a: i32, b: i32): i32 {
 // Whether `t` is an open inferred-null hole: a nullable whose inner no write has set (D1576).
 function tyIsOpenNullHole(t: i32): boolean {
   const n = tyAt(t)
-  return n is TyNullable && n.nInner < 0
+  return n is TyNullable && nhInnerOpen(n.nInner)
 }
 
 // A caller's running join: the type its last plain variant join built (`ty`), whether that join
@@ -5363,7 +5366,7 @@ function tysShareValue(a: i32, b: i32): boolean {
 // The diagnostic for a union two of whose members are distinct to the checker but one value
 // shape to the emitter, or "" when every member is separable — a nominal brand is a second
 // index erased before the emitter runs, so a brand and its base reach a union box's tag identically.
-function nomUnionRepClashMsg(members: i32[]) {
+export function nomUnionRepClashMsg(members: i32[]) {
   if nwTyIxs.length == 0 { return "" }
   let i = 1
   while i < members.length {
@@ -13051,7 +13054,7 @@ function substNullableTy(
   let n2 = substTyDeep(t.nInner, bNames, bTys)
   if (
     n2 != t.nInner
-    && t.nInner >= 0
+    && !nhInnerOpen(t.nInner)
     && tyJoinMark(tyIx) > 0
     && tyAt(t.nInner) is TyUnion
   ) {
@@ -14001,7 +14004,7 @@ function nulFoldTieRecordGo(m: i32, seen: i32[]) {
   if m < 0 || i32ListHas(seen, m) { return 0 }
   seen.push(m)
   const mt = tyAt(m)
-  if !(mt is TyNullable) || mt.nInner < 0 { return 0 }
+  if !(mt is TyNullable) || nhInnerOpen(mt.nInner) { return 0 }
   const rec = tyAt(mt.nInner)
   if !(rec is TyObj) { return 0 }
   let i = 0
@@ -14020,7 +14023,7 @@ function nulFoldTieReach(f: i32): i32 {
   const ft = tyAt(f)
   return match ft {
     TyArray => nulFoldTieReach(tyElemOf(ft))
-    TyNullable => if ft.nInner >= 0 && tyAt(ft.nInner) is TyObj { f } else { nulFoldTieReach(ft.nInner) }
+    TyNullable => if !nhInnerOpen(ft.nInner) && tyAt(ft.nInner) is TyObj { f } else { nulFoldTieReach(ft.nInner) }
     // No other field type leads to a tied record.
     TyPrim | TyErr | TyObj | TyFunc | TyUnion | TyMap | TyVar | TyLit | TyNeg => -1
   }
