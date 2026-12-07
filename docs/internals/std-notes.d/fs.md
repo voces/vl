@@ -147,7 +147,7 @@
   it), the mirror of slot 9, so `fsSlotTouchesMemory` covers both. Both handlers loop until
   every byte is written (`write_all`), so a short count is never success, and a zero-length
   source still opens the file, so a replace truncates. Measured by
-  `tests/vl_std_fs_write_test.ts` on 64 MiB: every `Buf` write peaks within 1 MiB of the
+  `tests/vl/std_fs_write.test.vl` on 64 MiB: every `Buf` write peaks within 1 MiB of the
   fill alone, while the whole-array `writeFile` peaks ~128 MiB higher (the `u8[]` copy plus
   the host's `Vec`).
 - **An empty `[]` into `u8[] | Buf` needed a compiler fix (D2201)**: the union box built the
