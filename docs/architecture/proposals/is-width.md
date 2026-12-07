@@ -79,10 +79,10 @@ field test, and the tested row itself is field-tested when it is only partly in 
 the same rows. A template and each instance over a box answer alike.
 
 **Step 3.** These stay bounded, each with the run-time test it waits on:
-- a read-only view the pattern covers is covered for the test and the then-arm's narrowing, but
-  the else arm's residual (`compiler/check_relate_core.vl:subtractTy`), `match` coverage and `as`
-  still read the member as only partly in, so `match` asks for the view's own arm and `as` refuses
-  it;
+- a read-only view the pattern covers is covered for the test, the then-arm's narrowing, `match`
+  coverage and `as`, but the else arm's residual (`compiler/check_relate_core.vl:subtractTy`,
+  matching by `sameVariantTy`) keeps it, so the else side, and a later `match` arm, still hold the
+  view;
 - `isTestMemberAnswer` answers "no" for a member of another field-name set that the pattern does
   not cover, as an unboxed record's row does: a downward test is not yet never, since a flow join
   may name a narrower arm than the box holds;
