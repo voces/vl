@@ -1,3 +1,4 @@
+import { callRefBundleTail } from "./fnrep_conv"
 import {
   mapShapeFoldSet,
   mapShapeIsMono,
@@ -26446,6 +26447,14 @@ function mfNulUnitToRef(
 // The refusal of a callback no instance closes at the list's element type.
 const MF_CB_OPEN = "emitProgram: a .map/.filter callback needs an instance at the list's element type, and none was built for this call"
 
+// The `$fnsig` type `.map`/`.filter` call `callIx`'s loop calls its callback at, or -1; the plan's
+// `mfSig`, read without reserving the plan's frame.
+export function mapFilterCallbackSig(callIx: i32, fnIx: i32): i32 {
+  const c = nodeAt(callIx)
+  if !(c is Call) || c.callArgs.length != 1 { return -1 }
+  return mfCallbackSigOf(c.callArgs[0], mfCallbackFe(c.callArgs[0], fnIx), fnIx)
+}
+
 // The plan of `.map`/`.filter` call `callIx`, asked where legacy's arm asks it.
 export function mapFilterPlanOf(callIx: i32, fnIx: i32): MfPlan {
   const c = nodeAt(callIx)
@@ -26522,7 +26531,7 @@ export function mfRecvTail(p: MfPlan, fnIx: i32) {
 }
 
 // After a `.map`/`.filter` callback's closure value is stored in `cL`: the loop and the result.
-export function mfLoopTail(p: MfPlan, cL: i32) {
+export function mfLoopTail(p: MfPlan, cL: i32, bun: i32, bf: i32) {
   const srcWrap = p.mfSrc.srcWrap
   const srcBack = p.mfSrc.srcBack
   const srcElemRef = p.mfSrc.srcElemRef
@@ -26578,7 +26587,10 @@ export function mfLoopTail(p: MfPlan, cL: i32) {
     // back[i] = call_ref(clo, [elem(i)])
     fbLocalGet(dstL)
     fbLocalGet(iL)
-    if (emitMfInvoke(cL, srcL, iL, srcWrap, srcBack, srcElemRef, sig) < 0) {
+    if (
+      emitMfInvoke(cL, srcL, iL, srcWrap, srcBack, srcElemRef, sig, bun, bf)
+      < 0
+    ) {
       return -1
     }
     fbArraySet(dstBack) // 0xfb 0x0e <dstBack>
@@ -26595,9 +26607,7 @@ export function mfLoopTail(p: MfPlan, cL: i32) {
     fbLocalGet(eL)
     if srcElemRef { fbRefAsNonNull() }
     mfNulUnitSwap()
-    fbLocalGet(cL)
-    fbStructGet(cloStructIdx, 1) // the callee's wasm function index
-    fbCallIndirect(sig, gFnTableIdx)
+    mfCalleeCall(cL, sig, bun, bf)
     fbIf(64)                     // 0x04 if (void)
     fbLocalGet(dstL)
     fbLocalGet(jL)
@@ -28294,14 +28304,24 @@ function emitMfInvoke(
   srcBack: i32,
   srcElemRef: boolean,
   sig: i32,
+  bun: i32,
+  bf: i32,
 ) {
   fbLocalGet(cL)
-  fbStructGet(cloStructIdx, 0)     // env
+  fbStructGet(cloStructIdx, 0) // env
   emitMfElem(srcL, iL, srcWrap, srcBack, srcElemRef)
   mfNulUnitSwap()
+  mfCalleeCall(cL, sig, bun, bf)
+  return 0
+}
+
+// The callback in local `cL` called at `$fnsig` type `sig`: through Bundle field `bf` of `bun`
+// where the decision gave the call one (`callRefBundleTail`), else through its own `id`.
+function mfCalleeCall(cL: i32, sig: i32, bun: i32, bf: i32) {
+  if bf >= 0 { return callRefBundleTail(cL, bun, bf, sig, false) }
   fbLocalGet(cL)
-  fbStructGet(cloStructIdx, 1)     // the callee's wasm function index
-  fbCallIndirect(sig, gFnTableIdx) // 0x11 <fnsig> <table>
+  fbStructGet(cloStructIdx, 1)
+  fbCallIndirect(sig, gFnTableIdx)
   return 0
 }
 
