@@ -44,11 +44,17 @@ expansion at that call's canonical type-argument vector.
   - A record built by a walk becomes a record literal.
   - A call to a shape function becomes a direct reference to its expansion, written as a
     binding, not as a generated name.
-- **Vectors.** The vectors a shape function is expanded at are `inst`'s keys, from the one key
-  producer `compiler/emit_elab.vl:elabRun`.
+- **Vectors.** An expansion is a demand in `compiler/emit_elab.vl:elabRun`'s one worklist, the
+  producer of `inst`'s keys. That worklist runs inside the check, in `vl check` as in a build.
   - A call recorded at an open vector (inside an ordinary generic or an un-annotated function)
-    is substituted through each of its caller's instance keys (`compiler/emit_elab.vl:elabKeyStrFor`).
-  - The phase runs that closure to a fixpoint before the final check.
+    is expanded at each of its caller's instance keys, as the worklist reaches them.
+  - An expansion mints new instances of ordinary generics, and those enter the same worklist, so
+    there is one enumeration of keys, not two.
+  - Until the worklist runs inside the check (an open question below), a call at an open vector
+    is refused at check, never deferred to build.
+- **Hole parameters.** A shape function's hole parameter is solved from its call sites alone:
+  [`hole-infer`](../hole-infer/README.md) reads no demands from a shape body. Its solved type is
+  part of the canonical vector.
 - **Checker, at the declaration.** It checks once, at the declaration:
   - the signature, whose result T9.11 requires;
   - each shape construct's form: the left side of a type test or a walk names a type parameter,
@@ -73,11 +79,13 @@ expansion at that call's canonical type-argument vector.
   - The whole program is re-checked once, with `compiler/check_pins.vl:checkProgramResumed`,
     after the last round. It is not re-checked per round, so a decoder nested d levels deep costs
     d rounds over its expansions and one re-check of the program.
-- **Termination.** A walk or an `infer` pattern binds only a part of a vector. A type is a
-  regular tree, so it has finitely many parts, and the canonical memo closes every cycle among
-  them. A call whose type argument is built from a type parameter, a walk name or an `infer` name
-  is refused at the declaration by T9.8. So the rounds end.
-- **Unlike `pinDeepIs`:**
+- **Termination.** Every component of an expansion's vector must be a part of a component of a
+  root vector. A root vector comes from a caller outside every shape function, or is T9.5's
+  default. An expansion at any other vector is T9.8's refusal, naming the chain. A type is a
+  regular tree with finitely many parts, so the rounds end. This covers growth that is inferred
+  (`return enc([x])`) and chains through ordinary generics. The declaration-time T9.8 check is an
+  earlier report of the same refusal.
+- **Unlike `pinDeepIs`, once the worklist runs inside the check:**
   - shape bodies are checked even when an unrelated error exists elsewhere;
   - shape bodies are checked in a partial-graph check;
   - a shape function no call reaches is expanded and checked at T9.5's default, as an uncalled
@@ -92,7 +100,10 @@ expansion at that call's canonical type-argument vector.
   - **Derived `toString`.** There is no compiler producer to delete. A template hole calls a type's
     own `toString(self: T)`, and a composite with none has no rendering. That rendering becomes a
     std walk in `std:fmt`, in the step after the slice. It needs the vectors bullet above, because
-    a hole inside a generic is a call at an open vector.
+    a hole inside a generic is a call at an open vector. The hole renderer today counts a
+    `toString` with no type parameters only (`compiler/driver.vl:modTplWellFormed`), so a `toString<T>`
+    walk is reached by the hole's render resolution explicitly. Changing the export's signature
+    goes to `std-api-reviewer`.
   - **Structural `==`.** It stays with [`eq-plan`](eq-plan.md). It compares across
     representations (`i32` against `i64`, packed lists against wider ones), which no walk over one
     `T` sees. A walk would duplicate the plan, not replace it.
@@ -103,11 +114,16 @@ expansion at that call's canonical type-argument vector.
     `f.index`, calls between shape functions with the memo, and closed vectors only.
   - The acceptance program is `fromJson<T>(s): T | JsonError` for a record with no record-typed
     fields, holding `i32`, `f64`, `string` and nullable fields. It reads keys in input order into
-    a record started from `zero<T>()`, with a `seen` mask indexed by `f.index`, and builds no
-    `Json`.
+    a record started from `zero<T>()`, with a `seen` list of booleans indexed by `f.index`, so
+    a record of any width decodes, and builds no `Json`.
   - It is measured against `parseJson` followed by deep `is`, and against Node's `JSON.parse`.
 
 ## Open questions
+
+- How one expansion is checked alone, and which pin phases it runs: the check and its pin
+  phases are whole-program today.
+- A record with a `readonly` field, which a decoder cannot write through `x.[f]` after
+  `zero<T>()`: one local per field, or a refusal the design owes.
 
 - Whether `elabRun`'s key enumeration can run inside the pin loop. If it cannot, a function that
   calls a shape function at an open vector becomes a shape function itself, and an un-annotated
