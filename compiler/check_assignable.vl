@@ -310,6 +310,7 @@ import {
   covarTwoUnionsErr,
   covarWriteThroughErr,
   deliversNullLit,
+  fnArmFitOf,
   fnSetFitsUnionArms,
   fnUnionArmAmbiguous,
   freshMapAtDstStorage,
@@ -1250,7 +1251,13 @@ function genFnValueCstrsAt(srcExpr: i32, srcTy: i32, dstTy: i32) {
   let dt = dstTy
   const dn = tyAt(dt)
   if dn is TyNullable { dt = dn.nInner }
-  if dt >= 0 { genValueDstTy.set(parenPeelIx(srcExpr), dt) }
+  // A union destination delivers the value at the one function arm it fits (`fnArmFitOf`). A
+  // call's replay of the callee's deferred bounds (`ifaceSolveAt`) delivers a `return` outside
+  // `stampsHeld`, so it is excluded by its own depth.
+  if dt >= 0 && tplOwnDelivery() && ifaceSolveDepth == 0 {
+    const arm = if tyAt(dt) is TyUnion { fnArmFitOf(dt, srcTy) } else { -1 }
+    genValueDstTy.set(parenPeelIx(srcExpr), if arm >= 0 { arm } else { dt })
+  }
   // At a concrete destination a nested generic is the function-value adapter's to check, which
   // reports the same demand as its reason.
   const open = tyHasTyVar(dt)
@@ -1569,9 +1576,18 @@ export type SolveAt = {
 export function ifaceSolveAt(at: SolveAt, from: i32, to: i32) {
   const fresh = instFreshOf(at.callee, at.ix)
   if fresh.length > 0 { instFreshSet(fresh) }
+  ifaceSolveDepth = ifaceSolveDepth + 1
   ifaceSolveSteps(at, from, to)
+  ifaceSolveDepth = ifaceSolveDepth - 1
   if fresh.length > 0 { instFreshSet(Map()) }
   return 0
+}
+
+// Whether the check running is the template's own: a quiet probe, a call's re-check of a generic
+// body's bounds (`stampsHeld`) and a pinned re-check each deliver a value at one instance's types,
+// so only the template's own check records or rewrites a delivery.
+function tplOwnDelivery(): boolean {
+  return !inferQuiet && !stampsHeld && monoRecheckDepth == 0
 }
 
 // The empty lists callee `fn`'s body allocates still open when its first call is solved, and the
@@ -1582,6 +1598,8 @@ let instFreshByCall: Map<i32, Map<i32, i32>> = Map()
 // By node: the type a declared generic function read as a value is delivered at, which names its
 // instance at each instance of the reading body (`tyAtValueDst`).
 export let genValueDstTy: Map<i32, i32> = Map()
+// How many calls' replays of their callee's deferred bounds (`ifaceSolveAt`) are open.
+let ifaceSolveDepth = 0
 let instArenaLen = 0
 
 // check_assignable.vl's per-compile tables back to their initial values: each is keyed by node or
@@ -1591,6 +1609,7 @@ export function checkAssignableStateReset() {
   instFreshByCall = Map()
   instArenaLen = 0
   genValueDstTy = Map()
+  ifaceSolveDepth = 0
   fvaAliasConflicted = []
   fvaAliasDecl = []
   fvaAliasElem = []
@@ -6635,7 +6654,7 @@ export function fvaAdapt(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   const encOk = fvaEnclosingOk || fvaOwnTyVarsOnly(srcTy, dstTy)
   fvaEnclosingOk = false
   fvaValueRowNote(srcTy, dstTy)
-  if inferQuiet || stampsHeld || monoRecheckDepth > 0 { return false }
+  if !tplOwnDelivery() { return false }
   if srcExpr < 0 || srcTy < 0 || dstTy < 0 { return false }
   if srcTy >= T.tys.length || dstTy >= T.tys.length { return false }
   // A join typed at the destination still carries each tail's own function value.
