@@ -4,6 +4,7 @@
 // it runs only under `gFnrepShadow` and changes no byte of any output. Container places are keyed
 // by rep (records by rep and kid, lists and maps by rep, box arms by box and arm rep), so moving a
 // record, list, map or box joins the places of the reps involved, never a place of its own.
+import { cloLifted } from "./ir_lift"
 import {
   PC_KID,
   PlaceClasses,
@@ -5453,12 +5454,40 @@ export function fieldPlaceKeys(): i32[] {
   return out
 }
 
-// member-at-signature step 3: a closure creation in a class stored as closures whose walked
-// calls are all at one `$fnsig` key other than its slot's own, at a type its own is assignable to
-// (T8.3), stores a conversion entry (`fnrepConvSet`); a class called at two keys, or in a keyed
-// instance, keeps its creations at their slot's entry.
+// The classes a call the walk did not record may go through: a builtin's call of a callback, an
+// extern's, a place in a declined unit, or a declined caller of one of the class's result units.
+function unseenCallClasses(): {[i32]: boolean} {
+  const out: {[i32]: boolean} = Map()
+  for e in exPlace { out[find(e)] = true }
+  const callers = callersByCallee()
+  let q = 0
+  while q < placeUnit.length {
+    const u = placeUnit[q]
+    if u >= 0 && (declinedUnit[u] ?? false) { out[find(q)] = true }
+    if u >= 0 && placeKind[q] == "r" {
+      for cu in callers[u] ?? [] {
+        if declinedUnit[cu] ?? false { out[find(q)] = true }
+      }
+    }
+    q = q + 1
+  }
+  let v = 0
+  while v < vcPlace.length {
+    if vcPlace[v] >= 0 && builtinCallOf(vcAt[v]) {
+      out[find(vcPlace[v])] = true
+    }
+    v = v + 1
+  }
+  return out
+}
+
+// member-at-signature step 3: a closure creation in a class stored as closures (decided Closure,
+// or held at today's storage) whose calls the walk all recorded (`unseenCallClasses`), at one
+// `$fnsig` key other than its slot's own and at a type its own is assignable to (T8.3), stores a
+// conversion entry (`fnrepConvSet`); any other creation keeps its slot's entry.
 export function irFnrepConvNote() {
   fnrepConvsClear()
+  const unseen = unseenCallClasses()
   const byClass: {[i32]: i32[]} = Map()
   let c = 0
   while c < crPlace.length {
@@ -5466,11 +5495,11 @@ export function irFnrepConvNote() {
       const r = find(crPlace[c])
       const di = decRoot[r] ?? -1
       const w = decWhy[r] ?? ""
-      // A class held for its type column (`held-shared-set`, `held-keyed-plain`) keeps today's
-      // storage, a closure at a closure creation, and the walk saw every call through it.
-      const kept = w == "held-shared-set" || w == "held-keyed-plain"
+      // A held class keeps today's storage, a closure at a closure creation.
+      const held = w.slice(0, 5) == "held-"
       if di >= 0
-        && (decKind[di] == "closure" && w.slice(0, 5) != "held-" || kept) {
+        && !(unseen[r] ?? false)
+        && (decKind[di] == "closure" || held) {
         const cs = byClass[r] ?? []
         cs.push(c)
         byClass[r] = cs
@@ -5512,7 +5541,9 @@ export function irFnrepConvNote() {
         crDecl[c2],
         if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 },
       )
-      if k != cloSigKeyExt(fe)
+      const sigOk = cloSigKeyExt(fe) != "" && !cloLifted(fe)
+      if sigOk
+        && k != cloSigKeyExt(fe)
         && own >= 0
         && !irTyOpen(own)
         && assignable(own, t) {
