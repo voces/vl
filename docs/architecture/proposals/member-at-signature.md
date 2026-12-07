@@ -2,7 +2,7 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `member-at-signature`
 
-**Status:** planned
+**Status:** partial
 
 **Spec:** [T8.3](../../spec/types.md#t8-3) (a function used at another function type behaves
 exactly as a hand-written wrapper would); no new rule.
@@ -31,16 +31,16 @@ an arm of a union) gets none, and the call meets the member's own signature.
   (`tagArmConverted`), so the conversion is made per arm, at the call.
 - **Closure classes:** a decided Closure class stores a table index, called through
   `call_indirect` at the call's signature, so a member at another signature needs a conversion
-  unit `u@s`. It is the member's table thunk: `compiler/ir_fnrep.vl:irFnrepConvNote` records, for
-  each capturing or one-signature member slot, the one `$fnsig` key every value call through its
-  classes makes (`compiler/fnrep_state.vl:fnrepConvSet`), when its own type is assignable to the
-  call's; where that key's functype is not the slot's own (`compiler/fnrep_conv.vl:convThunkKey`),
-  the table entry at the slot's id is a thunk declared at the call's signature
-  (`compiler/ir_build.vl:buildConvThunk`) that delivers each parameter at the member's, passes the
-  env of a capturing member, and delivers the result at the call's. The stored index, the closure
-  struct and the call are unchanged. A slot whose classes call it at two keys, or by a call inside
-  a keyed instance (whose call node is the template's), keeps its own entry and traps at the other
-  signature: one value called at two signatures is a Bundle, owed by FNREP R2's bundle step.
+  unit `u@s`: an `IrFn` of `s`'s parameters calling `u`, one per member unit and signature,
+  sharing a capturing member's environment, with a table entry of its own that the Closure
+  creation's stored index reads. `compiler/ir_fnrep.vl:irFnrepConvNote` demands one
+  (`compiler/fnrep_state.vl:fnrepConvSet`) for each creation in a class the decision decided
+  Closure and holds nothing of, every call through which is at one signature `s` that the member's
+  own type is assignable to (T8.3); the entries take table slots after every function's
+  (`compiler/fnrep_conv.vl`), the IR builds each unit (`compiler/ir_build.vl:irClaimConvThunk`),
+  and the creation stores its entry's id (`compiler/ir_lower.vl:closureIdsAt`). A function's own
+  entry is unchanged, so every other reader of it (a builtin's callback, a direct call of a
+  captured function) still meets the member's own signature.
 - **Legacy co-readers:** `compiler/wasmEmit.vl:tagDispatchArms` (the check-time tag set) and
   `compiler/emit_bundle.vl:bundleFieldOfCall` (the legacy bundle record) serve held classes; the
   decision does not decide Bundle, so a decided Closure class called at several signatures stays
@@ -57,9 +57,9 @@ an arm of a union) gets none, and the call meets the member's own signature.
    trap into a build refusal until step 3 lands.
 2. A union with one function arm is recorded as a place of the class, so a call through the arm
    joins `S`; measured on the corpus before it lands.
-3. The conversion unit for a decided Closure class: the member's table thunk at the one signature
-   its classes call it at (Interface, above). A call inside a keyed instance reads it once the
-   call's key is the instance's.
+3. The conversion unit for a decided Closure class, demanded by `irFnrepDecide` for each member
+   unit and call signature its unit does not have, and read by the Closure creation's stored
+   index.
 4. Then, as its own change, the retirement: the check records, at each site its adapter rewrites,
    the value node the adapter delivers, one column generalising the eta sites' value
    (`compiler/check_elab_cap.vl:fnTagEtaValueAt`). The walk reads that column to record the site
@@ -89,6 +89,17 @@ wider result, a wider parameter or a numeric widening runs (step 3); the A/B ove
 program is unchanged except named improvements. The pins of the adapter's
 bound, `tests/cases/generics/generic-maker-lambda-delivered-at-wider-numeric-result.vl` and
 `tests/cases/closures/hole-maker-value-used-at-two-results.vl`, keep running at every step.
+
+## Status and gaps
+
+Step 3 is built for capturing creations; the gaps, each removed by the step named:
+- A creation whose class calls it at two signatures keeps its function's own entry and traps at
+  the other; its demand is one unit per signature, which a creation storing one id cannot read
+  until the class is a Bundle (FNREP R2's bundle step).
+- A class with a call inside a keyed instance demands nothing: that call's key is read from the
+  template's node (FNREP R4, which keys the call by the instance).
+- A non-capturing member is a function id, not a creation of a closure, so a Closure class that
+  holds it calls its table thunk at the member's own signature (step 3, its function-id creation).
 
 ## Open questions
 
