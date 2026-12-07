@@ -160,6 +160,10 @@ What serde has that this design lacks, and how a VL author would get it:
   its brand, so serde's decision F (a newtype written as its base) holds with no brand made
   outside it. This is the same mechanism as the per-type override for `rename`, `skip` and
   `default`.
+- A function type's structure: a pattern for its parameters and result, `(infer A) => infer R`,
+  and a variadic parameter pattern. They wait on the function-storage rework (FNREP R4), which takes
+  storage out of the function type, and they move toward the type-level language Q25 does not
+  recommend. Until then a function type is matched only as `function`.
 - A key dispatch that lowers to a switch on the key's bytes, `match k { for field f: F in T: f.name
   => … }`, instead of one compare per field: the walk generating a string match's arms.
 - Per-field state in a decoder: a list indexed by `f.index`, which scalar replacement of a

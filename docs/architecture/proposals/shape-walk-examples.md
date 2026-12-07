@@ -54,18 +54,35 @@ function read<T>(c: Cur, path: string): T | JsonError {
       }
       out
     }
-    {[string]: infer V} => {
-      const out: {[string]: V} = Map()
+    {[infer K]: infer V} => {
+      const out: {[K]: V} = Map()
       open(c, 123, path) as i32
       while more(c, 125, path) as boolean {
         const k = str(c, path) as string
         colon(c, path) as i32
-        out[k] = read<V>(c, path + "/" + k) as V
+        out[readKey<K>(c, k, path) as K] = read<V>(c, path + "/" + k) as V
       }
       out
     }
+    Set<infer E> => {
+      const out: Set<E> = Set()
+      open(c, 91, path) as i32
+      while more(c, 93, path) as boolean { out.add(read<E>(c, path + "/" + toString(out.length)) as E) }
+      out
+    }
     record => readRecord<T>(c, path)
-    _ => refuse "fromJson reads null, booleans, numbers, strings, lists, string-keyed maps and records"
+    function => refuse "a function value cannot be read from JSON"
+    _ => refuse "fromJson reads null, booleans, numbers, strings, lists, maps, sets and records"
+  }
+}
+
+// A JSON object key is text; a map keyed by an integer reads it as serde_json does.
+function readKey<K>(c: Cur, k: string, path: string): K | JsonError {
+  return match K {
+    string => (k as? K) ?? err(c, "shape", path, "a key outside the map's key type")
+    i32 => parseI32(k) ?? err(c, "shape", path + "/" + k, "a key that is not an i32")
+    i64 => parseI64(k) ?? err(c, "shape", path + "/" + k, "a key that is not an i64")
+    _ => refuse "a JSON object key must be a string or an integer"
   }
 }
 
@@ -157,15 +174,25 @@ export function toJson<T>(x: T): string {
       }
       out + "]"
     }
-    {[string]: infer V} => {
+    {[infer K]: infer V} => {
       let out = "{"
       let n = 0
       for k, v in x {
         if n > 0 { out = out + "," }
-        out = out + quote(k) + ":" + toJson<V>(v)
+        out = out + quote(writeKey<K>(k)) + ":" + toJson<V>(v)
         n = n + 1
       }
       out + "}"
+    }
+    Set<infer E> => {
+      let out = "["
+      let n = 0
+      for v in x {
+        if n > 0 { out = out + "," }
+        out = out + toJson<E>(v)
+        n = n + 1
+      }
+      out + "]"
     }
     record => {
       let out = "{"
@@ -175,7 +202,16 @@ export function toJson<T>(x: T): string {
       }
       out + "}"
     }
-    _ => refuse "toJson writes null, booleans, numbers, strings, lists, string-keyed maps and records"
+    function => refuse "a function value cannot be serialized"
+    _ => refuse "toJson writes null, booleans, numbers, strings, lists, maps, sets and records"
+  }
+}
+
+function writeKey<K>(k: K): string {
+  return match K {
+    string => k
+    i32 | i64 => toString(k)
+    _ => refuse "a JSON object key must be a string or an integer"
   }
 }
 ```
@@ -383,7 +419,7 @@ print(toJson<Job>({ name: "a", run: () => 1 }))
 ```
 
 ```
-[ERROR]: toJson writes null, booleans, numbers, strings, lists, string-keyed maps and records (the body of `toJson`; T = () => i32; reached from toJson<Job> at field `run`)
+[ERROR]: a function value cannot be serialized (the body of `toJson`; T = () => i32; reached from toJson<Job> at field `run`)
   at a.vl:3:7
 ```
 
@@ -407,7 +443,7 @@ print(toJson({ id: u.id as i64, name: u.name })) // prints {"id":7,"name":"a"}
 ```
 
 ```
-[ERROR]: toJson writes null, booleans, numbers, strings, lists, string-keyed maps and records (the body of `toJson`; T = UserId; reached from toJson<User> at field `id`)
+[ERROR]: toJson writes null, booleans, numbers, strings, lists, maps, sets and records (the body of `toJson`; T = UserId; reached from toJson<User> at field `id`)
   at a.vl:5:7
 ```
 

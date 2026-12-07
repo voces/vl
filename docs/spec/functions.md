@@ -557,8 +557,8 @@ fits. `T` fits `X` when `x is X` ([narrowing.md §N2](narrowing.md#n2)) holds fo
 `T`, except where that would promise what the type lacks:
 - a `new` type ([T10.2](#t10-2)), as `T` or as a member, element or value of it, fits only `_` and
   a pattern that names it;
-- `record` fits one record type, and a list or map pattern fits one list or map type, but none of
-  them fits a union of those types;
+- `record` fits one record type, `function` fits one function type, and a list, map or set
+  pattern fits one list, map or set type, but none of them fits a union of those types;
 - at `never`, no arm fits, `_` included, and the instance is refused: "no arm of `f`'s match
   accepts `never`".
 
@@ -573,10 +573,13 @@ A shape function is a generic function whose body has a type match or a field wa
 ([T9.12](#t9-12)) on one of its own type parameters, which the declaration alone shows. Its result
 is annotated.
 
-- **`infer` patterns.** There are three, and `infer` binds nowhere else: not in a signature and not
+- **`infer` patterns.** There are four, and `infer` binds nowhere else: not in a signature and not
   in a type alias.
   - `(infer E)[]`: `E` is the element type.
-  - `{[string]: infer V}`: `V` is the value type.
+  - `{[infer K]: infer V}`: `K` is the key type and `V` the value type ([records.md §T7.1](records.md#t7-1)).
+    `K` is a key type by the map's own rule ([records.md §T7.3](records.md#t7-3)), so the pattern
+    adds no bound. `{[string]: infer V}` is the same pattern with its key written.
+  - `Set<infer E>`: `E` is the element type ([records.md §T7.2](records.md#t7-2)).
   - `(infer U) | null`: fits when `T` admits `null` and something else, and `U` is `T` without
     `null`.
 - **Bounded.** When the scrutinee is a type parameter with a union bound ([T9.13](#t9-13)), the
@@ -596,8 +599,9 @@ is annotated.
     unbounded shape function's arms.
   - Inside it, a call to a shape function at a type built from its own type parameters, walk names
     or `infer` names is at a part of the call's types, or it is refused ([T9.8](#t9-8)). The parts
-    of a type are the type itself, a record's field types, a list's element type, a map's value
-    type, a nullable's type without `null`, and the parts of each of these.
+    of a type are the type itself, a record's field types, a list's element type, a map's key
+    and value types, a set's element type, a nullable's type without `null`, and the parts of
+    each of these.
 - **Refusals.** A refusal at a call names the call chain that reached it and the step that produced
   it: the arm taken and the field walked. A shape function is not a value, and [T9.9](#t9-9)
   dispatches to none.
@@ -677,6 +681,11 @@ print(wrap("a"))
 > another crate's enum. A bounded match lists a closed set, so it is exhaustive without `_`.
 > `refuse` gives the library author's message, as `static_assert`, `@compileError` and Nim's
 > `{.error.}` do in the other languages that check per instance.
+>
+> A function type is matched only as `function`, with no pattern for its parameters or result:
+> destructuring one, as TypeScript's `Parameters<T>` does, moves toward a type-level language,
+> and a function type's representation is being reworked, so its structure is not yet a stable
+> thing to match on.
 >
 > An `infer` name is a part of `T` at one instance and is never written in a signature, so no type
 > is computed from a type parameter ([OPEN-QUESTIONS.md Q25](OPEN-QUESTIONS.md#q25) stays at (a)).
