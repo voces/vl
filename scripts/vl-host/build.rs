@@ -44,7 +44,7 @@ fn stamp_host_build_id() {
         .map(|rd| rd.flatten().map(|e| e.path()).collect())
         .unwrap_or_default();
     files.sort();
-    files.extend(["build.rs", "Cargo.toml", "Cargo.lock", "../../compiler/check_intrinsics.vl"].iter().map(|f| dir.join(f)));
+    files.extend(["build.rs", "Cargo.toml", "Cargo.lock", "../../compiler/check_intrinsics.vl", "../../runtime/loader.js"].iter().map(|f| dir.join(f)));
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let mut eat = |bytes: &[u8]| {
         for b in bytes.iter().chain((bytes.len() as u64).to_le_bytes().iter()) {

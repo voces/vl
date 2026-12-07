@@ -355,7 +355,7 @@ Facts that constrain the design, each verified this session:
      exact decimal tie AWAY from even where the spec breaks it TO even — 14 of 50,000
      pseudo-random doubles, smallest witness bits `4835952189745799117` (exactly
      2023347301156851.25, printed `…851.2` by the spec/V8/`std:fmt` and `…851.3` by the Rust
-     host). `std:fmt` follows the spec; `tests/vl_std_float_text_test.ts` pins the
+     host). `std:fmt` follows the spec; `tests/vl/std_float_text.test.vl` pins the
      divergence so a host fix flips it loudly. **A text format inherits this bug until the
      host is fixed; a bits format never had it** — a second argument for VLB's float rule.
    - **`f32` renders as its widened f64** — `toString(x)` and `x.toString()` over an
@@ -1087,7 +1087,7 @@ Staged, sized honestly:
   the std tier is closed. `toString` gained an **f64 arm** and `parseF64(self:
   string): f64 | null` is its inverse; the design, the correctness arguments and the
   measurements are in `std/fmt.vl`'s `f64 ↔ TEXT` header, and the grading is
-  `tests/vl_std_float_text_test.ts`. Four decisions that bind the rest of this document:
+  `tests/vl/std_float_text.test.vl`. Four decisions that bind the rest of this document:
   - **The style is ECMA-262 `Number::toString`, radix 10** — the rule the two hosts' print
     sinks already claim, so `print(x.toString())` and `print(x)` are the same characters, and
     a spec rather than a preference. Every JSON/text rendering below inherits it.

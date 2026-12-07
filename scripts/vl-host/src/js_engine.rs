@@ -2,12 +2,9 @@
 //! of wasmtime (docs/internals/js-engine-executor-design.md). The host compiles as usual, then
 //! hands the module to `engine_shim.mjs` in a child process with the same host imports.
 //!
-//! Two things are prepared for the engine, and the module `vl build` writes is not one of them:
-//! a COPY of the module whose start function is the export `__vl_start__` (so the shim holds the
-//! exported `memory` before the top level runs), and, for a program that touches the host floor,
-//! a companion module holding the program's own type section and four `u8[]` accessors. WasmGC
-//! types are canonical across modules, so the companion's `u8[]` is the program's. Both are built
-//! on every run from the module being run, and nothing is cached across programs.
+//! The module runs unchanged. The shim loads it through the JS loader (`runtime/loader.js`,
+//! written beside it), which runs the program body once the instance exists and crosses every
+//! `u8[]` through the module's own helper exports (docs/architecture/proposals/js-embed.md).
 
 use super::*;
 use std::path::{Path, PathBuf};
@@ -114,45 +111,19 @@ struct ModuleFacts {
     /// Each `extern` function import.
     ext_funcs: Vec<String>,
     shared_memory: bool,
-    /// The type section's content and its type count, and the `u8[]` struct and backing array.
-    types: Option<(std::ops::Range<usize>, u32)>,
-    u8_list: Option<(u32, u32)>,
 }
 
 fn read_facts(bytes: &[u8]) -> Result<ModuleFacts> {
-    use wasmparser::{
-        CompositeInnerType, HeapType, Parser, Payload, StorageType, TypeRef, ValType as WV,
-    };
+    use wasmparser::{Parser, Payload, TypeRef, ValType as WV};
     let mut f = ModuleFacts::default();
-    // Every type in order: a func type's params and results, a struct's fields, an array's element.
-    let mut subs: Vec<wasmparser::SubType> = Vec::new();
-    let concrete = |v: &WV| -> Option<u32> {
-        match v {
-            WV::Ref(r) => match r.heap_type() {
-                HeapType::Concrete(i) | HeapType::Exact(i) => i.as_module_index(),
-                _ => None,
-            },
-            _ => None,
-        }
-    };
-    let mut floor_types: Vec<u32> = Vec::new();
     for payload in Parser::new(0).parse_all(bytes) {
         match payload.map_err(|e| Error::msg(format!("the module does not decode: {e}")))? {
-            Payload::TypeSection(r) => {
-                let range = r.range();
-                for rg in r {
-                    let rg = rg.map_err(|e| Error::msg(format!("bad type section: {e}")))?;
-                    subs.extend(rg.into_types());
-                }
-                f.types = Some((urange(range), subs.len() as u32));
-            }
             Payload::ImportSection(r) => {
                 for imp in r.into_imports() {
                     let imp = imp.map_err(|e| Error::msg(format!("bad import section: {e}")))?;
                     match (imp.module, imp.ty) {
-                        ("imports", TypeRef::Func(t) | TypeRef::FuncExact(t)) => {
-                            f.floor_rows.push(imp.name.to_string());
-                            floor_types.push(t);
+                        ("imports", TypeRef::Func(_) | TypeRef::FuncExact(_)) => {
+                            f.floor_rows.push(imp.name.to_string())
                         }
                         ("extern", TypeRef::Func(_) | TypeRef::FuncExact(_)) => {
                             f.ext_funcs.push(imp.name.to_string())
@@ -184,224 +155,7 @@ fn read_facts(bytes: &[u8]) -> Result<ModuleFacts> {
             _ => {}
         }
     }
-    // The `u8[]` wrapper the floor passes: `{backing: (ref (array i8)), len, cap}`, the shape
-    // `u8_list_types` reflects on the wasmtime side.
-    'found: for t in floor_types {
-        let Some(CompositeInnerType::Func(ft)) =
-            subs.get(t as usize).map(|s| &s.composite_type.inner)
-        else {
-            continue;
-        };
-        for v in ft.params().iter().chain(ft.results()) {
-            let Some(st) = concrete(v) else { continue };
-            let Some(CompositeInnerType::Struct(s)) =
-                subs.get(st as usize).map(|s| &s.composite_type.inner)
-            else {
-                continue;
-            };
-            if s.fields.len() != 3 {
-                continue;
-            }
-            let StorageType::Val(f0) = s.fields[0].element_type else {
-                continue;
-            };
-            let Some(at) = concrete(&f0) else { continue };
-            if let Some(CompositeInnerType::Array(a)) =
-                subs.get(at as usize).map(|s| &s.composite_type.inner)
-            {
-                if matches!(a.0.element_type, StorageType::I8) {
-                    f.u8_list = Some((st, at));
-                    break 'found;
-                }
-            }
-        }
-    }
     Ok(f)
-}
-
-fn push_uleb(out: &mut Vec<u8>, mut v: u32) {
-    loop {
-        let b = (v & 0x7f) as u8;
-        v >>= 7;
-        if v == 0 {
-            out.push(b);
-            return;
-        }
-        out.push(b | 0x80);
-    }
-}
-
-/// A non-negative type index as a heap type, which is a signed LEB.
-fn push_s33(out: &mut Vec<u8>, v: u32) {
-    let mut v = i64::from(v);
-    loop {
-        let b = (v & 0x7f) as u8;
-        v >>= 7;
-        if v == 0 && b & 0x40 == 0 {
-            out.push(b);
-            return;
-        }
-        out.push(b | 0x80);
-    }
-}
-
-fn push_section(out: &mut Vec<u8>, id: u8, content: &[u8]) {
-    out.push(id);
-    push_uleb(out, content.len() as u32);
-    out.extend_from_slice(content);
-}
-
-fn push_name(out: &mut Vec<u8>, s: &str) {
-    push_uleb(out, s.len() as u32);
-    out.extend_from_slice(s.as_bytes());
-}
-
-/// The companion module: the program's type section, extended by four function types, and
-/// `new(len)`, `len(list)`, `get(list, i)` and `set(list, i, byte)` on the program's `u8[]`.
-fn companion(
-    bytes: &[u8],
-    types: &std::ops::Range<usize>,
-    n_types: u32,
-    st: u32,
-    at: u32,
-) -> Vec<u8> {
-    let content = &bytes[types.clone()];
-    let mut p = 0usize;
-    let n_groups = uleb(content, &mut p).unwrap_or(0);
-    let mut ts = Vec::new();
-    push_uleb(&mut ts, n_groups + 4);
-    ts.extend_from_slice(&content[p..]);
-    let rf = |out: &mut Vec<u8>| {
-        out.push(0x64);
-        push_s33(out, st);
-    };
-    ts.extend([0x60, 0x01, 0x7f, 0x01]); // new: (i32) -> (ref $st)
-    rf(&mut ts);
-    ts.extend([0x60, 0x01]); // len: (ref $st) -> i32
-    rf(&mut ts);
-    ts.extend([0x01, 0x7f]);
-    ts.extend([0x60, 0x02]); // get: (ref $st, i32) -> i32
-    rf(&mut ts);
-    ts.extend([0x7f, 0x01, 0x7f]);
-    ts.extend([0x60, 0x03]); // set: (ref $st, i32, i32) -> ()
-    rf(&mut ts);
-    ts.extend([0x7f, 0x7f, 0x00]);
-
-    let mut fs = Vec::new();
-    push_uleb(&mut fs, 4);
-    for k in 0..4 {
-        push_uleb(&mut fs, n_types + k);
-    }
-    let mut ex = Vec::new();
-    push_uleb(&mut ex, 4);
-    for (k, n) in ["new", "len", "get", "set"].iter().enumerate() {
-        push_name(&mut ex, n);
-        ex.push(0x00);
-        push_uleb(&mut ex, k as u32);
-    }
-    let gc = |out: &mut Vec<u8>, op: u8, idx: u32| {
-        out.extend([0xfb, op]);
-        push_uleb(out, idx);
-    };
-    let mut bodies: Vec<Vec<u8>> = Vec::new();
-    let mut b = vec![0x00, 0x20, 0x00];
-    gc(&mut b, 0x07, at); // array.new_default
-    b.extend([0x20, 0x00, 0x20, 0x00]);
-    gc(&mut b, 0x00, st); // struct.new
-    b.push(0x0b);
-    bodies.push(b);
-    let mut b = vec![0x00, 0x20, 0x00];
-    gc(&mut b, 0x02, st); // struct.get $st 1
-    b.extend([0x01, 0x0b]);
-    bodies.push(b);
-    let mut b = vec![0x00, 0x20, 0x00];
-    gc(&mut b, 0x02, st); // struct.get $st 0
-    b.extend([0x00, 0x20, 0x01]);
-    gc(&mut b, 0x0d, at); // array.get_u
-    b.push(0x0b);
-    bodies.push(b);
-    let mut b = vec![0x00, 0x20, 0x00];
-    gc(&mut b, 0x02, st);
-    b.extend([0x00, 0x20, 0x01, 0x20, 0x02]);
-    gc(&mut b, 0x0e, at); // array.set
-    b.push(0x0b);
-    bodies.push(b);
-    let mut code = Vec::new();
-    push_uleb(&mut code, 4);
-    for b in &bodies {
-        push_uleb(&mut code, b.len() as u32);
-        code.extend_from_slice(b);
-    }
-
-    let mut out = b"\0asm\x01\0\0\0".to_vec();
-    push_section(&mut out, 1, &ts);
-    push_section(&mut out, 3, &fs);
-    push_section(&mut out, 7, &ex);
-    push_section(&mut out, 10, &code);
-    out
-}
-
-/// The module with its start function moved to the export `__vl_start__`, and how far that moved
-/// the code section: an engine's frame offset minus this is the offset in `bytes`.
-fn start_as_export(bytes: &[u8]) -> Result<(Vec<u8>, i64)> {
-    let mut sections: Vec<(u8, std::ops::Range<usize>)> = Vec::new();
-    let mut i = 8usize;
-    while i < bytes.len() {
-        let id = bytes[i];
-        i += 1;
-        let size =
-            uleb(bytes, &mut i).ok_or_else(|| Error::msg("a section size does not decode"))?;
-        let end = i + size as usize;
-        sections.push((id, i..end));
-        i = end;
-    }
-    let Some(start) = sections.iter().find(|s| s.0 == 8) else {
-        return Ok((bytes.to_vec(), 0));
-    };
-    let mut p = start.1.start;
-    let start_fn =
-        uleb(bytes, &mut p).ok_or_else(|| Error::msg("the start section does not decode"))?;
-    let entry = |ex: &mut Vec<u8>| {
-        push_name(ex, "__vl_start__");
-        ex.push(0x00);
-        push_uleb(ex, start_fn);
-    };
-    let has_export = sections.iter().any(|s| s.0 == 7);
-    let mut out = bytes[..8].to_vec();
-    let (mut old_code, mut new_code) = (0i64, 0i64);
-    for (id, r) in &sections {
-        match id {
-            7 => {
-                let c = &bytes[r.clone()];
-                let mut q = 0usize;
-                let n = uleb(c, &mut q)
-                    .ok_or_else(|| Error::msg("the export section does not decode"))?;
-                let mut ex = Vec::new();
-                push_uleb(&mut ex, n + 1);
-                ex.extend_from_slice(&c[q..]);
-                entry(&mut ex);
-                push_section(&mut out, 7, &ex);
-            }
-            8 => {
-                if !has_export {
-                    let mut ex = Vec::new();
-                    push_uleb(&mut ex, 1);
-                    entry(&mut ex);
-                    push_section(&mut out, 7, &ex);
-                }
-            }
-            _ => {
-                if *id == 10 {
-                    old_code = r.start as i64;
-                }
-                push_section(&mut out, *id, &bytes[r.clone()]);
-                if *id == 10 {
-                    new_code = (out.len() - (r.end - r.start)) as i64;
-                }
-            }
-        }
-    }
-    Ok((out, new_code - old_code))
 }
 
 /// The Deno flags a module's floor rows need: none for a program that touches no floor row.
@@ -470,6 +224,8 @@ impl Drop for Scratch {
 }
 
 const SHIM: &str = include_str!("engine_shim.mjs");
+/// The JS loader the shim imports, the same bytes the npm package `@voces/vl-runtime` ships.
+const LOADER: &str = include_str!("../../../runtime/loader.js");
 
 /// What one run on an engine left: its exit code, what it printed when captured, and the trap
 /// report (`render_trap`) when it trapped.
@@ -577,16 +333,9 @@ pub(crate) fn launch(engine: &JsEngine, bytes: &[u8], capture: bool) -> Result<L
     std::fs::create_dir_all(&dir)?;
     let _ = std::fs::remove_file(dir.join("trap.txt"));
     let scratch = kept.is_none().then(|| Scratch(dir.clone()));
-    let (program, delta) = start_as_export(bytes)?;
-    std::fs::write(dir.join("program.wasm"), &program)?;
-    let helper = match (&facts.types, facts.u8_list) {
-        (Some((range, n)), Some((st, at))) => {
-            std::fs::write(dir.join("u8.wasm"), companion(bytes, range, *n, st, at))?;
-            true
-        }
-        _ => false,
-    };
+    std::fs::write(dir.join("program.wasm"), bytes)?;
     std::fs::write(dir.join("shim.mjs"), SHIM)?;
+    std::fs::write(dir.join("loader.js"), LOADER)?;
     let args: Vec<String> = PROGRAM_ARGS
         .lock()
         .unwrap()
@@ -597,7 +346,7 @@ pub(crate) fn launch(engine: &JsEngine, bytes: &[u8], capture: bool) -> Result<L
     std::fs::write(
         dir.join("config.json"),
         format!(
-            "{{\"engine\":\"{name}\",\"helper\":{helper},\"denoFlagsOverridden\":{},\
+            "{{\"engine\":\"{name}\",\"denoFlagsOverridden\":{},\
              \"args\":[{}],\"externs\":[{}]}}\n",
             deno_override.is_some(),
             args.join(","),
@@ -653,7 +402,7 @@ pub(crate) fn launch(engine: &JsEngine, bytes: &[u8], capture: bool) -> Result<L
     };
     let trap = std::fs::read_to_string(dir.join("trap.txt"))
         .ok()
-        .map(|t| render_trap(name, bytes, &t, delta));
+        .map(|t| render_trap(name, bytes, &t));
     drop(scratch);
     let code = status.code().unwrap_or_else(|| {
         #[cfg(unix)]
@@ -675,15 +424,14 @@ pub(crate) fn launch(engine: &JsEngine, bytes: &[u8], capture: bool) -> Result<L
 }
 
 /// The report `vl run` prints for a trap on a JavaScript engine, from the shim's `trap.txt`: its
-/// message, then one module offset per frame. Rendered by the seed (`trap_report`), which names the
-/// kind from the message;
-/// without one it is the engine's message.
-fn render_trap(engine: &str, bytes: &[u8], text: &str, delta: i64) -> String {
+/// message, then one offset per frame into the module as `vl` wrote it (the shim maps the loader's
+/// start deferral back). Rendered by the seed (`trap_report`), which names the kind from the
+/// message; without one it is the engine's message.
+fn render_trap(engine: &str, bytes: &[u8], text: &str) -> String {
     let mut lines = text.lines();
     let message = lines.next().unwrap_or("");
     let frames: Vec<u32> = lines
         .filter_map(|l| l.trim().parse::<i64>().ok())
-        .map(|off| off - delta)
         .filter(|off| *off >= 0)
         .map(|off| off as u32)
         .collect();

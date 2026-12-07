@@ -16,7 +16,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { printImports } from "../../js/loader/loader.js";
+import { printImports } from "../../runtime/loader.js";
 import { CHAIN, CHAIN_LOGS, type Unit, VALUES, VALUES_LOGS, WITNESS, WITNESS_LOGS } from "./support/externUnits.ts";
 import { assertEq, buildFile, ROOT, SKIP, withDir } from "./support/vl.ts";
 

@@ -69,7 +69,7 @@ const bundleSeed = (): void => {
   } else {
     console.log(
       "no seed to bundle — rung 5 will be absent. " +
-        "The extension still resolves a seed from vital.compilerWasm, " +
+        "The extension still resolves a seed from vl.compilerWasm, " +
         "$VL_COMPILER_WASM, the workspace build/ dir, or `vl seed`.",
     );
   }

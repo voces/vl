@@ -86,7 +86,6 @@ selfhost_native_release_melt_test.ts 2.9
 vl_gen_cases_test.ts 2.8
 selfhost_native_release_bounds_test.ts 2.5
 vl_seed_provenance_test.ts 2.1
-vl_std_float_text_test.ts 2.1
 vl_check_dir_test.ts 2
 vl_dup_census_test.ts 2
 vl_match_br_table_test.ts 2

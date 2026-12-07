@@ -495,9 +495,9 @@ Deno.test({
   },
 });
 
-// The companion's `u8[]` is the program's only because WasmGC types are canonical across modules.
 // A self-recursive record, a mutually recursive pair and a list of records put several rec groups
-// and back-references in the type section the companion copies.
+// and back-references in the type section; every `u8[]` the floor crosses is built and read by the
+// program's own helper exports, through the JS loader.
 const RECURSIVE_PROGRAM = `
 import { readTextFile, writeTextFile, IoError } from "std:fs"
 import { programArgs } from "std:args"
@@ -525,7 +525,7 @@ if a is string[] {
 
 Deno.test({
   name:
-    "vl run --engine: a program with recursive types takes the companion's u8[] on each engine",
+    "vl run --engine: a program with recursive types crosses u8[] on each engine",
   ignore: !ENABLED,
   async fn() {
     await withDir(async (dir) => {
@@ -558,56 +558,31 @@ Deno.test({
   },
 });
 
+// A program whose floor rows only take a `u8[]` (no row hands one back) still has the helpers the
+// JS loader reads a `u8[]` through: the trigger reads parameters as well as results.
 Deno.test({
-  name:
-    "vl run --engine: a companion whose types are not the program's is refused by name",
+  name: "vl run --engine: a program that only writes through the floor runs on each engine",
   ignore: !ENABLED,
   async fn() {
     await withDir(async (dir) => {
-      await Deno.writeTextFile(`${dir}/rec.vl`, RECURSIVE_PROGRAM);
-      await Deno.writeTextFile(
-        `${dir}/other.vl`,
-        'import { programArgs } from "std:args"\nconst a = programArgs()\nif a is string[] { print(a.length) }\n',
-      );
-      // Each run keeps its files; then the recursive program is handed the other one's companion.
-      for (const name of ["rec", "other"]) {
-        const r = await run(
-          [
-            "run",
-            "--engine=deno",
-            `${dir}/${name}.vl`,
-            "--compiler",
-            COMPILER,
-            "--",
-            `${dir}/out.txt`,
-          ],
-          { VL_DENO: Deno.execPath(), VL_ENGINE_DIR: `${dir}/kept-${name}` },
+      for (const [engine, bin] of Object.entries(ENGINES)) {
+        if (bin === null) {
+          skipOrFail(engine, "write-only");
+          continue;
+        }
+        const out = `${dir}/${engine}-w.txt`;
+        await Deno.writeTextFile(
+          `${dir}/w.vl`,
+          `import { writeTextFile, IoError } from "std:fs"\nprint(writeTextFile(${JSON.stringify(out)}, "w") is IoError)\n`,
         );
-        expect(`${name} exit code (stderr: ${r.err})`, r.code, 0);
+        const r = await run(
+          ["run", `--engine=${engine}`, `${dir}/w.vl`, "--compiler", COMPILER],
+          { [ENGINE_VAR[engine]]: bin },
+        );
+        expect(`${engine} stdout (stderr: ${r.err})`, r.out, "false\n");
+        expect(`${engine} exit code`, r.code, 0);
+        expect(`${engine} file`, await Deno.readTextFile(out), "w");
       }
-      await Deno.copyFile(
-        `${dir}/kept-other/u8.wasm`,
-        `${dir}/kept-rec/u8.wasm`,
-      );
-      const { code, stdout, stderr } = await new Deno.Command(Deno.execPath(), {
-        args: [
-          "run",
-          "-A",
-          "--quiet",
-          `${dir}/kept-rec/shim.mjs`,
-          `${dir}/kept-rec`,
-        ],
-        stdout: "piped",
-        stderr: "piped",
-      }).output();
-      const dec = new TextDecoder();
-      expect("exit code", code, 70);
-      expect("stdout", dec.decode(stdout), "");
-      expectHas(
-        "stderr",
-        dec.decode(stderr),
-        "did not accept the u8[] companion's type as the program's own",
-      );
     });
   },
 });
