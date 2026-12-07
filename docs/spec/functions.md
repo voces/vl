@@ -275,6 +275,9 @@ const s: Showable = { show: () => "x" } // refused: `Showable` is a BOUND, not a
 > and cannot disagree with it. A value of a bound type would need dynamic dispatch, which a
 > language that compiles one instance per type does not build.
 
+Open question: whether a generic body may walk `T`'s fields and union members, so a function like
+`fromJson<T>` can be written in VL ([OPEN-QUESTIONS.md Q27](OPEN-QUESTIONS.md#q27)).
+
 <a id="t9-3"></a>**T9.3** A `let` initialised with a generic function keeps the generic type. Another
 generic function of a compatible type may be stored in it. A concrete function may not.
 
