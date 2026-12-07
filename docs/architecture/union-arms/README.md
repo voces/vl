@@ -83,12 +83,14 @@ written into an un-annotated map and read into a union-typed place is built at t
 a `const` bound to it is, because the checker already accepts the spelling; reads at two disagreeing
 arms are refused at check, never resolved by a pick.
 
-Every union that reaches the emitter has members of distinct representations, or `is` could not
-read them apart: a brand is erased to its base (spec T10.2). The checker refuses one where it is
+Every union the checker admits has members of distinct representations, or `is` could not read
+them apart: a brand is erased to its base (spec T10.2). The checker refuses one where it is
 written, where a generic's template spells it at a call or an instance key
-([`inst`](../inst/README.md)), and, for any other union a node's checked type reaches, such as one a
-join of an `if` or `match` value, a list literal, `??` or an inferred result mints, at the first node
-holding it, by one sweep over the checked node types after the check.
+([`inst`](../inst/README.md)), and, for a union a join mints (an `if` or `match` value, a list
+literal, `??`, an inferred result), where the program binds it (a declaration, a parameter, a
+function's type, a called instance's binding) or reads its tag (`is`, `match`, `as`). A union only
+an intermediate expression carries is not judged: a literal there may adopt its destination's
+member, and the union then never holds a value.
 
 ## Interface
 
@@ -101,9 +103,13 @@ holding it, by one sweep over the checked node types after the check.
   on every arm of its layout family and its same-tag union partners) and
   `compiler/emit_shape_rows.vl:famRelayField` (the family's string sink, read back by
   `compiler/emit_shape_rows.vl:famRelayHas`).
-- **Admission** (the checker's precondition on the fact):
-  `compiler/check_call_brands.vl:joinBrandUnionsJudge`, from `compiler/check_pins.vl:checkProgram`:
-  a union a node's checked type reaches with two members of one representation is refused.
+- **Admission** (the checker's precondition on the fact), one site per territory: a written union,
+  `compiler/check_relate_core.vl:annUnionInnerTy` and the union declaration route in
+  `compiler/check_relate_core.vl`; a generic's template union, at a call
+  `compiler/check_call_brands.vl:checkBrandUnionsAtCall` and at an instance key
+  `compiler/check_call_brands.vl:brandKeyMark`; a minted union a node binds or tests,
+  `compiler/check_call_brands.vl:joinBrandUnionsJudge` from `compiler/check_pins.vl:checkProgram`,
+  which reports only a clash no other site reported.
 - **Readers** (consume it): `compiler/emit_rep.vl:boxTagOfTy` (the tag a value boxes under),
   `compiler/ir_union.vl:unionArmOf` (one member's tag and payload rep, for a compare's `$eq`),
   `compiler/wasmEmit.vl:armSelfBoxed` (whether an arm is its own box),
@@ -149,12 +155,17 @@ holding it, by one sweep over the checked node types after the check.
 Two sites disagreeing on how a value of one union type is laid out, or on which tag one arm
 carries; and a delivery between two union types that one owner of the retag covers and another
 misses, so the box keeps a tag the destination reads as a different member; and a union whose
-members share one representation reaching the emitter, however it was minted.
+members share one representation held by a binding or a tag read the checker admits.
 
 ## Status and gaps
 
 Partial: the layout is a function of the type, but how a site reads it is not yet a function of
 the rep, and several conversions between disciplines are missing.
+
+- A union an instance mints where no key judgement closes its parameters reaches the emitter (the
+  [`inst`](../inst/README.md) gaps); removed with them. A union one instance's key binds and another
+  instance's template spells is reported at both calls; removed when the call-time and key-time
+  judgements are one.
 
 - Legacy: a tag-tested cast to a target whose arms are several tags returns the box as it stands
   (`compiler/wasmEmit.vl:emitAsUnionTail`), right only at a box rep. At a `T | null` niche the IR
