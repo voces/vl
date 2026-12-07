@@ -17,7 +17,14 @@ import {
   injectRecPlan,
   unionBankRetagOf,
 } from "./ir_union"
-import { fnrepLocalTyOf, fnrepParamTyOf, fnrepResultTyOf } from "./fnrep_state"
+import {
+  fnrepConvFe,
+  fnrepConvParamTys,
+  fnrepConvRetTy,
+  fnrepLocalTyOf,
+  fnrepParamTyOf,
+  fnrepResultTyOf,
+} from "./fnrep_state"
 import { fnPosHeader, fnPosHeaderOn, gInstShadow } from "./inst_src"
 import {
   instDeclSlotsMany,
@@ -38,6 +45,7 @@ import {
   fnrepFlipOn,
   fnrepWalkOn,
   gFnrepShadow,
+  irFnrepConvNote,
   irFnrepDecide,
   irFnrepDeclined,
   irFnrepFlipArms,
@@ -1835,6 +1843,7 @@ export function irFnrepDecideOnce() {
     }
     for k in touched { startKept.delete(k) }
   }
+  irFnrepConvNote()
   return 0
 }
 
@@ -23907,6 +23916,88 @@ function buildThunk(fe: i32): string {
   return ""
 }
 
+// Conversion entry `j`'s thunk: an env parameter, then the call's parameters, each delivered at
+// the member's own (`irConvert`), one call of the member passing the env, and its result delivered
+// at the call's; each conversion is made at the parameter's or the declaration's node. "" or the
+// miss.
+function buildConvThunk(j: i32): string {
+  const fe = fnrepConvFe(j)
+  ib = irFnNew(-1, "@conv")
+  ib.irHelper = true
+  ib.irThunk = true
+  ibFnIx = -1
+  ibFnPos = -1
+  ibMiss = ""
+  ibMissAt = -1
+  ibStubRhs = -1
+  ibAliasRhs = -1
+  ibNoValue = repNodeOfTy(TY_NEVER)
+  if fe < 0 || fe >= fnStmts.length { return "conversion thunk target" }
+  const d = fnStmts[fe]
+  const fn = nodeAt(d)
+  if !(fn is FuncDecl) { return "conversion thunk target" }
+  ib.irName = "@conv " + fn.fnName
+  const envV = irVarNew(ib, repRawOf(htStructHeap(), true), -1, "param", 0)
+  ib.irParams.push(envV)
+  const cps = fnrepConvParamTys(j)
+  const cr = fnrepConvRetTy(j)
+  if cr < 0 || cps.length != fn.fnParams.length {
+    return "conversion thunk signature"
+  }
+  const b: i32[] = []
+  const ps: i32[] = []
+  const args: Opnd[] = []
+  let i = 0
+  while i < fn.fnParams.length {
+    const st = cps[i]
+    const sv = irVarNew(ib, repNodeOfTy(st), st, "param", 1 + i)
+    ib.irParams.push(sv)
+    const pt = paramFrameTy(fn.fnParams[i], d, fe)
+    const r = repNodeOfTy(pt)
+    if placeHeldOpen(paramPlace(fn.fnParams[i], d), pt, r) {
+      return "conversion thunk open parameter type"
+    }
+    ps.push(r)
+    args.push(irConvert(b, { ov: sv }, r, pt, fn.fnParams[i]))
+    if ibMiss != "" { return ibMiss }
+    i = i + 1
+  }
+  const rr = resultRep(fe, fn.fnRet, d)
+  const rt = resultTy(fe, fn.fnRet, d)
+  if irTyOpen(rt) { return "conversion thunk open result type" }
+  irSigNote(ib, fe, ps, rr)
+  // A capturing target's env is passed before its arguments, where `caCaps` go; a lifted target
+  // takes its captures there too, which a table thunk does not hold.
+  const shift = envSlotShift(d)
+  if shift > 1 { return "conversion thunk of a lifted function" }
+  const caps: Opnd[] = []
+  if shift == 1 { caps.push({ ov: envV }) }
+  const c: RCall = {
+    caCallee: fe,
+    caArgs: args,
+    caNever: false,
+    caEnv: false,
+    caCaps: caps,
+    caWb: [],
+  }
+  const wr = repNodeOfTy(cr)
+  ib.irRetTy = cr
+  ib.irRetRep = wr
+  if repIsNoValue(rr) || repIsNoValue(wr) {
+    if !repIsNoValue(wr) { return "conversion thunk result from nothing" }
+    b.push(irNodeNew(ib, { efRhs: c }, -1, ibNoValue, -1))
+    ib.irBody = b
+    return ""
+  }
+  const t = irVarNew(ib, rr, rt, "temp", -1)
+  b.push(irNodeNew(ib, { lDst: t, lRhs: c }, rt, rr, -1))
+  const o = irConvert(b, { ov: t }, wr, cr, d)
+  if ibMiss != "" { return ibMiss }
+  b.push(irNodeNew(ib, { rtHas: true, rtV: o }, -1, ibNoValue, -1))
+  ib.irBody = b
+  return ""
+}
+
 // The result type a thunk returns at rep `r`: the target's `ty`, or where that is open, the rep's
 // own type (`repTyOf`) when that is closed and is the same rep. A thunk tail-calls and returns the
 // call's value as it stands, so only the rep reaches the lowering.
@@ -23934,6 +24025,23 @@ function claimThunk(fe: i32, out: u8[]): boolean {
   if why != "" { return thunkFellBack(why) }
   count("claimed thunk")
   return true
+}
+
+// Conversion entry `j`'s thunk (member-at-signature step 3), which has no legacy writer: the
+// lowering writes its code entry onto `out`, or the compile fails as an internal error. Returns
+// the entry's member slot.
+export function irClaimConvThunk(j: i32, out: u8[]): i32 {
+  const s = claimScopeBegin()
+  const built = buildConvThunk(j)
+  if built == "" { claimIce = verifyIce("this conversion thunk") }
+  const why = if built != "" || claimIce != "" { built } else { irLowerHelper(ib, out) }
+  if claimIce == "" && why != "" {
+    claimIce = "internal compiler error: the IR did not build a conversion thunk ("
+      + why
+      + ")"
+  }
+  helperClaimEnd(s, claimIce == "")
+  return fnrepConvFe(j)
 }
 
 function thunkFellBack(why: string): boolean {
