@@ -2,7 +2,10 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `shape-walk`
 
-**Status:** planned
+**Status:** planned. The declaration half is built (slice 1a): every construct parses and
+formats, a shape function is found and its declaration checked, and every reference to one is
+refused as not built yet. The staging paths it adds, and the slice that removes each, are under
+[Staging](#staging).
 
 **Invariant.** A shape function's nodes are typed once, at its template, and every per-call fact
 its instances depend on is decided once, by the check's discharge at the call's type arguments:
@@ -33,6 +36,25 @@ Complete programs, their output, the refusals and what each call compiles to:
 
 ## Interface
 
+- **Producers.**
+  - The shape rows: the parser, through `compiler/ast.vl:shapeRowAdd`, one row per construct, of
+    the construct's kind. A row holds the subject's name; the check resolves it once, innermost
+    first, to the declaring function and type parameter index, or to the pattern or walk that
+    binds an `infer` or walk name (`compiler/check_shape_decl.vl:shapeResolve`). Every reader of a
+    subject reads that resolution.
+  - The node representation: the field walk, the record walk, `x.[f]`, `refuse` and `finish` are
+    each a `compiler/ast.vl:ShapeForm`, a node variant every exhaustive match over `Node` names. A
+    type match stays a `MatchExpr` and a type test an `IsExpr`, each marked by its row, because
+    each is the construct the same syntax is elsewhere, with a type as its scrutinee.
+  - Shape-ness: `compiler/check_shape_decl.vl:shapeDeclsDetach`, from the declaration alone. A
+    function with a match, test or walk on a type parameter it declares is one; so, to a fixed
+    point, is a generic that passes one of its own type parameters, or a hole parameter, to one
+    (`compiler/check_shape_decl.vl:shapePassesOwn`). Passing is read from the syntax: a call,
+    plain or a method call through the binder's callee fact, whose explicit type argument's
+    spelling tree names the parameter, or whose argument or receiver reads a binding whose
+    annotation's spelling tree names it, a hole parameter of the function, or an inferred
+    parameter of a lambda inside it. A nested function's own type parameter hides the outer one.
+    This rule is the one producer of shape-ness.
 - **Check, at the declaration.** The template is checked once, as every generic is.
   - Inside an arm or a branch, the tested name gains the pattern as an upper bound
     ([T9.11](../../spec/functions.md#t9-11)), with `infer` names bound. Reads type through the
@@ -119,6 +141,33 @@ Complete programs, their output, the refusals and what each call compiles to:
     `r.x = v` stores the local and sets the bit, and `finish r` tests every bit and builds the
     record once. Where definite assignment already shows every field, the bits are dead and the
     finish is the record's construction.
+
+## Entry points
+
+- `compiler/ast.vl:shapeRowAdd`: a shape construct's row, at parse.
+- `compiler/check_shape_decl.vl:shapeDeclsDetach`: the subjects, shape-ness, the declaration
+  rules and the refusals, once per check before any pass reads a body.
+- `compiler/check_shape_decl.vl:shapeRefsRefuse`: the refusals it found, raised on each pass.
+
+## Staging
+
+Slice 1a builds the declaration half only. Each path below exists so that no later pass meets a
+construct it cannot build, and each goes with the slice named:
+- **The detach**, removed by 1c, when a template is checked once and discharged at each call:
+  - a function with a match, test or walk of its own keeps a stub body, so no pass reads its own;
+  - a result it leaves out stands in as its first type parameter, so a call adds no refusal of
+    its own;
+  - `shapeDetached` marks the old body's nodes, so the facts the extra bind left there are not
+    read;
+  - the extra `bindProgram` before the detach resolves a shape body's names, which no pass binds
+    after it;
+  - every `ShapeForm`, detached or not, is lowered to a recovery leaf once checked.
+- **The "not built yet" refusals**, removed by 1c: every reference to a shape function, and a
+  function with a match, test or walk of its own that nothing references. `finish r` is refused
+  as a record under construction that is not built until 1b builds the record under
+  construction.
+- **Hidden errors.** A detached body's ordinary errors, an undeclared name or a wrong
+  delivery, are not reported until 1c checks the template.
 
 ## How it would be built
 
