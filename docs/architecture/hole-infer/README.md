@@ -31,7 +31,7 @@ of its holes.
    on the hole. A read off a narrowed hole derives from the narrowed hole, so at each pin it reads
    the members that pin's test leaves. A union of inference holes (`_ | _`, an `if` over two
    parameters) reads as one hole that each pin answers as the union substituted
-   (`compiler/check_tp_join.vl:holeUnionView`, an `HD_ARMJ` of one fact), so a field, element or
+   (`compiler/check_tp_join.vl:tyHoleUnionView`, an `HD_ARMJ` of one fact), so a field, element or
    loop read off it derives from every member. A parameter's hole, or a read off one, joined with `null`
    or a closed type is kept apart as their union, which each pin joins again
    (`compiler/check_tp_join.vl:tyParamBesideBare`, `joinTyParamNull`, over `paramHoleRootOf`).
@@ -155,7 +155,7 @@ derivation.
   steps (`litJoinOf`, `heldRecJoinOf`), which the instance's re-check applies. Removed by L2 S5,
   which folds the root walk into `tyIsGradualParam`.
 - Only a union whose every member is an inference hole reads as one view
-  (`compiler/check_tp_join.vl:holeUnionOf`). A union holding a hole beside a concrete member reads
+  (`compiler/check_tp_join.vl:tyIsHoleUnion`). A union holding a hole beside a concrete member reads
   as its concrete part in the template, and one beside a declared type parameter as its first
   member, while the instance's re-check reads the whole union. A demand a read off the view makes
   is judged only at the pin, and its diagnostic names the union's first parameter. Removed by L2
