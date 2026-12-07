@@ -1,0 +1,105 @@
+// The shift/mask strength reduction reaches the instructions (plumb PL-037 item 2): `((x >>> k)
+// & m) << j` (or `* 2^j`) is one shift and one mask, and an i64 shift that only feeds the low
+// word of an `as% i32` is narrowed to i32. Binaryen folds neither, so the emitter does
+// (`emitShiftMaskFold`). tests/cases/bitwise/shift-mask-fold.vl grades the values; this reads
+// the disassembly, at no rung and at `-O`, since a value cannot tell the reduced form from the
+// unreduced one.
+
+import { fail, it } from "std:test"
+import { join } from "std:str"
+import { scratchDir, writeIn } from "../vl/support/harness"
+import { count, dis, fBody } from "./support/dis"
+
+// An exported function `f`, the instruction sequences that must appear in it (whitespace
+// collapsed), and the substrings it must not contain.
+type Case = { name: string, fn: string, want: string[], notWant: string[] }
+
+it("shift/mask fold: the reduced shape is what the emitter writes", () => {
+  const dir = scratchDir("opt-shift-mask-fold")
+  const cases: Case[] = [
+    // plumb's `mix` index: LLVM's `wrap(a) & 8184`, exactly.
+    {
+      name: "mixIndex",
+      fn: "export function f(a: i64) { return ((a >>> 3) as% i32 & 1023) * 8 }",
+      want: ["(i32.and (i32.wrap_i64 (local.get $0) ) (i32.const 8184) )"],
+      notWant: ["i64.shr_u", "i32.shl", "i32.mul", "i32.shr_u"],
+    },
+    // j < k: one right shift by k - j, the mask moved up by j.
+    {
+      name: "shiftDown",
+      fn: "export function f(x: i32) { return ((x >>> 5) & 255) << 2 }",
+      want: ["(i32.and (i32.shr_u (local.get $0) (i32.const 3) ) (i32.const 1020) )"],
+      notWant: ["i32.shl"],
+    },
+    // j > k: one left shift by j - k.
+    {
+      name: "shiftUp",
+      fn: "export function f(x: i32) { return ((x >>> 2) & 255) << 5 }",
+      want: ["(i32.and (i32.shl (local.get $0) (i32.const 3) ) (i32.const 8160) )"],
+      notWant: ["i32.shr_u"],
+    },
+    // The same at i64, the multiplier on the left.
+    {
+      name: "wide",
+      fn: "export function f(a: i64) { return 8 * ((a >>> 3) & 1023) }",
+      want: ["(i64.and (local.get $0) (i64.const 8184) )"],
+      notWant: ["i64.shr_u", "i64.shl", "i64.mul"],
+    },
+    // A narrowing alone: the i64 shift becomes an i32 one.
+    {
+      name: "narrow",
+      fn: "export function f(a: i64) { return (a >>> 3) as% i32 & 1023 }",
+      want: [
+        "(i32.and (i32.shr_u (i32.wrap_i64 (local.get $0) ) (i32.const 3) ) (i32.const 1023) )",
+      ],
+      notWant: ["i64.shr_u"],
+    },
+    // The mask inside the cast narrows the same way.
+    {
+      name: "wrappedMask",
+      fn: "export function f(a: i64) { return ((a >>> 3) & 1023) as% i32 }",
+      want: [
+        "(i32.and (i32.shr_u (i32.wrap_i64 (local.get $0) ) (i32.const 3) ) (i32.const 1023) )",
+      ],
+      notWant: ["i64.shr_u", "i64.and"],
+    },
+    // Declines. `>>` whose mask reaches the sign fill (bit 31 of `x >> 3` is a copy of bit 31):
+    // the arithmetic shift has to stay.
+    {
+      name: "signFillStays",
+      fn: "export function f(x: i32) { return ((x >> 3) & 0x7fffffff) << 3 }",
+      want: ["i32.shr_s"],
+      notWant: [],
+    },
+    // A mask reaching bit 32 - k of the wrapped word reads bits of the i64 above the low word.
+    {
+      name: "narrowPastLowWordStays",
+      fn: "export function f(a: i64) { return (a >>> 3) as% i32 & 0x7fffffff }",
+      want: ["i64.shr_u"],
+      notWant: [],
+    },
+  ]
+  const rungs: string[][] = [[], ["-O"]]
+  for c in cases {
+    const src = writeIn(dir, c.name + ".vl", c.fn + "\n")
+    for rung in rungs {
+      const flags: string[] = ["--names"]
+      for r in rung { flags.push(r) }
+      const body = fBody(dis(dir, c.name, src, join(rung, ""), flags))
+      for w in c.want {
+        if count(body, w) < 1 {
+          fail(
+            c.name + " " + join(rung, " ") + ": want `" + w + "`, got\n" + body,
+          )
+        }
+      }
+      for w in c.notWant {
+        if count(body, w) > 0 {
+          fail(
+            c.name + " " + join(rung, " ") + ": want no `" + w + "`, got\n" + body,
+          )
+        }
+      }
+    }
+  }
+})

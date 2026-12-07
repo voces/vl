@@ -97,7 +97,6 @@ vl_dup_census_test.ts 2
 vl_match_br_table_test.ts 2
 vl_no_conflict_markers_test.ts 2
 vl_seed_memo_test.ts 2
-vl_shift_mask_fold_test.ts 2
 vl_widen_hint_test.ts 2
 vl_global_read_before_init_message_test.ts 1.9
 vl_lossless_recovery_test.ts 1.9
@@ -120,7 +119,6 @@ vl_compiler_trap_banner_test.ts 0.9
 vl_paren_newline_test.ts 0.9
 vl_std_int_text_test.ts 0.9
 selfhost_native_release_runonce_test.ts 0.8
-vl_memarg_const_fold_test.ts 0.8
 vl_list_walk_hoist_test.ts 0.7
 vl_extern_test.ts 0.6
 selfhost_native_release_test.ts 0.5
