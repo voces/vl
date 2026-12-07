@@ -146,7 +146,15 @@ stored as closures whose calls the walk all recorded; the gaps, each removed by 
   or one with no closure signature of its own) stores its own entry there, and a call at that
   key meets its own signature.
 - A call whose callee operand's type names another `$fnsig` than the one it was built at, or has
-  no type, demands nothing; its class takes no entries.
+  no type, demands nothing; its class takes no entries. The producer's guard stands in for verifier
+  rule 11's key check ([`bundle-at-creation`](bundle-at-creation.md) step 1) until that check
+  measures it.
+- A member's own type is read from its declaration node in its unit's frame, not from the type the
+  builder built its creation at; a member created in a keyed instance whose template type is open
+  there takes its own entry. It closes when the producer reads the creation's built type.
+- `compiler/fnrep_state.vl:fnrepConvSet` keeps one entry per slot and key, the first class's: two
+  classes sharing a slot at one key with sealed-different types share its unit, which is harmless
+  while one key is one wasm signature.
 - A creation through a function-value cell (`compiler/ir_lower.vl:makeCloCell`, and
   `compiler/wasmEmit.vl:emitClosureValueOf`'s cell branch) stores its function's own id: one cell
   serves every read of the function in its frame, so a per-creation id cannot be stored there.
