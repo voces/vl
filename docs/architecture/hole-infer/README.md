@@ -58,12 +58,18 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
   - `compiler/check_inferred_return.vl:finishInferredReturn`: an un-annotated function's return.
   - `compiler/elab_stub.vl:elabStubArgsPrime`: the stub key of an argument of uncalled hole
     functions.
+  - `compiler/check_poly_growth.vl:pgrRefusals`: the refusal of a reached recursion whose calls
+    bind a hole or type parameter to a type built from itself ([types.md
+    §T9.8](../../spec/types.md#t9-8)), decided once over the call edges of declarations and
+    lambda bindings alike.
 - **Readers** (consume it):
   - `compiler/check_assignable.vl:ifaceSolveAt`: the call-site solver, which walks the callee's
     bounds in body order.
   - `compiler/check_calls.vl:callFtyPinCstrs`: validates a call's pins against the callee's
     bounds and answers the substituted return.
   - The [`inst`](../inst/README.md) mechanism, which keys instances by the solved instantiation.
+  - `compiler/check_fn_decl.vl:lateLetTy`: a lambda binding read before its statement runs (its
+    own body, a sibling's) reads the lambda's signature, its holes included, as a letrec.
   - The pending null-hole rows: a `?.` read (`opPend*`) or a `??` left operand (`chPend*`) typed
     against a null hole is re-derived at the hole's fill, and one nothing filled is judged always
     `null` at the program's end (`compiler/check_relate_core.vl:judgeOptHoleHints`), for the
@@ -88,7 +94,7 @@ each may only fall against the change's measured base (`scripts/arch-ratchets-ch
 ## Prevents by construction
 
 A hole parameter whose type depends on which reader asked, in what order, or under which quiet
-re-check.
+re-check. A check that does not end on a recursion whose bindings grow.
 
 ## Status and gaps
 
@@ -123,6 +129,13 @@ derivation.
   template's wider rule (every variant passes the test), while the arm's type reads the
   instance's (`elseFaceEmpty`), since an empty list passes every list test. Removed by INST I3,
   where the instance reads the template's answer.
+- A lambda's call is re-checked at its bindings rather than solved from its scheme, so a call
+  binding the lambda's own hole to a type built from itself stops at the call
+  (`compiler/check_calls.vl:checkCallOnFuncTyGo`); a lambda takes its encloser's owner, so one
+  is refused when its encloser is reached, called or not, where an unreached named function is
+  not.
+- `compiler/emit_mono.vl` refuses at emit an instance that grows on every call, for a cycle the
+  call edges do not record.
 - The invariant is not checked mechanically.
 - The call keeps fixed pin steps around the solver walk, so part of the solve is a replay in a
   fixed order rather than the bounds' body order.
