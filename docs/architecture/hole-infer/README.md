@@ -26,7 +26,7 @@ of its holes.
    with a written bound of its own is judged against it at the declaration ([types.md
    §T9.7](../../spec/functions.md#t9-7)). Bounds keep body order, which is the order
    the solver replays them in. A derived hole (a field, element, return or operand read off another
-   hole, or the width a literal takes beside one) records its derivation, so a later pin can
+   hole, the width a literal takes beside one, or its join with an arm of literals) records its derivation, so a later pin can
    re-base it on the hole it came from, and the template's column holds it where the type depends
    on the hole. Every reader reaches a derived hole's root by one walk over the kinds it crosses
    (`compiler/check_hole_pins.vl:hdRootThrough`). A read off a narrowed hole derives from the narrowed hole, so at each pin it reads
@@ -125,7 +125,7 @@ still answer part of a hole's type.
   (`compiler/check_program.vl:litHoleKeyed`): an operator
   operand, a match pattern and a delivery that reaches the writer. These still record the default,
   and the instance's re-check decides them: a literal argument to a hole callee, a list element, a
-  method argument, a match arm or bound `if` beside a hole arm, an intrinsic's argument
+  method argument, an intrinsic's argument
   (`max(x, 1)`), a return delivered through `adoptRetLits`, a radix tree past `i32`, a literal in
   a nested lambda beside an enclosing lambda's parameter, a literal beside the parameter of a lambda
   no instance keys (one stored uncalled, or a callback a method types), which gets its default back
@@ -135,6 +135,16 @@ still answer part of a hole's type.
   or anything derived from it, whose width the arrow facts decide (L2's arrow bound). A literal
   binding (`let t = 0`) is the literal variable of
   [the L2 design](../../internals/l2-inferred-interfaces-design.md) §3.3, not a derived hole.
+- A valued `if` or `match` whose one non-literal value arm is typed an inference hole of the body
+  and whose every other value is a numeric literal is one derivation of that hole (`HD_LITJ`,
+  `compiler/check_num_adopt.vl:numLitJoinHole`), answered at each pin by T3.6: the pin where every
+  literal holds its value there, else the pin joined with the literals' own type. Each literal
+  takes its width at that join (`HD_LITW`, `dst`); the join reads its hole arm's value as a place
+  read does, so a closed arm beside it is kept apart; in a return tail it stands for the arm
+  values seeded below it as one seed. A declared type parameter beside a literal is their written
+  union instead. Not yet one: a join whose non-literal values are two holes, such a join beside a
+  second hole arm, beside a recursive call's result, and the `??`, list and multi-`return` joins T3.6 also names; removed by
+  L2 S5's one join rule.
 - An operator's result over a literal operand is decided at the pin by its own derivation
   (`HD_BINOP`, `HD_COAL`) beside the literal's, from the literal's default type; the two agree on
   every width a corpus program reaches; removed by L2 C2b, which reads the result off the literal's
@@ -163,7 +173,7 @@ derivation.
   it, and only for a root reached through place reads and operators: a call through a hole
   (`x.f(1)`, a parameter's `g(1)`, a hole map's `get`) beside a closed type folds, since the walk
   does not cross `HD_RET`, which a recursion partner's call (its group's open return) also is; a
-  read inside a lambda joined with a closed type still folds into the read; the template's join
+  read inside a lambda joined with a closed type other than an arm of literals still folds into the read; the template's join
   also skips the checker's literal-union and held-record steps
   (`litJoinOf`, `heldRecJoinOf`), which the instance's re-check applies. Removed by L2 S5.
 - Only a union whose every member is an inference hole reads as one view

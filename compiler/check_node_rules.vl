@@ -231,7 +231,8 @@ import {
 } from "./check_narrow_paths"
 import { armLit, isTopLevelStmt, valueIsLitOnly } from "./check_nj_join"
 import { nodeTyIx, nodeTyIxOf, nodeTyOf, nodeTySet } from "./check_node_tys"
-import { valueTailLeaves } from "./check_num_adopt"
+import { litArmJoinHole, valueTailLeaves } from "./check_num_adopt"
+import { isLitJoinHole } from "./check_hole_pins"
 import { noteExitArm, noteExitFirst } from "./check_null_holes"
 import { bindMarkPush } from "./check_num_lit_state"
 import { arrLitWantAt, joinWantAt } from "./check_expected"
@@ -1472,7 +1473,7 @@ function ifTailNoValueVerdict(n: IfStmt, f: IfChk, el: IfElseArm): boolean {
     if noValue { ifNoValueAtSetAt(ix, true) } else { ifNoValueClear(ix) }
   }
   if noValue && f.ifTail && !f.ifInRetArg && f.daHasElse {
-    dropTailIfSeeds(f.seedLogMark, f.seedObsMark, f.seedObsLit)
+    dropTailIfSeeds(f.seedLogMark, f.seedObsMark, f.seedObsLit, true)
   }
   return bareArm
 }
@@ -1677,7 +1678,7 @@ function checkIfTail(
   // values.
   if f32Join >= 0 { return f32Join }
   if daHasElse {
-    return ifTailElseJoin(
+    const ej = ifTailElseJoin(
       n,
       ix,
       thenTy,
@@ -1688,6 +1689,13 @@ function checkIfTail(
       f32Keep,
       ifTail,
     )
+    // A join of a hole arm with literal arms holds every arm seed below it at every pin, so it
+    // stands for them in the inferred return as one seed (`HD_LITJ`).
+    if ifTail && isLitJoinHole(ej, ix) {
+      dropTailIfSeeds(f.seedLogMark, f.seedObsMark, f.seedObsLit, false)
+      noteInferredSeed(ej, false)
+    }
+    return ej
   }
   // An else-less `if` used as a value is `T | null` in every position — the false fall-through
   // yields `null`. One rule asked once, replacing the old per-position gates (spec E13.2).
@@ -1811,7 +1819,13 @@ export function ifArmsJoin(ix: i32, a: i32, aArm: i32, b: i32, bArm: i32): i32 {
   if elabCapLive() && tyJoinMark(nodeTyIxOf(ix)) > 0 && listsApart(a, b) {
     return joinVariantTys(a, b)
   }
-  return joinArmLit(a, armLit(a, aArm), b, armLit(b, bArm))
+  const aLit = armLit(a, aArm)
+  const bLit = armLit(b, bArm)
+  const lj = litArmJoinHole(a, aLit, b, ix, bLit)
+  if lj >= 0 { return lj }
+  const lk = litArmJoinHole(b, bLit, a, ix, aLit)
+  if lk >= 0 { return lk }
+  return joinArmLit(a, aLit, b, bLit)
 }
 
 // Whether `a` and `b` are two list types of different element types.
