@@ -5859,6 +5859,52 @@ function isFloatIntPair(f: i32, n: i32): boolean {
   return tyIsFloatPrim(f) && tyIsIntPrim(n)
 }
 
+// Whether no member of operand type `op` can be a `t` because their nominal brands differ (T10.2):
+// a tested brand judged whole, else each member of a tested union or nullable, else the pair at
+// every depth. A value crosses a brand only through `as`, so such a test never holds.
+export function isTestBrandApart(op: i32, t: i32): boolean {
+  if op < 0 || op >= T.tys.length || t < 0 || t >= T.tys.length { return false }
+  const ms: i32[] = []
+  flattenVariantsInto(op, ms)
+  if ms.length == 0 { return false }
+  for m in ms {
+    if !isTestMemberBrandApart(m, t, 8) { return false }
+  }
+  return true
+}
+
+function isTestMemberBrandApart(m: i32, t: i32, depth: i32): boolean {
+  if depth <= 0
+    || m < 0
+    || t < 0
+    || m >= T.tys.length
+    || t >= T.tys.length
+    || m == t {
+    return false
+  }
+  if tyAt(m) is TyVar || tyAt(t) is TyVar || tyIsHole(m) || tyIsHole(t) {
+    return false
+  }
+  if nomNameOfTy(t) != "" { return nomNameOfTy(m) != nomNameOfTy(t) }
+  if isNullTy(m) || isNullTy(t) { return false }
+  const tt = tyAt(t)
+  if tt is TyNullable { return isTestMemberBrandApart(m, tt.nInner, depth - 1) }
+  if tt is TyUnion && litSetBaseTy(t) < 0 {
+    for x in tt.uMembers {
+      if !isTestMemberBrandApart(m, x, depth - 1) { return false }
+    }
+    return true
+  }
+  return isTestLeafBrandsApart(m, t)
+}
+
+// Whether leaf types `m` and `t` differ by a brand: at the top, or one structure whose brands
+// disagree at some depth.
+function isTestLeafBrandsApart(m: i32, t: i32): boolean {
+  if nomNameOfTy(m) != nomNameOfTy(t) { return true }
+  return tySame(m, t) && !tyBrandsAgree(m, t, 8)
+}
+
 // `isTestAnswer` for one member `m` of the operand against `t`.
 function isTestMemberAnswer(m: i32, t: i32, depth: i32): i32 {
   if depth <= 0 || m < 0 || t < 0 || m >= T.tys.length || t >= T.tys.length {
@@ -5886,9 +5932,7 @@ function isTestMemberAnswer(m: i32, t: i32, depth: i32): i32 {
     }
     return if any1 { 1 } else if all0 { 0 } else { -1 }
   }
-  // A brand member against a tested member of another brand or none, and structural sameness
-  // only where the brands agree at every depth.
-  if nomNameOfTy(m) != nomNameOfTy(t) { return 0 }
+  if isTestLeafBrandsApart(m, t) { return 0 }
   if (tySame(m, t) && tyBrandsAgree(m, t, 8)) || tyUnionCovers(t, m) {
     return 1
   }

@@ -16,8 +16,8 @@ pattern delivers to but that does not deliver to the pattern (a read-only view o
 narrows to itself, never to the pattern.
 
 **Invariant (brands).** `isTestMemberAnswer` answers 0 for every pair whose nominal names differ
-at any depth (T10.2), at an instance as where written, and every decided rung of `isPreArmOf`
-vetoes on that answer.
+at any depth (T10.2), at an instance as where written: `isTestBrandApart` is that fact for a whole
+operand, which `isPreArmOf` decides "never" on, and every other decided rung vetoes on the answer.
 
 ## Prevents by construction
 
@@ -112,8 +112,8 @@ the same rows. A template and each instance over a box answer alike.
   `as A` are refused;
 - a hole instance whose union's one partly-fitting arm shares `A`'s tag reads that tag with no
   field test, since the template minted none;
-- the run-time tag ladder over a union operand reads a brand's tag as its base's, so a base member
-  holds as the brand;
+- the run-time tag ladder over a union operand that mixes a member a brand keeps apart with one the
+  test admits reads a brand's tag as its base's, so a base member holds as the brand;
 - a literal-typed operand is re-answered after the decided rung, without the relation;
 - the decided rungs keep their own tests (`tyUnionCovers`, the pin tests), which the relation
   only vetoes, since it is not yet a sound decider for an empty list, a function set or an `i64`
