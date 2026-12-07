@@ -80,11 +80,9 @@ selfhost_native_release_melt_test.ts 2.9
 selfhost_native_release_bounds_test.ts 2.5
 vl_seed_provenance_test.ts 2.1
 vl_check_dir_test.ts 2
-vl_dup_census_test.ts 2
 vl_match_br_table_test.ts 2
 vl_seed_memo_test.ts 2
 vl_widen_hint_test.ts 2
-vl_global_read_before_init_message_test.ts 1.9
 vl_lossless_recovery_test.ts 1.9
 vl_compile_gc_test.ts 1.6
 vl_kind_ladder_test.ts 1.6
@@ -92,7 +90,6 @@ vl_run_cache_test.ts 1.6
 vl_import_memory_test.ts 1.2
 vl_seed_size_test.ts 1.2
 vl_check_json_test.ts 1.1
-vl_gc_heap_shape_test.ts 1.1
 vl_getter_body_shape_test.ts 1.1
 vl_opt_after_link_test.ts 1.1
 selfhost_native_release_leaf_test.ts 1

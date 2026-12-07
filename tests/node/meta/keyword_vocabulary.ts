@@ -118,7 +118,7 @@ const HARD: readonly string[] = (() => {
 // ── the authority: soft keywords, derived from the parser's text guards ───────
 //
 // A soft keyword is lexed as an IDENT and given meaning by the parser comparing
-// its TEXT at one position. Two documented adjustments, and they are the only
+// its TEXT at one position. Three documented adjustments, and they are the only
 // hand-entered facts in this file:
 //
 //   EXCLUDED `then` — REMOVED from the language (spec S4.1). Its
@@ -128,11 +128,14 @@ const HARD: readonly string[] = (() => {
 //   ADDED `from` — the import path clause. The parser never text-tests it (it
 //     "rides as an IDENT" while `parseImport` scans to the path STRING), so no
 //     guard can find it; it is syntax all the same.
+//   ADDED `record` — the type match's pattern for one record type (functions.md
+//     T9.11). It rides as a type name through the pattern's type parse, so no
+//     guard can find it either.
 //
 // `_` (the match wildcard) is excluded by the identifier pattern below and stays
 // excluded on purpose: it is a PATTERN, not a name a surface would paint.
 const SOFT_EXCLUDED: readonly string[] = ["then"];
-const SOFT_ADDED: readonly string[] = ["from"];
+const SOFT_ADDED: readonly string[] = ["from", "record"];
 
 const SOFT: readonly string[] = (() => {
   const parser = read(PARSER);

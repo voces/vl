@@ -121,10 +121,6 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
 - Legacy: a function value whose read at its instance names no slot keeps mono's clone
   (`compiler/inst_ty.vl:instHeaderValueSlot` answers -1, `compiler/ir_build.vl:cloValueFeOf`
   declines); removed by INST I2.
-- Legacy: a call's replay of its callee's deferred bounds (`compiler/check_assignable.vl:ifaceSolveAt`)
-  is kept from recording a generic value's delivery by its own depth, not by `stampsHeld`, so
-  `compiler/check_assignable.vl:fvaAdapt` is not kept from it; removed when the replay holds
-  `stampsHeld`.
 - Legacy: which instance a column read answers depends on a frame its caller set in global state
   (`compiler/check_node_tys.vl:nodeTyInstEnter`); removed by INST I1. A read handed a frame takes
   its base type at that frame (`compiler/emit_capture_frames.vl:scopeTyAt`, the union pin

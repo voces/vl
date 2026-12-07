@@ -3,8 +3,9 @@
 [Architecture](../README.md) › [Proposals](README.md) › `is-width`
 
 **Status:** building. Built: the producer, the checker's readers, and over a box the run-time tag
-test. Step 3, below, lists what stays bounded: a record read outside a box, and `match` and `as`
-over a union mixing covered arms with the one a field test admits.
+test; for brands, the relation and the decided rungs' veto. Step 3, below, lists what stays
+bounded: a record read outside a box, `match` and `as` over a union mixing covered arms with the
+one a field test admits, and a brand at the run-time tag ladder and at a literal-typed operand.
 
 **Invariant.** `x is A` over records answers from one set per pattern `A`, keyed by runtime tag:
 every module variant assignable to `A` (width included), plus each whose fields only meet `A`'s
@@ -14,10 +15,15 @@ own-tag boxes all read it. For a pattern of any kind, a member of the same struc
 pattern delivers to but that does not deliver to the pattern (a read-only view of it, T6.2)
 narrows to itself, never to the pattern.
 
+**Invariant (brands).** For every operand member and tested type whose nominal brands differ at a
+position both share, `x is T` answers false for that member, at an instance as where written
+(T10.2).
+
 ## Prevents by construction
 
 An `is`, an `as`, a narrowing and a `match` that disagree about which arms are `A`; and a
-narrowing that lets a place do what its own type forbids, such as a write through a read-only view.
+narrowing that lets a place do what its own type forbids, such as a write through a read-only view. A
+value that crosses a brand through `is` at an instance, where the written-out test refuses it.
 
 ## Interface
 
@@ -30,9 +36,13 @@ narrowing that lets a place do what its own type forbids, such as a write throug
   statically known arms. A lone record operand is a one-arm union. The stored arm it is read
   against comes from `compiler/check_union_arm.vl:recArmOf`, the delivered-at arm choice, which is
   unchanged.
+- **Brand producer:** `compiler/check_narrow_flow.vl:isTestBrandApart`, its leaf comparison
+  `tyBrandsDiffer`, which walks every position both types share and ends a recursive type at its
+  cycle. Read by `isTestMemberAnswer` as its brand rung and
+  by `compiler/emit_plan_union.vl:isPreArmOf`, whose `apart` rung answers "never" before any other.
 - **Readers:**
-  - the `is` answer and its constant fold (`compiler/check_narrow_flow.vl:isTestMemberAnswer`,
-    which the emitter also reads);
+  - the `is` answer and its constant fold (`compiler/check_narrow_flow.vl:isTestMemberAnswer`),
+    which the emitter's `fits` rung reads as a veto (`compiler/emit_plan_union.vl:isPreArmOf`);
   - the tested members, banked on the `is` node and read by both arms' narrowing
     (`compiler/check_fit_rules.vl:tyTestMeet`, `compiler/check_narrow_flow.vl:collectElseNarrows`,
     `compiler/check_fit_rules.vl:recIsFitsAcrossTags`); for a pattern of any kind `tyTestMeet` keeps
@@ -54,6 +64,11 @@ narrowing that lets a place do what its own type forbids, such as a write throug
 
 `tyTestMemberFit`'s record rung is `isArmSet`, and `tyTestMemberFit` and `isTestMemberAnswer` are
 both views of it, so neither keeps a record branch of its own and no third producer appears.
+
+**Brands.** A tested brand is judged whole before its shape is split, then each member of a tested
+union or nullable, then the leaf pair at every shared position. The emitter's `apart` rung decides
+on that fact before its other rungs, which keep their own structural tests; `fits`, whose cover
+test does not see a brand beside its base across a tested union, also vetoes on the relation.
 Each reader asks the set. The delivered-at arm choice still decides which arm a value is stored as
 when it fits more than one, and `is` reads that stored arm's membership in the set.
 
@@ -104,7 +119,14 @@ the same rows. A template and each instance over a box answer alike.
   where `A` has a row in the module and is refused at emit where it has none, and `match A` and
   `as A` are refused;
 - a hole instance whose union's one partly-fitting arm shares `A`'s tag reads that tag with no
-  field test, since the template minted none.
+  field test, since the template minted none;
+- the run-time tag ladder over a union operand that mixes a member a brand keeps apart with one the
+  test admits reads a brand's tag as its base's, so a base member holds as the brand;
+- a literal-typed operand is re-answered after the decided rung, without the relation;
+- the decided rungs keep their own tests (`tyUnionCovers`, the pin tests) after the brand rung,
+  since the relation is not yet a sound decider for an empty list, a function set or an `i64`
+  literal set; and `compiler/emit_plan_union.vl:monoStaticIsResult` decides by its own equality
+  arms (`tySameSet`, `tySameSpelled`).
 
 **Spec rules it changes:** T3.4 (`is` on records; its open question on wider records is
 answered), N2.2 (narrowing by a record pattern), S7.4 (a type pattern narrows to every arm in its
