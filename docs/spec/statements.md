@@ -99,7 +99,10 @@ print(h(xs)) // refused: argument 1: expected i32[], got f64[]
 > `g(xs)` with `g(xs: f64[])` is refused, while the other order runs (D18607).
 
 <a id="s2-3"></a>**S2.3** A `let` with an annotation may omit its initialiser. It must then be assigned on
-every path before it is read.
+every path before it is read. A closure may read it; a call that reads it before its first
+assignment traps and names the binding, as a top-level read does ([S3.2](#s3-2)). Definite
+assignment does not follow calls, so the capture is not refused; Rust and Swift refuse it, which
+would refuse the closure example below that prints 7, so refusing it later is a one-way door.
 
 **[planned]** So may a `let` with no annotation. Its type comes from its assignments by the rule a
 reassignment follows ([S2.4](#s2-4)): a literal adapts, widening as a literal-born `let` does
@@ -107,8 +110,7 @@ reassignment follows ([S2.4](#s2-4)): a literal adapts, widening as a literal-bo
 integer and a literal float, two typed values of different types (an `i32` then an `i64`), or `i32`
 and `string`, are refused. It is nullable only when `null` is assigned: a `let` is never implicitly
 `null`. A closure that captures it before it is definitely assigned is refused, since the closure
-would read it before its type is known; a closure that reads an annotated `let` before its first
-assignment traps, naming the binding. It exists so that a value chosen by branches needs no
+would read it before its type is known. It exists so that a value chosen by branches needs no
 annotation written ahead of it. The door is one-way: reversing it would refuse the example below.
 
 ```vl
@@ -178,10 +180,11 @@ other such `let` is the first paragraph's, captures included.
   assigned, and `null` otherwise. After it, `r` is not used again, on a loop's next pass
   included.
 - Until the record is finished nothing else can reach it, so its `readonly` fields are assigned
-  this way too. A `readonly` field is assigned only where the record is definitely not yet
-  complete; where it may already be complete, as on a loop's later pass, assigning it is refused.
+  this way too. A `readonly` field is assigned only where `r` has not been read, passed, captured,
+  returned or delivered on any path before; after that, assigning it is refused.
 - A function that reads a top-level record under construction follows [S3.2](#s3-2): a call
-  before every field is assigned traps.
+  before every field is assigned traps. A function that assigns a field of one is refused for
+  now.
 - A record type with a field that holds a function type is refused as a record under
   construction for now, as a walk that reads one is ([functions.md §T9.12](functions.md#t9-12)).
 
@@ -254,6 +257,11 @@ function half(): P {
 > Once complete it is one record, so a later store, on a loop's later pass too, writes that record
 > and an alias sees it: reversing that, to a record built afresh each time it completes, changes
 > what the loop example prints from 220 to 110.
+
+> Cost: a record under construction is one local and one assigned bit per field until it is
+> complete, and the record is built once. Where it may already be built, as in a loop that
+> completes it, a field store tests a built bit and writes the record; a record no loop completes
+> pays nothing for that.
 
 > Status: an unannotated `let` with no initialiser is refused today, "'x' needs a type
 > annotation or initializer" (D18524). A record under construction over a closed record type is
