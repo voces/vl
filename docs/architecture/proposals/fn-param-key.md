@@ -65,7 +65,10 @@ once the entry is the type.
    An arrow taking or returning a function needs no set entry for its inner positions: a function
    handed there is an argument of the call through the parameter, and that call keys its own
    binding; a function it returns is that call's result, whose storage the call's arms decide. So
-   the outer key decides only the top-level set.
+   the outer key decides only the top-level set. A declared generic in the set is then called
+   through the parameter at that closed arrow, so its instance binds its type parameters where its
+   signature meets the arrow (`compiler/check_calls.vl:elabUnboundCallNote`), never at the D4551
+   default.
 2. `elabEnqueueAt` mints `$fs.<i>` (`elabFsEntries`) for a parameter bound to a closed function
    type, from that type's set, or from the binding's own entry when an instance is re-keyed; an
    open binding spells its set's ids itself. A parameter with a `$fs` entry is spelled by its
