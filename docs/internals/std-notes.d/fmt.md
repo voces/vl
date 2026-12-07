@@ -92,3 +92,15 @@
   - **Cost.** Per call, measured as wasmtime fuel by bisection on an unoptimised build:
     ~1,500 at 0 digits, ~2,200 at 2, ~3,100 at 6, ~6,900 at 20, against ~14,000 for
     `toString` of the same values. One `-O` program that imports only `toFixed` is 4.5 KB.
+- **`toStringInto` is a caller-owned buffer, chosen on a measurement** (std-api-review §2,
+  "Out-parameters"). `std:json`'s renderer spent about 44% of json-render in number text, and
+  `toString` hands back a fresh string the renderer then copies into its own buffer. With
+  `toStringInto` writing there directly, json-render's CPU fell 15.4% (`wall-ab`, 15 runs, 95%
+  CI −25.7% to −6.4%); f64-format and int-format, which go through `toString`, did not move
+  (+3.3%, CI −6.0 to +14.7; +1.6%, CI −3.1 to +6.5). `toString` is now the writer into the
+  module's scratch plus one decode, so the two cannot disagree. The parameter names follow
+  `std:fs`'s `readFileInto(dst, dstOff)`, but the answer deliberately differs: the END offset,
+  not a count, because a formatter is chained (`p = x.toStringInto(b, p)`) and a reader is not.
+  A growable-list form (`push`) was not taken because `std:json` stores by index into a
+  reserved buffer. The 25-byte bound is
+  `-0.0000012345678901234567`: a sign, `0.`, five zeros and seventeen digits.
