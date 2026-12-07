@@ -41,13 +41,13 @@ but not a hole function, a `const` naming a generic, a field read of one, or the
   for a class every call through which the walk recorded (`unseenCallClasses`: no
   extern's call, no place in a declined unit, no declined caller of its result, no union arm
   place, no list `map` or `filter` receiver or result, and none of these in a class whose slot
-  it is), with no call in a
-  keyed instance and no call node another class's call shares, it takes the class's call keys
+  it is), with no call node another class's call shares, it takes the class's call keys
   `s₀ … sₖ₋₁`, each the `$fnsig` type the builder wrote the call at (`RCallRef.crSig`, which the
   walk records as `vcFnsig`; a list's `map` or `filter` calling its callback, the loop's
-  `RMapFilter.hfSig`), whatever path wrote it, with one type per key read from the call's
-  callee node (the callback argument for a list method), never from the class's places, since a
-  shared container row may join unrelated record types and gives each recorded creation
+  `RMapFilter.hfSig`), whatever path wrote it, with one type per key: the callee operand's type as the builder typed it in the unit's own frame
+  (a keyed instance's included), and only where that type names the call's `$fnsig`; never a
+  place's type, since a shared container row may join unrelated record types. It gives each
+  recorded creation
   one entry per key (`compiler/fnrep_state.vl:fnrepBundleSet`): its unit's own where `sᵢ` is its
   key, else a conversion entry (`fnrepConvSet`) where its own type is assignable to `sᵢ`'s (T8.3),
   else its own. The decision reads a class's outcome through its live root, since the walk joins
@@ -145,8 +145,16 @@ stored as closures whose calls the walk all recorded; the gaps, each removed by 
 - A member with no entry at a key (its own type not assignable to the key's, or a lifted member
   or one with no closure signature of its own) stores its own entry there, and a call at that
   key meets its own signature.
-- A class with a call inside a keyed instance, a list method's call of its callback among them,
-  demands nothing: that call's key is read from the template's node (FNREP R4, which keys the call by the instance).
+- A call whose callee operand's type names another `$fnsig` than the one it was built at, or has
+  no type, demands nothing; its class takes no entries. The producer's guard stands in for verifier
+  rule 11's key check ([`bundle-at-creation`](bundle-at-creation.md) step 1) until that check
+  measures it.
+- A member's own type is read from its declaration node in its unit's frame, not from the type the
+  builder built its creation at; a member created in a keyed instance whose template type is open
+  there takes its own entry. It closes when the producer reads the creation's built type.
+- `compiler/fnrep_state.vl:fnrepConvSet` keeps one entry per slot and key, the first class's: two
+  classes sharing a slot at one key with sealed-different types share its unit, which is harmless
+  while one key is one wasm signature.
 - A creation through a function-value cell (`compiler/ir_lower.vl:makeCloCell`, and
   `compiler/wasmEmit.vl:emitClosureValueOf`'s cell branch) stores its function's own id: one cell
   serves every read of the function in its frame, so a per-creation id cannot be stored there.
