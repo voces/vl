@@ -1,5 +1,11 @@
 import { typeofReset, typeofUnsettled, typeofVerify } from "./check_typeof"
-import { placeSigAfterCheck, placeSigSetCallRows } from "./check_place_sig"
+import { joinPinReset } from "./check_join_pins"
+import {
+  placeSigAfterCheck,
+  placeSigJudgeJoins,
+  placeSigJudgeLast,
+  placeSigSetCallRows,
+} from "./check_place_sig"
 import { ckPassCause, ckPassWhy } from "./check_stats"
 // The checker's driver: one walk of the program, then the pin solvers in a fixed order, each
 // writing the annotations it solved and re-checking the program, under a budget per solver. A
@@ -207,6 +213,7 @@ type PinPhase = "typeof"
   | "width"
   | "slot"
   | "literal"
+  | "judge"
 
 // Whether this check expanded its deep `is` sites and checked the program again, which leaves
 // no site recorded; a bank of the check cannot replay that pass.
@@ -380,6 +387,7 @@ function checkProgramResumed(rootIx: i32) {
   wsReset()
   slotReset()
   holeSlotLateReset()
+  joinPinReset()
   if ckPassWhy == "unnamed" { ckPassCause("resumed") }
   checkProgramPass(rootIx)
   holeSlotLateRun()
@@ -396,6 +404,8 @@ function checkProgramResumed(rootIx: i32) {
   typeofLateRun = true
   pinRun("typeof", rootIx)
   typeofLateRun = false
+  // The judges read `setOf`, which needs the pass's types, so they run once the pass stands.
+  pinRun("judge", rootIx)
   // A rewrite still pending after the last pass quieted a refusal nothing will apply.
   if wsDecline() {
     ckPassCause("wsDecline")
@@ -583,6 +593,7 @@ function pinBudget(p: PinPhase): i32 {
     "width" => 8
     "slot" => 8
     "literal" => 2
+    "judge" => 2
   }
 }
 
@@ -603,6 +614,7 @@ function pinApply(p: PinPhase, rootIx: i32): boolean {
       recAdApplyPins()
       rec || wrote > 0
     }
+    "judge" => placeSigJudgeJoins() > 0
   }
 }
 
@@ -662,6 +674,17 @@ function pinUnsettled(p: PinPhase) {
       )
       0
     }
+    "judge" => {
+      const c = placeSigJudgeLast()
+      if c >= 0 {
+        tErr(
+          "the type of this call is the join of what every function that may run it returns, "
+            + "settled through more re-checks than the checker runs; annotate the called value",
+          c,
+        )
+      }
+      0
+    }
   }
 }
 
@@ -675,6 +698,7 @@ function pinSettle(p: PinPhase, mark: i32, rootIx: i32) {
     "tyArg" => 0
     "lamRet" => 0
     "expParam" => 0
+    "judge" => 0
     "width" => 0
     "slot" => {
       if slotSettle(rootIx) {

@@ -2168,6 +2168,43 @@ print(mid(cI32, (f) => f("s"))) // refused: argument 1: expected i32, got "s"
 > Why: A type parameter means one thing on a parameter and on a binding, and [T9.1](#t9-1) checks
 > each call at its own type arguments.
 
+<a id="t9-11"></a>**T9.11** A call through a value that may hold more than one function has the type the
+returns of one function with no written return type would have: the join of each function's result
+at the call's argument types ([T3.6](#t3-6) for numbers, [expressions.md §E13.2](expressions.md#e13-2)
+for the rest). The functions are every one that may flow into the called value, along any
+initialiser, assignment, argument, return, field, element or map-value store. A write through a
+list, record or map counts as a write into every container that value may name anywhere in the
+module, so the set does not depend on order. It can hold a function that never runs at that call,
+which can only widen the type.
+
+```vl
+function inc(a) { return a + 1 }
+function dbl(a) { return a * 2 }
+let f = inc
+if 1 > 0 { f = dbl }
+print(f(3)) // prints 6
+```
+
+```vl
+function inc(a) { return a + 1 }
+function dbl(a) { return a * 2 }
+const xs = [inc]
+let ys = [inc]
+ys[0] = dbl // ys names xs below, so xs[0] may hold dbl
+ys = xs
+print(xs[0](3)) // prints 4
+```
+
+> Status: a call whose functions return different types is refused where its value stays one
+> closure ("every function a call through it may run must return one type"); it runs once such a
+> call is lowered at the join.
+
+> Why: A call's type is part of what the program means, so it is decided at check from the
+> functions that may run there, not from the declarations that happen to fit its type, which an
+> unrelated function could change. Counting a write through any alias of a container makes the
+> set order-free; the price is precision where a binding is re-pointed after a write, never a
+> function left out.
+
 ## <a id="t10"></a>T10. Aliases and nominal types
 
 <a id="t10-1"></a>**T10.1** `type N = T` makes `N` another name for `T`. They are the same type everywhere,

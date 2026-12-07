@@ -2,8 +2,9 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `place-sig`
 
-**Status:** partial: the producer runs at every check that has a call through a set, before the
-set decision; the check's set-call rows read it; the judges, effects and emit do not.
+**Status:** partial: the producer runs at every check that has a call through a set, in the
+`judge` phase and before the set decision; the check's set-call rows and the call-result join read
+it; the slot, set, choice and `let` judges, effects and emit do not.
 
 **Invariant.** Every function-holding place, a place being per instance (per call signature for a
 hole or generic parameter, never per template), has one member set, `setOf`, decided at check once
@@ -83,8 +84,9 @@ producer, because a type-fitting set beside it for effects would be a second pro
   where its class has another member and today's answer is open, not at all; and a call the callee
   producer reads as a direct call is not audited. Each opaque call is counted by the reason its
   class is opaque, and a reason that is a spelling the walk reads no move for is counted apart.
-- **Readers:** the check's set-call rows (`placeSigSetCallRows`); to come: call-result typing (the join of each member's result at the call's argument types),
-  the slot, set, choice and `let` judges, write effects (`compiler/check_write_effects.vl:fnWriteEffects`),
+- **Readers:** the check's set-call rows (`placeSigSetCallRows`); call-result typing, the join of
+  each member's result at the call's argument types (`placeSigJudgeJoins`, step 4); to come: the
+  slot, set, choice and `let` judges, write effects (`compiler/check_write_effects.vl:fnWriteEffects`),
   and the sharing check's freshness question, all through `setOf`.
 - **Order independence:** walk and closure alternate until no closure queues a walk; each closure
   only adds, and a deferred open walk is queued only when a round queues none, so the set of walks
@@ -233,6 +235,22 @@ producer, because a type-fitting set beside it for effects would be a second pro
    spec-reviewer, and checks it against S2.3's [planned] refusal of two typed values of different
    types at one un-annotated `let`. This prevents a call typed at fewer members, or other
    members, than may run at it.
+   - Built: [types.md §T9.11](../../spec/types.md#t9-11) states the rule, a write through any alias
+     of a container counting as a flow (the precision it costs closes with flow-sensitive
+     container slots). The `judge` phase (`compiler/check_pins.vl:pinRun`, after the
+     late `typeof` run) builds the sets and, at each call through a set whose class is not opaque,
+     joins the results of the members `setOf` gives it over every instance
+     (`compiler/check_place_sig.vl:placeSigJudgeJoins`); where that join is decided and differs
+     from the call's type it pins those members (`compiler/check_join_pins.vl`), and the round's
+     re-check types the call from them (`holeSetCallRet`). The pin table is the phase's output,
+     rewritten each round and cleared at a driver re-entry, so it is no demand table across a
+     restart; the round ends when no call's type moves, a call's pinned type being its join, and
+     a spent budget refuses at the call it last moved. A call whose join a member's result leaves
+     open (a member with a written parameter and an inferred result, which the join admits only
+     when its result is written, or a lambda whose result depends on its instance) keeps the type
+     its own set gives. Left: the pass still types a call from the set it reads, `setOf` only
+     correcting it after, until the set half goes; `joinRetTys`, the function-valued result's
+     co-producer, is still read.
    - The refusal is not the typing's: `fnTagDecide` raises "every function a call through it may
      run must return one type" only where the call's set stays a closure
      (`compiler/check_elab_cap.vl:fnTagCallRefusal`), because a closure has one signature and

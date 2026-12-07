@@ -68,7 +68,8 @@ import {
   instVecPathAt,
 } from "./check_bind_rows"
 import { arrowHandsSet } from "./check_arrow_facts"
-import { fnTagCallSetOf, fnTagCalls } from "./check_elab_cap"
+import { fnTagCallSetOf, fnTagCalls, fnTagSetOfMembers } from "./check_elab_cap"
+import { joinPinSet } from "./check_join_pins"
 import {
   builtinMethodRunsArgs,
   callDeclFnIx,
@@ -88,7 +89,7 @@ import {
   ikSlotArgs,
 } from "./check_inst_keys"
 import { nodeTyIxOf } from "./check_node_tys"
-import { substTyDeepUnbanked } from "./check_relate_core"
+import { holeSetCallRetOf, substTyDeepUnbanked } from "./check_relate_core"
 import { parenPeelIx } from "./check_places"
 import {
   CW_FR_MOD,
@@ -118,6 +119,7 @@ import {
   tyAt,
   tyElemOf,
   tyKeyOf,
+  tySame,
   tyValOf,
 } from "./check_types"
 import {
@@ -224,6 +226,7 @@ let psArmed = false
 // The control: every function walked once, at one instance, so a member `setOf` lacks there is a
 // move the walk missed, never an instance split.
 let psTemplate = false
+let psJudgeLast = -1
 
 function psKey(tag: i32, node: i32, inst: i32): i64 {
   return ((tag as i64) * 8388608 + (node as i64)) * 2097152 + (inst as i64)
@@ -1707,6 +1710,53 @@ export function placeSigSetCallRows() {
     }
   }
   return 0
+}
+
+// The `judge` phase's call-result demand: builds the sets, then pins each call through a set whose
+// type the join over the members `setOf` gives its callee, over every instance, decides and moves
+// (`joinPinSet`); the round's re-check types it there. A call whose class is opaque, or whose join
+// a member's result leaves open, keeps the type its own set gives. The count of calls pinned.
+export function placeSigJudgeJoins(): i32 {
+  const calls: i32[] = []
+  for c in fnTagCalls() {
+    const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
+    if cn is Call && fnTagCallSetOf(c) >= 0 && !psHasI(calls, c) {
+      calls.push(c)
+    }
+  }
+  if calls.length == 0 { return 0 }
+  psTemplate = false
+  psBuild()
+  let wrote = 0
+  psJudgeLast = -1
+  for c in calls {
+    const cn = nodeAt(c)
+    const ms = psCallMembers(c)
+    if cn is Call && ms.length > 0 && !psCallOpaque(c) {
+      const pts: i32[] = []
+      for a in cn.callArgs { pts.push(nodeTyIxOf(parenPeelIx(a))) }
+      const nt = holeSetCallRetOf(-1, fnTagSetOfMembers(ms), pts, false)
+      if nt >= 0 && !tySame(nt, nodeTyIxOf(c)) {
+        joinPinSet(c, ms)
+        if wrote == 0 { psJudgeLast = c }
+        wrote = wrote + 1
+      }
+    }
+  }
+  return wrote
+}
+
+// The first call the last `judge` round pinned, -1 for none: where a spent budget refuses.
+export function placeSigJudgeLast(): i32 { return psJudgeLast }
+
+// Whether some instance of value call `e` reads an opaque class.
+function psCallOpaque(e: i32): boolean {
+  let i = 0
+  while i < psCallIx.length {
+    if psCallIx[i] == e && psHasI(setOf(psCallPlace[i]), -1) { return true }
+    i = i + 1
+  }
+  return false
 }
 
 // The functions `setOf` gives the callee of value call `e`, over every instance it is walked in.
