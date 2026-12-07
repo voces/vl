@@ -33,7 +33,7 @@
   wrong type. Without the pre-flight `EINVAL` the child receives one more argument than the
   caller wrote, silently, while both sibling modules refuse the same byte loudly. This is
   the `emptyPathMsg` shape: one policy applied ahead of the host so the answer is the same
-  everywhere. `tests/vl_std_process_test.ts` grades the refusal and the empty-argument
+  everywhere. `tests/vl/std_process.test.vl` grades the refusal and the empty-argument
   round trip in one suite, because they are the two halves of the same encoding.
 - **`exit` is void because VL has no `never`, and because `__trap__` already is.**
   `function pick(n: i32): i32 { __trap__("x") }` is `return type mismatch: expected i32,
@@ -47,7 +47,7 @@
   statement-position `drop` decision and `emit_classify.vl`'s `stmtIsTailValue`, each a
   `vl check`-clean program becoming invalid wasm (`exit(3)` and
   `function bail(n: i32) { exit(n) }`). Both now ask `fsRetIsVoid` on the slot rather than
-  a spelling; the two positions are pinned by `tests/vl_std_process_test.ts`.
+  a spelling; the two positions are pinned by `tests/vl/std_process.test.vl`.
 - **`runProgramWith` and `ProcessOptions` (2026-12-04, IC-9 P5).** A working directory is the
   floor row `__proc_spawn__`; its streams come back through `__proc_out__` and
   `__proc_err__` as `__proc_spawn__`'s do.
