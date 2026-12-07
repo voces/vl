@@ -143,7 +143,7 @@ const finishRun = async (
       diagnostics.push({
         message: `-O failed: ${err instanceof Error ? err.message : String(err)}`,
         severity: "error",
-        source: "vital",
+        source: "vl",
         range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
       });
       return { diagnostics, logs: [], compiled: false };
@@ -168,7 +168,7 @@ const finishRun = async (
   const runError = (message: string): VLDiagnostic => ({
     message,
     severity: "error",
-    source: "vital",
+    source: "vl",
     range: { start: zero, end: zero },
   });
   let outcome;

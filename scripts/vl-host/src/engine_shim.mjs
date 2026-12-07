@@ -1,7 +1,7 @@
 // `vl run --engine=node|bun|deno`: runs a VL module on a JavaScript engine with the same host
 // imports `vl run` gives it on wasmtime (docs/internals/js-engine-executor-design.md). Plain JS on
 // `node:*`, so one copy serves all three engines. The host writes `config.json`, `program.wasm`
-// and the JS loader (`loader.js`, js/loader/) into one directory and passes it as the only
+// and the JS loader (`loader.js`, runtime/) into one directory and passes it as the only
 // argument; a trap is written to `trap.txt` there for the host to map and report. The loader owns
 // print, the externs, the `u8[]` crossing and running the program body; this file is the floor.
 import { load, VlLoadError } from "./loader.js";

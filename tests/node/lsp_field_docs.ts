@@ -167,14 +167,14 @@ test("field docs: the rendered panel is prose above the fence, or the bare fence
   const cs = await members(SRC, RECV.line, RECV.character);
   const render = (name: string) => {
     const c = cs.find((x) => x.name === name)!;
-    return docMarkdown(c.detail ?? "", "vital", c.doc);
+    return docMarkdown(c.detail ?? "", "vl", c.doc);
   };
   const x = render("x");
-  if (!x.startsWith("The horizontal coordinate.\nThe second line of the same block.\n\n```vital\n")) {
+  if (!x.startsWith("The horizontal coordinate.\nThe second line of the same block.\n\n```vl\n")) {
     throw new Error(`x panel: ${JSON.stringify(x)}`);
   }
   const y = render("y");
-  if (y.includes("\n\n") || !y.startsWith("```vital\n") || !y.endsWith("\n```")) {
+  if (y.includes("\n\n") || !y.startsWith("```vl\n") || !y.endsWith("\n```")) {
     throw new Error(`y panel should be the bare fence: ${JSON.stringify(y)}`);
   }
 });

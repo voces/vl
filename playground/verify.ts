@@ -106,7 +106,7 @@ const verifyFullBundleBuilds = async (): Promise<void> => {
   if (!css || css.text.length === 0) {
     fail("full bundle emitted no CSS (Monaco styles missing)");
   }
-  // The page must register the `vital` language + the LSP providers.
+  // The page must register the `vl` language + the LSP providers.
   for (const needle of [
     "registerHoverProvider",
     "registerDocumentSemanticTokensProvider",
@@ -478,7 +478,7 @@ const main = async (): Promise<void> => {
     const importFixes = await lsp.codeActions(importSrc, importRange, [{
       message: "Unused import `add` (remove it)",
       severity: "warning",
-      source: "vital",
+      source: "vl",
       code: "unused-import",
       range: importRange,
     }]);
@@ -495,7 +495,7 @@ const main = async (): Promise<void> => {
     const constFixes = await lsp.codeActions(constSrc, constRange, [{
       message: "`let y` is never reassigned; prefer `const`",
       severity: "info",
-      source: "vital",
+      source: "vl",
       code: "prefer-const",
       range: constRange,
     }]);
