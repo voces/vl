@@ -1,0 +1,204 @@
+// `std:base64` against RFC 4648's own test vectors, a deterministic round-trip fuzz graded
+// against the platform's `btoa`, and the refusals a decode documents with their kind and offset.
+// The fuzz's expected encodings are pinned in `support/base64_fuzz.txt`, one `btoa` line per
+// case in generation order, so the bytes below must regenerate exactly or the table disagrees.
+
+import { fail, it } from "std:test"
+import { toString } from "std:fmt"
+import { Base64Error, decodeBase64, encodeBase64 } from "std:base64"
+import { IoError, readTextFile } from "std:fs"
+import { join, split } from "std:str"
+
+function hexOf(b: u8[]): string {
+  const out: i32[] = []
+  let i = 0
+  while i < b.length {
+    const hi = b[i] >> 4
+    const lo = b[i] & 15
+    if hi < 10 { out.push(48 + hi) } else { out.push(97 + hi - 10) }
+    if lo < 10 { out.push(48 + lo) } else { out.push(97 + lo - 10) }
+    i = i + 1
+  }
+  return fromCodePoints(out)
+}
+
+function bytesOf(s: string): u8[] {
+  const out: u8[] = []
+  let i = 0
+  while i < s.length {
+    out.push(s[i])
+    i = i + 1
+  }
+  return out
+}
+
+// The specification's own vectors, both directions, in the order the RFC prints them.
+it("std:base64: RFC 4648 §10 test vectors, encode and decode", () => {
+  const plain = ["", "f", "fo", "foo", "foob", "fooba", "foobar"]
+  const want = ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy"]
+  let i = 0
+  while i < plain.length {
+    const bytes = bytesOf(plain[i])
+    const got = encodeBase64(bytes)
+    if got != want[i] {
+      fail("encodeBase64(\"" + plain[i] + "\") want=" + want[i] + " got=" + got)
+    }
+    const back = decodeBase64(got)
+    if back is Base64Error {
+      fail("decodeBase64(" + got + ") refused: " + back.kind)
+    }
+    if hexOf(back) != hexOf(bytes) {
+      fail(
+        "decodeBase64(" + got + ") want=" + hexOf(bytes) + " got=" + hexOf(back),
+      )
+    }
+    i = i + 1
+  }
+})
+
+// A deterministic pile of byte arrays: all 256 single bytes, every length 0..40 six times, and
+// seven long ones, from xorshift32 held exactly in an i64.
+function fuzzCases(): u8[][] {
+  const out: u8[][] = []
+  let b = 0
+  while b < 256 {
+    const one: u8[] = [b]
+    out.push(one)
+    b = b + 1
+  }
+  let s: i64 = 0x2545f491
+  const next = (): i32 => {
+    s = s ^ ((s << 13) & 0xffffffff)
+    s = s ^ (s >> 17)
+    s = s ^ ((s << 5) & 0xffffffff)
+    return (s & 255) as i32
+  }
+  const take = (len: i32): u8[] => {
+    const a: u8[] = []
+    let i = 0
+    while i < len {
+      a.push(next())
+      i = i + 1
+    }
+    return a
+  }
+  let len = 0
+  while len <= 40 {
+    let rep = 0
+    while rep < 6 {
+      out.push(take(len))
+      rep = rep + 1
+    }
+    len = len + 1
+  }
+  for n in [64, 100, 255, 256, 257, 1000, 3001] { out.push(take(n)) }
+  return out
+}
+
+// Agreement with the platform encoder over every short length and a spread of long ones, plus
+// the round trip back through this module's own decoder; the per-length sweep covers the three
+// tail shapes and the single bytes the alphabet's low-order half.
+it("std:base64: encode matches btoa, and decode inverts it exactly", () => {
+  const txt = readTextFile("tests/vl/support/base64_fuzz.txt")
+  if txt is IoError { fail("could not read the pinned encodings: " + txt.msg) }
+  const wants = split(txt, "\n")
+  wants.pop()
+  const cases = fuzzCases()
+  if wants.length != cases.length {
+    fail(
+      "want "
+        + toString(cases.length)
+        + " pinned lines, got "
+        + toString(wants.length),
+    )
+  }
+  const bad: string[] = []
+  let i = 0
+  while i < cases.length {
+    const got = encodeBase64(cases[i])
+    if got != wants[i] {
+      bad.push(
+        "len="
+          + toString(cases[i].length)
+          + " want="
+          + wants[i].slice(0, 40)
+          + " got="
+          + got.slice(0, 40),
+      )
+    }
+    const back = decodeBase64(got)
+    if back is Base64Error {
+      bad.push(
+        "len=" + toString(cases[i].length) + " round trip refused: " + back.kind,
+      )
+    } else if hexOf(back) != hexOf(cases[i]) {
+      bad.push(
+        "len="
+          + toString(cases[i].length)
+          + " round trip lost: "
+          + hexOf(back).slice(0, 40),
+      )
+    }
+    i = i + 1
+  }
+  if bad.length > 0 {
+    fail(
+      toString(bad.length)
+        + " of "
+        + toString(cases.length)
+        + " disagreed:\n  "
+        + join(bad.slice(0, 10), "\n  "),
+    )
+  }
+})
+
+// Every refusal the module documents, with the `kind` and offset it promises. Canonicality is
+// the interesting column: `QR==` names the same byte as `QQ==` with junk past the end, and
+// rejecting it is what makes decode-then-encode an identity.
+it(
+  "std:base64: decode refuses non-canonical input, with the stated kind and offset",
+  () => {
+    const cases: string[][] = [
+      ["Zm8", "length 3"],
+      ["Zm8==", "length 5"],
+      ["Z m8=", "length 5"],
+      ["Zm9v\tZm9v", "length 9"],
+      ["Zm9vé", "length 6"],
+      ["Zm9?", "character 3"],
+      ["?m9v", "character 0"],
+      ["Z-9v", "character 1"],
+      ["-_-_", "character 0"],
+      ["Zm9_", "character 3"],
+      ["====", "padding 0"],
+      ["Z===", "padding 1"],
+      ["Zg==Zg==", "padding 2"],
+      ["Zg=Z", "padding 3"],
+      ["QR==", "bits 1"],
+      ["QQ=A", "padding 3"],
+      ["Zm9x=", "length 5"],
+      ["Zm9=", "bits 2"],
+      // four NUL bytes: a control character is not in the alphabet
+      [fromCodePoints([0, 0, 0, 0]), "character 0"],
+      // and the ones that must NOT be refused
+      ["", "OK "],
+      ["QQ==", "OK 41"],
+      ["Zm8=", "OK 666f"],
+      ["////", "OK ffffff"],
+      ["++++", "OK fbefbe"],
+      ["AAAA", "OK 000000"],
+    ]
+    const bad: string[] = []
+    for c in cases {
+      const r = decodeBase64(c[0])
+      const got = if r is Base64Error { r.kind + " " + toString(r.at) } else { "OK " + hexOf(r) }
+      if got != c[1] {
+        bad.push("\"" + c[0] + "\" want=" + c[1] + " got=" + got)
+      }
+    }
+    if bad.length > 0 {
+      fail(
+        toString(bad.length) + " refusals were wrong:\n  " + join(bad, "\n  "),
+      )
+    }
+  },
+)
