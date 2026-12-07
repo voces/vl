@@ -21,7 +21,7 @@ const NOT_READERS: Record<string, string> = {
   "tests/vl-opt/gc_heap_shape.test.vl": "message",
   "tests/node/instance_state_leak.ts": "message",
   "tests/vl-scripts/memo_generation.test.vl": "message",
-  "tests/vl_opt_after_link_test.ts": "message",
+  "tests/vl-opt/opt_after_link.test.vl": "message",
   "tests/vl_scaling_shape_test.ts": "message",
   "tests/vl-opt/seed_gc_headroom.test.vl": "message",
   "tests/vl_inventory_ls_test.ts": "fixture",
