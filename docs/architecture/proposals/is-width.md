@@ -75,14 +75,14 @@ field test, and the tested row itself is field-tested when it is only partly in 
 the same rows. A template and each instance over a box answer alike.
 
 **Step 3.** These stay bounded, each with the run-time test it waits on:
-- `isTestMemberAnswer` answers "no" across field-name sets, as an unboxed record's row does: a
-  downward test is not yet never, since a flow join may name a narrower arm than the box holds;
+- `isTestMemberAnswer` answers "no" for a member of another field-name set that the pattern does
+  not cover, as an unboxed record's row does: a downward test is not yet never, since a flow join
+  may name a narrower arm than the box holds;
 - the field test on a lone record or a list of records (`recFitNarrowedFields`, `tysShareValue`)
   is built over one field-name set, so a wider record in by a field test answers by its row, and
-  `as` refuses it there;
-- an instance's re-check over an unboxed record (`elabCapLive`, fewer than two record members)
-  keeps a covered arm of another field-name set out of the tested members
-  (`compiler/check_fit_rules.vl:tyTestMeet`), because that test reads its row;
+  `as` refuses it there; and `isTestMemberAnswer` answers a list of records of another field-name
+  set "no", covered or not, because the list readers (`listIsFitsAcrossRecs`, `tysShareValue`, the
+  list lowering) test the element's field-name set; it moves to the set when they do;
 - a union holding the one arm a field test admits beside covered arms has no tested-members
   answer (`tyTestMeet` and `recPartFitArm` decline the mix), so `match A` over it is refused at
   check, `as A` is refused, and a hole instance reading one of `A`'s fields there is refused at
