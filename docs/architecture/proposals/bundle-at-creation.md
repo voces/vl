@@ -7,81 +7,98 @@
 **Spec:** [T8.3](../../spec/functions.md#t8-3) (a function used at another function type behaves
 exactly as a hand-written wrapper would); no new rule.
 
-**Invariant.** A function value called at several signatures is one closure, `(ref $closure)`,
-wherever it is stored or delivered: a parameter, a result, a `const` or a field. Its entry at each
-signature is the one its creation stored (`$closure_k`,
-[`member-at-signature`](member-at-signature.md)). No place stores a record of one closure per
-signature, and no pass decides which places are such records.
+**Invariant.** No place stores a per-signature record of a function value: a value called at
+several signatures is stored at its class's one representation ([`fnrep`](../fnrep/README.md)),
+and a call at `sᵢ` reaches `sᵢ`'s entry of it.
 
 ## Prevents by construction
 
 Today a parameter, a returned value, a holder `const` or a maker's result that is called at two or
-more signatures is stored as a record with one closure per signature. Nine elaboration deciders
-re-derive that from the AST: which places are such records, which signatures each record holds, and
-the rep an argument is delivered at. Each decider is a separate reading of the same fact, so a place
-one of them misses (a nested capture, a copy, a `const` it does not follow) gets the plain closure.
-A reader that expects the record then fails, which is a wasm type error or a wrong field. The
-fnrep decision cannot own these classes either. A record of closures is a container, so its field
-classes fail the flip filter, and a place in a generic instance is held (`held-keyed`). On the full
-corpus 745 classes are `held-keyed`. 188 of them have a place that reads a bundle parameter, and
-182 of them call through one.
+more signatures is stored as a record with one closure per signature. Elaboration deciders
+re-derive that from the AST: which places are such records, which signatures each holds, and the
+rep an argument is delivered at. Each decider is a separate reading of one fact, so a place one of
+them misses (a nested capture, a copy, a `const` it does not follow) gets the plain closure, and a
+reader that expects the record fails with a wasm type error or a wrong field. The fnrep decision
+cannot own these classes either: a record of closures is a container, so its field classes fail the
+flip filter, and a field place in a generic instance is held (`held-keyed`).
 
 ## Interface
 
-- **The value:** the closure itself, at every place. A creation of a class called at several keys
-  stores `$closure_k` (`compiler/ir_lower.vl:makeClo`, the Bundle producer
-  `compiler/ir_fnrep.vl:irFnrepConvNote`). A call at key `sᵢ` reads entry `i`
-  (`compiler/fnrep_conv.vl:callRefBundleTail`), wherever the value was stored on the way.
-- **The key of a call in a keyed instance:** the `$fnsig` type the builder wrote the call at
-  (`RCallRef.crSig`). The entry's parameter and result types are that signature's, read from the
-  key and never from the template's node. That removes the Bundle producer's keyed-instance
-  exclusion, which exists today only because it reads the call's types from the template.
-- **Deliveries:** an argument, a result or a copy moves the closure (`move` in the walk). The walk
-  joins the delivery's place to the value's class, as it joins any parameter today. The parameter
-  then is a place of the class, not a container of per-signature field classes.
-- **Checked by:** verifier rule 11 (`compiler/ir_verify.vl:irVerifyFlips`). A call through a class
-  with entries reads a field of its key's type, or `id` where the creation stored none.
+- **The value:** its class's representation at every place. For a class stored as closures, a
+  creation stores `$closure_k` (`compiler/ir_lower.vl:makeClo`, the Bundle producer
+  `compiler/ir_fnrep.vl:irFnrepConvNote`), and a call at key `sᵢ` reads entry `i`
+  (`compiler/fnrep_conv.vl:callRefBundleTail`) wherever the value was stored on the way.
+- **A call's key types:** its built callee operand's type, `IrVar.vTy` of `RCallRef.crFn`, as the
+  builder typed it in the unit's own frame, a keyed instance's included. `crSig` is that type's
+  `$fnsig`. The producer keeps its per-key guard, that two calls at one key have one sealed type
+  (`tySameSealed`), since a shared container row may join unrelated record types. This replaces the
+  producer's keyed-instance exclusion, which exists because it reads a call's type from the
+  template's node.
+- **A member's entry at `sᵢ`:** its unit, where the unit's sealed signature is `sᵢ`; else a
+  conversion entry (`fnrepConvSet`, T8.3). For a generic or hole member it is the member's instance
+  at `sᵢ`, demanded by the producer per class key. That demand is the one producer of the
+  per-signature instances the record's deciders demand today (`compiler/emit_elab.vl:elabFnValueAt`,
+  `compiler/emit_mono.vl:monoBundleNamedPin`, `monoBundlePinArg`, `elabMakerLamRecord`). It is the
+  `member-at-signature` gap "a member that is a generic or hole function".
+- **Served:** a class is served when the producer gives its creations entries. The builder reads
+  that one column (the producer's served set), never a test of its own. It builds the closure for a
+  served class, and today's record for any other class.
+- **Deliveries:** an argument, a result or a copy moves the value (`move` in the walk). The walk
+  records a parameter or holder of a served class as a place of the value's class, not as a
+  container of per-signature field classes.
 
 ## How it would be built
 
-1. The Bundle producer takes a keyed instance's call. Its key's types come from `crSig`'s signature
-   (`cloSigKeys`), not from the template's node, and the keyed exclusion in `irFnrepConvNote` is
-   deleted. A class with a call in a generic instance then takes entries. This is measured on the
-   corpus before it lands.
-2. Each place that today holds a per-signature record holds the closure instead, for every class
-   the producer serves. The builder stops building the record and reading it:
-   - `compiler/ir_build.vl:bundleArgRec`;
-   - `bundleCallRhs` and `holderCallRhs`, which become the plain value call;
-   - `RBundlePick` and `RHandPick`.
-   The walk records the parameter or holder as a place of the value's class.
-3. The deciders that compute the records have no reader, and are deleted (fnrep-design §2.3, R2a):
-   - `compiler/emit_elab.vl`:
-     - `elabBundleSigNote` and `elabCallBundleSigsFrom` (a parameter's signatures);
-     - `elabArgRepFrom` (an argument's record rep);
-     - `elabReturnedBundleSigs` (a returned record);
-     - `elabHolderRecordNote` and `elabHolderRecordWith` (a holder `const`'s record);
-     - `elabMakerLamRecord` (a maker's record);
-     - `elabFnValueAt` (a value built as a record).
-   - `compiler/emit_mono.vl:monoMakeInstanceParams`'s bundle branch, with
-     `compiler/emit_bundle.vl:bundleParamNote`.
+1. **Keyed calls.** The producer reads a call's key types from `crFn`'s `vTy`, keeps the
+   `tySameSealed` guard, and drops its keyed-instance exclusion. The verifier (rule 11,
+   `compiler/ir_verify.vl:irVerifyFlips`) gains two checks. First, `sigKeyOfTy(vTy)` names
+   `crSig`'s `$fnsig`. Second, a call that reads field `i` of `$closure_k` reads an entry whose unit
+   has the call's sealed signature, or `id` where the creation stored none. Acceptance: the classes
+   with a call in a keyed instance that take entries, counted. No hold moves.
+2. **Generic and hole members.** The producer demands a generic or hole member's instance at each
+   class key, and stores it as the member's entry there. The record's own instance demands
+   (`elabFnValueAt`, `monoBundleNamedPin`, `monoBundlePinArg`) then have a replacement.
+3. **The closure for served classes.** For a served class, every reader of `elabBundleSigs`,
+   `elabHolderRecs`, `elabMakerLams` and `elabLamProducers` in the builder, the IR and legacy is
+   replaced by the plain value. This covers the record's builders, its picks (`RBundlePick`,
+   `RHandPick`, `RHolderPick`, `RResultPick`) and its call paths (`bundleCallRhs`, `holderCallRhs`,
+   `resultMemberCallRhs`, and legacy's `bundlePickOf` and `holderPickOf` families). Acceptance:
+   `held-keyed` falls by the classes whose keyed places were record fields, named in the ledger.
+4. **The deletion**, once no class reaching a record is unserved:
+   - **Deleted** (pure readings of the record):
+     - `compiler/emit_elab.vl`: `elabCallBundleSigsFrom`, `elabReturnedBundleSigs`,
+       `elabHolderRecordNote`, `elabHolderRecordWith`, `elabMakerLamRecord` and `elabFnValueAt`;
+     - `compiler/emit_mono.vl:monoMakeInstanceParams`'s `bundleParamNote` branch;
+     - `compiler/emit_bundle.vl`: `bundleParamNote`, `bundleSigsOfParam`, `bundleParamOfRead`,
+       `bundleFieldOfCall` and `bundleCallSig`;
+     - `compiler/emit_elab.vl:bundleRecordTyOf`'s bundle uses. Its cell uses are FNREP R2d's.
+   - **Loses its bundle branch only:**
+     - `elabArgRepFrom`, which keeps the wider record a call builds (`callArgRepTy`);
+     - `elabBundleSigNote`, whose `elabLamSigs` write (a lambda calling its own parameter at
+       several signatures) goes with that family: `elabCloBundleRep`, `elabLamBundleInst`,
+       `elabPinsHoldBundle` and `monoClosureBundlePin`.
 
-   With them go the readers they feed:
-   - `compiler/emit_bundle.vl:bundleSigsOfParam`, `bundleParamOfRead`, `bundleFieldOfCall` and
-     `bundleCallSig`;
-   - `compiler/emit_elab.vl:bundleRecordTyOf`'s bundle uses. Its cell uses are FNREP R2d's.
-
-   A class the producer does not serve keeps the record until it is served. Each held reason is
-   then the step that closes it: a builtin's or extern's call, a declined unit, a union arm, or a
-   `map`/`filter` receiver ([`member-at-signature`](member-at-signature.md), "Status and gaps").
-
-The A/B over every `@run` program is unchanged except for named improvements. The
-`held-keyed` count falls by the classes step 1 decides, named in the ledger.
+The A/B over every `@run` program is unchanged at each step except for named improvements.
 
 ## Open questions
 
-- Whether the record can go before every class that holds one is served. A class held for another
-  reason (the `member-at-signature` gaps) would lose its only correct representation. If not, step 3
-  waits for those gaps, and step 2 keeps the record as the held classes' fallback.
-- Whether the legacy emitter's own bundle path (`compiler/wasmEmit.vl`'s `bundleParamOfRead`
-  readers) still emits any unit the IR declines that holds such a record. If one does, it is
-  deleted with the IR's, under [`ir-closed`](../ir-closed/README.md).
+- Whether the record can go before every class that holds one is served. A class the producer does
+  not serve has no other correct representation. That covers:
+  - `unseenCallClasses`;
+  - the producer's `bad` classes;
+  - a creation through `compiler/ir_lower.vl:makeCloCell`, which stores its function's own id,
+    while `elabBundleSigNote` bundles nested functions on purpose.
+
+  If the record cannot go first, step 4 waits for those gaps, and step 3 keeps the record for the
+  unserved classes through the one served column.
+- The type of a parameter called at several signatures. Its storage is `(ref $closure)`, but the
+  builder, the checker's deliveries and the enclosing lambda's own `$fnsig` key read a type. Which
+  type is it, where the bundle is a lambda's own parameter (`elabCloBundleRep`)?
+- Which rung of `compiler/emit_classify.vl:cloCallSigKey` keys a call through a former bundle
+  parameter once its record rungs (`bundleCallSig`, `holderRecordSigs`, `holderCallMember`) are
+  gone.
+- Whether a hole lambda's per-signature instances can share one environment when each is lifted in
+  a different instance of its encloser (fnrep-design §1.3).
+- Whether the legacy emitter's own bundle path still emits any unit the IR declines that holds such
+  a record. If one does, that path is deleted with the IR's, under
+  [`ir-closed`](../ir-closed/README.md).
