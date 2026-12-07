@@ -166,8 +166,10 @@ Complete programs, their output, the refusals and what each call compiles to:
     `compiler/check_rec_cons.vl:recConsKindAt` (`RC_STORE`, `RC_STORE_BUILT`, `RC_STORE_DONE`,
     `RC_WHOLE`, `RC_FINISH`), and lowers every field read of a record `recConsIsRecord` names
     through its field local. `RC_READ` and `RC_USE` are the check's, for its refusals. The kind
-    recorded at the check does not decide a later pass at run time. A field store with no recorded
-    kind, a binding's whole initializer, is not yet declined by name: it fails to build (Staging).
+    recorded at the check does not decide a later pass at run time. The emit rewrite that moves a
+    binding's or a return's value-position write ahead of its statement asks
+    `recConsSpillOf`, which leaves a store `recConsKindAt` records in place, so the builder meets
+    it where the check recorded it.
 
 ## Entry points
 
@@ -207,9 +209,6 @@ construct it cannot build, and each goes with the slice named:
   - A hoisted nested function that reads a field before completion (`const v = f(); p.y = 2;
     … function f() { return p.y }`) traps on the unbuilt record's null, with no sentence that
     names the binding.
-  - A field store as a `const`'s initializer (`const v = r.x = 1`) is not recorded by the check,
-    so the IR builder meets a plain field store into the unbuilt record and the verifier refuses
-    it.
 - **Hidden errors.** A detached body's ordinary errors, an undeclared name or a wrong
   delivery, are not reported until 1c checks the template.
 - **A second reader of type names**, removed by 1c: a bound is read as a union through the

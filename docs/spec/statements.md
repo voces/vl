@@ -267,8 +267,7 @@ function half(): P {
 > that tests a built bit when the record has one, and a call that reads a top-level one before
 > it is complete traps with the sentence of [S3.2](#s3-2). A function that assigns a field of a
 > top-level one is refused as the rule says; one whose annotation is a type parameter a function walks, and
-> `r.[f] = v`, are not built yet (D18835). A field store of one that is a
-> function-local binding's whole initializer, `const v = (r.x = 1)`, fails to build (D18842). No scaling case holds the Cost line yet. A `readonly` field does not
+> `r.[f] = v`, are not built yet (D18835). No scaling case holds the Cost line yet. A `readonly` field does not
 > parse yet (D2101).
 
 <a id="s2-4"></a>**S2.4** An unannotated binding initialised by a numeric literal takes its type from how it
