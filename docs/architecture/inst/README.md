@@ -35,6 +35,10 @@ through one reader that applies it.
   - `compiler/emit_elab.vl:elabRun`: enumerates instance keys.
   - `compiler/check_elab_cap.vl:litAdoptTyNote`: a literal adopted at its destination's shape, in
     the column and, where the template adopted it too, in an instance's record.
+  - `compiler/check_assignable.vl:genFnValueCstrsAt`: the type a declared generic read as a value
+    is delivered at in the template (`genValueDstTy`; over a union, the one function arm it fits),
+    which `tyAt` substitutes at the instance before any other arm; written only by the template's
+    own check, never by a call's replay of its bounds or a re-check.
 - **Readers** (consume it):
   - `compiler/inst_ty.vl:tyAt` and `compiler/inst_ty.vl:tyAtIn`: the one reader, with and without
     a mono frame.
@@ -90,6 +94,9 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
 - Legacy: mono clones and re-checks each instance and re-runs collect passes over what it minted,
   and the IR builder builds from the clone (`compiler/emit_mono.vl:monomorphize`); removed by INST I2
   for declared generics and INST I3 for hole functions.
+- Legacy: a function value whose read at its instance names no slot keeps mono's clone
+  (`compiler/inst_ty.vl:instHeaderValueSlot` answers -1, `compiler/ir_build.vl:cloValueFeOf`
+  declines); removed by INST I2.
 - Legacy: which instance a column read answers depends on a frame its caller set in global state
   (`compiler/check_node_tys.vl:nodeTyInstEnter`); removed by INST I1. A read handed a frame takes
   its base type at that frame (`compiler/emit_capture_frames.vl:scopeTyAt`, the union pin

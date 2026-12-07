@@ -310,6 +310,7 @@ import {
   covarTwoUnionsErr,
   covarWriteThroughErr,
   deliversNullLit,
+  fnArmFitOf,
   fnSetFitsUnionArms,
   fnUnionArmAmbiguous,
   freshMapAtDstStorage,
@@ -1250,10 +1251,12 @@ function genFnValueCstrsAt(srcExpr: i32, srcTy: i32, dstTy: i32) {
   let dt = dstTy
   const dn = tyAt(dt)
   if dn is TyNullable { dt = dn.nInner }
-  // Only the template's own check records the delivery: a call's replay of the deferred bounds
-  // (`ifaceSolveAt`) and a pinned re-check deliver the value at one instance's types.
-  if dt >= 0 && ifaceSolveDepth == 0 && monoRecheckDepth == 0 {
-    genValueDstTy.set(parenPeelIx(srcExpr), unionFnMemberOr(dt))
+  // A union destination delivers the value at the one function arm it fits (`fnArmFitOf`). A
+  // call's replay of the callee's deferred bounds (`ifaceSolveAt`) delivers a `return` outside
+  // `stampsHeld`, so it is excluded by its own depth.
+  if dt >= 0 && tplOwnDelivery() && ifaceSolveDepth == 0 {
+    const arm = if tyAt(dt) is TyUnion { fnArmFitOf(dt, srcTy) } else { -1 }
+    genValueDstTy.set(parenPeelIx(srcExpr), if arm >= 0 { arm } else { dt })
   }
   // At a concrete destination a nested generic is the function-value adapter's to check, which
   // reports the same demand as its reason.
@@ -1580,19 +1583,11 @@ export function ifaceSolveAt(at: SolveAt, from: i32, to: i32) {
   return 0
 }
 
-// The one function member of union `t`, which a function value written into it is delivered at;
-// `t` itself for any other type, or a union holding no or several function members.
-function unionFnMemberOr(t: i32): i32 {
-  const u = tyAt(t)
-  if !(u is TyUnion) { return t }
-  let f = -1
-  for m in u.uMembers {
-    if m >= 0 && tyAt(m) is TyFunc {
-      if f >= 0 { return t }
-      f = m
-    }
-  }
-  return if f >= 0 { f } else { t }
+// Whether the check running is the template's own: a quiet probe, a call's re-check of a generic
+// body's bounds (`stampsHeld`) and a pinned re-check each deliver a value at one instance's types,
+// so only the template's own check records or rewrites a delivery.
+function tplOwnDelivery(): boolean {
+  return !inferQuiet && !stampsHeld && monoRecheckDepth == 0
 }
 
 // The empty lists callee `fn`'s body allocates still open when its first call is solved, and the
@@ -6659,7 +6654,7 @@ export function fvaAdapt(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   const encOk = fvaEnclosingOk || fvaOwnTyVarsOnly(srcTy, dstTy)
   fvaEnclosingOk = false
   fvaValueRowNote(srcTy, dstTy)
-  if inferQuiet || stampsHeld || monoRecheckDepth > 0 { return false }
+  if !tplOwnDelivery() { return false }
   if srcExpr < 0 || srcTy < 0 || dstTy < 0 { return false }
   if srcTy >= T.tys.length || dstTy >= T.tys.length { return false }
   // A join typed at the destination still carries each tail's own function value.
