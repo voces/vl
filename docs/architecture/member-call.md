@@ -57,7 +57,10 @@ the intrinsic `-2`), and the emitter through `memberCallTakesBuiltin(callIx, fnI
 - **Readers** (consume it): `compiler/check_demands.vl:ufcsRule` (each pin's fit check),
   `compiler/check_place_sig.vl:psCall`, `compiler/check_callee.vl:callDeclFnIx`,
   `compiler/emit_mono.vl:monoPinMemberCall` (the per-instance rewrite, and its union-of-maps `get`
-  read), and `compiler/check_overload.vl:ufcsNotMethodMsg` (a refusal names the shadowed built-in).
+  read), `compiler/check_overload.vl:ufcsNotMethodMsg` (a refusal names the shadowed built-in),
+  `compiler/check_demands.vl:memberCallRetAt` (a member call's result at a hole's pin, read through
+  `substHoleTyReal`, banked as the rung is) and `compiler/check_demands.vl:memberCallTakes` (a pin's
+  demand on a member-call callee: only the field rung is judged as a field read).
 - **Gated sites** (each asks `memberCallTakesBuiltin` before lowering a spelling as its built-in,
   so the predicate is the one place an emit-side reader learns the rung):
   `compiler/ir_build.vl:methodRhs`, `compiler/ir_build.vl:stmtNode` (the statement-position `pop`,
@@ -116,6 +119,13 @@ Partial: the order is decided once and banked, and the readers above follow it.
 - An un-annotated lambda parameter's member call is banked unpinnable (`ufcsSitePinnable` finds no
   constraint owner whose parameter it is), so it is not picked per instance as a declared
   function's is.
+- A built-in method's result has two producers: the checker's `memberCall{Array,Map,String}Ty`
+  arms at a concrete receiver, and `compiler/check_builtin_methods.vl:builtinSigOf` at a hole's pin
+  (`memberCallRetAt`) and a pin's fit check. They agree on every method a hole reaches, and nothing
+  checks it; removed by folding the arms' results into `builtinSigOf`, so the checker returns what
+  the pin reads.
+- A pin's refusal of a member-call callee that reaches no member is worded as a field read
+  ("no field"), where the body's own check says "no method".
 - The write-effect shape of a spelling (`builtinMethodShape`) is added for a member call even when
   a `self`-function took it: an over-approximation, sound, that may end a narrowing the function
   does not touch.
