@@ -154,6 +154,7 @@ line says how much.
 | [`js-embed`](js-embed.md) | every crossing kind a JS host needs is in the module's `vl-abi` section; one loader turns a user module into an instance | built |
 | [`phase-life`](proposals/phase-life.md) | every compiler table is released at the entry of the phase after its last reading phase, through the per-compile reset's registry; a read after release traps | planned |
 | [`write-sites`](proposals/write-sites.md) | every write to a place reaches every analysis that reads writes, through one enumeration of write sites and carriers | planned |
+| [`shape-walk`](proposals/shape-walk.md) | a shape function compiles to ordinary `inst` instances: its type match is decided at the key, an untaken arm is dead there, and a field walk is one sub-key per field | planned |
 
 ## 6. Bootstrap and the seed
 

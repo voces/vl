@@ -268,6 +268,8 @@ print(f({ y: 4 })) // prints 5
 ```
 
 <a id="n2-7"></a>**N2.7** Inside a generic function, `y is T` tests against the type `T` is instantiated at.
+At a `new` type, a value of another type does not fit ([functions.md §T9.11](functions.md#t9-11),
+[T10.2](functions.md#t10-2)).
 
 ```vl
 function pick<T>(x: T, y: T | null): T {
