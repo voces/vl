@@ -51,8 +51,9 @@ fills its omitted parameters.
 The delivery of an empty container is already one step: `compiler/check_rtp_hold.vl:callArgHoldEmpty`
 delivers each argument of a direct call and of a method call, the receiver first, pinning an empty
 list to its parameter or holding an unbound type parameter open at it (`pinHeldAtCall`,
-`settleHeldPins`). The method call's receiver seam (`check_member_call.vl:ufcsCheckRecvSeam`) is
-the copy of the direct call's argument assignment left.
+`settleHeldPins`). The method call's receiver seam (`check_member_call.vl:ufcsCheckRecvSeam`) and
+its argument loop (`ufcsCheckArgs`: order, seeding, demands, assignment) are the copies of the
+direct call's argument step left.
 
 ## Open questions
 
