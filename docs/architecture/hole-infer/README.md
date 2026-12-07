@@ -116,6 +116,13 @@ still answer part of a hole's type.
 derivation.
 - Legacy: an instance's re-check solves what the template left open again at its own bindings;
   removed by INST I3.
+- A derived hole's answer at a pin (`compiler/check_relate_core.vl:substHoleTyReal`) restates the
+  checker's rule per derivation kind. `HD_GNOT` and `HD_HWR` read the checker's predicates
+  (`elseFaceEmpty`, `tyIsMapCellRecv`) and a coverage fact recorded at the mint; `HD_COAL`,
+  `HD_DISC` and `HD_TVW` still restate theirs. `gnotDeadAtPin` drops an arm's diagnostics by the
+  template's wider rule (every variant passes the test), while the arm's type reads the
+  instance's (`elseFaceEmpty`), since an empty list passes every list test. Removed by INST I3,
+  where the instance reads the template's answer.
 - The invariant is not checked mechanically.
 - The call keeps fixed pin steps around the solver walk, so part of the solve is a replay in a
   fixed order rather than the bounds' body order.
