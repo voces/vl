@@ -45,7 +45,7 @@ Complete programs, their output, the refusals and what each call compiles to:
   - the arm each match takes, and the `infer` bindings it makes;
   - each walk's field list, in T9.12's order, with each field's name, index and type;
   - each resolution inside a taken arm or walk copy: an operator's or member call's callee and
-    result, recorded as the (site, key) facts [`member-call`](../member-call.md) and
+    result, recorded as the (site, key, walk path) facts [`member-call`](../member-call.md) and
     [`call-bind`](call-bind.md) read;
   - the discharge of the obligations of what it took, through [`assign`](assign.md),
     [`op-admission`](op-admission.md) and a call's own discharge at its vector.
@@ -75,9 +75,9 @@ Complete programs, their output, the refusals and what each call compiles to:
 
 ## How it would be built
 
-- **Check side.** It extends the requirement recorder with conditional, per-arm obligations, and
-  adds the per-call discharge closure. It runs inside the check pass, so there is no extra pass:
-  unlike `compiler/check_pins.vl:pinDeepIs`, which costs a whole re-check.
+- **Check side.** It adds the obligation store and the per-call discharge closure. The closure
+  runs inside the check pass, so there is no extra pass: unlike
+  `compiler/check_pins.vl:pinDeepIs`, which costs a whole re-check.
 - **Emit side.** It reads the discharge's record in `elabRun` and in the IR builder, and teaches
   every (node, instance) reader in the IR builder the walk path.
 - **Size.** About 800 to 1,400 lines specific to this design: the discharge and its record 300
@@ -114,8 +114,8 @@ Complete programs, their output, the refusals and what each call compiles to:
       where `eq<T>` compares only `T`'s fields.
 - **How it is checked.** The IR builder refuses internally a type match with no recorded arm at
   the instance, and a node inside a walk read without a path.
-- **First slice.** The parser; the check side for closed calls; the key decision and the walk
-  sub-keys; and `std:json`'s `fromJson<T>`.
+- **First slice.** The parser; the check side for closed calls; the discharge's record, its
+  readers in `elabRun` and the IR builder, and the walk path; and `std:json`'s `fromJson<T>`.
   - The acceptance program reads a record whose fields are `i32`, `f64`, `string`, a string
     literal type, a nullable and a nested record, and builds no `Json`.
   - It is measured against `parseJson` followed by deep `is`, against Node's `JSON.parse`, and
