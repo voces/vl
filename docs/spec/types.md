@@ -1893,9 +1893,6 @@ const s: Showable = { show: () => "x" } // refused: `Showable` is a BOUND, not a
 > and cannot disagree with it. A value of a bound type would need dynamic dispatch, which a
 > language that compiles one instance per type does not build.
 
-Open question: whether a generic body may walk `T`'s fields and union members, so a function like
-`fromJson<T>` can be written in VL ([OPEN-QUESTIONS.md Q27](OPEN-QUESTIONS.md#q27)).
-
 <a id="t9-3"></a>**T9.3** A `let` initialised with a generic function keeps the generic type. Another
 generic function of a compatible type may be stored in it. A concrete function may not.
 
@@ -2074,7 +2071,8 @@ print(p.length + q.length) // prints 2
 
 <a id="t9-7"></a>**T9.7** A type parameter carries the requirements its body places on it: the operators,
 fields and joins the body uses, and the bound of any generic parameter the body hands it to. A
-call is checked against them, and a call inside a generic body is typed by them.
+call is checked against them, and a call inside a generic body is typed by them. A shape
+function's type parameters are not ([T9.11](#t9-11)).
 
 ```vl
 function add<U>(a: U, b: f64) { return a + b }
@@ -2099,7 +2097,7 @@ print(twice(p)) // prints P
 > are inferred from the body, as Zig's `anytype` is.
 
 <a id="t9-8"></a>**T9.8** A generic function that calls itself at a type built from its own type parameter,
-or from a name a field walk or an `infer` pattern binds ([T9.11](#t9-11)),
+or from a name a field walk or an `infer` pattern binds ([T9.11](#t9-11)), at a larger type,
 and a generic alias that names itself at a larger argument, are refused.
 
 ```vl
@@ -2182,9 +2180,10 @@ other generic function keeps [T9.7](#t9-7) as it is.
   test holds and there is no `else`, by nothing. Code after the chain is checked at every
   instance.
 - **`infer` patterns.** `X` may bind a part of `T` with `infer`: `(infer E)[]`,
-  `{[string]: infer V}`, `(infer U) | null`. A pattern written as a union holds when `T`'s members
-  can be split among the pattern's members, each receiving at least one, with each part an `X`
-  of its member. An `infer` name takes the part it receives and is visible in its branch. So
+  `{[string]: infer V}`, `(infer U) | null`. In a list or map pattern, the name takes the element
+  or value type. A pattern written as a union with an `infer` member holds when `T`'s members can
+  be split among the pattern's members, each receiving at least one, with each part an `X` of its
+  member. An `infer` name takes the part it receives and is visible in its branch. So
   `T is (infer U) | null` holds exactly when `T` admits `null` and something else. `infer` binds
   only in a type test's pattern, never in a signature or a type alias.
 - **What is checked once, and what at each instance.** The signature, the form of each type test
@@ -2212,7 +2211,7 @@ print(kind(true)) // prints other
 
 ```vl
 // diverges: D18835
-function first<T>(x: T): string { // refused: `first` tests its type parameter, so its result is annotated
+function first<T>(x: T) { // refused: `first` tests its type parameter, so its result is annotated
   if T is (infer U) | null { return "nullable" }
   return "plain"
 }
@@ -2234,7 +2233,9 @@ function f<T>(x: T): i32 {
 > tests one value and narrows it; `T is X` needs no value (as in `zero<T>()` below), asks about
 > every value of `T`, binds `infer` names, and removes the branches not taken. Unlike
 > TypeScript's conditional types, a test on a union asks about every member at once rather than
-> distributing over them. An `infer` name is a part of `T` at one instance and is never written in
+> distributing over them. An `infer` name must receive a part, so a union pattern with one asks
+> which members `T` has; a union pattern without one asks only whether every value fits, so
+> `T is i32 | f64` holds at `i32`. An `infer` name is a part of `T` at one instance and is never written in
 > a signature, so no type is computed from a type parameter
 > ([OPEN-QUESTIONS.md Q25](OPEN-QUESTIONS.md#q25) stays at (a)). The result is annotated because a
 > call that reaches the function while its own body is being checked, as a walk over a recursive
@@ -2285,13 +2286,14 @@ function count<T>(x: T): i32 {
   for field f: F in T { n = n + 1 }
   return n
 }
-print(count(3)) // refused: `for field` walks a record, and `i32` is not one (the body of `count`, used at 6:7)
+print(count(3)) // refused: `for field` walks a record, and `i32` is not one
 ```
 
 > Status: not built (D18835); `for field` is a parse error today.
 
 > Cost: a walk costs nothing at run time: each copy reads its field at a static position. The
-> code grows with the fields walked, at each instance, and there is no cap.
+> code grows with the fields walked, at each instance, and there is no cap. No scaling-shape
+> case holds it yet.
 
 > Why: Two spellings of a record with the fields in another order are one type
 > ([T4.1](#t4-1)), so the walk takes the one order that does not depend on the spelling; a flat
