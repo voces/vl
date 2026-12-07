@@ -2102,6 +2102,11 @@ export class Interp {
       if (!mentionsParam(rf, env)) {
         try {
           const tag = this.canonTy(rf, env);
+          // The delivered handle is tagged, never the source value another place still holds.
+          if (w === v) {
+            w = new Fn(v.decl, v.env);
+            fnOrigin.set(w, fnOrigin.get(v) ?? v);
+          }
           deliveredFn.set(w, tag);
           if (instanceLog.on) { const seen = deliveredAs.get(v) ?? new Set<string>(); seen.add(tag); deliveredAs.set(v, seen); }
         } catch { /* untagged */ }
