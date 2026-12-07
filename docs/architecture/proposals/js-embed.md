@@ -162,9 +162,9 @@ That is one plan, `hostHelpersPlan` in `compiler/emit_abi_kind.vl`. It holds the
 signatures, bodies), and every wiring site of the export, function, code and name sections loops
 over it. It replaces `hostBuildsU8List`, which looked only at results.
 
-The `__vl_*__` export names are reserved (spec M5.3 reserves every `__name__` spelling). The
-checker refuses a public export so spelled, whether it is a declared export or the entry module's
-re-export alias. The loader names the deferred start export with a name absent from the module's
+The `__vl_*__` export names cannot collide with a program's: spec M5.3 reserves every
+`__name__` spelling, and the checker refuses a declaration, an import local or a re-export alias
+so spelled. The loader names the deferred start export with a name absent from the module's
 exports. The helpers are:
 
 - `__vl_u8_new__`, `__vl_u8_set__` and `__vl_u8_from__`, which exist today;
