@@ -162,12 +162,12 @@ Complete programs, their output, the refusals and what each call compiles to:
     capture's or a lifted call's included, meets the record; a field store or read where the
     record may already be built writes or refreshes from it, so a loop's later pass writes the
     one record. The facts it reads and decides none
-    of are the settled check's: `compiler/check_rec_cons.vl:recConsIsRecord` per `let`, and
-    `recConsKindAt` per node, a field store before completion (`RC_STORE`), a field read there
-    (`RC_READ`), a whole assignment (`RC_WHOLE`), `finish` (`RC_FINISH`), a read of the binding
-    where every field is assigned (`RC_USE`), a field store there (`RC_STORE_BUILT`), and the
-    store that completes it (`RC_STORE_DONE`). The kind recorded at the check does not decide a later pass
-    at run time.
+    of are the settled check's. The builder dispatches stores, whole assignments and `finish` on
+    `compiler/check_rec_cons.vl:recConsKindAt` (`RC_STORE`, `RC_STORE_BUILT`, `RC_STORE_DONE`,
+    `RC_WHOLE`, `RC_FINISH`), and lowers every field read of a record `recConsIsRecord` names
+    through its field local. `RC_READ` and `RC_USE` are the check's, for its refusals. The kind
+    recorded at the check does not decide a later pass at run time. A field store with no recorded
+    kind, a binding's whole initializer, is not yet declined by name: it fails to build (Staging).
 
 ## Entry points
 
