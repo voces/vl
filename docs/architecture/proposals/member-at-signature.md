@@ -61,7 +61,7 @@ but not a hole function, a `const` naming a generic, a field read of one, or the
   field (`fnrepCallField`, keyed by the call's unit and source node and read at lowering, since a
   unit's IR is built before the decision, and only where the key it records has the `$fnsig` type
   the call was built at, since the builder derives a call's key on more paths than the decision;
-  a list method's loop reads it at `compiler/wasmEmit.vl:mfCalleeCall`):
+  a list method's loop, `compiler/wasmEmit.vl:mfLoopTail`, reads it the same way):
   `compiler/fnrep_conv.vl:callRefBundleTail` tests the
   closure for `$closure_k` and reads entry `i`, else its `id`. A value no recorded creation made
   (a cell's, legacy's `emitClosureValueCore`, a named function's id) is the plain `$closure`, so
