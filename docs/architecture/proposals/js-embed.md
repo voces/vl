@@ -2,7 +2,8 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `js-embed`
 
-**Status:** planned
+**Status:** partial. Step 1 is built: the section, the helpers, the loader and `VlApi`. Steps 2
+and 3 are not.
 
 **Invariant.** Every crossing kind a JavaScript host needs is written into the module's `vl-abi`
 section, from the checked type and the rep that the import or export signature is written from.
@@ -117,40 +118,50 @@ public names and `memory` are dropped exactly as the section drops them.
 | 6 | `string` | JS string | not a string, or not well-formed (`isWellFormed`); out: not UTF-8 (`TextDecoder` with `fatal`) |
 | 7 | `u8[]` | `Uint8Array`, copied | not a `Uint8Array` |
 | 8 | any other reference | opaque, branded | not a value this instance handed out |
+| 9 | any other type held as a wasm scalar | a token object | not a token this instance handed out |
 
 - `never` is written as `void`.
-- Any type outside kinds 1-7 is kind 8, including `string | null` and `Buf`. A later kind can
-  widen this.
-- `null` is exempt from the brand in both directions. The engine's own parameter type check
-  refuses `null` at a non-nullable reference.
+- A position with a scalar valtype is kind 1-5 only when its type is exactly that primitive.
+  Any other type a scalar holds, such as `boolean | null`, a literal union or a tagged function
+  value, is kind 9. A position with a reference valtype is kind 6, 7 or 8. So `string | null`
+  and `Buf` are kind 8. A later kind can widen either.
+- `null` is exempt from the kind-8 brand in both directions. The engine's own parameter type
+  check refuses `null` at a non-nullable reference, and only a reference valtype is kind 8.
 - An exported global is exposed read-only through the loader's view, read by its kind. The raw
   `WebAssembly.Global` stays on `vl.instance`, unchecked.
 - Extern rows carry kinds 1-5 only. Strings and lists do not cross an extern
-  ([extern guide](../../guide/extern.md)); kinds 6-8 occur only on export rows.
+  ([extern guide](../../guide/extern.md)); kinds 6-9 occur only on export rows.
 
 **One producer of the kind.** One emitter function gives the kind of a signature position. It
 reads two things:
 
 - the position's checked type at its instance, never an annotation spelling;
-- the valtype or rep the signature is written from (`vtKindOfParam`, `fnOwnResultKind`).
+- the valtype kind the signature is written from (`fnOwnParamKind`, `fnOwnResultKind`).
 
-Kind 5 needs an `i32` valtype, kind 6 the string rep, and kind 7 the `u8[]` rep that the helpers
-are built over. A disagreement between the type and the rep is a compiler defect: an internal error naming the
+The function is exhaustive over the valtype kinds, so a new rep is classified before it can
+cross. A scalar type at a reference valtype is a compiler defect: an internal error naming the
 [`rep`](../rep/README.md) invariant, not a program refusal.
 
 `vl-abi` and `emit_dts.vl` both read this function. This deletes `emit_dts.vl:dtsAnnIsBool`,
-which reads the annotation's spelling and so misses an inferred `boolean` result. Extern rows read
-the declaration's type, not `extGTys`'s spelling.
+which reads the annotation's spelling and so misses an inferred `boolean` result.
+
+Extern rows and exported globals pass their declared type through the same function. The checker
+admits only the five scalar types there, and records them by name. Any other name is an internal
+error, not a fallback.
 
 **Boundary helpers.** The module exports the helpers when either of these holds:
 
 - a `vl-abi` row has kind 6 or 7;
 - a used `FS_FLOOR` row names `u8[]` in a parameter or its result.
 
-That is one predicate, read by both the helper set and the export section. The `__vl_*__` names
-are reserved: the emitter refuses a user export that collides with one, as it refuses `memory`.
-The loader names the deferred start export with a name absent from the module's exports. It replaces
-`hostBuildsU8List`, which looks only at results. The helpers are:
+That is one plan, `hostHelpersPlan` in `compiler/emit_abi_kind.vl`. It holds the helper table (names,
+signatures, bodies), and every wiring site of the export, function, code and name sections loops
+over it. It replaces `hostBuildsU8List`, which looked only at results.
+
+The `__vl_*__` export names are reserved (spec M5.3 reserves every `__name__` spelling). The
+checker refuses a public export so spelled, whether it is a declared export or the entry module's
+re-export alias. The loader names the deferred start export with a name absent from the module's
+exports. The helpers are:
 
 - `__vl_u8_new__`, `__vl_u8_set__` and `__vl_u8_from__`, which exist today;
 - `__vl_u8_len__` and `__vl_u8_get__`, which replace the companion's readers;
@@ -183,9 +194,9 @@ vl.instance;               // the raw instance
 
 ## Interface
 
-- **Producer:** the emitter's crossing-kind function, which a new `vl-abi` writer in
-  `compiler/driver.vl` reads, beside `emitExternBoolSection`, which it replaces. The helpers are
-  written in `compiler/emit_sections.vl`. `compiler/emit_dts.vl` gains `VlApi`, the loader's view
+- **Producer:** `compiler/emit_abi_kind.vl:abiKindOf`, which `compiler/driver.vl:emitAbiSection`
+  reads (it replaced `emitExternBoolSection`). The same module plans the helpers
+  (`hostHelpersPlan`). `compiler/emit_dts.vl` gains `VlApi`, the loader's view
   of the module, written from the same rows as `VlExports`.
 - **Readers:**
   - `js/loader/loader.js`, and through it the playground (`playground/src/runtime.ts`),
@@ -194,6 +205,17 @@ vl.instance;               // the raw instance
     built before `vl-abi` exists has neither section after this change, so `--extern` stops
     refusing a non-0/1 value for its boolean globals. The fix is to rebuild the module. A module
     `vl run` compiles from source always carries the section.
+
+## Gaps
+
+- A `boolean` extern global is checked when the module loads. A later write by the host to a
+  mutable one is not checked, because the JS API cannot tell a mutable `WebAssembly.Global` from an
+  immutable one.
+- `__vl_str_of_u8__` trusts its caller to pass UTF-8. The loader passes only `TextEncoder`
+  output, but a host that calls the export directly can build a string that is not UTF-8.
+- The helpers copy one byte per call.
+- Steps 2 and 3 are not built. Until they are, the shim keeps the companion module and the tests
+  keep their own print stubs.
 
 ## How it is checked
 

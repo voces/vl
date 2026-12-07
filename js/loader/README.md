@@ -20,11 +20,14 @@ vl.memory?.u8(); // the current byte view of the module's memory, re-made after 
 - `print` receives each printed line, including the reason a failed runtime check traps with.
 - `externs` supplies the module's `extern function`s and, as `WebAssembly.Global`s, its
   `extern let`/`extern const` globals. `nowMillis`, `monotonicNanos` and `entropyU64` have
-  defaults. A missing extern is refused by name before the module loads.
+  defaults. A missing extern is refused by name before the module loads. Pass a function
+  `(vl) => ({ ... })` to reach `vl.memory` and `vl.exports` from an extern. A `boolean` global's
+  value is checked when the module loads; a later write to a mutable one is not checked.
 - A value outside its kind is refused by name (`VlLoadError`): an `i32` argument of `1.5`, a
   `boolean` argument of `1`, a string with a lone surrogate.
 - A record, list or other reference crosses as an opaque value. It can be passed back only to
-  the instance that returned it.
+  the instance that returned it. So does a value the module holds as a number but whose type is
+  not one (`boolean | null`, a literal union, a function value): JS gets a token object.
 - The program's top level runs after the instance exists, so an extern it calls can read
   `memory`. `codeOffsetDelta` is how far that moved every code offset in a trap's stack.
 - The std host floor (`std:fs`, `std:process`, `std:env`, `std:args`) is not provided: a module

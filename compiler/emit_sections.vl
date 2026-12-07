@@ -126,14 +126,7 @@ import {
   irStrFillFnCode,
   irStrFromBytesFnCode,
   irStrHashFnCode,
-  irStrOfU8FnCode,
   irSvMkFnCode,
-  irU8FromFnCode,
-  irU8GetFnCode,
-  irU8LenFnCode,
-  irU8NewFnCode,
-  irU8OfStrFnCode,
-  irU8SetFnCode,
   irUtf8CpLenFnCode,
   irUtf8DecFnCode,
   irUtf8EncFnCode,
@@ -210,7 +203,6 @@ import {
   fsIntrinsicArity,
   fsIntrinsicCount,
   fsIntrinsicNameAt,
-  fsIntrinsicSig,
   fsIntrinsicSlot,
   fsRetIsI64,
   fsRetIsU8List,
@@ -561,17 +553,10 @@ import {
   gHelpStrFill,
   gHelpStrFromBytes,
   gHelpStrHash,
-  gHelpStrOfU8,
   gHelpSvGet,
   gHelpSvLen,
   gHelpSvMk,
   gHelpSvSync,
-  gHelpU8From,
-  gHelpU8Get,
-  gHelpU8Len,
-  gHelpU8New,
-  gHelpU8OfStr,
-  gHelpU8Set,
   gHelpUtf8CpLen,
   gHelpUtf8Dec,
   gHelpUtf8Enc,
@@ -933,7 +918,14 @@ import { asExprHoleNumSad, asExprNumFallible } from "./emit_union_casts"
 import { printPlanReset, unionKeySweep } from "./emit_union_registry"
 import { auditRecordJoinLeaves, callResultTextsReset } from "./emit_value_sites"
 import { fnRecordedRetTy } from "./fn_ret_shadow"
-import { ABI_STR, ABI_U8S, abiParamKinds, abiResultKind } from "./emit_abi_kind"
+import {
+  abiResultKind,
+  hostHelperCode,
+  hostHelperIdx,
+  hostHelperSig,
+  hostHelpers,
+  hostHelpersPlan,
+} from "./emit_abi_kind"
 import { cloLiftWriteCapAt, cloLiftWriteCount, cloLifted } from "./ir_lift"
 import { cloLiftScan } from "./ir_lift_scan"
 import { criFnIsAnonLambda } from "./emit_local_scope"
@@ -3231,8 +3223,7 @@ function nameMapCount(n: i32): i32 {
   if gHelpAsFail >= 0 { count = count + 1 }
   if gHelpStrFromBytes >= 0 { count = count + 1 }
   if gHelpStrFill >= 0 { count = count + 1 }
-  if gHelpU8New >= 0 { count = count + 5 }
-  if gHelpStrOfU8 >= 0 { count = count + 2 }
+  count = count + hostHelpers.length
   return count + gTailFnRows.length
 }
 
@@ -3365,23 +3356,9 @@ function nameHelpers() {
     wULEB(gHelpStrFill)
     wName("__str_fill__")
   }
-  if gHelpU8New >= 0 {
-    wULEB(gHelpU8New)
-    wName("__vl_u8_new__")
-    wULEB(gHelpU8Set)
-    wName("__vl_u8_set__")
-    wULEB(gHelpU8From)
-    wName("__vl_u8_from__")
-    wULEB(gHelpU8Len)
-    wName("__vl_u8_len__")
-    wULEB(gHelpU8Get)
-    wName("__vl_u8_get__")
-  }
-  if gHelpStrOfU8 >= 0 {
-    wULEB(gHelpStrOfU8)
-    wName("__vl_str_of_u8__")
-    wULEB(gHelpU8OfStr)
-    wName("__vl_u8_of_str__")
+  for hn in hostHelpers {
+    wULEB(hostHelperIdx(hn))
+    wName(hn)
   }
   let tfi = 0
   while tfi < gTailFnRows.length {
@@ -4239,27 +4216,11 @@ function assignSharedHelperIndices(helpBase: i32) {
     gHelpStrFill = helpBase + nHelpers
     nHelpers = nHelpers + 1
   }
-  // The host's `u8[]` constructor and setter, exported, when a used intrinsic hands one in.
-  gHelpU8New = -1
-  gHelpU8Set = -1
-  gHelpU8From = -1
-  gHelpU8Len = -1
-  gHelpU8Get = -1
-  gHelpStrOfU8 = -1
-  gHelpU8OfStr = -1
-  if hostCrossesU8List() {
-    gHelpU8New = helpBase + nHelpers
-    gHelpU8Set = helpBase + nHelpers + 1
-    gHelpU8From = helpBase + nHelpers + 2
-    gHelpU8Len = helpBase + nHelpers + 3
-    gHelpU8Get = helpBase + nHelpers + 4
-    nHelpers = nHelpers + 5
-  }
-  if hostCrossesStr() {
-    gHelpStrOfU8 = helpBase + nHelpers
-    gHelpU8OfStr = helpBase + nHelpers + 1
-    nHelpers = nHelpers + 2
-  }
+  // The host-boundary helpers (`hostHelpersPlan`), exported.
+  const hxSlots = exportTargetSlots()
+  const hxRes: i32[] = []
+  for hs in hxSlots { hxRes.push(abiResultKind(hs, fnOwnResultKind(hs))) }
+  nHelpers = nHelpers + hostHelpersPlan(helpBase + nHelpers, hxSlots, hxRes)
   // The map store helpers reserve a row per shape here (-2). Each takes its functype ordinal and
   // a function index, after every helper above and before the thunks, when a set site first
   // calls it, so a shape no site sets costs nothing. An optimised build reserves none, so every
@@ -7147,16 +7108,9 @@ function tsEmitHelperFuncTypes() {
   if gHelpStrFill >= 0 {
     helpFuncType("is", "i") // __str_fill__: (segment offset, pool string) -> next offset
   }
-  if gHelpU8New >= 0 {
-    helpFuncType("i", "y") // __vl_u8_new__: (length) -> (ref u8[])
-    helpFuncType("yii", "i") // __vl_u8_set__: (u8[], index, byte) -> byte
-    helpFuncType("u", "y") // __vl_u8_from__: (u8 backing) -> (ref u8[])
-    helpFuncType("y", "i") // __vl_u8_len__: (u8[]) -> length
-    helpFuncType("yi", "i") // __vl_u8_get__: (u8[], index) -> byte
-  }
-  if gHelpStrOfU8 >= 0 {
-    helpFuncType("y", "s") // __vl_str_of_u8__: (u8[]) -> (ref str)
-    helpFuncType("s", "y") // __vl_u8_of_str__: (str) -> (ref u8[])
+  for hn in hostHelpers {
+    const hsig = hostHelperSig(hn)
+    helpFuncType(hsig[0], hsig[1])
   }
   // In ordinal order, which is the order the set sites first called each row.
   for sfr in gMapSetTyRows {
@@ -7967,8 +7921,6 @@ function exportGlobalRows(fnNames: string[]): i32[] {
   return rows
 }
 
-// Whether a used host intrinsic returns a `u8[]`, which the host builds through the module's
-// exported `__vl_u8_new__` (D18014).
 // The alias rows the export section publishes as wasm globals once the exported memory has kept
 // its name: `exportGlobalRows` minus a row named `memory` when `memExported`.
 export function exportGlobalShownRows(
@@ -7981,33 +7933,6 @@ export function exportGlobalShownRows(
   }
   return rows
 }
-
-// Whether an entry export's parameter or result has crossing kind `want`.
-function exportHasAbiKind(want: i32): boolean {
-  for ti in exportTargetSlots() {
-    if ti >= 0 {
-      for k in abiParamKinds(ti) {
-        if k == want { return true }
-      }
-      if abiResultKind(ti, fnOwnResultKind(ti)) == want { return true }
-    }
-  }
-  return false
-}
-
-// Whether a host hands a `u8[]` in or reads one out: a used floor row names one in a parameter
-// or its result, or an entry export crosses a `u8[]` or a string. It gates the `u8[]` helpers.
-export function hostCrossesU8List(): boolean {
-  let k = 0
-  while k < fsIntrinsicCount() {
-    if fsUsedAt(k) && fsIntrinsicSig(k).indexOf("u8[]") >= 0 { return true }
-    k = k + 1
-  }
-  return exportHasAbiKind(ABI_U8S) || exportHasAbiKind(ABI_STR)
-}
-
-// Whether an entry export crosses a string, which gates the two string helpers.
-export function hostCrossesStr(): boolean { return exportHasAbiKind(ABI_STR) }
 
 function emitExportSection(_n: i32) {
   // Export section (id 7): the module's ABI is exactly the alias tables the driver staged —
@@ -8046,15 +7971,15 @@ function emitExportSection(_n: i32) {
   }
   // An export-free program still omits the section unless the memory is exported, in which
   // case section 7 exists to carry that one entry — otherwise a memory-only module would lose its export.
-  const u8Exported = gHelpU8New >= 0
-  const strExported = gHelpStrOfU8 >= 0
-  if reExpNm.length == 0 && gExpNm.length == 0 && !memExported && !u8Exported {
+  if reExpNm.length == 0
+    && gExpNm.length == 0
+    && !memExported
+    && hostHelpers.length == 0 {
     return 0
   }
   let nExports = reExpNm.length + gExpNm.length
   if memExported { nExports = nExports + 1 }
-  if u8Exported { nExports = nExports + 5 }
-  if strExported { nExports = nExports + 2 }
+  nExports = nExports + hostHelpers.length
   const exportPayload: u8[] = []
   const exPrev = wTarget(exportPayload)
   wULEB(nExports)
@@ -8080,32 +8005,11 @@ function emitExportSection(_n: i32) {
     wULEB(userGlobalIdx(gExpIx[gxe]))
     gxe = gxe + 1
   }
-  // The host's `u8[]` constructor and setter (D18014), so every value of the type it hands in is
-  // one the module allocated, as `--closed-world` assumes.
-  if u8Exported {
-    wName("__vl_u8_new__")
+  // The host-boundary helpers, through which a host builds every value it hands in.
+  for hn in hostHelpers {
+    wName(hn)
     wExportKindFunc()
-    wULEB(gHelpU8New)
-    wName("__vl_u8_set__")
-    wExportKindFunc()
-    wULEB(gHelpU8Set)
-    wName("__vl_u8_from__")
-    wExportKindFunc()
-    wULEB(gHelpU8From)
-    wName("__vl_u8_len__")
-    wExportKindFunc()
-    wULEB(gHelpU8Len)
-    wName("__vl_u8_get__")
-    wExportKindFunc()
-    wULEB(gHelpU8Get)
-  }
-  if strExported {
-    wName("__vl_str_of_u8__")
-    wExportKindFunc()
-    wULEB(gHelpStrOfU8)
-    wName("__vl_u8_of_str__")
-    wExportKindFunc()
-    wULEB(gHelpU8OfStr)
+    wULEB(hostHelperIdx(hn))
   }
   // The memory entry LAST, so every function export keeps the index it had — the
   // export section is order-insensitive to a host, but keeping the prefix identical
@@ -8750,37 +8654,11 @@ function buildCodePayload(
     if irStrFillFnCode(entry, gStrFillSeg) < 0 { return -1 }
     placeCodeEntry(codePayload, entry, rows, -1, -1, 3, "__str_fill__")
   }
-  if gHelpU8New >= 0 {
-    const rows = emitFnSpanStart.length
-    const entry: u8[] = []
-    if irU8NewFnCode(entry) < 0 { return -1 }
-    placeCodeEntry(codePayload, entry, rows, -1, -1, 3, "__vl_u8_new__")
-    const rows2 = emitFnSpanStart.length
-    const entry2: u8[] = []
-    if irU8SetFnCode(entry2) < 0 { return -1 }
-    placeCodeEntry(codePayload, entry2, rows2, -1, -1, 3, "__vl_u8_set__")
-    const rows3 = emitFnSpanStart.length
-    const entry3: u8[] = []
-    if irU8FromFnCode(entry3) < 0 { return -1 }
-    placeCodeEntry(codePayload, entry3, rows3, -1, -1, 3, "__vl_u8_from__")
-    const rows4 = emitFnSpanStart.length
-    const entry4: u8[] = []
-    if irU8LenFnCode(entry4) < 0 { return -1 }
-    placeCodeEntry(codePayload, entry4, rows4, -1, -1, 3, "__vl_u8_len__")
-    const rows5 = emitFnSpanStart.length
-    const entry5: u8[] = []
-    if irU8GetFnCode(entry5) < 0 { return -1 }
-    placeCodeEntry(codePayload, entry5, rows5, -1, -1, 3, "__vl_u8_get__")
-  }
-  if gHelpStrOfU8 >= 0 {
-    const rows6 = emitFnSpanStart.length
-    const entry6: u8[] = []
-    if irStrOfU8FnCode(entry6) < 0 { return -1 }
-    placeCodeEntry(codePayload, entry6, rows6, -1, -1, 3, "__vl_str_of_u8__")
-    const rows7 = emitFnSpanStart.length
-    const entry7: u8[] = []
-    if irU8OfStrFnCode(entry7) < 0 { return -1 }
-    placeCodeEntry(codePayload, entry7, rows7, -1, -1, 3, "__vl_u8_of_str__")
+  for hn in hostHelpers {
+    const hrows = emitFnSpanStart.length
+    const hentry: u8[] = []
+    if hostHelperCode(hn, hentry) < 0 { return -1 }
+    placeCodeEntry(codePayload, hentry, hrows, -1, -1, 3, hn)
   }
   // The map store and struct compare helpers the bodies above called, in the order they first
   // did; a compare helper's body can call another, which joins the list behind it.
@@ -9069,18 +8947,8 @@ function dfeFlush(code: ByteRope, n: i32) {
     e = e + 1
   }
   for x in exportTargetSlots() { dfeMark(live, work, fnIdx(x) - gImports) }
-  // The host's `u8[]` constructor and setter are exports too (`emitExportSection`).
-  if gHelpU8New >= 0 {
-    dfeMark(live, work, gHelpU8New - gImports)
-    dfeMark(live, work, gHelpU8Set - gImports)
-    dfeMark(live, work, gHelpU8From - gImports)
-    dfeMark(live, work, gHelpU8Len - gImports)
-    dfeMark(live, work, gHelpU8Get - gImports)
-  }
-  if gHelpStrOfU8 >= 0 {
-    dfeMark(live, work, gHelpStrOfU8 - gImports)
-    dfeMark(live, work, gHelpU8OfStr - gImports)
-  }
+  // The host-boundary helpers are exports too (`emitExportSection`).
+  for hn in hostHelpers { dfeMark(live, work, hostHelperIdx(hn) - gImports) }
   let fe = 0
   while fe < n {
     if fnAddrTakenAt(fe) && !fnIsDead(fe) {

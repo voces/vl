@@ -16,6 +16,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
+import { readAbi } from "../../js/loader/loader.js";
 import { exportEntries, importEntries } from "../support/wasmSections.ts";
 import { COMPILER, exec, ROOT, SKIP, VL, withDir } from "./support/vl.ts";
 
@@ -41,7 +42,7 @@ const members = (text: string, iface: string): string[] => {
     if (open) ns = open[1];
     else if (line === "  };") ns = "";
     else {
-      const m = line.match(/^ +(\w+)[(:]/);
+      const m = line.match(/^ +(?:readonly )?(\w+)[(:]/);
       if (m) out.push(ns ? `${ns}.${m[1]}` : m[1]);
     }
   }
@@ -66,6 +67,16 @@ const boundaryMatches = (wasm: string, text: string) => {
     exportEntries(bytes).map((e) => e.name).sort(),
     members(text, "VlExports"),
   );
+  const abi = readAbi(bytes);
+  if (!abi) throw new Error("want a vl-abi section");
+  sameList(
+    "VlApi members vs the vl-abi export and global rows",
+    [...abi.exports, ...abi.globals].map((r) => r.name).sort(),
+    members(text, "VlApi"),
+  );
+  const exported = new Set(exportEntries(bytes).map((e) => e.name));
+  const missing = [...abi.exports, ...abi.globals].filter((r) => !exported.has(r.name));
+  if (missing.length) throw new Error(`vl-abi rows with no export: ${missing.map((r) => r.name)}`);
 };
 
 test("vl build --dts: the golden, and the binary's own import and export entries", { skip: SKIP }, () =>

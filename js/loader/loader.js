@@ -6,9 +6,9 @@
 
 /** The `vl-abi` generation this loader reads, and the highest crossing kind it knows. */
 export const ABI_GENERATION = 1;
-const KIND_MAX = 8;
-const KIND_NAMES = ["void", "i32", "i64", "f32", "f64", "boolean", "string", "u8[]", "reference"];
-const [VOID, I32, I64, F32, F64, BOOL, STR, U8S, REF] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+const KIND_MAX = 9;
+const KIND_NAMES = ["void", "i32", "i64", "f32", "f64", "boolean", "string", "u8[]", "reference", "opaque scalar"];
+const [VOID, I32, I64, F32, F64, BOOL, STR, U8S, REF, SCALAR] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
 const enc = new TextEncoder();
 
 /** A load or a crossing this loader refuses; `message` names the import, export or parameter. */
@@ -136,7 +136,20 @@ export function readAbi(b) {
       }
       return rows;
     };
-    return { exports: vector(), globals: vector(), externs: vector(), externGlobals: vector() };
+    const abi = { exports: vector(), globals: vector(), externs: vector(), externGlobals: vector() };
+    // Every kind is checked here, so no call runs before an unknown one is refused.
+    for (const rows of Object.values(abi)) {
+      for (const row of rows) {
+        for (const k of [...row.params, row.result]) {
+          if (k > KIND_MAX) {
+            throw new VlLoadError(
+              `\`${row.name}\` has crossing kind ${k}; this loader reads generation ${ABI_GENERATION}, kinds 0-${KIND_MAX}`,
+            );
+          }
+        }
+      }
+    }
+    return abi;
   }
   return null;
 }
@@ -289,7 +302,7 @@ export function printImports(sink) {
 /**
  * A JS value crossing into the module at kind `k`, checked against the kind's domain.
  * @param {number} k @param {unknown} v @param {string} where
- * @param {{ toStr(s: string): unknown, toU8(b: Uint8Array): unknown, brand: WeakSet<object> }} cx
+ * @param {{ toStr(s: string): unknown, toU8(b: Uint8Array): unknown, brand: WeakSet<object>, scalars: WeakMap<object, unknown> }} cx
  */
 function inbound(k, v, where, cx) {
   const bad = () => new VlLoadError(`${where}: ${String(v)} is not a ${KIND_NAMES[k]}`);
@@ -298,7 +311,7 @@ function inbound(k, v, where, cx) {
       if (!Number.isInteger(v) || /** @type {number} */ (v) < -(2 ** 31) || /** @type {number} */ (v) >= 2 ** 31) throw bad();
       return v;
     case I64:
-      if (typeof v !== "bigint" || v < -(2n ** 63n) || v >= 2n ** 64n) throw bad();
+      if (typeof v !== "bigint" || v < -(2n ** 63n) || v >= 2n ** 63n) throw bad();
       return v;
     case F32:
     case F64:
@@ -322,6 +335,11 @@ function inbound(k, v, where, cx) {
         throw new VlLoadError(`${where}: the value is not one this instance handed out`);
       }
       return v;
+    case SCALAR:
+      if (v === null || typeof v !== "object" || !cx.scalars.has(v)) {
+        throw new VlLoadError(`${where}: the value is not one this instance handed out`);
+      }
+      return cx.scalars.get(v);
     default:
       throw new VlLoadError(`${where}: crossing kind ${k} is unknown to this loader (kinds 0-${KIND_MAX})`);
   }
@@ -330,7 +348,7 @@ function inbound(k, v, where, cx) {
 /**
  * A module value crossing out at kind `k`.
  * @param {number} k @param {any} v @param {string} where
- * @param {{ fromStr(s: unknown): string, fromU8(l: unknown): Uint8Array, brand: WeakSet<object> }} cx
+ * @param {{ fromStr(s: unknown): string, fromU8(l: unknown): Uint8Array, brand: WeakSet<object>, scalars: WeakMap<object, unknown> }} cx
  */
 function outbound(k, v, where, cx) {
   switch (k) {
@@ -346,6 +364,13 @@ function outbound(k, v, where, cx) {
     case REF:
       if (v !== null && typeof v === "object") cx.brand.add(v);
       return v;
+    case SCALAR: {
+      // A type the module represents as a wasm scalar but that is not that scalar (`boolean |
+      // null`, a literal union, a function value): a token only this instance takes back.
+      const token = Object.freeze({});
+      cx.scalars.set(token, v);
+      return token;
+    }
     default:
       if (k > KIND_MAX) {
         throw new VlLoadError(`${where}: crossing kind ${k} is unknown to this loader (kinds 0-${KIND_MAX})`);
@@ -434,6 +459,7 @@ export async function load(source, options = {}) {
   const brand = new WeakSet();
   const cx = {
     brand,
+    scalars: new WeakMap(),
     /** @param {Uint8Array} b */
     toU8(b) {
       const l = raw.__vl_u8_new__(b.length);
@@ -505,7 +531,7 @@ export async function load(source, options = {}) {
  */
 function wrapExtern(name, row, f) {
   if (typeof f !== "function") throw new VlLoadError(`extern \`${name}\` must be a function`);
-  const noRefs = { brand: new WeakSet(), toStr: () => null, toU8: () => null };
+  const noRefs = { brand: new WeakSet(), scalars: new WeakMap(), toStr: () => null, toU8: () => null };
   return (/** @type {unknown[]} */ ...args) => {
     const ins = args.map((a, i) => (row.params[i] === BOOL ? a === 1 : a));
     let r = f(...ins);

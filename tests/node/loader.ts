@@ -83,6 +83,7 @@ test("loader: a value outside its kind is refused by name", { skip: SKIP }, asyn
   await refused("i32 1.5", () => x.add(1.5, 1), "export `add` argument 0");
   await refused("i32 2^31", () => x.add(2 ** 31, 1), "export `add` argument 0");
   await refused("i64 number", () => x.wide(1), "export `wide` argument 0");
+  await refused("i64 2^63", () => x.wide(2n ** 63n), "export `wide` argument 0");
   await refused("boolean 1", () => x.not(1), "export `not` argument 0");
   await refused("lone surrogate", () => x.shout("\ud800"), "lone surrogate");
   await refused("u8[] array", () => x.rev([1]), "export `rev` argument 0");
@@ -90,6 +91,28 @@ test("loader: a value outside its kind is refused by name", { skip: SKIP }, asyn
   const other = (await load(build(KINDS), { print: () => {} })).exports;
   await refused("another instance's value", () => x.unbox(other.box(1)), "not one this instance handed out");
   await refused("arity", () => x.add(1), "takes 2 arguments");
+});
+
+test("loader: a type the module holds as a scalar but that is not one crosses as a token", { skip: SKIP }, async () => {
+  const x = (await load(build(`
+export function isNull(b: boolean | null): boolean { return b == null }
+export function nul(f: boolean): boolean | null {
+  if f { return null }
+  return true
+}
+export function lit(s: "a" | "b"): string { return s }
+export function pick(f: boolean): "a" | "b" {
+  if f { return "a" }
+  return "b"
+}
+export function idb<T>(x: T): T { return x }
+print(idb(true))
+`), { print: () => {} })).exports;
+  assertEq([x.isNull(x.nul(true)), x.isNull(x.nul(false))], [true, false], "boolean | null round trip");
+  assertEq(x.lit(x.pick(false)), "b", "a literal union round trip");
+  assertEq(x.idb(true), true, "a generic export typed at its instance");
+  await refused("a raw null for boolean | null", () => x.isNull(null), "export `isNull` argument 0");
+  await refused("a raw number for a literal union", () => x.lit(2), "export `lit` argument 0");
 });
 
 test("loader: externs are checked, defaulted and run after the instance exists", { skip: SKIP }, async () => {
