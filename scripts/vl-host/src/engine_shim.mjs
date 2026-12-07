@@ -464,7 +464,7 @@ const floor = {
   },
 };
 
-// `compiler/renderF32.ts`'s `renderF32`, for this shim's standalone run: an f32 printed at its
+// `js/loader/loader.js`'s `renderF32`, for this shim's standalone run: an f32 printed at its
 // own width (D18496).
 const f32b = new Float32Array(1), u32b = new Uint32Array(f32b.buffer), f64b = new Float64Array(1), u64b = new BigUint64Array(f64b.buffer);
 // The exact value of a finite f64 as [num, den] BigInts.

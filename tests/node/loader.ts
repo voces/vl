@@ -1,0 +1,218 @@
+// The JS loader (`js/loader/loader.js`) over the `vl-abi` section a built module carries
+// (docs/architecture/proposals/js-embed.md). TypeScript, not VL: it tests the loader's JS API,
+// which a VL program cannot call.
+//
+//   1. Every crossing kind both ways, at the default build and at -O3 (whose closed world
+//      assumes the module allocated every GC value it is handed).
+//   2. Each value outside its kind, refused by name.
+//   3. The program body runs after instantiation, so an extern it calls can read `memory`.
+//   4. A module with no section loads raw; an unknown generation is refused; a foreign opaque
+//      value is refused; the memory view follows growth.
+//   5. The default externs are the native host's registry.
+//
+// @test-timing native
+
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import process from "node:process";
+import { test } from "node:test";
+import { defaultExterns, load, VlLoadError } from "../../js/loader/loader.js";
+import { assertEq, binaryen, build, ROOT, SKIP } from "./support/vl.ts";
+
+const KINDS = `
+export function add(a: i32, b: i32): i32 { return a + b }
+export function wide(a: i64): i64 { return a * 2 }
+export function half(a: f64): f64 { return a / 2.0 }
+export function narrow(a: f32): f32 { return a }
+export function not(b: boolean): boolean { return !b }
+export function isPos(x: i32) { return x > 0 }
+export function shout(s: string): string { return s + "!" }
+export function len(s: string): i32 { return s.length }
+export function rev(b: u8[]): u8[] {
+  const out: u8[] = []
+  let i = b.length - 1
+  while i >= 0 {
+    out.push(b[i])
+    i = i - 1
+  }
+  return out
+}
+type Box = { v: i32 }
+export function box(v: i32): Box { return { v: v } }
+export function unbox(b: Box): i32 { return b.v }
+export let flag = true
+print("loaded")
+`;
+
+const refused = async (what: string, f: () => unknown, has: string) => {
+  try {
+    await f();
+  } catch (e) {
+    if (!(e instanceof VlLoadError) || !e.message.includes(has)) {
+      throw new Error(`${what}: want a VlLoadError naming \`${has}\`, got ${e}`);
+    }
+    return;
+  }
+  throw new Error(`${what}: want a VlLoadError naming \`${has}\`, got no error`);
+};
+
+const WASM_OPT = binaryen("wasm-opt");
+if (WASM_OPT) process.env.VL_WASM_OPT ??= WASM_OPT;
+for (const flags of [[], ...(WASM_OPT ? [["-O3"]] : [])]) {
+  test(`loader: every crossing kind both ways ${flags.join(" ")}`, { skip: SKIP }, async () => {
+    const lines: string[] = [];
+    const vl = await load(build(KINDS, flags), { print: (l) => lines.push(l) });
+    const x = vl.exports;
+    assertEq(lines, ["loaded"], "the program body printed");
+    assertEq(x.add(2, 3), 5, "i32");
+    assertEq(x.wide(21n), 42n, "i64");
+    assertEq(x.half(3), 1.5, "f64");
+    assertEq(x.narrow(0.5), 0.5, "f32");
+    assertEq(x.not(false), true, "boolean both ways");
+    assertEq(x.isPos(3), true, "an inferred boolean result");
+    assertEq(x.shout("héllo"), "héllo!", "string both ways");
+    assertEq(x.len("héllo"), 6, "a string's UTF-8 length");
+    assertEq([...x.rev(Uint8Array.of(1, 2, 3))], [3, 2, 1], "u8[] both ways");
+    assertEq(x.unbox(x.box(7)), 7, "an opaque reference round trip");
+    assertEq(x.flag, true, "an exported boolean global");
+  });
+}
+
+test("loader: a value outside its kind is refused by name", { skip: SKIP }, async () => {
+  const x = (await load(build(KINDS), { print: () => {} })).exports;
+  await refused("i32 1.5", () => x.add(1.5, 1), "export `add` argument 0");
+  await refused("i32 2^31", () => x.add(2 ** 31, 1), "export `add` argument 0");
+  await refused("i64 number", () => x.wide(1), "export `wide` argument 0");
+  await refused("i64 2^63", () => x.wide(2n ** 63n), "export `wide` argument 0");
+  await refused("boolean 1", () => x.not(1), "export `not` argument 0");
+  await refused("lone surrogate", () => x.shout("\ud800"), "lone surrogate");
+  await refused("u8[] array", () => x.rev([1]), "export `rev` argument 0");
+  await refused("foreign object", () => x.unbox({ v: 1 }), "not one this instance handed out");
+  const other = (await load(build(KINDS), { print: () => {} })).exports;
+  await refused("another instance's value", () => x.unbox(other.box(1)), "not one this instance handed out");
+  await refused("arity", () => x.add(1), "takes 2 arguments");
+});
+
+test("loader: a type the module holds as a scalar but that is not one crosses as a token", { skip: SKIP }, async () => {
+  const x = (await load(build(`
+export function isNull(b: boolean | null): boolean { return b == null }
+export function nul(f: boolean): boolean | null {
+  if f { return null }
+  return true
+}
+export function lit(s: "a" | "b"): string { return s }
+export function pick(f: boolean): "a" | "b" {
+  if f { return "a" }
+  return "b"
+}
+export function idb<T>(x: T): T { return x }
+print(idb(true))
+export function lit3(): "a" | "b" | "c" { return "c" }
+function inc(x: i32): i32 { return x + 1 }
+function dbl(x: i32): i32 { return x * 2 }
+export function mk(f: boolean) {
+  if f { return inc }
+  return dbl
+}
+export function same(f: (x: i32) => i32): i32 { return f(1) }
+`), { print: () => {} })).exports;
+  assertEq([x.isNull(x.nul(true)), x.isNull(x.nul(false))], [true, false], "boolean | null round trip");
+  assertEq(x.lit(x.pick(false)), "b", "a literal union round trip");
+  assertEq(x.idb(true), true, "a generic export typed at its instance");
+  await refused("a raw null for boolean | null", () => x.isNull(null), "export `isNull` argument 0");
+  await refused("a raw number for a literal union", () => x.lit(2), "export `lit` argument 0");
+  await refused("a boolean | null token for a literal union", () => x.lit(x.nul(true)), "export `lit` argument 0");
+  await refused("a wider literal union's token", () => x.lit(x.lit3()), "export `lit` argument 0");
+  await refused("a literal-union token for boolean | null", () => x.isNull(x.pick(true)), "export `isNull` argument 0");
+});
+
+test("loader: externs are checked, defaulted and run after the instance exists", { skip: SKIP }, async () => {
+  const src = `
+import { Buffer, Buf } from "std:buffer"
+extern function seen(base: i32, n: i32): void
+extern function ok(): boolean
+const io: Buf = Buffer(16)
+io.storeBytes(0, "hey".bytes())
+seen(io.base, 3)
+print(ok())
+`;
+  const bytes = build(src);
+  await refused("a missing extern", () => load(bytes, { print: () => {}, externs: { ok: () => true } }), "`seen`");
+  let got = "";
+  const lines: string[] = [];
+  await load(bytes, {
+    print: (l) => lines.push(l),
+    externs: (vl) => ({
+      seen: (base: number, n: number) => {
+        got = new TextDecoder().decode(vl.memory!.u8().subarray(base, base + n));
+      },
+      ok: () => true,
+    }),
+  });
+  assertEq(got, "hey", "an extern called by the program body read memory");
+  assertEq(lines, ["true"], "a boolean extern result");
+  await refused(
+    "a bad extern result",
+    () => load(bytes, { print: () => {}, externs: { seen: () => {}, ok: () => 7 } }),
+    "extern `ok` result",
+  );
+});
+
+test("loader: no section loads raw; an unknown generation is refused; memory follows growth", { skip: SKIP }, async () => {
+  const bytes = build(`export function f(x: i32): i32 { return x + 1 }`);
+  const stripped = stripCustom(bytes, "vl-abi");
+  const raw = await load(stripped, { print: () => {} });
+  assertEq(raw.abi, null, "no section");
+  assertEq(raw.exports.f(1), 2, "a raw export");
+  const future = bumpGeneration(bytes);
+  await refused("generation 2", () => load(future), "vl-abi generation is 2");
+  const mem = await load(build(`
+import { Buffer } from "std:buffer"
+export function grow(): i32 { return Buffer(200000).base }
+`), { print: () => {} });
+  const before = mem.memory!.u8().byteLength;
+  mem.exports.grow();
+  if (mem.memory!.u8().byteLength <= before) throw new Error(`want the view to follow growth past ${before}`);
+});
+
+/** `b` without its custom section `name`. */
+function stripCustom(b: Uint8Array, name: string): Uint8Array {
+  const out: number[] = [...b.subarray(0, 8)];
+  let p = 8;
+  while (p < b.length) {
+    const start = p++;
+    let size = 0, shift = 0, byte;
+    do {
+      byte = b[p++];
+      size |= (byte & 0x7f) << shift;
+      shift += 7;
+    } while (byte & 0x80);
+    const end = p + size;
+    const n = b[p];
+    const isIt = b[start] === 0 && new TextDecoder().decode(b.subarray(p + 1, p + 1 + n)) === name;
+    if (!isIt) out.push(...b.subarray(start, end));
+    p = end;
+  }
+  return Uint8Array.from(out);
+}
+
+/** `b` with its `vl-abi` generation byte set to 2. */
+function bumpGeneration(b: Uint8Array): Uint8Array {
+  const out = Uint8Array.from(b);
+  const tag = new TextEncoder().encode("\x06vl-abi");
+  for (let i = 0; i + tag.length < out.length; i++) {
+    if (tag.every((t, k) => out[i + k] === t)) {
+      out[i + tag.length] = 2;
+      return out;
+    }
+  }
+  throw new Error("want a vl-abi section");
+}
+
+test("loader: the default externs are the native host's `EXTERN_FNS`", () => {
+  const src = readFileSync(join(ROOT, "scripts/vl-host/src/main.rs"), "utf8");
+  const m = /const EXTERN_FNS: &\[&str\] = &\[([^\]]*)\]/.exec(src);
+  if (!m) throw new Error("want `EXTERN_FNS` in scripts/vl-host/src/main.rs");
+  const native = [...m[1].matchAll(/"(\w+)"/g)].map((x) => x[1]).sort();
+  assertEq(Object.keys(defaultExterns).sort(), native, "the loader's defaults vs EXTERN_FNS");
+});

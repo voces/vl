@@ -102,7 +102,25 @@ import {
   nodeChildren,
   ovSelfFnPlain,
 } from "./ast"
-import { elabPrepare, emitProgram, sidKeyedTablesReset } from "./emit_sections"
+import {
+  elabPrepare,
+  emitProgram,
+  exportGlobalShownRows,
+  exportPublicNames,
+  exportTargetSlots,
+  fnOwnResultKind,
+  memImported,
+  sidKeyedTablesReset,
+} from "./emit_sections"
+import {
+  ABI_GEN,
+  ABI_SCALAR,
+  abiKindOfDeclared,
+  abiParamKinds,
+  abiResultKind,
+  abiScalarKeys,
+} from "./emit_abi_kind"
+import { topLetScalarOf } from "./check_nj_join"
 import {
   elabErrorCount,
   elabErrorsMuteSet,
@@ -123,6 +141,7 @@ import {
   wName,
   wSection,
   wTarget,
+  wU8,
   wULEB,
 } from "./emit_bytes"
 import {
@@ -147,6 +166,7 @@ import {
   isMkListTy,
   isSBackTy,
   isSTy,
+  memUsed,
   monoArgInstFe,
   monoInstFe,
   monoInstOrig,
@@ -229,12 +249,16 @@ import {
   dgSpanEndTok,
   extDeclLink,
   extDeclMod,
+  externArityAt,
+  externCount,
   externDeclCount,
   externGlobalLinkOfName,
   externLinkOf,
   externNameAt,
+  externParamAt,
   externRenameDecl,
   externReset,
+  externRetAt,
   externSetMod,
   fnTpBoundOf,
   getDeclReset,
@@ -389,7 +413,7 @@ import {
 } from "./check_core_state"
 import { checkNotIntrinsicImportLocal } from "./check_emit_queries"
 import { esDumpText, esTextOfDecl } from "./check_program"
-import { checkNotIntrinsicName } from "./check_node_rules"
+import { checkHostExportName, checkNotIntrinsicName } from "./check_node_rules"
 import { isAmbientTyName, tErr } from "./check_relate_core"
 import { jwSiteNode } from "./check_side_rows"
 import { declIsExportedFn } from "./check_exp_obs"
@@ -1390,7 +1414,7 @@ export function compileSrc(): i32 {
   }
   if owed > 0 { return 2 }
   emitSrcSection()
-  emitExternBoolSection()
+  emitAbiSection()
   return 0
 }
 export function rbyteLen(): i32 { return W.len }
@@ -3556,25 +3580,70 @@ function srcEntryName(p: string): string {
   return p.slice(cut, p.length)
 }
 
-// The `vl-extern-bool` custom section: the extern globals declared `boolean`, which cross as a
-// plain i32, so a host supplying one can refuse a value that is neither 0 nor 1 (D2636). It is
-// written only when there is one, so no other module's bytes change.
-function emitExternBoolSection(): i32 {
-  const names: string[] = []
-  let i = 0
-  while i < extGNames.length && i < extGTys.length {
-    if extGTys[i] == "boolean" { names.push(extGNames[i]) }
-    i = i + 1
+// The `vl-abi` custom section (docs/architecture/proposals/js-embed.md): the crossing kind of
+// every exported function and global and every extern function and global, which a host reads to
+// marshal and check each value. Written only when the module has an export or an extern.
+function emitAbiSection(): i32 {
+  const names = exportPublicNames()
+  const slots = exportTargetSlots()
+  const memExported = memUsed && !memImported()
+  const globals = exportGlobalShownRows(names, memExported)
+  if names.length == 0
+    && globals.length == 0
+    && externCount() == 0
+    && extGNames.length == 0 {
+    return 0
   }
-  if names.length == 0 { return 0 }
   const sec: u8[] = []
   const prev = wTarget(sec)
-  wName("vl-extern-bool")
+  wName("vl-abi")
+  wU8(ABI_GEN)
   wULEB(names.length)
   let k = 0
   while k < names.length {
     wName(names[k])
+    // A kind-9 byte is followed by its domain key (`abiScalarKeys`).
+    const ps = abiParamKinds(slots[k])
+    const rk = fnOwnResultKind(slots[k])
+    const keys = abiScalarKeys(slots[k], rk)
+    wULEB(ps.length)
+    let pi = 0
+    while pi < ps.length {
+      wU8(ps[pi])
+      if ps[pi] == ABI_SCALAR { wULEB(keys[pi]) }
+      pi = pi + 1
+    }
+    const res = abiResultKind(slots[k], rk)
+    wU8(res)
+    if res == ABI_SCALAR { wULEB(keys[ps.length]) }
     k = k + 1
+  }
+  wULEB(globals.length)
+  for row in globals {
+    wName(reExpName[row])
+    wULEB(0)
+    wU8(abiKindOfDeclared(topLetScalarOf(reExpTarget[row])))
+  }
+  wULEB(externCount())
+  let r = 0
+  while r < externCount() {
+    wName(externNameAt(r))
+    wULEB(externArityAt(r))
+    let i = 0
+    while i < externArityAt(r) {
+      wU8(abiKindOfDeclared(externParamAt(r, i)))
+      i = i + 1
+    }
+    wU8(abiKindOfDeclared(externRetAt(r)))
+    r = r + 1
+  }
+  wULEB(extGNames.length)
+  let g = 0
+  while g < extGNames.length && g < extGTys.length {
+    wName(extGNames[g])
+    wULEB(0)
+    wU8(abiKindOfDeclared(extGTys[g]))
+    g = g + 1
   }
   wTarget(prev)
   wSection(0, sec)
@@ -5519,6 +5588,19 @@ function modResolveRootReExports() {
   }
 }
 
+// The root module's re-export aliases are public names too: one spelled as a host-boundary
+// helper is refused like a declared export (`checkNotIntrinsicName`), at the entry's root.
+function modCheckHostReservedReExports(roots: i32[]) {
+  let at = -1
+  let o = 0
+  while o < modOrder.length && o < roots.length {
+    if modOrder[o] == 0 { at = roots[o] }
+    o = o + 1
+  }
+  for nm in reExpName { checkHostExportName(nm, at) }
+  return 0
+}
+
 // `modCompile`'s step 4c: the root module's plain `export`-marked declarations surface under
 // their bare names too, appended to the re-export alias tables. The emitter exports only those
 // tables, so an internal function (a lifted lambda, a mono instance) never leaks into the ABI.
@@ -5663,6 +5745,7 @@ function modCompile(emit: i32): i32 {
   if vcParseBlocked() { return 1 }
   if ifaceHashArmed() && wiIhWanted() { modIfaceBegin(roots, parsedToks) }
   modResolveRootReExports()
+  modCheckHostReservedReExports(roots)
   modAliasRootExports()
   const banking = emit == 0 && skArmed && ifaceHashArmed()
   let keep: boolean[] = []
@@ -5710,7 +5793,7 @@ function modCompile(emit: i32): i32 {
     }
     if owed > 0 { return 2 }
     emitSrcSection()
-    emitExternBoolSection()
+    emitAbiSection()
   }
   return 0
 }

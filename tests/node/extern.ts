@@ -16,7 +16,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { vlHostImports } from "../../compiler/vlHostImports.ts";
+import { printImports } from "../../js/loader/loader.js";
 import { CHAIN, CHAIN_LOGS, type Unit, VALUES, VALUES_LOGS, WITNESS, WITNESS_LOGS } from "./support/externUnits.ts";
 import { assertEq, buildFile, ROOT, SKIP, withDir } from "./support/vl.ts";
 
@@ -39,7 +39,7 @@ const buildUnits = (dir: string, units: Unit[]): string[] =>
 /** Instantiate each unit against the exports of the ones before it; the logs, in order. */
 const link = (wasms: string[]): string => {
   const logs: string[] = [];
-  const { imports } = vlHostImports(logs);
+  const imports = printImports((l) => logs.push(l));
   const ext: WebAssembly.ModuleImports = {};
   for (const w of wasms) {
     const inst = new WebAssembly.Instance(moduleOf(w), { imports, extern: ext });
@@ -65,7 +65,7 @@ test("extern: a `: void` extern is called in every statement position, in order"
   const calls: number[] = [];
   // The top level runs as the start function, so instantiating IS running it.
   new WebAssembly.Instance(mod, {
-    imports: vlHostImports([]).imports,
+    imports: printImports(() => {}),
     extern: { sink: (a: number) => void calls.push(a) },
   });
   assertEq(calls, [1, 2, 3, 4, 5, 6, 7, 8, 90, 11, -1], "sink calls");
@@ -93,7 +93,7 @@ test("extern: a `: never` extern is a result-less import, and a call that return
       { name: "a", src: "export function exit(code: i32): void {\n  print(code * 10)\n}\n" },
     ]);
     const logs: string[] = [];
-    const { imports } = vlHostImports(logs);
+    const imports = printImports((l) => logs.push(l));
     const exit = new WebAssembly.Instance(moduleOf(a), { imports }).exports.exit;
     const mod = moduleOf(buildFile(join(CASES, "never-result.vl"), join(dir, "never.wasm")));
     // A result list on the import would make linking the `: void` export a LinkError.
@@ -109,7 +109,7 @@ test("extern: a `: never` extern is a result-less import, and a call that return
 test("extern: a module-scope loop variable spelled like an extern is the variable, not the import", { skip: SKIP }, async () => {
   const mod = await buildModule(join(CASES, "loop-var-shadows-extern.vl"));
   const logs: string[] = [];
-  new WebAssembly.Instance(mod, { imports: vlHostImports(logs).imports, extern: { g: () => 999 } });
+  new WebAssembly.Instance(mod, { imports: printImports((l) => logs.push(l)), extern: { g: () => 999 } });
   assertEq(logs.join(","), "11,21,12,22,999", "logs");
 });
 
@@ -122,7 +122,7 @@ test("extern global: an entry module's `export let` is a live global and `export
   withDir("vl-node-extern-", (dir) => {
     const logs: string[] = [];
     const inst = new WebAssembly.Instance(moduleOf(buildFile(EXPORT_UNIT, join(dir, "a.wasm"))), {
-      imports: vlHostImports(logs).imports,
+      imports: printImports((l) => logs.push(l)),
     });
     const rax = inst.exports.rax as WebAssembly.Global;
     const width = inst.exports.width as WebAssembly.Global;
@@ -143,7 +143,7 @@ test("extern global: a host WebAssembly.Global is the cell — reads see host wr
     const ratio = new WebAssembly.Global({ value: "f32", mutable: true }, 0.25);
     const logs: string[] = [];
     const inst = new WebAssembly.Instance(moduleOf(w), {
-      imports: vlHostImports(logs).imports,
+      imports: printImports((l) => logs.push(l)),
       extern: {
         rax,
         zf,
