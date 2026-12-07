@@ -30,18 +30,24 @@ An instance of an ordinary generic cannot carry a shape body, for two reasons.
 - **A template typing cannot give a branch its value type.** A decoder's branch makes a value of
   `T`: under `T is string`, `return str(c)` delivers a `string` to `T`. Narrowing a type
   parameter in the template gives only that `T` fits `string`, not that `string` fits `T`. So the
-  branch types only at the concrete `T` (at `T = "a"` it is rightly refused). `inst`'s target is
-  a body checked once, with every instance's types the template's under the substitution, and
-  the per-instance re-check it keeps today is legacy that `inst` removes. A shape body needs
-  exactly the per-instance check that `inst` is deleting.
+  branch types only at the concrete `T` (at `T = "a"` it is rightly refused). So the branch's
+  nodes have no template type, and no instance of them can be the template's type under the
+  substitution, which is `inst`'s invariant. The re-check that types such nodes today is the
+  check of that invariant (`compiler/check_list_union.vl:tpIfCmpOn`) and legacy that I3 removes;
+  a shape body would need it to fail by design.
 - **A walk gives one template node many types at one instance.** In `for field f: F in T`, the
   node `x.[f]` has a different type at each field. `inst` keys one type per (node, instance), so
   the walk body would need sub-instances keyed by (instance, field), inlined by mono: a second
-  keying scheme inside mono. An expansion writes those copies as fresh nodes, so every later
-  reader stays as it is.
+  keying scheme inside mono. The number of copies, and which branches exist, differ per
+  instance, so no fixed template node set serves them; and the instance re-check runs over the
+  body every instance shares, where a rewrite that depends on the instance must not run
+  (`compiler/check_list_union.vl:monoRecheckDepth`). An expansion writes those copies as fresh
+  nodes, so every later reader stays as it is.
 
-What is shared: the vectors are `inst`'s keys from `elabRun`'s one worklist, and an expansion,
-once written, is an ordinary declaration that every later pass reads as it reads any other.
+What is shared: an expansion is keyed and enumerated exactly as an instance is, from `inst`'s
+keys in `elabRun`'s one worklist. It differs only in that its body is a fresh copy, branch-decided
+and unrolled, checked as a non-generic declaration, rather than the template under the
+substitution.
 
 ## Interface
 
