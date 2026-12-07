@@ -603,9 +603,8 @@ A shape function is a generic function whose body has a type match, a type test 
 parameters, or a type built from one, to a shape function. Passing is a call of, or a reference to, a
 shape function whose type arguments, written or bound by [T9.6](#t9-6) (from an argument, a
 receiver, the destination or the uses of the result), or by the expected type where the shape
-function is named as a value, may name the parameter. The declaration decides it, so a lambda
-parameter with no annotation counts as naming it. The declaration alone shows which, and
-an ordinary generic that calls a shape function this way is one too. A hole parameter
+function is named as a value, may name the parameter. The declaration alone decides it, so a lambda parameter with no annotation counts as naming it,
+and an ordinary generic that calls a shape function this way is one too. A hole parameter
 ([T9.5](#t9-5)) counts as a type parameter, so `function log(v) { print(show(v)) }` is one. Its
 result is annotated when it has a type match, test or walk of its own and returns a value
 ([expressions.md §E13.1](expressions.md#e13-1)). A name that is both one of
@@ -713,7 +712,7 @@ print(tag(1)) // refused: tag takes a string
 ```
 
 ```vl
-function first<T>(x: T) { // refused: `first` matches on its type parameter, so its result is annotated
+function first<T>(x: T) { // refused: `first` matches on its type parameter and returns a value, so its result is annotated: write `): <type>`
   return match T {
     (infer U) | null => "nullable"
     _ => "plain"
