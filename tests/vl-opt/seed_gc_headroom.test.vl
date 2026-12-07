@@ -1,0 +1,111 @@
+// The seed-side GC guard: how often the compiler seed's copying heap collects on a `vl check`
+// whose live set passes through the top quarter of a semispace, graded by collection count
+// (deterministic for a seed and host) rather than wall clock. The host doubles the seed's heap
+// after a collection leaving more than 75% of a semispace live (`SeedGcHeadroom`,
+// scripts/vl-host/src/main.rs; docs/internals/perf/gc-heap-policy-2026-09.md §4).
+//
+// The workload is `vl check compiler/check_core_state.vl` at the default first heap, whose live
+// set crosses the policy's threshold. Three bounds: the default collects at least once (a dead
+// counter reads 0) and at most MAX_DEFAULT; the policy switched off collects more than
+// MAX_DEFAULT (the red control run in the same test); and off collects at least MIN_SPREAD
+// times as often, so a workload that drifts out of the band fails here. The target is run from
+// the checkout root by a relative path: the policy-off count moves with the path's length.
+
+import { fail, it } from "std:test"
+import { IoError } from "std:fs"
+import { ProcessOutput, runProgramWith } from "std:process"
+import { codePoints, isAsciiDigit, split, startsWith } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env } from "../vl/support/harness"
+
+const TARGET = "compiler/check_core_state.vl"
+// 8–9 at the time of writing; loose so a compiler change that moves the live set cannot red it.
+const MAX_DEFAULT = 12
+// 54–56 / 8–9 at the time of writing, on two seeds.
+const MIN_SPREAD = 3
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+// The N of the `vl: compile gc collections: N,` line of `err`, or -1.
+function parseCount(err: string): i32 {
+  const head = "vl: compile gc collections: "
+  for line in split(err, "\n") {
+    if startsWith(line, head) {
+      const cps = codePoints(line.slice(head.length, line.length))
+      let n = 0
+      let digits = 0
+      while digits < cps.length && isAsciiDigit(cps[digits]) {
+        n = n * 10 + (cps[digits] - 48)
+        digits = digits + 1
+      }
+      if digits > 0 { return n }
+    }
+  }
+  return -1
+}
+
+// The seed's collections over TARGET with `$VL_COMPILE_GC_GROW` = `grow`. The collector and the
+// first heap are pinned, not inherited: a caller that sourced scripts/self-compile-gc.sh starts
+// at 2 GiB, where this live set never nears a semispace; an empty heap is the default.
+function collections(grow: string, label: string): i32 {
+  const r = runProgramWith(
+    env("VL_BIN"),
+    ["check", TARGET, "--compiler", env("VL_COMPILER_WASM")],
+    {
+      cwd: root(),
+      stdin: null,
+      env: [
+        { name: "VL_GC_STATS", value: "1" },
+        { name: "VL_COMPILE_GC", value: "copying" },
+        { name: "VL_COMPILE_GC_HEAP", value: "" },
+        { name: "VL_COMPILE_GC_GROW", value: grow },
+      ],
+    },
+  )
+  if r is IoError { fail(label + ": could not start vl: " + r.msg) }
+  const err = decodeUtf8Lossy(r.stderr)
+  if r.code != 0 {
+    fail(
+      label
+        + ": vl check exited \{r.code}\nstdout: "
+        + decodeUtf8Lossy(r.stdout)
+        + "\nstderr: "
+        + err,
+    )
+  }
+  const n = parseCount(err)
+  if n < 0 {
+    fail(
+      label
+        + ": no \"vl: compile gc collections: N\" line on stderr — $VL_GC_STATS=1 did not fire.\nstderr: "
+        + err,
+    )
+  }
+  return n
+}
+
+it(
+  "seed-gc-headroom: a seed live set near a semispace grows the heap instead of re-collecting",
+  () => {
+    const n = collections("", "default policy")
+    if n < 1 {
+      fail(
+        "\{n} collections with the default policy — the counter looks dead (GcStatsLog in scripts/vl-host/src/main.rs reads wasmtime's trace log)",
+      )
+    }
+    if n > MAX_DEFAULT {
+      fail(
+        "\{n} collections with the default policy, want <= \{MAX_DEFAULT} — the seed's heap no longer grows on headroom (SeedGcHeadroom in scripts/vl-host/src/main.rs; gc-heap-policy-2026-09.md §4). A wasmtime bump that changed its grow predicate or the three trace messages GC_LOG_TARGETS reads makes the policy a no-op.",
+      )
+    }
+    const off = collections("off", "VL_COMPILE_GC_GROW=off")
+    if off <= MAX_DEFAULT || off < n * MIN_SPREAD {
+      fail(
+        "VL_COMPILE_GC_GROW=off collected \{off} times against the default's \{n}, want more than \{MAX_DEFAULT} and at least \{MIN_SPREAD}x — either the knob no longer reaches the policy, or the workload's live set no longer sits where the policy acts and this test needs a larger target",
+      )
+    }
+  },
+)

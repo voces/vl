@@ -23,7 +23,7 @@ const NOT_READERS: Record<string, string> = {
   "tests/vl_memo_generation_test.ts": "message",
   "tests/vl_opt_after_link_test.ts": "message",
   "tests/vl_scaling_shape_test.ts": "message",
-  "tests/vl_seed_gc_headroom_test.ts": "message",
+  "tests/vl-opt/seed_gc_headroom.test.vl": "message",
   "tests/vl_inventory_ls_test.ts": "fixture",
   "tests/vl_seed_provenance_test.ts": "fixture",
   "tests/vl_survey_regrade_port_test.ts": "fixture",
