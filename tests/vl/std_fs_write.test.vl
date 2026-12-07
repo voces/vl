@@ -1,0 +1,408 @@
+// `std:fs` writes from linear memory, at an offset and at the end: 64 MiB streamed from one Buf in
+// 1 MiB windows reaches the file byte for byte with no second copy of it on the heap (peak RSS,
+// needs GNU `time`, against the whole-array `writeFile` as the control), an offset past
+// 4 GiB addresses the file rather than wrapping, and `appendFile` / `writeFileRange` create a
+// missing file only where they should. The corpus's eight-byte fixture shows none of that.
+
+import { fail, it } from "std:test"
+import { parseI32, toString } from "std:fmt"
+import { decodeUtf8Lossy } from "std:utf8"
+import { indexOfFrom, join, split } from "std:str"
+import { ProcessOutput, runProgram, runProgramWith } from "std:process"
+import { Buffer, loadU8 } from "std:buffer"
+import {
+  IoError,
+  fileSize,
+  readFileRangeInto,
+  readTextFile,
+  removeTree,
+} from "std:fs"
+import { getEnv } from "std:env"
+import { env, scratchDir, writeIn } from "./support/harness"
+
+const SIZE = 67108864
+const WIN = 1048576
+
+function lines(ls: string[]): string { return join(ls, "\n") + "\n" }
+
+function check(got: string, want: string, what: string) {
+  if got != want { fail(what + "\nwant:\n" + want + "\ngot:\n" + got) }
+}
+
+function trimEnd(s: string): string {
+  let n = s.length
+  while n > 0 && (s[n - 1] == 10 || s[n - 1] == 32) { n = n - 1 }
+  return s.slice(0, n)
+}
+
+const NO_COLOR = [{ name: "NO_COLOR", value: "1" }]
+
+// `vl build <dir>/<name>.vl` on the seed under test; the wasm path.
+function build(dir: string, name: string, src: string): string {
+  const entry = writeIn(dir, name + ".vl", src)
+  const out = entry + ".wasm"
+  const r = runProgramWith(
+    env("VL_BIN"),
+    ["build", entry, "--compiler", env("VL_COMPILER_WASM"), "-o", out],
+    { cwd: null, stdin: null, env: NO_COLOR },
+  )
+  if !(r is ProcessOutput) { fail("could not start vl: " + r.msg) }
+  if r.code != 0 {
+    fail(
+      "`vl build` "
+        + name
+        + " exited "
+        + toString(r.code)
+        + "\n"
+        + decodeUtf8Lossy(r.stderr),
+    )
+  }
+  return out
+}
+
+type Ran = { out: string, rssKiB: i32 }
+
+// The GNU `time` that answers `-f "RSSKIB %M"`: `$VL_GNU_TIME`, else `/usr/bin/time`, else `gtime`
+// (BSD `time` has no `-f`); fails the test, naming the fix, when none does.
+function gnuTime(): string {
+  const cands: string[] = []
+  const over = getEnv("VL_GNU_TIME")
+  if over is string && over != "" {
+    cands.push(over)
+  } else {
+    cands.push("/usr/bin/time")
+    cands.push("gtime")
+  }
+  for c in cands {
+    const r = runProgram(c, ["-f", "RSSKIB %M", "true"])
+    if r is ProcessOutput && r.code == 0 { return c }
+  }
+  fail(
+    "needs GNU time: apt install time / brew install gnu-time, set VL_GNU_TIME=gtime (tried "
+      + join(cands, ", ")
+      + ")",
+  )
+}
+
+// Run a built module; with a GNU `time` binary, also its peak RSS in KiB (-1 without).
+function runBuilt(wasm: string, time: string): Ran {
+  const timed = time != ""
+  const cmd = if timed { time } else { env("VL_BIN") }
+  const args = if timed { ["-f", "RSSKIB %M", env("VL_BIN"), "run", wasm] } else { ["run", wasm] }
+  const r = runProgramWith(cmd, args, { cwd: null, stdin: null, env: NO_COLOR })
+  if !(r is ProcessOutput) { fail("could not start " + cmd + ": " + r.msg) }
+  const out = trimEnd(decodeUtf8Lossy(r.stdout))
+  const err = decodeUtf8Lossy(r.stderr)
+  if r.code != 0 {
+    fail(
+      "`vl run` exited "
+        + toString(r.code)
+        + "\nstdout:\n"
+        + out
+        + "\nstderr:\n"
+        + err,
+    )
+  }
+  let rss = 0 - 1
+  const k = indexOfFrom(err, "RSSKIB ", 0)
+  if timed && k >= 0 {
+    const rest = split(err.slice(k + 7, err.length), "\n")[0]
+    const v = parseI32(rest)
+    if v is i32 { rss = v }
+  }
+  return { out: out, rssKiB: rss }
+}
+
+function runSrc(dir: string, name: string, src: string): string {
+  return runBuilt(build(dir, name, src), "").out
+}
+
+// The first `SIZE` bytes of `path` against the pattern `i % 251`, in windows of one Buf; the
+// count of wrong bytes, with the file's size checked first.
+function badBytes(path: string, what: string): i32 {
+  const size = fileSize(path)
+  if size is IoError { fail(what + ": " + size.msg) }
+  if size != SIZE {
+    fail(what + ": want " + toString(SIZE) + " bytes, got " + toString(size))
+  }
+  const b = Buffer(WIN)
+  let bad = 0
+  let at: i64 = 0
+  while at < SIZE {
+    const n = readFileRangeInto(path, at, b, 0)
+    if n is IoError { fail(what + ": " + n.msg) }
+    if n != WIN { fail(what + ": short read " + toString(n)) }
+    let i = 0
+    while i < WIN {
+      if loadU8(b, i) != (at + i) % 251 { bad = bad + 1 }
+      i = i + 1
+    }
+    at = at + WIN
+  }
+  return bad
+}
+
+// The 64 MiB Buf every streaming program fills before it writes, so the programs differ only in
+// how the bytes leave.
+function fill(): string[] {
+  return [
+    "const N = " + toString(SIZE),
+    "const WIN = " + toString(WIN),
+    "const b = Buffer(N)",
+    "let i = 0",
+    "while i < N {",
+    "  store8(b, i, i % 251)",
+    "  i = i + 1",
+    "}",
+  ]
+}
+
+function prog(imports: string[], body: string[]): string {
+  return lines(imports) + lines(fill()) + lines(body)
+}
+
+// One buffer streamed out a window at a time, the file started fresh by `writeFile(path, [])`;
+// checked byte for byte against the pattern, and priced against the whole-array `writeFile` it
+// replaces: peak RSS must show that no second copy of the 64 MiB was made on the way to the file.
+it(
+  "std:fs: 64 MiB streamed from one Buf in 1 MiB windows, with no second copy",
+  () => {
+    const dir = scratchDir("std-fs-write-stream")
+    const path = dir + "/out.bin"
+    const stream = (call: string): string[] => [
+      "let e = writeFile(\"" + path + "\", [])",
+      "let k = 0",
+      "while k < N {",
+      "  if e == null { e = " + call + " }",
+      "  k = k + WIN",
+      "}",
+      "if e != null { print(e.msg) } else { print(\"ok\") }",
+    ]
+    const names = [
+      "fill_only", "stream_append", "stream_range", "whole_buf", "whole_array",
+    ]
+    const srcs: string[] = [
+      prog(["import { Buffer, store8 } from \"std:buffer\""], ["print(\"ok\")"]),
+      prog(
+        [
+          "import { Buffer, store8, window } from \"std:buffer\"",
+          "import { appendFile, writeFile } from \"std:fs\"",
+        ],
+        stream("appendFile(\"" + path + "\", window(b, k, WIN))"),
+      ),
+      prog(
+        [
+          "import { Buffer, store8, window } from \"std:buffer\"",
+          "import { writeFile, writeFileRange } from \"std:fs\"",
+        ],
+        stream("writeFileRange(\"" + path + "\", k, window(b, k, WIN))"),
+      ),
+      prog(
+        [
+          "import { Buffer, store8 } from \"std:buffer\"",
+          "import { writeFile } from \"std:fs\"",
+        ],
+        [
+          "const e = writeFile(\"" + path + "\", b)",
+          "if e != null { print(e.msg) } else { print(\"ok\") }",
+        ],
+      ),
+      // What a caller had to write before: copy the Buf out into a u8[], then write that.
+      prog(
+        [
+          "import { Buffer, loadBytes, store8 } from \"std:buffer\"",
+          "import { writeFile } from \"std:fs\"",
+        ],
+        [
+          "const e = writeFile(\"" + path + "\", loadBytes(b, 0, N))",
+          "if e != null { print(e.msg) } else { print(\"ok\") }",
+        ],
+      ),
+    ]
+    const timed = gnuTime()
+    const rss: i32[] = []
+    let p = 0
+    while p < names.length {
+      const wasm = build(dir, names[p], srcs[p])
+      // Best of three: the box is shared, and the leanest run is the least contended reading.
+      let best = 0 - 1
+      let rep = 0
+      while rep < 3 {
+        removeTree(path)
+        const r = runBuilt(wasm, timed)
+        check(r.out, "ok", names[p] + " did not finish cleanly")
+        if r.rssKiB >= 0 && (best < 0 || r.rssKiB < best) { best = r.rssKiB }
+        rep = rep + 1
+      }
+      if best < 0 { fail(names[p] + ": `time` printed no RSSKIB line") }
+      rss.push(best)
+      if p > 0 {
+        const bad = badBytes(path, names[p])
+        if bad != 0 {
+          fail(
+            names[p]
+              + ": the bytes differ from the pattern ("
+              + toString(bad)
+              + " wrong)",
+          )
+        }
+      }
+      p = p + 1
+    }
+    {
+      const fillRss = rss[0]
+      let q = 1
+      while q <= 3 {
+        // Writing from the Buf may cost buffers and page-cache noise, never a copy of it.
+        if rss[q] > fillRss + 16384 {
+          fail(
+            names[q]
+              + ": peak RSS "
+              + toString(rss[q])
+              + " KiB against "
+              + toString(fillRss)
+              + " KiB for the fill alone: the Buf was copied on its way to the file",
+          )
+        }
+        q = q + 1
+      }
+      // The control: the whole-array write DOES copy, or this suite could not see a copy at all.
+      if rss[4] < fillRss + SIZE / 1024 * 9 / 10 {
+        fail(
+          "whole_array: peak RSS "
+            + toString(rss[4])
+            + " KiB is within one copy of the fill's "
+            + toString(fillRss)
+            + " KiB: the control no longer measures a copy",
+        )
+      }
+    }
+  },
+)
+
+// Offsets past 4 GiB address the FILE: a sparse file 2^32 + 8 bytes long is patched in place,
+// extended at its end, and refused one byte past it with both numbers named.
+it(
+  "std:fs: writeFileRange past 2^32 patches, extends, and refuses a gap",
+  () => {
+    const dir = scratchDir("std-fs-write-big")
+    const path = dir + "/sparse.bin"
+    const base: i64 = 4294967296
+    const t = runProgram("truncate", ["-s", toString(base + 8), path])
+    if !(t is ProcessOutput) { fail("could not start truncate: " + t.msg) }
+    if t.code != 0 {
+      fail(
+        "truncate exited " + toString(t.code) + ": " + decodeUtf8Lossy(t.stderr),
+      )
+    }
+    const got = runSrc(
+      dir,
+      "big",
+      lines(
+        [
+          "import { Buffer, store8, window } from \"std:buffer\"",
+          "import { IoError, fileSize, writeFileRange } from \"std:fs\"",
+          "import { toString } from \"std:fmt\"",
+          "",
+          "const p = \"" + path + "\"",
+          "const b = Buffer(4)",
+          "store8(b, 0, 7)",
+          "store8(b, 1, 8)",
+          "store8(b, 2, 9)",
+          "store8(b, 3, 10)",
+          "const x: i64 = " + toString(base),
+          "const e1 = writeFileRange(p, x + 2, [1, 2, 3])",
+          "if e1 != null { print(e1.msg) } else { print(\"patched\") }",
+          "const e2 = writeFileRange(p, x + 8, window(b, 0, 4))",
+          "if e2 != null { print(e2.msg) } else { print(\"extended\") }",
+          "const s = fileSize(p)",
+          "if s is IoError { print(s.msg) } else { print(toString(s)) }",
+          "const e3 = writeFileRange(p, x + 13, [1])",
+          "if e3 != null { print(e3.msg) } else { print(\"gap written\") }",
+        ],
+      ),
+    )
+    check(
+      got,
+      join(
+        [
+          "patched",
+          "extended",
+          toString(base + 12),
+          "fs.writeFileRange "
+            + path
+            + ": offset "
+            + toString(base + 13)
+            + " is past the end (length "
+            + toString(base + 12)
+            + ")",
+        ],
+        "\n",
+      ),
+      "the offsets past 2^32",
+    )
+    const b = Buffer(12)
+    const n = readFileRangeInto(path, base, b, 0)
+    if n is IoError { fail("could not read back: " + n.msg) }
+    const vals: string[] = []
+    let i = 0
+    while i < n {
+      vals.push(toString(loadU8(b, i)))
+      i = i + 1
+    }
+    check(join(vals, ","), "0,0,1,2,3,0,0,0,7,8,9,10", "the bytes at 2^32")
+  },
+)
+
+// Creation, which the corpus cannot pin because `std:fs` has no delete to reset with: `appendFile`
+// and `writeFileRange` at 0 create a missing file, `writeFileRange` past 0 refuses one and creates
+// nothing, and an append after a write adds to it.
+it(
+  "std:fs: appendFile and writeFileRange create a missing file only where they should",
+  () => {
+    const dir = scratchDir("std-fs-write-create")
+    const got = runSrc(
+      dir,
+      "create",
+      lines(
+        [
+          "import { Buffer, store8 } from \"std:buffer\"",
+          "import { IoError, appendFile, pathExists, writeFile, writeFileRange } from \"std:fs\"",
+          "",
+          "const b = Buffer(2)",
+          "store8(b, 0, 65)",
+          "store8(b, 1, 66)",
+          "const e1 = appendFile(\"" + dir + "/a.bin\", b)",
+          "if e1 != null { print(e1.msg) }",
+          "const e2 = appendFile(\"" + dir + "/a.bin\", [67])",
+          "if e2 != null { print(e2.msg) }",
+          "const e3 = writeFileRange(\"" + dir + "/r.bin\", 0, b)",
+          "if e3 != null { print(e3.msg) }",
+          "const e4 = writeFileRange(\"" + dir + "/g.bin\", 1, b)",
+          "if e4 != null { print(e4.msg) }",
+          "const ex = pathExists(\"" + dir + "/g.bin\")",
+          "if ex is IoError { print(ex.msg) } else { print(ex) }",
+          "const e5 = writeFile(\"" + dir + "/w.bin\", b)",
+          "if e5 != null { print(e5.msg) }",
+          "const e6 = appendFile(\"" + dir + "/w.bin\", b)",
+          "if e6 != null { print(e6.msg) }",
+        ],
+      ),
+    )
+    check(
+      got,
+      "fs.writeFileRange "
+        + dir
+        + "/g.bin: offset 1 is past the end (length 0)\nfalse",
+      "the creation rules",
+    )
+    const text = (name: string): string => {
+      const t = readTextFile(dir + "/" + name)
+      if t is IoError { fail("could not read " + name + ": " + t.msg) }
+      return t
+    }
+    check(text("a.bin"), "ABC", "append created, then appended")
+    check(text("r.bin"), "AB", "range at 0 created")
+    check(text("w.bin"), "ABAB", "append after write")
+  },
+)

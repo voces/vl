@@ -39,6 +39,7 @@ const MAP_FIELDS = [
   "irSpanEnds",
   "irSpansAt",
   "irSpreadPair",
+  "irStrViews",
   "irVarHeap",
   "irVarHeldIds",
   "irVarPlaceHeld",

@@ -32,7 +32,13 @@ export type CheckRecord = { exit: number; diagnostics: Diag[] };
  * hold exactly one well-formed record per file, naming the file it lost. */
 export const checkBatch = async (
   files: string[],
-  opts: { args?: string[]; env?: Record<string, string>; cwd?: string } = {},
+  opts: {
+    args?: string[];
+    env?: Record<string, string>;
+    cwd?: string;
+    /** Receives the batch's stderr, which `$VL_CHECK_COST=1` fills with `[check-cost]` lines. */
+    stderr?: (text: string) => void;
+  } = {},
 ): Promise<CheckRecord[]> => {
   if (files.length === 0) return [];
   const { code, stdout, stderr } = await new Deno.Command(VL, {
@@ -51,6 +57,7 @@ export const checkBatch = async (
     env: nativeEnv({ NO_COLOR: "1", ...(opts.env ?? {}) }),
   }).output();
   const dec = new TextDecoder();
+  opts.stderr?.(dec.decode(stderr));
   const out = dec.decode(stdout);
   const lines = out.split("\n").filter((l) => l.trim() !== "");
   const recs: CheckRecord[] = [];
