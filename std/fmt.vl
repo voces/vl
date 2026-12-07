@@ -566,6 +566,174 @@ function fastDigits(x: f64): DecDigits | null {
   return null
 }
 
+// Grisu's cached powers 10^(8i - 348): each normalised significand's bits and binary exponent.
+const GRISU_F: i64[] = [
+  -391859759250406776, -4994806998408183946, -8424269937281487754,
+  -3512093806901185046, -7319562523736982739, -1865951482774665761,
+  -6093090917745768758, -38366372719436721, -4731433901725329908,
+  -8228041688891786180, -3219690930897053053, -7101705404292871755,
+  -1541319077368263733, -5851220927660403859, -9062348037703676329,
+  -4462904269766699465, -8027971522334779313, -2921563150702462265,
+  -6879582898840692748, -1210330751515841307, -5604615407819967858,
+  -8878612607581929669, -4189117143640191558, -7823984217374209642,
+  -2617598379430861436, -6653111496142234890, -872862063775190746,
+  -5353181642124984136, -8691279853972075893, -3909969587797413805,
+  -7616003081050118571, -2307682335666372931, -6422206049907525489,
+  -528786136287117932, -5096825099203863601, -8500279345513818773,
+  -3625356651333078602, -7403949918844649556, -1991698500497491194,
+  -6186779746782440749, -177973607073265138, -4835449396872013077,
+  -8305539271883716404, -3335171328526686932, -7187745005283311616,
+  -1669528073709551616, -5946744073709551616, -9133518327554766460,
+  -4568956265895094861, -8106986416796705680, -3039304518611664792,
+  -6967307053960650171, -1341049929119499481, -5702008784649933400,
+  -8951176327949752869, -4297245513042813542, -7904546130479028392,
+  -2737644984756826646, -6742553186979055798, -1006140569036166267,
+  -5452481866653427593, -8765264286586255934, -4020214983419339459,
+  -7698142301602209613, -2430079312244744221, -6513398903789220827,
+  -664674077828931748, -5198069505264599346, -8575712306248138270,
+  -3737760522056206171, -7487697328667536417, -2116491865831296966,
+  -6279758049420528746, -316522074587315140, -4938676049251384304,
+  -8382449121214030822, -3449775934753242068, -7273132090830278359,
+  -1796764746270372707, -6041542782089432023, -9204148869281624187,
+  -4674203974643163859, -8185402070463610993, -3156152948152813503,
+  -7054365918152680535, -1470777745987373095, -5798663540173640085,
+]
+const GRISU_E: i32[] = [
+  -1220, -1193, -1166, -1140, -1113, -1087, -1060, -1034, -1007, -980, -954,
+  -927, -901, -874, -847, -821, -794, -768, -741, -715, -688, -661, -635, -608,
+  -582, -555, -529, -502, -475, -449, -422, -396, -369, -343, -316, -289, -263,
+  -236, -210, -183, -157, -130, -103, -77, -50, -24, 3, 30, 56, 83, 109, 136,
+  162, 189, 216, 242, 269, 295, 322, 348, 375, 402, 428, 455, 481, 508, 534,
+  561, 588, 614, 641, 667, 694, 720, 747, 774, 800, 827, 853, 880, 907, 933,
+  960, 986, 1013, 1039, 1066,
+]
+
+// Whether `a < b` read as unsigned 64-bit integers.
+function ltU(a: i64, b: i64): boolean {
+  return (a ^ (-9223372036854775807 - 1)) < (b ^ (-9223372036854775807 - 1))
+}
+
+// The high 64 bits of the unsigned product `a × b`, rounded at bit 63.
+function mulHi(a: i64, b: i64): i64 {
+  const ah = a >>> 32
+  const al = a & 4294967295
+  const bh = b >>> 32
+  const bl = b & 4294967295
+  const hl = ah * bl
+  const lh = al * bh
+  const t = ((al * bl) >>> 32)
+    + (hl & 4294967295)
+    + (lh & 4294967295)
+    + 2147483648
+  return ah * bh + (hl >>> 32) + (lh >>> 32) + (t >>> 32)
+}
+
+// `shortestDigits` by Grisu3, or null where its interval arithmetic cannot prove the result.
+function grisuDigits(x: f64): DecDigits | null {
+  const bits = f64bits(x)
+  const be = ((bits >>> 52) & 2047) as! i32
+  const frac = bits & 4503599627370495
+  const f = if be == 0 { frac } else { frac + 4503599627370496 }
+  const e = if be == 0 { -1074 } else { be - 1075 }
+  const ws = clz(f) as! i32
+  const wf = f << (ws as i64)
+  const we = e - ws
+  // The boundaries, scaled to `w`'s exponent; the lower one is closer at a binade's bottom.
+  const pf = ((f << 1) + 1) << ((ws - 1) as i64)
+  const closer = frac == 0 && be > 1
+  const mf = if closer { ((f << 2) - 1) << ((ws - 2) as i64) } else { ((f << 1) - 1) << ((ws - 1) as i64) }
+  const minExp = -60 - (we + 64)
+  const kk = 0
+    - ((floor(((0 - minExp - 63) as! f64) * 0.30102999566398114)) as! i32)
+  const idx = (348 + kk - 1) / 8 + 1
+  const mk = 8 * idx - 348
+  const sh = 0 - (we + GRISU_E[idx] + 64)
+  const w = mulHi(wf, GRISU_F[idx])
+  const lo = mulHi(mf, GRISU_F[idx]) - 1
+  const hi = mulHi(pf, GRISU_F[idx]) + 1
+  let unsafe = hi - lo
+  const one = (1 as i64) << (sh as i64)
+  let integrals = hi >>> (sh as i64)
+  let fractionals = hi & (one - 1)
+  let kappa = 0
+  while kappa < 10 && integrals >= P10I[kappa] { kappa = kappa + 1 }
+  let divisor = if kappa > 0 { P10I[kappa - 1] } else { 0 }
+  let m: i64 = 0
+  while kappa > 0 {
+    m = m * 10 + integrals / divisor
+    integrals = integrals % divisor
+    kappa = kappa - 1
+    const rest = (integrals << (sh as i64)) + fractionals
+    if ltU(rest, unsafe) {
+      return grisuWeed(
+        m,
+        hi - w,
+        unsafe,
+        rest,
+        divisor << (sh as i64),
+        1,
+        kappa - mk,
+      )
+    }
+    divisor = divisor / 10
+  }
+  let unit: i64 = 1
+  while m < 10000000000000000 {
+    fractionals = fractionals * 10
+    unit = unit * 10
+    unsafe = unsafe * 10
+    m = m * 10 + (fractionals >>> (sh as i64))
+    fractionals = fractionals & (one - 1)
+    kappa = kappa - 1
+    if ltU(fractionals, unsafe) {
+      return grisuWeed(
+        m,
+        (hi - w) * unit,
+        unsafe,
+        fractionals,
+        one,
+        unit,
+        kappa - mk,
+      )
+    }
+  }
+  return null
+}
+
+// Grisu3's round-and-weed: the closest digits provably inside the interval, else null.
+function grisuWeed(
+  digits: i64,
+  toHigh: i64,
+  unsafe: i64,
+  rest: i64,
+  tenKappa: i64,
+  unit: i64,
+  e10: i32,
+): DecDigits | null {
+  const small = toHigh - unit
+  const big = toHigh + unit
+  let m = digits
+  let r = rest
+  while ltU(r, small)
+    && !ltU(unsafe - r, tenKappa)
+    && (ltU(r + tenKappa, small) || !ltU(small - r, r + tenKappa - small)) {
+    m = m - 1
+    r = r + tenKappa
+  }
+  if ltU(r, big)
+    && !ltU(unsafe - r, tenKappa)
+    && (ltU(r + tenKappa, big) || ltU(r + tenKappa - big, big - r)) {
+    return null
+  }
+  if ltU(r, 2 * unit)
+    || ltU(unsafe - 4 * unit, r)
+    || m <= 0
+    || m >= 100000000000000000 {
+    return null
+  }
+  return decOf(m, e10)
+}
+
 // Scratch for `renderF64`: the longest layout, `-0.000001` and seventeen digits,
 // fits in thirty-two bytes.
 const f64Buf = zeroBytes(32)
@@ -658,8 +826,7 @@ function renderF64(x: f64): string {
   // A whole value below 2^53 has its exact digits as its shortest text.
   const ax = abs(x)
   if ax < 9007199254740992.0 && floor(ax) == ax { return renderI64(x as! i64) }
-  const fd = fastDigits(ax)
-  const dd = if fd != null { fd } else { shortestDigits(ax) }
+  const dd = fastDigits(ax) ?? grisuDigits(ax) ?? shortestDigits(ax)
   return layoutDec(dd, bits < 0)
 }
 

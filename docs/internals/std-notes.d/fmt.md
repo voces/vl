@@ -40,9 +40,15 @@
   overloading and no return-position generic, so a single
   `parseInt<T>(self: string): T | null` cannot be CALLED (the refusal is at the USE, not
   the definition).
-- **Ryū was declined** for `shortestDigits`: faster, but it needs a large power-of-five
-  constant table and a synthesised 128-bit multiply, and its correctness rests on bounds
-  proven elsewhere — a std module with no deprecation story should be re-derivable.
+- **`renderF64` tries Grisu3 before Burger–Dybvig** (`grisuDigits`, Loitsch 2010, ported from
+  double-conversion's `FastDtoa`, which V8 runs for `Number::toString`). It needs 87 cached powers
+  and a 64-bit high multiply (`mulHi`), and it answers only when its interval arithmetic proves
+  the digits shortest and closest; anything nearer a boundary or a tie than its error bound
+  returns null and takes the exact path, so the text is the exact path's by construction. Graded
+  differentially against the exact path: 3M values (random bit patterns, full-precision
+  fractions, subnormals, every binade's edges) identical, 43.1 s -> 1.3 s. Ryū was not taken: its
+  table is about 600 128-bit entries and it replaces the exact path rather than sitting in front
+  of it.
 - **The Rust host's `print` USED TO disagree at exact decimal ties**, rounding away from
   even where the spec rounds to even, and `tests/vl/std_float_text.test.vl` pinned the
   divergence. D1011 closed it: that suite's third test is now named *"print(x) and
