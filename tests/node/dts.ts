@@ -16,7 +16,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
-import { readAbi } from "../../js/loader/loader.js";
+import { readAbi } from "../../runtime/loader.js";
 import { exportEntries, importEntries } from "../support/wasmSections.ts";
 import { COMPILER, exec, ROOT, SKIP, VL, withDir } from "./support/vl.ts";
 

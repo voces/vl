@@ -2,7 +2,7 @@
 // map from its scopes to the `pl-*` classes github.com already colours for light and dark themes.
 // Everything that would change for another language is in this file.
 
-import grammar from "../../../lsp/syntaxes/vital.tmLanguage.json" with { type: "json" };
+import grammar from "../../../lsp/syntaxes/vl.tmLanguage.json" with { type: "json" };
 import { compileGrammar, type LineState, type Token, tokenizeLine } from "./tmLite.ts";
 
 const ROOT = compileGrammar(grammar);

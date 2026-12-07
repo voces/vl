@@ -716,13 +716,13 @@ test("anchor: a location resolves against the cwd the runner ran in", () => {
 });
 
 test("anchor: an unsaved buffer's MIRROR still counts as the target", () => {
-  // A dirty buffer runs from `.t.vital-dirty.vl` beside the original, so the
+  // A dirty buffer runs from `.t.vl-dirty.vl` beside the original, so the
   // module key names the mirror. `isTarget` is what tells the caller to map it
   // back to the document's uri instead of opening a dotfile the user never made.
   const at = failureAnchor(
-    { file: "/w/.t.vital-dirty.vl", line: 5, col: 3 },
+    { file: "/w/.t.vl-dirty.vl", line: 5, col: 3 },
     "/w",
-    "/w/.t.vital-dirty.vl",
+    "/w/.t.vl-dirty.vl",
     posixResolve,
   );
   eq(at.isTarget, true, "the mirror is the target");

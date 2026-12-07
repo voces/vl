@@ -10,7 +10,7 @@ The deployed copy is built and published to GitHub Pages by
 
 ## What the page does
 
-- **Edit**: Monaco with a `vital` language and VL's own providers (table below).
+- **Edit**: Monaco with a `vl` language and VL's own providers (table below).
 - **Run** (or Ctrl/Cmd+Enter): compile the project to one wasm module and run it.
   The Output tab shows the captured lines. A runtime trap shows the trapping
   source lines.
@@ -45,7 +45,7 @@ is the same seed the VS Code extension and `vl check`/`vl build` use.
 - Each Run gets a fresh Web Worker (`src/runWorker.ts`, driven by the protocol in
   `src/sandbox.ts`), so a program never runs on the page's thread. The worker
   instantiates the module against VL's host imports (`src/runtime.ts` over
-  `js/loader/loader.js`) and posts each printed line back as it prints.
+  `runtime/loader.js`) and posts each printed line back as it prints.
 - A run still going after 5 s (`RUN_BUDGET_MS`) is stopped by terminating its
   worker. The Output tab keeps what it printed and says `Stopped after 5 s`. A run
   keeps at most 10,000 lines (`MAX_LINES`).
