@@ -345,7 +345,7 @@ ring and for the differential harness to diff columns.
 > measures 3.23x.
 >
 > Pinned by `soa-view` / `soa-at` / `axpy-at` in
-> `tests/vl_buffer_view_bounds_shape_test.ts` (exact instruction-count goldens at
+> `tests/vl-opt/view_bounds_shape.test.vl` (exact instruction-count goldens at
 > three rungs), `tests/cases/std/buffer-hoisted-accessors.vl` (every read written
 > both ways and compared), and two `@trap` files.
 > `docs/internals/buffer-design.md` §M8.
@@ -776,7 +776,7 @@ eliminate some checks; "some" isn't a contract.)
 > **Second pass — the same answer, now READ OFF THE DISASSEMBLY, on four kernel
 > shapes; and one of the three conclusions above is wrong about WHY.**
 > (`buffer-design.md` §M; kernels in `bench/buffer-view-bounds/`, pinned by
-> `tests/vl_buffer_view_bounds_shape_test.ts`.) The table above was timed, and a
+> `tests/vl-opt/view_bounds_shape.test.vl`.) The table above was timed, and a
 > stopwatch cannot tell a check that was HOISTED from a check the branch
 > predictor gets right every time. So this pass counted instructions instead.
 >
