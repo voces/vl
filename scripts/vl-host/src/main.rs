@@ -6623,6 +6623,7 @@ fn unused_defines_error() -> Option<String> {
 fn extern_bool_names(bytes: &[u8]) -> Vec<String> {
     const ABI_GEN: u8 = 1;
     const ABI_BOOL: u8 = 5;
+    const ABI_SCALAR: u8 = 9;
     let mut out = Vec::new();
     if bytes.len() < 8 || &bytes[0..4] != b"\0asm" {
         return out;
@@ -6647,7 +6648,16 @@ fn extern_bool_names(bytes: &[u8]) -> Vec<String> {
                     return out;
                 }
                 p += 1;
-                // Four vectors of `name, vec(kind), kind` rows; the last is the extern globals.
+                // Four vectors of `name, vec(kind), kind` rows; the last is the extern globals. A
+                // kind-9 byte is followed by its domain key, a name.
+                let kind_at = |p: &mut usize| -> Option<u8> {
+                    let k = *bytes.get(*p)?;
+                    *p += 1;
+                    if k == ABI_SCALAR {
+                        wasm_name(bytes, p)?;
+                    }
+                    Some(k)
+                };
                 for vector in 0..4 {
                     let Some(n) = uleb(bytes, &mut p) else {
                         return Vec::new();
@@ -6659,11 +6669,14 @@ fn extern_bool_names(bytes: &[u8]) -> Vec<String> {
                         let Some(np) = uleb(bytes, &mut p) else {
                             return Vec::new();
                         };
-                        p += np as usize;
-                        let Some(&kind) = bytes.get(p) else {
+                        for _ in 0..np {
+                            if kind_at(&mut p).is_none() {
+                                return Vec::new();
+                            }
+                        }
+                        let Some(kind) = kind_at(&mut p) else {
                             return Vec::new();
                         };
-                        p += 1;
                         if vector == 3 && kind == ABI_BOOL {
                             out.push(name);
                         }

@@ -74,6 +74,11 @@ const boundaryMatches = (wasm: string, text: string) => {
     [...abi.exports, ...abi.globals].map((r) => r.name).sort(),
     members(text, "VlApi"),
   );
+  sameList(
+    "vl-abi extern rows vs the `extern` imports",
+    [...abi.externs, ...abi.externGlobals].map((r) => r.name).sort(),
+    importEntries(bytes).filter((i) => i.module === "extern").map((i) => i.name).sort(),
+  );
   const exported = new Set(exportEntries(bytes).map((e) => e.name));
   const missing = [...abi.exports, ...abi.globals].filter((r) => !exported.has(r.name));
   if (missing.length) throw new Error(`vl-abi rows with no export: ${missing.map((r) => r.name)}`);

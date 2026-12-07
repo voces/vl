@@ -21,7 +21,8 @@ export class VlLoadError extends Error {
 }
 
 /**
- * @typedef {{ name: string, params: number[], result: number }} AbiRow
+ * @typedef {{ name: string, params: number[], result: number, keys: string[] }} AbiRow
+ *   `keys[i]` is the domain key of kind-9 position `i` (the result last), else "".
  * @typedef {{ exports: AbiRow[], globals: AbiRow[], externs: AbiRow[], externGlobals: AbiRow[] }} Abi
  * @typedef {{
  *   print?: (line: string) => void,
@@ -130,9 +131,16 @@ export function readAbi(b) {
       const rows = [];
       for (let n = uleb(b, at); n > 0; n--) {
         const name = nameAt(b, at);
+        /** @type {string[]} */
+        const keys = [];
+        const kind = () => {
+          const k = b[at.p++];
+          keys.push(k === SCALAR ? nameAt(b, at) : "");
+          return k;
+        };
         const params = [];
-        for (let k = uleb(b, at); k > 0; k--) params.push(b[at.p++]);
-        rows.push({ name, params, result: b[at.p++] });
+        for (let k = uleb(b, at); k > 0; k--) params.push(kind());
+        rows.push({ name, params, result: kind(), keys });
       }
       return rows;
     };
@@ -302,9 +310,10 @@ export function printImports(sink) {
 /**
  * A JS value crossing into the module at kind `k`, checked against the kind's domain.
  * @param {number} k @param {unknown} v @param {string} where
- * @param {{ toStr(s: string): unknown, toU8(b: Uint8Array): unknown, brand: WeakSet<object>, scalars: WeakMap<object, unknown> }} cx
+ * @param {{ toStr(s: string): unknown, toU8(b: Uint8Array): unknown, brand: WeakSet<object>, scalars: WeakMap<object, { key: string, v: unknown }> }} cx
+ * @param {string} [key] a kind-9 position's domain key
  */
-function inbound(k, v, where, cx) {
+function inbound(k, v, where, cx, key = "") {
   const bad = () => new VlLoadError(`${where}: ${String(v)} is not a ${KIND_NAMES[k]}`);
   switch (k) {
     case I32:
@@ -335,11 +344,16 @@ function inbound(k, v, where, cx) {
         throw new VlLoadError(`${where}: the value is not one this instance handed out`);
       }
       return v;
-    case SCALAR:
-      if (v === null || typeof v !== "object" || !cx.scalars.has(v)) {
-        throw new VlLoadError(`${where}: the value is not one this instance handed out`);
+    case SCALAR: {
+      // A token crosses back only into a position of its own domain; an empty key (a function
+      // value, whose numbering is per tag family) crosses back nowhere.
+      const t = v !== null && typeof v === "object" ? cx.scalars.get(v) : undefined;
+      if (!t) throw new VlLoadError(`${where}: the value is not one this instance handed out`);
+      if (key === "" || t.key !== key) {
+        throw new VlLoadError(`${where}: the token is of type \`${t.key || "a function"}\`, not \`${key || "a function"}\``);
       }
-      return cx.scalars.get(v);
+      return t.v;
+    }
     default:
       throw new VlLoadError(`${where}: crossing kind ${k} is unknown to this loader (kinds 0-${KIND_MAX})`);
   }
@@ -348,9 +362,10 @@ function inbound(k, v, where, cx) {
 /**
  * A module value crossing out at kind `k`.
  * @param {number} k @param {any} v @param {string} where
- * @param {{ fromStr(s: unknown): string, fromU8(l: unknown): Uint8Array, brand: WeakSet<object>, scalars: WeakMap<object, unknown> }} cx
+ * @param {{ fromStr(s: unknown): string, fromU8(l: unknown): Uint8Array, brand: WeakSet<object>, scalars: WeakMap<object, { key: string, v: unknown }> }} cx
+ * @param {string} [key] a kind-9 position's domain key
  */
-function outbound(k, v, where, cx) {
+function outbound(k, v, where, cx, key = "") {
   switch (k) {
     case VOID:
       return undefined;
@@ -368,7 +383,7 @@ function outbound(k, v, where, cx) {
       // A type the module represents as a wasm scalar but that is not that scalar (`boolean |
       // null`, a literal union, a function value): a token only this instance takes back.
       const token = Object.freeze({});
-      cx.scalars.set(token, v);
+      cx.scalars.set(token, { key, v });
       return token;
     }
     default:
@@ -496,8 +511,8 @@ export async function load(source, options = {}) {
         if (args.length !== row.params.length) {
           throw new VlLoadError(`export \`${row.name}\` takes ${row.params.length} arguments, not ${args.length}`);
         }
-        const ins = args.map((a, i) => inbound(row.params[i], a, `export \`${row.name}\` argument ${i}`, cx));
-        return outbound(row.result, f(...ins), `export \`${row.name}\``, cx);
+        const ins = args.map((a, i) => inbound(row.params[i], a, `export \`${row.name}\` argument ${i}`, cx, row.keys[i]));
+        return outbound(row.result, f(...ins), `export \`${row.name}\``, cx, row.keys[row.params.length]);
       };
     }
     for (const row of abi.globals) {

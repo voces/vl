@@ -118,12 +118,15 @@ public names and `memory` are dropped exactly as the section drops them.
 | 6 | `string` | JS string | not a string, or not well-formed (`isWellFormed`); out: not UTF-8 (`TextDecoder` with `fatal`) |
 | 7 | `u8[]` | `Uint8Array`, copied | not a `Uint8Array` |
 | 8 | any other reference | opaque, branded | not a value this instance handed out |
-| 9 | any other type held as a wasm scalar | a token object | not a token this instance handed out |
+| 9 | any other type held as a wasm scalar | a token object | not a token this instance handed out at a position of the same domain key |
 
 - `never` is written as `void`.
 - A position with a scalar valtype is kind 1-5 only when its type is exactly that primitive.
   Any other type a scalar holds, such as `boolean | null`, a literal union or a tagged function
-  value, is kind 9. A position with a reference valtype is kind 6, 7 or 8. So `string | null`
+  value, is kind 9. A kind-9 byte is followed by its domain key, the position's structural type,
+  and a token crosses back only into a position with an equal key. A type that may hold a
+  function has the empty key and crosses out only, because two values of one function type may
+  be numbered by different tag families. A position with a reference valtype is kind 6, 7 or 8. So `string | null`
   and `Buf` are kind 8. A later kind can widen either.
 - `null` is exempt from the kind-8 brand in both directions. The engine's own parameter type
   check refuses `null` at a non-nullable reference, and only a reference valtype is kind 8.
@@ -221,9 +224,10 @@ vl.instance;               // the raw instance
 
 No new gate. The checks are added to existing test files:
 
-- `tests/node/dts.ts` gains a golden for `VlApi`. Its drift guard checks that the section's rows
-  equal `WebAssembly.Module.exports` and `WebAssembly.Module.imports`, including re-export aliases
-  and duplicate public names.
+- `tests/node/dts.ts` gains a golden for `VlApi`. Its drift guard checks three things:
+  - every export and global row is a `WebAssembly.Module.exports` entry;
+  - those rows equal `VlApi`'s members;
+  - the extern rows equal the module's `extern` imports.
 - A new `tests/node/loader.ts` covers:
   - every kind in both directions, at the default build and at `-O3`;
   - each refused value, refused by name;
