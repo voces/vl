@@ -190,6 +190,33 @@ checks it. Then:
 
 ---
 
+## Track J plan: what remains, by bucket (coordinator scope, 2026-12-07)
+
+End state: no Deno in the tree or in CI. Every script, test and tool that can be VL is VL; the TS
+that must stay (the LSP, the playground, the host glue, the independent oracle) runs on Node.
+`.github/` edits for a port go to the CI-performance lane, as the exact change.
+
+Counts are of `.ts` files outside `tests/node/` (185 tracked; 145 more are already under
+`tests/node/` and run on `node --test`), taken at `scripts/deno-census.vl` on master `92700a8af0`.
+The census is the tracker; this table is the plan it is read against.
+
+| Bucket | Files | What | Order |
+|--------|------:|------|-------|
+| Port to VL | 86 | `tests/*_test.ts` (`vl` 68, `selfhost` 13, `cases` 4, `fetch` 1), one family per PR; a named VL gap (J2) moves a file to Node instead | 1 |
+| Port to VL | 6 | `scripts/*.ts` (5) and `scripts/kill-matrix/report.ts` | 2 |
+| Delete with their last consumer | 21 | `tests/support/*.ts` (19), `tests/fixtures/*.ts` (2); `tree.ts` (106 importers) and `filePath.ts` (14) go last | 3 |
+| Move to Node | 1 | `lsp/src/features.ts`, the one `Deno.` call outside tests | 2 |
+| Stay, no Deno call | 71 | the LSP (18 `lsp/src`, 1 `lsp/scripts`), the playground (16: 11 `src`, 5 root), `scripts/oracle` (16), `tools/github` (9), the type leaves in `compiler/` (7) and `std/` (1), `bench/` (3) | gate rows only |
+
+Of the 86 test files 81 call `Deno.`; the 5 that do not (`cases_wasm_0` to `_3`, the view-bounds
+shape file) still run under `deno test`. The `cases_wasm_*` four wait on the directive-corpus
+runner (J2), and `vl_module_gate_test.ts` comes last among the tests.
+
+Deno leaves CI in the same PRs as its last user (J6): a gate row that runs `deno test` is deleted
+with the file it ran, and `setup-deno` goes from a workflow when no step left in it calls Deno.
+
+---
+
 ## Sequence & dependencies
 
 ```
