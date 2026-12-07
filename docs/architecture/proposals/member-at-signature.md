@@ -138,8 +138,7 @@ stored as closures whose calls the walk all recorded; the gaps, each removed by 
   once at its own type. It goes when the loop builds its closure through `RMakeClo`.
 - A value call the decision finds no unit for (`noInstCall`) records no move for its arguments or
   result and marks their classes unseen nowhere; a list method's loop over an unannotated callback
-  in a generic instance is one ([D18921](../../internals/inventory/D18921.md)). It goes with FNREP
-  R4, when the callback's type is its instance's.
+  in a generic instance is one. It goes with FNREP R4, when the callback's type is its instance's.
 - A member with no entry at a key (its own type not assignable to the key's, or a lifted member
   or one with no closure signature of its own) stores its own entry there, and a call at that
   key meets its own signature.
