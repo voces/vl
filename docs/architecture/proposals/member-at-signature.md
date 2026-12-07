@@ -31,8 +31,8 @@ but not a hole function, a `const` naming a generic, a field read of one, or the
   (`compiler/ir_build.vl:flipArm`) calls that unit through `directCallAt`, which delivers each
   argument at the unit's parameter rep, and converts the unit's result to the call's rep
   (`tagArmConverted`), so the conversion is made per arm, at the call.
-- **Closure classes:** a class stored as closures (decided Closure, or held at today's closure
-  storage) stores a table index, called through
+- **Closure classes:** a class stored as closures (decided Closure, or held or left undecided at
+  today's closure storage) stores a table index, called through
   `call_indirect` at the call's signature, so a member at another signature needs a conversion
   unit `u@s`: an `IrFn` of `s`'s parameters calling `u`, one per member unit and signature,
   sharing a capturing member's environment, with a table entry of its own that the Closure
@@ -97,8 +97,8 @@ but not a hole function, a `const` naming a generic, a field read of one, or the
    an enclosing generic's open destination, `compiler/check_assignable.vl:fvaGenAtDiffers`),
    `fvaAdaptNullable` and `fvaAdaptCovRead`, and its rebuild.
 
-A held class keeps today's storage and today's adapter, which a delivery inside a generic body
-gets only for the sources named above; at a closure creation that storage is a closure, so a held
+A held class, and a class the decision leaves undecided, keeps today's storage and today's adapter, which a delivery inside a generic body
+gets only for the sources named above; at a closure creation that storage is a closure, so such a
 class every call through which the walk recorded takes conversion entries like a decided Closure
 class. The classes held because their storage is a fact of the type (`held-shared-set`: a Direct
 or Tag class's set is marked tagged, and every node typed with that set, places or not, would read
@@ -125,8 +125,9 @@ bound, `tests/cases/generics/generic-maker-lambda-delivered-at-wider-numeric-res
 Step 3 is built, for one key and for several (the Bundle), for closure creations in a class
 stored as closures whose calls the walk all recorded; the gaps, each removed by the step named:
 - A class with a place in a union box arm, a list element, a map value or a captured cell is not
-  decided, so it takes no entries and a call at a signature not its member's traps (step 2 for
-  the union arm; FNREP R2c and R2d for the containers and cells).
+  decided (step 2 for the union arm; FNREP R2c and R2d for the containers and cells). It keeps
+  today's closure storage and takes entries as a held class does; a call through a narrowed union
+  arm is a class of its own, with no creation, so it reads `id`.
 - A member with no entry at a key (its own type not assignable to the key's, or a lifted member
   or one with no closure signature of its own) stores its own entry there, and a call at that
   key meets its own signature.
