@@ -4,7 +4,7 @@
 
 **Status:** planned
 
-**Spec:** functions.md T8.2; expressions.md E11.1, E11.2, E11.3, E15.3.
+**Spec:** functions.md T8.2; expressions.md E11.1, E11.2, E11.3, E11.4, E15.3.
 
 **Invariant.** A call's binding of arguments to parameters (count, positional, named, default,
 rest) is decided once at check and read by every later pass, and every parameter it leaves out is
@@ -13,8 +13,9 @@ filled from the declaration of the function the call reaches, whether named or t
 ## Prevents by construction
 
 A default filled differently through a value than in a direct call, a function value whose type
-admits an arity its function cannot take, an omitted argument that reaches a body unfilled, and
-two passes that bind one call's arguments differently.
+admits an arity its function cannot take, an omitted argument that reaches a body unfilled,
+two passes that bind one call's arguments differently, and a method call and its direct spelling
+binding an empty argument's element differently.
 
 ## Interface
 
@@ -46,6 +47,12 @@ The arity readers in `emit_rewrite.vl`, `inst_ty.vl`, `check_overload.vl`, `chec
 `check_member_call.vl`, `check_leaf_steps.vl` and `std_exports.vl` move onto the type's marks.
 A function that has an omittable parameter and is used as a value gets a value-call entry that
 fills its omitted parameters.
+
+The delivery of an empty container is already one step: `compiler/check_rtp_hold.vl:callArgHoldEmpty`
+delivers each argument of a direct call and of a method call, the receiver first, pinning an empty
+list to its parameter or holding an unbound type parameter open at it (`pinHeldAtCall`,
+`settleHeldPins`). The method call's receiver seam (`check_member_call.vl:ufcsCheckRecvSeam`) is
+the copy of the direct call's argument assignment left.
 
 ## Open questions
 
