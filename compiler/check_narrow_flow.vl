@@ -659,6 +659,7 @@ import {
   TyVar,
   litRegularTy,
   mkNullableTy,
+  nomNameOfTy,
   numLitUnionBaseTy,
   objFieldType,
   tyArrayElemIx,
@@ -671,6 +672,7 @@ import {
   tyIsDeclaredParam,
   tyIsHole,
   tyIsParamHole,
+  tyKeyOf,
   tyKeyOpen,
   tyMemberWithin,
   tyPathCycles,
@@ -5858,6 +5860,53 @@ function isFloatIntPair(f: i32, n: i32): boolean {
   return tyIsFloatPrim(f) && tyIsIntPrim(n)
 }
 
+// Whether no member of operand type `op` can be a `t` because their nominal brands differ (T10.2):
+// a tested brand judged whole, else each member of a tested union or nullable, else the pair at
+// every depth. A value crosses a brand only through `as`, so such a test never holds.
+export function isTestBrandApart(op: i32, t: i32): boolean {
+  if op < 0 || op >= T.tys.length || t < 0 || t >= T.tys.length { return false }
+  const ms: i32[] = []
+  flattenVariantsInto(op, ms)
+  if ms.length == 0 { return false }
+  for m in ms {
+    if !isTestMemberBrandApart(m, t, []) { return false }
+  }
+  return true
+}
+
+function isTestMemberBrandApart(m: i32, t: i32, path: i32[]): boolean {
+  if m < 0 || t < 0 || m >= T.tys.length || t >= T.tys.length || m == t {
+    return false
+  }
+  if tyAt(m) is TyVar || tyAt(t) is TyVar || tyIsHole(m) || tyIsHole(t) {
+    return false
+  }
+  if nomNameOfTy(t) != "" { return nomNameOfTy(m) != nomNameOfTy(t) }
+  if isNullTy(m) || isNullTy(t) || i32ListHas(path, t) { return false }
+  const tt = tyAt(t)
+  if tt is TyNullable {
+    return isTestMemberBrandApart(m, tt.nInner, [...path, t])
+  }
+  if tt is TyUnion && litSetBaseTy(t) < 0 {
+    for x in tt.uMembers {
+      if !isTestMemberBrandApart(m, x, [...path, t]) { return false }
+    }
+    return true
+  }
+  return isTestLeafBrandsApart(m, t)
+}
+
+// Whether leaf types `m` and `t` differ by a brand: at the top, or one structure whose brands
+// disagree at some depth.
+function isTestLeafBrandsApart(m: i32, t: i32): boolean {
+  if nomNameOfTy(m) != nomNameOfTy(t) { return true }
+  // A part still open is not decided apart: its fill may be the brand.
+  if tyHasHole(m) || tyHasHole(t) || tyHasTyVar(m) || tyHasTyVar(t) {
+    return false
+  }
+  return tySame(m, t) && tyBrandsDiffer(m, t, [])
+}
+
 // `isTestAnswer` for one member `m` of the operand against `t`.
 function isTestMemberAnswer(m: i32, t: i32, depth: i32): i32 {
   if depth <= 0 || m < 0 || t < 0 || m >= T.tys.length || t >= T.tys.length {
@@ -5866,10 +5915,13 @@ function isTestMemberAnswer(m: i32, t: i32, depth: i32): i32 {
   const mt = tyAt(m)
   const tt = tyAt(t)
   if mt is TyVar || tt is TyVar || tyIsHole(m) || tyIsHole(t) { return -1 }
-  if m == t || tySame(m, t) || tyUnionCovers(t, m) { return 1 }
+  if m == t { return 1 }
+  // A value crosses into or out of a nominal type only through `as` (T10.2).
+  if isTestMemberBrandApart(m, t, []) { return 0 }
   if isNullTy(m) { return if tyBearsNull(t) { 1 } else { 0 } }
   if isNullTy(t) { return 0 }
-  // A tested union holds where one of its members does.
+  // A tested union or nullable holds where one of its members does.
+  if tt is TyNullable { return isTestMemberAnswer(m, tt.nInner, depth - 1) }
   if tt is TyUnion && litSetBaseTy(t) < 0 {
     let any1 = false
     let all0 = true
@@ -5879,6 +5931,9 @@ function isTestMemberAnswer(m: i32, t: i32, depth: i32): i32 {
       if a != 0 { all0 = false }
     }
     return if any1 { 1 } else if all0 { 0 } else { -1 }
+  }
+  if (tySame(m, t) && !tyBrandsDiffer(m, t, [])) || tyUnionCovers(t, m) {
+    return 1
   }
   // A value of one kind is never one of another: a scalar, a record, a list, a map, a function.
   const km = isTestKindOf(m)
@@ -5931,6 +5986,73 @@ function isTestMemberAnswer(m: i32, t: i32, depth: i32): i32 {
   }
   if mt is TyFunc && tt is TyFunc { return if tySame(m, t) { 1 } else { 0 } }
   return -1
+}
+
+// Whether types `a` and `b`, which `tySame` relates, carry different nominal brands at a position
+// both share. Read-only marks, literal spellings and an open part are not brand evidence; `path`
+// holds the pairs being compared, so a recursive type ends at its cycle.
+function tyBrandsDiffer(a: i32, b: i32, path: i32[]): boolean {
+  if a == b || a < 0 || b < 0 || a >= T.tys.length || b >= T.tys.length {
+    return false
+  }
+  if nomNameOfTy(a) != nomNameOfTy(b) { return true }
+  let i = 0
+  while i + 1 < path.length {
+    if path[i] == a && path[i + 1] == b { return false }
+    i = i + 2
+  }
+  const p = [...path, a, b]
+  const x = tyAt(a)
+  const y = tyAt(b)
+  return match x {
+    TyPrim | TyLit | TyErr | TyVar | TyNeg => false
+    TyArray => y is TyArray && tyBrandsDiffer(tyElemOf(x), tyElemOf(y), p)
+    TyNullable => y is TyNullable && tyBrandsDiffer(x.nInner, y.nInner, p)
+    TyMap => y is TyMap
+      && (tyBrandsDiffer(tyKeyOf(x), tyKeyOf(y), p)
+      || tyBrandsDiffer(tyValOf(x), tyValOf(y), p))
+    TyObj => y is TyObj && tyBrandsDifferFields(x, y, p)
+    TyFunc => y is TyFunc && tyBrandsDifferSig(x, y, p)
+    TyUnion => y is TyUnion && tyBrandsDifferMembers(x, y, p)
+  }
+}
+
+// `tyBrandsDiffer` over the fields record `y` shares with record `x`.
+function tyBrandsDifferFields(x: TyObj, y: TyObj, p: i32[]): boolean {
+  let f = 0
+  while f < x.objFieldNames.length {
+    const ft = objFieldType(y, x.objFieldNames[f])
+    if ft >= 0 && tyBrandsDiffer(x.objFieldTypes[f], ft, p) { return true }
+    f = f + 1
+  }
+  return false
+}
+
+// `tyBrandsDiffer` over two function types' parameters and results, of one arity.
+function tyBrandsDifferSig(x: TyFunc, y: TyFunc, p: i32[]): boolean {
+  if x.fnParamTypes.length != y.fnParamTypes.length { return false }
+  let k = 0
+  while k < x.fnParamTypes.length {
+    if tyBrandsDiffer(x.fnParamTypes[k], y.fnParamTypes[k], p) { return true }
+    k = k + 1
+  }
+  return tyBrandsDiffer(x.fnRet, y.fnRet, p)
+}
+
+// `tyBrandsDiffer` over unions: a member differs when its structural counterparts all differ.
+function tyBrandsDifferMembers(x: TyUnion, y: TyUnion, p: i32[]): boolean {
+  for m in x.uMembers {
+    let shared = false
+    let agrees = false
+    for n in y.uMembers {
+      if tySame(m, n) {
+        shared = true
+        if !tyBrandsDiffer(m, n, p) { agrees = true }
+      }
+    }
+    if shared && !agrees { return true }
+  }
+  return false
 }
 
 // A non-null arm over a place typed exactly `null` holds nothing: the place reads as `never` and
