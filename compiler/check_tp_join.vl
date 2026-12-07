@@ -27,6 +27,7 @@ import {
   HD_ITER1,
   HD_ITER2,
   HD_OFLD,
+  HD_RET,
   hdAlt,
   hdBase,
   hdKind,
@@ -122,8 +123,9 @@ export function joinTyParamNull(a: i32, b: i32) {
     // A hole's name starts with `?`; a declared parameter's is an identifier. A parameter's
     // hole in the body declaring it is one as well (D3303).
     if t.tvName.length > 0 && t.tvName[0] != "?"[0] { return mkNullableTy(tv) }
-    // So is a read off one (`v.tag`), which each pin re-joins with the null.
-    const pr = if tyIsNamedParamHole(tv) { tv } else { paramHoleRootOf(tv) }
+    // So is a value computed off one (`v.tag`, `v.f(5)`, `v.n + 1`), which each pin re-joins
+    // with the null: the pin's answer may exclude it (D18869).
+    const pr = if tyIsNamedParamHole(tv) { tv } else { paramHoleRootVia(tv, true) }
     if pr >= 0 && (tyParamOfInnermostBody(pr) || lamParamOfOpenBody(pr)) {
       noteHoleTpJoin(tv)
       return mkNullableTy(tv)
@@ -148,12 +150,19 @@ function tyIsNamedParamHole(t: i32): boolean {
 
 // The parameter hole derived hole `t` reads off through places only (a field, an element, a
 // narrowing, an iteration), or -1: an operator's, a call's or a default's result has its own rule.
-function paramHoleRootOf(t: i32): i32 {
+function paramHoleRootOf(t: i32): i32 { return paramHoleRootVia(t, false) }
+
+// `paramHoleRootOf`, also through a call's or an operator's result where `results`.
+function paramHoleRootVia(t: i32, results: boolean): i32 {
   let root = t
   let row = hdRowOf(root)
   if row < 0 { return -1 }
   while row >= 0 {
-    if row >= hdKind.length || !hdKindIsPlaceRead(hdKind[row]) { return -1 }
+    if row >= hdKind.length { return -1 }
+    const k = hdKind[row]
+    if !hdKindIsPlaceRead(k) && !(results && (k == HD_RET || k == HD_BINOP)) {
+      return -1
+    }
     root = hdBase[row]
     row = hdRowOf(root)
   }
