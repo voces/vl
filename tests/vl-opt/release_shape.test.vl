@@ -1,0 +1,276 @@
+// The BENCHMARK SHAPE rows of the release suite: `bench/<cat>/<name>/main.vl`, the source
+// `bench/run.sh` times, built at `-O` and `-O3` and graded on properties of the emitted module.
+// Nothing is timed and nothing is run: `vl build` validates the module it writes, so exit 0
+// means the engine accepts these bytes, and the programs are far too large to run here.
+//
+// Every counter is module-wide, which at `-O`/`-O3` (DCE) is a reachability-scoped count; `none`
+// is not pinned because it carries runtime helpers the program never calls. Structure is graded
+// FIRST (exact: fns, allocs, indirect, and tail / refEq where a row pins them), then bytes
+// within `max(3%, 16 bytes)`: the band keeps instruction-selection noise from reddening a row
+// while a lost inline or DCE (2-4x) still does. The shrink direction is graded too: a module
+// that collapses has usually had its hot loop folded away. A move in the FAST direction is a
+// finding, not a break: re-measure and re-record the row, since editing a benchmark's `main.vl`
+// is expected to move it. It cannot see added work inside a loop that already exists.
+
+import { fail, it } from "std:test"
+import { IoError, fileSize } from "std:fs"
+import { join, split } from "std:str"
+import { scratchDir } from "../vl/support/harness"
+import {
+  allocSites,
+  countWord,
+  funcCount,
+  readText,
+  root,
+  vlRun,
+} from "./support/release"
+
+const BYTES_TOL_PCT = 3
+const BYTES_TOL_MIN = 16
+
+// -1 marks a counter a row does not pin: `tail` (`return_call`) only where tail calls are the
+// point, `refEq` (`ref.eq`) only on the string shapes, where it is `__str_eq__`'s identity fast
+// path.
+type Pins = {
+  bytes: i32,
+  fns: i32,
+  allocs: i32,
+  indirect: i32,
+  tail: i32,
+  refEq: i32,
+}
+type Row = { bench: string, axis: string, o: Pins, o3: Pins }
+
+function pins(
+  bytes: i32,
+  fns: i32,
+  allocs: i32,
+  indirect: i32,
+  tail: i32,
+  refEq: i32,
+): Pins {
+  return {
+    bytes: bytes,
+    fns: fns,
+    allocs: allocs,
+    indirect: indirect,
+    tail: tail,
+    refEq: refEq,
+  }
+}
+
+function row(bench: string, axis: string, o: Pins, o3: Pins): Row {
+  return { bench: bench, axis: axis, o: o, o3: o3 }
+}
+
+const SHAPE_TABLE = [
+  // SHOULD MOVE IF: closure calls stop lowering to `call_indirect` (a rep change), or `-O` stops
+  // devirtualising them.
+  row(
+    "algorithms/lambda-hot",
+    "closure call in a hot loop, four spellings",
+    pins(338, 1, 0, 0, -1, -1),
+    pins(338, 1, 0, 0, -1, -1),
+  ),
+  // SHOULD MOVE IF: the callback stops being devirtualised at `-O`, or the pipeline's
+  // intermediate arrays stop melting (`allocs`).
+  row(
+    "algorithms/map-filter-reduce",
+    "map/filter/reduce callback pipeline",
+    pins(817, 4, 6, 0, -1, -1),
+    pins(705, 1, 6, 0, -1, -1),
+  ),
+  // SHOULD MOVE IF: the dispatch lowering changes, or `--closed-world` starts (wrongly)
+  // devirtualising a table-driven call.
+  row(
+    "algorithms/dispatch-table",
+    "4-way indirect dispatch (registry / interpreter shape)",
+    pins(654, 5, 18, 2, -1, -1),
+    pins(468, 5, 10, 2, -1, -1),
+  ),
+  // SHOULD MOVE IF: the tail-call emitter stops firing on a self-recursive tail call.
+  row(
+    "recursion/tailcall",
+    "self tail recursion at depth 5_000",
+    pins(145, 2, 0, 0, 1, -1),
+    pins(144, 2, 0, 0, 1, -1),
+  ),
+  // SHOULD MOVE IF: tail-call emission regresses to direct calls across a mutual pair.
+  row(
+    "recursion/mutual",
+    "mutual tail recursion",
+    pins(214, 2, 0, 0, 1, -1),
+    pins(206, 2, 0, 0, 1, -1),
+  ),
+  // SHOULD MOVE IF: `emitStrEqFnCode` changes, the identity fast path is dropped, or the unroll
+  // factor moves.
+  row(
+    "strings/str-eq",
+    "string == : identity / equal / early-mismatch / late-mismatch",
+    pins(1717, 3, 12, 0, -1, 1),
+    pins(1602, 3, 11, 0, -1, 1),
+  ),
+  // SHOULD MOVE IF: `__str_hash__` or the probe sequence changes, or the key compare loses its
+  // `ref.eq` head.
+  row(
+    "collections/map-string",
+    "string-keyed map: insert, hit/miss probe, iterate",
+    pins(2856, 7, 20, 0, -1, 1),
+    pins(2661, 6, 20, 0, -1, 1),
+  ),
+  // SHOULD MOVE IF: the map probe sequence or the map struct access path changes.
+  row(
+    "collections/map-i32",
+    "i32-keyed map: insert, hit/miss probe, iterate",
+    pins(1515, 3, 8, 0, -1, -1),
+    pins(1430, 3, 8, 0, -1, -1),
+  ),
+  // SHOULD MOVE IF: `slice`, the code-point scan, or the two-probe upsert changes.
+  row(
+    "collections/word-freq",
+    "tokenize + word-frequency upsert (map + string)",
+    pins(3926, 7, 32, 0, -1, 1),
+    pins(3706, 7, 29, 0, -1, 1),
+  ),
+  // SHOULD MOVE IF: the bounds-check sequence changes, or an accessor stops inlining.
+  row(
+    "arrays/fill-sum",
+    "hot-loop i32 array element write + read; per-access bounds check",
+    pins(314, 1, 2, 0, -1, -1),
+    pins(291, 1, 2, 0, -1, -1),
+  ),
+  // SHOULD MOVE IF: the index guard changes, or the list-header hoist (PERF P5) regresses.
+  row(
+    "arrays/binsearch",
+    "binary search over a sorted i32 array",
+    pins(778, 3, 3, 0, -1, -1),
+    pins(757, 3, 3, 0, -1, -1),
+  ),
+  // SHOULD MOVE IF: the reserve or the region's append stops firing, or a push stops unrolling.
+  row(
+    "arrays/push-known-size",
+    "building a list of compile-time-known size with push",
+    pins(2100, 2, 10, 0, -1, -1),
+    pins(2034, 2, 10, 0, -1, -1),
+  ),
+  // SHOULD MOVE IF: the flattening stops firing, or a struct starts being copied per access.
+  row(
+    "arrays/struct-aos",
+    "array-of-structs field scan",
+    pins(406, 1, 2, 0, -1, -1),
+    pins(387, 1, 2, 0, -1, -1),
+  ),
+  // SHOULD MOVE IF: scalar arithmetic lowering or width conversion changes.
+  row(
+    "arith/mixed-width",
+    "mixed i32/i64/f64 accumulators in one tight loop",
+    pins(396, 1, 0, 0, -1, -1),
+    pins(396, 1, 0, 0, -1, -1),
+  ),
+]
+
+// The pinned counters of `want`, measured on `wat`; an unpinned counter reads -1 on both sides.
+function shapeOf(wat: string, bytes: i32, want: Pins): Pins {
+  return pins(
+    bytes,
+    funcCount(wat),
+    allocSites(wat),
+    countWord(wat, "call_indirect"),
+    if want.tail >= 0 { countWord(wat, "return_call") } else { -1 },
+    if want.refEq >= 0 { countWord(wat, "ref.eq") } else { -1 },
+  )
+}
+
+function exact(p: Pins): string {
+  return "fns=\{p.fns} allocs=\{p.allocs} indirect=\{p.indirect} tail=\{p.tail} refEq=\{p.refEq}"
+}
+
+const MOVED_HELP = "  fns UP: something stopped inlining — a per-iteration call frame.\n"
+  + "  allocs UP: an allocation the optimizer used to melt is back.\n"
+  + "  indirect UP: a direct call went through the table (~13ns vs ~0.9ns);\n"
+  + "    indirect DOWN on algorithms/dispatch-table means a dynamic target was\n"
+  + "    wrongly devirtualised, which is a soundness question, not a win.\n"
+  + "  tail DOWN: the tail-call emitter stopped firing — 2.06x AND a stack-depth\n"
+  + "    cap back at ~16k frames instead of 5M.\n"
+  + "  refEq DOWN: `__str_eq__` lost its identity fast path — 2.1x on an equal-key\n"
+  + "    probe loop, and user code cannot spell a replacement.\n"
+  + "  A move in the FAST direction is a finding, not a break: re-measure and\n"
+  + "  update SHAPE_TABLE + the row's justification in the same change."
+
+function grade(
+  bench: string,
+  label: string,
+  wat: string,
+  bytes: i32,
+  want: Pins,
+) {
+  const got = shapeOf(wat, bytes, want)
+  if exact(got) != exact(want) {
+    fail(
+      "bench/\{bench} \{label}: emitted shape moved\n  want \{exact(want)}\n  got  \{exact(got)}\n"
+        + MOVED_HELP,
+    )
+  }
+  let tol = want.bytes * BYTES_TOL_PCT / 100
+  if tol < BYTES_TOL_MIN { tol = BYTES_TOL_MIN }
+  const d = if bytes > want.bytes { bytes - want.bytes } else { want.bytes - bytes }
+  if d > tol {
+    fail(
+      "bench/\{bench} \{label}: module size \{want.bytes} -> \{bytes} bytes (band ±\{tol})\n"
+        + "  The structural counts above are unchanged, so this is per-instruction\n"
+        + "  weight, not a lost inline or a lost DCE. GREW: extra work emitted into\n"
+        + "  code that was already there, or a helper started unrolling. SHRANK: check\n"
+        + "  the hot loop was not constant-folded away — a benchmark that measures\n"
+        + "  nothing is the worse failure. Re-measure and update SHAPE_TABLE with the\n"
+        + "  reason. Editing this benchmark's main.vl is expected to move this row.",
+    )
+  }
+}
+
+function build(r: Row, label: string, flag: string, want: Pins) {
+  const dir = scratchDir(
+    "release-shape-" + join(split(r.bench, "/"), "-") + label,
+  )
+  const out = dir + "/m.wasm"
+  const b = vlRun(
+    [
+      "build",
+      root() + "/bench/" + r.bench + "/main.vl",
+      flag,
+      "--wat",
+      "-o",
+      out,
+    ],
+    [],
+  )
+  if b.code != 0 {
+    fail("bench/\{r.bench}: vl build \{label} failed: " + split(b.err, "\n")[0])
+  }
+  const size = fileSize(out)
+  if size is IoError { fail("bench/\{r.bench}: no module written") }
+  grade(r.bench, label, readText(dir + "/m.wat"), size as! i32, want)
+}
+
+for r in SHAPE_TABLE {
+  it("native-release: bench/\{r.bench} — emitted shape (\{r.axis})", () => {
+    build(r, "-O", "-O", r.o)
+    build(r, "-O3", "-O3", r.o3)
+  })
+}
+
+it("the opcode counters take whole tokens only", () => {
+  const wat = "(return_call_indirect $t) (call_indirect $t) (return_call $f) (ref.eq a b)\n"
+  if countWord(wat, "call_indirect") != 1 {
+    fail("call_indirect counted inside return_call_indirect")
+  }
+  if countWord(wat, "return_call") != 1 {
+    fail("return_call counted inside return_call_indirect")
+  }
+  if countWord(wat, "ref.eq") != 1 { fail("ref.eq miscounted") }
+  if funcCount(
+      "(module\n (import \"a\" \"b\" (func $i))\n (func $f)\n (func $g)\n)",
+    )
+    != 2 {
+    fail("funcCount counted an import or missed a body")
+  }
+})
