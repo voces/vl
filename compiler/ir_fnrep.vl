@@ -252,6 +252,7 @@ import {
   cloSigKeyExt,
   envSlotShift,
   localIndexOf,
+  mfCallbackFe,
   readRepMemoAdvance,
 } from "./emit_classify"
 import { cloSigPosOfKey, cloSigTypeIdxAt } from "./emit_fn_ret_kinds"
@@ -481,9 +482,6 @@ export let dvAt: i32[] = []
 export let unitDeclVar: {[i32]: i32} = Map()
 export let unitParams: i32[] = []
 export let exPlace: i32[] = []
-// The receiver and result places of each list `map` or `filter`, whose loop moves elements into
-// its callback and its callback's results into the result without a join.
-let mfPlace: i32[] = []
 // The kinds whose operand the walk could not key, each with how often (`unkeyedKinds` in first-
 // seen order), so the summary names where the shadow is blind.
 export let unkeyedKinds: string[] = []
@@ -625,7 +623,6 @@ export function irFnrepReset() {
   dvCallee = []
   dvAt = []
   exPlace = []
-  mfPlace = []
   unkeyedKinds = []
   unkeyedN = Map()
   return 0
@@ -1703,26 +1700,100 @@ function valueCall(
   const imm = today == "tag" && fo is OImm
   const p = if tagVar && fo is OVar { placeOf(varKey(fnPos, fo.ov)) } else if imm { placeOf(keyNN("t", fnPos, id)) } else { opPlace(fnPos, f, fo) }
   if imm { immCreation(p, fo) }
-  if p < 0 {
-    unkeyed(today + " call callee")
-    return 0
-  }
-  vcPlace.push(p)
-  vcToday.push(today)
   const ps: i32[] = []
   for a in args {
     const ap = opPlace(fnPos, f, a)
     if ap < 0 && isTaggedId(a) { unkeyed("value call tagged-id argument") }
     ps.push(ap)
   }
+  const sg = sigOfCall(fnPos, f, id)
+  return callAt(id, f, p, ps, varPlace(fnPos, f, dst), today, sg, fnsig, opTy(f, fo))
+}
+
+// A value call at node `id` of `f` through callee place `p` (type `calleeTy`) at signature `sg`,
+// its arguments' places `ps` and its result's place `dP`, -1 where none holds a function.
+function callAt(
+  id: i32,
+  f: IrFn,
+  p: i32,
+  ps: i32[],
+  dP: i32,
+  today: string,
+  sg: i32,
+  fnsig: i32,
+  calleeTy: i32,
+) {
+  if p < 0 {
+    unkeyed(today + " call callee")
+    return 0
+  }
+  vcPlace.push(p)
+  vcToday.push(today)
   vcArgs.push(ps)
   vcArgsKnown.push(today == "value")
-  vcDst.push(varPlace(fnPos, f, dst))
-  vcSig.push(sigOfCall(fnPos, f, id))
+  vcDst.push(dP)
+  vcSig.push(sg)
   vcAt.push(callNodeOf(f, id))
   vcFnsig.push(fnsig)
-  vcCalleeTy.push(opTy(f, fo))
+  vcCalleeTy.push(calleeTy)
   return 0
+}
+
+// List `.map` or `.filter` at node `id` into variable `dst` (`dRep`, `dP`): the loop calls the
+// callback with each receiver element; a `map` result's elements are the callback's results, a
+// `filter` result holds the receiver's own. A callback the loop builds is created at the call.
+function mapFilterMoves(
+  fnPos: i32,
+  f: IrFn,
+  id: i32,
+  dst: i32,
+  r: RMapFilter,
+  dRep: i32,
+  dP: i32,
+) {
+  site(dP)
+  const isMap = mapCallOf(r.hfAt)
+  if !isMap { ctrCopy(fnPos, f, r.hfV, dRep, dP, "e") }
+  const p = if r.hfC is OVar { opPlace(fnPos, f, r.hfC) } else { placeOf(keyNN("t", fnPos, id)) }
+  const c = nodeAt(r.hfAt)
+  const cb = if c is Call && c.callArgs.length == 1 { c.callArgs[0] } else { -1 }
+  if !(r.hfC is OVar) {
+    const fe = if cb >= 0 { mfCallbackFe(cb, f.irAt) } else { -1 }
+    if fe < 0 {
+      unkeyed("map callback")
+      return 0
+    }
+    creation(p, memberOfSlot(fe), r.hfEnv.length > 0)
+    if p >= 0 { crSlot[crSlot.length - 1] = fe }
+    let i = 0
+    while i < r.hfEnv.length {
+      const o = r.hfEnv[i]
+      writeSlot(keyNN("s", fe, i), irOpndRep(f, o), opTy(f, o), fnPos, f, o)
+      i = i + 1
+    }
+  }
+  const ep = elemPlace(ctrOf(fnPos, f, r.hfV), irOpndRep(f, r.hfV), opTy(f, r.hfV))
+  const rp = if isMap { elemPlace(dP, dRep, varTy(f, dst)) } else { -1 }
+  const fnIx = if fnPos >= 0 && fnPos < fnStmts.length { fnStmts[fnPos] } else { -1 }
+  const sg = if cb >= 0 { sigOfFnTy(nodeTyAt(cb, fnIx)) } else { -1 }
+  return callAt(id, f, p, [ep], rp, "filter", sg, r.hfSig, opTy(f, r.hfC))
+}
+
+// Whether call node `n` is a list's `.map`, not its `.filter`.
+function mapCallOf(n: i32): boolean {
+  if n < 0 || n >= P.nodes.length { return false }
+  const c = nodeAt(n)
+  if !(c is Call) || c.callFn < 0 { return false }
+  const m = nodeAt(c.callFn)
+  return m is Member && m.memProp == "map"
+}
+
+// The element slot of list container place `c` at rep `lRep`, type `lTy`, where it can hold a
+// function; else -1.
+function elemPlace(c: i32, lRep: i32, lTy: i32): i32 {
+  const n = repNodeAt(strip(lRep))
+  if !(n is RList) || !kidHolds(n.rlsElem, elemTy(lTy), -1) { return -1 }
+  return kidPlace(c, "e", keyN("e", strip(lRep)))
 }
 
 // The source call node behind node `id` of `f`, or -1 when it is no call.
@@ -1787,6 +1858,22 @@ function sigOfCall(fnPos: i32, f: IrFn, id: i32): i32 {
   const rt = nodeTyAt(at, fnIx)
   if rt < 0 { return -1 }
   tys.push(widenLitTy(rt))
+  return sigIndexOf(tys)
+}
+
+// The signature index of function type `t`: its parameters' types, then its result's; -1 for
+// another type.
+function sigOfFnTy(t: i32): i32 {
+  const ft = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  if !(ft is TyFunc) || ft.fnRet < 0 { return -1 }
+  const tys: i32[] = []
+  for a in ft.fnParamTypes { tys.push(widenLitTy(a)) }
+  tys.push(widenLitTy(ft.fnRet))
+  return sigIndexOf(tys)
+}
+
+// The index of signature `tys` in `sigTys`, added where new.
+function sigIndexOf(tys: i32[]): i32 {
   let k = 0
   while k < sigTys.length {
     if sameTys(sigTys[k], tys) { return k }
@@ -1987,13 +2074,7 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
         }
       }
     }
-    RMapFilter => {
-      site(dP)
-      ctrCopy(fnPos, f, r.hfV, dRep, dP, "m")
-      valueCall(fnPos, f, id, r.hfC, [], -1, "filter", r.hfSig)
-      mfPlace.push(opPlace(fnPos, f, r.hfV))
-      mfPlace.push(dP)
-    }
+    RMapFilter => mapFilterMoves(fnPos, f, id, dst, r, dRep, dP)
     // Equality joins its operands (design §1.4).
     RClosureEq => {
       const a = opPlace(fnPos, f, r.cqL)
@@ -5482,14 +5563,11 @@ export function fieldPlaceKeys(): i32[] {
 }
 
 // The classes a call or move the walk did not record may go through: an extern's, a place in a
-// declined unit, a declined caller of one of the class's result units, a list method's receiver
-// and result, and every slot of such a class.
+// declined unit, a declined caller of one of the class's result units, and every slot of such a
+// class.
 function unseenCallClasses(): {[i32]: boolean} {
   const out: {[i32]: boolean} = Map()
   for e in exPlace { out[find(e)] = true }
-  for m in mfPlace {
-    if m >= 0 { out[find(m)] = true }
-  }
   const callers = callersByCallee()
   let q = 0
   while q < placeUnit.length {
