@@ -39,11 +39,15 @@ through one reader that applies it.
     is delivered at in the template (`genValueDstTy`; over a union, the one function arm it fits),
     which `tyAt` substitutes at the instance before any other arm; written only by the template's
     own check, never by a call's replay of its bounds or a re-check.
-  - `compiler/check_relate_core.vl:linkedRowsAt`, read by `compiler/emit_elab.vl:elabEnqueueOne`: a hole lambda's key under an enclosing instance.
-    A parameter of a lambda delivered at a hole (`compiler/check_expected.vl:seedExpected`, linked
-    by `compiler/check_calls.vl:lambdaHoleDstLink`) binds what that instance closes the
-    destination's parameter to, where it closes to a function type; elsewhere the lambda's own
-    call demands key it (gap below).
+  - `compiler/check_relate_core.vl:linkedHoleTyAt`, read by substitution
+    (`compiler/check_relate_core.vl:substHoleTyReal`), `compiler/check_relate_core.vl:linkedRowsAt`
+    and `compiler/emit_elab.vl:elabLamKeysPerEncl`: a hole lambda's key under an enclosing
+    instance. A parameter of a lambda delivered at a hole (`compiler/check_expected.vl:seedExpected`,
+    linked by `compiler/check_calls.vl:lambdaHoleDstLink`) binds what that instance closes the
+    destination's parameter to, where it closes to a function type; the lambda is keyed under each
+    closed instance of its encloser, and mono copies it once per key
+    (`compiler/emit_mono.vl:monoCloneLambdaSubst`). Elsewhere the lambda's own call demands key it
+    (gap below).
 - **Readers** (consume it):
   - `compiler/inst_ty.vl:tyAt` and `compiler/inst_ty.vl:tyAtIn`: the one reader, with and without
     a mono frame.
@@ -88,11 +92,7 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
   header's key only where the lambda is delivered at a hole that closes to a function type there;
   elsewhere they fall back to the lambda's own call demands (a curried inner lambda, a nullable or
   union arrow, a record or list literal, a hole or generic callee instance, a declared hole
-  function in between, a loop variable). Substitution does not read the link
-  (`compiler/check_relate_core.vl:linkedHoleTyAt`): read there, a lambda's nodes close at its
-  header's frame, mono then shares one copy of it across header instances, and a root call
-  handed a declared generic keys at the generic's open signature. Removed when the lambda's copy
-  is decided by its key, not by whether its type is open at the frame. The re-check walks the body with the first check's
+  function in between, a loop variable). The re-check walks the body with the first check's
   statement steps (`compiler/check_narrow_flow.vl:bodyWalkOpen`) and keeps its own clobber ledger,
   but its loop does not set the statement block (`chkStmtBlk`) or the return-tail flags
   (`retTailPos`, `markValDiscard`, `spineAt`) the first check's does.
