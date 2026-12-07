@@ -166,10 +166,10 @@ Complete programs, their output, the refusals and what each call compiles to:
     `compiler/check_rec_cons.vl:recConsKindAt` (`RC_STORE`, `RC_STORE_BUILT`, `RC_STORE_DONE`,
     `RC_WHOLE`, `RC_FINISH`), and lowers every field read of a record `recConsIsRecord` names
     through its field local. `RC_READ` and `RC_USE` are the check's, for its refusals. The kind
-    recorded at the check does not decide a later pass at run time. The emit rewrite that moves a
-    binding's or a return's value-position write ahead of its statement asks
-    `recConsSpillOf`, which leaves a store `recConsKindAt` records in place, so the builder meets
-    it where the check recorded it.
+    recorded at the check does not decide a later pass at run time. No pre-emit rewrite moves a
+    store `recConsKindAt` records: `compiler/emit_rewrite.vl:spillWrite`, the one function that
+    moves a value-position write, reads it, so the builder meets every such store where the check
+    recorded it.
 
 ## Entry points
 
@@ -206,6 +206,8 @@ construct it cannot build, and each goes with the slice named:
   - A function that assigns a field of a top-level record under construction is refused
     (`RC_FNSTORE`): its field locals are the start function's, which another function cannot
     reach. Lifting it needs one global per field and its bit.
+  - A field store used as a value yields the value converted to the field's rep, not the
+    assignment's value (E7.1), so a narrower value fails to build (D18937).
   - A hoisted nested function that reads a field before completion (`const v = f(); p.y = 2;
     … function f() { return p.y }`) traps on the unbuilt record's null, with no sentence that
     names the binding.
