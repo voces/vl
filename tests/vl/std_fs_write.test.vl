@@ -1,6 +1,6 @@
 // `std:fs` writes from linear memory, at an offset and at the end: 64 MiB streamed from one Buf in
 // 1 MiB windows reaches the file byte for byte with no second copy of it on the heap (peak RSS,
-// where GNU `time` exists, against the whole-array `writeFile` as the control), an offset past
+// needs GNU `time`, against the whole-array `writeFile` as the control), an offset past
 // 4 GiB addresses the file rather than wrapping, and `appendFile` / `writeFileRange` create a
 // missing file only where they should. The corpus's eight-byte fixture shows none of that.
 
@@ -17,6 +17,7 @@ import {
   readTextFile,
   removeTree,
 } from "std:fs"
+import { getEnv } from "std:env"
 import { env, scratchDir, writeIn } from "./support/harness"
 
 const SIZE = 67108864
@@ -61,16 +62,32 @@ function build(dir: string, name: string, src: string): string {
 
 type Ran = { out: string, rssKiB: i32 }
 
-// Whether GNU `time -f` is here (BSD `time` has no `-f`).
-function haveGnuTime(): boolean {
-  const r = runProgram("/usr/bin/time", ["-f", "RSSKIB %M", "true"])
-  if r is ProcessOutput { return r.code == 0 }
-  return false
+// The GNU `time` that answers `-f "RSSKIB %M"`: `$VL_GNU_TIME`, else `/usr/bin/time`, else `gtime`
+// (BSD `time` has no `-f`); fails the test, naming the fix, when none does.
+function gnuTime(): string {
+  const cands: string[] = []
+  const over = getEnv("VL_GNU_TIME")
+  if over is string && over != "" {
+    cands.push(over)
+  } else {
+    cands.push("/usr/bin/time")
+    cands.push("gtime")
+  }
+  for c in cands {
+    const r = runProgram(c, ["-f", "RSSKIB %M", "true"])
+    if r is ProcessOutput && r.code == 0 { return c }
+  }
+  fail(
+    "needs GNU time: apt install time / brew install gnu-time, set VL_GNU_TIME=gtime (tried "
+      + join(cands, ", ")
+      + ")",
+  )
 }
 
-// Run a built module; with GNU `time`, also its peak RSS in KiB (-1 without).
-function runBuilt(wasm: string, timed: boolean): Ran {
-  const cmd = if timed { "/usr/bin/time" } else { env("VL_BIN") }
+// Run a built module; with a GNU `time` binary, also its peak RSS in KiB (-1 without).
+function runBuilt(wasm: string, time: string): Ran {
+  const timed = time != ""
+  const cmd = if timed { time } else { env("VL_BIN") }
   const args = if timed { ["-f", "RSSKIB %M", env("VL_BIN"), "run", wasm] } else { ["run", wasm] }
   const r = runProgramWith(cmd, args, { cwd: null, stdin: null, env: NO_COLOR })
   if !(r is ProcessOutput) { fail("could not start " + cmd + ": " + r.msg) }
@@ -97,7 +114,7 @@ function runBuilt(wasm: string, timed: boolean): Ran {
 }
 
 function runSrc(dir: string, name: string, src: string): string {
-  return runBuilt(build(dir, name, src), false).out
+  return runBuilt(build(dir, name, src), "").out
 }
 
 // The first `SIZE` bytes of `path` against the pattern `i % 251`, in windows of one Buf; the
@@ -202,7 +219,7 @@ it(
         ],
       ),
     ]
-    const timed = haveGnuTime()
+    const timed = gnuTime()
     const rss: i32[] = []
     let p = 0
     while p < names.length {
@@ -217,6 +234,7 @@ it(
         if r.rssKiB >= 0 && (best < 0 || r.rssKiB < best) { best = r.rssKiB }
         rep = rep + 1
       }
+      if best < 0 { fail(names[p] + ": `time` printed no RSSKIB line") }
       rss.push(best)
       if p > 0 {
         const bad = badBytes(path, names[p])
@@ -231,7 +249,7 @@ it(
       }
       p = p + 1
     }
-    if rss[0] >= 0 {
+    {
       const fillRss = rss[0]
       let q = 1
       while q <= 3 {
