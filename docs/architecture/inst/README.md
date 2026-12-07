@@ -28,12 +28,13 @@ call's solved vector. The emitter enumerates instances as `(declaration, TyId[])
 builds each from the template under its substitution, and every typed read in emission goes
 through one reader that applies it.
 
-T10.2's brand rule holds of every union a template spells with a type parameter, at each checked
-call's vector: a consequence of the invariant at check time, since the instance's union is that
-template union substituted. The call is refused and the template site named
-(`compiler/check_call_brands.vl:checkBrandUnionsAtCall`). A body union is minted only at
-elaboration, where no check refusal can be reported, so the template's unions are judged at the
-call rather than where substitution mints them.
+T10.2's brand rule holds of every union a template spells with a type parameter, at each instance
+key: a consequence of the invariant, since the instance's union is that template union under the
+key's substitution. It is judged at each checked call's vector, where the call is refused and the
+template site named (`compiler/check_call_brands.vl:checkBrandUnionsAtCall`), and at each key the
+elaboration enumerates, under its enclosing instances' bindings too, reported at the key's first
+call (`compiler/emit_elab.vl:elabBrandUnionsAtKey`): a key with no checked call (a generic handed as
+a value) and one an enclosing instance composes have no call vector that is the key.
 
 ## Interface
 
@@ -62,6 +63,9 @@ call rather than where substitution mints them.
   - `compiler/check_call_brands.vl:checkBrandUnionsAtCall`, from
     `compiler/check_call_bounds.vl:checkBoundsAtCall` at each checked call: the template column's
     unions over the declaration's own type parameters, at the call's bindings.
+  - `compiler/check_call_brands.vl:checkBrandUnionsAtKey`, from
+    `compiler/emit_elab.vl:elabBrandUnionsAtKey` at each instance key: the template column's
+    unions at the key's bindings and its enclosing instances'.
 
 ## Entry points
 
@@ -84,18 +88,12 @@ call rather than where substitution mints them.
 
 A reader of a node's type at an instance getting the template's open type, another instance's
 type, or a join over every instance; and a template node whose type a parameter decides recorded
-at a default that substitution cannot correct, such as a literal operand's width; and, at a
-checked call whose bindings are closed, an instance holding a union two of whose members share a
-run-time representation.
+at a default that substitution cannot correct, such as a literal operand's width; and, at an
+instance key, an instance holding a union two of whose members share a run-time representation.
 
 ## Status and gaps
 
 Partial: one reader exists, but it does not yet answer from substitution alone.
-- T10.2's brand rule is judged at a checked call's vector, not at the instance key: an instance
-  with no checked call (a generic handed as a value to a hole parameter) and one whose key an
-  enclosing generic composes (a body union of a generic called from another generic's body; a
-  union naming both an enclosing and a nested declaration's parameters) are not judged. Removed
-  when the rule is judged at each instance key the elaboration enumerates, with a check-time site.
 - Legacy: the elaboration re-checks each instance's body and the reader prefers its record
   (`compiler/emit_elab.vl:elabNodeTyAt`, `compiler/emit_elab.vl:elabNodeTy`, picked by
   `compiler/inst_src.vl:instSrcOf`); removed by INST I3. It still decides a literal's width

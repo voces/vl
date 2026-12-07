@@ -1,9 +1,9 @@
-// `check_call_brands.vl` — the brand-beside-base refusal (spec T10.2) at a call of a generic
-// function. A union the callee's template spells with a type parameter is judged at the types the
-// call bound (T9.1): substitution can put a brand beside its base, or two brands of one base, where
-// no written union does, and `is` cannot tell such members apart. The template's unions are those
-// its nodes' types reach, its own signature included; a body union is minted only at elaboration,
-// where no check refusal can be reported, so it is judged here, at each call.
+// `check_call_brands.vl` — the brand-beside-base refusal (spec T10.2) at an instance of a generic
+// function. A union the template spells with a type parameter is judged at the types a call or an
+// instance key binds (T9.1): substitution can put a brand beside its base, or two brands of one
+// base, where no written union does, and `is` cannot tell such members apart. The template's
+// unions are those its nodes' types reach, its own signature included; a body union is minted only
+// at elaboration, so it is judged here, at each call and at each key the elaboration enumerates.
 import { FuncDecl, nodeAt, nodeChildren } from "./ast"
 import { declWho, siteAtSuffix } from "./check_at_call"
 import { cstrOwnerStack, curFnDeclIx, inferQuiet } from "./check_cursor"
@@ -26,8 +26,9 @@ import {
 import { i32ListHas } from "./listutil"
 import { tyHasTyVar } from "./tyquery"
 
-// A template union and the node whose type reaches it, per declaration.
-type TplUnion = { tuTy: i32, tuSite: i32 }
+// A template union, the node whose type reaches it, and whether it names another declaration's
+// parameter, per declaration.
+type TplUnion = { tuTy: i32, tuSite: i32, tuForeign: boolean }
 let tplUnions: Map<i32, TplUnion[]> = Map()
 
 export function checkCallBrandsStateReset() {
@@ -68,8 +69,10 @@ function tplUnionNote(
     return 0
   }
   seen.push(t)
-  if tyAt(t) is TyUnion && !tyNamesForeignParam(t, key, []) {
-    out.push({ tuTy: t, tuSite: site })
+  if tyAt(t) is TyUnion {
+    out.push(
+      { tuTy: t, tuSite: site, tuForeign: tyNamesForeignParam(t, key, []) },
+    )
   }
   const kids: i32[] = []
   tyChildrenOf(t, kids)
@@ -107,9 +110,32 @@ export function checkBrandUnionsAtCall(
   // A call inside the declaration's own check binds its parameters to themselves, and its
   // template is not yet whole.
   if declIx == curFnDeclIx || i32ListHas(cstrOwnerStack, declIx) { return 0 }
+  return brandUnionsJudge(declIx, names, tys, ix, false)
+}
+
+// Refuses instance key `names`/`tys` of declaration `declIx`, the bindings of its enclosing
+// instances included, at node `ix`: the key an elaboration enumerates may have no checked call
+// whose vector it is (a generic handed as a value, a key an enclosing instance composes).
+export function checkBrandUnionsAtKey(
+  declIx: i32,
+  names: string[],
+  tys: i32[],
+  ix: i32,
+) {
+  if nwTyIxs.length == 0 || names.length == 0 || declIx < 0 { return 0 }
+  return brandUnionsJudge(declIx, names, tys, ix, true)
+}
+
+function brandUnionsJudge(
+  declIx: i32,
+  names: string[],
+  tys: i32[],
+  ix: i32,
+  foreign: boolean,
+) {
   for u in tplUnionsOf(declIx) {
     const ut = tyAt(u.tuTy)
-    if ut is TyUnion {
+    if ut is TyUnion && (foreign || !u.tuForeign) {
       const ms: i32[] = []
       // Members the substitution makes one type are one member, as a written union dedupes them.
       for m in ut.uMembers {
