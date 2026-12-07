@@ -39,8 +39,8 @@ but not a hole function, a `const` naming a generic, a field read of one, or the
   sharing a capturing member's environment, with a table entry of its own that the Closure
   creation stores beside its own. `compiler/ir_fnrep.vl:irFnrepConvNote` is the one producer:
   for a class every call through which the walk recorded (`unseenCallClasses`: no
-  extern's call, no place in a declined unit, no declined caller of its result, no list `map`
-  or `filter` receiver or result, and none of these in a class whose slot it is), with no call node another class's call shares, it takes the class's call keys
+  extern's call, no place in a declined unit, no declined caller of its result, and none of these in a
+  class whose slot it is), with no call node another class's call shares, it takes the class's call keys
   `s₀ … sₖ₋₁`, each the `$fnsig` type the builder wrote the call at (`RCallRef.crSig`, which the
   walk records as `vcFnsig`; a list's `map` or `filter` calling its callback, the loop's
   `RMapFilter.hfSig`), whatever path wrote it, with one type per key: the callee operand's type as the builder typed it in the unit's own frame
@@ -133,13 +133,12 @@ is built. Step 3 is built, for one key and for several (the Bundle), for closure
 stored as closures whose calls the walk all recorded; the gaps, each removed by the step named:
 - A class with a place in a list element, a map value or a captured cell is not decided (FNREP
   R2c and R2d); it keeps today's closure storage and takes entries as a held class does.
-- A class with a list `map` or `filter` receiver or result place, or an element of one, demands
-  nothing: the loop hands the receiver's elements to the callback's parameters and stores the
-  callback's results in its result, moves the walk does not join (its record has no arguments and
-  no destination), so the class is not shown closed under moves. A call through the callback's
-  parameter or result class reaches no element the loop hands it, so such a call at a signature
-  not its member's meets the member's own entry and traps. It closes when the record carries
-  the receiver's element slot as its argument and the result's element slot as its destination.
+- A callback a list method's loop builds is a recorded creation with no creation node, so it
+  stores its own entry: its class is only the loop's callee place, which no move joins, called
+  once at its own type. It goes when the loop builds its closure through `RMakeClo`.
+- A value call the decision finds no unit for (`noInstCall`) records no move for its arguments or
+  result and marks their classes unseen nowhere; a list method's loop over an unannotated callback
+  in a generic instance is one. It goes with FNREP R4, when the callback's type is its instance's.
 - A member with no entry at a key (its own type not assignable to the key's, or a lifted member
   or one with no closure signature of its own) stores its own entry there, and a call at that
   key meets its own signature.

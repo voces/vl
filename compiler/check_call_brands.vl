@@ -4,7 +4,16 @@
 // base, where no written union does, and `is` cannot tell such members apart. The template's
 // unions are those its nodes' types reach, its own signature included; a body union is minted only
 // at elaboration, so it is judged here, at each call and at each key the elaboration enumerates.
-import { FuncDecl, nodeAt, nodeChildren } from "./ast"
+import {
+  AsExpr,
+  FuncDecl,
+  IsExpr,
+  LetDecl,
+  MatchExpr,
+  Param,
+  nodeAt,
+  nodeChildren,
+} from "./ast"
 import { declWho, siteAtSuffix } from "./check_at_call"
 import {
   cstrOwnerStack,
@@ -15,7 +24,7 @@ import {
   tpEnvTruncate,
   tpEnvTys,
 } from "./check_cursor"
-import { nodeTyIxOf } from "./check_node_tys"
+import { nodeTyIx, nodeTyIxOf } from "./check_node_tys"
 import {
   nomUnionRepClashMsg,
   sameVariantTy,
@@ -24,14 +33,16 @@ import {
 } from "./check_relate_core"
 import {
   T,
+  TyFunc,
   TyUnion,
   TyVar,
   declKeyOf,
   nwTyIxs,
   tyAt,
   tyChildrenOf,
+  unionAliasDeclNameOfTy,
 } from "./check_types"
-import { i32ListHas } from "./listutil"
+import { i32ListHas, strListHas } from "./listutil"
 import { tyHasTyVar } from "./tyquery"
 
 // A template union and the node whose type reaches it, per declaration.
@@ -157,6 +168,28 @@ export function brandKeyMark(
   const at = if calls.length > 0 { calls[0] } else { ekDecl[k] }
   brandUnionsJudge(ekDecl[k], keys, tpEnvNames, tpEnvTys, at)
   tpEnvTruncate(n0)
+  // A type a called key binds a parameter to is held by the instance, as a binding holds its type; a
+  // clash the declaration's or a parameter's checked type holds is the check's sweep's to report.
+  const held: string[] = []
+  const seen: Map<i32, boolean> = Map()
+  brandClashesOf(nodeTyIxOf(ekDecl[k]), seen, held, true)
+  const dn = nodeAt(ekDecl[k])
+  if dn is FuncDecl {
+    for par in dn.fnParams { brandClashesOf(nodeTyIxOf(par), seen, held, true) }
+  }
+  const bound: string[] = []
+  // A function value's own unions are judged at its own instance's key.
+  for t in ekTys[k] { brandClashesOf(t, Map(), bound, false) }
+  for msg in bound {
+    if calls.length > 0
+      && !strListHas(held, msg)
+      && !brandClashReported(msg, at) {
+      tErr(
+        msg + " (held here by an instance, where no written union stands)",
+        at,
+      )
+    }
+  }
   return d0
 }
 
@@ -195,4 +228,81 @@ function brandUnionsJudge(
     }
   }
   return 0
+}
+
+// Refuses each union two of whose members share one runtime representation (T10.2) where the
+// program binds it (a declaration, a parameter, a function's type) or reads its tag (`is`, `match`,
+// `as`), once per union, at the first such node: a join mints one where no written union stands.
+// A union another site already refused, or a node already in error, is not reported again.
+export function joinBrandUnionsJudge(): i32 {
+  if nwTyIxs.length == 0 { return 0 }
+  const seen: Map<i32, boolean> = Map()
+  let ix = 0
+  while ix < nodeTyIx.length {
+    const t = brandHeldTyAt(ix)
+    if t >= 0 { joinBrandUnionWalk(t, ix, seen) }
+    ix = ix + 1
+  }
+  return 0
+}
+
+// The type node `ix` binds or tests, or -1 for a node that does neither.
+function brandHeldTyAt(ix: i32): i32 {
+  const n = nodeAt(ix)
+  if n is LetDecl || n is Param || n is FuncDecl { return nodeTyIxOf(ix) }
+  if n is IsExpr { return nodeTyIxOf(n.isObj) }
+  if n is MatchExpr { return nodeTyIxOf(n.matchScrut) }
+  if n is AsExpr { return nodeTyIxOf(n.asObj) }
+  return brandNotHeld(
+    "every other node neither binds a value nor reads a union's tag",
+  )
+}
+
+// The default of `brandHeldTyAt`: no type, for the reason `_why` names.
+function brandNotHeld(_why: string): i32 { return -1 }
+
+function joinBrandUnionWalk(t: i32, ix: i32, seen: Map<i32, boolean>): i32 {
+  if t < 0 || t >= T.tys.length || seen.has(t) { return 0 }
+  seen.set(t, true)
+  const tt = tyAt(t)
+  if tt is TyUnion && unionAliasDeclNameOfTy(t) == "" {
+    const msg = nomUnionRepClashMsg(tt.uMembers)
+    if msg.length > 0 && !brandClashReported(msg, ix) {
+      tErr(msg + " (held here, where no written union stands)", ix)
+    }
+  }
+  const kids: i32[] = []
+  tyChildrenOf(t, kids)
+  for k in kids { joinBrandUnionWalk(k, ix, seen) }
+  return 0
+}
+
+// Appends to `out` the clash message of each union type `t` reaches, into function types only
+// where `fns` holds; `seen` holds the types walked.
+function brandClashesOf(
+  t: i32,
+  seen: Map<i32, boolean>,
+  out: string[],
+  fns: boolean,
+): i32 {
+  if t < 0 || t >= T.tys.length || seen.has(t) { return 0 }
+  seen.set(t, true)
+  const tt = tyAt(t)
+  if !fns && tt is TyFunc { return 0 }
+  if tt is TyUnion {
+    const msg = nomUnionRepClashMsg(tt.uMembers)
+    if msg.length > 0 && !strListHas(out, msg) { out.push(msg) }
+  }
+  const kids: i32[] = []
+  tyChildrenOf(t, kids)
+  for k in kids { brandClashesOf(k, seen, out, fns) }
+  return 0
+}
+
+// Whether node `ix` already carries a diagnostic, or the clash `msg` names is already reported.
+function brandClashReported(msg: string, ix: i32): boolean {
+  for d in T.diags {
+    if d.tat == ix || d.tmsg.includes(msg) { return true }
+  }
+  return false
 }

@@ -1,0 +1,321 @@
+// `vl build --initial-memory=<size>` / `--max-memory=<size>`: the linear memory's declared size.
+//
+// Growing a wasm memory detaches every JS typed-array view of its old buffer, so a host that
+// keeps views across calls breaks the first time a `Buffer()` grows the memory (sunpa SP-011).
+// Starting the memory large enough means `std:buffer` never grows it; that host's view is
+// `tests/node/initial_memory.ts`, under `node --test`. Sizes are bytes or KiB/MiB/GiB, a whole
+// number of 64 KiB pages; `--max-memory` and `--shared-memory` both declare the max and are
+// refused together (D3560; docs/internals/cli-design.md).
+
+import { fail, it } from "std:test"
+import { IoError, readFile } from "std:fs"
+import { ProcessOutput, runProgramWith } from "std:process"
+import { join, split, trim } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { binaryen, env, scratchDir, writeIn } from "./support/harness"
+import { MemoryLimits, memoryLimits, moduleBytes } from "./support/wasm"
+
+type Res = { code: i32, out: string, err: string }
+
+function vl(args: string[]): Res {
+  const r = runProgramWith(
+    env("VL_BIN"),
+    args,
+    {
+      cwd: null,
+      stdin: null,
+      env: [{ name: "VL_WASM_OPT", value: binaryen("wasm-opt") }],
+    },
+  )
+  if r is IoError { fail("could not start vl: " + r.msg) }
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+// `vl <cmd> <src as t.vl in dir> [-o dir/t.wasm] --compiler <seed> ...flags`.
+function withSrc(dir: string, cmd: string, src: string, flags: string[]): Res {
+  const path = writeIn(dir, "t.vl", src)
+  const args = [cmd, path]
+  if cmd == "build" {
+    args.push("-o")
+    args.push(dir + "/t.wasm")
+  }
+  args.push("--compiler")
+  args.push(env("VL_COMPILER_WASM"))
+  for f in flags { args.push(f) }
+  return vl(args)
+}
+
+// A successful build: its module bytes.
+function build(dir: string, src: string, flags: string[]): u8[] {
+  const r = withSrc(dir, "build", src, flags)
+  if r.code != 0 { fail("vl build " + join(flags, " ") + ": " + trim(r.err)) }
+  return moduleBytes(dir + "/t.wasm")
+}
+
+function showLimits(m: MemoryLimits | null): string {
+  if m is null { return "no memory" }
+  return m.where
+    + " flag "
+    + toStr(m.flag)
+    + " min "
+    + toStr(m.min)
+    + " max "
+    + toStr(m.max)
+}
+
+function toStr(n: i32): string { return "\{n}" }
+
+function expectLimits(
+  what: string,
+  bytes: u8[],
+  where: string,
+  flag: i32,
+  min: i32,
+  max: i32,
+) {
+  const got = showLimits(memoryLimits(bytes))
+  const want = showLimits({ where: where, flag: flag, min: min, max: max })
+  if got != want { fail(what + "\n  want " + want + "\n  got  " + got) }
+}
+
+// A frame's shape: the host holds a view of memory across a call that allocates.
+const ALLOC = "import { Buffer, storeI32 } from \"std:buffer\"\n"
+  + "export function alloc(n: i32): i32 {\n"
+  + "  const b = Buffer(n)\n"
+  + "  storeI32(b, n - 4, 7)\n"
+  + "  return b.base + n - 4\n"
+  + "}\n"
+  + "export function pages(): i32 { return __memory_size__() }\n"
+
+it(
+  "initial-memory: the declaration carries the initial and max pages, defined or imported",
+  () => {
+    const dir = scratchDir("initial-memory-decl")
+    expectLimits("default", build(dir, ALLOC, []), "defined", 0, 1, -1)
+    expectLimits(
+      "--initial-memory=8MiB",
+      build(dir, ALLOC, ["--initial-memory=8MiB"]),
+      "defined",
+      0,
+      128,
+      -1,
+    )
+    expectLimits(
+      "--initial-memory=8388608",
+      build(dir, ALLOC, ["--initial-memory=8388608"]),
+      "defined",
+      0,
+      128,
+      -1,
+    )
+    expectLimits(
+      "--initial-memory=1MiB --max-memory=2MiB",
+      build(dir, ALLOC, ["--initial-memory=1MiB", "--max-memory=2MiB"]),
+      "defined",
+      1,
+      16,
+      32,
+    )
+    expectLimits(
+      "--max-memory=256KiB",
+      build(dir, ALLOC, ["--max-memory=256KiB"]),
+      "defined",
+      1,
+      1,
+      4,
+    )
+    expectLimits(
+      "--import-memory --heap-base=0x10000 --initial-memory=8MiB",
+      build(
+        dir,
+        ALLOC,
+        ["--import-memory", "--heap-base=0x10000", "--initial-memory=8MiB"],
+      ),
+      "imported",
+      0,
+      128,
+      -1,
+    )
+    expectLimits(
+      "--shared-memory=256 --initial-memory=8MiB",
+      build(dir, ALLOC, ["--shared-memory=256", "--initial-memory=8MiB"]),
+      "defined",
+      3,
+      128,
+      256,
+    )
+    // The disassembler reads the same declaration.
+    build(dir, ALLOC, ["--initial-memory=8MiB", "--max-memory=16MiB"])
+    const dis = runProgramWith(
+      binaryen("wasm-dis"),
+      [
+        dir + "/t.wasm",
+        "--enable-threads",
+        "--enable-gc",
+        "--enable-reference-types",
+      ],
+      { cwd: null, stdin: null, env: [] },
+    )
+    if dis is IoError { fail("could not start wasm-dis: " + dis.msg) }
+    const wat = decodeUtf8Lossy(dis.stdout)
+    if !wat.includes("(memory $0 128 256)") {
+      fail("wasm-dis does not show (memory $0 128 256):\n" + wat.slice(0, 600))
+    }
+  },
+)
+
+it(
+  "initial-memory: one page spelled out is byte-identical to the default build",
+  () => {
+    const dir = scratchDir("initial-memory-page")
+    const a = build(dir, ALLOC, [])
+    const b = build(dir, ALLOC, ["--initial-memory=64KiB"])
+    if a.length != b.length {
+      fail(
+        "64KiB vs default bytes: length "
+          + toStr(b.length)
+          + " vs "
+          + toStr(a.length),
+      )
+    }
+    for i in 0 until a.length {
+      if a[i] != b[i] {
+        fail("64KiB vs default bytes differ at byte " + toStr(i))
+      }
+    }
+  },
+)
+
+it("initial-memory: -O keeps the declared sizes", () => {
+  const dir = scratchDir("initial-memory-opt")
+  const bytes = build(
+    dir,
+    ALLOC,
+    ["-O", "--initial-memory=8MiB", "--max-memory=16MiB"],
+  )
+  expectLimits("-O limits", bytes, "defined", 1, 128, 256)
+})
+
+it(
+  "initial-memory: vl run takes the flags and the memory never grows under budget",
+  () => {
+    const dir = scratchDir("initial-memory-run")
+    const src = "import { Buffer, storeI32, loadI32 } from \"std:buffer\"\n"
+      + "const before = __memory_size__()\n"
+      + "const b = Buffer(4 * 1024 * 1024)\n"
+      + "storeI32(b, 4 * 1024 * 1024 - 4, 42)\n"
+      + "print(loadI32(b, 4 * 1024 * 1024 - 4))\n"
+      + "print(before)\n"
+      + "print(__memory_size__())\n"
+    const r = withSrc(dir, "run", src, ["--initial-memory=8MiB"])
+    if r.code != 0 { fail("vl run: " + r.err) }
+    const lines = split(trim(r.out), "\n")
+    if join(lines, ",") != "42,128,128" {
+      fail("vl run output: " + join(lines, ","))
+    }
+    // A max below what the program allocates is a trap at the growth, not a silent overrun.
+    const capped = withSrc(dir, "run", src, ["--max-memory=2MiB"])
+    if capped.code != 1 {
+      fail("capped run should trap, got rc \{capped.code}: " + capped.out)
+    }
+  },
+)
+
+type Refusal = { flags: string[], want: string }
+
+function refusal(flags: string[], want: string): Refusal {
+  return { flags: flags, want: want }
+}
+
+function expectRefused(
+  dir: string,
+  cmd: string,
+  flags: string[],
+  want: string,
+) {
+  const r = withSrc(dir, cmd, ALLOC, flags)
+  if r.code != 2 {
+    fail(
+      cmd
+        + " "
+        + join(flags, " ")
+        + " exit want 2, got \{r.code} ("
+        + trim(r.err)
+        + ")",
+    )
+  }
+  if !r.err.includes(want) {
+    fail(cmd + " " + join(flags, " ") + ": want \"" + want + "\" in\n" + r.err)
+  }
+}
+
+it(
+  "initial-memory: invalid sizes and combinations are refused with exit 2",
+  () => {
+    const dir = scratchDir("initial-memory-refuse")
+    const rows = [
+      refusal(
+        ["--initial-memory=100"],
+        "a memory is a whole number of 64 KiB pages",
+      ),
+      refusal(
+        ["--initial-memory=0"],
+        "a memory is a whole number of 64 KiB pages",
+      ),
+      refusal(["--initial-memory=5GiB"], "past 4 GiB"),
+      refusal(["--max-memory=4294967297"], "past 4 GiB"),
+      refusal(
+        ["--initial-memory=8mb"],
+        "expected a size in bytes, or with a KiB, MiB or GiB suffix",
+      ),
+      refusal(["--initial-memory"], "takes its size after `=`"),
+      refusal(
+        ["--initial-memory=2MiB", "--max-memory=1MiB"],
+        "cannot start larger than its maximum",
+      ),
+      refusal(
+        ["--shared-memory=16", "--initial-memory=2MiB"],
+        "cannot start larger than its maximum",
+      ),
+      refusal(
+        ["--shared-memory=16", "--max-memory=1MiB"],
+        "both declare the memory's maximum",
+      ),
+      refusal(
+        ["--initial-memory=1MiB", "--initial-memory=2MiB"],
+        "given twice",
+      ),
+      refusal(
+        ["--initial-memory=8mib"],
+        "the suffix is case-sensitive",
+      ),
+      refusal(["--initial-mem=1MiB"], "unknown layout flag"),
+    ]
+    // A heap that starts at or past the max: build-only, since `vl run` takes no heap window.
+    expectRefused(
+      dir,
+      "build",
+      ["--max-memory=1MiB", "--heap-base=0x100000"],
+      "lies at or past the memory's maximum",
+    )
+    expectRefused(
+      dir,
+      "build",
+      ["--shared-memory=16", "--heap-base=0x100000"],
+      "lies at or past the memory's maximum",
+    )
+    // Just below the max still builds.
+    build(dir, ALLOC, ["--max-memory=1MiB", "--heap-base=0xfff00"])
+    for row in rows {
+      expectRefused(dir, "build", row.flags, row.want)
+      // `vl run` has no `--initial-mem` spelling to refuse as a layout flag.
+      if row.flags[0] != "--initial-mem=1MiB" {
+        expectRefused(dir, "run", row.flags, row.want)
+      }
+    }
+  },
+)

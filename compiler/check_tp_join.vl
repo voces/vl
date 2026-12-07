@@ -17,10 +17,14 @@ import {
 } from "./check_cursor"
 import {
   HDW_PLACE,
+  HDW_PLACE_OP,
   HDW_PLACE_RESULT,
   HD_ARMJ,
   HD_BINOP,
+  HD_GALT,
+  HD_GNOT,
   hdAlt,
+  hdBase,
   hdKind,
   hdMintFn,
   hdRootThrough,
@@ -153,6 +157,42 @@ function paramHoleRootVia(t: i32, results: boolean): i32 {
     if results { HDW_PLACE_RESULT } else { HDW_PLACE },
   )
   return if root >= 0 && tyIsGradualParam(root) { root } else { -1 }
+}
+
+// `paramHoleRootOf`, also through an operator's result (`x.n + 1`, `x.n ?? 3`): a call's result is
+// left out, since a recursion partner's call is its own group's open return.
+function paramHoleRootOp(t: i32): i32 {
+  if hdRowOf(t) < 0 { return -1 }
+  const root = hdRootThrough(t, HDW_PLACE_OP)
+  return if root >= 0 && tyIsGradualParam(root) { root } else { -1 }
+}
+
+// Whether `t` is a parameter's hole of the innermost body being checked, or a read or an
+// operator's result off one.
+function bodyParamRead(t: i32): boolean {
+  const r = if tyIsNamedParamHole(t) { t } else { paramHoleRootOp(t) }
+  return r >= 0 && tyIsNamedParamHole(r) && tyParamOfInnermostBody(r)
+}
+
+// The value derived hole `t` reads through an `is` test's narrowing of (`HD_GALT`, `HD_GNOT`), or
+// -1 when its chain crosses no narrowing.
+function narrowedBase(t: i32): i32 {
+  let row = hdRowOf(t)
+  while row >= 0 {
+    if hdKind[row] == HD_GALT || hdKind[row] == HD_GNOT { return hdBase[row] }
+    // A base is minted before the row deriving from it, so the chain only descends.
+    const next = hdRowOf(hdBase[row])
+    if next >= row { return -1 }
+    row = next
+  }
+  return -1
+}
+
+// Whether `a` and `b` read through narrowings of one value: the two sides of one test join as the
+// guard's view, which each pin answers by the side it reaches.
+function readsOneTest(a: i32, b: i32): boolean {
+  const na = narrowedBase(a)
+  return na >= 0 && na == narrowedBase(b)
 }
 
 // Whether `t` is a declared type parameter or a parameter's hole (`tyIsNamedParamHole`).
@@ -470,9 +510,21 @@ export function tyParamBesideBare(p: i32, c: i32): boolean {
   if p < 0 || c < 0 || p >= T.tys.length || c >= T.tys.length { return false }
   if c == TY_VOID || isNullTy(c) { return false }
   if tyIsNonNullHoleRead(p) { return tyParamBesideBare(holeBaseTy(p), c) }
-  if tyIsNamedParamHole(p) { return holeParamBesideConcrete(p, c) }
-  const pr = paramHoleRootOf(p)
-  if pr >= 0 { return holeParamBesideConcrete(pr, c) }
+  const pr = if tyIsNamedParamHole(p) { p } else { paramHoleRootOp(p) }
+  if pr >= 0 {
+    // A join an earlier arm kept apart is as closed as its members (`x.s | true` beside `x.m`),
+    // and another read off a parameter is a value of its own (`x.s` beside `x.m`).
+    const closed = !tyHasTyVar(c)
+      || tyIsTpJoinUnion(c)
+      || (c != p
+      && (hdRowOf(p) >= 0 || hdRowOf(c) >= 0)
+      && !readsOneTest(p, c)
+      && bodyParamRead(c))
+    return closed
+      && c != TY_ERR
+      && tyIsNamedParamHole(pr)
+      && tyParamOfInnermostBody(pr)
+  }
   return tyParamBesideConcrete(p, c) && tyParamOfOpenBody(p)
 }
 
