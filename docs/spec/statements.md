@@ -148,8 +148,9 @@ the function walks ([functions.md §T9.12](functions.md#t9-12)), is a record und
 - Where every field is definitely assigned, `r` is the record from there on, and a later `r.x = v`
   is an ordinary field store ([records.md §T4.9](records.md#t4-9) applies to it).
 - Where definite assignment cannot show every field, as after a loop, `finish r` finishes it at
-  run time. Its value is the record, of type `R | null` with `R` the annotation: the record when
-  every field has been assigned, and `null` otherwise. After it, `r` is not used again.
+  run time. `finish` is a prefix form whose operand is the binding's name. Its value is the
+  record, of type `R | null` with `R` the annotation: the record when every field has been
+  assigned, and `null` otherwise. After it, `r` is not used again.
 - Until the record is finished nothing else can reach it, so its `readonly` fields are assigned
   this way too.
 - A record type with a field that holds a function type is refused as a record under

@@ -813,11 +813,14 @@ print(g<Meters>(1.0) == null) // prints true
 > is refused as an undeclared identifier, `refuse "…"` as an arm body is a parse error, and an
 > `infer` pattern is refused as a pattern that is not a type. A value named like a type parameter
 > is matched as a value today; [T9.11](#t9-11) refuses that name where a match or test reads it.
+> A value test whose pattern is a type parameter tests the erased representation today, so
+> `g<Meters>(1.0)` gives `1` (D18840).
 
 > Cost: an untaken arm is not built, so a match costs nothing at run time. In an arm with several
 > members (`i32 | f64 => x * 2`), an operator on a value of the scrutinee's type resolves through
 > the union at every instance, so it computes at the union even where `T` is `i32`; one arm per
-> type computes at that type.
+> type computes at that type. Once built, `tests/vl_scaling_shape_test.ts` case "type match: an
+> untaken arm emits nothing" holds it.
 
 > Why: Each instance is compiled separately ([T9.1](#t9-1)), so the arm an instance takes is a
 > constant there. Checking an arm against an instance that never takes it would refuse correct

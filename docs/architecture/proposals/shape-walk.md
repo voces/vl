@@ -59,17 +59,18 @@ Complete programs, their output, the refusals and what each call compiles to:
 - **Check, at each call: the discharge.** A generic that passes its own type parameter to a shape
   function is a shape function too (T9.11), so every chain of such calls starts at an outermost
   call outside every shape function, whose type arguments are closed. The discharge runs there and
-  follows the chain, and a refusal is reported along it. It is the one producer of four facts:
+  follows the chain, and a refusal is reported along it. It is the one producer of these facts:
   - the arm or branch each type test takes, and the `infer` bindings it makes, including a match
     on a walk name, decided per `$walk` entry;
   - the test-at-key fact for a value test `x is X` whose `x` has a type parameter's type, and for
-    a value test whose pattern names a type parameter, an `infer` name or a walk name (`v is F`,
-    `null is F`), so that a type test and a value test over the same name have one decider. The
-    IR builder reads this fact for such a node, and no legacy constant-`is` fold runs on a node
-    that has one. A value never fits a `new` type it is not of (T10.2), so the fact at a brand
-    tests the brand, not its erased representation;
-  - the refusal, at the key, of a template union whose substitution puts a `new` type beside its
-    base, which T10.2 refuses where it is written and `is` could not split;
+    a value test whose pattern names an `infer` name or a walk name (`v is F`, `null is F`), which
+    only a shape function has, so that a type test and a value test over the same name have one
+    decider. The IR builder reads this fact for such a node, and no legacy constant-`is` fold
+    runs on a node that has one;
+  - not the value test whose pattern is a type parameter, nor the brand-beside-base refusal
+    (T10.2) of a template union at an instance: those arise in any generic, so `inst` and N2.7
+    decide them at every instance key, and the discharge reads them and reports them along its
+    call chain. A value never fits a `new` type it is not of;
   - each walk's field list, in T9.12's order, with each field's name, index and type;
   - the discharge of the obligations of what it took, through [`assign`](assign.md) and a call's
     own discharge at its vector.
@@ -625,3 +626,11 @@ for what it rules (its `Why:` lines); this record keeps the alternatives.
 40. **Where the multi-member arm's cost is written.** Raised by: the spec review.
     - Decision: T9.11's own `Cost:` line, the rule it is about. T9.12's `Cost:` line keeps the
       walk and the per-field bits.
+41. **Who owns a value test on a type parameter and the brand-beside-base refusal?** Raised by:
+    the architecture re-review.
+    - Finding: both arise in a generic that is not a shape function (a value test is not a type
+      test), so listing them as discharge facts gave each two producers.
+    - Decision: `inst` and N2.7 decide them at every instance key, for any generic, and the
+      discharge reads them and reports them along its call chain. The discharge's own test-at-key
+      fact covers `infer` and walk names, which only a shape function has. N2.7 now states the
+      brand case.
