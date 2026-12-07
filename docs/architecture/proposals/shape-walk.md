@@ -4,8 +4,9 @@
 
 **Status:** planned. The declaration half is built (slice 1a): every construct parses and
 formats, a shape function is found and its declaration checked, and every reference to one is
-refused as not built yet. The record under construction over a closed record type is built
-(slice 1b). The staging paths, and the slice that removes each, are under [Staging](#staging).
+refused as not built yet. The record under construction over a closed record type is checked
+(slice 1b); its IR lowering is not built (slice 1b-2). The staging paths, and the slice that
+removes each, are under [Staging](#staging).
 
 **Invariant.** A shape function's nodes are typed once, at its template, and every per-call fact
 its instances depend on is decided once, by the check's discharge at the call's type arguments:
@@ -165,7 +166,7 @@ Complete programs, their output, the refusals and what each call compiles to:
 - `compiler/check_shape_decl.vl:shapeRefsRefuse`: the refusals it found, raised on each pass.
 - `compiler/check_rec_cons.vl:recConsDeclare`: a record under construction, at its `let`; its
   per-field state is ids in the check's definite assignment (`compiler/check_definite.vl`).
-- `compiler/check_rec_cons.vl:recConsLower`: its lowering, once the check settles.
+- `compiler/check_rec_cons.vl:recConsSettle`: its refusals, once the check settles.
 
 ## Staging
 
@@ -182,23 +183,17 @@ construct it cannot build, and each goes with the slice named:
   - every `ShapeForm`, detached or not, is lowered to a recovery leaf once checked.
 - **The "not built yet" refusals**, removed by 1c: every reference to a shape function, and a
   function with a match, test or walk of its own that nothing references.
-- **The record under construction's lowering is a rewrite in the check, not the IR builder's**,
-  owed by a later slice. Once the check settles, `recConsLower` rewrites each record that is read
-  by field or finished, and the program is checked again (one more check for a program that has
-  one). The rewrite is ordinary code: a local and, where the record is finished, a `boolean` per
-  field, and a `$rr: R | null` that holds the record from the first time it is complete. A field
-  store writes its local and bit, and the record's field once `$rr` holds it; the store that
-  completes the record builds it from the locals, unless `$rr` already holds one; a read before
-  completion reads `$rr`'s field or the local; `finish r` is `$rr`, else the record the locals
-  build when every bit is set, else `null`. What it costs against the page's lowering: the extra
-  check, a nullable record and a test of it at each store and read before completion, and the
-  bits as locals rather than one mask. The IR builder's lowering keeps the same meaning: a
-  record complete at run time stays one record, as an earlier loop iteration or branch left it.
-  - A field store whose value is read (`(r.x = v)` as an operand) is refused, since the rewrite
-    sets the bit and the record by statements.
-  - A capture before every field is assigned is refused only for a record the rewrite lowers
-    (one assigned by field or finished); a record only assigned whole, and a module-level one
-    read from a function, keep the run-time check a captured `let` has.
+- **The record under construction is checked, not lowered**, until 1b-2 lowers it in the IR
+  builder as the Readers bullet says. The check keeps per-field definite assignment, the
+  refusals and `finish r : R | null`, and records each field store, field read and `finish`
+  (`compiler/check_rec_cons.vl`). Once the check settles, `recConsSettle` refuses a record that
+  is assigned by field or finished, at its `let`, as not built yet, in a program with no other
+  refusal. A record only assigned whole is the first paragraph's `let` and runs.
+  - A field store whose value is read (`(r.x = v)` as an operand) is refused (S2.3: a field
+    assignment is a statement).
+  - A capture before every field is assigned is refused only for a record assigned by field or
+    finished; a record only assigned whole, and a module-level one read from a function, keep
+    the run-time check a captured `let` has.
 - **Hidden errors.** A detached body's ordinary errors, an undeclared name or a wrong
   delivery, are not reported until 1c checks the template.
 - **A second reader of type names**, removed by 1c: a bound is read as a union through the
@@ -207,9 +202,9 @@ construct it cannot build, and each goes with the slice named:
 - **Arms that cannot be reached.** The `ShapeForm` arms in the closed-set matches downstream of
   the detach are reached by no node only because every `ShapeForm` is lowered first. The check's
   dispatch, `compiler/typecheck.vl:checkNode`, refuses one as a compiler fault, so a slice that
-  stops lowering early fails loudly there; `finish r` is the one form it types, and
-  `recConsLower` replaces it. The IR builder's expression dispatch refuses one as a compiler
-  fault too.
+  stops lowering early fails loudly there; `finish r` is the one form it types, and the settled
+  check refuses the program that holds one until 1b-2. The IR builder's expression dispatch
+  refuses one as a compiler fault too.
 
 ## How it would be built
 

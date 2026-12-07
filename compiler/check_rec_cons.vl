@@ -1,9 +1,8 @@
 // A record under construction (statements.md S2.3): a `let` with no initialiser annotated with a
 // closed record type. Its definite assignment is the check's own (`compiler/check_definite.vl`),
 // with one id per field beside the binding's, so the binding is a value once every field is.
-// Each pass records the field stores, field reads, whole assignments and `finish`es it met;
-// once the check settles, `recConsLower` rewrites them over one local and one assigned bit per
-// field and a nullable record, which holds the record from the first time it is complete.
+// Each pass records the field stores, field reads, whole assignments and `finish`es it met, and
+// the settled check refuses what the record's lowering needs (`recConsSettle`).
 import {
   ArrayLit,
   AsExpr,
@@ -29,7 +28,6 @@ import {
   LoopVar,
   MatchExpr,
   Member,
-  Node,
   NullLit,
   NumLit,
   ObjLit,
@@ -47,22 +45,9 @@ import {
   Unary,
   UnionDecl,
   WhileStmt,
-  arenaSetNode,
-  i32ToStr,
-  mkBinary,
-  mkBlock,
-  mkBool,
-  mkFieldInit,
-  mkIf,
-  mkMember,
-  mkNull,
-  mkObjLit,
-  mkParen,
   nodeAt,
   nodeChildren,
-  valueIfAdd,
 } from "./ast"
-import { luDecl } from "./check_annot_resolve"
 import { checkNodeHook, getWriteTarget } from "./check_core_state"
 import {
   daAdd,
@@ -72,12 +57,10 @@ import {
   daMarkAssignedSid,
   daOuterUnassigned,
 } from "./check_definite"
-import { luAt, luRef } from "./check_list_union"
 import { i32ListHas, strListIndexOf } from "./listutil"
 import { tErr } from "./check_relate_core"
 import {
   T,
-  TY_BOOL,
   TY_ERR,
   TyObj,
   mkNullableTy,
@@ -89,6 +72,7 @@ import { tyHasTyVar } from "./tyquery"
 
 const FN_FIELD_MSG = "a record under construction holds no field of a function type yet"
 const STORE_PLACE_MSG = "a field of a record under construction is assigned as a statement"
+const NOT_BUILT_MSG = "a record under construction is not built yet (D18835)"
 
 const RC_STORE = 1
 const RC_READ = 2
@@ -101,27 +85,16 @@ const RC_CAPTURE = 5
 let rcTy: {[i32]: i32} = Map()
 let rcFrame: {[i32]: i32} = Map()
 let rcCount = 0
-// This pass's operations, one row per node in the order met: its kind, declaration, field
-// index, and for a store whether it completes the record.
+// This pass's operations, one row per node in the order met: its kind and declaration.
 let rcOps: i32[] = []
 let rcOpKind: {[i32]: i32} = Map()
 let rcOpDecl: {[i32]: i32} = Map()
-let rcOpField: {[i32]: i32} = Map()
-let rcOpDone: {[i32]: boolean} = Map()
-// Per capture of a record not complete where its body opens, the refusal it gets if lowered.
+// Per capture of a record not complete where its body opens, the refusal it gets once settled.
 let rcCapMsg: {[i32]: string} = Map()
 // The `Ident` a field access or `finish` reads its binding through, left to that form.
 let rcOperand = -1
-// For the whole check: the field locals the lowering minted, which definite assignment does
-// not track, and the declarations it lowered.
-let rcSlots: {[i32]: boolean} = Map()
-let rcLowered: {[i32]: boolean} = Map()
 
-export function recConsReset() {
-  rcSlots = Map()
-  rcLowered = Map()
-  return recConsPassReset()
-}
+export function recConsReset() { return recConsPassReset() }
 
 export function recConsPassReset() {
   rcTy = Map()
@@ -130,8 +103,6 @@ export function recConsPassReset() {
   rcOps = []
   rcOpKind = Map()
   rcOpDecl = Map()
-  rcOpField = Map()
-  rcOpDone = Map()
   rcCapMsg = Map()
   rcOperand = -1
   return 0
@@ -152,15 +123,6 @@ function rcFields(d: i32): string[] {
   return []
 }
 
-function rcFieldTys(d: i32): i32[] {
-  const r = rcTy[d] ?? -1
-  if r >= 0 && r < T.tys.length {
-    const t = tyAt(r)
-    if t is TyObj { return t.objFieldTypes }
-  }
-  return []
-}
-
 // The record under construction an `Ident` at `ix` reads, or -1.
 function rcDeclOf(ix: i32): i32 {
   if rcCount == 0 || ix < 0 || ix >= P.nodes.length || !(nodeAt(ix) is Ident) {
@@ -173,7 +135,7 @@ function rcDeclOf(ix: i32): i32 {
 // A `let name: <bound>` with no initialiser, declared at `ix`: a record under construction when
 // `bound` is a closed record type, whose fields start unassigned.
 export function recConsDeclare(ix: i32, name: string, bound: i32) {
-  if (rcSlots[ix] ?? false) || bound < 0 || bound >= T.tys.length { return 0 }
+  if bound < 0 || bound >= T.tys.length { return 0 }
   const t = tyAt(bound)
   if !(t is TyObj) || tyHasTyVar(bound) { return 0 }
   if tyMayHoldFn(bound) {
@@ -218,15 +180,15 @@ function rcUseRefused(d: i32, name: string, at: i32): boolean {
     daMarkAssignedSid(fin)
     return true
   }
-  // A capture is refused where the record is assigned by field or finished, which the lowering
-  // knows; one only assigned whole keeps the check at run time a captured `let` has (D2340), as
+  // A capture is refused where the record is assigned by field or finished, which the settled
+  // check knows; one only assigned whole keeps the check at run time a captured `let` has (D2340), as
   // does a module binding read from a function.
   const frame = rcFrame[d] ?? -1
   if frame > 0
     && frame < daFrameDepth()
     && daOuterUnassigned(frame, sidOf(name)) {
     rcCapMsg[at] = underMsg(name, rcOpenField(d, name, true))
-    rcNote(at, RC_CAPTURE, d, -1, false)
+    rcNote(at, RC_CAPTURE, d)
     return true
   }
   return false
@@ -274,7 +236,7 @@ export function recConsMemberEnd(n: Member, ix: i32, saved: i32) {
     )
     daMarkAssignedSid(fs)
   }
-  return rcNote(ix, RC_READ, d, k, false)
+  return rcNote(ix, RC_READ, d)
 }
 
 // The assignment `ix`, before its target is marked assigned: a store to a field of a record
@@ -293,7 +255,7 @@ export function recConsAssign(n: BinExpr, ix: i32) {
       )
     }
     for f in rcFields(d) { daMarkAssignedSid(fieldSid(tgt.identName, f)) }
-    return rcNote(ix, RC_WHOLE, d, -1, false)
+    return rcNote(ix, RC_WHOLE, d)
   }
   if !(tgt is Member) { return 0 }
   const d = rcDeclOf(tgt.memObj)
@@ -313,7 +275,7 @@ export function recConsAssign(n: BinExpr, ix: i32) {
     if daIsUnassignedSid(fieldSid(name, f)) { done = false }
   }
   if done { daMarkAssignedSid(sidOf(name)) }
-  return rcNote(ix, RC_STORE, d, k, done)
+  return rcNote(ix, RC_STORE, d)
 }
 
 // `finish r`: `R | null` for the record under construction `r` of type `R`, after which `r` is
@@ -333,69 +295,54 @@ export function recConsFinish(n: ShapeForm, ix: i32): i32 {
   }
   const r = mkNullableTy(rcTy[d] ?? TY_ERR)
   if rcUseRefused(d, n.shName, ix) { return r }
-  rcNote(ix, RC_FINISH, d, -1, false)
+  rcNote(ix, RC_FINISH, d)
   daAddSticky(finSid(n.shName))
   return r
 }
 
-function rcNote(ix: i32, kind: i32, d: i32, k: i32, done: boolean) {
+function rcNote(ix: i32, kind: i32, d: i32) {
   if !rcOpKind.has(ix) { rcOps.push(ix) }
   rcOpKind[ix] = kind
   rcOpDecl[ix] = d
-  rcOpField[ix] = k
-  rcOpDone[ix] = done
   return 0
 }
 
-// Whether `d` is a field local the lowering minted, which definite assignment does not track.
-export function recConsSlot(d: i32): boolean { return rcSlots[d] ?? false }
+// ── the settled check ────────────────────────────────────────────────────────
 
-// ── the lowering ─────────────────────────────────────────────────────────────
-
-// Per record under construction lowered: its nullable record, field locals and assigned bits.
-type RcLocals = { rr: i32, slots: i32[], bits: i32[] }
-
-// Rewrites every record under construction this pass read by field or finished, once settled:
-// true when it rewrote any, so the program is checked again. A field store whose value is read
-// is refused, since its bit and its record are set by statements.
-export function recConsLower(root: i32): boolean {
-  if rcOps.length == 0 || T.diags.length > 0 { return false }
-  const lists = rcStmtLists(root)
+// Once the check settles: refuses, for each record under construction read by field or
+// finished, a field store whose value is read and a capture before it is complete; and in a
+// program with no other refusal, the record itself at its `let`, which the IR builder does not
+// lower yet (D18835).
+export function recConsSettle(root: i32) {
+  if rcOps.length == 0 { return 0 }
   const decls: i32[] = []
   for ix in rcOps {
     const d = rcOpDecl[ix] ?? -1
     const kind = rcOpKind[ix] ?? 0
     if d >= 0
-      && !(rcLowered[d] ?? false)
       && kind != RC_WHOLE
       && kind != RC_CAPTURE
       && !i32ListHas(decls, d) {
       decls.push(d)
     }
   }
-  if decls.length == 0 { return false }
-  let placed = true
+  if decls.length == 0 { return 0 }
+  const lists = rcStmtLists(root)
   for ix in rcOps {
     const d = rcOpDecl[ix] ?? -1
     const kind = rcOpKind[ix] ?? 0
     if i32ListHas(decls, d) && kind == RC_STORE && !lists.has(ix) {
       tErr(STORE_PLACE_MSG, ix)
-      placed = false
     }
     if i32ListHas(decls, d) && kind == RC_CAPTURE {
       tErr(rcCapMsg[ix] ?? "", ix)
-      placed = false
     }
   }
-  if !placed { return false }
-  for d in decls {
-    const loc = rcMintLocals(d, lists)
-    for ix in rcOps {
-      if (rcOpDecl[ix] ?? -1) == d { rcLowerOp(ix, d, loc, lists) }
-    }
-    rcLowered[d] = true
+  // A program refused already is not refused again for the lowering it does not reach.
+  if T.diags.length == 0 && P.diags.length == 0 {
+    for d in decls { tErr(NOT_BUILT_MSG, d) }
   }
-  return true
+  return 0
 }
 
 // Every statement under `root`, by the `Block` or `Program` whose list holds it.
@@ -403,7 +350,7 @@ function rcStmtLists(root: i32): {[i32]: i32} {
   const out: {[i32]: i32} = Map()
   const todo: i32[] = [root]
   while todo.length > 0 {
-    const ix = todo.pop() ?? -1
+    const ix = todo.pop()
     for s in rcStmtsOf(ix) { out[s] = ix }
     for k in nodeChildren(ix) {
       if k >= 0 { todo.push(k) }
@@ -422,195 +369,4 @@ function rcStmtsOf(ix: i32): i32[] {
     Program => n.progStmts
     NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => none
   }
-}
-
-// Replaces statement `at` in the list owner `owner` by `stmts`, or inserts them after it.
-function rcSplice(owner: i32, at: i32, stmts: i32[], keep: boolean) {
-  const out: i32[] = []
-  for s in rcStmtsOf(owner) {
-    if s == at {
-      if keep { out.push(s) }
-      for t in stmts { out.push(t) }
-    } else {
-      out.push(s)
-    }
-  }
-  const o = nodeAt(owner)
-  match o {
-    Block => {
-      o.blkStmts = out
-    }
-    Program => {
-      o.progStmts = out
-    }
-    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
-  }
-  return 0
-}
-
-// The locals of `d`, declared just after it: `$rr<d>: R | null = null`, a local of each
-// field's type, and where `d` is finished, a `boolean` per field.
-function rcMintLocals(d: i32, lists: {[i32]: i32}): RcLocals {
-  const pos = nodeAt(d).pos
-  const sfx = i32ToStr(d)
-  const r = rcTy[d] ?? TY_ERR
-  let finished = false
-  for ix in rcOps {
-    if (rcOpDecl[ix] ?? -1) == d && (rcOpKind[ix] ?? 0) == RC_FINISH {
-      finished = true
-    }
-  }
-  const nul = luAt(mkNull("null", pos), d)
-  const rr = luDecl("let", "$rr" + sfx, mkNullableTy(r), nul, d, pos)
-  const decls: i32[] = [rr]
-  const slots: i32[] = []
-  const bits: i32[] = []
-  const tys = rcFieldTys(d)
-  let k = 0
-  while k < tys.length {
-    const s = luDecl("let", "$rs" + sfx + "_" + i32ToStr(k), tys[k], -1, d, pos)
-    rcSlots[s] = true
-    slots.push(s)
-    decls.push(s)
-    if finished {
-      const b = luDecl(
-        "let",
-        "$rb" + sfx + "_" + i32ToStr(k),
-        TY_BOOL,
-        luAt(mkBool(0, pos), d),
-        d,
-        pos,
-      )
-      bits.push(b)
-      decls.push(b)
-    }
-    k = k + 1
-  }
-  rcSplice(lists[d] ?? -1, d, decls, true)
-  return { rr: rr, slots: slots, bits: bits }
-}
-
-function rcAsg(l: i32, r: i32, site: i32, pos: i32): i32 {
-  return luAt(mkBinary("=", l, r, pos), site)
-}
-
-// `{ f0: <slot 0>, … }`, the record built from the field locals.
-function rcBuild(d: i32, loc: RcLocals, site: i32, pos: i32): i32 {
-  const fs = rcFields(d)
-  const inits: i32[] = []
-  let k = 0
-  while k < fs.length {
-    inits.push(
-      luAt(mkFieldInit(fs[k], luRef(loc.slots[k], site, pos), pos), site),
-    )
-    k = k + 1
-  }
-  return luAt(mkObjLit(inits, pos), site)
-}
-
-// `$rr != null`, the test that the record is complete.
-function rcBuilt(loc: RcLocals, site: i32, pos: i32): i32 {
-  const nul = luAt(mkNull("null", pos), site)
-  return luAt(mkBinary("!=", luRef(loc.rr, site, pos), nul, pos), site)
-}
-
-function rcBlock(stmts: i32[], site: i32, pos: i32): i32 {
-  return luAt(mkBlock(stmts, pos), site)
-}
-
-function rcLowerOp(ix: i32, d: i32, loc: RcLocals, lists: {[i32]: i32}) {
-  const kind = rcOpKind[ix] ?? 0
-  const n = nodeAt(ix)
-  const pos = n.pos
-  const k = rcOpField[ix] ?? -1
-  const fs = rcFields(d)
-  if kind == RC_STORE && n is BinExpr && k >= 0 {
-    // `$rs = v`, its bit, the record's field where it is complete, and where this store
-    // completes it, the record: the one already complete, else the one the locals build.
-    const stmts: i32[] = [
-      rcAsg(
-        luRef(loc.slots[k], ix, pos),
-        n.binRight,
-        ix,
-        pos,
-      ),
-    ]
-    if loc.bits.length > 0 {
-      stmts.push(
-        rcAsg(luRef(loc.bits[k], ix, pos), luAt(mkBool(1, pos), ix), ix, pos),
-      )
-    }
-    const fld = luAt(mkMember(luRef(loc.rr, ix, pos), fs[k], pos), ix)
-    const set = rcAsg(fld, luRef(loc.slots[k], ix, pos), ix, pos)
-    stmts.push(
-      luAt(mkIf(rcBuilt(loc, ix, pos), rcBlock([set], ix, pos), -1, pos), ix),
-    )
-    if rcOpDone[ix] ?? false {
-      const co = luAt(
-        mkBinary(
-          "??",
-          luRef(loc.rr, ix, pos),
-          rcBuild(d, loc, ix, pos),
-          pos,
-        ),
-        ix,
-      )
-      stmts.push(rcAsg(luRef(d, ix, pos), co, ix, pos))
-      stmts.push(rcAsg(luRef(loc.rr, ix, pos), luRef(d, ix, pos), ix, pos))
-    }
-    return rcSplice(lists[ix] ?? -1, ix, stmts, false)
-  }
-  if kind == RC_READ && k >= 0 {
-    // `if $rr != null { $rr.f } else { $rs }`
-    const fld = luAt(mkMember(luRef(loc.rr, ix, pos), fs[k], pos), ix)
-    const w: Node = {
-      ifCond: rcBuilt(loc, ix, pos),
-      ifThen: rcBlock([fld], ix, pos),
-      ifElse: rcBlock([luRef(loc.slots[k], ix, pos)], ix, pos),
-      pos: pos,
-    }
-    arenaSetNode(ix, w)
-    valueIfAdd(ix)
-    return 0
-  }
-  if kind == RC_WHOLE && n is BinExpr {
-    // `r = ($rr = e)`
-    n.binRight = rcAsg(luRef(loc.rr, ix, pos), n.binRight, ix, pos)
-    return 0
-  }
-  if kind == RC_FINISH {
-    // `$rr ?? (if <every bit> { $rr = { … } } else { null })`
-    let all = -1
-    for b in loc.bits {
-      const br = luRef(b, ix, pos)
-      all = if all < 0 { br } else { luAt(mkBinary("&&", all, br, pos), ix) }
-    }
-    if all < 0 { all = luAt(mkBool(1, pos), ix) }
-    const set = rcAsg(luRef(loc.rr, ix, pos), rcBuild(d, loc, ix, pos), ix, pos)
-    const other = luAt(mkNull("null", pos), ix)
-    const pick = valueIfAdd(
-      luAt(
-        mkIf(
-          all,
-          rcBlock([set], ix, pos),
-          rcBlock([other], ix, pos),
-          pos,
-        ),
-        ix,
-      ),
-    )
-    const w: Node = {
-      binOp: "??",
-      binLeft: luRef(loc.rr, ix, pos),
-      binRight: luAt(mkParen(pick, pos), ix),
-      pos: pos,
-      binCompound: "",
-      binTpl: 0,
-      binRegion: 0,
-      binIdent: 0,
-    }
-    arenaSetNode(ix, w)
-    return 0
-  }
-  return 0
 }

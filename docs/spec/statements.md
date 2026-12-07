@@ -160,6 +160,7 @@ the function walks ([functions.md §T9.12](functions.md#t9-12)), is a record und
   construction for now, as a walk that reads one is ([functions.md §T9.12](functions.md#t9-12)).
 
 ```vl
+// diverges: D18835
 type P = { x: i32, y: i32 }
 let p: P
 p.y = 2
@@ -168,6 +169,7 @@ print(p.x + p.y) // prints 3
 ```
 
 ```vl
+// diverges: D18835
 type P = { x: i32, y: i32 }
 function y(keys: string[]): i32 {
   let p: P
@@ -211,9 +213,11 @@ function half(): P {
 > refuse a program that assigns a field twice. Refusing a function-typed field is reversible.
 
 > Status: an unannotated `let` with no initialiser is refused today, "'x' needs a type
-> annotation or initializer" (D18524). A record under construction runs where its annotation is a
-> closed record type; one whose annotation is a type parameter a function walks, and
-> `r.[f] = v`, are not built (D18835). A `readonly` field does not parse yet (D2101).
+> annotation or initializer" (D18524). A record under construction over a closed record type is
+> checked as this rule says, and a program that assigns one by field or finishes it is then
+> refused, "a record under construction is not built yet" (D18835); one whose annotation is a
+> type parameter a function walks, and `r.[f] = v`, are not built either (D18835). A `readonly`
+> field does not parse yet (D2101).
 
 <a id="s2-4"></a>**S2.4** An unannotated binding initialised by a numeric literal takes its type from how it
 is used. Each read of such a `const` is typed as the literal would be in its place
