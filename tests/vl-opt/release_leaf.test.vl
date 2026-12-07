@@ -1,0 +1,198 @@
+// `-O` INLINES LEAF HELPERS (plumb PL-027; `docs/internals/optimizer-in-vl.md`).
+//
+// Binaryen's `-O` inlines a multi-caller function only at size 2 or less, so a helper like
+// `rg(i) = __load_i64__(CTX + i * 8)` stayed a call at every use — thousands per plumb unit,
+// and 13.6% of its V8 profile — while `-O3` inlined it. The host now raises the size for `-O`
+// alone. What is pinned here is that SHAPE: no call to any of the fixture's three helpers
+// survives `-O` (or `-O3`), and the program's output is unchanged. A timing cannot be gated.
+//
+// The CONTROL runs a bare binaryen `-O` and must find the calls kept: otherwise a fixture
+// binaryen would inline anyway passes whether or not the host passes the size.
+//
+// The second test is plumb PL-053's shape (`docs/internals/optimizer-in-vl.md`): a
+// NaN-exact float helper, an operation plus a branch to an out-of-line `nan32`, is inlined at
+// `-O`, and every result keeps the exact NaN bits the unoptimized module prints.
+
+import { fail, it } from "std:test"
+import { IoError, writeTextFile } from "std:fs"
+import { includes } from "std:array"
+import { join, split } from "std:str"
+import { binaryen, mustRun, scratchDir } from "../vl/support/harness"
+import { callsTo, listAfter, same, show } from "./support/calls"
+import { logsOf, readText, root, vlRun } from "./support/release"
+
+const SRC = root() + "/tests/fixtures/opt-leaf/leaf-helpers.vl"
+const NAN_SRC = root() + "/tests/fixtures/opt-leaf/nan-exact.vl"
+const HELPERS = ["st8", "rg", "sr"]
+const FAST = ["fadd32", "fsub32", "fmul32", "fdiv32", "fadd64", "fmul64"]
+const SLOW = ["nan32", "nan64"]
+
+// `vl run <wasm>`'s stdout lines; fails the test unless it exits 0.
+function printed(label: string, wasm: string): string[] {
+  const r = vlRun(["run", wasm], [])
+  let lines = split(r.out, "\n")
+  if lines.length > 0 && lines[lines.length - 1] == "" { lines.pop() }
+  if r.code != 0 { fail(label + ": vl run exited \{r.code}: " + r.err) }
+  return lines
+}
+
+function checkOutput(label: string, wasm: string, want: string[]) {
+  const got = printed(label, wasm)
+  if !same(got, want) {
+    fail(label + ": want " + show(want) + ", got " + show(got))
+  }
+}
+
+function features(): string[] {
+  const main = readText(root() + "/scripts/vl-host/src/main.rs")
+  return listAfter(main, "const BINARYEN_FEATURES: &[&str] = &[")
+}
+
+function distinct(xs: string[]): string[] {
+  const out: string[] = []
+  for x in xs {
+    if !out.includes(x) { out.push(x) }
+  }
+  return out
+}
+
+it(
+  "native-release: -O inlines a five-to-seven-instruction leaf helper at every call site",
+  () => {
+    const want = logsOf(readText(SRC))
+    const dir = scratchDir("release-leaf")
+    for rung in ["-O", "-O3"] {
+      const out = dir + "/m" + rung + ".wasm"
+      const b = vlRun(["build", SRC, rung, "--names", "--wat", "-o", out], [])
+      if b.code != 0 { fail(rung + ": vl build failed: " + b.err) }
+      const left = callsTo(readText(dir + "/m" + rung + ".wat"), HELPERS)
+      if left.length != 0 {
+        fail(
+          rung
+            + ": leaf helpers are still called\n  want: no call to "
+            + join(HELPERS, ", ")
+            + "\n  got:  \{left.length} ("
+            + join(left, ", ")
+            + ")",
+        )
+      }
+      checkOutput(rung, out, want)
+    }
+
+    // CONTROL: binaryen's own `-O`, without the host's size, keeps every helper a call.
+    const passes = listAfter(
+      readText(root() + "/compiler/opt_scan.vl"),
+      "const OPT_PASSES = [",
+    )
+    if !passes.includes("--always-inline-max-function-size") {
+      fail("OPT_PASSES no longer raises --always-inline-max-function-size")
+    }
+    // The control's input is the module the `-O` path hands binaryen, captured by a stand-in
+    // `wasm-opt` that copies its first input through: a plain build is a different module, since
+    // the IR inliner copies leaves where no `-O` follows (D18342).
+    const plain = dir + "/plain.wasm"
+    const shim = dir + "/capture-wasm-opt.sh"
+    const script = "#!/usr/bin/env bash\nin=\"\"; out=\"\"; prev=\"\"\n"
+      + "for a in \"$@\"; do\n"
+      + "  if [ \"$prev\" = \"-o\" ]; then out=\"$a\"; elif [ -z \"$in\" ] && [ -f \"$a\" ]; then in=\"$a\"; fi\n"
+      + "  prev=\"$a\"\ndone\n"
+      + "[ -f \""
+      + plain
+      + "\" ] || cp \"$in\" \""
+      + plain
+      + "\"\n"
+      + "[ -n \"$out\" ] && cp \"$in\" \"$out\"\nexit 0\n"
+    if writeTextFile(shim, script) is IoError {
+      fail("could not write the capture shim")
+    }
+    mustRun("chmod", ["755", shim])
+    const cap = vlRun(
+      ["build", SRC, "-O", "--names", "-o", dir + "/captured.wasm"],
+      [
+        { name: "VL_WASM_OPT", value: shim },
+        { name: "VL_COMPILE_CACHE", value: "0" },
+      ],
+    )
+    if cap.code != 0 { fail("control capture build failed: " + cap.err) }
+    const args = [plain, "-g", "-O"]
+    for f in features() { args.push(f) }
+    args.push("-o")
+    args.push(dir + "/c.wasm")
+    mustRun(binaryen("wasm-opt"), args)
+    const disArgs = [dir + "/c.wasm"]
+    for f in features() { disArgs.push(f) }
+    const kept = callsTo(mustRun(binaryen("wasm-dis"), disArgs), HELPERS)
+    const missing: string[] = []
+    for h in HELPERS {
+      if !kept.includes(h) { missing.push(h) }
+    }
+    if missing.length != 0 {
+      fail(
+        "CONTROL — a bare -O already inlines "
+          + join(missing, ", ")
+          + ", so this fixture no longer\n  exercises the host's inline size; give the helper a shape binaryen keeps as a call",
+      )
+    }
+  },
+)
+
+it(
+  "native-release: -O inlines a NaN-exact float helper and keeps every NaN payload",
+  () => {
+    const want = logsOf(readText(NAN_SRC))
+    const dir = scratchDir("release-leaf-nan")
+    // The unoptimized module is the reference the @log lines were taken from.
+    const plain = dir + "/plain.wasm"
+    const b0 = vlRun(["build", NAN_SRC, "--names", "-o", plain], [])
+    if b0.code != 0 { fail("plain vl build failed: " + b0.err) }
+    const opt1 = dir + "/o.wasm"
+    const b1 = vlRun(
+      ["build", NAN_SRC, "-O", "--names", "--wat", "-o", opt1],
+      [],
+    )
+    if b1.code != 0 { fail("-O: vl build failed: " + b1.err) }
+    const wat = readText(dir + "/o.wat")
+    const left = callsTo(wat, FAST)
+    if left.length != 0 {
+      fail(
+        "-O: NaN-exact helpers are still called\n  want: no call to "
+          + join(FAST, ", ")
+          + "\n  got:  \{left.length} ("
+          + join(distinct(left), ", ")
+          + ")",
+      )
+    }
+    const slow = distinct(callsTo(wat, SLOW))
+    if slow.length != SLOW.length {
+      fail(
+        "-O: the slow path should stay out of line\n  want: calls to "
+          + join(SLOW, ", ")
+          + "\n  got:  "
+          + (if slow.length == 0 { "none" } else { join(slow, ", ") }),
+      )
+    }
+    checkOutput("unoptimized", plain, want)
+    checkOutput("-O", opt1, want)
+
+    // CONTROL: PL-027's size of 8 keeps the helpers a call, so this fixture needs the raise.
+    const args = [plain, "-g", "--always-inline-max-function-size", "8", "-O"]
+    for f in features() { args.push(f) }
+    args.push("-o")
+    args.push(dir + "/c.wasm")
+    mustRun(binaryen("wasm-opt"), args)
+    const disArgs = [dir + "/c.wasm"]
+    for f in features() { disArgs.push(f) }
+    const kept = callsTo(mustRun(binaryen("wasm-dis"), disArgs), FAST)
+    const missing: string[] = []
+    for h in FAST {
+      if !kept.includes(h) { missing.push(h) }
+    }
+    if missing.length != 0 {
+      fail(
+        "CONTROL — size 8 already inlines "
+          + join(missing, ", ")
+          + ", so this fixture no longer\n  exercises the raised size; give the helper a shape size 8 keeps as a call",
+      )
+    }
+  },
+)
