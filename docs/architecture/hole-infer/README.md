@@ -29,7 +29,10 @@ of its holes.
    hole, or the width a literal takes beside one) records its derivation, so a later pin can
    re-base it on the hole it came from, and the template's column holds it where the type depends
    on the hole. A read off a narrowed hole derives from the narrowed hole, so at each pin it reads
-   the members that pin's test leaves. A parameter's hole, or a read off one, joined with `null`
+   the members that pin's test leaves. A union of inference holes (`_ | _`, an `if` over two
+   parameters) reads as one hole that each pin answers as the union substituted
+   (`compiler/check_tp_join.vl:holeUnionView`, an `HD_ARMJ` of one fact), so a field, element or
+   loop read off it derives from every member. A parameter's hole, or a read off one, joined with `null`
    or a closed type is kept apart as their union, which each pin joins again
    (`compiler/check_tp_join.vl:tyParamBesideBare`, `joinTyParamNull`, over `paramHoleRootOf`).
    The field demand of a read off a record `is` remainder goes to the hole the remainder narrows,
