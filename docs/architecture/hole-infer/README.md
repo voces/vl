@@ -106,12 +106,12 @@ still answer part of a hole's type.
   (`compiler/check_fn_decl.vl:solveUnannotParams`); removed by L2 S7.
 - A literal's width is a derived hole only where the shared adoption writer
   (`compiler/check_num_adopt.vl:numLitAdoptDst`, `numLitAdoptPeer`) meets a hole that derives from
-  a parameter of the body being checked (`compiler/check_program.vl:litHoleKeyed`): an operator
+  a parameter of the body being checked, or of the lambda whose body holds the literal
+  (`compiler/check_program.vl:litHoleKeyed`): an operator
   operand, a match pattern and a delivery that reaches the writer. These still record the default,
   and the instance's re-check decides them: a literal argument to a hole callee, a list element, a
   method argument, a match arm or bound `if` beside a hole arm, an intrinsic's argument
-  (`max(x, 1)`), a return delivered through `adoptRetLits`, a radix tree past `i32`, and every
-  literal over a lambda's own hole, which no key binds while the lambda is uncalled, and a literal
+  (`max(x, 1)`), a return delivered through `adoptRetLits`, a radix tree past `i32`, and a literal
   beside a hole call's result or anything derived from it, whose width the arrow facts decide
   (L2's arrow bound). A literal
   binding (`let t = 0`) is the literal variable of
