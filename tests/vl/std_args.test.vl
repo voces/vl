@@ -1,0 +1,176 @@
+// `std:args` with a real argument vector, through the native `vl`: index 0 is the first user
+// argument, the two spellings of the vector (positional and after `--`) agree, an EMPTY string
+// is an argument and not the end of the list, a multi-byte argument decodes to code points,
+// no arguments is an empty list, and a dash-led argument without `--` is a loud usage error.
+// The corpus cannot see an argv (its runners pass none), so this spawns `vl run` itself.
+
+import { fail, it } from "std:test"
+import { toString } from "std:fmt"
+import { decodeUtf8Lossy } from "std:utf8"
+import { indexOfFrom, join } from "std:str"
+import { ProcessOutput, runProgramWith } from "std:process"
+import { env, scratchDir, writeIn } from "./support/harness"
+
+function lines(ls: string[]): string { return join(ls, "\n") + "\n" }
+
+// Prints `n=<count>`, then per argument `<index>:[<arg>]:<bytes>:<code points>`; both lengths,
+// because only `cpLen()` separates a decode from a non-decode (bytes are 9 for `héllo→` either way).
+const ECHO = lines(
+  [
+    "import { programArgs } from \"std:args\"",
+    "import { toString } from \"std:fmt\"",
+    "import { Utf8Error } from \"std:utf8\"",
+    "",
+    "const args = programArgs()",
+    "if args is Utf8Error {",
+    "  print(\"ERR \" + args.msg)",
+    "} else {",
+    "  print(\"n=\" + toString(args.length))",
+    "  let i = 0",
+    "  while i < args.length {",
+    "    print(",
+    "      toString(i) + \":[\" + args[i] + \"]:\" + toString(args[i].length) + \":\" +",
+    "        toString(args[i].cpLen()),",
+    "    )",
+    "    i = i + 1",
+    "  }",
+    "}",
+  ],
+)
+
+// `vl run <entry> --compiler <seed> <argv...>`; the spawn's exit code and streams.
+function spawnWith(name: string, argv: string[]): ProcessOutput {
+  const entry = writeIn(scratchDir(name), "echo.vl", ECHO)
+  const args = ["run", entry, "--compiler", env("VL_COMPILER_WASM")]
+  for a in argv { args.push(a) }
+  const r = runProgramWith(
+    env("VL_BIN"),
+    args,
+    { cwd: null, stdin: null, env: [{ name: "NO_COLOR", value: "1" }] },
+  )
+  if !(r is ProcessOutput) { fail("could not start vl: " + r.msg) }
+  return r
+}
+
+// The program's stdout (trailing whitespace trimmed); fails the test unless it exits 0.
+function runWith(name: string, argv: string[]): string {
+  const r = spawnWith(name, argv)
+  const out = decodeUtf8Lossy(r.stdout)
+  if r.code != 0 {
+    fail(
+      "`vl run` exited "
+        + toString(r.code)
+        + "\nstdout:\n"
+        + out
+        + "\nstderr:\n"
+        + decodeUtf8Lossy(r.stderr),
+    )
+  }
+  return trimEnd(out)
+}
+
+function trimEnd(s: string): string {
+  let n = s.length
+  while (
+    n > 0
+    && (s[n - 1] == 10 || s[n - 1] == 32 || s[n - 1] == 13 || s[n - 1] == 9)
+  ) {
+    n = n - 1
+  }
+  return s.slice(0, n)
+}
+
+function expect(name: string, argv: string[], want: string[]) {
+  const got = runWith(name, argv)
+  const wantText = join(want, "\n")
+  if got != wantText {
+    fail(
+      "vl run " + join(argv, " ") + "\n  want:\n" + wantText + "\n  got:\n" + got,
+    )
+  }
+}
+
+// The fact programmers from C/Python/Node get wrong: no program name at index 0.
+it(
+  "std:args: index 0 is the FIRST USER ARGUMENT, no program name in the list",
+  () => {
+    expect(
+      "std-args-first",
+      ["--", "one", "two", "three"],
+      ["n=3", "0:[one]:3:3", "1:[two]:3:3", "2:[three]:5:5"],
+    )
+  },
+)
+
+// The host takes every positional after the source file, or everything after a literal `--`;
+// a caller chooses on whether an argument starts with `-`, so both must deliver the same vector.
+it(
+  "std:args: positional and post-`--` spellings deliver the same vector",
+  () => {
+    const bare = runWith("std-args-bare", ["one", "two", "three"])
+    const dashed = runWith("std-args-dashed", ["--", "one", "two", "three"])
+    if bare != dashed {
+      fail("spellings disagree:\n  bare:\n" + bare + "\n  --:\n" + dashed)
+    }
+  },
+)
+
+// The floor answers an empty `u8[]` for failure and for `""` alike; only the errno separates
+// them, so an empty argument must survive at both ends and in the middle.
+it(
+  "std:args: an empty-string argument is an argument, not the end of the list",
+  () => {
+    expect(
+      "std-args-empty",
+      ["--", "", "x", ""],
+      ["n=3", "0:[]:0:0", "1:[x]:1:1", "2:[]:0:0"],
+    )
+  },
+)
+
+// argv crosses as bytes; `héllo→` is 6 code points in 9 UTF-8 bytes, so only a real decode
+// reports 9:6.
+it(
+  "std:args: a multi-byte UTF-8 argument decodes to code points, not bytes",
+  () => {
+    expect(
+      "std-args-utf8",
+      ["--", "héllo→", "naïve"],
+      ["n=2", "0:[héllo→]:9:6", "1:[naïve]:6:5"],
+    )
+  },
+)
+
+// No arguments is the answer, not a failure: an empty list, never the error arm.
+it("std:args: no arguments is an empty list, not an error", () => {
+  expect("std-args-none", [], ["n=0"])
+})
+
+// `vl run p.vl -v x` used to drop `-v` silently (#1818); it is now exit 2 naming the token and
+// pointing at `--`, which still carries every dash shape through verbatim.
+it(
+  "std:args: a dash-led argument is a loud error unless it follows `--` (#1818)",
+  () => {
+    const r = spawnWith("std-args-dash", ["-v", "x"])
+    const err = decodeUtf8Lossy(r.stderr)
+    if r.code != 2 {
+      fail(
+        "want exit 2 for an unknown flag, got "
+          + toString(r.code)
+          + "\nstderr:\n"
+          + err,
+      )
+    }
+    if indexOfFrom(err, "`-v`", 0) < 0 {
+      fail("the error should name the token `-v`\nstderr:\n" + err)
+    }
+    if indexOfFrom(err, "--", 0) < 0 {
+      fail("the error should point at `--` as the remedy\nstderr:\n" + err)
+    }
+    expect(
+      "std-args-dashes",
+      ["--", "-v", "--long=1", "x"],
+      ["n=3", "0:[-v]:2:2", "1:[--long=1]:8:8", "2:[x]:1:1"],
+    )
+  },
+)
