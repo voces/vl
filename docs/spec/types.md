@@ -2169,8 +2169,9 @@ print(mid(cI32, (f) => f("s"))) // refused: argument 1: expected i32, got "s"
 <a id="t9-11"></a>**T9.11** **[planned]** A type test, `T is X`, has on its left a type parameter or a
 name a field walk or an `infer` pattern binds ([T9.12](#t9-12)). It holds at an instance when
 `x is X` ([narrowing.md §N2](narrowing.md#n2)) holds for every value `x` of `T`; at `never`, every
-test holds. A function whose body has a type test or a field walk is a shape function, and its
-result is annotated.
+test holds. A shape function is one whose body has a type test or a field walk on one of the
+function's own type parameters, which the declaration alone shows; its result is annotated. Every
+other generic function keeps [T9.7](#t9-7) as it is.
 
 - **Where a type test may appear.** A type test is allowed only as the test of a chain
   `if … else if … else …` whose tests are all type tests; anywhere else it is refused. At each
@@ -2181,7 +2182,8 @@ result is annotated.
   `{[string]: infer V}`, `(infer U) | null`. A pattern written as a union holds when `T`'s members
   can be split among the pattern's members, each receiving at least one, with each part an `X`
   of its member. An `infer` name takes the part it receives and is visible in its branch. So
-  `T is (infer U) | null` holds exactly when `T` admits `null` and something else.
+  `T is (infer U) | null` holds exactly when `T` admits `null` and something else. `infer` binds
+  only in a type test's pattern, never in a signature or a type alias.
 - **What is checked once, and what at each instance.** The signature, the form of each type test
   and walk, and every name are checked once, at the declaration. The body is checked at each
   instance, with the chains replaced, as [T9.1](#t9-1) checks any generic body. A shape function's
@@ -2244,7 +2246,8 @@ instance, repeats its block once per field of `T`, in ascending byte order of th
 `B` before `a`), or, for a flat record ([T4.8](#t4-8)), in declaration order. In each copy, `F`
 names the field's type, `f.name` is its name as a string literal, `f.index` is its position in
 that order as an `i32` literal, and `x.[f]` is field `f` of a value `x` of type `T`, read or
-written. `f` is not a value: it is used only in those three forms. A record literal may build one
+written. `f` is not a value: it is used only in those three forms, and `x.[e]` with any other
+`e` is refused, since it is not computed field access. A record literal may build one
 field per field of `T` the same way: `{ for field f: F in T: e }`. A walk over a type that is not a
 record at the instance, a union of records included, is refused there.
 
