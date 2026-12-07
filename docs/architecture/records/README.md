@@ -67,13 +67,16 @@ asks for a copy of a record another name can reach.
    rung) splits a record only where its identity cannot be observed: every use is a field read, a
    field store or a copy into another such name. Each field of any rep a local holds
    (`heldInLocal`; a record field splits as a nested literal) moves into a local of its own,
-   declared at the field's rep. Each field local is set where the literal stood, and the split
-   takes a record only where every use of every member lies after the literal in its body or in
-   a body nested there, so the set dominates each read structurally. The builder's re-read
+   declared at the field's rep. Each field local is set where the literal stood. A record with a
+   field local of a reference rep, which has no default, is split only where every use of every
+   member lies after the literal in its body or in a body nested there, so the set dominates
+   each read structurally; a scalar local starts at zero and needs no such set. The builder's re-read
    tables keyed by syntax node are the record's other readers: the loop prologue re-reads a
    receiver through `irReadVar` and `irReadField`, and through `irReadElem` and `irReadOpt`,
-   whose entries name the field read's temp, not the record. The split re-points each field
-   re-read at the field's local and drops every `irReadVar` entry that names a member, so a
+   whose entries name the field read's temp, not the record. `irReadAgain` and `irReadBoxed`
+   hold reads of globals, captures, boxes and nullables, never a record member, and the temps
+   `irSkipBase` and `irPushRecv` consume are kept out of every class. The split re-points each
+   field re-read at the field's local and drops every `irReadVar` entry that names a member, so a
    re-read it did not re-point declines instead of reading an unset local.
 
 A `flat` record is an ordinary record to the emitter. Its declared byte layout (declaration order,
@@ -120,7 +123,9 @@ emission.
 
 ## Prevents by construction
 
-A write through one name of a record that another name for the same record does not see.
+A write through one name of a record that another name for the same record does not see. A
+scalar-replaced record whose field local is read where no set dominates it, or re-read through a
+side table that still names the record.
 
 ## Status and gaps
 
@@ -136,6 +141,9 @@ invariant.
 - A wider record in a list element or map value position is not lifted into a union arm.
 - Legacy: a fresh record adopted at a destination row is built at a type stamped beside its checked
   type, so some readers see the checked row ([rep](../rep/README.md)); removed by B1b.
+- The re-read tables keyed by syntax node are kept in step with the IR by each pass that
+  rewrites a read, and nothing checks that they agree; removed by an `ir-verify` rule that every
+  `irReadVar` entry names a variable some kept node defines.
 - The admission judgement of step 6 (`recRunPending`) is a decider of its own; the planned
   [`assign`](../proposals/assign.md) relation takes it over, and this page keeps the layout.
 
