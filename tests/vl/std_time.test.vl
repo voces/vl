@@ -1,0 +1,156 @@
+// `std:time`'s two clocks on every host `vl` ships: wasmtime (`vl run`) and a JavaScript engine
+// (`vl run --engine=node`); the playground's runtime is `tests/node/playground_runtime.ts`.
+// Each host must provide both imports, answer a wall clock near the test's own, and a monotonic
+// clock that does not go backwards and does advance.
+
+import { fail, it } from "std:test"
+import { parseI64, toString } from "std:fmt"
+import { decodeUtf8Lossy } from "std:utf8"
+import { indexOfFrom, split } from "std:str"
+import { nowMillis } from "std:time"
+import { env, scratchDir, vl, writeIn } from "./support/harness"
+
+// The wall clock once, then 2,000 monotonic readings with work between them: how many went
+// backwards, and the total advance.
+const CLOCKS_SRC = "import { nowMillis, monotonicNanos } from \"std:time\"\n"
+  + "import { toString } from \"std:fmt\"\n\n"
+  + "print(toString(nowMillis()))\n"
+  + "const first = monotonicNanos()\n"
+  + "let prev = first\n"
+  + "let back = 0\n"
+  + "let spin = 0\n"
+  + "let i = 0\n"
+  + "while i < 2000 {\n"
+  + "  let k = 0\n"
+  + "  while k < 2000 {\n"
+  + "    spin = spin + k\n"
+  + "    k = k + 1\n"
+  + "  }\n"
+  + "  const t = monotonicNanos()\n"
+  + "  if t < prev { back = back + 1 }\n"
+  + "  prev = t\n"
+  + "  i = i + 1\n"
+  + "}\n"
+  + "print(toString(back))\n"
+  + "print(toString(prev - first))\n"
+  + "print(toString(spin))\n"
+
+// A program that declares the extern itself shares the import std:time declares.
+const BOTH_SRC = "import { nowMillis } from \"std:time\"\n"
+  + "extern function nowMillis(): i64\n"
+  + "print(nowMillis() > 0)\n"
+
+// `vl <args>` on `src` written to `<name>/probe.vl`; its stdout lines, failing on a nonzero exit.
+function runLines(name: string, src: string, flags: string[]): string[] {
+  const entry = writeIn(scratchDir(name), "probe.vl", src)
+  const argv = ["run", entry, "--compiler", env("VL_COMPILER_WASM")]
+  for f in flags { argv.push(f) }
+  const r = vl(argv)
+  const out = decodeUtf8Lossy(r.stdout)
+  if r.code != 0 {
+    fail(
+      "vl "
+        + name
+        + " exited "
+        + toString(r.code)
+        + "\n"
+        + out
+        + "\n"
+        + decodeUtf8Lossy(r.stderr),
+    )
+  }
+  return split(out, "\n")
+}
+
+function int(host: string, s: string): i64 {
+  const n = parseI64(s)
+  if n is i64 { return n }
+  fail(host + ": want a number, got " + s)
+}
+
+function check(host: string, out: string[], before: i64, after: i64) {
+  const wall = int(host, out[0])
+  const back = int(host, out[1])
+  const advanced = int(host, out[2])
+  if !(wall >= before - 1000 && wall <= after + 1000) {
+    fail(
+      host
+        + ": nowMillis want within ["
+        + toString(before)
+        + ", "
+        + toString(after)
+        + "], got "
+        + out[0],
+    )
+  }
+  if back != 0 {
+    fail(host + ": monotonicNanos went backwards " + out[1] + " times")
+  }
+  if advanced <= 0 {
+    fail(host + ": monotonicNanos did not advance (" + out[2] + ")")
+  }
+}
+
+it("std:time: both clocks on wasmtime (`vl run`)", () => {
+  const before = nowMillis()
+  const out = runLines("std-time-wasmtime", CLOCKS_SRC, [])
+  check("wasmtime", out, before, nowMillis())
+})
+
+it(
+  "std:time: both clocks on a JavaScript engine (`vl run --engine=node`)",
+  () => {
+    const before = nowMillis()
+    const out = runLines("std-time-node", CLOCKS_SRC, ["--engine=node"])
+    check("node", out, before, nowMillis())
+  },
+)
+
+it(
+  "std:time: a program's own `extern function nowMillis` is the same import",
+  () => {
+    const out = runLines("std-time-extern", BOTH_SRC, [])
+    if out[0] != "true" { fail("want \"true\", got " + out[0]) }
+  },
+)
+
+// `vl check` names the module to import from when a clock is used without its import.
+it("std:time: a clock used without its import gets the std:time hint", () => {
+  const entry = writeIn(
+    scratchDir("std-time-hint"),
+    "probe.vl",
+    "print(monotonicNanos())\n",
+  )
+  const r = vl(["check", entry, "--compiler", env("VL_COMPILER_WASM")])
+  const all = decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr)
+  if indexOfFrom(all, "import { monotonicNanos } from \"std:time\"", 0) < 0 {
+    fail("want the std:time import hint, got:\n" + all)
+  }
+})
+
+// `now` is `nowMillis` as an `Instant`: the same reading, in nanoseconds, millisecond-aligned.
+it("std:time: now() is the wall clock as an Instant", () => {
+  const before = nowMillis()
+  const src = "import { now, Instant } from \"std:time\"\n"
+    + "import { epochMillis } from \"std:date\"\n"
+    + "import { toString } from \"std:fmt\"\n"
+    + "const t: Instant = now()\n"
+    + "print(toString(epochMillis(t)))\n"
+    + "print(toString((t as i64) % 1000000))\n"
+  const out = runLines("std-time-now", src, [])
+  const after = nowMillis()
+  const ms = int("now()", out[0])
+  if !(ms >= before - 1000 && ms <= after + 1000) {
+    fail(
+      "now(): want epochMillis within ["
+        + toString(before)
+        + ", "
+        + toString(after)
+        + "], got "
+        + out[0],
+    )
+  }
+  if out[1] != "0" {
+    fail("now(): want a millisecond-aligned instant, got remainder " + out[1])
+  }
+})
