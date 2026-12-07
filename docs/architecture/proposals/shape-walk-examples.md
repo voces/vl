@@ -387,11 +387,11 @@ print(toJson<Job>({ name: "a", run: () => 1 }))
   at a.vl:3:7
 ```
 
-Without a `_` arm, the refusal is the match's own:
+Without a `_` arm, an unbounded match is refused at its declaration, since the set of primitive
+types and kinds can grow:
 
 ```
-[ERROR]: no arm of `toJson`'s match accepts `() => i32` (reached from toJson<Job> at field `run`)
-  at a.vl:3:7
+[ERROR]: `toJson`'s match is over an unbounded `T`, so it ends with `_`
 ```
 
 **A `new` type** is not seen through, so a branded field meets the same refusal. The brand's

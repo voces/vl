@@ -85,6 +85,14 @@ Complete programs, their output, the refusals and what each call compiles to:
     respecified as a call to that walk.
   - Stage 3's typed decoder is never written as a compiler generator. `std:json` writes
     `fromJson<T>` and `toJson<T>` as shape functions.
+  - **The `Json` tree.** The `Json` type stays: it is the dynamic value for JSON of unknown shape,
+    as `serde_json::Value` and Go's `any` are.
+    - Every typed path that goes through the tree is deleted: `parseJson` followed by deep `is`
+      or `as` to a typed `T` becomes `fromJson<T>`.
+    - Once the member walk exists, `parseJson(s)` becomes `fromJson<Json>(s)`: one decoder, not
+      two, since `Json` is a union of the shapes the walk already reads.
+    - The step that does it is the member walk's slice, which also retires `parseJson`'s own
+      lexer.
 - **What it does not delete.**
   - **Derived `toString`.** There is no compiler producer to delete. A template hole calls a type's
     own `toString(self: T)`, and a composite with none has no rendering. A std `show<T>` walk
@@ -135,8 +143,12 @@ What serde has that this design lacks, and how a VL author would get it:
 - A shape function used as a value (`const p = fromJson<User>`, `xs.map(toString)`), and a call
   T9.9 dispatches at run time. Both are refused until designed.
 - A `new` type: the serde design serializes one as its base, but T10.2 lets only the brand's own
-  `as` make it. A match does not see through a brand, so a branded field meets the library's
-  `refuse` until a way exists for the brand's owner to supply a codec.
+  `as` make it. A match does not see through a brand, so today a branded field meets the
+  library's `refuse`. **Proposed resolution, planned:** the `new` type's own module may declare
+  its codec, or the per-type override function the walk calls first. Only that module may cross
+  its brand, so serde's decision F (a newtype written as its base) holds with no brand made
+  outside it. This is the same mechanism as the per-type override for `rename`, `skip` and
+  `default`.
 - A key dispatch that lowers to a switch on the key's bytes, `match k { for field f: F in T: f.name
   => … }`, instead of one compare per field: the walk generating a string match's arms.
 - Per-field state in a decoder: a list indexed by `f.index`, which scalar replacement of a

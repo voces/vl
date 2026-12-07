@@ -1946,7 +1946,8 @@ print(p.b) // prints s
 <a id="t9-5"></a>**T9.5** A parameter with no annotation is an open hole, as an unbounded `<T>` is. Each call
 instances the function at its own argument types, including a call through a record field or
 other value the function flows into. A function no call instances still builds: its hole
-parameters take the default the hole would take at check (`i32` when unconstrained).
+parameters take the default the hole would take at check (`i32` when unconstrained). A shape
+function is the exception ([T9.11](#t9-11)).
 
 ```vl
 function inc(a) { return a + 1 }
@@ -2178,8 +2179,9 @@ fits. `T` fits `X` when `x is X` ([narrowing.md §N2](narrowing.md#n2)) holds fo
 - at `never`, no arm fits.
 
 `_` fits any type. `refuse "message"` as an arm's body refuses an instance that takes that arm and
-shows the message. When no arm fits, the instance is refused with "no arm of `f`'s match accepts
-`X`". A type match is the only form of type test: `T is X` is refused.
+shows the message. A type match over a parameter with a union bound ([T9.13](#t9-13)) is exhaustive
+over the bound's members and needs no `_`. Any other type match ends with a `_` arm, or it is
+refused. A type match is the only form of type test: `T is X` is refused.
 
 A shape function is a generic function whose body has a type match or a field walk
 ([T9.12](#t9-12)) on one of its own type parameters, which the declaration alone shows. Its result
@@ -2211,7 +2213,10 @@ is annotated.
     type, a nullable's type without `null`, and the parts of each of these.
 - **Refusals.** A refusal at a call names the call chain that reached it and the step that produced
   it: the arm taken and the field walked. A shape function is not a value, and [T9.9](#t9-9)
-  dispatches to none. A shape function no call reaches is checked at its declaration only.
+  dispatches to none.
+- **Uncalled.** A shape function no call reaches is checked at its declaration only, against its
+  bound if it has one. This is an exception to [T9.5](#t9-5)'s build at the default: there is no
+  instance to build, and the default would take an arm no program asked for.
 
 It exists so that a function directed by its argument's type, such as a codec, a printer or a fast
 path for one type, can be written in VL.
@@ -2278,9 +2283,13 @@ print(wrap("a"))
 > union of them does not have. `record` is a word, not `{}`, because `{}` is already the empty
 > record type, and because TypeScript's `{}`, which admits nearly anything, is a known trap.
 >
-> One spelling (a match, never an `if` chain) lets a missing arm be the refusal itself. `refuse`
-> gives the library author's message, as `static_assert`, `@compileError` and Nim's `{.error.}` do
-> in the other languages that check per instance.
+> One spelling (a match, never an `if` chain) keeps exhaustiveness in one place. An unbounded
+> match ends with `_` because the set of primitive types and kinds can grow: `u32` and `u64` are
+> ruled and not built ([T1.1](#t1-1)), and a match that lists today's primitive types would
+> silently stop covering them. Rust's `#[non_exhaustive]` makes the same demand of a match over
+> another crate's enum. A bounded match lists a closed set, so it is exhaustive without `_`.
+> `refuse` gives the library author's message, as `static_assert`, `@compileError` and Nim's
+> `{.error.}` do in the other languages that check per instance.
 >
 > An `infer` name is a part of `T` at one instance and is never written in a signature, so no type
 > is computed from a type parameter ([OPEN-QUESTIONS.md Q25](OPEN-QUESTIONS.md#q25) stays at (a)).
