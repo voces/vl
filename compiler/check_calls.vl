@@ -28,7 +28,9 @@ import { rowParamIsSlot, rowSlotBound } from "./check_row_param"
 import { decDigitsOf } from "./strutil"
 import { declTyOf, identTyOf } from "./check_nar_store"
 import {
+  callArgHoldEmpty,
   heldListRetTy,
+  pinHeldAtCall,
   rtpFnHeldParams,
   rtpHeldUfcsTake,
   rtpHoldOpen,
@@ -442,7 +444,6 @@ import {
   bindParamUnionOwn,
   bindParamUnionsLate,
   ceHeldReset,
-  constrainEmptyHold,
   directHoleBodyRet,
   genericDeclRetMisfit,
   holeBindCalled,
@@ -591,14 +592,12 @@ import {
   tyMayHoldFn,
   tyMentionsTyVarNamed,
   tyPinElem,
-  tyPinVal,
   tyPrintsAsRef,
   tyReachesEmptyHole,
   tySame,
   tyToStr,
   tyToStrUser,
   tyValOf,
-  tyValOpen,
 } from "./check_types"
 import {
   argLitAt,
@@ -610,7 +609,6 @@ import {
   wsSuppress,
 } from "./check_width"
 import {
-  CW_OCC_USE,
   cwBindingOf,
   cwBoundInitOf,
   cwBoundOnce,
@@ -619,20 +617,14 @@ import {
   cwFnDeclAt,
   cwGetRecv,
   cwHeldFnOf,
-  cwIxBuild,
-  cwIxKind,
-  cwIxNode,
   cwKeyOfRoot,
   cwLambdaDeclOf,
-  cwOccNext,
-  cwOccWalk,
   cwOccWalkUse,
   cwPeel,
   cwReadsWrittenLet,
   cwSlotPath,
   cwSlotWrittenValues,
   cwSoleBinderAt,
-  cwUseStoreNode,
   fnDeclIx,
 } from "./check_write_scan"
 import {
@@ -2413,73 +2405,25 @@ function callFtyCheckArg(
   // its element type from the param (`len(empty)` resolves `empty` to `i32[]`),
   // clearing its uninferred floor — pure downstream-usage inference, no push.
   // A literal is built per call at the parameter's shape; a binding outlives the call.
-  const heldNest = !(nodeAt(parenPeelIx(args[i])) is ArrayLit)
-  constrainEmptyHold(
-    calleeOpenTyParams(calleeDecl, adopted, bNames),
+  const held = callArgHoldEmpty(
     ix,
-    heldNest,
-    argMapUnwritten(args[i], at),
+    calleeDecl,
+    adopted,
+    bNames,
+    args[i],
+    at,
+    expected,
   )
-  const heldMark = ceHeldCall.length
-  constrainEmptyExpr(args[i], at, expected)
-  constrainEmptyHold([], -1, false, false)
   // A list held open for the callee's own parameter has that parameter's shape and no element a
   // caller can name yet, which `settleHeldPins` binds; it is delivered at its own type.
-  const deliverAt = if heldNest && ceHeldCall.length > heldMark && tyHasTyVar(expected) { at } else { expected }
+  const deliverAt = if held && tyHasTyVar(expected) { at } else { expected }
   callFtyArgAssign(n, params, args, i, at, deliverAt)
   return -1
-}
-
-// Whether argument `a`, of type `at`, is a map with an open value that nothing stores into
-// (`m[k] = v`, `m.set(k, v)`, at any projection depth): only such a map's value is held for the
-// callee's parameter; a stored-into map is filled by its stores.
-function argMapUnwritten(a: i32, at: i32): boolean {
-  if at < 0 || at >= T.tys.length { return false }
-  const t = tyAt(at)
-  if !(t is TyMap) || !tyValOpen(t) { return false }
-  const k = cwKeyOfRoot(a)
-  if k == -1 { return true }
-  cwIxBuild()
-  const ow = cwOccWalk(k)
-  while cwOccNext(ow) {
-    const r = ow.row
-    if cwIxKind[r] == CW_OCC_USE && cwUseStoreNode(cwIxNode[r]) >= 0 {
-      return false
-    }
-  }
-  return true
 }
 
 // Calls that bound no type parameter and held one open for a list a later write may fix: their
 // default instance is banked by `settleHeldPins`, at the binding the rows settle at.
 let heldUnboundCalls: i32[] = []
-
-// Pins each list call `ix` held open to the binding a later argument gave its type parameter, so
-// a write after the call meets that element as it meets an annotated one; the pin is then done.
-function pinHeldAtCall(ix: i32, names: string[], tys: i32[]) {
-  let k = 0
-  while k < ceHeldCall.length {
-    if ceHeldCall[k] == ix {
-      const b = strListIndexOf(names, ceHeldName[k])
-      if b >= 0 && b < tys.length && tys[b] >= 0 && !tyHasInferHole(tys[b]) {
-        const r = tyAt(ceHeldRow[k])
-        match r {
-          TyArray => {
-            if tyElemOpen(r) { tyPinElem(r, tys[b]) }
-          }
-          TyMap => {
-            if tyValOpen(r) { tyPinVal(r, tys[b]) }
-          }
-          // A held row is a list or a map (`ceHeldPin`).
-          TyPrim | TyErr | TyObj | TyFunc | TyNullable | TyUnion | TyVar | TyLit | TyNeg => {}
-        }
-        ceHeldCall[k] = -1
-      }
-    }
-    k = k + 1
-  }
-  return 0
-}
 
 // The record literals a set call's per-member judgment queued to be built (`judgeSetMemberFieldCalls`),
 // whose built storage the tag decision must agree with (`elabBuiltFieldTagged`).
@@ -2846,23 +2790,6 @@ function openArgSplitArm(
     j = j - 1
   }
   return iff
-}
-
-// The type parameters of callee `decl` no binding in `bNames` has set, when the call is not from
-// inside the callee: they name no type at the caller, so no open list there is pinned to one.
-function calleeOpenTyParams(
-  decl: i32,
-  adopted: boolean,
-  bNames: string[],
-): string[] {
-  const out: string[] = []
-  if !adopted || decl < 0 || decl >= P.nodes.length { return out }
-  const dn = nodeAt(decl)
-  if !(dn is FuncDecl) { return out }
-  for tp in dn.fnTyParams {
-    if strListIndexOf(bNames, tp) < 0 { out.push(tp) }
-  }
-  return out
 }
 
 // The type parameters the function a call names declares, read as `checkRetTyParamBound` reads

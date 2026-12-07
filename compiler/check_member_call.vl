@@ -1,4 +1,10 @@
-import { heldListRetTy, rtpHeldUfcsNote, rtpHoldOpen } from "./check_rtp_hold"
+import {
+  callArgHoldEmpty,
+  heldListRetTy,
+  pinHeldAtCall,
+  rtpHeldUfcsNote,
+  rtpHoldOpen,
+} from "./check_rtp_hold"
 import { checkBoundsAtCall } from "./check_call_bounds"
 import {
   KIND_FUNCTION,
@@ -127,6 +133,7 @@ import { builtinMethodClaims } from "./check_callee"
 import { mkDerivedHole } from "./check_coal"
 import { spreadElemTy } from "./check_container_lits"
 import {
+  ceHeldCall,
   checkNodeHook,
   efLeaf,
   pendRetCallNote,
@@ -139,7 +146,7 @@ import {
   noteBmCstr,
   noteMemCstr,
 } from "./check_cstr_rows"
-import { curFnDeclIx, inferQuiet } from "./check_cursor"
+import { cstrOwnerStack, curFnDeclIx, inferQuiet } from "./check_cursor"
 import {
   boundMemberTy,
   cnhNullNote,
@@ -679,8 +686,26 @@ function ufcsCallTy(plainName: string, recvTy: i32, n: Call, ix: i32) {
     }
     bindGenWalk(params[0], recvTy, bNames, bTys)
     if ufcsU8RecvRefuses(recvTy, params[0], bNames, bTys, ix) { return TY_ERR }
+    // The receiver is the first argument: an empty list it is takes `self`'s element, or holds a
+    // type parameter open for a later argument to bind, as at `f(xs, …)` (spec T6.1).
+    const recvX = ufcsRecvExpr(n)
+    const recvHeld = recvX >= 0
+      && callArgHoldEmpty(
+      ix,
+      callee.top,
+      !i32ListHas(cstrOwnerStack, callee.top),
+      bNames,
+      recvX,
+      recvTy,
+      substTyDeep(params[0], bNames, bTys),
+    )
     ufcsCheckRecvSeam(n, callee.name, callee.decl, recvTy, params, bNames, bTys)
     ufcsCheckArgs(params, args, uDecl, bNames, bTys)
+    if recvHeld {
+      pinHeldAtCall(ix, bNames, bTys)
+      // Still held: no argument bound the parameter, and the rows settle it (`settleHeldPins`).
+      if !elabCapLive() && i32ListHas(ceHeldCall, ix) { rtpHeldUfcsNote(ix) }
+    }
     if uDst.length > 0 && !inferQuiet {
       dstRetypeLitArgs(uDst, params, uArgs, bNames, bTys)
     }

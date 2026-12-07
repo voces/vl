@@ -44,6 +44,11 @@ At a concrete site the checker also banks `MC_RUNG_BUILTIN` or `MC_RUNG_SELF_FN`
 (`memberCallRungAdd`); the rewrite marks a type-parameter receiver's call
 `MC_RUNG_PER_INSTANCE`.
 
+**The receiver is the first argument.** At a `self`-function, `ufcsCallTy` delivers the receiver
+to `self` through the direct call's argument step (`compiler/check_rtp_hold.vl:callArgHoldEmpty`),
+so an empty list it is binds and pins as at `f(x, a)`: it takes `self`'s element, or holds a type
+parameter open for a later argument to bind (`pinHeldAtCall`, then `settleHeldPins`).
+
 **Built-in facts are the built-in's.** A fact the language states about a built-in method (N3.5's
 first `pop`, a `push`'s or `clear`'s effect on narrowings, the string or list result of `slice`)
 belongs to the built-in, not to the spelling. Each reader that keys a fact on a spelling first asks

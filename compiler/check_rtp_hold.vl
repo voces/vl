@@ -3,10 +3,22 @@
 // for the direct and the method spelling alike (spec T6.1; D18168, D18169,
 // D18230). `settleHeldPins` binds it.
 
-import { FuncDecl, P, nodeAt } from "./ast"
+import { ArrayLit, FuncDecl, P, nodeAt } from "./ast"
+import { constrainEmptyExpr } from "./check_fit_rules"
+import { parenPeelIx } from "./check_places"
+import {
+  CW_OCC_USE,
+  cwIxBuild,
+  cwIxKind,
+  cwIxNode,
+  cwKeyOfRoot,
+  cwOccNext,
+  cwOccWalk,
+  cwUseStoreNode,
+} from "./check_write_scan"
 import { anyParamMentionsTyParam } from "./check_fn_lit_sites"
 import { callDstTyOf } from "./check_expected"
-import { ceHeldNote } from "./check_relate_core"
+import { ceHeldNote, constrainEmptyHold } from "./check_relate_core"
 import { mkUnionTy } from "./check_union_mint"
 import { noteHoleLink } from "./check_hole_links"
 import {
@@ -39,12 +51,16 @@ import {
   tyAt,
   tyElemOf,
   tyElemOpen,
+  tyHasInferHole,
   tyKeyOf,
   tyLinkElem,
   tyMentionsTyVarNamed,
+  tyPinElem,
+  tyPinVal,
   tyValOf,
+  tyValOpen,
 } from "./check_types"
-import { i32ListHas, strListHas } from "./listutil"
+import { i32ListHas, strListHas, strListIndexOf } from "./listutil"
 
 // Holds open the type parameter a list result `retTy` of declaration `declIx` names when no
 // parameter names it and nothing in `bound` binds it, so the uses of call `callIx`'s result decide
@@ -358,5 +374,94 @@ export function rtpHeldUfcsTake(): i32[] {
   const out: i32[] = []
   for c in rtpHeldUfcs { out.push(c) }
   rtpHeldUfcs.clear()
+  return out
+}
+
+// Delivers argument `a` of type `at` into `expected` for call `ix` of declaration `decl`, pinning
+// an empty list or map it holds; a callee type parameter no earlier argument bound (`bNames`) is
+// held open at the list's row, for `pinHeldAtCall` or `settleHeldPins`. True when it holds one.
+export function callArgHoldEmpty(
+  ix: i32,
+  decl: i32,
+  adopted: boolean,
+  bNames: string[],
+  a: i32,
+  at: i32,
+  expected: i32,
+): boolean {
+  const heldNest = !(nodeAt(parenPeelIx(a)) is ArrayLit)
+  constrainEmptyHold(
+    calleeOpenTyParams(decl, adopted, bNames),
+    ix,
+    heldNest,
+    argMapUnwritten(a, at),
+  )
+  const heldMark = ceHeldCall.length
+  constrainEmptyExpr(a, at, expected)
+  constrainEmptyHold([], -1, false, false)
+  return heldNest && ceHeldCall.length > heldMark
+}
+
+// Whether argument `a`, of type `at`, is a map with an open value that nothing stores into
+// (`m[k] = v`, `m.set(k, v)`, at any projection depth): only such a map's value is held for the
+// callee's parameter; a stored-into map is filled by its stores.
+function argMapUnwritten(a: i32, at: i32): boolean {
+  if at < 0 || at >= T.tys.length { return false }
+  const t = tyAt(at)
+  if !(t is TyMap) || !tyValOpen(t) { return false }
+  const k = cwKeyOfRoot(a)
+  if k == -1 { return true }
+  cwIxBuild()
+  const ow = cwOccWalk(k)
+  while cwOccNext(ow) {
+    const r = ow.row
+    if cwIxKind[r] == CW_OCC_USE && cwUseStoreNode(cwIxNode[r]) >= 0 {
+      return false
+    }
+  }
+  return true
+}
+
+// Pins each list call `ix` held open to the binding a later argument gave its type parameter, so
+// a write after the call meets that element as it meets an annotated one; the pin is then done.
+export function pinHeldAtCall(ix: i32, names: string[], tys: i32[]) {
+  let k = 0
+  while k < ceHeldCall.length {
+    if ceHeldCall[k] == ix {
+      const b = strListIndexOf(names, ceHeldName[k])
+      if b >= 0 && b < tys.length && tys[b] >= 0 && !tyHasInferHole(tys[b]) {
+        const r = tyAt(ceHeldRow[k])
+        match r {
+          TyArray => {
+            if tyElemOpen(r) { tyPinElem(r, tys[b]) }
+          }
+          TyMap => {
+            if tyValOpen(r) { tyPinVal(r, tys[b]) }
+          }
+          // A held row is a list or a map (`ceHeldPin`).
+          TyPrim | TyErr | TyObj | TyFunc | TyNullable | TyUnion | TyVar | TyLit | TyNeg => {}
+        }
+        ceHeldCall[k] = -1
+      }
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+// The type parameters of callee `decl` no binding in `bNames` has set, when the call is not from
+// inside the callee: they name no type at the caller, so no open list there is pinned to one.
+function calleeOpenTyParams(
+  decl: i32,
+  adopted: boolean,
+  bNames: string[],
+): string[] {
+  const out: string[] = []
+  if !adopted || decl < 0 || decl >= P.nodes.length { return out }
+  const dn = nodeAt(decl)
+  if !(dn is FuncDecl) { return out }
+  for tp in dn.fnTyParams {
+    if strListIndexOf(bNames, tp) < 0 { out.push(tp) }
+  }
   return out
 }
