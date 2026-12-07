@@ -1,0 +1,114 @@
+// What an arena sweep costs per node as the arena outgrows the caches, at constant fuel.
+// Kind: report
+// Run by hand: before changing how a pass finds its nodes (docs/internals/perf-fuel-blind-2026-12.md §2.2).
+// Siblings: bench/collections/struct-array-scan scans records against other runtimes; this measures one VL arena by size.
+//
+//     vl run scripts/perf/sweep-cache.vl [-- <visits per cell, default 100000000>]
+//
+// A union arena shaped like the compiler's (`P.nodes`: one heap object per node, five variants,
+// allocated interleaved with other objects) is swept for one rare variant, three ways:
+//   is      every slot read and `is`-tested, the shape of a `while i < P.nodes.length` sweep;
+//   column  a dense i32 kind column read first, the node only on a match;
+//   index   only the slots of that kind, from a per-kind index list.
+// Every row does the same number of slot visits, so its fuel is near constant; the ns column is
+// what fuel does not show. Sizes run from inside L2 to well past it.
+
+import { programArgs } from "std:args"
+import { padLeft, parseI32, toFixed } from "std:fmt"
+import { monotonicNanos } from "std:time"
+
+type KA = { aK: i32, aA: i32, aB: i32, aC: i32 }
+type KB = { bK: i32, bS: string, bA: i32 }
+type KC = { cK: i32, cA: i32, cB: i32, cC: i32, cD: i32, cE: i32 }
+type KD = { dK: i32, dXs: i32[] }
+type KE = { eK: i32, eA: i32, eB: i32 }
+type N = KA | KB | KC | KD | KE
+type Pad = { p: i32, q: i32, r: i32, s: i32 }
+
+type Arena = { nodes: N[], kinds: i32[], rare: i32[], pads: Pad[] }
+
+// `n` nodes; one in `oneIn` is the rare variant `KC`, the rest spread over the other four.
+function build(n: i32, oneIn: i32): Arena {
+  const nodes: N[] = []
+  const kinds: i32[] = []
+  const rare: i32[] = []
+  const pads: Pad[] = []
+  let h = 12345
+  let i = 0
+  while i < n {
+    h = (h * 1103515245 + 12345) & 2147483647
+    let k = (h >> 16) % 4
+    if (h >> 8) % oneIn == 0 { k = 2 } else if k == 2 { k = 4 }
+    if k == 0 { nodes.push({ aK: 0, aA: i, aB: 1, aC: 2 }) }
+    else if k == 1 { nodes.push({ bK: 1, bS: "x", bA: i }) }
+    else if k == 2 { nodes.push({ cK: 2, cA: i, cB: 1, cC: 2, cD: 3, cE: 4 }) }
+    else if k == 3 { nodes.push({ dK: 3, dXs: [i] }) }
+    else { nodes.push({ eK: 4, eA: i, eB: 5 }) }
+    kinds.push(k)
+    if k == 2 { rare.push(i) }
+    pads.push({ p: i, q: i, r: i, s: i })
+    i = i + 1
+  }
+  return { nodes, kinds, rare, pads }
+}
+
+// Nanoseconds per slot visit for `reps` sweeps of `a` by `mode`; the sum keeps the work live.
+function sweep(a: Arena, mode: i32, reps: i32): f64 {
+  const nodes = a.nodes
+  const kinds = a.kinds
+  const rare = a.rare
+  const n = nodes.length
+  let hits = 0
+  const t0 = monotonicNanos()
+  let r = 0
+  while r < reps {
+    let i = 0
+    if mode == 0 {
+      while i < n {
+        const x = nodes[i]
+        if x is KC { hits = hits + x.cD }
+        i = i + 1
+      }
+    } else if mode == 1 {
+      while i < n {
+        if kinds[i] == 2 {
+          const x = nodes[i]
+          if x is KC { hits = hits + x.cD }
+        }
+        i = i + 1
+      }
+    } else {
+      while i < rare.length {
+        const x = nodes[rare[i]]
+        if x is KC { hits = hits + x.cD }
+        i = i + 1
+      }
+    }
+    r = r + 1
+  }
+  const dt = (monotonicNanos() - t0) as f64
+  if hits == -1 { print("unreachable") }
+  return dt / ((reps as f64) * (n as f64))
+}
+
+function main() {
+  const a0 = programArgs()
+  const argv = if a0 is string[] { a0 } else { [] }
+  let visits = 100_000_000
+  if argv.length > 0 { visits = parseI32(argv[0]) ?? visits }
+  print("| nodes | match rate | is ns/node | column ns/node | index ns/node |")
+  print("| ---: | ---: | ---: | ---: | ---: |")
+  for oneIn in [5, 100] {
+    for n in [16_000, 256_000, 1_000_000, 4_000_000] {
+      const a = build(n, oneIn)
+      const reps = if visits / n < 1 { 1 } else { visits / n }
+      const cells: string[] = []
+      for mode in [0, 1, 2] {
+        cells.push(padLeft(toFixed(sweep(a, mode, reps), 2), 6, " "))
+      }
+      print("| \{n} | 1/\{oneIn} | \{cells[0]} | \{cells[1]} | \{cells[2]} |")
+    }
+  }
+}
+
+main()
