@@ -495,7 +495,7 @@ f<i32>(null, 2)
 ```
 
 ```vl
-function g<T>(u: T | null, n: i32) { // no call reaches `g`, so it makes no instance
+function g<T>(u: T | null, n: i32) { // the program does not instance `g`
   if n > 0 { g<T[]>(null, n - 1) }
 }
 print(1) // prints 1
@@ -515,8 +515,8 @@ const x: L<i32> = { v: 1, next: null }
 
 > Status: a lambda that grows its own un-annotated parameter is refused when the function around
 > it is reached, whether or not anything calls the lambda (D18866). An un-annotated growing
-> function taken as a value and called through a parameter passes the check and is refused at
-> emit, where the `<T>` spelling is refused at check (D18867).
+> function taken as a value at a concrete type, bound or passed, passes the check and is refused
+> at emit, where the `<T>` spelling is refused at check (D18867).
 
 <a id="t9-9"></a>**T9.9** A generic call whose argument is a union of list or map types, each member of
 which binds the type parameter, dispatches at run time on the value's member: each member's value
