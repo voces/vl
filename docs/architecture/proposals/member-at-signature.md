@@ -34,7 +34,7 @@ an arm of a union) gets none, and the call meets the member's own signature.
   unit `u@s`. It is the member's table thunk: `compiler/ir_fnrep.vl:irFnrepConvNote` records, for
   each capturing or one-signature member slot, the one `$fnsig` key every value call through its
   classes makes (`compiler/fnrep_state.vl:fnrepConvSet`), when its own type is assignable to the
-  call's; where that key's functype is not the slot's own (`compiler/emit_closure_sites.vl:convThunkKey`),
+  call's; where that key's functype is not the slot's own (`compiler/fnrep_conv.vl:convThunkKey`),
   the table entry at the slot's id is a thunk declared at the call's signature
   (`compiler/ir_build.vl:buildConvThunk`) that delivers each parameter at the member's, passes the
   env of a capturing member, and delivers the result at the call's. The stored index, the closure

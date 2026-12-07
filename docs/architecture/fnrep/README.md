@@ -81,7 +81,7 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     (`compiler/fnrep_param_kind.vl:fnOwnParamKind`), read by its wasm type and by lowering.
   - `compiler/wasmEmit.vl:tagDispatchArms` and `compiler/emit_bundle.vl:bundleFieldOfCall`: Tag
     dispatch and Bundle component choice at a call.
-  - `compiler/emit_closure_sites.vl:convThunkKey`: whether a slot's table entry is a thunk that
+  - `compiler/fnrep_conv.vl:convThunkKey`: whether a slot's table entry is a thunk that
     converts the call (`compiler/ir_build.vl:buildConvThunk`, member-at-signature).
   - `compiler/ir_fnrep.vl:irFnrepPlaceStorage`: a place's storage answer, read by
     `compiler/ir_rep.vl:placeRepAt`: -1 where no function can be held there, -2 where the place
