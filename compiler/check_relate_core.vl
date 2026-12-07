@@ -4599,6 +4599,7 @@ const ttfAll = pairMemoNew()
 let ttfEpoch = -1
 
 function tyTestMemberFitGo(m: i32, chk: i32): i32 {
+  if tyReadViewOf(m, chk) { return TT_COVERED }
   const ct = tyAt(chk)
   if ct is TyUnion || ct is TyNullable {
     let best = TT_NONE
@@ -4626,6 +4627,44 @@ function tyTestMemberFitGo(m: i32, chk: i32): i32 {
     return TT_PARTLY
   }
   return TT_NONE
+}
+
+// Whether `m` is `chk` with read-only marks on some of its lists: every value of `m` is a `chk`, so
+// a test of `chk` covers it, but narrowing to `chk` would allow the writes the marks forbid (T6.2).
+export function tyReadViewOf(m: i32, chk: i32): boolean {
+  return m >= 0 && chk >= 0 && tySame(m, chk) && listReadMarks(m, chk, 24) == 1
+}
+
+// What a test of `chk` narrows `obj` to where some member is a read-only view of `chk`
+// (`tyReadViewOf`): the members that are such views or `chk` itself, so the marks are kept; -1
+// where none is a view.
+export function tyReadViewMeet(obj: i32, chk: i32): i32 {
+  const keep: i32[] = []
+  let view = false
+  for m in tyTestMembers(obj) {
+    if tyReadViewOf(m, chk) {
+      view = true
+      keep.push(m)
+    } else if m >= 0 && tySame(m, chk) {
+      keep.push(m)
+    }
+  }
+  if !view { return -1 }
+  return if keep.length == 1 { keep[0] } else { mkUnionTy(keep) }
+}
+
+// How the read-only marks of the lists in `m` compare with those in `chk`, two types `tySame`
+// already pairs: 1 where `m` marks some list `chk` leaves writable and never the reverse, 0 where
+// they mark alike, -1 where `chk` marks one `m` leaves writable.
+function listReadMarks(m: i32, chk: i32, depth: i32): i32 {
+  if depth <= 0 || m < 0 || chk < 0 || m >= T.tys.length || chk >= T.tys.length { return 0 }
+  const a = tyAt(m)
+  const b = tyAt(chk)
+  if !(a is TyArray) || !(b is TyArray) { return 0 }
+  if b.aRead == 1 && a.aRead != 1 { return -1 }
+  const inner = listReadMarks(a.aElem, b.aElem, depth - 1)
+  if inner < 0 { return -1 }
+  return if a.aRead == 1 && b.aRead != 1 { 1 } else { inner }
 }
 
 // Where record arm `m` sits in `is chk`'s arm set (is-width): covered when `m` is assignable to
