@@ -69,7 +69,16 @@ import {
   instVecPathAt,
 } from "./check_bind_rows"
 import { arrowHandsSet } from "./check_arrow_facts"
-import { fnTagCallSetOf, fnTagCalls } from "./check_elab_cap"
+import {
+  elabFnSetMembers,
+  fnTagCallSetOf,
+  fnTagCalls,
+  fnTagMembers,
+  fnTagSetOfTy,
+  setPinApply,
+  setPinHolds,
+} from "./check_elab_cap"
+import { setPinPut } from "./check_set_pins"
 import {
   builtinMethodRunsArgs,
   callDeclFnIx,
@@ -87,7 +96,7 @@ import {
   ikSharesEncloser,
   ikSlotArgs,
 } from "./check_inst_keys"
-import { nodeTyIxOf } from "./check_node_tys"
+import { nodeTyIxOf, nodeTyPinInstall } from "./check_node_tys"
 import { substTyDeepUnbanked } from "./check_relate_core"
 import { parenPeelIx } from "./check_places"
 import {
@@ -1708,6 +1717,56 @@ export function placeSigSetCallRows() {
     }
   }
   return 0
+}
+
+// The `judge` phase's set pins: builds the sets, then pins each callee read of a call through a
+// set to the members `setOf` gives its place over every instance, where that differs from the set
+// the pass typed it at. An opaque place keeps its type. The count of pins that moved a type.
+export function placeSigJudgeSets(): i32 {
+  // The sets are built only where some function is used as a value.
+  if elabFnSetMembers().length == 0 { return 0 }
+  psTemplate = false
+  psBuild()
+  nodeTyPinInstall(setPinApply)
+  // Every call through a value the walk sees (d), not only those the set decision noted.
+  const calls: i32[] = []
+  for c in psCallIx {
+    const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
+    if cn is Call && !psHasI(calls, c) { calls.push(c) }
+  }
+  let wrote = 0
+  for c in calls {
+    const cn = nodeAt(c)
+    if cn is Call {
+      const cx = parenPeelIx(cn.callFn)
+      const ct = nodeTyIxOf(cx)
+      const ms = psUnionTyMembers(psCallMembers(c), ct)
+      if ms.length > 0 && !psCallOpaque(c) && fnTagSetOfTy(ct) >= 0 {
+        if setPinPut(cx, ms) && !setPinHolds(ct, ms) { wrote = wrote + 1 }
+      }
+    }
+  }
+  return wrote
+}
+
+// Members `ms` with those of the set type `t` carries, ascending: a pin only adds to what the pass
+// typed, so a round never narrows a set and the restart's measure falls.
+function psUnionTyMembers(ms: i32[], t: i32): i32[] {
+  const out: i32[] = ms.slice(0, ms.length)
+  for m in fnTagMembers(fnTagSetOfTy(t)) {
+    if !psHasI(out, m) { out.push(m) }
+  }
+  return psSorted(out)
+}
+
+// Whether some instance of value call `e` reads an opaque class.
+function psCallOpaque(e: i32): boolean {
+  let i = 0
+  while i < psCallIx.length {
+    if psCallIx[i] == e && psHasI(setOf(psCallPlace[i]), -1) { return true }
+    i = i + 1
+  }
+  return false
 }
 
 // The functions `setOf` gives the callee of value call `e`, over every instance it is walked in.
