@@ -23,6 +23,26 @@ expansion at that call's canonical type-argument vector.
   being the template's type under the substitution, and a walk would break that. An expansion is
   not generic, so `inst` never reads a shape function.
 
+## Why an expansion is not an instance
+
+An instance of an ordinary generic cannot carry a shape body, for two reasons.
+
+- **A template typing cannot give a branch its value type.** A decoder's branch makes a value of
+  `T`: under `T is string`, `return str(c)` delivers a `string` to `T`. Narrowing a type
+  parameter in the template gives only that `T` fits `string`, not that `string` fits `T`. So the
+  branch types only at the concrete `T` (at `T = "a"` it is rightly refused). `inst`'s target is
+  a body checked once, with every instance's types the template's under the substitution, and
+  the per-instance re-check it keeps today is legacy that `inst` removes. A shape body needs
+  exactly the per-instance check that `inst` is deleting.
+- **A walk gives one template node many types at one instance.** In `for field f: F in T`, the
+  node `x.[f]` has a different type at each field. `inst` keys one type per (node, instance), so
+  the walk body would need sub-instances keyed by (instance, field), inlined by mono: a second
+  keying scheme inside mono. An expansion writes those copies as fresh nodes, so every later
+  reader stays as it is.
+
+What is shared: the vectors are `inst`'s keys from `elabRun`'s one worklist, and an expansion,
+once written, is an ordinary declaration that every later pass reads as it reads any other.
+
 ## Interface
 
 - **Producer: the expansion.** It is memoized by the canonical instance key
