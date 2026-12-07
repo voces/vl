@@ -1,6 +1,7 @@
 // Numeric operator typing over a numeric union, and literal adoption: the tails of a value
 // join, an `f32` peer, and a literal tree taking its destination's width.
 // Does not import the checker.
+import { HDW_ALL, hdRootThrough } from "./check_hole_pins"
 import { SparseTable, sparseGet, sparseNew, sparseSet } from "./sparse_table"
 import {
   ArrayLit,
@@ -760,19 +761,24 @@ export function numLitWidthAtPin(rule: string, root: i32, pin: i32): i32 {
   return numLitDstTy(root, pin)
 }
 
-// The literal leaves of arm `root`: itself, or each tail of the join it is.
-function numLitArmLeaves(root: i32): i32[] {
-  const lix = valueJoinAt(root)
-  if lix < 0 { return [root] }
-  const spine: i32[] = []
+// The numeric literal leaves of join `j` (itself, or each tail of the join it is).
+function numLitLeavesOf(j: i32): i32[] {
   const leaves: i32[] = []
-  valueTailSplit(lix, spine, leaves)
-  return leaves
+  const lix = valueJoinAt(j)
+  if lix < 0 { leaves.push(j) } else {
+    const spine: i32[] = []
+    valueTailSplit(lix, spine, leaves)
+  }
+  const out: i32[] = []
+  for lf in leaves {
+    if numLitOwnTy(lf) >= 0 { out.push(lf) }
+  }
+  return out
 }
 
-// Whether every literal of arm `root` holds its value at `pin`, so the arm adopts it (T3.6).
-export function numLitArmAdopts(root: i32, pin: i32): boolean {
-  const leaves = numLitArmLeaves(root)
+// Whether every literal leaf of join `j` holds its value at `pin`, so it adopts it (T3.6).
+export function numLitArmAdopts(j: i32, pin: i32): boolean {
+  const leaves = numLitLeavesOf(j)
   if leaves.length == 0 { return false }
   for lf in leaves {
     if numLitDstTy(lf, pin) < 0 { return false }
@@ -780,32 +786,60 @@ export function numLitArmAdopts(root: i32, pin: i32): boolean {
   return true
 }
 
-// The join of an arm typed hole `hole` with arm `lit` of type `litTy`, every value of which is
-// a numeric literal, as a derivation of the hole (`HD_LITJ`) each pin answers by T3.6; -1 where
-// the template joins them itself. Only the program's own check mints one.
-export function numLitJoinHole(hole: i32, lit: i32, litTy: i32): i32 {
+// Whether every leaf of join `j` is a numeric literal or typed an inference hole.
+function numLitJoinLeavesOk(j: i32): boolean {
+  const lix = valueJoinAt(j)
+  if lix < 0 { return false }
+  const spine: i32[] = []
+  const leaves: i32[] = []
+  valueTailSplit(lix, spine, leaves)
+  for lf in leaves {
+    const t = nodeTyOf(lf)
+    const v = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+    if numLitOwnTy(lf) < 0 && !(v is TyVar) { return false }
+  }
+  return true
+}
+
+// Join `j` of one arm typed inference hole `hole` with arms of numeric literals joined at `litTy`,
+// as a derivation of the hole (`HD_LITJ`) each pin answers by T3.6; each literal then takes its
+// width at that join (`HD_LITW`, `dst`). -1 where the template joins them itself.
+export function numLitJoinHole(hole: i32, j: i32, litTy: i32): i32 {
   if !stampsStand() || elabCapLive() || litPinN.length > 0 { return -1 }
   if hole < 0 || hole >= T.tys.length || !(tyAt(hole) is TyVar) { return -1 }
   if litTy < 0 || !isNumericPrimTy(litTy) { return -1 }
-  const leaves = numLitArmLeaves(lit)
-  if leaves.length == 0 { return -1 }
-  for lf in leaves {
-    if numLitOwnTy(lf) < 0 { return -1 }
+  const r = hdRootThrough(hole, HDW_ALL)
+  const rv = if r >= 0 && r < T.tys.length { tyAt(r) } else { null }
+  // A declared type parameter beside a literal is their written union (D2906).
+  if !(rv is TyVar) || rv.tvName.slice(0, 1) != "?" { return -1 }
+  if !numLitJoinLeavesOk(j) { return -1 }
+  const lits = numLitLeavesOf(j)
+  if lits.length == 0 { return -1 }
+  const h = numLitHoleMintFn(10, litTy, j, hole)
+  if h < 0 { return -1 }
+  for lf in lits {
+    for n in numLitChain(lf) {
+      const pre = nodeTyOf(n)
+      if pre >= 0 && !tyHasTyVar(pre) {
+        const w = numLitHoleMintFn(7, pre, lf, h)
+        if w >= 0 { nodeTySet(n, w) }
+      }
+    }
   }
-  return numLitHoleMintFn(10, litTy, lit, hole)
+  return h
 }
 
-// The join of a hole arm typed `h` with literal arm `lit` of type `lt` as one derivation of the
-// hole (`numLitJoinHole`); -1 for any other pair of arms.
+// The join `j` of a hole arm typed `h` with an arm of numeric literals typed `lt`, as one
+// derivation of the hole (`numLitJoinHole`); -1 for any other pair of arms.
 export function litArmJoinHole(
   h: i32,
   hLit: boolean,
   lt: i32,
-  lit: i32,
+  j: i32,
   litOnly: boolean,
 ): i32 {
-  if hLit || !litOnly || lit < 0 { return -1 }
-  return numLitJoinHole(h, lit, lt)
+  if hLit || !litOnly || j < 0 { return -1 }
+  return numLitJoinHole(h, j, lt)
 }
 
 // The checker core's slot (`checkerForceFn`'s kinds 6 and 7, which mint the hole), installed by
