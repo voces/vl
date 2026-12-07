@@ -600,10 +600,12 @@ A type test, `if T is X { … } else if T is Y { … } else { … }`, asks the s
 
 A shape function is a generic function whose body has a type match, a type test or a field walk
 ([T9.12](#t9-12)) on one of its own type parameters, or that passes one of its own type
-parameters, or a type built from one, to a shape function. The declaration alone shows which, and
+parameters, or a type built from one, to a shape function. Passing covers an argument whose type
+names the parameter (a lambda's parameter typed by inference included), a method call's receiver,
+and an explicit type argument that names it. The declaration alone shows which, and
 an ordinary generic that calls a shape function this way is one too. A hole parameter
 ([T9.5](#t9-5)) counts as a type parameter, so `function log(v) { print(show(v)) }` is one. Its
-result is annotated when it has a type match, test or walk of its own. A name that is both one of
+result is annotated when it has a type match, test or walk of its own and returns a value. A name that is both one of
 its type parameters and a value in scope is refused where a match or test reads it.
 
 - **Narrowing.** Inside an arm or a branch, `T` gains the upper bound `X`, read-only where `X` has
