@@ -29,7 +29,7 @@ path in `key`, so `"\u0069d"` matches `id` as `str` would read it.
 ```vl
 import { toString } from "std:fmt"
 
-export type JsonError = new {
+export type JsonError = {
   at: i32,
   kind: "syntax" | "duplicate" | "depth" | "nonfinite" | "shape",
   path: string,
@@ -38,7 +38,7 @@ export type JsonError = new {
 
 type Cur = { s: string, i: i32, depth: i32, err: JsonError | null, path: string[] }
 
-export function fromJson<T>(s: string): T | JsonError {
+export function fromJson<T>(s: string): { value: T } | JsonError {
   const c: Cur = { s: s, i: 0, depth: 0, err: null, path: [] }
   const one: T[] = []
   pushOne<T>(c, one)
@@ -48,7 +48,7 @@ export function fromJson<T>(s: string): T | JsonError {
   }
   const e = c.err
   if e != null { return withPath(e, c.path) }
-  return one[0]
+  return { value: one[0] }
 }
 
 // Reads one value at the cursor and appends it to `out`. On an error it appends nothing.
@@ -264,17 +264,16 @@ How it reads:
 - **Errors and paths.** A failing helper leaves the cursor at the error, and each level returns as
   soon as `c.err` is set, pushing its own segment as it returns. The success path builds no path
   string.
-- **`JsonError` is a `new` type.** A decoded `T` therefore never fits it by width, and
-  `r is JsonError` tests the brand. `fromJson<JsonError>` meets `read`'s `refuse`, since a `new`
-  type is read only by its own module's codec. A `T` whose type is `JsonError`'s base, which no
-  run-time test could tell from the brand, makes `T | JsonError` a union the brand rule refuses
-  ([functions.md §T10.2](../../spec/functions.md#t10-2)); the discharge refuses it at the key,
-  since no written union shows it.
+- **The success is wrapped: `{ value: T } | JsonError`**
+  ([std.md §STD2.4](../../spec/std.md#std2-4)). `JsonError` is a plain record, as every std
+  error is. `{ value: T }` and `JsonError` share no field, so `r is JsonError` separates them at
+  every `T`, including a `T` that is itself a `JsonError` or a record that fits it by width, and no
+  instance is refused.
 
 A nested record with a list, a map, a literal, a nullable field and an `i64`:
 
 ```vl
-import { fromJson } from "std:json"
+import { JsonError, fromJson } from "std:json"
 type Order = {
   id: i64,
   kind: "order",
@@ -285,11 +284,12 @@ type Order = {
 const r = fromJson<Order>(
   "{\"id\": 9007199254740993, \"kind\": \"order\", \"lines\": [{\"sku\": \"a1\", \"qty\": 2}], \"tags\": {\"gift\": \"yes\"}}",
 )
-if r is Order {
-  print(r.id) // prints 9007199254740993
-  print(r.lines[0].qty) // prints 2
-  print(r.tags["gift"] ?? "") // prints yes
-  print(r.note ?? "none") // prints none
+if r !is JsonError {
+  const o = r.value
+  print(o.id) // prints 9007199254740993
+  print(o.lines[0].qty) // prints 2
+  print(o.tags["gift"] ?? "") // prints yes
+  print(o.note ?? "none") // prints none
 }
 const bad = fromJson<Order>("{\"id\": 1, \"kind\": \"order\", \"tags\": {}, \"extra\": 0}")
 if bad is JsonError { print(bad.kind + " " + bad.path) } // prints shape /lines
@@ -465,13 +465,13 @@ for s in sales { print(row(s)) }
 ## 5. A recursive type
 
 ```vl
-import { fromJson, toJson } from "std:json"
+import { JsonError, fromJson, toJson } from "std:json"
 type Tree = { label: string, kids: Tree[] }
 const t: Tree = { label: "a", kids: [{ label: "b", kids: [] }] }
 const s = toJson<Tree>(t)
 print(s) // prints {"kids":[{"kids":[],"label":"b"}],"label":"a"}
 const back = fromJson<Tree>(s)
-if back is Tree { print(back.kids[0].label) } // prints b
+if back !is JsonError { print(back.value.kids[0].label) } // prints b
 ```
 
 `toJson<Tree>` walks `kids`, a part of `Tree`, and calls `toJson<Tree[]>`, whose list arm calls
