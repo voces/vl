@@ -455,7 +455,7 @@ print(p.length + q.length) // prints 2
 <a id="t9-7"></a>**T9.7** A type parameter carries the requirements its body places on it: the operators,
 fields and joins the body uses, and the bound of any generic parameter the body hands it to. A
 call is checked against them, and a call inside a generic body is typed by them. A shape
-function's type parameters are not ([T9.11](#t9-11)).
+function's type parameters are not, unless a union bound decides its match ([T9.11](#t9-11)).
 
 ```vl
 function add<U>(a: U, b: f64) { return a + b }
@@ -555,12 +555,16 @@ type parameter or an `infer` name of the enclosing function, and types as its pa
 ([statements.md §S7.4](statements.md#s7-4)). At an instance it takes the first arm whose type `T`
 fits. `T` fits `X` when `x is X` ([narrowing.md §N2](narrowing.md#n2)) holds for every value `x` of
 `T`, except where that would promise what the type lacks:
-- at a `new` type ([T10.2](#t10-2)), only an arm naming that type fits;
+- a `new` type ([T10.2](#t10-2)), as `T` or as a member, element or value of it, fits only `_` and
+  a pattern that names it;
 - `record` fits one record type, and a list or map pattern fits one list or map type, but none of
   them fits a union of those types;
-- at `never`, no arm fits.
+- at `never`, no arm fits, `_` included, and the instance is refused: "no arm of `f`'s match
+  accepts `never`".
 
-`_` fits any type. `refuse "message"` as an arm's body refuses an instance that takes that arm and
+`_` fits any other type. `{}` as a pattern is refused, with "use `record`": it is the empty record
+type, and a pattern for any record is `record`, which in a pattern is the word, not a type named
+`record`. `refuse "message"` as an arm's body refuses an instance that takes that arm and
 shows the message. A type match over a parameter with a union bound ([T9.13](#t9-13)) is exhaustive
 over the bound's members and needs no `_`. Any other type match ends with a `_` arm, or it is
 refused. A type match is the only form of type test: `T is X` is refused.
@@ -706,7 +710,8 @@ In each copy:
 since it is not computed field access, and `x.[f]` is never written.
 
 A record literal `{ for field f: F in T: e }` builds a value of type `T`, with each `e` delivered
-to its field's type `F`.
+to its field's type `F`. It is a record literal wherever a value is expected, an arm's body
+included.
 
 The walk is refused at an instance where `T` is not one record type, at a `new` type, and over a
 walk name.
@@ -760,7 +765,10 @@ print(count(3)) // refused: `for field` walks a record, and `i32` is not one
 > than `T` is computed. The order fixes what a walk's output is, so it is a one-way door.
 
 <a id="t9-13"></a>**T9.13** **[planned]** A union bound, `<T: A | B | …>`, admits a type argument that is
-one of its members. Its members are closed types: they name no type parameter. A literal argument
+one of its members. Its members are closed types: they name no type parameter. Each member is a
+type and admits only itself, so a record member does not admit a wider record, as a
+[T9.2](#t9-2) bound does, and a bound with a method member may not be a member. An argument whose
+type is not a member does not widen into one, so `<T: i64 | f64>` refuses an `i32` variable. A literal argument
 adopts the member its type fits ([types.md §T2](types.md#t2)). A union of
 members is refused, and so is a `new` type over a member. A call is checked against the bound,
 and a type parameter carrying the bound may be passed where the bound is required. A type match

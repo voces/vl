@@ -613,6 +613,8 @@ print(n) // prints one, 1
 float scrutinee is refused. Over an integer or a string the patterns are literals of its type, compared by
 value (a string byte for byte), and a `_` arm is required: the set of values is open. A
 literal named twice is an error.
+A type parameter or an `infer` name as the scrutinee is a type match
+([functions.md §T9.11](functions.md#t9-11)).
 
 ```vl
 function f(s: string): i32 {
