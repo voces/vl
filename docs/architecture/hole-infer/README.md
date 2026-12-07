@@ -133,7 +133,8 @@ derivation.
   binding the lambda's own hole to a type built from itself stops at the call
   (`compiler/check_calls.vl:checkCallOnFuncTyGo`); a lambda takes its encloser's owner, so one
   is refused when its encloser is reached, called or not, where an unreached named function is
-  not; removed by INST I3, where a lambda's call reads its scheme's solve.
+  not (D18866: a lambda's holes take its encloser's owner, `tyVarOwner`); removed by INST I3,
+  where a lambda's call reads its scheme's solve.
 - `compiler/emit_mono.vl` refuses at emit an instance that grows on every call, for a cycle the
   call edges do not record; removed when every call edge, through any function-holding place,
   is recorded.

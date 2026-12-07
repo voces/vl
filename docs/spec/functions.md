@@ -481,7 +481,9 @@ print(twice(p)) // prints P
 > are inferred from the body, as Zig's `anytype` is.
 
 <a id="t9-8"></a>**T9.8** A generic function that calls itself at a type built from its own type parameter,
-and a generic alias that names itself at a larger argument, are refused.
+and a generic alias that names itself at a larger argument, are refused. An un-annotated parameter
+is a type parameter here. The function is refused only where a call reaches it: one no call reaches
+makes no instance and is not refused.
 
 ```vl
 function f<T>(u: T | null, n: i32) { // refused: binds `T` to a type built from itself
@@ -491,13 +493,25 @@ f<i32>(null, 2)
 ```
 
 ```vl
+function g<T>(u: T | null, n: i32) { // no call reaches `g`, so it makes no instance
+  if n > 0 { g<T[]>(null, n - 1) }
+}
+print(1) // prints 1
+```
+
+```vl
 type L<T> = { v: T, next: L<L<T>> | null } // refused: the generic type `L` uses itself at a larger type argument
 const x: L<i32> = { v: 1, next: null }
 ```
 
 > Why: Each instance is compiled separately, and these need infinitely many. Capping the depth
 > would make whether a program runs depend on its input. A uniform representation for exactly
-> these generics would lift the refusal later.
+> these generics would lift the refusal later. The growth is a property of instantiation, so a
+> function no call reaches makes no instance and nothing to refuse (coordinator ruling,
+> 2026-12-07).
+
+> Status: a lambda that grows its own un-annotated parameter is refused when the function around
+> it is reached, whether or not anything calls the lambda (D18866).
 
 <a id="t9-9"></a>**T9.9** A generic call whose argument is a union of list or map types, each member of
 which binds the type parameter, dispatches at run time on the value's member: each member's value
