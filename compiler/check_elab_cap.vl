@@ -13,7 +13,8 @@ import { ckPassReset } from "./check_stats"
 // `elabPinCallNow` is ambient by choice: a hole pin is noted deep in the relate code, which has
 // no call to hand it, so the call check sets it and restores it (D17926 threads it instead).
 
-import { cwIxCovers } from "./check_write_scan"
+import { cwHeldFnOf, cwIxCovers } from "./check_write_scan"
+import { setPinAt, setPinResAt } from "./check_set_pins"
 
 import { decDigitsOf } from "./strutil"
 import { argOpenAt } from "./check_hole_links"
@@ -87,6 +88,7 @@ import {
   TyUnion,
   TyVar,
   mkArrayTy,
+  mkArrayViewTy,
   mkMapTy,
   mkNullableTy,
   mkObjTy,
@@ -3306,9 +3308,9 @@ export function elabFnListLetTy(bd: i32, t: i32, closedAt: i32): i32 {
   const s = elabFnSetTy[e] ?? -1
   if s < 0 { return t }
   const w = fnSlotSetOf(bd)
-  if w < 0 || w == s { return t }
+  if w < 0 || w == s { return fnListPinnedWide(bd, t, e, w) }
   const u = fnSetIntern(fnSetUnion(s, w))
-  if u == s { return t }
+  if u == s { return fnListPinnedWide(bd, t, e, w) }
   const key = "list"
     + i32ToStr(bd)
     + ","
@@ -3330,6 +3332,46 @@ export function elabFnListLetTy(bd: i32, t: i32, closedAt: i32): i32 {
   const lt = mkArrayTy(fresh)
   fnJoinMemo[key] = lt
   return lt
+}
+
+// `elabFnListLetTy` for list binding `bd` whose type `t`, element `e`, already holds its writes'
+// set `w`, as a set pinned from `setOf` does: widened, at `t`, where `w` holds a function the
+// initialiser does not; `t` unwidened otherwise.
+function fnListPinnedWide(bd: i32, t: i32, e: i32, w: i32): i32 {
+  if w < 0 || setPinAt(fnLetInitLit(bd)).length == 0 { return t }
+  const init = fnInitElemFns(bd)
+  for m in fnTagMembers(w) {
+    if !i32ListHas(init, m) {
+      if !i32ListHas(fnListWidened, bd) {
+        fnListWidened.push(bd)
+        fnListWidenedElem.push(e)
+      }
+      return t
+    }
+  }
+  return t
+}
+
+// The list literal `let` node `bd` is initialised with, or -1.
+function fnLetInitLit(bd: i32): i32 {
+  const b = if bd >= 0 && bd < P.nodes.length { nodeAt(bd) } else { null }
+  if !(b is LetDecl) || b.letInit < 0 { return -1 }
+  const li = parenPeelIx(b.letInit)
+  return if nodeAt(li) is ArrayLit { li } else { -1 }
+}
+
+// The functions list binding `bd`'s initialiser holds by name.
+function fnInitElemFns(bd: i32): i32[] {
+  const out: i32[] = []
+  const li = fnLetInitLit(bd)
+  const l = if li >= 0 { nodeAt(li) } else { null }
+  if l is ArrayLit {
+    for x in l.arrElems {
+      const d = cwHeldFnOf(x)
+      if d >= 0 && !i32ListHas(out, d) { out.push(d) }
+    }
+  }
+  return out
 }
 
 // Appends to `out` each write naming member `d` into a container of set `s` (a widened list or
@@ -7264,4 +7306,39 @@ export function checkElabCapStateReset() {
   pcWriteSrc = Map()
   stampsHeld = false
   return 0
+}
+
+// Whether type `t`'s set is already members `ms`.
+export function setPinHolds(t: i32, ms: i32[]): boolean {
+  const have = fnTagMembers(fnTagSetOfTy(t))
+  if have.length != ms.length { return false }
+  let i = 0
+  while i < ms.length {
+    if have[i] != ms[i] { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// Type `t` of node `ix` at its pin: a function type carries the pinned set, a list's element does.
+export function setPinApply(ix: i32, t: i32): i32 {
+  const ms = setPinAt(ix)
+  if ms.length == 0 || t < 0 || t >= T.tys.length { return t }
+  const r = setPinResAt(ix)
+  const d = tyAt(t)
+  if d is TyFunc { return setPinMint(t, ms, r) }
+  if d is TyArray {
+    const e = tyElemOf(d)
+    if e >= 0 && e < T.tys.length && tyAt(e) is TyFunc {
+      const me = setPinMint(e, ms, r)
+      if me == e { return t }
+      return if d.aRead == 1 { mkArrayViewTy(me) } else { mkArrayTy(me) }
+    }
+  }
+  return t
+}
+
+// Function type `t` carrying members `ms`, at result `r` when one is pinned.
+function setPinMint(t: i32, ms: i32[], r: i32): i32 {
+  return if r >= 0 { elabFnSetTyMintAt(t, ms, r) } else { elabFnSetTyMint(t, ms) }
 }
