@@ -29,6 +29,9 @@ const module = ignore
 // Spread links: `elabSpreadInner`, cleared only by `elabRun`, kept the first program's minted
 // spread runs, so the second's literal at one of their node indices was built at a record row
 // (alone rc=0, shared rc=3 "convert list -> record"). Both inline: the collision is index-exact.
+// D18870: the conversion entries, cleared only where the representation decision ran, kept the first
+// program's thunks for a second program with no closure decision (alone rc=0, shared rc=3 "the IR
+// did not build a conversion thunk").
 const PINNED: { name: string; before: string; beforeSrc?: string; victim: string }[] = [
   {
     name: "D18108",
@@ -68,6 +71,13 @@ const xs = [r2]
     before: "tests/cases/index/operator-in-function-bodies.vl",
     victim: readFileSync(
       `${ROOT}/tests/cases/closures/empty-map-and-set-per-instance-of-hole-template.vl`, "utf8",
+    ),
+  },
+  {
+    name: "D18870",
+    before: "tests/cases/closures/conv-entry-record-row-shared-with-another-record-type.vl",
+    victim: readFileSync(
+      `${ROOT}/tests/cases/lists/list-get-sweep-nested-arg-record.vl`, "utf8",
     ),
   },
   {
