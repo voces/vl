@@ -578,7 +578,8 @@ is annotated.
   - `(infer E)[]`: `E` is the element type.
   - `{[infer K]: infer V}`: `K` is the key type and `V` the value type ([records.md §T7.1](records.md#t7-1)).
     `K` is a key type by the map's own rule ([records.md §T7.3](records.md#t7-3)), so the pattern
-    adds no bound. `{[string]: infer V}` is the same pattern with its key written.
+    adds no bound. `{[string]: infer V}` is the pattern with its key fixed: it fits only a map
+    keyed by `string`. `Map<infer K, infer V>` is the same pattern in [T7.1](records.md#t7-1)'s longer spelling.
   - `Set<infer E>`: `E` is the element type ([records.md §T7.2](records.md#t7-2)).
   - `(infer U) | null`: fits when `T` admits `null` and something else, and `U` is `T` without
     `null`.
@@ -688,9 +689,8 @@ print(wrap("a"))
 > meaning one thing.
 >
 > A function type is matched only as `function`, with no pattern for its parameters or result:
-> destructuring one, as TypeScript's `Parameters<T>` does, moves toward a type-level language,
-> and a function type's representation is being reworked, so its structure is not yet a stable
-> thing to match on.
+> destructuring one, as TypeScript's `Parameters<T>` does, computes a type from a type, and
+> refusing it keeps that door open.
 >
 > An `infer` name is a part of `T` at one instance and is never written in a signature, so no type
 > is computed from a type parameter ([OPEN-QUESTIONS.md Q25](OPEN-QUESTIONS.md#q25) stays at (a)).
