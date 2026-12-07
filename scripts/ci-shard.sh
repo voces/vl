@@ -48,7 +48,6 @@ FUEL_WARM=8
 WEIGHTS='
 vl_invalid_module_types_test.ts 37
 selfhost_native_release_inline_test.ts 33.2
-vl_seed_gc_headroom_test.ts 30
 selfhost_native_align_test.ts 29.6
 vl_distilled_tools_test.ts 24
 vl_capability_probes_port_test.ts 19
@@ -62,7 +61,6 @@ vl_check_fix_test.ts 6.6
 vl_memarg_offset_test.ts 6.3
 vl_day_one_sampler_test.ts 6
 vl_inventory_ls_test.ts 6
-vl_memo_generation_test.ts 6
 vl_engine_test.ts 5.2
 vl_module_cache_test.ts 5
 vl_survey_regrade_port_test.ts 5
