@@ -86,6 +86,28 @@ TIER="${TIER:-$(awk -F'[:,]' '/"tier"/{gsub(/[^0-9.]/, "", $2); print $2}' "$BAS
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
+# The candidate's allocation census is a second self-compile of the same seed and source, with
+# no input from the fuel run below, so it runs beside it: the readings are counts, which load
+# cannot move.
+# The allocation census of seed $1 compiling $SRC, run from the checkout $2 (its compiler/ and
+# std/): "<count> <bytes>". The fuel run proves the output, so the census skips its reference run.
+# $ALLOC_CENSUS names the census command (a test's stand-in prints a canned row).
+ROOT=$(pwd)
+ALLOC_CENSUS="${ALLOC_CENSUS:-node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON $ROOT/scripts/alloc-census.ts}"
+alloc_of() {
+  local seed="$1" dir="$2" err="${3:-$WORK/ac.err}" vl row n b
+  vl=$(realpath "$VL")
+  # shellcheck disable=SC2086
+  row=$(cd "$dir" && VL="$vl" timeout 900 $ALLOC_CENSUS \
+    --json --no-same-output --self "$seed" "$SRC" 2> "$err" | tail -1) || return 1
+  n=$(printf '%s' "$row" | sed -n 's/.*"total_count":\([0-9][0-9]*\).*/\1/p')
+  b=$(printf '%s' "$row" | sed -n 's/.*"total_bytes":\([0-9][0-9]*\).*/\1/p')
+  [ -n "$n" ] && [ -n "$b" ] || return 1
+  echo "$n $b"
+}
+( alloc_of "$(realpath "$SEED")" "$ROOT" "$WORK/ac.cand.err" > "$WORK/ac.cand" ) &
+CAND_ALLOC_PID=$!
+
 if [ -n "$PAIR" ]; then
   # The pair's stage 4 is this row's L2 build: the candidate compiling the compiler under
   # VL_FUEL=1 VL_GC_STATS=1. Its compiler is the seed's `--names` build, whose custom sections
@@ -130,25 +152,9 @@ LIVE_KIB=$(sed -n 's/.*peak live after a collection: \([0-9][0-9]*\) KiB.*/\1/p'
 [ -n "$LIVE_KIB" ] || { echo "this host prints no peak live set under \$VL_GC_STATS=1; rebuild scripts/vl-host"; exit 1; }
 COLL=$(sed -n 's/.*compile gc collections: \([0-9][0-9]*\),.*/\1/p' "$WORK/t")
 [ -n "$COLL" ] || { echo "this host prints no collection count under \$VL_GC_STATS=1; rebuild scripts/vl-host"; exit 1; }
-# The allocation census of seed $1 compiling $SRC, run from the checkout $2 (its compiler/ and
-# std/): "<count> <bytes>". The fuel run proves the output, so the census skips its reference run.
-# $ALLOC_CENSUS names the census command (a test's stand-in prints a canned row).
-ROOT=$(pwd)
-ALLOC_CENSUS="${ALLOC_CENSUS:-node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON $ROOT/scripts/alloc-census.ts}"
-alloc_of() {
-  local seed="$1" dir="$2" vl row n b
-  vl=$(realpath "$VL")
-  # shellcheck disable=SC2086
-  row=$(cd "$dir" && VL="$vl" timeout 900 $ALLOC_CENSUS \
-    --json --no-same-output --self "$seed" "$SRC" 2> "$WORK/ac.err" | tail -1) || return 1
-  n=$(printf '%s' "$row" | sed -n 's/.*"total_count":\([0-9][0-9]*\).*/\1/p')
-  b=$(printf '%s' "$row" | sed -n 's/.*"total_bytes":\([0-9][0-9]*\).*/\1/p')
-  [ -n "$n" ] && [ -n "$b" ] || return 1
-  echo "$n $b"
-}
-read -r ALLOCS ALLOC_BYTES <<< "$(alloc_of "$(realpath "$SEED")" "$ROOT")" \
-  || { echo "the allocation census of the candidate failed:"; cat "$WORK/ac.err"; exit 1; }
-[ -n "$ALLOC_BYTES" ] || { echo "the allocation census of the candidate failed:"; cat "$WORK/ac.err"; exit 1; }
+wait "$CAND_ALLOC_PID" || { echo "the allocation census of the candidate failed:"; cat "$WORK/ac.cand.err"; exit 1; }
+read -r ALLOCS ALLOC_BYTES < "$WORK/ac.cand"
+[ -n "$ALLOC_BYTES" ] || { echo "the allocation census of the candidate failed:"; cat "$WORK/ac.cand.err"; exit 1; }
 CAP_KIB=$((2 * 1024 * 1024))
 LIVE_PCT=$((100 * LIVE_KIB / CAP_KIB))
 echo "L2 self-compile peak live set $((LIVE_KIB / 1024)) MiB, ${LIVE_PCT}% of the 2 GiB a copying heap can hold (fails past 75%)"

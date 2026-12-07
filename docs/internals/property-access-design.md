@@ -120,7 +120,7 @@ Three facts about how members resolve today bound the design:
 
 ### A4. The one property syntax VL already has is compiler-owned, and so is its read-only rule
 
-`xs.length` and `s.length` are compiler-known members. B6 ([spec T7.4](../spec/types.md#t7-4)) rules this
+`xs.length` and `s.length` are compiler-known members. B6 ([spec T7.4](../spec/records.md#t7-4)) rules this
 already, and it is the nearest existing ruling to the question here:
 
 > Size members follow the uniform-access principle. `length` is a contract member via property

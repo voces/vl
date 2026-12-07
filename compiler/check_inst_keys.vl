@@ -47,7 +47,11 @@ import {
 } from "./check_elab_cap"
 import { idSetOf } from "./elab_fn_id"
 import { nodeTyIxOf } from "./check_node_tys"
-import { setMemberRetAt, substTyDeepUnbanked } from "./check_relate_core"
+import {
+  holeArgOpenOutsideSets,
+  setMemberRetAt,
+  substTyDeepUnbanked,
+} from "./check_relate_core"
 import { T, TY_NEVER, TY_VOID, TyFunc, mkFuncTy, tyAt } from "./check_types"
 import { tyHasTyVar } from "./tyquery"
 import {
@@ -824,10 +828,10 @@ export function instKeysAt(i: i32, j: i32): i32 {
   return if i >= 0 && i < ikRows.length && j >= 0 && j < ikRows[i].length { ikRows[i][j] } else { 0 }
 }
 
-// The key callee `d` takes at binding `names`/`tys`, made inside an instance of the enclosing
-// declaration bound at `encNames`/`encTys`. A name the check padded with `never` takes the
-// enclosing binding of that name, else is left to the elaboration's default (`elabCanon`). The
-// binding used is left in `ns`/`ts`, which the key's own body calls substitute with.
+// The key callee `d` takes at binding `names`/`tys`, inside an encloser bound at `encNames`/`encTys`.
+// A name the check padded with `never` takes the first (innermost) enclosing binding of that name,
+// else the elaboration's default (`elabCanon`). The binding used is left in `ns`/`ts`, which the
+// key's own body calls substitute with.
 function ikKeyFor(
   d: i32,
   names: string[],
@@ -842,7 +846,7 @@ function ikKeyFor(
     let t = tys[i]
     if t == TY_NEVER {
       let j = 0
-      while j < encNames.length && j < encTys.length {
+      while j < encNames.length && j < encTys.length && t == TY_NEVER {
         if encNames[j] == names[i] { t = encTys[j] }
         j = j + 1
       }
@@ -865,12 +869,10 @@ export function ikReadIn(r: i32, encFn: i32): boolean {
   return g == encFn
 }
 
-// Whether nested declaration `d` is instanced with its enclosing frame: a lambda, or a function
-// with no type parameter or un-annotated parameter of its own.
+// Whether nested declaration `d` is instanced with its enclosing frame: a function or lambda with
+// no type parameter or un-annotated parameter of its own.
 export function ikSharesEncloser(d: i32): boolean {
-  if cwEnclosingFnOf(d) < 0 { return false }
-  const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-  return f is FuncDecl && (fnNameIsLambda(f.fnName) || !fnDeclIsOpenAt(d))
+  return cwEnclosingFnOf(d) >= 0 && !fnDeclIsOpenAt(d)
 }
 
 // The key row `r` closes to, read inside the instance of `encFn` bound at `encNames`/`encTys`
@@ -1075,6 +1077,15 @@ function ikReadsTyParam(f: FuncDecl, p: i32): boolean {
 export function ikClosed(tys: i32[]): boolean {
   for t in tys {
     if t < 0 || tyHasTyVar(t) && elabFnSetOf(t).length == 0 { return false }
+  }
+  return true
+}
+
+// Whether each of `tys` is closed outside the function sets it holds, as the check reads a set
+// call's arguments (`holeArgOpenOutsideSets`): a record, list or union of sets is closed.
+export function ikClosedOutsideSets(tys: i32[]): boolean {
+  for t in tys {
+    if t < 0 || holeArgOpenOutsideSets(t, []) { return false }
   }
   return true
 }

@@ -506,7 +506,7 @@ Full entry: [open-rulings.md at `0136e6f99b47`, line 796](https://github.com/voc
 
 ### width-view-equality — what does `==` mean on two views? — RULED (owner) 2026-11-12, refined by the owner 2026-12-06: by value, recursively; narrowing never changes it, and the concrete type underneath does not enter
 
-The rule is [types.md §T4.3](../spec/types.md#t4-3). Full entry: [open-rulings.md at `0136e6f99b47`, line 803](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L803).
+The rule is [records.md §T4.3](../spec/records.md#t4-3). Full entry: [open-rulings.md at `0136e6f99b47`, line 803](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L803).
 
 ### union-twins-one-type — are two separately declared but identical unions one type? — not an owner question; withdrawn 2026-11-12
 
@@ -897,7 +897,7 @@ a recommendation. The spec's own questions are in `docs/spec/OPEN-QUESTIONS.md`.
 - **A13, a `"+"`-named struct field.** Is such a field spellable? Today it is a parse error.
 - **D12131 / D2721, polymorphic recursion.** RULED (owner) 2026-11-14: refused for now (a); a
   uniform boxed representation for the generics the growth test flags (b) is backlogged in ROADMAP.md.
-  A depth cap was not taken. [spec T9.1](../spec/types.md#t9-1) carries it.
+  A depth cap was not taken. [spec T9.1](../spec/functions.md#t9-1) carries it.
 - **H4.1, a `u8` value type.** Brief: `docs/internals/selfhost-gaps.md` §H4.1.
 - **A-destructure.** Object, array and parameter destructuring (`const { x, y } = p`,
   `function f({ x, y }: Pt)`). List destructuring is bounded by the no-tuples ruling.
@@ -1032,4 +1032,4 @@ Full entry: [open-rulings.md at `0136e6f99b47`, line 1943](https://github.com/vo
 
 ### `function g() { return voidCall() }` — RULED 2026-08-18: allowed; `void` becomes a unit type
 
-Recorded in [spec N2.2](../spec/narrowing.md#n2-2) and [spec T6.1](../spec/types.md#t6-1). Full entry: [open-rulings.md at `0136e6f99b47`, line 1987](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1987).
+Recorded in [spec N2.2](../spec/narrowing.md#n2-2) and [spec T6.1](../spec/records.md#t6-1). Full entry: [open-rulings.md at `0136e6f99b47`, line 1987](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1987).

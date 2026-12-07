@@ -17,7 +17,7 @@ that? Similar to JS? Or is that a footgun?"*
 
 Ten decisions, in the synthesis's order, each as the owner ruled it. Build order and
 acceptance are in `ROADMAP.md` A15; the rules are
-[spec T4.3](../spec/types.md#t4-3), [E3.4](../spec/expressions.md#e3-4) and [T7.3](../spec/types.md#t7-3).
+[spec T4.3](../spec/records.md#t4-3), [E3.4](../spec/expressions.md#e3-4) and [T7.3](../spec/records.md#t7-3).
 
 1. **Spelling: `===` / `!==`.** Kotlin kept `===` with structural `==` and retrofitted
    diagnostics for the value-typed cases; Dart removed it. VL takes Kotlin's route knowing

@@ -8,8 +8,8 @@ key at the argument's own type. A call can also key at the closed signature with
 the hole row whose call is -1 (step 4). The set has three records today: the type's set
 (`elabFnSetTy`), `$fs`, and `ekBindSetTy`.
 
-**Spec:** [T9](../../spec/types.md#t9) (a generic body's node types are its template's under the
-instance's binding) and [T8](../../spec/types.md#t8) (a function value's type is its signature);
+**Spec:** [T9](../../spec/functions.md#t9) (a generic body's node types are its template's under the
+instance's binding) and [T8](../../spec/functions.md#t8) (a function value's type is its signature);
 no new rule.
 
 **Invariant.** Every instance key entry a function value binds (a hole parameter, or a type

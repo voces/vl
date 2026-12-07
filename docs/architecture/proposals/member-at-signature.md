@@ -4,7 +4,7 @@
 
 **Status:** planned
 
-**Spec:** [T8.3](../../spec/types.md#t8-3) (a function used at another function type behaves
+**Spec:** [T8.3](../../spec/functions.md#t8-3) (a function used at another function type behaves
 exactly as a hand-written wrapper would); no new rule.
 
 **Invariant.** Every call through a class [`fnrep`](../fnrep/README.md) decides, at signature `s`,

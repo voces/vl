@@ -448,7 +448,7 @@ export class Parser {
       const name = this.ident();
       const opt = this.eat("?");
       const declared = this.eat(":") ? this.ty() : null;
-      // An optional parameter `b?: T` has type `T | null` (types.md §T8.2).
+      // An optional parameter `b?: T` has type `T | null` (functions.md §T8.2).
       const ty: Ty | null = opt && declared ? { k: "union", arms: [declared, { k: "null" }] } : declared;
       const def = this.eat("=") ? this.expr() : null;
       ps.push({ name, ty, def, opt, rest });

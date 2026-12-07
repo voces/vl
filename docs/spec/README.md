@@ -13,7 +13,9 @@ marked where the compiler has not caught up.
 | chapter | covers |
 | --- | --- |
 | [lexical.md](lexical.md) | source text, comments, identifiers, keywords, literals, operators, line continuation |
-| [types.md](types.md) | primitives, literal types, unions, records, nullability, lists, maps and sets, functions, generics, nominal types |
+| [types.md](types.md) | primitives, literals and inference, literal types, unions |
+| [records.md](records.md) | records, nullability, lists, maps and sets |
+| [functions.md](functions.md) | function types, generics, aliases and nominal types, `typeof` in a type |
 | [expressions.md](expressions.md) | operators, mixed numeric operands, constant arithmetic, casts, evaluation order, calls, indexing, block values, lambdas, list spread |
 | [statements.md](statements.md) | programs, bindings, scope, blocks, `if`, loops, labels and loop values, `match`, `return` and `never`, local declarations |
 | [narrowing.md](narrowing.md) | narrowable places, null tests, `is`, literal and discriminant tests, where a fact holds, writes and joins, what ends a fact |
@@ -30,7 +32,7 @@ A change to a rule here is reviewed against the languages in
 ## Design principles
 
 * **One spelling.** The language spells each thing one way. A second spelling is chosen, and
-  its rule says so, like `Map<K, V>` beside `{[K]: V}` ([types.md §T7.1](types.md#t7-1)).
+  its rule says so, like `Map<K, V>` beside `{[K]: V}` ([records.md §T7.1](records.md#t7-1)).
 
 ## Conventions
 
@@ -82,7 +84,7 @@ saying what it is for ("It exists for …"). The sentence is one line of intent,
 argument; the argument, when one is needed, is the rule's `Why:` line.
 
 **Rule ids and links.** A rule's id (`T4.6`) is stable, and so is its anchor
-(`types.md#t4-6`), which every rule and section carries. Every
+(`records.md#t4-6`), which every rule and section carries. Every
 cross-reference is a link: a rule id or a chapter name. The spec links only within itself; documents about the
 compiler link into the spec, not the other way. `vl run scripts/spec-links.vl` writes the anchors and
 links, and the spec test reds on a duplicate anchor, a link that resolves to nothing, or a rule
