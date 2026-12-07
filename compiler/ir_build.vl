@@ -19602,7 +19602,61 @@ function asUnion(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
   const bx = if n.asMode == "prop" { asMissReturned(b, n, ix, v, ty, lit) } else { -1 }
   if ibMiss != "" { return v }
   const bv: Opnd = if bx >= 0 { { ov: bx } } else { v }
+  // Past the propagating miss the box holds a target member: at a target not stored as a box (a
+  // niche `T | null`), the kept value is converted to the target's rep as a delivery is.
+  if n.asMode == "prop" && !(repNodeAt(rep) is RBox) && !boxedNullable(rep) {
+    const vr = irBOpRep(v)
+    const opTy = nodeTyAt(unwrapParen(n.asObj), ibFnIx)
+    const kept = if bx >= 0 { bv } else { irBLetTempTy(b, { auV: v, auAt: ix, auMissed: false }, ix, vr, opTy) }
+    if ibMiss != "" { return v }
+    return boxKeptAtNiche(b, kept, ix, rep, ty, opTy)
+  }
   return irBLetTemp(b, { auV: bv, auAt: ix, auMissed: bx >= 0 }, ix, rep)
+}
+
+// Value `v`, a box (or a nullable box) holding a member of niche target `ty` (one heap member and
+// `null`, rep `rep`), at that rep: `null` where it holds null, else its member narrowed out of the
+// box, each delivered at `rep` as a delivery is.
+function boxKeptAtNiche(
+  b: i32[],
+  v: Opnd,
+  ix: i32,
+  rep: i32,
+  ty: i32,
+  opTy: i32,
+): Opnd {
+  const inner = subtractTy(ty, TY_NULL)
+  const ir = if inner >= 0 { repNodeOfTy(inner) } else { -1 }
+  if ir < 0 || tyMembersOrSelf(inner).length != 1 {
+    return irBMiss("union cast niche kept member")
+  }
+  const kv = irVarNew(ib, irBOpRep(v), opTy, "local", -1)
+  irBNode(b, { asDst: kv, asSrc: v }, -1, ibNoValue, ix)
+  const kept: Opnd = { ov: kv }
+  const out = irVarNew(ib, rep, ty, "local", -1)
+  const isNull = testNull(b, kept, ix)
+  const nb: i32[] = []
+  const nc = repTemp(
+    nb,
+    { nuAt: unwrapParen(ix), nuOwn: NULL_OWN_NONE, nuRead: [] },
+    ix,
+    rep,
+  )
+  irBNode(nb, { asDst: out, asSrc: nc }, -1, ibNoValue, ix)
+  const vb: i32[] = []
+  // The narrow reads the box past its null.
+  const bo = readNonNull(vb, kept, ix)
+  const ak = if repNodeAt(ir) is RRecord { -1 } else { boxAtomKindOfMemberTy(inner) }
+  const nr: RBoxNarrow = { bnV: bo, bnAt: ix, bnRep: ir, bnAtom: ak, bnCon: -1 }
+  const nv = irBLetTempTy(vb, nr, ix, ir, inner)
+  const vc0 = irConvert(vb, nv, rep, ty, ix)
+  // A member the target's rep holds as it stands is retagged at it, as the variable reads.
+  const vc = if ibMiss == "" && irBOpRep(vc0) != rep { repTempTy(vb, { rgV: vc0 }, ix, rep, ty) } else { vc0 }
+  irBNode(vb, { asDst: out, asSrc: vc }, -1, ibNoValue, ix)
+  if ibMiss != "" { return kept }
+  irBNode(b, sIf(isNull, nb, vb, -1, true), -1, ibNoValue, ix)
+  const o: Opnd = { ov: out }
+  return o
 }
 
 // A propagating cast's miss returns its remainder `R` as `return` of an `R` is delivered
@@ -19937,6 +19991,15 @@ function asOneList(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
 // The propagating `as` over a niche-repped `T | null` operand: the operand built inside the block,
 // whose null path returns the function's null (`RRetNull`) and leaves legacy's `unreachable`.
 function asNicheProp(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
+  // A target that holds every member of the operand propagates nothing: the cast is its operand.
+  const opTy = nodeTyAt(unwrapParen(n.asObj), ibFnIx)
+  const tgt = outTyOf(ix, rep)
+  if opTy >= 0 && tgt >= 0 && subtractTy(opTy, tgt) < 0 {
+    const w = irBExpr(b, n.asObj)
+    if ibMiss != "" { return w }
+    if irBOpRep(w) != rep { return irBMiss("union cast niche rep") }
+    return w
+  }
   if asPropNicheHeapOf(n.asObj, ibFnIx) < 0 {
     return irBMiss("union cast niche propagate heap")
   }
