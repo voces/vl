@@ -515,6 +515,7 @@ import {
 } from "./check_ty_rep"
 import {
   fnTyHasHole,
+  nullOnlyFaceTy,
   numericVariantUncovered,
   operandKind,
   tpApartConcrete,
@@ -11156,6 +11157,15 @@ function optCallPinRet(callee: i32, ret: i32): i32 {
   return if row >= 0 && hdKind[row] == HD_OFLD { mkNullableTy(ret) } else { ret }
 }
 
+// Whether written place `place`, a derived hole, is an index read off a receiver that pins to
+// a map: a map cell, whose read may miss whatever was written.
+function hwrPinIsMapCell(place: i32, bNames: string[], bTys: i32[]): boolean {
+  const r = hdRowOf(place)
+  if r < 0 || hdKind[r] != HD_ELEMV { return false }
+  const recv = substHoleTy(hdBase[r], bNames, bTys)
+  return recv >= 0 && mapPinReadTy(recv) >= 0
+}
+
 // The type of `r?.prop` for a receiver pinned at `pin` (`HD_OFLD`): the field of its non-null
 // face, nullable when the pin admits `null`. A union face reads a field every member types the
 // same. -1 when that face has no such field.
@@ -11301,6 +11311,10 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     const nPin = substHoleTy(hdBase[row], bNames, bTys)
     if nPin < 0 { return -1 }
     if tyIsHole(nPin) { return rebaseHoleUnder(row, nPin, bNames, bTys) }
+    if nAlt == TY_NULL {
+      const nNever = nullOnlyFaceTy(nPin)
+      if nNever >= 0 { return nNever }
+    }
     const nRest = subtractTy(nPin, nAlt)
     if nRest >= 0 { return nRest }
     return nPin
@@ -11351,6 +11365,8 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     const hPin = substHoleTy(hdBase[row], bNames, bTys)
     if hPin < 0 { return -1 }
     if tyIsHole(hPin) { return rebaseHoleUnder(row, hPin, bNames, bTys) }
+    // A map cell's `null` is the miss, so a write leaves it, as on a written map (`placeIsMapCell`).
+    if hwrPinIsMapCell(hdBase[row], bNames, bTys) { return hPin }
     return writeMemberTy(hPin, hdInner[row])
   }
   // The two facts at the pin, joined; over a pin that is itself a hole, the same join re-minted
