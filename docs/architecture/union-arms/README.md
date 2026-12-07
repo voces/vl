@@ -83,9 +83,9 @@ written into an un-annotated map and read into a union-typed place is built at t
 a `const` bound to it is, because the checker already accepts the spelling; reads at two disagreeing
 arms are refused at check, never resolved by a pick.
 
-Every union the checker admits has members of distinct representations, or `is` could not read
-them apart: a brand is erased to its base (spec T10.2). The checker refuses one where it is
-written, where a generic's template spells it at a call or an instance key
+**Precondition.** Every union the checker admits has members of distinct representations, or `is`
+could not read them apart: a brand is erased to its base (spec T10.2). The checker refuses one where
+it is written, where a generic's template spells it at a call or an instance key
 ([`inst`](../inst/README.md)), and, for a union a join mints (an `if` or `match` value, a list
 literal, `??`, an inferred result), where the program binds it (a declaration, a parameter, a
 function's type, a called instance's binding) or reads its tag (`is`, `match`, `as`). A union only
@@ -166,6 +166,9 @@ the rep, and several conversions between disciplines are missing.
   [`inst`](../inst/README.md) gaps); removed with them. A union one instance's key binds and another
   instance's template spells is reported at both calls; removed when the call-time and key-time
   judgements are one.
+- The binding-and-tag-read judgement skips a clash another site already reported by matching the
+  reported message, not the clashing pair; it only ever suppresses a second report of a program
+  already refused. Removed when each decider records the pair it refused.
 
 - Legacy: a tag-tested cast to a target whose arms are several tags returns the box as it stands
   (`compiler/wasmEmit.vl:emitAsUnionTail`), right only at a box rep. At a `T | null` niche the IR
