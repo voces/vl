@@ -1,0 +1,248 @@
+// `std:fs` reads into linear memory over a file bigger than one read: `readFileInto` lands a whole
+// 4 MiB file in one Buf byte for byte, `readFileRangeInto` walks it in windows of one reused Buf,
+// a Buf smaller than the file fills exactly and `dstOff` assembles the rest, and the two ranged
+// reads agree at a 3 MiB offset. The corpus's sixteen-byte fixture cannot show any of that.
+
+import { fail, it } from "std:test"
+import { toString } from "std:fmt"
+import { decodeUtf8Lossy } from "std:utf8"
+import { join, split } from "std:str"
+import { ProcessOutput, runProgramWith } from "std:process"
+import { Buffer, store8 } from "std:buffer"
+import { IoError, writeFile } from "std:fs"
+import { env, scratchDir, writeIn } from "./support/harness"
+
+const SIZE = 4194304
+
+// Byte `i` holds `i % 251`; a prime stride puts no repeat on a power-of-two window boundary, so a
+// window read from the wrong offset differs at every position.
+function makePattern(dir: string): string {
+  const path = dir + "/pattern.bin"
+  const b = Buffer(SIZE)
+  let i = 0
+  while i < SIZE {
+    store8(b, i, i % 251)
+    i = i + 1
+  }
+  const w = writeFile(path, b)
+  if w is IoError { fail("could not write " + path + ": " + w.msg) }
+  return path
+}
+
+// Compile and run `src` through the native `vl`; its stdout, trailing whitespace trimmed.
+function run(name: string, src: string): string {
+  const entry = writeIn(scratchDir(name + "-src"), "probe.vl", src)
+  const r = runProgramWith(
+    env("VL_BIN"),
+    ["run", entry, "--compiler", env("VL_COMPILER_WASM")],
+    { cwd: null, stdin: null, env: [{ name: "NO_COLOR", value: "1" }] },
+  )
+  if !(r is ProcessOutput) { fail("could not start vl: " + r.msg) }
+  const out = decodeUtf8Lossy(r.stdout)
+  if r.code != 0 {
+    fail(
+      "`vl run` exited "
+        + toString(r.code)
+        + "\nstdout:\n"
+        + out
+        + "\nstderr:\n"
+        + decodeUtf8Lossy(r.stderr),
+    )
+  }
+  let n = out.length
+  while n > 0 && (out[n - 1] == 10 || out[n - 1] == 32) { n = n - 1 }
+  return out.slice(0, n)
+}
+
+function check(got: string, want: string[]) {
+  const w = join(want, "\n")
+  if got != w { fail("want:\n" + w + "\ngot:\n" + got) }
+}
+
+function lines(ls: string[]): string { return join(ls, "\n") + "\n" }
+
+// The whole file into ONE buffer, every byte checked: the bytes arrive where the caller put the
+// buffer and nothing the size of the file is allocated on the way.
+it(
+  "std:fs: readFileInto lands a whole 4 MiB file in one Buf, byte for byte",
+  () => {
+    const path = makePattern(scratchDir("std-fs-into-whole"))
+    const got = run(
+      "std-fs-into-whole",
+      lines(
+        [
+          "import { Buffer, loadU8 } from \"std:buffer\"",
+          "import { IoError, readFileInto } from \"std:fs\"",
+          "import { toString } from \"std:fmt\"",
+          "",
+          "const b = Buffer(" + toString(SIZE) + ")",
+          "const n = readFileInto(\"" + path + "\", b, 0)",
+          "if n is IoError {",
+          "  print(\"ERR \" + toString(n.code))",
+          "} else {",
+          "  print(\"N \" + toString(n))",
+          "  let bad = 0",
+          "  let i = 0",
+          "  while i < n {",
+          "    if loadU8(b, i) != i % 251 { bad = bad + 1 }",
+          "    i = i + 1",
+          "  }",
+          "  print(\"BAD \" + toString(bad))",
+          "}",
+        ],
+      ),
+    )
+    check(got, ["N " + toString(SIZE), "BAD 0"])
+  },
+)
+
+// The scan a consumer writes: one buffer reused window after window, advancing by what came back
+// and stopping on the 0 that says the file is over; each byte is checked against its file offset.
+it(
+  "std:fs: readFileRangeInto walks a file in windows of one reused Buf",
+  () => {
+    const path = makePattern(scratchDir("std-fs-into-scan"))
+    const got = run(
+      "std-fs-into-scan",
+      lines(
+        [
+          "import { Buffer, loadU8 } from \"std:buffer\"",
+          "import { IoError, readFileRangeInto } from \"std:fs\"",
+          "import { toString } from \"std:fmt\"",
+          "",
+          "const WIN = 65536",
+          "const b = Buffer(WIN)",
+          "let total: i64 = 0",
+          "let at: i64 = 0",
+          "let bad = 0",
+          "let windows = 0",
+          "let going = true",
+          "while going {",
+          "  const n = readFileRangeInto(\"" + path + "\", at, b, 0)",
+          "  if n is IoError {",
+          "    print(\"ERR \" + toString(n.code))",
+          "    going = false",
+          "  } else {",
+          "    if n == 0 {",
+          "      going = false",
+          "    } else {",
+          "      windows = windows + 1",
+          "      let i = 0",
+          "      while i < n {",
+          "        if loadU8(b, i) != (at + i) % 251 { bad = bad + 1 }",
+          "        i = i + 1",
+          "      }",
+          "      total = total + n",
+          "      at = at + n",
+          "    }",
+          "  }",
+          "}",
+          "print(\"TOTAL \" + toString(total))",
+          "print(\"WINDOWS \" + toString(windows))",
+          "print(\"BAD \" + toString(bad))",
+        ],
+      ),
+    )
+    check(
+      got,
+      ["TOTAL " + toString(SIZE), "WINDOWS " + toString(SIZE / 65536), "BAD 0"],
+    )
+  },
+)
+
+// A buffer smaller than the file fills exactly, and a second read at the destination offset the
+// first ended at continues where it left off; a `dstOff` with no room is 0, not an error.
+it(
+  "std:fs: a Buf smaller than the file fills exactly, and dstOff assembles it",
+  () => {
+    const path = makePattern(scratchDir("std-fs-into-part"))
+    const got = run(
+      "std-fs-into-part",
+      lines(
+        [
+          "import { Buffer, loadU8 } from \"std:buffer\"",
+          "import { IoError, readFileInto, readFileRangeInto } from \"std:fs\"",
+          "import { toString } from \"std:fmt\"",
+          "",
+          "const HALF = 1000",
+          "const b = Buffer(2 * HALF)",
+          "",
+          "const first = readFileInto(\"" + path + "\", b, 0)",
+          "if first is IoError { print(\"ERR1 \" + toString(first.code)) } else {",
+          "  print(\"FIRST \" + toString(first))",
+          "}",
+          "",
+          "const second = readFileRangeInto(\""
+            + path
+            + "\", HALF, b, HALF)",
+          "if second is IoError { print(\"ERR2 \" + toString(second.code)) } else {",
+          "  print(\"SECOND \" + toString(second))",
+          "}",
+          "",
+          "const nothing = readFileInto(\"" + path + "\", b, 2 * HALF)",
+          "if nothing is IoError { print(\"ERR3 \" + toString(nothing.code)) } else {",
+          "  print(\"NONE \" + toString(nothing))",
+          "}",
+          "",
+          "let bad = 0",
+          "let i = 0",
+          "while i < 2 * HALF {",
+          "  if loadU8(b, i) != i % 251 { bad = bad + 1 }",
+          "  i = i + 1",
+          "}",
+          "print(\"BAD \" + toString(bad))",
+        ],
+      ),
+    )
+    check(got, ["FIRST 2000", "SECOND 1000", "NONE 0", "BAD 0"])
+  },
+)
+
+// The two reads answer the same bytes, so a scan can move from the allocating one to the one that
+// writes into memory; asserted past 3 MiB so it survives the host's seek and read loop.
+it(
+  "std:fs: readFileRangeInto agrees with readFileRange at a 3 MiB offset",
+  () => {
+    const path = makePattern(scratchDir("std-fs-into-agree"))
+    const off = 3 * 1024 * 1024 + 12345
+    const got = run(
+      "std-fs-into-agree",
+      lines(
+        [
+          "import { Buffer, loadU8 } from \"std:buffer\"",
+          "import { IoError, readFileRange, readFileRangeInto } from \"std:fs\"",
+          "import { toString } from \"std:fmt\"",
+          "",
+          "const LEN = 4096",
+          "const b = Buffer(LEN)",
+          "const n = readFileRangeInto(\""
+            + path
+            + "\", "
+            + toString(off)
+            + ", b, 0)",
+          "const want = readFileRange(\""
+            + path
+            + "\", "
+            + toString(off)
+            + ", LEN)",
+          "if n is IoError {",
+          "  print(\"ERR \" + toString(n.code))",
+          "} else if want is IoError {",
+          "  print(\"WERR \" + toString(want.code))",
+          "} else {",
+          "  print(\"N \" + toString(n) + \" \" + toString(want.length))",
+          "  let bad = 0",
+          "  let i = 0",
+          "  while i < want.length {",
+          "    if loadU8(b, i) != want[i] { bad = bad + 1 }",
+          "    i = i + 1",
+          "  }",
+          "  print(\"BAD \" + toString(bad))",
+          "  print(\"FIRST \" + toString(loadU8(b, 0)))",
+          "}",
+        ],
+      ),
+    )
+    check(got, ["N 4096 4096", "BAD 0", "FIRST " + toString(off % 251)])
+  },
+)
