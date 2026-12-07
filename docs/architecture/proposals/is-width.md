@@ -17,7 +17,8 @@ narrows to itself, never to the pattern.
 
 **Invariant (brands).** `isTestMemberAnswer` answers 0 for every pair whose nominal names differ
 at any depth (T10.2), at an instance as where written: `isTestBrandApart` is that fact for a whole
-operand, which `isPreArmOf` decides "never" on, and every other decided rung vetoes on the answer.
+operand, which `isPreArmOf` decides "never" on before any other rung, and `fits`, whose cover
+test does not see a brand beside its base across a tested union, vetoes on the answer.
 
 ## Prevents by construction
 
@@ -115,8 +116,8 @@ the same rows. A template and each instance over a box answer alike.
 - the run-time tag ladder over a union operand that mixes a member a brand keeps apart with one the
   test admits reads a brand's tag as its base's, so a base member holds as the brand;
 - a literal-typed operand is re-answered after the decided rung, without the relation;
-- the decided rungs keep their own tests (`tyUnionCovers`, the pin tests), which the relation
-  only vetoes, since it is not yet a sound decider for an empty list, a function set or an `i64`
+- the decided rungs keep their own tests (`tyUnionCovers`, the pin tests) after the brand rung,
+  since the relation is not yet a sound decider for an empty list, a function set or an `i64`
   literal set; and `compiler/emit_plan_union.vl:monoStaticIsResult` decides by its own equality
   arms (`tySameSet`, `tySameSpelled`).
 
