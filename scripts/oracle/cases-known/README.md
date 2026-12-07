@@ -8,7 +8,7 @@ oracle lacks a rule the compiler implements by a ruling, `spec:` the spec is sil
 filed row, `pin:` a wrong pin). A `msg:` family is grouped by the oracle's fault message, not by
 an ablation.
 
-Seven families are filed; every other `@run` case the oracle runs agrees with its pin. A new divergence is
+Eight families are filed; every other `@run` case the oracle runs agrees with its pin. A new divergence is
 delta-debugged to a minimal witness (a line stays removed only while VL still runs and the
 oracle's fault message holds) and confirmed by a one-line probe before its family is named.
 
@@ -21,6 +21,7 @@ oracle's fault message holds) and confirmed by a one-line probe before its famil
 | `holder-push-element` | a list pushed into an un-annotated list of lists takes the holder's element type (`keep = [[1]]; keep.push(x)` makes `x` an `i32[]`), so `x is string[]` is false while `x` is empty; the oracle has no rule unifying an un-annotated list's element with a holder it is pushed into, and answers an empty list's `is` by its emptiness. Oracle gap, VL correct (coordinator ruling, 2026-12-04) | D18413, coordinator ruling 2026-12-04 | `lists/unannotated-holder-push-fixes-the-pushed-list.vl` |
 | `value-if-empty-join` | an unwritten `[]` arm of a value `if` beside a fixed list keeps its own element until a write reaches the join, so `is string[]` of the bound value is true (`const xs = if c { [] } else { [1] }`); the oracle pins the literal at the join and answers `other`, while it agrees on the function spelling (`either(c, [], [1])`). Oracle gap, VL correct | T6.1 | `lists/is-list-value-if-join-beside-literal.vl` |
 | `map-arm-storage-twin` | a map member delivered into a union that holds it only as another map takes the destination map stored as it (`A = {[string]: string}` into `C \| B \| i32` with `B = {[string]: string \| null}` is `B`), so `is B` holds; the oracle's `is` falls back to a conforming arm only for records, so the map matches no arm. Oracle gap, VL correct (coordinator ruling, 2026-12-05) | `union-arms` step 7, D18550, coordinator ruling 2026-12-05 | `maps/union-map-member-retag-picks-storage-twin.vl` |
+| `fn-union-arm-conversion` | a function delivered into a union lands in the one function arm it converts to (`t: (k: K) => K` into `((k: K) => string) \| i32`), so `is` that arm holds; the oracle tags only an arm the signature matches exactly, so the value stays untagged and `is` answers false. Oracle gap, VL correct | T8.3 | `closures/litunion-result-as-string-fn.vl` |
 
 ## Scope: what the oracle skips on purpose
 
