@@ -1976,8 +1976,20 @@ function hcHeapLeafId(ft: i32): i32 {
     a.push(hcHeapLeafId(tyValOf(t)))
     return internId(HC_MAP, a, 3 + internLen(a[0]) + internLen(a[1]))
   }
+  // A record holding a tagged leaf keys each field at its storage; met again inside itself, at
+  // its canonical id.
+  if t is TyObj {
+    if i32ListHas(hcLeafPath, ft) { return repIdOf(ft, "canon") }
+    hcLeafPath.push(ft)
+    const o = hcCanonObjId(t, "canon", true)
+    hcLeafPath.pop()
+    return o
+  }
   return hcPrimId("i32")
 }
+
+// The records `hcHeapLeafId` is inside.
+let hcLeafPath: i32[] = []
 
 // A struct row type's heap identity: `repRowId`, with each tagged function leaf keyed as its
 // `i32` id, so rows apart only in the set group they hold share one heap type.
@@ -1994,22 +2006,31 @@ function repHeapId(ty: i32): i32 {
   return repRowId(ty)
 }
 
-// Whether `ft` is a tagged function type under list, map-value and non-union nullable layers.
+// Whether `ft` holds a tagged function type at any depth of list, map-value and non-union
+// nullable layers, and of records below them; a record field keys its own fields as a row.
 function hcHoldsTaggedLeaf(ft: i32): boolean {
-  let c = ft
-  while c >= 0 && c < T.tys.length {
-    const t = tyAt(c)
-    if t is TyFunc { return fnTagTyIsTagged(c) && fnTagSetOfTy(c) >= 0 }
-    if t is TyArray {
-      c = tyElemOf(t)
-    } else if t is TyMap && t.mSet != 1 {
-      c = tyValOf(t)
-    } else if t is TyNullable
-      && !nhInnerOpen(t.nInner)
-      && !(tyAt(t.nInner) is TyUnion) {
-      c = t.nInner
-    } else {
-      return false
+  if ft < 0 || ft >= T.tys.length || tyAt(ft) is TyObj { return false }
+  return hcHoldsTaggedIn(ft, [])
+}
+
+// `hcHoldsTaggedLeaf` inside the records `path`.
+function hcHoldsTaggedIn(c: i32, path: i32[]): boolean {
+  if c < 0 || c >= T.tys.length { return false }
+  const t = tyAt(c)
+  if t is TyFunc { return fnTagTyIsTagged(c) && fnTagSetOfTy(c) >= 0 }
+  if t is TyArray { return hcHoldsTaggedIn(tyElemOf(t), path) }
+  if t is TyMap { return t.mSet != 1 && hcHoldsTaggedIn(tyValOf(t), path) }
+  if t is TyNullable {
+    return !nhInnerOpen(t.nInner)
+      && !(tyAt(t.nInner) is TyUnion)
+      && hcHoldsTaggedIn(t.nInner, path)
+  }
+  if t is TyObj && !i32ListHas(path, c) {
+    const inner: i32[] = []
+    for p in path { inner.push(p) }
+    inner.push(c)
+    for f in t.objFieldTypes {
+      if hcHoldsTaggedIn(f, inner) { return true }
     }
   }
   return false
