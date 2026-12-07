@@ -27,10 +27,10 @@ import { programArgs } from "std:args"
 import { getEnv } from "std:env"
 import { runProgram } from "std:process"
 import { Utf8Error, decodeUtf8Lossy } from "std:utf8"
-import { parseI32 } from "std:fmt"
-import { split, startsWith, trim } from "std:str"
+import { parseI32, toString } from "std:fmt"
+import { join, split, startsWith, trim } from "std:str"
 import { sort } from "std:array"
-import { die, fixpointSeed } from "./lib/common"
+import { die, fanOutArgv, fixpointSeed } from "./lib/common"
 
 // The host that measures: `$VL_BIN` when set, for a host built to an isolated target.
 function vlBin(): string {
@@ -56,18 +56,68 @@ type Row = {
   gaps: i32,
 }
 
+// The text `vl check --codegen` prints under `$VL_LATE_DEMANDS=1` for `paths`: the `.vl` files
+// under them dealt round-robin to `$JOBS` (default 4) processes, which print per file, so the
+// split changes no row.
+function checkText(paths: string[], seed: string): string {
+  const fargs = ["-c", "find -L \"$@\" -name '*.vl' | LC_ALL=C sort", "find"]
+  for p in paths { fargs.push(p) }
+  const find = runProgram("sh", fargs)
+  if find is IoError { die("late-demands: cannot run find (\{find.msg})", 1) }
+  const files = split(decodeUtf8Lossy(find.stdout), "\n")
+  const mk = runProgram("mktemp", ["-d"])
+  if mk is IoError { die("late-demands: mktemp -d failed (\{mk.msg})", 1) }
+  const root = trim(decodeUtf8Lossy(mk.stdout))
+  const jv = getEnv("JOBS")
+  const jobs = if jv is string { parseI32(jv) ?? 4 } else { 4 }
+  const lists: string[][] = []
+  let k = 0
+  while k < jobs { lists.push([]); k = k + 1 }
+  k = 0
+  for f in files {
+    if f == "" { continue }
+    lists[k % jobs].push(f)
+    k = k + 1
+  }
+  const names: string[] = []
+  k = 0
+  for l in lists {
+    if l.length == 0 { continue }
+    const name = "\{root}/\{k}.list"
+    writeTextFile(name, join(l, "\n") + "\n")
+    names.push(name)
+    k = k + 1
+  }
+  writeTextFile("\{root}/jobs", join(names, "\n") + "\n")
+  const x = runProgram(
+    "sh",
+    fanOutArgv(
+      "\{root}/jobs",
+      toString(names.length),
+      [
+        "sh",
+        "-c",
+        "VL_LATE_DEMANDS=1 \"$1\" check --codegen ${2:+--compiler \"$2\"} $(cat \"$3\") > \"$3.out\" 2>&1; true",
+        "check",
+        VL,
+        seed,
+      ],
+    ),
+  )
+  if x is IoError { die("late-demands: cannot run sh (\{x.msg})", 1) }
+  let text = ""
+  for name in names {
+    const o = readTextFile(name + ".out")
+    if o is string { text = text + o + "\n" }
+  }
+  runProgram("rm", ["-rf", root])
+  return text
+}
+
 // The per-file rows `vl check --codegen` printed under `$VL_LATE_DEMANDS=1` for `paths`.
 function measure(paths: string[], seed: string): Row[] {
-  const args = ["VL_LATE_DEMANDS=1", VL, "check", "--codegen"]
-  if seed != "" {
-    args.push("--compiler")
-    args.push(seed)
-  }
-  for p in paths { args.push(p) }
-  const r = runProgram("env", args)
-  if r is IoError { die("late-demands: cannot run \{VL} (\{r.msg})", 1) }
   const rows: Row[] = []
-  const text = "\{decodeUtf8Lossy(r.stderr)}\n\{decodeUtf8Lossy(r.stdout)}"
+  const text = checkText(paths, seed)
   for line in split(text, "\n") {
     if !startsWith(line, PREFIX) { continue }
     const rest = line.slice(PREFIX.length, line.length)
