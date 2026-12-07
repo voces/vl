@@ -24,8 +24,9 @@ lowered:
    element or map-value place, a capture and its cell, a global read or write. Each creation of a
    function value (a named function read as a value, a lambda, a closure) is recorded as a member
    entering a place. Before the first unit is built, every row a declaration names is minted: a
-   frame's when it is laid out, every module cell's by reading its slot as the global section does
-   (`compiler/emit_sections.vl:cellSlotsMint`), so the walk records the IR the claim builds.
+   frame's when it is laid out, every module cell's when the global section counts the cells,
+   by reading its slot as it does again after the decision (`compiler/ir_build.vl:irCellDeclared`),
+   so the walk records the IR the claim builds.
 2. **Unify.** The shared union-find (`compiler/place_class.vl:pcJoin`) joins the two ends of
    every move, and merges the classes' container slots and cell pointees with them. A class's
    **members** are the declarations whose values flow into it; its signature set `S` is the sealed
@@ -93,8 +94,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
 ## Entry points
 
 - `compiler/place_class.vl:pcJoin`: the union-find this analysis and the check-time classes share.
-- `compiler/emit_sections.vl:buildCodePayload`: the order: cell rows, every prebuild, the decision,
-  then the global section.
+- `compiler/emit_sections.vl:buildCodePayload`: the order: every prebuild, the decision, then the
+  global section's entries; `emitGlobalSection` has minted the cells' rows before it.
 - `compiler/ir_build.vl:irFnrepDecideOnce`: runs the decision once over the prebuild, then drops
   the start bodies it touched so they build again.
 - `compiler/ir_fnrep.vl:irFnrepUnit`: records one unit's places, moves and creations.
