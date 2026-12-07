@@ -29,9 +29,9 @@ of its holes.
    hole, or the width a literal takes beside one) records its derivation, so a later pin can
    re-base it on the hole it came from, and the template's column holds it where the type depends
    on the hole. A read off a narrowed hole derives from the narrowed hole, so at each pin it reads
-   the members that pin's test leaves. A value `if` with one hole arm beside a closed one is a
-   derived join (`HD_ARMJ`), answered at each pin by the checker's arm join (`joinArmLit`, with the
-   literal arms the check saw). The field demand of a read off a record `is` remainder goes
+   the members that pin's test leaves. A parameter's hole, or a read off one, joined with `null`
+   or a closed type is kept apart as their union, which each pin joins again, as a declared
+   parameter's is (`compiler/check_tp_join.vl:tyParamBesideBare`, `joinTyParamNull`). The field demand of a read off a record `is` remainder goes
    to the hole the remainder narrows, so the call's argument check sees it member by member.
 3. **Return inference.** An un-annotated return is inferred from the body's returns once the body is
    checked. A recursion group has no callee to check first, so its members settle by a fixpoint:
@@ -126,8 +126,7 @@ derivation.
   removed by INST I3.
 - A derived hole's answer at a pin (`compiler/check_relate_core.vl:substHoleTyReal`) restates the
   checker's rule per derivation kind. `HD_GNOT` and `HD_HWR` read the checker's predicates
-  (`elseFaceEmpty`, `tyIsMapCellRecv`) and a coverage fact recorded at the mint, and a value
-  `if`'s `HD_ARMJ` reads `joinArmLit`; a narrowing's `HD_ARMJ` joins by `joinTys`, and `HD_COAL`,
+  (`elseFaceEmpty`, `tyIsMapCellRecv`) and a coverage fact recorded at the mint; `HD_COAL`,
   `HD_DISC` and `HD_TVW` still restate theirs. `gnotDeadAtPin` drops an arm's diagnostics by the
   template's wider rule (every variant passes the test), while the arm's type reads the
   instance's (`elseFaceEmpty`), since an empty list passes every list test. Removed by INST I3,
@@ -137,9 +136,8 @@ derivation.
   (`compiler/check_calls.vl:checkCallOnFuncTyGo`); a lambda takes its encloser's owner, so one
   is refused when its encloser is reached, called or not, where an unreached named function is
   not, since a lambda's holes take its encloser's owner (`tyVarOwner`); removed by INST I3,
-  where a lambda's call reads its scheme's solve. The template fact that step reads, a lambda
-  parameter linked to the hole callee's parameter it fills, is parked on branch
-  `claude/l2-holes-3-lambda-param`.
+  where a lambda's call reads its scheme's solve, and the template fact it reads, which this
+  mechanism does not yet record: a lambda parameter linked to the hole callee's parameter it fills.
 - `compiler/emit_mono.vl` refuses at emit an instance that grows on every call, for a cycle the
   call edges do not record; removed when every call edge, through any function-holding place,
   is recorded.

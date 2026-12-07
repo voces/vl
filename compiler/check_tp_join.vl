@@ -17,7 +17,9 @@ import {
 } from "./check_cursor"
 import {
   HD_BINOP,
+  HD_RET,
   hdAlt,
+  hdBase,
   hdKind,
   hdRootTy,
   hdRowOf,
@@ -109,10 +111,9 @@ export function joinTyParamNull(a: i32, b: i32) {
     // A hole's name starts with `?`; a declared parameter's is an identifier. A parameter's
     // hole in the body declaring it is one as well (D3303).
     if t.tvName.length > 0 && t.tvName[0] != "?"[0] { return mkNullableTy(tv) }
-    if (
-      tyIsNamedParamHole(tv)
-      && (tyParamOfInnermostBody(tv) || lamParamOfOpenBody(tv))
-    ) {
+    // So is a read off one (`v.tag`), which each pin re-joins with the null.
+    const pr = if tyIsNamedParamHole(tv) { tv } else { paramHoleRootOf(tv) }
+    if pr >= 0 && (tyParamOfInnermostBody(pr) || lamParamOfOpenBody(pr)) {
       noteHoleTpJoin(tv)
       return mkNullableTy(tv)
     }
@@ -134,6 +135,20 @@ function tyIsNamedParamHole(t: i32): boolean {
   return false
 }
 
+// The parameter hole derived hole `t` reads off (a field, an element, a narrowing of it), or -1
+// for any other type or a read through a call's result, which the arrow facts decide.
+function paramHoleRootOf(t: i32): i32 {
+  let root = t
+  let row = hdRowOf(root)
+  if row < 0 { return -1 }
+  while row >= 0 {
+    if hdKind[row] == HD_RET { return -1 }
+    root = hdBase[row]
+    row = hdRowOf(root)
+  }
+  return if tyIsNamedParamHole(root) { root } else { -1 }
+}
+
 // Whether `t` is a declared type parameter or a parameter's hole (`tyIsNamedParamHole`).
 export function tyIsGradualParam(t: i32): boolean {
   return tyIsDeclaredParam(t) || tyIsNamedParamHole(t)
@@ -146,6 +161,7 @@ export function noteHoleTpJoin(t: i32) {
   for m0 in ms {
     let m = m0
     if tyIsNonNullHoleRead(m) { m = holeBaseTy(m) }
+    if !tyIsNamedParamHole(m) && paramHoleRootOf(m) >= 0 { m = paramHoleRootOf(m) }
     if tyIsNamedParamHole(m) {
       const mt = tyAt(m)
       if mt is TyVar && !(holeTpJoinNames.get(mt.tvName) ?? false) {
@@ -416,6 +432,8 @@ export function tyParamBesideBare(p: i32, c: i32): boolean {
   if c == TY_VOID || isNullTy(c) { return false }
   if tyIsNonNullHoleRead(p) { return tyParamBesideBare(holeBaseTy(p), c) }
   if tyIsNamedParamHole(p) { return holeParamBesideConcrete(p, c) }
+  const pr = paramHoleRootOf(p)
+  if pr >= 0 { return holeParamBesideConcrete(pr, c) }
   return tyParamBesideConcrete(p, c) && tyParamOfOpenBody(p)
 }
 
