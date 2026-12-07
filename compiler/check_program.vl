@@ -4,13 +4,11 @@ import { typeofPassReset, typeofTy } from "./check_typeof"
 import { ckPassNote } from "./check_stats"
 import { mkDerivedHole } from "./check_coal"
 import {
+  HDW_NO_CALL,
   HD_LITW,
-  HD_RET,
-  hdBase,
   hdField,
-  hdKind,
   hdMintFn,
-  hdRowOf,
+  hdRootThrough,
 } from "./check_hole_pins"
 import { numLitHoleMintFn } from "./check_num_adopt"
 // One whole-program check: `checkProgramPass` arms the tables, walks the program with
@@ -72,6 +70,7 @@ import {
   Paren,
   Program,
   RetStmt,
+  ShapeForm,
   Spread,
   StrLit,
   TypeDecl,
@@ -382,6 +381,7 @@ import {
   partIsStrLitSet,
 } from "./check_lit_union_spell"
 import { bindProgram, bindProgramAuditDrop } from "./bind"
+import { shapeErrAt, shapeErrMsg, shapeRefsRefuse } from "./check_shape_decl"
 import { intrinsicLaneValueMsg, ivLaneReads } from "./check_intrinsic_values"
 import {
   declaredStructUnionMembers,
@@ -4950,6 +4950,7 @@ export function checkProgramPass(rootIx: i32) {
   cwPicksFinalSet(false)
   elabParamUnreadReset()
   bindProgram(rootIx)
+  shapeDeclRefusals()
   // A bare-only type parameter whose parameters nothing relates binds per parameter (D15401).
   tyParamSplitBegin()
   let sp = 0
@@ -5941,6 +5942,8 @@ function gcNode(r: i32, ix: i32): i32 {
   if n is Program { return 0 }
   if n is ImportDecl { return 0 }
   if n is LoopVar { return 0 }
+  // The detach lowers every shape form before a getter body is costed.
+  if n is ShapeForm { return 0 }
   return 0
 }
 
@@ -6556,6 +6559,18 @@ function flushU8MixLits() {
   return 0
 }
 
+// The shape functions' declaration refusals and the refusal of each reference to one
+// (`compiler/check_shape_decl.vl`), raised on every pass, as the binder's facts are per pass.
+function shapeDeclRefusals() {
+  const n = shapeRefsRefuse()
+  let i = 0
+  while i < n {
+    tErr(shapeErrMsg[i], shapeErrAt[i])
+    i = i + 1
+  }
+  return 0
+}
+
 // A record type declaring a field twice is refused at the repeated field name, the ruling
 // D3484 made for literals applied to declarations (D3537). The parser records the pairs.
 function recDupFieldErrs() {
@@ -6659,14 +6674,8 @@ function hdMintPlain(k: i32, a: i32, b: i32, c: i32): i32 {
 // lowered), or from a parameter of the lambda whose body holds literal `at`, which that lambda's
 // key binds; and not through a call's result, which the arrow facts decide.
 function litHoleKeyed(h: i32, at: i32): boolean {
-  let root = h
-  let row = hdRowOf(root)
-  while row >= 0 {
-    if hdKind[row] == HD_RET { return false }
-    root = hdBase[row]
-    row = hdRowOf(root)
-  }
-  return gradualParamOfOpenBody(root) || lamParamOfBody(root, at)
+  const root = hdRootThrough(h, HDW_NO_CALL)
+  return root >= 0 && (gradualParamOfOpenBody(root) || lamParamOfBody(root, at))
 }
 
 // Whether `h` is a parameter hole of the lambda whose body holds node `at`: that lambda's instance

@@ -106,7 +106,7 @@ the prototype needed whole lines to match:
 | exact | ≥5 lines 6.2%, ≥10 1.2%, ≥20 0.1% | L=25 (≈3.8 lines) 10.9%, L=50 (≈7.6) 2.9%, L=100 (≈15) 0.4%, L=200 (≈30) 0.1% |
 | blind | ≥10 lines 11.1%, ≥20 3.2%, ≥40 0.6% | L=50 (≈7.6) 18.7%, L=100 (≈15) 3.7%, L=200 (≈30) 0.5%, L=400 (≈61) 0.1% |
 
-The test is `tests/vl_dup_census_test.ts`. Each of its fixtures plants one fact with a known
+The test is `tests/vl-scripts/dup_census.test.vl`. Each of its fixtures plants one fact with a known
 answer:
 
 * a 30-token clone in two files;

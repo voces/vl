@@ -138,6 +138,9 @@ const TABLE: Record<string, string> = {
   rlRowsMinted: "whether any ref-list row is interned",
   quoteLex: "a literal member's re-quoted lexeme",
   unwrapParen: "an expression under its parentheses",
+  cpsToUtf8: "a string literal's bytes",
+  decodeStr: "a string literal's code points, escapes decoded",
+  strToCps: "a string literal's raw code points",
 
   // A local slot, a capture or a name.
   armIdxSlot: "the local an arm-site read is held in",

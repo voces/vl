@@ -28,12 +28,14 @@ of its holes.
    the solver replays them in. A derived hole (a field, element, return or operand read off another
    hole, or the width a literal takes beside one) records its derivation, so a later pin can
    re-base it on the hole it came from, and the template's column holds it where the type depends
-   on the hole. A read off a narrowed hole derives from the narrowed hole, so at each pin it reads
+   on the hole. Every reader reaches a derived hole's root by one walk over the kinds it crosses
+   (`compiler/check_hole_pins.vl:hdRootThrough`). A read off a narrowed hole derives from the narrowed hole, so at each pin it reads
    the members that pin's test leaves. A union of inference holes (`_ | _`, an `if` over two
    parameters) reads as one hole that each pin answers as the union substituted
    (`compiler/check_tp_join.vl:tyHoleUnionView`, an `HD_ARMJ` of one fact), so a field, element or
-   loop read off it derives from every member. A parameter's hole, or a read off one, joined with `null`
-   or a closed type is kept apart as their union, which each pin joins again
+   loop read off it derives from every member. A parameter's hole or a declared type parameter, or a
+   read off either, joined with `null` or a closed type is kept apart as their union, which each pin
+   joins again
    (`compiler/check_tp_join.vl:tyParamBesideBare`, `joinTyParamNull`, over `paramHoleRootOf`).
    Beside `null`, so is a call's or an operator's result computed off one (`paramHoleRootVia`):
    the pin's answer may exclude `null`.
@@ -152,20 +154,18 @@ derivation.
   not, since a lambda's holes take its encloser's owner (`tyVarOwner`); removed by INST I3,
   where a lambda's call reads its scheme's solve, and the template fact it reads, which this
   mechanism does not yet record: a lambda parameter linked to the hole callee's parameter it fills.
-- A read off a parameter's hole is kept apart from a closed type only in the innermost body
-  declaring it, and only for a hole root reached through place reads (a call's or an operator's
-  result beside a closed type folds; kept apart, `[x + x, 7]` is refused at emit): a read off a
-  declared type parameter, a read inside a
-  lambda joined with a closed type, and a `??` over a read (`HD_COAL`, its own pin rule) still
-  fold into the read; the template's join also skips the checker's literal-union and held-record
-  steps (`litJoinOf`, `heldRecJoinOf`), which the instance's re-check applies. Removed by L2 S5,
-  which folds the root walk into `tyIsGradualParam`.
+- A read off a parameter is kept apart from a closed type only in the innermost body declaring
+  it, and only for a root reached through place reads (a call's or an operator's result beside a
+  closed type folds; kept apart, `[x + x, 7]` is refused at emit): a read inside a lambda joined
+  with a closed type, and a `??` over a read (`HD_COAL`, its own pin rule) still fold into the
+  read; the template's join also skips the checker's literal-union and held-record steps
+  (`litJoinOf`, `heldRecJoinOf`), which the instance's re-check applies. Removed by L2 S5.
 - Only a union whose every member is an inference hole reads as one view
   (`compiler/check_tp_join.vl:tyIsHoleUnion`). A union holding a hole beside a concrete member reads
   as its concrete part in the template, and one beside a declared type parameter as its first
   member, while the instance's re-check reads the whole union. A demand a read off the view makes
   is judged only at the pin, and its diagnostic names the union's first parameter. Removed by L2
-  S5, with the root walk above.
+  S5.
 - `compiler/emit_mono.vl` refuses at emit an instance that grows on every call, for a cycle the
   call edges do not record; removed when every call edge, through any function-holding place,
   is recorded.

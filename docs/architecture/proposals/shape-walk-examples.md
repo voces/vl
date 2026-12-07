@@ -695,7 +695,7 @@ function first<T>(x: T) {
 ```
 
 ```
-[ERROR]: `first` matches on its type parameter, so its result is annotated
+[ERROR]: `first` matches on its type parameter and returns a value, so its result is annotated: write `): <type>`
 ```
 
 **`infer` in a signature or an alias:**

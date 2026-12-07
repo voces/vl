@@ -1,5 +1,12 @@
 import { cloDeclOf } from "./wasmEmit"
-import { strViewFill, strViewHeader, strViewSlots } from "./ir_str_view"
+import {
+  strViewCacheSlot,
+  strViewFill,
+  strViewHeader,
+  strViewLazy,
+  strViewReset,
+  strViewSlots,
+} from "./ir_str_view_bytes"
 import { callRefBundleTail, convTableSlot } from "./fnrep_conv"
 import {
   fnrepBundleAt,
@@ -162,6 +169,7 @@ import {
   Paren,
   Program,
   RetStmt,
+  ShapeForm,
   Spread,
   StrLit,
   TypeDecl,
@@ -2423,10 +2431,12 @@ function callRef(r: RCallRef, tail: boolean) {
 // By open `tempRhsWrite`, innermost last, the temp it defines, or -1 for a read written again,
 // which defines none.
 let lwBuildDst: i32[] = []
-// Each split string view's header locals, by variable (`irStrViewSplit`), minted on first ask; and
-// the locals a slice temp's definition writes its header into instead of building one, by temp.
+// Each split string view's header locals, by variable (`irStrViewSplit`), minted on first ask; the
+// locals a slice temp's definition writes its header into instead of building one, by temp; and
+// each view's header cache (`strViewLazy`).
 let lwViewSlots: i32[][] = []
 let lwViewReq: i32[][] = []
+let lwViewCache: i32[] = []
 
 // Right-hand side `r` written again as a read, with no destination a built row is compared to.
 function rhsNoDst(r: Rhs) {
@@ -6703,7 +6713,7 @@ function irHoistRecv(ix: i32): i32 {
     return -1
   }
   const v = irReadVarOf(lw, ix)
-  if v >= 0 && isView(v) { return strViewHeader(viewSlotsOf(v)) }
+  if v >= 0 && isView(v) { return viewHeaderOf(v) }
   if v >= 0 {
     fbLocalGet(varSlot(v))
     return 0
@@ -6839,9 +6849,10 @@ function viewAssign(v: i32, src: Opnd, pending: i32[]): i32 {
   const t = if src is OVar { src.ov } else { -1 }
   viewReqSet(t, hdr)
   cond(src, pending)
-  // A source that did not take the request leaves a header, which fills the locals.
-  if viewReqTake(t).length == 3 || t < 0 { return strViewFill(hdr) }
-  return 0
+  // A source that did not take the request leaves a header, which fills the locals and the cache.
+  const c = viewCacheOf(v)
+  if viewReqTake(t).length == 3 || t < 0 { return strViewFill(hdr, c) }
+  return strViewReset(c)
 }
 
 // Whether variable `v` is a split view (`irStrViewSplit`): out of line, so the recursive
@@ -6854,6 +6865,22 @@ function viewSlotsOf(v: i32): i32[] {
   const s = strViewSlots()
   lwViewSlots[v] = s
   return s
+}
+
+// Split view `v`'s header cache, minted with its first ask: every split view has one, so a read
+// the lowering does not serve from the locals builds at most once a definition too.
+function viewCacheOf(v: i32): i32 {
+  if !isView(v) { return -1 }
+  while lwViewCache.length <= v { lwViewCache.push(-1) }
+  if lwViewCache[v] < 0 { lwViewCache[v] = strViewCacheSlot() }
+  return lwViewCache[v]
+}
+
+// Split view `v` as a header ref: its cache's, built from the locals on the first read.
+function viewHeaderOf(v: i32): i32 {
+  const c = viewCacheOf(v)
+  if c < 0 { return strViewHeader(viewSlotsOf(v)) }
+  return strViewLazy(viewSlotsOf(v), c)
 }
 
 // Asks temp `t`'s slice to write its header into `hdr`; a negative `t` asks nothing.
@@ -6875,7 +6902,7 @@ function viewReqTake(t: i32): i32[] {
 // A split view `v` read as a value: a header built from its locals.
 function viewAsHeader(v: i32): i32 {
   leaf()
-  return strViewHeader(viewSlotsOf(v))
+  return viewHeaderOf(v)
 }
 
 // The one reader of a string operand as a header in locals (backing, start, len): a split view's
@@ -6895,7 +6922,7 @@ export function irLViewOf(o: Opnd): i32[] {
   const s = strViewSlots()
   viewReqSet(v, s)
   irLOpnd(o)
-  if viewReqTake(v).length == 3 { strViewFill(s) }
+  if viewReqTake(v).length == 3 { strViewFill(s, -1) }
   return s
 }
 
@@ -9072,6 +9099,7 @@ function lwReset(f: IrFn, ctx: GlobalCtx, buf: u8[]) {
   lwBuildDst = []
   lwViewSlots = []
   lwViewReq = []
+  lwViewCache = []
   lwBuiltNow = []
   lwTempBuilt = []
   lwCurNode = -1
@@ -9217,6 +9245,7 @@ type LwFrame = {
   lfBuildDst: i32[],
   lfViewSlots: i32[][],
   lfViewReq: i32[][],
+  lfViewCache: i32[],
   lfBuiltNow: i32[],
   lfTempBuilt: i32[],
   lfVarHeaps: i32[],
@@ -9268,6 +9297,7 @@ function lwSave(): LwFrame {
     lfBuildDst: lwBuildDst,
     lfViewSlots: lwViewSlots,
     lfViewReq: lwViewReq,
+    lfViewCache: lwViewCache,
     lfBuiltNow: lwBuiltNow,
     lfTempBuilt: lwTempBuilt,
     lfVarHeaps: lwVarHeaps,
@@ -9320,6 +9350,7 @@ function lwRestore(f: LwFrame) {
   lwBuildDst = f.lfBuildDst
   lwViewSlots = f.lfViewSlots
   lwViewReq = f.lfViewReq
+  lwViewCache = f.lfViewCache
   lwBuiltNow = f.lfBuiltNow
   lwTempBuilt = f.lfTempBuilt
   lwVarHeaps = f.lfVarHeaps
@@ -9649,6 +9680,7 @@ function kindOf(ix: i32): string {
     ImportDecl => "import"
     Spread => "spread"
     LoopVar => "loop var"
+    ShapeForm => "shape form"
   }
 }
 
