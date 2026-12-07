@@ -17,7 +17,10 @@ site reaches admits the receiver, else `MC_RUNG_BUILTIN` when the type has a bui
 that name. No type has both a field and a built-in method (`memberRungOnTy` answers those two from
 the type alone), so the only decision it adds is between a `self`-function and a built-in. Its 0 means a
 `self`-function only where a built-in rung exists; at a receiver with no built-in rung (a union of
-maps) a reader that must tell the two apart asks `selfFnAdmitsAt` itself.
+maps) a reader that must tell the two apart asks `selfFnAdmitsAt` itself. A union of maps' `get`,
+`has`, `keys` and `values` stand at rung 3, read member by member at the type `lmCallRetTy` gives;
+the checker (`lmCallAt`), a hole's pin (`memberCallRetAt`) and the per-instance rewrite
+(`monoPinMemberCall`) each take that read only where `selfFnAdmitsAt` finds no rung-2 function.
 
 **Admission.** Which candidates a call reaches is [`recv-lookup`](proposals/recv-lookup.md)'s
 fact; this page adds the order among them and the built-in. `selfFnAdmitsAt` asks the candidates [expressions.md §E11.4](../spec/expressions.md#e11-4)
@@ -53,7 +56,8 @@ the intrinsic `-2`), and the emitter through `memberCallTakesBuiltin(callIx, fnI
 
 - **Producers** (write the fact): `compiler/check_demands.vl:memberRungAt` (the order, banked),
   `compiler/check_fn_decl.vl:fnDeclCheckSelfParam` (each `self`-function's declared `self` type),
-  `compiler/check_member_call.vl:checkMemberCallNode` (the concrete site's rung, `memberCallRungAdd`).
+  `compiler/check_member_call.vl:checkMemberCallNode` (the concrete site's rung, `memberCallRungAdd`),
+  `compiler/check_annot_resolve.vl:lmCallRetTy` (a union of maps' rung-3 result).
 - **Readers** (consume it): `compiler/check_demands.vl:ufcsRule` (each pin's fit check),
   `compiler/check_place_sig.vl:psCall`, `compiler/check_callee.vl:callDeclFnIx`,
   `compiler/emit_mono.vl:monoPinMemberCall` (the per-instance rewrite, and its union-of-maps `get`
