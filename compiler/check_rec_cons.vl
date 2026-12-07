@@ -26,7 +26,6 @@ import {
   tyAt,
   tyMayHoldFn,
 } from "./check_types"
-import { inferQuiet } from "./check_cursor"
 import {
   rcOpDecl,
   rcOpKind,
@@ -34,7 +33,6 @@ import {
   recConsOpNote,
   recConsOpsReset,
 } from "./check_rec_cons_ops"
-import { monoRecheckDepth } from "./check_list_union"
 import { identDeclOf, sidOf } from "./symbols"
 import { tyHasTyVar } from "./tyquery"
 
@@ -182,7 +180,7 @@ function rcUseRefused(d: i32, name: string, at: i32): boolean {
     && frame < daFrameDepth()
     && daOuterUnassigned(frame, sidOf(name)) {
     rcCapMsg[at] = captureMsg(name, rcOpenField(d, name, true))
-    rcNote(at, RC_CAPTURE, d)
+    recConsOpNote(at, RC_CAPTURE, d)
     return true
   }
   return false
@@ -194,17 +192,17 @@ export function recConsIdent(ix: i32, name: string): boolean {
   const d = rcDeclOf(ix)
   if d < 0 { return false }
   if ix == rcOperand {
-    rcNote(ix, RC_USE, d)
+    recConsOpNote(ix, RC_USE, d)
     return true
   }
   if rcUseRefused(d, name, ix) { return true }
   const s = sidOf(name)
   if daIsUnassignedSid(s) {
     rcCapMsg[ix] = underMsg(name, rcOpenField(d, name, false))
-    rcNote(ix, RC_EARLY, d)
+    recConsOpNote(ix, RC_EARLY, d)
     daMarkAssignedSid(s)
   } else {
-    rcNote(ix, RC_USE, d)
+    recConsOpNote(ix, RC_USE, d)
   }
   return true
 }
@@ -236,7 +234,7 @@ export function recConsMemberEnd(n: Member, ix: i32, saved: i32) {
     )
     daMarkAssignedSid(fs)
   }
-  return rcNote(ix, RC_READ, d)
+  return recConsOpNote(ix, RC_READ, d)
 }
 
 // The assignment `ix`, before its target is marked assigned: a store to a field of a record
@@ -255,7 +253,7 @@ export function recConsAssign(n: BinExpr, ix: i32) {
       )
     }
     for f in rcFields(d) { daMarkAssignedSid(fieldSid(tgt.identName, f)) }
-    return rcNote(ix, RC_WHOLE, d)
+    return recConsOpNote(ix, RC_WHOLE, d)
   }
   if !(tgt is Member) { return 0 }
   const d = rcDeclOf(tgt.memObj)
@@ -265,7 +263,7 @@ export function recConsAssign(n: BinExpr, ix: i32) {
   const fs = rcFields(d)
   const k = strListIndexOf(fs, tgt.memProp)
   if k >= 0 && (rcFrame[d] ?? -1) == 0 && daFrameDepth() > 0 {
-    return rcNote(ix, RC_FNSTORE, d)
+    return recConsOpNote(ix, RC_FNSTORE, d)
   }
   if k < 0
     || daIsUnassignedSid(finSid(name))
@@ -278,7 +276,7 @@ export function recConsAssign(n: BinExpr, ix: i32) {
     if daIsUnassignedSid(fieldSid(name, f)) { done = false }
   }
   if done { daMarkAssignedSid(sidOf(name)) }
-  return rcNote(ix, RC_STORE, d)
+  return recConsOpNote(ix, RC_STORE, d)
 }
 
 // `finish r`: `R | null` for the record under construction `r` of type `R`, after which `r` is
@@ -298,18 +296,11 @@ export function recConsFinish(n: ShapeForm, ix: i32): i32 {
   }
   const r = mkNullableTy(rcTy[d] ?? TY_ERR)
   if rcUseRefused(d, n.shName, ix) { return r }
-  rcNote(ix, RC_FINISH, d)
+  recConsOpNote(ix, RC_FINISH, d)
   const fin = finSid(n.shName)
   if !i32ListHas(rcFinIds, fin) { rcFinIds.push(fin) }
   daAddSid(fin)
   return r
-}
-
-// Records operation `kind` of record `d` at node `ix`: an instance's re-check and a quiet trial
-// record none, and a trial rolled back drops its rows (`compiler/check_rec_cons_ops.vl`).
-function rcNote(ix: i32, kind: i32, d: i32) {
-  if inferQuiet || monoRecheckDepth > 0 { return 0 }
-  return recConsOpNote(ix, kind, d)
 }
 
 // ── the settled check ────────────────────────────────────────────────────────
