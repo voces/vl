@@ -4,9 +4,9 @@
 // no written union does, and `is` cannot tell such members apart. The template's unions are those
 // its nodes' types reach, its own signature included; a body union is minted only at elaboration,
 // where no check refusal can be reported, so it is judged here, at each call.
-import { nodeChildren } from "./ast"
+import { FuncDecl, nodeAt, nodeChildren } from "./ast"
 import { declWho, siteAtSuffix } from "./check_at_call"
-import { inferQuiet } from "./check_cursor"
+import { cstrOwnerStack, curFnDeclIx, inferQuiet } from "./check_cursor"
 import { nodeTyIxOf } from "./check_node_tys"
 import {
   nomUnionRepClashMsg,
@@ -15,63 +15,81 @@ import {
 } from "./check_relate_core"
 import {
   T,
-  TyArray,
-  TyFunc,
-  TyMap,
-  TyNullable,
   TyUnion,
+  TyVar,
+  declKeyOf,
   nwTyIxs,
   tyAt,
-  tyElemOf,
-  tyKeyOf,
-  tyValOf,
+  tyChildrenOf,
 } from "./check_types"
 import { i32ListHas } from "./listutil"
 import { tyHasTyVar } from "./tyquery"
 
 // A template union and the node whose type reaches it, per declaration.
 type TplUnion = { tuTy: i32, tuSite: i32 }
-const tplUnions: Map<i32, TplUnion[]> = Map()
+let tplUnions: Map<i32, TplUnion[]> = Map()
+
+export function checkCallBrandsStateReset() {
+  tplUnions = Map()
+  return 0
+}
 
 function tplUnionsOf(declIx: i32): TplUnion[] {
   const memo = tplUnions.get(declIx)
   if memo != null { return memo }
   const out: TplUnion[] = []
   const seen: i32[] = []
+  const key = declKeyOf(declIx)
   const stack: i32[] = [declIx]
   while stack.length > 0 {
     const ix = stack.pop() ?? -1
     if ix < 0 { continue }
-    tplUnionNote(nodeTyIxOf(ix), ix, seen, out)
+    // A nested declaration that binds type parameters of its own is judged at its own calls.
+    const nd = nodeAt(ix)
+    if ix != declIx && nd is FuncDecl && nd.fnTyParams.length > 0 { continue }
+    tplUnionNote(nodeTyIxOf(ix), key, ix, seen, out)
     for k in nodeChildren(ix) { stack.push(k) }
   }
   tplUnions.set(declIx, out)
   return out
 }
 
-// Notes each union holding a type parameter that type `t` reaches, through function types and
-// containers; `seen` holds the types already walked.
-function tplUnionNote(t: i32, site: i32, seen: i32[], out: TplUnion[]): i32 {
+// Notes each union holding a type parameter that type `t` reaches, through every constructor's
+// children; `seen` holds the types already walked.
+function tplUnionNote(
+  t: i32,
+  key: i32,
+  site: i32,
+  seen: i32[],
+  out: TplUnion[],
+): i32 {
   if t < 0 || t >= T.tys.length || i32ListHas(seen, t) || !tyHasTyVar(t) {
     return 0
   }
   seen.push(t)
-  const tt = tyAt(t)
-  if tt is TyUnion {
+  if tyAt(t) is TyUnion && !tyNamesForeignParam(t, key, []) {
     out.push({ tuTy: t, tuSite: site })
-    for m in tt.uMembers { tplUnionNote(m, site, seen, out) }
   }
-  if tt is TyNullable { tplUnionNote(tt.nInner, site, seen, out) }
-  if tt is TyArray { tplUnionNote(tyElemOf(tt), site, seen, out) }
-  if tt is TyMap {
-    tplUnionNote(tyKeyOf(tt), site, seen, out)
-    tplUnionNote(tyValOf(tt), site, seen, out)
-  }
-  if tt is TyFunc {
-    for p in tt.fnParamTypes { tplUnionNote(p, site, seen, out) }
-    tplUnionNote(tt.fnRet, site, seen, out)
-  }
+  const kids: i32[] = []
+  tyChildrenOf(t, kids)
+  for k in kids { tplUnionNote(k, key, site, seen, out) }
   return 0
+}
+
+// Whether type `t` names a type parameter another declaration than the one keyed `key` binds:
+// substitution is by name, so such a union is judged at that declaration's own calls.
+function tyNamesForeignParam(t: i32, key: i32, path: i32[]): boolean {
+  if t < 0 || t >= T.tys.length || i32ListHas(path, t) { return false }
+  const tt = tyAt(t)
+  if tt is TyVar {
+    return tt.tvKind == "param" && tt.tvBinder >= 0 && tt.tvBinder != key
+  }
+  const kids: i32[] = []
+  tyChildrenOf(t, kids)
+  for k in kids {
+    if tyNamesForeignParam(k, key, [...path, t]) { return true }
+  }
+  return false
 }
 
 // Refuses call `ix` of declaration `declIx` when a union of its template has two members of one
@@ -85,6 +103,9 @@ export function checkBrandUnionsAtCall(
   if inferQuiet || nwTyIxs.length == 0 || names.length == 0 || declIx < 0 {
     return 0
   }
+  // A call inside the declaration's own check binds its parameters to themselves, and its
+  // template is not yet whole.
+  if declIx == curFnDeclIx || i32ListHas(cstrOwnerStack, declIx) { return 0 }
   for u in tplUnionsOf(declIx) {
     const ut = tyAt(u.tuTy)
     if ut is TyUnion {

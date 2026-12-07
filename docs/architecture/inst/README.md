@@ -28,9 +28,9 @@ call's solved vector. The emitter enumerates instances as `(declaration, TyId[])
 builds each from the template under its substitution, and every typed read in emission goes
 through one reader that applies it.
 
-A rule the checker applies to a written type holds of its substitution at each call: a union the
-template spells with a type parameter is judged at the call's vector by T10.2's brand rule, where
-the call is refused and the template site named
+T10.2's brand rule holds of every union a template spells with a type parameter, at each checked
+call's vector: a consequence of the invariant at check time, since the instance's union is that
+template union substituted. The call is refused and the template site named
 (`compiler/check_call_brands.vl:checkBrandUnionsAtCall`). A body union is minted only at
 elaboration, where no check refusal can be reported, so the template's unions are judged at the
 call rather than where substitution mints them.
@@ -59,6 +59,9 @@ call rather than where substitution mints them.
     depends on it.
   - `compiler/emit_elab.vl:elabKeyStrFor`: the key a declaration would be instanced at for a
     binding.
+  - `compiler/check_call_brands.vl:checkBrandUnionsAtCall`, from
+    `compiler/check_call_bounds.vl:checkBoundsAtCall` at each checked call: the template column's
+    unions over the declaration's own type parameters, at the call's bindings.
 
 ## Entry points
 
@@ -81,11 +84,15 @@ call rather than where substitution mints them.
 
 A reader of a node's type at an instance getting the template's open type, another instance's
 type, or a join over every instance; and a template node whose type a parameter decides recorded
-at a default that substitution cannot correct, such as a literal operand's width.
+at a default that substitution cannot correct, such as a literal operand's width; and, at a
+checked call, an instance holding a union two of whose members share a run-time representation.
 
 ## Status and gaps
 
 Partial: one reader exists, but it does not yet answer from substitution alone.
+- A generic instanced with no checked call, such as one handed as a value to a hole parameter, is
+  not judged by T10.2's brand rule: the judgement runs at checked calls only. Removed when the
+  rule is judged at each instance key the elaboration enumerates, with a check-time site.
 - Legacy: the elaboration re-checks each instance's body and the reader prefers its record
   (`compiler/emit_elab.vl:elabNodeTyAt`, `compiler/emit_elab.vl:elabNodeTy`, picked by
   `compiler/inst_src.vl:instSrcOf`); removed by INST I3. It still decides a literal's width
