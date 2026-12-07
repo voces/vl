@@ -1,4 +1,10 @@
-import { heldListRetTy, rtpHeldUfcsNote, rtpHoldOpen } from "./check_rtp_hold"
+import {
+  callArgHoldEmpty,
+  heldListRetTy,
+  pinHeldAtCall,
+  rtpHeldUfcsNote,
+  rtpHoldOpen,
+} from "./check_rtp_hold"
 import { checkBoundsAtCall } from "./check_call_bounds"
 import {
   KIND_FUNCTION,
@@ -127,6 +133,7 @@ import { builtinMethodClaims } from "./check_callee"
 import { mkDerivedHole } from "./check_coal"
 import { spreadElemTy } from "./check_container_lits"
 import {
+  ceHeldCall,
   checkNodeHook,
   efLeaf,
   pendRetCallNote,
@@ -139,7 +146,7 @@ import {
   noteBmCstr,
   noteMemCstr,
 } from "./check_cstr_rows"
-import { curFnDeclIx, inferQuiet } from "./check_cursor"
+import { cstrOwnerStack, curFnDeclIx, inferQuiet } from "./check_cursor"
 import {
   boundMemberTy,
   cnhNullNote,
@@ -555,6 +562,9 @@ function ufcsRecvDemandErr(
 // (`checkCallNode`): a lambda meeting a hole goes last, so `xs.sort((a, b) => …)` types `a` as
 // `sort(xs, …)` does. Each binds into `bNames`/`bTys` and is refused at its own node.
 function ufcsCheckArgs(
+  ix: i32,
+  top: i32,
+  adopted: boolean,
   params: i32[],
   args: i32[],
   uDecl: i32[],
@@ -579,10 +589,20 @@ function ufcsCheckArgs(
       // The `as` cast the body parked on this hole, re-asked under the argument. D1342.
       holeCastPinCheck(pHole.tvName, at, declParamNameAt(uDecl, i))
     }
-    constrainEmptyExpr(args[i], at, expected)
+    const held = callArgHoldEmpty(
+      ix,
+      top,
+      adopted,
+      bNames,
+      args[i],
+      at,
+      expected,
+    )
+    // A list held open for the callee's own parameter is delivered at its own type, as at `f(…)`.
+    const deliverAt = if held && tyHasTyVar(expected) { at } else { expected }
     const savedArgLit = argLitAt
     argLitAt = unwrapParen(args[i])
-    const argOk = assignableExpr(args[i], at, expected)
+    const argOk = assignableExpr(args[i], at, deliverAt)
     argLitAt = savedArgLit
     if !argOk {
       // Anchored at the offending argument (or its offending return site),
@@ -679,8 +699,26 @@ function ufcsCallTy(plainName: string, recvTy: i32, n: Call, ix: i32) {
     }
     bindGenWalk(params[0], recvTy, bNames, bTys)
     if ufcsU8RecvRefuses(recvTy, params[0], bNames, bTys, ix) { return TY_ERR }
+    // The receiver is the first argument: an empty list it is takes `self`'s element, or holds a
+    // type parameter open for a later argument to bind, as at `f(xs, …)` (spec T6.1).
+    const adopted = !i32ListHas(cstrOwnerStack, callee.top)
+    const recvX = ufcsRecvExpr(n)
+    if recvX >= 0 {
+      callArgHoldEmpty(
+        ix,
+        callee.top,
+        adopted,
+        bNames,
+        recvX,
+        recvTy,
+        substTyDeep(params[0], bNames, bTys),
+      )
+    }
     ufcsCheckRecvSeam(n, callee.name, callee.decl, recvTy, params, bNames, bTys)
-    ufcsCheckArgs(params, args, uDecl, bNames, bTys)
+    ufcsCheckArgs(ix, callee.top, adopted, params, args, uDecl, bNames, bTys)
+    pinHeldAtCall(ix, bNames, bTys)
+    // Still held: no argument bound the parameter, and the rows settle it (`settleHeldPins`).
+    if !elabCapLive() && i32ListHas(ceHeldCall, ix) { rtpHeldUfcsNote(ix) }
     if uDst.length > 0 && !inferQuiet {
       dstRetypeLitArgs(uDst, params, uArgs, bNames, bTys)
     }

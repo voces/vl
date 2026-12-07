@@ -39,9 +39,8 @@ but not a hole function, a `const` naming a generic, a field read of one, or the
   sharing a capturing member's environment, with a table entry of its own that the Closure
   creation stores beside its own. `compiler/ir_fnrep.vl:irFnrepConvNote` is the one producer:
   for a class every call through which the walk recorded (`unseenCallClasses`: no
-  extern's call, no place in a declined unit, no declined caller of its result, no union arm
-  place, no list `map` or `filter` receiver or result, and none of these in a class whose slot
-  it is), with no call node another class's call shares, it takes the class's call keys
+  extern's call, no place in a declined unit, no declined caller of its result, no list `map`
+  or `filter` receiver or result, and none of these in a class whose slot it is), with no call node another class's call shares, it takes the class's call keys
   `s₀ … sₖ₋₁`, each the `$fnsig` type the builder wrote the call at (`RCallRef.crSig`, which the
   walk records as `vcFnsig`; a list's `map` or `filter` calling its callback, the loop's
   `RMapFilter.hfSig`), whatever path wrote it, with one type per key: the callee operand's type as the builder typed it in the unit's own frame
@@ -86,8 +85,9 @@ but not a hole function, a `const` naming a generic, a field read of one, or the
 
 1. Verifier rule 11 gains the Closure-signature check, which turns the Closure gap above from a
    trap into a build refusal until step 3 lands.
-2. A union with one function arm is recorded as a place of the class, so a call through the arm
-   joins `S`; measured on the corpus before it lands.
+2. A union's function arm is a place of the class, and the walk reads every read out of the box,
+   its narrowed read (`RBoxNarrow`) included, as a move out of the arm, so a call through the arm
+   joins `S`.
 3. The conversion unit for a decided Closure class, demanded by
    `compiler/ir_fnrep.vl:irFnrepConvNote` after the decision for each member unit and call
    signature its unit does not have, and read by the Closure creation's stored index.
@@ -128,7 +128,8 @@ bound, `tests/cases/generics/generic-maker-lambda-delivered-at-wider-numeric-res
 
 ## Status and gaps
 
-Step 3 is built, for one key and for several (the Bundle), for closure creations in a class
+Step 1 is not built; it lands with [`bundle-at-creation`](bundle-at-creation.md) step 2. Step 2
+is built. Step 3 is built, for one key and for several (the Bundle), for closure creations in a class
 stored as closures whose calls the walk all recorded; the gaps, each removed by the step named:
 - A class with a place in a list element, a map value or a captured cell is not decided (FNREP
   R2c and R2d); it keeps today's closure storage and takes entries as a held class does.
@@ -139,16 +140,14 @@ stored as closures whose calls the walk all recorded; the gaps, each removed by 
   parameter or result class reaches no element the loop hands it, so such a call at a signature
   not its member's meets the member's own entry and traps. It closes when the record carries
   the receiver's element slot as its argument and the result's element slot as its destination.
-- A class with a union arm place demands nothing: the arm's narrowed read is a move the walk does
-  not join to the arm, so the class is not shown closed under moves, and a call at a signature not
-  its member's traps (step 2).
 - A member with no entry at a key (its own type not assignable to the key's, or a lifted member
   or one with no closure signature of its own) stores its own entry there, and a call at that
   key meets its own signature.
 - A call whose callee operand's type names another `$fnsig` than the one it was built at, or has
-  no type, demands nothing; its class takes no entries. The producer's guard stands in for verifier
-  rule 11's key check ([`bundle-at-creation`](bundle-at-creation.md) step 1) until that check
-  measures it.
+  no type, demands nothing; its class takes no entries. That guard is load-bearing: a hole or
+  generic member read through a place the builder types from the template has a callee type
+  naming another `$fnsig`, or none, in programs that run (FNREP R4). Verifier rule 11's key check
+  ([`bundle-at-creation`](bundle-at-creation.md) step 1) waits for that member's type.
 - A member's own type is read from its declaration node in its unit's frame, not from the type the
   builder built its creation at; a member created in a keyed instance whose template type is open
   there takes its own entry. It closes when the producer reads the creation's built type.
@@ -164,14 +163,12 @@ stored as closures whose calls the walk all recorded; the gaps, each removed by 
   class is not shown closed under moves; it closes when those calls are walked.
 - A declined unit's read of a global or a field the class reaches, and its call of the value, is
   a call the walk did not see that `unseenCallClasses` does not yet mark; latent while no unit the
-  decision's classes reach is declined.
+  decision's classes reach is declined. A start body whose prebuild declines is neither walked
+  nor recorded as declined, so a wider-key call in it demands no entry and meets its member's own
+  (a module-scope list literal stored at a union element type it was not built at).
 - `compiler/ir_fnrep.vl:irFnrepRetype`'s hold for a builtin's callback call (`builtinCallOf`)
   holds a Direct or Tag class this producer serves; its holds for a declined unit and a declined
   caller compute the facts `unseenCallClasses` gives, and read it when the holds go (FNREP R4).
 - A member that is a generic or hole function is reached at the call's signature through its
   instance, whose own type the demand reads from the template; it demands nothing until the
   instance's type is read (FNREP R4).
-
-## Open questions
-
-- Whether step 2's union arm place joins classes that today decide apart, measured on the corpus.

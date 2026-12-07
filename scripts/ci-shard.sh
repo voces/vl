@@ -65,14 +65,12 @@ vl_engine_test.ts 5.2
 vl_module_cache_test.ts 5
 vl_survey_regrade_port_test.ts 5
 vl_sweep_test.ts 5
-vl_large_source_test.ts 3.7
 vl_render_parse_budget_test.ts 3.4
 vl_budget_mode_test.ts 3.2
 vl_capability_matrix_port_test.ts 3.2
 selfhost_native_release_shape_test.ts 3.1
 vl_shared_memory_test.ts 3.1
 selfhost_native_opt_test.ts 3
-vl_getter_codegen_test.ts 3
 vl_perf_tools_test.ts 3
 selfhost_native_release_escape_test.ts 2.9
 selfhost_native_release_melt_test.ts 2.9

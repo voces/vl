@@ -22,6 +22,7 @@ import { mapStoredTyOf } from "./check_fn_tag_facts"
 import {
   TY_V128,
   cUserTypes,
+  nhInnerOpen,
   tyNulInnerIsPrim,
   tyPathCycles,
   tyPathWith,
@@ -929,6 +930,7 @@ import {
 } from "./emit_ty_canon"
 import {
   annRowOfNode,
+  isUnionOfTy,
   mapShapeOfTyPeeled,
   mvShapeOfMapHeldTy,
   nliNameOf,
@@ -3562,7 +3564,7 @@ export function asgYieldsNulHole(asgIx: i32, fnIx: i32): boolean {
   const ty = nodeTyIxOf(asgIx)
   if ty < 0 { return false }
   const t = tyAt(ty)
-  return t is TyNullable && t.nInner < 0 || tyIsNullUnit(ty)
+  return t is TyNullable && nhInnerOpen(t.nInner) || tyIsNullUnit(ty)
 }
 
 // The width of the checker's type of assignment `asgIx` when its value is its right side's
@@ -3594,7 +3596,7 @@ export function asgReadUnwidenOp(asgIx: i32, fnIx: i32): i32 {
     const inner = asgReadNullInnerTy(asgIx, fnIx)
     if inner >= 0 { return asgUnwidenPrim(vt, inner) }
     // A ref written into its own nullable niche: the cell is `(ref null T)`, the value `(ref T)`.
-    if stT.nInner < 0 || !tySameSealed(stT.nInner, vt) { return -1 }
+    if nhInnerOpen(stT.nInner) || !tySameSealed(stT.nInner, vt) { return -1 }
     const vT = tyAt(vt)
     if vT is TyObj || vT is TyArray || vT is TyMap || vT is TyFunc {
       return 212 // 0xd4 ref.as_non_null
@@ -11804,7 +11806,7 @@ function unionNameOfExprGo(exprIx: i32, fnIx: i32) {
 // A tagged set's `F | null` is stored as its nullable id, `i32 | null`; any other type is itself.
 export function nulTagIdRepTy(t: i32): i32 {
   const n = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
-  return if n is TyNullable && n.nInner >= 0 && fnTagTyIsTagged(n.nInner) { mkNullableTy(TY_I32) } else { t }
+  return if n is TyNullable && !nhInnerOpen(n.nInner) && fnTagTyIsTagged(n.nInner) { mkNullableTy(TY_I32) } else { t }
 }
 
 // The union name a call `e` returns: a declared callee's annotated or inferred return, then the
@@ -11949,10 +11951,10 @@ function unionNameOfIndex(e: Index, exprIx: i32, fnIx: i32): string {
       }
     }
   }
-  // An index read of a union binding is a ref-list read once narrowed (`exprRefArray` above);
-  // one that is not fails loudly rather than recovering an element union from the arm's name.
+  // A union-typed index read of a union binding is a ref-list read once narrowed (above), else a
+  // loud failure; a read whose own type is no registered union yields no box (D18882).
   const ax = nodeAt(unwrapParen(e.idxArr))
-  if ax is Ident {
+  if ax is Ident && isUnionOfTy(nodeTyAt(unwrapParen(exprIx), fnIx)) {
     if unionNameOfRead(unwrapParen(e.idxArr), fnIx) != "" {
       emitFail(
         "emitProgram: an index read of a union binding is not a ref-list read",
@@ -15640,7 +15642,7 @@ export function mfNulRecResultElemTy(callIx: i32, fnIx: i32): i32 {
   const et = tyRefArrElemOf(nodeTyInOf(callIx, fnIx))
   if et < 0 || et >= T.tys.length || tyHasTyVar(et) { return -1 }
   const t = tyAt(et)
-  if !(t is TyNullable) || t.nInner < 0 { return -1 }
+  if !(t is TyNullable) || nhInnerOpen(t.nInner) { return -1 }
   if !(tyAt(t.nInner) is TyObj) { return -1 }
   return et
 }

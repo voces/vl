@@ -17,7 +17,7 @@ import { sparseGet } from "./sparse_table"
 import { OP_SHIFTFIT } from "./check_leaf_steps"
 import { intLitIsNegated } from "./check_num_lits"
 import { cexDecText } from "./const_exact"
-import { mkLitTy, strLitRecvTy } from "./check_types"
+import { mkLitTy, nhInnerOpen, strLitRecvTy } from "./check_types"
 import { wsSlotTestNote } from "./check_width"
 import { nodeLineOf } from "./check_capture_loss"
 import {
@@ -1012,7 +1012,7 @@ function checkAssignStore(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
       const asgCt = tyAt(asgCur)
       if asgCt is TyNullable {
         if rhsNonNull {
-          if asgCt.nInner < 0 {
+          if nhInnerOpen(asgCt.nInner) {
             // D1589 — a read typed before the fill banked the hole itself: the fill
             // re-derives every such `??`, the moment its non-null part exists.
             nhFillLinked(asgCur, widenLitTy(rt))
@@ -1029,10 +1029,10 @@ function checkAssignStore(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
             narLayerNote(asgSlot, T.frames.length - 1, asgNarTy)
             scWrNote(n.binLeft, identTyOf(n.binLeft, asgTgt.identName))
           }
-        } else if asgCt.nInner < 0 && rtT is TyNullable {
+        } else if nhInnerOpen(asgCt.nInner) && rtT is TyNullable {
           // A nullable write fills the hole from its non-null part and narrows nothing: the
           // value may still be null, and an unfilled hole would type the binding `null` (D2597).
-          if rtT.nInner >= 0 {
+          if !nhInnerOpen(rtT.nInner) {
             nhFillLinked(asgCur, widenLitTy(rtT.nInner))
           } else {
             nhLink(asgCur, rt)
@@ -1375,7 +1375,7 @@ function coalHitTy(x: i32): i32 {
 function coalLitJoinOf(n: BinExpr, ix: i32, lt: i32, rt: i32, ct: i32): i32 {
   if lt < 0 || lt >= T.tys.length { return -1 }
   const lo = tyAt(lt)
-  if isNullTy(lt) || (lo is TyNullable && lo.nInner < 0) {
+  if isNullTy(lt) || (lo is TyNullable && nhInnerOpen(lo.nInner)) {
     return litJoinOf(ix, ct, [n.binRight], [rt])
   }
   const inner = nonNullTy(lt)
@@ -1452,7 +1452,7 @@ function checkCoalesceBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
   if lt2 is TyNullable || face != lt && !(lt2 is TyVar) {
     // D1589 — an open hole has no non-null part yet, so `nonNullTy` hands back the nullable
     // and the default's type is the safe answer: `fillCoalHoleNodes` re-derives it once the fill arrives.
-    if lt2 is TyNullable && lt2.nInner < 0 {
+    if lt2 is TyNullable && nhInnerOpen(lt2.nInner) {
       if coalHoleDeferOk(rt) {
         noteCoalHole(ix, lt, rt, asked)
         return rt
@@ -2815,7 +2815,7 @@ function binTyOfSides(n: BinExpr, ix: i32, lt0: i32, rt0: i32, ltOut: i32[]) {
     const ct = if cw >= 0 { cw } else { ct0 }
     // A generic `??` is the `if` it spells, so a pin that joins its sides apart re-asks it (D2846).
     const clt = tyAt(lt)
-    if clt is TyNullable && clt.nInner >= 0 {
+    if clt is TyNullable && !nhInnerOpen(clt.nInner) {
       noteTpIfJoin(ix, clt.nInner, rt, ct, tpIfOkAt.has(ix))
     }
     adoptLitAt(n.binRight, ct)
@@ -3005,7 +3005,7 @@ function castUnionOperandOf(arg: i32): i32 {
   if arg >= 0 {
     const argN = tyAt(arg)
     if argN is TyNullable {
-      if argN.nInner >= 0 {
+      if !nhInnerOpen(argN.nInner) {
         const nulU = mkUnionTy([argN.nInner, TY_NULL])
         if nulU >= 0 { argU = nulU }
       }
