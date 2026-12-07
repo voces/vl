@@ -3,8 +3,9 @@
 [Architecture](../README.md) › [Proposals](README.md) › `is-width`
 
 **Status:** building. Built: the producer, the checker's readers, and over a box the run-time tag
-test. Step 3, below, lists what stays bounded: a record read outside a box, and `match` and `as`
-over a union mixing covered arms with the one a field test admits.
+test; for brands, the relation and the decided rungs' veto. Step 3, below, lists what stays
+bounded: a record read outside a box, `match` and `as` over a union mixing covered arms with the
+one a field test admits, and a brand at the run-time tag ladder and at a literal-typed operand.
 
 **Invariant.** `x is A` over records answers from one set per pattern `A`, keyed by runtime tag:
 every module variant assignable to `A` (width included), plus each whose fields only meet `A`'s
@@ -12,10 +13,11 @@ literal sets, in by a field test. The static answer is that set read at a static
 and the test, narrowing, `as`, `match` coverage, the arm hint and [`arm-lead`](arm-lead.md)'s
 own-tag boxes all read it. For a pattern of any kind, a member of the same structure that the
 pattern delivers to but that does not deliver to the pattern (a read-only view of it, T6.2)
-narrows to itself, never to the pattern. A value is of a `new` type only if it is of that type (T10.2):
-the relation keeps a brand apart from another and from its base at every depth, at an instance
-as where written, and no answer the emitter decides before its rungs admits a value whose brands
-differ from the tested type's.
+narrows to itself, never to the pattern.
+
+**Invariant (brands).** `isTestMemberAnswer` answers 0 for every pair whose nominal names differ
+at any depth (T10.2), at an instance as where written, and every decided rung of `isPreArmOf`
+vetoes on that answer.
 
 ## Prevents by construction
 
@@ -109,11 +111,11 @@ the same rows. A template and each instance over a box answer alike.
   where `A` has a row in the module and is refused at emit where it has none, and `match A` and
   `as A` are refused;
 - a hole instance whose union's one partly-fitting arm shares `A`'s tag reads that tag with no
-  field test, since the template minted none.
-- a test over a union operand runs as a tag test, and a brand's tag
-  is its base's, so a base member holds as the brand ([D18899](../../internals/inventory/D18899.md));
-  a literal-typed operand is re-answered after the decided rung ([D18900](../../internals/inventory/D18900.md));
-  the decided rungs keep their own tests (`tyUnionCovers`, the pin tests), which the relation
+  field test, since the template minted none;
+- the run-time tag ladder over a union operand reads a brand's tag as its base's, so a base member
+  holds as the brand;
+- a literal-typed operand is re-answered after the decided rung, without the relation;
+- the decided rungs keep their own tests (`tyUnionCovers`, the pin tests), which the relation
   only vetoes, since it is not yet a sound decider for an empty list, a function set or an `i64`
   literal set; and `compiler/emit_plan_union.vl:monoStaticIsResult` decides by its own equality
   arms (`tySameSet`, `tySameSpelled`).
