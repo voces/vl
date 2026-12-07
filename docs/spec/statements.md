@@ -142,11 +142,14 @@ print(g(true)) // prints 1
 the function walks ([functions.md §T9.12](functions.md#t9-12)), is a record under construction.
 - Its fields are assigned one at a time, `r.x = v`, or `r.[f] = v` in a walk over its type.
   Assigning `r` whole assigns every field. A field may be assigned again, and the last value is
-  kept.
+  kept. A field assignment is a statement, not a value. A `let` whose fields are never assigned one
+  at a time and that is never finished is the ordinary `let` of the first paragraph, captures
+  included.
 - Until every field is definitely assigned, `r` is not a value: it is not read, passed, captured,
   returned or delivered. `r.x` is read only where `x` is definitely assigned.
 - Where every field is definitely assigned, `r` is the record from there on, and a later `r.x = v`
-  is an ordinary field store ([records.md §T4.9](records.md#t4-9) applies to it).
+  is an ordinary field store into that one record, in a loop's later pass too
+  ([records.md §T4.9](records.md#t4-9) applies to it).
 - Where definite assignment cannot show every field, as after a loop, `finish r` finishes it at
   run time. `finish` is a prefix form whose operand is the binding's name. Its value is the
   record, of type `R | null` with `R` the annotation: the record when every field has been
