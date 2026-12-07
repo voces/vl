@@ -60,8 +60,8 @@ identifiers elsewhere:
 | `from` | an `import` or re-export |
 | `new` | after `=` in a `type` declaration |
 | `flat` | before `type` |
-| `typeof` | before a name where a type is expected ([types.md §T11.1](types.md#t11-1)) |
-| `readonly` | before a type with slots (a list, a record, a map or a set), or before a field name in a record type ([types.md §T4.9](types.md#t4-9)) |
+| `typeof` | before a name where a type is expected ([functions.md §T11.1](functions.md#t11-1)) |
+| `readonly` | before a type with slots (a list, a record, a map or a set), or before a field name in a record type ([records.md §T4.9](records.md#t4-9)) |
 
 ```vl
 let as = 6

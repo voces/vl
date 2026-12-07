@@ -49,7 +49,7 @@ the interaction with compound assignment (`+=`) and with the numeric intrinsics 
 
 ### <a id="q19"></a>Q19. What crosses into a `new` type without `as`?
 
-Raised by [types.md §T10.2](types.md#t10-2).
+Raised by [functions.md §T10.2](functions.md#t10-2).
 
 **Today.** A literal written at the delivery is admitted directly, and a record literal counts
 as one. Every other value needs `as`, including a `const` whose type is a literal type.
@@ -215,7 +215,7 @@ changing any program. No reference language caps an inferred literal union, so t
 
 ### <a id="q25"></a>Q25. Type-level helpers
 
-Raised by [types.md §T11](types.md#t11), which names a binding's type but computes no new one.
+Raised by [functions.md §T11](functions.md#t11), which names a binding's type but computes no new one.
 
 **Today.** No type operator computes a type from another. Narrowing and `x!` remove `null`,
 structural records let a narrower record type stand for a wider record, and `typeof x` names a
@@ -240,10 +240,10 @@ its errors harder to read, and inference already writes most of the types it wou
 
 ### <a id="q27"></a>Q27. User-written shape-directed functions
 
-Raised by [types.md §T9.2](types.md#t9-2): a bound lets a generic body call members of `T`, but
+Raised by [functions.md §T9.2](functions.md#t9-2): a bound lets a generic body call members of `T`, but
 nothing lets it list `T`'s fields or union members, or build a `T` from parts.
 
-**Today.** A generic body is checked at each call's own type arguments ([T9.1](types.md#t9-1)),
+**Today.** A generic body is checked at each call's own type arguments ([T9.1](functions.md#t9-1)),
 and `is` inside it tests against the instantiated type ([narrowing.md §N2.7](narrowing.md#n2-7)).
 So a body can already branch on a scalar `T`. It cannot walk a record, so `fromJson<T>(s)`
 cannot be written in VL. The one compiler-written walk that produces VL is deep `is`/`as` over
@@ -301,7 +301,7 @@ the price of a second type system.
 taken branch narrows it. It may also unroll a loop over a record type's fields, or over a
 union's members, and build a record from one expression per field. The walk is unrolled for each
 instance, and the result is checked by the ordinary checker at that instance, as
-[T9.1](types.md#t9-1) already checks every generic body. There is no evaluation at compile time
+[T9.1](functions.md#t9-1) already checks every generic body. There is no evaluation at compile time
 beyond the unrolling. std's `fromJson<T>`, `toJson<T>` and a derived `toString` are then ordinary
 VL with real bodies.
 
@@ -319,8 +319,8 @@ function enc<T>(x: T): string {
 ```
 
 *Cost:* checking a walk costs the same as checking the hand-written function it unrolls to, for
-each instance. That is the class of cost deep `is` pays today, and [T9.8](types.md#t9-8) already bounds the
-number of instances. An error is reported at the instance, as [T9.1](types.md#t9-1)'s are ("the body of `enc`,
+each instance. That is the class of cost deep `is` pays today, and [T9.8](functions.md#t9-8) already bounds the
+number of instances. An error is reported at the instance, as [T9.1](functions.md#t9-1)'s are ("the body of `enc`,
 used at …"). It needs one addition: the field path the walk took. *Deletes:* the deep-`is`
 generator moves to std VL. The stage-3 decoder generator is never written, and neither are
 later derives. Rendering composites in templates gets a VL body. `==` could move as well, but it
@@ -406,12 +406,12 @@ mainstream language does for plain bindings.
 
 ### <a id="q16"></a>Q16. Tuple types
 
-Raised by [types.md §T6.3](types.md#t6-3).
+Raised by [records.md §T6.3](records.md#t6-3).
 
 **Status: [on demand].** Not scheduled. This is an owner note, not a ruling and not a question
-put for one: [T6.3](types.md#t6-3) stands, and nothing here changes a rule.
+put for one: [T6.3](records.md#t6-3) stands, and nothing here changes a rule.
 
-**Today.** There are no tuples ([types.md §T6.3](types.md#t6-3), owner 2026-09-29 (B), "No
+**Today.** There are no tuples ([records.md §T6.3](records.md#t6-3), owner 2026-09-29 (B), "No
 tuple syntax"). A function returns several values as a record, and a spread fills only a rest
 parameter.
 
@@ -481,12 +481,12 @@ else holds it". The effects architecture page (`docs/architecture/effects.md`) s
 later write through the wider type can reach the delivered value, and lacks the write-reachability
 fact. Prior art for what is not wanted: Rust moves and Pony's `iso` demand that nothing else
 holds the value; Pony's `val` and an immutable record, a new spelling beside
-[T4.9](types.md#t4-9)'s `readonly` (not a freeze), demand that nothing writes it at all.
+[T4.9](records.md#t4-9)'s `readonly` (not a freeze), demand that nothing writes it at all.
 
 **The owner's second note, 2026-12-06.** The same inference could apply to an annotated
 parameter: a `printAll(xs: string[])` whose body never writes `xs`, and never lets it reach a place
 that does, may accept an `("a" | "b")[]` as if `xs` were `readonly string[]`
-([T4.9](types.md#t4-9)), since nothing can then put a non-member into the caller's list. Both notes
+([T4.9](records.md#t4-9)), since nothing can then put a non-member into the caller's list. Both notes
 are one fact about a parameter, inferred from the callee's body: what it writes through the
 value, and where the value escapes to. A callee that later gains a write changes which arguments
 its callers may pass, so the refusal names that write, and hover shows the inferred fact.

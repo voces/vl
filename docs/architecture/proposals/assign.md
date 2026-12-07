@@ -101,13 +101,13 @@ reader reads the verdict and falls back to `assignable` when it is absent.
 
 ## Spec rules it owns
 
-[T4.4](../../spec/types.md#t4-4) (an object literal gives every non-nullable field; that a key
-appears only once is a rule of the literal, not of this page), [T4.5](../../spec/types.md#t4-5)
+[T4.4](../../spec/records.md#t4-4) (an object literal gives every non-nullable field; that a key
+appears only once is a rule of the literal, not of this page), [T4.5](../../spec/records.md#t4-5)
 (a fresh record adopts a wider destination; an existing one only within one storage and with no
-write to a widened field), [T4.9](../../spec/types.md#t4-9) (read-only fields),
-[T9.2](../../spec/types.md#t9-2) (a field bound admits only a stored field). It reads
-[T4.6](../../spec/types.md#t4-6), [T2.6](../../spec/types.md#t2-6) and
-[T8.3](../../spec/types.md#t8-3) from the mechanisms that own them.
+write to a widened field), [T4.9](../../spec/records.md#t4-9) (read-only fields),
+[T9.2](../../spec/functions.md#t9-2) (a field bound admits only a stored field). It reads
+[T4.6](../../spec/records.md#t4-6), [T2.6](../../spec/types.md#t2-6) and
+[T8.3](../../spec/functions.md#t8-3) from the mechanisms that own them.
 
 ## Open questions
 

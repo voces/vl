@@ -21,7 +21,7 @@ on branch `census-p3`, measured on `8fe1c97da`).
 Two facts the design leans on. The closure struct is **signature-free**: every closure, whatever
 its signature, is one heap type, and only the call names a `$fnsig`. And the bundle is already the
 owner's semantics (D3975, 2026-10-15;
-[spec T9.5](../spec/types.md#t9-5)): a value called at several signatures holds one instance per
+[spec T9.5](../spec/functions.md#t9-5)): a value called at several signatures holds one instance per
 signature, never a widened join and never one instance picked for both. FNREP keeps that
 semantics and changes who decides it and where.
 

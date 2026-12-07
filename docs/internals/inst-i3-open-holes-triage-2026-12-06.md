@@ -57,7 +57,7 @@ is C7 of the 2026-12-03 doc, measured here on hole places.
 | b1. a literal recorded at its own type | 119 | 105 | record +null | none in hole-infer. The template holds the destination's type (`R`, `(string \| null)[]`), and the instance's re-check records the literal's own type (`{s: null, n: i32}`, `string[]`). Here the template's answer is the checked one | INST-3 (elaboration) |
 | b2. non-null face of an open type | 47 | 21 | sub +null | hole-infer: a never-filled hole is a nullable of the sentinel `-1`, and `nonNullTy` of a type variable is itself. A `TyHole` (and a remainder for `T`) lets a narrowed read (29 / 10), a non-null of a type variable (11 / 4) and a read dead at a null pin (7 / 7) derive their instance type | this lane |
 | b3. `is`-remainder over null | 44 | 10 | both | a1's producer: `HD_GNOT`'s remainder at the pin | this lane, with a1 |
-| b4. `?.` call result | 39 | 6 | sub +null | `optCallPinRet` types `r?.f()` as `ret \| null` at every pin. [types.md T5.2](../spec/types.md#t5-2) says `a?.f` is `a.f` when `a` is not `null`, and `optFieldAtPin` already reads the pin's non-null face | TOTAL-2's file (`substHoleTyReal`) |
+| b4. `?.` call result | 39 | 6 | sub +null | `optCallPinRet` types `r?.f()` as `ret \| null` at every pin. [types.md T5.2](../spec/records.md#t5-2) says `a?.f` is `a.f` when `a` is not `null`, and `optFieldAtPin` already reads the pin's non-null face | TOTAL-2's file (`substHoleTyReal`) |
 | b5. written place (`HD_HWR`, `HD_TVW`) | 16 | 6 | both | the write's re-narrowing at the pin | later |
 | residue (a nullable function value, map values, a `void` member call) | 36 | 22 | | | |
 
