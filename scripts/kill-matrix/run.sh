@@ -15,7 +15,7 @@
 # the rows' logs and `j*.xml`. A mutant already holding a status is skipped, so an
 # interrupted run resumes. Read it with report.ts.
 #
-# `--rows 'late demands|oracle adoptions'` runs only the named gate.sh rows (`pristine` too), the
+# `--rows 'late demands|oracle cases'` runs only the named gate.sh rows (`pristine` too), the
 # way to weigh a few checks against many mutants without the whole gate each time.
 #
 # `--first-red` stops a mutant's gate at the first row that fails and passed in `pristine`, and

@@ -77,6 +77,7 @@ import {
   type InlayRecord,
   lspStart,
 } from "./checkBatch.ts";
+import { staleFacts } from "../../scripts/oracle/facts.ts";
 import { filePath } from "./filePath.ts";
 import { nativeRunFile } from "./nativeRun.ts";
 import { HOLDOUTS, holdoutVerdict } from "./holdouts.ts";
@@ -450,6 +451,16 @@ const exists = (path: string): boolean => {
   }
 };
 
+/** The oracle's checker-sourced facts (scripts/oracle/adoptions.txt, fntys.txt), as committed. A
+ * mutated or changed compiler that reports other adoption verdicts or function types than these
+ * makes the interpreter oracle read stale facts, so each case holds its own against the check it
+ * just had (`staleFacts`); `oracle.ts cases --write-adoptions` regenerates them. */
+const committedFacts = (file: string): string[] =>
+  Deno.readTextFileSync(new URL(`../../scripts/oracle/${file}`, import.meta.url))
+    .split("\n").filter((l) => l.trim() !== "" && !l.startsWith("#"));
+const ADOPTIONS = committedFacts("adoptions.txt");
+const FNTYS = committedFacts("fntys.txt");
+
 const cases: Case[] = [...walk(CASES_DIR)];
 const caseName = (c: Case): string =>
   (c.kind === "single" ? c.url.href : c.dir.href).slice(CASES_DIR.href.length);
@@ -492,6 +503,9 @@ export const registerCorpusOracle = (shard: number, shards: number): void => {
   const checkPaths: string[] = [], codegenPaths: string[] = [], holdoutPaths = new Set<string>();
   let keepDir: string | undefined;
   const inlays = new Map<string, InlayRecord>();
+  /** Each `--codegen`-checked path's `[check-cost]` lines (`$VL_CHECK_COST=1`). */
+  const costOf = new Map<string, string>();
+  let adoptionsSeen = 0;
   let verdicts: Promise<Map<string, CheckRecord>> | undefined;
   const nativeRecord = async (path: string): Promise<CheckRecord> => {
     verdicts ??= (async () => {
@@ -502,7 +516,15 @@ export const registerCorpusOracle = (shard: number, shards: number): void => {
       keepDir = await Deno.makeTempDir({ prefix: "vl-oracle-" });
       const codegen = await checkBatch(codegenPaths, {
         args: ["--codegen", ...args],
-        env: { VL_CHECK_KEEP_MODULES: keepDir, VL_CHECK_KEEP_MODULES_KEY: "path" },
+        env: { VL_CHECK_KEEP_MODULES: keepDir, VL_CHECK_KEEP_MODULES_KEY: "path", VL_CHECK_COST: "1" },
+        stderr: (text) => {
+          for (const l of text.split("\n")) {
+            const at = l.indexOf(": ", 14);
+            if (!l.startsWith("[check-cost] ") || at < 0) continue;
+            const k = l.slice(13, at);
+            costOf.set(k, (costOf.get(k) ?? "") + l + "\n");
+          }
+        },
       });
       codegen.forEach((r, k) => m.set(codegenPaths[k], r));
       const clean = codegenPaths.find((p) => rcOf(nativeErrors(m.get(p)!)) === 0);
@@ -568,6 +590,24 @@ export const registerCorpusOracle = (shard: number, shards: number): void => {
         const rec = await nativeRecord(entryKey);
         const r = await outcomeOf(entryKey);
         await assertCase(d, r);
+        // The oracle's checker-sourced facts for this case are the compiler's own. Only a run-mode
+        // case the generator compiled (`scripts/oracle/cases.ts`) has any; a single file holds
+        // its adoptions both ways only when it binds an object or list literal.
+        if (
+          d.mode === "run" && d.skip === null && d.errors.length === 0 && d.errorsAt.length === 0 &&
+          d.emitErrors.length === 0 && d.noInstantiate.length === 0
+        ) {
+          const exact = c.kind === "module" || /\b(const|let)\s+\w+\s*=\s*[{[]/.test(src);
+          const text = costOf.get(entryKey) ?? "";
+          adoptionsSeen += (text.match(/: adopt /g) ?? []).length;
+          const stale = staleFacts(name, text, ADOPTIONS, FNTYS, exact);
+          if (stale.length) {
+            throw new Error(
+              `the oracle's checker facts are stale for ${name}; run \`node scripts/oracle/oracle.ts cases --write-adoptions\`:\n` +
+                stale.join("\n"),
+            );
+          }
+        }
         // The lint tier (.vl lint pass) — adjudicated on SINGLE-FILE cases that
         // type-check cleanly (no `@error`/`@error-at`). Lint is a quality pass over
         // WELL-FORMED code; on an erroring program the native lint over-reports
@@ -607,6 +647,11 @@ export const registerCorpusOracle = (shard: number, shards: number): void => {
     ignore: !seedExists,
     fn: async () => {
       if (keepDir !== undefined) await Deno.remove(keepDir, { recursive: true });
+      if (casesRun > 0 && adoptionsSeen === 0) {
+        throw new Error(
+          `${casesRun} cases ran and the checker reported no adoption verdict — the facts check is vacuous`,
+        );
+      }
       if (casesRun > 0 && hintsSeen === 0) {
         throw new Error(
           `${casesRun} cases ran and offered no inlay hint — the hint check is vacuous`,
