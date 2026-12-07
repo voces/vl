@@ -83,6 +83,13 @@ written into an un-annotated map and read into a union-typed place is built at t
 a `const` bound to it is, because the checker already accepts the spelling; reads at two disagreeing
 arms are refused at check, never resolved by a pick.
 
+Every union that reaches the emitter has members of distinct representations, or `is` could not
+read them apart: a brand is erased to its base (spec T10.2). The checker refuses one where it is
+written, where a generic's template spells it at a call or an instance key
+([`inst`](../inst/README.md)), and, for any other union a node's checked type reaches, such as one a
+join of an `if` or `match` value, a list literal, `??` or an inferred result mints, at the first node
+holding it, by one sweep over the checked node types after the check.
+
 ## Interface
 
 - **Producers** (write the fact): `compiler/emit_rep.vl:unionRepClassOfTy` (the layout class),
@@ -94,6 +101,9 @@ arms are refused at check, never resolved by a pick.
   on every arm of its layout family and its same-tag union partners) and
   `compiler/emit_shape_rows.vl:famRelayField` (the family's string sink, read back by
   `compiler/emit_shape_rows.vl:famRelayHas`).
+- **Admission** (the checker's precondition on the fact):
+  `compiler/check_call_brands.vl:joinBrandUnionsJudge`, from `compiler/check_pins.vl:checkProgram`:
+  a union a node's checked type reaches with two members of one representation is refused.
 - **Readers** (consume it): `compiler/emit_rep.vl:boxTagOfTy` (the tag a value boxes under),
   `compiler/ir_union.vl:unionArmOf` (one member's tag and payload rep, for a compare's `$eq`),
   `compiler/wasmEmit.vl:armSelfBoxed` (whether an arm is its own box),
@@ -138,7 +148,8 @@ arms are refused at check, never resolved by a pick.
 
 Two sites disagreeing on how a value of one union type is laid out, or on which tag one arm
 carries; and a delivery between two union types that one owner of the retag covers and another
-misses, so the box keeps a tag the destination reads as a different member.
+misses, so the box keeps a tag the destination reads as a different member; and a union whose
+members share one representation reaching the emitter, however it was minted.
 
 ## Status and gaps
 
