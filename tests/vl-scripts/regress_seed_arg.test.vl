@@ -1,0 +1,83 @@
+// A missing seed is a usage error, never a grade: `regress.vl` takes the seed positionally, so a
+// flag in that slot once bound the seed to the string `--verify-fresh` and graded every cell
+// against a path that cannot instantiate. The first argument must name an existing file, and
+// anything else exits 2 naming the argument.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { indexOfFrom, toLowerAscii } from "std:str"
+import { env, runIn } from "../vl/support/harness"
+
+const SCRIPT = "scripts/silent-sweep/distilled/regress.vl"
+
+type Ran = { code: i32, out: string }
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+// `vl run regress.vl --compiler <seed> -- <args>` from the checkout root; its exit code and
+// stdout plus stderr.
+function run(args: string[]): Ran {
+  const argv = [
+    env("VL_BIN"),
+    "run",
+    SCRIPT,
+    "--compiler",
+    env("VL_COMPILER_WASM"),
+    "--",
+  ]
+  for a in args { argv.push(a) }
+  const r = runIn(root(), argv)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function has(text: string, needle: string): boolean {
+  return indexOfFrom(text, needle, 0) >= 0
+}
+
+function head(text: string): string {
+  if text.length > 600 { return text.slice(0, 600) }
+  return text
+}
+
+it("regress.vl: a flag in the seed slot refuses instead of grading", () => {
+  const r = run(["--verify-fresh"])
+  if r.code != 2 {
+    fail(
+      "want exit 2 for a missing seed, got "
+        + r.code.toString()
+        + ". Output:\n"
+        + head(r.out),
+    )
+  }
+  if !has(r.out, "--verify-fresh") || !has(toLowerAscii(r.out), "seed") {
+    fail(
+      "the refusal must name the offending argument and the word \"seed\"; got:\n"
+        + head(r.out),
+    )
+  }
+  const low = toLowerAscii(r.out)
+  if has(low, "not-runs") || has(low, "classes") || has(low, "cells graded") {
+    fail("a missing seed must not grade anything; got:\n" + head(r.out))
+  }
+})
+
+it("regress.vl: a seed path that does not exist refuses too", () => {
+  const r = run(["build/no-such-seed.wasm", "--verify-fresh"])
+  if r.code != 2 {
+    fail(
+      "want exit 2 for a non-existent seed path, got "
+        + r.code.toString()
+        + ". Output:\n"
+        + head(r.out),
+    )
+  }
+  if !has(r.out, "no-such-seed.wasm") {
+    fail("the refusal must name the path it was given; got:\n" + head(r.out))
+  }
+})
