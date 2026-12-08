@@ -30,6 +30,7 @@ import {
   hdRootTy,
   hdRowOf,
   hdUnionView,
+  hdViewUnionOf,
   holeBaseTy,
   tyIsNonNullHoleRead,
   tyParamsApart,
@@ -449,9 +450,15 @@ function paramArithHole(t: i32, wide: boolean): boolean {
 // parameter is the checked body's own: each member once, re-joined at each pin. -1 otherwise.
 export function tpOpenJoin(a: i32, b: i32): i32 {
   if tpArmJoinDepth == 0 { return -1 }
+  const ms0: i32[] = []
+  flattenVariantsInto(a, ms0)
+  flattenVariantsInto(b, ms0)
+  // A lambda's hole-union view joins as its members, so the union stays flat.
   const ms: i32[] = []
-  flattenVariantsInto(a, ms)
-  flattenVariantsInto(b, ms)
+  for m in ms0 {
+    const vu = if lambdaOwnHole(m) { hdViewUnionOf(m) } else { -1 }
+    if vu >= 0 { flattenVariantsInto(vu, ms) } else { ms.push(m) }
+  }
   const kept: i32[] = []
   let hasNull = false
   let open = false
@@ -495,14 +502,26 @@ export function tpOpenJoin(a: i32, b: i32): i32 {
   return mkJoinNullableTy(u, 1)
 }
 
-// Whether `t` is a bare hole of a lambda whose body is being checked, which no parameter rule
-// claims: an implicit type parameter of that lambda, kept apart in its arm joins.
+// Whether `t` is a bare parameter hole of a lambda whose body is being checked (no derived hole),
+// which no parameter rule claims: an implicit type parameter of that lambda, kept apart in its arm joins.
 export function lambdaOwnHole(t: i32): boolean {
   if t < 0 || t >= T.tys.length || lamCheckDepth <= lamRefoldDepth {
     return false
   }
   const tt = tyAt(t)
-  return tt is TyVar && tt.tvKind == "hole" && !tyIsGradualParam(t)
+  if !(tt is TyVar) || tt.tvKind != "hole" || tyIsGradualParam(t) {
+    return false
+  }
+  if hdRowOf(t) < 0 { return true }
+  // The hole-union view of such holes is one, so a third hole beside it parts too.
+  const u = hdViewUnionOf(t)
+  if u < 0 { return false }
+  const ms: i32[] = []
+  flattenVariantsInto(u, ms)
+  for m in ms {
+    if m == t || !lambdaOwnHole(m) { return false }
+  }
+  return true
 }
 
 // Whether `t` is a join `joinTys` kept apart over a type parameter, re-joined at each pin.
