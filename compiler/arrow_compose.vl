@@ -166,6 +166,7 @@ export function arrowComposeBuild(rootIx: i32): i32 {
   acSlotIds = Map()
   acSlotBind = []
   acParSig = Map()
+  acNoFnMemo = Map()
   arrowComposedReset()
   // A program holding no set of functions makes no call through one: nothing to compose.
   if fnTagSetIds().length == 0 { return 0 }
@@ -825,7 +826,7 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
       wv = n.binRight
     }
     // A binding of a primitive type holds no function: no edge of it is ever read.
-    if wb >= 0 && !acPrimHeld(wb, false) {
+    if wb >= 0 && !acPrimHeld(wb, false) && acEdgeOwned(d, wb) {
       const v = parenPeelIx(wv)
       const vn = acAt(v)
       ek.push(0)
@@ -878,12 +879,15 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
       const v = parenPeelIx(n.binRight)
       if ln is Index
         && nodeAt(parenPeelIx(ln.idxArr)) is Ident
-        && !acPrimHeld(identDeclOf(parenPeelIx(ln.idxArr)), true) {
+        && !acPrimHeld(identDeclOf(parenPeelIx(ln.idxArr)), true)
+        && acEdgeOwned(d, identDeclOf(parenPeelIx(ln.idxArr))) {
         ek.push(1)
         eb.push(identDeclOf(parenPeelIx(ln.idxArr)))
         ev.push(v)
       }
-      if ln is Member && nodeAt(parenPeelIx(ln.memObj)) is Ident {
+      if ln is Member
+        && nodeAt(parenPeelIx(ln.memObj)) is Ident
+        && acEdgeOwned(d, identDeclOf(parenPeelIx(ln.memObj))) {
         const sl = acFieldSlot(identDeclOf(parenPeelIx(ln.memObj)), ln.memProp)
         if sl != 0 - 1 {
           ek.push(0)
@@ -902,6 +906,7 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
           || cm.memProp == "set" && n.callArgs.length == 2)
         && nodeAt(parenPeelIx(cm.memObj)) is Ident
         && !acPrimHeld(identDeclOf(parenPeelIx(cm.memObj)), true)
+        && acEdgeOwned(d, identDeclOf(parenPeelIx(cm.memObj)))
       ) {
         ek.push(1)
         eb.push(identDeclOf(parenPeelIx(cm.memObj)))
@@ -1258,17 +1263,54 @@ function acHeldNoClo(x: i32): i32[] {
   )
 }
 
-// Whether binding `b` (its elements, `elem`) is of a primitive or literal type, so holds no function.
+// Whether the join of declaration `d` keeps binding `b`'s edges: every one of an instance's; the
+// module scope's (`d` < 0) only its own bindings', since a named function's locals are joined in
+// that function's instances.
+function acEdgeOwned(d: i32, b: i32): boolean {
+  return d >= 0 || b < 0 || acOwnerOf(b) < 0
+}
+
+// Whether binding `b` (its elements, `elem`) is of a type that holds no function anywhere.
 function acPrimHeld(b: i32, elem: boolean): boolean {
   let t = nodeTyIxOf(b)
   if t < 0 || t >= T.tys.length { return false }
   if elem {
     const c = tyAt(t)
     t = if c is TyArray { tyElemOf(c) } else if c is TyMap { tyValOf(c) } else { 0 - 1 }
-    if t < 0 || t >= T.tys.length { return false }
   }
-  const e = tyAt(t)
-  return e is TyPrim || e is TyLit
+  return acNoFnTy(t, 0)
+}
+
+// Whether type `t` holds no function at any depth, nor a type variable that could be one; memoised
+// per build.
+let acNoFnMemo: {[i32]: boolean} = Map()
+function acNoFnTy(t: i32, depth: i32): boolean {
+  if t < 0 || t >= T.tys.length || depth > 16 { return false }
+  const m = acNoFnMemo.get(t)
+  if m != null { return m }
+  const c = tyAt(t)
+  let r = false
+  if c is TyPrim || c is TyLit {
+    r = true
+  } else if c is TyArray {
+    r = acNoFnTy(tyElemOf(c), depth + 1)
+  } else if c is TyMap {
+    r = acNoFnTy(tyValOf(c), depth + 1)
+  } else if c is TyNullable {
+    r = acNoFnTy(c.nInner, depth + 1)
+  } else if c is TyObj {
+    r = true
+    for ft in c.objFieldTypes {
+      if r && !acNoFnTy(ft, depth + 1) { r = false }
+    }
+  } else if c is TyUnion {
+    r = true
+    for ut in c.uMembers {
+      if r && !acNoFnTy(ut, depth + 1) { r = false }
+    }
+  }
+  acNoFnMemo[t] = r
+  return r
 }
 
 // Whether the join holds what value `x` is read from: a binding, field slot or list it follows.
