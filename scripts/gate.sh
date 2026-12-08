@@ -106,6 +106,7 @@ build_from_pair() {
 # builds the seed with refresh-compiler.sh, whose compile cache (keyed on the seed, the sources and
 # every file the compile read) makes a rebuild of the seed a lane just refreshed one compile, not
 # two plus a cold warm-up. The rows below stay cold (VL_NO_COMPILE_CACHE above).
+GATE_SALT=$(sha256sum scripts/gate.sh scripts/row-cache.sh | sha256sum | cut -c1-16)
 FAST=0
 for a in "$@"; do [ "$a" = --fast ] && FAST=1; done
 if [ "${1:-}" != "--no-build" ]; then
@@ -207,8 +208,15 @@ wait_any() { sleep 0.5; }
 # A BSD `date` older than macOS 26 prints `%N` literally; perl's clock stands in there.
 if [ "$(date +%N)" != N ]; then now() { date +%s.%N; }
 else now() { perl -MTime::HiRes=time -e 'printf "%.6f\n", time'; }; fi
+# `--fast` only: a heavy row whose inputs the trace can name is replayed from scripts/row-cache.sh when none changed
+# (`--cold` or ROW_CACHE=0 turns it off; the full gate and CI never use it). Not cached: a row that times, or
+# whose command is a function (its body is not in the command line).
+CACHED_ROWS="|deno task test|oracle cases|late demands|node tests|node meta tests|vl tests|vl scripts tests|vl opt tests|row fit|lint-self + fmt|typed generator|tsc|deno lint|"
 run() { if [ "$FAST" = 1 ] && [[ "$SLOW_ROWS" == *"|$1|"* ]]; then SKIPPED+=("$1"); return 0; fi
-        NAMES+=("$1"); MEMS+=("$(row_mem "$1")"); shift; CMDS+=("$(printf '%q ' "$@")"); }
+        local n="$1"; NAMES+=("$n"); MEMS+=("$(row_mem "$n")"); shift
+        if [ "$FAST" = 1 ] && [ "${ROW_CACHE:-1}" != 0 ] && [[ "$CACHED_ROWS" == *"|$n|"* ]]; then
+          CMDS+=("$(printf '%q ' env ROW_CACHE_SALT="$GATE_SALT" bash scripts/row-cache.sh "$n" -- "$@")")
+        else CMDS+=("$(printf '%q ' "$@")"); fi; }
 # Launch the queued rows in order: the next one starts when a slot is free and its estimate
 # fits beside the running rows', so a large row waits for room rather than being passed.
 launch() { local i=$1
