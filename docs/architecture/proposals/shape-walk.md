@@ -206,6 +206,8 @@ construct it cannot build, and each goes with the slice named:
   - A function that assigns a field of a top-level record under construction is refused
     (`RC_FNSTORE`): its field locals are the start function's, which another function cannot
     reach. Lifting it needs one global per field and its bit.
+  - A field store used as a value yields the value converted to the field's rep, not the
+    assignment's value (E7.1), so a value whose type is not the field's fails to build.
   - A hoisted nested function that reads a field before completion (`const v = f(); p.y = 2;
     … function f() { return p.y }`) traps on the unbuilt record's null, with no sentence that
     names the binding.

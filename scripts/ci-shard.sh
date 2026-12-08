@@ -68,7 +68,6 @@ vl_sweep_test.ts 5
 vl_render_parse_budget_test.ts 3.4
 vl_budget_mode_test.ts 3.2
 vl_capability_matrix_port_test.ts 3.2
-selfhost_native_release_shape_test.ts 3.1
 vl_shared_memory_test.ts 3.1
 selfhost_native_opt_test.ts 3
 vl_perf_tools_test.ts 3
@@ -86,12 +85,10 @@ vl_import_memory_test.ts 1.2
 vl_seed_size_test.ts 1.2
 vl_check_json_test.ts 1.1
 vl_getter_body_shape_test.ts 1.1
-selfhost_native_release_leaf_test.ts 1
 vl_module_gate_test.ts 1
 vl_closure_lift_shape_test.ts 0.9
 vl_compiler_trap_banner_test.ts 0.9
 vl_paren_newline_test.ts 0.9
-selfhost_native_release_runonce_test.ts 0.8
 vl_list_walk_hoist_test.ts 0.7
 vl_extern_test.ts 0.6
 selfhost_native_release_test.ts 0.5

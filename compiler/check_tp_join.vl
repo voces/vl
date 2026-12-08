@@ -17,7 +17,6 @@ import {
 } from "./check_cursor"
 import {
   HDW_PLACE,
-  HDW_PLACE_OP,
   HDW_PLACE_RESULT,
   HD_ARMJ,
   HD_BINOP,
@@ -149,7 +148,8 @@ function tyIsNamedParamHole(t: i32): boolean {
 // default's result has its own rule.
 function paramHoleRootOf(t: i32): i32 { return paramHoleRootVia(t, false) }
 
-// `paramHoleRootOf`, also through a call's or an operator's result where `results`.
+// `paramHoleRootOf`, also through a call's, an operator's or a default's result where `results`
+// (`x.f(1)`, `x.n + 1`, `x.n ?? 3`): each is a value of its own at every pin.
 function paramHoleRootVia(t: i32, results: boolean): i32 {
   if hdRowOf(t) < 0 { return -1 }
   const root = hdRootThrough(
@@ -159,18 +159,10 @@ function paramHoleRootVia(t: i32, results: boolean): i32 {
   return if root >= 0 && tyIsGradualParam(root) { root } else { -1 }
 }
 
-// `paramHoleRootOf`, also through an operator's result (`x.n + 1`, `x.n ?? 3`): a call's result is
-// left out, since a recursion partner's call is its own group's open return.
-function paramHoleRootOp(t: i32): i32 {
-  if hdRowOf(t) < 0 { return -1 }
-  const root = hdRootThrough(t, HDW_PLACE_OP)
-  return if root >= 0 && tyIsGradualParam(root) { root } else { -1 }
-}
-
-// Whether `t` is a parameter's hole of the innermost body being checked, or a read or an
-// operator's result off one.
+// Whether `t` is a parameter's hole of the innermost body being checked, or a value computed off
+// one.
 function bodyParamRead(t: i32): boolean {
-  const r = if tyIsNamedParamHole(t) { t } else { paramHoleRootOp(t) }
+  const r = if tyIsNamedParamHole(t) { t } else { paramHoleRootVia(t, true) }
   return r >= 0 && tyIsNamedParamHole(r) && tyParamOfInnermostBody(r)
 }
 
@@ -333,10 +325,10 @@ export function tyHoleUnionView(u: i32): i32 {
 }
 
 // Whether union member `m` is a gradual parameter, the non-null read of one under a null test,
-// or another read off a parameter's hole (`paramHoleRootOf`).
+// or a value computed off a parameter's hole: whatever the keep-apart joined apart.
 function tpGradualMember(m: i32): boolean {
   if tyIsNonNullHoleRead(m) { return tyIsGradualParam(holeBaseTy(m)) }
-  return tyIsGradualParam(m) || paramHoleRootOf(m) >= 0
+  return tyIsGradualParam(m) || paramHoleRootVia(m, true) >= 0
 }
 
 // Whether a `??` over non-null left type `l` with a default typed `d` joins apart: `l` is a
@@ -510,7 +502,7 @@ export function tyParamBesideBare(p: i32, c: i32): boolean {
   if p < 0 || c < 0 || p >= T.tys.length || c >= T.tys.length { return false }
   if c == TY_VOID || isNullTy(c) { return false }
   if tyIsNonNullHoleRead(p) { return tyParamBesideBare(holeBaseTy(p), c) }
-  const pr = if tyIsNamedParamHole(p) { p } else { paramHoleRootOp(p) }
+  const pr = if tyIsNamedParamHole(p) { p } else { paramHoleRootVia(p, true) }
   if pr >= 0 {
     // A join an earlier arm kept apart is as closed as its members (`x.s | true` beside `x.m`),
     // and another read off a parameter is a value of its own (`x.s` beside `x.m`).

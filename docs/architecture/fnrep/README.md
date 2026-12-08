@@ -127,7 +127,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - Legacy: the check-time tag decision decides storage for every held class
   (`compiler/check_fn_tag.vl:fnTagDecide`); removed by FNREP R2.
 - Legacy: the late redecide re-runs that decision after the elaboration
-  (`compiler/check_fn_tag.vl:fnTagRedecide`, looped by `compiler/emit_sections.vl:elabPrepare`); removed by FNREP R3.
+  (`compiler/check_fn_tag.vl:fnTagRedecide`, looped by `compiler/emit_sections.vl:elabPrepare`); it
+  also asks for another round when it builds a call's arms, so the elaboration walks them and
+  records their reach. A value arm (`fnTagValueArmsAtSet`) asks for none: it pins a member at a
+  delivery's closed signature, which the elaboration keys from the delivery's own row. Arms are built only where a call lacks them for its set's members, and they
+  live for the whole compile, so a round that builds none ends the loop. Removed by FNREP R3.
 - Legacy: the decision is written back through the tag channels so the tag query agrees
   (`compiler/ir_fnrep.vl:irFnrepRetype`, switched by `compiler/emit_state.vl:fnrepSwitchOn`); removed by FNREP R4.
 - Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`); removed by FNREP R4.
@@ -140,8 +144,9 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - Legacy: mono's callback bake and the builder's constant-lambda call path choose Direct from the
   AST; removed by FNREP R2a.
 - Legacy: a Tag arm is a call node of its own beside its dispatching call, sharing its argument
-  nodes, so a copy of the call re-makes its arms (`compiler/check_elab_cap.vl:fnTagCallCopy`), and
-  verifier rule 11 checks an arm's signature, not that its arguments are the call's; removed when
+  nodes, so a copy of the call re-makes its arms (`compiler/check_elab_cap.vl:fnTagCallCopy`), each
+  re-made arm reads its template arm's bind row and reach through the template it records
+  (`compiler/check_elab_cap.vl:fnTagArmTplOf`, read by `compiler/emit_mono.vl:monoCallTplOf`), and verifier rule 11 checks an arm's signature, not that its arguments are the call's; removed when
   the builder dispatches on the call's own evaluated arguments.
 - A class with any place in a list element, map value or captured cell is held.
 - An annotation's rows are minted once, before the decision; a re-type of the annotation does not

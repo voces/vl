@@ -33,17 +33,18 @@ of its holes.
    the members that pin's test leaves. A union of inference holes (`_ | _`, an `if` over two
    parameters) reads as one hole that each pin answers as the union substituted
    (`compiler/check_tp_join.vl:tyHoleUnionView`, an `HD_ARMJ` of one fact), so a field, element or
-   loop read off it derives from every member. A parameter's hole or a declared type parameter, or a
+   loop read off it derives from every member, and a call of it calls the view. A parameter's hole or a declared type parameter, or a
    read off either, joined with `null` or a closed type is kept apart as their union, which each pin
    joins again
-   (`compiler/check_tp_join.vl:tyParamBesideBare`, `joinTyParamNull`, over `paramHoleRootOf`).
-   Beside a closed type, so is an operator's result off a parameter's hole (`x.n + 1`, `x.n ?? 3`,
-   `paramHoleRootOp`), and a join an earlier arm kept apart or another read off a parameter's hole
-   counts as closed: `x.s`, `true` and `x.m * 2` are three members at every pin. Two bare
-   parameter holes are the hole-union view's, and two reads through the two sides of one `is` test
-   are the guard view's (`readsOneTest`).
-   Beside `null`, so is a call's or an operator's result computed off one (`paramHoleRootVia`):
-   the pin's answer may exclude `null`.
+   (`compiler/check_tp_join.vl:tyParamBesideBare`, `joinTyParamNull`). So is a value computed
+   off one, a call's, an operator's or a default's result (`x.f(1)`, `x.n + 1`, `x.n ?? 3`): one
+   walk decides what is computed off a parameter (`paramHoleRootVia`, `HDW_PLACE_RESULT`), and the
+   join's view of a union reads its members by the same walk (`tpGradualMember`), so an operator
+   over a kept-apart union, a recursion partner's call included, is checked at each pin. Beside a
+   closed type, a join an earlier arm kept apart or another read off a parameter's hole counts as
+   closed: `x.s`, `true` and `x.m * 2` are three members at every pin. Two bare parameter holes
+   are the hole-union view's, and two reads through the two sides of one `is` test are the guard
+   view's (`readsOneTest`).
    The field demand of a read off a record `is` remainder goes to the hole the remainder narrows,
    so the call's argument check sees it member by member.
 3. **Return inference.** An un-annotated return is inferred from the body's returns once the body is
@@ -170,10 +171,7 @@ derivation.
   where a lambda's call reads its scheme's solve, and the template fact it reads, which this
   mechanism does not yet record: a lambda parameter linked to the hole callee's parameter it fills.
 - A read off a parameter is kept apart from a closed type only in the innermost body declaring
-  it, and only for a root reached through place reads and operators: a call through a hole
-  (`x.f(1)`, a parameter's `g(1)`, a hole map's `get`) beside a closed type folds, since the walk
-  does not cross `HD_RET`, which a recursion partner's call (its group's open return) also is; a
-  read inside a lambda joined with a closed type other than an arm of literals still folds into the read; the template's join
+  it; a read inside a lambda joined with a closed type other than an arm of literals still folds into the read; the template's join
   also skips the checker's literal-union and held-record steps
   (`litJoinOf`, `heldRecJoinOf`), which the instance's re-check applies. Removed by L2 S5.
 - Only a union whose every member is an inference hole reads as one view
