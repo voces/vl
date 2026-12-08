@@ -1177,3 +1177,225 @@ function arrowRowStray(r: i32): boolean {
   }
   return true
 }
+
+// The arrow rows composed through hole relays: each instance the check can close, a declaration
+// at a binding of closed types, found from the call rows a closed binding reaches; and per such
+// instance each call through a parameter of its body, with each member's result there.
+let acDecl: i32[] = []
+let acNames: string[][] = []
+let acTys: i32[][] = []
+let acMemo: {[string]: boolean} = Map()
+let acRowsIn: {[i32]: i32[]} = Map()
+export let acFail: {[string]: i32} = Map()
+let acfInst: i32[] = []
+let acfCall: i32[] = []
+let acfSet: i32[] = []
+let acfRs: i32[][] = []
+
+// The bound on composed instances, as the elaboration bounds its keys.
+const AC_MAX = 20000
+
+// Builds the composed instances and their facts from the call rows the last check left.
+export function arrowComposeBuild(): i32 {
+  acDecl = []
+  acNames = []
+  acTys = []
+  acMemo = Map()
+  acRowsIn = Map()
+  acFail = Map()
+  acfInst = []
+  acfCall = []
+  acfSet = []
+  acfRs = []
+  const d0 = T.diags.length
+  let r = 0
+  while r < instVecCount() {
+    const cx = instVecIxAt(r)
+    const e = cwEnclosingFnOf(cx)
+    const rs = acRowsIn[e] ?? []
+    rs.push(r)
+    acRowsIn[e] = rs
+    r = r + 1
+  }
+  // Module-scope rows bind closed types, or none: they seed the composition.
+  for r0 in acRowsIn[0 - 1] ?? [] { acRowCompose(r0, [], []) }
+  let q = 0
+  while q < acDecl.length && q < AC_MAX {
+    const d = acDecl[q]
+    for r1 in acRowsIn[d] ?? [] { acRowCompose(r1, acNames[q], acTys[q]) }
+    acInstFacts(q)
+    q = q + 1
+  }
+  while T.diags.length > d0 { T.diags.pop() }
+  return acDecl.length
+}
+
+// Composes call row `r` under its encloser's binding `names`/`tys`: each callee (or each member of
+// the set a call through a value reaches) whose binding then closes is a composed instance.
+function acRowCompose(r: i32, names: string[], tys: i32[]) {
+  const cx = instVecIxAt(r)
+  const cn = if cx >= 0 && cx < P.nodes.length { nodeAt(cx) } else { null }
+  if !(cn is Call) { return 0 }
+  const d = instVecCalleeAt(r)
+  if d >= 0 && d < P.nodes.length {
+    const f = nodeAt(d)
+    if f is FuncDecl { acEnqueue(r, d, f, cn, names, tys) }
+    return 0
+  }
+  const ct = acSubst(nodeTyIxOf(fnTagEtaValue(parenPeelIx(cn.callFn))), names, tys)
+  const ms = fnTagSetOfTy(ct)
+  for m in if ms >= 0 { fnTagMembers(ms) } else { [] } {
+    const mf = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { null }
+    if mf is FuncDecl { acEnqueue(r, m, mf, cn, names, tys) }
+  }
+  return 0
+}
+
+// Type `t` under binding `names`/`tys`; `t` itself under none.
+function acSubst(t: i32, names: string[], tys: i32[]): i32 {
+  if names.length == 0 || t < 0 { return t }
+  return substTyDeepUnbanked(t, names, tys)
+}
+
+// Enqueues `d` (`f`) at row `r`'s binding under the encloser's, when it closes.
+function acEnqueue(
+  r: i32,
+  d: i32,
+  f: FuncDecl,
+  cn: Call,
+  names: string[],
+  tys: i32[],
+) {
+  const rn = instVecNamesAt(r)
+  const rt = instVecTysAt(r)
+  const out: i32[] = []
+  let j = 0
+  while j < rn.length && j < rt.length {
+    let t = acSubst(rt[j], names, tys)
+    let i = 0
+    while i < f.fnParams.length && i < cn.callArgs.length {
+      const pn = nodeAt(f.fnParams[i])
+      if pn is Param && pn.parType < 0 && rn[j] == arrowHolePrefix(f, d) + i32ToStr(i) {
+        const at = acSubst(nodeTyIxOf(parenPeelIx(cn.callArgs[i])), names, tys)
+        const hs: i32[] = []
+        arrowSetsHeld(at, hs, [])
+        if fnTagSetOfTy(at) >= 0 || hs.length > 0 { t = at }
+      }
+      i = i + 1
+    }
+    if t < 0 || t == TY_NEVER || !arrowKeyClosed(t, []) {
+      const nm = rn[j]
+      const cat = if nm.indexOf("?ret@") >= 0 { "ret" } else if nm.length > 0 && nm[0] == '?' { "hole" } else if nm.length > 0 && nm[0] == '$' { nm.slice(0, 4) } else { "tp" }
+      acFail[cat] = (acFail[cat] ?? 0) + 1
+      return 0
+    }
+    out.push(t)
+    j = j + 1
+  }
+  let k = i32ToStr(d)
+  let o = 0
+  while o < rn.length && o < out.length {
+    k = k + "|" + rn[o] + "=" + i32ToStr(out[o])
+    o = o + 1
+  }
+  if acMemo[k] ?? false { return 0 }
+  acMemo[k] = true
+  acDecl.push(d)
+  acNames.push(rn)
+  acTys.push(out)
+  return 0
+}
+
+// The facts of composed instance `q`: each call its body makes through a hole parameter, per set
+// the parameter's bound type gives the callee there.
+function acInstFacts(q: i32) {
+  const d = acDecl[q]
+  const f = nodeAt(d)
+  if !(f is FuncDecl) { return 0 }
+  const callsOf: {[i32]: i32[]} = Map()
+  const unsure: {[i32]: boolean} = Map()
+  arrowBodyCalls(d, f, callsOf, unsure)
+  let i = 0
+  while i < f.fnParams.length {
+    const b = f.fnParams[i]
+    const nm = arrowHolePrefix(f, d) + i32ToStr(i)
+    const j = strIndexIn(acNames[q], nm)
+    const t = if j >= 0 && j < acTys[q].length { acTys[q][j] } else { -1 }
+    for c in if t >= 0 { callsOf[b] ?? [] } else { [] } {
+      const hn = nodeAt(c)
+      const st = if hn is Call { fnTagSetOfTy(arrowPathTy(t, hn.callFn)) } else { -1 }
+      if hn is Call && st >= 0 {
+        const args: i32[] = []
+        for a in hn.callArgs {
+          args.push(acSubst(nodeTyIxOf(parenPeelIx(a)), acNames[q], acTys[q]))
+        }
+        let closed = true
+        for a in args {
+          if a < 0 || !arrowKeyClosed(a, []) { closed = false }
+        }
+        const rs = if !closed { [] } else if arrowNamedMembers(st) { arrowRsAt(st, args) } else { arrowLamRsAt(st, args) }
+        if rs.length > 0 {
+          acfInst.push(q)
+          acfCall.push(idCanon(c))
+          acfSet.push(st)
+          acfRs.push(rs)
+        }
+        // A call through the set instances each member at the call's arguments.
+        if closed {
+          for m in fnTagMembers(st) { acMemberAt(m, args) }
+        }
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// Enqueues member `m` at argument types `args`, each bound to its hole parameter.
+function acMemberAt(m: i32, args: i32[]) {
+  const f = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { null }
+  if !(f is FuncDecl) { return 0 }
+  const rn: string[] = []
+  const out: i32[] = []
+  let i = 0
+  while i < f.fnParams.length && i < args.length {
+    const pn = nodeAt(f.fnParams[i])
+    if pn is Param && pn.parType < 0 {
+      rn.push(arrowHolePrefix(f, m) + i32ToStr(i))
+      out.push(args[i])
+    }
+    i = i + 1
+  }
+  let k = i32ToStr(m)
+  let o = 0
+  while o < rn.length {
+    k = k + "|" + rn[o] + "=" + i32ToStr(out[o])
+    o = o + 1
+  }
+  if acMemo[k] ?? false { return 0 }
+  acMemo[k] = true
+  acDecl.push(m)
+  acNames.push(rn)
+  acTys.push(out)
+  return 0
+}
+
+function strIndexIn(xs: string[], x: string): i32 {
+  let i = 0
+  while i < xs.length {
+    if xs[i] == x { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+// The composed facts: per row, its instance's declaration, names and types, call, set and results.
+export function arrowComposedCount(): i32 { return acfCall.length }
+export function arrowComposedInsts(): i32 { return acDecl.length }
+export function arrowComposedRows(): i32 { return instVecCount() }
+export function arrowComposedDeclOf(k: i32): i32 { return acDecl[acfInst[k]] }
+export function arrowComposedNamesOf(k: i32): string[] { return acNames[acfInst[k]] }
+export function arrowComposedTysOf(k: i32): i32[] { return acTys[acfInst[k]] }
+export function arrowComposedCallOf(k: i32): i32 { return acfCall[k] }
+export function arrowComposedSetOf(k: i32): i32 { return acfSet[k] }
+export function arrowComposedRsOf(k: i32): i32[] { return acfRs[k] }
