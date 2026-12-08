@@ -6,10 +6,12 @@ each rule is in [`working-rules-evidence.md`](working-rules-evidence.md), under 
 
 ## The ratchets
 
-* **Seed size is gated:** `vl run scripts/seed-size.vl --compiler build/vl-compiler.wasm -- --check`
-  against `scripts/seed-size-baseline.json`; reds above **+3%**; `--write-baseline` in the SAME PR
-  as the growth; the deciding reading is the `seed` job's `--prove-fixpoint` output. Run it from the
-  checkout root (paths resolve against the cwd).
+* **Seed size is reported, not gated** (owner, 2026-12-08):
+  `vl run scripts/seed-size.vl --compiler build/vl-compiler.wasm` prints the size against
+  `scripts/seed-size-baseline.json`, and a compiler PR quotes the delta from the `seed` job's
+  `--prove-fixpoint` reading. Run it from the checkout root (paths resolve against the cwd). Why: a
+  small compiler is wanted, but not at the cost of progress or a sound, performant architecture, so
+  size is read beside what the change bought.
 * **Generated-code cost is gated:** `vl run scripts/plumb-shape-cost.vl -- --check` — guest FUEL
   **+5%**, peak RSS **+10%**; `-- --write-baseline` on a quiet box
   (profiling-the-compiler.md §Guards).

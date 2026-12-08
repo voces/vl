@@ -249,7 +249,6 @@ jobs:
       cost: ${{ steps.ir.outputs.cost }}
       l2: ${{ steps.ir.outputs.l2 }}
       engine: ${{ steps.ir.outputs.engine }}
-      release: ${{ steps.ir.outputs.release }}
     steps:
       # The seed's compiled forms live in a private cache outside the checkout
       # (docs/internals/cli-design.md); the seed cache steps save it.
@@ -299,11 +298,11 @@ jobs:
       - name: Does this change reach ci-cost part 1
         id: ir
         run: |
-          if [ "${{ github.event_name }}" != pull_request ]; then printf 'cost=true\nl2=true\nengine=true\nrelease=true\n' >> "$GITHUB_OUTPUT"; exit 0; fi
-          # ci-cost part 2, ci-engine and the release suites: each job's NEEDED list is
+          if [ "${{ github.event_name }}" != pull_request ]; then printf 'cost=true\nl2=true\nengine=true\n' >> "$GITHUB_OUTPUT"; exit 0; fi
+          # ci-cost part 2 and ci-engine: each job's NEEDED list is
           # scripts/ci-needs.sh; a job it does not reach skips its steps and stays green.
           changed=$(git diff --no-renames --name-only "${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" || true)
-          for j in l2 engine release; do echo "$j=$(printf '%s' "$changed" | bash scripts/ci-needs.sh "$j")" >> "$GITHUB_OUTPUT"; done
+          for j in l2 engine; do echo "$j=$(printf '%s' "$changed" | bash scripts/ci-needs.sh "$j")" >> "$GITHUB_OUTPUT"; done
           # ci-cost part 1's plumb-shape and scaling ratchets read the compiler, std and their own inputs.
           re='^(compiler/|std/|scripts/vl-host/|scripts/plumb-shape|tests/vl_scaling_shape_test\.ts$|\.github/workflows/ci\.yml$)'
           hit=$(git diff --no-renames --name-only "${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" | grep -E -m1 "$re" || true)
@@ -760,11 +759,11 @@ jobs:
             timeout 420 ./scripts/lint-self.sh > /tmp/lint-self.log 2>&1
             echo $? > /tmp/lint-self.rc ) < /dev/null > /dev/null 2>&1 &
 
-      # The seed-size RATCHET, on the proven fixpoint (the artifact that ships), so its byte
-      # count is the compiler's own codegen of itself. Growth past the bar fails.
-      - name: Seed size (ratchet)
+      # The seed-size REPORT, on the proven fixpoint (the artifact that ships): the
+      # compiler's own bytes against the baseline. A signal, not a gate (owner, 2026-12-08).
+      - name: Seed size (report)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true }}
-        run: scripts/vl-host/target/release/vl run scripts/seed-size.vl --compiler build/vl-compiler.wasm -- --check
+        run: scripts/vl-host/target/release/vl run scripts/seed-size.vl --compiler build/vl-compiler.wasm
 
       # The late-demand RATCHET: elaboration keys a compile mints after `elabRun` returned,
       # per file, against scripts/late-demands-baseline.txt. A file whose count rises fails.
@@ -1137,21 +1136,6 @@ jobs:
           grep -m1 'model name' /proc/cpuinfo
           bash scripts/warm-seed.sh
 
-      # Only when the pull request reaches the release suites (`release`, scripts/ci-needs.sh).
-      - name: Release-profile suites (-O3 / wasm-opt / wasm-dis / wasm-tools shape)
-        if: needs.seed.outputs.release == 'true'
-        run: |
-          files=$(bash scripts/ci-shard.sh release ${{ matrix.shard }} 1)
-          [ -n "$files" ] || { echo "release shard ${{ matrix.shard }} of 1 is empty" >&2; exit 1; }
-          # shellcheck disable=SC2086  # one argument per file
-          deno test --preload tests/support/signal_guard.ts -A --no-check --parallel $files
-        env:
-          SELFHOST_NATIVE_ALIGN: "1"
-          # The release set: scripts/ci-shard.sh reads this list, and the native shards skip it.
-          SUITES: >-
-            tests/vl_getter_body_shape_test.ts
-            tests/vl_closure_lift_shape_test.ts
-
       # The JS-side tests (`tests/node/`), which run under `node --test` (deno-deprecation.md J2).
       # They are seed-backed, and this job has the binary, the seed and Node 24 together.
       - name: JS-side tests (node --test)
@@ -1435,7 +1419,8 @@ jobs:
         if: env.RUN == 'true'
         run: bash scripts/warm-seed.sh
 
-      # vl_engine_test.ts runs in ci-native, which has no bun, so its bun rows run here.
+      # tests/vl/engine.test.vl runs on every engine here; the checks job has no bun or deno, so
+      # there it skips them (a printed skip). VL_ENGINE_REQUIRE makes a missing engine a failure.
       - id: setup-deno-engine
         if: env.RUN == 'true'
         continue-on-error: true
@@ -1445,12 +1430,14 @@ jobs:
       - if: env.RUN == 'true' && steps.setup-deno-engine.outcome == 'failure'
         run: npm i -g deno@$(tr -d ' \r\nv' < .dvmrc) && deno --version
 
-      - name: The engine suite's bun rows
+      - name: The engine suite (tests/vl/engine.test.vl on node, bun and deno)
         if: env.RUN == 'true'
-        run: deno test --preload tests/support/signal_guard.ts -A --no-check tests/vl_engine_test.ts
+        run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl/engine.test.vl
         env:
-          SELFHOST_NATIVE_ALIGN: "1"
-          VL_ENGINE_REQUIRE: bun
+          VL_ENGINE_REQUIRE: node,bun,deno
+          # The suite builds nothing with binaryen or wasm-tools; an empty value skips fetching them.
+          VL_BINARYEN: /unused
+          VL_WASM_TOOLS: ""
 
       # One job for both engines: each case compiles once and wasmtime runs it once, where a job
       # per engine compiled every case twice and ran wasmtime twice.

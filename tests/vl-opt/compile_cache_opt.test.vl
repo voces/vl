@@ -1,0 +1,216 @@
+// The whole-compile file cache's stage S2, the `-O3` chain (docs/internals/incremental-compilation-design.md
+// §4.2): the host's binaryen chain on the served bytes keys on its own inputs, and a hit writes
+// the module and source map a cold run wrote. Evidence is `VL_COMPILE_CACHE_TRACE=1`'s `-O ...`
+// lines and the files on disk. Every case needs binaryen's `wasm-opt` (`$VL_BINARYEN`, `$VL_WASM_OPT`
+// or `PATH`) and registers skipped without one. The `-O` hit-equals-cold row at `-O` is in
+// tests/vl/compile_cache_build.test.vl.
+
+import { fail, it, itSkip } from "std:test"
+import { EnvOverride } from "std:process"
+import { IoError, writeFile } from "std:fs"
+import { join, startsWith } from "std:str"
+import { env, writeOrFail } from "../vl/support/harness"
+import { must, readBytes, same, sameBytes, set } from "../vl/support/cache"
+import {
+  NONE,
+  altSeed,
+  cc,
+  ccFiles,
+  dropAltSeed,
+  realWasmOpt,
+  setupCc,
+} from "../vl/support/ccache"
+
+function show(xs: string[]): string { return "[" + join(xs, " | ") + "]" }
+
+function eqList(what: string, got: string[], want: string[]) {
+  if !same(got, want) {
+    fail("\{what}\n  want \{show(want)}\n  got  \{show(got)}")
+  }
+}
+
+function eqNum(what: string, got: i32, want: i32) {
+  if got != want { fail("\{what}\n  want \{want}\n  got  \{got}") }
+}
+
+function itOpt(name: string, body: () => void) {
+  if realWasmOpt() != "" { it(name, body) } else { itSkip(name, body) }
+}
+
+const OPT = ["build", "main.vl", "-O3", "-o", "o.wasm"]
+
+function optTrace(t: string[]): string[] {
+  const out: string[] = []
+  for l in t {
+    if startsWith(l, "-O ") { out.push(l) }
+  }
+  return out
+}
+
+function same2(what: string, got: u8[], want: u8[]) {
+  if !sameBytes(got, want) { fail(what) }
+}
+
+itOpt(
+  "native compile cache: -O3: a chain hit writes the module and source map a cold run wrote",
+  () => {
+    const s = setupCc("opt3-hit")
+    const args = ["build", "main.vl", "-O3", "-o", "o.wasm", "--source-map"]
+    const cold = cc(args, s.p, NONE)
+    eqNum("cold code", cold.code, 0)
+    eqList("cold", optTrace(cold.trace), ["-O miss", "-O stored"])
+    const mod = readBytes(s.p + "/o.wasm")
+    const map = readBytes(s.p + "/o.wasm.map")
+    must("rm", [s.p + "/o.wasm", s.p + "/o.wasm.map"])
+    const hit = cc(args, s.p, NONE)
+    eqNum("warm code", hit.code, 0)
+    eqList("warm", hit.trace, ["hit", "-O hit"])
+    same2("hit module equals cold module", readBytes(s.p + "/o.wasm"), mod)
+    same2("hit map equals cold map", readBytes(s.p + "/o.wasm.map"), map)
+  },
+)
+
+type After = { code: i32, t: string[] }
+
+// Warms `args`, checks the second run hits the chain, then runs `next` under `edits`.
+function after(
+  p: string,
+  args: string[],
+  next: string[],
+  edits: EnvOverride[],
+): After {
+  cc(args, p, NONE)
+  eqList(
+    "warm (" + join(args, " ") + ")",
+    optTrace(cc(args, p, NONE).trace),
+    ["-O hit"],
+  )
+  const r = cc(next, p, edits)
+  return { code: r.code, t: optTrace(r.trace) }
+}
+
+itOpt(
+  "native compile cache: -O3: each chain input misses; -o without --source-map does not",
+  () => {
+    const opt = realWasmOpt()
+    const s = setupCc("opt3-inputs")
+    const p = s.p
+    const bin = s.tmp + "/bin"
+    must("mkdir", ["-p", bin])
+    const wrapper = bin + "/wasm-opt"
+    const wrap = (extra: string) => {
+      writeOrFail(
+        wrapper,
+        "#!/bin/sh\n" + extra + "exec '" + opt + "' \"$@\"\n",
+      )
+      must("chmod", ["755", wrapper])
+    }
+    wrap("")
+    const names: string[] = [
+      "the rung (-O3 → -O)", "a BINARYEN_* variable", "-o under --source-map",
+    ]
+    const warms: string[][] = [
+      OPT,
+      OPT,
+      [
+        "build", "main.vl", "-O3", "-o", "o.wasm", "--source-map",
+      ],
+    ]
+    const nexts: string[][] = [
+      ["build", "main.vl", "-O", "-o", "o.wasm"],
+      OPT,
+      [
+        "build", "main.vl", "-O3", "-o", "o2.wasm", "--source-map",
+      ],
+    ]
+    const envs: EnvOverride[][] = [NONE, [set("BINARYEN_CORES", "3")], NONE]
+    for i in 0 until names.length {
+      const r = after(p, warms[i], nexts[i], envs[i])
+      eqNum(names[i] + " code", r.code, 0)
+      eqList(names[i], [r.t[0]], ["-O miss"])
+    }
+    // The same wrapper path with different bytes: the file is keyed, not only its path.
+    const viaWrapper = [set("VL_WASM_OPT", wrapper)]
+    cc(OPT, p, viaWrapper)
+    wrap(": swapped\n")
+    const swapped = cc(OPT, p, viaWrapper).trace
+    eqList(
+      "the wrapper's bytes changed: the compile and the chain both miss",
+      [swapped[0], optTrace(swapped)[0]],
+      ["miss", "-O miss"],
+    )
+    // No wasm-opt at all: never served, so the build still refuses. `$VL_WASM_OPT` overrides the
+    // PATH scan, so it is removed from the inherited environment.
+    const gone = after(
+      p,
+      OPT,
+      OPT,
+      [set("PATH", s.tmp + "/empty"), set("VL_WASM_OPT", null)],
+    )
+    if gone.code == 0 { fail("wasm-opt missing: the build still exited 0") }
+    eqList("wasm-opt missing", gone.t, ["-O miss"])
+    // Control: -o is not an input of the chain unless a source map names it.
+    const o = after(p, OPT, ["build", "main.vl", "-O3", "-o", "o3.wasm"], NONE)
+    eqNum("-o alone code", o.code, 0)
+    eqList("-o alone", o.t, ["-O hit"])
+    same2(
+      "-o alone: same bytes",
+      readBytes(p + "/o3.wasm"),
+      readBytes(p + "/o.wasm"),
+    )
+  },
+)
+
+itOpt(
+  "native compile cache: -O3: the seed is a chain input, since its optPipeStart reads the rung's input",
+  () => {
+    const s = setupCc("opt3-seed")
+    // The same compiler with one empty custom section appended: every emitted byte is the same, so
+    // only the seed's own key can make the chain miss; its compiled forms are ported under that key.
+    const alt = altSeed()
+    const seed = s.tmp + "/seed.wasm"
+    const w = writeFile(seed, alt.bytes)
+    if w is IoError { fail("could not write " + seed + ": " + w.msg) }
+    // `--compiler`, not `$VL_COMPILER_WASM`: a `VL_*` variable is keyed on its own.
+    const a = cc(
+      [
+        "build",
+        "main.vl",
+        "-O3",
+        "-o",
+        "a.wasm",
+        "--compiler",
+        env("VL_COMPILER_WASM"),
+      ],
+      s.p,
+      NONE,
+    )
+    const b = cc(
+      ["build", "main.vl", "-O3", "-o", "b.wasm", "--compiler", seed],
+      s.p,
+      NONE,
+    )
+    if alt.ported.length == 0 {
+      fail("the ported seed key names the tree's own sidecar")
+    }
+    eqNum("a code", a.code, 0)
+    eqNum("b code", b.code, 0)
+    eqList("seed a", optTrace(a.trace), ["-O miss", "-O stored"])
+    eqList("seed b", optTrace(b.trace), ["-O miss", "-O stored"])
+    same2("same module", readBytes(s.p + "/b.wasm"), readBytes(s.p + "/a.wasm"))
+    dropAltSeed(alt)
+  },
+)
+
+itOpt(
+  "native compile cache: -O3: an explain variable bypasses the chain, stores nothing",
+  () => {
+    const s = setupCc("opt3-explain")
+    cc(OPT, s.p, NONE)
+    const n = ccFiles(s.tmp).length
+    const r = cc(OPT, s.p, [set("VL_INLINE_EXPLAIN", "1")])
+    eqNum("code", r.code, 0)
+    eqList("bypass", optTrace(r.trace), ["-O off (bypass VL_INLINE_EXPLAIN)"])
+    eqNum("files stored", ccFiles(s.tmp).length, n)
+  },
+)

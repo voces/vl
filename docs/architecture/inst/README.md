@@ -70,7 +70,19 @@ define an instance.
   closed given the tag decision (`compiler/check_fn_tag_facts.vl:tyClosedGivenTags`): a tagged
   set's value is its member's id whatever closes its signature. Nothing re-checks the body per instance, so a reader
   that asks the template and a reader that asks an instance cannot disagree, and narrowing in an
-  instance is the template's narrowing under the substitution.
+  instance is the template's narrowing under the substitution, except for a test decided per instance.
+- **Tests decided per instance.** A record `is` on an operand an instance types (a hole or a type
+  variable) narrows the binding at one instance and not at another: a tag-apart `B | C` passes
+  `is B` only with a `B`, where `A | B`, or a lone `A`, may pass it with an `A` and keeps the
+  binding, narrowing only its field reads. No template narrowing is each instance's under
+  substitution (keeping the binding at its hole refuses `if u is B { takeB(u) }` called with
+  `B | C`), so each instance's re-check decides the test. Inside a declaration holding such a test,
+  or one nested in it (`compiler/check_elab_cap.vl:isTestedTyRecord`, for an `is` and a `match`
+  type arm alike), no decision the template derives from a narrowing about which arms run is the
+  program's (`compiler/check_elab_cap.vl:templateDecidesLiveness`): no arm is stamped dead, no
+  dead-test warning nor the impossible-test finding is raised, and the tested type is recorded as
+  written. A node's type there is its instance's, and an instance's dead arm is folded from its
+  own operand type (`compiler/emit_plan_union.vl:monoStaticIsResult`).
 
 The data flow: the checker records each template node's type (the per-node column) and each
 call's solved vector. The emitter enumerates instances as `(declaration, TyId[])`, the IR builder
@@ -139,10 +151,13 @@ diagnostics, reported under the gate its re-check's are.
     `compiler/emit_local_scope.vl:narrowedArmTyAt` (not yet `readNarrowedStoreAt` or
     `narrowedStructArmVi`, gap below), and graded by the census
     (`compiler/inst_ty_census.vl:tcGrade`).
+  - `compiler/check_elab_cap.vl:isTestedTyRecord`: a test decided per instance, for an `is` and
+    a `match` type arm, flagging its declaration and recording the tested type as written.
 - **Readers** (consume it):
   - `compiler/check_relate_core.vl:substTyDeep`: an allocation entry, through `instAllocName`.
-  - `compiler/emit_elab.vl:elabNodeTyAt`: the emitter's per-frame read, by substitution alone
-    (`elabCallOwnersBuild` names each node's owning call; `elabRepReadTy` the storage-entry meet;
+  - `compiler/emit_elab.vl:elabNodeTyAt`: the emitter's per-frame read, by substitution except
+    where the template's type is not every instance's (`compiler/emit_elab.vl:elabRecordDecides`,
+    legacy below) (`elabCallOwnersBuild` names each node's owning call; `elabRepReadTy` the storage-entry meet;
     `elabDeliveredAt` the delivery fact).
   - `compiler/inst_ty.vl:tyAt` and `compiler/inst_ty.vl:tyAtIn`: the one reader, with and without
     a mono frame.
@@ -154,6 +169,12 @@ diagnostics, reported under the gate its re-check's are.
   - `compiler/check_call_brands.vl:brandKeyMark`, from
     `compiler/emit_elab.vl:elabOneAt` at each instance key: the template column's
     unions at the key's bindings and its enclosing instances'.
+  - `compiler/check_elab_cap.vl:templateDecidesLiveness` and
+    `compiler/check_elab_cap.vl:elabLayoutOpenAt`: whether the template decides which arms of a
+    test run, read by the checker's dead-arm and dead-test producers; and
+    `compiler/check_elab_cap.vl:tplTyAnswers`, whether a closed template type is every
+    instance's, read by `compiler/emit_ty_canon.vl:nodeTyInOf`; `elabLayoutOpenAt` is also read by
+    `compiler/emit_elab.vl:elabRecordDecides`.
 
 ## Entry points
 
@@ -182,12 +203,15 @@ at an instance typed at the narrowing of the template's open storage where the i
 storage narrows otherwise; a node derived
 from a storage-keyed parameter typed at its declared type while its operand is built at the
 storage; and, at an
-instance key, an instance holding a union two of whose members share a run-time representation.
+instance key, an instance holding a union two of whose members share a run-time representation; and a
+decision about which arms run that the template derived from a binding narrowing an instance
+keeps only as a path fact.
 
 ## Status and gaps
 
 Partial: one reader exists. On the integration branch `claude/integ-subst` (#12409) the emitter's
-read (`elabNodeTyAt`) answers from substitution alone; its open work list is
+read (`elabNodeTyAt`) answers from substitution, except where the template's type is not every
+instance's (legacy below); its open work list is
 [`integ-subst-worklist-2026-12-08.md`](../../internals/integ-subst-worklist-2026-12-08.md).
 - A call whose solve leaves its allocation copy open (closed later, or closed only to its frame's
   own variable) carries no `$al` entry and reads the template's type; the program's end pushes the
@@ -234,7 +258,7 @@ read (`elabNodeTyAt`) answers from substitution alone; its open work list is
   integration branch. The record still decides a literal's width
   where the template records the default ([`hole-infer`](../hole-infer/README.md) names those
   positions). On the branch it still types a node whose template type is a hole derived from a
-  call's result (`compiler/emit_elab.vl:elabRetHoleRecGate`): a handed-back lambda's own holes are
+  call's result (`compiler/emit_elab.vl:elabRetHoleRecGate`, through `elabRecordDecides`): a handed-back lambda's own holes are
   bound only at the value call through it, and that call instances nothing for a value holding one
   lambda. Removed by the F3 producer that instances a handed-back lambda at the value call calling
   it, under its maker's instance. A node of a nested hole lambda read at its header's key is open under
@@ -246,6 +270,31 @@ read (`elabNodeTyAt`) answers from substitution alone; its open work list is
   statement steps (`compiler/check_narrow_flow.vl:bodyWalkOpen`) and keeps its own clobber ledger,
   but its loop does not set the statement block (`chkStmtBlk`) or the return-tail flags
   (`retTailPos`, `markValDiscard`, `spineAt`) the first check's does.
+- Legacy: an instance's re-check of a nested declaration declares what its body read where it is
+  declared in the encloser's instance: the bindings, and the path narrowings it keeps (spec
+  [N5.3](../../spec/narrowing.md#n5-3), decided by `compiler/check_narrow_flow.vl:crNestKeptPathRows`)
+  (`compiler/check_elab_cap.vl:elabNestNote`, `compiler/check_elab_cap.vl:elabSnapDeclare`). A
+  declaration reads an encloser's hole through a read narrowed out of storage that names it
+  (`compiler/emit_elab.vl:elabSubtreeReads`), so it is keyed under the encloser's instance (a test
+  decided per instance, above). Removed by INST I3.
+- A refusal the template derives from a per-instance narrowing still stands: a `match` over a
+  field read narrowed by a layout `is`, in an un-annotated function called with an `A`
+  (`{ n: i32 | string }`) whose closure loses the field. And a field read of a binding one
+  instance narrows by name to another layout is read at that layout (`narrowed read`), the
+  integration branch's union-of-slots read. Removed when the checker's narrowing is keyed per
+  instance (INST I3).
+- A declaration holding a test decided per instance raises no dead-test warning, nor the
+  impossible-test finding, for any test in it, a closed operand's included; a test checked before
+  the flagging one is still decided by the template. Removed with the legacy reader below.
+- Legacy: in a test decided per instance a node's type is its instance's re-check record
+  (`compiler/emit_elab.vl:elabRecordDecides`, `compiler/emit_ty_canon.vl:nodeTyInOf` through
+  `compiler/check_elab_cap.vl:tplTyAnswers`,
+  `compiler/emit_classify.vl:readTypeVerdictGo`); where the instance recorded none, or a pass
+  retyped the node since, the read takes substitution as master's reader takes the column.
+  Removed by INST I3.
+- A `match` type arm's binding in a declaration holding a test decided per instance is read at the
+  type as written, where an `is` keeps the binding: a `match u { B => ... }` on a hole `u` called
+  with an `A` traps on the branch and prints a wrong value on master.
 - Legacy: a list `map` or `filter` loop over a callback value is keyed at the value's built type
   (`compiler/ir_build.vl:mfLoopSig`), but its plan still reads legacy's per-node key
   (`compiler/wasmEmit.vl:mapFilterPlanOf`): its refusal when that key is not interned, the null-unit
