@@ -12896,11 +12896,30 @@ export function substTyDeepUnbanked(
   return u
 }
 
-// The fresh open containers the call being solved reads in place of its callee's: a container a
-// template body allocates is a new value per call, so a later call's pin does not reach the first
-// call's (D16968). Empty outside a solve.
-export let instFreshTy: Map<i32, i32> = Map()
-export function instFreshSet(m: Map<i32, i32>) { return instFreshTy = m }
+// By type index: the binding name (`$al.<node>`) of the container a template body allocates at that
+// type. A container a body allocates is a new value per call, so each call's binding carries its
+// own solution under this name and substitution reads it as it reads a type variable's (D16968).
+export let instAllocName: Map<i32, string> = Map()
+export function instAllocNameNote(t: i32, nm: string) {
+  instAllocName.set(t, nm)
+  return 0
+}
+// By template allocation type: each call's copy of it (`instAllocBound`), which the program's end
+// closes wherever it closes the template's, so an allocation is solved at every call.
+export let instAllocCopies: Map<i32, i32[]> = Map()
+// Empties both allocation tables, for another program.
+export function instAllocTablesReset() {
+  instAllocName = Map()
+  instAllocCopies = Map()
+  return 0
+}
+
+export function instAllocCopyNote(t: i32, c: i32) {
+  const cs = instAllocCopies.get(t) ?? []
+  cs.push(c)
+  instAllocCopies.set(t, cs)
+  return 0
+}
 
 // Deep substitution of a call's bindings into a type: a bound `TyVar` becomes its binding; a
 // derived return hole collapses to the pinned function's return. Composites rebuild only when
@@ -12908,11 +12927,14 @@ export function instFreshSet(m: Map<i32, i32>) { return instFreshTy = m }
 // pinning semantics that ride on it). A cyclic arena (a recursive named type) returns itself unchanged.
 export function substTyDeep(tyIx: i32, bNames: string[], bTys: i32[]) {
   if tyIx < 0 { return tyIx }
-  if instFreshTy.length > 0 {
-    const fr = instFreshTy.get(tyIx)
-    if fr != null { return fr }
-  }
   if bNames.length == 0 { return tyIx }
+  if instAllocName.length > 0 {
+    const an = instAllocName.get(tyIx)
+    if an != null {
+      const ab = bindOf(bNames, bTys, an)
+      if ab >= 0 { return ab }
+    }
+  }
   if tyElseMinted {
     const eb = tyElseBase(tyIx)
     if eb >= 0 { return substTyDeep(eb, bNames, bTys) }
@@ -14421,7 +14443,8 @@ export function checkRelateCoreStateReset() {
   hsEarlyFts = []
   hsEarlyRets = []
   hsEarlySets = []
-  instFreshTy = Map()
+  instAllocName = Map()
+  instAllocCopies = Map()
   njFixA = false
   njFixB = false
   njNoFieldwise = false

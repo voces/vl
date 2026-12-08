@@ -1,3 +1,4 @@
+import { shapeArmAt, shapeElabKeyFn } from "./check_shape_record"
 import { testFault } from "./test_fault"
 import { SOFT_REFUSAL_MARK } from "./claim_text"
 import { memberCallTakesBuiltin } from "./ir_member_rung"
@@ -220,6 +221,7 @@ import {
   IsExpr,
   LetDecl,
   LoopVar,
+  MatchExpr,
   Member,
   NullLit,
   NumLit,
@@ -250,7 +252,9 @@ import {
   nodeIsTplHole,
   ovInstChainAt,
   ovInstPickDeclAt,
+  shapeTyTestAt,
   spreadArgOf,
+  stmtAlwaysExits,
 } from "./ast"
 import {
   IrFn,
@@ -2021,6 +2025,56 @@ function valueRep(r: i32, ty: i32): boolean {
     || boolNullable(r)
     || repPrim(r) == "null"
     || irVarRepOkHook(r, ty)
+}
+
+// Whether the chain headed at `if` `ifIx` is a type test whose recorded path at the instance being
+// built always exits, so the rest of its block is dead there (T9.11), as the discharge read it.
+function shapeChainExits(ifIx: i32): boolean {
+  const n = nodeAt(ifIx)
+  if !(n is IfStmt) { return false }
+  const c = unwrapParen(n.ifCond)
+  if !shapeTyTestAt(c) { return false }
+  const arm = shapeArmAt(c, shapeElabKeyFn(elabKeyOfFn(ibFnIx), c))
+  const body = if arm == 0 { n.ifThen } else if arm == 1 { n.ifElse } else { -1 }
+  if body < 0 { return false }
+  const bn = nodeAt(body)
+  if bn is IfStmt && shapeTyTestAt(unwrapParen(bn.ifCond)) {
+    return shapeChainExits(body)
+  }
+  return stmtAlwaysExits(body)
+}
+
+// A type test `T is X` (functions.md T9.11): the constant the discharge recorded for it at the
+// instance being built. A miss is a compiler fault, never a run-time test.
+function shapeTestConst(ix: i32, rep: i32): Opnd {
+  const arm = shapeArmAt(ix, shapeElabKeyFn(elabKeyOfFn(ibFnIx), ix))
+  if arm < 0 { return shapeArmFault() }
+  const bits: i64 = if arm == 0 { 1 } else { 0 }
+  const o: Opnd = { oiRep: rep, oiBits: bits }
+  return o
+}
+
+// Arm body `body` of a type match as a value: a block's statements, then its tail's value.
+function shapeArmValue(b: i32[], body: i32, cell: boolean): Opnd {
+  const bn = nodeAt(body)
+  if !(bn is Block) { return exprAt(b, body, cell) }
+  const n = bn.blkStmts.length
+  // The check types an empty block arm `void`, which no value position accepts.
+  if n == 0 { return shapeArmFault() }
+  let i = 0
+  while i < n - 1 {
+    stmtNode(b, bn.blkStmts[i], bn.blkStmts, i)
+    if ibMiss != "" { return missKept() }
+    i = i + 1
+  }
+  return exprAt(b, bn.blkStmts[n - 1], cell)
+}
+
+function shapeArmFault(): Opnd {
+  emitSoftFail = false
+  const msg = "internal compiler error: the discharge recorded no arm for a type match or test here"
+  if emitFail(msg) < 0 && ibMiss == "" { ibMiss = "shape arm" }
+  return missKept()
 }
 
 // A box's `is` test at the variant rung legacy answers by the tag alone (`isArmOf` from rank 0,
@@ -19035,6 +19089,17 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
     return none
   }
   if n is Paren { return exprAt(b, n.parInner, cell) }
+  // A type match (functions.md T9.11) is, at the instance being built, the arm the discharge
+  // recorded; the other arms are not built.
+  if n is MatchExpr && shapeTyTestAt(ix) {
+    const arm = shapeArmAt(ix, shapeElabKeyFn(elabKeyOfFn(ibFnIx), ix))
+    if arm < 0 || arm >= n.matchBodies.length { return shapeArmFault() }
+    // The arm's value is delivered at the match's own rep and type, as a value `if`'s arm is.
+    const v = shapeArmValue(b, n.matchBodies[arm], cell)
+    const r = exprRepOf(ix)
+    if ibMiss != "" || r < 0 || irBOpRep(v) == r { return v }
+    return irConvert(b, v, r, exprTyOf(ix), n.matchBodies[arm])
+  }
   // The `true` of a bare block's `if true` rewrite (`drwBareBlock`) is untyped, and a bool.
   if n is BoolLit && nodeTyAt(ix, ibFnIx) < 0 {
     const t: Opnd = {
@@ -19613,7 +19678,10 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
     const c: Opnd = { oiRep: rep, oiBits: cp as i64 }
     return c
   }
-  if n is IsExpr { return boxTest(b, n, ix, rep) }
+  if n is IsExpr {
+    if shapeTyTestAt(ix) { return shapeTestConst(ix, rep) }
+    return boxTest(b, n, ix, rep)
+  }
   if n is IfStmt { return ifExpr(b, n, ix, rep) }
   if n is FuncDecl && repNodeAt(rep) is RClosure {
     return cloValue(b, ix, rep, heldTy(exprTyOf(ix)))
@@ -22858,7 +22926,8 @@ function ifChain(b: i32[], ix: i32) {
     // the block at run time.
     if (
       links.length == 0
-      && guardEndsBlockWith(cur, if k == 1 { 1 } else { -1 }, ibFnIx)
+      && (guardEndsBlockWith(cur, if k == 1 { 1 } else { -1 }, ibFnIx)
+        || shapeChainExits(cur))
     ) {
       cut = true
     }
@@ -23482,6 +23551,15 @@ function stmtNode(b: i32[], ix: i32, sibs: i32[], pos: i32) {
   // the parser wraps (a place's prefix increment), as legacy's `emitStmt` writes it.
   if n is Unary && (n.unOp == "p+" || n.unOp == "p-") {
     return stmtNode(b, n.unArg, sibs, pos)
+  }
+  // A type match statement is, at the instance being built, the arm the discharge recorded.
+  if n is MatchExpr && shapeTyTestAt(ix) {
+    const arm = shapeArmAt(ix, shapeElabKeyFn(elabKeyOfFn(ibFnIx), ix))
+    if arm < 0 || arm >= n.matchBodies.length {
+      shapeArmFault()
+      return 0
+    }
+    return stmtNode(b, n.matchBodies[arm], [], -1)
   }
   // A parenthesised call statement is that call statement, as legacy's `emitStmt` has it.
   if n is Paren && nodeAt(unwrapParen(ix)) is Call {

@@ -1399,16 +1399,17 @@ function coalJoinTys(a: i32, b: i32): i32 {
   return j
 }
 
-// The `??` result over left `lt` and default `rt` when a member of `lt` is an inference hole,
-// else -1: each hole member defers to its pin (`HD_COAL`), which strips its null there; the other
-// non-null members join the default as the tail below does (types.md T5.2).
-function coalHoleFaceJoin(n: BinExpr, lt: i32, rt: i32): i32 {
+// The `??` result over left `lt` and default `rt` when a member of `lt` is an inference hole (or,
+// with `vars`, any type variable), else -1: each such member defers to its pin (`HD_COAL`) as a
+// bare one does, which strips its null there; the other non-null members join the default as the
+// tail below does (types.md T5.2).
+function coalHoleFaceJoin(n: BinExpr, lt: i32, rt: i32, vars: boolean): i32 {
   const ms: i32[] = []
   flattenVariantsInto(lt, ms)
   const out: i32[] = []
   const rest: i32[] = []
   for m in ms {
-    if tyIsParamHole(m) {
+    if tyIsParamHole(m) || vars && m >= 0 && tyAt(m) is TyVar {
       const cd = coalPinHole(n, rt, m)
       noteCoalResultHole(cd)
       out.push(cd)
@@ -1419,6 +1420,20 @@ function coalHoleFaceJoin(n: BinExpr, lt: i32, rt: i32): i32 {
   if out.length == 0 { return -1 }
   if rest.length > 0 { out.push(coalJoinTys(tyOfMembers(rest), rt)) }
   return tyOfMembers(out)
+}
+
+// Whether default type `rt` fits the non-null members of `lt` other than its type variables;
+// true when `lt` has no type-variable member.
+function coalFitsClosedMembers(lt: i32, rt: i32): boolean {
+  const ms: i32[] = []
+  flattenVariantsInto(lt, ms)
+  const rest: i32[] = []
+  let vars = false
+  for m in ms {
+    if m >= 0 && tyAt(m) is TyVar { vars = true }
+    else if !isNullTy(m) { rest.push(m) }
+  }
+  return !vars || rest.length > 0 && assignable(rt, tyOfMembers(rest))
 }
 
 // The `HD_COAL` derivation of `??` `n` over hole `base` with default `rt`. The default is kept
@@ -1470,7 +1485,7 @@ function checkCoalesceBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
       }
     }
     const innerFull = face
-    const hj = coalHoleFaceJoin(n, lt, rt)
+    const hj = coalHoleFaceJoin(n, lt, rt, false)
     if hj >= 0 { return hj }
     // A literal default re-encodes at f32, so keep the result f32 — else `joinTys` widens
     // `f32 + f64`/`f32 + i32` and a downstream f32 slot rejects the demote.
@@ -1518,7 +1533,13 @@ function checkCoalesceBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
       // A hole default fits the face only vacuously: the `??` is its derivation (`HD_COALD`),
       // which each pin answers as the concrete `??` types it.
       const cdh = if tyIsHole(rt) && !tyIsHole(innerFull) { coalDefHole(innerFull, rt, coalFixOf(n)) } else { -1 }
-      return if cdh >= 0 { cdh } else { innerFull }
+      if cdh >= 0 { return cdh }
+      // So does a default that fits only a type-variable member of the face: each such member is
+      // decided at its pin (`HD_COAL`), and the rest join the default.
+      if !coalFitsClosedMembers(lt, rt) {
+        return coalHoleFaceJoin(n, lt, rt, true)
+      }
+      return innerFull
     }
     // An existing record on either side is never widened in place: the join keeps it as a
     // member (record covariance A).
@@ -4270,7 +4291,7 @@ export function checkIsExprNode(n: IsExpr, ix: i32) {
     if !shapePatWord(n.isVariant) {
       shapePatNote(ix, isTypeTy(n.isVariant, ix))
     }
-    return checkShapeTest()
+    return checkShapeTest(ix)
   }
   const d0 = T.diags.length
   const r = checkIsExprAt(n, ix)
