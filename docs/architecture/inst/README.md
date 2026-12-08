@@ -18,6 +18,10 @@ define an instance.
   the types enters the key. A template holding a per-instance pick keys instances by its pins'
   checker types, because two same-shape records from different modules can carry different
   type-bound members.
+- **A union under substitution.** A union's join mark is written only by the join that formed
+  it and records that join's rule (1 re-folds its members at each instance, 2 keeps them apart);
+  a union no join formed, a declared type or its substitution, carries none. Substitution re-joins
+  a union only by its mark, and otherwise merges two members only when they are one type.
 - **The node types.** The template is checked once. Every node's type at an instance is its
   template type under the key's substitution. Nothing re-checks the body per instance, so a reader
   that asks the template and a reader that asks an instance cannot disagree, and narrowing in an
@@ -55,6 +59,10 @@ diagnostics, reported under the gate its re-check's are.
     is delivered at in the template (`genValueDstTy`; over a union, the one function arm it fits),
     which `tyAt` substitutes at the instance before any other arm; written only by the template's
     own check, never by a call's replay of its bounds or a re-check.
+  - `compiler/check_relate_core.vl:joinTysRule`'s mark-minting arms: a union's join mark, the
+    rule its caller asked for (`joinTysAcc` reads it once at entry), which every arm records and
+    every nested join (a field, an element, a result) inherits. A declared union is no deferred
+    join (`compiler/check_tp_join.vl:tyIsDeferredJoin`), so no collapse mints one over it.
   - `compiler/check_relate_core.vl:linkedHoleTyAt`, read by substitution
     (`compiler/check_relate_core.vl:substHoleTyReal`) and by `compiler/check_relate_core.vl:linkedRowsAt`
     under `compiler/emit_elab.vl:elabEnqueueOne`: a hole lambda's parameter under an enclosing
@@ -65,6 +73,8 @@ diagnostics, reported under the gate its re-check's are.
 - **Readers** (consume it):
   - `compiler/inst_ty.vl:tyAt` and `compiler/inst_ty.vl:tyAtIn`: the one reader, with and without
     a mono frame.
+  - `compiler/check_relate_core.vl:substUnionTy`: a union's members at an instance, re-joined by
+    the mark alone and otherwise merged only when one type (`substMembersOne`).
   - `compiler/check_node_tys.vl:nodeTyIxAtFrame`: a node's type at a frame other than the current
     one, through the installed reader, which derives the frame's instance only where its answer
     depends on it.
@@ -96,7 +106,9 @@ diagnostics, reported under the gate its re-check's are.
 A reader of a node's type at an instance getting the template's open type, another instance's
 type, or a join over every instance; and a template node whose type a parameter decides recorded
 at a default that substitution cannot correct, such as a literal operand's width; and, at an
-instance key, an instance holding a union two of whose members share a run-time representation.
+instance key, an instance holding a union two of whose members share a run-time representation;
+and a declared union, or a join of runtime values, read at an instance as the numeric or
+structural join of its substituted members.
 
 ## Status and gaps
 
@@ -197,6 +209,11 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
   `const`s and calls; elsewhere one instance delivered at two results shares one closure. The
   delivered result belongs in the key, I3's substitution, which deletes the fallback, the twins,
   `fvaHoleInstTy` and the slot walk's read of `fvaAdaptedFrom`.
+- Two joins over runtime values still record the fold rule where the values stay apart: an `if`
+  or `match` value under a declared union destination is typed at the fieldwise value join of its
+  arms (`{f: i32 | T}` for `{f: i32} | {f: T}`), not at the destination; removed by
+  [value-join](../proposals/value-join.md), which types such a value at its destination. And the flow merge
+  of a reassigned place's narrowings after an `if`, `match` arm or loop back-edge (D18983).
 - An unwritten empty list has no "none yet" element type, so a key cannot tell a defaulted type
   parameter from one bound by such a list, and `is K[]` on it is decided per instance.
 - The invariant (instance type equals substituted template type) is not checked mechanically; the
