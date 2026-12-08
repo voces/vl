@@ -51,7 +51,6 @@ selfhost_native_release_inline_test.ts 33.2
 selfhost_native_align_test.ts 29.6
 vl_distilled_tools_test.ts 24
 vl_capability_probes_port_test.ts 19
-selfhost_native_release_bce_test.ts 16.8
 vl_capability_matrix_test.ts 15.7
 vl_ratchet_hold_test.ts 15.1
 vl_compile_cache_test.ts 13.6
