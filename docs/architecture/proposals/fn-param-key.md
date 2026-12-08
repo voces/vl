@@ -4,7 +4,9 @@
 
 **Status:** partial. A tagged set a root call hands keys at the bind row's closed arrow beside its
 `$fs.<i>` entry, whether the set holds a declared generic or the arrow takes or returns a function.
-An untagged set and a call inside an instance still key at the argument's own type. A call can
+A value call inside an instance keys a tagged set at the closed arrow its substituted parameter
+types bind, carrying the set its argument holds there (`fn_param_key.vl:elabValCallSetSolvedIn`).
+An untagged set and a direct call inside an instance still key at the argument's own type. A call can
 also key at the closed signature with no `$fs` entry: the hole row whose call is -1 (step 4). The set has three records today: the type's set
 (`elabFnSetTy`), `$fs`, and `ekBindSetTy`.
 
@@ -32,7 +34,9 @@ once the entry is the type.
   `compiler/check_bind_rows.vl:callBindNote`). For a called parameter it is the closed arrow; a
   parameter the body never calls, or hands back, takes the type its row or its destination gives.
   `compiler/fn_param_key.vl:elabCallSetSolved` puts that row's type (`elabRowTys`), carrying the set,
-  in place of a set-typed binding. Every root keying path calls it (`elabSetArgBind`'s exit,
+  in place of a set-typed binding. A value call inside an instance mints the same entry
+  (`emit_elab.vl:elabSetCallRows` → `elabValCallSetSolvedIn`), at the arrow its parameter types bind
+  under the instance and the set its argument holds there. Every root keying path calls it (`elabSetArgBind`'s exit,
   `elabDrainHoleRows`, `elabDemandFrom`), and so does the check's shadow key.
 - **Producer of the set entry:** `compiler/fn_param_key.vl:elabFsEntries`, under `elabEnqueueAt`,
   reading the set the type entry carries, or the re-keyed instance's own entry. The entry is
@@ -62,8 +66,9 @@ once the entry is the type.
    R4, each because a closed type would move storage the key cannot yet record:
    - an untagged set, whose storage is a closure at a signature its binding decides (closing it
      refuses a generic function handed at two types through one type parameter);
-   - a call inside an instance, whose row's types are relative to the template, so it hands on
-     its caller's binding, closed there or not.
+   - a direct call inside an instance, whose row's types are relative to the template, so it hands
+     on its caller's binding, closed there or not. It goes when `elabCallSetSolved` reads the row
+     substituted at the instance, so a direct and a value call to one member key alike.
 
    An arrow taking or returning a function needs no set entry for its inner positions: a function
    handed there is an argument of the call through the parameter, and that call keys its own
