@@ -103,6 +103,7 @@ import {
   nodeToks,
   optChainLinkSyntaxAt,
   shapeTyTestAt,
+  stmtAlwaysExits,
   valueIfAdd,
 } from "./ast"
 import { nodeLastTok } from "./fmt_util"
@@ -322,6 +323,7 @@ import {
   noteHoleFlow,
   noteLitElemCstrs,
   nullTestOp,
+  pushNarrowFact,
   tvPlaceWrite,
   tvWriteTy,
 } from "./check_leaf_steps"
@@ -342,6 +344,7 @@ import { constLitNeverMsg, litSetNeverMsg } from "./check_lit_never_msgs"
 import {
   allStrLitMembers,
   asgLitRhsTy,
+  asgTestedPlace,
   cmpLitTyOf,
   eqCstrOperandTy,
   litTyOfExpr,
@@ -815,6 +818,14 @@ function checkLogicalBinNode(n: BinExpr, ix: i32): i32 {
     collectElseNarrows(n.binLeft, cnames, ctys)
   }
   const npBase = npKeys.length
+  // The path that skips the right side holds the left side's other fact.
+  const snames: i32[] = []
+  const stys: i32[] = []
+  if op == "&&" {
+    collectElseNarrows(n.binLeft, snames, stys)
+  } else {
+    collectThenNarrows(n.binLeft, snames, stys)
+  }
   // The right side may not run, so its own writes narrow only inside its scope; the arm it
   // decides takes them back through `scWrFacts` (D2451), and below they meet the path that
   // skipped it (spec N4.2).
@@ -826,7 +837,7 @@ function checkLogicalBinNode(n: BinExpr, ix: i32): i32 {
   if cnames.length > 0 {
     crNoteRhsRetired(ix, n.binRight, cnames, ctys, npBase)
   }
-  skipRegionClose(region)
+  skipRegionClose(region, stmtAlwaysExits(n.binRight), snames, stys)
   if !assignable(clt, TY_BOOL) || !assignable(crt, TY_BOOL) {
     // The void operand, when one is, is the side named, so its note describes that side.
     const vOp = if isVoidTy(clt) { n.binLeft } else if isVoidTy(crt) { n.binRight } else { -1 }
@@ -2638,7 +2649,13 @@ function checkBinExprNodeReal(n: BinExpr, ix: i32, ltOut: i32[]) {
   let region: ArmPaths | null = null
   if op == "??" { region = skipRegionOpen(ix) }
   const rt = binCheckRightOperand(n, ix, op, lt, savedLbiTgt)
-  if region != null { skipRegionClose(region) }
+  if region != null {
+    // The path that skips the default holds a left operand that is not null.
+    const snames: i32[] = []
+    const stys: i32[] = []
+    pushNarrowFact(asgTestedPlace(n.binLeft), nonNullNarrowTy(lt), snames, stys)
+    skipRegionClose(region, stmtAlwaysExits(n.binRight), snames, stys)
+  }
   // `never` is a bottom: an operator over an operand no value has has none (D16006, D14420). A
   // short-circuit operator's right operand may not run, and a string concatenation already takes
   // `never` as a string, so neither is one.
