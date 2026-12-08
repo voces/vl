@@ -21,13 +21,7 @@
 
 import { fail, it } from "std:test"
 import { includes, sort } from "std:array"
-import {
-  IoError,
-  listDir,
-  pathExists,
-  readTextFile,
-  writeTextFile,
-} from "std:fs"
+import { IoError, listDir, pathExists } from "std:fs"
 import { Json, parseJson } from "std:json"
 import {
   endsWith,
@@ -43,7 +37,15 @@ import {
 } from "std:str"
 import { decodeUtf8Lossy } from "std:utf8"
 import { getEnv } from "std:env"
-import { env, mustRun, runIn, scratchDir } from "../vl/support/harness"
+import {
+  env,
+  makeDir,
+  mustRun,
+  readOr,
+  runIn,
+  scratchDir,
+  writeOrFail,
+} from "../vl/support/harness"
 
 const D = "scripts/silent-sweep/distilled"
 const CENSUS = "scripts/silent-sweep/census"
@@ -54,12 +56,6 @@ function root(): string {
   const s = env("VL_STD")
   return s.slice(0, s.length - 4)
 }
-
-function write(path: string, t: string) {
-  if writeTextFile(path, t) is IoError { fail("could not write " + path) }
-}
-
-function mkdir(path: string) { mustRun("mkdir", ["-p", path]) }
 
 function exists(path: string): boolean {
   const e = pathExists(path)
@@ -179,34 +175,28 @@ function cellOfRow(line: string): string {
   return line.slice(from, to)
 }
 
-function textOr(path: string, dflt: string): string {
-  const t = readTextFile(path)
-  if t is string { return t }
-  return dflt
-}
-
 function less(a: string, b: string): boolean { return a < b }
 
 // A cellmap's text: a `.d` directory is one `<cell>.json` per cell, read back as the lines of a
 // file sorted by cell; any other path is the file itself. "<absent>" when it is not there.
 function readCells(path: string): string {
-  if !endsWith(path, ".d") { return textOr(path, "<absent>") }
+  if !endsWith(path, ".d") { return readOr(path, "<absent>") }
   const names = listDir(path)
   if names is IoError { return "<absent>" }
   const cells: string[] = []
   for n in names { cells.push(n.slice(0, n.length - 5)) }
   sort(cells, less)
   let text = ""
-  for c in cells { text = text + textOr(path + "/" + c + ".json", "") }
+  for c in cells { text = text + readOr(path + "/" + c + ".json", "") }
   return text
 }
 
 function writeCells(path: string, text: string) {
   mustRun("rm", ["-rf", path])
-  mkdir(path)
+  makeDir(path)
   for line in split(text, "\n") {
     if trim(line) == "" { continue }
-    write(path + "/" + cellOfRow(line) + ".json", line + "\n")
+    writeOrFail(path + "/" + cellOfRow(line) + ".json", line + "\n")
   }
 }
 
@@ -221,7 +211,7 @@ function sameFile(label: string, path: string, body: string) {
 function checkout(dir: string) {
   const r = root()
   for d in [D + "/cells", D + "/named", CENSUS, "scripts/lib"] {
-    mkdir(dir + "/" + d)
+    makeDir(dir + "/" + d)
   }
   for f in ["regress.vl", "index.vl", "redistil.vl"] {
     mustRun("cp", [r + "/" + D + "/" + f, dir + "/" + D + "/" + f])
@@ -254,7 +244,7 @@ function writeStub(dir: string) {
     ],
   )
   const real = env("VL_BIN")
-  write(
+  writeOrFail(
     dir + "/stubvl",
     "#!/bin/sh\ncase \"$2\" in *regress.vl|*gradecensus.vl|*grader.wasm) exec \""
       + real
@@ -286,18 +276,24 @@ function part(
   while i < ids.length {
     const c = ids[i]
     if !omit.includes(c) {
-      write(dir + "/" + D + "/" + name + "/" + c + ".vl", prefixed(srcs[i]))
+      writeOrFail(
+        dir + "/" + D + "/" + name + "/" + c + ".vl",
+        prefixed(srcs[i]),
+      )
       if expect != "" { expect = expect + "," }
       expect = expect + "\"" + c + "\":\"" + wants[i] + "\""
       // A curated cell carries its expectation beside it; a generated directory, a manifest.
       if name == "named" {
-        write(dir + "/" + D + "/" + name + "/" + c + ".out", wants[i] + "\n")
+        writeOrFail(
+          dir + "/" + D + "/" + name + "/" + c + ".out",
+          wants[i] + "\n",
+        )
       }
     }
     i = i + 1
   }
   if name != "named" {
-    write(
+    writeOrFail(
       dir + "/" + D + "/" + name + "/manifest.json",
       "{\"block\":\"" + name + "\",\"expect\":{" + expect + "}}",
     )
@@ -331,8 +327,8 @@ function gradingFixture(dir: string, omit: string[]) {
   }
   sort(rows, less)
   writeCells(dir + "/" + D + "/expected.d", join(rows, "\n") + "\n")
-  mkdir(dir + "/" + D + "/named/sources.d")
-  write(dir + "/" + D + "/named/sources.d/fx-set.txt", "this test\n")
+  makeDir(dir + "/" + D + "/named/sources.d")
+  writeOrFail(dir + "/" + D + "/named/sources.d/fx-set.txt", "this test\n")
 }
 
 // A tool built once from `dir`, run as `vl run <wasm> -- argv` with the stub as `$VL`.
@@ -450,7 +446,7 @@ it(
       dir + "/b.jsonl",
       "<absent>",
     )
-    const graded = object(parse(textOr(dir + "/g.json", "")), "g.json")
+    const graded = object(parse(readOr(dir + "/g.json", "")), "g.json")
     for l in BASELINE_LINES {
       const r = object(parse(l), "baseline row")
       const cell = str(r.get("cell"))
@@ -462,7 +458,7 @@ it(
       }
     }
     // gradecensus.vl is the same grader over one directory: its file is the `cells` half.
-    const cellsHalf = textOr(dir + "/g.json.cells", "<absent>")
+    const cellsHalf = readOr(dir + "/g.json.cells", "<absent>")
     const gc = tool(
       dir,
       CENSUS + "/gradecensus.vl",
@@ -522,7 +518,7 @@ it(
       "{\"cell\": \"fx_reject\", \"class\": \"loud check reject\", \"msg\": \"",
       "{\"cell\": \"fx_reject\", \"class\": \"loud check reject\", \"msg\": \"was ",
     )
-    write(dir + "/red.jsonl", red)
+    writeOrFail(dir + "/red.jsonl", red)
     // A lost `runs` cell exits on the regression, before `--verify-fresh` is read.
     want(
       "a lost runs cell under --verify-fresh",
@@ -536,7 +532,7 @@ it(
       "{\"cell\": \"fx_reject\", \"class\": \"loud check reject\", \"msg\": \"",
       "{\"cell\": \"fx_reject\", \"class\": \"loud check reject\", \"msg\": \"was ",
     )
-    write(dir + "/stale.jsonl", stale)
+    writeOrFail(dir + "/stale.jsonl", stale)
     want(
       "a stale --verify-fresh",
       regress(
@@ -552,7 +548,7 @@ it(
     // The index: a cell with no row, refused, then repaired by `--set`; then an orphan row.
     const index = dir + "/" + D + "/expected.d"
     const rows = readCells(index)
-    write(dir + "/" + D + "/named/fx_new.vl", "print(3)\n")
+    writeOrFail(dir + "/" + D + "/named/fx_new.vl", "print(3)\n")
     want("a cell with no index row", regress(dir, [seed], []), 2, NO_ROW)
     want(
       "--write-baseline with no --set",
@@ -569,8 +565,8 @@ it(
     // A new cell is graded only once its `.out` names its stdout, so the one-move add writes that
     // first; the baseline then holds the cell.
     const outPath = dir + "/" + D + "/named/fx_new.out"
-    write(outPath, "3\n")
-    write(dir + "/" + D + "/named/fx_new.vl", "//! run-out: 3\\n\n")
+    writeOrFail(outPath, "3\n")
+    writeOrFail(dir + "/" + D + "/named/fx_new.vl", "//! run-out: 3\\n\n")
     want(
       "--write-baseline --set",
       regress(
@@ -649,7 +645,7 @@ it("index.vl checks, prunes and writes the corpus index as pinned", () => {
     0,
     "index: pruned 0 row(s) with no cell\n",
   )
-  write(dir + "/" + D + "/named/fx_new.vl", "print(3)\n")
+  writeOrFail(dir + "/" + D + "/named/fx_new.vl", "print(3)\n")
   const noRow = idx(["--check"])
   if noRow.code != 2
     || !noRow.out.includes("1 cell(s) on disk with NO row: fx_new") {
@@ -708,7 +704,7 @@ function snap(path: string, cells: string[], by: i32) {
     )
     i = i + 1
   }
-  write(path, "{" + join(parts, ",") + "}")
+  writeOrFail(path, "{" + join(parts, ",") + "}")
 }
 
 it(
@@ -718,8 +714,8 @@ it(
     const redistil = (argv: string[]) => tool(dir, D + "/redistil.vl", argv, [])
     checkout(dir)
     const census = dir + "/.claude/worktrees/x/scratch-silent/census"
-    mkdir(census + "/cellsA")
-    mkdir(census + "/g1")
+    makeDir(census + "/cellsA")
+    makeDir(census + "/g1")
     // 104 cells; two snapshots classify cell i by i % 2 and i % 3, so the classes are i % 6.
     const ids: string[] = []
     const coords: string[] = []
@@ -728,12 +724,12 @@ it(
     while i < 104 {
       const c = "a" + padStart("\{i + 1}", 6, "0")
       ids.push(c)
-      write(census + "/cellsA/" + c + ".vl", "print(\{i + 1})\n")
+      writeOrFail(census + "/cellsA/" + c + ".vl", "print(\{i + 1})\n")
       coords.push("\"" + c + "\":[\{i + 1}]")
       expect.push("\"" + c + "\":\"out " + c + "\"")
       i = i + 1
     }
-    write(
+    writeOrFail(
       census + "/cellsA/manifest.json",
       "{\"coords\":{"
         + join(coords, ",")
@@ -747,8 +743,8 @@ it(
     const bIds: string[] = []
     for c in ids { bIds.push("b" + c.slice(1, c.length)) }
     snap(census + "/g1/b.json", bIds, 2) // no cellsB
-    write(dir + "/" + D + "/cells/stale.vl", "print(0)\n")
-    write(dir + "/" + D + "/named/fx_one.vl", "print(1)\n")
+    writeOrFail(dir + "/" + D + "/cells/stale.vl", "print(0)\n")
+    writeOrFail(dir + "/" + D + "/named/fx_one.vl", "print(1)\n")
     writeCells(
       dir + "/" + D + "/expected.d",
       "{\"cell\": \"fx_one\", \"block\": \"fx-set\", \"represents\": 1}\n{\"cell\": \"stale\", \"block\": \"A\", \"represents\": 9}\n",

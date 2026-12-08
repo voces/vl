@@ -11,27 +11,25 @@
 // proof the edit was the right one.
 
 import { fail, it } from "std:test"
-import { IoError, readTextFile, writeTextFile } from "std:fs"
+
 import { dirname } from "std:path"
-import { startsWith } from "std:str"
+
 import { decodeUtf8Lossy } from "std:utf8"
-import { env, mustRun, runIn, scratchDir } from "../vl/support/harness"
+
+import {
+  env,
+  makeDir,
+  readOr,
+  runIn,
+  scratchDir,
+  writeOrFail,
+} from "../vl/support/harness"
 
 type Ran = { code: i32, err: string }
 
 function root(): string {
   const s = env("VL_STD")
   return s.slice(0, s.length - 4)
-}
-
-function write(path: string, t: string) {
-  if writeTextFile(path, t) is IoError { fail("could not write " + path) }
-}
-
-function textOr(path: string, dflt: string): string {
-  const t = readTextFile(path)
-  if t is string { return t }
-  return dflt
 }
 
 // `vl check <path> [--fix] --compiler <seed>`; its exit code and stderr.
@@ -51,8 +49,8 @@ function check(path: string): Ran { return vlCheck(path, false) }
 function writeFiles(dir: string, files: string[][]) {
   for f in files {
     const d = dirname(f[0])
-    if d != "." { mustRun("mkdir", ["-p", dir + "/" + d]) }
-    write(dir + "/" + f[0], f[1])
+    if d != "." { makeDir(dir + "/" + d) }
+    writeOrFail(dir + "/" + f[0], f[1])
   }
 }
 
@@ -66,7 +64,7 @@ function fixCase(name: string, files: string[][], want: string) {
     writeFiles(dir, files)
     const f = dir + "/main.vl"
     const r = fix(f)
-    const after = textOr(f, "<absent>")
+    const after = readOr(f, "<absent>")
     if after != want {
       fail(
         "fixed source: want\n"
@@ -99,7 +97,7 @@ it(
     const f = dir + "/a.vl"
     // The `: i64` return is NOT redundant (the i32 body widens to it), so the redundant-return fix
     // leaves it, keeping this case focused on prefer-const.
-    write(
+    writeOrFail(
       f,
       "function f(a: i32, b: i32): i64 { return b }\nlet unusedLocal = 1\nlet keep = 2\nprint(f(keep, keep))\n",
     )
@@ -107,7 +105,7 @@ it(
     if r.code != 0 { fail("--fix exited \{r.code}:\n" + r.err) }
     // Only `let keep` becomes `const keep`; the unused param `a` and unused local are untouched.
     const want = "function f(a: i32, b: i32): i64 { return b }\nlet unusedLocal = 1\nconst keep = 2\nprint(f(keep, keep))\n"
-    const after = textOr(f, "<absent>")
+    const after = readOr(f, "<absent>")
     if after != want { fail("unexpected fixed source:\n" + after) }
     const r2 = fix(f)
     if r2.code != 0 || r2.err.includes("Applied") {
@@ -127,14 +125,14 @@ it(
     const f = dir + "/a.vl"
     // Removing `: Buf` orphans the `Buf` import, which only the next round can see. The exported
     // function's return and the exported const's type are API and stay.
-    write(
+    writeOrFail(
       f,
       "import { Buffer, Buf } from \"std:buffer\"\nexport function f(x: i32): i32 { return x + 1 }\nexport const m: i32 = 4\nconst b: Buf = Buffer(8)\nprint(f(m) + b.length)\n",
     )
     const r = fix(f)
     if r.code != 0 { fail("--fix exited \{r.code}:\n" + r.err) }
     const want = "import { Buffer } from \"std:buffer\"\nexport function f(x: i32): i32 { return x + 1 }\nexport const m: i32 = 4\nconst b = Buffer(8)\nprint(f(m) + b.length)\n"
-    const after = textOr(f, "<absent>")
+    const after = readOr(f, "<absent>")
     if after != want { fail("unexpected fixed source:\n" + after) }
     const note = "Applied 2 fix(es) in 2 round(s): 1 redundant type annotation, 1 unused import."
     if !r.err.includes(note) {
@@ -153,12 +151,12 @@ it(
   "an unused import of the program's own module stays whole (it may run code)",
   () => {
     const dir = scratchDir("cf-own")
-    write(
+    writeOrFail(
       dir + "/dep.vl",
       "print(\"dep runs\")\nexport const x = 1\nexport const y = 2\n",
     )
     const f = dir + "/a.vl"
-    write(
+    writeOrFail(
       f,
       "import { x } from \"./dep\"\nimport { x as x2, y } from \"./dep\"\nprint(y)\n",
     )
@@ -167,7 +165,7 @@ it(
     // Dropping the first import would skip dep's top-level `print`; one specifier of the second can
     // go, since that statement stays.
     const want = "import { x } from \"./dep\"\nimport { y } from \"./dep\"\nprint(y)\n"
-    const after = textOr(f, "<absent>")
+    const after = readOr(f, "<absent>")
     if after != want { fail("unexpected fixed source:\n" + after) }
   },
 )
@@ -189,7 +187,7 @@ it(
       fail("the error must name the file: want " + note + "\ngot\n" + plain.err)
     }
     fix(dir + "/src")
-    const after = textOr(dir + "/src/skills/use.vl", "<absent>")
+    const after = readOr(dir + "/src/skills/use.vl", "<absent>")
     const want = "import { SPR_X } from \"../gen/sprites\"\nprint(SPR_X)\n"
     if after != want { fail("fixed source: want\n" + want + "\ngot\n" + after) }
     const r = check(dir + "/src")
@@ -226,12 +224,15 @@ it(
   () => {
     const dir = scratchDir("cf-rr")
     const lib = "export function compute(x: i32): i32 { return x * 2 }\nexport function get(x: i32) {\n  compute(x)\n}\n"
-    write(dir + "/lib.vl", lib)
-    write(dir + "/main.vl", "import { get } from \"./lib\"\nprint(get(3))\n")
+    writeOrFail(dir + "/lib.vl", lib)
+    writeOrFail(
+      dir + "/main.vl",
+      "import { get } from \"./lib\"\nprint(get(3))\n",
+    )
     // Named alone, the caller's file reports the callee and leaves it be.
     const one = fix(dir + "/main.vl")
     if one.code == 0 { fail("want the refusal, got a clean run:\n" + one.err) }
-    if textOr(dir + "/lib.vl", "") != lib {
+    if readOr(dir + "/lib.vl", "") != lib {
       fail("a file outside the run was edited")
     }
     // Over the directory, the callee's file takes the edit and the caller re-checks clean.
@@ -240,7 +241,7 @@ it(
       fail("--fix over the directory exited \{r.code}:\n" + r.err)
     }
     const want = "export function compute(x: i32): i32 { return x * 2 }\nexport function get(x: i32) {\n  return compute(x)\n}\n"
-    const after = textOr(dir + "/lib.vl", "<absent>")
+    const after = readOr(dir + "/lib.vl", "<absent>")
     if after != want { fail("lib.vl: want\n" + want + "\ngot\n" + after) }
   },
 )
