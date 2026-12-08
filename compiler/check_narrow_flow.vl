@@ -486,9 +486,12 @@ import {
   reScopeBases,
 } from "./check_narrow_paths"
 import {
+  isTestLiveNote,
+  isTestLiveOf,
   narrowedArmTyOf,
   narrowedFromTyOf,
   narrowedFromTySet,
+  narrowedTestSet,
   nodeTyIx,
   nodeTyIxOf,
   nodeTyOf,
@@ -5619,6 +5622,108 @@ function scWrFacts(condIx: i32, places: i32[], tys: i32[]) {
   return 0
 }
 
+// `isThenCase`'s answers: which rule decided a positive `is` test of a place.
+const IST_NONE = 0
+export const IST_OPEN_ROW = 1
+export const IST_OPEN_PIN = 2
+const IST_NEVER = 3
+const IST_PART = 4
+const IST_FLOAT_INT = 5
+const IST_COVERS = 6
+const IST_LU = 7
+const IST_ACROSS = 8
+const IST_ELEMS = 9
+const IST_KEEP = 10
+const IST_REC_KEEP = 11
+const IST_OTHER = 12
+
+// `isThenCase`'s outputs: the type the tested place as a whole narrows to (-1: it keeps its
+// type), the test after its meet with the operand, and the open member an unwritten pass pins.
+export let isThenTy = -1
+let isThenChk = -1
+let isThenOpen = -1
+
+// What `is` test `condIx` of type `test` narrows a place of type `cur` to in its then arm: the one
+// decision the checker's flow and an instance's narrowed read share. Only the checker's own walk
+// marks the test seen for the never-test refusal. Returns the rule (`IST_*`).
+export function isThenCase(
+  cur: i32,
+  test: i32,
+  condIx: i32,
+  atInstance: boolean,
+): i32 {
+  isThenTy = -1
+  isThenChk = test
+  isThenOpen = -1
+  if test < 0 { return IST_NONE }
+  // An unwritten collection member fits every test of its kind, and narrows to its own row, so a
+  // write through the narrowed name pins it as a direct write does (D16047). A list the default
+  // already settled narrows to that row: a write there is checked at it.
+  const openM = isOpenMemberOf(cur, test)
+  if openM >= 0 {
+    const openRows: i32[] = []
+    openMemberRows(openM, openRows)
+    if openRows.length == 0 && tyAt(openM) is TyArray {
+      isThenTy = openM
+      return IST_OPEN_ROW
+    }
+    isThenOpen = openM
+    isThenTy = test
+    return IST_OPEN_PIN
+  }
+  // A test the operand can never pass leaves its arm nothing: the operand reads as `never`.
+  if !atInstance { neverIsSeenNote(condIx) }
+  if neverIsRefusedNow(condIx) {
+    isThenTy = TY_NEVER
+    return IST_NEVER
+  }
+  // A record test only one union member may pass by its fields' values narrows to that member,
+  // the arm its minted check unboxes (`recPartFitBuild`, D4089).
+  const partArm = recPartFitArm(cur, test)
+  if partArm >= 0 {
+    isThenTy = partArm
+    return IST_PART
+  }
+  const fh = floatIntLitHolders(cur, test)
+  if fh >= 0 {
+    if !tySame(fh, cur) { isThenTy = fh }
+    return IST_FLOAT_INT
+  }
+  // An overlapping literal set narrows to the overlap, as `checkIsExprNode` tests it.
+  let meet = litSetMeetTy(cur, test)
+  if meet < 0 { meet = tyTestMeet(cur, test) }
+  const chk = if meet >= 0 { meet } else { test }
+  isThenChk = chk
+  // A test the operand's type is a member of is always true and narrows nothing (D3360).
+  if meet < 0 && tyUnionCovers(chk, cur) { return IST_COVERS }
+  const nn = nonNullNarrowTy(cur)
+  const nnFact = if nn >= 0 && nn != cur { nn } else { -1 }
+  // A list-union rewrite's test reads the stored arm's tag, so it narrows to that arm.
+  if luIsTyOf(condIx) >= 0 {
+    isThenTy = chk
+    return IST_LU
+  }
+  if (
+    recIsFitsAcrossTags(cur, chk)
+    || listIsFitsAcrossReps(cur, chk)
+    || listIsFitsAcrossRecs(cur, chk)
+  ) {
+    isThenTy = nnFact
+    return IST_ACROSS
+  }
+  if listNarrowsElemsOnly(cur, chk) {
+    isThenTy = nnFact
+    return IST_ELEMS
+  }
+  if recFitNarrowKeepsRep(cur, chk) && listFitNarrowKeepsRep(cur, chk) {
+    isThenTy = chk
+    return IST_KEEP
+  }
+  if recFitNarrowKeepsRep(cur, chk) { return IST_REC_KEEP }
+  isThenTy = nnFact
+  return IST_OTHER
+}
+
 // Collect the narrowings that hold when `cond` is true into the parallel `places`/`tys` arrays,
 // keyed by place path: `x != null` strips x's null, `x is T` pins x to T (`is null` pins to the
 // null type), `a && b` contributes both conjuncts, `!(e)` contributes e's false narrowings, and
@@ -5644,93 +5749,50 @@ function collectThenNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
       pushOptChainThenFacts(cond.isObj, places, tys)
       if cond.isVariant == "null" {
         pushNarrowFact(isPl, TY_NULL, places, tys)
-      } else {
-        let tIdx = isTypeTyRead(cond.isVariant, condIx)
-        // An overlapping literal set narrows to the overlap, as `checkIsExprNode` tests it.
-        const isCur = isTestCurTy(isPl, places, tys)
-        // An unwritten collection member fits every test of its kind, and narrows to its own
-        // row, so a write through the narrowed name pins it as a direct write does (D16047).
-        // A list the default already settled narrows to that row: a write there is checked at it.
-        const openM = isOpenMemberOf(isCur, tIdx)
-        if openM >= 0 {
-          const openRows: i32[] = []
-          openMemberRows(openM, openRows)
-          if openRows.length == 0 && tyAt(openM) is TyArray {
-            pushNarrowFact(isPl, openM, places, tys)
-            return 0
-          }
-          noteNarPin(tIdx, openM)
-          pushNarrowFact(isPl, tIdx, places, tys)
-          return 0
+        return 0
+      }
+      const isCur = isTestCurTy(isPl, places, tys)
+      const c = isThenCase(
+        isCur,
+        isTypeTyRead(cond.isVariant, condIx),
+        condIx,
+        false,
+      )
+      const chk = isThenChk
+      if c == IST_OPEN_PIN { noteNarPin(chk, isThenOpen) }
+      if isThenTy >= 0 {
+        pushNarrowFact(isPl, isThenTy, places, tys)
+        // A list-union rewrite's arm reads are typed per arm by its override, not by this test.
+        if !inferQuiet && !elabCapLive() && c != IST_LU {
+          isTestLiveNote(placeOf(isPl), isThenTy, condIx)
         }
-        // A test the operand can never pass leaves its arm nothing: the operand reads as `never`.
-        neverIsSeenNote(condIx)
-        if neverIsRefusedNow(condIx) {
-          pushNarrowFact(isPl, TY_NEVER, places, tys)
-          return 0
+      }
+      if c == IST_PART {
+        recFieldReadFacts(isPl, isThenTy, chk, places, tys, false)
+      }
+      if c == IST_ACROSS {
+        if recIsFitsAcrossTags(isCur, chk) {
+          recFieldReadFacts(isPl, isCur, chk, places, tys, true)
         }
-        // A record test only one union member may pass by its fields' values narrows to that
-        // member, the arm its minted check unboxes (`recPartFitBuild`, D4089).
-        const partArm = recPartFitArm(isCur, tIdx)
-        if partArm >= 0 {
-          pushNarrowFact(isPl, partArm, places, tys)
-          recFieldReadFacts(isPl, partArm, tIdx, places, tys, false)
-          return 0
+        // A list that keeps its storage still narrows its element reads (ruling (c), D4928).
+        if listIsFitsAcrossReps(isCur, chk)
+          && recFitNarrowKeepsRep(isCur, chk) {
+          pushElemReadFact(isPl, isCur, chk, places, tys)
         }
-        const fh = floatIntLitHolders(isCur, tIdx)
-        if fh >= 0 {
-          if !tySame(fh, isCur) { pushNarrowFact(isPl, fh, places, tys) }
-          return 0
+        // Over a box of list arms the arm reads its elements as `K` (D17001).
+        if listIsFitsAcrossReps(isCur, chk) {
+          pushArmElemReadFact(isPl, chk, places, tys)
         }
-        let meet = litSetMeetTy(isCur, tIdx)
-        if meet < 0 { meet = tyTestMeet(isCur, tIdx) }
-        if meet >= 0 { tIdx = meet }
-        // A test the operand's type is a member of is always true and narrows nothing (D3360).
-        if meet < 0 && tyUnionCovers(tIdx, isCur) { return 0 }
-        // A list-union rewrite's test reads the stored arm's tag, so it narrows to that arm.
-        if tIdx >= 0 && luIsTyOf(condIx) >= 0 {
-          pushNarrowFact(isPl, tIdx, places, tys)
-        } else if (
-          tIdx >= 0
-          && (recIsFitsAcrossTags(isCur, tIdx)
-            || listIsFitsAcrossReps(isCur, tIdx)
-            || listIsFitsAcrossRecs(isCur, tIdx))
-        ) {
-          const nn = nonNullNarrowTy(isCur)
-          if nn >= 0 && nn != isCur { pushNarrowFact(isPl, nn, places, tys) }
-          if recIsFitsAcrossTags(isCur, tIdx) {
-            recFieldReadFacts(isPl, isCur, tIdx, places, tys, true)
-          }
-          // A list that keeps its storage still narrows its element reads (ruling (c), D4928).
-          if (
-            listIsFitsAcrossReps(isCur, tIdx)
-            && recFitNarrowKeepsRep(isCur, tIdx)
-          ) {
-            pushElemReadFact(isPl, isCur, tIdx, places, tys)
-          }
-          // Over a box of list arms the arm reads its elements as `K` (D17001).
-          if listIsFitsAcrossReps(isCur, tIdx) {
-            pushArmElemReadFact(isPl, tIdx, places, tys)
-          }
-        } else if tIdx >= 0 && listNarrowsElemsOnly(isCur, tIdx) {
-          // A list keeps its declared type and narrows its element reads (ruling (c), D4945).
-          const nn = nonNullNarrowTy(isCur)
-          if nn >= 0 && nn != isCur { pushNarrowFact(isPl, nn, places, tys) }
-          pushElemReadFact(isPl, isCur, tIdx, places, tys)
-        } else if (
-          tIdx >= 0
-          && recFitNarrowKeepsRep(isCur, tIdx)
-          && listFitNarrowKeepsRep(isCur, tIdx)
-        ) {
-          pushNarrowFact(isPl, tIdx, places, tys)
-          pushDiscrimParentFact(isPl, tIdx, places, tys, "intersect")
-        } else if tIdx >= 0 && recFitNarrowKeepsRep(isCur, tIdx) {
-          pushElemReadFact(isPl, isCur, tIdx, places, tys)
-        } else if tIdx >= 0 {
-          const nn = nonNullNarrowTy(isCur)
-          if nn >= 0 && nn != isCur { pushNarrowFact(isPl, nn, places, tys) }
-          recFieldReadFacts(isPl, isCur, tIdx, places, tys, false)
-        }
+      }
+      // A list keeps its declared type and narrows its element reads (ruling (c), D4945).
+      if c == IST_ELEMS || c == IST_REC_KEEP {
+        pushElemReadFact(isPl, isCur, chk, places, tys)
+      }
+      if c == IST_KEEP {
+        pushDiscrimParentFact(isPl, chk, places, tys, "intersect")
+      }
+      if c == IST_OTHER {
+        recFieldReadFacts(isPl, isCur, chk, places, tys, false)
       }
       return 0
     }
@@ -6424,7 +6486,11 @@ export function noteNarrowedRead(ix: i32, ty: i32) {
   if n is Ident { st = identStoreTyOf(ix, n.identName) }
   else if npKeys.length > 0 { st = placeReadStoreTy(ix) }
   if elabCapLive() { return elabCapNarrowNote(ix, ty, st) }
-  return narrowedFromTySet(ix, ty, st)
+  narrowedFromTySet(ix, ty, st)
+  if st >= 0 && st != ty && !inferQuiet {
+    narrowedTestSet(ix, isTestLiveOf(placeAt(ix), ty))
+  }
+  return 0
 }
 
 // ── the node-anchored findings' span ─────────────────────────────────────────
