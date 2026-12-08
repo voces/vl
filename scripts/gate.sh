@@ -306,16 +306,10 @@ run "lint-self + fmt"          bash scripts/lint-self.sh
 # compiler-graph, std/ and scripts/ lints already produced (`vl check --budget
 # --findings`) instead of walking its targets again. `arena-scan-outside-pass` is the
 # guard that stops a whole-program scan being added outside a pass (#2419's class).
-# The seed-size RATCHET: the compiler's own bytes, against a committed baseline, so a
-# jump names the landing that bought it rather than being found weeks later. It reads
-# the seed built above — ONE self-compile, which off a stale seed is the OLD codegen's
-# output; ci-native runs it straight after `--prove-fixpoint`, and that reading is the
-# deciding one.
-# WRITTEN IN VL, and it measures the seed it is compiled by, so this row now needs the
-# binary and a working seed where the Python needed neither. That is the point — the
-# first orchestrator script the language runs on itself — and it is why the row sits
-# after the build rather than beside the file scans.
-run "seed size"                "$VL" run scripts/seed-size.vl --compiler "$SEED" -- --check
+# The seed-size REPORT: the compiler's own bytes against a committed baseline, printed
+# so a PR can quote its delta. A signal, not a gate (owner, 2026-12-08). It reads the
+# seed built above; ci-native's reading after `--prove-fixpoint` is the one to quote.
+run "seed size"                "$VL" run scripts/seed-size.vl --compiler "$SEED"
 # The late-demand RATCHET: elaboration keys minted after `elabRun` returned, per file,
 # against scripts/late-demands-baseline.txt. `$VL_BIN` makes the sweep use this host.
 run "late demands"             env VL_BIN="$VL" "$VL" run scripts/late-demands.vl --compiler "$SEED" -- --check --seed "$(scripts/fixpoint-seed.sh "$SEED")"
