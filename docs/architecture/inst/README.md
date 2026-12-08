@@ -120,6 +120,14 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
   statement steps (`compiler/check_narrow_flow.vl:bodyWalkOpen`) and keeps its own clobber ledger,
   but its loop does not set the statement block (`chkStmtBlk`) or the return-tail flags
   (`retTailPos`, `markValDiscard`, `spineAt`) the first check's does.
+- Legacy: an instance's re-check of a nested declaration declares what its body read where it is
+  declared in the encloser's instance: the bindings, and the path narrowings it keeps (spec
+  [N5.3](../../spec/narrowing.md#n5-3), decided by `compiler/check_narrow_flow.vl:crNestKeptPathRows`)
+  (`compiler/check_elab_cap.vl:elabNestNote`, `compiler/check_elab_cap.vl:elabSnapDeclare`). A
+  declaration reads an encloser's hole through a read narrowed out of storage that names it
+  (`compiler/emit_elab.vl:elabSubtreeReads`), so it is keyed under the encloser's instance: a
+  layout `is` in a hole function narrows the template's binding to a type the instance may not
+  prove, where the instance narrows only the field reads, as path facts. Removed by INST I3.
 - Legacy: a list `map` or `filter` loop over a callback value is keyed at the value's built type
   (`compiler/ir_build.vl:mfLoopSig`), but its plan still reads legacy's per-node key
   (`compiler/wasmEmit.vl:mapFilterPlanOf`): its refusal when that key is not interned, the null-unit
