@@ -181,11 +181,6 @@ residue fold deletes both, and the arm's fact becomes the test rule's holding si
 earlier tests' failing sides. The test rule's `||` holding side gives no discriminant fact, so a
 multi-pattern arm is narrower than its `if` spelling until the one test rule composes `||`.
 
-Gap: a join that leaves a place no member (`never`) is installed only in an instance's re-check
-(`compiler/check_narrow_flow.vl:narInstallJoin`, `elabCapLive`). In a template the place keeps the
-facts before the construct, for every construct alike, and a covering `if` chain's fall-through
-is left to the exhaustiveness check (`ifChainExhausts`) (D18664).
-
 Gap: `compiler/check_narrow_flow.vl:narInstallJoin` writes the `pgPre` bank for an `if`: what the
 place read before the join, for the exhaustiveness check after a trailing chain. That check is a
 second reader of the place's type, and the residue step removes it.

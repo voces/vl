@@ -307,7 +307,6 @@ print(f({ kind: "c", z: 9 })) // prints 9
 ```
 
 ```vl
-// diverges: D18664
 function f(x: string | i32): i32 {
   if x is string { return 1 }
   if x is i32 { return 2 }
@@ -315,9 +314,6 @@ function f(x: string | i32): i32 {
 }
 print(f(2)) // prints 2
 ```
-
-> Status: a guard whose test leaves the place no member does not make it `never` past the `if`,
-> so a read after it is checked at the facts before the guard and refused (D18664).
 
 ```vl
 function g(x: i32 | null): i32 {
