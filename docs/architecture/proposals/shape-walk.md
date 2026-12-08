@@ -10,12 +10,14 @@ are type matches and type tests over an unbounded type parameter is checked at i
 (slice 1c-1, the check's first half). The staging paths, and the slice that
 removes each, are under [Staging](#staging).
 
-**Invariant.** A shape function's nodes are typed once, at its template, and every per-call fact
-its instances depend on is decided once, by the check's discharge at the call's type arguments:
-the arm or branch a type test takes, its `infer` bindings, a walk's field list, and each delivery
-into a type parameter. Every later reader reads that record. A record under construction's
-per-field assigned and finished state is decided once, by definite assignment, and every reader,
-the refusals and the IR lowering, reads it.
+**Invariant.** Every per-call fact a shape function's instances depend on (the arm or branch a
+type test takes, its `infer` bindings, a walk's field list, each delivery into a type parameter)
+is decided once, by the check's discharge at the call's type arguments, over a template typed
+once, and every later reader reads that record.
+
+**Sub-invariant (S2.3).** A record under construction's per-field assigned and finished state is
+decided once, by definite assignment, and every reader, the refusals and the IR lowering, reads
+it.
 
 Complete programs, their output, the refusals and what each call compiles to:
 [examples](shape-walk-examples.md).
@@ -88,10 +90,14 @@ Complete programs, their output, the refusals and what each call compiles to:
     parameter, a walk name or an `infer` name (`""` into `T`), and a call to a shape function at a
     type built from those names. An obligation is conjunctive under its arm. Its store is the
     check's deferred-constraint log (`compiler/check_iface.vl`), whose rows a call re-asks for its
-    callee: a row recorded inside a type-match arm or type-test branch is owned by that arm
-    (`bndArmStack`), so no call re-asks it, and the discharge asks it for the arm an instance
-    takes. It is not one of the upper-bound shapes a hole's demands accumulate
-    (`compiler/check_demands.vl:holeDemandOk`).
+    callee. A row's owner, a function declaration or an arm body, has one producer,
+    `compiler/check_cstr_rows.vl:bndOwnerNow`: inside a type-match arm or type-test branch of the
+    body being checked it is that arm (`bndArmOwner`), so no call re-asks it by its callee, and
+    the discharge asks it for the arm an instance takes. A re-asker that takes every owner (a call
+    through a closure parameter, `CSTR_NODECL`, or a generic function value, `CSTR_ANYFN`) still
+    meets arm rows, as it met them under the function before. A refusal the discharge raises from
+    an arm row maps the arm to its function before it names one. It is not one of the
+    upper-bound shapes a hole's demands accumulate (`compiler/check_demands.vl:holeDemandOk`).
   - A bounded match or chain ([T9.13](../../spec/functions.md#t9-13)) is decided here completely,
     once per member, so it records no obligation.
   - A record under construction is a `let` with an assigned set per field, kept by the definite
@@ -186,8 +192,9 @@ Complete programs, their output, the refusals and what each call compiles to:
 - `compiler/ast.vl:shapeTyTestAt`: whether a `MatchExpr` or `IsExpr` is a type match or type
   test, the one test every pass reads to treat its subject as a type.
 - `compiler/check_shape_tpl.vl`: a type match and a type test checked at the template
-  (`checkShapeMatch`, `checkShapeTest`), and each arm entered as the owner of its obligations
-  (`shapeArmEnter`).
+  (`checkShapeTest`), and each arm entered as the owner of its obligations
+  (`shapeArmEnter`); the arm loop itself is the match's own (`check_match.vl:checkShapeMatchArms`).
+- `compiler/check_cstr_rows.vl:bndOwnerNow`: the owner of a deferred row, a function or an arm.
 - `compiler/check_rec_cons.vl:recConsDeclare`: a record under construction, at its `let`; its
   per-field state is ids in the check's definite assignment (`compiler/check_definite.vl`).
 - `compiler/check_rec_cons.vl:recConsSettle`: its refusals, once, at `checkProgram`'s one exit.
@@ -200,14 +207,15 @@ construct it cannot build, and each goes with the slice named:
 - **The detach**, for a shape function with a walk, an `infer` pattern or a bounded subject of
   its own, removed by 1c-2 and the T9.13 PR; one whose own constructs are type matches and tests
   over an unbounded type parameter is checked at its template (1c-1):
-  - a function with a match, test or walk of its own keeps a stub body, so no pass reads its own;
+  - such a function keeps a stub body, so no pass reads its own;
   - a result it leaves out stands in as its first type parameter, so a call adds no refusal of
     its own;
   - `shapeDetached` marks the old body's nodes, so the facts the extra bind left there are not
     read;
   - the extra `bindProgram` before the detach resolves a shape body's names, which no pass binds
     after it;
-  - every `ShapeForm`, detached or not, is lowered to a recovery leaf once checked.
+  - every `ShapeForm`, detached or not, is lowered to a recovery leaf once checked, except
+    `finish` and `refuse` outside a detached body, which the check types.
 - **The "not built yet" refusals**, removed by 1c: every reference to a shape function, and a
   function with a match, test or walk of its own that nothing references.
 - **What the record under construction does not build yet.** The check keeps per-field definite
@@ -229,16 +237,24 @@ construct it cannot build, and each goes with the slice named:
   delivery, are not reported until 1c-2 checks the template.
 - **No arm bound yet.** Inside an arm a tested `T` stays unbounded, so a member or operator
   on `x: T` there is a hole demand the arm owns, an obligation, rather than resolved through the
-  pattern as T9.11's upper bound; the discharge is not built yet, so it is not asked.
+  pattern as T9.11's upper bound; the discharge is not built yet, so it is not asked. A
+  pattern's type is not resolved at the template either, so an undeclared name in one
+  (`if T is Nope`) is reported nowhere.
+- **The per-instance re-check types every arm** at each instance (`compiler/emit_elab.vl:elabRun`,
+  the re-check's dead-arm entry `elabCapDeadEnter`), a co-producer of the arm choice until the
+  emit-side half of 1c-1 reads the discharge's record there (`shapeArmAt`). Only the not-built
+  refusal keeps it from running; that refusal survives a pin restart, since the detach's state is
+  reset by the detach alone.
 - **A second reader of type names**, removed by 1c: a bound is read as a union through the
   program's `type N = …` declarations by name (`shapeAliases`), where 1c reads the bound type
   the check resolved.
 - **Arms that cannot be reached.** The `ShapeForm` arms in the closed-set matches downstream of
   the detach are reached by no node only because every `ShapeForm` is lowered first. The check's
   dispatch, `compiler/typecheck.vl:checkNode`, refuses one as a compiler fault, so a slice that
-  stops lowering early fails loudly there; `finish r` is the one form it types, and the IR
-  builder lowers it (`rcFinish`) before its expression dispatch, which refuses any other
-  `ShapeForm` as a compiler fault too.
+  stops lowering early fails loudly there; `finish r` and `refuse` are the forms it types
+  (`refuse` as `never`), and the IR builder lowers `finish` (`rcFinish`) before its expression
+  dispatch, which refuses any other `ShapeForm` as a compiler fault too; no instance reaches it
+  while the not-built refusal stands.
 
 ## How it would be built
 
