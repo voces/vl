@@ -128,9 +128,10 @@ bound, `tests/cases/generics/generic-maker-lambda-delivered-at-wider-numeric-res
 
 ## Status and gaps
 
-Step 1 is not built; it lands with [`bundle-at-creation`](bundle-at-creation.md) step 2. Step 2
-is built. Step 3 is built, for one key and for several (the Bundle), for closure creations in a class
-stored as closures whose calls the walk all recorded; the gaps, each removed by the step named:
+Step 1 is built only as the refusal for generic and hole members below; the verifier check lands
+with [`bundle-at-creation`](bundle-at-creation.md) step 2. Step 2 is built. Step 3 is built, for
+one key and for several (the Bundle), for closure creations in a class stored as closures whose
+calls the walk all recorded; the gaps, each removed by the step named:
 - A class with a place in a list element, a map value or a captured cell is not decided (FNREP
   R2c and R2d); it keeps today's closure storage and takes entries as a held class does.
 - A callback a list method's loop builds is a recorded creation with no creation node, so it
@@ -142,6 +143,11 @@ stored as closures whose calls the walk all recorded; the gaps, each removed by 
 - A member with no entry at a key (its own type not assignable to the key's, or a lifted member
   or one with no closure signature of its own) stores its own entry there, and a call at that
   key meets its own signature.
+- Where that member is a generic or hole function whose creation reaches the call by sites, the
+  build is refused at the call (`compiler/ir_fnrep.vl:convRefuse`, D18976), in a class taking no
+  entries too: step 1's rule 11 as a refusal. It goes with
+  [`bundle-at-creation`](bundle-at-creation.md) step 2, which demands the member's instance at
+  each key.
 - A call whose callee operand's type names another `$fnsig` than the one it was built at, or has
   no type, demands nothing; its class takes no entries. That guard is load-bearing: a hole or
   generic member read through a place the builder types from the template has a callee type
