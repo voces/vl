@@ -25,8 +25,7 @@ define an instance.
   entry `$al.<node>` to a copy only that call's deliveries pin
   (`compiler/check_assignable.vl:instAllocBound`), and substitution reads the entry where the
   template's type is that allocation's, as it reads a type variable's binding. A call an instance
-  makes composes its own copy; the program's end closes each call's copy where it closes the
-  template's, so an allocation is solved at every call.
+  makes gets its own copy. The row binds the entry once the call's solve closes the copy.
 - **The node types.** The template is checked once. Every node's type at an instance is its
   template type under the key's substitution. A variable in a node's template type is bound by the
   key of the instantiation that seeded it, innermost first: a call's argument and the callee value
@@ -70,6 +69,9 @@ diagnostics, reported under the gate its re-check's are.
 - **Producers** (write the fact):
   - `compiler/check_node_tys.vl:nodeTyIxOf`: the template column.
   - `compiler/emit_elab.vl:elabRun`: enumerates instance keys.
+  - `compiler/check_assignable.vl:instAllocBound`, `instAllocPinFrom` and `instAllocSolvedNote`:
+    a call's copy of each allocation, pinned by the body's deliveries at that call, and its entry
+    in the call's row once closed.
   - `compiler/check_elab_cap.vl:litAdoptTyNote`: a literal adopted at its destination's shape, in
     the column and, where the template adopted it too, in an instance's record.
   - `compiler/check_assignable.vl:genFnValueCstrsAt`: the type a declared generic read as a value
@@ -97,6 +99,7 @@ diagnostics, reported under the gate its re-check's are.
     `narrowedStructArmVi`, gap below), and graded by the census
     (`compiler/inst_ty_census.vl:tcGrade`).
 - **Readers** (consume it):
+  - `compiler/check_relate_core.vl:substTyDeep`: an allocation entry, through `instAllocName`.
   - `compiler/emit_elab.vl:elabNodeTyAt`: the emitter's per-frame read, by substitution alone
     (`elabCallOwnersBuild` names each node's owning call; `elabRepReadTy` the storage-entry meet).
   - `compiler/inst_ty.vl:tyAt` and `compiler/inst_ty.vl:tyAtIn`: the one reader, with and without
@@ -142,6 +145,16 @@ instance key, an instance holding a union two of whose members share a run-time 
 Partial: one reader exists. On the integration branch `claude/integ-subst` (#12409) the emitter's
 read (`elabNodeTyAt`) answers from substitution alone; its open work list is
 [`integ-subst-worklist-2026-12-08.md`](../../internals/integ-subst-worklist-2026-12-08.md).
+- A call whose solve leaves its allocation copy open (closed later, or closed only to its frame's
+  own variable) carries no `$al` entry and reads the template's type; the program's end pushes the
+  template's default onto every copy (`defaultOpenHoles`, `calleeWritePin`) rather than asking
+  whether each call solved it, and `flushUnfixedReads`, `flushOpenArgMaps` and `flushNullOnlyLits`
+  read the template alone. Removed when an entry binds every copy and the enclosing key
+  substitutes it.
+- An allocation held in a record literal stays the template's (`recordHeldInto`), until record
+  literals build at the instance; an allocation's copy is pinned only by a write, a builtin
+  method's argument or a call's argument, so a returned allocation is the template's; and a callee
+  body not yet typed when another body first calls it gets no copy at that call.
 - A narrowed read records its test only for a positive `is` test. A read an `else` remainder, a
   `==` or `!=` test, a `match` arm, a write's re-narrowing or a list-union rewrite types is read by
   substitution of its arm (over a hole, the `HD_GNOT` remainder) or, at a storage entry, at the
