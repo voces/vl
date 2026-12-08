@@ -57,8 +57,9 @@ value that crosses a brand through `is` at an instance, where the written-out te
   - the contained-arm hint (`compiler/check_fit_rules.vl:recArmContains`);
   - a field's values meeting a record field (`compiler/check_relate_core.vl:tyFitKind`);
   - the emitter's rung and arm tests (`compiler/emit_plan_union.vl:isArmOf`,
-    `compiler/wasmEmit.vl:variantRowArmOf`, `compiler/emit_variant_sig.vl:crossTagFitRows`,
-    `compiler/emit_variant_sig.vl:recvCanHold`, `compiler/wasmEmit.vl:recNeverFitsArm`).
+    `compiler/emit_value_sites.vl:exactUnionLacksTwin`, `compiler/wasmEmit.vl:variantIsArmOf`,
+    `compiler/emit_plan_union.vl:variantRowArmOf`, `compiler/emit_variant_sig.vl:crossTagFitRows`,
+    `compiler/emit_variant_sig.vl:recvCanHold`, `compiler/emit_plan_union.vl:recNeverFitsArm`).
 
 ## How it would be built
 
@@ -89,8 +90,13 @@ one tag comparison per tag in the set the box can hold.
 **Over a box, the tag test reads the set.** `compiler/emit_variant_sig.vl:crossTagFitRows` takes
 every row in the pattern's set under a tag other than its own, covered (its tag alone) or in by a
 field test, and the tested row itself is field-tested when it is only partly in the set
-(`compiler/wasmEmit.vl:variantRowArmOf`, `variantRowChainTail`,
-`compiler/emit_plan_union.vl:isVariantTagPlain`, each asking `isArmSetKind`). The checker's mirror,
+(`compiler/emit_plan_union.vl:variantRowArmOf`, `compiler/wasmEmit.vl:variantRowChainTail`,
+`compiler/emit_plan_union.vl:isVariantTagPlain`, each asking `isArmSetKind`). A row whose tag
+is shared with a row out of the set is told apart by its discriminant before its field test. A
+tested record with no row of its own is tested at its set's rows the box holds
+(`compiler/emit_plan_union.vl:testedCrossRowsAt`, `variantRowChainTail` at no own row), and an
+instance's operand whose member fits the pattern is no twin of it
+(`compiler/emit_value_sites.vl:exactUnionLacksTwin` asks `isArmSetKind`). The checker's mirror,
 `compiler/check_fit_rules.vl:recIsFitsAcrossTags`, keeps the operand's type in the then arm for
 the same rows. A template and each instance over a box answer alike.
 
@@ -116,10 +122,12 @@ the same rows. A template and each instance over a box answer alike.
   emit; its `is A` runs by the tag test above;
 - the minted field test (`recPartFitBuild`, and `as`'s `castPartFitAt`) takes only an arm of
   `A`'s own field-name set: over an arm of another one, `is A` runs by the emitter's set test
-  where `A` has a row in the module and is refused at emit where it has none, and `match A` and
-  `as A` are refused;
-- a hole instance whose union's one partly-fitting arm shares `A`'s tag reads that tag with no
-  field test, since the template minted none;
+  where the box holds a row of `A`'s set, whether or not `A` has a row, and is refused at emit
+  where it holds none, and `match A` and `as A` are refused;
+- a tested union mixing a record with a non-record is not read through the set per member: the
+  checker answers it from the union, so `is B | null` over a union whose member fits `B` only by a
+  field test folds false (annotated), and a hole instance refuses it at emit
+  (`testedRecordMembers` takes only all-record tests);
 - the run-time tag ladder over a union operand that mixes a member a brand keeps apart with one the
   test admits reads a brand's tag as its base's, so a base member holds as the brand;
 - a literal-typed operand is re-answered after the decided rung, without the relation;
