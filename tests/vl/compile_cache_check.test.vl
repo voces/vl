@@ -1,0 +1,239 @@
+// The whole-compile file cache, part 3: `vl check`, one action per invocation. A hit replays the
+// cold run's output and exit code; an edited import (from a file or a directory check), a file
+// added to a checked directory and an edited std module each miss, and one added elsewhere hits;
+// `--fix` stores nothing when it writes; bypass variables neither hit nor store; a forged result
+// exits 71 under verify.
+//
+// Evidence is `VL_COMPILE_CACHE_TRACE=1`'s stderr lines and the files on disk, never timing.
+
+import { fail, it } from "std:test"
+import { IoError, writeFile } from "std:fs"
+import { sha256 } from "std:hash"
+import { join } from "std:str"
+import { env, readOrFail, writeOrFail } from "./support/harness"
+import { must, readBytes, same, set } from "./support/cache"
+import {
+  LIB,
+  NONE,
+  cc,
+  ccFiles,
+  firstFile,
+  setupCc,
+  shownCc,
+} from "./support/ccache"
+
+const BAD = "let n: i32 = \"s\"\nprint(n)\n"
+
+function show(xs: string[]): string { return "[" + join(xs, " | ") + "]" }
+
+function eqList(what: string, got: string[], want: string[]) {
+  if !same(got, want) {
+    fail("\{what}\n  want \{show(want)}\n  got  \{show(got)}")
+  }
+}
+
+function eqNum(what: string, got: i32, want: i32) {
+  if got != want { fail("\{what}\n  want \{want}\n  got  \{got}") }
+}
+
+const OFF = [set("VL_COMPILE_CACHE", "0")]
+
+it(
+  "native compile cache: vl check: a hit replays the cold run's output and exit code, and verify mode agrees",
+  () => {
+    const s = setupCc("check-hit")
+    writeOrFail(s.p + "/bad.vl", BAD)
+    const argsets = [
+      ["check", "."],
+      ["check", "main.vl"],
+      ["check", "bad.vl", "--json"],
+    ]
+    for args in argsets {
+      const what = join(args, " ")
+      const off = cc(args, s.p, OFF)
+      const cold = cc(args, s.p, NONE)
+      eqList("cold " + what, cold.trace, ["miss", "stored"])
+      eqList("cold " + what + " output", shownCc(cold), shownCc(off))
+      const hit = cc(args, s.p, NONE)
+      eqList("warm " + what, hit.trace, ["hit"])
+      eqList("warm " + what + " output", shownCc(hit), shownCc(off))
+      const ver = cc(args, s.p, [set("VL_COMPILE_CACHE_VERIFY", "1")])
+      eqList("verify " + what, ver.trace, ["hit", "verified"])
+      eqList("verify " + what + " output", shownCc(ver), shownCc(off))
+    }
+    // The failing check's code survives the hit.
+    eqNum(
+      "a failing check exits 1 on a hit",
+      cc(["check", "."], s.p, NONE).code,
+      1,
+    )
+    // Another flag or the colour is another key.
+    eqList(
+      "a flag",
+      cc(["check", ".", "--severity", "error"], s.p, NONE).trace,
+      ["miss", "stored"],
+    )
+    eqList(
+      "the colour",
+      cc(["check", ".", "--color=always"], s.p, NONE).trace,
+      ["miss", "stored"],
+    )
+  },
+)
+
+it(
+  "native compile cache: vl check: an edited import misses, from a file or a directory check",
+  () => {
+    // A directory check hands its roots to pool workers on other threads (`VL_JOBS=2` keeps the pool
+    // on), and an import from outside the directory is read by those workers alone.
+    const s = setupCc("check-import")
+    must("mkdir", ["-p", s.p + "/sub"])
+    for n in ["x", "y", "z"] {
+      writeOrFail(
+        s.p + "/sub/" + n + ".vl",
+        "import { twice } from \"../lib\"\nprint(twice(1))\n",
+      )
+    }
+    const env = [set("VL_JOBS", "2")]
+    const envOff = [set("VL_JOBS", "2"), set("VL_COMPILE_CACHE", "0")]
+    const argsets = [["check", "main.vl"], ["check", "."], ["check", "sub"]]
+    for args in argsets {
+      const what = join(args, " ")
+      writeOrFail(s.p + "/lib.vl", LIB)
+      cc(args, s.p, env)
+      eqList("warm " + what, cc(args, s.p, env).trace, ["hit"])
+      writeOrFail(
+        s.p + "/lib.vl",
+        "export function twice(x: string): i32 { return 2 }\n",
+      )
+      const off = cc(args, s.p, envOff)
+      const edit = cc(args, s.p, env)
+      eqList("lib.vl edited: " + what, edit.trace, ["miss", "stored"])
+      eqList("lib.vl edited: " + what + " output", shownCc(edit), shownCc(off))
+      eqNum("the edit is an error: " + what, edit.code, 1)
+    }
+  },
+)
+
+it(
+  "native compile cache: vl check: a file added to a checked directory misses; one added elsewhere hits",
+  () => {
+    const s = setupCc("check-dir")
+    cc(["check", "."], s.p, NONE)
+    eqList("warm", cc(["check", "."], s.p, NONE).trace, ["hit"])
+    writeOrFail(s.tmp + "/elsewhere.vl", BAD)
+    eqList(
+      "a file outside the checked directory",
+      cc(["check", "."], s.p, NONE).trace,
+      ["hit"],
+    )
+    must("mkdir", ["-p", s.p + "/sub"])
+    writeOrFail(s.p + "/sub/c.vl", BAD)
+    const off = cc(["check", "."], s.p, OFF)
+    const added = cc(["check", "."], s.p, NONE)
+    eqList("sub/c.vl added", added.trace, ["miss", "stored"])
+    eqList("sub/c.vl added, output", shownCc(added), shownCc(off))
+    eqNum("the added file is reported", added.code, 1)
+  },
+)
+
+it(
+  "native compile cache: vl check: an edited std module the program imports misses",
+  () => {
+    // `std:` is read through the same recorded reader, from `$VL_STD` here.
+    const s = setupCc("check-std")
+    const std = s.tmp + "/std"
+    must("mkdir", ["-p", std])
+    must("cp", ["-r", env("VL_STD") + "/.", std])
+    const env = [set("VL_STD", std)]
+    const args = ["check", "a.test.vl"]
+    cc(args, s.p, env)
+    eqList("warm", cc(args, s.p, env).trace, ["hit"])
+    writeOrFail(
+      std + "/test.vl",
+      readOrFail(std + "/test.vl")
+        + "\nexport function zzzUnused(): i32 { return 1 }\n",
+    )
+    eqList("std/test.vl edited", cc(args, s.p, env).trace, ["miss", "stored"])
+    // A std module the program does not import is not in its transcript.
+    writeOrFail(
+      std + "/json.vl",
+      readOrFail(std + "/json.vl") + "\n// edited\n",
+    )
+    eqList("std/json.vl edited", cc(args, s.p, env).trace, ["hit"])
+  },
+)
+
+it(
+  "native compile cache: vl check --fix: a run that writes stores nothing, and a hit never stands in for a write",
+  () => {
+    const s = setupCc("check-fix")
+    const before = "let keep = 2\nprint(keep)\n"
+    const after = "const keep = 2\nprint(keep)\n"
+    writeOrFail(s.p + "/f.vl", before)
+    const args = ["check", "f.vl", "--fix"]
+    const n = ccFiles(s.tmp).length
+    const wrote = cc(args, s.p, NONE)
+    eqList("writes", wrote.trace, ["miss"])
+    eqNum("writes: nothing stored", ccFiles(s.tmp).length, n)
+    if readOrFail(s.p + "/f.vl") != after {
+      fail("writes: the file was not fixed")
+    }
+    eqList(
+      "a fixed file: nothing to write",
+      cc(args, s.p, NONE).trace,
+      ["miss", "stored"],
+    )
+    eqList("and then a hit", cc(args, s.p, NONE).trace, ["hit"])
+    writeOrFail(s.p + "/f.vl", before)
+    const again = cc(args, s.p, NONE)
+    eqList("the old source again", again.trace, ["miss"])
+    if readOrFail(s.p + "/f.vl") != after {
+      fail("the old source again: the file was not fixed")
+    }
+  },
+)
+
+it(
+  "native compile cache: vl check: bypass variables neither hit nor store; a forged result exits 71 under verify",
+  () => {
+    const s = setupCc("check-bypass")
+    cc(["check", "."], s.p, NONE)
+    const n = ccFiles(s.tmp).length
+    for v in ["VL_CHECK_STATS", "VL_FUEL"] {
+      const r = cc(["check", "."], s.p, [set(v, "1")])
+      eqList(v, r.trace, ["off (bypass " + v + ")"])
+      eqNum(v + ": files", ccFiles(s.tmp).length, n)
+    }
+    eqList(
+      "inert variable",
+      cc(["check", "."], s.p, [set("VL_COMPILE_CACHE_MAX_MB", "64")]).trace,
+      ["hit"],
+    )
+    // `VL_JOBS=1` checks every root in one instance rather than a pool; the report is the same.
+    eqList(
+      "VL_JOBS is inert",
+      cc(["check", "."], s.p, [set("VL_JOBS", "1")]).trace,
+      ["hit"],
+    )
+    const dir = s.tmp + "/cache/compile"
+    const r = firstFile(s.tmp, ".r")
+    const real = readBytes(dir + "/" + r)
+    const forged = real.slice(40, real.length)
+    forged[0] = (forged[0] ^ 1) as% u8
+    const out = "VLCR0001".bytes()
+    for b in sha256(forged) { out.push(b) }
+    for b in forged { out.push(b) }
+    const w = writeFile(dir + "/" + r, out)
+    if w is IoError { fail("could not forge the result: " + w.msg) }
+    const v = cc(["check", "."], s.p, [set("VL_COMPILE_CACHE_VERIFY", "1")])
+    if v.code != 71 || v.trace.length == 0 || v.trace[0] != "hit" {
+      fail(
+        "verify mismatch: want rc 71 and a hit, got rc \{v.code} \{show(v.trace)}",
+      )
+    }
+    if !v.err.includes("compile cache MISMATCH") {
+      fail("no mismatch message:\n" + v.err)
+    }
+  },
+)
