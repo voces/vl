@@ -58,8 +58,8 @@ value that crosses a brand through `is` at an instance, where the written-out te
   - a field's values meeting a record field (`compiler/check_relate_core.vl:tyFitKind`);
   - the emitter's rung and arm tests (`compiler/emit_plan_union.vl:isArmOf`,
     `compiler/emit_value_sites.vl:exactUnionLacksTwin`, `compiler/wasmEmit.vl:variantIsArmOf`,
-    `compiler/wasmEmit.vl:variantRowArmOf`, `compiler/emit_variant_sig.vl:crossTagFitRows`,
-    `compiler/emit_variant_sig.vl:recvCanHold`, `compiler/wasmEmit.vl:recNeverFitsArm`).
+    `compiler/emit_plan_union.vl:variantRowArmOf`, `compiler/emit_variant_sig.vl:crossTagFitRows`,
+    `compiler/emit_variant_sig.vl:recvCanHold`, `compiler/emit_plan_union.vl:recNeverFitsArm`).
 
 ## How it would be built
 
@@ -90,13 +90,13 @@ one tag comparison per tag in the set the box can hold.
 **Over a box, the tag test reads the set.** `compiler/emit_variant_sig.vl:crossTagFitRows` takes
 every row in the pattern's set under a tag other than its own, covered (its tag alone) or in by a
 field test, and the tested row itself is field-tested when it is only partly in the set
-(`compiler/wasmEmit.vl:variantRowArmOf`, `variantRowChainTail`,
+(`compiler/emit_plan_union.vl:variantRowArmOf`, `compiler/wasmEmit.vl:variantRowChainTail`,
 `compiler/emit_plan_union.vl:isVariantTagPlain`, each asking `isArmSetKind`). A row whose tag
 is shared with a row out of the set is told apart by its discriminant before its field test. A
 tested record with no row of its own is tested at its set's rows the box holds
-(`compiler/wasmEmit.vl:variantIsArmOf`, `variantRowChainTail` at no own row), and an instance's
-operand whose member fits the pattern is no twin of it (`compiler/emit_value_sites.vl:exactUnionLacksTwin`
-asks `isArmSetKind`). The checker's mirror,
+(`compiler/emit_plan_union.vl:testedCrossRowsAt`, `variantRowChainTail` at no own row), and an
+instance's operand whose member fits the pattern is no twin of it
+(`compiler/emit_value_sites.vl:exactUnionLacksTwin` asks `isArmSetKind`). The checker's mirror,
 `compiler/check_fit_rules.vl:recIsFitsAcrossTags`, keeps the operand's type in the then arm for
 the same rows. A template and each instance over a box answer alike.
 

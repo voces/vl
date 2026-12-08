@@ -1369,7 +1369,6 @@ import {
 } from "./emit_value_sites"
 import {
   crossTagFitRows,
-  isFitsAcrossTagRows,
   variantFieldIndex,
   variantRowFieldTysSame,
 } from "./emit_variant_sig"
@@ -1613,6 +1612,7 @@ import {
   coerceTakesAtomAsStr,
   eqAtomOperandOk,
   eqOperandRecovers,
+  fieldLitEqOk,
   holeBoxPlanOf,
   isArmOf,
   isArmPatTy,
@@ -1648,6 +1648,8 @@ import {
   scalarAtomNameOfKind,
   strLexSameValue,
   tagIsArmOf,
+  testedCrossRowsAt,
+  testedRecordMembers,
   unionArmRowsOfTy,
   unionArmTagClash,
   unionBoxEqColumns,
@@ -1655,6 +1657,7 @@ import {
   unionEqNamesOf,
   unionEqStagedPlan,
   unionEqStructFirst,
+  variantFieldSpanOk,
   variantFieldsComparable,
   variantHasCrossTagFits,
   variantNeedsDiscrim,
@@ -2461,17 +2464,6 @@ function emitCaptureRead(name: string, fnIx: i32) {
 }
 
 // ── the variant field-span invariant, enforced rather than assumed ───────────
-
-// Whether variant row `vi`'s field span lies inside the parallel field tables.
-function variantFieldSpanOk(vi: i32): boolean {
-  if vi < 0 || vi >= uFieldStart.length || vi >= uFieldCount.length {
-    return false
-  }
-  const end = uFieldStart[vi] + uFieldCount[vi]
-  return uFieldStart[vi] >= 0
-    && uFieldCount[vi] >= 0
-    && end <= sFieldNames.length
-}
 
 // `uFieldStart` / `uFieldCount` are parallel to `uVariants` and slice the flat `armFieldNames`
 // and `armFieldStoreTy` stores, and nothing keeps the lengths in step: a registration helper that
@@ -4088,30 +4080,6 @@ export function discrimFieldEqTail(vi: i32, fi: i32, lex: string, fnIx: i32) {
   boxPayloadAs(variantHeap(vi))
   fbStructGet(variantHeap(vi), fi)
   return emitFieldLitEq(uFieldStart[vi] + fi, lex, fnIx)
-}
-
-// Whether `emitFieldLitEq` has a compare for a field stored at flat row `r`.
-function fieldLitEqOk(r: i32): boolean {
-  if fieldRowIsStr(r, false) || fieldRowIsStr(r, true) { return true }
-  const nk = fieldRowNumKind(r)
-  return nk == 0 || nk == 3 || nk == 4
-}
-
-// Whether `emitVariantDiscrimTest` writes arm `vi`'s discriminant fields without a refusal:
-// its spans laid out, and every needed field holding literals its storage can compare.
-function variantDiscrimPlanOk(vi: i32): boolean {
-  if vi < 0 || vi >= uFieldCount.length || !variantFieldSpanOk(vi) {
-    return false
-  }
-  let fi = 0
-  while fi < uFieldCount[vi] {
-    if variantDiscrimFieldNeeded(vi, fi) {
-      if variantFieldLitLexes(vi, fi).length == 0 { return false }
-      if !fieldLitEqOk(uFieldStart[vi] + fi) { return false }
-    }
-    fi = fi + 1
-  }
-  return true
 }
 
 // Compares the field value on the stack, stored at flat field row `r`, with the literal `lex`.
@@ -6510,24 +6478,6 @@ export function numLitOnceMember(slot: i32, base: string, lv: string, i: i32) {
   return 0
 }
 
-// Whether no value of the closed record type `rcv` can be record arm `arm`: `rcv` is out of
-// `arm`'s arm set (`isArmSetFit`), as the checker refuses it.
-function recNeverFitsArm(arm: i32, rcv: i32): boolean {
-  if arm < 0 || rcv < 0 || tyHasTyVar(rcv) { return false }
-  if !(tyAt(arm) is TyObj) || !(tyAt(rcv) is TyObj) { return false }
-  return isArmSetKind(arm, rcv) == 0
-}
-
-// The members of tested type `t` when each is a record, else none.
-function testedRecordMembers(t: i32): i32[] {
-  const ms: i32[] = []
-  if t >= 0 { flattenVariantsInto(t, ms) }
-  for m in ms {
-    if m < 0 || !tyIsRecord(m) { return [] }
-  }
-  return ms
-}
-
 // After a box: whether its tag is variant `vi`'s.
 export function variantTagTail(vi: i32) {
   fbStructGet(uBoxIdx, 0)
@@ -6537,14 +6487,12 @@ export function variantTagTail(vi: i32) {
 }
 
 // How the variant rung tests `recv is V` past its plain tag: at `V`'s tested row (`row`,
-// `isTestedRowOf`, into `tags`), else a record the receiver always is (`recordTrue`), the tag chain
-// of a union alias arm, its tags into `tags` (`tagChain`), records with no row whose arm sets hold
-// a row the box does (`crossRows`, `crossTagFitRows`), a pin whose join holds no such arm
-// (`pinFalse`), or none (`noArm`). The constant arms evaluate the receiver and drop it.
+// `isTestedRowOf`, into `tags`, -1 for only its set's rows), else a record the receiver always is
+// (`recordTrue`), the tag chain of a union alias arm, its tags into `tags` (`tagChain`), a pin
+// whose join holds no such arm (`pinFalse`), or none (`noArm`). Constant arms drop the receiver.
 export type VariantIsArm = "row"
   | "recordTrue"
   | "tagChain"
-  | "crossRows"
   | "pinFalse"
   | "noArm"
 export function variantIsArmOf(
@@ -6588,15 +6536,10 @@ export function variantIsArmOf(
       return "tagChain"
     }
   }
-  // A record, or a union of records, with no row is tested at the rows of each member's arm set
-  // the box holds (is-width).
-  if exprUnion(nd.isObj, fnIx) {
-    for m in testedRecordMembers(isVarTyIxOf(isIx)) {
-      const rows: i32[] = []
-      const kinds: i32[] = []
-      crossTagFitRows(-1, m, nd.isObj, rows, kinds, fnIx)
-      if rows.length > 0 { return "crossRows" }
-    }
+  // A tested type with no row is tested at the set rows the box holds (is-width).
+  if testedCrossRowsAt(isVarTyIxOf(isIx), nd.isObj, fnIx) {
+    tags.push(-1)
+    return "row"
   }
   // A record no union of the program has as a variant is in no box, so a box's test of it is
   // false, as a pin whose join lacks it answers (D3344). A `K | null` niche holds no record and
@@ -6627,71 +6570,6 @@ export function variantIsArmOf(
   return "noArm"
 }
 
-// How `emitIsTestVariantRow` answers `recv is V` at tested row `vi`: lost, a static fold (the
-// receiver unread), a closed record that never fits (evaluated, dropped), no union value, the tag
-// alone, the tag and its discriminant over a re-readable receiver, or the full `chain`.
-export type VariantRowArm = "lost"
-  | "foldTrue"
-  | "foldFalse"
-  | "neverFits"
-  | "notUnion"
-  | "plainTag"
-  | "discrim"
-  | "chain"
-
-export function variantRowArmOf(
-  isIx: i32,
-  nd: IsExpr,
-  fnIx: i32,
-  vi: i32,
-): VariantRowArm {
-  if vi < 0 || vi >= uVarTyIx.length { return "lost" }
-  // A row holding several members, or only partly in the pattern's set, answers from the
-  // value's fields after its tag (D5157, is-width).
-  const shared = armRowSharedAtRecv(nd.isObj, vi)
-    || isArmSetKind(isVarTyIxOf(isIx), uVarTyIx[vi]) == 2
-  const rvi = exprVariantIndex(nd.isObj, fnIx)
-  if rvi >= 0 && !shared {
-    // The static fold is only sound where the row is the answer (D1023).
-    // `exprVariantIndex` resolves an object literal by its field-name set, so where two arms
-    // share a shape it names whichever row it matched first — and folding `rvi == vi` would
-    // answer `is` by the row a value happened to be built under, the nominal answer.
-
-    // A non-box receiver still folds, because for it the row really is all there is: a slot
-    // holding the raw variant ref has no tag and no payload to read, so there is no value to
-    // ask. Only a boxed receiver whose shape carries a discriminant falls through to the
-    // runtime chain.
-    const foldOk = !exprUnion(nd.isObj, fnIx)
-      || (!variantHasDiscrimField(rvi)
-      && !variantHasDiscrimField(vi)
-      && !isFitsAcrossTagRows(vi, isVarTyIxOf(isIx), nd.isObj, fnIx))
-    if foldOk { return if rvi == vi { "foldTrue" } else { "foldFalse" } }
-  }
-  if !exprUnion(nd.isObj, fnIx) {
-    // An instance's closed record receiver answers by value fit: a record whose fields can
-    // never fit the tested arm's is not it (D12520).
-    if (
-      recNeverFitsArm(isVarTyIxOf(isIx), nodeTyAt(unwrapParen(nd.isObj), fnIx))
-    ) {
-      return "neverFits"
-    }
-    return "notUnion"
-  }
-  const rows: i32[] = []
-  const kinds: i32[] = []
-  crossTagFitRows(vi, isVarTyIxOf(isIx), nd.isObj, rows, kinds, fnIx)
-  if (
-    shared
-    || rows.length > 0
-    || isFitsAcrossTagRows(vi, isVarTyIxOf(isIx), nd.isObj, fnIx)
-  ) {
-    return "chain"
-  }
-  if !variantNeedsDiscrim(vi) { return "plainTag" }
-  if unionEqOperandOk(nd.isObj) && variantDiscrimPlanOk(vi) { return "discrim" }
-  return "chain"
-}
-
 // The `chain` and `discrim` rows of `emitIsTestVariantRow` past the receiver's staging: the tag,
 // the discriminant, the shared row's fits and the cross-row fits, each receiver read from `ctSlot`
 // or, at -1, through `fitRecvReadHook`.
@@ -6707,7 +6585,7 @@ export function variantRowChainTail(
       "emitProgram: internal: the variant rung lost its tested row",
     )
   }
-  // A tested type with no row is only its members' arm sets' rows (`crossRows`).
+  // A tested type with no row is only its members' arm sets' rows.
   if vi == -1 {
     fbI32Const(0)
     for m in testedRecordMembers(isVarTyIxOf(isIx)) {
