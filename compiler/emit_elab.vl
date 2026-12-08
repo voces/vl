@@ -20876,16 +20876,9 @@ function elabRepReadTy(ix: i32, gen: i32, k: i32, fnIx: i32): i32 {
   const x = parenPeelIx(ix)
   if x < 0 || x >= P.nodes.length { return -1 }
   const xn = nodeAt(x)
-  // A one-variable `for`'s variable is an element read of the list it walks.
-  const lo = elabListLoopIterOf(x)
-  const o = if xn is Index { parenPeelIx(xn.idxArr) } else if xn is Member { parenPeelIx(xn.memObj) } else { lo }
-  if o >= 0 {
-    const ot = elabTplTyOf(o)
-    if o == lo && !(ot >= 0 && tyAt(ot) is TyArray) { return -1 }
-    const st = if xn is Member { "f." + xn.memProp } else if ot >= 0 && tyAt(ot) is TyMap { "v" } else { "e" }
-    const orr = elabObjReadAt(o, k, fnIx)
-    const ob = elabReadSlotTy(orr, st)
-    if ob < 0 || !elabRepHolds(gen, elabTyAtPath(ot, [st]), ob) { return -1 }
+  if elabObjOf(x) >= 0 {
+    const ob = elabObjSlotAt(x, k, fnIx, false)
+    if ob < 0 || !elabRepHolds(gen, elabObjSlotTpl, ob) { return -1 }
     // A union of slots is met with a closed template read: a test the binding cannot narrow (a
     // layout `is` an `A` of `A | B` may pass) still bounds the slot.
     const obt = tyAt(ob)
@@ -20967,13 +20960,35 @@ function elabRepHolds(g: i32, pt: i32, b: i32): boolean {
   return false
 }
 
-// Object `o` of a field or element read at instance `k`: its storage entry's read, else its
-// narrowed arm; -1 for neither.
-function elabObjReadAt(o: i32, k: i32, fnIx: i32): i32 {
-  const r = elabRepReadTy(o, elabTplTyOf(o), k, fnIx)
-  if r >= 0 { return r }
-  const nr = elabIsReadAt(o, k)
-  return if nr >= 0 { widenLitTy(nr) } else { -1 }
+// The object read `x` reads a field or element of (a one-variable `for`'s variable reads its
+// list's element), or -1.
+function elabObjOf(x: i32): i32 {
+  const xn = nodeAt(x)
+  if xn is Index { return parenPeelIx(xn.idxArr) }
+  if xn is Member { return parenPeelIx(xn.memObj) }
+  const lo = elabListLoopIterOf(x)
+  const ot = if lo >= 0 { elabTplTyOf(lo) } else { -1 }
+  return if ot >= 0 && tyAt(ot) is TyArray { lo } else { -1 }
+}
+
+// The template's slot `elabObjSlotAt` read last.
+let elabObjSlotTpl = -1
+
+// The slot field or element read `x` reads of its object's read at instance `k`: the object's
+// storage entry read, else its narrowed arm, else (with `tplLast`) its template type substituted;
+// -1 for none.
+function elabObjSlotAt(x: i32, k: i32, fnIx: i32, tplLast: boolean): i32 {
+  const o = elabObjOf(x)
+  const ot = elabTplTyOf(o)
+  const xn = nodeAt(x)
+  const st = if xn is Member { "f." + xn.memProp } else if ot >= 0 && tyAt(ot) is TyMap { "v" } else { "e" }
+  let orr = elabRepReadTy(o, ot, k, fnIx)
+  if orr < 0 {
+    const nr = elabIsReadAt(o, k)
+    orr = if nr >= 0 { widenLitTy(nr) } else if tplLast { elabSubstClosed(ot, k) } else { -1 }
+  }
+  elabObjSlotTpl = elabTyAtPath(ot, [st])
+  return elabReadSlotTy(orr, st)
 }
 
 // The parameter or `let` node `x` is or reads, or -1.
@@ -21059,13 +21074,7 @@ function elabIsStoreOf(x: i32, r: i32, k: i32): i32 {
   const s = elabSubstClosed(tpl, k)
   if s >= 0 { return s }
   // A field or element read the template leaves open is that slot of its object's read here.
-  const xn = nodeAt(x)
-  const o = if xn is Member { parenPeelIx(xn.memObj) } else if xn is Index { parenPeelIx(xn.idxArr) } else { -1 }
-  if o < 0 { return -1 }
-  const or0 = elabObjReadAt(o, k, -1)
-  const orr = if or0 >= 0 { or0 } else { elabSubstClosed(elabTplTyOf(o), k) }
-  const st = if xn is Member { "f." + xn.memProp } else if orr >= 0 && tyAt(orr) is TyMap { "v" } else { "e" }
-  return elabReadSlotTy(orr, st)
+  return if elabObjOf(x) >= 0 { elabObjSlotAt(x, k, -1, true) } else { -1 }
 }
 
 // An `is` test's operand at instance `k`: a narrowed read's arm, else the read's storage there.
