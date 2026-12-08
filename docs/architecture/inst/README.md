@@ -24,16 +24,19 @@ define an instance.
   it reads take the variables that call instantiates from the instance it reaches, and the
   enclosing frame's key binds what remains. A call whose template type is open is the result of
   the instance it reaches. A storage-parametric declaration's readonly function-list parameter
-  `i` is typed in its body at `readonly $E[]`, where `$E` is a type variable of the body: an
-  instance binds it at the element of its `$rep.<i>` entry, else at the declared element (the root
-  too), so every node the body derives from the parameter (an element, its call, a loop variable,
-  an alias) is typed at the storage. `$E` is bounded by the declared element: every question the
-  checker asks of it (a call's arity and arguments, assignability, `print`, `==`, a join, a
-  rendering) is answered at the bound, and a call of it is typed at the per-instance result, so a
-  narrower storage's element is called at its own signature with no adapter. The
-  signature keeps the declared type; an inferred result leaves its body (a lambda's too) at the
-  bound, and each value naming `$E` is delivered to it, as any `$E` value delivered at a closed
-  function type is, through an adapter. Any other declaration a storage
+  `i` is typed in its body at `readonly $E[]`, where `$E` is a type variable of the body bounded by
+  the declared element. The checker decides every use of a `$E` value at that bound: the
+  constraints the body records on it are adjudicated at the bound once the body is checked, as a
+  call binding a declared parameter adjudicates them. An instance binds `$E` at the element of its
+  `$rep.<i>` entry, else at the declared element (the root too), so every node the body derives
+  from the parameter is typed at the storage, and a call of a `$E` value is typed at the
+  per-instance result, with no adapter. The signature keeps the declared type. An inferred result,
+  and a record field, read `$E` at the bound, and each value naming `$E` is delivered to it. A `$E`
+  value delivered at a closed function type goes through an adapter whatever its spelling, and a
+  list of `$E` handed to another storage parameter is handed on at its storage. A variable rather
+  than the meet, because a derived node has no declaration a storage entry can key; `$E` borrows
+  its declaration's type-parameter slot at the parameter's index, sound because a
+  storage-parametric declaration declares no type parameters. Any other declaration a storage
   entry keys (a union-annotated parameter's `$rep.<i>`, a `let`'s function set) is the template's
   variable for its own type, and a read of it is the meet of that binding and the read's narrowing
   (the binding is a type the template names). A node's
@@ -91,7 +94,8 @@ diagnostics, reported under the gate its re-check's are.
     (`elabStorageVarBinds`) binds `$E` at an instance's storage entry, and the root read
     (`elabStorageVarsDeclared`) at the bound.
   - `compiler/check_inferred_return.vl:finishInferredReturn`: an inferred result read at `$E`'s
-    bound (`compiler/check_rec_rows.vl:storageVarsDeclaredIn`), the one producer of the result.
+    bound (`compiler/check_rec_rows.vl:storageVarsDeclaredIn`), the one producer of the result;
+    `compiler/check_fn_decl.vl:fnDeclStorageTailsAdapt` delivers each tail naming `$E` to it.
 - **Readers** (consume it):
   - `compiler/emit_elab.vl:elabNodeTyAt`: the emitter's per-frame read, by substitution alone
     (`elabCallOwnersBuild` names each node's owning call; `elabRepReadTy` the storage-entry meet).
@@ -198,13 +202,18 @@ read (`elabNodeTyAt`) answers from substitution alone; its open work list is
   and a parameter's annotation fallback (`compiler/ir_build.vl:paramCheckedTy`), which reads as
   legacy's valtype does. A frame of -1 means the current frame.
 - The instance key carries storage and delivered-rep entries beside the solved types, so storage
-  can split or merge instances. Covariant storage of a readonly function list is a template
-  variable (`$E`, above); a list of `$E` handed to a storage parameter is handed on at its storage,
-  and copied through adapters anywhere else. The storage alias of a list
-  (`compiler/check_assignable.vl:fvaCovRead`'s `recCovArgOf` arm) is still read by spelling. A
+  can split or merge instances. A
   union-member copy is keyed by a `$rep.<i>` entry at its member
   (`compiler/emit_elab.vl:elabStorageEntries`, from `compiler/check_union_inst.vl:unionInstNote`'s
   per-argument note); its re-check decides tests of that parameter as it does a type variable's.
+- The checker reads `$E`'s bound directly at assignability, a join, the `print` and `==` operands,
+  a bounded callee's bound and rendering; every other use is a constraint adjudicated at the bound
+  after the body (`compiler/check_assignable.vl:storageVarCstrsAtBound`). A cast of an element read
+  (`q[0] as i32`) records no constraint, as for a declared type parameter, and is refused only at
+  emit. Removed when a cast of any operand records its constraint.
+- Legacy: a storage alias's element read is still recognised by its spelling
+  (`compiler/check_assignable.vl:fvaCovRead`'s `recCovArgOf` arm). Removed when a storage alias is
+  typed at `$E` as the parameter is.
 - Legacy: a parameter a root call hands a tagged function set keys at the closed arrow the call's
   bind row solves, and the set legacy storage is decided from is a `$fs.<i>` entry beside it
   ([`fn-param-key`](../proposals/fn-param-key.md), `compiler/fn_param_key.vl:elabFsEntries`); removed
