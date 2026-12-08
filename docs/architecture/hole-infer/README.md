@@ -151,7 +151,7 @@ still answer part of a hole's type.
   takes its width at that join (`HD_LITW`, `dst`); the join reads its hole arm's value as a place
   read does, so a closed arm beside it is kept apart; in a return tail it stands for the arm
   values seeded below it as one seed. A declared type parameter beside literals is their written
-  union (D2906) of the parameter and each literal's width at it (`HD_LITW`, `dst`,
+  union of the parameter and each literal's width at it (`HD_LITW`, `dst`,
   `compiler/check_num_adopt.vl:numLitParamJoin`), which re-joins at each pin as T3.6 joins the
   literal there; a list literal of one parameter and bare numeric literals is written so. Not yet
   one: a join whose non-literal values are two holes, such a join beside a second hole arm, beside
