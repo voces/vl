@@ -344,8 +344,16 @@ function h(x: i32 | null, c: boolean): i32 {
 }
 ```
 
-> Status: a short circuit whose right operand never returns, `x != null || panic("no")` or
-> `x ?? panic("no")`, does not yet narrow the code after it (D18958); the `if` spelling does.
+```vl
+import { panic } from "std:panic"
+
+function k(x: i32 | null, y: string | null): i32 {
+  x != null || panic("no")
+  y ?? panic("no")
+  return x + y.length
+}
+print(k(1, "ab")) // prints 3
+```
 
 > Why: a `match` is an `if` chain over its arms ([N4.2](#n4-2)), so it reads past an exiting
 > arm as the `if` does past an exiting branch. The door is one-way: `g` above compiles, and would
