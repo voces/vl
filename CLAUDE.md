@@ -179,7 +179,7 @@ The parts:
    instrument for the class (its header).
 
 * The census, the corpus files and named sets: [`rules-census.md`](docs/internals/rules-census.md).
-  The seed-size, generated-code, self-compile fuel, architecture and late-demand ratchets:
+  The generated-code, self-compile fuel, architecture and late-demand ratchets, and the seed-size report:
   [`rules-ratchets.md`](docs/internals/rules-ratchets.md).
 * **The architecture and phase-state ratchets measure the change's base** (`scripts/arch-ratchets-check.sh`, base
   `git merge-base HEAD origin/master`; `git fetch origin master` first locally). There is no committed

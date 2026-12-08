@@ -194,17 +194,15 @@ loud→silent while its loud-emit column moved −126, so the regression was ari
 invisible. And a named set re-grades against any new seed in ~10 invocations, so use one rather
 than rebuilding its grid.
 
-**THE SEED'S SIZE IS A GATED NUMBER —
-`vl run scripts/seed-size.vl --compiler build/vl-compiler.wasm -- --check`.**
+**THE SEED'S SIZE IS A REPORTED NUMBER —
+`vl run scripts/seed-size.vl --compiler build/vl-compiler.wasm`.**
 `build/vl-compiler.wasm` is the compiler's own codegen of itself, so every emitter change is
-priced in its bytes — and that price was read only when somebody went looking: **+8.8% across
-four landings on 2026-09-03**, noticed because a peer asked. Same ratchet shape as the comment
-budget: a committed one-line `scripts/seed-size-baseline.json`, `--check` in `gate.sh` and in
-CI's `checks` job, `--write-baseline` in the SAME PR as the growth it records. It reds only above
-**+3%** — shrinkage and small growth print and pass, because the thing being defended is
-*nobody noticed*, not a byte target. **And the deciding reading is the FIXPOINT's**: one
-self-compile off a stale seed is the PREVIOUS compiler's output, so CI takes it on the `seed` job's
-`--prove-fixpoint` output. Rationale and both measurements:
+priced in its bytes, and that price was once read only when somebody went looking (+8.8% across
+four landings on 2026-09-03). So both runners print it against a committed one-line
+`scripts/seed-size-baseline.json`, and a PR quotes the delta. It is not a gate: the owner ruled
+(2026-12-08) that a larger binary can be the right price for a sound, performant architecture.
+The reading to quote is the FIXPOINT's, since one self-compile off a stale seed is the PREVIOUS
+compiler's output. Rationale and both measurements:
 [`docs/architecture/README.md` §6](../architecture/README.md#6-bootstrap-and-the-seed).
 
 **IT IS THE FIRST ORCHESTRATOR SCRIPT WRITTEN IN VL**, so it is compiled by the seed it

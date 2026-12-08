@@ -61,7 +61,7 @@ const CI_RUNS: Record<string, string[]> = {
   ],
   "lint-self + fmt": ["./scripts/lint-self.sh"],
   "seed size": [
-    "vl run scripts/seed-size.vl --compiler build/vl-compiler.wasm -- --check",
+    "vl run scripts/seed-size.vl --compiler build/vl-compiler.wasm",
   ],
   "late demands": [
     'vl run scripts/late-demands.vl --compiler build/vl-compiler.wasm -- --check --seed "$(scripts/fixpoint-seed.sh)"',
