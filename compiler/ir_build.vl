@@ -221,7 +221,6 @@ import {
   IsExpr,
   LetDecl,
   LoopVar,
-  MatchExpr,
   Member,
   NullLit,
   NumLit,
@@ -2054,25 +2053,9 @@ function shapeTestConst(ix: i32, rep: i32): Opnd {
   return o
 }
 
-// Arm body `body` of a type match as a value: a block's statements, then its tail's value.
-function shapeArmValue(b: i32[], body: i32, cell: boolean): Opnd {
-  const bn = nodeAt(body)
-  if !(bn is Block) { return exprAt(b, body, cell) }
-  const n = bn.blkStmts.length
-  // The check types an empty block arm `void`, which no value position accepts.
-  if n == 0 { return shapeArmFault() }
-  let i = 0
-  while i < n - 1 {
-    stmtNode(b, bn.blkStmts[i], bn.blkStmts, i)
-    if ibMiss != "" { return missKept() }
-    i = i + 1
-  }
-  return exprAt(b, bn.blkStmts[n - 1], cell)
-}
-
 function shapeArmFault(): Opnd {
   emitSoftFail = false
-  const msg = "internal compiler error: the discharge recorded no arm for a type match or test here"
+  const msg = "internal compiler error: the discharge recorded no arm for a type test here"
   if emitFail(msg) < 0 && ibMiss == "" { ibMiss = "shape arm" }
   return missKept()
 }
@@ -19089,17 +19072,6 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
     return none
   }
   if n is Paren { return exprAt(b, n.parInner, cell) }
-  // A type match (functions.md T9.11) is, at the instance being built, the arm the discharge
-  // recorded; the other arms are not built.
-  if n is MatchExpr && shapeTyTestAt(ix) {
-    const arm = shapeArmAt(ix, shapeElabKeyFn(elabKeyOfFn(ibFnIx), ix))
-    if arm < 0 || arm >= n.matchBodies.length { return shapeArmFault() }
-    // The arm's value is delivered at the match's own rep and type, as a value `if`'s arm is.
-    const v = shapeArmValue(b, n.matchBodies[arm], cell)
-    const r = exprRepOf(ix)
-    if ibMiss != "" || r < 0 || irBOpRep(v) == r { return v }
-    return irConvert(b, v, r, exprTyOf(ix), n.matchBodies[arm])
-  }
   // The `true` of a bare block's `if true` rewrite (`drwBareBlock`) is untyped, and a bool.
   if n is BoolLit && nodeTyAt(ix, ibFnIx) < 0 {
     const t: Opnd = {
@@ -23551,15 +23523,6 @@ function stmtNode(b: i32[], ix: i32, sibs: i32[], pos: i32) {
   // the parser wraps (a place's prefix increment), as legacy's `emitStmt` writes it.
   if n is Unary && (n.unOp == "p+" || n.unOp == "p-") {
     return stmtNode(b, n.unArg, sibs, pos)
-  }
-  // A type match statement is, at the instance being built, the arm the discharge recorded.
-  if n is MatchExpr && shapeTyTestAt(ix) {
-    const arm = shapeArmAt(ix, shapeElabKeyFn(elabKeyOfFn(ibFnIx), ix))
-    if arm < 0 || arm >= n.matchBodies.length {
-      shapeArmFault()
-      return 0
-    }
-    return stmtNode(b, n.matchBodies[arm], [], -1)
   }
   // A parenthesised call statement is that call statement, as legacy's `emitStmt` has it.
   if n is Paren && nodeAt(unwrapParen(ix)) is Call {
