@@ -19,9 +19,21 @@ define an instance.
   checker types, because two same-shape records from different modules can carry different
   type-bound members.
 - **The node types.** The template is checked once. Every node's type at an instance is its
-  template type under the key's substitution. Nothing re-checks the body per instance, so a reader
-  that asks the template and a reader that asks an instance cannot disagree, and narrowing in an
-  instance is the template's narrowing under the substitution.
+  template type under the key's substitution, and narrowing in an instance is the template's
+  narrowing under the substitution, except for a test decided per instance.
+- **Tests decided per instance.** A record `is` on an operand an instance types (a hole or a type
+  variable) narrows the binding at one instance and not at another: a tag-apart `B | C` passes
+  `is B` only with a `B`, where `A | B`, or a lone `A`, may pass it with an `A` and keeps the
+  binding, narrowing only its field reads. No template narrowing is each instance's under
+  substitution (keeping the binding at its hole refuses `if u is B { takeB(u) }` called with
+  `B | C`), so each instance's re-check decides the test. Inside a declaration holding such a test,
+  or one nested in it (`compiler/check_elab_cap.vl:elabLayoutIsNote`), no decision the template
+  derives from a narrowing about which arms run is the program's
+  (`compiler/check_elab_cap.vl:templateDecidesLiveness`): no arm is stamped dead, no dead-test
+  warning or refusal is raised, and the tested type is recorded as written. A node's type there
+  is its instance's record (`compiler/emit_ty_canon.vl:nodeTyInOf`,
+  `compiler/emit_classify.vl:readTypeVerdictGo`), and an instance's dead arm is folded from its
+  own operand type (`compiler/emit_plan_union.vl:monoStaticIsResult`).
 
 The data flow: the checker records each template node's type (the per-node column) and each
 call's solved vector. The emitter enumerates instances as `(declaration, TyId[])`, the IR builder
@@ -95,8 +107,10 @@ diagnostics, reported under the gate its re-check's are.
 
 A reader of a node's type at an instance getting the template's open type, another instance's
 type, or a join over every instance; and a template node whose type a parameter decides recorded
-at a default that substitution cannot correct, such as a literal operand's width; and, at an
-instance key, an instance holding a union two of whose members share a run-time representation.
+at a default that substitution cannot correct, such as a literal operand's width; at an
+instance key, an instance holding a union two of whose members share a run-time representation;
+and a decision about which arms run that the template derived from a binding narrowing an
+instance keeps only as a path fact.
 
 ## Status and gaps
 
@@ -125,9 +139,13 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
   [N5.3](../../spec/narrowing.md#n5-3), decided by `compiler/check_narrow_flow.vl:crNestKeptPathRows`)
   (`compiler/check_elab_cap.vl:elabNestNote`, `compiler/check_elab_cap.vl:elabSnapDeclare`). A
   declaration reads an encloser's hole through a read narrowed out of storage that names it
-  (`compiler/emit_elab.vl:elabSubtreeReads`), so it is keyed under the encloser's instance: a
-  layout `is` in a hole function narrows the template's binding to a type the instance may not
-  prove, where the instance narrows only the field reads, as path facts. Removed by INST I3.
+  (`compiler/emit_elab.vl:elabSubtreeReads`), so it is keyed under the encloser's instance (a test
+  decided per instance, above). Removed by INST I3.
+- A refusal the template derives from a per-instance narrowing still stands: a write `u.n = 3`
+  after `u is B`, or a `match` over `u.n`'s narrowed type, in an un-annotated function called
+  with an `A` (`{ n: i32 | string }`). And a field read of a binding an instance narrows by name to
+  another layout is read at that layout (`narrowed read`), the branch's union-of-slots read.
+  Removed when the checker's narrowing is keyed per instance (INST I3).
 - Legacy: a list `map` or `filter` loop over a callback value is keyed at the value's built type
   (`compiler/ir_build.vl:mfLoopSig`), but its plan still reads legacy's per-node key
   (`compiler/wasmEmit.vl:mapFilterPlanOf`): its refusal when that key is not interned, the null-unit
