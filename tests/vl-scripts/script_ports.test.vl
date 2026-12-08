@@ -10,32 +10,22 @@
 // before and after, the cases are one tree migrated twice, and the second run changes nothing.
 
 import { fail, it } from "std:test"
-import {
-  IoError,
-  ensureDir,
-  listDir,
-  readFile,
-  readTextFile,
-  writeFile,
-  writeTextFile,
-} from "std:fs"
+import { IoError, listDir, readFile, writeFile } from "std:fs"
 import { indexOfFrom, join, replaceAll, split } from "std:str"
 import { decodeUtf8Lossy } from "std:utf8"
-import { env, runIn, scratchDir, vlIn } from "../vl/support/harness"
+import {
+  env,
+  makeDir,
+  readOrFail,
+  runIn,
+  scratchDir,
+  vlIn,
+  writeOrFail,
+} from "../vl/support/harness"
 
 function root(): string {
   const s = env("VL_STD")
   return s.slice(0, s.length - 4)
-}
-
-function text(path: string): string {
-  const t = readTextFile(path)
-  if t is IoError { fail("could not read " + path) }
-  return t
-}
-
-function mkdir(path: string) {
-  if ensureDir(path) is IoError { fail("could not make " + path) }
 }
 
 function copy(src: string, dst: string) {
@@ -46,7 +36,7 @@ function copy(src: string, dst: string) {
 
 // Every file directly in `src`, copied into `dst`.
 function copyDir(src: string, dst: string) {
-  mkdir(dst)
+  makeDir(dst)
   const names = listDir(src)
   if names is IoError { fail("could not list " + src) }
   for n in names { copy(src + "/" + n, dst + "/" + n) }
@@ -116,7 +106,7 @@ it("emit-refusal-sites: every mode prints what its Python printed", () => {
   const bad: string[] = []
   for c in modes {
     const r = run(dir, wasm, c.args)
-    const want = text(fix + "/" + c.name + ".txt")
+    const want = readOrFail(fix + "/" + c.name + ".txt")
     if r.code != c.code || r.out != want {
       bad.push(
         "["
@@ -128,8 +118,8 @@ it("emit-refusal-sites: every mode prints what its Python printed", () => {
       )
     }
   }
-  const json = text(dir + "/out.json")
-  const wantJson = text(fix + "/sites.json")
+  const json = readOrFail(dir + "/out.json")
+  const wantJson = readOrFail(fix + "/sites.json")
   if json != wantJson {
     bad.push("[sites.json] want:\n" + wantJson + "\ngot:\n" + json)
   }
@@ -146,7 +136,7 @@ function pin(
   argv: string[],
   want: i32,
 ): string {
-  const g = text(gold + "/" + slug + ".txt")
+  const g = readOrFail(gold + "/" + slug + ".txt")
   const r = run(dir, wasm, argv)
   const out = r.out + r.err
   const got = "exit \{r.code}\n" + replaceAll(out, dir, "@D@")
@@ -176,7 +166,7 @@ it(
       "/scripts/silent-sweep/distilled", "/scripts/capability-probes",
       "/scripts/lib",
     ] {
-      mkdir(dir + d)
+      makeDir(dir + d)
     }
     copy(
       root() + "/scripts/goal-scoreboard.vl",
@@ -215,8 +205,8 @@ it(
     pin(gold, dir, wasm, "top0", ["--top=0", "--si"], 0)
     pin(gold, dir, wasm, "baseline", ["--base", "./other.jsonl"], 0)
     pin(gold, dir, wasm, "json", ["--json", "out.json"], 0)
-    const wantJson = text(gold + "/json.out.json")
-    const gotJson = text(dir + "/out.json")
+    const wantJson = readOrFail(gold + "/json.out.json")
+    const gotJson = readOrFail(dir + "/out.json")
     if gotJson != wantJson {
       fail(
         "--json wrote a different file.\nwant:\n"
@@ -268,20 +258,20 @@ it("grade: every outcome column and the csv over a fixed sweep", () => {
   )
   const csv = dir + "/out.csv"
   const g = run(root(), wasm, [dir + "/cells", dir + "/res", "--csv", csv])
-  const want = replaceAll(text(fix + "/stdout.txt"), "@CSV@", csv)
+  const want = replaceAll(readOrFail(fix + "/stdout.txt"), "@CSV@", csv)
   if g.code != 0 || g.out != want {
     fail("want exit 0:\n" + want + "got exit \{g.code}:\n" + g.out)
   }
-  const gotCsv = text(csv)
-  const wantCsv = text(fix + "/out.csv")
+  const gotCsv = readOrFail(csv)
+  const wantCsv = readOrFail(fix + "/out.csv")
   if gotCsv != wantCsv { fail("csv: want:\n" + wantCsv + "got:\n" + gotCsv) }
   const u = run(root(), wasm, [dir + "/cells"])
   const usage = "usage: vl run scripts/silent-sweep/grade.vl -- <celldir> <resdir> [--csv out.csv]\n"
   if u.code != 2 || u.out != usage {
     fail("usage: want exit 2:\n" + usage + "got \{u.code}:\n" + u.out)
   }
-  mkdir(dir + "/bad")
-  writeText(
+  makeDir(dir + "/bad")
+  writeOrFail(
     dir + "/bad/manifest.json",
     "{\"cells\":{\"z\":{\"expected\":[1]}}}",
   )
@@ -291,10 +281,6 @@ it("grade: every outcome column and the csv over a fixed sweep", () => {
     fail("non-string: want exit 1:\n" + wantBad + "got \{b.code}:\n" + b.out)
   }
 })
-
-function writeText(path: string, t: string) {
-  if writeTextFile(path, t) is IoError { fail("could not write " + path) }
-}
 
 const LABEL_CASES: string[][] = [
   [
@@ -366,7 +352,7 @@ function migrated(): Migrated {
   let i = 0
   for c in LABEL_CASES {
     const f = dir + "/m\{i}.vl"
-    if writeTextFile(f, c[1]) is IoError { fail("could not write " + f) }
+    writeOrFail(f, c[1])
     files.push(f)
     i = i + 1
   }
@@ -381,7 +367,7 @@ function migrated(): Migrated {
       fail("label-at rc \{r.code}: " + r.out + r.err)
     }
     const out: string[] = []
-    for f in files { out.push(text(f)) }
+    for f in files { out.push(readOrFail(f)) }
     return out
   }
   const once = pass()
