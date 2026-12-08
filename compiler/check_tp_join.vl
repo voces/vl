@@ -30,6 +30,7 @@ import {
   hdRootTy,
   hdRowOf,
   hdUnionView,
+  hdViewUnionOf,
   holeBaseTy,
   tyIsNonNullHoleRead,
   tyParamsApart,
@@ -81,7 +82,7 @@ import {
   tyJoinMarked,
   tyJoinMinted,
 } from "./check_types"
-import { mkJoinUnionTy, mkUnionTy } from "./check_union_mint"
+import { mkHoleJoinUnionTy, mkJoinUnionTy, mkUnionTy } from "./check_union_mint"
 import { i32ListHas } from "./listutil"
 import { fnDeclIx } from "./check_write_scan"
 import { declOrigOf } from "./symbols"
@@ -449,13 +450,20 @@ function paramArithHole(t: i32, wide: boolean): boolean {
 // parameter is the checked body's own: each member once, re-joined at each pin. -1 otherwise.
 export function tpOpenJoin(a: i32, b: i32): i32 {
   if tpArmJoinDepth == 0 { return -1 }
+  const ms0: i32[] = []
+  flattenVariantsInto(a, ms0)
+  flattenVariantsInto(b, ms0)
+  // A lambda's hole-union view joins as its members, so the union stays flat.
   const ms: i32[] = []
-  flattenVariantsInto(a, ms)
-  flattenVariantsInto(b, ms)
+  for m in ms0 {
+    const vu = if lambdaOwnHole(m) { hdViewUnionOf(m) } else { -1 }
+    if vu >= 0 { flattenVariantsInto(vu, ms) } else { ms.push(m) }
+  }
   const kept: i32[] = []
   let hasNull = false
   let open = false
   let anyWide = false
+  let allLam = true
   for m in ms {
     if paramArithHole(m, true) { anyWide = true }
   }
@@ -466,8 +474,10 @@ export function tpOpenJoin(a: i32, b: i32): i32 {
       hasNull = true
     } else if mt is TyVar {
       const wide = anyWide && paramArithHole(m, false)
-      if !wide && !tyIsGradualParam(m) { return -1 }
-      if tyParamOfInnermostBody(hdRootTy(m)) { open = true }
+      const lam = lambdaOwnHole(m)
+      if !wide && !lam && !tyIsGradualParam(m) { return -1 }
+      if lam || tyParamOfInnermostBody(hdRootTy(m)) { open = true }
+      if !lam { allLam = false }
       let dup = false
       for k in kept {
         if k == m || sameDeclaredTyParam(k, m) { dup = true }
@@ -485,10 +495,33 @@ export function tpOpenJoin(a: i32, b: i32): i32 {
     noteHoleTpJoin(kept[0])
     return mkNullableTy(kept[0])
   }
-  const u = mkJoinUnionTy(kept, 1)
+  // A lambda's holes alone read as the hole-union view, one hole each pin answers as the union.
+  const u = if allLam { tyHoleUnionView(mkHoleJoinUnionTy(kept, 0, 1)) } else { mkJoinUnionTy(kept, 1) }
   noteHoleTpJoin(u)
   if !hasNull { return u }
   return mkJoinNullableTy(u, 1)
+}
+
+// Whether `t` is a bare parameter hole of a lambda whose body is being checked (no derived hole),
+// which no parameter rule claims: an implicit type parameter of that lambda, kept apart in its arm joins.
+export function lambdaOwnHole(t: i32): boolean {
+  if t < 0 || t >= T.tys.length || lamCheckDepth <= lamRefoldDepth {
+    return false
+  }
+  const tt = tyAt(t)
+  if !(tt is TyVar) || tt.tvKind != "hole" || tyIsGradualParam(t) {
+    return false
+  }
+  if hdRowOf(t) < 0 { return true }
+  // The hole-union view of such holes is one, so a third hole beside it parts too.
+  const u = hdViewUnionOf(t)
+  if u < 0 { return false }
+  const ms: i32[] = []
+  flattenVariantsInto(u, ms)
+  for m in ms {
+    if m == t || !lambdaOwnHole(m) { return false }
+  }
+  return true
 }
 
 // Whether `t` is a join `joinTys` kept apart over a type parameter, re-joined at each pin.
