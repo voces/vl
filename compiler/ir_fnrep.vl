@@ -4865,6 +4865,15 @@ export function reachSites(
   sts: {[i32]: i32[]},
   slotIx: {[string]: i32},
 ): {[i32]: i32[]} {
+  return reachSitesBy(sts, slotIx, memberIxs())
+}
+
+// `reachSites` with each creation's index into the sets given by `mix` (-1 for none).
+function reachSitesBy(
+  sts: {[i32]: i32[]},
+  slotIx: {[string]: i32},
+  mix: i32[],
+): {[i32]: i32[]} {
   sitelessAccesses = 0
   const rel = relevantClasses()
   const n0 = pcCount(PC)
@@ -4940,7 +4949,6 @@ export function reachSites(
     }
     i = i + 1
   }
-  const mix = memberIxs()
   const pts: {[i32]: i32[]} = Map()
   const crOf: {[i32]: i32[]} = Map()
   const work: i32[] = []
@@ -5789,6 +5797,7 @@ function convKey(c: i32, fs: i32): i64 {
 // member-at-signature step 1 (bundle-at-creation rule 11, as a build refusal): a call of a class
 // stored as closures meets a generic or hole member built at another `$fnsig` with no conversion
 // entry at the call's, so the member's own entry would be called at the wrong signature (D18976).
+// A maker's lambda is adapted at each wider delivery (`fvaAdapt`), so it is not refused.
 function convRefuse(byClass: {[i32]: i32[]}, conv: {[i64]: boolean}) {
   const cand: i32[] = []
   const candC: i32[] = []
@@ -5800,7 +5809,9 @@ function convRefuse(byClass: {[i32]: i32[]}, conv: {[i64]: boolean}) {
     if r >= 0 && fs >= 0 && byClass.has(r) {
       for c in byClass[r] ?? [] {
         const ms = cloSigTypeIdxAt(cloSigPosOfKey(cloSigKeyExt(crSlot[c])))
+        const u = placeUnit[crPlace[c]]
         if fnDeclIsOpenAt(crDecl[c])
+          && !(u >= 0 && fvaIsMaker(srcDecl(memberOfSlot(u))))
           && ms >= 0
           && ms != fs
           && !(conv[convKey(c, fs)] ?? false) {
@@ -5812,14 +5823,21 @@ function convRefuse(byClass: {[i32]: i32[]}, conv: {[i64]: boolean}) {
     v = v + 1
   }
   if cand.length == 0 { return 0 }
-  // The class merges unrelated containers' slots, so a member is refused only at a call its
-  // creation reaches by sites.
-  const all = reachSites(Map(), Map())
-  const mix = memberIxs()
+  // The class merges unrelated containers' slots, so a creation is refused only at a call it
+  // reaches by sites, or at one no creation reaches by sites (a list method's loop delivers its
+  // callback with no move).
+  const own: i32[] = []
+  let k = 0
+  while k < crPlace.length {
+    own.push(k)
+    k = k + 1
+  }
+  const all = reachSitesBy(Map(), Map(), own)
   let i = 0
   while i < cand.length {
     const v2 = cand[i]
-    if mix[candC[i]] >= 0 && i32ListHas(all[vcPlace[v2]] ?? [], mix[candC[i]]) {
+    const at = all[vcPlace[v2]] ?? []
+    if at.length == 0 || i32ListHas(at, candC[i]) {
       emitFailAt(
         "a function value holding two or more functions is called here at two function types, `"
           + tyToStrUser(vcCalleeTy[v2])

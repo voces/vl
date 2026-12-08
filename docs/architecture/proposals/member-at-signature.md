@@ -84,7 +84,9 @@ but not a hole function, a `const` naming a generic, a field read of one, or the
 ## How it would be built
 
 1. Verifier rule 11 gains the Closure-signature check, which turns the Closure gap above from a
-   trap into a build refusal until step 3 lands.
+   trap into a build refusal until step 3 lands. Built first in the producer for generic and
+   hole members (coordinator ruling b, 2026-12-08); the independent rule-11 check, which does not
+   read the producer, still lands with [`bundle-at-creation`](bundle-at-creation.md) step 2.
 2. A union's function arm is a place of the class, and the walk reads every read out of the box,
    its narrowed read (`RBoxNarrow`) included, as a move out of the arm, so a call through the arm
    joins `S`.
@@ -143,9 +145,12 @@ calls the walk all recorded; the gaps, each removed by the step named:
 - A member with no entry at a key (its own type not assignable to the key's, or a lifted member
   or one with no closure signature of its own) stores its own entry there, and a call at that
   key meets its own signature.
-- Where that member is a generic or hole function whose creation reaches the call by sites, the
-  build is refused at the call (`compiler/ir_fnrep.vl:convRefuse`, D18976), in a class taking no
-  entries too: step 1's rule 11 as a refusal. It goes with
+- Where that member is a generic or hole function, not a maker's lambda (adapted at each wider
+  delivery), and its creation reaches the call by sites or no creation does (a list method's loop
+  delivers its callback with no move), the build is refused at the call
+  (`compiler/ir_fnrep.vl:convRefuse`), in a class taking no entries too. A class left out of the
+  producer (unseen, met after the walk, a creation with no closure node) and a member with no
+  closure signature are not refused; they close when those calls are walked. The refusal goes with
   [`bundle-at-creation`](bundle-at-creation.md) step 2, which demands the member's instance at
   each key.
 - A call whose callee operand's type names another `$fnsig` than the one it was built at, or has
