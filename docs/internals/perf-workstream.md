@@ -911,7 +911,7 @@ anything in the `nodeTyIs*` / rep / classify / section families is emit-path and
 
 ### 8.6 Three instrument traps already paid for
 
-- **The loop-shape counter in `tests/selfhost_native_release_test.ts` is module-wide** and has
+- **The loop-shape counter in `tests/vl-opt/release_standalone.test.vl` is module-wide** and has
   produced two false positives (P3's and P7a's unroll remainders). Get per-function counts.
 - **A cold `.cwasm` sidecar is a constant ~1.85 s, never a ratio** (290× on a one-function
   file, 8.9× on a 22 K-line one). Measure `tiny.vl` as the control; a ~600 MB reading for a

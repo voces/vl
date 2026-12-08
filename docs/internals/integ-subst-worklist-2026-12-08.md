@@ -153,3 +153,53 @@ call through its binding (F3). `d16279_witness`/`d16279_bound_index` run on F1 a
 in `monomorphize` once FNREP R3a is merged; that is an interaction, unowned. Reads derived from a
 `$rep.` storage parameter (`q[0]` typed at the declared element, `closures/readonly-fn-list-*`)
 are unowned.
+
+## F1b: reads derived from a covariant storage parameter (open; design reviewed)
+
+**The defect.** A readonly function-list parameter of a storage-parametric function (D17816) is
+instanced per argument storage (`$rep.<i>`). The branch reader binds the parameter and its plain
+reads (`elabRepReadTy`), but every node the checker derived from its declared type keeps that
+type: an element read, a call of an element, `for h in q`, an alias. The emitter then builds
+invalid wasm or a trapping indirect call.
+
+**The probes.** Each runs on master and fails on the branch (bbf12ddb4f). The shared prelude is
+`function inc(a: i32) { return a + 1 }`, `type W = (x: i32) => i32 | f64`, `const b = [inc]`.
+
+| probe | body | branch |
+|---|---|---|
+| p7 | `function take(q: readonly W[]) { const v = q[0](3); if v is i32 { print(v + 1) } else { print(v) } }` `take(b)` | trap: indirect call type mismatch |
+| p13 | `function t(q: readonly W[], i: i32) { const w = q[i](3); return w }` `print(t(b, 0))` | trap |
+| p10 | `take(q) { print(q[0](3)) }`; in `f()`: `const c = [inc]`, `const y: readonly W[] = c`, `take(y)`, `print(y[0](2))` | trap |
+| p1 | `take(q) { for h in q { print(h(3)) } }` | refused (narrowed read) |
+| p2 | `take(q) { const r = q; print(r[0](3)) }` | refused (convert list -> list) |
+| p3, p6, p8 | `const g: W = q[0]`, `ap(q[0])`, `const h = q[0]` | refused (convert closure -> closure) |
+| corpus | `closures/readonly-fn-list-alias-held-at-its-storage.vl`, `closures/readonly-fn-list-param-wide-call-first.vl` | invalid wasm |
+
+**The design.** The architecture-reviewer's verdict is BY CONSTRUCTION WITH NOTED DEVIATIONS,
+for an element-level variable:
+
+1. In `check_fn_decl.vl:fnDeclDeclareParams`, a parameter for which `fnStorageParametric(fd)` and
+   `roFnListTy` hold is bound in the body scope at `readonly $E[]`. `$E` is a `TyVar` (binder: the
+   declaration; index: the parameter, the slot `$rep.<i>` names). The signature keeps
+   `readonly W[]`.
+2. A value of type `$E` used anywhere but itself, a call included, is delivered at its bound
+   through the existing seam (`fvaAdapt` → `fvaAdaptCovRead`). `fvaCovRead`'s Index/Ident
+   spelling test becomes the type test "`srcTy` is a storage variable", so its arms are deleted.
+3. One rule in `elabSubstOpen`: `$E` takes the element of the key's `$rep.<i>` entry, else the
+   declared element (the root frame too).
+4. Union-annotated parameters and unwritten rows keep the meet (`elabRepReadTy`): their binding
+   is a type the template names.
+
+**Page edits owed** (`inst`):
+- How it works: the sentence from item 4.
+- The gap bullet "The instance key carries storage and delivered-rep entries…" says that
+  covariant storage is a template variable.
+- Interface: add `fnDeclDeclareParams` and `elabSubstOpen`.
+- Prevents by construction: a node derived from a storage-keyed parameter typed at its declared
+  type while its operand is built at the storage.
+
+**Predicted neighbours:**
+- `q.map((h) => h(3))` (already fails on master);
+- `{ fs: q }`;
+- `[...q]`;
+- `() => q[0](3)`, which must bind `$E` from the encloser's key.

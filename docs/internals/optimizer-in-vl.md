@@ -342,7 +342,7 @@ it rewrites, or the explain lines differ. `opt-parity.sh` also compares the step
 
 Two controls over tests/cases/closures each differ on 26 of 611: `VL_MV_FAULT=0` against `1`
 on the compiler's side, and `vl` against `VL_OPT_NO_MULTIVALUE=1`.
-`tests/selfhost_native_release_multivalue_test.ts` builds every fixture under `both` and runs
+`tests/vl-opt/release_multivalue.test.vl` builds every fixture under `both` and runs
 the fault test on each side.
 
 The seed grew by 2.1%, from 5,364,991 to 5,475,793 bytes, and the self-compile's guest fuel by
@@ -417,7 +417,7 @@ census (`inline::census_rust`) does not say the same line. `opt-parity.sh` now c
 
 The control, `VL_INLINE_FAULT=1`, makes the compiler skip every module; over tests/cases it
 differs on 700 of 5,248 (391 by explain lines alone, 277 by module bytes, 19 by argv, 7 by
-escape output, 6 by multi-value output). `tests/selfhost_native_release_inline_test.ts` runs a
+escape output, 6 by multi-value output). `tests/vl-opt/release_inline.test.vl` runs a
 skipped program under `vl` and `both`, the fault on each side, and an unknown selector.
 
 The seed grew by 4,561 bytes (0.08%). The Rust stays the default until R6c: a census alone
@@ -455,7 +455,7 @@ file, the explain lines and the exit code:
 
 The 14 not decided are the `rv3310_*__isall` named cells, whose module does not validate; both
 sides fail them identically. The control, `VL_INLINE_FAULT=2` under `both`, fails the build on
-all 360 programs with candidate pairs. `tests/selfhost_native_release_inline_test.ts` runs
+all 360 programs with candidate pairs. `tests/vl-opt/release_inline.test.vl` runs
 seven decision shapes under `rust` and `both`, with and without `VL_INLINE_REBOX`, and the fault
 on each side.
 
@@ -497,7 +497,7 @@ the 190 rewritten programs; the other 35 are rewrites of types only, where every
 has no store and no read, so no body changes. `VL_INLINE_FAULT=2` fails the build with
 `decision differs`. All 25 `tests/fixtures/opt-inline` fixtures build under `both` at `-O` and
 `-O3`, with and without `--stable-layout`, `VL_INLINE_REBOX` and `VL_INLINE_SPILL`.
-`tests/selfhost_native_release_inline_test.ts` runs both faults on each side.
+`tests/vl-opt/release_inline.test.vl` runs both faults on each side.
 
 The seed grew by 32,905 bytes (0.58%), net of the retired decision text. R6d made `vl` the
 default and deleted the host's fields step.
