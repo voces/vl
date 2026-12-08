@@ -237,7 +237,7 @@ read (`elabNodeTyAt`) answers from substitution alone; its open work list is
   call's result (`compiler/emit_elab.vl:elabRetHoleRecGate`): a handed-back lambda's own holes are
   bound only at the value call through it, and that call instances nothing for a value holding one
   lambda. Removed by the F3 producer that instances a handed-back lambda at the value call calling
-  it, under its maker's instance (D18988). A node of a nested hole lambda read at its header's key is open under
+  it, under its maker's instance. A node of a nested hole lambda read at its header's key is open under
   substitution: it is typed only at the lambda's own key. That key's parameter rows come from the
   header's key only where the lambda is delivered at a hole that closes to a function type there;
   elsewhere they fall back to the lambda's own call demands (a curried inner lambda, a nullable or
