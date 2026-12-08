@@ -754,8 +754,13 @@ export function numLitAdoptPeer(ix: i32, peer: i32, holeInScope: boolean) {
 }
 
 // The width literal operand `root` takes at pin `pin` under `rule` (`op` beside a peer, `dst` at
-// a destination): the rule the concrete adoption applies there; -1 where it keeps its own.
+// a destination, `tree` a literal tree beside a peer): the rule the concrete adoption applies
+// there; -1 where it keeps its own.
 export function numLitWidthAtPin(rule: string, root: i32, pin: i32): i32 {
+  // A literal tree beside a peer computes at 64 bits beside an `i64` or `f64` (D2709, D16390).
+  if rule == "tree" {
+    return if pin == TY_I64 || primNameOf(pin) == "f64" { litTreeWideTy(root, pin) } else { -1 }
+  }
   if rule == "op" {
     const p = numLitPeerPrim(pin)
     return if p < 0 { -1 } else { numLitTailsTy(root, p) }
@@ -893,12 +898,41 @@ export function litArmJoinHole(
   return numLitJoinHole(h, j, lt)
 }
 
-// The checker core's slot (`checkerForceFn`'s kinds 6 and 7, which mint the hole), installed by
+// The checker core's slot (`checkerForceFn`'s kinds 6, 7 and 11, which mint the hole), installed by
 // `checkProgramPass`: the derived-hole tables sit above this module.
 function numLitHoleMintNone(_k: i32, _a: i32, _b: i32, _c: i32): i32 {
   return -1
 }
 export let numLitHoleMintFn: (k: i32, a: i32, b: i32, c: i32) => i32 = numLitHoleMintNone
+
+// A literal tree `tree` beside hole `hole` of its function: every node `litTreeAdopt` would type
+// holds the width each pin gives the tree (`HD_LITW` rule `tree`). Answers whether it did.
+export function litTreeHoleNote(tree: i32, hole: i32): boolean {
+  const top = nodeAt(parenPeelIx(tree))
+  if !(top is BinExpr || top is Unary) || litTreeOps(tree) < 0 { return false }
+  return numLitHoleNote(tree, hole, "tree")
+}
+
+// The nodes `litTreeAdopt` types for the literal tree at `ix`, into `out`.
+function litTreeNodesInto(ix: i32, out: i32[]) {
+  out.push(ix)
+  const e = nodeAt(ix)
+  if e is Paren { return litTreeNodesInto(e.parInner, out) }
+  if e is IfStmt || e is MatchExpr || e is Block {
+    const spine: i32[] = []
+    const leaves: i32[] = []
+    valueTailSplit(ix, spine, leaves)
+    for l in leaves { litTreeNodesInto(l, out) }
+    for sp in spine { out.push(sp) }
+    return 0
+  }
+  if e is Unary { return litTreeNodesInto(e.unArg, out) }
+  if e is BinExpr {
+    litTreeNodesInto(e.binLeft, out)
+    return litTreeNodesInto(e.binRight, out)
+  }
+  return 0
+}
 
 // Types each node literal operand `root` would adopt at hole `hole` as a derived hole of it
 // (`HD_LITW`), which a pin answers by `numLitWidthAtPin`: the template's column then substitutes
@@ -910,8 +944,10 @@ function numLitHoleNote(root: i32, hole: i32, rule: string): boolean {
     return false
   }
   const nodes: i32[] = []
-  const lix = valueJoinAt(root)
-  if lix < 0 {
+  const lix = if rule == "tree" { -1 } else { valueJoinAt(root) }
+  if rule == "tree" {
+    litTreeNodesInto(root, nodes)
+  } else if lix < 0 {
     if numLitOwnTy(root) < 0 { return false }
     for n in numLitChain(root) { nodes.push(n) }
   } else {
@@ -930,7 +966,7 @@ function numLitHoleNote(root: i32, hole: i32, rule: string): boolean {
   }
   for n in nodes {
     const h = numLitHoleMintFn(
-      if rule == "op" { 6 } else { 7 },
+      if rule == "op" { 6 } else if rule == "dst" { 7 } else { 11 },
       nodeTyOf(n),
       root,
       hole,
