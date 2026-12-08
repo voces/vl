@@ -78,7 +78,13 @@ lands the value on another.
   (`compiler/check_narrow_flow.vl:applyNarrows`).
 - **Path ends:** `compiler/ast.vl:stmtAlwaysExits`, reading `compiler/ast.vl:callIsNever` and the
   chain-exhaustion mark. `compiler/ast.vl:markNeverCallsByDecl` fills a subset of `callIsNever` for
-  lint, which therefore reads a subset of the checker's answer.
+  lint, which therefore reads a subset of the checker's answer. `compiler/ast.vl:exprExits` is
+  that answer for an operand, read by the short circuit's checker and its lowering
+  (`compiler/ir_build.vl:shortCircuit`, which closes an operand's arm with a trap where the
+  lowering's last node does not end it). The lowering also ends a path at an instance's `never`
+  call (`compiler/ir_build.vl:callNeverHere`), which is wider and so safe; the `??` default's
+  lowering (`compiler/ir_build.vl:coalNeverDefault`) tests only for a call until it reads
+  `exprExits`.
 - **Readers:** read typing (`compiler/check_nar_store.vl:identTyOf`,
   `compiler/check_narrow_flow.vl:narrowedPathTy`); `match` coverage and the dead `_`
   (`compiler/check_match.vl:checkMatchTypeArms`, `compiler/check_match.vl:checkMatchLitUnionArms`,
