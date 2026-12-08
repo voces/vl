@@ -87,60 +87,31 @@ because four in parallel exceeded this container's memory.
 ## The retyped-column read: the acceptance set for its deletion
 
 The reader takes a template node's column where an emitter pass rewrote it after the elaboration
-settled (`elabTplTyOf`). It stays whole until a later step deletes it (coordinator ruling,
-2026-12-08). Deleting it at 197519af1d lost these 74 `regress.vl` classes that run with it; they
-are that step's acceptance set. `d17101_*` (function-valued generic or set values) goes to F3;
-the emitter rewrites (capture cells, lifted bindings) stay unowned until F3 lands. The 65
-`d3079_*` / `mty_*maparr` classes run without it (#12418 writes their fact).
+settled (`elabTplTyOf`). Because `nodeTyIxOf` reads per frame, it also returns an instance re-check's
+own record wherever that differs from the settled column. It stays until the cases below run without it
+(coordinator ruling, 2026-12-08, DEL-1).
 
-```
-d15221_get_dbl d15221_get_half d15221_getb_dbl d15221_getb_half d15221_rebget_dbl 
-d15221_rebget_half d17101_list_result_argument_unann 
-d17101_list_result_called_open_alias_called_beside_ann 
-d17101_list_result_called_open_alias_called_beside_unann 
-d17101_list_result_called_open_argument_ann d17101_list_result_called_open_argument_unann 
-d17101_list_result_called_open_array_element_ann 
-d17101_list_result_called_open_array_element_assign_ann 
-d17101_list_result_called_open_array_element_assign_unann 
-d17101_list_result_called_open_array_element_unann d17101_list_result_called_open_array_push_ann 
-d17101_list_result_called_open_array_push_unann d17101_list_result_called_open_binding_ann 
-d17101_list_result_called_open_binding_unann d17101_list_result_called_open_block_bare_ann 
-d17101_list_result_called_open_block_bare_capture_ann 
-d17101_list_result_called_open_block_bare_capture_unann 
-d17101_list_result_called_open_block_bare_unann d17101_list_result_called_open_block_if_ann 
-d17101_list_result_called_open_block_if_capture_ann 
-d17101_list_result_called_open_block_if_capture_unann 
-d17101_list_result_called_open_block_if_unann d17101_list_result_called_open_block_while_ann 
-d17101_list_result_called_open_block_while_capture_ann 
-d17101_list_result_called_open_block_while_capture_unann 
-d17101_list_result_called_open_block_while_unann 
-d17101_list_result_called_open_called_directly_ann 
-d17101_list_result_called_open_called_directly_unann 
-d17101_list_result_called_open_closure_capture_ann 
-d17101_list_result_called_open_closure_capture_unann d17101_list_result_called_open_fn_body_ann 
-d17101_list_result_called_open_fn_body_capture_ann 
-d17101_list_result_called_open_fn_body_capture_unann d17101_list_result_called_open_fn_body_unann 
-d17101_list_result_called_open_global_assign_ann 
-d17101_list_result_called_open_global_assign_unann d17101_list_result_called_open_global_init_ann 
-d17101_list_result_called_open_global_init_unann d17101_list_result_called_open_local_assign_ann 
-d17101_list_result_called_open_local_assign_unann d17101_list_result_called_open_map_set_ann 
-d17101_list_result_called_open_map_set_unann d17101_list_result_called_open_map_value_ann 
-d17101_list_result_called_open_map_value_unann 
-d17101_list_result_called_open_struct_field_assign_ann 
-d17101_list_result_called_open_struct_field_assign_unann 
-d17101_list_result_called_open_struct_field_init_ann 
-d17101_list_result_called_open_struct_field_init_unann 
-d17101_list_result_called_open_through_ap_ann d17101_list_result_called_open_through_ap_unann 
-d17101_list_result_through_ap_unann d17881_identity_called_open_alias_called_beside_ann 
-d17881_identity_called_open_through_ap_ann 
-d17893_choice_of_hole_fns_delivery_positions_kept_running 
-d17893_choice_of_hole_fns_handed_through_generic_identity d18424_result_pushed_bool_control 
-d18424_result_pushed_f64 d18424_result_pushed_string d18424_two_calls_two_types 
-d18676_recursive_member_hole_param d3469_closure_field d3469_nonnull_closure d3469_set_body 
-d3469_witness dord004 dord010 lt_r2c_021 lt_r2c_104 lt_r2c_105 
-```
+Measured by DEL-1 at b4f7dc4a2b, with the read deleted (#12479, closed):
+- Distilled regress loses 15 classes. They close at producers: a recursive call binds no argument's
+  variables (`elabCallBinds`, landed with the record-reader deletion); the `?.` guard and the
+  capture-cell rewrite stamp the template node's new role (`elabTplRestamp`, on #12479's branch,
+  not landed); D18750 behind a gate.
+- The corpus oracle loses 130 cases against the branch base. 104 are the capture-cell rewrite, closed
+  by that rewrite's restamp. The 24 below remain. They are the deletion's acceptance set. F2 and F3
+  are closed as lanes, so each family is unowned until the coordinator assigns it.
 
-Six corpus cases join the set: `closures/hole-fn-list-param-arm-{alias,alias-and-direct-call,constant-index,direct-call,members-return-closed,runtime-index}`. Each one's call through a list element, `v[ix](inc5)`, reads a source template of `_` while its instance copy's column holds `(i32) => i32` (INTEG-F4's probe at 406c2a0336).
+| family | cases | outcome without the read |
+|---|---|---|
+| narrowed read of a hole-function list at an instance | `closures/hole-fn-list-alias-in-generic-at-instance-type`, `closures/hole-fn-list-read-five-ways-per-instance{,-reversed}`, `closures/hole-fn-list-taken-element-alias-in-generic`, `closures/readonly-fn-list-param-wide-call-first` | refused (`narrowed read`) |
+| a join or coalesce over the instance's members at a pin (C6) | `generics/value-join-at-the-pin`, `generics/annotated-join-coalesce-at-pin`, `generics/coalesce-list-default-apart-at-pin`, `generics/if-join-two-list-types-union`, `closures/captured-kept-apart-join-element-reads`, `closures/captured-record-join-read-at-its-binding` | refused (`convert …`, `print operand rep`); `annotated-join-coalesce-at-pin` breaks verifier rule 2 |
+| a generic or hole function delivered to a nullable function slot | `functions/converted-delivery-site-positions`, `generics/generic-function-into-nullable-function-slot`, `closures/coalesce-nullable-closure-at-open-twin-positions`, `closures/generic-helper-over-map-of-hole-fns` | refused (`convert nullable -> closure`; mono `unsupported argument type`) |
+| a type parameter's binding seeded from another binding | `generics/binding-of-one-typaram-written-from-a-third`, `generics/binding-of-own-typaram-seeded-from-a-top-level-generic-or-parameter` | refused (`call of a non-declaration`) |
+| a hole's width at a union pin | `unions/hole-num-box-union-pin`, `unions/hole-is-wider-arm-in-the-set`, `numerics/as-cast-hole-param-coalesced-written-or-guarded-runs` | **wrong value** (`hole-num-box-union-pin`); refused (`rep unsup`, `convert null -> novalue`) |
+| an emitter rewrite of a template node with no restamp (mono, closure lift) | `generics/lambda-list-at-generic-union-result`, `generics/union-of-records-arm-holding-type-param-built-at-instance`, `generics/capturing-lambda-in-generic-value-slot-at-shared-type-parameter-name`, `closures/hole-fn-inline-and-annotated-list-one-param-reached` | **invalid module**, **trap**; refused (`capture binding`, `object layout`) |
+
+All paths are under `tests/cases/`. Four outcomes are clause 1: the wrong value, the trap, the invalid
+module and the verifier break. Also lost without the read: the reset-surface check (`checks`, for
+`elabTplRe`) and `closure lift shape: a host a later pass clones keeps its cell` (release-shape).
 
 ## F1 closed, 2026-12-08 (head ee26c824b6)
 

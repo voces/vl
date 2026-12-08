@@ -185,6 +185,10 @@ instance key, an instance holding a union two of whose members share a run-time 
 Partial: one reader exists. On the integration branch `claude/integ-subst` (#12409) the emitter's
 read (`elabNodeTyAt`) answers from substitution alone; its open work list is
 [`integ-subst-worklist-2026-12-08.md`](../../internals/integ-subst-worklist-2026-12-08.md).
+- A node typed by a hole derived from a call's result reads its instance's own record
+  (`compiler/emit_elab.vl:elabRetHoleRecGate`), because the key's `?ret` entry for an unwritten list
+  the body writes after the call takes the list's default. Removed when that entry is solved at the
+  body's later write.
 - A call whose solve leaves its allocation copy open (closed later, or closed only to its frame's
   own variable) carries no `$al` entry and reads the template's type; the program's end pushes the
   template's default onto every copy (`defaultOpenHoles`, `calleeWritePin`) rather than asking
