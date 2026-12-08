@@ -31,7 +31,8 @@ define an instance.
   key of the instantiation that seeded it, innermost first: a call's argument and the callee value
   it reads take the variables that call instantiates from the instance it reaches, and the
   enclosing frame's key binds what remains. A call whose template type is open is the result of
-  the instance it reaches. A storage-parametric declaration's readonly function-list parameter
+  the instance it reaches. A function value no instance reaches binds its own variables at the
+  default it is built at (`elabHoleFnClosed`, T9.5), which `elabOutTyVia` reads. A storage-parametric declaration's readonly function-list parameter
   `i` is typed in its body at `readonly $E[]`, where `$E` is a type variable of the body bounded by
   the declared element. The checker decides every use of a `$E` value at that bound: the
   constraints the body records on it are adjudicated at the bound once the body is checked, as a
