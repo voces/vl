@@ -1,23 +1,37 @@
 // `arrow_compose.vl` — the check's arrow rows composed through relays: each instance the check can
 // close, keyed by the elaboration's own binding routine (`elabKeyBinding`), and per instance each
 // call through a function value with each member's result there (FNREP R3b).
-import { Call, FuncDecl, P, Param, i32ToStr, nodeAt, nodeChildren } from "./ast"
+import {
+  Call,
+  FuncDecl,
+  Ident,
+  P,
+  Param,
+  i32ToStr,
+  nodeAt,
+  nodeChildren,
+} from "./ast"
 import { T, TY_NEVER, TyFunc, tyAt } from "./check_types"
 import {
   arrowHolePrefix,
   arrowKeyClosed,
   arrowLamRsAt,
   arrowNamedMembers,
+  arrowPathRoot,
   arrowRsAt,
+  arrowSeedBindsIn,
   arrowSetsHeld,
+  arrowSortedIds,
 } from "./check_arrow_facts"
 import {
   fnTagEtaValue,
   fnTagMembers,
   fnTagSetIsTagged,
+  fnTagSetOfMembers,
   fnTagSetOfTy,
 } from "./check_elab_cap"
 import { cwEnclosingFnOf } from "./check_write_scan"
+import { setBindWrittenJoin } from "./check_set_bind"
 import { substTyDeepUnbanked } from "./check_relate_core"
 import {
   instVecCalleeAt,
@@ -29,7 +43,7 @@ import {
 import { nodeTyIxOf } from "./check_node_tys"
 import { identFnDeclOf } from "./check_scopes"
 import { parenPeelIx } from "./check_places"
-import { idCanon } from "./symbols"
+import { idCanon, identDeclOf } from "./symbols"
 import {
   elabCanonStr,
   elabIsRowEntry,
@@ -194,6 +208,27 @@ function acInstFacts(q: i32) {
   const d = acDecl[q]
   const f = nodeAt(d)
   if !(f is FuncDecl) || f.fnBody < 0 { return 0 }
+  // A binding the body writes values of its parameters into holds the join of the sets this
+  // instance hands those parameters.
+  const handed: i32[][] = []
+  let j = 0
+  while j < f.fnParams.length {
+    const nm = arrowHolePrefix(f, d) + i32ToStr(j)
+    let hs = -1
+    let k = 0
+    while k < acNames[q].length && k < acTys[q].length {
+      if acNames[q][k] == nm { hs = fnTagSetOfTy(acTys[q][k]) }
+      k = k + 1
+    }
+    handed.push(if hs >= 0 { fnTagMembers(hs) } else { [] })
+    j = j + 1
+  }
+  const seeded: {[i32]: i32} = Map()
+  for b in arrowSeedBindsIn(f) {
+    const js = arrowSortedIds(setBindWrittenJoin(b, f.fnParams, handed))
+    const st = if js.length > 0 { fnTagSetOfMembers(js) } else { -1 }
+    if st >= 0 { seeded[b] = st }
+  }
   const xs: i32[] = [f.fnBody]
   while xs.length > 0 {
     const x = xs.pop()
@@ -206,7 +241,9 @@ function acInstFacts(q: i32) {
         acNames[q],
         acTys[q],
       )
-      const st = fnTagSetOfTy(ct)
+      const root = arrowPathRoot(hn.callFn)
+      const rb = if root >= 0 && nodeAt(root) is Ident { identDeclOf(root) } else { -1 }
+      const st = seeded[rb] ?? fnTagSetOfTy(ct)
       if st >= 0 {
         const args: i32[] = []
         for a in hn.callArgs {
