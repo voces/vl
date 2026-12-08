@@ -231,6 +231,15 @@ export function arrowComposeBuild(rootIx: i32): i32 {
   return acDecl.length
 }
 
+// Members `ms` without the closure stand-in.
+function acNoClo(ms: i32[]): i32[] {
+  const out: i32[] = []
+  for m in ms {
+    if m != AC_CLO { out.push(m) }
+  }
+  return out
+}
+
 // Runs the work list from `w` to its end; where it ended.
 function acRunWork(w0: i32): i32 {
   let w = w0
@@ -415,7 +424,16 @@ function acInstFacts(q: i32) {
         fnTagSetOfTy(nodeTyIxOf(fnTagEtaValue(parenPeelIx(hn.callFn)))),
       )
       // A call through a binding that stores closures runs the closure, through no set.
-      if acHoldsClosure(parenPeelIx(hn.callFn)) { st = 0 - 1 }
+      // Where it holds members beside the closure, no fact stands for them, so their sets stay
+      // open.
+      const cd0 = identDeclOf(parenPeelIx(hn.callFn))
+      if cd0 >= 0 && (acSeedsWider[cd0] ?? false) {
+        for m in fnTagMembers(fnTagSetOfTy(ct)) { acLostMs.push(m) }
+      }
+      if acHoldsClosure(parenPeelIx(hn.callFn)) {
+        st = 0 - 1
+        for m in acHeldNoClo(parenPeelIx(hn.callFn)) { acLostMs.push(m) }
+      }
       // A parameter whose type carries no set calls what each caller handed it with no fact.
       if st < 0 && f is FuncDecl {
         const pj = i32ListIndexOf(f.fnParams, identDeclOf(parenPeelIx(hn.callFn)))
@@ -692,6 +710,7 @@ function acFlagCopy(m: {[i32]: boolean}): {[i32]: boolean} {
 // parameters `ps` bound by `names`/`tys`, every value written anywhere under `body`, nested
 // functions included, since a closure's write reaches the binding too.
 function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
+  acSeedsWider = Map()
   acCurNames = names
   acCurTys = tys
   const f = if d >= 0 { nodeAt(d) } else { null }
@@ -891,10 +910,12 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
     const v = ev[i]
     const pd = if v >= 0 && v < P.nodes.length && nodeAt(v) is Ident { identDeclOf(v) } else { -1 }
     const pj = if ek[i] == 2 { 0 - 1 } else { i32ListIndexOf(ps, pd) }
-    const ms = if ek[i] == 0 { acHeld[eb[i]] ?? [] } else { acElem[eb[i]] ?? [] }
+    // A closure the binding also holds is no member of the set it is seeded with.
+    const ms = acNoClo(if ek[i] == 0 { acHeld[eb[i]] ?? [] } else { acElem[eb[i]] ?? [] })
     const hs = own[pd] ?? []
-    if pj >= 0 && ms.length > 0 && hs.length > 0 && !i32ListHas(ms, AC_CLO) && !i32ListHas(hs, AC_CLO) && (nv[acEdgeKey(ek[i], eb[i])] ?? 0) >= 2 {
+    if pj >= 0 && ms.length > 0 && hs.length > 0 && !i32ListHas(hs, AC_CLO) && (nv[acEdgeKey(ek[i], eb[i])] ?? 0) >= 2 {
       const ws = fnTagSetOfMembers(arrowSortedIds(ms))
+      if ws != fnTagSetOfMembers(arrowSortedIds(hs)) { acSeedsWider[pd] = true }
       // The parameter holds, per call, that call's argument set.
       const vs = acArgSets[i32ToStr(acCurQ) + "|" + i32ToStr(pj)] ?? []
       if vs.length == 0 {
@@ -1004,6 +1025,10 @@ function acValueElems(v: i32): i32[] {
   return [0 - 1]
 }
 
+// The parameters of the join in hand that seed a binding holding a wider set: the elaboration
+// retypes one at that set where it is decided, so a call through it has no one set to stand at.
+let acSeedsWider: {[i32]: boolean} = Map()
+
 // The join in hand's lost bindings and lists, and the bindings and lists it has an edge into.
 let acCurLostH: {[i32]: boolean} = Map()
 let acCurLostE: {[i32]: boolean} = Map()
@@ -1078,6 +1103,16 @@ function acLoopIterOf(lv: LoopVar): i32 {
   const tt = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
   const elemSlot = if tt is TyMap { 1 } else { 0 }
   return if lv.lvSlot == elemSlot { identDeclOf(it) } else { 0 - 1 }
+}
+
+// The set members callee `x`'s binding, or list's elements, holds beside a closure.
+function acHeldNoClo(x: i32): i32[] {
+  const n = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
+  if n is Ident { return acNoClo(acHeld[identDeclOf(x)] ?? []) }
+  if n is Index && nodeAt(parenPeelIx(n.idxArr)) is Ident {
+    return acNoClo(acElem[identDeclOf(parenPeelIx(n.idxArr))] ?? [])
+  }
+  return []
 }
 
 // Whether callee `x` is read off a binding, or a list's elements, that stores a closure.
