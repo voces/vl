@@ -1,0 +1,410 @@
+// The compile cache's host-side guards, read from `scripts/vl-host/src/main.rs`'s text: the seed is
+// keyed on the bytes that compile and read once, and every host→guest channel (guest export and
+// `CMD_*` code) the host uses is classified in the tables below by whether the cache keys it.
+// The behavioural rows are in tests/vl/compile_cache_{build,keys,check}.test.vl.
+
+import { fail, it } from "std:test"
+import { dirname } from "std:path"
+import { insert } from "std:array"
+import { indexOfFrom, join, split, startsWith } from "std:str"
+import { env, readOrFail } from "./support/harness"
+
+function mainRs(): string {
+  return readOrFail(dirname(env("VL_STD")) + "/scripts/vl-host/src/main.rs")
+}
+
+// A pooled-worker or cache-keyed channel is one of three kinds. `input` is a staging call or a
+// command reply the cache keys (by the staged values, the transcript, or the host build for the
+// engine's own verdicts); `output` is read back and never keyed; `uncached` is used only on a path
+// no cached action runs or stores (the `vl test`/`vl fmt` pump, test collect/run, a write or a
+// stdin read, which a `check` run never stores, and the rep-shadow, check-stats, keep-modules and
+// inlay-probe paths, which are bypasses). The census readers (`instKeys*`, `tyCensus*`) run after
+// the module is final, only under their bypass variables ($VL_INST_KEYS, $VL_TY_CENSUS), so they
+// are not cache inputs. A new export or command joins a table only by someone deciding which it is.
+// Each row is `<name> <kind>`.
+const EXPORTS: string[] = [
+  "asgNegCount uncached",
+  "checkEntryPathCommit input",
+  "checkEntryPathPush input",
+  "checkSrcSym uncached",
+  "checkStatsAt uncached",
+  "checkStatsCount uncached",
+  "checkStatsLen uncached",
+  "cliArgCommit input",
+  "cliArgPush input",
+  "cliArgReset input",
+  "cliBytesInLoad uncached",
+  "cliBytesInReset uncached",
+  "cliCheckNextRoot input",
+  "cliCheckParentOf input",
+  "cliCheckPoolStage input",
+  "cliCheckPooledCommit input",
+  "cliCheckPresetRoot input",
+  "cliCmdData output",
+  "cliCmdPath output",
+  "cliDirCommit input",
+  "cliDirEntryPush input",
+  "cliDirNamePush input",
+  "cliExitCode output",
+  "cliFileCommit input",
+  "cliNext output",
+  "cliResult input",
+  "cliTestCompiledCommit uncached",
+  "cliTestFileCommit uncached",
+  "cliTestJobsWanted uncached",
+  "cliTestNameCommit uncached",
+  "cliTestNamePush uncached",
+  "cliTestOutPush uncached",
+  "cliTestPlanCount uncached",
+  "cliTestPlanFile uncached",
+  "cliTestPlanTest uncached",
+  "cliTestPoolStage input",
+  "cliTestResultCommit uncached",
+  "cliTestStreamWanted uncached",
+  "cliTestTopOutPush uncached",
+  "cliValidateCommit input",
+  "cliValidateNamesFile uncached",
+  "cliArgsParses uncached",
+  "cwdCommit input",
+  "cwdPush input",
+  "diagReport output",
+  "diagReportBuild input",
+  "elabLateAt uncached",
+  "elabLateCount uncached",
+  "elabLateLen uncached",
+  "emitFnSpanAt output",
+  "emitFnSpanCol output",
+  "emitFnSpanKindOf output",
+  "emitFnSpanLine output",
+  "emitFnSpanModule output",
+  "emitFnSpanNameAt output",
+  "emitFnSpanNameLen output",
+  "emitTypeLabelAt output",
+  "emitTypeLabelLen output",
+  "heapWindowRead output",
+  "hostAbi output",
+  "hostArg input",
+  "hostArgReset input",
+  "identAuditArm uncached",
+  "identAuditDropSet uncached",
+  "identAuditRowAt uncached",
+  "identAuditRowCount uncached",
+  "identAuditRowLen uncached",
+  "identAuditRowN uncached",
+  "identAuditUnresolved uncached",
+  "instKeysAt uncached",
+  "instKeysBuild uncached",
+  "instKeysLen uncached",
+  "placeSigAt uncached",
+  "placeSigCount uncached",
+  "placeSigLen uncached",
+  "modCommit input",
+  "modKey input",
+  "modKeyAtCharAt output",
+  "modKeyAtLen output",
+  "modKeyCount output",
+  "modPendingAt output",
+  "modPendingCount output",
+  "modPendingLen output",
+  "modReset input",
+  "modRootCommit input",
+  "modRootDir input",
+  "modRootKey input",
+  "modSrc input",
+  "optArgLoad input",
+  "optArgReset input",
+  "optInLoad input",
+  "optInReset input",
+  "optOut output",
+  "optPipeArgv input",
+  "optPipeResume input",
+  "optPipeStart input",
+  "optSetMapUrl input",
+  "optStripCustom input",
+  "optStripSrc input",
+  "rbyte output",
+  "repShadowCount uncached",
+  "repShadowMsgAt uncached",
+  "repShadowMsgLen uncached",
+  "repShadowReasonAt uncached",
+  "repShadowReasonCount uncached",
+  "repShadowReasonLen uncached",
+  "repShadowReasonN uncached",
+  "repShadowStat uncached",
+  "setEmitNames input",
+  "setEmitSrcMap input",
+  "setHeapWindow input",
+  "setImportMemory input",
+  "setLowMemoryUnused input",
+  "setMemoryPages input",
+  "setOneShot input",
+  "setTestEmitRefusal input",
+  "setTestClaimRefusal input",
+  "setTestCompilerTrap input",
+  "testFaultByte input",
+  "srcInLoad input",
+  "srcInReset input",
+  "srcFunctionNameOut uncached",
+  "srcLocateOut uncached",
+  "srcMapJsonDirs output",
+  "srcOut output",
+  "srcRowsLoad input",
+  "srcRowsMove input",
+  "trapSiteBuild uncached",
+  "trapSite uncached",
+  "trapReset uncached",
+  "trapRowsSet uncached",
+  "trapIn uncached",
+  "trapInCommit uncached",
+  "trapFrameAdd uncached",
+  "trapReportBuild uncached",
+  "trapCauseBuild uncached",
+  "trapReport uncached",
+  "invalidSentenceOut uncached",
+  "invalidReportOut uncached",
+  "invalidClaimsOut output",
+  "invalidOut output",
+  "dtsBuild uncached",
+  "dts uncached",
+  "setRequireClaim input",
+  "idShadowAt uncached",
+  "idShadowCount uncached",
+  "idShadowLen uncached",
+  "setIdShadow uncached",
+  "setIrGraph uncached",
+  "setIrShadow uncached",
+  "setInstShadow uncached",
+  "setFnrepShadow uncached",
+  "setPlaceSig uncached",
+  "setOpaqueSNames input",
+  "clsCensusAt uncached",
+  "clsCensusCount uncached",
+  "clsCensusLen uncached",
+  "inlayModuleAt uncached",
+  "inlayScan uncached",
+  "inlayTypeCharAt uncached",
+  "inlayTypeLen uncached",
+  "setClsCensus uncached",
+  "touchDumpAt uncached",
+  "touchDumpBuild uncached",
+  "tyCensusAt uncached",
+  "tyCensusBuild uncached",
+  "tyCensusLen uncached",
+  "irShadowRowAt uncached",
+  "irShadowRowCount uncached",
+  "irShadowRowLen uncached",
+  "irShadowRowN uncached",
+  "setOptimized input",
+  "setRepShadow uncached",
+  "setSharedMemory input",
+  "src input",
+  "srcReset input",
+  "vlRootCommit input",
+  "vlRootPush input",
+  "vltCount uncached",
+  "vltFailAt uncached",
+  "vltFailLen uncached",
+  "vltNameAt uncached",
+  "vltNameLen uncached",
+  "vltRun uncached",
+  "vltSkipped uncached",
+  "wiModStat uncached",
+  "wiStat uncached",
+  "wiTraceAt uncached",
+  "wiTraceCount uncached",
+  "wiTraceLen uncached",
+]
+
+// A pooled worker answers DONE, LIST_DIR (a constant 0), READ_FILE (recorded), the two prints and
+// STASH (outputs), and refuses every other code; `vl build` issues none. A `vl check` action serves
+// LIST_DIR and READ_FILE through the recorded reader, keys VALIDATE on the host build, and stores no
+// run that issued WRITE_FILE, READ_STDIN, READ_FILE_BYTES, REALPATH or READ_STDIN_BYTES (`vl
+// addr2line`'s).
+const COMMANDS: string[] = [
+  "CMD_DONE output",
+  "CMD_LIST_DIR input",
+  "CMD_READ_FILE input",
+  "CMD_WRITE_FILE uncached",
+  "CMD_PRINT_OUT output",
+  "CMD_PRINT_ERR output",
+  "CMD_READ_STDIN uncached",
+  "CMD_TEST_STASH output",
+  "CMD_TEST_COLLECT uncached",
+  "CMD_TEST_RUN uncached",
+  "CMD_VALIDATE input",
+  "CMD_TEST_ENQUEUE uncached",
+  "CMD_TEST_COMPILE uncached",
+  "CMD_CHECK_ENQUEUE input",
+  "CMD_CHECK_POOL input",
+  "CMD_CHECK_ROOT_DONE output",
+  "CMD_READ_FILE_BYTES uncached",
+  "CMD_REALPATH uncached",
+  "CMD_READ_STDIN_BYTES uncached",
+  "CMD_DEFINE uncached",
+]
+
+function classified(table: string[]): string[] {
+  const out: string[] = []
+  for row in table { out.push(split(row, " ")[0]) }
+  return out
+}
+
+function has(xs: string[], x: string): boolean {
+  for y in xs {
+    if y == x { return true }
+  }
+  return false
+}
+
+function sortedNames(xs: string[]): string[] {
+  const out: string[] = []
+  for n in xs {
+    let at = out.length
+    while at > 0 && n < out[at - 1] { at = at - 1 }
+    out.insert(at, n)
+  }
+  return out
+}
+
+function addOnce(xs: string[], x: string) {
+  if !has(xs, x) { xs.push(x) }
+}
+
+function isWord(c: i32): boolean {
+  return (c >= 48 && c <= 57)
+    || (c >= 65 && c <= 90)
+    || (c >= 97 && c <= 122)
+    || c == 95
+}
+
+// The `"word"` at `at` after any run of whitespace, or "".
+function quotedWord(src: string, at: i32): string {
+  let i = at
+  while i < src.length
+    && (src[i] == 32 || src[i] == 10 || src[i] == 9 || src[i] == 13) {
+    i = i + 1
+  }
+  if i >= src.length || src[i] != 34 { return "" }
+  let j = i + 1
+  while j < src.length && isWord(src[j]) { j = j + 1 }
+  if j == i + 1 || j >= src.length || src[j] != 34 { return "" }
+  return src.slice(i + 1, j)
+}
+
+// Each `"word"` that is the argument after the `commas`-th comma following `needle` (the text
+// between is not scanned, so a nested call's comma counts like any other).
+function argsAfter(src: string, needle: string, commas: i32, into: string[]) {
+  let at = indexOfFrom(src, needle, 0)
+  while at >= 0 {
+    let i = at + needle.length
+    let k = 0
+    while k < commas && i >= 0 {
+      const c = indexOfFrom(src, ",", i)
+      i = if c < 0 { -1 } else { c + 1 }
+      k = k + 1
+    }
+    if i >= 0 {
+      const w = quotedWord(src, i)
+      if w != "" { addOnce(into, w) }
+    }
+    at = indexOfFrom(src, needle, at + needle.length)
+  }
+}
+
+// The guest exports `main.rs` names: a typed lookup, a probe, the invalid-module glue's and the trap
+// renderers' build exports.
+function usedExports(src: string): string[] {
+  const used: string[] = []
+  // `get_typed_func::<types>(store, "name"`: the generic list holds no `>`.
+  const lookup = "get_typed_func::<"
+  let at = indexOfFrom(src, lookup, 0)
+  while at >= 0 {
+    const close = indexOfFrom(src, ">", at + lookup.length)
+    if close >= 0 && close + 1 < src.length && src[close + 1] == 40 {
+      const comma = indexOfFrom(src, ",", close + 2)
+      if comma >= 0 {
+        const w = quotedWord(src, comma + 1)
+        if w != "" { addOnce(used, w) }
+      }
+    }
+    at = indexOfFrom(src, lookup, at + lookup.length)
+  }
+  for probe in ["StrIn::probe(", "StrOut::probe(", "BytesOut::probe("] {
+    argsAfter(src, probe, 2, used)
+  }
+  // The invalid-module glue names its export as `invalid_out`'s third argument.
+  argsAfter(src, "invalid_out(", 2, used)
+  // The trap renderers name their build export as `trap_render`'s first argument.
+  argsAfter(src, "trap_render(", 0, used)
+  return used
+}
+
+// The names of the `const CMD_*: i32` lines.
+function commandCodes(src: string): string[] {
+  const out: string[] = []
+  for l in split(src, "\n") {
+    if startsWith(l, "const CMD_") {
+      const colon = indexOfFrom(l, ": i32", 0)
+      if colon > 0 { addOnce(out, l.slice(6, colon)) }
+    }
+  }
+  return out
+}
+
+function body(src: string, name: string): string {
+  const at = indexOfFrom(src, "fn " + name + "(", 0)
+  if at < 0 { fail("main.rs has no `fn " + name + "(`") }
+  const end = indexOfFrom(src, "\n}\n", at)
+  if end < 0 { return src.slice(at, src.length) }
+  return src.slice(at, end)
+}
+
+it(
+  "compile cache: the seed is keyed on the bytes that compile, read once",
+  () => {
+    // A seed replaced mid-run must not file one seed's output under the other's key, so the key's
+    // hash and the compile share one read (`seed_bytes`) and nothing reads the seed file a second
+    // time.
+    const src = mainRs()
+    for name in ["load_compiler_module", "compiler_hash"] {
+      if indexOfFrom(body(src, name), "seed_bytes(", 0) < 0 {
+        fail(name + " does not read the seed through seed_bytes")
+      }
+    }
+    if indexOfFrom(src, "std::fs::read(compiler_path)", 0) >= 0 {
+      fail("a second read of the seed file")
+    }
+  },
+)
+
+it(
+  "compile cache: every guest export and CMD code the host uses is classified",
+  () => {
+    const src = mainRs()
+    const used = usedExports(src)
+    const cmds = commandCodes(src)
+    const known = classified(EXPORTS)
+    const knownCmds = classified(COMMANDS)
+    const missing: string[] = []
+    for n in used {
+      if !has(known, n) { missing.push(n) }
+    }
+    const missingCmd: string[] = []
+    for n in cmds {
+      if !has(knownCmds, n) { missingCmd.push(n) }
+    }
+    if missing.length > 0 || missingCmd.length > 0 {
+      fail(
+        "unclassified host→guest channel(s) — decide whether each is a compile-cache input:\n"
+          + "  exports: "
+          + (if missing.length == 0 { "none" } else { sortedNames(missing).join(", ") })
+          + "\n  commands: "
+          + (if missingCmd.length == 0 { "none" } else { sortedNames(missingCmd).join(", ") }),
+      )
+    }
+    // The detector itself: it must have seen the channels this table names.
+    if used.length < 60 || cmds.length < 12 {
+      fail("the scan found too little: \{used.length} / \{cmds.length}")
+    }
+  },
+)
