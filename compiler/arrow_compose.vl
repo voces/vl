@@ -6,21 +6,23 @@
 import {
   ArrayLit,
   BinExpr,
-  FieldInit,
   Call,
-  FuncDecl,
+  FieldInit,
   ForIn,
-  LetDecl,
-  LoopVar,
+  FuncDecl,
   Ident,
   IfStmt,
   Index,
+  LetDecl,
+  LoopVar,
   MatchExpr,
   Member,
+  Node,
   ObjLit,
-  fnDeclIsNamedPlainAt,
   P,
   Param,
+  Program,
+  fnDeclIsNamedPlainAt,
   i32ToStr,
   nodeAt,
   nodeChildren,
@@ -30,9 +32,16 @@ import {
   TY_NEVER,
   TY_VOID,
   TyArray,
+  TyErr,
   TyFunc,
+  TyLit,
   TyMap,
+  TyNeg,
+  TyNullable,
   TyObj,
+  TyPrim,
+  TyUnion,
+  TyVar,
   mkArrayTy,
   mkFuncTy,
   tyAt,
@@ -41,43 +50,38 @@ import {
   tyValOf,
 } from "./check_types"
 import {
+  arrowComposedCallOf,
+  arrowComposedFactNote,
+  arrowComposedFacts,
+  arrowComposedFnOf,
+  arrowComposedInstNote,
+  arrowComposedKeyOf,
+  arrowComposedMultiNote,
+  arrowComposedOpenNote,
+  arrowComposedReset,
+  arrowComposedRsOf,
+  arrowComposedSeedNote,
+  arrowComposedSetOf,
+  arrowComposedSets,
+  arrowComposedTakesNote,
   arrowHolePrefix,
   arrowKeyClosed,
   arrowLamRsAt,
   arrowNamedMembers,
-  arrowPathRoot,
-  arrowRsAt,
-  arrowSeedBindsIn,
   arrowSetsHeld,
   arrowSortedIds,
-  arrowComposedCallOf,
-  arrowComposedFnOf,
-  arrowComposedFactNote,
-  arrowComposedFacts,
-  arrowComposedInstNote,
-  arrowComposedKeyOf,
-  arrowComposedMultiNote,
-  arrowComposedSeedNote,
-  arrowComposedSets,
-  arrowComposedOpenNote,
-  arrowComposedReset,
-  arrowComposedRsOf,
-  arrowComposedSetOf,
-  arrowComposedTakesNote,
 } from "./check_arrow_facts"
 import {
-  fnTagEtaValue,
-  fnTagMembers,
-  fnTagSetIsTagged,
-  fnTagSetOfMembers,
   elabFnSetTyMint,
   elabTyClosed,
+  fnTagEtaValue,
+  fnTagMembers,
+  fnTagSetOfMembers,
   fnTagSetOfTy,
 } from "./check_elab_cap"
 import { cwEnclosingFnOf, cwLetWrittenInClosure } from "./check_write_scan"
 import { valueJoinArmValues } from "./emit_ty_canon"
 import { collectRetValues } from "./check_nj_join"
-import { setBindWrittenJoin } from "./check_set_bind"
 import {
   HOLE_RET_VOID,
   bindGenWalk,
@@ -94,17 +98,17 @@ import {
   instVecTysAt,
 } from "./check_bind_rows"
 import { nodeTyIxOf } from "./check_node_tys"
-import { RB_ALL, quietRunDrop, quietRunEnd, quietRunOpen } from "./check_rollback"
+import {
+  RB_ALL,
+  quietRunDrop,
+  quietRunEnd,
+  quietRunOpen,
+} from "./check_rollback"
 import { tyHasTyVar } from "./tyquery"
 import { identFnDeclOf } from "./check_scopes"
 import { parenPeelIx } from "./check_places"
-import { idCanon, identDeclOf, instTemplateOf, nodeSrcOf } from "./symbols"
-import {
-  elabCanonStr,
-  elabIsRowEntry,
-  elabKeyBinding,
-  elabLateExtra,
-} from "./emit_elab"
+import { idCanon, identDeclOf, instTemplateOf } from "./symbols"
+import { elabCanonStr, elabIsRowEntry, elabKeyBinding } from "./emit_elab"
 import { elabIsFsEntry } from "./fn_param_key"
 import {
   mintFactCallOf,
@@ -172,55 +176,23 @@ export function arrowComposeBuild(rootIx: i32): i32 {
   acTys.push([])
   arrowComposedInstNote(0 - 1, "#module")
   // A named function no hole or type parameter opens has one instance, whoever calls it.
-  let fd = 0
-  while fd < P.nodes.length {
+  const top = acModuleFns(rootIx)
+  for fd in top {
     const fn = nodeAt(fd)
-    if (
-      fn is FuncDecl
-      && fn.fnBody >= 0
-      && fnDeclIsNamedPlainAt(fd)
-      && fn.fnName.indexOf("$") < 0
-      && nodeSrcOf(fd) < 0
-      && instTemplateOf(fd) < 0
-      && acParamsClosed(fn)
-    ) {
+    if fn is FuncDecl && fnDeclIsNamedPlainAt(fd) && acParamsClosed(fn) {
       acAdd(fd, [], [])
     }
-    fd = fd + 1
   }
   // An instance runs again when a call hands one of its parameters a set it had not seen, so the
   // seeds it notes are every caller's.
   let w = acRunWork(0)
   // A module function no call reaches is instanced at its default binding, as the elaboration
   // instances it; its calls compose like any other.
-  let fu = 0
-  while fu < P.nodes.length {
-    const un = nodeAt(fu)
-    if (
-      un is FuncDecl
-      && un.fnBody >= 0
-      && un.fnName != ""
-      && un.fnName.indexOf("$") < 0
-      && cwEnclosingFnOf(fu) < 0
-      && nodeSrcOf(fu) < 0
-      && instTemplateOf(fu) < 0
-      && !i32ListHas(acDecl, fu)
-    ) {
-      acAdd(fu, [], [])
-    }
-    fu = fu + 1
+  for fu in top {
+    if !i32ListHas(acDecl, fu) { acAdd(fu, [], []) }
   }
   w = acRunWork(w)
   acCurQ = 0 - 1
-  let dd = "DBG rejects=" + i32ToStr(acRejects) + " insts"
-  for x in acDecl { dd = dd + " " + i32ToStr(x) }
-  let rr = " rows"
-  let r9 = 0
-  while r9 < instVecCount() {
-    rr = rr + " " + i32ToStr(instVecIxAt(r9)) + ">" + i32ToStr(instVecCalleeAt(r9)) + "@" + i32ToStr(cwEnclosingFnOf(instVecIxAt(r9)))
-    r9 = r9 + 1
-  }
-  elabLateExtra.push(dd + rr)
   // A set sharing a member with a call through a lost binding may be what that call reaches.
   for s in arrowComposedSets() {
     for m in fnTagMembers(s) {
@@ -254,6 +226,22 @@ function acRunWork(w0: i32): i32 {
     w = w + 1
   }
   return w
+}
+
+// The module's own named functions with a body, as the source declares them.
+function acModuleFns(rootIx: i32): i32[] {
+  const out: i32[] = []
+  const pr = if rootIx >= 0 && rootIx < P.nodes.length { nodeAt(rootIx) } else { null }
+  for x in if pr is Program { pr.progStmts } else { [] } {
+    const f = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
+    if f is FuncDecl
+      && f.fnBody >= 0
+      && f.fnName != ""
+      && f.fnName.indexOf("$") < 0 {
+      out.push(x)
+    }
+  }
+  return out
 }
 
 // Whether every parameter of `f` is annotated.
@@ -312,7 +300,9 @@ function acEnqueue(
   let h = 0
   while h < f.fnParams.length {
     const hp = nodeAt(f.fnParams[h])
-    if hp is Param && hp.parType < 0 && !strListHas(rn, arrowHolePrefix(f, d) + i32ToStr(h)) {
+    if hp is Param
+      && hp.parType < 0
+      && !strListHas(rn, arrowHolePrefix(f, d) + i32ToStr(h)) {
       acRejects = acRejects + 1
       return 0
     }
@@ -436,15 +426,16 @@ function acInstFacts(q: i32) {
       }
       // A parameter whose type carries no set calls what each caller handed it with no fact.
       if st < 0 && f is FuncDecl {
-        const pj = i32ListIndexOf(f.fnParams, identDeclOf(parenPeelIx(hn.callFn)))
+        const pj = i32ListIndexOf(
+          f.fnParams,
+          identDeclOf(parenPeelIx(hn.callFn)),
+        )
         for hs0 in if pj >= 0 { acArgSets[i32ToStr(q) + "|" + i32ToStr(pj)] ?? [] } else { [] } {
           arrowComposedOpenNote(hs0)
-          elabLateExtra.push("DBG noset q=" + i32ToStr(q) + " d=" + i32ToStr(d) + " call=" + i32ToStr(x) + " ct=" + elabCanonStr(ct, []))
         }
       }
       if st >= 0 && acCalleeLost(parenPeelIx(hn.callFn)) {
         for m in fnTagMembers(st) { acLostMs.push(m) }
-        elabLateExtra.push("DBG lost q=" + i32ToStr(q) + " call=" + i32ToStr(x))
       }
       if st >= 0 {
         const args: i32[] = []
@@ -458,7 +449,6 @@ function acInstFacts(q: i32) {
           if a == TY_NEVER { runs = false }
         }
         const rs = if !closed { [] } else if arrowNamedMembers(st) { acRsAt(st, args) } else { acLamRsAt(st, args, q) }
-        elabLateExtra.push("DBG fact ctset=" + i32ToStr(fnTagSetOfTy(ct)) + " q=" + i32ToStr(q) + " d=" + i32ToStr(d) + " call=" + i32ToStr(x) + " st=" + i32ToStr(st) + " closed=" + (if closed { "y" } else { "n" }) + " rs=" + acRsStr(rs))
         // A call an argument of which never yields a value never runs, so it has no fact.
         if inLam && !closed || !runs {
         } else if rs.length > 0 {
@@ -480,7 +470,6 @@ function acInstFacts(q: i32) {
             }
           }
         } else {
-          elabLateExtra.push("DBG openfact q=" + i32ToStr(q) + " call=" + i32ToStr(x))
           arrowComposedOpenNote(st)
         }
         // A call through the set instances each member at the call's arguments.
@@ -523,7 +512,7 @@ function acArgClosed(a: i32): boolean {
 // left open (-1).
 function acStorageSet(x: i32, held: i32, own: i32): i32 {
   if held < 0 || own < 0 || held == own { return held }
-  const n = nodeAt(x)
+  const n = acAt(x)
   const root = if n is Index { parenPeelIx(n.idxArr) } else { x }
   const rd = if nodeAt(root) is Ident { identDeclOf(root) } else { -1 }
   if rd >= 0 && nodeAt(rd) is Param { return held }
@@ -540,7 +529,13 @@ function acStorageSet(x: i32, held: i32, own: i32): i32 {
 // What member `m` returns at call type `ft` (a lambda under binding `names`/`tys`), asked in a
 // quiet run rolled back whole, so the ask leaves no diagnostic or judgement behind; -1 where it
 // records one.
-function acQuietRet(m: i32, ft: i32, names: string[], tys: i32[], lam: boolean): i32 {
+function acQuietRet(
+  m: i32,
+  ft: i32,
+  names: string[],
+  tys: i32[],
+  lam: boolean,
+): i32 {
   const qr = quietRunOpen()
   const d0 = T.diags.length
   const r = if lam { holeLamRetAt(m, ft, names, tys) } else { setMemberRetAt(m, ft) }
@@ -579,7 +574,9 @@ function acRetSet(m: i32, r0: i32, ft: i32): i32 {
     const hN: string[] = []
     const hT: i32[] = []
     let k = 0
-    while pc is TyFunc && k < sf.fnParamTypes.length && k < pc.fnParamTypes.length {
+    while pc is TyFunc
+      && k < sf.fnParamTypes.length
+      && k < pc.fnParamTypes.length {
       bindGenWalk(sf.fnParamTypes[k], pc.fnParamTypes[k], hN, hT)
       k = k + 1
     }
@@ -587,7 +584,7 @@ function acRetSet(m: i32, r0: i32, ft: i32): i32 {
   }
   if r < 0 || r >= T.tys.length || !(tyAt(r) is TyFunc) { return r0 }
   if fnTagSetOfTy(r) >= 0 { return r }
-  const f = nodeAt(m)
+  const f = acAt(m)
   if !(f is FuncDecl) || f.fnBody < 0 { return 0 - 1 }
   const vs: i32[] = []
   collectRetValues(f.fnBody, vs)
@@ -768,13 +765,15 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
       wb = x
       wv = n.letInit
     }
-    if n is BinExpr && n.binOp == "=" && nodeAt(parenPeelIx(n.binLeft)) is Ident {
+    if n is BinExpr
+      && n.binOp == "="
+      && nodeAt(parenPeelIx(n.binLeft)) is Ident {
       wb = identDeclOf(parenPeelIx(n.binLeft))
       wv = n.binRight
     }
     if wb >= 0 {
       const v = parenPeelIx(wv)
-      const vn = nodeAt(v)
+      const vn = acAt(v)
       ek.push(0)
       eb.push(wb)
       ev.push(v)
@@ -803,7 +802,10 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
             ev.push(parenPeelIx(fn0.fiValue))
           }
         }
-      } else if vn is Ident && vt >= 0 && vt < T.tys.length && tyAt(vt) is TyObj {
+      } else if vn is Ident
+        && vt >= 0
+        && vt < T.tys.length
+        && tyAt(vt) is TyObj {
         const vo = tyAt(vt)
         for nm in if vo is TyObj { vo.objFieldNames } else { [] } {
           const sl = acFieldSlot(wb, nm)
@@ -818,7 +820,7 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
     }
     if n is BinExpr && n.binOp == "=" {
       const l = parenPeelIx(n.binLeft)
-      const ln = nodeAt(l)
+      const ln = acAt(l)
       const v = parenPeelIx(n.binRight)
       if ln is Index && nodeAt(parenPeelIx(ln.idxArr)) is Ident {
         ek.push(1)
@@ -837,7 +839,7 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
     // A push, or a map's `set`, writes its last argument into the container's elements.
     if n is Call && n.callArgs.length >= 1 {
       const cf = parenPeelIx(n.callFn)
-      const cm = nodeAt(cf)
+      const cm = acAt(cf)
       if (
         cm is Member
         && (cm.memProp == "push" && n.callArgs.length == 1
@@ -865,20 +867,24 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
   // A binding with an edge holds what its edges join; one with none, and no seed, is not followed.
   let e0 = 0
   while e0 < ek.length {
-    if acHeldEdge(ek[e0]) { acJoinedH[eb[e0]] = true } else { acJoinedE[eb[e0]] = true }
+    if acHeldEdge(ek[e0]) {
+      acJoinedH[eb[e0]] = true
+    } else {
+      acJoinedE[eb[e0]] = true
+    }
     e0 = e0 + 1
   }
   // To a fixpoint: members and lost bindings only grow, so it ends.
   let grew = true
   while grew {
     grew = false
-    let i = 0
-    while i < ek.length {
-      const b = eb[i]
-      const held = acHeldEdge(ek[i])
+    let ei = 0
+    while ei < ek.length {
+      const b = eb[ei]
+      const held = acHeldEdge(ek[ei])
       const isLost = if held { lostH[b] ?? false } else { lostE[b] ?? false }
       if !isLost {
-        const ms = acEdgeMembers(ek[i], ev[i])
+        const ms = acEdgeMembers(ek[ei], ev[ei])
         if ms.length == 1 && ms[0] == 0 - 1 {
           if held { lostH[b] = true } else { lostE[b] = true }
           grew = true
@@ -893,7 +899,7 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
           if held { acHeld[b] = cur } else { acElem[b] = cur }
         }
       }
-      i = i + 1
+      ei = ei + 1
     }
   }
   for b, _v in lostH {
@@ -911,15 +917,27 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
     const pd = if v >= 0 && v < P.nodes.length && nodeAt(v) is Ident { identDeclOf(v) } else { -1 }
     const pj = if ek[i] == 2 { 0 - 1 } else { i32ListIndexOf(ps, pd) }
     // A closure the binding also holds is no member of the set it is seeded with.
-    const ms = acNoClo(if ek[i] == 0 { acHeld[eb[i]] ?? [] } else { acElem[eb[i]] ?? [] })
+    const ms = acNoClo(
+      if ek[i] == 0 { acHeld[eb[i]] ?? [] } else { acElem[eb[i]] ?? [] },
+    )
     const hs = own[pd] ?? []
-    if pj >= 0 && ms.length > 0 && hs.length > 0 && !i32ListHas(hs, AC_CLO) && (nv[acEdgeKey(ek[i], eb[i])] ?? 0) >= 2 {
+    if pj >= 0
+      && ms.length > 0
+      && hs.length > 0
+      && !i32ListHas(hs, AC_CLO)
+      && (nv[acEdgeKey(ek[i], eb[i])] ?? 0) >= 2 {
       const ws = fnTagSetOfMembers(arrowSortedIds(ms))
       if ws != fnTagSetOfMembers(arrowSortedIds(hs)) { acSeedsWider[pd] = true }
       // The parameter holds, per call, that call's argument set.
       const vs = acArgSets[i32ToStr(acCurQ) + "|" + i32ToStr(pj)] ?? []
       if vs.length == 0 {
-        arrowComposedSeedNote(d, pj, fnTagSetOfMembers(arrowSortedIds(hs)), eb[i], ws)
+        arrowComposedSeedNote(
+          d,
+          pj,
+          fnTagSetOfMembers(arrowSortedIds(hs)),
+          eb[i],
+          ws,
+        )
       }
       for v0 in vs { arrowComposedSeedNote(d, pj, v0, eb[i], ws) }
     }
@@ -932,11 +950,22 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
     const p0 = ps[pj2]
     const hs = own[p0] ?? []
     const ms = acHeld[p0] ?? []
-    if (nv[acEdgeKey(0, p0)] ?? 0) >= 1 && !cwLetWrittenInClosure(p0) && hs.length > 0 && ms.length > 0 && !i32ListHas(ms, AC_CLO) && !i32ListHas(hs, AC_CLO) {
+    if (nv[acEdgeKey(0, p0)] ?? 0) >= 1
+      && !cwLetWrittenInClosure(p0)
+      && hs.length > 0
+      && ms.length > 0
+      && !i32ListHas(ms, AC_CLO)
+      && !i32ListHas(hs, AC_CLO) {
       const ws = fnTagSetOfMembers(arrowSortedIds(ms))
       const vs = acArgSets[i32ToStr(acCurQ) + "|" + i32ToStr(pj2)] ?? []
       if vs.length == 0 {
-        arrowComposedSeedNote(d, pj2, fnTagSetOfMembers(arrowSortedIds(hs)), p0, ws)
+        arrowComposedSeedNote(
+          d,
+          pj2,
+          fnTagSetOfMembers(arrowSortedIds(hs)),
+          p0,
+          ws,
+        )
       }
       for v0 in vs { arrowComposedSeedNote(d, pj2, v0, p0, ws) }
     }
@@ -947,37 +976,80 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
 
 // The members value `v` holds under the instance in hand; [-1] where it is not followed.
 function acValueMembers(v: i32): i32[] {
-  const n = if v >= 0 && v < P.nodes.length { nodeAt(v) } else { null }
-  if n is FuncDecl { return [v] }
-  if n is Ident {
-    const vd = identDeclOf(v)
-    const dn = if vd >= 0 && vd < P.nodes.length { nodeAt(vd) } else { null }
-    if dn is FuncDecl && dn.fnName != "" { return [vd] }
-    if dn is LoopVar { return acSoFar(acLoopIterOf(dn), true) }
-    return acSoFar(vd, false)
+  const n = acAt(v)
+  if n == null { return [0 - 1] }
+  return match n {
+    FuncDecl => [v]
+    Ident => acIdentMembers(v)
+    ArrayLit => []
+    Call => acCallMembers(n)
+    // An `if` or `match` in value position holds each arm's value.
+    IfStmt | MatchExpr => acArmsMembers(v)
+    _ => acPlaceMembers(v)
   }
-  if n is Index && nodeAt(parenPeelIx(n.idxArr)) is Ident {
-    return acSoFar(identDeclOf(parenPeelIx(n.idxArr)), true)
-  }
-  if n is ArrayLit { return [] }
-  if n is Call { return acCallMembers(n) }
-  if n is Member && nodeAt(parenPeelIx(n.memObj)) is Ident {
-    return acSoFar(acFieldSlot(identDeclOf(parenPeelIx(n.memObj)), n.memProp), false)
-  }
-  // An `if` or `match` in value position holds each arm's value.
-  if n is IfStmt || n is MatchExpr {
-    const arms = valueJoinArmValues(v)
-    if arms.length == 0 { return [0 - 1] }
-    const out: i32[] = []
-    for a in arms {
-      for m in if a >= 0 { acValueMembers(parenPeelIx(a)) } else { [0 - 1] } {
-        if m == 0 - 1 { return [0 - 1] }
-        if !i32ListHas(out, m) { out.push(m) }
-      }
+}
+
+// The members identifier `v` holds: a named function, or what its place holds.
+function acIdentMembers(v: i32): i32[] {
+  const vd = identDeclOf(v)
+  const dn = acAt(vd)
+  if dn is FuncDecl && dn.fnName != "" { return [vd] }
+  return acPlaceMembers(v)
+}
+
+// The members the place `x` reads holds so far; [-1] where it names no place.
+function acPlaceMembers(x: i32): i32[] {
+  const pl = acPlace(x)
+  return acSoFar(pl[0], pl[1] == 1)
+}
+
+// The members each arm of the `if` or `match` at `v` yields; [-1] where one is not followed.
+function acArmsMembers(v: i32): i32[] {
+  const arms = valueJoinArmValues(v)
+  if arms.length == 0 { return [0 - 1] }
+  const out: i32[] = []
+  for a in arms {
+    for m in if a >= 0 { acValueMembers(parenPeelIx(a)) } else { [0 - 1] } {
+      if m == 0 - 1 { return [0 - 1] }
+      if !i32ListHas(out, m) { out.push(m) }
     }
-    return out
   }
-  return [0 - 1]
+  return out
+}
+
+// The join key of the place `x` reads, and 1 where it is the key's elements: a binding, a loop
+// variable's iterated list, a list's element, a record binding's field; -1 for any other.
+function acPlace(x: i32): i32[] {
+  return if acAt(x) is Ident { acIdentPlace(x) } else { acElemPlace(x) }
+}
+
+// `acPlace` of a list's element `xs[i]`, else of a field.
+function acElemPlace(x: i32): i32[] {
+  const n = acAt(x)
+  if !(n is Index) { return acFieldPlace(x) }
+  const o = parenPeelIx(n.idxArr)
+  return if acAt(o) is Ident { [identDeclOf(o), 1] } else { [0 - 1, 0] }
+}
+
+// `acPlace` of a record binding's field `r.f`; -1 for any other node.
+function acFieldPlace(x: i32): i32[] {
+  const n = acAt(x)
+  if !(n is Member) { return [0 - 1, 0] }
+  const o = parenPeelIx(n.memObj)
+  return if acAt(o) is Ident { [acFieldSlot(identDeclOf(o), n.memProp), 0] } else { [0 - 1, 0] }
+}
+
+// `acPlace` of identifier `x`: its binding, or the list a loop variable iterates.
+function acIdentPlace(x: i32): i32[] {
+  const b = identDeclOf(x)
+  const bn = acAt(b)
+  if bn is LoopVar { return [acLoopIterOf(bn), 1] }
+  return [b, 0]
+}
+
+// Node `x`, or null where `x` is no node.
+function acAt(x: i32): Node | null {
+  return if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
 }
 
 // The slot standing for field `name` of record binding `b` in the join: a negative id below -9,
@@ -1056,7 +1128,7 @@ let acCurTys: i32[] = []
 function acCallMembers(c: Call): i32[] {
   const cf = parenPeelIx(c.callFn)
   // A container's method returning a function returns one of its elements: std builds none.
-  const cm = nodeAt(cf)
+  const cm = acAt(cf)
   if cm is Member && nodeAt(parenPeelIx(cm.memObj)) is Ident {
     const od = identDeclOf(parenPeelIx(cm.memObj))
     const ot = acSubst(nodeTyIxOf(parenPeelIx(cm.memObj)), acCurNames, acCurTys)
@@ -1075,7 +1147,10 @@ function acCallMembers(c: Call): i32[] {
     [fd]
   } else {
     const st = fnTagSetOfTy(
-      acHeldTyOf(cf, acSubst(nodeTyIxOf(fnTagEtaValue(cf)), acCurNames, acCurTys)),
+      acHeldTyOf(
+        cf,
+        acSubst(nodeTyIxOf(fnTagEtaValue(cf)), acCurNames, acCurTys),
+      ),
     )
     if st >= 0 { fnTagMembers(st) } else { [0 - 1] }
   }
@@ -1107,69 +1182,39 @@ function acLoopIterOf(lv: LoopVar): i32 {
 
 // The set members callee `x`'s binding, or list's elements, holds beside a closure.
 function acHeldNoClo(x: i32): i32[] {
-  const n = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
-  if n is Ident { return acNoClo(acHeld[identDeclOf(x)] ?? []) }
-  if n is Index && nodeAt(parenPeelIx(n.idxArr)) is Ident {
-    return acNoClo(acElem[identDeclOf(parenPeelIx(n.idxArr))] ?? [])
-  }
-  return []
+  const pl = acPlace(x)
+  if pl[0] == 0 - 1 { return [] }
+  return acNoClo(
+    if pl[1] == 1 { acElem[pl[0]] ?? [] } else { acHeld[pl[0]] ?? [] },
+  )
 }
 
 // Whether callee `x` is read off a binding, or a list's elements, that stores a closure.
 function acHoldsClosure(x: i32): boolean {
-  const n = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
-  if n is Ident { return i32ListHas(acHeld[identDeclOf(x)] ?? [], AC_CLO) }
-  if n is Index && nodeAt(parenPeelIx(n.idxArr)) is Ident {
-    return i32ListHas(acElem[identDeclOf(parenPeelIx(n.idxArr))] ?? [], AC_CLO)
-  }
-  return false
+  const pl = acPlace(x)
+  if pl[0] == 0 - 1 { return false }
+  return i32ListHas(
+    if pl[1] == 1 { acElem[pl[0]] ?? [] } else { acHeld[pl[0]] ?? [] },
+    AC_CLO,
+  )
 }
 
 // Whether callee `x` is read off a binding, a list's elements or a loop variable some value of
 // which the join does not follow, so its type may not name every member it holds.
 function acCalleeLost(x: i32): boolean {
-  const n = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
-  if n is Ident {
-    const b = identDeclOf(x)
-    const bn = if b >= 0 && b < P.nodes.length { nodeAt(b) } else { null }
-    if bn is LoopVar {
-      const it = acLoopIterOf(bn)
-      return it >= 0 && (acLostE[it] ?? false)
-    }
-    return acLostH[b] ?? false
-  }
-  if n is Index && nodeAt(parenPeelIx(n.idxArr)) is Ident {
-    return acLostE[identDeclOf(parenPeelIx(n.idxArr))] ?? false
-  }
-  if n is Member && nodeAt(parenPeelIx(n.memObj)) is Ident {
-    return acLostH[acFieldSlot(identDeclOf(parenPeelIx(n.memObj)), n.memProp)] ?? false
-  }
-  return false
+  const pl = acPlace(x)
+  if pl[0] == 0 - 1 { return false }
+  return if pl[1] == 1 { acLostE[pl[0]] ?? false } else { acLostH[pl[0]] ?? false }
 }
 
 // The type value `x` has under the instance in hand: the set its binding or its list's elements
 // hold where the join is followed, else `t`.
 function acHeldTyOf(x: i32, t: i32): i32 {
-  const n = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
+  const n = acAt(x)
   let ms: i32[] = []
   let elem = false
-  if n is Ident {
-    const b = identDeclOf(x)
-    const bn = if b >= 0 && b < P.nodes.length { nodeAt(b) } else { null }
-    ms = if bn is LoopVar { acElem[acLoopIterOf(bn)] ?? [] } else { acHeld[b] ?? [] }
-    if ms.length == 0 && !(bn is LoopVar) {
-      ms = acElem[b] ?? []
-      elem = true
-    }
-  }
-  if n is Index && nodeAt(parenPeelIx(n.idxArr)) is Ident {
-    ms = acElem[identDeclOf(parenPeelIx(n.idxArr))] ?? []
-  }
-  if n is Member && nodeAt(parenPeelIx(n.memObj)) is Ident {
-    ms = acHeld[acFieldSlot(identDeclOf(parenPeelIx(n.memObj)), n.memProp)] ?? []
-  }
-  // A list literal holds its elements' members.
   if n is ArrayLit {
+    // A list literal holds its elements' members.
     for e in n.arrElems {
       for m in acValueMembers(parenPeelIx(e)) {
         if m < 0 { return t }
@@ -1177,6 +1222,16 @@ function acHeldTyOf(x: i32, t: i32): i32 {
       }
     }
     elem = true
+  } else {
+    const pl = acPlace(x)
+    if pl[0] != 0 - 1 {
+      ms = if pl[1] == 1 { acElem[pl[0]] ?? [] } else { acHeld[pl[0]] ?? [] }
+      // A binding holding a list holds its elements' members.
+      if ms.length == 0 && n is Ident && pl[1] == 0 {
+        ms = acElem[pl[0]] ?? []
+        elem = true
+      }
+    }
   }
   if ms.length == 0 || i32ListHas(ms, AC_CLO) { return t }
   const tt = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
@@ -1251,7 +1306,7 @@ function acKeyNoFs(decl: i32, names0: string[], tys0: i32[]): string {
       && names[o].indexOf("$") != 0
       && names[o].indexOf("?ret@") != 0
       && acSigNames(decl, names[o]) {
-      es.push(acNameCanon(names[o], decl) + "=" + acSpell(tys[o], 0))
+      es.push(acNameCanon(names[o], decl) + "=" + acSpell(tys[o], []))
     }
     o = o + 1
   }
@@ -1332,21 +1387,33 @@ function acNameCanon(nm: string, d: i32): string {
 }
 
 // Type `t` spelled with every function type, in any list or record, as `F`.
-function acSpell(t: i32, depth: i32): string {
-  if t < 0 || t >= T.tys.length || depth > 8 { return elabCanonStr(t, []) }
-  const tt = tyAt(t)
-  if fnTagSetOfTy(t) >= 0 || tt is TyFunc { return "F" }
-  if tt is TyArray { return acSpell(tyElemOf(tt), depth + 1) + "[]" }
-  if tt is TyObj {
-    let o = "{"
-    let i = 0
-    while i < tt.objFieldNames.length && i < tt.objFieldTypes.length {
-      o = o + tt.objFieldNames[i] + ":" + acSpell(tt.objFieldTypes[i], depth + 1) + ","
-      i = i + 1
-    }
-    return o + "}"
+function acSpell(t: i32, seen: i32[]): string {
+  if t < 0 || t >= T.tys.length || i32ListHas(seen, t) {
+    return elabCanonStr(t, [])
   }
-  return elabCanonStr(t, [])
+  if fnTagSetOfTy(t) >= 0 { return "F" }
+  seen.push(t)
+  const tt = tyAt(t)
+  const o = match tt {
+    TyFunc => "F"
+    TyArray => acSpell(tyElemOf(tt), seen) + "[]"
+    TyObj => acSpellFields(tt, seen)
+    // Neither holds a function a key spells apart, or one holding one is keyed whole.
+    TyVar | TyNullable | TyNeg | TyMap | TyUnion | TyPrim | TyErr | TyLit => elabCanonStr(t, [])
+  }
+  seen.pop()
+  return o
+}
+
+// Record type `tt`'s fields spelled by `acSpell`.
+function acSpellFields(tt: TyObj, seen: i32[]): string {
+  let o = "{"
+  let i = 0
+  while i < tt.objFieldNames.length && i < tt.objFieldTypes.length {
+    o = o + tt.objFieldNames[i] + ":" + acSpell(tt.objFieldTypes[i], seen) + ","
+    i = i + 1
+  }
+  return o + "}"
 }
 
 // Results `rs` spelled as a key.
@@ -1387,10 +1454,6 @@ export function arrowComposeVerify(): boolean {
   }
   for r in mintFactRows() {
     const s = mintFactSetOf(r)
-    const sc0 = mintFactScopeOf(r)
-    let nn = ""
-    for x in mintScopeNamesOf(sc0) { nn = nn + x + "," }
-    elabLateExtra.push("DBG mint call=" + i32ToStr(mintFactCallOf(r)) + " s=" + i32ToStr(s) + " fn=" + i32ToStr(mintScopeFnOf(sc0)) + " names=" + nn + " rs=" + acRsStr(mintFactRsOf(r)))
     const inLam = acInLambda(mintFactCallOf(r))
     if inLam
       && i32ListHas(ftComposeDecided, s)
@@ -1398,8 +1461,8 @@ export function arrowComposeVerify(): boolean {
         + "#"
         + i32ToStr(s)
         + "#"
-        + acRsKey(mintFactRsOf(r))] ?? false) {
-      elabLateExtra.push("DBG lammiss call=" + i32ToStr(mintFactCallOf(r)) + " s=" + i32ToStr(s))
+        + acRsKey(mintFactRsOf(r))]
+        ?? false) {
       return false
     }
     if !inLam && i32ListHas(ftComposeDecided, s) {
@@ -1416,27 +1479,9 @@ export function arrowComposeVerify(): boolean {
         + i32ToStr(s)]
         ?? -1
       if k < 0 || !i32ListEq(arrowComposedRsOf(k), mintFactRsOf(r)) {
-        elabLateExtra.push("DBG miss " + key + "#" + acNodeCanon(mintFactCallOf(r), mintScopeFnOf(sc)) + "#" + i32ToStr(s) + " k=" + i32ToStr(k) + " mint=" + acRsStr(mintFactRsOf(r)) + " comp=" + (if k >= 0 { acRsStr(arrowComposedRsOf(k)) } else { "-" }))
-        let raw = ""
-        let ri = 0
-        while ri < mintScopeNamesOf(sc).length {
-          raw = raw + mintScopeNamesOf(sc)[ri] + "=" + elabCanonStr(mintScopeTysOf(sc)[ri], []) + ";"
-          ri = ri + 1
-        }
-        elabLateExtra.push("DBG raw " + raw)
-        const md = mintScopeFnOf(sc)
-        const mdn = nodeAt(md)
-        elabLateExtra.push("DBG mdecl " + i32ToStr(md) + " name=" + (if mdn is FuncDecl { mdn.fnName } else { "?" }) + " tpl=" + i32ToStr(instTemplateOf(md)) + " canon=" + i32ToStr(idCanon(md)) + " src=" + i32ToStr(nodeSrcOf(md)))
-        for kk, _v in have { elabLateExtra.push("DBG have " + kk) }
         return false
       }
     }
   }
   return true
-}
-
-function acRsStr(rs: i32[]): string {
-  let o = ""
-  for r in rs { o = o + i32ToStr(r) + ":" + elabCanonStr(r, []) + " set=" + i32ToStr(fnTagSetOfTy(r)) + " | " }
-  return o
 }

@@ -196,6 +196,7 @@ import {
   mintCloTyOf,
   mintFactCallOf,
   mintFactFnOf,
+  mintFactHolderOf,
   mintFactInScope,
   mintFactRows,
   mintFactRsOf,
@@ -217,6 +218,20 @@ import {
   mintStoreSetOf,
 } from "./check_mint"
 import {
+  arrowComposedCallOf,
+  arrowComposedFacts,
+  arrowComposedFnOf,
+  arrowComposedInScope,
+  arrowComposedMultiSig,
+  arrowComposedRsOf,
+  arrowComposedSeedBindsOf,
+  arrowComposedSeedHeldOf,
+  arrowComposedSeedWideOfBind,
+  arrowComposedSeedWideOfParam,
+  arrowComposedSetOf,
+  arrowComposedSetOpen,
+  arrowComposedSets,
+  arrowComposedTakesSets,
   arrowFactArgsSettled,
   arrowFactAt,
   arrowFactCallOf,
@@ -236,20 +251,6 @@ import {
   arrowSetRowOpen,
   arrowSetScalarArgs,
   arrowSetSplit,
-  arrowComposedCallOf,
-  arrowComposedFacts,
-  arrowComposedFnOf,
-  arrowComposedInScope,
-  arrowComposedMultiSig,
-  arrowComposedSeedBindsOf,
-  arrowComposedSeedHeldOf,
-  arrowComposedSeedWideOfBind,
-  arrowComposedSeedWideOfParam,
-  arrowComposedRsOf,
-  arrowComposedSetOf,
-  arrowComposedSetOpen,
-  arrowComposedSets,
-  arrowComposedTakesSets,
 } from "./check_arrow_facts"
 import { fnDeclParent } from "./check_decl_scan"
 import {
@@ -465,7 +466,6 @@ export function fnTagDecide(rootIx: i32) {
     ftRetryRefused = []
     ftFactDecided = []
     ftComposeDecided = []
-    ftDbg = []
     ftLateRan = false
     ftCheckTagged = []
     ftFrozen = []
@@ -524,12 +524,35 @@ export function fnTagDecide(rootIx: i32) {
         ftTry(rootIx, s, calls, mint)
       }
     }
+    // A call an instance makes through a set its parameter is bound to calls that set too, tried
+    // in the order of each set's first member, not the order the elaboration walked the instances.
+    const viaMint: i32[] = []
+    for r in mint {
+      const s = mintFactSetOf(r)
+      const one = fnTagMembers(s).length == 1
+      if (
+        s >= 0
+        && one == (pass == 1)
+        && !i32ListHas(seen, s)
+        && !i32ListHas(viaMint, s)
+        && ftMintTries(s, mint)
+      ) {
+        viaMint.push(s)
+      }
+    }
+    for s in ftByFirstMember(viaMint) {
+      if !i32ListHas(seen, s) {
+        seen.push(s)
+        ftTry(rootIx, s, calls, mint)
+      }
+    }
     // A call an instance the check closes makes through a set calls that set too, tried in the
-    // order of each set's first member, not the order the instances were composed.
+    // order of each set's first member, not the order of composition.
     if !ftLate {
       const viaInst: i32[] = []
       for s in arrowComposedSets() {
-        if (fnTagMembers(s).length == 1) == (pass == 1) && !i32ListHas(seen, s) {
+        if (fnTagMembers(s).length == 1) == (pass == 1)
+          && !i32ListHas(seen, s) {
           viaInst.push(s)
         }
       }
@@ -724,13 +747,8 @@ export function fnTagDecide(rootIx: i32) {
     }
     pass = pass + 1
   }
-  // A composed set a plan refused while a set it reads as another's leaf was undecided is asked
+  // A composed set a plan refuses while a set it reads as another's leaf is undecided is asked
   // again once that set is decided; a decision's tags only grow, so the rounds end.
-  if !ftLate {
-    let sl = ""
-    for s in arrowComposedSets() { sl = sl + " " + ftLateRowOf(s) + (if fnTagSetIsTagged(s) { "+" } else { "-" }) }
-    ftDbg.push("DBGA facts=" + i32ToStr(arrowComposedFacts().length) + sl)
-  }
   let grew = !ftLate
   while grew {
     grew = false
@@ -898,16 +916,12 @@ export let ftFactDecided: i32[] = []
 
 // Whether each instance call through a set the check decided from the arrow facts meets the fact
 // the check read for its source call, at the same member results: else the check lacked its key.
-export let ftDbg: string[] = []
 function ftFactsCoverInstances(mint: i32[]): boolean {
   for r in mint {
     const s = mintFactSetOf(r)
     if s >= 0 && i32ListHas(ftFactDecided, s) {
       const f = arrowFactAt(mintFactCallOf(r), s)
-      if f < 0 || !i32ListEq(arrowFactRsOf(f), mintFactRsOf(r)) {
-        ftDbg.push("DBG40 call=" + i32ToStr(mintFactCallOf(r)) + " s=" + ftLateRowOf(s) + " f=" + i32ToStr(f) + " fn=" + i32ToStr(mintFactFnOf(r)) + " rs=" + i32ToStr(mintFactRsOf(r)[0]) + " ars=" + i32ToStr(if f >= 0 { arrowFactRsOf(f)[0] } else { -1 }) + " composeDecided=" + i32ToStr(ftComposeDecided.length))
-        return false
-      }
+      if f < 0 || !i32ListEq(arrowFactRsOf(f), mintFactRsOf(r)) { return false }
     }
   }
   return true
@@ -957,7 +971,6 @@ export function fnTagLateRows(): string[] {
     }
   }
   for s in ftFrozen { out.push("freeze " + ftLateRowOf(s)) }
-  for x in ftDbg { out.push(x) }
   return out
 }
 
@@ -1062,7 +1075,10 @@ function ftTry(rootIx: i32, s: i32, calls: i32[], mint: i32[]) {
 
 // `ftTry` reading the composed facts: each instance the check closes, with its calls through `s`.
 function ftTryComposed(rootIx: i32, s: i32, calls: i32[]) {
-  if ftLate || fnTagSetIsTagged(s) || !i32ListHas(arrowComposedSets(), s) || ftMembersClosed(s) {
+  if ftLate
+    || fnTagSetIsTagged(s)
+    || !i32ListHas(arrowComposedSets(), s)
+    || ftMembersClosed(s) {
     return 0
   }
   ftUseArrow = true
@@ -1070,14 +1086,21 @@ function ftTryComposed(rootIx: i32, s: i32, calls: i32[]) {
   ftTryWith(rootIx, s, calls, arrowComposedFacts())
   ftUseCompose = false
   ftUseArrow = false
-  ftDbg.push("DBGC try " + ftLateRowOf(s) + " tagged=" + (if fnTagSetIsTagged(s) { "y" } else { "n" }) + " open=" + (if arrowComposedSetOpen(s) { "y" } else { "n" }))
   if fnTagSetIsTagged(s) {
-    for x in ftP.s {
-      ftComposeDecided.push(x)
-      ftDbg.push("DBGC   with " + ftLateRowOf(x))
-    }
+    for x in ftP.s { ftComposeDecided.push(x) }
   }
   return 0
+}
+
+// Whether the decision tries set `s` from facts `mint`: a fact a call through a parameter or slot
+// noted, or, where only calls through a `const` holding a call's result reach it, one of those
+// holders called at two signatures in one instance (D18011); a single signature keeps its closure.
+function ftMintTries(s: i32, mint: i32[]): boolean {
+  if mintMultiSigHas(s) { return true }
+  for r in mint {
+    if mintFactSetOf(r) == s && !mintFactHolderOf(r) { return true }
+  }
+  return false
 }
 
 // Sets `xs` ordered by their smallest member declaration.
@@ -1122,7 +1145,8 @@ function ftMembersClosed(s: i32): boolean {
 // facts follow no call through a set, so they are not every call's, and the composed facts decide.
 function ftComposedPastArrow(s: i32): boolean {
   for f in arrowComposedFacts() {
-    if arrowComposedSetOf(f) == s && arrowFactAt(arrowComposedCallOf(f), s) < 0 {
+    if arrowComposedSetOf(f) == s
+      && arrowFactAt(arrowComposedCallOf(f), s) < 0 {
       return true
     }
   }
@@ -2232,7 +2256,10 @@ function ftMintComplete(r: i32, s: i32): boolean {
   if p is Param { name = p.parName }
   if (
     p is LetDecl
-    && (p.letKw == "const" || cwLetUnwritten(pd) || ftUseCompose || mintAliasHas(pd))
+    && (p.letKw == "const"
+      || cwLetUnwritten(pd)
+      || ftUseCompose
+      || mintAliasHas(pd))
   ) {
     name = p.letName
   }
@@ -2813,9 +2840,7 @@ function ftSetCallSeenHas(cs: i32, s: i32): boolean {
 // where a holder of `s` is called at two signatures in one instance (D18011): no closure holds it,
 // and the calls through it are that set's dispatches, whose arms the instances' facts cover.
 function ftLateHandToBinder(x: i32, p: i32, s: i32): boolean {
-  if !ftMultiSig(s) || p < 0 || p >= P.nodes.length {
-    return false
-  }
+  if !ftMultiSig(s) || p < 0 || p >= P.nodes.length { return false }
   const pn = nodeAt(p)
   if !(pn is Call) || pn.callFn == x || !i32ListHas(pn.callArgs, x) {
     return false
@@ -2826,22 +2851,10 @@ function ftLateHandToBinder(x: i32, p: i32, s: i32): boolean {
 // The written bindings a parameter seeds that hold set `s`, and the sets those parameters hold: the
 // elaboration's after it, the composed facts' or the arrow rows' at the check.
 function ftSeedBindsOf(s: i32): i32[] {
-  return if ftLate {
-    mintSeedBindsOf(s)
-  } else if ftUseCompose {
-    arrowComposedSeedBindsOf(s)
-  } else {
-    arrowSeedBindsOf(s)
-  }
+  return if ftLate { mintSeedBindsOf(s) } else if ftUseCompose { arrowComposedSeedBindsOf(s) } else { arrowSeedBindsOf(s) }
 }
 function ftSeedHeldOf(s: i32): i32[] {
-  return if ftLate {
-    mintSeedHeldOf(s)
-  } else if ftUseCompose {
-    arrowComposedSeedHeldOf(s)
-  } else {
-    arrowSeedHeldOf(s)
-  }
+  return if ftLate { mintSeedHeldOf(s) } else if ftUseCompose { arrowComposedSeedHeldOf(s) } else { arrowSeedHeldOf(s) }
 }
 
 // Whether an instance calls through a holder of set `s` at two signatures (D18011): the composed
@@ -8060,46 +8073,22 @@ function ftFactFnOf(r: i32): i32 {
 // The fact standing for call `at` where fact `r` stands: in its instance after the elaboration,
 // through its set before it, since an instance is keyed by the set.
 function ftFactInScope(r: i32, at: i32): i32 {
-  return if ftUseCompose {
-    arrowComposedInScope(r, at)
-  } else if ftUseArrow {
-    arrowFactAt(at, arrowFactSetOf(r))
-  } else {
-    mintFactInScope(r, at)
-  }
+  return if ftUseCompose { arrowComposedInScope(r, at) } else if ftUseArrow { arrowFactAt(at, arrowFactSetOf(r)) } else { mintFactInScope(r, at) }
 }
 
 // Whether some call through parameter `i` of `decl` goes through set `s`.
 function ftParamTakes(decl: i32, i: i32, s: i32): boolean {
-  return if ftUseCompose {
-    i32ListHas(arrowComposedTakesSets(decl, i), s)
-  } else if ftUseArrow {
-    arrowParamTakes(decl, i, s)
-  } else {
-    mintParamTakes(decl, i, s)
-  }
+  return if ftUseCompose { i32ListHas(arrowComposedTakesSets(decl, i), s) } else if ftUseArrow { arrowParamTakes(decl, i, s) } else { mintParamTakes(decl, i, s) }
 }
 
 // Every set `ftParamTakes` finds parameter `i` of `decl` taking.
 function ftParamTakesSets(decl: i32, i: i32): i32[] {
-  return if ftUseCompose {
-    arrowComposedTakesSets(decl, i)
-  } else if ftUseArrow {
-    arrowParamTakesSets(decl, i)
-  } else {
-    mintParamTakesSets(decl, i)
-  }
+  return if ftUseCompose { arrowComposedTakesSets(decl, i) } else if ftUseArrow { arrowParamTakesSets(decl, i) } else { mintParamTakesSets(decl, i) }
 }
 
 // The sets calls through parameter `i` of `decl` go through.
 function ftParamSetsOf(decl: i32, i: i32): i32[] {
-  return if ftUseCompose {
-    arrowComposedTakesSets(decl, i)
-  } else if ftUseArrow {
-    arrowParamTakesSets(decl, i)
-  } else {
-    mintParamSetsOf(decl, i)
-  }
+  return if ftUseCompose { arrowComposedTakesSets(decl, i) } else if ftUseArrow { arrowParamTakesSets(decl, i) } else { mintParamSetsOf(decl, i) }
 }
 
 // A set the decision after the elaboration tagged though the check refused it with every call's
