@@ -2,7 +2,15 @@
 // parameters, its body and its return.
 
 import { selfDeclTy } from "./check_callee"
-import { recInferRetPend } from "./check_rec_rows"
+import {
+  fnStorageParametric,
+  recInferRetPend,
+  roFnListTy,
+  storageVarName,
+  storageVarNote,
+  storageVarOf,
+  storageVarsDeclaredIn,
+} from "./check_rec_rows"
 import {
   explainMismatch,
   mismatchData,
@@ -322,6 +330,7 @@ import {
   TyPrim,
   TyUnion,
   TyVar,
+  mkArrayViewTy,
   mkFuncTy,
   nestParentOfPut,
   tyAt,
@@ -885,6 +894,7 @@ function checkFuncDeclNodeReal(n: FuncDecl, fnIx: i32) {
   const fsbCallsAt = fsbCallIx.length
   const cstrOwnerPushed = fnDeclPushCstrOwner(n, fnIx)
   fnDeclPushTyParams(n, fnIx)
+  fnDeclPushStorageVars(fnIx, paramTys)
   // Definite-assignment: a function body is its own flow context — it runs at call time,
   // not at the declaration site, so a nested function capturing an outer still-unassigned
   // `let x` must not be flagged (the call may happen after `x` is written). The body checks in
@@ -1065,6 +1075,7 @@ function fnDeclLeaveBody(
     fsbRecheckFrom(fsbC)
     fsbC = fsbC + 1
   }
+  fnDeclPopStorageVars()
   fnDeclPopTyParams(n)
   if cstrOwnerPushed { cstrOwnerStack.pop() }
   // Every return witness is in, so the inferred return type is final — pin the empty
@@ -1103,7 +1114,7 @@ function fnDeclInferredRet(
   saved: FnDeclSaved,
   bodyTotalForRet: boolean,
 ): i32 {
-  const ret = finishInferredReturn(
+  const ret0 = finishInferredReturn(
     n,
     fnIx,
     paramTys,
@@ -1115,6 +1126,9 @@ function fnDeclInferredRet(
     bodyTotalForRet,
   )
   inferObservedLitSet(saved.observedLit)
+  // A result derived from a storage element variable reads at its declared element outside the
+  // body: the signature keeps the declared parameter.
+  const ret = storageVarsDeclaredIn(fnIx, ret0)
   // Inferred non-void after all: the tail's value arms return (`clearTailVerdict`).
   if ret >= 0 && !isVoidTy(ret) && ret != TY_ERR {
     clearTailVerdict(blockLastStmt(n.fnBody))
@@ -1595,7 +1609,11 @@ function fnDeclDeclareParams(
   while dj < params.length {
     const pNode2 = nodeAt(params[dj])
     if pNode2 is Param {
-      declareDecl(params[dj], pNode2.parName, paramTys[dj])
+      declareDecl(
+        params[dj],
+        pNode2.parName,
+        fnDeclBodyParamTy(fnIx, dj, paramTys[dj]),
+      )
       // D1048's second hint: the parameter's annotation collapsed, so the binding the
       // body sees carries the loss. Marked HERE and not at the resolution because the
       // mark is keyed by the scope frame, and that frame is this one.
@@ -1609,6 +1627,56 @@ function fnDeclDeclareParams(
     if pn1 is Param { narrowFreshBinding(params[0], pn1.parName, fnIx) }
   }
   checkParamNestedFnClash(n, params)
+}
+
+// The type the body reads parameter `i` of `fnIx` at: a storage-parametric declaration's readonly
+// function list is `readonly $E[]`, its element a variable each instance binds at its argument's
+// storage, so every read derived from it is typed at that storage (D17816).
+function fnDeclBodyParamTy(fnIx: i32, i: i32, pt: i32): i32 {
+  const tv = storageVarOf(fnIx, i)
+  return if tv >= 0 && roFnListTy(pt) { mkArrayViewTy(tv) } else { pt }
+}
+
+// How many rows each body's `fnDeclPushStorageVars` pushed, innermost last.
+let storageVarsPushed: i32[] = []
+
+// Pushes the element variable of each readonly function-list parameter of storage-parametric
+// `fnIx` as a type parameter of its body, unbounded.
+function fnDeclPushStorageVars(fnIx: i32, paramTys: i32[]) {
+  if !fnStorageParametric(fnIx) { return storageVarsPushed.push(0) }
+  let pushed = 0
+  let i = 0
+  while i < paramTys.length {
+    const a = if paramTys[i] >= 0 { tyAt(paramTys[i]) } else { null }
+    if a is TyArray && roFnListTy(paramTys[i]) {
+      let tv = storageVarOf(fnIx, i)
+      const nm = storageVarName(fnIx, i)
+      if tv < 0 {
+        tv = mkTyVarSlot("param", fnIx, i, nm)
+        storageVarNote(fnIx, i, tv, tyElemOf(a))
+      }
+      tpEnvPush(nm, tv, declKeyOf(fnIx))
+      tpBoundNamesPush(nm)
+      tpBoundAnnsPush(-1)
+      pushed = pushed + 1
+    }
+    i = i + 1
+  }
+  return storageVarsPushed.push(pushed)
+}
+
+// Pops the rows the matching `fnDeclPushStorageVars` pushed.
+function fnDeclPopStorageVars() {
+  const count = storageVarsPushed.pop() ?? 0
+  if count == 0 { return 0 }
+  tpEnvTruncate(tpEnvNames.length - count)
+  let i = 0
+  while i < count {
+    tpBoundNamesPop()
+    tpBoundAnnsPop()
+    i = i + 1
+  }
+  return 0
 }
 
 // Grades the implicit return `tail` (of type `stTy`) against the declared return `ret` through

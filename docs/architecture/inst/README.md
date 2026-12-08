@@ -23,9 +23,15 @@ define an instance.
   key of the instantiation that seeded it, innermost first: a call's argument and the callee value
   it reads take the variables that call instantiates from the instance it reaches, and the
   enclosing frame's key binds what remains. A call whose template type is open is the result of
-  the instance it reaches. A declaration a storage entry keys (a parameter's `$rep.<i>`, a `let`'s
-  function set) is the template's variable for its own type, and a read of it is the meet of that
-  binding and the read's narrowing. A node's
+  the instance it reaches. A storage-parametric declaration's readonly function-list parameter
+  `i` is typed in its body at `readonly $E[]`, where `$E` is a type variable of the body: an
+  instance binds it at the element of its `$rep.<i>` entry, else at the declared element (the root
+  too), so every node the body derives from the parameter (an element, its call, a loop variable,
+  an alias) is typed at the storage. The signature keeps the declared type, and a type leaving the
+  body (an inferred result) reads `$E` at the declared element. Any other declaration a storage
+  entry keys (a union-annotated parameter's `$rep.<i>`, a `let`'s function set) is the template's
+  variable for its own type, and a read of it is the meet of that binding and the read's narrowing
+  (the binding is a type the template names). A node's
   template type is the column the elaboration took, or the type a pass rewrote it to since; a
   node minted with no template carries the type its minting gave it. Nothing re-checks the body per instance, so a reader
   that asks the template and a reader that asks an instance cannot disagree, and narrowing in an
@@ -74,6 +80,9 @@ diagnostics, reported under the gate its re-check's are.
     instance a call reaches from a frame's key, which binds the variables that call seeds.
   - `compiler/emit_elab.vl:elabResultOf`: the result of an instance, the one producer of a
     call's type where its template is open.
+  - `compiler/check_fn_decl.vl:fnDeclDeclareParams` (`fnDeclPushStorageVars`): a storage
+    parameter's body type `readonly $E[]`; `compiler/emit_elab.vl:elabSubstOpen`
+    (`elabStorageVarBinds`) binds `$E` at an instance's storage entry.
 - **Readers** (consume it):
   - `compiler/emit_elab.vl:elabNodeTyAt`: the emitter's per-frame read, by substitution alone
     (`elabCallOwnersBuild` names each node's owning call; `elabRepReadTy` the storage-entry meet).
@@ -110,7 +119,9 @@ diagnostics, reported under the gate its re-check's are.
 A reader of a node's type at an instance getting the template's open type, another instance's
 type, or a join over every instance; a delivery or result position read at the frame's binding of
 a variable its call instantiates; and a template node whose type a parameter decides recorded
-at a default that substitution cannot correct, such as a literal operand's width; and, at an
+at a default that substitution cannot correct, such as a literal operand's width; a node derived
+from a storage-keyed parameter typed at its declared type while its operand is built at the
+storage; and, at an
 instance key, an instance holding a union two of whose members share a run-time representation.
 
 ## Status and gaps
@@ -178,7 +189,8 @@ read (`elabNodeTyAt`) answers from substitution alone; its open work list is
   and a parameter's annotation fallback (`compiler/ir_build.vl:paramCheckedTy`), which reads as
   legacy's valtype does. A frame of -1 means the current frame.
 - The instance key carries storage and delivered-rep entries beside the solved types, so storage
-  can split or merge instances. A union-member copy is keyed by a `$rep.<i>` entry at its member
+  can split or merge instances. Covariant storage is a template variable (`$E`, above); a list
+  holding it is handed on at its storage, never copied through adapters. A union-member copy is keyed by a `$rep.<i>` entry at its member
   (`compiler/emit_elab.vl:elabStorageEntries`, from `compiler/check_union_inst.vl:unionInstNote`'s
   per-argument note); its re-check decides tests of that parameter as it does a type variable's.
 - Legacy: a parameter a root call hands a tagged function set keys at the closed arrow the call's
