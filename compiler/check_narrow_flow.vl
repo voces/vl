@@ -194,6 +194,7 @@ import {
   chainProvenCond,
   checkNodeHook,
   checkerForceFn,
+  chkStmtBlk,
   condProvenTrue,
   efLeaf,
   efSteps,
@@ -207,9 +208,6 @@ import {
   narIfEnds,
   narListDeclReads,
   narNoteChainEnd,
-  pgPreIx,
-  pgPreKeys,
-  pgPreTys,
   rtpOpenCallIx,
 } from "./check_core_state"
 import {
@@ -537,6 +535,7 @@ import {
   judgeOptHoleHints,
   njFixSet,
   sharedUnionFieldTy,
+  subtractEach,
   subtractLeavesNothing,
   subtractTy,
   tErr,
@@ -576,6 +575,7 @@ import {
 } from "./check_scopes"
 import {
   deadArmNote,
+  deadRestNote,
   deferredDefaultAts,
   neverIsRefusedNow,
   neverIsSeenNote,
@@ -873,7 +873,6 @@ export function applyArmJoins(
   armPathAdd(a, f.thenLo, f.thenHi, f.thenOwnDepth, thenDiverges)
   armPathAdd(a, f.elseLo, elseHi, f.elseOwnDepth, elseDiverges)
   a.isLink = f.isElseArm
-  a.guarded = true
   armPathFacts(a, 0, f.tnPlaces, f.tnTys, f.tnEnt)
   armPathFacts(a, 1, f.enPlaces, f.enTys, f.enEnt)
   return narJoinPaths(a, sumPlaces, sumTys, sumPrev, sumRet)
@@ -907,7 +906,6 @@ function armPathsOpen(
     factEnt: [],
     openLo: -1,
     openIp: -1,
-    guarded: false,
     isLink: false,
     condIx: condIx,
   }
@@ -1025,7 +1023,8 @@ export function armPathFacts(
 // in `ty`, what each path left it at.
 type ArmKeys = {
   keys: i32[],
-  slot: {[i32]: i32},
+  // Per key and path, whether the path starts from a fact of its own for the key.
+  own: boolean[],
   ent: i32[],
   ty: i32[],
   cond: boolean[],
@@ -1037,18 +1036,15 @@ type ArmKeys = {
 // The key of place `pl` in `t`, opened at its entry if new: a place a path's fact names starts that
 // path at the fact, from the entry the head saw. Any other place enters every path at what it held
 // on entry (or at `prev`, the row's own), which a row inside a path's narrowing cannot tell (D4198).
-function armKeyOpen(
-  a: ArmPaths,
-  t: ArmKeys,
-  pl: i32,
-  prev: i32,
-  live: i32,
-): i32 {
-  const known = t.slot[pl] ?? -1
-  if known >= 0 { return known }
+function armKeyOpen(a: ArmPaths, t: ArmKeys, pl: i32, prev: i32): i32 {
+  // A join holds a few keys, so a scan finds one sooner than a map is built.
+  let known = 0
+  while known < t.keys.length {
+    if t.keys[known] == pl { return known }
+    known = known + 1
+  }
   const n = a.lo.length
   const k = t.keys.length
-  t.slot[pl] = k
   t.keys.push(pl)
   let ent = narHeadTy(a, pl)
   if ent < 0 { ent = prev }
@@ -1075,13 +1071,23 @@ function armKeyOpen(
   p = 0
   while p < n {
     t.ty.push(if fk[p] >= 0 { a.factTy[fk[p]] } else { ent })
+    t.own.push(fk[p] >= 0)
+    p = p + 1
+  }
+  // A place with no entry type (a path under a root its test narrows) meets only where every
+  // path that falls through carries its own fact.
+  let factEach = cond
+  p = 0
+  while p < n {
+    if !a.exits[p] && fk[p] < 0 { factEach = false }
     p = p + 1
   }
   t.ent.push(ent)
   t.cond.push(cond)
-  // An `if`'s condition fact over a path one arm leaves is its post-guard rule's, not this join's.
+  // A retiring write in the condition is the test's to read when every such path has its own
+  // fact (`crFilterRhsRetired`); otherwise it ends the key.
   t.ok.push(
-    ent >= 0 && !crCondRetired(a.condIx, pl) && !(a.guarded && cond && live < n),
+    (ent >= 0 || factEach) && (factEach || !crCondRetired(a.condIx, pl)),
   )
   t.ret.push(0)
   t.lastSeen.push(false)
@@ -1108,7 +1114,7 @@ function narJoinPaths(
   const ix = a.ix
   const t: ArmKeys = {
     keys: [],
-    slot: Map(),
+    own: [],
     ent: [],
     ty: [],
     cond: [],
@@ -1116,30 +1122,33 @@ function narJoinPaths(
     ret: [],
     lastSeen: [],
   }
-  // A construct with no post-guard rule of its own carries its paths' facts past an exiting path:
-  // each place a fact names reads below at the meet of the surviving paths' facts.
-  if !a.guarded && live < n {
-    for pl in a.factPlace { armKeyOpen(a, t, pl, -1, live) }
+  // Past an exiting path each place a fact names reads below at the meet of the surviving paths'
+  // facts (spec N3.2).
+  if live < n {
+    for pl in a.factPlace { armKeyOpen(a, t, pl, -1) }
   }
   // One pass over the subtree's rows, in order, folding each into its key's paths.
   let i = a.clobMark
   const end = narClobPlace.length
   while i < end {
     const pl = narClobPlace[i]
-    const k = armKeyOpen(a, t, pl, narClobPrev[i], live)
+    const k = armKeyOpen(a, t, pl, narClobPrev[i])
     // A call that can write the place leaves it unknown, and a merged entry would hand the
     // fact back (D1849).
     const r = narClobRetired[i]
     if r == 1 { t.ret[k] = 1 }
     const b = k * n
     if i < a.lo[0] {
-      // A write in the head may or may not have run on any path.
-      if t.cond[k] || r == 2 {
+      // A write in the head may or may not have run on any path. A path's own fact is the test's,
+      // which already read the head's writes (D2589).
+      if r == 2 {
         t.ok[k] = false
       } else {
         let p = 0
         while p < n {
-          t.ty[b + p] = narJoinTys(t.ty[b + p], narClobTys[i])
+          if !t.own[b + p] {
+            t.ty[b + p] = narJoinTys(t.ty[b + p], narClobTys[i])
+          }
           p = p + 1
         }
       }
@@ -1262,7 +1271,10 @@ function narJoinPaths(
         sumRet.push(t.ret[k])
         // A chain link's code below is its parent's, which joins it through `chainEnd`. Any
         // other construct installs where it ends, in a statement or inside an expression.
-        if !a.isLink { narInstallJoin(pl, jt) }
+        if !a.isLink {
+          narInstallJoin(pl, jt)
+          if jt == TY_NEVER { deadRestNote(ix, chkStmtBlk) }
+        }
       }
     }
     k = k + 1
@@ -1274,11 +1286,26 @@ function narJoinPaths(
 // as a member of the other.
 function narSameMembers(a: i32, b: i32): boolean {
   if tySame(a, b) { return true }
+  // Only two types of as many members, more than one, can differ by member order; false keeps
+  // the join's own spelling.
+  const na = narMemberCount(a)
+  if na < 2 || na != narMemberCount(b) { return false }
   const xs: i32[] = []
   flattenVariantsInto(a, xs)
   const ys: i32[] = []
   flattenVariantsInto(b, ys)
   return narMembersIn(xs, ys) && narMembersIn(ys, xs)
+}
+
+// How many members `t` holds: a union's, a nullable's inner members and `null`, else 1.
+function narMemberCount(t: i32): i32 {
+  if t < 0 { return 0 }
+  const u = tyAt(t)
+  return match u {
+    TyUnion => u.uMembers.length
+    TyNullable => narMemberCount(u.nInner) + 1
+    TyErr | TyObj | TyFunc | TyArray | TyMap | TyVar | TyLit | TyNeg | TyPrim => 1
+  }
 }
 
 function narMembersIn(xs: i32[], ys: i32[]): boolean {
@@ -5503,11 +5530,8 @@ export function matchRestNarrows(
   if removed.length == 0 { return 0 }
   const place = asgTestedPlace(scrut)
   if place < 0 || placeHasOptionalHop(place) { return 0 }
-  let cur = placeCurTy(place, places, tys)
-  for r in removed {
-    if cur < 0 { return 0 }
-    cur = subtractTy(cur, r)
-  }
+  const cur = subtractEach(placeCurTy(place, places, tys), removed)
+  if cur < 0 { return 0 }
   pushNarrowFact(place, cur, places, tys)
   // A scrutinee that is a union's tag narrows the union as the `if` test of it does (spec N2.4).
   return pushDiscrimParentFact(place, cur, places, tys, "intersect")
@@ -7049,18 +7073,8 @@ export function ifChainExhausts(ifIx: i32) {
   if !allIsArms { return false }
   // No place is discriminated (shouldn't happen) — not exhaustive.
   if !havePlace { return false }
-  // Uses the pre-subtraction type first (`pgPreIx`): this chain's own post-guard narrowing
-  // has already replaced the place's binding with the residue of the arms being counted, so
-  // the binding alone would report "covered" for every chain whose arms actually diverge. The
-  // bank is keyed by this chain's node, so it answers only when this chain did the subtracting; the binding is the fallback otherwise.
-  let pty = -1
-  if pgPreIx == ifIx {
-    let pk = 0
-    while pk < pgPreKeys.length {
-      if placeText(pgPreKeys[pk]) == placeName { pty = pgPreTys[pk] }
-      pk = pk + 1
-    }
-  }
+  // The place as the head test read it, before the chain: past it the place may read `never`.
+  let pty = nodeTyIxOf(placeIx)
   if pty < 0 { pty = identTyOf(placeIx, placeName) }
   if pty < 0 { return false }
   const pt = tyAt(pty)

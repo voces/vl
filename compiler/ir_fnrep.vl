@@ -4865,6 +4865,15 @@ export function reachSites(
   sts: {[i32]: i32[]},
   slotIx: {[string]: i32},
 ): {[i32]: i32[]} {
+  return reachSitesBy(sts, slotIx, memberIxs())
+}
+
+// `reachSites` with each creation's index into the sets given by `mix` (-1 for none).
+function reachSitesBy(
+  sts: {[i32]: i32[]},
+  slotIx: {[string]: i32},
+  mix: i32[],
+): {[i32]: i32[]} {
   sitelessAccesses = 0
   const rel = relevantClasses()
   const n0 = pcCount(PC)
@@ -4940,7 +4949,6 @@ export function reachSites(
     }
     i = i + 1
   }
-  const mix = memberIxs()
   const pts: {[i32]: i32[]} = Map()
   const crOf: {[i32]: i32[]} = Map()
   const work: i32[] = []
@@ -5669,6 +5677,7 @@ export function irFnrepConvNote() {
     }
     c = c + 1
   }
+  const conv: {[i64]: boolean} = Map()
   const keysOf: {[i32]: string[]} = Map()
   const tysOf: {[i32]: i32[]} = Map()
   const bad: {[i32]: boolean} = Map()
@@ -5742,6 +5751,7 @@ export function irFnrepConvNote() {
           && !irTyOpen(own)
           && assignable(own, ts[i]) {
           js.push(fnrepConvSet(fe, ks[i], ft.fnParamTypes, ft.fnRet))
+          conv[convKey(c2, cloSigTypeIdxAt(cloSigPosOfKey(ks[i])))] = true
           any = true
         } else {
           js.push(-1)
@@ -5776,5 +5786,100 @@ export function irFnrepConvNote() {
       w = w + 1
     }
   }
+  convRefuse(byClass, conv)
   return 0
+}
+
+function convKey(c: i32, fs: i32): i64 {
+  return (c as i64) * 1048576 + (fs as i64)
+}
+
+// member-at-signature step 1 as a build refusal: a call of a closure class meets a generic or hole
+// member built at another `$fnsig` with no conversion entry there, so its own entry would be called
+// at the wrong signature (D18976). A maker's lambda, adapted at each delivery the check adapts
+// (`fvaAdapt`), is not refused.
+function convRefuse(byClass: {[i32]: i32[]}, conv: {[i64]: boolean}) {
+  // A class with a list element place keeps today's list storage (FNREP R2c), which stores a
+  // generic at the list's written element type, not at its recorded creation's.
+  const listed: {[i32]: boolean} = Map()
+  let p = 0
+  while p < placeKind.length {
+    if placeKind[p] == "e" { listed[find(p)] = true }
+    p = p + 1
+  }
+  const cand: i32[] = []
+  const candC: i32[] = []
+  let v = 0
+  while v < vcPlace.length {
+    const q = vcPlace[v]
+    const r = if q >= 0 { find(q) } else { -1 }
+    const fs = vcFnsig[v]
+    if r >= 0 && fs >= 0 && byClass.has(r) && !(listed[r] ?? false) {
+      for c in byClass[r] ?? [] {
+        const ms = cloSigTypeIdxAt(cloSigPosOfKey(cloSigKeyExt(crSlot[c])))
+        const u = placeUnit[crPlace[c]]
+        if fnDeclIsOpenAt(crDecl[c])
+          && !(u >= 0 && fvaIsMaker(srcDecl(memberOfSlot(u))))
+          && ms >= 0
+          && ms != fs
+          && !(conv[convKey(c, fs)] ?? false) {
+          cand.push(v)
+          candC.push(c)
+        }
+      }
+    }
+    v = v + 1
+  }
+  if cand.length == 0 { return 0 }
+  // The class merges unrelated containers' slots, so a creation is refused only at a call it
+  // reaches by sites, or at one no creation reaches by sites.
+  const own: i32[] = []
+  let k = 0
+  while k < crPlace.length {
+    own.push(k)
+    k = k + 1
+  }
+  const all = reachSitesBy(Map(), Map(), own)
+  let i = 0
+  while i < cand.length {
+    const v2 = cand[i]
+    const at = all[vcPlace[v2]] ?? []
+    if at.length == 0 || i32ListHas(at, candC[i]) {
+      emitFailAt(
+        "a function value holding two or more functions is called here at two function types, `"
+          + tyToStrUser(vcCalleeTy[v2])
+          + "` and `"
+          + convOtherTy(v2, candC[i])
+          + "`; one value called at several function types is not built yet (D18976)",
+        vcAt[v2],
+      )
+      return 0
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// The other function type call `v` of its class meets: another call's at another `$fnsig`, else
+// creation `c`'s own.
+function convOtherTy(v: i32, c: i32): string {
+  const r = find(vcPlace[v])
+  let w = 0
+  while w < vcPlace.length {
+    const q = vcPlace[w]
+    if q >= 0
+      && find(q) == r
+      && vcFnsig[w] >= 0
+      && vcFnsig[w] != vcFnsig[v]
+      && vcCalleeTy[w] >= 0 {
+      return tyToStrUser(vcCalleeTy[w])
+    }
+    w = w + 1
+  }
+  const u = placeUnit[crPlace[c]]
+  const own = nodeTyAt(
+    crDecl[c],
+    if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 },
+  )
+  return if own >= 0 { tyToStrUser(own) } else { "?" }
 }
