@@ -155,9 +155,15 @@ import {
   oerIsPending,
   oerNodes,
 } from "./check_asg_rows"
-import { assignableExpr, eqAtomListCopy, fitsExpr } from "./check_assignable"
+import {
+  assignableExpr,
+  eqAtomListCopy,
+  fitsExpr,
+  storageHolderSlot,
+  storePinTy,
+} from "./check_assignable"
 import { recOriginExpr } from "./check_rec_fresh"
-import { recPend } from "./check_rec_rows"
+import { recPend, storageVarsDeclaredIn } from "./check_rec_rows"
 import {
   opBinSiteTook,
   opIdxParamTy,
@@ -234,7 +240,6 @@ import {
   castMissNullDeliver,
   castPropagationFits,
   cnhNullNote,
-  cnhPinTy,
   holeDemandOk,
   jsonDeepIsSite,
   noteCallInvalidations,
@@ -915,7 +920,7 @@ function checkAssignStore(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
   } else {
     asgBarred = writeBarredByLoop(n.binLeft)
   }
-  asgPinOpenListElem(n.binLeft, asgLt, rt)
+  asgPinOpenListElem(n.binLeft, n.binRight, asgLt, rt)
   // A plain assignment pins the source's open holes, exactly as an annotated let-init, call
   // argument, or typed return already does — runs before `assignableExpr` so the pin applies first.
   constrainEmptyExpr(n.binRight, rt, asgLt)
@@ -1081,18 +1086,20 @@ function asgLitIsPlaceRecord(rhs: i32, rt: i32, placeTy: i32): boolean {
   return tyAt(pt) is TyObj && tyAt(rt) is TyObj
 }
 
-// Pins the open element of the `[]` or `[] | null` storage `place` of a name or field `tgt` to
-// the element of the list `rt` written into it, as a push would: the first write decides
-// (D2225). A source whose element is itself open, or a place whose element is known, is left alone.
-function asgPinOpenListElem(tgt: i32, place: i32, rt: i32) {
-  if place < 0 || rt < 0 || tyHasHole(rt) { return 0 }
+// Pins the open element of the `[]` or `[] | null` storage `place` of name or field `tgt` at the
+// element of list `rt` written into it, as a push would: the first write decides (D2225); an open
+// source element or a known place element is left alone. A slot never names a storage element
+// variable: value `v` is delivered at its bound (`storageHolderSlot`).
+function asgPinOpenListElem(tgt: i32, v: i32, place: i32, rt: i32) {
+  if place < 0 || rt < 0 { return 0 }
   const t = nodeAt(parenPeelIx(tgt))
   if !(t is Ident || t is Member) { return 0 }
   const pl = tyAt(nonNullTy(place))
-  const src = tyAt(nonNullTy(rt))
-  if pl is TyArray && src is TyArray {
-    if tyElemOpen(pl) && !tyElemOpen(src) && pl.aRead != 1 {
-      tyPinElem(pl, widenLitTy(tyElemOf(src)))
+  const src0 = tyAt(nonNullTy(rt))
+  if pl is TyArray && src0 is TyArray {
+    if tyElemOpen(pl) && !tyElemOpen(src0) && pl.aRead != 1 {
+      storageHolderSlot(v, rt)
+      tyPinElem(pl, widenLitTy(storageVarsDeclaredIn(-1, tyElemOf(src0))))
     }
   }
   return 0
@@ -1206,7 +1213,14 @@ function checkAssignBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
       if tyElemOpen(arrT0) {
         tyPinElem(
           arrT0,
-          cnhPinTy(nullReadHoleTy(n.binRight, rt), ix, tgt.idxArr, false, false),
+          storePinTy(
+            n.binRight,
+            nullReadHoleTy(n.binRight, rt),
+            ix,
+            tgt.idxArr,
+            false,
+            false,
+          ),
         )
       } else {
         cnhFill(tyElemOf(arrT0), nullReadHoleTy(n.binRight, rt))
@@ -1242,7 +1256,14 @@ function checkAssignBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
         const dmd = isHoleMapDemandTy(arrTy0)
         tyPinVal(
           arrT0,
-          cnhPinTy(nullReadHoleTy(n.binRight, rt), ix, tgt.idxArr, true, dmd),
+          storePinTy(
+            n.binRight,
+            nullReadHoleTy(n.binRight, rt),
+            ix,
+            tgt.idxArr,
+            true,
+            dmd,
+          ),
         )
       } else {
         cnhFill(tyValOf(arrT0), nullReadHoleTy(n.binRight, rt))

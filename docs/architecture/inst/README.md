@@ -31,9 +31,24 @@ define an instance.
   key of the instantiation that seeded it, innermost first: a call's argument and the callee value
   it reads take the variables that call instantiates from the instance it reaches, and the
   enclosing frame's key binds what remains. A call whose template type is open is the result of
-  the instance it reaches. A declaration a storage entry keys (a parameter's `$rep.<i>`, a `let`'s
-  function set, an un-annotated `let` of a join the checker keeps apart (`tpIfJoinAt`) or a copy of one,
-  at the box the instance holds it in) is the template's variable for its own type: a read of it is the meet of that
+  the instance it reaches. A storage-parametric declaration's readonly function-list parameter
+  `i` is typed in its body at `readonly $E[]`, where `$E` is a type variable of the body bounded by
+  the declared element. The checker decides every use of a `$E` value at that bound: the
+  constraints the body records on it are adjudicated at the bound once the body is checked, as a
+  call binding a declared parameter adjudicates them. An instance binds `$E` at the element of its
+  `$rep.<i>` entry, else at the declared element (the root too), so every node the body derives
+  from the parameter is typed at the storage, and a call of a `$E` value is typed at the
+  per-instance result, with no adapter. The signature keeps the declared type. An inferred result
+  reads `$E` at the bound, and a holder's slot (a list element, a record field, a map value) never
+  names `$E`: each value naming it is delivered to the bound. A `$E`
+  value delivered at a closed function type goes through an adapter whatever its spelling, and a
+  list of `$E` handed to another storage parameter is handed on at its storage. A variable rather
+  than the meet, because a derived node has no declaration a storage entry can key; `$E` borrows
+  its declaration's type-parameter slot at the parameter's index, sound because a
+  storage-parametric declaration declares no type parameters. Any other declaration a storage
+  entry keys (a union-annotated parameter's `$rep.<i>`, a `let`'s function set, an un-annotated
+  `let` of a join the checker keeps apart (`tpIfJoinAt`) or a copy of one, at the box the instance
+  holds it in) is the template's variable for its own type: a read of it is the meet of that
   binding and the read's narrowing. A read through an element or a field of such a read, or of
   a narrowed read, is that slot of the read at the instance, met with the read's own template
   type, so a field of a narrowed read follows the record the instance holds. A read an `is` test narrows records that test: at an instance
@@ -96,6 +111,18 @@ diagnostics, reported under the gate its re-check's are.
     instance a call reaches from a frame's key, which binds the variables that call seeds.
   - `compiler/emit_elab.vl:elabResultOf`: the result of an instance, the one producer of a
     call's type where its template is open.
+  - `compiler/check_fn_decl.vl:fnDeclDeclareParams` (`fnDeclPushStorageVars`): a storage
+    parameter's body type `readonly $E[]`, `$E` bounded by the declared element
+    (`compiler/check_types.vl:tvStorageBoundOf`); `compiler/emit_elab.vl:elabSubstOpen`
+    (`elabStorageVarBinds`) binds `$E` at an instance's storage entry, and the root read
+    (`elabStorageVarsDeclared`) at the bound.
+  - `compiler/check_inferred_return.vl:finishInferredReturn`: an inferred result read at `$E`'s
+    bound (`compiler/check_rec_rows.vl:storageVarsDeclaredIn`), the one producer of the result;
+    `compiler/check_fn_decl.vl:fnDeclStorageTailsAdapt` delivers each tail naming `$E` to it.
+  - `compiler/check_assignable.vl:storageVarCstrsAtBound`: the bound's adjudication of the
+    constraints the body records on `$E`; `storageHolderSlot`: a holder slot minted at the bound.
+  - `compiler/check_assignable.vl:storePinTy`: an open slot's pin from a store (`storageHolderSlot`,
+    then `cnhPinTy`).
   - `compiler/check_node_tys.vl:narrowedTestOf` (written by `compiler/check_narrow_flow.vl:noteNarrowedRead`
     from the test `collectThenNarrowsRaw` last narrowed the place by) and
     `compiler/check_narrow_flow.vl:isThenCase`, the then-arm decision the checker's flow and the
@@ -144,7 +171,9 @@ type, or a join over every instance; a delivery or result position read at the f
 a variable its call instantiates; and a template node whose type a parameter decides recorded
 at a default that substitution cannot correct, such as a literal operand's width; a narrowed read
 at an instance typed at the narrowing of the template's open storage where the instance's closed
-storage narrows otherwise; and, at an
+storage narrows otherwise; a node derived
+from a storage-keyed parameter typed at its declared type while its operand is built at the
+storage; and, at an
 instance key, an instance holding a union two of whose members share a run-time representation.
 
 ## Status and gaps
@@ -246,9 +275,26 @@ read (`elabNodeTyAt`) answers from substitution alone; its open work list is
   and a parameter's annotation fallback (`compiler/ir_build.vl:paramCheckedTy`), which reads as
   legacy's valtype does. A frame of -1 means the current frame.
 - The instance key carries storage and delivered-rep entries beside the solved types, so storage
-  can split or merge instances. A union-member copy is keyed by a `$rep.<i>` entry at its member
+  can split or merge instances. A
+  union-member copy is keyed by a `$rep.<i>` entry at its member
   (`compiler/emit_elab.vl:elabStorageEntries`, from `compiler/check_union_inst.vl:unionInstNote`'s
   per-argument note); its re-check decides tests of that parameter as it does a type variable's.
+- The checker reads `$E`'s bound directly at assignability, a join, the `print` and `==` operands,
+  a bounded callee's bound and rendering; every other use is a constraint adjudicated at the bound
+  after the body (`compiler/check_assignable.vl:storageVarCstrsAtBound`). A cast of an element read
+  (`q[0] as i32`) records no constraint, as for a declared type parameter, and is refused only at
+  emit. Removed when a cast of any operand records its constraint.
+- The slot rule (a slot never names `$E`) runs at each store position
+  (`compiler/check_assignable.vl:storePinTy` at push, `.set`, `xs[i] = v`, `m[k] = v`;
+  `storageHolderSlot` at a list literal's element and spread, a push's spread, a record field, and
+  a list assignment's first write), not at the slot's one writer (`compiler/check_types.vl:tyPinElem`,
+  `tyPinVal`). A body's write into a list a call hands it (`compiler/check_demands.vl`'s callee-write
+  pin), a store into a nested slot already minted (`cnhFill`) and a compound store
+  (`compiler/check_narrow_flow.vl:asgReadElemPin`) pin without it. Removed when the one writer
+  refuses a pin naming a storage element variable, and each store delivers its value at the bound.
+- Legacy: a storage alias's element read is still recognised by its spelling
+  (`compiler/check_assignable.vl:fvaCovRead`'s `recCovArgOf` arm). Removed when a storage alias is
+  typed at `$E` as the parameter is.
 - Legacy: a parameter a root call hands a tagged function set keys at the closed arrow the call's
   bind row solves, and the set legacy storage is decided from is a `$fs.<i>` entry beside it
   ([`fn-param-key`](../proposals/fn-param-key.md), `compiler/fn_param_key.vl:elabFsEntries`); removed
