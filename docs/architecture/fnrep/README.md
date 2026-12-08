@@ -129,9 +129,12 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - Legacy: the decision after the elaboration only adds
   (`compiler/check_fn_tag.vl:fnTagRedecide`, looped by `compiler/emit_sections.vl:elabPrepare`
   through `compiler/elab_arm_reach.vl:elabRedecide`): it tags the sets still undecided from the
-  instances' calls, and applies every tagged set's kept plan again at the round: its arms at the
-  round's instance calls, its leaves, holders and literals at the nodes the round's instances
-  built. It never untags or re-plans, so the rounds converge. A round that tags a set asks for another. An arm it
+  instances' calls, and applies every tagged set's kept plan again: its arms at every call through
+  the set, the round's instance calls and value sites included, and its leaves, holders and literal
+  stamps at the nodes the plan recorded, which the round's elaboration wrote again. Applying a plan
+  again writes the same facts at the same nodes and builds an arm only where a call has none, so it
+  neither tags a set nor makes an arm a round would count; only a newly tagged set or a new arm asks
+  for another round. A round that tags a set asks for another. An arm it
   builds takes the reach its walk would take (`compiler/emit_elab.vl:elabArmKeyFrom`, the rule the
   walk reads, inst's arm key); only an arm with no such instance asks for another round, so the
   elaboration walks it. The arm's walk records nothing else a reader needs where that instance
