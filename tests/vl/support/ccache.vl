@@ -1,0 +1,195 @@
+// What the compile-cache suites share: a spawn with the compile cache on and traced, its program
+// and test files, and the entries it leaves in `<cache>/compile`.
+
+import { fail } from "std:test"
+import { getEnv } from "std:env"
+import { EnvOverride } from "std:process"
+import { encodeHexI64, i64le } from "std:bytes"
+import { endsWith, join, split, startsWith } from "std:str"
+import { env, scratchDir, writeOrFail } from "./harness"
+import {
+  must,
+  names,
+  prefixed,
+  readBytes,
+  runVl,
+  seedCacheDir,
+  set,
+  text,
+} from "./cache"
+
+export const PREFIX = "vl: compile cache "
+export const ARGS = "args "
+
+export type CRan = {
+  code: i32,
+  out: string,
+  err: string,
+  trace: string[],
+  args: string[],
+}
+
+export const NONE: EnvOverride[] = []
+
+// The `PATH` this suite's builds see: `$VL_BINARYEN` first when set, since the native shards have
+// no binaryen on `PATH` and that is their only one.
+export function buildPath(): string {
+  const b = getEnv("VL_BINARYEN")
+  const p0 = getEnv("PATH")
+  const p = if p0 is string { p0 } else { "" }
+  const head = if b is string && b != "" { b + ":" } else { "" }
+  return head + p
+}
+
+// The `wasm-opt` this suite's builds resolve: `$VL_WASM_OPT`, else the first on `PATH`; "" for none.
+export function realWasmOpt(): string {
+  const w = getEnv("VL_WASM_OPT")
+  if w is string && w != "" { return w }
+  for d in split(buildPath(), ":") {
+    if d != "" && fileThere(d + "/wasm-opt") { return d + "/wasm-opt" }
+  }
+  return ""
+}
+
+function fileThere(path: string): boolean {
+  const l = names(path.slice(0, lastSlash(path)), "")
+  const base = path.slice(lastSlash(path) + 1, path.length)
+  for n in l {
+    if n == base { return true }
+  }
+  return false
+}
+
+function lastSlash(p: string): i32 {
+  let i = p.length - 1
+  while i >= 0 && p[i] != 47 { i = i - 1 }
+  return i
+}
+
+// `vl <args>` from `cwd` with the cache on (`<cwd>/../cache`); an `extra` value of null removes the
+// variable (an empty `$VL_WASM_OPT` is a path, not unset).
+export function cc(args: string[], cwd: string, extra: EnvOverride[]): CRan {
+  const edits = [
+    set("VL_COMPILE_CACHE", "1"),
+    set("VL_NO_COMPILE_CACHE", "0"),
+    set("VL_COMPILE_CACHE_TRACE", "1"),
+    // An ambient verify adds `verified` lines to every trace; a case opts in itself.
+    set("VL_COMPILE_CACHE_VERIFY", "0"),
+    // A refusal printed with a backtrace is never stored; a case turns one on itself.
+    set("RUST_LIB_BACKTRACE", "0"),
+    set("NO_COLOR", "1"),
+    set("PATH", buildPath()),
+  ]
+  for e in extra { edits.push(e) }
+  const r = runVl(args, cwd, cwd + "/../cache", edits)
+  const err = text(r.stderr)
+  const trace: string[] = []
+  const argsLines: string[] = []
+  for l in prefixed(err, PREFIX) {
+    if startsWith(l, ARGS) {
+      argsLines.push(l.slice(ARGS.length, l.length))
+    } else {
+      trace.push(l)
+    }
+  }
+  return { code: r.code, out: text(r.stdout), err, trace, args: argsLines }
+}
+
+export const LIB = "export function twice(x: i32): i32 { return x * 2 }\n"
+export const MAIN = "import { twice } from \"./lib\"\nprint(twice(21))\n"
+export const TEST_A = "import { expect, it, toEqual } from \"std:test\"\nimport { twice } from \"./lib\"\nit(\"twice\", () => { expect(twice(2)).toEqual(4) })\n"
+export const TEST_B = "import { expect, it, toEqual } from \"std:test\"\nit(\"one\", () => { expect(1).toEqual(1) })\n"
+
+export const BUILD = ["build", "main.vl", "-o", "out.wasm"]
+
+export type CSetup = { tmp: string, p: string }
+
+// `<tmp>/p` holds the program and the test files; `<tmp>/cache` is the cache root.
+export function setupCc(name: string): CSetup {
+  const tmp = scratchDir("compile-cache-" + name)
+  const p = tmp + "/p"
+  must("mkdir", ["-p", p])
+  writeOrFail(p + "/lib.vl", LIB)
+  writeOrFail(p + "/main.vl", MAIN)
+  writeOrFail(p + "/a.test.vl", TEST_A)
+  writeOrFail(p + "/b.test.vl", TEST_B)
+  return { tmp, p }
+}
+
+// The `.m` and `.r` files under `<tmp>/cache/compile`, sorted.
+export function ccFiles(tmp: string): string[] {
+  const out: string[] = []
+  for n in names(tmp + "/cache/compile", "") {
+    if endsWith(n, ".m") || endsWith(n, ".r") { out.push(n) }
+  }
+  return out
+}
+
+// The first `.m` or `.r` (by `suffix`) under `<tmp>/cache/compile`.
+export function firstFile(tmp: string, suffix: string): string {
+  for n in ccFiles(tmp) {
+    if endsWith(n, suffix) { return n }
+  }
+  fail("no " + suffix + " file in " + tmp + "/cache/compile")
+}
+
+// What a check run shows a user: its exit code, stdout, and stderr without the trace.
+export function shownCc(r: CRan): string[] {
+  const rest: string[] = []
+  for l in split(r.err, "\n") {
+    if !startsWith(l, PREFIX) { rest.push(l) }
+  }
+  return ["\{r.code}", r.out, join(rest, "\n")]
+}
+
+const FNV_PRIME: i64 = 1099511628211
+const FNV_BASIS: i64 = -3750763034362895579
+
+function rotl(x: i64, r: i64): i64 { return (x << r) | (x >>> (64 - r)) }
+
+// The host's `seed_content_key` (vl-host main.rs): FNV-1a over 8-byte words in four lanes, as 16 hex
+// digits.
+export function seedContentKey(bytes: u8[]): string {
+  const h: i64[] = [FNV_BASIS, FNV_BASIS, FNV_BASIS, FNV_BASIS]
+  const whole = bytes.length - bytes.length % 32
+  let i = 0
+  while i < whole {
+    for l in 0 until 4 { h[l] = (h[l] ^ i64le(bytes, i + l * 8)) * FNV_PRIME }
+    i = i + 32
+  }
+  let acc = h[0] ^ rotl(h[1], 16) ^ rotl(h[2], 32) ^ rotl(h[3], 48)
+  acc = (acc ^ (bytes.length as i64)) * FNV_PRIME
+  let j = whole
+  while j < bytes.length {
+    acc = (acc ^ (bytes[j] as i64)) * FNV_PRIME
+    j = j + 1
+  }
+  return encodeHexI64(acc)
+}
+
+// A seed that compiles exactly as the tree's does but whose bytes differ (one empty custom section
+// appended), its compiled forms ported under its own key so no case recompiles it.
+export type AltSeed = { bytes: u8[], ported: string[] }
+
+export function altSeed(): AltSeed {
+  const real = readBytes(env("VL_COMPILER_WASM"))
+  const bytes = real.slice(0, real.length)
+  for b in [0, 2, 1, 0x78] { bytes.push(b as% u8) }
+  const key = seedContentKey(bytes)
+  const stem = "seed-" + seedContentKey(real) + "-"
+  const dir = seedCacheDir()
+  const ported: string[] = []
+  for n in names(dir, ".cwasm") {
+    if startsWith(n, stem) {
+      const to = dir + "/seed-" + key + "-" + n.slice(stem.length, n.length)
+      must("cp", [dir + "/" + n, to])
+      ported.push(to)
+    }
+  }
+  return { bytes, ported }
+}
+
+// Removes the sidecars `altSeed` ported.
+export function dropAltSeed(a: AltSeed) {
+  for p in a.ported { must("rm", ["-f", p]) }
+}
