@@ -105,7 +105,8 @@ diagnostics, reported under the gate its re-check's are.
     `compiler/check_elab_cap.vl:elabLayoutOpenAt`: whether the template decides which arms of a
     test run, read by the checker's dead-arm and dead-test producers; and
     `compiler/check_elab_cap.vl:tplTyAnswers`, whether a closed template type is every
-    instance's, read by `compiler/emit_ty_canon.vl:nodeTyInOf`.
+    instance's, read by `compiler/emit_ty_canon.vl:nodeTyInOf` and
+    `compiler/emit_capture_frames.vl:nodeRepTyAt`.
 
 ## Entry points
 
@@ -174,7 +175,9 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
   the flagging one is still decided by the template. Removed with the legacy reader below.
 - Legacy: in a test decided per instance a node's type is its instance's re-check record
   (`compiler/emit_ty_canon.vl:nodeTyInOf` through `compiler/check_elab_cap.vl:tplTyAnswers`,
-  `compiler/emit_classify.vl:readTypeVerdictGo`); removed by INST I3.
+  `compiler/emit_classify.vl:readTypeVerdictGo`); a reader of the template's stamp or column that
+  bypasses `nodeRepTyAt` and `nodeTyAt` (`nodeRepTyIxOf`, `nodeTyIxOf`, `fnInferredRetTy`) still
+  reads the template there; removed by INST I3.
 - Legacy: a list `map` or `filter` loop over a callback value is keyed at the value's built type
   (`compiler/ir_build.vl:mfLoopSig`), but its plan still reads legacy's per-node key
   (`compiler/wasmEmit.vl:mapFilterPlanOf`): its refusal when that key is not interned, the null-unit
