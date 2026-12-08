@@ -244,11 +244,12 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
   `const`s and calls; elsewhere one instance delivered at two results shares one closure. The
   delivered result belongs in the key, I3's substitution, which deletes the fallback, the twins,
   `fvaHoleInstTy` and the slot walk's read of `fvaAdaptedFrom`.
-- Two joins over runtime values still record the fold rule where the values stay apart: an `if`
-  or `match` value under a declared union destination is typed at the fieldwise value join of its
-  arms (`{f: i32 | T}` for `{f: i32} | {f: T}`), not at the destination; removed by
-  [value-join](../proposals/value-join.md), which types such a value at its destination. And the flow merge
-  of a reassigned place's narrowings after an `if`, `match` arm or loop back-edge.
+- An `if` or `match` value under a declared union destination is typed at the fieldwise value join
+  of its arms (`{f: i32 | T}` for `{f: i32} | {f: T}`), not at the destination: a join over runtime
+  values that records the fold rule; removed by [value-join](../proposals/value-join.md), which
+  types such a value at its destination. The flow merge of a place's narrowings
+  (`compiler/check_narrow_flow.vl:narJoinTys`) joins them as values the place holds: apart, each
+  record a member.
 - `compiler/check_tp_join.vl:markTpJoinApart` re-marks a return join and an arm join apart after
   they are formed, at their top level only: a second writer of the mark. Deleted once every caller
   asks its join for the rule (`joinTysRule`) instead.
