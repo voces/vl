@@ -44,8 +44,8 @@ of its holes.
    closed type, a join an earlier arm kept apart or another read off a parameter's hole counts as
    closed: `x.s`, `true` and `x.m * 2` are three members at every pin. Two bare parameter holes
    are the hole-union view's, a lambda's two included: an arm join of an `if`, a `match` or a
-   list literal mints the view, never the first hole
-   (`compiler/check_relate_core.vl:holePairJoin`). Two reads through the two sides of one `is` test are the guard
+   list literal mints the view, never the first hole, and keeps a lambda's hole beside a closed
+   type as their union each pin re-folds (`compiler/check_relate_core.vl:holePairJoin`). Two reads through the two sides of one `is` test are the guard
    view's (`readsOneTest`).
    The field demand of a read off a record `is` remainder goes to the hole the remainder narrows,
    so the call's argument check sees it member by member.
