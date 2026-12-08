@@ -5,15 +5,12 @@
 #   scripts/ci-shard.sh <set> <k> <n>     the files shard k (1-based) of n of <set> runs
 #   scripts/ci-shard.sh --check <set> <n> exit 1 unless the n shards partition <set>
 #
-# <set> is `native` or `release`.
-#
-# RELEASE is the file list of ci.yml's "Release-profile suites" step (its SUITES block): the
-# binaryen-backed files, every gate in them positive, so each runs only there.
+# <set> is `native`.
 #
 # NATIVE is the two auto-discovery globs (`selfhost_native_*`, `vl_*`) minus every file another
-# ci.yml step names: the release list above and the "Cost ratchets" step's fuel-ratio file.
-# Both lists are read FROM ci.yml, so a file leaves the native shards only by being named
-# elsewhere. tests/node/meta/ci_shard.ts runs `--check` on both sets.
+# ci.yml step names: the "Cost ratchets" step's fuel-ratio file. That list is read FROM ci.yml,
+# so a file leaves the native shards only by being named elsewhere. tests/node/meta/ci_shard.ts
+# runs `--check` on the set.
 #
 # THE SPLIT is greedy longest-first over WEIGHTS: a file's test seconds on a CI runner whose
 # seed sidecars are warm, summed over its tests even where they run concurrently (the runner's
@@ -42,7 +39,7 @@ FUEL_WARM=8
 
 # Each row is the larger of two master CI runs' summed test seconds for the file (runs
 # 47285172070 and 47282447142, heads 66b476876 and 626a58b11; 2026-12-04; coordinator ruling),
-# every native and release file listed: an underweighted file is what overloads a shard, so the
+# every native file listed: an underweighted file is what overloads a shard, so the
 # max and not the mean. A self-sharded file's row is its whole cost, and each shard is charged
 # 1/n of it.
 WEIGHTS='
@@ -62,14 +59,12 @@ vl_lossless_recovery_test.ts 1.9
 vl_kind_ladder_test.ts 1.6
 vl_seed_size_test.ts 1.2
 vl_check_json_test.ts 1.1
-vl_getter_body_shape_test.ts 1.1
 vl_module_gate_test.ts 1
-vl_closure_lift_shape_test.ts 0.9
 vl_compiler_trap_banner_test.ts 0.9
 vl_paren_newline_test.ts 0.9
 '
 
-usage() { echo "usage: ci-shard.sh <native|release> <k> <n> | --check <native|release> <n>" >&2; exit 2; }
+usage() { echo "usage: ci-shard.sh <native> <k> <n> | --check <native> <n>" >&2; exit 2; }
 
 # The files a named ci.yml step lists, one per line.
 step_files() {
@@ -78,13 +73,10 @@ step_files() {
 }
 
 population() {
-  local release elsewhere
-  release=$(step_files "Release-profile suites")
-  [ -n "$release" ] || { echo "ci-shard: ci.yml's Release-profile suites step lists no files" >&2; exit 1; }
+  local elsewhere
   case "$1" in
-    release) printf '%s\n' "$release" ;;
     native)
-      elsewhere=$( (printf '%s\n' "$release"; step_files "Cost ratchets") | sort -u)
+      elsewhere=$(step_files "Cost ratchets")
       ls tests/selfhost_native_*_test.ts tests/vl_*_test.ts | grep -vxF "$elsewhere" ;;
     *) usage ;;
   esac
