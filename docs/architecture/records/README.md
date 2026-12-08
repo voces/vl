@@ -89,7 +89,9 @@ emission.
 - **Producers** (write the fact): `compiler/emit_collect.vl:collectS` (the struct table),
   `compiler/emit_shape_intern.vl:internShapeDeepTy` (rows for inline and nested records),
   `compiler/emit_plan_arm_lead.vl:rowFieldOrder` (field order),
-  `compiler/emit_sections.vl:buildStructSupers` (prefix supertypes); for a fresh copy,
+  `compiler/emit_sections.vl:buildStructSupers` (prefix supertypes),
+  `compiler/emit_rep.vl:repRowId` (a row's identity, its storage; `repRowIdSame` compares it);
+  for a fresh copy,
   `compiler/check_fit_rules.vl:recSitesLandAt` and `compiler/check_fn_tag.vl:ftValueConvertKind`.
 - **Readers** (consume it): `compiler/emit_atom_kinds.vl:structIndexOfTy` (a type's row),
   `compiler/emit_shape_intern.vl:recordHeapOfTy` and `compiler/emit_shape_intern.vl:recordHeapSubOf`
@@ -126,7 +128,8 @@ emission.
 
 A write through one name of a record that another name for the same record does not see. A
 scalar-replaced record whose field local is read where no set dominates it, or re-read through a
-side table that still names the record.
+side table that still names the record. Two records apart only in how a function leaf is stored (a
+tagged set's `i32` id or a closure), at any depth, sharing one struct row or ref-list slot.
 
 ## Status and gaps
 
@@ -137,6 +140,8 @@ invariant.
 - Legacy: two producers decide a fresh copy, `recSitesLandAt` at check and `ftValueConvertKind`
   read by `recFreshConvert` at IR build; removed by the built-type step of TOTAL, where one
   check-time freshness fact feeds both.
+- Legacy: the stored type of a tagged leaf (`check_elab_cap.vl:fnTagRepTyStep`) and a row's key of
+  it (`emit_rep.vl:repIdGo`) are decided apart; removed when the row key reads the stored type.
 - A storage that would hold records of two layouts (a slot fed two shapes, a join, a map value, a
   capture) is refused until a view rep exists.
 - A wider record in a list element or map value position is not lifted into a union arm.

@@ -326,6 +326,9 @@ import {
   elabUnboundCallIx,
   elabUnboundCallN,
   elabUnboundCallT,
+  elabUnboundKeyedNote,
+  elabUnboundRestart,
+  elabUnboundTake,
   elabWalkNowSet,
   elabWideRowCall,
   elabWideRowDecl,
@@ -1660,8 +1663,7 @@ function elabDrainHoleRows() {
   }
   // A call that binds none of its type parameters is keyed at its default instance (D4551),
   // unless that instance does not check: see `elabUnboundKeyDrop`.
-  let u = 0
-  while u < elabUnboundCallIx.length {
+  for u in elabUnboundTake() {
     const uf = elabUnboundCallFrom[u]
     const un: string[] = []
     const ut: i32[] = []
@@ -1675,6 +1677,7 @@ function elabDrainHoleRows() {
     // A default only an unwritten argument reaches keys apart, at that argument's row.
     elabOpenArgEntries(elabUnboundCallIx[u], elabUnboundCallD[u], un, ut)
     const uk = elabEnqueue(elabUnboundCallD[u], un, ut, uf, ut)
+    if uk >= 0 { elabUnboundKeyedNote(u) }
     if elabKeysAtDefault(elabUnboundCallD[u], un, ut) {
       elabDefaultReachedNote(uk)
     }
@@ -1685,7 +1688,6 @@ function elabDrainHoleRows() {
       elabReachNote(uf, uk, elabUnboundCallIx[u])
       elabUnboundOnly[uk] = true
     }
-    u = u + 1
   }
   elabDrainWideRows()
   let i = 0
@@ -2830,33 +2832,30 @@ function elabHoleRowSetSrc(
 }
 
 // The set argument `a` names for a producer's `setSrc`: its checked type where that names one, else,
-// in instance `from`'s re-check, the set stated for the parameter `a` reads by the instance of its
-// function that encloses `from` (`from` itself, or a parent a lambda captures it from); -2 where
-// that is ambiguous, -1 when neither names one.
+// where `a` names a binding whose type is a type variable, the set stated for it by the instance of
+// the declaration that declares it (`from` or a parent); -2 where that is ambiguous, -1 for none.
+// Only a name reads it: a name's value is its binding's whole value, a derived expression's is not.
 function elabArgSetSrc(a: i32, from: i32): i32 {
   const at = elabCheckedTyOf(a)
   if elabTyNamesSet(at) { return at }
-  const p = identDeclOf(a)
-  if p < 0 { return -1 }
+  const nm = if identDeclOf(a) >= 0 { elabHoleRootName(at) } else { "" }
   const seen: i32[] = []
   let k = from
-  while k >= 0 && k < ekDecl.length && !i32ListHas(seen, k) {
+  while nm != "" && k >= 0 && k < ekDecl.length && !i32ListHas(seen, k) {
     seen.push(k)
-    const fd = nodeAt(ekDecl[k])
-    if fd is FuncDecl {
-      let j = 0
-      while j < fd.fnParams.length {
-        if fd.fnParams[j] == p {
-          const nm = elabParamTyVarName(fd, j)
-          if nm == "" { return -1 }
-          return elabBindSetOf(k, nm)
-        }
-        j = j + 1
-      }
-    }
+    if elabDeclaresTyVar(ekDecl[k], nm) { return elabBindSetOf(k, nm) }
     k = if k < ekParent.length { ekParent[k] } else { -1 }
   }
   return -1
+}
+
+// Whether declaration `d` declares type variable `nm`: a type parameter, or a parameter's own.
+function elabDeclaresTyVar(d: i32, nm: string): boolean {
+  const fd = nodeAt(d)
+  if !(fd is FuncDecl) { return false }
+  let j = 0
+  while j < fd.fnParams.length && elabParamTyVarName(fd, j) != nm { j = j + 1 }
+  return j < fd.fnParams.length || strListHas(fd.fnTyParams, nm)
 }
 
 // Whether call `pc`, whose check pinned a row of `decl`, is a call of `decl`: its callee names `decl`,
@@ -4881,22 +4880,9 @@ function elabOneAt(k: i32) {
         // the arm's member; with none or two, it is keyed at its own arguments.
         let armK = -1
         const am = fnTagArmMemberOf(elabCallIx[c])
-        if am >= 0 {
-          for dc in elabCalls {
-            if i32ListHas(fnTagCallArms(dc), elabCallIx[c]) {
-              const ks = elabCallKeys[dc] ?? []
-              let n = 0
-              let j = 0
-              while j + 1 < ks.length {
-                const kk = ks[j + 1]
-                if ks[j] == k && kk >= 0 && ekDecl[kk] == am && kk != armK {
-                  n = n + 1
-                  armK = kk
-                }
-                j = j + 2
-              }
-              if n != 1 { armK = -1 }
-            }
+        for dc in if am >= 0 { elabCalls } else { [] } {
+          if i32ListHas(fnTagCallArms(dc), elabCallIx[c]) {
+            armK = elabArmKeyFrom(elabCallKeys[dc] ?? [], k, am)
           }
         }
         const ck = if armK >= 0 { armK } else { elabEnqueueAt(
@@ -13417,6 +13403,7 @@ export function elabRun() {
   elabCallParent = Map()
   elabReadLog = []
   elabReadSeen = Map()
+  elabUnboundRestart()
   erRowAt = Map()
   elabValCalls = Map()
   elabValueKeys = Map()
@@ -22096,7 +22083,7 @@ let elabValueInstKeys: {[i32]: i32[]} = Map()
 // The calls through a value that ran each member instance: key → [from, call, ...].
 let elabValueInstVia: {[i32]: i32[]} = Map()
 // Each call's instance by the instance its body sits in: call → [from, key, from, key, ...].
-let elabCallKeys: {[i32]: i32[]} = Map()
+export let elabCallKeys: {[i32]: i32[]} = Map()
 // The calls that reached each instance: key → call nodes.
 let elabKeyCalls: {[i32]: i32[]} = Map()
 // Each instance at a set's rep (`elabSetRepRow`): key → the calls whose rows it reps.
@@ -22800,7 +22787,24 @@ function elabUnboundKeyDrop() {
   return 0
 }
 
-function elabReachNote(from: i32, k: i32, ix: i32) {
+// The instance an arm call of member `d` takes from instance `from`: the one its dispatching call's
+// keys `ks` reach there for `d`. -1 where they reach none or two, or only a walk keys the arm: at the
+// root, or for a member handed off `from`'s chain.
+export function elabArmKeyFrom(ks: i32[], from: i32, d: i32): i32 {
+  if from < 0 || elabParentFor(d, from) == 0 - 2 { return -1 }
+  let k = -1
+  let j = 0
+  while j + 1 < ks.length {
+    const kk = ks[j + 1]
+    if ks[j] == from && kk >= 0 && ekDecl[kk] == d && kk != k {
+      if k >= 0 { return -1 } else { k = kk }
+    }
+    j = j + 2
+  }
+  return k
+}
+
+export function elabReachNote(from: i32, k: i32, ix: i32) {
   if k < 0 { return 0 }
   if elabArgsAtDefault(from, ix) { elabDefaultReachedNote(k) }
   elabCallBindSets(from, k, ix)
